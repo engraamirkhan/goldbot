@@ -1,0 +1,29 @@
+# Pre-registration 2026-11-20: TPC-1, pooled sprint-200 trend family vs drift control on TEST-OLD (power-gated)
+
+Research director, 2026-11-20. Committed before any TEST-OLD (2006-09) trade of this pool is simulated or read.
+Family `trend-pool:2026-11`, unit TPC-1. K +1 only if the read runs (section 4); a power refusal is K +0 (ADR 0085).
+
+## 1. Claim
+The equal-weighted family of the 11 sprint-200 trend rules (`scripts/mlprob/mlnet_pool.py` RULES, code unchanged,
+`mlnet_engine.py` fill engine) earns net >= +0.05 R a trade and beats its drift-matched control (same side, stop,
+target, trail, hold; same UTC time of day on a random trading day within +/-20, `_drift`) on data never read for it.
+
+## 2. Clean window (checked before writing this card)
+- 2018-01..2025-09 is SPENT for this pool: MLNET built `pool_confirm` (n 8,723) and reported its net (2026-11-02).
+- 2010-17 is the selection window (rules picked on explore gross t >= 2).
+- TEST-OLD: the brain registry (6,972 rows) holds no S200-TREND / MLNET / H-94 TEST-OLD read; H-94 and MLNET never
+  reached it; H-95 exits read 2006-09 on 52 demo-arm entry sets (exit uplift only, not these rules).
+  `discovery.test_old_spent` covers only `autodisc:G2` and does not apply.
+- EVAL-2 quant ruling 2026-11-09 (`testold_dq_after_refill_1109`): intraday cells (<= 4h) use **2008-01..2009-12
+  only**; 2006-07 fail the 4h sqrt-time ATR check (0.78) after the refill. All 11 rules are 15m-4h, so the clean
+  window is **2008-09** (expected n about 2,200).
+
+## 3. Pass rule (all, cost of record = `cor-2026-10-31.2` in bps at $4,000, plus $0.70 stop overshoot)
+1. equal-weighted (1/11 per rule) net >= +0.05 R a trade;
+2. day-clustered 95% CI of (1) > 0;
+3. both calendar years and >= 3 of 4 half-years net > 0 (the 4-year leg reduced to the 2 clean years);
+4. equal-weighted excess over the drift control > 0 with day-clustered one-sided p <= 0.05.
+Realised cost (record round trip / 2.81, finance N10) is reported, not decided on.
+
+## 4. Power gate (runs first, on already-read explore rows only)
+Run the read only if P(pass legs 1-2) >= 0.80 at the explore effect. Else NOT RUN, K +0, window stays clean.
