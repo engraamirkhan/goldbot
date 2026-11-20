@@ -27,3 +27,16 @@ Realised cost (record round trip / 2.81, finance N10) is reported, not decided o
 
 ## 4. Power gate (runs first, on already-read explore rows only)
 Run the read only if P(pass legs 1-2) >= 0.80 at the explore effect. Else NOT RUN, K +0, window stays clean.
+
+## 5. Result 2026-11-20: NOT RUN (power gate failed), K +0, TEST-OLD 2008-09 stays clean
+Explore rows (`pool_explore.parquet`, n 8,785, 2,077 days): equal-weighted net +0.139 R (bps), day-clustered SE 0.028.
+Scaled to 2008-09 (n about 2,200): SE 0.057, so leg 2 needs a point estimate >= 0.111 R. Power at the explore effect
+(+0.086 to +0.139 R, selection-inflated): 0.33-0.68; at +0.05 R: 0.14. 80% power needs about 7,500 clean trades
+(about 7 years); 2006-07 are excluded by the DQ ruling. Disclosure: the power figures were computed on explore rows
+before the card was committed; no TEST-OLD row was simulated.
+
+Already-seen corroboration (MLNET confirm rows, 2018-25.09, n 8,723, no new window read): equal-weighted gross
++0.040 R, drift-control gross +0.046 R, net +0.003 R (record bps), -0.023 R with $0.70 overshoot, +0.027 R at realised
+cost; **excess over drift -0.005 R (SE 0.031)**; years + 5 of 8. The 2010-17 gross was timing plus long drift; out
+of sample it is drift only. EVAL-2 L3 requires 2018-25 corroboration as an AND, so no 2008-09 outcome could promote
+this pool. Line closed; not re-run, widened or re-cut.
