@@ -31,3 +31,32 @@ US500 (ICM CFD, NY clock). At 15:30 NY, side = sign(mid return from the prior 16
 - KILL: any explore leg fails, or measured cost > gross / 2, or no explore read by 2026-12-04. Closed means not
   re-run on DE40/US30/other windows or clocks.
 - Budget: 1 data pull, 1 runner + self-test (about 1 agent-day), 2 K; no budget slot beyond Q4 headroom (96 left).
+
+## Deviation note (2026-11-20, written and committed BEFORE any US500 1m price was read)
+Rule, thresholds, windows and pass/kill legs are unchanged. What changed and how the runner reads the card:
+- **Source.** Not Dukascopy USA500.IDX: `raw/us500/us500_1m_histdata_<year>.parquet` (HistData; 2010-2018 are S&P
+  *futures* prices, later years with Dukascopy fill; DST-mismatch hours shifted +60 min and flagged; `visible_at` =
+  bar time + 1 min). Intraday returns are unaffected; the signal leg (prior 16:00 close to 15:30) crosses one night
+  and so carries the futures roll jump on about 4 switch days a year 2010-18. Primary keeps them; a sensitivity drops
+  the sessions from the 2nd Thursday before each quarterly 3rd Friday through that Friday. Not a gate.
+- **Explore truncated.** Data start 2010-11-15, so explore = 2010-11-15..2017-12-31; 2010 (about 6 weeks) still
+  counts as one of the 8 years for the ">= 5 of 8" leg. NY-session density 0.90-1.00: a day missing any required
+  bar is dropped, never filled.
+- **Cost measured**: 0.40 bp round trip (median, p90 0.41; ~/tmp/plan-1120/mim1-cost.md), 0 commission. Net = gross
+  - 0.40 bp (primary). Stress at 0.90 bp (+0.5 bp slippage) reported, not a gate. Kill "cost > gross/2" therefore
+  bites below 0.80 bp gross.
+- **Power re-run with actual day counts** (XNYS sessions minus early closes minus FOMC-statement days, before data
+  gaps; sd of the last-30-min return 25 bp as in the card; leg "net day t >= 2"): explore 1,721 days, SE 0.60 bp:
+  power 0.95 at 2.6 bp gross, 0.43 at 1.5 bp, 0.16 at 1.0 bp. Confirm 2018-01..2025-09 1,868 days, SE 0.58 bp: 0.96 /
+  0.46 / 0.17. The card's "0.7 at 1.5 bp" was gross-based; on net it is about 0.45. A null explore therefore rules
+  out the literature-size edge (>= 2.6 bp) but not a decayed 1-1.5 bp one.
+- **Operational reading of the frozen rule** (fixed now, before data): times are bar-open NY local; decision at 15:30
+  uses only bars with `visible_at <= 15:30` (last close at or after 15:25), prior close = last close with
+  `visible_at <= 16:00` (at or after 15:55) on the prior XNYS session; entry = open of the 15:30 bar (sensitivity:
+  15:31 open); exit = open of the 15:59 bar (inside the 15:59:30 fence). Disaster stop = entry -/+ 1.0 x Wilder
+  ATR(14) of 30m bars completed by 15:30; checked on 1m high/low of the 15:30..15:58 bars, filled at the stop or the
+  gapped open. Skip XNYS early-close days and days with an FOMC statement (calendar-v1 `fomc_statement`, as known
+  by 15:30 NY that day). File price used as mid; all rows kept whatever `dq_flag`.
+- **Random-side control** = 10,000 draws, each day's side random, same entry/exit/stop path for that side; pass if
+  the rule's mean net exceeds the 95th percentile of the draws' mean net. CIs: iid t and a 20-day block bootstrap.
+- Confirm (K +1) is read only if every explore leg passes. Holdout >= 2025-10-01 never loaded.
