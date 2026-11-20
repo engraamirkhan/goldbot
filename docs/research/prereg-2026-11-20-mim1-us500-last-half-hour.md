@@ -60,3 +60,12 @@ Rule, thresholds, windows and pass/kill legs are unchanged. What changed and how
 - **Random-side control** = 10,000 draws, each day's side random, same entry/exit/stop path for that side; pass if
   the rule's mean net exceeds the 95th percentile of the draws' mean net. CIs: iid t and a 20-day block bootstrap.
 - Confirm (K +1) is read only if every explore leg passes. Holdout >= 2025-10-01 never loaded.
+
+## Result (2026-11-20, explore read once; registry trial 3446, K +1): FAIL, line closed
+1,454 days (data gaps dropped 244 more than the calendar count). Gross 1.01 bp/trade (block-bootstrap 95 % CI
+-0.04..2.27), net 0.61 bp at 0.40 bp cost (t 1.16, CI -0.49..1.81), 0.11 bp at the 0.90 bp stress. Years net > 0:
+3 of 8 (2011, 2013, 2014 positive; 2015-17 negative: decay). Legs: gross >= 2x cost yes, net t >= 2 NO, >= 5/8 years
+NO, beats random side yes (p 0.047). Sensitivities (not gates): 15:31 entry net 0.65 bp t 1.26, 4/8 years; ex-roll
+net 0.58 bp. Power at the realised n and sd (20.2 bp): 0.99 at the literature 2.6 bp, 0.53 at 1.5 bp, so the
+literature-size edge is rejected; a residual about 1 bp gross edge is plausible but cannot clear a 0.4 bp cost with
+margin. Confirm 2018-25 not read (stays clean). Per the card: not re-run on DE40/US30/other windows or clocks.
