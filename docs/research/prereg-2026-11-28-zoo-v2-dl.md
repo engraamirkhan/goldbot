@@ -469,14 +469,54 @@ None assumed. No sizing, risk limit, spending or live decision is taken. Real mo
 - Q2: ADR 0085 applies per cell.
 - Q3: the 1.2 R sd floor applies to RL-X1 as written. The sd_Δ amendment is a future ADR proposal.
 
-**Open (evaluator):**
-- the realised Stage L n_eff per unit (F6);
-- RL-X1's test_old tier-usable counts;
-- the K headroom on the ops VM;
-- the §9 sha check before Stage 0.
+**Answered by the evaluator's Stage 0 of record (2026-11-28, comment on PR #521):**
+- realised Stage L n_eff on P30-usable rows (F6): 15m 1,202, 30m 796, 1h 611, 2h 302, 4h 84, 1d+1w 0;
+- RL-X1 test_old tier-usable days: A 44, B 65, C 1,611 (n_eff A only at 15m 86);
+- K headroom: the ops VM could not be reached; the stale brain snapshot (2026-11-24) gives 2026Q4 80 free, and 2027Q1
+  in code on main is 12 open (finding 3);
+- the section 9 file sha256 of all six `oof.parquet` matched before Stage 0.
+
+## 13. Closure record (research director, 2026-11-29)
+
+**Stage 0 of record (evaluator, 2026-11-28): 0 of 38 cells STARTED, all `not_started_power`, record reason S0-3.
+K booked 0; no registry row written.** Under F5 every cell closes **UNTESTABLE at the cost of record on gold 2010-25
+history** (no Stage L read, not a NULL, N10 not invoked). `ZOO_V2_CARD` stays `None`; SEQ-1's head, RL-X1, agg-v1 and
+the CAS cells are not fitted on gold under this card; the sealed files are kept for audit only.
+
+**Evaluator findings 1-4 bind every successor card that touches these files or this population:** (1) n_eff on the
+P30-usable mask, never on all OOF days; (2) Holm m fixed as a count before Stage 0, never "cells passing S0-2";
+(3) budget figures only as they are in code or an accepted ADR; (4) backlog 277 strips or allowlists `oof.parquet`
+columns (`v_*`, `k_*`, per-seed, `w`, `horizon_end_utc`) before any reuse. H-105/106/107 (PR #523) already apply 1-3.
+
+**Why the cells cannot pay, re-derived 2026-11-29 from the six `oof.parquet` files** (column projection `tf`, `side`,
+`year`, `gross`, `cost`, `net_read`, `cost_rt_bp`, `entry`, `base_dist`; no `v_*`/`k_*`/score column opened). These are
+learn-window (2012-17) descriptive figures read after this card's Stage 0 of record, so they change nothing above;
+K 0. R in bp is `base_dist / entry`; the round-trip share of cost is `cost_rt_bp / R_bp`.
+
+| Unit | Median R (bp) | Round trip (bp, era) | Cost per candidate (R) = round trip + swap/overshoot | Take-all gross (R) | Gross short / long |
+|---|---|---|---|---|---|
+| 15m | 10.8 | 8.57 | 0.950 = 0.839 + 0.112 | −0.001 | +0.006 / −0.008 |
+| 30m | 15.9 | 4.39 | 0.361 = 0.285 + 0.077 | −0.000 | +0.030 / −0.031 |
+| 1h | 23.2 | 4.39 | 0.245 = 0.192 + 0.052 | −0.002 | +0.051 / −0.055 |
+| 2h | 32.4 | 4.40 | 0.174 = 0.137 + 0.038 | +0.014 | +0.073 / −0.045 |
+| 4h | 46.2 | 4.37 | 0.127 = 0.095 + 0.032 | −0.000 | +0.088 / −0.088 |
+| 1d+1w | 120.6 | 4.27 | 0.054 = 0.034 + 0.020 | **+0.047** | **+0.064 / +0.030** |
+
+- At 15m-4h the side split is gold's 2012-15 fall (short +, long −, summing to 0). There is no two-sided gross to filter.
+- At 1d+1w **both sides are positive**, so the +0.047 R is not drift. It is the T2 bracket's convexity on daily paths
+  (gold trends over 10-20 sessions often enough that +2 R is reached more than a driftless path of the same R scale
+  allows). It is positive in 5 of 6 years (2014 −0.018 R). 1d carries it (+0.052 R, n 2,698); 1w is +0.015 R (n 446).
+- **Break-even at 1d+1w is the absence of cost, not an edge:** cost per candidate is small because R is about 120 bp
+  against a 4.3 bp round trip. Of the 0.054 R, 0.034 R is the 2012-17 era round trip and 0.020 R is swap and stop
+  overshoot.
+- **Sensitivity, not a gate (cost of record unchanged):** at today's measured gold round trip (GD-1's A1 gate, 1.1 bp)
+  the take-all 1d+1w net would be about +0.018 R per candidate and 15m-4h stays negative (−0.22 to −0.06 R). Gross
+  (0.047 R) is still below twice that cost (0.058 R), so rule 2 refuses a take-all 1d+1w arm. A cheaper cost of record
+  is route U4 (section 10): a new version, K +1, measured, never assumed.
 
 ## Sign-off
 
-- Research director: 2026-11-28 (rev 1); rev 2 the same day (quant F1-F10, owner cascade cells).
-- Quant-reviewer: rev 1 CHANGES (F1-F10), applied in rev 2; re-verify pending.
-- Evaluator: pending.
+- Research director: 2026-11-28 (rev 1); rev 2 the same day (quant F1-F10, owner cascade cells); closure record
+  (section 13) 2026-11-29.
+- Quant-reviewer: rev 1 CHANGES (F1-F10), applied in rev 2; **SIGNED** on re-verify of rev 2 (18998b55, 2026-11-28).
+- Evaluator: **SIGNED** 2026-11-28 with the Stage 0 of record (0 of 38 started, S0-3, K 0) and findings 1-4.
