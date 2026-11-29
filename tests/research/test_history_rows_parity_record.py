@@ -86,8 +86,47 @@ def test_code_oracle_record_passes_on_2000_decisions_per_native_timeframe():
     """sr-v4 card section 2: the stored history features equal the engine snapshot function (max abs diff <= 1e-9,
     same NaN mask) on >= 2,000 decisions per arm timeframe (scripts/research/history_replay_rows.py oracle)."""
     rec = json.loads((RECORD.parent / "oracle-2026-11-29.json").read_text())
+    # quant on #555: register_v0 refuses an oracle record without the rows file's sha and the feature version
+    assert rec["rows_file"] == "rows_native.parquet" and len(rec["rows_sha256"]) == 64
+    assert rec["feature_version"] == HR.engine_feature_version()
+    report = json.loads(RECORD.read_text())
+    assert rec["feature_version"] == report["feature_version"]
+    tfs = rec["timeframes"]
     native = {"1m", "5m", "15m"}
-    assert native <= set(rec)
+    assert native <= set(tfs)
     for tf in native:
-        assert rec[tf]["n"] >= 2000 and rec[tf]["max_abs_diff"] <= 1e-9 and rec[tf]["mask_differs"] == 0, tf
-        assert rec[tf]["pass"] is True
+        assert tfs[tf]["n"] >= 2000 and tfs[tf]["max_abs_diff"] <= 1e-9 and tfs[tf]["mask_differs"] == 0, tf
+        assert tfs[tf]["pass"] is True
+    assert rec["pass"] is True
+
+
+def test_vol_matched_history_stop_is_in_live_atr_units():
+    """Quant H1 on #542: per stop_usd arm, |median(stop / ATR14) in the vol-matched history rows - the median on the
+    live broker candidates| / live <= 0.25. Decision-time quantities only (scripts/research/history_replay_rows.py
+    volcheck); the recorded medians are re-checked here, and the record's L_REF is the frozen one. An arm that fails
+    is recorded `pass: false` and refused by the loader (fail closed, never loosened): Z1P at 0.257 on the 2026-11-29
+    record (142 live candidates)."""
+    rec = json.loads((RECORD.parent / "volmatch-2026-11-29.json").read_text())
+    assert rec["l_ref"] == HR.L_REF and rec["max_rel_diff"] == HR.VOLMATCH_MAX == 0.25
+    usd = [a for a in HR.CARD_C if a not in HR.ATR_STOP_ARMS]
+    assert set(usd) <= set(rec["arms"]) and len(usd) == 8
+    for arm in usd:
+        c = rec["arms"][arm]
+        assert c["history_n"] > 0 and c["live_n"] > 0, arm
+        rel = abs(c["history_median"] - c["live_median"]) / c["live_median"]
+        assert rel == pytest.approx(c["rel_diff"], rel=1e-12)
+        assert c["pass"] is (rel <= 0.25), (arm, c)
+    for arm in HR.ATR_STOP_ARMS:
+        assert rec["arms"][arm]["pass"] is None                      # reported, never vol-matched
+    assert {a for a in usd if not rec["arms"][a]["pass"]} == {"Z1P"}
+
+
+def test_candidate_bar_parity_is_recorded_for_every_card_arm(report):
+    """Quant L2 on #542 (descriptive, not a gate): the order columns' statistics on the bars each arm fires on."""
+    cb = report["candidate_bars"]
+    assert cb["descriptive"] is True
+    for broker in HR.PARITY_BROKERS:
+        assert set(cb["brokers"][broker]) == set(HR.CARD_C)
+        for arm, cell in cb["brokers"][broker].items():
+            order = [c for c in report["arms"][arm]["order"] if c != "side"]
+            assert set(cell["columns"]) == set(order), (broker, arm)

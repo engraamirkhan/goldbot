@@ -22,12 +22,23 @@ The contract:
   for every rollover held through (`rollover_nights`, triple Wednesday, server NY+7) at the DATED financing rate:
   FRED DTB3 as of the row's session-day start (asof_join on available_utc) plus the measured XAUUSD markup, on the
   decision-time price (`HistoryCosts`). Every row carries `cost_model_version`.
-- Stop, target and hold are the live engine's for the candidate (engine/exploration.py `_pending`): stop = risk_usd,
-  target = target_r x risk_usd (NO_TARGET_R for a pyramid arm), max_hold_s = (max_bars + 1) x tf.
-- Parity (C5). History rows count toward a live cell only per (broker, tf, column) that passed the Dukascopy vs
-  broker feature parity (`parity_stats`, report written by scripts/research/history_replay_rows.py --parity): the
-  loader masks every other column to NaN (the trainer's median imputation then makes it a constant the L2 fit gives
-  0 weight), and the structural pair always.
+- Stop, target and hold follow the live engine (engine/exploration.py `_pending`): target = target_r x stop,
+  max_hold_s = (max_bars + 1) x tf. Barriers are VOLATILITY-MATCHED (quant H1 on #542, sr-v4 card rev 4 section 2):
+  "History barriers of `stop_usd` arms are volatility-matched: k(t) = L_tf(t) / L_REF[tf]. L_tf(t) is the median ATR14
+  of the arm's decision bars over the 60 sessions before the decision (point in time). L_REF[tf] is the same statistic
+  on the broker stores at 2026-11-06 (mean of icm and vantage), frozen in code with its input sha. stop = stop_usd.k,
+  target = target_r.stop. The slippage prior and the commission are multiplied by k. The swap stays dated on the
+  decision price. ATR-stop arms (RBR15) have k = 1. The training target is unchanged: gross r2 R at mid, clipped
+  +-10 R. The literal-$ rows are one pre-declared sensitivity, reported and never selected." (`vol_level`, `vol_k`,
+  L_REF; the literal-$ rows carry LITERAL_COST_MODEL and the default loader refuses them.) Corrected by the quant on
+  #545: L_REF[tf] is the median ATR14 over EVERY session of the broker stores 2026-10-01..2026-11-06 (about 27
+  sessions, not 60), mean of icm and vantage (`ref_level`, L_REF_SESSIONS); the +-25 % acceptance test covers the
+  gap. A bar's session day is that of its open (`bar_session_day`).
+- Parity (C5). History rows count toward a live cell only per (tf, column) that passed the Dukascopy vs broker
+  feature parity at both brokers (`parity_stats`, scripts/research/history_replay_rows.py parity): the loader masks
+  every other column to NaN and the structural pair always. With `arm` it returns that arm's card order only. A
+  masked column is constant in a history-only fit (median imputation, 0 weight under L2); in a pooled live + history
+  fit it is NOT neutral: it is attenuated and confounded with the source, so pooled fits use the arm's order only.
 
 Market data, rows and the report's inputs stay local (~/tmp): never committed or published (ADR 0048).
 """
@@ -36,6 +47,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -65,7 +77,37 @@ from goldbot.research.exploration_data import (
 LEARN_FROM = pd.Timestamp("2010-01-01", tz="UTC")
 SEAL = pd.Timestamp("2018-01-01", tz="UTC")              # confirm 2018-25 starts here: nothing reaches it
 SOURCE = "history_replay:dukascopy"
-COST_MODEL_VERSION = "hr-r2-prior-v1"
+COST_MODEL_VERSION = "hr-r2-vm-v2"                       # sr-v4 rev 4/5: vol-matched barriers and $ priors
+LITERAL_COST_MODEL = "hr-r2-prior-v1"                    # literal-$ barriers: the pre-declared sensitivity only
+VOL_SESSIONS = 60                                         # sessions before the decision in L_tf(t)
+VOLMATCH_MAX = 0.25        # quant H1: |median history stop/ATR14 - live| / live per stop_usd arm, else the arm is refused
+ATR_STOP_ARMS: frozenset[str] = frozenset({"RBR15"})     # stops already in ATR/box units: k = 1
+# L_REF[tf] (quant correction on #545): the median ATR14 of the tf's decision bars over EVERY session of the broker
+# stores from L_REF_SESSIONS[0] to L_REF_SESSIONS[1] (inclusive, about 27 sessions; not 60), mean of icm and vantage.
+# Frozen; `scripts/research/history_replay_rows.py lref` recomputes it from the inputs whose sha256 are
+# L_REF_INPUT_SHA and refuses a difference
+L_REF_SESSIONS: tuple[str, str] = ("2026-10-01", "2026-11-06")
+L_REF: dict[str, float] = {
+    "15m": 6.962632177074553,
+    "1h": 14.758479884101652,
+    "1m": 1.5736798164114567,
+    "2h": 20.261919148118498,
+    "4h": 27.384457208438512,
+    "5m": 3.808336954243493,
+}
+L_REF_INPUT_SHA: dict[str, str] = {
+    "icm-demo_m1_2026-10.parquet": "290d486c56183edf06fc5c9bc9bd9971ecb8c417efb3e22e8381ffe45f785100",
+    "icm-demo_m1_2026-11.parquet": "314e3bfaef8d2ec03c96f35ccaa45e61d24e33b8a49bb74ccb1438e099f6b983",
+    "vantage-demo_m1_2026-10.parquet": "c53b6c35c5eb5a17c7b069ec233e83ba5b4331e94bfd54005ff6747dd048667c",
+    "vantage-demo_m1_2026-11.parquet": "0f07f16bb86e243018dd65896d64628ca091cf019bf377294035b3ed5276219e",
+}
+# the inputs' fingerprint (sha256 of the sorted name -> sha256 map above): what s_ref_sha256 in every manifest records
+REF_INPUTS_SHA256 = hashlib.sha256(json.dumps(L_REF_INPUT_SHA, sort_keys=True).encode()).hexdigest()
+# s_REF[tf] (quant on #555, for the rev-5 spread match k . s_REF . spread_dec / S60): the median 1m decision-time
+# quoted spread (ask_close - bid_close, the measure of spread_dec_usd and spread_s60_usd) over the L_REF_SESSIONS of the
+# broker stores, mean of icm and vantage. One measure for every tf (the quote is a 1m quantity), recorded per tf because
+# the trainer reads it per tf. Frozen; `history_replay_rows.py lref` recomputes it and refuses a difference
+S_REF: dict[str, float] = {"1m": 0.08000000000015461, "5m": 0.08000000000015461, "15m": 0.08000000000015461}
 STRUCTURAL_NAN: tuple[str, ...] = ("d1_atr_ratio_14_100", "d1_rv_ratio")
 INPUTS_38: tuple[str, ...] = tuple(c for c in sr.INPUTS if c not in STRUCTURAL_NAN)
 # the registry features that produce the 39 sr-v2 market columns (fs-v1's lists, tested equal to the full snapshot)
@@ -79,7 +121,7 @@ ROW_COLS: tuple[str, ...] = ("candidate_id", "arm", "tf", "native", "side", "dec
                              "stop_dist", "target_dist", "max_hold_s", "horizon_end_utc")
 LABEL_COLS: tuple[str, ...] = ("label_exit_utc", "label_sim_r", "label_mid_r", "label_barrier", "entry_price",
                                "exit_price", "entry_charge_usd", "exit_charge_usd", "swap_usd", "dtb3_pct",
-                               "cost_model_version")
+                               "spread_paid_usd", "cost_model_version")
 
 
 class WindowBreach(RuntimeError):
@@ -96,6 +138,13 @@ def assert_sealed(rows: pd.DataFrame) -> None:
     if (dec < LEARN_FROM).any() or (dec >= SEAL).any():
         raise WindowBreach(f"a history row decided outside learn [{LEARN_FROM.date()}, {SEAL.date()}): "
                            f"{dec.min()} .. {dec.max()}")
+    if "max_hold_s" in rows.columns and "horizon_end_utc" in rows.columns:
+        # quant M2a: never trust a stored horizon; recompute it from decision + MAX_SEND_DELAY + max_hold_s
+        again = sr.horizon_end(rows)
+        stored = pd.DatetimeIndex(pd.to_datetime(rows["horizon_end_utc"], utc=True))
+        if bool(np.asarray(stored < again).any()) or bool(np.asarray(again >= SEAL).any()):
+            raise WindowBreach("a history row's stored horizon_end_utc is earlier than decision + delay + max_hold_s, "
+                               f"or that horizon reaches {SEAL.date()}")
     for col in ("horizon_end_utc", "label_exit_utc"):
         if col not in rows.columns:
             raise WindowBreach(f"history rows without {col}: the seal cannot be checked")
@@ -208,6 +257,109 @@ def concat_rows(frames: list[pd.DataFrame], columns: list[str] | tuple[str, ...]
     return pd.concat(kept, ignore_index=True) if kept else pd.DataFrame(columns=list(columns))
 
 
+# ---------------------------------------------------------------------------------------------- vol-matching (H1)
+def atr14_bars(db: pd.DataFrame) -> np.ndarray:
+    """ATR14 ($) of decision bars on mid prices (features.technical.atr, the engine's atr14)."""
+    from goldbot.features.technical import atr
+    return atr(mid(db).reset_index(drop=True), 14).to_numpy(dtype=float)
+
+
+def bar_session_day(db: pd.DataFrame) -> np.ndarray:
+    """The session day of each bar's open (`ts_utc`): a bar whose nominal close passes the 17:00 New York roll (the
+    Friday 20:00 2h bar, closing at 22:00 on a market shut at 21:00) belongs to the session it traded in, never to a
+    Saturday."""
+    from goldbot.research.history_replay import session_day
+    return np.asarray(session_day(utc_index(db["ts_utc"])).astype("datetime64[D]"))
+
+
+def ref_spread(b1: pd.DataFrame, first_day: str, last_day: str) -> tuple[float, int]:
+    """The median 1m quoted spread (ask_close - bid_close, the decision-time quote) of every session day in
+    [first_day, last_day]; with the session count."""
+    sp = (b1["ask_close"] - b1["bid_close"]).to_numpy(dtype=float)
+    day = bar_session_day(b1)
+    sel = np.isfinite(sp) & (day >= np.datetime64(first_day)) & (day <= np.datetime64(last_day))
+    return float(np.median(sp[sel])), int(len(np.unique(day[sel])))
+
+
+def ref_level(db: pd.DataFrame, first_day: str, last_day: str) -> tuple[float, int]:
+    """The median ATR14 of the decision bars of every session day in [first_day, last_day]; with the session count."""
+    a = atr14_bars(db)
+    day = bar_session_day(db)
+    sel = np.isfinite(a) & (day >= np.datetime64(first_day)) & (day <= np.datetime64(last_day))
+    return float(np.median(a[sel])), int(len(np.unique(day[sel])))
+
+
+STALE_QUOTE = pd.Timedelta(minutes=5)     # a decision's quote is at most 5 minutes old (sr_v4 ruling 1, #555)
+
+
+def decision_quotes(bars_1m: pd.DataFrame, decisions: pd.DatetimeIndex) -> tuple[np.ndarray, np.ndarray]:
+    """(spread_dec_usd, price_dec) of the last 1m bar available at each decision (ask_close - bid_close, their mean),
+    through `asof_join` on max(visible_at, available_utc), at most STALE_QUOTE old: the rule of
+    `sr_v4.decision_quotes` (#555), so history and the forward read take the same quote. NaN where none qualifies
+    (a stale quote): the caller excludes and counts the row."""
+    eff = utc_index(bars_1m["visible_at"])
+    if "available_utc" in bars_1m.columns:
+        eff = pd.DatetimeIndex(np.maximum(epoch_ns(eff), epoch_ns(utc_index(bars_1m["available_utc"]))), tz="UTC")
+    right = pd.DataFrame({"available_utc": eff,
+                          "q_spread": (bars_1m["ask_close"] - bars_1m["bid_close"]).to_numpy(float),
+                          "q_mid": ((bars_1m["ask_close"] + bars_1m["bid_close"]) / 2).to_numpy(float)})
+    left = pd.DataFrame({"ts_utc": pd.DatetimeIndex(decisions), "_pos": np.arange(len(decisions))})
+    got = asof_join(left, right, tolerance=STALE_QUOTE).sort_values("_pos")
+    return got["q_spread"].to_numpy(float), got["q_mid"].to_numpy(float)
+
+
+def trailing_session_median(values: np.ndarray, day: np.ndarray, decisions: pd.DatetimeIndex, *, sessions: int,
+                            min_sessions: int) -> tuple[np.ndarray, np.ndarray]:
+    """Per decision, the median of `values` (one per bar, `day` its session day, bars in time order) over the
+    `sessions` session days strictly before the decision's session day; (level, sessions used), NaN below
+    `min_sessions`. Point in time: every bar read closed before the decision's session started."""
+    from goldbot.research.history_replay import session_day
+    ok = np.isfinite(values)
+    days, bounds = np.unique(day[ok], return_index=True)           # bars in time order: each day is contiguous
+    vals = values[ok]
+    ends = np.append(bounds[1:], len(vals))
+    dec_day = np.asarray(session_day(pd.DatetimeIndex(decisions)).astype("datetime64[D]"))
+    pos = np.searchsorted(days, dec_day, side="left")
+    level = np.full(len(dec_day), np.nan)
+    used = np.minimum(pos, sessions).astype(np.int64)
+    cache: dict[int, float] = {}
+    for i, q in enumerate(pos):
+        if q < min_sessions:
+            continue
+        q = int(q)
+        if q not in cache:
+            cache[q] = float(np.median(vals[bounds[q - min(q, sessions)]:ends[q - 1]]))
+        level[i] = cache[q]
+    return level, used
+
+
+def vol_level(db: pd.DataFrame, decisions: pd.DatetimeIndex, *, sessions: int = VOL_SESSIONS,
+              min_sessions: int | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """L_tf(t): the median ATR14 of the decision bars in the `sessions` session days before each decision's session
+    day (point in time: every such bar closed, and its ATR read only earlier bars, before the decision). Returns
+    (level, sessions used); NaN where fewer than `min_sessions` (default `sessions`) session days precede."""
+    return trailing_session_median(atr14_bars(db), bar_session_day(db), decisions, sessions=sessions,
+                                   min_sessions=sessions if min_sessions is None else min_sessions)
+
+
+def spread_s60(b1: pd.DataFrame, decisions: pd.DatetimeIndex, *, sessions: int = VOL_SESSIONS) -> np.ndarray:
+    """`spread_s60_usd` (quant on #555, for the rev-5 spread match k . s_REF . spread_dec / S60): the median 1m
+    decision-time quoted spread (ask_close - bid_close, the measure of `spread_dec_usd`) over the `sessions` session
+    days strictly before the decision's session day. NaN with fewer sessions."""
+    spread = (b1["ask_close"] - b1["bid_close"]).to_numpy(dtype=float)
+    return trailing_session_median(spread, bar_session_day(b1), decisions, sessions=sessions,
+                                   min_sessions=sessions)[0]
+
+
+def vol_k(arm: str, tf: str, level: np.ndarray) -> np.ndarray:
+    """k(t) = L_tf(t) / L_REF[tf] for a `stop_usd` arm; 1 for an ATR-stop arm (ATR_STOP_ARMS)."""
+    if arm in ATR_STOP_ARMS:
+        return np.ones(len(level))
+    if tf not in L_REF:
+        raise KeyError(f"no frozen L_REF for {tf}: history barriers cannot be volatility-matched")
+    return np.asarray(level, dtype=float) / L_REF[tf]
+
+
 # ---------------------------------------------------------------------------------------------- r2 labels
 class HistoryCosts(FrozenRecord):
     """The dated r2 cost priors of a 2010-17 row (no measured costs exist then)."""
@@ -218,6 +370,7 @@ class HistoryCosts(FrozenRecord):
     markup_short_pct: float = Field(0.74, ge=0)
     server_tz: str = "NY+7"
     triple_weekday: int = 2
+    cost_model: str = COST_MODEL_VERSION                     # LITERAL_COST_MODEL for the literal-$ sensitivity
 
     def version(self) -> str:
         body = json.dumps({"prior": self.prior_usd, "comm": self.commission_rt_per_oz, "ml": self.markup_long_pct,
@@ -225,7 +378,9 @@ class HistoryCosts(FrozenRecord):
                            "dtb3": hashlib.sha256(np.ascontiguousarray(
                                self.dtb3[["rate_pct"]].to_numpy(float)).tobytes()).hexdigest()[:12]},
                           sort_keys=True)
-        return f"{COST_MODEL_VERSION}:{hashlib.sha256(body.encode()).hexdigest()[:12]}"
+        if self.cost_model == COST_MODEL_VERSION:
+            body += json.dumps({"l_ref": L_REF, "l_ref_sha": L_REF_INPUT_SHA}, sort_keys=True)
+        return f"{self.cost_model}:{hashlib.sha256(body.encode()).hexdigest()[:12]}"
 
     def rate_pct(self, at: pd.DatetimeIndex) -> np.ndarray:
         """DTB3 (% a year) as of each instant, joined on availability only (NaN before the first publication)."""
@@ -233,14 +388,18 @@ class HistoryCosts(FrozenRecord):
         got = asof_join(left, self.dtb3[["available_utc", "rate_pct"]]).sort_values("_pos")
         return got["rate_pct"].to_numpy(dtype=float)
 
-    def model(self, *, start: pd.Timestamp, price: float, rate_pct: float) -> ReplayCostsV2:
-        """The r2 model of one row: priors on every leg, the dated swap at the row's own price."""
+    def model(self, *, start: pd.Timestamp, price: float, rate_pct: float, k: float = 1.0) -> ReplayCostsV2:
+        """The r2 model of one row: the slippage prior on every leg and the commission, both x k (the row's volatility
+        match; 1 for the literal-$ sensitivity), the dated swap at the row's own price (never scaled)."""
+        if not (np.isfinite(k) and k > 0):
+            raise ValueError(f"vol-match k {k} is not a finite positive number")
         night = price * 100.0 / 100.0 / 365.0                 # $/lot/night per 1 % a year (100 oz lots)
         swap = SwapSpec(long_usd_per_lot=-night * (rate_pct + self.markup_long_pct),
                         short_usd_per_lot=night * (rate_pct - self.markup_short_pct),
                         triple_weekday=self.triple_weekday, server_tz=self.server_tz)
         return ReplayCostsV2(broker="history", version=self.version(), effective_utc=start - pd.Timedelta(1, "ns"),
-                             prior_usd=self.prior_usd, commission_rt_per_oz=self.commission_rt_per_oz, swap=swap)
+                             prior_usd=self.prior_usd * k, commission_rt_per_oz=self.commission_rt_per_oz * k,
+                             swap=swap)
 
 
 def label_rows(bars_1m: pd.DataFrame, rows: pd.DataFrame, costs: HistoryCosts) -> pd.DataFrame:
@@ -271,7 +430,9 @@ def label_rows(bars_1m: pd.DataFrame, rows: pd.DataFrame, costs: HistoryCosts) -
         k1 = int(np.searchsorted(ts, (deadline + LABEL_SLACK).value, side="right"))
         if k0 >= len(b):
             continue
-        m = costs.model(start=starts[i], price=float(close_mid[known]), rate_pct=float(rates[i]))
+        m = costs.model(start=starts[i], price=float(close_mid[known]), rate_pct=float(rates[i]),
+                        k=float(r.get("vol_k", 1.0)))
+        spread_paid = float(b["ask_open"].iloc[k0] - b["bid_open"].iloc[k0])     # raw Dukascopy spread at entry
         rep = replay_label_v2(b.iloc[k0:k1], side=int(r["side"]), decision_utc=decision,
                               stop_dist=float(r["stop_dist"]), target_dist=float(r["target_dist"]),
                               max_hold_s=int(r["max_hold_s"]), tf=str(r["tf"]), costs=m, entry_delay_s=delay)
@@ -284,7 +445,7 @@ def label_rows(bars_1m: pd.DataFrame, rows: pd.DataFrame, costs: HistoryCosts) -
                 - rep.sim_r * float(r["stop_dist"]))
         out.append((r["candidate_id"], pd.Timestamp(rep.exit_utc), rep.sim_r, rep.mid_r, rep.barrier,
                     rep.entry_price, rep.exit_price, rep.entry_charge_usd, rep.exit_charge_usd,
-                    max(0.0, round(swap, 12)), float(rates[i]), m.version))
+                    max(0.0, round(swap, 12)), float(rates[i]), spread_paid, m.version))
     res = pd.DataFrame(out, columns=cols)
     if len(res):
         res["label_exit_utc"] = pd.to_datetime(res["label_exit_utc"], utc=True)
@@ -305,6 +466,9 @@ PARITY_BROKERS: tuple[str, ...] = ("icm", "vantage")       # a column passes onl
 # frozen column count c (side included). card_inputs = c + 1 (the intercept), never 0. F1A dropped (c 0), RB1H dropped
 CORE_12: tuple[str, ...] = ("side", "tsmom_score", "dist_vwap48_atr", "rv_ratio", "er_30", "bb_z_20", "ret_16",
                             "ret_96", "donchian_pos_20", "adx14", "compression_8_96", "min_since_london_open")
+# columns kept out of every order whatever the report says, with the reason (quant L2 on #542)
+ORDER_EXCLUDED: dict[str, str] = {"vol_of_vol_60": "passes icm 1m on the edge (level 0.092 sd, sd ratio 1.194); needs a "
+                                                   "longer parity window (quant L2, #542)"}
 CARD_C: dict[str, int] = {"Z1P": 6, "Z2P": 7, "Z9D": 6, "Z10D": 6, "Z5P": 6, "Z3D": 5, "S1B": 5, "S1A": 3, "RBR15": 2}
 
 
@@ -382,7 +546,7 @@ def arm_order(report: dict[str, Any], arm: str, tf: str) -> dict[str, Any]:
     from goldbot.research.sr_v3 import P30_REST
     c = CARD_C.get(arm, 0)
     ok = passing_at_all_brokers(report, tf) | {"side"}
-    candidates = [x for x in (*CORE_12, *P30_REST) if x not in STRUCTURAL_NAN]
+    candidates = [x for x in (*CORE_12, *P30_REST) if x not in STRUCTURAL_NAN and x not in ORDER_EXCLUDED]
     order = [x for x in candidates if x in ok][:c]
     last = candidates.index(order[-1]) if order else -1
     return {"tf": tf, "c": c, "card_inputs": card_inputs(arm), "order": order, "served_c": len(order),
@@ -403,6 +567,14 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def ref_fields() -> dict[str, Any]:
+    """The frozen references every manifest carries (names the sr-v4 trainer reads): s_ref per tf, s_ref_sha256, and
+    L_REF with its sessions and input sha."""
+    return {"s_ref": dict(S_REF), "s_ref_sha256": REF_INPUTS_SHA256, "l_ref": dict(L_REF),
+            "l_ref_sha256": REF_INPUTS_SHA256,
+            "l_ref_sessions": list(L_REF_SESSIONS), "l_ref_input_sha": dict(L_REF_INPUT_SHA)}
+
+
 def write_rows(rows: pd.DataFrame, out_dir: Path, *, name: str, meta: dict[str, Any]) -> Path:
     """`rows` to <out_dir>/<name>.parquet (atomic) with <name>.json: sha256, counts per arm x tf, the seal."""
     assert_sealed(rows)
@@ -414,39 +586,70 @@ def write_rows(rows: pd.DataFrame, out_dir: Path, *, name: str, meta: dict[str, 
     counts = ({f"{a}|{t}": int(n) for a, t, n in rows.groupby(["arm", "tf"]).size().reset_index().itertuples(index=False)}
               if len(rows) else {})
     man = {**meta, "file": p.name, "sha256": _sha256(p), "rows": len(rows), "source": SOURCE,
-           "seal": {"from": str(LEARN_FROM), "before": str(SEAL)}, "cost_model": COST_MODEL_VERSION,
-           "replay_version": REPLAY_V2, "structural_nan": list(STRUCTURAL_NAN),
+           "seal": {"from": str(LEARN_FROM), "before": str(SEAL)}, "cost_model": meta.get("cost_model", COST_MODEL_VERSION),
+           "replay_version": REPLAY_V2, "structural_nan": list(STRUCTURAL_NAN), **ref_fields(),
            "counts": counts}
     (out_dir / f"{name}.json").write_text(json.dumps(man, indent=1, sort_keys=True, default=str))
     return p
 
 
-def load_history_rows(rows_dir: Path | str, *, broker: str, parity: Path | str, arm: str | None = None,
-                      tf: str | None = None, names: tuple[str, ...] = ("rows_native", "rows_variants")) -> pd.DataFrame:
-    """History rows for one broker's per-arm filter, in self_retrain's row shape (`design` reads them): the file's
-    sha256 checked against its manifest, the seal re-asserted, STRUCTURAL_NAN and every column that did not pass
-    parity at the row's timeframe at this broker AND at every PARITY_BROKERS broker (the card: "at both brokers")
-    set to NaN (attrs["masked"] names them per tf). Columns follow
+def load_history_rows(rows_dir: Path | str, *, broker: str, parity: Path | str, expected_sha: Mapping[str, str],
+                      arm: str | None = None, tf: str | None = None,
+                      cost_model: str = COST_MODEL_VERSION, volmatch: Path | str | None = None) -> pd.DataFrame:
+    """History rows for one broker's per-arm filter, in self_retrain's row shape (`design` reads them). Training rows
+    only: never out of sample, never evidence.
+
+    Provenance (quant M2 on #542): only the files named in `expected_sha` (name -> sha256, pinned by the fit's
+    manifest) are read, and a file whose bytes differ is refused; the manifest's feature_version must equal the parity
+    report's, its replay_version must be r2 and its cost model must start with `cost_model` (the literal-$
+    sensitivity is read only by naming LITERAL_COST_MODEL). The seal is re-asserted with the horizon recomputed.
+    Only the sr-v4 card arms (CARD_C) are returned (F1A, RB1H dropped). A timeframe with no column passing parity at
+    both brokers (4h) is refused. Masking: STRUCTURAL_NAN and every column that did not pass at this broker and at
+    every PARITY_BROKERS broker are NaN (attrs["masked"] per tf); with `arm`, only that arm's card order
+    (`arm_order`) is returned and every other feature column is dropped (attrs["order"] per tf). Columns follow
     self_retrain.load_rows: arm_id, tf, side, decision_utc, session_day, max_hold_s, label_sim_r, label_mid_r,
-    label_exit_utc, plus `source` and `broker`. Training rows only: never out of sample, never evidence."""
+    label_exit_utc, plus `source` and `broker`."""
     d = Path(rows_dir)
     p_par = Path(parity)
     if not p_par.exists():
         raise FileNotFoundError(f"no parity report at {p_par}: history rows are not admitted without one (quant C5)")
     report = json.loads(p_par.read_text())
+    # quant H1 acceptance: a stop_usd arm whose vol-matched history stop is not in live ATR units (volmatch record,
+    # `history_replay_rows.py volcheck`) is refused; the literal-$ sensitivity is never matched and needs no record
+    failed_vm: set[str] = set()
+    if cost_model == COST_MODEL_VERSION:
+        if volmatch is None or not Path(volmatch).exists():
+            raise FileNotFoundError("no volmatch record: vol-matched history rows are not admitted without one (H1)")
+        vm = json.loads(Path(volmatch).read_text())
+        failed_vm = {a for a, c in vm.get("arms", {}).items() if c.get("pass") is False}
+        unjudged = {a for a in CARD_C if a not in ATR_STOP_ARMS and a not in vm.get("arms", {})}
+        failed_vm |= unjudged
+    if not expected_sha:
+        raise ValueError("expected_sha is empty: the fit must pin the sha256 of every rows file it reads")
     frames = []
-    for name in names:
+    for name, want in expected_sha.items():
         p, man = d / f"{name}.parquet", d / f"{name}.json"
-        if not p.exists():
-            continue
+        if not p.exists() or not man.exists():
+            raise FileNotFoundError(f"{name}: pinned by the fit but not under {d}")
+        got = _sha256(p)
         meta = json.loads(man.read_text())
-        if meta.get("sha256") != _sha256(p):
-            raise ValueError(f"{p.name}: sha256 differs from its manifest: refused")
+        if got != want or meta.get("sha256") != got:
+            raise ValueError(f"{p.name}: sha256 {got[:12]} is not the pinned {str(want)[:12]}: refused")
+        if meta.get("feature_version") != report.get("feature_version"):
+            raise ValueError(f"{p.name}: feature_version {meta.get('feature_version')!r} is not the parity report's "
+                             f"{report.get('feature_version')!r}")
+        if meta.get("replay_version") != REPLAY_V2:
+            raise ValueError(f"{p.name}: replay_version {meta.get('replay_version')!r} is not {REPLAY_V2}")
+        if not str(meta.get("cost_model", "")).startswith(cost_model):
+            raise ValueError(f"{p.name}: cost model {meta.get('cost_model')!r} is not {cost_model}")
         frames.append(pd.read_parquet(p))
-    if not frames:
-        raise FileNotFoundError(f"no history rows under {d}")
     rows = pd.concat(frames, ignore_index=True)
+    rows = rows[rows["arm"].isin(set(CARD_C) - failed_vm)]
     if arm is not None:
+        if arm not in CARD_C:
+            raise ValueError(f"{arm} is not an sr-v4 card arm")
+        if arm in failed_vm:
+            raise ValueError(f"{arm}: vol-matched history stop not in live ATR units (H1 acceptance failed): refused")
         rows = rows[rows["arm"] == arm]
     if tf is not None:
         rows = rows[rows["tf"] == tf]
@@ -455,19 +658,31 @@ def load_history_rows(rows_dir: Path | str, *, broker: str, parity: Path | str, 
         rows[c] = pd.to_datetime(rows[c], utc=True)
     assert_sealed(rows)
     masked: dict[str, list[str]] = {}
+    orders: dict[str, list[str]] = {}
     for t in sorted(rows["tf"].astype(str).unique()):
         ok = (passing_columns(report, broker, t) & passing_at_all_brokers(report, t)) - set(STRUCTURAL_NAN)
+        if not ok:
+            raise ValueError(f"{t}: no column passed parity at both brokers: history rows at {t} are refused")
         drop = sorted(c for c in sr.FEATURES if c not in ok)
         rows.loc[rows["tf"] == t, drop] = np.nan
         masked[t] = drop
+        if arm is not None:
+            orders[t] = [c for c in arm_order(report, arm, t)["order"] if c in ok or c == "side"]
+    if arm is not None:
+        keep = {c for o in orders.values() for c in o}
+        rows = rows.drop(columns=[c for c in sr.FEATURES if c not in keep])
+        for t, o in orders.items():
+            rows.loc[rows["tf"] == t, [c for c in keep if c not in o and c != "side"]] = np.nan
     rows = rows.rename(columns={"arm": "arm_id"})
     rows["source"] = SOURCE
     rows["broker"] = broker
     rows["is_control"] = False
     rows.attrs["masked"] = masked
+    rows.attrs["order"] = orders
+    rows.attrs["volmatch_refused"] = sorted(failed_vm)
     return rows.sort_values(["decision_utc", "candidate_id"]).reset_index(drop=True)
 
 
-__all__ = ["COST_MODEL_VERSION", "INPUTS_38", "LEARN_FROM", "PARITY_SPEC", "SEAL", "SOURCE", "STRUCTURAL_NAN",
+__all__ = ["ATR_STOP_ARMS", "COST_MODEL_VERSION", "L_REF", "LITERAL_COST_MODEL", "ORDER_EXCLUDED", "INPUTS_38", "LEARN_FROM", "PARITY_SPEC", "SEAL", "SOURCE", "STRUCTURAL_NAN",
            "HistoryCosts", "WindowBreach", "assert_sealed", "engine_feature_version", "engine_row", "engine_rows",
-           "label_bars", "label_rows", "arm_order", "arm_parity", "card_inputs", "concat_rows", "drop_short_memory", "memory_of", "passing_at_all_brokers", "load_history_rows", "parity_stats", "passing_columns", "write_rows"]
+           "label_bars", "label_rows", "arm_order", "arm_parity", "atr14_bars", "card_inputs", "decision_quotes", "ref_fields", "ref_spread", "spread_s60", "trailing_session_median", "vol_k", "vol_level", "concat_rows", "drop_short_memory", "memory_of", "passing_at_all_brokers", "load_history_rows", "parity_stats", "passing_columns", "write_rows"]

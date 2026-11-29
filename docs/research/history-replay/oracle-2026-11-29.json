@@ -1,20 +1,26 @@
 {
- "15m": {
-  "mask_differs": 0,
-  "max_abs_diff": 0.0,
-  "n": 2000,
-  "pass": true
- },
- "1m": {
-  "mask_differs": 0,
-  "max_abs_diff": 0.0,
-  "n": 2000,
-  "pass": true
- },
- "5m": {
-  "mask_differs": 0,
-  "max_abs_diff": 0.0,
-  "n": 2000,
-  "pass": true
+ "feature_version": "f-2c6ea5635b",
+ "pass": true,
+ "rows_file": "rows_native.parquet",
+ "rows_sha256": "88be76282070c2d3f486d75b4606978486853e974c571d533d9137d6709a0b7b",
+ "timeframes": {
+  "15m": {
+   "mask_differs": 0,
+   "max_abs_diff": 0.0,
+   "n": 2000,
+   "pass": true
+  },
+  "1m": {
+   "mask_differs": 0,
+   "max_abs_diff": 0.0,
+   "n": 2000,
+   "pass": true
+  },
+  "5m": {
+   "mask_differs": 0,
+   "max_abs_diff": 0.0,
+   "n": 2000,
+   "pass": true
+  }
  }
 }
