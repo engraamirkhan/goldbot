@@ -307,7 +307,7 @@ def oracle(a: argparse.Namespace) -> None:
         res[str(tf)] = {"n": len(j), "max_abs_diff": worst, "mask_differs": masks,
                         "pass": len(j) >= min(a.oracle_n, len(g)) and worst <= 1e-9 and masks == 0}
         print(f"oracle {tf}: {res[str(tf)]}", flush=True)
-    (Path(a.out) / "oracle.json").write_text(json.dumps(res, indent=1, sort_keys=True))
+    (Path(a.out) / "oracle.json").write_text(json.dumps(res, indent=1, sort_keys=True) + "\n")
 
 
 def _ref_job(job: tuple[str, list[int]]) -> pd.DataFrame:

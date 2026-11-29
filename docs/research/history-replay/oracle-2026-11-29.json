@@ -1,0 +1,20 @@
+{
+ "15m": {
+  "mask_differs": 0,
+  "max_abs_diff": 0.0,
+  "n": 2000,
+  "pass": true
+ },
+ "1m": {
+  "mask_differs": 0,
+  "max_abs_diff": 0.0,
+  "n": 2000,
+  "pass": true
+ },
+ "5m": {
+  "mask_differs": 0,
+  "max_abs_diff": 0.0,
+  "n": 2000,
+  "pass": true
+ }
+}
