@@ -5,6 +5,11 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- Research plan of 2026-11-29 (72 h, research director): rule 1 (a)-(c) with numbers; the sr-v3 take-all
+  gross/cost per unit re-derived from the learn OOF files; why 1d+1w is near break-even (cost small, bracket convexity,
+  not drift; still below rule 2 at today's cost); U2 pooled body ranked first of H-105/106/107; U1/U3 close at Stage 0;
+  H-104 closed (0/38, S0-3); D-12-xt (#525) then a store rebuild (store keys include `goldbot/config.py`; disk 97 %
+  full) before any pooled Stage 0. Live candidates: still empty; GD-1 and U2 listed as nearest. K unchanged.
 - 2026-11-28 SEQ-1 / RL-X1 on the frozen exits and cost of record (PR #489 after D-3 / D-4 merged):
   `learn_labels.load_learn` reads only rows stamped with the D-4 exit freeze xt-v1 (`NotExitFreeze` otherwise) and
   `xt_keys` resolves the one xt-v1 partition per learn year; with `costs` (`sr_v3_store.cost_table(manifest)`) every

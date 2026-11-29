@@ -5,6 +5,70 @@ Rewritten 2026-10-30 (cycle 2, same day) by the research director, base `48768fd
 `660d2db2:docs/research/research-plan.md`. Their answers stand unless a row below changes them. Kill-rule amendments
 cite `prereg-amendment-2026-10-30-kill-rules.md` (A1-A4 signed with conditions 10-30; A5 draft).
 
+## 0. Plan of 2026-11-29 (72 h, research director; governs over every section below where they differ)
+
+Base `ee121dbe`. Aims of record: ADR 0106 (survival, then consistency, then return). Nothing below loosens a rail.
+
+**Rule 1, with numbers.**
+- (a) Leaks: last week's demo net was +£46.33: GD-1 +£55.74, learning cohort −£9.41 (performance-analyst weekly book).
+  No single cause above 20 % of a loss is open. Random controls are replay-only since #424, so broker-filled controls
+  no longer bleed.
+- (b) What earns: only GD-1 (gold daily A1, Asia long, round trip about 0.55 bp, no swap) is positive. It is not yet
+  above its random twin, and its first gate is the 40-fill cost read (N2, about 2026-12-23). No arm beats its twin.
+- (c) The owner's method: box break+close is gross +0.030 R and net −0.297 R at 15m (R-15, n 5,684), and net −0.20 to
+  −0.29 R at 15m-4h in 2018-25 (H-80 R2). The red-box replay closed STOP at 1h and 4h
+  (`prereg-2026-11-24-rb-history.md` §10). The gap is cost, not entries.
+- **Re-derived this cycle** from the six sr-v3 `oof.parquet` files (H-104 §13): take-all gross per candidate is 0.00 R
+  at 15m-4h and +0.047 R at 1d+1w. Cost per candidate is 0.95 / 0.36 / 0.25 / 0.17 / 0.13 / 0.054 R. The loss is the
+  cost.
+
+**Why 1d+1w is near break-even.** R is about 120 bp at 1d against a 4.3 bp era round trip, so cost per candidate is
+only 0.054 R (0.034 round trip + 0.020 swap and overshoot). Both sides carry positive gross (short +0.064, long
++0.030), so this is bracket convexity on trending daily paths, not drift. At today's ≤ 1.1 bp round trip it would be
+about +0.018 R a candidate: still below rule 2 (gross 0.047 < 2 × 0.029). No learner can filter it today, because
+P30 has no usable 1d+1w row.
+
+**Is 4h/1d/multi-instrument pooling the best bet? Partly.**
+- Pooling buys power, not gross. It is powered only at 15m-1h (U2 confirm power 0.98 / 0.88 / 0.75). That is where
+  gold's gross is zero, so a pooled pass is FX evidence and can only veto gold.
+- At 4h and 1d+1w, pooled confirm n_eff is 290 / 39 (power 0.07 / below the floor).
+- So: pooling is the only powered history route, and slow units are the only place where cost leaves room. No route
+  joins the two inside ADR 0085 today.
+- **The fastest route to a demo-tradable model family is U2 (G-cw on the pooled body at measured FX cost).** Earliest
+  steps: Stage 0 on 2026-12-30 (P3), Stage L within 7 days, then the batched confirm. A pass licenses a
+  learning-class demo arm with a twin, never real money. Expected £1-3/day; prior 4 %.
+
+**Ranked 72 h actions.**
+1. Land PR #525 (D-12-xt, P2): CI fixed 2026-11-29. The day it merges, the data-engineer prunes the stale-key
+   dl-v1/fs-v1 partitions and rebuilds the 15m-1w learn store. The disk is 97 % full, and the store keys include
+   `goldbot/config.py`, which #525 changes. Pooled Stage 0 (label-blind) runs the same day.
+2. Merge PR #521: H-104 is closed, 0 of 38 cells started (S0-3), K 0, and both signatures are on the PR.
+3. Evaluator Stage 0 of record for U1 and U3 (PR #523, quant SIGNED), both by 2026-12-04. Both are predicted to close
+   UNTESTABLE the same day. U2 waits for P1-P4.
+4. Protect GD-1. Its gates are unchanged: N2 at 40 fills (round trip ≤ 1.1 bp), N6 at 120 fills, N7 at 250 fills.
+5. Not started (rule 2 refuses it): a take-all or rule-only 1d+1w arm at today's cost (gross/cost 1.6 < 2).
+   - The lever is a measured gold cost of record (H-104 U4): a new version, K +1 for any read under it.
+   - It is carded only when a cell with gross ≥ 2 × measured cost exists.
+
+**Live lines (at most 5).**
+
+| # | Line | Owner | Budget / kill | Date | £/day it targets |
+|---|---|---|---|---|---|
+| 1 | GD-1 gold daily on demo (`prereg-2026-11-20-gold-daily.md`) | research director (performance-analyst reads) | N2 round trip ≤ 1.1 bp at 40 fills, else off that day; N6 mean net > −4 bp at 120; N7 ≥ +3.5 bp and above its twin at 250 | ≈ 2026-12-23 / 2027-02-19 / 2027-05-18 | demo +£55.74 last week (not above its twin); about £2-5/day if N7 holds |
+| 2 | U2 / H-106 G-cw on the pooled body, 15m/30m/1h (PR #523) | ml-researcher (fit), evaluator (read) | 0 K now, worst case 6; P1-P4 by 2027-01-31, else UNTESTABLE; Stage L NULL closes the cell | Stage 0 ≤ 2026-12-30 | £1-3/day (FX); about £0 on gold |
+| 3 | D-12-xt + store rebuild (enabler for 2, P1/P2) | data-engineer | #525 green and merged; rebuild the day it merges | ≤ 2026-12-04 | enabler |
+| 4 | U2 FX cost probes, P3 (amendment of 2026-11-28) | microstructure-researcher | fill cut-off 2026-12-22; fewer than 30 fills at a broker in every session keeps a pair `prior` | P3 2026-12-30 | enabler |
+| 5 | empty: opens only for a cell with gross ≥ 2 × measured cost and power ≥ 0.5 | — | — | — | — |
+
+**Closed or closing (not re-run, widened or renamed).**
+- H-104 zoo-v2 / SEQ-1 / RL-X1 / agg-v1 / CAS on gold: UNTESTABLE, 2026-11-28 (S0-3).
+- U1 forward window: closure at Stage 0, by 2026-12-04. It cannot be powered before 2044 at 15m.
+- U3 deep daily: closure at Stage 0, by 2026-12-04. The pooled 1973-98 FX variant is not registered.
+- EVIDENCE-RB-HISTORY: STOP at 1h and 4h.
+- sr-v3 gold L-cw/B8: intercept-only at every unit, keep 0 at 15m-4h.
+
+K: unchanged by this plan (0 booked). See `hypotheses.md` and the registry.
+
 ## 0a. Audit 2026-11-15: why everything fails (governs over sections 1-4 where they differ)
 
 Source: `why-strategies-fail-2026-11-15.md` (K +0). The causes, measured:
