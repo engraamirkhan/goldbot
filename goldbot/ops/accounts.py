@@ -939,6 +939,9 @@ def load_accounts(path: Path | None = None, *, logins: bool = True) -> dict[str,
                                demo_weekend_flat=a.get("demo_weekend_flat", False),
                                news_blackout_entries=a.get("news_blackout_entries", True),
                                demo_unlimited=bool(a.get("demo_unlimited", False)),     # ADR 0097
+                               # ADR 0101/0111: read from the file (before 2026-11-29 it never was, so the flag could
+                               # not be set); refused at load off demo (`_model_gate_demo_only`)
+                               model_gate=bool(a.get("model_gate", False)),
                                pilot=PilotRules(**(a.get("pilot") or {})),
                                order_lane=a.get("order_lane", False),    # BACKLOG 135: read by the bridge
                                store_symbol=a.get("store_symbol"), contract_size=a.get("contract_size"),

@@ -9,8 +9,11 @@
                  (11-20: 812 of 9,289; since 2026-11-29 of its ADMISSIBLE labels when the run recorded them: rows
                  decided before the spec's NOMINAL_FROM can never carry a point-in-time snapshot, prereg amendment
                  2026-11-25 section 6, so they are reported with the raw share in every reason, not counted as a
-                 plumbing loss; ADR 0112), a broker had 0 labels (vantage), or 0 models are active (nothing it learnt
-                 reaches a decision). WARN only, never FAIL: an honest gate that activates nothing must not be pushed
+                 plumbing loss; ADR 0112), a broker had 0 labels (vantage), or a broker has 0 served models (per
+                 broker, ADR 0111 / quant C3 on #536: no filter that `shadow_scoring.gating_models` accepts on a
+                 gate-eligible arm of a model_gate account, `shadow_scoring.gate_eligible_arms`; nothing it learnt
+                 reaches a decision there; ACTIVE is the promotion, not what serves). WARN only, never FAIL: an
+                 honest gate that activates nothing must not be pushed
                  to loosen (statistical gates are not limits); a run that stops altogether FAILs through
                  learning:self_retrain. The reason names the run it comes from; these WARNs are expected until the
                  label unlock (#451, plan W1-D) and sr-v3 (W3-2) land. Otherwise ok, with the label, feature, arm, weight and active-model counts.
@@ -57,12 +60,15 @@ def check_self_retrain(ctx: HealthContext) -> Check | None:
         con = sqlite3.connect(f"file:{db_path(ctx.state_dir, 'aux')}?mode=ro", uri=True, timeout=5)
         try:
             runs = sr.latest_runs(con)
+            served = served_by_broker(con)
         finally:
             con.close()
     except sqlite3.Error as exc:
         return Check(name=NAME, status="warn", reason=f"can't read self_retrain_runs: {type(exc).__name__}")
     if enabled and not runs:
         return None
+    for r in runs:
+        r["n_served"] = None if served is None else served.get(str(r["broker"]), 0)
     status, reason = sr.health(runs, ctx.now, enabled=enabled)
     sch = getattr(ctx.settings.scheduler, "self_retrain", None)
     head = ""
@@ -154,6 +160,23 @@ def extra_warnings(runs: Sequence[Mapping[str, Any]], *, max_late_h: float, now:
             out.append(f"{u.broker}: trained on {u.used} of {u.base} {kind} ({100 * u.used / u.base:.1f} % of "
                        f"{kind}, < {100 * MIN_LABEL_USE:.0f} %)")
     out += [f"{r['broker']}: 0 labels" for r in runs if not int(r.get("n_labels") or 0)]
-    if not sum(int(r.get("n_active") or 0) for r in runs):
-        out.append("0 active models: nothing it learnt reaches a decision")
+    for r in runs:     # per broker (quant C3 / code review LOW on #536: one broker never masks another)
+        if "n_served" in r and r["n_served"] is None:
+            out.append(f"{r['broker']}: served filters not counted (accounts or arm spec unreadable)")
+        elif not int(r.get("n_served", r.get("n_active")) or 0):
+            out.append(f"{r['broker']}: 0 served models: nothing it learnt reaches a decision")
     return out
+
+
+def served_by_broker(con: sqlite3.Connection) -> dict[str, int] | None:
+    """Per broker, the filters that can reach a decision (`self_retrain.served_counts` over
+    `shadow_scoring.gate_eligible_arms` of config/accounts.yaml); None when the accounts or the arm spec cannot be
+    read (the reason then says so, never a silent 0)."""
+    from goldbot.engine.shadow_scoring import GATE_SPECS, gate_eligible_arms
+    from goldbot.ops.accounts import load_accounts
+    from goldbot.research.self_retrain import served_counts
+    try:
+        eligible = gate_eligible_arms(load_accounts(logins=False).values())
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return served_counts(con, eligible=eligible, specs=GATE_SPECS)
