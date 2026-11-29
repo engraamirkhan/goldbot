@@ -664,8 +664,9 @@ SR_V4_CARD = "docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md"
 # the sr-v4 card's section 10 values that DEFINE the model: "a change is a new SPEC_VERSION and new K". Any other value
 # fails at load (no tightening exists for them: fewer columns or another embargo is another hypothesis)
 SR_V4_FROZEN: dict[str, Any] = {
-    "capacity": {"Z1P": 6, "Z2P": 7, "Z9D": 6, "Z10D": 6, "Z5P": 6, "Z3D": 5, "S1B": 5, "S1A": 3, "RBR15": 2},
-    "embargo_days": {"Z5P": 1, "Z1P": 2, "S1A": 2, "Z9D": 3, "Z10D": 3, "Z3D": 3, "Z2P": 4, "S1B": 4, "RBR15": 5},
+    # Z1P dropped at 0 K (quant ruling (1) on #542, comment 7256401145: vol-match rel diff 0.257 > 0.25): K 8
+    "capacity": {"Z2P": 7, "Z9D": 6, "Z10D": 6, "Z5P": 6, "Z3D": 5, "S1B": 5, "S1A": 3, "RBR15": 2},
+    "embargo_days": {"Z5P": 1, "S1A": 2, "Z9D": 3, "Z10D": 3, "Z3D": 3, "Z2P": 4, "S1B": 4, "RBR15": 5},
     "oof_years": (2014, 2015, 2016, 2017),
     "lambda_rows": 540.0,
     "riley_per_param": 430.0,
@@ -676,7 +677,9 @@ SR_V4_FROZEN: dict[str, Any] = {
     # / L_REF[tf], ATR-stop arms k = 1; HARMFUL_COSTS at history costs and at the arm's live median cost(x)
     "vol_match_sessions": 60,
     "vol_match_atr_period": 14,
-    "vol_match_k_one_arms": ("RBR15",),
+    # ruling (2) on #542: k is computed for every arm; a structural (box/ATR) stop is not multiplied, every dollar
+    # quantity is (costs, stop bands, clip edges)
+    "vol_match_structural_stop_arms": ("RBR15",),
     "harmful_costs": ("history", "live_median"),
 }
 
@@ -699,7 +702,7 @@ class SelfRetrainV4Settings(_Section):
     live_upweight_half_life_weeks: float = SR_V4_FROZEN["live_upweight_half_life_weeks"]
     vol_match_sessions: int = SR_V4_FROZEN["vol_match_sessions"]               # rev 4 VOL_MATCH
     vol_match_atr_period: int = SR_V4_FROZEN["vol_match_atr_period"]
-    vol_match_k_one_arms: tuple[str, ...] = SR_V4_FROZEN["vol_match_k_one_arms"]
+    vol_match_structural_stop_arms: tuple[str, ...] = SR_V4_FROZEN["vol_match_structural_stop_arms"]
     harmful_costs: tuple[str, ...] = SR_V4_FROZEN["harmful_costs"]            # rev 4 HARMFUL_COSTS
     sensitivity_selected: Literal[False] = False      # rev 4 SENSITIVITY: the literal-$ rows are never selected
     explore_p: float = Field(0.10, ge=0, le=0.10)                # tighten: a smaller explore share

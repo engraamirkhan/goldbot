@@ -16,9 +16,11 @@ What the card fixes and where it lives here:
   the fit pins, the cost model exactly `hr-r2-vm-v2`, the parity report's feature version, replay r2; quant M2 on
   #542 and ruling 8 on #555). Rev 4 (H1): "History barriers of `stop_usd` arms are volatility-matched: k(t) =
   L_tf(t) / L_REF[tf] ... stop = stop_usd·k, target = target_r·stop. The slippage prior and the commission are
-  multiplied by k. The swap stays dated on the decision price. ATR-stop arms (RBR15) have k = 1." Every row carries
-  its k (`vol_k`); RBR15 rows must be k = 1, and a `stop_usd` arm whose rows are all k = 1 is the literal-$
-  sensitivity ("reported and never selected"), refused (`check_vol_k`). Tier: rows touching an r11 C/F/P session
+  multiplied by k. The swap stays dated on the decision price." Ruling (2) on #542 (rev 6): k is computed for every
+  arm; a structural stop (RBR15's box ± ATR) is not multiplied, every dollar quantity is (costs, the spread term, the
+  stop band). Every row carries its k (`vol_k`); an arm whose rows are all k = 1 is the literal-$ sensitivity
+  ("reported and never selected"), refused (`check_vol_k`). Z1P is dropped at 0 K (ruling (1), K 8). Tier: rows
+  touching an r11 C/F/P session
   month over their lookback, decision or horizon are dropped and counted (`drop_tiered`).
 - **Columns** (section 3): the label-blind core-12 order after parity removals, cut to the frozen c
   (`final_order` = `history_rows.arm_order`, cross-checked against the report's own record). Directional columns are
@@ -83,7 +85,7 @@ AMENDMENT = "docs/research/prereg-amendment-2026-11-29-sr-v4-confirm-untestable.
 REGISTRY_FAMILY = "self_retrain_v4_filter"
 CARD = SelfRetrainV4Settings()
 # card section 1: the 9 arms at their native timeframes (RB1H dropped, Q2; F1A dropped, rev 3)
-NATIVE_TF: dict[str, str] = {"Z1P": "1m", "Z2P": "1m", "Z9D": "5m", "Z10D": "5m", "Z5P": "5m", "Z3D": "5m",
+NATIVE_TF: dict[str, str] = {"Z2P": "1m", "Z9D": "5m", "Z10D": "5m", "Z5P": "5m", "Z3D": "5m",
                              "S1B": "5m", "S1A": "5m", "RBR15": "15m"}
 ARMS: tuple[str, ...] = tuple(CARD.capacity)
 LEARN_FROM = HR.LEARN_FROM
@@ -92,7 +94,9 @@ SEAL = HR.SEAL
 # that extends an old one forever, and admit an old one under a new suffix)
 ALLOWED_COST_MODELS = frozenset({"hr-r2-vm-v2"})
 K_COL = "vol_k"                                    # the row's volatility-match factor k(t) (rev 4 VOL_MATCH)
-K_ONE_ARMS = frozenset(CARD.vol_match_k_one_arms)  # ATR-stop arms: k = 1
+# ruling (2) on #542: k is computed for every arm; these arms' structural stop is not multiplied (their costs, spread
+# term and stop band are)
+STRUCTURAL_STOP_ARMS = frozenset(CARD.vol_match_structural_stop_arms)
 GROSS, NET = "label_mid_r", "label_sim_r"          # r2 gross at mid (the fit's label), r2 native net (report only)
 BAD_TIERS = frozenset({"C", "F", "P"})
 CANARY_R = 0.05                                    # section 4: "an oracle canary of +0.05 R in gross is recovered"
@@ -311,18 +315,16 @@ def row_k(rows: pd.DataFrame) -> np.ndarray:
 
 
 def check_vol_k(rows: pd.DataFrame, arm: str) -> None:
-    """Rev 4: an ATR-stop arm has k = 1 on every row; a `stop_usd` arm whose rows all carry k = 1 is the literal-$
-    sensitivity (SENSITIVITY: "reported, never selected"), refused for the fit. Every row's version is the allowed
-    one, and every row carries rev 5's spread columns."""
+    """Rev 4 with ruling (2) on #542 (k is computed for every arm, RBR15 included): an arm whose rows all carry k = 1
+    is the literal-$ sensitivity (SENSITIVITY: "reported, never selected") or a build from before k reached every arm,
+    refused for the fit. Every row's version is the allowed one, and every row carries rev 5's spread columns."""
     k = row_k(rows)
     for v in pd.unique(rows["cost_model_version"].astype(str)):
         check_cost_model(str(v))
     missing = {"spread_paid_usd", "spread_s60_usd"} - set(rows.columns)
     if missing:
         raise RowsRefused(f"rows without {sorted(missing)}: not a card rev 5 build")
-    if arm in K_ONE_ARMS and not np.all(k == 1.0):
-        raise RowsRefused(f"{arm} is an ATR-stop arm: k must be 1 on every row (rev 4)")
-    if arm not in K_ONE_ARMS and len(k) and np.all(k == 1.0):
+    if len(k) and np.all(k == 1.0):
         raise RowsRefused(f"{arm}: every row has k = 1: the literal-$ sensitivity is never selected (rev 4)")
 
 
@@ -411,11 +413,13 @@ def live_cost_x(rows: pd.DataFrame, *, night_share: float, slip_ub95_usd: np.nda
 def net_eq(rows: pd.DataFrame, dc: DecisionCost) -> np.ndarray:
     """Card rev 5 (#557; quant C1 on #555): net_eq = label_sim_r + spread_paid_R · (1 − k·s_REF/S60). The spread
     the label actually PAID is rescaled to the live level, never swapped for the decision-time quote (paid > quoted
-    falls mostly on fast-market stop-outs, so a swap would flatter losers). Section 5 reads use it; the native net is
-    reported, never selected."""
+    falls mostly on fast-market stop-outs, so a swap would flatter losers). `spread_paid_usd` is the label path's
+    residual against mid (F1 on #542: (mid R − sim R)·stop − entry and exit charges − commission·k − swap), so it may
+    be slightly negative when the bid/ask path exits at another minute: any finite value is accepted. Section 5 reads
+    use it; the native net is reported, never selected."""
     paid = rows["spread_paid_usd"].to_numpy(dtype=float)
-    if not np.isfinite(paid).all() or (paid < 0).any():
-        raise RowsRefused("spread_paid_usd must be finite and >= 0")
+    if not np.isfinite(paid).all():
+        raise RowsRefused("spread_paid_usd must be finite")
     paid_r = paid / rows["stop_dist"].to_numpy(dtype=float)
     return np.asarray(rows[NET].to_numpy(dtype=float) + paid_r * (1.0 - spread_scale(rows, dc)), dtype=float)
 
@@ -923,17 +927,22 @@ def serving_feature_version() -> str:
     return feature_version(list(DEFAULT_FEATURE_NAMES))
 
 
-def check_oracle(oracle: Mapping[str, Any], *, rows_sha: str, tf: str) -> None:
-    """Ruling 7 on #555: the code oracle's record names these rows (`rows_sha256`) and the engine's feature version
-    (`feature_version` = `serving_feature_version()`) and passed at the arm's tf; anything else refuses (NotServed)."""
+def check_oracle(oracle: Mapping[str, Any], *, rows_sha: str, rows_feature_version: str, tf: str) -> None:
+    """Ruling 7 on #555 under the shared contract of F2 on #542: {"rows_sha256", "rows_feature_version",
+    "feature_version" (the ENGINE's version the oracle's features_at stands for, `serving_feature_version()`),
+    "timeframes": {tf: {"pass", "n", "max_abs_diff", "mask_differs"}}}. It must name these rows and their feature
+    version, the engine's version, and pass at the arm's tf; anything else refuses (NotServed)."""
     if oracle.get("rows_sha256") != rows_sha:
         raise NotServed(f"oracle record rows_sha256 {str(oracle.get('rows_sha256'))[:12]} is not these rows' "
                         f"{rows_sha[:12]}")
+    if oracle.get("rows_feature_version") != rows_feature_version:
+        raise NotServed(f"oracle record rows_feature_version {oracle.get('rows_feature_version')!r} is not these "
+                        f"rows' {rows_feature_version!r}")
     if oracle.get("feature_version") != serving_feature_version():
         raise NotServed(f"oracle record feature_version {oracle.get('feature_version')!r} is not the engine's "
                         f"{serving_feature_version()!r}")
-    if (oracle.get(tf) or {}).get("pass") is not True:
-        raise NotServed(f"oracle record has no pass at {tf}")
+    if ((oracle.get("timeframes") or {}).get(tf) or {}).get("pass") is not True:
+        raise NotServed(f"oracle record has no pass under timeframes[{tf!r}]")
 
 
 def model_version_of(broker: str, arm: str, sha: str) -> str:
@@ -948,7 +957,8 @@ def registered(db: Database, version: str) -> bool:
 
 
 def register_v0(db: Database, *, broker: str, arm: str, v0: V0, sha: str, feature_version: str, verdict: str,
-                parity_pass: bool, oracle: Mapping[str, Any], rows_sha: str, activation: pd.Timestamp,
+                parity_pass: bool, oracle: Mapping[str, Any], rows_sha: str, rows_feature_version: str,
+                activation: pd.Timestamp,
                 detail: Mapping[str, Any]) -> str:
     """Phase A (card section 6): the v0 of a non-HARMFUL arm whose parity passes at `broker` and whose oracle record
     names these rows and the engine's feature version, as a SHADOW sr-v4 row of `self_retrain_models`.
@@ -958,7 +968,7 @@ def register_v0(db: Database, *, broker: str, arm: str, v0: V0, sha: str, featur
         raise NotServed(f"sr-v4 {arm}: HARMFUL at the history read: not served (card section 5)")
     if not parity_pass:
         raise NotServed(f"sr-v4 {arm}: parity fails at {broker}: not served there")
-    check_oracle(oracle, rows_sha=rows_sha, tf=NATIVE_TF[arm])
+    check_oracle(oracle, rows_sha=rows_sha, rows_feature_version=rows_feature_version, tf=NATIVE_TF[arm])
     text = v0.served.model_dump_json()
     version = model_version_of(broker, arm, sha)
     oos = {"spec": SPEC_VERSION, "phase": "A-shadow", "verdict": verdict, "v0_sha": sha, "prereg": PREREG,

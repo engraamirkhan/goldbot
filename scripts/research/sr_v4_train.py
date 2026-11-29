@@ -7,7 +7,8 @@ section 9 steps 4-6, with the quant's rulings on PR #555). Two commands:
     `hr-r2-vm-v2`, the parity report's feature version, replay r2; the cost priors and rev 5's s_REF from the manifest;
   - --live-costs, its sha256 the pinned --live-costs-sha (ruling 8): each arm's live median cost(x) in R from the
     decision-time columns of its live candidates in 2026-10-01..11-06, at k = 1 with v0's history night_share;
-  - the rows through `history_rows.load_history_rows` (native rows only, parity-masked at both brokers); per arm its
+  - the rows through `history_rows.load_history_rows` (the pinned rows_native file only, the vol-match record
+    --volmatch, parity-masked at both brokers); per arm its
     final order (`sr_v4.final_order`), the r11 C/F/P session-month tier drop, the decision-time quotes from the 1m
     learn bars (`--bars`, the Dukascopy raw dir; a quote older than 5 min excludes the row, counted), the ±1-bar
     feature frames for the shift leg on a seeded sample (`history_rows.engine_rows`), and `sr_v4.fit_arm` (leak
@@ -104,7 +105,8 @@ def fit(a: argparse.Namespace) -> None:
         raise V4.RowsRefused(f"--live-costs sha256 {live_sha[:12]} is not the pinned {str(a.live_costs_sha)[:12]}")
     live_doc = json.loads(live_path.read_text())
     tiers = _tiers(Path(a.tiers), a.instrument)
-    rows = HR.load_history_rows(rows_dir, broker=a.broker, parity=parity_path, names=("rows_native",))
+    rows = HR.load_history_rows(rows_dir, broker=a.broker, parity=parity_path,
+                                expected_sha={"rows_native": a.expected_sha}, volmatch=Path(a.volmatch))
     from goldbot.research import history_replay as H
     from goldbot.research import windows as W
     bars = W.read_window_bars(Path(a.bars), "learn", warmup_days=0)
@@ -122,8 +124,10 @@ def fit(a: argparse.Namespace) -> None:
         r = rows[(rows["arm_id"] == arm) & (rows["tf"] == tf)].reset_index(drop=True)
         order = V4.final_order(report, arm)
         r, tier_counts = V4.drop_tiered(r, tiers)
-        spread, mid = V4.decision_quotes(bars, utc_index(r["decision_utc"]))
-        r = r.assign(spread_dec_usd=spread, price_dec=mid)
+        if not {"spread_dec_usd", "price_dec"} <= set(r.columns):        # the rows lane's own quotes, else the bars'
+            spread, mid = V4.decision_quotes(bars, utc_index(r["decision_utc"]))
+            r = r.assign(spread_dec_usd=spread, price_dec=mid)
+        spread = r["spread_dec_usd"].to_numpy(dtype=float)
         unquoted = int((~np.isfinite(spread)).sum())
         r = r[np.isfinite(spread)].reset_index(drop=True)
         ns = V4.night_share_of(V4.v0_rows(r), dc)          # v0's history night_share (exit times only)
@@ -170,7 +174,8 @@ def register(a: argparse.Namespace) -> None:
             try:
                 v = V4.register_v0(db, broker=broker, arm=arm, v0=v0, sha=rec["v0_sha"], feature_version=version,
                                    verdict=rec["verdict"]["verdict"], parity_pass=bool(rec["parity_by_broker"][broker]),
-                                   oracle=oracle, rows_sha=str(rec["rows_sha256"]), activation=act,
+                                   oracle=oracle, rows_sha=str(rec["rows_sha256"]),
+                                   rows_feature_version=str(fit_manifest.get("rows_feature_version")), activation=act,
                                    detail={"k_row": rec["k_row"],
                                            "rows_feature_version": fit_manifest.get("rows_feature_version")})
                 print(f"{arm} {broker}: {v}", flush=True)
@@ -190,6 +195,7 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--registry", default=str(ROOT / load_settings().research.registry))
     f.add_argument("--rows-dir", default=str(DEFAULT_ROWS))
     f.add_argument("--parity", default=None)
+    f.add_argument("--volmatch", required=True, help="the rows lane's vol-match acceptance record (H1 on #542)")
     f.add_argument("--bars", required=True, help="the Dukascopy 1m raw dir (windows.read_window_bars, learn)")
     f.add_argument("--tiers", required=True, help="the r11-v2.1 tiers csv (feature_store.Tiers)")
     f.add_argument("--instrument", default="XAUUSD")
@@ -200,7 +206,8 @@ def main(argv: list[str] | None = None) -> int:
     r = sub.add_parser("register")
     r.add_argument("--fit-dir", default=str(DEFAULT_OUT))
     r.add_argument("--state-dir", required=True)
-    r.add_argument("--oracle", required=True, help="the code-oracle record (rows_sha256, feature_version, per-tf pass)")
+    r.add_argument("--oracle", required=True, help="the code-oracle record: rows_sha256, rows_feature_version, "
+                   "feature_version (the engine's) and timeframes[tf].pass")
     r.add_argument("--brokers", default=",".join(HR.PARITY_BROKERS))
     r.add_argument("--activation", default=None)
     a = ap.parse_args(argv)

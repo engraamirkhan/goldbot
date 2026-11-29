@@ -360,8 +360,8 @@ research:
                                      #   sr_v4_train.py; docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md
                                      #   section 10). capacity..live_upweight_half_life_weeks are the card's frozen model:
                                      #   any other value fails at load (a change is a new SPEC_VERSION and new K)
-    capacity: {Z1P: 6, Z2P: 7, Z9D: 6, Z10D: 6, Z5P: 6, Z3D: 5, S1B: 5, S1A: 3, RBR15: 2}   # c per arm (R3)
-    embargo_days: {Z5P: 1, Z1P: 2, S1A: 2, Z9D: 3, Z10D: 3, Z3D: 3, Z2P: 4, S1B: 4, RBR15: 5}
+    capacity: {Z2P: 7, Z9D: 6, Z10D: 6, Z5P: 6, Z3D: 5, S1B: 5, S1A: 3, RBR15: 2}   # c per arm (R3); Z1P dropped, K 8
+    embargo_days: {Z5P: 1, S1A: 2, Z9D: 3, Z10D: 3, Z3D: 3, Z2P: 4, S1B: 4, RBR15: 5}
     oof_years: [2014, 2015, 2016, 2017]   # expanding yearly walk-forward inside learn 2010-17
     lambda_rows: 540.0               # ridge prior in effective rows; no grid, no tuning
     riley_per_param: 430.0
@@ -370,7 +370,7 @@ research:
     live_upweight_half_life_weeks: 13.0
     vol_match_sessions: 60           # rev 4 VOL_MATCH: k = median ATR14 (60 prior sessions) / L_REF[tf]; stop, target,
     vol_match_atr_period: 14         #   slippage and commission x k; swap dated on the price
-    vol_match_k_one_arms: [RBR15]    #   ATR-stop arms: k = 1
+    vol_match_structural_stop_arms: [RBR15]   # their stop is not multiplied; their costs and band are (k for every arm)
     harmful_costs: [history, live_median]   # rev 4 HARMFUL_COSTS: Delta at both; HARMFUL if either upper bound < 0
     sensitivity_selected: false      # rev 4 SENSITIVITY: the literal-$ rows are reported, never selected
     explore_p: 0.10                  # tighten only (<= 0.10): model-rejected candidates still sent, logged propensity

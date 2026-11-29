@@ -54,7 +54,7 @@ def synth(arm: str = "Z9D", *, start: str = "2010-01-04", end: str = "2017-12-20
                          "spread_dec_usd": spread, "spread_s60_usd": 0.35,
                          "spread_paid_usd": spread + rng.uniform(0.0, 0.1, n),
                          "price_dec": 1300.0 + rng.normal(0, 50, n), "cost_model_version": f"{BUILD}:test",
-                         "vol_k": 1.0 if arm in V4.K_ONE_ARMS else rng.uniform(0.3, 0.6, n)})
+                         "vol_k": rng.uniform(0.3, 0.6, n)})                   # k for every arm (ruling (2))
     rows["session_day"] = H.session_day(rows["decision_utc"]).astype(str)
     for c in sr.FEATURES:
         rows[c] = rng.normal(size=n)
@@ -94,23 +94,25 @@ def test_the_settings_block_holds_the_cards_frozen_constants_and_loads_from_sett
     got = load_settings().research.self_retrain_v4
     assert got == CFG
     assert CFG.spec_version == "sr-v4" and CFG.oof_years == (2014, 2015, 2016, 2017)
-    assert CFG.capacity == HR.CARD_C == {"Z1P": 6, "Z2P": 7, "Z9D": 6, "Z10D": 6, "Z5P": 6, "Z3D": 5, "S1B": 5,
-                                         "S1A": 3, "RBR15": 2}
-    assert CFG.embargo_days == {"Z5P": 1, "Z1P": 2, "S1A": 2, "Z9D": 3, "Z10D": 3, "Z3D": 3, "Z2P": 4, "S1B": 4,
-                                "RBR15": 5}
+    assert CFG.capacity == {"Z2P": 7, "Z9D": 6, "Z10D": 6, "Z5P": 6, "Z3D": 5, "S1B": 5, "S1A": 3, "RBR15": 2}
+    assert all(HR.CARD_C[a] == c for a, c in CFG.capacity.items())          # history_rows' c, Z1P dropped here
+    assert CFG.embargo_days == {"Z5P": 1, "S1A": 2, "Z9D": 3, "Z10D": 3, "Z3D": 3, "Z2P": 4, "S1B": 4, "RBR15": 5}
     assert (CFG.lambda_rows, CFG.riley_per_param, CFG.clip_r) == (540.0, 430.0, 10.0)
     assert CFG.rho_u_day == {"1m": 0.25, "5m": 0.25, "15m": 0.447}
     assert (CFG.explore_p, CFG.alpha_harm, CFG.q_ebh, CFG.min_edge_r) == (0.10, 0.05, 0.10, 0.05)
     assert (CFG.boot, CFG.mean_block_days, CFG.seed) == (10_000, 5, 20261129)
-    assert (CFG.vol_match_sessions, CFG.vol_match_atr_period, CFG.vol_match_k_one_arms) == (60, 14, ("RBR15",))
+    assert (CFG.vol_match_sessions, CFG.vol_match_atr_period, CFG.vol_match_structural_stop_arms) == (60, 14,
+                                                                                                    ("RBR15",))
     assert CFG.harmful_costs == ("history", "live_median") and CFG.sensitivity_selected is False
-    assert set(V4.ARMS) == set(CFG.capacity) and len(V4.ARMS) == 9 and not {"RB1H", "F1A"} & set(V4.ARMS)
+    # Z1P dropped at 0 K (quant ruling (1) on #542): K 8, e-BH family 8
+    assert set(V4.ARMS) == set(CFG.capacity) == set(V4.NATIVE_TF) and len(V4.ARMS) == 8
+    assert not {"RB1H", "F1A", "Z1P"} & set(V4.ARMS)
 
 
 @pytest.mark.parametrize("field, value", [
-    ("capacity", {**HR.CARD_C, "Z1P": 7}), ("embargo_days", {**CFG.embargo_days, "RBR15": 4}),
+    ("capacity", {**CFG.capacity, "Z2P": 8}), ("capacity", {**CFG.capacity, "Z1P": 6}), ("embargo_days", {**CFG.embargo_days, "RBR15": 4}),
     ("lambda_rows", 300.0), ("rho_u_day", {"1m": 0.2, "5m": 0.25, "15m": 0.447}), ("oof_years", (2015, 2016, 2017)),
-    ("vol_match_sessions", 20), ("vol_match_k_one_arms", ()), ("harmful_costs", ("history",)),
+    ("vol_match_sessions", 20), ("vol_match_structural_stop_arms", ()), ("harmful_costs", ("history",)),
     ("sensitivity_selected", True),
 ])
 def test_a_model_defining_constant_other_than_the_card_fails_at_load(field, value):
@@ -182,11 +184,11 @@ def test_the_cli_refuses_a_k_booked_ref_the_registry_does_not_hold_before_readin
     reg.write_text("\n".join(json.dumps(r) for r in registry_rows(("Z9D",))))
     got = subprocess.run([sys.executable, str(ROOT / "scripts" / "research" / "sr_v4_train.py"), "fit",
                           "--rows-dir", str(tmp_path / "none"), "--bars", str(tmp_path), "--tiers",
-                          str(tmp_path / "t.csv"), "--k-booked", "7000", "--registry", str(reg), "--arms", "Z9D,Z1P",
+                          str(tmp_path / "t.csv"), "--k-booked", "7000", "--registry", str(reg), "--arms", "Z9D,Z2P",
                           "--expected-sha", "s" * 64, "--live-costs", str(tmp_path / "live.json"),
-                          "--live-costs-sha", "l" * 64],
+                          "--live-costs-sha", "l" * 64, "--volmatch", str(tmp_path / "vm.json")],
                          capture_output=True, text=True, cwd=ROOT)
-    assert got.returncode != 0 and "KNotBooked" in got.stderr and "Z1P" in got.stderr
+    assert got.returncode != 0 and "KNotBooked" in got.stderr and "Z2P" in got.stderr
 
 
 # ---------------------------------------------------------------------------------------------- order, parity, tiers
@@ -338,10 +340,15 @@ def test_the_pinned_build_passes_the_provenance_check():
     V4.check_rows_provenance(_meta(), "s" * 64, {"feature_version": "f-1"}, expected_sha="s" * 64)
 
 
-def test_k_is_one_for_atr_stop_arms():
-    V4.check_vol_k(synth("RBR15", start="2013-03-04", end="2013-03-29"), "RBR15")
-    with pytest.raises(V4.RowsRefused, match="ATR-stop"):
-        V4.check_vol_k(synth("RBR15", start="2013-03-04", end="2013-03-29").assign(vol_k=0.5), "RBR15")
+def test_structural_stop_arm_carries_k_for_its_costs_and_an_all_one_build_is_refused():
+    """Ruling (2) on #542: RBR15's box stop is not multiplied, but its costs and band are, so its rows carry k != 1; an
+    all-k = 1 RBR15 build (the pre-ruling one, or the literal-$ sensitivity) is refused like any other arm's."""
+    rbr = synth("RBR15", start="2013-03-04", end="2013-03-29")
+    assert (rbr["vol_k"] != 1.0).all()
+    V4.check_vol_k(rbr, "RBR15")
+    with pytest.raises(V4.RowsRefused, match="literal"):
+        V4.check_vol_k(rbr.assign(vol_k=1.0), "RBR15")
+    assert "RBR15" in V4.STRUCTURAL_STOP_ARMS
 
 
 def test_literal_dollar_rows_of_a_stop_usd_arm_are_the_sensitivity_and_never_fitted():
@@ -379,7 +386,7 @@ def test_history_spread_term_is_volatility_matched():
     """Rev 5 (B1 on #555): with 2010-17 quoted spreads 3x the live ratio, the median history spread term in R per
     stop_usd arm is within ±25 % of the live median spread in R (decision-time quantities only)."""
     rng = np.random.default_rng(5)
-    for arm, stop_usd in (("Z1P", 3.0), ("Z9D", 4.5)):
+    for arm, stop_usd in (("Z2P", 3.0), ("Z9D", 4.5)):
         h = synth(arm, start="2013-03-04", end="2013-06-28")
         k = h["vol_k"].to_numpy(float)
         s60 = 3.0 * k * 0.55                                              # history spread level, 3x live per ATR
@@ -406,6 +413,19 @@ def test_net_eq_differs_from_label_sim_r_only_by_the_spread_swap():
     # where the paid spread is already at the live scale (k·s_REF = S60), net_eq is the native net
     at_scale = r.assign(spread_s60_usd=r["vol_k"] * 0.55)
     assert np.allclose(V4.net_eq(at_scale, DC), r["label_sim_r"].to_numpy(), rtol=0, atol=1e-12)
+
+
+def test_net_eq_accepts_a_slightly_negative_paid_spread_and_refuses_a_non_finite_one():
+    """F1 on #542: spread_paid_usd is the label path's residual against mid, slightly negative when the bid/ask path
+    exits at another minute; any finite value is accepted, never clipped."""
+    r = synth(start="2013-03-04", end="2013-03-08")
+    r.loc[r.index[0], "spread_paid_usd"] = -0.02
+    got = V4.net_eq(r, DC)
+    scale = r["vol_k"].iloc[0] * 0.55 / r["spread_s60_usd"].iloc[0]
+    assert got[0] == pytest.approx(r["label_sim_r"].iloc[0] + (-0.02 / r["stop_dist"].iloc[0]) * (1 - scale))
+    for bad in (np.nan, np.inf):
+        with pytest.raises(V4.RowsRefused):
+            V4.net_eq(r.assign(spread_paid_usd=bad), DC)
 
 
 def test_live_cost_uses_the_larger_of_the_prior_and_the_measured_ub95_at_k_one():
@@ -682,14 +702,16 @@ def _db(tmp_path: Path) -> Any:
     return exploration.ledger_db(str(tmp_path))
 
 
-def _oracle(rows_sha: str = "r" * 64, **kw: Any) -> dict[str, Any]:
-    return {"rows_sha256": rows_sha, "feature_version": V4.serving_feature_version(),
-            "1m": {"pass": True}, "5m": {"pass": True}, "15m": {"pass": True}} | kw
+def _oracle(rows_sha: str = "r" * 64, rows_fv: str = "f-rows", **kw: Any) -> dict[str, Any]:
+    """The shared oracle contract (F2 on #542)."""
+    tf_ok = {"pass": True, "n": 2000, "max_abs_diff": 0.0, "mask_differs": 0}
+    return {"rows_sha256": rows_sha, "rows_feature_version": rows_fv, "feature_version": V4.serving_feature_version(),
+            "timeframes": {tf: dict(tf_ok) for tf in ("1m", "5m", "15m")}} | kw
 
 
 def _register(tmp_path: Path, v0: V4.V0, **kw: Any) -> str:
     args: dict[str, Any] = {"broker": "icm", "arm": "Z9D", "v0": v0, "sha": "a" * 64, "feature_version": "f-x",
-                            "verdict": "NULL", "parity_pass": True, "oracle": _oracle(), "rows_sha": "r" * 64,
+                            "verdict": "NULL", "parity_pass": True, "oracle": _oracle(), "rows_sha": "r" * 64, "rows_feature_version": "f-rows",
                             "activation": pd.Timestamp("2026-12-01", tz=UTC), "detail": {}} | kw
     return V4.register_v0(_db(tmp_path), **args)
 
@@ -711,13 +733,29 @@ def test_a_harmful_arm_or_one_failing_parity_at_the_broker_is_never_registered(t
 
 
 @pytest.mark.parametrize("oracle", [
-    {}, _oracle(rows_sha="x" * 64), _oracle(feature_version="f-rows"), _oracle(**{"5m": {"pass": False}}),
-    {k: v for k, v in _oracle().items() if k != "5m"},
+    {}, _oracle(rows_sha="x" * 64), _oracle(rows_fv="f-other"), _oracle(feature_version="f-rows"),
+    _oracle(timeframes={"1m": {"pass": True}, "5m": {"pass": False}}), _oracle(timeframes={"1m": {"pass": True}}),
+    {k: v for k, v in _oracle().items() if k != "timeframes"} | {"5m": {"pass": True}},   # the old flat layout
 ])
 def test_register_refuses_without_an_oracle_record_for_these_rows_and_this_feature_version(tmp_path, z9d, oracle):
     with pytest.raises(V4.NotServed):
         _register(tmp_path, V4.fit_v0(z9d, "Z9D", TWO, CFG, DC), oracle=oracle)
     assert not V4.registered(_db(tmp_path), V4.model_version_of("icm", "Z9D", "a" * 64))
+
+
+def test_check_oracle_accepts_the_shared_contract_fixture():
+    for tf in ("1m", "5m", "15m"):
+        V4.check_oracle(_oracle(), rows_sha="r" * 64, rows_feature_version="f-rows", tf=tf)
+
+
+def test_check_oracle_accepts_the_committed_record():
+    """F2 on #542: the committed docs/research/history-replay/oracle-2026-11-29.json, once #542's rebuild writes the
+    shared contract, is accepted for its own rows at every timeframe it records."""
+    rec = json.loads((ROOT / "docs" / "research" / "history-replay" / "oracle-2026-11-29.json").read_text())
+    if "rows_feature_version" not in rec or rec.get("feature_version") != V4.serving_feature_version():
+        pytest.skip("the committed oracle record predates the shared contract (#542 rebuild pending)")
+    for tf in rec["timeframes"]:
+        V4.check_oracle(rec, rows_sha=rec["rows_sha256"], rows_feature_version=rec["rows_feature_version"], tf=tf)
 
 
 def test_a_v0_is_registered_under_the_feature_version_the_engine_stamps_on_its_vectors():
@@ -768,7 +806,7 @@ def test_fit_then_register_end_to_end_through_the_loader_writes_no_label_and_ser
     from goldbot.engine import exploration, shadow_scoring
     from goldbot.research import windows as W
     rows = synth(start="2010-01-04", end="2017-12-15", per_day=1).drop(columns=["spread_dec_usd", "price_dec"])
-    monkeypatch.setattr(HR, "COST_MODEL_VERSION", BUILD)     # the #542 rebuild stamps it; today's stamp is refused
+    assert HR.COST_MODEL_VERSION == BUILD                    # the #542 build stamps it
     d = tmp_path / "rows"
     HR.write_rows(rows.rename(columns={"arm_id": "arm"}), d, name="rows_native",
                   meta={"cost_model": f"{BUILD}:t", "feature_version": "f-rows", "cost_priors": PRIORS,
@@ -790,12 +828,14 @@ def test_fit_then_register_end_to_end_through_the_loader_writes_no_label_and_ser
     monkeypatch.setattr(W, "read_window_bars", lambda *a, **k: bars)
     reg = tmp_path / "registry.jsonl"
     reg.write_text("\n".join(json.dumps(r) for r in registry_rows(("Z9D",))))
+    (tmp_path / "volmatch.json").write_text(json.dumps({"arms": {a: {"pass": True} for a in HR.CARD_C}}))
     mod = _script()
     monkeypatch.setattr(mod, "shift_frames", lambda minutes, r, tf, n, seed: _shift_frames(r))
     out = tmp_path / "fit"
     fit_args = ["fit", "--k-booked", "7000", "--registry", str(reg), "--rows-dir", str(d), "--bars", str(tmp_path),
                 "--tiers", str(tmp_path / "tiers.csv"), "--arms", "Z9D", "--out", str(out), "--expected-sha", sha,
-                "--live-costs", str(tmp_path / "live.json"), "--live-costs-sha", live_sha]
+                "--live-costs", str(tmp_path / "live.json"), "--live-costs-sha", live_sha,
+                "--volmatch", str(tmp_path / "volmatch.json")]
     mod.main(fit_args)
     rec = json.loads((out / "Z9D.json").read_text())
     assert rec["order"] == ["side", "tsmom_score", "dist_vwap48_atr", "rv_ratio", "er_30", "bb_z_20"]
@@ -854,5 +894,5 @@ def test_the_plus_one_bar_frame_skips_the_daily_break_and_the_weekend_through_th
 
 def test_the_trainer_reads_its_rows_through_the_history_rows_loader():
     src = (ROOT / "scripts" / "research" / "sr_v4_train.py").read_text()
-    assert "load_history_rows(" in src and 'names=("rows_native",)' in src
+    assert "load_history_rows(" in src and 'expected_sha={"rows_native": a.expected_sha}' in src
     assert epoch_ns(pd.DatetimeIndex([V4.SEAL]))[0] == int(HR.SEAL.value) and V4.LEARN_FROM == HR.LEARN_FROM
