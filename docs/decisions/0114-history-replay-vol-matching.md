@@ -14,7 +14,7 @@ against about $4,122 in 2026-10/11. The quant measured the gap on decision-time 
 
 Either gap makes history describe a different trade from the one served. The fitted level shrinks toward 0, the served
 keep share collapses, and the history screen and breaker baselines read about 0. Matching only some dollar quantities
-is worse than matching none. For example, scaling slippage alone while the barriers stay in dollars makes net
+can be worse than matching none. For example, scaling slippage alone while the barriers stay in dollars makes net
 optimistic by about 0.06-0.08 R a candidate.
 
 ## Decision
