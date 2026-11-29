@@ -115,10 +115,14 @@ DROP_LOG_EVERY_S = 60.0          # a full queue is logged at most this often
 GATE_SPECS: frozenset[str] = frozenset({"sr-v2"})
 # the specs whose stored filters are SCORED (logged, ADR 0101). sr-v4 Phase A (prereg-2026-11-29-sr-v4-history-replay-
 # filters.md section 6: "v0 of every non-HARMFUL arm scores every candidate of its replay-only row"): scored, never
-# gated. Its v0 is a LogitModel on INPUTS whose score is σ(ĝ) and whose tau keeps nothing (research/sr_v4.py), so even
-# a mistaken GATE_SPECS entry fails closed; Phase B adds it to GATE_SPECS with the ĝ − cost(x) hook after its
-# trading-safety review. Literals for the same reason as GATE_SPECS (tests pin them to the trainers)
+# gated. Its v0 is a LogitModel on INPUTS whose score is σ(ĝ) and whose tau (2.0) is above any sigmoid, so it keeps
+# nothing under the sr-v2 rule; Phase B adds it to GATE_SPECS with the ĝ − cost(x) hook after its trading-safety
+# review. Literals for the same reason as GATE_SPECS (tests pin them to the trainers)
 SCORED_SPECS: frozenset[str] = frozenset({"sr-v2", "sr-v4"})
+# specs whose keep rule is not `score >= tau` and whose gate hook is not built (sr-v4: ĝ − cost(x) > 0, card Phase B):
+# `may_gate` refuses them even if listed in GATE_SPECS (trading-safety LOW on #555). Remove a spec only in the PR that
+# builds its hook, under that PR's trading-safety review
+GATE_HOOK_PENDING: frozenset[str] = frozenset({"sr-v4"})
 GATED_ROLES = ("strategy", "learning")
 # arms under an OPEN pre-registered read are never gated (quant C1 on #536): a filter would change the read's population
 # after registration while its control twins stay ungated. Remove a line when its read closes (kill or continue)
@@ -575,8 +579,8 @@ def may_gate(spec_version: str, oos_edge: float | None) -> bool:
     """One stored filter may gate: a spec in GATE_SPECS and its own walk-forward does not speak against it. No OOS
     read (None: too few rows) gates, "serve as soon as fitted", and model_watch judges it on its served scores
     (`self_retrain.watch_served`); an edge below 0 R, or one that cannot be parsed (NaN, trading-safety LOW 1 on #536:
-    unverified is not unread), never gates."""
-    return spec_version in GATE_SPECS and (oos_edge is None or oos_edge >= 0)
+    unverified is not unread), never gates. A spec in GATE_HOOK_PENDING never gates (sr-v4 until Phase B)."""
+    return spec_version in GATE_SPECS and spec_version not in GATE_HOOK_PENDING and (oos_edge is None or oos_edge >= 0)
 
 
 def gating_models(models: tuple[ServedModel, ...]) -> tuple[ServedModel, ...]:

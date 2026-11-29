@@ -1,8 +1,10 @@
 """sr-v4 per-arm filter trainer (goldbot/research/sr_v4.py; docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md
-rev 3 and its 2026-11-29 confirm-untestable amendment). Synthetic rows only: no history-replay label is read here."""
+rev 4/5, its 2026-11-29 confirm-untestable amendment and the quant's rulings on PR #555). Synthetic rows only: no
+history-replay label is read here."""
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -25,32 +27,32 @@ from goldbot.research import sr_v4 as V4
 ROOT = Path(__file__).parents[2]
 UTC = "UTC"
 CFG = SelfRetrainV4Settings()
-REV4 = "hr-r2-volk-test"          # stands in for the rows lane's rev-4 cost_model_version (history_rows bumps it)
-
-
-@pytest.fixture(autouse=True)
-def _rev4_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(HR, "COST_MODEL_VERSION", REV4)
+BUILD = "hr-r2-vm-v2"                       # ruling 8 on #555: the rows lane's rev-4/5 cost_model_version
+DC = V4.DecisionCost(s_ref={"1m": 0.55, "5m": 0.55, "15m": 0.55}, s_ref_sha256="e" * 64)
+TWO = ["side", "tsmom_score"]
 
 
 # ---------------------------------------------------------------------------------------------- fixtures
 def synth(arm: str = "Z9D", *, start: str = "2010-01-04", end: str = "2017-12-20", per_day: int = 2, seed: int = 7,
           edge_col: str | None = None, edge: float = 0.0, hold_min: float = 60.0) -> pd.DataFrame:
-    """Rows shaped like `history_rows.load_history_rows` output: weekday decisions, gross ~ N(0, 1.2) R (plus
-    `edge` x the standardised `edge_col`), net = gross - the row's own decision-time cost, features N(0, 1)."""
+    """Rows shaped like `history_rows.load_history_rows` output plus the decision quotes: weekday decisions, gross ~
+    N(0, 1.2) R (plus `edge` x the standardised `edge_col`), native net = gross − the row's realised cost with the
+    paid spread, features N(0, 1)."""
     rng = np.random.default_rng(seed)
     days = pd.bdate_range(start, end, tz=UTC)
     dec = pd.DatetimeIndex(np.concatenate([d + pd.to_timedelta(rng.integers(8 * 60, 18 * 60, per_day), unit="min")
                                            for d in days])).sort_values()
     n = len(dec)
     hold = pd.to_timedelta(np.full(n, hold_min * 60.0), unit="s")
+    spread = rng.uniform(0.2, 0.5, n)
     rows = pd.DataFrame({"candidate_id": [f"{arm}:{i}" for i in range(n)], "arm_id": arm, "tf": V4.NATIVE_TF[arm],
                          "native": True, "side": rng.choice([-1.0, 1.0], n), "decision_utc": dec,
                          "stop_dist": rng.uniform(1.5, 4.0, n), "target_dist": 3.0, "max_hold_s": hold_min * 60.0,
                          "horizon_end_utc": dec + sr.MAX_SEND_DELAY + hold,
                          "label_exit_utc": dec + hold / 2, "dtb3_pct": rng.uniform(0.0, 2.0, n),
-                         "spread_dec_usd": rng.uniform(0.2, 0.5, n), "price_dec": 1300.0 + rng.normal(0, 50, n),
-                         "cost_model_version": f"{REV4}:test",
+                         "spread_dec_usd": spread, "spread_s60_usd": 0.35,
+                         "spread_paid_usd": spread + rng.uniform(0.0, 0.1, n),
+                         "price_dec": 1300.0 + rng.normal(0, 50, n), "cost_model_version": f"{BUILD}:test",
                          "vol_k": 1.0 if arm in V4.K_ONE_ARMS else rng.uniform(0.3, 0.6, n)})
     rows["session_day"] = H.session_day(rows["decision_utc"]).astype(str)
     for c in sr.FEATURES:
@@ -59,10 +61,10 @@ def synth(arm: str = "Z9D", *, start: str = "2010-01-04", end: str = "2017-12-20
         rows[c] = np.nan
     gross = rng.normal(0, 1.2, n)
     if edge_col is not None:
-        x = sr.design(rows)[edge_col].to_numpy(float)
-        gross = gross + edge * x
+        gross = gross + edge * sr.design(rows)[edge_col].to_numpy(float)
     rows["label_mid_r"] = gross
-    rows["label_sim_r"] = gross - V4.cost_x(rows, night_share=1.0, k=V4.row_k(rows))
+    rows["label_sim_r"] = gross - V4.cost_x(rows, night_share=1.0, dc=DC, k=V4.row_k(rows),
+                                            spread_usd=rows["spread_paid_usd"].to_numpy(float))
     return rows
 
 
@@ -79,6 +81,11 @@ def registry_rows(arms: tuple[str, ...] = V4.ARMS, status: str = "evaluated") ->
     return [{"trial": 7000 + i, "ts": f"2026-11-30T00:00:{i:02d}+00:00", "config_hash": f"{i:012x}",
              "family": V4.REGISTRY_FAMILY, "config": {"spec": V4.SPEC_VERSION, "arm": a}, "status": status}
             for i, a in enumerate(arms)]
+
+
+@pytest.fixture(scope="module")
+def z9d() -> pd.DataFrame:
+    return synth(start="2010-01-04", end="2017-12-15", per_day=1)
 
 
 # ---------------------------------------------------------------------------------------------- settings (§10)
@@ -175,7 +182,8 @@ def test_the_cli_refuses_a_k_booked_ref_the_registry_does_not_hold_before_readin
     got = subprocess.run([sys.executable, str(ROOT / "scripts" / "research" / "sr_v4_train.py"), "fit",
                           "--rows-dir", str(tmp_path / "none"), "--bars", str(tmp_path), "--tiers",
                           str(tmp_path / "t.csv"), "--k-booked", "7000", "--registry", str(reg), "--arms", "Z9D,Z1P",
-                          "--expected-sha", "s" * 64, "--live-costs", str(tmp_path / "live.json")],
+                          "--expected-sha", "s" * 64, "--live-costs", str(tmp_path / "live.json"),
+                          "--live-costs-sha", "l" * 64],
                          capture_output=True, text=True, cwd=ROOT)
     assert got.returncode != 0 and "KNotBooked" in got.stderr and "Z1P" in got.stderr
 
@@ -212,6 +220,17 @@ def test_rows_in_a_c_f_or_p_month_of_their_lookback_decision_or_horizon_are_drop
     assert len(all_a) == len(r) and c0["dropped"] == 0
 
 
+def test_tier_months_are_session_months_not_utc_dates():
+    """Code review LOW 3 on #555: a horizon ending after 21:00 UTC on 30 April sits in the 1 May session, so a May F
+    drops it; one ending at 13:00 stays in April (the r11 tiers key on session months, as feature_store)."""
+    r = synth(start="2013-04-30", end="2013-04-30", per_day=2)
+    r["decision_utc"] = pd.to_datetime(["2013-04-30 20:30", "2013-04-30 12:00"], utc=True)
+    r["horizon_end_utc"] = r["decision_utc"] + pd.Timedelta(minutes=61)
+    tiers = {f"2013-{m:02d}": "A" for m in range(1, 13)} | {"2012-12": "A", "2013-05": "F"}
+    kept, counts = V4.drop_tiered(r, tiers)
+    assert counts["dropped"] == 1 and kept["decision_utc"].tolist() == [pd.Timestamp("2013-04-30 12:00", tz=UTC)]
+
+
 # ---------------------------------------------------------------------------------------------- cost(x) (§2)
 def test_cost_x_is_spread_two_slippage_legs_commission_and_the_expected_swap_in_r():
     r = synth(start="2013-03-04", end="2013-03-04", per_day=1)
@@ -235,11 +254,11 @@ def test_a_received_swap_is_never_credited():
 
 def test_cost_x_reads_no_label_or_realised_leg():
     r = synth(start="2013-03-04", end="2013-03-29")
-    a = V4.cost_x(r, night_share=0.7)
-    poked = r.assign(label_mid_r=99.0, label_sim_r=-99.0, label_exit_utc=r["horizon_end_utc"])
+    a = V4.history_cost_x(r, night_share=0.7, dc=DC)
+    poked = r.assign(label_mid_r=99.0, label_sim_r=-99.0, label_exit_utc=r["horizon_end_utc"], spread_paid_usd=9.0)
     for c in ("entry_price", "exit_price", "entry_charge_usd", "exit_charge_usd", "swap_usd"):
         poked[c] = 123.0
-    assert np.array_equal(a, V4.cost_x(poked, night_share=0.7))
+    assert np.array_equal(a, V4.history_cost_x(poked, night_share=0.7, dc=DC))
     with pytest.raises(ValueError):
         V4.cost_x(r.assign(spread_dec_usd=np.nan), night_share=0.7)
 
@@ -255,32 +274,47 @@ def test_the_decision_quote_is_the_last_bar_visible_at_the_decision_through_asof
     assert spread.tolist() == pytest.approx([0.4, 0.8]) and mid.tolist() == pytest.approx([101.2, 103.4])
 
 
+def test_a_quote_older_than_five_minutes_at_the_decision_is_refused():
+    """Ruling 1 on #555: a Sunday-open decision never takes Friday's last quote."""
+    ts = pd.DatetimeIndex(["2013-03-08 20:58", "2013-03-10 22:01"], tz=UTC)
+    bars = pd.DataFrame({"ts_utc": ts, "visible_at": ts + pd.Timedelta(minutes=1), "bid_close": [100.0, 101.0],
+                         "ask_close": [100.3, 101.5]})
+    dec = pd.DatetimeIndex(["2013-03-10 22:00", "2013-03-10 22:06", "2013-03-10 22:08"], tz=UTC)
+    spread, mid = V4.decision_quotes(bars, dec)
+    assert math.isnan(spread[0]) and math.isnan(mid[0])                     # Friday's quote: 2 days old
+    assert spread[1] == pytest.approx(0.5)                                  # 4 min old: taken
+    assert math.isnan(spread[2])                                            # 6 min old: refused
+
+
 PRIORS = {"prior_usd": 0.15, "commission_rt_per_oz": 0.08, "markup_pct": [0.74, 0.74], "server_tz": "NY+7"}
 
 
-def test_the_cost_priors_must_match_the_rows_manifest():
-    V4.DecisionCost().check_manifest({"cost_model": f"{REV4}:abc", "cost_priors": PRIORS})
+def test_the_cost_priors_and_s_ref_must_come_from_the_rows_manifest():
+    meta = {"cost_model": f"{BUILD}:abc", "cost_priors": PRIORS, "s_ref": {"1m": 0.5, "5m": 0.5, "15m": 0.6},
+            "s_ref_sha256": "e" * 64}
+    assert V4.DecisionCost.from_manifest(meta).s_ref == {"1m": 0.5, "5m": 0.5, "15m": 0.6}
     with pytest.raises(ValueError):
-        V4.DecisionCost().check_manifest({"cost_model": f"{REV4}:abc", "cost_priors": PRIORS | {"prior_usd": 0.10}})
+        V4.DecisionCost.from_manifest(meta | {"cost_priors": PRIORS | {"prior_usd": 0.10}})
+    with pytest.raises(V4.RowsRefused):
+        V4.DecisionCost.from_manifest(meta | {"s_ref": {"1m": 0.5}})
+    with pytest.raises(V4.RowsRefused):
+        V4.DecisionCost.from_manifest({k: v for k, v in meta.items() if k != "s_ref_sha256"})
 
 
-# ---------------------------------------------------------------------------------------------- card rev 4
-@pytest.mark.parametrize("version", ["hr-r2-prior-v1:abc", "hr-r2-prior-v1", "other:1", ""])
-def test_rows_of_a_pre_rev4_or_unknown_cost_model_are_refused(version):
+# ---------------------------------------------------------------------------------------------- the pinned build
+@pytest.mark.parametrize("version", ["hr-r2-prior-v1:abc", "hr-r2-prior-v1", "hr-r2-prior-v1-rev4:x",
+                                     "hr-r2-vm-v2x:a", "hr-r2-vm-v2-rc:a", "other:1", ""])
+def test_the_cost_model_must_be_exactly_the_allowed_build(version):
+    """Ruling 8 on #555: the token before ":" is compared exactly, never by prefix."""
     with pytest.raises(V4.RowsRefused):
         V4.check_cost_model(version)
-    V4.check_cost_model(f"{REV4}:abc")
-
-
-def test_while_history_rows_still_names_the_pre_rev4_cost_model_every_row_is_refused(monkeypatch):
-    monkeypatch.setattr(HR, "COST_MODEL_VERSION", "hr-r2-prior-v1")
-    with pytest.raises(V4.RowsRefused):
-        V4.check_cost_model("hr-r2-prior-v1:abc")
+    V4.check_cost_model(f"{BUILD}:abc")
+    V4.check_cost_model(BUILD)
 
 
 def _meta(**kw: Any) -> dict[str, Any]:
     from goldbot.research.exploration_data import REPLAY_V2
-    return {"sha256": "s" * 64, "feature_version": "f-1", "replay_version": REPLAY_V2, "cost_model": f"{REV4}:x"} | kw
+    return {"sha256": "s" * 64, "feature_version": "f-1", "replay_version": REPLAY_V2, "cost_model": f"{BUILD}:x"} | kw
 
 
 @pytest.mark.parametrize("meta, file_sha, report, expected", [
@@ -297,7 +331,7 @@ def test_rows_whose_sha_feature_version_replay_or_cost_model_is_not_the_pinned_b
         V4.check_rows_provenance(meta, file_sha, report, expected_sha=expected)
 
 
-def test_the_pinned_rev4_build_passes_the_provenance_check():
+def test_the_pinned_build_passes_the_provenance_check():
     V4.check_rows_provenance(_meta(), "s" * 64, {"feature_version": "f-1"}, expected_sha="s" * 64)
 
 
@@ -308,16 +342,18 @@ def test_k_is_one_for_atr_stop_arms():
 
 
 def test_literal_dollar_rows_of_a_stop_usd_arm_are_the_sensitivity_and_never_fitted():
+    r = synth(start="2013-03-04", end="2013-03-29")
     with pytest.raises(V4.RowsRefused, match="literal"):
-        V4.check_vol_k(synth(start="2013-03-04", end="2013-03-29").assign(vol_k=1.0), "Z9D")
+        V4.check_vol_k(r.assign(vol_k=1.0), "Z9D")
     with pytest.raises(V4.RowsRefused):
-        V4.check_vol_k(synth(start="2013-03-04", end="2013-03-29").drop(columns=["vol_k"]), "Z9D")
+        V4.check_vol_k(r.drop(columns=["vol_k"]), "Z9D")
     with pytest.raises(V4.RowsRefused):
-        V4.check_vol_k(synth(start="2013-03-04", end="2013-03-29").assign(cost_model_version="hr-r2-prior-v1:x"),
-                       "Z9D")
+        V4.check_vol_k(r.assign(cost_model_version="hr-r2-prior-v1:x"), "Z9D")
+    with pytest.raises(V4.RowsRefused, match="rev 5"):
+        V4.check_vol_k(r.drop(columns=["spread_paid_usd"]), "Z9D")
 
 
-def test_slippage_and_commission_scale_by_k_and_the_spread_and_swap_do_not():
+def test_slippage_and_commission_scale_by_k_and_the_swap_does_not():
     r = synth(start="2013-03-04", end="2013-03-04", per_day=1)
     r[["side", "stop_dist", "spread_dec_usd", "price_dec", "dtb3_pct", "max_hold_s"]] = [1.0, 2.0, 0.3, 1460.0, 1.26,
                                                                                           3 * 86_400.0]
@@ -326,21 +362,69 @@ def test_slippage_and_commission_scale_by_k_and_the_spread_and_swap_do_not():
 
 
 def test_scaled_priors_give_live_cost_in_r():
-    """A history candidate at k: stop = stop_usd·k and a quoted spread in proportion; its cost(x) in R equals the live
-    candidate's (k = 1) on the same intraday hold: every dollar prior scales by the same k (rev 4 M1)."""
+    """A history candidate at k: stop = stop_usd·k; with rev 5's spread term (k·s_REF at a median-spread decision),
+    its cost(x) in R equals the live candidate's (k = 1, quoted spread s_REF) on the same intraday hold."""
     live = synth(start="2013-03-04", end="2013-03-04", per_day=1)
-    live[["stop_dist", "spread_dec_usd", "max_hold_s"]] = [4.5, 0.3, 600.0]
+    live[["stop_dist", "spread_dec_usd", "max_hold_s", "tf"]] = [4.5, 0.55, 600.0, "5m"]
     k = 0.35
-    hist = live.assign(stop_dist=4.5 * k, spread_dec_usd=0.3 * k)
-    assert V4.cost_x(hist, night_share=1.0, k=k)[0] == pytest.approx(V4.cost_x(live, night_share=1.0, k=1.0)[0])
-    # without the k on the priors the history cost in R would be 1/k times too dear
-    assert V4.cost_x(hist, night_share=1.0, k=1.0)[0] > 2 * V4.cost_x(live, night_share=1.0, k=1.0)[0]
+    hist = live.assign(stop_dist=4.5 * k, vol_k=k, spread_dec_usd=0.9, spread_s60_usd=0.9)   # Dukascopy's own level
+    assert V4.history_cost_x(hist, night_share=1.0, dc=DC)[0] == pytest.approx(
+        V4.live_cost_x(live, night_share=1.0, slip_ub95_usd=0.15, dc=DC)[0])
 
 
-def test_the_live_median_cost_is_the_median_of_cost_x_at_k_one():
+def test_history_spread_term_is_volatility_matched():
+    """Rev 5 (B1 on #555): with 2010-17 quoted spreads 3x the live ratio, the median history spread term in R per
+    stop_usd arm is within ±25 % of the live median spread in R (decision-time quantities only)."""
+    rng = np.random.default_rng(5)
+    for arm, stop_usd in (("Z1P", 3.0), ("Z9D", 4.5)):
+        h = synth(arm, start="2013-03-04", end="2013-06-28")
+        k = h["vol_k"].to_numpy(float)
+        s60 = 3.0 * k * 0.55                                              # history spread level, 3x live per ATR
+        h = h.assign(stop_dist=stop_usd * k, spread_s60_usd=s60, spread_dec_usd=s60 * rng.lognormal(0, 0.3, len(h)))
+        live_spread_r = np.median(0.55 * rng.lognormal(0, 0.3, 500) / stop_usd)
+        hist_r = np.median(V4.spread_term_usd(h, DC) / h["stop_dist"].to_numpy(float))
+        native_r = np.median(h["spread_dec_usd"].to_numpy(float) / h["stop_dist"].to_numpy(float))
+        assert abs(hist_r / live_spread_r - 1) <= 0.25 and native_r > 2.5 * live_spread_r
+
+
+def test_net_eq_differs_from_label_sim_r_only_by_the_spread_swap():
+    r = synth(start="2013-03-04", end="2013-03-29")
+    want = r["label_sim_r"] + (r["spread_paid_usd"] - V4.spread_term_usd(r, DC)) / r["stop_dist"]
+    assert np.allclose(V4.net_eq(r, DC), want.to_numpy(), rtol=0, atol=1e-12)
+    # equal paid spread and spread term: net_eq is the native net
+    same = r.assign(spread_paid_usd=V4.spread_term_usd(r, DC))
+    assert np.allclose(V4.net_eq(same, DC), r["label_sim_r"].to_numpy(), rtol=0, atol=1e-12)
+
+
+def test_live_cost_uses_the_larger_of_the_prior_and_the_measured_ub95_at_k_one():
+    r = synth(start="2013-03-04", end="2013-03-29").assign(vol_k=0.3)
+    measured_low = V4.live_cost_x(r, night_share=0.5, slip_ub95_usd=0.05, dc=DC)
+    prior = V4.cost_x(r, night_share=0.5, dc=DC, k=1.0)
+    assert np.array_equal(measured_low, prior)                              # never below the r2 prior, k ignored
+    high = V4.live_cost_x(r, night_share=0.5, slip_ub95_usd=0.40, dc=DC)
+    assert np.allclose(high - prior, 2 * (0.40 - 0.15) / r["stop_dist"].to_numpy(float))
+
+
+def test_live_costs_json_is_pinned_and_decision_time_only(tmp_path):
+    """Ruling 8: computed from the decision-time columns of live candidates in 2026-10-01..11-06 at k = 1 with v0's
+    night_share; sha-pinned; anything else refused."""
     live = synth(start="2013-03-04", end="2013-03-29")
-    want = float(np.median(V4.cost_x(live, night_share=0.5, k=1.0)))
-    assert V4.live_median_cost_r(live, night_share=0.5) == pytest.approx(want)
+    live["decision_utc"] = pd.date_range("2026-10-02 10:00", periods=len(live), freq="30min", tz=UTC)
+    doc = V4.live_costs_record({"Z9D": live}, night_share={"Z9D": 0.4}, slip_ub95_usd={"Z9D": 0.1}, dc=DC)
+    assert doc["arms"]["Z9D"]["slip_ub95_usd"] == 0.15 and doc["k"] == 1.0
+    assert set(doc["columns"]) <= V4.LIVE_COST_COLUMNS and not {"label_mid_r", "label_sim_r"} & set(doc["columns"])
+    p = tmp_path / "live.json"
+    p.write_text(json.dumps(doc))
+    sha = HR._sha256(p)
+    got = V4.check_live_costs(doc, file_sha256=sha, expected_sha=sha, night_share={"Z9D": 0.4}, arms=("Z9D",))
+    assert got["Z9D"] == pytest.approx(doc["arms"]["Z9D"]["median_cost_r"])
+    bad = [({}, {"expected_sha": "0" * 64}), ({"window": ["2026-09-01", "2026-11-06"]}, {}), ({"k": 0.5}, {}),
+           ({"columns": [*doc["columns"], "label_sim_r"]}, {}), ({}, {"night_share": {"Z9D": 0.41}}),
+           ({"arms": {"Z9D": doc["arms"]["Z9D"] | {"slip_ub95_usd": 0.1}}}, {}), ({"arms": {}}, {})]
+    for edit, kw in bad:
+        args = {"file_sha256": sha, "expected_sha": sha, "night_share": {"Z9D": 0.4}, "arms": ("Z9D",)} | kw
+        with pytest.raises(V4.RowsRefused):
+            V4.check_live_costs(doc | edit, **args)
 
 
 # ---------------------------------------------------------------------------------------------- weights, folds (§3-4)
@@ -368,28 +452,35 @@ def test_a_folds_training_rows_end_before_the_first_test_decision_minus_the_emba
 
 def test_c_is_the_same_in_every_fold_and_in_the_served_fit():
     r = synth("S1A", start="2010-01-04", end="2017-12-15", per_day=1)
-    wf = V4.walk_forward(r, "S1A", ["side", "tsmom_score", "dist_vwap48_atr"], CFG)
+    three = ["side", "tsmom_score", "dist_vwap48_atr"]
+    wf = V4.walk_forward(r, "S1A", three, CFG, DC)
     assert sorted(wf.models) == [2014, 2015, 2016, 2017]
-    assert all(m.features == ("side", "tsmom_score", "dist_vwap48_atr") for m in wf.models.values())
-    v0 = V4.fit_v0(r, "S1A", ["side", "tsmom_score", "dist_vwap48_atr"], CFG)
-    assert v0.offset.features == ("side", "tsmom_score", "dist_vwap48_atr") and v0.offset.lam0 == 540.0
+    assert all(m.features == tuple(three) for m in wf.models.values())
+    v0 = V4.fit_v0(r, "S1A", three, CFG, DC)
+    assert v0.offset.features == tuple(three) and v0.offset.lam0 == 540.0
 
 
-def test_the_keep_rule_is_predicted_gross_minus_cost_above_zero_with_no_threshold_or_calibration_map():
-    r = synth(start="2010-01-04", end="2017-12-15", per_day=1)
-    wf = V4.walk_forward(r, "Z9D", ["side", "tsmom_score"], CFG)
-    o = wf.oof
+def test_the_keep_rule_is_predicted_gross_minus_cost_above_zero_with_no_threshold_or_calibration_map(z9d):
+    o = V4.walk_forward(z9d, "Z9D", TWO, CFG, DC).oof
     assert np.array_equal(o["keep"].to_numpy(), (o["g_hat"] - o["cost_x"]).to_numpy() > 0)
-    src = (ROOT / "goldbot" / "research" / "sr_v4.py").read_text()
-    assert not {"isotonic", "platt", "calibration_map", "calibrate(", "quantile("} & {w for w in (
-        "isotonic", "platt", "calibration_map", "calibrate(", "quantile(") if w in src.lower()}
+    src = (ROOT / "goldbot" / "research" / "sr_v4.py").read_text().lower()
+    assert not [w for w in ("isotonic", "platt", "calibration_map", "calibrate(", "quantile(") if w in src]
+
+
+def test_section_5_reads_use_net_eq_and_report_the_native_net(z9d):
+    o = V4.walk_forward(z9d, "Z9D", TWO, CFG, DC).oof
+    rows = z9d.set_index("candidate_id").loc[o["candidate_id"]]
+    assert np.allclose(o["net"], V4.net_eq(rows.reset_index(), DC)) and np.allclose(o["net_native"],
+                                                                                     rows["label_sim_r"])
+    d = V4.describe(o)
+    assert all(v["spread_paid_r"] > 0 and v["spread_term_r"] > 0 and "s_native" in v for v in d["years"].values())
 
 
 # ---------------------------------------------------------------------------------------------- serving export (§6)
 def test_the_served_export_scores_the_fits_gross_on_the_engine_vector():
     r = synth("Z2P", start="2010-01-04", end="2017-12-15", per_day=1, edge_col="ret_16", edge=0.3)
     order = list(V4.final_order(parity_report(), "Z2P")["order"])
-    v0 = V4.fit_v0(r, "Z2P", order, CFG)
+    v0 = V4.fit_v0(r, "Z2P", order, CFG, DC)
     want = v0.offset.predict_gross(sr.design(r)[order])
     for i in range(0, len(r), 997):
         feats = {c: r[c].iloc[i] for c in sr.FEATURES}
@@ -399,52 +490,91 @@ def test_the_served_export_scores_the_fits_gross_on_the_engine_vector():
     assert v0.served.inputs == sr.INPUTS
 
 
-def test_the_export_refuses_every_candidate_under_the_sr_v2_tau_rule_so_a_mistaken_gate_fails_closed():
-    r = synth(start="2010-01-04", end="2017-12-15", per_day=1)
-    v0 = V4.fit_v0(r, "Z9D", ["side", "tsmom_score"], CFG)
-    assert v0.served.tau == 1.0 and not v0.served.keep(sr.design(r)).any()
+def test_the_export_keeps_nothing_under_the_sr_v2_rule_even_at_a_saturated_score(z9d):
+    """Trading-safety LOW on #555: σ(ĝ) rounds to exactly 1.0 above ĝ ≈ 37, so tau is 2.0, above any sigmoid."""
+    v0 = V4.fit_v0(z9d, "Z9D", TWO, CFG, DC)
+    assert v0.served.tau == V4.SERVE_TAU == 2.0 and not v0.served.keep(sr.design(z9d)).any()
+    huge = v0.served.model_copy(update={"intercept": 60.0})
+    x = sr.design_row({c: z9d[c].iloc[0] for c in sr.FEATURES}, 1)
+    assert huge.score_row(x) == 1.0 and not huge.score_row(x) >= huge.tau
 
 
-def test_the_v0_sha_covers_body_manifest_and_cost_version():
-    r = synth(start="2010-01-04", end="2017-12-15", per_day=1)
-    v0 = V4.fit_v0(r, "Z9D", ["side", "tsmom_score"], CFG)
-    a = V4.v0_sha(v0.served, {"rows_sha256": "x"}, "hr-r2-prior-v1:a")
-    assert a != V4.v0_sha(v0.served, {"rows_sha256": "y"}, "hr-r2-prior-v1:a")
-    assert a != V4.v0_sha(v0.served, {"rows_sha256": "x"}, "hr-r2-prior-v1:b")
-    assert a == V4.v0_sha(v0.served, {"rows_sha256": "x"}, "hr-r2-prior-v1:a") and len(a) == 64
+def test_the_v0_sha_covers_body_manifest_and_cost_version(z9d):
+    v0 = V4.fit_v0(z9d, "Z9D", TWO, CFG, DC)
+    a = V4.v0_sha(v0.served, {"rows_sha256": "x"}, f"{BUILD}:a")
+    assert a != V4.v0_sha(v0.served, {"rows_sha256": "y"}, f"{BUILD}:a")
+    assert a != V4.v0_sha(v0.served, {"rows_sha256": "x"}, f"{BUILD}:b")
+    assert a == V4.v0_sha(v0.served, {"rows_sha256": "x"}, f"{BUILD}:a") and len(a) == 64
 
 
 # ---------------------------------------------------------------------------------------------- leak suite (§4)
-@pytest.fixture(scope="module")
-def z9d() -> pd.DataFrame:
-    return synth(start="2010-01-04", end="2017-12-15", per_day=1)
-
-
 def test_perturbing_every_label_decided_or_resolved_at_or_after_a_fold_start_leaves_its_scores_unchanged(z9d):
-    assert V4.truncation_invariance(z9d, "Z9D", ["side", "tsmom_score"], CFG) == {y: True for y in CFG.oof_years}
+    assert V4.truncation_invariance(z9d, "Z9D", TWO, CFG, DC) == {y: True for y in CFG.oof_years}
 
 
 def test_a_training_mask_that_reads_the_test_year_fails_the_truncation_check(z9d, monkeypatch):
     monkeypatch.setattr(V4, "train_mask", lambda rows, year, embargo_days: np.ones(len(rows), dtype=bool))
-    assert not all(V4.truncation_invariance(z9d, "Z9D", ["side", "tsmom_score"], CFG).values())
+    assert not all(V4.truncation_invariance(z9d, "Z9D", TWO, CFG, DC).values())
 
 
-def test_a_planted_oracle_canary_of_0_05_r_in_gross_is_recovered(z9d):
-    got = V4.canary(z9d, "Z9D", ["side", "tsmom_score"], CFG)
+def test_a_planted_oracle_canary_of_0_05_r_in_gross_is_recovered_and_its_expected_shrinkage_recorded(z9d):
+    got = V4.canary(z9d, "Z9D", TWO, CFG, DC)
     assert got["pass"] and got["recovered"] >= 0.5 * V4.CANARY_R
+    assert got["expected"] == pytest.approx(V4.CANARY_R * got["fold_n_eff"] / (got["fold_n_eff"] + 540.0))
 
 
 def test_labels_permuted_in_day_blocks_give_an_oof_auc_inside_one_half_plus_minus_four_se(z9d):
-    got = V4.shuffle_auc(z9d, "Z9D", ["side", "tsmom_score"], CFG)
-    assert got["pass"] and abs(got["auc"] - 0.5) <= 4 * got["se"]
+    got = V4.shuffle_auc(z9d, "Z9D", TWO, CFG, DC)
+    assert got["pass"] and abs(got["auc"] - 0.5) <= 4 * got["se"] and got["min_detectable_auc"] == 4 * got["se"]
 
 
-def test_a_failing_leak_check_stops_the_fit_before_any_oof_statistic(z9d, monkeypatch):
-    monkeypatch.setattr(V4, "canary", lambda *a, **k: {"pass": False, "recovered": 0.0})
+def test_a_planted_0_52_auc_leak_fails_the_shuffle_leg():
+    """B2 (b) on #555, at an OOF n where 0.52 is above the minimum detectable AUC (4·SE): the shuffle leg catches it."""
+    big = synth(start="2010-01-04", end="2017-12-15", per_day=30, seed=11)
+    got = V4.planted_leak(big, "Z9D", TWO, CFG, DC)
+    assert got["binding"] == "shuffle" and got["min_detectable_auc"] < 0.02
+    assert got["fails_shuffle"] and got["pass"]
+
+
+def test_where_0_52_is_inside_the_detectable_band_truncation_is_reported_as_the_binding_check(z9d):
+    got = V4.planted_leak(z9d, "Z9D", TWO, CFG, DC)
+    assert got["min_detectable_auc"] > 0.02 and got["binding"] == "truncation" and got["pass"]
+
+
+def _shift_frames(rows: pd.DataFrame, *, plus_leaks: bool = True, minus_leaks: bool = False,
+                  seed: int = 3) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Synthetic ±1-bar feature frames: a leaking frame carries tsmom_score = side·gross (the future seen), a clean
+    one fresh noise in its place."""
+    rng = np.random.default_rng(seed)
+    base = rows[["candidate_id", *sr.FEATURES]].copy()
+    leak = (rows["side"] * rows["label_mid_r"]).to_numpy(float)
+    plus, minus = base.copy(), base.copy()
+    plus["tsmom_score"] = leak if plus_leaks else rng.normal(size=len(rows))
+    minus["tsmom_score"] = leak if minus_leaks else rng.normal(size=len(rows))
+    return plus, minus
+
+
+def test_a_one_bar_forward_feature_shift_moves_scores_and_a_backward_shift_does_not(z9d):
+    plus, minus = _shift_frames(z9d)
+    got = V4.feature_shift(z9d, plus, minus, "Z9D", TWO, CFG, DC)
+    assert got["plus_spikes"] and got["minus_still"] and got["pass"]
+
+
+@pytest.mark.parametrize("plus_leaks, minus_leaks", [(True, True), (False, False)])
+def test_a_shift_leg_that_sees_the_future_one_bar_back_or_not_one_bar_ahead_fails(z9d, plus_leaks, minus_leaks):
+    plus, minus = _shift_frames(z9d, plus_leaks=plus_leaks, minus_leaks=minus_leaks)
+    assert not V4.feature_shift(z9d, plus, minus, "Z9D", TWO, CFG, DC)["pass"]
+
+
+def test_the_leak_suite_fails_without_the_shift_frames_and_stops_the_fit_before_any_oof_statistic(z9d, monkeypatch):
     called: list[int] = []
     monkeypatch.setattr(V4, "history_verdict", lambda *a, **k: called.append(1))
+    with pytest.raises(V4.LeakSuiteFailed, match="feature"):
+        V4.fit_arm(z9d, "Z9D", TWO, CFG, k_row={"trial": 1}, live_cost_r=0.08, dc=DC, shift=None, boot=50)
+    monkeypatch.setattr(V4, "canary", lambda *a, **k: {"pass": False, "recovered": 0.0})
     with pytest.raises(V4.LeakSuiteFailed):
-        V4.fit_arm(z9d, "Z9D", ["side", "tsmom_score"], CFG, k_row={"trial": 1}, live_cost_r=0.08, boot=50)
+        V4.fit_arm(z9d, "Z9D", TWO, CFG, k_row={"trial": 1}, live_cost_r=0.08, dc=DC, shift=_shift_frames(z9d),
+                   boot=50)
     assert not called
 
 
@@ -472,27 +602,29 @@ def test_the_history_reading_rule_classifies_harmful_abstain_screen_positive_and
     assert got["served"] is (verdict != "HARMFUL")
 
 
-def test_an_arm_is_harmful_when_delta_at_the_live_median_cost_has_an_upper_bound_below_zero():
-    """Rev 4 M1: history costs (0.5 R) make the rejected candidates lose, so Δ at history costs is >= 0; at the live
-    median cost (0.05 R) they win, so the filter rejects winners: HARMFUL."""
-    o = _oof(400, keep_share=0.4, net_kept=0.0, net_dropped=0.0)
-    o["gross"] = np.where(o["keep"], 0.6, 0.3) + np.random.default_rng(1).normal(0, 0.3, len(o))
-    o["cost_x"] = 0.5
-    o["net"] = o["gross"] - 0.5
+def test_live_cost_harmful_leg_uses_the_live_keep():
+    """Ruling 6 on #555: keep_live = 1[ĝ − c_live > 0], net_live = gross − c_live. Half the candidates have ĝ −0.1:
+    rejected at the live cost 0.05 although they win there (gross 0.4): HARMFUL. Their history keep is irrelevant."""
+    rng = np.random.default_rng(2)
+    o = _oof(400, keep_share=0.5, net_kept=0.0, net_dropped=0.0)
+    low = rng.random(len(o)) < 0.5
+    o["g_hat"] = np.where(low, -0.1, 0.3)
+    o["gross"] = np.where(low, 0.4, 0.1) + rng.normal(0, 0.2, len(o))
+    o["cost_x"], o["net"] = 0.5, o["gross"] - 0.5
+    o["keep"] = False                                                       # history keeps nothing
     got = V4.history_verdict(o, CFG, live_cost_r=0.05, boot=400)
-    assert got["delta_ub"] >= 0 and got["delta_live_ub"] < 0 and got["verdict"] == "HARMFUL"
-    assert V4.history_verdict(o, CFG, live_cost_r=0.5, boot=400)["verdict"] != "HARMFUL"
+    keep_live = (o["g_hat"] - 0.05 > 0).to_numpy()
+    want = float(((keep_live.astype(float) - 1) * O.clip_r(o["gross"] - 0.05)).mean())
+    assert got["delta_live"] == pytest.approx(want) and got["keep_share_live"] == pytest.approx(keep_live.mean())
+    assert got["delta_live_ub"] < 0 and got["verdict"] == "HARMFUL"
+    o["g_hat"] = 0.3                                                        # the live filter keeps them: not harmful
+    assert V4.history_verdict(o, CFG, live_cost_r=0.05, boot=400)["delta_live"] == pytest.approx(0.0)
 
 
 @pytest.mark.parametrize("live", [None, float("nan"), -0.1])
 def test_the_history_read_refuses_without_the_arms_live_median_cost(live):
     with pytest.raises(ValueError, match="live median"):
         V4.history_verdict(_oof(100, keep_share=0.5, net_kept=0.0, net_dropped=0.0), CFG, live_cost_r=live, boot=50)
-
-
-def test_spread_in_r_is_reported_per_oof_year(z9d):
-    d = V4.describe(V4.walk_forward(z9d, "Z9D", ["side", "tsmom_score"], CFG).oof)
-    assert all(v["spread_r"] > 0 for v in d["years"].values())
 
 
 def test_a_screen_positive_arm_is_recorded_untestable_for_confirm_never_read():
@@ -507,27 +639,42 @@ def _db(tmp_path: Path) -> Any:
     return exploration.ledger_db(str(tmp_path))
 
 
-def test_a_registered_v0_is_a_shadow_sr_v4_row_the_scorer_serves_and_never_gates(tmp_path):
+def _oracle(rows_sha: str = "r" * 64, **kw: Any) -> dict[str, Any]:
+    return {"rows_sha256": rows_sha, "feature_version": V4.serving_feature_version(),
+            "1m": {"pass": True}, "5m": {"pass": True}, "15m": {"pass": True}} | kw
+
+
+def _register(tmp_path: Path, v0: V4.V0, **kw: Any) -> str:
+    args: dict[str, Any] = {"broker": "icm", "arm": "Z9D", "v0": v0, "sha": "a" * 64, "feature_version": "f-x",
+                            "verdict": "NULL", "parity_pass": True, "oracle": _oracle(), "rows_sha": "r" * 64,
+                            "activation": pd.Timestamp("2026-12-01", tz=UTC), "detail": {}} | kw
+    return V4.register_v0(_db(tmp_path), **args)
+
+
+def test_a_registered_v0_is_a_shadow_sr_v4_row_the_scorer_serves_and_never_gates(tmp_path, z9d):
     from goldbot.engine import shadow_scoring
-    r = synth(start="2010-01-04", end="2017-12-15", per_day=1)
-    v0 = V4.fit_v0(r, "Z9D", ["side", "tsmom_score"], CFG)
-    act = pd.Timestamp("2026-12-01", tz=UTC)
-    v = V4.register_v0(_db(tmp_path), broker="icm", arm="Z9D", v0=v0, sha="a" * 64, feature_version="f-x",
-                       verdict="NULL", parity_pass=True, activation=act, detail={"k_booked": 7000})
+    v = _register(tmp_path, V4.fit_v0(z9d, "Z9D", TWO, CFG, DC))
     got, problems = shadow_scoring.load_models(_db(tmp_path), "icm")
-    assert problems == [] and [m.model_version for m in got["Z9D"]] == [v]
+    assert problems == [] and [m.model_version for m in got["Z9D"]] == [v] and V4.registered(_db(tmp_path), v)
     m = got["Z9D"][0]
     assert m.spec_version == "sr-v4" and m.status == "shadow" and m.cutoff_ns == int(V4.SEAL.value)
     assert not shadow_scoring.may_gate(m.spec_version, m.oos_edge) and shadow_scoring.gating_models((m,)) == ()
 
 
 @pytest.mark.parametrize("verdict, parity", [("HARMFUL", True), ("NULL", False)])
-def test_a_harmful_arm_or_one_failing_parity_at_the_broker_is_never_registered(tmp_path, verdict, parity):
-    r = synth(start="2010-01-04", end="2017-12-15", per_day=1)
-    v0 = V4.fit_v0(r, "Z9D", ["side", "tsmom_score"], CFG)
+def test_a_harmful_arm_or_one_failing_parity_at_the_broker_is_never_registered(tmp_path, z9d, verdict, parity):
     with pytest.raises(V4.NotServed):
-        V4.register_v0(_db(tmp_path), broker="icm", arm="Z9D", v0=v0, sha="a" * 64, feature_version="f-x",
-                       verdict=verdict, parity_pass=parity, activation=pd.Timestamp("2026-12-01", tz=UTC), detail={})
+        _register(tmp_path, V4.fit_v0(z9d, "Z9D", TWO, CFG, DC), verdict=verdict, parity_pass=parity)
+
+
+@pytest.mark.parametrize("oracle", [
+    {}, _oracle(rows_sha="x" * 64), _oracle(feature_version="f-rows"), _oracle(**{"5m": {"pass": False}}),
+    {k: v for k, v in _oracle().items() if k != "5m"},
+])
+def test_register_refuses_without_an_oracle_record_for_these_rows_and_this_feature_version(tmp_path, z9d, oracle):
+    with pytest.raises(V4.NotServed):
+        _register(tmp_path, V4.fit_v0(z9d, "Z9D", TWO, CFG, DC), oracle=oracle)
+    assert not V4.registered(_db(tmp_path), V4.model_version_of("icm", "Z9D", "a" * 64))
 
 
 def test_a_v0_is_registered_under_the_feature_version_the_engine_stamps_on_its_vectors():
@@ -536,6 +683,29 @@ def test_a_v0_is_registered_under_the_feature_version_the_engine_stamps_on_its_v
     m = minutes("2013-03-04", 20)
     snap = fs.decision_features(m, "15m", pd.Timestamp("2013-03-21 12:00", tz=UTC))
     assert snap is not None and V4.serving_feature_version() == snap.feature_version
+
+
+def test_drift_reads_an_sr_v4_model_against_its_live_era_not_a_silent_empty_reference(tmp_path, z9d, monkeypatch):
+    """Code review LOW 1 on #555: no candidate on the host precedes an sr-v4 cutoff (2018), so the reference is the
+    model's first LIVE_REF_DAYS of live candidates; with too few, `reference` is "none" and the note says so."""
+    from goldbot.config import load_settings
+    from goldbot.research import drift
+    _register(tmp_path, V4.fit_v0(z9d, "Z9D", TWO, CFG, DC))
+    act = pd.Timestamp("2026-12-01", tz=UTC)
+    rng = np.random.default_rng(4)
+    ns = (act + pd.to_timedelta(rng.uniform(0, 60, 400), unit="D")).as_unit("ns")
+    live = pd.DataFrame({"decision_ns": np.asarray(epoch_ns(pd.DatetimeIndex(ns))), "side": 1.0,
+                         **{c: rng.normal(size=400) for c in sr.FEATURES}})
+    monkeypatch.setattr(drift, "_sr_rows", lambda *a, **k: live)
+    s = load_settings().drift
+    with _db(tmp_path).connection() as con:
+        got = next(iter(drift.self_retrain_drift(con, s).values()))
+    assert got["reference"] == "live_era" and got["n_ref"] > 0 and got["n_live"] > 0 and got["psi"]
+    assert "first 28 days after activation" in got["notes"][0]
+    monkeypatch.setattr(drift, "_sr_rows", lambda *a, **k: live.iloc[:5])
+    with _db(tmp_path).connection() as con:
+        thin = next(iter(drift.self_retrain_drift(con, s).values()))
+    assert thin["reference"] == "none" and any("PSI not computed" in n for n in thin["notes"])
 
 
 def _script() -> Any:
@@ -547,46 +717,58 @@ def _script() -> Any:
     return mod
 
 
-def test_fit_then_register_end_to_end_through_the_loader_writes_no_label_and_serves_a_shadow_row(tmp_path, monkeypatch):
+def test_fit_then_register_end_to_end_through_the_loader_writes_no_label_and_serves_a_shadow_row(tmp_path, monkeypatch,
+                                                                                                capsys):
     """The driver on a synthetic store shaped like PR #542's (rows_native + manifest + parity.json): the loader, the
-    order, tiers, decision quotes from the bars, the fit and its outputs; then Phase A registration at both brokers."""
-    from goldbot.engine import shadow_scoring
+    order, tiers, decision quotes from the bars, the pinned live costs, the leak suite with its shift frames, the fit
+    and its outputs; then Phase A registration at both brokers, twice (the rerun skips what is registered)."""
+    from goldbot.engine import exploration, shadow_scoring
     from goldbot.research import windows as W
     rows = synth(start="2010-01-04", end="2017-12-15", per_day=1).drop(columns=["spread_dec_usd", "price_dec"])
-    rows = rows.rename(columns={"arm_id": "arm"})
+    monkeypatch.setattr(HR, "COST_MODEL_VERSION", BUILD)     # the #542 rebuild stamps it; today's stamp is refused
     d = tmp_path / "rows"
-    HR.write_rows(rows, d, name="rows_native", meta={"cost_model": f"{REV4}:t", "feature_version": "f-rows",
-                                                     "cost_priors": {"prior_usd": 0.15, "commission_rt_per_oz": 0.08,
-                                                                     "markup_pct": [0.74, 0.74], "server_tz": "NY+7"}})
+    HR.write_rows(rows.rename(columns={"arm_id": "arm"}), d, name="rows_native",
+                  meta={"cost_model": f"{BUILD}:t", "feature_version": "f-rows", "cost_priors": PRIORS,
+                        "s_ref": DC.s_ref, "s_ref_sha256": DC.s_ref_sha256})
     (d / "parity.json").write_text(json.dumps(parity_report() | {"feature_version": "f-rows"}))
     sha = json.loads((d / "rows_native.json").read_text())["sha256"]
-    (tmp_path / "live.json").write_text(json.dumps({"Z9D": 0.08}))
+    live = synth(start="2013-03-04", end="2013-03-29")
+    live["decision_utc"] = pd.date_range("2026-10-02 10:00", periods=len(live), freq="30min", tz=UTC)
+    ns = V4.night_share_of(V4.v0_rows(rows), DC)
+    (tmp_path / "live.json").write_text(json.dumps(V4.live_costs_record({"Z9D": live}, night_share={"Z9D": ns},
+                                                                        slip_ub95_usd={"Z9D": 0.2}, dc=DC)))
+    live_sha = HR._sha256(tmp_path / "live.json")
     months = pd.period_range("2009-09", "2017-12", freq="M").astype(str)
     pd.DataFrame({"key": "XAUUSD", "month": months, "tier": "A"}).to_csv(tmp_path / "tiers.csv", index=False)
-    ts = pd.date_range("2009-12-31", "2017-12-31", freq="30min", tz=UTC)
+    ts = pd.DatetimeIndex(rows["decision_utc"]).floor("min") - pd.Timedelta(minutes=1)   # one quote per decision
     bars = pd.DataFrame({"ts_utc": ts, "visible_at": ts + pd.Timedelta(minutes=1), "bid_close": 1300.0,
                          "ask_close": 1300.3})
     monkeypatch.setattr(W, "read_window_bars", lambda *a, **k: bars)
     reg = tmp_path / "registry.jsonl"
     reg.write_text("\n".join(json.dumps(r) for r in registry_rows(("Z9D",))))
     mod = _script()
+    monkeypatch.setattr(mod, "shift_frames", lambda minutes, r, tf, n, seed: _shift_frames(r))
     out = tmp_path / "fit"
-    mod.main(["fit", "--k-booked", "7000", "--registry", str(reg), "--rows-dir", str(d), "--bars", str(tmp_path),
-              "--tiers", str(tmp_path / "tiers.csv"), "--arms", "Z9D", "--out", str(out), "--expected-sha", sha,
-              "--live-costs", str(tmp_path / "live.json")])
+    fit_args = ["fit", "--k-booked", "7000", "--registry", str(reg), "--rows-dir", str(d), "--bars", str(tmp_path),
+                "--tiers", str(tmp_path / "tiers.csv"), "--arms", "Z9D", "--out", str(out), "--expected-sha", sha,
+                "--live-costs", str(tmp_path / "live.json"), "--live-costs-sha", live_sha]
+    mod.main(fit_args)
     rec = json.loads((out / "Z9D.json").read_text())
     assert rec["order"] == ["side", "tsmom_score", "dist_vwap48_atr", "rv_ratio", "er_30", "bb_z_20"]
     assert rec["leak_suite"]["pass"] and rec["k_row"]["trial"] == 7000 and rec["tiers"]["dropped"] == 0
-    assert rec["verdict"]["live_cost_r"] == 0.08 and "delta_live_ub" in rec["verdict"]
-    with pytest.raises(V4.RowsRefused):                                      # another pinned sha: refused
-        mod.main(["fit", "--k-booked", "7000", "--registry", str(reg), "--rows-dir", str(d), "--bars", str(tmp_path),
-                  "--tiers", str(tmp_path / "tiers.csv"), "--arms", "Z9D", "--out", str(out), "--expected-sha",
-                  "0" * 64, "--live-costs", str(tmp_path / "live.json")])
+    assert rec["unquoted_dropped"] == 0 and rec["rows_sha256"] == sha
+    assert rec["verdict"]["live_cost_r"] > 0 and "delta_live_ub" in rec["verdict"]
     assert set(pd.read_parquet(out / "Z9D.oof.parquet").columns) == {"candidate_id", "year", "session_day", "g_hat",
                                                                       "cost_x", "keep"}
-    mod.main(["register", "--fit-dir", str(out), "--state-dir", str(tmp_path / "state"),
-              "--activation", "2026-12-01"])
-    from goldbot.engine import exploration
+    for i, bad in ((fit_args.index("--expected-sha") + 1, "0" * 64), (fit_args.index("--live-costs-sha") + 1, "0" * 64)):
+        with pytest.raises(V4.RowsRefused):                                  # another pinned sha: refused
+            mod.main([*fit_args[:i], bad, *fit_args[i + 1:]])
+    (tmp_path / "oracle.json").write_text(json.dumps(_oracle(rows_sha=sha)))
+    reg_args = ["register", "--fit-dir", str(out), "--state-dir", str(tmp_path / "state"), "--activation",
+                "2026-12-01", "--oracle", str(tmp_path / "oracle.json")]
+    mod.main(reg_args)
+    mod.main(reg_args)                                                       # a rerun skips, never aborts
+    assert capsys.readouterr().out.count("already registered, skipped") == 2
     for broker in HR.PARITY_BROKERS:
         got, problems = shadow_scoring.load_models(exploration.ledger_db(str(tmp_path / "state")), broker)
         assert problems == [] and got["Z9D"][0].spec_version == "sr-v4"

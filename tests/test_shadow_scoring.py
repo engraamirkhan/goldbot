@@ -917,6 +917,15 @@ def test_sr_v4_is_a_scored_spec_and_not_a_gating_spec():
     assert not shadow_scoring.may_gate("sr-v4", None)
 
 
+def test_sr_v4_never_gates_before_phase_b_even_if_listed_in_gate_specs(monkeypatch):
+    """Trading-safety LOW on #555: its keep rule (ĝ − cost(x) > 0) has no hook yet, so a GATE_SPECS entry alone must not
+    make it gate."""
+    monkeypatch.setattr(shadow_scoring, "GATE_SPECS", frozenset({sr.SPEC_VERSION, "sr-v4"}))
+    assert "sr-v4" in shadow_scoring.GATE_HOOK_PENDING
+    assert not shadow_scoring.may_gate("sr-v4", None) and not shadow_scoring.may_gate("sr-v4", 0.1)
+    assert shadow_scoring.may_gate(sr.SPEC_VERSION, None)
+
+
 def test_an_sr_v4_filter_scores_every_candidate_and_never_changes_an_entry_with_the_gate_on(tmp_path, monkeypatch):
     """With the demo gate on and an sr-v4 model that would refuse everything under the sr-v2 rule (tau 1.0, as
     sr_v4.export writes it), the candidate is sent unchanged and its sr-v4 score is logged."""
