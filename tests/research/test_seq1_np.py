@@ -38,10 +38,10 @@ def test_numpy_codes_match_torch_at_every_position(fitted):
     art = V.fit(c, seed=5, spec=FAST) if fitted else _random_art()
     X = c.inputs(np.arange(len(c)))
     enc = N.NpEncoder.from_artifact(art)
-    torch = V.S.torch_module()
-    net = V.E._net_of(art)
-    with torch.no_grad():
-        want = net.codes(torch.from_numpy(X)).numpy()
+    with V.S.TorchState(1) as torch:
+        net = V.E._net_of(art)
+        with torch.no_grad():
+            want = net.codes(torch.from_numpy(X)).numpy()
     got = enc.codes(X)
     assert got.shape == want.shape
     assert float(np.abs(got - want).max()) <= ATOL

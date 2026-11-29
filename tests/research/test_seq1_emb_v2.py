@@ -251,15 +251,15 @@ FAST = V.SPEC.model_copy(update={"base": V.SPEC.base.model_copy(update={"max_epo
 
 @needs_torch
 def test_trunk_codes_are_causal():
-    torch = S.torch_module()
-    net = V.build(FAST, seed=1)
-    net.eval()
-    x = torch.from_numpy(_corpus().inputs(np.arange(4)))
-    t = 40
-    y = x.clone()
-    y[:, :, t + 1:] += 3.0
-    with torch.no_grad():
-        a, b = net.codes(x), net.codes(y)
+    with S.TorchState(1) as torch:
+        net = V.build(FAST, seed=1)
+        net.eval()
+        x = torch.from_numpy(_corpus().inputs(np.arange(4)))
+        t = 40
+        y = x.clone()
+        y[:, :, t + 1:] += 3.0
+        with torch.no_grad():
+            a, b = net.codes(x), net.codes(y)
     assert torch.equal(a[:, :t + 1], b[:, :t + 1]) and not torch.equal(a[:, t + 1:], b[:, t + 1:])
 
 
