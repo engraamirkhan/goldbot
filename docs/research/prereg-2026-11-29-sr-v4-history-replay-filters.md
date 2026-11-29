@@ -5,7 +5,7 @@ only data behind it are outcome-blind: the history-replay candidate counts of PR
 counts and timestamps only) and the live strategy-row count (274) from quant comment 7252622203 on PR #533 (C6). Every
 n_eff, capacity and power figure below was computed from decision and horizon timestamps only. No label was read.
 
-**Status: pre-registered, rev 6 proposed** (rev 5 signed on #557, rev 4 on #545, rev 3 on #537). Real money is untouched
+**Status: pre-registered, rev 6 signed on #563** (rev 5 signed on #557, rev 4 on #545, rev 3 on #537). Real money is untouched
 (section 8). It books **K 8** at fit time (7 if RBR15 fails its gate) (section 9), inside the 2026Q4 budget (ADR 0073).
 
 **Revision 6 (2026-11-30, quant re-verify of the history rows on #542, comment 7256401145, rulings 1-4 and F1;
@@ -180,6 +180,9 @@ rollover held through.
 - **v0 registration (rev 5, quant ruling 7 on #555):** v0 is registered only with an oracle record that names the
   rows sha256 and the engine's serving feature version, and that passed at the arm's tf. Test:
   `test_register_refuses_without_an_oracle_record_for_these_rows_and_this_feature_version`.
+  - **Oracle record contract (rev 6, F2 on #542):** the oracle record carries rows_sha256, rows_feature_version,
+    feature_version = the engine's serving feature version, and timeframes[tf].pass. #542 writes it and #555's
+    `check_oracle` reads `timeframes[tf]`, so the two cannot drift apart.
 - **Cost model allow-list (rev 5, quant ruling 8 on #555):** the rows' `cost_model_version` is allow-listed exactly as
   {hr-r2-vm-v2}, comparing the whole token before ':'. A prefix match is refused.
 - Costs come from **dated priors** (no broker cost was measured in 2010-17). After rev 4, the dollar priors are dated
@@ -285,7 +288,7 @@ columns, after the parity removals of §2. c is frozen now, from the table below
 - **Purge:** a training row whose horizon end is at or after the test year's first decision minus the embargo is
   dropped.
 - **Embargo:** max(1 d, the arm's longest learn horizon, rounded up to whole days). That is 1 d for Z5P, 2 d
-  for Z1P and S1A, 3 d for Z9D, Z10D and Z3D, 4 d for Z2P and S1B, and 5 d for RBR15. Fixed now from the maximum
+  for S1A, 3 d for Z9D, Z10D and Z3D, 4 d for Z2P and S1B, and 5 d for RBR15. Fixed now from the maximum
   holds in §3.
 - The column count c is the same in every fold and in the served fit, so the validated model is the served model.
 - The served v0 is refitted on all of 2010-17, with the same c, λ and scaler rule.
@@ -300,8 +303,10 @@ columns, after the parity removals of §2. c is frozen now, from the table below
     - `test_a_one_bar_forward_feature_shift_moves_scores_and_a_backward_shift_does_not`;
     - `test_a_planted_0_52_auc_leak_fails_the_shuffle_leg`, run per arm at its OOF n;
   - **minimum detectable leak AUC (rev 5).** Each arm reports its minimum detectable AUC, 4·SE: about 0.019 for
-    Z1P and Z2P, about 0.048 for S1A. Where 0.52 is below that, the report says so, and truncation invariance (which
+    Z2P, about 0.048 for S1A. Where 0.52 is below that, the report says so, and truncation invariance (which
     is exact) is the binding leak check for that arm;
+  - **leak-suite rulings (a) and (b) (rev 6, quant on #555, signature comment 7256436160 on #563, text verbatim):**
+    "Feature shift: +1 bar is a harness control (≥ 99 % of ĝ change, max |Δĝ| > 0, every shifted row's available_utc_max after the decision; its AUC change reported only); −1 bar is one-sided (refitted OOF AUC may fall but must not rise by more than 4·SE). Planted leak: target max(0.52, 0.5 + 1.5·MDE) per arm, caught on every arm; the card's 0.52 run and reported, detectable or not. The binding leak checks for every arm are the exact ones: label truncation invariance, feature truncation at 1m-1w, the availability raise and the 2,000-decision oracle."
   - any 2018+ or holdout row raises (§2);
   - an oracle canary of +0.05 R in gross is recovered.
 
@@ -316,7 +321,7 @@ cost(x). The native bid/ask net is a sensitivity, read only after the primary re
 | Verdict | Rule | Consequence |
 |---|---|---|
 | **HARMFUL** | Δ = mean((keep − 1)·net), the filter minus take-all, has a one-sided 95 % upper bound < 0. The filter rejects candidates that win. **Rev 4 (M1): Δ is also computed with costs at the arm's live median cost(x) in R; HARMFUL if either one-sided 95 % upper bound is < 0. Spread_R per arm-year is reported. Rev 5: the history leg reads net_eq (§2); the live-cost leg uses the live keep set keep_live = 1[ĝ − c_live > 0] with net_live = gross − c_live, not the history keep (test `test_live_cost_harmful_leg_uses_the_live_keep`)** | the arm is **not served**. Its K stays booked |
-| **SCREEN-POSITIVE** | S ≥ +0.05 R with one-sided 95 % lower bound > 0; kept mean net_eq > 0; gross skill, k·(kept gross − all gross), ≥ 0; S (net_eq) ≥ 0 at 2× cost with the keep set fixed, where 2× cost doubles the matched cost(x); ≥ 100 kept rows over ≥ 30 days | served; reported with its S split (gross skill / cost avoidance / base). Holm across the 9 arms is reported, not gating. **The only class that may enter confirm (§7, R7)** |
+| **SCREEN-POSITIVE** | S ≥ +0.05 R with one-sided 95 % lower bound > 0; kept mean net_eq > 0; gross skill, k·(kept gross − all gross), ≥ 0; S (net_eq) ≥ 0 at 2× cost with the keep set fixed, where 2× cost doubles the matched cost(x); ≥ 100 kept rows over ≥ 30 days | served; reported with its S split (gross skill / cost avoidance / base). Holm across the 8 arms (7 if RBR15 fails) is reported, not gating. **The only class that may enter confirm (§7, R7)** |
 | **NULL** | anything else | served (owner directive, learning class); reported |
 | **ABSTAIN** | fewer than 100 kept OOF rows or 30 kept days | served as it is; its demo keep share is near 0 by construction |
 
@@ -332,7 +337,7 @@ cost(x). The native bid/ask net is a sensitivity, read only after the primary re
   - and v0's keep share on 2017, which is the breaker baseline (§6).
 
 **Power of the history screen** (σ 1.2 R, keep 0.4, OOF n_eff about half the learn n_eff): the one-sided 5 % test of
-S > 0 at a true S of +0.05 R has power 0.97-0.98 for Z1P and Z2P, 0.91-0.96 for the 5m arms except S1A (0.80),
+S > 0 at a true S of +0.05 R has power 0.98 for Z2P, 0.91-0.96 for the 5m arms except S1A (0.80),
 and 0.64 for RBR15. These are at the rev 2 n_eff. With the point bar S ≥ +0.05 R as well, power at exactly +0.05 R is about 0.5 by
 construction. The screen is powered for the scalping arms, and weak for the red-box arm.
 
@@ -423,7 +428,7 @@ after costs, in a new card, K +1.
 | # | Condition |
 |---|---|
 | P1 | ≥ 30 calendar days since v0's activation (ADR 0106 §6); ≥ 200 forward candidates, ≥ 100 kept over ≥ 10 days, ≥ 50 control candidates in the same window (sr-v2 minimums) |
-| P2 | An e-process for "kept-row mean r2 net R > 0" (predictable plug-in betting or EB, Waudby-Smith & Ramdas 2024). It rejects under **e-BH at q = 0.10. The family is every registered arm (8), served or not (R6)**: a HARMFUL, unserved or suspended arm stays in the family with its e-value (1 if never served). Wang & Ramdas 2022, *JRSS-B* 84(3) *(unverified this session)*. A lone discovery needs e ≥ 80 |
+| P2 | An e-process for "kept-row mean r2 net R > 0" (predictable plug-in betting or EB, Waudby-Smith & Ramdas 2024). It rejects under **e-BH at q = 0.10. The family is every registered arm (8), served or not (R6)**: a HARMFUL, unserved or suspended arm stays in the family with its e-value (1 if never served). Wang & Ramdas 2022, *JRSS-B* 84(3) *(unverified this session)*. A lone discovery needs e ≥ m/q: 80 at m = 8, 70 at m = 7 |
 | P3 | Point estimates: kept mean net ≥ +0.05 R; kept − take-all ≥ +0.05 R; kept − random control ≥ +0.05 R; gross skill ≥ 0. A pass whose gross-skill CI holds 0 is labelled **cost-avoidance-led** |
 | P4 | Fill check: on kept and explore fills, mean(fill net − replay net) has a 90 % CI holding 0 or > −0.05 R. Otherwise P2 and P3 are re-read on fills with IPW (weights 1 and 1/0.10; fail-closed candidates, propensity 0, excluded per R5) and must pass there too |
 | P5 | ADR 0106 §2 sizing: the kept trades, sized as if at ≤ 1 % risk per trade under the real-money limits, never breach the 2 % daily loss and stay under the 15 % drawdown |
