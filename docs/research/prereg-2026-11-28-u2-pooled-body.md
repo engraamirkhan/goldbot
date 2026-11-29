@@ -260,30 +260,39 @@ and before any statistic.
 
 ## 9. Status and disclosure (research director, 2026-11-29; no rule changes)
 
-**Preconditions.**
+**Preconditions (sections 3 and 7 unchanged).**
 - **P1:** xt-v1 dense labels for FX10 and XAG were built on 2026-11-28 06:50 UTC (spec dl-v1 `861d39d1…`, label code
-  hash `5f7f4291…`, tiers `ff653ea7…`), sealed, no read; the data-engineer's manifest signature is pending.
-  **Finding:** the label and feature store keys include the code hash of the feature import closure, which includes
-  `goldbot/config.py`. PR #525 (P2) changes `goldbot/config.py`, so on the day #525 merges every dl-v1 and fs-v1 key
-  goes stale and the store must be rebuilt at the merged code before Stage 0 (gold + FX10 + XAG, about 3-4 h locally).
-  P1 is met only by a store whose code hash equals main's on the Stage 0 day.
-- **P2:** PR #525's failing unit tests (#526, #528: two holdout-guard static checks) are fixed on its branch
-  (2026-11-29). The D-12-xt figures are unchanged (rebind of provenance only). Quant signature on #525 stands as given there.
-- **P3:** unchanged (FX cost probes, fill cut-off 2026-12-22, due 2026-12-30). **P4:** unchanged (backlog 277, with
-  #521).
+  hash `5f7f4291…`, tiers `ff653ea7…`), sealed, no read. The data-engineer's manifest signature is pending.
+- **P2:** PR #525's failing unit tests (#526, #528, two holdout-guard static checks) are fixed on its branch
+  (2026-11-29). The D-12-xt figures are unchanged (provenance-only rebind).
+- **P3, P4:** unchanged.
+- **Stage 0 timing:** unchanged. Stage 0 runs once, on the first day P1-P4 hold, or on 2027-01-31, whichever is first.
 
-**No pooled fit can run before #525 merges (checked 2026-11-29, nothing read).**
-- On main, the trainer refuses Stage 0 on the D-12 (pre-xt) rho file (quant ruling on #514). This is the right refusal.
-- On the #525 code, the store keys do not match (code hash `2219d828…` against the store's `5f7f4291…`), so Stage 0
-  finds no rows.
-- A rebuild of the 15m-1w learn store for the 12 members needs about 20 GB of labels plus features. The research Mac
-  has 29 GB free (97 % full), and the existing store (dl-v1 146 GB, fs-v1 75 GB, mostly 1m/5m) is keyed to the old
-  code. **The data-engineer prunes the stale-key partitions and rebuilds at the merged code the day #525 merges.**
-  Stage 0 of the sr-v3 pooled unit (label-blind) follows the same day. No research run starts on a nearly full disk
-  that other lanes write to.
-- Two label-blind Stage 0 attempts on 2026-11-29 (`~/tmp/sr-v3-pooled-2026-11-29`, marked INVALID, and
-  `~/tmp/sr-v3-pooled-shakedown-2026-11-29`, refused) read only the outcome-blind skeleton. No label value, score or
-  outcome was loaded, and K is 0.
+**Store-hash fact (no new condition; any effect on P1 awaits a quant ruling).** The dl-v1 and fs-v1 store keys include
+the code hash of the feature import closure, which contains `goldbot/config.py`. PR #525 changes that file. Today the
+store's label code hash is `5f7f4291…` and #525's code gives `2219d828…`, so code at #525 finds no stored rows. Whether
+P1 needs a rebuild at the merged code is for the quant to rule. A rebuild of the 15m-1w learn store needs about
+20 GB; the research Mac has 29 GB free.
+
+**Disclosure: two shakedowns on 2026-11-29 (not Stage 0 of this card; outputs outside the repo).**
+- `~/tmp/sr-v3-pooled-2026-11-29` (marked INVALID): the sr-v3 trainer was started from a worktree on the #525
+  branch, but it imported main's code via the venv's editable install and read the D-12-xt rho file with main's
+  reader. Its Stage 0 chose the gold body (members XAUUSD only).
+  - Its fit phase then **collected gold 15m, 30m, 1h and 2h learn labels for 2010-17** before it was stopped.
+  - `sample.parquet` (15m-2h) carries the label columns `gross` and `t0_gross`, and `collected.json` carries label sums
+    (`sy`).
+  - 4 train rows were appended to `state/window_reads.jsonl` between 07:11 and 07:15 UTC: `sr-v3/XAUUSD/{1h,30m,2h,15m}/train`,
+    keys 2010-2017.
+  - No artifact, OOF file or score was produced. No statistic was computed or opened from these files.
+- `~/tmp/sr-v3-pooled-shakedown-2026-11-29` (marked REFUSED): main's trainer refused Stage 0 on the pre-xt D-12 rho
+  (quant ruling on #514). No label was loaded.
+- **Why K stays 0:**
+  - the collection is gold only, on the 2010-17 learn window that sr-v3's 2026-11-27 run had already consumed;
+  - no FX or XAG label was loaded;
+  - no confirm or test_old row was loaded;
+  - no OOF, score or statistic was read.
+
+  The section 8 ledger check (no FX10 xt-v1 read) holds.
 
 ## Sign-off
 
