@@ -6,7 +6,21 @@ counts and timestamps only) and the live strategy-row count (274) from quant com
 n_eff, capacity and power figure below was computed from decision and horizon timestamps only. No label was read.
 
 **Status: proposed.** It needs the quant's signature on section 11 before any label is read. Real money is untouched
-(section 8). It books **K 11** at fit time (section 9), inside the 2026Q4 budget (ADR 0073).
+(section 8). It books **K 10** at fit time (section 9), inside the 2026Q4 budget (ADR 0073).
+
+**Revision 2 (2026-11-29, quant review on #537, comment 7252997953, label-blind, no label read).** Applies the rulings
+Q1-Q7 and changes R1-R7 as written:
+- Q2: RB1H dropped at 0 K, so K is 10 and the e-BH family is 10.
+- Q4: no calibration map.
+- R1: 1m/5m truncation tests.
+- R2: parity bounds on level and scale; an arm passes parity only when every column passes.
+- R3: c recomputed at the D-12-xt binding, with every lower count frozen.
+- R4: card_inputs = c + 1.
+- R5: fail-closed evidence and IPW conditions.
+- R6: the e-BH family is every registered arm.
+- R7: the confirm-entry rule and the registry check.
+- Q7: the RBR* renewal condition.
+- Dates are now event-driven.
 
 ## 0. Frame: what is already known, and what is new
 
@@ -24,7 +38,7 @@ on three label-blind axes, each fixed here:
 1. **Objective:** the ADR 0098 obj-v1 offset form. A ridge model of r2 **gross** R, and keep iff ĝ(x) − cost(x) > 0,
    with cost(x) known at decision. No fitted threshold, no keep floor. H-101 dropped a fixed bottom third.
 2. **Label:** r2 R with full costs (C5), not the W2 bps label. The sign of that bias was unknown (quant C5).
-3. **Capacity at n_eff:** 0-10 columns per arm, set by the house Riley rule (§3), not 40. At 40 inputs and these
+3. **Capacity at n_eff:** 0-7 columns per arm, set by the house Riley rule (§3), not 40. At 40 inputs and these
    n_eff, H-101's per-arm fits were mostly shrinkage.
 
 **What I expect, stated honestly (P4).** Price-only columns on these arms sorted almost nothing on 104k rows. n does not
@@ -44,12 +58,12 @@ the replay-only rows already label every candidate (§6).
 | Item | Value |
 |---|---|
 | Config | spec `sr-v4`, `objective_id = obj-v1` (offset form), one model per arm, gold only, Dukascopy XAUUSD 1m replay |
-| Arms × timeframe (native only) | Z1P 1m, Z2P 1m, Z9D 5m, Z10D 5m, Z5P 5m, Z3D 5m, S1A 5m, S1B 5m, RBR15 15m (RB15's rule), F1A 15m, RB1H 1h (rule body of RBR1H; quant ruling Q2 in §11). Non-native timeframes from #535 are variants and are **not** registered here |
-| Economic reason | The arms lose to cost, not to gross: gross +0.038 R, cost 0.074 R. The filter knows each candidate's cost exactly at decision, as an offset. It trades only where predicted gross exceeds that cost. Its information over take-all is the cost offset plus at most 10 price-state columns, and the live forward record |
+| Arms × timeframe (native only) | Z1P 1m, Z2P 1m, Z9D 5m, Z10D 5m, Z5P 5m, Z3D 5m, S1A 5m, S1B 5m, RBR15 15m (RB15's rule), F1A 15m. **RB1H is dropped (quant Q2):** at c = 0 its filter is `a > cost(x)`, a stop-width threshold on the red-box rule, which is the kind of variant H-99 retired. Non-native timeframes from #535 are variants and are **not** registered here |
+| Economic reason | The arms lose to cost, not to gross: gross +0.038 R, cost 0.074 R. The filter knows each candidate's cost exactly at decision, as an offset. It trades only where predicted gross exceeds that cost. Its information over take-all is the cost offset plus at most 7 price-state columns, and the live forward record |
 | `research.yml` inputs | new settings block `research.self_retrain_v4` holding the constants in §10, with tighten-only validators |
-| P4 screen expectation | history NULL on all 11 arms (§0); served behaviour is cost avoidance |
+| P4 screen expectation | history NULL on all 10 arms (§0); served behaviour is cost avoidance |
 | Gates | history reading rule §5; serving and explore §6; promotion §7; kill §8 |
-| Trial cost | **K 11** (one per arm, booked at fit, §9); about 1 h of ops-VM compute; no spend |
+| Trial cost | **K 10** (one per arm, booked at fit, §9); about 1 h of ops-VM compute; no spend |
 | Aims served (ADR 0106) | aim 2 (protect capital: fail closed, cost-first), aim 5 (adapt without a human: weekly refit, auto-rollback), aim 7 (point in time) |
 | Owners | ml-researcher (fit, report), data-engineer (r2 relabel, parity report), implementer (trainer, hook), trading-safety-reviewer (hook and learning arms), evaluator (reads), quant (signature) |
 
@@ -72,19 +86,31 @@ the spread charged once through bid/ask, plus slippage, commission and a swap fo
 
 **Features (point in time).** History: `history_replay.features_at`, as-of on `available_utc`. Live:
 `feature_snapshots.decision_features`. #535 passed the latest-minute and the truncation tests (15m-1w: higher-timeframe
-bars visible only at open + tf). The code parity oracle (max abs diff ≤ 1e-9, same NaN mask) must pass on ≥ 2,000
+bars visible only at open + tf). **R1:** 8 of the 10 arms are 1m or 5m, so the leak suite (§4) adds truncation tests at
+1m and 5m as well. They must pass before the read. The code parity oracle (max abs diff ≤ 1e-9, same NaN mask) must pass on ≥ 2,000
 decisions per arm timeframe.
 
 **Feature parity, Dukascopy vs broker (C5).** On the same decision bars from 2026-10-01 onward, features only and no
-labels: Dukascopy replay vs each broker snapshot, same `ENGINE_MINUTES` window. A column needs rank correlation
-≥ 0.9 (the sr-v3 A8 bar) at both brokers. A failing column is removed from the order in §3 before any label is read,
-and the next column takes its place, so the column count is unchanged.
+labels: Dukascopy replay vs each broker snapshot, same `ENGINE_MINUTES` window.
+- **Column bounds, at both brokers (R2):**
+  - rank correlation ≥ 0.9 (the sr-v3 A8 bar);
+  - |mean difference| ≤ 0.1 of the broker sd;
+  - sd ratio (Dukascopy / broker) in [0.8, 1.25].
+
+  Rank alone is not enough: under the offset rule, a shift or rescale moves ĝ against cost(x) directly.
+- A failing column is removed from the order in §3 before any label is read, and the next column takes its place, so
+  the column count is unchanged.
+- **An arm passes parity** only when every column of its final order passes. That is the `parity[arm] = pass` that
+  #534 reads. An arm whose order cannot be filled with passing columns serves at the largest passing prefix count, or
+  at intercept only. Its K stays booked.
+- The report also gives, descriptively, the level difference in ĝ that the column differences imply: replay vs broker
+  features through the v0 coefficients, with no labels.
 - Predicted: `dist_vwap48_atr` (core-12 position 3) fails, because it is weighted by `tick_count`, and Dukascopy and
   broker tick counts differ by feed.
 - By design the order holds none of the 8 source-scaled cost and tick columns (`em_*_cost`, `spread_*`, `tick_*`).
   Cost enters only as the offset. These are also the columns most likely to fail parity.
 
-**The 38 vs 40 question does not bind.** No arm's capacity reaches 11 columns (§3). The two d1 columns
+**The 38 vs 40 question does not bind.** No arm's capacity reaches 8 columns (§3). The two d1 columns
 (`d1_atr_ratio_14_100`, `d1_rv_ratio`) sit outside core-12, so sr-v4 does not wait on that data fix.
 
 **Live rows.** The 274 resolved live strategy rows (and every later one) are **training rows for learning versions
@@ -101,9 +127,10 @@ evidence is the forward rows decided after v0's activation (§7).
 - No grid, no tuning, no GBT, no selector.
 
 **Keep iff ĝ(x) − cost(x) > 0** (`objective.keep_rule`). There is no threshold to fit, so there is no threshold to
-leak (C5 "cross-fitted thresholds" holds trivially). Calibration is reported out of fold (slope and intercept with CI)
-and is never applied as a post-fit transform. If the quant wants a calibration map, it is cross-fitted inside the
-history folds of §4 only, never on confirm (Q4, §11).
+leak (C5 "cross-fitted thresholds" holds trivially). **No calibration map, and none may be added (quant Q4).** ĝ's
+level is the threshold. A fitted map would add a leak-prone parameter for no gain. Calibration is reported out of fold
+only: calibration-in-the-large, and the slope with its CI, per OOF year. The risk to ĝ's level is a feed shift, and R2
+handles that (§2).
 
 **Capacity: the house Riley rule.** This is sr-v3 §2.3 (Q1) in its conservative form, with every column charged at
 the arm's n_eff (ρ_x = 1). It is computed on the **smallest training fold, 2010-13**, because the first OOF year is
@@ -111,34 +138,43 @@ the arm's n_eff (ρ_x = 1). It is computed on the **smallest training fold, 2010
 - With ridge df = n/(n + 540), the gate Σ 430·df/n ≤ 1 gives β columns ≤ (1 − 430/n)·(n + 540)/430.
 - n_eff = min(Σu, Kish(u)) ÷ [1 + (m̄ − 1)·ρ_u,day], where u is the López de Prado average uniqueness over each label's
   [decision, horizon end), m̄ = Σm²/Σm of the per-day uniqueness mass, and the DEFF is floored at 1.
-- ρ_u,day = the D-12 measured upper 95 % CI, gold: 0.148 (≤ 60 min) and 0.155 (1-4 h). From
-  `docs/research/rho-measurement-2026-11.json` `binding.rho_u_day`.
+- **ρ_u,day (R3): the current D-12-xt binding per tf** = max(the D-12 bucket value, the xt-v1 re-run at the tf), the
+  rule of `prereg-amendment-2026-11-28-sr-v3-d12-xt-per-tf.md`.
+  - The xt-v1 file is `docs/research/rho-measurement-2026-11-28-xt-v1.json`, sha256 6be9e2b5...0ed15, the sha pinned in
+    `config/data/sufficiency.yaml`. The D-12 file is sha256 58baedca...bdcf7.
+  - Gold values: 1m 0.224, 5m 0.215, 15m 0.447. The card's prior floor `rho_day_le_60m` = 0.25 stays (quant ruling 2),
+    so the charges are 1m **0.25**, 5m **0.25**, 15m **0.447**.
+  - Rev 1 used the D-12 file alone (0.148). Eight counts fell at the new binding and are frozen at the lower value. RBR15 (2) and F1A (0) are unchanged.
 
 **Columns, label-blind order:** core-12 (sr-v3 §3.1, rev 8): `side, tsmom_score, dist_vwap48_atr, rv_ratio, er_30,
 bb_z_20, ret_16, ret_96, donchian_pos_20, adx14, compression_8_96, min_since_london_open`. An arm uses the first c
 columns, after the parity removals of §2. c is frozen now, from the table below, and never recomputed from labels.
 
-| Arm | tf | rows 2010-17 | days | median / max hold (min) | n_eff 2010-17 | n_eff fold 2010-13 | **c (frozen)** | live ~/day |
-|---|---|---|---|---|---|---|---|---|
-| Z1P | 1m | 28,677 | 2,062 | 17 / 1,767 | 8,441 | 4,318 | **10** | 6 |
-| Z2P | 1m | 28,837 | 2,067 | 17 / 4,608 | 9,070 | 4,522 | **10** | 12 |
-| Z9D | 5m | 15,364 | 2,063 | 66 / 3,241 | 7,131 | 3,595 | **8** | 6 |
-| Z10D | 5m | 14,988 | 2,067 | 36 / 3,166 | 7,329 | 3,650 | **8** | 7 |
-| Z5P | 5m | 13,964 | 2,065 | 36 / 96 | 7,103 | 3,477 | **8** | 5 |
-| Z3D | 5m | 13,597 | 1,933 | 36 / 3,166 | 5,539 | 3,146 | **7** | 25 |
-| S1B | 5m | 9,220 | 2,060 | 66 / 4,651 | 5,351 | 2,742 | **6** | 7 |
-| S1A | 5m | 4,675 | 1,761 | 66 / 1,951 | 3,264 | 1,982 | **4** | 7 |
-| RBR15 | 15m | 13,602 | 1,923 | 1,516 / 6,136 | 1,850 | 969 | **2** (side, tsmom_score) | about 13 |
-| F1A | 15m | 830 | 389 | 76 / 136 | 621 | 552 | **0**: intercept only | 5 |
-| RB1H | 1h | 8,181 | 1,829 | 3,061 / 7,621 | 943 | 476 | **0**: intercept only | about 2-4 |
+| Arm | tf | rows 2010-17 | days | median / max hold (min) | n_eff 2010-17 | n_eff fold 2010-13 | rev 1 c | **c (frozen, rev 2)** | card_inputs | live ~/day |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Z1P | 1m | 28,677 | 2,062 | 17 / 1,767 | 5,735 | 2,927 | 10 | **6** | 7 | 6 |
+| Z2P | 1m | 28,837 | 2,067 | 17 / 4,608 | 6,183 | 3,064 | 10 | **7** | 8 | 12 |
+| Z9D | 5m | 15,364 | 2,063 | 66 / 3,241 | 5,310 | 2,677 | 8 | **6** | 7 | 6 |
+| Z10D | 5m | 14,988 | 2,067 | 36 / 3,166 | 5,435 | 2,701 | 8 | **6** | 7 | 7 |
+| Z5P | 5m | 13,964 | 2,065 | 36 / 96 | 5,318 | 2,604 | 8 | **6** | 7 | 5 |
+| Z3D | 5m | 13,597 | 1,933 | 36 / 3,166 | 4,060 | 2,266 | 7 | **5** | 6 | 25 |
+| S1B | 5m | 9,220 | 2,060 | 66 / 4,651 | 4,338 | 2,215 | 6 | **5** | 6 | 7 |
+| S1A | 5m | 4,675 | 1,761 | 66 / 1,951 | 2,815 | 1,680 | 4 | **3** | 4 | 7 |
+| RBR15 | 15m | 13,602 | 1,923 | 1,516 / 6,136 | 1,850 | 969 | 2 | **2** (side, tsmom_score) | 3 | about 13 |
+| F1A | 15m | 830 | 389 | 76 / 136 | 418 | 369 | 0 | **0**: intercept only | 1 | 5 |
 
 - Rows are #535's native-timeframe learn candidates. Live rates are the icm-probe and icm-demo record of
   2026-10-26..11-13 (replay-only amendment of 2026-11-24, rows table) and sr-v2 §4.
-- **Read the table this way.** The red-box arms hold for a day or more, so 13.6k rows are worth only about 1.9k
-  independent outcomes. The scalping arms are worth about 3-9k. **No arm can carry 38 inputs**: the largest budget, on
-  the full 2010-17 sample, is 21. An intercept-only arm is a cost-and-level filter, a + 0·z − cost(x) > 0, and the
+- **Read the table this way.** The red-box arm holds for a day or more, so 13.6k rows are worth only about 1.9k
+  independent outcomes. The scalping arms are worth about 3-6k. **No arm can carry 38 inputs**: the largest budget, on
+  the full 2010-17 sample, is 14. An intercept-only arm is a cost-and-level filter, a + 0·z − cost(x) > 0, and the
   training report says so.
-- Input count per arm ≤ 10 + intercept, far inside the 40-feature live cap (`check_feature_cap`).
+- **F1A, stated plainly.** Its fold n_eff (369) is below 430, so even its unpenalised intercept is over the Riley
+  charge: 1.17 on the fold, 1.03 on 2010-17. It stays in scope by the quant's Q2 ruling, as an intercept-only cost
+  filter whose level is weakly estimated. The training report flags this, and its history screen power is 0.24.
+- **card_inputs (R4)** = c + 1 (the intercept), never 0. That is the per-arm requirement #534 reads. A follow-up on
+  #534 replaces its single per-unit `inputs` with this per-arm value.
+- Input count per arm ≤ 7 + intercept, far inside the 40-feature live cap (`check_feature_cap`).
 
 ## 4. Validation: purged, embargoed walk-forward inside 2010-17
 
@@ -146,13 +182,15 @@ columns, after the parity removals of §2. c is frozen now, from the table below
 - **Purge:** a training row whose horizon end is at or after the test year's first decision minus the embargo is
   dropped.
 - **Embargo:** max(1 d, the arm's longest learn horizon, rounded up to whole days). That is 1 d for Z5P and F1A, 2 d
-  for Z1P and S1A, 3 d for Z9D, Z10D and Z3D, 4 d for Z2P and S1B, 5 d for RBR15 and 6 d for RB1H. Fixed now from
-  the maximum holds in §3.
+  for Z1P and S1A, 3 d for Z9D, Z10D and Z3D, 4 d for Z2P and S1B, and 5 d for RBR15. Fixed now from the maximum
+  holds in §3.
 - The column count c is the same in every fold and in the served fit, so the validated model is the served model.
 - The served v0 is refitted on all of 2010-17, with the same c, λ and scaler rule.
 - **Leak suite (Stage 0, 0 K, must pass before the read):**
   - truncation invariance: perturbing every label decided or resolved at or after a fold start leaves that fold's
     scores unchanged;
+  - **feature truncation at 1m and 5m (R1)**, as well as #535's 15m-1w: for random history decisions, features
+    computed on bars truncated at the decision equal the full-store features;
   - feature shift: +1 bar must move the scores, −1 bar must not;
   - shuffle: labels permuted in day blocks give OOF AUC inside 0.5 ± 4·SE;
   - a planted 1-bar look-ahead and a planted 0.52-AUC leak both fail;
@@ -168,23 +206,24 @@ Per arm, on OOF 2014-17. The stationary day-block bootstrap: 10,000 draws, mean 
 | Verdict | Rule | Consequence |
 |---|---|---|
 | **HARMFUL** | Δ = mean((keep − 1)·net), the filter minus take-all, has a one-sided 95 % upper bound < 0. The filter rejects candidates that win | the arm is **not served**. Its K stays booked |
-| **SCREEN-POSITIVE** | S ≥ +0.05 R with one-sided 95 % lower bound > 0; kept mean net > 0; gross skill, k·(kept gross − all gross), ≥ 0; S ≥ 0 at 2× cost with the keep set fixed; ≥ 100 kept rows over ≥ 30 days | served; reported with its S split (gross skill / cost avoidance / base). Holm across the 11 arms is reported, not gating |
+| **SCREEN-POSITIVE** | S ≥ +0.05 R with one-sided 95 % lower bound > 0; kept mean net > 0; gross skill, k·(kept gross − all gross), ≥ 0; S ≥ 0 at 2× cost with the keep set fixed; ≥ 100 kept rows over ≥ 30 days | served; reported with its S split (gross skill / cost avoidance / base). Holm across the 10 arms is reported, not gating. **The only class that may enter confirm (§7, R7)** |
 | **NULL** | anything else | served (owner directive, learning class); reported |
 | **ABSTAIN** | fewer than 100 kept OOF rows or 30 kept days | served as it is; its demo keep share is near 0 by construction |
 
-- The verdict never upgrades to evidence. Confirm stays sealed in this card. The only evidence is forward (§7).
+- The verdict never upgrades to evidence. Confirm is read only under the entry rule of §7 (R7). On demo, the only
+  evidence is forward.
 - **The training report** (`docs/research/sr-v4-training-report.md`, descriptive, never a selector) gives per arm:
   - counts and n_eff, c, and the parity removals;
   - the leak suite;
-  - OOF AUC, IC, calibration slope and intercept with CI, and keep share;
+  - OOF AUC, IC, calibration-in-the-large and the slope with CI per OOF year, and keep share;
   - S and its split, Δ, and score decile × net R;
   - half-split coefficient signs;
   - the 2014-17 per-year S;
   - and v0's keep share on 2017, which is the breaker baseline (§6).
 
 **Power of the history screen** (σ 1.2 R, keep 0.4, OOF n_eff about half the learn n_eff): the one-sided 5 % test of
-S > 0 at a true S of +0.05 R has power about 0.99 for Z1P and Z2P, 0.95-0.99 for the 5m arms except S1A (0.84),
-0.64 for RBR15, 0.41 for RB1H and 0.31 for F1A. With the point bar S ≥ +0.05 R as well, power at exactly +0.05 R is about 0.5 by
+S > 0 at a true S of +0.05 R has power 0.97-0.98 for Z1P and Z2P, 0.91-0.96 for the 5m arms except S1A (0.80),
+0.64 for RBR15 and 0.24 for F1A. These are at the rev 2 n_eff. With the point bar S ≥ +0.05 R as well, power at exactly +0.05 R is about 0.5 by
 construction. The screen is powered for the scalping arms, and weak for the red-box and F1A arms.
 
 ## 6. Demo serving, explore sample, retraining and rollback
@@ -199,20 +238,27 @@ complete.
 
 | Phase | What | Target |
 |---|---|---|
-| A, shadow | v0 of every non-HARMFUL arm scores every candidate of its replay-only row (`shadow_scoring`, spec `sr-v4`, the L-cw `LogitModel` export of `sr_v3_serve`, keep by ĝ − cost(x)). Forward evidence starts here | merge + 3 days, about 2026-12-03 |
-| B, gate 15m/1h | RBR15V4, F1AV4 and RB1HV4 on icm-probe. `GATE_SPECS = {"sr-v4"}`, hook keep rule ĝ − cost(x) > 0. icm-demo follows 7 days later if the operational checks of sr-v3 L2 hold | the Sunday open after the trading-safety review, target 2026-12-06 22:00 UTC |
-| C, gate 1m/5m | the 8 scalping arms, once the three sr-v3 F3 conditions are met per cell: ≥ 200 shadow decisions with p95 vector wait ≤ 5 s; the wait charged in cost(x); fail-open ≤ 5 %. Until then they stay in Phase A (`GATE_EXCLUDED_TFS`) | measured in Phase A; expected within about 2 weeks |
+| A, shadow | v0 of every non-HARMFUL arm scores every candidate of its replay-only row (`shadow_scoring`, spec `sr-v4`, the L-cw `LogitModel` export of `sr_v3_serve`, keep by ĝ − cost(x)). Forward evidence starts here **on completion** of the ordered steps in §9 (sign → K booked → relabel and parity → leak suite → fits). No waiting period: the P1 clock starts at activation |
+| B, gate 15m | RBR15V4 and F1AV4 on icm-probe. `GATE_SPECS = {"sr-v4"}`, hook keep rule ĝ − cost(x) > 0. icm-demo follows 7 days later if the operational checks of sr-v3 L2 hold | **on completion** of Phase A and the trading-safety review of the hook. The deploy day is an ops choice, with no effect on bias |
+| C, gate 1m/5m | the 8 scalping arms, once the three sr-v3 F3 conditions are met per cell: ≥ 200 shadow decisions with p95 vector wait ≤ 5 s; the wait charged in cost(x); fail-closed share ≤ 5 %. Until then they stay in Phase A (`GATE_EXCLUDED_TFS`) | **on completion** of the F3 measurement in Phase A |
 
 **Fail closed, unlike sr-v3.** For a `<ARM>V4` arm, the pre-model rule is **refuse**, not keep-all, because the rule
 behind it is retired for losing. A missing, stale or refused model, a missing vector, or a suspension means no entry.
-It is logged `model_gate:stale` and the replay label is kept. Exits are never touched. This needs trading-safety
-review (Q5).
+It is logged `model_gate:stale` and the replay label is kept. Exits are never touched. Trading-safety co-signs the
+execution side (Q5). **Conditions (quant R5):**
+- (i) The forward evidence read scores v0 on **every** replay-only candidate, including those where the live gate
+  failed closed. Evidence never depends on whether serving was available.
+- (ii) A fail-closed candidate is logged with **propensity 0** and is left out of the IPW estimate in P4. **Explore
+  never sends while the gate is failed closed.**
+- (iii) The fail-closed share is reported per arm, overall and by session and ATR tercile. Missing vectors cluster in
+  fast markets, so a high share would bias the fill sample.
 
 **Explore sample.**
 - A randomised 10 % of model-rejected candidates is still sent: `explore_u(candidate id) < 0.10`, assigned before the
   RiskGate.
-- Propensity is logged for every sent candidate: 1.0 for a kept one, 0.10 for an explore one. A refused explore
-  candidate is logged `explore_refused`.
+- Propensity is logged for every candidate: 1.0 for a kept one, 0.10 for a rejected one in the explore draw, 0 for
+  a fail-closed one (R5). A refused explore candidate is logged `explore_refused`.
+- Explore applies only to model-rejected candidates of a live, non-failed-closed gate.
 - Explore orders pass the RiskGate at the arm's normal size, never larger. They count toward every cap, drawdown halt,
   kill switch and money stop.
 - They are excluded from edge reads and n. They are used for the replay-vs-fill check and the secondary IPW estimate
@@ -267,9 +313,9 @@ after costs, in a new card, K +1.
 | # | Condition |
 |---|---|
 | P1 | ≥ 30 calendar days since v0's activation (ADR 0106 §6); ≥ 200 forward candidates, ≥ 100 kept over ≥ 10 days, ≥ 50 control candidates in the same window (sr-v2 minimums) |
-| P2 | An e-process for "kept-row mean r2 net R > 0" (predictable plug-in betting or EB, Waudby-Smith & Ramdas 2024). It rejects under **e-BH at q = 0.10 across the 11 sr-v4 arms** (Wang & Ramdas 2022, *JRSS-B* 84(3) *(unverified this session)*); a lone discovery needs e ≥ 110 |
+| P2 | An e-process for "kept-row mean r2 net R > 0" (predictable plug-in betting or EB, Waudby-Smith & Ramdas 2024). It rejects under **e-BH at q = 0.10. The family is every registered arm (10), served or not (R6)**: a HARMFUL, unserved or suspended arm stays in the family with its e-value (1 if never served). Wang & Ramdas 2022, *JRSS-B* 84(3) *(unverified this session)*. A lone discovery needs e ≥ 100 |
 | P3 | Point estimates: kept mean net ≥ +0.05 R; kept − take-all ≥ +0.05 R; kept − random control ≥ +0.05 R; gross skill ≥ 0. A pass whose gross-skill CI holds 0 is labelled **cost-avoidance-led** |
-| P4 | Fill check: on kept and explore fills, mean(fill net − replay net) has a 90 % CI holding 0 or > −0.05 R. Otherwise P2 and P3 are re-read on fills with IPW (weights 1 and 1/0.10) and must pass there too |
+| P4 | Fill check: on kept and explore fills, mean(fill net − replay net) has a 90 % CI holding 0 or > −0.05 R. Otherwise P2 and P3 are re-read on fills with IPW (weights 1 and 1/0.10; fail-closed candidates, propensity 0, excluded per R5) and must pass there too |
 | P5 | ADR 0106 §2 sizing: the kept trades, sized as if at ≤ 1 % risk per trade under the real-money limits, never breach the 2 % daily loss and stay under the 15 % drawdown |
 
 - **A promotion grants** a demo strategy arm (out of the learning class) and a ledger-stamped evidence version.
@@ -279,7 +325,7 @@ after costs, in a new card, K +1.
 
 **Power at the given counts (the honest part).** σ 1.2 R per kept row, DEFF 1.3, 80 % power, kept rows needed:
 
-| True kept-mean edge | fixed-n, α 0.05 | anytime-valid, α 0.05 | anytime-valid, e-BH lone (α ≈ 0.009) |
+| True kept-mean edge | fixed-n, α 0.05 | anytime-valid, α 0.05 | anytime-valid, e-BH lone (α ≈ 0.009; 0.010 at m = 10, about the same) |
 |---|---|---|---|
 | +0.05 R | 4,630 | 11,460 | 14,950 |
 | +0.10 R | 1,160 | 2,870 | 3,770 |
@@ -292,8 +338,27 @@ after costs, in a new card, K +1.
 - The sr-v2 gate (200 OOS rows, keep 2/3) has power 0.29 for a true +0.05 R edge and 0.57 for +0.10 R. It is kept
   only as the P1 floor, never as the test.
 - The only powered route to evidence on these arms is a confirm read of the frozen v0s (2018-01..2025-09, n_eff
-  thousands per arm). That route is **sealed in this card**. Opening it is a research-director and quant decision
-  (Q6), K +1 per arm entering the batch.
+  thousands per arm). It is needed only for an edge claim or real money, never for serving on demo.
+
+**Confirm-entry rule (quant Q6 / R7), fixed now, before the history read:**
+- **Who enters.** Arms SCREEN-POSITIVE at §5 enter the next batched confirm, under Holm, at K +1 each. No other arm
+  enters: no NULL, ABSTAIN or HARMFUL arm, and no arm chosen after seeing forward data.
+- **What is frozen.** Each entrant's v0 sha256 (body, scaler, manifest, cost version) is recorded in the registry
+  before the confirm read, and that artifact is scored with no refit.
+- **One read.** Confirm is read once per hypothesis, and the real K carries into the deflated Sharpe.
+- **Registry check (R7), done 2026-11-29 on what is local:**
+  - The Mac mirrors `state/research_registry.jsonl` (3,353 rows, last written 2026-11-07), `window_reads.jsonl`,
+    `sprint3000_reads.jsonl` and `catalogue_reads.jsonl` hold **0** confirm reads of these six rule bodies
+    (tick_surge, run_fade, round_break, session_vwap_fade, hurst_band_break, redbox_break) or of the 10 arm ids.
+  - In the docs:
+    - F1A's rule (H-70) has a confirmation read O-11 that was registered conditionally (2027Q1), with no record that
+      it ran;
+    - the red-box history card (H-99) closed at learn STOP and read neither confirm nor test_old;
+    - the Z* arms' H-90 reads were live cost budgets, not confirm.
+  - **Count found: 0.**
+  - These mirrors are stale. Before booking, the evaluator re-runs the check on the authoritative registry on the ops
+    VM and records the count. Any arm whose rule body already had a confirm read cannot enter (confirm is once per
+    hypothesis), and is reported.
 
 ## 8. Kill rule
 
@@ -301,7 +366,7 @@ after costs, in a new card, K +1.
 |---|---|---|
 | K1 | H-child fires | rollback to the parent; the version is quarantined |
 | K2 | H-v0 fires, or the kept-row confidence sequence for v0 has an upper bound < 0 (kept trades lose against abstaining) | the arm's gating stops and `<ARM>V4` sends nothing; v0 shadow-scores for the record; re-entry only through a new card (K +1) |
-| K3 | Futility: an anytime-valid upper bound for the kept mean < +0.05 R with ≥ 500 kept forward rows, or 2027-06-30 with no promotion | "arm + sr-v4 filter" is retired in `hypotheses.md` |
+| K3 | Futility: an anytime-valid upper bound for the kept mean < +0.05 R with ≥ 500 kept forward rows, or 2027-06-30 with no promotion (and no confirm pass under R7) | "arm + sr-v4 filter" is retired in `hypotheses.md` |
 | K4 | Family: every arm is NULL, HARMFUL or ABSTAIN at §5 **and** K3 fires for every served arm | "price-only per-arm filters on the retired gold arms" is retired as a family; no re-test without a new information block |
 | K5 | Operational: breaker trip, a stale model, or a hook error | fail closed (§6); the arm sends nothing until a new version passes the pre-serve check |
 
@@ -314,55 +379,77 @@ holds at the signal. Config validation rejects `model_gate: true` on any non-dem
 | Item | K |
 |---|---|
 | Stage-0 counts (#535), parity report, Riley capacity, leak suite | 0 |
-| **v0 fit per arm, booked before any OOF statistic is computed** (C5: "every sr-v4 per-arm fit is a registry trial") | **+1 × 11 = 11** (10 if Q2 drops RB1H) |
-| Learning versions (weekly refits), harm sequences, rollbacks | 0, under the sr-v3 quant ruling 4 conditions: automatic and pre-specified, never evidence, `evidence_class: learning_version`, `counts_toward_reads = false` (Q3) |
-| Forward promotion read of v0 | 0 more: one anytime-valid read covers every look, under the arm's single row (Q3) |
+| **v0 fit per arm, booked before any OOF statistic is computed** (C5: "every sr-v4 per-arm fit is a registry trial") | **+1 × 10 = 10** (RB1H dropped at 0 K, Q2) |
+| Confirm read of a SCREEN-POSITIVE v0 (R7) | +1 per entrant, booked before the read |
+| Learning versions (weekly refits), harm sequences, rollbacks | 0, under the sr-v3 quant ruling 4 conditions: automatic and pre-specified, never evidence, `evidence_class: learning_version`, `counts_toward_reads = false` (Q3, approved) |
+| Forward promotion read of v0 | 0 more: one anytime-valid read covers every look, under the arm's single row (Q3, approved) |
+| Renewing the RBR* replay-only `end_utc` (Q7) | 0, **only if the rule body is byte-identical** (same `config_hash`, only `end_utc` changes), decided before 2026-12-31 and before any forward read. Any other change is a new card |
 | Any human choice made after seeing a sr-v4 outcome | +1 each (A2) |
 | `<ARM>V4` learning arm ids | the same row as the arm's v0 (one hypothesis: "arm + sr-v4 filter"; Q3) |
 
-- Worst case **11**. Against the 2026Q4 budget of 3,500 (ADR 0073), with the registry at about 7,000 cumulative after
+- Worst case **10** now, plus 1 per confirm entrant. Against the 2026Q4 budget of 3,500 (ADR 0073), with the registry at about 7,000 cumulative after
   H-101 (6,998). The deflated Sharpe uses the real registry K.
 
 **Dates (fastest honest route).**
 
-| Date | Step |
-|---|---|
-| 2026-11-29 | card (this PR); quant review |
-| ≤ 2026-12-01 | r2 relabel of the 11 arms' learn rows with `cost_model_version` (data-engineer, item 278); parity report on 2026-10-01+ bars (features only) |
-| ≤ 2026-12-02 | quant signature; K 11 booked; trainer `sr_v4_train.py` (reuses `objective.fit_offset`, `keep_rule`, `uniqueness_weights`, the #535 window check); leak suite; v0 fits; training report |
-| ≈ 2026-12-03 | Phase A: shadow scoring of every non-HARMFUL v0; harm sequences start |
-| 2026-12-06 22:00 UTC | Phase B: 15m/1h `V4` arms gate on icm-probe, deployed with the market closed, after trading-safety review of the hook (keep rule ĝ − cost(x) > 0, fail closed, `GATE_SPECS`) |
-| +7 days | icm-demo, if `gate_fail_open` < 5 %, no breaker trip, and no hook error |
-| when F3 is met per cell | Phase C: 1m/5m gating |
-| 2026-12-31 | the RBR* replay-only rows' `end_utc`. They must be renewed before then (a new frozen body), or forward evidence for RBR15 and RB1H stops (Q7) |
-| 2027-06-30 | K3 futility date |
+Event-driven. Each step starts **on completion** of the one before, in this order (quant). The trainer
+`sr_v4_train.py` and the hook are built in parallel with steps 1-3.
+
+| # | Step | Starts |
+|---|---|---|
+| 1 | quant signature | on this revision |
+| 2 | K 10 booked (after the R7 registry check on the ops VM) | on 1 |
+| 3 | r2 relabel of the 10 arms' learn rows with `cost_model_version` (data-engineer, item 278); parity report on 2026-10-01+ bars, features only; columns fixed | on 2 |
+| 4 | leak suite, including the 1m/5m truncation tests (R1) | on 3 |
+| 5 | v0 fits and the training report | on 4 |
+| 6 | Phase A, shadow scoring of every non-HARMFUL v0, with the harm sequences | on 5. The forward clock starts here |
+| 7 | Phase B, the 15m arms gate on icm-probe | on 6 and the trading-safety review of the hook (keep rule ĝ − cost(x) > 0, fail closed, `GATE_SPECS`); icm-demo +7 days if `gate_fail_open` < 5 %, no breaker trip and no hook error |
+| 8 | Phase C, 1m/5m gating | on F3 being met per cell |
+
+- **Fixed dates.** RBR* `end_utc` 2026-12-31: renew before it, byte-identical (Q7), or RBR15's forward evidence stops.
+  K3 futility: 2027-06-30.
+- **Not compressed.** The parity report comes before any label read, and the 1m/5m truncation tests come before the
+  read.
 
 ## 10. Frozen constants (a change is a new `SPEC_VERSION` and new K)
 
 | Constant | Value |
 |---|---|
 | `SPEC_VERSION` | `sr-v4` |
-| `ARMS` | the 11 of §1, native timeframes |
+| `ARMS` | the 10 of §1, native timeframes (RB1H dropped, Q2) |
 | `LEARN` | 2010-01-01 ≤ decision and horizon end < 2018-01-01 |
 | `OOF_YEARS` | 2014, 2015, 2016, 2017 |
 | `ORDER` | core-12 (sr-v3 §3.1 rev 8), after parity removals |
-| `CAPACITY` | Z1P 10, Z2P 10, Z9D 8, Z10D 8, Z5P 8, Z3D 7, S1B 6, S1A 4, RBR15 2, F1A 0, RB1H 0 |
-| `EMBARGO_DAYS` | Z5P 1, F1A 1, Z1P 2, S1A 2, Z9D 3, Z10D 3, Z3D 3, Z2P 4, S1B 4, RBR15 5, RB1H 6 |
+| `CAPACITY` | Z1P 6, Z2P 7, Z9D 6, Z10D 6, Z5P 6, Z3D 5, S1B 5, S1A 3, RBR15 2, F1A 0 (rev 2, R3) |
+| `CARD_INPUTS` | CAPACITY[arm] + 1 (the intercept), never 0 (R4) |
+| `EMBARGO_DAYS` | Z5P 1, F1A 1, Z1P 2, S1A 2, Z9D 3, Z10D 3, Z3D 3, Z2P 4, S1B 4, RBR15 5 |
+| `PARITY` | rank ≥ 0.9, \|mean diff\| ≤ 0.1 broker sd, sd ratio in [0.8, 1.25], at both brokers; arm passes only if every column of its final order passes (R2) |
 | `LAMBDA_ROWS` | 540 |
 | `RILEY_PER_PARAM` | 430 |
-| `RHO_U_DAY` | 0.148 (≤ 60 min), 0.155 (1-4 h): D-12 binding |
+| `RHO_U_DAY` | 1m 0.25, 5m 0.25, 15m 0.447: D-12-xt binding (max of D-12 and xt-v1, xt-v1 sha 6be9e2b5... pinned in `config/data/sufficiency.yaml`), floored at `rho_day_le_60m` 0.25 (R3) |
+| `CALIBRATION_MAP` | none, never added (Q4) |
 | `CLIP_R` | 10 |
 | `KEEP_RULE` | ĝ − cost(x) > 0 |
 | `EXPLORE_P` | 0.10 |
 | `LIVE_UPWEIGHT` | 1 + 2·2^(−age/13 weeks) |
 | `ALPHA_HARM` | 0.05 |
-| `Q_EBH` | 0.10 over 11 arms |
+| `Q_EBH` | 0.10 over every registered arm (10), served or not (R6) |
 | `MIN_FWD` | 30 days, 200 candidates, 100 kept, 10 kept days, 50 control |
 | `MIN_EDGE_R` | 0.05 |
 | `BOOT`, `MEAN_BLOCK_DAYS`, `SEED` | 10,000, 5, 20261129 |
 | `FUTILITY_DATE` | 2027-06-30 |
 
-## 11. What the quant must rule on
+## 11. Quant rulings (comment 7252997953 on #537, applied in revision 2)
+
+- **Q1: approved**, with c recomputed under R3.
+- **Q2: RB1H dropped** at 0 K. F1A and RBR15 stay.
+- **Q3: approved** as written.
+- **Q4: no map**, and none may be added.
+- **Q5: sound**, under the R5 conditions; trading-safety co-signs the execution side.
+- **Q6: yes in principle**, under the R7 entry rule (§7).
+- **Q7: 0 K** only if byte-identical.
+
+The questions as asked in revision 1 are kept below for the record.
 
 - **Q1. Capacity.** Is the conservative Riley form (ρ_x = 1, every column at the arm's n_eff, smallest fold 2010-13)
   acceptable for per-arm fits, with c frozen in this card rather than recomputed at Stage 0?
@@ -387,7 +474,7 @@ holds at the signal. Config validation rejects `model_gate: true` on any non-dem
 | sr-v2 live-only per-arm logit | rows insufficient (274 live strategy rows); never judged |
 | sr-v3 gold dense-label bodies 15m-4h | intercept-only, keep 0 |
 | H-104 zoo-v2 / SEQ-1 / RL-X1 / agg-v1 on gold | UNTESTABLE (S0-3) |
-| H-99 RB1H / RB4H take-all | STOP: net −0.159 / −0.162 R |
+| H-99 RB1H / RB4H take-all | STOP: net −0.159 / −0.162 R. An RB1H cost-offset filter is the same kind of variant (quant Q2, 2026-11-29): not registered |
 | R-15 box break and close, 15m | net −0.297 R |
 | Specialists' LightGBM retrain; H-62 meta-labeller | retired 2026-11-13: shadow AUC 0.44 on 145; 0 model rows |
 
