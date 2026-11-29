@@ -24,7 +24,7 @@ The plan's rule (ml-researcher W1): "Every candidate gets the scores of every fr
   row is recorded.
 * Provenance (ADR 0010: JSON through `load_record_json`, never a pickle; SRE gap "load refuses a mismatch"). A row is
   served only when all of these hold:
-  - its spec is the trainer's `SPEC_VERSION` and its inputs are the trainer's `INPUTS`;
+  - its spec is in SCORED_SPECS (sr-v2; sr-v4 Phase A, scored only) and its inputs are the trainer's `INPUTS`;
   - its stored `model_sha256` equals the SHA-256 of its stored JSON text;
   - its data cutoff precedes its activation;
   - its training feature versions are recorded.
@@ -113,6 +113,12 @@ DROP_LOG_EVERY_S = 60.0          # a full queue is logged at most this often
 # "models serve and gate on demo as soon as fitted": the weekly filters were fitted and reached no decision). A literal,
 # not `self_retrain.SPEC_VERSION`: the engine starts without the trainer (tests/test_demo_learning_live.py pins both)
 GATE_SPECS: frozenset[str] = frozenset({"sr-v2"})
+# the specs whose stored filters are SCORED (logged, ADR 0101). sr-v4 Phase A (prereg-2026-11-29-sr-v4-history-replay-
+# filters.md section 6: "v0 of every non-HARMFUL arm scores every candidate of its replay-only row"): scored, never
+# gated. Its v0 is a LogitModel on INPUTS whose score is σ(ĝ) and whose tau keeps nothing (research/sr_v4.py), so even
+# a mistaken GATE_SPECS entry fails closed; Phase B adds it to GATE_SPECS with the ĝ − cost(x) hook after its
+# trading-safety review. Literals for the same reason as GATE_SPECS (tests pin them to the trainers)
+SCORED_SPECS: frozenset[str] = frozenset({"sr-v2", "sr-v4"})
 GATED_ROLES = ("strategy", "learning")
 # arms under an OPEN pre-registered read are never gated (quant C1 on #536): a filter would change the read's population
 # after registration while its control twins stay ungated. Remove a line when its read closes (kill or continue)
@@ -196,8 +202,8 @@ def provenance_problem(row: tuple[Any, ...]) -> tuple[str | None, ServedModel | 
     from goldbot.research.self_retrain import LogitModel
     version, arm_id, status, spec, cutoff, activation, body, sha, fvs = row
     name = f"{arm_id} {version}"
-    if spec != sr.SPEC_VERSION:
-        return f"{name}: spec {spec} is not {sr.SPEC_VERSION}", None
+    if spec not in SCORED_SPECS:
+        return f"{name}: spec {spec} is not one of {sorted(SCORED_SPECS)}", None
     if not sha:
         return f"{name}: no recorded model_sha256 (trained before provenance was recorded)", None
     if sr.model_sha256(str(body)) != str(sha):
@@ -250,10 +256,12 @@ def load_models(db: Database, broker: str) -> tuple[dict[str, tuple[ServedModel,
 
 
 def primary(models: tuple[ServedModel, ...]) -> ServedModel:
-    """The model whose score goes on the candidate's row: the arm's ACTIVE model (the one a gate would use), else its
+    """The model whose score goes on the candidate's row: among the arm's models of a gating spec when it has any (an
+    sr-v4 shadow score never takes `meta_p` from an sr-v2 filter), its ACTIVE model (the one a gate would use), else its
     newest by data cutoff (then version)."""
-    active = [m for m in models if m.status == "active"]
-    return max(active or models, key=lambda m: (m.cutoff_ns, m.model_version))
+    pool = tuple(m for m in models if m.spec_version in GATE_SPECS) or models
+    active = [m for m in pool if m.status == "active"]
+    return max(active or pool, key=lambda m: (m.cutoff_ns, m.model_version))
 
 
 def score(models: tuple[ServedModel, ...], snap: Snapshot, side: int, decision_ns: int
