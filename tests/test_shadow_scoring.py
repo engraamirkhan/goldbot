@@ -795,7 +795,7 @@ def test_the_one_row_design_and_score_equal_the_frame_design_and_score_bit_for_b
 
 def test_explore_sample_fills_are_excluded_from_edge_reads_like_cohort_fills():
     from goldbot.research.evidence_exclusions import NOT_EDGE_EVIDENCE
-    assert set(NOT_EDGE_EVIDENCE) == {"learning_cohort", "explore_sample"}
+    assert set(NOT_EDGE_EVIDENCE) == {"learning_cohort", "explore_sample", "model_kept"}
     assert shadow_scoring.EXPLORE_EVIDENCE in NOT_EDGE_EVIDENCE
 
 
@@ -884,8 +884,8 @@ def test_explore_samples_count_toward_the_arms_stops_but_never_its_n_or_edge_rea
 def test_no_reader_names_a_non_edge_evidence_class_literally():
     """Code review MEDIUM of #463: every evidence reader goes through evidence_exclusions.NOT_EDGE_EVIDENCE /
     NOT_STOP_EVIDENCE, so a new class (explore_sample) can never be counted by a reader that forgot it."""
-    pat = re.compile(r"""(==|!=|\bin\b)\s*\(?[^\n]*["'](learning_cohort|explore_sample)["']|"""
-                     r"""["'](learning_cohort|explore_sample)["']\s*(==|!=)|==\s*COHORT_EVIDENCE""")
+    pat = re.compile(r"""(==|!=|\bin\b)\s*\(?[^\n]*["'](learning_cohort|explore_sample|model_kept)["']|"""
+                     r"""["'](learning_cohort|explore_sample|model_kept)["']\s*(==|!=)|==\s*COHORT_EVIDENCE""")
     allowed = {"evidence_exclusions.py"}
     bad = []
     for path in sorted((ROOT / "goldbot").rglob("*.py")):

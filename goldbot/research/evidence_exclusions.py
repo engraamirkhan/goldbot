@@ -321,11 +321,14 @@ __all__ = ["CRITERION_VERSION", "EXPLORATION_SCOPE", "PROBE_SCOPE", "SCOPES", "E
 
 
 # Fill evidence classes that are never an edge read, a ranking, a class figure or an arm's n: a demo learning cohort
-# fill (ADR 0095 quant C2) and a model-gate exploration sample fill (ADR 0098 section 3, ADR 0101). Every reader
-# tests membership here, never a literal (tests/test_shadow_scoring.py guards it)
-NOT_EDGE_EVIDENCE: tuple[str, ...] = ("learning_cohort", "explore_sample")
+# fill (ADR 0095 quant C2), a model-gate exploration sample fill (ADR 0098 section 3, ADR 0101) and a fill a demo filter
+# kept (ADR 0111, quant C1 on #536: "arm + filter" selected by a harm watch it survived; an arm read over a gated window
+# uses the r2 replay labels of all its candidates instead). Every reader tests membership here, never a literal
+# (tests/test_shadow_scoring.py guards it)
+NOT_EDGE_EVIDENCE: tuple[str, ...] = ("learning_cohort", "explore_sample", "model_kept")
 # ... and the ones that never feed a money or kill stop (H-81 cost stop, H-61 unit stop): the cohort only. A sample's
-# P&L is real demo money taken on the arm's behalf, so it counts toward the arm's stops (trading-safety F2, #463)
+# P&L is real demo money taken on the arm's behalf, so it counts toward the arm's stops (trading-safety F2, #463); a
+# kept fill's too
 NOT_STOP_EVIDENCE: tuple[str, ...] = ("learning_cohort",)
 
 

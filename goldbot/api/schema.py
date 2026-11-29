@@ -1013,8 +1013,9 @@ ExitReason = Literal["target", "stop", "trail", "time_limit", "friday_cut", "man
 # its own stop, target or hold; pending: still open; not_evidence: a strategy, real, probe or shadow trade;
 # learning_cohort: a demo learning cohort fill (ADR 0095): listed, never in a ranking, a read, the board or a class
 # explore_sample: a model-gate exploration sample fill (ADR 0101, ADR 0098 section 3): listed like a cohort fill
+# model_kept: a fill a demo filter kept (ADR 0111, quant C1 on #536): arm + filter, listed like a cohort fill
 TradeEvidence = Literal["counted", "excluded", "censored", "pending", "not_evidence", "learning_cohort",
-                        "explore_sample"]
+                        "explore_sample", "model_kept"]
 TradeStatus = Literal["open", "closed"]
 TradeSource = Literal["shadow", "positions", "probes", "exploration", "orders"]
 TradeListPeriod = Literal["today", "7d", "30d", "all"]

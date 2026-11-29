@@ -46,22 +46,25 @@ Scope: the models are gold-only (the trainer is gold-only), so non-gold arms are
 never reaches an order, a close, a size, a limit or the gate.
 
 The demo entry gate. Owner 2026-11-25: "everything should be live immediately", then "before deploying, the models
-should be trained". The gate is built and shipped OFF. It acts only when every one of these holds:
+should be trained"; on since 2026-11-29 (ADR 0111). It acts only when every one of these holds:
 - the account's `model_gate` flag is set (accounts.yaml: the demo exploration accounts since 2026-11-29; refused at
   load off demo, `ops.accounts`) and the engine is a demo engine;
 - `risk.gate.is_demo` says demo at the signal (`arm_registry.demo_now`);
 - the arm is a strategy or learning arm's first unit, never a control, a replay_only, owner-experiment or cost arm,
-  and never a pyramid add;
+  never an arm under an open pre-registered read (GATE_EXEMPT: GD1D / GD1P, quant C1 on #536), and never a pyramid
+  add (`arm_gateable`);
 - the served model's spec is in GATE_SPECS (sr-v2 since 2026-11-29; owner 2026-11-25, memory models-live-on-demo:
   "models serve and gate on demo as soon as fitted, ~10 % explore, auto-rollback on harm"; gates are for real money
   and edge claims, not for demo learning). A fitted filter gates whether the weekly run left it `shadow` or promoted
   it `active` (ACTIVE stays the statistical promotion, an edge claim), unless its own walk-forward already measured
-  harm (`gating_models`). Every gating filter is watched daily on its served scores by model_watch
-  (`self_retrain.watch_served`) and demoted on forward harm; the scorer drops it at its next reload (RELOAD_S), so the
-  rollback is the pre-model rule.
+  harm or cannot be parsed (`may_gate`). Every gating shadow filter is watched daily on its served scores by
+  model_watch (`self_retrain.watch_served`; active ones keep the weekly step-4 demotion) and demoted on forward harm;
+  the scorer drops it at its next reload (RELOAD_S), so the rollback is the pre-model rule.
 
 What it does, in `exploration._send`, before the RiskGate:
-- it keeps a candidate iff the model's stored rule keeps it (sr-v2: score >= tau);
+- it keeps a candidate iff the model's stored rule keeps it (sr-v2: score >= tau); a kept fill carries evidence class
+  `model_kept` (KEPT_EVIDENCE, in NOT_EDGE_EVIDENCE: arm + filter, never the arm's edge) and its decision record the
+  model version and score;
 - a rejected candidate with `explore_u(candidate) < EXPLORE_P` is still sent as an exploration sample (ADR 0098
   section 3). Its propensity is EXPLORE_P, logged on every rejected candidate, and its fill carries evidence class
   `explore_sample`, which no edge read or arm n counts (evidence_exclusions.NOT_EDGE_EVIDENCE); the money and
@@ -111,8 +114,17 @@ DROP_LOG_EVERY_S = 60.0          # a full queue is logged at most this often
 # not `self_retrain.SPEC_VERSION`: the engine starts without the trainer (tests/test_demo_learning_live.py pins both)
 GATE_SPECS: frozenset[str] = frozenset({"sr-v2"})
 GATED_ROLES = ("strategy", "learning")
+# arms under an OPEN pre-registered read are never gated (quant C1 on #536): a filter would change the read's population
+# after registration while its control twins stay ungated. Remove a line when its read closes (kill or continue)
+GATE_EXEMPT: dict[str, str] = {
+    "GD1D": "prereg-amendment-2026-11-20-gd1-asia-learning.md: arm-vs-twin and kill reads open to 250 fills",
+    "GD1P": "prereg-amendment-2026-11-20-gd1-asia-learning.md: arm-vs-twin and kill reads open to 250 fills",
+}
 EXPLORE_P = 0.10                 # ADR 0098 section 3: the randomised share of model-rejected candidates still traded
 EXPLORE_EVIDENCE = "explore_sample"
+# a fill a filter KEPT (quant C1 on #536): "arm + filter", selected by a harm watch it survived, so never the arm's edge,
+# n or ranking (evidence_exclusions.NOT_EDGE_EVIDENCE); its money counts toward the arm's stops like a sample's
+KEPT_EVIDENCE = "model_kept"
 GATE_REFUSAL = "model_gate:"     # blocked_reason prefix (health model_influence counts it as "changed")
 GATE_WAIT_S = 5.0                # a gated signal waits at most this long after its bar close for its vector
 # a 1m/5m signal never waits for a vector (trading-safety F3 of #463): the sr-v3 card allows them only after its three
@@ -551,11 +563,47 @@ class GateVerdict(FrozenRecord):
     u: float | None = None                   # the draw (`explore_u(candidate_id)`), journalled (F6)
 
 
+def may_gate(spec_version: str, oos_edge: float | None) -> bool:
+    """One stored filter may gate: a spec in GATE_SPECS and its own walk-forward does not speak against it. No OOS
+    read (None: too few rows) gates, "serve as soon as fitted", and model_watch judges it on its served scores
+    (`self_retrain.watch_served`); an edge below 0 R, or one that cannot be parsed (NaN, trading-safety LOW 1 on #536:
+    unverified is not unread), never gates."""
+    return spec_version in GATE_SPECS and (oos_edge is None or oos_edge >= 0)
+
+
 def gating_models(models: tuple[ServedModel, ...]) -> tuple[ServedModel, ...]:
-    """The models that may gate: a spec in GATE_SPECS and no harm measured by their own walk-forward (an OOS edge vs
-    no model below 0 R). No OOS read (too few rows) gates: "serve as soon as fitted"; model_watch then judges the
-    filter on its served scores (`self_retrain.watch_served`)."""
-    return tuple(m for m in models if m.spec_version in GATE_SPECS and not (m.oos_edge is not None and m.oos_edge < 0))
+    """The models that may gate (`may_gate`)."""
+    return tuple(m for m in models if may_gate(m.spec_version, m.oos_edge))
+
+
+def arm_gateable(arm: Arm) -> bool:
+    """The arm-level half of `gate_applies` (no engine, no signal): a gold strategy or learning arm on a 15m+
+    timeframe, not a control, replay_only or spec control, not under an open pre-registered read (GATE_EXEMPT)."""
+    from goldbot.research.arm_rules_spec import SPEC_CONTROL
+    spec = arm.spec
+    return arm.instrument == GOLD and arm.tf not in GATE_EXCLUDED_TFS and spec.role in GATED_ROLES \
+        and arm.control_share is None and spec.control_mode != "replay_only" and spec.rule != SPEC_CONTROL \
+        and arm.arm_id not in GATE_EXEMPT
+
+
+def gate_eligible_arms(accounts: Any) -> dict[str, frozenset[str]]:
+    """Per broker, the arms a filter can gate today (health's served count, quant C3 on #536): on an enabled demo
+    account with `model_gate` and exploration, `arm_gateable` and able to send (not retired in the spec or
+    entry-refused, unless the account's learning cohort names it). Every such account's broker is a key, so a broker
+    with no eligible arm reads as an empty set, never as missing. Read-only (the spec and accounts files)."""
+    from goldbot.engine import exploration
+    out: dict[str, set[str]] = {}
+    for acc in accounts:
+        if not (acc.enabled and acc.model_gate and acc.mode == "demo" and acc.exploration.enabled):
+            continue
+        cfg = exploration.config_for(acc)
+        mine = out.setdefault(str(acc.broker), set())
+        if cfg is None:
+            continue
+        cohort = frozenset(cfg.cohort.arms) if cfg.cohort is not None else frozenset()
+        blocked = set(exploration.spec_retired(cfg)) | set(exploration.entry_refused(cfg))
+        mine |= {a.arm_id for a in cfg.arms if arm_gateable(a) and (a.arm_id not in blocked or a.arm_id in cohort)}
+    return {b: frozenset(a) for b, a in out.items()}
 
 
 def explore_u(candidate_id: str) -> float:
@@ -566,13 +614,9 @@ def explore_u(candidate_id: str) -> float:
 
 def gate_applies(eng: Engine, arm: Arm, s: Pending) -> bool:
     """Static eligibility (module docstring): the account's flag on a demo engine, a gold strategy or learning arm's
-    first unit; never a control, replay_only or pyramid add. The demo predicate is read again at the gate."""
-    from goldbot.research.arm_rules_spec import SPEC_CONTROL
-    spec = arm.spec
-    return bool(eng.cfg.model_gate) and eng.cfg.mode == "demo" and arm.instrument == GOLD \
-        and arm.tf not in GATE_EXCLUDED_TFS \
-        and spec.role in GATED_ROLES and arm.control_share is None and spec.control_mode != "replay_only" \
-        and spec.rule != SPEC_CONTROL and s.group_id is None
+    first unit (`arm_gateable`); never a control, replay_only, an arm under an open pre-registered read or a pyramid
+    add. The demo predicate is read again at the gate."""
+    return bool(eng.cfg.model_gate) and eng.cfg.mode == "demo" and arm_gateable(arm) and s.group_id is None
 
 
 def gate_waits(eng: Engine, ex: Exploration, s: Pending, now: pd.Timestamp) -> bool:

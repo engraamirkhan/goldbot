@@ -115,19 +115,74 @@ def test_a_filter_with_no_out_of_sample_read_gates(tmp_path, monkeypatch):
     assert not _sent(eng) and _actions(eng, "exploration_refused:model_gate")
 
 
+# ---------------------------------------------------------------------------------------------- evidence (quant C1)
+def test_a_gate_kept_fill_is_not_arm_edge_evidence(tmp_path, monkeypatch):
+    """A fill the filter KEPT is the arm plus the filter, selected by a watch it survived: never the arm's edge, n or
+    ranking (arm_stops, strategy_ranking, labs and learning_ledger all read NOT_EDGE_EVIDENCE). Its money counts
+    toward the arm's stops, like an explore sample. The decision record names the model that kept it."""
+    from goldbot.research.evidence_exclusions import NOT_EDGE_EVIDENCE, NOT_STOP_EVIDENCE
+    from goldbot.telegram import labs
+    from tests.test_shadow_scoring import _trades
+    eng, pb = _engine(tmp_path, [_arm("a")])
+    tick = _at(eng, pb, CLOSE)
+    _gate_on(monkeypatch, eng, u=0.5)
+    v = _store(tmp_path, "a", _model(0.7, tau=0.5), status="shadow")
+    _gated_pass(eng, tick)
+    [sent] = _sent(eng)
+    assert sent["model_version"] == v and sent["meta_p"] == pytest.approx(0.7)
+    [trade] = _trades(tmp_path)
+    assert trade["evidence_class"] == shadow_scoring.KEPT_EVIDENCE == "model_kept"
+    assert "model_kept" in NOT_EDGE_EVIDENCE and "model_kept" not in NOT_STOP_EVIDENCE
+    rec = exploration.ExplorationRecord.model_validate(trade).model_copy(update={    # closed, as a read sees it
+        "exit_utc": CLOSE + pd.Timedelta(hours=1), "exit_price": 2001.0, "pnl": 1.0, "censored": False})
+    assert not labs.counts_toward_reads(rec) and labs.counts_toward_stops(rec)
+
+
+def test_an_arm_under_an_open_prereg_read_is_not_gated(tmp_path, monkeypatch):
+    """GD1D / GD1P: their pre-registered arm-vs-twin read (prereg-amendment-2026-11-20-gd1-asia-learning.md) is open,
+    and their replay-only twins are never gated, so a filter would change the read's population after registration."""
+    from tests.test_exploration_engine import CLOSE as C
+    eng, pb = _engine(tmp_path, [_arm("GD1D", tf="1h"), _arm("GD1P", tf="1h")])
+    _gate_on(monkeypatch, eng, u=0.5)
+    ex = eng.exploration
+    assert ex is not None
+    assert {"GD1D", "GD1P"} <= set(shadow_scoring.GATE_EXEMPT)
+    for arm_id in ("GD1D", "GD1P"):
+        s = exploration.Pending(arm_id=arm_id, side=1, bar_ts=C, stop_usd=5.0, target_usd=10.0, hold_bars=4)
+        assert not shadow_scoring.gate_applies(eng, ex.arms[arm_id], s)
+
+
+def test_an_unparsable_walk_forward_edge_never_gates(tmp_path, monkeypatch):
+    """Trading-safety LOW 1: a corrupt `oos` is not "too few rows"; an unverified filter never cuts demo sends."""
+    eng, pb = _engine(tmp_path, [_arm("a")])
+    tick = _at(eng, pb, CLOSE)
+    _gate_on(monkeypatch, eng, u=0.5)
+    v = _store(tmp_path, "a", _model(0.2, tau=0.5), status="shadow")
+    _set_oos(tmp_path, v, {"edge_vs_nomodel": "not a number"})
+    _gated_pass(eng, tick)
+    assert len(_sent(eng)) == 1 and not _actions(eng, "exploration_refused:model_gate")
+    assert sr.oos_edge('{"edge_vs_nomodel": "x"}') != sr.oos_edge(None)
+
+
 # ---------------------------------------------------------------------------------------------- the harm watch
-def _served(tmp_path: Path, version: str, rows: list[tuple[float, float]], *, void: int = 0) -> None:
-    """`rows`: (served score, r2 net R) of one candidate each; the first `void` labels are void."""
+DAY0 = pd.Timestamp("2026-12-01 08:00", tz="UTC")
+
+
+def _served(tmp_path: Path, version: str, rows: list[tuple[float, float]], *, void: int = 0,
+            every: pd.Timedelta = pd.Timedelta(hours=6), tag: str = "") -> None:
+    """`rows`: (served score, r2 net R) of one candidate each, decided `every` apart from DAY0; the first `void`
+    labels are void. `tag` makes other candidate ids for the same bars (another account)."""
     with exploration.ledger_db(str(tmp_path)).write() as conn:
         for i, (score, r) in enumerate(rows):
-            cid = f"{version}-c{i}"
+            cid = f"{version}-{tag}c{i}"
+            at = int((DAY0 + i * every).value)
             conn.execute("INSERT INTO exploration_model_scores (candidate_id, model_version, model_sha256, "
                          "spec_version, feature_version, vector_sha256, score, is_primary, decision_ns, scored_ns) "
-                         "VALUES (?, ?, 'sha', 'sr-v2', 'fv', 'vsha', ?, 1, ?, ?)", (cid, version, score, i, i))
+                         "VALUES (?, ?, 'sha', 'sr-v2', 'fv', 'vsha', ?, 1, ?, ?)", (cid, version, score, at, at))
             conn.execute("INSERT INTO exploration_replay (candidate_id, replay_version, label_exit_ns, sim_r, mid_r, "
                          "barrier, entry_price, exit_price, entry_charge_usd, exit_charge_usd, cost_model_version, "
                          "cost_effective_ns, labelled_ns) VALUES (?, 'r2', ?, ?, ?, 'time', 2600, 2601, 0.1, 0.1, "
-                         "'c', 0, 0)", (cid, i, r, r))
+                         "'c', 0, 0)", (cid, at, r, r))
             if i < void:
                 conn.execute("INSERT INTO exploration_label_void (candidate_id, replay_version, reason, decided_ns) "
                              "VALUES (?, 'r2', 'inside spread', 0)", (cid,))
@@ -140,48 +195,111 @@ def _status(tmp_path: Path, version: str) -> tuple[str, str]:
     return str(row[0]), str(row[1])
 
 
+def _watch(tmp_path: Path) -> dict[str, Any]:
+    return sr.watch_served(exploration.ledger_db(str(tmp_path)), specs=shadow_scoring.GATE_SPECS)
+
+
+def _harm(n: int) -> list[tuple[float, float]]:
+    """Kept (score >= tau) lose 0.5 R, dropped win 0.5 R, alternating: kept mean - all mean = -0.5."""
+    return [(0.9, -0.5) if i % 2 else (0.1, 0.5) for i in range(n)]
+
+
 def test_a_gating_filter_whose_kept_candidates_do_worse_than_no_model_is_rolled_back(tmp_path):
     v = _store(tmp_path, "a", _model(0.5, tau=0.5), status="shadow")
     n = sr.MIN_FORWARD
-    # kept (score >= tau) lose 0.5 R, the refused win 0.5 R: kept mean - all mean < 0
-    _served(tmp_path, v, [(0.9, -0.5) if i % 2 else (0.1, 0.5) for i in range(n)])
-    out = sr.watch_served(exploration.ledger_db(str(tmp_path)), specs=shadow_scoring.GATE_SPECS)
+    _served(tmp_path, v, _harm(n))
+    out = _watch(tmp_path)
     assert out[v]["action"] == "demoted" and out[v]["n"] == n
     assert out[v]["edge_vs_nomodel"] == pytest.approx(-0.5)
     status, reason = _status(tmp_path, v)
     assert status == "demoted" and reason.startswith("model_watch: forward harm")
 
 
-def test_a_gating_filter_that_helps_or_has_too_few_labels_keeps_serving(tmp_path):
+def test_a_gating_filter_that_helps_keeps_serving(tmp_path):
     good = _store(tmp_path, "a", _model(0.5, tau=0.5), status="shadow")
-    young = _store(tmp_path, "b", _model(0.5, tau=0.5), status="active")
-    n = sr.MIN_FORWARD
-    _served(tmp_path, good, [(0.9, 0.5) if i % 2 else (0.1, -0.5) for i in range(n)])
-    _served(tmp_path, young, [(0.9, -0.5)] * (n - 1))
-    out = sr.watch_served(exploration.ledger_db(str(tmp_path)), specs=shadow_scoring.GATE_SPECS)
+    _served(tmp_path, good, [(0.9, 0.5) if i % 2 else (0.1, -0.5) for i in range(sr.MIN_FORWARD)])
+    out = _watch(tmp_path)
     assert out[good]["action"] == "ok" and out[good]["edge_vs_nomodel"] == pytest.approx(0.5)
-    assert out[young]["action"] == "watching" and out[young]["n"] == n - 1
-    assert _status(tmp_path, good)[0] == "shadow" and _status(tmp_path, young)[0] == "active"
+    assert _status(tmp_path, good)[0] == "shadow"
+
+
+def test_watch_served_waits_for_kept_dropped_and_day_floors(tmp_path):
+    """Quant C2: 60 rows are not 60 observations. Kept-minus-all is undefined when nearly all are kept, noise when
+    nearly none are, and rows cluster by day: at least MIN_FORWARD_KEPT kept, MIN_FORWARD_DROPPED dropped and
+    MIN_FORWARD_DAYS days before any verdict."""
+    assert (sr.MIN_FORWARD, sr.MIN_FORWARD_KEPT, sr.MIN_FORWARD_DROPPED, sr.MIN_FORWARD_DAYS) == (60, 20, 20, 5)
+    n = sr.MIN_FORWARD
+    few_kept = _store(tmp_path, "a", _model(0.5, tau=0.5), status="shadow")
+    _served(tmp_path, few_kept, [(0.9, -0.5)] * 19 + [(0.1, 0.5)] * (n - 19))
+    few_dropped = _store(tmp_path, "b", _model(0.5, tau=0.5), status="shadow")
+    _served(tmp_path, few_dropped, [(0.1, 0.5)] * 19 + [(0.9, -0.5)] * (n - 19))
+    one_day = _store(tmp_path, "c", _model(0.5, tau=0.5), status="shadow")
+    _served(tmp_path, one_day, _harm(n), every=pd.Timedelta(minutes=15))        # 60 bars inside 4 days
+    young = _store(tmp_path, "d", _model(0.5, tau=0.5), status="shadow")
+    _served(tmp_path, young, _harm(n - 1))
+    out = _watch(tmp_path)
+    for v in (few_kept, few_dropped, one_day, young):
+        assert out[v]["action"] == "watching", (v, out[v])
+        assert _status(tmp_path, v)[0] == "shadow"
+    assert out[one_day]["days"] < sr.MIN_FORWARD_DAYS
+
+
+def test_a_filter_that_keeps_nothing_is_never_judged_as_keeping_nothing_harmful(tmp_path):
+    """Keeps nothing = fewer kept than the floor: it waits (its refusals are still replay-labelled)."""
+    v = _store(tmp_path, "a", _model(0.5, tau=0.5), status="shadow")
+    _served(tmp_path, v, [(0.1, 0.2)] * sr.MIN_FORWARD)
+    assert _watch(tmp_path)[v]["action"] == "watching"
+
+
+def test_watch_served_counts_a_bar_once_across_accounts(tmp_path):
+    """One arm bar decided on two accounts of the broker is one observation, not two."""
+    v = _store(tmp_path, "a", _model(0.5, tau=0.5), status="shadow")
+    half = sr.MIN_FORWARD // 2
+    _served(tmp_path, v, _harm(half), tag="icm-demo-")
+    _served(tmp_path, v, _harm(half), tag="icm-probe-")
+    out = _watch(tmp_path)
+    assert out[v]["n"] == half and out[v]["action"] == "watching"
 
 
 def test_void_labels_are_left_out_of_the_harm_read(tmp_path):
     v = _store(tmp_path, "a", _model(0.5, tau=0.5), status="shadow")
     n = sr.MIN_FORWARD
     _served(tmp_path, v, [(0.9, -0.5)] * 5 + [(0.9, 0.5) if i % 2 else (0.1, -0.5) for i in range(n)], void=5)
-    out = sr.watch_served(exploration.ledger_db(str(tmp_path)), specs=shadow_scoring.GATE_SPECS)
+    out = _watch(tmp_path)
     assert out[v]["n"] == n and out[v]["action"] == "ok"
 
 
-def test_a_filter_that_keeps_nothing_is_rolled_back(tmp_path):
-    v = _store(tmp_path, "a", _model(0.5, tau=0.5), status="shadow")
-    _served(tmp_path, v, [(0.1, 0.2)] * sr.MIN_FORWARD)
-    out = sr.watch_served(exploration.ledger_db(str(tmp_path)), specs=shadow_scoring.GATE_SPECS)
-    assert out[v]["action"] == "demoted" and out[v]["edge_vs_nomodel"] is None
+def test_watch_served_leaves_active_models_to_the_weekly_rule(tmp_path):
+    """Quant C2: ACTIVE is an edge claim with a pre-registered weekly demotion (step 4); the daily watch judges shadow
+    filters only."""
+    v = _store(tmp_path, "a", _model(0.5, tau=0.5), status="active")
+    _served(tmp_path, v, _harm(sr.MIN_FORWARD))
+    assert v not in _watch(tmp_path)
+    assert _status(tmp_path, v)[0] == "active"
 
 
 def test_a_filter_of_a_spec_that_does_not_gate_is_not_watched(tmp_path):
     _store(tmp_path, "a", _model(0.5, tau=0.5), status="shadow", spec="sr-v3")
-    assert sr.watch_served(exploration.ledger_db(str(tmp_path)), specs=shadow_scoring.GATE_SPECS) == {}
+    assert _watch(tmp_path) == {}
+
+
+def test_a_rolled_back_filter_stops_gating_after_the_reload(tmp_path, monkeypatch):
+    """Trading-safety LOW 2, end to end: it gates, model_watch demotes it, the scorer reloads, the next candidate of
+    the arm is not gated (the pre-model rule)."""
+    eng, pb = _engine(tmp_path, [_arm("a")])
+    tick = _at(eng, pb, CLOSE)
+    _gate_on(monkeypatch, eng, u=0.5)
+    v = _store(tmp_path, "a", _model(0.2, tau=0.5), status="shadow")
+    _gated_pass(eng, tick)
+    assert _actions(eng, "exploration_refused:model_gate")
+    _served(tmp_path, v, _harm(sr.MIN_FORWARD))
+    assert _watch(tmp_path)[v]["action"] == "demoted"
+    ex = eng.exploration
+    assert ex is not None and ex.shadow_scorer is not None
+    monkeypatch.setattr(shadow_scoring, "RELOAD_S", 0.0)
+    ex.shadow_scorer._models()
+    s = exploration.Pending(arm_id="a", side=1, bar_ts=CLOSE, stop_usd=5.0, target_usd=10.0, hold_bars=4)
+    assert shadow_scoring.gate(eng, ex, ex.arms["a"], s, "next-candidate") is None
 
 
 def test_model_watch_records_the_self_retrain_filters_it_watches(tmp_path):
@@ -195,6 +313,7 @@ def test_model_watch_records_the_self_retrain_filters_it_watches(tmp_path):
     assert out["self_retrain"][v]["arm_id"] == "a"
 
 
+# ---------------------------------------------------------------------------------------------- health
 def test_health_requires_model_watch_to_cover_every_gating_filter(tmp_path):
     from goldbot.ops.checks import learning
     now = pd.Timestamp("2026-11-30 08:00", tz="UTC")
@@ -207,16 +326,71 @@ def test_health_requires_model_watch_to_cover_every_gating_filter(tmp_path):
     assert learning.judge_watcher(seen, must_cover=models, now=now).status == "ok"
 
 
-def test_the_self_retrain_health_line_counts_the_filters_serving_the_demo_gate():
+def test_model_watch_coverage_grace_starts_at_the_gate_change_not_at_the_learning_checks(tmp_path, monkeypatch):
+    """Code review MEDIUM: filters activated before the gate went on must not FAIL watch:model_watch between deploy
+    and the first 23:30 model_watch run: its 48 h run from max(activation, the deploy of the gate change)."""
+    from goldbot.ops.checks import learning
+    monkeypatch.setattr(learning, "_contains_change", lambda to, repo, commit=None: commit is not None and to == "new")
+    deployed = learning.GATE_FROM + pd.Timedelta(hours=3)
+    (tmp_path / "deploys.jsonl").write_text(
+        json.dumps({"ts": (learning.GATE_FROM - pd.Timedelta(days=2)).isoformat(), "result": "deployed", "to": "old"})
+        + "\n" + json.dumps({"ts": deployed.isoformat(), "result": "deployed", "to": "new"}) + "\n")
+    assert learning.gate_grace_start(tmp_path) == deployed
+    assert learning.gate_grace_start(tmp_path / "nowhere") == learning.GATE_FROM
+    old = {"m1": pd.Timestamp("2026-11-22 22:00", tz="UTC")}
+    blind = learning.WatcherReport(name="model_watch", subjects=frozenset(), ts=deployed)
+
+    def judged(now: pd.Timestamp) -> str:
+        from tests.test_health import SETTINGS
+        got = learning.judge_all({}, settings=SETTINGS, now=now, watchers=[blind], models=old, gating=old,
+                                 gate_grace=deployed)
+        return next(c.status for c in got if c.name == "watch:model_watch")
+    assert judged(deployed + pd.Timedelta(hours=1)) == "warn"
+    assert judged(deployed + pd.Timedelta(hours=47)) == "warn"
+    assert judged(deployed + pd.Timedelta(hours=49)) == "fail"
+
+
+def test_n_served_excludes_oos_harmful_and_ineligible_arm_filters(tmp_path):
+    """Quant C3: a served filter is one `gating_models` accepts on a gate-eligible arm of a model_gate account, per
+    broker; an OOS-harmful, unparsable, non-gating-spec or ineligible-arm filter serves nothing."""
+    ok = _store(tmp_path, "RBR15", _model(0.5), status="shadow")
+    harmful = _store(tmp_path, "RBR15", _model(0.5), status="shadow", version="harm")
+    _set_oos(tmp_path, harmful, {"edge_vs_nomodel": -0.1})
+    garbled = _store(tmp_path, "RBR15", _model(0.5), status="shadow", version="garbled")
+    _set_oos(tmp_path, garbled, {"edge_vs_nomodel": "x"})
+    _store(tmp_path, "Z3D", _model(0.5), status="shadow")                  # 5m: never gated
+    _store(tmp_path, "GD1P", _model(0.5), status="shadow")                 # open prereg read: exempt
+    _store(tmp_path, "RBR15", _model(0.5), status="shadow", spec="sr-v3")
+    _store(tmp_path, "RBR15", _model(0.5), status="shadow", broker="vantage")
+    eligible = shadow_scoring.gate_eligible_arms(load_accounts().values())
+    assert "RBR15" in eligible["icm"] and not {"Z3D", "GD1D", "GD1P", "F1A"} & eligible["icm"]
+    assert not eligible.get("vantage")
+    with exploration.ledger_db(str(tmp_path)).connection() as conn:
+        got = sr.served_counts(conn, eligible=eligible, specs=shadow_scoring.GATE_SPECS)
+    assert got == {"icm": 1, "vantage": 0} and ok
+
+
+def test_the_self_retrain_health_warns_per_broker_with_no_served_filter():
+    from goldbot.ops.checks import self_retrain as sr_check
     slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
     run = {"broker": "icm", "status": "ok", "slot_ns": int(slot.value), "run_ns": int(slot.value) + 60 * NS,
            "n_labels": 1000, "n_with_features": 900, "n_weights": 41, "n_arms": 1, "n_active": 0, "n_served": 1}
     status, reason = sr.health([run], slot + pd.Timedelta(hours=1), enabled=True)
     assert status == "ok" and "1 serving the demo gate" in reason and "nothing trades" not in reason
-    from goldbot.ops.checks import self_retrain as sr_check
-    assert not any("reaches a decision" in w for w in
-                   sr_check.extra_warnings([run], max_late_h=6.0, now=slot + pd.Timedelta(hours=1)))
-    none = run | {"n_served": 0}
-    assert any("0 served models" in w for w in
-               sr_check.extra_warnings([none], max_late_h=6.0, now=slot + pd.Timedelta(hours=1)))
+    van = run | {"broker": "vantage", "n_served": 0}
+    got = sr_check.extra_warnings([run, van], max_late_h=6.0, now=slot + pd.Timedelta(hours=1))
+    assert [w for w in got if "served" in w] == ["vantage: 0 served models: nothing it learnt reaches a decision"]
     assert math.isfinite(sr.DEMOTE_EDGE_R)
+
+
+def test_the_engine_service_masks_model_gate_off_demo():
+    """Trading-safety LOW 3: the second of the three layers, tested directly on an account that bypassed the
+    validator."""
+    from goldbot.ops.accounts import Account
+    from goldbot.ops.services import engine as svc
+
+    def unvalidated(**kw: Any) -> Account:      # model_construct: the load validator never ran
+        return Account.model_construct(**kw)
+    assert svc.engine_model_gate(unvalidated(mode="live", model_gate=True)) is False
+    assert svc.engine_model_gate(unvalidated(mode="demo", model_gate=True)) is True
+    assert svc.engine_model_gate(unvalidated(mode="demo", model_gate=False)) is False
