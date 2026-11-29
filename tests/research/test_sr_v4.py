@@ -819,6 +819,39 @@ def test_fit_then_register_end_to_end_through_the_loader_writes_no_label_and_ser
         assert got["Z9D"][0].feature_versions == (V4.serving_feature_version(),)
 
 
+def _minutes_with_breaks(start: str, days: float) -> pd.DataFrame:
+    """Weekday 1m bid/ask bars with the 21:00-22:00 UTC daily break and the weekend (Friday 21:00 to Sunday 22:00)
+    left out, visible at their close."""
+    from tests.research.test_history_rows import minutes
+    m = minutes(start, days)
+    return m[pd.DatetimeIndex(m["ts_utc"]).hour != 21].reset_index(drop=True)
+
+
+@pytest.mark.parametrize("tf, after_break, after_weekend", [
+    ("1m", "2013-03-13 22:01", "2013-03-17 22:01"), ("5m", "2013-03-13 22:05", "2013-03-17 22:05")])
+def test_the_plus_one_bar_frame_skips_the_daily_break_and_the_weekend_through_the_real_shift_frames(tf, after_break,
+                                                                                                    after_weekend):
+    """Code re-check MEDIUM on #555: a 21:00 decision (the last bar before the daily break, and Friday's close) shifts to
+    the first bar after the gap, so its +1 features postdate the decision; decision + one bar would land inside the gap
+    where no newer bar exists. A frame that does not postdate the decision still fails."""
+    m = _minutes_with_breaks("2013-02-25", 25)
+    dec = pd.DatetimeIndex(["2013-03-13 21:00", "2013-03-15 21:00", "2013-03-14 14:00"], tz=UTC)
+    rows = pd.DataFrame({"candidate_id": ["wed", "fri", "mid"], "decision_utc": dec})
+    plus, minus = _script().shift_frames(m, rows, tf, n=10, seed=1)
+    avail = plus.set_index("candidate_id")["available_utc_max"]
+    assert pd.Timestamp(avail["wed"]) == pd.Timestamp(after_break, tz=UTC)
+    assert pd.Timestamp(avail["fri"]) == pd.Timestamp(after_weekend, tz=UTC)
+    assert pd.Timestamp(avail["mid"]) == dec[2] + pd.Timedelta(tf)
+    assert V4.features_postdate(plus, rows) and plus[list(sr.FEATURES[:5])].notna().any().any()
+    before = minus.set_index("candidate_id")["available_utc_max"]
+    assert all(pd.Timestamp(before[c]) < d for c, d in zip(rows["candidate_id"], dec, strict=True))
+    # the old rule (decision + one bar) lands in the gap: no newer bar, the frame would fail the arm
+    naive = HR.engine_rows(m, tf, pd.DatetimeIndex([dec[0] + pd.Timedelta(tf)]))
+    assert pd.Timestamp(naive["available_utc_max"].iloc[0]) == dec[0]
+    stale = plus.assign(available_utc_max=plus["available_utc_max"].where(plus["candidate_id"] != "wed", dec[0]))
+    assert not V4.features_postdate(stale, rows)
+
+
 def test_the_trainer_reads_its_rows_through_the_history_rows_loader():
     src = (ROOT / "scripts" / "research" / "sr_v4_train.py").read_text()
     assert "load_history_rows(" in src and 'names=("rows_native",)' in src

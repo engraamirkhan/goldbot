@@ -728,6 +728,32 @@ def planted_leak(rows: pd.DataFrame, arm: str, order: Sequence[str], cfg: SelfRe
             "pass": sized["caught"]}
 
 
+def neighbour_bar_closes(minutes: pd.DataFrame, tf: str,
+                         decisions: pd.DatetimeIndex) -> tuple[pd.DatetimeIndex, pd.DatetimeIndex]:
+    """The ±1-bar shift's instants (code re-check MEDIUM on #555): the close of the first decision bar that EXISTS
+    after each decision (+1) and of the last one before it (−1), from the `tf` bars of `minutes`. A decision at the
+    21:00 UTC break or a Friday close shifts to the first bar after the gap, never into it (where no newer bar would
+    exist and the +1 frame would not postdate the decision). NaT where no such bar exists."""
+    from goldbot.data.resample import resample_bars
+    closes = pd.DatetimeIndex(pd.to_datetime(resample_bars(minutes, tf)["visible_at"], utc=True)).sort_values()
+    c, d = epoch_ns(closes), epoch_ns(pd.DatetimeIndex(decisions))
+    hi = np.searchsorted(c, d, side="right")
+    lo = np.searchsorted(c, d, side="left") - 1
+    nat = pd.NaT
+
+    def pick(i: np.ndarray) -> pd.DatetimeIndex:
+        ok = (i >= 0) & (i < len(closes))
+        return pd.DatetimeIndex([closes[j] if k else nat for j, k in zip(i, ok, strict=True)], tz="UTC")
+    return pick(hi), pick(lo)
+
+
+def features_postdate(plus: pd.DataFrame, rows: pd.DataFrame) -> bool:
+    """Every +1-bar frame row's newest bar (`available_utc_max`) became available after its candidate's decision."""
+    avail = pd.DatetimeIndex(pd.to_datetime(plus.set_index("candidate_id")["available_utc_max"]
+                                            .reindex(rows["candidate_id"]), utc=True))
+    return bool(len(avail)) and bool(np.all(np.asarray(avail > utc_index(rows["decision_utc"]))))
+
+
 def feature_shift(rows: pd.DataFrame, plus: pd.DataFrame, minus: pd.DataFrame, arm: str, order: Sequence[str],
                   cfg: SelfRetrainV4Settings, dc: DecisionCost) -> dict[str, Any]:
     """B2 (a) with quant ruling (a) on #555, a corroborating control (the binding leak checks are the exact ones: label
@@ -757,9 +783,7 @@ def feature_shift(rows: pd.DataFrame, plus: pd.DataFrame, minus: pd.DataFrame, a
     g_base = wf.oof.set_index("candidate_id")["g_hat"].reindex(shifted["candidate_id"]).to_numpy(dtype=float)
     scored = np.isfinite(g_plus) & np.isfinite(g_base)
     moved = float(np.mean(g_plus[scored] != g_base[scored])) if scored.any() else 0.0
-    avail = pd.DatetimeIndex(pd.to_datetime(plus.set_index("candidate_id")["available_utc_max"]
-                                            .reindex(base["candidate_id"]), utc=True))
-    after = bool(np.all(np.asarray(avail > utc_index(base["decision_utc"]))))
+    after = features_postdate(plus, base)
     oof_plus = wf.oof.assign(g_hat=pd.Series(g_plus, index=shifted["candidate_id"]).reindex(wf.oof["candidate_id"])
                              .to_numpy())
     a_p, _ = _oof_auc(oof_plus)
@@ -958,6 +982,6 @@ __all__ = ["ALLOWED_COST_MODELS", "AMENDMENT", "ARMS", "CANARY_R", "DecisionCost
            "check_rows_provenance", "check_vol_k", "cost_x", "day_block_shuffle", "decision_quotes", "describe",
            "drop_tiered", "export", "feature_shift", "final_order", "fit", "fit_arm", "fit_v0", "full_hold_nights",
            "gross_from_score", "history_cost_x", "history_verdict", "leak_suite", "live_cost_x", "live_costs_record",
-           "live_median_cost_r", "model_version_of", "n_eff", "net_eq", "night_share_of", "null_se", "planted_leak",
+           "live_median_cost_r", "model_version_of", "n_eff", "neighbour_bar_closes", "features_postdate", "net_eq", "night_share_of", "null_se", "planted_leak",
            "register_v0", "registered", "require_k_booked", "row_k", "shuffle_auc", "spread_scale", "spread_term_usd", "train_mask",
            "truncation_invariance", "uniqueness", "v0_rows", "v0_sha", "walk_forward"]

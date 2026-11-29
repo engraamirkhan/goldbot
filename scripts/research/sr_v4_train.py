@@ -35,7 +35,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from goldbot.base import load_record_json  # noqa: E402
-from goldbot.config import load_settings, tf_seconds  # noqa: E402
+from goldbot.config import load_settings  # noqa: E402
 from goldbot.data.timeutil import utc_index  # noqa: E402
 from goldbot.research import history_rows as HR  # noqa: E402
 from goldbot.research import objective as O  # noqa: E402
@@ -69,13 +69,15 @@ def shift_frames(minutes: pd.DataFrame, rows: pd.DataFrame, tf: str, *, n: int,
                  seed: int) -> tuple[pd.DataFrame, pd.DataFrame]:
     """The engine's features one decision bar after (+1) and before (−1) each decision of a seeded sample of `rows`
     (`history_rows.engine_rows`, the engine's own memory rule): candidate_id, the newest bar's availability
-    (`available_utc_max`) and the sr-v2 features."""
+    (`available_utc_max`) and the sr-v2 features. The neighbours are bars that exist (`sr_v4.neighbour_bar_closes`):
+    a decision at the 21:00 UTC break or a Friday close shifts to the next bar after the gap, never into it (code
+    re-check MEDIUM on #555). A decision with no bar on one side (the ends of the data) is left out."""
     sample = rows.sample(n=min(n, len(rows)), random_state=seed).sort_values("decision_utc")
-    step = pd.Timedelta(seconds=float(tf_seconds(tf)))
-    dec = utc_index(sample["decision_utc"])
+    plus_t, minus_t = V4.neighbour_bar_closes(minutes, tf, utc_index(sample["decision_utc"]))
+    keep: np.ndarray = ~(np.asarray(plus_t.isna(), dtype=bool) | np.asarray(minus_t.isna(), dtype=bool))
+    sample, plus_t, minus_t = sample[keep], plus_t[keep], minus_t[keep]
     out = []
-    for sign in (1, -1):
-        shifted = dec + sign * step
+    for shifted in (plus_t, minus_t):
         f = HR.engine_rows(minutes, tf, shifted)
         f.index = utc_index(f["decision_utc"])
         frame = pd.DataFrame({"candidate_id": sample["candidate_id"].to_numpy(),
