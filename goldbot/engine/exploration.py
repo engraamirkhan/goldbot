@@ -2436,12 +2436,17 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         # ADR 0061 amendment 2026-11-02: its fills and loss are not known (no read of the ledger yet, or it failed)
         refuse("learning_unread")
         return "refused"
-    # ADR 0101 (shipped off: accounts `model_gate` false and GATE_SPECS empty): a demo arm's gating model keeps the
+    # ADR 0101 / 0111 (demo `model_gate` accounts, GATE_SPECS sr-v2): a demo arm's gating model keeps the
     # candidate, or rejects it; a rejected one is still sent as an exploration sample when its draw is under
     # EXPLORE_P (propensity logged, evidence explore_sample), else refused here, before the RiskGate. None: not gated
     # or a fail-open, the existing rule decides. Drop-only: it never adds an order or changes a size
-    sampled = False
-    if (gv := shadow_scoring.gate(eng, ex, arm, s, pid)) is not None and not gv.keep:
+    sampled = kept = False
+    if (gv := shadow_scoring.gate(eng, ex, arm, s, pid)) is not None and gv.keep:
+        # quant C1 on #536: a kept fill is "arm + filter", never the arm's edge evidence (evidence class model_kept);
+        # the decision record names the model that kept it
+        applied.update(meta_p=round(gv.score, 6), model_version=gv.model_version)
+        kept = True
+    elif gv is not None:
         # F6 of #463: the draw is journalled; `pid` is the candidate id, so research can recompute it (`explore_u`)
         applied.update(meta_p=round(gv.score, 6), model_version=gv.model_version, admission_p=gv.propensity,
                        explore_u=None if gv.u is None else round(gv.u, 9))
@@ -2610,7 +2615,8 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
             fx_acct_per_usd=terms.get("acct_per_usd"),
             decision_utc=s.decision_utc, shifted=s.shifted, group_id=s.group_id,
             evidence_class=shadow_scoring.EXPLORE_EVIDENCE if sampled else
-            exploration_cohort.EVIDENCE_CLASS if in_cohort else EVIDENCE_CLASS.get(arm.spec.role, arm.spec.role), in_blackout=bool(eng.state.in_blackout),
+            exploration_cohort.EVIDENCE_CLASS if in_cohort else shadow_scoring.KEPT_EVIDENCE if kept else
+            EVIDENCE_CLASS.get(arm.spec.role, arm.spec.role), in_blackout=bool(eng.state.in_blackout),
             blackout_kind=eng.state.blackout_kind if eng.state.in_blackout else None,
             symbol=eng.cfg.instrument,      # the instrument KEY (never the store symbol): never pooled with XAUUSD
             limits_epoch=LIMITS_EPOCH if free else None,

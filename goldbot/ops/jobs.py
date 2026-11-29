@@ -37,7 +37,9 @@
                     cusum.WATCH_MAX_WEEKS) is replaced by the previous champion (design: Retraining and promotion).
                     A watch whose trade count cannot reach the 5%-rate h reports `cannot_alarm` (job output,
                     state/model_watch.json, a health warning): such slow agents rely on drift_watch and the drawdown
-                    halt.
+                    halt. Also every self-retrain filter that may gate demo entries (owner 2026-11-25 "auto-rollback
+                    on harm"; research/self_retrain.watch_served): demoted on forward harm read on its served
+                    scores, model_watch.json `self_retrain`.
 * recalibrate       weekly after the retrain (proposal P9): refits only the probability map of every champion and
                     challenger on its recent counterfactual shadow outcomes (every candidate, taken or not), shrunk
                     toward the current calibration and capped per run; a minor version in the model registry with
@@ -1063,8 +1065,9 @@ def model_watch(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     alarm can fire). h is calibrated for `cusum.watch_trades` trades. When the statistic cannot exceed h in the
     watch's trades (`cusum.can_alarm`), the agent is reported `cannot_alarm` instead of a silent "ok"; such agents
     rely on drift_watch and the drawdown halt. Shadow trades whose path missed bars over an engine restart
-    (`restart_gap`, backlog 165) are left out: a missing barrier touch must never trigger a model rollback. Writes
-    state/model_watch.json for the health check."""
+    (`restart_gap`, backlog 165) are left out: a missing barrier touch must never trigger a model rollback. Then the
+    self-retrain filters that may gate demo entries (`_watch_self_retrain`). Writes state/model_watch.json for the
+    health check (`agents`: champions; `self_retrain`: filters by model version)."""
     book = ShadowBook(ctx.state_dir)   # read-only view of the engine's shadow book
     d = ctx.settings.drift
     cap_age = pd.Timedelta(weeks=WATCH_MAX_WEEKS)
@@ -1120,8 +1123,26 @@ def model_watch(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                 out[agent_id] = {**info, "action": "restored_previous", "restored": restored.version}
         else:
             out[agent_id] = {**info, "action": "ok"}
-    write_atomic(ctx.state_dir / MODEL_WATCH_FILE, json.dumps({"ts": slot.isoformat(), "agents": out}, default=str))
-    return out
+    filters = _watch_self_retrain(ctx)
+    write_atomic(ctx.state_dir / MODEL_WATCH_FILE,
+                 json.dumps({"ts": slot.isoformat(), "agents": out, "self_retrain": filters}, default=str))
+    return out | ({"self_retrain": filters} if filters else {})
+
+
+def _watch_self_retrain(ctx: JobContext) -> dict[str, Any]:
+    """The demo gate's filters (`shadow_scoring.GATE_SPECS`) judged on their served scores and demoted on forward harm
+    (`self_retrain.watch_served`). Nothing without an aux.db (a host that records no candidate); a failure is logged
+    and reported in the file (`error`), never raised: the champions' watch above is already done."""
+    from goldbot.db.connection import db_path
+    from goldbot.engine.shadow_scoring import GATE_SPECS
+    from goldbot.research import self_retrain as sr
+    if not db_path(ctx.state_dir, "aux").exists():
+        return {}
+    try:
+        return sr.watch_served(Database.open(ctx.state_dir, "aux"), specs=GATE_SPECS)
+    except Exception as exc:          # noqa: BLE001 - reported; health then shows the filters unwatched
+        log.exception("model_watch: self-retrain filters not watched")
+        return {"error": f"{type(exc).__name__}: {exc}"[:300]}
 
 
 # ---------------------------------------------------------------------------------------------- recalibration

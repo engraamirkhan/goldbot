@@ -588,8 +588,8 @@ def test_a_published_state_that_raises_publishes_its_error_and_the_state_risk_an
 
 # ------------------------------------------------------------------------------------------------ the demo gate
 # Owner 2026-11-25: served models may gate DEMO exploration entries, with a randomised 10 % of model-rejected
-# candidates still taken (ADR 0098 section 3); then "before deploying, the models should be trained": shipped OFF on
-# every account and no spec may gate until the new pipeline's model is named in GATE_SPECS.
+# candidates still taken (ADR 0098 section 3). On since 2026-11-29 (ADR 0111): sr-v2 in GATE_SPECS, the flag on the
+# demo exploration accounts.
 def _gating(monkeypatch: pytest.MonkeyPatch, eng: Any, *, u: float = 0.5) -> Any:
     monkeypatch.setattr(shadow_scoring, "GATE_SPECS", frozenset({sr.SPEC_VERSION}))
     monkeypatch.setattr(shadow_scoring, "explore_u", lambda _cid: u)
@@ -610,16 +610,19 @@ def _trades(tmp_path: Path) -> list[dict[str, Any]]:
     return [json.loads(r["body"]) for r in _rows(tmp_path, "exploration_trades", "client_order_id")]
 
 
-def test_gating_is_shipped_off_on_every_account_and_no_spec_may_gate_yet():
+def test_gating_defaults_off_and_is_set_only_on_demo_accounts():
+    """ADR 0111 (2026-11-29): sr-v2 may gate and the demo exploration accounts set the flag; the defaults stay off and
+    no live account can carry it (tests/test_demo_learning_live.py pins the accounts)."""
     from goldbot.engine import EngineConfig
     from goldbot.ops.accounts import Account, load_accounts
-    assert shadow_scoring.GATE_SPECS == frozenset()
+    assert shadow_scoring.GATE_SPECS == frozenset({sr.SPEC_VERSION})
     assert EngineConfig(account_id="x", broker_name="icm").model_gate is False
     assert Account.model_fields["model_gate"].default is False
-    assert not [a.account_id for a in load_accounts().values() if a.model_gate]
+    assert all(a.mode == "demo" for a in load_accounts().values() if a.model_gate)
 
 
-def test_with_the_flag_on_but_no_gating_spec_entries_are_identical_to_no_models(tmp_path):
+def test_with_the_flag_on_but_no_gating_spec_entries_are_identical_to_no_models(tmp_path, monkeypatch):
+    monkeypatch.setattr(shadow_scoring, "GATE_SPECS", frozenset())
     eng, pb = _engine(tmp_path, [_arm("a")])
     tick = _at(eng, pb, CLOSE)
     _scoring(eng)
@@ -792,7 +795,7 @@ def test_the_one_row_design_and_score_equal_the_frame_design_and_score_bit_for_b
 
 def test_explore_sample_fills_are_excluded_from_edge_reads_like_cohort_fills():
     from goldbot.research.evidence_exclusions import NOT_EDGE_EVIDENCE
-    assert set(NOT_EDGE_EVIDENCE) == {"learning_cohort", "explore_sample"}
+    assert set(NOT_EDGE_EVIDENCE) == {"learning_cohort", "explore_sample", "model_kept"}
     assert shadow_scoring.EXPLORE_EVIDENCE in NOT_EDGE_EVIDENCE
 
 
@@ -881,8 +884,8 @@ def test_explore_samples_count_toward_the_arms_stops_but_never_its_n_or_edge_rea
 def test_no_reader_names_a_non_edge_evidence_class_literally():
     """Code review MEDIUM of #463: every evidence reader goes through evidence_exclusions.NOT_EDGE_EVIDENCE /
     NOT_STOP_EVIDENCE, so a new class (explore_sample) can never be counted by a reader that forgot it."""
-    pat = re.compile(r"""(==|!=|\bin\b)\s*\(?[^\n]*["'](learning_cohort|explore_sample)["']|"""
-                     r"""["'](learning_cohort|explore_sample)["']\s*(==|!=)|==\s*COHORT_EVIDENCE""")
+    pat = re.compile(r"""(==|!=|\bin\b)\s*\(?[^\n]*["'](learning_cohort|explore_sample|model_kept)["']|"""
+                     r"""["'](learning_cohort|explore_sample|model_kept)["']\s*(==|!=)|==\s*COHORT_EVIDENCE""")
     allowed = {"evidence_exclusions.py"}
     bad = []
     for path in sorted((ROOT / "goldbot").rglob("*.py")):

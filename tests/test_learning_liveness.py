@@ -83,12 +83,12 @@ def test_todays_brain_gives_one_check_per_learner_and_watcher_and_warns_on_each_
     assert "watches 0 of 1 self-retrain model" in by["watch:drift_watch"].reason and "m1" in \
         by["watch:drift_watch"].reason
     # SRE review H1: computed-not-applied is model_influence's to report; retired learners read ok with their reason;
-    # model_watch is the champions' CUSUM (a filter is judged forward by its own demotion rule)
+    # model_watch is the rollback of every filter that may gate demo entries (ADR 0111): it must cover m1 (sr-v2)
     assert by["learning:exploration_weights"].status == "ok"
     assert "computed, not applied" in by["learning:exploration_weights"].reason
     assert by["learning:meta_labeller"].status == "ok" and "retired 2026-11-13" in by["learning:meta_labeller"].reason
     assert by["learning:arm_priors"].status == "ok" and "never wired" in by["learning:arm_priors"].reason
-    assert by["watch:model_watch"].status == "ok"
+    assert by["watch:model_watch"].status == "warn" and "model_watch is blind" in by["watch:model_watch"].reason
     assert "learning:long_tf_decisions" not in by and "learning:swap_reconcile" not in by
     assert by["learning:self_retrain"].status == "ok"
 
