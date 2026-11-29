@@ -109,6 +109,7 @@ def dry_run(a: argparse.Namespace, members: list[str], years: list[int]) -> dict
     import pyarrow.parquet as pq
 
     from goldbot.config import tf_seconds
+    from goldbot.data import holdout_guard
     from goldbot.data.daily import session_date
     from goldbot.research import seq1 as S
     from goldbot.research import seq1_emb_v2 as V
@@ -122,7 +123,8 @@ def dry_run(a: argparse.Namespace, members: list[str], years: list[int]) -> dict
             f = V.minute_files(inst, Path(a.raw), y)
             if f.exists():
                 ts = pq.read_table(f, columns=["ts_utc"]).column(0).to_pandas()
-                V.check_span(ts, what=f"{inst} {y} (dry run)")
+                V.check_span(ts, what=f"{inst} {y} (dry run)")          # every sealed window raises, then:
+                holdout_guard.refuse(ts, what=f"seq1-emb-v2 dry run {inst} {y}")
                 cnt.append(pd.Series(session_date(ts).to_period("M").astype(str)).value_counts())
         per_month[inst] = pd.concat(cnt).groupby(level=0).sum() if cnt else pd.Series(dtype=int)
     scan_s = time.perf_counter() - t0
@@ -329,13 +331,13 @@ def run_fold(fold: str, a: argparse.Namespace, members: list[str], years: list[i
     views = extra["views"]
     z = V.embed_views(art, views)
     pca = V.fit_pca(z, encoder_sha256=art.sha256)
-    (out / "pca.json").write_text(pca.model_dump_json())
     enc = N.NpEncoder.from_artifact(art, pca)
     gold = min(len(views), 2_000)
     res["parity_numpy_vs_torch_max_abs"] = float(np.abs(enc.embed_views(views[:gold]) - z[:gold]).max())
     if not res["parity_numpy_vs_torch_max_abs"] <= V.PARITY_ATOL:       # code review LOW 1 on #556: fail, not report
         raise SystemExit(f"fold {fold}: numpy against torch parity {res['parity_numpy_vs_torch_max_abs']:.3g} > "
                          f"{V.PARITY_ATOL:g} on {gold} decisions; no PCA, manifest or summary written")
+    (out / "pca.json").write_text(pca.model_dump_json())                # only after the parity gate passed
     res["pca"] = {"sha256": pca.sha256, "n_fit": pca.n_fit, "sd": list(pca.sd)}
     if len(arts) > 1:
         embs = [V.embed_views(x, views[:20_000]) for x in arts]
@@ -362,8 +364,10 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("refused: at most 8 threads (ADR 0113 C1)")
     for v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS"):
         os.environ[v] = str(a.threads)
-    import torch  # noqa: F401  - first: torch's OpenMP runtime before sklearn/lightgbm's (seq1.omp_before_torch)
-
+    try:        # first: torch's OpenMP runtime before sklearn/lightgbm's (seq1.omp_before_torch)
+        import torch  # noqa: F401
+    except ImportError:
+        pass        # the dl group is optional: every refusal below runs without it; a fit names the fix
     from goldbot.research import seq1_emb_v2 as V
     if a.smoke:
         for k, v in SMOKE.items():

@@ -152,7 +152,7 @@ def _check_truncation(minutes: pd.DataFrame, native: str, dec: pd.Series) -> Non
     for i, t in enumerate(pd.DatetimeIndex(dec)):
         cut_m = minutes[pd.DatetimeIndex(minutes["visible_at"]) <= t]
         tr = {tf: V.prepare(V.segment_bars(cut_m, tf)) for tf in (native, "1h", "1d")}
-        Xt, okt = V.view_inputs(tr, native, dec.iloc[[i]])
+        Xt, okt = V.view_inputs(tr, native, dec.iloc[i:i + 1])
         assert okt[0] == okf[i]
         np.testing.assert_array_equal(Xt[0], Xf[i])       # bit for bit, all three views
 
@@ -332,7 +332,8 @@ def test_the_counts_cache_key_covers_the_member_set_years_and_tiers():
 def test_pretext_loss_in_and_out_and_the_embedding_of_three_views(minutes):
     c = _corpus()
     art = V.fit(c, seed=5, spec=FAST)
-    assert V.pretext_loss(art, c, np.arange(len(c))) > 0
+    loss = V.pretext_loss(art, c, np.arange(len(c)))
+    assert loss is not None and loss > 0
     bb = _bars_by_tf(minutes)
     prep = {tf: V.prepare(b) for tf, b in bb.items()}
     dec = pd.Series(bb["15m"]["visible_at"].iloc[-30:].to_numpy())

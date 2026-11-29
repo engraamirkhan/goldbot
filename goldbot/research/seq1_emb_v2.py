@@ -54,6 +54,7 @@ import numpy as np
 import pandas as pd
 
 from goldbot.config import tf_seconds
+from goldbot.data import holdout_guard
 from goldbot.data.daily import session_date
 from goldbot.data.resample import BAR_COLUMNS, resample_bars
 from goldbot.research import seq1 as S
@@ -187,6 +188,7 @@ def load_minutes(instrument: str, raw: Path | str, years: Sequence[int]) -> pd.D
     b["ts_utc"] = pd.to_datetime(b["ts_utc"], utc=True).dt.as_unit("ns")
     b["visible_at"] = pd.to_datetime(b["visible_at"], utc=True).dt.as_unit("ns")
     check_span(b["ts_utc"], what=f"{instrument} minutes")
+    holdout_guard.refuse(b["ts_utc"], what=f"seq1-emb-v2 {instrument} minutes")      # also raised by check_span
     flags = b["dq_flag"].fillna("").astype(str) if "dq_flag" in b else pd.Series("", index=b.index)
     b = b[~flags.str.startswith("error").to_numpy()]
     b = b.drop_duplicates("ts_utc").sort_values("ts_utc").reset_index(drop=True)
