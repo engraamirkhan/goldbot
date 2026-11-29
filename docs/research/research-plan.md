@@ -24,9 +24,12 @@ Base `ee121dbe`. Aims of record: ADR 0106 (survival, then consistency, then retu
 
 **Why 1d+1w is near break-even.** R is about 120 bp at 1d against a 4.3 bp era round trip, so cost per candidate is
 only 0.054 R (0.034 round trip + 0.020 swap and overshoot). Both sides carry positive gross (short +0.064, long
-+0.030), so this is bracket convexity on trending daily paths, not drift. At today's ≤ 1.1 bp round trip it would be
-about +0.018 R a candidate: still below rule 2 (gross 0.047 < 2 × 0.029). No learner can filter it today, because
-P30 has no usable 1d+1w row.
++0.030), so this is not drift; bracket convexity on trending daily paths is a post-hoc account, not tested.
+Repricing only the round trip at 1.1 bp gives about +0.018 R a candidate. At today's swap (about 1 bp a night on longs,
+about 7 rollovers), with the 1d-hour spread unmeasured, the net is about −0.02 to +0.01 R (quant, #521). Rule 2 fails
+either way (gross/cost 1.6). No learner can filter it today, because P30 has no usable 1d+1w row. A take-all
+cost/parity **learning** arm (G1DTA, PR #532, K +2, no edge claim) is allowed by the quant. It is blocked on the K
+booking and its code.
 
 **Is 4h/1d/multi-instrument pooling the best bet? Partly.**
 - Pooling buys power, not gross. It is powered only at 15m-1h (U2 confirm power 0.98 / 0.88 / 0.75). That is where
