@@ -672,6 +672,12 @@ SR_V4_FROZEN: dict[str, Any] = {
     "rho_u_day": {"1m": 0.25, "5m": 0.25, "15m": 0.447},
     "clip_r": 10.0,
     "live_upweight_half_life_weeks": 13.0,
+    # rev 4 (quant H1/M1 on #542): VOL_MATCH k(t) = median ATR14 of the arm's decision bars over the prior 60 sessions
+    # / L_REF[tf], ATR-stop arms k = 1; HARMFUL_COSTS at history costs and at the arm's live median cost(x)
+    "vol_match_sessions": 60,
+    "vol_match_atr_period": 14,
+    "vol_match_k_one_arms": ("RBR15",),
+    "harmful_costs": ("history", "live_median"),
 }
 
 
@@ -691,6 +697,11 @@ class SelfRetrainV4Settings(_Section):
     rho_u_day: dict[str, float] = Field(default_factory=lambda: dict(SR_V4_FROZEN["rho_u_day"]))   # D-12-xt (R3)
     clip_r: float = SR_V4_FROZEN["clip_r"]
     live_upweight_half_life_weeks: float = SR_V4_FROZEN["live_upweight_half_life_weeks"]
+    vol_match_sessions: int = SR_V4_FROZEN["vol_match_sessions"]               # rev 4 VOL_MATCH
+    vol_match_atr_period: int = SR_V4_FROZEN["vol_match_atr_period"]
+    vol_match_k_one_arms: tuple[str, ...] = SR_V4_FROZEN["vol_match_k_one_arms"]
+    harmful_costs: tuple[str, ...] = SR_V4_FROZEN["harmful_costs"]            # rev 4 HARMFUL_COSTS
+    sensitivity_selected: Literal[False] = False      # rev 4 SENSITIVITY: the literal-$ rows are never selected
     explore_p: float = Field(0.10, ge=0, le=0.10)                # tighten: a smaller explore share
     alpha_harm: float = Field(0.05, ge=0.05, lt=1)               # tighten: an earlier rollback on demo money
     q_ebh: float = Field(0.10, gt=0, le=0.10)                    # tighten: a stricter promotion

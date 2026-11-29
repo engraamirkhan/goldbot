@@ -12,7 +12,13 @@ What the card fixes and where it lives here:
   before 2010-01-01" (`assert_learn`, a raise, never a bare statement that `python -O` strips). Confirm and the
   holdout stay sealed; the amendment records any SCREEN-POSITIVE arm "UNTESTABLE (confirm)", so nothing here reads
   2018 onward.
-- **Rows** come from `history_rows.load_history_rows` (r2 labels with full costs, parity masking at both brokers).
+- **Rows** come from `history_rows.load_history_rows` (r2 labels with full costs, parity masking at both brokers),
+  built under the rev-4 cost model only (`check_rows_provenance`: the pinned rows sha, the rev-4 `cost_model_version`,
+  the parity report's feature version, replay r2; quant M2 on #542). Rev 4 (H1): "History barriers of `stop_usd` arms
+  are volatility-matched: k(t) = L_tf(t) / L_REF[tf] ... stop = stop_usd·k, target = target_r·stop. The slippage prior
+  and the commission are multiplied by k. The swap stays dated on the decision price. ATR-stop arms (RBR15) have
+  k = 1." Every row carries its k (`vol_k`); RBR15 rows must be k = 1, and a `stop_usd` arm whose rows are all k = 1
+  is the literal-$ sensitivity ("reported and never selected"), refused (`check_vol_k`).
   Tier: rows touching an r11 C/F/P month over their lookback, decision or horizon are dropped and counted
   (`drop_tiered`).
 - **Columns** (section 3): the label-blind core-12 order after parity removals, cut to the frozen c
@@ -23,13 +29,15 @@ What the card fixes and where it lives here:
   training fold. "No grid, no tuning, no GBT, no selector."
 - **Keep iff ĝ(x) − cost(x) > 0** (`objective.keep_rule`). No fitted threshold and no calibration map (Q4: "none may
   be added"). cost(x) is decision-time only (`cost_x`): "spread + commission + slippage at ub95 + expected swap over
-  the arm's hold. It never carries a realised leg".
+  the arm's hold. It never carries a realised leg", with the slippage prior and commission x k (rev 4).
 - **Validation** (section 4): expanding yearly folds, OOF 2014-17, purged and embargoed (`train_mask`), and the leak
   suite that must pass before any OOF statistic (`leak_suite`): truncation invariance, the +0.05 R oracle canary and
   the day-block shuffle. The feature-level legs (1m/5m truncation, the ±1-bar shift, the planted look-ahead) are
   history_rows' own tests (data lane, PR #542).
 - **History read** (section 5, `history_verdict`): HARMFUL / ABSTAIN / SCREEN-POSITIVE / NULL, a seen screen, never
-  evidence.
+  evidence. Rev 4 (M1): "Δ is also computed with costs at the arm's live median cost(x) in R; HARMFUL if either
+  one-sided 95 % upper bound is < 0. Spread_R per arm-year is reported."
+
 - **Phase A** (section 6): v0 per non-HARMFUL arm, refitted on all of 2010-17 with the same c, exported as a
   `self_retrain.LogitModel` on the 40 frozen INPUTS (coefficient 0 off its columns), so engine/shadow_scoring scores
   it unchanged and `sr_v3_serve.gross_row` gives ĝ. Its tau is 1.0: under the sr-v2 rule (score >= tau) it keeps
@@ -75,6 +83,11 @@ ARMS: tuple[str, ...] = tuple(CARD.capacity)
 LEARN_FROM = HR.LEARN_FROM
 SEAL = HR.SEAL
 COST_MODEL = HR.COST_MODEL_VERSION
+# cost models built before card rev 4 (literal-$ barriers and priors): refused for the fit (quant H1/M2 on #542). The
+# rev-4 version is history_rows.COST_MODEL_VERSION once the rows lane bumps it; until then every row is refused
+PRE_REV4_COST_MODELS: tuple[str, ...] = ("hr-r2-prior-v1",)
+K_COL = "vol_k"                                    # the row's volatility-match factor k(t) (rev 4 VOL_MATCH)
+K_ONE_ARMS = frozenset(CARD.vol_match_k_one_arms)  # ATR-stop arms: k = 1
 GROSS, NET = "label_mid_r", "label_sim_r"          # r2 gross at mid (the fit's label), r2 net (reads)
 BAD_TIERS = frozenset({"C", "F", "P"})
 CANARY_R = 0.05                                    # section 4: "an oracle canary of +0.05 R in gross is recovered"
@@ -97,6 +110,10 @@ class ParityRefused(ValueError):
 
 class LeakSuiteFailed(RuntimeError):
     """A leg of the section 4 leak suite failed: no OOF statistic is computed."""
+
+
+class RowsRefused(ValueError):
+    """Rows that are not the pinned rev-4 build (sha, cost model, feature version, replay version, k)."""
 
 
 class NotServed(ValueError):
@@ -198,15 +215,65 @@ class DecisionCost(FrozenRecord):
     triple_weekday: int = 2
 
     def check_manifest(self, meta: Mapping[str, Any]) -> None:
-        """Refuse rows whose manifest states other cost priors (the cost(x) offset and the labels' costs are one)."""
+        """Refuse rows whose manifest states another cost model or other base priors (the cost(x) offset and the labels'
+        costs are one; rev 4 scales the base slippage and commission by each row's k)."""
         cp = meta.get("cost_priors") or {}
-        ok = (str(meta.get("cost_model", "")).startswith(COST_MODEL)
-              and math.isclose(float(cp.get("prior_usd", math.nan)), self.prior_usd)
+        check_cost_model(str(meta.get("cost_model", "")))
+        ok = (math.isclose(float(cp.get("prior_usd", math.nan)), self.prior_usd)
               and math.isclose(float(cp.get("commission_rt_per_oz", math.nan)), self.commission_rt_per_oz)
               and [float(x) for x in cp.get("markup_pct", [])] == [self.markup_long_pct, self.markup_short_pct]
               and cp.get("server_tz") == self.server_tz)
         if not ok:
             raise ValueError(f"rows manifest cost {meta.get('cost_model')!r} / {cp} is not sr-v4's {self}: refused")
+
+
+def check_cost_model(version: str) -> None:
+    """The rows' cost model must be the rev-4 one (`history_rows.COST_MODEL_VERSION`, never a pre-rev-4 version)."""
+    v = str(version)
+    if any(v.startswith(old) for old in PRE_REV4_COST_MODELS) or not v.startswith(HR.COST_MODEL_VERSION):
+        raise RowsRefused(f"cost_model_version {v!r} is not the card rev 4 build (volatility-matched barriers and "
+                          f"priors, {HR.COST_MODEL_VERSION!r}; pre-rev-4 {list(PRE_REV4_COST_MODELS)} refused)")
+
+
+def check_rows_provenance(meta: Mapping[str, Any], file_sha256: str, report: Mapping[str, Any], *,
+                          expected_sha: str | None) -> None:
+    """Quant M2 on #542, independent of the manifest beside the file: the rows file's sha256 equals the sha the fit
+    pins (`expected_sha`) and the manifest's; the parity report's feature version is the rows'; replay r2; the rev-4
+    cost model."""
+    from goldbot.research.exploration_data import REPLAY_V2
+    if not expected_sha:
+        raise RowsRefused("sr-v4: the fit pins the rows sha256 (--expected-sha); none given")
+    if file_sha256 != expected_sha or meta.get("sha256") != expected_sha:
+        raise RowsRefused(f"rows sha256 {file_sha256[:12]} / manifest {str(meta.get('sha256'))[:12]} is not the pinned "
+                          f"{expected_sha[:12]}: refused")
+    if report.get("feature_version") != meta.get("feature_version"):
+        raise RowsRefused(f"parity report feature version {report.get('feature_version')!r} is not the rows' "
+                          f"{meta.get('feature_version')!r}")
+    if meta.get("replay_version") != REPLAY_V2:
+        raise RowsRefused(f"rows replay {meta.get('replay_version')!r} is not {REPLAY_V2}")
+    check_cost_model(str(meta.get("cost_model", "")))
+
+
+def row_k(rows: pd.DataFrame) -> np.ndarray:
+    """Each row's k (`vol_k`), finite and > 0; a missing column raises (never a silent k = 1)."""
+    if K_COL not in rows.columns:
+        raise RowsRefused(f"rows without {K_COL}: not a card rev 4 build")
+    k = rows[K_COL].to_numpy(dtype=float)
+    if not (np.isfinite(k).all() and (k > 0).all()):
+        raise RowsRefused(f"{K_COL} must be finite and > 0")
+    return k
+
+
+def check_vol_k(rows: pd.DataFrame, arm: str) -> None:
+    """Rev 4: an ATR-stop arm has k = 1 on every row; a `stop_usd` arm whose rows all carry k = 1 is the literal-$
+    sensitivity (SENSITIVITY: "reported, never selected"), refused for the fit. Every row's version is the rev-4 one."""
+    k = row_k(rows)
+    for v in pd.unique(rows["cost_model_version"].astype(str)):
+        check_cost_model(str(v))
+    if arm in K_ONE_ARMS and not np.all(k == 1.0):
+        raise RowsRefused(f"{arm} is an ATR-stop arm: k must be 1 on every row (rev 4)")
+    if arm not in K_ONE_ARMS and len(k) and np.all(k == 1.0):
+        raise RowsRefused(f"{arm}: every row has k = 1: the literal-$ sensitivity is never selected (rev 4)")
 
 
 def full_hold_nights(rows: pd.DataFrame, dc: DecisionCost) -> np.ndarray:
@@ -226,12 +293,18 @@ def night_share_of(train: pd.DataFrame, dc: DecisionCost) -> float:
     return float(held / full) if full > 0 else 1.0
 
 
-def cost_x(rows: pd.DataFrame, *, night_share: float, dc: DecisionCost | None = None) -> np.ndarray:
-    """cost(x) in R from decision-time columns only: (the quoted spread at decision `spread_dec_usd` + 2 x the
-    per-leg slippage prior + the round-trip commission + full-hold nights x night_share x the swap PAID per night at
-    the decision price `price_dec` and the dated DTB3 `dtb3_pct`) / stop_dist. A received swap is never credited.
-    Any missing or non-finite input raises."""
+def cost_x(rows: pd.DataFrame, *, night_share: float, dc: DecisionCost | None = None,
+           k: np.ndarray | float = 1.0) -> np.ndarray:
+    """cost(x) in R from decision-time columns only: (the quoted spread at decision `spread_dec_usd` + k x (2 x the
+    per-leg slippage prior + the round-trip commission) + full-hold nights x night_share x the swap PAID per night at
+    the decision price `price_dec` and the dated DTB3 `dtb3_pct`) / stop_dist. `k` is rev 4's volatility match
+    (history rows: `row_k`; live rows: 1); `stop_dist` is already the matched stop. The spread is the quoted one and
+    the swap stays dated on the price (rev 4). A received swap is never credited. Any missing or non-finite input
+    raises."""
     dc = dc or DecisionCost()
+    kk = np.broadcast_to(np.asarray(k, dtype=float), (len(rows),))
+    if not (np.isfinite(kk).all() and (kk > 0).all()):
+        raise ValueError("cost_x: k must be finite and > 0")
     cols = ("side", "stop_dist", "spread_dec_usd", "price_dec", "dtb3_pct", "max_hold_s")
     v = {c: rows[c].to_numpy(dtype=float) for c in cols}
     if not all(np.isfinite(a).all() for a in v.values()) or (v["stop_dist"] <= 0).any() or (v["spread_dec_usd"] < 0).any():
@@ -239,7 +312,7 @@ def cost_x(rows: pd.DataFrame, *, night_share: float, dc: DecisionCost | None = 
     rate, price, side = v["dtb3_pct"], v["price_dec"], v["side"]
     per_night = np.where(side > 0, price * (rate + dc.markup_long_pct),
                          np.maximum(0.0, price * (dc.markup_short_pct - rate))) / 36_500.0
-    usd = (v["spread_dec_usd"] + 2.0 * dc.prior_usd + dc.commission_rt_per_oz
+    usd = (v["spread_dec_usd"] + kk * (2.0 * dc.prior_usd + dc.commission_rt_per_oz)
            + full_hold_nights(rows, dc) * float(night_share) * np.maximum(per_night, 0.0))
     return np.asarray(usd / v["stop_dist"], dtype=float)
 
@@ -257,6 +330,14 @@ def decision_quotes(bars_1m: pd.DataFrame, decisions: pd.DatetimeIndex) -> tuple
     left = pd.DataFrame({"ts_utc": pd.DatetimeIndex(decisions), "_pos": np.arange(len(decisions))})
     got = asof_join(left, right).sort_values("_pos")
     return got["q_spread"].to_numpy(float), got["q_mid"].to_numpy(float)
+
+
+def live_median_cost_r(live_rows: pd.DataFrame, *, night_share: float, dc: DecisionCost | None = None) -> float:
+    """Rev 4 M1: the arm's live median cost(x) in R, from live candidates' decision-time columns (broker quotes, k = 1:
+    L_REF is the live level)."""
+    if not len(live_rows):
+        raise ValueError("live_median_cost_r: no live rows")
+    return float(np.median(cost_x(live_rows, night_share=night_share, dc=dc, k=1.0)))
 
 
 # ---------------------------------------------------------------------------------------------- weights and folds
@@ -308,11 +389,12 @@ def _fold(rows: pd.DataFrame, arm: str, order: Sequence[str], cfg: SelfRetrainV4
     model = fit(train, order, cfg, NATIVE_TF[arm])
     test = rows[np.asarray(utc_index(rows["decision_utc"]).year == year)]
     g = model.predict_gross(design(test, order))
-    c = cost_x(test, night_share=night_share_of(train, dc), dc=dc)
+    c = cost_x(test, night_share=night_share_of(train, dc), dc=dc, k=row_k(test))
     out = pd.DataFrame({"candidate_id": test["candidate_id"].to_numpy(), "year": year,
                         "session_day": test["session_day"].to_numpy(), "side": test["side"].to_numpy(float),
                         "g_hat": g, "cost_x": c, "keep": O.keep_rule(g, c),
-                        "gross": test[GROSS].to_numpy(float), "net": test[NET].to_numpy(float)})
+                        "gross": test[GROSS].to_numpy(float), "net": test[NET].to_numpy(float),
+                        "spread_r": (test["spread_dec_usd"] / test["stop_dist"]).to_numpy(float)})
     return model, out
 
 
@@ -458,12 +540,16 @@ def leak_suite(rows: pd.DataFrame, arm: str, order: Sequence[str], cfg: SelfRetr
 
 
 # ---------------------------------------------------------------------------------------------- the history read
-def history_verdict(oof: pd.DataFrame, cfg: SelfRetrainV4Settings, *, boot: int | None = None) -> dict[str, Any]:
+def history_verdict(oof: pd.DataFrame, cfg: SelfRetrainV4Settings, *, live_cost_r: float | None,
+                    boot: int | None = None) -> dict[str, Any]:
     """Card section 5 on OOF 2014-17 (a seen screen, never evidence). HARMFUL: Δ = mean((keep − 1)·net) has a
-    one-sided 95 % upper bound < 0 (not served). ABSTAIN: < 100 kept rows or < 30 kept days. SCREEN-POSITIVE: S >=
+    one-sided 95 % upper bound < 0 at the history costs OR, rev 4 M1 (HARMFUL_COSTS), at the arm's live median
+    cost(x) in R, net_live = gross − `live_cost_r` with the same keep (not served; a missing live cost refuses). ABSTAIN: < 100 kept rows or < 30 kept days. SCREEN-POSITIVE: S >=
     min_edge_r with lower bound > 0, kept mean net > 0, gross skill >= 0, S >= 0 at 2x cost with the keep fixed;
     recorded UNTESTABLE (confirm) under the 2026-11-29 amendment, never read. NULL otherwise. Day-block bootstrap
     (cfg.boot draws, mean block cfg.mean_block_days, seed cfg.seed)."""
+    if live_cost_r is None or not math.isfinite(float(live_cost_r)) or live_cost_r < 0:
+        raise ValueError("history_verdict: rev 4 HARMFUL needs the arm's live median cost(x) in R (HARMFUL_COSTS)")
     b = cfg.boot if boot is None else int(boot)
     net, gross = oof["net"].to_numpy(float), oof["gross"].to_numpy(float)
     keep, day = oof["keep"].to_numpy(bool), oof["session_day"].to_numpy()
@@ -472,10 +558,14 @@ def history_verdict(oof: pd.DataFrame, cfg: SelfRetrainV4Settings, *, boot: int 
     neg_delta, neg_lo = O.paired_delta(net, np.ones(len(net), bool), keep, day, boot=b, seed=cfg.seed,
                                        mean_block=cfg.mean_block_days)
     delta, delta_ub = -neg_delta, -neg_lo
+    net_live = gross - float(live_cost_r)
+    neg_live, neg_live_lo = O.paired_delta(net_live, np.ones(len(net), bool), keep, day, boot=b, seed=cfg.seed,
+                                           mean_block=cfg.mean_block_days)
+    delta_live, delta_live_ub = -neg_live, -neg_live_lo
     legs = {"s_min": rd.s >= cfg.min_edge_r, "s_lower_bound": rd.s_lo is not None and rd.s_lo > 0,
             "kept_mean": rd.kept_mean is not None and rd.kept_mean > 0,
             "gross_skill": rd.decomposition.gross_skill >= 0, "cost_stress": rd.s_stress >= 0}
-    if delta_ub < 0:
+    if delta_ub < 0 or delta_live_ub < 0:
         verdict = "HARMFUL"
     elif rd.abstain:
         verdict = "ABSTAIN"
@@ -486,12 +576,14 @@ def history_verdict(oof: pd.DataFrame, cfg: SelfRetrainV4Settings, *, boot: int 
     confirm = f"UNTESTABLE (confirm): {AMENDMENT}; v0 sha recorded, no read, no K" if verdict == "SCREEN-POSITIVE" \
         else "not entered (only SCREEN-POSITIVE may enter, section 7 R7)"
     return {"verdict": verdict, "served": verdict != "HARMFUL", "confirm": confirm, "legs": legs,
-            "delta": delta, "delta_ub": delta_ub, "read": rd.model_dump(mode="json")}
+            "delta": delta, "delta_ub": delta_ub, "live_cost_r": float(live_cost_r), "delta_live": delta_live,
+            "delta_live_ub": delta_live_ub, "read": rd.model_dump(mode="json")}
 
 
 def describe(oof: pd.DataFrame) -> dict[str, Any]:
     """Descriptive per OOF year (never a selector): n, keep share, S, AUC and IC of ĝ, calibration-in-the-large
-    (mean clipped gross − mean ĝ) and slope (OLS of clipped gross on ĝ); and ĝ deciles x mean net R."""
+    (mean clipped gross − mean ĝ) and slope (OLS of clipped gross on ĝ), Spread_R (rev 4 M1); and ĝ deciles x mean
+    net R."""
     out: dict[str, Any] = {"years": {}}
     for y, g in oof.groupby("year"):
         gross, gh = O.clip_r(g["gross"].to_numpy(float)), g["g_hat"].to_numpy(float)
@@ -501,7 +593,8 @@ def describe(oof: pd.DataFrame) -> dict[str, Any]:
             "s": O.s_statistic(O.clip_r(g["net"].to_numpy(float)), g["keep"].to_numpy(float)),
             "auc": auc((gross > 0).astype(int), gh), "ic": float(pd.Series(gh).corr(pd.Series(gross), "spearman")),
             "cal_in_large": float(gross.mean() - gh.mean()),
-            "slope": float(np.cov(gh, gross, bias=True)[0, 1] / var) if var > 0 else None}
+            "slope": float(np.cov(gh, gross, bias=True)[0, 1] / var) if var > 0 else None,
+            "spread_r": float(g["spread_r"].mean()) if "spread_r" in g else None}
     dec = pd.qcut(oof["g_hat"].rank(method="first"), 10, labels=False)
     out["deciles_net"] = [float(x) for x in pd.Series(O.clip_r(oof["net"].to_numpy(float))).groupby(dec.to_numpy())
                           .mean()]
@@ -509,7 +602,8 @@ def describe(oof: pd.DataFrame) -> dict[str, Any]:
 
 
 def fit_arm(rows: pd.DataFrame, arm: str, order: Sequence[str], cfg: SelfRetrainV4Settings, *,
-            k_row: Mapping[str, Any] | None, dc: DecisionCost | None = None, boot: int | None = None) -> dict[str, Any]:
+            k_row: Mapping[str, Any] | None, live_cost_r: float | None, dc: DecisionCost | None = None,
+            boot: int | None = None) -> dict[str, Any]:
     """One arm end to end, in the card's order: K booked (`k_row`), the seal, the leak suite (LeakSuiteFailed before
     any OOF statistic), the walk-forward and its history read, v0 and its 2017 keep share (the breaker baseline), the
     half-split coefficient signs. Returns the report record and the v0 (under "v0")."""
@@ -517,15 +611,17 @@ def fit_arm(rows: pd.DataFrame, arm: str, order: Sequence[str], cfg: SelfRetrain
         raise KNotBooked(f"sr-v4 {arm}: no booked registry trial row: refused")
     dc = dc or DecisionCost()
     assert_learn(rows)
+    check_vol_k(rows, arm)
     leak = leak_suite(rows, arm, order, cfg, dc)
     if not leak["pass"]:
         raise LeakSuiteFailed(f"sr-v4 {arm}: leak suite failed {leak}: no OOF statistic computed")
     wf = walk_forward(rows, arm, order, cfg, dc)
-    verdict = history_verdict(wf.oof, cfg, boot=boot)
+    verdict = history_verdict(wf.oof, cfg, live_cost_r=live_cost_r, boot=boot)
     v0 = fit_v0(rows, arm, order, cfg, dc)
     y17 = rows[np.asarray(utc_index(rows["decision_utc"]).year == 2017)]
     keep17 = float(O.keep_rule(v0.offset.predict_gross(design(y17, order)),
-                               cost_x(y17, night_share=v0.night_share, dc=dc)).mean()) if len(y17) else None
+                               cost_x(y17, night_share=v0.night_share, dc=dc, k=row_k(y17))).mean()) \
+        if len(y17) else None
     dec = utc_index(rows["decision_utc"])
     halves = {}
     for name, m in (("2010-13", dec < year_start(2014)), ("2014-17", dec >= year_start(2014))):
@@ -578,8 +674,8 @@ def register_v0(db: Database, *, broker: str, arm: str, v0: V0, sha: str, featur
 
 
 __all__ = ["AMENDMENT", "ARMS", "CANARY_R", "DecisionCost", "KNotBooked", "LeakSuiteFailed", "LearnWindowBreach",
-           "NATIVE_TF", "NotServed", "ParityRefused", "PREREG", "REGISTRY_FAMILY", "SEAL", "SERVE_TAU", "SPEC_VERSION",
-           "V0", "WalkForward", "assert_learn", "cost_x", "decision_quotes", "describe", "drop_tiered", "export",
+           "NATIVE_TF", "NotServed", "PRE_REV4_COST_MODELS", "RowsRefused", "ParityRefused", "PREREG", "REGISTRY_FAMILY", "SEAL", "SERVE_TAU", "SPEC_VERSION",
+           "V0", "WalkForward", "assert_learn", "check_cost_model", "check_rows_provenance", "check_vol_k", "cost_x", "decision_quotes", "describe", "drop_tiered", "export",
            "final_order", "fit", "fit_arm", "fit_v0", "full_hold_nights", "gross_from_score", "history_verdict",
-           "leak_suite", "n_eff", "night_share_of", "register_v0", "require_k_booked", "shuffle_auc", "train_mask",
+           "leak_suite", "live_median_cost_r", "n_eff", "night_share_of", "register_v0", "require_k_booked", "row_k", "shuffle_auc", "train_mask",
            "truncation_invariance", "uniqueness", "v0_sha", "walk_forward"]

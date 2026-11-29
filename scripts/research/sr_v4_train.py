@@ -2,7 +2,9 @@
 section 9 steps 4-6). Two commands:
 
 - `fit`: refuses unless --k-booked names a booked registry trial row {"spec": "sr-v4", "arm": <arm>} for every arm
-  (checked against --registry BEFORE any row is read). Then: the rows manifest's cost priors; the history rows through
+  (checked against --registry BEFORE any row is read). Then the rows' provenance (quant M2 on #542): the file's sha256
+  is the pinned --expected-sha, the card rev 4 cost model, the parity report's feature version, replay r2; the cost
+  priors; --live-costs (each arm's live median cost(x) in R, rev 4 HARMFUL_COSTS); the history rows through
   `history_rows.load_history_rows` (native rows only, parity-masked at both brokers); per arm its final order
   (`sr_v4.final_order`), the r11 C/F/P tier drop, the decision-time quotes from the 1m learn bars (`--bars`, the
   Dukascopy raw dir `history_replay_rows.py` reads), and `sr_v4.fit_arm` (leak suite, walk-forward, history read, v0).
@@ -63,10 +65,16 @@ def fit(a: argparse.Namespace) -> None:
     booked = V4.require_k_booked(a.k_booked, _registry(Path(a.registry)), arms)     # K first: nothing read before
     rows_dir = Path(a.rows_dir)
     meta = json.loads((rows_dir / "rows_native.json").read_text())
-    dc = V4.DecisionCost()
-    dc.check_manifest(meta)
     parity_path = Path(a.parity) if a.parity else rows_dir / "parity.json"
     report = json.loads(parity_path.read_text())
+    V4.check_rows_provenance(meta, HR._sha256(rows_dir / "rows_native.parquet"), report, expected_sha=a.expected_sha)
+    dc = V4.DecisionCost()
+    dc.check_manifest(meta)
+    live_path = Path(a.live_costs)
+    live = {str(k): float(v) for k, v in json.loads(live_path.read_text()).items()}
+    missing = sorted(set(arms) - set(live))
+    if missing:
+        raise SystemExit(f"--live-costs has no live median cost(x) for {missing} (card rev 4 HARMFUL_COSTS)")
     tiers = _tiers(Path(a.tiers), a.instrument)
     rows = HR.load_history_rows(rows_dir, broker=a.broker, parity=parity_path, names=("rows_native",))
     from goldbot.research import windows as W
@@ -74,7 +82,8 @@ def fit(a: argparse.Namespace) -> None:
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     manifest: dict[str, Any] = {"spec": V4.SPEC_VERSION, "prereg": V4.PREREG, "amendment": V4.AMENDMENT,
-                                "rows_sha256": meta.get("sha256"), "rows_feature_version": meta.get("feature_version"),
+                                "rows_sha256": meta.get("sha256"), "expected_sha": a.expected_sha,
+                                "live_costs": live, "live_costs_sha256": HR._sha256(live_path), "rows_feature_version": meta.get("feature_version"),
                                 "cost_model": meta.get("cost_model"), "parity_sha256": HR._sha256(parity_path),
                                 "tiers": str(a.tiers), "built_utc": str(pd.Timestamp.now(tz="UTC")), "arms": {}}
     for arm in arms:
@@ -85,7 +94,7 @@ def fit(a: argparse.Namespace) -> None:
         r = r.assign(spread_dec_usd=spread, price_dec=mid)
         unquoted = int((~np.isfinite(spread)).sum())
         r = r[np.isfinite(spread)].reset_index(drop=True)
-        rec = V4.fit_arm(r, arm, order["order"], cfg, k_row=booked[arm], dc=dc)
+        rec = V4.fit_arm(r, arm, order["order"], cfg, k_row=booked[arm], live_cost_r=live[arm], dc=dc)
         v0: V4.V0 = rec.pop("v0")
         oof: pd.DataFrame = rec.pop("oof")
         sha = V4.v0_sha(v0.served, {"rows_sha256": meta.get("sha256"), "arm": arm, "order": order["order"],
@@ -133,6 +142,8 @@ def main(argv: list[str] | None = None) -> int:
     f = sub.add_parser("fit")
     f.add_argument("--k-booked", required=True, help="registry row refs (trial numbers or config hashes, comma-separated) "
                    "booking one sr-v4 trial per arm, written by the evaluator before the fit")
+    f.add_argument("--expected-sha", required=True, help="the rows_native.parquet sha256 this fit pins (quant M2)")
+    f.add_argument("--live-costs", required=True, help="JSON {arm: live median cost(x) in R} (rev 4 HARMFUL_COSTS)")
     f.add_argument("--registry", default=str(ROOT / load_settings().research.registry))
     f.add_argument("--rows-dir", default=str(DEFAULT_ROWS))
     f.add_argument("--parity", default=None)

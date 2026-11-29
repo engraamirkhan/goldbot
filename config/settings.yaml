@@ -368,6 +368,11 @@ research:
     rho_u_day: {1m: 0.25, 5m: 0.25, 15m: 0.447}   # D-12-xt binding floored at rho_day_le_60m
     clip_r: 10.0
     live_upweight_half_life_weeks: 13.0
+    vol_match_sessions: 60           # rev 4 VOL_MATCH: k = median ATR14 (60 prior sessions) / L_REF[tf]; stop, target,
+    vol_match_atr_period: 14         #   slippage and commission x k; swap dated on the price
+    vol_match_k_one_arms: [RBR15]    #   ATR-stop arms: k = 1
+    harmful_costs: [history, live_median]   # rev 4 HARMFUL_COSTS: Delta at both; HARMFUL if either upper bound < 0
+    sensitivity_selected: false      # rev 4 SENSITIVITY: the literal-$ rows are reported, never selected
     explore_p: 0.10                  # tighten only (<= 0.10): model-rejected candidates still sent, logged propensity
     alpha_harm: 0.05                 # tighten only (>= 0.05): the H-child / H-v0 harm sequences
     q_ebh: 0.10                      # tighten only (<= 0.10): e-BH over all 9 registered arms (R6)
