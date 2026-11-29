@@ -54,7 +54,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "dense-skeleton"
   },
@@ -118,7 +119,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "dense-skeleton"
   },
@@ -182,7 +184,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "dense-skeleton"
   },
@@ -246,7 +249,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "dense-skeleton"
   },
@@ -310,7 +314,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "dense-skeleton"
   },
@@ -374,7 +379,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "dense-skeleton"
   },
@@ -438,7 +444,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "dense-skeleton"
   },
@@ -502,7 +509,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "dense-skeleton"
   },
@@ -566,7 +574,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "dense-skeleton"
   },
@@ -614,7 +623,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -662,7 +672,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -710,7 +721,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -758,7 +770,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -806,7 +819,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -870,7 +884,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -934,7 +949,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -998,7 +1014,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -1062,7 +1079,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -1126,7 +1144,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -1190,7 +1209,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -1254,7 +1274,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -1318,7 +1339,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -1382,7 +1404,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -1454,7 +1477,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -1518,7 +1542,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -1582,7 +1607,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -1646,7 +1672,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -1710,7 +1737,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -1774,7 +1802,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -1838,7 +1867,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -1902,7 +1932,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -1966,7 +1997,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -2038,7 +2070,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -2102,7 +2135,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -2166,7 +2200,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -2230,7 +2265,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -2278,7 +2314,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -2326,7 +2363,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -2374,7 +2412,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -2422,7 +2461,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -2470,7 +2510,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -2526,7 +2567,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -2574,7 +2616,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -2622,7 +2665,8 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
   },
@@ -2670,9 +2714,3040 @@
     "keep_share": 0.33,
     "tiers": "r11-v2.1",
     "label_templates": "T0-T7 (D-4)",
-    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    "source": "sr-v3 card rev 2 (PR #460) 2.2 / 5.1",
+    "judged": true
    },
    "method": "card-2.2"
+  },
+  {
+   "cell": "gold_live/RBR15/15m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 3328,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "the self-retrain's per-arm admitted strategy rows are not recorded in this contract",
+     "plan": "after each weekly run, copy each pre-named arm's admitted strategy rows and n_oos from the run detail `counts` (counts only, never a label value) into units.gold_live.counts and re-render",
+     "owner": "data-engineer",
+     "due": "2026-12-01",
+     "blocks": true,
+     "item": "SR-COUNT"
+    },
+    {
+     "gap": "most live r2 labels (about 7,900 of 9,870 at the 2026-11-27 cutoff) were decided before NOMINAL_FROM 2026-11-15 and are inadmissible (ADR 0112)",
+     "plan": "backlog 277: pre-registered live-feed-only re-snapshot of the pre-floor decisions (a new view, not a looser threshold); a broker that passes moves into nominal_early_brokers in a new spec version",
+     "owner": "data-engineer + quant-reviewer",
+     "due": "2026-12-03",
+     "blocks": true,
+     "item": "SR-LIVE"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_live/RBR15/15m",
+    "unit": "gold_live",
+    "tf": "15m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 1.0,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/self_retrain.py sr-v2 INPUTS (40) and PRENAMED; ADR 0112",
+    "judged": true
+   },
+   "method": "live-admitted-rows"
+  },
+  {
+   "cell": "gold_live/Z3D/5m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 3328,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "the self-retrain's per-arm admitted strategy rows are not recorded in this contract",
+     "plan": "after each weekly run, copy each pre-named arm's admitted strategy rows and n_oos from the run detail `counts` (counts only, never a label value) into units.gold_live.counts and re-render",
+     "owner": "data-engineer",
+     "due": "2026-12-01",
+     "blocks": true,
+     "item": "SR-COUNT"
+    },
+    {
+     "gap": "most live r2 labels (about 7,900 of 9,870 at the 2026-11-27 cutoff) were decided before NOMINAL_FROM 2026-11-15 and are inadmissible (ADR 0112)",
+     "plan": "backlog 277: pre-registered live-feed-only re-snapshot of the pre-floor decisions (a new view, not a looser threshold); a broker that passes moves into nominal_early_brokers in a new spec version",
+     "owner": "data-engineer + quant-reviewer",
+     "due": "2026-12-03",
+     "blocks": true,
+     "item": "SR-LIVE"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_live/Z3D/5m",
+    "unit": "gold_live",
+    "tf": "5m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 1.0,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/self_retrain.py sr-v2 INPUTS (40) and PRENAMED; ADR 0112",
+    "judged": true
+   },
+   "method": "live-admitted-rows"
+  },
+  {
+   "cell": "gold_live/Z1P/1m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 3328,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "the self-retrain's per-arm admitted strategy rows are not recorded in this contract",
+     "plan": "after each weekly run, copy each pre-named arm's admitted strategy rows and n_oos from the run detail `counts` (counts only, never a label value) into units.gold_live.counts and re-render",
+     "owner": "data-engineer",
+     "due": "2026-12-01",
+     "blocks": true,
+     "item": "SR-COUNT"
+    },
+    {
+     "gap": "most live r2 labels (about 7,900 of 9,870 at the 2026-11-27 cutoff) were decided before NOMINAL_FROM 2026-11-15 and are inadmissible (ADR 0112)",
+     "plan": "backlog 277: pre-registered live-feed-only re-snapshot of the pre-floor decisions (a new view, not a looser threshold); a broker that passes moves into nominal_early_brokers in a new spec version",
+     "owner": "data-engineer + quant-reviewer",
+     "due": "2026-12-03",
+     "blocks": true,
+     "item": "SR-LIVE"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_live/Z1P/1m",
+    "unit": "gold_live",
+    "tf": "1m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 1.0,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/self_retrain.py sr-v2 INPUTS (40) and PRENAMED; ADR 0112",
+    "judged": true
+   },
+   "method": "live-admitted-rows"
+  },
+  {
+   "cell": "gold_live/Z9D/5m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 3328,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "the self-retrain's per-arm admitted strategy rows are not recorded in this contract",
+     "plan": "after each weekly run, copy each pre-named arm's admitted strategy rows and n_oos from the run detail `counts` (counts only, never a label value) into units.gold_live.counts and re-render",
+     "owner": "data-engineer",
+     "due": "2026-12-01",
+     "blocks": true,
+     "item": "SR-COUNT"
+    },
+    {
+     "gap": "most live r2 labels (about 7,900 of 9,870 at the 2026-11-27 cutoff) were decided before NOMINAL_FROM 2026-11-15 and are inadmissible (ADR 0112)",
+     "plan": "backlog 277: pre-registered live-feed-only re-snapshot of the pre-floor decisions (a new view, not a looser threshold); a broker that passes moves into nominal_early_brokers in a new spec version",
+     "owner": "data-engineer + quant-reviewer",
+     "due": "2026-12-03",
+     "blocks": true,
+     "item": "SR-LIVE"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_live/Z9D/5m",
+    "unit": "gold_live",
+    "tf": "5m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 1.0,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/self_retrain.py sr-v2 INPUTS (40) and PRENAMED; ADR 0112",
+    "judged": true
+   },
+   "method": "live-admitted-rows"
+  },
+  {
+   "cell": "gold_live/Z10D/5m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 3328,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "the self-retrain's per-arm admitted strategy rows are not recorded in this contract",
+     "plan": "after each weekly run, copy each pre-named arm's admitted strategy rows and n_oos from the run detail `counts` (counts only, never a label value) into units.gold_live.counts and re-render",
+     "owner": "data-engineer",
+     "due": "2026-12-01",
+     "blocks": true,
+     "item": "SR-COUNT"
+    },
+    {
+     "gap": "most live r2 labels (about 7,900 of 9,870 at the 2026-11-27 cutoff) were decided before NOMINAL_FROM 2026-11-15 and are inadmissible (ADR 0112)",
+     "plan": "backlog 277: pre-registered live-feed-only re-snapshot of the pre-floor decisions (a new view, not a looser threshold); a broker that passes moves into nominal_early_brokers in a new spec version",
+     "owner": "data-engineer + quant-reviewer",
+     "due": "2026-12-03",
+     "blocks": true,
+     "item": "SR-LIVE"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_live/Z10D/5m",
+    "unit": "gold_live",
+    "tf": "5m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 1.0,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/self_retrain.py sr-v2 INPUTS (40) and PRENAMED; ADR 0112",
+    "judged": true
+   },
+   "method": "live-admitted-rows"
+  },
+  {
+   "cell": "gold_live/S1A/5m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 3328,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "the self-retrain's per-arm admitted strategy rows are not recorded in this contract",
+     "plan": "after each weekly run, copy each pre-named arm's admitted strategy rows and n_oos from the run detail `counts` (counts only, never a label value) into units.gold_live.counts and re-render",
+     "owner": "data-engineer",
+     "due": "2026-12-01",
+     "blocks": true,
+     "item": "SR-COUNT"
+    },
+    {
+     "gap": "most live r2 labels (about 7,900 of 9,870 at the 2026-11-27 cutoff) were decided before NOMINAL_FROM 2026-11-15 and are inadmissible (ADR 0112)",
+     "plan": "backlog 277: pre-registered live-feed-only re-snapshot of the pre-floor decisions (a new view, not a looser threshold); a broker that passes moves into nominal_early_brokers in a new spec version",
+     "owner": "data-engineer + quant-reviewer",
+     "due": "2026-12-03",
+     "blocks": true,
+     "item": "SR-LIVE"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_live/S1A/5m",
+    "unit": "gold_live",
+    "tf": "5m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 1.0,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/self_retrain.py sr-v2 INPUTS (40) and PRENAMED; ADR 0112",
+    "judged": true
+   },
+   "method": "live-admitted-rows"
+  },
+  {
+   "cell": "gold_live/S1B/5m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 3328,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "the self-retrain's per-arm admitted strategy rows are not recorded in this contract",
+     "plan": "after each weekly run, copy each pre-named arm's admitted strategy rows and n_oos from the run detail `counts` (counts only, never a label value) into units.gold_live.counts and re-render",
+     "owner": "data-engineer",
+     "due": "2026-12-01",
+     "blocks": true,
+     "item": "SR-COUNT"
+    },
+    {
+     "gap": "most live r2 labels (about 7,900 of 9,870 at the 2026-11-27 cutoff) were decided before NOMINAL_FROM 2026-11-15 and are inadmissible (ADR 0112)",
+     "plan": "backlog 277: pre-registered live-feed-only re-snapshot of the pre-floor decisions (a new view, not a looser threshold); a broker that passes moves into nominal_early_brokers in a new spec version",
+     "owner": "data-engineer + quant-reviewer",
+     "due": "2026-12-03",
+     "blocks": true,
+     "item": "SR-LIVE"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_live/S1B/5m",
+    "unit": "gold_live",
+    "tf": "5m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 1.0,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/self_retrain.py sr-v2 INPUTS (40) and PRENAMED; ADR 0112",
+    "judged": true
+   },
+   "method": "live-admitted-rows"
+  },
+  {
+   "cell": "gold_live/F1A/15m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 3328,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "the self-retrain's per-arm admitted strategy rows are not recorded in this contract",
+     "plan": "after each weekly run, copy each pre-named arm's admitted strategy rows and n_oos from the run detail `counts` (counts only, never a label value) into units.gold_live.counts and re-render",
+     "owner": "data-engineer",
+     "due": "2026-12-01",
+     "blocks": true,
+     "item": "SR-COUNT"
+    },
+    {
+     "gap": "most live r2 labels (about 7,900 of 9,870 at the 2026-11-27 cutoff) were decided before NOMINAL_FROM 2026-11-15 and are inadmissible (ADR 0112)",
+     "plan": "backlog 277: pre-registered live-feed-only re-snapshot of the pre-floor decisions (a new view, not a looser threshold); a broker that passes moves into nominal_early_brokers in a new spec version",
+     "owner": "data-engineer + quant-reviewer",
+     "due": "2026-12-03",
+     "blocks": true,
+     "item": "SR-LIVE"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_live/F1A/15m",
+    "unit": "gold_live",
+    "tf": "15m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 1.0,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/self_retrain.py sr-v2 INPUTS (40) and PRENAMED; ADR 0112",
+    "judged": true
+   },
+   "method": "live-admitted-rows"
+  },
+  {
+   "cell": "gold_live/Z2P/1m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 3328,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "the self-retrain's per-arm admitted strategy rows are not recorded in this contract",
+     "plan": "after each weekly run, copy each pre-named arm's admitted strategy rows and n_oos from the run detail `counts` (counts only, never a label value) into units.gold_live.counts and re-render",
+     "owner": "data-engineer",
+     "due": "2026-12-01",
+     "blocks": true,
+     "item": "SR-COUNT"
+    },
+    {
+     "gap": "most live r2 labels (about 7,900 of 9,870 at the 2026-11-27 cutoff) were decided before NOMINAL_FROM 2026-11-15 and are inadmissible (ADR 0112)",
+     "plan": "backlog 277: pre-registered live-feed-only re-snapshot of the pre-floor decisions (a new view, not a looser threshold); a broker that passes moves into nominal_early_brokers in a new spec version",
+     "owner": "data-engineer + quant-reviewer",
+     "due": "2026-12-03",
+     "blocks": true,
+     "item": "SR-LIVE"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_live/Z2P/1m",
+    "unit": "gold_live",
+    "tf": "1m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 1.0,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/self_retrain.py sr-v2 INPUTS (40) and PRENAMED; ADR 0112",
+    "judged": true
+   },
+   "method": "live-admitted-rows"
+  },
+  {
+   "cell": "gold_live/Z5P/5m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 3328,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "the self-retrain's per-arm admitted strategy rows are not recorded in this contract",
+     "plan": "after each weekly run, copy each pre-named arm's admitted strategy rows and n_oos from the run detail `counts` (counts only, never a label value) into units.gold_live.counts and re-render",
+     "owner": "data-engineer",
+     "due": "2026-12-01",
+     "blocks": true,
+     "item": "SR-COUNT"
+    },
+    {
+     "gap": "most live r2 labels (about 7,900 of 9,870 at the 2026-11-27 cutoff) were decided before NOMINAL_FROM 2026-11-15 and are inadmissible (ADR 0112)",
+     "plan": "backlog 277: pre-registered live-feed-only re-snapshot of the pre-floor decisions (a new view, not a looser threshold); a broker that passes moves into nominal_early_brokers in a new spec version",
+     "owner": "data-engineer + quant-reviewer",
+     "due": "2026-12-03",
+     "blocks": true,
+     "item": "SR-LIVE"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_live/Z5P/5m",
+    "unit": "gold_live",
+    "tf": "5m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 1.0,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/self_retrain.py sr-v2 INPUTS (40) and PRENAMED; ADR 0112",
+    "judged": true
+   },
+   "method": "live-admitted-rows"
+  },
+  {
+   "cell": "gold_history_replay/RBR15/15m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/RBR15/15m",
+    "unit": "gold_history_replay",
+    "tf": "15m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/RBR15/1h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/RBR15/1h",
+    "unit": "gold_history_replay",
+    "tf": "1h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/RBR15/2h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "2h has no bar rule: config.TF_SECONDS lacks it, resample_bars refuses it, so no 2h feature or label row can be built (the nightly snapshot's 2h quota can only error)",
+     "plan": "add 2h to config.TF_SECONDS / Timeframe with its engine tests (architect + trading-safety), then fs-v1 builds it with no change",
+     "owner": "data-engineer (raise), architect + implementer",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "TF-2h"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/RBR15/2h",
+    "unit": "gold_history_replay",
+    "tf": "2h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/RBR15/4h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/RBR15/4h",
+    "unit": "gold_history_replay",
+    "tf": "4h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/RBR15/1d",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/RBR15/1d",
+    "unit": "gold_history_replay",
+    "tf": "1d",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/RBR15/1w",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/RBR15/1w",
+    "unit": "gold_history_replay",
+    "tf": "1w",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z3D/15m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z3D/15m",
+    "unit": "gold_history_replay",
+    "tf": "15m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z3D/1h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z3D/1h",
+    "unit": "gold_history_replay",
+    "tf": "1h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z3D/2h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "2h has no bar rule: config.TF_SECONDS lacks it, resample_bars refuses it, so no 2h feature or label row can be built (the nightly snapshot's 2h quota can only error)",
+     "plan": "add 2h to config.TF_SECONDS / Timeframe with its engine tests (architect + trading-safety), then fs-v1 builds it with no change",
+     "owner": "data-engineer (raise), architect + implementer",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "TF-2h"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z3D/2h",
+    "unit": "gold_history_replay",
+    "tf": "2h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z3D/4h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z3D/4h",
+    "unit": "gold_history_replay",
+    "tf": "4h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z3D/1d",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z3D/1d",
+    "unit": "gold_history_replay",
+    "tf": "1d",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z3D/1w",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z3D/1w",
+    "unit": "gold_history_replay",
+    "tf": "1w",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z1P/15m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z1P/15m",
+    "unit": "gold_history_replay",
+    "tf": "15m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z1P/1h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z1P/1h",
+    "unit": "gold_history_replay",
+    "tf": "1h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z1P/2h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "2h has no bar rule: config.TF_SECONDS lacks it, resample_bars refuses it, so no 2h feature or label row can be built (the nightly snapshot's 2h quota can only error)",
+     "plan": "add 2h to config.TF_SECONDS / Timeframe with its engine tests (architect + trading-safety), then fs-v1 builds it with no change",
+     "owner": "data-engineer (raise), architect + implementer",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "TF-2h"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z1P/2h",
+    "unit": "gold_history_replay",
+    "tf": "2h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z1P/4h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z1P/4h",
+    "unit": "gold_history_replay",
+    "tf": "4h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z1P/1d",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z1P/1d",
+    "unit": "gold_history_replay",
+    "tf": "1d",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z1P/1w",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z1P/1w",
+    "unit": "gold_history_replay",
+    "tf": "1w",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z9D/15m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z9D/15m",
+    "unit": "gold_history_replay",
+    "tf": "15m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z9D/1h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z9D/1h",
+    "unit": "gold_history_replay",
+    "tf": "1h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z9D/2h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "2h has no bar rule: config.TF_SECONDS lacks it, resample_bars refuses it, so no 2h feature or label row can be built (the nightly snapshot's 2h quota can only error)",
+     "plan": "add 2h to config.TF_SECONDS / Timeframe with its engine tests (architect + trading-safety), then fs-v1 builds it with no change",
+     "owner": "data-engineer (raise), architect + implementer",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "TF-2h"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z9D/2h",
+    "unit": "gold_history_replay",
+    "tf": "2h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z9D/4h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z9D/4h",
+    "unit": "gold_history_replay",
+    "tf": "4h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z9D/1d",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z9D/1d",
+    "unit": "gold_history_replay",
+    "tf": "1d",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z9D/1w",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z9D/1w",
+    "unit": "gold_history_replay",
+    "tf": "1w",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z10D/15m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z10D/15m",
+    "unit": "gold_history_replay",
+    "tf": "15m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z10D/1h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z10D/1h",
+    "unit": "gold_history_replay",
+    "tf": "1h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z10D/2h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "2h has no bar rule: config.TF_SECONDS lacks it, resample_bars refuses it, so no 2h feature or label row can be built (the nightly snapshot's 2h quota can only error)",
+     "plan": "add 2h to config.TF_SECONDS / Timeframe with its engine tests (architect + trading-safety), then fs-v1 builds it with no change",
+     "owner": "data-engineer (raise), architect + implementer",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "TF-2h"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z10D/2h",
+    "unit": "gold_history_replay",
+    "tf": "2h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z10D/4h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z10D/4h",
+    "unit": "gold_history_replay",
+    "tf": "4h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z10D/1d",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z10D/1d",
+    "unit": "gold_history_replay",
+    "tf": "1d",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z10D/1w",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z10D/1w",
+    "unit": "gold_history_replay",
+    "tf": "1w",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/S1A/15m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/S1A/15m",
+    "unit": "gold_history_replay",
+    "tf": "15m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/S1A/1h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/S1A/1h",
+    "unit": "gold_history_replay",
+    "tf": "1h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/S1A/2h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "2h has no bar rule: config.TF_SECONDS lacks it, resample_bars refuses it, so no 2h feature or label row can be built (the nightly snapshot's 2h quota can only error)",
+     "plan": "add 2h to config.TF_SECONDS / Timeframe with its engine tests (architect + trading-safety), then fs-v1 builds it with no change",
+     "owner": "data-engineer (raise), architect + implementer",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "TF-2h"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/S1A/2h",
+    "unit": "gold_history_replay",
+    "tf": "2h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/S1A/4h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/S1A/4h",
+    "unit": "gold_history_replay",
+    "tf": "4h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/S1A/1d",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/S1A/1d",
+    "unit": "gold_history_replay",
+    "tf": "1d",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/S1A/1w",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/S1A/1w",
+    "unit": "gold_history_replay",
+    "tf": "1w",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/S1B/15m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/S1B/15m",
+    "unit": "gold_history_replay",
+    "tf": "15m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/S1B/1h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/S1B/1h",
+    "unit": "gold_history_replay",
+    "tf": "1h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/S1B/2h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "2h has no bar rule: config.TF_SECONDS lacks it, resample_bars refuses it, so no 2h feature or label row can be built (the nightly snapshot's 2h quota can only error)",
+     "plan": "add 2h to config.TF_SECONDS / Timeframe with its engine tests (architect + trading-safety), then fs-v1 builds it with no change",
+     "owner": "data-engineer (raise), architect + implementer",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "TF-2h"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/S1B/2h",
+    "unit": "gold_history_replay",
+    "tf": "2h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/S1B/4h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/S1B/4h",
+    "unit": "gold_history_replay",
+    "tf": "4h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/S1B/1d",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/S1B/1d",
+    "unit": "gold_history_replay",
+    "tf": "1d",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/S1B/1w",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/S1B/1w",
+    "unit": "gold_history_replay",
+    "tf": "1w",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/F1A/15m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/F1A/15m",
+    "unit": "gold_history_replay",
+    "tf": "15m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/F1A/1h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/F1A/1h",
+    "unit": "gold_history_replay",
+    "tf": "1h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/F1A/2h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "2h has no bar rule: config.TF_SECONDS lacks it, resample_bars refuses it, so no 2h feature or label row can be built (the nightly snapshot's 2h quota can only error)",
+     "plan": "add 2h to config.TF_SECONDS / Timeframe with its engine tests (architect + trading-safety), then fs-v1 builds it with no change",
+     "owner": "data-engineer (raise), architect + implementer",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "TF-2h"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/F1A/2h",
+    "unit": "gold_history_replay",
+    "tf": "2h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/F1A/4h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/F1A/4h",
+    "unit": "gold_history_replay",
+    "tf": "4h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/F1A/1d",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/F1A/1d",
+    "unit": "gold_history_replay",
+    "tf": "1d",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/F1A/1w",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/F1A/1w",
+    "unit": "gold_history_replay",
+    "tf": "1w",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z2P/15m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z2P/15m",
+    "unit": "gold_history_replay",
+    "tf": "15m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z2P/1h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z2P/1h",
+    "unit": "gold_history_replay",
+    "tf": "1h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z2P/2h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "2h has no bar rule: config.TF_SECONDS lacks it, resample_bars refuses it, so no 2h feature or label row can be built (the nightly snapshot's 2h quota can only error)",
+     "plan": "add 2h to config.TF_SECONDS / Timeframe with its engine tests (architect + trading-safety), then fs-v1 builds it with no change",
+     "owner": "data-engineer (raise), architect + implementer",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "TF-2h"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z2P/2h",
+    "unit": "gold_history_replay",
+    "tf": "2h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z2P/4h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z2P/4h",
+    "unit": "gold_history_replay",
+    "tf": "4h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z2P/1d",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z2P/1d",
+    "unit": "gold_history_replay",
+    "tf": "1d",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z2P/1w",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z2P/1w",
+    "unit": "gold_history_replay",
+    "tf": "1w",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z5P/15m",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z5P/15m",
+    "unit": "gold_history_replay",
+    "tf": "15m",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z5P/1h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z5P/1h",
+    "unit": "gold_history_replay",
+    "tf": "1h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z5P/2h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "2h has no bar rule: config.TF_SECONDS lacks it, resample_bars refuses it, so no 2h feature or label row can be built (the nightly snapshot's 2h quota can only error)",
+     "plan": "add 2h to config.TF_SECONDS / Timeframe with its engine tests (architect + trading-safety), then fs-v1 builds it with no change",
+     "owner": "data-engineer (raise), architect + implementer",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "TF-2h"
+    },
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z5P/2h",
+    "unit": "gold_history_replay",
+    "tf": "2h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z5P/4h",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z5P/4h",
+    "unit": "gold_history_replay",
+    "tf": "4h",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z5P/1d",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z5P/1d",
+    "unit": "gold_history_replay",
+    "tf": "1d",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
+  },
+  {
+   "cell": "gold_history_replay/Z5P/1w",
+   "verdict": "SHORT",
+   "projected": "NOT STARTED (no count)",
+   "n_eff_learn": null,
+   "n_eff_judge": null,
+   "need_train": 17200,
+   "need_judge": 0,
+   "max_inputs": null,
+   "gaps": [
+    {
+     "gap": "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet",
+     "plan": "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind Stage-0 counts on learn 2010-17 recorded in units.gold_history_replay.counts",
+     "owner": "data-engineer (rows) + research-director (sr-v4 card)",
+     "due": "2026-12-04",
+     "blocks": true,
+     "item": "SR-HIST"
+    },
+    {
+     "gap": "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)",
+     "plan": "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it",
+     "owner": "research-director + quant-reviewer",
+     "due": "2026-12-06",
+     "blocks": true,
+     "item": "SR-V4"
+    }
+   ],
+   "requirement": {
+    "cell": "gold_history_replay/Z5P/1w",
+    "unit": "gold_history_replay",
+    "tf": "1w",
+    "objective": "obj-v1",
+    "inputs": 40,
+    "keep_share": 0.33,
+    "tiers": "r11-v2.1",
+    "label_templates": "T0-T7 (D-4)",
+    "source": "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112",
+    "judged": false
+   },
+   "method": "replay-stage0"
   }
  ],
  "consumer_cells": [
