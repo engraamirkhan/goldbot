@@ -258,41 +258,38 @@ and before any statistic.
 - K is counted per started cell, with deflation at the registry K of the read day, reported. Losers are reported beside
   winners.
 
-## 9. Status and disclosure (research director, 2026-11-29; no rule changes)
+## 9. Status and disclosure (research director, 2026-11-29; rev 2 of this section after the evaluator and quant reviews on #523)
 
-**Preconditions (sections 3 and 7 unchanged).**
+**Preconditions (the Stage 0 rule of sections 3 and 7 is unchanged).**
 - **P1:** xt-v1 dense labels for FX10 and XAG were built on 2026-11-28 06:50 UTC (spec dl-v1 `861d39d1…`, label code
   hash `5f7f4291…`, tiers `ff653ea7…`), sealed, no read. The data-engineer's manifest signature is pending.
-- **P2:** PR #525's failing unit tests (#526, #528, two holdout-guard static checks) are fixed on its branch
-  (2026-11-29). The D-12-xt figures are unchanged (provenance-only rebind).
+- **P2:** D-12-xt, PR #525, merged 2026-11-29 (quant SIGNED on 8bf25b83 + 6da34c6c, figures unchanged).
 - **P3, P4:** unchanged.
+- **P5:** no fit command runs in the same script or session as a Stage 0. The fit starts only after the evaluator posts
+  the Stage 0 of record on this PR. (quant, verbatim) Backlog 287 makes `train_sr_v3.py` enforce it.
 - **Stage 0 timing:** unchanged. Stage 0 runs once, on the first day P1-P4 hold, or on 2027-01-31, whichever is first.
 
-**Store-hash fact (no new condition; any effect on P1 awaits a quant ruling).** The dl-v1 and fs-v1 store keys include
-the code hash of the feature import closure, which contains `goldbot/config.py`. PR #525 changes that file. Today the
-store's label code hash is `5f7f4291…` and #525's code gives `2219d828…`, so code at #525 finds no stored rows. Whether
-P1 needs a rebuild at the merged code is for the quant to rule. A rebuild of the 15m-1w learn store needs about
-20 GB; the research Mac has 29 GB free.
+**Store-hash fact.** The dl-v1 and fs-v1 store keys include the code hash of the feature import closure, which contains
+`goldbot/config.py`. PR #525 changes that file, so the store built at `5f7f4291…` no longer matches main's code.
+The quant ruled on #523 (2026-11-29): P1 holds only on a store whose code hash equals main's on the Stage 0 day. This
+adds no new condition. A rebuild of the 15m-1w learn store needs about 20 GB; the research Mac has 29 GB free.
 
-**Disclosure: two shakedowns on 2026-11-29 (not Stage 0 of this card; outputs outside the repo).**
-- `~/tmp/sr-v3-pooled-2026-11-29` (marked INVALID): the sr-v3 trainer was started from a worktree on the #525
-  branch, but it imported main's code via the venv's editable install and read the D-12-xt rho file with main's
-  reader. Its Stage 0 chose the gold body (members XAUUSD only).
-  - Its fit phase then **collected gold 15m, 30m, 1h and 2h learn labels for 2010-17** before it was stopped.
-  - `sample.parquet` (15m-2h) carries the label columns `gross` and `t0_gross`, and `collected.json` carries label sums
-    (`sy`).
-  - 4 train rows were appended to `state/window_reads.jsonl` between 07:11 and 07:15 UTC: `sr-v3/XAUUSD/{1h,30m,2h,15m}/train`,
-    keys 2010-2017.
-  - No artifact, OOF file or score was produced. No statistic was computed or opened from these files.
-- `~/tmp/sr-v3-pooled-shakedown-2026-11-29` (marked REFUSED): main's trainer refused Stage 0 on the pre-xt D-12 rho
-  (quant ruling on #514). No label was loaded.
-- **Why K stays 0:**
-  - the collection is gold only, on the 2010-17 learn window that sr-v3's 2026-11-27 run had already consumed;
-  - no FX or XAG label was loaded;
-  - no confirm or test_old row was loaded;
-  - no OOF, score or statistic was read.
+**Disclosure (quant text, verbatim).** "Two Stage 0 attempts on 2026-11-29. In the first
+(`~/tmp/sr-v3-pooled-2026-11-29`, INVALID), the script went on into the fit, which materialised gold-only
+learn-window (2010-17) T2 labels for 15m/30m/1h/2h (`sample.parquet`, `collected.json`). No score or model was
+produced, and nobody opened the files. They are sealed (sha256 listed in `INVALID.txt`), moved under `~/tmp/sealed/`
+and kept for audit. These gold learn-window labels had already been read by the 2026-11-27 xtv1 run, so the
+information added is nil and K stays 0. No FX10 or XAG label was loaded. The second attempt
+(`~/tmp/sr-v3-pooled-shakedown-2026-11-29`) was refused before any row loaded."
 
-  The section 8 ledger check (no FX10 xt-v1 read) holds.
+Further facts (evaluator, #523):
+- Both runs were shakedowns, not a Stage 0 of this card.
+- The first one's `sample.parquet` files (268,394 / 133,666 / 66,600 / 34,512 rows) carry `gross`, `t0_gross` and
+  `cost`, and its `collected.json` files carry per-year label sums (`sy`).
+- It appended 4 train rows to `state/window_reads.jsonl` between 07:11 and 07:15 UTC
+  (`sr-v3/XAUUSD/{1h,30m,2h,15m}/train`, keys 2010-2017).
+- Sealed: `~/tmp/sealed/sr-v3-pooled-2026-11-29/` (read-only, `SHA256SUMS` beside the files).
+- The section 8 ledger check (no FX10 xt-v1 read) holds.
 
 ## Sign-off
 
