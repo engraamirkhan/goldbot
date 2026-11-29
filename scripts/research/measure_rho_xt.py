@@ -66,6 +66,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from goldbot.config import tf_seconds  # noqa: E402
+from goldbot.data import holdout_guard  # noqa: E402
 from goldbot.data.timeutil import epoch_ns  # noqa: E402
 from goldbot.research import dense_labels as D  # noqa: E402
 from goldbot.research import feature_store as F  # noqa: E402
@@ -241,6 +242,7 @@ def work(args: tuple[str, str, str]) -> tuple[str, dict[tuple[str, ...], pd.Data
     m = F.history_minutes(name, M.LEARN_LO.year, M.LEARN_HI.year - 1, raw)
     ts = pd.DatetimeIndex(m["ts_utc"])
     m = m[np.asarray((ts >= M.LEARN_LO) & (ts < M.LEARN_HI))].reset_index(drop=True)
+    holdout_guard.refuse(m, what=f"D-12-xt learn minutes {inst}")      # learn ends 2018; belt and braces
     source, bid_only = str(m["source"].iloc[0]), bool(m["bid_only"].iloc[0])
     mm = D.Minutes(m)
     tiers = F.Tiers.from_csv(tiers_path, source="dukascopy" if name == F.GOLD else "histdata")
