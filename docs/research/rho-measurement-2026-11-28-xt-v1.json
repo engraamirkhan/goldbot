@@ -182,13 +182,13 @@
  },
  "script": {
   "path": "scripts/research/measure_rho_xt.py",
-  "sha256": "7af9d22cb68c37be22623813c09ca643bfa09ab454cf24793d9f97c52f98a706",
-  "git_blob": "3c1971513694d64e4de82350590933ff0d8bf1e1",
+  "sha256": "fc1877b8da80999ef7df42510058930cb25a314483e7323c075c731380f9cdcf",
+  "git_blob": "a2cc3feedda41769f4e836b4d0decfed6868670d",
   "uses": {
    "scripts/research/measure_rho.py": "91adec307b8ede9b43580a381756da45d7e2dc8784d0815f42b2af862e6a4203",
    "goldbot/research/dense_labels.py": "d908f93ec30367c138157ddcacb9a9c8935670e91aa89f8c86fd59ad685fb9c8"
   },
-  "base_commit": "715ed6cb3ffd13cd1a1e1b4e24b81de5544cde99"
+  "base_commit": "8bf25b83ea5a81cca2ca4e3501e257558eadcc49"
  },
  "data": {
   "tiers_file": {
