@@ -270,8 +270,10 @@ def test_an_arm_cell_is_never_sufficient_without_a_count_or_on_rows_alone() -> N
     assert big.verdict == "SHORT" and "N-EFF" in [g.item for g in big.gaps]
 
 
-def _live_and_replay(parity: dict[str, str], card_inputs: int | None, judge: int | None) -> D.Certificate:
-    cfg = _arm_cfg(counts={"A/15m": {"learn": 300, "judge": judge}}, items=[], history_from="h")
+def _live_and_replay(parity: dict[str, str], card_inputs: int | None, judge: int | None,
+                     n_eff_judge: int | None = None) -> D.Certificate:
+    cfg = _arm_cfg(counts={"A/15m": {"learn": 300, "judge": judge, "n_eff_judge": n_eff_judge}}, items=[],
+                   history_from="h")
     cfg["units"]["h"] = {"label": "h", "windows": {"learn": "l", "judge": "none"}, "method": "replay-stage0",
                          "inputs": 40, "judged": False, "arms": {"A": ["15m"]}, "counts": {"A/15m": {"learn": 20_000}},
                          "parity": parity, "card_inputs": card_inputs, "items": []}
@@ -285,10 +287,18 @@ def test_live_learn_adds_native_tf_replay_only_after_parity_and_the_sr_v4_input_
     assert held.verdict == "SHORT" and held.n_eff_learn == 300 and "PARITY" in [g.item for g in held.gaps]
     no_card = _live_and_replay({"A": "pass"}, None, 4_000)      # parity passed, no sr-v4 input count yet
     assert no_card.verdict == "SHORT" and no_card.n_eff_learn == 300
-    ok = _live_and_replay({"A": "pass"}, 40, 4_000)
+    ok = _live_and_replay({"A": "pass"}, 40, 4_000, n_eff_judge=4_000)  # judge n_eff measured (Q4)
     assert ok.n_eff_learn == 20_300 and ok.verdict == "SUFFICIENT" and ok.requirement["inputs"] == 40
     no_judge = _live_and_replay({"A": "pass"}, 40, None)         # judge still required
     assert no_judge.n_eff_learn == 20_300 and no_judge.verdict == "SHORT"
+
+
+def test_n_oos_is_an_upper_bound_so_the_judge_holds_until_its_n_eff_is_measured() -> None:
+    """Quant Q4 on #534: n_oos de-duplicates per bar, not overlapping holds; A22's 3,328 is an n_eff."""
+    rows = _live_and_replay({"A": "pass"}, 40, 4_000)
+    assert rows.verdict == "SHORT" and "N-EFF-JUDGE" in [g.item for g in rows.gaps]
+    measured = _live_and_replay({"A": "pass"}, 40, 4_000, n_eff_judge=4_000)
+    assert "N-EFF-JUDGE" not in [g.item for g in measured.gaps] and measured.verdict == "SUFFICIENT" and measured.n_eff_judge == 4_000
 
 
 def test_arm_units_stay_out_of_the_history_supply_and_consumer_tables() -> None:

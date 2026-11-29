@@ -113,7 +113,9 @@ units:
     # input count the sr-v4 card states (gold_history_replay.card_inputs), which then sets this cell's inputs.
     history_from: gold_history_replay
     # "arm/tf": {learn: admitted strategy rows, one per decision bar (deduped across icm-demo and icm-probe),
-    # judge: n_oos (OOS strategy rows, one per bar, forward only)} from the last run's detail counts
+    # judge: n_oos (OOS strategy rows, one per bar, forward only)} from the last run's detail counts, plus
+    # n_eff_judge: the judge n_eff measured by the card 2.2 method (quant Q4 on #534). n_oos is an upper bound on
+    # n_eff, so a cell whose n_oos meets A22 holds on the blocking N-EFF-JUDGE gap until n_eff_judge is recorded.
     counts: {}
     items: [SR-COUNT, SR-LIVE, SR-HIST]
   gold_history_replay:

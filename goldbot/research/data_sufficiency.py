@@ -246,6 +246,11 @@ def arm_certificates(cfg: dict[str, Any], unit: str, u: dict[str, Any], method: 
             c = counts.get(f"{arm}/{tf}") or {}
             live = None if c.get("learn") is None else int(c["learn"])
             judge = None if c.get("judge") is None else int(c["judge"])
+            # quant Q4 on #534: n_oos de-duplicates per bar, not overlapping holds, so it is an upper bound on the
+            # A22 n_eff; a judge n_eff measured by the card 2.2 method (`n_eff_judge`) replaces it once recorded
+            judge_measured = c.get("n_eff_judge") is not None
+            if judge_measured:
+                judge = int(c["n_eff_judge"])
             h_raw = (hu.get("counts") or {}).get(f"{arm}/{tf}", {}).get("learn") if hu else None
             hist = None if h_raw is None else int(h_raw)
             parity_ok = bool(hu) and (hu.get("parity") or {}).get(arm) == "pass"
@@ -286,6 +291,12 @@ def arm_certificates(cfg: dict[str, Any], unit: str, u: dict[str, Any], method: 
                 gaps.append(Gap(item="N-EFF", gap="admitted live rows are an upper bound on n_eff (overlapping "
                                 "holds not de-duplicated)", plan="measure n_eff on the admitted rows by the card 2.2 "
                                 "method before the cell certifies", owner="data-engineer", due="2026-12-11"))
+            if (method == "live-admitted-rows" and judged and not judge_measured and judge is not None
+                    and judge >= req.n_judge()):
+                gaps.append(Gap(item="N-EFF-JUDGE", gap="n_oos is an upper bound on n_eff (overlapping holds within an "
+                                "arm not de-duplicated); A22's requirement is an n_eff", plan="measure the judge n_eff "
+                                "by the card 2.2 method and record it as counts.<arm/tf>.n_eff_judge",
+                                owner="data-engineer", due="2026-12-11"))
             out.append(certify(req, learn, judge, gaps, projected, method))
     return out
 
