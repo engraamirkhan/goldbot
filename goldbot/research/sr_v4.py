@@ -32,9 +32,12 @@ What the card fixes and where it lives here:
   and rev 5's spread term k·s_REF[tf]·spread_dec/S60. Live (`live_cost_x`): k = 1, the quoted spread and
   max(0.15, the measured per-leg ub95) (ruling 1). A quote older than STALE_QUOTE at the decision is refused.
 - **Validation** (section 4): expanding yearly folds, OOF 2014-17, purged and embargoed (`train_mask`), and the leak
-  suite that must pass before any OOF statistic (`leak_suite`): truncation invariance (exact), the +0.05 R oracle
-  canary, the day-block shuffle, the planted 0.52-AUC leak against the shuffle band (each arm's minimum detectable AUC
-  reported; where 0.52 is inside it, truncation is the binding check) and the ±1-bar feature shift (B2 on #555).
+  suite that must pass before any OOF statistic (`leak_suite`). The binding leak checks are the exact ones, for every
+  arm: label truncation invariance here (bit-identical per fold) and, in history_rows, feature truncation at 1m-1w, the
+  availability raise and the 2,000-decision oracle. Corroborating controls (quant rulings (a), (b) on #555): the
+  +0.05 R oracle canary, the day-block shuffle, a planted leak at the arm's detectable size max(0.52, 0.5 + 1.5·MDE)
+  that the shuffle must catch (the card's 0.52 reported, detectable or not), the +1-bar harness control (the scores
+  move, the frames postdate the decision) and the one-sided −1-bar check (no AUC gain beyond 4·SE).
 - **History read** (section 5, `history_verdict`) on net_eq (rev 5: the label's paid spread swapped for the spread
   term; the native net is reported only): HARMFUL / ABSTAIN / SCREEN-POSITIVE / NULL, a seen screen, never evidence.
   Rev 4 M1 with ruling 6: Δ also at the arm's live median cost(x) in R with the LIVE keep 1[ĝ − c_live > 0]; HARMFUL
@@ -236,6 +239,8 @@ class DecisionCost(FrozenRecord):
     triple_weekday: int = 2
     s_ref: dict[str, float] = Field(default_factory=dict)
     s_ref_sha256: str | None = None
+    l_ref: dict[str, float] = Field(default_factory=dict)        # rev 4 L_REF[tf]: k's reference, pinned like s_REF
+    l_ref_sha256: str | None = None
 
     def check_manifest(self, meta: Mapping[str, Any]) -> None:
         """Refuse rows whose manifest states another cost model or other base priors (the cost(x) offset and the labels'
@@ -251,14 +256,19 @@ class DecisionCost(FrozenRecord):
 
     @classmethod
     def from_manifest(cls, meta: Mapping[str, Any]) -> DecisionCost:
-        """The priors checked against the manifest, with its s_REF (rev 5): every native tf a positive dollar spread,
-        and its input sha. A manifest without them is not the rev-5 build (RowsRefused)."""
-        s_ref = {str(k): float(v) for k, v in (meta.get("s_ref") or {}).items()}
-        sha = meta.get("s_ref_sha256")
+        """The priors checked against the manifest, with its s_REF (rev 5) and L_REF (rev 4; quant field contract on
+        #555): every native tf a positive value, each table with its input sha. A manifest without them is not the
+        rev-4/5 build (RowsRefused)."""
         need = set(NATIVE_TF.values())
-        if not sha or not need <= set(s_ref) or not all(math.isfinite(v) and v > 0 for v in s_ref.values()):
-            raise RowsRefused(f"rows manifest without s_ref for {sorted(need)} and s_ref_sha256 (card rev 5)")
-        dc = cls(s_ref=s_ref, s_ref_sha256=str(sha))
+        refs = {}
+        for name in ("s_ref", "l_ref"):
+            table = {str(k): float(v) for k, v in (meta.get(name) or {}).items()}
+            if not meta.get(f"{name}_sha256") or not need <= set(table) \
+                    or not all(math.isfinite(v) and v > 0 for v in table.values()):
+                raise RowsRefused(f"rows manifest without {name} for {sorted(need)} and {name}_sha256 (card rev 4/5)")
+            refs[name] = table
+        dc = cls(s_ref=refs["s_ref"], s_ref_sha256=str(meta["s_ref_sha256"]), l_ref=refs["l_ref"],
+                 l_ref_sha256=str(meta["l_ref_sha256"]))
         dc.check_manifest(meta)
         return dc
 
@@ -364,9 +374,9 @@ def cost_x(rows: pd.DataFrame, *, night_share: float, dc: DecisionCost | None = 
     return np.asarray(usd / v["stop_dist"], dtype=float)
 
 
-def spread_term_usd(rows: pd.DataFrame, dc: DecisionCost) -> np.ndarray:
-    """Rev 5 (B1 on #555): the history spread term k · s_REF[tf] · spread_dec(t) / S60(t), S60 = the row's median
-    decision-time quoted spread over the 60 sessions before it (`spread_s60_usd`, point in time)."""
+def spread_scale(rows: pd.DataFrame, dc: DecisionCost) -> np.ndarray:
+    """Rev 5: each history row's spread scale k · s_REF[tf] / S60(t), S60 = its median decision-time quoted spread
+    over the 60 sessions before the decision session (`spread_s60_usd`, point in time)."""
     s60 = rows["spread_s60_usd"].to_numpy(dtype=float)
     if not (np.isfinite(s60).all() and (s60 > 0).all()):
         raise RowsRefused("spread_s60_usd must be finite and > 0")
@@ -375,7 +385,12 @@ def spread_term_usd(rows: pd.DataFrame, dc: DecisionCost) -> np.ndarray:
     if missing:
         raise RowsRefused(f"no s_REF for {missing} (card rev 5)")
     sref = np.array([dc.s_ref[t] for t in tfs], dtype=float)
-    return np.asarray(row_k(rows) * sref * rows["spread_dec_usd"].to_numpy(dtype=float) / s60, dtype=float)
+    return np.asarray(row_k(rows) * sref / s60, dtype=float)
+
+
+def spread_term_usd(rows: pd.DataFrame, dc: DecisionCost) -> np.ndarray:
+    """Rev 5 (B1 on #555): the history spread term of cost(x), k · s_REF[tf] · spread_dec(t) / S60(t)."""
+    return np.asarray(spread_scale(rows, dc) * rows["spread_dec_usd"].to_numpy(dtype=float), dtype=float)
 
 
 def history_cost_x(rows: pd.DataFrame, *, night_share: float, dc: DecisionCost) -> np.ndarray:
@@ -394,13 +409,15 @@ def live_cost_x(rows: pd.DataFrame, *, night_share: float, slip_ub95_usd: np.nda
 
 
 def net_eq(rows: pd.DataFrame, dc: DecisionCost) -> np.ndarray:
-    """Rev 5: net_eq = label_sim_r + (spread_paid − spread_term) / stop_dist: the label's paid bid/ask spread swapped
-    for the spread term of cost(x). Section 5 reads use it; the native net is reported, never selected."""
+    """Card rev 5 (#557; quant C1 on #555): net_eq = label_sim_r + spread_paid_R · (1 − k·s_REF/S60). The spread
+    the label actually PAID is rescaled to the live level, never swapped for the decision-time quote (paid > quoted
+    falls mostly on fast-market stop-outs, so a swap would flatter losers). Section 5 reads use it; the native net is
+    reported, never selected."""
     paid = rows["spread_paid_usd"].to_numpy(dtype=float)
     if not np.isfinite(paid).all() or (paid < 0).any():
         raise RowsRefused("spread_paid_usd must be finite and >= 0")
-    return np.asarray(rows[NET].to_numpy(dtype=float)
-                      + (paid - spread_term_usd(rows, dc)) / rows["stop_dist"].to_numpy(dtype=float), dtype=float)
+    paid_r = paid / rows["stop_dist"].to_numpy(dtype=float)
+    return np.asarray(rows[NET].to_numpy(dtype=float) + paid_r * (1.0 - spread_scale(rows, dc)), dtype=float)
 
 
 def decision_quotes(bars_1m: pd.DataFrame, decisions: pd.DatetimeIndex) -> tuple[np.ndarray, np.ndarray]:
@@ -689,41 +706,71 @@ def _leak_column(y: np.ndarray, target: float, seed: int) -> np.ndarray:
 
 
 def planted_leak(rows: pd.DataFrame, arm: str, order: Sequence[str], cfg: SelfRetrainV4Settings,
-                 dc: DecisionCost, target: float = PLANTED_LEAK_AUC) -> dict[str, Any]:
-    """B2 (b): on the day-block-shuffled labels, a planted column encoding them at AUC `target` joins the order; the
-    shuffle leg must then FAIL (|OOF AUC − 0.5| > SHUFFLE_SE·SE). Where target − 0.5 is not above the arm's minimum
-    detectable AUC (SHUFFLE_SE·SE at its OOF n), the shuffle cannot see it: exact truncation invariance is the binding
-    leak check and the leg passes as reported."""
+                 dc: DecisionCost) -> dict[str, Any]:
+    """B2 (b) with quant ruling (b) on #555: a positive control of the shuffle detector. On the day-block-shuffled
+    labels a planted column encoding them joins the order at the arm's detectable size, target = max(0.52, 0.5 +
+    1.5·MDE), MDE = SHUFFLE_SE·SE at the arm's OOF n; the shuffle leg must CATCH it (|OOF AUC − 0.5| > MDE) on every
+    arm. The card's 0.52 is run as well and reported, detectable or not. Exact truncation invariance stays the binding
+    leak check; this leg never passes through to it."""
     s = day_block_shuffle(rows, cfg.seed)
-    s["_planted_leak"] = _leak_column((s[GROSS].to_numpy(float) > 0).astype(int), target, cfg.seed)
-    a, se = _oof_auc(walk_forward(s, arm, [*order, "_planted_leak"], cfg, dc).oof)
-    detectable = SHUFFLE_SE * se
-    binding = "shuffle" if target - 0.5 > detectable else "truncation"
-    caught = bool(math.isfinite(a) and abs(a - 0.5) > detectable)
-    return {"target": target, "auc": a, "se": se, "min_detectable_auc": detectable, "binding": binding,
-            "fails_shuffle": caught, "pass": caught or binding == "truncation"}
+    y = (s[GROSS].to_numpy(float) > 0).astype(int)
+    oof = np.asarray(utc_index(s["decision_utc"]).year.isin(cfg.oof_years))
+    mde = SHUFFLE_SE * null_se(y[oof])
+    target = max(PLANTED_LEAK_AUC, 0.5 + 1.5 * mde)
+
+    def run(auc_target: float) -> dict[str, Any]:
+        f = s.assign(_planted_leak=_leak_column(y, auc_target, cfg.seed))
+        a, se = _oof_auc(walk_forward(f, arm, [*order, "_planted_leak"], cfg, dc).oof)
+        return {"target": auc_target, "auc": a, "se": se, "caught": bool(math.isfinite(a) and abs(a - 0.5)
+                                                                           > SHUFFLE_SE * se)}
+    sized, card = run(target), run(PLANTED_LEAK_AUC)
+    return {"min_detectable_auc": mde, "sized": sized, "card_0_52": card | {"detectable": PLANTED_LEAK_AUC - 0.5 > mde},
+            "pass": sized["caught"]}
 
 
 def feature_shift(rows: pd.DataFrame, plus: pd.DataFrame, minus: pd.DataFrame, arm: str, order: Sequence[str],
                   cfg: SelfRetrainV4Settings, dc: DecisionCost) -> dict[str, Any]:
-    """B2 (a), on the candidates of `plus` / `minus` (each: candidate_id and the features computed one decision bar
-    after / before the decision, `history_rows.engine_rows`): refitted on the shifted features, the OOF AUC must SPIKE
-    for +1 bar (a look-ahead: AUC_plus − AUC_base > SHUFFLE_SE·SE) and must NOT MOVE for −1 bar (|AUC_minus −
-    AUC_base| <= SHUFFLE_SE·SE)."""
+    """B2 (a) with quant ruling (a) on #555, a corroborating control (the binding leak checks are the exact ones: label
+    truncation here, feature truncation, the availability raise and the oracle in history_rows), on the candidates of
+    `plus` / `minus` (candidate_id, `available_utc_max` and the features computed one decision bar after / before the
+    decision, `history_rows.engine_rows`):
+    - +1 bar, a harness control: the frames carry the next bar (every `available_utc_max` after the decision) and the
+      scores read them (the walk-forward's fold models give a different ĝ on >= 99 % of candidates, max |Δĝ| > 0).
+      Its AUC change is reported only.
+    - −1 bar, the look-ahead check, one-sided: refitted on the earlier features, the OOF AUC may fall but must not rise
+      by more than SHUFFLE_SE·SE."""
     ids = set(plus["candidate_id"]) & set(minus["candidate_id"])
-    base = rows[rows["candidate_id"].isin(ids)].reset_index(drop=True)
+    base = rows[rows["candidate_id"].isin(ids)].sort_values(["decision_utc", "candidate_id"]).reset_index(drop=True)
     cols = [c for c in order if c in sr.FEATURES]
 
     def swapped(frame: pd.DataFrame) -> pd.DataFrame:
         f = frame.set_index("candidate_id")[cols]
         return base.assign(**{c: base["candidate_id"].map(f[c]).to_numpy(dtype=float) for c in cols})
-    a_b, se = _oof_auc(walk_forward(base, arm, order, cfg, dc).oof)
-    a_p, _ = _oof_auc(walk_forward(swapped(plus), arm, order, cfg, dc).oof)
+    wf = walk_forward(base, arm, order, cfg, dc)
+    a_b, se = _oof_auc(wf.oof)
+    shifted = swapped(plus)
+    year = utc_index(shifted["decision_utc"]).year
+    g_plus = np.full(len(shifted), np.nan)
+    for y, m in wf.models.items():
+        sel = np.asarray(year == y)
+        g_plus[sel] = m.predict_gross(design(shifted[sel], order))
+    g_base = wf.oof.set_index("candidate_id")["g_hat"].reindex(shifted["candidate_id"]).to_numpy(dtype=float)
+    scored = np.isfinite(g_plus) & np.isfinite(g_base)
+    moved = float(np.mean(g_plus[scored] != g_base[scored])) if scored.any() else 0.0
+    avail = pd.DatetimeIndex(pd.to_datetime(plus.set_index("candidate_id")["available_utc_max"]
+                                            .reindex(base["candidate_id"]), utc=True))
+    after = bool(np.all(np.asarray(avail > utc_index(base["decision_utc"]))))
+    oof_plus = wf.oof.assign(g_hat=pd.Series(g_plus, index=shifted["candidate_id"]).reindex(wf.oof["candidate_id"])
+                             .to_numpy())
+    a_p, _ = _oof_auc(oof_plus)
     a_m, _ = _oof_auc(walk_forward(swapped(minus), arm, order, cfg, dc).oof)
     band = SHUFFLE_SE * se
-    return {"n": len(base), "auc_base": a_b, "auc_plus": a_p, "auc_minus": a_m, "se": se,
-            "plus_spikes": bool(a_p - a_b > band), "minus_still": bool(abs(a_m - a_b) <= band),
-            "pass": bool(a_p - a_b > band and abs(a_m - a_b) <= band)}
+    plus_ok = moved >= 0.99 and bool(np.nanmax(np.abs(g_plus[scored] - g_base[scored])) > 0) and after
+    minus_ok = bool(a_m - a_b <= band)
+    return {"n": len(base), "se": se, "auc_base": a_b, "auc_plus": a_p, "auc_plus_change": a_p - a_b,
+            "auc_minus": a_m, "plus_moved_share": moved, "plus_features_postdate_decision": after,
+            "plus_ok": plus_ok, "minus_ok": minus_ok, "binding": "exact truncation (labels, features, availability, "
+            "oracle)", "pass": bool(plus_ok and minus_ok)}
 
 
 def leak_suite(rows: pd.DataFrame, arm: str, order: Sequence[str], cfg: SelfRetrainV4Settings, dc: DecisionCost, *,
@@ -912,5 +959,5 @@ __all__ = ["ALLOWED_COST_MODELS", "AMENDMENT", "ARMS", "CANARY_R", "DecisionCost
            "drop_tiered", "export", "feature_shift", "final_order", "fit", "fit_arm", "fit_v0", "full_hold_nights",
            "gross_from_score", "history_cost_x", "history_verdict", "leak_suite", "live_cost_x", "live_costs_record",
            "live_median_cost_r", "model_version_of", "n_eff", "net_eq", "night_share_of", "null_se", "planted_leak",
-           "register_v0", "registered", "require_k_booked", "row_k", "shuffle_auc", "spread_term_usd", "train_mask",
+           "register_v0", "registered", "require_k_booked", "row_k", "shuffle_auc", "spread_scale", "spread_term_usd", "train_mask",
            "truncation_invariance", "uniqueness", "v0_rows", "v0_sha", "walk_forward"]

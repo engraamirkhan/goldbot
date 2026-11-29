@@ -68,7 +68,8 @@ def _tiers(path: Path, instrument: str) -> dict[str, str]:
 def shift_frames(minutes: pd.DataFrame, rows: pd.DataFrame, tf: str, *, n: int,
                  seed: int) -> tuple[pd.DataFrame, pd.DataFrame]:
     """The engine's features one decision bar after (+1) and before (−1) each decision of a seeded sample of `rows`
-    (`history_rows.engine_rows`, the engine's own memory rule): candidate_id plus the sr-v2 features."""
+    (`history_rows.engine_rows`, the engine's own memory rule): candidate_id, the newest bar's availability
+    (`available_utc_max`) and the sr-v2 features."""
     sample = rows.sample(n=min(n, len(rows)), random_state=seed).sort_values("decision_utc")
     step = pd.Timedelta(seconds=float(tf_seconds(tf)))
     dec = utc_index(sample["decision_utc"])
@@ -77,7 +78,8 @@ def shift_frames(minutes: pd.DataFrame, rows: pd.DataFrame, tf: str, *, n: int,
         shifted = dec + sign * step
         f = HR.engine_rows(minutes, tf, shifted)
         f.index = utc_index(f["decision_utc"])
-        frame = pd.DataFrame({"candidate_id": sample["candidate_id"].to_numpy()})
+        frame = pd.DataFrame({"candidate_id": sample["candidate_id"].to_numpy(),
+                              "available_utc_max": f["available_utc_max"].reindex(shifted).to_numpy()})
         for c in sr.FEATURES:
             frame[c] = f[c].reindex(shifted).to_numpy(dtype=float)
         out.append(frame)

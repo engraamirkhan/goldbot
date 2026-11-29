@@ -28,7 +28,8 @@ ROOT = Path(__file__).parents[2]
 UTC = "UTC"
 CFG = SelfRetrainV4Settings()
 BUILD = "hr-r2-vm-v2"                       # ruling 8 on #555: the rows lane's rev-4/5 cost_model_version
-DC = V4.DecisionCost(s_ref={"1m": 0.55, "5m": 0.55, "15m": 0.55}, s_ref_sha256="e" * 64)
+DC = V4.DecisionCost(s_ref={"1m": 0.55, "5m": 0.55, "15m": 0.55}, s_ref_sha256="e" * 64,
+                     l_ref={"1m": 1.4, "5m": 3.1, "15m": 5.2}, l_ref_sha256="f" * 64)
 TWO = ["side", "tsmom_score"]
 
 
@@ -289,16 +290,18 @@ def test_a_quote_older_than_five_minutes_at_the_decision_is_refused():
 PRIORS = {"prior_usd": 0.15, "commission_rt_per_oz": 0.08, "markup_pct": [0.74, 0.74], "server_tz": "NY+7"}
 
 
-def test_the_cost_priors_and_s_ref_must_come_from_the_rows_manifest():
+def test_the_cost_priors_s_ref_and_l_ref_must_come_from_the_rows_manifest():
     meta = {"cost_model": f"{BUILD}:abc", "cost_priors": PRIORS, "s_ref": {"1m": 0.5, "5m": 0.5, "15m": 0.6},
-            "s_ref_sha256": "e" * 64}
-    assert V4.DecisionCost.from_manifest(meta).s_ref == {"1m": 0.5, "5m": 0.5, "15m": 0.6}
+            "s_ref_sha256": "e" * 64, "l_ref": {"1m": 1.4, "5m": 3.1, "15m": 5.2}, "l_ref_sha256": "f" * 64}
+    got = V4.DecisionCost.from_manifest(meta)
+    assert got.s_ref == {"1m": 0.5, "5m": 0.5, "15m": 0.6} and got.l_ref_sha256 == "f" * 64
     with pytest.raises(ValueError):
         V4.DecisionCost.from_manifest(meta | {"cost_priors": PRIORS | {"prior_usd": 0.10}})
     with pytest.raises(V4.RowsRefused):
         V4.DecisionCost.from_manifest(meta | {"s_ref": {"1m": 0.5}})
-    with pytest.raises(V4.RowsRefused):
-        V4.DecisionCost.from_manifest({k: v for k, v in meta.items() if k != "s_ref_sha256"})
+    for drop in ("s_ref_sha256", "l_ref", "l_ref_sha256"):                 # k's reference is pinned like s_REF
+        with pytest.raises(V4.RowsRefused):
+            V4.DecisionCost.from_manifest({k: v for k, v in meta.items() if k != drop})
 
 
 # ---------------------------------------------------------------------------------------------- the pinned build
@@ -388,12 +391,21 @@ def test_history_spread_term_is_volatility_matched():
 
 
 def test_net_eq_differs_from_label_sim_r_only_by_the_spread_swap():
+    """Card rev 5 (quant C1 on #555): net_eq = label_sim_r + spread_paid_R · (1 − k·s_REF/S60), the PAID spread
+    rescaled, on rows where the paid and the quoted spreads differ."""
     r = synth(start="2013-03-04", end="2013-03-29")
-    want = r["label_sim_r"] + (r["spread_paid_usd"] - V4.spread_term_usd(r, DC)) / r["stop_dist"]
-    assert np.allclose(V4.net_eq(r, DC), want.to_numpy(), rtol=0, atol=1e-12)
-    # equal paid spread and spread term: net_eq is the native net
-    same = r.assign(spread_paid_usd=V4.spread_term_usd(r, DC))
-    assert np.allclose(V4.net_eq(same, DC), r["label_sim_r"].to_numpy(), rtol=0, atol=1e-12)
+    r["spread_paid_usd"] = r["spread_dec_usd"] * np.random.default_rng(9).uniform(0.6, 2.5, len(r))
+    assert not np.allclose(r["spread_paid_usd"], r["spread_dec_usd"])
+    paid_r = r["spread_paid_usd"] / r["stop_dist"]
+    scale = r["vol_k"] * 0.55 / r["spread_s60_usd"]
+    want = r["label_sim_r"] + paid_r * (1 - scale)
+    got = V4.net_eq(r, DC)
+    assert np.allclose(got, want.to_numpy(), rtol=0, atol=1e-12)
+    swapped = r["label_sim_r"] + (r["spread_paid_usd"] - V4.spread_term_usd(r, DC)) / r["stop_dist"]
+    assert not np.allclose(got, swapped.to_numpy())                         # never the decision-quote swap
+    # where the paid spread is already at the live scale (k·s_REF = S60), net_eq is the native net
+    at_scale = r.assign(spread_s60_usd=r["vol_k"] * 0.55)
+    assert np.allclose(V4.net_eq(at_scale, DC), r["label_sim_r"].to_numpy(), rtol=0, atol=1e-12)
 
 
 def test_live_cost_uses_the_larger_of_the_prior_and_the_measured_ub95_at_k_one():
@@ -528,42 +540,73 @@ def test_labels_permuted_in_day_blocks_give_an_oof_auc_inside_one_half_plus_minu
     assert got["pass"] and abs(got["auc"] - 0.5) <= 4 * got["se"] and got["min_detectable_auc"] == 4 * got["se"]
 
 
-def test_a_planted_0_52_auc_leak_fails_the_shuffle_leg():
-    """B2 (b) on #555, at an OOF n where 0.52 is above the minimum detectable AUC (4·SE): the shuffle leg catches it."""
+@pytest.mark.parametrize("arm", V4.ARMS)
+def test_the_planted_leak_at_one_and_a_half_mde_is_caught_on_every_arm(arm):
+    """Quant ruling (b) on #555: sized per arm at max(0.52, 0.5 + 1.5·MDE), MDE = 4·SE at its OOF n, the shuffle leg
+    catches it on every arm (no pass-through); the card's 0.52 is run and reported, detectable or not."""
+    rows = synth(arm, start="2010-01-04", end="2017-12-15", per_day=1, seed=21)
+    got = V4.planted_leak(rows, arm, TWO, CFG, DC)
+    mde = got["min_detectable_auc"]
+    assert got["sized"]["target"] == pytest.approx(max(0.52, 0.5 + 1.5 * mde))
+    assert got["sized"]["caught"] and got["pass"]
+    assert got["card_0_52"]["target"] == 0.52 and got["card_0_52"]["detectable"] is (0.02 > mde)
+
+
+def test_a_planted_leak_the_shuffle_misses_fails_the_leg(z9d, monkeypatch):
+    monkeypatch.setattr(V4, "SHUFFLE_SE", 1e6)                              # a blind detector
+    got = V4.planted_leak(z9d, "Z9D", TWO, CFG, DC)
+    assert not got["sized"]["caught"] and not got["pass"]
+
+
+def test_at_a_large_n_the_cards_0_52_leak_is_detectable_and_caught():
     big = synth(start="2010-01-04", end="2017-12-15", per_day=30, seed=11)
     got = V4.planted_leak(big, "Z9D", TWO, CFG, DC)
-    assert got["binding"] == "shuffle" and got["min_detectable_auc"] < 0.02
-    assert got["fails_shuffle"] and got["pass"]
+    assert got["min_detectable_auc"] < 0.02 / 1.5 and got["sized"]["target"] == 0.52
+    assert got["card_0_52"]["detectable"] and got["card_0_52"]["caught"] and got["pass"]
 
 
-def test_where_0_52_is_inside_the_detectable_band_truncation_is_reported_as_the_binding_check(z9d):
-    got = V4.planted_leak(z9d, "Z9D", TWO, CFG, DC)
-    assert got["min_detectable_auc"] > 0.02 and got["binding"] == "truncation" and got["pass"]
-
-
-def _shift_frames(rows: pd.DataFrame, *, plus_leaks: bool = True, minus_leaks: bool = False,
+def _shift_frames(rows: pd.DataFrame, *, plus: str = "noise", minus: str = "noise", stale: bool = False,
                   seed: int = 3) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Synthetic ±1-bar feature frames: a leaking frame carries tsmom_score = side·gross (the future seen), a clean
-    one fresh noise in its place."""
+    """Synthetic ±1-bar feature frames. tsmom_score is the column that changes: "noise" a fresh draw (the next or
+    previous bar's value), "leak" side·gross (the future seen), "same" the decision bar's own value. The +1 frame's
+    bars become available one bar after the decision (`stale`: one row at the decision itself), the −1 frame's one
+    bar before."""
     rng = np.random.default_rng(seed)
-    base = rows[["candidate_id", *sr.FEATURES]].copy()
-    leak = (rows["side"] * rows["label_mid_r"]).to_numpy(float)
-    plus, minus = base.copy(), base.copy()
-    plus["tsmom_score"] = leak if plus_leaks else rng.normal(size=len(rows))
-    minus["tsmom_score"] = leak if minus_leaks else rng.normal(size=len(rows))
-    return plus, minus
+    step = pd.Timedelta(minutes=5)
+    dec = pd.DatetimeIndex(rows["decision_utc"])
+    out = []
+    for kind, shift in ((plus, step), (minus, -step)):
+        f = rows[["candidate_id", *sr.FEATURES]].copy()
+        f["available_utc_max"] = dec + shift
+        if kind == "noise":
+            f["tsmom_score"] = rng.normal(size=len(rows))
+        elif kind == "leak":
+            f["tsmom_score"] = (rows["side"] * rows["label_mid_r"]).to_numpy(float)
+        out.append(f)
+    if stale:
+        out[0].loc[out[0].index[0], "available_utc_max"] = dec[0]
+    return out[0], out[1]
 
 
-def test_a_one_bar_forward_feature_shift_moves_scores_and_a_backward_shift_does_not(z9d):
-    plus, minus = _shift_frames(z9d)
-    got = V4.feature_shift(z9d, plus, minus, "Z9D", TWO, CFG, DC)
-    assert got["plus_spikes"] and got["minus_still"] and got["pass"]
+def test_plus_one_bar_moves_scores_and_its_features_postdate_the_decision(z9d):
+    """Quant ruling (a) on #555: +1 bar is a harness control (the scores read the next bar's features and those
+    features postdate the decision); its AUC change is reported only."""
+    got = V4.feature_shift(z9d, *_shift_frames(z9d), "Z9D", TWO, CFG, DC)
+    assert got["plus_ok"] and got["plus_moved_share"] >= 0.99 and got["plus_features_postdate_decision"]
+    assert "auc_plus_change" in got and got["binding"].startswith("exact truncation") and got["pass"]
+    same = V4.feature_shift(z9d, *_shift_frames(z9d, plus="same"), "Z9D", TWO, CFG, DC)
+    assert not same["plus_ok"] and same["plus_moved_share"] == 0.0 and not same["pass"]
+    stale = V4.feature_shift(z9d, *_shift_frames(z9d, stale=True), "Z9D", TWO, CFG, DC)
+    assert not stale["plus_features_postdate_decision"] and not stale["pass"]
 
 
-@pytest.mark.parametrize("plus_leaks, minus_leaks", [(True, True), (False, False)])
-def test_a_shift_leg_that_sees_the_future_one_bar_back_or_not_one_bar_ahead_fails(z9d, plus_leaks, minus_leaks):
-    plus, minus = _shift_frames(z9d, plus_leaks=plus_leaks, minus_leaks=minus_leaks)
-    assert not V4.feature_shift(z9d, plus, minus, "Z9D", TWO, CFG, DC)["pass"]
+def test_minus_one_bar_may_lower_auc_but_never_raise_it_beyond_4se(z9d):
+    """Quant ruling (a): one-sided. Stale features that predict worse pass; a −1 frame that sees the future fails."""
+    edge = synth(start="2010-01-04", end="2017-12-15", per_day=1, edge_col="tsmom_score", edge=0.8, seed=13)
+    drop = V4.feature_shift(edge, *_shift_frames(edge), "Z9D", TWO, CFG, DC)
+    assert drop["auc_minus"] < drop["auc_base"] - 4 * drop["se"] and drop["minus_ok"] and drop["pass"]
+    rise = V4.feature_shift(z9d, *_shift_frames(z9d, minus="leak"), "Z9D", TWO, CFG, DC)
+    assert rise["auc_minus"] - rise["auc_base"] > 4 * rise["se"] and not rise["minus_ok"] and not rise["pass"]
 
 
 def test_the_leak_suite_fails_without_the_shift_frames_and_stops_the_fit_before_any_oof_statistic(z9d, monkeypatch):
@@ -729,7 +772,8 @@ def test_fit_then_register_end_to_end_through_the_loader_writes_no_label_and_ser
     d = tmp_path / "rows"
     HR.write_rows(rows.rename(columns={"arm_id": "arm"}), d, name="rows_native",
                   meta={"cost_model": f"{BUILD}:t", "feature_version": "f-rows", "cost_priors": PRIORS,
-                        "s_ref": DC.s_ref, "s_ref_sha256": DC.s_ref_sha256})
+                        "s_ref": DC.s_ref, "s_ref_sha256": DC.s_ref_sha256, "l_ref": DC.l_ref,
+                        "l_ref_sha256": DC.l_ref_sha256})
     (d / "parity.json").write_text(json.dumps(parity_report() | {"feature_version": "f-rows"}))
     sha = json.loads((d / "rows_native.json").read_text())["sha256"]
     live = synth(start="2013-03-04", end="2013-03-29")
