@@ -5,7 +5,7 @@ only data behind it are outcome-blind: the history-replay candidate counts of PR
 counts and timestamps only) and the live strategy-row count (274) from quant comment 7252622203 on PR #533 (C6). Every
 n_eff, capacity and power figure below was computed from decision and horizon timestamps only. No label was read.
 
-**Status: proposed.** It needs the quant's signature on section 11 before any label is read. Real money is untouched
+**Status: pre-registered, rev 4, signed on #545** (rev 3 signed on #537). Real money is untouched
 (section 8). It books **K 9** at fit time (section 9), inside the 2026Q4 budget (ADR 0073).
 
 **Revision 4 (2026-11-29, quant review of #542, comment 7254557693, H1 and M1; label-blind, 0 K, merged before any
@@ -95,7 +95,7 @@ confirm (2018-01..2025-09), 2025-01..2025-09, or the holdout (2025-10-01..2026-0
 **Label (r2, full costs).** Each history row is relabelled under r2: the arm's barriers (volatility-matched, below),
 R units from its stop, the spread charged once through bid/ask, plus slippage, commission and a swap for every
 rollover held through.
-- **Volatility-matched barriers (rev 4, quant H1 on #542, text verbatim):** "History barriers of `stop_usd` arms are volatility-matched: k(t) = L_tf(t) / L_REF[tf]. L_tf(t) is the median ATR14 of the arm's decision bars over the 60 sessions before the decision (point in time). L_REF[tf] is the same statistic on the broker stores at 2026-11-06 (mean of icm and vantage), frozen in code with its input sha. stop = stop_usd·k, target = target_r·stop. The slippage prior and the commission are multiplied by k. The swap stays dated on the decision price. ATR-stop arms (RBR15) have k = 1. The training target is unchanged: gross r2 R at mid, clipped ±10 R. The literal-$ rows are one pre-declared sensitivity, reported and never selected. c stays at rev 3 (shorter holds may raise n_eff; c is never raised)."
+- **Volatility-matched barriers (rev 4, quant H1 on #542, text verbatim):** "History barriers of `stop_usd` arms are volatility-matched: k(t) = L_tf(t) / L_REF[tf]. L_tf(t) is the median ATR14 of the arm's decision bars over the 60 sessions before the decision (point in time). L_REF[tf] is the median ATR14 over every session in the broker stores 2026-10-01..2026-11-06 (about 27 sessions; mean of icm and vantage), frozen with its input sha (window per quant signature on #545). stop = stop_usd·k, target = target_r·stop. The slippage prior and the commission are multiplied by k. The swap stays dated on the decision price. ATR-stop arms (RBR15) have k = 1. The training target is unchanged: gross r2 R at mid, clipped ±10 R. The literal-$ rows are one pre-declared sensitivity, reported and never selected. c stays at rev 3 (shorter holds may raise n_eff; c is never raised)."
   - Why the slow 60-session level: it keeps live-like variation in stop/ATR. A constant k would make stop/ATR
     constant in history.
   - Why the costs scale by k: every dollar prior scales by the same k (M1). Scaling slippage alone, by price or ATR,
@@ -235,7 +235,7 @@ Per arm, on OOF 2014-17. The stationary day-block bootstrap: 10,000 draws, mean 
 | Verdict | Rule | Consequence |
 |---|---|---|
 | **HARMFUL** | Δ = mean((keep − 1)·net), the filter minus take-all, has a one-sided 95 % upper bound < 0. The filter rejects candidates that win. **Rev 4 (M1): Δ is also computed with costs at the arm's live median cost(x) in R; HARMFUL if either one-sided 95 % upper bound is < 0. Spread_R per arm-year is reported** | the arm is **not served**. Its K stays booked |
-| **SCREEN-POSITIVE** | S ≥ +0.05 R with one-sided 95 % lower bound > 0; kept mean net > 0; gross skill, k·(kept gross − all gross), ≥ 0; S ≥ 0 at 2× cost with the keep set fixed; ≥ 100 kept rows over ≥ 30 days | served; reported with its S split (gross skill / cost avoidance / base). Holm across the 10 arms is reported, not gating. **The only class that may enter confirm (§7, R7)** |
+| **SCREEN-POSITIVE** | S ≥ +0.05 R with one-sided 95 % lower bound > 0; kept mean net > 0; gross skill, k·(kept gross − all gross), ≥ 0; S ≥ 0 at 2× cost with the keep set fixed; ≥ 100 kept rows over ≥ 30 days | served; reported with its S split (gross skill / cost avoidance / base). Holm across the 9 arms is reported, not gating. **The only class that may enter confirm (§7, R7)** |
 | **NULL** | anything else | served (owner directive, learning class); reported |
 | **ABSTAIN** | fewer than 100 kept OOF rows or 30 kept days | served as it is; its demo keep share is near 0 by construction |
 
@@ -461,7 +461,7 @@ Event-driven. Each step starts **on completion** of the one before, in this orde
 | `RHO_U_DAY` | 1m 0.25, 5m 0.25, 15m 0.447: D-12-xt binding (max of D-12 and xt-v1, xt-v1 sha 6be9e2b5... pinned in `config/data/sufficiency.yaml`), floored at `rho_day_le_60m` 0.25 (R3) |
 | `CALIBRATION_MAP` | none, never added (Q4) |
 | `CLIP_R` | 10 |
-| `VOL_MATCH` | `stop_usd` arms: k(t) = L_tf(t) / L_REF[tf]; L_tf = median ATR14 of the arm's decision bars over the prior 60 sessions; L_REF[tf] = the same on the 2026-11-06 broker stores (mean of icm and vantage), frozen in code with its input sha; stop, target, slippage and commission × k; swap dated on the decision price; RBR15 k = 1 (rev 4, H1) |
+| `VOL_MATCH` | `stop_usd` arms: k(t) = L_tf(t) / L_REF[tf]; L_tf = median ATR14 of the arm's decision bars over the prior 60 sessions; L_REF[tf] = the median ATR14 over every session in the broker stores 2026-10-01..2026-11-06 (about 27 sessions; mean of icm and vantage), frozen with its input sha; stop, target, slippage and commission × k; swap dated on the decision price; RBR15 k = 1 (rev 4, H1) |
 | `SENSITIVITY` | literal-$ rows: one pre-declared sensitivity, reported, never selected; c is never raised (rev 4) |
 | `HARMFUL_COSTS` | Δ at history costs **and** at the arm's live median cost(x) in R; HARMFUL if either upper bound < 0 (rev 4, M1) |
 | `KEEP_RULE` | ĝ − cost(x) > 0 |
