@@ -224,11 +224,19 @@ def test_the_contract_has_a_live_label_cell_per_pre_named_arm_at_its_timeframe()
 
 def test_the_contract_has_a_history_replay_cell_per_pre_named_arm_and_timeframe() -> None:
     from goldbot.research.self_retrain import INPUTS, PRENAMED
+    tf = _arm_tfs()
     replay = {k: c for k, c in _cells().items() if k.startswith("gold_history_replay/")}
-    assert set(replay) == {f"gold_history_replay/{a}/{t}" for a in PRENAMED for t in REPLAY_TFS}
+    assert set(replay) == {f"gold_history_replay/{a}/{t}" for a in PRENAMED for t in {tf[a], *REPLAY_TFS}}
     for c in replay.values():                                 # training rows only: live forward rows stay the OOS
         assert c.need_train == 430 * len(INPUTS) and c.need_judge == 0
     assert replay["gold_history_replay/RBR15/2h"].gaps[0].item == "TF-2h"
+
+
+def test_every_live_cell_has_a_replay_cell_at_the_same_timeframe() -> None:
+    """Quant Q1 on #534: a per-arm live filter trains on rows at the arm's own timeframe."""
+    cells = _cells()
+    live = [k for k in cells if k.startswith("gold_live/")]
+    assert live and all(k.replace("gold_live/", "gold_history_replay/", 1) in cells for k in live)
 
 
 def test_a_cell_with_no_count_reads_not_started_and_health_says_short_with_gap_plan_and_date() -> None:
@@ -260,6 +268,27 @@ def test_an_arm_cell_is_never_sufficient_without_a_count_or_on_rows_alone() -> N
     # admitted live rows are an upper bound on n_eff (overlapping trades): enough rows never certify on their own
     big = D.certificates(_arm_cfg(counts={"A/15m": {"learn": 20_000, "judge": 2_000}}, items=[]))[0]
     assert big.verdict == "SHORT" and "N-EFF" in [g.item for g in big.gaps]
+
+
+def _live_and_replay(parity: dict[str, str], card_inputs: int | None, judge: int | None) -> D.Certificate:
+    cfg = _arm_cfg(counts={"A/15m": {"learn": 300, "judge": judge}}, items=[], history_from="h")
+    cfg["units"]["h"] = {"label": "h", "windows": {"learn": "l", "judge": "none"}, "method": "replay-stage0",
+                         "inputs": 40, "judged": False, "arms": {"A": ["15m"]}, "counts": {"A/15m": {"learn": 20_000}},
+                         "parity": parity, "card_inputs": card_inputs, "items": []}
+    return next(c for c in D.certificates(cfg) if c.cell == "u/A/15m")
+
+
+def test_live_learn_adds_native_tf_replay_only_after_parity_and_the_sr_v4_input_count() -> None:
+    """Quant Q2 on #534: learn = live strategy n_eff + the native-tf replay-stage0 n_eff; history counts only once
+    item 278's feature-parity report passes for the arm and the sr-v4 card states its inputs."""
+    held = _live_and_replay({}, 40, 4_000)                       # parity unrecorded: live rows only
+    assert held.verdict == "SHORT" and held.n_eff_learn == 300 and "PARITY" in [g.item for g in held.gaps]
+    no_card = _live_and_replay({"A": "pass"}, None, 4_000)      # parity passed, no sr-v4 input count yet
+    assert no_card.verdict == "SHORT" and no_card.n_eff_learn == 300
+    ok = _live_and_replay({"A": "pass"}, 40, 4_000)
+    assert ok.n_eff_learn == 20_300 and ok.verdict == "SUFFICIENT" and ok.requirement["inputs"] == 40
+    no_judge = _live_and_replay({"A": "pass"}, 40, None)         # judge still required
+    assert no_judge.n_eff_learn == 20_300 and no_judge.verdict == "SHORT"
 
 
 def test_arm_units_stay_out_of_the_history_supply_and_consumer_tables() -> None:

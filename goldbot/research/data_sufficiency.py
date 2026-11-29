@@ -119,9 +119,14 @@ def certify(req: Requirement, n_eff_learn: int | None, n_eff_judge: int | None, 
                        gaps=tuple(gaps), requirement=req.model_dump(mode="json"), method=method)
 
 
-# live-admitted-rows: the self-retrain's admitted strategy rows from its last run's detail `counts` (an upper bound on
-# n_eff: overlapping live trades are not de-duplicated); replay-stage0: the outcome-blind Stage-0 n_eff of the history
-# replay rows (backlog 278). Both are per arm x timeframe (`arms` units, item 279).
+# Arm-unit methods (item 279, quant ruling (a) on #534), per arm x timeframe:
+# - live-admitted-rows: admitted STRATEGY rows (`strategy_with_features`, #533), never control rows, de-duplicated to
+#   one per decision bar (icm-demo and icm-probe can record the same bar, quant M2), taken from the last run's detail
+#   counts only, never a label value. An upper bound on n_eff: the N-EFF gap blocks until n_eff is measured by the
+#   card 2.2 method. The judge count is `n_oos` in A22's unit: OOS strategy rows, one per bar, forward only.
+# - replay-stage0: outcome-blind n_eff of rows whose decision AND label horizon end both fall before 2018-01-01, by
+#   the card 2.2 method (overlapping holds de-duplicated, grouped by arm, timeframe and bar); 0 K. A count that does
+#   not meet this definition is never recorded.
 METHODS = ("dense-skeleton", "card-2.2", "live-admitted-rows", "replay-stage0")
 NOT_STARTED_DATA = "NOT STARTED (data)"
 NOT_STARTED = "NOT STARTED (no count)"     # an arm cell whose count is not recorded yet: never SUFFICIENT
@@ -223,36 +228,63 @@ def arm_certificates(cfg: dict[str, Any], unit: str, u: dict[str, Any], method: 
     """Cells of an `arms` unit (item 279: the self-retrain per-arm filter): one per arm x timeframe, `unit/arm/tf`.
     `arms`: arm -> its timeframes; `counts`: "arm/tf" -> {learn, judge}; `inputs` the model's real input count
     (Riley 430 each); `judged: false` = training rows only (no judge requirement). A cell with no count is SHORT and
-    projected NOT STARTED, never SUFFICIENT. Live admitted rows are an upper bound on n_eff, so enough rows alone
-    still hold the cell (gap N-EFF) until its n_eff is measured."""
+    projected NOT STARTED, never SUFFICIENT. Live admitted rows are an upper bound on n_eff, so the cell holds (gap
+    N-EFF) whenever those rows are needed to reach the requirement, until their n_eff is measured.
+
+    Combination rule (quant Q2 on #534, fixed before any count): a unit with `history_from: <replay unit>` has learn
+    n_eff = live strategy n_eff + the replay unit's `replay-stage0` n_eff at the SAME arm and timeframe. The history
+    part counts only once the replay unit records `parity[arm] == "pass"` (item 278's feature-parity report for that
+    arm's columns) and `card_inputs` (the sr-v4 card's input count), which then sets the cell's inputs."""
     req0 = cfg["requirement"]
     judged = bool(u.get("judged", True))
     counts = u.get("counts") or {}
+    hist_unit = u.get("history_from")
+    hu: dict[str, Any] = cfg["units"][hist_unit] if hist_unit else {}
     out = []
     for arm, tfs in u["arms"].items():
         for tf in tfs:
-            req = Requirement(cell=f"{unit}/{arm}/{tf}", unit=unit, tf=tf, inputs=int(u["inputs"]),
+            c = counts.get(f"{arm}/{tf}") or {}
+            live = None if c.get("learn") is None else int(c["learn"])
+            judge = None if c.get("judge") is None else int(c["judge"])
+            h_raw = (hu.get("counts") or {}).get(f"{arm}/{tf}", {}).get("learn") if hu else None
+            hist = None if h_raw is None else int(h_raw)
+            parity_ok = bool(hu) and (hu.get("parity") or {}).get(arm) == "pass"
+            c_raw = hu.get("card_inputs") if hu else None
+            card_inputs = None if c_raw is None else int(c_raw)
+            hist_counts = hist is not None and parity_ok and card_inputs is not None
+            inputs = card_inputs if hist_counts and card_inputs is not None else int(u["inputs"])
+            req = Requirement(cell=f"{unit}/{arm}/{tf}", unit=unit, tf=tf, inputs=inputs,
                               keep_share=float(u.get("keep_share", req0["keep_share"])),
                               objective=str(u.get("objective", req0["objective"])),
                               label_templates=str(u.get("label_templates", req0["label_templates"])),
                               source=str(u.get("source", "")), judged=judged)
-            c = counts.get(f"{arm}/{tf}") or {}
-            learn = None if c.get("learn") is None else int(c["learn"])
-            judge = None if c.get("judge") is None else int(c["judge"])
+            learn = live
+            if hist_counts:
+                learn = (live or 0) + (hist or 0)
             gaps = [_gap(k, cfg["items"][k]) for k in [*cfg.get("tf_items", {}).get(tf, []), *u["items"]]]
+            if hu and hist is not None and not hist_counts:
+                gaps.append(Gap(item="PARITY", gap=f"{hist_unit}/{arm}/{tf} n_eff {hist:,} not counted: item 278 "
+                                "feature-parity report not passed for this arm's columns or no sr-v4 input count",
+                                plan="item 278 parity report (history vs live columns) and the quant-signed sr-v4 card",
+                                owner="data-engineer + research-director", due="2026-12-06"))
             projected: str | None = NOT_STARTED if learn is None else None
             if learn is not None and learn < req.n_train():
                 gaps.append(Gap(item="RILEY", gap=f"learn {learn:,} < {req.n_train():,} for {req.inputs} inputs "
-                                f"(max {learn // RILEY_PER_PARAM} inputs)", plan="history-replay training rows "
-                                "(SR-HIST) and the sr-v4 card's input count", owner="data-engineer + research-director",
-                                due="2026-12-06"))
+                                f"(max {learn // RILEY_PER_PARAM} inputs)", plan="native-timeframe history-replay "
+                                f"n_eff ({hist_unit or 'SR-HIST'}/{arm}/{tf}) once item 278 parity passes, at the sr-v4 "
+                                "card's input count", owner="data-engineer + research-director", due="2026-12-06"))
+            if judged and judge is None and learn is not None:
+                gaps.append(Gap(item="NO-JUDGE", gap="no forward OOS count (n_oos) recorded for this cell",
+                                plan="SR-COUNT: copy n_oos (OOS strategy rows, one per bar) from the last run's detail",
+                                owner="data-engineer", due="2026-12-01"))
             if judged and judge is not None and judge < req.n_judge():
                 gaps.append(Gap(item="POWER", gap=f"judge {judge:,} < {req.n_judge():,} at keep {req.keep_share}",
                                 plan="forward OOS rows accrue weekly; judged at the pre-registered gate only",
                                 owner="quant-reviewer + data-engineer", due="2026-12-11"))
-            if method == "live-admitted-rows" and learn is not None and learn >= req.n_train():
+            if (method == "live-admitted-rows" and live and learn is not None and learn >= req.n_train()
+                    and learn - live < req.n_train()):
                 gaps.append(Gap(item="N-EFF", gap="admitted live rows are an upper bound on n_eff (overlapping "
-                                "trades not de-duplicated)", plan="measure n_eff on the admitted rows by the card 2.2 "
+                                "holds not de-duplicated)", plan="measure n_eff on the admitted rows by the card 2.2 "
                                 "method before the cell certifies", owner="data-engineer", due="2026-12-11"))
             out.append(certify(req, learn, judge, gaps, projected, method))
     return out
