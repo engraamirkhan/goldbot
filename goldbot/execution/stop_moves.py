@@ -26,27 +26,36 @@ def tighten_stop(eng: Engine, pid: int, tr: OpenTrade, pos: Position, sl: float 
     """Move one position's stop to `sl`. "A policy only tightens the stop", enforced here and not trusted to the caller
     (trading-safety review of PR #540): `sl` is judged against the floor, the tightest of the engine's stop (`tr.sl`),
     the broker's (`pos.sl`) and the initial stop (`tr.initial_sl`), per side (a long's lower stop is looser, a short's
-    higher one). A looser, None or non-finite `sl` is refused with a `widen_refused` journal row and moves no stop;
-    when the broker has lost its stop the floor is sent again instead, never the caller's level. An accepted level:
-    when the price is already through it and the broker's stop is not there the trade is closed at market
-    (`trail_close`); the broker's stop at or beyond it is the floor and is never loosened; otherwise `tr.sl` takes it
-    (reconciliation re-sends it if the modify does not stick) and `modify` sends it, also when it equals `tr.sl` but
-    the broker's stop is missing. Automatic, never gated."""
+    higher one). The engine's copy first follows a tighter broker stop (review MEDIUM-2 (c)); a level looser only than
+    that broker stop, not than the engine's own or the initial stop, is the caller ratcheting against the lagging copy
+    and leaves the broker's stop in place without a journal row. A looser, None or non-finite `sl` is refused with a
+    `widen_refused` journal row, never sent; when the floor is tighter than the broker's stop (or the broker has lost
+    it) the floor is sent instead, the more protective choice (code review of #544). An accepted level: when the price
+    is already through it and the broker's stop is not there the trade is closed at market (`trail_close`); the
+    broker's stop at or beyond it is the floor and is never loosened; otherwise `tr.sl` takes it (reconciliation
+    re-sends it if the modify does not stick) and `modify` sends it, also when it equals `tr.sl` but the broker's stop
+    is missing. Automatic, never gated."""
+    own = _tightest(tr.side, tr.sl, tr.initial_sl)        # judged before the sync: the level the caller ratcheted on
+    if pos.sl is not None and math.isfinite(pos.sl) and (tr.sl is None or tr.side * (pos.sl - tr.sl) > 1e-9):
+        tr.sl = pos.sl                                    # review MEDIUM-2 (c): the engine's copy follows the broker's
     floor = _tightest(tr.side, tr.sl, pos.sl, tr.initial_sl)
-    if sl is None or not math.isfinite(sl) or (floor is not None and tr.side * (sl - floor) < -1e-9):
-        eng.decisions.append({"ts": time.time(), "agent": tr.agent_id, "action": "widen_refused", "position": pid,
-                              "sl": sl if sl is not None and math.isfinite(sl) else None, "floor": floor, "engine_sl": tr.sl, "broker_sl": pos.sl,
-                              "initial_sl": tr.initial_sl})
-        if pos.sl is None and floor is not None:
-            _move(eng, pid, tr, pos, floor)               # the broker lost its stop: the tightest known one goes back
-        elif pos.sl is not None and (tr.sl is None or tr.side * (pos.sl - tr.sl) > 1e-9):
-            tr.sl = pos.sl                                # review MEDIUM-2 (c): the engine's copy follows the broker's
+    valid = sl is not None and math.isfinite(sl)
+    if sl is not None and valid and (floor is None or tr.side * (sl - floor) >= -1e-9):
+        _move(eng, pid, tr, pos, sl)
         return
-    _move(eng, pid, tr, pos, sl)
+    if sl is not None and valid and (own is None or tr.side * (sl - own) >= -1e-9):
+        return                                            # looser only than the broker's stop: the copy lagged
+    eng.decisions.append({"ts": time.time(), "agent": tr.agent_id, "action": "widen_refused", "position": pid,
+                          "sl": sl if valid else None, "floor": floor, "engine_sl": tr.sl, "broker_sl": pos.sl,
+                          "initial_sl": tr.initial_sl})
+    if floor is not None and (pos.sl is None or tr.side * (floor - pos.sl) > 1e-9):
+        _move(eng, pid, tr, pos, floor)                   # the broker's stop is missing or looser: the floor goes out
 
 
 def _move(eng: Engine, pid: int, tr: OpenTrade, pos: Position, sl: float) -> None:
-    """`tighten_stop`'s move to `sl`, already checked never looser than any known stop."""
+    """`tighten_stop`'s move to `sl`, already checked never looser than any known stop. Past the broker-floor check
+    the broker's stop is missing or looser than `sl`, so `sl` is sent even when it equals `tr.sl` (a modify that did
+    not stick is sent again at the next move, not only by reconciliation)."""
     tick = eng.broker.last_tick(eng.cfg.symbol)
     broker_looser = pos.sl is None or tr.side * (sl - pos.sl) > 1e-9
     if broker_looser and tr.side * ((tick.bid if tr.side > 0 else tick.ask) - sl) <= 0:
@@ -59,8 +68,6 @@ def _move(eng: Engine, pid: int, tr: OpenTrade, pos: Position, sl: float) -> Non
         # or an adoption left the engine's copy loose): never send a looser stop; the broker's is the floor
         if tr.sl is None or tr.side * (pos.sl - tr.sl) > 1e-9:
             tr.sl = pos.sl
-        return
-    if sl == tr.sl and pos.sl is not None:
         return
     tr.sl = sl                                    # reconciliation re-sends it if the modify did not stick
     res = eng.broker.modify(pid, sl, pos.tp)
