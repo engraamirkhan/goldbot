@@ -93,13 +93,42 @@ def test_todays_brain_gives_one_check_per_learner_and_watcher_and_warns_on_each_
     assert by["learning:self_retrain"].status == "ok"
 
 
-def test_a_dead_learner_fails_48_hours_after_the_grace_start_and_each_check_stands_alone(tmp_path):
+def _one_running_discovered_arm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = tmp_path / "spec_arms.yaml"
+    spec.write_text("arms:\n- {id: D2611-1, rule: spec_rule, role: learning, status: run,\n"
+                    "   params: {per_trade_bracket: 'spec_exit:0123456789ab'}}\n"
+                    "- {id: D2611-2, rule: spec_rule, role: learning, status: run, retired: true,\n"
+                    "   params: {per_trade_bracket: 'spec_exit:ba9876543210'}}\n")
+    monkeypatch.setattr(learning, "SPEC_ARMS", spec)
+
+
+def test_a_dead_learner_fails_48_hours_after_the_grace_start_and_each_check_stands_alone(tmp_path, monkeypatch):
+    _one_running_discovered_arm(tmp_path, monkeypatch)
     _seed_today(tmp_path)
     by = _liveness(tmp_path, learning.LIVENESS_FROM + pd.Timedelta(hours=49))
     assert by["learning:arm_lifecycle_verdicts"].status == "fail"
     assert by["learning:cost_cells"].status == "fail"
     assert by["watch:drift_watch"].status == "fail"
     assert by["learning:har_days"].status == "warn"           # switched off: never FAILs
+
+
+def test_arm_lifecycle_with_no_running_discovered_arm_warns_on_its_input_and_never_fails(tmp_path, monkeypatch):
+    """Incident 2026-11-29: config/spec_arms.yaml holds `arms: []` (every discovered arm replay_only since 11-22), so
+    the verdicts have no input; the clock FAILed it (and paged the owner) for a learner with nothing to judge."""
+    spec = tmp_path / "spec_arms.yaml"
+    spec.write_text("arms: []\n")
+    monkeypatch.setattr(learning, "SPEC_ARMS", spec)
+    _seed_today(tmp_path)
+    for now in (TODAY, learning.LIVENESS_FROM + pd.Timedelta(days=30)):
+        c = _liveness(tmp_path, now)["learning:arm_lifecycle_verdicts"]
+        assert c.status == "warn", c.reason
+        assert "no input: 0 running discovered arms" in c.reason
+    assert learning.running_discovered(spec) == 0
+    _one_running_discovered_arm(tmp_path, monkeypatch)
+    assert learning.running_discovered(learning.SPEC_ARMS) == 1     # a retired row is no input
+    assert learning.running_discovered(tmp_path / "missing.yaml") is None
+    (tmp_path / "bad.yaml").write_text("arms: [unclosed\n")
+    assert learning.running_discovered(tmp_path / "bad.yaml") is None   # unreadable: the clock judges as before
 
 
 def test_the_grace_starts_at_the_first_deploy_whose_commit_contains_this_change(tmp_path, monkeypatch):

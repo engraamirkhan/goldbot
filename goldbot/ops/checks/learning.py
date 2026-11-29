@@ -25,7 +25,12 @@ switch failing on any one of them):
                    over the learning hosts (HealthContext.learning_hosts), read at most every FILL_CACHE_S; with no
                    host or an unreadable ledger the clock judges as before. arm_lifecycle_verdicts is not fill-gated:
                    it writes one verdict per settled candidate of a discovered arm (hundreds a day), with no count
-                   threshold, so the clock with its 72 h floor stays right for it.
+                   threshold, so the clock with its 72 h floor stays right for it. It is INPUT-gated instead
+                   (`input_gate`): with no running discovered arm in config/spec_arms.yaml (role learning, status run,
+                   not retired, a `spec_exit:` bracket: arm_integrity.discovered) it has nothing to judge and WARNs
+                   "no input" with the count, never FAILs (incident 2026-11-29: `arms: []` since every discovered arm
+                   went replay_only on 11-22, and the clock FAILed and paged for an idle learner). An unreadable
+                   spec judges by the clock as before.
   learning:<name>  a RETIRED learner (name, date, reason) reads ok with its retirement: deleted from judgement with a
                    reason, as the plan asks ("each dead table revived or deleted with a reason").
   watch:<name>     a watcher by the subjects it must cover: drift_watch every self-retrain model in shadow or active
@@ -69,6 +74,7 @@ if TYPE_CHECKING:
 LIVENESS_FROM = pd.Timestamp("2026-11-26 22:00", tz="UTC")   # release train 1 (plan W1-C): the earliest grace start
 CHANGE_COMMIT = "67a2fa46b536c836c193c4d42ba38efccd500ab4"   # the commit that added these checks (PR #456)
 REPO = Path(__file__).resolve().parents[3]                    # this checkout (/opt/goldbot on the brain)
+SPEC_ARMS = REPO / "config" / "spec_arms.yaml"                # the discovered arms (the input of arm_lifecycle_verdicts)
 GIT_TIMEOUT_S = 5.0
 _CONTAINS: dict[str, bool | None] = {}                        # deploy commit -> contains CHANGE_COMMIT
 FAIL_AFTER_H = 48.0                # a WARN that has held this long FAILs (SRE plan item 1: "FAIL after 48 h of WARN")
@@ -96,6 +102,7 @@ class Learner(FrozenRecord):
     switch: str | None = None            # dotted Settings path of the bool that turns it on; None: always on
     applied: tuple[str, str] | None = None   # (dotted Settings path, value) under which its output reaches a decision
     fill_gate: bool = False              # writes only once a cell has refit_min_fills new fills: judged by its input
+    input_gate: bool = False             # writes only for running discovered arms: none running -> WARN, never FAIL
     why: str                             # what it learns and what an empty table means: the reason in the WARN
 
 
@@ -119,7 +126,7 @@ LEARNERS: tuple[Learner, ...] = (
             switch="research.har_abstention.enabled",
             why="N-3 HAR range forecast (fit rows; `off` rows are not output)"),
     Learner(name="arm_lifecycle_verdicts", table="arm_lifecycle_verdicts", ts_col="recorded_ns", job="arm_lifecycle",
-            cadence_h=FILL_DRIVEN_CADENCE_H, why="judged reads of demo arms (build 2)"),
+            cadence_h=FILL_DRIVEN_CADENCE_H, input_gate=True, why="judged reads of demo arms (build 2)"),
     Learner(name="cost_cells", table="exploration_cost_cells", ts_col="fitted_ns", job="daily_review",
             cadence_h=FILL_DRIVEN_CADENCE_H, fill_gate=True,
             why="nightly slippage per broker x session (the measured cost the replay labels use)"),
@@ -426,12 +433,32 @@ def judge_fill_gate(spec: Learner, fills: FillRead, *, now: pd.Timestamp, grace:
                         f"{since_fit(top)}{tail}")
 
 
+def running_discovered(path: Path = SPEC_ARMS) -> int | None:
+    """The running discovered arms in `path` (arm_integrity.discovered, status run, not retired), read from the rows
+    alone like arms.learning_arm_ids; None when the file is missing or unreadable."""
+    import yaml
+
+    from goldbot.research.arm_rules_spec import BRACKET_PREFIX, PER_TRADE_KEY
+    try:
+        raw = yaml.safe_load(Path(path).read_text())
+    except (OSError, yaml.YAMLError):
+        return None
+    rows = (raw or {}).get("arms") if isinstance(raw, dict) else None
+    if not isinstance(rows, list):
+        return None
+    return sum(1 for r in rows if isinstance(r, dict) and r.get("role") == "learning" and r.get("status") == "run"
+               and not r.get("retired") and isinstance(r.get("params"), dict)
+               and str(r["params"].get(PER_TRADE_KEY, "")).startswith(BRACKET_PREFIX))
+
+
 def judge_learner(spec: Learner, read: LearnerRead, *, enabled: bool, applied: bool, now: pd.Timestamp,
                   cadence_h: float | None = None, slack_h: float | None = None,
-                  grace: pd.Timestamp = LIVENESS_FROM, fills: FillRead | None = None) -> Check:
+                  grace: pd.Timestamp = LIVENESS_FROM, fills: FillRead | None = None,
+                  inputs: int | None = None) -> Check:
     """`learning:<name>` (module docstring): off WARNs, never FAILs; on with no output in its cadence WARNs, then
     FAILs once that has held FAIL_AFTER_H past the grace start; computed but not applied reads ok, named. A
-    fill-gated learner with its `fills` read is judged by them instead of the clock (`judge_fill_gate`)."""
+    fill-gated learner with its `fills` read is judged by them instead of the clock (`judge_fill_gate`); an
+    input-gated one with `inputs` == 0 (no running discovered arm) WARNs "no input" and never FAILs."""
     name = f"learning:{spec.name}"
     cad = spec.cadence_h if cadence_h is None else cadence_h
     slack = spec.slack_h if slack_h is None else slack_h
@@ -442,6 +469,10 @@ def judge_learner(spec: Learner, read: LearnerRead, *, enabled: bool, applied: b
                      reason=f"switched off ({spec.switch}), {read.rows or 0} rows: {spec.why}")
     if spec.fill_gate and fills is not None:
         return judge_fill_gate(spec, fills, now=now, grace=grace)
+    if spec.input_gate and inputs == 0:
+        return Check(name=name, status="warn",
+                     reason=f"no input: 0 running discovered arms in config/spec_arms.yaml, {read.rows or 0} rows "
+                            f"(never FAILs while idle): {spec.why}")
     if not read.rows or read.last is None:
         status: Status = "fail" if _over(now, grace, grace) else "warn"
         return Check(name=name, status=status, reason=f"0 rows in {spec.table}: {spec.why}")
@@ -491,8 +522,9 @@ def judge_watcher(rep: WatcherReport, *, must_cover: Mapping[str, pd.Timestamp],
 def judge_all(reads: Mapping[str, LearnerRead], *, settings: Any, now: pd.Timestamp,
               watchers: Iterable[WatcherReport], models: Mapping[str, pd.Timestamp],
               retired_rows: Mapping[str, int | None] | None = None,
-              grace: pd.Timestamp = LIVENESS_FROM, fills: FillRead | None = None) -> list[Check]:
-    """Every learner's, retired learner's and watcher's check, in that order."""
+              grace: pd.Timestamp = LIVENESS_FROM, fills: FillRead | None = None,
+              discovered: int | None = None) -> list[Check]:
+    """Every learner's, retired learner's and watcher's check, in that order; `discovered`: running_discovered()."""
     out: list[Check] = []
     for spec in LEARNERS:
         enabled = True if spec.switch is None else bool(setting(settings, spec.switch))
@@ -500,7 +532,8 @@ def judge_all(reads: Mapping[str, LearnerRead], *, settings: Any, now: pd.Timest
         cad, slack = cadence(spec, settings)
         out.append(judge_learner(spec, reads.get(spec.name, LearnerRead(name=spec.name, rows=0)), enabled=enabled,
                                  applied=applied, now=now, cadence_h=cad, slack_h=slack, grace=grace,
-                                 fills=fills if spec.fill_gate else None))
+                                 fills=fills if spec.fill_gate else None,
+                                 inputs=discovered if spec.input_gate else None))
     out += [judge_retired(r, (retired_rows or {}).get(r.name)) for r in RETIRED]
     for rep in watchers:
         out.append(judge_watcher(rep, must_cover=models if rep.name in MUST_COVER_SR else {}, now=now, grace=grace))
@@ -570,7 +603,8 @@ def check_learning_liveness(ctx: HealthContext) -> list[Check]:
     except sqlite3.Error as exc:
         return [Check(name="learning:aux", status="warn", reason=f"aux.db unreadable: {type(exc).__name__}")]
     return judge_all(reads, settings=ctx.settings, now=ctx.now, watchers=watcher_reports(ctx.state_dir, ctx.settings),
-                     models=models, retired_rows=retired, grace=grace_start(ctx.state_dir), fills=fills)
+                     models=models, retired_rows=retired, grace=grace_start(ctx.state_dir), fills=fills,
+                     discovered=running_discovered(SPEC_ARMS))
 
 
 _FILL_CACHE: dict[str, tuple[pd.Timestamp, FillRead | None]] = {}
