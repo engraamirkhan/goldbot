@@ -135,3 +135,9 @@ def test_full_row_needs_all_39_market_inputs() -> None:
 
 def test_learn_window_span_matches_w2() -> None:
     assert C.window_span("learn") == W.bounds("learn")
+
+
+def test_the_record_states_what_later_training_rows_still_need() -> None:
+    text = " ".join(C.NOTES)
+    for must in ("r2", "spread charged once", "swap per rollover", "parity", "2026-10"):
+        assert must in text

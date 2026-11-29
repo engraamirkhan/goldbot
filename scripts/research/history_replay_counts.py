@@ -57,6 +57,17 @@ CELL_COLS: tuple[str, ...] = ("window", "arm", "tf", "native", "candidates", "dr
                               "full_share", "full_est", "reduced_share", "reduced_inputs", "reduced_est",
                               "need_full", "need_reduced", "vs_min_train", "error")
 
+# what a later Stage (training rows, not this count) still needs: quant ruling C5 on PR #533
+NOTES: tuple[str, ...] = (
+    "Stage 0 is outcome-blind: no label, outcome or score was computed or read.",
+    "Training rows need r2 relabelling: spread charged once; slippage, commission and swap per rollover from dated "
+    "priors (not the W2 bps label of history_replay.label).",
+    "Training rows need a per-feature Dukascopy-vs-broker parity report on bars from 2026-10 onward before any "
+    "history row trains a model that scores broker features.",
+    "Non-native timeframes replay the arm's rule unchanged (same params in bars and USD): variants, not pre-registered.",
+    "full_share / reduced_share are from a seeded sample of each cell's decisions (n = sampled).",
+)
+
 
 class WindowBreach(RuntimeError):
     """A bar, decision or horizon outside the counted window (quant ruling C5): never an assert, never stripped."""
@@ -276,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
     table.to_csv(out / "cells.csv", index=False)
     (out / "stage0.json").write_text(json.dumps(
         {"stage": "0", "outcome_blind": True, "windows": {w: [str(x) for x in window_span(w)] for w in WINDOWS},
-         "need_full": NEED_FULL, "per_input": PER_INPUT, "min_train": MIN_TRAIN, "sample": a.sample, "seed": SEED,
+         "notes": list(NOTES), "need_full": NEED_FULL, "per_input": PER_INPUT, "min_train": MIN_TRAIN, "sample": a.sample, "seed": SEED,
          "cells": all_cells, "feature_availability": availability}, indent=1, default=str))
     print(table.drop(columns=["error"]).to_string(index=False))
     return 0
