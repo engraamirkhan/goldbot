@@ -15,6 +15,7 @@ from goldbot.research import history_rows as HR
 from goldbot.research import self_retrain as sr
 
 UTC = "UTC"
+SLIP = HR.HistoryCosts.model_fields["prior_usd"].default
 
 
 def minutes(start: str, days: float, seed: int = 3, price: float = 1300.0) -> pd.DataFrame:
@@ -260,11 +261,16 @@ def test_parity_all_nan_on_both_feeds_fails_closed():
 
 
 # ---------------------------------------------------------------------------------------------- loader
-def write_store(tmp: Path, *, parity_pass: set[str] | None = None) -> Path:
+FV = "fv-test"
+
+
+def write_store(tmp: Path, *, parity_pass: set[str] | None = None, arms: tuple[str, ...] = ("Z9D",),
+                tf: str = "5m", cost_model: str | None = None) -> Path:
     rng = np.random.default_rng(0)
     n = 6
     dec = pd.date_range("2013-03-06 14:00", periods=n, freq="1D", tz=UTC)
-    rows = pd.DataFrame({"candidate_id": [f"Z9D:{i}" for i in range(n)], "arm": "Z9D", "tf": "5m", "native": True,
+    rows = pd.DataFrame({"candidate_id": [f"{arms[i % len(arms)]}:{i}" for i in range(n)],
+                         "arm": [arms[i % len(arms)] for i in range(n)], "tf": tf, "native": True,
                          "side": rng.choice([-1.0, 1.0], n), "decision_utc": dec,
                          "horizon_end_utc": dec + pd.Timedelta(hours=2), "label_exit_utc": dec + pd.Timedelta(hours=1),
                          "max_hold_s": 3600.0, "session_day": H.session_day(dec).astype(str),
@@ -273,17 +279,29 @@ def write_store(tmp: Path, *, parity_pass: set[str] | None = None) -> Path:
     for c in sr.FEATURES:
         rows[c] = rng.normal(size=n)
     d = tmp / "rows"
-    HR.write_rows(rows, d, name="rows_native", meta={"test": True})
+    meta = {"feature_version": FV, **({"cost_model": cost_model} if cost_model else {})}
+    HR.write_rows(rows, d, name="rows_native", meta=meta)
     ok = sr.FEATURES if parity_pass is None else tuple(parity_pass)
-    rep = {"spec": HR.PARITY_SPEC, "brokers": {b: {"5m": {c: {"pass": c in ok, "why": "test"} for c in sr.FEATURES}}
-                                               for b in HR.PARITY_BROKERS}}
+    rep = {"spec": HR.PARITY_SPEC, "feature_version": FV,
+           "brokers": {b: {tf: {c: {"pass": c in ok, "why": "test"} for c in sr.FEATURES}} for b in HR.PARITY_BROKERS}}
     (d / "parity.json").write_text(json.dumps(rep))
     return d
 
 
+def pinned(d: Path) -> dict[str, str]:
+    return {"rows_native": json.loads((d / "rows_native.json").read_text())["sha256"]}
+
+
+def load(d: Path, **kw: object) -> pd.DataFrame:
+    kw.setdefault("broker", "icm")
+    kw.setdefault("parity", d / "parity.json")
+    kw.setdefault("expected_sha", pinned(d))
+    return HR.load_history_rows(d, **kw)  # type: ignore[arg-type]
+
+
 def test_loader_masks_the_structural_pair_and_parity_failures(tmp_path):
     d = write_store(tmp_path, parity_pass=set(sr.FEATURES) - {"spread_atr"})
-    rows = HR.load_history_rows(d, broker="icm", parity=d / "parity.json")
+    rows = load(d)
     assert len(rows) == 6
     assert rows[list(HR.STRUCTURAL_NAN)].isna().all().all()
     assert rows["spread_atr"].isna().all()
@@ -297,23 +315,22 @@ def test_loader_masks_the_structural_pair_and_parity_failures(tmp_path):
 def test_loader_refuses_without_a_parity_report_or_for_another_broker(tmp_path):
     d = write_store(tmp_path)
     with pytest.raises(FileNotFoundError):
-        HR.load_history_rows(d, broker="icm", parity=d / "missing.json")
-    rows = HR.load_history_rows(d, broker="pepperstone", parity=d / "parity.json")
-    assert rows[list(sr.FEATURES)].isna().all().all()                # no parity for that broker: every column masked
+        load(d, parity=d / "missing.json")
     rep = json.loads((d / "parity.json").read_text())
     rep["brokers"]["vantage"]["5m"]["rsi14"]["pass"] = False          # fails at the other broker only
     (d / "parity.json").write_text(json.dumps(rep))
-    assert HR.load_history_rows(d, broker="icm", parity=d / "parity.json")["rsi14"].isna().all()
+    assert load(d)["rsi14"].isna().all()
 
 
 def test_loader_refuses_a_changed_file_and_a_row_past_the_seal(tmp_path):
     d = write_store(tmp_path)
     p = d / "rows_native.parquet"
+    want = pinned(d)
     df = pd.read_parquet(p)
     df.loc[0, "label_sim_r"] = 9.0
     df.to_parquet(p, index=False)
     with pytest.raises(ValueError, match="sha256"):
-        HR.load_history_rows(d, broker="icm", parity=d / "parity.json")
+        load(d, expected_sha=want)
     d2 = write_store(tmp_path / "b")
     p2 = d2 / "rows_native.parquet"
     df = pd.read_parquet(p2)
@@ -323,9 +340,148 @@ def test_loader_refuses_a_changed_file_and_a_row_past_the_seal(tmp_path):
     man["sha256"] = HR._sha256(p2)
     (d2 / "rows_native.json").write_text(json.dumps(man))
     with pytest.raises(HR.WindowBreach):
-        HR.load_history_rows(d2, broker="icm", parity=d2 / "parity.json")
+        load(d2)
     with pytest.raises(HR.WindowBreach):                                # and the writer refuses it in the first place
         HR.write_rows(df, tmp_path / "c", name="rows_native", meta={})
+
+
+# ---------------------------------------------------------------------------------------------- quant M2 on #542
+def test_a_stale_horizon_with_an_edited_hold_is_refused(tmp_path):
+    d = write_store(tmp_path)
+    p = d / "rows_native.parquet"
+    df = pd.read_parquet(p)
+    df.loc[0, "max_hold_s"] = 6 * 3600.0                             # stored horizon (decision + 2 h) now stale
+    df.to_parquet(p, index=False)
+    man = json.loads((d / "rows_native.json").read_text())
+    man["sha256"] = HR._sha256(p)                                    # re-signed beside the file
+    (d / "rows_native.json").write_text(json.dumps(man))
+    with pytest.raises(HR.WindowBreach, match="horizon"):
+        load(d)
+    with pytest.raises(HR.WindowBreach, match="horizon"):
+        HR.assert_sealed(df)
+
+
+def test_a_re_signed_manifest_is_refused_against_the_pinned_sha(tmp_path):
+    d = write_store(tmp_path)
+    want = pinned(d)
+    p = d / "rows_native.parquet"
+    df = pd.read_parquet(p)
+    df.loc[0, "label_mid_r"] = 3.0
+    df.to_parquet(p, index=False)
+    man = json.loads((d / "rows_native.json").read_text())
+    man["sha256"] = HR._sha256(p)
+    (d / "rows_native.json").write_text(json.dumps(man))
+    with pytest.raises(ValueError, match="pinned"):
+        load(d, expected_sha=want)
+    with pytest.raises(ValueError, match="pin"):
+        load(d, expected_sha={})
+
+
+def test_feature_version_replay_version_and_cost_model_must_match(tmp_path):
+    d = write_store(tmp_path)
+    rep = json.loads((d / "parity.json").read_text())
+    rep["feature_version"] = "another"
+    (d / "parity.json").write_text(json.dumps(rep))
+    with pytest.raises(ValueError, match="feature_version"):
+        load(d)
+    d2 = write_store(tmp_path / "lit", cost_model=f"{HR.LITERAL_COST_MODEL}:abc")
+    with pytest.raises(ValueError, match="cost model"):
+        load(d2)                                                     # the literal-$ sensitivity is never read by default
+    assert len(load(d2, cost_model=HR.LITERAL_COST_MODEL)) == 6
+    man = json.loads((d2 / "rows_native.json").read_text())
+    man["replay_version"] = "r1"
+    (d2 / "rows_native.json").write_text(json.dumps(man))
+    with pytest.raises(ValueError, match="replay_version"):
+        load(d2, cost_model=HR.LITERAL_COST_MODEL)
+
+
+# ---------------------------------------------------------------------------------------------- quant L1, L3 on #542
+def test_non_card_arms_are_never_returned(tmp_path):
+    d = write_store(tmp_path, arms=("Z9D", "F1A", "RB1H"))
+    rows = load(d)
+    assert set(rows["arm_id"]) == {"Z9D"}
+    with pytest.raises(ValueError, match="card"):
+        load(d, arm="F1A")
+
+
+def test_a_timeframe_with_no_passing_column_is_refused(tmp_path):
+    d = write_store(tmp_path, tf="4h", parity_pass=set())
+    with pytest.raises(ValueError, match="4h"):
+        load(d)
+
+
+def test_an_arm_gets_only_its_card_order(tmp_path):
+    d = write_store(tmp_path)
+    rows = load(d, arm="Z9D")
+    want = HR.arm_order(json.loads((d / "parity.json").read_text()), "Z9D", "5m")["order"]
+    assert rows.attrs["order"]["5m"] == want and len(want) == HR.CARD_C["Z9D"]
+    assert set(sr.FEATURES) & set(rows.columns) == set(want) - {"side"}
+    assert list(sr.design(rows).columns) == list(sr.INPUTS)          # the trainer still reads it (others NaN)
+
+
+def test_vol_of_vol_60_never_enters_an_order():
+    every = set(sr.FEATURES)
+    rep = {"spec": HR.PARITY_SPEC, "brokers": {b: {"1m": {c: {"pass": True} for c in every}} for b in HR.PARITY_BROKERS}}
+    from goldbot.research.sr_v3 import P30_REST
+    big = dict(HR.CARD_C, Z2P=40)
+    import unittest.mock as um
+    with um.patch.dict(HR.CARD_C, big):
+        order = HR.arm_order(rep, "Z2P", "1m")["order"]
+    assert "vol_of_vol_60" in P30_REST and "vol_of_vol_60" not in order
+    assert "vol_of_vol_60" in HR.ORDER_EXCLUDED
+
+
+# ---------------------------------------------------------------------------------------------- quant H1 on #542
+def test_k_is_one_for_atr_stop_arms():
+    level = np.array([0.4, 1.2, np.nan])
+    assert np.array_equal(HR.vol_k("RBR15", "15m", level), np.ones(3))
+    k = HR.vol_k("Z9D", "5m", level)
+    assert k[0] == pytest.approx(0.4 / HR.L_REF["5m"]) and np.isnan(k[2])
+    assert HR.ATR_STOP_ARMS == frozenset({"RBR15"})
+    assert set(HR.L_REF) >= {"1m", "5m", "15m"} and all(v > 0 for v in HR.L_REF.values())
+
+
+def test_scaled_priors_give_live_cost_in_r():
+    """Slippage prior and commission x k, with stop_usd x k: their cost in R is the live one at any k."""
+    c = HR.HistoryCosts(dtb3=dtb3([("2013-01-01", 0.10)]))
+    start = pd.Timestamp("2013-03-05 22:00", tz=UTC)
+    stop_usd = 4.5
+    live = c.model(start=start, price=1300.0, rate_pct=0.1, k=1.0)
+    for k in (0.2, 0.37, 1.0, 2.5):
+        m = c.model(start=start, price=1300.0, rate_pct=0.1, k=k)
+        assert m.prior_usd / (stop_usd * k) == pytest.approx(live.prior_usd / stop_usd)
+        assert m.commission_rt_per_oz / (stop_usd * k) == pytest.approx(live.commission_rt_per_oz / stop_usd)
+        assert m.swap == live.swap                                   # the swap stays dated on the decision price
+    with pytest.raises(ValueError):
+        c.model(start=start, price=1300.0, rate_pct=0.1, k=float("nan"))
+
+
+def test_label_charges_each_leg_the_scaled_prior():
+    b = flat_bars("2013-03-06 13:00", 300)
+    row = row_frame(stop_dist=1.0, target_dist=50.0, max_hold_s=1800).assign(vol_k=0.4)
+    r = HR.label_rows(b, row, costs()).iloc[0]
+    assert r["entry_charge_usd"] == pytest.approx(0.4 * SLIP) and r["exit_charge_usd"] == pytest.approx(0.4 * SLIP)
+    assert r["spread_paid_usd"] == pytest.approx(0.30)
+
+
+def test_vol_level_is_point_in_time_and_vol_matching_is_price_level_free():
+    """L_tf reads only sessions before the decision's; scaling every price by 3 scales L_tf by 3, so stop / ATR14 of a
+    vol-matched stop does not depend on the era's price level."""
+    m = minutes("2013-01-01 22:00", 100)
+    db = H.decision_bars(m, "5m")
+    at = pd.DatetimeIndex(pd.to_datetime(["2013-04-02 14:00"], utc=True))
+    lvl, used = HR.vol_level(db, at)
+    assert used[0] == HR.VOL_SESSIONS and np.isfinite(lvl[0])
+    later = db[pd.to_datetime(db["ts_utc"], utc=True) >= pd.Timestamp("2013-04-02", tz=UTC)].index
+    poked = db.copy()
+    for c in [c for c in db.columns if c.startswith(("bid_", "ask_"))]:
+        poked.loc[later, c] = poked.loc[later, c] * 50                 # anything from the decision's day on
+    assert HR.vol_level(poked, at)[0][0] == lvl[0]
+    big = db.copy()
+    for c in [c for c in db.columns if c.startswith(("bid_", "ask_"))]:
+        big[c] = big[c] * 3
+    assert HR.vol_level(big, at)[0][0] == pytest.approx(3 * lvl[0])
+    assert np.isnan(HR.vol_level(db, pd.DatetimeIndex(pd.to_datetime(["2013-01-10 14:00"], utc=True)))[0][0])
 
 
 def test_inputs_38_names_the_spec():
@@ -394,3 +550,62 @@ def test_concat_rows_of_only_empty_frames_is_an_empty_frame():
     cols = list(HR.ROW_COLS)
     assert list(HR.concat_rows([], cols).columns) == cols
     assert HR.concat_rows([pd.DataFrame(columns=cols)], cols).empty
+
+
+def test_spread_s60_is_the_trailing_session_median_of_the_quoted_spread():
+    m = minutes("2013-01-01 22:00", 100)
+    at = pd.DatetimeIndex(pd.to_datetime(["2013-04-02 14:00", "2013-01-10 14:00"], utc=True))
+    s = HR.spread_s60(m, at)
+    assert s[0] == pytest.approx(0.30, abs=0.01) and np.isnan(s[1])             # fewer than 60 sessions before: none
+    wide = m.copy()
+    day = pd.to_datetime(wide["ts_utc"], utc=True) >= pd.Timestamp("2013-04-01 22:00", tz=UTC)
+    wide.loc[day, "ask_close"] = wide.loc[day, "ask_close"] + 5.0     # the decision's own session never counts
+    assert HR.spread_s60(wide, at[:1])[0] == s[0]
+
+
+def test_manifest_and_rows_carry_the_fields_the_sr_v4_trainer_reads(tmp_path):
+    """#555 reads these names exactly: manifest cost_model, s_ref (1m/5m/15m), s_ref_sha256, sha256, feature_version,
+    replay_version; rows cost_model_version (hr-r2-vm-v2...), vol_k, spread_paid_usd, spread_s60_usd."""
+    d = write_store(tmp_path)
+    man = json.loads((d / "rows_native.json").read_text())
+    for key in ("cost_model", "s_ref", "s_ref_sha256", "sha256", "feature_version", "replay_version"):
+        assert key in man, key
+    assert man["cost_model"].startswith("hr-r2-vm-v2") and HR.COST_MODEL_VERSION == "hr-r2-vm-v2"
+    assert set(man["s_ref"]) >= {"1m", "5m", "15m"} and all(v > 0 for v in man["s_ref"].values())
+    assert man["s_ref_sha256"] == HR.REF_INPUTS_SHA256 and man["replay_version"] == "r2"
+    assert set(man["l_ref"]) >= {"1m", "5m", "15m"} and man["l_ref_sha256"] == HR.REF_INPUTS_SHA256
+    assert {"spread_paid_usd", "cost_model_version"} <= set(HR.LABEL_COLS)
+    b = flat_bars("2013-03-06 13:00", 300)
+    r = HR.label_rows(b, row_frame(target_dist=50.0, max_hold_s=1800).assign(vol_k=0.5), costs()).iloc[0]
+    assert r["cost_model_version"].startswith("hr-r2-vm-v2:")
+
+
+def test_decision_quote_is_the_last_available_bar_and_a_stale_one_is_none():
+    b = flat_bars("2013-03-06 13:00", 60)                             # 13:00 .. 14:00, spread 0.30 at 1300
+    at = pd.DatetimeIndex(pd.to_datetime(["2013-03-06 13:30", "2013-03-06 14:04", "2013-03-06 14:06"], utc=True))
+    spread, price = HR.decision_quotes(b, at)
+    assert spread[0] == pytest.approx(0.30) and price[0] == pytest.approx(1300.0)
+    assert spread[1] == pytest.approx(0.30)                           # last close 14:00, 4 min old: kept
+    assert np.isnan(spread[2]) and np.isnan(price[2])                 # 6 min old: stale, excluded by the caller
+    late = b.copy()
+    late["available_utc"] = pd.to_datetime(late["visible_at"], utc=True)
+    late.loc[late.index[-1], "available_utc"] = pd.Timestamp("2013-03-06 15:00", tz=UTC)   # a revised minute
+    late.loc[late.index[-1], ["ask_close"]] = 1399.0
+    assert HR.decision_quotes(late, at[:1])[0][0] == pytest.approx(0.30)
+
+
+@pytest.mark.parametrize("tf", ["1m", "5m", "15m"])
+def test_l60_and_s60_read_only_the_sessions_before_the_decision_session(tf):
+    """Quant on #555: L60 and S60 from the 60 sessions strictly before the decision's session: bars truncated at the
+    decision's session start give the same values as the full store."""
+    m = minutes("2013-01-01 22:00", 100)
+    at = pd.DatetimeIndex(pd.to_datetime(["2013-04-02 14:00", "2013-04-03 09:30"], utc=True))
+    db = H.decision_bars(m, tf)
+    full_l, full_s = HR.vol_level(db, at)[0], HR.spread_s60(m, at)
+    for i, t in enumerate(at):
+        start = pd.Timestamp(H.session_day(pd.DatetimeIndex([t]))[0]).tz_localize("America/New_York") \
+            - pd.Timedelta(hours=7)
+        cut_m = m[pd.to_datetime(m["ts_utc"], utc=True) < start].reset_index(drop=True)
+        cut_db = H.decision_bars(cut_m, tf)
+        assert HR.vol_level(cut_db, at[i:i + 1])[0][0] == full_l[i]
+        assert HR.spread_s60(cut_m, at[i:i + 1])[0] == full_s[i]
