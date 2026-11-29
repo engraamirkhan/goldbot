@@ -285,6 +285,8 @@ def write_store(tmp: Path, *, parity_pass: set[str] | None = None, arms: tuple[s
     rep = {"spec": HR.PARITY_SPEC, "feature_version": FV,
            "brokers": {b: {tf: {c: {"pass": c in ok, "why": "test"} for c in sr.FEATURES}} for b in HR.PARITY_BROKERS}}
     (d / "parity.json").write_text(json.dumps(rep))
+    vm = {"arms": {a: {"pass": None if a in HR.ATR_STOP_ARMS else True} for a in HR.CARD_C}}
+    (d / "volmatch.json").write_text(json.dumps(vm))
     return d
 
 
@@ -296,7 +298,27 @@ def load(d: Path, **kw: object) -> pd.DataFrame:
     kw.setdefault("broker", "icm")
     kw.setdefault("parity", d / "parity.json")
     kw.setdefault("expected_sha", pinned(d))
+    kw.setdefault("volmatch", d / "volmatch.json")
     return HR.load_history_rows(d, **kw)  # type: ignore[arg-type]
+
+
+def test_an_arm_failing_the_vol_match_is_refused(tmp_path):
+    """Quant H1 acceptance, fail closed: an arm recorded pass false (or never judged) in the volmatch record is never
+    returned; the literal-$ sensitivity needs no record."""
+    d = write_store(tmp_path, arms=("Z9D", "Z1P"))
+    assert set(load(d)["arm_id"]) == {"Z9D", "Z1P"}
+    vm = json.loads((d / "volmatch.json").read_text())
+    vm["arms"]["Z1P"]["pass"] = False
+    (d / "volmatch.json").write_text(json.dumps(vm))
+    rows = load(d)
+    assert set(rows["arm_id"]) == {"Z9D"} and "Z1P" in rows.attrs["volmatch_refused"]
+    with pytest.raises(ValueError, match="H1"):
+        load(d, arm="Z1P")
+    del vm["arms"]["Z9D"]
+    (d / "volmatch.json").write_text(json.dumps(vm))
+    assert load(d).empty                                              # an unjudged arm is refused too
+    with pytest.raises(FileNotFoundError, match="volmatch"):
+        load(d, volmatch=d / "missing.json")
 
 
 def test_loader_masks_the_structural_pair_and_parity_failures(tmp_path):
@@ -609,3 +631,40 @@ def test_l60_and_s60_read_only_the_sessions_before_the_decision_session(tf):
         cut_db = H.decision_bars(cut_m, tf)
         assert HR.vol_level(cut_db, at[i:i + 1])[0][0] == full_l[i]
         assert HR.spread_s60(cut_m, at[i:i + 1])[0] == full_s[i]
+
+
+def _rows_script():
+    import importlib.util
+    import sys
+    path = Path(__file__).resolve().parents[2] / "scripts" / "research" / "history_replay_rows.py"
+    spec = importlib.util.spec_from_file_location("history_replay_rows", path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["history_replay_rows"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_band_arm_scales_its_band_and_equals_the_whole_rule_at_k_one(monkeypatch):
+    """S1A/S1B stop = clip(ATR5m, $3, $6): volatility matching scales the band edges by the day's k. At k = 1 the
+    per-day run equals the rule run once over the whole series (same bars, sides and stops)."""
+    from goldbot.research import arm_rules as R
+    S = _rows_script()
+    m = minutes("2013-01-01 22:00", 100)
+    db = H.decision_bars(m, "5m")
+    bl = (np.zeros(0, np.int64), np.zeros(0, np.int64))
+    arm = H.load_arm("S1B")
+    assert S.is_band_arm(arm) and not S.is_band_arm(H.load_arm("Z9D"))
+    monkeypatch.setattr(HR, "vol_k", lambda a, tf, level: np.where(np.isfinite(level), 1.0, np.nan))
+    whole = R.candidates(arm, R.RuleContext(bars=db, b1=m, blackout_lo=bl[0], blackout_hi=bl[1]))
+    band = S.band_candidates(arm, "5m", m, db, bl)
+    day = HR.bar_session_day(db)
+    _, first = np.unique(day, return_index=True)
+    lvl, _ = HR.vol_level(db, pd.DatetimeIndex(db["visible_at"].iloc[first]))
+    start = int(first[np.flatnonzero(np.isfinite(lvl))[0]])
+    w = whole[whole["idx"] >= start].reset_index(drop=True)
+    assert len(band) and np.array_equal(w["idx"].to_numpy(), band["idx"].to_numpy())
+    assert np.allclose(w["risk_usd"].to_numpy(), band["risk_usd"].to_numpy(), rtol=0, atol=1e-9)
+    monkeypatch.setattr(HR, "vol_k", lambda a, tf, level: np.where(np.isfinite(level), 0.25, np.nan))
+    quarter = S.band_candidates(arm, "5m", m, db, bl)
+    assert (quarter["risk_usd"] <= 6.0 * 0.25 + 1e-12).all() and (quarter["risk_usd"] >= 3.0 * 0.25 - 1e-12).all()

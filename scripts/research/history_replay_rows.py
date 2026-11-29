@@ -70,16 +70,27 @@ def candidate_rows(arm_id: str, tf: str, b1: pd.DataFrame, db: pd.DataFrame,
     learn. Stop = risk_usd x k, k = `history_rows.vol_k` (quant H1; k = 1 for ATR-stop arms and for `literal`). A
     candidate with fewer than VOL_SESSIONS sessions before it has no k and is dropped (attrs["no_level"])."""
     arm = H.load_arm(arm_id, replay_as=REPLAY_AS.get(arm_id)).model_copy(update={"timeframe": tf})
-    c = R.candidates(arm, R.RuleContext(bars=db, b1=b1, blackout_lo=blackout[0], blackout_hi=blackout[1]))
+    band = not literal and is_band_arm(arm)
+    if band:
+        c = band_candidates(arm, tf, b1, db, blackout)
+    else:
+        c = R.candidates(arm, R.RuleContext(bars=db, b1=b1, blackout_lo=blackout[0], blackout_hi=blackout[1]))
     if c.empty:
-        return pd.DataFrame(columns=list(HR.ROW_COLS))
+        return pd.DataFrame(columns=[*HR.ROW_COLS, *EXTRA_COLS])
     idx = c["idx"].to_numpy(int)
     dec = utc_index(db["visible_at"])[idx]
     side = c["side"].to_numpy(float)
-    literal_usd = c["risk_usd"].to_numpy(float)
     level, _ = HR.vol_level(db, dec)
     k = np.ones(len(idx)) if literal else HR.vol_k(arm_id, tf, level)
-    risk = literal_usd * k
+    if band:
+        # the rule ran with its $ band x k, so its stop is already volatility-matched; the literal $ stop it would
+        # have had is the ATR clipped to the unscaled band
+        risk = c["risk_usd"].to_numpy(float)
+        a = HR.atr14_bars(db)[idx]
+        literal_usd = np.clip(a, float(arm.params.get("stop_min", 3.0)), float(arm.params.get("stop_max", 6.0)))
+    else:
+        literal_usd = c["risk_usd"].to_numpy(float)
+        risk = literal_usd * k
     hold = (c["max_bars"].to_numpy(int) + 1) * tf_seconds(tf)
     ns = epoch_ns(dec)
     rows = pd.DataFrame({"candidate_id": [f"{arm_id}:{tf}:{int(t)}:{int(s)}" for t, s in zip(ns, side, strict=True)],
@@ -98,6 +109,48 @@ def candidate_rows(arm_id: str, tf: str, b1: pd.DataFrame, db: pd.DataFrame,
 
 
 EXTRA_COLS: tuple[str, ...] = ("stop_literal_usd", "vol_level", "vol_k", "atr14_usd")
+BAND_WARMUP_BARS = 300      # decision bars before a day's first: ATR14 (Wilder) residual (13/14)^300 ~ 2e-10
+
+
+def is_band_arm(arm: Any) -> bool:
+    """An arm whose stop is clip(ATR, stop_min, stop_max) in $ (S1A, S1B: `session_vwap_fade`): its $ band, not its
+    stop, is what volatility matching scales (stop_usd . k applied to the band edges, quant H1 on #542)."""
+    return "stop_min" in arm.params and "stop_max" in arm.params and arm.id not in HR.ATR_STOP_ARMS
+
+
+def band_candidates(arm: Any, tf: str, b1: pd.DataFrame, db: pd.DataFrame,
+                    blackout: tuple[np.ndarray, np.ndarray]) -> pd.DataFrame:
+    """A band arm's candidates with its $ band x k(day): the rule run once per session day on that day's decision
+    bars plus BAND_WARMUP_BARS before them, with stop_min and stop_max multiplied by the day's k (constant within a
+    session day: L60 reads only earlier sessions). Candidates keep only that day's bars; idx is into `db`. A day
+    without VOL_SESSIONS earlier sessions has no k and no candidate (counted by the caller as no level)."""
+    day = HR.bar_session_day(db)
+    days, first = np.unique(day, return_index=True)
+    ends = np.append(first[1:], len(db))
+    vis = utc_index(db["visible_at"])
+    level, _ = HR.vol_level(db, vis[first])
+    kd = HR.vol_k(arm.id, tf, level)
+    b1_ts = epoch_ns(utc_index(b1["ts_utc"]))
+    out = []
+    for d_i in range(len(days)):
+        if not np.isfinite(kd[d_i]):
+            continue
+        lo = max(0, int(first[d_i]) - BAND_WARMUP_BARS)
+        hi = int(ends[d_i])
+        sl = db.iloc[lo:hi].reset_index(drop=True)
+        t0, t1 = epoch_ns(utc_index(sl["ts_utc"]))[0], epoch_ns(vis[hi - 1:hi])[0]
+        s1 = b1.iloc[int(np.searchsorted(b1_ts, t0, side="left")):int(np.searchsorted(b1_ts, t1, side="left"))]
+        p = dict(arm.params)
+        p["stop_min"], p["stop_max"] = float(p["stop_min"]) * kd[d_i], float(p["stop_max"]) * kd[d_i]
+        c = R.candidates(arm.model_copy(update={"params": p}),
+                         R.RuleContext(bars=sl, b1=s1.reset_index(drop=True), blackout_lo=blackout[0],
+                                       blackout_hi=blackout[1]))
+        if c.empty:
+            continue
+        c = c[c["idx"].to_numpy(int) >= int(first[d_i]) - lo].copy()
+        c["idx"] = c["idx"].to_numpy(int) + lo
+        out.append(c)
+    return pd.concat(out, ignore_index=True).sort_values("idx").reset_index(drop=True) if out else pd.DataFrame()
 
 
 def feature_cache(out: Path, names: tuple[str, ...]) -> pd.DataFrame:
@@ -445,14 +498,19 @@ def volcheck(a: argparse.Namespace) -> None:
     lit_rows = pd.read_parquet(lit, columns=["arm", "stop_dist", "atr14_usd"]) if lit.exists() else None
     live = pd.read_parquet(Path(a.out) / "parity_features" / "cand_decisions.parquet")
     res: dict[str, Any] = {"rule": "|median history stop/ATR14 - median live| / live <= 0.25, per stop_usd arm",
+                           "max_rel_diff": HR.VOLMATCH_MAX,
                            "l_ref": HR.L_REF, "arms": {}}
     for arm in ARMS:
         h = rows[rows["arm"] == arm]
         lv = live[live["arm"] == arm]
         hm = float(np.median(h["stop_dist"] / h["atr14_usd"]))
         lm = float(np.median(lv["stop_usd"] / lv["atr14_usd"])) if len(lv) else float("nan")
-        cell = {"tf": native_tf(arm), "atr_stop": arm in HR.ATR_STOP_ARMS, "history_n": len(h), "live_n": len(lv),
-                "history_median": hm, "live_median": lm, "rel_diff": abs(hm - lm) / lm if lm else float("nan")}
+        rel = abs(hm - lm) / lm if lm else float("nan")
+        cell: dict[str, Any] = {"tf": native_tf(arm), "atr_stop": arm in HR.ATR_STOP_ARMS, "history_n": len(h), "live_n": len(lv),
+                "history_median": hm, "live_median": lm, "rel_diff": rel}
+        # the pre-declared acceptance (quant H1): a stop_usd arm passes at <= VOLMATCH_MAX; an ATR-stop arm is reported,
+        # never gated here (its stop is not volatility-matched)
+        cell["pass"] = None if arm in HR.ATR_STOP_ARMS else bool(rel <= HR.VOLMATCH_MAX)
         if lit_rows is not None:
             g = lit_rows[lit_rows["arm"] == arm]
             cell["literal_usd_history_median"] = float(np.median(g["stop_dist"] / g["atr14_usd"]))

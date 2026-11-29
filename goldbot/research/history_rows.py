@@ -80,6 +80,7 @@ SOURCE = "history_replay:dukascopy"
 COST_MODEL_VERSION = "hr-r2-vm-v2"                       # sr-v4 rev 4/5: vol-matched barriers and $ priors
 LITERAL_COST_MODEL = "hr-r2-prior-v1"                    # literal-$ barriers: the pre-declared sensitivity only
 VOL_SESSIONS = 60                                         # sessions before the decision in L_tf(t)
+VOLMATCH_MAX = 0.25        # quant H1: |median history stop/ATR14 - live| / live per stop_usd arm, else the arm is refused
 ATR_STOP_ARMS: frozenset[str] = frozenset({"RBR15"})     # stops already in ATR/box units: k = 1
 # L_REF[tf] (quant correction on #545): the median ATR14 of the tf's decision bars over EVERY session of the broker
 # stores from L_REF_SESSIONS[0] to L_REF_SESSIONS[1] (inclusive, about 27 sessions; not 60), mean of icm and vantage.
@@ -594,7 +595,7 @@ def write_rows(rows: pd.DataFrame, out_dir: Path, *, name: str, meta: dict[str, 
 
 def load_history_rows(rows_dir: Path | str, *, broker: str, parity: Path | str, expected_sha: Mapping[str, str],
                       arm: str | None = None, tf: str | None = None,
-                      cost_model: str = COST_MODEL_VERSION) -> pd.DataFrame:
+                      cost_model: str = COST_MODEL_VERSION, volmatch: Path | str | None = None) -> pd.DataFrame:
     """History rows for one broker's per-arm filter, in self_retrain's row shape (`design` reads them). Training rows
     only: never out of sample, never evidence.
 
@@ -613,6 +614,16 @@ def load_history_rows(rows_dir: Path | str, *, broker: str, parity: Path | str, 
     if not p_par.exists():
         raise FileNotFoundError(f"no parity report at {p_par}: history rows are not admitted without one (quant C5)")
     report = json.loads(p_par.read_text())
+    # quant H1 acceptance: a stop_usd arm whose vol-matched history stop is not in live ATR units (volmatch record,
+    # `history_replay_rows.py volcheck`) is refused; the literal-$ sensitivity is never matched and needs no record
+    failed_vm: set[str] = set()
+    if cost_model == COST_MODEL_VERSION:
+        if volmatch is None or not Path(volmatch).exists():
+            raise FileNotFoundError("no volmatch record: vol-matched history rows are not admitted without one (H1)")
+        vm = json.loads(Path(volmatch).read_text())
+        failed_vm = {a for a, c in vm.get("arms", {}).items() if c.get("pass") is False}
+        unjudged = {a for a in CARD_C if a not in ATR_STOP_ARMS and a not in vm.get("arms", {})}
+        failed_vm |= unjudged
     if not expected_sha:
         raise ValueError("expected_sha is empty: the fit must pin the sha256 of every rows file it reads")
     frames = []
@@ -633,10 +644,12 @@ def load_history_rows(rows_dir: Path | str, *, broker: str, parity: Path | str, 
             raise ValueError(f"{p.name}: cost model {meta.get('cost_model')!r} is not {cost_model}")
         frames.append(pd.read_parquet(p))
     rows = pd.concat(frames, ignore_index=True)
-    rows = rows[rows["arm"].isin(set(CARD_C))]
+    rows = rows[rows["arm"].isin(set(CARD_C) - failed_vm)]
     if arm is not None:
         if arm not in CARD_C:
             raise ValueError(f"{arm} is not an sr-v4 card arm")
+        if arm in failed_vm:
+            raise ValueError(f"{arm}: vol-matched history stop not in live ATR units (H1 acceptance failed): refused")
         rows = rows[rows["arm"] == arm]
     if tf is not None:
         rows = rows[rows["tf"] == tf]
@@ -666,6 +679,7 @@ def load_history_rows(rows_dir: Path | str, *, broker: str, parity: Path | str, 
     rows["is_control"] = False
     rows.attrs["masked"] = masked
     rows.attrs["order"] = orders
+    rows.attrs["volmatch_refused"] = sorted(failed_vm)
     return rows.sort_values(["decision_utc", "candidate_id"]).reset_index(drop=True)
 
 
