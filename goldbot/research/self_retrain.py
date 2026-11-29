@@ -33,11 +33,12 @@ One weekly run (the job `self_retrain` in goldbot/ops/jobs.py drives it):
    JSON text and the feature versions of the snapshots it trained on) and `self_retrain_runs`; the job writes the K
    rows BEFORE it (one per judged pair); if they cannot be written nothing becomes active (fail closed).
 
-Scope and safety: reads aux.db, writes only its own two tables. The judged arms are retired, so ACTIVE means a
-RE-ACTIVATION CANDIDATE: nothing trades; the run records it (`reactivation_candidate`), health and the job output name
-it, and re-activation as a demo learning arm goes through the existing learning-class route with trading-safety review
-(out of scope here). goldbot/engine reads the models table for shadow scoring only (engine/shadow_scoring.py, ADR 0101:
-a score is logged on each candidate of the model's arm and never read by a decision).
+Scope and safety: reads aux.db, writes only its own two tables. ACTIVE is the statistical promotion (an edge claim,
+`reactivation_candidate` in the run record); it is not what serves on demo. goldbot/engine scores every candidate of a
+model's arm with each active and shadow model (engine/shadow_scoring.py, ADR 0101), and on a demo `model_gate` account
+a fitted filter of a spec in `shadow_scoring.GATE_SPECS` GATES the arm's entries (drop only, 10 % explore sample with
+its propensity, before the RiskGate; owner 2026-11-25 "models serve and gate on demo as soon as fitted"). The daily
+rollback is `watch_served` (model_watch): a gating filter whose served scores show forward harm is demoted.
 """
 from __future__ import annotations
 
@@ -592,6 +593,74 @@ def forward_read(rows: pd.DataFrame, arm_id: str, model: LogitModel, activation_
             "edge_vs_nomodel": float(r[k].mean() - r.mean()) if k.any() else None}
 
 
+# ---------------------------------------------------------------------------------------------- the demo rollback
+def oos_edge(oos: str | None) -> float | None:
+    """A stored model's own walk-forward edge vs no model (`self_retrain_models.oos` JSON `edge_vs_nomodel`, R), or
+    None when it was not read (too few OOS rows) or the text does not parse."""
+    try:
+        v = (json.loads(oos) or {}).get("edge_vs_nomodel") if oos else None
+        return float(v) if v is not None and np.isfinite(float(v)) else None
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def watch_served(db: Database, *, specs: Collection[str], min_forward: int = MIN_FORWARD,
+                 demote_edge: float = DEMOTE_EDGE_R) -> dict[str, dict[str, Any]]:
+    """The daily harm watch of every filter that may gate demo entries (model_watch; owner 2026-11-25 "auto-rollback
+    on harm"). For each active or shadow model of a spec in `specs`: its SERVED scores (`exploration_model_scores`,
+    the numbers the gate read, so no train/serve skew) joined to the r2 replay label of each scored candidate, taken or
+    not (refused ones are replay-labelled too, so the counterfactual is complete), void labels left out. The rule is
+    step 4's, read every day: on at least `min_forward` labelled candidates, edge = mean R of the candidates it keeps
+    (score >= tau) - mean R of all of them; below `demote_edge`, or nothing kept, the model is demoted
+    (`model_watch: forward harm ...`) and the engine drops it at its next reload: the arm returns to the pre-model
+    rule. A model its own walk-forward measured harmful never gates (`oos_edge` < 0) and is reported, not judged.
+    Writes only `self_retrain_models.status`; returns {model_version: read}."""
+    from goldbot.research.exploration_data import REPLAY_V2
+    with db.connection() as conn:
+        models = conn.execute("SELECT model_version, broker, arm_id, status, spec_version, model, oos "
+                              "FROM self_retrain_models WHERE status IN ('active', 'shadow') "
+                              "ORDER BY broker, arm_id, model_version").fetchall()
+    out: dict[str, dict[str, Any]] = {}
+    for version, broker, arm, status, spec, body, oos in models:
+        if spec not in specs:
+            continue
+        v = str(version)
+        info: dict[str, Any] = {"broker": str(broker), "arm_id": str(arm), "status": str(status)}
+        harm = oos_edge(oos)
+        if harm is not None and harm < 0:
+            out[v] = info | {"action": "not_gating", "oos_edge": harm}
+            continue
+        try:
+            tau = _model(str(body)).tau
+        except ValueError as exc:
+            out[v] = info | {"action": "unreadable", "error": type(exc).__name__}
+            continue
+        with db.connection() as conn:
+            got = conn.execute(
+                "SELECT s.score, r.sim_r FROM exploration_model_scores s JOIN exploration_replay r "
+                "ON r.candidate_id = s.candidate_id AND r.replay_version = ? LEFT JOIN exploration_label_void x "
+                "ON x.candidate_id = s.candidate_id AND x.replay_version = r.replay_version "
+                "WHERE s.model_version = ? AND x.candidate_id IS NULL", (REPLAY_V2, v)).fetchall()
+        score = np.asarray([g[0] for g in got], dtype=float)
+        r = np.asarray([g[1] for g in got], dtype=float)
+        kept = score >= tau
+        edge = float(r[kept].mean() - r.mean()) if kept.any() else None
+        info |= {"n": int(len(r)), "n_kept": int(kept.sum()), "edge_vs_nomodel": edge}
+        if len(r) < min_forward:
+            out[v] = info | {"action": "watching"}
+            continue
+        if edge is not None and edge >= demote_edge:
+            out[v] = info | {"action": "ok"}
+            continue
+        why = (f"model_watch: forward harm, edge vs no model {edge:+.4f} R < {demote_edge:g}" if edge is not None
+               else "model_watch: forward harm, keeps none") + f" on {len(r)} labelled demo candidates"
+        with db.write() as conn:
+            _set_status(conn, v, "demoted", why)
+        log.warning("self-retrain filter %s (%s %s) rolled back: %s", v, broker, arm, why)
+        out[v] = info | {"action": "demoted", "reason": why}
+    return out
+
+
 # ---------------------------------------------------------------------------------------------- the store
 def _model(text: str) -> LogitModel:
     return load_record_json(LogitModel, text, source="aux.db self_retrain_models")
@@ -921,8 +990,11 @@ def latest_runs(conn: sqlite3.Connection) -> list[dict[str, Any]]:
            conn.execute(f"SELECT {', '.join(cols)} FROM self_retrain_runs WHERE slot_ns = ?", (r[0],)).fetchall()]
     active = dict(conn.execute("SELECT broker, COUNT(*) FROM self_retrain_models WHERE status = 'active' "
                                "GROUP BY broker").fetchall())
+    served = dict(conn.execute("SELECT broker, COUNT(*) FROM self_retrain_models WHERE status IN ('active', 'shadow') "
+                               "GROUP BY broker").fetchall())
     for g in got:
         g["n_active"] = int(active.get(g["broker"], 0))
+        g["n_served"] = int(served.get(g["broker"], 0))
     return got
 
 
@@ -938,10 +1010,12 @@ def health(runs: Sequence[Mapping[str, Any]], now: pd.Timestamp, *, enabled: boo
     feats = sum(int(r["n_with_features"] or 0) for r in runs)
     weights = sum(int(r["n_weights"] or 0) for r in runs)
     active = sum(int(r["n_active"] or 0) for r in runs)
+    served = sum(int(r.get("n_served") or 0) for r in runs)
     arms = sum(int(r["n_arms"] or 0) for r in runs)
     bad = [f"{r['broker']}:{r['status']}" for r in runs if r["status"] != "ok"]
     msg = (f"last run {last:%Y-%m-%d %H:%M} UTC: {labels} labels, {feats} with features, {arms} arms, {weights} "
-           f"weights, {active} active (re-activation candidates: nothing trades)")
+           f"weights, {active} active (promoted), {served} serving the demo gate (active or shadow, on the "
+           "arms it gates: engine/shadow_scoring.gate_applies; model_watch rolls back on harm)")
     if now - last > RUN_MAX_AGE:
         return "warn", f"no self-retrain run for {(now - last).days} d (> {RUN_MAX_AGE.days} d); {msg}"
     if bad:

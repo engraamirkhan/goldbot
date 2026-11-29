@@ -111,9 +111,9 @@ def test_an_unknown_allocator_is_refused():
         ex.allocate({"A": [0.1]}, {"A": "scalp"}, allocator="greedy")      # type: ignore[arg-type]
 
 
-def test_settings_ship_equal_shares_with_the_meta_labeller_and_the_specialist_retrain_off():
+def test_settings_ship_thompson_shares_with_the_meta_labeller_and_the_specialist_retrain_off():
     r = load_settings().research
-    assert r.exploration.allocator == "equal"
+    assert r.exploration.allocator == "thompson"     # ADR 0111 (2026-11-29): demo learns live; was equal
     assert r.exploration.meta_labeller is False
     assert r.specialist_retrain is False
     assert r.exploration.feature_snapshots is True and r.exploration.snapshot_max_decisions > 0

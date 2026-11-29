@@ -334,9 +334,13 @@ research:
                                      #   AUC 0.44 on 145 trades, Brier 0.206 vs 0.197 base rate, 0 live agents, stalled
                                      #   25 days). Challengers in shadow are still judged; recalibrate/drift/decay still run
   exploration:                       # nightly exploration learner (docs/research/ml-review-2026-11-13.md)
-    allocator: equal                 # demo arm shares: equal among enterable arms inside the 5 % floor / 30 % cap and each
-                                     #   arm's ceiling. `thompson` (H-61) stays selectable: it scored +0.085 R next day
-                                     #   against equal's +0.086, rank correlation 0.003 over 24 broker-days
+    allocator: thompson              # demo arm shares (H-61 bandit on each broker's own net R, inside the 5 % floor /
+                                     #   30 % cap and each arm's ceiling). Owner 2026-11-25 (demo learns live): thompson
+                                     #   from 2026-11-29 (was `equal`: +0.086 R next day against thompson's +0.085, rank
+                                     #   correlation 0.003 over 24 broker-days, so no measured cost). The shares reach
+                                     #   only the exploration block, refused at load off demo probe_only accounts; with
+                                     #   pot_budgets false they are each candidate's logged propensity and bind only a
+                                     #   pot that names its £. Rollback: equal
     meta_labeller: false             # H-62 Sunday retrain: retired 2026-11-13 (0 model rows, no candidate trainable)
     feature_snapshots: true          # default-feature vector of every gold candidate, point in time, from stored bars
     snapshot_max_decisions: 600      #   decision bars a night (newest first; the backlog fills over later nights)
@@ -345,9 +349,13 @@ research:
                                      #   candidate (taken or not) + point-in-time snapshots, purged walk-forward, gate vs
                                      #   no-model AND the random control net of costs; thresholds are module constants
     enabled: true                    # off: a `disabled` run row, every active model demoted, health self_retrain WARNs
-    serve: true                      # a gate-passing model becomes ACTIVE (demo entry filter only; drop, never add)
+    serve: true                      # a gate-passing model becomes ACTIVE (the promotion: an edge claim, never a size)
     shadow_score: true               # ADR 0101: every active/shadow model scores each candidate of its arm off the
-                                     #   tick, logged (exploration_model_scores, meta_p); never gates an entry
+                                     #   tick, logged (exploration_model_scores, meta_p). On an accounts.yaml
+                                     #   `model_gate` demo account (needs this on) a fitted sr-v2 filter, shadow or
+                                     #   active, GATES its arm's entries: drop only, 10 % explore sample with its
+                                     #   propensity, before the RiskGate (engine/shadow_scoring.py; owner 2026-11-25);
+                                     #   model_watch demotes a filter on forward harm (self_retrain.watch_served)
   lot_fit_equity: 1000               # H-27 lot-fit overlay (research/lot_fit.py, opt-in, reporting only): the account the
   lot_fit_acct_per_usd: 0.75         #   research sizes trades for, in its currency; GBP per USD (GBPUSD ~1.33), a research
                                      #   assumption (the engine reads the broker's figure). Trades the gate would refuse

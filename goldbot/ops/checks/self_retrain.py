@@ -6,8 +6,9 @@
                  2026-11-25 W1-C; `extra_warnings`): the newest run started more than its max_late_hours after its
                  slot (11-24: 40.9 h late against 6 h, reported ok) and is still recent (LATE_WARN_FOR: a late run
                  is news for a day, after that the WARN read as "self_retrain stopped", SRE 11-27), it trained on under MIN_LABEL_USE of its labels
-                 (11-20: 812 of 9,289), a broker had 0 labels (vantage), or 0 models are active (nothing it learnt
-                 reaches a decision). WARN only, never FAIL: an honest gate that activates nothing must not be pushed
+                 (11-20: 812 of 9,289), a broker had 0 labels (vantage), or 0 models are served (no active or
+                 shadow filter: nothing it learnt reaches a decision; since 2026-11-29 a served filter gates the demo
+                 entries of its arm, engine/shadow_scoring.py, so ACTIVE is no longer what reaches a decision). WARN only, never FAIL: an honest gate that activates nothing must not be pushed
                  to loosen (statistical gates are not limits); a run that stops altogether FAILs through
                  learning:self_retrain. The reason names the run it comes from; these WARNs are expected until the
                  label unlock (#451, plan W1-D) and sr-v3 (W3-2) land. Otherwise ok, with the label, feature, arm, weight and active-model counts.
@@ -90,6 +91,6 @@ def extra_warnings(runs: Sequence[Mapping[str, Any]], *, max_late_h: float, now:
         out.append(f"trained on {used} of {labels} labels ({100 * used / labels:.1f} % of labels, < "
                    f"{100 * MIN_LABEL_USE:.0f} %)")
     out += [f"{r['broker']}: 0 labels" for r in runs if not int(r.get("n_labels") or 0)]
-    if not sum(int(r.get("n_active") or 0) for r in runs):
-        out.append("0 active models: nothing it learnt reaches a decision")
+    if not sum(int(r.get("n_served", r.get("n_active")) or 0) for r in runs):
+        out.append("0 served models: nothing it learnt reaches a decision")
     return out

@@ -99,6 +99,12 @@ accounts:
     demo_weekend_flat: true
     news_blackout_entries: false
     demo_unlimited: false     # ADR 0097: after a clean 24 h icm-probe canary and the W2-4 EDF dispatch (D22)
+    # ADR 0101 demo gate, on from 2026-11-29 (owner 2026-11-25: "models serve and gate on demo as soon as fitted",
+    # 10 % explore, auto-rollback on harm): a fitted self-retrain filter of a gold 15m+ strategy or learning arm drops
+    # the entries it scores below its cut, before the RiskGate; a seeded 10 % of those are still sent (propensity
+    # logged, evidence class explore_sample); model_watch demotes a filter on forward harm. Drop only: no size, stop
+    # or exit changes. Refused at load off demo. Rollback: false, restart
+    model_gate: true
     # exploration (plan 2026-10-25, ADR 0043 sleeves; the rules are the frozen ARM-SPEC, config/exploration_arms.yaml):
     # budget_share 0.9 x 220 = £198 = intraday £108 + swing £90 (ADR 0043's £48 : £40 ratio, scaled to the host's
     # budget); slots and per-trade caps unchanged (intraday 5 open at £17, swing 1 open at £40; I0 30% of intraday,
@@ -309,6 +315,7 @@ accounts:
     demo_weekend_flat: true
     news_blackout_entries: false
     demo_unlimited: true      # ADR 0097 canary (owner 2026-11-25 "deploy and switch asap"); abort rules in RUNBOOK
+    model_gate: true          # ADR 0101 demo gate from 2026-11-29 (as icm-demo): RBR15 (cohort) and GD1P are the 15m+ arms
     # dynamic limits (design 2026-10-19 item 4): each probe's loss is its own stop's at 0.01 lot, at most max_loss
     # and budget_share x the day's limit / max_open; the probe count is budget_share x the day's limit / the median
     # loss at the stop of the last 20 probes, 1 to max_open. max_loss and max_open are the ceilings and the fallback
@@ -583,6 +590,7 @@ accounts:
     demo_weekend_flat: true   # demo-limits ADR 2026-11-02, as icm-demo
     news_blackout_entries: false
     demo_unlimited: false     # ADR 0097: after a clean 24 h icm-probe canary and the W2-4 EDF dispatch (D22)
+    model_gate: true          # ADR 0101 demo gate from 2026-11-29 (as icm-demo); idle until a vantage filter is fitted
     dynamic_limits: true      # probes' loss and count from their own stops and the budget; the values above are ceilings
     # live issue 2026-10-27 (SRE: Vantage fills 2.6-5.3 s p95, up to 31 s): an entry order waits this long for the
     # terminal's reply on its own worker thread (goldbot/engine/order_send.py); the default 15 s timed out while the

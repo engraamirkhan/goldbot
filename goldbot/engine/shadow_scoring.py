@@ -47,13 +47,18 @@ never reaches an order, a close, a size, a limit or the gate.
 
 The demo entry gate. Owner 2026-11-25: "everything should be live immediately", then "before deploying, the models
 should be trained". The gate is built and shipped OFF. It acts only when every one of these holds:
-- the account's `model_gate` flag is set (accounts.yaml, default false, set on no account) and the engine is a demo
-  engine;
+- the account's `model_gate` flag is set (accounts.yaml: the demo exploration accounts since 2026-11-29; refused at
+  load off demo, `ops.accounts`) and the engine is a demo engine;
 - `risk.gate.is_demo` says demo at the signal (`arm_registry.demo_now`);
 - the arm is a strategy or learning arm's first unit, never a control, a replay_only, owner-experiment or cost arm,
   and never a pyramid add;
-- the served model's spec is in GATE_SPECS, which is empty: today's sr-v2 models never gate. The first spec named
-  there is the new pipeline's (objective.py, the feature store, history labels), after its training report.
+- the served model's spec is in GATE_SPECS (sr-v2 since 2026-11-29; owner 2026-11-25, memory models-live-on-demo:
+  "models serve and gate on demo as soon as fitted, ~10 % explore, auto-rollback on harm"; gates are for real money
+  and edge claims, not for demo learning). A fitted filter gates whether the weekly run left it `shadow` or promoted
+  it `active` (ACTIVE stays the statistical promotion, an edge claim), unless its own walk-forward already measured
+  harm (`gating_models`). Every gating filter is watched daily on its served scores by model_watch
+  (`self_retrain.watch_served`) and demoted on forward harm; the scorer drops it at its next reload (RELOAD_S), so the
+  rollback is the pre-model rule.
 
 What it does, in `exploration._send`, before the RiskGate:
 - it keeps a candidate iff the model's stored rule keeps it (sr-v2: score >= tau);
@@ -101,9 +106,10 @@ IDLE_S = 2.0                     # the worker runs one job per exploration pass 
 VECTORS_KEPT = 64                # (timeframe, decision) vectors kept: arms deciding on one bar share one build
 ERROR_WINDOW_S = 900.0           # the published state names the last failure while it is this recent (wall clock)
 DROP_LOG_EVERY_S = 60.0          # a full queue is logged at most this often
-# the demo gate (module docstring): spec versions whose models may gate; EMPTY until the new pipeline's first trained
-# model and its training report (owner 2026-11-25, "before deploying, the models should be trained")
-GATE_SPECS: frozenset[str] = frozenset()
+# the demo gate (module docstring): spec versions whose models may gate. sr-v2 from 2026-11-29 (owner 2026-11-25,
+# "models serve and gate on demo as soon as fitted": the weekly filters were fitted and reached no decision). A literal,
+# not `self_retrain.SPEC_VERSION`: the engine starts without the trainer (tests/test_demo_learning_live.py pins both)
+GATE_SPECS: frozenset[str] = frozenset({"sr-v2"})
 GATED_ROLES = ("strategy", "learning")
 EXPLORE_P = 0.10                 # ADR 0098 section 3: the randomised share of model-rejected candidates still traded
 EXPLORE_EVIDENCE = "explore_sample"
@@ -154,6 +160,7 @@ class ServedModel(FrozenRecord):
     activation_ns: int
     feature_versions: tuple[str, ...]
     model: Any                       # research.self_retrain.LogitModel (imported lazily: the engine starts without it)
+    oos_edge: float | None = None    # its own walk-forward's edge vs no model in R (`self_retrain.oos_edge`), if read
 
 
 class Scored(FrozenRecord):
@@ -214,6 +221,10 @@ def load_models(db: Database, broker: str) -> tuple[dict[str, tuple[ServedModel,
         rows = conn.execute(
             f"SELECT {MODEL_COLUMNS} FROM self_retrain_models WHERE broker = ? AND status IN ({q}) "
             "ORDER BY arm_id, cutoff_ns, model_version", (broker, *SERVED_STATUSES)).fetchall()
+        oos = {str(v): o for v, o in conn.execute(
+            f"SELECT model_version, oos FROM self_retrain_models WHERE broker = ? AND status IN ({q})",
+            (broker, *SERVED_STATUSES)).fetchall()}
+    from goldbot.research.self_retrain import oos_edge
     out: dict[str, list[ServedModel]] = {}
     problems: list[str] = []
     for row in rows:
@@ -221,6 +232,7 @@ def load_models(db: Database, broker: str) -> tuple[dict[str, tuple[ServedModel,
         if why is not None or served is None:
             problems.append(str(why))
             continue
+        served = served.model_copy(update={"oos_edge": oos_edge(oos.get(served.model_version))})
         out.setdefault(served.arm_id, []).append(served)
     return {a: tuple(ms) for a, ms in out.items()}, problems
 
@@ -540,8 +552,10 @@ class GateVerdict(FrozenRecord):
 
 
 def gating_models(models: tuple[ServedModel, ...]) -> tuple[ServedModel, ...]:
-    """The models whose spec may gate (GATE_SPECS; none today)."""
-    return tuple(m for m in models if m.spec_version in GATE_SPECS)
+    """The models that may gate: a spec in GATE_SPECS and no harm measured by their own walk-forward (an OOS edge vs
+    no model below 0 R). No OOS read (too few rows) gates: "serve as soon as fitted"; model_watch then judges the
+    filter on its served scores (`self_retrain.watch_served`)."""
+    return tuple(m for m in models if m.spec_version in GATE_SPECS and not (m.oos_edge is not None and m.oos_edge < 0))
 
 
 def explore_u(candidate_id: str) -> float:
