@@ -121,7 +121,7 @@ trailing included."
 |---|---|---|
 | **Stop distance, target multiple and time exit as one state-conditioned shift (X1)** | **Partly.** Per arm at +0.05 R0: 0.51-0.75 for the seven 1m/5m arms at σ 0.8, and 0.96-1.00 only if σ is 0.5. **At +0.03 R0, no** (≤ 0.24 at σ 0.8). **S1A and RBR15: no** (0.33 and 0.19) | yes, learning class, unless HARMFUL |
 | **Trailing, break-even and early close in trade (X2)** | **No.** Pooled power 0.12-0.19. It is learning class with the HARMFUL veto only | yes, learning class, unless HARMFUL |
-| Stop distance alone, unconditional | powered but already NULL. Retired, as H-82 retired targets and time exits | never re-tested |
+| Unconditional exit variants (wider targets, time-only exits) **on the H-82 families S5/Z4/Z6/Z7** | already NULL there (H-82, all 5 variants); retired **for those families only** | never re-tested on S5/Z4/Z6/Z7. This does not cover the nine xl-v1 arms: X1's unconditional shifts on S1A and RBR15, and `M`, are registered cells here (quant signature 7254197777) |
 | Partial exits | not learned: a 0.01 lot cannot be split on real money | excluded |
 | 1d / 1w exits | **no**: RBR15 has 476 learn candidates at 1d and 10 at 1w. The 1d+1w convexity note is post-hoc | excluded; needs its own card (H-104 route U4) |
 | Any **edge** claim from history | **no**. S0-3 binds: gold confirm has 149 graded days | history is a seen screen only |
