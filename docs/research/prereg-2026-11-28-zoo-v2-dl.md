@@ -503,16 +503,19 @@ K 0. R in bp is `base_dist / entry`; the round-trip share of cost is `cost_rt_bp
 | 1d+1w | 120.6 | 4.27 | 0.054 = 0.034 + 0.020 | **+0.047** | **+0.064 / +0.030** |
 
 - At 15m-4h the side split is gold's 2012-15 fall (short +, long −, summing to 0). There is no two-sided gross to filter.
-- At 1d+1w **both sides are positive**, so the +0.047 R is not drift. It is the T2 bracket's convexity on daily paths
-  (gold trends over 10-20 sessions often enough that +2 R is reached more than a driftless path of the same R scale
-  allows). It is positive in 5 of 6 years (2014 −0.018 R). 1d carries it (+0.052 R, n 2,698); 1w is +0.015 R (n 446).
+- At 1d+1w **both sides are positive**, so the +0.047 R is not drift. It is the T2 bracket's convexity on daily
+  paths (a post-hoc account, not tested) (gold trends over 10-20 sessions often enough that +2 R is reached more than
+  a driftless path of the same R scale allows). It is positive in 5 of 6 years (2014 −0.018 R). 1d carries it (+0.052 R, n 2,698); 1w is +0.015 R (n 446).
 - **Break-even at 1d+1w is the absence of cost, not an edge:** cost per candidate is small because R is about 120 bp
   against a 4.3 bp round trip. Of the 0.054 R, 0.034 R is the 2012-17 era round trip and 0.020 R is swap and stop
   overshoot.
-- **Sensitivity, not a gate (cost of record unchanged):** at today's measured gold round trip (GD-1's A1 gate, 1.1 bp)
-  the take-all 1d+1w net would be about +0.018 R per candidate and 15m-4h stays negative (−0.22 to −0.06 R). Gross
-  (0.047 R) is still below twice that cost (0.058 R), so rule 2 refuses a take-all 1d+1w arm. A cheaper cost of record
-  is route U4 (section 10): a new version, K +1, measured, never assumed.
+- **Sensitivity, not a gate (cost of record unchanged):** repricing only the round trip at GD-1's measured 1.1 bp gives
+  a take-all 1d+1w net of about +0.018 R per candidate. That figure keeps the 2012-17 swap (near-zero rates) and GD-1's
+  entry hours. At today's swap (about 1 bp a night on longs, 1d holds about 7 rollovers), and with the spread at the
+  1d decision hour unmeasured, the net is about −0.02 to +0.01 R, which is break-even at best. Gross (0.047 R) is below
+  twice the cost under either reading, so rule 2 refuses a take-all 1d+1w arm. A cheaper cost of record is route U4
+  (section 10): a new version, K +1, with swap per rollover and the spread at the arm's own entry hour measured, never
+  assumed. (quant, verbatim, CHANGES on #521)
 
 ## Sign-off
 
