@@ -661,14 +661,16 @@ def watch_served(db: Database, *, specs: Collection[str], min_forward: int = MIN
                  demote_edge: float = DEMOTE_EDGE_R) -> dict[str, dict[str, Any]]:
     """The daily harm watch of every SHADOW filter that may gate demo entries (model_watch; owner 2026-11-25
     "auto-rollback on harm"; ADR 0111). ACTIVE models keep the pre-registered weekly demotion (step 4): a daily read
-    would change the cadence of an edge claim's demotion (quant C2 on #536).
+    would change the cadence of an edge claim's demotion (quant C2 on #536). They are LISTED (`weekly_rule`), never
+    judged here, so model_watch covers every filter that gates (code review M1 on #536).
 
     For each shadow model of a spec in `specs` that may gate (`shadow_scoring.may_gate`): its SERVED scores
     (`exploration_model_scores`, the numbers the gate read, so no train/serve skew) joined to the r2 replay label of
     each scored candidate, taken or not (refused ones are replay-labelled too, so the counterfactual is complete), void
     labels left out, each (arm, decision bar) once however many accounts of the broker decided it (one candidate's
-    score AND label, quant N4). A filter that keeps none of `min_forward` bars over MIN_FORWARD_DAYS UTC days is
-    demoted (it stops the arm, quant N3). Otherwise a verdict needs `min_forward` bars, MIN_FORWARD_KEPT kept
+    score AND label, quant N4). A filter that keeps fewer than MIN_FORWARD_KEPT of `min_forward` bars over
+    MIN_FORWARD_DAYS UTC days is demoted as "keeps too little to judge" (it throttles the arm and can never reach a
+    verdict; quant N3, code review LOW 3). Otherwise a verdict needs `min_forward` bars, MIN_FORWARD_KEPT kept
     (score >= tau), MIN_FORWARD_DROPPED dropped and MIN_FORWARD_DAYS days; then edge = mean R kept - mean R of all, and
     below `demote_edge` the model is demoted
     (`model_watch: forward harm ...`): the engine drops it at its next reload and the arm returns to the pre-model rule.
@@ -682,7 +684,7 @@ def watch_served(db: Database, *, specs: Collection[str], min_forward: int = MIN
     from goldbot.research.exploration_data import REPLAY_V2
     with db.connection() as conn:
         models = conn.execute("SELECT model_version, broker, arm_id, status, spec_version, model, oos "
-                              "FROM self_retrain_models WHERE status = 'shadow' "
+                              "FROM self_retrain_models WHERE status IN ('active', 'shadow') "
                               "ORDER BY broker, arm_id, model_version").fetchall()
     out: dict[str, dict[str, Any]] = {}
     for version, broker, arm, status, spec, body, oos in models:
@@ -690,6 +692,9 @@ def watch_served(db: Database, *, specs: Collection[str], min_forward: int = MIN
             continue
         v = str(version)
         info: dict[str, Any] = {"broker": str(broker), "arm_id": str(arm), "status": str(status)}
+        if status == "active":
+            out[v] = info | {"action": "weekly_rule"}           # judged by step 4 only; listed so it is covered
+            continue
         harm = oos_edge(oos)
         if not may_gate(str(spec), harm):
             bad = harm is not None and math.isnan(harm)
@@ -720,9 +725,11 @@ def watch_served(db: Database, *, specs: Collection[str], min_forward: int = MIN
         info |= {"n": int(len(r)), "n_kept": n_kept, "n_dropped": n_dropped, "days": days, "edge_vs_nomodel": edge,
                  "mean_r": float(r.mean()) if len(r) else None}
         enough = len(r) >= min_forward and days >= MIN_FORWARD_DAYS
-        if enough and n_kept == 0:
-            # quant N3 on #536: refusing every one of 60 bars over 5 days stops the arm: harm whatever the labels
-            why = f"model_watch: forward harm, keeps none of {len(r)} labelled demo bars over {days} days"
+        if enough and n_kept < MIN_FORWARD_KEPT:
+            # quant N3 / code review LOW 3 on #536: keeping (almost) none of 60 bars over 5 days throttles the arm and
+            # can never be judged: harm whatever the labels
+            why = (f"model_watch: keeps too little to judge, {n_kept} kept of {len(r)} labelled demo bars over {days} "
+                   f"days (< {MIN_FORWARD_KEPT}{'; keeps none' if n_kept == 0 else ''})")
         elif not enough or n_kept < MIN_FORWARD_KEPT or n_dropped < MIN_FORWARD_DROPPED or edge is None:
             out[v] = info | {"action": "watching"}
             continue

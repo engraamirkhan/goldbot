@@ -46,7 +46,11 @@ import yaml
 from pydantic import Field, field_validator, model_validator
 
 from goldbot.base import FrozenRecord
-from goldbot.research.evidence_exclusions import NOT_EDGE_EVIDENCE, NOT_STOP_EVIDENCE, unlimited_market_state
+from goldbot.research.evidence_exclusions import (
+    NOT_KILL_EVIDENCE,
+    NOT_STOP_EVIDENCE,
+    unlimited_market_state,
+)
 
 if TYPE_CHECKING:
     from goldbot.engine.exploration import ExplorationRecord
@@ -373,7 +377,7 @@ def edge_cap_states(conn: sqlite3.Connection, arms: Collection[str], *, record: 
     cut, args = ("", tuple(want)) if until is None else (" AND ts_ns < ?", (*want, int(pd.Timestamp(until).value)))
     rows = [json.loads(b) for (b,) in conn.execute(
         f"SELECT body FROM exploration_trades WHERE closed = 1 AND arm_id IN ({marks}){cut}", args)]   # noqa: S608
-    rows = [r for r in rows if r.get("evidence_class") not in NOT_EDGE_EVIDENCE   # ADR 0095 C2, ADR 0101: no edge read
+    rows = [r for r in rows if r.get("evidence_class") not in NOT_KILL_EVIDENCE   # a kill read: model_kept counts (ADR 0111)
             and not unlimited_market_state(r)]                                   # ADR 0097 quant F1
     probe = {tuple(k.split(":", 1)): v for k, v in record.probe_exit_slip_usd.items()}
     df = trade_costs(rows, record.brokers, exit_prior_usd=record.exit_prior_usd, probe_slip=probe)  # type: ignore[arg-type]

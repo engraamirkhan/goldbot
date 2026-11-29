@@ -226,11 +226,12 @@ def test_a_gating_filter_that_helps_keeps_serving(tmp_path):
 def test_watch_served_waits_for_kept_dropped_and_day_floors(tmp_path):
     """Quant C2: 60 rows are not 60 observations. Kept-minus-all is undefined when nearly all are kept, noise when
     nearly none are, and rows cluster by day: at least MIN_FORWARD_KEPT kept, MIN_FORWARD_DROPPED dropped and
-    MIN_FORWARD_DAYS days before any verdict."""
+    MIN_FORWARD_DAYS days before any edge verdict. Too few KEPT past the bar and day floors is its own verdict (keeps
+    too little to judge: code review LOW 3)."""
     assert (sr.MIN_FORWARD, sr.MIN_FORWARD_KEPT, sr.MIN_FORWARD_DROPPED, sr.MIN_FORWARD_DAYS) == (60, 20, 20, 5)
     n = sr.MIN_FORWARD
     few_kept = _store(tmp_path, "a", _model(0.5, tau=0.5), status="shadow")
-    _served(tmp_path, few_kept, [(0.9, -0.5)] * 19 + [(0.1, 0.5)] * (n - 19))
+    _served(tmp_path, few_kept, [(0.9, 0.5)] * 19 + [(0.1, -0.5)] * (n - 19))      # helps, but 19 kept
     few_dropped = _store(tmp_path, "b", _model(0.5, tau=0.5), status="shadow")
     _served(tmp_path, few_dropped, [(0.1, 0.5)] * 19 + [(0.9, -0.5)] * (n - 19))
     one_day = _store(tmp_path, "c", _model(0.5, tau=0.5), status="shadow")
@@ -238,10 +239,11 @@ def test_watch_served_waits_for_kept_dropped_and_day_floors(tmp_path):
     young = _store(tmp_path, "d", _model(0.5, tau=0.5), status="shadow")
     _served(tmp_path, young, _harm(n - 1))
     out = _watch(tmp_path)
-    for v in (few_kept, few_dropped, one_day, young):
+    for v in (few_dropped, one_day, young):
         assert out[v]["action"] == "watching", (v, out[v])
         assert _status(tmp_path, v)[0] == "shadow"
     assert out[one_day]["days"] < sr.MIN_FORWARD_DAYS
+    assert out[few_kept]["action"] == "demoted" and "keeps too little to judge" in out[few_kept]["reason"]
 
 
 def test_a_filter_that_keeps_none_of_60_bars_over_5_days_is_rolled_back(tmp_path):
@@ -291,10 +293,10 @@ def test_void_labels_are_left_out_of_the_harm_read(tmp_path):
 
 def test_watch_served_leaves_active_models_to_the_weekly_rule(tmp_path):
     """Quant C2: ACTIVE is an edge claim with a pre-registered weekly demotion (step 4); the daily watch judges shadow
-    filters only."""
+    filters only; an active one is listed (`weekly_rule`) so model_watch still covers it (code review M1)."""
     v = _store(tmp_path, "a", _model(0.5, tau=0.5), status="active")
     _served(tmp_path, v, _harm(sr.MIN_FORWARD))
-    assert v not in _watch(tmp_path)
+    assert _watch(tmp_path)[v]["action"] == "weekly_rule"
     assert _status(tmp_path, v)[0] == "active"
 
 
@@ -414,3 +416,68 @@ def test_the_engine_service_masks_model_gate_off_demo():
     assert svc.engine_model_gate(unvalidated(mode="live", model_gate=True)) is False
     assert svc.engine_model_gate(unvalidated(mode="demo", model_gate=True)) is True
     assert svc.engine_model_gate(unvalidated(mode="demo", model_gate=False)) is False
+
+
+# ---------------------------------------------------------------------------------------------- code review re-check
+def test_an_active_gating_filter_keeps_watch_model_watch_ok_past_48_hours(tmp_path):
+    """M1: model_watch LISTS an active filter (weekly step 4 judges it, never the daily watch), so the coverage health
+    needs holds 48 h and more after its promotion."""
+    import sqlite3
+
+    from goldbot.ops.checks import learning
+    v = _store(tmp_path, "a", _model(0.5, tau=0.5), status="active")
+    _served(tmp_path, v, _harm(sr.MIN_FORWARD))
+    out = _watch(tmp_path)
+    assert out[v]["action"] == "weekly_rule" and _status(tmp_path, v)[0] == "active"
+    con = sqlite3.connect(tmp_path / "aux.db")
+    try:
+        cover = learning.gating_sr_models(con)
+    finally:
+        con.close()
+    assert v in cover
+    now = max(cover[v], learning.GATE_FROM) + pd.Timedelta(hours=72)
+    rep = learning.WatcherReport(name="model_watch", subjects=frozenset(out), ts=now - pd.Timedelta(hours=8))
+    assert learning.judge_watcher(rep, must_cover=cover, now=now, grace=learning.GATE_FROM).status == "ok"
+
+
+def test_a_filter_that_keeps_too_little_to_judge_is_rolled_back_and_health_says_so(tmp_path):
+    """LOW 3: fewer than MIN_FORWARD_KEPT kept of >= 60 bars over >= 5 days: it drops most of its arm's entries and
+    can never be judged, so it goes (`keeps too little to judge`), and model_watch's health line names why."""
+    from goldbot.ops.checks.feeds import check_model_watch
+    from goldbot.ops.jobs import model_watch
+    from tests.test_health import make_ctx
+    from tests.test_shadow import _watch_ctx
+    v = _store(tmp_path, "a", _model(0.5, tau=0.5), status="shadow")
+    _served(tmp_path, v, [(0.9, 0.5)] * 10 + [(0.1, 0.0)] * (sr.MIN_FORWARD - 10))
+    model_watch(_watch_ctx(tmp_path), pd.Timestamp("2026-12-20 23:30", tz="UTC"))
+    status, reason = _status(tmp_path, v)
+    assert status == "demoted" and "keeps too little to judge" in reason
+    got = check_model_watch(make_ctx(tmp_path))
+    assert got.status == "warn" and "keeps too little to judge" in got.reason
+
+
+# ---------------------------------------------------------------------------------------------- stops can only stop (M2)
+def test_a_gated_arms_post_gate_losses_fire_its_futility_stop(tmp_path):
+    """M2: model_kept fills are not edge evidence (n stays 0) but they feed every kill read: futility at 300 fills."""
+    from goldbot.research.evidence_exclusions import NOT_EDGE_EVIDENCE, NOT_KILL_EVIDENCE, NOT_STOP_EVIDENCE
+    from tests.test_arm_stops import FLAT, _db, _fills
+    from tests.test_arm_stops import _status as arm_status
+    assert "model_kept" in NOT_EDGE_EVIDENCE
+    assert "model_kept" not in NOT_KILL_EVIDENCE and "model_kept" not in NOT_STOP_EVIDENCE
+    _fills(_db(tmp_path), "OBR15", 300, pnls=FLAT, days=20, evidence_class="model_kept")
+    st = arm_status(tmp_path, ["icm-demo"])["OBR15"]
+    assert (st.band, st.stop_at) == ("at_stop", 300)
+    assert st.n == 0                                                     # never the arm's read
+
+
+def test_a_gated_arms_post_gate_losses_fire_its_edge_cap(tmp_path):
+    """M2: the 200-fill edge cap reads model_kept fills (a cohort fill still never trips it)."""
+    from goldbot.research.arm_stops import edge_cap_states, load_stop_rules
+    from tests.test_true_costs import _ledger_rows, _one_cell_record
+    rec = _one_cell_record(0.30, account="icm-probe", session="newyork")
+    db = exploration.ledger_db(str(tmp_path))
+    with db.write() as conn:
+        for r in _ledger_rows("GATED", 210, exit_reason="stop"):
+            exploration.LEDGER.upsert(conn, r.model_copy(update={"evidence_class": "model_kept"}))
+    with db.connection() as conn:
+        assert edge_cap_states(conn, {"GATED"}, record=rec, rules=load_stop_rules()) == {"GATED"}

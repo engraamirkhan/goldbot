@@ -320,15 +320,19 @@ __all__ = ["CRITERION_VERSION", "EXPLORATION_SCOPE", "PROBE_SCOPE", "SCOPES", "E
            "screen", "span_ref", "spans_of", "unresolved"]
 
 
-# Fill evidence classes that are never an edge read, a ranking, a class figure or an arm's n: a demo learning cohort
-# fill (ADR 0095 quant C2), a model-gate exploration sample fill (ADR 0098 section 3, ADR 0101) and a fill a demo filter
-# kept (ADR 0111, quant C1 on #536: "arm + filter" selected by a harm watch it survived; an arm read over a gated window
-# uses the r2 replay labels of all its candidates instead). Every reader tests membership here, never a literal
-# (tests/test_shadow_scoring.py guards it)
+# Three explicit sets (ADR 0111; code review M2 on #536: stops can only stop). Every reader tests membership here,
+# never a literal (tests/test_shadow_scoring.py guards it).
+# EDGE EVIDENCE: never an edge read, a ranking, promotion, a lifecycle read, a class figure or an arm's n: a demo
+# learning cohort fill (ADR 0095 quant C2), a model-gate exploration sample fill (ADR 0098 section 3, ADR 0101) and a
+# fill a demo filter kept (quant C1 on #536: "arm + filter" selected by a harm watch it survived; an arm read over a
+# gated window uses the r2 replay labels of all its candidates instead)
 NOT_EDGE_EVIDENCE: tuple[str, ...] = ("learning_cohort", "explore_sample", "model_kept")
-# ... and the ones that never feed a money or kill stop (H-81 cost stop, H-61 unit stop): the cohort only. A sample's
-# P&L is real demo money taken on the arm's behalf, so it counts toward the arm's stops (trading-safety F2, #463); a
-# kept fill's too
+# KILL READS (futility, the 200-fill edge cap): never the cohort (its own caps) nor a sample (a candidate the filter
+# rejected: the arm's policy did not choose it). A kept fill IS read: it is the arm as it now trades, and a kill can only
+# stop it, so its post-gate losses must be able to fire futility and the edge cap
+NOT_KILL_EVIDENCE: tuple[str, ...] = ("learning_cohort", "explore_sample")
+# MONEY STOPS (H-81 cost stop, H-61 R stop): the cohort only. A sample's P&L is real demo money taken on the arm's
+# behalf, so it counts toward the arm's stops (trading-safety F2, #463); a kept fill's too
 NOT_STOP_EVIDENCE: tuple[str, ...] = ("learning_cohort",)
 
 

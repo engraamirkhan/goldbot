@@ -29,15 +29,22 @@ The chain had these breaks, in order:
   the read's population after registration while the twins stay ungated.
 - Evidence: a fill a filter KEPT carries evidence class `model_kept` (in `NOT_EDGE_EVIDENCE`) and its decision record
   the model version and score. It is "arm + filter", selected by a harm watch it survived (about +0.8 SE of selection
-  for a no-skill filter), so it is never the arm's edge, n or ranking; its money counts toward the arm's stops. An
-  arm read over a gated window uses the r2 replay labels of all its candidates (or IPW: kept w = 1, explore_sample
-  w = 1/0.10).
-- Rollback on harm: model_watch (daily 23:30) runs `self_retrain.watch_served` over every gating SHADOW filter (ACTIVE
-  models keep the pre-registered weekly step-4 demotion): its served scores joined to the r2 replay label of every
-  scored candidate (taken or refused), void labels out, each (arm, decision bar) once across the broker's accounts. A
-  verdict needs >= 60 bars (MIN_FORWARD), >= 20 kept, >= 20 dropped and >= 5 UTC days; then kept-mean minus all-mean
-  below 0 R demotes it, and so does keeping none of >= 60 bars over >= 5 days (quant N3); each bar's score and label
-  come from one candidate (quant N4); the engine drops it within RELOAD_S (300 s) and the arm is back on the pre-model rule. Health
+  for a no-skill filter), so it is never the arm's edge, n, ranking, promotion or lifecycle read. An arm read over a
+  gated window uses the r2 replay labels of all its candidates (or IPW: kept w = 1, explore_sample w = 1/0.10).
+- Stops can only stop (code review M2 on #536): three explicit sets in `evidence_exclusions`. `NOT_EDGE_EVIDENCE`
+  (cohort, explore_sample, model_kept) for edge evidence, ranking, promotion and lifecycle; `NOT_KILL_EVIDENCE`
+  (cohort, explore_sample) for the kill reads, futility at 300 fills (`labs.counts_toward_kills`) and the 200-fill edge
+  cap (`arm_stops.edge_cap_states`); `NOT_STOP_EVIDENCE` (cohort) for the money stops (H-61 R stop, H-81 cost stop).
+  So `model_kept` fills count in every kill and stop read: a gated arm's post-gate losses can still fire futility and
+  the edge cap, though they never count toward its n.
+- Rollback on harm: model_watch (daily 23:30) runs `self_retrain.watch_served` over every gating SHADOW filter. ACTIVE
+  models keep the pre-registered weekly step-4 demotion and are only listed (`weekly_rule`), so model_watch still covers
+  them (code review M1). Its served scores are joined to the r2 replay label of every scored candidate (taken or
+  refused), void labels out, each (arm, decision bar) once across the broker's accounts, with that bar's score and label
+  from one candidate (quant N4). Past >= 60 bars (MIN_FORWARD) and >= 5 UTC days, a filter keeping fewer than 20 is
+  demoted as "keeps too little to judge" (it throttles its arm and can never reach a verdict; quant N3, code review
+  LOW 3; health names it). Otherwise a verdict needs >= 20 kept and >= 20 dropped; then kept-mean minus all-mean below
+  0 R demotes it. The engine drops it within RELOAD_S (300 s) and the arm is back on the pre-model rule. Health
   requires model_watch to cover every gating filter by id, its 48 h clock from max(activation, the first deploy of
   this change).
 - Health counts a served filter only when `may_gate` accepts it on a gate-eligible arm of a model_gate account, per

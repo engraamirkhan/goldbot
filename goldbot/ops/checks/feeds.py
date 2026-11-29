@@ -286,10 +286,11 @@ def check_model_watch(ctx: HealthContext) -> Check:
         return Check(name="model_watch", status="warn",
                      reason=f"self-retrain filters not watched: {filters['error']}"[:300])
     rolled = sorted(v for v, r in filters.items() if isinstance(r, dict) and r.get("action") == "demoted")
-    if rolled:
+    if rolled:      # each with why: forward harm, or keeps too little to judge (code review LOW 3 on #536)
+        whys = "; ".join(f"{v}: {str(filters[v].get('reason') or 'forward harm').removeprefix('model_watch: ')}"
+                         for v in rolled)
         return Check(name="model_watch", status="warn",
-                     reason=(f"demo gate filter(s) rolled back on forward harm: {', '.join(rolled)} (their arms are "
-                             "back on the pre-model rule)")[:400])
+                     reason=(f"demo gate filter(s) rolled back, their arms back on the pre-model rule: {whys}")[:600])
     return Check(name="model_watch", status="ok",
                  reason=f"{len(agents)} champion(s), {len(filters)} self-retrain filter(s) watched")
 
