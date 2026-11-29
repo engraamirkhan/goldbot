@@ -366,3 +366,31 @@ def test_arm_order_replaces_a_failing_column_with_the_next_and_needs_both_broker
     # too few passing columns to fill c: served at the largest passing prefix count, parity[arm] fails
     thin = HR.arm_order(_report({"icm": {"tsmom_score"}, "vantage": {"tsmom_score"}}), "Z2P", "5m")
     assert thin["served_c"] == 2 and not thin["pass"]
+
+
+# ---------------------------------------------------------------------------------------------- review LOWs (#542)
+def test_memory_of_matches_engine_rows_and_flags_a_short_memory(mins):
+    from goldbot.research import feature_snapshots as fsnap
+    dec = pd.DatetimeIndex(pd.to_datetime(["2013-01-02 10:00", "2013-03-14 16:45"], utc=True))
+    got = HR.engine_rows(mins, "15m", dec)
+    mem = HR.memory_of(mins, dec)
+    assert got["memory_minutes"].tolist() == mem["memory_minutes"].tolist()
+    assert mem["memory_minutes"].iloc[0] < fsnap.ENGINE_MINUTES             # a day after the first minute
+    assert pd.Timestamp(mem["memory_from_utc"].iloc[0]) == pd.Timestamp(mins["ts_utc"].iloc[0])
+    full = HR.memory_of(mins, pd.DatetimeIndex([mins["visible_at"].iloc[-1]]))
+    assert full["memory_minutes"].iloc[0] == min(len(mins), fsnap.ENGINE_MINUTES)
+
+
+def test_drop_short_memory_keeps_only_full_engine_memory():
+    from goldbot.research import feature_snapshots as fsnap
+    rows = pd.DataFrame({"arm": ["Z1P", "Z1P", "Z9D"], "tf": ["1m", "1m", "5m"],
+                         "memory_minutes": [fsnap.ENGINE_MINUTES - 1, fsnap.ENGINE_MINUTES, 10]})
+    kept, dropped = HR.drop_short_memory(rows)
+    assert kept["memory_minutes"].tolist() == [fsnap.ENGINE_MINUTES]
+    assert dropped == {"Z1P|1m": 1, "Z9D|5m": 1}
+
+
+def test_concat_rows_of_only_empty_frames_is_an_empty_frame():
+    cols = list(HR.ROW_COLS)
+    assert list(HR.concat_rows([], cols).columns) == cols
+    assert HR.concat_rows([pd.DataFrame(columns=cols)], cols).empty

@@ -6439,7 +6439,7 @@
    }
   }
  },
- "built_utc": "2026-11-29 09:36:20.555104+00:00",
+ "built_utc": "2026-11-29 10:36:01.464227+00:00",
  "card": "sr-v4 rev 3 (CARD_C, core-12 then the rest of P30)",
  "feature_version": "f-2c6ea5635b",
  "parity": {
@@ -6468,6 +6468,14 @@
   ]
  },
  "sample_per_tf": 240,
+ "short_sample": {
+  "icm": {
+   "4h": 152
+  },
+  "vantage": {
+   "4h": 152
+  }
+ },
  "spans": {
   "icm": {
    "broker_minutes": 37049,

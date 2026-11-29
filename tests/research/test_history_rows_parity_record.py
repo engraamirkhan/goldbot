@@ -40,6 +40,21 @@ def _verdict(s: dict) -> bool:
                 and lo <= s["sd_ratio"] <= hi)
 
 
+def test_derived_statistics_match_the_raw_ones_and_the_sample(report):
+    """Code review LOW 1 on #542: a derived figure that disagrees with its raw statistics (an edited mean_diff_sd or
+    sd_ratio) fails, and every cell holds the declared sample (or the recorded shorter one: fewer common closes)."""
+    short = report.get("short_sample", {})
+    for broker, cells in report["brokers"].items():
+        for tf, cols in cells.items():
+            want = short.get(broker, {}).get(tf, report["sample_per_tf"])
+            assert want <= report["sample_per_tf"]
+            for c, s in cols.items():
+                assert s["n"] == want, (broker, tf, c)
+                if "sd_ratio" in s:
+                    assert s["mean_diff_sd"] == pytest.approx(abs(s["mean_diff"]) / s["sd_broker"], rel=1e-12)
+                    assert s["sd_ratio"] == pytest.approx(s["sd_dukascopy"] / s["sd_broker"], rel=1e-12)
+
+
 def test_every_column_verdict_follows_from_its_statistics(report):
     for broker, cells in report["brokers"].items():
         for tf, cols in cells.items():
