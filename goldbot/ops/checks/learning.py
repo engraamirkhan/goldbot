@@ -26,11 +26,12 @@ switch failing on any one of them):
                    host or an unreadable ledger the clock judges as before. arm_lifecycle_verdicts is not fill-gated:
                    it writes one verdict per settled candidate of a discovered arm (hundreds a day), with no count
                    threshold, so the clock with its 72 h floor stays right for it. It is INPUT-gated instead
-                   (`input_gate`): with no running discovered arm in config/spec_arms.yaml (role learning, status run,
-                   not retired, a `spec_exit:` bracket: arm_integrity.discovered) it has nothing to judge and WARNs
+                   (`input_gate`): with no running discovered arm (role learning, status run, no retired_day, a
+                   `spec_exit:` bracket: arm_integrity.discovered) over the union the job reads (ARM-SPEC,
+                   config/spec_arms.yaml, the verified aux.db arm_registry) it has nothing to judge and WARNs
                    "no input" with the count, never FAILs (incident 2026-11-29: `arms: []` since every discovered arm
                    went replay_only on 11-22, and the clock FAILed and paged for an idle learner). An unreadable
-                   spec judges by the clock as before.
+                   source judges by the clock as before.
   learning:<name>  a RETIRED learner (name, date, reason) reads ok with its retirement: deleted from judgement with a
                    reason, as the plan asks ("each dead table revived or deleted with a reason").
   watch:<name>     a watcher by the subjects it must cover: drift_watch every self-retrain model in shadow or active
@@ -74,7 +75,8 @@ if TYPE_CHECKING:
 LIVENESS_FROM = pd.Timestamp("2026-11-26 22:00", tz="UTC")   # release train 1 (plan W1-C): the earliest grace start
 CHANGE_COMMIT = "67a2fa46b536c836c193c4d42ba38efccd500ab4"   # the commit that added these checks (PR #456)
 REPO = Path(__file__).resolve().parents[3]                    # this checkout (/opt/goldbot on the brain)
-SPEC_ARMS = REPO / "config" / "spec_arms.yaml"                # the discovered arms (the input of arm_lifecycle_verdicts)
+SPEC_PATH = REPO / "config" / "exploration_arms.yaml"         # the ARM-SPEC (engine.exploration.SPEC_PATH)
+SPEC_ARMS = REPO / "config" / "spec_arms.yaml"                # the discovered arms (engine.exploration.SPEC_ARMS_PATH)
 GIT_TIMEOUT_S = 5.0
 _CONTAINS: dict[str, bool | None] = {}                        # deploy commit -> contains CHANGE_COMMIT
 FAIL_AFTER_H = 48.0                # a WARN that has held this long FAILs (SRE plan item 1: "FAIL after 48 h of WARN")
@@ -126,7 +128,8 @@ LEARNERS: tuple[Learner, ...] = (
             switch="research.har_abstention.enabled",
             why="N-3 HAR range forecast (fit rows; `off` rows are not output)"),
     Learner(name="arm_lifecycle_verdicts", table="arm_lifecycle_verdicts", ts_col="recorded_ns", job="arm_lifecycle",
-            cadence_h=FILL_DRIVEN_CADENCE_H, input_gate=True, why="judged reads of demo arms (build 2)"),
+            cadence_h=FILL_DRIVEN_CADENCE_H, input_gate=True, switch="research.arm_lifecycle.enabled",
+            why="judged reads of demo arms (build 2)"),
     Learner(name="cost_cells", table="exploration_cost_cells", ts_col="fitted_ns", job="daily_review",
             cadence_h=FILL_DRIVEN_CADENCE_H, fill_gate=True,
             why="nightly slippage per broker x session (the measured cost the replay labels use)"),
@@ -433,22 +436,51 @@ def judge_fill_gate(spec: Learner, fills: FillRead, *, now: pd.Timestamp, grace:
                         f"{since_fit(top)}{tail}")
 
 
-def running_discovered(path: Path = SPEC_ARMS) -> int | None:
-    """The running discovered arms in `path` (arm_integrity.discovered, status run, not retired), read from the rows
-    alone like arms.learning_arm_ids; None when the file is missing or unreadable."""
+def _running_discovered_row(r: Any) -> bool:
+    """arm_integrity.discovered and the job's filter (status run, not retired) on a raw row: role learning, a
+    `spec_exit:` per-trade bracket, status run, no `retired_day` (Arm.retired)."""
+    from goldbot.research.arm_rules_spec import BRACKET_PREFIX, PER_TRADE_KEY
+    return (isinstance(r, dict) and r.get("role") == "learning" and r.get("status", "run") == "run"
+            and r.get("retired_day") is None and isinstance(r.get("params"), dict)
+            and str(r["params"].get(PER_TRADE_KEY, "")).startswith(BRACKET_PREFIX))
+
+
+def running_discovered(con: sqlite3.Connection | None, paths: tuple[Path, ...] | None = None) -> int | None:
+    """The running discovered arms over the union the arm_lifecycle job reads (ops/jobs.py arm_lifecycle): the
+    ARM-SPEC, config/spec_arms.yaml (when present) and the hot-loaded aux.db `arm_registry` (only when its chain
+    verifies, as the job does), the first source naming an id winning. None when any source is unreadable: the clock
+    judges then."""
     import yaml
 
-    from goldbot.research.arm_rules_spec import BRACKET_PREFIX, PER_TRADE_KEY
-    try:
-        raw = yaml.safe_load(Path(path).read_text())
-    except (OSError, yaml.YAMLError):
-        return None
-    rows = (raw or {}).get("arms") if isinstance(raw, dict) else None
-    if not isinstance(rows, list):
-        return None
-    return sum(1 for r in rows if isinstance(r, dict) and r.get("role") == "learning" and r.get("status") == "run"
-               and not r.get("retired") and isinstance(r.get("params"), dict)
-               and str(r["params"].get(PER_TRADE_KEY, "")).startswith(BRACKET_PREFIX))
+    from goldbot.engine import arm_registry
+    rows: dict[str, Any] = {}
+    for i, path in enumerate(paths if paths is not None else (SPEC_PATH, SPEC_ARMS)):
+        if i > 0 and not Path(path).exists():
+            continue                                         # spec_arms.yaml is optional, as in the job
+        try:
+            raw = yaml.safe_load(Path(path).read_text())
+        except (OSError, yaml.YAMLError):
+            return None
+        got = (raw or {}).get("arms", []) if isinstance(raw, dict) or raw is None else None
+        if not isinstance(got, list):
+            return None
+        for r in got:
+            if isinstance(r, dict) and "id" in r:
+                rows.setdefault(str(r["id"]), r)
+    if con is not None and _has_table(con, "arm_registry"):
+        try:
+            reg = arm_registry._rows(con.execute(arm_registry._SELECT).fetchall())
+        except sqlite3.Error:
+            return None
+        if arm_registry.chain_break(reg) is None:
+            for rr in reg:
+                if rr.arm_id in rows:
+                    continue
+                try:
+                    rows[rr.arm_id] = json.loads(rr.row)
+                except ValueError:
+                    continue                                 # the job leaves an unreadable row out alone
+    return sum(1 for r in rows.values() if _running_discovered_row(r))
 
 
 def judge_learner(spec: Learner, read: LearnerRead, *, enabled: bool, applied: bool, now: pd.Timestamp,
@@ -471,7 +503,7 @@ def judge_learner(spec: Learner, read: LearnerRead, *, enabled: bool, applied: b
         return judge_fill_gate(spec, fills, now=now, grace=grace)
     if spec.input_gate and inputs == 0:
         return Check(name=name, status="warn",
-                     reason=f"no input: 0 running discovered arms in config/spec_arms.yaml, {read.rows or 0} rows "
+                     reason=f"no input: 0 running discovered arms (ARM-SPEC, spec_arms.yaml, arm_registry), {read.rows or 0} rows "
                             f"(never FAILs while idle): {spec.why}")
     if not read.rows or read.last is None:
         status: Status = "fail" if _over(now, grace, grace) else "warn"
@@ -598,13 +630,14 @@ def check_learning_liveness(ctx: HealthContext) -> list[Check]:
                     retired[r.name] = None
             models = sr_models(con)
             fills = _fills(ctx, con)
+            discovered = running_discovered(con)
         finally:
             con.close()
     except sqlite3.Error as exc:
         return [Check(name="learning:aux", status="warn", reason=f"aux.db unreadable: {type(exc).__name__}")]
     return judge_all(reads, settings=ctx.settings, now=ctx.now, watchers=watcher_reports(ctx.state_dir, ctx.settings),
                      models=models, retired_rows=retired, grace=grace_start(ctx.state_dir), fills=fills,
-                     discovered=running_discovered(SPEC_ARMS))
+                     discovered=discovered)
 
 
 _FILL_CACHE: dict[str, tuple[pd.Timestamp, FillRead | None]] = {}

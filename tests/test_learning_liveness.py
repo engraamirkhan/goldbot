@@ -97,7 +97,8 @@ def _one_running_discovered_arm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     spec = tmp_path / "spec_arms.yaml"
     spec.write_text("arms:\n- {id: D2611-1, rule: spec_rule, role: learning, status: run,\n"
                     "   params: {per_trade_bracket: 'spec_exit:0123456789ab'}}\n"
-                    "- {id: D2611-2, rule: spec_rule, role: learning, status: run, retired: true,\n"
+                    "- {id: D2611-2, rule: spec_rule, role: learning, status: run, retired_day: '2026-11-22',\n"
+                    "   retired_rule: kill,\n"
                     "   params: {per_trade_bracket: 'spec_exit:ba9876543210'}}\n")
     monkeypatch.setattr(learning, "SPEC_ARMS", spec)
 
@@ -123,12 +124,29 @@ def test_arm_lifecycle_with_no_running_discovered_arm_warns_on_its_input_and_nev
         c = _liveness(tmp_path, now)["learning:arm_lifecycle_verdicts"]
         assert c.status == "warn", c.reason
         assert "no input: 0 running discovered arms" in c.reason
-    assert learning.running_discovered(spec) == 0
+    assert learning.running_discovered(None, (learning.SPEC_PATH, spec)) == 0
     _one_running_discovered_arm(tmp_path, monkeypatch)
-    assert learning.running_discovered(learning.SPEC_ARMS) == 1     # a retired row is no input
-    assert learning.running_discovered(tmp_path / "missing.yaml") is None
+    paths = (learning.SPEC_PATH, learning.SPEC_ARMS)
+    assert learning.running_discovered(None, paths) == 1             # a retired_day row is no input
+    assert learning.running_discovered(None, (learning.SPEC_PATH, tmp_path / "missing.yaml")) == 0   # optional
+    assert learning.running_discovered(None, (tmp_path / "missing.yaml",)) is None   # the ARM-SPEC must read
     (tmp_path / "bad.yaml").write_text("arms: [unclosed\n")
-    assert learning.running_discovered(tmp_path / "bad.yaml") is None   # unreadable: the clock judges as before
+    assert learning.running_discovered(None, (learning.SPEC_PATH, tmp_path / "bad.yaml")) is None  # clock judges
+
+
+def test_a_running_discovered_arm_only_in_the_hot_loaded_registry_still_fails_a_dead_learner(tmp_path, monkeypatch):
+    """Code review of 9f13e8d1: autodisc registration writes aux.db arm_registry, never spec_arms.yaml; the job reads
+    all three sources, so the gate must too, or a dead learner with real input would WARN forever."""
+    from goldbot.engine import arm_registry
+    spec = tmp_path / "spec_arms.yaml"
+    spec.write_text("arms: []\n")
+    monkeypatch.setattr(learning, "SPEC_ARMS", spec)
+    _seed_today(tmp_path)
+    arm_registry.append(str(tmp_path), account_id="icm-probe", style="scalp", max_loss=15.0, source="test",
+                        row={"id": "D2611-7", "rule": "spec_rule", "role": "learning", "status": "run",
+                             "params": {"per_trade_bracket": "spec_exit:0123456789ab"}})
+    by = _liveness(tmp_path, learning.LIVENESS_FROM + pd.Timedelta(hours=49))
+    assert by["learning:arm_lifecycle_verdicts"].status == "fail", by["learning:arm_lifecycle_verdicts"].reason
 
 
 def test_the_grace_starts_at_the_first_deploy_whose_commit_contains_this_change(tmp_path, monkeypatch):
@@ -533,3 +551,14 @@ def test_arm_lifecycle_verdicts_are_candidate_driven_not_fill_gated():
     by = {x.name: x for x in learning.LEARNERS}
     assert by["cost_cells"].fill_gate is True
     assert by["arm_lifecycle_verdicts"].fill_gate is False
+
+
+def test_arm_lifecycle_switched_off_warns_with_its_flag_and_never_fails(tmp_path, monkeypatch):
+    _one_running_discovered_arm(tmp_path, monkeypatch)
+    _seed_today(tmp_path)
+    s = _today_settings()
+    off = s.model_copy(update={"research": s.research.model_copy(update={
+        "arm_lifecycle": s.research.arm_lifecycle.model_copy(update={"enabled": False})})})
+    c = _liveness(tmp_path, learning.LIVENESS_FROM + pd.Timedelta(days=30), settings=off)[
+        "learning:arm_lifecycle_verdicts"]
+    assert c.status == "warn" and "switched off (research.arm_lifecycle.enabled)" in c.reason
