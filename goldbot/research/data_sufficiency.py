@@ -54,12 +54,13 @@ class Requirement(FrozenRecord):
     tiers: str = "r11-v2.1"
     label_templates: str = "T0-T7 (D-4)"
     source: str = "sr-v3 card rev 2 (PR #460) 2.2 / 5.1"
+    judged: bool = True                        # False: training rows only (history replay), no judge requirement
 
     def n_train(self) -> int:
         return RILEY_PER_PARAM * self.inputs
 
     def n_judge(self) -> int:
-        return POWER_N_EFF[self.keep_share]
+        return POWER_N_EFF[self.keep_share] if self.judged else 0
 
 
 class Gap(FrozenRecord):
@@ -89,8 +90,9 @@ class Certificate(FrozenRecord):
     def health_line(self) -> str:
         def f(x: int | None) -> str:
             return "unmeasured" if x is None else f"{x:,}"
+        judge = f"{f(self.n_eff_judge)}/{self.need_judge:,}" if self.need_judge else "n/a (training rows only)"
         head = (f"{self.verdict} {self.cell}: n_eff learn {f(self.n_eff_learn)}/{self.need_train:,} "
-                f"(max inputs {f(self.max_inputs)}), judge {f(self.n_eff_judge)}/{self.need_judge:,}")
+                f"(max inputs {f(self.max_inputs)}), judge {judge}")
         if self.verdict == "SUFFICIENT":
             return head
         head += f", projected {self.projected}"
@@ -105,8 +107,8 @@ def certify(req: Requirement, n_eff_learn: int | None, n_eff_judge: int | None, 
     item blocks; an unmeasured window is SHORT (its gap: measure it). `gaps`: the cell's open data items, most urgent
     first; non-blocking ones are listed but do not hold the certificate."""
     need_t, need_j = req.n_train(), req.n_judge()
-    enough = (n_eff_learn is not None and n_eff_judge is not None and n_eff_learn >= need_t
-              and n_eff_judge >= need_j)
+    enough = (n_eff_learn is not None and n_eff_learn >= need_t
+              and (not req.judged or (n_eff_judge is not None and n_eff_judge >= need_j)))
     ok = enough and not any(g.blocks for g in gaps)
     if not ok and not gaps:
         raise ValueError(f"{req.cell}: a SHORT cell needs its gap, plan, owner and date")
@@ -117,8 +119,12 @@ def certify(req: Requirement, n_eff_learn: int | None, n_eff_judge: int | None, 
                        gaps=tuple(gaps), requirement=req.model_dump(mode="json"), method=method)
 
 
-METHODS = ("dense-skeleton", "card-2.2")
+# live-admitted-rows: the self-retrain's admitted strategy rows from its last run's detail `counts` (an upper bound on
+# n_eff: overlapping live trades are not de-duplicated); replay-stage0: the outcome-blind Stage-0 n_eff of the history
+# replay rows (backlog 278). Both are per arm x timeframe (`arms` units, item 279).
+METHODS = ("dense-skeleton", "card-2.2", "live-admitted-rows", "replay-stage0")
 NOT_STARTED_DATA = "NOT STARTED (data)"
+NOT_STARTED = "NOT STARTED (no count)"     # an arm cell whose count is not recorded yet: never SUFFICIENT
 RHO_INST = 0.5            # card 2.2: pooled classes divide by 1 + (k - 1) rho, so pooling adds at most 1 / rho
 
 
@@ -155,6 +161,9 @@ def certificates(cfg: dict[str, Any]) -> list[Certificate]:
     out = []
     for unit, u in cfg["units"].items():
         method = unit_method(unit, u)
+        if "arms" in u:
+            out += arm_certificates(cfg, unit, u, method)
+            continue
         daily_only = u.get("tiers_kept") == "B"
         for i, tf in enumerate(cfg["tfs"]):
             req = Requirement(cell=f"{unit}/{tf}", unit=unit, tf=tf, inputs=int(req0["inputs"]),
@@ -206,6 +215,45 @@ def certificates(cfg: dict[str, Any]) -> list[Certificate]:
                                 "instruments (D-13)", owner="quant-reviewer + data-engineer", due="2026-12-11"))
             if u.get("ungraded_projection") and projected is None:
                 projected = str(u["ungraded_projection"])          # quant C2: gold before D-1
+            out.append(certify(req, learn, judge, gaps, projected, method))
+    return out
+
+
+def arm_certificates(cfg: dict[str, Any], unit: str, u: dict[str, Any], method: str) -> list[Certificate]:
+    """Cells of an `arms` unit (item 279: the self-retrain per-arm filter): one per arm x timeframe, `unit/arm/tf`.
+    `arms`: arm -> its timeframes; `counts`: "arm/tf" -> {learn, judge}; `inputs` the model's real input count
+    (Riley 430 each); `judged: false` = training rows only (no judge requirement). A cell with no count is SHORT and
+    projected NOT STARTED, never SUFFICIENT. Live admitted rows are an upper bound on n_eff, so enough rows alone
+    still hold the cell (gap N-EFF) until its n_eff is measured."""
+    req0 = cfg["requirement"]
+    judged = bool(u.get("judged", True))
+    counts = u.get("counts") or {}
+    out = []
+    for arm, tfs in u["arms"].items():
+        for tf in tfs:
+            req = Requirement(cell=f"{unit}/{arm}/{tf}", unit=unit, tf=tf, inputs=int(u["inputs"]),
+                              keep_share=float(u.get("keep_share", req0["keep_share"])),
+                              objective=str(u.get("objective", req0["objective"])),
+                              label_templates=str(u.get("label_templates", req0["label_templates"])),
+                              source=str(u.get("source", "")), judged=judged)
+            c = counts.get(f"{arm}/{tf}") or {}
+            learn = None if c.get("learn") is None else int(c["learn"])
+            judge = None if c.get("judge") is None else int(c["judge"])
+            gaps = [_gap(k, cfg["items"][k]) for k in [*cfg.get("tf_items", {}).get(tf, []), *u["items"]]]
+            projected: str | None = NOT_STARTED if learn is None else None
+            if learn is not None and learn < req.n_train():
+                gaps.append(Gap(item="RILEY", gap=f"learn {learn:,} < {req.n_train():,} for {req.inputs} inputs "
+                                f"(max {learn // RILEY_PER_PARAM} inputs)", plan="history-replay training rows "
+                                "(SR-HIST) and the sr-v4 card's input count", owner="data-engineer + research-director",
+                                due="2026-12-06"))
+            if judged and judge is not None and judge < req.n_judge():
+                gaps.append(Gap(item="POWER", gap=f"judge {judge:,} < {req.n_judge():,} at keep {req.keep_share}",
+                                plan="forward OOS rows accrue weekly; judged at the pre-registered gate only",
+                                owner="quant-reviewer + data-engineer", due="2026-12-11"))
+            if method == "live-admitted-rows" and learn is not None and learn >= req.n_train():
+                gaps.append(Gap(item="N-EFF", gap="admitted live rows are an upper bound on n_eff (overlapping "
+                                "trades not de-duplicated)", plan="measure n_eff on the admitted rows by the card 2.2 "
+                                "method before the cell certifies", owner="data-engineer", due="2026-12-11"))
             out.append(certify(req, learn, judge, gaps, projected, method))
     return out
 
@@ -520,7 +568,7 @@ def supply(cfg: dict[str, Any]) -> dict[str, dict[str, tuple[int | None, int | N
     tfs = list(cfg["tfs"])
     out: dict[str, dict[str, tuple[int | None, int | None]]] = {}
     for unit, u in cfg["units"].items():
-        if u["learn"] is None:
+        if "arms" in u or u["learn"] is None:      # arm units (item 279) are per-arm cells, not history supply
             continue
         meas = _measured_learn(u)
         daily_only = u.get("tiers_kept") == "B"
@@ -603,7 +651,7 @@ def consumers(cfg: dict[str, Any]) -> list[Consumer]:
     return [Consumer(id=k, **{**v, "tfs": tuple(v["tfs"])}) for k, v in (cfg.get("consumers") or {}).items()]
 
 
-__all__ = ["METHODS", "NOT_STARTED_DATA", "unit_method", "POWER_N_EFF", "RHO_INST", "RILEY_PER_PARAM", "SYNTHETIC_COUNTS_ZERO", "Certificate", "Consumer",
+__all__ = ["METHODS", "NOT_STARTED", "NOT_STARTED_DATA", "arm_certificates", "unit_method", "POWER_N_EFF", "RHO_INST", "RILEY_PER_PARAM", "SYNTHETIC_COUNTS_ZERO", "Certificate", "Consumer",
            "ConsumerCell", "Gap", "Requirement", "Route", "certificates", "certify", "check_route", "consumer_cells",
            "consumers", "hold_bucket", "inherit", "measured_rho", "members", "PRE_XT_V1_FLAG", "pre_xt_v1_rho",
            "require_power_read_rho", "pooled_supply", "pooled_supply_by_tf", "unit_rows", "power_n", "r2_from_auc", "rank_routes", "routes", "supply"]

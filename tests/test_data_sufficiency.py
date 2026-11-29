@@ -199,3 +199,69 @@ def test_one_method_per_cell_and_gold_is_measured_on_both_sides() -> None:
         D.certificates(base)
     unit["method"] = {"learn": "dense-skeleton", "judge": "dense-skeleton"}
     assert D.certificates(base)[0].method == "dense-skeleton"
+
+
+# ------------------------------------------- self-retrain live-label and history-replay cells (backlog item 279)
+REPLAY_TFS = ("15m", "1h", "2h", "4h", "1d", "1w")
+
+
+def _arm_tfs() -> dict[str, str]:
+    import yaml
+
+    from goldbot.config import ROOT
+    arms = yaml.safe_load((ROOT / "config" / "exploration_arms.yaml").read_text())["arms"]
+    return {a["id"]: a["timeframe"] for a in arms}
+
+
+def test_the_contract_has_a_live_label_cell_per_pre_named_arm_at_its_timeframe() -> None:
+    from goldbot.research.self_retrain import INPUTS, PRENAMED
+    tf = _arm_tfs()
+    live = {k: c for k, c in _cells().items() if k.startswith("gold_live/")}
+    assert set(live) == {f"gold_live/{a}/{tf[a]}" for a in PRENAMED}
+    for c in live.values():                                   # the filter's real input count: 39 features + side
+        assert c.requirement["inputs"] == len(INPUTS) == 40 and c.need_train == 430 * 40
+
+
+def test_the_contract_has_a_history_replay_cell_per_pre_named_arm_and_timeframe() -> None:
+    from goldbot.research.self_retrain import INPUTS, PRENAMED
+    replay = {k: c for k, c in _cells().items() if k.startswith("gold_history_replay/")}
+    assert set(replay) == {f"gold_history_replay/{a}/{t}" for a in PRENAMED for t in REPLAY_TFS}
+    for c in replay.values():                                 # training rows only: live forward rows stay the OOS
+        assert c.need_train == 430 * len(INPUTS) and c.need_judge == 0
+    assert replay["gold_history_replay/RBR15/2h"].gaps[0].item == "TF-2h"
+
+
+def test_a_cell_with_no_count_reads_not_started_and_health_says_short_with_gap_plan_and_date() -> None:
+    cells = _cells()
+    for name in ("gold_live/RBR15/15m", "gold_history_replay/Z3D/4h"):
+        c = cells[name]
+        assert c.n_eff_learn is None and c.verdict == "SHORT" and c.projected == D.NOT_STARTED
+        line = c.health_line()
+        assert line.startswith(f"SHORT {name}:") and "NOT STARTED" in line
+        assert c.gaps and all(g.gap and g.plan and g.owner and g.due for g in c.gaps)
+    live_items = [g.item for g in cells["gold_live/RBR15/15m"].gaps]
+    assert "SR-LIVE" in live_items and "SR-HIST" in live_items
+    assert "SR-HIST" in [g.item for g in cells["gold_history_replay/Z3D/4h"].gaps]
+
+
+def _arm_cfg(**unit: Any) -> dict[str, Any]:
+    u = {"label": "u", "windows": {"learn": "l", "judge": "j"}, "method": "live-admitted-rows", "inputs": 40,
+         "arms": {"A": ["15m"]}, "counts": {}, "items": ["X"], **unit}
+    return {"requirement": {"inputs": 10, "keep_share": 0.33, "objective": "obj-v1", "label_templates": "T"},
+            "tfs": ["15m"], "units": {"u": u}, "items": {"X": {"gap": "g", "plan": "p", "owner": "o", "due": "d"}}}
+
+
+def test_an_arm_cell_is_never_sufficient_without_a_count_or_on_rows_alone() -> None:
+    none = D.certificates(_arm_cfg())[0]
+    assert none.cell == "u/A/15m" and none.verdict == "SHORT" and none.projected == D.NOT_STARTED
+    short = D.certificates(_arm_cfg(counts={"A/15m": {"learn": 28, "judge": 10}}))[0]
+    assert short.verdict == "SHORT" and short.projected == "SHORT" and short.n_eff_learn == 28
+    assert short.max_inputs == 0 and "28" in short.health_line()
+    # admitted live rows are an upper bound on n_eff (overlapping trades): enough rows never certify on their own
+    big = D.certificates(_arm_cfg(counts={"A/15m": {"learn": 20_000, "judge": 2_000}}, items=[]))[0]
+    assert big.verdict == "SHORT" and "N-EFF" in [g.item for g in big.gaps]
+
+
+def test_arm_units_stay_out_of_the_history_supply_and_consumer_tables() -> None:
+    sup = D.supply(_cfg())
+    assert "gold_live" not in sup and "gold_history_replay" not in sup and "gold" in sup
