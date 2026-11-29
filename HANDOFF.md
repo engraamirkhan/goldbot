@@ -5,6 +5,12 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- G1DTA/G1DTC, a take-all gold 1d+1w T2 demo learning arm and its coin-flip control (quant ruling 2026-11-29:
+  ALLOWED with conditions): prereg `docs/research/prereg-2026-11-29-gold-1d1w-takeall-learning.md`, pending spec
+  `config/research/learning_pending/gold-1d1w-takeall.yaml` (not loaded). A cost and label-parity probe on icm-probe at
+  minimum lot, with no edge claim. K +2 is to be booked on the live registry. BLOCKED until the K rows are booked (the
+  ops VM registry is not reachable from the Mac) and the section 8 code exists: the dense_t2 rules, the weekend-hold
+  exemption, the cost-premise stop, the counts_toward_reads flag and the parity read.
 - 2026-11-28 SEQ-1 / RL-X1 on the frozen exits and cost of record (PR #489 after D-3 / D-4 merged):
   `learn_labels.load_learn` reads only rows stamped with the D-4 exit freeze xt-v1 (`NotExitFreeze` otherwise) and
   `xt_keys` resolves the one xt-v1 partition per learn year; with `costs` (`sr_v3_store.cost_table(manifest)`) every

@@ -1,0 +1,60 @@
+# PENDING learning arm and its control. Prereg: docs/research/prereg-2026-11-29-gold-1d1w-takeall-learning.md
+# Quant ruling 2026-11-29 (PR #523 thread): ALLOWED on conditions. ADR 0061 `role: learning` (amendment 2026-11-02).
+#
+# The engine does NOT load this file. These pieces do not exist yet (card section 8):
+# - the rules `dense_t2` and `dense_t2_control`;
+# - the weekend-hold exemption;
+# - the cost-premise stop;
+# - the per-arm `counts_toward_reads` flag.
+#
+# The rows move into config/exploration_arms.yaml only when all three hold:
+# 1. the code of section 8 has merged with its reviews;
+# 2. both K rows are booked on the live registry (k_id from scripts/record_learning_k_rows.py);
+# 3. `since` is set to the registration day.
+account: icm-probe            # demo, probe_only, hedging (the bridge verifies the hedging margin mode at login)
+arms:
+  - id: G1DTA
+    rule: dense_t2
+    timeframe: 1d
+    params:
+      tfs: ["1d", "1w"]               # xt-v1 dense candidates on both units
+      template: T2                    # stop_k 1.0, target_k 2.0 (dense_labels.TEMPLATES)
+      base_distance: xt-v1            # d0 exactly as dense_labels._base_distance (ATR14 then the floor; h_ref = H)
+      hold_s: {"1d": 864000, "1w": 1728000}   # dense_labels.H_BY_TF; time exit on the fs-v1 decision grid
+      sides: [1, -1]                  # both sides at every decision; no filter, no score
+      lots: min                       # broker minimum lot (0.01)
+      weekend_hold: true              # needs the section 8 exemption; refused at load without it
+      prereg: "prereg-2026-11-29-gold-1d1w-takeall-learning.md#arm"
+    max_open: 28                      # 2 sides x (10 1d + 4 1w) overlapping holds; section 8 item 6
+    status: proposed
+    forward_only: true
+    role: learning
+    learning:
+      prereg: "docs/research/prereg-2026-11-29-gold-1d1w-takeall-learning.md"
+      k_id: null                      # booked on the live registry before `since`; BLOCKED until then
+      control: G1DTC
+      per_trade_cap_gbp: 120.0
+      loss_cap_gbp: 2400.0            # 20 x the per-trade cap
+      since: null                     # the registration day
+      until: null                     # since + 45 days
+      counts_toward_reads: false
+      cost_premise_stop: {first_fills: 30, median_entry_rt_bp_max: 4.3}
+  - id: G1DTC
+    rule: dense_t2_control
+    timeframe: 1d
+    params:
+      tfs: ["1d", "1w"]
+      template: T2
+      base_distance: xt-v1
+      hold_s: {"1d": 864000, "1w": 1728000}
+      side_draw: {kind: coin_flip, seed: 20261129, per: decision_time}   # one seeded side per decision time
+      lots: min
+      weekend_hold: true
+      control: "learning:G1DTA"
+      prereg: "prereg-2026-11-29-gold-1d1w-takeall-learning.md#control"
+    max_open: 14
+    status: proposed
+    forward_only: true
+    role: control
+    k_id: null                        # its own K row (ADR 0061: each learning arm and its control)
+    counts_toward_reads: false
