@@ -235,7 +235,7 @@ findings:
     severity: high
     due: 2026-11-27
     source: audit 2026-11-20 summary 8, SRE risk 2, engineering s.2
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-11-29, evidence: "goldbot/ops/linux/goldbot-deploy.sh (ADR 0094, tests/test_goldbot_deploy_sh.py): a deploy changing no BRIDGE_FILES_RE file restarts no bridge; one that does is refused Mon-Fri market hours with exit 75 unless --now. Observed in production: 2026-11-27 09:55 UTC deploy refused exit 75 on all three MT5 boxes; bridge restarts ran only with the market closed (2026-11-28 02:38, 2026-11-29 10:52 UTC)"}}
 
   - id: SRE-ALERT-NOISE
     title: Deploy-caused alerts muted during a deploy window; broker_bar_late no longer a standing warn
