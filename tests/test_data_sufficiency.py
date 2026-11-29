@@ -301,6 +301,26 @@ def test_n_oos_is_an_upper_bound_so_the_judge_holds_until_its_n_eff_is_measured(
     assert "N-EFF-JUDGE" not in [g.item for g in measured.gaps] and measured.verdict == "SUFFICIENT" and measured.n_eff_judge == 4_000
 
 
+def _with_history(**h: Any) -> dict[str, Any]:
+    cfg = _arm_cfg(counts={"A/15m": {"learn": 300, "judge": 10}}, history_from="h")
+    cfg["units"]["h"] = {"label": "h", "windows": {"learn": "l", "judge": "none"}, "method": "replay-stage0",
+                         "inputs": 40, "judged": False, "arms": {"A": ["15m"]}, "counts": {}, "parity": {},
+                         "card_inputs": None, "items": ["X"], **h}
+    return cfg
+
+
+def test_a_null_history_count_reads_as_no_count_not_a_crash() -> None:
+    """Code review LOW on #534: `"A/15m": null` in the replay counts is no count, like the live counts."""
+    c = next(x for x in D.certificates(_with_history(counts={"A/15m": None})) if x.cell == "u/A/15m")
+    assert c.n_eff_learn == 300 and c.verdict == "SHORT" and "PARITY" not in [g.item for g in c.gaps]
+
+
+def test_history_from_must_name_a_replay_stage0_unit() -> None:
+    """Code review LOW on #534: only replay-stage0 n_eff may be added to live learn."""
+    with pytest.raises(ValueError, match="replay-stage0"):
+        D.certificates(_with_history(method="card-2.2"))
+
+
 def test_arm_units_stay_out_of_the_history_supply_and_consumer_tables() -> None:
     sup = D.supply(_cfg())
     assert "gold_live" not in sup and "gold_history_replay" not in sup and "gold" in sup

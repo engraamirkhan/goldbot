@@ -240,6 +240,9 @@ def arm_certificates(cfg: dict[str, Any], unit: str, u: dict[str, Any], method: 
     counts = u.get("counts") or {}
     hist_unit = u.get("history_from")
     hu: dict[str, Any] = cfg["units"][hist_unit] if hist_unit else {}
+    if hu and unit_method(str(hist_unit), hu) != "replay-stage0":
+        raise ValueError(f"{unit}: history_from {hist_unit!r} must be a replay-stage0 unit (only replay-stage0 n_eff "
+                         "adds to live learn)")
     out = []
     for arm, tfs in u["arms"].items():
         for tf in tfs:
@@ -251,7 +254,7 @@ def arm_certificates(cfg: dict[str, Any], unit: str, u: dict[str, Any], method: 
             judge_measured = c.get("n_eff_judge") is not None
             if judge_measured:
                 judge = int(c["n_eff_judge"])
-            h_raw = (hu.get("counts") or {}).get(f"{arm}/{tf}", {}).get("learn") if hu else None
+            h_raw = ((hu.get("counts") or {}).get(f"{arm}/{tf}") or {}).get("learn") if hu else None
             hist = None if h_raw is None else int(h_raw)
             parity_ok = bool(hu) and (hu.get("parity") or {}).get(arm) == "pass"
             c_raw = hu.get("card_inputs") if hu else None
