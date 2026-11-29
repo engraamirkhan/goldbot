@@ -258,8 +258,37 @@ and before any statistic.
 - K is counted per started cell, with deflation at the registry K of the read day, reported. Losers are reported beside
   winners.
 
+## 9. Status and disclosure (research director, 2026-11-29; no rule changes)
+
+**Preconditions.**
+- **P1:** xt-v1 dense labels for FX10 and XAG were built on 2026-11-28 06:50 UTC (spec dl-v1 `861d39d1…`, label code
+  hash `5f7f4291…`, tiers `ff653ea7…`), sealed, no read; the data-engineer's manifest signature is pending.
+  **Finding:** the label and feature store keys include the code hash of the feature import closure, which includes
+  `goldbot/config.py`. PR #525 (P2) changes `goldbot/config.py`, so on the day #525 merges every dl-v1 and fs-v1 key
+  goes stale and the store must be rebuilt at the merged code before Stage 0 (gold + FX10 + XAG, about 3-4 h locally).
+  P1 is met only by a store whose code hash equals main's on the Stage 0 day.
+- **P2:** PR #525's failing unit tests (#526, #528: two holdout-guard static checks) are fixed on its branch
+  (2026-11-29). The D-12-xt figures are unchanged (rebind of provenance only). Quant signature on #525 stands as given there.
+- **P3:** unchanged (FX cost probes, fill cut-off 2026-12-22, due 2026-12-30). **P4:** unchanged (backlog 277, with
+  #521).
+
+**No pooled fit can run before #525 merges (checked 2026-11-29, nothing read).**
+- On main, the trainer refuses Stage 0 on the D-12 (pre-xt) rho file (quant ruling on #514). This is the right refusal.
+- On the #525 code, the store keys do not match (code hash `2219d828…` against the store's `5f7f4291…`), so Stage 0
+  finds no rows.
+- A rebuild of the 15m-1w learn store for the 12 members needs about 20 GB of labels plus features. The research Mac
+  has 29 GB free (97 % full), and the existing store (dl-v1 146 GB, fs-v1 75 GB, mostly 1m/5m) is keyed to the old
+  code. **The data-engineer prunes the stale-key partitions and rebuilds at the merged code the day #525 merges.**
+  Stage 0 of the sr-v3 pooled unit (label-blind) follows the same day. No research run starts on a nearly full disk
+  that other lanes write to.
+- Two label-blind Stage 0 attempts on 2026-11-29 (`~/tmp/sr-v3-pooled-2026-11-29`, marked INVALID, and
+  `~/tmp/sr-v3-pooled-shakedown-2026-11-29`, refused) read only the outcome-blind skeleton. No label value, score or
+  outcome was loaded, and K is 0.
+
 ## Sign-off
 
 - Research director: 2026-11-28 (rev 1); rev 2 the same day (quant items 1-11 on #523).
-- Quant-reviewer: rev 1 CHANGES, applied in rev 2; re-verify pending.
-- Evaluator: pending (own-slot ruling, if any).
+- Quant-reviewer: rev 1 CHANGES, applied in rev 2; **SIGNED** on diff check of 23b70a90 (2026-11-28); the FX
+  cost-probe amendment SIGNED at 7b61e9f7. Section 9 (2026-11-29) is a status and disclosure note: diff check requested.
+- Research director, 2026-11-29: **ranked first of H-105/106/107**; the only route with Stage L and confirm power.
+- Evaluator: pending (own-slot ruling, if any; Stage 0 on the first day P1-P4 hold, or 2027-01-31).

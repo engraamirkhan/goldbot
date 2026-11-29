@@ -226,4 +226,8 @@ money lever stays where H-104 §10 put it: cost per candidate, longer holds, and
 - Research director: 2026-11-28.
 - Quant-reviewer: CHANGES on #523 (closure framing, §0 dates, 40-day era-spread refusal, stamps not blindness,
   gate-12 split, ECR decision), applied verbatim 2026-11-28; re-verify pending.
-- Evaluator: pending (Stage 0 of record).
+- Quant-reviewer: **SIGNED** on diff check of 23b70a90 (re-verify comment on #523, 2026-11-28).
+- Research director, 2026-11-29: this card is a closure and stamp record. Ranked last of the three routes: it cannot
+  give a powered read before 2044 at 15m and never at 30m-1d+1w (section 5). The closure fires the day the evaluator
+  records Stage 0. The stamps of sections 1-3 and the 2026-12-05 frozen-copy step stand whatever the verdict.
+- Evaluator: pending (Stage 0 of record, no later than 2026-12-04).

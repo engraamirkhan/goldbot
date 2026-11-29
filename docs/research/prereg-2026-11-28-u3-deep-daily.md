@@ -155,5 +155,10 @@ and it says little about gold today. It is a new card if the director wants it.
 ## Sign-off
 
 - Research director: 2026-11-28.
-- Quant-reviewer: CHANGES on #523 (items 1-6), applied verbatim 2026-11-28; re-verify pending.
-- Evaluator: pending.
+- Quant-reviewer: CHANGES on #523 (items 1-6), applied verbatim 2026-11-28; **SIGNED** on re-verify (comment on #523,
+  2026-11-28).
+- Research director, 2026-11-29: a closure record (the tsmom family closed 2026-11-06, A1.4). The pooled 1973-1998
+  variant in section 4 is **not** registered: it would be five-sixths FX evidence sharing one USD/DEM leg and says
+  little about gold today (rule 3, no new mechanism evidence). The 1d+1w lever this card names (cost per candidate) is
+  carried by the measured cost of record (H-104 route U4), not by a deeper window.
+- Evaluator: pending (Stage 0 of record on the ungraded upper bound, no later than 2026-12-04).
