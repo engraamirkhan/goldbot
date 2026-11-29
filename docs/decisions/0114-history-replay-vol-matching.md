@@ -1,6 +1,7 @@
 # 0114: History replay is volatility-matched for every dollar quantity
 
-Status: proposed (principal ML researcher, 2026-11-29; quant rulings H1 on #542 and B1 on #555)
+Status: proposed (principal ML researcher, 2026-11-29; quant rulings H1 on #542 and B1 on #555; decision 1
+amended 2026-11-30, rulings 2-4 on #542)
 
 ## Context
 History-trained filters (sr-v4, H-108) replay live arms on Dukascopy gold from 2010-17, when gold was $1,171-1,662
@@ -27,7 +28,7 @@ optimistic by about 0.06-0.08 R a candidate.
    - spread_term = k · s_REF[tf] · spread_dec(t) / S60(t). S60(t) is the median decision-time quoted spread over the
      prior 60 sessions. s_REF[tf] is the median broker quoted spread over the same 2026-10-01..11-06 stores, frozen with
      its input sha.
-   - The swap stays dated on the decision price. Arms whose stops are already in ATR units have k = 1.
+   - The swap stays dated on the decision price. k is computed for every arm. A stop already in ATR or structural units is not multiplied; every dollar quantity is (costs, stop bands, clip edges). Price-level constants such as round-number handles are not distances and stay literal. (Amended 2026-11-30, quant rulings 2-4 on #542, comment 7256401145.)
 2. **History reads use the matched net**, net_eq = label_sim_r + (spread_paid_R − spread_term_R realised). The native
    bid/ask net, the literal-dollar rows and Spread_R per arm-year are reported as pre-declared sensitivities and are
    never selected.
@@ -43,7 +44,8 @@ optimistic by about 0.06-0.08 R a candidate.
 - Tests guard it, using decision-time quantities only:
   - median history stop/ATR14 within 25 % of live;
   - median history spread_R within ±25 % of live;
-  - k = 1 for ATR-stop arms;
+  - a structural-stop arm scales its costs and band but not its stop;
+  - band rules run per day at k = 1 give exactly the candidates of one full run;
   - the scaled priors reproduce live cost in R;
   - net_eq differs from label_sim_r only by the spread swap.
 - Column counts and other capacity figures are never raised because matched rows have shorter holds and more n_eff.
