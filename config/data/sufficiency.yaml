@@ -92,6 +92,58 @@ units:
     learn: null
     judge: null
     items: [D-13, D-14, D-5ie]
+  # Item 279 (ADR 0112): the two self-retrain cells that train every week. Cells are unit/arm/tf, one per pre-named
+  # arm (self_retrain.PRENAMED) x timeframe. inputs = len(self_retrain.INPUTS) = 39 features + side = 40 (Riley
+  # 430 each: 17,200). A cell with no entry in `counts` is NOT STARTED (no count), SHORT, never SUFFICIENT.
+  gold_live:
+    label: "Self-retrain per-arm filter (sr-v2) on live r2 labels, each pre-named arm at its own timeframe"
+    # live-admitted-rows (quant (a) on #534): admitted STRATEGY rows (`strategy_with_features`, #533), never control
+    # rows, de-duplicated to one per decision bar (icm-demo and icm-probe can record the same bar, quant M2), from the
+    # last run's detail counts only, never a label value. An upper bound on n_eff: the N-EFF gap blocks until n_eff
+    # is measured by the card 2.2 method.
+    method: live-admitted-rows
+    windows: {learn: "live r2 labels decided from NOMINAL_FROM 2026-11-15, admitted by the last weekly run", judge: "n_oos: OOS strategy rows, one per bar, forward only (A22's unit)"}
+    inputs: 40
+    keep_share: 1.0                 # A22 row at or above the filter's kept share (2/3 kept); quant (b) on #534
+    source: "goldbot/research/self_retrain.py sr-v2 INPUTS (40) and PRENAMED; ADR 0112"
+    arms: {RBR15: [15m], Z3D: [5m], Z1P: [1m], Z9D: [5m], Z10D: [5m], S1A: [5m], S1B: [5m], F1A: [15m], Z2P: [1m], Z5P: [5m]}
+    # Combination rule (quant Q2 on #534, fixed before any count): learn n_eff = live strategy n_eff + the
+    # gold_history_replay replay-stage0 n_eff at the same arm and timeframe. The history part counts only after item
+    # 278's feature-parity report passes for that arm's columns (gold_history_replay.parity[arm] = pass), and with the
+    # input count the sr-v4 card states (gold_history_replay.card_inputs), which then sets this cell's inputs.
+    history_from: gold_history_replay
+    # "arm/tf": {learn: admitted strategy rows, one per decision bar (deduped across icm-demo and icm-probe),
+    # judge: n_oos (OOS strategy rows, one per bar, forward only)} from the last run's detail counts, plus
+    # n_eff_judge: the judge n_eff measured by the card 2.2 method (quant Q4 on #534). n_oos is an upper bound on
+    # n_eff, so a cell whose n_oos meets A22 holds on the blocking N-EFF-JUDGE gap until n_eff_judge is recorded.
+    counts: {}
+    items: [SR-COUNT, SR-LIVE, SR-HIST]
+  gold_history_replay:
+    label: "Self-retrain per-arm history replay rows (Dukascopy 1m, PIT by the stored-bar convention, learn 2010-17), each pre-named arm at its own timeframe and 15m/1h/2h/4h/1d/1w. Training rows only: a SUFFICIENT history cell certifies training supply, never evidence (evidence comes only from the live forward rows, judged in gold_live)"
+    # replay-stage0 (quant (a) on #534): outcome-blind n_eff of rows whose decision AND label horizon end both fall
+    # before 2018-01-01, by the card 2.2 method (overlapping holds de-duplicated, grouped by arm, timeframe and bar);
+    # 0 K. A count that does not meet this definition is never recorded.
+    method: replay-stage0
+    windows: {learn: "2010-01..2017-12 (decision and horizon end before 2018-01-01)", judge: "none: training rows only, the live forward rows stay the only OOS rows"}
+    inputs: 40                      # the sr-v2 filter's inputs until the sr-v4 card (SR-V4) states its own count
+    card_inputs: null               # the sr-v4 card's input count; history counts toward gold_live only once set
+    parity: {}                      # arm -> pass once item 278's feature-parity report passes for that arm's columns
+    judged: false
+    source: "goldbot/research/history_replay.py; backlog 278 (sr-v4 card); ADR 0112"
+    # quant Q1 on #534: each arm's own timeframe first (Dukascopy 1m supports 1m and 5m), then the multi-tf set
+    arms:
+      RBR15: [15m, 1h, 2h, 4h, 1d, 1w]
+      F1A: [15m, 1h, 2h, 4h, 1d, 1w]
+      Z1P: [1m, 15m, 1h, 2h, 4h, 1d, 1w]
+      Z2P: [1m, 15m, 1h, 2h, 4h, 1d, 1w]
+      Z3D: [5m, 15m, 1h, 2h, 4h, 1d, 1w]
+      Z9D: [5m, 15m, 1h, 2h, 4h, 1d, 1w]
+      Z10D: [5m, 15m, 1h, 2h, 4h, 1d, 1w]
+      S1A: [5m, 15m, 1h, 2h, 4h, 1d, 1w]
+      S1B: [5m, 15m, 1h, 2h, 4h, 1d, 1w]
+      Z5P: [5m, 15m, 1h, 2h, 4h, 1d, 1w]
+    counts: {}                      # "arm/tf": {learn: replay-stage0 n_eff} once item 278 records it
+    items: [SR-HIST, SR-V4]
 items:
   D-13: {gap: "too few independent instruments x days: the binding constraint, not rows", plan: "pre-screen (scripts/research/d13_independent_rank.py): order candidates by info_learn = projected A/B learn days x (1 - Dimson rho^2), rho over lags -1/0/+1 of daily returns vs gold on learn 2010-17 only; judge columns reported, never used to sort or filter. Admission: scripts/research/measure_rho.py on learn, day-mean rho_u,inst vs gold, upper 95 % bound, max over PC1 and per-instrument sign, <= 0.2 in every hold bucket. Admitted instruments: pull Dukascopy 1m (bid+ask) back to 2003 where listed and grade under r11-v2.1; instruments with no independent reference in config/history_sources.yaml can reach C only (crypto, agri, rates): add a reference era or a quant ruling first", owner: "data-engineer; quant (references)", due: "2026-12-11", status: not started, risk: AT RISK}
   D-14: {gap: "HistData months graded C have no second source", plan: "pull Dukascopy for the same instrument-months and grade it (one source per instrument-minute, A16 precedence manifest picks the graded one)", owner: data-engineer, due: "2026-12-09", status: not started, risk: AT RISK}
@@ -102,6 +154,10 @@ items:
   D-5fx: {gap: "no dense labels for FX10 and metals/crosses", plan: "dense label factory, FX10 + metals/crosses (B close-to-close) Contract (quant C5, C6): every label starts at its row's decision_utc (entry = the first tradable 1m minute strictly after it, side-aware price); a 1d row's close-to-close label runs feature-day close to feature-day close (13:30 NY), never raw/daily 21:00 UTC bars; fs-v1 1d/1w rows do not describe the deployed 1d/1w arms until those decide on the same bar (or an arm-anchored grid is a new spec id); folds purge every training row whose [window_from_utc, label_end_utc] overlaps a test row's [decision_utc, label_end_utc] plus one label horizon of embargo (feature_store.purge), group_id counts n_eff only; labels persist LABEL_COST_COLS and take cost from decision_cost (#461), never r_mid - r. Tests: entry_utc > decision_utc for every row; a phase-5 copy of test rows in train is purged.", owner: data-engineer + implementer, due: "2026-12-16", status: "EURUSD 2010-17 labelled 2026-11-26 (dl-v1); 9 FX + metals/crosses next", risk: watch}
   D-5ie: {gap: "no dense labels for index and energy", plan: "dense label factory, index + energy (B close-to-close) Contract (quant C5, C6): every label starts at its row's decision_utc (entry = the first tradable 1m minute strictly after it, side-aware price); a 1d row's close-to-close label runs feature-day close to feature-day close (13:30 NY), never raw/daily 21:00 UTC bars; fs-v1 1d/1w rows do not describe the deployed 1d/1w arms until those decide on the same bar (or an arm-anchored grid is a new spec id); folds purge every training row whose [window_from_utc, label_end_utc] overlaps a test row's [decision_utc, label_end_utc] plus one label horizon of embargo (feature_store.purge), group_id counts n_eff only; labels persist LABEL_COST_COLS and take cost from decision_cost (#461), never r_mid - r. Tests: entry_utc > decision_utc for every row; a phase-5 copy of test rows in train is purged.", owner: data-engineer + implementer, due: "2026-12-21", status: not started, risk: watch}
   TF-2h: {gap: "2h has no bar rule: config.TF_SECONDS lacks it, resample_bars refuses it, so no 2h feature or label row can be built (the nightly snapshot's 2h quota can only error)", plan: "add 2h to config.TF_SECONDS / Timeframe with its engine tests (architect + trading-safety), then fs-v1 builds it with no change", owner: "data-engineer (raise), architect + implementer", due: "2026-12-04", status: found 2026-11-25, risk: AT RISK}
+  SR-COUNT: {gap: "the self-retrain's per-arm admitted strategy rows are not recorded in this contract", plan: "after each weekly run, copy each pre-named arm's admitted strategy-row count de-duplicated to one row per decision bar (across icm-demo and icm-probe; never control rows) and its n_oos (OOS strategy rows, one per bar) from the run detail `counts` (counts only, never a label value) into units.gold_live.counts and re-render", owner: data-engineer, due: "2026-12-01", status: not started, risk: watch}
+  SR-LIVE: {gap: "most live r2 labels (about 7,900 of 9,870 at the 2026-11-27 cutoff) were decided before NOMINAL_FROM 2026-11-15 and are inadmissible (ADR 0112)", plan: "backlog 277: pre-registered live-feed-only re-snapshot of the pre-floor decisions (a new view, not a looser threshold); a broker that passes moves into nominal_early_brokers in a new spec version", owner: "data-engineer + quant-reviewer", due: "2026-12-03", status: "proposed (card 2026-12-02, audit 2026-12-03)", risk: AT RISK}
+  SR-HIST: {gap: "live rows alone cannot reach 430 n_eff x 40 inputs (274 per-arm strategy rows in total at 2026-11-27): no history training rows per arm yet", plan: "backlog 278: history-replay rows per pre-named arm x tf (research/history_replay.py, Dukascopy 1m, PIT), training only, tagged source = history; outcome-blind replay-stage0 n_eff (decision and horizon end before 2018-01-01) at each arm's own timeframe and the multi-tf set, recorded in units.gold_history_replay.counts; counted toward gold_live only after the item 278 feature-parity report passes, at the sr-v4 card's inputs", owner: "data-engineer (rows) + research-director (sr-v4 card)", due: "2026-12-04", status: proposed, risk: AT RISK}
+  SR-V4: {gap: "no card states the input count the history-replay n_eff carries (40 sr-v2 inputs assumed)", plan: "backlog 278: quant-signed sr-v4 card states the inputs; the cells' requirement follows it", owner: "research-director + quant-reviewer", due: "2026-12-06", status: proposed, risk: watch}
 # per-timeframe items, added to every unit's cell at that tf
 tf_items:
   2h: [TF-2h]

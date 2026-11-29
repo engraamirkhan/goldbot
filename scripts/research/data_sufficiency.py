@@ -52,8 +52,9 @@ def render(cfg: dict[str, Any], certs: list[D.Certificate]) -> str:
     for c in certs:
         g = c.gaps[0] if c.gaps else None
         first = f"{g.item}: {g.gap} ({g.due})" if g else ""
+        judge = f"{n(c.n_eff_judge)} / {c.need_judge:,}" if c.need_judge else "n/a (training rows only)"
         lines.append(f"| {c.cell} | {c.method} | {c.verdict} | {c.projected} | {n(c.n_eff_learn)} / {c.need_train:,} | "
-                     f"{n(c.max_inputs)} | {n(c.n_eff_judge)} / {c.need_judge:,} | {first} |")
+                     f"{n(c.max_inputs)} | {judge} | {first} |")
     lines += ["", "## Data items (sr-v3 card 9a) and date risk", "",
               "| Item | Gap | Plan | Owner | Due | Status | Risk |", "|---|---|---|---|---|---|---|"]
     for k, d in {**cfg["items"], **cfg["other_items"]}.items():
