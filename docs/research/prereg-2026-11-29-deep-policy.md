@@ -558,7 +558,7 @@ or an edge claim.
 | `PRETEXT` | next bar only, at the window's own tf (close move and range) |
 | `ENC_TFS` | 1m, 5m, 15m, 30m, 1h, 4h, 1d (1w → 1d); no 2h |
 | `VIEWS` | native, 1h, 1d; 8 dims each → 24 |
-| `ENC_TRUNK` | seq1-v1: window 64, hidden 40, kernel 3, dilations 1..32, dropout 0.1, wd 1e-4, lr 1e-3, batch 512, patience 3, max 30 epochs |
+| `ENC_TRUNK` | seq1-v1: window 64, hidden 40, kernel 3, dilations 1..32, dropout 0.1, wd 1e-4, lr 1e-3, batch 512, patience 3, max 30 epochs. Validation: the latest `val_share` of corpus windows by decision time (row share), 1-day gap, windows starting after the last fit decision (changed from seq1-emb-v1's calendar span before any recorded fit, because of the 2006-09 hole; 0 K text amendment 2026-11-29, quant ruling 2 on #556). Each fold's `summary.json` reports the validation date range and the count per tf |
 | `FOLD_EMBARGO` | max(window × tf + the arm's longest hold, xl-v1's 2×H) |
 | `CORPUS_N` | 2,000,000 windows per fit, equal per (instrument, tf) cell, seed 20261129 |
 | `ENC_SEEDS` | seq1-v1's five; served = the first |
