@@ -291,7 +291,9 @@ def decide(eng: Engine, ex: Exploration, arm: Arm, s: Pending, candidate_id: str
     if (why := permitted(eng)) is not None:
         return None, why
     from goldbot.engine import exploration_cohort
-    if arm.spec.role != "learning" or arm.arm_id in exploration_cohort.members(ex):
+    if arm.spec.role != "learning":            # refused at load; again here (a row edited in memory, a stand-in)
+        return None, "dp_not_learning"
+    if arm.arm_id in exploration_cohort.members(ex):
         return None, "dp_in_cohort"
     heads: DpHeads | None = getattr(ex, "dp_heads", None)
     out: HeadOutput | None = None
@@ -328,8 +330,8 @@ def load_heads(path: Path, sha256: str, build: Callable[[bytes], DpHeads]) -> Dp
 
 def journal(rung: Rung | None) -> dict[str, Any]:
     """The candidate's ladder facts for its decision record (section 7: "Each level is logged as `fallback_level`")."""
-    if rung is None:
-        return {}
+    if rung is None:                          # refused before the ladder (off demo, not learning, cohort): never sent
+        return {"dp_propensity": 0.0}
     return {"fallback_level": rung.fallback_level, "dp_propensity": rung.propensity, "size_scale": rung.size_scale,
             "template": rung.template, "dp_explored": rung.explored, "spec_version": SPEC_VERSION,
             **({"model_version": rung.model_version} if rung.model_version else {})}

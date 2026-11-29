@@ -515,3 +515,128 @@ def test_dp_template0_until_xl_signed(tmp_path, monkeypatch):
     assert row["template"] == 0
     [tr] = [t for t in eng.open.values() if t.agent_id == exploration.PREFIX + DP]
     assert tr.sl == pytest.approx(tick.ask - 5.0, abs=0.01) and tr.tp == pytest.approx(tick.ask + 10.0, abs=0.01)
+
+
+# ---------------------------------------------------------------------------------------------- quant (comment 7255018168)
+def _obs_mu(tmp_path: Path, arm_id: str) -> list[tuple[int, float]]:
+    """(taken, mu) of each candidate row of `arm_id` in exploration_obs."""
+    import sqlite3
+    with exploration.ledger_db(str(tmp_path)).connection() as conn:
+        conn.row_factory = sqlite3.Row
+        return [(int(r["taken"]), float(r["mu"])) for r in
+                conn.execute("SELECT taken, mu FROM exploration_obs WHERE arm_id = ?", (arm_id,))]
+
+
+def _dp_rows(eng: Any) -> list[dict]:
+    return [d for d in eng.decisions if d.get("arm") == DP and "dp_propensity" in d
+            and str(d.get("action", "")).startswith(("exploration:", "exploration_refused:"))]
+
+
+REJECT = HeadOutput(keep=False, size_scale=0.5, model_version="dp-v1-test")
+
+
+@pytest.mark.parametrize("case, heads, u, taken, mu", [
+    ("kept", _Heads(KEEP), 0.5, 1, 1.0),
+    ("rejected", _Heads(REJECT), 0.5, 0, exit_policy.EXPLORE_P),
+    ("explored", _Heads(REJECT), 0.05, 1, exit_policy.EXPLORE_P),
+    ("failed_closed", None, 0.0, 0, 0.0),
+    ("off_demo", _Heads(KEEP), 0.0, 0, 0.0),
+    ("cohort", _Heads(KEEP), 0.0, 0, 0.0),
+])
+def test_dp_candidate_mu(tmp_path, monkeypatch, case, heads, u, taken, mu):
+    """Quant: each DP candidate's recorded mu is its propensity (1.0 kept, EXPLORE_P rejected whether or not the
+    explore draw sent it, 0 when the ladder failed closed, off demo or for a cohort arm), and equals the
+    `dp_propensity` its decision record journals."""
+    monkeypatch.setattr(exit_policy, "explore_u", lambda cid: u)
+    if case == "off_demo":
+        monkeypatch.setattr(exploration.cost_probe, "_terminal_trade_mode", lambda e: "real")
+    eng, pb = _dp_engine(tmp_path, [_dp_arm()], heads=heads)
+    if case == "cohort":
+        assert eng.exploration is not None
+        eng.exploration.cohort = frozenset({DP})
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    [(got_taken, got_mu)] = _obs_mu(tmp_path, DP)
+    assert got_taken == taken and got_mu == pytest.approx(mu), eng.decisions
+    [row] = _dp_rows(eng)
+    assert row["dp_propensity"] == pytest.approx(got_mu)
+
+
+def test_dp_evidence_class(tmp_path, monkeypatch):
+    """Quant: a kept DP fill is `model_kept`, an explored one `explore_sample` (both NOT_EDGE_EVIDENCE); neither is
+    ever the arm's role class (`learning`)."""
+    from goldbot.research.evidence_exclusions import NOT_EDGE_EVIDENCE
+    got: dict[str, str] = {}
+    for case, heads, u in (("kept", _Heads(KEEP), 0.5), ("explored", _Heads(REJECT), 0.05)):
+        monkeypatch.setattr(exit_policy, "explore_u", lambda cid, u=u: u)
+        eng, pb = _dp_engine(tmp_path / case, [_dp_arm()], heads=heads)
+        exploration.on_pass(eng, _at(eng, pb, CLOSE))
+        [rec] = [r for r in exploration.trades(str(tmp_path / case), "icm-probe") if r.arm_id == DP]
+        got[case] = str(rec.evidence_class)
+    assert got == {"kept": "model_kept", "explored": "explore_sample"}
+    assert set(got.values()) <= set(NOT_EDGE_EVIDENCE) and "learning" not in got.values()
+
+
+def test_dp_arm_not_sr_v2_gateable(tmp_path, monkeypatch):
+    """Quant: a DP arm's entries are the deep policy's alone: `arm_gateable` is False, `gate_eligible_arms` leaves it
+    out (a plain learning arm beside it stays in), and the sr-v2 gate is never called for it in `_send`."""
+    from types import SimpleNamespace
+
+    from goldbot.engine import shadow_scoring
+    dp, plain = _dp_arm(), _learn(OTHER)
+    assert not shadow_scoring.arm_gateable(dp) and shadow_scoring.arm_gateable(plain)
+    cfg = ExplorationConfig(enabled=True, pots={"intraday": Pot(gbp=48, max_open=8)}, arms=(dp, plain))
+    monkeypatch.setattr(exploration, "config_for", lambda acc: cfg)
+    acc = SimpleNamespace(enabled=True, model_gate=True, mode="demo", exploration=SimpleNamespace(enabled=True),
+                          broker="icm")
+    assert shadow_scoring.gate_eligible_arms([acc]) == {"icm": frozenset({OTHER})}
+    called: list[str] = []
+    monkeypatch.setattr(shadow_scoring, "gate", lambda eng, ex, arm, s, pid: called.append(arm.arm_id))
+    monkeypatch.setattr(shadow_scoring, "gate_waits", lambda *a: False)    # no vector wait: L1 reaches the gate
+    eng, pb = _dp_engine(tmp_path, [dp, plain], heads=_Heads(KEEP))
+    eng.cfg.model_gate = True
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    assert OTHER in called and DP not in called
+    assert _dp_sent(eng)
+
+
+@pytest.mark.parametrize("growth, realised, note", [(True, 1 / 3, ""), (False, 1.0, "min_lot_noop")])
+def test_dp_realised_f_journalled(tmp_path, growth, realised, note):
+    """G1 / quant: every DP order journals exactly one `exploration_dp_size` row whose realised f is the gate's own
+    (`GateDecision.size_scale`, after the lot rounding, not the asked 0.5): a growth-sized order the gate sizes at
+    0.03 lots, scaled to 0.01 (0.015 floored to the step: realised 1/3), and a minimum-lot order where f is a no-op."""
+    eng, pb = _dp_engine(tmp_path, [_dp_arm()], heads=_Heads(KEEP))
+    if growth:
+        eng.gate.limits = eng.gate.limits.model_copy(update={"growth_arms": frozenset({DP})})
+    seen: list[Any] = []
+    check = eng.gate.check
+
+    def spy(intent: Intent, *a: Any, **k: Any) -> Any:
+        gd = check(intent, *a, **k)
+        if intent.arm_id == DP:
+            seen.append((gd, check(intent.model_copy(update={"size_scale": None}), *a, **k)))
+        return gd
+
+    eng.gate.check = spy
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    [(gd, unscaled)] = seen
+    assert gd.allowed and unscaled.allowed, gd.reasons
+    [row] = [d for d in eng.decisions if d.get("action") == "exploration_dp_size"]
+    assert row["realised_f"] == gd.size_scale == pytest.approx(realised) and row["note"] == note == gd.size_scale_note
+    assert row["lots"] == gd.lots and gd.size_scale == pytest.approx(gd.lots / unscaled.lots)
+    assert (unscaled.lots > 0.01 + 1e-9) is growth
+
+
+def test_a_dp_arm_that_is_not_learning_logs_dp_not_learning(tmp_path):
+    """Trading-safety LOW 1 on #554: a DP arm that is not learning class (refused at load; here forced in memory) is
+    refused `dp_not_learning`, never mislabelled `dp_in_cohort`."""
+    eng, pb = _dp_engine(tmp_path, [_dp_arm()], heads=_Heads(KEEP))
+    _at(eng, pb, CLOSE)
+    ex = eng.exploration
+    assert ex is not None
+    arm = ex.arms[DP]
+    strategy = arm.model_copy(update={"spec": arm.spec.model_copy(update={"role": "strategy"})})
+    s = exploration.Pending(arm_id=DP, side=1, bar_ts=CLOSE, stop_usd=5.0, target_usd=10.0, hold_bars=4)
+    assert exit_policy.decide(eng, ex, strategy, s, "cid") == (None, "dp_not_learning")
+    assert exit_policy.decide(eng, ex, arm, s, "cid")[1] is None
+    ex.cohort = frozenset({DP})
+    assert exit_policy.decide(eng, ex, arm, s, "cid") == (None, "dp_in_cohort")
