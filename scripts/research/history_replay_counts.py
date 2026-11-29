@@ -182,8 +182,8 @@ def cell_rows(window: str, arm_id: str, tf: str, b1: pd.DataFrame, db: pd.DataFr
 
 def concat_rows(frames: list[pd.DataFrame]) -> pd.DataFrame:
     """The cells' rows in one frame; an empty ROW_COLS frame when every cell is empty or errored."""
-    kept = [r for r in frames if len(r)]
-    return pd.concat(kept, ignore_index=True) if kept else pd.DataFrame(columns=list(ROW_COLS))
+    from goldbot.research.history_rows import concat_rows as concat
+    return concat(frames, ROW_COLS)
 
 
 # ---------------------------------------------------------------------------------------------- the run

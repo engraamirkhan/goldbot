@@ -149,7 +149,7 @@ def engine_rows(minutes: pd.DataFrame, tf: str, decisions: pd.DatetimeIndex) -> 
     """The engine's sr-v2 row at each distinct decision: minutes counted from max(visible_at, available_utc) (a
     revised minute from its write time), the last ENGINE_MINUTES of them. One row per decision, in time order."""
     dec = pd.DatetimeIndex(pd.to_datetime(pd.Series(decisions), utc=True)).unique().sort_values()
-    cols = ["decision_utc", "available_utc_max", "memory_from_utc", *sr.FEATURES]
+    cols = ["decision_utc", "available_utc_max", "memory_from_utc", "memory_minutes", *sr.FEATURES]
     if not len(dec):
         return pd.DataFrame(columns=cols)
     m = minutes.sort_values("ts_utc", kind="stable").reset_index(drop=True)
@@ -164,8 +164,10 @@ def engine_rows(minutes: pd.DataFrame, tf: str, decisions: pd.DatetimeIndex) -> 
         r = engine_row(seen, tf, at) or {}
         if r and pd.Timestamp(r["available_utc_max"]) > at:
             raise ValueError(f"look-ahead: a feature bar available at {r['available_utc_max']} > {at}")
-        rows.append({"decision_utc": at, **{c: r.get(c) for c in cols[1:]}})
+        rows.append({"decision_utc": at, **{c: r.get(c) for c in cols[1:]},
+                     "memory_minutes": min(len(seen), fsnap.ENGINE_MINUTES)})
     out = pd.DataFrame(rows, columns=cols)
+    out["memory_minutes"] = out["memory_minutes"].astype(np.int64)
     for c in sr.FEATURES:
         out[c] = pd.to_numeric(out[c], errors="coerce").astype(float)
     return out
@@ -173,6 +175,37 @@ def engine_rows(minutes: pd.DataFrame, tf: str, decisions: pd.DatetimeIndex) -> 
 
 def engine_feature_version() -> str:
     return feature_version(list(DECISION_FEATURES))
+
+
+def memory_of(minutes: pd.DataFrame, decisions: pd.Series | pd.DatetimeIndex) -> pd.DataFrame:
+    """Per decision, the engine memory a row was built from: `memory_minutes` (minutes available at the decision,
+    at most ENGINE_MINUTES) and `memory_from_utc` (the first of them), the same rule as `engine_rows`."""
+    m = minutes.sort_values("ts_utc", kind="stable").reset_index(drop=True)
+    eff = _effective_ns(m)
+    if not bool(np.all(np.diff(eff) >= 0)):
+        raise ValueError("memory_of needs minutes whose availability rises with time (history minutes)")
+    dec = utc_index(pd.Series(decisions))
+    seen = np.searchsorted(eff, epoch_ns(dec), side="right")
+    n = np.minimum(seen, fsnap.ENGINE_MINUTES).astype(np.int64)
+    ts_ns = epoch_ns(utc_index(m["ts_utc"])) if len(m) else np.zeros(1, np.int64)
+    first = ts_ns[np.clip(seen - n, 0, max(len(m) - 1, 0))]
+    start = np.where(n > 0, first, np.iinfo(np.int64).min)             # int64 min is NaT
+    return pd.DataFrame({"memory_minutes": n, "memory_from_utc": pd.to_datetime(start, utc=True)})
+
+
+def drop_short_memory(rows: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
+    """Rows built from a full ENGINE_MINUTES memory only (the engine never serves a shorter one: the learn bars are
+    read with no warm-up, so the first weeks of 2010 are short); the count dropped per "arm|tf"."""
+    short = rows["memory_minutes"].to_numpy(np.int64) < fsnap.ENGINE_MINUTES
+    dropped = rows[short].groupby(["arm", "tf"]).size() if short.any() else pd.Series(dtype=int)
+    return (rows[~short].reset_index(drop=True),
+            {f"{a}|{t}": int(n) for a, t, n in dropped.reset_index().itertuples(index=False)})
+
+
+def concat_rows(frames: list[pd.DataFrame], columns: list[str] | tuple[str, ...]) -> pd.DataFrame:
+    """`frames` in one frame; an empty frame with `columns` when every one is empty."""
+    kept = [r for r in frames if len(r)]
+    return pd.concat(kept, ignore_index=True) if kept else pd.DataFrame(columns=list(columns))
 
 
 # ---------------------------------------------------------------------------------------------- r2 labels
@@ -437,4 +470,4 @@ def load_history_rows(rows_dir: Path | str, *, broker: str, parity: Path | str, 
 
 __all__ = ["COST_MODEL_VERSION", "INPUTS_38", "LEARN_FROM", "PARITY_SPEC", "SEAL", "SOURCE", "STRUCTURAL_NAN",
            "HistoryCosts", "WindowBreach", "assert_sealed", "engine_feature_version", "engine_row", "engine_rows",
-           "label_bars", "label_rows", "arm_order", "arm_parity", "card_inputs", "passing_at_all_brokers", "load_history_rows", "parity_stats", "passing_columns", "write_rows"]
+           "label_bars", "label_rows", "arm_order", "arm_parity", "card_inputs", "concat_rows", "drop_short_memory", "memory_of", "passing_at_all_brokers", "load_history_rows", "parity_stats", "passing_columns", "write_rows"]

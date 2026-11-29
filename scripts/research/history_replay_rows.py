@@ -168,7 +168,7 @@ def build(phase: str, a: argparse.Namespace) -> None:
         r = candidate_rows(arm, tf, b1, dbs[tf], blackout)
         print(f"{phase} {arm} {tf}: {len(r)} candidates", flush=True)
         frames.append(r)
-    rows = pd.concat([f for f in frames if len(f)], ignore_index=True)
+    rows = HR.concat_rows(frames, HR.ROW_COLS)
     keys: dict[str, set[int]] = {}
     for tf_key, g in rows.groupby("tf"):
         keys[str(tf_key)] = set(epoch_ns(utc_index(g["decision_utc"])).tolist())
@@ -182,12 +182,14 @@ def build(phase: str, a: argparse.Namespace) -> None:
     feats["decision_utc"] = pd.to_datetime(feats["decision_utc"], utc=True).astype("datetime64[ns, UTC]")
     rows["decision_utc"] = pd.to_datetime(rows["decision_utc"], utc=True).astype("datetime64[ns, UTC]")
     full = rows.merge(lab, on="candidate_id", how="inner").merge(
-        feats.drop(columns=["memory_from_utc"]), on=["tf", "decision_utc"], how="left", validate="many_to_one")
+        feats, on=["tf", "decision_utc"], how="left", validate="many_to_one")
     unresolved = rows.groupby(["arm", "tf"]).size().sub(full.groupby(["arm", "tf"]).size(), fill_value=0)
+    full, short = HR.drop_short_memory(full)     # code review LOW 2 on #542: never a memory the engine cannot serve
     full = full.sort_values(["arm", "tf", "decision_utc", "candidate_id"]).reset_index(drop=True)
     for c in sr.FEATURES:
         full[c] = full[c].astype("float64")
     full["available_utc_max"] = pd.to_datetime(full["available_utc_max"], utc=True)
+    full["memory_from_utc"] = pd.to_datetime(full["memory_from_utc"], utc=True)
     HR.assert_sealed(full)
     per_arm = {}
     for key, g in full.groupby(["arm", "tf"]):
@@ -197,6 +199,7 @@ def build(phase: str, a: argparse.Namespace) -> None:
                                   "candidates": int(len(rows[(rows["arm"] == arm_k) & (rows["tf"] == tf_k)])),
                                   "full_39_share": round(float(g[list(sr.FEATURES)].notna().all(axis=1).mean()), 4),
                                   "full_37_share": round(float(g[list(ARM_COLUMNS)].notna().all(axis=1).mean()), 4),
+                                  "short_memory_dropped": short.get(f"{arm_k}|{tf_k}", 0),
                                   "card_inputs": HR.card_inputs(arm_k)}
     meta = {"phase": phase, "window": "learn", "built_utc": str(pd.Timestamp.now(tz="UTC")),
             "git_head": os.popen(f"git -C {ROOT} rev-parse HEAD").read().strip(),
@@ -204,10 +207,45 @@ def build(phase: str, a: argparse.Namespace) -> None:
             "cost_priors": {"prior_usd": costs.prior_usd, "commission_rt_per_oz": costs.commission_rt_per_oz,
                             "markup_pct": [costs.markup_long_pct, costs.markup_short_pct], "swap_rate": "FRED DTB3 "
                             "as of session-day start (available_utc)", "server_tz": costs.server_tz},
-            "validated_vs_features_at": check, "cells": per_arm,
+            "validated_vs_features_at": check, "cells": per_arm, "short_memory_dropped": short,
+            "memory_rule": "rows whose engine memory holds fewer than ENGINE_MINUTES minutes are dropped (no warm-up "
+                           "is read from test_old)",
             "card_inputs_rule": "sr-v4 card rev 3 R4: frozen c + 1 (intercept), never 0"}
     HR.write_rows(full, out, name=f"rows_{phase}", meta=meta)
     print(json.dumps({k: (v["rows"], v["full_37_share"]) for k, v in per_arm.items()}), flush=True)
+
+
+def trim(a: argparse.Namespace) -> None:
+    """Apply the memory rule (`history_rows.drop_short_memory`) to rows files built before it: memory recomputed from
+    the learn minutes (`history_rows.memory_of`, the rule `engine_rows` uses), short rows dropped, the file and its
+    manifest rewritten (sha256 new, counts per arm x tf, `short_memory_dropped`). Features and labels are unchanged."""
+    out = Path(a.out)
+    b1 = W.read_window_bars(Path(a.bars), "learn", warmup_days=0)
+    holdout_guard.refuse(b1, what="history-row bars")
+    minutes = H.history_minutes(b1)
+    for name in ("rows_native", "rows_variants"):
+        p = out / f"{name}.parquet"
+        if not p.exists():
+            continue
+        meta = json.loads((out / f"{name}.json").read_text())
+        rows = pd.read_parquet(p)
+        mem = HR.memory_of(minutes, utc_index(rows["decision_utc"]))
+        rows["memory_from_utc"] = mem["memory_from_utc"].to_numpy()
+        rows["memory_minutes"] = mem["memory_minutes"].to_numpy()
+        kept, short = HR.drop_short_memory(rows)
+        for key, cell in meta.get("cells", {}).items():
+            arm_k, tf_k = key.split("|")
+            g = kept[(kept["arm"] == arm_k) & (kept["tf"] == tf_k)]
+            cell.update(short_memory_dropped=short.get(key, 0), rows=len(g), days=int(g["session_day"].nunique()),
+                        full_39_share=round(float(g[list(sr.FEATURES)].notna().all(axis=1).mean()), 4) if len(g) else 0.0,
+                        full_37_share=round(float(g[list(ARM_COLUMNS)].notna().all(axis=1).mean()), 4) if len(g) else 0.0)
+        keep = {k: v for k, v in meta.items() if k not in ("file", "sha256", "rows", "counts", "source", "seal",
+                                                            "cost_model", "replay_version", "structural_nan")}
+        keep.update(short_memory_dropped=short, trimmed_utc=str(pd.Timestamp.now(tz="UTC")),
+                    memory_rule="rows whose engine memory holds fewer than ENGINE_MINUTES minutes are dropped (no "
+                                "warm-up is read from test_old)")
+        HR.write_rows(kept, out, name=name, meta=keep)
+        print(f"{name}: {len(rows)} -> {len(kept)} rows; dropped {short}", flush=True)
 
 
 def _broker_minutes(raw: Path, account: str) -> pd.DataFrame:
@@ -267,6 +305,8 @@ def verdict(a: argparse.Namespace) -> None:
             fd = pd.read_parquet(keep / f"{broker}_{tf}_dukascopy.parquet")
             fb = pd.read_parquet(keep / f"{broker}_{tf}_broker.parquet")
             report["brokers"][broker][tf] = HR.parity_stats(fd, fb, list(sr.FEATURES))
+            if len(fd) < a.sample:          # fewer common decision closes in the window than the sample asked for
+                report.setdefault("short_sample", {}).setdefault(broker, {})[tf] = len(fd)
             n_pass = sum(s["pass"] for s in report["brokers"][broker][tf].values())
             print(f"parity {broker} {tf}: {n_pass}/{len(sr.FEATURES)} columns pass", flush=True)
     report["arms"] = {arm: HR.arm_order(report, arm, native_tf(arm)) for arm in ARMS if arm in HR.CARD_C}
@@ -317,7 +357,7 @@ def _ref_job(job: tuple[str, list[int]]) -> pd.DataFrame:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("phase", choices=("native", "variants", "parity", "verdict", "oracle"))
+    ap.add_argument("phase", choices=("native", "variants", "parity", "verdict", "oracle", "trim"))
     ap.add_argument("--bars", default=str(ROOT / "raw"))
     ap.add_argument("--calendar", default=None)
     ap.add_argument("--out", default=str(Path.home() / "tmp" / "hr-rows-1129"))
@@ -326,8 +366,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--record", default=None, help="parity: also write the report here (the recorded artifact)")
     ap.add_argument("--oracle-n", type=int, default=2000)
     a = ap.parse_args(argv)
-    if a.phase in ("parity", "verdict", "oracle"):
-        {"parity": parity, "verdict": verdict, "oracle": oracle}[a.phase](a)
+    if a.phase in ("parity", "verdict", "oracle", "trim"):
+        {"parity": parity, "verdict": verdict, "oracle": oracle, "trim": trim}[a.phase](a)
     else:
         build(a.phase, a)
     return 0
