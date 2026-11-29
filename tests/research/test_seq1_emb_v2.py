@@ -282,6 +282,28 @@ def test_the_fit_is_reproducible_and_a_resumed_fit_gives_the_same_bytes(tmp_path
         V.fit(_corpus(seed=3), seed=5, spec=FAST, ckpt=ck)         # another corpus never resumes this one
 
 
+class _Planted:                                                     # an arbitrary object a pickle could carry
+    def __reduce__(self):
+        return (print, ("planted",))
+
+
+@needs_torch
+def test_a_checkpoint_resumes_under_weights_only_and_a_planted_object_is_refused(tmp_path):
+    """Security LOW on #556: resume reads the checkpoint with torch.load(weights_only=True)."""
+    torch = S.torch_module()
+    c = _corpus()
+    a = V.fit(c, seed=5, spec=FAST)
+    one = FAST.model_copy(update={"base": FAST.base.model_copy(update={"max_epochs": 1})})
+    ck = tmp_path / "w.ckpt"
+    V.fit(c, seed=5, spec=one, ckpt=ck)
+    d = torch.load(ck, weights_only=True)                          # the checkpoint is weights-only loadable
+    assert {"net", "opt", "torch_rng", "np_rng", "best", "epoch"} <= set(d)
+    assert V.fit(c, seed=5, spec=FAST, ckpt=ck).sha256 == a.sha256   # and resumes to the same bytes
+    torch.save({**d, "best": _Planted()}, ck)
+    with pytest.raises(Exception, match="(?i)weights.only|unpickl|global"):
+        V.fit(c, seed=5, spec=FAST, ckpt=ck)
+
+
 @needs_torch
 def test_the_fit_pauses_while_free_disk_is_below_15_gib(tmp_path):
     free = iter([10 * 2 ** 30, 12 * 2 ** 30] + [40 * 2 ** 30] * 100)

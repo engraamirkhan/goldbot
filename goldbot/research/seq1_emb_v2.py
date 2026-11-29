@@ -709,7 +709,7 @@ def fit(c: Corpus, *, seed: int, spec: E.EmbedSpec = SPEC, ckpt: Path | None = N
         best: tuple[float, int, tuple[list[str], list[tuple[int, ...]], bytes]] | None = None
         since, start, done = 0, 1, False
         if ckpt is not None and Path(ckpt).exists():
-            ck = torch.load(ckpt, weights_only=False)
+            ck = torch.load(ckpt, weights_only=True)      # plain tensors, dicts, ints, bytes only (security LOW on #556)
             if not _same_run(ck, spec, seed, csha):
                 raise ValueError(f"checkpoint {ckpt} belongs to another spec, seed or corpus: refused (delete it to "
                                  "start over)")
