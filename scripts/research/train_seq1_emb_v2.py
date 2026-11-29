@@ -32,7 +32,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 RAW = Path.home() / "myproject" / "goldbot" / "raw"
-SMOKE = {"members": "XAUUSD,EURUSD,XAGUSD", "years": "2004-2005,2010-2011", "corpus_n": 20_000, "folds": "2011",
+SMOKE: dict[str, Any] = {"members": "XAUUSD,EURUSD,XAGUSD", "years": "2004-2005,2010-2011", "corpus_n": 20_000, "folds": "2011",
          "max_epochs": 2, "pca_n": 4_000, "oof_n": 5_000}
 
 
@@ -67,9 +67,20 @@ def parser() -> argparse.ArgumentParser:
 
 
 # ---------------------------------------------------------------------------------------------- ADR 0113 C1 guards
-def ci_local_running() -> bool:
-    r = subprocess.run(["pgrep", "-f", "ci_local.sh"], capture_output=True, text=True)
-    return bool(r.stdout.strip())
+def ci_local_running(ps_lines: list[str] | None = None) -> bool:
+    """A process whose program is scripts/ci_local.sh, or a shell running it (not any process that merely mentions
+    the name in its arguments, e.g. an agent prompt)."""
+    if ps_lines is None:
+        ps_lines = subprocess.run(["ps", "-axo", "args="], capture_output=True, text=True).stdout.splitlines()
+    for line in ps_lines:
+        argv = line.split()
+        if not argv:
+            continue
+        prog = argv[0].rsplit("/", 1)[-1]
+        if prog == "ci_local.sh" or (prog in {"bash", "sh", "zsh"} and len(argv) > 1
+                                     and argv[1].rsplit("/", 1)[-1] == "ci_local.sh"):
+            return True
+    return False
 
 
 def caffeinate() -> subprocess.Popen[bytes] | None:
@@ -208,12 +219,13 @@ def leak_checks(raw: Path, n: int, say_: Any) -> dict[str, Any]:
     for tf in ("1m", "5m", "15m"):
         vis = full[tf].vis
         cand = np.flatnonzero(vis > vis[0] + pd.Timedelta(days=100).value)[:-2000]
-        entries = vis[rng.choice(cand, n, replace=True)]
         horizon = 2 * H_BY_TF[tf] * 10 ** 9
-        closes = []
-        for e in entries:                                            # a random in-trade bar close within 2 x H
+        closes: list[int] = []
+        while len(closes) < n:                                       # a random in-trade bar close within 2 x H
+            e = vis[rng.choice(cand)]
             j = np.flatnonzero((vis > e) & (vis <= e + horizon))
-            closes.append(vis[rng.choice(j)])
+            if len(j):                                               # an entry before a weekend may see no bar
+                closes.append(int(vis[rng.choice(j)]))
         out[f"in_trade_{tf}"] = {"n": len(closes), "mismatches": check(tf, np.sort(np.array(closes)))}
         say_(f"truncation in trade {tf}: {out[f'in_trade_{tf}']}")
     out["wall_s"] = round(time.perf_counter() - t0, 1)
@@ -352,7 +364,7 @@ def main(argv: list[str] | None = None) -> int:
     tiers = V.load_tiers(Path(a.tiers))
     summary: dict[str, Any] = {"smoke": a.smoke, "folds": {}}
     try:
-        if a.smoke:
+        if a.smoke and a.leak_n > 0:
             summary["leak_checks"] = leak_checks(Path(a.raw), a.leak_n, say)
         for fold in [f.strip() for f in a.folds.split(",")]:
             r = run_fold(fold, a, members, years, spec, tiers, disk)

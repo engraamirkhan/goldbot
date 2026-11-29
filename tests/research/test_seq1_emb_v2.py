@@ -320,3 +320,15 @@ def test_pca_is_label_free_standardised_signed_and_sha_pinned():
         V.load_pca(json.dumps(bad))
     comp = np.asarray(p.components)
     assert (comp[np.arange(24), np.abs(comp).argmax(axis=1)] > 0).all()   # the sign rule: largest loading positive
+
+
+def test_the_inner_split_is_a_time_split_by_row_share_across_the_2006_2009_hole():
+    c = _corpus()
+    old = c.take(np.arange(20))
+    shift = pd.Timestamp("2011-01-03", tz="UTC").value - pd.Timestamp("2004-06-01", tz="UTC").value
+    old = V.Corpus(old.X5, old.tf_code, old.cell, old.decision_ns - shift, old.window_from_ns - shift)
+    both = V.Corpus.concat([old, c])
+    fit_ix, val_ix = V.inner_split(both)
+    assert len(fit_ix) >= 0.7 * len(both) and len(val_ix) >= 0.1 * len(both)
+    assert both.decision_ns[fit_ix].max() + pd.Timedelta(days=1).value <= both.decision_ns[val_ix].min()
+    assert (both.window_from_ns[val_ix] >= both.decision_ns[fit_ix].max()).all()

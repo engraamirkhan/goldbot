@@ -606,11 +606,13 @@ class DiskGuard:
 
 
 def inner_split(c: Corpus, spec: E.EmbedSpec = SPEC) -> tuple[np.ndarray, np.ndarray]:
-    """(fit idx, validation idx): validation = decisions in the last `val_share` of the corpus' time span; fit rows
-    decide at least 1 day before it (`windows.label_embargo` of a zero hold); a validation window starts at or after
-    the last fit decision (quant 8 on #489, as `seq1_embed.embed_split`)."""
+    """(fit idx, validation idx), split by time: validation = the latest `val_share` of the corpus windows by
+    decision time (a share of rows, not of the calendar span: the corpus has a 2006-2009 hole and thin early tiers, so
+    a calendar cut can leave almost nothing to fit); fit rows decide at least 1 day before the cut
+    (`windows.label_embargo` of a zero hold); a validation window starts at or after the last fit decision (quant 8 on
+    #489, as `seq1_embed.embed_split`)."""
     d = c.decision_ns
-    at = int(d.min() + (d.max() - d.min()) * (1 - spec.base.val_share))
+    at = int(np.sort(d)[min(len(d) - 1, int(len(d) * (1 - spec.base.val_share)))])
     fit = d + pd.Timedelta(days=1).value <= at
     val = d >= at
     if fit.any():
