@@ -22,9 +22,11 @@ to admission can bring the raw share to 50 % before the 2026-11-29 run.
 1. The funnel (`self_retrain.load_rows`, every run's detail and per-timeframe cells) splits the labels with no
    admitted snapshot into `pre_nominal_from`, `no_snapshot` and `snapshot_failed`. It also records `admissible` =
    labels - capped_day - open_horizon - pre_nominal_from. Each label sits in exactly one bucket.
-2. Health's label-use WARN (MIN_LABEL_USE 50 %) is judged on admissible labels whenever the run recorded them. Every
-   reason still prints the raw share and the `pre_nominal_from` count, so the excluded stock is never hidden. A run
-   recorded before this change is judged on all its labels, as before.
+2. Health's label-use WARN (MIN_LABEL_USE 50 %) is judged per broker (one broker never masks another), on that
+   broker's admissible labels whenever its run recorded them. A broker with labels but 0 admissible WARNs
+   ("0 admissible labels of N"). Every reason, OK or WARN, prints each broker's raw share, its `pre_nominal_from`
+   count and its strategy-row use apart from control rows (`strategy_admissible`, `strategy_with_features`), so the
+   excluded stock is never hidden. A run recorded before this change is judged on all its labels, as before.
 3. The floor itself does not change. Admission is not loosened.
 4. `scripts/research/self_retrain_coverage.py` gives the per-label census (account, role, timeframe, week, strategy
    arm). It reads a copy of aux.db taken through the backup API from a read-only connection. It reads counts only,
@@ -37,10 +39,20 @@ to admission can bring the raw share to 50 % before the 2026-11-29 run.
   2026-11-27 (RB15 146). The sufficiency contract asks for 430 n_eff per input, which is 17,200 for 40 inputs.
   Even with full coverage, sr-v2 stays far below that. The free routes are tracked as backlog items, each with an
   owner and a date:
-  - a separately pre-registered live-feed-only re-snapshot of the pre-floor decisions (a new view, not a looser
-    threshold);
-  - history-replay training rows for the pre-named arms (Dukascopy, PIT by the stored-bar convention, already
-    built in `research/history_replay.py`);
+  - item 277: a separately pre-registered live-feed-only re-snapshot of the pre-floor decisions. It is the engine's
+    information set, a new estimand, not a looser threshold. It needs both R' (Wilson 95 % upper bound <= 0.5 %)
+    and S' (<= 5 %) per broker. Admission is per candidate: every minute in the window is rank 0, with no catch-up
+    burst. The sample includes engine-restart days. The pre-registration has a new seed, a sample disjoint from
+    11-25 and 0 K, under spec sr-v3.1;
+  - item 278: history-replay training rows for the pre-named arms (Dukascopy, already built in
+    `research/history_replay.py`). Conditions:
+    - the learn window 2010-17 only, asserted on the decision and the horizon end; confirm, test_old and the
+      holdout stay sealed;
+    - an r2 relabel with full costs, tagged by `cost_model_version`;
+    - Dukascopy-vs-broker feature parity, with a failing column dropped or refused through `serve_ready`;
+    - a truncation test at 15m-1w;
+    - cross-fitted calibration, with only live forward rows as evidence;
+    - each per-arm fit is a registry trial;
   - the live-label and history-replay cells in `config/data/sufficiency.yaml`.
 - What would change this decision: a pre-registered audit that passes for a view of the old decisions. That would
   move `NOMINAL_FROM` earlier for that broker, and the funnel and health would read it with no code change.

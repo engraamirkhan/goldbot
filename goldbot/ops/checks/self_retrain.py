@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pandas as pd
 
@@ -71,13 +71,14 @@ def check_self_retrain(ctx: HealthContext) -> Check | None:
         head = f"next slot {schedule_of(sch).next_slot(ctx.now):%Y-%m-%d %H:%M} UTC; "
     extra = (extra_warnings(runs, max_late_h=float(sch.max_late_hours) if sch is not None else 6.0, now=ctx.now)
              if enabled else [])
+    use = label_use(runs) if enabled else ""      # ADR 0112 decision 2: both branches (quant C3 on #533)
     if extra:          # dated (SRE review of #456 M4): the run they come from, so a stale WARN reads as one
         run = pd.Timestamp(max(int(r["run_ns"]) for r in runs), unit="ns", tz="UTC")
         return Check(name=NAME, status="warn",
-                     reason=(head + f"run of {run:%Y-%m-%d}: " + "; ".join(extra) + f"; {reason}")[:900])
-    use = label_use(runs) if enabled and _label_counts(runs)[2] else ""
+                     reason=(head + f"run of {run:%Y-%m-%d}: " + "; ".join(extra) + f"; {reason}"
+                             + (f"; {use}" if use else ""))[:1200])
     return Check(name=NAME, status="ok" if status == "ok" else "warn",
-                 reason=(head + reason + (f"; {use}" if use else ""))[:900])
+                 reason=(head + reason + (f"; {use}" if use else ""))[:1200])
 
 
 def _counts(run: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -89,29 +90,49 @@ def _counts(run: Mapping[str, Any]) -> Mapping[str, Any]:
     return c if isinstance(c, dict) else {}
 
 
-def _label_counts(runs: Sequence[Mapping[str, Any]]) -> tuple[int, int, bool, int]:
-    """(used, base, admissible?, pre_nominal_from) over the newest run's brokers. `base` is the labels the spec can
-    admit (`counts.admissible`, coverage 2026-11-29) when every broker's run recorded it, else all labels (a run from
-    before the split is judged as before)."""
-    used = sum(int(r.get("n_with_features") or 0) for r in runs)
-    counts = [_counts(r) for r in runs]
-    if runs and all("admissible" in c for c in counts):
-        return (used, sum(int(c["admissible"] or 0) for c in counts), True,
-                sum(int(c.get("pre_nominal_from") or 0) for c in counts))
-    return used, sum(int(r.get("n_labels") or 0) for r in runs), False, 0
+class _Use(NamedTuple):
+    broker: str
+    labels: int
+    used: int
+    base: int              # admissible labels when the run recorded them, else all labels (a run before the split)
+    admissible: bool
+    pre: int               # decided before the spec's point-in-time floor
+    strategy_used: int | None
+    strategy_base: int | None
+
+
+def _broker_use(run: Mapping[str, Any]) -> _Use:
+    """One broker's label use (coverage 2026-11-29, ADR 0112; per broker, quant C2 on #533: one broker never masks
+    another). Strategy rows separately (quant C6): they are what the per-arm filter trains on."""
+    c = _counts(run)
+    labels, used = int(run.get("n_labels") or 0), int(run.get("n_with_features") or 0)
+    adm = "admissible" in c
+    s_used, s_base = c.get("strategy_with_features"), c.get("strategy_admissible")
+    return _Use(str(run.get("broker")), labels, used, int(c["admissible"] or 0) if adm else labels, adm,
+                int(c.get("pre_nominal_from") or 0),
+                None if s_used is None else int(s_used), None if s_base is None else int(s_base))
+
+
+def _pct(a: int, b: int) -> str:
+    return f"{100 * a / b:.1f} %" if b else "-"
 
 
 def label_use(runs: Sequence[Mapping[str, Any]]) -> str:
-    """The run's label use for the reason: of the admissible labels, then of all labels with the rows the spec's
-    point-in-time floor excludes (reported every run, never hidden)."""
-    used, base, admissible, pre = _label_counts(runs)
-    labels = sum(int(r.get("n_labels") or 0) for r in runs)
-    raw = f"{used} of {labels} labels ({100 * used / labels:.1f} %)" if labels else "0 labels"
-    if not admissible:
-        return f"trained on {raw}"
-    share = f"{100 * used / base:.1f} %" if base else "-"
-    return (f"trained on {used} of {base} admissible labels ({share}); {raw}; {pre} decided before the spec's "
-            f"point-in-time floor (no write-stamped snapshot can exist for them)")
+    """Each broker's label use for the reason: of its admissible labels, of its strategy rows, then of all labels with
+    the rows the spec's point-in-time floor excludes (reported every run, never hidden; ADR 0112 decision 2)."""
+    parts: list[str] = []
+    for u in (_broker_use(r) for r in runs):
+        raw = f"{u.used} of {u.labels} labels ({_pct(u.used, u.labels)})"
+        if not u.admissible:
+            parts.append(f"{u.broker}: trained on {raw}")
+            continue
+        strat = ("" if u.strategy_base is None or u.strategy_used is None else
+                 f"; strategy rows {u.strategy_used} of {u.strategy_base} admissible "
+                 f"({_pct(u.strategy_used, u.strategy_base)})")
+        parts.append(f"{u.broker}: trained on {u.used} of {u.base} admissible labels ({_pct(u.used, u.base)}){strat}; "
+                     f"{raw}; {u.pre} decided before the spec's point-in-time floor (no write-stamped snapshot can "
+                     f"exist for them)")
+    return "; ".join(parts)
 
 
 def extra_warnings(runs: Sequence[Mapping[str, Any]], *, max_late_h: float, now: pd.Timestamp) -> list[str]:
@@ -124,11 +145,14 @@ def extra_warnings(runs: Sequence[Mapping[str, Any]], *, max_late_h: float, now:
     recent = int(now.value) - max(int(r["run_ns"]) for r in runs) <= LATE_WARN_FOR.value
     if recent and late_h > max_late_h:
         out.append(f"newest run started {late_h:.1f} h late (> {max_late_h:g} h)")
-    used, base, admissible, _ = _label_counts(runs)
-    if base and used / base < MIN_LABEL_USE:
-        out.append(f"trained on {used} of {base} {'admissible ' if admissible else ''}labels "
-                   f"({100 * used / base:.1f} % of {'admissible ' if admissible else ''}labels, < "
-                   f"{100 * MIN_LABEL_USE:.0f} %)")
+    for u in (_broker_use(r) for r in runs):     # per broker (quant C2 on #533)
+        kind = "admissible labels" if u.admissible else "labels"
+        if u.admissible and u.base == 0 and u.labels > 0:        # quant C1 on #533: never silent
+            out.append(f"{u.broker}: 0 admissible labels of {u.labels} (all decided before the spec's point-in-time "
+                       f"floor)")
+        elif u.base and u.used / u.base < MIN_LABEL_USE:
+            out.append(f"{u.broker}: trained on {u.used} of {u.base} {kind} ({100 * u.used / u.base:.1f} % of "
+                       f"{kind}, < {100 * MIN_LABEL_USE:.0f} %)")
     out += [f"{r['broker']}: 0 labels" for r in runs if not int(r.get("n_labels") or 0)]
     if not sum(int(r.get("n_active") or 0) for r in runs):
         out.append("0 active models: nothing it learnt reaches a decision")

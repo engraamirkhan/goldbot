@@ -19,6 +19,7 @@ import sqlite3
 import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import numpy as np
 import pandas as pd
@@ -27,15 +28,18 @@ import pandas as pd
 def copy_ro(src: Path, dst_dir: Path) -> Path:
     """aux.db copied through the backup API from a read-only connection (consistent, never a write to `src`)."""
     dst = dst_dir / "aux.db"
-    with sqlite3.connect(f"file:{src}?mode=ro", uri=True, timeout=30) as s, sqlite3.connect(dst) as d:
+    with sqlite3.connect(f"file:{quote(str(src))}?mode=ro", uri=True, timeout=30) as s, sqlite3.connect(dst) as d:
         s.backup(d)
     return dst
 
 
 def buckets(db: Any, obs: pd.DataFrame, rows: pd.DataFrame, *, cutoff: pd.Timestamp, capped: set[tuple[str, str]],
-            nominal_ok: set[str], nominal_from: pd.Timestamp) -> pd.Series:
-    """Each label's bucket, in the funnel order of `load_rows` (one bucket per label)."""
+            nominal_ok: set[str], broker: str, spec: Any = None) -> pd.Series:
+    """Each label's bucket, in the funnel order of `load_rows` (one bucket per label). `spec` (default sr-v2) as the
+    job's: its point-in-time floor is skipped for its `nominal_early_brokers`, as `load_rows` does."""
     from goldbot.research import self_retrain as sr
+    spec = sr.SR_V2 if spec is None else spec
+    nominal_from = spec.nominal_from
     dec = pd.to_datetime(obs["decision_utc"], utc=True)
     day = dec.dt.strftime("%Y-%m-%d")
     out = pd.Series("with_features", index=obs.index, dtype=object)
@@ -53,7 +57,8 @@ def buckets(db: Any, obs: pd.DataFrame, rows: pd.DataFrame, *, cutoff: pd.Timest
     out[~cid.isin(used) & st.str.startswith("ok:nominal") & ~cid.isin(nominal_ok)] = "nominal_not_audited_clean"
     out[~cid.isin(used) & (st == "none")] = "no_snapshot"
     out[~cid.isin(used) & st.str.startswith(("insufficient_bars", "error"))] = "snapshot_failed"
-    early = pd.Series(np.asarray(dec < nominal_from, dtype=bool), index=obs.index, dtype=bool)
+    early = pd.Series(np.asarray(dec < nominal_from, dtype=bool) & (broker not in spec.nominal_early_brokers),
+                      index=obs.index, dtype=bool)
     out[~cid.isin(used) & early & ~st.str.startswith("ok:written")] = "pre_nominal_from"
     out[is_open] = "open_horizon"
     out[is_cap] = "capped_day"
@@ -103,8 +108,8 @@ def main() -> None:
             obs = read_obs(db, broker=broker, as_of=cutoff, evidence="posterior", instrument=GOLD,
                            replay_version=REPLAY_V2)
             obs = obs[obs["label_sim_r"].notna()].reset_index(drop=True)
-            b = buckets(db, obs, rows, cutoff=cutoff, capped=capped, nominal_ok=nominal_ok,
-                        nominal_from=sr.NOMINAL_FROM)
+            b = buckets(db, obs, rows, cutoff=cutoff, capped=capped, nominal_ok=nominal_ok, broker=broker,
+                        spec=sr.SR_V2)
             dec = pd.to_datetime(obs["decision_utc"], utc=True)
             tab = pd.DataFrame({"bucket": b, "account": obs["account_id"].astype(str), "tf": obs["tf"].astype(str),
                                 "role": np.where(obs["is_control"].astype(bool), "control", "strategy"),

@@ -407,6 +407,7 @@ def test_the_funnel_separates_rows_the_spec_cannot_admit_from_rows_missing_a_sna
     assert set(rows["candidate_id"]) == {ok} and early not in set(rows["candidate_id"])
     assert c["labels"] == 5 and c["pre_nominal_from"] == 2 and c["no_snapshot"] == 1 and c["snapshot_failed"] == 1
     assert c["admissible"] == 3 and c["with_features"] == 1
+    assert c["strategy_admissible"] == 3 and c["strategy_with_features"] == 1      # quant C6 on #533
     assert c["labels"] == (c["capped_day"] + c["open_horizon"] + c["pre_nominal_from"] + c["no_snapshot"]
                            + c["snapshot_failed"] + c["nominal_not_audited_clean"] + c["with_features"])
     t = c["by_tf"]["15m"]
@@ -780,8 +781,16 @@ def test_the_coverage_census_buckets_agree_with_the_jobs_funnel(db, tmp_path):
     obs = ex.read_obs(cdb, broker="icm", as_of=cut, evidence="posterior", instrument=ex.GOLD,
                       replay_version=ex.REPLAY_V2)
     obs = obs[obs["label_sim_r"].notna()].reset_index(drop=True)
+    keys = ("open_horizon", "pre_nominal_from", "no_snapshot", "snapshot_failed", "nominal_not_audited_clean",
+            "with_features")
     got = mod.buckets(cdb, obs, rows, cutoff=cut, capped=set(), nominal_ok={ok, early},
-                      nominal_from=sr.NOMINAL_FROM).value_counts().to_dict()
-    want = {k: c[k] for k in ("open_horizon", "pre_nominal_from", "no_snapshot", "snapshot_failed",
-                              "nominal_not_audited_clean", "with_features") if c[k]}
+                      broker="icm").value_counts().to_dict()
+    want = {k: c[k] for k in keys if c[k]}
     assert got == want and sum(got.values()) == c["labels"] == 7
+    # code review LOW on #533: a broker in the spec's nominal_early_brokers skips the floor, as load_rows does
+    v3 = sr.SR_V3.model_copy(update={"nominal_early_brokers": ("icm",)})
+    rows3, c3 = sr.load_rows(cdb, broker="icm", cutoff=cut, holdout=None, nominal_ok={ok, early}, spec=v3)
+    got3 = mod.buckets(cdb, obs, rows3, cutoff=cut, capped=set(), nominal_ok={ok, early}, broker="icm",
+                       spec=v3).value_counts().to_dict()
+    assert c3["pre_nominal_from"] == 0 and "pre_nominal_from" not in got3
+    assert got3 == {k: c3[k] for k in keys if c3[k]}

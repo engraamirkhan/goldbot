@@ -389,9 +389,14 @@ def load_rows(db: Database, *, broker: str, cutoff: pd.Timestamp, holdout: tuple
             "WHERE v.replay_version = ? AND v.reason = ? AND o.broker = ? AND o.decision_ns <= ?",
             (REPLAY_V2, VOID_INSIDE_SPREAD, broker, int(epoch_ns(pd.DatetimeIndex([cutoff]))[0]))).fetchone()[0])
     n_pre, n_failed = int(pre.sum()), int(failed.sum())
+    # strategy rows apart from controls (quant C6 on #533): the per-arm filter trains on these only
+    strat_obs = ~obs["is_control"].astype(bool).to_numpy() if len(obs) else np.zeros(0, dtype=bool)
+    strat_pre = ~miss["is_control"].astype(bool).to_numpy() & pre if len(miss) else np.zeros(0, dtype=bool)
+    n_strat_used = int((~rows["is_control"].astype(bool)).sum()) if len(rows) else 0
     counts: dict[str, Any] = {"labels": int(n_labels), "stop_inside_spread": inside, "capped_day": int(hit.sum()),
               "open_horizon": int(np.asarray(open_h).sum()),
               "pre_nominal_from": n_pre, "admissible": int(len(obs) - n_pre), "snapshot_failed": n_failed,
+              "strategy_admissible": int(strat_obs.sum() - strat_pre.sum()), "strategy_with_features": n_strat_used,
               "with_features": int(len(rows)), "no_snapshot": int(len(obs) - n_snap - n_pre - n_failed),
               "nominal_not_audited_clean": int(n_snap - len(rows)),
               "nominal": int((rows["_pit"] == "nominal").sum()) if len(rows) else 0,
