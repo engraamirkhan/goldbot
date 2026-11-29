@@ -5,8 +5,22 @@ only data behind it are outcome-blind: the history-replay candidate counts of PR
 counts and timestamps only) and the live strategy-row count (274) from quant comment 7252622203 on PR #533 (C6). Every
 n_eff, capacity and power figure below was computed from decision and horizon timestamps only. No label was read.
 
-**Status: pre-registered, rev 4, signed on #545** (rev 3 signed on #537). Real money is untouched
+**Status: pre-registered, rev 5 signed on #557** (rev 4 signed on #545, rev 3 on #537). Real money is untouched
 (section 8). It books **K 9** at fit time (section 9), inside the 2026Q4 budget (ADR 0073).
+
+**Revision 5 (2026-11-29, quant review of #555, comment 7255152608, B1, B2 and rulings 1, 6, 7 and 8; label-blind,
+0 K, docs only, merged before any label is read).**
+- **B1.** Under rev 4 the history spread was charged as quoted over the volatility-matched stop. 2010-17 spread in
+  volatility units was 3-4x the live ratio: median 1m spread $0.24-0.51 against a 1m range of $0.21-0.36, while live
+  it was $0.55 against $1.47. That made history cost(x) about 0.6-0.7 R against ĝ around ±0.1 R, so every
+  `stop_usd` arm would read ABSTAIN at §5 and the §6 breaker baseline would be about 0. The spread is now
+  volatility-matched like the other dollar costs, and §5 reads use net_eq (§2).
+- **Live cost(x)** conditions: the live ub95 rule, stale-quote refusal, v0's night_share, and the pinned
+  `--live-costs` (§2).
+- **HARMFUL at live cost** uses the live keep set (§5).
+- **Leak suite:** feature-shift and planted-leak tests, and the per-arm minimum detectable AUC (§4).
+- Rulings 7 (oracle record for v0) and 8 (exact cost-model allow-list) are in §2.
+- **Rule of record:** ADR 0114 (history replay is volatility-matched for every dollar quantity).
 
 **Revision 4 (2026-11-29, quant review of #542, comment 7254557693, H1 and M1; label-blind, 0 K, merged before any
 label statistic).**
@@ -107,6 +121,32 @@ rollover held through.
       in history and in the live parity frames is ≤ 0.25 of the live value. Decision-time quantities only.
     - `test_k_is_one_for_atr_stop_arms`.
     - `test_scaled_priors_give_live_cost_in_r`.
+- **Volatility-matched spread (rev 5, quant B1 on #555, text verbatim):** "In history rows the spread term of cost(x) is volatility-matched like the other dollar priors: spread_term = k · s_REF[tf] · spread_dec(t) / S60(t). S60(t) is the median decision-time quoted spread over the 60 sessions before the decision (point in time). s_REF[tf] is the median broker quoted spread over the sessions of the broker stores 2026-10-01..11-06 (mean of icm and vantage), frozen with its input sha. §5 net reads use net_eq = label_sim_r + (spread_paid_R − spread_term_R realised), where spread_paid_R is the bid/ask spread the label actually paid. The native bid/ask net and Spread_R per arm-year are reported, never selected. Live rows use k = 1 and the quoted spread."
+  - **"Realised" defined (quant, #557 signature):** realised = the same scaling applied to the spread the label paid,
+    so net_eq = label_sim_r + spread_paid_R · (1 − k·s_REF[tf]/S60(t)). The test
+    `test_net_eq_differs_from_label_sim_r_only_by_the_spread_swap` asserts this identity.
+  - Data: the rows lane (#542) stores `spread_paid_usd` per row. `cost_x` takes `s_ref` and `s60` for history rows,
+    and the fold emits `net_eq`.
+  - **Tests (before any fit):**
+    - `test_history_spread_term_is_volatility_matched`: the median history spread_R per `stop_usd` arm is within
+      ±25 % of the live median spread_R. Decision-time quantities only.
+    - `test_net_eq_differs_from_label_sim_r_only_by_the_spread_swap`.
+- **Live cost(x) (rev 5, quant ruling 1 on #555):**
+  - **ub95.** For history it is the r2 prior·k. For every live use (the Phase A forward read, the Phase B gate, the
+    M1 live median) it is max(0.15, the ub95 of measured per-leg slippage in the broker's cell as of the decision),
+    the r2 rule, at k = 1.
+  - **Stale quotes.** `decision_quotes` refuses a quote older than 5 minutes at the decision. The candidate is
+    excluded and counted. It is never filled from Friday's last quote at the Sunday open.
+  - **night_share.** In history it comes from the fold's training rows (cross-fitted). Every live and forward use
+    takes v0's history night_share, never live exits.
+  - **`--live-costs`** is sha-pinned. It is computed from the decision-time columns of live candidates in the
+    pre-declared window 2026-10-01..11-06, at k = 1, with v0's night_share. Test:
+    `test_live_costs_json_is_pinned_and_decision_time_only`.
+- **v0 registration (rev 5, quant ruling 7 on #555):** v0 is registered only with an oracle record that names the
+  rows sha256 and the engine's serving feature version, and that passed at the arm's tf. Test:
+  `test_register_refuses_without_an_oracle_record_for_these_rows_and_this_feature_version`.
+- **Cost model allow-list (rev 5, quant ruling 8 on #555):** the rows' `cost_model_version` is allow-listed exactly as
+  {hr-r2-vm-v2}, comparing the whole token before ':'. A prefix match is refused.
 - Costs come from **dated priors** (no broker cost was measured in 2010-17). After rev 4, the dollar priors are dated
   through k. Each row carries `cost_model_version`.
 - The model trains on **gross** r2 R at mid (clipped ±10 R). Reads use realised r2 **net** R.
@@ -222,7 +262,12 @@ columns, after the parity removals of §2. c is frozen now, from the table below
     computed on bars truncated at the decision equal the full-store features;
   - feature shift: +1 bar must move the scores, −1 bar must not;
   - shuffle: labels permuted in day blocks give OOF AUC inside 0.5 ± 4·SE;
-  - a planted 1-bar look-ahead and a planted 0.52-AUC leak both fail;
+  - a planted 1-bar look-ahead and a planted 0.52-AUC leak both fail. Rev 5 (B2) names the tests:
+    - `test_a_one_bar_forward_feature_shift_moves_scores_and_a_backward_shift_does_not`;
+    - `test_a_planted_0_52_auc_leak_fails_the_shuffle_leg`, run per arm at its OOF n;
+  - **minimum detectable leak AUC (rev 5).** Each arm reports its minimum detectable AUC, 4·SE: about 0.019 for
+    Z1P and Z2P, about 0.048 for S1A. Where 0.52 is below that, the report says so, and truncation invariance (which
+    is exact) is the binding leak check for that arm;
   - any 2018+ or holdout row raises (§2);
   - an oracle canary of +0.05 R in gross is recovered.
 
@@ -230,12 +275,14 @@ columns, after the parity removals of §2. c is frozen now, from the table below
 
 Per arm, on OOF 2014-17. The stationary day-block bootstrap: 10,000 draws, mean block 5 days, seed 20261129.
 
-**S = mean(net × keep) − max(0, mean net)**, per candidate, r2 net R.
+**S = mean(net × keep) − max(0, mean net)**, per candidate, on net_eq (§2): r2 net R with the volatility-matched
+spread. Every net in this section (S, Δ at history cost, kept mean net) is net_eq. 2× cost doubles the matched
+cost(x). The native bid/ask net is a sensitivity, read only after the primary read exists.
 
 | Verdict | Rule | Consequence |
 |---|---|---|
-| **HARMFUL** | Δ = mean((keep − 1)·net), the filter minus take-all, has a one-sided 95 % upper bound < 0. The filter rejects candidates that win. **Rev 4 (M1): Δ is also computed with costs at the arm's live median cost(x) in R; HARMFUL if either one-sided 95 % upper bound is < 0. Spread_R per arm-year is reported** | the arm is **not served**. Its K stays booked |
-| **SCREEN-POSITIVE** | S ≥ +0.05 R with one-sided 95 % lower bound > 0; kept mean net > 0; gross skill, k·(kept gross − all gross), ≥ 0; S ≥ 0 at 2× cost with the keep set fixed; ≥ 100 kept rows over ≥ 30 days | served; reported with its S split (gross skill / cost avoidance / base). Holm across the 9 arms is reported, not gating. **The only class that may enter confirm (§7, R7)** |
+| **HARMFUL** | Δ = mean((keep − 1)·net), the filter minus take-all, has a one-sided 95 % upper bound < 0. The filter rejects candidates that win. **Rev 4 (M1): Δ is also computed with costs at the arm's live median cost(x) in R; HARMFUL if either one-sided 95 % upper bound is < 0. Spread_R per arm-year is reported. Rev 5: the history leg reads net_eq (§2); the live-cost leg uses the live keep set keep_live = 1[ĝ − c_live > 0] with net_live = gross − c_live, not the history keep (test `test_live_cost_harmful_leg_uses_the_live_keep`)** | the arm is **not served**. Its K stays booked |
+| **SCREEN-POSITIVE** | S ≥ +0.05 R with one-sided 95 % lower bound > 0; kept mean net_eq > 0; gross skill, k·(kept gross − all gross), ≥ 0; S (net_eq) ≥ 0 at 2× cost with the keep set fixed, where 2× cost doubles the matched cost(x); ≥ 100 kept rows over ≥ 30 days | served; reported with its S split (gross skill / cost avoidance / base). Holm across the 9 arms is reported, not gating. **The only class that may enter confirm (§7, R7)** |
 | **NULL** | anything else | served (owner directive, learning class); reported |
 | **ABSTAIN** | fewer than 100 kept OOF rows or 30 kept days | served as it is; its demo keep share is near 0 by construction |
 
@@ -463,6 +510,10 @@ Event-driven. Each step starts **on completion** of the one before, in this orde
 | `CLIP_R` | 10 |
 | `VOL_MATCH` | `stop_usd` arms: k(t) = L_tf(t) / L_REF[tf]; L_tf = median ATR14 of the arm's decision bars over the prior 60 sessions; L_REF[tf] = the median ATR14 over every session in the broker stores 2026-10-01..2026-11-06 (about 27 sessions; mean of icm and vantage), frozen with its input sha; stop, target, slippage and commission × k; swap dated on the decision price; RBR15 k = 1 (rev 4, H1) |
 | `SENSITIVITY` | literal-$ rows: one pre-declared sensitivity, reported, never selected; c is never raised (rev 4) |
+| `SPREAD_MATCH` | history spread_term = k · s_REF[tf] · spread_dec(t) / S60(t); S60 = median decision-time quoted spread over the prior 60 sessions; s_REF[tf] = median broker quoted spread over the broker stores 2026-10-01..11-06 (mean of icm and vantage), frozen with its input sha; §5 reads net_eq, native net reported only; live k = 1 and quoted spread (rev 5, B1) |
+| `LIVE_UB95` | max(0.15, measured per-leg slippage ub95 in the broker cell as of the decision), k = 1 (rev 5) |
+| `QUOTE_MAX_AGE` | 5 min at decision; older is refused and counted (rev 5) |
+| `LIVE_COSTS` | sha-pinned; live candidates' decision-time columns, 2026-10-01..11-06, k = 1, v0's night_share (rev 5) |
 | `HARMFUL_COSTS` | Δ at history costs **and** at the arm's live median cost(x) in R; HARMFUL if either upper bound < 0 (rev 4, M1) |
 | `KEEP_RULE` | ĝ − cost(x) > 0 |
 | `EXPLORE_P` | 0.10 |
