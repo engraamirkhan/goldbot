@@ -1,0 +1,78 @@
+"""The recorded Dukascopy vs broker feature parity report (quant C5 on #533, Q2 on #534, sr-v4 card rev 3 R2/R4):
+history rows count toward a live cell only per (tf, column) that passed at both brokers, and parity[arm] needs every
+column of the arm's final order. This test re-derives every verdict in the committed report from its own statistics
+and the pre-declared rules, so a hand-edited pass, a loosened rule or a stale spec fails CI."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from goldbot.research import history_rows as HR
+from goldbot.research import self_retrain as sr
+
+ROOT = Path(__file__).resolve().parents[2]
+RECORD = ROOT / "docs" / "research" / "history-replay" / "parity-2026-11-29.json"
+
+
+@pytest.fixture(scope="module")
+def report() -> dict:
+    return json.loads(RECORD.read_text())
+
+
+def test_record_is_the_current_spec_with_the_declared_rules(report):
+    assert report["spec"] == HR.PARITY_SPEC
+    r = report["rules"]
+    assert r["min_n"] == HR.PARITY_MIN_N and r["mask_agree"] == HR.PARITY_MASK_AGREE
+    assert r["min_rank_corr"] == HR.PARITY_MIN_RANK and r["max_mean_diff_broker_sd"] == HR.PARITY_MAX_MEAN_SD
+    assert tuple(r["sd_ratio_dukascopy_over_broker"]) == HR.PARITY_SD_RATIO
+    assert tuple(r["both_brokers"]) == HR.PARITY_BROKERS == tuple(report["brokers"])
+
+
+def _verdict(s: dict) -> bool:
+    if s["n"] < HR.PARITY_MIN_N or s["mask_agree"] < HR.PARITY_MASK_AGREE or s["n_finite"] < HR.PARITY_MIN_N:
+        return False
+    if "sd_ratio" not in s:                         # a constant column: equal on both feeds or it fails
+        return bool(s["rank_corr"] == 1.0)
+    lo, hi = HR.PARITY_SD_RATIO
+    return bool(s["rank_corr"] >= HR.PARITY_MIN_RANK and s["mean_diff_sd"] <= HR.PARITY_MAX_MEAN_SD
+                and lo <= s["sd_ratio"] <= hi)
+
+
+def test_every_column_verdict_follows_from_its_statistics(report):
+    for broker, cells in report["brokers"].items():
+        for tf, cols in cells.items():
+            assert set(cols) == set(sr.FEATURES), (broker, tf)
+            for c, s in cols.items():
+                assert s["pass"] is _verdict(s), (broker, tf, c, s)
+
+
+def test_structural_pair_never_passes(report):
+    for cells in report["brokers"].values():
+        for cols in cells.values():
+            for c in HR.STRUCTURAL_NAN:
+                assert cols[c]["pass"] is False
+
+
+def test_parity_per_arm_is_the_cards_final_order_at_both_brokers(report):
+    assert set(report["parity"]) == set(HR.CARD_C)
+    for arm, v in report["arms"].items():
+        again = HR.arm_order(report, arm, v["tf"])
+        assert v == again, arm
+        assert report["parity"][arm] is v["pass"]
+        assert v["card_inputs"] == HR.CARD_C[arm] + 1 >= 1
+        for broker in HR.PARITY_BROKERS:
+            if v["pass"]:
+                assert HR.arm_parity(report, broker, v["tf"], v["order"])
+
+
+def test_code_oracle_record_passes_on_2000_decisions_per_native_timeframe():
+    """sr-v4 card section 2: the stored history features equal the engine snapshot function (max abs diff <= 1e-9,
+    same NaN mask) on >= 2,000 decisions per arm timeframe (scripts/research/history_replay_rows.py oracle)."""
+    rec = json.loads((RECORD.parent / "oracle-2026-11-29.json").read_text())
+    native = {"1m", "5m", "15m"}
+    assert native <= set(rec)
+    for tf in native:
+        assert rec[tf]["n"] >= 2000 and rec[tf]["max_abs_diff"] <= 1e-9 and rec[tf]["mask_differs"] == 0, tf
+        assert rec[tf]["pass"] is True
