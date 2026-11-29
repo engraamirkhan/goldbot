@@ -36,7 +36,8 @@ The chain had these breaks, in order:
   models keep the pre-registered weekly step-4 demotion): its served scores joined to the r2 replay label of every
   scored candidate (taken or refused), void labels out, each (arm, decision bar) once across the broker's accounts. A
   verdict needs >= 60 bars (MIN_FORWARD), >= 20 kept, >= 20 dropped and >= 5 UTC days; then kept-mean minus all-mean
-  below 0 R demotes it; the engine drops it within RELOAD_S (300 s) and the arm is back on the pre-model rule. Health
+  below 0 R demotes it, and so does keeping none of >= 60 bars over >= 5 days (quant N3); each bar's score and label
+  come from one candidate (quant N4); the engine drops it within RELOAD_S (300 s) and the arm is back on the pre-model rule. Health
   requires model_watch to cover every gating filter by id, its 48 h clock from max(activation, the first deploy of
   this change).
 - Health counts a served filter only when `may_gate` accepts it on a gate-eligible arm of a model_gate account, per

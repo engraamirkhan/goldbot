@@ -8,7 +8,7 @@
   evidence class `model_kept` (NOT_EDGE_EVIDENCE; counts toward stops) with the model version in its decision record.
   model_watch runs `self_retrain.watch_served` daily on every gating SHADOW filter's served scores x r2 labels, one row
   per (arm, bar) across accounts: >= 60 bars, >= 20 kept, >= 20 dropped, >= 5 days, then kept mean - all mean < 0
-  demotes (the rollback; a null filter is demoted 0.65-0.80 within its week, a +0.05 R one about 0.5: rollback on
+  demotes, as does keeping none of >= 60 bars over >= 5 days (the rollback; a null filter is demoted 0.65-0.80 within its week, a +0.05 R one about 0.5: rollback on
   doubt, never evidence). model_watch.json gains `self_retrain`; health `watch:model_watch` must cover every gating
   filter (clock from the first deploy of this change, GATE_FROM), `model_watch` WARNs on a rollback, and `self_retrain`
   counts served filters per broker (`may_gate` on gate-eligible arms) with a WARN per broker at 0. Allocator `thompson`

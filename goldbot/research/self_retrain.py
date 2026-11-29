@@ -666,9 +666,11 @@ def watch_served(db: Database, *, specs: Collection[str], min_forward: int = MIN
     For each shadow model of a spec in `specs` that may gate (`shadow_scoring.may_gate`): its SERVED scores
     (`exploration_model_scores`, the numbers the gate read, so no train/serve skew) joined to the r2 replay label of
     each scored candidate, taken or not (refused ones are replay-labelled too, so the counterfactual is complete), void
-    labels left out, each (arm, decision bar) once however many accounts of the broker decided it. A verdict needs
-    `min_forward` bars, MIN_FORWARD_KEPT kept (score >= tau), MIN_FORWARD_DROPPED dropped and MIN_FORWARD_DAYS UTC
-    days; then edge = mean R kept - mean R of all, and below `demote_edge` the model is demoted
+    labels left out, each (arm, decision bar) once however many accounts of the broker decided it (one candidate's
+    score AND label, quant N4). A filter that keeps none of `min_forward` bars over MIN_FORWARD_DAYS UTC days is
+    demoted (it stops the arm, quant N3). Otherwise a verdict needs `min_forward` bars, MIN_FORWARD_KEPT kept
+    (score >= tau), MIN_FORWARD_DROPPED dropped and MIN_FORWARD_DAYS days; then edge = mean R kept - mean R of all, and
+    below `demote_edge` the model is demoted
     (`model_watch: forward harm ...`): the engine drops it at its next reload and the arm returns to the pre-model rule.
 
     Operating characteristics (quant simulation on #536, read daily with no look correction): a no-skill filter is
@@ -699,12 +701,15 @@ def watch_served(db: Database, *, specs: Collection[str], min_forward: int = MIN
             out[v] = info | {"action": "unreadable", "error": type(exc).__name__}
             continue
         with db.connection() as conn:
+            # quant N4 on #536: ONE candidate per (arm, bar), the first by candidate id, so its score and its label are
+            # the same candidate's (a model is one arm's, so its bars are its decision times)
             got = conn.execute(
-                "SELECT s.decision_ns, MIN(s.score), MIN(r.sim_r) FROM exploration_model_scores s "
+                "SELECT decision_ns, score, sim_r FROM (SELECT s.decision_ns, s.score, r.sim_r, ROW_NUMBER() OVER "
+                "(PARTITION BY s.decision_ns ORDER BY s.candidate_id) AS k FROM exploration_model_scores s "
                 "JOIN exploration_replay r ON r.candidate_id = s.candidate_id AND r.replay_version = ? "
                 "LEFT JOIN exploration_label_void x ON x.candidate_id = s.candidate_id "
                 "AND x.replay_version = r.replay_version "
-                "WHERE s.model_version = ? AND x.candidate_id IS NULL GROUP BY s.decision_ns",   # one bar, one row
+                "WHERE s.model_version = ? AND x.candidate_id IS NULL) WHERE k = 1 ORDER BY decision_ns",
                 (REPLAY_V2, v)).fetchall()
         score = np.asarray([g[1] for g in got], dtype=float)
         r = np.asarray([g[2] for g in got], dtype=float)
@@ -712,16 +717,21 @@ def watch_served(db: Database, *, specs: Collection[str], min_forward: int = MIN
         kept = score >= tau
         n_kept, n_dropped = int(kept.sum()), int((~kept).sum())
         edge = float(r[kept].mean() - r.mean()) if kept.any() else None
-        info |= {"n": int(len(r)), "n_kept": n_kept, "n_dropped": n_dropped, "days": days, "edge_vs_nomodel": edge}
-        if len(r) < min_forward or n_kept < MIN_FORWARD_KEPT or n_dropped < MIN_FORWARD_DROPPED \
-                or days < MIN_FORWARD_DAYS or edge is None:
+        info |= {"n": int(len(r)), "n_kept": n_kept, "n_dropped": n_dropped, "days": days, "edge_vs_nomodel": edge,
+                 "mean_r": float(r.mean()) if len(r) else None}
+        enough = len(r) >= min_forward and days >= MIN_FORWARD_DAYS
+        if enough and n_kept == 0:
+            # quant N3 on #536: refusing every one of 60 bars over 5 days stops the arm: harm whatever the labels
+            why = f"model_watch: forward harm, keeps none of {len(r)} labelled demo bars over {days} days"
+        elif not enough or n_kept < MIN_FORWARD_KEPT or n_dropped < MIN_FORWARD_DROPPED or edge is None:
             out[v] = info | {"action": "watching"}
             continue
-        if edge >= demote_edge:
+        elif edge >= demote_edge:
             out[v] = info | {"action": "ok"}
             continue
-        why = (f"model_watch: forward harm, edge vs no model {edge:+.4f} R < {demote_edge:g} on {len(r)} labelled demo "
-               f"bars ({n_kept} kept, {n_dropped} dropped, {days} days)")
+        else:
+            why = (f"model_watch: forward harm, edge vs no model {edge:+.4f} R < {demote_edge:g} on {len(r)} labelled "
+                   f"demo bars ({n_kept} kept, {n_dropped} dropped, {days} days)")
         with db.write() as conn:
             _set_status(conn, v, "demoted", why)
         log.warning("self-retrain filter %s (%s %s) rolled back: %s", v, broker, arm, why)

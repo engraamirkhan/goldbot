@@ -244,11 +244,31 @@ def test_watch_served_waits_for_kept_dropped_and_day_floors(tmp_path):
     assert out[one_day]["days"] < sr.MIN_FORWARD_DAYS
 
 
-def test_a_filter_that_keeps_nothing_is_never_judged_as_keeping_nothing_harmful(tmp_path):
-    """Keeps nothing = fewer kept than the floor: it waits (its refusals are still replay-labelled)."""
+def test_a_filter_that_keeps_none_of_60_bars_over_5_days_is_rolled_back(tmp_path):
+    """Quant N3 on #536: refusing every one of 60 bars over 5 days is harm by itself (it stops the arm), whatever the
+    labels; under the bar or day floors it still waits."""
     v = _store(tmp_path, "a", _model(0.5, tau=0.5), status="shadow")
-    _served(tmp_path, v, [(0.1, 0.2)] * sr.MIN_FORWARD)
-    assert _watch(tmp_path)[v]["action"] == "watching"
+    _served(tmp_path, v, [(0.1, 0.2)] * sr.MIN_FORWARD)                    # 60 bars, 6 h apart: 15 days
+    out = _watch(tmp_path)
+    assert out[v]["action"] == "demoted" and out[v]["n_kept"] == 0
+    status, reason = _status(tmp_path, v)
+    assert status == "demoted" and "keeps none" in reason
+    young = _store(tmp_path, "b", _model(0.5, tau=0.5), status="shadow")
+    _served(tmp_path, young, [(0.1, 0.2)] * sr.MIN_FORWARD, every=pd.Timedelta(minutes=15))   # under 5 days
+    assert _watch(tmp_path)[young]["action"] == "watching"
+
+
+def test_watch_served_reads_score_and_label_from_one_candidate_of_a_bar(tmp_path):
+    """Quant N4 on #536: a bar decided on two accounts gives ONE candidate's (score, label) pair, never the score of
+    one and the label of the other (MIN() across accounts mixed them)."""
+    v = _store(tmp_path, "a", _model(0.5, tau=0.5), status="shadow")
+    n = sr.MIN_FORWARD
+    _served(tmp_path, v, [(0.9, -0.5)] * n, tag="a-")       # kept, loses
+    _served(tmp_path, v, [(0.1, 0.5)] * n, tag="b-")        # dropped, wins: mixing gives (0.1, -0.5)
+    out = _watch(tmp_path)
+    assert out[v]["n"] == n
+    # one account's pairs: all kept at -0.5 R, or all dropped at +0.5 R; mixed would be all dropped at -0.5 R
+    assert (out[v]["n_kept"], out[v]["mean_r"]) in ((n, pytest.approx(-0.5)), (0, pytest.approx(0.5)))
 
 
 def test_watch_served_counts_a_bar_once_across_accounts(tmp_path):
