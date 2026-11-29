@@ -321,6 +321,26 @@ def test_self_retrain_extra_rules_stay_quiet_on_a_clean_run():
     assert sr_check.extra_warnings([run], max_late_h=6.0, now=slot + pd.Timedelta(hours=1)) == []
 
 
+def test_label_use_is_judged_on_the_labels_the_spec_can_admit_and_the_raw_share_is_still_reported():
+    """Coverage 2026-11-29: rows decided before the spec's NOMINAL_FROM can never carry a point-in-time snapshot (signed
+    prereg; the 11-25 audit failed), so they are reported, not counted as a plumbing loss. A run recorded before the
+    split (no `admissible` in its detail) is judged on all its labels, as before."""
+    slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
+    base = {"broker": "icm", "status": "ok", "slot_ns": _ns(slot), "run_ns": _ns(slot + pd.Timedelta(minutes=20)),
+            "n_labels": 9289, "n_with_features": 1800, "n_active": 1}
+    now = slot + pd.Timedelta(hours=1)
+    ok = base | {"detail": json.dumps({"counts": {"admissible": 2000, "pre_nominal_from": 7000}})}
+    assert sr_check.extra_warnings([ok], max_late_h=6.0, now=now) == []
+    use = sr_check.label_use([ok])
+    assert "1800 of 2000 admissible labels (90.0 %)" in use and "7000 decided before" in use
+    assert "1800 of 9289 labels (19.4 %)" in use
+    low = base | {"detail": json.dumps({"counts": {"admissible": 4000, "pre_nominal_from": 5000}})}
+    got = sr_check.extra_warnings([low], max_late_h=6.0, now=now)
+    assert any("1800 of 4000 admissible labels (45.0 %" in w for w in got)
+    old = base | {"detail": "{}"}
+    assert any("1800 of 9289 labels" in w for w in sr_check.extra_warnings([old], max_late_h=6.0, now=now))
+
+
 def test_a_late_first_run_stops_warning_after_a_day_and_the_reason_names_the_next_slot(tmp_path):
     # SRE 11-27: the 11-24 run (slot 11-22, run_if_never_run) read "40.9 h late" every day, and the 4 h cycle report
     # took it for "self_retrain stopped"; the next slot is Sun 11-29 15:00 UTC

@@ -6,7 +6,10 @@
                  2026-11-25 W1-C; `extra_warnings`): the newest run started more than its max_late_hours after its
                  slot (11-24: 40.9 h late against 6 h, reported ok) and is still recent (LATE_WARN_FOR: a late run
                  is news for a day, after that the WARN read as "self_retrain stopped", SRE 11-27), it trained on under MIN_LABEL_USE of its labels
-                 (11-20: 812 of 9,289), a broker had 0 labels (vantage), or 0 models are active (nothing it learnt
+                 (11-20: 812 of 9,289; since 2026-11-29 of its ADMISSIBLE labels when the run recorded them: rows
+                 decided before the spec's NOMINAL_FROM can never carry a point-in-time snapshot, prereg amendment
+                 2026-11-25 section 6, so they are reported with the raw share in every reason, not counted as a
+                 plumbing loss; ADR 0112), a broker had 0 labels (vantage), or 0 models are active (nothing it learnt
                  reaches a decision). WARN only, never FAIL: an honest gate that activates nothing must not be pushed
                  to loosen (statistical gates are not limits); a run that stops altogether FAILs through
                  learning:self_retrain. The reason names the run it comes from; these WARNs are expected until the
@@ -19,6 +22,7 @@ Present once the job has stored a run, or whenever the job is switched off; befo
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
@@ -71,7 +75,43 @@ def check_self_retrain(ctx: HealthContext) -> Check | None:
         run = pd.Timestamp(max(int(r["run_ns"]) for r in runs), unit="ns", tz="UTC")
         return Check(name=NAME, status="warn",
                      reason=(head + f"run of {run:%Y-%m-%d}: " + "; ".join(extra) + f"; {reason}")[:900])
-    return Check(name=NAME, status="ok" if status == "ok" else "warn", reason=(head + reason)[:650])
+    use = label_use(runs) if enabled and _label_counts(runs)[2] else ""
+    return Check(name=NAME, status="ok" if status == "ok" else "warn",
+                 reason=(head + reason + (f"; {use}" if use else ""))[:900])
+
+
+def _counts(run: Mapping[str, Any]) -> Mapping[str, Any]:
+    try:
+        d = json.loads(str(run.get("detail") or "{}"))
+    except ValueError:
+        return {}
+    c = d.get("counts") if isinstance(d, dict) else None
+    return c if isinstance(c, dict) else {}
+
+
+def _label_counts(runs: Sequence[Mapping[str, Any]]) -> tuple[int, int, bool, int]:
+    """(used, base, admissible?, pre_nominal_from) over the newest run's brokers. `base` is the labels the spec can
+    admit (`counts.admissible`, coverage 2026-11-29) when every broker's run recorded it, else all labels (a run from
+    before the split is judged as before)."""
+    used = sum(int(r.get("n_with_features") or 0) for r in runs)
+    counts = [_counts(r) for r in runs]
+    if runs and all("admissible" in c for c in counts):
+        return (used, sum(int(c["admissible"] or 0) for c in counts), True,
+                sum(int(c.get("pre_nominal_from") or 0) for c in counts))
+    return used, sum(int(r.get("n_labels") or 0) for r in runs), False, 0
+
+
+def label_use(runs: Sequence[Mapping[str, Any]]) -> str:
+    """The run's label use for the reason: of the admissible labels, then of all labels with the rows the spec's
+    point-in-time floor excludes (reported every run, never hidden)."""
+    used, base, admissible, pre = _label_counts(runs)
+    labels = sum(int(r.get("n_labels") or 0) for r in runs)
+    raw = f"{used} of {labels} labels ({100 * used / labels:.1f} %)" if labels else "0 labels"
+    if not admissible:
+        return f"trained on {raw}"
+    share = f"{100 * used / base:.1f} %" if base else "-"
+    return (f"trained on {used} of {base} admissible labels ({share}); {raw}; {pre} decided before the spec's "
+            f"point-in-time floor (no write-stamped snapshot can exist for them)")
 
 
 def extra_warnings(runs: Sequence[Mapping[str, Any]], *, max_late_h: float, now: pd.Timestamp) -> list[str]:
@@ -84,10 +124,10 @@ def extra_warnings(runs: Sequence[Mapping[str, Any]], *, max_late_h: float, now:
     recent = int(now.value) - max(int(r["run_ns"]) for r in runs) <= LATE_WARN_FOR.value
     if recent and late_h > max_late_h:
         out.append(f"newest run started {late_h:.1f} h late (> {max_late_h:g} h)")
-    labels = sum(int(r.get("n_labels") or 0) for r in runs)
-    used = sum(int(r.get("n_with_features") or 0) for r in runs)
-    if labels and used / labels < MIN_LABEL_USE:
-        out.append(f"trained on {used} of {labels} labels ({100 * used / labels:.1f} % of labels, < "
+    used, base, admissible, _ = _label_counts(runs)
+    if base and used / base < MIN_LABEL_USE:
+        out.append(f"trained on {used} of {base} {'admissible ' if admissible else ''}labels "
+                   f"({100 * used / base:.1f} % of {'admissible ' if admissible else ''}labels, < "
                    f"{100 * MIN_LABEL_USE:.0f} %)")
     out += [f"{r['broker']}: 0 labels" for r in runs if not int(r.get("n_labels") or 0)]
     if not sum(int(r.get("n_active") or 0) for r in runs):

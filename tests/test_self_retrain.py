@@ -35,7 +35,7 @@ PER_DAY = 16
 
 def _write(db: Database, *, arm: str, day: int, k: int, r: float, x: dict[str, float], side: int = 1,
            is_control: bool = False, exit_after: pd.Timedelta = pd.Timedelta(hours=2), pit: str = "written",
-           start: pd.Timestamp = START, hold_s: int = 7200) -> str:
+           start: pd.Timestamp = START, hold_s: int = 7200, snapshot: str = "ok") -> str:
     at = start + pd.Timedelta(days=day, minutes=30 * k)
     cid = f"{arm}-{day}-{k}"
     ex.record_candidate(db, candidate_id=cid, account_id="icm-probe", broker="icm", arm_id=arm, family="fam",
@@ -53,6 +53,12 @@ def _write(db: Database, *, arm: str, day: int, k: int, r: float, x: dict[str, f
                      "barrier, entry_price, exit_price, entry_charge_usd, exit_charge_usd, cost_model_version, "
                      "cost_effective_ns, labelled_ns) VALUES (?, 'r2', ?, ?, ?, 'target', 2000, 2003, 0.2, 0.2, "
                      "'r2:test', ?, ?)", (cid, ext, r, r + 0.1, int(start.value), ext))
+        if snapshot != "ok":       # none yet, or a failed one (the snapshot tables are append-only)
+            if snapshot != "none":
+                conn.execute("INSERT INTO exploration_feature_snapshots (candidate_id, status, decision_ns, "
+                             "bars_as_of_ns, recorded_ns) VALUES (?, ?, ?, ?, 0)",
+                             (cid, snapshot, int(at.value), int(at.value)))
+            return cid
         conn.execute("INSERT INTO exploration_feature_vectors (sha256, feature_version, n_columns, features, "
                      "recorded_ns) VALUES (?, 'f-test', ?, ?, 0)", (sha, len(x), body))
         conn.execute("INSERT INTO exploration_feature_snapshots (candidate_id, status, vector_sha256, decision_ns, "
@@ -380,7 +386,31 @@ def test_nominal_snapshots_are_admitted_only_from_nominal_from_and_only_when_aud
     assert rows.empty and counts["nominal_not_audited_clean"] == 1          # quant S5: no audit, no nominal row
     rows, counts = sr.load_rows(db, broker="icm", cutoff=cut, holdout=None, nominal_ok={late_id, early_id})
     assert set(rows["candidate_id"]) == {late_id} and early_id not in set(rows["candidate_id"])
-    assert counts["nominal"] == 1 and counts["no_snapshot"] == 1
+    # the early row is inadmissible by the spec's decision-time floor, never a missing snapshot (coverage 2026-11-29)
+    assert counts["nominal"] == 1 and counts["no_snapshot"] == 0 and counts["pre_nominal_from"] == 1
+
+
+def test_the_funnel_separates_rows_the_spec_cannot_admit_from_rows_missing_a_snapshot(db):
+    """Coverage 2026-11-29 (run of 11-24: 812 of 9,289): `no_snapshot` mixed rows decided before the spec's
+    NOMINAL_FROM (no point-in-time snapshot can exist for them: write stamps began 2026-11-13, and the 11-25
+    minute-revision audit failed) with rows whose snapshot is merely missing or failed (plumbing, fixable). Each row
+    lands in exactly one bucket, per timeframe too, and `admissible` is what the spec could ever train on."""
+    late = sr.NOMINAL_FROM + pd.Timedelta(hours=8)
+    rng = np.random.default_rng(0)
+    early = _write(db, arm="A", day=0, k=0, r=1.0, x=_feats(rng), pit="nominal")              # pre-floor, snapshot
+    _write(db, arm="A", day=0, k=1, r=1.0, x=_feats(rng), snapshot="none")                     # pre-floor, none
+    _write(db, arm="A", day=0, k=2, r=1.0, x=_feats(rng), start=late, snapshot="none")          # post-floor, none
+    _write(db, arm="A", day=0, k=3, r=1.0, x=_feats(rng), start=late, snapshot="insufficient_bars")   # failed
+    ok = _write(db, arm="A", day=0, k=4, r=1.0, x=_feats(rng), pit="nominal", start=late)
+    cut = late + pd.Timedelta(days=2)
+    rows, c = sr.load_rows(db, broker="icm", cutoff=cut, holdout=None, nominal_ok={ok, early})
+    assert set(rows["candidate_id"]) == {ok} and early not in set(rows["candidate_id"])
+    assert c["labels"] == 5 and c["pre_nominal_from"] == 2 and c["no_snapshot"] == 1 and c["snapshot_failed"] == 1
+    assert c["admissible"] == 3 and c["with_features"] == 1
+    assert c["labels"] == (c["capped_day"] + c["open_horizon"] + c["pre_nominal_from"] + c["no_snapshot"]
+                           + c["snapshot_failed"] + c["nominal_not_audited_clean"] + c["with_features"])
+    t = c["by_tf"]["15m"]
+    assert (t["pre_nominal_from"], t["no_snapshot"], t["snapshot_failed"], t["admissible"]) == (2, 1, 1, 3)
 
 
 def test_the_audit_excludes_a_nominal_snapshot_with_any_unstamped_minute_in_its_last_day(db, monkeypatch):
@@ -723,3 +753,35 @@ def test_the_trainer_records_each_models_sha256_and_training_feature_versions(db
         assert json.loads(fvs) == ["f-test"]
     got, problems = shadow_scoring.load_models(db, "icm")
     assert got and not problems
+
+
+def test_the_coverage_census_buckets_agree_with_the_jobs_funnel(db, tmp_path):
+    """scripts/research/self_retrain_coverage.py (coverage 2026-11-29): its per-label buckets, read on a backup-API copy
+    of aux.db, add up to the job's own funnel counts (so the brain census and the run's detail tell one story)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "sr_coverage", Path(__file__).parents[1] / "scripts" / "research" / "self_retrain_coverage.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    late = sr.NOMINAL_FROM + pd.Timedelta(hours=8)
+    rng = np.random.default_rng(3)
+    early = _write(db, arm="A", day=0, k=0, r=1.0, x=_feats(rng), pit="nominal")
+    _write(db, arm="A", day=0, k=1, r=1.0, x=_feats(rng), snapshot="none")
+    _write(db, arm="A", day=0, k=2, r=1.0, x=_feats(rng), start=late, snapshot="none")
+    _write(db, arm="A", day=0, k=3, r=1.0, x=_feats(rng), start=late, snapshot="error")
+    ok = _write(db, arm="A", day=0, k=4, r=1.0, x=_feats(rng), pit="nominal", start=late)
+    _write(db, arm="A", day=0, k=5, r=1.0, x=_feats(rng), pit="nominal", start=late)       # not audited clean
+    _write(db, arm="A", day=1, k=0, r=1.0, x=_feats(rng), start=late, hold_s=30 * 86_400)  # open horizon
+    (tmp_path / "copy").mkdir()
+    cdb = Database(mod.copy_ro(db.path, tmp_path / "copy"), "aux", migrate=False)
+    cut = late + pd.Timedelta(days=2)
+    rows, c = sr.load_rows(cdb, broker="icm", cutoff=cut, holdout=None, nominal_ok={ok, early})
+    obs = ex.read_obs(cdb, broker="icm", as_of=cut, evidence="posterior", instrument=ex.GOLD,
+                      replay_version=ex.REPLAY_V2)
+    obs = obs[obs["label_sim_r"].notna()].reset_index(drop=True)
+    got = mod.buckets(cdb, obs, rows, cutoff=cut, capped=set(), nominal_ok={ok, early},
+                      nominal_from=sr.NOMINAL_FROM).value_counts().to_dict()
+    want = {k: c[k] for k in ("open_horizon", "pre_nominal_from", "no_snapshot", "snapshot_failed",
+                              "nominal_not_audited_clean", "with_features") if c[k]}
+    assert got == want and sum(got.values()) == c["labels"] == 7
