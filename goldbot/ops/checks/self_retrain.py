@@ -6,9 +6,14 @@
                  2026-11-25 W1-C; `extra_warnings`): the newest run started more than its max_late_hours after its
                  slot (11-24: 40.9 h late against 6 h, reported ok) and is still recent (LATE_WARN_FOR: a late run
                  is news for a day, after that the WARN read as "self_retrain stopped", SRE 11-27), it trained on under MIN_LABEL_USE of its labels
-                 (11-20: 812 of 9,289), a broker had 0 labels (vantage), or 0 models are served (no active or
-                 shadow filter: nothing it learnt reaches a decision; since 2026-11-29 a served filter gates the demo
-                 entries of its arm, engine/shadow_scoring.py, so ACTIVE is no longer what reaches a decision). WARN only, never FAIL: an honest gate that activates nothing must not be pushed
+                 (11-20: 812 of 9,289; since 2026-11-29 of its ADMISSIBLE labels when the run recorded them: rows
+                 decided before the spec's NOMINAL_FROM can never carry a point-in-time snapshot, prereg amendment
+                 2026-11-25 section 6, so they are reported with the raw share in every reason, not counted as a
+                 plumbing loss; ADR 0112), a broker had 0 labels (vantage), or a broker has 0 served models (per
+                 broker, ADR 0111 / quant C3 on #536: no filter that `shadow_scoring.gating_models` accepts on a
+                 gate-eligible arm of a model_gate account, `shadow_scoring.gate_eligible_arms`; nothing it learnt
+                 reaches a decision there; ACTIVE is the promotion, not what serves). WARN only, never FAIL: an
+                 honest gate that activates nothing must not be pushed
                  to loosen (statistical gates are not limits); a run that stops altogether FAILs through
                  learning:self_retrain. The reason names the run it comes from; these WARNs are expected until the
                  label unlock (#451, plan W1-D) and sr-v3 (W3-2) land. Otherwise ok, with the label, feature, arm, weight and active-model counts.
@@ -20,9 +25,10 @@ Present once the job has stored a run, or whenever the job is switched off; befo
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pandas as pd
 
@@ -68,11 +74,68 @@ def check_self_retrain(ctx: HealthContext) -> Check | None:
         head = f"next slot {schedule_of(sch).next_slot(ctx.now):%Y-%m-%d %H:%M} UTC; "
     extra = (extra_warnings(runs, max_late_h=float(sch.max_late_hours) if sch is not None else 6.0, now=ctx.now)
              if enabled else [])
+    use = label_use(runs) if enabled else ""      # ADR 0112 decision 2: both branches (quant C3 on #533)
     if extra:          # dated (SRE review of #456 M4): the run they come from, so a stale WARN reads as one
         run = pd.Timestamp(max(int(r["run_ns"]) for r in runs), unit="ns", tz="UTC")
         return Check(name=NAME, status="warn",
-                     reason=(head + f"run of {run:%Y-%m-%d}: " + "; ".join(extra) + f"; {reason}")[:900])
-    return Check(name=NAME, status="ok" if status == "ok" else "warn", reason=(head + reason)[:650])
+                     reason=(head + f"run of {run:%Y-%m-%d}: " + "; ".join(extra) + f"; {reason}"
+                             + (f"; {use}" if use else ""))[:1200])
+    return Check(name=NAME, status="ok" if status == "ok" else "warn",
+                 reason=(head + reason + (f"; {use}" if use else ""))[:1200])
+
+
+def _counts(run: Mapping[str, Any]) -> Mapping[str, Any]:
+    try:
+        d = json.loads(str(run.get("detail") or "{}"))
+    except ValueError:
+        return {}
+    c = d.get("counts") if isinstance(d, dict) else None
+    return c if isinstance(c, dict) else {}
+
+
+class _Use(NamedTuple):
+    broker: str
+    labels: int
+    used: int
+    base: int              # admissible labels when the run recorded them, else all labels (a run before the split)
+    admissible: bool
+    pre: int               # decided before the spec's point-in-time floor
+    strategy_used: int | None
+    strategy_base: int | None
+
+
+def _broker_use(run: Mapping[str, Any]) -> _Use:
+    """One broker's label use (coverage 2026-11-29, ADR 0112; per broker, quant C2 on #533: one broker never masks
+    another). Strategy rows separately (quant C6): they are what the per-arm filter trains on."""
+    c = _counts(run)
+    labels, used = int(run.get("n_labels") or 0), int(run.get("n_with_features") or 0)
+    adm = "admissible" in c
+    s_used, s_base = c.get("strategy_with_features"), c.get("strategy_admissible")
+    return _Use(str(run.get("broker")), labels, used, int(c["admissible"] or 0) if adm else labels, adm,
+                int(c.get("pre_nominal_from") or 0),
+                None if s_used is None else int(s_used), None if s_base is None else int(s_base))
+
+
+def _pct(a: int, b: int) -> str:
+    return f"{100 * a / b:.1f} %" if b else "-"
+
+
+def label_use(runs: Sequence[Mapping[str, Any]]) -> str:
+    """Each broker's label use for the reason: of its admissible labels, of its strategy rows, then of all labels with
+    the rows the spec's point-in-time floor excludes (reported every run, never hidden; ADR 0112 decision 2)."""
+    parts: list[str] = []
+    for u in (_broker_use(r) for r in runs):
+        raw = f"{u.used} of {u.labels} labels ({_pct(u.used, u.labels)})"
+        if not u.admissible:
+            parts.append(f"{u.broker}: trained on {raw}")
+            continue
+        strat = ("" if u.strategy_base is None or u.strategy_used is None else
+                 f"; strategy rows {u.strategy_used} of {u.strategy_base} admissible "
+                 f"({_pct(u.strategy_used, u.strategy_base)})")
+        parts.append(f"{u.broker}: trained on {u.used} of {u.base} admissible labels ({_pct(u.used, u.base)}){strat}; "
+                     f"{raw}; {u.pre} decided before the spec's point-in-time floor (no write-stamped snapshot can "
+                     f"exist for them)")
+    return "; ".join(parts)
 
 
 def extra_warnings(runs: Sequence[Mapping[str, Any]], *, max_late_h: float, now: pd.Timestamp) -> list[str]:
@@ -85,11 +148,14 @@ def extra_warnings(runs: Sequence[Mapping[str, Any]], *, max_late_h: float, now:
     recent = int(now.value) - max(int(r["run_ns"]) for r in runs) <= LATE_WARN_FOR.value
     if recent and late_h > max_late_h:
         out.append(f"newest run started {late_h:.1f} h late (> {max_late_h:g} h)")
-    labels = sum(int(r.get("n_labels") or 0) for r in runs)
-    used = sum(int(r.get("n_with_features") or 0) for r in runs)
-    if labels and used / labels < MIN_LABEL_USE:
-        out.append(f"trained on {used} of {labels} labels ({100 * used / labels:.1f} % of labels, < "
-                   f"{100 * MIN_LABEL_USE:.0f} %)")
+    for u in (_broker_use(r) for r in runs):     # per broker (quant C2 on #533)
+        kind = "admissible labels" if u.admissible else "labels"
+        if u.admissible and u.base == 0 and u.labels > 0:        # quant C1 on #533: never silent
+            out.append(f"{u.broker}: 0 admissible labels of {u.labels} (all decided before the spec's point-in-time "
+                       f"floor)")
+        elif u.base and u.used / u.base < MIN_LABEL_USE:
+            out.append(f"{u.broker}: trained on {u.used} of {u.base} {kind} ({100 * u.used / u.base:.1f} % of "
+                       f"{kind}, < {100 * MIN_LABEL_USE:.0f} %)")
     out += [f"{r['broker']}: 0 labels" for r in runs if not int(r.get("n_labels") or 0)]
     if not sum(int(r.get("n_served", r.get("n_active")) or 0) for r in runs):
         out.append("0 served models: nothing it learnt reaches a decision")
