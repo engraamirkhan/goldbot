@@ -106,7 +106,7 @@ def assert_rows_sealed(rows: pd.DataFrame, lo: pd.Timestamp, hi: pd.Timestamp) -
     end = pd.DatetimeIndex(pd.to_datetime(rows["horizon_end_utc"], utc=True))
     if (dec < lo).any() or (dec >= hi).any():
         raise WindowBreach(f"a decision outside [{lo.date()}, {hi.date()})")
-    if end.isna().any() or (end >= hi).any():
+    if bool(np.asarray(end.isna()).any()) or (end >= hi).any():
         raise WindowBreach(f"a horizon end at or after {hi.date()} (or unknown)")
 
 
