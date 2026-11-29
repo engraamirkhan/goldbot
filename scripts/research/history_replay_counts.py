@@ -106,7 +106,7 @@ def assert_rows_sealed(rows: pd.DataFrame, lo: pd.Timestamp, hi: pd.Timestamp) -
     end = pd.DatetimeIndex(pd.to_datetime(rows["horizon_end_utc"], utc=True))
     if (dec < lo).any() or (dec >= hi).any():
         raise WindowBreach(f"a decision outside [{lo.date()}, {hi.date()})")
-    if end.isna().any() or (end >= hi).any():
+    if bool(np.asarray(end.isna()).any()) or bool(np.asarray(end >= hi).any()):
         raise WindowBreach(f"a horizon end at or after {hi.date()} (or unknown)")
 
 
@@ -167,6 +167,25 @@ def sample_features(minutes: pd.DataFrame, tf: str, decisions: pd.DatetimeIndex)
     return H.features_at(m, tf, decisions)
 
 
+def cell_rows(window: str, arm_id: str, tf: str, b1: pd.DataFrame, db: pd.DataFrame,
+              blackout: tuple[np.ndarray, np.ndarray], cell: dict[str, Any]) -> tuple[pd.DataFrame, int]:
+    """`candidate_rows` of one cell. A seal breach (WindowBreach, HoldoutSealed) stops the run; any other error is
+    recorded on the cell (label-blind) and the cell counts 0."""
+    try:
+        return candidate_rows(window, arm_id, tf, b1, db, blackout)
+    except (WindowBreach, holdout_guard.HoldoutSealed):
+        raise
+    except Exception as exc:  # noqa: BLE001 - recorded per cell, label-blind
+        cell["error"] = f"{type(exc).__name__}: {exc}"[:200]
+        return pd.DataFrame(columns=list(ROW_COLS)), 0
+
+
+def concat_rows(frames: list[pd.DataFrame]) -> pd.DataFrame:
+    """The cells' rows in one frame; an empty ROW_COLS frame when every cell is empty or errored."""
+    kept = [r for r in frames if len(r)]
+    return pd.concat(kept, ignore_index=True) if kept else pd.DataFrame(columns=list(ROW_COLS))
+
+
 # ---------------------------------------------------------------------------------------------- the run
 _G: dict[str, Any] = {}
 
@@ -203,16 +222,12 @@ def run_window(window: str, bars_dir: Path, calendar: Path, workers: int, sample
             if tf not in TFS and tf != native:
                 continue
             cell: dict[str, Any] = {"window": window, "arm": arm_id, "tf": tf, "native": tf == native, "error": None}
-            try:
-                rows, dropped = candidate_rows(window, arm_id, tf, b1, db, blackout)
-            except Exception as exc:  # noqa: BLE001 - recorded per cell, label-blind
-                rows, dropped = pd.DataFrame(columns=list(ROW_COLS)), 0
-                cell["error"] = f"{type(exc).__name__}: {exc}"[:200]
+            rows, dropped = cell_rows(window, arm_id, tf, b1, db, blackout, cell)
             cell.update(candidates=len(rows), dropped_horizon=dropped, days=int(rows["session_day"].nunique()))
             cells.append(cell)
             all_rows.append(rows)
             print(f"{window} {tf} {arm_id}: {len(rows)} (dropped {dropped}) {cell['error'] or ''}", flush=True)
-    rows = pd.concat([r for r in all_rows if len(r)], ignore_index=True)
+    rows = concat_rows(all_rows)
     rows.to_parquet(out / f"rows_{window}.parquet", index=False)        # decisions only: no price, no label
     # feature sample: SAMPLE decisions per (arm, tf) cell, features computed once per distinct (tf, decision)
     picks = {(c["arm"], c["tf"]): _sample(rows[(rows["arm"] == c["arm"]) & (rows["tf"] == c["tf"])], sample,
@@ -222,6 +237,8 @@ def run_window(window: str, bars_dir: Path, calendar: Path, workers: int, sample
         by_tf.setdefault(tf, set()).update(epoch_ns(dec).tolist())
     jobs = [(window, tf, sorted(ns)[i::workers]) for tf, ns in by_tf.items() for i in range(workers)]
     jobs = [j for j in jobs if j[2]]
+    if not jobs:                                   # every cell empty or errored: nothing to sample
+        return cells, pd.DataFrame(columns=["tf", "decision_utc", *sr.FEATURES])
     _G["minutes"] = H.history_minutes(b1)
     import multiprocessing as mp
     with ProcessPoolExecutor(workers, mp_context=mp.get_context("fork")) as ex:

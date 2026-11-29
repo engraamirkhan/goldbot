@@ -141,3 +141,31 @@ def test_the_record_states_what_later_training_rows_still_need() -> None:
     text = " ".join(C.NOTES)
     for must in ("r2", "spread charged once", "swap per rollover", "parity", "2026-10"):
         assert must in text
+
+
+# ---------------------------------------------------------------------------------------------- review LOWs (#535)
+@pytest.mark.parametrize("exc", [C.WindowBreach("seal"), HoldoutSealed("holdout")])
+def test_a_seal_breach_in_a_cell_is_raised_never_recorded(monkeypatch, exc) -> None:
+    def boom(*_a, **_k):
+        raise exc
+    monkeypatch.setattr(C, "candidate_rows", boom)
+    cell: dict = {}
+    with pytest.raises(type(exc)):
+        C.cell_rows("learn", "Z9D", "15m", pd.DataFrame(), pd.DataFrame(), (np.zeros(0), np.zeros(0)), cell)
+
+
+def test_any_other_cell_error_is_recorded_per_cell(monkeypatch) -> None:
+    def boom(*_a, **_k):
+        raise KeyError("no such arm")
+    monkeypatch.setattr(C, "candidate_rows", boom)
+    cell: dict = {}
+    rows, dropped = C.cell_rows("learn", "Z9D", "15m", pd.DataFrame(), pd.DataFrame(), (np.zeros(0), np.zeros(0)), cell)
+    assert rows.empty and dropped == 0 and list(rows.columns) == list(C.ROW_COLS)
+    assert cell["error"].startswith("KeyError")
+
+
+def test_concat_rows_of_only_empty_cells_is_an_empty_frame() -> None:
+    empty = pd.DataFrame(columns=list(C.ROW_COLS))
+    out = C.concat_rows([empty, empty])
+    assert out.empty and list(out.columns) == list(C.ROW_COLS)
+    assert C.concat_rows([]).empty
