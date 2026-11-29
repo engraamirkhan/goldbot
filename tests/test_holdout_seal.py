@@ -300,7 +300,8 @@ GUARD_CALLS = {"assert_sealed", "assert_before_holdout", "assert_no_holdout_rows
                "read_window_bars", "get_window", "get_windows", "_check_span", "stage_bars",
                "pull_spans", "refuse_labels", "cut_labels"}   # + any `holdout_guard.<fn>` call (goldbot/data/holdout_guard.py)
 LIVE_READERS = {"account_bars_1m", "read_bars"}    # live-store bar readers (quant C2 on PR #450)
-NO_BARS = {"goldbot/research/ruin.py": "reads a trades file (column r), not bars"}
+NO_BARS = {"goldbot/research/ruin.py": "reads a trades file (column r), not bars",
+           "goldbot/research/rho_verify.py": "reads the committed D-12-xt rho cells file (sha256 checked), not bars"}
 # research modules that read the live store on purpose (quant C2 on PR #450): each with why no holdout row reaches a
 # research selection; a new live-store reader in goldbot/research must guard or be added here with its reason
 LIVE_READ = {
