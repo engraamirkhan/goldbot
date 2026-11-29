@@ -342,8 +342,12 @@ after costs, in a new card, K +1.
 - **No realistic filter is promoted on forward evidence before late 2027.**
 - The sr-v2 gate (200 OOS rows, keep 2/3) has power 0.29 for a true +0.05 R edge and 0.57 for +0.10 R. It is kept
   only as the P1 floor, never as the test.
-- The only powered route to evidence on these arms is a confirm read of the frozen v0s (2018-01..2025-09, n_eff
-  thousands per arm). It is needed only for an edge claim or real money, never for serving on demo.
+- ~~The only powered route to evidence on these arms is a confirm read of the frozen v0s (2018-01..2025-09, n_eff
+  thousands per arm).~~ **Struck by the 0 K text amendment of 2026-11-29**
+  (`prereg-amendment-2026-11-29-sr-v4-confirm-untestable.md`, quant Q8 on #541). Confirm is **not** powered: H-104
+  S0-3 governs. Gold confirm holds 149 graded days, all in 2018, which is about 370 pooled n_eff under charge A. Any
+  confirm entry is recorded UNTESTABLE unless D-1 grades more gold months. Confirm is needed only for an edge claim or
+  real money, never for serving on demo.
 
 **Confirm-entry rule (quant Q6 / R7), fixed now, before the history read:**
 - **Who enters.** Arms SCREEN-POSITIVE at §5 enter the next batched confirm, under Holm, at K +1 each. No other arm
