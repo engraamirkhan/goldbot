@@ -197,7 +197,7 @@ def build(phase: str, a: argparse.Namespace) -> None:
                                   "candidates": int(len(rows[(rows["arm"] == arm_k) & (rows["tf"] == tf_k)])),
                                   "full_39_share": round(float(g[list(sr.FEATURES)].notna().all(axis=1).mean()), 4),
                                   "full_37_share": round(float(g[list(ARM_COLUMNS)].notna().all(axis=1).mean()), 4),
-                                  "card_inputs": HR.card_inputs(len(g))}
+                                  "card_inputs": HR.card_inputs(arm_k)}
     meta = {"phase": phase, "window": "learn", "built_utc": str(pd.Timestamp.now(tz="UTC")),
             "git_head": os.popen(f"git -C {ROOT} rev-parse HEAD").read().strip(),
             "feature_version": HR.engine_feature_version(), "engine_minutes": 90_000, "cost_model": costs.version(),
@@ -205,7 +205,7 @@ def build(phase: str, a: argparse.Namespace) -> None:
                             "markup_pct": [costs.markup_long_pct, costs.markup_short_pct], "swap_rate": "FRED DTB3 "
                             "as of session-day start (available_utc)", "server_tz": costs.server_tz},
             "validated_vs_features_at": check, "cells": per_arm,
-            "card_inputs_rule": "per arm: floor(rows / 430) + 1 (capacity + intercept), 1..40; rows, not n_eff"}
+            "card_inputs_rule": "sr-v4 card rev 3 R4: frozen c + 1 (intercept), never 0"}
     HR.write_rows(full, out, name=f"rows_{phase}", meta=meta)
     print(json.dumps({k: (v["rows"], v["full_37_share"]) for k, v in per_arm.items()}), flush=True)
 
@@ -220,61 +220,114 @@ def _broker_minutes(raw: Path, account: str) -> pd.DataFrame:
 
 def parity(a: argparse.Namespace) -> None:
     """Features-only parity: the feed's VALUES (a reconciled broker minute's write time is ignored; point in time is
-    not what this compares). Both feeds start at PARITY_FROM so the ENGINE_MINUTES windows hold the same minutes."""
+    not what this compares). Both feeds start at PARITY_FROM so the ENGINE_MINUTES windows hold the same minutes. The
+    paired feature frames are kept locally (<out>/parity_features) so the verdict can be re-derived (`verdict`)."""
     raw = Path(a.bars)
     duk = pd.read_parquet(raw / "xauusd_1m_dukascopy_2026.parquet", filters=[("ts_utc", ">=", PARITY_FROM)])
     holdout_guard.refuse(duk, what="parity Dukascopy minutes")
     duk = duk.sort_values("ts_utc").reset_index(drop=True)
     rng = np.random.default_rng(SEED)
-    report: dict[str, Any] = {"spec": HR.PARITY_SPEC, "built_utc": str(pd.Timestamp.now(tz="UTC")),
-                              "rules": {"min_n": HR.PARITY_MIN_N, "mask_agree": HR.PARITY_MASK_AGREE,
-                                        "min_corr": HR.PARITY_MIN_CORR, "max_mae_sd": HR.PARITY_MAX_MAE_SD,
-                                        "max_mean_diff_sd": HR.PARITY_MAX_MEAN_SD, "sd_ratio": HR.PARITY_SD_RATIO},
-                              "feature_version": HR.engine_feature_version(), "sample_per_tf": a.sample,
-                              "spans": {}, "brokers": {}, "arms": {}, "arm_columns": list(ARM_COLUMNS)}
+    keep = Path(a.out) / "parity_features"
+    keep.mkdir(parents=True, exist_ok=True)
+    spans: dict[str, Any] = {}
     for broker, account in BROKERS.items():
         brk = _broker_minutes(raw, account)
         end = min(utc_index(duk["visible_at"]).max(), utc_index(brk["visible_at"]).max())
         d = duk[utc_index(duk["visible_at"]) <= end].reset_index(drop=True)
         b = brk[utc_index(brk["visible_at"]) <= end].reset_index(drop=True)
-        report["spans"][broker] = {"from": str(PARITY_FROM), "to": str(end), "dukascopy_minutes": len(d),
-                                   "broker_minutes": len(b)}
-        cells: dict[str, Any] = {}
+        spans[broker] = {"from": str(PARITY_FROM), "to": str(end), "dukascopy_minutes": len(d), "broker_minutes": len(b)}
         for tf in PARITY_TFS:
             closes = np.intersect1d(epoch_ns(utc_index(H.decision_bars(d, tf)["visible_at"])),
                                     epoch_ns(utc_index(H.decision_bars(b, tf)["visible_at"])))
             closes = closes[closes > (PARITY_FROM + pd.Timedelta(days=3)).value]
             pick = np.sort(rng.choice(closes, min(a.sample, len(closes)), replace=False))
             keys = {tf: set(pick.tolist())}
-            fd = features(H.history_minutes(d), keys, a.workers, chunk=20)
-            fb = features(H.history_minutes(b), keys, a.workers, chunk=20)
-            cells[tf] = HR.parity_stats(fd, fb, list(sr.FEATURES))
-            n_pass = sum(s["pass"] for s in cells[tf].values())
-            print(f"parity {broker} {tf}: {n_pass}/{len(sr.FEATURES)} columns pass", flush=True)
-        report["brokers"][broker] = cells
+            features(H.history_minutes(d), keys, a.workers, chunk=20).to_parquet(keep / f"{broker}_{tf}_dukascopy.parquet")
+            features(H.history_minutes(b), keys, a.workers, chunk=20).to_parquet(keep / f"{broker}_{tf}_broker.parquet")
+            print(f"parity features {broker} {tf}: {len(pick)} decisions", flush=True)
+    (keep / "spans.json").write_text(json.dumps(spans, indent=1))
+    verdict(a)
+
+
+def verdict(a: argparse.Namespace) -> None:
+    """The parity report from the kept feature frames: per (broker, tf, column) statistics and verdicts, and per arm
+    the card's final order and parity[arm] (`history_rows.arm_order`, both brokers)."""
+    keep = Path(a.out) / "parity_features"
+    report: dict[str, Any] = {
+        "spec": HR.PARITY_SPEC, "built_utc": str(pd.Timestamp.now(tz="UTC")),
+        "rules": {"min_n": HR.PARITY_MIN_N, "mask_agree": HR.PARITY_MASK_AGREE, "min_rank_corr": HR.PARITY_MIN_RANK,
+                  "max_mean_diff_broker_sd": HR.PARITY_MAX_MEAN_SD, "sd_ratio_dukascopy_over_broker": HR.PARITY_SD_RATIO,
+                  "both_brokers": list(HR.PARITY_BROKERS)},
+        "feature_version": HR.engine_feature_version(), "sample_per_tf": a.sample,
+        "spans": json.loads((keep / "spans.json").read_text()), "brokers": {}, "card": "sr-v4 rev 3 (CARD_C, core-12 "
+        "then the rest of P30)"}
     for broker in BROKERS:
-        report["arms"][broker] = {arm: {"tf": native_tf(arm), "pass": HR.arm_parity(report, broker, native_tf(arm),
-                                                                                     ARM_COLUMNS)} for arm in ARMS}
-    out = Path(a.out)
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "parity.json").write_text(json.dumps(report, indent=1, sort_keys=True, default=str))
+        report["brokers"][broker] = {}
+        for tf in PARITY_TFS:
+            fd = pd.read_parquet(keep / f"{broker}_{tf}_dukascopy.parquet")
+            fb = pd.read_parquet(keep / f"{broker}_{tf}_broker.parquet")
+            report["brokers"][broker][tf] = HR.parity_stats(fd, fb, list(sr.FEATURES))
+            n_pass = sum(s["pass"] for s in report["brokers"][broker][tf].values())
+            print(f"parity {broker} {tf}: {n_pass}/{len(sr.FEATURES)} columns pass", flush=True)
+    report["arms"] = {arm: HR.arm_order(report, arm, native_tf(arm)) for arm in ARMS if arm in HR.CARD_C}
+    report["parity"] = {arm: v["pass"] for arm, v in report["arms"].items()}
+    text = json.dumps(report, indent=1, sort_keys=True, default=str) + "\n"
+    (Path(a.out) / "parity.json").write_text(text)
     if a.record:
         Path(a.record).parent.mkdir(parents=True, exist_ok=True)
-        Path(a.record).write_text(json.dumps(report, indent=1, sort_keys=True, default=str) + "\n")
+        Path(a.record).write_text(text)
+
+
+def oracle(a: argparse.Namespace) -> None:
+    """The card's code parity oracle: >= ORACLE_N stored decisions per native timeframe re-built by
+    `history_replay.features_at` (the engine snapshot function); max abs diff and NaN-mask agreement recorded."""
+    rows = pd.read_parquet(Path(a.out) / "rows_native.parquet", columns=["tf", "decision_utc", *sr.FEATURES])
+    rows = rows.drop_duplicates(["tf", "decision_utc"]).reset_index(drop=True)
+    b1 = W.read_window_bars(Path(a.bars), "learn", warmup_days=0)
+    _G["minutes"] = H.history_minutes(b1)
+    rng = np.random.default_rng(SEED + 1)
+    res: dict[str, Any] = {}
+    for tf, g in rows.groupby("tf"):
+        pick = g.iloc[np.sort(rng.choice(len(g), min(a.oracle_n, len(g)), replace=False))]
+        ns = epoch_ns(utc_index(pick["decision_utc"]))
+        jobs = [(str(tf), ns[i::a.workers].tolist()) for i in range(a.workers)]
+        with _pool(a.workers) as ex:
+            ref = pd.concat(list(ex.map(_ref_job, [j for j in jobs if j[1]])), ignore_index=True)
+        ref["decision_utc"] = pd.to_datetime(ref["decision_utc"], utc=True).astype("datetime64[ns, UTC]")
+        got = pick.assign(decision_utc=pd.to_datetime(pick["decision_utc"], utc=True).astype("datetime64[ns, UTC]"))
+        j = got.merge(ref, on="decision_utc", suffixes=("", "_ref"))
+        worst, masks = 0.0, 0
+        for c in sr.FEATURES:
+            x = j[c].to_numpy(float)
+            y = j[f"{c}_ref"].to_numpy(float) if f"{c}_ref" in j else np.full(len(j), np.nan)
+            masks += int((np.isfinite(x) != np.isfinite(y)).sum())
+            both = np.isfinite(x) & np.isfinite(y)
+            if both.any():
+                worst = max(worst, float(np.max(np.abs(x[both] - y[both]))))
+        res[str(tf)] = {"n": len(j), "max_abs_diff": worst, "mask_differs": masks,
+                        "pass": len(j) >= min(a.oracle_n, len(g)) and worst <= 1e-9 and masks == 0}
+        print(f"oracle {tf}: {res[str(tf)]}", flush=True)
+    (Path(a.out) / "oracle.json").write_text(json.dumps(res, indent=1, sort_keys=True))
+
+
+def _ref_job(job: tuple[str, list[int]]) -> pd.DataFrame:
+    tf, ns = job
+    return H.features_at(_G["minutes"], tf, pd.DatetimeIndex(pd.to_datetime(np.asarray(ns, np.int64), utc=True)))
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("phase", choices=("native", "variants", "parity"))
+    ap.add_argument("phase", choices=("native", "variants", "parity", "verdict", "oracle"))
     ap.add_argument("--bars", default=str(ROOT / "raw"))
     ap.add_argument("--calendar", default=None)
     ap.add_argument("--out", default=str(Path.home() / "tmp" / "hr-rows-1129"))
     ap.add_argument("--workers", type=int, default=max(1, min(8, (os.cpu_count() or 2) - 4)))
     ap.add_argument("--sample", type=int, default=PARITY_SAMPLE)
     ap.add_argument("--record", default=None, help="parity: also write the report here (the recorded artifact)")
+    ap.add_argument("--oracle-n", type=int, default=2000)
     a = ap.parse_args(argv)
-    if a.phase == "parity":
-        parity(a)
+    if a.phase in ("parity", "verdict", "oracle"):
+        {"parity": parity, "verdict": verdict, "oracle": oracle}[a.phase](a)
     else:
         build(a.phase, a)
     return 0

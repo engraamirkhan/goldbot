@@ -275,8 +275,8 @@ def write_store(tmp: Path, *, parity_pass: set[str] | None = None) -> Path:
     d = tmp / "rows"
     HR.write_rows(rows, d, name="rows_native", meta={"test": True})
     ok = sr.FEATURES if parity_pass is None else tuple(parity_pass)
-    rep = {"spec": HR.PARITY_SPEC, "brokers": {"icm": {"5m": {c: {"pass": c in ok, "why": "test"}
-                                                              for c in sr.FEATURES}}}}
+    rep = {"spec": HR.PARITY_SPEC, "brokers": {b: {"5m": {c: {"pass": c in ok, "why": "test"} for c in sr.FEATURES}}
+                                               for b in HR.PARITY_BROKERS}}
     (d / "parity.json").write_text(json.dumps(rep))
     return d
 
@@ -298,8 +298,12 @@ def test_loader_refuses_without_a_parity_report_or_for_another_broker(tmp_path):
     d = write_store(tmp_path)
     with pytest.raises(FileNotFoundError):
         HR.load_history_rows(d, broker="icm", parity=d / "missing.json")
-    rows = HR.load_history_rows(d, broker="vantage", parity=d / "parity.json")
+    rows = HR.load_history_rows(d, broker="pepperstone", parity=d / "parity.json")
     assert rows[list(sr.FEATURES)].isna().all().all()                # no parity for that broker: every column masked
+    rep = json.loads((d / "parity.json").read_text())
+    rep["brokers"]["vantage"]["5m"]["rsi14"]["pass"] = False          # fails at the other broker only
+    (d / "parity.json").write_text(json.dumps(rep))
+    assert HR.load_history_rows(d, broker="icm", parity=d / "parity.json")["rsi14"].isna().all()
 
 
 def test_loader_refuses_a_changed_file_and_a_row_past_the_seal(tmp_path):
@@ -338,7 +342,27 @@ def test_arm_parity_needs_every_column_of_its_order():
 
 
 def test_card_inputs_is_per_arm_capacity_plus_intercept():
-    assert HR.card_inputs(0) == 1
-    assert HR.card_inputs(429) == 1
-    assert HR.card_inputs(430 * 7 + 1) == 8
-    assert HR.card_inputs(10**7) == len(sr.INPUTS)
+    # sr-v4 card rev 3 R4: c (frozen) + 1, never 0; F1A and RB1H were dropped (intercept only if ever read)
+    assert HR.card_inputs("Z2P") == 8 and HR.card_inputs("RBR15") == 3 and HR.card_inputs("S1A") == 4
+    assert HR.card_inputs("F1A") == 1 and HR.card_inputs("RB1H") == 1
+    assert set(HR.CARD_C) == set(sr.PRENAMED) - {"F1A"}
+    assert all(HR.card_inputs(a) >= 1 for a in sr.PRENAMED)
+
+
+def _report(passing: dict[str, set[str]]) -> dict:
+    cols = (*HR.CORE_12[1:], "atr_ratio_14_100", "atr14_pct")
+    return {"spec": HR.PARITY_SPEC, "brokers": {b: {"5m": {c: {"pass": c in ok} for c in cols}}
+                                                for b, ok in passing.items()}}
+
+
+def test_arm_order_replaces_a_failing_column_with_the_next_and_needs_both_brokers():
+    every = set(HR.CORE_12[1:]) | {"atr_ratio_14_100", "atr14_pct"}
+    full = HR.arm_order(_report({"icm": every, "vantage": every}), "S1A", "5m")
+    assert full["order"] == ["side", "tsmom_score", "dist_vwap48_atr"] and full["pass"]
+    # dist_vwap48_atr fails at vantage only: it is removed, rv_ratio takes its place, the arm still passes
+    one = HR.arm_order(_report({"icm": every, "vantage": every - {"dist_vwap48_atr"}}), "S1A", "5m")
+    assert one["order"] == ["side", "tsmom_score", "rv_ratio"] and one["removed"] == ["dist_vwap48_atr"]
+    assert one["pass"] and one["card_inputs"] == 4
+    # too few passing columns to fill c: served at the largest passing prefix count, parity[arm] fails
+    thin = HR.arm_order(_report({"icm": {"tsmom_score"}, "vantage": {"tsmom_score"}}), "Z2P", "5m")
+    assert thin["served_c"] == 2 and not thin["pass"]

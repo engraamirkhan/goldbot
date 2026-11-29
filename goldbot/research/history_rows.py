@@ -259,22 +259,28 @@ def label_rows(bars_1m: pd.DataFrame, rows: pd.DataFrame, costs: HistoryCosts) -
 
 
 # ---------------------------------------------------------------------------------------------- parity (C5)
-PARITY_SPEC = "hr-parity-v1"
+PARITY_SPEC = "hr-parity-v2"
+# the sr-v4 card's column bounds (prereg-2026-11-29-sr-v4-history-replay-filters.md rev 3, section 2, quant R2), plus
+# the sample floor and the NaN-mask agreement this report adds (fail closed)
 PARITY_MIN_N = 30            # paired decisions per (broker, tf, column)
 PARITY_MASK_AGREE = 0.99     # share of decisions where both feeds agree on NaN or not
-PARITY_MIN_CORR = 0.95       # Pearson correlation of the paired finite values
-PARITY_MAX_MAE_SD = 0.25     # mean |broker - dukascopy| in Dukascopy standard deviations
-PARITY_MAX_MEAN_SD = 0.10    # |mean(broker - dukascopy)| in Dukascopy standard deviations (level, quant R2)
-PARITY_SD_RATIO = (0.8, 1.25)  # sd(broker) / sd(dukascopy) (scale, quant R2)
-PER_INPUT = 430              # n_eff per input (sr-v3 card rev 2): an arm's capacity in inputs
+PARITY_MIN_RANK = 0.90       # Spearman rank correlation of the paired finite values (the sr-v3 A8 bar)
+PARITY_MAX_MEAN_SD = 0.10    # |mean(dukascopy - broker)| in broker standard deviations (level)
+PARITY_SD_RATIO = (0.8, 1.25)  # sd(dukascopy) / sd(broker) (scale)
+PARITY_BROKERS: tuple[str, ...] = ("icm", "vantage")       # a column passes only at both (card: "at both brokers")
+# sr-v4 card rev 3 (signed): the label-blind order (core-12, sr-v3 3.1 rev 8, then the rest of P30) and each arm's
+# frozen column count c (side included). card_inputs = c + 1 (the intercept), never 0. F1A dropped (c 0), RB1H dropped
+CORE_12: tuple[str, ...] = ("side", "tsmom_score", "dist_vwap48_atr", "rv_ratio", "er_30", "bb_z_20", "ret_16",
+                            "ret_96", "donchian_pos_20", "adx14", "compression_8_96", "min_since_london_open")
+CARD_C: dict[str, int] = {"Z1P": 6, "Z2P": 7, "Z9D": 6, "Z10D": 6, "Z5P": 6, "Z3D": 5, "S1B": 5, "S1A": 3, "RBR15": 2}
 
 
 def parity_stats(duk: pd.DataFrame, brk: pd.DataFrame, columns: list[str] | tuple[str, ...]) -> dict[str, dict[str, Any]]:
     """Per column, Dukascopy vs broker feature rows on the same decisions (features only, never an outcome), and the
-    pre-declared verdict: n >= PARITY_MIN_N, NaN masks agree on >= PARITY_MASK_AGREE, and on the finite pairs
-    rank/co-movement (correlation >= PARITY_MIN_CORR, MAE <= PARITY_MAX_MAE_SD sd), level (|mean diff| <=
-    PARITY_MAX_MEAN_SD sd) and scale (sd ratio inside PARITY_SD_RATIO) (quant R2 on #537; a constant column: every pair
-    equal). Anything not shown to agree fails (fail closed)."""
+    pre-declared verdict: n >= PARITY_MIN_N, NaN masks agree on >= PARITY_MASK_AGREE, and on the finite pairs rank
+    (Spearman >= PARITY_MIN_RANK), level (|mean diff| <= PARITY_MAX_MEAN_SD broker sd) and scale (sd ratio
+    Dukascopy / broker inside PARITY_SD_RATIO) (sr-v4 card R2; a constant column: every pair equal). Anything not shown
+    to agree fails (fail closed)."""
     j = duk.merge(brk, on="decision_utc", suffixes=("_d", "_b"))
     out: dict[str, dict[str, Any]] = {}
     for c in columns:
@@ -292,23 +298,19 @@ def parity_stats(duk: pd.DataFrame, brk: pd.DataFrame, columns: list[str] | tupl
         if both.sum() < PARITY_MIN_N:
             why.append(f"finite pairs {int(both.sum())} < {PARITY_MIN_N}")
         else:
-            x, y = a[both], b[both]
-            sd = float(np.std(x))
-            d = y - x
-            s.update(sd=sd, sd_b=float(np.std(y)), mae=float(np.mean(np.abs(d))), mean_diff=float(np.mean(d)),
-                     median_diff=float(np.median(d)))
-            if sd <= 1e-12:
-                s["corr"] = 1.0 if np.allclose(x, y) else 0.0
+            x, y = a[both], b[both]                          # x Dukascopy, y broker
+            sd_b, sd_d = float(np.std(y)), float(np.std(x))
+            s.update(sd_broker=sd_b, sd_dukascopy=sd_d, mean_diff=float(np.mean(x - y)),
+                     mae=float(np.mean(np.abs(x - y))))
+            if sd_b <= 1e-12 or sd_d <= 1e-12:
+                s["rank_corr"] = 1.0 if np.allclose(x, y) else 0.0
                 if not np.allclose(x, y):
-                    why.append("constant on Dukascopy, differs on the broker")
+                    why.append("constant on one feed, not equal on the other")
             else:
-                s["corr"] = float(np.corrcoef(x, y)[0, 1]) if np.std(y) > 1e-12 else 0.0
-                s["mae_sd"], s["mean_diff_sd"] = s["mae"] / sd, abs(s["mean_diff"]) / sd
-                s["sd_ratio"] = s["sd_b"] / sd
-                if s["corr"] < PARITY_MIN_CORR:
-                    why.append(f"corr {s['corr']:.3f} < {PARITY_MIN_CORR}")
-                if s["mae_sd"] > PARITY_MAX_MAE_SD:
-                    why.append(f"MAE {s['mae_sd']:.3f} sd > {PARITY_MAX_MAE_SD}")
+                s["rank_corr"] = float(pd.Series(x).rank().corr(pd.Series(y).rank()))
+                s["mean_diff_sd"], s["sd_ratio"] = abs(s["mean_diff"]) / sd_b, sd_d / sd_b
+                if s["rank_corr"] < PARITY_MIN_RANK:
+                    why.append(f"rank corr {s['rank_corr']:.3f} < {PARITY_MIN_RANK}")
                 if s["mean_diff_sd"] > PARITY_MAX_MEAN_SD:
                     why.append(f"mean diff {s['mean_diff_sd']:.3f} sd > {PARITY_MAX_MEAN_SD}")
                 if not PARITY_SD_RATIO[0] <= s["sd_ratio"] <= PARITY_SD_RATIO[1]:
@@ -327,17 +329,36 @@ def passing_columns(report: dict[str, Any], broker: str, tf: str) -> set[str]:
     return {c for c, s in cell.items() if s.get("pass") is True}
 
 
+def passing_at_all_brokers(report: dict[str, Any], tf: str) -> set[str]:
+    """Columns that passed at every broker of PARITY_BROKERS at `tf` (the card's "at both brokers")."""
+    return set.intersection(*(passing_columns(report, b, tf) for b in PARITY_BROKERS))
+
+
 def arm_parity(report: dict[str, Any], broker: str, tf: str, columns: list[str] | tuple[str, ...]) -> bool:
-    """parity[arm] (quant R2 on #537, read by #534): True only when EVERY column of the arm's final order passed
-    for (broker, tf); a column the report never judged fails."""
-    ok = passing_columns(report, broker, tf)
+    """True only when EVERY column of `columns` passed for (broker, tf); a column the report never judged fails.
+    `side` is not a feed feature and always passes."""
+    ok = passing_columns(report, broker, tf) | {"side"}
     return bool(columns) and all(c in ok for c in columns)
 
 
-def card_inputs(n_rows: int) -> int:
-    """An arm's input budget from its rows: capacity floor(n / PER_INPUT) plus the intercept, at least 1, at most
-    the 40 sr inputs."""
-    return int(min(len(sr.INPUTS), max(0, int(n_rows)) // PER_INPUT + 1))
+def arm_order(report: dict[str, Any], arm: str, tf: str) -> dict[str, Any]:
+    """The sr-v4 card's final order of `arm` (sections 2-3): the label-blind list core-12 then the rest of P30, every
+    column that failed parity at either broker removed so the next takes its place, cut to the arm's frozen c.
+    parity[arm] passes only when c passing columns fill it (every column of the final order passes at both brokers);
+    otherwise the arm serves at the largest passing prefix count (`served_c`)."""
+    from goldbot.research.sr_v3 import P30_REST
+    c = CARD_C.get(arm, 0)
+    ok = passing_at_all_brokers(report, tf) | {"side"}
+    candidates = [x for x in (*CORE_12, *P30_REST) if x not in STRUCTURAL_NAN]
+    order = [x for x in candidates if x in ok][:c]
+    last = candidates.index(order[-1]) if order else -1
+    return {"tf": tf, "c": c, "card_inputs": card_inputs(arm), "order": order, "served_c": len(order),
+            "removed": [x for x in candidates[:last + 1] if x not in ok], "pass": c > 0 and len(order) == c}
+
+
+def card_inputs(arm: str) -> int:
+    """sr-v4 card R4: the arm's frozen column count c plus the intercept, never 0 (#534 reads it per arm)."""
+    return int(CARD_C.get(arm, 0)) + 1
 
 
 # ---------------------------------------------------------------------------------------------- store + loader
@@ -371,7 +392,8 @@ def load_history_rows(rows_dir: Path | str, *, broker: str, parity: Path | str, 
                       tf: str | None = None, names: tuple[str, ...] = ("rows_native", "rows_variants")) -> pd.DataFrame:
     """History rows for one broker's per-arm filter, in self_retrain's row shape (`design` reads them): the file's
     sha256 checked against its manifest, the seal re-asserted, STRUCTURAL_NAN and every column that did not pass
-    that broker's parity at the row's timeframe set to NaN (attrs["masked"] names them per tf). Columns follow
+    parity at the row's timeframe at this broker AND at every PARITY_BROKERS broker (the card: "at both brokers")
+    set to NaN (attrs["masked"] names them per tf). Columns follow
     self_retrain.load_rows: arm_id, tf, side, decision_utc, session_day, max_hold_s, label_sim_r, label_mid_r,
     label_exit_utc, plus `source` and `broker`. Training rows only: never out of sample, never evidence."""
     d = Path(rows_dir)
@@ -401,7 +423,7 @@ def load_history_rows(rows_dir: Path | str, *, broker: str, parity: Path | str, 
     assert_sealed(rows)
     masked: dict[str, list[str]] = {}
     for t in sorted(rows["tf"].astype(str).unique()):
-        ok = passing_columns(report, broker, t) - set(STRUCTURAL_NAN)
+        ok = (passing_columns(report, broker, t) & passing_at_all_brokers(report, t)) - set(STRUCTURAL_NAN)
         drop = sorted(c for c in sr.FEATURES if c not in ok)
         rows.loc[rows["tf"] == t, drop] = np.nan
         masked[t] = drop
@@ -415,4 +437,4 @@ def load_history_rows(rows_dir: Path | str, *, broker: str, parity: Path | str, 
 
 __all__ = ["COST_MODEL_VERSION", "INPUTS_38", "LEARN_FROM", "PARITY_SPEC", "SEAL", "SOURCE", "STRUCTURAL_NAN",
            "HistoryCosts", "WindowBreach", "assert_sealed", "engine_feature_version", "engine_row", "engine_rows",
-           "label_bars", "label_rows", "arm_parity", "card_inputs", "load_history_rows", "parity_stats", "passing_columns", "write_rows"]
+           "label_bars", "label_rows", "arm_order", "arm_parity", "card_inputs", "passing_at_all_brokers", "load_history_rows", "parity_stats", "passing_columns", "write_rows"]
