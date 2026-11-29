@@ -131,8 +131,11 @@ CELL_TFS: tuple[str, ...] = ("1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d", "
 # what a non-judged arm's read may carry under quant Q2 (counts, never an outcome)
 COUNT_KEYS: tuple[str, ...] = ("n_oos", "n_kept", "n_days", "n_control", "n_rows", "dup_bar_share")
 # the funnel of one (broker, class, timeframe) cell: counts only, never a label value
-FUNNEL: tuple[str, ...] = ("labels", "capped_day", "open_horizon", "no_snapshot", "nominal_not_audited_clean",
-                           "with_features", "nominal", "controls")
+# labels = capped_day + open_horizon + pre_nominal_from + no_snapshot + snapshot_failed + nominal_not_audited_clean
+#          + with_features; admissible = labels - capped_day - open_horizon - pre_nominal_from (what the spec can train
+# on; coverage 2026-11-29)
+FUNNEL: tuple[str, ...] = ("labels", "capped_day", "open_horizon", "pre_nominal_from", "admissible", "no_snapshot",
+                           "snapshot_failed", "nominal_not_audited_clean", "with_features", "nominal", "controls")
 CELL_KEYS: tuple[str, ...] = ("spec", "broker", "class", "tf", "candidates", *FUNNEL, "usable")
 
 
@@ -307,6 +310,21 @@ def _snapshots(db: Database, nominal_from: pd.Timestamp | None = NOMINAL_FROM) -
     return pd.concat([head, vals], axis=1)
 
 
+def _snapshot_tried(db: Database, ids: Collection[str]) -> set[str]:
+    """The ids among `ids` whose snapshot row exists but is not ok (insufficient_bars / error): tried and failed."""
+    if not ids:
+        return set()
+    out: set[str] = set()
+    todo = sorted(ids)
+    with db.connection() as conn:
+        for i in range(0, len(todo), 500):
+            part = todo[i:i + 500]
+            out |= {str(c) for (c,) in conn.execute(
+                f"SELECT candidate_id FROM exploration_feature_snapshots WHERE status != 'ok' AND candidate_id IN "
+                f"({', '.join('?' * len(part))})", part)}
+    return out
+
+
 def load_rows(db: Database, *, broker: str, cutoff: pd.Timestamp, holdout: tuple[pd.Timestamp, pd.Timestamp] | None,
               held_out: Collection[str] = (), instruments: Mapping[str, str] | None = None,
               nominal_ok: Collection[str] = (), capped: Collection[tuple[str, str]] = (), spec: Spec = SR_V2,
@@ -343,6 +361,19 @@ def load_rows(db: Database, *, broker: str, cutoff: pd.Timestamp, holdout: tuple
     rows = obs.merge(_snapshots(db, None if early else spec.nominal_from), on="candidate_id", how="inner")
     n_snap = len(rows)
     tf_snap = _tf_counts(rows["tf"].astype(str)) if len(rows) else {}
+    # why a horizon-complete label has no admitted snapshot (coverage 2026-11-29): decided before the spec's nominal
+    # floor (no point-in-time snapshot can exist: write stamps began 2026-11-13 and the 11-25 minute-revision audit
+    # failed, prereg amendment section 6), a snapshot that failed (insufficient_bars / error), or none yet (backlog)
+    miss = obs[~obs["candidate_id"].isin(set(rows["candidate_id"]))] if len(obs) else obs
+    pre = np.zeros(len(miss), dtype=bool)
+    if len(miss) and not early:
+        pre = (pd.DatetimeIndex(pd.to_datetime(miss["decision_utc"], utc=True)) < spec.nominal_from)
+        pre = np.asarray(pre, dtype=bool)
+    tried = _snapshot_tried(db, set(miss["candidate_id"].astype(str))) if len(miss) else set()
+    failed = (~pre) & miss["candidate_id"].astype(str).isin(tried).to_numpy() if len(miss) else pre
+    tf_miss = miss["tf"].astype(str) if len(miss) else pd.Series(dtype=str)
+    tf_pre = _tf_counts(tf_miss[pre]) if pre.any() else {}
+    tf_failed = _tf_counts(tf_miss[failed]) if failed.any() else {}
     ok = set(nominal_ok)
     rows = rows[(rows["_pit"] == "written") | rows["candidate_id"].isin(ok)].reset_index(drop=True)
     r3 = rows["candidate_id"].isin(set(rank3_beyond_24h)) & (rows["_pit"] == "nominal") if len(rows) else \
@@ -357,9 +388,16 @@ def load_rows(db: Database, *, broker: str, cutoff: pd.Timestamp, holdout: tuple
             "SELECT COUNT(*) FROM exploration_label_void v JOIN exploration_obs o ON o.candidate_id = v.candidate_id "
             "WHERE v.replay_version = ? AND v.reason = ? AND o.broker = ? AND o.decision_ns <= ?",
             (REPLAY_V2, VOID_INSIDE_SPREAD, broker, int(epoch_ns(pd.DatetimeIndex([cutoff]))[0]))).fetchone()[0])
+    n_pre, n_failed = int(pre.sum()), int(failed.sum())
+    # strategy rows apart from controls (quant C6 on #533): the per-arm filter trains on these only
+    strat_obs = ~obs["is_control"].astype(bool).to_numpy() if len(obs) else np.zeros(0, dtype=bool)
+    strat_pre = ~miss["is_control"].astype(bool).to_numpy() & pre if len(miss) else np.zeros(0, dtype=bool)
+    n_strat_used = int((~rows["is_control"].astype(bool)).sum()) if len(rows) else 0
     counts: dict[str, Any] = {"labels": int(n_labels), "stop_inside_spread": inside, "capped_day": int(hit.sum()),
               "open_horizon": int(np.asarray(open_h).sum()),
-              "with_features": int(len(rows)), "no_snapshot": int(len(obs) - n_snap),
+              "pre_nominal_from": n_pre, "admissible": int(len(obs) - n_pre), "snapshot_failed": n_failed,
+              "strategy_admissible": int(strat_obs.sum() - strat_pre.sum()), "strategy_with_features": n_strat_used,
+              "with_features": int(len(rows)), "no_snapshot": int(len(obs) - n_snap - n_pre - n_failed),
               "nominal_not_audited_clean": int(n_snap - len(rows)),
               "nominal": int((rows["_pit"] == "nominal").sum()) if len(rows) else 0,
               "controls": int(rows["is_control"].sum()) if len(rows) else 0,
@@ -368,9 +406,11 @@ def load_rows(db: Database, *, broker: str, cutoff: pd.Timestamp, holdout: tuple
     by_tf: dict[str, dict[str, int]] = {}
     for tf in sorted(set(tf_all) | set(CELL_TFS)):
         n_l, n_c, n_o = int(tf_all.get(tf, 0)), int(tf_cap.get(tf, 0)), int(tf_open.get(tf, 0))
-        n_s = int(tf_snap.get(tf, 0))
+        n_s, n_p, n_f = int(tf_snap.get(tf, 0)), int(tf_pre.get(tf, 0)), int(tf_failed.get(tf, 0))
         mine = rows[(tf_rows == tf).to_numpy()] if len(rows) else rows
-        by_tf[tf] = {"labels": n_l, "capped_day": n_c, "open_horizon": n_o, "no_snapshot": n_l - n_c - n_o - n_s,
+        by_tf[tf] = {"labels": n_l, "capped_day": n_c, "open_horizon": n_o, "pre_nominal_from": n_p,
+                     "admissible": n_l - n_c - n_o - n_p, "snapshot_failed": n_f,
+                     "no_snapshot": n_l - n_c - n_o - n_s - n_p - n_f,
                      "nominal_not_audited_clean": n_s - len(mine), "with_features": len(mine),
                      "nominal": int((mine["_pit"] == "nominal").sum()) if len(mine) else 0,
                      "controls": int(mine["is_control"].sum()) if len(mine) else 0}
