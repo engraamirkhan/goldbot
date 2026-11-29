@@ -30,6 +30,9 @@ from goldbot.base import FrozenRecord
 MIN_LOT_TOLERANCE = 1.2      # the minimum lot is used only while it keeps risk within 1.2x the target
 SIZE_DOWN_RISK = 0.5         # 8% stage: risk per trade halved
 SIZE_DOWN_MULT_CAP = 0.5     # 8% stage: multiplier ceiling
+# dp-v1 (prereg-2026-11-29-deep-policy.md section 11, F_MIN; frozen: a change is a new SPEC_VERSION): the smallest
+# size fraction a size head may ask for. "f is clamped to [F_MIN 0.25, 1]" (section 2.3, TS HIGH-2)
+SIZE_SCALE_MIN = 0.25
 
 
 class SizingLimits(Protocol):
@@ -121,6 +124,31 @@ def effective_risk(limits: SizingLimits, size_down: bool, mult: float,
     if risk_frac * m > limits.max_risk_per_trade:
         m = limits.max_risk_per_trade / risk_frac
     return EffectiveRisk(risk_frac=risk_frac, mult=m, target=risk_frac * m, max_risk=limits.max_risk_per_trade)
+
+
+def clamp_size_scale(f: float) -> tuple[float, bool]:
+    """dp-v1 G1 (TS HIGH-2): "Before that it checks `math.isfinite(f)`. A non-finite f takes the S1 fallback level
+    (f = 1, logged). Then f is clamped to [F_MIN 0.25, 1]." (f, fell_back). `min(max(f, 0), 1)` alone returns NaN for
+    a NaN f, so the finite check comes first."""
+    if not math.isfinite(f):
+        return 1.0, True
+    return min(max(f, SIZE_SCALE_MIN), 1.0), False
+
+
+def scale_lots(sz: LotSize, f: float, *, volume_min: float, volume_step: float, equity: float) -> LotSize:
+    """dp-v1 G1: a size fraction applied AFTER `effective_risk` and the lot sizing, "target = min(eff.target,
+    eff.target x f)": the raw lots are linear in the target, so this is `size_lots` at that target, floored to the
+    step. "S1 cannot size below `volume_min`, so it does nothing on arms already at the minimum lot": a minimum-lot
+    trade (or one `size_lots` refused) is returned as it is, and a scaled size never drops below the minimum lot nor
+    rises above the unscaled lots, so a scale never turns an allowed order into a refusal. `f` is already clamped
+    (`clamp_size_scale`)."""
+    if sz.refused or not f < 1.0 or sz.lots <= volume_min + 1e-12:
+        return sz
+    raw = sz.lots_raw * f
+    steps = math.floor(raw / volume_step + 1e-9)
+    lots = min(sz.lots, max(volume_min, steps * volume_step))
+    return LotSize(lots_raw=raw, lots=lots, realised_risk=lots * sz.risk_per_lot / equity, refused=False,
+                   risk_per_lot=sz.risk_per_lot)
 
 
 def stop_distance(stop_atr: float, atr_usd: float, *, stops_level_points: float = 0.0, spread_points: float = 0.0,

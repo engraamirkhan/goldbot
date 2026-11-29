@@ -1019,6 +1019,12 @@ class Arm(FrozenRecord):
     # no-evidence gold arm of any role may record replay_only": a retired row with it keeps its retirement (no entry
     # on any account) and its rule runs again, every candidate recorded taken 0 and blocked replay_only, never sent
     control_mode: Literal["broker", "replay_only"] = "broker"
+    # dp-v1 (prereg-2026-11-29-deep-policy.md section 7, TS LOW-5, G7): an `<ARM>DP` row, the arm's frozen rule body
+    # whose entries and size the deep policy decides (goldbot/engine/exit_policy.py), "with `role: learning`, and not a
+    # cohort member", so the learning loss cap (realised loss + open risk + this trade) counts every fill. Refused at
+    # load on any other role or an id without the DP suffix. Run policy, like the role: not in the hash. False on every
+    # row until a DP arm is registered (none in this release)
+    deep_policy: bool = False
     entry_refused: str = ""
     config_hash: str | None = None
 
@@ -1048,6 +1054,10 @@ class Arm(FrozenRecord):
             raise ValueError(f"{self.id}: control_mode replay_only is for gold controls only (the r2 replay is gold's)")
         if self.status == "blocked" and not self.note:
             raise ValueError(f"{self.id}: a blocked arm needs a note saying what unblocks it")
+        if self.deep_policy and self.role != "learning":
+            raise ValueError(f"{self.id}: a deep_policy arm is role: learning (dp-v1 G7), never {self.role}")
+        if self.deep_policy and not self.id.endswith("DP"):
+            raise ValueError(f"{self.id}: a deep_policy arm's id is <ARM>DP (dp-v1 section 7)")
         if "window_utc" in self.params and "window_local" in self.params:
             raise ValueError(f"{self.id}: an arm has one decision window, window_utc or window_local, not both")
         try:
