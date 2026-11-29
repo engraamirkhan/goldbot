@@ -142,8 +142,8 @@ def test_views_have_three_windows_with_their_own_tf_channel(minutes):
     oh = X[:, :, 5:, 0]
     for k, tf in enumerate(("15m", "1h", "1d")):
         assert (oh[:, k, V.ENC_TFS.index(tf)] == 1).all() and (oh[:, k].sum(axis=1) == 1).all()
-    Xw, _ = V.view_inputs(prep, "1w", dec)
-    assert (Xw[:, 0, 5 + V.ENC_TFS.index("1d"), 0] == 1).all()
+    with pytest.raises(ValueError, match="corpus-only"):        # code review LOW 4 on #556: no native 1w decision
+        V.view_inputs(prep, "1w", dec)
 
 
 def _check_truncation(minutes: pd.DataFrame, native: str, dec: pd.Series) -> None:
@@ -188,6 +188,10 @@ def test_quotas_are_equal_per_cell_and_a_small_cell_takes_all():
 def test_the_fold_embargo_is_the_1d_view_window_plus_the_longest_hold_or_xl_2h():
     emb = V.fold_embargo()
     assert emb == max(V.view_span("1d") + V.LONGEST_HOLD, V.XL_2H)
+    # sized on the longest view a decision can have: 1w is not a native tf (its 64-week view would outrun it)
+    assert "1w" not in V.NATIVE_TFS and max(V.NATIVE_TFS, key=V.tf_seconds) == "1d"
+    assert all(V.view_span(t) <= V.view_span("1d") for t in (*V.NATIVE_TFS, "1h"))
+    assert V.view_span("1w") + V.LONGEST_HOLD > emb
     assert emb >= pd.Timedelta(days=64 * 7 / 5 + 5) and V.XL_2H == pd.Timedelta(days=10)
     assert V.fold_cutoff(2014) == pd.Timestamp("2014-01-01", tz="UTC") - emb
     assert V.fold_cutoff(None) == pd.Timestamp("2018-01-01", tz="UTC")
@@ -286,6 +290,20 @@ def test_the_fit_pauses_while_free_disk_is_below_15_gib(tmp_path):
     assert V.MIN_FREE_GIB == 15
     V.fit(_corpus(), seed=5, spec=FAST, ckpt=tmp_path / "d.ckpt", disk=guard)
     assert slept == [60, 60] and guard.paused_s == 120
+    busy = iter(["a ci_local run is in progress"] * 2 + [None] * 100)      # re-checked at every epoch (LOW 2)
+    slept2: list[float] = []
+    g2 = V.DiskGuard(tmp_path, free_bytes=lambda p: 40 * 2 ** 30, sleep=slept2.append, poll_s=30,
+                     busy=lambda: next(busy))
+    V.fit(_corpus(), seed=5, spec=FAST, disk=g2)
+    assert slept2 == [30, 30]
+
+
+def test_the_counts_cache_key_covers_the_member_set_years_and_tiers():
+    k = V.counts_key(V.fold_cutoff(2014), ["XAUUSD", "EURUSD"], [2010, 2011], None)
+    assert k == V.counts_key(V.fold_cutoff(2014), ["EURUSD", "XAUUSD"], [2011, 2010], None)
+    assert k != V.counts_key(V.fold_cutoff(2014), ["XAUUSD", "GBPUSD"], [2010, 2011], None)     # same count
+    assert k != V.counts_key(V.fold_cutoff(2014), ["XAUUSD", "EURUSD"], [2010, 2012], None)
+    assert k != V.counts_key(V.fold_cutoff(2015), ["XAUUSD", "EURUSD"], [2010, 2011], None)
 
 
 @needs_torch
@@ -332,3 +350,40 @@ def test_the_inner_split_is_a_time_split_by_row_share_across_the_2006_2009_hole(
     assert len(fit_ix) >= 0.7 * len(both) and len(val_ix) >= 0.1 * len(both)
     assert both.decision_ns[fit_ix].max() + pd.Timedelta(days=1).value <= both.decision_ns[val_ix].min()
     assert (both.window_from_ns[val_ix] >= both.decision_ns[fit_ix].max()).all()
+    rep = V.split_report(both, val_ix)                    # quant ruling 2 on #556: range and count per tf reported
+    assert rep["n"] == len(val_ix) and sum(rep["per_tf"].values()) == len(val_ix)
+    assert set(rep["per_tf"]) <= {"1h", "4h"} and rep["decision_from"] <= rep["decision_to"]
+
+
+def test_manifest_seeds_must_equal_the_spec_seeds(tmp_path):
+    """Quant ruling 1 on #556: the card fixes the seeds (§11 ENC_SEEDS = seq1-v1's five); the manifest records them.
+    v0 records all five, an OOF fold the first only; anything else raises on record, on load and on rebuild."""
+    from goldbot.research import model_quality as MQ
+    from goldbot.research import run_manifest as RM
+    from tests.test_run_manifest import git_repo, manifest_fields
+
+    seeds = list(V.SPEC.base.seeds)
+    assert RM.CARD_SEEDS[V.SPEC_ID] == tuple(seeds) == tuple(S.SPEC.seeds)
+    assert V.fold_seeds("v0") == seeds and V.fold_seeds("2014") == [seeds[0]]
+    V.check_manifest_seeds(seeds, "v0")
+    V.check_manifest_seeds([seeds[0]], "2015")
+    for bad, fold in (([seeds[1]], "2014"), (seeds, "2014"), ([seeds[0]], "v0"), (seeds[::-1], "v0"),
+                      (MQ.seed_list("seq1-emb-v2:v0"), "v0")):
+        with pytest.raises(RM.ManifestError, match="seeds"):
+            V.check_manifest_seeds(bad, fold)
+    other = V.SPEC.model_copy(update={"base": V.SPEC.base.model_copy(update={"seeds": (1, 2, 3, 4, 5)})})
+    with pytest.raises(RM.ManifestError):
+        V.fold_seeds("v0", other)
+    repo = git_repo(tmp_path / "repo")
+    kw = {"spec_id": V.SPEC_ID, "manifest_key": "seq1-emb-v2:v0"}
+    m = RM.record(**manifest_fields(**kw, seeds=None), root=tmp_path / "m", repo=repo)
+    assert m.seeds == seeds                                               # the card's, not the key's
+    f = RM.record(**manifest_fields(**kw, seeds=None, fold_keys=["oof-2014"]), root=tmp_path / "m", repo=repo)
+    assert f.seeds == [seeds[0]]
+    with pytest.raises(RM.ManifestError, match="seeds"):
+        RM.record(**manifest_fields(**kw, seeds=MQ.seed_list("seq1-emb-v2:v0")), root=tmp_path / "m", repo=repo)
+    with pytest.raises(ValueError, match="seeds"):
+        RM.RunManifest.model_validate({**m.model_dump(mode="json"), "seeds": [seeds[0]]})
+    forged = m.model_construct(**{**dict(m), "seeds": [seeds[1]]})
+    with pytest.raises(RM.RebuildRefused, match="seeds"):
+        RM.rebuild(forged, repo=repo, data_root=tmp_path)

@@ -81,3 +81,19 @@ def test_a_missing_or_bad_artifact_turns_dp_off_without_raising(tmp_path):
     p.write_text(other.model_dump_json())
     off, why = N.load_or_off(a, p, encoder_sha256=art.sha256, pca_sha256=other.sha256)
     assert off is None and "encoder" in why                         # a PCA fit on another encoder's codes
+
+
+FIXTURE = ROOT / "tests" / "research" / "fixtures" / "seq1_np"
+FIXTURE_SHA = "f9302d889c46b4cbe7e38f21529d3d372811ff639185ba482c657934391b1784"
+
+
+def test_numpy_codes_match_the_committed_torch_fixture():
+    """CI-safe parity (no torch; code review follow-up on #556): the production-spec artifact, fixed windows and
+    torch's codes written once by scripts/research/make_seq1_np_fixture.py; NpEncoder must match at atol 2e-6."""
+    from goldbot.research import seq1_embed as E
+    art = E.load((FIXTURE / "artifact.json").read_text())
+    assert art.sha256 == FIXTURE_SHA and art.spec == V.SPEC
+    X, want = np.load(FIXTURE / "inputs.npy"), np.load(FIXTURE / "codes.npy")
+    got = N.NpEncoder.from_artifact(art).codes(X)
+    assert got.shape == want.shape == (14, 64, 8)
+    assert float(np.abs(got - want).max()) <= V.PARITY_ATOL

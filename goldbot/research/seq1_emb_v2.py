@@ -66,6 +66,9 @@ SPEC_ID = "seq1-emb-v2"
 ENC_TFS: tuple[str, ...] = ("1m", "5m", "15m", "30m", "1h", "4h", "1d")
 DAILY_TFS: tuple[str, ...] = ("1d", "1w")
 VIEWS: tuple[str, ...] = ("native", "1h", "1d")
+NATIVE_TFS: tuple[str, ...] = ENC_TFS     # a decision's native tf; 1w is corpus-only (its 64-week view would outrun
+                                          # the fold embargo, which is sized on the longest view: `fold_embargo`)
+PARITY_ATOL = 2e-6                        # numpy against torch (ADR 0113 C2)
 DIM = 8
 N_Z = DIM * len(VIEWS)
 GOLD = "XAUUSD"
@@ -288,6 +291,9 @@ def view_inputs(prep: Mapping[str, Prepared], native: str, decision_utc: pd.Seri
     """The three views of each decision: (X (n, 3, 5 + 7, window) float32, ok (n,)). Each view is the last `window`
     bars of its tf whose `visible_at` is at or before the decision (a 1h or 1d bar enters only at its close), with
     its tf channel (1w -> 1d). ok is False when a view has no valid window yet."""
+    if native not in NATIVE_TFS:
+        raise ValueError(f"a decision's native tf is one of {', '.join(NATIVE_TFS)}, not {native}: 1w windows are "
+                         "corpus-only (the fold embargo is sized on the 1d view)")
     dec = S._ns(pd.Series(decision_utc) if not isinstance(decision_utc, pd.Series) else decision_utc)
     n = len(dec)
     X = np.zeros((n, len(VIEWS), S.n_inputs(spec.base), spec.base.window), dtype=np.float32)
@@ -346,8 +352,10 @@ def view_span(tf: str, spec: E.EmbedSpec = SPEC) -> pd.Timedelta:
 
 
 def fold_embargo(spec: E.EmbedSpec = SPEC) -> pd.Timedelta:
-    """max(window x tf + the arms' longest hold, xl-v1's 2 x H) with the 1d view, the longest (card §2.1, §5)."""
-    return max(view_span("1d", spec) + LONGEST_HOLD, XL_2H)
+    """max(window x tf + the arms' longest hold, xl-v1's 2 x H) on the longest view any decision can have: the
+    longest of the native tfs and the 1h / 1d views (1d; card §2.1, §5). `view_inputs` refuses any other native tf."""
+    longest = max((*NATIVE_TFS, "1h", "1d"), key=tf_seconds)
+    return max(view_span(longest, spec) + LONGEST_HOLD, XL_2H)
 
 
 def fold_cutoff(oof_year: int | None, spec: E.EmbedSpec = SPEC) -> pd.Timestamp:
@@ -357,6 +365,45 @@ def fold_cutoff(oof_year: int | None, spec: E.EmbedSpec = SPEC) -> pd.Timestamp:
     if oof_year not in OOF_YEARS and not 2011 <= oof_year <= 2017:
         raise ValueError(f"an OOF fold year is inside learn 2011..2017, not {oof_year}")
     return pd.Timestamp(f"{oof_year}-01-01", tz="UTC") - fold_embargo(spec)
+
+
+def fold_seeds(fold: str, spec: E.EmbedSpec = SPEC) -> list[int]:
+    """The card's seeds (§11 ENC_SEEDS = seq1-v1's five; quant ruling 1 on #556): v0 fits all five and serves the
+    first; an OOF fold fits the first only. `spec` must carry the card's seeds."""
+    check_manifest_seeds(list(spec.base.seeds), "v0")
+    return list(spec.base.seeds) if fold == "v0" else [spec.base.seeds[0]]
+
+
+def check_manifest_seeds(seeds: Sequence[int], fold: str) -> None:
+    """Raise `run_manifest.ManifestError` unless `seeds` are the card's: all of SPEC.base.seeds for v0, [the first]
+    for an OOF fold. The manifest records the seeds; it never chooses them."""
+    from goldbot.research import run_manifest as RM
+    if tuple(SPEC.base.seeds) != RM.CARD_SEEDS[SPEC_ID]:
+        raise RM.ManifestError("run_manifest.CARD_SEEDS and seq1_emb_v2.SPEC disagree on the card's seeds")
+    RM.check_seeds(SPEC_ID, f"seq1-emb-v2:{fold}", seeds, fold=fold != "v0")
+
+
+def counts_key(cutoff: pd.Timestamp, members: Sequence[str], years: Sequence[int], tfs: Sequence[str] | None,
+               lo: pd.Timestamp | None = None, spec: E.EmbedSpec = SPEC) -> str:
+    """The pass-1 counts cache key: cutoff, lower bound, the sorted member set, years, tfs, the tiers sha and the
+    window (code review LOW 3 on #556: a member count alone let another set's counts be reused)."""
+    body = {"cutoff": str(pd.Timestamp(cutoff)), "lo": str(lo), "members": sorted(members), "years": sorted(years),
+            "tfs": sorted(tfs) if tfs is not None else None, "tiers": TIERS_SHA256, "window": spec.base.window}
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def split_report(c: Corpus, idx: np.ndarray) -> dict[str, Any]:
+    """Decision and window-start range and the window count per tf (and per cell) of corpus rows `idx`."""
+    i = np.asarray(idx)
+    if not len(i):
+        return {"n": 0}
+    tf = np.array([str(x).split(":")[1] for x in c.cell[i]])
+    ts = lambda a: str(pd.Timestamp(int(a), tz="UTC"))     # noqa: E731
+    return {"n": len(i), "decision_from": ts(c.decision_ns[i].min()), "decision_to": ts(c.decision_ns[i].max()),
+            "window_from_min": ts(c.window_from_ns[i].min()),
+            "per_tf": {t: int((tf == t).sum()) for t in (*ENC_TFS, "1w") if (tf == t).any()},
+            "per_cell": {k: int(n) for k, n in zip(*np.unique(c.cell[i].astype(str), return_counts=True),
+                                                    strict=True)}}
 
 
 # ---------------------------------------------------------------------------------------------- the corpus
@@ -587,20 +634,28 @@ def random_artifact(spec: E.EmbedSpec = SPEC, *, seed: int) -> E.EmbedArtifact:
 
 # ---------------------------------------------------------------------------------------------- the fit
 class DiskGuard:
-    """Pause while free disk under `path` is below `min_gib` (ADR 0113 C1): sleep `poll_s` and re-check."""
+    """Pause while free disk under `path` is below `min_gib`, or while `busy()` names a reason (the trainer passes
+    "a ci_local run is in progress"; ADR 0113 C1): sleep `poll_s` and re-check. Checked before the first epoch and
+    after every checkpoint."""
 
     def __init__(self, path: Path | str, *, min_gib: float = MIN_FREE_GIB, poll_s: float = 300,
                  free_bytes: Callable[[Path], int] | None = None, sleep: Callable[[float], Any] = time.sleep,
-                 say: Callable[[str], None] | None = None) -> None:
+                 say: Callable[[str], None] | None = None, busy: Callable[[], str | None] | None = None) -> None:
         self.path, self.min_bytes, self.poll_s = Path(path), int(min_gib * 2 ** 30), poll_s
         self.free_bytes = free_bytes or (lambda p: int(shutil.disk_usage(p).free))
         self.sleep, self.say = sleep, say or (lambda s: log.warning(s))
+        self.busy = busy or (lambda: None)
         self.paused_s = 0.0
 
+    def _why(self) -> str | None:
+        free = self.free_bytes(self.path)
+        if free < self.min_bytes:
+            return f"free disk {free / 2 ** 30:.1f} GiB < {self.min_bytes / 2 ** 30:.0f} GiB"
+        return self.busy()
+
     def check(self) -> None:
-        while (free := self.free_bytes(self.path)) < self.min_bytes:
-            self.say(f"free disk {free / 2 ** 30:.1f} GiB < {self.min_bytes / 2 ** 30:.0f} GiB: fit paused "
-                     f"(checkpoint kept), re-check in {self.poll_s:.0f} s")
+        while (why := self._why()) is not None:
+            self.say(f"{why}: fit paused (checkpoint kept), re-check in {self.poll_s:.0f} s")
             self.sleep(self.poll_s)
             self.paused_s += self.poll_s
 
@@ -785,9 +840,9 @@ def fit_pca(Z: np.ndarray, *, encoder_sha256: str) -> PcaArtifact:
 
 
 __all__ = ["B_MEMBERS", "CORPUS_MEMBERS", "CORPUS_N", "CORPUS_SEED", "DIM", "ENC_TFS", "FX10", "GOLD", "LONGEST_HOLD",
-           "MAX_THREADS", "MIN_FREE_GIB", "N_Z", "OOF_YEARS", "SPEC", "TIERS_SHA256", "VIEWS", "XL_2H", "Corpus",
+           "MAX_THREADS", "MIN_FREE_GIB", "NATIVE_TFS", "N_Z", "PARITY_ATOL", "OOF_YEARS", "SPEC", "TIERS_SHA256", "VIEWS", "XL_2H", "Corpus",
            "CorpusWindowBreach", "DiskGuard", "PcaArtifact", "Prepared", "baseline_losses", "build", "build_corpus",
-           "check_fresh", "check_span", "cut", "embed_views", "enc_tf", "fit", "fit_pca", "fold_cutoff",
+           "check_fresh", "check_manifest_seeds", "counts_key", "check_span", "fold_seeds", "split_report", "cut", "embed_views", "enc_tf", "fit", "fit_pca", "fold_cutoff",
            "fold_embargo", "inner_split", "layout", "load_minutes", "load_pca", "load_tiers", "member_tfs",
            "pca_transform", "prepare", "pretext_loss", "quotas", "random_artifact", "segment_bars", "target_mean",
            "tier_ok", "view_inputs", "view_span"]

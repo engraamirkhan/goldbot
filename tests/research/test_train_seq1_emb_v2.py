@@ -25,7 +25,11 @@ def _restore_thread_env(monkeypatch):
 def test_ci_local_is_detected_as_a_program_not_as_a_mention():
     assert R.ci_local_running(["bash scripts/ci_local.sh --full", "python x.py"])
     assert R.ci_local_running(["/Users/x/goldbot/scripts/ci_local.sh"])
-    assert not R.ci_local_running(["claude -p never alongside a full ci_local.sh run", "pgrep -f ci_local.sh"])
+    for wrapped in ("bash -e scripts/ci_local.sh", "/usr/bin/env bash scripts/ci_local.sh",
+                    "caffeinate -i bash scripts/ci_local.sh", "nice -n 5 /bin/sh ./scripts/ci_local.sh --flake-rerun"):
+        assert R.ci_local_running([wrapped]), wrapped                     # code review LOW 2 on #556
+    assert not R.ci_local_running(["claude -p never alongside a full ci_local.sh run", "pgrep -f ci_local.sh",
+                                   "grep ci_local.sh notes.md"])
 
 
 @pytest.mark.parametrize("argv, msg", [

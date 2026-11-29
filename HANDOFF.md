@@ -35,6 +35,14 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   (bar 2e-6); truncation at the decision (500 per tf from 1m to 4h, all 224 1d and 37 1w in 2011) and in trade (500
   each at 1m, 5m and 15m), 0 mismatches. The recorded fits (step 3) have NOT run. The aarch64 parity is the serving
   PR's PRC.
+  Review fixes before step 3 (quant SIGN with conditions and code review SIGN on #556): the seeds are the card's
+  (`run_manifest.CARD_SEEDS["seq1-emb-v2"]`; v0 records all five and a fold only the first; refused on record, load and
+  rebuild, and by the trainer); the validation split is the latest 20 % of windows by time (0 K line in dp-v1 §11
+  `ENC_TRUNK`), with each fold's validation range and count per tf in `summary.json`; a recorded fit fails if numpy
+  parity exceeds 2e-6; ci_local is detected through any wrapper and re-checked every epoch; the counts cache is keyed
+  on the member set, years and tiers sha; native 1w is refused (corpus-only, so the 97.6 d embargo covers every view);
+  and a committed torch fixture (`tests/research/fixtures/seq1_np`, `scripts/research/make_seq1_np_fixture.py`) gives CI
+  a torch-free parity test.
 - 2026-11-28 SEQ-1 / RL-X1 on the frozen exits and cost of record (PR #489 after D-3 / D-4 merged):
   `learn_labels.load_learn` reads only rows stamped with the D-4 exit freeze xt-v1 (`NotExitFreeze` otherwise) and
   `xt_keys` resolves the one xt-v1 partition per learn year; with `costs` (`sr_v3_store.cost_table(manifest)`) every

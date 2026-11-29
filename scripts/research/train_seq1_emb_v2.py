@@ -67,20 +67,27 @@ def parser() -> argparse.ArgumentParser:
 
 
 # ---------------------------------------------------------------------------------------------- ADR 0113 C1 guards
+WRAPPERS = frozenset({"bash", "sh", "zsh", "dash", "env", "caffeinate", "nice", "nohup", "time", "timeout", "uv"})
+
+
 def ci_local_running(ps_lines: list[str] | None = None) -> bool:
-    """A process whose program is scripts/ci_local.sh, or a shell running it (not any process that merely mentions
-    the name in its arguments, e.g. an agent prompt)."""
+    """A process that runs scripts/ci_local.sh: the script itself, or a shell or wrapper (`bash -e`, `env bash`,
+    `caffeinate -i bash`, `nice`, `timeout` ...) with ci_local.sh in any argument position. A process whose program is
+    something else (an agent whose prompt mentions the name) does not count."""
     if ps_lines is None:
         ps_lines = subprocess.run(["ps", "-axo", "args="], capture_output=True, text=True).stdout.splitlines()
     for line in ps_lines:
         argv = line.split()
         if not argv:
             continue
-        prog = argv[0].rsplit("/", 1)[-1]
-        if prog == "ci_local.sh" or (prog in {"bash", "sh", "zsh"} and len(argv) > 1
-                                     and argv[1].rsplit("/", 1)[-1] == "ci_local.sh"):
+        names = [x.rsplit("/", 1)[-1] for x in argv]
+        if names[0] == "ci_local.sh" or (names[0] in WRAPPERS and "ci_local.sh" in names[1:]):
             return True
     return False
+
+
+def ci_local_busy() -> str | None:
+    return "a ci_local run is in progress (ADR 0113 C1)" if ci_local_running() else None
 
 
 def caffeinate() -> subprocess.Popen[bytes] | None:
@@ -198,6 +205,17 @@ def leak_checks(raw: Path, n: int, say_: Any) -> dict[str, Any]:
     rng = np.random.default_rng(20261129)
     out: dict[str, Any] = {}
 
+    def check_window(tf: str, dec: np.ndarray) -> int:
+        """1w is corpus-only (no native 1w decision): its single window, truncated against full."""
+        bad = 0
+        lf = np.searchsorted(full[tf].vis, dec, side="right") - 1
+        Xf, okf = V.cut(full[tf], lf)
+        for i, t in enumerate(dec):
+            p = V.prepare(bars[tf][V.S._ns(bars[tf]["visible_at"]) <= t])
+            Xt, okt = V.cut(p, np.array([len(p) - 1]))
+            bad += int(okt[0] != okf[i] or not np.array_equal(Xt[0], Xf[i]))
+        return bad
+
     def check(native: str, dec: np.ndarray) -> int:
         bad = 0
         Xf, okf = V.view_inputs(full, native, pd.Series(pd.to_datetime(dec, utc=True)))
@@ -214,7 +232,8 @@ def leak_checks(raw: Path, n: int, say_: Any) -> dict[str, Any]:
         k = min(n, len(cand))
         dec = np.sort(vis[rng.choice(cand, k, replace=False)])
         dec[::2] += pd.Timedelta(seconds=37).value                  # half between bar closes
-        out[f"at_decision_{tf}"] = {"n": k, "mismatches": check(tf, dec)}
+        out[f"at_decision_{tf}"] = {"n": k, "mismatches": check(tf, dec) if tf in V.NATIVE_TFS
+                                    else check_window(tf, dec)}
         say_(f"truncation at decision {tf}: {out[f'at_decision_{tf}']}")
     for tf in ("1m", "5m", "15m"):
         vis = full[tf].vis
@@ -246,19 +265,21 @@ def run_fold(fold: str, a: argparse.Namespace, members: list[str], years: list[i
     out = Path(a.out).expanduser() / f"fold-{fold}"
     out.mkdir(parents=True, exist_ok=True)
     if (out / "summary.json").exists():
+        if (out / "manifest.json").exists():
+            V.check_manifest_seeds(json.loads((out / "manifest.json").read_text())["seeds"], fold)
         say(f"fold {fold}: summary exists, skipped (delete {out} to refit)")
         return dict(json.loads((out / "summary.json").read_text()))
     t0 = time.perf_counter()
     oof = None if fold == "v0" else int(fold)
     cutoff = V.fold_cutoff(oof, spec)
-    cfile = Path(a.out).expanduser() / f"counts-{cutoff.strftime('%Y%m%dT%H%M')}-{len(members)}m.json"
+    cfile = Path(a.out).expanduser() / f"counts-{V.counts_key(cutoff, members, years, None)}.json"
     counts = json.loads(cfile.read_text()) if cfile.exists() else None
     corpus, rep, extra = V.build_corpus(a.raw, tiers=tiers, cutoff=cutoff, n=a.corpus_n or V.CORPUS_N,
                                         members=members, years=years, spec=spec, counts=counts,
                                         pca_views=a.pca_n, progress=say)
     cfile.write_text(json.dumps(rep["counts"]))
     t_corpus = time.perf_counter() - t0
-    seeds = list(spec.base.seeds) if fold == "v0" else [spec.base.seeds[0]]
+    seeds = V.fold_seeds(fold, spec)                    # the card's, never the manifest key's (quant ruling 1)
     arts = []
     walls = []
     epoch_s: list[list[float]] = []
@@ -266,6 +287,8 @@ def run_fold(fold: str, a: argparse.Namespace, members: list[str], years: list[i
         f = out / f"encoder-seed{s}.json"
         if f.exists():
             arts.append(E.load(f.read_text()))
+            if arts[-1].seed != s:
+                raise SystemExit(f"refused: {f} holds seed {arts[-1].seed}, not the card's {s}")
             walls.append(0.0)
             epoch_s.append([])
             continue
@@ -290,7 +313,10 @@ def run_fold(fold: str, a: argparse.Namespace, members: list[str], years: list[i
         "loss_in_sample_fit_rows": V.pretext_loss(art, corpus, fit_s),
         "loss_in_sample_validation": art.val_loss,
         "baselines_fit_rows": V.baseline_losses(corpus, fit_s, mu),
-        "baselines_validation": V.baseline_losses(corpus, val_ix, mu), "fit_mean": [float(x) for x in mu]}
+        "baselines_validation": V.baseline_losses(corpus, val_ix, mu), "fit_mean": [float(x) for x in mu],
+        "split": {"rule": "validation = the latest val_share of corpus windows by decision time (row share), 1-day gap, "
+                          "windows starting after the last fit decision (dp-v1 §11 ENC_TRUNK, quant ruling 2 on #556)",
+                  "fit": V.split_report(corpus, fit_ix), "validation": V.split_report(corpus, val_ix)}}
     if oof is not None:
         lo = pd.Timestamp(f"{oof}-01-01", tz="UTC")
         oc, orep, _ = V.build_corpus(a.raw, tiers=tiers, cutoff=pd.Timestamp(f"{oof + 1}-01-01", tz="UTC")
@@ -307,6 +333,9 @@ def run_fold(fold: str, a: argparse.Namespace, members: list[str], years: list[i
     enc = N.NpEncoder.from_artifact(art, pca)
     gold = min(len(views), 2_000)
     res["parity_numpy_vs_torch_max_abs"] = float(np.abs(enc.embed_views(views[:gold]) - z[:gold]).max())
+    if not res["parity_numpy_vs_torch_max_abs"] <= V.PARITY_ATOL:       # code review LOW 1 on #556: fail, not report
+        raise SystemExit(f"fold {fold}: numpy against torch parity {res['parity_numpy_vs_torch_max_abs']:.3g} > "
+                         f"{V.PARITY_ATOL:g} on {gold} decisions; no PCA, manifest or summary written")
     res["pca"] = {"sha256": pca.sha256, "n_fit": pca.n_fit, "sd": list(pca.sd)}
     if len(arts) > 1:
         embs = [V.embed_views(x, views[:20_000]) for x in arts]
@@ -319,6 +348,7 @@ def run_fold(fold: str, a: argparse.Namespace, members: list[str], years: list[i
                 "uv_lock_hash": RM.lock_hash(ROOT), "corpus_sha256": rep["corpus_sha256"],
                 "artifact_sha256": res["artifact_sha256"], "pca_sha256": pca.sha256, "tiers_sha256": V.TIERS_SHA256,
                 "members": members, "years": years, "labels_read": 0, "k_booked": 0}
+    V.check_manifest_seeds(manifest["seeds"], fold)
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1))
     res.update({"corpus_s": round(t_corpus, 1), "wall_s": round(time.perf_counter() - t0, 1),
                 "disk_paused_s": disk.paused_s, "labels_read": 0, "k_booked": 0})
@@ -360,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     if a.min_free_gib < V.MIN_FREE_GIB and not a.smoke:
         raise SystemExit(f"refused: the recorded fits pause below {V.MIN_FREE_GIB} GiB free (ADR 0113 C1)")
-    disk = V.DiskGuard(out, min_gib=a.min_free_gib, say=say)
+    disk = V.DiskGuard(out, min_gib=a.min_free_gib, say=say, busy=ci_local_busy)   # re-checked every epoch
     tiers = V.load_tiers(Path(a.tiers))
     summary: dict[str, Any] = {"smoke": a.smoke, "folds": {}}
     try:
@@ -372,6 +402,8 @@ def main(argv: list[str] | None = None) -> int:
                 "cutoff", "n_fit", "n_val", "best_epoch", "fit_wall_s", "corpus_s", "wall_s",
                 "loss_in_sample_fit_rows", "loss_in_sample_validation", "loss_out_of_fold", "baselines_out_of_fold",
                 "baselines_validation", "parity_numpy_vs_torch_max_abs", "artifact_sha256", "cka", "epoch_s")}
+            summary["folds"][fold]["validation"] = {k: r["split"]["validation"].get(k) for k in (
+                "n", "decision_from", "decision_to", "per_tf")}
             summary["folds"][fold]["windows"] = r["corpus"]["n"]
         (out / "summary.json").write_text(json.dumps(summary, indent=1, default=str))
         print(json.dumps(summary, indent=1, default=str))
