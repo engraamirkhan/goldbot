@@ -22,8 +22,9 @@ The rule, in R of the candidate's own stop distance (`exploration_obs.stop_dist`
   cost / stop_loss, both the row's own figures at send (the engine's measured round trip and its loss at the gate's
   stop, account currency). Neither penalty is added to that imputation.
 * missing swap: flagged (`swap_missing`), never read as 0. With the broker's rate (`SwapSpec`) the paid swap is
-  imputed per rollover held (`swap_imputed`); without one the reward is NULL. A missing commission, fx or contract
-  size leaves it NULL the same way (flagged).
+  imputed per rollover held (`swap_imputed`); without one the reward is NULL. A hold that crossed no server midnight
+  owes none: 0, unflagged (quant L4). A missing commission, fx or contract size leaves it NULL the same way
+  (flagged). The net R is `label_fill_r_v2` (quant M2); `exploration_obs.label_fill_r` (v1) stays as recorded.
 
 LAMBDA_OVERSHOOT, LAMBDA_DRAWDOWN and C_CAP are 0 until the RL pre-registration fixes them; a change of any of them,
 or of the rule, is a new REWARD_VERSION, never a rewrite (the table is append-only). Every row carries the lambdas it
@@ -58,6 +59,9 @@ REWARD_VERSION = "rl-v1"
 LAMBDA_OVERSHOOT = 0.0          # lambda_os, per R of loss beyond the stop
 LAMBDA_DRAWDOWN = 0.0           # lambda_dd, per R of the trade's share of the day's excess drawdown
 C_CAP = 0.0                     # c_cap, R charged for proposing what a cap or the RiskGate refused
+# the server clock a hold's rollovers are counted on when the broker's SwapSpec is not given (SwapSpec's own default:
+# ICM and Vantage run NY+7, Athens time); only to tell "crossed no midnight" (swap 0, nothing missing) from "held over"
+DEFAULT_SERVER_TZ = SwapSpec.model_fields["server_tz"].default
 DAY_DRAWDOWN_FREE = 0.01        # the day's drawdown up to 1 % of balance is not penalised
 # a skipped or refused candidate is written once its r2 counterfactual resolves, or after this long without one
 LABEL_WAIT = pd.Timedelta(days=7)
@@ -192,17 +196,25 @@ class FillNet(FrozenRecord):
 
 
 def _paid_swap_per_oz(rec: ExplorationRecord, oz: float, swap_spec: SwapSpec | None) -> tuple[float | None, list[str]]:
-    """USD per oz of swap paid (never credited): the broker's booked swap, else imputed from its rate per rollover
-    held (flagged), else None."""
+    """USD per oz of swap paid (never credited): the broker's booked swap; else 0 when the hold crossed no server
+    midnight (no swap is owed, so nothing is missing: quant L4), counted on the spec's server clock or
+    DEFAULT_SERVER_TZ, weekend midnights included; else imputed from the broker's rate per rollover held (flagged
+    `swap_missing`, `swap_imputed`), else None (`swap_missing`)."""
     fx = float(rec.fx_acct_per_usd or 0.0)
     if rec.swap is not None:
         return max(0.0, -float(rec.swap)) / (oz * fx), []
-    if swap_spec is None or rec.exit_utc is None:
-        return None, []
-    nights = int(rollover_nights(pd.DatetimeIndex([rec.sent_utc]), pd.DatetimeIndex([rec.exit_utc]),
-                                 swap_spec.server_tz, swap_spec.triple_weekday, swap_spec.seven_night)[0])
+    if rec.exit_utc is None:
+        return None, ["swap_missing"]
+    entry, exit_ = pd.DatetimeIndex([rec.sent_utc]), pd.DatetimeIndex([rec.exit_utc])
+    tz = swap_spec.server_tz if swap_spec is not None else DEFAULT_SERVER_TZ
+    if int(rollover_nights(entry, exit_, tz, 0, seven_night=True)[0]) == 0:
+        return 0.0, []
+    if swap_spec is None:
+        return None, ["swap_missing"]
+    nights = int(rollover_nights(entry, exit_, swap_spec.server_tz, swap_spec.triple_weekday,
+                                 swap_spec.seven_night)[0])
     rate = float(swap_spec.usd_per_oz(np.array([rec.side]))[0])
-    return max(0.0, -rate) * nights, ["swap_imputed"]
+    return max(0.0, -rate) * nights, ["swap_missing", "swap_imputed"]
 
 
 def label_fill_r_v2(rec: ExplorationRecord, *, side: int, stop_dist: float, swap_spec: SwapSpec | None) -> FillNet:
@@ -210,22 +222,21 @@ def label_fill_r_v2(rec: ExplorationRecord, *, side: int, stop_dist: float, swap
     paid swap per oz at the row's fx and contract size), but a missing cost is never read as 0. A missing commission,
     fx or contract size, or an unreadable fill, is None (flagged); a swap the deals did not book is imputed from the
     broker's rate per rollover held (`swap_missing`, `swap_imputed`), None without one. v1 stays as recorded."""
-    missing = ("swap_missing",) if rec.swap is None else ()
     if rec.pnl is None or rec.fill_price is None or rec.exit_price is None:
-        return FillNet(net_r=None, flags=("pnl_unreadable", *missing))
+        return FillNet(net_r=None, flags=("pnl_unreadable",))
     contract = _contract(rec.symbol)
     problems = tuple(f for f, bad in (("fx_unknown", not rec.fx_acct_per_usd), ("contract_unknown", not contract),
                                       ("commission_missing", rec.commission is None)) if bad)
     if problems:
-        return FillNet(net_r=None, flags=(*problems, *missing))
+        return FillNet(net_r=None, flags=problems)
     assert contract is not None and rec.commission is not None and rec.fx_acct_per_usd is not None
     oz = rec.lots * contract
     fill_r = side * (float(rec.exit_price) - float(rec.fill_price)) / float(stop_dist)
     comm_r = float(rec.commission) / (oz * float(rec.fx_acct_per_usd)) / float(stop_dist)
-    swap, imputed = _paid_swap_per_oz(rec, oz, swap_spec)
+    swap, flags = _paid_swap_per_oz(rec, oz, swap_spec)
     swap_r = None if swap is None else swap / float(stop_dist)
     return FillNet(net_r=None if swap_r is None else fill_r - comm_r - swap_r, fill_r=fill_r, commission_r=comm_r,
-                   swap_r=swap_r, flags=(*missing, *imputed))
+                   swap_r=swap_r, flags=tuple(flags))
 
 
 def trade_reward(rec: ExplorationRecord, *, side: int, stop_dist: float, penalties: Penalties,
@@ -233,12 +244,10 @@ def trade_reward(rec: ExplorationRecord, *, side: int, stop_dist: float, penalti
     """A closed exploration ledger row's reward: `taken_reward` on its `label_fill_r_v2` terms, or `unreadable_reward`
     when its fill P&L cannot be read; NULL when a cost is missing (flagged)."""
     fn = label_fill_r_v2(rec, side=side, stop_dist=stop_dist, swap_spec=swap_spec)
-    missing = tuple(f for f in fn.flags if f == "swap_missing")
     if "pnl_unreadable" in fn.flags:
         if rec.cost is None or not rec.stop_loss:
-            return Scored(reward=None, components={}, flags=("pnl_unreadable", "round_trip_unknown", *missing))
-        s = unreadable_reward(float(rec.cost) / float(rec.stop_loss))
-        return s.model_copy(update={"flags": (*s.flags, *missing)})
+            return Scored(reward=None, components={}, flags=("pnl_unreadable", "round_trip_unknown"))
+        return unreadable_reward(float(rec.cost) / float(rec.stop_loss))
     if fn.fill_r is None or fn.commission_r is None:
         return Scored(reward=None, components={}, flags=fn.flags)
     s = taken_reward(fill_r=fn.fill_r, commission_r=fn.commission_r, swap_r=fn.swap_r, drawdown_r=drawdown_r,
@@ -347,7 +356,7 @@ def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties 
             known = dd[account]
             s = trade_reward(rec, side=int(o["side"]), stop_dist=float(o["stop_dist"]), penalties=pen,
                              swap_spec=swap_spec, drawdown_r=None if known is None else known.get(cid))
-            swap_missing = rec.swap is None
+            swap_missing = "swap_missing" in s.flags
         else:
             if cf is None and now - decision < LABEL_WAIT:
                 continue

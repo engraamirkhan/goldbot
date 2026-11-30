@@ -294,3 +294,23 @@ def test_label_fill_r_v2_never_reads_missing_cost_as_zero(tmp_path):
     assert imputed.net_r is not None and {"swap_missing", "swap_imputed"} <= set(imputed.flags)
     zero = rl_reward.label_fill_r_v2(full.model_copy(update={"swap": 0.0}), side=1, stop_dist=5.0, swap_spec=None)
     assert zero.net_r is not None and imputed.net_r == pytest.approx(zero.net_r - 0.1)   # one night at $0.50/oz
+
+
+def test_a_hold_that_crossed_no_rollover_has_swap_zero_unflagged_even_without_the_brokers_rate(tmp_path):
+    """Quant L4: no server midnight between entry and exit, so no swap is owed: 0, not missing, with or without a
+    SwapSpec. The same row held overnight stays missing."""
+    db = _db(tmp_path)
+    _candidate(db, "t-intraday")
+    _trade(db, "t-intraday", swap=None, exit_at=TUE + pd.Timedelta(minutes=30))
+    fn = rl_reward.label_fill_r_v2(_ledger_row(db, "t-intraday"), side=1, stop_dist=5.0, swap_spec=None)
+    assert fn.net_r is not None and fn.swap_r == 0.0 and fn.flags == ()
+    got = _score(db)
+    assert pd.notna(got.loc["t-intraday", "reward"]) and not bool(got.loc["t-intraday", "swap_missing"])
+    assert "swap_missing" not in json.loads(got.loc["t-intraday", "flags"])
+
+
+def _ledger_row(db: Database, cid: str) -> ExplorationRecord:
+    with db.connection() as conn:
+        rec = exploration.LEDGER.get(conn, cid)
+    assert rec is not None
+    return rec
