@@ -1009,8 +1009,10 @@ def _set_status(conn: Any, version: str, status: Status, reason: str) -> None:
 def apply(db: Database, read: Mapping[str, Any], decisions: Mapping[tuple[str, str], Mapping[str, Any]], *,
           slot: pd.Timestamp, cutoff: pd.Timestamp, activation: pd.Timestamp, k_ok: bool,
           hold: str | None = None) -> dict[str, Any]:
-    """Write one broker's models, status changes and run row. `k_ok` False, or a `hold` reason (a broker read of the
-    run failed, so its Holm family is incomplete): nothing becomes active (fail closed)."""
+    """Write one broker's models, status changes and run row. `k_ok` False, or a `hold` reason: nothing becomes active
+    (fail closed). Since the F4 amendment (2026-11-30) no caller passes `hold`: a failed broker read completes the Holm
+    family at p = 1 instead of holding the run. `gate_pass` is recorded only for a look booked in K (`passed and
+    k_ok`), so an unbooked look never serves as a first pass."""
     broker = str(read["broker"])
     run_id = f"{SPEC_VERSION}-{broker}-{cutoff:%Y%m%dT%H%M}"
     counts = read["counts"]
@@ -1036,7 +1038,7 @@ def apply(db: Database, read: Mapping[str, Any], decisions: Mapping[tuple[str, s
                     "model, oos, recorded_ns, status_ns, model_sha256, feature_versions) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (f"{run_id}-{arm}", run_id, broker, arm, SPEC_VERSION, d["status"], d["reason"],
-                     int(bool(d["gate_pass"])), int(cutoff.value), int(activation.value),
+                     int(bool(d["gate_pass"]) and k_ok), int(cutoff.value), int(activation.value),
                      int(v["metrics"]["n_rows"]), len(INPUTS), model.n_weights, text,
                      json.dumps(v["metrics"] | {k: d[k] for k in ("judged", "p_holm")}, default=float), now_ns(),
                      now_ns(), model_sha256(text), json.dumps(list(v.get("feature_versions") or ()))))

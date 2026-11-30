@@ -662,6 +662,9 @@ def test_the_job_books_one_k_row_per_judged_pair_and_fails_closed_when_it_cannot
     with db.connection() as conn:
         assert conn.execute("SELECT COUNT(*) FROM self_retrain_models WHERE status = 'active'").fetchone()[0] == 0
     assert _detail(db)["k_ok"] is False
+    with db.connection() as conn:                  # a look not booked in K is never a first pass (quant, low)
+        assert conn.execute("SELECT COUNT(*) FROM self_retrain_models WHERE run_id LIKE ? AND gate_pass = 1",
+                            (f"%{slot2:%Y%m%d}%",)).fetchone()[0] == 0
 
 
 def test_a_rerun_of_the_same_slot_books_no_second_k_row(tmp_path, db):
@@ -969,6 +972,7 @@ def test_a_failed_broker_read_enters_its_prenamed_arms_at_p_one_and_never_holds_
         assert conn.execute("SELECT status FROM self_retrain_models WHERE broker = 'vantage'").fetchall() == [
             ("demoted",)]
     assert {r["config"]["broker"] for r in trials.rows} == {"icm"}                 # no K for the unread pairs
+    assert all(r["results"]["holm_m"] == out["holm_m"] for r in trials.rows)      # K rows record holm_m (quant F4)
     p_base = {r["config"]["arm"]: r["results"]["p_holm"] for r in base_trials.rows}
     p_now = {r["config"]["arm"]: r["results"]["p_holm"] for r in trials.rows}
     assert p_base["A"] <= p_now["A"] <= sr.ALPHA                   # the larger m costs; A still passes

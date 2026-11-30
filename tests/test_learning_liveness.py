@@ -430,7 +430,7 @@ def test_a_broker_with_fresh_rows_missing_from_the_run_warns_unless_it_is_retire
                   (_ns(slot), _ns(slot) - 10 * NS, _ns(slot + pd.Timedelta(minutes=20))))
         c.execute("INSERT INTO self_retrain_models (model_version, run_id, broker, arm_id, spec_version, status, "
                   "status_reason, gate_pass, cutoff_ns, activation_ns, n_train, n_features, n_weights, model, oos, "
-                  "recorded_ns, status_ns) VALUES ('m1', 'r1', 'icm', 'RBR15', 'sr-v2', 'active', 'gate', 1, ?, ?, "
+                  "recorded_ns, status_ns) VALUES ('m1', 'r1', 'icm', 'RBR15', 'sr-v4', 'shadow', 'gate', 1, ?, ?, "
                   "132, 40, 41, '{}', '{}', ?, ?)", (_ns(slot) - 10 * NS, _ns(slot) + 10 * NS, _ns(slot), _ns(slot)))
         for cid, account, broker in (("o1", "oldco-demo", "oldco"), ("p1", "pepper-demo", "pepper")):
             c.execute("INSERT INTO exploration_obs (candidate_id, account_id, arm_id, family, style, tf, side, "
