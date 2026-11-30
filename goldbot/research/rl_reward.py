@@ -45,10 +45,16 @@ action did not exist):
     z_f = f x r2net - lambda_os x f x o_r2 - lambda_dd x ddelta_r2(f)
 
 o_r2 the gross gap through the stop on a replay stop exit (`exploration_replay` entry and exit prices, the overshoot
-in the stop's fill; charges excluded); ddelta_r2(f) the candidate's share of its account's UTC risk day's replay
-drawdown beyond 1 R, every candidate of the day at size f in label exit order (`day_drawdown_shares`). A day is
-written once LABEL_WAIT has passed since it ended (its labels have resolved). `policy_rewards` stays the on-policy
-record (what happened); no c_cap in a target.
+in the stop's fill; charges excluded); ddelta_r2(f) candidate i's share (`day_drawdown_shares`) of the drawdown beyond
+1 R of the path P_v(day) u {i at f}, in label exit order (quant R1; card section 2): P_v the variant's own logged
+takes that UTC risk day on that broker (`rl_decisions`: its served action where it serves, otherwise its
+shadow-sampled one, explore draws included, each at its logged f; a skip is f 0 and off the path; only the variant's
+arms); i's own logged take, if any, replaced by f. With no logged decision (before Phase A) the path is {i}. Every
+target names its variant (`score_replay` refuses none). `policy_rewards` stays the on-policy record (what happened);
+no c_cap in a target.
+
+The decision log `rl_decisions` (aux migration 47, append-only, one row per (candidate, variant)) is the contract the
+rl-v1 decision code writes (`record_decision`) and these readers read.
 
 Isolation: research only. Nothing here sends, sizes, gates or exits an order, and no engine decision reads the table.
 """
@@ -57,14 +63,14 @@ from __future__ import annotations
 import json
 import logging
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pandas as pd
-from pydantic import Field
+from pydantic import Field, model_validator
 
-from goldbot.base import FrozenRecord
+from goldbot.base import FrozenRecord, UtcTimestamp
 from goldbot.data.timeutil import risk_day
 from goldbot.db.connection import Database, now_ns
 from goldbot.labels.triple_barrier import SwapSpec, rollover_nights
@@ -163,6 +169,32 @@ class Scored(FrozenRecord):
     reward: float | None
     components: dict[str, float | None]
     flags: tuple[str, ...] = ()
+
+
+class RlDecision(FrozenRecord):
+    """One variant's logged decision on one candidate (`rl_decisions`): its served action where it serves, otherwise
+    its shadow-sampled one (explore draws included). `f_a` 0 is a skip; `arm_id` the `<ARM>RL` arm, `base_arm_id` the
+    arm whose candidate it is."""
+    candidate_id: str
+    variant_id: str = Field(min_length=1)
+    account_id: str
+    broker: str
+    arm_id: str
+    base_arm_id: str
+    action: Literal["skip", "take"]
+    f_a: float
+    served: bool
+    explore: bool
+    mu: float | None = None
+    decided_utc: UtcTimestamp
+
+    @model_validator(mode="after")
+    def _skip_is_f0(self) -> RlDecision:
+        if self.f_a not in (0.0, *REPLAY_SIZES):
+            raise ValueError(f"f_a {self.f_a} is not 0 or one of {REPLAY_SIZES}")
+        if (self.action == "skip") != (self.f_a == 0.0):
+            raise ValueError("a skip is f 0 and a take has f > 0")
+        return self
 
 
 class PolicyReward(FrozenRecord):
@@ -513,10 +545,47 @@ def _replay_legs(db: Database, ids: Sequence[str]) -> dict[str, tuple[float, flo
     return out
 
 
-def score_replay(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties | None = None,
-                 variant_id: str | None = None) -> int:
-    """Append the replay targets of every settled UTC risk day of `broker` (module docstring); returns the rows
-    written. A (candidate, size) already written for this version and variant is left as it stands."""
+_DECISION_COLS = ("candidate_id", "variant_id", "account_id", "broker", "arm_id", "base_arm_id", "action", "f_a",
+                  "served", "explore", "mu", "decided_ns", "written_ns")
+
+
+def record_decision(db: Database, d: RlDecision) -> bool:
+    """Append one variant's decision on a candidate; False when (candidate, variant) is already logged (the first
+    record stands: a decision is never rewritten)."""
+    vals = (d.candidate_id, d.variant_id, d.account_id, d.broker, d.arm_id, d.base_arm_id, d.action, float(d.f_a),
+            int(d.served), int(d.explore), _finite(d.mu), int(d.decided_utc.value), now_ns())
+    with db.write() as conn:
+        return conn.execute(f"INSERT OR IGNORE INTO rl_decisions ({', '.join(_DECISION_COLS)}) "
+                            f"VALUES ({', '.join('?' * len(_DECISION_COLS))})", vals).rowcount == 1
+
+
+def variant_takes(db: Database, *, broker: str, variant_id: str,
+                  arms: Collection[str] | None = None) -> dict[str, float]:
+    """The variant's logged takes on `broker` (candidate id -> f_a), only its arms (`base_arm_id` in `arms`) when
+    given. Skips (f 0) are not takes."""
+    with db.connection() as conn:
+        rows = conn.execute("SELECT candidate_id, base_arm_id, f_a FROM rl_decisions WHERE broker = ? AND "
+                            "variant_id = ? AND action = 'take'", (broker, variant_id)).fetchall()
+    return {str(c): float(f) for c, arm, f in rows if arms is None or str(arm) in arms}
+
+
+def replay_drawdown_r(path: Sequence[tuple[pd.Timestamp, str, float]], candidate: tuple[pd.Timestamp, str, float]
+                      ) -> float:
+    """Quant R1: candidate i's share of the drawdown beyond 1 R of P_v(day) u {i at f}. `path` holds the variant's
+    resolved takes of i's day as (label exit, candidate id, f_logged x r2 net); `candidate` is i's own (exit, id,
+    f x r2 net), which replaces i's logged take when i is on the path."""
+    steps = sorted([p for p in path if p[1] != candidate[1]] + [candidate], key=lambda p: (p[0], p[1]))
+    return day_drawdown_shares([(cid, v) for _, cid, v in steps])[candidate[1]]
+
+
+def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestamp,
+                 penalties: Penalties | None = None, arms: Collection[str] | None = None) -> int:
+    """Append the replay targets of `variant_id` on `broker` (module docstring) for every resolved candidate of its
+    arms (`arms`, every arm when None) whose UTC risk day has settled; returns the rows written. A (candidate, size)
+    already written for this version and variant is left as it stands. Refuses a missing variant: a target's
+    drawdown is the variant's own."""
+    if not variant_id:
+        raise ValueError("score_replay needs the variant whose path the drawdown is measured on")
     pen = penalties or Penalties()
     obs = read_obs(db, broker=broker, replay_version=REPLAY_V2)
     obs = obs[obs["label_sim_r"].notna() & obs["label_exit_utc"].notna()]
@@ -528,47 +597,51 @@ def score_replay(db: Database, *, broker: str, now: pd.Timestamp, penalties: Pen
     with db.connection() as conn:
         done = {(str(r[0]), float(r[1])) for r in conn.execute(
             "SELECT candidate_id, size_f FROM policy_replay_targets WHERE broker = ? AND reward_version = ? AND "
-            "IFNULL(variant_id, '') = ?", (broker, REWARD_VERSION, variant_id or ""))}
-    days: dict[tuple[str, pd.Timestamp], list[Mapping[Any, Any]]] = {}
-    for rec in obs.to_dict("records"):
-        if str(rec["candidate_id"]) in legs:
-            day = risk_day(pd.DatetimeIndex([rec["label_exit_utc"]]))[0]
-            days.setdefault((str(rec["account_id"]), day), []).append(rec)
+            "variant_id = ?", (broker, REWARD_VERSION, variant_id))}
+    takes = variant_takes(db, broker=broker, variant_id=variant_id, arms=arms)
+    resolved = {str(o["candidate_id"]): o for o in obs.to_dict("records")}
+    # P_v by UTC risk day of the label exit: (exit, id, f_logged x net) of each resolved take
+    by_day: dict[pd.Timestamp, list[tuple[pd.Timestamp, str, float]]] = {}
+    for cid, f_logged in takes.items():
+        if (m := resolved.get(cid)) is not None:
+            at = pd.Timestamp(m["label_exit_utc"])
+            by_day.setdefault(risk_day(pd.DatetimeIndex([at]))[0], []).append(
+                (at, cid, f_logged * float(m["label_sim_r"])))
     rows: list[tuple[Any, ...]] = []
-    for (account, day), members in days.items():
+    for cid, o in resolved.items():
+        if cid not in legs or (arms is not None and str(o["arm_id"]) not in arms):
+            continue
+        at = pd.Timestamp(o["label_exit_utc"])
+        day = risk_day(pd.DatetimeIndex([at]))[0]
         if now < pd.Timestamp(day, tz="UTC") + pd.Timedelta(days=1) + LABEL_WAIT:
             continue                                            # labels of the day may still resolve
-        members.sort(key=lambda m: (m["label_exit_utc"], str(m["candidate_id"])))
-        over: dict[str, float] = {}
-        for o in members:
-            entry, exit_, barrier = legs[str(o["candidate_id"])]
-            gross = int(o["side"]) * (exit_ - entry) / float(o["stop_dist"])
-            over[str(o["candidate_id"])] = overshoot_r(gross) if barrier == "stop" else 0.0
+        entry, exit_, barrier = legs[cid]
+        over = overshoot_r(int(o["side"]) * (exit_ - entry) / float(o["stop_dist"])) if barrier == "stop" else 0.0
+        net = float(o["label_sim_r"])
         for f in REPLAY_SIZES:
-            shares = day_drawdown_shares([(str(o["candidate_id"]), f * float(o["label_sim_r"])) for o in members])
-            for o in members:
-                cid, net = str(o["candidate_id"]), float(o["label_sim_r"])
-                if (cid, f) in done:
-                    continue
-                z = f * net - pen.overshoot * f * over[cid] - pen.drawdown * shares[cid]
-                comp = {"lambda_os": pen.overshoot, "lambda_dd": pen.drawdown}
-                rows.append((cid, REWARD_VERSION, variant_id, account, broker, f, z, net, over[cid], shares[cid],
-                             json.dumps(comp, sort_keys=True), str(pd.Timestamp(day).date()),
-                             int(pd.Timestamp(o["label_exit_utc"]).value), int(pd.Timestamp(o["decision_utc"]).value),
-                             now_ns()))
+            if (cid, f) in done:
+                continue
+            dd = replay_drawdown_r(by_day.get(day, []), (at, cid, f * net))
+            z = f * net - pen.overshoot * f * over - pen.drawdown * dd
+            comp = {"lambda_os": pen.overshoot, "lambda_dd": pen.drawdown,
+                    "path_takes": float(len(by_day.get(day, [])))}
+            rows.append((cid, REWARD_VERSION, variant_id, str(o["account_id"]), broker, f, z, net, over, dd,
+                         json.dumps(comp, sort_keys=True), str(pd.Timestamp(day).date()), int(at.value),
+                         int(pd.Timestamp(o["decision_utc"]).value), now_ns()))
     if not rows:
         return 0
     with db.write() as conn:
         written = sum(conn.execute(f"INSERT OR IGNORE INTO policy_replay_targets ({', '.join(_TARGET_COLS)}) "
                                    f"VALUES ({', '.join('?' * len(_TARGET_COLS))})", r).rowcount for r in rows)
-    log.info("rl replay targets %s: %d rows written for broker %s", REWARD_VERSION, written, broker)
+    log.info("rl replay targets %s: %d rows written for broker %s variant %s", REWARD_VERSION, written, broker,
+             variant_id)
     return written
 
 
-def read_replay_targets(db: Database, *, broker: str, reward_version: str = REWARD_VERSION,
-                        variant_id: str | None = None) -> pd.DataFrame:
+def read_replay_targets(db: Database, *, broker: str, variant_id: str,
+                        reward_version: str = REWARD_VERSION) -> pd.DataFrame:
     """One broker's replay targets of one version and variant (the trainer's only input), in decision order."""
     with db.connection() as conn:
         return pd.read_sql_query(
-            "SELECT * FROM policy_replay_targets WHERE broker = ? AND reward_version = ? AND IFNULL(variant_id, '') = ? "
-            "ORDER BY decision_ns, candidate_id, size_f", conn, params=(broker, reward_version, variant_id or ""))
+            "SELECT * FROM policy_replay_targets WHERE broker = ? AND reward_version = ? AND variant_id = ? "
+            "ORDER BY decision_ns, candidate_id, size_f", conn, params=(broker, reward_version, variant_id))

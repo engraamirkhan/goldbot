@@ -1075,7 +1075,7 @@ AUX: tuple[Migration, ...] = (
         """CREATE TABLE IF NOT EXISTS policy_replay_targets (
                candidate_id TEXT NOT NULL,
                reward_version TEXT NOT NULL,
-               variant_id TEXT,
+               variant_id TEXT NOT NULL,
                account_id TEXT NOT NULL,
                broker TEXT NOT NULL,
                size_f REAL NOT NULL CHECK (size_f > 0 AND size_f <= 1),
@@ -1090,12 +1090,32 @@ AUX: tuple[Migration, ...] = (
                written_ns INTEGER NOT NULL
            ) STRICT""",
         "CREATE UNIQUE INDEX IF NOT EXISTS policy_replay_targets_key ON policy_replay_targets(candidate_id, "
-        "reward_version, IFNULL(variant_id, ''), size_f)",
+        "reward_version, variant_id, size_f)",
+        # quant R1: the rl-v1 decision log, one row per (candidate, variant): the variant's served action where it
+        # serves, otherwise its shadow-sampled one (explore draws included); a skip is f 0. Written by the rl-v1
+        # decision code before any send, read by the replay targets' drawdown path
+        """CREATE TABLE IF NOT EXISTS rl_decisions (
+               candidate_id TEXT NOT NULL,
+               variant_id TEXT NOT NULL,
+               account_id TEXT NOT NULL,
+               broker TEXT NOT NULL,
+               arm_id TEXT NOT NULL,
+               base_arm_id TEXT NOT NULL,
+               action TEXT NOT NULL CHECK (action IN ('skip', 'take')),
+               f_a REAL NOT NULL CHECK (f_a IN (0, 0.25, 0.5, 1) AND (action = 'skip') = (f_a = 0)),
+               served INTEGER NOT NULL CHECK (served IN (0, 1)),
+               explore INTEGER NOT NULL CHECK (explore IN (0, 1)),
+               mu REAL,
+               decided_ns INTEGER NOT NULL,
+               written_ns INTEGER NOT NULL,
+               PRIMARY KEY (candidate_id, variant_id)
+           ) STRICT""",
+        "CREATE INDEX IF NOT EXISTS rl_decisions_variant ON rl_decisions(broker, variant_id, decided_ns)",
         "CREATE INDEX IF NOT EXISTS policy_replay_targets_broker ON policy_replay_targets(broker, reward_version, "
         "decision_ns)",
         *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
               BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"""
-          for t in ("policy_rewards", "policy_replay_targets") for op in ("UPDATE", "DELETE")),
+          for t in ("policy_rewards", "policy_replay_targets", "rl_decisions") for op in ("UPDATE", "DELETE")),
     )),
 )
 

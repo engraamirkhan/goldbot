@@ -37,8 +37,8 @@ def _db(tmp_path: Path) -> Database:
 
 
 def _candidate(db: Database, cid: str, *, side: int = 1, taken: bool = True, blocked: str | None = None,
-               stop: float = 5.0, at: pd.Timestamp = TUE) -> None:
-    assert record_candidate(db, candidate_id=cid, account_id=ACCOUNT, broker=BROKER, arm_id="a", family="fam",
+               stop: float = 5.0, at: pd.Timestamp = TUE, arm: str = "a") -> None:
+    assert record_candidate(db, candidate_id=cid, account_id=ACCOUNT, broker=BROKER, arm_id=arm, family="fam",
                             style="intraday", tf="15m", side=side, decision_utc=at, stop_dist=stop, target_dist=10.0,
                             max_hold_s=86400, taken=taken, blocked_reason=blocked, mu=0.5 if taken else 0.0)
 
