@@ -102,11 +102,9 @@ REWARD_VERSION = "rl-v1"
 LAMBDA_OVERSHOOT = 1.0          # lambda_os, per R of gross gap through the stop (at size f)
 LAMBDA_DRAWDOWN = 0.5           # lambda_dd, per R of the trade's share of its day's drawdown beyond 1 R
 C_CAP = 0.02                    # c_cap, R charged for proposing what a cap or the RiskGate refused (training only)
-# the server clock a hold's rollovers are counted on when the broker's SwapSpec is not given (SwapSpec's own default:
-# ICM and Vantage run NY+7, Athens time); only to tell "crossed no midnight" (swap 0, nothing missing) from "held over"
-DEFAULT_SERVER_TZ = SwapSpec.model_fields["server_tz"].default
 # the engine's Friday cut (EngineConfig.weekend_cut; no account can change it): the weekend masks read it on each
-# account's own server clock (`account_clocks`: every rl-v1 account runs NY+7, not DEFAULT_SERVER_TZ)
+# account's own server clock (`account_clocks`: every rl-v1 account runs NY+7). Quant G2: there is no default
+# clock; an account whose clock cannot be read has an unknown mask (`clock_unknown`) and no zero-night swap rule
 WEEKEND_CUT = "21:30"
 DD_FREE_R = 1.0                 # the day's drawdown up to 1 R is not penalised (H3(b); 1 R = 1 % of balance, ADR 0106)
 ON_POLICY_F = 1.0               # an exploration trade's size fraction: the arm's own lot, all of it
@@ -468,20 +466,21 @@ def load_arm_facts() -> dict[str, ArmFacts]:
 
 
 def account_clocks() -> dict[str, str]:
-    """Each account's server clock (config/accounts.yaml `server_tz`; NY+7 on every rl-v1 account). Empty when the
-    file cannot be read (logged): the masks then read DEFAULT_SERVER_TZ."""
+    """Each account's server clock (config/accounts.yaml `server_tz`, required and validated at load; NY+7 on every
+    rl-v1 account). Empty when the file cannot be read (logged): every clock is then unknown, never a default."""
     from goldbot.ops.accounts import load_accounts
     try:
         return {a: acc.server_tz for a, acc in load_accounts(logins=False).items()}
-    except (OSError, ValueError) as exc:
-        log.warning("accounts unreadable (%s): masks read the default server clock %s", type(exc).__name__,
-                    DEFAULT_SERVER_TZ)
+    except (OSError, ValueError, KeyError) as exc:
+        log.warning("accounts unreadable (%s): every server clock unknown, masks unknown (clock_unknown)",
+                    type(exc).__name__)
         return {}
 
 
 def time_mask(*, arm_id: str, decision_utc: pd.Timestamp, max_hold_s: int, broker: str,
-              facts: ArmFacts | None, server_tz: str = DEFAULT_SERVER_TZ) -> tuple[str | None, bool]:
-    """Quant R3: (the time or broker mask the row shows, whether the arm-dependent refusals could be read). The
+              facts: ArmFacts | None, server_tz: str | None) -> tuple[str | None, bool, bool]:
+    """Quant R3: (the time or broker mask the row shows, whether the arm-dependent refusals could be read, whether the
+    server clock was known: None leaves the weekend and the weekend hold unread, quant G2). The
     engine's own static refusals (`entry_refusals.REFUSALS` named in STATIC: window_0207, f1_pit, asia_5m,
     learning_icm_only) run on the decision time and broker; then the market weekend (server Friday from the cut to
     Monday) and a hold that reaches the Friday cut (`exploration.crosses_friday`), both on the account's server clock
@@ -500,24 +499,28 @@ def time_mask(*, arm_id: str, decision_utc: pd.Timestamp, max_hold_s: int, broke
         sig: Any = SimpleNamespace(decision_utc=at, bar_ts=at)
         for r in entry_refusals.REFUSALS:
             if r.name in entry_refusals.STATIC and r.applies(eng, arm, sig):
-                return r.name, True
+                return r.name, True, server_tz is not None
+    if server_tz is None:
+        return None, facts is not None, False
     srv = server_wall(pd.DatetimeIndex([at]), server_tz)[0]
     h, m = (int(x) for x in cut.split(":"))
     if srv.weekday() >= 5 or (srv.weekday() == 4 and srv.hour * 60 + srv.minute >= h * 60 + m):
-        return "weekend", facts is not None
+        return "weekend", facts is not None, True
     stub: Any = SimpleNamespace(cfg=SimpleNamespace(always_open=False, demo_weekend_flat=False, weekend_cut=cut,
                                                     server_tz=server_tz))
     if crosses_friday(stub, at, int(max_hold_s)):
-        return "weekend_hold", facts is not None
-    return None, facts is not None
+        return "weekend_hold", facts is not None, True
+    return None, facts is not None, True
 
 
 class Mask(FrozenRecord):
-    """A candidate's mask verdict: `reason` (None: feasible), its flags, and `contradiction` when a mask block reason
-    is contradicted by the row (left unscored)."""
+    """A candidate's mask verdict: `reason` (None: feasible), its flags, `contradiction` when a mask block reason is
+    contradicted by the row (left unscored), and `unknown` when the row cannot be read (no server clock: quant G2; no
+    replay target)."""
     reason: str | None = None
     flags: tuple[str, ...] = ()
     contradiction: bool = False
+    unknown: bool = False
 
 
 def mask_of(o: Mapping[Any, Any], logged: Mapping[str, Logged], *, facts: Mapping[str, ArmFacts],
@@ -528,9 +531,10 @@ def mask_of(o: Mapping[Any, Any], logged: Mapping[str, Logged], *, facts: Mappin
     unscored); a mask reason the row cannot read (no logged d_cap: `feasibility_unlogged`; an arm without facts:
     `arm_facts_unknown`) decides alone."""
     cid, arm, taken = str(o["candidate_id"]), str(o["arm_id"]), bool(o["taken"])
-    tz = (clocks or {}).get(str(o.get("account_id", ""))) or DEFAULT_SERVER_TZ   # the account's own server clock
-    timed, readable = time_mask(arm_id=arm, decision_utc=pd.Timestamp(o["decision_utc"]),
-                                max_hold_s=int(o["max_hold_s"]), broker=broker, facts=facts.get(arm), server_tz=tz)
+    tz = (clocks or {}).get(str(o.get("account_id", "")))     # the account's own server clock; never a default
+    timed, readable, clocked = time_mask(arm_id=arm, decision_utc=pd.Timestamp(o["decision_utc"]),
+                                         max_hold_s=int(o["max_hold_s"]), broker=broker, facts=facts.get(arm),
+                                         server_tz=tz)
     d_cap, min_lot, lot_cap = logged.get(cid, (None, None, None))
     row = timed or (None if d_cap is None else feasibility_mask(stop_dist=float(o["stop_dist"]), d_cap=d_cap,
                                                                  min_lot=min_lot, lot_cap=lot_cap))
@@ -539,6 +543,8 @@ def mask_of(o: Mapping[Any, Any], logged: Mapping[str, Logged], *, facts: Mappin
     if row is not None:
         extra = ("mask_mismatch",) if taken else ()
         return Mask(reason=row, flags=(f"mask:{row}", f"arm:{arm}", *extra))
+    if not clocked:
+        return Mask(unknown=True, flags=("clock_unknown", *((f"blocked:{why}",) if said else ())))
     if not said:
         return Mask()
     assert why is not None
@@ -570,8 +576,8 @@ class FillNet(FrozenRecord):
 def _paid_swap_per_oz(rec: ExplorationRecord, oz: float, swap_spec: SwapSpec | None,
                       server_tz: str | None = None) -> tuple[float | None, list[str]]:
     """USD per oz of swap paid (never credited): the broker's booked swap; else 0 when the hold crossed no server
-    midnight (no swap is owed, so nothing is missing: quant L4), counted on the spec's server clock or
-    DEFAULT_SERVER_TZ, weekend midnights included; else imputed from the broker's rate per rollover held (flagged
+    midnight (no swap is owed, so nothing is missing: quant L4), counted on the spec's server clock or the
+    account's (`server_tz`; none known: the rule is not applied, quant G2), weekend midnights included; else imputed from the broker's rate per rollover held (flagged
     `swap_missing`, `swap_imputed`), else None (`swap_missing`)."""
     fx = float(rec.fx_acct_per_usd or 0.0)
     if rec.swap is not None:
@@ -579,7 +585,9 @@ def _paid_swap_per_oz(rec: ExplorationRecord, oz: float, swap_spec: SwapSpec | N
     if rec.exit_utc is None:
         return None, ["swap_missing"]
     entry, exit_ = pd.DatetimeIndex([rec.sent_utc]), pd.DatetimeIndex([rec.exit_utc])
-    tz = swap_spec.server_tz if swap_spec is not None else server_tz or DEFAULT_SERVER_TZ
+    tz = swap_spec.server_tz if swap_spec is not None else server_tz
+    if tz is None:                                  # quant G2: no clock, no zero-night rule (and no rate: NULL)
+        return None, ["swap_missing", "clock_unknown"]
     if int(rollover_nights(entry, exit_, tz, 0, seven_night=True)[0]) == 0:
         return 0.0, []
     if swap_spec is None:
@@ -711,7 +719,8 @@ def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties 
         action, flags = action_of(bool(o["taken"]), o.get("blocked_reason"), arm_id=str(o["arm_id"]))
         if action != "taken":
             action, flags = ("masked", mk.flags) if mk.reason is not None else \
-                ("unclassified", mk.flags) if mk.contradiction else (action, flags)
+                ("unclassified", mk.flags) if mk.contradiction else \
+                (action, (*flags, *mk.flags)) if mk.unknown else (action, flags)
         if action == "taken":
             if account not in ledgers:
                 ledgers[account] = _ledger(db, account)
@@ -915,8 +924,9 @@ def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestam
         cid = str(o["candidate_id"])
         if cid not in legs or (arms is not None and str(o["arm_id"]) not in arms):
             continue
-        if mask_of(o, logged, facts=facts, broker=broker, clocks=clock).reason is not None:
-            continue                                            # a masked action did not exist: no target
+        mk = mask_of(o, logged, facts=facts, broker=broker, clocks=clock)
+        if mk.reason is not None or mk.unknown:
+            continue                                            # masked (the action did not exist) or unreadable
         at = pd.Timestamp(o["label_exit_utc"])
         day = risk_day(pd.DatetimeIndex([at]))[0]
         if day not in settled:

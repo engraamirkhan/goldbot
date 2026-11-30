@@ -399,7 +399,8 @@ def test_a_hold_that_crossed_no_rollover_has_swap_zero_unflagged_even_without_th
     db = _db(tmp_path)
     _candidate(db, "t-intraday")
     _trade(db, "t-intraday", swap=None, exit_at=TUE + pd.Timedelta(minutes=30))
-    fn = rl_reward.label_fill_r_v2(_ledger_row(db, "t-intraday"), side=1, stop_dist=5.0, swap_spec=None)
+    fn = rl_reward.label_fill_r_v2(_ledger_row(db, "t-intraday"), side=1, stop_dist=5.0, swap_spec=None,
+                                   server_tz="NY+7")                  # the account's own clock (quant G2)
     assert fn.net_r is not None and fn.swap_r == 0.0 and fn.flags == ()
     got = _score(db)
     assert pd.notna(got.loc["t-intraday", "reward"]) and not bool(got.loc["t-intraday", "swap_missing"])
