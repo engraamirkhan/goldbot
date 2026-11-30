@@ -5,6 +5,15 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- 2026-11-30 run-job and honest learner checks (CTO red-team item 2, R194). `python -m goldbot.ops.run run-job
+  <name> [--slot ISO] [--force-rerun]` (run on the brain from /opt/goldbot as the service user) runs one scheduled
+  job now through the scheduler's run record; a per-job flock (state/.job-<fn>.lock) keeps it and the service from
+  running one job at once (busy: refused, never waited for), and the scheduler now saves only the jobs it changed,
+  so its heartbeat never overwrites a run-job record. Refused: unknown job, time off schedule, future or older slot,
+  a slot that succeeded (unless forced). Health: learning:exploration_weights is judged against nightly_costs (its
+  real writer, Mon-Fri 23:10) and every learner's clock counts from its job's slots, so the Monday "no output 2.1 d"
+  WARN goes and a long weekend never FAILs a weekday job; watch:drift_watch WARNs "blind: PSI not computed for
+  <model>" while drift_watch lists a model without PSI. First use: `run-job self_retrain` for vantage after #564.
 - 2026-11-29 Demo learning reaches decisions (ADR 0111; owner 2026-11-25 "models serve and gate on demo as soon as
   fitted, 10 % explore, auto-rollback on harm"). The ADR 0101 demo gate is ON: `shadow_scoring.GATE_SPECS = {sr-v2}`
   and `model_gate: true` on icm-demo, icm-probe and vantage-demo (`load_accounts` now reads the flag), so a fitted

@@ -15,6 +15,7 @@ if TYPE_CHECKING:   # service entry points import lazily; these are for annotati
     from goldbot.agents.runner import AgentRunner
     from goldbot.config import Settings
     from goldbot.data.store import Store
+    from goldbot.ops.jobs import JobContext
 
 
 def _agent_runner(settings: Settings, store: Store,
@@ -54,21 +55,21 @@ def _job_broker(acc: Any) -> Any:
     return None
 
 
-def run_scheduler() -> None:
+def job_context(settings: Settings) -> JobContext:
+    """The JobContext every scheduled job runs with (goldbot.ops.jobs.JobContext): the scheduler service's and
+    run-job's (goldbot/ops/run_job.py), so a job run by name sees exactly what the service gives it."""
     from pathlib import Path
 
-    from goldbot.config import load_settings
     from goldbot.data.release import sync_release
     from goldbot.data.store import Store
     from goldbot.ops import accounts
     from goldbot.ops.commands.costs import costs_uploader
-    from goldbot.ops.jobs import JobContext, build_scheduler, make_trial_runner
+    from goldbot.ops.jobs import JobContext, make_trial_runner
     from goldbot.research.model_registry import ModelRegistry
     from goldbot.research.population import Population
     from goldbot.research.registry import TrialRegistry
     from goldbot.research.registry_sync import recheck_outbox
     from goldbot.research.registry_sync import sync as sync_registry
-    settings = load_settings()
     # GitHub token for the trial-registry release copy: `python -m goldbot.ops.accounts set github-token` (keyring).
     # Without it the VPS registry stays local and the HANDOFF note about one registry applies.
     gh_token = accounts.get_secret("github-token")
@@ -90,6 +91,13 @@ def run_scheduler() -> None:
     ctx.agent_runner = resolve(_agent_runner)(settings, ctx.store, trial_runner=make_trial_runner(ctx))
     from goldbot.data.econ_calendar import fetch_ff_week
     ctx.fetch_calendar = fetch_ff_week
+    return ctx
+
+
+def run_scheduler() -> None:
+    from goldbot.config import load_settings
+    from goldbot.ops.jobs import build_scheduler
+    ctx = job_context(load_settings())
     from goldbot.ops.health import start_heartbeat
     start_heartbeat("state", "scheduler")         # a thread: a retrain blocks the loop for hours
     sch = build_scheduler(ctx)

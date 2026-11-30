@@ -15,6 +15,10 @@ switch failing on any one of them):
                    silent). Output computed but not applied (the nightly weights under `allocator: equal`) reads ok and
                    names the allocator: that choice is model_influence's to report. Fill-driven learners
                    (cost_cells, arm_lifecycle_verdicts) have a FILL_DRIVEN_CADENCE_H cadence, so a weekend is no gap.
+                   The clock counts from the job's own slots (`scheduler.<job>`: weekdays, weekday, day, months;
+                   CTO red-team 2026-11-30): output is owed by the first slot after it (never sooner than the
+                   spec's floor) + max_late_hours, and a FAIL also needs the slot after that one missed, so a Mon-Fri
+                   job's Friday output is fresh all weekend and a long weekend never FAILs it.
                    A fill-GATED learner (`fill_gate`: cost_cells, which daily_review refits only once a (broker,
                    session) cell has `daily_review.refit_min_fills` eligible entry fills since its fit) is judged by
                    its input, not the clock (incident 2026-11-27: 9 days without a row at ~40 fills a day read as a
@@ -41,7 +45,9 @@ switch failing on any one of them):
                    filter that may gate demo entries (a spec in engine/shadow_scoring.GATE_SPECS; owner 2026-11-25
                    "auto-rollback on harm"; research/self_retrain.watch_served): it must cover each of them by id
                    (model_watch.json `self_retrain`), else WARN then FAIL as above. A report older than two cadences
-                   WARNs.
+                   WARNs. A model drift_watch lists but computed no PSI for (`psi: {}`, no score PSI: too few live
+                   rows) WARNs "blind: PSI not computed for <model>" with the report's reason, never FAILs (CTO
+                   red-team 2026-11-30: listed is not watched).
   model_influence  the share of the last INFLUENCE_WINDOW_H of exploration candidates a model scored (meta_p,
                    model_version or bandit_version set) and changed (a block reason a model gave, MODEL_BLOCK_PREFIXES),
                    cached INFLUENCE_CACHE_S per host (index exploration_obs_decision, migration 44). WARN at 0 % scored
@@ -70,6 +76,7 @@ import pandas as pd
 from goldbot.base import FrozenRecord, UtcTimestamp
 from goldbot.ops.checks._base import Check, Status, _age, _read_json
 from goldbot.ops.checks.registry import BLOCK_TAIL, register_check
+from goldbot.ops.scheduler import Schedule, schedule_of
 
 if TYPE_CHECKING:
     from goldbot.ops.health import HealthContext
@@ -129,7 +136,9 @@ LEARNERS: tuple[Learner, ...] = (
     Learner(name="self_retrain", table="self_retrain_runs", ts_col="run_ns", where="n_with_features > 0",
             job="self_retrain", switch="research.self_retrain.enabled",
             why="weekly per-arm meta-label filter (sr-v2): a run that trained on rows with features"),
-    Learner(name="exploration_weights", table="exploration_broker_weights", ts_col="run_ns", job="daily_review",
+    # nightly_costs writes them (jobs.exploration_learn, run_ns = its slot), Mon-Fri 23:10: daily_review never did
+    # (CTO red-team 2026-11-30: judged as daily_review's every-day cadence, it read "no output 2.1 d" every Monday)
+    Learner(name="exploration_weights", table="exploration_broker_weights", ts_col="run_ns", job="nightly_costs",
             applied=("research.exploration.allocator", "thompson"),
             why="nightly Thompson weights per arm (H-61)"),
     Learner(name="har_days", table="har_days", ts_col="available_ns", where="status = 'ok'", job="har_days",
@@ -198,6 +207,9 @@ class WatcherReport(FrozenRecord):
     subjects: frozenset[str] | None = None
     ts: UtcTimestamp | None = None
     cadence_h: float = 24.0
+    # drift_watch: the self-retrain models it listed but computed no PSI for ({id: why, from its notes}); a subject it
+    # cannot see is not covered (CTO red-team 2026-11-30: both RBR15 models `psi: {}` while health read ok)
+    blind: dict[str, str] = {}
 
 
 class Influence(FrozenRecord):
@@ -246,11 +258,33 @@ def _kind_h(kind: str, default: float) -> float:
 
 def cadence(spec: Learner, settings: Any) -> tuple[float, float]:
     """(cadence, slack) in hours: the job's kind (daily 24, weekly 168) and max_late_hours, never under the spec's
-    own floor (a weekly H-62, a fill-driven learner)."""
+    own floor (a weekly H-62, a fill-driven learner). The clock rule uses it only without a schedule (`job_schedule`)."""
     sch = setting(settings, f"scheduler.{spec.job}") if spec.job else None
     if sch is None:
         return spec.cadence_h, spec.slack_h
     return max(_kind_h(str(sch.kind), spec.cadence_h), spec.cadence_h), float(sch.max_late_hours)
+
+
+def job_schedule(spec: Learner, settings: Any) -> Schedule | None:
+    """The Schedule of the learner's job (`scheduler.<job>`, its weekdays, weekday, day and months); None without a
+    job or a readable setting (the clock rule then judges by `cadence`)."""
+    sch = setting(settings, f"scheduler.{spec.job}") if spec.job else None
+    if sch is None:
+        return None
+    try:
+        return schedule_of(sch)
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def due_by_schedule(last: pd.Timestamp, schedule: Schedule, floor_h: float,
+                    slack_h: float) -> tuple[pd.Timestamp, pd.Timestamp, pd.Timestamp]:
+    """(the slot that owed the next output, when it is late, when the slot after it is late too). CTO red-team
+    2026-11-30: staleness counts from the job's scheduled slots, so a Mon-Fri job's Friday output is fresh until
+    Monday's slot + max_late; never earlier than the spec's floor (`cadence_h`: a fill-driven learner's 72 h)."""
+    owed = max(schedule.next_slot(last), last + pd.Timedelta(hours=floor_h))
+    slack = pd.Timedelta(hours=slack_h)
+    return owed, owed + slack, schedule.next_slot(owed) + slack
 
 
 def _has_table(con: sqlite3.Connection, table: str) -> bool:
@@ -533,11 +567,13 @@ def running_discovered(con: sqlite3.Connection | None, paths: tuple[Path, ...] |
 def judge_learner(spec: Learner, read: LearnerRead, *, enabled: bool, applied: bool, now: pd.Timestamp,
                   cadence_h: float | None = None, slack_h: float | None = None,
                   grace: pd.Timestamp = LIVENESS_FROM, fills: FillRead | None = None,
-                  inputs: int | None = None) -> Check:
+                  inputs: int | None = None, schedule: Schedule | None = None) -> Check:
     """`learning:<name>` (module docstring): off WARNs, never FAILs; on with no output in its cadence WARNs, then
     FAILs once that has held FAIL_AFTER_H past the grace start; computed but not applied reads ok, named. A
     fill-gated learner with its `fills` read is judged by them instead of the clock (`judge_fill_gate`); an
-    input-gated one with `inputs` == 0 (no running discovered arm) WARNs "no input" and never FAILs."""
+    input-gated one with `inputs` == 0 (no running discovered arm) WARNs "no input" and never FAILs.
+    With its job's `schedule` the cadence is the job's own slots (`due_by_schedule`), and a FAIL also needs the slot
+    after the owed one to have passed: a long weekend never FAILs a weekday job that had no slot to write in."""
     name = f"learning:{spec.name}"
     cad = spec.cadence_h if cadence_h is None else cadence_h
     slack = spec.slack_h if slack_h is None else slack_h
@@ -556,11 +592,15 @@ def judge_learner(spec: Learner, read: LearnerRead, *, enabled: bool, applied: b
         status: Status = "fail" if _over(now, grace, grace) else "warn"
         return Check(name=name, status=status, reason=f"0 rows in {spec.table}: {spec.why}")
     age_s = (now - read.last).total_seconds()
-    due = read.last + pd.Timedelta(hours=cad + slack)
+    if schedule is not None:
+        owed, due, second = due_by_schedule(read.last, schedule, spec.cadence_h, slack)
+        rule = f"owed by its {owed:%a %H:%M} slot + {slack:g} h"
+    else:
+        due = second = read.last + pd.Timedelta(hours=cad + slack)
+        rule = f"cadence {cad:g} h + {slack:g} h"
     if now > due:
-        status = "fail" if _over(now, due, grace) else "warn"
-        return Check(name=name, status=status,
-                     reason=f"no output for {_age(age_s)} (cadence {cad:g} h + {slack:g} h): {spec.why}")
+        status = "fail" if _over(now, due, grace) and now > second else "warn"
+        return Check(name=name, status=status, reason=f"no output for {_age(age_s)} ({rule}): {spec.why}")
     tail = ""
     if not applied:
         assert spec.applied is not None
@@ -595,6 +635,12 @@ def judge_watcher(rep: WatcherReport, *, must_cover: Mapping[str, pd.Timestamp],
     age_s = (now - rep.ts).total_seconds()
     if age_s > 2 * rep.cadence_h * 3600:
         return Check(name=name, status="warn", reason=f"report {_age(age_s)} old ({len(rep.subjects)} subject(s))")
+    blind = sorted(m for m in must_cover if m in rep.blind)
+    if blind:       # WARN, never FAIL: too few live rows is a fact of the data, not a dead watcher
+        ids = ", ".join(blind[:5]) + (" ..." if len(blind) > 5 else "")
+        return Check(name=name, status="warn",
+                     reason=f"blind: PSI not computed for {ids} ({rep.blind[blind[0]]}); {len(must_cover) - len(blind)} "
+                            f"of {len(must_cover)} self-retrain model(s) measured, report {_age(age_s)} old")
     return Check(name=name, status="ok", reason=f"{len(rep.subjects)} subject(s), report {_age(age_s)} old")
 
 
@@ -615,7 +661,8 @@ def judge_all(reads: Mapping[str, LearnerRead], *, settings: Any, now: pd.Timest
         out.append(judge_learner(spec, reads.get(spec.name, LearnerRead(name=spec.name, rows=0)), enabled=enabled,
                                  applied=applied, now=now, cadence_h=cad, slack_h=slack, grace=grace,
                                  fills=fills if spec.fill_gate else None,
-                                 inputs=discovered if spec.input_gate else None))
+                                 inputs=discovered if spec.input_gate else None,
+                                 schedule=job_schedule(spec, settings)))
     out += [judge_retired(r, (retired_rows or {}).get(r.name)) for r in RETIRED]
     for rep in watchers:
         gated = rep.name in GATING_WATCHERS
@@ -649,9 +696,16 @@ def _ro(ctx: HealthContext) -> sqlite3.Connection:
     return sqlite3.connect(f"file:{db_path(ctx.state_dir, 'aux')}?mode=ro", uri=True, timeout=5)
 
 
+def _why_blind(entry: Any) -> str:
+    """drift_watch's own reason for computing no PSI (research/drift.scored_model_drift's first note)."""
+    notes = (entry or {}).get("notes") or []
+    return str(notes[0]) if notes else "no PSI in the report"
+
+
 def watcher_reports(state_dir: Path, settings: Any) -> list[WatcherReport]:
-    """Each watcher's state file: its subject ids (drift.json `agents` and DRIFT_SR_KEY; model_watch.json `agents`)
-    and report time; no subjects when absent or torn."""
+    """Each watcher's state file: its subject ids (drift.json `agents` and DRIFT_SR_KEY; model_watch.json `agents`),
+    report time and, for drift_watch, the self-retrain models with neither an input nor a score PSI (`blind`); no
+    subjects when absent or torn."""
     out: list[WatcherReport] = []
     for name, file, job in WATCHERS:
         sch = setting(settings, f"scheduler.{job}")
@@ -661,7 +715,9 @@ def watcher_reports(state_dir: Path, settings: Any) -> list[WatcherReport]:
             ids = {str(k) for k in (d.get("agents") or {})} | {str(k) for k in (d.get(DRIFT_SR_KEY) or {})}
             ts = pd.Timestamp(d["ts"])
             ts = ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
-            out.append(WatcherReport(name=name, subjects=frozenset(ids), ts=ts, cadence_h=cad))
+            blind = {str(k): _why_blind(v) for k, v in (d.get(DRIFT_SR_KEY) or {}).items()
+                     if name == "drift_watch" and not (v or {}).get("psi") and (v or {}).get("psi_score") is None}
+            out.append(WatcherReport(name=name, subjects=frozenset(ids), ts=ts, cadence_h=cad, blind=blind))
         except (OSError, ValueError, KeyError, AttributeError, TypeError):
             out.append(WatcherReport(name=name, cadence_h=cad))
     return out

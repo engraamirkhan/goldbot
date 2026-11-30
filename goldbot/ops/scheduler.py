@@ -14,15 +14,28 @@ Rules that make it safe to restart at any time:
   What a rolled-back release wrote there is merged back on the next start (the newer slot per job wins). The
   supervisor does not read any of it;
 * a job the code no longer registers loses its state row at start (`prune`), so health does not list a retired job
-  (ADR 0066: agents_daily, tv_reconcile) forever.
+  (ADR 0066: agents_daily, tv_reconcile) forever;
+* `run-job` (CTO red-team 2026-11-30 item 2, goldbot/ops/run_job.py) runs one job by name for one slot from another
+  process, through the same run record (`_execute`): "a failed retrain is recovered the same day", not 7 days later.
+  The two never run one job at once: each run takes the job's flock (state/.job-<lock>.lock; jobs sharing one
+  function share one lock) without waiting. The service skips a job whose lock is held (no record; the next poll
+  looks again), run-job refuses. Neither loses the other's record: a save writes only the jobs it changed and
+  reloads the rest from aux.db, and a job's state is reloaded under its lock before it runs. run-job refuses an
+  unknown job, a time that is not one of the job's slots, a future slot, a slot older than the job's recorded one
+  (the state keeps one slot per job) and a slot that already succeeded unless forced. It ignores `max_late` (that is
+  its purpose) and never any guard inside a job (RiskGate, holdout, gates, the market-quiet windows).
 """
 from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
+import stat
 import time
 import traceback
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Literal
 
@@ -101,6 +114,11 @@ class Schedule(FrozenRecord):
                 return s
         return None
 
+    def is_slot(self, t: pd.Timestamp) -> bool:
+        """True when `t` is one of this schedule's slots."""
+        t = t.tz_convert("UTC")
+        return self._slot_on(t.normalize()) == t
+
     def next_slot(self, now: pd.Timestamp) -> pd.Timestamp:
         today = now.tz_convert("UTC").normalize()
         for ahead in range(0, LOOK_DAYS):
@@ -132,6 +150,51 @@ class Job(Record):
     name: str
     schedule: Schedule
     fn: JobFn
+    lock: str                                 # the flock key: jobs running one function share it (`build_scheduler`)
+
+
+class RunJobRefused(RuntimeError):
+    """Why `Scheduler.run_job` would not run: an unknown job, a slot it may not run, the job running elsewhere."""
+
+
+class JobBusy(RuntimeError):
+    """The job's lock is held: the service or a run-job is running it now."""
+
+
+def job_lock_path(state_dir: str | Path, lock: str) -> Path:
+    return Path(state_dir) / f".job-{lock}.lock"
+
+
+@contextmanager
+def job_lock(path: Path) -> Iterator[bool]:
+    """The job's flock, taken without waiting and opened as engine_lock opens its locks (O_NOFOLLOW | O_CLOEXEC, a
+    regular file this user owns, mode 0600). Yields True while held; False where it cannot be taken for any reason
+    but another holder (no flock on this system, an unwritable state dir): the caller decides. JobBusy when another
+    holds it. The kernel releases it when its holder dies, kill -9 included."""
+    try:
+        import fcntl
+    except ImportError:                       # the Windows VPS: no flock
+        yield False
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except OSError:
+        yield False
+        return
+    try:
+        st = os.fstat(fd)
+        held = stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid()
+        if held:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise JobBusy(path.name) from None
+            except OSError:
+                held = False
+        yield held
+    finally:
+        os.close(fd)
 
 
 def _job_state(raw: dict[str, Any]) -> JobState:
@@ -177,8 +240,11 @@ SCHEDULER_IMPORT = ImportSpec(source="scheduler.json", kind="aux", loader=import
 class Scheduler:
     """`state_path` is the heartbeat export (state/scheduler.json); the state itself is in aux.db next to it."""
 
-    def __init__(self, state_path: str | Path, clock: Callable[[], pd.Timestamp] | None = None):
+    def __init__(self, state_path: str | Path, clock: Callable[[], pd.Timestamp] | None = None, *,
+                 heartbeat: bool = True):
+        """`heartbeat` False (run-job): a save writes job rows only, never the service's heartbeat or its export."""
         self.path = Path(state_path)
+        self.heartbeat = heartbeat
         self.clock = clock or (lambda: pd.Timestamp.now("UTC"))
         self.jobs: dict[str, Job] = {}
         self.db = Database.open(self.path.parent, "aux")
@@ -189,15 +255,17 @@ class Scheduler:
             self.state: dict[str, JobState] = {k: load_record_json(JobState, b, source="aux.db:scheduler_jobs")
                                                for k, b in load_jobs(conn).items()}
 
-    def add(self, name: str, schedule: Schedule, fn: JobFn) -> None:
+    def add(self, name: str, schedule: Schedule, fn: JobFn, lock: str | None = None) -> None:
+        """`lock`: the job's flock key (default its name); jobs running one function pass one key."""
         if name in self.jobs:
             raise ValueError(f"job {name!r} already registered")
-        self.jobs[name] = Job(name=name, schedule=schedule, fn=fn)
-        if name not in self.state:
+        self.jobs[name] = Job(name=name, schedule=schedule, fn=fn, lock=lock or name)
+        new = name not in self.state
+        if new:
             # first sight of a job: anchor it to the current slot so it waits for the next one (unless it asks to run
             # once for that slot: `run_if_never_run`)
             self.state[name] = JobState(last_slot=None if schedule.run_if_never_run else schedule.last_slot(self.clock()))
-        self._save()
+        self._save([name] if new else ())
 
     def prune(self) -> list[str]:
         """Drop the state of every job not registered now (call after the last `add`); returns the names dropped.
@@ -227,31 +295,103 @@ class Scheduler:
         return job.schedule.run_if_never_run and st.last_started is None and st.last_skipped is None
 
     def run_pending(self) -> list[str]:
-        """Run every job whose slot has arrived; returns the names run (skips are recorded, not returned)."""
+        """Run every job whose slot has arrived; returns the names run (skips are recorded, not returned). A job whose
+        lock another process holds (a run-job) is left to a later poll, with no record."""
         ran = []
         for job, slot in self.due(self.clock()):
-            st = self.state[job.name]
-            now = self.clock()
-            if now - slot > pd.Timedelta(hours=job.schedule.max_late_hours) and not self._first_run(job, st):
-                log.warning("skipping %s: slot %s missed by %s", job.name, slot, now - slot)
-                st.last_slot, st.last_skipped = slot, now
-                self._save()
-                continue
-            st.last_slot, st.last_started = slot, now
-            self._save()
-            log.info("running %s for slot %s", job.name, slot)
             try:
-                result = job.fn(slot)
-                st.last_ok, st.last_error, st.last_result = True, None, result
-            except Exception as exc:   # one job's failure must not take the scheduler down
-                st.last_ok, st.failures = False, st.failures + 1
-                st.last_error = f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=5)}"[-4000:]
-                log.exception("job %s failed", job.name)
-            st.runs += 1
-            st.last_finished = self.clock()
-            self._save()
-            ran.append(job.name)
+                with job_lock(self._lock_path(job)):   # not takeable here (no flock): runs unlocked, as before
+                    if self._pending(job, slot):
+                        ran.append(job.name)
+            except JobBusy:
+                log.info("%s is running in another process (its lock is held): looked at again next poll", job.name)
         return ran
+
+    def _pending(self, job: Job, slot: pd.Timestamp) -> bool:
+        """Under the job's lock: run `slot` (True) or record its skip, unless aux.db (a run-job may have written it)
+        shows it no longer due."""
+        self._reload(job.name)
+        st = self.state[job.name]
+        if not (st.last_slot is None or slot > st.last_slot or self._first_run(job, st)):
+            return False
+        now = self.clock()
+        if now - slot > pd.Timedelta(hours=job.schedule.max_late_hours) and not self._first_run(job, st):
+            log.warning("skipping %s: slot %s missed by %s", job.name, slot, now - slot)
+            st.last_slot, st.last_skipped = slot, now
+            self._save([job.name])
+            return False
+        self._execute(job, slot, st)
+        return True
+
+    def _execute(self, job: Job, slot: pd.Timestamp, st: JobState) -> None:
+        """One run of `job` for `slot` and its record: the service's and run-job's one path."""
+        st.last_slot, st.last_started = slot, self.clock()
+        self._save([job.name])
+        log.info("running %s for slot %s", job.name, slot)
+        try:
+            result = job.fn(slot)
+            st.last_ok, st.last_error, st.last_result = True, None, result
+        except Exception as exc:   # one job's failure must not take the scheduler down
+            st.last_ok, st.failures = False, st.failures + 1
+            st.last_error = f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=5)}"[-4000:]
+            log.exception("job %s failed", job.name)
+        st.runs += 1
+        st.last_finished = self.clock()
+        self._save([job.name])
+
+    def run_job(self, name: str, slot: pd.Timestamp | None = None, *, force_rerun: bool = False) -> JobState:
+        """Run job `name` for `slot` (default: its most recent slot) now through the run record and return its state
+        (a failure is recorded there, as in the service); RunJobRefused for what the module docstring lists."""
+        job = self.jobs.get(name)
+        if job is None:
+            raise RunJobRefused(f"unknown job {name!r}; jobs: {', '.join(sorted(self.jobs))}")
+        now = self.clock()
+        slot = job.schedule.last_slot(now) if slot is None else slot.tz_convert("UTC")
+        if slot is None:
+            raise RunJobRefused(f"{name} has no slot at or before {now.isoformat()}")
+        if slot > now:
+            raise RunJobRefused(f"slot {slot.isoformat()} is in the future")
+        if not job.schedule.is_slot(slot):
+            last = job.schedule.last_slot(now)
+            raise RunJobRefused(f"{slot.isoformat()} is not a slot of {name} (its last: "
+                                f"{last.isoformat() if last is not None else 'none'})")
+        path = self._lock_path(job)
+        try:
+            with job_lock(path) as held:
+                if not held:
+                    raise RunJobRefused(f"cannot take {path} (no flock here, or not a file this user owns): run-job "
+                                        "runs only where it can prove the scheduler is not running the job")
+                self._reload(name)
+                st = self.state[name]
+                if st.last_slot is not None and slot < st.last_slot:
+                    raise RunJobRefused(f"slot {slot.isoformat()} is older than its last recorded slot "
+                                        f"{st.last_slot.isoformat()} (the state keeps one slot per job)")
+                if self.succeeded(st, slot) and not force_rerun:
+                    raise RunJobRefused(f"{name} already succeeded for slot {slot.isoformat()} (finished "
+                                        f"{st.last_finished}); --force-rerun runs it again")
+                log.warning("run-job %s for slot %s%s", name, slot.isoformat(), " (forced re-run)" if force_rerun else "")
+                self._execute(job, slot, st)
+                return st
+        except JobBusy:
+            raise RunJobRefused(f"{name} is running now ({path.name} is held by the scheduler or another run-job); "
+                                "try again when it has finished") from None
+
+    @staticmethod
+    def succeeded(st: JobState, slot: pd.Timestamp) -> bool:
+        """The recorded run of `slot` finished ok (a skip of `slot` after an ok run of an earlier one is no success)."""
+        ran = st.last_started is not None and st.last_started >= slot and \
+            (st.last_skipped is None or st.last_skipped < st.last_started)
+        return st.last_slot == slot and st.last_ok is True and ran
+
+    def _lock_path(self, job: Job) -> Path:
+        return job_lock_path(self.path.parent, job.lock)
+
+    def _reload(self, name: str) -> None:
+        """Job `name`'s state as aux.db holds it (another process may have run it since this one read it)."""
+        with self.db.connection() as conn:
+            row = conn.execute("SELECT body FROM scheduler_jobs WHERE name = ?", (name,)).fetchone()
+        if row is not None:
+            self.state[name] = load_record_json(JobState, row[0], source="aux.db:scheduler_jobs")
 
     def status(self) -> dict[str, Any]:
         now = self.clock()
@@ -259,15 +399,24 @@ class Scheduler:
             n: {**self.state[n].model_dump(mode="json"), "next_slot": self.jobs[n].schedule.next_slot(now).isoformat()}
             for n in self.jobs}}
 
-    def _save(self) -> None:
+    def _save(self, changed: Iterable[str] = ()) -> None:
+        """Write the `changed` jobs' rows and reload every other job from aux.db in one transaction (so this process's
+        older copy never overwrites a run-job's record), then the heartbeat with the status document."""
         now = self.clock()
-        payload = {"ts": now.isoformat(), "jobs": {
-            n: {**s.model_dump(mode="json"), "next_slot": self.jobs[n].schedule.next_slot(now).isoformat() if n in self.jobs else None}
-            for n, s in self.state.items()}}
-        doc = json.dumps(payload, indent=1, default=str)
+        mine = set(changed)
         with self.db.write() as conn:
-            save_jobs(conn, {n: s.model_dump_json() for n, s in self.state.items()},
-                      int(epoch_ns(pd.DatetimeIndex([now]))[0]), status=doc)
+            for n, body in load_jobs(conn).items():
+                if n not in mine and n in self.state:
+                    self.state[n] = load_record_json(JobState, body, source="aux.db:scheduler_jobs")
+            rows = {n: self.state[n].model_dump_json() for n in mine if n in self.state}
+            if not self.heartbeat:
+                save_jobs(conn, rows, beat=False)
+                return
+            payload = {"ts": now.isoformat(), "jobs": {
+                n: {**s.model_dump(mode="json"), "next_slot": self.jobs[n].schedule.next_slot(now).isoformat() if n in self.jobs else None}
+                for n, s in self.state.items()}}
+            doc = json.dumps(payload, indent=1, default=str)
+            save_jobs(conn, rows, int(epoch_ns(pd.DatetimeIndex([now]))[0]), status=doc)
         # the compatibility export, after the commit (atomic; never raises: a job must run even if the file is locked)
         export_latest(self.db, SCHEDULER_FILE, self.path, lambda conn: scheduler_document(conn) or doc)
 
