@@ -389,7 +389,8 @@ def test_n_served_excludes_oos_harmful_and_ineligible_arm_filters(tmp_path):
     assert not eligible.get("vantage")
     with exploration.ledger_db(str(tmp_path)).connection() as conn:
         got = sr.served_counts(conn, eligible=eligible, specs=shadow_scoring.GATE_SPECS)
-    assert got == {"icm": 1, "vantage": 0} and ok
+    # vantage-demo is disabled (ADR 0115), so vantage has no gate-eligible account and no served-count key at all
+    assert got == {"icm": 1} and ok
 
 
 def test_the_self_retrain_health_warns_per_broker_with_no_served_filter():
