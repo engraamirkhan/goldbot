@@ -148,7 +148,7 @@ def candidate_rows(arm_id: str, tf: str, b1: pd.DataFrame, db: pd.DataFrame,
     else:
         literal_usd = c["risk_usd"].to_numpy(float)
         risk = literal_usd * k
-    hold = (c["max_bars"].to_numpy(int) + 1) * tf_seconds(tf)
+    hold = L.engine_hold_s(c["max_bars"].to_numpy(int), tf)          # the live rows use the same span (sr-v4 rev 6)
     ns = epoch_ns(dec)
     rows = pd.DataFrame({"candidate_id": [f"{arm_id}:{tf}:{int(t)}:{int(s)}" for t, s in zip(ns, side, strict=True)],
                          "arm": arm_id, "tf": tf, "native": tf == native_tf(arm_id), "side": side,

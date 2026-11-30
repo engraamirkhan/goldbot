@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from goldbot.data import holdout_guard
+from goldbot.data.timeutil import utc_index
 from goldbot.research import exploration_data as EX
 from goldbot.research import history_replay as H
 from goldbot.research import history_rows as HR
@@ -144,6 +145,13 @@ def test_the_live_costs_document_round_trips_through_check_live_costs_and_record
     assert cell["slip_ub95_usd"] >= 0.15 and cell["slip_ub95_usd_max"] == pytest.approx(live["slip_ub95_usd"].max())
     assert doc["provenance"]["live_rows_sha256"] == HR._sha256(tmp_path / "live_rows.parquet")
     assert doc["provenance"]["rows_sha256"] == s["sha"] and doc["provenance"]["k_rows"]["Z9D"]["trial"] == 7000
+    # quant on #570: both the pooled and the icm-only median cost per arm are recorded (provenance only)
+    icm = live[live["broker"] == "icm"]
+    medians = doc["provenance"]["arms"]["Z9D"]["median_cost_r"]
+    assert medians["pooled"] == pytest.approx(got["Z9D"])
+    assert medians["icm_only"] == pytest.approx(V4.live_median_cost_r(
+        icm[sorted(V4.LIVE_COST_COLUMNS)], night_share=ns["Z9D"], slip_ub95_usd=icm["slip_ub95_usd"].to_numpy(float),
+        dc=DC))
     assert not {"label_mid_r", "label_sim_r", "label_exit_utc"} & set(doc["columns"])
 
 
@@ -243,20 +251,96 @@ def test_fit_and_live_costs_share_one_arm_rows_path():
     assert "V4.night_share_of(V4.v0_rows(" in src.split("def v0_night_share")[1].split("\ndef ")[0]
 
 
-def test_the_brain_slip_export_reads_aux_db_without_writing_it_and_keeps_dtb3_out_of_the_holdout(tmp_path, monkeypatch):
+@pytest.mark.parametrize("route", ["fred", "csv"])
+def test_the_brain_slip_export_reads_aux_db_without_writing_it_and_keeps_dtb3_out_of_the_holdout(tmp_path, monkeypatch,
+                                                                                                  route):
+    """Code review LOW 1 on #570: aux.db is read through a read-only URI, so its bytes, its mode and the absence of
+    -wal/-shm side files are unchanged; quant F2: no DTB3 value dated in the holdout, by either route."""
+    import os
+
     from goldbot.data import macro
     from goldbot.db.connection import Database
     from goldbot.ops import accounts as ACC
-    Database.open(tmp_path, "aux")                                    # a migrated aux.db, as on the brain
-    db_file = tmp_path / "aux.db"
-    before = HR._sha256(db_file)
+    state = tmp_path / "state"
+    Database.open(state, "aux")                                       # a migrated aux.db, as on the brain
+    db_file = state / "aux.db"
+    for side in ("-wal", "-shm"):
+        Path(f"{db_file}{side}").unlink(missing_ok=True)
+    os.chmod(db_file, 0o640)
+    before = (HR._sha256(db_file), os.stat(db_file).st_mode, sorted(p.name for p in state.iterdir()))
     obs = pd.DataFrame({"value_date": pd.to_datetime(["2026-09-29", "2026-09-30", "2026-10-01", "2026-10-02"]),
                         "value": [4.0, 4.0, 3.9, 3.9]})
     monkeypatch.setattr(macro, "fetch_fred_csv", lambda *a, **k: obs)
     monkeypatch.setattr(ACC, "load_accounts", lambda *a, **k: {})
+    extra: list[str] = []
+    if route == "csv":
+        csv = tmp_path / "dtb3.csv"
+        obs.rename(columns={"value_date": "observation_date", "value": "DTB3"}).to_csv(csv, index=False)
+        extra = ["--fredgraph-csv", str(csv)]
     out = tmp_path / "slip.json"
-    _script().main(["live-slip-export", "--state-dir", str(tmp_path), "--out", str(out)])
-    assert HR._sha256(db_file) == before
+    _script().main(["live-slip-export", "--state-dir", str(state), "--out", str(out), *extra])
+    assert (HR._sha256(db_file), os.stat(db_file).st_mode, sorted(p.name for p in state.iterdir())) == before
     slip = L.LiveSlip.model_validate_json(out.read_text())
     assert set(slip.charges) == set(HR.PARITY_BROKERS) and set(slip.charges["icm"]) == set(L.window_days())
-    assert slip.dtb3 and min(p.available_utc for p in slip.dtb3) >= holdout_guard.HOLDOUT_END
+    assert [p.value_date for p in slip.dtb3] == ["2026-10-01", "2026-10-02"]     # 2026-09-30 is a holdout value
+    assert min(p.available_utc for p in slip.dtb3) >= holdout_guard.HOLDOUT_END
+
+
+def test_the_brain_slip_export_refuses_a_state_dir_without_aux_db_and_creates_nothing(tmp_path):
+    wrong = tmp_path / "nowhere"
+    with pytest.raises(FileNotFoundError, match="aux.db"):
+        _script().main(["live-slip-export", "--state-dir", str(wrong), "--out", str(tmp_path / "slip.json")])
+    assert not wrong.exists() and not (tmp_path / "slip.json").exists()
+
+
+def test_the_brain_slip_export_cuts_holdout_legs_before_the_stop_legs_and_reads_no_holdout_bars():
+    """Code review LOW 2 on #570: holdout legs are cut (and counted) before `bar_implied_stop_legs`, so a stop leg in
+    the holdout never asks for bars, and the bars read start at the end of the holdout."""
+    sealed = _legs(pd.date_range("2026-09-20 09:00", periods=3, freq="h", tz=UTC), broker="icm", leg="stop",
+                   slip=np.zeros(3))
+    kept = _legs(pd.date_range("2026-10-20 09:00", periods=2, freq="h", tz=UTC), broker="icm", leg="stop",
+                 slip=np.zeros(2))
+    legs, cut = L.cut_holdout_legs(pd.concat([sealed, kept], ignore_index=True))
+    assert cut == 3 and len(legs) == 2 and not holdout_guard.in_holdout(legs).any()
+    assert L.LEG_BARS_FROM == holdout_guard.HOLDOUT_END
+
+
+# ---------------------------------------------------------------------------------------------- hold and time
+def test_live_max_hold_is_the_rows_builds_nominal_span_not_the_wall_clock_horizon():
+    """The pinned history rows (rows_native f025cff1) carry max_hold_s = (max_bars + 1) x tf, one value per arm
+    (`history_replay_rows.candidate_rows`), and v0's night_share counts full-hold nights over that window. The live
+    rows use the same function, so a Friday-evening decision's hold is the nominal span, never the weekend-stretched
+    `history_replay.horizon_seconds` (quant F1 on #570, declined with this evidence)."""
+    from goldbot.research import history_replay as HRP
+    from tests.research.test_history_rows import minutes
+    m = minutes("2026-10-01", 30, price=4000.0)
+    bo = (np.array([], dtype="int64"), np.array([], dtype="int64"))
+    pinned = {"Z2P": 900.0, "Z9D": 3600.0, "Z10D": 1800.0, "Z5P": 1800.0, "Z3D": 1800.0, "S1B": 3600.0,
+              "S1A": 3600.0, "RBR15": 86400.0}                     # rows_native f025cff1: one value per arm
+    for arm in V4.ARMS:
+        c = L.broker_candidates(arm, m, bo, after=pd.Timestamp("2026-10-04", tz=UTC))
+        assert set(c["max_hold_s"]) == {pinned[arm]}, arm
+        a = HRP.load_arm(arm, replay_as=L.REPLAY_AS.get(arm))
+        wall = HRP.candidates(arm, a, m, pd.Timestamp("2026-10-04", tz=UTC), pd.Timestamp("2026-11-01", tz=UTC), bo)
+        fri = np.asarray(utc_index(wall["decision_utc"]).dayofweek == 4)
+        if fri.any():                                              # horizon_seconds stretches the weekend hold
+            assert (wall["max_hold_s"].to_numpy()[fri] > pinned[arm]).any(), arm
+    src = (Path(__file__).parents[2] / "scripts" / "research" / "history_replay_rows.py").read_text()
+    assert "L.engine_hold_s(" in src.split("def candidate_rows")[1].split("\ndef ")[0]
+
+
+def test_broker_candidates_are_point_in_time_for_every_card_arm():
+    """Quant F5 on #570: the candidates decided at or before T are identical on the store cut one bar after T and on
+    the full store, for every card arm."""
+    from tests.research.test_history_rows import minutes
+    m = minutes("2026-10-01", 30, price=4000.0)
+    bo = (np.array([], dtype="int64"), np.array([], dtype="int64"))
+    after = pd.Timestamp("2026-10-04", tz=UTC)
+    t = pd.Timestamp("2026-10-20 14:00", tz=UTC)
+    for arm in V4.ARMS:
+        full = L.broker_candidates(arm, m, bo, after=after)
+        tf = pd.Timedelta(V4.NATIVE_TF[arm])
+        cut = L.broker_candidates(arm, m[utc_index(m["visible_at"]) <= t + tf].reset_index(drop=True), bo, after=after)
+        upto = lambda f: f[np.asarray(utc_index(f["decision_utc"]) <= t)].reset_index(drop=True)   # noqa: E731
+        assert len(upto(full)) > 0, arm
+        pd.testing.assert_frame_equal(upto(full), upto(cut), check_dtype=False, obj=arm)

@@ -13,8 +13,8 @@ What the card fixes and where it lives here:
 - **Decision-time columns** (`live_rows`): side; stop_dist = the rule's stop at k = 1 ("Live rows use k = 1 and the
   quoted spread"); spread_dec_usd and price_dec from `sr_v4.decision_quotes` on the broker's own bars, a quote older
   than STALE_QUOTE excluded and counted (ruling 1); dtb3_pct as of the session day's start, exactly as the history
-  labels date it (`history_rows.label_rows`); max_hold_s = (max_bars + 1) bars, the engine's hold. No label, exit or
-  outcome column exists in these rows.
+  labels date it (`history_rows.label_rows`); max_hold_s = (max_bars + 1) bars (`engine_hold_s`, the rows build's
+  own rule, prereg rev 6). No label, exit or outcome column exists in these rows.
 - **Slippage** (ruling 1: "max(0.15, the ub95 of measured per-leg slippage in the broker's cell as of the decision),
   the r2 rule, at k = 1"): `exploration_data.replay_costs_v2`, the r2 labeller's own model, of the broker's ledger
   fills before the decision's session day (the labeller's `daily_costs_v2` rule), per session and leg; vantage's
@@ -52,12 +52,22 @@ REPLAY_AS: dict[str, str] = {new: old for old, new in sr.HISTORY_OF.items()}    
 WARMUP = pd.Timedelta(days=3)          # candparity's: the rules' state (ATR, boxes) warms on the stores' first days
 FALLBACK_BROKER = "icm"                # Phase B gates on icm-probe (card §6)
 BROKER_ACCOUNTS: dict[str, str] = {"icm": "icm-demo", "vantage": "vantage-demo"}   # the parity stores' accounts
+LEG_BARS_FROM = holdout_guard.HOLDOUT_END   # bars for the stop legs are read from here on (code review LOW 2, #570)
 CANDIDATE_COLUMNS: tuple[str, ...] = ("arm", "tf", "decision_utc", "side", "stop_usd", "atr14_usd", "max_hold_s")
 ROW_COLUMNS: tuple[str, ...] = ("broker", "arm", "tf", "decision_utc", "session_day", "session", "side", "stop_dist",
                                 "spread_dec_usd", "price_dec", "dtb3_pct", "max_hold_s", V4.SLIP_COL)
 
 
 # ---------------------------------------------------------------------------------------------- candidates
+def engine_hold_s(max_bars: np.ndarray, tf: str) -> np.ndarray:
+    """max_hold_s = (max_bars + 1) x tf: the engine's hold (engine/exploration.py `_pending`) and the rows build's own
+    rule (`history_replay_rows.candidate_rows`; every pinned row carries it), so live full-hold nights are counted
+    over the window v0's night_share was measured on (prereg rev 6, live max_hold_s). Not
+    `history_replay.horizon_seconds`: that takes max(max_bars, hold_bars) and stretches across closed markets, a
+    longer window than the rows'."""
+    return ((np.asarray(max_bars, dtype=int) + 1) * tf_seconds(tf)).astype(float)
+
+
 def broker_minutes(raw: Path, account: str, *, start: pd.Timestamp) -> pd.DataFrame:
     """`account`'s broker M1 store (raw/broker_m1/<account>/<account>_m1_*.parquet) from `start`, one row per minute
     (the last write kept), sorted; never a holdout minute (HoldoutSealed)."""
@@ -87,7 +97,7 @@ def broker_candidates(arm_id: str, bars_1m: pd.DataFrame, blackout: tuple[np.nda
     dec = utc_index(db["visible_at"])[idx]
     frame = pd.DataFrame({"arm": arm_id, "tf": tf, "decision_utc": dec, "side": c["side"].to_numpy(float),
                           "stop_usd": c["risk_usd"].to_numpy(float), "atr14_usd": HR.atr14_bars(db)[idx],
-                          "max_hold_s": ((c["max_bars"].to_numpy(int) + 1) * tf_seconds(tf)).astype(float)})
+                          "max_hold_s": engine_hold_s(c["max_bars"].to_numpy(int), tf)})
     return frame[np.asarray(dec > after)].reset_index(drop=True)
 
 
@@ -103,9 +113,44 @@ def live_brokers(report: Mapping[str, Any], arm: str, order: Sequence[str]) -> t
 
 # ---------------------------------------------------------------------------------------------- slippage
 class RatePoint(FrozenRecord):
-    """One DTB3 publication (% a year) and the instant it was public (`macro.fred_available_utc`)."""
+    """One DTB3 publication (% a year), the instant it was public (`macro.fred_available_utc`) and the date it is the
+    rate of (YYYY-MM-DD; the export always records it)."""
     available_utc: UtcTimestamp
     rate_pct: float
+    value_date: str | None = None
+
+
+def readonly_copy(db_file: Path, dest_dir: Path) -> Path:
+    """A private copy of `db_file` in `dest_dir`, read through a `mode=ro` URI (code review LOW 1 on #570:
+    `Database.open` would create a missing file, chmod it, switch it to WAL and checkpoint it on close). A missing file
+    refuses (FileNotFoundError) and nothing is created. A WAL database with no -wal/-shm beside it has no pending frames
+    and cannot be opened ro (SQLite needs the -shm), so it is read `immutable`; with them (a running service) it is
+    read as a normal ro reader."""
+    import sqlite3
+    if not db_file.is_file():
+        raise FileNotFoundError(f"{db_file} not found: wrong --state-dir? (nothing created)")
+    quiet = not any(Path(f"{db_file}{s}").exists() for s in ("-wal", "-shm"))
+    uri = f"file:{db_file}?mode=ro" + ("&immutable=1" if quiet else "")
+    dest = dest_dir / db_file.name
+    src = sqlite3.connect(uri, uri=True)
+    try:
+        dst = sqlite3.connect(dest)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+    return dest
+
+
+def cut_holdout_legs(legs: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """`legs` without the fills dated in the holdout, and how many were cut (code review LOW 2 on #570: cut BEFORE
+    `bar_implied_stop_legs`, so a holdout stop leg never asks for bars)."""
+    if not len(legs):
+        return legs, 0
+    kept = holdout_guard.cut(legs, what="sr-v4 live slip legs")
+    return kept, len(legs) - len(kept)
 
 
 class LiveSlip(FrozenRecord):
@@ -148,17 +193,18 @@ def window_days() -> list[str]:
 
 
 def live_slip(legs: pd.DataFrame, *, brokers: Collection[str], days: Sequence[str], min_fills: int, prior_usd: float,
-              dtb3: pd.DataFrame, legs_excluded: Mapping[str, int] | None = None,
+              dtb3: pd.DataFrame, legs_excluded: Mapping[str, int] | None = None, legs_cut_holdout: int = 0,
               built_utc: pd.Timestamp | None = None) -> LiveSlip:
-    """The export: `legs` (`exploration_data.ledger_legs` -> `bar_implied_stop_legs`, the labeller's path) with the
-    holdout cut, then per broker and day `replay_costs_v2(..., before=session_start(day))`. `dtb3` (available_utc,
-    rate_pct) must hold no holdout publication (HoldoutSealed)."""
+    """The export: `legs` (`exploration_data.ledger_legs` -> `cut_holdout_legs` -> `bar_implied_stop_legs`, the
+    labeller's path; `legs_cut_holdout` the count already cut) with any holdout leg left cut too, then per broker and
+    day `replay_costs_v2(..., before=session_start(day))`. `dtb3` (available_utc, rate_pct, value_date when known)
+    must hold no publication and no value dated in the holdout (HoldoutSealed)."""
     if len(dtb3):
         holdout_guard.refuse(dtb3, what="sr-v4 live DTB3", col="available_utc")
-    cut = 0
-    if len(legs):
-        kept = holdout_guard.cut(legs, what="sr-v4 live slip legs")
-        cut, legs = len(legs) - len(kept), kept
+        if "value_date" in dtb3.columns:
+            holdout_guard.refuse(dtb3, what="sr-v4 live DTB3 values", col="value_date")
+    legs, cut = cut_holdout_legs(legs)
+    cut += legs_cut_holdout
     charges: dict[str, dict[str, dict[str, float]]] = {}
     fills: dict[str, dict[str, dict[str, int]]] = {}
     for b in sorted(brokers):
@@ -167,8 +213,10 @@ def live_slip(legs: pd.DataFrame, *, brokers: Collection[str], days: Sequence[st
             m = EX.replay_costs_v2(base, legs, before=EX.session_start(d), min_fills=min_fills, prior_usd=prior_usd)
             charges.setdefault(b, {})[d] = dict(m.charges)
             fills.setdefault(b, {})[d] = dict(m.fills)
-    pts = [RatePoint(available_utc=t, rate_pct=float(r))
-           for t, r in zip(utc_index(dtb3["available_utc"]), dtb3["rate_pct"], strict=True)] if len(dtb3) else []
+    vd = ([str(pd.Timestamp(x).date()) for x in dtb3["value_date"]] if "value_date" in dtb3.columns
+          else [None] * len(dtb3))
+    pts = [RatePoint(available_utc=t, rate_pct=float(r), value_date=v)
+           for t, r, v in zip(utc_index(dtb3["available_utc"]), dtb3["rate_pct"], vd, strict=True)]
     return LiveSlip(built_utc=built_utc if built_utc is not None else pd.Timestamp.now(tz="UTC"), min_fills=min_fills,
                     prior_usd=prior_usd, charges=charges, fills=fills, legs_cut_holdout=cut,
                     legs_excluded=dict(legs_excluded or {}), dtb3=pts)
@@ -212,5 +260,6 @@ def live_rows(cands: pd.DataFrame, bars_by_broker: Mapping[str, pd.DataFrame],
     return r[list(ROW_COLUMNS)], counts
 
 
-__all__ = ["BROKER_ACCOUNTS", "CANDIDATE_COLUMNS", "FALLBACK_BROKER", "LiveSlip", "REPLAY_AS", "ROW_COLUMNS", "RatePoint", "SLIP_SPEC",
-           "WARMUP", "broker_candidates", "broker_minutes", "live_brokers", "live_rows", "live_slip", "window_days"]
+__all__ = ["BROKER_ACCOUNTS", "CANDIDATE_COLUMNS", "FALLBACK_BROKER", "LEG_BARS_FROM", "LiveSlip", "REPLAY_AS",
+           "ROW_COLUMNS", "RatePoint", "SLIP_SPEC", "WARMUP", "broker_candidates", "broker_minutes", "cut_holdout_legs",
+           "engine_hold_s", "live_brokers", "live_rows", "live_slip", "readonly_copy", "window_days"]

@@ -40,7 +40,18 @@ money is untouched (section 8). It books **K 8** at fit time (section 9, rev 6),
     `oracle-2026-11-29.json` (oracle pass at 1m, 5m, 15m, 2,000 decisions each, max abs diff 0).
 - **`--live-costs` is built after K is booked**, because its night_share reads `label_exit_utc` (v0's history
   night_share, §2). Its pre-declared window and k = 1 are unchanged.
-  - live rows broker: <decided in the live-costs builder PR>
+  - live rows broker: each arm's live rows are pooled over every parity broker where its final order passes parity
+    (`history_rows.arm_parity`); if it passes at none, icm-demo rows are used, and the document records which
+    applied. The document also records, as provenance only, both the pooled and the icm-only median cost per arm.
+  - live candidates: each card arm's rule replayed on the broker M1 stores from 2026-10-01, the first 3 days warm-up,
+    decisions 2026-10-04..11-06 (`sr_v4_live.broker_candidates`, candparity's path).
+  - live per-leg slippage: (entry + the dearest exit leg) / 2 of the broker's `replay_costs_v2` cell (session x leg)
+    as of the decision's session day, then max(0.15, ·). This is THE live per-leg rule for every `live_cost_x` caller:
+    the M1 live median, the Phase A forward read and the Phase B gate.
+  - live max_hold_s: (max_bars + 1) × tf, the rows build's own rule (`history_replay_rows.candidate_rows`; every
+    pinned row carries it: Z2P 900 s, Z9D/S1A/S1B 3,600 s, Z3D/Z5P/Z10D 1,800 s, RBR15 86,400 s), so live
+    full-hold nights are counted over the same window as v0's night_share. One function serves both builders
+    (`sr_v4_live.engine_hold_s`).
 - Re-derived for this revision from the committed records: Z1P |2.1339 − 1.6970| / 1.6970 = 0.2575; RBR15
   |0.4162 − 0.3950| / 0.3950 = 0.0535; 4h parity passes 0 of 39 at icm and at vantage.
 

@@ -49,7 +49,7 @@ from goldbot.research import objective as O  # noqa: E402
 from goldbot.research import self_retrain as sr  # noqa: E402
 from goldbot.research import sr_v4 as V4  # noqa: E402
 
-DEFAULT_ROWS = Path.home() / "tmp" / "hr-rows-1129"
+DEFAULT_ROWS = Path.home() / "tmp" / "hr-rows-1130"     # the pinned build (rev 6: f025cff1)
 DEFAULT_OUT = Path.home() / "tmp" / "sr-v4"
 
 
@@ -222,6 +222,12 @@ def live_costs(a: argparse.Namespace) -> None:
             "k_rows": {arm: {"trial": row.get("trial"), "config_hash": row.get("config_hash")}
                        for arm, row in booked.items()},
             "arms": rule, "built_utc": str(pd.Timestamp.now(tz="UTC"))}
+    for arm in arms:      # quant on #570: the pooled and the icm-only median, both recorded (provenance only)
+        icm = live[(live["arm"] == arm) & (live["broker"] == L.FALLBACK_BROKER)].reset_index(drop=True)
+        pooled = V4.live_costs_record({arm: per_arm[arm]}, night_share=night_share, dc=inp.dc)["arms"][arm]
+        icm_only = (V4.live_costs_record({arm: icm}, night_share=night_share, dc=inp.dc)["arms"][arm]["median_cost_r"]
+                    if len(icm) else None)
+        rule[arm]["median_cost_r"] = {"pooled": pooled["median_cost_r"], "icm_only": icm_only}
     doc = V4.live_costs_record(per_arm, night_share=night_share, dc=inp.dc, provenance=prov)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -262,10 +268,13 @@ def live_rows(a: argparse.Namespace) -> None:
 
 
 def live_slip_export(a: argparse.Namespace) -> None:
-    """BRAIN, read-only (aux.db is opened for reads; nothing is written to it): the r2 slippage cells of each parity
+    """BRAIN, read-only (aux.db is read through a mode=ro URI into a private temp copy; nothing is written to it,
+    and a missing aux.db refuses before anything is created): the r2 slippage cells of each parity
     broker for every session day of the live-cost window (`sr_v4_live.live_slip`) over the labeller's own legs
     (`exploration_data.ledger_legs` -> `bar_implied_stop_legs`), and DTB3 from the end of the holdout (FRED's public
     CSV, or --fredgraph-csv). Aggregates only: no trade row, account login or host."""
+    import tempfile
+
     from goldbot.data.account_bars import account_bars_1m
     from goldbot.data.macro import fetch_fred_csv, fred_available_utc, parse_fredgraph_csv
     from goldbot.data.store import Store
@@ -274,27 +283,38 @@ def live_slip_export(a: argparse.Namespace) -> None:
     from goldbot.ops.jobs import gold_symbols
     from goldbot.research import exploration_data as EX
     from goldbot.research import sr_v4_live as L
+    db_file = Path(a.state_dir) / "aux.db"
+    if not db_file.is_file():                       # before anything is opened or created (code review LOW 1, #570)
+        raise FileNotFoundError(f"{db_file} not found: wrong --state-dir? (nothing created)")
     settings = load_settings()
     days = L.window_days()
     as_of = EX.session_start(days[-1])
     accs = [acc for acc in ACC.load_accounts(logins=False).values()]
     broker_of = {str(acc.account_id): str(acc.broker) for acc in accs}
-    legs, excluded = EX.ledger_legs(Database.open(a.state_dir, "aux", migrate=False), broker_of=broker_of, as_of=as_of)
+    with tempfile.TemporaryDirectory(prefix="sr-v4-live-slip-") as tmp:
+        copy = L.readonly_copy(db_file, Path(tmp))      # aux.db itself is only ever read through a mode=ro URI
+        legs, excluded = EX.ledger_legs(Database.open(copy.parent, "aux", migrate=False), broker_of=broker_of,
+                                        as_of=as_of)
+    legs, cut = L.cut_holdout_legs(legs)                # before the stop legs: no holdout leg asks for bars
     store = Store(settings.data_root)
     symbols = gold_symbols(accs)
     bars_of = {}
     for account in sorted(set(legs.loc[legs["leg"] == "stop", "account_id"].astype(str))) if len(legs) else []:
         bars_of[account] = account_bars_1m(store, account_id=account, broker=broker_of[account],
-                                           symbol=symbols.get(account, "XAUUSD"), start=None, end=as_of, as_of=as_of)
+                                           symbol=symbols.get(account, "XAUUSD"), start=L.LEG_BARS_FROM, end=as_of,
+                                           as_of=as_of)
     legs, stop_no_bar = EX.bar_implied_stop_legs(legs, bars_of)
     obs = parse_fredgraph_csv(Path(a.fredgraph_csv).read_text(), "DTB3") if a.fredgraph_csv else \
         fetch_fred_csv("DTB3", start=str(holdout_guard.HOLDOUT_END.date()))
+    # quant F2 on #570: a value DATED in the holdout (2026-09-30, public 2026-10-01 23:00) is cut by either route
+    obs = obs[pd.DatetimeIndex(pd.to_datetime(obs["value_date"])).tz_localize(None)
+              >= holdout_guard.HOLDOUT_END.tz_localize(None)].reset_index(drop=True)
     dtb3 = pd.DataFrame({"available_utc": fred_available_utc("DTB3", obs["value_date"]),
-                         "rate_pct": obs["value"].to_numpy(float)})
-    dtb3 = dtb3[utc_index(dtb3["available_utc"]) >= holdout_guard.HOLDOUT_END].reset_index(drop=True)
+                         "rate_pct": obs["value"].to_numpy(float),
+                         "value_date": pd.DatetimeIndex(pd.to_datetime(obs["value_date"])).tz_localize("UTC")})
     slip = L.live_slip(legs, brokers=HR.PARITY_BROKERS, days=days, min_fills=settings.research.min_fills_for_slippage,
                        prior_usd=settings.costs.slippage_prior_usd, dtb3=dtb3,
-                       legs_excluded={**excluded, "stop_no_bar": stop_no_bar})
+                       legs_excluded={**excluded, "stop_no_bar": stop_no_bar}, legs_cut_holdout=cut)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(slip.model_dump_json(indent=1) + "\n")
@@ -359,13 +379,13 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--k-booked", required=True, help="the same registry row refs the fit will name")
     c.add_argument("--expected-sha", required=True, help="the rows_native.parquet sha256 the fit pins")
     c.add_argument("--registry", default=str(ROOT / load_settings().research.registry))
-    c.add_argument("--rows-dir", default=str(DEFAULT_ROWS))
+    c.add_argument("--rows-dir", required=True, help="the pinned rows build the fit reads (e.g. ~/tmp/hr-rows-1130)")
     c.add_argument("--parity", default=None)
     c.add_argument("--volmatch", required=True)
     c.add_argument("--tiers", required=True)
     c.add_argument("--bars", default=None, help="the Dukascopy 1m raw dir, needed only when the rows lack quotes")
     c.add_argument("--instrument", default="XAUUSD")
-    c.add_argument("--broker", default=HR.PARITY_BROKERS[0])
+    c.add_argument("--broker", default=HR.PARITY_BROKERS[0], help="must equal the fit's --broker")
     c.add_argument("--arms", default=None)
     c.add_argument("--live-rows", required=True, help="the `live-rows` parquet")
     c.add_argument("--out", required=True, help="the document (JSON); its sha256 is printed")
