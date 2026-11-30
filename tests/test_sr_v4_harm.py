@@ -139,6 +139,26 @@ def test_health_warns_while_out_of_envelope_and_the_job_is_scheduled(tmp_path):
     assert (sch.kind, sch.at, sch.max_late_hours) == ("daily", "00:20", 20)
 
 
+@pytest.mark.parametrize(("no_vector_per_day", "warns"), [(2, False), (3, True)], ids=["10pct-ok", "15pct-warns"])
+def test_health_warns_above_10pct_no_vector_over_20_days(tmp_path, no_vector_per_day, warns):
+    """20 days of 20 candidates each: 2 no-vector a day is exactly 10 % (ok), 3 a day is 15 % (WARN). The day record
+    keeps n_no_vector; the share is over the trailing 20 entered days."""
+    from types import SimpleNamespace
+
+    from goldbot.ops.checks.sr_v4_harm import check_sr_v4_harm
+    db = _db(tmp_path)
+    for d in _days(25):
+        _cands(db, d, [(False, -1.0)] * (20 - no_vector_per_day) + [(None, -1.0)] * no_vector_per_day)
+    out = H.run(db, today="2027-12-31")                   # no offline scorer: no-vector rows stay counted
+    assert out["n_no_vector"] == 25 * no_vector_per_day
+    with db.connection() as conn:
+        assert {r[0] for r in conn.execute("SELECT n_no_vector FROM sr_v4_harm_days")} == {no_vector_per_day}
+    ctx: Any = SimpleNamespace(state_dir=tmp_path)
+    c = check_sr_v4_harm(ctx)
+    assert c is not None and (c.status == "warn") is warns
+    assert ("no-vector share" in c.reason) is warns
+
+
 def test_a_new_breach_episode_writes_a_new_row(tmp_path):
     db = _db(tmp_path)
     days = _days(45)
