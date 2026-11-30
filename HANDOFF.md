@@ -51,6 +51,15 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   0/39); process deviation recorded (rows built before K; no label statistic computed); fit inputs of record: rows
   sha f025cff1..., feature version f-2c6ea5635b, tiers r11-v2.1, the three history-replay records. `--live-costs`
   is built after K is booked. Next: evaluator books K 8, then the fit.
+- 2026-11-30 sr-v4 prereg rev 7 (0 K, serving only, label-blind; quant ruling with trading-safety co-sign on the
+  Phase B design): `docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md`. §6 premise corrected: RBR15 was
+  back on `control_mode: broker` on icm-probe under ADR 0095, so Phase B gates RBR15 itself on icm-probe (no RBR15V4
+  row); sr-v4 is the exclusive gate there (`SR_V4_GATED`, `GATE_SPECS = {sr-v2, sr-v4}`), fail closed incl. missing
+  or stale cost inputs; cohort caps after the gate (`cap_refused` out of P4); icm-demo step lapses; keep-share
+  ceiling for floor-exempt arms (K5); live cost inputs recorded per candidate; H-v0 operational spec writes a
+  persisted `gate_suspended` row. Only v0 serves. No fit, keep rule, evidence population, family or reading rule
+  changed; no trial, no registry write. Expected: RBR15 entries fall to the 10 % explore sample; K3 futility
+  2027-06-30 is the likely end. Next: Phase B hook implementation lanes.
 - 2026-11-29 Demo learning reaches decisions (ADR 0111; owner 2026-11-25 "models serve and gate on demo as soon as
   fitted, 10 % explore, auto-rollback on harm"). The ADR 0101 demo gate is ON: `shadow_scoring.GATE_SPECS = {sr-v2}`
   and `model_gate: true` on icm-demo, icm-probe and vantage-demo (`load_accounts` now reads the flag), so a fitted
