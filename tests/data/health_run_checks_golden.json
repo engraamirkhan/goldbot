@@ -431,6 +431,11 @@
    "no weekend hold of a seven-night book closed in the last 14 days (job swap_reconcile)"
   ],
   [
+   "sr_v4_gate",
+   "ok",
+   "icm-probe/RBR15: no decision yet"
+  ],
+  [
    "cpcv_evidence",
    "ok",
    "no trial registry"
@@ -1008,6 +1013,11 @@
    "swap_reconcile",
    "ok",
    "no weekend hold of a seven-night book closed in the last 14 days (job swap_reconcile)"
+  ],
+  [
+   "sr_v4_gate",
+   "ok",
+   "icm-probe/RBR15: no decision yet"
   ],
   [
    "cpcv_evidence",
