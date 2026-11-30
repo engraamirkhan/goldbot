@@ -106,8 +106,11 @@ SHIFT_SAMPLE = 4000                                # rows per arm the ±1-bar sh
 STALE_QUOTE = pd.Timedelta(minutes=5)              # ruling 1: a decision's quote is at most 5 min old, else refused
 # ruling 8: --live-costs comes from the decision-time columns of live candidates in this pre-declared window
 LIVE_COST_WINDOW: tuple[str, str] = ("2026-10-01", "2026-11-06")
+# the per-leg slippage ub95 of the row's broker cell as of its decision (ruling 1; sr_v4_live.LiveSlip.per_leg): known
+# at the decision, so a decision-time column
+SLIP_COL = "slip_ub95_usd"
 LIVE_COST_COLUMNS = frozenset({"side", "stop_dist", "spread_dec_usd", "price_dec", "dtb3_pct", "max_hold_s",
-                               "decision_utc"})
+                               "decision_utc", SLIP_COL})
 SERVE_TAU = 2.0                                    # above any σ(ĝ), even a saturated 1.0: keeps nothing (safety LOW)
 PHASE_A_RUN = "sr-v4-v0"
 
@@ -449,19 +452,40 @@ def live_median_cost_r(live_rows: pd.DataFrame, *, night_share: float, slip_ub95
 
 
 def live_costs_record(live_rows: Mapping[str, pd.DataFrame], *, night_share: Mapping[str, float],
-                      slip_ub95_usd: Mapping[str, float], dc: DecisionCost | None = None) -> dict[str, Any]:
+                      slip_ub95_usd: Mapping[str, float] | None = None, dc: DecisionCost | None = None,
+                      provenance: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The --live-costs document (ruling 8): per arm, the live median cost(x) from the decision-time columns of its
-    live candidates decided in LIVE_COST_WINDOW, at k = 1 with v0's history night_share."""
+    live candidates decided in LIVE_COST_WINDOW, at k = 1 with v0's history night_share. The per-leg slippage is
+    `slip_ub95_usd[arm]` when given, else each row's own SLIP_COL (its broker cell as of its decision, ruling 1); the
+    arm then records their median and maximum, both >= the prior. With a `broker` column each arm records its rows per
+    broker; `provenance` (input shas, the broker rule, exclusion counts) is recorded as given."""
     lo, hi = (pd.Timestamp(x, tz="UTC") for x in LIVE_COST_WINDOW)
+    prior = DecisionCost().prior_usd
+    cols = sorted(LIVE_COST_COLUMNS if slip_ub95_usd is None else LIVE_COST_COLUMNS - {SLIP_COL})
     arms: dict[str, Any] = {}
     for arm, rows in live_rows.items():
         dec = utc_index(rows["decision_utc"])
-        r = rows.loc[np.asarray((dec >= lo) & (dec < hi + pd.Timedelta(days=1))), sorted(LIVE_COST_COLUMNS)]
-        slip = max(DecisionCost().prior_usd, float(slip_ub95_usd[arm]))
+        inside = np.asarray((dec >= lo) & (dec < hi + pd.Timedelta(days=1)))
+        r = rows.loc[inside, cols]
+        slip: np.ndarray | float
+        if slip_ub95_usd is None:
+            per = np.maximum(prior, r[SLIP_COL].to_numpy(dtype=float))
+            slip = per
+            summary = {"slip_ub95_usd": float(np.median(per)) if len(r) else math.nan,
+                       "slip_ub95_usd_max": float(per.max()) if len(r) else math.nan}
+        else:
+            slip = max(prior, float(slip_ub95_usd[arm]))
+            summary = {"slip_ub95_usd": slip}
         arms[arm] = {"median_cost_r": live_median_cost_r(r, night_share=night_share[arm], slip_ub95_usd=slip, dc=dc),
-                     "n": len(r), "night_share": float(night_share[arm]), "slip_ub95_usd": slip}
-    return {"spec": SPEC_VERSION, "window": list(LIVE_COST_WINDOW), "k": 1.0, "columns": sorted(LIVE_COST_COLUMNS),
-            "arms": arms}
+                     "n": len(r), "night_share": float(night_share[arm]), **summary}
+        if "broker" in rows.columns:
+            arms[arm]["brokers"] = {str(b): int(n) for b, n in
+                                    rows.loc[inside, "broker"].value_counts().sort_index().items()}
+    doc: dict[str, Any] = {"spec": SPEC_VERSION, "window": list(LIVE_COST_WINDOW), "k": 1.0, "columns": cols,
+                           "arms": arms}
+    if provenance:
+        doc["provenance"] = dict(provenance)
+    return doc
 
 
 def check_live_costs(doc: Mapping[str, Any], *, file_sha256: str, expected_sha: str | None,
@@ -987,7 +1011,7 @@ def register_v0(db: Database, *, broker: str, arm: str, v0: V0, sha: str, featur
 
 __all__ = ["ALLOWED_COST_MODELS", "AMENDMENT", "ARMS", "CANARY_R", "DecisionCost", "KNotBooked", "LeakSuiteFailed",
            "LearnWindowBreach", "LIVE_COST_WINDOW", "NATIVE_TF", "NotServed", "ParityRefused", "PLANTED_LEAK_AUC",
-           "PREREG", "REGISTRY_FAMILY", "RowsRefused", "SEAL", "SERVE_TAU", "SPEC_VERSION", "STALE_QUOTE", "V0",
+           "PREREG", "REGISTRY_FAMILY", "RowsRefused", "SEAL", "SERVE_TAU", "SLIP_COL", "SPEC_VERSION", "STALE_QUOTE", "V0",
            "WalkForward", "assert_learn", "check_cost_model", "check_live_costs", "check_oracle",
            "check_rows_provenance", "check_vol_k", "cost_x", "day_block_shuffle", "decision_quotes", "describe",
            "drop_tiered", "export", "feature_shift", "final_order", "fit", "fit_arm", "fit_v0", "full_hold_nights",
