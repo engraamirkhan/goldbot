@@ -1145,6 +1145,19 @@ def _watch_self_retrain(ctx: JobContext) -> dict[str, Any]:
         return {"error": f"{type(exc).__name__}: {exc}"[:300]}
 
 
+def sr_v4_harm(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
+    """Daily at 00:20 UTC, after the 23:10 r2 labelling (prereg rev 9 item 9; research/sr_v4_harm.py): the H-v0 harm
+    watch of (icm-probe, RBR15) enters every closed session day whose candidates are all resolved, one step per
+    candidate; M >= FIRE_THRESHOLD writes the gate's suspension (sr_v4_inputs.suspend), never a demotion. Nothing
+    without an aux.db or without v0. A failure raises: job:sr_v4_harm goes red (a harm watch is never silently off)."""
+    from goldbot.db.connection import db_path
+    from goldbot.research import exploration_data as EX
+    from goldbot.research import sr_v4_harm as H
+    if not db_path(ctx.state_dir, "aux").exists():
+        return {}
+    return H.run(Database.open(ctx.state_dir, "aux"), today=EX.session_day(slot))
+
+
 # ---------------------------------------------------------------------------------------------- recalibration
 def recalibrate(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     """Weekly bounded recalibration (proposal P9). For every champion and challenger: the closed shadow candidates of
@@ -2322,6 +2335,7 @@ JOBS: dict[str, Callable[[JobContext, pd.Timestamp], dict[str, Any]]] = {
     "monthly_walkforward": monthly_walkforward,   # ADR 0106: monthly walk-forward refit of record, manifests, no promotion
     "sr_v4_cost_inputs": sr_v4_cost_inputs,       # sr-v4 Phase B: slip rows + DTB3 before the roll (winter slot)
     "sr_v4_cost_inputs_summer": sr_v4_cost_inputs,  # ... the same job in the US-summer hour (one slot skips)
+    "sr_v4_harm": sr_v4_harm,                     # prereg rev 9 (9): sr-v4 H-v0 harm watch, suspends the gate on harm
 }
 
 
