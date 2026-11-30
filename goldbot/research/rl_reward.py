@@ -481,7 +481,7 @@ def time_mask(*, arm_id: str, decision_utc: pd.Timestamp, max_hold_s: int, broke
               facts: ArmFacts | None, server_tz: str | None) -> tuple[str | None, bool, bool]:
     """Quant R3: (the time or broker mask the row shows, whether the arm-dependent refusals could be read, whether the
     server clock was known: None leaves the weekend and the weekend hold unread, quant G2). The
-    engine's own static refusals (`entry_refusals.REFUSALS` named in STATIC: window_0207, f1_pit, asia_5m,
+    engine's own static refusals (`entry_refusals.static_refusal`, the STATIC ones: window_0207, f1_pit, asia_5m,
     learning_icm_only) run on the decision time and broker; then the market weekend (server Friday from the cut to
     Monday) and a hold that reaches the Friday cut (`exploration.crosses_friday`), both on the account's server clock
     (`server_tz`) and the engine's cut (WEEKEND_CUT)."""
@@ -496,10 +496,9 @@ def time_mask(*, arm_id: str, decision_utc: pd.Timestamp, max_hold_s: int, broke
         eng: Any = SimpleNamespace(cfg=SimpleNamespace(weekend_window=None, broker_name=broker))
         arm: Any = SimpleNamespace(arm_id=arm_id, tf=facts.tf, instrument=facts.instrument,
                                    spec=SimpleNamespace(role=facts.role))
-        sig: Any = SimpleNamespace(decision_utc=at, bar_ts=at)
-        for r in entry_refusals.REFUSALS:
-            if r.name in entry_refusals.STATIC and r.applies(eng, arm, sig):
-                return r.name, True, server_tz is not None
+        got = entry_refusals.static_refusal(eng, arm, at)     # the sanctioned offline accessor; fails closed
+        if got is not None:                                    # (a refusal that raises is refusal_error:<name>)
+            return got.reason, True, server_tz is not None
     if server_tz is None:
         return None, facts is not None, False
     srv = server_wall(pd.DatetimeIndex([at]), server_tz)[0]
