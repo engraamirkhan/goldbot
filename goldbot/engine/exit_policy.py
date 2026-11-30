@@ -252,12 +252,13 @@ def candidate_key(eng: Engine, arm: Arm, s: Pending) -> CandidateKey:
                         decision_ns=int(epoch_ns(close)[0]), side=int(s.side))
 
 
-def note_decision(ex: Exploration, key: CandidateKey, arm_id: str, p_send: float) -> None:
-    """A sender's decision on the candidate, as its logged propensity of sending (`exploration.candidate`). Held on the
-    Exploration as long as the queue it orders (both in memory: a restart loses them together; the claim is what
-    outlives it), forgotten DECIDED_KEEP_S after the decision close."""
+def note_decision(ex: Exploration, key: CandidateKey, arm_id: str, p_send: float, *, sent: bool) -> None:
+    """A sender's decision on the candidate: its logged propensity of sending (`exploration.candidate`) and whether it
+    sent (a `duplicate`, sent before, is a send). Held on the Exploration as long as the queue it orders (both in
+    memory: a restart loses them together; the claim is what outlives it), forgotten DECIDED_KEEP_S after the decision
+    close."""
     book = ex.family_decided
-    book.setdefault(key, {})[arm_id] = float(p_send)
+    book.setdefault(key, {})[arm_id] = (float(p_send), bool(sent))
     cut = key.decision_ns - DECIDED_KEEP_S * 1_000_000_000
     for k in [k for k in book if k.decision_ns < cut]:
         del book[k]
@@ -267,7 +268,9 @@ def higher_refusal(ex: Exploration, arm: Arm, key: CandidateKey) -> tuple[str | 
     """Card 7: "A sender decides only after every higher sender on that candidate has recorded its decision in the
     same pass; a higher sender whose decision is missing or unknown counts as sending -> lower sender refused (fail
     closed)": (refusal or None, the product over higher senders of P(no send|x) from their logged propensities). A
-    higher member whose rule does not run (`exploration.silent`, deregistered) can send nothing and is passed over."""
+    higher sender that sent refuses the lower one `candidate_claimed:<it>` without reading the claim (its order may
+    predate the claim table). A higher member whose rule does not run (`exploration.silent`, deregistered) can send
+    nothing and is passed over; any claim it wrote is still read by the caller."""
     from goldbot.engine.exploration import silent
     seen = ex.family_decided.get(key, {})
     p_none = 1.0
@@ -278,7 +281,10 @@ def higher_refusal(ex: Exploration, arm: Arm, key: CandidateKey) -> tuple[str | 
             if silent(ex, h.arm_id) or h.arm_id in ex.deregistered:
                 continue
             return UNDECIDED + h.arm_id, 0.0
-        p_none *= max(0.0, 1.0 - seen[h.arm_id])
+        p_send, sent = seen[h.arm_id]
+        p_none *= max(0.0, 1.0 - p_send)
+        if sent:
+            return CLAIMED + h.arm_id, p_none
     return None, p_none
 
 
