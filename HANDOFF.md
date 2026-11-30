@@ -42,7 +42,7 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   verdict; an empty or invalid file reads MAINTENANCE. **A refusal on 01-15 is resolved the same day, or the
   evaluator posts MAINTENANCE on #34 (G3-D: never postponed); the script sets no time limit.** The store has no hash
   in the fingerprint: its #34 hash is the record.
-- 2026-11-30 RL reward rl-v1 (RL plan items B1, B2; backlog 284; research only, no order path touched):
+- 2026-11-30 RL reward rl-v1 (RL plan items B1, B2; backlog 286; research only, no order path touched):
   `goldbot/research/rl_reward.py` scores every exploration candidate of one broker into the append-only aux.db table
   `policy_rewards` (aux migration 47, UPDATE/DELETE refused by trigger), keyed (candidate_id, reward_version). Taken:
   net R from the fill prices less commission and paid swap (with every lambda 0 it equals `label_fill_r` to 1e-9),

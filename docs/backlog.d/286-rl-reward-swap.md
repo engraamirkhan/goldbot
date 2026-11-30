@@ -1,0 +1,9 @@
+---
+number: 286
+rank: 105
+title: RL reward rl-v1 and swap in the exploration fill ledger
+stage: 'Research (RL) · data'
+size: M
+status: 'built on feat/rl-reward (B1, B2); lambdas and c_cap 0 until the RL prereg fixes them'
+---
+- **286. RL reward rl-v1 and swap in the exploration fill ledger.** Value: the RL policy needs one honest per-decision reward, scored with the account's own broker costs, and a missing swap must never read as free. B2: the swap the broker books on an exploration position's deals is on its closed `exploration_trades` row (`ExplorationRecord.swap`, read beside the commission by `closed_record.exit_deals` -> `deals.exit_summary`; already wired, now pinned by `tests/test_exploration_swap.py`): a history without swap leaves it NULL, a reported 0 stays 0. B1: `goldbot/research/rl_reward.py` (reward version `rl-v1`) and the append-only aux.db table `policy_rewards` (aux migration 47): taken = net R from the fill prices (spread and slippage inside them) less commission and paid swap, less lambda_os x the loss beyond the stop and lambda_dd x the trade's share of the day's drawdown beyond 1 % of balance; a cap/RiskGate refusal -c_cap; a skipped candidate (the policy's own choice or an operational block) 0 with its r2 counterfactual; an unreadable fill P&L the loss at the stop plus the row's measured round trip; a missing swap flagged (`swap_missing`), imputed from the broker's rate when given, else the reward is NULL. Acceptance: with every lambda 0 the taken reward equals `label_fill_r` and the logged counterfactual equals the r2 `label_sim_r` to 1e-9; the overshoot penalty is monotone; the table rejects UPDATE and DELETE. Open: the prereg sets lambda_os, lambda_dd and c_cap (a change of any of them is a new reward version); nothing reads `policy_rewards` yet (the RL learner is a later item).
