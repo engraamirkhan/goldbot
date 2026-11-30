@@ -564,3 +564,17 @@ findings:
     source: ADR 0106 gap map 2026-11-26 lane 2 (OC2, OC5, GP1-GP3, GO2, GO3); follow-ups - jobs._decide_challengers builds
       the paired and as-if reads (today every challenger waits), lane 1 ADV into `run.py gates`
     check: {fn: manual, params: {}}
+
+  - id: FAMILY-ONE-ORDER
+    title: One candidate, one order across an arm family (base, V4, DP, RL) with a family loss room, before RBR15DP Phase B
+    owner: trading-safety-reviewer
+    severity: high
+    due: 2026-12-06
+    source: dp-v1 safety HIGH-1 (30 Nov) re-checked on PR 554 at 9b5edaca - pairing links only <ARM>DP/<ARM>V4
+      (engine/exit_policy.py sibling/pair_active), no explicit base_arm on Arm, no candidate claim or
+      candidate_claimed refusal, pair_room lets DP and V4 both send on one candidate (contradicts the rl-v1 prereg
+      "one candidate, one order"), pair_held/arm_runaway are per pair/per arm not per family, netting refusal covers
+      the pair only; the deep-policy prereg section 7/9a needs an amendment to match; closes when a family claim
+      (base, then DP, then RL; fail-closed; survives restart) and a family loss room are merged with tests and
+      trading-safety signs, before 2026-12-08
+    check: {fn: manual, params: {}}
