@@ -1063,6 +1063,7 @@ AUX: tuple[Migration, ...] = (
                counterfactual REAL,
                counterfactual_version TEXT,
                swap_missing INTEGER NOT NULL CHECK (swap_missing IN (0, 1)),
+               size_f REAL NOT NULL CHECK (size_f > 0 AND size_f <= 1),
                flags TEXT NOT NULL CHECK (json_valid(flags)),
                decision_ns INTEGER NOT NULL,
                written_ns INTEGER NOT NULL,

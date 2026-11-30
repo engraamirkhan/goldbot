@@ -96,7 +96,7 @@ def test_the_overshoot_penalty_is_zero_inside_the_stop_and_grows_monotonically_w
 def test_a_larger_overshoot_lambda_never_raises_a_taken_reward_and_lowers_one_beyond_the_stop():
     def reward(lam: float, exit_px: float) -> float:
         s = rl_reward.taken_reward(fill_r=exit_px - 100.0, commission_r=0.0, swap_r=0.0, drawdown_r=0.0,
-                                   stopped=True, penalties=Penalties(overshoot=lam))
+                                   stopped=True, size_f=1.0, penalties=Penalties(overshoot=lam))
         assert s.reward is not None
         return s.reward
     beyond = [reward(lam, 98.5) for lam in (0.0, 0.5, 1.0, 2.0)]                   # net -1.5 R: 0.5 R beyond
@@ -111,13 +111,13 @@ def test_a_stop_exit_at_the_stop_price_has_zero_overshoot_whatever_its_costs():
     and swap), and only on a stop exit: costs that take a stopped trade's net below -1 R are not overshoot."""
     pen = Penalties(overshoot=1.0)
     at_level = rl_reward.taken_reward(fill_r=-1.0, commission_r=0.3, swap_r=0.2, drawdown_r=0.0, stopped=True,
-                                      penalties=pen)
+                                      size_f=1.0, penalties=pen)
     assert at_level.components["overshoot_r"] == 0.0 and at_level.reward == pytest.approx(-1.5)
     gapped = rl_reward.taken_reward(fill_r=-1.4, commission_r=0.3, swap_r=0.2, drawdown_r=0.0, stopped=True,
-                                    penalties=pen)
+                                    size_f=1.0, penalties=pen)
     assert gapped.components["overshoot_r"] == pytest.approx(0.4) and gapped.reward == pytest.approx(-1.9 - 0.4)
     timed = rl_reward.taken_reward(fill_r=-1.4, commission_r=0.3, swap_r=0.2, drawdown_r=0.0, stopped=False,
-                                   penalties=pen)
+                                   size_f=1.0, penalties=pen)
     assert timed.components["overshoot_r"] == 0.0 and timed.reward == pytest.approx(-1.9)   # not a stop exit
 
 
@@ -130,17 +130,20 @@ def test_a_scored_stop_exit_through_its_level_pays_the_gross_gap_and_a_target_ex
     assert comp["overshoot_r"] == pytest.approx(0.2) and got.loc["t-gap", "reward"] == pytest.approx(comp["net_r"] - 0.2)
 
 
-def test_the_drawdown_term_is_the_trades_share_of_the_days_drawdown_beyond_one_percent_of_balance():
-    # balance 1,000: 1 % = 10. Day drawdown 25 -> 15 beyond; this trade lost 6 of the day's 12, risk 5 -> 1.5 R
-    assert rl_reward.drawdown_share_r(trade_pnl=-6.0, day_loss=12.0, day_drawdown=25.0, balance=1000.0,
-                                      risk_money=5.0) == pytest.approx(1.5)
-    assert rl_reward.drawdown_share_r(trade_pnl=-6.0, day_loss=12.0, day_drawdown=9.0, balance=1000.0,
-                                      risk_money=5.0) == 0.0                     # inside the 1 %
-    assert rl_reward.drawdown_share_r(trade_pnl=4.0, day_loss=12.0, day_drawdown=25.0, balance=1000.0,
-                                      risk_money=5.0) == 0.0                     # a winner shares none of it
-    s = rl_reward.taken_reward(fill_r=-1.0, commission_r=0.0, swap_r=0.0, drawdown_r=1.5, stopped=True,
-                               penalties=Penalties(drawdown=0.4))
-    assert s.reward == pytest.approx(-1.0 - 0.4 * 1.5)
+def test_the_drawdown_term_is_each_losers_share_of_the_days_r_drawdown_beyond_one_r():
+    """Quant H3(b): DD = peak-to-trough of the day's cumulative f x net R in exit order (peak from 0), threshold 1 R;
+    each loser carries (its loss / the day's total loss) x max(0, DD - 1 R); a winner none."""
+    got = rl_reward.day_drawdown_shares([("a", -1.5), ("b", 0.5), ("c", -1.0)])     # cum -1.5, -1.0, -2.0: DD 2.0
+    assert got == pytest.approx({"a": 0.6, "b": 0.0, "c": 0.4})                       # 1.0 R beyond, by 1.5 : 1.0
+    assert rl_reward.day_drawdown_shares([("a", 2.0), ("b", -0.8)]) == {"a": 0.0, "b": 0.0}   # 2 -> 1.2: DD 0.8
+    assert rl_reward.day_drawdown_shares([("a", 2.0), ("b", -2.5)]) == pytest.approx({"a": 0.0, "b": 1.5})
+    assert rl_reward.day_drawdown_shares([("a", -0.5), ("b", -0.4)]) == {"a": 0.0, "b": 0.0}   # inside 1 R
+    s = rl_reward.taken_reward(fill_r=-1.0, commission_r=0.0, swap_r=0.0, drawdown_r=0.6, stopped=True,
+                               size_f=1.0, penalties=Penalties(drawdown=0.5))
+    assert s.reward == pytest.approx(-1.0 - 0.5 * 0.6)
+    half = rl_reward.taken_reward(fill_r=-1.4, commission_r=0.1, swap_r=0.0, drawdown_r=0.0, stopped=True,
+                                  size_f=0.5, penalties=Penalties(overshoot=1.0))
+    assert half.reward == pytest.approx(0.5 * -1.5 - 1.0 * 0.5 * 0.4)                  # f x net - lambda_os x f x o
 
 
 def test_a_refusal_scores_minus_the_cap_cost_and_a_skip_scores_zero():
@@ -156,7 +159,7 @@ def test_an_unreadable_fill_scores_the_loss_at_the_stop_plus_the_round_trip():
 
 def test_a_missing_swap_without_the_brokers_rate_leaves_the_reward_null_and_flagged_never_zero():
     s = rl_reward.taken_reward(fill_r=1.0, commission_r=0.0, swap_r=None, drawdown_r=0.0, stopped=False,
-                               penalties=Penalties())
+                               size_f=1.0, penalties=Penalties())
     assert s.reward is None and "swap_missing" in s.flags and s.components["swap_r"] is None
 
 
@@ -275,27 +278,46 @@ def test_the_policy_rewards_table_is_append_only(tmp_path):
                 conn.execute(sql)
 
 
-def test_the_drawdown_term_charges_each_loser_its_share_of_the_accounts_day_beyond_one_percent(tmp_path):
-    """Balance 500 (1 % = 5). Two losers of 5.5 on one session day: drawdown 11, 6 beyond; each carries half, 3 of
-    its 3.95 at the stop. Without a balance the term is unknown and flagged (the reward stands while lambda_dd is 0)."""
+def test_the_scored_drawdown_runs_per_account_and_utc_risk_day_with_unreadable_fills_at_the_stop_plus_round_trip(
+        tmp_path):
+    """Wednesday (UTC): two readable losers and an unreadable fill (-(1 + cost / stop_loss)) are one path; a loser
+    at 00:30 UTC Thursday is a new risk day (the New York session day would have pooled it with 23:30 Wednesday)."""
     db = _db(tmp_path)
-    for k, cid in enumerate(("t-1", "t-2")):
+    wed = pd.Timestamp("2025-03-05", tz="UTC")
+    for cid, at, pnl in (("t-1", wed + pd.Timedelta(hours=9), -5.5), ("t-lost", wed + pd.Timedelta(hours=10), None),
+                         ("t-3", wed + pd.Timedelta(hours=23, minutes=30), -5.5),
+                         ("t-late", wed + pd.Timedelta(hours=24, minutes=30), -5.5)):
         _candidate(db, cid)
-        _trade(db, cid, exit_at=TUE + pd.Timedelta(hours=13, minutes=k))
+        _trade(db, cid, exit_at=at, pnl=pnl)
     obs = _obs(db)
-    got = _score(db, penalties=Penalties(drawdown=0.5), balance_of={ACCOUNT: 500.0})
-    for cid in ("t-1", "t-2"):
-        assert json.loads(got.loc[cid, "components"])["drawdown_r"] == pytest.approx(3.0 / 3.95)
-        assert got.loc[cid, "reward"] == pytest.approx(obs.loc[cid, "label_fill_r"] - 0.5 * 3.0 / 3.95)
-    db2 = _db(tmp_path / "b")
-    _candidate(db2, "t-1")
-    _trade(db2, "t-1")
-    unknown = _score(db2)
-    assert "drawdown_unknown" in json.loads(unknown.loc["t-1", "flags"]) and pd.notna(unknown.loc["t-1", "reward"])
-    db3 = _db(tmp_path / "c")
-    _candidate(db3, "t-1")
-    _trade(db3, "t-1")
-    assert pd.isna(_score(db3, penalties=Penalties(drawdown=0.5)).loc["t-1", "reward"])   # unknown: never 0
+    n1, n3, n4 = (float(obs.loc[c, "label_fill_r"]) for c in ("t-1", "t-3", "t-late"))
+    lost = -(1.0 + 0.40 / 3.95)
+    want = rl_reward.day_drawdown_shares([("t-1", n1), ("t-lost", lost), ("t-3", n3)])
+    assert want["t-1"] > 0                                                             # the day is beyond 1 R
+    got = _score(db, penalties=Penalties(drawdown=0.5))
+    for cid in ("t-1", "t-lost", "t-3"):
+        assert json.loads(got.loc[cid, "components"])["drawdown_r"] == pytest.approx(want[cid])
+    assert got.loc["t-1", "reward"] == pytest.approx(n1 - 0.5 * want["t-1"])
+    assert got.loc["t-lost", "reward"] == pytest.approx(lost - 0.5 * want["t-lost"])
+    assert json.loads(got.loc["t-late", "components"])["drawdown_r"] == pytest.approx(-n4 - 1.0)   # alone, Thursday
+
+
+def test_a_risk_day_is_scored_only_once_it_has_ended(tmp_path):
+    db = _db(tmp_path)
+    _candidate(db, "t-1")
+    _trade(db, "t-1", exit_at=TUE + pd.Timedelta(hours=13))                            # Wednesday 09:00 UTC
+    assert rl_reward.score(db, broker=BROKER, now=TUE + pd.Timedelta(hours=14)) == 0   # Wednesday not over
+    assert rl_reward.score(db, broker=BROKER, now=TUE + pd.Timedelta(hours=28) + rl_reward.DAY_SETTLE) == 1
+
+
+def test_a_day_with_an_unknown_trade_leaves_its_drawdown_unknown_and_never_zero(tmp_path):
+    db = _db(tmp_path)
+    _candidate(db, "t-1")
+    _trade(db, "t-1")
+    _candidate(db, "t-noswap")
+    _trade(db, "t-noswap", swap=None, exit_at=TUE + pd.Timedelta(hours=13, minutes=5))   # overnight, no rate
+    got = _score(db, penalties=Penalties(drawdown=0.5))
+    assert "drawdown_unknown" in json.loads(got.loc["t-1", "flags"]) and pd.isna(got.loc["t-1", "reward"])
 
 
 # ------------------------------------------------------------------------------------------- label_fill_r_v2 (quant M2)
