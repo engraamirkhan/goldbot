@@ -38,6 +38,18 @@ LAMBDA_OVERSHOOT, LAMBDA_DRAWDOWN and C_CAP are 0 until the RL pre-registration 
 or of the rule, is a new REWARD_VERSION, never a rewrite (the table is append-only). Every row carries the lambdas it
 was scored with.
 
+Replay targets (quant review H3(c), `score_replay`, append-only aux.db `policy_replay_targets`): what the trainer
+reads. One per candidate and size f in REPLAY_SIZES, on its r2 replay label (every candidate but a masked one, whose
+action did not exist):
+
+    z_f = f x r2net - lambda_os x f x o_r2 - lambda_dd x ddelta_r2(f)
+
+o_r2 the gross gap through the stop on a replay stop exit (`exploration_replay` entry and exit prices, the overshoot
+in the stop's fill; charges excluded); ddelta_r2(f) the candidate's share of its account's UTC risk day's replay
+drawdown beyond 1 R, every candidate of the day at size f in label exit order (`day_drawdown_shares`). A day is
+written once LABEL_WAIT has passed since it ended (its labels have resolved). `policy_rewards` stays the on-policy
+record (what happened); no c_cap in a target.
+
 Isolation: research only. Nothing here sends, sizes, gates or exits an order, and no engine decision reads the table.
 """
 from __future__ import annotations
@@ -73,6 +85,7 @@ C_CAP = 0.0                     # c_cap, R charged for proposing what a cap or t
 DEFAULT_SERVER_TZ = SwapSpec.model_fields["server_tz"].default
 DD_FREE_R = 1.0                 # the day's drawdown up to 1 R is not penalised (H3(b); 1 R = 1 % of balance, ADR 0106)
 ON_POLICY_F = 1.0               # an exploration trade's size fraction: the arm's own lot, all of it
+REPLAY_SIZES: tuple[float, ...] = (0.25, 0.5, 1.0)     # the sizes a replay target is written at (H3(c))
 DAY_SETTLE = pd.Timedelta(hours=1)     # a UTC risk day's taken trades are scored this long after it ends
 # a skipped or refused candidate is written once its r2 counterfactual resolves, or after this long without one
 LABEL_WAIT = pd.Timedelta(days=7)
@@ -481,3 +494,81 @@ def _row(o: Mapping[Any, Any], broker: str, variant_id: str | None, action: Acti
                         swap_missing=swap_missing, size_f=ON_POLICY_F,
                         flags=(*flags, *(() if cf is not None else ("counterfactual_unresolved",))),
                         decision_ns=int(pd.Timestamp(o["decision_utc"]).value))
+
+
+# ------------------------------------------------------------------------------------------- replay targets (H3(c))
+_TARGET_COLS = ("candidate_id", "reward_version", "variant_id", "account_id", "broker", "size_f", "target", "net_r",
+                "overshoot_r", "drawdown_r", "components", "risk_day", "label_exit_ns", "decision_ns", "written_ns")
+
+
+def _replay_legs(db: Database, ids: Sequence[str]) -> dict[str, tuple[float, float, str]]:
+    """(entry price, exit price, barrier) of each candidate's r2 replay."""
+    out: dict[str, tuple[float, float, str]] = {}
+    with db.connection() as conn:
+        for k in range(0, len(ids), 500):
+            chunk = list(ids[k:k + 500])
+            out.update({str(r[0]): (float(r[1]), float(r[2]), str(r[3])) for r in conn.execute(
+                "SELECT candidate_id, entry_price, exit_price, barrier FROM exploration_replay WHERE replay_version = "
+                f"? AND candidate_id IN ({', '.join('?' * len(chunk))})", (REPLAY_V2, *chunk))})
+    return out
+
+
+def score_replay(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties | None = None,
+                 variant_id: str | None = None) -> int:
+    """Append the replay targets of every settled UTC risk day of `broker` (module docstring); returns the rows
+    written. A (candidate, size) already written for this version and variant is left as it stands."""
+    pen = penalties or Penalties()
+    obs = read_obs(db, broker=broker, replay_version=REPLAY_V2)
+    obs = obs[obs["label_sim_r"].notna() & obs["label_exit_utc"].notna()]
+    if obs.empty:
+        return 0
+    feasible = [bool(t) or classify(str(b)) != "mask" for t, b in zip(obs["taken"], obs["blocked_reason"], strict=True)]
+    obs = obs[feasible]                                         # a masked action did not exist: no target, no path
+    legs = _replay_legs(db, obs["candidate_id"].astype(str).tolist())
+    with db.connection() as conn:
+        done = {(str(r[0]), float(r[1])) for r in conn.execute(
+            "SELECT candidate_id, size_f FROM policy_replay_targets WHERE broker = ? AND reward_version = ? AND "
+            "IFNULL(variant_id, '') = ?", (broker, REWARD_VERSION, variant_id or ""))}
+    days: dict[tuple[str, pd.Timestamp], list[Mapping[Any, Any]]] = {}
+    for rec in obs.to_dict("records"):
+        if str(rec["candidate_id"]) in legs:
+            day = risk_day(pd.DatetimeIndex([rec["label_exit_utc"]]))[0]
+            days.setdefault((str(rec["account_id"]), day), []).append(rec)
+    rows: list[tuple[Any, ...]] = []
+    for (account, day), members in days.items():
+        if now < pd.Timestamp(day, tz="UTC") + pd.Timedelta(days=1) + LABEL_WAIT:
+            continue                                            # labels of the day may still resolve
+        members.sort(key=lambda m: (m["label_exit_utc"], str(m["candidate_id"])))
+        over: dict[str, float] = {}
+        for o in members:
+            entry, exit_, barrier = legs[str(o["candidate_id"])]
+            gross = int(o["side"]) * (exit_ - entry) / float(o["stop_dist"])
+            over[str(o["candidate_id"])] = overshoot_r(gross) if barrier == "stop" else 0.0
+        for f in REPLAY_SIZES:
+            shares = day_drawdown_shares([(str(o["candidate_id"]), f * float(o["label_sim_r"])) for o in members])
+            for o in members:
+                cid, net = str(o["candidate_id"]), float(o["label_sim_r"])
+                if (cid, f) in done:
+                    continue
+                z = f * net - pen.overshoot * f * over[cid] - pen.drawdown * shares[cid]
+                comp = {"lambda_os": pen.overshoot, "lambda_dd": pen.drawdown}
+                rows.append((cid, REWARD_VERSION, variant_id, account, broker, f, z, net, over[cid], shares[cid],
+                             json.dumps(comp, sort_keys=True), str(pd.Timestamp(day).date()),
+                             int(pd.Timestamp(o["label_exit_utc"]).value), int(pd.Timestamp(o["decision_utc"]).value),
+                             now_ns()))
+    if not rows:
+        return 0
+    with db.write() as conn:
+        written = sum(conn.execute(f"INSERT OR IGNORE INTO policy_replay_targets ({', '.join(_TARGET_COLS)}) "
+                                   f"VALUES ({', '.join('?' * len(_TARGET_COLS))})", r).rowcount for r in rows)
+    log.info("rl replay targets %s: %d rows written for broker %s", REWARD_VERSION, written, broker)
+    return written
+
+
+def read_replay_targets(db: Database, *, broker: str, reward_version: str = REWARD_VERSION,
+                        variant_id: str | None = None) -> pd.DataFrame:
+    """One broker's replay targets of one version and variant (the trainer's only input), in decision order."""
+    with db.connection() as conn:
+        return pd.read_sql_query(
+            "SELECT * FROM policy_replay_targets WHERE broker = ? AND reward_version = ? AND IFNULL(variant_id, '') = ? "
+            "ORDER BY decision_ns, candidate_id, size_f", conn, params=(broker, reward_version, variant_id or ""))

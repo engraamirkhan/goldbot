@@ -42,12 +42,13 @@ def _candidate(db: Database, cid: str, *, side: int = 1, taken: bool = True, blo
                             max_hold_s=86400, taken=taken, blocked_reason=blocked, mu=0.5 if taken else 0.0)
 
 
-def _replay(db: Database, cid: str, sim_r: float, *, at: pd.Timestamp = TUE + pd.Timedelta(hours=2)) -> None:
-    """An r2 label (the exploration_replay side table)."""
+def _replay(db: Database, cid: str, sim_r: float, *, at: pd.Timestamp = TUE + pd.Timedelta(hours=2),
+            barrier: str = "stop", exit_price: float = 2895.0) -> None:
+    """An r2 label (the exploration_replay side table), entered at 2900."""
     ns = int(at.value)
     with db.write() as conn:
-        conn.execute("INSERT INTO exploration_replay VALUES (?, 'r2', ?, ?, ?, 'stop', 2900.0, 2895.0, 0.1, 0.1, "
-                     "'r2-test', ?, ?)", (cid, ns, sim_r, sim_r + 0.1, ns - 10**12, ns))
+        conn.execute("INSERT INTO exploration_replay VALUES (?, 'r2', ?, ?, ?, ?, 2900.0, ?, 0.1, 0.1, "
+                     "'r2-test', ?, ?)", (cid, ns, sim_r, sim_r + 0.1, barrier, exit_price, ns - 10**12, ns))
 
 
 def _trade(db: Database, cid: str, *, side: int = 1, fill: float | None = 2900.0, exit_px: float | None = 2893.0,
