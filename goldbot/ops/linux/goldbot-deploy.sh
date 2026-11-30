@@ -517,8 +517,25 @@ running_jobs() {  # scheduler jobs mid-run: aux.db through the running code, els
     || cat state/scheduler.json 2>/dev/null; }' _ "$ROOT" "$PY_BRAIN" | head -c 1048576 | python3 -I -c "$JOBS_PY" || true
 }
 
-guard_scheduler() {  # brain: refuse while a job runs; stop the scheduler first, then check again
+running_run_jobs() {  # run-job (goldbot/ops/run_job.py) runs: an activating or active goldbot-run-job@ unit, or a
+  # held state/.job-*.lock (the scheduler's own runs hold them too). The locks are tested as the service user, never
+  # root (flock -n fails on a lock another process holds); without util-linux flock only the units are read.
+  local units locks
+  units=$(systemctl list-units --type=service --state=activating,active --no-legend --plain 'goldbot-run-job@*' \
+    2>/dev/null | awk '{print $1}' | sed -e 's/^goldbot-run-job@//' -e 's/\.service$//' | paste -sd, - || true)
+  locks=$(as_owner bash -c 'cd -- "$1/state" 2>/dev/null && command -v flock >/dev/null || exit 0
+    for f in .job-*.lock; do [ -f "$f" ] || continue; flock -n "$f" true || echo "${f#.job-}"; done' _ "$ROOT" \
+    | sed 's/\.lock$//' | grep -E '^[A-Za-z0-9_.-]{1,64}$' | paste -sd, - || true)
+  echo "${units:+run-job $units}${units:+${locks:+; }}${locks:+job lock held: $locks}"
+}
+
+guard_scheduler() {  # brain: refuse while a job or a run-job runs; stop the scheduler first, then check again
   [ "$ROLE" = brain ] && [ "$INTERRUPT_JOBS" != 1 ] || return 0
+  local busy; busy=$(running_run_jobs)
+  if [ -n "$busy" ]; then
+    [ -n "$MANUAL" ] || exit 0                         # keep the approval; apply once the run has finished
+    echo "$busy is running; deploy again after it finishes, or pass --interrupt-jobs"; exit 1
+  fi
   systemctl is-active --quiet goldbot-scheduler 2>/dev/null || return 0
   local jobs; jobs=$(running_jobs)
   if [ -n "$jobs" ]; then

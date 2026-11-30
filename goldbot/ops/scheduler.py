@@ -27,6 +27,7 @@ Rules that make it safe to restart at any time:
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import os
@@ -60,7 +61,8 @@ from goldbot.db.import_state import ImportSpec
 
 log = logging.getLogger("goldbot.scheduler")
 
-LOOK_DAYS = 370                 # slot search horizon: a schedule limited to one month a year still finds its slot
+HAVE_FLOCK = importlib.util.find_spec("fcntl") is not None    # the brain; not the Windows VPS
+LOOK_DAYS = 370                # slot search horizon: a schedule limited to one month a year still finds its slot
 JobFn = Callable[[pd.Timestamp], dict[str, Any] | None]
 
 
@@ -245,6 +247,8 @@ class Scheduler:
         """`heartbeat` False (run-job): a save writes job rows only, never the service's heartbeat or its export."""
         self.path = Path(state_path)
         self.heartbeat = heartbeat
+        self.busy: set[str] = set()          # jobs whose lock another process holds (logged once per hold)
+        self.unlocked: set[str] = set()      # jobs that ran without their lock where flock exists (`_note_lock`)
         self.clock = clock or (lambda: pd.Timestamp.now("UTC"))
         self.jobs: dict[str, Job] = {}
         self.db = Database.open(self.path.parent, "aux")
@@ -300,12 +304,29 @@ class Scheduler:
         ran = []
         for job, slot in self.due(self.clock()):
             try:
-                with job_lock(self._lock_path(job)):   # not takeable here (no flock): runs unlocked, as before
+                with job_lock(self._lock_path(job)) as held:
+                    self.busy.discard(job.name)
+                    self._note_lock(job.name, held)
                     if self._pending(job, slot):
                         ran.append(job.name)
             except JobBusy:
-                log.info("%s is running in another process (its lock is held): looked at again next poll", job.name)
+                if job.name not in self.busy:      # once per hold (SRE 6), not every 30 s poll
+                    self.busy.add(job.name)
+                    log.info("%s is running in another process (its lock is held): looked at again each poll",
+                             job.name)
         return ran
+
+    def _note_lock(self, name: str, held: bool) -> None:
+        """A lock that cannot be taken where flock exists (an unwritable state dir, a lock path that is not this
+        user's file) runs the job unlocked, as before locks existed: a job is never lost to its lock. Never silent: a
+        WARNING once per job and the status document's `unlocked` list, which health reports as scheduler:lock."""
+        if held or not HAVE_FLOCK:
+            self.unlocked.discard(name)
+            return
+        if name not in self.unlocked:
+            self.unlocked.add(name)
+            log.warning("%s runs unlocked: it cannot take its lock %s (run-job may run it at the same time)", name,
+                        job_lock_path(self.path.parent, self.jobs[name].lock).name)
 
     def _pending(self, job: Job, slot: pd.Timestamp) -> bool:
         """Under the job's lock: run `slot` (True) or record its skip, unless aux.db (a run-job may have written it)
@@ -414,7 +435,7 @@ class Scheduler:
                 return
             payload = {"ts": now.isoformat(), "jobs": {
                 n: {**s.model_dump(mode="json"), "next_slot": self.jobs[n].schedule.next_slot(now).isoformat() if n in self.jobs else None}
-                for n, s in self.state.items()}}
+                for n, s in self.state.items()}, **({"unlocked": sorted(self.unlocked)} if self.unlocked else {})}
             doc = json.dumps(payload, indent=1, default=str)
             save_jobs(conn, rows, int(epoch_ns(pd.DatetimeIndex([now]))[0]), status=doc)
         # the compatibility export, after the commit (atomic; never raises: a job must run even if the file is locked)

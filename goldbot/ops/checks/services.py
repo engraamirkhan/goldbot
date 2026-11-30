@@ -86,6 +86,11 @@ def check_scheduler(ctx: HealthContext) -> list[Check]:
         out = [Check(name="scheduler", status="ok", reason=f"busy with {', '.join(sorted(running))}; heartbeat {_age(hb_age)}")]
     else:
         out = [Check(name="scheduler", status="fail", reason=f"heartbeat {_age(hb_age)} old: scheduler not running")]
+    unlocked = [str(n) for n in raw.get("unlocked") or []]
+    if unlocked:       # review of b7fa1c8a: a job run without its lock is never silent (goldbot/ops/scheduler.py)
+        out.append(Check(name="scheduler:lock", status="warn",
+                         reason=f"{', '.join(unlocked)} ran without its lock (state/.job-*.lock not takeable): "
+                                "run-job could run it at the same time; check state/ ownership and permissions"))
     expected = list(type(ctx.settings.scheduler).model_fields) if ctx.settings is not None else []
     for name in sorted(set(expected) | set(jobs)):
         cname = f"job:{name}"

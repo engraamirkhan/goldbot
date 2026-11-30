@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,8 @@ import pytest
 from goldbot.ops import run_job
 from goldbot.ops.scheduler import RunJobRefused, Schedule, Scheduler, job_lock_path
 
-SUNDAY = Schedule(kind="weekly", at="15:00", weekday=6, max_late_hours=6)    # self_retrain's schedule
+REPO = Path(__file__).resolve().parents[1]
+SUNDAY =Schedule(kind="weekly", at="15:00", weekday=6, max_late_hours=6)    # self_retrain's schedule
 
 
 def ts(s: str) -> pd.Timestamp:
@@ -46,15 +48,15 @@ def _runs_table(tmp_path: Path):
     return job, rows
 
 
-def _failed_sunday(tmp_path: Path, clock: Clock) -> Scheduler:
+def _failed_sunday(tmp_path: Path, clock: Clock, name: str = "self_retrain") -> Scheduler:
     """The service: self_retrain ran for Sunday 15:00 and failed (vantage 11-27, KeyError 'arm_id')."""
     svc = Scheduler(tmp_path / "scheduler.json", clock=clock)
 
     def boom(slot: pd.Timestamp) -> dict[str, Any]:
         raise KeyError("arm_id")
-    svc.add("self_retrain", SUNDAY, boom)
+    svc.add(name, SUNDAY, boom)
     clock.now = ts("2026-11-29 15:00:30")
-    assert svc.run_pending() == ["self_retrain"] and svc.state["self_retrain"].last_ok is False
+    assert svc.run_pending() == [name] and svc.state[name].last_ok is False
     return svc
 
 
@@ -149,20 +151,203 @@ def test_a_failing_re_run_is_recorded_as_a_failure(tmp_path):
     assert st.last_ok is False and st.failures == 2 and "no snapshot" in (st.last_error or "")
 
 
-def test_the_cli_prints_the_record_and_exits_0_on_success_1_on_a_failure_and_2_on_a_refusal(tmp_path, capsys):
+MONDAY = ts("2026-11-30 09:00")
+
+
+def _cli(tmp_path: Path, name: str = "self_retrain") -> tuple[Clock, Callable[[], list[str]], Callable[[], Scheduler]]:
+    """The service's failed Sunday run of `name`, and the CLI's scheduler factory with a row-writing stand-in."""
     clock = Clock("2026-11-29 12:00")
-    _failed_sunday(tmp_path, clock)
-    clock.now = ts("2026-11-30 09:00")
+    _failed_sunday(tmp_path, clock, name)
+    clock.now = MONDAY
     job, rows = _runs_table(tmp_path)
 
     def factory() -> Scheduler:
         cli = Scheduler(tmp_path / "scheduler.json", clock=clock, heartbeat=False)
-        cli.add("self_retrain", SUNDAY, job)
+        cli.add(name, SUNDAY, job)
         return cli
-    assert run_job.main(["self_retrain"], scheduler=factory) == 0
+    return clock, rows, factory
+
+
+def _main(tmp_path: Path, argv: list[str], factory: Callable[[], Scheduler], now: pd.Timestamp = MONDAY) -> int:
+    return run_job.main(argv, scheduler=factory, state_dir=tmp_path, clock=lambda: now)
+
+
+def test_the_cli_prints_the_record_and_exits_0_on_success_1_on_a_failure_and_2_on_a_refusal(tmp_path, capsys):
+    _, rows, factory = _cli(tmp_path, "nightly_costs")
+    assert _main(tmp_path, ["nightly_costs"], factory) == 0
     assert '"last_ok": true' in capsys.readouterr().out
-    assert run_job.main(["self_retrain", "--slot", "2026-11-29T15:00:00Z"], scheduler=factory) == 2
+    assert _main(tmp_path, ["nightly_costs", "--slot", "2026-11-29T15:00:00Z"], factory) == 2
     assert "already succeeded" in capsys.readouterr().err
-    assert run_job.main(["self_retrain", "--slot", "2026-11-29T15:00:00Z", "--force-rerun"], scheduler=factory) == 0
+    assert _main(tmp_path, ["nightly_costs", "--slot", "2026-11-29T15:00:00Z", "--force-rerun"], factory) == 0
     assert len(rows()) == 2
-    assert run_job.main(["nope"], scheduler=factory) == 2
+    assert _main(tmp_path, ["nope"], factory) == 2
+    assert "unknown job 'nope'" in capsys.readouterr().err
+
+
+# ------------------------------------------------------------------------------- review round 1 (PD decisions 1-8)
+@pytest.mark.parametrize(("name", "why"), [
+    ("tournament", "population.json"), ("saturday_retrain", "population.json"),
+    ("research_director", "population.json"), ("recalibrate", "calibrat"), ("drift_watch", "halt"),
+    ("restore_drill", "not on the run-job allowlist"),
+])
+def test_a_job_off_the_allowlist_exits_2_naming_the_reason(tmp_path, capsys, name, why):
+    """TS H1/M2, code MEDIUM: the service loads population.json once and saves it whole, so a run-job change to it is
+    silently undone (or revives a retired agent); only the allowlist runs."""
+    _, rows, factory = _cli(tmp_path, name)
+    assert _main(tmp_path, [name], factory) == 2
+    err = capsys.readouterr().err
+    assert why in err and name in err and rows() == []
+
+
+def test_every_registered_job_is_either_allowed_or_refused_with_a_reason():
+    from goldbot.ops.jobs import JOBS
+    assert run_job.ALLOWED <= set(JOBS) and set(run_job.REFUSED) <= set(JOBS)
+    assert not run_job.ALLOWED & set(run_job.REFUSED)
+    assert {"tournament", "saturday_retrain", "research_director", "recalibrate", "drift_watch"} <= set(run_job.REFUSED)
+    assert run_job.NO_FORCE <= run_job.ALLOWED
+
+
+@pytest.mark.parametrize("name", ["self_retrain", "discovery_nightly", "monthly_walkforward"])
+def test_a_forced_re_run_of_a_k_counted_job_is_refused_only_a_failed_or_missed_slot_runs(tmp_path, capsys, name):
+    """TS M2: a second look at a succeeded slot of these is an extra trial with no K row."""
+    _, rows, factory = _cli(tmp_path, name)
+    assert _main(tmp_path, [name, "--force-rerun"], factory) == 2
+    assert "--force-rerun is refused" in capsys.readouterr().err and rows() == []
+    assert _main(tmp_path, [name], factory) == 0 and len(rows()) == 1        # the failed slot itself runs
+
+
+def test_run_job_refuses_root(tmp_path, capsys, monkeypatch):
+    _, rows, factory = _cli(tmp_path)
+    monkeypatch.setattr(run_job.os, "geteuid", lambda: 0)
+    assert _main(tmp_path, ["self_retrain"], factory) == 2
+    assert "never as root" in capsys.readouterr().err and rows() == []
+
+
+def test_run_job_refuses_a_user_who_does_not_own_aux_db(tmp_path, capsys, monkeypatch):
+    _, rows, factory = _cli(tmp_path)
+    uid = os.getuid()
+    monkeypatch.setattr(run_job.os, "geteuid", lambda: uid + 1)
+    assert _main(tmp_path, ["self_retrain"], factory) == 2
+    assert "owner of" in capsys.readouterr().err and rows() == []
+
+
+def test_run_job_refuses_a_directory_that_is_not_the_service_s(tmp_path, capsys):
+    """Wrong cwd (SRE 1, code L2): no aux.db, no heartbeat, or no row for the job: refused, nothing created."""
+    _, rows, factory = _cli(tmp_path)
+    empty = tmp_path / "elsewhere"
+    empty.mkdir()
+    assert run_job.main(["self_retrain"], scheduler=factory, state_dir=empty, clock=lambda: MONDAY) == 2
+    assert "no aux.db" in capsys.readouterr().err and not list(empty.iterdir())
+    with sqlite3.connect(tmp_path / "aux.db") as c:
+        c.execute("DELETE FROM scheduler_jobs WHERE name = 'self_retrain'")
+    assert _main(tmp_path, ["self_retrain"], factory) == 2
+    assert "no scheduler_jobs row" in capsys.readouterr().err
+    with sqlite3.connect(tmp_path / "aux.db") as c:
+        c.execute("DELETE FROM scheduler_heartbeat")
+    assert _main(tmp_path, ["self_retrain"], factory) == 2
+    assert "no scheduler heartbeat" in capsys.readouterr().err and rows() == []
+
+
+def test_run_job_refuses_while_another_job_is_mid_run_unless_concurrent(tmp_path, capsys):
+    clock, rows, factory = _cli(tmp_path)
+    svc = Scheduler(tmp_path / "scheduler.json", clock=clock)
+    svc.add("backup", Schedule(kind="daily", at="08:00"), lambda slot: {})
+    st = svc.state["backup"]
+    st.last_started, st.last_finished = MONDAY - pd.Timedelta(minutes=5), MONDAY - pd.Timedelta(days=1)
+    svc._save(["backup"])
+    assert _main(tmp_path, ["self_retrain"], factory) == 2
+    assert "backup is running" in capsys.readouterr().err and rows() == []
+    assert _main(tmp_path, ["self_retrain", "--concurrent"], factory) == 0 and len(rows()) == 1
+
+
+@pytest.mark.parametrize("at", ["2026-11-30 00:55", "2026-11-30 02:30", "2026-11-30 04:09"])
+def test_run_job_refuses_the_discovery_window_unless_concurrent(tmp_path, capsys, at):
+    _, rows, factory = _cli(tmp_path)
+    assert _main(tmp_path, ["self_retrain"], factory, now=ts(at)) == 2
+    assert "00:55-04:10 UTC" in capsys.readouterr().err and rows() == []
+    assert _main(tmp_path, ["self_retrain", "--concurrent"], factory, now=ts(at)) == 0
+
+
+def test_run_job_never_prunes_the_state_of_jobs_it_does_not_register(tmp_path, monkeypatch):
+    """TS L1: an older or newer checkout's run-job must not delete the service's rows for jobs it does not know."""
+    from goldbot.config import load_settings
+    from goldbot.ops import jobs
+    seen: list[str] = []
+
+    def prune(self: Scheduler) -> list[str]:
+        seen.append("prune")
+        return []
+    monkeypatch.setattr(Scheduler, "prune", prune)
+    ctx: Any = type("Ctx", (), {"state_dir": tmp_path, "settings": load_settings()})()
+    jobs.build_scheduler(ctx, heartbeat=False, prune=False)
+    assert seen == []
+    jobs.build_scheduler(ctx)
+    assert seen == ["prune"]
+    import inspect
+    assert "prune=False" in inspect.getsource(run_job._service_scheduler)
+
+
+def test_the_service_logs_a_held_lock_once_per_hold(tmp_path, caplog):
+    import fcntl
+    import logging
+    clock = Clock("2026-11-29 12:00")
+    svc = Scheduler(tmp_path / "scheduler.json", clock=clock)
+    svc.add("self_retrain", SUNDAY, lambda slot: {})
+    clock.now = ts("2026-11-29 15:00:30")
+    fd = os.open(job_lock_path(tmp_path, "self_retrain"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with caplog.at_level(logging.INFO, logger="goldbot.scheduler"):
+            for _ in range(3):
+                assert svc.run_pending() == []
+        assert sum("is running in another process" in r.getMessage() for r in caplog.records) == 1
+    finally:
+        os.close(fd)
+
+
+def test_a_lock_the_service_cannot_open_warns_once_and_health_reports_scheduler_lock(tmp_path, caplog):
+    import logging
+
+    from goldbot.ops.checks.services import check_scheduler
+    from tests.test_health import make_ctx
+    clock = Clock("2026-11-29 12:00")
+    svc = Scheduler(tmp_path / "scheduler.json", clock=clock)
+    svc.add("backup", Schedule(kind="daily", at="15:00"), lambda slot: {})
+    job_lock_path(tmp_path, "backup").mkdir()                 # not a file: the lock cannot be opened
+    clock.now = ts("2026-11-29 15:00:30")
+    with caplog.at_level(logging.WARNING, logger="goldbot.scheduler"):
+        assert svc.run_pending() == ["backup"]               # still runs: a job is never lost to its lock
+        clock.now = ts("2026-11-30 15:00:30")
+        assert svc.run_pending() == ["backup"]
+    assert sum("cannot take its lock" in r.getMessage() for r in caplog.records) == 1
+    by = {c.name: c for c in check_scheduler(make_ctx(tmp_path, now=clock.now))}
+    assert by["scheduler:lock"].status == "warn" and "backup" in by["scheduler:lock"].reason
+
+
+def test_the_run_job_unit_runs_as_the_scheduler_does_niced_and_once():
+    unit = REPO / "goldbot/ops/linux/systemd/goldbot-run-job@.service"
+    sched = REPO / "goldbot/ops/linux/systemd/goldbot-scheduler.service"
+
+    def keys(p: Path) -> dict[str, str]:
+        return dict(x.split("=", 1) for x in p.read_text().splitlines() if "=" in x and not x.startswith("#"))
+    u, s = keys(unit), keys(sched)
+    for k in ("User", "WorkingDirectory", "Environment", "NoNewPrivileges", "ProtectSystem", "ReadWritePaths",
+              "PrivateTmp"):
+        assert u[k] == s[k], k
+    assert u["Type"] == "oneshot" and u["Nice"] == "10" and u["StandardOutput"] == "journal"
+    assert u["ExecStart"] == "/opt/goldbot/.venv/bin/python -m goldbot.ops.run run-job %i"
+    assert "Restart" not in u and "[Install]" not in unit.read_text()
+    boot = (REPO / "goldbot/ops/linux/brain_bootstrap.sh").read_text()
+    assert "run-job@" in next(x for x in boot.splitlines() if "goldbot-$u.service" in x)
+
+
+def test_run_job_lowers_its_own_priority_to_nice_10(tmp_path, monkeypatch):
+    seen: list[int] = []
+
+    def nice(inc: int) -> int:
+        seen.append(inc)
+        return 0 if inc == 0 else inc
+    monkeypatch.setattr(run_job.os, "nice", nice)
+    _, _, factory = _cli(tmp_path)
+    assert _main(tmp_path, ["self_retrain"], factory) == 0
+    assert seen == [0, 10]

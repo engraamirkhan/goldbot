@@ -579,6 +579,34 @@ def test_a_running_scheduler_job_blocks_the_deploy_unless_the_owner_interrupts_i
     assert box.head() == box.c2
 
 
+def test_an_active_run_job_unit_blocks_the_deploy_as_a_running_job_does(tmp_path):
+    """SRE 4 (review of b7fa1c8a): goldbot-run-job@<job> runs outside the scheduler's state until it records the run."""
+    box = Box(tmp_path, running="c1", aux=4)
+    st = json.loads((tmp_path / "units.json").read_text())
+    st["units"]["goldbot-run-job@self_retrain.service"] = {"enabled": False, "active": True}
+    (tmp_path / "units.json").write_text(json.dumps(st))
+    p = box.run(box.c2)
+    assert p.returncode == 1 and "run-job" in p.stdout and "self_retrain" in p.stdout, p.stdout + p.stderr
+    assert box.actions() == [] and box.head() == box.c1
+    assert any("list-units" in c and "goldbot-run-job@*" in c for c in box.calls())
+
+
+def test_a_held_job_lock_blocks_the_deploy_and_is_tested_as_the_service_user(tmp_path):
+    box = Box(tmp_path, running="c1", aux=4)
+    (box.root / "state" / ".job-self_retrain.lock").write_text("")
+    (box.root / "state" / ".job-backup.lock").write_text("")
+    flock = tmp_path / "bin" / "flock"           # util-linux flock: -n fails on a lock another process holds
+    flock.write_text('#!/bin/sh\nfor a; do case "$a" in *.job-self_retrain.lock) exit 1 ;; esac; done\nexit 0\n')
+    flock.chmod(0o755)
+    p = box.run(box.c2)
+    assert p.returncode == 1 and "self_retrain" in p.stdout and "backup" not in p.stdout, p.stdout + p.stderr
+    assert box.actions() == [] and box.head() == box.c1
+    sudo = (tmp_path / "sudo.log").read_text()
+    assert 'goldbot bash -c cd -- "$1/state"' in sudo and "flock -n" in sudo, sudo     # as the service user
+    flock.write_text("#!/bin/sh\nexit 0\n")
+    assert box.run(box.c2).returncode == 0 and box.head() == box.c2
+
+
 def test_flags_without_a_target_are_a_usage_error(tmp_path):
     box = Box(tmp_path, running="c1", aux=4)
     assert box.run("--drop-unknown-local-keys").returncode == 2

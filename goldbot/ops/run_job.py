@@ -1,22 +1,36 @@
-"""`python -m goldbot.ops.run run-job <name> [--slot ISO] [--force-rerun]`: run one scheduled job by name now (CTO
-red-team 2026-11-30 item 2: "a failed weekly retrain cannot be re-run; the next chance is 7 days later").
+"""`python -m goldbot.ops.run run-job <name> [--slot ISO] [--force-rerun] [--concurrent]`: run one scheduled job by
+name now (CTO red-team 2026-11-30 item 2: "a failed weekly retrain cannot be re-run; the next chance is 7 days later").
+On the brain it runs as the unit goldbot-run-job@<name>.service (RUNBOOK "Re-running a scheduled job").
 
 The job runs as the scheduler service runs it: the same JobContext (services/scheduler.job_context), the same job
 function, the same run record in aux.db scheduler_jobs (`Scheduler.run_job`, goldbot/ops/scheduler.py) and the same
-per-job lock, so it is safe while the service runs: a job the service is running is refused at once, never waited
-for. Refused (exit 2): an unknown job (the list is printed), a time that is not one of the job's slots, a future slot,
-a slot older than the job's recorded one, a slot that already succeeded unless --force-rerun. Every guard inside the
-job stands (RiskGate, holdout, gates, its market-quiet windows): a job that refuses to work says so in its result.
-Exit 0 when the job finished ok, 1 when it failed (recorded, as in the service). Run it where the service runs, as its
-user, from its directory (the brain: /opt/goldbot), since the state directory is the service's `state/`.
+per-job lock, so a job the service is running is refused at once, never waited for. Every guard inside the job
+stands (RiskGate, holdout, gates, its market-quiet windows). Exit 0 when the job finished ok, 1 when it failed
+(recorded, as in the service), 2 when refused. Refused (review of b7fa1c8a, PD decisions 1-5):
+
+* a job off ALLOWED. REFUSED names why for the ones that must never run beside the service: the population jobs
+  (the service loads population.json once and saves it whole, so a run-job change is silently undone or revives a
+  retired agent; trading-safety H1, code MEDIUM), the calibrator refit and drift_watch (halts and size-downs the
+  live book reads);
+* --force-rerun of NO_FORCE (self_retrain, discovery_nightly, monthly_walkforward): a second look at a slot that
+  succeeded is an extra trial with no K row (trading-safety M2); a failed or missed slot of theirs runs;
+* root, or a user who does not own state/aux.db (the service's files must stay the service user's; SRE 1, TS M1);
+* a directory that is not the service's: no state/aux.db, no scheduler heartbeat row, no scheduler_jobs row for the
+  job (a wrong working directory would create an empty aux.db and run against nothing; code L2, TS M3);
+* while the service shows another job mid-run (last_started after last_finished, as goldbot-deploy.sh reads it) or
+  in the discovery window 00:55-04:10 UTC (two heavy jobs on the 2-vCPU brain), unless --concurrent (SRE 3).
+It lowers its own priority to nice 10 (as the unit does) and never prunes the service's rows (TS L1).
 """
 from __future__ import annotations
 
 import argparse
 import json
 import logging
+import os
+import sqlite3
 import sys
 from collections.abc import Callable
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pandas as pd
@@ -26,16 +40,100 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("goldbot.run_job")
 
+ALLOWED = frozenset({
+    "feed_reconcile", "broker_ledger", "tick_record", "tick_record_winter", "broker_m1_copy", "limits_job",
+    "model_watch", "arm_lifecycle", "har_days", "har_days_retry", "self_retrain", "nightly_costs", "daily_review",
+    "weekly_review", "findings_check", "loop_check", "registry_outbox", "backup", "discovery_nightly",
+    "monthly_walkforward",
+})
+_POPULATION = ("the scheduler service loads state/population.json once and saves it whole, so a change run-job "
+               "makes is silently undone or revives a retired agent; it runs only in the service")
+REFUSED: dict[str, str] = {
+    "tournament": _POPULATION,
+    "saturday_retrain": _POPULATION,
+    "research_director": _POPULATION,
+    "recalibrate": "it refits the calibrators the live book reads; only at its scheduled slot",
+    "drift_watch": "its report drives halts and size-downs the engines read; only at its scheduled slot",
+}
+NO_FORCE = frozenset({"self_retrain", "discovery_nightly", "monthly_walkforward"})
+QUIET_FROM, QUIET_TO = "00:55", "04:10"      # the discovery window (settings.yaml discovery_nightly) + margin
+NICE = 10
+
 
 def _service_scheduler() -> Scheduler:
-    """The service's scheduler with its jobs, saving job rows only (never the service's heartbeat)."""
+    """The service's scheduler with its jobs, saving job rows only (never the heartbeat) and never pruning."""
     from goldbot.config import load_settings
     from goldbot.ops.jobs import build_scheduler
     from goldbot.ops.services.scheduler import job_context
-    return build_scheduler(job_context(load_settings()), heartbeat=False)
+    return build_scheduler(job_context(load_settings()), heartbeat=False, prune=False)
 
 
-def main(argv: list[str] | None = None, *, scheduler: Callable[[], Scheduler] | None = None) -> int:
+def _in_quiet(now: pd.Timestamp) -> bool:
+    hm = f"{now.tz_convert('UTC'):%H:%M}"
+    return QUIET_FROM <= hm < QUIET_TO
+
+
+def refusal(name: str, *, force_rerun: bool, concurrent: bool, state_dir: Path, now: pd.Timestamp) -> str | None:
+    """Why run-job must not run `name` here and now (module docstring), else None. Reads state/aux.db read-only."""
+    from goldbot.base import load_record_json
+    from goldbot.ops.jobs import JOBS
+    from goldbot.ops.scheduler import JobState
+    if name not in JOBS:
+        return f"unknown job {name!r}; jobs run-job may run: {', '.join(sorted(ALLOWED))}"
+    if name in REFUSED:
+        return f"{name} is refused: {REFUSED[name]}"
+    if name not in ALLOWED:
+        return f"{name} is not on the run-job allowlist ({', '.join(sorted(ALLOWED))})"
+    if force_rerun and name in NO_FORCE:
+        return (f"--force-rerun is refused for {name}: a second look at a slot that succeeded is an extra trial "
+                "with no K row; only a failed or missed slot may be re-run")
+    euid = os.geteuid()
+    if euid == 0:
+        return "run-job runs never as root: as the service user (sudo systemctl start goldbot-run-job@<job>)"
+    aux = state_dir / "aux.db"
+    if not aux.is_file():
+        return f"no aux.db in {state_dir.resolve()}: run it from the scheduler's directory (/opt/goldbot)"
+    if aux.stat().st_uid != euid:
+        return f"this user (uid {euid}) is not the owner of {aux}: run it as the scheduler's user"
+    try:
+        con = sqlite3.connect(f"file:{aux}?mode=ro", uri=True, timeout=5)
+        try:
+            beat = con.execute("SELECT 1 FROM scheduler_heartbeat WHERE id = 1").fetchone()
+            rows = dict(con.execute("SELECT name, body FROM scheduler_jobs").fetchall())
+        finally:
+            con.close()
+    except sqlite3.Error as exc:
+        return f"{aux} unreadable ({type(exc).__name__}): not the scheduler's state"
+    if beat is None:
+        return f"no scheduler heartbeat in {aux}: the scheduler has never run here"
+    if name not in rows:
+        return f"no scheduler_jobs row for {name} in {aux}: the scheduler has not registered it here"
+    if concurrent:
+        return None
+    for other, body in sorted(rows.items()):
+        if other == name:
+            continue
+        st = load_record_json(JobState, body, source="aux.db:scheduler_jobs")
+        if st.last_started is not None and (st.last_finished is None or st.last_started > st.last_finished):
+            return (f"{other} is running in the scheduler (started {st.last_started:%Y-%m-%d %H:%M} UTC); "
+                    "--concurrent runs beside it")
+    if _in_quiet(now):
+        return (f"{now:%H:%M} UTC is in the discovery window {QUIET_FROM}-{QUIET_TO} UTC; --concurrent runs "
+                "beside it")
+    return None
+
+
+def _lower_priority() -> None:
+    nice = getattr(os, "nice", None)
+    if nice is None:
+        return
+    cur = nice(0)
+    if cur < NICE:
+        nice(NICE - cur)
+
+
+def main(argv: list[str] | None = None, *, scheduler: Callable[[], Scheduler] | None = None,
+         state_dir: Path | None = None, clock: Callable[[], pd.Timestamp] | None = None) -> int:
     from goldbot.ops.scheduler import RunJobRefused
     ap = argparse.ArgumentParser(prog="python -m goldbot.ops.run run-job",
                                  description="Run one scheduled job by name now, through the scheduler's run record "
@@ -43,12 +141,21 @@ def main(argv: list[str] | None = None, *, scheduler: Callable[[], Scheduler] | 
     ap.add_argument("name", help="the job, as in config/settings.yaml `scheduler`")
     ap.add_argument("--slot", help="the slot to run (ISO time, UTC; default: the job's most recent slot)")
     ap.add_argument("--force-rerun", action="store_true", help="run a slot that already succeeded again")
+    ap.add_argument("--concurrent", action="store_true",
+                    help="run beside another job the scheduler is running, or in the 00:55-04:10 UTC window")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     slot = None
     if a.slot:
         slot = pd.Timestamp(a.slot)
         slot = slot.tz_localize("UTC") if slot.tzinfo is None else slot.tz_convert("UTC")
+    now = (clock or (lambda: pd.Timestamp.now("UTC")))()
+    why = refusal(a.name, force_rerun=a.force_rerun, concurrent=a.concurrent, state_dir=state_dir or Path("state"),
+                  now=now)
+    if why is not None:
+        print(f"run-job refused: {why}", file=sys.stderr)
+        return 2
+    _lower_priority()
     sch = (scheduler or _service_scheduler)()
     try:
         st = sch.run_job(a.name, slot, force_rerun=a.force_rerun)

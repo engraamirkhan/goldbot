@@ -17,8 +17,9 @@ switch failing on any one of them):
                    (cost_cells, arm_lifecycle_verdicts) have a FILL_DRIVEN_CADENCE_H cadence, so a weekend is no gap.
                    The clock counts from the job's own slots (`scheduler.<job>`: weekdays, weekday, day, months;
                    CTO red-team 2026-11-30): output is owed by the first slot after it (never sooner than the
-                   spec's floor) + max_late_hours, and a FAIL also needs the slot after that one missed, so a Mon-Fri
-                   job's Friday output is fresh all weekend and a long weekend never FAILs it.
+                   spec's floor) + max_late_hours, so a Mon-Fri job's Friday output is fresh all weekend. For a
+                   weekday-limited daily job a FAIL also needs the slot after the owed one missed (a long weekend
+                   never FAILs it); every other job FAILs FAIL_AFTER_H after due, as before.
                    A fill-GATED learner (`fill_gate`: cost_cells, which daily_review refits only once a (broker,
                    session) cell has `daily_review.refit_min_fills` eligible entry fills since its fit) is judged by
                    its input, not the clock (incident 2026-11-27: 9 days without a row at ~40 fills a day read as a
@@ -284,7 +285,10 @@ def due_by_schedule(last: pd.Timestamp, schedule: Schedule, floor_h: float,
     Monday's slot + max_late; never earlier than the spec's floor (`cadence_h`: a fill-driven learner's 72 h)."""
     owed = max(schedule.next_slot(last), last + pd.Timedelta(hours=floor_h))
     slack = pd.Timedelta(hours=slack_h)
-    return owed, owed + slack, schedule.next_slot(owed) + slack
+    # the "next slot missed too" FAIL rule only for weekday-limited daily jobs (SRE 5, review of b7fa1c8a): for a
+    # weekly or monthly job it would put the FAIL a whole period after the WARN; those FAIL FAIL_AFTER_H after due
+    limited = schedule.kind == "daily" and set(schedule.weekdays) != set(range(7))
+    return owed, owed + slack, (schedule.next_slot(owed) + slack) if limited else owed + slack
 
 
 def _has_table(con: sqlite3.Connection, table: str) -> bool:
@@ -572,8 +576,8 @@ def judge_learner(spec: Learner, read: LearnerRead, *, enabled: bool, applied: b
     FAILs once that has held FAIL_AFTER_H past the grace start; computed but not applied reads ok, named. A
     fill-gated learner with its `fills` read is judged by them instead of the clock (`judge_fill_gate`); an
     input-gated one with `inputs` == 0 (no running discovered arm) WARNs "no input" and never FAILs.
-    With its job's `schedule` the cadence is the job's own slots (`due_by_schedule`), and a FAIL also needs the slot
-    after the owed one to have passed: a long weekend never FAILs a weekday job that had no slot to write in."""
+    With its job's `schedule` the cadence is the job's own slots (`due_by_schedule`); for a weekday-limited daily job
+    a FAIL also needs the slot after the owed one to have passed: a long weekend never FAILs it."""
     name = f"learning:{spec.name}"
     cad = spec.cadence_h if cadence_h is None else cadence_h
     slack = spec.slack_h if slack_h is None else slack_h

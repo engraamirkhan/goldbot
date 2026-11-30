@@ -2318,13 +2318,15 @@ JOBS: dict[str, Callable[[JobContext, pd.Timestamp], dict[str, Any]]] = {
 
 
 def build_scheduler(ctx: JobContext, clock: Callable[[], pd.Timestamp] | None = None, *,
-                    heartbeat: bool = True) -> Scheduler:
+                    heartbeat: bool = True, prune: bool = True) -> Scheduler:
     """Every JOBS entry on its `scheduler.<name>` schedule; jobs running one function (har_days and its retry, the
-    two tick_record and calendar_archive slots) share one lock. `heartbeat` False: run-job's (Scheduler)."""
+    two tick_record and calendar_archive slots) share one lock. run-job's: `heartbeat` False (Scheduler) and `prune`
+    False (only the service drops a retired job's row; another checkout's run-job never deletes the service's rows)."""
     sch = Scheduler(ctx.state_dir / "scheduler.json", clock=clock, heartbeat=heartbeat)
     cfg = ctx.settings.scheduler
     for name, fn in JOBS.items():
         sch.add(name, schedule_of(getattr(cfg, name)), functools.partial(fn, ctx),
                 lock=getattr(fn, "__name__", name).lstrip("_"))
-    sch.prune()                                   # a retired job (ADR 0066) leaves no job:<name> row in health
+    if prune:
+        sch.prune()                               # a retired job (ADR 0066) leaves no job:<name> row in health
     return sch

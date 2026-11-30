@@ -2150,6 +2150,53 @@ and when it recovers (needs `telegram.allowed_user_ids` and the Telegram service
 when that loop has stopped). When the whole brain is down, the outside dead man's switch tells you instead ("Outside
 alert" below; the `deadman` check says whether it is set).
 
+### Re-running a scheduled job (`run-job`, `job:<name>` failed)
+
+Use it when `job:<name>` reads failed (or a slot was skipped) and the next slot is too far away, for example the
+Sunday `self_retrain` that failed on a bug fixed the next day. It runs the job now, for its most recent slot, exactly
+as the scheduler would: same code, same settings, same run record (`job:<name>` shows the result), same per-job lock.
+Every guard inside the job still applies. Claude runs it; the brain, as root's shell:
+
+```
+sudo systemctl start goldbot-run-job@self_retrain        # waits until the job ends; exit status = the job's
+journalctl -u goldbot-run-job@self_retrain -n 50         # the record it printed, or why it was refused
+```
+
+Another slot (it must be one of the job's slots, not older than its last recorded one, not in the future):
+
+```
+sudo systemd-run --uid=goldbot --wait --collect --pipe -p WorkingDirectory=/opt/goldbot -p Nice=10 \
+  -p Environment="PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring GOLDBOT_ALLOW_PLAINTEXT=1" \
+  -p NoNewPrivileges=true -p ProtectSystem=strict \
+  -p ReadWritePaths="/opt/goldbot/state /opt/goldbot/logs /opt/goldbot/data /opt/goldbot/models /var/lib/goldbot -/opt/goldbot/raw" \
+  /opt/goldbot/.venv/bin/python -m goldbot.ops.run run-job self_retrain --slot 2026-11-29T15:00:00Z
+```
+
+Never run it as root (refused) or as another user than the one owning `state/aux.db` (refused). Exit 0: the job
+finished ok; 1: it failed (recorded, as in the scheduler); 2: refused, with the reason:
+
+* **unknown job / not on the run-job allowlist.** Allowed: feed_reconcile, broker_ledger, tick_record,
+  tick_record_winter, broker_m1_copy, limits_job, model_watch, arm_lifecycle, har_days, har_days_retry, self_retrain,
+  nightly_costs, daily_review, weekly_review, findings_check, loop_check, registry_outbox, backup, discovery_nightly,
+  monthly_walkforward. Refused with their reason: tournament, saturday_retrain, research_director (the scheduler holds
+  `state/population.json` in memory and saves it whole, so a change would be undone or revive a retired agent),
+  recalibrate and drift_watch (the live book reads their output); they run only at their slot.
+* **already succeeded for slot ...** add `--force-rerun` to run it again. Refused for self_retrain,
+  discovery_nightly and monthly_walkforward: a second look is an extra trial with no K row; only a failed or missed
+  slot of theirs runs.
+* **is running now (lock held)**: the scheduler or another run-job is running this job. Wait for it; it never waits.
+* **<job> is running in the scheduler / in the discovery window 00:55-04:10 UTC**: two heavy jobs on the 2-vCPU
+  brain. Wait, or add `--concurrent` (systemd-run form) when it cannot wait.
+* **no aux.db / no scheduler heartbeat / no scheduler_jobs row**: wrong directory or a host where the scheduler never
+  ran; nothing was created.
+* **older than its last recorded slot / not a slot / in the future**: pick the slot `job:<name>` names.
+
+A deploy waits while a run-job runs (`goldbot-run-job@*` active or a `state/.job-*.lock` held), as for a scheduler
+job. A run that was killed (OOM, `systemctl stop`) releases its lock with the process; its record shows it started
+and never finished (`job:<name>` "never finished"). Start it again: the slot did not succeed, so no flag is needed.
+Health `scheduler:lock` WARN: the scheduler could not take a job's lock (check `state/` ownership: `goldbot:goldbot`)
+and ran it unlocked; fix the ownership, restart the scheduler.
+
 ### Learning liveness, model influence and stop coverage (`learning:<name>`, `watch:<name>`, `model_influence`, `stop_coverage`)
 
 These checks judge learning by what it wrote, not by whether a job ran (plan 2026-11-25 S5). Each learner and

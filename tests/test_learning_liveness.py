@@ -654,6 +654,18 @@ def test_a_weekday_learner_that_missed_friday_never_fails_over_the_weekend_only_
     assert _judged("exploration_weights", read, pd.Timestamp("2026-12-08 07:20", tz="UTC")).status == "fail"
 
 
+def test_a_weekly_learner_with_no_output_fails_48_hours_after_it_was_due_not_a_week_later():
+    """SRE 5 (review of b7fa1c8a): the "next slot missed too" rule is for weekday-limited jobs only; a weekly job
+    FAILs FAIL_AFTER_H after its owed slot + slack, as before."""
+    on = SETTINGS.model_copy(update={"research": SETTINGS.research.model_copy(update={
+        "self_retrain": SETTINGS.research.self_retrain.model_copy(update={"enabled": True})})})
+    read = learning.LearnerRead(name="self_retrain", rows=3, last=pd.Timestamp("2026-12-06 15:40", tz="UTC"))
+    due = pd.Timestamp("2026-12-13 21:00", tz="UTC")                # Sunday 15:00 + 6 h
+    assert _judged("self_retrain", read, due + pd.Timedelta(hours=1), on).status == "warn"
+    assert _judged("self_retrain", read, due + pd.Timedelta(hours=47), on).status == "warn"
+    assert _judged("self_retrain", read, due + pd.Timedelta(hours=48, minutes=1), on).status == "fail"
+
+
 def test_an_every_day_learner_keeps_its_24_hour_cadence():
     read = learning.LearnerRead(name="har_days", rows=9, last=pd.Timestamp("2026-12-04 22:05", tz="UTC"))
     on = SETTINGS.model_copy(update={"research": SETTINGS.research.model_copy(update={
