@@ -248,16 +248,71 @@ def test_run_job_refuses_a_directory_that_is_not_the_service_s(tmp_path, capsys)
     assert "no scheduler heartbeat" in capsys.readouterr().err and rows() == []
 
 
-def test_run_job_refuses_while_another_job_is_mid_run_unless_concurrent(tmp_path, capsys):
+def _hold(path: Path) -> int:
+    """Another process's run of the job: its flock held (released by os.close)."""
+    import fcntl
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fd
+
+
+def test_run_job_refuses_while_another_job_holds_its_lock_even_with_concurrent(tmp_path, capsys):
+    """SRE MEDIUM-1 (review round 2): the lock, not the record, says a job runs; --concurrent is for the discovery
+    window only."""
+    _, rows, factory = _cli(tmp_path)
+    fd = _hold(job_lock_path(tmp_path, "backup"))
+    try:
+        assert _main(tmp_path, ["self_retrain"], factory) == 2
+        assert "backup is running" in capsys.readouterr().err
+        assert _main(tmp_path, ["self_retrain", "--concurrent"], factory) == 2
+        assert "backup is running" in capsys.readouterr().err and rows() == []
+    finally:
+        os.close(fd)
+    assert _main(tmp_path, ["self_retrain"], factory) == 0 and len(rows()) == 1
+
+
+def test_a_stale_mid_run_record_left_by_a_crashed_scheduler_does_not_block_run_job(tmp_path, capsys):
+    """SRE MEDIUM-1: after a scheduler crash mid-job its record keeps last_started > last_finished until the job's
+    next slot (up to 7 days); no process holds the lock, so nothing runs and run-job may."""
     clock, rows, factory = _cli(tmp_path)
     svc = Scheduler(tmp_path / "scheduler.json", clock=clock)
     svc.add("backup", Schedule(kind="daily", at="08:00"), lambda slot: {})
     st = svc.state["backup"]
-    st.last_started, st.last_finished = MONDAY - pd.Timedelta(minutes=5), MONDAY - pd.Timedelta(days=1)
+    st.last_started, st.last_finished = MONDAY - pd.Timedelta(days=3), MONDAY - pd.Timedelta(days=4)
     svc._save(["backup"])
-    assert _main(tmp_path, ["self_retrain"], factory) == 2
-    assert "backup is running" in capsys.readouterr().err and rows() == []
-    assert _main(tmp_path, ["self_retrain", "--concurrent"], factory) == 0 and len(rows()) == 1
+    job_lock_path(tmp_path, "backup").touch()                  # its lock file stays; the kernel released the lock
+    assert _main(tmp_path, ["self_retrain"], factory) == 0 and len(rows()) == 1
+
+
+def test_the_service_defers_every_due_job_while_a_run_job_holds_any_job_lock(tmp_path, caplog):
+    """Review round 2 (LOW): a run-job of self_retrain and the service's backup would be two heavy jobs on the 2-vCPU
+    brain; the service waits, logs it once per hold, and runs backup on the first poll after the run-job ends."""
+    import logging
+    clock = Clock("2026-11-29 12:00")
+    svc = Scheduler(tmp_path / "scheduler.json", clock=clock)
+    calls: list[str] = []
+
+    def job(name: str) -> Callable[[pd.Timestamp], dict[str, Any]]:
+        def run(slot: pd.Timestamp) -> dict[str, Any]:
+            calls.append(name)
+            return {}
+        return run
+    svc.add("self_retrain", SUNDAY, job("self_retrain"))
+    svc.add("backup", Schedule(kind="daily", at="15:00"), job("backup"))
+    clock.now = ts("2026-11-29 15:00:30")
+    svc.state["self_retrain"].last_slot = ts("2026-11-29 15:00")    # run-job has the slot; only backup is due
+    svc._save(["self_retrain"])
+    fd = _hold(job_lock_path(tmp_path, "self_retrain"))
+    try:
+        with caplog.at_level(logging.INFO, logger="goldbot.scheduler"):
+            for _ in range(3):
+                assert svc.run_pending() == []
+        msgs = [r.getMessage() for r in caplog.records if "every due job waits" in r.getMessage()]
+        assert len(msgs) == 1 and "self_retrain" in msgs[0], msgs
+        assert svc.state["backup"].last_started is None and calls == []
+    finally:
+        os.close(fd)
+    assert svc.run_pending() == ["backup"] and calls == ["backup"]
 
 
 @pytest.mark.parametrize("at", ["2026-11-30 00:55", "2026-11-30 02:30", "2026-11-30 04:09"])
@@ -335,6 +390,7 @@ def test_the_run_job_unit_runs_as_the_scheduler_does_niced_and_once():
               "PrivateTmp"):
         assert u[k] == s[k], k
     assert u["Type"] == "oneshot" and u["Nice"] == "10" and u["StandardOutput"] == "journal"
+    assert u["OOMScoreAdjust"] == "500"             # the OOM killer takes a re-run before the engines or the scheduler
     assert u["ExecStart"] == "/opt/goldbot/.venv/bin/python -m goldbot.ops.run run-job %i"
     assert "Restart" not in u and "[Install]" not in unit.read_text()
     boot = (REPO / "goldbot/ops/linux/brain_bootstrap.sh").read_text()

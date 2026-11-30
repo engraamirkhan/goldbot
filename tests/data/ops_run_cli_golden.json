@@ -511,7 +511,7 @@
   },
   "run-job": {
    "rc": 0,
-   "stdout": "usage: python -m goldbot.ops.run run-job [-h] [--slot SLOT] [--force-rerun] [--concurrent] name\n\nRun one scheduled job by name now, through the scheduler's run record and lock (refused while the\nscheduler is running it).\n\npositional arguments:\n  name           the job, as in config/settings.yaml `scheduler`\n\noptions:\n  -h, --help     show this help message and exit\n  --slot SLOT    the slot to run (ISO time, UTC; default: the job's most recent slot)\n  --force-rerun  run a slot that already succeeded again\n  --concurrent   run beside another job the scheduler is running, or in the 00:55-04:10 UTC window\n"
+   "stdout": "usage: python -m goldbot.ops.run run-job [-h] [--slot SLOT] [--force-rerun] [--concurrent] name\n\nRun one scheduled job by name now, through the scheduler's run record and lock (refused while the\nscheduler is running it).\n\npositional arguments:\n  name           the job, as in config/settings.yaml `scheduler`\n\noptions:\n  -h, --help     show this help message and exit\n  --slot SLOT    the slot to run (ISO time, UTC; default: the job's most recent slot)\n  --force-rerun  run a slot that already succeeded again\n  --concurrent   run in the 00:55-04:10 UTC discovery window (never beside a job that holds its\n                 lock)\n"
   },
   "setup": {
    "rc": 0,

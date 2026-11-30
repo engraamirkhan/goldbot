@@ -119,11 +119,14 @@ def failing(n):
 def up(n):
     u = st["units"].get(n, {})
     return bool(u.get("active")) and head() != st.get("fail_at") and not failing(n)
+def state(n):
+    return "active" if up(n) else ("failed" if st["units"].get(n, {}).get("failed") else "inactive")
 if cmd == "list-units":
     pat = norm(sys.argv[-1])
+    want = next((a.split("=", 1)[1].split(",") for a in sys.argv if a.startswith("--state=")), None)
     for n in st["units"]:
-        if fnmatch.fnmatch(n, pat):
-            print(f"{n} loaded active running x")
+        if fnmatch.fnmatch(n, pat) and (want is None or state(n) in want):
+            print(f"{n} loaded {state(n)} x x")
 elif cmd == "is-enabled":
     sys.exit(0 if st["units"].get(norm(args[1]), {}).get("enabled") else 1)
 elif cmd == "is-active":
@@ -131,6 +134,8 @@ elif cmd == "is-active":
 elif cmd == "show":
     if "ActiveState" in sys.argv:
         print("active" if up(norm(args[-1])) else "failed")
+    elif "Type" in sys.argv:
+        print(st.get("types", {}).get(norm(args[-1]), "simple"))
     elif "ExecStart" in sys.argv:
         print(st.get("exec_start", {}).get(norm(args[-1]), ""))
     elif "NRestarts" in sys.argv:
@@ -167,7 +172,15 @@ elif cmd in ("stop", "start", "restart"):
                 os.kill(pid, signal.SIGTERM)
                 open(os.path.join(T, "filter_killed"), "w").close()
         os.kill(hp, signal.SIGHUP)
+    if cmd == "stop" and "*" in args[1]:             # a glob stops every loaded unit it matches
+        for n in st["units"]:
+            if fnmatch.fnmatch(n, norm(args[1])):
+                st["units"][n]["active"] = False
+        json.dump(st, open(st_path, "w"))
+        sys.exit(0)
     if cmd == "stop":
+        for n in st.get("activate_on_stop", {}).get(norm(args[1]), []):   # a run-job started meanwhile
+            st["units"].setdefault(n, {"enabled": True})["active"] = True
         open(os.path.join(T, "stop_heads"), "a").write(head() + " " + norm(args[1]) + "\n")   # HEAD when it stopped
         st["units"].setdefault(norm(args[1]), {"enabled": False})["stopped"] = True
     st["units"].setdefault(norm(args[1]), {"enabled": False})["active"] = cmd != "stop" and not failing(norm(args[1]))
@@ -605,6 +618,57 @@ def test_a_held_job_lock_blocks_the_deploy_and_is_tested_as_the_service_user(tmp
     assert 'goldbot bash -c cd -- "$1/state"' in sudo and "flock -n" in sudo, sudo     # as the service user
     flock.write_text("#!/bin/sh\nexit 0\n")
     assert box.run(box.c2).returncode == 0 and box.head() == box.c2
+
+
+def _add_units(tmp_path: Path, units: dict[str, dict[str, Any]], **extra: Any) -> None:
+    st = json.loads((tmp_path / "units.json").read_text())
+    st["units"].update(units)
+    st.update(extra)
+    (tmp_path / "units.json").write_text(json.dumps(st))
+
+
+def test_a_failed_run_job_unit_is_neither_stopped_nor_re_run_by_the_next_deploy(tmp_path):
+    """SRE HIGH-1 (review round 2): goldbot-run-job@ is a oneshot without [Install], so `is-enabled` says "static"
+    (exit 0) and a failed run stays loaded. Listed as a service, the deploy restarted it synchronously: the job ran
+    again, the deploy blocked for hours and every unit after it stayed stopped."""
+    box = Box(tmp_path, running="c1", aux=4)
+    _add_units(tmp_path, {"goldbot-run-job@self_retrain.service": {"enabled": True, "active": False, "failed": True}},
+               types={"goldbot-run-job@self_retrain.service": "oneshot"})
+    p = box.run(box.c2)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert box.head() == box.c2
+    assert not [a for a in box.actions() if "run-job" in a], box.actions()
+
+
+def test_a_static_oneshot_unit_is_stopped_for_the_switch_but_never_restarted_by_the_deploy(tmp_path):
+    """A oneshot's restart runs it to the end before the next unit starts; its timer (or the owner) starts it."""
+    box = Box(tmp_path, running="c1", aux=4)
+    _add_units(tmp_path, {"goldbot-chart-fetch.service": {"enabled": True, "active": False}},
+               types={"goldbot-chart-fetch.service": "oneshot"})
+    p = box.run(box.c2)
+    assert p.returncode == 0, p.stdout + p.stderr
+    acts = [a for a in box.actions() if "chart-fetch" in a]
+    assert acts == ["stop goldbot-chart-fetch.service"], acts
+
+
+def test_a_run_job_that_starts_while_the_scheduler_stops_blocks_the_deploy_and_restarts_the_scheduler(tmp_path):
+    box = Box(tmp_path, running="c1", aux=4)
+    _add_units(tmp_path, {}, activate_on_stop={"goldbot-scheduler.service": ["goldbot-run-job@backup.service"]})
+    p = box.run(box.c2)
+    assert p.returncode == 1 and "run-job backup" in p.stdout, p.stdout + p.stderr
+    assert box.actions() == ["stop goldbot-scheduler", "start goldbot-scheduler"] and box.head() == box.c1
+
+
+def test_interrupt_jobs_stops_every_run_job_before_the_checkout_and_says_so(tmp_path):
+    box = Box(tmp_path, running="c1", aux=4)
+    _add_units(tmp_path, {"goldbot-run-job@self_retrain.service": {"enabled": True, "active": True}},
+               types={"goldbot-run-job@self_retrain.service": "oneshot"})
+    p = box.run(box.c2, "--interrupt-jobs")
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "stopping run-job self_retrain" in p.stdout and box.head() == box.c2
+    acts = box.actions()
+    assert acts[0] == "stop goldbot-run-job@*", acts            # first: before the switch stops anything else
+    assert not [a for a in acts[1:] if "run-job" in a], acts
 
 
 def test_flags_without_a_target_are_a_usage_error(tmp_path):

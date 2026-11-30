@@ -17,8 +17,10 @@ stands (RiskGate, holdout, gates, its market-quiet windows). Exit 0 when the job
 * root, or a user who does not own state/aux.db (the service's files must stay the service user's; SRE 1, TS M1);
 * a directory that is not the service's: no state/aux.db, no scheduler heartbeat row, no scheduler_jobs row for the
   job (a wrong working directory would create an empty aux.db and run against nothing; code L2, TS M3);
-* while the service shows another job mid-run (last_started after last_finished, as goldbot-deploy.sh reads it) or
-  in the discovery window 00:55-04:10 UTC (two heavy jobs on the 2-vCPU brain), unless --concurrent (SRE 3).
+* while any job's lock (state/.job-*.lock) is held: the scheduler or another run-job is running it (two heavy jobs on
+  the 2-vCPU brain, SRE 3). The lock, not the run record: a scheduler that died mid-job leaves last_started after
+  last_finished until the job's next slot, up to 7 days, while the kernel released its lock (SRE MEDIUM-1, round 2);
+* in the discovery window 00:55-04:10 UTC, unless --concurrent (the only thing --concurrent allows).
 It lowers its own priority to nice 10 (as the unit does) and never prunes the service's rows (TS L1).
 """
 from __future__ import annotations
@@ -75,9 +77,7 @@ def _in_quiet(now: pd.Timestamp) -> bool:
 
 def refusal(name: str, *, force_rerun: bool, concurrent: bool, state_dir: Path, now: pd.Timestamp) -> str | None:
     """Why run-job must not run `name` here and now (module docstring), else None. Reads state/aux.db read-only."""
-    from goldbot.base import load_record_json
     from goldbot.ops.jobs import JOBS
-    from goldbot.ops.scheduler import JobState
     if name not in JOBS:
         return f"unknown job {name!r}; jobs run-job may run: {', '.join(sorted(ALLOWED))}"
     if name in REFUSED:
@@ -108,19 +108,27 @@ def refusal(name: str, *, force_rerun: bool, concurrent: bool, state_dir: Path, 
         return f"no scheduler heartbeat in {aux}: the scheduler has never run here"
     if name not in rows:
         return f"no scheduler_jobs row for {name} in {aux}: the scheduler has not registered it here"
-    if concurrent:
-        return None
-    for other, body in sorted(rows.items()):
-        if other == name:
-            continue
-        st = load_record_json(JobState, body, source="aux.db:scheduler_jobs")
-        if st.last_started is not None and (st.last_finished is None or st.last_started > st.last_finished):
-            return (f"{other} is running in the scheduler (started {st.last_started:%Y-%m-%d %H:%M} UTC); "
-                    "--concurrent runs beside it")
-    if _in_quiet(now):
+    held = held_job_locks(state_dir)
+    if held:
+        return (f"{', '.join(held)} is running (its lock is held by the scheduler or another run-job); wait for it "
+                "to finish")
+    if not concurrent and _in_quiet(now):
         return (f"{now:%H:%M} UTC is in the discovery window {QUIET_FROM}-{QUIET_TO} UTC; --concurrent runs "
                 "beside it")
     return None
+
+
+def held_job_locks(state_dir: Path) -> list[str]:
+    """The lock keys of state/.job-*.lock another process holds now, probed with the lock itself (never created)."""
+    from goldbot.ops.scheduler import JobBusy, job_lock
+    held = []
+    for path in sorted(state_dir.glob(".job-*.lock")):
+        try:
+            with job_lock(path):
+                pass
+        except JobBusy:
+            held.append(path.name.removeprefix(".job-").removesuffix(".lock"))
+    return held
 
 
 def _lower_priority() -> None:
@@ -142,7 +150,7 @@ def main(argv: list[str] | None = None, *, scheduler: Callable[[], Scheduler] | 
     ap.add_argument("--slot", help="the slot to run (ISO time, UTC; default: the job's most recent slot)")
     ap.add_argument("--force-rerun", action="store_true", help="run a slot that already succeeded again")
     ap.add_argument("--concurrent", action="store_true",
-                    help="run beside another job the scheduler is running, or in the 00:55-04:10 UTC window")
+                    help="run in the 00:55-04:10 UTC discovery window (never beside a job that holds its lock)")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     slot = None

@@ -752,8 +752,11 @@ and the rest still arrives. It never contains account numbers or emails.
     never dropped. A `risk_day_anchor` or `feature_day_anchor` other than the fixed day is invalid:
     see "Settings refuse to load: a day anchor" in section 6.
   * **Scheduler jobs.** While a job runs, a manual deploy is refused and a Telegram approval waits. The scheduler is
-    stopped first and checked again. `--interrupt-jobs` deploys anyway (that job's slot is not re-run).
-  * Only `enabled` units are restarted, so a stray, disabled engine instance is never started.
+    stopped first and checked again. `--interrupt-jobs` deploys anyway (that job's slot is not re-run) and stops
+    every running `goldbot-run-job@*` first, saying which.
+  * Only `enabled` units are restarted, so a stray, disabled engine instance is never started. Oneshot units
+    (`goldbot-run-job@*` is not listed at all; chart-fetch, chart-capture) are stopped for the switch and never
+    restarted: their timers start them.
 * **Rollback floor.** `/etc/goldbot/rollback-floor` (optional, root-owned, one commit id): `--rollback` refuses any
   commit older than it. Set it after a deploy that must never be undone (for example the auth hardening,
   docs/deploy/2026-10-batch.md 8.1). Removing it is your decision. Both the box's git copy and GitHub (compare API)
@@ -2158,9 +2161,14 @@ as the scheduler would: same code, same settings, same run record (`job:<name>` 
 Every guard inside the job still applies. Claude runs it; the brain, as root's shell:
 
 ```
-sudo systemctl start goldbot-run-job@self_retrain        # waits until the job ends; exit status = the job's
-journalctl -u goldbot-run-job@self_retrain -n 50         # the record it printed, or why it was refused
+sudo systemctl start --no-block goldbot-run-job@self_retrain   # returns at once; a retrain runs for hours
+systemctl status goldbot-run-job@self_retrain                  # activating = running; failed = exit 1 or 2
+journalctl -fu goldbot-run-job@self_retrain                    # follow it: the record it printed, or why refused
 ```
+
+A failed or refused run stays loaded as `failed` (status, `systemctl --failed`) until it is cleared; clear it once
+you have read the journal: `sudo systemctl reset-failed 'goldbot-run-job@*'`. Deploys never touch these units (they
+are not restarted, so a failed one is never run again by a deploy).
 
 Another slot (it must be one of the job's slots, not older than its last recorded one, not in the future):
 
@@ -2185,14 +2193,18 @@ finished ok; 1: it failed (recorded, as in the scheduler); 2: refused, with the 
   discovery_nightly and monthly_walkforward: a second look is an extra trial with no K row; only a failed or missed
   slot of theirs runs.
 * **is running now (lock held)**: the scheduler or another run-job is running this job. Wait for it; it never waits.
-* **<job> is running in the scheduler / in the discovery window 00:55-04:10 UTC**: two heavy jobs on the 2-vCPU
-  brain. Wait, or add `--concurrent` (systemd-run form) when it cannot wait.
+* **<lock> is running (its lock is held)**: the scheduler or another run-job runs a job (two heavy jobs on the
+  2-vCPU brain). Wait for it; `--concurrent` does not override this. A record that shows a job started and never
+  finished (a scheduler that died mid-job) does not block run-job: only a held lock does.
+* **in the discovery window 00:55-04:10 UTC**: wait, or add `--concurrent` (systemd-run form) when it cannot wait.
 * **no aux.db / no scheduler heartbeat / no scheduler_jobs row**: wrong directory or a host where the scheduler never
   ran; nothing was created.
 * **older than its last recorded slot / not a slot / in the future**: pick the slot `job:<name>` names.
 
 A deploy waits while a run-job runs (`goldbot-run-job@*` active or a `state/.job-*.lock` held), as for a scheduler
-job. A run that was killed (OOM, `systemctl stop`) releases its lock with the process; its record shows it started
+job; `--interrupt-jobs` stops every `goldbot-run-job@*` first and says so (start it again after the deploy). While a
+run-job holds a job's lock the scheduler runs no job (it logs "every due job waits" once) and catches up after,
+within each job's `max_late` (a slot older than that is recorded as skipped, as after downtime). A run that was killed (OOM, `systemctl stop`) releases its lock with the process; its record shows it started
 and never finished (`job:<name>` "never finished"). Start it again: the slot did not succeed, so no flag is needed.
 Health `scheduler:lock` WARN: the scheduler could not take a job's lock (check `state/` ownership: `goldbot:goldbot`)
 and ran it unlocked; fix the ownership, restart the scheduler.

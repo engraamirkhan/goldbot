@@ -18,12 +18,13 @@ Rules that make it safe to restart at any time:
 * `run-job` (CTO red-team 2026-11-30 item 2, goldbot/ops/run_job.py) runs one job by name for one slot from another
   process, through the same run record (`_execute`): "a failed retrain is recovered the same day", not 7 days later.
   The two never run one job at once: each run takes the job's flock (state/.job-<lock>.lock; jobs sharing one
-  function share one lock) without waiting. The service skips a job whose lock is held (no record; the next poll
-  looks again), run-job refuses. Neither loses the other's record: a save writes only the jobs it changed and
-  reloads the rest from aux.db, and a job's state is reloaded under its lock before it runs. run-job refuses an
-  unknown job, a time that is not one of the job's slots, a future slot, a slot older than the job's recorded one
-  (the state keeps one slot per job) and a slot that already succeeded unless forced. It ignores `max_late` (that is
-  its purpose) and never any guard inside a job (RiskGate, holdout, gates, the market-quiet windows).
+  function share one lock) without waiting. While another process holds any job's lock the service runs no job (no
+  record; the next poll looks again), run-job refuses. Neither loses the other's record: a save writes only the jobs
+  it changed and reloads the rest from aux.db, and a job's state is reloaded under its lock before it runs. run-job
+  refuses an unknown job, a time that is not one of the job's slots, a future slot, a slot older than the job's
+  recorded one (the state keeps one slot per job) and a slot that already succeeded unless forced. It ignores
+  `max_late` (that is its purpose) and never any guard inside a job (RiskGate, holdout, gates, the market-quiet
+  windows).
 """
 from __future__ import annotations
 
@@ -248,6 +249,7 @@ class Scheduler:
         self.path = Path(state_path)
         self.heartbeat = heartbeat
         self.busy: set[str] = set()          # jobs whose lock another process holds (logged once per hold)
+        self.held: list[str] = []            # the lock keys another process held at the last look (`run_pending`)
         self.unlocked: set[str] = set()      # jobs that ran without their lock where flock exists (`_note_lock`)
         self.clock = clock or (lambda: pd.Timestamp.now("UTC"))
         self.jobs: dict[str, Job] = {}
@@ -299,10 +301,22 @@ class Scheduler:
         return job.schedule.run_if_never_run and st.last_started is None and st.last_skipped is None
 
     def run_pending(self) -> list[str]:
-        """Run every job whose slot has arrived; returns the names run (skips are recorded, not returned). A job whose
-        lock another process holds (a run-job) is left to a later poll, with no record."""
+        """Run every job whose slot has arrived; returns the names run (skips are recorded, not returned). While
+        another process (a run-job) holds any job's lock, every due job waits for a later poll, with no record: two
+        heavy jobs at once on the 2-vCPU brain is what run-job refuses too (review round 2). Logged once per hold."""
+        due = self.due(self.clock())
+        if not due:
+            return []
+        others = self._held_locks()
+        if others:
+            if others != self.held:
+                log.info("%s is running in another process (its lock is held): every due job waits (%s), looked at "
+                         "again each poll", ", ".join(others), ", ".join(job.name for job, _ in due))
+            self.held = others
+            return []
+        self.held = []
         ran = []
-        for job, slot in self.due(self.clock()):
+        for job, slot in due:
             try:
                 with job_lock(self._lock_path(job)) as held:
                     self.busy.discard(job.name)
@@ -403,6 +417,21 @@ class Scheduler:
         ran = st.last_started is not None and st.last_started >= slot and \
             (st.last_skipped is None or st.last_skipped < st.last_started)
         return st.last_slot == slot and st.last_ok is True and ran
+
+    def _held_locks(self) -> list[str]:
+        """The lock keys of the registered jobs another process holds now; a lock file that does not exist is free
+        (never created here). This process holds none between runs."""
+        held = []
+        for key in sorted({job.lock for job in self.jobs.values()}):
+            path = job_lock_path(self.path.parent, key)
+            if not path.exists():
+                continue
+            try:
+                with job_lock(path):
+                    pass
+            except JobBusy:
+                held.append(key)
+        return held
 
     def _lock_path(self, job: Job) -> Path:
         return job_lock_path(self.path.parent, job.lock)
