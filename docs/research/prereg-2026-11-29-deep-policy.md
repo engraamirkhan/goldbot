@@ -481,7 +481,7 @@ or an edge claim.
 | P1 | ≥ 30 days since activation. E1: ≥ 200 forward **RBR15** candidates, ≥ 100 where keep decisions disagree. S1: ≥ 500 forward candidates |
 | P2 | An e-process for the head's paired d > 0 rejects under **e-BH at q 0.10 over one family, defined the same in both cards: {E1, S1} ∪ every registered xl-v1 cell, served or not (e = 1 if never read), m = 21** (Q7; the quant's #540 ruling). **E1's e-value is computed on RBR15 candidates only** (Q5) |
 | P3 | Point estimates: E1 (RBR15) Δ ≥ +0.02 R per candidate, and kept − random control ≥ +0.05 R; S1 Δ ≥ +0.015 R |
-| P4 | Fill check: mean(fill net − replay net) on DP fills has a 90 % CI holding 0, or > −0.05 R. Otherwise the reads are repeated on fills with IPW |
+| P4 | Fill check: mean(fill net − replay net) on DP fills has a 90 % CI holding 0, or > −0.05 R. Otherwise the reads are repeated on fills with IPW (amended 2026-12-01: read only on candidates the base did not send, P5 on the replayed standalone DP policy; `prereg-amendment-2026-12-01-family-one-order.md`) |
 | P5 | ADR 0106 §2: the trades, sized at ≤ 1 % risk under the real-money limits, never breach the 2 % daily loss and stay under the 15 % drawdown |
 | P6 | ADR 0106 §3: point Δ_head ≥ Δ_GBT on the same forward candidates, with the same inputs |
 
