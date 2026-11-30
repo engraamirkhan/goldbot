@@ -1,6 +1,7 @@
 """sr-v4 H-v0 harm watch (goldbot/research/sr_v4_harm.py; Phase B brief H-v0, prereg rev 7 item (9))."""
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Sequence
 
@@ -28,44 +29,52 @@ def test_synthetic_fixture_matches_the_oof_moments():
     assert s.skew() == pytest.approx(-2.93, rel=0.15) and s.kurt() == pytest.approx(15.7, rel=0.15)
 
 
-def test_vectorised_run_matches_the_daily_step():
+def test_vectorised_run_matches_the_row_step():
     rng = np.random.default_rng(1)
-    n = rng.poisson(5, (3, 200))
-    x = np.clip(rng.normal(-0.02, 0.05, (3, 200)), -1, 1)
-    fired, at = H.run_days(x, n)
-    for r in range(3):
-        st, cum, hit = H.State(), 0, -1
-        for j in range(200):
-            if n[r, j]:
-                st, _ = H.step(st, float(x[r, j]), int(n[r, j]))
-                cum += int(n[r, j])
-                if st.fired and hit < 0:
-                    hit = cum
+    d = np.clip(rng.normal(-0.3, 1.0, (4, 1500)), -12, 12)
+    length = np.array([1500, 900, 1500, 10])
+    fired, at = H.run_rows(d, length)
+    for r in range(4):
+        st, hit = H.State(), -1
+        for j in range(int(length[r])):
+            st, _ = H.step(st, float(d[r, j]))
+            if st.fired:
+                hit = j + 1
+                break
         assert (bool(fired[r]), int(at[r])) == (st.fired, hit)
+    assert fired.any()
 
 
-@pytest.mark.parametrize("variant", [dict(kind="boot"), dict(kind="t3"), dict(kind="boot", deff=1.3)],
-                         ids=["bootstrap", "t3", "deff1.3"])
+VARIANTS = [dict(kind="boot"), dict(kind="t3"), dict(kind="boot", icc=0.075),
+            dict(kind="boot", icc=0.03, rate=22.0, reps=500)]
+IDS = ["bootstrap", "t3", "icc0.075@5", "icc0.03@22"]
+
+
+def _sim(variant, **kw):
+    v = dict(variant)
+    reps = v.pop("reps", REPS)
+    src = _source() if v["kind"] == "boot" else None
+    return H.simulate(reps=reps, source=src, **v, **kw), reps
+
+
+_BLOCKED = pytest.mark.xfail(strict=True, reason="BLOCKS PHASE B (rev 8 full run, 10k reps): at ICC 0.03 and 22 "
+                              "rows/day the per-row conditional null fails within a day; FA 0.051 (CP upper 0.056) "
+                              "on the OOF bootstrap and 0.057 (0.062) on t3; needs a new label-blind revision")
+
+
+@pytest.mark.parametrize("variant", [*VARIANTS[:3], pytest.param(VARIANTS[3], marks=_BLOCKED)], ids=IDS)
 def test_sr_v4_harm_false_alarm_anytime(variant):
-    """Under no harm, P(M_t ever >= 20 within 750 days) <= 0.05 with its Clopper-Pearson upper bound <= 0.055."""
-    src = _source() if variant["kind"] == "boot" else None
-    f = H.simulate(reps=REPS, source=src, **variant)["fired"]
-    k = int(f.sum())
-    assert k / REPS <= 0.05 and H.clopper_pearson_upper(k, REPS) <= 0.055
+    """Under no harm, P(M_s ever >= 20 over 750 days) <= 0.05 with its Clopper-Pearson upper bound <= 0.055."""
+    out, reps = _sim(variant)
+    k = int(out["fired"].sum())
+    assert k / reps <= 0.05 and H.clopper_pearson_upper(k, reps) <= 0.055
 
 
-def test_sr_v4_harm_eventually_detects_injected_015R():
-    """An injected -0.15 R per candidate fires within the 750 days in nearly every replication (the e-process grows)."""
-    f = H.simulate(reps=REPS, source=_source(), kind="boot", delta=-0.15)["fired"]
-    assert f.mean() >= 0.95
-
-
-@pytest.mark.xfail(strict=True, reason="BLOCKS PHASE B: under the brief's rule (X_t = D_t/(10 n_t), lambda cap 1/2) "
-                   "the drift is at most 0.5 x 0.015 per day, so M_t >= 20 needs >= 400 days (~2,000 candidates) at "
-                   "-0.15 R and >= 200 days (~1,000) at -0.30 R; the quant must amend the rule (not tuned here)")
-def test_sr_v4_harm_detects_injected_015R():
+@pytest.mark.parametrize("variant", VARIANTS, ids=IDS)
+def test_sr_v4_harm_detects_injected_015R(variant):
+    """Power >= 0.80 of firing by 1,750 candidates at -0.15 R and by 600 at -0.30 R (rev 8 acceptance)."""
     for delta, limit in ((-0.15, 1750), (-0.30, 600)):
-        a = H.simulate(reps=REPS, source=_source(), kind="boot", delta=delta)["n_at_fire"]
+        a = _sim(variant, delta=delta, horizon=limit)[0]["n_at_fire"]
         assert ((a > 0) & (a <= limit)).mean() >= 0.80, (delta, limit)
 
 
@@ -123,7 +132,7 @@ def test_suspends_but_v0_keeps_scoring(tmp_path):
     for d in days:
         _cands(db, d, [(None, 2.0)] * 5)
     out = H.run(db, today="2027-12-31", offline=_offline_keep)
-    assert out["fired"] and out["suspended"] and out["t"] == 80 and out["n_recomputed"] == 400
+    assert out["fired"] and out["suspended"] and out["t"] == 400 and out["n_recomputed"] == 400
     with db.connection() as conn:
         cols = [r[1] for r in conn.execute("PRAGMA table_info(sr_v4_gate_suspended)")]
         rows = conn.execute("SELECT account, arm, model_version, reason FROM sr_v4_gate_suspended").fetchall()
@@ -135,7 +144,7 @@ def test_suspends_but_v0_keeps_scoring(tmp_path):
     for d in more:
         _cands(db, d, [(None, 2.0)] * 5)
     again = H.run(db, today="2027-12-31", offline=_offline_keep)
-    assert again["entered"] == more and again["t"] == 83
+    assert again["entered"] == more and again["t"] == 415
     with db.connection() as conn:
         assert conn.execute("SELECT COUNT(*) FROM sr_v4_gate_suspended").fetchone()[0] == 1
 
@@ -146,7 +155,7 @@ def test_no_harm_never_suspends_and_no_vector_is_counted_not_imputed(tmp_path):
         _cands(db, d, [(False, -1.0)] * 4 + [(None, 5.0)])          # dropped losers; one no-vector winner
     out = H.run(db, today="2027-12-31")                               # no offline scorer: no vector stays None
     assert not out["fired"] and not out["suspended"]
-    assert out["n_no_vector"] == 40 and out["n_total"] == 160
+    assert out["n_no_vector"] == 40 and out["t"] == 160
 
 
 def test_restart_resumes_state(tmp_path):
@@ -160,11 +169,11 @@ def test_restart_resumes_state(tmp_path):
             _cands(db, d, plan[d])
     H.run(a, today=days[15], offline=_offline_keep)
     s1 = H.load_state(a, H.ACCOUNT, H.ARM, V0)
-    assert s1.t == 15 and s1.last_day == days[14]
+    assert s1.t == 75 and s1.last_day == days[14]
     once = H.run(a, today="2027-12-31", offline=_offline_keep)
     twice = H.run(a, today="2027-12-31", offline=_offline_keep)
     whole = H.run(b, today="2027-12-31", offline=_offline_keep)
-    assert once["t"] == whole["t"] == 30 and twice["entered"] == []
+    assert once["t"] == whole["t"] == 150 and twice["entered"] == []
     sa, sb = H.load_state(a, H.ACCOUNT, H.ARM, V0), H.load_state(b, H.ACCOUNT, H.ARM, V0)
     assert sa == sb
     assert math.isclose(once["M"], whole["M"], rel_tol=0, abs_tol=0)
@@ -186,6 +195,70 @@ def test_late_label_day_waits(tmp_path):
         _label(conn, cid, at, -0.5)
     out = H.run(db, today="2027-12-31", offline=_offline_keep)
     assert out["entered"] == [d2, d3] and out["waiting"] is None
+
+
+def _day_rows(db):
+    with db.connection() as conn:
+        return conn.execute("SELECT session_day, t, n, log_m, max_log_m, fired FROM sr_v4_harm_days "
+                            "ORDER BY session_day").fetchall()
+
+
+def test_fires_mid_day_on_the_in_day_max(tmp_path):
+    """40 dropped +2 R winners take M past 20 mid-day, 40 dropped -1 R losers bring it back under by the day's end:
+    the watch fires on the row that crossed (the day row keeps max log M), not on the end-of-day value."""
+    db = _db(tmp_path)
+    (day,) = _days(1)
+    _cands(db, day, [(None, 2.0)] * 40 + [(None, -1.0)] * 40)
+    out = H.run(db, today="2027-12-31", offline=_offline_keep)
+    ((_, t, n, log_m, peak, fired),) = _day_rows(db)
+    assert (t, n, fired) == (80, 80, 1) and log_m < math.log(H.FIRE) <= peak
+    assert out["fired"] and out["suspended"]
+    with db.connection() as conn:
+        trig = json.loads(conn.execute("SELECT trigger FROM sr_v4_gate_suspended").fetchone()[0])
+    assert trig["t"] < 40 and trig["candidate_id"].startswith(f"RBR15:15m:{day}:")
+
+
+def test_restart_mid_day_entry_does_not_double_count(tmp_path, monkeypatch):
+    """A crash inside a day's write (here: the suspension insert) rolls back the day row too; the rerun enters the
+    day once, with each row stepped once, and writes one suspension."""
+    db = _db(tmp_path)
+    d1, d2 = _days(2)
+    _cands(db, d1, [(None, 0.5)] * 5)
+    _cands(db, d2, [(None, 2.0)] * 50)
+    calls = {"n": 0}
+    real = H.now_ns
+
+    def crash() -> int:
+        calls["n"] += 1
+        if calls["n"] == 3:                       # d1's day row, d2's day row, then d2's suspension: crash
+            raise RuntimeError("power cut")
+        return real()
+    monkeypatch.setattr(H, "now_ns", crash)
+    with pytest.raises(RuntimeError):
+        H.run(db, today="2027-12-31", offline=_offline_keep)
+    assert [r[0] for r in _day_rows(db)] == [d1] and not H.suspended(db, H.ACCOUNT, H.ARM)
+    monkeypatch.setattr(H, "now_ns", real)
+    out = H.run(db, today="2027-12-31", offline=_offline_keep)
+    assert out["entered"] == [d2] and out["t"] == 55
+    with db.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM sr_v4_gate_suspended").fetchone()[0] == 1
+
+
+def test_rows_step_in_decision_then_candidate_id_order(tmp_path):
+    """Order matters (lambda and mu are predictable): rows given out of order step by (decision_ns, candidate_id)."""
+    db = exploration.ledger_db(str(tmp_path))
+    vals = {"b": -3.0, "a": 5.0, "c": -2.0}
+    rows = [H.Row(candidate_id=c, session_day="2026-12-01", decision_ns=100 if c != "c" else 50, keep=False,
+                  net_r=v) for c, v in sorted(vals.items(), reverse=True)]
+    out = H.advance(db, rows, account="x", arm="RBR15", model_version="v", today="2026-12-02")
+    st = H.State()
+    for c in ("c", "a", "b"):                     # decision 50 first, then the tie at 100 by candidate id
+        st, _ = H.step(st, H.d_value(False, vals[c]))
+    assert out["t"] == 3 and H.load_state(db, "x", "RBR15", "v").log_m == st.log_m
+    wrong = H.State()
+    for c in ("c", "b", "a"):
+        wrong, _ = H.step(wrong, H.d_value(False, vals[c]))
+    assert wrong.log_m != st.log_m
 
 
 def test_open_session_day_never_enters(tmp_path):
