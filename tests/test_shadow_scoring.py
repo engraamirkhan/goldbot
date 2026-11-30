@@ -906,3 +906,48 @@ def test_a_sample_fill_is_listed_with_its_own_evidence_in_the_trades_ledger():
     assert set(NOT_EDGE_EVIDENCE) <= set(get_args(TradeEvidence))       # trades_ledger lists them by their own name
     web = (ROOT / "web" / "src" / "lib" / "schema.d.ts").read_text()
     assert '"learning_cohort" | "explore_sample"' in web
+
+
+# ------------------------------------------------------------------------------------------------ sr-v4 Phase A
+# prereg-2026-11-29-sr-v4-history-replay-filters.md section 6, Phase A: "v0 of every non-HARMFUL arm scores every
+# candidate of its replay-only row ... keep by ĝ − cost(x)". Scored and logged; it gates nothing until Phase B.
+def test_sr_v4_is_a_scored_spec_and_not_a_gating_spec():
+    assert shadow_scoring.SCORED_SPECS == frozenset({sr.SPEC_VERSION, "sr-v4"})
+    assert "sr-v4" not in shadow_scoring.GATE_SPECS
+    assert not shadow_scoring.may_gate("sr-v4", None)
+
+
+def test_sr_v4_never_gates_before_phase_b_even_if_listed_in_gate_specs(monkeypatch):
+    """Trading-safety LOW on #555: its keep rule (ĝ − cost(x) > 0) has no hook yet, so a GATE_SPECS entry alone must not
+    make it gate."""
+    monkeypatch.setattr(shadow_scoring, "GATE_SPECS", frozenset({sr.SPEC_VERSION, "sr-v4"}))
+    assert "sr-v4" in shadow_scoring.GATE_HOOK_PENDING
+    assert not shadow_scoring.may_gate("sr-v4", None) and not shadow_scoring.may_gate("sr-v4", 0.1)
+    assert shadow_scoring.may_gate(sr.SPEC_VERSION, None)
+
+
+def test_an_sr_v4_filter_scores_every_candidate_and_never_changes_an_entry_with_the_gate_on(tmp_path, monkeypatch):
+    """With the demo gate on and an sr-v4 model that would refuse everything under the sr-v2 rule (tau 1.0, as
+    sr_v4.export writes it), the candidate is sent unchanged and its sr-v4 score is logged."""
+    eng, pb = _engine(tmp_path, [_arm("a")])
+    tick = _at(eng, pb, CLOSE)
+    _gating(monkeypatch, eng)
+    v = _store(tmp_path, "a", _model(0.1, tau=1.0), spec="sr-v4")
+    _gated_pass(eng, tick)
+    assert len(_sent(eng)) == 1 and not _actions(eng, "exploration_refused:model_gate")
+    [score] = _scores(tmp_path)
+    assert score["model_version"] == v and score["spec_version"] == "sr-v4"
+    assert score["score"] == pytest.approx(0.1)
+
+
+def test_the_candidates_primary_score_is_the_gating_specs_over_a_newer_sr_v4_score(tmp_path):
+    eng, pb = _engine(tmp_path, [_arm("a")])
+    tick = _at(eng, pb, CLOSE)
+    _scoring(eng)
+    v2 = _store(tmp_path, "a", _model(0.4), cutoff=CUTOFF - pd.Timedelta(days=7))
+    v4 = _store(tmp_path, "a", _model(0.7), spec="sr-v4")
+    exploration.on_pass(eng, tick)
+    _drain(eng)
+    [obs] = _obs(tmp_path)
+    assert obs["model_version"] == v2 and obs["meta_p"] == pytest.approx(0.4)
+    assert {s["model_version"] for s in _scores(tmp_path)} == {v2, v4}
