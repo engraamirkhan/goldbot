@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -48,7 +49,6 @@ def _load() -> ModuleType:
 
 g3 = _load()
 FP = {"git_head": "g", **{k: f"h-{k}" for k in g3.FROZEN_KEYS}}
-COMMITTED = pd.Timestamp("2027-01-10 18:00", tz="UTC")
 
 
 @pytest.fixture
@@ -89,7 +89,7 @@ def _walk(tree: Any, path: str = "") -> list[tuple[str, Any]]:
 
 
 def _read(db: Database, tmp_path: Path, ras: Any, snapshot: dict[str, Any], **kw: Any) -> dict[str, Any]:
-    args: dict[str, Any] = {"now": g3.READ_AT, "fp": FP, "route_a_sha256": "ra", "snapshot_committed": COMMITTED}
+    args: dict[str, Any] = {"now": g3.READ_AT, "fp": FP, "route_a_sha256": "ra", "snapshot_problem": None}
     return g3.read(db, _ctx(tmp_path, _Trials()), route_a_set=ras, snapshot=snapshot, **(args | kw))
 
 
@@ -349,18 +349,15 @@ def test_the_verdict_is_refused_before_2027_01_15_12_00_utc_and_computes_nothing
         g3.main(["--verdict", "--state-dir", str(tmp_path), "--db", "x", "--snapshot", "y", "--cutoff", "2026-12-04"])
 
 
-def test_any_failure_after_the_clock_gate_prints_maintenance_exits_three_and_the_read_is_once(tmp_path, capsys):
+def test_any_failure_after_the_checks_prints_maintenance_exits_three_and_the_read_is_once(tmp_path, monkeypatch,
+                                                                                         capsys):
     bad = tmp_path / "dup.yaml"
     bad.write_text(yaml.safe_dump({"closed_on": "2026-12-06", "arms": [_arm(), _arm()]}))
-    snap = tmp_path / "snap.json"
-    snap.write_text("{}")
-    rc = g3.main(["--verdict", "--state-dir", str(tmp_path), "--db", str(tmp_path / "missing.db"), "--snapshot",
-                  str(snap), "--route-a", str(bad)], clock=lambda: g3.READ_AT, ctx_factory=_factory(tmp_path))
+    rc, path = _cli(tmp_path, monkeypatch, route_a=bad)
     out = json.loads(capsys.readouterr().out)
     assert rc == 3 and out["verdict"] == "MAINTENANCE" and "setup" in out["errors"]
-    assert json.loads((tmp_path / g3.VERDICT_FILE).read_text())["verdict"] == "MAINTENANCE"
-    rc2 = g3.main(["--verdict", "--state-dir", str(tmp_path), "--db", "x", "--snapshot", str(snap)],
-                  clock=lambda: g3.READ_AT)
+    assert json.loads(path.read_text())["verdict"] == "MAINTENANCE"
+    rc2, _ = _cli(tmp_path, monkeypatch)
     assert rc2 == 2 and "once" in capsys.readouterr().out
 
 
@@ -380,11 +377,11 @@ def test_a_fingerprint_that_differs_from_the_snapshot_reads_maintenance_before_e
 
 
 @pytest.mark.parametrize(("change", "match"), [
-    ({"snapshot_committed": None}, "not committed"),
-    ({"snapshot_committed": pd.Timestamp("2027-01-11 00:00", tz="UTC")}, "not committed"),
+    ({"snapshot_problem": "the counts snapshot was not committed to git by 2027-01-11"}, "not committed"),
+    ({"snapshot_problem": "the counts snapshot differs from its commit of 2027-01-10"}, "differs from its commit"),
     ({"route_a_sha256": "changed"}, "route-A file changed"),
     ({"route_a_set": "other-ids"}, "not the closed set"),
-], ids=["untracked", "committed-late", "file-changed", "ids-differ"])
+], ids=["untracked-or-late", "edited", "file-changed", "ids-differ"])
 def test_route_a_refuses_a_snapshot_that_is_not_the_closed_sets(db, tmp_path, change, match):
     _populate(db, days=2)
     snap = _snapshot(db, tmp_path, _set())
@@ -393,17 +390,129 @@ def test_route_a_refuses_a_snapshot_that_is_not_the_closed_sets(db, tmp_path, ch
     assert match in out["errors"]["route_a"] and out["verdict"] == "MAINTENANCE"
 
 
-def test_the_snapshots_first_git_commit_is_read_from_git(tmp_path):
+def _git(repo: Path, *args: str, when: str = "2027-01-10T20:00:00+00:00") -> None:
+    env = os.environ | {"GIT_COMMITTER_DATE": when, "GIT_AUTHOR_DATE": when}
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                   check=True, env=env, capture_output=True)
+
+
+def _repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
     repo.mkdir()
-    env = os.environ | {"GIT_COMMITTER_DATE": "2027-01-10T20:00:00+00:00", "GIT_AUTHOR_DATE": "2027-01-10T20:00:00Z"}
-    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-    subprocess.run([*git, "init", "-q"], check=True, env=env)
+    _git(repo, "init", "-q")
+    return repo
+
+
+def test_a_snapshot_added_on_time_and_edited_later_is_refused(tmp_path):
+    repo = _repo(tmp_path)
+    snap = repo / "snap.json"
+    snap.write_text('{"a": 1}')
+    assert "not committed" in str(g3.snapshot_git_problem(snap))              # untracked
+    _git(repo, "add", "snap.json")
+    _git(repo, "commit", "-q", "-m", "s")
+    assert g3.snapshot_git_problem(snap) is None                              # added 2027-01-10 20:00 UTC
+    snap.write_text('{"a": 2}')
+    assert "uncommitted" in str(g3.snapshot_git_problem(snap))                # edited, not committed
+    _git(repo, "commit", "-q", "-am", "edit", when="2027-01-12T09:00:00+00:00")
+    assert "differs from its commit" in str(g3.snapshot_git_problem(snap))    # edited and committed late
+
+
+def test_a_snapshot_first_committed_after_the_deadline_is_refused(tmp_path):
+    repo = _repo(tmp_path)
     (repo / "snap.json").write_text("{}")
-    assert g3.first_commit_utc(repo / "snap.json") is None
-    subprocess.run([*git, "add", "snap.json"], check=True, env=env)
-    subprocess.run([*git, "commit", "-q", "-m", "s"], check=True, env=env)
-    assert g3.first_commit_utc(repo / "snap.json") == pd.Timestamp("2027-01-10 20:00", tz="UTC")
+    _git(repo, "add", "snap.json")
+    _git(repo, "commit", "-q", "-m", "s", when="2027-01-11T00:00:00+00:00")
+    assert "not committed" in str(g3.snapshot_git_problem(repo / "snap.json"))
+
+
+def test_code_drift_from_the_snapshot_head_in_goldbot_config_or_the_script_is_refused(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    for p in ("goldbot/m.py", "config/c.yaml", "scripts/research/g3_read.py", "docs/d.md"):
+        (repo / p).parent.mkdir(parents=True, exist_ok=True)
+        (repo / p).write_text("v1\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "base")
+    base = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+    monkeypatch.setattr(g3, "REPO_ROOT", repo)
+    assert g3.code_drift(base) is None
+    (repo / "docs/d.md").write_text("v2\n")
+    _git(repo, "commit", "-q", "-am", "docs only")
+    assert g3.code_drift(base) is None                                        # a docs change is not code drift
+    (repo / "config/c.yaml").write_text("v2\n")
+    assert "uncommitted" in str(g3.code_drift(base))
+    _git(repo, "commit", "-q", "-am", "config")
+    assert "differs from the snapshot head" in str(g3.code_drift(base))
+    assert g3.code_drift("0" * 40) is not None                                # an unknown head refuses too
+
+
+def test_a_frozen_copy_opens_from_a_read_only_directory(db, tmp_path):
+    _populate(db, days=1)
+    frozen = tmp_path / "frozen"
+    frozen.mkdir()
+    g3.copy_ro(db.path, frozen)
+    frozen.chmod(0o555)
+    try:
+        (tmp_path / "work").mkdir()
+        out = g3.copy_ro(frozen / "aux.db", tmp_path / "work")
+        with sqlite3.connect(out) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM exploration_obs").fetchone()[0] == 3 * PER_DAY
+    finally:
+        frozen.chmod(0o755)
+
+
+def test_pre_run_active_reads_an_active_model_whatever_its_activation(db):
+    rng = np.random.default_rng(9)
+    X = pd.DataFrame({c: rng.normal(size=200) for c in sr.FEATURES}).assign(side=1.0)
+    text = sr.fit_logit(X[list(sr.INPUTS)], (rng.random(200) > 0.5).astype(int)).model_dump_json()
+    slot = pd.Timestamp("2027-01-10 15:00", tz="UTC")
+    with db.write() as conn:
+        conn.execute("INSERT INTO self_retrain_models (model_version, run_id, broker, arm_id, spec_version, status, "
+                     "status_reason, gate_pass, cutoff_ns, activation_ns, n_train, n_features, n_weights, model, oos, "
+                     "recorded_ns, status_ns) VALUES ('m', 'r0', 'icm', 'A', 'sr-v2', 'active', 'x', 1, ?, ?, 200, 40, "
+                     "41, ?, '{}', 0, 0)", (int((slot - pd.Timedelta(days=1)).value), int(slot.value), text))
+    got = g3.pre_run_active(db, "icm", run_id="r1", run_ns=int(slot.value) + 1)
+    assert list(got) == ["A"]
+
+
+# ---------------------------------------------------------------------------------------------- refuse before burn
+def _cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, snapshot: Any = "good",
+         fp: dict[str, str] | None = None, drift: str | None = None, state: Path | None = None,
+         route_a: Path | None = None) -> tuple[int, Path]:
+    monkeypatch.setattr(g3, "fingerprint", lambda _db: dict(fp or FP))
+    monkeypatch.setattr(g3, "code_drift", lambda _base: drift)
+    snap = tmp_path / "snap.json"
+    good = {"card": g3.CARD, "cutoff": g3.READ_CUTOFF.isoformat(), "fingerprint": FP}
+    snap.write_text("{not json" if snapshot is None else json.dumps(good if snapshot == "good" else snapshot))
+    state = state or tmp_path
+    argv = ["--verdict", "--state-dir", str(state), "--db", str(tmp_path / "missing.db"), "--snapshot", str(snap)]
+    rc = g3.main([*argv, *(["--route-a", str(route_a)] if route_a else [])], clock=lambda: g3.READ_AT,
+                 ctx_factory=_factory(tmp_path))
+    return rc, state / g3.VERDICT_FILE
+
+
+@pytest.mark.parametrize("case", ["no-state-dir", "fingerprint", "card", "cutoff", "drift", "bad-json"])
+def test_a_mismatch_is_refused_before_the_verdict_file_is_created(tmp_path, monkeypatch, capsys, case):
+    good = {"card": g3.CARD, "cutoff": g3.READ_CUTOFF.isoformat(), "fingerprint": FP}
+    kw: dict[str, Any] = {
+        "no-state-dir": {"state": tmp_path / "nope"},
+        "fingerprint": {"fp": FP | {"module_sha256": "other"}},
+        "card": {"snapshot": good | {"card": "docs/other.md"}},
+        "cutoff": {"snapshot": good | {"cutoff": "2027-01-01T21:00:00+00:00"}},
+        "drift": {"drift": "goldbot/ differs from the snapshot head"},
+        "bad-json": {"snapshot": None},
+    }[case]
+    rc, out = _cli(tmp_path, monkeypatch, **kw)
+    assert rc == 2 and not out.exists() and "refused" in capsys.readouterr().out
+
+
+def test_an_empty_or_invalid_verdict_file_reads_maintenance_and_a_valid_one_refuses(tmp_path, monkeypatch, capsys):
+    (tmp_path / g3.VERDICT_FILE).write_text("")
+    rc, _ = _cli(tmp_path, monkeypatch)
+    assert rc == 3 and json.loads(capsys.readouterr().out)["verdict"] == "MAINTENANCE"
+    (tmp_path / g3.VERDICT_FILE).write_text(json.dumps({"verdict": "CONTINUE-B"}))
+    rc, _ = _cli(tmp_path, monkeypatch)
+    assert rc == 2 and "once" in capsys.readouterr().out
 
 
 def test_an_insufficient_arm_in_the_snapshot_never_reads_its_rows(db, tmp_path, monkeypatch):

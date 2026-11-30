@@ -12,11 +12,16 @@
   `decide(serve=True)`; a stored ACTIVE row counts only if it reproduces, every recorded or configured broker's
   latest run is ok with K rows written. sr-v3 counts only with a `--sr-v3` record meeting 12-06 / 12-18 / 12-20.
 - **G3 freeze step (evaluator, right after the 2027-01-10 run, before 2027-01-10 23:59 UTC):** (1) copy aux.db with
-  the SQLite backup API from a `mode=ro` connection (`g3_read.copy_ro`; the brain has no sqlite3 binary) to
-  `/opt/goldbot/g3/aux-20270110.db`, and the store the job read (`data_root`: the decisions journals and broker minutes) to `/opt/goldbot/g3/`;
-  (2) `sha256sum` both and record them on #34; (3) run `g3_read.py --counts --db /opt/goldbot/g3/aux-20270110.db
-  --data-root <frozen store> --json docs/research/g3-snapshot-20270110.json` (cutoff defaults to the read's
-  2027-01-08 21:00) and commit that JSON by 23:59 UTC; (4) on 2027-01-15 12:00 run `--verdict --db <the same file>
-  --data-root <the same store> --snapshot docs/research/g3-snapshot-20270110.json [--sr-v3 FILE]`. A changed
-  script, self_retrain module, arm spec, named-controls source or aux.db copy reads MAINTENANCE. The store has no
-  hash in the fingerprint: keep it read-only.
+  the SQLite backup API from a `mode=ro` connection (`g3_read.copy_ro`, which leaves the copy in rollback-journal
+  mode so it opens from a read-only directory; the brain has no sqlite3 binary) to `/opt/goldbot/g3/aux-20270110.db`,
+  and the store the job read (`data_root`: the decisions journals and broker minutes) to `/opt/goldbot/g3/store/`;
+  `chmod -R a-w /opt/goldbot/g3`; (2) `sha256sum` the aux.db copy and a sorted `sha256sum` of every store file, and
+  record both on #34; (3) run `g3_read.py --counts --db /opt/goldbot/g3/aux-20270110.db --data-root
+  /opt/goldbot/g3/store --json docs/research/g3-snapshot-20270110.json` (cutoff defaults to the read's 2027-01-08
+  21:00) and commit that JSON by 23:59 UTC, never editing it after; (4) on 2027-01-15 12:00 run `--verdict` from
+  `git worktree add <path> <commit that added the snapshot>` with `PYTHONPATH=<path>`, `--db
+  /opt/goldbot/g3/aux-20270110.db --data-root /opt/goldbot/g3/store --snapshot
+  <path>/docs/research/g3-snapshot-20270110.json [--sr-v3 FILE]`. Refused (exit 2, nothing burnt) when the state dir
+  is missing, the fingerprint (script, self_retrain module, arm specs, named-controls source, aux.db copy) differs,
+  or goldbot/, config/ or the script differ from the snapshot's git head; a snapshot edited after the deadline fails
+  route A. The store has no hash in the fingerprint: its #34 hash is the record.

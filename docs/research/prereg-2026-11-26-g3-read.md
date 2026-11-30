@@ -163,7 +163,6 @@ it says what the existing checks are and which rows they may read. The quant sig
 
 ## Signatures
 
-- Evaluator check: pending.
 - Quant-reviewer (route A eligibility incl. GD-1; route B restatement; integrity): pending, due 2026-11-27.
 - Quant-reviewer: signed 2026-11-30 on the text of a71332c3 (unchanged since 2026-11-25), routes, thresholds and amendment A1/A22/N18 as written; late by 3 days, which reopens nothing (G3-D). Conditions: script findings 1-5 merged by 2026-12-06; truncation tests and the sr-v3 statement in the same merge; the 12-13 dry run shows 0 pre-2026-10-01 rows per broker.
 - Evaluator check: signed 2026-11-30 on blob 74fd5fbca04b (text unchanged since a71332c3); late, no amendment.

@@ -19,10 +19,14 @@ never opened for writing; the copy lives in a private temp directory, deleted af
   active and its qualification is unrecorded or met (the script cannot re-derive sr-v3: adjudicate), 2 on a refusal.
 
 The freeze (handoff 2026-11-30): right after the 2027-01-10 run, copy aux.db with the backup API (and the store the
-job read) to a frozen path, run `--counts --db <frozen aux.db>` at the read's cutoff and commit its JSON (the
-eligibility snapshot) by 2027-01-10 23:59 UTC. `--verdict --db <the same frozen file>` refuses (MAINTENANCE) when any
-fingerprint hash other than the git head differs, and route A refuses a snapshot that is not tracked in git by then,
-whose arm ids, route-A file hash or module hash differ from the closed set's.
+job read) to a frozen read-only path, run `--counts --db <frozen aux.db> --data-root <frozen read-only store>` at
+the read's cutoff and commit its JSON (the eligibility snapshot) by 2027-01-10 23:59 UTC. Run `--verdict` from
+`git worktree add <path> <commit that added the snapshot>` with PYTHONPATH=<path>, `--db <the same frozen file>
+--data-root <the same store>`. Before `g3_verdict.json` is created (no outcome read) it refuses, exit 2, when the
+state dir is missing, the snapshot is unreadable or not the card's at the cutoff, a fingerprint hash differs, or
+goldbot/, config/ or this script at HEAD differ from the snapshot's git head (`code_drift`). Route A refuses a
+snapshot whose bytes are not its last version committed by the deadline (`snapshot_git_problem`), or whose arm ids,
+route-A file hash or module hash differ from the closed set's.
 
 Route A (G3-A, ruling D20): per eligible arm of the set closed on 2026-12-06 (`--route-a`, default
 config/research/g3_route_a.yaml), each candidate's r2 net R clipped at +-10 R and kept in; arm and twin averaged per
@@ -87,7 +91,7 @@ READ_AT = pd.Timestamp("2027-01-15 12:00", tz="UTC")           # G3-0: the read,
 READ_CUTOFF = pd.Timestamp("2027-01-08 21:00", tz="UTC")       # G3-0: only labels resolved by then count
 SET_CLOSED = dt.date(2026, 12, 6)                              # G3-A: the eligible set is closed on 2026-12-06
 CLOSE_END = pd.Timestamp("2026-12-07 00:00", tz="UTC")         # "merged on or before 2026-12-06"
-SNAPSHOT_BY = pd.Timestamp("2027-01-11 00:00", tz="UTC")       # the 01-10 snapshot committed by 2027-01-10 23:59
+SNAPSHOT_DEADLINE = "2027-01-10T23:59:59+00:00"                  # the 01-10 snapshot committed by then (git --before)
 DEMO_FROM = G.HOLDOUT_END                                      # no judged row before the holdout's end
 VERDICTS = ("CONTINUE-A", "CONTINUE-B", "MAINTENANCE")
 VERDICT_FILE = "g3_verdict.json"                               # <state-dir>: created exclusively, the read is once
@@ -200,6 +204,8 @@ def copy_ro(src: Path, dst_dir: Path) -> Path:
     dst = dst_dir / "aux.db"
     with sqlite3.connect(f"file:{quote(str(src))}?mode=ro", uri=True, timeout=30) as s, sqlite3.connect(dst) as d:
         s.backup(d)
+        # the copy keeps the source's WAL flag; a WAL file in a read-only (frozen) directory cannot be opened
+        d.execute("PRAGMA journal_mode=DELETE")
     return dst
 
 
@@ -222,15 +228,55 @@ def fingerprint(db_file: Path | None) -> dict[str, str]:
             "db_sha256": _sha(db_file) if db_file is not None else "live aux.db, not frozen"}
 
 
-def first_commit_utc(path: Path) -> pd.Timestamp | None:
-    """When `path` was first committed to git (None: untracked or no git)."""
+def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, timeout=60)
+
+
+def snapshot_git_problem(path: Path) -> str | None:
+    """None when the snapshot file is byte-for-byte its last version committed by 2027-01-10 23:59:59 UTC (committer
+    date) and has no uncommitted change; else why not (untracked, committed late, edited after the deadline)."""
+    p = Path(path).resolve()
     try:
-        got = subprocess.run(["git", "-C", str(Path(path).resolve().parent), "log", "--diff-filter=A", "--format=%cI",
-                              "--", Path(path).name], capture_output=True, text=True, timeout=30, check=True)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    dates = [ln for ln in got.stdout.splitlines() if ln.strip()]
-    return pd.Timestamp(dates[-1]).tz_convert("UTC") if dates else None
+        if _git(p.parent, "status", "--porcelain", "--", p.name).stdout.strip() and \
+                _git(p.parent, "ls-files", "--error-unmatch", "--", p.name).returncode == 0:
+            return "the counts snapshot has an uncommitted change"
+        c = _git(p.parent, "log", "-1", f"--before={SNAPSHOT_DEADLINE}", "--format=%H", "--", p.name)
+        commit = c.stdout.decode().strip()
+        if c.returncode != 0 or not commit:
+            return f"the counts snapshot was not committed to git by {SNAPSHOT_DEADLINE}"
+        shown = _git(p.parent, "show", f"{commit}:./{p.name}")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"git unavailable: {type(exc).__name__}"
+    if shown.returncode != 0 or shown.stdout != p.read_bytes():
+        return f"the counts snapshot differs from its commit {commit[:12]} of the deadline"
+    return None
+
+
+CODE_PATHS = ("goldbot/", "config/", "scripts/research/g3_read.py")
+
+
+def code_drift(base: str) -> str | None:
+    """None when goldbot/, config/ and this script at HEAD (committed and working tree) equal the snapshot's git head
+    `base`: the verdict runs the code the snapshot ran (quant R2). Else why not."""
+    try:
+        diff = _git(REPO_ROOT, "diff", "--quiet", base, "HEAD", "--", *CODE_PATHS)
+        dirty = _git(REPO_ROOT, "status", "--porcelain", "--", *CODE_PATHS)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"git unavailable: {type(exc).__name__}"
+    if diff.returncode == 1:
+        return f"{', '.join(CODE_PATHS)} at HEAD differs from the snapshot head {base[:12]}"
+    if diff.returncode != 0:
+        return f"cannot compare with the snapshot head {base[:12]}"
+    if dirty.returncode != 0 or dirty.stdout.strip():
+        return "uncommitted change in goldbot/, config/ or the script"
+    return None
+
+
+def module_root_problem() -> str | None:
+    """The goldbot package must be imported from this script's own checkout (PYTHONPATH=<worktree>), else the
+    drift check reads one tree and the code runs from another."""
+    here = Path(__file__).resolve().parents[2]
+    return None if Path(REPO_ROOT).resolve() == here else f"goldbot imported from {REPO_ROOT}, script in {here}"
 
 
 def sealed_rows(db: Database, broker: str) -> int:
@@ -486,18 +532,18 @@ def arm_ends(paths: Sequence[Path] | None = None) -> dict[str, pd.Timestamp]:
     return out
 
 
-def pre_run_active(db: Database, broker: str, *, run_id: str, run_ns: int, slot: pd.Timestamp
-                   ) -> dict[str, dict[str, Any]]:
+def pre_run_active(db: Database, broker: str, *, run_id: str, run_ns: int) -> dict[str, dict[str, Any]]:
     """The broker's ACTIVE models as they stood when the run started (what `active_models` returned to the job):
-    models of earlier runs activated before the slot that are still active, or whose status the run itself changed
+    models of earlier runs that are still active (whatever their activation: `active_models` has no such filter),
+    or whose status the run itself changed
     (superseded or demoted inside its own write, RUN_WRITE_WINDOW before its run row). The latest activation per arm."""
     lo = int(run_ns - RUN_WRITE_WINDOW.value)
     with db.connection() as conn:
         got = conn.execute(
             "SELECT arm_id, model_version, activation_ns, model FROM self_retrain_models WHERE broker = ? AND "
-            "run_id != ? AND activation_ns < ? AND (status = 'active' OR (status IN ('superseded', 'demoted') AND "
+            "run_id != ? AND (status = 'active' OR (status IN ('superseded', 'demoted') AND "
             "status_ns BETWEEN ? AND ?)) ORDER BY activation_ns",
-            (broker, run_id, int(slot.value), lo, int(run_ns))).fetchall()
+            (broker, run_id, lo, int(run_ns))).fetchall()
     return {str(a): {"model_version": v, "activation_ns": int(t), "model": sr._model(m)} for a, v, t, m in got}
 
 
@@ -555,7 +601,7 @@ def route_b(db: Database, ctx: Any, *, cutoff: pd.Timestamp = READ_CUTOFF) -> di
     for broker in sorted(runs):
         refuse_sealed(db, broker)
         run_id, _b, _s, _slot, run_ns, _d = runs[broker]
-        pre = pre_run_active(db, broker, run_id=str(run_id), run_ns=int(run_ns), slot=slot)
+        pre = pre_run_active(db, broker, run_id=str(run_id), run_ns=int(run_ns))
         rows, counts = sr.load_rows(db, broker=broker, cutoff=cutoff, **_read_kwargs(inp))
         arms = sr.read_arms(rows, named_controls=inp["controls"], rules=inp["rules"], cutoff=cutoff, active=pre,
                             passes=sr.previous_passes(db, broker, cutoff))
@@ -619,15 +665,15 @@ def counts(db: Database, ctx: Any, *, cutoff: pd.Timestamp, route_a_set: RouteAS
 
 
 def _check_snapshot_a(route_a_set: RouteASet, snapshot: Mapping[str, Any], *, fp: Mapping[str, str],
-                      route_a_sha256: str, committed: pd.Timestamp | None) -> None:
+                      route_a_sha256: str, problem: str | None) -> None:
     """The 01-10 snapshot belongs to this closed set: tracked in git by 2027-01-10 23:59 UTC, same arm ids, same
     route-A file and module hashes, at the read's cutoff."""
     if route_a_set.closed_on != SET_CLOSED:
         raise ValueError(f"eligible set closed {route_a_set.closed_on}, the card closes it {SET_CLOSED}")
     if snapshot.get("cutoff") != READ_CUTOFF.isoformat() or snapshot.get("card") != CARD:
         raise ValueError("the counts snapshot is not the card's 01-10 snapshot at the read's cutoff")
-    if committed is None or committed >= SNAPSHOT_BY:
-        raise ValueError(f"the counts snapshot was not committed to git by {SNAPSHOT_BY} (first commit {committed})")
+    if problem is not None:
+        raise ValueError(problem)
     if list(snapshot.get("route_a_ids") or []) != sorted(a.arm_id for a in route_a_set.arms):
         raise ValueError("the snapshot's route-A arms are not the closed set's")
     if snapshot.get("route_a_sha256") != route_a_sha256:
@@ -637,7 +683,7 @@ def _check_snapshot_a(route_a_set: RouteASet, snapshot: Mapping[str, Any], *, fp
 
 
 def read(db: Database, ctx: Any, *, route_a_set: RouteASet, snapshot: Mapping[str, Any], now: pd.Timestamp,
-         fp: Mapping[str, str], route_a_sha256: str, snapshot_committed: pd.Timestamp | None,
+         fp: Mapping[str, str], route_a_sha256: str, snapshot_problem: str | None,
          sr_v3: SrV3Record | None = None) -> dict[str, Any]:
     """Verdict mode. Refused before READ_AT (no outcome is computed early). A frozen fingerprint that differs from
     the snapshot's reads MAINTENANCE before either route; any other failure to produce a route's evidence reads as
@@ -658,7 +704,7 @@ def read(db: Database, ctx: Any, *, route_a_set: RouteASet, snapshot: Mapping[st
         return out
     a_ok = b_ok = False
     try:
-        _check_snapshot_a(route_a_set, snapshot, fp=fp, route_a_sha256=route_a_sha256, committed=snapshot_committed)
+        _check_snapshot_a(route_a_set, snapshot, fp=fp, route_a_sha256=route_a_sha256, problem=snapshot_problem)
         inp = job_inputs(ctx, db, READ_CUTOFF)
         snap = snapshot.get("route_a") or {}
         units: dict[str, tuple[pd.DataFrame, pd.DataFrame]] = {}
@@ -697,8 +743,32 @@ def _ts(s: str) -> pd.Timestamp:
     return t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
 
 
-def _verdict(a: argparse.Namespace, ctx_factory: Callable[[Path, str | None], Any], now: pd.Timestamp
-             ) -> dict[str, Any]:
+def preflight(a: argparse.Namespace) -> tuple[str | None, dict[str, Any]]:
+    """(refusal or None, the checked snapshot and fingerprint): everything that can be checked before the read burns
+    its one chance, with no outcome read: the state dir, the snapshot (readable, the card's, at the read's cutoff),
+    the frozen fingerprint, the code at HEAD against the snapshot's git head, and where goldbot is imported from."""
+    if not Path(a.state_dir).is_dir():
+        return f"state dir {a.state_dir} does not exist", {}
+    try:
+        snapshot = json.loads(Path(a.snapshot).read_text())
+    except (OSError, ValueError) as exc:
+        return f"snapshot unreadable: {type(exc).__name__}", {}
+    if not isinstance(snapshot, dict) or snapshot.get("card") != CARD or \
+            snapshot.get("cutoff") != READ_CUTOFF.isoformat():
+        return "the snapshot is not the card's 01-10 snapshot at the read's cutoff", {}
+    fp = fingerprint(Path(a.db))
+    frozen = snapshot.get("fingerprint") or {}
+    differ = [k for k in FROZEN_KEYS if frozen.get(k) != fp.get(k)]
+    if differ:
+        return f"fingerprint differs from the snapshot's: {', '.join(differ)}", {}
+    why = code_drift(str(frozen.get("git_head") or "")) or module_root_problem()
+    if why is not None:
+        return f"{why} (run --verdict from `git worktree add <path> <commit that added the snapshot>`)", {}
+    return None, {"snapshot": snapshot, "fp": fp}
+
+
+def _verdict(a: argparse.Namespace, ctx_factory: Callable[[Path, str | None], Any], now: pd.Timestamp,
+             checked: Mapping[str, Any]) -> dict[str, Any]:
     route_path = Path(a.route_a)
     snap_path = Path(a.snapshot)
     snap_text = snap_path.read_bytes()
@@ -709,8 +779,8 @@ def _verdict(a: argparse.Namespace, ctx_factory: Callable[[Path, str | None], An
         ras = load_route_a(route_path)
         assert ras is not None
         sr3 = SrV3Record.model_validate(yaml.safe_load(Path(a.sr_v3).read_text()) or {}) if a.sr_v3 else None
-        out = read(db, ctx, route_a_set=ras, snapshot=json.loads(snap_text), now=now, fp=fingerprint(Path(a.db)),
-                   route_a_sha256=_sha(route_path), snapshot_committed=first_commit_utc(snap_path), sr_v3=sr3)
+        out = read(db, ctx, route_a_set=ras, snapshot=checked["snapshot"], now=now, fp=checked["fp"],
+                   route_a_sha256=_sha(route_path), snapshot_problem=snapshot_git_problem(snap_path), sr_v3=sr3)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return out | {"snapshot_sha256": hashlib.sha256(snap_text).hexdigest(), "route_a_sha256": _sha(route_path)}
@@ -739,14 +809,28 @@ def main(argv: Sequence[str] | None = None, *, ctx_factory: Callable[[Path, str 
         if now < READ_AT:
             print(json.dumps({"refused": f"the read is {READ_AT.isoformat()}, now {now.isoformat()}"}))
             return 2
-        try:
-            fh = (Path(a.state_dir) / VERDICT_FILE).open("x")
-        except FileExistsError:
-            print(json.dumps({"refused": f"{VERDICT_FILE} exists: the read is once"}))
+        refusal, checked = preflight(a)
+        if refusal is not None:
+            print(json.dumps({"refused": refusal}))
             return 2
+        path = Path(a.state_dir) / VERDICT_FILE
+        try:
+            fh = path.open("x")
+        except FileExistsError:
+            try:
+                done = json.loads(path.read_text())
+            except ValueError:
+                done = None
+            if isinstance(done, dict) and done.get("verdict") in VERDICTS:
+                print(json.dumps({"refused": f"{VERDICT_FILE} exists: the read is once"}))
+                return 2
+            out = {"card": CARD, "read_at": now.isoformat(), "verdict": "MAINTENANCE",
+                   "errors": {"verdict_file": f"an earlier read left an empty or invalid {VERDICT_FILE}"}}
+            print(json.dumps(out, indent=1, sort_keys=True))
+            return exit_code(out)
         with fh:
             try:
-                out = _verdict(a, ctx_factory, now)
+                out = _verdict(a, ctx_factory, now, checked)
             except Exception as exc:  # noqa: BLE001 - G3-D: evidence that cannot be produced is MAINTENANCE
                 out = {"card": CARD, "read_at": now.isoformat(), "verdict": "MAINTENANCE",
                        "errors": {"setup": f"{type(exc).__name__}: {exc}"}}
