@@ -159,6 +159,9 @@ class ModelScoringConfig(Record):
     # accounts.yaml `model_gate` on a demo account (ADR 0101; shipped off on every account): a gating model may refuse
     # exploration entries before the RiskGate, with a 10 % exploration sample still taken (module docstring)
     model_gate: bool = False
+    # accounts.yaml `deep_policy` on a demo account (dp-v1 G4, `ops.services.engine.engine_deep_policy`; off on every
+    # account): the account's `<ARM>DP` arms may be served by the deep policy (goldbot/engine/exit_policy.py)
+    deep_policy: bool = False
 
 
 @dataclass(frozen=True)
@@ -643,7 +646,7 @@ def arm_gateable(arm: Arm) -> bool:
     spec = arm.spec
     return arm.instrument == GOLD and arm.tf not in GATE_EXCLUDED_TFS and spec.role in GATED_ROLES \
         and arm.control_share is None and spec.control_mode != "replay_only" and spec.rule != SPEC_CONTROL \
-        and arm.arm_id not in GATE_EXEMPT
+        and arm.arm_id not in GATE_EXEMPT and not spec.deep_policy   # a DP arm's entries are the deep policy's (G5)
 
 
 def gate_eligible_arms(accounts: Any, *, sr_v4_bound: bool = False) -> dict[str, frozenset[str]]:

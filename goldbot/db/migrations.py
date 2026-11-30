@@ -1097,6 +1097,25 @@ AUX: tuple[Migration, ...] = (
               BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"""
           for t in ("policy_rewards", "policy_replay_targets") for op in ("UPDATE", "DELETE")),
     )),
+    # additive (rl-v1 card section 7, trading-safety HIGH-1 on #554/#577; goldbot/engine/exit_policy.py `claim`): one
+    # order per candidate (account, base_arm, decision close, side) across the base row, <ARM>DP and <ARM>RL. The
+    # sending sender inserts its claim before the send; a second insert on the key fails, and every later sender is
+    # refused `candidate_claimed:<arm>`. Append-only: a claim with no order (a crash before the send) still stands
+    # after a restart. A release without it never reads the table
+    Migration(version=48, name="candidate_claims", additive=True, statements=(
+        """CREATE TABLE IF NOT EXISTS candidate_claims (
+               account_id TEXT NOT NULL,
+               base_arm TEXT NOT NULL,
+               decision_ns INTEGER NOT NULL,
+               side INTEGER NOT NULL CHECK (side IN (-1, 1)),
+               arm_id TEXT NOT NULL,
+               client_order_id TEXT NOT NULL,
+               claimed_ns INTEGER NOT NULL,
+               PRIMARY KEY (account_id, base_arm, decision_ns, side)
+           ) STRICT""",
+        *(f"""CREATE TRIGGER IF NOT EXISTS candidate_claims_no_{op.lower()} BEFORE {op} ON candidate_claims
+              BEGIN SELECT RAISE(ABORT, 'candidate_claims is append-only'); END""" for op in ("UPDATE", "DELETE")),
+    )),
 )
 
 CORE: tuple[Migration, ...] = (

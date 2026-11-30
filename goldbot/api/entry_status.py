@@ -121,6 +121,11 @@ REASONS: dict[str, Reason] = {
                                   f"{NOTHING}: the growth test's size bounds are applied by design.", "wait"),
     "exploration_arm_cap": _r("Exploration trade skipped: its stop would lose more than the arm's limit",
                               f"{NOTHING}: wide-stop entries are skipped by design.", "wait"),
+    # dp-v1 (goldbot/engine/exit_policy.py G2, G4): the deep-policy trade's own refusals at the gate
+    "stop_above_cap": _r("Deep-policy trade refused: the stop the gate set is wider than its limit",
+                         f"{NOTHING}: wide-stop entries are refused by design.", "wait"),
+    "deep_policy_not_demo": _r("Deep-policy trade refused: this account is not demo right now",
+                               f"{NOTHING}: the deep policy trades on demo accounts only.", "wait"),
     "entry_reasons_missing": _r("Can't check whether new trades are allowed: this engine version doesn't report it",
                                 "Update the brain to the current version, then restart the engine.", "act", UPDATE),
     "owner_halt": _r("New entries halted by you or an approver",

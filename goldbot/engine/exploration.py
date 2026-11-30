@@ -127,6 +127,7 @@ from goldbot.engine import (
     auto_entry,
     cost_probe,
     entry_refusals,
+    exit_policy,
     long_bars,
     order_send,
     shadow_scoring,
@@ -250,6 +251,15 @@ class Arm(FrozenRecord):
     # quant Q2 2026-11-01: the most lots a growth unit takes (accounts.yaml `unit_lots`); None = the gate's sizing
     unit_lots: float | None = Field(None, gt=0)
 
+    @model_validator(mode="after")
+    def _dp_first_unit_only(self) -> Arm:
+        """dp-v1 section 7 Scope: "dp-v1 acts on the first unit of a new entry only ... It never touches a cap, kill
+        switch, pyramid add, stop or exit": a deep_policy arm registered with pyramid adds is refused at load (G3: a
+        pyramid moves its units' stops, a second stop-mover on the ticket)."""
+        if self.spec.deep_policy and self.adds > 0:
+            raise ValueError(f"{self.arm_id}: a deep_policy arm never pyramids (dp-v1 G3: one stop-mover per ticket)")
+        return self
+
     @property
     def arm_id(self) -> str:
         return self.spec.id
@@ -349,6 +359,11 @@ class ExplorationConfig(FrozenRecord):
         for style in self.pots:
             if sum(a.control_share or 0.0 for a in self.arms if a.style == style) > 1 + 1e-9:
                 raise ValueError(f"exploration controls' shares of the {style} pot exceed 1")
+        dp = {a.arm_id for a in self.arms if a.spec.deep_policy}
+        if self.cohort is not None and (both := sorted(dp & set(self.cohort.arms))):
+            # dp-v1 G7 (TS LOW-5): the learning loss cap is skipped for a cohort member, so a DP arm never is one
+            raise ValueError(f"deep_policy arms {both} are never learning cohort members (dp-v1 G7)")
+        exit_policy.check_families(self.arms)       # rl-v1 card 7: every DP row names its base_arm, a base row
         return self
 
 
@@ -894,6 +909,12 @@ class Exploration:
         self.orphan_hold_from: pd.Timestamp | None = None
         # ADR 0101: started at the first candidate queued while research.self_retrain.shadow_score is on
         self.shadow_scorer: shadow_scoring.ShadowScorer | None = None
+        # dp-v1 (goldbot/engine/exit_policy.py): the served deep-policy heads; None in this release (no loader wired),
+        # so a DP arm's ladder is `v4_only` and it sends nothing (G5)
+        self.dp_heads: exit_policy.DpHeads | None = None
+        # rl-v1 card 7 (`exit_policy.note_decision`): each family candidate's senders' decisions, as their logged
+        # propensity of sending, so a lower sender decides only after every higher one (in memory, like the queue)
+        self.family_decided: dict[exit_policy.CandidateKey, dict[str, float]] = {}
         arm_registry.init(eng, self)
 
     @classmethod
@@ -2191,6 +2212,13 @@ def _enter(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick, limit: i
     ex.queue = keep
     # ADR 0101: a model-gated demo signal also waits (at most GATE_WAIT_S) for its vector, built off the tick
     due = [s for s in ex.queue if not _waits(ex, s, now) and not shadow_scoring.gate_waits(eng, ex, s, now)]
+    # rl-v1 card 7: a lower sender (DP, RL) waits with its candidate's higher sender, which decides first; base before
+    # DP before RL in the sending order (a stable sort: the rotation is kept within each rank)
+    waiting = [s for s in ex.queue if s not in due]
+    for s in sorted(due, key=lambda s: exit_policy.rank(ex.arms[s.arm_id])):
+        if exit_policy.waits_on_higher(ex, s, waiting):
+            due.remove(s)
+            waiting.append(s)
     if not due or limit <= 0 or _unsettled(eng, now):
         return 0
     if paused(eng, now):
@@ -2216,6 +2244,7 @@ def _enter(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick, limit: i
     order = [s for s in _order(ex) if s in due]
     if any(ex.arms[s.arm_id].family == "clock_anchor_control" for s in order) and _nets(eng, ex):
         order.sort(key=lambda s: ex.arms[s.arm_id].family == "clock_anchor_control")   # KA15 first: its fill shifts XC15
+    order.sort(key=lambda s: exit_policy.rank(ex.arms[s.arm_id]))     # rl-v1 card 7: base, then DP, then RL
     for i, s in enumerate(order):
         if sent >= limit:
             break
@@ -2242,7 +2271,8 @@ def _enter(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick, limit: i
             # a control's admission draw (quant Q1 2026-11-06): its p is the propensity, taken or thinned
             # ADR 0101: a model-gate refusal carries the exploration sample's propensity (ADR 0098 section 3)
             mu = ps.mu if res == "sent" or ps.why == "control_thinned" or \
-                (ps.why or "").startswith(shadow_scoring.GATE_REFUSAL) else None
+                (ps.why or "").startswith((shadow_scoring.GATE_REFUSAL, exit_policy.REJECTED_REFUSAL,
+                                           *exit_policy.FAMILY_REFUSALS)) else None
             candidate(eng, ex, s, now, None if res == "sent" else ps.why, ps.share.get(arm.arm_id), mu=mu)
         if res == "sent":
             sent += 1
@@ -2309,6 +2339,10 @@ def candidate(eng: Engine, ex: Exploration, s: Pending, now: pd.Timestamp, block
     u = draw(cid)
     taken = blocked is None
     decision = long_bars.origin(arm.tf, s.bar_ts, s.decision_utc)
+    if s.group_id is None and exit_policy.in_family(ex, arm):
+        # rl-v1 card 7: the sender's decision, as its logged propensity of sending, for the lower senders after it
+        exit_policy.note_decision(ex, exit_policy.candidate_key(eng, arm, s), arm.arm_id,
+                                  mu if mu is not None else PI_RANDOM if taken else 0.0)
     try:
         record_candidate(ex.db, candidate_id=cid, account_id=eng.cfg.account_id, broker=ex.broker, arm_id=arm.arm_id,
                          family=arm.ledger_family, style=arm.style, tf=arm.tf, side=s.side,
@@ -2448,7 +2482,22 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
     # EXPLORE_P (propensity logged, evidence explore_sample), else refused here, before the RiskGate. None: not gated
     # or a fail-open, the existing rule decides. Drop-only: it never adds an order or changes a size
     sampled = kept = False
-    gv = shadow_scoring.gate(eng, ex, arm, s, pid)
+    rung: exit_policy.Rung | None = None
+    if arm.spec.deep_policy:
+        # dp-v1 (goldbot/engine/exit_policy.py, G4/G5/G7): demo now or nothing is gated, sampled or scaled; never a
+        # cohort member; the fallback ladder, each level journalled. A DP arm is never model-gated (`arm_gateable`)
+        rung, why = exit_policy.decide(eng, ex, arm, s, pid)
+        applied.update(exit_policy.journal(rung))
+        if rung is not None and rung.propensity > 0:      # kept 1.0, rejected EXPLORE_P; failed closed stays blocked
+            ps.mu = (ps.mu if ps.mu is not None else PI_RANDOM) * rung.propensity
+        if why is not None or rung is None:
+            refuse(why or exit_policy.FALLBACK_REFUSAL + "refuse")
+            return "refused"
+        kept, sampled = not rung.explored, rung.explored
+        if sampled:
+            eng.decisions.append({"ts": now.isoformat(), "agent": tag, "proposal": pid,
+                                  "action": "exploration_dp_sample", **applied})
+    gv = None if arm.spec.deep_policy else shadow_scoring.gate(eng, ex, arm, s, pid)
     if gv is not None and gv.ghat is not None:
         applied.update(ghat=round(gv.ghat, 6), cost_x=None if gv.cost_x is None else round(gv.cost_x, 6))
     if gv is not None and gv.stale is not None:
@@ -2476,6 +2525,25 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         sampled = True
         eng.decisions.append({"ts": now.isoformat(), "agent": tag, "proposal": pid,
                               "action": "exploration_model_sample", **applied})
+    family = exit_policy.candidate_key(eng, arm, s) if s.group_id is None and exit_policy.in_family(ex, arm) else None
+    if family is not None:
+        # rl-v1 card 7 (trading-safety HIGH-1): at most one order per candidate per account across the base row, DP and
+        # RL. A lower sender decides only after every higher one (missing counts as sending), and every sender after a
+        # claim is refused `candidate_claimed:<arm>` here, before the RiskGate; a claim with no order (a restart)
+        # still stands. A refused lower sender's propensity is its own x P(no higher sender sent)
+        why, p_none = exit_policy.higher_refusal(ex, arm, family)
+        if why is None:
+            try:
+                holder = exit_policy.claimed_by(ex.db, family)
+            except Exception as exc:              # noqa: BLE001 - fail closed: no entry; exits never read it
+                log.warning("candidate claims unreadable (%s): no entry of %s", type(exc).__name__, arm.arm_id)
+                why, p_none = exit_policy.CLAIM_UNREADABLE, 0.0
+            else:
+                why = None if holder is None else exit_policy.CLAIMED + holder
+        if why is not None:
+            ps.mu = (ps.mu if ps.mu is not None else PI_RANDOM) * p_none
+            refuse(why)
+            return "refused"
     from goldbot.engine import exploration_cohort
     in_cohort = arm.arm_id in exploration_cohort.members(ex)
     if in_cohort and not ex.cohort_ok and not free:
@@ -2525,6 +2593,11 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
     net = sum(t.side * t.lots for t in eng.open.values()) + side * float(lot)
     if not free and abs(net) > net_lot_cap(lot) + 1e-9:
         refuse("same_side")
+        return "refused"
+    if (why := exit_policy.family_netting_refusal(eng, ex, arm)) is not None:
+        # rl-v1 card 7 / dp-v1 G3: another family member's position or order on a netting host: this order would merge
+        # into its ticket, so it is refused
+        refuse(why)
         return "refused"
     if eng.cfg.mode != "demo" or not auto_entry.permitted(eng, now):
         refuse("not_auto")
@@ -2596,6 +2669,22 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         # loss and round trip stay within ARM_RUNAWAY_FRAC of the closed-balance high-water mark
         rooms = {"arm_runaway": ARM_RUNAWAY_FRAC * eng.state.balance_closed_hwm - ps.lost.get(arm.arm_id, 0.0)
                  - held_arm - cost}
+    if exit_policy.in_family(ex, arm):
+        # rl-v1 card 7 (dp-v1 G3, TS MEDIUM-3): base, DP and RL together within ONE arm's runaway room (realised loss
+        # today + open risk at the stops of every member + this trade), on every account: ADR 0097 `free` skips the
+        # same-side and slot caps that would otherwise bound the family. A room like the others: a growth unit is cut
+        # to fit, a minimum-lot one refused, judged again at the gate's stop. A member's unknown risk or order in
+        # flight: refused
+        ids = [a.arm_id for a in exit_policy.members(ex.arms, exit_policy.base_of(arm))]
+        held = {a: ps.held.get(a, 0.0) for a in ids}
+        if plan is not None and held.get(arm.arm_id) is not None:
+            held[arm.arm_id] = float(held[arm.arm_id] or 0.0) + plan.delta    # the add's earlier units at its level
+        fam = exit_policy.family_room(eng.state.balance_closed_hwm, ids, lost=ps.lost, held=held,
+                                      in_flight=exit_policy.family_in_flight(eng, ex, arm), cost=cost)
+        if fam is None:
+            refuse("open_risk_unknown")
+            return "refused"
+        rooms[exit_policy.FAMILY_ROOM] = fam
     if growth:
         sized = growth_lots(rooms, arm_cap, loss / float(lot), cost / float(lot), terms, side,
                             sum(t.side * t.lots for t in eng.open.values()),
@@ -2617,11 +2706,27 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
     if intent is None:
         refuse("gate_unsupported")
         return "refused"
+    d_cap: float | None = None
+    if rung is not None:
+        # dp-v1 G2/G8: template 0 (the arm's own bracket: stop_d, target_d) only until xl-v1 is signed for DP, kept
+        # only when its stop is within the minimum-lot stop cap WITHOUT the demo exception; the Intent carries the size
+        # fraction (never the multiplier, G1) and `deep_policy`, so the RiskGate re-checks its own floored stop and
+        # demo at check time. `max_stop` makes the order core refuse a stop the gate floored past the cap too
+        d_cap = eng.gate.max_stop_distance(intent, eng.state)
+        if not exit_policy.feasible([exit_policy.Bracket(template=rung.template, stop_usd=stop_d,
+                                                         target_usd=target_d)], d_cap):
+            refuse("dp_stop_above_cap")
+            return "refused"
+        intent = intent.model_copy(update={"deep_policy": True, "size_scale": rung.size_scale})
     at_gate: list[float] = []
 
     def record(res: OrderResult, gd: GateDecision, filled: bool, at_stop: float, sent: pd.Timestamp,
                latency_ms: float) -> ExplorationRecord:
         at_gate.append(at_stop)
+        if rung is not None:   # dp-v1 G1: "The realised f after lot rounding is logged on every order"
+            eng.decisions.append({"ts": now.isoformat(), "agent": tag, "proposal": pid, "action": "exploration_dp_size",
+                                  "size_scale": rung.size_scale, "realised_f": gd.size_scale,
+                                  "note": gd.size_scale_note, "lots": gd.lots})
         return ExplorationRecord(
             client_order_id=pid, account_id=eng.cfg.account_id, arm_id=arm.arm_id, family=arm.ledger_family, tf=arm.tf,
             side=side, lots=float(res.filled_lots if filled else gd.lots), signal_utc=s.bar_ts, sent_utc=sent,
@@ -2641,6 +2746,20 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
             capped_reasons=order_send.capped_reasons(eng) if free else None)
 
     from goldbot.engine import exploration_pyramid as pyr
+
+    def before_send() -> None:
+        if family is not None:
+            # rl-v1 card 7: the sender claims the candidate before its client id is persisted and the order sent; a
+            # claim taken meanwhile, or one that cannot be written, stops the send (nothing goes out)
+            try:
+                exit_policy.claim(ex.db, family, arm.arm_id, pid)
+            except exit_policy.CandidateClaimed:
+                raise
+            except Exception as exc:        # noqa: BLE001 - fail closed: no claim, no send
+                raise exit_policy.ClaimUnwritable(type(exc).__name__) from exc
+        if plan is not None:
+            pyr.before_send(eng, plan, now)
+
     try:
         # a pyramid unit's own time barrier is a backstop one bar past its group's end (`exploration_pyramid.due`)
         hold = s.hold_bars + (1 if arm.adds > 0 else 0)
@@ -2649,10 +2768,17 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
                                 headroom=room, applied=lambda: applied, refuse=refuse, action="exploration:",
                                 journal={"agent": tag, "arm": arm.arm_id}, record=record,
                                 over_cap=lambda at_stop: binding(at_stop) or "arm_cap",
-                                max_lots=volume_max if growth else None,
-                                before_send=(lambda: pyr.before_send(eng, plan, now)) if plan is not None else None)
+                                max_lots=volume_max if growth else None, max_stop=d_cap,
+                                before_send=before_send if family is not None or plan is not None else None)
     except pyr.StopMoveFailed:
         refuse("stop_move_failed")          # nothing sent: the group would hold more than one unit at its stops
+        return "refused"
+    except exit_policy.CandidateClaimed as taken:
+        refuse(exit_policy.CLAIMED + taken.holder)          # nothing sent: another sender holds the candidate
+        return "refused"
+    except exit_policy.ClaimUnwritable as exc:
+        log.warning("candidate claim of %s not written (%s): not sent", pid, exc)
+        refuse(exit_policy.CLAIM_UNREADABLE)
         return "refused"
     if pos is None:
         return "refused"
@@ -2874,7 +3000,9 @@ def _trail_runners(eng: Engine, ex: Exploration, complete: pd.DataFrame, close_t
     mine = []
     for pid, tr in eng.open.items():
         arm = ex.arms.get(tr.agent_id.removeprefix(PREFIX)) if is_exploration(tr.agent_id) else None
-        if arm is not None and _is_runner(arm) and pid not in eng._close_due and is_bar_close(arm.tf, close_ts):
+        # dp-v1 G3: one stop-mover per ticket (`exit_policy.stop_mover`): never the trail on a ticket another owns
+        if arm is not None and _is_runner(arm) and exit_policy.may_move_stop(arm, exit_policy.H80_TRAIL) \
+                and pid not in eng._close_due and is_bar_close(arm.tf, close_ts):
             mine.append((pid, tr, arm))
     if not mine or complete.empty:
         return

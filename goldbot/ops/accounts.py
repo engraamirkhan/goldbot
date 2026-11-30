@@ -361,6 +361,10 @@ class Account(Record):
     # before the RiskGate, a randomised 10 % of rejected ones still taken (ADR 0098 section 3). Refused at load on a
     # live account. Off on every account until the new pipeline's first trained model and its training report
     model_gate: bool = False
+    # dp-v1 (prereg-2026-11-29-deep-policy.md section 9: "`deep_policy: true` is refused at load on any non-demo
+    # account"; G4): this DEMO account's `<ARM>DP` arms may be served by the deep policy (goldbot/engine/exit_policy.py),
+    # which checks demo again at every decision and the RiskGate at every order. Off on every account (no head served)
+    deep_policy: bool = False
     # PD decision 2026-10-26 (ADR 0043 host cap): the RiskGate's open-position cap for THIS account, replacing
     # risk.max_positions_per_account (2) here only. Accepted on a demo probe_only account only (refused at load
     # otherwise); None = the global value
@@ -519,6 +523,14 @@ class Account(Record):
         fails at load, loudly (the engine also checks `risk.gate.is_demo` at every gated signal)."""
         if self.model_gate and self.mode != "demo":
             raise ValueError("model_gate is allowed on demo accounts only (ADR 0101): real money is never model-gated")
+        return self
+
+    @model_validator(mode="after")
+    def _deep_policy_demo_only(self) -> Account:
+        """dp-v1 G4: the first of three layers (load; the engine's flag, `services.engine.engine_deep_policy`; the demo
+        predicate at every decision and in the RiskGate). A non-demo account with deep_policy fails at load, loudly."""
+        if self.deep_policy and self.mode != "demo":
+            raise ValueError("deep_policy is allowed on demo accounts only (dp-v1 section 9): real money never serves it")
         return self
 
     @model_validator(mode="after")
@@ -942,6 +954,7 @@ def load_accounts(path: Path | None = None, *, logins: bool = True) -> dict[str,
                                # ADR 0101/0111: read from the file (before 2026-11-29 it never was, so the flag could
                                # not be set); refused at load off demo (`_model_gate_demo_only`)
                                model_gate=bool(a.get("model_gate", False)),
+                               deep_policy=bool(a.get("deep_policy", False)),   # dp-v1 G4: refused at load off demo
                                pilot=PilotRules(**(a.get("pilot") or {})),
                                order_lane=a.get("order_lane", False),    # BACKLOG 135: read by the bridge
                                store_symbol=a.get("store_symbol"), contract_size=a.get("contract_size"),

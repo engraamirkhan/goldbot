@@ -5,6 +5,23 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- **One candidate, one order across sr-v4 base, DP and RL senders** (trading-safety HIGH-1 on #554/#577; rl-v1 card
+  section 7; TRACEABILITY R199). Before this, a DP row was paired only with `<ARM>V4` by id suffix, so on icm-probe
+  (`free`) RBR15 and RBR15DP could both send on one candidate, each in its own runaway room. Now:
+  - `base_arm` is an explicit ARM-SPEC row field, required on every DP row (refused at load without it, also by
+    `ExplorationConfig`), never parsed from the id. **RBR15DP's row must say `base_arm: RBR15`** before Phase B
+    (2026-12-08); an RL row adds its flag and rank 2 later (`exit_policy.SENDERS`).
+  - Senders decide base -> DP -> RL; a lower sender waits while its higher sender's signal is queued and is refused
+    `candidate_higher_undecided:<arm>` if that decision is missing. The sender's claim (aux.db migration 47
+    `candidate_claims`, append-only) is written before its client id is persisted and sent; every later sender is
+    refused `candidate_claimed:<arm>` before the RiskGate, and a claim with no order stands after a restart. A refused
+    lower sender logs mu_own x the product of the higher senders' P(no send).
+  - The family (base, DP, RL) shares ONE ARM_RUNAWAY_FRAC room (`family_runaway`) on every account, `free` included;
+    on a netting host another member's position or order refuses a new one (`family_netting_second_order`). The
+    `dp_pair` room and `dp_netting_second_order` are gone.
+  - Claim table unreadable: entries refused `candidate_claim_unreadable`; exits never read it.
+  - Owner words for the new refusals (Telegram labs); entry-status text for the dp-v1 gate reasons `stop_above_cap`
+    and `deep_policy_not_demo` (their coverage test failed on #554).
 - 2026-11-30 G3 read kit (card prereg-2026-11-26-g3-read.md, due 2026-12-06; red-team 11-30 action 1; 0 K; card
   signed by quant and evaluator 2026-11-30): `scripts/research/g3_read.py` on a backup-API copy of aux.db (the
   source opened `mode=ro` only). `--counts` (the 12-13 dry run, the 01-10 eligibility snapshot, pre-flights):
@@ -124,6 +141,25 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   counts served filters per broker (`may_gate` on gate-eligible arms) with a WARN per broker at 0. Allocator `thompson`
   (settings). Today the gate can act on RBR15 (icm-probe cohort) only; Thompson changes no entry while `pot_budgets:
   false` (ADR 0111 Consequences). Rollback: `model_gate: false` per account + restart; allocator `equal`.
+- 2026-11-29 dp-v1 serving guarantees G1-G8 (prereg-2026-11-29-deep-policy.md section 9a, trading-safety on #541;
+  TRACEABILITY R198). Safety plumbing only, OFF: no account sets `deep_policy`, no arm row is a DP arm and no head is
+  served (`Exploration.dp_heads` None), so nothing changes in any order today. What a future DP arm passes through:
+  - G1 `Intent.size_scale` (never `multiplier`): the RiskGate finite-checks it (non-finite: f = 1, noted), clamps it
+    to [0.25, 1] (`sizing.SIZE_SCALE_MIN`, `clamp_size_scale`), applies it after `effective_risk` as
+    min(target, target x f) (`sizing.scale_lots`; a no-op at the minimum lot, never a refusal) and ignores it unless
+    demo at check time (`RiskGate.demo_at_check`; WARN + `size_scale_note: ignored_not_demo`). Realised f on
+    `GateDecision.size_scale` and journalled `exploration_dp_size`. A test proves real-money decisions identical.
+  - G2 `RiskGate.max_stop_distance` (min-lot arithmetic without the ADR 0097 free exception, the arm cap, the pilot
+    stop); `exit_policy.feasible` filters templates; a `deep_policy` intent is refused `stop_above_cap` on the gate's
+    floored stop, and `_place` gets `max_stop`; `exit_policy.recheck` names the template-0 fallback.
+  - G3 `dp_pair` room (one arm's ARM_RUNAWAY_FRAC room for DP + V4 on one candidate), `dp_netting_second_order`,
+    one stop-mover per ticket (`exit_policy.stop_mover`: the H-80 trail skips DP tickets; DP arms never pyramid).
+  - G4 accounts.yaml `deep_policy` refused at load off demo, `engine_deep_policy`, `exit_policy.permitted` at every
+    decision, `deep_policy_not_demo` in the gate. G5 the fallback ladder (`fallback_level` dp / s1_fallback / v4_only
+    / refuse; explore never while failed closed; `load_heads` fails closed to DP off). G6 through `cost_probe._place`.
+    G7 DP rows are `role: learning`, never cohort (load + send). G8 template 0 until `exit_policy.XL_SIGNED_FOR_DP`.
+  Left to the serving / xl-v1 lanes: the heads object and artifact format, registering `<ARM>DP` rows, xl-v1's
+  template draw (must call `feasible` and `recheck`), flipping XL_SIGNED_FOR_DP after trading-safety re-verifies.
 - 2026-11-29 dp-v1 encoder `seq1-emb-v2` (card prereg-2026-11-29-deep-policy.md rev 2 steps 2a/2b, ADR 0113 C1/C2;
   outcome-free, 0 K): `goldbot/research/seq1_emb_v2.py` (the seq1-v1 trunk with 1m-1d tf channels, 2h refused, 1w in
   the 1d channel; gold + FX10 at every tf on A months and the B members at 1d/1w, from raw 1m minutes cut lazily;
