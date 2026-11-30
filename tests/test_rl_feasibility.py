@@ -1,0 +1,84 @@
+"""rl-v1 feasibility mask from the candidate row (quant review R2, card T1 and section 2: "Deterministic feasibility
+(stop distance <= d_cap, the min-lot arithmetic, the section 7c lot) is a mask, not a penalty").
+
+Every candidate is masked from its own row, whatever was decided: its stop against the d_cap its decision logged
+(`RiskGate.max_stop_distance`: the minimum-lot arithmetic at the account's risk), and the minimum lot against the
+section 7c lot. The block reason is kept as a cross-check: a reason that says mask where the row says feasible, or a
+take on a row that says infeasible, is flagged `mask_mismatch`. Before any decision logs a d_cap the reason decides
+(`feasibility_unlogged`)."""
+from __future__ import annotations
+
+import json
+
+import pandas as pd
+import pytest
+
+from goldbot.research import rl_reward
+from goldbot.research.rl_reward import Penalties
+from tests.test_rl_replay_targets import DAY, SETTLED, VARIANT
+from tests.test_rl_reward import BROKER, NOW, _candidate, _db, _replay, _score, _trade
+
+
+def _logged(db, cid: str, *, d_cap: float | None = None, min_lot: float | None = None,
+            lot_cap: float | None = None, f: float = 0.0) -> None:
+    assert rl_reward.record_decision(db, rl_reward.RlDecision(
+        candidate_id=cid, variant_id=VARIANT, account_id="icm-demo", broker=BROKER, arm_id="aRL", base_arm_id="a",
+        action="take" if f > 0 else "skip", f_a=f, served=False, explore=False, decided_utc=DAY, d_cap=d_cap,
+        min_lot=min_lot, lot_cap=lot_cap))
+
+
+def _flags(got, cid: str) -> set[str]:
+    return set(json.loads(got.loc[cid, "flags"]))
+
+
+def test_infeasible_candidate_is_masked_whether_or_not_a_take_was_proposed(tmp_path):
+    db = _db(tmp_path)
+    _candidate(db, "skip-wide", taken=False, blocked="control_thinned")      # no take proposed: no mask reason
+    _logged(db, "skip-wide", d_cap=4.0)                                       # 5.0 stop > 4.0
+    _candidate(db, "taken-wide")
+    _trade(db, "taken-wide")
+    _logged(db, "taken-wide", d_cap=4.0)
+    _candidate(db, "lot", taken=False, blocked="control_thinned")
+    _logged(db, "lot", d_cap=9.0, min_lot=0.1, lot_cap=0.01)                  # the section 7c lot
+    _candidate(db, "ok", taken=False, blocked="control_thinned")
+    _logged(db, "ok", d_cap=6.0)
+    for k, cid in enumerate(("skip-wide", "taken-wide", "lot", "ok")):
+        _replay(db, cid, -0.5, at=DAY + pd.Timedelta(minutes=k), barrier="time")
+    got = _score(db)
+    assert got.loc["skip-wide", "action"] == "masked" and pd.isna(got.loc["skip-wide", "reward"])
+    assert {"mask:stop_above_cap", "arm:a"} <= _flags(got, "skip-wide")
+    assert got.loc["taken-wide", "action"] == "taken" and pd.notna(got.loc["taken-wide", "reward"])  # it happened
+    assert {"mask:stop_above_cap", "mask_mismatch"} <= _flags(got, "taken-wide")
+    assert got.loc["lot", "action"] == "masked" and "mask:lot_cap_7c" in _flags(got, "lot")
+    assert got.loc["ok", "action"] == "skipped" and got.loc["ok", "reward"] == 0.0
+    rl_reward.score_replay(db, broker=BROKER, now=SETTLED, variant_id=VARIANT)
+    targets = set(rl_reward.read_replay_targets(db, broker=BROKER, variant_id=VARIANT)["candidate_id"])
+    assert targets == {"ok"}                                                   # no target for an infeasible one
+
+
+def test_a_mask_reason_the_row_contradicts_is_flagged_and_left_unscored(tmp_path):
+    db = _db(tmp_path)
+    _candidate(db, "said-mask", taken=False, blocked="stop_above_cap")
+    _logged(db, "said-mask", d_cap=6.0)                                       # the row says it fits
+    _replay(db, "said-mask", 0.2)
+    got = _score(db)
+    assert got.loc["said-mask", "action"] == "unclassified" and pd.isna(got.loc["said-mask", "reward"])
+    assert "mask_mismatch" in _flags(got, "said-mask")
+
+
+def test_without_a_logged_d_cap_the_block_reason_decides_the_stop_mask(tmp_path):
+    db = _db(tmp_path)
+    _candidate(db, "r-mask", taken=False, blocked="stop_above_cap")
+    _replay(db, "r-mask", 0.2)
+    got = _score(db, penalties=Penalties())
+    assert got.loc["r-mask", "action"] == "masked"
+    assert {"mask:stop_above_cap", "feasibility_unlogged"} <= _flags(got, "r-mask")
+    assert NOW is not None
+
+
+def test_the_row_mask_reads_the_stop_against_the_logged_d_cap():
+    assert rl_reward.feasibility_mask(stop_dist=5.0, d_cap=4.0, min_lot=None, lot_cap=None) == "stop_above_cap"
+    assert rl_reward.feasibility_mask(stop_dist=5.0, d_cap=5.0, min_lot=0.01, lot_cap=0.01) is None
+    assert rl_reward.feasibility_mask(stop_dist=5.0, d_cap=0.0, min_lot=None, lot_cap=None) == "stop_above_cap"
+    with pytest.raises(ValueError):
+        rl_reward.feasibility_mask(stop_dist=5.0, d_cap=None, min_lot=None, lot_cap=None)

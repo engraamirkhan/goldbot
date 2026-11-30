@@ -20,8 +20,11 @@ The rule, in R of the candidate's own stop distance (`exploration_obs.stop_dist`
   PAID swap only, never credited: the same net R as `exploration_obs.label_fill_r` (`exploration._observe`), so with
   every lambda 0 the reward reproduces it.
 * cap/RiskGate refusal: -c_cap for proposing it (`refused`: an explicit allowlist, REFUSED_REASONS). A
-  deterministic infeasibility (MASK_REASONS: stop above its cap, minimum-lot arithmetic) is `masked`: no reward, a
-  mask, flagged with its reason and arm. An operational block (OPERATIONAL_REASONS: stale, unread, the RL gate, the
+  deterministic infeasibility is `masked`: no reward, a mask, flagged with its reason and arm. The candidate's own
+  row decides, whatever was decided (quant R2, `mask_of`): its stop against the d_cap its decision logged
+  (`rl_decisions`, the minimum-lot arithmetic at the account's risk) and the minimum lot against the section 7c lot;
+  the block reason (MASK_REASONS) is the cross-check (`mask_mismatch`), and decides alone only while no d_cap is
+  logged (`feasibility_unlogged`). A masked candidate has no replay target. An operational block (OPERATIONAL_REASONS: stale, unread, the RL gate, the
   multi-sender cut, netting) is `skipped` at 0 and named. An unknown reason is `unclassified`, reward NULL.
 * skipped candidate: 0, and its r2 counterfactual (`read_obs(replay_version="r2").label_sim_r`, the replay under that
   broker's measured per-leg costs) is logged beside it, as on every other block. `skipped` is the policy's or its
@@ -190,6 +193,11 @@ class RlDecision(FrozenRecord):
     explore: bool
     mu: float | None = None
     decided_utc: UtcTimestamp
+    # quant R2: the candidate's feasibility as the decision saw it (None: not known): `RiskGate.max_stop_distance`
+    # (the minimum-lot arithmetic at the account's risk, USD/oz), the instrument's minimum lot and the section 7c lot
+    d_cap: float | None = Field(None, ge=0, allow_inf_nan=False)
+    min_lot: float | None = Field(None, gt=0, allow_inf_nan=False)
+    lot_cap: float | None = Field(None, gt=0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def _skip_is_f0(self) -> RlDecision:
@@ -326,6 +334,66 @@ def action_of(taken: bool, blocked_reason: str | None, *, arm_id: str) -> tuple[
     if klass == "refused":
         return "refused", ()
     return "unclassified", ("blocked_unclassified", f"blocked:{why}")
+
+
+# ------------------------------------------------------------------------------------------- feasibility (R2)
+LOT_CAP_MASK = "lot_cap_7c"     # the row's minimum lot above the section 7c lot
+
+
+def feasibility_mask(*, stop_dist: float, d_cap: float | None, min_lot: float | None,
+                     lot_cap: float | None) -> str | None:
+    """Quant R2: the candidate row's deterministic infeasibility: its stop beyond the logged d_cap
+    (`stop_above_cap`: the minimum-lot arithmetic at the account's risk) or the minimum lot above the section 7c lot
+    (LOT_CAP_MASK); None when feasible. An unknown d_cap is never read as feasible: the caller asks only with one."""
+    if d_cap is None:
+        raise ValueError("feasibility needs the logged d_cap")
+    if not float(stop_dist) <= float(d_cap) + 1e-9:
+        return "stop_above_cap"
+    if lot_cap is not None and min_lot is not None and float(min_lot) > float(lot_cap) + 1e-12:
+        return LOT_CAP_MASK
+    return None
+
+
+Logged = tuple[float | None, float | None, float | None]
+
+
+def logged_feasibility(db: Database, *, broker: str) -> dict[str, Logged]:
+    """Each candidate's (d_cap, min_lot, lot_cap) from its decisions on `broker` (the first that logged a d_cap)."""
+    with db.connection() as conn:
+        rows = conn.execute("SELECT candidate_id, d_cap, min_lot, lot_cap FROM rl_decisions WHERE broker = ? "
+                            "ORDER BY d_cap IS NULL, decided_ns", (broker,)).fetchall()
+    out: dict[str, Logged] = {}
+    for cid, d_cap, min_lot, lot_cap in rows:
+        out.setdefault(str(cid), (d_cap, min_lot, lot_cap))
+    return out
+
+
+class Mask(FrozenRecord):
+    """A candidate's mask verdict: `reason` (None: feasible), its flags, and `contradiction` when a mask block reason
+    is contradicted by the row (left unscored)."""
+    reason: str | None = None
+    flags: tuple[str, ...] = ()
+    contradiction: bool = False
+
+
+def mask_of(o: Mapping[Any, Any], logged: Mapping[str, Logged]) -> Mask:
+    """Quant R2: the row decides (`feasibility_mask` on the logged d_cap, whatever was decided); the block reason is
+    the cross-check. A take on an infeasible row, or a mask reason on a feasible one, is `mask_mismatch`; without a
+    logged d_cap a mask reason decides (`feasibility_unlogged`)."""
+    cid, arm, taken = str(o["candidate_id"]), str(o["arm_id"]), bool(o["taken"])
+    d_cap, min_lot, lot_cap = logged.get(cid, (None, None, None))
+    row = None if d_cap is None else feasibility_mask(stop_dist=float(o["stop_dist"]), d_cap=d_cap, min_lot=min_lot,
+                                                       lot_cap=lot_cap)
+    why = None if taken else str(o.get("blocked_reason") or "")
+    said = why is not None and classify(why) == "mask"
+    if row is not None:
+        extra = ("mask_mismatch",) if taken else ()
+        return Mask(reason=row, flags=(f"mask:{row}", f"arm:{arm}", *extra))
+    if said and d_cap is not None:
+        return Mask(flags=("mask_mismatch", f"blocked:{why}"), contradiction=True)
+    if said:
+        return Mask(reason=why, flags=(f"mask:{why}", f"arm:{arm}", "feasibility_unlogged"))
+    return Mask()
 
 
 # ------------------------------------------------------------------------------------------- a ledger row's reward
@@ -476,9 +544,15 @@ def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties 
     ledgers: dict[str, dict[str, ExplorationRecord]] = {}
     days: dict[tuple[str, pd.Timestamp], list[tuple[Mapping[Any, Any], ExplorationRecord, FillNet]]] = {}
     rows: list[PolicyReward] = []
+    logged = logged_feasibility(db, broker=broker)
+    masks: dict[str, Mask] = {}
     for o in obs.to_dict("records"):
         cid, account = str(o["candidate_id"]), str(o["account_id"])
+        masks[cid] = mk = mask_of(o, logged)
         action, flags = action_of(bool(o["taken"]), o.get("blocked_reason"), arm_id=str(o["arm_id"]))
+        if action != "taken":
+            action, flags = ("masked", mk.flags) if mk.reason is not None else \
+                ("unclassified", mk.flags) if mk.contradiction else (action, flags)
         if action == "taken":
             if account not in ledgers:
                 ledgers[account] = _ledger(db, account)
@@ -508,8 +582,8 @@ def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties 
                 continue
             s = trade_reward(rec, fn, penalties=pen, size_f=ON_POLICY_F,
                              drawdown_r=None if known is None else known[rec.client_order_id])
-            rows.append(_row(row, broker, variant_id, "taken", s, s.flags, _counterfactual(row),
-                             swap_missing="swap_missing" in s.flags))
+            rows.append(_row(row, broker, variant_id, "taken", s, (*s.flags, *masks[rec.client_order_id].flags),
+                             _counterfactual(row), swap_missing="swap_missing" in s.flags))
     written = sum(record_reward(db, r) for r in rows)
     if written:
         log.info("rl reward %s: %d rows written for broker %s", REWARD_VERSION, written, broker)
@@ -549,14 +623,15 @@ def _replay_legs(db: Database, ids: Sequence[str]) -> dict[str, tuple[float, flo
 
 
 _DECISION_COLS = ("candidate_id", "variant_id", "account_id", "broker", "arm_id", "base_arm_id", "action", "f_a",
-                  "served", "explore", "mu", "decided_ns", "written_ns")
+                  "served", "explore", "mu", "d_cap", "min_lot", "lot_cap", "decided_ns", "written_ns")
 
 
 def record_decision(db: Database, d: RlDecision) -> bool:
     """Append one variant's decision on a candidate; False when (candidate, variant) is already logged (the first
     record stands: a decision is never rewritten)."""
     vals = (d.candidate_id, d.variant_id, d.account_id, d.broker, d.arm_id, d.base_arm_id, d.action, float(d.f_a),
-            int(d.served), int(d.explore), _finite(d.mu), int(d.decided_utc.value), now_ns())
+            int(d.served), int(d.explore), _finite(d.mu), d.d_cap, d.min_lot, d.lot_cap, int(d.decided_utc.value),
+            now_ns())
     with db.write() as conn:
         return conn.execute(f"INSERT OR IGNORE INTO rl_decisions ({', '.join(_DECISION_COLS)}) "
                             f"VALUES ({', '.join('?' * len(_DECISION_COLS))})", vals).rowcount == 1
@@ -604,8 +679,9 @@ def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestam
     obs = every[every["label_sim_r"].notna() & every["label_exit_utc"].notna()]
     if obs.empty:
         return 0
-    feasible = [bool(t) or classify(str(b)) != "mask" for t, b in zip(obs["taken"], obs["blocked_reason"], strict=True)]
-    obs = obs[feasible]                                         # a masked action did not exist: no target, no path
+    logged = logged_feasibility(db, broker=broker)
+    feasible = [mask_of(o, logged).reason is None for o in obs.to_dict("records")]
+    obs = obs[feasible]                                         # a masked action did not exist: no target
     legs = _replay_legs(db, obs["candidate_id"].astype(str).tolist())
     with db.connection() as conn:
         done = {(str(r[0]), float(r[1])) for r in conn.execute(

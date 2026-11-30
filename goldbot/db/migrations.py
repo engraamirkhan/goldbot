@@ -1106,6 +1106,9 @@ AUX: tuple[Migration, ...] = (
                served INTEGER NOT NULL CHECK (served IN (0, 1)),
                explore INTEGER NOT NULL CHECK (explore IN (0, 1)),
                mu REAL,
+               d_cap REAL CHECK (d_cap IS NULL OR d_cap >= 0),
+               min_lot REAL CHECK (min_lot IS NULL OR min_lot > 0),
+               lot_cap REAL CHECK (lot_cap IS NULL OR lot_cap > 0),
                decided_ns INTEGER NOT NULL,
                written_ns INTEGER NOT NULL,
                PRIMARY KEY (candidate_id, variant_id)
