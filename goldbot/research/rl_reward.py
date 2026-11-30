@@ -115,17 +115,18 @@ SKIP_REASONS: frozenset[str] = frozenset({
     "control_thinned", "replay_only", "stop_lt_floor", "spread_wide", "no_next_box", "har_low_range"})
 SKIP_PREFIXES: tuple[str, ...] = ("model_gate:", "dp_fallback:", "dp_rejected:")
 # operational (0, flagged `blocked:<reason>`): the engine could not or would not propose (stale, unsettled, retired,
-# unread state, fail-closed unknowns, pre-registered kill windows, the bracket check), the RL gate, the multi-sender
-# cut and the netting refusals (quant M3 addendum): nothing a cap judged, so never charged c_cap
+# unread state, fail-closed unknowns, the bracket check), the RL gate, the one-order-per-candidate claim (a later
+# sender refused by a claim or an undecided higher sender, an unreadable claim: engine/exit_policy.py) and the family
+# netting refusal (quant M3 addendum, trading-safety M1): nothing a cap judged, so never charged c_cap
 OPERATIONAL_REASONS: frozenset[str] = frozenset({
     "stale", "order_unsettled", "arm_retired", "book_warming", "duplicate", "arm_status_unread",
     "stop_exit_read_unread", "hold_elapsed", "learning_unread", "cohort_unread", "cost_suspended", "cap_unknown",
     "loss_unknown", "open_risk_unknown", "probe_loss_unknown", "not_auto", "gate_unsupported", "stop_move_failed",
     "registry_unverified", "not_demo", "bracket_void", "broker_bar_late", "group_unknown", "group_closed",
     "add_stop_through_price", "positions_unknown", "thin_cell_complete", "har_unavailable", "family_netting_second_order",
-    "dp_netting_second_order", "dp_pair", "rl_ledger_unread", "deep_policy_off", "deep_policy_not_demo"})
-OPERATIONAL_PREFIXES: tuple[str, ...] = ("rl_gate:", "candidate_claimed:", "refusal_error:", "bracket_late:",
-                                         "bracket_unreadable:", "bracket_mismatch:")
+    "candidate_claim_unreadable", "rl_ledger_unread", "deep_policy_off", "deep_policy_not_demo"})
+OPERATIONAL_PREFIXES: tuple[str, ...] = ("rl_gate:", "candidate_claimed:", "candidate_higher_undecided:",
+                                         "refusal_error:", "bracket_late:", "bracket_unreadable:", "bracket_mismatch:")
 # mask (no reward, flagged `mask:<reason>` and `arm:<arm>`; card T1): deterministic infeasibility, the action did not
 # exist: a stop above its cap (d_cap), the minimum-lot arithmetic, the sec. 7c lot. Counted by the report per
 # (account, arm), never a penalty
@@ -143,7 +144,8 @@ MASK_REASONS: frozenset[str] = frozenset({
 REFUSED_REASONS: frozenset[str] = frozenset({
     # exploration caps and rooms (engine/exploration.py `_send`, exploration_budget, exploration_cohort)
     "global_cap", "probe_slot", "pot_slots", "arm_max_open", "learning_slots", "weekend_hold", "same_side", "arm_cap",
-    "arm_runaway", "arm_budget", "budget", "pot", "learning_loss_cap", "paused_dd", "cohort_max_open",
+    "arm_runaway", "family_runaway", "arm_budget", "budget", "pot", "learning_loss_cap", "paused_dd",
+    "cohort_max_open",
     "cohort_daily_entries", "cohort_hourly_entries", "cohort_loss_cap", "cohort_week_cap", "daily_entries",
     "hourly_entries", "session_entries", "thin_controls", "scalp_day_cap",
     # the RiskGate

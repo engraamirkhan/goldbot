@@ -14,7 +14,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from goldbot.engine import entry_refusals, long_bars, shadow_scoring
+from goldbot.engine import entry_refusals, exit_policy, long_bars, shadow_scoring
 from goldbot.engine.exploration import BROKER_BAR_LATE
 from goldbot.research import arm_rules, arm_rules_redbox, arm_rules_scalp, rl_reward
 from goldbot.research.rl_reward import Penalties
@@ -164,7 +164,7 @@ def test_the_classes_do_not_overlap_and_refused_is_an_explicit_allowlist():
 
 @pytest.mark.parametrize("reason", ["rl_gate:kill_unread", "rl_gate:nonfinite", "rl_gate:stale",
                                     "candidate_claimed:icm-demo", "family_netting_second_order",
-                                    "dp_netting_second_order", "dp_pair", "open_risk_unknown", "rl_ledger_unread"])
+                                    "open_risk_unknown", "rl_ledger_unread"])
 def test_rl_gate_and_multi_sender_and_netting_blocks_are_operational_and_score_zero(reason):
     assert rl_reward.classify(reason) == "operational"
     action, flags = rl_reward.action_of(False, reason, arm_id="a")
@@ -198,3 +198,14 @@ def test_scored_blocks_by_class(tmp_path):
     assert "blocked_unclassified" in flags["b-new"]
     assert all(got.loc[c, "counterfactual"] == pytest.approx(0.4) for c in cases)    # logged on every class
     assert set(got.index) == set(cases) and BROKER
+
+
+def test_the_candidate_claim_and_family_room_codes_are_classified():
+    """Trading-safety M1 on the candidate claim (engine/exit_policy.py constants, emitted by the one-order-per-candidate
+    claim and the family room): a later sender refused by a claim or an undecided higher sender, and an unreadable
+    claim, are operational; the family's netting refusal is operational; the family room is a refusal."""
+    assert rl_reward.classify(exit_policy.CLAIMED + "RBR15") == "operational"
+    assert rl_reward.classify(exit_policy.UNDECIDED + "RBR15DP") == "operational"
+    assert rl_reward.classify(exit_policy.CLAIM_UNREADABLE) == "operational"
+    assert rl_reward.classify(exit_policy.FAMILY_NETTING) == "operational"
+    assert rl_reward.classify(exit_policy.FAMILY_ROOM) == "refused"
