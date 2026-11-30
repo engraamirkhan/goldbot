@@ -1057,7 +1057,7 @@ AUX: tuple[Migration, ...] = (
                account_id TEXT NOT NULL,
                broker TEXT NOT NULL,
                variant_id TEXT,
-               action TEXT NOT NULL CHECK (action IN ('taken', 'refused', 'skipped')),
+               action TEXT NOT NULL CHECK (action IN ('taken', 'refused', 'skipped', 'masked', 'unclassified')),
                reward REAL,
                components TEXT NOT NULL CHECK (json_valid(components)),
                counterfactual REAL,

@@ -19,11 +19,13 @@ The rule, in R of the candidate's own stop distance (`exploration_obs.stop_dist`
   (`exploration_trades.commission` / `.swap`, account currency, at the order's fx and contract size). Swap is the
   PAID swap only, never credited: the same net R as `exploration_obs.label_fill_r` (`exploration._observe`), so with
   every lambda 0 the reward reproduces it.
-* cap/RiskGate refusal: -c_cap for proposing it (`refused`: any block that is not the policy's own choice and not
-  operational).
+* cap/RiskGate refusal: -c_cap for proposing it (`refused`: an explicit allowlist, REFUSED_REASONS). A
+  deterministic infeasibility (MASK_REASONS: stop above its cap, minimum-lot arithmetic) is `masked`: no reward, a
+  mask, flagged with its reason and arm. An operational block (OPERATIONAL_REASONS: stale, unread, the RL gate, the
+  multi-sender cut, netting) is `skipped` at 0 and named. An unknown reason is `unclassified`, reward NULL.
 * skipped candidate: 0, and its r2 counterfactual (`read_obs(replay_version="r2").label_sim_r`, the replay under that
-  broker's measured per-leg costs) is logged beside it. `skipped` is the policy's own choice (SKIP_REASONS, a model
-  gate) or an operational block that proposed nothing a cap could refuse (OPERATIONAL_REASONS).
+  broker's measured per-leg costs) is logged beside it, as on every other block. `skipped` is the policy's or its
+  rule's own choice (SKIP_REASONS, a model gate) or an operational block.
 * unreadable fill P&L (no broker P&L, fill or exit price): the loss at the stop plus the round trip, -1 -
   cost / stop_loss, both the row's own figures at send (the engine's measured round trip and its loss at the gate's
   stop, account currency). Neither penalty is added to that imputation.
@@ -75,15 +77,65 @@ DAY_SETTLE = pd.Timedelta(hours=1)     # a UTC risk day's taken trades are score
 # a skipped or refused candidate is written once its r2 counterfactual resolves, or after this long without one
 LABEL_WAIT = pd.Timedelta(days=7)
 
-Action = Literal["taken", "refused", "skipped"]
-# the policy's own "not this one" (engine/exploration.py: a control's admission draw, a replay-only control) and any
-# model-gate refusal (shadow_scoring.GATE_REFUSAL): skipped, never a cap refusal
-SKIP_REASONS: frozenset[str] = frozenset({"control_thinned", "replay_only"})
-SKIP_PREFIXES: tuple[str, ...] = ("model_gate:",)
-# blocks that proposed nothing a cap could refuse (too late, an order still settling, a retired arm, a warming book,
-# a duplicate): skipped with the reason in the flags, never charged c_cap
-OPERATIONAL_REASONS: frozenset[str] = frozenset({"stale", "order_unsettled", "arm_retired", "book_warming",
-                                                 "duplicate"})
+Action = Literal["taken", "refused", "skipped", "masked", "unclassified"]
+Klass = Literal["skip", "operational", "mask", "refused", "unclassified"]
+# Every blocked reason is in exactly one class (quant review M3, card T1); tests/test_rl_reward_actions.py reads every
+# reason the engine can record and fails on one no class names. A gate decision joining several reasons
+# (`cost_probe._place`: ",".join(gd.reasons)) takes the first class of its tokens in CLASS_ORDER.
+#
+# skip (0): the policy's or its rule's own "not this one": a control's admission draw, a replay-only control, the
+# rule's stop band and its own screens (arm_rules), any model or deep-policy gate (prefixes).
+SKIP_REASONS: frozenset[str] = frozenset({
+    "control_thinned", "replay_only", "stop_lt_floor", "spread_wide", "no_next_box"})
+SKIP_PREFIXES: tuple[str, ...] = ("model_gate:", "dp_fallback:", "dp_rejected:")
+# operational (0, flagged `blocked:<reason>`): the engine could not or would not propose (stale, unsettled, retired,
+# unread state, fail-closed unknowns, pre-registered kill windows, the bracket check), the RL gate, the multi-sender
+# cut and the netting refusals (quant M3 addendum): nothing a cap judged, so never charged c_cap
+OPERATIONAL_REASONS: frozenset[str] = frozenset({
+    "stale", "order_unsettled", "arm_retired", "book_warming", "duplicate", "arm_status_unread",
+    "stop_exit_read_unread", "hold_elapsed", "learning_unread", "cohort_unread", "cost_suspended", "cap_unknown",
+    "loss_unknown", "open_risk_unknown", "probe_loss_unknown", "not_auto", "gate_unsupported", "stop_move_failed",
+    "registry_unverified", "not_demo", "bracket_void", "broker_bar_late", "weekend", "group_unknown", "group_closed",
+    "add_stop_through_price", "positions_unknown", "thin_cell_complete", "window_0207", "f1_pit", "asia_5m",
+    "learning_icm_only", "har_unavailable", "har_low_range", "family_netting_second_order",
+    "dp_netting_second_order", "dp_pair", "rl_ledger_unread", "deep_policy_off", "deep_policy_not_demo"})
+OPERATIONAL_PREFIXES: tuple[str, ...] = ("rl_gate:", "candidate_claimed:", "refusal_error:", "bracket_late:",
+                                         "bracket_unreadable:", "bracket_mismatch:")
+# mask (no reward, flagged `mask:<reason>` and `arm:<arm>`; card T1): deterministic infeasibility, the action did not
+# exist: a stop above its cap (d_cap), the minimum-lot arithmetic, the sec. 7c lot. Counted by the report per
+# (account, arm), never a penalty
+MASK_REASONS: frozenset[str] = frozenset({
+    "stop_gt_cap", "stop_above_cap", "dp_stop_above_cap", "native_stop_above_cap", "probe_loss_above_cap",
+    "cost_measurement_stop_above_cap", "pilot_stop_above_cap", "pilot_trade_risk_above_cap", "above_minimum_lot",
+    "min_lot_exceeds_risk", "invalid_volume", "exploration_not_min_lot", "learning_probe_not_min_lot"})
+# refused (-c_cap): the explicit allowlist of the exploration caps (slots, budgets, rooms, loss caps, the daily entry
+# budget, the cohort's caps, the pause) and the RiskGate's reasons (risk/gate.py and the book check, engine/books.py)
+REFUSED_REASONS: frozenset[str] = frozenset({
+    # exploration caps and rooms (engine/exploration.py `_send`, exploration_budget, exploration_cohort)
+    "global_cap", "probe_slot", "pot_slots", "arm_max_open", "learning_slots", "weekend_hold", "same_side", "arm_cap",
+    "arm_runaway", "arm_budget", "budget", "pot", "learning_loss_cap", "paused_dd", "cohort_max_open",
+    "cohort_daily_entries", "cohort_hourly_entries", "cohort_loss_cap", "cohort_week_cap", "daily_entries",
+    "hourly_entries", "session_entries", "thin_controls", "scalp_day_cap",
+    # the RiskGate
+    "account_class_unknown", "account_disabled", "bridge_incompatible", "calendar_unavailable", "capacity_ceiling",
+    "cost_measurement_budget", "cost_measurement_hold", "cost_measurement_terminal_not_demo", "daily_cap",
+    "data_quality_error", "data_recovering", "day_start_unknown", "demo_equity_floor", "demo_margin_floor",
+    "drawdown_halt", "drift_system_halt", "equity_unconfirmed", "exploration_arm_cap", "exploration_arm_unregistered",
+    "exploration_growth_lots", "exploration_not_demo", "exploration_terminal_not_demo", "exposure_unknown",
+    "fx_conversion_unavailable", "heat_cap", "holiday_thin", "instrument_terms_missing", "invalid_state",
+    "learning_probe_not_demo", "margin_level_floor", "market_closed", "max_positions", "negative_ev",
+    "negative_gross_edge", "news_blackout", "owner_halt", "pilot_lot_unavailable", "pilot_record_unknown",
+    "pilot_signal_only", "pilot_stop", "pilot_stop_projected", "pilot_timeframe", "pilot_trade_limit",
+    "reopen_window", "rm_daily_projected", "rm_daily_stop", "rm_day_start_unknown", "rm_drawdown_halt", "rollover",
+    "same_direction_cap", "server_clock_mismatch", "spread_over_stop", "spread_too_wide", "stale_data",
+    "standard_account_15m", "standard_account_edge", "supervisor_halt", "target_below_cost_floor",
+    "terminal_account_changed", "throttle_entry_rate", "throttle_loss_streak", "throttle_unknown", "tick_error",
+    "tick_from_future", "tier2_blackout", "time_exit_ev_unsupported", "unconfirmed_order_pending", "weekly_cap",
+    # the book check (engine/books.py)
+    "account_notional_cap", "spread_cap_missing", "symbol_mismatch"})
+REFUSED_PREFIXES: tuple[str, ...] = ("invalid:",)       # the gate's invalid:<field>
+# a joined decision's class: unknown first (never guessed), then infeasible, then a real refusal
+CLASS_ORDER: tuple[Klass, ...] = ("unclassified", "mask", "refused", "operational", "skip")
 
 
 class Penalties(FrozenRecord):
@@ -170,6 +222,9 @@ def refused_reward(penalties: Penalties) -> Scored:
     return Scored(reward=-penalties.cap, components={"cap_r": -penalties.cap})
 
 
+_NO_REWARD = Scored(reward=None, components={})          # a mask or an unclassified block: never a 0
+
+
 def skipped_reward() -> Scored:
     """A candidate the policy (or an operational block) did not take: 0; its counterfactual is logged beside it."""
     return Scored(reward=0.0, components={})
@@ -189,16 +244,40 @@ def unreadable_reward(round_trip_r: float, *, size_f: float = 1.0, drawdown_r: f
     return Scored(reward=size_f * (-1.0 - float(round_trip_r)) - pen.drawdown * dd, components=comp, flags=flags)
 
 
-def action_of(taken: bool, blocked_reason: str | None) -> tuple[Action, tuple[str, ...]]:
-    """A candidate's action and the flag naming an operational block."""
+_CLASSES: tuple[tuple[frozenset[str], tuple[str, ...], Klass], ...] = (
+    (SKIP_REASONS, SKIP_PREFIXES, "skip"), (OPERATIONAL_REASONS, OPERATIONAL_PREFIXES, "operational"),
+    (MASK_REASONS, (), "mask"), (REFUSED_REASONS, REFUSED_PREFIXES, "refused"))
+
+
+def _token_class(why: str) -> Klass:
+    for names, prefixes, klass in _CLASSES:
+        if why in names or why.startswith(prefixes):
+            return klass
+    return "unclassified"
+
+
+def classify(blocked_reason: str) -> Klass:
+    """A blocked reason's class (module constants); a joined gate decision by its first class in CLASS_ORDER."""
+    got = {_token_class(t.strip()) for t in str(blocked_reason).split(",")}
+    return next(k for k in CLASS_ORDER if k in got)
+
+
+def action_of(taken: bool, blocked_reason: str | None, *, arm_id: str) -> tuple[Action, tuple[str, ...]]:
+    """A candidate's action and the flags naming its block: an operational block `blocked:<reason>`, a mask
+    `mask:<reason>` and `arm:<arm>`, an unknown reason `blocked_unclassified` and `blocked:<reason>`."""
     if taken:
         return "taken", ()
     why = str(blocked_reason or "")
-    if why in SKIP_REASONS or why.startswith(SKIP_PREFIXES):
+    klass = classify(why)
+    if klass == "skip":
         return "skipped", ()
-    if why in OPERATIONAL_REASONS:
+    if klass == "operational":
         return "skipped", (f"blocked:{why}",)
-    return "refused", ()
+    if klass == "mask":
+        return "masked", (f"mask:{why}", f"arm:{arm_id}")
+    if klass == "refused":
+        return "refused", ()
+    return "unclassified", ("blocked_unclassified", f"blocked:{why}")
 
 
 # ------------------------------------------------------------------------------------------- a ledger row's reward
@@ -351,7 +430,7 @@ def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties 
     rows: list[PolicyReward] = []
     for o in obs.to_dict("records"):
         cid, account = str(o["candidate_id"]), str(o["account_id"])
-        action, flags = action_of(bool(o["taken"]), o.get("blocked_reason"))
+        action, flags = action_of(bool(o["taken"]), o.get("blocked_reason"), arm_id=str(o["arm_id"]))
         if action == "taken":
             if account not in ledgers:
                 ledgers[account] = _ledger(db, account)
@@ -367,7 +446,7 @@ def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties 
         cf = _counterfactual(o)
         if cf is None and now - pd.Timestamp(o["decision_utc"]) < LABEL_WAIT:
             continue
-        s = skipped_reward() if action == "skipped" else refused_reward(pen)
+        s = {"skipped": skipped_reward(), "refused": refused_reward(pen)}.get(action, _NO_REWARD)
         rows.append(_row(o, broker, variant_id, action, s, (*s.flags, *flags), cf, swap_missing=False))
     for (_, day), members in days.items():
         if now < pd.Timestamp(day, tz="UTC") + pd.Timedelta(days=1) + DAY_SETTLE:
