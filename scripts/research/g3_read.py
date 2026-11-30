@@ -272,7 +272,11 @@ def code_dirty() -> str | None:
 
 def code_drift(base: str) -> str | None:
     """None when CODE_PATHS (goldbot/, config/, this script, uv.lock, pyproject.toml) at HEAD, committed and in the
-    working tree, equal the snapshot's git head `base`: the verdict runs the code the snapshot ran (quant R2)."""
+    working tree, equal the snapshot's git head `base`: the verdict runs the code the snapshot ran (quant R2).
+    `base` comes from the snapshot JSON: only a full 40-hex sha reaches git (security 2026-11-30: an option-shaped
+    value such as `--output=<path>` would write a file and compare HEAD with itself)."""
+    if not re.fullmatch(r"[0-9a-f]{40}", base or ""):
+        return f"snapshot head {base[:12]!r} is not a full commit sha: cannot compare"
     try:
         diff = _git(REPO_ROOT, "diff", "--quiet", base, "HEAD", "--", *CODE_PATHS)
     except (OSError, subprocess.SubprocessError) as exc:

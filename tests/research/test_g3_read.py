@@ -453,6 +453,16 @@ def test_code_drift_from_the_snapshot_head_in_goldbot_config_or_the_script_is_re
     assert g3.code_drift("0" * 40) is not None                                # an unknown head refuses too
 
 
+def test_a_snapshot_head_that_is_not_a_full_sha_is_refused_and_git_never_sees_it(tmp_path, monkeypatch):
+    """Security 2026-11-30: `git_head` comes from the snapshot JSON; an option-shaped value (`--output=<path>`) would
+    make `git diff` write a file and compare HEAD with itself. Only a 40-hex sha reaches git."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(g3, "_git", lambda *a, **k: (_ for _ in ()).throw(AssertionError("git called")))
+    for bad in ("--output=x", "HEAD", "abc123", "0" * 39, "G" * 40, ""):
+        assert "not a full commit sha" in str(g3.code_drift(bad))
+    assert not (tmp_path / "x").exists()
+
+
 def test_a_frozen_copy_opens_from_a_read_only_directory(db, tmp_path):
     _populate(db, days=1)
     frozen = tmp_path / "frozen"
