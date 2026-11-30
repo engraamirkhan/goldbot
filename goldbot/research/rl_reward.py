@@ -6,7 +6,7 @@ brokers").
 The rule, in R of the candidate's own stop distance (`exploration_obs.stop_dist`):
 
 * taken trade: r = net R = gross - spread - commission - slippage (that broker's measured cost) - swap
-                 - lambda_os x max(0, -r - 1)                                   (the loss beyond the stop)
+                 - lambda_os x max(0, -gross - 1) on a stop exit     (the gross gap through the stop, H3(a))
                  - lambda_dd x (the trade's share of the day's drawdown beyond 1 % of balance).
   Gross, spread and slippage come together from the broker's fill prices (`fill_r`: the spread and slippage the
   account really paid are inside them, charged once); commission and swap from the broker's deals
@@ -109,9 +109,10 @@ class PolicyReward(FrozenRecord):
 
 
 # ------------------------------------------------------------------------------------------- the rule
-def overshoot_r(net_r: float) -> float:
-    """The loss beyond the stop, in R: max(0, -r - 1)."""
-    return max(0.0, -float(net_r) - 1.0)
+def overshoot_r(gross_r: float) -> float:
+    """The gap through the stop, in R: max(0, -gross - 1), on the GROSS R of a stop exit (the fill against its level,
+    before commission and swap; quant H3(a)). Costs are never overshoot."""
+    return max(0.0, -float(gross_r) - 1.0)
 
 
 def drawdown_share_r(*, trade_pnl: float, day_loss: float, day_drawdown: float, balance: float,
@@ -126,10 +127,11 @@ def drawdown_share_r(*, trade_pnl: float, day_loss: float, day_drawdown: float, 
 
 
 def taken_reward(*, fill_r: float, commission_r: float, swap_r: float | None, drawdown_r: float | None,
-                 penalties: Penalties) -> Scored:
+                 stopped: bool, penalties: Penalties) -> Scored:
     """A taken trade's reward (module docstring) from its terms in R: `fill_r` from the broker's fill prices (spread
     and slippage inside them), `commission_r` and `swap_r` (paid, >= 0; None: missing) beside them; `drawdown_r` from
-    `drawdown_share_r` (None: unknown, which leaves the reward NULL only while lambda_dd is not 0)."""
+    `drawdown_share_r` (None: unknown, which leaves the reward NULL only while lambda_dd is not 0). The overshoot is
+    `overshoot_r(fill_r)` on a stop exit (`stopped`), else 0."""
     comp: dict[str, float | None] = {"fill_r": fill_r, "commission_r": commission_r, "swap_r": swap_r,
                                      "lambda_os": penalties.overshoot, "lambda_dd": penalties.drawdown}
     flags: list[str] = []
@@ -138,7 +140,7 @@ def taken_reward(*, fill_r: float, commission_r: float, swap_r: float | None, dr
         comp.update(net_r=None, overshoot_r=None, drawdown_r=drawdown_r)
         return Scored(reward=None, components=comp, flags=tuple(flags))
     net = fill_r - commission_r - swap_r
-    over = overshoot_r(net)
+    over = overshoot_r(fill_r) if stopped else 0.0
     comp.update(net_r=net, overshoot_r=over, drawdown_r=drawdown_r)
     if drawdown_r is None:
         flags.append("drawdown_unknown")
@@ -251,7 +253,7 @@ def trade_reward(rec: ExplorationRecord, *, side: int, stop_dist: float, penalti
     if fn.fill_r is None or fn.commission_r is None:
         return Scored(reward=None, components={}, flags=fn.flags)
     s = taken_reward(fill_r=fn.fill_r, commission_r=fn.commission_r, swap_r=fn.swap_r, drawdown_r=drawdown_r,
-                     penalties=penalties)
+                     stopped=rec.exit_reason == "stop", penalties=penalties)
     flags = [f for f in s.flags if f != "swap_missing"]
     return s.model_copy(update={"flags": (*fn.flags, *flags, *(("censored",) if rec.censored else ()))})
 

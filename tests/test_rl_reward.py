@@ -96,7 +96,7 @@ def test_the_overshoot_penalty_is_zero_inside_the_stop_and_grows_monotonically_w
 def test_a_larger_overshoot_lambda_never_raises_a_taken_reward_and_lowers_one_beyond_the_stop():
     def reward(lam: float, exit_px: float) -> float:
         s = rl_reward.taken_reward(fill_r=exit_px - 100.0, commission_r=0.0, swap_r=0.0, drawdown_r=0.0,
-                                   penalties=Penalties(overshoot=lam))
+                                   stopped=True, penalties=Penalties(overshoot=lam))
         assert s.reward is not None
         return s.reward
     beyond = [reward(lam, 98.5) for lam in (0.0, 0.5, 1.0, 2.0)]                   # net -1.5 R: 0.5 R beyond
@@ -104,6 +104,30 @@ def test_a_larger_overshoot_lambda_never_raises_a_taken_reward_and_lowers_one_be
     assert [reward(lam, 100.5) for lam in (0.0, 2.0)] == pytest.approx([0.5, 0.5])  # a winner pays nothing
     deeper = [reward(1.0, x) for x in (99.5, 99.0, 98.8, 98.0)]
     assert all(a > b for a, b in zip(deeper, deeper[1:], strict=False))
+
+
+def test_a_stop_exit_at_the_stop_price_has_zero_overshoot_whatever_its_costs():
+    """Quant H3(a): the overshoot is the GROSS gap through the stop (the fill against the level, before commission
+    and swap), and only on a stop exit: costs that take a stopped trade's net below -1 R are not overshoot."""
+    pen = Penalties(overshoot=1.0)
+    at_level = rl_reward.taken_reward(fill_r=-1.0, commission_r=0.3, swap_r=0.2, drawdown_r=0.0, stopped=True,
+                                      penalties=pen)
+    assert at_level.components["overshoot_r"] == 0.0 and at_level.reward == pytest.approx(-1.5)
+    gapped = rl_reward.taken_reward(fill_r=-1.4, commission_r=0.3, swap_r=0.2, drawdown_r=0.0, stopped=True,
+                                    penalties=pen)
+    assert gapped.components["overshoot_r"] == pytest.approx(0.4) and gapped.reward == pytest.approx(-1.9 - 0.4)
+    timed = rl_reward.taken_reward(fill_r=-1.4, commission_r=0.3, swap_r=0.2, drawdown_r=0.0, stopped=False,
+                                   penalties=pen)
+    assert timed.components["overshoot_r"] == 0.0 and timed.reward == pytest.approx(-1.9)   # not a stop exit
+
+
+def test_a_scored_stop_exit_through_its_level_pays_the_gross_gap_and_a_target_exit_pays_none(tmp_path):
+    db = _db(tmp_path)
+    _candidate(db, "t-gap")
+    _trade(db, "t-gap", exit_px=2894.0)                       # 6.0 through a 5.0 stop: 0.2 R gross beyond it
+    got = _score(db, penalties=Penalties(overshoot=1.0))
+    comp = json.loads(got.loc["t-gap", "components"])
+    assert comp["overshoot_r"] == pytest.approx(0.2) and got.loc["t-gap", "reward"] == pytest.approx(comp["net_r"] - 0.2)
 
 
 def test_the_drawdown_term_is_the_trades_share_of_the_days_drawdown_beyond_one_percent_of_balance():
@@ -114,7 +138,7 @@ def test_the_drawdown_term_is_the_trades_share_of_the_days_drawdown_beyond_one_p
                                       risk_money=5.0) == 0.0                     # inside the 1 %
     assert rl_reward.drawdown_share_r(trade_pnl=4.0, day_loss=12.0, day_drawdown=25.0, balance=1000.0,
                                       risk_money=5.0) == 0.0                     # a winner shares none of it
-    s = rl_reward.taken_reward(fill_r=-1.0, commission_r=0.0, swap_r=0.0, drawdown_r=1.5,
+    s = rl_reward.taken_reward(fill_r=-1.0, commission_r=0.0, swap_r=0.0, drawdown_r=1.5, stopped=True,
                                penalties=Penalties(drawdown=0.4))
     assert s.reward == pytest.approx(-1.0 - 0.4 * 1.5)
 
@@ -131,7 +155,8 @@ def test_an_unreadable_fill_scores_the_loss_at_the_stop_plus_the_round_trip():
 
 
 def test_a_missing_swap_without_the_brokers_rate_leaves_the_reward_null_and_flagged_never_zero():
-    s = rl_reward.taken_reward(fill_r=1.0, commission_r=0.0, swap_r=None, drawdown_r=0.0, penalties=Penalties())
+    s = rl_reward.taken_reward(fill_r=1.0, commission_r=0.0, swap_r=None, drawdown_r=0.0, stopped=False,
+                               penalties=Penalties())
     assert s.reward is None and "swap_missing" in s.flags and s.components["swap_r"] is None
 
 
