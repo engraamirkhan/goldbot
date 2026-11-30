@@ -315,14 +315,25 @@ def sr_models(con: sqlite3.Connection) -> dict[str, pd.Timestamp]:
 
 def gating_sr_models(con: sqlite3.Connection) -> dict[str, pd.Timestamp]:
     """{model_version: activation} of the shadow/active self-retrain models whose spec may gate demo entries
-    (`shadow_scoring.GATE_SPECS`): model_watch must cover each (its rollback)."""
-    from goldbot.engine.shadow_scoring import GATE_SPECS
+    (`shadow_scoring.GATE_SPECS`): model_watch must cover each (its rollback). sr-v4 (prereg rev 7 (9): "watch_served
+    never reads sr-v4"): only its filters of an arm SR_V4_GATED binds may gate, and their coverage is the sr-v4 guard
+    (`sr_v4_inputs.guard_ready`: the fail-closed gate's tables, where the H-v0 harm watch suspends it). With the guard
+    they are covered and not listed; without it they are listed, and model_watch, which skips them, leaves them
+    uncovered (FAIL)."""
+    from goldbot.engine.shadow_scoring import GATE_SPECS, SR_V4, SR_V4_GATED
+    from goldbot.engine.sr_v4_inputs import guard_ready
     if not _has_table(con, "self_retrain_models") or not GATE_SPECS:
         return {}
     q = ", ".join("?" for _ in WATCH_STATUSES)
-    s = ", ".join("?" for _ in GATE_SPECS)
+    specs = sorted(GATE_SPECS - {SR_V4})
+    s = ", ".join("?" for _ in specs)
     rows = con.execute(f"SELECT model_version, activation_ns FROM self_retrain_models WHERE status IN ({q}) "
-                       f"AND spec_version IN ({s})", (*WATCH_STATUSES, *sorted(GATE_SPECS))).fetchall()
+                       f"AND spec_version IN ({s})", (*WATCH_STATUSES, *specs)).fetchall() if specs else []
+    bound = sorted({arm for _, arm in SR_V4_GATED})
+    if SR_V4 in GATE_SPECS and bound and not guard_ready(con):
+        a = ", ".join("?" for _ in bound)
+        rows += con.execute(f"SELECT model_version, activation_ns FROM self_retrain_models WHERE status IN ({q}) "
+                            f"AND spec_version = ? AND arm_id IN ({a})", (*WATCH_STATUSES, SR_V4, *bound)).fetchall()
     return {str(v): pd.Timestamp(int(a), unit="ns", tz="UTC") for v, a in rows}
 
 

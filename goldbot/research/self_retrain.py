@@ -202,6 +202,18 @@ class LogitModel(FrozenRecord):
         z = (m - np.asarray(self.means)) / np.asarray(self.scales)
         return float((1.0 / (1.0 + np.exp(-(z @ np.asarray(self.coef) + self.intercept))))[0])
 
+    def margin_row(self, x: np.ndarray) -> float:
+        """The linear predictor of one `design_row` vector, z·coef + intercept, with `score_row`'s operations (so
+        `score_row` is σ of it). For an sr-v4 export (`sr_v4.export`) it is ĝ, the trainer's
+        `OffsetModel.predict_gross`: the Phase B gate keeps on ĝ − cost(x), never on logit(σ(ĝ)) (signed design
+        2026-11-30)."""
+        if self.inputs != INPUTS:
+            raise ValueError("margin_row needs a model on the frozen INPUTS")
+        m = x.reshape(1, -1)
+        m = np.where(np.isfinite(m), m, np.asarray(self.medians))
+        z = (m - np.asarray(self.means)) / np.asarray(self.scales)
+        return float((z @ np.asarray(self.coef) + self.intercept)[0])
+
     def keep(self, X: pd.DataFrame) -> np.ndarray:
         return self.score(X) >= self.tau
 
@@ -688,6 +700,10 @@ def watch_served(db: Database, *, specs: Collection[str], min_forward: int = MIN
                               "ORDER BY broker, arm_id, model_version").fetchall()
     out: dict[str, dict[str, Any]] = {}
     for version, broker, arm, status, spec, body, oos in models:
+        if spec == "sr-v4":
+            # rev 7 (9): "watch_served never reads sr-v4". Its harm watch is H-v0 (an empirical-Bernstein sequence on
+            # the recorded cost inputs), which suspends the gate (sr_v4_gate_suspended) and never demotes v0
+            continue
         if spec not in specs:
             continue
         v = str(version)

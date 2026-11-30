@@ -112,17 +112,23 @@ DROP_LOG_EVERY_S = 60.0          # a full queue is logged at most this often
 # the demo gate (module docstring): spec versions whose models may gate. sr-v2 from 2026-11-29 (owner 2026-11-25,
 # "models serve and gate on demo as soon as fitted": the weekly filters were fitted and reached no decision). A literal,
 # not `self_retrain.SPEC_VERSION`: the engine starts without the trainer (tests/test_demo_learning_live.py pins both)
-GATE_SPECS: frozenset[str] = frozenset({"sr-v2"})
+GATE_SPECS: frozenset[str] = frozenset({"sr-v2", "sr-v4"})
 # the specs whose stored filters are SCORED (logged, ADR 0101). sr-v4 Phase A (prereg-2026-11-29-sr-v4-history-replay-
 # filters.md section 6: "v0 of every non-HARMFUL arm scores every candidate of its replay-only row"): scored, never
 # gated. Its v0 is a LogitModel on INPUTS whose score is σ(ĝ) and whose tau (2.0) is above any sigmoid, so it keeps
 # nothing under the sr-v2 rule; Phase B adds it to GATE_SPECS with the ĝ − cost(x) hook after its trading-safety
 # review. Literals for the same reason as GATE_SPECS (tests pin them to the trainers)
 SCORED_SPECS: frozenset[str] = frozenset({"sr-v2", "sr-v4"})
-# specs whose keep rule is not `score >= tau` and whose gate hook is not built (sr-v4: ĝ − cost(x) > 0, card Phase B):
-# `may_gate` refuses them even if listed in GATE_SPECS (trading-safety LOW on #555). Remove a spec only in the PR that
-# builds its hook, under that PR's trading-safety review
+# specs whose keep rule is not `score >= tau` (sr-v4: ĝ − cost(x) > 0): the GENERIC gate (`may_gate`) refuses them even
+# though they are in GATE_SPECS (trading-safety LOW on #555). sr-v4 gates only through its own hook, `v4_gate`, and only
+# the (account, arm) pairs of SR_V4_GATED (Phase B, signed design 2026-11-30)
 GATE_HOOK_PENDING: frozenset[str] = frozenset({"sr-v4"})
+SR_V4 = "sr-v4"
+# Phase B (prereg rev 7 (1): "sr-v4 gates only (icm-probe, RBR15) via SR_V4_GATED"; option A: RBR15 itself, K stays 8,
+# no RBR15V4 row). Static: rollback is removing the pair and restarting the engine (manual, recorded). On a bound arm
+# the gate reads only sr-v4 models; sr-v2 models of the arm are still scored but never gate and are never primary
+SR_V4_GATED: frozenset[tuple[str, str]] = frozenset({("icm-probe", "RBR15")})
+V4_STALE = "stale:"              # GATE_REFUSAL + V4_STALE + <why>: every fail-closed refusal of the sr-v4 gate
 GATED_ROLES = ("strategy", "learning")
 # arms under an OPEN pre-registered read are never gated (quant C1 on #536): a filter would change the read's population
 # after registration while its control twins stay ungated. Remove a line when its read closes (kill or continue)
@@ -259,16 +265,36 @@ def load_models(db: Database, broker: str) -> tuple[dict[str, tuple[ServedModel,
     return {a: tuple(ms) for a, ms in out.items()}, problems
 
 
-def primary(models: tuple[ServedModel, ...]) -> ServedModel:
-    """The model whose score goes on the candidate's row: among the arm's models of a gating spec when it has any (an
-    sr-v4 shadow score never takes `meta_p` from an sr-v2 filter), its ACTIVE model (the one a gate would use), else its
-    newest by data cutoff (then version)."""
-    pool = tuple(m for m in models if m.spec_version in GATE_SPECS) or models
+def bound(account_id: str, arm_id: str) -> bool:
+    """The (account, arm) is gated by sr-v4 (SR_V4_GATED)."""
+    return (account_id, arm_id) in SR_V4_GATED
+
+
+def v4_models(models: tuple[ServedModel, ...]) -> tuple[ServedModel, ...]:
+    return tuple(m for m in models if m.spec_version == SR_V4)
+
+
+def generic(models: tuple[ServedModel, ...]) -> tuple[ServedModel, ...]:
+    """The generic gate's candidates: sr-v4 filtered out before `gating_models` and `primary` (rev 7 (1))."""
+    return tuple(m for m in models if m.spec_version != SR_V4)
+
+
+def primary(models: tuple[ServedModel, ...], *, is_bound: bool = False) -> ServedModel | None:
+    """The model whose score goes on the candidate's row. A bound arm (SR_V4_GATED): its sr-v4 models only, none
+    when it has none (sr-v2 is never its primary). Otherwise among the arm's models of a generic gating spec when it has
+    any (an sr-v4 shadow score never takes `meta_p` from an sr-v2 filter), else all of them; its ACTIVE model (the one
+    a gate would use), else its newest by data cutoff (then version)."""
+    if is_bound:
+        pool = v4_models(models)
+    else:
+        pool = tuple(m for m in generic(models) if m.spec_version in GATE_SPECS) or models
+    if not pool:
+        return None
     active = [m for m in pool if m.status == "active"]
     return max(active or pool, key=lambda m: (m.cutoff_ns, m.model_version))
 
 
-def score(models: tuple[ServedModel, ...], snap: Snapshot, side: int, decision_ns: int
+def score(models: tuple[ServedModel, ...], snap: Snapshot, side: int, decision_ns: int, *, is_bound: bool = False
           ) -> tuple[list[Scored], list[str]]:
     """Every model's score of one vector (pure). A model is skipped (with why) when the candidate was decided at or
     before its data cutoff (in sample) or when the vector's feature version is not one it trained on."""
@@ -294,17 +320,17 @@ def score(models: tuple[ServedModel, ...], snap: Snapshot, side: int, decision_n
             skipped.append(f"{m.model_version}: non-finite score")
     if not got:
         return [], skipped
-    head = primary(tuple(m for m, _ in got))
+    head = primary(tuple(m for m, _ in got), is_bound=is_bound)
     return [Scored(model_version=m.model_version, sha256=m.sha256, spec_version=m.spec_version, score=p,
                    primary=m is head) for m, p in got], skipped
 
 
 def write(db: Database, candidate_id: str, decision_ns: int, snap: Snapshot, scored: list[Scored]) -> None:
     """The scores (append-only rows) and the candidate's primary score, model and feature version, written once: never
-    over a value already recorded."""
+    over a value already recorded (nothing when no score is primary: a bound arm with no sr-v4 score)."""
     from goldbot.research.feature_snapshots import vector_sha256
     vsha, at = vector_sha256(snap), now_ns()
-    head = next(s for s in scored if s.primary)
+    head = next((s for s in scored if s.primary), None)
     with db.write() as conn:
         conn.executemany(
             "INSERT OR IGNORE INTO exploration_model_scores (candidate_id, model_version, model_sha256, spec_version, "
@@ -312,6 +338,8 @@ def write(db: Database, candidate_id: str, decision_ns: int, snap: Snapshot, sco
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(candidate_id, s.model_version, s.sha256, s.spec_version, snap.feature_version, vsha, s.score,
               int(s.primary), decision_ns, at) for s in scored])
+        if head is None:
+            return
         conn.execute("UPDATE exploration_obs SET meta_p = ?, model_version = ?, feature_version = ? "
                      "WHERE candidate_id = ? AND meta_p IS NULL AND model_version IS NULL AND feature_version IS NULL",
                      (head.score, head.model_version, snap.feature_version, candidate_id))
@@ -321,8 +349,9 @@ class ShadowScorer:
     """One exploration block's scorer: a bounded job queue and one daemon worker thread that loads the models, builds
     each decision's vector once, scores and writes. Counters are for the engine state file (`published`)."""
 
-    def __init__(self, db: Database, broker: str, *, queue_max: int = QUEUE_MAX, start: bool = True) -> None:
-        self.db, self.broker = db, broker
+    def __init__(self, db: Database, broker: str, *, queue_max: int = QUEUE_MAX, start: bool = True,
+                 account_id: str = "") -> None:
+        self.db, self.broker, self.account_id = db, broker, account_id
         self.jobs: queue.Queue[Job] = queue.Queue(maxsize=queue_max)
         self.models: dict[str, tuple[ServedModel, ...]] = {}
         self.problems: list[str] = []
@@ -331,6 +360,8 @@ class ShadowScorer:
         self.counts: dict[str, int] = {"submitted": 0, "scored": 0, "scores": 0, "no_model": 0, "not_scored": 0,
                                        "failed": 0, "dropped": 0}
         self.counts |= {"gate_kept": 0, "gate_refused": 0, "gate_sampled": 0, "gate_fail_open": 0}
+        # the sr-v4 gate (`v4_gate`): it never fails open, every refusal it cannot decide is `gate_stale`
+        self.counts |= {"gate_stale": 0}
         self.error: str | None = None
         self.error_at: float | None = None
         self._dropped_logged: float = 0.0
@@ -344,6 +375,12 @@ class ShadowScorer:
         self._used_gap = -1
         self._last_turn = 0.0
         self.thread = threading.Thread(target=self._loop, name=f"shadow-score-{broker}", daemon=True)
+        if any(a == account_id for a, _ in SR_V4_GATED):
+            try:
+                from goldbot.engine import sr_v4_inputs
+                sr_v4_inputs.ensure_schema(db)     # the gate's tables; a failure leaves them missing: the gate refuses
+            except Exception as exc:          # noqa: BLE001 - never stops the engine; v4_gate fails closed
+                log.warning("sr-v4 gate tables not created (%s): its arms refuse every entry", type(exc).__name__)
         if start:
             self.thread.start()
 
@@ -393,7 +430,7 @@ class ShadowScorer:
         with self.lock:
             if key in self.vectors:
                 return False
-            if self.loaded_at is not None and not gating_models(self.models.get(arm_id, ())):
+            if self.loaded_at is not None and not self.gating(arm_id, self.models.get(arm_id, ())):
                 return False
             if key in self.warming:
                 return True
@@ -495,7 +532,7 @@ class ShadowScorer:
             self.fail(job.candidate_id or job.arm_id, f"model table unreadable: {type(exc).__name__}")
             return
         if not job.candidate_id:
-            if gating_models(models or ()):
+            if self.gating(job.arm_id, models or ()):
                 self._vector(job)
             return
         if not models:
@@ -509,7 +546,7 @@ class ShadowScorer:
         if snap is None:
             self.fail(job.candidate_id, "no feature vector at the decision (too few bars)")
             return
-        scored, skipped = score(models, snap, job.side, decision_ns)
+        scored, skipped = score(models, snap, job.side, decision_ns, is_bound=bound(self.account_id, job.arm_id))
         if not scored:
             self.counts["not_scored"] += 1
             if skipped:
@@ -518,6 +555,10 @@ class ShadowScorer:
         write(self.db, job.candidate_id, decision_ns, snap, scored)
         self.counts["scored"] += 1
         self.counts["scores"] += len(scored)
+
+    def gating(self, arm_id: str, models: tuple[ServedModel, ...]) -> tuple[ServedModel, ...]:
+        """The models a gate of this arm reads: sr-v4 only on a bound arm, else the generic `gating_models`."""
+        return v4_models(models) if bound(self.account_id, arm_id) else gating_models(generic(models))
 
     def _warmed(self, key: tuple[str, int]) -> None:
         with self.lock:
@@ -546,7 +587,7 @@ def scorer(eng: Engine, ex: Exploration) -> ShadowScorer:
     """The block's scorer, started at first use."""
     sc: ShadowScorer | None = getattr(ex, "shadow_scorer", None)
     if sc is None:
-        sc = ShadowScorer(ex.db, ex.broker)
+        sc = ShadowScorer(ex.db, ex.broker, account_id=str(eng.cfg.account_id))
         ex.shadow_scorer = sc
     return sc
 
@@ -573,6 +614,11 @@ class GateVerdict(FrozenRecord):
     model_version: str
     propensity: float | None = None          # EXPLORE_P on every rejected candidate
     u: float | None = None                   # the draw (`explore_u(candidate_id)`), journalled (F6)
+    # the sr-v4 gate (`v4_gate`): a fail-closed refusal names why (refused `model_gate:stale:<why>`, propensity 0, no
+    # draw); a decided one carries ĝ and cost(x) for the journal
+    stale: str | None = None
+    ghat: float | None = None
+    cost_x: float | None = None
 
 
 def may_gate(spec_version: str, oos_edge: float | None) -> bool:
@@ -649,11 +695,13 @@ def gate_waits(eng: Engine, ex: Exploration, s: Pending, now: pd.Timestamp) -> b
 def gate(eng: Engine, ex: Exploration, arm: Arm, s: Pending, candidate_id: str) -> GateVerdict | None:
     """The candidate's verdict from its arm's gating model, or None: not gated (off, not eligible, no gating model,
     not demo) or a fail-open (no vector in time, an error). Never raises; reads only the cached vector."""
+    if v4_applies(eng, arm):
+        return v4_gate(eng, ex, arm, s, candidate_id)
     sc: ShadowScorer | None = getattr(ex, "shadow_scorer", None)
     try:
         if sc is None or not GATE_SPECS or not gate_applies(eng, arm, s):
             return None
-        models = gating_models(sc.models.get(arm.arm_id, ()))
+        models = gating_models(generic(sc.models.get(arm.arm_id, ())))
         if not models:
             return None
         from goldbot.engine import arm_registry, long_bars
@@ -664,9 +712,9 @@ def gate(eng: Engine, ex: Exploration, arm: Arm, s: Pending, candidate_id: str) 
         if snap is None:
             return _open(sc, candidate_id, "no feature vector in time")
         scored, _skipped = score(models, snap, s.side, int(decision.value))
-        if not scored:
+        head = next((x for x in scored if x.primary), None)
+        if head is None:
             return _open(sc, candidate_id, "no gating model could score it")
-        head = next(x for x in scored if x.primary)
         model = next(m for m in models if m.model_version == head.model_version).model
         if head.score >= float(model.tau):
             sc.counts["gate_kept"] += 1
@@ -678,6 +726,148 @@ def gate(eng: Engine, ex: Exploration, arm: Arm, s: Pending, candidate_id: str) 
                            propensity=EXPLORE_P, u=u)
     except Exception as exc:                  # noqa: BLE001 - fail open: the existing rule decides
         return _open(sc, candidate_id, f"{type(exc).__name__}: {exc}") if sc is not None else None
+
+
+# ---------------------------------------------------------------------------------------------- the sr-v4 gate
+def v4_applies(eng: Engine, arm: Arm) -> bool:
+    """The sr-v4 gate decides this arm's entries: the account's `model_gate` flag on a demo engine (the same three-layer
+    demo-only switch as the generic gate) and (account, arm) in SR_V4_GATED. Pyramid adds and everything else are
+    then refused inside `v4_gate` unless it keeps them."""
+    return bool(eng.cfg.model_gate) and eng.cfg.mode == "demo" and bound(str(eng.cfg.account_id), arm.arm_id)
+
+
+def v4_gate(eng: Engine, ex: Exploration, arm: Arm, s: Pending, candidate_id: str) -> GateVerdict:
+    """Phase B (prereg rev 7 (2), (3), (8); signed design 2026-11-30): keep iff "ĝ − cost(x) > 0 with the live cost(x)
+    of §2", ĝ the linear predictor (`LogitModel.margin_row`), cost(x) = `sr_v4.live_cost_x` on the inputs of
+    `sr_v4_inputs`. Refuse by default: "missing, stale or refused model, missing vector, missing or stale cost input,
+    suspension: no entry, model_gate:stale", never the pre-model rule; any error refuses the same way. A refusal has
+    propensity 0, no explore draw and never reaches the RiskGate. Only a model-rejected candidate of a LIVE gate is
+    drawn: u < explore_p sends it as an explore sample (propensity explore_p). No pyramid add is sent while gated.
+    Every decision, stale ones too, is recorded once with its cost inputs (`sr_v4_inputs.record`); a candidate seen
+    again (a later pass, a restart) gets its recorded decision. Never raises; never counts `gate_fail_open`."""
+    from goldbot.engine import sr_v4_inputs as V
+    sc: ShadowScorer | None = getattr(ex, "shadow_scorer", None)
+    account, arm_id = str(eng.cfg.account_id), arm.arm_id
+    decision_ns = 0
+    model_version: str | None = None
+
+    def stale(why: str, detail: str = "") -> GateVerdict:
+        if sc is not None:
+            sc.counts["gate_stale"] += 1
+            sc.error, sc.error_at = f"sr-v4 gate {candidate_id}: {why} {detail}"[:300], time.time()
+        log.warning("sr-v4 gate refused %s (%s %s): stale %s %s", candidate_id, account, arm_id, why, detail[:200])
+        try:
+            if sc is not None and decision_ns:
+                V.record(sc.db, V.Decision(candidate_id=candidate_id, account=account, arm=arm_id,
+                                           model_version=model_version, decision_ns=decision_ns, outcome="stale",
+                                           reason=why, keep=False, propensity=0.0))
+        except Exception as exc:              # noqa: BLE001 - the refusal stands whether or not it is recorded
+            log.warning("sr-v4 gate: stale refusal of %s not recorded (%s)", candidate_id, type(exc).__name__)
+        return GateVerdict(keep=False, sample=False, score=math.nan, model_version=model_version or "",
+                           propensity=0.0, stale=why)
+
+    try:
+        from goldbot.engine import arm_registry, long_bars
+        decision = pd.Timestamp(long_bars.origin(arm.tf, s.bar_ts, s.decision_utc)).tz_convert("UTC")
+        decision_ns = int(decision.value)
+        if sc is None:
+            return stale("no_scorer")
+        with sc.db.connection() as conn:
+            before = V.recorded(conn, candidate_id)
+        if before is not None:
+            return _replayed(sc, before)
+        if s.group_id is not None:
+            return stale("pyramid_add")                   # no adds on the arm while gated
+        if not arm_gateable(arm):
+            return stale("not_gateable")
+        if not arm_registry.demo_now(eng):
+            return stale("not_demo")
+        if sc.loaded_at is None:
+            return stale("models_not_loaded")
+        snap_built, snap = sc.cached(arm.tf, decision_ns)
+        served = v4_models(sc.models.get(arm_id, ()))
+        if not served:
+            return stale("no_model")
+        if snap is None:
+            return stale("no_vector", "built, too few bars" if snap_built else "not built in time")
+        usable = tuple(m for m in served if decision_ns > m.cutoff_ns and snap.feature_version in m.feature_versions)
+        head = primary(usable, is_bound=True)
+        if head is None:
+            return stale("model_refused", "in sample or feature version not trained on")
+        model_version = head.model_version
+        from goldbot.config import load_settings
+        explore_p = float(load_settings().research.self_retrain_v4.explore_p)
+        with sc.db.read() as conn:
+            if V.suspended(conn, account, arm_id):
+                return stale("suspended")
+            params = V.serving_params(conn, head.model_version, decision_ns)
+            slip = V.live_slip(conn, sc.broker, decision)
+            rate = V.dtb3(conn, decision)
+        quote = V.decision_quote(eng.bars_1m, decision)
+        from goldbot.config import tf_seconds
+        from goldbot.research import self_retrain as sr
+        from goldbot.research import sr_v4
+        x = sr.design_row(snap.features, int(s.side))
+        ghat = float(head.model.margin_row(x))
+        row = pd.DataFrame({"side": [float(s.side)], "stop_dist": [float(s.stop_usd)],
+                            "spread_dec_usd": [quote.spread_usd], "price_dec": [quote.mid],
+                            "dtb3_pct": [rate.rate_pct], "max_hold_s": [float(s.hold_bars * tf_seconds(arm.tf))],
+                            "decision_utc": [decision]})
+        cost = float(sr_v4.live_cost_x(row, night_share=params.night_share_v0, slip_ub95_usd=slip.per_leg_usd)[0])
+        if not (math.isfinite(ghat) and math.isfinite(cost)):
+            return stale("non_finite", f"ghat {ghat}, cost {cost}")
+        if cost < 0:
+            return stale("cost_negative", f"{cost}")      # cost(x) >= 0, never a credit
+        m = ghat - cost
+        keep = math.isfinite(m) and m > 0
+        u = None if keep else explore_u(candidate_id)
+        sample = u is not None and u < explore_p
+        d = V.Decision(candidate_id=candidate_id, account=account, arm=arm_id, model_version=head.model_version,
+                       decision_ns=decision_ns, outcome="kept" if keep else "explore" if sample else "rejected",
+                       spread_dec=quote.spread_usd, price_dec=quote.mid, quote_age_s=quote.age_s,
+                       slip_row_ids=",".join(str(i) for i in slip.row_ids), slip_per_leg=slip.per_leg_usd,
+                       dtb3_value_date=rate.value_date, dtb3_pct=rate.rate_pct, night_share=params.night_share_v0,
+                       cost_x=cost, ghat=ghat, keep=keep, propensity=1.0 if keep else explore_p, explore_u=u)
+        got = V.record(sc.db, d)
+        try:
+            V.keep_rate_breaker(sc.db, account=account, arm=arm_id, model_version=head.model_version,
+                                keep_share_2017_v0=params.keep_share_2017_v0)
+        except Exception as exc:              # noqa: BLE001 - this decision stands; the next one reads the table
+            log.warning("sr-v4 keep-rate breaker not evaluated (%s)", type(exc).__name__)
+        return _replayed(sc, got)
+    except V.InputStale as exc:
+        return stale(exc.why, str(exc))
+    except Exception as exc:                  # noqa: BLE001 - refuse by default, never fail open
+        return stale("error", f"{type(exc).__name__}: {exc}")
+
+
+def _replayed(sc: ShadowScorer, d: Any) -> GateVerdict:
+    """The verdict of a recorded decision (`sr_v4_inputs.Decision`), counted like a fresh one."""
+    if d.outcome == "stale":
+        sc.counts["gate_stale"] += 1
+        return GateVerdict(keep=False, sample=False, score=math.nan, model_version=d.model_version or "",
+                           propensity=0.0, stale=str(d.reason or "recorded"))
+    p = 1.0 / (1.0 + math.exp(-float(d.ghat)))
+    if d.outcome == "kept":
+        sc.counts["gate_kept"] += 1
+        return GateVerdict(keep=True, sample=False, score=p, model_version=str(d.model_version), propensity=1.0,
+                           ghat=d.ghat, cost_x=d.cost_x)
+    sample = d.outcome == "explore"
+    sc.counts["gate_sampled" if sample else "gate_refused"] += 1
+    return GateVerdict(keep=False, sample=sample, score=p, model_version=str(d.model_version),
+                       propensity=float(d.propensity), u=d.explore_u, ghat=d.ghat, cost_x=d.cost_x)
+
+
+def cap_refused(eng: Engine, ex: Exploration, gv: GateVerdict, candidate_id: str, why: str) -> None:
+    """Rev 7 (3): an sr-v4 kept or explore candidate that a later check (a cohort cap, a room, the RiskGate) refused
+    is logged `cap_refused` with its propensity (already on its decision row). Never raises."""
+    sc: ShadowScorer | None = getattr(ex, "shadow_scorer", None)
+    try:
+        if sc is not None and gv.stale is None and (gv.keep or gv.sample):
+            from goldbot.engine import sr_v4_inputs as V
+            V.mark_cap_refused(sc.db, candidate_id, why)
+    except Exception as exc:                  # noqa: BLE001 - logging only
+        log.warning("sr-v4 gate: cap_refused of %s not recorded (%s)", candidate_id, type(exc).__name__)
 
 
 def _open(sc: ShadowScorer, candidate_id: str, why: str) -> GateVerdict | None:

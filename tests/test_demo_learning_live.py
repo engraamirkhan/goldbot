@@ -57,7 +57,9 @@ def test_every_enabled_demo_exploration_account_has_the_model_gate_on():
 
 
 def test_sr_v2_filters_may_gate():
-    assert shadow_scoring.GATE_SPECS == frozenset({sr.SPEC_VERSION})
+    """sr-v2 gates through the generic gate; sr-v4 only its SR_V4_GATED pairs (Phase B, prereg rev 7 (1))."""
+    assert shadow_scoring.GATE_SPECS == frozenset({sr.SPEC_VERSION, "sr-v4"})
+    assert shadow_scoring.SR_V4_GATED == frozenset({("icm-probe", "RBR15")})
 
 
 # ---------------------------------------------------------------------------------------------- the demo gate
