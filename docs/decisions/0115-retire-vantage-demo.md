@@ -47,8 +47,13 @@ Status: accepted (CFO + CTO, 2026-11-30, independently; G5 of the 2026-11-30 red
    3. `systemctl disable --now goldbot-engine@vantage-demo` on the brain.
    4. Brain deploy of this change, then the tunnel, then the watchdog config.
    5. VM stop. Deleted 2026-12-18 unless a reversal trigger fires first.
-   If the account is NOT flat at step 1: deploy with the engine still enabled (the disabled account winds down:
-   entries refused, exits run) and disable it (step 3) only once flat.
+   If the account is NOT flat at step 1 (trading-safety round 2): do NOT merge or deploy this change. Once
+   `enabled: false` is deployed, health, positions, the dashboard and Telegram status stop covering the account
+   (`enabled_accounts()`), so a wind-down would run unmonitored. Instead keep vantage-demo enabled and monitored, halt
+   its new entries (`/halt vantage-demo` or its kill switch; exits keep running), and repeat step 1 each cycle until it
+   is flat. Only then run steps 2-5. The tunnel and the vantage watchdog entry stay in place until flat.
+   **Merge hold.** The routine cycle deploys main, so this PR is merged only inside the window, after step 1 passes
+   (never with auto-merge), and step 4 follows at once.
    Prerequisites, owned elsewhere: the sr-v3 card's owner pins A8's Vantage leg to the window of the step-2 manifest,
    written in the sr-v3 card before the D-9 / D-7-X6 reads (this ADR does not edit that card). ADR 0114's frozen
    `L_REF`, `S_REF` and `L_REF_INPUT_SHA` are committed in `goldbot/research/history_rows.py` (checked 2026-11-30), so
@@ -63,7 +68,9 @@ Status: accepted (CFO + CTO, 2026-11-30, independently; G5 of the 2026-11-30 red
   traded on no account. No card needs them. Research on their Dukascopy history is unaffected.
 - **Open positions.** A disabled demo account's engine starts only to wind down while a position of its own is open
   (entries refused, exits run: `goldbot/ops/services/engine.py` `disabled_wind_down`) and refuses to start once flat,
-  so exits are never cut off. The VM is stopped (12-04) only after that engine reports flat.
+  so exits are never cut off. Even so, the change is deployed only once flat (section 3), because a disabled account
+  drops out of health and position monitoring. The VM is stopped (12-04) only after the account is flat. Backlog:
+  health and `engine_state_files` should keep showing a disabled account whose engine file reports open positions.
 - **Code paths.** Deploy, health, tick, cost and the scheduler build from `enabled_accounts()`, so the account drops
   out of them without code. The self-retrain run and the nightly learner were the paths that read brokers from the
   data, not the accounts; both now read `learning_brokers`.
