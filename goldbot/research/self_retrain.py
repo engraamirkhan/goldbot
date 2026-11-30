@@ -808,7 +808,8 @@ def read_arms(rows: pd.DataFrame, *, named_controls: Mapping[str, str], rules: M
         strat.loc[hist, "arm_id"] = strat.loc[hist, "arm_id"].astype(str).map(HISTORY_OF)
         for new, d in strat[hist].groupby("arm_id")["decision_utc"]:
             last_hist[str(new)] = pd.Timestamp(d.max()) + pd.Timedelta(microseconds=1)
-    strat = strat[[str(a) in PRENAMED or not strategy_excluded(str(a), rules) for a in strat["arm_id"]]]
+    keep = [str(a) in PRENAMED or not strategy_excluded(str(a), rules) for a in strat["arm_id"]]
+    strat = strat[pd.Series(keep, index=strat.index, dtype=bool)]   # a mask: an empty list would select 0 columns
     out: dict[str, dict[str, Any]] = {}
     for arm_id, ar in strat.groupby("arm_id"):
         arm = str(arm_id)

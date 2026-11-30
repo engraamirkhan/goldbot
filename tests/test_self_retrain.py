@@ -794,3 +794,15 @@ def test_the_coverage_census_buckets_agree_with_the_jobs_funnel(db, tmp_path):
                        spec=v3).value_counts().to_dict()
     assert c3["pre_nominal_from"] == 0 and "pre_nominal_from" not in got3
     assert got3 == {k: c3[k] for k in keys if c3[k]}
+
+
+def test_a_broker_with_only_control_rows_reads_no_arms_instead_of_failing() -> None:
+    """Brain 2026-11-29 15:03: vantage-demo is replay-only (controls only, no strategy rows), and `strat[[]]` dropped
+    every column, so `groupby("arm_id")` raised KeyError and the weekly run recorded vantage:error."""
+    f = _frame(np.random.default_rng(3), arms=1, days=5, per_day=4, ctrl_per_day=4)
+    only_ctrl = f[f["is_control"].astype(bool)].reset_index(drop=True)
+    assert sr.read_arms(only_ctrl, named_controls={}, rules={}, cutoff=START + pd.Timedelta(days=30)) == {}
+    f.loc[f["arm_id"] == "A0", "arm_id"] = "VX"         # not pre-named (the module fixture pre-names A0..A9)
+    rules = {"VX": {"control_mode": "replay_only"}}      # the vantage rule: strategy rows exist, every one excluded
+    assert "VX" not in sr.PRENAMED and sr.strategy_excluded("VX", rules)
+    assert sr.read_arms(f, named_controls={}, rules=rules, cutoff=START + pd.Timedelta(days=30)) == {}

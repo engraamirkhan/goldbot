@@ -56,22 +56,6 @@
    "served_c": 6,
    "tf": "5m"
   },
-  "Z1P": {
-   "c": 6,
-   "card_inputs": 7,
-   "order": [
-    "side",
-    "tsmom_score",
-    "dist_vwap48_atr",
-    "rv_ratio",
-    "er_30",
-    "bb_z_20"
-   ],
-   "pass": true,
-   "removed": [],
-   "served_c": 6,
-   "tf": "1m"
-  },
   "Z2P": {
    "c": 7,
    "card_inputs": 8,
@@ -6439,7 +6423,7 @@
    }
   }
  },
- "built_utc": "2026-11-29 12:24:30.225142+00:00",
+ "built_utc": "2026-11-30 03:42:54.290095+00:00",
  "candidate_bars": {
   "brokers": {
    "icm": {
@@ -6634,82 +6618,6 @@
      },
      "n": 162,
      "tf": "5m"
-    },
-    "Z1P": {
-     "columns": {
-      "bb_z_20": {
-       "mae": 0.08695199322814308,
-       "mask_agree": 1.0,
-       "mean_diff": 0.017550013987132046,
-       "mean_diff_sd": 0.00859976885358852,
-       "n": 139,
-       "n_finite": 139,
-       "pass": true,
-       "rank_corr": 0.9832655614638722,
-       "sd_broker": 2.0407541511780005,
-       "sd_dukascopy": 2.057368407329161,
-       "sd_ratio": 1.008141233544261,
-       "why": "ok"
-      },
-      "dist_vwap48_atr": {
-       "mae": 0.24474633317909392,
-       "mask_agree": 1.0,
-       "mean_diff": 0.026811964145876305,
-       "mean_diff_sd": 0.008054189550558715,
-       "n": 139,
-       "n_finite": 139,
-       "pass": true,
-       "rank_corr": 0.9768354260690825,
-       "sd_broker": 3.3289462555566964,
-       "sd_dukascopy": 3.4635211112207265,
-       "sd_ratio": 1.0404256618560292,
-       "why": "ok"
-      },
-      "er_30": {
-       "mae": 0.011523423732691714,
-       "mask_agree": 1.0,
-       "mean_diff": 0.0021356511163400675,
-       "mean_diff_sd": 0.01303085709678551,
-       "n": 139,
-       "n_finite": 139,
-       "pass": true,
-       "rank_corr": 0.9796907815362614,
-       "sd_broker": 0.16389183769553395,
-       "sd_dukascopy": 0.1656572233248857,
-       "sd_ratio": 1.0107716507067994,
-       "why": "ok"
-      },
-      "rv_ratio": {
-       "mae": 0.03561661574128308,
-       "mask_agree": 1.0,
-       "mean_diff": 0.004761599881534086,
-       "mean_diff_sd": 0.017340136670669096,
-       "n": 139,
-       "n_finite": 139,
-       "pass": true,
-       "rank_corr": 0.9258903436257204,
-       "sd_broker": 0.27459990494702097,
-       "sd_dukascopy": 0.2905361139173893,
-       "sd_ratio": 1.0580342843652584,
-       "why": "ok"
-      },
-      "tsmom_score": {
-       "mae": 0.054188322923860756,
-       "mask_agree": 1.0,
-       "mean_diff": 0.017493759511737265,
-       "mean_diff_sd": 0.016455921993962647,
-       "n": 139,
-       "n_finite": 139,
-       "pass": true,
-       "rank_corr": 0.9865901067965501,
-       "sd_broker": 1.0630677222555733,
-       "sd_dukascopy": 1.0640431896127842,
-       "sd_ratio": 1.0009175966279376,
-       "why": "ok"
-      }
-     },
-     "n": 139,
-     "tf": "1m"
     },
     "Z2P": {
      "columns": {
@@ -7209,47 +7117,6 @@
      "n": 177,
      "tf": "5m"
     },
-    "Z1P": {
-     "columns": {
-      "bb_z_20": {
-       "mask_agree": 1.0,
-       "n": 3,
-       "n_finite": 3,
-       "pass": false,
-       "why": "n 3 < 30; finite pairs 3 < 30"
-      },
-      "dist_vwap48_atr": {
-       "mask_agree": 1.0,
-       "n": 3,
-       "n_finite": 3,
-       "pass": false,
-       "why": "n 3 < 30; finite pairs 3 < 30"
-      },
-      "er_30": {
-       "mask_agree": 1.0,
-       "n": 3,
-       "n_finite": 3,
-       "pass": false,
-       "why": "n 3 < 30; finite pairs 3 < 30"
-      },
-      "rv_ratio": {
-       "mask_agree": 1.0,
-       "n": 3,
-       "n_finite": 3,
-       "pass": false,
-       "why": "n 3 < 30; finite pairs 3 < 30"
-      },
-      "tsmom_score": {
-       "mask_agree": 1.0,
-       "n": 3,
-       "n_finite": 3,
-       "pass": false,
-       "why": "n 3 < 30; finite pairs 3 < 30"
-      }
-     },
-     "n": 3,
-     "tf": "1m"
-    },
     "Z2P": {
      "columns": {
       "bb_z_20": {
@@ -7561,12 +7428,13 @@
  },
  "card": "sr-v4 rev 3 (CARD_C, core-12 then the rest of P30)",
  "feature_version": "f-2c6ea5635b",
+ "git_dirty": false,
+ "git_head": "5cfc507f3e8f54a4b7d59543a4b2810c19626735",
  "parity": {
   "RBR15": true,
   "S1A": true,
   "S1B": true,
   "Z10D": true,
-  "Z1P": true,
   "Z2P": true,
   "Z3D": true,
   "Z5P": true,

@@ -285,7 +285,7 @@ def write_store(tmp: Path, *, parity_pass: set[str] | None = None, arms: tuple[s
     rep = {"spec": HR.PARITY_SPEC, "feature_version": FV,
            "brokers": {b: {tf: {c: {"pass": c in ok, "why": "test"} for c in sr.FEATURES}} for b in HR.PARITY_BROKERS}}
     (d / "parity.json").write_text(json.dumps(rep))
-    vm = {"arms": {a: {"pass": None if a in HR.ATR_STOP_ARMS else True} for a in HR.CARD_C}}
+    vm = {"arms": {a: {"pass": True} for a in HR.CARD_C}}
     (d / "volmatch.json").write_text(json.dumps(vm))
     return d
 
@@ -305,15 +305,15 @@ def load(d: Path, **kw: object) -> pd.DataFrame:
 def test_an_arm_failing_the_vol_match_is_refused(tmp_path):
     """Quant H1 acceptance, fail closed: an arm recorded pass false (or never judged) in the volmatch record is never
     returned; the literal-$ sensitivity needs no record."""
-    d = write_store(tmp_path, arms=("Z9D", "Z1P"))
-    assert set(load(d)["arm_id"]) == {"Z9D", "Z1P"}
+    d = write_store(tmp_path, arms=("Z9D", "Z2P"))
+    assert set(load(d)["arm_id"]) == {"Z9D", "Z2P"}
     vm = json.loads((d / "volmatch.json").read_text())
-    vm["arms"]["Z1P"]["pass"] = False
+    vm["arms"]["Z2P"]["pass"] = False
     (d / "volmatch.json").write_text(json.dumps(vm))
     rows = load(d)
-    assert set(rows["arm_id"]) == {"Z9D"} and "Z1P" in rows.attrs["volmatch_refused"]
+    assert set(rows["arm_id"]) == {"Z9D"} and "Z2P" in rows.attrs["volmatch_refused"]
     with pytest.raises(ValueError, match="H1"):
-        load(d, arm="Z1P")
+        load(d, arm="Z2P")
     del vm["arms"]["Z9D"]
     (d / "volmatch.json").write_text(json.dumps(vm))
     assert load(d).empty                                              # an unjudged arm is refused too
@@ -426,6 +426,29 @@ def test_non_card_arms_are_never_returned(tmp_path):
         load(d, arm="F1A")
 
 
+def test_z1p_stays_on_the_volmatch_record_but_is_never_loaded(tmp_path):
+    """Quant ruling 1 on #542: Z1P failed the vol-match gate (0.257) and was dropped at 0 K. volcheck keeps it on
+    record (every pre-named stop arm but F1A); the loader never returns it, the record's pass false or not."""
+    S = _rows_script()
+    assert "Z1P" in S.VOLCHECK_ARMS and "F1A" not in S.VOLCHECK_ARMS and "Z1P" not in HR.CARD_C
+    assert set(S.ARMS) == set(HR.CARD_C) and len(S.ARMS) == 8 and set(S.ARMS) < set(S.VOLCHECK_ARMS)
+    d = write_store(tmp_path, arms=("Z9D", "Z1P"))
+    vm = json.loads((d / "volmatch.json").read_text())
+    for verdict in (False, True):                       # a passing record would not admit a non-card arm either
+        vm["arms"]["Z1P"] = {"pass": verdict}
+        (d / "volmatch.json").write_text(json.dumps(vm))
+        assert set(load(d)["arm_id"]) == {"Z9D"}
+        with pytest.raises(ValueError, match="card"):
+            load(d, arm="Z1P")
+
+
+@pytest.mark.parametrize("key", ["../rows_native", "sub/rows_native", "/abs/rows_native", "", "..", "."])
+def test_an_expected_sha_key_that_is_not_a_bare_name_is_refused(tmp_path, key):
+    d = write_store(tmp_path)
+    with pytest.raises(ValueError, match="bare rows file name"):
+        load(d, expected_sha={key: pinned(d)["rows_native"]})
+
+
 def test_a_timeframe_with_no_passing_column_is_refused(tmp_path):
     d = write_store(tmp_path, tf="4h", parity_pass=set())
     with pytest.raises(ValueError, match="4h"):
@@ -454,13 +477,63 @@ def test_vol_of_vol_60_never_enters_an_order():
 
 
 # ---------------------------------------------------------------------------------------------- quant H1 on #542
-def test_k_is_one_for_atr_stop_arms():
+def test_k_is_computed_for_every_arm_including_structural_stops():
+    """ADR 0114 decision 1 as amended (quant ruling 2 on #542): k = L60 / L_REF for every arm, RBR15 included."""
     level = np.array([0.4, 1.2, np.nan])
-    assert np.array_equal(HR.vol_k("RBR15", "15m", level), np.ones(3))
+    kr = HR.vol_k("RBR15", "15m", level)
+    assert kr[0] == pytest.approx(0.4 / HR.L_REF["15m"]) and np.isnan(kr[2])
     k = HR.vol_k("Z9D", "5m", level)
     assert k[0] == pytest.approx(0.4 / HR.L_REF["5m"]) and np.isnan(k[2])
     assert HR.ATR_STOP_ARMS == frozenset({"RBR15"})
     assert set(HR.L_REF) >= {"1m", "5m", "15m"} and all(v > 0 for v in HR.L_REF.values())
+
+
+def test_structural_stop_arm_scales_costs_and_band_not_its_stop(monkeypatch):
+    """RBR15: its structural stop is never multiplied; its $1/$40 skip band and its costs are (x k)."""
+    S = _rows_script()
+    stops = np.array([0.15, 0.5, 2.0, 9.5, 12.0])
+    db = H.decision_bars(minutes("2013-01-01 22:00", 3), "15m")
+    fake = pd.DataFrame({"idx": np.arange(100, 105), "side": [1, -1, 1, -1, 1], "risk_usd": stops,
+                         "target_r": 2.0, "max_bars": 95})
+    seen: dict = {}
+
+    def cands(arm, ctx):
+        seen["params"] = dict(arm.params)
+        return fake
+    monkeypatch.setattr(S.R, "candidates", cands)
+    monkeypatch.setattr(HR, "vol_level", lambda db_, dec, **kw: (np.full(len(dec), 0.25 * HR.L_REF["15m"]),
+                                                                  np.full(len(dec), 60)))
+    bl = (np.zeros(0, np.int64), np.zeros(0, np.int64))
+    rows = S.candidate_rows("RBR15", "15m", db, db, bl)
+    assert "min_stop_usd" not in seen["params"] and "max_stop_usd" not in seen["params"]   # band applied x k after
+    # k = 0.25: the band is [$0.25, $10]: 0.15 and 12.0 are skipped, the rest keep their structural stop unscaled
+    assert rows["stop_dist"].tolist() == [0.5, 2.0, 9.5]
+    assert np.allclose(rows["vol_k"], 0.25) and np.allclose(rows["target_dist"], 2.0 * rows["stop_dist"])
+    lit = S.candidate_rows("RBR15", "15m", db, db, bl, literal=True)
+    assert "min_stop_usd" in seen["params"] and (lit["vol_k"] == 1.0).all()
+    # its costs: the label charges the scaled prior and commission (as every arm)
+    c = HR.HistoryCosts(dtb3=dtb3([("2013-01-01", 0.10)]))
+    m = c.model(start=pd.Timestamp("2013-01-02", tz=UTC), price=1300.0, rate_pct=0.1, k=0.25)
+    assert m.prior_usd == pytest.approx(0.25 * SLIP) and m.commission_rt_per_oz == pytest.approx(0.25 * 0.08)
+
+
+def test_spread_paid_is_the_label_path_residual():
+    """Quant F1 on #542: spread_paid_usd is what the bid/ask path paid against mid, entry AND exit:
+    (mid_r - sim_r) x stop - entry_charge - exit_charge - overshoot - commission - swap. On a fast stop-out whose exit
+    spread widens it is larger than the entry quote."""
+    b = flat_bars("2013-03-06 13:00", 300)
+    hit = pd.to_datetime(b["ts_utc"], utc=True) == pd.Timestamp("2013-03-06 14:10", tz=UTC)
+    b.loc[hit, ["bid_open", "bid_close"]] = 1299.0                     # the bid side gaps away: spread 1.15
+    b.loc[hit, "bid_low"] = 1297.0                                     # through the long's stop (ask 1300.15 - 2)
+    r = HR.label_rows(b, row_frame(target_dist=50.0, max_hold_s=7200), costs()).iloc[0]
+    assert r["label_barrier"] == "stop"
+    total = (r["spread_paid_usd"] + r["entry_charge_usd"] + r["exit_charge_usd"] + r["stop_overshoot_usd"]
+             + 0.08 + r["swap_usd"])
+    assert total == pytest.approx((r["label_mid_r"] - r["label_sim_r"]) * 2.0)
+    assert r["spread_paid_usd"] > 0.30 and r["stop_overshoot_usd"] == pytest.approx(SLIP)
+    flat = HR.label_rows(flat_bars("2013-03-06 13:00", 300), row_frame(target_dist=50.0, max_hold_s=1800),
+                         costs()).iloc[0]
+    assert flat["label_barrier"] == "time" and flat["spread_paid_usd"] == pytest.approx(0.30)   # entry + exit halves
 
 
 def test_scaled_priors_give_live_cost_in_r():
@@ -522,8 +595,8 @@ def test_arm_parity_needs_every_column_of_its_order():
 def test_card_inputs_is_per_arm_capacity_plus_intercept():
     # sr-v4 card rev 3 R4: c (frozen) + 1, never 0; F1A and RB1H were dropped (intercept only if ever read)
     assert HR.card_inputs("Z2P") == 8 and HR.card_inputs("RBR15") == 3 and HR.card_inputs("S1A") == 4
-    assert HR.card_inputs("F1A") == 1 and HR.card_inputs("RB1H") == 1
-    assert set(HR.CARD_C) == set(sr.PRENAMED) - {"F1A"}
+    assert HR.card_inputs("F1A") == 1 and HR.card_inputs("RB1H") == 1 and HR.card_inputs("Z1P") == 1
+    assert set(HR.CARD_C) == set(sr.PRENAMED) - {"F1A", "Z1P"} and len(HR.CARD_C) == 8
     assert all(HR.card_inputs(a) >= 1 for a in sr.PRENAMED)
 
 
@@ -645,7 +718,7 @@ def _rows_script():
     return mod
 
 
-def test_band_arm_scales_its_band_and_equals_the_whole_rule_at_k_one(monkeypatch):
+def test_band_rule_per_day_at_k1_equals_the_full_run(monkeypatch):
     """S1A/S1B stop = clip(ATR5m, $3, $6): volatility matching scales the band edges by the day's k. At k = 1 the
     per-day run equals the rule run once over the whole series (same bars, sides and stops)."""
     from goldbot.research import arm_rules as R
@@ -668,3 +741,47 @@ def test_band_arm_scales_its_band_and_equals_the_whole_rule_at_k_one(monkeypatch
     monkeypatch.setattr(HR, "vol_k", lambda a, tf, level: np.where(np.isfinite(level), 0.25, np.nan))
     quarter = S.band_candidates(arm, "5m", m, db, bl)
     assert (quarter["risk_usd"] <= 6.0 * 0.25 + 1e-12).all() and (quarter["risk_usd"] >= 3.0 * 0.25 - 1e-12).all()
+
+
+# ---------------------------------------------------------------------------------------------- provenance (quant on #542)
+@pytest.mark.parametrize(("porcelain", "dirty"), [
+    ("", False),
+    ("?? .DS_Store\n?? docs/finance/ledger.md\n", False),        # untracked notes are not code
+    ("?? goldbot/research/new.py\n", True),                      # untracked code can be imported
+    ("?? scripts/x.py\n", True),
+    (" M docs/BACKLOG.md\n", True),                              # any tracked change
+    ("M  goldbot/research/history_rows.py\n", True),
+])
+def test_is_dirty_names_a_change_that_can_alter_a_build(porcelain, dirty):
+    assert _rows_script().is_dirty(porcelain) is dirty
+
+
+def test_git_state_reads_this_checkout():
+    head, dirty = _rows_script().git_state()
+    assert len(head) == 40 and isinstance(dirty, bool)
+
+
+@pytest.mark.parametrize("phase", ["native", "variants", "volcheck", "oracle", "verdict", "candparity", "stamp"])
+def test_a_writing_phase_refuses_a_dirty_tree_and_a_dry_run_writes_nothing(tmp_path, monkeypatch, capsys, phase):
+    S = _rows_script()
+    assert phase in S.WRITING_PHASES and "lref" not in S.WRITING_PHASES
+    monkeypatch.setattr(S, "git_state", lambda root=None: ("a" * 40, True))
+    called: list[str] = []
+    monkeypatch.setattr(S, "build", lambda ph, a: called.append(ph))
+    for name in ("volcheck", "oracle", "verdict", "candparity", "stamp"):
+        monkeypatch.setattr(S, name, lambda a, _n=name: called.append(_n))
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit, match="uncommitted"):
+        S.main([phase, "--out", str(out)])
+    assert S.main([phase, "--out", str(out), "--dry-run"]) == 0
+    plan = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert plan["git_dirty"] is True and plan["would_refuse"] is True and plan["phase"] == phase
+    assert called == [] and not out.exists()
+    monkeypatch.setattr(S, "git_state", lambda root=None: ("b" * 40, False))
+    assert S.main([phase, "--out", str(out)]) == 0 and called == [phase]
+
+
+def test_provenance_records_head_and_dirty(monkeypatch):
+    S = _rows_script()
+    monkeypatch.setattr(S, "git_state", lambda root=None: ("c" * 40, False))
+    assert S.provenance() == {"git_head": "c" * 40, "git_dirty": False}

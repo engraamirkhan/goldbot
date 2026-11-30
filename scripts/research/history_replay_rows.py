@@ -2,8 +2,8 @@
 broker feature parity report (quant C5 on PR #533; Q1/Q2 on #534; R1/R2 on #537).
 
 Phases (run in this order; each is resumable, its output written atomically):
-- `native`:   every sr-v4 card arm (history_rows.CARD_C: RBR15 replays RB15's rule; F1A and RB1H are out) at its OWN
-              timeframe (1m/5m for 8 of 9): the rows its live filter may use (quant Q1). Barriers volatility-matched
+- `native`:   every sr-v4 card arm (history_rows.CARD_C, 8: RBR15 replays RB15's rule; F1A, RB1H and Z1P are out) at
+              its OWN timeframe (RBR15 15m, the rest 1m/5m): the rows its live filter may use (quant Q1). Barriers volatility-matched
               (quant H1 on #542); `--literal` builds the pre-declared literal-$ sensitivity (rows_<phase>_literal_usd).
 - `variants`: the same rules on 15m/1h/2h/4h decision bars (not native): rows for the multi-timeframe learner only.
               1d/1w are not built: the engine's 90,000-minute memory never holds MIN_BARS daily bars, so the live
@@ -13,7 +13,8 @@ Phases (run in this order; each is resumable, its output written atomically):
               from that minute, so the windows match), per (broker, tf, column), and parity[arm] per broker.
 - `candparity`: descriptive (quant L2 on #542): the same statistics on the bars where each card arm FIRES on the
               broker stores (`R.candidates`), and the live median stop / ATR14 of those candidates; `verdict` records
-              both. `volcheck` compares the live median stop / ATR14 with the vol-matched history rows (quant H1 test).
+              both. `volcheck` compares the live median stop / ATR14 with the vol-matched history rows (quant H1 test),
+              over every pre-named stop arm but F1A: Z1P stays on record with pass false (ruling 1), never loaded.
 - `lref`:     recomputes the frozen L_REF from the broker stores and refuses a difference.
 
 Learn window only (2010-01-01..2017-12-31): bars read with no warm-up, decisions and horizons sealed
@@ -25,7 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import multiprocessing as mp
-import os
+import subprocess
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -47,9 +48,21 @@ from goldbot.research import self_retrain as sr  # noqa: E402
 from goldbot.research import windows as W  # noqa: E402
 from goldbot.research.position.financing import load_fred  # noqa: E402
 
-ARMS: tuple[str, ...] = tuple(a for a in sr.PRENAMED if a in HR.CARD_C)   # the 9 sr-v4 card arms (F1A, RB1H out)
+ARMS: tuple[str, ...] = tuple(a for a in sr.PRENAMED if a in HR.CARD_C)   # the 8 sr-v4 card arms (F1A, RB1H, Z1P out)
+# the vol-match record keeps every pre-named stop arm on record (quant ruling 1 on #542: Z1P failed it and was dropped
+# at 0 K; it stays recorded with pass false). Arms outside CARD_C have no rows built; the loader never returns them
+VOLCHECK_ARMS: tuple[str, ...] = tuple(a for a in sr.PRENAMED if a != "F1A")
 REPLAY_AS: dict[str, str] = {new: old for old, new in sr.HISTORY_OF.items()}
-VARIANT_TFS: tuple[str, ...] = ("15m", "1h", "2h", "4h")
+VARIANT_TFS: tuple[str, ...] = ("15m", "1h", "2h")
+# 4h is not built (no card arm trades it). From code: the engine's memory is feature_snapshots.ENGINE_MINUTES = 90,000
+# minutes, about 390 4h bars, and features/momentum.py TSMOM_HORIZONS = (24, 120, 480) needs 480 bars, so tsmom_score is
+# NaN on every 4h row in the engine and in history alike (no 4h row holds the 37 market columns); and the parity window
+# (2026-10-01..11-06) holds 152 common 4h closes, of which 2 have a frame (MIN_BARS = 120 bars) on one feed and not the
+# other (the broker store has 529 more minutes), so every column's NaN mask agrees on 150/152 = 0.987 < 0.99 and all 39
+# fail. The loader refuses a tf with no passing column, so 4h rows could never be read
+EXCLUDED_TFS: dict[str, str] = {"4h": "engine memory (90,000 min, ~390 4h bars) < tsmom's 480-bar horizon: tsmom_score "
+                                      "NaN on every 4h row, live too; 4h parity 0/39 (NaN-mask 150/152 at the MIN_BARS "
+                                      "edge); no card arm trades 4h"}
 PARITY_TFS: tuple[str, ...] = ("1m", "5m", "15m", "1h", "2h", "4h")
 PARITY_FROM = pd.Timestamp("2026-10-01", tz="UTC")
 BROKERS: dict[str, str] = {"icm": "icm-demo", "vantage": "vantage-demo"}
@@ -57,6 +70,35 @@ PARITY_SAMPLE = 240
 VALIDATE = 25                                        # decisions per tf re-checked against features_at, bit for bit
 SEED = 20261129
 ARM_COLUMNS: tuple[str, ...] = tuple(c for c in HR.INPUTS_38 if c != "side")   # default final order (market columns)
+# a phase that writes rows or a record runs from a committed tree only (quant on #542: an uncommitted edit made the
+# 11-29 records unreproducible from their git_head); `lref` writes nothing, `--dry-run` prints the plan only
+WRITING_PHASES: frozenset[str] = frozenset({"native", "variants", "parity", "verdict", "oracle", "trim", "candparity",
+                                            "volcheck", "stamp"})
+CODE_PATHS: tuple[str, ...] = ("goldbot/", "scripts/", "config/", "pyproject.toml", "uv.lock")
+
+
+def is_dirty(porcelain: str) -> bool:
+    """`git status --porcelain` output names a change that can alter a build: any tracked change, or an untracked file
+    under the code paths (an untracked note elsewhere is not code)."""
+    for line in porcelain.splitlines():
+        if not line.strip():
+            continue
+        code, path = line[:2], line[3:].strip().strip('"')
+        if code != "??" or path.startswith(CODE_PATHS):
+            return True
+    return False
+
+
+def git_state(root: Path = ROOT) -> tuple[str, bool]:
+    """(HEAD sha, dirty) of the checkout this script runs from."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout
+    return git("rev-parse", "HEAD").strip(), is_dirty(git("status", "--porcelain"))
+
+
+def provenance() -> dict[str, Any]:
+    head, dirty = git_state()
+    return {"git_head": head, "git_dirty": dirty}
 
 
 def native_tf(arm_id: str) -> str:
@@ -71,8 +113,14 @@ def candidate_rows(arm_id: str, tf: str, b1: pd.DataFrame, db: pd.DataFrame,
     candidate with fewer than VOL_SESSIONS sessions before it has no k and is dropped (attrs["no_level"])."""
     arm = H.load_arm(arm_id, replay_as=REPLAY_AS.get(arm_id)).model_copy(update={"timeframe": tf})
     band = not literal and is_band_arm(arm)
+    structural = not literal and arm_id in HR.ATR_STOP_ARMS
     if band:
         c = band_candidates(arm, tf, b1, db, blackout)
+    elif structural:
+        # the $ skip band is a pure post-screen on the stop (arm_rules._screen): run without it, then apply it x k
+        p = {k_: v for k_, v in arm.params.items() if k_ not in ("min_stop_usd", "max_stop_usd")}
+        c = R.candidates(arm.model_copy(update={"params": p}),
+                         R.RuleContext(bars=db, b1=b1, blackout_lo=blackout[0], blackout_hi=blackout[1]))
     else:
         c = R.candidates(arm, R.RuleContext(bars=db, b1=b1, blackout_lo=blackout[0], blackout_hi=blackout[1]))
     if c.empty:
@@ -88,6 +136,14 @@ def candidate_rows(arm_id: str, tf: str, b1: pd.DataFrame, db: pd.DataFrame,
         risk = c["risk_usd"].to_numpy(float)
         a = HR.atr14_bars(db)[idx]
         literal_usd = np.clip(a, float(arm.params.get("stop_min", 3.0)), float(arm.params.get("stop_max", 6.0)))
+    elif structural:
+        # the structural stop is never multiplied; its $ band edges are (quant ruling 2 on #542)
+        risk = c["risk_usd"].to_numpy(float)
+        literal_usd = risk.copy()
+        lo_b = float(arm.params.get("min_stop_usd", 0.0)) * k
+        hi_b = float(arm.params.get("max_stop_usd", np.inf)) * k
+        inside = (risk >= lo_b - 1e-9) & (risk <= hi_b + 1e-9)
+        risk = np.where(np.isfinite(k) & inside, risk, np.nan)      # outside the scaled band (or no k): skipped
     else:
         literal_usd = c["risk_usd"].to_numpy(float)
         risk = literal_usd * k
@@ -232,6 +288,36 @@ def validate(minutes: pd.DataFrame, feats: pd.DataFrame) -> dict[str, Any]:
     return res
 
 
+def quote_screen(rows: pd.DataFrame, b1: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int], dict[str, int]]:
+    """Decision-time quotes (quant #555): spread_s60_usd, spread_dec_usd, price_dec; a row with a stale decision quote
+    or no S60 is excluded and counted per "arm|tf"."""
+    rows = rows.copy()
+    rows["decision_utc"] = pd.to_datetime(rows["decision_utc"], utc=True).astype("datetime64[ns, UTC]")
+    rows["spread_s60_usd"] = HR.spread_s60(b1, utc_index(rows["decision_utc"]))
+    rows["spread_dec_usd"], rows["price_dec"] = HR.decision_quotes(b1, utc_index(rows["decision_utc"]))
+    stale = ~np.isfinite(rows["spread_dec_usd"].to_numpy(float))
+    stale_quote = {f"{a_}|{t_}": int(n) for (a_, t_), n in rows[stale].groupby(["arm", "tf"]).size().items()}
+    no_s60 = ~stale & ~(np.isfinite(rows["spread_s60_usd"].to_numpy(float)) & (rows["spread_s60_usd"] > 0).to_numpy())
+    no_s60_n = {f"{a_}|{t_}": int(n) for (a_, t_), n in rows[no_s60].groupby(["arm", "tf"]).size().items()}
+    return rows[~stale & ~no_s60].reset_index(drop=True), stale_quote, no_s60_n
+
+
+def decision_time_stops(arm_id: str, bars: Path, calendar: str | None) -> pd.DataFrame:
+    """stop_dist and atr14_usd of a non-card arm's vol-matched history candidates at its native tf, with the rows'
+    decision-time exclusions (no k, stale quote, no S60, short engine memory). No feature and no label is built: the
+    vol-match record only (quant ruling 1 on #542 keeps Z1P on record)."""
+    tf = native_tf(arm_id)
+    b1 = W.read_window_bars(bars, "learn", warmup_days=0)
+    holdout_guard.refuse(b1, what="history-row bars")
+    blackout = H.load_blackout(Path(calendar) if calendar else bars / "calendar")
+    r = candidate_rows(arm_id, tf, b1, H.decision_bars(b1, tf), blackout)
+    r, _, _ = quote_screen(r, b1)
+    mem = HR.memory_of(H.history_minutes(b1), utc_index(r["decision_utc"]))
+    r["memory_minutes"] = mem["memory_minutes"].to_numpy()
+    r, _ = HR.drop_short_memory(r)
+    return r[["arm", "tf", "stop_dist", "atr14_usd"]]
+
+
 # ---------------------------------------------------------------------------------------------- phases
 def build(phase: str, a: argparse.Namespace) -> None:
     out = Path(a.out)
@@ -260,13 +346,7 @@ def build(phase: str, a: argparse.Namespace) -> None:
         frames.append(r)
     rows = HR.concat_rows(frames, [*HR.ROW_COLS, *EXTRA_COLS])
     rows["decision_utc"] = pd.to_datetime(rows["decision_utc"], utc=True).astype("datetime64[ns, UTC]")
-    rows["spread_s60_usd"] = HR.spread_s60(b1, utc_index(rows["decision_utc"]))     # decision-time, quant #555
-    rows["spread_dec_usd"], rows["price_dec"] = HR.decision_quotes(b1, utc_index(rows["decision_utc"]))
-    stale = ~np.isfinite(rows["spread_dec_usd"].to_numpy(float))
-    stale_quote = {f"{a_}|{t_}": int(n) for (a_, t_), n in rows[stale].groupby(["arm", "tf"]).size().items()}
-    no_s60 = ~stale & ~(np.isfinite(rows["spread_s60_usd"].to_numpy(float)) & (rows["spread_s60_usd"] > 0).to_numpy())
-    no_s60_n = {f"{a_}|{t_}": int(n) for (a_, t_), n in rows[no_s60].groupby(["arm", "tf"]).size().items()}
-    rows = rows[~stale & ~no_s60].reset_index(drop=True)
+    rows, stale_quote, no_s60_n = quote_screen(rows, b1)
     print(f"stale quotes excluded: {stale_quote}; no S60: {no_s60_n}", flush=True)
     cache = feature_cache(out, tuple(a.feature_cache or ()))
     have = set(zip(cache["tf"].astype(str), epoch_ns(utc_index(cache["decision_utc"])).tolist(), strict=True))
@@ -313,7 +393,7 @@ def build(phase: str, a: argparse.Namespace) -> None:
                                   "median_vol_k": round(float(np.median(g["vol_k"])), 4) if len(g) else None,
                                   "card_inputs": HR.card_inputs(arm_k)}
     meta = {"phase": phase, "window": "learn", "built_utc": str(pd.Timestamp.now(tz="UTC")),
-            "git_head": os.popen(f"git -C {ROOT} rev-parse HEAD").read().strip(),
+            **provenance(),
             "feature_version": HR.engine_feature_version(), "engine_minutes": 90_000, "cost_model": costs.version(),
             "cost_priors": {"prior_usd": costs.prior_usd, "commission_rt_per_oz": costs.commission_rt_per_oz,
                             "markup_pct": [costs.markup_long_pct, costs.markup_short_pct], "swap_rate": "FRED DTB3 "
@@ -327,9 +407,11 @@ def build(phase: str, a: argparse.Namespace) -> None:
                         "x k; ATR-stop arms k = 1 (quant H1 on #542)",
             "l_ref": HR.L_REF, "l_ref_sessions": list(HR.L_REF_SESSIONS), "l_ref_input_sha": HR.L_REF_INPUT_SHA,
             "vol_sessions": HR.VOL_SESSIONS, "atr_stop_arms": sorted(HR.ATR_STOP_ARMS),
+            "excluded_tfs": EXCLUDED_TFS if phase == "variants" else {},
             "stale_quote_excluded": stale_quote, "stale_quote_limit_s": int(HR.STALE_QUOTE.total_seconds()),
             "no_s60_excluded": no_s60_n}
-    HR.write_rows(full, out, name=name, meta=meta)
+    written = HR.write_rows(full, out, name=name, meta=meta)
+    print(f"wrote {written} ({len(full)} rows, sha256 {HR._sha256(written)})", flush=True)
     print(json.dumps({k: (v["rows"], v["full_37_share"]) for k, v in per_arm.items()}), flush=True)
 
 
@@ -466,7 +548,7 @@ def candparity(a: argparse.Namespace) -> None:
         d = duk[utc_index(duk["visible_at"]) <= end].reset_index(drop=True)
         b = brk[utc_index(brk["visible_at"]) <= end].reset_index(drop=True)
         cand: list[pd.DataFrame] = []
-        for arm_id in ARMS:
+        for arm_id in VOLCHECK_ARMS:          # live stops for the vol-match record; features below for card arms only
             tf = native_tf(arm_id)
             db = H.decision_bars(b, tf)
             arm = H.load_arm(arm_id, replay_as=REPLAY_AS.get(arm_id))
@@ -483,11 +565,13 @@ def candparity(a: argparse.Namespace) -> None:
             print(f"candparity {broker} {arm_id} {tf}: {len(frame)} candidates", flush=True)
         allc = pd.concat(cand, ignore_index=True)
         stops.append(allc)
-        for tf_g, g in allc.groupby("tf"):
+        for tf_g, g in allc[allc["arm"].isin(ARMS)].groupby("tf"):
             keys = {str(tf_g): set(epoch_ns(utc_index(g["decision_utc"])).tolist())}
             features(H.history_minutes(d), keys, a.workers, chunk=20).to_parquet(keep / f"cand_{broker}_{tf_g}_dukascopy.parquet")
             features(H.history_minutes(b), keys, a.workers, chunk=20).to_parquet(keep / f"cand_{broker}_{tf_g}_broker.parquet")
-    pd.concat(stops, ignore_index=True).to_parquet(keep / "cand_decisions.parquet")
+    allstops = pd.concat(stops, ignore_index=True)
+    allstops.to_parquet(keep / "cand_decisions.parquet")
+    print(f"wrote {keep / 'cand_decisions.parquet'} ({len(allstops)} candidates)", flush=True)
 
 
 def volcheck(a: argparse.Namespace) -> None:
@@ -498,26 +582,30 @@ def volcheck(a: argparse.Namespace) -> None:
     lit_rows = pd.read_parquet(lit, columns=["arm", "stop_dist", "atr14_usd"]) if lit.exists() else None
     live = pd.read_parquet(Path(a.out) / "parity_features" / "cand_decisions.parquet")
     res: dict[str, Any] = {"rule": "|median history stop/ATR14 - median live| / live <= 0.25, per stop_usd arm",
-                           "max_rel_diff": HR.VOLMATCH_MAX,
+                           "max_rel_diff": HR.VOLMATCH_MAX, **provenance(),
                            "l_ref": HR.L_REF, "arms": {}}
-    for arm in ARMS:
+    for arm in VOLCHECK_ARMS:
         h = rows[rows["arm"] == arm]
+        source = "rows_native"
+        if h.empty and arm not in HR.CARD_C:
+            h, source = decision_time_stops(arm, Path(a.bars), a.calendar), "decision-time candidates (not a card arm)"
         lv = live[live["arm"] == arm]
         hm = float(np.median(h["stop_dist"] / h["atr14_usd"]))
         lm = float(np.median(lv["stop_usd"] / lv["atr14_usd"])) if len(lv) else float("nan")
         rel = abs(hm - lm) / lm if lm else float("nan")
         cell: dict[str, Any] = {"tf": native_tf(arm), "atr_stop": arm in HR.ATR_STOP_ARMS, "history_n": len(h), "live_n": len(lv),
-                "history_median": hm, "live_median": lm, "rel_diff": rel}
-        # the pre-declared acceptance (quant H1): a stop_usd arm passes at <= VOLMATCH_MAX; an ATR-stop arm is reported,
-        # never gated here (its stop is not volatility-matched)
-        cell["pass"] = None if arm in HR.ATR_STOP_ARMS else bool(rel <= HR.VOLMATCH_MAX)
-        if lit_rows is not None:
+                "history_median": hm, "live_median": lm, "rel_diff": rel,
+                                "card_arm": arm in HR.CARD_C, "history_source": source}
+        # the pre-declared acceptance (quant H1, and ruling 2 for RBR15): pass at <= VOLMATCH_MAX
+        cell["pass"] = bool(rel <= HR.VOLMATCH_MAX)         # every arm, RBR15 too (quant ruling 2 on #542)
+        if lit_rows is not None and arm in HR.CARD_C:
             g = lit_rows[lit_rows["arm"] == arm]
             cell["literal_usd_history_median"] = float(np.median(g["stop_dist"] / g["atr14_usd"]))
         res["arms"][arm] = cell
         print(arm, json.dumps(cell), flush=True)
     text = json.dumps(res, indent=1, sort_keys=True) + "\n"
     (Path(a.out) / "volmatch.json").write_text(text)
+    print(f"wrote {Path(a.out) / 'volmatch.json'}" + (f" and {a.record}" if a.record else ""), flush=True)
     if a.record:
         Path(a.record).write_text(text)
 
@@ -527,7 +615,7 @@ def verdict(a: argparse.Namespace) -> None:
     the card's final order and parity[arm] (`history_rows.arm_order`, both brokers)."""
     keep = Path(a.out) / "parity_features"
     report: dict[str, Any] = {
-        "spec": HR.PARITY_SPEC, "built_utc": str(pd.Timestamp.now(tz="UTC")),
+        "spec": HR.PARITY_SPEC, "built_utc": str(pd.Timestamp.now(tz="UTC")), **provenance(),
         "rules": {"min_n": HR.PARITY_MIN_N, "mask_agree": HR.PARITY_MASK_AGREE, "min_rank_corr": HR.PARITY_MIN_RANK,
                   "max_mean_diff_broker_sd": HR.PARITY_MAX_MEAN_SD, "sd_ratio_dukascopy_over_broker": HR.PARITY_SD_RATIO,
                   "both_brokers": list(HR.PARITY_BROKERS)},
@@ -566,6 +654,7 @@ def verdict(a: argparse.Namespace) -> None:
     report["parity"] = {arm: v["pass"] for arm, v in report["arms"].items()}
     text = json.dumps(report, indent=1, sort_keys=True, default=str) + "\n"
     (Path(a.out) / "parity.json").write_text(text)
+    print(f"wrote {Path(a.out) / 'parity.json'}" + (f" and {a.record}" if a.record else ""), flush=True)
     if a.record:
         Path(a.record).parent.mkdir(parents=True, exist_ok=True)
         Path(a.record).write_text(text)
@@ -581,7 +670,8 @@ def oracle(a: argparse.Namespace) -> None:
     rng = np.random.default_rng(SEED + 1)
     res: dict[str, Any] = {"rows_file": "rows_native.parquet",
                            "rows_sha256": HR._sha256(Path(a.out) / "rows_native.parquet"),
-                           "feature_version": HR.engine_feature_version(), "timeframes": {}}
+                           "rows_feature_version": HR.engine_feature_version(),
+                           "feature_version": HR.serving_feature_version(), **provenance(), "timeframes": {}}
     for tf, g in rows.groupby("tf"):
         pick = g.iloc[np.sort(rng.choice(len(g), min(a.oracle_n, len(g)), replace=False))]
         ns = epoch_ns(utc_index(pick["decision_utc"]))
@@ -605,6 +695,7 @@ def oracle(a: argparse.Namespace) -> None:
     res["pass"] = bool(res["timeframes"]) and all(v["pass"] for v in res["timeframes"].values())
     text = json.dumps(res, indent=1, sort_keys=True) + "\n"
     (Path(a.out) / "oracle.json").write_text(text)
+    print(f"wrote {Path(a.out) / 'oracle.json'}" + (f" and {a.record}" if a.record else ""), flush=True)
     if a.record:
         Path(a.record).write_text(text)
 
@@ -627,7 +718,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--literal", action="store_true", help="native/variants: the literal-$ sensitivity (k = 1)")
     ap.add_argument("--feature-cache", nargs="*", default=None,
                     help="rows files (names under --out) whose feature rows are reused")
+    ap.add_argument("--dry-run", action="store_true", help="print the plan and the tree state; read and write nothing")
     a = ap.parse_args(argv)
+    if a.phase in WRITING_PHASES:
+        head, dirty = git_state()
+        if a.dry_run:
+            print(json.dumps({"phase": a.phase, "out": a.out, "record": a.record, "literal": a.literal,
+                              "git_head": head, "git_dirty": dirty, "would_refuse": dirty}), flush=True)
+            return 0
+        if dirty:
+            raise SystemExit(f"{a.phase}: the working tree at {head[:12]} has uncommitted changes: refused (the "
+                             f"rows and records must be reproducible from git_head; commit first, or --dry-run)")
     jobs = {"parity": parity, "verdict": verdict, "oracle": oracle, "trim": trim, "lref": lref,
             "candparity": candparity, "volcheck": volcheck, "stamp": stamp}
     if a.phase in jobs:
