@@ -5,9 +5,12 @@
                claim is void for those rows; the watch keeps scoring and does not suspend on that alone. This WARN is
                the program-director's alert path (health on the status issue).
                WARN on the trailing SHARE_DAYS entered session days (shares of all candidates) when the unscored share
-               (n_no_vector + n_no_cost: counted, never imputed, so a high share thins and may bias the watch; missing
-               vectors cluster in fast markets) or the fail-closed share (n_stale, quant R1) exceeds SHARE_MAX; the
-               reason always reports the n_stale / n_recomputed / n_no_cost / n_no_vector shares (code review M2).
+               (n_no_vector + n_no_cost + n_timeout: rows never stepped, counted, never imputed, so a high share thins
+               and may bias the watch; missing vectors cluster in fast markets) or the fail-closed share (n_stale,
+               quant R1) exceeds SHARE_MAX, or the unresolved-timeout share alone (n_timeout: the labeller never
+               labelled them) exceeds TIMEOUT_MAX (code review r2 L1, quant r2 F5: a label should almost never time
+               out, so 2 % is the labeller's alarm and 10 % the watch's thinning alarm, timeouts counted in both); the
+               reason always reports the n_stale / n_recomputed / n_no_cost / n_no_vector / n_timeout shares.
                WARN when the watch stalls (code review M1): the oldest session day still waiting to enter is more than
                WAIT_MAX_DAYS session days old, or no day has entered WAIT_MAX_DAYS session days after v0's activation.
                Otherwise ok, with each watch's rows, M, threshold and whether the gate is suspended.
@@ -30,6 +33,7 @@ if TYPE_CHECKING:
 NAME = "sr_v4_harm"
 SHARE_DAYS = 20
 SHARE_MAX = 0.10
+TIMEOUT_MAX = 0.02                                         # quant r2 F5: unresolved-timeout share, same 20 days
 NO_VECTOR_DAYS, NO_VECTOR_MAX = SHARE_DAYS, SHARE_MAX     # the rev 9 sign-off names (kept)
 WAIT_MAX_DAYS = 2                                          # code review M1: session days
 
@@ -41,6 +45,7 @@ class Shares(NamedTuple):
     n_recomputed: int
     n_no_cost: int
     n_no_vector: int
+    n_timeout: int = 0
 
 
 class Wait(NamedTuple):
@@ -84,12 +89,15 @@ def judge(rows: list[tuple[str, str, str, str, int, float, int, float, int]], su
             n = sh.n_rows
             parts.append(f"shares over {SHARE_DAYS} days: stale {_pct(sh.n_stale, n)}, recomputed "
                          f"{_pct(sh.n_recomputed, n)}, no cost {_pct(sh.n_no_cost, n)}, no vector "
-                         f"{_pct(sh.n_no_vector, n)}")
-            unscored = sh.n_no_vector + sh.n_no_cost
+                         f"{_pct(sh.n_no_vector, n)}, timeout {_pct(sh.n_timeout, n)}")
+            unscored = sh.n_no_vector + sh.n_no_cost + sh.n_timeout
             if unscored / n > SHARE_MAX:
-                out.append(f"{account}/{arm} unscored (no-vector + no-cost) share {_pct(unscored, n)} over the "
-                           f"trailing {SHARE_DAYS} days > {SHARE_MAX:.0%} (counted, never imputed: the watch thins "
-                           "and may be biased)")
+                out.append(f"{account}/{arm} unscored (no-vector + no-cost + unresolved-timeout) share "
+                           f"{_pct(unscored, n)} over the trailing {SHARE_DAYS} days > {SHARE_MAX:.0%} (counted, never "
+                           "imputed: the watch thins and may be biased)")
+            if sh.n_timeout / n > TIMEOUT_MAX:
+                out.append(f"{account}/{arm} unresolved-timeout share {_pct(sh.n_timeout, n)} over the trailing "
+                           f"{SHARE_DAYS} days > {TIMEOUT_MAX:.0%} (labels never written: voided, never stepped)")
             if sh.n_stale / n > SHARE_MAX:
                 out.append(f"{account}/{arm} fail-closed (stale) share {_pct(sh.n_stale, n)} over the trailing "
                            f"{SHARE_DAYS} days > {SHARE_MAX:.0%}")
@@ -157,7 +165,7 @@ def check_sr_v4_harm(ctx: HealthContext) -> Check | None:
                 "FROM sr_v4_harm_days) WHERE k = 1 ORDER BY account, arm, model_version").fetchall()
             shr = con.execute(
                 "SELECT account, arm, model_version, SUM(n_rows), SUM(n_stale), SUM(n_recomputed), SUM(n_no_cost), "
-                "SUM(n_no_vector) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY account, arm, model_version "
+                "SUM(n_no_vector), SUM(n_timeout) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY account, arm, model_version "
                 "ORDER BY session_day DESC) AS k FROM sr_v4_harm_days) WHERE k <= ? "
                 "GROUP BY account, arm, model_version", (SHARE_DAYS,)).fetchall()
             has_sus = con.execute("SELECT 1 FROM sqlite_master WHERE name = 'sr_v4_gate_suspended'").fetchone()

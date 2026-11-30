@@ -156,7 +156,7 @@ def test_health_warns_above_10pct_no_vector_over_20_days(tmp_path, no_vector_per
     ctx: Any = SimpleNamespace(state_dir=tmp_path, now=pd.Timestamp("2027-12-31 12:00", tz="UTC"))
     c = check_sr_v4_harm(ctx)
     assert c is not None and (c.status == "warn") is warns
-    assert ("unscored (no-vector + no-cost) share" in c.reason) is warns
+    assert ("unscored (no-vector + no-cost + unresolved-timeout) share" in c.reason) is warns
 
 
 def test_a_new_breach_episode_writes_a_new_row(tmp_path):
@@ -599,3 +599,33 @@ def test_a_cost_model_refusal_is_no_cost_never_stepped_on_its_recorded_numbers(t
     assert (out["n_stale"], out["n_no_cost"], out["n_no_vector"], out["n_recomputed"]) == (1, 1, 0, 0)
     [row] = H.read_rows(db, account="icm-probe", arm="RBR15", model_version=V0, activation_ns=int(ACT.value))
     assert row.missing == "cost" and row.keep is None
+
+
+@pytest.mark.parametrize(("timeouts", "warns"), [(8, False), (10, True)], ids=["2pct-ok", "2.5pct-warns"])
+def test_health_reports_the_timeout_share_and_warns_above_2pct_over_20_days(tmp_path, timeouts, warns):
+    """Code review r2 L1 / quant r2 F5: 20 days of 20 candidates, `timeouts` of them never labelled (voided
+    unresolved_timeout): the reason shows the timeout share; above 2 % it WARNs (the labeller is failing)."""
+    db = _db(tmp_path)
+    for i, d in enumerate(_days(20)):
+        k = 1 if i < timeouts else 0
+        _cands(db, d, [(False, -1.0)] * (20 - k) + [(False, None)] * k)
+    out = H.run(db, today="2027-12-31")
+    assert out["n_timeout"] == timeouts
+    c = _check(tmp_path, "2027-12-31 12:00")
+    assert c is not None and (c.status == "warn") is warns
+    assert f"timeout {timeouts}/400 = {timeouts / 400:.1%}" in c.reason
+    assert (f"unresolved-timeout share {timeouts}/400" in c.reason) is warns
+
+
+def test_timeouts_count_toward_the_10pct_unscored_share(tmp_path):
+    """Code review r2 L1: a timed-out row is not stepped either, so it thins the watch like a missing vector: 2
+    no-vector a day (10 %, ok alone) plus 2 timeouts (0.5 %, ok alone) is 10.5 % unscored: WARN."""
+    db = _db(tmp_path)
+    for i, d in enumerate(_days(20)):
+        k = 1 if i < 2 else 0
+        _cands(db, d, [(False, -1.0)] * (18 - k) + [(None, -1.0)] * 2 + [(False, None)] * k)
+    H.run(db, today="2027-12-31")
+    c = _check(tmp_path, "2027-12-31 12:00")
+    assert c is not None and c.status == "warn"
+    assert "unscored (no-vector + no-cost + unresolved-timeout) share 42/400 = 10.5%" in c.reason
+    assert "unresolved-timeout share 2/400" not in c.reason
