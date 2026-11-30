@@ -410,7 +410,8 @@ def build(phase: str, a: argparse.Namespace) -> None:
             "excluded_tfs": EXCLUDED_TFS if phase == "variants" else {},
             "stale_quote_excluded": stale_quote, "stale_quote_limit_s": int(HR.STALE_QUOTE.total_seconds()),
             "no_s60_excluded": no_s60_n}
-    HR.write_rows(full, out, name=name, meta=meta)
+    written = HR.write_rows(full, out, name=name, meta=meta)
+    print(f"wrote {written} ({len(full)} rows, sha256 {HR._sha256(written)})", flush=True)
     print(json.dumps({k: (v["rows"], v["full_37_share"]) for k, v in per_arm.items()}), flush=True)
 
 
@@ -568,7 +569,9 @@ def candparity(a: argparse.Namespace) -> None:
             keys = {str(tf_g): set(epoch_ns(utc_index(g["decision_utc"])).tolist())}
             features(H.history_minutes(d), keys, a.workers, chunk=20).to_parquet(keep / f"cand_{broker}_{tf_g}_dukascopy.parquet")
             features(H.history_minutes(b), keys, a.workers, chunk=20).to_parquet(keep / f"cand_{broker}_{tf_g}_broker.parquet")
-    pd.concat(stops, ignore_index=True).to_parquet(keep / "cand_decisions.parquet")
+    allstops = pd.concat(stops, ignore_index=True)
+    allstops.to_parquet(keep / "cand_decisions.parquet")
+    print(f"wrote {keep / 'cand_decisions.parquet'} ({len(allstops)} candidates)", flush=True)
 
 
 def volcheck(a: argparse.Namespace) -> None:
@@ -602,6 +605,7 @@ def volcheck(a: argparse.Namespace) -> None:
         print(arm, json.dumps(cell), flush=True)
     text = json.dumps(res, indent=1, sort_keys=True) + "\n"
     (Path(a.out) / "volmatch.json").write_text(text)
+    print(f"wrote {Path(a.out) / 'volmatch.json'}" + (f" and {a.record}" if a.record else ""), flush=True)
     if a.record:
         Path(a.record).write_text(text)
 
@@ -650,6 +654,7 @@ def verdict(a: argparse.Namespace) -> None:
     report["parity"] = {arm: v["pass"] for arm, v in report["arms"].items()}
     text = json.dumps(report, indent=1, sort_keys=True, default=str) + "\n"
     (Path(a.out) / "parity.json").write_text(text)
+    print(f"wrote {Path(a.out) / 'parity.json'}" + (f" and {a.record}" if a.record else ""), flush=True)
     if a.record:
         Path(a.record).parent.mkdir(parents=True, exist_ok=True)
         Path(a.record).write_text(text)
@@ -690,6 +695,7 @@ def oracle(a: argparse.Namespace) -> None:
     res["pass"] = bool(res["timeframes"]) and all(v["pass"] for v in res["timeframes"].values())
     text = json.dumps(res, indent=1, sort_keys=True) + "\n"
     (Path(a.out) / "oracle.json").write_text(text)
+    print(f"wrote {Path(a.out) / 'oracle.json'}" + (f" and {a.record}" if a.record else ""), flush=True)
     if a.record:
         Path(a.record).write_text(text)
 
