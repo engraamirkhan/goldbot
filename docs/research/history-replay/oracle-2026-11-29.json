@@ -1,8 +1,9 @@
 {
- "feature_version": "f-2c6ea5635b",
+ "feature_version": "f-079deacc61",
  "pass": true,
+ "rows_feature_version": "f-2c6ea5635b",
  "rows_file": "rows_native.parquet",
- "rows_sha256": "88be76282070c2d3f486d75b4606978486853e974c571d533d9137d6709a0b7b",
+ "rows_sha256": "f025cff176c5193d1443bf33c2b90aee3a8058d491843845ae97ae824f1cf5c5",
  "timeframes": {
   "15m": {
    "mask_differs": 0,

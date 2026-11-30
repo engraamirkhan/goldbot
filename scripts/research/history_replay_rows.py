@@ -49,7 +49,16 @@ from goldbot.research.position.financing import load_fred  # noqa: E402
 
 ARMS: tuple[str, ...] = tuple(a for a in sr.PRENAMED if a in HR.CARD_C)   # the 9 sr-v4 card arms (F1A, RB1H out)
 REPLAY_AS: dict[str, str] = {new: old for old, new in sr.HISTORY_OF.items()}
-VARIANT_TFS: tuple[str, ...] = ("15m", "1h", "2h", "4h")
+VARIANT_TFS: tuple[str, ...] = ("15m", "1h", "2h")
+# 4h is not built (no card arm trades it). From code: the engine's memory is feature_snapshots.ENGINE_MINUTES = 90,000
+# minutes, about 390 4h bars, and features/momentum.py TSMOM_HORIZONS = (24, 120, 480) needs 480 bars, so tsmom_score is
+# NaN on every 4h row in the engine and in history alike (no 4h row holds the 37 market columns); and the parity window
+# (2026-10-01..11-06) holds 152 common 4h closes, of which 2 have a frame (MIN_BARS = 120 bars) on one feed and not the
+# other (the broker store has 529 more minutes), so every column's NaN mask agrees on 150/152 = 0.987 < 0.99 and all 39
+# fail. The loader refuses a tf with no passing column, so 4h rows could never be read
+EXCLUDED_TFS: dict[str, str] = {"4h": "engine memory (90,000 min, ~390 4h bars) < tsmom's 480-bar horizon: tsmom_score "
+                                      "NaN on every 4h row, live too; 4h parity 0/39 (NaN-mask 150/152 at the MIN_BARS "
+                                      "edge); no card arm trades 4h"}
 PARITY_TFS: tuple[str, ...] = ("1m", "5m", "15m", "1h", "2h", "4h")
 PARITY_FROM = pd.Timestamp("2026-10-01", tz="UTC")
 BROKERS: dict[str, str] = {"icm": "icm-demo", "vantage": "vantage-demo"}
@@ -71,8 +80,14 @@ def candidate_rows(arm_id: str, tf: str, b1: pd.DataFrame, db: pd.DataFrame,
     candidate with fewer than VOL_SESSIONS sessions before it has no k and is dropped (attrs["no_level"])."""
     arm = H.load_arm(arm_id, replay_as=REPLAY_AS.get(arm_id)).model_copy(update={"timeframe": tf})
     band = not literal and is_band_arm(arm)
+    structural = not literal and arm_id in HR.ATR_STOP_ARMS
     if band:
         c = band_candidates(arm, tf, b1, db, blackout)
+    elif structural:
+        # the $ skip band is a pure post-screen on the stop (arm_rules._screen): run without it, then apply it x k
+        p = {k_: v for k_, v in arm.params.items() if k_ not in ("min_stop_usd", "max_stop_usd")}
+        c = R.candidates(arm.model_copy(update={"params": p}),
+                         R.RuleContext(bars=db, b1=b1, blackout_lo=blackout[0], blackout_hi=blackout[1]))
     else:
         c = R.candidates(arm, R.RuleContext(bars=db, b1=b1, blackout_lo=blackout[0], blackout_hi=blackout[1]))
     if c.empty:
@@ -88,6 +103,14 @@ def candidate_rows(arm_id: str, tf: str, b1: pd.DataFrame, db: pd.DataFrame,
         risk = c["risk_usd"].to_numpy(float)
         a = HR.atr14_bars(db)[idx]
         literal_usd = np.clip(a, float(arm.params.get("stop_min", 3.0)), float(arm.params.get("stop_max", 6.0)))
+    elif structural:
+        # the structural stop is never multiplied; its $ band edges are (quant ruling 2 on #542)
+        risk = c["risk_usd"].to_numpy(float)
+        literal_usd = risk.copy()
+        lo_b = float(arm.params.get("min_stop_usd", 0.0)) * k
+        hi_b = float(arm.params.get("max_stop_usd", np.inf)) * k
+        inside = (risk >= lo_b - 1e-9) & (risk <= hi_b + 1e-9)
+        risk = np.where(np.isfinite(k) & inside, risk, np.nan)      # outside the scaled band (or no k): skipped
     else:
         literal_usd = c["risk_usd"].to_numpy(float)
         risk = literal_usd * k
@@ -327,6 +350,7 @@ def build(phase: str, a: argparse.Namespace) -> None:
                         "x k; ATR-stop arms k = 1 (quant H1 on #542)",
             "l_ref": HR.L_REF, "l_ref_sessions": list(HR.L_REF_SESSIONS), "l_ref_input_sha": HR.L_REF_INPUT_SHA,
             "vol_sessions": HR.VOL_SESSIONS, "atr_stop_arms": sorted(HR.ATR_STOP_ARMS),
+            "excluded_tfs": EXCLUDED_TFS if phase == "variants" else {},
             "stale_quote_excluded": stale_quote, "stale_quote_limit_s": int(HR.STALE_QUOTE.total_seconds()),
             "no_s60_excluded": no_s60_n}
     HR.write_rows(full, out, name=name, meta=meta)
@@ -508,9 +532,8 @@ def volcheck(a: argparse.Namespace) -> None:
         rel = abs(hm - lm) / lm if lm else float("nan")
         cell: dict[str, Any] = {"tf": native_tf(arm), "atr_stop": arm in HR.ATR_STOP_ARMS, "history_n": len(h), "live_n": len(lv),
                 "history_median": hm, "live_median": lm, "rel_diff": rel}
-        # the pre-declared acceptance (quant H1): a stop_usd arm passes at <= VOLMATCH_MAX; an ATR-stop arm is reported,
-        # never gated here (its stop is not volatility-matched)
-        cell["pass"] = None if arm in HR.ATR_STOP_ARMS else bool(rel <= HR.VOLMATCH_MAX)
+        # the pre-declared acceptance (quant H1, and ruling 2 for RBR15): pass at <= VOLMATCH_MAX
+        cell["pass"] = bool(rel <= HR.VOLMATCH_MAX)         # every arm, RBR15 too (quant ruling 2 on #542)
         if lit_rows is not None:
             g = lit_rows[lit_rows["arm"] == arm]
             cell["literal_usd_history_median"] = float(np.median(g["stop_dist"] / g["atr14_usd"]))
@@ -581,7 +604,8 @@ def oracle(a: argparse.Namespace) -> None:
     rng = np.random.default_rng(SEED + 1)
     res: dict[str, Any] = {"rows_file": "rows_native.parquet",
                            "rows_sha256": HR._sha256(Path(a.out) / "rows_native.parquet"),
-                           "feature_version": HR.engine_feature_version(), "timeframes": {}}
+                           "rows_feature_version": HR.engine_feature_version(),
+                           "feature_version": HR.serving_feature_version(), "timeframes": {}}
     for tf, g in rows.groupby("tf"):
         pick = g.iloc[np.sort(rng.choice(len(g), min(a.oracle_n, len(g)), replace=False))]
         ns = epoch_ns(utc_index(pick["decision_utc"]))

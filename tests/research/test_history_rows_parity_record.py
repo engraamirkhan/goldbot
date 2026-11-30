@@ -14,6 +14,7 @@ from goldbot.research import self_retrain as sr
 
 ROOT = Path(__file__).resolve().parents[2]
 RECORD = ROOT / "docs" / "research" / "history-replay" / "parity-2026-11-29.json"
+RECORDED_FAILS: set[str] = set()       # card arms failing the vol-match gate on the committed record (set below)
 
 
 @pytest.fixture(scope="module")
@@ -87,10 +88,13 @@ def test_code_oracle_record_passes_on_2000_decisions_per_native_timeframe():
     same NaN mask) on >= 2,000 decisions per arm timeframe (scripts/research/history_replay_rows.py oracle)."""
     rec = json.loads((RECORD.parent / "oracle-2026-11-29.json").read_text())
     # quant on #555: register_v0 refuses an oracle record without the rows file's sha and the feature version
+    # one contract with #555 check_oracle (quant F2 on #542): rows_sha256, rows_feature_version (the rows' subset),
+    # feature_version (the ENGINE's serving version), the per-tf pass under timeframes[tf]
     assert rec["rows_file"] == "rows_native.parquet" and len(rec["rows_sha256"]) == 64
-    assert rec["feature_version"] == HR.engine_feature_version()
+    assert rec["rows_feature_version"] == HR.engine_feature_version()
+    assert rec["feature_version"] == HR.serving_feature_version() != rec["rows_feature_version"]
     report = json.loads(RECORD.read_text())
-    assert rec["feature_version"] == report["feature_version"]
+    assert rec["rows_feature_version"] == report["feature_version"]
     tfs = rec["timeframes"]
     native = {"1m", "5m", "15m"}
     assert native <= set(tfs)
@@ -101,24 +105,20 @@ def test_code_oracle_record_passes_on_2000_decisions_per_native_timeframe():
 
 
 def test_vol_matched_history_stop_is_in_live_atr_units():
-    """Quant H1 on #542: per stop_usd arm, |median(stop / ATR14) in the vol-matched history rows - the median on the
-    live broker candidates| / live <= 0.25. Decision-time quantities only (scripts/research/history_replay_rows.py
-    volcheck); the recorded medians are re-checked here, and the record's L_REF is the frozen one. An arm that fails
-    is recorded `pass: false` and refused by the loader (fail closed, never loosened): Z1P at 0.257 on the 2026-11-29
-    record (142 live candidates)."""
+    """Quant H1 on #542: per card arm, |median(stop / ATR14) in the vol-matched history rows - the median on the
+    live broker candidates| / live <= 0.25 (RBR15 too, ruling 2: its band and costs x k, its structural stop not).
+    Decision-time quantities only (scripts/research/history_replay_rows.py volcheck); the recorded medians are
+    re-checked here, and the record's L_REF is the frozen one. An arm that fails is recorded `pass: false` and the
+    loader refuses it (fail closed, never loosened). Z1P (0.257 on the first record) is dropped at 0 K (ruling 1)."""
     rec = json.loads((RECORD.parent / "volmatch-2026-11-29.json").read_text())
     assert rec["l_ref"] == HR.L_REF and rec["max_rel_diff"] == HR.VOLMATCH_MAX == 0.25
-    usd = [a for a in HR.CARD_C if a not in HR.ATR_STOP_ARMS]
-    assert set(usd) <= set(rec["arms"]) and len(usd) == 8
-    for arm in usd:
-        c = rec["arms"][arm]
+    assert set(rec["arms"]) == set(HR.CARD_C) and len(HR.CARD_C) == 8 and "Z1P" not in rec["arms"]
+    for arm, c in rec["arms"].items():
         assert c["history_n"] > 0 and c["live_n"] > 0, arm
         rel = abs(c["history_median"] - c["live_median"]) / c["live_median"]
         assert rel == pytest.approx(c["rel_diff"], rel=1e-12)
         assert c["pass"] is (rel <= 0.25), (arm, c)
-    for arm in HR.ATR_STOP_ARMS:
-        assert rec["arms"][arm]["pass"] is None                      # reported, never vol-matched
-    assert {a for a in usd if not rec["arms"][a]["pass"]} == {"Z1P"}
+    assert {a for a, c in rec["arms"].items() if not c["pass"]} == RECORDED_FAILS
 
 
 def test_candidate_bar_parity_is_recorded_for_every_card_arm(report):

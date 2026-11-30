@@ -285,7 +285,7 @@ def write_store(tmp: Path, *, parity_pass: set[str] | None = None, arms: tuple[s
     rep = {"spec": HR.PARITY_SPEC, "feature_version": FV,
            "brokers": {b: {tf: {c: {"pass": c in ok, "why": "test"} for c in sr.FEATURES}} for b in HR.PARITY_BROKERS}}
     (d / "parity.json").write_text(json.dumps(rep))
-    vm = {"arms": {a: {"pass": None if a in HR.ATR_STOP_ARMS else True} for a in HR.CARD_C}}
+    vm = {"arms": {a: {"pass": True} for a in HR.CARD_C}}
     (d / "volmatch.json").write_text(json.dumps(vm))
     return d
 
@@ -305,15 +305,15 @@ def load(d: Path, **kw: object) -> pd.DataFrame:
 def test_an_arm_failing_the_vol_match_is_refused(tmp_path):
     """Quant H1 acceptance, fail closed: an arm recorded pass false (or never judged) in the volmatch record is never
     returned; the literal-$ sensitivity needs no record."""
-    d = write_store(tmp_path, arms=("Z9D", "Z1P"))
-    assert set(load(d)["arm_id"]) == {"Z9D", "Z1P"}
+    d = write_store(tmp_path, arms=("Z9D", "Z2P"))
+    assert set(load(d)["arm_id"]) == {"Z9D", "Z2P"}
     vm = json.loads((d / "volmatch.json").read_text())
-    vm["arms"]["Z1P"]["pass"] = False
+    vm["arms"]["Z2P"]["pass"] = False
     (d / "volmatch.json").write_text(json.dumps(vm))
     rows = load(d)
-    assert set(rows["arm_id"]) == {"Z9D"} and "Z1P" in rows.attrs["volmatch_refused"]
+    assert set(rows["arm_id"]) == {"Z9D"} and "Z2P" in rows.attrs["volmatch_refused"]
     with pytest.raises(ValueError, match="H1"):
-        load(d, arm="Z1P")
+        load(d, arm="Z2P")
     del vm["arms"]["Z9D"]
     (d / "volmatch.json").write_text(json.dumps(vm))
     assert load(d).empty                                              # an unjudged arm is refused too
@@ -454,13 +454,63 @@ def test_vol_of_vol_60_never_enters_an_order():
 
 
 # ---------------------------------------------------------------------------------------------- quant H1 on #542
-def test_k_is_one_for_atr_stop_arms():
+def test_k_is_computed_for_every_arm_including_structural_stops():
+    """ADR 0114 decision 1 as amended (quant ruling 2 on #542): k = L60 / L_REF for every arm, RBR15 included."""
     level = np.array([0.4, 1.2, np.nan])
-    assert np.array_equal(HR.vol_k("RBR15", "15m", level), np.ones(3))
+    kr = HR.vol_k("RBR15", "15m", level)
+    assert kr[0] == pytest.approx(0.4 / HR.L_REF["15m"]) and np.isnan(kr[2])
     k = HR.vol_k("Z9D", "5m", level)
     assert k[0] == pytest.approx(0.4 / HR.L_REF["5m"]) and np.isnan(k[2])
     assert HR.ATR_STOP_ARMS == frozenset({"RBR15"})
     assert set(HR.L_REF) >= {"1m", "5m", "15m"} and all(v > 0 for v in HR.L_REF.values())
+
+
+def test_structural_stop_arm_scales_costs_and_band_not_its_stop(monkeypatch):
+    """RBR15: its structural stop is never multiplied; its $1/$40 skip band and its costs are (x k)."""
+    S = _rows_script()
+    stops = np.array([0.15, 0.5, 2.0, 9.5, 12.0])
+    db = H.decision_bars(minutes("2013-01-01 22:00", 3), "15m")
+    fake = pd.DataFrame({"idx": np.arange(100, 105), "side": [1, -1, 1, -1, 1], "risk_usd": stops,
+                         "target_r": 2.0, "max_bars": 95})
+    seen: dict = {}
+
+    def cands(arm, ctx):
+        seen["params"] = dict(arm.params)
+        return fake
+    monkeypatch.setattr(S.R, "candidates", cands)
+    monkeypatch.setattr(HR, "vol_level", lambda db_, dec, **kw: (np.full(len(dec), 0.25 * HR.L_REF["15m"]),
+                                                                  np.full(len(dec), 60)))
+    bl = (np.zeros(0, np.int64), np.zeros(0, np.int64))
+    rows = S.candidate_rows("RBR15", "15m", db, db, bl)
+    assert "min_stop_usd" not in seen["params"] and "max_stop_usd" not in seen["params"]   # band applied x k after
+    # k = 0.25: the band is [$0.25, $10]: 0.15 and 12.0 are skipped, the rest keep their structural stop unscaled
+    assert rows["stop_dist"].tolist() == [0.5, 2.0, 9.5]
+    assert np.allclose(rows["vol_k"], 0.25) and np.allclose(rows["target_dist"], 2.0 * rows["stop_dist"])
+    lit = S.candidate_rows("RBR15", "15m", db, db, bl, literal=True)
+    assert "min_stop_usd" in seen["params"] and (lit["vol_k"] == 1.0).all()
+    # its costs: the label charges the scaled prior and commission (as every arm)
+    c = HR.HistoryCosts(dtb3=dtb3([("2013-01-01", 0.10)]))
+    m = c.model(start=pd.Timestamp("2013-01-02", tz=UTC), price=1300.0, rate_pct=0.1, k=0.25)
+    assert m.prior_usd == pytest.approx(0.25 * SLIP) and m.commission_rt_per_oz == pytest.approx(0.25 * 0.08)
+
+
+def test_spread_paid_is_the_label_path_residual():
+    """Quant F1 on #542: spread_paid_usd is what the bid/ask path paid against mid, entry AND exit:
+    (mid_r - sim_r) x stop - entry_charge - exit_charge - overshoot - commission - swap. On a fast stop-out whose exit
+    spread widens it is larger than the entry quote."""
+    b = flat_bars("2013-03-06 13:00", 300)
+    hit = pd.to_datetime(b["ts_utc"], utc=True) == pd.Timestamp("2013-03-06 14:10", tz=UTC)
+    b.loc[hit, ["bid_open", "bid_close"]] = 1299.0                     # the bid side gaps away: spread 1.15
+    b.loc[hit, "bid_low"] = 1297.0                                     # through the long's stop (ask 1300.15 - 2)
+    r = HR.label_rows(b, row_frame(target_dist=50.0, max_hold_s=7200), costs()).iloc[0]
+    assert r["label_barrier"] == "stop"
+    total = (r["spread_paid_usd"] + r["entry_charge_usd"] + r["exit_charge_usd"] + r["stop_overshoot_usd"]
+             + 0.08 + r["swap_usd"])
+    assert total == pytest.approx((r["label_mid_r"] - r["label_sim_r"]) * 2.0)
+    assert r["spread_paid_usd"] > 0.30 and r["stop_overshoot_usd"] == pytest.approx(SLIP)
+    flat = HR.label_rows(flat_bars("2013-03-06 13:00", 300), row_frame(target_dist=50.0, max_hold_s=1800),
+                         costs()).iloc[0]
+    assert flat["label_barrier"] == "time" and flat["spread_paid_usd"] == pytest.approx(0.30)   # entry + exit halves
 
 
 def test_scaled_priors_give_live_cost_in_r():
@@ -522,8 +572,8 @@ def test_arm_parity_needs_every_column_of_its_order():
 def test_card_inputs_is_per_arm_capacity_plus_intercept():
     # sr-v4 card rev 3 R4: c (frozen) + 1, never 0; F1A and RB1H were dropped (intercept only if ever read)
     assert HR.card_inputs("Z2P") == 8 and HR.card_inputs("RBR15") == 3 and HR.card_inputs("S1A") == 4
-    assert HR.card_inputs("F1A") == 1 and HR.card_inputs("RB1H") == 1
-    assert set(HR.CARD_C) == set(sr.PRENAMED) - {"F1A"}
+    assert HR.card_inputs("F1A") == 1 and HR.card_inputs("RB1H") == 1 and HR.card_inputs("Z1P") == 1
+    assert set(HR.CARD_C) == set(sr.PRENAMED) - {"F1A", "Z1P"} and len(HR.CARD_C) == 8
     assert all(HR.card_inputs(a) >= 1 for a in sr.PRENAMED)
 
 
@@ -645,7 +695,7 @@ def _rows_script():
     return mod
 
 
-def test_band_arm_scales_its_band_and_equals_the_whole_rule_at_k_one(monkeypatch):
+def test_band_rule_per_day_at_k1_equals_the_full_run(monkeypatch):
     """S1A/S1B stop = clip(ATR5m, $3, $6): volatility matching scales the band edges by the day's k. At k = 1 the
     per-day run equals the rule run once over the whole series (same bars, sides and stops)."""
     from goldbot.research import arm_rules as R

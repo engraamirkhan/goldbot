@@ -81,7 +81,9 @@ COST_MODEL_VERSION = "hr-r2-vm-v2"                       # sr-v4 rev 4/5: vol-ma
 LITERAL_COST_MODEL = "hr-r2-prior-v1"                    # literal-$ barriers: the pre-declared sensitivity only
 VOL_SESSIONS = 60                                         # sessions before the decision in L_tf(t)
 VOLMATCH_MAX = 0.25        # quant H1: |median history stop/ATR14 - live| / live per stop_usd arm, else the arm is refused
-ATR_STOP_ARMS: frozenset[str] = frozenset({"RBR15"})     # stops already in ATR/box units: k = 1
+# arms whose STOP is structural / in ATR units: the stop itself is not multiplied by k, but k is computed for them and
+# every dollar quantity is (costs, the $ stop band's edges): ADR 0114 decision 1 as amended (quant ruling 2 on #542)
+ATR_STOP_ARMS: frozenset[str] = frozenset({"RBR15"})
 # L_REF[tf] (quant correction on #545): the median ATR14 of the tf's decision bars over EVERY session of the broker
 # stores from L_REF_SESSIONS[0] to L_REF_SESSIONS[1] (inclusive, about 27 sessions; not 60), mean of icm and vantage.
 # Frozen; `scripts/research/history_replay_rows.py lref` recomputes it from the inputs whose sha256 are
@@ -121,7 +123,7 @@ ROW_COLS: tuple[str, ...] = ("candidate_id", "arm", "tf", "native", "side", "dec
                              "stop_dist", "target_dist", "max_hold_s", "horizon_end_utc")
 LABEL_COLS: tuple[str, ...] = ("label_exit_utc", "label_sim_r", "label_mid_r", "label_barrier", "entry_price",
                                "exit_price", "entry_charge_usd", "exit_charge_usd", "swap_usd", "dtb3_pct",
-                               "spread_paid_usd", "cost_model_version")
+                               "spread_paid_usd", "stop_overshoot_usd", "cost_model_version")
 
 
 class WindowBreach(RuntimeError):
@@ -223,7 +225,15 @@ def engine_rows(minutes: pd.DataFrame, tf: str, decisions: pd.DatetimeIndex) -> 
 
 
 def engine_feature_version() -> str:
+    """The version of the rows' feature subset (DECISION_FEATURES): the oracle record's `rows_feature_version`."""
     return feature_version(list(DECISION_FEATURES))
+
+
+def serving_feature_version() -> str:
+    """The version the engine stamps on every candidate's vector (`pipeline.DEFAULT_FEATURE_NAMES`): the oracle
+    record's `feature_version` (`sr_v4.serving_feature_version`, #555 check_oracle)."""
+    from goldbot.research.pipeline import DEFAULT_FEATURE_NAMES
+    return feature_version(list(DEFAULT_FEATURE_NAMES))
 
 
 def memory_of(minutes: pd.DataFrame, decisions: pd.Series | pd.DatetimeIndex) -> pd.DataFrame:
@@ -352,9 +362,8 @@ def spread_s60(b1: pd.DataFrame, decisions: pd.DatetimeIndex, *, sessions: int =
 
 
 def vol_k(arm: str, tf: str, level: np.ndarray) -> np.ndarray:
-    """k(t) = L_tf(t) / L_REF[tf] for a `stop_usd` arm; 1 for an ATR-stop arm (ATR_STOP_ARMS)."""
-    if arm in ATR_STOP_ARMS:
-        return np.ones(len(level))
+    """k(t) = L_tf(t) / L_REF[tf] for EVERY arm (ADR 0114 decision 1 as amended: a structural / ATR stop is not
+    multiplied, but its costs and dollar band are)."""
     if tf not in L_REF:
         raise KeyError(f"no frozen L_REF for {tf}: history barriers cannot be volatility-matched")
     return np.asarray(level, dtype=float) / L_REF[tf]
@@ -402,6 +411,19 @@ class HistoryCosts(FrozenRecord):
                              swap=swap)
 
 
+def stop_overshoot(b: pd.DataFrame, rep: Any, side: int, stop: float) -> float:
+    """The stop's overshoot in an r2 stop fill ($/oz >= 0): the fill without it (the stop level, or the exit minute's
+    gapped open when worse) less the fill with it; 0 for a target or time exit."""
+    if rep.barrier != "stop":
+        return 0.0
+    minute = pd.Timestamp(rep.exit_utc) - pd.Timedelta(minutes=1)
+    j = int(np.searchsorted(epoch_ns(utc_index(b["ts_utc"])), minute.value, side="left"))
+    o = float(b[("bid_open" if side > 0 else "ask_open")].iloc[j])
+    level = rep.entry_price - side * stop
+    plain = min(level, o) if side > 0 else max(level, o)
+    return max(0.0, side * (plain - rep.exit_price))
+
+
 def label_rows(bars_1m: pd.DataFrame, rows: pd.DataFrame, costs: HistoryCosts) -> pd.DataFrame:
     """r2 labels of `rows` (ROW_COLS) on 1m bid/ask bars. A row whose label does not resolve on these bars (the
     data ends, e.g. at SEAL) or that has no entry minute gets no output row."""
@@ -432,7 +454,6 @@ def label_rows(bars_1m: pd.DataFrame, rows: pd.DataFrame, costs: HistoryCosts) -
             continue
         m = costs.model(start=starts[i], price=float(close_mid[known]), rate_pct=float(rates[i]),
                         k=float(r.get("vol_k", 1.0)))
-        spread_paid = float(b["ask_open"].iloc[k0] - b["bid_open"].iloc[k0])     # raw Dukascopy spread at entry
         rep = replay_label_v2(b.iloc[k0:k1], side=int(r["side"]), decision_utc=decision,
                               stop_dist=float(r["stop_dist"]), target_dist=float(r["target_dist"]),
                               max_hold_s=int(r["max_hold_s"]), tf=str(r["tf"]), costs=m, entry_delay_s=delay)
@@ -440,12 +461,21 @@ def label_rows(bars_1m: pd.DataFrame, rows: pd.DataFrame, costs: HistoryCosts) -
             continue
         if k1 >= len(b) and rep.barrier == "time" and pd.Timestamp(rep.exit_utc) < deadline:
             continue                                    # cannot happen (time exits at or after the deadline): guard
-        move = int(r["side"]) * (rep.exit_price - rep.entry_price)
-        swap = (move - rep.entry_charge_usd - rep.exit_charge_usd - m.commission_rt_per_oz
-                - rep.sim_r * float(r["stop_dist"]))
+        side = int(r["side"])
+        stop = float(r["stop_dist"])
+        move = side * (rep.exit_price - rep.entry_price)
+        swap = max(0.0, round(move - rep.entry_charge_usd - rep.exit_charge_usd - m.commission_rt_per_oz
+                              - rep.sim_r * stop, 12))
+        overshoot = stop_overshoot(b, rep, side, stop)
+        # quant F1 on #542: the spread the bid/ask path actually paid (entry AND exit), as the residual of the path
+        # against mid: (mid_r - sim_r) x stop less every other charge. The stop's overshoot sits in its fill price
+        # (r2: exit_charge is 0 on a stop), so it is a charge here too, never spread. May be slightly negative when
+        # the two paths exit at different minutes
+        paid = ((rep.mid_r - rep.sim_r) * stop - rep.entry_charge_usd - rep.exit_charge_usd - overshoot
+                - m.commission_rt_per_oz - swap)
         out.append((r["candidate_id"], pd.Timestamp(rep.exit_utc), rep.sim_r, rep.mid_r, rep.barrier,
                     rep.entry_price, rep.exit_price, rep.entry_charge_usd, rep.exit_charge_usd,
-                    max(0.0, round(swap, 12)), float(rates[i]), spread_paid, m.version))
+                    swap, float(rates[i]), paid, overshoot, m.version))
     res = pd.DataFrame(out, columns=cols)
     if len(res):
         res["label_exit_utc"] = pd.to_datetime(res["label_exit_utc"], utc=True)
@@ -469,7 +499,8 @@ CORE_12: tuple[str, ...] = ("side", "tsmom_score", "dist_vwap48_atr", "rv_ratio"
 # columns kept out of every order whatever the report says, with the reason (quant L2 on #542)
 ORDER_EXCLUDED: dict[str, str] = {"vol_of_vol_60": "passes icm 1m on the edge (level 0.092 sd, sd ratio 1.194); needs a "
                                                    "longer parity window (quant L2, #542)"}
-CARD_C: dict[str, int] = {"Z1P": 6, "Z2P": 7, "Z9D": 6, "Z10D": 6, "Z5P": 6, "Z3D": 5, "S1B": 5, "S1A": 3, "RBR15": 2}
+# Z1P dropped at 0 K (quant ruling 1 on #542: vol-match 0.257 > 0.25); F1A and RB1H dropped earlier
+CARD_C: dict[str, int] = {"Z2P": 7, "Z9D": 6, "Z10D": 6, "Z5P": 6, "Z3D": 5, "S1B": 5, "S1A": 3, "RBR15": 2}
 
 
 def parity_stats(duk: pd.DataFrame, brk: pd.DataFrame, columns: list[str] | tuple[str, ...]) -> dict[str, dict[str, Any]]:
@@ -622,7 +653,7 @@ def load_history_rows(rows_dir: Path | str, *, broker: str, parity: Path | str, 
             raise FileNotFoundError("no volmatch record: vol-matched history rows are not admitted without one (H1)")
         vm = json.loads(Path(volmatch).read_text())
         failed_vm = {a for a, c in vm.get("arms", {}).items() if c.get("pass") is False}
-        unjudged = {a for a in CARD_C if a not in ATR_STOP_ARMS and a not in vm.get("arms", {})}
+        unjudged = {a for a in CARD_C if vm.get("arms", {}).get(a, {}).get("pass") is not True} - failed_vm
         failed_vm |= unjudged
     if not expected_sha:
         raise ValueError("expected_sha is empty: the fit must pin the sha256 of every rows file it reads")
@@ -685,4 +716,4 @@ def load_history_rows(rows_dir: Path | str, *, broker: str, parity: Path | str, 
 
 __all__ = ["ATR_STOP_ARMS", "COST_MODEL_VERSION", "L_REF", "LITERAL_COST_MODEL", "ORDER_EXCLUDED", "INPUTS_38", "LEARN_FROM", "PARITY_SPEC", "SEAL", "SOURCE", "STRUCTURAL_NAN",
            "HistoryCosts", "WindowBreach", "assert_sealed", "engine_feature_version", "engine_row", "engine_rows",
-           "label_bars", "label_rows", "arm_order", "arm_parity", "atr14_bars", "card_inputs", "decision_quotes", "ref_fields", "ref_spread", "spread_s60", "trailing_session_median", "vol_k", "vol_level", "concat_rows", "drop_short_memory", "memory_of", "passing_at_all_brokers", "load_history_rows", "parity_stats", "passing_columns", "write_rows"]
+           "label_bars", "label_rows", "arm_order", "arm_parity", "atr14_bars", "card_inputs", "decision_quotes", "ref_fields", "serving_feature_version", "stop_overshoot", "ref_spread", "spread_s60", "trailing_session_median", "vol_k", "vol_level", "concat_rows", "drop_short_memory", "memory_of", "passing_at_all_brokers", "load_history_rows", "parity_stats", "passing_columns", "write_rows"]

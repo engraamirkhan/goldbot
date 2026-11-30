@@ -2,13 +2,13 @@
  "arms": {
   "RBR15": {
    "atr_stop": true,
-   "history_median": 0.7071229170188306,
-   "history_n": 13116,
+   "history_median": 0.41616180007327,
+   "history_n": 50418,
    "literal_usd_history_median": 0.7071229170188306,
    "live_median": 0.3950148153209691,
    "live_n": 1247,
-   "pass": null,
-   "rel_diff": 0.7901174578585316,
+   "pass": true,
+   "rel_diff": 0.05353466232682425,
    "tf": "15m"
   },
   "S1A": {
@@ -43,17 +43,6 @@
    "pass": true,
    "rel_diff": 0.0208147465341739,
    "tf": "5m"
-  },
-  "Z1P": {
-   "atr_stop": false,
-   "history_median": 2.1325845572011892,
-   "history_n": 27879,
-   "literal_usd_history_median": 10.132002505649323,
-   "live_median": 1.696984641155879,
-   "live_n": 142,
-   "pass": false,
-   "rel_diff": 0.25669054715109674,
-   "tf": "1m"
   },
   "Z2P": {
    "atr_stop": false,
