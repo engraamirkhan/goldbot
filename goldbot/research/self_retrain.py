@@ -202,6 +202,18 @@ class LogitModel(FrozenRecord):
         z = (m - np.asarray(self.means)) / np.asarray(self.scales)
         return float((1.0 / (1.0 + np.exp(-(z @ np.asarray(self.coef) + self.intercept))))[0])
 
+    def margin_row(self, x: np.ndarray) -> float:
+        """The linear predictor of one `design_row` vector, z·coef + intercept, with `score_row`'s operations (so
+        `score_row` is σ of it). For an sr-v4 export (`sr_v4.export`) it is ĝ, the trainer's
+        `OffsetModel.predict_gross`: the Phase B gate keeps on ĝ − cost(x), never on logit(σ(ĝ)) (signed design
+        2026-11-30)."""
+        if self.inputs != INPUTS:
+            raise ValueError("margin_row needs a model on the frozen INPUTS")
+        m = x.reshape(1, -1)
+        m = np.where(np.isfinite(m), m, np.asarray(self.medians))
+        z = (m - np.asarray(self.means)) / np.asarray(self.scales)
+        return float((z @ np.asarray(self.coef) + self.intercept)[0])
+
     def keep(self, X: pd.DataFrame) -> np.ndarray:
         return self.score(X) >= self.tau
 
@@ -688,6 +700,10 @@ def watch_served(db: Database, *, specs: Collection[str], min_forward: int = MIN
                               "ORDER BY broker, arm_id, model_version").fetchall()
     out: dict[str, dict[str, Any]] = {}
     for version, broker, arm, status, spec, body, oos in models:
+        if spec == "sr-v4":
+            # rev 7 (9): "watch_served never reads sr-v4". Its harm watch is H-v0 (an empirical-Bernstein sequence on
+            # the recorded cost inputs), which suspends the gate (sr_v4_gate_suspended) and never demotes v0
+            continue
         if spec not in specs:
             continue
         v = str(version)
@@ -747,11 +763,14 @@ def watch_served(db: Database, *, specs: Collection[str], min_forward: int = MIN
 
 
 def served_counts(conn: sqlite3.Connection, *, eligible: Mapping[str, Collection[str]],
-                  specs: Collection[str]) -> dict[str, int]:
-    """Per broker of `eligible` (`shadow_scoring.gate_eligible_arms`), the active or shadow filters that can reach a
-    decision: a spec in `specs` that `shadow_scoring.may_gate` accepts, on a gate-eligible arm (quant C3 on #536: an
-    OOS-harmful, unparsable or ineligible-arm filter serves nothing, and one broker never masks another). Read-only."""
-    from goldbot.engine.shadow_scoring import may_gate
+                  specs: Collection[str], bound: Mapping[str, Collection[str]] | None = None) -> dict[str, int]:
+    """Per broker of `eligible` (`shadow_scoring.gate_eligible_arms`, the generic gate's arms: SR_V4_GATED pairs left
+    out), the active or shadow filters that can reach a decision: a spec in `specs` that `shadow_scoring.may_gate`
+    accepts, on a gate-eligible arm (quant C3 on #536: an OOS-harmful, unparsable or ineligible-arm filter serves
+    nothing, and one broker never masks another). `bound` (`gate_eligible_arms(..., sr_v4_bound=True)`): an sr-v4
+    filter of a bound arm serves through `v4_gate` and counts; an sr-v2 filter of an arm only a bound pair can enter
+    does not (prereg rev 7 (1)). Read-only."""
+    from goldbot.engine.shadow_scoring import SR_V4, may_gate
     out = {str(b): 0 for b in eligible}
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'self_retrain_models'").fetchone() \
             is None:
@@ -759,7 +778,11 @@ def served_counts(conn: sqlite3.Connection, *, eligible: Mapping[str, Collection
     for broker, arm, spec, oos in conn.execute("SELECT broker, arm_id, spec_version, oos FROM self_retrain_models "
                                                "WHERE status IN ('active', 'shadow')"):
         b = str(broker)
-        if b in out and str(arm) in eligible[b] and str(spec) in specs and may_gate(str(spec), oos_edge(oos)):
+        if b not in out:
+            continue
+        if str(arm) in eligible[b] and str(spec) in specs and may_gate(str(spec), oos_edge(oos)):
+            out[b] += 1
+        elif bound is not None and str(spec) == SR_V4 and SR_V4 in specs and str(arm) in bound.get(b, ()):
             out[b] += 1
     return out
 
@@ -912,8 +935,12 @@ def judged_pairs(reads: Sequence[Mapping[str, Any]]) -> list[tuple[str, str]]:
     return [(b, a) for b, a, _ in sorted(ok, key=lambda t: (-t[2], t[0], t[1]))[:MAX_JUDGED]]
 
 
-def decide(reads: Sequence[Mapping[str, Any]], *, serve: bool) -> dict[tuple[str, str], dict[str, Any]]:
-    """Every (broker, arm) of the run: gate, confirmation and demotion (module docstring steps 3-4)."""
+def decide(reads: Sequence[Mapping[str, Any]], *, serve: bool, unread: Collection[tuple[str, str]] = ()
+           ) -> dict[tuple[str, str], dict[str, Any]]:
+    """Every (broker, arm) of the run: gate, confirmation and demotion (module docstring steps 3-4).
+    `unread` (F4, prereg section 3 amendment 2026-11-30): "when a run broker's read fails, every pre-named arm
+    registered on that broker enters the run's Holm family at p = 1 (m may exceed MAX_JUDGED); its unread pairs book
+    no K". They widen m for the judged pairs and get no decision of their own (so no K row and no status)."""
     judged = judged_pairs(reads)
     pj: dict[tuple[str, str], float] = {}
     for rd in reads:
@@ -922,6 +949,7 @@ def decide(reads: Sequence[Mapping[str, Any]], *, serve: bool) -> dict[tuple[str
                 m = v["metrics"]
                 pj[(rd["broker"], a)] = max(float(m["p_nomodel"] if m["p_nomodel"] is not None else 1.0),
                                             float(m["p_control"] if m["p_control"] is not None else 1.0))
+    pj |= {(str(b), str(a)): 1.0 for b, a in unread if (str(b), str(a)) not in pj}
     adj = holm(pj)
     out: dict[tuple[str, str], dict[str, Any]] = {}
     for rd in reads:
@@ -981,8 +1009,10 @@ def _set_status(conn: Any, version: str, status: Status, reason: str) -> None:
 def apply(db: Database, read: Mapping[str, Any], decisions: Mapping[tuple[str, str], Mapping[str, Any]], *,
           slot: pd.Timestamp, cutoff: pd.Timestamp, activation: pd.Timestamp, k_ok: bool,
           hold: str | None = None) -> dict[str, Any]:
-    """Write one broker's models, status changes and run row. `k_ok` False, or a `hold` reason (a broker read of the
-    run failed, so its Holm family is incomplete): nothing becomes active (fail closed)."""
+    """Write one broker's models, status changes and run row. `k_ok` False, or a `hold` reason: nothing becomes active
+    (fail closed). Since the F4 amendment (2026-11-30) no caller passes `hold`: a failed broker read completes the Holm
+    family at p = 1 instead of holding the run. `gate_pass` is recorded only for a look booked in K (`passed and
+    k_ok`), so an unbooked look never serves as a first pass."""
     broker = str(read["broker"])
     run_id = f"{SPEC_VERSION}-{broker}-{cutoff:%Y%m%dT%H%M}"
     counts = read["counts"]
@@ -1008,7 +1038,7 @@ def apply(db: Database, read: Mapping[str, Any], decisions: Mapping[tuple[str, s
                     "model, oos, recorded_ns, status_ns, model_sha256, feature_versions) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (f"{run_id}-{arm}", run_id, broker, arm, SPEC_VERSION, d["status"], d["reason"],
-                     int(bool(d["gate_pass"])), int(cutoff.value), int(activation.value),
+                     int(bool(d["gate_pass"]) and k_ok), int(cutoff.value), int(activation.value),
                      int(v["metrics"]["n_rows"]), len(INPUTS), model.n_weights, text,
                      json.dumps(v["metrics"] | {k: d[k] for k in ("judged", "p_holm")}, default=float), now_ns(),
                      now_ns(), model_sha256(text), json.dumps(list(v.get("feature_versions") or ()))))

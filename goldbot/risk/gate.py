@@ -374,6 +374,18 @@ class Intent(Record):
     currency_profit: str = "USD"
     acct_per_profit: float | None = None
     point: float | None = None
+    # dp-v1 G1 (prereg-2026-11-29-deep-policy.md section 2.3, TS HIGH-2: "S1 travels as a separate `size_scale` field.
+    # It is never `Intent.multiplier`, whose clamp allows 1.5x"): a size head's fraction, applied after
+    # `sizing.effective_risk` as min(eff.target, eff.target x f), finite-checked (non-finite: f = 1, noted) and clamped
+    # to [sizing.SIZE_SCALE_MIN, 1] (`sizing.clamp_size_scale`, `sizing.scale_lots`). Ignored unless, AT CHECK TIME,
+    # the intent is demo by the one predicate and not real money (`RiskGate.demo_at_check`); a no-op at the minimum
+    # lot. None: no scale (every caller before dp-v1)
+    size_scale: float | None = None
+    # dp-v1 G2/G4 (section 2.4 "Stop cap", section 9 "Real money is excluded in code"): a deep-policy order. Refused
+    # `deep_policy_not_demo` unless demo at check time (`demo_at_check`), and `stop_above_cap` when the stop the gate
+    # floors (stops level, spread) is wider than `max_stop_distance`: the minimum-lot arithmetic without the ADR 0097
+    # demo exception, so a wider exit never risks more at the minimum lot. Set only by goldbot/engine/exit_policy.py
+    deep_policy: bool = False
 
 
 class GateDecision(Record):
@@ -390,6 +402,11 @@ class GateDecision(Record):
     # (`RiskLimits.risk_source`); None and "" while no dynamic term is in force (today's fixed values)
     risk_per_trade: float | None = None
     risk_source: str = ""
+    # dp-v1 G1: the size fraction realised after the lot rounding (allowed lots / unscaled lots) when the intent carried
+    # a `size_scale` the gate applied; None when it carried none or it was ignored. `size_scale_note` says why it is
+    # not the asked value: fallback_non_finite (f = 1), min_lot_noop (the minimum lot), ignored_not_demo
+    size_scale: float | None = None
+    size_scale_note: str = ""
 
 
 class OperationalIntent(Record):
@@ -815,6 +832,45 @@ class RiskGate:
             else None
         return is_demo(intent.account_mode, gates, intent.terminal_trade_mode, L.probe_only)
 
+    def demo_at_check(self, intent: Intent, st: AccountState | None = None) -> bool:
+        """dp-v1 (section 9: "At every decision, the dp path requires ... `is_demo(...)` true and `real_money()`
+        false"; G1: "ignored unless, at check time, `is_demo(...)` holds and `real_money()` is false. Config load alone
+        is not enough"): the one demo predicate on the intent's own facts (the registry, the phase file read now, the
+        terminal) and this account's probe_only, and no real-money fact anywhere (`real_money`, the state's terminal
+        included). Unlike `unlimited` it needs no demo_unlimited flag."""
+        gates = phase_gates(intent.phase_file) if intent.account_mode == "demo" and intent.phase_file is not None \
+            else None
+        return is_demo(intent.account_mode, gates, intent.terminal_trade_mode, self.limits.probe_only) \
+            and not self.real_money(intent, st)
+
+    def max_stop_distance(self, intent: Intent, st: AccountState) -> float | None:
+        """dp-v1 G2 (section 2.4, TS HIGH-1, xl-v1 HC1): the widest stop, in the intent's price units, at which ONE
+        minimum lot stays inside the gate's minimum-lot arithmetic WITHOUT the ADR 0097 demo `free` exception: within
+        min(1.2 x the target, the per-trade maximum), or the BACKLOG 25 exception's cap when that is larger; within an
+        exploration arm's per-trade cap; within the pilot's stop cap. "At the minimum lot a wider stop risks more £": on
+        an unlimited demo the min-lot branch sends the minimum lot at any stop, so every exit template and explore
+        draw is filtered by this first (`exit_policy.feasible`) and a `deep_policy` intent is re-checked on the gate's
+        floored stop (`check`). Read-only. None when it cannot be known (no conversion, an equity or contract that is
+        not a positive number): nothing is feasible. The commission is part of one lot's risk, as in `size_lots`."""
+        L = self.limits
+        fx = profit_fx(intent)
+        per = intent.volume_min * intent.contract_oz * (fx or 0.0)
+        if fx is None or not (math.isfinite(st.equity) and st.equity > 0 and math.isfinite(per) and per > 0):
+            return None
+        size_down = st.stage == Stage.SIZE_DOWN or st.combined_size_down
+        eff = sizing.effective_risk(L, size_down, intent.multiplier, risk_frac=L.risk_for(intent.model_version))
+        frac = min(sizing.MIN_LOT_TOLERANCE * eff.target, eff.max_risk)
+        cap = self.min_lot_cap(size_down)
+        if cap is not None:
+            frac = max(frac, cap)
+        amounts = [frac * st.equity]
+        if intent.purpose == "exploration":
+            amounts.append(L.exploration_arms.get(intent.arm_id or "", 0.0))
+        d = min(amounts) / per - max(0.0, intent.commission_usd_per_oz)
+        if L.pilot is not None:
+            d = min(d, L.pilot.max_stop_usd)
+        return max(0.0, d) if math.isfinite(d) else None
+
     def daily_loss_limit(self, st: AccountState) -> float:
         """The effective daily loss limit in the account currency (ADR 0004 section 3): min(daily_cap x day-start
         equity, daily_loss_limit_abs); the absolute alone before the day start is known, the percentage alone when the
@@ -1155,6 +1211,17 @@ class RiskGate:
 
     def check(self, intent: Intent, st: AccountState, now_utc: pd.Timestamp | None = None,
               margin_required: MarginFn | None = None, throttle: AgentThrottle | None = None) -> GateDecision:
+        """The entry check (`_check`). dp-v1 G1: an intent's `size_scale` the gate did not apply because the intent is
+        not demo at check time (`demo_at_check`) is noted `ignored_not_demo` on every decision and logged at WARN;
+        nothing else about the decision changes (real money provably unaffected, tests/test_dp_serving_guarantees.py)."""
+        d = self._check(intent, st, now_utc, margin_required, throttle)
+        if intent.size_scale is not None and not self.demo_at_check(intent, st):
+            log.warning("size_scale ignored on %s: the intent is not demo at check time (dp-v1 G1)", intent.agent_id)
+            d = d.model_copy(update={"size_scale": None, "size_scale_note": "ignored_not_demo"})
+        return d
+
+    def _check(self, intent: Intent, st: AccountState, now_utc: pd.Timestamp | None = None,
+               margin_required: MarginFn | None = None, throttle: AgentThrottle | None = None) -> GateDecision:
         """`margin_required(side, lots, price)` is the broker's margin figure (`broker_margin(broker, symbol)`);
         without it the margin check uses the 1:20 figure alone and says so in `margin_note`. `throttle` is the
         intent's agent's throttle facts (BACKLOG 21), judged at `now_utc` (`throttle_reasons`).
@@ -1214,6 +1281,10 @@ class RiskGate:
             reasons.append("instrument_terms_missing")
         if L.pilot is not None:
             reasons += _pilot_intent_reasons(L.pilot, intent)
+        # dp-v1 G4 (section 9): a deep-policy order only on demo, read now; never on real money, whatever the engine did
+        dp_demo = (intent.deep_policy or intent.size_scale is not None) and self.demo_at_check(intent, st)
+        if intent.deep_policy and not dp_demo:
+            reasons.append("deep_policy_not_demo")
         if reasons:
             return GateDecision(allowed=False, reasons=reasons)
 
@@ -1234,6 +1305,11 @@ class RiskGate:
                               volume_min=intent.volume_min, volume_step=intent.volume_step,
                               volume_max=intent.volume_max, acct_per_usd=fx,
                               commission_per_oz=intent.commission_usd_per_oz)
+        if intent.deep_policy and not stop_distance <= (self.max_stop_distance(intent, st) or 0.0) + 1e-9:
+            # dp-v1 G2 (TS HIGH-1): "The chosen stop is re-checked against the gate's floored `gd.stop_distance`. If
+            # that is above d_cap, the trade uses template 0, or is not sent if template 0 also fails. It is never
+            # sent wider." The refusal is the gate's half; exit_policy.recheck picks template 0
+            return GateDecision(allowed=False, reasons=["stop_above_cap"], stop_distance=stop_distance)
         if money and eff.target > 0:
             # review L2: on real money the sizing target leaves room for the expected round trip, so the 1 % check
             # below (loss at the stop plus the round trip) binds as a ceiling, not as a refusal of every full-size entry
@@ -1245,6 +1321,16 @@ class RiskGate:
                                       contract_oz=intent.contract_oz, volume_min=intent.volume_min,
                                       volume_step=intent.volume_step, volume_max=intent.volume_max, acct_per_usd=fx,
                                       commission_per_oz=intent.commission_usd_per_oz)
+        scale, scale_note = None, ""
+        if dp_demo and intent.size_scale is not None:
+            # dp-v1 G1: after effective_risk and the lot sizing, demo only (checked above, at check time; on real money
+            # `dp_demo` is False, so nothing below changes there)
+            f, fell_back = sizing.clamp_size_scale(intent.size_scale)
+            scaled = sizing.scale_lots(sz, f, volume_min=intent.volume_min, volume_step=intent.volume_step,
+                                       equity=st.equity)
+            scale = scaled.lots / sz.lots if sz.lots > 0 and not sz.refused else 1.0
+            scale_note = "fallback_non_finite" if fell_back else "min_lot_noop" if f < 1.0 and scale >= 1.0 else ""
+            sz = scaled
         lots, realised_risk = sz.lots, sz.realised_risk
         notes: list[str] = []
         if L.pilot is not None:
@@ -1332,6 +1418,8 @@ class RiskGate:
         if d.allowed and L.dynamic:          # the entry audit's why: the rate sized at and its source
             d = d.model_copy(update={"risk_per_trade": eff.risk_frac,
                                      "risk_source": L.risk_source(intent.model_version)})
+        if d.allowed and scale is not None:  # dp-v1 G1: "The realised f after lot rounding is logged on every order"
+            d = d.model_copy(update={"size_scale": scale, "size_scale_note": scale_note})
         return d
 
     def book(self, st: AccountState, intent: Intent, d: GateDecision) -> None:

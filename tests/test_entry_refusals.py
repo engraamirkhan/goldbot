@@ -299,10 +299,24 @@ def test_the_hook_is_called_only_from_the_entry_branch_of_send_and_never_from_an
     for path in sorted((ROOT / "goldbot").rglob("*.py")):
         if path.name == "entry_refusals.py":
             continue
+        rel = path.relative_to(ROOT / "goldbot").as_posix()
         tree = ast.parse(path.read_text())
-        hits += [(path.name, fn) for fn, _ in _calls_in(tree, "first_refusal")]
-        hits += [(path.name, fn) for fn, _ in _calls_in(tree, "REFUSALS")]
-    assert hits == [("exploration.py", "_send")]
+        hits += [(rel, fn) for fn, _ in _calls_in(tree, "first_refusal")]
+        hits += [(rel, fn) for fn, _ in _calls_in(tree, "REFUSALS")]
+    assert hits == [("engine/exploration.py", "_send")]
+    # rl-v1's offline masks read the STATIC refusals only through entry_refusals.static_refusal; the reward module is
+    # imported by nothing else in goldbot, so no money path can reach it (trading-safety on #577)
+    def imports_rl_reward(tree: ast.AST) -> bool:
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import) and any("rl_reward" in a.name for a in n.names):
+                return True
+            if isinstance(n, ast.ImportFrom) and ("rl_reward" in (n.module or "")
+                                                  or any(a.name == "rl_reward" for a in n.names)):
+                return True
+        return False
+    importers = {p.relative_to(ROOT / "goldbot").as_posix() for p in (ROOT / "goldbot").rglob("*.py")
+                 if imports_rl_reward(ast.parse(p.read_text()))}
+    assert importers == set()                       # nothing in goldbot imports the offline reward module
 
 
 def test_in_send_the_refusals_run_before_the_order_core_and_the_riskgate_check_is_the_only_call_before_the_order():

@@ -161,6 +161,10 @@ today (90, 105, 142, 175, 187, 212-217, 235, 237-243, 247, 251, 252, 254, 255) w
 | 281 | D-12-xt gate read also recomputes tau_a(tf) and the vs-gold level from the cells | Data (sr-v3 rho) | S | proposed (data-engineer; quant R3 on |
 | 282 | Power-read and Stage 0 drivers call data_sufficiency.require_power_read_rho | Data (sr-v3 rho) | S | proposed (data-engineer with the implementer; quant, re-verify of |
 | 283 | sr-v2.1 pooled money-objective filter in the weekly self-retrain (H-111) | Research (weekly self-retrain) | M | parked (NOT STARTED: quant DECLINE 2026-11-30, PD; K 0; do not build) |
+| 284 | sr-v4 offline scorer for fail-closed candidates (before H-child or any learning version serves) | Learning and retraining · BUILD | M | done |
+| 285 | sr-v4 fit-path quotes onto quote_minutes at next refit | Learning and retraining · BUILD | S | proposed |
+| 286 | RL reward rl-v1 and swap in the exploration fill ledger | Research (RL) · data | M | built on feat/rl-reward (B1, B2, quant review H3/M2/M3/L4); card values lambda_os 1.0, lambda_dd 0.5, c_cap 0.02 |
+| 287 | Draw-independent logged propensity for a gate-rejected base row | Learning and retraining · BUILD | S | proposed |
 
 ### 1. MT5-under-Wine demo smoke test on Oracle
 Value: until a real terminal has run, no cost, fill or reconciliation number in the system is measured. Every later
@@ -1906,6 +1910,52 @@ Research job check 2026-10-16 (research director): not blocked, so it starts now
 - **281. D-12-xt gate read also recomputes tau_a(tf) and the vs-gold level from the cells.** Value: `data_sufficiency.verify_inst_by_tf` (PR #525) recomputes only the per-tf day-mean rho_u,inst from the cells file. tau_a(tf), which sets lambda_a, and the D-13 vs-gold level are still read as recorded, so an edited JSON could move them unseen. Acceptance: a gate read also recomputes, from the sha256-checked cells file, (a) tau_a(tf) = max(0.01, the max of between_inst_sd.hi95 over the T2, long_gross / both_gross, raw-orientation rows of the class at the tf), and (b) the vs-gold level by the cumulative-max rule over vs_gold_agg.hi95 with the D-12 `binds_with` bucket floor. Either differing from `binding_by_tf` by more than 1e-4 raises ValueError naming the cell. Tests: a tampered tau_a and a tampered vs-gold cell are each refused, through `measured_rho(gate_read=True)` and `sr_v3.rho_inputs(freeze_sha=...)`.
 - **282. Power-read and Stage 0 drivers call data_sufficiency.require_power_read_rho.** Value: the #514 ruling made `require_power_read_rho(cfg, power)` the one entry point a Stage 0, power or gate read calls before it uses any rho, but no production code calls it (tests only). A power or Stage 0 driver can therefore read a pre-xt-v1 or unverified rho file without the guard running. Acceptance: `scripts/research/train_sr_v3.py` (Stage 0), the power-first start path (`power_first.start_or_refuse` or its driver) and the sufficiency renderer's gate rows call `require_power_read_rho` with the shipped sufficiency config and `research.power_first` before their first rho read, and refuse on its ValueError. A test per driver seeds a pre-xt-v1 rho file and shows the driver refuses before reading a label or computing power. A repo test fails if a module that calls `rho_inputs(freeze_sha=...)` or `measured_rho(gate_read=True)` does not also reach `require_power_read_rho`.
 - **283. sr-v2.1 pooled money-objective filter in the weekly self-retrain (H-111).** **Parked, NOT STARTED (quant DECLINE 2026-11-30, PD decision; K 0): do not build. Revival needs a new card meeting F1-F7 in the card's Ruling section.** Original value: the weekly job's per-arm filters starve: every pre-named arm had n_oos 0 on 11-29. Each run can also book up to 10 K, and the filter cannot abstain. One pooled filter, judged as one pair, with net R as the target, a decision-time cost offset and abstention, raises power on the same rows. The no-model leg's SE falls to about 0.04-0.06 R. It books K 1 a judged run, and it is blind on its judged rows (decided from 2026-12-01). It runs next to sr-v2, which is unchanged, so G3 route B is untouched. Acceptance: build what `docs/research/prereg-2026-11-30-sr-v2-1.md` section 10 specifies. That covers the new guarded module `goldbot/research/sr_v2_1.py`, `self_retrain.compute_broker`/`apply` passing rows and detail through, and the `jobs.self_retrain` call wrapped so a failure never touches sr-v2. Write tests T1-T20 of section 10 first, all passing, including T14 (sr-v2 decisions, K rows and models are identical with sr-v2.1 on, off or raising) and T15 (no `self_retrain_models` row; shadow scoring unchanged). Do not edit `engine/shadow_scoring.py`, `research/drift.py`, `goldbot/config.py` or `config/settings.yaml` (sr-v4 PRs #542/#555/#563 own them). The 12-06 run records `detail["sr_v2_1"]` with counts and the power line, and books K 0.
+- **284. sr-v4 offline scorer for fail-closed candidates (before H-child or any learning version serves).** Value:
+  the card's evidence rule (prereg-2026-11-29-sr-v4 §6 R5 (i)) scores v0 on every forward candidate, including those
+  where the live gate failed closed. Today the H-v0 harm watch (goldbot/research/sr_v4_harm.py, `run(offline=...)`)
+  has the hook but no scorer. A fail-closed candidate without a recorded ĝ and cost_x in `sr_v4_gate_decisions` is
+  counted as no-vector and never imputed, so a high fail-closed share thins the watch and may bias it, because missing
+  vectors cluster in fast markets. Health `sr_v4_harm` WARNs above 10 % no-vector over 20 session days.
+  Acceptance:
+  - An `offline(candidate) -> (keep, recomputed)` callable for `sr_v4_harm.run`. It builds the decision-time vector
+    from the nightly feature snapshot (`feature_snapshots.decision_features`, point in time on `available_utc`), then
+    computes ĝ with v0's `LogitModel` margin. Parity with the trainer's OOF margin must be ≤ 1e-12 on stored vectors.
+  - cost(x) from the recorded cost inputs where they exist: the slip row, DTB3 by `asof_join` on
+    `available_utc <= decision`, and v0's night_share from `sr_v4_serving_params`. Otherwise recompute with
+    `sr_v4.live_cost_x` and the inputs as of the decision; never a later value, never a default.
+  - Every offline row is flagged `recomputed`, and the harm watch reports the count per day.
+  - Wired into the daily `sr_v4_harm` job. No vector at all stays counted as no-vector, never imputed.
+  - Tests: a fail-closed candidate with a snapshot is scored and flagged; one without a snapshot stays no-vector;
+    nothing decided after the snapshot is read (lookahead test); keep at m = 0 refuses and at m = +eps keeps.
+  - Required before H-child or any sr-v4 learning version serves (prereg rev 9 item 9). Reviews: quant, code.
+  Depends on: sr-v4 Phase B gate (feat/sr-v4-phase-b-gate) and harm watch (feat/sr-v4-harm-watch).
+  Done 2026-11-30 on feat/sr-v4-phase-b-gate (code review M2): `sr_v4_harm.OfflineScorer` (KeepOf ->
+  (keep, recomputed, missing)), wired in jobs `sr_v4_harm`. The vector is exploration_obs.features when stored, else the
+  nightly snapshot with pit 'written' only (the engine does not store live vectors on the candidate row). Cost inputs
+  are read through the gate's own readers at the decision; a missing input counts `n_no_cost` (never imputed). Health
+  `sr_v4_harm` reports the n_stale / n_recomputed / n_no_cost / n_no_vector shares and WARNs above 10 % unscored.
+- **285. sr-v4 fit-path quotes onto quote_minutes at next refit.** Value: the live gate and the harm watch's offline
+  scorer read the decision quote through `sr_v4_inputs.quote_minutes` (latest minute, feed precedence, age from
+  close); the fit paths (`research/sr_v4.decision_quotes`, `research/history_rows.decision_quotes`, and the fit-time
+  `--live-costs` median) still take the last minute to become visible. They agree on single-feed history bars whose
+  availability is the close, so v0's cost(x) parity holds (quant r2 ruling); unify at the next refit (v1 / H-child),
+  not during Phase B. Acceptance: on a single-feed history frame with availability = close,
+  `sr_v4.decision_quotes` equals `decision_quote` (spread, mid) for every decision and is NaN exactly where
+  `decision_quote` raises `stale_quote`/`no_quote`/`quote_time`; any refit adopting it re-records the rows' hash.
+- **286. RL reward rl-v1 and swap in the exploration fill ledger.** Value: the RL policy needs one honest per-decision reward, scored with the account's own broker costs, and a missing swap must never read as free. B2: the swap the broker books on an exploration position's deals is on its closed `exploration_trades` row (`ExplorationRecord.swap`, read beside the commission by `closed_record.exit_deals` -> `deals.exit_summary`; already wired, now pinned by `tests/test_exploration_swap.py`): a history without swap leaves it NULL, a reported 0 stays 0. B1: `goldbot/research/rl_reward.py` (reward version `rl-v1`) and two append-only aux.db tables (migration 47). `policy_rewards` (on-policy): taken = f x net R (`label_fill_r_v2`: a missing cost is never 0) - lambda_os x f x the gross gap through the stop on stop exits - lambda_dd x the share of the account's UTC risk day's drawdown beyond 1 R; every block reason in one explicit class (skip 0, operational 0, mask no reward, RiskGate/cap refusal -c_cap, unknown NULL). `policy_replay_targets` (the trainer's input): z_f per candidate for f in {0.25, 0.5, 1} on its r2 label. Acceptance: with every lambda 0 the taken reward equals `label_fill_r` and z_f = f x r2 `label_sim_r` to 1e-9; a stop exit at its level has no overshoot whatever its costs; `label_fill_r_v2` never reads a missing cost as 0; every reason the engine emits is classified; both tables reject UPDATE and DELETE. Open: schedule `score` / `score_replay` and the trainer (later RL items); report the value gap with and without `swap_imputed` rows.
+- **287. Draw-independent logged propensity for a gate-rejected base row.** Value: quant review of the family
+  amendment (prereg-amendment-2026-12-01-family-one-order.md, 2026-11-30). A base row the sr-v4 gate rejects logs
+  p_send 0.10 (EXPLORE_P) when its explore draw misses, but 0 when the draw hits and a later cap or the RiskGate then
+  refuses it. So the logged propensity depends on the draw, and the lower senders' P(no higher sender sent) =
+  1 − Σ p_send (goldbot/engine/exit_policy.py `higher_refusal`) inherits that bias. Until this lands, the propensities
+  recomputed from the seeded draws (`shadow_scoring.explore_u`, `exit_policy.explore_u`) are binding for every read,
+  not the logged ones.
+  Acceptance:
+  - The logged p_send of a gate-rejected base candidate does not depend on its explore draw: either the downstream
+    blocks (caps, rooms, RiskGate pre-checks) are evaluated before the draw, or the draw-independent value is logged.
+  - A test with the draw hitting then a cap refusing, and the draw missing, logs the same p_send for the same
+    candidate, and the DP row's logged propensity matches the recomputed one in both cases.
+  - quant-reviewer signs the logged definition; trading-safety confirms nothing new is sent.
 
 ## Needs the owner
 Only money, going live and sizing stay here (owner rule; CLAUDE.md). Everything else is decided by the program

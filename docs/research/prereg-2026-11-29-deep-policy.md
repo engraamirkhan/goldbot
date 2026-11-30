@@ -410,6 +410,8 @@ D-1 grades more gold months.
 - The retired row stays retired, and its replay-only row records every candidate.
 
 **DP + V4 on one candidate (TS MEDIUM-3).**
+> Amended 2026-12-01: the first bullet below is withdrawn and replaced by "one candidate, one order" across the base
+> row, DP and RL (`prereg-amendment-2026-12-01-family-one-order.md`).
 - The combined open risk at the stops of `<ARM>DP` and `<ARM>V4` on one candidate stays within **one** arm's runaway
   room (`ARM_RUNAWAY_FRAC`). The second order is cut to fit, or refused.
 - **On a netting host the second order is refused.** Netting hosts are refused, not deferred, so that one policy never
@@ -479,7 +481,7 @@ or an edge claim.
 | P1 | ≥ 30 days since activation. E1: ≥ 200 forward **RBR15** candidates, ≥ 100 where keep decisions disagree. S1: ≥ 500 forward candidates |
 | P2 | An e-process for the head's paired d > 0 rejects under **e-BH at q 0.10 over one family, defined the same in both cards: {E1, S1} ∪ every registered xl-v1 cell, served or not (e = 1 if never read), m = 21** (Q7; the quant's #540 ruling). **E1's e-value is computed on RBR15 candidates only** (Q5) |
 | P3 | Point estimates: E1 (RBR15) Δ ≥ +0.02 R per candidate, and kept − random control ≥ +0.05 R; S1 Δ ≥ +0.015 R |
-| P4 | Fill check: mean(fill net − replay net) on DP fills has a 90 % CI holding 0, or > −0.05 R. Otherwise the reads are repeated on fills with IPW |
+| P4 | Fill check: mean(fill net − replay net) on DP fills has a 90 % CI holding 0, or > −0.05 R. Otherwise the reads are repeated on fills with IPW (amended 2026-12-01: read only on candidates the base did not send, P5 on the replayed standalone DP policy; `prereg-amendment-2026-12-01-family-one-order.md`) |
 | P5 | ADR 0106 §2: the trades, sized at ≤ 1 % risk under the real-money limits, never breach the 2 % daily loss and stay under the 15 % drawdown |
 | P6 | ADR 0106 §3: point Δ_head ≥ Δ_GBT on the same forward candidates, with the same inputs |
 
@@ -512,6 +514,9 @@ or an edge claim.
 - The RiskGate ignores `size_scale` unless both check-time tests hold.
 
 ## 9a. Code guarantees before serving (TS; each with a named test; trading-safety re-verifies before Phase B)
+
+> Amended 2026-12-01: G3 is restated in `prereg-amendment-2026-12-01-family-one-order.md` (one order per candidate
+> across base, DP and RL; one family runaway room; family netting refusal; one stop-mover per ticket).
 
 | # | Guarantee | Test |
 |---|---|---|

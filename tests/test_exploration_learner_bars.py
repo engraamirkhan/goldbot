@@ -42,7 +42,7 @@ def _m1(start: pd.Timestamp, n: int, price: float = 2000.0, spread: float = 0.2,
 
 def _acc(account_id: str, broker: str, symbol: str, arms: tuple[Any, ...] = ()) -> Any:
     return SimpleNamespace(account_id=account_id, broker=broker, symbol=symbol, server_tz="Europe/Athens",
-                           exploration=SimpleNamespace(arms=arms))
+                           exploration=SimpleNamespace(arms=arms, enabled=True))
 
 
 def _cand(db: Database, cid: str, account: str, broker: str, decision: pd.Timestamp = T0) -> None:
@@ -156,7 +156,7 @@ def test_the_nightly_learner_labels_from_the_live_minutes_when_bars_1m_has_only_
     assert rep["no_bars"] == []
     obs = ex.read_obs(db).set_index("candidate_id")
     assert obs["label_sim_r"].notna().all() and obs["labelled_ns"].notna().all()
-    for broker in ("icm", "vantage"):
+    for broker in ("icm", "vantage"):        # both enabled with exploration on: both learn (retired_brokers [])
         assert rep["brokers"][broker]["weights"] == {"S1A": 0.0}        # run written; S1A unqualified: no weight
 
 

@@ -374,6 +374,16 @@ class SchedulerSettings(_Section):
     # 1st, window ending 00:00 UTC that day; after journal_compact (03:40) and before the 06:05-07:15 morning jobs, clear
     # of the 01:00-04:05 discovery window. Writes run manifests, never promotes. Late by up to 20 h still runs that day
     monthly_walkforward: ScheduleSettings = ScheduleSettings(kind="monthly", at="04:30", day=1, max_late_hours=20)
+    # sr-v4 Phase B (goldbot/ops/sr_v4_cost_inputs.py): the next session day's slip rows + DTB3, written in the hour
+    # before the 17:00 New York roll (21:00-22:00 UTC in winter, 20:00-21:00 in US summer; each slot writes only inside
+    # its window). Sun-Thu (Friday's next session day is Monday, written Sunday); ahead of tick_record at 21:10
+    sr_v4_cost_inputs: ScheduleSettings = ScheduleSettings(kind="daily", at="21:05", weekdays=[0, 1, 2, 3, 6],
+                                                           max_late_hours=0.9)
+    sr_v4_cost_inputs_summer: ScheduleSettings = ScheduleSettings(kind="daily", at="20:05", weekdays=[0, 1, 2, 3, 6],
+                                                                  max_late_hours=0.9)
+    # prereg-2026-11-29 sr-v4 rev 9 item (9) (goldbot/research/sr_v4_harm.py): the H-v0 harm watch after the 23:10 r2
+    # labelling, clear of the 01:00-04:05 discovery window
+    sr_v4_harm: ScheduleSettings = ScheduleSettings(kind="daily", at="00:20", max_late_hours=20)
 
 
 class BackupSettings(_Section):
@@ -658,6 +668,12 @@ class SelfRetrainSettings(_Section):
     # scores each gold exploration candidate of its arm off the tick, logged on the candidate; never gates (no
     # decision reads a score). Off: nothing is scored and health model_influence WARNs at 0 % scored
     shadow_score: bool = True
+    # ADR 0116 decision 2 (failure isolation): brokers retired by a decision record; none today (vantage-demo is the
+    # third learner). Their rows stay in aux.db, but neither the weekly run nor the nightly learner reads them; their
+    # active models are demoted "broker retired: no enabled account". A broker that drops out of the run (no enabled
+    # account with exploration on) WITHOUT being listed here is demoted too, but the job and health self_retrain
+    # WARN, so learning is never switched off silently (quant C1 on 023727d2)
+    retired_brokers: list[str] = Field(default_factory=list)
 
 
 SR_V4_CARD = "docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md"
@@ -682,6 +698,14 @@ SR_V4_FROZEN: dict[str, Any] = {
     "vol_match_structural_stop_arms": ("RBR15",),
     "harmful_costs": ("history", "live_median"),
 }
+
+
+# sr-v4 Phase B: the (account, arm) pairs the sr-v4 gate binds (prereg rev 7 (1): "sr-v4 gates only (icm-probe, RBR15)
+# via SR_V4_GATED"; option A: RBR15 itself, K stays 8, no RBR15V4 row). Static, in code: rollback is removing the pair
+# (and its account from research.self_retrain_v4.gated_accounts, which must name exactly these accounts) and restarting
+# the engine, manual and recorded. Here rather than in the engine so the settings validator reads it on the MT5 bridge
+# too; engine/shadow_scoring re-exports it
+SR_V4_GATED: frozenset[tuple[str, str]] = frozenset({("icm-probe", "RBR15")})
 
 
 class SelfRetrainV4Settings(_Section):
@@ -718,6 +742,10 @@ class SelfRetrainV4Settings(_Section):
     mean_block_days: Literal[5] = 5
     seed: Literal[20261129] = 20261129
     futility_date: date = Field(date(2027, 6, 30), le=date(2027, 6, 30))
+    # Phase B (signed design 2026-11-30): the accounts whose sr-v4 gate is live; the cost-input writer and health
+    # cost_feed_stale cover the brokers of the ENABLED ones only (goldbot/ops/sr_v4_cost_inputs.py). Must name exactly
+    # the accounts of SR_V4_GATED (above the class), else load fails (code review L3)
+    gated_accounts: tuple[str, ...] = ("icm-probe",)
 
     @model_validator(mode="after")
     def _card_frozen(self) -> SelfRetrainV4Settings:
@@ -725,6 +753,15 @@ class SelfRetrainV4Settings(_Section):
         if bad:
             raise ValueError(f"research.self_retrain_v4 {bad}: frozen by {SR_V4_CARD} section 10 (a change is a new "
                              "SPEC_VERSION and new K, never a setting)")
+        return self
+
+    @model_validator(mode="after")
+    def _gated_accounts_are_the_bound_pairs(self) -> SelfRetrainV4Settings:
+        """gated_accounts == {account for account, _ in SR_V4_GATED}: the cost inputs cover exactly the gate's pairs."""
+        want = {a for a, _ in SR_V4_GATED}
+        if set(self.gated_accounts) != want or len(set(self.gated_accounts)) != len(self.gated_accounts):
+            raise ValueError(f"research.self_retrain_v4.gated_accounts {list(self.gated_accounts)} must be the accounts "
+                             f"of the engine's SR_V4_GATED {sorted(want)} (goldbot/config.py)")
         return self
 
 

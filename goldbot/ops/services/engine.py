@@ -277,14 +277,17 @@ def disabled_wind_down(acc: Account, broker: Any) -> bool:
     (`refuse_disabled`). Design rule: exits are never gated, so a position this engine owns (its magic range, as
     Engine._own) is never stranded by a switch-off: the engine starts with every entry refused `account_disabled`
     and manages the exits; a positions read that fails counts as a position. With nothing of its own open the start is
-    refused; the next restart after the wind-down is flat refuses the same way."""
+    refused; the next restart after the wind-down is flat refuses the same way. Trading-safety MEDIUM on 3e6239d1: an
+    account with registry blocks to wind down (`account_managed_bases`, a gold-only demo whose instruments were taken
+    off) reads every symbol against its listed AND its managed blocks, so a former book's position alone is its own."""
     from goldbot.engine import magic
     try:
         bases = account_magic_bases(acc)
-        if len(bases) == 1:
+        managed = account_managed_bases(acc)
+        if len(bases) == 1 and not managed:
             own = [p for p in broker.positions() if acc.magic_base <= p.magic < acc.magic_base + 100]
-        else:                  # multi-instrument (lane L3): any book's range, on any symbol
-            own = [p for p in broker.account_positions() if magic.owns(p.magic, bases)]
+        else:                  # multi-instrument (lane L3) or former books: any block's range, on any symbol
+            own = [p for p in broker.account_positions() if magic.owns(p.magic, (*bases, *managed))]
     except Exception as exc:  # noqa: BLE001 - unknown exposure: manage it rather than strand it
         log.warning("%s is disabled and its positions are unreadable (%s): winding down, entries refused",
                     acc.account_id, type(exc).__name__)
@@ -436,23 +439,47 @@ def instrument_books(acc: Account, broker: Any, exploration_cfg: Any) -> tuple[A
     return (*out, *wind_down_books(acc, broker, reg, {b.symbol for b in out}))
 
 
+# wind_down_books: reads of account_positions() at start before the start is refused, and the pause between them.
+# A DISABLED account still unreadable exits EX_TEMPFAIL (restarted, as ENGINE_DUPLICATE_EXIT) with nothing written:
+# refuse_disabled's 78 would never restart and strand a former book's position; a startup_error halts real accounts
+WIND_DOWN_READ_ATTEMPTS, WIND_DOWN_READ_DELAY_S = 3, 2.0
+WIND_DOWN_UNREADABLE_EXIT = ENGINE_DUPLICATE_EXIT
+
+
 def wind_down_books(acc: Account, broker: Any, reg: Any, have: set[str]) -> tuple[Any, ...]:
     """M3: a book for each registry instrument the account does not list (or has no book for) while it holds a
     position on its broker symbol inside the account's range of that instrument (`instrument_magic_base`, 100
     magics). Blocked `instrument_wind_down`: no entry, no exploration arm; its exits (stops, orphan stops, time and
-    Friday rules, the kill switch) run. An unreadable account read gives none here: the engine's account-wide exposure
-    then refuses every entry on any position no book holds (`books.account_exposure`)."""
+    Friday rules, the kill switch) run. An account read still unreadable after WIND_DOWN_READ_ATTEMPTS refuses the
+    start (`start_refused`; trading-safety 2026-11-30, fail closed as `disabled_wind_down`) whenever the account has
+    registry blocks to wind down (`account_managed_bases`), so no former book's position runs unseen."""
     from goldbot.engine.books import WIND_DOWN, BookSpec
     from goldbot.engine.magic import BLOCK_SPAN
     from goldbot.instruments import GOLD, instrument_magic_base
     index = getattr(acc, "instrument_magic_index", None)
     if index is None:
         return ()
-    try:
-        held = list(broker.account_positions())
-    except Exception as exc:  # noqa: BLE001 - the engine's exposure read fails closed on what it cannot see
-        log.warning("%s: account positions unreadable at start (%s): no wind-down books", acc.account_id,
-                    type(exc).__name__)
+    held: list[Any] | None = None
+    for attempt in range(WIND_DOWN_READ_ATTEMPTS):
+        try:
+            held = list(broker.account_positions())
+            break
+        except Exception as exc:  # noqa: BLE001 - retried, then the start is refused below
+            log.warning("%s: account positions unreadable at start (%s), attempt %d of %d", acc.account_id,
+                        type(exc).__name__, attempt + 1, WIND_DOWN_READ_ATTEMPTS)
+            if attempt + 1 < WIND_DOWN_READ_ATTEMPTS:
+                time.sleep(WIND_DOWN_READ_DELAY_S)
+    if held is None:
+        if account_managed_bases(acc):
+            # trading-safety (vantage gold only, 2026-11-30): a former book's position would run unmanaged and unseen
+            # on an engine without its book; fail closed as disabled_wind_down does (the supervisor restarts us)
+            why = (f"account positions unreadable after {WIND_DOWN_READ_ATTEMPTS} reads, so a removed instrument's "
+                   "open position could not get its wind-down book")
+            if not acc.enabled:   # trading-safety MEDIUM on 3e6239d1: restartable, nothing written, never 78
+                log.error("refusing to start %s (disabled, winding down): %s (exit %d, restarted)", acc.account_id,
+                          why, WIND_DOWN_UNREADABLE_EXIT)
+                raise SystemExit(WIND_DOWN_UNREADABLE_EXIT)
+            start_refused(acc, f"refusing to start {acc.account_id}: {why}")
         return ()
     out = []
     for key, spec in reg.instruments.items():
@@ -754,6 +781,7 @@ def _run_engine(account_id: str, watch: "LoopWatch") -> None:
                               swap_prior=settings_swap(settings), instruments=instruments, boot_id=boot_id,
                               shadow_score=settings.research.self_retrain.shadow_score,   # ADR 0101
                               model_gate=engine_model_gate(acc),            # ADR 0101: demo only
+                              deep_policy=engine_deep_policy(acc),          # dp-v1 G4: demo only
                               cost_record=settings.costs.engine_record,     # P5: the versioned engine cost of record
                               # demo non-gold fill audit 2026-11-03: the cost and the planned risk count commission
                               commission_per_lot_side_usd=settings.costs.commission_per_lot_side_usd.get(acc.broker,
@@ -966,6 +994,13 @@ def engine_model_gate(acc: Account) -> bool:
     `model_gate` (refused at load anywhere else; checked again here, the second of three layers; the gate reads demo
     again at the signal, `shadow_scoring.gate`)."""
     return bool(acc.model_gate and acc.mode == "demo")
+
+
+def engine_deep_policy(acc: Account) -> bool:
+    """dp-v1 G4: the engine's deep-policy flag, True only on a demo account whose accounts.yaml sets `deep_policy`
+    (refused at load anywhere else; checked again here, the second of three layers; the demo predicate is read again
+    at every decision, `exit_policy.permitted`, and by the RiskGate on every DP order, `RiskGate.demo_at_check`)."""
+    return bool(acc.deep_policy and acc.mode == "demo")
 
 
 def demo_unlimited(acc: Account, *, paper: bool = False) -> bool:

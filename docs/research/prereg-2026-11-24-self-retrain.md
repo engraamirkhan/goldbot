@@ -267,6 +267,10 @@ because the cost in R scales with each candidate's own stop distance. So the no-
 Both edges are therefore read on each candidate's own r2 net R, and the gross edge must be >= 0, so that a filter
 that only selects wider stops (cheaper in R) with no gross edge cannot pass.
 
+Amendment 2026-11-30 (failure isolation, ADR 0116 decision 2): the run's brokers are those of the enabled accounts with exploration on, minus research.self_retrain.retired_brokers, which ships empty: icm and vantage both run. A broker outside that set (no enabled account with exploration on, or listed) is not read, has no run row and no judged pair, and its active models are demoted; a failed read of such a broker therefore never holds the run's brokers. Unlisted, it is a dropped broker and the run and health self_retrain WARN. Booked rows stand and the judged family is unchanged for every broker that runs. Written before the 2026-12-06 run. 0 K.
+
+Amendment 2026-11-30 (before the first run with vantage in learning_brokers, before any vantage pair is judged; 0 K): when a run broker's read fails, every pre-named arm registered on that broker enters the run's Holm family at p = 1 (m may exceed MAX_JUDGED); its unread pairs book no K and its active models are demoted. Other brokers' pairs may activate. This replaces "no broker read of the run failed" for activation.
+
 ## 4. Expectation (stated honestly)
 
 **Expected rows for the judged arms.** These come from the brain counts in section 2. They are not measured per

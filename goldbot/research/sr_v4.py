@@ -280,6 +280,23 @@ class DecisionCost(FrozenRecord):
         return dc
 
 
+PRIOR_FIELDS: tuple[str, ...] = ("prior_usd", "commission_rt_per_oz", "markup_long_pct", "markup_short_pct",
+                                 "server_tz", "triple_weekday")
+
+
+def cost_priors(dc: DecisionCost) -> dict[str, Any]:
+    """The base priors `live_cost_x` prices with (k = 1 and the quoted spread: s_REF and L_REF play no part live),
+    floats as `float.hex` so two records compare bit for bit. The fit writes them to its manifest (`cost_priors`)."""
+    return {f: (float(v).hex() if isinstance(v, float) else v) for f in PRIOR_FIELDS for v in (getattr(dc, f),)}
+
+
+def cost_priors_sha256(dc: DecisionCost) -> str:
+    """Quant N1: the fingerprint of `cost_priors(dc)`. register-serving stores the fit's in sr_v4_serving_params and
+    the gate refuses `stale:cost_model` unless the DecisionCost it prices with has the same one (a changed default
+    in code never silently reprices a fitted v0)."""
+    return hashlib.sha256(json.dumps(cost_priors(dc), sort_keys=True).encode()).hexdigest()
+
+
 def check_cost_model(version: str) -> None:
     """The rows' cost model token (before ":") must be exactly one of ALLOWED_COST_MODELS (ruling 8 on #555)."""
     token = str(version).split(":", 1)[0]
@@ -1013,7 +1030,7 @@ __all__ = ["ALLOWED_COST_MODELS", "AMENDMENT", "ARMS", "CANARY_R", "DecisionCost
            "LearnWindowBreach", "LIVE_COST_WINDOW", "NATIVE_TF", "NotServed", "ParityRefused", "PLANTED_LEAK_AUC",
            "PREREG", "REGISTRY_FAMILY", "RowsRefused", "SEAL", "SERVE_TAU", "SLIP_COL", "SPEC_VERSION", "STALE_QUOTE", "V0",
            "WalkForward", "assert_learn", "check_cost_model", "check_live_costs", "check_oracle",
-           "check_rows_provenance", "check_vol_k", "cost_x", "day_block_shuffle", "decision_quotes", "describe",
+           "check_rows_provenance", "check_vol_k", "cost_priors", "cost_priors_sha256", "PRIOR_FIELDS", "cost_x", "day_block_shuffle", "decision_quotes", "describe",
            "drop_tiered", "export", "feature_shift", "final_order", "fit", "fit_arm", "fit_v0", "full_hold_nights",
            "gross_from_score", "history_cost_x", "history_verdict", "leak_suite", "live_cost_x", "live_costs_record",
            "live_median_cost_r", "model_version_of", "n_eff", "neighbour_bar_closes", "features_postdate", "net_eq", "night_share_of", "null_se", "planted_leak",

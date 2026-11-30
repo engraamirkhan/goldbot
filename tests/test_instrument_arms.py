@@ -30,9 +30,12 @@ def test_every_listed_instrument_has_its_own_s0_and_i0_control() -> None:
     accs = acc_mod.load_accounts(logins=False)
     listed = {k for a in accs.values() for k in a.instruments}
     arms = _per_instrument()
-    # owner decision 2026-11-04: 24 listed; the 12 removed instruments keep their (retired) rows
+    # owner decision 2026-11-04: 24 listed; the 12 removed instruments keep their (retired) rows. 2026-11-30 (ADR
+    # 0116): vantage-demo gold only, its 10 (rows retired 2026-11-14) are listed nowhere: 14 listed
     retired = {k for k, rows in arms.items() if all(a.retired_day == "2026-11-04" for a in rows)}
-    assert set(arms) - retired == listed and len(listed) == 24 and len(retired) == 12
+    unlisted = {k for k, rows in arms.items() if k not in retired and all(a.retired_day for a in rows)} - listed
+    assert set(arms) - retired - unlisted == listed and len(listed) == 14 and len(retired) == 12
+    assert len(unlisted) == 10
     for key, rows in arms.items():
         assert sorted(a.id for a in rows) == [f"I0-{key}", f"S0-{key}"]
         assert all(a.role == "control" and a.rule == "random_bracket" and a.forward_only for a in rows)
@@ -59,11 +62,16 @@ def test_instrument_controls_run_now_the_engine_trades_each_on_its_own_instrumen
 
 
 def test_each_instrument_control_is_registered_on_exactly_the_account_that_lists_its_instrument() -> None:
-    """Lane L3 registers S0-<key> / I0-<key> on the account listing <key>, nowhere else."""
+    """Lane L3 registers S0-<key> / I0-<key> on the account listing <key>, nowhere else. 2026-11-30 (ADR 0116): an
+    instrument taken off vantage-demo keeps its registration there only while every row is retired (no book: they
+    never run)."""
     accs = acc_mod.load_accounts(logins=False)
     for key, rows in _per_instrument().items():
         owners = [a for a in accs.values() if key in a.instruments]
         hosts = [a.account_id for a in accs.values() if {r.id for r in rows} & set(a.exploration.arms)]
+        if not owners and hosts == ["vantage-demo"]:
+            assert all(r.retired_day for r in rows), key
+            continue
         assert hosts == [a.account_id for a in owners], key
         for a in owners:
             assert {r.id for r in rows} <= set(a.exploration.arms), key

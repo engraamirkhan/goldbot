@@ -70,5 +70,8 @@ def test_a_disabled_account_winds_down_while_any_book_holds_a_position():
     pb._positions[1] = Position(position_id=1, symbol="XPTUSD", side=1, lots=0.1, open_price=900.0, sl=890.0, tp=None,
                                 magic=3_050_200 + 95, comment="", open_time_utc=t0, profit=0.0)
     assert svc.disabled_wind_down(_acc(enabled=False), pb)
+    # gold alone but with an instrument index: XPTUSD's block is still its own to wind down (trading-safety MEDIUM on
+    # 3e6239d1); with no index, gold's own range only
+    assert svc.disabled_wind_down(_acc(enabled=False, instruments=[]), pb)
     with pytest.raises(SystemExit):
-        svc.disabled_wind_down(_acc(enabled=False, instruments=[]), pb)    # gold alone: its own range only
+        svc.disabled_wind_down(_acc(enabled=False, instruments=[], instrument_magic_index=None), pb)

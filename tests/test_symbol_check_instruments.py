@@ -48,7 +48,8 @@ def _acc(aid: str) -> acc_mod.Account:
     return acc_mod.load_accounts(logins=False)[aid]
 
 
-@pytest.mark.parametrize("aid, broker, n", [("icm-probe", "icm", 14), ("vantage-demo", "vantage", 10)])   # 2026-11-04
+# 2026-11-04; vantage-demo gold only since 2026-11-30 (ADR 0116): nothing to check
+@pytest.mark.parametrize("aid, broker, n", [("icm-probe", "icm", 14), ("vantage-demo", "vantage", 0)])
 def test_every_listed_instrument_passes_on_a_terminal_with_the_declared_terms(aid: str, broker: str, n: int) -> None:
     out = symbol_check.check_instruments(_acc(aid), Terminal(broker))
     assert len(out) == n and all(p == [] for p in out.values())

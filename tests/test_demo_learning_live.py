@@ -57,7 +57,9 @@ def test_every_enabled_demo_exploration_account_has_the_model_gate_on():
 
 
 def test_sr_v2_filters_may_gate():
-    assert shadow_scoring.GATE_SPECS == frozenset({sr.SPEC_VERSION})
+    """sr-v2 gates through the generic gate; sr-v4 only its SR_V4_GATED pairs (Phase B, prereg rev 7 (1))."""
+    assert shadow_scoring.GATE_SPECS == frozenset({sr.SPEC_VERSION, "sr-v4"})
+    assert shadow_scoring.SR_V4_GATED == frozenset({("icm-probe", "RBR15")})
 
 
 # ---------------------------------------------------------------------------------------------- the demo gate
@@ -385,11 +387,18 @@ def test_n_served_excludes_oos_harmful_and_ineligible_arm_filters(tmp_path):
     _store(tmp_path, "RBR15", _model(0.5), status="shadow", spec="sr-v3")
     _store(tmp_path, "RBR15", _model(0.5), status="shadow", broker="vantage")
     eligible = shadow_scoring.gate_eligible_arms(load_accounts().values())
-    assert "RBR15" in eligible["icm"] and not {"Z3D", "GD1D", "GD1P", "F1A"} & eligible["icm"]
-    assert not eligible.get("vantage")
+    bound = shadow_scoring.gate_eligible_arms(load_accounts().values(), sr_v4_bound=True)
+    # Phase B (prereg rev 7 (1)): RBR15 enters on icm-probe only, whose sr-v4 gate binds it, so no sr-v2 filter of
+    # RBR15 serves at icm; the C3 rules are read on it as if it were a generic gate's arm
+    assert "RBR15" in bound["icm"] and "RBR15" not in eligible["icm"]
+    assert not {"Z3D", "GD1D", "GD1P", "F1A"} & (eligible["icm"] | bound["icm"])
+    assert not eligible.get("vantage") and not bound.get("vantage")
     with exploration.ledger_db(str(tmp_path)).connection() as conn:
-        got = sr.served_counts(conn, eligible=eligible, specs=shadow_scoring.GATE_SPECS)
+        got = sr.served_counts(conn, eligible={b: a | {"RBR15"} if b == "icm" else a for b, a in eligible.items()},
+                               specs=shadow_scoring.GATE_SPECS)
+        real = sr.served_counts(conn, eligible=eligible, specs=shadow_scoring.GATE_SPECS, bound=bound)
     assert got == {"icm": 1, "vantage": 0} and ok
+    assert real == {"icm": 0, "vantage": 0}
 
 
 def test_the_self_retrain_health_warns_per_broker_with_no_served_filter():

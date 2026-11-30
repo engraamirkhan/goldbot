@@ -1044,6 +1044,124 @@ AUX: tuple[Migration, ...] = (
                PRIMARY KEY (account_id, source, symbol, start_ns, end_ns)
            ) STRICT""",
     )),
+    # additive (RL plan item B1; goldbot/research/rl_reward.py): one reward per exploration candidate and reward
+    # version (`rl-v1`), taken, refused or skipped, scored with its own broker's costs: the reward (NULL when it cannot
+    # be scored honestly, e.g. a missing swap with no broker rate), its components and the lambdas it used, the r2
+    # counterfactual and the flags (`swap_missing` a column: a missing swap is never read as 0). Append-only like
+    # `exploration_replay`: a new reward rule is a new version, never a rewrite. `variant_id` is NULL until policy
+    # variants exist. `policy_replay_targets` (H3(c)): the trainer's replay targets per candidate and size f, append-only
+    # the same way. A release without them never reads either table
+    Migration(version=47, name="policy_rewards", additive=True, statements=(
+        """CREATE TABLE IF NOT EXISTS policy_rewards (
+               candidate_id TEXT NOT NULL,
+               reward_version TEXT NOT NULL,
+               account_id TEXT NOT NULL,
+               broker TEXT NOT NULL,
+               variant_id TEXT,
+               action TEXT NOT NULL CHECK (action IN ('taken', 'refused', 'skipped', 'masked', 'unclassified')),
+               reward REAL,
+               components TEXT NOT NULL CHECK (json_valid(components)),
+               counterfactual REAL,
+               counterfactual_version TEXT,
+               swap_missing INTEGER NOT NULL CHECK (swap_missing IN (0, 1)),
+               size_f REAL NOT NULL CHECK (size_f > 0 AND size_f <= 1),
+               flags TEXT NOT NULL CHECK (json_valid(flags)),
+               decision_ns INTEGER NOT NULL,
+               written_ns INTEGER NOT NULL,
+               PRIMARY KEY (candidate_id, reward_version)
+           ) STRICT""",
+        "CREATE INDEX IF NOT EXISTS policy_rewards_broker ON policy_rewards(broker, reward_version, decision_ns)",
+        # quant H3(c): the trainer's replay targets, one per candidate, version, variant and size f
+        """CREATE TABLE IF NOT EXISTS policy_replay_targets (
+               candidate_id TEXT NOT NULL,
+               event_key TEXT NOT NULL,
+               reward_version TEXT NOT NULL,
+               variant_id TEXT NOT NULL,
+               account_id TEXT NOT NULL,
+               broker TEXT NOT NULL,
+               size_f REAL NOT NULL CHECK (size_f > 0 AND size_f <= 1),
+               target REAL NOT NULL,
+               net_r REAL NOT NULL,
+               overshoot_r REAL NOT NULL CHECK (overshoot_r >= 0),
+               drawdown_r REAL NOT NULL CHECK (drawdown_r >= 0),
+               components TEXT NOT NULL CHECK (json_valid(components)),
+               risk_day TEXT NOT NULL,
+               label_exit_ns INTEGER NOT NULL,
+               decision_ns INTEGER NOT NULL,
+               written_ns INTEGER NOT NULL
+           ) STRICT""",
+        # quant F1: one target per (event, variant, f): the event is the broker's signal, whatever account recorded it
+        "CREATE UNIQUE INDEX IF NOT EXISTS policy_replay_targets_key ON policy_replay_targets(event_key, "
+        "reward_version, variant_id, size_f)",
+        # quant R1: the rl-v1 decision log, one row per (candidate, variant): the variant's served action where it
+        # serves, otherwise its shadow-sampled one (explore draws included); a skip is f 0. Written by the rl-v1
+        # decision code before any send, read by the replay targets' drawdown path
+        """CREATE TABLE IF NOT EXISTS rl_decisions (
+               candidate_id TEXT NOT NULL,
+               variant_id TEXT NOT NULL,
+               event_key TEXT NOT NULL,
+               account_id TEXT NOT NULL,
+               broker TEXT NOT NULL,
+               arm_id TEXT NOT NULL,
+               base_arm_id TEXT NOT NULL,
+               side INTEGER NOT NULL CHECK (side IN (-1, 1)),
+               decision_close_ns INTEGER NOT NULL,
+               action TEXT NOT NULL CHECK (action IN ('skip', 'take')),
+               f_a REAL NOT NULL CHECK (f_a IN (0, 0.25, 0.5, 1) AND (action = 'skip') = (f_a = 0)),
+               served INTEGER NOT NULL CHECK (served IN (0, 1)),
+               explore INTEGER NOT NULL CHECK (explore IN (0, 1)),
+               mu REAL NOT NULL CHECK (mu >= 0 AND mu <= 1),
+               d_cap REAL CHECK (d_cap IS NULL OR d_cap >= 0),
+               min_lot REAL CHECK (min_lot IS NULL OR min_lot > 0),
+               lot_cap REAL CHECK (lot_cap IS NULL OR lot_cap > 0),
+               -- quant F2 (card section 3): p_TS over (skip, 0.25, 0.5, 1), the floor, the explore draw, the posterior
+               p_ts_skip REAL NOT NULL CHECK (p_ts_skip BETWEEN 0 AND 1),
+               p_ts_f025 REAL NOT NULL CHECK (p_ts_f025 BETWEEN 0 AND 1),
+               p_ts_f050 REAL NOT NULL CHECK (p_ts_f050 BETWEEN 0 AND 1),
+               p_ts_f100 REAL NOT NULL CHECK (p_ts_f100 BETWEEN 0 AND 1),
+               epsilon REAL NOT NULL CHECK (epsilon BETWEEN 0 AND 1),
+               explore_u REAL NOT NULL CHECK (explore_u >= 0 AND explore_u < 1),
+               posterior_sha TEXT NOT NULL CHECK (length(posterior_sha) > 0),
+               gate TEXT CHECK (gate IS NULL OR gate LIKE 'rl_gate:%'),
+               decided_ns INTEGER NOT NULL,
+               written_ns INTEGER NOT NULL,
+               PRIMARY KEY (candidate_id, variant_id),
+               CHECK (abs(p_ts_skip + p_ts_f025 + p_ts_f050 + p_ts_f100 - 1) <= 1e-9),
+               -- mu is the logged action's (1 - eps) p_TS(a) + [take] eps / 3; a gated decision is a skip at mu 1 (a
+               -- gated take at mu 0) and keeps the variant's p_TS, except stale / nonfinite (no p_TS: p_ts_skip 1)
+               CHECK ((gate IS NULL AND abs(mu - ((1 - epsilon) * (CASE f_a WHEN 0 THEN p_ts_skip WHEN 0.25 THEN
+                          p_ts_f025 WHEN 0.5 THEN p_ts_f050 ELSE p_ts_f100 END)
+                          + (CASE WHEN action = 'take' THEN epsilon / 3.0 ELSE 0 END))) <= 1e-9)
+                      OR (gate IS NOT NULL AND ((action = 'take' AND mu = 0) OR (action = 'skip' AND mu = 1))
+                          AND (gate NOT IN ('rl_gate:stale', 'rl_gate:nonfinite') OR p_ts_skip = 1)))
+           ) STRICT""",
+        "CREATE INDEX IF NOT EXISTS rl_decisions_variant ON rl_decisions(broker, variant_id, decided_ns)",
+        "CREATE INDEX IF NOT EXISTS rl_decisions_event ON rl_decisions(broker, variant_id, event_key)",
+        "CREATE INDEX IF NOT EXISTS policy_replay_targets_broker ON policy_replay_targets(broker, reward_version, "
+        "decision_ns)",
+        *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
+              BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"""
+          for t in ("policy_rewards", "policy_replay_targets", "rl_decisions") for op in ("UPDATE", "DELETE")),
+    )),
+    # additive (rl-v1 card section 7, trading-safety HIGH-1 on #554/#577; goldbot/engine/exit_policy.py `claim`): one
+    # order per candidate (account, base_arm, decision close, side) across the base row, <ARM>DP and <ARM>RL. The
+    # sending sender inserts its claim before the send; a second insert on the key fails, and every later sender is
+    # refused `candidate_claimed:<arm>`. Append-only: a claim with no order (a crash before the send) still stands
+    # after a restart. A release without it never reads the table
+    Migration(version=48, name="candidate_claims", additive=True, statements=(
+        """CREATE TABLE IF NOT EXISTS candidate_claims (
+               account_id TEXT NOT NULL,
+               base_arm TEXT NOT NULL,
+               decision_ns INTEGER NOT NULL,
+               side INTEGER NOT NULL CHECK (side IN (-1, 1)),
+               arm_id TEXT NOT NULL,
+               client_order_id TEXT NOT NULL,
+               claimed_ns INTEGER NOT NULL,
+               PRIMARY KEY (account_id, base_arm, decision_ns, side)
+           ) STRICT""",
+        *(f"""CREATE TRIGGER IF NOT EXISTS candidate_claims_no_{op.lower()} BEFORE {op} ON candidate_claims
+              BEGIN SELECT RAISE(ABORT, 'candidate_claims is append-only'); END""" for op in ("UPDATE", "DELETE")),
+    )),
 )
 
 CORE: tuple[Migration, ...] = (
