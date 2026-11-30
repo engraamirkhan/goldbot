@@ -375,7 +375,7 @@ def test_scaled_priors_give_live_cost_in_r():
     """A history candidate at k: stop = stop_usd·k; with rev 5's spread term (k·s_REF at a median-spread decision),
     its cost(x) in R equals the live candidate's (k = 1, quoted spread s_REF) on the same intraday hold."""
     live = synth(start="2013-03-04", end="2013-03-04", per_day=1)
-    live[["stop_dist", "spread_dec_usd", "max_hold_s", "tf"]] = [4.5, 0.55, 600.0, "5m"]
+    live = live.assign(stop_dist=4.5, spread_dec_usd=0.55, max_hold_s=600.0, tf="5m")
     k = 0.35
     hist = live.assign(stop_dist=4.5 * k, vol_k=k, spread_dec_usd=0.9, spread_s60_usd=0.9)   # Dukascopy's own level
     assert V4.history_cost_x(hist, night_share=1.0, dc=DC)[0] == pytest.approx(
@@ -450,11 +450,11 @@ def test_live_costs_json_is_pinned_and_decision_time_only(tmp_path):
     sha = HR._sha256(p)
     got = V4.check_live_costs(doc, file_sha256=sha, expected_sha=sha, night_share={"Z9D": 0.4}, arms=("Z9D",))
     assert got["Z9D"] == pytest.approx(doc["arms"]["Z9D"]["median_cost_r"])
-    bad = [({}, {"expected_sha": "0" * 64}), ({"window": ["2026-09-01", "2026-11-06"]}, {}), ({"k": 0.5}, {}),
+    bad: list[tuple[dict[str, Any], dict[str, Any]]] = [({}, {"expected_sha": "0" * 64}), ({"window": ["2026-09-01", "2026-11-06"]}, {}), ({"k": 0.5}, {}),
            ({"columns": [*doc["columns"], "label_sim_r"]}, {}), ({}, {"night_share": {"Z9D": 0.41}}),
            ({"arms": {"Z9D": doc["arms"]["Z9D"] | {"slip_ub95_usd": 0.1}}}, {}), ({"arms": {}}, {})]
     for edit, kw in bad:
-        args = {"file_sha256": sha, "expected_sha": sha, "night_share": {"Z9D": 0.4}, "arms": ("Z9D",)} | kw
+        args: dict[str, Any] = {"file_sha256": sha, "expected_sha": sha, "night_share": {"Z9D": 0.4}, "arms": ("Z9D",)} | kw
         with pytest.raises(V4.RowsRefused):
             V4.check_live_costs(doc | edit, **args)
 

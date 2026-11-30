@@ -73,6 +73,10 @@ GUARDED_MODULES: tuple[str, ...] = ("goldbot.research.objective", "goldbot.resea
 UNGUARDED_USERS: dict[str, str] = {
     "goldbot/research/diagnostics.py": "the descriptive battery: fits only for the shuffle check and the canary, "
                                        "never selects, thresholds or gates (N10: never a selector)",
+    "goldbot/research/sr_v4.py": "the sr-v4 trainer: fit_offset on r2 gross with fixed lam0 and keep_rule's fixed "
+                                 "g - cost > 0 (no fitted threshold, no calibration, no search); auc/ece are only "
+                                 "reported (OOF and per-year reads) and its self_retrain/drift imports are read-only "
+                                 "helpers, so nothing selects on a banned metric (#555)",
     "scripts/research/obj_v1_h101_recompute.py": "descriptive retro of the seen H-101 Stage L read (0 K); reads "
                                                  "zoo-v1's judged-row definition, which carries its own AUC leak check",
 }
