@@ -126,6 +126,20 @@ REASONS: dict[str, Reason] = {
                          f"{NOTHING}: wide-stop entries are refused by design.", "wait"),
     "deep_policy_not_demo": _r("Deep-policy trade refused: this account is not demo right now",
                                f"{NOTHING}: the deep policy trades on demo accounts only.", "wait"),
+    # rl-v1 card 7 (goldbot/engine/exit_policy.py G3): one order per signal across a strategy's base, DP and RL rows.
+    # The engine's code may carry ":<arm>" (the arm that holds or blocks the signal): stripped before this lookup
+    "candidate_claimed": _r("Trade not sent: another policy of the same strategy already took this signal",
+                            f"{NOTHING}: one order per signal by design.", "wait"),
+    "candidate_higher_undecided": _r("Trade not sent: a policy that decides first on this signal had not decided",
+                                     f"{NOTHING}: refused to be safe; the Health tab counts these (family_claims).",
+                                     "wait"),
+    "candidate_claim_unreadable": _r("Trade not sent: the record of which policy took each signal couldn't be read",
+                                     f"{NOTHING} unless it repeats; then check the Health tab. Exits are unaffected.",
+                                     "wait"),
+    "family_runaway": _r("Trade not sent: the strategy's policies together used their loss room for today",
+                         f"{NOTHING}: the room frees as their trades close.", "wait"),
+    "family_netting_second_order": _r("Trade not sent: another policy of the same strategy holds a position",
+                                      f"{NOTHING}: one position per strategy on this account by design.", "wait"),
     "entry_reasons_missing": _r("Can't check whether new trades are allowed: this engine version doesn't report it",
                                 "Update the brain to the current version, then restart the engine.", "act", UPDATE),
     "owner_halt": _r("New entries halted by you or an approver",
@@ -653,6 +667,8 @@ def _refusal_blocks(refusals: Any) -> list[EntryBlock]:
     out = []
     for aid, v in refusals.items():
         code = v.get("code") if isinstance(v, dict) else None
+        if isinstance(code, str):
+            code = code.split(":", 1)[0]    # `candidate_claimed:<arm>` (rl-v1 card 7): the code without its arm
         if not isinstance(code, str) or not CODE.fullmatch(code) or not AGENT.fullmatch(str(aid)):
             continue
         why = REFUSAL_TEXT.get(code)
