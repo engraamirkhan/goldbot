@@ -426,6 +426,29 @@ def test_non_card_arms_are_never_returned(tmp_path):
         load(d, arm="F1A")
 
 
+def test_z1p_stays_on_the_volmatch_record_but_is_never_loaded(tmp_path):
+    """Quant ruling 1 on #542: Z1P failed the vol-match gate (0.257) and was dropped at 0 K. volcheck keeps it on
+    record (every pre-named stop arm but F1A); the loader never returns it, the record's pass false or not."""
+    S = _rows_script()
+    assert "Z1P" in S.VOLCHECK_ARMS and "F1A" not in S.VOLCHECK_ARMS and "Z1P" not in HR.CARD_C
+    assert set(S.ARMS) == set(HR.CARD_C) and len(S.ARMS) == 8 and set(S.ARMS) < set(S.VOLCHECK_ARMS)
+    d = write_store(tmp_path, arms=("Z9D", "Z1P"))
+    vm = json.loads((d / "volmatch.json").read_text())
+    for verdict in (False, True):                       # a passing record would not admit a non-card arm either
+        vm["arms"]["Z1P"] = {"pass": verdict}
+        (d / "volmatch.json").write_text(json.dumps(vm))
+        assert set(load(d)["arm_id"]) == {"Z9D"}
+        with pytest.raises(ValueError, match="card"):
+            load(d, arm="Z1P")
+
+
+@pytest.mark.parametrize("key", ["../rows_native", "sub/rows_native", "/abs/rows_native", "", "..", "."])
+def test_an_expected_sha_key_that_is_not_a_bare_name_is_refused(tmp_path, key):
+    d = write_store(tmp_path)
+    with pytest.raises(ValueError, match="bare rows file name"):
+        load(d, expected_sha={key: pinned(d)["rows_native"]})
+
+
 def test_a_timeframe_with_no_passing_column_is_refused(tmp_path):
     d = write_store(tmp_path, tf="4h", parity_pass=set())
     with pytest.raises(ValueError, match="4h"):
@@ -718,3 +741,47 @@ def test_band_rule_per_day_at_k1_equals_the_full_run(monkeypatch):
     monkeypatch.setattr(HR, "vol_k", lambda a, tf, level: np.where(np.isfinite(level), 0.25, np.nan))
     quarter = S.band_candidates(arm, "5m", m, db, bl)
     assert (quarter["risk_usd"] <= 6.0 * 0.25 + 1e-12).all() and (quarter["risk_usd"] >= 3.0 * 0.25 - 1e-12).all()
+
+
+# ---------------------------------------------------------------------------------------------- provenance (quant on #542)
+@pytest.mark.parametrize(("porcelain", "dirty"), [
+    ("", False),
+    ("?? .DS_Store\n?? docs/finance/ledger.md\n", False),        # untracked notes are not code
+    ("?? goldbot/research/new.py\n", True),                      # untracked code can be imported
+    ("?? scripts/x.py\n", True),
+    (" M docs/BACKLOG.md\n", True),                              # any tracked change
+    ("M  goldbot/research/history_rows.py\n", True),
+])
+def test_is_dirty_names_a_change_that_can_alter_a_build(porcelain, dirty):
+    assert _rows_script().is_dirty(porcelain) is dirty
+
+
+def test_git_state_reads_this_checkout():
+    head, dirty = _rows_script().git_state()
+    assert len(head) == 40 and isinstance(dirty, bool)
+
+
+@pytest.mark.parametrize("phase", ["native", "variants", "volcheck", "oracle", "verdict", "candparity", "stamp"])
+def test_a_writing_phase_refuses_a_dirty_tree_and_a_dry_run_writes_nothing(tmp_path, monkeypatch, capsys, phase):
+    S = _rows_script()
+    assert phase in S.WRITING_PHASES and "lref" not in S.WRITING_PHASES
+    monkeypatch.setattr(S, "git_state", lambda root=None: ("a" * 40, True))
+    called: list[str] = []
+    monkeypatch.setattr(S, "build", lambda ph, a: called.append(ph))
+    for name in ("volcheck", "oracle", "verdict", "candparity", "stamp"):
+        monkeypatch.setattr(S, name, lambda a, _n=name: called.append(_n))
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit, match="uncommitted"):
+        S.main([phase, "--out", str(out)])
+    assert S.main([phase, "--out", str(out), "--dry-run"]) == 0
+    plan = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert plan["git_dirty"] is True and plan["would_refuse"] is True and plan["phase"] == phase
+    assert called == [] and not out.exists()
+    monkeypatch.setattr(S, "git_state", lambda root=None: ("b" * 40, False))
+    assert S.main([phase, "--out", str(out)]) == 0 and called == [phase]
+
+
+def test_provenance_records_head_and_dirty(monkeypatch):
+    S = _rows_script()
+    monkeypatch.setattr(S, "git_state", lambda root=None: ("c" * 40, False))
+    assert S.provenance() == {"git_head": "c" * 40, "git_dirty": False}

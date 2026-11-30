@@ -121,6 +121,10 @@ CONTEXT_TF = "1d"                                         # the only context the
 LABEL_SLACK = pd.Timedelta(days=7)                        # bars after a deadline: a weekend or holiday still resolves
 ROW_COLS: tuple[str, ...] = ("candidate_id", "arm", "tf", "native", "side", "decision_utc", "session_day",
                              "stop_dist", "target_dist", "max_hold_s", "horizon_end_utc")
+# spread_paid_usd is a DIAGNOSTIC residual (quant F1 on #542: (label_mid_r - label_sim_r) x stop_dist less the entry and
+# exit charges, commission and swap): the spread is already paid inside label_sim_r through the bid/ask path, so it is
+# never subtracted from label_sim_r again. It can be slightly negative on one row (the bid/ask path may exit at another
+# minute than the mid path) and is meaningful as a mean over rows, not per row
 LABEL_COLS: tuple[str, ...] = ("label_exit_utc", "label_sim_r", "label_mid_r", "label_barrier", "entry_price",
                                "exit_price", "entry_charge_usd", "exit_charge_usd", "swap_usd", "dtb3_pct",
                                "spread_paid_usd", "stop_overshoot_usd", "cost_model_version")
@@ -659,6 +663,8 @@ def load_history_rows(rows_dir: Path | str, *, broker: str, parity: Path | str, 
         raise ValueError("expected_sha is empty: the fit must pin the sha256 of every rows file it reads")
     frames = []
     for name, want in expected_sha.items():
+        if not name or Path(name).name != name or name in (".", ".."):
+            raise ValueError(f"expected_sha key {name!r} is not a bare rows file name under {d}: refused")
         p, man = d / f"{name}.parquet", d / f"{name}.json"
         if not p.exists() or not man.exists():
             raise FileNotFoundError(f"{name}: pinned by the fit but not under {d}")
