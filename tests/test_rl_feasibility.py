@@ -82,3 +82,46 @@ def test_the_row_mask_reads_the_stop_against_the_logged_d_cap():
     assert rl_reward.feasibility_mask(stop_dist=5.0, d_cap=0.0, min_lot=None, lot_cap=None) == "stop_above_cap"
     with pytest.raises(ValueError):
         rl_reward.feasibility_mask(stop_dist=5.0, d_cap=None, min_lot=None, lot_cap=None)
+
+
+# ------------------------------------------------------------------------------------------- time and broker (R3)
+FACTS = {"a": rl_reward.ArmFacts(arm_id="a", tf="15m", instrument="XAUUSD", role="strategy"),
+         "l": rl_reward.ArmFacts(arm_id="l", tf="15m", instrument="XAUUSD", role="learning")}
+
+
+def test_the_time_and_broker_refusals_are_masks_and_the_har_reasons_are_not():
+    for why in ("window_0207", "f1_pit", "asia_5m", "learning_icm_only", "weekend"):
+        assert rl_reward.classify(why) == "mask", why
+    assert rl_reward.classify("har_unavailable") == "operational"
+    assert rl_reward.classify("har_low_range") == "skip"
+    assert rl_reward.classify("weekend_hold") == "refused"          # a mask only when the row shows it (below)
+
+
+@pytest.mark.parametrize(("cid", "arm", "at", "broker", "want"), [
+    ("w0207", "a", pd.Timestamp("2025-03-04 03:00", tz="UTC"), "icm", "window_0207"),
+    ("day", "a", pd.Timestamp("2025-03-04 10:00", tz="UTC"), "icm", None),
+    ("lrn-v", "l", pd.Timestamp("2025-03-04 10:00", tz="UTC"), "vantage", "learning_icm_only"),
+    ("lrn-i", "l", pd.Timestamp("2025-03-04 10:00", tz="UTC"), "icm", None),
+    ("sat", "a", pd.Timestamp("2025-03-08 10:00", tz="UTC"), "icm", "weekend"),
+    ("fri", "a", pd.Timestamp("2025-03-07 18:00", tz="UTC"), "icm", "weekend_hold"),     # a 1-day hold over the cut
+])
+def test_the_row_masks_from_decision_time_and_broker_whatever_was_decided(cid, arm, at, broker, want):
+    row = {"candidate_id": cid, "arm_id": arm, "taken": False, "blocked_reason": "control_thinned", "stop_dist": 5.0,
+           "decision_utc": at, "max_hold_s": 86400}
+    got = rl_reward.mask_of(row, {}, facts=FACTS, broker=broker)
+    assert got.reason == want
+
+
+def test_a_time_mask_reason_the_decision_time_contradicts_is_flagged_and_unscored():
+    row = {"candidate_id": "x", "arm_id": "a", "taken": False, "blocked_reason": "window_0207", "stop_dist": 5.0,
+           "decision_utc": pd.Timestamp("2025-03-04 10:00", tz="UTC"), "max_hold_s": 900}
+    got = rl_reward.mask_of(row, {}, facts=FACTS, broker="icm")
+    assert got.reason is None and got.contradiction and "mask_mismatch" in got.flags
+
+
+def test_a_weekend_hold_the_row_does_not_show_stays_a_refusal(tmp_path):
+    db = _db(tmp_path)
+    _candidate(db, "wh", taken=False, blocked="weekend_hold")              # Tuesday, a 1-day hold: no crossing
+    _replay(db, "wh", 0.1)
+    got = _score(db, arm_facts=FACTS)
+    assert got.loc["wh", "action"] == "refused" and got.loc["wh", "reward"] == pytest.approx(-0.02)

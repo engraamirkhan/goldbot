@@ -111,7 +111,7 @@ Klass = Literal["skip", "operational", "mask", "refused", "unclassified"]
 # skip (0): the policy's or its rule's own "not this one": a control's admission draw, a replay-only control, the
 # rule's stop band and its own screens (arm_rules), any model or deep-policy gate (prefixes).
 SKIP_REASONS: frozenset[str] = frozenset({
-    "control_thinned", "replay_only", "stop_lt_floor", "spread_wide", "no_next_box"})
+    "control_thinned", "replay_only", "stop_lt_floor", "spread_wide", "no_next_box", "har_low_range"})
 SKIP_PREFIXES: tuple[str, ...] = ("model_gate:", "dp_fallback:", "dp_rejected:")
 # operational (0, flagged `blocked:<reason>`): the engine could not or would not propose (stale, unsettled, retired,
 # unread state, fail-closed unknowns, pre-registered kill windows, the bracket check), the RL gate, the multi-sender
@@ -120,19 +120,23 @@ OPERATIONAL_REASONS: frozenset[str] = frozenset({
     "stale", "order_unsettled", "arm_retired", "book_warming", "duplicate", "arm_status_unread",
     "stop_exit_read_unread", "hold_elapsed", "learning_unread", "cohort_unread", "cost_suspended", "cap_unknown",
     "loss_unknown", "open_risk_unknown", "probe_loss_unknown", "not_auto", "gate_unsupported", "stop_move_failed",
-    "registry_unverified", "not_demo", "bracket_void", "broker_bar_late", "weekend", "group_unknown", "group_closed",
-    "add_stop_through_price", "positions_unknown", "thin_cell_complete", "window_0207", "f1_pit", "asia_5m",
-    "learning_icm_only", "har_unavailable", "har_low_range", "family_netting_second_order",
+    "registry_unverified", "not_demo", "bracket_void", "broker_bar_late", "group_unknown", "group_closed",
+    "add_stop_through_price", "positions_unknown", "thin_cell_complete", "har_unavailable", "family_netting_second_order",
     "dp_netting_second_order", "dp_pair", "rl_ledger_unread", "deep_policy_off", "deep_policy_not_demo"})
 OPERATIONAL_PREFIXES: tuple[str, ...] = ("rl_gate:", "candidate_claimed:", "refusal_error:", "bracket_late:",
                                          "bracket_unreadable:", "bracket_mismatch:")
 # mask (no reward, flagged `mask:<reason>` and `arm:<arm>`; card T1): deterministic infeasibility, the action did not
 # exist: a stop above its cap (d_cap), the minimum-lot arithmetic, the sec. 7c lot. Counted by the report per
 # (account, arm), never a penalty
+# Quant R3: the pre-registered time windows, the ICM-only learning rule and the market weekend are deterministic from
+# the decision time and the broker (TIME_MASKS, evaluated from the row by `time_mask`); a weekend hold is a mask only
+# when the row shows the hold crossing the Friday cut, else a refusal
+TIME_MASKS: frozenset[str] = frozenset({"window_0207", "f1_pit", "asia_5m", "learning_icm_only", "weekend"})
 MASK_REASONS: frozenset[str] = frozenset({
     "stop_gt_cap", "stop_above_cap", "dp_stop_above_cap", "native_stop_above_cap", "probe_loss_above_cap",
     "cost_measurement_stop_above_cap", "pilot_stop_above_cap", "pilot_trade_risk_above_cap", "above_minimum_lot",
-    "min_lot_exceeds_risk", "invalid_volume", "exploration_not_min_lot", "learning_probe_not_min_lot"})
+    "min_lot_exceeds_risk", "invalid_volume", "exploration_not_min_lot", "learning_probe_not_min_lot",
+    *TIME_MASKS})
 # refused (-c_cap): the explicit allowlist of the exploration caps (slots, budgets, rooms, loss caps, the daily entry
 # budget, the cohort's caps, the pause) and the RiskGate's reasons (risk/gate.py and the book check, engine/books.py)
 REFUSED_REASONS: frozenset[str] = frozenset({
@@ -368,6 +372,71 @@ def logged_feasibility(db: Database, *, broker: str) -> dict[str, Logged]:
     return out
 
 
+class ArmFacts(FrozenRecord):
+    """What the time and broker masks read of an arm: its id, timeframe, instrument and role (its spec row)."""
+    arm_id: str
+    tf: str
+    instrument: str
+    role: str = "strategy"
+
+
+def load_arm_facts() -> dict[str, ArmFacts]:
+    """Every spec row's facts (config/spec_arms.yaml, then config/exploration_arms.yaml: an ARM-SPEC row wins an id
+    both name, as `arms.arm_instruments`)."""
+    import yaml
+
+    from goldbot.instruments import arm_instrument
+    from goldbot.research.arms import REPO_ROOT
+    out: dict[str, ArmFacts] = {}
+    for path in (REPO_ROOT / "config" / "spec_arms.yaml", REPO_ROOT / "config" / "exploration_arms.yaml"):
+        if not path.exists():
+            continue
+        for r in (yaml.safe_load(path.read_text()) or {}).get("arms", []):
+            if isinstance(r, dict) and "id" in r:
+                out[str(r["id"])] = ArmFacts(arm_id=str(r["id"]), tf=str(r.get("timeframe", "")),
+                                             instrument=arm_instrument(r.get("params") or {}),
+                                             role=str(r.get("role", "strategy")))
+    return out
+
+
+def _engine_defaults() -> tuple[str, str]:
+    """The engine's server clock and Friday cut defaults (EngineConfig)."""
+    from goldbot.engine.runner import EngineConfig
+    return EngineConfig.model_fields["server_tz"].default, EngineConfig.model_fields["weekend_cut"].default
+
+
+def time_mask(*, arm_id: str, decision_utc: pd.Timestamp, max_hold_s: int, broker: str,
+              facts: ArmFacts | None) -> tuple[str | None, bool]:
+    """Quant R3: (the time or broker mask the row shows, whether the arm-dependent refusals could be read). The
+    engine's own static refusals (`entry_refusals.REFUSALS` named in STATIC: window_0207, f1_pit, asia_5m,
+    learning_icm_only) run on the decision time and broker; then the market weekend (server Friday from the cut to
+    Monday) and a hold that reaches the Friday cut (`exploration.crosses_friday`), both on the engine's defaults."""
+    from types import SimpleNamespace
+
+    from goldbot.data.timeutil import server_wall
+    from goldbot.engine import entry_refusals
+    from goldbot.engine.exploration import crosses_friday
+    at = pd.Timestamp(decision_utc)
+    server_tz, cut = _engine_defaults()
+    if facts is not None:
+        eng: Any = SimpleNamespace(cfg=SimpleNamespace(weekend_window=None, broker_name=broker))
+        arm: Any = SimpleNamespace(arm_id=arm_id, tf=facts.tf, instrument=facts.instrument,
+                                   spec=SimpleNamespace(role=facts.role))
+        sig: Any = SimpleNamespace(decision_utc=at, bar_ts=at)
+        for r in entry_refusals.REFUSALS:
+            if r.name in entry_refusals.STATIC and r.applies(eng, arm, sig):
+                return r.name, True
+    srv = server_wall(pd.DatetimeIndex([at]), server_tz)[0]
+    h, m = (int(x) for x in cut.split(":"))
+    if srv.weekday() >= 5 or (srv.weekday() == 4 and srv.hour * 60 + srv.minute >= h * 60 + m):
+        return "weekend", facts is not None
+    stub: Any = SimpleNamespace(cfg=SimpleNamespace(always_open=False, demo_weekend_flat=False, weekend_cut=cut,
+                                                    server_tz=server_tz))
+    if crosses_friday(stub, at, int(max_hold_s)):
+        return "weekend_hold", facts is not None
+    return None, facts is not None
+
+
 class Mask(FrozenRecord):
     """A candidate's mask verdict: `reason` (None: feasible), its flags, and `contradiction` when a mask block reason
     is contradicted by the row (left unscored)."""
@@ -376,24 +445,32 @@ class Mask(FrozenRecord):
     contradiction: bool = False
 
 
-def mask_of(o: Mapping[Any, Any], logged: Mapping[str, Logged]) -> Mask:
-    """Quant R2: the row decides (`feasibility_mask` on the logged d_cap, whatever was decided); the block reason is
-    the cross-check. A take on an infeasible row, or a mask reason on a feasible one, is `mask_mismatch`; without a
-    logged d_cap a mask reason decides (`feasibility_unlogged`)."""
+def mask_of(o: Mapping[Any, Any], logged: Mapping[str, Logged], *, facts: Mapping[str, ArmFacts],
+            broker: str) -> Mask:
+    """Quant R2/R3: the row decides, whatever was decided: its time and broker mask (`time_mask`), then its stop
+    against the logged d_cap and the section 7c lot (`feasibility_mask`). The block reason is the cross-check: a take
+    on an infeasible row, or a mask reason the row can read and does not show, is `mask_mismatch` (the latter left
+    unscored); a mask reason the row cannot read (no logged d_cap: `feasibility_unlogged`; an arm without facts:
+    `arm_facts_unknown`) decides alone."""
     cid, arm, taken = str(o["candidate_id"]), str(o["arm_id"]), bool(o["taken"])
+    timed, readable = time_mask(arm_id=arm, decision_utc=pd.Timestamp(o["decision_utc"]),
+                                max_hold_s=int(o["max_hold_s"]), broker=broker, facts=facts.get(arm))
     d_cap, min_lot, lot_cap = logged.get(cid, (None, None, None))
-    row = None if d_cap is None else feasibility_mask(stop_dist=float(o["stop_dist"]), d_cap=d_cap, min_lot=min_lot,
-                                                       lot_cap=lot_cap)
+    row = timed or (None if d_cap is None else feasibility_mask(stop_dist=float(o["stop_dist"]), d_cap=d_cap,
+                                                                 min_lot=min_lot, lot_cap=lot_cap))
     why = None if taken else str(o.get("blocked_reason") or "")
     said = why is not None and classify(why) == "mask"
     if row is not None:
         extra = ("mask_mismatch",) if taken else ()
         return Mask(reason=row, flags=(f"mask:{row}", f"arm:{arm}", *extra))
-    if said and d_cap is not None:
+    if not said:
+        return Mask()
+    assert why is not None
+    unread = "feasibility_unlogged" if why not in TIME_MASKS and d_cap is None else \
+        "arm_facts_unknown" if why in TIME_MASKS and why != "weekend" and not readable else None
+    if unread is None:
         return Mask(flags=("mask_mismatch", f"blocked:{why}"), contradiction=True)
-    if said:
-        return Mask(reason=why, flags=(f"mask:{why}", f"arm:{arm}", "feasibility_unlogged"))
-    return Mask()
+    return Mask(reason=why, flags=(f"mask:{why}", f"arm:{arm}", unread))
 
 
 # ------------------------------------------------------------------------------------------- a ledger row's reward
@@ -528,7 +605,8 @@ def read_rewards(db: Database, *, broker: str, reward_version: str = REWARD_VERS
 
 
 def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties | None = None,
-          swap_spec: SwapSpec | None = None, variant_id: str | None = None) -> int:
+          swap_spec: SwapSpec | None = None, variant_id: str | None = None,
+          arm_facts: Mapping[str, ArmFacts] | None = None) -> int:
     """Score every unscored, unquarantined candidate of `broker` and append its reward; returns the rows written.
     A taken candidate waits for its closed ledger row and the end of its exit's UTC risk day (+ DAY_SETTLE: its
     drawdown is the whole day's); a skipped or refused one for its r2 counterfactual, at most LABEL_WAIT after its
@@ -545,10 +623,11 @@ def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties 
     days: dict[tuple[str, pd.Timestamp], list[tuple[Mapping[Any, Any], ExplorationRecord, FillNet]]] = {}
     rows: list[PolicyReward] = []
     logged = logged_feasibility(db, broker=broker)
+    facts = load_arm_facts() if arm_facts is None else arm_facts
     masks: dict[str, Mask] = {}
     for o in obs.to_dict("records"):
         cid, account = str(o["candidate_id"]), str(o["account_id"])
-        masks[cid] = mk = mask_of(o, logged)
+        masks[cid] = mk = mask_of(o, logged, facts=facts, broker=broker)
         action, flags = action_of(bool(o["taken"]), o.get("blocked_reason"), arm_id=str(o["arm_id"]))
         if action != "taken":
             action, flags = ("masked", mk.flags) if mk.reason is not None else \
@@ -667,7 +746,8 @@ def day_settled(start: pd.Timestamp, now: pd.Timestamp,
 
 
 def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestamp,
-                 penalties: Penalties | None = None, arms: Collection[str] | None = None) -> int:
+                 penalties: Penalties | None = None, arms: Collection[str] | None = None,
+                 arm_facts: Mapping[str, ArmFacts] | None = None) -> int:
     """Append the replay targets of `variant_id` on `broker` (module docstring) for every resolved candidate of its
     arms (`arms`, every arm when None) whose UTC risk day has settled; returns the rows written. A (candidate, size)
     already written for this version and variant is left as it stands. Refuses a missing variant: a target's
@@ -680,7 +760,8 @@ def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestam
     if obs.empty:
         return 0
     logged = logged_feasibility(db, broker=broker)
-    feasible = [mask_of(o, logged).reason is None for o in obs.to_dict("records")]
+    facts = load_arm_facts() if arm_facts is None else arm_facts
+    feasible = [mask_of(o, logged, facts=facts, broker=broker).reason is None for o in obs.to_dict("records")]
     obs = obs[feasible]                                         # a masked action did not exist: no target
     legs = _replay_legs(db, obs["candidate_id"].astype(str).tolist())
     with db.connection() as conn:
