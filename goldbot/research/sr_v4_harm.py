@@ -36,7 +36,9 @@ keeps scoring and does not suspend on that alone; the FA claim is void for rows 
 over ENTERED days (days with >= 1 candidate), so it can only overstate the true session-day rate.
 
 Fire: M_s >= FIRE_THRESHOLD after any row -> one row in aux.db `sr_v4_gate_suspended` (account, arm,
-model_version, reason, trigger, written_ns), the DDL of goldbot/engine/sr_v4_inputs.py (the gate lane) verbatim. Any row for (account, arm) makes the gate refuse; it is cleared only by a manual config change and
+model_version, reason, trigger, written_ns), written through the gate's own `sr_v4_inputs.suspend` (one table, one
+writer path). The suspension follows the day's commit; a crash between the two is repaired on the next run (the
+persisted day says fired, no suspension row exists: it is written then), so a firing is never lost. Any row for (account, arm) makes the gate refuse; it is cleared only by a manual config change and
 restart. v0 is never demoted and `self_retrain_models` is never written: v0 keeps scoring for the record (K2).
 
 State: one append-only row per entered day in `sr_v4_harm_days` (the martingale state after the day's last row, and
@@ -65,9 +67,9 @@ SPEC = "sr-v4"
 REPLAY_VERSION = "r2"
 CLIP_R = 10.0                         # rows clipped to ±10 R; X_s = d_s / 10 in [-1, 1]
 ALPHA = 0.05
-FIRE_THRESHOLD = 40.0                 # c* (rev 9): smallest of {20, 25, 30, 40} passing all 9 sim cells
+FIRE_THRESHOLD = 25.0                 # c* (rev 9): smallest of {20, 25, 30, 40} passing all 9 sim cells (20 fails)
 FIRE = FIRE_THRESHOLD
-SIM_LOG_SHA256 = "PENDING"            # ~/tmp/srv4-harm/full-10k-rev9.txt (recorded in the prereg with c*)
+SIM_LOG_SHA256 = "f47e3e1961f938b989e15e21c8c397d5f2d63d69a008e399f982962defbb2ca7"   # full-10k-rev9.txt
 ENVELOPE_RATE = 22.0                  # candidates per session day, trailing mean
 ENVELOPE_DAYS = 20
 LAMBDA_CAP = 0.5
@@ -75,10 +77,6 @@ MU0 = 0.0
 SIGMA2_0 = 1.0
 REASON = "H-v0 harm: v0 rejects winners against take-all (card §6, K2)"
 
-SUSPENDED_DDL = (   # verbatim goldbot/engine/sr_v4_inputs.py SCHEMA[0] (feat/sr-v4-phase-b-gate); pinned by a test
-    "CREATE TABLE IF NOT EXISTS sr_v4_gate_suspended (account TEXT NOT NULL, arm TEXT NOT NULL, "
-    "model_version TEXT NOT NULL, reason TEXT NOT NULL, trigger TEXT NOT NULL, written_ns INTEGER NOT NULL, "
-    "PRIMARY KEY (account, arm, model_version, reason))")
 DAYS_DDL = """CREATE TABLE IF NOT EXISTS sr_v4_harm_days (
        account TEXT NOT NULL,
        arm TEXT NOT NULL,
@@ -283,8 +281,9 @@ def ready_days(rows: Iterable[Row], *, after: str | None, before: str) -> Ready:
 
 # ---------------------------------------------------------------------------------------------- aux.db
 def ensure_tables(db: Database) -> None:
+    from goldbot.engine import sr_v4_inputs as I
+    I.ensure_schema(db)                       # sr_v4_gate_suspended, sr_v4_gate_decisions, ... (the gate lane's DDL)
     with db.write() as conn:
-        conn.execute(SUSPENDED_DDL)
         conn.execute(DAYS_DDL)
         conn.execute(ENVELOPE_DDL)
         for s in APPEND_ONLY:
@@ -321,11 +320,17 @@ def suspended(db: Database, account: str, arm: str) -> bool:
 def advance(db: Database, rows: Sequence[Row], *, account: str, arm: str, model_version: str,
             today: str) -> dict[str, Any]:
     """Enter every ready day after the persisted state, one step per row in (decision_ns, candidate_id) order, firing
-    on the first row with M_s >= FIRE_THRESHOLD. A day's row in sr_v4_harm_days and (on the first firing) the suspension row are
-    ONE transaction, so a crash leaves both or neither and a rerun never counts a row twice. Never demotes, never
+    on the first row with M_s >= FIRE_THRESHOLD. A day's row in sr_v4_harm_days (and any envelope row) is ONE
+    transaction, so a rerun never counts a row twice; the suspension (`sr_v4_inputs.suspend`) follows it and is
+    repaired at the next run if a crash came between. Never demotes, never
     touches self_retrain_models."""
+    from goldbot.engine import sr_v4_inputs as I
     ensure_tables(db)
     st = load_state(db, account, arm, model_version)
+    if st.fired and not suspended(db, account, arm):      # a crash after the fired day's commit: write it now
+        I.suspend(db, account=account, arm=arm, model_version=model_version, reason=REASON,
+                  trigger=json.dumps({"repair": True, "session_day": st.last_day, "t": st.t, "M": st.m,
+                                      "fire": FIRE}, sort_keys=True))
     window, breach = _recent(db, account, arm, model_version)
     ready = ready_days(rows, after=st.last_day, before=today)
     entered, breaches = [], []
@@ -356,10 +361,8 @@ def advance(db: Database, rows: Sequence[Row], *, account: str, arm: str, model_
                 conn.execute("INSERT INTO harm_watch_out_of_envelope (account, arm, model_version, session_day, "
                              "mean_rate, window_days, written_ns) VALUES (?, ?, ?, ?, ?, ?, ?)",
                              (account, arm, model_version, day.session_day, rate, len(window), now_ns()))
-            if trig is not None:
-                conn.execute("INSERT OR IGNORE INTO sr_v4_gate_suspended (account, arm, model_version, reason, trigger, "
-                             "written_ns) VALUES (?, ?, ?, ?, ?, ?)",
-                             (account, arm, model_version, REASON, trig, now_ns()))
+        if trig is not None:
+            I.suspend(db, account=account, arm=arm, model_version=model_version, reason=REASON, trigger=trig)
         entered.append(day.session_day)
         if opens:
             breaches.append(day.session_day)

@@ -374,6 +374,9 @@ class SchedulerSettings(_Section):
     # 1st, window ending 00:00 UTC that day; after journal_compact (03:40) and before the 06:05-07:15 morning jobs, clear
     # of the 01:00-04:05 discovery window. Writes run manifests, never promotes. Late by up to 20 h still runs that day
     monthly_walkforward: ScheduleSettings = ScheduleSettings(kind="monthly", at="04:30", day=1, max_late_hours=20)
+    # prereg-2026-11-29 sr-v4 rev 9 item (9) (goldbot/research/sr_v4_harm.py): the H-v0 harm watch after the 23:10 r2
+    # labelling, clear of the 01:00-04:05 discovery window
+    sr_v4_harm: ScheduleSettings = ScheduleSettings(kind="daily", at="00:20", max_late_hours=20)
 
 
 class BackupSettings(_Section):

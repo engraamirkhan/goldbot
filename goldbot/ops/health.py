@@ -231,6 +231,9 @@ from goldbot.ops.checks.services import (
     check_schema_skew,
     check_service_schema_skew,
 )
+from goldbot.ops.checks.sr_v4_harm import (
+    check_sr_v4_harm,  # sr-v4 rev 9 (9) harm watch envelope (registers it)
+)
 from goldbot.ops.limits_job import check_limits_controller
 from goldbot.ops.observe import check_observe
 from goldbot.ops.swap_reconcile import check_swap_reconcile
@@ -387,6 +390,7 @@ __all__ = [
     "check_limits_controller",
     "check_long_history",
     "check_self_retrain",
+    "check_sr_v4_harm",
     "check_learning_liveness",
     "check_model_influence",
     "check_stop_coverage",

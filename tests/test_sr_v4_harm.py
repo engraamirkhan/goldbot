@@ -4,12 +4,14 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from goldbot.engine import exploration
+from goldbot.engine import sr_v4_inputs as I
 from goldbot.research import sr_v4_harm as H
 
 REPS = 2000                               # the unit-test size; the full 10k-rep run is reported on the branch
@@ -74,34 +76,30 @@ def test_sr_v4_harm_detects_injected_015R(variant):
 
 
 # ---------------------------------------------------------------------------------------------- aux.db mechanics
-# the gate lane's DDL (goldbot/engine/sr_v4_inputs.py SCHEMA on feat/sr-v4-phase-b-gate), verbatim
-GATE_SUSPENDED_DDL = (
-    "CREATE TABLE IF NOT EXISTS sr_v4_gate_suspended (account TEXT NOT NULL, arm TEXT NOT NULL, "
-    "model_version TEXT NOT NULL, reason TEXT NOT NULL, trigger TEXT NOT NULL, written_ns INTEGER NOT NULL, "
-    "PRIMARY KEY (account, arm, model_version, reason))")
-GATE_DECISIONS_DDL = (
-    "CREATE TABLE IF NOT EXISTS sr_v4_gate_decisions (candidate_id TEXT PRIMARY KEY, account TEXT NOT NULL, "
-    "arm TEXT NOT NULL, model_version TEXT, decision_ns INTEGER NOT NULL, outcome TEXT NOT NULL, reason TEXT, "
-    "spread_dec REAL, price_dec REAL, quote_age_s REAL, slip_row_ids TEXT, slip_per_leg REAL, dtb3_value_date TEXT, "
-    "dtb3_pct REAL, night_share REAL, cost_x REAL, ghat REAL, keep INTEGER NOT NULL, propensity REAL NOT NULL, "
-    "explore_u REAL, cap_refused TEXT, written_ns INTEGER NOT NULL)")
-
-
-def test_suspended_ddl_is_the_gate_lanes_verbatim():
-    assert H.SUSPENDED_DDL == GATE_SUSPENDED_DDL
+def test_suspension_goes_through_the_gate_lanes_table_and_writer(tmp_path):
+    """The shared six columns, created by the gate lane's schema (sr_v4_inputs.ensure_schema) and read by its own
+    `suspended` (the gate refuses on any row for (account, arm))."""
+    db = _db(tmp_path)
+    for d in _days(20):
+        _cands(db, d, [(None, 2.0)] * 5)
+    H.run(db, today="2027-12-31", offline=_offline_keep)
+    with db.connection() as conn:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(sr_v4_gate_suspended)")]
+        assert I.suspended(conn, H.ACCOUNT, H.ARM)
+    assert cols == ["account", "arm", "model_version", "reason", "trigger", "written_ns"]
 
 
 def test_fires_at_exactly_log_c_star_and_not_at_log_20():
     """The fire threshold is c* (rev 9): a state at log M just under log c* has not fired, at log c* it has; with
     c* > 20 a path at log 20 < log M < log c* never fires."""
     assert H.FIRE_THRESHOLD in (20.0, 25.0, 30.0, 40.0) and H.FIRE == H.FIRE_THRESHOLD
-    base = H.State(t=1000, log_m=math.log(H.FIRE_THRESHOLD) - 0.05, sigma2=0.01)
+    base = H.State(log_m=math.log(H.FIRE_THRESHOLD) - 0.05)   # s = 1: lambda at the cap 1/2
     up, _ = H.step(base, -10.0)                   # xi = +1 at lambda 1/2: log M += 0.5 - psi_E(0.5) = +0.307
     assert up.fired and up.log_m >= math.log(H.FIRE_THRESHOLD)
     flat, _ = H.step(base, 0.0)                   # xi = 0: log M unchanged
     assert not flat.fired and math.log(H.FIRE_THRESHOLD) > flat.log_m
     if H.FIRE_THRESHOLD > 20.0:
-        mid = H.State(t=1000, log_m=(math.log(20.0) + math.log(H.FIRE_THRESHOLD)) / 2 - 0.4, sigma2=0.01)
+        mid = H.State(log_m=(math.log(20.0) + math.log(H.FIRE_THRESHOLD)) / 2 - 0.3)
         st, _ = H.step(mid, -10.0)
         assert math.log(20.0) <= st.log_m < math.log(H.FIRE_THRESHOLD) and not st.fired
 
@@ -122,6 +120,25 @@ def test_envelope_breach_writes_one_row_and_never_suspends(tmp_path):
     assert not out["fired"] and not out["suspended"]
 
 
+def test_health_warns_while_out_of_envelope_and_the_job_is_scheduled(tmp_path):
+    from types import SimpleNamespace
+
+    from goldbot.config import load_settings
+    from goldbot.ops import jobs
+    from goldbot.ops.checks.sr_v4_harm import check_sr_v4_harm
+    ctx: Any = SimpleNamespace(state_dir=tmp_path)
+    db = _db(tmp_path)
+    assert check_sr_v4_harm(ctx) is None                  # nothing entered yet
+    for d in _days(3):
+        _cands(db, d, [(False, -1.0)] * 25)
+    H.run(db, today="2027-12-31")
+    c = check_sr_v4_harm(ctx)
+    assert c is not None and c.status == "warn" and "out of the simulated envelope" in c.reason
+    assert "sr_v4_harm" in jobs.JOBS
+    sch = load_settings().scheduler.sr_v4_harm
+    assert (sch.kind, sch.at, sch.max_late_hours) == ("daily", "00:20", 20)
+
+
 def test_a_new_breach_episode_writes_a_new_row(tmp_path):
     db = _db(tmp_path)
     days = _days(45)
@@ -136,12 +153,12 @@ def test_a_new_breach_episode_writes_a_new_row(tmp_path):
 
 def _db(tmp_path):
     db = exploration.ledger_db(str(tmp_path))
+    I.ensure_schema(db)
     with db.write() as conn:
         conn.execute("INSERT INTO self_retrain_models (model_version, run_id, broker, arm_id, spec_version, status, "
                      "status_reason, gate_pass, cutoff_ns, activation_ns, n_train, n_features, n_weights, model, oos, "
                      "recorded_ns, status_ns) VALUES (?, 'sr-v4-v0', 'icm', 'RBR15', 'sr-v4', 'shadow', 'A', 0, 0, ?, "
                      "1, 1, 2, '{}', '{}', 0, 0)", (V0, int(ACT.value)))
-        conn.execute(GATE_DECISIONS_DDL)
     return db
 
 
@@ -272,19 +289,24 @@ def test_fires_mid_day_on_the_in_day_max(tmp_path):
     assert trig["t"] <= 60 and trig["candidate_id"].startswith(f"RBR15:15m:{day}:")
 
 
-def test_restart_mid_day_entry_does_not_double_count(tmp_path, monkeypatch):
-    """A crash inside a day's write (here: the suspension insert) rolls back the day row too; the rerun enters the
-    day once, with each row stepped once, and writes one suspension."""
+def _two_days(tmp_path):
     db = _db(tmp_path)
     d1, d2 = _days(2)
     _cands(db, d1, [(None, 0.5)] * 5)
-    _cands(db, d2, [(None, 2.0)] * 50)
+    _cands(db, d2, [(None, 2.0)] * 50)            # fires on d2 (and opens an envelope breach: 27.5 a day)
+    return db, d1, d2
+
+
+def test_restart_mid_day_entry_does_not_double_count(tmp_path, monkeypatch):
+    """A crash inside a day's write rolls the whole day back (rows are stepped again only because none was
+    persisted); the rerun enters it once, each row once, and writes one suspension."""
+    db, d1, d2 = _two_days(tmp_path)
     calls = {"n": 0}
     real = H.now_ns
 
     def crash() -> int:
         calls["n"] += 1
-        if calls["n"] == 3:                       # d1's day row, d2's day row, then d2's suspension: crash
+        if calls["n"] == 3:                       # d1's day row, d2's day row, then d2's envelope row: crash
             raise RuntimeError("power cut")
         return real()
     monkeypatch.setattr(H, "now_ns", crash)
@@ -296,6 +318,26 @@ def test_restart_mid_day_entry_does_not_double_count(tmp_path, monkeypatch):
     assert out["entered"] == [d2] and out["t"] == 55
     with db.connection() as conn:
         assert conn.execute("SELECT COUNT(*) FROM sr_v4_gate_suspended").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM harm_watch_out_of_envelope").fetchone()[0] == 1
+
+
+def test_a_crash_between_the_fired_day_and_the_suspension_is_repaired(tmp_path, monkeypatch):
+    """The fired day commits, then `sr_v4_inputs.suspend` fails: the next run writes the suspension from the persisted
+    state without re-entering the day."""
+    db, d1, d2 = _two_days(tmp_path)
+
+    def boom(*_a, **_k):
+        raise RuntimeError("power cut")
+    monkeypatch.setattr(I, "suspend", boom)
+    with pytest.raises(RuntimeError):
+        H.run(db, today="2027-12-31", offline=_offline_keep)
+    assert [r[0] for r in _day_rows(db)] == [d1, d2] and not H.suspended(db, H.ACCOUNT, H.ARM)
+    monkeypatch.undo()
+    out = H.run(db, today="2027-12-31", offline=_offline_keep)
+    assert out["entered"] == [] and out["t"] == 55 and out["suspended"]
+    with db.connection() as conn:
+        (trig,) = conn.execute("SELECT trigger FROM sr_v4_gate_suspended").fetchone()
+    assert json.loads(trig)["repair"] is True
 
 
 def test_rows_step_in_decision_then_candidate_id_order(tmp_path):

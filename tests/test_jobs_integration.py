@@ -191,7 +191,8 @@ def test_build_scheduler_registers_every_job(tmp_path):
                    "news_coverage": "2026-10-03T06:05:00+00:00", "long_history_refresh": "2026-10-02T21:40:00+00:00",
                    "arm_lifecycle": "2026-10-03T06:25:00+00:00", "discovery_nightly": "2026-10-03T01:00:00+00:00",
                    "self_retrain": "2026-10-04T15:00:00+00:00",
-                   "monthly_walkforward": "2026-11-01T04:30:00+00:00"}
+                   "monthly_walkforward": "2026-11-01T04:30:00+00:00",
+                   "sr_v4_harm": "2026-10-03T00:20:00+00:00"}
 
 
 def test_build_scheduler_drops_the_state_of_a_job_no_longer_in_jobs(tmp_path):

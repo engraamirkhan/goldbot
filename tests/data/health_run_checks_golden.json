@@ -251,6 +251,11 @@
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
   [
+   "job:sr_v4_harm",
+   "ok",
+   "waiting for its first slot; next 2026-10-07 23:00"
+  ],
+  [
    "job:swap_reconcile",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
@@ -786,6 +791,11 @@
   ],
   [
    "job:self_retrain",
+   "ok",
+   "waiting for its first slot; next 2026-10-07 23:00"
+  ],
+  [
+   "job:sr_v4_harm",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
