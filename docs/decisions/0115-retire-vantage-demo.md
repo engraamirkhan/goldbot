@@ -49,8 +49,7 @@ Status: accepted (CFO + CTO, 2026-11-30, independently; G5 of the 2026-11-30 red
    5. VM stop. Deleted 2026-12-18 unless a reversal trigger fires first.
    If the account is NOT flat at step 1 (trading-safety round 2): do NOT merge or deploy this change. Once
    `enabled: false` is deployed, health, positions, the dashboard and Telegram status stop covering the account
-   (`enabled_accounts()`), so a wind-down would run unmonitored. Instead keep vantage-demo enabled and monitored, halt
-   its new entries (`/halt vantage-demo` or its kill switch; exits keep running), and repeat step 1 each cycle until it
+   (`enabled_accounts()`), so a wind-down would run unmonitored. Instead keep vantage-demo enabled and monitored, keep it trading under its normal caps (never the owner `/halt`: it is global and stops every account's entries, icm included; there is no per-account halt today), and repeat step 1 each cycle until it
    is flat. Only then run steps 2-5. The tunnel and the vantage watchdog entry stay in place until flat.
    **Merge hold.** The routine cycle deploys main, so this PR is merged only inside the window, after step 1 passes
    (never with auto-merge), and step 4 follows at once.

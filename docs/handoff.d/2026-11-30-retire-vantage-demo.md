@@ -12,5 +12,5 @@
   22:00 UTC). A deploy of `enabled: false` stops the vantage engine, tick and M1 feed (all built from
   `enabled_accounts()`), ending the Vantage leg the sr-v3 A8 parity battery needs through 12-02. Steps 3-5 also wait
   for the sr-v3 card note pinning A8's Vantage leg to the step-2 manifest window.
-  Not flat at step 1: do not merge/deploy; keep vantage-demo enabled, `/halt vantage-demo`, re-check each cycle until
+  Not flat at step 1: do not merge/deploy; keep vantage-demo enabled, no `/halt` (global), re-check each cycle until
   flat (a disabled account drops out of health and positions). PR merged only in the window, never auto-merge.

@@ -2189,7 +2189,7 @@ watcher has its own check. Claude runs every step below; the owner does nothing.
   then `retired_brokers`); if not, re-enable exploration on one of its accounts and restart that engine.
 - **Retiring an account (ADR 0115 section 3).** Deploy `enabled: false` only once the account is flat at the broker:
   a disabled account drops out of health, positions, the dashboard and Telegram status (`enabled_accounts()`), so a
-  wind-down after the flip runs unmonitored. Not flat: keep it enabled, `/halt <account>` (exits keep running), and
+  wind-down after the flip runs unmonitored. Not flat: keep it enabled, do not use `/halt` (global: it stops every account's entries), and
   re-check each cycle; the tunnel and watchdog entry stay until flat. Merge such a PR by hand inside the window, never
   with auto-merge (the routine cycle deploys main).
 
