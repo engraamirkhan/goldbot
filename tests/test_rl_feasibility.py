@@ -16,15 +16,13 @@ import pytest
 from goldbot.research import rl_reward
 from goldbot.research.rl_reward import Penalties
 from tests.test_rl_replay_targets import DAY, SETTLED, VARIANT
-from tests.test_rl_reward import BROKER, NOW, _candidate, _db, _replay, _score, _trade
+from tests.test_rl_reward import BROKER, NOW, _candidate, _close_of, _db, _replay, _score, _trade, decision
 
 
 def _logged(db, cid: str, *, d_cap: float | None = None, min_lot: float | None = None,
             lot_cap: float | None = None, f: float = 0.0) -> None:
-    assert rl_reward.record_decision(db, rl_reward.RlDecision(
-        candidate_id=cid, variant_id=VARIANT, account_id="icm-demo", broker=BROKER, arm_id="aRL", base_arm_id="a",
-        action="take" if f > 0 else "skip", f_a=f, served=False, explore=False, decided_utc=DAY, d_cap=d_cap,
-        min_lot=min_lot, lot_cap=lot_cap))
+    assert rl_reward.record_decision(db, decision(cid, f, variant_id=VARIANT, d_cap=d_cap, min_lot=min_lot,
+                                                  lot_cap=lot_cap, decision_close_utc=_close_of(db, cid)))
 
 
 def _flags(got, cid: str) -> set[str]:

@@ -6,6 +6,7 @@ cap/RiskGate refusal scores -c_cap; a skipped candidate scores 0 and logs its r2
 P&L scores the loss at the stop plus the round trip; a missing swap is flagged, never read as 0."""
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from pathlib import Path
@@ -36,10 +37,21 @@ def _db(tmp_path: Path) -> Database:
     return Database.open(tmp_path, "aux")
 
 
+def _close(cid: str) -> pd.Timestamp:
+    """A test candidate's own decision close inside TUE's hour (distinct candidates are distinct events, quant F1)."""
+    return TUE + pd.Timedelta(seconds=int(hashlib.sha1(cid.encode()).hexdigest(), 16) % 3600)
+
+
+def _close_of(db: Database, cid: str) -> pd.Timestamp:
+    with db.connection() as conn:
+        (ns,) = conn.execute("SELECT decision_ns FROM exploration_obs WHERE candidate_id = ?", (cid,)).fetchone()
+    return pd.Timestamp(int(ns), unit="ns", tz="UTC")
+
+
 def _candidate(db: Database, cid: str, *, side: int = 1, taken: bool = True, blocked: str | None = None,
-               stop: float = 5.0, at: pd.Timestamp = TUE, arm: str = "a") -> None:
-    assert record_candidate(db, candidate_id=cid, account_id=ACCOUNT, broker=BROKER, arm_id=arm, family="fam",
-                            style="intraday", tf="15m", side=side, decision_utc=at, stop_dist=stop, target_dist=10.0,
+               stop: float = 5.0, at: pd.Timestamp | None = None, arm: str = "a", account: str = ACCOUNT) -> None:
+    assert record_candidate(db, candidate_id=cid, account_id=account, broker=BROKER, arm_id=arm, family="fam",
+                            style="intraday", tf="15m", side=side, decision_utc=_close(cid) if at is None else at, stop_dist=stop, target_dist=10.0,
                             max_hold_s=86400, taken=taken, blocked_reason=blocked, mu=0.5 if taken else 0.0)
 
 
@@ -69,11 +81,19 @@ def _trade(db: Database, cid: str, *, side: int = 1, fill: float | None = 2900.0
     return rec
 
 
+def decision(cid: str, f: float = 0.0, **kw: Any) -> rl_reward.RlDecision:
+    """A logged rl-v1 decision on candidate `cid` (f 0: skip) with the test defaults: variant A on icm-demo, arm a,
+    long, decided at TUE (the candidates' decision close), shadow."""
+    base: dict[str, Any] = dict(candidate_id=cid, variant_id="A", account_id=ACCOUNT, broker=BROKER, arm_id="aRL",
+                                base_arm_id="a", side=1, decision_close_utc=TUE, action="take" if f > 0 else "skip",
+                                f_a=f, served=False, explore=False, mu=0.3, decided_utc=TUE)
+    return rl_reward.RlDecision(**{**base, **kw})
+
+
 def _served(db: Database, cid: str, f: float = 1.0, *, variant: str = "A") -> None:
     """The variant's served take of `cid` at f (an `<ARM>RL` row)."""
-    assert rl_reward.record_decision(db, rl_reward.RlDecision(
-        candidate_id=cid, variant_id=variant, account_id=ACCOUNT, broker=BROKER, arm_id="aRL", base_arm_id="a",
-        action="take", f_a=f, served=True, explore=False, decided_utc=TUE))
+    assert rl_reward.record_decision(db, decision(cid, f, variant_id=variant, served=True,
+                                                  decision_close_utc=_close_of(db, cid)))
 
 
 def _score(db: Database, **kw: Any) -> Any:

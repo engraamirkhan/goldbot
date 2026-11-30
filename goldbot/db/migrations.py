@@ -1074,6 +1074,7 @@ AUX: tuple[Migration, ...] = (
         # quant H3(c): the trainer's replay targets, one per candidate, version, variant and size f
         """CREATE TABLE IF NOT EXISTS policy_replay_targets (
                candidate_id TEXT NOT NULL,
+               event_key TEXT NOT NULL,
                reward_version TEXT NOT NULL,
                variant_id TEXT NOT NULL,
                account_id TEXT NOT NULL,
@@ -1089,7 +1090,8 @@ AUX: tuple[Migration, ...] = (
                decision_ns INTEGER NOT NULL,
                written_ns INTEGER NOT NULL
            ) STRICT""",
-        "CREATE UNIQUE INDEX IF NOT EXISTS policy_replay_targets_key ON policy_replay_targets(candidate_id, "
+        # quant F1: one target per (event, variant, f): the event is the broker's signal, whatever account recorded it
+        "CREATE UNIQUE INDEX IF NOT EXISTS policy_replay_targets_key ON policy_replay_targets(event_key, "
         "reward_version, variant_id, size_f)",
         # quant R1: the rl-v1 decision log, one row per (candidate, variant): the variant's served action where it
         # serves, otherwise its shadow-sampled one (explore draws included); a skip is f 0. Written by the rl-v1
@@ -1097,10 +1099,13 @@ AUX: tuple[Migration, ...] = (
         """CREATE TABLE IF NOT EXISTS rl_decisions (
                candidate_id TEXT NOT NULL,
                variant_id TEXT NOT NULL,
+               event_key TEXT NOT NULL,
                account_id TEXT NOT NULL,
                broker TEXT NOT NULL,
                arm_id TEXT NOT NULL,
                base_arm_id TEXT NOT NULL,
+               side INTEGER NOT NULL CHECK (side IN (-1, 1)),
+               decision_close_ns INTEGER NOT NULL,
                action TEXT NOT NULL CHECK (action IN ('skip', 'take')),
                f_a REAL NOT NULL CHECK (f_a IN (0, 0.25, 0.5, 1) AND (action = 'skip') = (f_a = 0)),
                served INTEGER NOT NULL CHECK (served IN (0, 1)),
@@ -1114,6 +1119,7 @@ AUX: tuple[Migration, ...] = (
                PRIMARY KEY (candidate_id, variant_id)
            ) STRICT""",
         "CREATE INDEX IF NOT EXISTS rl_decisions_variant ON rl_decisions(broker, variant_id, decided_ns)",
+        "CREATE INDEX IF NOT EXISTS rl_decisions_event ON rl_decisions(broker, variant_id, event_key)",
         "CREATE INDEX IF NOT EXISTS policy_replay_targets_broker ON policy_replay_targets(broker, reward_version, "
         "decision_ns)",
         *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
