@@ -314,6 +314,7 @@ def quote_minutes(bars_1m: pd.DataFrame, decision: pd.Timestamp) -> pd.DataFrame
     b = bars_1m.assign(visible_at=eff.to_numpy(), ts_utc=utc_index(bars_1m["ts_utc"]).to_numpy())
     if "rank" not in b.columns:
         b = b.assign(rank=0)
+    b = b[b["ts_utc"].notna() & b["visible_at"].notna()]
     return as_of_minutes(b, decision)
 
 
@@ -327,6 +328,11 @@ def decision_quote(bars_1m: pd.DataFrame, decision: pd.Timestamp) -> Quote:
         raise InputStale("no_quote", f"no bar visible at {decision}")
     last = cut.iloc[-1]
     age = (decision - (pd.Timestamp(last["ts_utc"]) + pd.Timedelta(minutes=1))).total_seconds()
+    if not math.isfinite(age) or age < 0.0:
+        # visible_at >= close (open + 1 min) for every sound row, so a negative or NaN age is a broken row (an
+        # unconverted broker-time stamp, a minute visible before its close, a NaT stamp): refuse, never price it
+        # (trading-safety r2 F1/F2, code review r2 L2).
+        raise InputStale("quote_time", f"age {age} s")
     if age > STALE_QUOTE.total_seconds():
         raise InputStale("stale_quote", f"{age:.0f} s old")
     ask, bid = _finite(last["ask_close"], "quote_value"), _finite(last["bid_close"], "quote_value")

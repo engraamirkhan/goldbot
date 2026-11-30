@@ -162,6 +162,7 @@ today (90, 105, 142, 175, 187, 212-217, 235, 237-243, 247, 251, 252, 254, 255) w
 | 282 | Power-read and Stage 0 drivers call data_sufficiency.require_power_read_rho | Data (sr-v3 rho) | S | proposed (data-engineer with the implementer; quant, re-verify of |
 | 283 | sr-v2.1 pooled money-objective filter in the weekly self-retrain (H-111) | Research (weekly self-retrain) | M | parked (NOT STARTED: quant DECLINE 2026-11-30, PD; K 0; do not build) |
 | 284 | sr-v4 offline scorer for fail-closed candidates (before H-child or any learning version serves) | Learning and retraining · BUILD | M | done |
+| 285 | sr-v4 fit-path quotes onto quote_minutes at next refit | Learning and retraining · BUILD | S | proposed |
 
 ### 1. MT5-under-Wine demo smoke test on Oracle
 Value: until a real terminal has run, no cost, fill or reconciliation number in the system is measured. Every later
@@ -1931,6 +1932,14 @@ Research job check 2026-10-16 (research director): not blocked, so it starts now
   nightly snapshot with pit 'written' only (the engine does not store live vectors on the candidate row). Cost inputs
   are read through the gate's own readers at the decision; a missing input counts `n_no_cost` (never imputed). Health
   `sr_v4_harm` reports the n_stale / n_recomputed / n_no_cost / n_no_vector shares and WARNs above 10 % unscored.
+- **285. sr-v4 fit-path quotes onto quote_minutes at next refit.** Value: the live gate and the harm watch's offline
+  scorer read the decision quote through `sr_v4_inputs.quote_minutes` (latest minute, feed precedence, age from
+  close); the fit paths (`research/sr_v4.decision_quotes`, `research/history_rows.decision_quotes`, and the fit-time
+  `--live-costs` median) still take the last minute to become visible. They agree on single-feed history bars whose
+  availability is the close, so v0's cost(x) parity holds (quant r2 ruling); unify at the next refit (v1 / H-child),
+  not during Phase B. Acceptance: on a single-feed history frame with availability = close,
+  `sr_v4.decision_quotes` equals `decision_quote` (spread, mid) for every decision and is NaN exactly where
+  `decision_quote` raises `stale_quote`/`no_quote`/`quote_time`; any refit adopting it re-records the rows' hash.
 
 ## Needs the owner
 Only money, going live and sizing stay here (owner rule; CLAUDE.md). Everything else is decided by the program

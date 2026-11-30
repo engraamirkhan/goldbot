@@ -995,6 +995,47 @@ def test_the_decision_quote_takes_the_first_feeds_version_of_a_minute_over_a_lat
     assert q.spread_usd == pytest.approx(0.40) and q.age_s == 45.0
 
 
+@pytest.mark.parametrize("ts, visible", [
+    ("2026-12-01 12:00", "2026-12-01 10:01:30"),        # unconverted broker-time stamp, 2 h in the future
+    ("2026-12-01 10:01", "2026-12-01 10:01:15"),        # the forming minute, visible before its close
+])
+def test_a_quote_whose_minute_closes_after_the_decision_is_refused_never_priced(ts, visible):
+    """Trading-safety r2 F1 / code review r2 L2: a negative age always means a broken row; it refuses quote_time."""
+    bars = _q(["2026-12-01 10:00", ts], ["2026-12-01 10:01", visible], [2650.40, 2700.40], [2650.00, 2700.00])
+    with pytest.raises(V.InputStale) as e:
+        V.decision_quote(bars, pd.Timestamp("2026-12-01 10:01:45", tz="UTC"))
+    assert e.value.why == "quote_time"
+
+
+def test_a_minute_with_no_timestamp_is_never_the_quote():
+    """Trading-safety r2 F2: a NaT minute stamp is dropped from the cut, so it can never give a NaN age that passes."""
+    bars = _q(["2026-12-01 10:00", "2026-12-01 10:00"], ["2026-12-01 10:01", "2026-12-01 10:01:30"],
+              [2650.40, 2700.40], [2650.00, 2700.00])
+    bars.loc[1, "ts_utc"] = pd.NaT
+    q = V.decision_quote(bars, pd.Timestamp("2026-12-01 10:01:45", tz="UTC"))
+    assert q.mid == pytest.approx(2650.20) and q.age_s == 45.0
+
+
+def test_a_future_stamped_minute_refuses_the_gate_with_no_draw_and_no_riskgate_call(tmp_path, monkeypatch):
+    """Through v4_gate: a minute stamped 3 h ahead but visible before the decision refuses stale:quote_time."""
+    _v4(tmp_path, KEEP)
+    eng, pb = _engine(tmp_path, [_arm(BOUND)])
+    tick = _at(eng, pb, CLOSE)
+    _phase_b(monkeypatch, eng, u=0.0)
+    bars = eng.bars_1m
+
+    def _future() -> None:
+        bad = bars.tail(1).copy()
+        bad["ts_utc"] = bad["ts_utc"] + pd.Timedelta(hours=3)
+        bad["visible_at"] = CLOSE - pd.Timedelta(seconds=30)
+        setattr(eng, "bars_1m", pd.concat([bars, bad], ignore_index=True))
+    _gated_pass_with(eng, tick, _future)
+    assert not _sent(eng)
+    [obs] = _obs(tmp_path)
+    assert obs["blocked_reason"] == "model_gate:stale:quote_time" and obs["taken"] == 0 and obs["mu"] == 0.0
+    assert not _actions(eng, "exploration_model_sample")
+
+
 def _ranked(bars: pd.DataFrame, *, rank: int, written: bool, extra_spread: float) -> pd.DataFrame:
     """bars as minute_versions returns them (rank 0, written), plus another feed's version of the last minute."""
     own = bars.assign(rank=0, written=True)
