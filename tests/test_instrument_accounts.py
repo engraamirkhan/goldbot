@@ -35,10 +35,11 @@ def _with(acc_id: str, **change: Any) -> acc_mod.Account:
 
 # --- the configured lists ---
 
-def test_icm_probe_lists_its_14_kept_instruments_and_vantage_demo_the_10_added_ones() -> None:
+def test_icm_probe_lists_its_14_kept_instruments_and_vantage_demo_is_gold_only() -> None:
+    """2026-11-30 (ADR 0116): vantage-demo's 10 added instruments (VANTAGE_10) are removed, gold only."""
     accs = _accounts()
     assert set(accs["icm-probe"].instruments) == ICM_14 and len(accs["icm-probe"].instruments) == 14
-    assert set(accs["vantage-demo"].instruments) == VANTAGE_10 and len(accs["vantage-demo"].instruments) == 10
+    assert accs["vantage-demo"].instruments == () and not VANTAGE_10 & set(accs["icm-probe"].instruments)
 
 
 def test_every_other_account_trades_its_gold_symbol_only() -> None:

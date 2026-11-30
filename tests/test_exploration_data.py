@@ -756,7 +756,10 @@ def test_exploration_learn_labels_candidates_from_the_accounts_own_1m_bars(tmp_p
     store = Store(tmp_path / "data")
     bars = _m1(T0, [(2000.0, 2000.0, 2000.0)] * 120).assign(spread=0.2, tick_count=10)
     store.append("bars_1m", bars, source="icm-probe")
-    ctx = jobs.JobContext(settings=load_settings(), store=store, state_dir=tmp_path, accounts=[],
+    from goldbot.ops.accounts import load_accounts
+    # ADR 0116: a broker learns only through an enabled account with exploration on, never from its rows alone
+    probe = load_accounts(logins=False)["icm-probe"]
+    ctx = jobs.JobContext(settings=load_settings(), store=store, state_dir=tmp_path, accounts=[probe],
                           models=ModelRegistry(tmp_path / "models"), trials=TrialRegistry(tmp_path / "trials.jsonl"),
                           population=Population(tmp_path / "population.json"))
     db = _db(tmp_path)
@@ -764,7 +767,7 @@ def test_exploration_learn_labels_candidates_from_the_accounts_own_1m_bars(tmp_p
     _cand(db, "b", arm="S1b", taken=False, mu=0.3)
     rep = jobs.exploration_learn(ctx, T0 + pd.Timedelta(hours=1))
     assert rep["labelled"] == {"icm-probe": 2} and rep["cost_model"] == {"icm": "settings-priors:icm"}
-    assert set(rep["brokers"]["icm"]["weights"]) == {"S1a", "S1b"}
+    assert {"S1a", "S1b"} <= set(rep["brokers"]["icm"]["weights"])     # beside icm-probe's configured arms
     lab = ex.read_obs(db)["label_sim_r"]
     assert lab.notna().all() and (lab < 0).all()                         # a flat market loses its costs
 

@@ -356,6 +356,10 @@ research:
                                      #   active, GATES its arm's entries: drop only, 10 % explore sample with its
                                      #   propensity, before the RiskGate (engine/shadow_scoring.py; owner 2026-11-25);
                                      #   model_watch demotes a filter on forward harm (self_retrain.watch_served)
+    retired_brokers: []              # ADR 0116 decision 2 (2026-11-30): brokers the weekly run and the nightly learner
+                                     #   never read (rows kept, active models demoted). Empty: icm and vantage both
+                                     #   learn. A broker with no enabled exploring account is never read either, so a
+                                     #   failed read of it never holds the others; unlisted it is demoted and WARNs
   self_retrain_v4:                   # sr-v4 per-arm filters on history replay (research/sr_v4.py, scripts/research/
                                      #   sr_v4_train.py; docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md
                                      #   section 10). capacity..live_upweight_half_life_weeks are the card's frozen model:

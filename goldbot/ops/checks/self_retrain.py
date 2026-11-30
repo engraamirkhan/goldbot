@@ -18,7 +18,9 @@
                  learning:self_retrain. The reason names the run it comes from; these WARNs are expected until the
                  label unlock (#451, plan W1-D) and sr-v3 (W3-2) land. Otherwise ok, with the label, feature, arm, weight and active-model counts.
                  While the job is on, every reason leads with "next slot <slot> UTC" (computed from scheduler.self_retrain), so
-                 a WARN about an old run is never read as a stopped job.
+                 a WARN about an old run is never read as a stopped job. ADR 0116 (quant C1 on 023727d2): WARN
+                 for a broker with exploration_obs rows in the newest run's week but no row in it, unless it is in
+                 research.self_retrain.retired_brokers (`unrun_brokers`: dropped, not retired).
 
 Present once the job has stored a run, or whenever the job is switched off; before the first run, job:self_retrain
 (the scheduler's check, `run_if_never_run`) says whether the job ran. Reads aux.db read-only. No order path.
@@ -27,7 +29,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pandas as pd
@@ -61,6 +63,7 @@ def check_self_retrain(ctx: HealthContext) -> Check | None:
         try:
             runs = sr.latest_runs(con)
             served = served_by_broker(con)
+            unrun = unrun_brokers(con, runs, retired=ctx.settings.research.self_retrain.retired_brokers)
         finally:
             con.close()
     except sqlite3.Error as exc:
@@ -77,6 +80,9 @@ def check_self_retrain(ctx: HealthContext) -> Check | None:
         head = f"next slot {schedule_of(sch).next_slot(ctx.now):%Y-%m-%d %H:%M} UTC; "
     extra = (extra_warnings(runs, max_late_h=float(sch.max_late_hours) if sch is not None else 6.0, now=ctx.now)
              if enabled else [])
+    if enabled:                    # quant C1 on 023727d2 (ADR 0116): a broker dropped without a retirement record
+        extra += [f"{b}: rows in exploration_obs this week but no run row (dropped from self-retrain; not in "
+                  "research.self_retrain.retired_brokers, ADR 0116)" for b in unrun]
     use = label_use(runs) if enabled else ""      # ADR 0112 decision 2: both branches (quant C3 on #533)
     if extra:          # dated (SRE review of #456 M4): the run they come from, so a stale WARN reads as one
         run = pd.Timestamp(max(int(r["run_ns"]) for r in runs), unit="ns", tz="UTC")
@@ -85,6 +91,21 @@ def check_self_retrain(ctx: HealthContext) -> Check | None:
                              + (f"; {use}" if use else ""))[:1200])
     return Check(name=NAME, status="ok" if status == "ok" else "warn",
                  reason=(head + reason + (f"; {use}" if use else ""))[:1200])
+
+
+def unrun_brokers(con: sqlite3.Connection, runs: Sequence[Mapping[str, Any]], *, retired: Collection[str]
+                  ) -> list[str]:
+    """Brokers with exploration_obs rows decided in the newest run's week (from its slot minus 7 days) that have no
+    row in that run and are not retired by a decision record (research.self_retrain.retired_brokers, ADR 0116): the
+    run dropped them (exploration off on every account of theirs?) and learning there stopped silently. [] before
+    any run or before the table exists."""
+    if not runs or con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'exploration_obs'"
+                               ).fetchone() is None:
+        return []
+    since = max(int(r["slot_ns"]) for r in runs) - pd.Timedelta(days=7).value
+    seen = {str(b) for (b,) in con.execute("SELECT DISTINCT broker FROM exploration_obs WHERE broker IS NOT NULL "
+                                           "AND decision_ns >= ?", (since,))}
+    return sorted(seen - {str(r["broker"]) for r in runs} - set(retired))
 
 
 def _counts(run: Mapping[str, Any]) -> Mapping[str, Any]:

@@ -36,9 +36,11 @@ MI_1102: dict[str, tuple[str, ...]] = {
 REMOVED = {"XPTUSD", "XAUAUD", "JP225", "XBRUSD", "XNGUSD", "UST10Y", "BUND10Y", "COPPER", "WHEAT", "SOYBEAN", "SUGAR",
            "COFFEE"}
 ADDED_1104 = ("GBPJPY", "EURGBP", "EURJPY", "AUDJPY", "EURAUD", "GBPAUD", "BTCUSD", "XAUJPY", "USINDEX", "US30")
-# the pairs registered now, by account: every listed instrument
+# the pairs registered now, by account: every listed instrument. 2026-11-30 (ADR 0116): vantage-demo is gold only;
+# the 10 added instruments' pairs (retired 2026-11-14) stay registered there with no book, so they never run
 MI_LEARNING: dict[str, tuple[str, ...]] = {
     "icm-probe": tuple(k for k in MI_1102["icm-probe"] if k not in REMOVED), "vantage-demo": ADDED_1104}
+GOLD_ONLY_1130 = frozenset(ADDED_1104)
 SINCE = {**{k: "2026-11-02" for keys in MI_1102.values() for k in keys}, **{k: "2026-11-04" for k in ADDED_1104}}
 GRAINS = {"WHEAT", "SOYBEAN"}                  # CBOT day session closes 13:20 Chicago: 8 bars
 # every pair row in the spec (retired ones included: a row is never deleted)
@@ -136,7 +138,8 @@ def test_every_listed_instrument_has_its_pair_in_the_spec_and_in_the_docs_table(
     accs = acc_mod.load_accounts(logins=False)
     listed = {k for a in accs.values() for k in a.instruments}
     registered = {k for keys in MI_LEARNING.values() for k in keys}
-    assert len(listed) == 24 and registered == listed
+    assert len(listed) == 14 and registered == listed | GOLD_ONLY_1130
+    listed = registered
     text = (ROOT / PREREG).read_text()
     for key in listed:                     # the 2026-11-02 pairs in section 5, the 2026-11-04 ones in section 11
         section = text.split("## 11." if key in ADDED_1104 else "## 5.")[1].split("\n## ")[0]
@@ -150,7 +153,7 @@ def test_each_pair_is_registered_on_the_demo_account_that_lists_its_instrument()
         acc = accs[acc_id]
         assert acc.mode == "demo" and acc.probe_only and acc.exploration.learning_max_open >= 1
         for key in keys:
-            assert key in acc.instruments
+            assert key in acc.instruments or (key in GOLD_ONLY_1130 and acc_id == "vantage-demo")
             arm, ctl = acc.exploration.arms[f"LB-{key}"], acc.exploration.arms[f"LBC-{key}"]
             assert arm.style == ctl.style == "intraday" and arm.style in acc.exploration.pots
             assert arm.sizing == "min_lot" and arm.adds == 0 and arm.control_share is None
@@ -164,7 +167,9 @@ def test_no_pair_lands_on_a_live_or_observe_only_account_or_another_brokers() ->
         if acc.mode != "demo" or acc.kind != "trading" or not acc.probe_only:
             assert not mine, acc.account_id
         for arm_id in mine:
-            assert arm_id.split("-", 1)[1] in acc.instruments, (acc.account_id, arm_id)
+            key = arm_id.split("-", 1)[1]
+            assert key in acc.instruments or (key in GOLD_ONLY_1130 and acc.account_id == "vantage-demo"), (
+                acc.account_id, arm_id)
 
 
 def test_only_slot_counts_were_raised_for_the_pairs_and_every_cap_still_binds() -> None:

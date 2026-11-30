@@ -77,7 +77,9 @@ def test_a_removed_instrument_keeps_its_entry_its_magic_block_and_its_broker_sym
 def test_no_account_lists_a_removed_instrument_and_each_kept_or_new_one_is_on_exactly_one_demo_account():
     for key in REMOVED_BLOCKS:
         assert _listing(key) == [], key
-    for key in OWNER_25 - {"XAUUSD"}:
+    for key in NEW:                     # 2026-11-30 (ADR 0116): vantage-demo, their only host, is gold only
+        assert _listing(key) == [], key
+    for key in OWNER_25 - {"XAUUSD"} - set(NEW):
         [name] = _listing(key)
         acc = ACCOUNTS[name]
         assert acc.mode == "demo" and acc.broker in REG.get(key).broker_symbols, (key, name)
@@ -100,10 +102,9 @@ def test_every_spec_row_of_a_removed_instrument_is_retired_and_keeps_its_row():
 
 def test_each_new_instrument_runs_the_same_controls_and_learning_pair_as_the_existing_ones():
     spec = {a.id: a for a in load_arms(SPEC)}
-    for key in NEW:
-        [name] = _listing(key)
+    for key in NEW:          # still registered on vantage-demo (retired 11-14, no book since 11-30: never run)
         arms = {f"S0-{key}", f"I0-{key}", f"LB-{key}", f"LBC-{key}"}
-        assert arms <= _registered(ACCOUNTS[name]), key
+        assert arms <= _registered(ACCOUNTS["vantage-demo"]), key
         for arm_id in arms:
             row = spec[arm_id]
             # S0-XAUJPY: retired 2026-11-07 (prereg-amendment-2026-11-07-kill-only.md section 4), I0-XAUJPY 2026-11-09
@@ -188,14 +189,33 @@ def test_an_exploration_position_on_a_removed_instrument_is_closed_at_once_and_i
     assert closes == [(7, exploration.ORPHAN_EXIT)]
 
 
-def test_vantage_demo_trades_the_new_instruments_and_icm_probe_keeps_the_kept_ones():
+def test_icm_probe_keeps_the_kept_instruments_and_vantage_demo_trades_gold_only():
     """Book count per account (incident 2026-11-02: icm-probe's box had no CPU for 20 books): the kept ICM instruments
-    stay on icm-probe, the new ones go to vantage-demo, so neither host runs more books than before the decision."""
+    stay on icm-probe. 2026-11-30 (ADR 0116): vantage-demo is gold only, its 10 non-gold books (no live arm since the
+    11-14 gold-only ruling, ~90 % of its bars-phase time) are removed."""
     probe = svc.account_instruments(ACCOUNTS["icm-probe"])
-    vantage = svc.account_instruments(ACCOUNTS["vantage-demo"])
-    assert set(vantage) == set(NEW)
     assert set(probe) == OWNER_25 - set(NEW) - {"XAUUSD"}
-    assert len(probe) + 1 <= 20 and len(vantage) + 1 <= 11
+    assert len(probe) + 1 <= 20
+    assert svc.account_instruments(ACCOUNTS["vantage-demo"]) == []
+    assert svc.account_magic_bases(ACCOUNTS["vantage-demo"]) == (ACCOUNTS["vantage-demo"].magic_base,)
+
+
+@pytest.mark.parametrize("key", NEW)
+def test_a_position_left_open_in_a_book_vantage_demo_no_longer_lists_keeps_its_exits(key):
+    """2026-11-30: "open positions in removed books keep their exits". With vantage-demo gold only, a position in one
+    of its former books' magic range gets a wind-down book (entries refused, no arm, exits run; M3,
+    services/engine.wind_down_books), and the bridge guard still lets the engine move its stop
+    (`account_managed_bases`, every registry block of the account)."""
+    acc = ACCOUNTS["vantage-demo"]
+    spec = REG.get(key)
+    sym = spec.broker_symbols[acc.broker]
+    pb = PaperBroker()
+    pb._positions[7] = _position(7, sym, _base(acc, key) + EXPLORATION_OFFSET, 100.0)
+    got = {b.key: b for b in svc.instrument_books(acc, pb, None)}
+    assert set(got) == {key}
+    assert got[key].blocked == books.WIND_DOWN and got[key].exploration_config is None
+    assert got[key].magic_base == _base(acc, key)
+    assert _base(acc, key) in svc.account_managed_bases(acc)
 
 
 def test_vantage_demo_gets_option_a_slots_and_every_money_cap_stays_as_it_was():

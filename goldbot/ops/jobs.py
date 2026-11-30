@@ -151,7 +151,7 @@ import json
 import logging
 import pickle
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Any, Callable, cast
 
@@ -645,8 +645,9 @@ def exploration_learn(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if voided_ok:
         seen = read_obs(db)["broker"].dropna()
-        brokers = sorted({str(b) for b in seen} | {acc.broker for acc in ctx.accounts
-                                                   if getattr(getattr(acc, "exploration", None), "arms", None)})
+        # ADR 0116 (code review LOW-1 on 023727d2): the self-retrain run's brokers, those with rows or arms
+        brokers = sorted(({str(b) for b in seen} | {acc.broker for acc in ctx.accounts if acc.exploration.arms})
+                         & set(learning_brokers(ctx)))
         for broker in brokers:
             styles, controls, ceilings = exploration_arms(ctx, broker)
             try:                       # one broker's failure never skips another's run
@@ -663,6 +664,32 @@ def exploration_learn(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
             "replay_v2": replay_v2, "no_entry_bar": no_entry_bar}
 
 
+def learning_brokers(ctx: JobContext) -> list[str]:
+    """The brokers that learn (ADR 0116): those of the enabled accounts (`ctx.accounts` is `enabled_accounts()`)
+    with exploration on, minus research.self_retrain.retired_brokers. Rows in exploration_obs alone never make one:
+    the nightly learner and the weekly self-retrain read the same list."""
+    retired = set(ctx.settings.research.self_retrain.retired_brokers)
+    return sorted({acc.broker for acc in ctx.accounts if acc.exploration.enabled} - retired)
+
+
+def unread_prenamed(ctx: JobContext, db: Database, broker: str, prenamed: Collection[str]) -> list[str]:
+    """F4 (prereg-2026-11-24-self-retrain.md section 3, amendment 2026-11-30): the pre-named arms registered on a
+    broker whose read failed, which enter the run's Holm family at p = 1: those configured on its accounts
+    (accounts.yaml exploration arms) and those with rows of the broker in exploration_obs. Either read failing: every
+    pre-named arm (the larger m, never a smaller one)."""
+    try:
+        mine = {str(getattr(a, "arm_id", a)) for acc in ctx.accounts if acc.broker == broker
+                for a in (getattr(acc.exploration, "arms", None) or ())}
+        with db.connection() as conn:
+            mine |= {str(a) for (a,) in conn.execute("SELECT DISTINCT arm_id FROM exploration_obs WHERE broker = ?",
+                                                    (broker,))}
+    except Exception as exc:  # noqa: BLE001 - the conservative family: every pre-named arm at p = 1
+        log.warning("self-retrain: arms of %s unreadable (%s): every pre-named arm enters Holm at p = 1", broker,
+                    type(exc).__name__)
+        return sorted(prenamed)
+    return sorted(mine & set(prenamed))
+
+
 def learner_options(settings: Settings, slot: pd.Timestamp) -> dict[str, Any]:
     """The learner's switches from settings research.exploration (ML review 2026-11-13): the allocator (`equal` by
     default, the H-61 bandit only when `thompson`), and the H-62 Sunday retrain only while `meta_labeller` is on
@@ -671,14 +698,18 @@ def learner_options(settings: Settings, slot: pd.Timestamp) -> dict[str, Any]:
     return {"allocator": e.allocator, "retrain": bool(e.meta_labeller and slot.dayofweek == 6)}
 
 
-def evidence_exclusions(ctx: JobContext, db: Database, slot: pd.Timestamp) -> tuple[dict[str, Any], frozenset[str]]:
+def evidence_exclusions(ctx: JobContext, db: Database, slot: pd.Timestamp, *, brokers: Collection[str] | None = None
+                        ) -> tuple[dict[str, Any], frozenset[str]]:
     """Criterion v1 (research/evidence_exclusions.py) before the learner reads: the exclusions of every span whose
     engine restart (R) is recorded are written (append-only, idempotent); a span with no recorded R writes nothing
-    (over-voiding cannot be undone) and its decisions from the span's start are returned to be held out in memory."""
+    (over-voiding cannot be undone) and its decisions from the span's start are returned to be held out in memory.
+    `brokers`: only these brokers' accounts are screened (the self-retrain run's list: an account it does not read is
+    never read here either, ADR 0116)."""
     from goldbot.research import evidence_exclusions as ev
     inserted, held, open_ = 0, set[str](), list[str]()
-    for symbol in sorted({_gold_symbol(acc) for acc in ctx.accounts}):
-        hosts = {acc.account_id: acc.broker for acc in ctx.accounts if _gold_symbol(acc) == symbol}
+    accs = [acc for acc in ctx.accounts if brokers is None or acc.broker in brokers]
+    for symbol in sorted({_gold_symbol(acc) for acc in accs}):
+        hosts = {acc.account_id: acc.broker for acc in accs if _gold_symbol(acc) == symbol}
         found = ev.screen(db, ctx.store, hosts=hosts, symbol=symbol, now=slot)
         inserted += ev.record(db, found.exclusions)
         held |= found.held_out
@@ -2143,7 +2174,16 @@ def self_retrain(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     reads (`compute_broker`), ONE gate over every (broker, arm) of the run (`decide`: Holm across the run's judged
     pairs), the K rows (one per judged pair, at least one when any arm was fitted) written BEFORE any status change
     (`apply`; unwritten: nothing becomes active), the run recorded (aux.db self_retrain_runs). Switched off: a
-    `disabled` row and every active model demoted, so health says learning is off."""
+    `disabled` row and every active model demoted, so health says learning is off.
+    ADR 0116 (failure isolation, 2026-11-30): the run reads only `learning_brokers` (the enabled accounts with
+    exploration on, minus research.self_retrain.retired_brokers). A broker with rows in exploration_obs outside that
+    list is never read (its journal, store, minutes and rows), has no run row and no judged pair, so its failure can
+    never hold the enabled brokers; its active models are demoted (fail closed: nothing serves that no run watches):
+    "broker retired: no enabled account" when the ADR lists it, else "broker dropped: not retired by ADR (exploration
+    off?)" and the run WARNs, as it does when no broker is left ("learning must never be silently off").
+    F4 (prereg section 3 amendment 2026-11-30): "when a run broker's read fails, every pre-named arm registered on that
+    broker enters the run's Holm family at p = 1 (m may exceed MAX_JUDGED); its unread pairs book no K and its active
+    models are demoted. Other brokers' pairs may activate" (`unread_prenamed`), instead of holding every broker."""
     from goldbot.research import self_retrain as sr
     from goldbot.research.exploration_data import model_cutoff
     db = Database.open(ctx.state_dir, "aux")
@@ -2151,12 +2191,26 @@ def self_retrain(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     now = ctx.clock() if ctx.clock is not None else pd.Timestamp.now(tz="UTC")
     activation = max(activation, model_cutoff(now)[1])        # a catch-up run activates at the NEXT Sunday open
     cfg = ctx.settings.research.self_retrain
-    brokers: list[str] = sorted({acc.broker for acc in ctx.accounts})
+    brokers = learning_brokers(ctx)
+    retired: dict[str, dict[str, Any]] = {}
+    warns: list[str] = [] if brokers else ["learning off: no enabled exploring broker"]
     try:
         with db.connection() as conn:
             seen = {str(b) for (b,) in conn.execute("SELECT DISTINCT broker FROM exploration_obs "
                                                      "WHERE broker IS NOT NULL")}
-        brokers = sorted(seen | set(brokers))
+        for broker in sorted(seen - set(brokers)):
+            listed = broker in cfg.retired_brokers
+            reason = "broker retired: no enabled account" if listed else \
+                "broker dropped: not retired by ADR (exploration off?)"
+            try:                   # quant L2: a failed demotion is reported, never a hold on the enabled brokers
+                retired[broker] = {"demoted": sr.demote_broker(db, broker, reason), "listed": listed}
+            except Exception as exc:   # noqa: BLE001 - logged; its models are demoted on the next run
+                log.exception("self-retrain: demoting the models of %s broker %s failed",
+                              "retired" if listed else "dropped", broker)
+                retired[broker] = {"demoted": None, "listed": listed, "error": type(exc).__name__}
+        if dropped := [b for b, r in retired.items() if not r["listed"]]:
+            warns.insert(0, f"broker(s) {', '.join(dropped)} dropped from self-retrain without a retirement record "
+                            "(research.self_retrain.retired_brokers, ADR 0116): their active models demoted")
         if not cfg.enabled:
             demoted = sr.demote_all(db, "research.self_retrain.enabled is off")
             for broker in brokers:
@@ -2164,10 +2218,12 @@ def self_retrain(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
             return {"enabled": False, "demoted": demoted, "health": "WARN: self-retrain switched off"}
         if not cfg.serve:
             sr.demote_all(db, "research.self_retrain.serve is off")
-        _, held = evidence_exclusions(ctx, db, slot)
+        _, held = evidence_exclusions(ctx, db, slot, brokers=brokers)
         controls, rules = named_controls(), sr.arm_rules()
         with db.connection() as conn:
-            accounts = {str(a) for (a,) in conn.execute("SELECT DISTINCT account_id FROM exploration_obs")}
+            # a retired broker's journal is never read (ADR 0116): only the books whose rows this run reads
+            accounts = {str(a) for (a, b) in conn.execute("SELECT DISTINCT account_id, broker FROM exploration_obs")
+                        if b in brokers}
         # quant S1: a book's replay record truncated by the daily cap voids that (account, UTC day); unreadable: fail
         capped = sr.capped_days(ctx.store, accounts, start=sr.CAP_FROM, end=slot)
     except Exception as exc:       # noqa: BLE001 - fail closed and recorded: health WARNs on the failed run
@@ -2179,7 +2235,7 @@ def self_retrain(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     try:                           # quant S5: nominal snapshots admitted only when audited clean; failure: none admitted
         from goldbot.research.snapshot_audit import audit
         symbol_of = gold_symbols(ctx.accounts)      # vantage: XAUUSD+ (label unlock: never the XAUUSD default)
-        audited = audit(db, ctx.store, since=sr.NOMINAL_FROM, symbol_of=symbol_of)
+        audited = audit(db, ctx.store, since=sr.NOMINAL_FROM, symbol_of=symbol_of, brokers=brokers)   # quant L1
         nominal_ok: set[str] = set(audited["clean"])
         rank3: set[str] = set(audited.get("rank3_beyond_24h", set()))      # quant H2 of #451: counted every run
         audit_counts: dict[str, Any] = audited["counts"]
@@ -2191,7 +2247,7 @@ def self_retrain(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
         try:
             from goldbot.research.snapshot_audit import live_feed_audit
             early_ok = set(live_feed_audit(db, ctx.store, before=sr.SR_V3.nominal_from,
-                                           brokers=sr.SR_V3.nominal_early_brokers,
+                                           brokers=[b for b in sr.SR_V3.nominal_early_brokers if b in brokers],
                                            symbol_of=gold_symbols(ctx.accounts))["clean"])
         except Exception as exc:   # noqa: BLE001 - the census then admits no early row
             log.warning("self-retrain: live-feed audit failed (%s): no early nominal row in the census",
@@ -2222,9 +2278,11 @@ def self_retrain(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                 rd["cells_sr_v3"] = [c | {"spec": sr.SR_V3.version} for c in rd["cells"]]
         except Exception as exc:   # noqa: BLE001 - counts are a report; the run goes on without them
             log.warning("self-retrain: cell counts for %s failed (%s)", broker, type(exc).__name__)
-    decisions = sr.decide(reads, serve=cfg.serve)
     failed = sorted(b for b, o in out.items() if "error" in o)
-    hold = f"broker read failed this run ({', '.join(failed)})" if failed else None   # quant (a): incomplete Holm family
+    # F4: each failed broker's pre-named arms complete the Holm family at p = 1 (its models were demoted above)
+    unread = {b: unread_prenamed(ctx, db, b, sr.PRENAMED) for b in failed}
+    decisions = sr.decide(reads, serve=cfg.serve, unread=[(b, a) for b, arms in unread.items() for a in arms])
+    holm_m = sum(1 for d in decisions.values() if d["judged"]) + sum(len(a) for a in unread.values())
     judged = [k for k, d in decisions.items() if d["judged"]]
     fitted = any(v["model"] is not None for rd in reads for v in rd["arms"].values())
     k_ok, k_rows = True, 0
@@ -2244,7 +2302,7 @@ def self_retrain(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                     config=config,
                     feature_version=sr.SPEC_VERSION,
                     rationale="weekly self-retrain: one judged (broker, arm) of the run (Holm across the run)",
-                    results={"n_judged": len(judged),
+                    results={"n_judged": len(judged), "holm_m": holm_m,
                              **({"p_holm": d["p_holm"], "gate_pass": d["gate_pass"]} if d is not None else {})})
                 k_rows += 1
         except Exception as exc:   # noqa: BLE001 - fail closed: nothing becomes active on an unbooked look
@@ -2253,7 +2311,7 @@ def self_retrain(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     for rd in reads:
         try:
             out[rd["broker"]] = sr.apply(db, rd, decisions, slot=slot, cutoff=cutoff, activation=activation,
-                                         k_ok=k_ok, hold=hold)
+                                         k_ok=k_ok)
         except Exception as exc:   # noqa: BLE001 - recorded
             log.exception("self-retrain: writing broker %s failed", rd["broker"])
             sr.record_failure(db, broker=rd["broker"], slot=slot, cutoff=cutoff, status="error",
@@ -2261,13 +2319,16 @@ def self_retrain(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
             out[rd["broker"]] = {"error": type(exc).__name__}
     with db.connection() as conn:
         status, reason = sr.health(sr.latest_runs(conn), slot, enabled=True)
+    if warns:                      # quant C1 on 023727d2: a dropped broker or no broker at all is never an OK run
+        status, reason = "warn", "; ".join([*warns, reason])
     candidates = sorted(f"{b}:{a}" for (b, a), d in decisions.items()
-                        if d["status"] == "active" and k_ok and hold is None)
+                        if d["status"] == "active" and k_ok)
     if candidates:
         log.warning("self-retrain: re-activation candidate(s) %s (nothing trades; learning-class route)", candidates)
     return {"brokers": out, "cutoff": cutoff.isoformat(), "activation": activation.isoformat(),
             "reactivation_candidates": candidates, "n_judged": len(judged), "nominal_audit": audit_counts,
-            "capped_days": len(capped), "hold": hold, "k_rows": k_rows, "k_ok": k_ok, "health": f"{status.upper()}: {reason}"}
+            "capped_days": len(capped), "hold": None, "holm_unread": unread, "holm_m": holm_m, "retired": retired,
+            "k_rows": k_rows, "k_ok": k_ok, "health": f"{status.upper()}: {reason}"}
 
 
 def monthly_walkforward(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
