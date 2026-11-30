@@ -1,6 +1,6 @@
 # Amendment (0 K, text only): one candidate, one order across the base row, DP and RL
 
-Signed by quant and trading-safety at review.
+Signed by quant and trading-safety on 2026-11-30 (see the end).
 
 Amends prereg-2026-11-29-deep-policy.md §7 'DP + V4 on one candidate (TS MEDIUM-3)' and §9a G3, per the trading-safety ruling of 2026-11-30 (prereg-2026-11-30-rl-v1.md §7, HIGH-1 on #554/#577). The sentence 'The combined open risk at the stops of `<ARM>DP` and `<ARM>V4` on one candidate stays within one arm's runaway room. The second order is cut to fit, or refused' is withdrawn.
 
