@@ -549,3 +549,38 @@ def test_the_offline_keep_refuses_at_a_zero_margin_and_keeps_above_it(delta, kee
     db: Any = None
     scorer = H.OfflineScorer(db, model=None, model_version=V0, broker="icm", minutes=lambda: None)
     assert scorer({"ghat": 0.3 + delta, "cost_x": 0.3, "decision_ns": 0}) == (keep, True, None)
+
+
+# ---------------------------------------------------------------------------------------------- round 2 review
+def _held(db, cid: str, at: pd.Timestamp, hold_s: float | None) -> None:
+    """One unpriced candidate decided at `at` with its stored max_hold_s (no decision row, no label)."""
+    with db.write() as conn:
+        conn.execute("INSERT INTO exploration_obs (candidate_id, account_id, arm_id, family, style, tf, side, "
+                     "is_control, decision_ns, session_day, taken, recorded_ns, max_hold_s) VALUES (?, 'icm-probe', "
+                     "'RBR15', 'rb', 'intraday', '15m', 1, 0, ?, ?, 0, 0, ?)",
+                     (cid, int(at.value), str(at.tz_convert("America/New_York").date()), hold_s))
+
+
+def test_the_horizon_is_decision_plus_send_delay_plus_the_stored_hold_read_by_column_name(tmp_path):
+    """Code review round 2 M1 (~/tmp/srv4rr/exp_horizon.py): the horizon read sr_v4_harm's 10th column, which became
+    r.sim_r once the vector columns gained feature_version, so an unlabelled row timed out from its decision day.
+    A Friday decision with a 3-day hold ends Monday; 60 s of MAX_SEND_DELAY carries a hold ending 30 s before the
+    17:00 New York roll into Tuesday's session (sr.horizon_end); a NULL hold falls back to the decision day."""
+    db = _db(tmp_path)
+    fri = pd.Timestamp("2026-12-04 20:00", tz="UTC")                       # 15:00 New York, session day Fri 12-04
+    _held(db, "a", fri, 3 * 86400.0)
+    _held(db, "b", fri + pd.Timedelta(minutes=1), 3 * 86400.0 + 7110.0)   # ends Mon 21:59:30 UTC (16:59:30 NY)
+    _held(db, "c", fri + pd.Timedelta(minutes=2), None)
+    rows = {r.candidate_id: r for r in H.read_rows(db, account="icm-probe", arm="RBR15", model_version=V0,
+                                                    activation_ns=int(ACT.value))}
+    assert (rows["a"].horizon_day, rows["b"].horizon_day, rows["c"].horizon_day) == \
+        ("2026-12-07", "2026-12-08", "2026-12-04")
+
+
+def test_an_unlabelled_friday_candidate_with_a_3_day_hold_is_voided_three_session_days_after_monday(tmp_path):
+    db = _db(tmp_path)
+    _held(db, "a", pd.Timestamp("2026-12-04 20:00", tz="UTC"), 3 * 86400.0)
+    held = H.run(db, today="2026-12-10", offline=_offline_keep)            # Tue, Wed after Monday's horizon: 2
+    assert held["entered"] == [] and held["waiting"] == "2026-12-04" and held["n_unresolved"] == 1
+    out = H.run(db, today="2026-12-11", offline=_offline_keep)             # Tue, Wed, Thu: 3 -> void
+    assert out["entered"] == ["2026-12-04"] and out["n_timeout"] == 1

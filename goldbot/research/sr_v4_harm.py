@@ -479,20 +479,31 @@ def read_rows(db: Database, *, account: str, arm: str, model_version: str, activ
         args: tuple[Any, ...] = (arm, account, activation_ns, REPLAY_VERSION, REPLAY_VERSION)
         got = conn.execute(
             f"SELECT o.candidate_id, o.session_day, o.decision_ns, o.quarantine, {vec_cols}, o.side, o.stop_dist, "
-            f"o.max_hold_s, r.sim_r, v.candidate_id, {dec_cols} FROM ("
+            f"o.max_hold_s, r.sim_r, v.candidate_id AS void, {dec_cols} FROM ("
             "  SELECT *, ROW_NUMBER() OVER (PARTITION BY decision_ns ORDER BY candidate_id) AS k "
             "  FROM exploration_obs WHERE arm_id = ? AND account_id = ? AND decision_ns >= ?) o "
             "LEFT JOIN exploration_replay r ON r.candidate_id = o.candidate_id AND r.replay_version = ? "
             "LEFT JOIN exploration_label_void v ON v.candidate_id = o.candidate_id AND v.replay_version = ? "
             f"{vec_join}{dec_join}WHERE o.k = 1 ORDER BY o.decision_ns, o.candidate_id",
             args + ((model_version,) if has_dec else ())).fetchall()
+    # code review round 2 M1: unpacked by column name, never by position (a positional index read r.sim_r as the
+    # hold once the vector columns gained feature_version)
+    cols = ("cid", "day", "dec", "quar", "feats", "fver", "side", "stop", "hold", "sim_r", "void", "outcome",
+            "keep_rec", "ghat", "cost_x")
+    named = [dict(zip(cols, g, strict=True)) for g in got]
     out = []
-    if got:
+    if named:
+        from goldbot.research import self_retrain as sr
         from goldbot.research.history_replay import session_day as sd
-        ends = pd.to_datetime([int(g[2]) + int(g[9] or 0) * 1_000_000_000 for g in got], unit="ns", utc=True)
-        horizon = [str(d) for d in sd(pd.DatetimeIndex(ends))]
-    for i, g in enumerate(got):
-        cid, day, dec, quar, feats, fver, side, stop, hold, sim_r, void, outcome, keep_rec, ghat, cost_x = g
+        # the label's horizon is sr.horizon_end's: decision + MAX_SEND_DELAY + max_hold_s. A NULL max_hold_s (a row
+        # recorded without one) falls back to the decision (+ MAX_SEND_DELAY): its timeout runs from the decision day
+        ends = sr.horizon_end(pd.DataFrame({
+            "decision_utc": pd.to_datetime([int(n["dec"]) for n in named], unit="ns", utc=True),
+            "max_hold_s": pd.Series([n["hold"] for n in named], dtype=float)}))
+        horizon = [str(d) for d in sd(ends)]
+    for i, n in enumerate(named):
+        cid, day, dec, quar, feats, fver, side, stop, hold, sim_r, void, outcome, keep_rec, ghat, cost_x = (
+            n[c] for c in cols)
         rec = {"outcome": outcome, "keep": keep_rec, "ghat": ghat, "cost_x": cost_x}
         keep, recomputed = recorded_keep(rec)
         missing: str | None = None
