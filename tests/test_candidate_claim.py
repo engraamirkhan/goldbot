@@ -47,6 +47,13 @@ def _dp(base: str = BASE, arm_id: str = DP) -> Arm:
     return arm.model_copy(update={"spec": arm.spec.model_copy(update={"deep_policy": True, "base_arm": base})})
 
 
+def _retired(arm_id: str) -> Arm:
+    """A base row retired on its spec row: configured (its positions keep every exit), its rule silent."""
+    arm = _learn(arm_id)
+    return arm.model_copy(update={"spec": arm.spec.model_copy(update={"retired_day": "2025-03-02",
+                                                                      "retired_rule": "test retirement"})})
+
+
 def _members_sent(eng: Any) -> list[str]:
     return [d["arm"] for d in _sent(eng) if not d["arm"].startswith("C")]
 
@@ -204,8 +211,8 @@ def test_family_runaway_room_unlimited_demo(tmp_path, monkeypatch):
     _passes(eng, pb, CLOSE)
     assert _refused(eng, DP) == ["family_runaway"], eng.decisions
     assert _members_sent(eng) == []
-    # control: the same DP order with no base row configured (no family) fits its own arm room and is sent
-    eng2, pb2 = _dp_engine(tmp_path / "alone", [_dp()], heads=_Heads(KEEP))
+    # control: the same DP order with its base row retired (silent, nothing open) fits the family room and is sent
+    eng2, pb2 = _dp_engine(tmp_path / "alone", [_retired(BASE), _dp()], heads=_Heads(KEEP))
     eng2.gate.limits = eng2.gate.limits.model_copy(update={"demo_unlimited": True})
     _passes(eng2, pb2, CLOSE)
     assert _members_sent(eng2) == [DP], eng2.decisions
@@ -280,6 +287,33 @@ def test_a_dp_row_without_base_arm_is_refused_at_load():
     with pytest.raises(ValidationError, match="base_arm"):
         ExplorationConfig(enabled=True, pots={"intraday": Pot(gbp=48, max_open=8)},
                           arms=(_learn(BASE), _dp(), _dp(base=DP, arm_id="L2DP")))
+
+
+def _config(*arm_list: Arm) -> ExplorationConfig:
+    return ExplorationConfig(enabled=True, pots={"intraday": Pot(gbp=48, max_open=8)}, arms=arm_list)
+
+
+def test_a_dp_row_whose_base_is_not_configured_on_the_account_is_refused_at_load():
+    """Trading-safety M3: a DP row without its base row on the account would be a sender with no higher sender."""
+    with pytest.raises(ValidationError, match="not configured"):
+        _config(_dp())
+    assert _config(_learn(BASE), _dp()).arms[1].arm_id == DP
+
+
+def test_a_dp_row_whose_rule_timeframe_or_params_differ_from_its_base_is_refused_at_load():
+    """Trading-safety M3: the DP row decides on its base row's candidates, so its frozen rule body is the base's."""
+    for change in ({"rule": tl.SHORT}, {"timeframe": "1h"}, {"params": {"stop_usd": 6.0, "target_r": 2.0,
+                                                                        "hold_bars": 4}}):
+        dp = _dp()
+        dp = dp.model_copy(update={"spec": dp.spec.model_copy(update=change)})
+        with pytest.raises(ValidationError, match="rule body"):
+            _config(_learn(BASE), dp)
+
+
+def test_two_dp_rows_on_one_base_are_refused_at_load():
+    """Trading-safety M3: one sender per rank in a family (base, DP, RL), or the fixed order is ambiguous."""
+    with pytest.raises(ValidationError, match="rank"):
+        _config(_learn(BASE), _dp(), _dp(arm_id="L2DP"))
 
 
 # ---------------------------------------------------------------------------------------------- exits
