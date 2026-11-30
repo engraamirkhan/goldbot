@@ -69,6 +69,13 @@ def _trade(db: Database, cid: str, *, side: int = 1, fill: float | None = 2900.0
     return rec
 
 
+def _served(db: Database, cid: str, f: float = 1.0, *, variant: str = "A") -> None:
+    """The variant's served take of `cid` at f (an `<ARM>RL` row)."""
+    assert rl_reward.record_decision(db, rl_reward.RlDecision(
+        candidate_id=cid, variant_id=variant, account_id=ACCOUNT, broker=BROKER, arm_id="aRL", base_arm_id="a",
+        action="take", f_a=f, served=True, explore=False, decided_utc=TUE))
+
+
 def _score(db: Database, **kw: Any) -> Any:
     """The broker's rewards by candidate id after scoring (Any: cells are read with .loc)."""
     rl_reward.score(db, broker=BROKER, now=NOW, **kw)
@@ -299,25 +306,32 @@ def test_the_scored_drawdown_runs_per_account_and_utc_risk_day_with_unreadable_f
                          ("t-late", wed + pd.Timedelta(hours=24, minutes=30), -5.5)):
         _candidate(db, cid)
         _trade(db, cid, exit_at=at, pnl=pnl)
+        _served(db, cid)
+    _candidate(db, "base")                                     # not an RL row: never on the variant's path
+    _trade(db, "base", exit_at=wed + pd.Timedelta(hours=9, minutes=30), pnl=-5.5)
     obs = _obs(db)
     n1, n3, n4 = (float(obs.loc[c, "label_fill_r"]) for c in ("t-1", "t-3", "t-late"))
     lost = -(1.0 + 0.40 / 3.95)
     want = rl_reward.day_drawdown_shares([("t-1", n1), ("t-lost", lost), ("t-3", n3)])
     assert want["t-1"] > 0                                                             # the day is beyond 1 R
-    got = _score(db, penalties=Penalties(overshoot=0.0, drawdown=0.5))
+    got = _score(db, penalties=Penalties(overshoot=0.0, drawdown=0.5), variant_id="A")
     for cid in ("t-1", "t-lost", "t-3"):
         assert json.loads(got.loc[cid, "components"])["drawdown_r"] == pytest.approx(want[cid])
+    assert got.loc["base", "reward"] == pytest.approx(float(obs.loc["base", "label_fill_r"]))   # no path, no term
+    assert "no_rl_path" in json.loads(got.loc["base", "flags"])
     assert got.loc["t-1", "reward"] == pytest.approx(n1 - 0.5 * want["t-1"])
     assert got.loc["t-lost", "reward"] == pytest.approx(lost - 0.5 * want["t-lost"])
     assert json.loads(got.loc["t-late", "components"])["drawdown_r"] == pytest.approx(-n4 - 1.0)   # alone, Thursday
 
 
-def test_a_risk_day_is_scored_only_once_it_has_ended(tmp_path):
+def test_an_rl_rows_risk_day_is_scored_only_once_it_has_ended(tmp_path):
     db = _db(tmp_path)
     _candidate(db, "t-1")
     _trade(db, "t-1", exit_at=TUE + pd.Timedelta(hours=13))                            # Wednesday 09:00 UTC
-    assert rl_reward.score(db, broker=BROKER, now=TUE + pd.Timedelta(hours=14)) == 0   # Wednesday not over
-    assert rl_reward.score(db, broker=BROKER, now=TUE + pd.Timedelta(hours=28) + rl_reward.DAY_SETTLE) == 1
+    _served(db, "t-1")
+    kw: dict[str, Any] = {"broker": BROKER, "variant_id": "A"}
+    assert rl_reward.score(db, now=TUE + pd.Timedelta(hours=14), **kw) == 0            # Wednesday not over
+    assert rl_reward.score(db, now=TUE + pd.Timedelta(hours=28) + rl_reward.DAY_SETTLE, **kw) == 1
 
 
 def test_a_day_with_an_unknown_trade_leaves_its_drawdown_unknown_and_never_zero(tmp_path):
@@ -326,7 +340,9 @@ def test_a_day_with_an_unknown_trade_leaves_its_drawdown_unknown_and_never_zero(
     _trade(db, "t-1")
     _candidate(db, "t-noswap")
     _trade(db, "t-noswap", swap=None, exit_at=TUE + pd.Timedelta(hours=13, minutes=5))   # overnight, no rate
-    got = _score(db, penalties=Penalties(drawdown=0.5))
+    _served(db, "t-1")
+    _served(db, "t-noswap")
+    got = _score(db, penalties=Penalties(drawdown=0.5), variant_id="A")
     assert "drawdown_unknown" in json.loads(got.loc["t-1", "flags"]) and pd.isna(got.loc["t-1", "reward"])
 
 
@@ -371,3 +387,21 @@ def _ledger_row(db: Database, cid: str) -> ExplorationRecord:
         rec = exploration.LEDGER.get(conn, cid)
     assert rec is not None
     return rec
+
+
+# ------------------------------------------------------------------------------------------- RL rows' f (quant R5)
+def test_rl_row_reward_scales_with_its_logged_f(tmp_path):
+    """An `<ARM>RL` row is scored at the f its decision logged (the intended f_a: f x net - lambda_os x f x o), its
+    realised lot beside it; any other taken row at f 1."""
+    db = _db(tmp_path)
+    _candidate(db, "rl")
+    _trade(db, "rl", exit_px=2894.0)                           # 6.0 through a 5.0 stop: 0.2 R gross beyond
+    _served(db, "rl", 0.5)
+    _candidate(db, "plain")
+    _trade(db, "plain", exit_px=2894.0)
+    got = _score(db, penalties=Penalties(overshoot=1.0, drawdown=0.0), variant_id="A")
+    comp = json.loads(got.loc["rl", "components"])
+    assert got.loc["rl", "size_f"] == 0.5 and comp["size_f"] == 0.5 and comp["realised_lots"] == 0.01
+    assert got.loc["rl", "reward"] == pytest.approx(0.5 * comp["net_r"] - 1.0 * 0.5 * 0.2)
+    assert got.loc["plain", "size_f"] == 1.0
+    assert got.loc["plain", "reward"] == pytest.approx(json.loads(got.loc["plain", "components"])["net_r"] - 0.2)

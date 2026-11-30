@@ -8,12 +8,13 @@ The rule, in R of the candidate's own stop distance (`exploration_obs.stop_dist`
 * taken trade: r = net R = gross - spread - commission - slippage (that broker's measured cost) - swap
                  - lambda_os x max(0, -gross - 1) on a stop exit     (the gross gap through the stop, H3(a))
                  - lambda_dd x (the trade's share of the day's drawdown beyond 1 R, H3(b)), at size f:
-  r = f x net - lambda_os x f x o - lambda_dd x dd. The day is the UTC risk day of the exit (`timeutil.risk_day`, as
-  risk/adaptive.py), its path the account's (one variant per account) taken rows in exit order at f x net R, an
-  unreadable fill at f x -(1 + round trip); DD is its peak-to-trough (peak from 0) and each loser carries (its loss /
-  the day's total loss) x max(0, DD - 1 R). A day is scored once it has ended (DAY_SETTLE after 24:00 UTC); a row
-  whose net R is unknown leaves its day's drawdown unknown. On-policy f is ON_POLICY_F (the exploration ledger holds
-  no size fraction yet).
+  r = f x net - lambda_os x f x o - lambda_dd x dd. An `<ARM>RL` row (a take the scored variant served, `rl_decisions`)
+  is scored at its logged intended f_a, its realised lot in the components; any other taken row at ON_POLICY_F and
+  with no drawdown term (`no_rl_path`: the card's path is the variant's own RL rows; quant R5). The day is the UTC risk
+  day of the exit (`timeutil.risk_day`, as risk/adaptive.py), its path the variant's RL rows on that broker in exit
+  order at f x net R, an unreadable fill at f x -(1 + round trip); DD is its peak-to-trough (peak from 0) and each
+  loser carries (its loss / the day's total loss) x max(0, DD - 1 R). An RL day is scored once it has ended
+  (DAY_SETTLE after 24:00 UTC); a row whose net R is unknown leaves its day's drawdown unknown.
   Gross, spread and slippage come together from the broker's fill prices (`fill_r`: the spread and slippage the
   account really paid are inside them, charged once); commission and swap from the broker's deals
   (`exploration_trades.commission` / `.swap`, account currency, at the order's fx and contract size). Swap is the
@@ -620,7 +621,8 @@ def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties 
         done = {r[0] for r in conn.execute("SELECT candidate_id FROM policy_rewards WHERE broker = ? AND "
                                            "reward_version = ?", (broker, REWARD_VERSION))}
     ledgers: dict[str, dict[str, ExplorationRecord]] = {}
-    days: dict[tuple[str, pd.Timestamp], list[tuple[Mapping[Any, Any], ExplorationRecord, FillNet]]] = {}
+    days: dict[pd.Timestamp, list[tuple[Mapping[Any, Any], ExplorationRecord, FillNet]]] = {}
+    rl_f = served_takes(db, broker=broker, variant_id=variant_id) if variant_id else {}
     rows: list[PolicyReward] = []
     logged = logged_feasibility(db, broker=broker)
     facts = load_arm_facts() if arm_facts is None else arm_facts
@@ -638,9 +640,14 @@ def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties 
             rec = ledgers[account].get(cid)
             if rec is None or rec.exit_utc is None:
                 continue                                        # still open, or never filled: not scored yet
-            day = risk_day(pd.DatetimeIndex([rec.exit_utc]))[0]
             fn = label_fill_r_v2(rec, side=int(o["side"]), stop_dist=float(o["stop_dist"]), swap_spec=swap_spec)
-            days.setdefault((account, day), []).append((o, rec, fn))     # every row of the day: its path
+            if cid in rl_f:                                     # the variant's RL row: on its day's path
+                days.setdefault(risk_day(pd.DatetimeIndex([rec.exit_utc]))[0], []).append((o, rec, fn))
+            elif cid not in done:
+                s = trade_reward(rec, fn, penalties=pen, size_f=ON_POLICY_F, drawdown_r=0.0)
+                rows.append(_row(o, broker, variant_id, "taken", _with_lots(s, rec),
+                                 (*s.flags, "no_rl_path", *mk.flags), _counterfactual(o),
+                                 swap_missing="swap_missing" in s.flags))
             continue
         if cid in done:
             continue
@@ -649,24 +656,38 @@ def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties 
             continue
         s = {"skipped": skipped_reward(), "refused": refused_reward(pen)}.get(action, _NO_REWARD)
         rows.append(_row(o, broker, variant_id, action, s, (*s.flags, *flags), cf, swap_missing=False))
-    for (_, day), members in days.items():
+    for day, members in days.items():
         if now < pd.Timestamp(day, tz="UTC") + pd.Timedelta(days=1) + DAY_SETTLE:
             continue                                            # the day's path is not complete yet
         members.sort(key=lambda m: (m[1].exit_utc, m[1].client_order_id))
-        steps = [(m[1].client_order_id, path_r(m[1], m[2], size_f=ON_POLICY_F)) for m in members]
+        steps = [(m[1].client_order_id, path_r(m[1], m[2], size_f=rl_f[m[1].client_order_id])) for m in members]
         known = None if any(v is None for _, v in steps) else \
             day_drawdown_shares([(k, float(v)) for k, v in steps if v is not None])
         for row, rec, fn in members:
-            if rec.client_order_id in done:
+            cid = rec.client_order_id
+            if cid in done:
                 continue
-            s = trade_reward(rec, fn, penalties=pen, size_f=ON_POLICY_F,
-                             drawdown_r=None if known is None else known[rec.client_order_id])
-            rows.append(_row(row, broker, variant_id, "taken", s, (*s.flags, *masks[rec.client_order_id].flags),
-                             _counterfactual(row), swap_missing="swap_missing" in s.flags))
+            s = trade_reward(rec, fn, penalties=pen, size_f=rl_f[cid],
+                             drawdown_r=None if known is None else known[cid])
+            rows.append(_row(row, broker, variant_id, "taken", _with_lots(s, rec), (*s.flags, *masks[cid].flags),
+                             _counterfactual(row), swap_missing="swap_missing" in s.flags, size_f=rl_f[cid]))
     written = sum(record_reward(db, r) for r in rows)
     if written:
         log.info("rl reward %s: %d rows written for broker %s", REWARD_VERSION, written, broker)
     return written
+
+
+def served_takes(db: Database, *, broker: str, variant_id: str) -> dict[str, float]:
+    """The takes `variant_id` served on `broker` (its `<ARM>RL` rows): candidate id -> the intended f_a."""
+    with db.connection() as conn:
+        return {str(c): float(f) for c, f in conn.execute(
+            "SELECT candidate_id, f_a FROM rl_decisions WHERE broker = ? AND variant_id = ? AND action = 'take' AND "
+            "served = 1", (broker, variant_id))}
+
+
+def _with_lots(s: Scored, rec: ExplorationRecord) -> Scored:
+    """`s` with the realised lot in its components (quant R5: the reward is at the intended f, the lot is logged)."""
+    return s.model_copy(update={"components": {**s.components, "realised_lots": float(rec.lots)}})
 
 
 def _counterfactual(o: Mapping[Any, Any]) -> float | None:
@@ -675,11 +696,11 @@ def _counterfactual(o: Mapping[Any, Any]) -> float | None:
 
 
 def _row(o: Mapping[Any, Any], broker: str, variant_id: str | None, action: Action, s: Scored,
-         flags: Sequence[str], cf: float | None, *, swap_missing: bool) -> PolicyReward:
+         flags: Sequence[str], cf: float | None, *, swap_missing: bool, size_f: float = ON_POLICY_F) -> PolicyReward:
     return PolicyReward(candidate_id=str(o["candidate_id"]), account_id=str(o["account_id"]), broker=broker,
                         variant_id=variant_id, action=action, reward=s.reward, components=s.components,
                         counterfactual=cf, counterfactual_version=REPLAY_V2 if cf is not None else None,
-                        swap_missing=swap_missing, size_f=ON_POLICY_F,
+                        swap_missing=swap_missing, size_f=size_f,
                         flags=(*flags, *(() if cf is not None else ("counterfactual_unresolved",))),
                         decision_ns=int(pd.Timestamp(o["decision_utc"]).value))
 
