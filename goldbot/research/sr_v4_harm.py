@@ -530,8 +530,9 @@ class OfflineScorer:
     of a feature version v0 never trained on is no vector. cost(x): the recorded one when finite, else
     `sr_v4.live_cost_x` recomputed ONLY from inputs available at the decision, read through the gate's own readers
     (`sr_v4_inputs.serving_params` written by then, `live_slip` of the decision's session day computed by then,
-    `dtb3` public by then, `decision_quote` on the minutes visible by then) and the candidate's own side, stop and
-    hold; the fit's cost priors must be the scorer's (`cost_priors_sha256`). Any input missing or refused -> (None,
+    `dtb3` public by then, `decision_quote` on `sr_v4_inputs.quote_minutes` at the decision: one version per minute,
+    the engine's feed precedence; a latest minute only another feed holds, without a write time, is no cost) and the
+    candidate's own side, stop and hold; the fit's cost priors must be the scorer's (`cost_priors_sha256`). Any input missing or refused -> (None,
     False, "cost"): counted `n_no_cost`, never imputed. Lookahead-free by construction: every reader filters on the
     decision time. `minutes` is called once, lazily (only when a cost is recomputed)."""
 
@@ -588,7 +589,13 @@ class OfflineScorer:
             dc = sr_v4.DecisionCost()
             if params.cost_priors_sha != sr_v4.cost_priors_sha256(dc):
                 return None
-            quote = I.decision_quote(self.bars(), decision)
+            # code review r2 M2 / quant F4: the engine's cut of the minutes at the decision (one version per minute,
+            # its feed precedence); a minute only another feed holds and with no write time is not provably visible
+            cut = I.quote_minutes(self.bars(), decision)
+            last = cut.iloc[-1] if len(cut) else None
+            if last is not None and int(last["rank"]) != 0 and not bool(last.get("written", False)):
+                return None
+            quote = I.decision_quote(cut, decision)
             row = pd.DataFrame({"side": [float(rec["side"])], "stop_dist": [float(rec["stop_dist"])],
                                 "spread_dec_usd": [quote.spread_usd], "price_dec": [quote.mid],
                                 "dtb3_pct": [rate.rate_pct], "max_hold_s": [float(rec["max_hold_s"])],

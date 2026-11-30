@@ -299,26 +299,38 @@ def dtb3(conn: sqlite3.Connection, decision: pd.Timestamp) -> Dtb3Read:
     return Dtb3Read(rate_pct=rate, value_date=vd)
 
 
-def decision_quote(bars_1m: pd.DataFrame, decision: pd.Timestamp) -> Quote:
-    """The last 1m bar visible at the decision (`asof_join` on max(visible_at, available_utc), as
-    `sr_v4.decision_quotes`): spread ask_close − bid_close >= 0, mid, and its age, at most STALE_QUOTE."""
-    from goldbot.data.store import asof_join
+def quote_minutes(bars_1m: pd.DataFrame, decision: pd.Timestamp) -> pd.DataFrame:
+    """The minutes a decision's quote is read from (code review round 2 M2): `account_bars.as_of_minutes` at the
+    decision on each version's availability max(visible_at, available_utc), i.e. of the versions visible by then one
+    per minute, the first feed's (lowest `rank`; no `rank` column: one feed) latest. Sorted by ts_utc. The engine's
+    bars_1m (one row per minute) and `minute_versions` (every version of every feed) give the same cut."""
+    from goldbot.data.account_bars import as_of_minutes
     from goldbot.data.timeutil import epoch_ns, utc_index
     if bars_1m is None or not len(bars_1m):
-        raise InputStale("no_quote", "no 1m bars")
+        return pd.DataFrame(columns=["ts_utc", "visible_at", "ask_close", "bid_close", "rank"])
     eff = utc_index(bars_1m["visible_at"])
     if "available_utc" in bars_1m.columns:
         eff = pd.DatetimeIndex(np.maximum(epoch_ns(eff), epoch_ns(utc_index(bars_1m["available_utc"]))), tz="UTC")
-    right = pd.DataFrame({"available_utc": eff, "q_at": eff,
-                          "q_spread": (bars_1m["ask_close"] - bars_1m["bid_close"]).to_numpy(float),
-                          "q_mid": ((bars_1m["ask_close"] + bars_1m["bid_close"]) / 2).to_numpy(float)})
-    got = asof_join(pd.DataFrame({"ts_utc": [decision]}), right).iloc[0]
-    if pd.isna(got["q_at"]):
+    b = bars_1m.assign(visible_at=eff.to_numpy(), ts_utc=utc_index(bars_1m["ts_utc"]).to_numpy())
+    if "rank" not in b.columns:
+        b = b.assign(rank=0)
+    return as_of_minutes(b, decision)
+
+
+def decision_quote(bars_1m: pd.DataFrame, decision: pd.Timestamp) -> Quote:
+    """The latest minute visible at the decision (`quote_minutes`: one version per minute, the first feed's): spread
+    ask_close − bid_close >= 0, mid, and its age from the minute's close (ts_utc + 1 min), at most STALE_QUOTE. Never
+    the last minute to become visible: a minute back-filled just before the decision is old, not fresh (code review
+    round 2 M2). The live gate and the harm watch's offline scorer read the quote through this one function."""
+    cut = quote_minutes(bars_1m, decision)
+    if not len(cut):
         raise InputStale("no_quote", f"no bar visible at {decision}")
-    age = (decision - pd.Timestamp(got["q_at"])).total_seconds()
+    last = cut.iloc[-1]
+    age = (decision - (pd.Timestamp(last["ts_utc"]) + pd.Timedelta(minutes=1))).total_seconds()
     if age > STALE_QUOTE.total_seconds():
         raise InputStale("stale_quote", f"{age:.0f} s old")
-    spread, mid = _finite(got["q_spread"], "quote_value"), _finite(got["q_mid"], "quote_value")
+    ask, bid = _finite(last["ask_close"], "quote_value"), _finite(last["bid_close"], "quote_value")
+    spread, mid = _finite(ask - bid, "quote_value"), _finite((ask + bid) / 2, "quote_value")
     if spread < 0 or mid <= 0:
         raise InputStale("quote_value", f"spread {spread}, mid {mid}")
     return Quote(spread_usd=spread, mid=mid, age_s=float(age))
@@ -396,5 +408,5 @@ def keep_rate_breaker(db: Database, *, account: str, arm: str, model_version: st
 __all__ = ["CEILING_FLOOR", "CEILING_MULT", "CEILING_WINDOW", "DTB3_MAX_AGE", "DTB3_RANGE", "Decision", "Dtb3Read",
            "InputStale", "LIVE_OUTCOMES", "PER_LEG", "SLIP_FLOOR_USD", "Quote", "SCHEMA", "SLIP_CEILING_USD", "STALE_QUOTE", "ServingParams", "COST_DDL", "insert_baseline",
            "SlipRead", "TABLES", "ceiling", "decision_quote", "dtb3", "ensure_schema", "guard_ready",
-           "keep_rate_breaker", "live_slip", "mark_cap_refused", "record", "recorded", "serving_params", "session_of",
+           "keep_rate_breaker", "live_slip", "mark_cap_refused", "quote_minutes", "record", "recorded", "serving_params", "session_of",
            "suspend", "suspended", "write_baseline"]

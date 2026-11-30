@@ -969,3 +969,70 @@ def test_the_harm_watch_scores_a_candidate_dropped_before_the_gate_from_its_snap
         assert out["offline"] == {"scored": 1, "no_vector": 0, "no_cost": 0}
     else:
         assert out["t"] == 0 and out["n_no_vector"] == 1 and out["offline"]["no_vector"] == 1
+
+
+# ---------------------------------------------------------------------------------------------- round 2 review
+def _q(ts: list[str], visible: list[str], ask: list[float], bid: list[float], **cols: Any) -> pd.DataFrame:
+    t = lambda xs: pd.to_datetime(xs, utc=True, format="ISO8601")  # noqa: E731
+    return pd.DataFrame({"ts_utc": t(ts), "visible_at": t(visible), "ask_close": ask, "bid_close": bid, **cols})
+
+
+def test_the_decision_quote_is_the_latest_minute_not_an_older_minute_back_filled_just_before_the_decision():
+    """Code review round 2 M2 (~/tmp/srv4rr/exp_quote.py): an 08:00 minute back-filled at 10:01:30 was the quote of a
+    10:01:45 decision at age 15 s. The quote is the latest minute visible by the decision; its age runs from the
+    minute's close."""
+    bars = _q(["2026-12-01 10:00", "2026-12-01 08:00"], ["2026-12-01 10:01", "2026-12-01 10:01:30"],
+              [2650.40, 2600.10], [2650.00, 2600.00])
+    q = V.decision_quote(bars, pd.Timestamp("2026-12-01 10:01:45", tz="UTC"))
+    assert (q.spread_usd, q.mid, q.age_s) == (pytest.approx(0.40), pytest.approx(2650.20), 45.0)
+
+
+def test_the_decision_quote_takes_the_first_feeds_version_of_a_minute_over_a_later_reference_version():
+    """One version per minute, the lowest feed rank visible by the decision (account_bars.as_of_minutes)."""
+    bars = _q(["2026-12-01 10:00", "2026-12-01 10:00"], ["2026-12-01 10:01", "2026-12-01 10:01:20"],
+              [2650.40, 2650.10], [2650.00, 2650.00], rank=[0, 3])
+    q = V.decision_quote(bars, pd.Timestamp("2026-12-01 10:01:45", tz="UTC"))
+    assert q.spread_usd == pytest.approx(0.40) and q.age_s == 45.0
+
+
+def _ranked(bars: pd.DataFrame, *, rank: int, written: bool, extra_spread: float) -> pd.DataFrame:
+    """bars as minute_versions returns them (rank 0, written), plus another feed's version of the last minute."""
+    own = bars.assign(rank=0, written=True)
+    other = bars.tail(1).assign(rank=rank, written=written, ask_close=bars["ask_close"].iloc[-1] + extra_spread)
+    return pd.concat([own, other], ignore_index=True)
+
+
+def test_the_offline_cost_reads_the_engines_feed_version_of_a_minute_and_equals_the_gates(tmp_path, monkeypatch):
+    """Quant r2 F4: rank 0 and rank 3 versions of the same minute with different spreads: the offline cost prices
+    rank 0 (the engine's precedence) and equals the gate's recorded cost(x)."""
+    v = _weighted_v4(tmp_path)
+    eng, _pb, _calls = _bound_run(tmp_path, monkeypatch)
+    [d] = _decisions(tmp_path)
+    rec, _snap = _offline_rec(tmp_path, eng)
+    assert _offline(tmp_path, v, _ranked(eng.bars_1m, rank=3, written=True, extra_spread=5.0)).cost(rec) == d["cost_x"]
+
+
+def test_the_offline_cost_is_refused_when_the_minute_it_would_price_is_an_unwritten_other_feeds_version(tmp_path,
+                                                                                                    monkeypatch):
+    """Quant r2 F4: a minute only another feed has and with no write time cannot be shown visible by the decision:
+    no cost (counted, never imputed). Written, it prices."""
+    v = _weighted_v4(tmp_path)
+    eng, _pb, _calls = _bound_run(tmp_path, monkeypatch)
+    rec, _snap = _offline_rec(tmp_path, eng)
+    bars = eng.bars_1m
+    only_ref = _ranked(bars, rank=3, written=False, extra_spread=0.0)
+    only_ref = only_ref.drop(index=len(bars) - 1).reset_index(drop=True)     # the last minute: rank 3 only
+    assert _offline(tmp_path, v, only_ref).cost(rec) is None
+    assert _offline(tmp_path, v, only_ref.assign(written=True)).cost(rec) is not None
+
+
+def test_the_offline_cost_ignores_an_older_minute_back_filled_at_the_decision(tmp_path, monkeypatch):
+    """Code review round 2 M2: a back-filled older minute visible at the decision itself changes nothing."""
+    v = _weighted_v4(tmp_path)
+    eng, _pb, _calls = _bound_run(tmp_path, monkeypatch)
+    [d] = _decisions(tmp_path)
+    rec, _snap = _offline_rec(tmp_path, eng)
+    bars = eng.bars_1m.assign(rank=0, written=True)
+    dec = pd.Timestamp(int(rec["decision_ns"]), unit="ns", tz="UTC")
+    old = bars.iloc[[-30]].assign(visible_at=dec, ask_close=bars["ask_close"].iloc[-30] + 7)
+    assert _offline(tmp_path, v, pd.concat([bars, old], ignore_index=True)).cost(rec) == d["cost_x"]
