@@ -5,8 +5,55 @@ only data behind it are outcome-blind: the history-replay candidate counts of PR
 counts and timestamps only) and the live strategy-row count (274) from quant comment 7252622203 on PR #533 (C6). Every
 n_eff, capacity and power figure below was computed from decision and horizon timestamps only. No label was read.
 
-**Status: pre-registered, rev 5 signed on #557** (rev 4 signed on #545, rev 3 on #537). Real money is untouched
-(section 8). It books **K 9** at fit time (section 9), inside the 2026Q4 budget (ADR 0073).
+**Status: pre-registered, rev 6 (0 K text amendment; rev 5 signed on #557,** rev 4 on #545, rev 3 on #537). Real
+money is untouched (section 8). It books **K 8** at fit time (section 9, rev 6), inside the 2026Q4 budget (ADR 0073).
+
+**Revision 6 (2026-11-30, evaluator blocker on booking K; quant rulings 1 and 2 on #542, PR comment 7256401145;
+0 K, docs only, text amendment from evidence already on record, no new statistic, merged before K is booked).**
+- **Z1P dropped at 0 K.** The rev 4 decision-time vol-match test (§2,
+  `test_vol_matched_history_stop_is_in_live_atr_units`, bound 0.25 of the live value, pre-declared) fails for Z1P:
+  history median stop/ATR14 2.134 against live 1.697, rel_diff **0.2575 > 0.25**. Record
+  `docs/research/history-replay/volmatch-2026-11-29.json` (git head 5cfc507f, clean): Z1P `pass: false`,
+  `card_arm: false`. Quant ruling 1 on #542. Precedent: F1A (rev 3) and RB1H (rev 2) were dropped at 0 K. The check
+  reads decision-time quantities only; no Z1P fit, label or outcome statistic was computed.
+- **K = 8** (Z2P, Z9D, Z10D, Z5P, Z3D, S1B, S1A, RBR15), one per arm, booked at fit (§9). The e-BH family (§7 P2,
+  R6) and the Holm family (§5, §7 R7) are **8**. Every "9" for the arm count, K or family elsewhere in this card reads
+  8 from this revision.
+- **RBR15 rule as amended (quant ruling 2 on #542).** k(t) is computed for RBR15 as for the `stop_usd` arms. Its
+  structural (ATR) stop is **not** multiplied by k; its dollar band edges and its dollar costs (slippage prior,
+  commission, spread term) are scaled by k. RBR15 is vol-match gated at 0.25 like the other arms and passes:
+  rel_diff **0.0535** (history 0.416, live 0.395; same record). This replaces "RBR15 k = 1" in §2 and `VOL_MATCH`.
+- **4h variants excluded (structural, decided before any label).** Engine memory is 90,000 minutes, about 390 4h
+  bars, which is short of the 480-bar `tsmom_score` horizon, so `tsmom_score` is NaN on every 4h row and 4h parity
+  is 0 of 39 columns at both brokers (`docs/research/history-replay/parity-2026-11-29.json`: 4h, n 152, tsmom_score
+  0 finite pairs). No 4h variant is registered; none was in the 9 native arms.
+- **Process deviation, stated plainly.** §9 orders "K booked" (step 2) before "r2 relabel" (step 3). The rows were
+  built first: a clean rebuild at git head 5cfc507f into `~/tmp/hr-rows-1130` (`rows_native.parquet`, sha256
+  f025cff176c5...). This is acceptable only because no label statistic was computed: the rebuild logs show label
+  progress counts only, and the vol-match, parity and oracle records read decision-time quantities and features
+  only. K is booked before any fit or OOF statistic, as C5 requires.
+- **Inputs of record for the fit** (anything else is refused):
+  - rows: `rows_native.parquet`, sha256 f025cff176c5193d1443bf33c2b90aee3a8058d491843845ae97ae824f1cf5c5;
+  - feature version f-2c6ea5635b (rows; engine serving version in the oracle record);
+  - tiers: `raw/tiers/tiers_served_r11-v2.1.csv`, pinned in `config/data/source_precedence.yaml`;
+  - records: `docs/research/history-replay/volmatch-2026-11-29.json`, `parity-2026-11-29.json`,
+    `oracle-2026-11-29.json` (oracle pass at 1m, 5m, 15m, 2,000 decisions each, max abs diff 0).
+- **`--live-costs` is built after K is booked**, because its night_share reads `label_exit_utc` (v0's history
+  night_share, §2). Its pre-declared window and k = 1 are unchanged.
+  - live rows broker: each arm's live rows are pooled over every parity broker where its final order passes parity
+    (`history_rows.arm_parity`); if it passes at none, icm-demo rows are used, and the document records which
+    applied. The document also records, as provenance only, both the pooled and the icm-only median cost per arm.
+  - live candidates: each card arm's rule replayed on the broker M1 stores from 2026-10-01, the first 3 days warm-up,
+    decisions 2026-10-04..11-06 (`sr_v4_live.broker_candidates`, candparity's path).
+  - live per-leg slippage: (entry + the dearest exit leg) / 2 of the broker's `replay_costs_v2` cell (session x leg)
+    as of the decision's session day, then max(0.15, ·). This is THE live per-leg rule for every `live_cost_x` caller:
+    the M1 live median, the Phase A forward read and the Phase B gate.
+  - live max_hold_s: (max_bars + 1) × tf, the rows build's own rule (`history_replay_rows.candidate_rows`; every
+    pinned row carries it: Z2P 900 s, Z9D/S1A/S1B 3,600 s, Z3D/Z5P/Z10D 1,800 s, RBR15 86,400 s), so live
+    full-hold nights are counted over the same window as v0's night_share. One function serves both builders
+    (`sr_v4_live.engine_hold_s`).
+- Re-derived for this revision from the committed records: Z1P |2.1339 − 1.6970| / 1.6970 = 0.2575; RBR15
+  |0.4162 − 0.3950| / 0.3950 = 0.0535; 4h parity passes 0 of 39 at icm and at vantage.
 
 **Revision 5 (2026-11-29, quant review of #555, comment 7255152608, B1, B2 and rulings 1, 6, 7 and 8; label-blind,
 0 K, docs only, merged before any label is read).**
@@ -87,12 +134,12 @@ the replay-only rows already label every candidate (§6).
 | Item | Value |
 |---|---|
 | Config | spec `sr-v4`, `objective_id = obj-v1` (offset form), one model per arm, gold only, Dukascopy XAUUSD 1m replay |
-| Arms × timeframe (native only) | Z1P 1m, Z2P 1m, Z9D 5m, Z10D 5m, Z5P 5m, Z3D 5m, S1A 5m, S1B 5m, RBR15 15m (RB15's rule). **F1A is dropped at 0 K (quant, rev 3; §12).** **RB1H is dropped (quant Q2):** at c = 0 its filter is `a > cost(x)`, a stop-width threshold on the red-box rule, which is the kind of variant H-99 retired. Non-native timeframes from #535 are variants and are **not** registered here |
+| Arms × timeframe (native only) | Z1P 1m, Z2P 1m, Z9D 5m, Z10D 5m, Z5P 5m, Z3D 5m, S1A 5m, S1B 5m, RBR15 15m (RB15's rule). **Z1P is dropped at 0 K (rev 6, vol-match 0.2575 > 0.25).** **F1A is dropped at 0 K (quant, rev 3; §12).** **RB1H is dropped (quant Q2):** at c = 0 its filter is `a > cost(x)`, a stop-width threshold on the red-box rule, which is the kind of variant H-99 retired. Non-native timeframes from #535 are variants and are **not** registered here |
 | Economic reason | The arms lose to cost, not to gross: gross +0.038 R, cost 0.074 R. The filter knows each candidate's cost exactly at decision, as an offset. It trades only where predicted gross exceeds that cost. Its information over take-all is the cost offset plus at most 7 price-state columns, and the live forward record |
 | `research.yml` inputs | new settings block `research.self_retrain_v4` holding the constants in §10, with tighten-only validators |
-| P4 screen expectation | history NULL on all 9 arms (§0); served behaviour is cost avoidance |
+| P4 screen expectation | history NULL on all 8 arms (rev 6) (§0); served behaviour is cost avoidance |
 | Gates | history reading rule §5; serving and explore §6; promotion §7; kill §8 |
-| Trial cost | **K 9** (one per arm, booked at fit, §9); about 1 h of ops-VM compute; no spend |
+| Trial cost | **K 8** (one per arm, booked at fit, §9; rev 6); about 1 h of ops-VM compute; no spend |
 | Aims served (ADR 0106) | aim 2 (protect capital: fail closed, cost-first), aim 5 (adapt without a human: weekly refit, auto-rollback), aim 7 (point in time) |
 | Owners | ml-researcher (fit, report), data-engineer (r2 relabel, parity report), implementer (trainer, hook), trading-safety-reviewer (hook and learning arms), evaluator (reads), quant (signature) |
 
@@ -110,6 +157,8 @@ confirm (2018-01..2025-09), 2025-01..2025-09, or the holdout (2025-10-01..2026-0
 R units from its stop, the spread charged once through bid/ask, plus slippage, commission and a swap for every
 rollover held through.
 - **Volatility-matched barriers (rev 4, quant H1 on #542, text verbatim):** "History barriers of `stop_usd` arms are volatility-matched: k(t) = L_tf(t) / L_REF[tf]. L_tf(t) is the median ATR14 of the arm's decision bars over the 60 sessions before the decision (point in time). L_REF[tf] is the median ATR14 over every session in the broker stores 2026-10-01..2026-11-06 (about 27 sessions; mean of icm and vantage), frozen with its input sha (window per quant signature on #545). stop = stop_usd·k, target = target_r·stop. The slippage prior and the commission are multiplied by k. The swap stays dated on the decision price. ATR-stop arms (RBR15) have k = 1. The training target is unchanged: gross r2 R at mid, clipped ±10 R. The literal-$ rows are one pre-declared sensitivity, reported and never selected. c stays at rev 3 (shorter holds may raise n_eff; c is never raised)."
+  - **Rev 6 (quant ruling 2 on #542):** the RBR15 clause "k = 1" is replaced: k is computed, the ATR stop is not
+    multiplied, the dollar band edges and costs are multiplied by k, and RBR15 is gated at 0.25 (passes, 0.0535).
   - Why the slow 60-session level: it keeps live-like variation in stop/ATR. A constant k would make stop/ATR
     constant in history.
   - Why the costs scale by k: every dollar prior scales by the same k (M1). Scaling slippage alone, by price or ATR,
@@ -155,7 +204,7 @@ rollover held through.
 
 **Features (point in time).** History: `history_replay.features_at`, as-of on `available_utc`. Live:
 `feature_snapshots.decision_features`. #535 passed the latest-minute and the truncation tests (15m-1w: higher-timeframe
-bars visible only at open + tf). **R1:** 8 of the 9 arms are 1m or 5m, so the leak suite (§4) adds truncation tests at
+bars visible only at open + tf). **R1:** 7 of the 8 arms (rev 6) are 1m or 5m, so the leak suite (§4) adds truncation tests at
 1m and 5m as well. They must pass before the read. The code parity oracle (max abs diff ≤ 1e-9, same NaN mask) must pass on ≥ 2,000
 decisions per arm timeframe.
 
@@ -224,7 +273,7 @@ columns, after the parity removals of §2. c is frozen now, from the table below
 
 | Arm | tf | rows 2010-17 | days | median / max hold (min) | n_eff 2010-17 | n_eff fold 2010-13 | rev 1 c | **c (frozen, rev 2)** | card_inputs | live ~/day |
 |---|---|---|---|---|---|---|---|---|---|---|
-| Z1P | 1m | 28,677 | 2,062 | 17 / 1,767 | 5,735 | 2,927 | 10 | **6** | 7 | 6 |
+| Z1P (dropped, rev 6) | 1m | 28,677 | 2,062 | 17 / 1,767 | 5,735 | 2,927 | 10 | **6** | 7 | 6 |
 | Z2P | 1m | 28,837 | 2,067 | 17 / 4,608 | 6,183 | 3,064 | 10 | **7** | 8 | 12 |
 | Z9D | 5m | 15,364 | 2,063 | 66 / 3,241 | 5,310 | 2,677 | 8 | **6** | 7 | 6 |
 | Z10D | 5m | 14,988 | 2,067 | 36 / 3,166 | 5,435 | 2,701 | 8 | **6** | 7 | 7 |
@@ -282,7 +331,7 @@ cost(x). The native bid/ask net is a sensitivity, read only after the primary re
 | Verdict | Rule | Consequence |
 |---|---|---|
 | **HARMFUL** | Δ = mean((keep − 1)·net), the filter minus take-all, has a one-sided 95 % upper bound < 0. The filter rejects candidates that win. **Rev 4 (M1): Δ is also computed with costs at the arm's live median cost(x) in R; HARMFUL if either one-sided 95 % upper bound is < 0. Spread_R per arm-year is reported. Rev 5: the history leg reads net_eq (§2); the live-cost leg uses the live keep set keep_live = 1[ĝ − c_live > 0] with net_live = gross − c_live, not the history keep (test `test_live_cost_harmful_leg_uses_the_live_keep`)** | the arm is **not served**. Its K stays booked |
-| **SCREEN-POSITIVE** | S ≥ +0.05 R with one-sided 95 % lower bound > 0; kept mean net_eq > 0; gross skill, k·(kept gross − all gross), ≥ 0; S (net_eq) ≥ 0 at 2× cost with the keep set fixed, where 2× cost doubles the matched cost(x); ≥ 100 kept rows over ≥ 30 days | served; reported with its S split (gross skill / cost avoidance / base). Holm across the 9 arms is reported, not gating. **The only class that may enter confirm (§7, R7)** |
+| **SCREEN-POSITIVE** | S ≥ +0.05 R with one-sided 95 % lower bound > 0; kept mean net_eq > 0; gross skill, k·(kept gross − all gross), ≥ 0; S (net_eq) ≥ 0 at 2× cost with the keep set fixed, where 2× cost doubles the matched cost(x); ≥ 100 kept rows over ≥ 30 days | served; reported with its S split (gross skill / cost avoidance / base). Holm across the 8 arms (rev 6) is reported, not gating. **The only class that may enter confirm (§7, R7)** |
 | **NULL** | anything else | served (owner directive, learning class); reported |
 | **ABSTAIN** | fewer than 100 kept OOF rows or 30 kept days | served as it is; its demo keep share is near 0 by construction |
 
@@ -389,7 +438,7 @@ after costs, in a new card, K +1.
 | # | Condition |
 |---|---|
 | P1 | ≥ 30 calendar days since v0's activation (ADR 0106 §6); ≥ 200 forward candidates, ≥ 100 kept over ≥ 10 days, ≥ 50 control candidates in the same window (sr-v2 minimums) |
-| P2 | An e-process for "kept-row mean r2 net R > 0" (predictable plug-in betting or EB, Waudby-Smith & Ramdas 2024). It rejects under **e-BH at q = 0.10. The family is every registered arm (9), served or not (R6)**: a HARMFUL, unserved or suspended arm stays in the family with its e-value (1 if never served). Wang & Ramdas 2022, *JRSS-B* 84(3) *(unverified this session)*. A lone discovery needs e ≥ 90 |
+| P2 | An e-process for "kept-row mean r2 net R > 0" (predictable plug-in betting or EB, Waudby-Smith & Ramdas 2024). It rejects under **e-BH at q = 0.10. The family is every registered arm (8, rev 6), served or not (R6)**: a HARMFUL, unserved or suspended arm stays in the family with its e-value (1 if never served). Wang & Ramdas 2022, *JRSS-B* 84(3) *(unverified this session)*. A lone discovery needs e ≥ 90 |
 | P3 | Point estimates: kept mean net ≥ +0.05 R; kept − take-all ≥ +0.05 R; kept − random control ≥ +0.05 R; gross skill ≥ 0. A pass whose gross-skill CI holds 0 is labelled **cost-avoidance-led** |
 | P4 | Fill check: on kept and explore fills, mean(fill net − replay net) has a 90 % CI holding 0 or > −0.05 R. Otherwise P2 and P3 are re-read on fills with IPW (weights 1 and 1/0.10; fail-closed candidates, propensity 0, excluded per R5) and must pass there too |
 | P5 | ADR 0106 §2 sizing: the kept trades, sized as if at ≤ 1 % risk per trade under the real-money limits, never breach the 2 % daily loss and stay under the 15 % drawdown |
@@ -458,7 +507,7 @@ holds at the signal. Config validation rejects `model_gate: true` on any non-dem
 | Item | K |
 |---|---|
 | Stage-0 counts (#535), parity report, Riley capacity, leak suite | 0 |
-| **v0 fit per arm, booked before any OOF statistic is computed** (C5: "every sr-v4 per-arm fit is a registry trial") | **+1 × 9 = 9** (RB1H dropped at 0 K, Q2; F1A dropped at 0 K, rev 3) |
+| **v0 fit per arm, booked before any OOF statistic is computed** (C5: "every sr-v4 per-arm fit is a registry trial") | **+1 × 8 = 8** (RB1H dropped at 0 K, Q2; F1A dropped at 0 K, rev 3; Z1P dropped at 0 K, rev 6) |
 | Confirm read of a SCREEN-POSITIVE v0 (R7) | +1 per entrant, booked before the read |
 | Learning versions (weekly refits), harm sequences, rollbacks | 0, under the sr-v3 quant ruling 4 conditions: automatic and pre-specified, never evidence, `evidence_class: learning_version`, `counts_toward_reads = false` (Q3, approved) |
 | Forward promotion read of v0 | 0 more: one anytime-valid read covers every look, under the arm's single row (Q3, approved) |
@@ -466,7 +515,7 @@ holds at the signal. Config validation rejects `model_gate: true` on any non-dem
 | Any human choice made after seeing a sr-v4 outcome | +1 each (A2) |
 | `<ARM>V4` learning arm ids | the same row as the arm's v0 (one hypothesis: "arm + sr-v4 filter"; Q3) |
 
-- Worst case **9** now, plus 1 per confirm entrant. Against the 2026Q4 budget of 3,500 (ADR 0073), with the registry at about 7,000 cumulative after
+- Worst case **8** now (rev 6), plus 1 per confirm entrant. Against the 2026Q4 budget of 3,500 (ADR 0073), with the registry at about 7,000 cumulative after
   H-101 (6,998). The deflated Sharpe uses the real registry K.
 
 **Dates (fastest honest route).**
@@ -477,8 +526,8 @@ Event-driven. Each step starts **on completion** of the one before, in this orde
 | # | Step | Starts |
 |---|---|---|
 | 1 | quant signature | on this revision |
-| 2 | K 9 booked (after the R7 registry check on the brain's `state/research_registry.jsonl`) | on 1 |
-| 3 | r2 relabel of the 9 arms' learn rows with `cost_model_version` (data-engineer, item 278); parity report on 2026-10-01+ bars, features only; columns fixed | on 2 |
+| 2 | K 8 booked (rev 6; after the R7 registry check on the brain's `state/research_registry.jsonl`) | on 1 |
+| 3 | r2 relabel of the arms' learn rows (rev 6: done before step 2, see revision 6; 8 arms used) with `cost_model_version` (data-engineer, item 278); parity report on 2026-10-01+ bars, features only; columns fixed | on 2 |
 | 4 | leak suite, including the 1m/5m truncation tests (R1) | on 3 |
 | 5 | v0 fits and the training report | on 4 |
 | 6 | Phase A, shadow scoring of every non-HARMFUL v0, with the harm sequences | on 5. The forward clock starts here |
@@ -495,20 +544,20 @@ Event-driven. Each step starts **on completion** of the one before, in this orde
 | Constant | Value |
 |---|---|
 | `SPEC_VERSION` | `sr-v4` |
-| `ARMS` | the 9 of §1, native timeframes (RB1H dropped, Q2; F1A dropped, rev 3) |
+| `ARMS` | the 8 of §1, native timeframes (RB1H dropped, Q2; F1A dropped, rev 3; Z1P dropped, rev 6; no 4h variant, rev 6) |
 | `LEARN` | 2010-01-01 ≤ decision and horizon end < 2018-01-01 |
 | `OOF_YEARS` | 2014, 2015, 2016, 2017 |
 | `ORDER` | core-12 (sr-v3 §3.1 rev 8), after parity removals |
-| `CAPACITY` | Z1P 6, Z2P 7, Z9D 6, Z10D 6, Z5P 6, Z3D 5, S1B 5, S1A 3, RBR15 2 (rev 2, R3) |
+| `CAPACITY` | Z2P 7, Z9D 6, Z10D 6, Z5P 6, Z3D 5, S1B 5, S1A 3, RBR15 2 (rev 2, R3) |
 | `CARD_INPUTS` | CAPACITY[arm] + 1 (the intercept), never 0 (R4) |
-| `EMBARGO_DAYS` | Z5P 1, Z1P 2, S1A 2, Z9D 3, Z10D 3, Z3D 3, Z2P 4, S1B 4, RBR15 5 |
+| `EMBARGO_DAYS` | Z5P 1, S1A 2, Z9D 3, Z10D 3, Z3D 3, Z2P 4, S1B 4, RBR15 5 |
 | `PARITY` | rank ≥ 0.9, \|mean diff\| ≤ 0.1 broker sd, sd ratio in [0.8, 1.25], at both brokers; arm passes only if every column of its final order passes (R2) |
 | `LAMBDA_ROWS` | 540 |
 | `RILEY_PER_PARAM` | 430 |
 | `RHO_U_DAY` | 1m 0.25, 5m 0.25, 15m 0.447: D-12-xt binding (max of D-12 and xt-v1, xt-v1 sha 6be9e2b5... pinned in `config/data/sufficiency.yaml`), floored at `rho_day_le_60m` 0.25 (R3) |
 | `CALIBRATION_MAP` | none, never added (Q4) |
 | `CLIP_R` | 10 |
-| `VOL_MATCH` | `stop_usd` arms: k(t) = L_tf(t) / L_REF[tf]; L_tf = median ATR14 of the arm's decision bars over the prior 60 sessions; L_REF[tf] = the median ATR14 over every session in the broker stores 2026-10-01..2026-11-06 (about 27 sessions; mean of icm and vantage), frozen with its input sha; stop, target, slippage and commission × k; swap dated on the decision price; RBR15 k = 1 (rev 4, H1) |
+| `VOL_MATCH` | `stop_usd` arms: k(t) = L_tf(t) / L_REF[tf]; L_tf = median ATR14 of the arm's decision bars over the prior 60 sessions; L_REF[tf] = the median ATR14 over every session in the broker stores 2026-10-01..2026-11-06 (about 27 sessions; mean of icm and vantage), frozen with its input sha; stop, target, slippage and commission × k; swap dated on the decision price (rev 4, H1); RBR15: k computed, ATR stop not × k, dollar band edges and costs × k, gated at 0.25 (rev 6, quant ruling 2 on #542) |
 | `SENSITIVITY` | literal-$ rows: one pre-declared sensitivity, reported, never selected; c is never raised (rev 4) |
 | `SPREAD_MATCH` | history spread_term = k · s_REF[tf] · spread_dec(t) / S60(t); S60 = median decision-time quoted spread over the prior 60 sessions; s_REF[tf] = median broker quoted spread over the broker stores 2026-10-01..11-06 (mean of icm and vantage), frozen with its input sha; §5 reads net_eq, native net reported only; live k = 1 and quoted spread (rev 5, B1) |
 | `LIVE_UB95` | max(0.15, measured per-leg slippage ub95 in the broker cell as of the decision), k = 1 (rev 5) |
@@ -519,7 +568,7 @@ Event-driven. Each step starts **on completion** of the one before, in this orde
 | `EXPLORE_P` | 0.10 |
 | `LIVE_UPWEIGHT` | 1 + 2·2^(−age/13 weeks) |
 | `ALPHA_HARM` | 0.05 |
-| `Q_EBH` | 0.10 over every registered arm (9), served or not (R6) |
+| `Q_EBH` | 0.10 over every registered arm (8, rev 6), served or not (R6) |
 | `MIN_FWD` | 30 days, 200 candidates, 100 kept, 10 kept days, 50 control |
 | `MIN_EDGE_R` | 0.05 |
 | `BOOT`, `MEAN_BLOCK_DAYS`, `SEED` | 10,000, 5, 20261129 |
@@ -557,6 +606,7 @@ The questions as asked in revision 1 are kept below for the record.
 | Item | Result |
 |---|---|
 | F1A + sr-v4 filter (dropped 2026-11-29 at signature, 0 K, quant comment 7253042774 on #537) | not registered: its fold n_eff of 369 is under 430; the SE of its keep level, about 0.06 R, is close to its 0.074 R cost; history-screen power 0.24 |
+| Z1P + sr-v4 filter (dropped 2026-11-30, rev 6, 0 K, quant ruling 1 on #542) | not registered: decision-time vol-match rel_diff 0.2575 > 0.25 (`volmatch-2026-11-29.json`); no fit or label statistic computed |
 | H-101 zoo-v1 (B1-B5, F1-F3 on the same 10 arms, W2 bps labels, 40 inputs, keep 2/3) | NULL, edge +0.004 to +0.0065 R, K 8 |
 | sr-v2 live-only per-arm logit | rows insufficient (274 live strategy rows); never judged |
 | sr-v3 gold dense-label bodies 15m-4h | intercept-only, keep 0 |

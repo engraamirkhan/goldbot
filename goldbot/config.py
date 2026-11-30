@@ -665,6 +665,74 @@ class SelfRetrainSettings(_Section):
     retired_brokers: list[str] = Field(default_factory=list)
 
 
+SR_V4_CARD = "docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md"
+# the sr-v4 card's section 10 values that DEFINE the model: "a change is a new SPEC_VERSION and new K". Any other value
+# fails at load (no tightening exists for them: fewer columns or another embargo is another hypothesis)
+SR_V4_FROZEN: dict[str, Any] = {
+    # Z1P dropped at 0 K (quant ruling (1) on #542, comment 7256401145: vol-match rel diff 0.257 > 0.25): K 8
+    "capacity": {"Z2P": 7, "Z9D": 6, "Z10D": 6, "Z5P": 6, "Z3D": 5, "S1B": 5, "S1A": 3, "RBR15": 2},
+    "embargo_days": {"Z5P": 1, "S1A": 2, "Z9D": 3, "Z10D": 3, "Z3D": 3, "Z2P": 4, "S1B": 4, "RBR15": 5},
+    "oof_years": (2014, 2015, 2016, 2017),
+    "lambda_rows": 540.0,
+    "riley_per_param": 430.0,
+    "rho_u_day": {"1m": 0.25, "5m": 0.25, "15m": 0.447},
+    "clip_r": 10.0,
+    "live_upweight_half_life_weeks": 13.0,
+    # rev 4 (quant H1/M1 on #542): VOL_MATCH k(t) = median ATR14 of the arm's decision bars over the prior 60 sessions
+    # / L_REF[tf], ATR-stop arms k = 1; HARMFUL_COSTS at history costs and at the arm's live median cost(x)
+    "vol_match_sessions": 60,
+    "vol_match_atr_period": 14,
+    # ruling (2) on #542: k is computed for every arm; a structural (box/ATR) stop is not multiplied, every dollar
+    # quantity is (costs, stop bands, clip edges)
+    "vol_match_structural_stop_arms": ("RBR15",),
+    "harmful_costs": ("history", "live_median"),
+}
+
+
+class SelfRetrainV4Settings(_Section):
+    """sr-v4, per-arm entry filters trained on history replay and served on demo (goldbot/research/sr_v4.py; card
+    docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md rev 3, section 10 "Frozen constants (a change is a
+    new SPEC_VERSION and new K)"; card section 1: "new settings block `research.self_retrain_v4` holding the constants
+    in section 10, with tighten-only validators"). The model-defining values (SR_V4_FROZEN) fail at load unless they are
+    the card's; the serving, harm and promotion thresholds may only tighten (less explore, earlier rollback, a
+    stricter promotion). There is no keep threshold and no calibration map to set (card Q4: "none may be added")."""
+    spec_version: Literal["sr-v4"] = "sr-v4"
+    capacity: dict[str, int] = Field(default_factory=lambda: dict(SR_V4_FROZEN["capacity"]))   # c per arm (R3)
+    embargo_days: dict[str, int] = Field(default_factory=lambda: dict(SR_V4_FROZEN["embargo_days"]))
+    oof_years: tuple[int, ...] = SR_V4_FROZEN["oof_years"]
+    lambda_rows: float = SR_V4_FROZEN["lambda_rows"]             # ridge prior, effective rows (sr-v3 ruling 2)
+    riley_per_param: float = SR_V4_FROZEN["riley_per_param"]     # house Riley rule (reported, c is frozen)
+    rho_u_day: dict[str, float] = Field(default_factory=lambda: dict(SR_V4_FROZEN["rho_u_day"]))   # D-12-xt (R3)
+    clip_r: float = SR_V4_FROZEN["clip_r"]
+    live_upweight_half_life_weeks: float = SR_V4_FROZEN["live_upweight_half_life_weeks"]
+    vol_match_sessions: int = SR_V4_FROZEN["vol_match_sessions"]               # rev 4 VOL_MATCH
+    vol_match_atr_period: int = SR_V4_FROZEN["vol_match_atr_period"]
+    vol_match_structural_stop_arms: tuple[str, ...] = SR_V4_FROZEN["vol_match_structural_stop_arms"]
+    harmful_costs: tuple[str, ...] = SR_V4_FROZEN["harmful_costs"]            # rev 4 HARMFUL_COSTS
+    sensitivity_selected: Literal[False] = False      # rev 4 SENSITIVITY: the literal-$ rows are never selected
+    explore_p: float = Field(0.10, ge=0, le=0.10)                # tighten: a smaller explore share
+    alpha_harm: float = Field(0.05, ge=0.05, lt=1)               # tighten: an earlier rollback on demo money
+    q_ebh: float = Field(0.10, gt=0, le=0.10)                    # tighten: a stricter promotion
+    min_edge_r: float = Field(0.05, ge=0.05)
+    min_fwd_days: int = Field(30, ge=30)
+    min_fwd_candidates: int = Field(200, ge=200)
+    min_fwd_kept: int = Field(100, ge=100)
+    min_fwd_kept_days: int = Field(10, ge=10)
+    min_fwd_control: int = Field(50, ge=50)
+    boot: int = Field(10_000, ge=10_000)
+    mean_block_days: Literal[5] = 5
+    seed: Literal[20261129] = 20261129
+    futility_date: date = Field(date(2027, 6, 30), le=date(2027, 6, 30))
+
+    @model_validator(mode="after")
+    def _card_frozen(self) -> SelfRetrainV4Settings:
+        bad = [k for k, v in SR_V4_FROZEN.items() if getattr(self, k) != v]
+        if bad:
+            raise ValueError(f"research.self_retrain_v4 {bad}: frozen by {SR_V4_CARD} section 10 (a change is a new "
+                             "SPEC_VERSION and new K, never a setting)")
+        return self
+
+
 class ArmLifecycleSettings(_Section):
     """Owner directive 2026-11-18, build 2 (goldbot/research/arm_lifecycle.py; docs/research/arm-lifecycle-2026-11-18.md):
     the nightly kill-only read and decision per demo arm (RETIRE or HOLD). The thresholds are the note's pre-registered module constants,
@@ -1037,6 +1105,7 @@ class ResearchSettings(_Section):
     specialist_retrain: bool = False
     exploration: ExplorationLearnSettings = Field(default_factory=ExplorationLearnSettings)
     self_retrain: SelfRetrainSettings = Field(default_factory=SelfRetrainSettings)
+    self_retrain_v4: SelfRetrainV4Settings = Field(default_factory=SelfRetrainV4Settings)   # sr-v4 card section 10
     # H-27 lot-fit overlay (research/lot_fit.py, opt-in): the account the research sizes trades for
     lot_fit_equity: float = Field(1000.0, gt=0)          # account currency
     lot_fit_acct_per_usd: float = Field(0.75, gt=0)      # account currency per USD (GBP at GBPUSD ~1.33)

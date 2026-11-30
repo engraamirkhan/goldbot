@@ -1,0 +1,5 @@
+id: R195
+requirement: 'sr-v4 --live-costs document (prereg-2026-11-29-sr-v4-history-replay-filters.md rev 5 §2, quant rulings 1 and 8 on #555): live candidates of 2026-10-01..11-06 with decision-time columns only, k = 1, quoted spread, max(0.15, measured per-leg ub95 of the broker cell as of the decision), v0''s history night_share equal to the fit''s, built only after K is booked'
+status: implemented (builder; no document built, K not booked)
+code: goldbot/research/sr_v4_live.py; goldbot/research/sr_v4.py `live_costs_record`, `SLIP_COL`; scripts/research/sr_v4_train.py `live-slip-export`, `live-rows`, `live-costs`, `arm_rows`, `v0_night_share`; scripts/research/history_replay_rows.py candparity (shared candidate path)
+test: tests/research/test_sr_v4_live_costs.py

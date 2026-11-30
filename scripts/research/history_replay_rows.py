@@ -45,6 +45,7 @@ from goldbot.research import arm_rules as R  # noqa: E402
 from goldbot.research import history_replay as H  # noqa: E402
 from goldbot.research import history_rows as HR  # noqa: E402
 from goldbot.research import self_retrain as sr  # noqa: E402
+from goldbot.research import sr_v4_live as L  # noqa: E402
 from goldbot.research import windows as W  # noqa: E402
 from goldbot.research.position.financing import load_fred  # noqa: E402
 
@@ -52,7 +53,7 @@ ARMS: tuple[str, ...] = tuple(a for a in sr.PRENAMED if a in HR.CARD_C)   # the 
 # the vol-match record keeps every pre-named stop arm on record (quant ruling 1 on #542: Z1P failed it and was dropped
 # at 0 K; it stays recorded with pass false). Arms outside CARD_C have no rows built; the loader never returns them
 VOLCHECK_ARMS: tuple[str, ...] = tuple(a for a in sr.PRENAMED if a != "F1A")
-REPLAY_AS: dict[str, str] = {new: old for old, new in sr.HISTORY_OF.items()}
+REPLAY_AS: dict[str, str] = L.REPLAY_AS
 VARIANT_TFS: tuple[str, ...] = ("15m", "1h", "2h")
 # 4h is not built (no card arm trades it). From code: the engine's memory is feature_snapshots.ENGINE_MINUTES = 90,000
 # minutes, about 390 4h bars, and features/momentum.py TSMOM_HORIZONS = (24, 120, 480) needs 480 bars, so tsmom_score is
@@ -65,7 +66,7 @@ EXCLUDED_TFS: dict[str, str] = {"4h": "engine memory (90,000 min, ~390 4h bars) 
                                       "edge); no card arm trades 4h"}
 PARITY_TFS: tuple[str, ...] = ("1m", "5m", "15m", "1h", "2h", "4h")
 PARITY_FROM = pd.Timestamp("2026-10-01", tz="UTC")
-BROKERS: dict[str, str] = {"icm": "icm-demo", "vantage": "vantage-demo"}
+BROKERS: dict[str, str] = L.BROKER_ACCOUNTS
 PARITY_SAMPLE = 240
 VALIDATE = 25                                        # decisions per tf re-checked against features_at, bit for bit
 SEED = 20261129
@@ -147,7 +148,7 @@ def candidate_rows(arm_id: str, tf: str, b1: pd.DataFrame, db: pd.DataFrame,
     else:
         literal_usd = c["risk_usd"].to_numpy(float)
         risk = literal_usd * k
-    hold = (c["max_bars"].to_numpy(int) + 1) * tf_seconds(tf)
+    hold = L.engine_hold_s(c["max_bars"].to_numpy(int), tf)          # the live rows use the same span (sr-v4 rev 6)
     ns = epoch_ns(dec)
     rows = pd.DataFrame({"candidate_id": [f"{arm_id}:{tf}:{int(t)}:{int(s)}" for t, s in zip(ns, side, strict=True)],
                          "arm": arm_id, "tf": tf, "native": tf == native_tf(arm_id), "side": side,
@@ -492,11 +493,7 @@ def trim(a: argparse.Namespace) -> None:
 
 
 def _broker_minutes(raw: Path, account: str) -> pd.DataFrame:
-    files = sorted((raw / "broker_m1" / account).glob(f"{account}_m1_*.parquet"))
-    b = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
-    b = b[[c for c in b.columns if c not in ("available_utc", "month", "source", "symbol", "year")]]
-    b = b.drop_duplicates("ts_utc", keep="last").sort_values("ts_utc").reset_index(drop=True)
-    return b[utc_index(b["ts_utc"]) >= PARITY_FROM].reset_index(drop=True)
+    return L.broker_minutes(raw, account, start=PARITY_FROM)
 
 
 def parity(a: argparse.Namespace) -> None:
@@ -549,20 +546,12 @@ def candparity(a: argparse.Namespace) -> None:
         b = brk[utc_index(brk["visible_at"]) <= end].reset_index(drop=True)
         cand: list[pd.DataFrame] = []
         for arm_id in VOLCHECK_ARMS:          # live stops for the vol-match record; features below for card arms only
-            tf = native_tf(arm_id)
-            db = H.decision_bars(b, tf)
-            arm = H.load_arm(arm_id, replay_as=REPLAY_AS.get(arm_id))
-            c = R.candidates(arm, R.RuleContext(bars=db, b1=b, blackout_lo=blackout[0], blackout_hi=blackout[1]))
+            c = L.broker_candidates(arm_id, b, blackout, after=PARITY_FROM + L.WARMUP)   # sr-v4 live costs: same path
             if c.empty:
                 continue
-            idx = c["idx"].to_numpy(int)
-            dec = utc_index(db["visible_at"])[idx]
-            keep_ = np.asarray(dec > PARITY_FROM + pd.Timedelta(days=3))
-            atr = HR.atr14_bars(db)[idx]
-            frame = pd.DataFrame({"broker": broker, "arm": arm_id, "tf": tf, "decision_utc": dec,
-                                  "stop_usd": c["risk_usd"].to_numpy(float), "atr14_usd": atr})[keep_]
+            frame = c.assign(broker=broker)[["broker", "arm", "tf", "decision_utc", "stop_usd", "atr14_usd"]]
             cand.append(frame)
-            print(f"candparity {broker} {arm_id} {tf}: {len(frame)} candidates", flush=True)
+            print(f"candparity {broker} {arm_id} {native_tf(arm_id)}: {len(frame)} candidates", flush=True)
         allc = pd.concat(cand, ignore_index=True)
         stops.append(allc)
         for tf_g, g in allc[allc["arm"].isin(ARMS)].groupby("tf"):

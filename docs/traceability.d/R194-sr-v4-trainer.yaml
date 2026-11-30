@@ -1,0 +1,5 @@
+id: R194
+requirement: 'sr-v4 per-arm filters (H-108, prereg-2026-11-29-sr-v4-history-replay-filters.md rev 3): K booked before any fit, learn 2010-17 sealed, r2 history rows with parity, ridge offset fit with keep iff ĝ − cost(x) > 0 and no calibration map, purged/embargoed OOF 2014-17, leak suite before the read, section 5 verdicts (SCREEN-POSITIVE recorded UNTESTABLE for confirm), Phase A shadow scoring of v0 with no gating'
+status: implemented (trainer and Phase A scoring; no fit run yet, K not booked)
+code: goldbot/research/sr_v4.py; scripts/research/sr_v4_train.py; goldbot/config.py `SelfRetrainV4Settings`; config/settings.yaml `research.self_retrain_v4`; goldbot/engine/shadow_scoring.py `SCORED_SPECS`, `primary`
+test: tests/research/test_sr_v4.py; tests/test_shadow_scoring.py::test_sr_v4_is_a_scored_spec_and_not_a_gating_spec; ::test_an_sr_v4_filter_scores_every_candidate_and_never_changes_an_entry_with_the_gate_on; ::test_the_candidates_primary_score_is_the_gating_specs_over_a_newer_sr_v4_score
