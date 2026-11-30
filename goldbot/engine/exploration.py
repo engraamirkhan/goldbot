@@ -914,7 +914,7 @@ class Exploration:
         self.dp_heads: exit_policy.DpHeads | None = None
         # rl-v1 card 7 (`exit_policy.note_decision`): each family candidate's senders' decisions, as their logged
         # propensity of sending, so a lower sender decides only after every higher one (in memory, like the queue)
-        self.family_decided: dict[exit_policy.CandidateKey, dict[str, float]] = {}
+        self.family_decided: dict[exit_policy.CandidateKey, dict[str, tuple[float, bool]]] = {}
         arm_registry.init(eng, self)
 
     @classmethod
@@ -2267,7 +2267,11 @@ def _enter(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick, limit: i
             _block(eng, ex, order[i:], now, ps.why or "global_cap")   # quant Q1: recorded now, never left to go stale
             return sent
         ex.queue.remove(s)
-        if ps.why != "duplicate":
+        if ps.why == "duplicate":
+            # its order id was sent before (no candidate row again): for the family it is a send in this pass, so a
+            # lower sender is refused claimed by it, never left undecided (trading-safety follow-up 2026-11-30)
+            _note_family(eng, ex, arm, s, 1.0, sent=True)
+        else:
             # a control's admission draw (quant Q1 2026-11-06): its p is the propensity, taken or thinned
             # ADR 0101: a model-gate refusal carries the exploration sample's propensity (ADR 0098 section 3)
             mu = ps.mu if res == "sent" or ps.why == "control_thinned" or \
@@ -2339,10 +2343,7 @@ def candidate(eng: Engine, ex: Exploration, s: Pending, now: pd.Timestamp, block
     u = draw(cid)
     taken = blocked is None
     decision = long_bars.origin(arm.tf, s.bar_ts, s.decision_utc)
-    if s.group_id is None and exit_policy.in_family(ex, arm):
-        # rl-v1 card 7: the sender's decision, as its logged propensity of sending, for the lower senders after it
-        exit_policy.note_decision(ex, exit_policy.candidate_key(eng, arm, s), arm.arm_id,
-                                  mu if mu is not None else PI_RANDOM if taken else 0.0)
+    _note_family(eng, ex, arm, s, mu if mu is not None else PI_RANDOM if taken else 0.0, sent=taken)
     try:
         record_candidate(ex.db, candidate_id=cid, account_id=eng.cfg.account_id, broker=ex.broker, arm_id=arm.arm_id,
                          family=arm.ledger_family, style=arm.style, tf=arm.tf, side=s.side,
@@ -2357,6 +2358,18 @@ def candidate(eng: Engine, ex: Exploration, s: Pending, now: pd.Timestamp, block
         log.warning("exploration candidate %s not recorded (%s)", cid, type(exc).__name__)
         return
     shadow_scoring.submit(eng, ex, arm, s, cid, decision)      # after the record: nothing here reads a score
+
+
+def _note_family(eng: Engine, ex: Exploration, arm: Arm, s: Pending, p_send: float, *, sent: bool) -> None:
+    """rl-v1 card 7: a family sender's decision on its candidate (`exit_policy.note_decision`), for the lower senders
+    after it. Never raises (trading-safety L2): a failure is logged and the decision stays missing, so a lower sender
+    is refused `candidate_higher_undecided` (fail closed)."""
+    try:
+        if s.group_id is None and (arm.spec.base_arm or exit_policy.in_family(ex, arm)):
+            exit_policy.note_decision(ex, exit_policy.candidate_key(eng, arm, s), arm.arm_id, p_send, sent=sent)
+    except Exception as exc:
+        log.warning("exploration: family decision of %s not noted (%s); its lower senders are refused",
+                    arm.arm_id, type(exc).__name__)
 
 
 
@@ -2525,7 +2538,9 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         sampled = True
         eng.decisions.append({"ts": now.isoformat(), "agent": tag, "proposal": pid,
                               "action": "exploration_model_sample", **applied})
-    family = exit_policy.candidate_key(eng, arm, s) if s.group_id is None and exit_policy.in_family(ex, arm) else None
+    # trading-safety L1: a row naming a base_arm always checks and writes the claim, complete family or not
+    family = exit_policy.candidate_key(eng, arm, s) if s.group_id is None and (
+        arm.spec.base_arm or exit_policy.in_family(ex, arm)) else None
     if family is not None:
         # rl-v1 card 7 (trading-safety HIGH-1): at most one order per candidate per account across the base row, DP and
         # RL. A lower sender decides only after every higher one (missing counts as sending), and every sender after a
@@ -2544,6 +2559,10 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
             ps.mu = (ps.mu if ps.mu is not None else PI_RANDOM) * p_none
             refuse(why)
             return "refused"
+        if exit_policy.rank(arm) > 0:
+            # prereg-amendment-2026-12-01: a lower sender sends only where every higher one did not, so its logged
+            # propensity is its own x the product of the higher senders' P(no send), sent or refused
+            ps.mu = (ps.mu if ps.mu is not None else PI_RANDOM) * p_none
     from goldbot.engine import exploration_cohort
     in_cohort = arm.arm_id in exploration_cohort.members(ex)
     if in_cohort and not ex.cohort_ok and not free:

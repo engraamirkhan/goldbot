@@ -237,6 +237,25 @@ def test_every_per_trade_refusal_has_its_own_words_not_the_account_reasons(code,
     assert "limit reached" not in b.text.lower()
 
 
+FAMILY_CODES = ("candidate_claimed", "candidate_higher_undecided", "candidate_claim_unreadable", "family_runaway",
+                "family_netting_second_order")
+
+
+def test_the_one_order_per_candidate_codes_have_owner_text_and_need_nothing_from_the_owner():
+    """Trading-safety L4 (rl-v1 card 7): each family refusal is by design, so it is worded and of kind wait."""
+    for code in FAMILY_CODES:
+        r = es.REASONS[code]
+        assert r.kind == "wait" and r.text and "_" not in r.text, code
+
+
+def test_a_refusal_code_that_names_an_arm_is_shown_by_its_code_with_its_owner_text():
+    """`candidate_claimed:<arm>` carries the claiming arm: the ":<arm>" is stripped before the lookup, so the block is
+    the code's own words, never a bare "New entries paused (...)"."""
+    s = status(engine(entry_refusals={"RBR15DP": {"code": "candidate_claimed:RBR15", "at": WED.isoformat()}}))
+    [b] = s.blocks
+    assert b.code == "candidate_claimed" and b.text == es.REASONS["candidate_claimed"].text and b.kind == "wait"
+
+
 def test_a_refused_agent_outside_the_throttle_list_never_makes_it_blocked_for_everyone():
     """Code review LOW-2 (558588e): the throttle list is the only roster; an agent named only by entry_refusals widens the
     known agents, so one agent still free keeps the account partly open."""
@@ -389,9 +408,11 @@ def test_every_owner_text_is_for_a_real_or_declared_reason():
     root = Path(__file__).resolve().parents[1]
     src = "".join((root / f).read_text() for f in ("goldbot/risk/gate.py", "goldbot/risk/supervisor.py",
                                                    "goldbot/engine/runner.py",
-                                                   "goldbot/engine/books.py"))   # non-gold books (lane L3)
+                                                   "goldbot/engine/books.py",    # non-gold books (lane L3)
+                                                   "goldbot/engine/exit_policy.py"))   # rl-v1 card 7 family codes
     for code in es.REASONS:
-        assert f'"{code}"' in src or code in es.API_ONLY | es.FUTURE, code
+        # a code the engine sends as "<code>:<arm>" is declared with its colon (exit_policy.CLAIMED, UNDECIDED)
+        assert f'"{code}"' in src or f'"{code}:"' in src or code in es.API_ONLY | es.FUTURE, code
     assert not (es.API_ONLY & es.FUTURE)
 
 

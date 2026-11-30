@@ -221,6 +221,13 @@ class _Heads:
 
 def _dp_engine(tmp_path: Path, arm_list: list[Arm], *, heads: _Heads | None = None, flag: bool = True,
                **kw: Any) -> tuple[Any, Any]:
+    # trading-safety M3: a DP row's base row is configured on the account. A test that does not configure it gets it
+    # retired (silent: it decides nothing, so the DP row is its candidates' only sender, as before)
+    ids = {a.arm_id for a in arm_list}
+    for base in sorted({a.spec.base_arm for a in arm_list if a.spec.base_arm} - ids):
+        b = _learn(base)
+        arm_list = [*arm_list, b.model_copy(update={"spec": b.spec.model_copy(
+            update={"retired_day": "2025-03-02", "retired_rule": "test: the DP row's silent base"})})]
     controls = [tl._control("C" + a.arm_id, serves=a.arm_id) for a in arm_list if a.spec.role == "learning"]
     eng, pb = tl._engine(tmp_path, [*arm_list, *controls], **kw)
     eng.cfg.deep_policy = flag
@@ -569,7 +576,10 @@ def test_dp_arm_not_sr_v2_gateable(tmp_path, monkeypatch):
     from goldbot.engine import shadow_scoring
     dp, plain = _dp_arm(), _learn(OTHER)
     assert not shadow_scoring.arm_gateable(dp) and shadow_scoring.arm_gateable(plain)
-    cfg = ExplorationConfig(enabled=True, pots={"intraday": Pot(gbp=48, max_open=8)}, arms=(dp, plain))
+    v4 = _learn(V4)
+    silent = v4.model_copy(update={"spec": v4.spec.model_copy(update={"retired_day": "2025-03-02",
+                                                                      "retired_rule": "test: silent base"})})
+    cfg = ExplorationConfig(enabled=True, pots={"intraday": Pot(gbp=48, max_open=8)}, arms=(dp, plain, silent))
     monkeypatch.setattr(exploration, "config_for", lambda acc: cfg)
     acc = SimpleNamespace(enabled=True, model_gate=True, mode="demo", exploration=SimpleNamespace(enabled=True),
                           broker="icm", account_id="icm-demo")

@@ -410,6 +410,8 @@ D-1 grades more gold months.
 - The retired row stays retired, and its replay-only row records every candidate.
 
 **DP + V4 on one candidate (TS MEDIUM-3).**
+> Amended 2026-12-01: the first bullet below is withdrawn and replaced by "one candidate, one order" across the base
+> row, DP and RL (`prereg-amendment-2026-12-01-family-one-order.md`).
 - The combined open risk at the stops of `<ARM>DP` and `<ARM>V4` on one candidate stays within **one** arm's runaway
   room (`ARM_RUNAWAY_FRAC`). The second order is cut to fit, or refused.
 - **On a netting host the second order is refused.** Netting hosts are refused, not deferred, so that one policy never
@@ -512,6 +514,9 @@ or an edge claim.
 - The RiskGate ignores `size_scale` unless both check-time tests hold.
 
 ## 9a. Code guarantees before serving (TS; each with a named test; trading-safety re-verifies before Phase B)
+
+> Amended 2026-12-01: G3 is restated in `prereg-amendment-2026-12-01-family-one-order.md` (one order per candidate
+> across base, DP and RL; one family runaway room; family netting refusal; one stop-mover per ticket).
 
 | # | Guarantee | Test |
 |---|---|---|

@@ -216,14 +216,27 @@ def in_family(ex: Exploration, arm: Arm) -> bool:
 
 def check_families(arms: Sequence[Arm]) -> None:
     """At load (`ExplorationConfig`): every DP row names a `base_arm` (a row edited in memory skips the row's own
-    validator), never itself and never another lower sender (the base row is <ARM> or <ARM>V4). Raises ValueError."""
+    validator), never itself and never another lower sender (the base row is <ARM> or <ARM>V4). Trading-safety M3
+    (signing the claim code, 2026-11-30): the base row is configured on the account, the DP row's frozen rule body
+    (rule, timeframe, params) is the base's (it decides on the base's candidates), and a family has one sender per
+    rank. Raises ValueError."""
     by_id = {a.arm_id: a for a in arms}
     for a in arms:
         if a.spec.deep_policy and not a.spec.base_arm:
             raise ValueError(f"{a.arm_id}: a deep_policy arm names its base_arm (rl-v1 card 7)")
-        base = by_id.get(a.spec.base_arm or "")
-        if a.spec.base_arm is not None and (a.spec.base_arm == a.arm_id or (base is not None and rank(base) > 0)):
+        if a.spec.base_arm is None:
+            continue
+        base = by_id.get(a.spec.base_arm)
+        if a.spec.base_arm == a.arm_id or (base is not None and rank(base) > 0):
             raise ValueError(f"{a.arm_id}: base_arm {a.spec.base_arm!r} is not a base row")
+        if base is None:
+            raise ValueError(f"{a.arm_id}: its base_arm {a.spec.base_arm!r} is not configured on this account")
+        if (a.spec.rule, a.spec.timeframe, a.spec.params) != (base.spec.rule, base.spec.timeframe, base.spec.params):
+            raise ValueError(f"{a.arm_id}: its rule body (rule, timeframe, params) differs from its base {base.arm_id}")
+    for base_id in {base_of(a) for a in arms}:
+        ranks = [rank(a) for a in members(by_id, base_id)]
+        if len(ranks) != len(set(ranks)):
+            raise ValueError(f"family {base_id}: two senders of one rank {sorted(ranks)} (one base, DP, RL each)")
 
 
 def _candidate_close(arm: Arm, s: Pending) -> Any:
@@ -239,12 +252,13 @@ def candidate_key(eng: Engine, arm: Arm, s: Pending) -> CandidateKey:
                         decision_ns=int(epoch_ns(close)[0]), side=int(s.side))
 
 
-def note_decision(ex: Exploration, key: CandidateKey, arm_id: str, p_send: float) -> None:
-    """A sender's decision on the candidate, as its logged propensity of sending (`exploration.candidate`). Held on the
-    Exploration as long as the queue it orders (both in memory: a restart loses them together; the claim is what
-    outlives it), forgotten DECIDED_KEEP_S after the decision close."""
+def note_decision(ex: Exploration, key: CandidateKey, arm_id: str, p_send: float, *, sent: bool) -> None:
+    """A sender's decision on the candidate: its logged propensity of sending (`exploration.candidate`) and whether it
+    sent (a `duplicate`, sent before, is a send). Held on the Exploration as long as the queue it orders (both in
+    memory: a restart loses them together; the claim is what outlives it), forgotten DECIDED_KEEP_S after the decision
+    close."""
     book = ex.family_decided
-    book.setdefault(key, {})[arm_id] = float(p_send)
+    book.setdefault(key, {})[arm_id] = (float(p_send), bool(sent))
     cut = key.decision_ns - DECIDED_KEEP_S * 1_000_000_000
     for k in [k for k in book if k.decision_ns < cut]:
         del book[k]
@@ -254,7 +268,9 @@ def higher_refusal(ex: Exploration, arm: Arm, key: CandidateKey) -> tuple[str | 
     """Card 7: "A sender decides only after every higher sender on that candidate has recorded its decision in the
     same pass; a higher sender whose decision is missing or unknown counts as sending -> lower sender refused (fail
     closed)": (refusal or None, the product over higher senders of P(no send|x) from their logged propensities). A
-    higher member whose rule does not run (`exploration.silent`, deregistered) can send nothing and is passed over."""
+    higher sender that sent refuses the lower one `candidate_claimed:<it>` without reading the claim (its order may
+    predate the claim table). A higher member whose rule does not run (`exploration.silent`, deregistered) can send
+    nothing and is passed over; any claim it wrote is still read by the caller."""
     from goldbot.engine.exploration import silent
     seen = ex.family_decided.get(key, {})
     p_none = 1.0
@@ -265,7 +281,10 @@ def higher_refusal(ex: Exploration, arm: Arm, key: CandidateKey) -> tuple[str | 
             if silent(ex, h.arm_id) or h.arm_id in ex.deregistered:
                 continue
             return UNDECIDED + h.arm_id, 0.0
-        p_none *= max(0.0, 1.0 - seen[h.arm_id])
+        p_send, sent = seen[h.arm_id]
+        p_none *= max(0.0, 1.0 - p_send)
+        if sent:
+            return CLAIMED + h.arm_id, p_none
     return None, p_none
 
 

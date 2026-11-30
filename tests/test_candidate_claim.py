@@ -47,6 +47,13 @@ def _dp(base: str = BASE, arm_id: str = DP) -> Arm:
     return arm.model_copy(update={"spec": arm.spec.model_copy(update={"deep_policy": True, "base_arm": base})})
 
 
+def _retired(arm_id: str) -> Arm:
+    """A base row retired on its spec row: configured (its positions keep every exit), its rule silent."""
+    arm = _learn(arm_id)
+    return arm.model_copy(update={"spec": arm.spec.model_copy(update={"retired_day": "2025-03-02",
+                                                                      "retired_rule": "test retirement"})})
+
+
 def _members_sent(eng: Any) -> list[str]:
     return [d["arm"] for d in _sent(eng) if not d["arm"].startswith("C")]
 
@@ -121,6 +128,18 @@ def test_a_refused_dp_row_logs_its_own_propensity_times_the_chance_the_base_sent
     assert taken == 0 and mu == pytest.approx(0.9)
 
 
+def test_a_sent_dp_row_logs_its_own_propensity_times_the_chance_the_base_sent_nothing(tmp_path, monkeypatch):
+    """prereg-amendment-2026-12-01: "DP therefore sends only on candidates its base did not send; its logged propensity
+    is mu_DP x the product over higher senders of (1 - their logged propensity)": the base row was rejected with an
+    explore chance of 0.1 and not drawn, the DP row kept it (mu_DP 1.0) and sent, logged 0.9."""
+    monkeypatch.setattr(shadow_scoring, "gate", _gate_for(BASE, REJECTED))
+    eng, pb = _dp_engine(tmp_path, [_learn(BASE), _dp()], heads=_Heads(KEEP))
+    _passes(eng, pb, CLOSE)
+    assert _members_sent(eng) == [DP]
+    [(taken, mu)] = _obs_mu(tmp_path, DP)
+    assert taken == 1 and mu == pytest.approx(0.9)
+
+
 def test_the_dp_row_waits_while_its_base_row_is_still_queued_and_decides_after_it(tmp_path, monkeypatch):
     """A sender decides only after every higher sender on that candidate has recorded its decision: while the base
     row's signal waits (here for its gate's vector) the DP row's waits with it, and neither is sent."""
@@ -147,6 +166,92 @@ def test_a_higher_sender_with_no_recorded_decision_counts_as_sending(tmp_path, m
     _passes(eng, pb, CLOSE)
     assert _refused(eng, DP) == ["candidate_higher_undecided:" + BASE]
     assert _obs_mu(tmp_path, DP) == [(0, 0.0)] and not _members_sent(eng)
+
+
+def test_a_higher_sender_whose_order_was_already_sent_refuses_the_lower_one_as_claimed(tmp_path):
+    """Trading-safety follow-up: the base row's candidate is a `duplicate` (its order id was sent before, e.g. before
+    a restart), so `_enter` records no candidate row for it, but its decision is recorded as sent: the DP row is
+    refused `candidate_claimed:L1` even with no claim row, never `candidate_higher_undecided` and never sent."""
+    first, pb = _dp_engine(tmp_path / "first", [_learn(BASE), _dp()], heads=_Heads(KEEP))
+    _passes(first, pb, CLOSE)
+    assert _members_sent(first) == [BASE]
+    eng, pb2 = _dp_engine(tmp_path / "second", [_learn(BASE), _dp()], heads=_Heads(KEEP))
+    eng.sent_ids |= {d["proposal"] for d in _sent(first) if d["arm"] == BASE}
+    _passes(eng, pb2, CLOSE)
+    assert _members_sent(eng) == [] and _refused(eng, DP) == ["candidate_claimed:" + BASE], eng.decisions
+
+
+def test_a_row_with_base_arm_always_claims_whether_or_not_its_family_is_complete(tmp_path, monkeypatch):
+    """Trading-safety L1: a row naming a base_arm claims its candidate on every send, even when the family is not
+    complete on the host at that moment (here `in_family` says no)."""
+    monkeypatch.setattr(exit_policy, "in_family", lambda ex, arm: False)
+    eng, pb = _dp_engine(tmp_path, [_retired(BASE), _dp()], heads=_Heads(KEEP))
+    _passes(eng, pb, CLOSE)
+    assert _members_sent(eng) == [DP]
+    assert [c[-1] for c in _claims(tmp_path)] == [DP]
+
+
+def test_a_decision_note_that_fails_never_stops_the_candidate_record(tmp_path, monkeypatch, caplog):
+    """Trading-safety L2: noting a family decision runs inside `candidate()`'s guard: a failure is logged and the
+    candidate row is still written (the lower sender then finds the decision missing: refused, fail closed)."""
+    def broken(*a: Any, **k: Any) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(exit_policy, "note_decision", broken)
+    eng, pb = _dp_engine(tmp_path, [_learn(BASE), _dp()], heads=_Heads(KEEP))
+    _passes(eng, pb, CLOSE)
+    assert _members_sent(eng) == [BASE]
+    assert [t for t, _ in _obs_mu(tmp_path, BASE)] == [1]
+    assert _refused(eng, DP) == ["candidate_higher_undecided:" + BASE]
+    assert "family decision" in caplog.text
+
+
+def test_claim_write_failure_sends_nothing(tmp_path, monkeypatch):
+    """Trading-safety L3: the claim cannot be written (a locked or broken aux.db): the sender is refused
+    `candidate_claim_unreadable` after the gate and before the send; no order goes out on the candidate."""
+    def locked(*a: Any, **k: Any) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(exit_policy, "claim", locked)
+    eng, pb = _dp_engine(tmp_path, [_learn(BASE), _dp()], heads=_Heads(KEEP))
+    _passes(eng, pb, CLOSE)
+    assert _members_sent(eng) == [] and not [p for p, t in eng.open.items() if not t.agent_id.endswith(
+        ("CL1", "CL1DP", "CL1V4"))], eng.decisions
+    assert _refused(eng, BASE) == ["candidate_claim_unreadable"] == _refused(eng, DP)
+
+
+def test_claim_race_after_gate_sends_nothing(tmp_path):
+    """Trading-safety L3: another sender claims the candidate between the claim read (before the RiskGate) and the
+    claim write (after it): the insert fails on the key, the sender is refused `candidate_claimed:<holder>` and
+    nothing is sent; the lower sender then finds the claim and is refused too."""
+    eng, pb = _dp_engine(tmp_path, [_learn(BASE), _dp()], heads=_Heads(KEEP))
+    ex = eng.exploration
+    assert ex is not None
+    check = eng.gate.check
+
+    def racing(intent: Any, *a: Any, **k: Any) -> Any:
+        gd = check(intent, *a, **k)
+        if intent.arm_id == BASE:
+            s = Pending(arm_id=BASE, side=1, bar_ts=CLOSE, stop_usd=5.0, target_usd=10.0, hold_bars=5)
+            exit_policy.claim(ex.db, exit_policy.candidate_key(eng, ex.arms[BASE], s), "RACER", "racer-cid")
+        return gd
+
+    eng.gate.check = racing
+    _passes(eng, pb, CLOSE)
+    assert _members_sent(eng) == [], eng.decisions
+    assert _refused(eng, BASE) == ["candidate_claimed:RACER"] == _refused(eng, DP)
+
+
+def test_retired_base_passed_over_claim_still_checked(tmp_path):
+    """Trading-safety L3: a retired (silent) base row decides nothing and is passed over, so the DP row is not refused
+    `candidate_higher_undecided`; a claim the base wrote before it retired still refuses the DP row."""
+    eng, pb = _dp_engine(tmp_path, [_retired(BASE), _dp()], heads=_Heads(KEEP))
+    ex = eng.exploration
+    assert ex is not None
+    s = Pending(arm_id=DP, side=1, bar_ts=CLOSE, stop_usd=5.0, target_usd=10.0, hold_bars=5)
+    exit_policy.claim(ex.db, exit_policy.candidate_key(eng, ex.arms[DP], s), BASE, "before-retirement")
+    _passes(eng, pb, CLOSE)
+    assert _members_sent(eng) == [] and _refused(eng, DP) == ["candidate_claimed:" + BASE], eng.decisions
 
 
 # ---------------------------------------------------------------------------------------------- restart
@@ -204,8 +309,8 @@ def test_family_runaway_room_unlimited_demo(tmp_path, monkeypatch):
     _passes(eng, pb, CLOSE)
     assert _refused(eng, DP) == ["family_runaway"], eng.decisions
     assert _members_sent(eng) == []
-    # control: the same DP order with no base row configured (no family) fits its own arm room and is sent
-    eng2, pb2 = _dp_engine(tmp_path / "alone", [_dp()], heads=_Heads(KEEP))
+    # control: the same DP order with its base row retired (silent, nothing open) fits the family room and is sent
+    eng2, pb2 = _dp_engine(tmp_path / "alone", [_retired(BASE), _dp()], heads=_Heads(KEEP))
     eng2.gate.limits = eng2.gate.limits.model_copy(update={"demo_unlimited": True})
     _passes(eng2, pb2, CLOSE)
     assert _members_sent(eng2) == [DP], eng2.decisions
@@ -280,6 +385,33 @@ def test_a_dp_row_without_base_arm_is_refused_at_load():
     with pytest.raises(ValidationError, match="base_arm"):
         ExplorationConfig(enabled=True, pots={"intraday": Pot(gbp=48, max_open=8)},
                           arms=(_learn(BASE), _dp(), _dp(base=DP, arm_id="L2DP")))
+
+
+def _config(*arm_list: Arm) -> ExplorationConfig:
+    return ExplorationConfig(enabled=True, pots={"intraday": Pot(gbp=48, max_open=8)}, arms=arm_list)
+
+
+def test_a_dp_row_whose_base_is_not_configured_on_the_account_is_refused_at_load():
+    """Trading-safety M3: a DP row without its base row on the account would be a sender with no higher sender."""
+    with pytest.raises(ValidationError, match="not configured"):
+        _config(_dp())
+    assert _config(_learn(BASE), _dp()).arms[1].arm_id == DP
+
+
+def test_a_dp_row_whose_rule_timeframe_or_params_differ_from_its_base_is_refused_at_load():
+    """Trading-safety M3: the DP row decides on its base row's candidates, so its frozen rule body is the base's."""
+    for change in ({"rule": tl.SHORT}, {"timeframe": "1h"}, {"params": {"stop_usd": 6.0, "target_r": 2.0,
+                                                                        "hold_bars": 4}}):
+        dp = _dp()
+        dp = dp.model_copy(update={"spec": dp.spec.model_copy(update=change)})
+        with pytest.raises(ValidationError, match="rule body"):
+            _config(_learn(BASE), dp)
+
+
+def test_two_dp_rows_on_one_base_are_refused_at_load():
+    """Trading-safety M3: one sender per rank in a family (base, DP, RL), or the fixed order is ambiguous."""
+    with pytest.raises(ValidationError, match="rank"):
+        _config(_learn(BASE), _dp(), _dp(arm_id="L2DP"))
 
 
 # ---------------------------------------------------------------------------------------------- exits
