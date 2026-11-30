@@ -6423,7 +6423,7 @@
    }
   }
  },
- "built_utc": "2026-11-29 16:40:12.751596+00:00",
+ "built_utc": "2026-11-30 03:42:54.290095+00:00",
  "candidate_bars": {
   "brokers": {
    "icm": {
@@ -7428,6 +7428,8 @@
  },
  "card": "sr-v4 rev 3 (CARD_C, core-12 then the rest of P30)",
  "feature_version": "f-2c6ea5635b",
+ "git_dirty": false,
+ "git_head": "5cfc507f3e8f54a4b7d59543a4b2810c19626735",
  "parity": {
   "RBR15": true,
   "S1A": true,

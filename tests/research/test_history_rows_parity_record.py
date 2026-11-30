@@ -112,13 +112,17 @@ def test_vol_matched_history_stop_is_in_live_atr_units():
     loader refuses it (fail closed, never loosened). Z1P (0.257 on the first record) is dropped at 0 K (ruling 1)."""
     rec = json.loads((RECORD.parent / "volmatch-2026-11-29.json").read_text())
     assert rec["l_ref"] == HR.L_REF and rec["max_rel_diff"] == HR.VOLMATCH_MAX == 0.25
-    assert set(rec["arms"]) == set(HR.CARD_C) and len(HR.CARD_C) == 8 and "Z1P" not in rec["arms"]
+    # ruling 1: Z1P stays on record (pass false, not a card arm; the loader never returns it)
+    assert set(rec["arms"]) == set(HR.CARD_C) | {"Z1P"} and len(HR.CARD_C) == 8 and "Z1P" not in HR.CARD_C
+    z1p = rec["arms"]["Z1P"]
+    assert z1p["pass"] is False and z1p["card_arm"] is False and z1p["rel_diff"] > 0.25
+    assert rec["arms"]["RBR15"]["pass"] is True and rec["arms"]["RBR15"]["atr_stop"] is True
     for arm, c in rec["arms"].items():
         assert c["history_n"] > 0 and c["live_n"] > 0, arm
         rel = abs(c["history_median"] - c["live_median"]) / c["live_median"]
         assert rel == pytest.approx(c["rel_diff"], rel=1e-12)
         assert c["pass"] is (rel <= 0.25), (arm, c)
-    assert {a for a, c in rec["arms"].items() if not c["pass"]} == RECORDED_FAILS
+    assert {a for a, c in rec["arms"].items() if not c["pass"] and a in HR.CARD_C} == RECORDED_FAILS
 
 
 def test_candidate_bar_parity_is_recorded_for_every_card_arm(report):
@@ -130,3 +134,11 @@ def test_candidate_bar_parity_is_recorded_for_every_card_arm(report):
         for arm, cell in cb["brokers"][broker].items():
             order = [c for c in report["arms"][arm]["order"] if c != "side"]
             assert set(cell["columns"]) == set(order), (broker, arm)
+
+
+@pytest.mark.parametrize("name", ["parity-2026-11-29.json", "oracle-2026-11-29.json", "volmatch-2026-11-29.json"])
+def test_every_record_names_a_clean_committed_head(name):
+    """Quant on #542: a record is reproducible from its git_head only when it was built from a clean tree (the script
+    refuses a dirty one); the 11-29 records were not."""
+    rec = json.loads((RECORD.parent / name).read_text())
+    assert len(rec["git_head"]) == 40 and rec["git_dirty"] is False
