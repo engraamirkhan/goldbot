@@ -544,7 +544,8 @@ after costs, in a new card, K +1.
 **Real money excluded in code.** The hook gates and samples only when `cfg.mode == "demo"` and `risk.gate.is_demo`
 holds at the signal. Config validation rejects `model_gate: true` on any non-demo account. Test: a non-demo account with
 `model_gate: true` never gates, never samples and never sends a `V4` arm, and a WARN is raised. (rev 7) sr-v4 gates
-only (icm-probe, RBR15) in `SR_V4_GATED`; every other account and arm is identical with the gate on or off.
+only (icm-probe, RBR15) in `SR_V4_GATED`; every other account and arm behaves identically with or without `sr-v4` in
+`GATE_SPECS` (ADR 0111 sr-v2 gating of other arms is unchanged).
 
 ## 9. K and dates
 
