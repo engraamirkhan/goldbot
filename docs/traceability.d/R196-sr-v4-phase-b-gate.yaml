@@ -1,0 +1,5 @@
+id: R196
+requirement: 'sr-v4 Phase B (prereg-2026-11-29-sr-v4-history-replay-filters.md rev 7-9, signed design 2026-11-30): RBR15 on icm-probe gated by v0, keep iff ĝ − cost(x) > 0 with the live cost(x); every missing or stale input, suspension or error refuses model_gate:stale (propensity 0, no draw, no RiskGate call); exits never gated; keep-rate ceiling and the H-v0 harm watch suspend (never demote); every failure mode visible in health'
+status: implemented (not deployed; RBR15 on icm-probe refuses every entry until register-serving and the first cost rows)
+code: goldbot/engine/shadow_scoring.py `v4_gate`, `SR_V4_GATED`; goldbot/engine/sr_v4_inputs.py; goldbot/db/sr_v4_tables.py; goldbot/ops/sr_v4_cost_inputs.py (slip/DTB3 writer, register-serving, health cost_feed_stale); goldbot/research/sr_v4_harm.py (H-v0 watch, OfflineScorer); goldbot/ops/checks/sr_v4_gate.py, sr_v4_harm.py; goldbot/config.py `SelfRetrainV4Settings.gated_accounts`
+test: tests/test_sr_v4_phase_b.py; tests/test_sr_v4_cost_inputs.py; tests/test_sr_v4_harm.py; tests/test_sr_v4_gate_health.py
