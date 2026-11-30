@@ -5,6 +5,87 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- 2026-11-30 G3 read kit (card prereg-2026-11-26-g3-read.md, due 2026-12-06; red-team 11-30 action 1; 0 K; card
+  signed by quant and evaluator 2026-11-30): `scripts/research/g3_read.py` on a backup-API copy of aux.db (the
+  source opened `mode=ro` only). `--counts` (the 12-13 dry run, the 01-10 eligibility snapshot, pre-flights):
+  per-arm counts against the route-A floors (100 arm candidates, 30 paired days) and the sr-v2 floors
+  (200/100/10/50), demo rows before 2026-10-01 per broker (must be 0), `--project` linear projections, and the
+  freeze fingerprint; prints only integers, flags and allowlisted strings (`assert_counts_only`). `--verdict`:
+  refused before 2027-01-15 12:00 UTC and when `state/g3_verdict.json` exists (created exclusively: the read is
+  once); after that any failure prints MAINTENANCE (exit 3 iff MAINTENANCE, 4 = adjudicate an active sr-v3 model,
+  2 = refused). Route A per the card from the closed set `config/research/g3_route_a.yaml` (empty: K 0); retired
+  after the close = in the Holm family at p = 1; insufficient decided from the snapshot before any row is read.
+  Route B re-derives the 01-10 sr-v2 run with the job's inputs, the ACTIVE set as it stood BEFORE the run and
+  `decide(serve=True)`; a stored ACTIVE row counts only if it reproduces, every recorded or configured broker's
+  latest run is ok with K rows written. sr-v3 counts only with a `--sr-v3` record meeting 12-06 / 12-18 / 12-20.
+- **G3 freeze step (evaluator, right after the 2027-01-10 run, before 2027-01-10 23:59 UTC):** (1) copy aux.db with
+  the SQLite backup API from a `mode=ro` connection (`g3_read.copy_ro`, which leaves the copy in rollback-journal
+  mode; `--preflight` refuses a WAL-mode freeze; the brain has no sqlite3 binary) to `/opt/goldbot/g3/aux-20270110.db`,
+  and the store the job read (`data_root`: the decisions journals and broker minutes) to `/opt/goldbot/g3/store/`;
+  `chmod -R a-w /opt/goldbot/g3`; (2) `sha256sum` the aux.db copy and a sorted `sha256sum` of every store file, and
+  record both on #34; (3) from a clean checkout (`--counts --db` refuses an unknown git head or uncommitted change in
+  goldbot/, config/, the script, uv.lock or pyproject.toml) run `uv run python scripts/research/g3_read.py --counts
+  --db /opt/goldbot/g3/aux-20270110.db --data-root /opt/goldbot/g3/store --json
+  docs/research/g3-snapshot-20270110.json` (cutoff defaults to the read's 2027-01-08 21:00), and commit that JSON
+  by 23:59 UTC in a commit whose parent is the snapshot's `git_head` and which changes nothing in goldbot/, config/,
+  the script, uv.lock or pyproject.toml; never edit it after; (4) last freeze step: `git worktree add <path> <that
+  commit>` and run `uv run python scripts/research/g3_read.py --preflight --db /opt/goldbot/g3/aux-20270110.db
+  --data-root /opt/goldbot/g3/store --snapshot docs/research/g3-snapshot-20270110.json` there (any time, no outcome,
+  exit 0 or 2); fix any refusal before 01-10 ends. The 12-13 dry run does steps 1-4 on a dry-run copy too.
+- **G3 read (2027-01-15 12:00 UTC):** in that same worktree, `uv run python scripts/research/g3_read.py --verdict
+  --state-dir /opt/goldbot/state --db /opt/goldbot/g3/aux-20270110.db --data-root /opt/goldbot/g3/store
+  --snapshot docs/research/g3-snapshot-20270110.json [--sr-v3 FILE]`. Refused (exit 2, nothing burnt) when the
+  state dir is missing, the fingerprint (script, self_retrain module, arm specs, named-controls source, aux.db copy)
+  differs, the copy is not a rollback-journal file at this schema, or goldbot/, config/, the script, uv.lock or
+  pyproject.toml differ from the snapshot's git head; a snapshot edited after the deadline fails route A. It writes
+  `{"in_progress": <utc>}` to `state/g3_verdict.json` first (a second run refuses while it is there), then the
+  verdict; an empty or invalid file reads MAINTENANCE. **A refusal on 01-15 is resolved the same day, or the
+  evaluator posts MAINTENANCE on #34 (G3-D: never postponed); the script sets no time limit.** The store has no hash
+  in the fingerprint: its #34 hash is the record.
+- 2026-11-30 run-job and honest learner checks (CTO red-team item 2, R196). `sudo systemctl start
+  --no-block goldbot-run-job@<job>` (oneshot unit, the scheduler's user, directory, environment and write paths, nice
+  10, OOMScoreAdjust 500; another
+  slot: the systemd-run line in RUNBOOK "Re-running a scheduled job") runs one scheduled job now through the
+  scheduler's run record and a per-job flock (state/.job-<fn>.lock) the service also takes. Refused (exit 2): a job off
+  the allowlist (tournament, saturday_retrain, research_director: population.json is held by the service;
+  recalibrate, drift_watch), --force-rerun of self_retrain/discovery_nightly/monthly_walkforward (no K row), root or a
+  user not owning state/aux.db, a directory without the scheduler's aux.db rows, any job lock held (the lock, not a
+  stale mid-run record; --concurrent never overrides it), 00:55-04:10 UTC (unless --concurrent), a time off schedule,
+  a future/older/succeeded slot. The scheduler saves only the jobs it changed (its heartbeat never overwrites a run-job
+  record), defers a job while its own lock is held and, while a run-job runs self_retrain, model_watch and
+  drift_watch (`CONFLICTS`, readers of what it rewrites, max_late >= 12 h; logged once per hold), and a lock it cannot
+  open WARNs once and shows as health `scheduler:lock`. The status document carries each job's lock key; goldbot-deploy
+  treats a "running" record whose lock file exists and is free as stale ("stale run record: <job>", deploy goes on). goldbot-deploy waits while a run-job unit is active or a job lock is
+  held (checked again after the scheduler stops), never lists `goldbot-run-job@*` (a failed one stays loaded and
+  "static" passed is-enabled: the next deploy re-ran it synchronously), never restarts a oneshot, and with
+  --interrupt-jobs stops every run-job first. Clear a failed run: `systemctl reset-failed 'goldbot-run-job@*'`. Health: learning:exploration_weights is judged against nightly_costs (its writer, Mon-Fri 23:10)
+  and every learner's clock counts from its job's slots (no Monday "2.1 d" WARN; a long weekend never FAILs a weekday
+  job; weekly jobs still FAIL 48 h after due); watch:drift_watch WARNs "blind: PSI not computed for <model>".
+  Install the new unit on the brain (`install -m 644 goldbot/ops/linux/systemd/goldbot-run-job@.service
+  /etc/systemd/system/ && systemctl daemon-reload`) before first use: brain_bootstrap installs it on a new brain only.
+- sr-v4 `--live-costs` builder (card rev 5 §2, quant rulings 1 and 8 on #555): `scripts/research/sr_v4_train.py live-slip-export` (brain, read-only: the r2 labeller's own leg table, `exploration_data.replay_costs_v2`, per parity broker x session day of 2026-10-01..11-06 from fills before that day, holdout legs cut; DTB3 from 2026-10-01 via FRED's public CSV) -> `live-rows` (Mac: each card arm's rule on each broker M1 store, candparity's code path now shared as `sr_v4_live.broker_candidates`; quote via `sr_v4.decision_quotes`, stale refused and counted; DTB3 dated at the session start like the history labels; per-leg slip = (entry + dearest exit leg) / 2 of the cell) -> `live-costs` (Mac: refuses unless `--k-booked` names booked rows, like `fit`, because v0's night_share reads label_exit_utc; night_share through `arm_rows` + `v0_night_share`, the one path `fit` also runs, so the fit's check_live_costs holds to 1e-12). Brokers: pooled over the brokers where the arm's parity passes (the card prices live references at both brokers and serves v0 at each passing broker), icm fallback; flagged for the quant with the per-leg slip rule. Runbook: `docs/research/sr-v4-live-costs.md`. No document has been built yet: K is not booked. Review round on #570: aux.db read through a `mode=ro` URI into a temp copy (a missing aux.db refuses and creates nothing); holdout legs cut before the stop legs, leg bars from 2026-10-01; DTB3 values dated in the holdout cut by either route; the document records the pooled and the icm-only median per arm; `--rows-dir` required on `live-costs`, default build hr-rows-1130; broker, candidate, per-leg slip and max_hold_s rules written into the prereg rev 6 block (0 K). Live max_hold_s stays (max_bars + 1) x tf through one function `engine_hold_s` shared with the rows builder: every pinned row (f025cff1) carries that span, so `horizon_seconds` (quant F1) would price live nights over a longer window than v0's night_share; returned to the quant with the evidence.
+- 2026-11-30 sr-v4 prereg rev 6 (0 K text amendment, ADR 0114; clears the evaluator's booking blocker):
+  `docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md`. Z1P dropped at 0 K (vol-match rel_diff 0.2575 >
+  0.25, `history-replay/volmatch-2026-11-29.json`, quant ruling 1 on #542); **K 8** (Z2P, Z9D, Z10D, Z5P, Z3D, S1B,
+  S1A, RBR15), e-BH/Holm family 8; RBR15 rule per quant ruling 2 (k computed, ATR stop not scaled, dollar band edges
+  and costs × k, gated at 0.25, passes 0.0535); 4h excluded (90,000-min engine memory < 480-bar tsmom horizon, parity
+  0/39); process deviation recorded (rows built before K; no label statistic computed); fit inputs of record: rows
+  sha f025cff1..., feature version f-2c6ea5635b, tiers r11-v2.1, the three history-replay records. `--live-costs`
+  is built after K is booked. Next: evaluator books K 8, then the fit.
+- 2026-11-30 sr-v4 prereg rev 7 (0 K, serving only, label-blind; quant ruling with trading-safety co-sign on the
+  Phase B design): `docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md`. §6 premise corrected: RBR15 was
+  back on `control_mode: broker` on icm-probe under ADR 0095, so Phase B gates RBR15 itself on icm-probe (no RBR15V4
+  row); sr-v4 is the exclusive gate there (`SR_V4_GATED`, `GATE_SPECS = {sr-v2, sr-v4}`), fail closed incl. missing
+  or stale cost inputs; cohort caps after the gate (`cap_refused` out of P4); icm-demo step lapses; keep-share
+  ceiling for floor-exempt arms (K5); live cost inputs recorded per candidate; H-v0 operational spec writes a
+  persisted `gate_suspended` row. Only v0 serves. No fit, keep rule, evidence population, family or reading rule
+  changed; no trial, no registry write. Expected: RBR15 entries fall to the 10 % explore sample; K3 futility
+  2027-06-30 is the likely end. Next: Phase B hook implementation lanes.
+- 2026-11-30 sr-v4 prereg rev 8 (0 K, label-blind; quant ruling on #572): the rev 7 item (9) H-v0 spec failed its
+  own power gate, so the harm watch steps per candidate row (X_s = d_s/10, predictable plug-in empirical-Bernstein
+  e-process, α 0.05, fire at M_s ≥ 20, one persisted `gate_suspended` row). Acceptance sims add the measured RBR15
+  OOF dependence (ICC 0.03 at 22/day, DEFF ≈ 1.63); any failure blocks Phase B. Rev 7 item (9) kept as history,
+  marked superseded.
 - 2026-11-29 Demo learning reaches decisions (ADR 0111; owner 2026-11-25 "models serve and gate on demo as soon as
   fitted, 10 % explore, auto-rollback on harm"). The ADR 0101 demo gate is ON: `shadow_scoring.GATE_SPECS = {sr-v2}`
   and `model_gate: true` on icm-demo, icm-probe and vantage-demo (`load_accounts` now reads the flag), so a fitted
@@ -22,7 +103,7 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   (settings). Today the gate can act on RBR15 (icm-probe cohort) only; Thompson changes no entry while `pot_budgets:
   false` (ADR 0111 Consequences). Rollback: `model_gate: false` per account + restart; allocator `equal`.
 - 2026-11-29 dp-v1 serving guarantees G1-G8 (prereg-2026-11-29-deep-policy.md section 9a, trading-safety on #541;
-  TRACEABILITY R194). Safety plumbing only, OFF: no account sets `deep_policy`, no arm row is a DP arm and no head is
+  TRACEABILITY R197). Safety plumbing only, OFF: no account sets `deep_policy`, no arm row is a DP arm and no head is
   served (`Exploration.dp_heads` None), so nothing changes in any order today. What a future DP arm passes through:
   - G1 `Intent.size_scale` (never `multiplier`): the RiskGate finite-checks it (non-finite: f = 1, noted), clamps it
     to [0.25, 1] (`sizing.SIZE_SCALE_MIN`, `clamp_size_scale`), applies it after `effective_risk` as
@@ -40,6 +121,29 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
     G7 DP rows are `role: learning`, never cohort (load + send). G8 template 0 until `exit_policy.XL_SIGNED_FOR_DP`.
   Left to the serving / xl-v1 lanes: the heads object and artifact format, registering `<ARM>DP` rows, xl-v1's
   template draw (must call `feasible` and `recheck`), flipping XL_SIGNED_FOR_DP after trading-safety re-verifies.
+- 2026-11-29 dp-v1 encoder `seq1-emb-v2` (card prereg-2026-11-29-deep-policy.md rev 2 steps 2a/2b, ADR 0113 C1/C2;
+  outcome-free, 0 K): `goldbot/research/seq1_emb_v2.py` (the seq1-v1 trunk with 1m-1d tf channels, 2h refused, 1w in
+  the 1d channel; gold + FX10 at every tf on A months and the B members at 1d/1w, from raw 1m minutes cut lazily;
+  `CorpusWindowBreach` for any minute or bar outside 2003-05 / 2010-17, so test_old, 2006-01 and 2018-01..2026-09
+  always raise; per-fold cutoff y-01-01 minus max(1d view span + 5 d hold, xl-v1 2H) = 97.6 d; three views and a
+  label-free 24-PC `PcaArtifact`; epoch checkpoints that resume to the same bytes; free-disk pause under 15 GiB; CPU,
+  at most 8 threads), `goldbot/research/seq1_np.py` (torch-free float64 forward; `load_or_off` turns DP off on a
+  missing or sha-mismatched artifact) and `scripts/research/train_seq1_emb_v2.py` (`--dry-run`, `--smoke`,
+  `--record`; refuses alongside a running ci_local and runs under caffeinate). Smoke (gold, EURUSD, XAGUSD; 2004-05 and
+  2010-11; fold 2011; 20k windows; 2 epochs; 2 threads under load): pretext loss fit 0.833, validation 0.877, out of
+  fold 0.892 against fit-mean 0.958 and zero 1.993; numpy against torch max |diff| 7.3e-7 on 2,000 real decisions
+  (bar 2e-6); truncation at the decision (500 per tf from 1m to 4h, all 224 1d and 37 1w in 2011) and in trade (500
+  each at 1m, 5m and 15m), 0 mismatches. The recorded fits (step 3) have NOT run. The aarch64 parity is the serving
+  PR's PRC.
+  Review fixes before step 3 (quant SIGN with conditions and code review SIGN on #556): the seeds are the card's
+  (`run_manifest.CARD_SEEDS["seq1-emb-v2"]`; v0 records all five and a fold only the first; refused on record, load and
+  rebuild, and by the trainer); the validation split is the latest 20 % of windows by time (0 K line in dp-v1 §11
+  `ENC_TRUNK`), with each fold's validation range and count per tf in `summary.json`; a recorded fit fails if numpy
+  parity exceeds 2e-6; ci_local is detected through any wrapper and re-checked every epoch; the counts cache is keyed
+  on the member set, years and tiers sha; native 1w is refused (corpus-only, so the 97.6 d embargo covers every view);
+  and a committed torch fixture (`tests/research/fixtures/seq1_np`, `scripts/research/make_seq1_np_fixture.py`) gives CI
+  a torch-free parity test.
+- sr-v4 trainer and Phase A shadow scoring (H-108; card `docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md` rev 3 + the 2026-11-29 confirm-untestable amendment). `goldbot/research/sr_v4.py` + `scripts/research/sr_v4_train.py fit|register`: K booked first (`fit` refuses without `--k-booked`, checked against the registry for every arm before any row is read), learn seal raised (2010-17, horizon end included), rows only through `history_rows.load_history_rows` (PR #542), final order = `history_rows.arm_order` cross-checked, r11 C/F/P tier drop, decision-time cost(x) (quoted spread + 2 x slippage prior + commission + expected swap paid, no realised leg), ridge `fit_offset` at λ 540 with Σw = n_eff, keep iff ĝ − cost(x) > 0 (no threshold, no map), OOF 2014-17 purged + embargoed, leak suite (truncation invariance, +0.05 R canary, day-block shuffle) before any OOF statistic, the section 5 verdicts, v0 exported as a LogitModel on INPUTS with tau 1.0 (keeps nothing under the sr-v2 rule: fail closed). Settings block `research.self_retrain_v4` (model constants frozen to the card, thresholds tighten-only). `shadow_scoring.SCORED_SPECS` = {sr-v2, sr-v4}: sr-v4 is scored, never gated (GATE_SPECS unchanged); `meta_p` keeps the gating spec's score. Card rev 4 (#545): cost(x) scales the slippage prior and commission by each row's k (`vol_k`; spread quoted, swap dated on the price); HARMFUL also at the arm's live median cost(x) in R (`--live-costs`, either upper bound < 0); Spread_R per year reported; the fit refuses rows that are not the pinned rev-4 build (`--expected-sha`, cost model not `hr-r2-prior-v1`, parity feature version, replay r2; quant M2 on #542), RBR15 rows with k ≠ 1 and all-k = 1 literal-$ rows of a `stop_usd` arm (the sensitivity, never selected). Review round on #555 (trading-safety, code, quant 7255152608): SERVE_TAU 2.0 and `shadow_scoring.GATE_HOOK_PENDING` (sr-v4 never gates before Phase B even if listed); drift reads an sr-v4 model against its first 28 live days (`reference` live_era / none, never a silent empty reference); `register` skips what is registered and needs the code-oracle record naming the rows sha and the engine feature version; tier months are session months; the cost model is exactly `hr-r2-vm-v2`; history cost(x) uses rev 5's spread term k·s_REF·spread_dec/S60 (s_REF from the rows manifest) and §5 reads net_eq; live cost(x) is k = 1, the quoted spread and max(0.15, measured per-leg ub95) with v0's night_share, `--live-costs` sha-pinned to the 2026-10-01..11-06 window; quotes older than 5 min are refused; HARMFUL at live cost uses the live keep; the leak suite adds the planted 0.52-AUC leak (min detectable AUC reported, truncation binding where 0.52 is inside it) and the ±1-bar feature shift. Quant review of #542 (7256401145): Z1P dropped at 0 K (8 arms, K 8); k for every arm (RBR15's box stop unscaled, its costs and band scaled; an all-k = 1 build refused for any arm); `net_eq` accepts any finite `spread_paid_usd` (the path residual against mid); `check_oracle` reads the shared contract (rows_sha256, rows_feature_version, the engine's feature_version, timeframes[tf].pass); the CLI loads through #542's pinned `expected_sha` and `--volmatch`. No fit has been run and no label read: before the first fit the evaluator books K 9 on the brain (config {"spec": "sr-v4", "arm": <arm>}) and the tiers file for the rows' source is named.
 - 2026-11-28 SEQ-1 / RL-X1 on the frozen exits and cost of record (PR #489 after D-3 / D-4 merged):
   `learn_labels.load_learn` reads only rows stamped with the D-4 exit freeze xt-v1 (`NotExitFreeze` otherwise) and
   `xt_keys` resolves the one xt-v1 partition per learn year; with `costs` (`sr_v3_store.cost_table(manifest)`) every

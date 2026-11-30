@@ -91,7 +91,7 @@ def test_the_icm_demo_tunnel_is_untouched():
 
 def test_the_brain_installs_the_template_without_enabling_it():
     s = (LINUX / "brain_bootstrap.sh").read_text()
-    assert re.search(r"^for u in .* bridge-tunnel bridge-tunnel@; do install", s, re.M)
+    assert re.search(r"^for u in .* bridge-tunnel bridge-tunnel@( run-job@)?; do install", s, re.M)
     code = "\n".join(x for x in s.splitlines() if not x.lstrip().startswith("#"))
     assert "goldbot-bridge-tunnel@" not in code
 

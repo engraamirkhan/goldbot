@@ -356,6 +356,34 @@ research:
                                      #   active, GATES its arm's entries: drop only, 10 % explore sample with its
                                      #   propensity, before the RiskGate (engine/shadow_scoring.py; owner 2026-11-25);
                                      #   model_watch demotes a filter on forward harm (self_retrain.watch_served)
+  self_retrain_v4:                   # sr-v4 per-arm filters on history replay (research/sr_v4.py, scripts/research/
+                                     #   sr_v4_train.py; docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md
+                                     #   section 10). capacity..live_upweight_half_life_weeks are the card's frozen model:
+                                     #   any other value fails at load (a change is a new SPEC_VERSION and new K)
+    capacity: {Z2P: 7, Z9D: 6, Z10D: 6, Z5P: 6, Z3D: 5, S1B: 5, S1A: 3, RBR15: 2}   # c per arm (R3); Z1P dropped, K 8
+    embargo_days: {Z5P: 1, S1A: 2, Z9D: 3, Z10D: 3, Z3D: 3, Z2P: 4, S1B: 4, RBR15: 5}
+    oof_years: [2014, 2015, 2016, 2017]   # expanding yearly walk-forward inside learn 2010-17
+    lambda_rows: 540.0               # ridge prior in effective rows; no grid, no tuning
+    riley_per_param: 430.0
+    rho_u_day: {1m: 0.25, 5m: 0.25, 15m: 0.447}   # D-12-xt binding floored at rho_day_le_60m
+    clip_r: 10.0
+    live_upweight_half_life_weeks: 13.0
+    vol_match_sessions: 60           # rev 4 VOL_MATCH: k = median ATR14 (60 prior sessions) / L_REF[tf]; stop, target,
+    vol_match_atr_period: 14         #   slippage and commission x k; swap dated on the price
+    vol_match_structural_stop_arms: [RBR15]   # their stop is not multiplied; their costs and band are (k for every arm)
+    harmful_costs: [history, live_median]   # rev 4 HARMFUL_COSTS: Delta at both; HARMFUL if either upper bound < 0
+    sensitivity_selected: false      # rev 4 SENSITIVITY: the literal-$ rows are reported, never selected
+    explore_p: 0.10                  # tighten only (<= 0.10): model-rejected candidates still sent, logged propensity
+    alpha_harm: 0.05                 # tighten only (>= 0.05): the H-child / H-v0 harm sequences
+    q_ebh: 0.10                      # tighten only (<= 0.10): e-BH over all 9 registered arms (R6)
+    min_edge_r: 0.05                 # tighten only (>= 0.05)
+    min_fwd_days: 30                 # P1 floors, tighten only
+    min_fwd_candidates: 200
+    min_fwd_kept: 100
+    min_fwd_kept_days: 10
+    min_fwd_control: 50
+    boot: 10000                      # history read: day-block bootstrap draws (mean block 5 d, seed 20261129)
+    futility_date: 2027-06-30        # K3, never later
   lot_fit_equity: 1000               # H-27 lot-fit overlay (research/lot_fit.py, opt-in, reporting only): the account the
   lot_fit_acct_per_usd: 0.75         #   research sizes trades for, in its currency; GBP per USD (GBPUSD ~1.33), a research
                                      #   assumption (the engine reads the broker's figure). Trades the gate would refuse

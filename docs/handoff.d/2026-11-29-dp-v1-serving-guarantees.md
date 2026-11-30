@@ -1,5 +1,5 @@
 - 2026-11-29 dp-v1 serving guarantees G1-G8 (prereg-2026-11-29-deep-policy.md section 9a, trading-safety on #541;
-  TRACEABILITY R194). Safety plumbing only, OFF: no account sets `deep_policy`, no arm row is a DP arm and no head is
+  TRACEABILITY R197). Safety plumbing only, OFF: no account sets `deep_policy`, no arm row is a DP arm and no head is
   served (`Exploration.dp_heads` None), so nothing changes in any order today. What a future DP arm passes through:
   - G1 `Intent.size_scale` (never `multiplier`): the RiskGate finite-checks it (non-finite: f = 1, noted), clamps it
     to [0.25, 1] (`sizing.SIZE_SCALE_MIN`, `clamp_size_scale`), applies it after `effective_risk` as

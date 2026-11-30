@@ -121,6 +121,11 @@ REASONS: dict[str, Reason] = {
                                   f"{NOTHING}: the growth test's size bounds are applied by design.", "wait"),
     "exploration_arm_cap": _r("Exploration trade skipped: its stop would lose more than the arm's limit",
                               f"{NOTHING}: wide-stop entries are skipped by design.", "wait"),
+    # dp-v1 deep policy (prereg-2026-11-29-deep-policy.md section 9a): demo-only, and never sent with a wider stop
+    "deep_policy_not_demo": _r("Deep-policy trade refused: the account is not a demo account right now",
+                               f"{NOTHING}: the deep policy trades on demo only, refused here by design.", "wait"),
+    "stop_above_cap": _r("Deep-policy trade refused: its stop would be wider than the arm's stop limit",
+                         f"{NOTHING}: the trade falls back to the standard exit or is not sent, by design.", "wait"),
     "entry_reasons_missing": _r("Can't check whether new trades are allowed: this engine version doesn't report it",
                                 "Update the brain to the current version, then restart the engine.", "act", UPDATE),
     "owner_halt": _r("New entries halted by you or an approver",

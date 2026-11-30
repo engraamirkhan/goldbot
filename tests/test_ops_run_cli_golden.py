@@ -40,7 +40,7 @@ WRITE = os.environ.get("GOLDBOT_WRITE_RUN_GOLDEN") == "1"
 
 # subcommands whose --help only prints (argparse) or, for drift-review, only reads state/drift.json in the cwd
 HELP_COMMANDS = ("record-gate", "gates", "gate-evidence", "publish-costs", "restore", "setup", "preflight",
-                 "revoke-sessions", "owner-history", "health", "positions", "shadow-report", "fill-count", "broker-history-depth", "ruin", "m1-backfill", "findings", "monthly-report", "perf-report",
+                 "revoke-sessions", "owner-history", "health", "positions", "shadow-report", "fill-count", "broker-history-depth", "ruin", "m1-backfill", "findings", "run-job", "monthly-report", "perf-report",
                  "sizing-feasibility", "drift-review", "bridge-smoke", "tv-ideas", "ledger",
                  "daily-review", "repair-lost-record", "autodisc-register", "rollback-model")
 
@@ -77,6 +77,7 @@ DISPATCH: dict[str, list[str]] = {
     "ruin": ["ruin", "--trades-per-week", "5"],
     "m1-backfill": ["m1-backfill", "--all", "--days", "100"],
     "findings": ["findings", "--stored"],
+    "run-job": ["run-job", "self_retrain", "--slot", "2026-11-29T15:00:00Z"],
     "monthly-report": ["monthly-report", "--json"],
     "perf-report": ["perf-report", "--json"],
     "sizing-feasibility": ["sizing-feasibility", "--tiny-live"],
@@ -176,6 +177,7 @@ def _entry_functions() -> dict[tuple[str, int, str], str]:
         perf_report,
         preflight,
         repair_records,
+        run_job,
         setup_wizard,
         smoke,
     )
@@ -191,7 +193,7 @@ def _entry_functions() -> dict[tuple[str, int, str], str]:
                auth.revoke_sessions_cli, mailer.main, owner_history.main, health.main, ruin.main, monthly_report.main,
                perf_report.main, min_lot.main, smoke.main, tv_ideas.main, daily_review.main,
                repair_records.main, broker_depth.main, autodisc_register.main, observe.main,
-               model_registry.rollback_main):
+               model_registry.rollback_main, run_job.main):
         add(fn, f"{fn.__module__}:{fn.__qualname__}")
     return out
 
@@ -283,6 +285,7 @@ ONE_SHOT: dict[str, tuple[str, str]] = {
     "ruin": ("goldbot.research.ruin", "main"),
     "m1-backfill": ("goldbot.ops.m1_backfill", "main"),
     "findings": ("goldbot.ops.findings", "main"),
+    "run-job": ("goldbot.ops.run_job", "main"),
     "monthly-report": ("goldbot.ops.monthly_report", "main"),
     "perf-report": ("goldbot.ops.perf_report", "main"),
     "sizing-feasibility": ("goldbot.research.min_lot", "main"),

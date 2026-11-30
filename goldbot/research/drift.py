@@ -220,6 +220,9 @@ class ScoredModelDrift(Record):
     psi_score: float | None = None
     score_shift: bool = False             # the score PSI above psi_size_down: the model sees a different population
     notes: list[str] = Field(default_factory=list)
+    # what `n_ref` is: "training" (the model's own training-era candidates), "live_era" (a model trained off this
+    # host, sr-v4 on history replay: its first LIVE_REF_DAYS of live candidates) or "none" (PSI not computed)
+    reference: str = "training"
 
 
 def scored_model_drift(model_id: str, ref: pd.DataFrame, live: pd.DataFrame,
@@ -265,24 +268,41 @@ def _sr_rows(con: Any, broker: str, arm_id: str, nominal_from_ns: int, features:
     return pd.concat([head, vals], axis=1)
 
 
+LIVE_REF_DAYS = 28   # a model with no candidate on this host before its cutoff: its first 28 days live are the reference
+
+
 def self_retrain_drift(con: Any, s: Any, statuses: tuple[str, ...] = ("active", "shadow")) -> dict[str, dict[str, Any]]:
     """{model_version: ScoredModelDrift dump} for every self-retrain model in `statuses`, from an open aux.db
     connection (read-only is enough): training = the arm's admitted rows up to the model's cutoff (before the nominal
     audit, so a superset of what it trained on), live = after it. Reported (drift.json `self_retrain`, learning_kpis),
-    never sizing or halting: a filter is judged forward by its own demotion rule (research/self_retrain.py)."""
+    never sizing or halting: a filter is judged forward by its own demotion rule (research/self_retrain.py).
+    A model with no candidate on this host at or before its cutoff (sr-v4, trained on history replay off this host;
+    code review LOW 1 on #555) is read against its live era: reference = its candidates of the first LIVE_REF_DAYS
+    after activation, live = after that (`reference` "live_era": drift since its own start, not train/serve skew). When
+    PSI cannot be computed, `reference` is "none" and the note says why: listed, never silently covered."""
     from goldbot.research import self_retrain as sr
     from goldbot.research.self_retrain import LogitModel
     if not con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'self_retrain_models'").fetchone():
         return {}
     q = ", ".join("?" for _ in statuses)
-    got = con.execute(f"SELECT model_version, broker, arm_id, status, cutoff_ns, model FROM self_retrain_models "
-                      f"WHERE status IN ({q})", statuses).fetchall()
+    got = con.execute(f"SELECT model_version, broker, arm_id, status, cutoff_ns, activation_ns, model "
+                      f"FROM self_retrain_models WHERE status IN ({q})", statuses).fetchall()
     out: dict[str, dict[str, Any]] = {}
-    for version, broker, arm_id, status, cutoff_ns, text in got:
+    for version, broker, arm_id, status, cutoff_ns, activation_ns, text in got:
         rows = _sr_rows(con, broker, arm_id, int(sr.NOMINAL_FROM.value), sr.FEATURES)
         model = load_record_json(LogitModel, text, source="aux.db self_retrain_models")   # ADR 0010
         ref, live = rows[rows["decision_ns"] <= cutoff_ns], rows[rows["decision_ns"] > cutoff_ns]
+        reference, note = "training", None
+        if not len(ref):
+            split = int(activation_ns) + int(pd.Timedelta(days=LIVE_REF_DAYS).value)
+            ref, live = live[live["decision_ns"] <= split], live[live["decision_ns"] > split]
+            reference = "live_era"
+            note = (f"no candidate on this host before the data cutoff (trained off-host): reference = the first "
+                    f"{LIVE_REF_DAYS} days after activation; drift since its own start, not train/serve skew")
         d = scored_model_drift(str(version), sr.design(ref), sr.design(live), model.score, s)
+        d.reference = reference if (d.psi or d.psi_score is not None) else "none"
+        if note:
+            d.notes.insert(0, note)
         d.status = str(status)
         out[str(version)] = {"broker": broker, "arm_id": arm_id, **d.model_dump()}
     return out

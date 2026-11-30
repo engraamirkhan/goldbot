@@ -162,7 +162,7 @@ findings:
     severity: high
     due: 2026-11-27
     source: audit 2026-11-20 plan 3, research s.6
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-11-20, evidence: "TPC-1 (docs/research/prereg-2026-11-20-trend-pool-confirm.md): pre-registered pooled gold 1h/4h trend confirm against a drift-matched twin with a power gate; power 0.33 < 0.80 so not run (K +0); its 2018-25 excess over the drift control is -0.005 R (SE 0.031): the out-of-sample gross is gold drift, not timing. Line closed. Same day MIM-1 explore FAIL (trial 3446)"}}
 
   - id: RES-DISCOVERY-RULING
     title: Quant ruling on discovery running before its start condition, before the wet night's output is used
@@ -235,7 +235,7 @@ findings:
     severity: high
     due: 2026-11-27
     source: audit 2026-11-20 summary 8, SRE risk 2, engineering s.2
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-11-29, evidence: "goldbot/ops/linux/goldbot-deploy.sh (ADR 0094, tests/test_goldbot_deploy_sh.py): a deploy changing no BRIDGE_FILES_RE file restarts no bridge; one that does is refused Mon-Fri market hours with exit 75 unless --now. Observed in production: 2026-11-27 09:55 UTC deploy refused exit 75 on all three MT5 boxes; bridge restarts ran only with the market closed (2026-11-28 02:38, 2026-11-29 10:52 UTC)"}}
 
   - id: SRE-ALERT-NOISE
     title: Deploy-caused alerts muted during a deploy window; broker_bar_late no longer a standing warn

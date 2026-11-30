@@ -20,7 +20,8 @@
 # refused Mon-Fri MARKET_FROM_H..MARKET_TO_H UTC (exit 75, nothing changed) unless --now. A rollback is never held.
 # Brain: from the switch to MUTE_AFTER_S after the record, state/deploy_window.json tells health.py to hold
 # tick_errors and bridge_compat alerts the deploy's own restarts cause (a real fault still alerts once it outlasts it).
-#   --interrupt-jobs           deploy even while a scheduler job runs (that job's slot is not re-run)
+#   --interrupt-jobs           deploy even while a scheduler job runs (that job's slot is not re-run); stops every
+#                              goldbot-run-job@ unit first (its run is recorded as never finished)
 #
 # A forward deploy must be on main, a fast-forward of what runs, and must have passed CI (latest GitHub Actions runs
 # of backend + frontend). A rollback must be on main, an ancestor of what runs, and must have passed CI or have run
@@ -499,9 +500,11 @@ JOBS_PY=$(cat <<'PY'
 import json, re, sys
 from datetime import datetime
 try:
-    jobs = json.loads(sys.stdin.read()).get("jobs", {})
+    doc = json.loads(sys.stdin.read())
+    jobs, locks = doc.get("jobs", {}), doc.get("locks") or {}
 except (ValueError, AttributeError):
     sys.exit(0)
+ok = lambda x: re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", str(x)) is not None
 def later(a, b):
     try:
         return datetime.fromisoformat(str(a)) > datetime.fromisoformat(str(b))
@@ -509,16 +512,55 @@ def later(a, b):
         return str(a) > str(b)
 running = [n for n, s in jobs.items() if isinstance(s, dict) and s.get("last_started")
            and (not s.get("last_finished") or later(s["last_started"], s["last_finished"]))]
-print(",".join(n if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", str(n)) else "<job>" for n in running))
+for n in running:   # "<job> <lock key>" ("-": unknown, an older release's document)
+    k = locks.get(n) if isinstance(locks, dict) else None
+    print(n if ok(n) else "<job>", k if ok(n) and k is not None and ok(k) else "-")
 PY
 )
-running_jobs() {  # scheduler jobs mid-run: aux.db through the running code, else scheduler.json (as the service user)
-  as_owner bash -c 'cd -- "$1" && { "$2" -m goldbot.db scheduler-status --state-dir state 2>/dev/null \
-    || cat state/scheduler.json 2>/dev/null; }' _ "$ROOT" "$PY_BRAIN" | head -c 1048576 | python3 -I -c "$JOBS_PY" || true
+running_jobs() {  # scheduler jobs mid-run: aux.db through the running code, else scheduler.json (as the service user).
+  # A record that says running is busy while its state/.job-<lock>.lock is held, or when it cannot be judged (no lock
+  # key in the document, no lock file yet: an older release that takes no locks; no flock). Lock file there and free:
+  # the scheduler died mid-job and the kernel released the lock, so the record is stale (SRE round 2): not busy, said.
+  local pairs verdicts stale
+  pairs=$(as_owner bash -c 'cd -- "$1" && { "$2" -m goldbot.db scheduler-status --state-dir state 2>/dev/null \
+    || cat state/scheduler.json 2>/dev/null; }' _ "$ROOT" "$PY_BRAIN" | head -c 1048576 | python3 -I -c "$JOBS_PY" || true)
+  [ -n "$pairs" ] || return 0
+  verdicts=$(printf '%s\n' "$pairs" | as_owner bash -c 'cd -- "$1/state" 2>/dev/null && command -v flock >/dev/null \
+    || { while read -r n k; do echo "busy $n"; done; exit 0; }
+    while read -r n k; do
+      if [ "$k" != - ] && [ -f ".job-$k.lock" ] && flock -n ".job-$k.lock" true; then echo "stale $n"; else echo "busy $n"; fi
+    done' _ "$ROOT" | grep -E '^(busy|stale) [A-Za-z0-9_.<>-]{1,64}$' || true)
+  stale=$(sed -n 's/^stale //p' <<< "$verdicts" | paste -sd, -)
+  [ -z "$stale" ] || echo "stale run record: $stale (its lock is free: not running; the deploy goes on)" >&2
+  sed -n 's/^busy //p' <<< "$verdicts" | paste -sd, -
 }
 
-guard_scheduler() {  # brain: refuse while a job runs; stop the scheduler first, then check again
-  [ "$ROLE" = brain ] && [ "$INTERRUPT_JOBS" != 1 ] || return 0
+running_run_jobs() {  # run-job (goldbot/ops/run_job.py) runs: an activating or active goldbot-run-job@ unit, or a
+  # held state/.job-*.lock (the scheduler's own runs hold them too). The locks are tested as the service user, never
+  # root (flock -n fails on a lock another process holds); without util-linux flock only the units are read.
+  local units locks
+  units=$(systemctl list-units --type=service --state=activating,active --no-legend --plain 'goldbot-run-job@*' \
+    2>/dev/null | awk '{print $1}' | sed -e 's/^goldbot-run-job@//' -e 's/\.service$//' | paste -sd, - || true)
+  locks=$(as_owner bash -c 'cd -- "$1/state" 2>/dev/null && command -v flock >/dev/null || exit 0
+    for f in .job-*.lock; do [ -f "$f" ] || continue; flock -n "$f" true || echo "${f#.job-}"; done' _ "$ROOT" \
+    | sed 's/\.lock$//' | grep -E '^[A-Za-z0-9_.-]{1,64}$' | paste -sd, - || true)
+  echo "${units:+run-job $units}${units:+${locks:+; }}${locks:+job lock held: $locks}"
+}
+
+guard_scheduler() {  # brain: refuse while a job or a run-job runs; stop the scheduler first, then check again
+  [ "$ROLE" = brain ] || return 0
+  local busy; busy=$(running_run_jobs)
+  if [ "$INTERRUPT_JOBS" = 1 ]; then   # nothing that imports the repo may run through the checkout; services() skips them
+    if [ -n "$busy" ]; then
+      echo "--interrupt-jobs: stopping $busy (its record shows it never finished; start it again after the deploy)"
+      systemctl stop 'goldbot-run-job@*' || true
+    fi
+    return 0
+  fi
+  if [ -n "$busy" ]; then
+    [ -n "$MANUAL" ] || exit 0                         # keep the approval; apply once the run has finished
+    echo "$busy is running; deploy again after it finishes, or pass --interrupt-jobs"; exit 1
+  fi
   systemctl is-active --quiet goldbot-scheduler 2>/dev/null || return 0
   local jobs; jobs=$(running_jobs)
   if [ -n "$jobs" ]; then
@@ -527,23 +569,26 @@ guard_scheduler() {  # brain: refuse while a job runs; stop the scheduler first,
   fi
   systemctl stop goldbot-scheduler || true
   jobs=$(running_jobs)
-  if [ -n "$jobs" ]; then
+  busy=$(running_run_jobs)                            # a run-job started between the first look and the stop
+  if [ -n "$jobs" ] || [ -n "$busy" ]; then
     systemctl start goldbot-scheduler || true
     [ -n "$MANUAL" ] || exit 0
-    echo "scheduler job $jobs started while the scheduler was stopping; scheduler restarted, nothing else changed; try again later"
+    echo "${jobs:+scheduler job $jobs}${jobs:+${busy:+; }}$busy started while the scheduler was stopping; scheduler restarted, nothing else changed; try again later"
     exit 1
   fi
 }
 
 # ---------------------------------------------------------------- switch, check
-services() {
+services() {  # goldbot-run-job@ (a oneshot without [Install]: is-enabled says "static", a failed run stays loaded)
+  # is never a deploy's unit: a restart would run the job again and hold the deploy until it ends (SRE HIGH-1)
   if [ "$ROLE" = mt5 ]; then
     systemctl list-units --type=service --all --no-legend --plain 'goldbot-bridge@*' | awk '{print $1}'
   else
     systemctl list-units --type=service --all --no-legend --plain 'goldbot-*' | awk '{print $1}' \
-      | grep -v -e '^goldbot-deploy' -e '^goldbot-bridge-tunnel' -e '^goldbot-vnc' || true
+      | grep -v -e '^goldbot-deploy' -e '^goldbot-bridge-tunnel' -e '^goldbot-vnc' -e '^goldbot-run-job@' || true
   fi
 }
+oneshot() { [ "$(systemctl show -p Type --value "$1")" = oneshot ]; }
 
 short() { local u=${1#goldbot-}; echo "${u%.service}"; }   # goldbot-engine@x.service -> engine@x (for the record)
 pre_active() { [ "$PRE_KNOWN" != 1 ] || [ -n "${PRE[$1]:-}" ]; }   # unknown (an old watch file): every unit counts
@@ -738,7 +783,9 @@ switch_to() {  # $1 from, $2 to; returns non-zero on any failure (the caller rol
   # all were tried. An engine that was not active before the deploy is started last, without waiting, and judged on
   # its own (judge_new_engines); a rollback (RESTORE=1) starts only the units that were active before.
   local failed=0 fresh=()
-  want() { enabled "$1" && { [ "$RESTORE" != 1 ] || pre_active "$1"; }; }
+  # A oneshot is stopped for the switch but never restarted: a restart runs it to its end before the next unit starts
+  # (its timer starts it again).
+  want() { enabled "$1" && ! oneshot "$1" && { [ "$RESTORE" != 1 ] || pre_active "$1"; }; }
   restart_one() { systemctl restart "$1" || { echo "$(short "$1") did not start"; failed=1; }; RESTARTED_AT[$1]=$(date +%s); }
   for s in "${svcs[@]}"; do [[ "$s" == goldbot-supervisor* ]] && want "$s" && restart_one "$s"; done
   for s in "${svcs[@]}"; do
