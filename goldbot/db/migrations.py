@@ -1044,6 +1044,59 @@ AUX: tuple[Migration, ...] = (
                PRIMARY KEY (account_id, source, symbol, start_ns, end_ns)
            ) STRICT""",
     )),
+    # additive (RL plan item B1; goldbot/research/rl_reward.py): one reward per exploration candidate and reward
+    # version (`rl-v1`), taken, refused or skipped, scored with its own broker's costs: the reward (NULL when it cannot
+    # be scored honestly, e.g. a missing swap with no broker rate), its components and the lambdas it used, the r2
+    # counterfactual and the flags (`swap_missing` a column: a missing swap is never read as 0). Append-only like
+    # `exploration_replay`: a new reward rule is a new version, never a rewrite. `variant_id` is NULL until policy
+    # variants exist. `policy_replay_targets` (H3(c)): the trainer's replay targets per candidate and size f, append-only
+    # the same way. A release without them never reads either table
+    Migration(version=47, name="policy_rewards", additive=True, statements=(
+        """CREATE TABLE IF NOT EXISTS policy_rewards (
+               candidate_id TEXT NOT NULL,
+               reward_version TEXT NOT NULL,
+               account_id TEXT NOT NULL,
+               broker TEXT NOT NULL,
+               variant_id TEXT,
+               action TEXT NOT NULL CHECK (action IN ('taken', 'refused', 'skipped', 'masked', 'unclassified')),
+               reward REAL,
+               components TEXT NOT NULL CHECK (json_valid(components)),
+               counterfactual REAL,
+               counterfactual_version TEXT,
+               swap_missing INTEGER NOT NULL CHECK (swap_missing IN (0, 1)),
+               size_f REAL NOT NULL CHECK (size_f > 0 AND size_f <= 1),
+               flags TEXT NOT NULL CHECK (json_valid(flags)),
+               decision_ns INTEGER NOT NULL,
+               written_ns INTEGER NOT NULL,
+               PRIMARY KEY (candidate_id, reward_version)
+           ) STRICT""",
+        "CREATE INDEX IF NOT EXISTS policy_rewards_broker ON policy_rewards(broker, reward_version, decision_ns)",
+        # quant H3(c): the trainer's replay targets, one per candidate, version, variant and size f
+        """CREATE TABLE IF NOT EXISTS policy_replay_targets (
+               candidate_id TEXT NOT NULL,
+               reward_version TEXT NOT NULL,
+               variant_id TEXT,
+               account_id TEXT NOT NULL,
+               broker TEXT NOT NULL,
+               size_f REAL NOT NULL CHECK (size_f > 0 AND size_f <= 1),
+               target REAL NOT NULL,
+               net_r REAL NOT NULL,
+               overshoot_r REAL NOT NULL CHECK (overshoot_r >= 0),
+               drawdown_r REAL NOT NULL CHECK (drawdown_r >= 0),
+               components TEXT NOT NULL CHECK (json_valid(components)),
+               risk_day TEXT NOT NULL,
+               label_exit_ns INTEGER NOT NULL,
+               decision_ns INTEGER NOT NULL,
+               written_ns INTEGER NOT NULL
+           ) STRICT""",
+        "CREATE UNIQUE INDEX IF NOT EXISTS policy_replay_targets_key ON policy_replay_targets(candidate_id, "
+        "reward_version, IFNULL(variant_id, ''), size_f)",
+        "CREATE INDEX IF NOT EXISTS policy_replay_targets_broker ON policy_replay_targets(broker, reward_version, "
+        "decision_ns)",
+        *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
+              BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"""
+          for t in ("policy_rewards", "policy_replay_targets") for op in ("UPDATE", "DELETE")),
+    )),
 )
 
 CORE: tuple[Migration, ...] = (

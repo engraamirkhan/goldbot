@@ -1,0 +1,574 @@
+"""The RL policy's reward, version rl-v1 (RL plan item B1), and its append-only aux.db table `policy_rewards` (aux
+migration 47). One row per exploration candidate (`exploration_obs`) and reward version, scored with the costs of the
+broker whose account recorded it (ADR 0043 amendment: "evidence and costs are keyed by BROKER ... never pooled across
+brokers").
+
+The rule, in R of the candidate's own stop distance (`exploration_obs.stop_dist`):
+
+* taken trade: r = net R = gross - spread - commission - slippage (that broker's measured cost) - swap
+                 - lambda_os x max(0, -gross - 1) on a stop exit     (the gross gap through the stop, H3(a))
+                 - lambda_dd x (the trade's share of the day's drawdown beyond 1 R, H3(b)), at size f:
+  r = f x net - lambda_os x f x o - lambda_dd x dd. The day is the UTC risk day of the exit (`timeutil.risk_day`, as
+  risk/adaptive.py), its path the account's (one variant per account) taken rows in exit order at f x net R, an
+  unreadable fill at f x -(1 + round trip); DD is its peak-to-trough (peak from 0) and each loser carries (its loss /
+  the day's total loss) x max(0, DD - 1 R). A day is scored once it has ended (DAY_SETTLE after 24:00 UTC); a row
+  whose net R is unknown leaves its day's drawdown unknown. On-policy f is ON_POLICY_F (the exploration ledger holds
+  no size fraction yet).
+  Gross, spread and slippage come together from the broker's fill prices (`fill_r`: the spread and slippage the
+  account really paid are inside them, charged once); commission and swap from the broker's deals
+  (`exploration_trades.commission` / `.swap`, account currency, at the order's fx and contract size). Swap is the
+  PAID swap only, never credited: the same net R as `exploration_obs.label_fill_r` (`exploration._observe`), so with
+  every lambda 0 the reward reproduces it.
+* cap/RiskGate refusal: -c_cap for proposing it (`refused`: an explicit allowlist, REFUSED_REASONS). A
+  deterministic infeasibility (MASK_REASONS: stop above its cap, minimum-lot arithmetic) is `masked`: no reward, a
+  mask, flagged with its reason and arm. An operational block (OPERATIONAL_REASONS: stale, unread, the RL gate, the
+  multi-sender cut, netting) is `skipped` at 0 and named. An unknown reason is `unclassified`, reward NULL.
+* skipped candidate: 0, and its r2 counterfactual (`read_obs(replay_version="r2").label_sim_r`, the replay under that
+  broker's measured per-leg costs) is logged beside it, as on every other block. `skipped` is the policy's or its
+  rule's own choice (SKIP_REASONS, a model gate) or an operational block.
+* unreadable fill P&L (no broker P&L, fill or exit price): the loss at the stop plus the round trip, -1 -
+  cost / stop_loss, both the row's own figures at send (the engine's measured round trip and its loss at the gate's
+  stop, account currency). Neither penalty is added to that imputation.
+* missing swap: flagged (`swap_missing`), never read as 0. With the broker's rate (`SwapSpec`) the paid swap is
+  imputed per rollover held (`swap_imputed`); without one the reward is NULL. A hold that crossed no server midnight
+  owes none: 0, unflagged (quant L4). A missing commission, fx or contract size leaves it NULL the same way
+  (flagged). The net R is `label_fill_r_v2` (quant M2); `exploration_obs.label_fill_r` (v1) stays as recorded.
+
+LAMBDA_OVERSHOOT 1.0, LAMBDA_DRAWDOWN 0.5 and C_CAP 0.02 R are the rl-v1 card's (prereg-2026-11-30-rl-v1.md section 2); a change of any of them,
+or of the rule, is a new REWARD_VERSION, never a rewrite (the table is append-only). Every row carries the lambdas it
+was scored with.
+
+Replay targets (quant review H3(c), `score_replay`, append-only aux.db `policy_replay_targets`): what the trainer
+reads. One per candidate and size f in REPLAY_SIZES, on its r2 replay label (every candidate but a masked one, whose
+action did not exist):
+
+    z_f = f x r2net - lambda_os x f x o_r2 - lambda_dd x ddelta_r2(f)
+
+o_r2 the gross gap through the stop on a replay stop exit (`exploration_replay` entry and exit prices, the overshoot
+in the stop's fill; charges excluded); ddelta_r2(f) the candidate's share of its account's UTC risk day's replay
+drawdown beyond 1 R, every candidate of the day at size f in label exit order (`day_drawdown_shares`). A day is
+written once LABEL_WAIT has passed since it ended (its labels have resolved). `policy_rewards` stays the on-policy
+record (what happened); no c_cap in a target.
+
+Isolation: research only. Nothing here sends, sizes, gates or exits an order, and no engine decision reads the table.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import math
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal
+
+import numpy as np
+import pandas as pd
+from pydantic import Field
+
+from goldbot.base import FrozenRecord
+from goldbot.data.timeutil import risk_day
+from goldbot.db.connection import Database, now_ns
+from goldbot.labels.triple_barrier import SwapSpec, rollover_nights
+from goldbot.research.exploration_data import REPLAY_V2, read_obs
+
+if TYPE_CHECKING:
+    from goldbot.engine.exploration import ExplorationRecord
+
+log = logging.getLogger("goldbot.rl_reward")
+
+REWARD_VERSION = "rl-v1"
+# prereg-2026-11-30-rl-v1.md section 2 (H-112), fixed under REWARD_VERSION rl-v1
+LAMBDA_OVERSHOOT = 1.0          # lambda_os, per R of gross gap through the stop (at size f)
+LAMBDA_DRAWDOWN = 0.5           # lambda_dd, per R of the trade's share of its day's drawdown beyond 1 R
+C_CAP = 0.02                    # c_cap, R charged for proposing what a cap or the RiskGate refused (training only)
+# the server clock a hold's rollovers are counted on when the broker's SwapSpec is not given (SwapSpec's own default:
+# ICM and Vantage run NY+7, Athens time); only to tell "crossed no midnight" (swap 0, nothing missing) from "held over"
+DEFAULT_SERVER_TZ = SwapSpec.model_fields["server_tz"].default
+DD_FREE_R = 1.0                 # the day's drawdown up to 1 R is not penalised (H3(b); 1 R = 1 % of balance, ADR 0106)
+ON_POLICY_F = 1.0               # an exploration trade's size fraction: the arm's own lot, all of it
+REPLAY_SIZES: tuple[float, ...] = (0.25, 0.5, 1.0)     # the sizes a replay target is written at (H3(c))
+DAY_SETTLE = pd.Timedelta(hours=1)     # a UTC risk day's taken trades are scored this long after it ends
+# a skipped or refused candidate is written once its r2 counterfactual resolves, or after this long without one
+LABEL_WAIT = pd.Timedelta(days=7)
+
+Action = Literal["taken", "refused", "skipped", "masked", "unclassified"]
+Klass = Literal["skip", "operational", "mask", "refused", "unclassified"]
+# Every blocked reason is in exactly one class (quant review M3, card T1); tests/test_rl_reward_actions.py reads every
+# reason the engine can record and fails on one no class names. A gate decision joining several reasons
+# (`cost_probe._place`: ",".join(gd.reasons)) takes the first class of its tokens in CLASS_ORDER.
+#
+# skip (0): the policy's or its rule's own "not this one": a control's admission draw, a replay-only control, the
+# rule's stop band and its own screens (arm_rules), any model or deep-policy gate (prefixes).
+SKIP_REASONS: frozenset[str] = frozenset({
+    "control_thinned", "replay_only", "stop_lt_floor", "spread_wide", "no_next_box"})
+SKIP_PREFIXES: tuple[str, ...] = ("model_gate:", "dp_fallback:", "dp_rejected:")
+# operational (0, flagged `blocked:<reason>`): the engine could not or would not propose (stale, unsettled, retired,
+# unread state, fail-closed unknowns, pre-registered kill windows, the bracket check), the RL gate, the multi-sender
+# cut and the netting refusals (quant M3 addendum): nothing a cap judged, so never charged c_cap
+OPERATIONAL_REASONS: frozenset[str] = frozenset({
+    "stale", "order_unsettled", "arm_retired", "book_warming", "duplicate", "arm_status_unread",
+    "stop_exit_read_unread", "hold_elapsed", "learning_unread", "cohort_unread", "cost_suspended", "cap_unknown",
+    "loss_unknown", "open_risk_unknown", "probe_loss_unknown", "not_auto", "gate_unsupported", "stop_move_failed",
+    "registry_unverified", "not_demo", "bracket_void", "broker_bar_late", "weekend", "group_unknown", "group_closed",
+    "add_stop_through_price", "positions_unknown", "thin_cell_complete", "window_0207", "f1_pit", "asia_5m",
+    "learning_icm_only", "har_unavailable", "har_low_range", "family_netting_second_order",
+    "dp_netting_second_order", "dp_pair", "rl_ledger_unread", "deep_policy_off", "deep_policy_not_demo"})
+OPERATIONAL_PREFIXES: tuple[str, ...] = ("rl_gate:", "candidate_claimed:", "refusal_error:", "bracket_late:",
+                                         "bracket_unreadable:", "bracket_mismatch:")
+# mask (no reward, flagged `mask:<reason>` and `arm:<arm>`; card T1): deterministic infeasibility, the action did not
+# exist: a stop above its cap (d_cap), the minimum-lot arithmetic, the sec. 7c lot. Counted by the report per
+# (account, arm), never a penalty
+MASK_REASONS: frozenset[str] = frozenset({
+    "stop_gt_cap", "stop_above_cap", "dp_stop_above_cap", "native_stop_above_cap", "probe_loss_above_cap",
+    "cost_measurement_stop_above_cap", "pilot_stop_above_cap", "pilot_trade_risk_above_cap", "above_minimum_lot",
+    "min_lot_exceeds_risk", "invalid_volume", "exploration_not_min_lot", "learning_probe_not_min_lot"})
+# refused (-c_cap): the explicit allowlist of the exploration caps (slots, budgets, rooms, loss caps, the daily entry
+# budget, the cohort's caps, the pause) and the RiskGate's reasons (risk/gate.py and the book check, engine/books.py)
+REFUSED_REASONS: frozenset[str] = frozenset({
+    # exploration caps and rooms (engine/exploration.py `_send`, exploration_budget, exploration_cohort)
+    "global_cap", "probe_slot", "pot_slots", "arm_max_open", "learning_slots", "weekend_hold", "same_side", "arm_cap",
+    "arm_runaway", "arm_budget", "budget", "pot", "learning_loss_cap", "paused_dd", "cohort_max_open",
+    "cohort_daily_entries", "cohort_hourly_entries", "cohort_loss_cap", "cohort_week_cap", "daily_entries",
+    "hourly_entries", "session_entries", "thin_controls", "scalp_day_cap",
+    # the RiskGate
+    "account_class_unknown", "account_disabled", "bridge_incompatible", "calendar_unavailable", "capacity_ceiling",
+    "cost_measurement_budget", "cost_measurement_hold", "cost_measurement_terminal_not_demo", "daily_cap",
+    "data_quality_error", "data_recovering", "day_start_unknown", "demo_equity_floor", "demo_margin_floor",
+    "drawdown_halt", "drift_system_halt", "equity_unconfirmed", "exploration_arm_cap", "exploration_arm_unregistered",
+    "exploration_growth_lots", "exploration_not_demo", "exploration_terminal_not_demo", "exposure_unknown",
+    "fx_conversion_unavailable", "heat_cap", "holiday_thin", "instrument_terms_missing", "invalid_state",
+    "learning_probe_not_demo", "margin_level_floor", "market_closed", "max_positions", "negative_ev",
+    "negative_gross_edge", "news_blackout", "owner_halt", "pilot_lot_unavailable", "pilot_record_unknown",
+    "pilot_signal_only", "pilot_stop", "pilot_stop_projected", "pilot_timeframe", "pilot_trade_limit",
+    "reopen_window", "rm_daily_projected", "rm_daily_stop", "rm_day_start_unknown", "rm_drawdown_halt", "rollover",
+    "same_direction_cap", "server_clock_mismatch", "spread_over_stop", "spread_too_wide", "stale_data",
+    "standard_account_15m", "standard_account_edge", "supervisor_halt", "target_below_cost_floor",
+    "terminal_account_changed", "throttle_entry_rate", "throttle_loss_streak", "throttle_unknown", "tick_error",
+    "tick_from_future", "tier2_blackout", "time_exit_ev_unsupported", "unconfirmed_order_pending", "weekly_cap",
+    # the book check (engine/books.py)
+    "account_notional_cap", "spread_cap_missing", "symbol_mismatch"})
+REFUSED_PREFIXES: tuple[str, ...] = ("invalid:",)       # the gate's invalid:<field>
+# a joined decision's class: unknown first (never guessed), then infeasible, then a real refusal
+CLASS_ORDER: tuple[Klass, ...] = ("unclassified", "mask", "refused", "operational", "skip")
+
+
+class Penalties(FrozenRecord):
+    """The rl-v1 lambdas: the module constants unless a test or a pre-registered variant passes its own."""
+    overshoot: float = Field(LAMBDA_OVERSHOOT, ge=0, allow_inf_nan=False)
+    drawdown: float = Field(LAMBDA_DRAWDOWN, ge=0, allow_inf_nan=False)
+    cap: float = Field(C_CAP, ge=0, allow_inf_nan=False)
+
+
+class Scored(FrozenRecord):
+    """One decision's reward (None: not scorable honestly, see `flags`), its terms and its flags."""
+    reward: float | None
+    components: dict[str, float | None]
+    flags: tuple[str, ...] = ()
+
+
+class PolicyReward(FrozenRecord):
+    """One `policy_rewards` row."""
+    candidate_id: str
+    account_id: str
+    broker: str
+    variant_id: str | None = None
+    action: Action
+    reward: float | None
+    components: dict[str, float | None]
+    counterfactual: float | None = None
+    counterfactual_version: str | None = None
+    swap_missing: bool = False
+    size_f: float = ON_POLICY_F
+    flags: tuple[str, ...] = ()
+    decision_ns: int
+    reward_version: str = REWARD_VERSION
+
+
+# ------------------------------------------------------------------------------------------- the rule
+def overshoot_r(gross_r: float) -> float:
+    """The gap through the stop, in R: max(0, -gross - 1), on the GROSS R of a stop exit (the fill against its level,
+    before commission and swap; quant H3(a)). Costs are never overshoot."""
+    return max(0.0, -float(gross_r) - 1.0)
+
+
+def day_drawdown_shares(path: Sequence[tuple[str, float]]) -> dict[str, float]:
+    """Quant H3(b): each row's share of one day's excess drawdown, in R. `path` is (key, f x net R) in exit order; DD
+    is the deepest fall of the cumulative sum from its running peak (from 0); each loser carries (its loss / the
+    day's total loss) x max(0, DD - DD_FREE_R), a winner 0."""
+    vals = np.array([float(v) for _, v in path])
+    if not len(vals):
+        return {}
+    cum = np.cumsum(vals)
+    dd = float(np.max(np.maximum.accumulate(np.maximum(cum, 0.0)) - cum))
+    excess = max(0.0, dd - DD_FREE_R)
+    loss = float(-vals[vals < 0].sum())
+    return {k: (-float(v) / loss * excess if v < 0 and loss > 0 else 0.0) for k, v in path}
+
+
+def taken_reward(*, fill_r: float, commission_r: float, swap_r: float | None, drawdown_r: float | None,
+                 stopped: bool, size_f: float, penalties: Penalties) -> Scored:
+    """A taken trade's reward (module docstring) from its terms in R: `fill_r` from the broker's fill prices (spread
+    and slippage inside them), `commission_r` and `swap_r` (paid, >= 0; None: missing) beside them; `drawdown_r` from
+    `day_drawdown_shares` (None: unknown, which leaves the reward NULL only while lambda_dd is not 0). The overshoot
+    is `overshoot_r(fill_r)` on a stop exit (`stopped`), else 0; net and overshoot scale with `size_f`."""
+    comp: dict[str, float | None] = {"fill_r": fill_r, "commission_r": commission_r, "swap_r": swap_r,
+                                     "size_f": size_f, "lambda_os": penalties.overshoot,
+                                     "lambda_dd": penalties.drawdown}
+    flags: list[str] = []
+    if swap_r is None:
+        flags.append("swap_missing")
+        comp.update(net_r=None, overshoot_r=None, drawdown_r=drawdown_r)
+        return Scored(reward=None, components=comp, flags=tuple(flags))
+    net = fill_r - commission_r - swap_r
+    over = overshoot_r(fill_r) if stopped else 0.0
+    comp.update(net_r=net, overshoot_r=over, drawdown_r=drawdown_r)
+    if drawdown_r is None:
+        flags.append("drawdown_unknown")
+        if penalties.drawdown != 0:
+            return Scored(reward=None, components=comp, flags=tuple(flags))
+    dd = 0.0 if drawdown_r is None else float(drawdown_r)
+    return Scored(reward=size_f * net - penalties.overshoot * size_f * over - penalties.drawdown * dd,
+                  components=comp, flags=tuple(flags))
+
+
+def refused_reward(penalties: Penalties) -> Scored:
+    """A cap or RiskGate refusal: -c_cap for proposing it."""
+    return Scored(reward=-penalties.cap, components={"cap_r": -penalties.cap})
+
+
+_NO_REWARD = Scored(reward=None, components={})          # a mask or an unclassified block: never a 0
+
+
+def skipped_reward() -> Scored:
+    """A candidate the policy (or an operational block) did not take: 0; its counterfactual is logged beside it."""
+    return Scored(reward=0.0, components={})
+
+
+def unreadable_reward(round_trip_r: float, *, size_f: float = 1.0, drawdown_r: float | None = 0.0,
+                      penalties: Penalties | None = None) -> Scored:
+    """A taken trade whose fill P&L cannot be read: the loss at the stop plus the round trip, f x (-1 - round_trip_r),
+    less its drawdown share (it is a loser in its day's path, L4); no overshoot is imputed."""
+    pen = penalties or Penalties()
+    comp: dict[str, float | None] = {"stop_r": -1.0, "round_trip_r": float(round_trip_r), "size_f": size_f,
+                                     "drawdown_r": drawdown_r, "lambda_dd": pen.drawdown}
+    if drawdown_r is None and pen.drawdown != 0:
+        return Scored(reward=None, components=comp, flags=("pnl_unreadable", "drawdown_unknown"))
+    dd = 0.0 if drawdown_r is None else float(drawdown_r)
+    flags = ("pnl_unreadable",) + (("drawdown_unknown",) if drawdown_r is None else ())
+    return Scored(reward=size_f * (-1.0 - float(round_trip_r)) - pen.drawdown * dd, components=comp, flags=flags)
+
+
+_CLASSES: tuple[tuple[frozenset[str], tuple[str, ...], Klass], ...] = (
+    (SKIP_REASONS, SKIP_PREFIXES, "skip"), (OPERATIONAL_REASONS, OPERATIONAL_PREFIXES, "operational"),
+    (MASK_REASONS, (), "mask"), (REFUSED_REASONS, REFUSED_PREFIXES, "refused"))
+
+
+def _token_class(why: str) -> Klass:
+    for names, prefixes, klass in _CLASSES:
+        if why in names or why.startswith(prefixes):
+            return klass
+    return "unclassified"
+
+
+def classify(blocked_reason: str) -> Klass:
+    """A blocked reason's class (module constants); a joined gate decision by its first class in CLASS_ORDER."""
+    got = {_token_class(t.strip()) for t in str(blocked_reason).split(",")}
+    return next(k for k in CLASS_ORDER if k in got)
+
+
+def action_of(taken: bool, blocked_reason: str | None, *, arm_id: str) -> tuple[Action, tuple[str, ...]]:
+    """A candidate's action and the flags naming its block: an operational block `blocked:<reason>`, a mask
+    `mask:<reason>` and `arm:<arm>`, an unknown reason `blocked_unclassified` and `blocked:<reason>`."""
+    if taken:
+        return "taken", ()
+    why = str(blocked_reason or "")
+    klass = classify(why)
+    if klass == "skip":
+        return "skipped", ()
+    if klass == "operational":
+        return "skipped", (f"blocked:{why}",)
+    if klass == "mask":
+        return "masked", (f"mask:{why}", f"arm:{arm_id}")
+    if klass == "refused":
+        return "refused", ()
+    return "unclassified", ("blocked_unclassified", f"blocked:{why}")
+
+
+# ------------------------------------------------------------------------------------------- a ledger row's reward
+def _contract(symbol: str) -> float | None:
+    from goldbot.instruments import contract_size
+    try:
+        return float(contract_size(symbol))
+    except (KeyError, OSError, ValueError):
+        return None
+
+
+class FillNet(FrozenRecord):
+    """A closed ledger row's fill label v2 in R (`label_fill_r_v2`): `net_r` None when a cost is missing (`flags`)."""
+    net_r: float | None
+    fill_r: float | None = None
+    commission_r: float | None = None
+    swap_r: float | None = None
+    flags: tuple[str, ...] = ()
+
+
+def _paid_swap_per_oz(rec: ExplorationRecord, oz: float, swap_spec: SwapSpec | None) -> tuple[float | None, list[str]]:
+    """USD per oz of swap paid (never credited): the broker's booked swap; else 0 when the hold crossed no server
+    midnight (no swap is owed, so nothing is missing: quant L4), counted on the spec's server clock or
+    DEFAULT_SERVER_TZ, weekend midnights included; else imputed from the broker's rate per rollover held (flagged
+    `swap_missing`, `swap_imputed`), else None (`swap_missing`)."""
+    fx = float(rec.fx_acct_per_usd or 0.0)
+    if rec.swap is not None:
+        return max(0.0, -float(rec.swap)) / (oz * fx), []
+    if rec.exit_utc is None:
+        return None, ["swap_missing"]
+    entry, exit_ = pd.DatetimeIndex([rec.sent_utc]), pd.DatetimeIndex([rec.exit_utc])
+    tz = swap_spec.server_tz if swap_spec is not None else DEFAULT_SERVER_TZ
+    if int(rollover_nights(entry, exit_, tz, 0, seven_night=True)[0]) == 0:
+        return 0.0, []
+    if swap_spec is None:
+        return None, ["swap_missing"]
+    nights = int(rollover_nights(entry, exit_, swap_spec.server_tz, swap_spec.triple_weekday,
+                                 swap_spec.seven_night)[0])
+    rate = float(swap_spec.usd_per_oz(np.array([rec.side]))[0])
+    return max(0.0, -rate) * nights, ["swap_missing", "swap_imputed"]
+
+
+def label_fill_r_v2(rec: ExplorationRecord, *, side: int, stop_dist: float, swap_spec: SwapSpec | None) -> FillNet:
+    """The fill label v2 (quant review M2): `exploration_obs.label_fill_r`'s net R (fill prices, less commission and
+    paid swap per oz at the row's fx and contract size), but a missing cost is never read as 0. A missing commission,
+    fx or contract size, or an unreadable fill, is None (flagged); a swap the deals did not book is imputed from the
+    broker's rate per rollover held (`swap_missing`, `swap_imputed`), None without one. v1 stays as recorded."""
+    if rec.pnl is None or rec.fill_price is None or rec.exit_price is None:
+        return FillNet(net_r=None, flags=("pnl_unreadable",))
+    contract = _contract(rec.symbol)
+    problems = tuple(f for f, bad in (("fx_unknown", not rec.fx_acct_per_usd), ("contract_unknown", not contract),
+                                      ("commission_missing", rec.commission is None)) if bad)
+    if problems:
+        return FillNet(net_r=None, flags=problems)
+    assert contract is not None and rec.commission is not None and rec.fx_acct_per_usd is not None
+    oz = rec.lots * contract
+    fill_r = side * (float(rec.exit_price) - float(rec.fill_price)) / float(stop_dist)
+    comm_r = float(rec.commission) / (oz * float(rec.fx_acct_per_usd)) / float(stop_dist)
+    swap, flags = _paid_swap_per_oz(rec, oz, swap_spec)
+    swap_r = None if swap is None else swap / float(stop_dist)
+    return FillNet(net_r=None if swap_r is None else fill_r - comm_r - swap_r, fill_r=fill_r, commission_r=comm_r,
+                   swap_r=swap_r, flags=tuple(flags))
+
+
+def _round_trip_r(rec: ExplorationRecord) -> float | None:
+    """The row's measured round trip in R of its loss at the gate's stop (both at send, account currency)."""
+    return None if rec.cost is None or not rec.stop_loss else float(rec.cost) / float(rec.stop_loss)
+
+
+def path_r(rec: ExplorationRecord, fn: FillNet, *, size_f: float) -> float | None:
+    """The row's step on its day's path (H3(b)): f x net R, an unreadable fill at f x -(1 + round trip); None when
+    either is unknown."""
+    if "pnl_unreadable" in fn.flags:
+        rt = _round_trip_r(rec)
+        return None if rt is None else size_f * (-1.0 - rt)
+    return None if fn.net_r is None else size_f * fn.net_r
+
+
+def trade_reward(rec: ExplorationRecord, fn: FillNet, *, penalties: Penalties, drawdown_r: float | None,
+                 size_f: float = ON_POLICY_F) -> Scored:
+    """A closed exploration ledger row's reward from its `label_fill_r_v2` (`fn`): `taken_reward`, or
+    `unreadable_reward` when its fill P&L cannot be read; NULL when a cost is missing (flagged)."""
+    if "pnl_unreadable" in fn.flags:
+        rt = _round_trip_r(rec)
+        if rt is None:
+            return Scored(reward=None, components={}, flags=("pnl_unreadable", "round_trip_unknown"))
+        return unreadable_reward(rt, size_f=size_f, drawdown_r=drawdown_r, penalties=penalties)
+    if fn.fill_r is None or fn.commission_r is None:
+        return Scored(reward=None, components={}, flags=fn.flags)
+    s = taken_reward(fill_r=fn.fill_r, commission_r=fn.commission_r, swap_r=fn.swap_r, drawdown_r=drawdown_r,
+                     stopped=rec.exit_reason == "stop", size_f=size_f, penalties=penalties)
+    flags = [f for f in s.flags if f != "swap_missing"]
+    return s.model_copy(update={"flags": (*fn.flags, *flags, *(("censored",) if rec.censored else ()))})
+
+
+# ------------------------------------------------------------------------------------------- the table
+_COLS = ("candidate_id", "reward_version", "account_id", "broker", "variant_id", "action", "reward", "components",
+         "counterfactual", "counterfactual_version", "swap_missing", "size_f", "flags", "decision_ns",
+         "written_ns")
+
+
+def _finite(v: float | None) -> float | None:
+    return None if v is None or not math.isfinite(float(v)) else float(v)
+
+
+def _ledger(db: Database, account: str) -> dict[str, ExplorationRecord]:
+    """One account's exploration ledger rows (aux.db `exploration_trades`) by client order id = candidate id."""
+    from goldbot.engine.exploration import LEDGER
+    with db.connection() as conn:
+        return {r.client_order_id: r for r in LEDGER.select(conn, "account_id = ?", (account,))}
+
+
+def record_reward(db: Database, row: PolicyReward) -> bool:
+    """Append one reward; False when (candidate_id, reward_version) is already written (the first record stands)."""
+    vals = (row.candidate_id, row.reward_version, row.account_id, row.broker, row.variant_id, row.action,
+            _finite(row.reward), json.dumps({k: _finite(v) for k, v in row.components.items()}, sort_keys=True),
+            _finite(row.counterfactual), row.counterfactual_version, int(row.swap_missing), float(row.size_f),
+            json.dumps(list(row.flags)), int(row.decision_ns), now_ns())
+    with db.write() as conn:
+        cur = conn.execute(f"INSERT OR IGNORE INTO policy_rewards ({', '.join(_COLS)}) "
+                           f"VALUES ({', '.join('?' * len(_COLS))})", vals)
+        return cur.rowcount == 1
+
+
+def read_rewards(db: Database, *, broker: str, reward_version: str = REWARD_VERSION) -> pd.DataFrame:
+    """One broker's rewards of one version, in decision order (`components` and `flags` as JSON text)."""
+    with db.connection() as conn:
+        df = pd.read_sql_query("SELECT * FROM policy_rewards WHERE broker = ? AND reward_version = ? "
+                               "ORDER BY decision_ns, candidate_id", conn, params=(broker, reward_version))
+    df["swap_missing"] = df["swap_missing"].astype(bool)
+    return df
+
+
+def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties | None = None,
+          swap_spec: SwapSpec | None = None, variant_id: str | None = None) -> int:
+    """Score every unscored, unquarantined candidate of `broker` and append its reward; returns the rows written.
+    A taken candidate waits for its closed ledger row and the end of its exit's UTC risk day (+ DAY_SETTLE: its
+    drawdown is the whole day's); a skipped or refused one for its r2 counterfactual, at most LABEL_WAIT after its
+    decision (then written with `counterfactual_unresolved`). `swap_spec`: the broker's swap rate, imputing a swap
+    the deals did not book."""
+    pen = penalties or Penalties()
+    obs = read_obs(db, broker=broker, replay_version=REPLAY_V2)
+    if obs.empty:
+        return 0
+    with db.connection() as conn:
+        done = {r[0] for r in conn.execute("SELECT candidate_id FROM policy_rewards WHERE broker = ? AND "
+                                           "reward_version = ?", (broker, REWARD_VERSION))}
+    ledgers: dict[str, dict[str, ExplorationRecord]] = {}
+    days: dict[tuple[str, pd.Timestamp], list[tuple[Mapping[Any, Any], ExplorationRecord, FillNet]]] = {}
+    rows: list[PolicyReward] = []
+    for o in obs.to_dict("records"):
+        cid, account = str(o["candidate_id"]), str(o["account_id"])
+        action, flags = action_of(bool(o["taken"]), o.get("blocked_reason"), arm_id=str(o["arm_id"]))
+        if action == "taken":
+            if account not in ledgers:
+                ledgers[account] = _ledger(db, account)
+            rec = ledgers[account].get(cid)
+            if rec is None or rec.exit_utc is None:
+                continue                                        # still open, or never filled: not scored yet
+            day = risk_day(pd.DatetimeIndex([rec.exit_utc]))[0]
+            fn = label_fill_r_v2(rec, side=int(o["side"]), stop_dist=float(o["stop_dist"]), swap_spec=swap_spec)
+            days.setdefault((account, day), []).append((o, rec, fn))     # every row of the day: its path
+            continue
+        if cid in done:
+            continue
+        cf = _counterfactual(o)
+        if cf is None and now - pd.Timestamp(o["decision_utc"]) < LABEL_WAIT:
+            continue
+        s = {"skipped": skipped_reward(), "refused": refused_reward(pen)}.get(action, _NO_REWARD)
+        rows.append(_row(o, broker, variant_id, action, s, (*s.flags, *flags), cf, swap_missing=False))
+    for (_, day), members in days.items():
+        if now < pd.Timestamp(day, tz="UTC") + pd.Timedelta(days=1) + DAY_SETTLE:
+            continue                                            # the day's path is not complete yet
+        members.sort(key=lambda m: (m[1].exit_utc, m[1].client_order_id))
+        steps = [(m[1].client_order_id, path_r(m[1], m[2], size_f=ON_POLICY_F)) for m in members]
+        known = None if any(v is None for _, v in steps) else \
+            day_drawdown_shares([(k, float(v)) for k, v in steps if v is not None])
+        for row, rec, fn in members:
+            if rec.client_order_id in done:
+                continue
+            s = trade_reward(rec, fn, penalties=pen, size_f=ON_POLICY_F,
+                             drawdown_r=None if known is None else known[rec.client_order_id])
+            rows.append(_row(row, broker, variant_id, "taken", s, s.flags, _counterfactual(row),
+                             swap_missing="swap_missing" in s.flags))
+    written = sum(record_reward(db, r) for r in rows)
+    if written:
+        log.info("rl reward %s: %d rows written for broker %s", REWARD_VERSION, written, broker)
+    return written
+
+
+def _counterfactual(o: Mapping[Any, Any]) -> float | None:
+    v = o.get("label_sim_r")
+    return None if v is None or pd.isna(v) else _finite(float(v))
+
+
+def _row(o: Mapping[Any, Any], broker: str, variant_id: str | None, action: Action, s: Scored,
+         flags: Sequence[str], cf: float | None, *, swap_missing: bool) -> PolicyReward:
+    return PolicyReward(candidate_id=str(o["candidate_id"]), account_id=str(o["account_id"]), broker=broker,
+                        variant_id=variant_id, action=action, reward=s.reward, components=s.components,
+                        counterfactual=cf, counterfactual_version=REPLAY_V2 if cf is not None else None,
+                        swap_missing=swap_missing, size_f=ON_POLICY_F,
+                        flags=(*flags, *(() if cf is not None else ("counterfactual_unresolved",))),
+                        decision_ns=int(pd.Timestamp(o["decision_utc"]).value))
+
+
+# ------------------------------------------------------------------------------------------- replay targets (H3(c))
+_TARGET_COLS = ("candidate_id", "reward_version", "variant_id", "account_id", "broker", "size_f", "target", "net_r",
+                "overshoot_r", "drawdown_r", "components", "risk_day", "label_exit_ns", "decision_ns", "written_ns")
+
+
+def _replay_legs(db: Database, ids: Sequence[str]) -> dict[str, tuple[float, float, str]]:
+    """(entry price, exit price, barrier) of each candidate's r2 replay."""
+    out: dict[str, tuple[float, float, str]] = {}
+    with db.connection() as conn:
+        for k in range(0, len(ids), 500):
+            chunk = list(ids[k:k + 500])
+            out.update({str(r[0]): (float(r[1]), float(r[2]), str(r[3])) for r in conn.execute(
+                "SELECT candidate_id, entry_price, exit_price, barrier FROM exploration_replay WHERE replay_version = "
+                f"? AND candidate_id IN ({', '.join('?' * len(chunk))})", (REPLAY_V2, *chunk))})
+    return out
+
+
+def score_replay(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties | None = None,
+                 variant_id: str | None = None) -> int:
+    """Append the replay targets of every settled UTC risk day of `broker` (module docstring); returns the rows
+    written. A (candidate, size) already written for this version and variant is left as it stands."""
+    pen = penalties or Penalties()
+    obs = read_obs(db, broker=broker, replay_version=REPLAY_V2)
+    obs = obs[obs["label_sim_r"].notna() & obs["label_exit_utc"].notna()]
+    if obs.empty:
+        return 0
+    feasible = [bool(t) or classify(str(b)) != "mask" for t, b in zip(obs["taken"], obs["blocked_reason"], strict=True)]
+    obs = obs[feasible]                                         # a masked action did not exist: no target, no path
+    legs = _replay_legs(db, obs["candidate_id"].astype(str).tolist())
+    with db.connection() as conn:
+        done = {(str(r[0]), float(r[1])) for r in conn.execute(
+            "SELECT candidate_id, size_f FROM policy_replay_targets WHERE broker = ? AND reward_version = ? AND "
+            "IFNULL(variant_id, '') = ?", (broker, REWARD_VERSION, variant_id or ""))}
+    days: dict[tuple[str, pd.Timestamp], list[Mapping[Any, Any]]] = {}
+    for rec in obs.to_dict("records"):
+        if str(rec["candidate_id"]) in legs:
+            day = risk_day(pd.DatetimeIndex([rec["label_exit_utc"]]))[0]
+            days.setdefault((str(rec["account_id"]), day), []).append(rec)
+    rows: list[tuple[Any, ...]] = []
+    for (account, day), members in days.items():
+        if now < pd.Timestamp(day, tz="UTC") + pd.Timedelta(days=1) + LABEL_WAIT:
+            continue                                            # labels of the day may still resolve
+        members.sort(key=lambda m: (m["label_exit_utc"], str(m["candidate_id"])))
+        over: dict[str, float] = {}
+        for o in members:
+            entry, exit_, barrier = legs[str(o["candidate_id"])]
+            gross = int(o["side"]) * (exit_ - entry) / float(o["stop_dist"])
+            over[str(o["candidate_id"])] = overshoot_r(gross) if barrier == "stop" else 0.0
+        for f in REPLAY_SIZES:
+            shares = day_drawdown_shares([(str(o["candidate_id"]), f * float(o["label_sim_r"])) for o in members])
+            for o in members:
+                cid, net = str(o["candidate_id"]), float(o["label_sim_r"])
+                if (cid, f) in done:
+                    continue
+                z = f * net - pen.overshoot * f * over[cid] - pen.drawdown * shares[cid]
+                comp = {"lambda_os": pen.overshoot, "lambda_dd": pen.drawdown}
+                rows.append((cid, REWARD_VERSION, variant_id, account, broker, f, z, net, over[cid], shares[cid],
+                             json.dumps(comp, sort_keys=True), str(pd.Timestamp(day).date()),
+                             int(pd.Timestamp(o["label_exit_utc"]).value), int(pd.Timestamp(o["decision_utc"]).value),
+                             now_ns()))
+    if not rows:
+        return 0
+    with db.write() as conn:
+        written = sum(conn.execute(f"INSERT OR IGNORE INTO policy_replay_targets ({', '.join(_TARGET_COLS)}) "
+                                   f"VALUES ({', '.join('?' * len(_TARGET_COLS))})", r).rowcount for r in rows)
+    log.info("rl replay targets %s: %d rows written for broker %s", REWARD_VERSION, written, broker)
+    return written
+
+
+def read_replay_targets(db: Database, *, broker: str, reward_version: str = REWARD_VERSION,
+                        variant_id: str | None = None) -> pd.DataFrame:
+    """One broker's replay targets of one version and variant (the trainer's only input), in decision order."""
+    with db.connection() as conn:
+        return pd.read_sql_query(
+            "SELECT * FROM policy_replay_targets WHERE broker = ? AND reward_version = ? AND IFNULL(variant_id, '') = ? "
+            "ORDER BY decision_ns, candidate_id, size_f", conn, params=(broker, reward_version, variant_id or ""))

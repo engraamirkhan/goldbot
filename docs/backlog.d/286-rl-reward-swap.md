@@ -1,0 +1,9 @@
+---
+number: 286
+rank: 105
+title: RL reward rl-v1 and swap in the exploration fill ledger
+stage: 'Research (RL) · data'
+size: M
+status: 'built on feat/rl-reward (B1, B2, quant review H3/M2/M3/L4); card values lambda_os 1.0, lambda_dd 0.5, c_cap 0.02'
+---
+- **286. RL reward rl-v1 and swap in the exploration fill ledger.** Value: the RL policy needs one honest per-decision reward, scored with the account's own broker costs, and a missing swap must never read as free. B2: the swap the broker books on an exploration position's deals is on its closed `exploration_trades` row (`ExplorationRecord.swap`, read beside the commission by `closed_record.exit_deals` -> `deals.exit_summary`; already wired, now pinned by `tests/test_exploration_swap.py`): a history without swap leaves it NULL, a reported 0 stays 0. B1: `goldbot/research/rl_reward.py` (reward version `rl-v1`) and two append-only aux.db tables (migration 47). `policy_rewards` (on-policy): taken = f x net R (`label_fill_r_v2`: a missing cost is never 0) - lambda_os x f x the gross gap through the stop on stop exits - lambda_dd x the share of the account's UTC risk day's drawdown beyond 1 R; every block reason in one explicit class (skip 0, operational 0, mask no reward, RiskGate/cap refusal -c_cap, unknown NULL). `policy_replay_targets` (the trainer's input): z_f per candidate for f in {0.25, 0.5, 1} on its r2 label. Acceptance: with every lambda 0 the taken reward equals `label_fill_r` and z_f = f x r2 `label_sim_r` to 1e-9; a stop exit at its level has no overshoot whatever its costs; `label_fill_r_v2` never reads a missing cost as 0; every reason the engine emits is classified; both tables reject UPDATE and DELETE. Open: schedule `score` / `score_replay` and the trainer (later RL items); report the value gap with and without `swap_imputed` rows.
