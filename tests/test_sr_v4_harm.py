@@ -57,14 +57,9 @@ def _sim(variant, **kw):
     return H.simulate(reps=reps, source=src, **v, **kw), reps
 
 
-_BLOCKED = pytest.mark.xfail(strict=True, reason="BLOCKS PHASE B (rev 8 full run, 10k reps): at ICC 0.03 and 22 "
-                              "rows/day the per-row conditional null fails within a day; FA 0.051 (CP upper 0.056) "
-                              "on the OOF bootstrap and 0.057 (0.062) on t3; needs a new label-blind revision")
-
-
-@pytest.mark.parametrize("variant", [*VARIANTS[:3], pytest.param(VARIANTS[3], marks=_BLOCKED)], ids=IDS)
+@pytest.mark.parametrize("variant", VARIANTS, ids=IDS)
 def test_sr_v4_harm_false_alarm_anytime(variant):
-    """Under no harm, P(M_s ever >= 20 over 750 days) <= 0.05 with its Clopper-Pearson upper bound <= 0.055."""
+    """Under no harm, P(M_s ever >= FIRE_THRESHOLD over 750 days) <= 0.05 with its Clopper-Pearson upper bound <= 0.055."""
     out, reps = _sim(variant)
     k = int(out["fired"].sum())
     assert k / reps <= 0.05 and H.clopper_pearson_upper(k, reps) <= 0.055
@@ -72,13 +67,73 @@ def test_sr_v4_harm_false_alarm_anytime(variant):
 
 @pytest.mark.parametrize("variant", VARIANTS, ids=IDS)
 def test_sr_v4_harm_detects_injected_015R(variant):
-    """Power >= 0.80 of firing by 1,750 candidates at -0.15 R and by 600 at -0.30 R (rev 8 acceptance)."""
+    """Power >= 0.80 of firing by 1,750 candidates at -0.15 R and by 600 at -0.30 R (rev 9 acceptance at c*)."""
     for delta, limit in ((-0.15, 1750), (-0.30, 600)):
         a = _sim(variant, delta=delta, horizon=limit)[0]["n_at_fire"]
         assert ((a > 0) & (a <= limit)).mean() >= 0.80, (delta, limit)
 
 
 # ---------------------------------------------------------------------------------------------- aux.db mechanics
+# the gate lane's DDL (goldbot/engine/sr_v4_inputs.py SCHEMA on feat/sr-v4-phase-b-gate), verbatim
+GATE_SUSPENDED_DDL = (
+    "CREATE TABLE IF NOT EXISTS sr_v4_gate_suspended (account TEXT NOT NULL, arm TEXT NOT NULL, "
+    "model_version TEXT NOT NULL, reason TEXT NOT NULL, trigger TEXT NOT NULL, written_ns INTEGER NOT NULL, "
+    "PRIMARY KEY (account, arm, model_version, reason))")
+GATE_DECISIONS_DDL = (
+    "CREATE TABLE IF NOT EXISTS sr_v4_gate_decisions (candidate_id TEXT PRIMARY KEY, account TEXT NOT NULL, "
+    "arm TEXT NOT NULL, model_version TEXT, decision_ns INTEGER NOT NULL, outcome TEXT NOT NULL, reason TEXT, "
+    "spread_dec REAL, price_dec REAL, quote_age_s REAL, slip_row_ids TEXT, slip_per_leg REAL, dtb3_value_date TEXT, "
+    "dtb3_pct REAL, night_share REAL, cost_x REAL, ghat REAL, keep INTEGER NOT NULL, propensity REAL NOT NULL, "
+    "explore_u REAL, cap_refused TEXT, written_ns INTEGER NOT NULL)")
+
+
+def test_suspended_ddl_is_the_gate_lanes_verbatim():
+    assert H.SUSPENDED_DDL == GATE_SUSPENDED_DDL
+
+
+def test_fires_at_exactly_log_c_star_and_not_at_log_20():
+    """The fire threshold is c* (rev 9): a state at log M just under log c* has not fired, at log c* it has; with
+    c* > 20 a path at log 20 < log M < log c* never fires."""
+    assert H.FIRE_THRESHOLD in (20.0, 25.0, 30.0, 40.0) and H.FIRE == H.FIRE_THRESHOLD
+    base = H.State(t=1000, log_m=math.log(H.FIRE_THRESHOLD) - 0.05, sigma2=0.01)
+    up, _ = H.step(base, -10.0)                   # xi = +1 at lambda 1/2: log M += 0.5 - psi_E(0.5) = +0.307
+    assert up.fired and up.log_m >= math.log(H.FIRE_THRESHOLD)
+    flat, _ = H.step(base, 0.0)                   # xi = 0: log M unchanged
+    assert not flat.fired and math.log(H.FIRE_THRESHOLD) > flat.log_m
+    if H.FIRE_THRESHOLD > 20.0:
+        mid = H.State(t=1000, log_m=(math.log(20.0) + math.log(H.FIRE_THRESHOLD)) / 2 - 0.4, sigma2=0.01)
+        st, _ = H.step(mid, -10.0)
+        assert math.log(20.0) <= st.log_m < math.log(H.FIRE_THRESHOLD) and not st.fired
+
+
+def test_envelope_breach_writes_one_row_and_never_suspends(tmp_path):
+    """20 session days at 25 candidates a day (no harm: dropped losers): one harm_watch_out_of_envelope row for the
+    episode, every day still entered and scored, and no gate_suspended row."""
+    db = _db(tmp_path)
+    days = _days(20)
+    for d in days:
+        _cands(db, d, [(False, -1.0)] * 25)
+    out = H.run(db, today="2027-12-31")
+    assert out["entered"] == days and out["t"] == 500 and out["out_of_envelope"] and out["breach_opened"] == [days[0]]
+    with db.connection() as conn:
+        rows = conn.execute("SELECT session_day, mean_rate FROM harm_watch_out_of_envelope").fetchall()
+        assert conn.execute("SELECT COUNT(*) FROM sr_v4_gate_suspended").fetchone()[0] == 0
+    assert rows == [(days[0], 25.0)]
+    assert not out["fired"] and not out["suspended"]
+
+
+def test_a_new_breach_episode_writes_a_new_row(tmp_path):
+    db = _db(tmp_path)
+    days = _days(45)
+    for i, d in enumerate(days):
+        _cands(db, d, [(False, -1.0)] * (30 if i < 3 or i >= 28 else 5))
+    H.run(db, today=days[20])                      # a restart inside the quiet stretch keeps the episode state
+    out = H.run(db, today="2027-12-31")
+    with db.connection() as conn:
+        rows = [r[0] for r in conn.execute("SELECT session_day FROM harm_watch_out_of_envelope ORDER BY session_day")]
+    assert rows[0] == days[0] and len(rows) == 2 and out["out_of_envelope"]
+
+
 def _db(tmp_path):
     db = exploration.ledger_db(str(tmp_path))
     with db.write() as conn:
@@ -86,8 +141,7 @@ def _db(tmp_path):
                      "status_reason, gate_pass, cutoff_ns, activation_ns, n_train, n_features, n_weights, model, oos, "
                      "recorded_ns, status_ns) VALUES (?, 'sr-v4-v0', 'icm', 'RBR15', 'sr-v4', 'shadow', 'A', 0, 0, ?, "
                      "1, 1, 2, '{}', '{}', 0, 0)", (V0, int(ACT.value)))
-        for c in ("keep INTEGER", "ghat REAL", "cost_x REAL"):       # the cost-inputs lane's recorded columns
-            conn.execute(f"ALTER TABLE exploration_model_scores ADD COLUMN {c}")
+        conn.execute(GATE_DECISIONS_DDL)
     return db
 
 
@@ -102,10 +156,10 @@ def _cands(db, day: str, rows: Sequence[tuple[bool | None, float | None]], *, st
                          "is_control, decision_ns, session_day, taken, recorded_ns) VALUES (?, 'icm-probe', 'RBR15', "
                          "'rb', 'intraday', '15m', 1, 0, ?, ?, 0, 0)", (cid, at, day))
             if keep is not None:
-                conn.execute("INSERT INTO exploration_model_scores (candidate_id, model_version, model_sha256, "
-                             "spec_version, feature_version, vector_sha256, score, is_primary, decision_ns, scored_ns, "
-                             "keep) VALUES (?, ?, 'sha', 'sr-v4', 'fv', 'v', ?, 1, ?, ?, ?)",
-                             (cid, V0, 0.9 if keep else 0.1, at, at, int(keep)))
+                conn.execute("INSERT INTO sr_v4_gate_decisions (candidate_id, account, arm, model_version, "
+                             "decision_ns, outcome, keep, propensity, written_ns) "
+                             "VALUES (?, 'icm-probe', 'RBR15', ?, ?, ?, ?, ?, 0)",
+                             (cid, V0, at, "kept" if keep else "rejected", int(keep), 1.0 if keep else 0.0))
             if net is not None:
                 _label(conn, cid, at, net)
 
@@ -137,7 +191,7 @@ def test_suspends_but_v0_keeps_scoring(tmp_path):
         cols = [r[1] for r in conn.execute("PRAGMA table_info(sr_v4_gate_suspended)")]
         rows = conn.execute("SELECT account, arm, model_version, reason FROM sr_v4_gate_suspended").fetchall()
         status = conn.execute("SELECT status, status_reason, status_ns FROM self_retrain_models").fetchone()
-    assert cols == ["account", "arm", "model_version", "reason", "trigger", "written_ns"]
+    assert cols == ["account", "arm", "model_version", "reason", "trigger", "written_ns"]   # the shared six
     assert rows == [("icm-probe", "RBR15", V0, H.REASON)]
     assert status == ("shadow", "A", 0)
     more = _days(3, "2027-06-01")
@@ -204,18 +258,18 @@ def _day_rows(db):
 
 
 def test_fires_mid_day_on_the_in_day_max(tmp_path):
-    """40 dropped +2 R winners take M past 20 mid-day, 40 dropped -1 R losers bring it back under by the day's end:
+    """60 dropped +2 R winners take M past c* mid-day, 80 dropped -1 R losers bring it back under by the day's end:
     the watch fires on the row that crossed (the day row keeps max log M), not on the end-of-day value."""
     db = _db(tmp_path)
     (day,) = _days(1)
-    _cands(db, day, [(None, 2.0)] * 40 + [(None, -1.0)] * 40)
+    _cands(db, day, [(None, 2.0)] * 60 + [(None, -1.0)] * 80)
     out = H.run(db, today="2027-12-31", offline=_offline_keep)
     ((_, t, n, log_m, peak, fired),) = _day_rows(db)
-    assert (t, n, fired) == (80, 80, 1) and log_m < math.log(H.FIRE) <= peak
+    assert (t, n, fired) == (140, 140, 1) and log_m < math.log(H.FIRE) <= peak
     assert out["fired"] and out["suspended"]
     with db.connection() as conn:
         trig = json.loads(conn.execute("SELECT trigger FROM sr_v4_gate_suspended").fetchone()[0])
-    assert trig["t"] < 40 and trig["candidate_id"].startswith(f"RBR15:15m:{day}:")
+    assert trig["t"] <= 60 and trig["candidate_id"].startswith(f"RBR15:15m:{day}:")
 
 
 def test_restart_mid_day_entry_does_not_double_count(tmp_path, monkeypatch):
@@ -270,7 +324,10 @@ def test_open_session_day_never_enters(tmp_path):
 
 
 def test_recorded_keep_is_the_cost_margin():
-    assert H.recorded_keep({"keep": 1}) == (True, False)
+    assert H.recorded_keep({"outcome": "kept", "keep": 1}) == (True, False)
+    assert H.recorded_keep({"outcome": "rejected", "keep": 0, "ghat": 0.5, "cost_x": 0.1}) == (False, False)
+    assert H.recorded_keep({"outcome": "stale", "keep": 0, "ghat": 0.5, "cost_x": 0.1}) == (True, False)  # v0's own
+    assert H.recorded_keep({"outcome": "stale", "keep": 0}) == (None, False)          # offline scorer, flagged
     assert H.recorded_keep({"ghat": 0.1, "cost_x": 0.1}) == (False, False)        # m = 0 refuses
     assert H.recorded_keep({"ghat": 0.1 + 1e-12, "cost_x": 0.1}) == (True, False)
     assert H.recorded_keep({"ghat": float("nan"), "cost_x": 0.1}) == (None, False)

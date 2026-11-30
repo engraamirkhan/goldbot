@@ -22,14 +22,21 @@ Ann. Statist. 49(2)), one-sided at ALPHA, betting on harm. Per row s: X_s = d_s 
     M_s = prod_{i<=s} exp(lambda_i xi_i - psi_E(lambda_i) (xi_i - mu_{i-1})^2),   psi_E(l) = -log(1 - l) - l,
     lambda_s = min(sqrt(2 log(1/ALPHA) / (sigma2_{s-1} s log(1 + s))), LAMBDA_CAP),
     mu_s = min(0, sum_{i<=s} xi_i / (s + 1)),  sigma2_s = (1 + sum_{i<=s} (xi_i - mu_i)^2) / (s + 1).
-H0 is the conditional null E[xi_s | earlier rows] <= 0. Validity: xi_s - mu_{s-1} >= -1 (xi >= -1, mu <= 0) and
-lambda in [0, 1), so exp(l y - psi_E(l) y^2) <= 1 + l y for y >= -1 (Fan et al. 2015) and
-exp(l (mu - m)) (1 + l (m - mu)) <= 1: M is a nonnegative supermartingale and P(sup_s M_s >= 1/ALPHA) <= ALPHA
-(Ville). The clip of mu at 0 is that validity condition on [-1, 1] data, not a tuning knob.
+H0 is the conditional null E[xi_s | earlier rows] <= 0. Under it, xi_s - mu_{s-1} >= -1 (xi >= -1, mu <= 0) and
+lambda in [0, 1) make M a nonnegative supermartingale (Fan et al. 2015: exp(l y - psi_E(l) y^2) <= 1 + l y for
+y >= -1; then exp(l (mu - m)) (1 + l (m - mu)) <= 1). The clip of mu at 0 is that condition on [-1, 1] data.
 
-Fire: M_s >= FIRE (= 1/ALPHA = 20) after any row -> one row in aux.db `sr_v4_gate_suspended` (account, arm,
-model_version, reason, trigger, written_ns), the schema shared with goldbot/engine/sr_v4_inputs.py (keep it
-identical). Any row for (account, arm) makes the gate refuse; it is cleared only by a manual config change and
+Rev 9: a session-day random effect breaks the per-row conditional null inside a day, so Ville's inequality is NOT
+claimed. The fire threshold FIRE_THRESHOLD (c*) is the smallest of {20, 25, 30, 40} whose acceptance sims pass every
+cell (sim log sha256 in SIM_LOG_SHA256), and the false-alarm rate is claimed <= 0.05 only inside the simulated
+envelope: day ICC <= 0.075 at Poisson 5/day, ICC <= 0.03 at Poisson <= 22/day. Envelope guard: when the trailing
+ENVELOPE_DAYS entered session days average more than ENVELOPE_RATE candidates a day, the watch writes one
+`harm_watch_out_of_envelope` row per breach episode (health `sr_v4_harm` WARNs, the program-director's alert path),
+keeps scoring and does not suspend on that alone; the FA claim is void for rows entered during a breach. The rate is
+over ENTERED days (days with >= 1 candidate), so it can only overstate the true session-day rate.
+
+Fire: M_s >= FIRE_THRESHOLD after any row -> one row in aux.db `sr_v4_gate_suspended` (account, arm,
+model_version, reason, trigger, written_ns), the DDL of goldbot/engine/sr_v4_inputs.py (the gate lane) verbatim. Any row for (account, arm) makes the gate refuse; it is cleared only by a manual config change and
 restart. v0 is never demoted and `self_retrain_models` is never written: v0 keeps scoring for the record (K2).
 
 State: one append-only row per entered day in `sr_v4_harm_days` (the martingale state after the day's last row, and
@@ -39,6 +46,7 @@ the last row and never counts a row twice. H-child is not built here: only v0 se
 from __future__ import annotations
 
 import json
+import logging
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -48,6 +56,8 @@ import numpy as np
 
 from goldbot.db.connection import Database, now_ns
 
+log = logging.getLogger("goldbot.sr_v4_harm")
+
 ACCOUNT = "icm-probe"                 # SR_V4_GATED = {("icm-probe", "RBR15")} (Phase B brief, Option A)
 ARM = "RBR15"
 BROKER = "icm"
@@ -55,20 +65,20 @@ SPEC = "sr-v4"
 REPLAY_VERSION = "r2"
 CLIP_R = 10.0                         # rows clipped to ±10 R; X_s = d_s / 10 in [-1, 1]
 ALPHA = 0.05
-FIRE = 1.0 / ALPHA                    # M_t >= 20
+FIRE_THRESHOLD = 40.0                 # c* (rev 9): smallest of {20, 25, 30, 40} passing all 9 sim cells
+FIRE = FIRE_THRESHOLD
+SIM_LOG_SHA256 = "PENDING"            # ~/tmp/srv4-harm/full-10k-rev9.txt (recorded in the prereg with c*)
+ENVELOPE_RATE = 22.0                  # candidates per session day, trailing mean
+ENVELOPE_DAYS = 20
 LAMBDA_CAP = 0.5
 MU0 = 0.0
 SIGMA2_0 = 1.0
 REASON = "H-v0 harm: v0 rejects winners against take-all (card §6, K2)"
 
-SUSPENDED_DDL = """CREATE TABLE IF NOT EXISTS sr_v4_gate_suspended (
-       account TEXT NOT NULL,
-       arm TEXT NOT NULL,
-       model_version TEXT NOT NULL,
-       reason TEXT NOT NULL,
-       trigger TEXT NOT NULL,
-       written_ns INTEGER NOT NULL
-   )"""
+SUSPENDED_DDL = (   # verbatim goldbot/engine/sr_v4_inputs.py SCHEMA[0] (feat/sr-v4-phase-b-gate); pinned by a test
+    "CREATE TABLE IF NOT EXISTS sr_v4_gate_suspended (account TEXT NOT NULL, arm TEXT NOT NULL, "
+    "model_version TEXT NOT NULL, reason TEXT NOT NULL, trigger TEXT NOT NULL, written_ns INTEGER NOT NULL, "
+    "PRIMARY KEY (account, arm, model_version, reason))")
 DAYS_DDL = """CREATE TABLE IF NOT EXISTS sr_v4_harm_days (
        account TEXT NOT NULL,
        arm TEXT NOT NULL,
@@ -88,13 +98,25 @@ DAYS_DDL = """CREATE TABLE IF NOT EXISTS sr_v4_harm_days (
        n_recomputed INTEGER NOT NULL,
        n_no_vector INTEGER NOT NULL,
        n_excluded INTEGER NOT NULL,
+       rate20 REAL NOT NULL,
+       out_of_envelope INTEGER NOT NULL CHECK (out_of_envelope IN (0, 1)),
        fired INTEGER NOT NULL CHECK (fired IN (0, 1)),
+       written_ns INTEGER NOT NULL,
+       PRIMARY KEY (account, arm, model_version, session_day)
+   ) STRICT"""
+ENVELOPE_DDL = """CREATE TABLE IF NOT EXISTS harm_watch_out_of_envelope (
+       account TEXT NOT NULL,
+       arm TEXT NOT NULL,
+       model_version TEXT NOT NULL,
+       session_day TEXT NOT NULL,
+       mean_rate REAL NOT NULL,
+       window_days INTEGER NOT NULL,
        written_ns INTEGER NOT NULL,
        PRIMARY KEY (account, arm, model_version, session_day)
    ) STRICT"""
 APPEND_ONLY = tuple(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
                         BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"""
-                    for t in ("sr_v4_harm_days",) for op in ("UPDATE", "DELETE"))
+                    for t in ("sr_v4_harm_days", "harm_watch_out_of_envelope") for op in ("UPDATE", "DELETE"))
 
 
 # ---------------------------------------------------------------------------------------------- the e-process
@@ -142,24 +164,27 @@ def step(st: State, d: float) -> tuple[State, float]:
                  last_day=st.last_day), lam
 
 
-def run_rows(d: np.ndarray, length: np.ndarray | None = None, *, fire: float = FIRE, alpha: float = ALPHA,
-             cap: float = LAMBDA_CAP) -> tuple[np.ndarray, np.ndarray]:
+def run_paths(d: np.ndarray, length: np.ndarray | None = None, *, fires: Sequence[float] = (FIRE,),
+              alpha: float = ALPHA, cap: float = LAMBDA_CAP) -> dict[str, np.ndarray]:
     """`step` vectorised over replications: d is (reps, L) of per-row d values (R), `length` the rows each rep uses
-    (default L). Returns, per rep, whether it fired and the row count at the first firing (-1: never). The same
-    arithmetic as `step` (tested)."""
+    (default L). Returns `at` (reps, len(fires)): the row count at which log M first reaches log c for each c in
+    `fires` (-1: never), and `max_log_m` (reps,): the running max of log M (exact up to the largest c; a path stops
+    once it crosses it). Every threshold reads the SAME path. The same arithmetic as `step` (tested)."""
     d = np.asarray(d, dtype=float)
     reps, L = d.shape
     length = np.full(reps, L) if length is None else np.asarray(length)
     log_m = np.zeros(reps)
+    peak = np.zeros(reps)
     sum_xi = np.zeros(reps)
     sum_sq = np.zeros(reps)
     mu = np.full(reps, MU0)
     sigma2 = np.full(reps, SIGMA2_0)
-    at = np.full(reps, -1, dtype=int)
-    thr = math.log(fire)
+    thr = np.log(np.asarray(fires, dtype=float))
+    top = float(thr.max())
+    at = np.full((reps, len(thr)), -1, dtype=int)
     c = math.log(1.0 / alpha)
     for j in range(L):
-        on = (j < length) & (at < 0)                 # a fired rep stops (only its first firing matters)
+        on = (j < length) & (peak < top)             # a path that crossed the largest threshold stops
         if not on.any():
             break
         xi = -np.clip(d[:, j], -CLIP_R, CLIP_R) / CLIP_R
@@ -170,7 +195,16 @@ def run_rows(d: np.ndarray, length: np.ndarray | None = None, *, fire: float = F
         mu = np.where(on, np.minimum(0.0, (MU0 + sum_xi) / (s + 1.0)), mu)
         sum_sq = np.where(on, sum_sq + (xi - mu) ** 2, sum_sq)
         sigma2 = np.where(on, (SIGMA2_0 + sum_sq) / (s + 1.0), sigma2)
-        at = np.where(on & (log_m >= thr), j + 1, at)
+        peak = np.maximum(peak, log_m)
+        hit = on[:, None] & (at < 0) & (log_m[:, None] >= thr[None, :])
+        at = np.where(hit, j + 1, at)
+    return {"at": at, "max_log_m": peak}
+
+
+def run_rows(d: np.ndarray, length: np.ndarray | None = None, *, fire: float = FIRE, alpha: float = ALPHA,
+             cap: float = LAMBDA_CAP) -> tuple[np.ndarray, np.ndarray]:
+    """`run_paths` at one threshold: (fired, row count at the first firing or -1)."""
+    at = run_paths(d, length, fires=(fire,), alpha=alpha, cap=cap)["at"][:, 0]
     return at >= 0, at
 
 
@@ -252,6 +286,7 @@ def ensure_tables(db: Database) -> None:
     with db.write() as conn:
         conn.execute(SUSPENDED_DDL)
         conn.execute(DAYS_DDL)
+        conn.execute(ENVELOPE_DDL)
         for s in APPEND_ONLY:
             conn.execute(s)
 
@@ -268,6 +303,15 @@ def load_state(db: Database, account: str, arm: str, model_version: str) -> Stat
                  sigma2=float(r[5]), fired=bool(r[6]), last_day=str(r[7]))
 
 
+def _recent(db: Database, account: str, arm: str, model_version: str) -> tuple[list[int], bool]:
+    """The n_rows of the last ENVELOPE_DAYS - 1 entered days (oldest first) and whether the last one was in breach."""
+    with db.connection() as conn:
+        got = conn.execute("SELECT n_rows, out_of_envelope FROM sr_v4_harm_days WHERE account = ? AND arm = ? AND "
+                           "model_version = ? ORDER BY session_day DESC LIMIT ?",
+                           (account, arm, model_version, ENVELOPE_DAYS - 1)).fetchall()
+    return [int(r[0]) for r in reversed(got)], bool(got and got[0][1])
+
+
 def suspended(db: Database, account: str, arm: str) -> bool:
     with db.connection() as conn:
         return conn.execute("SELECT 1 FROM sr_v4_gate_suspended WHERE account = ? AND arm = ? LIMIT 1",
@@ -277,13 +321,14 @@ def suspended(db: Database, account: str, arm: str) -> bool:
 def advance(db: Database, rows: Sequence[Row], *, account: str, arm: str, model_version: str,
             today: str) -> dict[str, Any]:
     """Enter every ready day after the persisted state, one step per row in (decision_ns, candidate_id) order, firing
-    on the first row with M_s >= 20. A day's row in sr_v4_harm_days and (on the first firing) the suspension row are
+    on the first row with M_s >= FIRE_THRESHOLD. A day's row in sr_v4_harm_days and (on the first firing) the suspension row are
     ONE transaction, so a crash leaves both or neither and a rerun never counts a row twice. Never demotes, never
     touches self_retrain_models."""
     ensure_tables(db)
     st = load_state(db, account, arm, model_version)
+    window, breach = _recent(db, account, arm, model_version)
     ready = ready_days(rows, after=st.last_day, before=today)
-    entered = []
+    entered, breaches = [], []
     for day in ready.days:
         was = st.fired
         lam, peak, trig = 0.0, st.log_m, None
@@ -294,24 +339,39 @@ def advance(db: Database, rows: Sequence[Row], *, account: str, arm: str, model_
                 trig = json.dumps({"session_day": day.session_day, "candidate_id": cid, "decision_ns": dec,
                                    "t": st.t, "M": st.m, "alpha": ALPHA, "fire": FIRE}, sort_keys=True)
         st = replace(st, last_day=day.session_day)
+        window = (window + [day.n_rows])[-ENVELOPE_DAYS:]
+        rate = float(np.mean(window))
+        out = rate > ENVELOPE_RATE
+        opens = out and not breach
+        breach = out
         with db.write() as conn:
             conn.execute("INSERT INTO sr_v4_harm_days (account, arm, model_version, session_day, t, n, n_rows, d_sum, "
                          "lam_last, log_m, max_log_m, sum_xi, sum_sq, mu, sigma2, n_recomputed, n_no_vector, "
-                         "n_excluded, fired, written_ns) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
-                         "?, ?)",
+                         "n_excluded, rate20, out_of_envelope, fired, written_ns) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                          (account, arm, model_version, day.session_day, st.t, day.n, day.n_rows, day.d_sum, lam,
                           st.log_m, peak, st.sum_xi, st.sum_sq, st.mu, st.sigma2, day.n_recomputed, day.n_no_vector,
-                          day.n_excluded, int(st.fired), now_ns()))
+                          day.n_excluded, rate, int(out), int(st.fired), now_ns()))
+            if opens:
+                conn.execute("INSERT INTO harm_watch_out_of_envelope (account, arm, model_version, session_day, "
+                             "mean_rate, window_days, written_ns) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                             (account, arm, model_version, day.session_day, rate, len(window), now_ns()))
             if trig is not None:
-                conn.execute("INSERT INTO sr_v4_gate_suspended (account, arm, model_version, reason, trigger, "
+                conn.execute("INSERT OR IGNORE INTO sr_v4_gate_suspended (account, arm, model_version, reason, trigger, "
                              "written_ns) VALUES (?, ?, ?, ?, ?, ?)",
                              (account, arm, model_version, REASON, trig, now_ns()))
         entered.append(day.session_day)
+        if opens:
+            breaches.append(day.session_day)
+            log.warning("sr-v4 harm watch %s/%s: out of the simulated envelope from %s (trailing %d-day mean %.1f "
+                        "candidates/day > %g): FA claim void for these rows; still scoring, no suspension",
+                        account, arm, day.session_day, len(window), rate, ENVELOPE_RATE)
     return {"account": account, "arm": arm, "model_version": model_version, "entered": entered,
             "t": st.t, "M": st.m, "fired": st.fired,
             "waiting": ready.waiting, "n_unresolved": ready.n_unresolved,
             "n_recomputed": sum(d.n_recomputed for d in ready.days),
             "n_no_vector": sum(d.n_no_vector for d in ready.days),
+            "out_of_envelope": breach, "breach_opened": breaches,
             "suspended": suspended(db, account, arm)}
 
 
@@ -328,49 +388,47 @@ def v0_version(db: Database, *, broker: str = BROKER, arm: str = ARM) -> tuple[s
     return None if r is None else (str(r[0]), int(r[1]))
 
 
-def _columns(conn: Any, table: str) -> set[str]:
-    return {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})")}
-
-
 def recorded_keep(rec: Mapping[str, Any]) -> tuple[bool | None, bool]:
-    """keep_v0 from the scored-candidate record (rev 7 (8)): `keep` as recorded, else ĝ - cost_x > 0 on the recorded
-    numbers. (None, False) when nothing was recorded (the caller then scores offline, flagged)."""
-    k = rec.get("keep")
-    if k is not None:
-        return bool(k), False
+    """keep_v0 from the gate's decision record (`sr_v4_gate_decisions`, rev 7 (8)): for a decided candidate (outcome
+    kept / rejected / explore) the recorded `keep`; for a fail-closed one (outcome stale) v0's own decision
+    ĝ - cost_x > 0 on the recorded numbers when both were recorded. (None, False) otherwise: the caller scores it
+    offline (flagged recomputed)."""
+    outcome = rec.get("outcome")
+    if outcome is not None and outcome != "stale" and rec.get("keep") is not None:
+        return bool(rec["keep"]), False
     g, c = rec.get("ghat"), rec.get("cost_x")
     if g is not None and c is not None and math.isfinite(float(g)) and math.isfinite(float(c)):
-        m = float(g) - float(c)
-        return m > 0.0, False
+        return float(g) - float(c) > 0.0, False
     return None, False
 
 
-def read_rows(db: Database, *, arm: str, model_version: str, activation_ns: int,
+def read_rows(db: Database, *, account: str, arm: str, model_version: str, activation_ns: int,
               offline: KeepOf | None = None) -> list[Row]:
-    """Every forward candidate of `arm` decided at or after v0's activation, on any account of the host, one per
-    decision bar (the first by candidate id), with v0's keep and the r2 label. keep: the recorded one
-    (`exploration_model_scores` of v0, the columns keep / ghat / cost_x when the cost-inputs lane recorded them);
-    otherwise `offline(candidate)` -> (keep, recomputed) from the decision-time snapshot; None = no vector (counted,
-    never imputed)."""
+    """Every forward candidate of (account, arm) decided at or after v0's activation, taken or not, one per decision
+    bar (the first by candidate id), with v0's keep and the r2 label. keep: the gate's recorded decision for v0
+    (`sr_v4_gate_decisions`, the gate lane's table; `recorded_keep`); otherwise `offline(candidate)` ->
+    (keep, recomputed) from the decision-time snapshot; None = no vector (counted, never imputed)."""
     with db.connection() as conn:
-        cols = _columns(conn, "exploration_model_scores")
-        extra = [c for c in ("keep", "ghat", "cost_x") if c in cols]
-        sel = ", ".join(f"s.{c}" for c in extra) or "NULL"
+        has_dec = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sr_v4_gate_decisions'"
+                               ).fetchone() is not None
+        dec_cols = "g.outcome, g.keep, g.ghat, g.cost_x" if has_dec else "NULL, NULL, NULL, NULL"
+        dec_join = ("LEFT JOIN sr_v4_gate_decisions g ON g.candidate_id = o.candidate_id AND g.model_version = ? "
+                    if has_dec else "")
+        args: tuple[Any, ...] = (arm, account, activation_ns, REPLAY_VERSION, REPLAY_VERSION)
         got = conn.execute(
-            f"SELECT o.candidate_id, o.session_day, o.decision_ns, o.quarantine, o.features, o.side, "
-            f"r.sim_r, v.candidate_id, s.candidate_id, {sel} FROM ("
+            "SELECT o.candidate_id, o.session_day, o.decision_ns, o.quarantine, o.features, o.side, "
+            f"r.sim_r, v.candidate_id, {dec_cols} FROM ("
             "  SELECT *, ROW_NUMBER() OVER (PARTITION BY decision_ns ORDER BY candidate_id) AS k "
-            "  FROM exploration_obs WHERE arm_id = ? AND decision_ns >= ?) o "
+            "  FROM exploration_obs WHERE arm_id = ? AND account_id = ? AND decision_ns >= ?) o "
             "LEFT JOIN exploration_replay r ON r.candidate_id = o.candidate_id AND r.replay_version = ? "
             "LEFT JOIN exploration_label_void v ON v.candidate_id = o.candidate_id AND v.replay_version = ? "
-            "LEFT JOIN exploration_model_scores s ON s.candidate_id = o.candidate_id AND s.model_version = ? "
-            "WHERE o.k = 1 ORDER BY o.decision_ns",
-            (arm, activation_ns, REPLAY_VERSION, REPLAY_VERSION, model_version)).fetchall()
+            f"{dec_join}WHERE o.k = 1 ORDER BY o.decision_ns, o.candidate_id",
+            args + ((model_version,) if has_dec else ())).fetchall()
     out = []
     for g in got:
-        cid, day, dec, quar, feats, side, sim_r, void, scored = g[:9]
-        rec = dict(zip(extra, g[9:9 + len(extra)], strict=True))
-        keep, recomputed = recorded_keep(rec) if scored is not None else (None, False)
+        cid, day, dec, quar, feats, side, sim_r, void, outcome, keep_rec, ghat, cost_x = g
+        rec = {"outcome": outcome, "keep": keep_rec, "ghat": ghat, "cost_x": cost_x}
+        keep, recomputed = recorded_keep(rec)
         if keep is None and offline is not None:
             keep, recomputed = offline({"candidate_id": cid, "decision_ns": dec, "features": feats, "side": side,
                                         **rec})
@@ -388,7 +446,8 @@ def run(db: Database, *, today: str, account: str = ACCOUNT, arm: str = ARM, bro
     if v is None:
         return {"account": account, "arm": arm, "status": "no_v0"}
     version, activation_ns = v
-    rows = read_rows(db, arm=arm, model_version=version, activation_ns=activation_ns, offline=offline)
+    rows = read_rows(db, account=account, arm=arm, model_version=version, activation_ns=activation_ns,
+                     offline=offline)
     return advance(db, rows, account=account, arm=arm, model_version=version, today=today) | {"status": "ok"}
 
 
@@ -423,15 +482,16 @@ def _stationary_idx(rng: np.random.Generator, reps: int, length: int, size: int,
 
 def simulate(kind: str, *, reps: int, delta: float = 0.0, source: np.ndarray | None = None, days: int = SIM_DAYS,
              rate: float = SIM_RATE, icc: float = 0.0, horizon: int | None = None, t3_sd: float = 1.2,
-             seed: int = SIM_SEED, chunk: int = 500) -> dict[str, np.ndarray]:
+             seed: int = SIM_SEED, chunk: int = 500, fires: Sequence[float] = (FIRE,)) -> dict[str, np.ndarray]:
     """Replications of the watch over `days` days with n_t ~ Poisson(rate) candidates a day, one step per candidate:
     kind "boot" = stationary block bootstrap (mean block SIM_BLOCK rows) of the centred `source` d; "t3" = Student t3
     scaled to sd t3_sd. icc: a day random effect (sd of the source x sqrt(icc)) mixed in at intra-day correlation icc
     (DEFF = 1 + (rate - 1) icc). delta (R) is added to every row (an injected harm when < 0), then rows clip at
     ±CLIP_R. horizon: rows beyond it are not stepped (the criterion's candidate count). Returns fired and n_at_fire
-    (the candidate count at the first firing, -1: never)."""
+    at the first of `fires` (the candidate count at the first firing, -1: never), `at` (reps, len(fires)) for every
+    threshold on the same paths, and max_log_m."""
     rng = np.random.default_rng(seed)
-    fired, at = [], []
+    ats, peaks = [], []
     sd = t3_sd
     if kind == "boot":
         if source is None:
@@ -459,10 +519,11 @@ def simulate(kind: str, *, reps: int, delta: float = 0.0, source: np.ndarray | N
             day_of = np.minimum(day_of, days - 1)
             v = math.sqrt(1.0 - icc) * v + math.sqrt(icc) * sd * np.take_along_axis(u, day_of, axis=1)
         v = np.clip(v + delta, -CLIP_R, CLIP_R)
-        f, a = run_rows(v, total)
-        fired.append(f)
-        at.append(a)
-    return {"fired": np.concatenate(fired), "n_at_fire": np.concatenate(at)}
+        got = run_paths(v, total, fires=fires)
+        ats.append(got["at"])
+        peaks.append(got["max_log_m"])
+    at = np.concatenate(ats)
+    return {"fired": at[:, 0] >= 0, "n_at_fire": at[:, 0], "at": at, "max_log_m": np.concatenate(peaks)}
 
 
 def clopper_pearson_upper(k: int, n: int, level: float = 0.95) -> float:
@@ -471,6 +532,6 @@ def clopper_pearson_upper(k: int, n: int, level: float = 0.95) -> float:
     return 1.0 if k >= n else float(beta.ppf(1.0 - (1.0 - level) / 2.0, k + 1, n - k))
 
 
-__all__ = ["ACCOUNT", "ALPHA", "ARM", "CLIP_R", "Day", "FIRE", "LAMBDA_CAP", "Ready", "Row", "State", "advance",
+__all__ = ["ACCOUNT", "ALPHA", "ARM", "CLIP_R", "Day", "ENVELOPE_DAYS", "ENVELOPE_RATE", "FIRE", "FIRE_THRESHOLD", "LAMBDA_CAP", "Ready", "Row", "State", "advance",
            "d_value", "ensure_tables", "lam_of", "load_state", "psi_e", "read_rows", "ready_days", "recorded_keep",
-           "run", "run_rows", "simulate", "synthetic_d", "clopper_pearson_upper", "step", "suspended", "v0_version"]
+           "run", "run_paths", "run_rows", "simulate", "synthetic_d", "clopper_pearson_upper", "step", "suspended", "v0_version"]
