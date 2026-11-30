@@ -21,7 +21,7 @@ from goldbot.engine.exploration import Arm, ExplorationConfig, Pending, Pot
 from goldbot.research import arms
 from goldbot.research.arms import Arm as SpecArm
 from tests import test_exploration_demo_limits as tl
-from tests.test_dp_serving_guarantees import KEEP, _dp_engine, _Heads, _learn, _obs_mu, _refused
+from tests.test_dp_serving_guarantees import KEEP, REJECT, _dp_engine, _Heads, _learn, _obs_mu, _refused
 from tests.test_exploration_demo_limits import (
     _rules as _rules,  # noqa: F401  (autouse: the test rules, £1 at a stop)
 )
@@ -138,6 +138,21 @@ def test_a_sent_dp_row_logs_its_own_propensity_times_the_chance_the_base_sent_no
     assert _members_sent(eng) == [DP]
     [(taken, mu)] = _obs_mu(tmp_path, DP)
     assert taken == 1 and mu == pytest.approx(0.9)
+
+
+@pytest.mark.parametrize("base_verdict, mu", [(REJECTED, exit_policy.EXPLORE_P * 0.9), (None, 0.0)])
+def test_a_rejected_unsampled_dp_row_logs_its_own_propensity_times_the_chance_the_base_sent_nothing(
+        tmp_path, monkeypatch, base_verdict, mu):
+    """Quant review 1: a DP row its E1 rejected and whose explore draw missed (refused `dp_rejected:`, before the
+    family block) still logs mu_DP x P(no higher sender sent): the base row rejected with an explore chance of 0.1 and
+    not drawn gives 0.10 x 0.9; a base row that kept and sent gives 0."""
+    monkeypatch.setattr(shadow_scoring, "gate", _gate_for(BASE, base_verdict))
+    monkeypatch.setattr(exit_policy, "explore_u", lambda cid: 0.5)              # >= EXPLORE_P: the draw misses
+    eng, pb = _dp_engine(tmp_path, [_learn(BASE), _dp()], heads=_Heads(REJECT))
+    _passes(eng, pb, CLOSE)
+    assert _members_sent(eng) == ([] if base_verdict is not None else [BASE])
+    [(taken, got)] = _obs_mu(tmp_path, DP)
+    assert taken == 0 and got == pytest.approx(mu), eng.decisions
 
 
 def test_the_dp_row_waits_while_its_base_row_is_still_queued_and_decides_after_it(tmp_path, monkeypatch):

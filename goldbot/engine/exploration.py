@@ -2503,6 +2503,15 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         applied.update(exit_policy.journal(rung))
         if rung is not None and rung.propensity > 0:      # kept 1.0, rejected EXPLORE_P; failed closed stays blocked
             ps.mu = (ps.mu if ps.mu is not None else PI_RANDOM) * rung.propensity
+        if why is not None and ps.mu is not None and s.group_id is None:
+            # quant review 1 (amendment 2026-12-01): refused here, before the family block, its logged propensity is
+            # still its own x P(no higher sender sent) (`higher_refusal` has no side effect; undecided gives 0)
+            try:
+                _, p_none = exit_policy.higher_refusal(ex, arm, exit_policy.candidate_key(eng, arm, s))
+            except Exception as exc:                  # noqa: BLE001 - unknown: propensity 0 (never overstated)
+                log.warning("dp-v1: higher senders of %s unread (%s): propensity 0", pid, type(exc).__name__)
+                p_none = 0.0
+            ps.mu *= p_none
         if why is not None or rung is None:
             refuse(why or exit_policy.FALLBACK_REFUSAL + "refuse")
             return "refused"
