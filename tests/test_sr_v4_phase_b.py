@@ -779,6 +779,16 @@ def test_the_bound_accounts_are_the_cost_lanes_gated_accounts():
     assert got and {a for a, _ in shadow_scoring.SR_V4_GATED} == set(got)
 
 
+@pytest.mark.parametrize("accounts", [("icm-probe", "icm-demo"), (), ("icm-demo",)])
+def test_settings_refuse_gated_accounts_other_than_the_bound_pairs_accounts_at_load(accounts):
+    """Code review L3: research.self_retrain_v4.gated_accounts == {account for account, _ in SR_V4_GATED}, checked at
+    load (the cost writer and cost_feed_stale would otherwise cover other brokers than the gate binds)."""
+    from goldbot.config import SelfRetrainV4Settings
+    assert SelfRetrainV4Settings().gated_accounts == ("icm-probe",)
+    with pytest.raises(ValueError, match="SR_V4_GATED"):
+        SelfRetrainV4Settings(gated_accounts=accounts)
+
+
 def test_served_counts_count_the_bound_arms_sr_v4_filter_and_never_its_sr_v2_one(tmp_path):
     """Health's served count (ops/checks/self_retrain.served_by_broker): on the bound arm only sr-v4 reaches a
     decision; an sr-v2 filter of an arm only a bound pair can enter serves nothing."""

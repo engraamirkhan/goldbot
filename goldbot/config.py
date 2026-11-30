@@ -729,8 +729,8 @@ class SelfRetrainV4Settings(_Section):
     seed: Literal[20261129] = 20261129
     futility_date: date = Field(date(2027, 6, 30), le=date(2027, 6, 30))
     # Phase B (signed design 2026-11-30): the accounts whose sr-v4 gate is live; the cost-input writer and health
-    # cost_feed_stale cover the brokers of the ENABLED ones only (goldbot/ops/sr_v4_cost_inputs.py). Mirrors the
-    # engine's SR_V4_GATED (account, arm) set; keep the two equal
+    # cost_feed_stale cover the brokers of the ENABLED ones only (goldbot/ops/sr_v4_cost_inputs.py). Must name exactly
+    # the accounts of the engine's SR_V4_GATED (goldbot/db/sr_v4_tables.py), else load fails (code review L3)
     gated_accounts: tuple[str, ...] = ("icm-probe",)
 
     @model_validator(mode="after")
@@ -739,6 +739,16 @@ class SelfRetrainV4Settings(_Section):
         if bad:
             raise ValueError(f"research.self_retrain_v4 {bad}: frozen by {SR_V4_CARD} section 10 (a change is a new "
                              "SPEC_VERSION and new K, never a setting)")
+        return self
+
+    @model_validator(mode="after")
+    def _gated_accounts_are_the_bound_pairs(self) -> SelfRetrainV4Settings:
+        """gated_accounts == {account for account, _ in SR_V4_GATED}: the cost inputs cover exactly the gate's pairs."""
+        from goldbot.db.sr_v4_tables import SR_V4_GATED
+        want = {a for a, _ in SR_V4_GATED}
+        if set(self.gated_accounts) != want or len(set(self.gated_accounts)) != len(self.gated_accounts):
+            raise ValueError(f"research.self_retrain_v4.gated_accounts {list(self.gated_accounts)} must be the accounts "
+                             f"of the engine's SR_V4_GATED {sorted(want)} (goldbot/db/sr_v4_tables.py)")
         return self
 
 
