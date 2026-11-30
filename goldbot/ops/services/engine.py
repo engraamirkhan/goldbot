@@ -436,23 +436,40 @@ def instrument_books(acc: Account, broker: Any, exploration_cfg: Any) -> tuple[A
     return (*out, *wind_down_books(acc, broker, reg, {b.symbol for b in out}))
 
 
+# wind_down_books: reads of account_positions() at start before the start is refused, and the pause between them
+WIND_DOWN_READ_ATTEMPTS, WIND_DOWN_READ_DELAY_S = 3, 2.0
+
+
 def wind_down_books(acc: Account, broker: Any, reg: Any, have: set[str]) -> tuple[Any, ...]:
     """M3: a book for each registry instrument the account does not list (or has no book for) while it holds a
     position on its broker symbol inside the account's range of that instrument (`instrument_magic_base`, 100
     magics). Blocked `instrument_wind_down`: no entry, no exploration arm; its exits (stops, orphan stops, time and
-    Friday rules, the kill switch) run. An unreadable account read gives none here: the engine's account-wide exposure
-    then refuses every entry on any position no book holds (`books.account_exposure`)."""
+    Friday rules, the kill switch) run. An account read still unreadable after WIND_DOWN_READ_ATTEMPTS refuses the
+    start (`start_refused`; trading-safety 2026-11-30, fail closed as `disabled_wind_down`) whenever the account has
+    registry blocks to wind down (`account_managed_bases`), so no former book's position runs unseen."""
     from goldbot.engine.books import WIND_DOWN, BookSpec
     from goldbot.engine.magic import BLOCK_SPAN
     from goldbot.instruments import GOLD, instrument_magic_base
     index = getattr(acc, "instrument_magic_index", None)
     if index is None:
         return ()
-    try:
-        held = list(broker.account_positions())
-    except Exception as exc:  # noqa: BLE001 - the engine's exposure read fails closed on what it cannot see
-        log.warning("%s: account positions unreadable at start (%s): no wind-down books", acc.account_id,
-                    type(exc).__name__)
+    held: list[Any] | None = None
+    for attempt in range(WIND_DOWN_READ_ATTEMPTS):
+        try:
+            held = list(broker.account_positions())
+            break
+        except Exception as exc:  # noqa: BLE001 - retried, then the start is refused below
+            log.warning("%s: account positions unreadable at start (%s), attempt %d of %d", acc.account_id,
+                        type(exc).__name__, attempt + 1, WIND_DOWN_READ_ATTEMPTS)
+            if attempt + 1 < WIND_DOWN_READ_ATTEMPTS:
+                time.sleep(WIND_DOWN_READ_DELAY_S)
+    if held is None:
+        if account_managed_bases(acc):
+            # trading-safety (vantage gold only, 2026-11-30): a former book's position would run unmanaged and unseen
+            # on an engine without its book; fail closed as disabled_wind_down does (the supervisor restarts us)
+            start_refused(acc, f"refusing to start {acc.account_id}: account positions unreadable after "
+                               f"{WIND_DOWN_READ_ATTEMPTS} reads, so a removed instrument's open position could not "
+                               "get its wind-down book")
         return ()
     out = []
     for key, spec in reg.instruments.items():

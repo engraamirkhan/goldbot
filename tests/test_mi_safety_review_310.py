@@ -145,6 +145,36 @@ def test_m3_an_instrument_no_longer_listed_keeps_a_wind_down_book_while_the_acco
     assert svc.instrument_books(_acc(instruments=[], mode="live"), pb, None) == ()
 
 
+class _UnreadablePositions(PaperBroker):
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads = 0
+
+    def account_positions(self) -> list[Position]:
+        self.reads += 1
+        raise ConnectionError("bridge down")
+
+
+def test_m3_unreadable_positions_on_a_gold_only_account_refuse_the_start_never_a_blind_gold_only_engine(monkeypatch):
+    """Trading-safety (vantage gold only, 2026-11-30): with every instrument taken off, a former book's position (e.g.
+    BTCUSD) is visible only through `account_positions()`. Unreadable after the retries, the start is refused (the
+    supervisor restarts it), as `disabled_wind_down` fails closed, never a gold-only engine with that position
+    unmanaged and invisible."""
+    refused: list[str] = []
+
+    def refuse(acc: Any, why: str, info: Any = None) -> None:
+        refused.append(why)
+        raise SystemExit(75)
+    monkeypatch.setattr(svc, "start_refused", refuse)
+    monkeypatch.setattr(svc, "WIND_DOWN_READ_DELAY_S", 0.0)
+    pb = _UnreadablePositions()
+    with pytest.raises(SystemExit):
+        svc.instrument_books(_acc(account_id="vantage-demo", broker="vantage", instruments=[],
+                                  instrument_magic_index=2), pb, None)
+    assert pb.reads == svc.WIND_DOWN_READ_ATTEMPTS > 1
+    assert refused and "positions unreadable" in refused[0]
+
+
 def test_m3_the_wind_down_book_refuses_entries_and_gives_the_orphan_a_stop(tmp_path, monkeypatch):
     _confirmed(monkeypatch, "XAGUSD", "XPTUSD")
     pb = MultiPaper(equity=10_000)
