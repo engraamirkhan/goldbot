@@ -128,6 +128,18 @@ def test_a_refused_dp_row_logs_its_own_propensity_times_the_chance_the_base_sent
     assert taken == 0 and mu == pytest.approx(0.9)
 
 
+def test_a_sent_dp_row_logs_its_own_propensity_times_the_chance_the_base_sent_nothing(tmp_path, monkeypatch):
+    """prereg-amendment-2026-12-01: "DP therefore sends only on candidates its base did not send; its logged propensity
+    is mu_DP x the product over higher senders of (1 - their logged propensity)": the base row was rejected with an
+    explore chance of 0.1 and not drawn, the DP row kept it (mu_DP 1.0) and sent, logged 0.9."""
+    monkeypatch.setattr(shadow_scoring, "gate", _gate_for(BASE, REJECTED))
+    eng, pb = _dp_engine(tmp_path, [_learn(BASE), _dp()], heads=_Heads(KEEP))
+    _passes(eng, pb, CLOSE)
+    assert _members_sent(eng) == [DP]
+    [(taken, mu)] = _obs_mu(tmp_path, DP)
+    assert taken == 1 and mu == pytest.approx(0.9)
+
+
 def test_the_dp_row_waits_while_its_base_row_is_still_queued_and_decides_after_it(tmp_path, monkeypatch):
     """A sender decides only after every higher sender on that candidate has recorded its decision: while the base
     row's signal waits (here for its gate's vector) the DP row's waits with it, and neither is sent."""

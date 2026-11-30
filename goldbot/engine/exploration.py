@@ -2559,6 +2559,10 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
             ps.mu = (ps.mu if ps.mu is not None else PI_RANDOM) * p_none
             refuse(why)
             return "refused"
+        if exit_policy.rank(arm) > 0:
+            # prereg-amendment-2026-12-01: a lower sender sends only where every higher one did not, so its logged
+            # propensity is its own x the product of the higher senders' P(no send), sent or refused
+            ps.mu = (ps.mu if ps.mu is not None else PI_RANDOM) * p_none
     from goldbot.engine import exploration_cohort
     in_cohort = arm.arm_id in exploration_cohort.members(ex)
     if in_cohort and not ex.cohort_ok and not free:
