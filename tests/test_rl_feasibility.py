@@ -142,3 +142,22 @@ def test_logged_d_cap_is_the_gates_max_stop_distance_at_decision(tmp_path, stop)
     refused_for_stop = "stop_above_cap" in gate.check(intent, st, GATE_NOW).reasons
     masked = rl_reward.feasibility_mask(stop_dist=stop, d_cap=d_cap, min_lot=None, lot_cap=None) == "stop_above_cap"
     assert refused_for_stop == masked == (stop > 6.0)
+
+
+def test_rl_masks_use_each_accounts_server_clock_and_the_engines_weekend_cut():
+    """Every rl-v1 account runs NY+7 (config/accounts.yaml: icm-probe, icm-demo, vantage-demo), not EngineConfig's
+    Europe/Athens default, so the masks read the account's own server clock; the Friday cut is the engine's, which no
+    account can change. In the US-EU DST gap week the two clocks differ by an hour: Friday 2026-03-13 18:45 UTC is
+    21:45 on NY+7 (past the 21:30 cut: the weekend) and 20:45 on Athens (not)."""
+    from goldbot.engine.runner import EngineConfig
+    from goldbot.ops.accounts import Account, load_accounts
+    at = pd.Timestamp("2026-03-13 18:45", tz="UTC")
+    row = {"candidate_id": "x", "arm_id": "a", "taken": False, "blocked_reason": "control_thinned", "stop_dist": 5.0,
+           "decision_utc": at, "max_hold_s": 900, "account_id": "icm-probe"}
+    assert rl_reward.mask_of(row, {}, facts={}, broker="icm", clocks={"icm-probe": "NY+7"}).reason == "weekend"
+    assert rl_reward.mask_of(row, {}, facts={}, broker="icm", clocks={"icm-probe": "Europe/Athens"}).reason is None
+    clocks = rl_reward.account_clocks()
+    accounts = load_accounts(logins=False)
+    assert all(clocks[a] == accounts[a].server_tz == "NY+7" for a in ("icm-probe", "icm-demo", "vantage-demo"))
+    assert "weekend_cut" not in Account.model_fields                      # the cut is the engine's, for every account
+    assert rl_reward.WEEKEND_CUT == EngineConfig.model_fields["weekend_cut"].default
