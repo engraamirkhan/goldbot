@@ -374,6 +374,13 @@ class SchedulerSettings(_Section):
     # 1st, window ending 00:00 UTC that day; after journal_compact (03:40) and before the 06:05-07:15 morning jobs, clear
     # of the 01:00-04:05 discovery window. Writes run manifests, never promotes. Late by up to 20 h still runs that day
     monthly_walkforward: ScheduleSettings = ScheduleSettings(kind="monthly", at="04:30", day=1, max_late_hours=20)
+    # sr-v4 Phase B (goldbot/ops/sr_v4_cost_inputs.py): the next session day's slip rows + DTB3, written in the hour
+    # before the 17:00 New York roll (21:00-22:00 UTC in winter, 20:00-21:00 in US summer; each slot writes only inside
+    # its window). Sun-Thu (Friday's next session day is Monday, written Sunday); ahead of tick_record at 21:10
+    sr_v4_cost_inputs: ScheduleSettings = ScheduleSettings(kind="daily", at="21:05", weekdays=[0, 1, 2, 3, 6],
+                                                           max_late_hours=0.9)
+    sr_v4_cost_inputs_summer: ScheduleSettings = ScheduleSettings(kind="daily", at="20:05", weekdays=[0, 1, 2, 3, 6],
+                                                                  max_late_hours=0.9)
 
 
 class BackupSettings(_Section):

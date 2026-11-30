@@ -2278,6 +2278,12 @@ def monthly_walkforward(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                    manifests_root=Path(ctx.settings.research.models_dir) / "manifests")
 
 
+def sr_v4_cost_inputs(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
+    """sr-v4 Phase B live cost inputs (goldbot/ops/sr_v4_cost_inputs.py): next session day's slip rows + DTB3."""
+    from goldbot.ops import sr_v4_cost_inputs as C
+    return C.job(ctx, slot)
+
+
 JOBS: dict[str, Callable[[JobContext, pd.Timestamp], dict[str, Any]]] = {
     "nightly_costs": nightly_costs,
     "saturday_retrain": saturday_retrain,
@@ -2314,6 +2320,8 @@ JOBS: dict[str, Callable[[JobContext, pd.Timestamp], dict[str, Any]]] = {
     "discovery_nightly": discovery_nightly,       # ADR 0090: bounded, power-gated G2 discovery in a niced child
     "self_retrain": self_retrain,                 # owner 2026-11-24: Sunday per-arm meta-label filter retrain + gate
     "monthly_walkforward": monthly_walkforward,   # ADR 0106: monthly walk-forward refit of record, manifests, no promotion
+    "sr_v4_cost_inputs": sr_v4_cost_inputs,       # sr-v4 Phase B: slip rows + DTB3 before the roll (winter slot)
+    "sr_v4_cost_inputs_summer": sr_v4_cost_inputs,  # ... the same job in the US-summer hour (one slot skips)
 }
 
 
