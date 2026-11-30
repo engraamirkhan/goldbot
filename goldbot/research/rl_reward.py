@@ -50,7 +50,10 @@ in the stop's fill; charges excluded); ddelta_r2(f) candidate i's share (`day_dr
 takes that UTC risk day on that broker (`rl_decisions`: its served action where it serves, otherwise its
 shadow-sampled one, explore draws included, each at its logged f; a skip is f 0 and off the path; only the variant's
 arms); i's own logged take, if any, replaced by f. With no logged decision (before Phase A) the path is {i}. Every
-target names its variant (`score_replay` refuses none). `policy_rewards` stays the on-policy record (what happened);
+target names its variant (`score_replay` refuses none). Settlement (quant R4): i's UTC risk day settles at the
+earliest of (a) its end + DAY_SETTLE once i and every P_v member that may exit on it have resolved (a take decided
+before the day's end whose decision + max hold + DAY_SETTLE reaches the day), and (b) its end + LABEL_WAIT. A label
+that resolves later is scored on the full current path; a written row is never revised. `policy_rewards` stays the on-policy record (what happened);
 no c_cap in a target.
 
 The decision log `rl_decisions` (aux migration 47, append-only, one row per (candidate, variant)) is the contract the
@@ -578,6 +581,16 @@ def replay_drawdown_r(path: Sequence[tuple[pd.Timestamp, str, float]], candidate
     return day_drawdown_shares([(cid, v) for _, cid, v in steps])[candidate[1]]
 
 
+def day_settled(start: pd.Timestamp, now: pd.Timestamp,
+                open_takes: Sequence[tuple[pd.Timestamp, pd.Timestamp]]) -> bool:
+    """Quant R4: the UTC risk day from `start` has settled at `now`: (a) it ended DAY_SETTLE ago and no unresolved
+    take (decision, latest exit + DAY_SETTLE) can still exit on it, or (b) it ended LABEL_WAIT ago."""
+    end = start + pd.Timedelta(days=1)
+    if now >= end + LABEL_WAIT:
+        return True
+    return now >= end + DAY_SETTLE and not any(dec < end and last >= start for dec, last in open_takes)
+
+
 def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestamp,
                  penalties: Penalties | None = None, arms: Collection[str] | None = None) -> int:
     """Append the replay targets of `variant_id` on `broker` (module docstring) for every resolved candidate of its
@@ -587,8 +600,8 @@ def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestam
     if not variant_id:
         raise ValueError("score_replay needs the variant whose path the drawdown is measured on")
     pen = penalties or Penalties()
-    obs = read_obs(db, broker=broker, replay_version=REPLAY_V2)
-    obs = obs[obs["label_sim_r"].notna() & obs["label_exit_utc"].notna()]
+    every = read_obs(db, broker=broker, replay_version=REPLAY_V2)
+    obs = every[every["label_sim_r"].notna() & every["label_exit_utc"].notna()]
     if obs.empty:
         return 0
     feasible = [bool(t) or classify(str(b)) != "mask" for t, b in zip(obs["taken"], obs["blocked_reason"], strict=True)]
@@ -607,14 +620,22 @@ def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestam
             at = pd.Timestamp(m["label_exit_utc"])
             by_day.setdefault(risk_day(pd.DatetimeIndex([at]))[0], []).append(
                 (at, cid, f_logged * float(m["label_sim_r"])))
+    # the variant's takes without a resolved label: (decision, the latest exit its hold allows)
+    open_takes = [(pd.Timestamp(o["decision_utc"]),
+                   pd.Timestamp(o["decision_utc"]) + pd.Timedelta(seconds=int(o["max_hold_s"])) + DAY_SETTLE)
+                  for o in every.to_dict("records") if str(o["candidate_id"]) in takes
+                  and str(o["candidate_id"]) not in resolved]
+    settled: dict[pd.Timestamp, bool] = {}
     rows: list[tuple[Any, ...]] = []
     for cid, o in resolved.items():
         if cid not in legs or (arms is not None and str(o["arm_id"]) not in arms):
             continue
         at = pd.Timestamp(o["label_exit_utc"])
         day = risk_day(pd.DatetimeIndex([at]))[0]
-        if now < pd.Timestamp(day, tz="UTC") + pd.Timedelta(days=1) + LABEL_WAIT:
-            continue                                            # labels of the day may still resolve
+        if day not in settled:
+            settled[day] = day_settled(pd.Timestamp(day, tz="UTC"), now, open_takes)
+        if not settled[day]:
+            continue                                            # a path member may still exit on the day
         entry, exit_, barrier = legs[cid]
         over = overshoot_r(int(o["side"]) * (exit_ - entry) / float(o["stop_dist"])) if barrier == "stop" else 0.0
         net = float(o["label_sim_r"])

@@ -124,13 +124,58 @@ def test_before_any_logged_decision_the_path_is_the_candidate_alone(tmp_path):
     assert got[("a", 1.0)]["target"] == pytest.approx(-1.5 - 0.5 * 0.5)
 
 
-def test_a_replay_day_is_written_only_once_its_labels_have_had_time_to_resolve(tmp_path):
+WED = pd.Timestamp("2025-03-05", tz="UTC")              # the end of DAY's UTC risk day
+
+
+def _count(db, now) -> int:
+    return rl_reward.score_replay(db, broker=BROKER, now=now, variant_id=VARIANT)
+
+
+def test_a_replay_day_settles_an_hour_after_it_ends_once_every_path_member_has_resolved(tmp_path):
+    """Quant R4 (a): the earliest of end + 1 h with every P_v member and i resolved, and end + LABEL_WAIT."""
     db = _db(tmp_path)
-    _candidate(db, "c-1", taken=False, blocked="control_thinned")
-    _replay(db, "c-1", 0.5, at=DAY)
-    assert rl_reward.score_replay(db, broker=BROKER, now=DAY + pd.Timedelta(days=1), variant_id=VARIANT) == 0
-    assert rl_reward.score_replay(db, broker=BROKER, now=SETTLED, variant_id=VARIANT) == 3
-    assert rl_reward.score_replay(db, broker=BROKER, now=SETTLED, variant_id=VARIANT) == 0      # once
+    _labelled(db, "p1", -0.5, 0)
+    _labelled(db, "i", 0.5, 1)
+    _decide(db, "p1", 1.0)
+    assert _count(db, DAY + pd.Timedelta(minutes=30)) == 0                    # the day has not ended
+    assert _count(db, WED + pd.Timedelta(minutes=30)) == 0                    # ended, not an hour ago
+    assert _count(db, WED + rl_reward.DAY_SETTLE) == 6                        # p1 and i, three sizes each
+    assert _count(db, WED + rl_reward.DAY_SETTLE) == 0                        # once
+
+
+def test_an_unresolved_path_member_holds_the_day_until_label_wait(tmp_path):
+    """p2, a take decided on the day that may still exit on it, is unresolved: the day waits to end + LABEL_WAIT and
+    is then written on the path it has."""
+    db = _db(tmp_path)
+    _labelled(db, "i", -1.5, 1)
+    _candidate(db, "p2", taken=False, blocked="control_thinned")             # decided Tuesday, no label yet
+    _decide(db, "p2", 1.0)
+    assert _count(db, WED + pd.Timedelta(days=2)) == 0
+    assert _count(db, WED + rl_reward.LABEL_WAIT) == 3
+    got = _targets(db, penalties=Penalties(overshoot=0.0, drawdown=0.5))
+    assert got[("i", 1.0)]["drawdown_r"] == pytest.approx(0.5)               # i alone
+
+
+def test_a_take_whose_hold_cannot_reach_the_day_does_not_hold_it(tmp_path):
+    db = _db(tmp_path)
+    _labelled(db, "i", 0.5, 1)
+    _candidate(db, "old", taken=False, blocked="control_thinned", at=TUE - pd.Timedelta(days=2))   # 1-day hold
+    _decide(db, "old", 1.0)
+    assert _count(db, WED + rl_reward.DAY_SETTLE) == 3
+
+
+def test_a_late_label_is_scored_on_the_full_current_path_and_written_rows_never_change(tmp_path):
+    db = _db(tmp_path)
+    _labelled(db, "i", -1.5, 1)
+    _decide(db, "i", 1.0)
+    _candidate(db, "p2", taken=False, blocked="control_thinned")
+    _decide(db, "p2", 1.0)
+    assert _count(db, WED + rl_reward.LABEL_WAIT) == 3
+    before = _targets(db, penalties=Penalties(overshoot=0.0, drawdown=0.5))[("i", 1.0)]
+    _replay(db, "p2", -1.0, at=DAY + pd.Timedelta(minutes=2), barrier="time")   # resolves late, on the same day
+    got = _targets(db, penalties=Penalties(overshoot=0.0, drawdown=0.5))
+    assert got[("i", 1.0)]["drawdown_r"] == before["drawdown_r"] == pytest.approx(0.5)      # never revised
+    assert got[("p2", 1.0)]["drawdown_r"] == pytest.approx(1.0 / 2.5 * 1.5)                # i -1.5, p2 -1.0
 
 
 def test_a_masked_candidate_has_no_replay_target_and_is_off_the_path(tmp_path):
