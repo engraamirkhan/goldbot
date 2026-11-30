@@ -198,3 +198,17 @@ def test_replay_targets_are_append_only_and_leave_the_on_policy_record_alone(tmp
         for sql in ("UPDATE policy_replay_targets SET target = 1.0", "DELETE FROM policy_replay_targets"):
             with pytest.raises(sqlite3.DatabaseError, match="append-only"):
                 conn.execute(sql)
+
+
+def test_replay_overshoot_is_the_stop_leg_only_no_entry_slippage_no_spread(tmp_path):
+    """Quant R6: the r2 entry is the ask (long) / bid (short) open before any charge, the entry slippage s_e is its own
+    column, and the stop level is measured from that entry; a stop filled at level - s_x has o_r2 = s_x / stop_dist
+    exactly: neither the spread nor the entry slippage is overshoot."""
+    db = _db(tmp_path)
+    _candidate(db, "long", taken=False, blocked="control_thinned")
+    _replay(db, "long", -1.2, at=DAY, barrier="stop", exit_price=2900.0 - 5.0 - 0.3)      # s_e 0.1 in its column
+    _candidate(db, "short", side=-1, taken=False, blocked="control_thinned")
+    _replay(db, "short", -1.2, at=DAY + pd.Timedelta(minutes=1), barrier="stop", exit_price=2900.0 + 5.0 + 0.3)
+    got = _targets(db, penalties=Penalties(overshoot=1.0, drawdown=0.0))
+    assert got[("long", 1.0)]["overshoot_r"] == pytest.approx(0.3 / 5.0, abs=1e-12)
+    assert got[("short", 1.0)]["overshoot_r"] == pytest.approx(0.3 / 5.0, abs=1e-12)
