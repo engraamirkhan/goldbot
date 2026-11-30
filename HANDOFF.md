@@ -83,6 +83,12 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   from its own row (logged d_cap, section 7c lot, the time windows, ICM-only learning, the weekend, a hold crossing the
   Friday cut), the block reason only a cross-check (`mask_mismatch`); RL rows are scored at their logged f with the
   realised lot logged, their day path the variant's RL rows only.
+  Quant round 2 (F1, F2): replay readers key on the event (`event_key` = sha1 of broker, base arm, decision close,
+  side; card erratum E2), one decision per (event, variant) on P_v and one target per (event, variant, f), the
+  serving account's row else the lowest account id's; `rl_decisions` carries the full propensity record (p_TS over
+  skip/0.25/0.5/1, epsilon, explore_u, posterior_sha, mu = (1 - eps) p_TS(a) + [take] eps / 3, fail-closed
+  `rl_gate:*` rows at take propensity 0), enforced by the record and by table CHECKs. The masks and the zero-night
+  swap read each account's own server clock (NY+7 on every rl-v1 account) and the engine's Friday cut.
 - 2026-11-30 run-job and honest learner checks (CTO red-team item 2, R196). `sudo systemctl start
   --no-block goldbot-run-job@<job>` (oneshot unit, the scheduler's user, directory, environment and write paths, nice
   10, OOMScoreAdjust 500; another
