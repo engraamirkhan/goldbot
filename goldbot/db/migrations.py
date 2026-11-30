@@ -1110,13 +1110,30 @@ AUX: tuple[Migration, ...] = (
                f_a REAL NOT NULL CHECK (f_a IN (0, 0.25, 0.5, 1) AND (action = 'skip') = (f_a = 0)),
                served INTEGER NOT NULL CHECK (served IN (0, 1)),
                explore INTEGER NOT NULL CHECK (explore IN (0, 1)),
-               mu REAL,
+               mu REAL NOT NULL CHECK (mu >= 0 AND mu <= 1),
                d_cap REAL CHECK (d_cap IS NULL OR d_cap >= 0),
                min_lot REAL CHECK (min_lot IS NULL OR min_lot > 0),
                lot_cap REAL CHECK (lot_cap IS NULL OR lot_cap > 0),
+               -- quant F2 (card section 3): p_TS over (skip, 0.25, 0.5, 1), the floor, the explore draw, the posterior
+               p_ts_skip REAL NOT NULL CHECK (p_ts_skip BETWEEN 0 AND 1),
+               p_ts_f025 REAL NOT NULL CHECK (p_ts_f025 BETWEEN 0 AND 1),
+               p_ts_f050 REAL NOT NULL CHECK (p_ts_f050 BETWEEN 0 AND 1),
+               p_ts_f100 REAL NOT NULL CHECK (p_ts_f100 BETWEEN 0 AND 1),
+               epsilon REAL NOT NULL CHECK (epsilon BETWEEN 0 AND 1),
+               explore_u REAL NOT NULL CHECK (explore_u >= 0 AND explore_u < 1),
+               posterior_sha TEXT NOT NULL CHECK (length(posterior_sha) > 0),
+               gate TEXT CHECK (gate IS NULL OR gate LIKE 'rl_gate:%'),
                decided_ns INTEGER NOT NULL,
                written_ns INTEGER NOT NULL,
-               PRIMARY KEY (candidate_id, variant_id)
+               PRIMARY KEY (candidate_id, variant_id),
+               CHECK (abs(p_ts_skip + p_ts_f025 + p_ts_f050 + p_ts_f100 - 1) <= 1e-9),
+               -- mu is the logged action's (1 - eps) p_TS(a) + [take] eps / 3; a fail-closed (gate) decision is a skip
+               -- at mu 1, and a gated take has propensity 0
+               CHECK ((gate IS NULL AND abs(mu - ((1 - epsilon) * (CASE f_a WHEN 0 THEN p_ts_skip WHEN 0.25 THEN
+                          p_ts_f025 WHEN 0.5 THEN p_ts_f050 ELSE p_ts_f100 END)
+                          + (CASE WHEN action = 'take' THEN epsilon / 3.0 ELSE 0 END))) <= 1e-9)
+                      OR (gate IS NOT NULL AND ((action = 'take' AND mu = 0)
+                                                OR (action = 'skip' AND mu = 1 AND p_ts_skip = 1))))
            ) STRICT""",
         "CREATE INDEX IF NOT EXISTS rl_decisions_variant ON rl_decisions(broker, variant_id, decided_ns)",
         "CREATE INDEX IF NOT EXISTS rl_decisions_event ON rl_decisions(broker, variant_id, event_key)",

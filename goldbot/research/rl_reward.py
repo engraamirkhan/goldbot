@@ -209,7 +209,18 @@ class RlDecision(FrozenRecord):
     f_a: float
     served: bool
     explore: bool
-    mu: float | None = None
+    # quant F2, card section 3: the full propensity record, logged before any send. p_TS over (skip, 0.25, 0.5, 1)
+    # sums to 1; mu is the logged action's mu(a | x) = (1 - eps) p_TS(a) + [take] eps / 3; a fail-closed decision
+    # (`gate`, an rl_gate:* reason) is a skip with p_TS(skip) 1 and mu 1, every take's propensity 0
+    p_ts_skip: float = Field(ge=0, le=1, allow_inf_nan=False)
+    p_ts_f025: float = Field(ge=0, le=1, allow_inf_nan=False)
+    p_ts_f050: float = Field(ge=0, le=1, allow_inf_nan=False)
+    p_ts_f100: float = Field(ge=0, le=1, allow_inf_nan=False)
+    epsilon: float = Field(ge=0, le=1, allow_inf_nan=False)
+    explore_u: float = Field(ge=0, lt=1, allow_inf_nan=False)
+    posterior_sha: str = Field(min_length=1)
+    mu: float = Field(ge=0, le=1, allow_inf_nan=False)
+    gate: str | None = Field(None, pattern=r"^rl_gate:")
     decided_utc: UtcTimestamp
     # quant R2: the candidate's feasibility as the decision saw it (None: not known): `RiskGate.max_stop_distance`
     # (the minimum-lot arithmetic at the account's risk, USD/oz), the instrument's minimum lot and the section 7c lot
@@ -223,7 +234,33 @@ class RlDecision(FrozenRecord):
             raise ValueError(f"f_a {self.f_a} is not 0 or one of {REPLAY_SIZES}")
         if (self.action == "skip") != (self.f_a == 0.0):
             raise ValueError("a skip is f 0 and a take has f > 0")
+        p_ts = (self.p_ts_skip, self.p_ts_f025, self.p_ts_f050, self.p_ts_f100)
+        if abs(sum(p_ts) - 1.0) > MU_TOL:
+            raise ValueError(f"p_TS {p_ts} does not sum to 1")
+        if self.gate is not None:
+            if self.action == "take" and self.mu != 0.0:
+                raise ValueError("a fail-closed (rl_gate) take has propensity 0")
+            if self.action == "skip" and (self.mu != 1.0 or self.p_ts_skip != 1.0):
+                raise ValueError("a fail-closed (rl_gate) decision is a skip with p_TS(skip) 1 and mu 1")
+        elif abs(self.mu - mu_of(self.f_a, p_ts, self.epsilon)) > MU_TOL:
+            raise ValueError(f"mu {self.mu} is not (1 - eps) p_TS(a) + [take] eps / 3")
         return self
+
+
+MU_TOL = 1e-9
+_P_COLUMN: dict[float, int] = {0.0: 0, 0.25: 1, 0.5: 2, 1.0: 3}
+
+
+def mu_of(f_a: float, p_ts: Sequence[float], epsilon: float) -> float:
+    """Card section 3: the logged propensity of action f_a (0: skip) from p_TS over (skip, 0.25, 0.5, 1) and the
+    exploration floor: (1 - eps) p_TS(a) + eps / 3 for a take size, (1 - eps) p_TS(skip) for skip."""
+    return (1.0 - epsilon) * float(p_ts[_P_COLUMN[float(f_a)]]) + (epsilon / 3.0 if f_a > 0 else 0.0)
+
+
+def take_propensities(d: RlDecision) -> dict[float, float]:
+    """Every take size's mu(a | x) under the decision's policy: 0 for each on a fail-closed (`gate`) decision."""
+    p_ts = (d.p_ts_skip, d.p_ts_f025, d.p_ts_f050, d.p_ts_f100)
+    return {f: 0.0 if d.gate is not None else mu_of(f, p_ts, d.epsilon) for f in REPLAY_SIZES}
 
 
 def event_key(broker: str, base_arm: str, decision_close: pd.Timestamp, side: int) -> str:
@@ -744,6 +781,7 @@ def _replay_legs(db: Database, ids: Sequence[str]) -> dict[str, tuple[float, flo
 
 _DECISION_COLS = ("candidate_id", "variant_id", "event_key", "account_id", "broker", "arm_id", "base_arm_id", "side",
                   "decision_close_ns", "action", "f_a", "served", "explore", "mu", "d_cap", "min_lot", "lot_cap",
+                  "p_ts_skip", "p_ts_f025", "p_ts_f050", "p_ts_f100", "epsilon", "explore_u", "posterior_sha", "gate",
                   "decided_ns", "written_ns")
 
 
@@ -752,7 +790,8 @@ def record_decision(db: Database, d: RlDecision) -> bool:
     record stands: a decision is never rewritten)."""
     vals = (d.candidate_id, d.variant_id, event_key(d.broker, d.base_arm_id, d.decision_close_utc, d.side),
             d.account_id, d.broker, d.arm_id, d.base_arm_id, int(d.side), int(d.decision_close_utc.value), d.action,
-            float(d.f_a), int(d.served), int(d.explore), _finite(d.mu), d.d_cap, d.min_lot, d.lot_cap,
+            float(d.f_a), int(d.served), int(d.explore), float(d.mu), d.d_cap, d.min_lot, d.lot_cap,
+            d.p_ts_skip, d.p_ts_f025, d.p_ts_f050, d.p_ts_f100, d.epsilon, d.explore_u, d.posterior_sha, d.gate,
             int(d.decided_utc.value), now_ns())
     with db.write() as conn:
         return conn.execute(f"INSERT OR IGNORE INTO rl_decisions ({', '.join(_DECISION_COLS)}) "

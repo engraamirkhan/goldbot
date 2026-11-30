@@ -84,9 +84,13 @@ def _trade(db: Database, cid: str, *, side: int = 1, fill: float | None = 2900.0
 def decision(cid: str, f: float = 0.0, **kw: Any) -> rl_reward.RlDecision:
     """A logged rl-v1 decision on candidate `cid` (f 0: skip) with the test defaults: variant A on icm-demo, arm a,
     long, decided at TUE (the candidates' decision close), shadow."""
+    p_ts = kw.pop("p_ts", (0.4, 0.2, 0.2, 0.2))
+    eps = kw.pop("epsilon", 0.1)
     base: dict[str, Any] = dict(candidate_id=cid, variant_id="A", account_id=ACCOUNT, broker=BROKER, arm_id="aRL",
                                 base_arm_id="a", side=1, decision_close_utc=TUE, action="take" if f > 0 else "skip",
-                                f_a=f, served=False, explore=False, mu=0.3, decided_utc=TUE)
+                                f_a=f, served=False, explore=False, decided_utc=TUE, p_ts_skip=p_ts[0],
+                                p_ts_f025=p_ts[1], p_ts_f050=p_ts[2], p_ts_f100=p_ts[3], epsilon=eps,
+                                explore_u=0.5, posterior_sha="sha-test", mu=rl_reward.mu_of(f, p_ts, eps))
     return rl_reward.RlDecision(**{**base, **kw})
 
 
@@ -425,3 +429,49 @@ def test_rl_row_reward_scales_with_its_logged_f(tmp_path):
     assert got.loc["rl", "reward"] == pytest.approx(0.5 * comp["net_r"] - 1.0 * 0.5 * 0.2)
     assert got.loc["plain", "size_f"] == 1.0
     assert got.loc["plain", "reward"] == pytest.approx(json.loads(got.loc["plain", "components"])["net_r"] - 0.2)
+
+
+# ------------------------------------------------------------------------------------------- the decision log (F2)
+_COPY = ("INSERT INTO rl_decisions SELECT candidate_id, 'B', event_key, account_id, broker, arm_id, base_arm_id, side, "
+         "decision_close_ns, {action}, {f_a}, served, explore, {mu}, d_cap, min_lot, lot_cap, p_ts_skip, p_ts_f025, "
+         "p_ts_f050, p_ts_f100, epsilon, explore_u, posterior_sha, gate, decided_ns, written_ns FROM rl_decisions")
+
+
+def test_rl_decision_carries_full_propensity_vectors(tmp_path):
+    """Card section 3: mu(a | x) = (1 - eps) p_TS(a | x) + eps / 3 for each take size, (1 - eps) p_TS(skip | x) for
+    skip; p_TS beside it, every size; the explore draw and the posterior that scored it. Checked in the record and by
+    the table (aux migration 47)."""
+    db = _db(tmp_path)
+    _candidate(db, "c", taken=False, blocked="control_thinned")
+    d = decision("c", 0.5, p_ts=(0.1, 0.2, 0.3, 0.4), epsilon=0.1, decision_close_utc=_close_of(db, "c"))
+    assert d.mu == pytest.approx(0.9 * 0.3 + 0.1 / 3)
+    assert rl_reward.record_decision(db, d)
+    with db.connection() as conn:
+        row = conn.execute("SELECT p_ts_skip, p_ts_f025, p_ts_f050, p_ts_f100, epsilon, explore_u, posterior_sha, mu, "
+                           "gate FROM rl_decisions").fetchone()
+    assert row == (0.1, 0.2, 0.3, 0.4, 0.1, 0.5, "sha-test", pytest.approx(d.mu), None)
+    props = rl_reward.take_propensities(d)
+    assert props == pytest.approx({0.25: 0.9 * 0.2 + 0.1 / 3, 0.5: d.mu, 1.0: 0.9 * 0.4 + 0.1 / 3})
+    assert sum(props.values()) + 0.9 * 0.1 == pytest.approx(1.0)
+    for bad in ({"mu": 0.5}, {"p_ts_f100": 0.5}, {"explore_u": 1.0}, {"posterior_sha": ""}, {"epsilon": 1.5}):
+        with pytest.raises(ValueError):
+            rl_reward.RlDecision(**{**d.model_dump(), **bad})
+    with db.write() as conn, pytest.raises(sqlite3.IntegrityError):
+        conn.execute(_COPY.format(action="action", f_a="f_a", mu="0.5"))   # 0.5 is not the card's propensity
+
+
+def test_fail_closed_decision_has_zero_take_propensity(tmp_path):
+    """Card section 3, non-finite guard: a fail-closed decision is a skip with propensity 0 for every take (logged
+    `rl_gate:*`); a gated take with any propensity is refused by the record and by the table."""
+    db = _db(tmp_path)
+    _candidate(db, "g", taken=False, blocked="rl_gate:nonfinite")
+    gated = decision("g", 0.0, p_ts=(1.0, 0.0, 0.0, 0.0), gate="rl_gate:nonfinite", mu=1.0,
+                     decision_close_utc=_close_of(db, "g"))
+    assert rl_reward.record_decision(db, gated)
+    assert rl_reward.take_propensities(gated) == {0.25: 0.0, 0.5: 0.0, 1.0: 0.0}
+    with pytest.raises(ValueError):
+        decision("g", 1.0, gate="rl_gate:nonfinite", mu=0.3)
+    with pytest.raises(ValueError):
+        decision("g", 0.0, gate="not_a_gate", mu=1.0)
+    with db.write() as conn, pytest.raises(sqlite3.IntegrityError):
+        conn.execute(_COPY.format(action="'take'", f_a="1.0", mu="0.3"))
