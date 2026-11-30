@@ -12,7 +12,7 @@
     included, refuses it `candidate_claimed:<arm>`). The sender's claim (aux.db migration 48 `candidate_claims`,
     append-only) is written before its client id is persisted and sent, by every row naming a base_arm; every later
     sender is refused `candidate_claimed:<arm>` before the RiskGate, and a claim with no order stands after a
-    restart. A refused lower sender logs mu_own x the product of the higher senders' P(no send).
+    restart. A lower sender, sent or refused, logs mu_own x the product of the higher senders' P(no send).
   - **`candidate_claims` is never pruned**: append-only (UPDATE/DELETE refused by trigger), about one row per family
     send, so it grows with DP/RL trading only (a few hundred rows a month at Phase B volumes).
   - The family (base, DP, RL) shares ONE ARM_RUNAWAY_FRAC room (`family_runaway`) on every account, `free` included;
