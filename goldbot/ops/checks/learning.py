@@ -37,9 +37,11 @@ switch failing on any one of them):
   watch:<name>     a watcher by the subjects it must cover: drift_watch every self-retrain model in shadow or active
                    (WATCH_STATUSES), compared by model id with drift.json (`agents` and `self_retrain`); a missing one
                    WARNs, then FAILs after FAIL_AFTER_H from the later of its activation and the grace start.
-                   model_watch is the champions' CUSUM: a self-retrain filter is judged forward by its own demotion
-                   rule (research/self_retrain.py step 4), so model_watch must cover no filter; it WARNs only on a stale
-                   report. A report older than two cadences WARNs.
+                   model_watch is the champions' CUSUM and, since 2026-11-29, the rollback of every self-retrain
+                   filter that may gate demo entries (a spec in engine/shadow_scoring.GATE_SPECS; owner 2026-11-25
+                   "auto-rollback on harm"; research/self_retrain.watch_served): it must cover each of them by id
+                   (model_watch.json `self_retrain`), else WARN then FAIL as above. A report older than two cadences
+                   WARNs.
   model_influence  the share of the last INFLUENCE_WINDOW_H of exploration candidates a model scored (meta_p,
                    model_version or bandit_version set) and changed (a block reason a model gave, MODEL_BLOCK_PREFIXES),
                    cached INFLUENCE_CACHE_S per host (index exploration_obs_decision, migration 44). WARN at 0 % scored
@@ -74,11 +76,17 @@ if TYPE_CHECKING:
 
 LIVENESS_FROM = pd.Timestamp("2026-11-26 22:00", tz="UTC")   # release train 1 (plan W1-C): the earliest grace start
 CHANGE_COMMIT = "67a2fa46b536c836c193c4d42ba38efccd500ab4"   # the commit that added these checks (PR #456)
+# ADR 0111 (PR #536): model_watch must cover the demo gate's filters from the first deploy containing the gate change,
+# never earlier (code review MEDIUM: filters activated 11-22 would otherwise FAIL watch:model_watch from the deploy
+# until the first 23:30 model_watch run); never before GATE_FROM
+GATE_CHANGE_COMMIT = "97d160fb63dfd1743bf63223acb46f5de473a9ee"
+GATE_FROM = pd.Timestamp("2026-11-29 22:00", tz="UTC")
 REPO = Path(__file__).resolve().parents[3]                    # this checkout (/opt/goldbot on the brain)
 SPEC_PATH = REPO / "config" / "exploration_arms.yaml"         # the ARM-SPEC (engine.exploration.SPEC_PATH)
 SPEC_ARMS = REPO / "config" / "spec_arms.yaml"                # the discovered arms (engine.exploration.SPEC_ARMS_PATH)
 GIT_TIMEOUT_S = 5.0
 _CONTAINS: dict[str, bool | None] = {}                        # deploy commit -> contains CHANGE_COMMIT
+_CONTAINS_GATE: dict[str, bool | None] = {}                   # deploy commit -> contains GATE_CHANGE_COMMIT
 FAIL_AFTER_H = 48.0                # a WARN that has held this long FAILs (SRE plan item 1: "FAIL after 48 h of WARN")
 FILL_DRIVEN_CADENCE_H = 72.0       # SRE review M5: a learner fed by fills writes nothing over a weekend
 INFLUENCE_WINDOW_H = 24.0          # SRE plan item 1: "model-influence % is 0 over 24 h"
@@ -149,7 +157,10 @@ WATCHERS: tuple[tuple[str, str, str], ...] = (
     ("drift_watch", "drift.json", "drift_watch"),           # (name, state file, scheduler job)
     ("model_watch", "model_watch.json", "model_watch"),
 )
-MUST_COVER_SR = frozenset({"drift_watch"})   # the watchers that must cover every self-retrain shadow/active model
+# the watchers that must cover self-retrain shadow/active models: drift_watch every one, model_watch the ones a spec in
+# shadow_scoring.GATE_SPECS lets gate demo entries (`gating_sr_models`)
+MUST_COVER_SR = frozenset({"drift_watch", "model_watch"})
+GATING_WATCHERS = frozenset({"model_watch"})
 
 
 class LearnerRead(FrozenRecord):
@@ -302,6 +313,19 @@ def sr_models(con: sqlite3.Connection) -> dict[str, pd.Timestamp]:
     return {str(v): pd.Timestamp(int(a), unit="ns", tz="UTC") for v, a in rows}
 
 
+def gating_sr_models(con: sqlite3.Connection) -> dict[str, pd.Timestamp]:
+    """{model_version: activation} of the shadow/active self-retrain models whose spec may gate demo entries
+    (`shadow_scoring.GATE_SPECS`): model_watch must cover each (its rollback)."""
+    from goldbot.engine.shadow_scoring import GATE_SPECS
+    if not _has_table(con, "self_retrain_models") or not GATE_SPECS:
+        return {}
+    q = ", ".join("?" for _ in WATCH_STATUSES)
+    s = ", ".join("?" for _ in GATE_SPECS)
+    rows = con.execute(f"SELECT model_version, activation_ns FROM self_retrain_models WHERE status IN ({q}) "
+                       f"AND spec_version IN ({s})", (*WATCH_STATUSES, *sorted(GATE_SPECS))).fetchall()
+    return {str(v): pd.Timestamp(int(a), unit="ns", tz="UTC") for v, a in rows}
+
+
 def influence(con: sqlite3.Connection, *, since: pd.Timestamp, until: pd.Timestamp) -> Influence:
     """K2 over exploration candidates decided in [since, until): scored = a model's number travelled with the
     decision (meta_p, model_version or bandit_version), changed = a model blocked it (MODEL_BLOCK_PREFIXES)."""
@@ -354,20 +378,43 @@ def _provenance(con: sqlite3.Connection) -> tuple[int, int, int, str]:
     return served, no_prov, other, first
 
 
-def _contains_change(to: str, repo: Path) -> bool | None:
-    """True when commit `to` contains this change (CHANGE_COMMIT is its ancestor), False when it does not, None when
-    git cannot tell (no repo, unknown commit, timeout). Read-only git, cached per commit for the process."""
-    hit = _CONTAINS.get(to)
-    if hit is not None or to in _CONTAINS:
+def _contains_change(to: str, repo: Path, commit: str | None = None) -> bool | None:
+    """True when commit `to` contains this change (CHANGE_COMMIT, or `commit`, is its ancestor), False when it does
+    not, None when git cannot tell (no repo, unknown commit, timeout). Read-only git, cached per commit for the
+    process."""
+    cache = _CONTAINS if commit is None else _CONTAINS_GATE
+    hit = cache.get(to)
+    if hit is not None or to in cache:
         return hit
     try:
         r = subprocess.run(["git", "-c", f"safe.directory={repo}", "-C", str(repo), "merge-base", "--is-ancestor",
-                            CHANGE_COMMIT, to], capture_output=True, timeout=GIT_TIMEOUT_S, check=False)
+                            commit or CHANGE_COMMIT, to], capture_output=True, timeout=GIT_TIMEOUT_S, check=False)
         got: bool | None = {0: True, 1: False}.get(r.returncode)
     except (OSError, subprocess.SubprocessError):
         got = None
-    _CONTAINS[to] = got
+    cache[to] = got
     return got
+
+
+def gate_grace_start(state_dir: Path, repo: Path = REPO) -> pd.Timestamp:
+    """When model_watch's coverage of the demo gate's filters starts to count (ADR 0111): the first successful deploy
+    whose commit contains GATE_CHANGE_COMMIT, never before GATE_FROM; GATE_FROM with none found."""
+    try:
+        lines = (state_dir / "deploys.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return GATE_FROM
+    for line in lines:
+        try:
+            rec = json.loads(line)
+            if not str(rec.get("result", "")).startswith("deployed") or not rec.get("to"):
+                continue
+            if _contains_change(str(rec["to"]), repo, commit=GATE_CHANGE_COMMIT):
+                ts = pd.Timestamp(rec["ts"])
+                ts = ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
+                return max(ts, GATE_FROM)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return GATE_FROM
 
 
 def grace_start(state_dir: Path, repo: Path = REPO) -> pd.Timestamp:
@@ -544,7 +591,7 @@ def judge_watcher(rep: WatcherReport, *, must_cover: Mapping[str, pd.Timestamp],
         ids = ", ".join(sorted(missing)[:5]) + (" ..." if len(missing) > 5 else "")
         return Check(name=name, status=status,
                      reason=f"watches {len(must_cover) - len(missing)} of {len(must_cover)} self-retrain model(s); "
-                            f"missing {ids}: drift is blind for them")
+                            f"missing {ids}: {rep.name} is blind for them")
     age_s = (now - rep.ts).total_seconds()
     if age_s > 2 * rep.cadence_h * 3600:
         return Check(name=name, status="warn", reason=f"report {_age(age_s)} old ({len(rep.subjects)} subject(s))")
@@ -555,8 +602,11 @@ def judge_all(reads: Mapping[str, LearnerRead], *, settings: Any, now: pd.Timest
               watchers: Iterable[WatcherReport], models: Mapping[str, pd.Timestamp],
               retired_rows: Mapping[str, int | None] | None = None,
               grace: pd.Timestamp = LIVENESS_FROM, fills: FillRead | None = None,
-              discovered: int | None = None) -> list[Check]:
-    """Every learner's, retired learner's and watcher's check, in that order; `discovered`: running_discovered()."""
+              discovered: int | None = None, gating: Mapping[str, pd.Timestamp] | None = None,
+              gate_grace: pd.Timestamp = GATE_FROM) -> list[Check]:
+    """Every learner's, retired learner's and watcher's check, in that order; `discovered`: running_discovered();
+    `gating`: gating_sr_models(), what GATING_WATCHERS must cover (None: `models`), their FAIL clock from
+    max(activation, `gate_grace`: gate_grace_start())."""
     out: list[Check] = []
     for spec in LEARNERS:
         enabled = True if spec.switch is None else bool(setting(settings, spec.switch))
@@ -568,7 +618,9 @@ def judge_all(reads: Mapping[str, LearnerRead], *, settings: Any, now: pd.Timest
                                  inputs=discovered if spec.input_gate else None))
     out += [judge_retired(r, (retired_rows or {}).get(r.name)) for r in RETIRED]
     for rep in watchers:
-        out.append(judge_watcher(rep, must_cover=models if rep.name in MUST_COVER_SR else {}, now=now, grace=grace))
+        gated = rep.name in GATING_WATCHERS
+        cover = (gating if gated and gating is not None else models) if rep.name in MUST_COVER_SR else {}
+        out.append(judge_watcher(rep, must_cover=cover, now=now, grace=max(grace, gate_grace) if gated else grace))
     return out
 
 
@@ -629,6 +681,7 @@ def check_learning_liveness(ctx: HealthContext) -> list[Check]:
                 except sqlite3.Error:
                     retired[r.name] = None
             models = sr_models(con)
+            gating = gating_sr_models(con)
             fills = _fills(ctx, con)
             discovered = running_discovered(con)
         finally:
@@ -637,7 +690,7 @@ def check_learning_liveness(ctx: HealthContext) -> list[Check]:
         return [Check(name="learning:aux", status="warn", reason=f"aux.db unreadable: {type(exc).__name__}")]
     return judge_all(reads, settings=ctx.settings, now=ctx.now, watchers=watcher_reports(ctx.state_dir, ctx.settings),
                      models=models, retired_rows=retired, grace=grace_start(ctx.state_dir), fills=fills,
-                     discovered=discovered)
+                     discovered=discovered, gating=gating, gate_grace=gate_grace_start(ctx.state_dir))
 
 
 _FILL_CACHE: dict[str, tuple[pd.Timestamp, FillRead | None]] = {}

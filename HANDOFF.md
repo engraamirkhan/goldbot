@@ -5,6 +5,44 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- 2026-11-29 Demo learning reaches decisions (ADR 0111; owner 2026-11-25 "models serve and gate on demo as soon as
+  fitted, 10 % explore, auto-rollback on harm"). The ADR 0101 demo gate is ON: `shadow_scoring.GATE_SPECS = {sr-v2}`
+  and `model_gate: true` on icm-demo, icm-probe and vantage-demo (`load_accounts` now reads the flag), so a fitted
+  self-retrain filter, shadow or active, drops the entries of its arm it scores below tau (gold 15m+ strategy/learning
+  first units; 10 % seeded explore sample sent with propensity 0.10, evidence class explore_sample; before the
+  RiskGate; fail open). Never gating: a filter whose own walk-forward measured harm or whose stored edge cannot be
+  parsed (`may_gate`), and arms under an open pre-registered read (`GATE_EXEMPT`: GD1D / GD1P). A kept fill is
+  evidence class `model_kept` (NOT_EDGE_EVIDENCE: never edge, n, ranking or lifecycle; it counts in every kill and stop read, futility and the edge cap included: NOT_KILL_EVIDENCE) with the model version in its decision record.
+  model_watch runs `self_retrain.watch_served` daily on every gating SHADOW filter's served scores x r2 labels, one row
+  per (arm, bar) across accounts: >= 60 bars, >= 20 kept, >= 20 dropped, >= 5 days, then kept mean - all mean < 0
+  demotes, as does keeping fewer than 20 of >= 60 bars over >= 5 days ("keeps too little to judge"; active filters are listed, judged weekly) (the rollback; a null filter is demoted 0.65-0.80 within its week, a +0.05 R one about 0.5: rollback on
+  doubt, never evidence). model_watch.json gains `self_retrain`; health `watch:model_watch` must cover every gating
+  filter (clock from the first deploy of this change, GATE_FROM), `model_watch` WARNs on a rollback, and `self_retrain`
+  counts served filters per broker (`may_gate` on gate-eligible arms) with a WARN per broker at 0. Allocator `thompson`
+  (settings). Today the gate can act on RBR15 (icm-probe cohort) only; Thompson changes no entry while `pot_budgets:
+  false` (ADR 0111 Consequences). Rollback: `model_gate: false` per account + restart; allocator `equal`.
+- 2026-11-29 dp-v1 encoder `seq1-emb-v2` (card prereg-2026-11-29-deep-policy.md rev 2 steps 2a/2b, ADR 0113 C1/C2;
+  outcome-free, 0 K): `goldbot/research/seq1_emb_v2.py` (the seq1-v1 trunk with 1m-1d tf channels, 2h refused, 1w in
+  the 1d channel; gold + FX10 at every tf on A months and the B members at 1d/1w, from raw 1m minutes cut lazily;
+  `CorpusWindowBreach` for any minute or bar outside 2003-05 / 2010-17, so test_old, 2006-01 and 2018-01..2026-09
+  always raise; per-fold cutoff y-01-01 minus max(1d view span + 5 d hold, xl-v1 2H) = 97.6 d; three views and a
+  label-free 24-PC `PcaArtifact`; epoch checkpoints that resume to the same bytes; free-disk pause under 15 GiB; CPU,
+  at most 8 threads), `goldbot/research/seq1_np.py` (torch-free float64 forward; `load_or_off` turns DP off on a
+  missing or sha-mismatched artifact) and `scripts/research/train_seq1_emb_v2.py` (`--dry-run`, `--smoke`,
+  `--record`; refuses alongside a running ci_local and runs under caffeinate). Smoke (gold, EURUSD, XAGUSD; 2004-05 and
+  2010-11; fold 2011; 20k windows; 2 epochs; 2 threads under load): pretext loss fit 0.833, validation 0.877, out of
+  fold 0.892 against fit-mean 0.958 and zero 1.993; numpy against torch max |diff| 7.3e-7 on 2,000 real decisions
+  (bar 2e-6); truncation at the decision (500 per tf from 1m to 4h, all 224 1d and 37 1w in 2011) and in trade (500
+  each at 1m, 5m and 15m), 0 mismatches. The recorded fits (step 3) have NOT run. The aarch64 parity is the serving
+  PR's PRC.
+  Review fixes before step 3 (quant SIGN with conditions and code review SIGN on #556): the seeds are the card's
+  (`run_manifest.CARD_SEEDS["seq1-emb-v2"]`; v0 records all five and a fold only the first; refused on record, load and
+  rebuild, and by the trainer); the validation split is the latest 20 % of windows by time (0 K line in dp-v1 §11
+  `ENC_TRUNK`), with each fold's validation range and count per tf in `summary.json`; a recorded fit fails if numpy
+  parity exceeds 2e-6; ci_local is detected through any wrapper and re-checked every epoch; the counts cache is keyed
+  on the member set, years and tiers sha; native 1w is refused (corpus-only, so the 97.6 d embargo covers every view);
+  and a committed torch fixture (`tests/research/fixtures/seq1_np`, `scripts/research/make_seq1_np_fixture.py`) gives CI
+  a torch-free parity test.
 - 2026-11-28 SEQ-1 / RL-X1 on the frozen exits and cost of record (PR #489 after D-3 / D-4 merged):
   `learn_labels.load_learn` reads only rows stamped with the D-4 exit freeze xt-v1 (`NotExitFreeze` otherwise) and
   `xt_keys` resolves the one xt-v1 partition per learn year; with `costs` (`sr_v3_store.cost_table(manifest)`) every

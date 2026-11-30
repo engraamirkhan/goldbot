@@ -34,7 +34,7 @@ def _db(sd: Path) -> Database:
 
 def _fills(db: Database, arm: str, n: int, *, host: str = "icm-demo", style: str = "intraday", pnl: float = -1.0,
            pnls: list[float] | None = None, days: int = 1, start: pd.Timestamp = START, control: bool = False,
-           cost: float | None = None, stop_loss: float = 1.0, tag: str = "") -> None:
+           cost: float | None = None, stop_loss: float = 1.0, tag: str = "", evidence_class: str | None = None) -> None:
     """`n` admissible closes of `arm` in exit order, spread round-robin over `days` UTC days from `start`."""
     for i in range(n):
         at = start + pd.Timedelta(days=i % days, minutes=i // days)
@@ -48,7 +48,8 @@ def _fills(db: Database, arm: str, n: int, *, host: str = "icm-demo", style: str
                                 hold_s=600, requested_price=2000.0, spread_usd=0.2, fill_price=2000.1,
                                 stop_loss=stop_loss, cost=cost, exit_utc=at + pd.Timedelta(seconds=30),
                                 exit_price=2001.0, exit_reason="target", swap=0.0, commission=0.0,
-                                pnl=pnls[i] if pnls is not None else pnl, censored=False, fx_acct_per_usd=0.75)
+                                pnl=pnls[i] if pnls is not None else pnl, censored=False, fx_acct_per_usd=0.75,
+                                evidence_class=evidence_class)
         with db.write() as conn:
             exploration.LEDGER.upsert(conn, rec)
 

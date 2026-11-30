@@ -164,12 +164,22 @@ def admissible(t: ExplorationRecord) -> bool:
 def counts_toward_reads(t: ExplorationRecord) -> bool:
     """`admissible` and not a demo learning cohort fill (ADR 0095, quant C2: "fill P&L is never compared with a
     control or counted toward any H-61/H-81 unit"), nor an unlimited-epoch market-state fill (ADR 0097, quant F1):
-    what an arm's n and its stops read."""
-    from goldbot.research.evidence_exclusions import (  # + model-gate samples, ADR 0101
+    what an arm's n and its edge reads count. Nor a model-gate sample (ADR 0101) or a fill a demo filter kept (ADR
+    0111); the kill reads use `counts_toward_kills`, the money stops `counts_toward_stops`."""
+    from goldbot.research.evidence_exclusions import (
         NOT_EDGE_EVIDENCE,
         unlimited_market_state,
     )
     return admissible(t) and t.evidence_class not in NOT_EDGE_EVIDENCE and not unlimited_market_state(t)
+
+
+def counts_toward_kills(t: ExplorationRecord) -> bool:
+    """`admissible` and not a cohort fill or a model-gate sample, nor an unlimited-epoch market-state fill: what a
+    unit's futility read counts (ADR 0111, code review M2 on #536: stops can only stop). A fill a demo filter kept
+    (`model_kept`) counts here, so a gated arm's post-gate losses can fire futility, though it is never toward n
+    (`counts_toward_reads`)."""
+    from goldbot.research.evidence_exclusions import NOT_KILL_EVIDENCE, unlimited_market_state
+    return admissible(t) and t.evidence_class not in NOT_KILL_EVIDENCE and not unlimited_market_state(t)
 
 
 def counts_toward_stops(t: ExplorationRecord) -> bool:
@@ -416,7 +426,7 @@ def arm_statuses(conn: sqlite3.Connection, accounts: Sequence[str], *, until: pd
         if name not in units:
             u = rules.units[name]
             m = ",".join("?" * len(u.arms))
-            pooled = [_fill(t, t.client_order_id not in void and counts_toward_reads(t)) for t in trades(
+            pooled = [_fill(t, t.client_order_id not in void and counts_toward_kills(t)) for t in trades(
                 conn, f"arm_id IN ({m}) AND closed = 1{cut}", (*u.arms, *upto)) if counts_toward_stops(t)]
             units[name] = unit_stop(u, [f for f in pooled if f is not None], BAND_SHARE)
         return units[name]
@@ -439,7 +449,7 @@ def arm_statuses(conn: sqlite3.Connection, accounts: Sequence[str], *, until: pd
         else:
             stop_r, within = ARM_STOP.get(style, ARM_STOP["scalp"])
             st = unit_stop(StopUnit(arms=(arm,), stop_r=stop_r, within=within, source="HV"),
-                           [f for f in (_fill(t, counts_toward_reads(t)) for t in rows) if f is not None],
+                           [f for f in (_fill(t, counts_toward_kills(t)) for t in rows) if f is not None],
                            BAND_SHARE)
         rule = None
         if st.band == "at_stop":

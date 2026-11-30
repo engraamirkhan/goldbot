@@ -80,7 +80,7 @@ def test_a_live_account_cannot_register_any_exploration_arm_at_load(probe):
     with pytest.raises(ValidationError, match="demo probe_only"):
         A.Account.model_validate({**probe.model_dump(), "mode": "live", "approval_mode": "propose",
                                   "risk_overrides": None, "cost_probe": {}, "probe_only": False,
-                                  "max_positions": None})
+                                  "max_positions": None, "model_gate": False})
 
 
 def _row(a: Arm) -> dict[str, Any]:

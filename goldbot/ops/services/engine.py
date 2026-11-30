@@ -753,7 +753,7 @@ def _run_engine(account_id: str, watch: "LoopWatch") -> None:
                               approval_window_s=settings.risk.approval_window_seconds,
                               swap_prior=settings_swap(settings), instruments=instruments, boot_id=boot_id,
                               shadow_score=settings.research.self_retrain.shadow_score,   # ADR 0101
-                              model_gate=acc.model_gate and acc.mode == "demo",            # ADR 0101: demo only
+                              model_gate=engine_model_gate(acc),            # ADR 0101: demo only
                               cost_record=settings.costs.engine_record,     # P5: the versioned engine cost of record
                               # demo non-gold fill audit 2026-11-03: the cost and the planned risk count commission
                               commission_per_lot_side_usd=settings.costs.commission_per_lot_side_usd.get(acc.broker,
@@ -959,6 +959,13 @@ def blackout_entries(acc: Account, *, paper: bool = False) -> bool:
     blackout, only on a demo probe_only account whose `news_blackout_entries` is false, against its real terminal
     (never the paper stand-in); True on every other account, as before."""
     return not (acc.mode == "demo" and acc.probe_only and not acc.news_blackout_entries and not paper)
+
+
+def engine_model_gate(acc: Account) -> bool:
+    """ADR 0101 / 0111: the engine's model gate flag, True only on a demo account whose accounts.yaml sets
+    `model_gate` (refused at load anywhere else; checked again here, the second of three layers; the gate reads demo
+    again at the signal, `shadow_scoring.gate`)."""
+    return bool(acc.model_gate and acc.mode == "demo")
 
 
 def demo_unlimited(acc: Account, *, paper: bool = False) -> bool:

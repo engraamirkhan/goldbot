@@ -607,6 +607,8 @@ STRICT_OR_NOT_PERSISTED: dict[tuple[str, str, str], str] = {
         "strict: the SEQ-1 seed bundle whose bytes a run manifest hashes (ADR 0109 rebuild must match exactly)",
     ("goldbot/research/seq1_embed.py", "load", "EmbedArtifact"):
         "strict: a sha-checked, outcome-free SEQ-1 embedding artifact (quant R-c)",
+    ("goldbot/research/seq1_np.py", "load_pca", "PcaArtifact"):
+        "strict: the sha-checked label-free PCA of seq1-emb-v2 (the sha covers every field; a bad one turns DP off)",
     ("goldbot/research/rl_exits.py", "load", "ExitPolicy"):
         "strict: a sha-checked RL-X1 policy (the sha covers every field; never live)",
     ("goldbot/research/history_runs.py", "build_seq1", "S.Seq1Spec"):

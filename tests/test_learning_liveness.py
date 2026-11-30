@@ -83,12 +83,12 @@ def test_todays_brain_gives_one_check_per_learner_and_watcher_and_warns_on_each_
     assert "watches 0 of 1 self-retrain model" in by["watch:drift_watch"].reason and "m1" in \
         by["watch:drift_watch"].reason
     # SRE review H1: computed-not-applied is model_influence's to report; retired learners read ok with their reason;
-    # model_watch is the champions' CUSUM (a filter is judged forward by its own demotion rule)
+    # model_watch is the rollback of every filter that may gate demo entries (ADR 0111): it must cover m1 (sr-v2)
     assert by["learning:exploration_weights"].status == "ok"
     assert "computed, not applied" in by["learning:exploration_weights"].reason
     assert by["learning:meta_labeller"].status == "ok" and "retired 2026-11-13" in by["learning:meta_labeller"].reason
     assert by["learning:arm_priors"].status == "ok" and "never wired" in by["learning:arm_priors"].reason
-    assert by["watch:model_watch"].status == "ok"
+    assert by["watch:model_watch"].status == "warn" and "model_watch is blind" in by["watch:model_watch"].reason
     assert "learning:long_tf_decisions" not in by and "learning:swap_reconcile" not in by
     assert by["learning:self_retrain"].status == "ok"
 
@@ -319,6 +319,69 @@ def test_self_retrain_extra_rules_stay_quiet_on_a_clean_run():
     run = {"broker": "icm", "status": "ok", "slot_ns": _ns(slot), "run_ns": _ns(slot + pd.Timedelta(minutes=20)),
            "n_labels": 1000, "n_with_features": 900, "n_active": 1}
     assert sr_check.extra_warnings([run], max_late_h=6.0, now=slot + pd.Timedelta(hours=1)) == []
+
+
+def test_label_use_is_judged_on_the_labels_the_spec_can_admit_and_the_raw_share_is_still_reported():
+    """Coverage 2026-11-29: rows decided before the spec's NOMINAL_FROM can never carry a point-in-time snapshot (signed
+    prereg; the 11-25 audit failed), so they are reported, not counted as a plumbing loss. A run recorded before the
+    split (no `admissible` in its detail) is judged on all its labels, as before."""
+    slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
+    base = {"broker": "icm", "status": "ok", "slot_ns": _ns(slot), "run_ns": _ns(slot + pd.Timedelta(minutes=20)),
+            "n_labels": 9289, "n_with_features": 1800, "n_active": 1}
+    now = slot + pd.Timedelta(hours=1)
+    ok = base | {"detail": json.dumps({"counts": {"admissible": 2000, "pre_nominal_from": 7000}})}
+    assert sr_check.extra_warnings([ok], max_late_h=6.0, now=now) == []
+    use = sr_check.label_use([ok])
+    assert "1800 of 2000 admissible labels (90.0 %)" in use and "7000 decided before" in use
+    assert "1800 of 9289 labels (19.4 %)" in use
+    low = base | {"detail": json.dumps({"counts": {"admissible": 4000, "pre_nominal_from": 5000}})}
+    got = sr_check.extra_warnings([low], max_late_h=6.0, now=now)
+    assert any("1800 of 4000 admissible labels (45.0 %" in w for w in got)
+    old = base | {"detail": "{}"}
+    assert any("1800 of 9289 labels" in w for w in sr_check.extra_warnings([old], max_late_h=6.0, now=now))
+
+
+def _sr_run(broker: str, labels: int, used: int, **counts: int) -> dict[str, Any]:
+    slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
+    return {"broker": broker, "status": "ok", "slot_ns": _ns(slot), "run_ns": _ns(slot + pd.Timedelta(minutes=20)),
+            "n_labels": labels, "n_with_features": used, "n_active": 1, "detail": json.dumps({"counts": counts})}
+
+
+NOW_SR = pd.Timestamp("2026-11-29 16:00", tz="UTC")
+
+
+def test_a_run_with_labels_but_none_admissible_warns():
+    """Quant C1 on #533: labels > 0 and 0 admissible is never silent."""
+    run = _sr_run("icm", 500, 0, admissible=0, pre_nominal_from=500)
+    got = sr_check.extra_warnings([run], max_late_h=6.0, now=NOW_SR)
+    assert "icm: 0 admissible labels of 500 (all decided before the spec's point-in-time floor)" in got
+
+
+def test_label_use_is_judged_per_broker_so_one_broker_never_masks_another():
+    """Quant C2 on #533: icm at 90 % of its admissible labels, vantage at 10 %: vantage WARNs, icm does not."""
+    icm = _sr_run("icm", 8000, 1800, admissible=2000, pre_nominal_from=6000)
+    van = _sr_run("vantage", 1500, 50, admissible=500, pre_nominal_from=1000)
+    got = sr_check.extra_warnings([icm, van], max_late_h=6.0, now=NOW_SR)
+    assert any(w.startswith("vantage: trained on 50 of 500 admissible labels (10.0 %") for w in got)
+    assert not any(w.startswith("icm: trained on") for w in got)
+
+
+def test_label_use_reports_strategy_rows_apart_from_controls():
+    """Quant C6 on #533: strategy rows are what the per-arm filter trains on."""
+    run = _sr_run("icm", 8000, 1800, admissible=2000, pre_nominal_from=6000, strategy_admissible=300,
+                  strategy_with_features=274)
+    assert "strategy rows 274 of 300 admissible (91.3 %)" in sr_check.label_use([run])
+
+
+def test_the_warn_reason_also_carries_the_raw_share_and_the_pre_floor_count(tmp_path):
+    """Quant C3 on #533 (ADR 0112 decision 2): every reason prints the raw share and the pre-floor count, WARN too."""
+    _seed_today(tmp_path)
+    with _aux(tmp_path).write() as conn:
+        conn.execute("UPDATE self_retrain_runs SET detail = ? WHERE broker = 'icm'",
+                     (json.dumps({"counts": {"admissible": 2000, "pre_nominal_from": 7000}}),))
+    chk = health.check_self_retrain(make_ctx(tmp_path, now=TODAY, settings=_today_settings()))
+    assert chk is not None and chk.status == "warn"
+    assert "decided before" in chk.reason and "812 of 9289 labels (8.7 %)" in chk.reason
 
 
 def test_a_late_first_run_stops_warning_after_a_day_and_the_reason_names_the_next_slot(tmp_path):

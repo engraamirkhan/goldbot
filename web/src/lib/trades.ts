@@ -49,6 +49,7 @@ export const EVIDENCE_WORDS: Record<Evidence, string> = {
   pending: "open: counts once it closes", not_evidence: "not research evidence",
   learning_cohort: "demo learning cohort: not research evidence",
   explore_sample: "model exploration sample: not research evidence",
+  model_kept: "kept by a demo model filter: not research evidence",
 };
 
 /** The ledger's sources in words: what is missing (never zero) when one can't be read. */
