@@ -10,4 +10,4 @@ Amends prereg-2026-11-29-deep-policy.md §7 'DP + V4 on one candidate (TS MEDIUM
 
 At load a DP row whose base is not on the account, whose rule body differs from its base's, or a second sender of one rank in a family is refused. A higher sender that sent (a duplicate included) refuses the lower one as claimed (`candidate_claimed:<arm>`).
 
-Signed: trading-safety-reviewer 2026-11-30.
+Signed: trading-safety-reviewer 2026-11-30; quant-reviewer 2026-11-30 (0 K).
