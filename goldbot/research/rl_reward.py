@@ -121,22 +121,19 @@ def drawdown_share_r(*, trade_pnl: float, day_loss: float, day_drawdown: float, 
     return (-float(trade_pnl) / float(day_loss)) * excess / float(risk_money)
 
 
-def taken_reward(*, side: int, entry_price: float, exit_price: float, stop_dist: float, commission_per_oz: float,
-                 swap_paid_per_oz: float | None, drawdown_r: float | None, penalties: Penalties) -> Scored:
-    """A taken trade's reward (module docstring). Prices are the broker's fills (spread and slippage inside them);
-    `commission_per_oz` and `swap_paid_per_oz` (>= 0, None: missing) in USD per oz; `drawdown_r` from
+def taken_reward(*, fill_r: float, commission_r: float, swap_r: float | None, drawdown_r: float | None,
+                 penalties: Penalties) -> Scored:
+    """A taken trade's reward (module docstring) from its terms in R: `fill_r` from the broker's fill prices (spread
+    and slippage inside them), `commission_r` and `swap_r` (paid, >= 0; None: missing) beside them; `drawdown_r` from
     `drawdown_share_r` (None: unknown, which leaves the reward NULL only while lambda_dd is not 0)."""
-    fill_r = side * (float(exit_price) - float(entry_price)) / float(stop_dist)
-    comm_r = float(commission_per_oz) / float(stop_dist)
-    swap_r = None if swap_paid_per_oz is None else float(swap_paid_per_oz) / float(stop_dist)
-    comp: dict[str, float | None] = {"fill_r": fill_r, "commission_r": comm_r, "swap_r": swap_r,
+    comp: dict[str, float | None] = {"fill_r": fill_r, "commission_r": commission_r, "swap_r": swap_r,
                                      "lambda_os": penalties.overshoot, "lambda_dd": penalties.drawdown}
     flags: list[str] = []
     if swap_r is None:
         flags.append("swap_missing")
         comp.update(net_r=None, overshoot_r=None, drawdown_r=drawdown_r)
         return Scored(reward=None, components=comp, flags=tuple(flags))
-    net = fill_r - comm_r - swap_r
+    net = fill_r - commission_r - swap_r
     over = overshoot_r(net)
     comp.update(net_r=net, overshoot_r=over, drawdown_r=drawdown_r)
     if drawdown_r is None:
@@ -185,6 +182,15 @@ def _contract(symbol: str) -> float | None:
         return None
 
 
+class FillNet(FrozenRecord):
+    """A closed ledger row's fill label v2 in R (`label_fill_r_v2`): `net_r` None when a cost is missing (`flags`)."""
+    net_r: float | None
+    fill_r: float | None = None
+    commission_r: float | None = None
+    swap_r: float | None = None
+    flags: tuple[str, ...] = ()
+
+
 def _paid_swap_per_oz(rec: ExplorationRecord, oz: float, swap_spec: SwapSpec | None) -> tuple[float | None, list[str]]:
     """USD per oz of swap paid (never credited): the broker's booked swap, else imputed from its rate per rollover
     held (flagged), else None."""
@@ -199,29 +205,46 @@ def _paid_swap_per_oz(rec: ExplorationRecord, oz: float, swap_spec: SwapSpec | N
     return max(0.0, -rate) * nights, ["swap_imputed"]
 
 
+def label_fill_r_v2(rec: ExplorationRecord, *, side: int, stop_dist: float, swap_spec: SwapSpec | None) -> FillNet:
+    """The fill label v2 (quant review M2): `exploration_obs.label_fill_r`'s net R (fill prices, less commission and
+    paid swap per oz at the row's fx and contract size), but a missing cost is never read as 0. A missing commission,
+    fx or contract size, or an unreadable fill, is None (flagged); a swap the deals did not book is imputed from the
+    broker's rate per rollover held (`swap_missing`, `swap_imputed`), None without one. v1 stays as recorded."""
+    missing = ("swap_missing",) if rec.swap is None else ()
+    if rec.pnl is None or rec.fill_price is None or rec.exit_price is None:
+        return FillNet(net_r=None, flags=("pnl_unreadable", *missing))
+    contract = _contract(rec.symbol)
+    problems = tuple(f for f, bad in (("fx_unknown", not rec.fx_acct_per_usd), ("contract_unknown", not contract),
+                                      ("commission_missing", rec.commission is None)) if bad)
+    if problems:
+        return FillNet(net_r=None, flags=(*problems, *missing))
+    assert contract is not None and rec.commission is not None and rec.fx_acct_per_usd is not None
+    oz = rec.lots * contract
+    fill_r = side * (float(rec.exit_price) - float(rec.fill_price)) / float(stop_dist)
+    comm_r = float(rec.commission) / (oz * float(rec.fx_acct_per_usd)) / float(stop_dist)
+    swap, imputed = _paid_swap_per_oz(rec, oz, swap_spec)
+    swap_r = None if swap is None else swap / float(stop_dist)
+    return FillNet(net_r=None if swap_r is None else fill_r - comm_r - swap_r, fill_r=fill_r, commission_r=comm_r,
+                   swap_r=swap_r, flags=(*missing, *imputed))
+
+
 def trade_reward(rec: ExplorationRecord, *, side: int, stop_dist: float, penalties: Penalties,
                  swap_spec: SwapSpec | None, drawdown_r: float | None) -> Scored:
-    """A closed exploration ledger row's reward (`taken_reward`, or `unreadable_reward` when its fill P&L cannot be
-    read), with `swap_missing` flagged whenever the broker booked no swap, imputed or not."""
-    missing = ["swap_missing"] if rec.swap is None else []
-    if rec.pnl is None or rec.fill_price is None or rec.exit_price is None:
+    """A closed exploration ledger row's reward: `taken_reward` on its `label_fill_r_v2` terms, or `unreadable_reward`
+    when its fill P&L cannot be read; NULL when a cost is missing (flagged)."""
+    fn = label_fill_r_v2(rec, side=side, stop_dist=stop_dist, swap_spec=swap_spec)
+    missing = tuple(f for f in fn.flags if f == "swap_missing")
+    if "pnl_unreadable" in fn.flags:
         if rec.cost is None or not rec.stop_loss:
             return Scored(reward=None, components={}, flags=("pnl_unreadable", "round_trip_unknown", *missing))
         s = unreadable_reward(float(rec.cost) / float(rec.stop_loss))
         return s.model_copy(update={"flags": (*s.flags, *missing)})
-    contract = _contract(rec.symbol)
-    problems = [f for f, bad in (("fx_unknown", not rec.fx_acct_per_usd), ("contract_unknown", not contract),
-                                 ("commission_missing", rec.commission is None)) if bad]
-    if problems:
-        return Scored(reward=None, components={}, flags=(*problems, *missing))
-    assert contract is not None and rec.commission is not None and rec.fx_acct_per_usd is not None
-    oz = rec.lots * contract
-    swap, imputed = _paid_swap_per_oz(rec, oz, swap_spec)
-    s = taken_reward(side=side, entry_price=rec.fill_price, exit_price=rec.exit_price, stop_dist=stop_dist,
-                     commission_per_oz=float(rec.commission) / (oz * float(rec.fx_acct_per_usd)),
-                     swap_paid_per_oz=swap, drawdown_r=drawdown_r, penalties=penalties)
+    if fn.fill_r is None or fn.commission_r is None:
+        return Scored(reward=None, components={}, flags=fn.flags)
+    s = taken_reward(fill_r=fn.fill_r, commission_r=fn.commission_r, swap_r=fn.swap_r, drawdown_r=drawdown_r,
+                     penalties=penalties)
     flags = [f for f in s.flags if f != "swap_missing"]
-    return s.model_copy(update={"flags": (*missing, *imputed, *flags, *(("censored",) if rec.censored else ()))})
+    return s.model_copy(update={"flags": (*fn.flags, *flags, *(("censored",) if rec.censored else ()))})
 
 
 def day_drawdowns(rows: list[ExplorationRecord], balance: float) -> dict[str, float]:

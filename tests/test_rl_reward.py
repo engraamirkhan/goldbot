@@ -95,8 +95,7 @@ def test_the_overshoot_penalty_is_zero_inside_the_stop_and_grows_monotonically_w
 
 def test_a_larger_overshoot_lambda_never_raises_a_taken_reward_and_lowers_one_beyond_the_stop():
     def reward(lam: float, exit_px: float) -> float:
-        s = rl_reward.taken_reward(side=1, entry_price=100.0, exit_price=exit_px, stop_dist=1.0,
-                                   commission_per_oz=0.0, swap_paid_per_oz=0.0, drawdown_r=0.0,
+        s = rl_reward.taken_reward(fill_r=exit_px - 100.0, commission_r=0.0, swap_r=0.0, drawdown_r=0.0,
                                    penalties=Penalties(overshoot=lam))
         assert s.reward is not None
         return s.reward
@@ -115,8 +114,8 @@ def test_the_drawdown_term_is_the_trades_share_of_the_days_drawdown_beyond_one_p
                                       risk_money=5.0) == 0.0                     # inside the 1 %
     assert rl_reward.drawdown_share_r(trade_pnl=4.0, day_loss=12.0, day_drawdown=25.0, balance=1000.0,
                                       risk_money=5.0) == 0.0                     # a winner shares none of it
-    s = rl_reward.taken_reward(side=1, entry_price=100.0, exit_price=99.0, stop_dist=1.0, commission_per_oz=0.0,
-                               swap_paid_per_oz=0.0, drawdown_r=1.5, penalties=Penalties(drawdown=0.4))
+    s = rl_reward.taken_reward(fill_r=-1.0, commission_r=0.0, swap_r=0.0, drawdown_r=1.5,
+                               penalties=Penalties(drawdown=0.4))
     assert s.reward == pytest.approx(-1.0 - 0.4 * 1.5)
 
 
@@ -132,8 +131,7 @@ def test_an_unreadable_fill_scores_the_loss_at_the_stop_plus_the_round_trip():
 
 
 def test_a_missing_swap_without_the_brokers_rate_leaves_the_reward_null_and_flagged_never_zero():
-    s = rl_reward.taken_reward(side=1, entry_price=100.0, exit_price=101.0, stop_dist=1.0, commission_per_oz=0.0,
-                               swap_paid_per_oz=None, drawdown_r=0.0, penalties=Penalties())
+    s = rl_reward.taken_reward(fill_r=1.0, commission_r=0.0, swap_r=None, drawdown_r=0.0, penalties=Penalties())
     assert s.reward is None and "swap_missing" in s.flags and s.components["swap_r"] is None
 
 
@@ -273,3 +271,26 @@ def test_the_drawdown_term_charges_each_loser_its_share_of_the_accounts_day_beyo
     _candidate(db3, "t-1")
     _trade(db3, "t-1")
     assert pd.isna(_score(db3, penalties=Penalties(drawdown=0.5)).loc["t-1", "reward"])   # unknown: never 0
+
+
+# ------------------------------------------------------------------------------------------- label_fill_r_v2 (quant M2)
+def test_label_fill_r_v2_never_reads_missing_cost_as_zero(tmp_path):
+    """v2 of the fill label, the reward's own net R: a missing commission, fx or contract size is NULL (v1 reads 0);
+    a missing swap on an overnight hold is imputed from the broker's rate and flagged, NULL without one. v1 stands."""
+    db = _db(tmp_path)
+    _candidate(db, "t-v2")
+    full = _trade(db, "t-v2", swap=-0.42)
+    v1 = _obs(db).loc["t-v2", "label_fill_r"]
+    ok = rl_reward.label_fill_r_v2(full, side=1, stop_dist=5.0, swap_spec=None)
+    assert ok.net_r is not None and abs(ok.net_r - v1) < 1e-9 and ok.flags == ()
+    for update, flag in (({"commission": None}, "commission_missing"), ({"fx_acct_per_usd": None}, "fx_unknown"),
+                         ({"symbol": "NOT_AN_INSTRUMENT"}, "contract_unknown")):
+        got = rl_reward.label_fill_r_v2(full.model_copy(update=update), side=1, stop_dist=5.0, swap_spec=SWAP)
+        assert got.net_r is None and flag in got.flags
+    no_swap = full.model_copy(update={"swap": None})
+    bare = rl_reward.label_fill_r_v2(no_swap, side=1, stop_dist=5.0, swap_spec=None)
+    assert bare.net_r is None and "swap_missing" in bare.flags                 # overnight, no rate: never 0
+    imputed = rl_reward.label_fill_r_v2(no_swap, side=1, stop_dist=5.0, swap_spec=SWAP)
+    assert imputed.net_r is not None and {"swap_missing", "swap_imputed"} <= set(imputed.flags)
+    zero = rl_reward.label_fill_r_v2(full.model_copy(update={"swap": 0.0}), side=1, stop_dist=5.0, swap_spec=None)
+    assert zero.net_r is not None and imputed.net_r == pytest.approx(zero.net_r - 0.1)   # one night at $0.50/oz
