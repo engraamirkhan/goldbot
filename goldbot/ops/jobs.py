@@ -151,7 +151,7 @@ import json
 import logging
 import pickle
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Any, Callable, cast
 
@@ -671,14 +671,18 @@ def learner_options(settings: Settings, slot: pd.Timestamp) -> dict[str, Any]:
     return {"allocator": e.allocator, "retrain": bool(e.meta_labeller and slot.dayofweek == 6)}
 
 
-def evidence_exclusions(ctx: JobContext, db: Database, slot: pd.Timestamp) -> tuple[dict[str, Any], frozenset[str]]:
+def evidence_exclusions(ctx: JobContext, db: Database, slot: pd.Timestamp, *, brokers: Collection[str] | None = None
+                        ) -> tuple[dict[str, Any], frozenset[str]]:
     """Criterion v1 (research/evidence_exclusions.py) before the learner reads: the exclusions of every span whose
     engine restart (R) is recorded are written (append-only, idempotent); a span with no recorded R writes nothing
-    (over-voiding cannot be undone) and its decisions from the span's start are returned to be held out in memory."""
+    (over-voiding cannot be undone) and its decisions from the span's start are returned to be held out in memory.
+    `brokers`: only these brokers' accounts are screened (the self-retrain run's list: an account it does not read is
+    never read here either, G5)."""
     from goldbot.research import evidence_exclusions as ev
     inserted, held, open_ = 0, set[str](), list[str]()
-    for symbol in sorted({_gold_symbol(acc) for acc in ctx.accounts}):
-        hosts = {acc.account_id: acc.broker for acc in ctx.accounts if _gold_symbol(acc) == symbol}
+    accs = [acc for acc in ctx.accounts if brokers is None or acc.broker in brokers]
+    for symbol in sorted({_gold_symbol(acc) for acc in accs}):
+        hosts = {acc.account_id: acc.broker for acc in accs if _gold_symbol(acc) == symbol}
         found = ev.screen(db, ctx.store, hosts=hosts, symbol=symbol, now=slot)
         inserted += ev.record(db, found.exclusions)
         held |= found.held_out
@@ -2143,7 +2147,11 @@ def self_retrain(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     reads (`compute_broker`), ONE gate over every (broker, arm) of the run (`decide`: Holm across the run's judged
     pairs), the K rows (one per judged pair, at least one when any arm was fitted) written BEFORE any status change
     (`apply`; unwritten: nothing becomes active), the run recorded (aux.db self_retrain_runs). Switched off: a
-    `disabled` row and every active model demoted, so health says learning is off."""
+    `disabled` row and every active model demoted, so health says learning is off.
+    G5 (CFO + CTO 2026-11-30, ADR retire-vantage-demo): the run reads only the brokers of the enabled accounts with
+    exploration on. A broker that has rows in exploration_obs but no such account is retired: never read (its journal,
+    store and rows), no run row, no judged pair, so its failure can never hold the enabled brokers; its active models
+    are demoted, "broker retired: no enabled account" (fail closed: nothing serves that no run watches)."""
     from goldbot.research import self_retrain as sr
     from goldbot.research.exploration_data import model_cutoff
     db = Database.open(ctx.state_dir, "aux")
@@ -2151,12 +2159,14 @@ def self_retrain(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     now = ctx.clock() if ctx.clock is not None else pd.Timestamp.now(tz="UTC")
     activation = max(activation, model_cutoff(now)[1])        # a catch-up run activates at the NEXT Sunday open
     cfg = ctx.settings.research.self_retrain
-    brokers: list[str] = sorted({acc.broker for acc in ctx.accounts})
+    brokers: list[str] = sorted({acc.broker for acc in ctx.accounts if acc.exploration.enabled})
+    retired: dict[str, dict[str, int]] = {}
     try:
         with db.connection() as conn:
             seen = {str(b) for (b,) in conn.execute("SELECT DISTINCT broker FROM exploration_obs "
                                                      "WHERE broker IS NOT NULL")}
-        brokers = sorted(seen | set(brokers))
+        for broker in sorted(seen - set(brokers)):
+            retired[broker] = {"demoted": sr.demote_broker(db, broker, "broker retired: no enabled account")}
         if not cfg.enabled:
             demoted = sr.demote_all(db, "research.self_retrain.enabled is off")
             for broker in brokers:
@@ -2164,10 +2174,12 @@ def self_retrain(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
             return {"enabled": False, "demoted": demoted, "health": "WARN: self-retrain switched off"}
         if not cfg.serve:
             sr.demote_all(db, "research.self_retrain.serve is off")
-        _, held = evidence_exclusions(ctx, db, slot)
+        _, held = evidence_exclusions(ctx, db, slot, brokers=brokers)
         controls, rules = named_controls(), sr.arm_rules()
         with db.connection() as conn:
-            accounts = {str(a) for (a,) in conn.execute("SELECT DISTINCT account_id FROM exploration_obs")}
+            # a retired broker's journal is never read (G5): only the books whose rows this run reads
+            accounts = {str(a) for (a, b) in conn.execute("SELECT DISTINCT account_id, broker FROM exploration_obs")
+                        if b in brokers}
         # quant S1: a book's replay record truncated by the daily cap voids that (account, UTC day); unreadable: fail
         capped = sr.capped_days(ctx.store, accounts, start=sr.CAP_FROM, end=slot)
     except Exception as exc:       # noqa: BLE001 - fail closed and recorded: health WARNs on the failed run
@@ -2267,7 +2279,7 @@ def self_retrain(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
         log.warning("self-retrain: re-activation candidate(s) %s (nothing trades; learning-class route)", candidates)
     return {"brokers": out, "cutoff": cutoff.isoformat(), "activation": activation.isoformat(),
             "reactivation_candidates": candidates, "n_judged": len(judged), "nominal_audit": audit_counts,
-            "capped_days": len(capped), "hold": hold, "k_rows": k_rows, "k_ok": k_ok, "health": f"{status.upper()}: {reason}"}
+            "capped_days": len(capped), "hold": hold, "retired": retired, "k_rows": k_rows, "k_ok": k_ok, "health": f"{status.upper()}: {reason}"}
 
 
 def monthly_walkforward(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:

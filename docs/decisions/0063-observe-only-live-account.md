@@ -113,3 +113,7 @@ Options weighed:
   - If the observe data shows a weekend edge, that is a hypothesis to test, not a qualification.
 - **What would change this.** If a Vantage demo lists XAUUSD247, the weekend lane of ADR 0062 can trade it there.
   This account stays observe-only either way.
+
+## Amendment 1 (ADR 0115, CFO + CTO 2026-11-30)
+- The `vantage-live-obs` observe lane ends with the retirement of the vantage-demo host (G5). Its tables have no
+  consumer: no pre-registration reads them. The account stays `enabled: false`; its collected rows are kept.

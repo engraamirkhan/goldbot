@@ -614,21 +614,33 @@ class _Trials:
         return [r for r in self.rows if r["family"] == family]
 
 
-def _ctx(tmp_path: Path, trials: _Trials, *, enabled: bool = True, clock: Any = None) -> Any:
+def _account(account_id: str, broker: str, *, exploration: bool = True) -> Any:
+    """An enabled account as `enabled_accounts()` hands it to the scheduler (the job context's accounts)."""
+    return SimpleNamespace(account_id=account_id, broker=broker, symbol="XAUUSD",
+                           exploration=SimpleNamespace(enabled=exploration))
+
+
+def _ctx(tmp_path: Path, trials: _Trials, *, enabled: bool = True, clock: Any = None, accounts: Any = None,
+         store: Any = None) -> Any:
     from goldbot.config import load_settings
     s = load_settings()
     s = s.model_copy(update={"research": s.research.model_copy(update={
         "self_retrain": s.research.self_retrain.model_copy(update={"enabled": enabled})})})
-    return SimpleNamespace(settings=s, state_dir=tmp_path, accounts=[], trials=trials, clock=clock, store=_Store())
+    return SimpleNamespace(settings=s, state_dir=tmp_path, trials=trials, clock=clock, store=store or _Store(),
+                           accounts=[_account("icm-probe", "icm")] if accounts is None else accounts)
 
 
 class _Store:
-    """No journal rows and no minutes: no capped day, no nominal snapshot audited."""
+    """No journal rows and no minutes: no capped day, no nominal snapshot audited. A source in `unreadable` reads
+    None (its journal cannot be read: `capped_days` fails closed on it)."""
 
-    def __init__(self, decisions: pd.DataFrame | None = None) -> None:
+    def __init__(self, decisions: pd.DataFrame | None = None, unreadable: frozenset[str] = frozenset()) -> None:
         self.decisions = decisions
+        self.unreadable = unreadable
 
-    def read(self, table: str, **_: Any) -> pd.DataFrame:
+    def read(self, table: str, **kw: Any) -> pd.DataFrame | None:
+        if kw.get("source") in self.unreadable:
+            return None
         return self.decisions if (table == "decisions" and self.decisions is not None) else pd.DataFrame()
 
 
@@ -806,3 +818,104 @@ def test_a_broker_with_only_control_rows_reads_no_arms_instead_of_failing() -> N
     rules = {"VX": {"control_mode": "replay_only"}}      # the vantage rule: strategy rows exist, every one excluded
     assert "VX" not in sr.PRENAMED and sr.strategy_excluded("VX", rules)
     assert sr.read_arms(f, named_controls={}, rules=rules, cutoff=START + pd.Timedelta(days=30)) == {}
+
+
+# ---------------------------------------------------------------------------------------------- retired brokers (G5)
+def _foreign_row(db: Database, *, account_id: str, broker: str) -> None:
+    """One exploration candidate of another broker (vantage's rows stay on the brain after its account retires)."""
+    ex.record_candidate(db, candidate_id=f"{broker}-1", account_id=account_id, broker=broker, arm_id="A",
+                        family="fam", style="intraday", tf="15m", side=1, decision_utc=START, stop_dist=3.0,
+                        target_dist=3.0, max_hold_s=7200, taken=False, mu=0.0, branch="blocked", u=0.5,
+                        blocked_reason="cap", is_control=False)
+
+
+def _spy_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    called: list[str] = []
+    real = sr.compute_broker
+
+    def spy(db: Database, **kw: Any) -> Any:
+        called.append(kw["broker"])
+        return real(db, **kw)
+    monkeypatch.setattr(sr, "compute_broker", spy)
+    return called
+
+
+@pytest.mark.parametrize("vantage_accounts", [[], [_account("vantage-demo", "vantage", exploration=False)]],
+                         ids=["account-disabled", "exploration-off"])
+def test_a_broker_with_no_enabled_exploring_account_is_never_read_and_never_holds_the_enabled_brokers(
+        tmp_path, monkeypatch, vantage_accounts):
+    """G5 (CFO + CTO 2026-11-30): the run list is the brokers of the enabled accounts with exploration on. vantage's
+    rows stay in exploration_obs, but it is not read (its journal is unreadable here and its failure on 2026-11-29
+    held icm), gets no run row, holds nothing, adds no judged pair to the Holm family and does not WARN health."""
+    from goldbot.ops.jobs import self_retrain
+    slot = START + pd.Timedelta(days=DAYS + 6, hours=7)
+    base_db = Database.open(tmp_path / "base", "aux")              # the same icm data without any vantage row
+    _populate(base_db)
+    base_trials = _Trials()
+    base = self_retrain(_ctx(tmp_path / "base", base_trials, clock=lambda: slot), slot)
+
+    db = Database.open(tmp_path, "aux")
+    _populate(db)
+    _foreign_row(db, account_id="vantage-demo", broker="vantage")
+    sr.record_failure(db, broker="vantage", slot=slot - pd.Timedelta(days=7), cutoff=slot - pd.Timedelta(days=8),
+                      status="error", error="KeyError: 'arm_id'")      # its last (failed) run before retirement
+    called = _spy_reads(monkeypatch)
+    trials = _Trials()
+    store = _Store(unreadable=frozenset({"vantage-demo"}))
+    out = self_retrain(_ctx(tmp_path, trials, clock=lambda: slot, store=store,
+                            accounts=[_account("icm-probe", "icm"), *vantage_accounts]), slot)
+
+    assert called == ["icm"]                                                     # (a) vantage never read
+    with db.connection() as conn:
+        brokers = {b for (b,) in conn.execute("SELECT broker FROM self_retrain_runs WHERE slot_ns = ?",
+                                              (int(slot.value),))}
+    assert brokers == {"icm"}                                                    # (b) no run row for vantage
+    assert out["hold"] is None and "error" not in out and "vantage" not in out["brokers"]   # (c) icm unheld
+    with db.connection() as conn:                  # (f) read at the run's wall clock (the fixture's slot is ahead)
+        runs = sr.latest_runs(conn)
+    assert [r["broker"] for r in runs] == ["icm"]
+    assert sr.health(runs, pd.Timestamp(runs[0]["run_ns"], unit="ns", tz="UTC"), enabled=True)[0] == "ok"
+    assert "vantage" not in out["health"]
+    assert out["n_judged"] == base["n_judged"] >= 1                              # (g) the Holm family is icm's
+    assert {r["config"]["broker"] for r in trials.rows} == {"icm"}
+    assert [r["results"] for r in trials.rows] == [r["results"] for r in base_trials.rows]
+
+
+def test_an_active_model_of_a_retired_broker_is_demoted_fail_closed(tmp_path, db):
+    """G5: a broker in exploration_obs with no enabled account cannot be watched, so its active models are demoted
+    with the reason "broker retired: no enabled account"; it gets no run row."""
+    from goldbot.ops.jobs import self_retrain
+    _populate(db)
+    _run(db)
+    _populate(db, day_from=DAYS, days=7)
+    _run(db, days=DAYS + 7)
+    _foreign_row(db, account_id="vantage-demo", broker="vantage")
+    with db.write() as conn:                       # the active model belongs to vantage (as if trained on its rows)
+        conn.execute("UPDATE self_retrain_models SET broker = 'vantage' WHERE status = 'active'")
+    slot = pd.Timestamp("2027-01-03 15:00", tz="UTC")
+    out = self_retrain(_ctx(tmp_path, _Trials(), clock=lambda: slot), slot)
+    assert out["retired"] == {"vantage": {"demoted": 1}}
+    with db.connection() as conn:
+        assert conn.execute("SELECT status, status_reason FROM self_retrain_models WHERE broker = 'vantage'"
+                            ).fetchall() == [("demoted", "broker retired: no enabled account")]
+        assert conn.execute("SELECT COUNT(*) FROM self_retrain_runs WHERE broker = 'vantage'").fetchone()[0] == 0
+
+
+def test_a_failed_read_of_an_enabled_broker_still_holds_every_broker(tmp_path, db, monkeypatch):
+    """Quant (a), kept by G5: an incomplete Holm family over the ENABLED brokers activates nothing anywhere."""
+    from goldbot.ops.jobs import self_retrain
+    _populate(db)
+    _foreign_row(db, account_id="pepper-demo", broker="pepper")
+    real = sr.compute_broker
+
+    def boom_on_pepper(db_: Database, **kw: Any) -> Any:
+        if kw["broker"] == "pepper":
+            raise KeyError("arm_id")
+        return real(db_, **kw)
+    monkeypatch.setattr(sr, "compute_broker", boom_on_pepper)
+    slot = START + pd.Timedelta(days=DAYS + 6, hours=7)
+    out = self_retrain(_ctx(tmp_path, _Trials(), clock=lambda: slot,
+                            accounts=[_account("icm-probe", "icm"), _account("pepper-demo", "pepper")]), slot)
+    assert out["hold"] == "broker read failed this run (pepper)"
+    assert out["brokers"]["pepper"]["error"] == "KeyError" and "error" not in out["brokers"]["icm"]
+    assert out["reactivation_candidates"] == []

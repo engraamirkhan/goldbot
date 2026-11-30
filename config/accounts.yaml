@@ -552,7 +552,10 @@ accounts:
     # H-60 priors (ICM-cost history) do not seed it (flat prior). ON since 2026-10-26: its 11 registry trials were
     # recorded first (registry research-v1, family arms_vantage_twin; K 134 -> 145; prereg amendment 2).
     # Rollback: enabled false + restart.
-    enabled: true
+    # Retired 2026-11-30 by CFO+CTO (G5, ADR 0115): 0 strategy rows/0 fills, cannot produce G3 evidence by
+    # 2027-01-15, its failure held icm activations. Rollback: enabled: true + restart (VM rebuild per RUNBOOK if
+    # deleted). No limit below changes; its store, journal and aux rows are kept.
+    enabled: false
     # ADR 0004 / ADR 0042 pattern (CFO 2026-10-26): £200 = 2% of the £10,000 demo deposit, the design's default daily
     # cap, so the £ limit adds no room beyond the percentage rule. Demo only; a real-money Vantage account is owner-only.
     daily_loss_limit_abs: 200

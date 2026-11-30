@@ -53,11 +53,13 @@ def vantage() -> acc_mod.Account:
 
 
 # ------------------------------------------------------------------------------------------------ the registry entry
-def test_vantage_demo_ships_configured_as_a_demo_probe_only_learning_host_switched_on(vantage):
-    """Quant review of 10a18031 (PD choice): off in this change; the registry trials are recorded first, then a
-    one-line change switches it on."""
+def test_vantage_demo_is_retired_switched_off_with_its_demo_block_and_limits_kept_for_the_rollback(vantage):
+    """ADR 0115 (G5, CFO + CTO 2026-11-30): "`enabled: false` ... No limit, arm or budget line changes; its block is
+    kept as written so a reversal is one line". Off, it drops out of `enabled_accounts()`, which the scheduler, health,
+    deploy, tick and cost jobs read, so nothing of it runs."""
     acc = vantage
-    assert acc.enabled and acc.mode == "demo" and acc.broker == "vantage" and acc.login is None    # on after its registry rows
+    assert not acc.enabled and acc.mode == "demo" and acc.broker == "vantage" and acc.login is None
+    assert "vantage-demo" not in {a.account_id for a in acc_mod.enabled_accounts(logins=False)}
     assert acc.probe_only and not acc.shadow_host and acc.approval_mode == "auto" and acc.account_class == "raw"
     assert acc.symbol == "XAUUSD+" and acc.server_tz == "NY+7" and acc.magic_base == 260200
     assert acc.daily_loss_limit_abs == 200 and acc.max_positions == 24          # demo-limits ADR 0072: 18 -> 24

@@ -96,7 +96,8 @@ def test_the_shared_login_check_still_passes_with_the_lane_account(accounts):
     # the same login on vantage-demo's server would be refused once both are enabled
     twin = accs["vantage-247"].model_copy(update={"enabled": True, "login": accs["vantage-demo"].login,
                                                   "server": accs["vantage-demo"].server})
-    assert acc_mod.shared_logins([accs["vantage-demo"], twin]) == [("vantage-247", "vantage-demo")]
+    demo = accs["vantage-demo"].model_copy(update={"enabled": True})       # retired (ADR 0115): as if re-enabled
+    assert acc_mod.shared_logins([demo, twin]) == [("vantage-247", "vantage-demo")]
 
 
 def test_the_lane_account_is_not_enabled_until_its_login_exists(accounts):
