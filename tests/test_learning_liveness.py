@@ -625,3 +625,75 @@ def test_arm_lifecycle_switched_off_warns_with_its_flag_and_never_fails(tmp_path
     c = _liveness(tmp_path, learning.LIVENESS_FROM + pd.Timedelta(days=30), settings=off)[
         "learning:arm_lifecycle_verdicts"]
     assert c.status == "warn" and "switched off (research.arm_lifecycle.enabled)" in c.reason
+
+
+# ------------------------------------------------------------------- CTO red-team 2026-11-30 item 2: honest learner checks
+def _judged(name: str, read: learning.LearnerRead, now: pd.Timestamp, settings: Any = SETTINGS) -> Any:
+    out = learning.judge_all({read.name: read}, settings=settings, now=now, watchers=(), models={})
+    return next(c for c in out if c.name == f"learning:{name}")
+
+
+def test_the_nightly_weights_written_friday_23_10_read_ok_on_monday_morning():
+    """The weights are nightly_costs' output (Mon-Fri 23:10): Monday 06:00 is before its next slot, not "2.1 d"."""
+    spec = next(x for x in learning.LEARNERS if x.name == "exploration_weights")
+    assert spec.job == "nightly_costs"
+    friday = pd.Timestamp("2026-12-04 23:10", tz="UTC")
+    read = learning.LearnerRead(name="exploration_weights", rows=40, last=friday)
+    for now in ("2026-12-07 01:45", "2026-12-07 06:00", "2026-12-07 23:30", "2026-12-08 07:05"):
+        got = _judged("exploration_weights", read, pd.Timestamp(now, tz="UTC"))
+        assert got.status == "ok", (now, got.reason)
+    late = _judged("exploration_weights", read, pd.Timestamp("2026-12-08 07:20", tz="UTC"))   # Monday 23:10 + 8 h
+    assert late.status == "warn" and "Mon 23:10" in late.reason
+
+
+def test_a_weekday_learner_that_missed_friday_never_fails_over_the_weekend_only_after_its_next_slot_is_missed():
+    thursday = pd.Timestamp("2026-12-03 23:10", tz="UTC")       # Friday's run wrote nothing: due Sat 07:10
+    read = learning.LearnerRead(name="exploration_weights", rows=40, last=thursday)
+    assert _judged("exploration_weights", read, pd.Timestamp("2026-12-05 08:00", tz="UTC")).status == "warn"
+    assert _judged("exploration_weights", read, pd.Timestamp("2026-12-07 08:00", tz="UTC")).status == "warn"
+    assert _judged("exploration_weights", read, pd.Timestamp("2026-12-08 07:20", tz="UTC")).status == "fail"
+
+
+def test_a_weekly_learner_with_no_output_fails_48_hours_after_it_was_due_not_a_week_later():
+    """SRE 5 (review of b7fa1c8a): the "next slot missed too" rule is for weekday-limited jobs only; a weekly job
+    FAILs FAIL_AFTER_H after its owed slot + slack, as before."""
+    on = SETTINGS.model_copy(update={"research": SETTINGS.research.model_copy(update={
+        "self_retrain": SETTINGS.research.self_retrain.model_copy(update={"enabled": True})})})
+    read = learning.LearnerRead(name="self_retrain", rows=3, last=pd.Timestamp("2026-12-06 15:40", tz="UTC"))
+    due = pd.Timestamp("2026-12-13 21:00", tz="UTC")                # Sunday 15:00 + 6 h
+    assert _judged("self_retrain", read, due + pd.Timedelta(hours=1), on).status == "warn"
+    assert _judged("self_retrain", read, due + pd.Timedelta(hours=47), on).status == "warn"
+    assert _judged("self_retrain", read, due + pd.Timedelta(hours=48, minutes=1), on).status == "fail"
+
+
+def test_an_every_day_learner_keeps_its_24_hour_cadence():
+    read = learning.LearnerRead(name="har_days", rows=9, last=pd.Timestamp("2026-12-04 22:05", tz="UTC"))
+    on = SETTINGS.model_copy(update={"research": SETTINGS.research.model_copy(update={
+        "har_abstention": SETTINGS.research.har_abstention.model_copy(update={"enabled": True})})})
+    assert _judged("har_days", read, pd.Timestamp("2026-12-05 23:00", tz="UTC"), on).status == "ok"
+    got = _judged("har_days", read, pd.Timestamp("2026-12-06 19:00", tz="UTC"), on)
+    assert got.status == "warn", got.reason                     # Saturday 22:05 + 20 h passed without a row
+
+
+def test_a_drift_report_that_computed_no_psi_for_a_covered_model_reads_warn_blind_and_never_fails():
+    models = {"m1": TODAY - pd.Timedelta(days=1)}
+    rep = learning.WatcherReport(name="drift_watch", subjects=frozenset({"m1"}), ts=TODAY - pd.Timedelta(hours=8),
+                                 blind={"m1": "0 live / 102 training rows (< 50): PSI not computed"})
+    got = learning.judge_watcher(rep, must_cover=models, now=TODAY)
+    assert got.status == "warn" and "blind: PSI not computed for m1" in got.reason and "0 live" in got.reason
+    later = learning.LIVENESS_FROM + pd.Timedelta(days=30)
+    rep_later = rep.model_copy(update={"ts": later - pd.Timedelta(hours=8)})
+    assert learning.judge_watcher(rep_later, must_cover=models, now=later).status == "warn"
+
+
+def test_drift_json_with_an_empty_psi_for_a_shadow_model_makes_watch_drift_watch_warn_blind(tmp_path):
+    _seed_today(tmp_path)
+    stamp = (TODAY - pd.Timedelta(hours=8)).isoformat()
+    write(tmp_path / "drift.json", {"ts": stamp, "agents": {}, "self_retrain": {"m1": {
+        "model_id": "m1", "psi": {}, "psi_score": None, "n_live": 0, "n_ref": 102,
+        "notes": ["0 live / 102 training rows (< 50): PSI not computed"]}}})
+    got = _liveness(tmp_path, TODAY)["watch:drift_watch"]
+    assert got.status == "warn" and "blind: PSI not computed for m1" in got.reason
+    write(tmp_path / "drift.json", {"ts": stamp, "agents": {}, "self_retrain": {"m1": {
+        "model_id": "m1", "psi": {"atr": 0.01}, "psi_score": 0.02, "notes": []}}})
+    assert _liveness(tmp_path, TODAY)["watch:drift_watch"].status == "ok"

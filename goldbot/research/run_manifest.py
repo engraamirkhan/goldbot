@@ -69,6 +69,32 @@ class ManifestError(ValueError):
     """A manifest that cannot be recorded or loaded as it stands."""
 
 
+# Card-fixed seeds (quant ruling 1 on #556): for these spec ids the pre-registration fixes the seeds and the manifest
+# only records them; a manifest with other seeds is refused on record, on load and on rebuild. A fold run
+# (fold_keys non-empty) records the card's first seed only; the served run records all of them. Equal to the card
+# module's SPEC (tested: test_seq1_emb_v2.test_manifest_seeds_must_equal_the_spec_seeds).
+CARD_SEEDS: dict[str, tuple[int, ...]] = {
+    "seq1-emb-v2": (20261126, 20261127, 20261128, 20261129, 20261130),     # dp-v1 §11 ENC_SEEDS
+}
+
+
+def expected_seeds(spec_id: str, manifest_key: str, n: int, *, fold: bool) -> list[int]:
+    """The seeds a run must record: the card's (all, or the first for a fold run) for a CARD_SEEDS spec, otherwise
+    `seed_list(manifest_key, n)` (fixed by the key before the first fit)."""
+    card = CARD_SEEDS.get(spec_id)
+    if card is None:
+        return seed_list(manifest_key, n)
+    return [card[0]] if fold else list(card)
+
+
+def check_seeds(spec_id: str, manifest_key: str, seeds: Sequence[int], *, fold: bool) -> None:
+    want = expected_seeds(spec_id, manifest_key, len(seeds), fold=fold)
+    if list(seeds) != want:
+        src = f"the card's {spec_id} seeds" if spec_id in CARD_SEEDS else "model_quality.seed_list(manifest_key)"
+        raise ManifestError(f"seeds {list(seeds)} are not {src} {want}: seeds are fixed before the first fit, every "
+                            "seed fitted is recorded, none is chosen after reading")
+
+
 class RebuildRefused(RuntimeError):
     """A rebuild whose preconditions (lock, clean tree, commit, data, builder) do not hold."""
 
@@ -192,9 +218,10 @@ class RunManifest(FrozenRecord):
         if self.scaler_fit_end > self.train_end:
             raise ValueError(f"scaler_fit_end {self.scaler_fit_end} is after train_end {self.train_end}: a transform "
                              "saw data the model may not (normalise with past data only)")
-        if self.seeds != seed_list(self.manifest_key, len(self.seeds)):
-            raise ValueError("seeds are not model_quality.seed_list(manifest_key): the seeds are fixed by the key "
-                             "before the first fit, every seed fitted is recorded, none is chosen after reading")
+        try:
+            check_seeds(self.spec_id, self.manifest_key, self.seeds, fold=bool(self.fold_keys))
+        except ManifestError as exc:
+            raise ValueError(str(exc)) from exc
         if settings_hash(self.settings) != self.settings_hash:
             raise ValueError("settings_hash does not match the settings")
         if _id_of(self) != self.manifest_id:
@@ -267,7 +294,9 @@ def record(*, model: str, family: ModelFamily, artifact: bytes, data_version: st
     """Record the run that produced `artifact` (its exact bytes) and store the manifest under `root`. `seeds`
     defaults to `seed_list(manifest_key)` (MIN_SEEDS seeds); any other list is refused. Fails loudly (ManifestError,
     ValueError) rather than record a manifest that could not rebuild the model."""
-    seeds = seed_list(manifest_key, MIN_SEEDS) if seeds is None else list(seeds)
+    seeds = (expected_seeds(spec_id, manifest_key, MIN_SEEDS, fold=bool(fold_keys)) if seeds is None
+             else list(seeds))
+    check_seeds(spec_id, manifest_key, seeds, fold=bool(fold_keys))
     sha, dirty = code_state(repo)
     plain = json.loads(_canonical(dict(settings), "settings"))
     body: dict[str, Any] = {
@@ -344,9 +373,9 @@ def fit_and_record(builder: str, *, model: str, family: ModelFamily, data_versio
                    now: pd.Timestamp | None = None) -> tuple[bytes, RunManifest]:
     """Fit through `builder` exactly as `rebuild` will, then `record` the run with each data file's sha256."""
     data_root = Path(data_root)
-    seeds = seed_list(manifest_key, MIN_SEEDS) if seeds is None else list(seeds)
-    if seeds != seed_list(manifest_key, len(seeds)):
-        raise ManifestError("seeds are not model_quality.seed_list(manifest_key)")
+    seeds = (expected_seeds(spec_id, manifest_key, MIN_SEEDS, fold=bool(fold_keys)) if seeds is None
+             else list(seeds))
+    check_seeds(spec_id, manifest_key, seeds, fold=bool(fold_keys))
     shas = {f: file_sha256(data_root / f) for f in data_files}
     art = build(builder, _spec(data_root, data_files, settings, seeds, train_end, scaler_fit_end))
     m = record(model=model, family=family, artifact=art, data_version=data_version, settings=settings,
@@ -360,6 +389,10 @@ def fit_and_record(builder: str, *, model: str, family: ModelFamily, data_versio
 def rebuild(m: RunManifest, *, repo: Path | str = ROOT, data_root: Path | str) -> str:
     """Refit `m` from its log and return the artifact sha256 (equal to m.artifact_sha256), or raise RebuildRefused
     before any fit / RebuildMismatch after it."""
+    try:                                     # a manifest built around the validator (model_construct) is refused too
+        check_seeds(m.spec_id, m.manifest_key, m.seeds, fold=bool(m.fold_keys))
+    except ManifestError as exc:
+        raise RebuildRefused(str(exc)) from exc
     if m.builder is None:
         raise RebuildRefused(f"manifest {m.manifest_id[:12]} names no builder: the trainer recorded bytes it fitted "
                              "itself, so only the inputs can be checked")

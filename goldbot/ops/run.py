@@ -51,6 +51,9 @@
   python -m goldbot.ops.run findings [--state DIR] [--stored] [--no-github] [--json]
                                                          # the findings register (config/findings.yaml), worst first:
                                                          # evaluated now (read-only) or the last stored run
+  python -m goldbot.ops.run run-job <name> [--slot ISO] [--force-rerun] [--concurrent]
+                                                         # one scheduled job now, through the scheduler's run record
+                                                         # and lock; refused while it runs or once its slot succeeded
   python -m goldbot.ops.run autodisc-register <spec_hash> --account ID --prereg PATH#SECTION [--stage explore] [--max-loss X] [--dry-run]
                                                          # a discovery survivor -> a demo spec_rule arm (ADR 0058):
                                                          # journalled first, then config files; no order, no start

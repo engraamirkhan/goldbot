@@ -1,0 +1,29 @@
+{
+ "feature_version": "f-079deacc61",
+ "git_dirty": false,
+ "git_head": "5cfc507f3e8f54a4b7d59543a4b2810c19626735",
+ "pass": true,
+ "rows_feature_version": "f-2c6ea5635b",
+ "rows_file": "rows_native.parquet",
+ "rows_sha256": "f025cff176c5193d1443bf33c2b90aee3a8058d491843845ae97ae824f1cf5c5",
+ "timeframes": {
+  "15m": {
+   "mask_differs": 0,
+   "max_abs_diff": 0.0,
+   "n": 2000,
+   "pass": true
+  },
+  "1m": {
+   "mask_differs": 0,
+   "max_abs_diff": 0.0,
+   "n": 2000,
+   "pass": true
+  },
+  "5m": {
+   "mask_differs": 0,
+   "max_abs_diff": 0.0,
+   "n": 2000,
+   "pass": true
+  }
+ }
+}
