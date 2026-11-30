@@ -1,0 +1,312 @@
+"""One candidate, one order (trading-safety HIGH-1 on #554/#577; rl-v1 card section 7, applied to the sr-v4 base row and
+`<ARM>DP` now, `<ARM>RL` rows later by the same field): a candidate is keyed (account, base_arm, decision close, side),
+`base_arm` is an explicit row field never parsed from an id, senders decide in the fixed order base -> DP -> RL, the
+sender writes a claim in aux.db before the send and every later sender is refused `candidate_claimed:<arm>` before
+the RiskGate, a claim with no order survives a restart, and base, DP and RL share ONE ARM_RUNAWAY_FRAC room and never
+net into each other's ticket. Exits are never gated.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import pytest
+from pydantic import ValidationError
+
+from goldbot.engine import exit_policy, exploration, shadow_scoring
+from goldbot.engine.exploration import Arm, ExplorationConfig, Pending, Pot
+from goldbot.research import arms
+from goldbot.research.arms import Arm as SpecArm
+from tests import test_exploration_demo_limits as tl
+from tests.test_dp_serving_guarantees import KEEP, _dp_engine, _Heads, _learn, _obs_mu, _refused
+from tests.test_exploration_demo_limits import (
+    _rules as _rules,  # noqa: F401  (autouse: the test rules, £1 at a stop)
+)
+from tests.test_exploration_engine import CLOSE, _at, _sent
+
+BASE, DP, OTHER_BASE = "L1", "L1DP", "X9"
+EARLIER = CLOSE - pd.Timedelta(minutes=15)
+
+
+@pytest.fixture(autouse=True)
+def _registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The learning arms' K rows in a registry of the test's own (overrides test_dp_serving_guarantees' fixture)."""
+    monkeypatch.setattr(arms, "_now", lambda: tl.LOAD_DAY)
+    reg = tmp_path / "research_registry.jsonl"
+    reg.write_text("".join(json.dumps({"config_hash": arms.learning_k_id(i, arms.arm_hash(tl._spec(i)), tl.PREREG),
+                                       "family": arms.LEARNING_FAMILY}) + "\n"
+                           for i in (BASE, DP, OTHER_BASE, "L1V4")))
+    monkeypatch.setattr(arms, "REGISTRY_PATH", reg)
+
+
+def _dp(base: str = BASE, arm_id: str = DP) -> Arm:
+    arm = _learn(arm_id)
+    return arm.model_copy(update={"spec": arm.spec.model_copy(update={"deep_policy": True, "base_arm": base})})
+
+
+def _members_sent(eng: Any) -> list[str]:
+    return [d["arm"] for d in _sent(eng) if not d["arm"].startswith("C")]
+
+
+def _passes(eng: Any, pb: Any, close: pd.Timestamp, n: int = 3) -> None:
+    """`n` passes just after `close`, a few seconds apart (PER_PASS sends at most 4 a pass, the controls among them)."""
+    tick = _at(eng, pb, close)
+    for k in range(n):
+        exploration.on_pass(eng, tick.model_copy(update={"ts_utc": tick.ts_utc + pd.Timedelta(seconds=3 * k)}))
+
+
+def _claims(state: Path) -> list[tuple[str, str, int, int, str]]:
+    with exploration.ledger_db(str(state)).connection() as conn:
+        return [tuple(r) for r in conn.execute(
+            "SELECT account_id, base_arm, side, decision_ns, arm_id FROM candidate_claims ORDER BY claimed_ns")]
+
+
+def _gate_for(arm_id: str, verdict: shadow_scoring.GateVerdict | None) -> Any:
+    """`shadow_scoring.gate` standing in for the base row's sr-v4 gate: `verdict` for `arm_id`, not gated otherwise."""
+    return lambda eng, ex, arm, s, pid: verdict if arm.arm_id == arm_id else None
+
+
+REJECTED = shadow_scoring.GateVerdict(keep=False, sample=False, score=0.2, model_version="sr-v4-test",
+                                      propensity=0.1, u=0.5)
+SAMPLED = REJECTED.model_copy(update={"sample": True, "u": 0.05})
+
+
+# ---------------------------------------------------------------------------------------------- one order
+def test_one_order_per_candidate_base_and_dp(tmp_path, monkeypatch):
+    """On the unlimited demo (ADR 0097 `free` skips the same-side and slot caps) the base row and its DP row see the
+    same candidate: the base row decides first and sends, its claim stands in aux.db, and the DP row is refused
+    `candidate_claimed:L1` before the RiskGate, never sent."""
+    eng, pb = _dp_engine(tmp_path, [_learn(BASE), _dp()], heads=_Heads(KEEP))
+    eng.gate.limits = eng.gate.limits.model_copy(update={"demo_unlimited": True})
+    gated: list[str] = []
+    check = eng.gate.check
+
+    def spy(intent: Any, *a: Any, **k: Any) -> Any:
+        gated.append(intent.arm_id)
+        return check(intent, *a, **k)
+
+    eng.gate.check = spy
+    _passes(eng, pb, CLOSE)
+    assert _members_sent(eng) == [BASE], eng.decisions
+    assert _refused(eng, DP) == ["candidate_claimed:" + BASE]
+    assert DP not in gated
+    [(acct, base, side, _, holder)] = _claims(tmp_path)
+    assert (acct, base, side, holder) == ("icm-probe", BASE, 1, BASE)
+    # the refused DP candidate is still recorded (shadow-scored) with mu_own x P(base sends nothing) = 1 x (1 - 1)
+    assert _obs_mu(tmp_path, DP) == [(0, 0.0)]
+
+
+def test_a_base_row_its_gate_refused_lets_the_dp_row_send_and_claim(tmp_path, monkeypatch):
+    """The base row decided first and sent nothing (its sr-v4 gate rejected it and the explore draw did not take it):
+    the DP row is the candidate's one sender and its claim names it."""
+    monkeypatch.setattr(shadow_scoring, "gate", _gate_for(BASE, REJECTED))
+    eng, pb = _dp_engine(tmp_path, [_learn(BASE), _dp()], heads=_Heads(KEEP))
+    _passes(eng, pb, CLOSE)
+    assert _members_sent(eng) == [DP], eng.decisions
+    assert [c[-1] for c in _claims(tmp_path)] == [DP]
+
+
+def test_a_refused_dp_row_logs_its_own_propensity_times_the_chance_the_base_sent_nothing(tmp_path, monkeypatch):
+    """rl-v1 card 7: a refused lower sender's logged propensity = mu_own(a|x) x the product over higher senders of
+    P(no send|x) from their logged propensities: the base row was an explore sample (P(send) 0.1), so 1.0 x 0.9."""
+    monkeypatch.setattr(shadow_scoring, "gate", _gate_for(BASE, SAMPLED))
+    eng, pb = _dp_engine(tmp_path, [_learn(BASE), _dp()], heads=_Heads(KEEP))
+    _passes(eng, pb, CLOSE)
+    assert _members_sent(eng) == [BASE]
+    assert _refused(eng, DP) == ["candidate_claimed:" + BASE]
+    [(taken, mu)] = _obs_mu(tmp_path, DP)
+    assert taken == 0 and mu == pytest.approx(0.9)
+
+
+def test_the_dp_row_waits_while_its_base_row_is_still_queued_and_decides_after_it(tmp_path, monkeypatch):
+    """A sender decides only after every higher sender on that candidate has recorded its decision: while the base
+    row's signal waits (here for its gate's vector) the DP row's waits with it, and neither is sent."""
+    waits = {"on": True}
+    monkeypatch.setattr(shadow_scoring, "gate_waits",
+                        lambda eng, ex, s, now: waits["on"] and s.arm_id == BASE)
+    eng, pb = _dp_engine(tmp_path, [_learn(BASE), _dp()], heads=_Heads(KEEP))
+    tick = _at(eng, pb, CLOSE)
+    exploration.on_pass(eng, tick)
+    assert _members_sent(eng) == [] and not _refused(eng, DP)
+    assert eng.exploration is not None and {s.arm_id for s in eng.exploration.queue} >= {BASE, DP}
+    waits["on"] = False
+    exploration.on_pass(eng, tick.model_copy(update={"ts_utc": tick.ts_utc + pd.Timedelta(seconds=3)}))
+    assert _members_sent(eng) == [BASE] and _refused(eng, DP) == ["candidate_claimed:" + BASE]
+
+
+def test_a_higher_sender_with_no_recorded_decision_counts_as_sending(tmp_path, monkeypatch):
+    """Fail closed: the base row is configured and may send, but no decision of it on this candidate is recorded (its
+    signal never reached the queue): the DP row is refused `candidate_higher_undecided:L1`, propensity 0."""
+    pending = exploration._pending
+    monkeypatch.setattr(exploration, "_pending",
+                        lambda arm, rows, through: [] if arm.arm_id == BASE else pending(arm, rows, through))
+    eng, pb = _dp_engine(tmp_path, [_learn(BASE), _dp()], heads=_Heads(KEEP))
+    _passes(eng, pb, CLOSE)
+    assert _refused(eng, DP) == ["candidate_higher_undecided:" + BASE]
+    assert _obs_mu(tmp_path, DP) == [(0, 0.0)] and not _members_sent(eng)
+
+
+# ---------------------------------------------------------------------------------------------- restart
+def test_claim_survives_restart(tmp_path):
+    """A claim written before a crash that left no order (the DP row claimed, then the process died before the send)
+    still stands after a restart: the candidate is never re-sent and never passed down to another sender."""
+    eng, _ = _dp_engine(tmp_path, [_learn(BASE), _dp()], heads=_Heads(KEEP))
+    s = Pending(arm_id=DP, side=1, bar_ts=CLOSE, stop_usd=5.0, target_usd=10.0, hold_bars=5)
+    ex = eng.exploration
+    assert ex is not None
+    key = exit_policy.candidate_key(eng, ex.arms[DP], s)
+    exit_policy.claim(ex.db, key, DP, "cid-before-the-crash")
+    assert not eng.open
+    eng2, pb2 = _dp_engine(tmp_path, [_learn(BASE), _dp()], heads=_Heads(KEEP))
+    _passes(eng2, pb2, CLOSE)
+    assert _members_sent(eng2) == [], eng2.decisions
+    assert _refused(eng2, BASE) == ["candidate_claimed:" + DP] == _refused(eng2, DP)
+    assert [c[-1] for c in _claims(tmp_path)] == [DP]
+
+
+def test_a_second_claim_on_one_candidate_is_refused_by_the_database(tmp_path):
+    """The claim table keys the candidate: a second insert on (account, base_arm, decision close, side) raises, so two
+    senders can never both hold one (append-only: a claim is never changed or removed)."""
+    db = exploration.ledger_db(str(tmp_path))
+    key = exit_policy.CandidateKey(account_id="a", base_arm=BASE, decision_ns=1, side=1)
+    assert exit_policy.claimed_by(db, key) is None
+    exit_policy.claim(db, key, BASE, "c1")
+    with pytest.raises(exit_policy.CandidateClaimed, match=BASE):
+        exit_policy.claim(db, key, DP, "c2")
+    assert exit_policy.claimed_by(db, key) == BASE
+    with pytest.raises(sqlite3.DatabaseError, match="append-only"), db.write() as conn:
+        conn.execute("DELETE FROM candidate_claims")
+
+
+# ---------------------------------------------------------------------------------------------- family room, netting
+def _base_open_then_dp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **kw: Any) -> Any:
+    """The base row sends at EARLIER (its position open, £1 at its stop), then at CLOSE its gate refuses and the DP row
+    is the candidate's sender: what the family's open position allows it."""
+    eng, pb = _dp_engine(tmp_path, [_learn(BASE), _dp()], heads=_Heads(KEEP), **kw)
+    eng.gate.limits = eng.gate.limits.model_copy(update={"demo_unlimited": True})
+    _passes(eng, pb, EARLIER)
+    assert _members_sent(eng) == [BASE], eng.decisions
+    eng.decisions.clear()                       # what follows is CLOSE's candidate alone
+    monkeypatch.setattr(shadow_scoring, "gate", _gate_for(BASE, REJECTED))
+    return eng, pb
+
+
+def test_family_runaway_room_unlimited_demo(tmp_path, monkeypatch):
+    """Base, DP and RL together within ONE ARM_RUNAWAY_FRAC room of the closed-balance high-water mark, on every
+    account; ADR 0097 `free` does not lift it. A room of 2.5: the DP row alone fits its own arm room (2.5 - £1 round
+    trip >= £1 at the stop), but with the base row's £1 open it does not (2.5 - 1 - 1 < 1): refused `family_runaway`."""
+    monkeypatch.setattr(exploration, "ARM_RUNAWAY_FRAC", 2.5 / 10_000)
+    eng, pb = _base_open_then_dp(tmp_path, monkeypatch)
+    assert eng.gate.unlimited()
+    _passes(eng, pb, CLOSE)
+    assert _refused(eng, DP) == ["family_runaway"], eng.decisions
+    assert _members_sent(eng) == []
+    # control: the same DP order with no base row configured (no family) fits its own arm room and is sent
+    eng2, pb2 = _dp_engine(tmp_path / "alone", [_dp()], heads=_Heads(KEEP))
+    eng2.gate.limits = eng2.gate.limits.model_copy(update={"demo_unlimited": True})
+    _passes(eng2, pb2, CLOSE)
+    assert _members_sent(eng2) == [DP], eng2.decisions
+
+
+def test_the_family_room_sums_every_members_loss_and_open_risk_and_refuses_an_unknown_one():
+    """The family room: realised loss today + open risk at the stops of every member + this trade's round trip; an
+    unknown open risk of any member (or its order in flight) is None (refused `open_risk_unknown`)."""
+    room = exit_policy.family_room(10_000.0, (BASE, DP, "L1RL"), lost={BASE: 3.0, "L1RL": 2.0},
+                                   held={BASE: 4.0, DP: 1.0}, in_flight=False, cost=1.5)
+    assert room == pytest.approx(exploration.ARM_RUNAWAY_FRAC * 10_000 - 3.0 - 2.0 - 4.0 - 1.0 - 1.5)
+    assert exit_policy.family_room(10_000.0, (BASE, DP), lost={}, held={BASE: None}, in_flight=False, cost=1.0) is None
+    assert exit_policy.family_room(10_000.0, (BASE, DP), lost={}, held={}, in_flight=True, cost=1.0) is None
+
+
+def test_family_netting_refusal(tmp_path, monkeypatch):
+    """On a netting host a family member's open position refuses any other member's new order
+    (`family_netting_second_order`): one policy never modifies another's volume."""
+    eng, pb = _base_open_then_dp(tmp_path, monkeypatch)
+    assert eng.exploration is not None
+    eng.exploration.netting = True
+    _passes(eng, pb, CLOSE)
+    assert _refused(eng, DP) == ["family_netting_second_order"], eng.decisions
+
+
+def test_a_family_members_order_in_flight_refuses_the_others_on_a_netting_host(tmp_path):
+    from goldbot.engine.runner import SentOrder
+    eng, pb = _dp_engine(tmp_path, [_learn(BASE), _dp()], heads=_Heads(KEEP))
+    ex = eng.exploration
+    assert ex is not None
+    ex.netting = True
+    eng._orders["x"] = SentOrder(client_order_id="x", ts_utc=CLOSE, agent_id=exploration.PREFIX + BASE, side=1,
+                                 magic=1, lots=0.01, max_bars=4, sl=1.0, tp=2.0)
+    assert exit_policy.family_netting_refusal(eng, ex, ex.arms[DP]) == "family_netting_second_order"
+    assert exit_policy.family_netting_refusal(eng, ex, ex.arms[BASE]) is None     # its own order: arm_max_open's
+    ex.netting = False
+    assert exit_policy.family_netting_refusal(eng, ex, ex.arms[DP]) is None
+
+
+# ---------------------------------------------------------------------------------------------- base_arm
+def test_base_arm_field_not_suffix(tmp_path, monkeypatch):
+    """The family is the explicit `base_arm` field, never the id: `L1DP` whose base_arm is `X9` is X9's sender (X9
+    sends, L1DP refused `candidate_claimed:X9`), and the plain `L1` beside it is no member of that family."""
+    assert not hasattr(exit_policy, "sibling") and not hasattr(exit_policy, "pair_active")
+    eng, pb = _dp_engine(tmp_path, [_learn(BASE), _learn(OTHER_BASE), _dp(base=OTHER_BASE)], heads=_Heads(KEEP))
+    ex = eng.exploration
+    assert ex is not None
+    assert exit_policy.base_of(ex.arms[DP]) == OTHER_BASE and exit_policy.base_of(ex.arms[BASE]) == BASE
+    assert [a.arm_id for a in exit_policy.members(ex.arms, OTHER_BASE)] == [OTHER_BASE, DP]
+    assert [a.arm_id for a in exit_policy.members(ex.arms, BASE)] == [BASE]
+    _passes(eng, pb, CLOSE)
+    assert sorted(_members_sent(eng)) == [BASE, OTHER_BASE], eng.decisions
+    assert _refused(eng, DP) == ["candidate_claimed:" + OTHER_BASE]
+
+
+def test_a_dp_row_without_base_arm_is_refused_at_load():
+    spec = tl._spec(DP)
+    body = spec.model_dump()
+    with pytest.raises(ValidationError, match="base_arm"):
+        SpecArm(**{**body, "deep_policy": True})
+    with pytest.raises(ValidationError, match="base_arm"):
+        SpecArm(**{**body, "deep_policy": True, "base_arm": DP})          # never its own base
+    with pytest.raises(ValidationError, match="base_arm"):
+        SpecArm(**{**body, "base_arm": BASE})                              # only a DP (later RL) row names one
+    assert SpecArm(**{**body, "deep_policy": True, "base_arm": BASE}).base_arm == BASE
+    # a row edited in memory (model_copy skips the row's validator) is refused again by the account's config
+    bare = _learn(DP)
+    bare = bare.model_copy(update={"spec": bare.spec.model_copy(update={"deep_policy": True})})
+    with pytest.raises(ValidationError, match="base_arm"):
+        ExplorationConfig(enabled=True, pots={"intraday": Pot(gbp=48, max_open=8)}, arms=(bare,))
+    # a base_arm that names another family's lower sender is refused too: the base row is <ARM> or <ARM>V4
+    with pytest.raises(ValidationError, match="base_arm"):
+        ExplorationConfig(enabled=True, pots={"intraday": Pot(gbp=48, max_open=8)},
+                          arms=(_learn(BASE), _dp(), _dp(base=DP, arm_id="L2DP")))
+
+
+# ---------------------------------------------------------------------------------------------- exits
+def test_exits_of_a_family_member_close_when_the_claim_table_is_unreadable(tmp_path, monkeypatch):
+    """Exits are never gated: with the claim table unreadable every new entry of the family is refused
+    (`candidate_claim_unreadable`), and the open DP position still closes at its time exit."""
+    monkeypatch.setattr(shadow_scoring, "gate", _gate_for(BASE, REJECTED))
+    eng, pb = _dp_engine(tmp_path, [_learn(BASE), _dp()], heads=_Heads(KEEP))
+    _passes(eng, pb, EARLIER)
+    [pid] = [p for p, t in eng.open.items() if t.agent_id == exploration.PREFIX + DP]
+
+    def broken(*a: Any, **k: Any) -> Any:
+        raise sqlite3.DatabaseError("file is not a database")
+
+    monkeypatch.setattr(exit_policy, "claimed_by", broken)
+    monkeypatch.setattr(exit_policy, "claim", broken)
+    _passes(eng, pb, CLOSE)
+    assert _refused(eng, DP) == ["candidate_claim_unreadable"], eng.decisions
+    tr = eng.open[pid]
+    tr.bars_held = tr.max_bars
+    eng._manage_open(pd.DataFrame())
+    eng._retry_closes(CLOSE + pd.Timedelta(seconds=5))
+    assert pid not in eng.open
+
+
+def test_the_new_refusals_have_owner_words():
+    from goldbot.telegram.labs import OTHER_REASON, refusal_word
+    for code in ("candidate_claimed:L1", "candidate_higher_undecided:L1", "candidate_claim_unreadable",
+                 "family_runaway", "family_netting_second_order", "open_risk_unknown"):
+        assert refusal_word(code) != OTHER_REASON, code

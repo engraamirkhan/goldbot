@@ -50,6 +50,17 @@ def _strings(node: ast.AST, consts: dict[str, str]) -> set[str]:
         if isinstance(head, ast.Constant) and ":" in str(head.value):
             return {str(head.value).split(":")[0] + ": x"}
         return set()
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        # `PREFIX + "tail"` (e.g. exit_policy.FALLBACK_REFUSAL + "refuse"): the prefix is the reason's class key,
+        # read like an f-string's literal head; a prefix from another module is read by its attribute's value here
+        left = node.left
+        name = left.attr if isinstance(left, ast.Attribute) else getattr(left, "id", None)
+        prefix: object = consts.get(name) if name else (left.value if isinstance(left, ast.Constant) else None)
+        if prefix is None and isinstance(left, ast.Attribute):
+            from goldbot.engine import exit_policy
+            prefix = getattr(exit_policy, left.attr, None)
+        if isinstance(prefix, str) and prefix.endswith(":"):
+            return {prefix[:-1] + ": x"}
     if isinstance(node, ast.Constant):
         return {node.value} if isinstance(node.value, str) else set()
     if isinstance(node, ast.Name):

@@ -81,7 +81,12 @@ REFUSAL_WORDS = {
     "same_side": "same-side limit", "not_auto": "auto entries off", "arm_cap": "stop over the arm's limit",
     "order_unsettled": "order still settling", "arm_retired": "arm retired at its stop",
     "arm_status_unread": "arm status not read yet", "cost_suspended": "arm suspended (costs)",
-    "stop_rules_unreadable": "stop rules not read",
+    "stop_rules_unreadable": "stop rules not read", "open_risk_unknown": "open risk not known",
+    # rl-v1 card 7: one order per candidate across a base row and its DP and RL rows (codes carry ":<arm>" where named)
+    "candidate_claimed": "another policy took this signal",
+    "candidate_higher_undecided": "a policy before it had not decided",
+    "candidate_claim_unreadable": "signal claims not read", "family_runaway": "family loss room used",
+    "family_netting_second_order": "family already holds a position",
 }
 OTHER_REASON = "other reason"
 
@@ -231,7 +236,7 @@ class LabSpan(Record):
 
 def refusal_word(code: str | None) -> str:
     first = (code or "").split(",", 1)[0].strip()
-    return REFUSAL_WORDS.get(first, OTHER_REASON)
+    return REFUSAL_WORDS.get(first) or REFUSAL_WORDS.get(first.split(":", 1)[0], OTHER_REASON)
 
 
 def _costs(rows: Sequence[ExplorationRecord], oz_per_lot: float) -> Costs:

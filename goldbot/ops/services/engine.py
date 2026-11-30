@@ -754,6 +754,7 @@ def _run_engine(account_id: str, watch: "LoopWatch") -> None:
                               swap_prior=settings_swap(settings), instruments=instruments, boot_id=boot_id,
                               shadow_score=settings.research.self_retrain.shadow_score,   # ADR 0101
                               model_gate=engine_model_gate(acc),            # ADR 0101: demo only
+                              deep_policy=engine_deep_policy(acc),          # dp-v1 G4: demo only
                               cost_record=settings.costs.engine_record,     # P5: the versioned engine cost of record
                               # demo non-gold fill audit 2026-11-03: the cost and the planned risk count commission
                               commission_per_lot_side_usd=settings.costs.commission_per_lot_side_usd.get(acc.broker,
@@ -966,6 +967,13 @@ def engine_model_gate(acc: Account) -> bool:
     `model_gate` (refused at load anywhere else; checked again here, the second of three layers; the gate reads demo
     again at the signal, `shadow_scoring.gate`)."""
     return bool(acc.model_gate and acc.mode == "demo")
+
+
+def engine_deep_policy(acc: Account) -> bool:
+    """dp-v1 G4: the engine's deep-policy flag, True only on a demo account whose accounts.yaml sets `deep_policy`
+    (refused at load anywhere else; checked again here, the second of three layers; the demo predicate is read again
+    at every decision, `exit_policy.permitted`, and by the RiskGate on every DP order, `RiskGate.demo_at_check`)."""
+    return bool(acc.deep_policy and acc.mode == "demo")
 
 
 def demo_unlimited(acc: Account, *, paper: bool = False) -> bool:
