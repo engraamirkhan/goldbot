@@ -34,7 +34,7 @@ The rule, in R of the candidate's own stop distance (`exploration_obs.stop_dist`
   owes none: 0, unflagged (quant L4). A missing commission, fx or contract size leaves it NULL the same way
   (flagged). The net R is `label_fill_r_v2` (quant M2); `exploration_obs.label_fill_r` (v1) stays as recorded.
 
-LAMBDA_OVERSHOOT, LAMBDA_DRAWDOWN and C_CAP are 0 until the RL pre-registration fixes them; a change of any of them,
+LAMBDA_OVERSHOOT 1.0, LAMBDA_DRAWDOWN 0.5 and C_CAP 0.02 R are the rl-v1 card's (prereg-2026-11-30-rl-v1.md section 2); a change of any of them,
 or of the rule, is a new REWARD_VERSION, never a rewrite (the table is append-only). Every row carries the lambdas it
 was scored with.
 
@@ -76,10 +76,10 @@ if TYPE_CHECKING:
 log = logging.getLogger("goldbot.rl_reward")
 
 REWARD_VERSION = "rl-v1"
-# the pre-registration fixes these; until then every term beyond net R is off
-LAMBDA_OVERSHOOT = 0.0          # lambda_os, per R of loss beyond the stop
-LAMBDA_DRAWDOWN = 0.0           # lambda_dd, per R of the trade's share of the day's excess drawdown
-C_CAP = 0.0                     # c_cap, R charged for proposing what a cap or the RiskGate refused
+# prereg-2026-11-30-rl-v1.md section 2 (H-112), fixed under REWARD_VERSION rl-v1
+LAMBDA_OVERSHOOT = 1.0          # lambda_os, per R of gross gap through the stop (at size f)
+LAMBDA_DRAWDOWN = 0.5           # lambda_dd, per R of the trade's share of its day's drawdown beyond 1 R
+C_CAP = 0.02                    # c_cap, R charged for proposing what a cap or the RiskGate refused (training only)
 # the server clock a hold's rollovers are counted on when the broker's SwapSpec is not given (SwapSpec's own default:
 # ICM and Vantage run NY+7, Athens time); only to tell "crossed no midnight" (swap 0, nothing missing) from "held over"
 DEFAULT_SERVER_TZ = SwapSpec.model_fields["server_tz"].default

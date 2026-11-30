@@ -29,6 +29,7 @@ TUE = pd.Timestamp("2025-03-04 20:00", tz="UTC")           # a Tuesday evening: 
 FX = 0.79                                                   # GBP per USD
 SWAP = SwapSpec(long_usd_per_lot=-50.0, short_usd_per_lot=10.0, triple_weekday=2, server_tz="Europe/Athens")
 NOW = TUE + pd.Timedelta(days=3)
+ZERO = Penalties(overshoot=0.0, drawdown=0.0, cap=0.0)    # every lambda 0: the reward is the net R
 
 
 def _db(tmp_path: Path) -> Database:
@@ -80,10 +81,18 @@ def _obs(db: Database, **kw: Any) -> Any:
 
 
 # ------------------------------------------------------------------------------------------- the rule, pure
-def test_the_lambdas_and_the_cap_cost_default_to_zero_until_the_prereg_fixes_them():
-    assert (rl_reward.LAMBDA_OVERSHOOT, rl_reward.LAMBDA_DRAWDOWN, rl_reward.C_CAP) == (0.0, 0.0, 0.0)
-    assert Penalties() == Penalties(overshoot=0.0, drawdown=0.0, cap=0.0)
+def test_the_lambdas_and_the_cap_cost_are_the_rl_v1_cards_values():
+    """prereg-2026-11-30-rl-v1 section 2: lambda_os 1.0, lambda_dd 0.5, c_cap 0.02 R, reward version rl-v1."""
+    assert (rl_reward.LAMBDA_OVERSHOOT, rl_reward.LAMBDA_DRAWDOWN, rl_reward.C_CAP) == (1.0, 0.5, 0.02)
+    assert Penalties() == Penalties(overshoot=1.0, drawdown=0.5, cap=0.02)
     assert rl_reward.REWARD_VERSION == "rl-v1"
+
+
+def test_the_card_penalties_apply_by_default(tmp_path):
+    db = _db(tmp_path)
+    _candidate(db, "r-cap", taken=False, blocked="global_cap")
+    _replay(db, "r-cap", 0.5)
+    assert _score(db).loc["r-cap", "reward"] == pytest.approx(-0.02)
 
 
 def test_the_overshoot_penalty_is_zero_inside_the_stop_and_grows_monotonically_with_the_loss_beyond_it():
@@ -126,7 +135,7 @@ def test_a_scored_stop_exit_through_its_level_pays_the_gross_gap_and_a_target_ex
     db = _db(tmp_path)
     _candidate(db, "t-gap")
     _trade(db, "t-gap", exit_px=2894.0)                       # 6.0 through a 5.0 stop: 0.2 R gross beyond it
-    got = _score(db, penalties=Penalties(overshoot=1.0))
+    got = _score(db, penalties=Penalties(overshoot=1.0, drawdown=0.0))
     comp = json.loads(got.loc["t-gap", "components"])
     assert comp["overshoot_r"] == pytest.approx(0.2) and got.loc["t-gap", "reward"] == pytest.approx(comp["net_r"] - 0.2)
 
@@ -149,7 +158,7 @@ def test_the_drawdown_term_is_each_losers_share_of_the_days_r_drawdown_beyond_on
 
 def test_a_refusal_scores_minus_the_cap_cost_and_a_skip_scores_zero():
     assert rl_reward.refused_reward(Penalties(cap=0.25)).reward == -0.25
-    assert rl_reward.refused_reward(Penalties()).reward == 0.0
+    assert rl_reward.refused_reward(ZERO).reward == 0.0
     assert rl_reward.skipped_reward().reward == 0.0
 
 
@@ -171,7 +180,7 @@ def test_with_every_lambda_zero_a_taken_reward_reproduces_label_fill_r_to_1e_9(t
                                      ("t-short", -1, 2896.0, 0.13)):
         _candidate(db, cid, side=side)
         _trade(db, cid, side=side, exit_px=exit_px, swap=swap)
-    got = _score(db)
+    got = _score(db, penalties=ZERO)
     obs = _obs(db)
     for cid in ("t-long", "t-win", "t-short"):
         assert got.loc[cid, "action"] == "taken"
@@ -218,7 +227,7 @@ def test_an_unreadable_fill_pnl_scores_the_rows_own_stop_loss_plus_its_measured_
     db = _db(tmp_path)
     _candidate(db, "t-lost")
     _trade(db, "t-lost", pnl=None, stop_loss=3.95, cost=0.40)
-    got = _score(db)
+    got = _score(db, penalties=ZERO)
     assert got.loc["t-lost", "reward"] == pytest.approx(-1.0 - 0.40 / 3.95)
     assert "pnl_unreadable" in json.loads(got.loc["t-lost", "flags"])
 
@@ -229,7 +238,7 @@ def test_a_missing_swap_on_an_overnight_trade_is_flagged_and_imputed_from_the_br
     _trade(db, "t-known", swap=0.0)
     _candidate(db, "t-noswap")
     _trade(db, "t-noswap", swap=None)
-    with_rate = _score(db, swap_spec=SWAP)
+    with_rate = _score(db, swap_spec=SWAP, penalties=ZERO)
     assert bool(with_rate.loc["t-noswap", "swap_missing"]) and not bool(with_rate.loc["t-known", "swap_missing"])
     assert "swap_imputed" in json.loads(with_rate.loc["t-noswap", "flags"])
     # one rollover (Tue -> Wed) at -$50 a lot = $0.50/oz paid on a 5.0 stop: 0.1 R below the zero-swap trade
@@ -295,7 +304,7 @@ def test_the_scored_drawdown_runs_per_account_and_utc_risk_day_with_unreadable_f
     lost = -(1.0 + 0.40 / 3.95)
     want = rl_reward.day_drawdown_shares([("t-1", n1), ("t-lost", lost), ("t-3", n3)])
     assert want["t-1"] > 0                                                             # the day is beyond 1 R
-    got = _score(db, penalties=Penalties(drawdown=0.5))
+    got = _score(db, penalties=Penalties(overshoot=0.0, drawdown=0.5))
     for cid in ("t-1", "t-lost", "t-3"):
         assert json.loads(got.loc[cid, "components"])["drawdown_r"] == pytest.approx(want[cid])
     assert got.loc["t-1", "reward"] == pytest.approx(n1 - 0.5 * want["t-1"])
