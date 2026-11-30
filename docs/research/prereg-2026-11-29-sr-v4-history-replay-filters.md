@@ -5,10 +5,16 @@ only data behind it are outcome-blind: the history-replay candidate counts of PR
 counts and timestamps only) and the live strategy-row count (274) from quant comment 7252622203 on PR #533 (C6). Every
 n_eff, capacity and power figure below was computed from decision and horizon timestamps only. No label was read.
 
-**Status: pre-registered, rev 7 (0 K serving-only amendment; rev 6 0 K text amendment; rev 5 signed on #557,** rev 4 on #545, rev 3 on #537). Real
+**Status: pre-registered, rev 8 (0 K harm-watch amendment; rev 7 0 K serving-only amendment; rev 6 0 K text amendment; rev 5 signed on #557,** rev 4 on #545, rev 3 on #537). Real
 money is untouched (section 8). It books **K 8** at fit time (section 9, rev 6), inside the 2026Q4 budget (ADR 0073).
 
-**Revision 7 (2026-11-30, quant ruling with trading-safety co-sign on the sr-v4 Phase B design; label-blind, 0 K, docs only, merged before Phase B serves).** Quant text verbatim:
+**Revision 8 (2026-11-30, quant ruling on #572: the rev 7 item (9) H-v0 spec fails its own power gate; per-row harm watch; label-blind, 0 K, docs only, merged before Phase B serves).** Quant text verbatim:
+
+> (9) Harm watch (rev 8; supersedes rev 7 item 9, label-blind: no forward label read). watch_served never reads sr-v4. H-v0: d = (keep_v0 − 1) × clip(net, ±10R) per resolved candidate (rows without a vector are counted, never imputed; void/quarantined rows are excluded and counted; recomputed costs are flagged). Step unit = one candidate. A session day enters only when every one of its candidates is resolved, days enter in order, and a day's rows enter atomically in (decision_utc, candidate_id) order. Per row s: X_s = d_s/10 in [−1, 1], ξ_s = −X_s; predictable plug-in empirical-Bernstein e-process (Waudby-Smith & Ramdas 2024), M_s = Π exp(λ_s ξ_s − ψ_E(λ_s)(ξ_s − μ_{s−1})²), ψ_E(λ) = −log(1−λ) − λ, λ_s = min(sqrt(2 log(1/α)/(σ̂²_{s−1} s log(1+s))), 1/2), μ_s = min(0, Σξ/(s+1)), σ̂²_s = (1 + Σ(ξ_i − μ_i)²)/(s+1), α = 0.05. Fire when M_s ≥ 20 after any row (the day record stores max log M over its rows); a trigger writes one persisted gate_suspended row; v0 is never demoted and keeps scoring. H0 is the conditional null E[ξ_s | earlier rows] ≤ 0. Acceptance sims (10,000 reps, seed 20261129, 750 days, horizon cut at the criterion's candidate count): sources (i) stationary block bootstrap (mean block 5 rows) of centred RBR15 OOF d, (ii) synthetic d, (iii) t3 (σ 1.2, clip 10); arrivals Poisson 5/day; dependence variants: none, a day random effect with ICC 0.075 at 5/day (DEFF 1.3), and ICC 0.03 at Poisson 22/day (DEFF ≈ 1.63, the measured OOF upper bound). Pass: every variant has a false-alarm rate with Clopper-Pearson 95% upper ≤ 0.055 at δ = 0; every variant has power ≥ 0.80 of firing by 1,750 candidates at δ = −0.15R and by 600 at δ = −0.30R. Any failure blocks Phase B; no further amendment without a new label-blind revision. Considered and rejected (info only, 2k reps, nothing adopted): daily X = D/(10n) at λ cap 1/2 (failed power: 0.10–0.13 / 0.00), at cap 0.9 (0.69 / 0.20); daily clip ±3R (0.97 / 0.99, rejected: truncates the dropped-winner tail, the harm this watch targets); per-row clip ±3R (same reason). Only v0 serves in Phase B; H-child is required before any learning version serves. 0 K.
+>
+> Measured on RBR15 OOF (2014-17, 19,814 rows, 898 days, 22.1 rows/day): ICC 0.023 (bootstrap upper 0.029), DEFF 1.48 (upper 1.62), within-day lag-1 corr 0.046.
+
+**Revision 7 (2026-11-30, quant ruling with trading-safety co-sign on the sr-v4 Phase B design; label-blind, 0 K, docs only, merged before Phase B serves; item (9) superseded by rev 8).** Quant text verbatim:
 
 > Revision 7 (0 K, serving only; changes no fit, keep rule, evidence population, family or reading rule). §6's premise is corrected: when this card was written, RBR15 was not "no entry on any account". ADR 0095 (prereg-amendment-2026-11-24-demo-learning-cohort.md) had returned it to control_mode: broker on icm-probe from 2026-11-24. Phase B therefore gates RBR15 itself on icm-probe, as a cohort member. No RBR15V4 row is created.
 > (1) Exclusive filter: on RBR15 the gate reads only sr-v4 models (v0, or a learning version that passed the pre-serve check). sr-v2 models of RBR15 may be scored but never gate and are never the gate's primary. GATE_SPECS = {sr-v2, sr-v4}. sr-v4 gates only (icm-probe, RBR15) via SR_V4_GATED. ADR 0111 sr-v2 gating of other arms is unchanged.
@@ -445,12 +451,28 @@ before any learning version serves.
 - **H-v0, per arm, v0 vs take-all.** d = (keep_v0 − 1)·net on every forward replay candidate. Upper bound < 0
   (the filter rejects winners): the arm's gating is **suspended**. Its `<ARM>V4` sends nothing, and v0 keeps scoring
   in shadow for the record.
-  - (rev 7) Operational spec: empirical-Bernstein supermartingale, α 0.05, fire at M_t ≥ 20; simulations must show
-    false alarm ≤ 0.05 and power ≥ 80 % within 1,750 candidates at −0.15 R and 600 at −0.30 R (full spec in the
-    Phase B design). A trigger writes a persisted `gate_suspended` row; v0 is never demoted and keeps scoring.
-    `watch_served` never reads sr-v4.
+  - (rev 8, replaces the rev 7 operational spec) Per-row harm watch. `watch_served` never reads sr-v4.
+    d = (keep_v0 − 1) × clip(net, ±10 R) per resolved candidate (rows without a vector are counted, never imputed;
+    void/quarantined rows are excluded and counted; recomputed costs are flagged). Step unit = one candidate. A
+    session day enters only when every one of its candidates is resolved, days enter in order, and a day's rows enter
+    atomically in (decision_utc, candidate_id) order.
+  - (rev 8) Per row s: X_s = d_s/10 in [−1, 1], ξ_s = −X_s; predictable plug-in empirical-Bernstein e-process
+    (Waudby-Smith & Ramdas 2024), M_s = Π exp(λ_s ξ_s − ψ_E(λ_s)(ξ_s − μ_{s−1})²), ψ_E(λ) = −log(1−λ) − λ,
+    λ_s = min(sqrt(2 log(1/α)/(σ̂²_{s−1} s log(1+s))), 1/2), μ_s = min(0, Σξ/(s+1)),
+    σ̂²_s = (1 + Σ(ξ_i − μ_i)²)/(s+1), α = 0.05. H0 is the conditional null E[ξ_s | earlier rows] ≤ 0.
+  - (rev 8) Fire when M_s ≥ 20 after any row (the day record stores max log M over its rows); a trigger writes one
+    persisted `gate_suspended` row; v0 is never demoted and keeps scoring.
+  - (rev 8) Acceptance sims (10,000 reps, seed 20261129, 750 days, horizon cut at the criterion's candidate count):
+    sources (i) stationary block bootstrap (mean block 5 rows) of centred RBR15 OOF d, (ii) synthetic d, (iii) t3
+    (σ 1.2, clip 10); arrivals Poisson 5/day; dependence variants: none, a day random effect with ICC 0.075 at 5/day
+    (DEFF 1.3), and ICC 0.03 at Poisson 22/day (DEFF ≈ 1.63, the measured OOF upper bound: RBR15 OOF 2014-17,
+    19,814 rows, 898 days, ICC 0.023, bootstrap upper 0.029, DEFF 1.48, upper 1.62). Pass: every variant has a
+    false-alarm rate with Clopper-Pearson 95 % upper ≤ 0.055 at δ = 0, and power ≥ 0.80 of firing by 1,750
+    candidates at δ = −0.15 R and by 600 at δ = −0.30 R. Any failure blocks Phase B; no further amendment without a
+    new label-blind revision.
 - Both run continuously from Phase A, on replay labels, so they need no fills. A simulation test asserts a false-alarm
-  rate ≤ α at any stopping time, and detection of an injected −0.15 R.
+  rate ≤ α at any stopping time, and detection of an injected −0.15 R. (rev 8) For H-v0 the acceptance sims above
+  govern.
 - **Detection (80 %, σ 1.2 R, DEFF 1.3, α 0.05):** −0.30 R per affected candidate in about 480 candidates, −0.15 R in
   about 1,400, −0.05 R in about 11,500. For H-child the count is of disagreeing candidates only.
 - **Fast label-free guard:** the sr-v3 keep-rate breaker. Keep share over the trailing 50 candidates or 5 trading days
