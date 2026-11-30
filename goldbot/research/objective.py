@@ -74,9 +74,12 @@ UNGUARDED_USERS: dict[str, str] = {
     "goldbot/research/diagnostics.py": "the descriptive battery: fits only for the shuffle check and the canary, "
                                        "never selects, thresholds or gates (N10: never a selector)",
     "goldbot/research/sr_v4.py": "the sr-v4 trainer: fit_offset on r2 gross with fixed lam0 and keep_rule's fixed "
-                                 "g - cost > 0 (no fitted threshold, no calibration, no search); auc/ece are only "
-                                 "reported (OOF and per-year reads) and its self_retrain/drift imports are read-only "
-                                 "helpers, so nothing selects on a banned metric (#555)",
+                                 "g - cost > 0 (no fitted threshold, no calibration, no search); the verdict and "
+                                 "registration read only obj-v1 S/delta. AUC appears in describe() (reported only) and "
+                                 "as the pre-registered leak-suite controls (shuffle and planted leak on permuted labels; "
+                                 "the -1-bar shift a one-sided refusal at a fixed 4·SE band): it can only refuse an arm "
+                                 "already booked in K, never rank, tune or select one; self_retrain imports are "
+                                 "containers/constants (#555)",
     "scripts/research/obj_v1_h101_recompute.py": "descriptive retro of the seen H-101 Stage L read (0 K); reads "
                                                  "zoo-v1's judged-row definition, which carries its own AUC leak check",
 }
