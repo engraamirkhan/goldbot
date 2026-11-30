@@ -725,6 +725,10 @@ class SelfRetrainV4Settings(_Section):
     mean_block_days: Literal[5] = 5
     seed: Literal[20261129] = 20261129
     futility_date: date = Field(date(2027, 6, 30), le=date(2027, 6, 30))
+    # Phase B (signed design 2026-11-30): the accounts whose sr-v4 gate is live; the cost-input writer and health
+    # cost_feed_stale cover the brokers of the ENABLED ones only (goldbot/ops/sr_v4_cost_inputs.py). Mirrors the
+    # engine's SR_V4_GATED (account, arm) set; keep the two equal
+    gated_accounts: tuple[str, ...] = ("icm-probe",)
 
     @model_validator(mode="after")
     def _card_frozen(self) -> SelfRetrainV4Settings:

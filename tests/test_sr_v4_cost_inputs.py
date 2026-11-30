@@ -20,7 +20,10 @@ from goldbot.research import sr_v4 as V4
 BROKERS = ("icm", "vantage")
 DAY = "2026-12-01"                                   # Tuesday; starts Mon 2026-11-30 22:00 UTC (EST)
 IN_WINDOW = pd.Timestamp("2026-11-30 21:10", tz="UTC")
-NS = 0.005005322401648812                            # a fit record's night_share_v0 (bits checked, not tolerance)
+NS = 0.005005322401648812
+ACCOUNTS = [SimpleNamespace(account_id="icm-probe", broker="icm", enabled=True),
+            SimpleNamespace(account_id="icm-demo", broker="icm", enabled=True),
+            SimpleNamespace(account_id="vantage-demo", broker="vantage", enabled=True)]                            # a fit record's night_share_v0 (bits checked, not tolerance)
 
 
 def _db(tmp_path: Path) -> Database:
@@ -248,12 +251,15 @@ def test_job_writes_in_its_window_and_reruns_idempotently(tmp_path: Path, monkey
     monkeypatch.setattr(EX, "ledger_legs", lambda *a, **k: (pd.DataFrame(columns=["leg", "account_id", "ts_utc"]), {}))
     monkeypatch.setattr(C, "fetch_dtb3", lambda now: pd.DataFrame({"value_date": pd.to_datetime(["2026-11-27"]),
                                                                     "value": [3.79]}))
-    settings = SimpleNamespace(research=SimpleNamespace(min_fills_for_slippage=50),
+    settings = SimpleNamespace(research=SimpleNamespace(min_fills_for_slippage=50,
+                                                        self_retrain_v4=SimpleNamespace(gated_accounts=("icm-probe",))),
                                costs=SimpleNamespace(slippage_prior_usd=0.15))
-    ctx: Any = SimpleNamespace(clock=lambda: IN_WINDOW, state_dir=tmp_path, accounts=[], store=None,
+    ctx: Any = SimpleNamespace(clock=lambda: IN_WINDOW, state_dir=tmp_path, accounts=ACCOUNTS, store=None,
                                settings=settings)
     first = C.job(ctx, IN_WINDOW)
+    assert first["brokers"] == ["icm"]
     assert first["slip"]["inserted"] == first["slip"]["rows"] > 0 and first["dtb3"]["inserted"] == 1
+    assert {r[0] for r in _rows(Database.open(tmp_path, "aux"), C.SLIP_TABLE)} == {"icm"}     # vantage: not gated
     again = C.job(ctx, IN_WINDOW)
     assert again["slip"]["inserted"] == 0 and again["dtb3"]["inserted"] == 0
     ctx.clock = lambda: pd.Timestamp("2026-11-30 20:10", tz="UTC")              # the summer slot in winter
@@ -266,3 +272,46 @@ def test_job_is_registered_with_both_slots() -> None:
     assert {"sr_v4_cost_inputs", "sr_v4_cost_inputs_summer"} <= set(JOBS)
     s = load_settings().scheduler
     assert (s.sr_v4_cost_inputs.at, s.sr_v4_cost_inputs_summer.at) == ("21:05", "20:05")
+
+
+def test_gated_brokers_come_from_enabled_gated_accounts_only() -> None:
+    assert C.gated_brokers(("icm-probe",), ACCOUNTS) == ("icm",)
+    off = [SimpleNamespace(account_id="icm-probe", broker="icm", enabled=False), *ACCOUNTS[1:]]
+    assert C.gated_brokers(("icm-probe",), off) == ()
+    assert C.gated_brokers(("icm-probe", "vantage-demo"), ACCOUNTS) == ("icm", "vantage")
+
+
+def test_health_vantage_absent_is_ok_icm_missing_is_red(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    C.write_rows(db, C.SLIP_TABLE, C.SLIP_COLUMNS, [r for r in _slip()[0] if r[0] == "icm"])
+    _dtb3(db, "2026-11-27")
+    with db.connection() as conn:
+        now = pd.Timestamp("2026-11-30 22:30", tz="UTC")
+        ok_icm, ok_none = C.feed_status(conn, now, brokers=("icm",)), C.feed_status(conn, now, brokers=())
+    assert ok_icm is not None and ok_icm[0] == "ok"                             # no vantage row, none due
+    assert ok_none is not None and ok_none[0] == "ok"                           # nothing gated: nothing due
+    db2 = _db(tmp_path / "v")
+    C.write_rows(db2, C.SLIP_TABLE, C.SLIP_COLUMNS, [r for r in _slip()[0] if r[0] == "vantage"])
+    _dtb3(db2, "2026-11-27")
+    with db2.connection() as conn:
+        st = C.feed_status(conn, pd.Timestamp("2026-11-30 22:30", tz="UTC"), brokers=("icm",))
+    assert st is not None and st[0] == "fail" and "no icm slip row" in st[1]
+
+
+def test_health_check_reads_the_gated_brokers_from_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from goldbot.config import load_settings
+    from goldbot.ops import accounts as ACC
+    db = _db(tmp_path)
+    C.write_rows(db, C.SLIP_TABLE, C.SLIP_COLUMNS, [r for r in _slip()[0] if r[0] == "icm"])
+    _dtb3(db, "2026-11-27")
+    monkeypatch.setattr(ACC, "load_accounts", lambda *a, **k: {a.account_id: a for a in ACCOUNTS})
+    ctx: Any = SimpleNamespace(state_dir=tmp_path, now=pd.Timestamp("2026-11-30 22:30", tz="UTC"),
+                               settings=load_settings())
+    assert ctx.settings.research.self_retrain_v4.gated_accounts == ("icm-probe",)
+    chk = C.check_cost_feed_stale(ctx)
+    assert chk is not None and chk.status == "ok"
+    monkeypatch.setattr(ACC, "load_accounts", lambda *a, **k: {"icm-probe": SimpleNamespace(
+        account_id="icm-probe", broker="icm", enabled=True)})
+    ctx.now = pd.Timestamp("2026-12-01 22:30", tz="UTC")                       # Wednesday: no icm row
+    chk = C.check_cost_feed_stale(ctx)
+    assert chk is not None and chk.status == "fail"

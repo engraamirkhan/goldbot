@@ -373,6 +373,7 @@ research:
     vol_match_sessions: 60           # rev 4 VOL_MATCH: k = median ATR14 (60 prior sessions) / L_REF[tf]; stop, target,
     vol_match_atr_period: 14         #   slippage and commission x k; swap dated on the price
     vol_match_structural_stop_arms: [RBR15]   # their stop is not multiplied; their costs and band are (k for every arm)
+    gated_accounts: [icm-probe]       # Phase B: accounts whose sr-v4 gate is live (= engine SR_V4_GATED accounts); the cost-input job and cost_feed_stale cover their brokers (enabled accounts only)
     harmful_costs: [history, live_median]   # rev 4 HARMFUL_COSTS: Delta at both; HARMFUL if either upper bound < 0
     sensitivity_selected: false      # rev 4 SENSITIVITY: the literal-$ rows are reported, never selected
     explore_p: 0.10                  # tighten only (<= 0.10): model-rejected candidates still sent, logged propensity

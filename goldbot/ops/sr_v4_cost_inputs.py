@@ -6,7 +6,8 @@ Tables (append-only: INSERT OR IGNORE in one transaction per write, UPDATE/DELET
 written value is never overwritten and a re-run inserts nothing; times are epoch nanoseconds, `timeutil.epoch_ns`):
 
   sr_v4_live_slip(broker, session_day, session_leg, charge_usd, n_fills, computed_utc, input_sha)
-      PK (broker, session_day, session_leg). Per broker and NEXT session day: `exploration_data.replay_costs_v2` of the
+      PK (broker, session_day, session_leg). Per broker of an ENABLED account in `research.self_retrain_v4.
+      gated_accounts` (Phase B: icm-probe -> icm; `gated_brokers`) and NEXT session day: `exploration_data.replay_costs_v2` of the
       broker's ledger legs strictly before that day's start (the labeller's own path, `sr_v4_live.live_slip`, the same
       function the `--live-costs` export uses). Two kinds of `session_leg`:
         "<session>:<leg>"     each r2 cell as `replay_costs_v2` charges it ($/oz, never a credit), with its fills;
@@ -27,7 +28,7 @@ written value is never overwritten and a re-run inserts nothing; times are epoch
       self_retrain_models (never registers a model). A row already present with other values raises.
 
 Health `cost_feed_stale` (FAIL = RED): once the slip table exists, FAIL when a trading session day has started and a
-PARITY broker has no "<session>:per_leg" row for it, or the newest DTB3 public by now is dated more than 7 days before
+gated broker (`gated_brokers`; none: ok) has no "<session>:per_leg" row for it, or the newest DTB3 public by now is dated more than 7 days before
 that session day's start (or none is). No order path; reads aux.db read-only.
 """
 from __future__ import annotations
@@ -143,6 +144,14 @@ def current_trading_day(now: pd.Timestamp) -> str | None:
 def in_write_window(day: str, now: pd.Timestamp) -> bool:
     start = session_start(day)
     return bool(start - WRITE_WINDOW <= _utc(now) < start)
+
+
+def gated_brokers(gated_accounts: Iterable[str], accounts: Iterable[Any]) -> tuple[str, ...]:
+    """The brokers of the ENABLED accounts in the sr-v4 gated set (`research.self_retrain_v4.gated_accounts`), sorted.
+    A broker with no enabled gated account gets no slip row and is never required by cost_feed_stale."""
+    want = set(gated_accounts)
+    return tuple(sorted({str(a.broker) for a in accounts
+                         if str(a.account_id) in want and bool(getattr(a, "enabled", False))}))
 
 
 # ---------------------------------------------------------------------------------------------- live slip
@@ -335,14 +344,17 @@ def job(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     from goldbot.db.connection import Database
     from goldbot.ops.jobs import gold_symbols
     from goldbot.research import exploration_data as EX
-    from goldbot.research import history_rows as HR
     from goldbot.research import sr_v4_live as L
     now = _utc(ctx.clock() if ctx.clock is not None else pd.Timestamp.now(tz="UTC"))
     day = next_session_day(now)
     out: dict[str, Any] = {"session_day": day, "session_start": session_start(day).isoformat()}
     db = Database.open(ctx.state_dir, "aux")
+    brokers = gated_brokers(ctx.settings.research.self_retrain_v4.gated_accounts, ctx.accounts)
+    out["brokers"] = list(brokers)
     if not in_write_window(day, now):
         out["slip"] = "outside the write window (the other slot writes)"
+    elif not brokers:
+        out["slip"] = "no enabled sr-v4 gated account: nothing to write"
     else:
         broker_of = {str(a.account_id): str(a.broker) for a in ctx.accounts}
         start = session_start(day)
@@ -355,7 +367,7 @@ def job(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                                             symbol=symbols.get(acct, "XAUUSD"), start=L.LEG_BARS_FROM, end=now,
                                             as_of=now)
         legs, stop_no_bar = EX.bar_implied_stop_legs(legs, bars_of)
-        rows, refused = slip_rows(legs, brokers=HR.PARITY_BROKERS, day=day, computed_utc=now,
+        rows, refused = slip_rows(legs, brokers=brokers, day=day, computed_utc=now,
                                   min_fills=ctx.settings.research.min_fills_for_slippage,
                                   prior_usd=ctx.settings.costs.slippage_prior_usd, legs_cut_holdout=cut)
         out["slip"] = {"inserted": write_rows(db, SLIP_TABLE, SLIP_COLUMNS, rows), "rows": len(rows),
@@ -382,6 +394,8 @@ def feed_status(conn: sqlite3.Connection, now: pd.Timestamp, *, brokers: Sequenc
     from goldbot.execution.costs import SESSIONS
     if not _has_table(conn, SLIP_TABLE):
         return None
+    if not brokers:
+        return "ok", "no enabled sr-v4 gated account: no cost input is due"
     now = _utc(now)
     day = current_trading_day(now)
     ref_day = day if day is not None else next_session_day(now)
@@ -406,20 +420,32 @@ def feed_status(conn: sqlite3.Connection, now: pd.Timestamp, *, brokers: Sequenc
     return "ok", f"slip rows for {day or 'no trading day'}; DTB3 {dt[0] if dt else '-'} ({dt[1] if dt else '-'} %)"
 
 
+def _health_brokers(ctx: HealthContext) -> tuple[str, ...]:
+    from goldbot.ops.accounts import load_accounts
+    assert ctx.settings is not None
+    return gated_brokers(ctx.settings.research.self_retrain_v4.gated_accounts, load_accounts(logins=False).values())
+
+
 def _brain(ctx: HealthContext) -> bool:
     from goldbot.db.connection import db_path
-    return db_path(ctx.state_dir, "aux").exists()
+    return ctx.settings is not None and db_path(ctx.state_dir, "aux").exists()
 
 
 @register_check("global", block=BLOCK_TAIL, pos=169, when=_brain)
 def check_cost_feed_stale(ctx: HealthContext) -> Check | None:
     """FAIL when the sr-v4 Phase B cost inputs are missing or stale (module docstring)."""
     from goldbot.db.connection import db_path
-    from goldbot.research.history_rows import PARITY_BROKERS
     try:
         con = sqlite3.connect(f"file:{db_path(ctx.state_dir, 'aux')}?mode=ro", uri=True, timeout=5)
         try:
-            res = feed_status(con, ctx.now, brokers=PARITY_BROKERS)
+            if not _has_table(con, SLIP_TABLE):
+                return None
+            try:
+                brokers = _health_brokers(ctx)
+            except Exception as exc:   # noqa: BLE001 - which brokers are due is unknown: the gate's inputs are unproven
+                return Check(name="cost_feed_stale", status="fail",
+                             reason=f"can't read the sr-v4 gated accounts: {type(exc).__name__}")
+            res = feed_status(con, ctx.now, brokers=brokers)
         finally:
             con.close()
     except sqlite3.Error as exc:
@@ -460,5 +486,5 @@ if __name__ == "__main__":
 
 __all__ = ["DDL", "DTB3_COLUMNS", "DTB3_TABLE", "PER_LEG", "Refused", "SERVING_COLUMNS", "SERVING_TABLE",
            "SLIP_COLUMNS", "SLIP_TABLE", "check_cost_feed_stale", "current_trading_day", "dtb3_rows", "ensure_tables",
-           "feed_status", "in_write_window", "job", "main", "next_session_day", "per_leg_rows",
+           "feed_status", "gated_brokers", "in_write_window", "job", "main", "next_session_day", "per_leg_rows",
            "register_serving_params", "serving_rows", "session_start", "slip_rows", "write_rows"]
