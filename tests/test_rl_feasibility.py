@@ -16,7 +16,18 @@ import pytest
 from goldbot.research import rl_reward
 from goldbot.research.rl_reward import Penalties
 from tests.test_rl_replay_targets import DAY, SETTLED, VARIANT
-from tests.test_rl_reward import BROKER, NOW, _candidate, _close_of, _db, _replay, _score, _trade, decision
+from tests.test_rl_reward import (
+    BROKER,
+    NOW,
+    TUE,
+    _candidate,
+    _close_of,
+    _db,
+    _replay,
+    _score,
+    _trade,
+    decision,
+)
 
 
 def _logged(db, cid: str, *, d_cap: float | None = None, min_lot: float | None = None,
@@ -83,6 +94,7 @@ def test_the_row_mask_reads_the_stop_against_the_logged_d_cap():
 
 
 # ------------------------------------------------------------------------------------------- time and broker (R3)
+CLOCKS = {"acc": "NY+7"}
 FACTS = {"a": rl_reward.ArmFacts(arm_id="a", tf="15m", instrument="XAUUSD", role="strategy"),
          "l": rl_reward.ArmFacts(arm_id="l", tf="15m", instrument="XAUUSD", role="learning")}
 
@@ -105,15 +117,15 @@ def test_the_time_and_broker_refusals_are_masks_and_the_har_reasons_are_not():
 ])
 def test_the_row_masks_from_decision_time_and_broker_whatever_was_decided(cid, arm, at, broker, want):
     row = {"candidate_id": cid, "arm_id": arm, "taken": False, "blocked_reason": "control_thinned", "stop_dist": 5.0,
-           "decision_utc": at, "max_hold_s": 86400}
-    got = rl_reward.mask_of(row, {}, facts=FACTS, broker=broker)
+           "decision_utc": at, "max_hold_s": 86400, "account_id": "acc"}
+    got = rl_reward.mask_of(row, {}, facts=FACTS, broker=broker, clocks=CLOCKS)
     assert got.reason == want
 
 
 def test_a_time_mask_reason_the_decision_time_contradicts_is_flagged_and_unscored():
     row = {"candidate_id": "x", "arm_id": "a", "taken": False, "blocked_reason": "window_0207", "stop_dist": 5.0,
-           "decision_utc": pd.Timestamp("2025-03-04 10:00", tz="UTC"), "max_hold_s": 900}
-    got = rl_reward.mask_of(row, {}, facts=FACTS, broker="icm")
+           "decision_utc": pd.Timestamp("2025-03-04 10:00", tz="UTC"), "max_hold_s": 900, "account_id": "acc"}
+    got = rl_reward.mask_of(row, {}, facts=FACTS, broker="icm", clocks=CLOCKS)
     assert got.reason is None and got.contradiction and "mask_mismatch" in got.flags
 
 
@@ -160,4 +172,62 @@ def test_rl_masks_use_each_accounts_server_clock_and_the_engines_weekend_cut():
     accounts = load_accounts(logins=False)
     assert all(clocks[a] == accounts[a].server_tz == "NY+7" for a in ("icm-probe", "icm-demo", "vantage-demo"))
     assert "weekend_cut" not in Account.model_fields                      # the cut is the engine's, for every account
+    assert EngineConfig is not None
+
+
+# ------------------------------------------------------------------------------------------- quant G2
+def test_weekend_cut_constant_equals_engine_default():
+    from goldbot.engine.runner import EngineConfig
     assert rl_reward.WEEKEND_CUT == EngineConfig.model_fields["weekend_cut"].default
+
+
+def test_an_unreadable_clock_leaves_the_mask_unknown_no_target_and_no_zero_night_rule(tmp_path):
+    """Quant G2: never a silent Athens. An account whose server clock cannot be read has an unknown mask (flagged
+    `clock_unknown`, no replay target) and the zero-night swap rule is not applied (the swap is imputed or NULL)."""
+    row = {"candidate_id": "x", "arm_id": "a", "taken": False, "blocked_reason": "control_thinned", "stop_dist": 5.0,
+           "decision_utc": pd.Timestamp("2025-03-04 10:00", tz="UTC"), "max_hold_s": 900, "account_id": "lost"}
+    got = rl_reward.mask_of(row, {}, facts=FACTS, broker="icm", clocks={})
+    assert got.reason is None and got.unknown and "clock_unknown" in got.flags
+    db = _db(tmp_path)
+    _candidate(db, "c", taken=False, blocked="control_thinned")
+    _replay(db, "c", 0.3, at=DAY, barrier="time")
+    assert rl_reward.score_replay(db, broker=BROKER, now=SETTLED, variant_id=VARIANT, clocks={}) == 0
+    assert rl_reward.score_replay(db, broker=BROKER, now=SETTLED, variant_id=VARIANT,
+                                  clocks={"icm-demo": "NY+7"}) == 3
+    scored = _score(db, clocks={})
+    assert "clock_unknown" in _flags(scored, "c")
+    _candidate(db, "t")
+    rec = _trade(db, "t", swap=None, exit_at=TUE + pd.Timedelta(minutes=30))     # no rollover crossed on any clock
+    unknown = rl_reward.label_fill_r_v2(rec, side=1, stop_dist=5.0, swap_spec=None, server_tz=None)
+    assert unknown.net_r is None and {"swap_missing", "clock_unknown"} <= set(unknown.flags)
+    known = rl_reward.label_fill_r_v2(rec, side=1, stop_dist=5.0, swap_spec=None, server_tz="NY+7")
+    assert known.net_r is not None and known.swap_r == 0.0
+
+
+def _accounts_file(tmp_path, **acct):
+    import yaml
+    base = {"broker": "icm", "mode": "demo", "server": "ICMarketsSC-Demo", "login": None,
+            "terminal_path": "C:/MT5/terminal64.exe", "server_tz": "NY+7", "symbol": "XAUUSD", "magic_base": 990100}
+    body = {**base, **acct}
+    body = {k: v for k, v in body.items() if v is not ...}
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    path = tmp_path / "accounts.yaml"
+    path.write_text(yaml.safe_dump({"accounts": {"rl-test": body}}))
+    return path
+
+
+def test_rl_account_requires_explicit_server_tz(tmp_path):
+    """Quant G2: an account with rl_policy must name its server clock in config/accounts.yaml (an IANA zone or NY+7),
+    else it is refused at load; rl_policy is demo only (card section 7a R1)."""
+    from goldbot.ops.accounts import load_accounts
+    ok = load_accounts(_accounts_file(tmp_path / "ok", rl_policy={"variant": "A"}), logins=False)
+    assert ok["rl-test"].rl_policy is not None and ok["rl-test"].rl_policy.variant == "A"
+    with pytest.raises(ValueError, match="server_tz"):
+        load_accounts(_accounts_file(tmp_path / "missing", rl_policy={"variant": "A"}, server_tz=...), logins=False)
+    with pytest.raises(ValueError, match="server_tz"):
+        load_accounts(_accounts_file(tmp_path / "typo", rl_policy={"variant": "A"}, server_tz="Mars/Base"),
+                      logins=False)
+    with pytest.raises(ValueError, match="rl_policy"):
+        load_accounts(_accounts_file(tmp_path / "live", rl_policy={"variant": "A"}, mode="live",
+                                     daily_loss_limit_abs=10.0), logins=False)
+    assert load_accounts(_accounts_file(tmp_path / "plain"), logins=False)["rl-test"].rl_policy is None
