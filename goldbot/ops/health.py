@@ -154,6 +154,9 @@ from goldbot.ops.checks.engine import (
     check_weekend_247,
 )
 from goldbot.ops.checks.entries import check_entry_silence
+from goldbot.ops.checks.family_claims import (
+    check_family_claims,  # one candidate, one order: lower senders refused undecided (registers it)
+)
 from goldbot.ops.checks.feeds import (
     PNL_BASIS_GROSS_WARN_PCT,
     PNL_BASIS_WINDOW_DAYS,
@@ -397,6 +400,7 @@ __all__ = [
     "check_cost_feed_stale",
     "check_sr_v4_harm",
     "check_sr_v4_gate",
+    "check_family_claims",
     "check_learning_liveness",
     "check_model_influence",
     "check_stop_coverage",
