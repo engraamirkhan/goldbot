@@ -18,8 +18,8 @@ Rules that make it safe to restart at any time:
 * `run-job` (CTO red-team 2026-11-30 item 2, goldbot/ops/run_job.py) runs one job by name for one slot from another
   process, through the same run record (`_execute`): "a failed retrain is recovered the same day", not 7 days later.
   The two never run one job at once: each run takes the job's flock (state/.job-<lock>.lock; jobs sharing one
-  function share one lock) without waiting. While another process holds any job's lock the service runs no job (no
-  record; the next poll looks again), run-job refuses. Neither loses the other's record: a save writes only the jobs
+  function share one lock) without waiting. The service leaves a job whose lock is held to a later poll (no record),
+  and a job in CONFLICTS of a job another process is running too; run-job refuses. Neither loses the other's record: a save writes only the jobs
   it changed and reloads the rest from aux.db, and a job's state is reloaded under its lock before it runs. run-job
   refuses an unknown job, a time that is not one of the job's slots, a future slot, a slot older than the job's
   recorded one (the state keeps one slot per job) and a slot that already succeeded unless forced. It ignores
@@ -160,6 +160,15 @@ class RunJobRefused(RuntimeError):
     """Why `Scheduler.run_job` would not run: an unknown job, a slot it may not run, the job running elsewhere."""
 
 
+# Which due jobs wait while another process (a run-job) runs the key job, by job name. Admission rule: only a job that
+# reads an artifact the held job rewrites mid-run (it would judge a half-written state), and only with max_late_hours
+# >= 12 so a retrain of hours never costs it its slot (tests/test_run_job.py). Never a data-capture, limits or backup
+# job: those must run on time whatever else runs (SRE round 2 on 8b52a5a5; a blanket "wait for any lock" was refused).
+CONFLICTS: dict[str, frozenset[str]] = {
+    "self_retrain": frozenset({"model_watch", "drift_watch"}),   # read the models and filters it replaces
+}
+
+
 class JobBusy(RuntimeError):
     """The job's lock is held: the service or a run-job is running it now."""
 
@@ -249,7 +258,6 @@ class Scheduler:
         self.path = Path(state_path)
         self.heartbeat = heartbeat
         self.busy: set[str] = set()          # jobs whose lock another process holds (logged once per hold)
-        self.held: list[str] = []            # the lock keys another process held at the last look (`run_pending`)
         self.unlocked: set[str] = set()      # jobs that ran without their lock where flock exists (`_note_lock`)
         self.clock = clock or (lambda: pd.Timestamp.now("UTC"))
         self.jobs: dict[str, Job] = {}
@@ -301,22 +309,19 @@ class Scheduler:
         return job.schedule.run_if_never_run and st.last_started is None and st.last_skipped is None
 
     def run_pending(self) -> list[str]:
-        """Run every job whose slot has arrived; returns the names run (skips are recorded, not returned). While
-        another process (a run-job) holds any job's lock, every due job waits for a later poll, with no record: two
-        heavy jobs at once on the 2-vCPU brain is what run-job refuses too (review round 2). Logged once per hold."""
+        """Run every job whose slot has arrived; returns the names run (skips are recorded, not returned). A job whose
+        lock another process holds (a run-job), or that is in CONFLICTS of a job another process runs, is left to a
+        later poll, with no record; logged once per hold."""
         due = self.due(self.clock())
-        if not due:
-            return []
-        others = self._held_locks()
-        if others:
-            if others != self.held:
-                log.info("%s is running in another process (its lock is held): every due job waits (%s), looked at "
-                         "again each poll", ", ".join(others), ", ".join(job.name for job, _ in due))
-            self.held = others
-            return []
-        self.held = []
+        waits = self._conflicts(due)
         ran = []
         for job, slot in due:
+            if job.name in waits:
+                if job.name not in self.busy:
+                    self.busy.add(job.name)
+                    log.info("%s waits for %s (running in another process): looked at again each poll", job.name,
+                             waits[job.name])
+                continue
             try:
                 with job_lock(self._lock_path(job)) as held:
                     self.busy.discard(job.name)
@@ -418,20 +423,25 @@ class Scheduler:
             (st.last_skipped is None or st.last_skipped < st.last_started)
         return st.last_slot == slot and st.last_ok is True and ran
 
-    def _held_locks(self) -> list[str]:
-        """The lock keys of the registered jobs another process holds now; a lock file that does not exist is free
-        (never created here). This process holds none between runs."""
-        held = []
-        for key in sorted({job.lock for job in self.jobs.values()}):
-            path = job_lock_path(self.path.parent, key)
+    def _conflicts(self, due: list[tuple[Job, pd.Timestamp]]) -> dict[str, str]:
+        """Due job -> the CONFLICTS job another process runs now (its lock held; a lock file that does not exist is
+        free and never created here). Probes only when a due job is in a conflict set."""
+        names = {job.name for job, _ in due}
+        out: dict[str, str] = {}
+        for holder, waiting in sorted(CONFLICTS.items()):
+            hit = names & waiting
+            job = self.jobs.get(holder)
+            if not hit or job is None:
+                continue
+            path = self._lock_path(job)
             if not path.exists():
                 continue
             try:
                 with job_lock(path):
                     pass
             except JobBusy:
-                held.append(key)
-        return held
+                out.update(dict.fromkeys(hit, holder))
+        return out
 
     def _lock_path(self, job: Job) -> Path:
         return job_lock_path(self.path.parent, job.lock)
@@ -464,7 +474,9 @@ class Scheduler:
                 return
             payload = {"ts": now.isoformat(), "jobs": {
                 n: {**s.model_dump(mode="json"), "next_slot": self.jobs[n].schedule.next_slot(now).isoformat() if n in self.jobs else None}
-                for n, s in self.state.items()}, **({"unlocked": sorted(self.unlocked)} if self.unlocked else {})}
+                for n, s in self.state.items()}, **({"unlocked": sorted(self.unlocked)} if self.unlocked else {}),
+                # job -> its lock key: goldbot-deploy judges a "running" record by its lock (a stale one is free)
+                "locks": {n: j.lock for n, j in self.jobs.items()}}
             doc = json.dumps(payload, indent=1, default=str)
             save_jobs(conn, rows, int(epoch_ns(pd.DatetimeIndex([now]))[0]), status=doc)
         # the compatibility export, after the commit (atomic; never raises: a job must run even if the file is locked)

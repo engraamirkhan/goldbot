@@ -8,8 +8,10 @@
   user not owning state/aux.db, a directory without the scheduler's aux.db rows, any job lock held (the lock, not a
   stale mid-run record; --concurrent never overrides it), 00:55-04:10 UTC (unless --concurrent), a time off schedule,
   a future/older/succeeded slot. The scheduler saves only the jobs it changed (its heartbeat never overwrites a run-job
-  record), runs no job while another process holds any job lock (logged once per hold), and a lock it cannot open
-  WARNs once and shows as health `scheduler:lock`. goldbot-deploy waits while a run-job unit is active or a job lock is
+  record), defers a job while its own lock is held and, while a run-job runs self_retrain, model_watch and
+  drift_watch (`CONFLICTS`, readers of what it rewrites, max_late >= 12 h; logged once per hold), and a lock it cannot
+  open WARNs once and shows as health `scheduler:lock`. The status document carries each job's lock key; goldbot-deploy
+  treats a "running" record whose lock file exists and is free as stale ("stale run record: <job>", deploy goes on). goldbot-deploy waits while a run-job unit is active or a job lock is
   held (checked again after the scheduler stops), never lists `goldbot-run-job@*` (a failed one stays loaded and
   "static" passed is-enabled: the next deploy re-ran it synchronously), never restarts a oneshot, and with
   --interrupt-jobs stops every run-job first. Clear a failed run: `systemctl reset-failed 'goldbot-run-job@*'`. Health: learning:exploration_weights is judged against nightly_costs (its writer, Mon-Fri 23:10)

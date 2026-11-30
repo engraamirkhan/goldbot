@@ -500,9 +500,11 @@ JOBS_PY=$(cat <<'PY'
 import json, re, sys
 from datetime import datetime
 try:
-    jobs = json.loads(sys.stdin.read()).get("jobs", {})
+    doc = json.loads(sys.stdin.read())
+    jobs, locks = doc.get("jobs", {}), doc.get("locks") or {}
 except (ValueError, AttributeError):
     sys.exit(0)
+ok = lambda x: re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", str(x)) is not None
 def later(a, b):
     try:
         return datetime.fromisoformat(str(a)) > datetime.fromisoformat(str(b))
@@ -510,12 +512,27 @@ def later(a, b):
         return str(a) > str(b)
 running = [n for n, s in jobs.items() if isinstance(s, dict) and s.get("last_started")
            and (not s.get("last_finished") or later(s["last_started"], s["last_finished"]))]
-print(",".join(n if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", str(n)) else "<job>" for n in running))
+for n in running:   # "<job> <lock key>" ("-": unknown, an older release's document)
+    k = locks.get(n) if isinstance(locks, dict) else None
+    print(n if ok(n) else "<job>", k if ok(n) and k is not None and ok(k) else "-")
 PY
 )
-running_jobs() {  # scheduler jobs mid-run: aux.db through the running code, else scheduler.json (as the service user)
-  as_owner bash -c 'cd -- "$1" && { "$2" -m goldbot.db scheduler-status --state-dir state 2>/dev/null \
-    || cat state/scheduler.json 2>/dev/null; }' _ "$ROOT" "$PY_BRAIN" | head -c 1048576 | python3 -I -c "$JOBS_PY" || true
+running_jobs() {  # scheduler jobs mid-run: aux.db through the running code, else scheduler.json (as the service user).
+  # A record that says running is busy while its state/.job-<lock>.lock is held, or when it cannot be judged (no lock
+  # key in the document, no lock file yet: an older release that takes no locks; no flock). Lock file there and free:
+  # the scheduler died mid-job and the kernel released the lock, so the record is stale (SRE round 2): not busy, said.
+  local pairs verdicts stale
+  pairs=$(as_owner bash -c 'cd -- "$1" && { "$2" -m goldbot.db scheduler-status --state-dir state 2>/dev/null \
+    || cat state/scheduler.json 2>/dev/null; }' _ "$ROOT" "$PY_BRAIN" | head -c 1048576 | python3 -I -c "$JOBS_PY" || true)
+  [ -n "$pairs" ] || return 0
+  verdicts=$(printf '%s\n' "$pairs" | as_owner bash -c 'cd -- "$1/state" 2>/dev/null && command -v flock >/dev/null \
+    || { while read -r n k; do echo "busy $n"; done; exit 0; }
+    while read -r n k; do
+      if [ "$k" != - ] && [ -f ".job-$k.lock" ] && flock -n ".job-$k.lock" true; then echo "stale $n"; else echo "busy $n"; fi
+    done' _ "$ROOT" | grep -E '^(busy|stale) [A-Za-z0-9_.<>-]{1,64}$' || true)
+  stale=$(sed -n 's/^stale //p' <<< "$verdicts" | paste -sd, -)
+  [ -z "$stale" ] || echo "stale run record: $stale (its lock is free: not running; the deploy goes on)" >&2
+  sed -n 's/^busy //p' <<< "$verdicts" | paste -sd, -
 }
 
 running_run_jobs() {  # run-job (goldbot/ops/run_job.py) runs: an activating or active goldbot-run-job@ unit, or a

@@ -284,9 +284,8 @@ def test_a_stale_mid_run_record_left_by_a_crashed_scheduler_does_not_block_run_j
     assert _main(tmp_path, ["self_retrain"], factory) == 0 and len(rows()) == 1
 
 
-def test_the_service_defers_every_due_job_while_a_run_job_holds_any_job_lock(tmp_path, caplog):
-    """Review round 2 (LOW): a run-job of self_retrain and the service's backup would be two heavy jobs on the 2-vCPU
-    brain; the service waits, logs it once per hold, and runs backup on the first poll after the run-job ends."""
+def test_with_self_retrain_held_the_service_runs_limits_job_and_defers_drift_watch_without_a_record(tmp_path, caplog):
+    """SRE round 2 on 8b52a5a5: only a job that reads what the held job rewrites waits (CONFLICTS); the rest run."""
     import logging
     clock = Clock("2026-11-29 12:00")
     svc = Scheduler(tmp_path / "scheduler.json", clock=clock)
@@ -298,21 +297,44 @@ def test_the_service_defers_every_due_job_while_a_run_job_holds_any_job_lock(tmp
             return {}
         return run
     svc.add("self_retrain", SUNDAY, job("self_retrain"))
-    svc.add("backup", Schedule(kind="daily", at="15:00"), job("backup"))
+    svc.add("limits_job", Schedule(kind="daily", at="15:00"), job("limits_job"))
+    svc.add("drift_watch", Schedule(kind="daily", at="15:00", max_late_hours=20), job("drift_watch"))
     clock.now = ts("2026-11-29 15:00:30")
-    svc.state["self_retrain"].last_slot = ts("2026-11-29 15:00")    # run-job has the slot; only backup is due
+    svc.state["self_retrain"].last_slot = ts("2026-11-29 15:00")    # the run-job has the slot
     svc._save(["self_retrain"])
     fd = _hold(job_lock_path(tmp_path, "self_retrain"))
     try:
         with caplog.at_level(logging.INFO, logger="goldbot.scheduler"):
-            for _ in range(3):
+            assert svc.run_pending() == ["limits_job"]
+            for _ in range(2):
                 assert svc.run_pending() == []
-        msgs = [r.getMessage() for r in caplog.records if "every due job waits" in r.getMessage()]
-        assert len(msgs) == 1 and "self_retrain" in msgs[0], msgs
-        assert svc.state["backup"].last_started is None and calls == []
+        msgs = [r.getMessage() for r in caplog.records if "waits for self_retrain" in r.getMessage()]
+        assert len(msgs) == 1 and "drift_watch" in msgs[0], msgs
+        assert svc.state["drift_watch"].last_started is None and svc.state["drift_watch"].last_skipped is None
+        assert calls == ["limits_job"]
     finally:
         os.close(fd)
-    assert svc.run_pending() == ["backup"] and calls == ["backup"]
+    assert svc.run_pending() == ["drift_watch"] and calls == ["limits_job", "drift_watch"]
+
+
+def test_every_job_in_a_conflict_set_tolerates_a_12_hour_wait():
+    """A deferred job must not lose its slot to max_late while a retrain runs for hours."""
+    from goldbot.config import load_settings
+    from goldbot.ops.scheduler import CONFLICTS
+    cfg = load_settings().scheduler
+    waiting = set().union(*CONFLICTS.values())
+    assert waiting
+    for name in waiting | set(CONFLICTS):
+        assert hasattr(cfg, name), name
+    for name in waiting:
+        assert getattr(cfg, name).max_late_hours >= 12, name
+
+
+def test_data_capture_limits_and_backup_jobs_never_wait_for_another_job():
+    from goldbot.ops.scheduler import CONFLICTS
+    never = {"tick_record", "tick_record_winter", "limits_job", "feed_reconcile", "broker_ledger", "broker_m1_copy",
+             "har_days", "har_days_retry", "backup"}
+    assert not never & set().union(*CONFLICTS.values())
 
 
 @pytest.mark.parametrize("at", ["2026-11-30 00:55", "2026-11-30 02:30", "2026-11-30 04:09"])

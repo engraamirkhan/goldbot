@@ -592,6 +592,46 @@ def test_a_running_scheduler_job_blocks_the_deploy_unless_the_owner_interrupts_i
     assert box.head() == box.c2
 
 
+def _running_retrain_record(box: "Box", locks: dict[str, str] | None) -> None:
+    doc: dict[str, Any] = {"jobs": {"self_retrain": {"last_started": "2026-10-10T06:00:00+00:00", "last_finished": None}}}
+    if locks is not None:
+        doc["locks"] = locks
+    (box.root / "state" / "scheduler.json").write_text(json.dumps(doc))
+
+
+def test_a_running_record_whose_lock_file_exists_and_is_free_is_stale_and_does_not_block_the_deploy(tmp_path):
+    """SRE round 2: a scheduler that died mid-job leaves last_started after last_finished, but the kernel released
+    its lock. Busy only while the lock is held, or while no lock file exists (an older release that takes none)."""
+    box = Box(tmp_path, running="c1", aux=4)
+    _running_retrain_record(box, {"self_retrain": "self_retrain"})
+    (box.root / "state" / ".job-self_retrain.lock").write_text("")
+    flock = tmp_path / "bin" / "flock"                         # util-linux flock: the lock is free
+    flock.write_text("#!/bin/sh\nexit 0\n")
+    flock.chmod(0o755)
+    p = box.run(box.c2)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "stale run record: self_retrain" in p.stdout + p.stderr and box.head() == box.c2
+
+
+@pytest.mark.parametrize("case", ["no lock file", "no lock map", "lock held"])
+def test_a_running_record_blocks_the_deploy_while_its_lock_is_held_or_cannot_be_judged(tmp_path, case):
+    box = Box(tmp_path, running="c1", aux=4)
+    _running_retrain_record(box, None if case == "no lock map" else {"self_retrain": "self_retrain"})
+    if case != "no lock file":
+        (box.root / "state" / ".job-self_retrain.lock").write_text("")
+    flock = tmp_path / "bin" / "flock"
+    flock.write_text("#!/bin/sh\nexit 0\n")
+    flock.chmod(0o755)
+    if case == "lock held":      # held only from the second look on: the run-job check passes, the record check sees it
+        flock = tmp_path / "bin" / "flock"
+        flock.write_text('#!/bin/sh\nc="$(dirname "$0")/../flock_calls"; n=$(cat "$c" 2>/dev/null || echo 0); '
+                         'echo $((n+1)) > "$c"; [ "$n" -lt 1 ]\n')
+        flock.chmod(0o755)
+    p = box.run(box.c2)
+    assert p.returncode == 1 and "self_retrain" in p.stdout, p.stdout + p.stderr
+    assert box.actions() == [] and box.head() == box.c1
+
+
 def test_an_active_run_job_unit_blocks_the_deploy_as_a_running_job_does(tmp_path):
     """SRE 4 (review of b7fa1c8a): goldbot-run-job@<job> runs outside the scheduler's state until it records the run."""
     box = Box(tmp_path, running="c1", aux=4)

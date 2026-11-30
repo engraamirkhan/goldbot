@@ -752,7 +752,8 @@ and the rest still arrives. It never contains account numbers or emails.
     never dropped. A `risk_day_anchor` or `feature_day_anchor` other than the fixed day is invalid:
     see "Settings refuse to load: a day anchor" in section 6.
   * **Scheduler jobs.** While a job runs, a manual deploy is refused and a Telegram approval waits. The scheduler is
-    stopped first and checked again. `--interrupt-jobs` deploys anyway (that job's slot is not re-run) and stops
+    stopped first and checked again (a job counts as running while its lock is held, or when the running release
+    takes no locks yet; a record with a free lock is stale and named). `--interrupt-jobs` deploys anyway (that job's slot is not re-run) and stops
     every running `goldbot-run-job@*` first, saying which.
   * Only `enabled` units are restarted, so a stray, disabled engine instance is never started. Oneshot units
     (`goldbot-run-job@*` is not listed at all; chart-fetch, chart-capture) are stopped for the switch and never
@@ -2203,8 +2204,11 @@ finished ok; 1: it failed (recorded, as in the scheduler); 2: refused, with the 
 
 A deploy waits while a run-job runs (`goldbot-run-job@*` active or a `state/.job-*.lock` held), as for a scheduler
 job; `--interrupt-jobs` stops every `goldbot-run-job@*` first and says so (start it again after the deploy). While a
-run-job holds a job's lock the scheduler runs no job (it logs "every due job waits" once) and catches up after,
-within each job's `max_late` (a slot older than that is recorded as skipped, as after downtime). A run that was killed (OOM, `systemctl stop`) releases its lock with the process; its record shows it started
+run-job runs a job the scheduler does not run that job; it also holds back the jobs that read what that job rewrites
+(`CONFLICTS` in goldbot/ops/scheduler.py: while self_retrain runs, model_watch and drift_watch wait, logged once as
+"waits for self_retrain") and runs them after it, within their `max_late`. Every other job runs on time. A run record
+that says a job is running while its `state/.job-<lock>.lock` is free (a scheduler that died mid-job) does not block
+a deploy: it prints "stale run record: <job>" and goes on. A run that was killed (OOM, `systemctl stop`) releases its lock with the process; its record shows it started
 and never finished (`job:<name>` "never finished"). Start it again: the slot did not succeed, so no flag is needed.
 Health `scheduler:lock` WARN: the scheduler could not take a job's lock (check `state/` ownership: `goldbot:goldbot`)
 and ran it unlocked; fix the ownership, restart the scheduler.
