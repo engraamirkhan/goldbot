@@ -1044,6 +1044,35 @@ AUX: tuple[Migration, ...] = (
                PRIMARY KEY (account_id, source, symbol, start_ns, end_ns)
            ) STRICT""",
     )),
+    # additive (RL plan item B1; goldbot/research/rl_reward.py): one reward per exploration candidate and reward
+    # version (`rl-v1`), taken, refused or skipped, scored with its own broker's costs: the reward (NULL when it cannot
+    # be scored honestly, e.g. a missing swap with no broker rate), its components and the lambdas it used, the r2
+    # counterfactual and the flags (`swap_missing` a column: a missing swap is never read as 0). Append-only like
+    # `exploration_replay`: a new reward rule is a new version, never a rewrite. `variant_id` is NULL until policy
+    # variants exist. A release without it never reads the table
+    Migration(version=47, name="policy_rewards", additive=True, statements=(
+        """CREATE TABLE IF NOT EXISTS policy_rewards (
+               candidate_id TEXT NOT NULL,
+               reward_version TEXT NOT NULL,
+               account_id TEXT NOT NULL,
+               broker TEXT NOT NULL,
+               variant_id TEXT,
+               action TEXT NOT NULL CHECK (action IN ('taken', 'refused', 'skipped')),
+               reward REAL,
+               components TEXT NOT NULL CHECK (json_valid(components)),
+               counterfactual REAL,
+               counterfactual_version TEXT,
+               swap_missing INTEGER NOT NULL CHECK (swap_missing IN (0, 1)),
+               flags TEXT NOT NULL CHECK (json_valid(flags)),
+               decision_ns INTEGER NOT NULL,
+               written_ns INTEGER NOT NULL,
+               PRIMARY KEY (candidate_id, reward_version)
+           ) STRICT""",
+        "CREATE INDEX IF NOT EXISTS policy_rewards_broker ON policy_rewards(broker, reward_version, decision_ns)",
+        *(f"""CREATE TRIGGER IF NOT EXISTS policy_rewards_no_{op.lower()} BEFORE {op} ON policy_rewards
+              BEGIN SELECT RAISE(ABORT, 'policy_rewards is append-only'); END"""
+          for op in ("UPDATE", "DELETE")),
+    )),
 )
 
 CORE: tuple[Migration, ...] = (

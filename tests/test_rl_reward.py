@@ -1,0 +1,275 @@
+"""RL reward rl-v1 (RL plan item B1; goldbot/research/rl_reward.py) and its append-only aux.db table `policy_rewards`.
+
+Rule: a taken trade scores its net R = gross - spread - commission - slippage (that broker's measured cost) - swap,
+less lambda_os x the loss beyond the stop and lambda_dd x its share of the day's drawdown beyond 1 % of balance; a
+cap/RiskGate refusal scores -c_cap; a skipped candidate scores 0 and logs its r2 counterfactual; an unreadable fill
+P&L scores the loss at the stop plus the round trip; a missing swap is flagged, never read as 0."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pandas as pd
+import pytest
+
+from goldbot.db.connection import Database
+from goldbot.engine import exploration
+from goldbot.engine.exploration import ExplorationRecord
+from goldbot.labels.triple_barrier import SwapSpec
+from goldbot.research import rl_reward
+from goldbot.research.exploration_data import read_obs, record_candidate
+from goldbot.research.rl_reward import Penalties
+
+BROKER = "icm"
+ACCOUNT = "icm-demo"
+TUE = pd.Timestamp("2025-03-04 20:00", tz="UTC")           # a Tuesday evening: a hold to Wednesday crosses a rollover
+FX = 0.79                                                   # GBP per USD
+SWAP = SwapSpec(long_usd_per_lot=-50.0, short_usd_per_lot=10.0, triple_weekday=2, server_tz="Europe/Athens")
+NOW = TUE + pd.Timedelta(days=3)
+
+
+def _db(tmp_path: Path) -> Database:
+    return Database.open(tmp_path, "aux")
+
+
+def _candidate(db: Database, cid: str, *, side: int = 1, taken: bool = True, blocked: str | None = None,
+               stop: float = 5.0, at: pd.Timestamp = TUE) -> None:
+    assert record_candidate(db, candidate_id=cid, account_id=ACCOUNT, broker=BROKER, arm_id="a", family="fam",
+                            style="intraday", tf="15m", side=side, decision_utc=at, stop_dist=stop, target_dist=10.0,
+                            max_hold_s=86400, taken=taken, blocked_reason=blocked, mu=0.5 if taken else 0.0)
+
+
+def _replay(db: Database, cid: str, sim_r: float, *, at: pd.Timestamp = TUE + pd.Timedelta(hours=2)) -> None:
+    """An r2 label (the exploration_replay side table)."""
+    ns = int(at.value)
+    with db.write() as conn:
+        conn.execute("INSERT INTO exploration_replay VALUES (?, 'r2', ?, ?, ?, 'stop', 2900.0, 2895.0, 0.1, 0.1, "
+                     "'r2-test', ?, ?)", (cid, ns, sim_r, sim_r + 0.1, ns - 10**12, ns))
+
+
+def _trade(db: Database, cid: str, *, side: int = 1, fill: float | None = 2900.0, exit_px: float | None = 2893.0,
+           swap: float | None = -0.42, commission: float | None = 0.07, pnl: float | None = -5.5,
+           exit_at: pd.Timestamp = TUE + pd.Timedelta(hours=13), censored: bool = False,
+           stop_loss: float | None = 3.95, cost: float | None = 0.40) -> ExplorationRecord:
+    """A closed exploration ledger row at 0.01 lots (1 oz) and its fill row, written by the engine's own writer
+    (`exploration._observe` -> `record_fill`, which computes label_fill_r)."""
+    rec = ExplorationRecord(client_order_id=cid, account_id=ACCOUNT, arm_id="a", family="fam", tf="15m", side=side,
+                            lots=0.01, signal_utc=TUE, sent_utc=TUE + pd.Timedelta(seconds=1), atr_usd=5.0,
+                            stop_usd=5.0, target_usd=10.0, hold_s=86400, fill_price=fill, exit_utc=exit_at,
+                            exit_price=exit_px, exit_reason="stop", swap=swap, commission=commission, pnl=pnl,
+                            censored=censored, fx_acct_per_usd=FX, stop_loss=stop_loss, cost=cost)
+    with db.write() as conn:
+        exploration.LEDGER.upsert(conn, rec)
+    exploration._observe(SimpleNamespace(_contract_size=lambda: 100.0), db, rec, None)    # type: ignore[arg-type]
+    return rec
+
+
+def _score(db: Database, **kw: Any) -> Any:
+    """The broker's rewards by candidate id after scoring (Any: cells are read with .loc)."""
+    rl_reward.score(db, broker=BROKER, now=NOW, **kw)
+    return rl_reward.read_rewards(db, broker=BROKER).set_index("candidate_id")
+
+
+def _obs(db: Database, **kw: Any) -> Any:
+    """The broker's candidates by id (`read_obs`; Any: cells are read with .loc)."""
+    return read_obs(db, broker=BROKER, **kw).set_index("candidate_id")
+
+
+# ------------------------------------------------------------------------------------------- the rule, pure
+def test_the_lambdas_and_the_cap_cost_default_to_zero_until_the_prereg_fixes_them():
+    assert (rl_reward.LAMBDA_OVERSHOOT, rl_reward.LAMBDA_DRAWDOWN, rl_reward.C_CAP) == (0.0, 0.0, 0.0)
+    assert Penalties() == Penalties(overshoot=0.0, drawdown=0.0, cap=0.0)
+    assert rl_reward.REWARD_VERSION == "rl-v1"
+
+
+def test_the_overshoot_penalty_is_zero_inside_the_stop_and_grows_monotonically_with_the_loss_beyond_it():
+    nets = [1.5, 0.0, -0.5, -1.0, -1.2, -1.5, -3.0]
+    pens = [rl_reward.overshoot_r(r) for r in nets]
+    assert pens[:4] == [0.0, 0.0, 0.0, 0.0]
+    assert pens[4:] == pytest.approx([0.2, 0.5, 2.0])
+    assert all(a <= b for a, b in zip(pens, pens[1:], strict=False))
+
+
+def test_a_larger_overshoot_lambda_never_raises_a_taken_reward_and_lowers_one_beyond_the_stop():
+    def reward(lam: float, exit_px: float) -> float:
+        s = rl_reward.taken_reward(side=1, entry_price=100.0, exit_price=exit_px, stop_dist=1.0,
+                                   commission_per_oz=0.0, swap_paid_per_oz=0.0, drawdown_r=0.0,
+                                   penalties=Penalties(overshoot=lam))
+        assert s.reward is not None
+        return s.reward
+    beyond = [reward(lam, 98.5) for lam in (0.0, 0.5, 1.0, 2.0)]                   # net -1.5 R: 0.5 R beyond
+    assert beyond == pytest.approx([-1.5, -1.75, -2.0, -2.5])
+    assert [reward(lam, 100.5) for lam in (0.0, 2.0)] == pytest.approx([0.5, 0.5])  # a winner pays nothing
+    deeper = [reward(1.0, x) for x in (99.5, 99.0, 98.8, 98.0)]
+    assert all(a > b for a, b in zip(deeper, deeper[1:], strict=False))
+
+
+def test_the_drawdown_term_is_the_trades_share_of_the_days_drawdown_beyond_one_percent_of_balance():
+    # balance 1,000: 1 % = 10. Day drawdown 25 -> 15 beyond; this trade lost 6 of the day's 12, risk 5 -> 1.5 R
+    assert rl_reward.drawdown_share_r(trade_pnl=-6.0, day_loss=12.0, day_drawdown=25.0, balance=1000.0,
+                                      risk_money=5.0) == pytest.approx(1.5)
+    assert rl_reward.drawdown_share_r(trade_pnl=-6.0, day_loss=12.0, day_drawdown=9.0, balance=1000.0,
+                                      risk_money=5.0) == 0.0                     # inside the 1 %
+    assert rl_reward.drawdown_share_r(trade_pnl=4.0, day_loss=12.0, day_drawdown=25.0, balance=1000.0,
+                                      risk_money=5.0) == 0.0                     # a winner shares none of it
+    s = rl_reward.taken_reward(side=1, entry_price=100.0, exit_price=99.0, stop_dist=1.0, commission_per_oz=0.0,
+                               swap_paid_per_oz=0.0, drawdown_r=1.5, penalties=Penalties(drawdown=0.4))
+    assert s.reward == pytest.approx(-1.0 - 0.4 * 1.5)
+
+
+def test_a_refusal_scores_minus_the_cap_cost_and_a_skip_scores_zero():
+    assert rl_reward.refused_reward(Penalties(cap=0.25)).reward == -0.25
+    assert rl_reward.refused_reward(Penalties()).reward == 0.0
+    assert rl_reward.skipped_reward().reward == 0.0
+
+
+def test_an_unreadable_fill_scores_the_loss_at_the_stop_plus_the_round_trip():
+    s = rl_reward.unreadable_reward(round_trip_r=0.08)
+    assert s.reward == pytest.approx(-1.08) and "pnl_unreadable" in s.flags
+
+
+def test_a_missing_swap_without_the_brokers_rate_leaves_the_reward_null_and_flagged_never_zero():
+    s = rl_reward.taken_reward(side=1, entry_price=100.0, exit_price=101.0, stop_dist=1.0, commission_per_oz=0.0,
+                               swap_paid_per_oz=None, drawdown_r=0.0, penalties=Penalties())
+    assert s.reward is None and "swap_missing" in s.flags and s.components["swap_r"] is None
+
+
+# ------------------------------------------------------------------------------------------- the table, scored
+def test_with_every_lambda_zero_a_taken_reward_reproduces_label_fill_r_to_1e_9(tmp_path):
+    db = _db(tmp_path)
+    for cid, side, exit_px, swap in (("t-long", 1, 2893.0, -0.42), ("t-win", 1, 2911.0, -0.42),
+                                     ("t-short", -1, 2896.0, 0.13)):
+        _candidate(db, cid, side=side)
+        _trade(db, cid, side=side, exit_px=exit_px, swap=swap)
+    got = _score(db)
+    obs = _obs(db)
+    for cid in ("t-long", "t-win", "t-short"):
+        assert got.loc[cid, "action"] == "taken"
+        assert abs(got.loc[cid, "reward"] - obs.loc[cid, "label_fill_r"]) < 1e-9
+        assert not got.loc[cid, "swap_missing"]
+    comp = json.loads(got.loc["t-long", "components"])
+    assert comp["net_r"] == pytest.approx(got.loc["t-long", "reward"]) and comp["swap_r"] > 0
+
+
+def test_a_skipped_candidate_scores_zero_and_logs_its_r2_counterfactual_to_1e_9(tmp_path):
+    db = _db(tmp_path)
+    _candidate(db, "s-thin", taken=False, blocked="control_thinned")
+    _candidate(db, "s-gate", taken=False, blocked="model_gate:below_threshold")
+    _replay(db, "s-thin", -0.7312345678)
+    _replay(db, "s-gate", 1.2345678901)
+    got = _score(db)
+    obs = _obs(db, replay_version="r2")
+    for cid in ("s-thin", "s-gate"):
+        assert got.loc[cid, "action"] == "skipped" and got.loc[cid, "reward"] == 0.0
+        assert abs(got.loc[cid, "counterfactual"] - obs.loc[cid, "label_sim_r"]) < 1e-9
+        assert got.loc[cid, "counterfactual_version"] == "r2"
+
+
+def test_a_cap_refusal_scores_minus_c_cap_and_still_logs_its_counterfactual(tmp_path):
+    db = _db(tmp_path)
+    _candidate(db, "r-cap", taken=False, blocked="global_cap")
+    _replay(db, "r-cap", 0.5)
+    got = _score(db, penalties=Penalties(cap=0.1))
+    assert got.loc["r-cap", "action"] == "refused" and got.loc["r-cap", "reward"] == pytest.approx(-0.1)
+    assert got.loc["r-cap", "counterfactual"] == pytest.approx(0.5)
+
+
+def test_an_unlabelled_skip_waits_for_its_counterfactual_then_is_written_flagged_after_the_wait(tmp_path):
+    db = _db(tmp_path)
+    _candidate(db, "s-wait", taken=False, blocked="control_thinned")
+    assert rl_reward.score(db, broker=BROKER, now=TUE + pd.Timedelta(hours=3)) == 0
+    assert rl_reward.score(db, broker=BROKER, now=TUE + rl_reward.LABEL_WAIT + pd.Timedelta(hours=1)) == 1
+    [row] = rl_reward.read_rewards(db, broker=BROKER).to_dict("records")
+    assert row["counterfactual"] is None or pd.isna(row["counterfactual"])
+    assert "counterfactual_unresolved" in json.loads(row["flags"])
+
+
+def test_an_unreadable_fill_pnl_scores_the_rows_own_stop_loss_plus_its_measured_round_trip(tmp_path):
+    db = _db(tmp_path)
+    _candidate(db, "t-lost")
+    _trade(db, "t-lost", pnl=None, stop_loss=3.95, cost=0.40)
+    got = _score(db)
+    assert got.loc["t-lost", "reward"] == pytest.approx(-1.0 - 0.40 / 3.95)
+    assert "pnl_unreadable" in json.loads(got.loc["t-lost", "flags"])
+
+
+def test_a_missing_swap_on_an_overnight_trade_is_flagged_and_imputed_from_the_brokers_rate_not_zero(tmp_path):
+    db = _db(tmp_path)
+    _candidate(db, "t-known")
+    _trade(db, "t-known", swap=0.0)
+    _candidate(db, "t-noswap")
+    _trade(db, "t-noswap", swap=None)
+    with_rate = _score(db, swap_spec=SWAP)
+    assert bool(with_rate.loc["t-noswap", "swap_missing"]) and not bool(with_rate.loc["t-known", "swap_missing"])
+    assert "swap_imputed" in json.loads(with_rate.loc["t-noswap", "flags"])
+    # one rollover (Tue -> Wed) at -$50 a lot = $0.50/oz paid on a 5.0 stop: 0.1 R below the zero-swap trade
+    assert with_rate.loc["t-noswap", "reward"] == pytest.approx(with_rate.loc["t-known", "reward"] - 0.1)
+
+
+def test_a_missing_swap_without_a_rate_is_written_with_a_null_reward(tmp_path):
+    db = _db(tmp_path)
+    _candidate(db, "t-noswap")
+    _trade(db, "t-noswap", swap=None)
+    got = _score(db)
+    assert pd.isna(got.loc["t-noswap", "reward"]) and bool(got.loc["t-noswap", "swap_missing"])
+
+
+def test_an_open_taken_trade_is_not_scored_until_it_closes(tmp_path):
+    db = _db(tmp_path)
+    _candidate(db, "t-open")
+    assert rl_reward.score(db, broker=BROKER, now=NOW) == 0
+
+
+def test_scoring_twice_writes_each_candidate_once(tmp_path):
+    db = _db(tmp_path)
+    _candidate(db, "s-thin", taken=False, blocked="control_thinned")
+    _replay(db, "s-thin", 0.3)
+    assert rl_reward.score(db, broker=BROKER, now=NOW) == 1
+    assert rl_reward.score(db, broker=BROKER, now=NOW) == 0
+    assert len(rl_reward.read_rewards(db, broker=BROKER)) == 1
+
+
+def test_another_brokers_candidates_are_never_scored_under_this_broker(tmp_path):
+    db = _db(tmp_path)
+    assert record_candidate(db, candidate_id="v-1", account_id="vantage-demo", broker="vantage", arm_id="a",
+                            family="fam", style="intraday", tf="15m", side=1, decision_utc=TUE, stop_dist=5.0,
+                            target_dist=10.0, max_hold_s=86400, taken=False, blocked_reason="control_thinned", mu=0.0)
+    _replay(db, "v-1", 0.3)
+    assert rl_reward.score(db, broker=BROKER, now=NOW) == 0
+
+
+def test_the_policy_rewards_table_is_append_only(tmp_path):
+    db = _db(tmp_path)
+    _candidate(db, "s-thin", taken=False, blocked="control_thinned")
+    _replay(db, "s-thin", 0.3)
+    rl_reward.score(db, broker=BROKER, now=NOW)
+    with db.connection() as conn:
+        for sql in ("UPDATE policy_rewards SET reward = 1.0", "DELETE FROM policy_rewards"):
+            with pytest.raises(sqlite3.DatabaseError, match="append-only"):
+                conn.execute(sql)
+
+
+def test_the_drawdown_term_charges_each_loser_its_share_of_the_accounts_day_beyond_one_percent(tmp_path):
+    """Balance 500 (1 % = 5). Two losers of 5.5 on one session day: drawdown 11, 6 beyond; each carries half, 3 of
+    its 3.95 at the stop. Without a balance the term is unknown and flagged (the reward stands while lambda_dd is 0)."""
+    db = _db(tmp_path)
+    for k, cid in enumerate(("t-1", "t-2")):
+        _candidate(db, cid)
+        _trade(db, cid, exit_at=TUE + pd.Timedelta(hours=13, minutes=k))
+    obs = _obs(db)
+    got = _score(db, penalties=Penalties(drawdown=0.5), balance_of={ACCOUNT: 500.0})
+    for cid in ("t-1", "t-2"):
+        assert json.loads(got.loc[cid, "components"])["drawdown_r"] == pytest.approx(3.0 / 3.95)
+        assert got.loc[cid, "reward"] == pytest.approx(obs.loc[cid, "label_fill_r"] - 0.5 * 3.0 / 3.95)
+    db2 = _db(tmp_path / "b")
+    _candidate(db2, "t-1")
+    _trade(db2, "t-1")
+    unknown = _score(db2)
+    assert "drawdown_unknown" in json.loads(unknown.loc["t-1", "flags"]) and pd.notna(unknown.loc["t-1", "reward"])
+    db3 = _db(tmp_path / "c")
+    _candidate(db3, "t-1")
+    _trade(db3, "t-1")
+    assert pd.isna(_score(db3, penalties=Penalties(drawdown=0.5)).loc["t-1", "reward"])   # unknown: never 0
