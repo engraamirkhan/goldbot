@@ -176,7 +176,9 @@ def served_by_broker(con: sqlite3.Connection) -> dict[str, int] | None:
     from goldbot.ops.accounts import load_accounts
     from goldbot.research.self_retrain import served_counts
     try:
-        eligible = gate_eligible_arms(load_accounts(logins=False).values())
+        accounts = list(load_accounts(logins=False).values())
+        eligible = gate_eligible_arms(accounts)
+        bound = gate_eligible_arms(accounts, sr_v4_bound=True)
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return served_counts(con, eligible=eligible, specs=GATE_SPECS)
+    return served_counts(con, eligible=eligible, specs=GATE_SPECS, bound=bound)

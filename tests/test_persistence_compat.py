@@ -527,6 +527,7 @@ def test_an_older_release_loads_a_file_with_ambiguous_rows(tmp_path):
 
 def test_every_persisted_record_model_has_a_compat_case():
     """A new persisted model must add a case above (and a default that is safe when missing, AGENT_STANDARDS S12)."""
+    from goldbot.engine import sr_v4_inputs
     from goldbot.research import arm_lifecycle, arms, realised_costs, self_retrain
     from goldbot.research import daily_review as dr
     covered = {ClosedTrade, Proposal, VersionBook, PerfStats, ModelEntry, Member, ResearchPlan,
@@ -590,7 +591,10 @@ def test_every_persisted_record_model_has_a_compat_case():
                SwapReconciliation,
                # the discovery ledger's candidate_arms (ADR 0090, goldbot/research/autodisc/handoff.py):
                # tests/research/autodisc/test_discovery_nightly.py::test_a_candidate_row_a_newer_release_wrote_still_reads
-               CandidateArm}
+               CandidateArm,
+               # aux.db sr_v4_gate_decisions (sr-v4 Phase B, goldbot/engine/sr_v4_inputs.py): tests/test_sr_v4_phase_b.py::
+               # test_a_decision_row_a_newer_release_wrote_with_an_extra_field_still_reads
+               sr_v4_inputs.Decision}
     loaded = {f.model for f in _tolerant_finds() if f.model not in GENERIC_MODEL_ARGS.values()}
     assert loaded - {m.__name__ for m in covered} == set()
 
@@ -607,6 +611,8 @@ STRICT_OR_NOT_PERSISTED: dict[tuple[str, str, str], str] = {
         "strict: the SEQ-1 seed bundle whose bytes a run manifest hashes (ADR 0109 rebuild must match exactly)",
     ("goldbot/research/seq1_embed.py", "load", "EmbedArtifact"):
         "strict: a sha-checked, outcome-free SEQ-1 embedding artifact (quant R-c)",
+    ("goldbot/research/seq1_np.py", "load_pca", "PcaArtifact"):
+        "strict: the sha-checked label-free PCA of seq1-emb-v2 (the sha covers every field; a bad one turns DP off)",
     ("goldbot/research/rl_exits.py", "load", "ExitPolicy"):
         "strict: a sha-checked RL-X1 policy (the sha covers every field; never live)",
     ("goldbot/research/history_runs.py", "build_seq1", "S.Seq1Spec"):

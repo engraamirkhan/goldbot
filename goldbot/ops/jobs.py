@@ -1145,6 +1145,41 @@ def _watch_self_retrain(ctx: JobContext) -> dict[str, Any]:
         return {"error": f"{type(exc).__name__}: {exc}"[:300]}
 
 
+def sr_v4_harm(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
+    """Daily at 00:20 UTC, after the 23:10 r2 labelling (prereg rev 9 item 9; research/sr_v4_harm.py): the H-v0 harm
+    watch of (icm-probe, RBR15) enters every closed session day whose candidates are all resolved, one step per
+    candidate; M >= FIRE_THRESHOLD writes the gate's suspension (sr_v4_inputs.suspend), never a demotion. A candidate
+    the gate did not price is scored offline (`OfflineScorer`, code review M2: the decision-time vector, its cost from
+    inputs available at its decision; the account's minutes are read only if a cost is recomputed). Nothing without
+    an aux.db or without v0. A failure raises: job:sr_v4_harm goes red (a harm watch is never silently off); a v0 the
+    scorer cannot load leaves those rows unscored (counted, health sr_v4_harm WARNs on their share)."""
+    from goldbot.data.account_bars import minute_versions
+    from goldbot.db.connection import db_path
+    from goldbot.research import exploration_data as EX
+    from goldbot.research import sr_v4_harm as H
+    if not db_path(ctx.state_dir, "aux").exists():
+        return {}
+    db = Database.open(ctx.state_dir, "aux")
+    now = ctx.clock() if ctx.clock is not None else pd.Timestamp.now(tz="UTC")
+    v = H.v0_version(db)
+    offline: H.OfflineScorer | None = None
+    err: str | None = None
+    if v is not None:
+        symbol = gold_symbols(ctx.accounts).get(H.ACCOUNT, "XAUUSD")
+
+        def minutes(activation_ns: int = v[1]) -> pd.DataFrame:
+            start = pd.Timestamp(activation_ns, unit="ns", tz="UTC") - pd.Timedelta(hours=1)
+            return minute_versions(ctx.store, account_id=H.ACCOUNT, broker=H.BROKER, symbol=symbol, start=start,
+                                   end=now, as_of=now)
+        try:
+            offline = H.OfflineScorer.for_v0(db, model_version=v[0], broker=H.BROKER, minutes=minutes)
+        except ValueError as exc:
+            err = str(exc)[:300]
+            log.warning("sr_v4_harm: offline scorer unavailable (%s): unpriced rows stay unscored", err)
+    out = H.run(db, today=EX.session_day(slot), offline=offline)
+    return out | ({"offline_error": err} if err else {})
+
+
 # ---------------------------------------------------------------------------------------------- recalibration
 def recalibrate(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     """Weekly bounded recalibration (proposal P9). For every champion and challenger: the closed shadow candidates of
@@ -2278,6 +2313,12 @@ def monthly_walkforward(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                    manifests_root=Path(ctx.settings.research.models_dir) / "manifests")
 
 
+def sr_v4_cost_inputs(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
+    """sr-v4 Phase B live cost inputs (goldbot/ops/sr_v4_cost_inputs.py): next session day's slip rows + DTB3."""
+    from goldbot.ops import sr_v4_cost_inputs as C
+    return C.job(ctx, slot)
+
+
 JOBS: dict[str, Callable[[JobContext, pd.Timestamp], dict[str, Any]]] = {
     "nightly_costs": nightly_costs,
     "saturday_retrain": saturday_retrain,
@@ -2314,13 +2355,22 @@ JOBS: dict[str, Callable[[JobContext, pd.Timestamp], dict[str, Any]]] = {
     "discovery_nightly": discovery_nightly,       # ADR 0090: bounded, power-gated G2 discovery in a niced child
     "self_retrain": self_retrain,                 # owner 2026-11-24: Sunday per-arm meta-label filter retrain + gate
     "monthly_walkforward": monthly_walkforward,   # ADR 0106: monthly walk-forward refit of record, manifests, no promotion
+    "sr_v4_cost_inputs": sr_v4_cost_inputs,       # sr-v4 Phase B: slip rows + DTB3 before the roll (winter slot)
+    "sr_v4_cost_inputs_summer": sr_v4_cost_inputs,  # ... the same job in the US-summer hour (one slot skips)
+    "sr_v4_harm": sr_v4_harm,                     # prereg rev 9 (9): sr-v4 H-v0 harm watch, suspends the gate on harm
 }
 
 
-def build_scheduler(ctx: JobContext, clock: Callable[[], pd.Timestamp] | None = None) -> Scheduler:
-    sch = Scheduler(ctx.state_dir / "scheduler.json", clock=clock)
+def build_scheduler(ctx: JobContext, clock: Callable[[], pd.Timestamp] | None = None, *,
+                    heartbeat: bool = True, prune: bool = True) -> Scheduler:
+    """Every JOBS entry on its `scheduler.<name>` schedule; jobs running one function (har_days and its retry, the
+    two tick_record and calendar_archive slots) share one lock. run-job's: `heartbeat` False (Scheduler) and `prune`
+    False (only the service drops a retired job's row; another checkout's run-job never deletes the service's rows)."""
+    sch = Scheduler(ctx.state_dir / "scheduler.json", clock=clock, heartbeat=heartbeat)
     cfg = ctx.settings.scheduler
     for name, fn in JOBS.items():
-        sch.add(name, schedule_of(getattr(cfg, name)), functools.partial(fn, ctx))
-    sch.prune()                                   # a retired job (ADR 0066) leaves no job:<name> row in health
+        sch.add(name, schedule_of(getattr(cfg, name)), functools.partial(fn, ctx),
+                lock=getattr(fn, "__name__", name).lstrip("_"))
+    if prune:
+        sch.prune()                               # a retired job (ADR 0066) leaves no job:<name> row in health
     return sch

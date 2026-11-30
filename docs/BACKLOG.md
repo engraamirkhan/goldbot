@@ -160,6 +160,9 @@ today (90, 105, 142, 175, 187, 212-217, 235, 237-243, 247, 251, 252, 254, 255) w
 | 279 | Sufficiency contract covers the self-retrain live-label and history-replay cells | Data (sufficiency contract) | S | proposed: owner data-engineer; 2026-12-03 |
 | 281 | D-12-xt gate read also recomputes tau_a(tf) and the vs-gold level from the cells | Data (sr-v3 rho) | S | proposed (data-engineer; quant R3 on |
 | 282 | Power-read and Stage 0 drivers call data_sufficiency.require_power_read_rho | Data (sr-v3 rho) | S | proposed (data-engineer with the implementer; quant, re-verify of |
+| 283 | sr-v2.1 pooled money-objective filter in the weekly self-retrain (H-111) | Research (weekly self-retrain) | M | parked (NOT STARTED: quant DECLINE 2026-11-30, PD; K 0; do not build) |
+| 284 | sr-v4 offline scorer for fail-closed candidates (before H-child or any learning version serves) | Learning and retraining · BUILD | M | done |
+| 285 | sr-v4 fit-path quotes onto quote_minutes at next refit | Learning and retraining · BUILD | S | proposed |
 
 ### 1. MT5-under-Wine demo smoke test on Oracle
 Value: until a real terminal has run, no cost, fill or reconciliation number in the system is measured. Every later
@@ -1904,6 +1907,39 @@ Research job check 2026-10-16 (research director): not blocked, so it starts now
 - **279. Sufficiency contract covers the self-retrain live-label and history-replay cells.** Value: `config/data/sufficiency.yaml` and `research/data_sufficiency.py` certify only the sr-v3 history units (gold, fx10, metals, index). The two model cells that train every week have no row, so health cannot say SHORT for them: the self-retrain per-arm filter on live r2 labels, and the multi-timeframe history replay (15m/1h/2h/4h/1d/1w). Acceptance: a `units.gold_live` entry per pre-named arm (learn = admitted strategy rows from the last run's detail `counts`; requirement 430 n_eff x inputs) and a `units.gold_history_replay` entry per timeframe (Stage-0 counts from item 278). Every SHORT cell names its gap, its plan (items 277 and 278) and a date. docs/data/sufficiency.md is re-rendered. A test shows a cell with no count reads NOT STARTED, never SUFFICIENT.
 - **281. D-12-xt gate read also recomputes tau_a(tf) and the vs-gold level from the cells.** Value: `data_sufficiency.verify_inst_by_tf` (PR #525) recomputes only the per-tf day-mean rho_u,inst from the cells file. tau_a(tf), which sets lambda_a, and the D-13 vs-gold level are still read as recorded, so an edited JSON could move them unseen. Acceptance: a gate read also recomputes, from the sha256-checked cells file, (a) tau_a(tf) = max(0.01, the max of between_inst_sd.hi95 over the T2, long_gross / both_gross, raw-orientation rows of the class at the tf), and (b) the vs-gold level by the cumulative-max rule over vs_gold_agg.hi95 with the D-12 `binds_with` bucket floor. Either differing from `binding_by_tf` by more than 1e-4 raises ValueError naming the cell. Tests: a tampered tau_a and a tampered vs-gold cell are each refused, through `measured_rho(gate_read=True)` and `sr_v3.rho_inputs(freeze_sha=...)`.
 - **282. Power-read and Stage 0 drivers call data_sufficiency.require_power_read_rho.** Value: the #514 ruling made `require_power_read_rho(cfg, power)` the one entry point a Stage 0, power or gate read calls before it uses any rho, but no production code calls it (tests only). A power or Stage 0 driver can therefore read a pre-xt-v1 or unverified rho file without the guard running. Acceptance: `scripts/research/train_sr_v3.py` (Stage 0), the power-first start path (`power_first.start_or_refuse` or its driver) and the sufficiency renderer's gate rows call `require_power_read_rho` with the shipped sufficiency config and `research.power_first` before their first rho read, and refuse on its ValueError. A test per driver seeds a pre-xt-v1 rho file and shows the driver refuses before reading a label or computing power. A repo test fails if a module that calls `rho_inputs(freeze_sha=...)` or `measured_rho(gate_read=True)` does not also reach `require_power_read_rho`.
+- **283. sr-v2.1 pooled money-objective filter in the weekly self-retrain (H-111).** **Parked, NOT STARTED (quant DECLINE 2026-11-30, PD decision; K 0): do not build. Revival needs a new card meeting F1-F7 in the card's Ruling section.** Original value: the weekly job's per-arm filters starve: every pre-named arm had n_oos 0 on 11-29. Each run can also book up to 10 K, and the filter cannot abstain. One pooled filter, judged as one pair, with net R as the target, a decision-time cost offset and abstention, raises power on the same rows. The no-model leg's SE falls to about 0.04-0.06 R. It books K 1 a judged run, and it is blind on its judged rows (decided from 2026-12-01). It runs next to sr-v2, which is unchanged, so G3 route B is untouched. Acceptance: build what `docs/research/prereg-2026-11-30-sr-v2-1.md` section 10 specifies. That covers the new guarded module `goldbot/research/sr_v2_1.py`, `self_retrain.compute_broker`/`apply` passing rows and detail through, and the `jobs.self_retrain` call wrapped so a failure never touches sr-v2. Write tests T1-T20 of section 10 first, all passing, including T14 (sr-v2 decisions, K rows and models are identical with sr-v2.1 on, off or raising) and T15 (no `self_retrain_models` row; shadow scoring unchanged). Do not edit `engine/shadow_scoring.py`, `research/drift.py`, `goldbot/config.py` or `config/settings.yaml` (sr-v4 PRs #542/#555/#563 own them). The 12-06 run records `detail["sr_v2_1"]` with counts and the power line, and books K 0.
+- **284. sr-v4 offline scorer for fail-closed candidates (before H-child or any learning version serves).** Value:
+  the card's evidence rule (prereg-2026-11-29-sr-v4 §6 R5 (i)) scores v0 on every forward candidate, including those
+  where the live gate failed closed. Today the H-v0 harm watch (goldbot/research/sr_v4_harm.py, `run(offline=...)`)
+  has the hook but no scorer. A fail-closed candidate without a recorded ĝ and cost_x in `sr_v4_gate_decisions` is
+  counted as no-vector and never imputed, so a high fail-closed share thins the watch and may bias it, because missing
+  vectors cluster in fast markets. Health `sr_v4_harm` WARNs above 10 % no-vector over 20 session days.
+  Acceptance:
+  - An `offline(candidate) -> (keep, recomputed)` callable for `sr_v4_harm.run`. It builds the decision-time vector
+    from the nightly feature snapshot (`feature_snapshots.decision_features`, point in time on `available_utc`), then
+    computes ĝ with v0's `LogitModel` margin. Parity with the trainer's OOF margin must be ≤ 1e-12 on stored vectors.
+  - cost(x) from the recorded cost inputs where they exist: the slip row, DTB3 by `asof_join` on
+    `available_utc <= decision`, and v0's night_share from `sr_v4_serving_params`. Otherwise recompute with
+    `sr_v4.live_cost_x` and the inputs as of the decision; never a later value, never a default.
+  - Every offline row is flagged `recomputed`, and the harm watch reports the count per day.
+  - Wired into the daily `sr_v4_harm` job. No vector at all stays counted as no-vector, never imputed.
+  - Tests: a fail-closed candidate with a snapshot is scored and flagged; one without a snapshot stays no-vector;
+    nothing decided after the snapshot is read (lookahead test); keep at m = 0 refuses and at m = +eps keeps.
+  - Required before H-child or any sr-v4 learning version serves (prereg rev 9 item 9). Reviews: quant, code.
+  Depends on: sr-v4 Phase B gate (feat/sr-v4-phase-b-gate) and harm watch (feat/sr-v4-harm-watch).
+  Done 2026-11-30 on feat/sr-v4-phase-b-gate (code review M2): `sr_v4_harm.OfflineScorer` (KeepOf ->
+  (keep, recomputed, missing)), wired in jobs `sr_v4_harm`. The vector is exploration_obs.features when stored, else the
+  nightly snapshot with pit 'written' only (the engine does not store live vectors on the candidate row). Cost inputs
+  are read through the gate's own readers at the decision; a missing input counts `n_no_cost` (never imputed). Health
+  `sr_v4_harm` reports the n_stale / n_recomputed / n_no_cost / n_no_vector shares and WARNs above 10 % unscored.
+- **285. sr-v4 fit-path quotes onto quote_minutes at next refit.** Value: the live gate and the harm watch's offline
+  scorer read the decision quote through `sr_v4_inputs.quote_minutes` (latest minute, feed precedence, age from
+  close); the fit paths (`research/sr_v4.decision_quotes`, `research/history_rows.decision_quotes`, and the fit-time
+  `--live-costs` median) still take the last minute to become visible. They agree on single-feed history bars whose
+  availability is the close, so v0's cost(x) parity holds (quant r2 ruling); unify at the next refit (v1 / H-child),
+  not during Phase B. Acceptance: on a single-feed history frame with availability = close,
+  `sr_v4.decision_quotes` equals `decision_quote` (spread, mid) for every decision and is NaN exactly where
+  `decision_quote` raises `stale_quote`/`no_quote`/`quote_time`; any refit adopting it re-records the rows' hash.
 
 ## Needs the owner
 Only money, going live and sizing stay here (owner rule; CLAUDE.md). Everything else is decided by the program

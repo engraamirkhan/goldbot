@@ -2384,8 +2384,15 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
     applied: dict[str, Any] = {"arm": arm.arm_id, "tf": arm.tf, "style": arm.style, "stop_usd": round(stop_d, 4),
                                "propensity": round(ps.share.get(arm.arm_id, 0.0), 4)}
 
+    gated: shadow_scoring.GateVerdict | None = None
+
     def refuse(why: str) -> None:
         ps.why = why
+        if gated is not None and gated.stale is None and (gated.keep or gated.sample):
+            # prereg rev 7 (3): a kept or explore candidate a later cap refuses is logged cap_refused with its
+            # propensity (the gate's decision row) and is left out of the P4 fills
+            applied.update(cap_refused=True)
+            shadow_scoring.cap_refused(eng, ex, gated, pid, why)
         eng.decisions.append({"ts": now.isoformat(), "agent": tag, "proposal": pid,
                               "action": "exploration_refused:" + why, **applied})
 
@@ -2474,6 +2481,16 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
             eng.decisions.append({"ts": now.isoformat(), "agent": tag, "proposal": pid,
                                   "action": "exploration_dp_sample", **applied})
     gv = None if arm.spec.deep_policy else shadow_scoring.gate(eng, ex, arm, s, pid)
+    if gv is not None and gv.ghat is not None:
+        applied.update(ghat=round(gv.ghat, 6), cost_x=None if gv.cost_x is None else round(gv.cost_x, 6))
+    if gv is not None and gv.stale is not None:
+        # the sr-v4 gate (SR_V4_GATED, prereg rev 7 (2)): it cannot decide, so no entry, propensity 0, no draw, no
+        # RiskGate call; never the pre-model rule
+        applied.update(model_version=gv.model_version or None, admission_p=0.0)
+        ps.mu = 0.0
+        refuse(shadow_scoring.GATE_REFUSAL + shadow_scoring.V4_STALE + gv.stale)
+        return "refused"
+    gated = gv
     if gv is not None and gv.keep:
         # quant C1 on #536: a kept fill is "arm + filter", never the arm's edge evidence (evidence class model_kept);
         # the decision record names the model that kept it
@@ -2484,7 +2501,7 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         applied.update(meta_p=round(gv.score, 6), model_version=gv.model_version, admission_p=gv.propensity,
                        explore_u=None if gv.u is None else round(gv.u, 9))
         base = ps.mu if ps.mu is not None else PI_RANDOM
-        ps.mu = base * shadow_scoring.EXPLORE_P
+        ps.mu = base * (gv.propensity if gv.propensity is not None else shadow_scoring.EXPLORE_P)
         if not gv.sample:
             refuse(shadow_scoring.GATE_REFUSAL + gv.model_version)
             return "refused"

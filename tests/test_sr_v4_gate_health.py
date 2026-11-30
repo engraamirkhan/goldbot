@@ -1,0 +1,141 @@
+"""Health `sr_v4_gate` (goldbot/ops/checks/sr_v4_gate.py, trading-safety M1 on the Phase B branch): one test per rule.
+
+FAIL: an active or shadow sr-v4 v0 of a bound arm without its serving params or ceiling baseline (the gate refuses
+every entry). WARN: a suspension of a bound pair (reason and trigger); stale refusals above half of the pair's
+decisions on the last trading day, or no live decision that day; a bound account with model_gate off."""
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pandas as pd
+import pytest
+
+from goldbot.engine import exploration
+from goldbot.engine import sr_v4_inputs as V
+from goldbot.ops.checks import sr_v4_gate as G
+
+NOW = pd.Timestamp("2026-12-03 12:00", tz="UTC")      # Thursday session day 12-03; the last trading day 12-02
+V0 = "sr-v4-v0-icm-RBR15-abc"
+SHA = "a" * 64
+
+
+def _accounts(model_gate: bool = True, enabled: bool = True) -> dict[str, Any]:
+    return {"icm-probe": SimpleNamespace(account_id="icm-probe", broker="icm", enabled=enabled, model_gate=model_gate),
+            "icm-demo": SimpleNamespace(account_id="icm-demo", broker="icm", enabled=True, model_gate=True)}
+
+
+def _db(tmp_path: Path, *, status: str = "shadow", params: bool = True, baseline: bool = True) -> Any:
+    db = exploration.ledger_db(str(tmp_path))
+    V.ensure_schema(db)
+    with db.write() as conn:
+        conn.execute("INSERT INTO self_retrain_models (model_version, run_id, broker, arm_id, spec_version, status, "
+                     "status_reason, gate_pass, cutoff_ns, activation_ns, n_train, n_features, n_weights, model, oos, "
+                     "recorded_ns, status_ns) VALUES (?, 'sr-v4-v0', 'icm', 'RBR15', 'sr-v4', ?, 'A', 0, 0, 1, 1, 1, "
+                     "2, '{}', '{}', 0, 0)", (V0, status))
+        if params:
+            conn.execute("INSERT INTO sr_v4_serving_params VALUES (?, 0.5, ?, ?, ?, 0)", (V0, SHA, SHA, SHA))
+        if baseline:
+            conn.execute("INSERT INTO sr_v4_ceiling_baseline VALUES (?, 0.0, ?, 0)", (V0, SHA))
+    return db
+
+
+def _decide(db: Any, day: str, outcomes: list[str]) -> None:
+    t0 = pd.Timestamp(day, tz="UTC") + pd.Timedelta(hours=8)
+    for i, o in enumerate(outcomes):
+        V.record(db, V.Decision(candidate_id=f"{day}-{i}", account="icm-probe", arm="RBR15", model_version=V0,
+                                decision_ns=int((t0 + pd.Timedelta(minutes=15 * i)).value), outcome=o,  # type: ignore[arg-type]
+                                keep=o == "kept", propensity=1.0 if o == "kept" else 0.1 if o != "stale" else 0.0))
+
+
+def _check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, accounts: dict[str, Any] | None = None) -> Any:
+    from goldbot.ops import accounts as ACC
+    monkeypatch.setattr(ACC, "load_accounts", lambda *a, **k: accounts if accounts is not None else _accounts())
+    ctx: Any = SimpleNamespace(state_dir=tmp_path, now=NOW)
+    return G.check_sr_v4_gate(ctx)
+
+
+def test_ok_with_serving_params_baseline_and_a_live_day(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    _decide(db, "2026-12-02", ["rejected", "kept", "stale"])
+    c = _check(tmp_path, monkeypatch)
+    assert c is not None and c.status == "ok", c
+
+
+@pytest.mark.parametrize(("status", "params", "baseline", "missing"),
+                         [("shadow", False, True, "serving_params"), ("active", True, False, "ceiling_baseline")])
+def test_fail_when_a_served_v0_of_a_bound_arm_lacks_serving_params_or_its_ceiling_baseline(
+        tmp_path, monkeypatch, status, params, baseline, missing):
+    db = _db(tmp_path, status=status, params=params, baseline=baseline)
+    _decide(db, "2026-12-02", ["rejected"])
+    c = _check(tmp_path, monkeypatch)
+    assert c is not None and c.status == "fail" and missing in c.reason and V0 in c.reason
+
+
+def test_a_demoted_v0_needs_no_serving_params(tmp_path, monkeypatch):
+    db = _db(tmp_path, status="demoted", params=False, baseline=False)
+    _decide(db, "2026-12-02", ["rejected"])
+    c = _check(tmp_path, monkeypatch)
+    assert c is not None and c.status == "ok"
+
+
+def test_warn_while_a_bound_pair_is_suspended_with_reason_and_trigger(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    _decide(db, "2026-12-02", ["stale"] * 1 + ["rejected"] * 3)
+    V.suspend(db, account="icm-probe", arm="RBR15", model_version=V0, reason="keep_rate_ceiling",
+              trigger="K5: kept 0.2 of the last 50")
+    c = _check(tmp_path, monkeypatch)
+    assert c is not None and c.status == "warn"
+    assert "suspended" in c.reason and "keep_rate_ceiling" in c.reason and "K5: kept 0.2" in c.reason
+
+
+@pytest.mark.parametrize(("outcomes", "warns"), [(["stale"] * 2 + ["rejected"] * 2, False),
+                                                 (["stale"] * 3 + ["rejected"] * 2, True)])
+def test_warn_when_stale_refusals_are_over_half_of_the_last_trading_days_decisions(tmp_path, monkeypatch, outcomes,
+                                                                                   warns):
+    db = _db(tmp_path)
+    _decide(db, "2026-12-02", outcomes)
+    c = _check(tmp_path, monkeypatch)
+    assert c is not None and (c.status == "warn") is warns and ("stale refusals" in c.reason) is warns
+
+
+def test_warn_when_the_last_trading_day_had_no_live_decision(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    _decide(db, "2026-12-01", ["rejected"])                     # the gate is live; nothing on Wednesday 12-02
+    c = _check(tmp_path, monkeypatch)
+    assert c is not None and c.status == "warn" and "no live decision" in c.reason and "2026-12-02" in c.reason
+
+
+def test_the_last_trading_day_skips_the_weekend(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    _decide(db, "2026-12-04", ["kept"])                         # Friday
+    from goldbot.ops import accounts as ACC
+    monkeypatch.setattr(ACC, "load_accounts", lambda *a, **k: _accounts())
+    ctx: Any = SimpleNamespace(state_dir=tmp_path, now=pd.Timestamp("2026-12-07 12:00", tz="UTC"))   # Monday
+    c = G.check_sr_v4_gate(ctx)
+    assert c is not None and c.status == "ok", c
+
+
+def test_no_day_rule_before_the_gate_ever_decided(tmp_path, monkeypatch):
+    _db(tmp_path)
+    c = _check(tmp_path, monkeypatch)
+    assert c is not None and c.status == "ok" and "no decision yet" in c.reason
+
+
+@pytest.mark.parametrize("accounts", [_accounts(model_gate=False), {"icm-demo": _accounts()["icm-demo"]}])
+def test_warn_when_a_bound_account_has_model_gate_off_or_is_not_configured(tmp_path, monkeypatch, accounts):
+    db = _db(tmp_path)
+    _decide(db, "2026-12-02", ["kept"])
+    c = _check(tmp_path, monkeypatch, accounts)
+    assert c is not None and c.status == "warn" and "icm-probe" in c.reason and "model_gate" in c.reason
+
+
+def test_absent_without_an_aux_db(tmp_path):
+    ctx: Any = SimpleNamespace(state_dir=tmp_path, now=NOW)
+    assert not G._brain(ctx)
+
+
+def test_the_check_is_registered():
+    from goldbot.ops import health
+    assert "check_sr_v4_gate" in health.__all__

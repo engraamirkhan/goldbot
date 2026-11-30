@@ -374,6 +374,16 @@ class SchedulerSettings(_Section):
     # 1st, window ending 00:00 UTC that day; after journal_compact (03:40) and before the 06:05-07:15 morning jobs, clear
     # of the 01:00-04:05 discovery window. Writes run manifests, never promotes. Late by up to 20 h still runs that day
     monthly_walkforward: ScheduleSettings = ScheduleSettings(kind="monthly", at="04:30", day=1, max_late_hours=20)
+    # sr-v4 Phase B (goldbot/ops/sr_v4_cost_inputs.py): the next session day's slip rows + DTB3, written in the hour
+    # before the 17:00 New York roll (21:00-22:00 UTC in winter, 20:00-21:00 in US summer; each slot writes only inside
+    # its window). Sun-Thu (Friday's next session day is Monday, written Sunday); ahead of tick_record at 21:10
+    sr_v4_cost_inputs: ScheduleSettings = ScheduleSettings(kind="daily", at="21:05", weekdays=[0, 1, 2, 3, 6],
+                                                           max_late_hours=0.9)
+    sr_v4_cost_inputs_summer: ScheduleSettings = ScheduleSettings(kind="daily", at="20:05", weekdays=[0, 1, 2, 3, 6],
+                                                                  max_late_hours=0.9)
+    # prereg-2026-11-29 sr-v4 rev 9 item (9) (goldbot/research/sr_v4_harm.py): the H-v0 harm watch after the 23:10 r2
+    # labelling, clear of the 01:00-04:05 discovery window
+    sr_v4_harm: ScheduleSettings = ScheduleSettings(kind="daily", at="00:20", max_late_hours=20)
 
 
 class BackupSettings(_Section):
@@ -658,6 +668,95 @@ class SelfRetrainSettings(_Section):
     # scores each gold exploration candidate of its arm off the tick, logged on the candidate; never gates (no
     # decision reads a score). Off: nothing is scored and health model_influence WARNs at 0 % scored
     shadow_score: bool = True
+
+
+SR_V4_CARD = "docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md"
+# the sr-v4 card's section 10 values that DEFINE the model: "a change is a new SPEC_VERSION and new K". Any other value
+# fails at load (no tightening exists for them: fewer columns or another embargo is another hypothesis)
+SR_V4_FROZEN: dict[str, Any] = {
+    # Z1P dropped at 0 K (quant ruling (1) on #542, comment 7256401145: vol-match rel diff 0.257 > 0.25): K 8
+    "capacity": {"Z2P": 7, "Z9D": 6, "Z10D": 6, "Z5P": 6, "Z3D": 5, "S1B": 5, "S1A": 3, "RBR15": 2},
+    "embargo_days": {"Z5P": 1, "S1A": 2, "Z9D": 3, "Z10D": 3, "Z3D": 3, "Z2P": 4, "S1B": 4, "RBR15": 5},
+    "oof_years": (2014, 2015, 2016, 2017),
+    "lambda_rows": 540.0,
+    "riley_per_param": 430.0,
+    "rho_u_day": {"1m": 0.25, "5m": 0.25, "15m": 0.447},
+    "clip_r": 10.0,
+    "live_upweight_half_life_weeks": 13.0,
+    # rev 4 (quant H1/M1 on #542): VOL_MATCH k(t) = median ATR14 of the arm's decision bars over the prior 60 sessions
+    # / L_REF[tf], ATR-stop arms k = 1; HARMFUL_COSTS at history costs and at the arm's live median cost(x)
+    "vol_match_sessions": 60,
+    "vol_match_atr_period": 14,
+    # ruling (2) on #542: k is computed for every arm; a structural (box/ATR) stop is not multiplied, every dollar
+    # quantity is (costs, stop bands, clip edges)
+    "vol_match_structural_stop_arms": ("RBR15",),
+    "harmful_costs": ("history", "live_median"),
+}
+
+
+# sr-v4 Phase B: the (account, arm) pairs the sr-v4 gate binds (prereg rev 7 (1): "sr-v4 gates only (icm-probe, RBR15)
+# via SR_V4_GATED"; option A: RBR15 itself, K stays 8, no RBR15V4 row). Static, in code: rollback is removing the pair
+# (and its account from research.self_retrain_v4.gated_accounts, which must name exactly these accounts) and restarting
+# the engine, manual and recorded. Here rather than in the engine so the settings validator reads it on the MT5 bridge
+# too; engine/shadow_scoring re-exports it
+SR_V4_GATED: frozenset[tuple[str, str]] = frozenset({("icm-probe", "RBR15")})
+
+
+class SelfRetrainV4Settings(_Section):
+    """sr-v4, per-arm entry filters trained on history replay and served on demo (goldbot/research/sr_v4.py; card
+    docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md rev 3, section 10 "Frozen constants (a change is a
+    new SPEC_VERSION and new K)"; card section 1: "new settings block `research.self_retrain_v4` holding the constants
+    in section 10, with tighten-only validators"). The model-defining values (SR_V4_FROZEN) fail at load unless they are
+    the card's; the serving, harm and promotion thresholds may only tighten (less explore, earlier rollback, a
+    stricter promotion). There is no keep threshold and no calibration map to set (card Q4: "none may be added")."""
+    spec_version: Literal["sr-v4"] = "sr-v4"
+    capacity: dict[str, int] = Field(default_factory=lambda: dict(SR_V4_FROZEN["capacity"]))   # c per arm (R3)
+    embargo_days: dict[str, int] = Field(default_factory=lambda: dict(SR_V4_FROZEN["embargo_days"]))
+    oof_years: tuple[int, ...] = SR_V4_FROZEN["oof_years"]
+    lambda_rows: float = SR_V4_FROZEN["lambda_rows"]             # ridge prior, effective rows (sr-v3 ruling 2)
+    riley_per_param: float = SR_V4_FROZEN["riley_per_param"]     # house Riley rule (reported, c is frozen)
+    rho_u_day: dict[str, float] = Field(default_factory=lambda: dict(SR_V4_FROZEN["rho_u_day"]))   # D-12-xt (R3)
+    clip_r: float = SR_V4_FROZEN["clip_r"]
+    live_upweight_half_life_weeks: float = SR_V4_FROZEN["live_upweight_half_life_weeks"]
+    vol_match_sessions: int = SR_V4_FROZEN["vol_match_sessions"]               # rev 4 VOL_MATCH
+    vol_match_atr_period: int = SR_V4_FROZEN["vol_match_atr_period"]
+    vol_match_structural_stop_arms: tuple[str, ...] = SR_V4_FROZEN["vol_match_structural_stop_arms"]
+    harmful_costs: tuple[str, ...] = SR_V4_FROZEN["harmful_costs"]            # rev 4 HARMFUL_COSTS
+    sensitivity_selected: Literal[False] = False      # rev 4 SENSITIVITY: the literal-$ rows are never selected
+    explore_p: float = Field(0.10, ge=0, le=0.10)                # tighten: a smaller explore share
+    alpha_harm: float = Field(0.05, ge=0.05, lt=1)               # tighten: an earlier rollback on demo money
+    q_ebh: float = Field(0.10, gt=0, le=0.10)                    # tighten: a stricter promotion
+    min_edge_r: float = Field(0.05, ge=0.05)
+    min_fwd_days: int = Field(30, ge=30)
+    min_fwd_candidates: int = Field(200, ge=200)
+    min_fwd_kept: int = Field(100, ge=100)
+    min_fwd_kept_days: int = Field(10, ge=10)
+    min_fwd_control: int = Field(50, ge=50)
+    boot: int = Field(10_000, ge=10_000)
+    mean_block_days: Literal[5] = 5
+    seed: Literal[20261129] = 20261129
+    futility_date: date = Field(date(2027, 6, 30), le=date(2027, 6, 30))
+    # Phase B (signed design 2026-11-30): the accounts whose sr-v4 gate is live; the cost-input writer and health
+    # cost_feed_stale cover the brokers of the ENABLED ones only (goldbot/ops/sr_v4_cost_inputs.py). Must name exactly
+    # the accounts of SR_V4_GATED (above the class), else load fails (code review L3)
+    gated_accounts: tuple[str, ...] = ("icm-probe",)
+
+    @model_validator(mode="after")
+    def _card_frozen(self) -> SelfRetrainV4Settings:
+        bad = [k for k, v in SR_V4_FROZEN.items() if getattr(self, k) != v]
+        if bad:
+            raise ValueError(f"research.self_retrain_v4 {bad}: frozen by {SR_V4_CARD} section 10 (a change is a new "
+                             "SPEC_VERSION and new K, never a setting)")
+        return self
+
+    @model_validator(mode="after")
+    def _gated_accounts_are_the_bound_pairs(self) -> SelfRetrainV4Settings:
+        """gated_accounts == {account for account, _ in SR_V4_GATED}: the cost inputs cover exactly the gate's pairs."""
+        want = {a for a, _ in SR_V4_GATED}
+        if set(self.gated_accounts) != want or len(set(self.gated_accounts)) != len(self.gated_accounts):
+            raise ValueError(f"research.self_retrain_v4.gated_accounts {list(self.gated_accounts)} must be the accounts "
+                             f"of the engine's SR_V4_GATED {sorted(want)} (goldbot/config.py)")
+        return self
 
 
 class ArmLifecycleSettings(_Section):
@@ -1032,6 +1131,7 @@ class ResearchSettings(_Section):
     specialist_retrain: bool = False
     exploration: ExplorationLearnSettings = Field(default_factory=ExplorationLearnSettings)
     self_retrain: SelfRetrainSettings = Field(default_factory=SelfRetrainSettings)
+    self_retrain_v4: SelfRetrainV4Settings = Field(default_factory=SelfRetrainV4Settings)   # sr-v4 card section 10
     # H-27 lot-fit overlay (research/lot_fit.py, opt-in): the account the research sizes trades for
     lot_fit_equity: float = Field(1000.0, gt=0)          # account currency
     lot_fit_acct_per_usd: float = Field(0.75, gt=0)      # account currency per USD (GBP at GBPUSD ~1.33)

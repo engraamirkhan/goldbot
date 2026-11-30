@@ -368,11 +368,14 @@ def load_jobs(conn: sqlite3.Connection) -> dict[str, str]:
 
 
 def save_jobs(conn: sqlite3.Connection, jobs: dict[str, str], heartbeat_ns: int | None = None,
-              status: str | None = None) -> None:
-    """Job states, plus the heartbeat with the whole status document (`status`, the scheduler.json shape)."""
+              status: str | None = None, *, beat: bool = True) -> None:
+    """Job states, plus the heartbeat with the whole status document (`status`, the scheduler.json shape); `beat`
+    False (a run-job, not the service): the job states only, so a CLI run never reads as a live scheduler."""
     for name, body in jobs.items():
         conn.execute("INSERT INTO scheduler_jobs (name, body) VALUES (?, ?) "
                      "ON CONFLICT(name) DO UPDATE SET body = excluded.body", (name, body))
+    if not beat:
+        return
     conn.execute("INSERT INTO scheduler_heartbeat (id, ts_ns, body) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE "
                  "SET ts_ns = excluded.ts_ns, body = excluded.body",
                  (heartbeat_ns or now_ns(), status or json.dumps({"jobs": {}})))

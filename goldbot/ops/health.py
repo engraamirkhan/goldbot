@@ -231,8 +231,15 @@ from goldbot.ops.checks.services import (
     check_schema_skew,
     check_service_schema_skew,
 )
+from goldbot.ops.checks.sr_v4_gate import (
+    check_sr_v4_gate,  # sr-v4 Phase B gate fail-closed causes (registers it)
+)
+from goldbot.ops.checks.sr_v4_harm import (
+    check_sr_v4_harm,  # sr-v4 rev 9 (9) harm watch envelope (registers it)
+)
 from goldbot.ops.limits_job import check_limits_controller
 from goldbot.ops.observe import check_observe
+from goldbot.ops.sr_v4_cost_inputs import check_cost_feed_stale  # sr-v4 Phase B cost inputs (registers it)
 from goldbot.ops.swap_reconcile import check_swap_reconcile
 
 # the public surface: every name this module exposed before the checks moved to goldbot/ops/checks/ (callers and
@@ -387,6 +394,9 @@ __all__ = [
     "check_limits_controller",
     "check_long_history",
     "check_self_retrain",
+    "check_cost_feed_stale",
+    "check_sr_v4_harm",
+    "check_sr_v4_gate",
     "check_learning_liveness",
     "check_model_influence",
     "check_stop_coverage",

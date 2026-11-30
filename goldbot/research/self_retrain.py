@@ -202,6 +202,18 @@ class LogitModel(FrozenRecord):
         z = (m - np.asarray(self.means)) / np.asarray(self.scales)
         return float((1.0 / (1.0 + np.exp(-(z @ np.asarray(self.coef) + self.intercept))))[0])
 
+    def margin_row(self, x: np.ndarray) -> float:
+        """The linear predictor of one `design_row` vector, z·coef + intercept, with `score_row`'s operations (so
+        `score_row` is σ of it). For an sr-v4 export (`sr_v4.export`) it is ĝ, the trainer's
+        `OffsetModel.predict_gross`: the Phase B gate keeps on ĝ − cost(x), never on logit(σ(ĝ)) (signed design
+        2026-11-30)."""
+        if self.inputs != INPUTS:
+            raise ValueError("margin_row needs a model on the frozen INPUTS")
+        m = x.reshape(1, -1)
+        m = np.where(np.isfinite(m), m, np.asarray(self.medians))
+        z = (m - np.asarray(self.means)) / np.asarray(self.scales)
+        return float((z @ np.asarray(self.coef) + self.intercept)[0])
+
     def keep(self, X: pd.DataFrame) -> np.ndarray:
         return self.score(X) >= self.tau
 
@@ -688,6 +700,10 @@ def watch_served(db: Database, *, specs: Collection[str], min_forward: int = MIN
                               "ORDER BY broker, arm_id, model_version").fetchall()
     out: dict[str, dict[str, Any]] = {}
     for version, broker, arm, status, spec, body, oos in models:
+        if spec == "sr-v4":
+            # rev 7 (9): "watch_served never reads sr-v4". Its harm watch is H-v0 (an empirical-Bernstein sequence on
+            # the recorded cost inputs), which suspends the gate (sr_v4_gate_suspended) and never demotes v0
+            continue
         if spec not in specs:
             continue
         v = str(version)
@@ -747,11 +763,14 @@ def watch_served(db: Database, *, specs: Collection[str], min_forward: int = MIN
 
 
 def served_counts(conn: sqlite3.Connection, *, eligible: Mapping[str, Collection[str]],
-                  specs: Collection[str]) -> dict[str, int]:
-    """Per broker of `eligible` (`shadow_scoring.gate_eligible_arms`), the active or shadow filters that can reach a
-    decision: a spec in `specs` that `shadow_scoring.may_gate` accepts, on a gate-eligible arm (quant C3 on #536: an
-    OOS-harmful, unparsable or ineligible-arm filter serves nothing, and one broker never masks another). Read-only."""
-    from goldbot.engine.shadow_scoring import may_gate
+                  specs: Collection[str], bound: Mapping[str, Collection[str]] | None = None) -> dict[str, int]:
+    """Per broker of `eligible` (`shadow_scoring.gate_eligible_arms`, the generic gate's arms: SR_V4_GATED pairs left
+    out), the active or shadow filters that can reach a decision: a spec in `specs` that `shadow_scoring.may_gate`
+    accepts, on a gate-eligible arm (quant C3 on #536: an OOS-harmful, unparsable or ineligible-arm filter serves
+    nothing, and one broker never masks another). `bound` (`gate_eligible_arms(..., sr_v4_bound=True)`): an sr-v4
+    filter of a bound arm serves through `v4_gate` and counts; an sr-v2 filter of an arm only a bound pair can enter
+    does not (prereg rev 7 (1)). Read-only."""
+    from goldbot.engine.shadow_scoring import SR_V4, may_gate
     out = {str(b): 0 for b in eligible}
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'self_retrain_models'").fetchone() \
             is None:
@@ -759,7 +778,11 @@ def served_counts(conn: sqlite3.Connection, *, eligible: Mapping[str, Collection
     for broker, arm, spec, oos in conn.execute("SELECT broker, arm_id, spec_version, oos FROM self_retrain_models "
                                                "WHERE status IN ('active', 'shadow')"):
         b = str(broker)
-        if b in out and str(arm) in eligible[b] and str(spec) in specs and may_gate(str(spec), oos_edge(oos)):
+        if b not in out:
+            continue
+        if str(arm) in eligible[b] and str(spec) in specs and may_gate(str(spec), oos_edge(oos)):
+            out[b] += 1
+        elif bound is not None and str(spec) == SR_V4 and SR_V4 in specs and str(arm) in bound.get(b, ()):
             out[b] += 1
     return out
 
@@ -808,7 +831,8 @@ def read_arms(rows: pd.DataFrame, *, named_controls: Mapping[str, str], rules: M
         strat.loc[hist, "arm_id"] = strat.loc[hist, "arm_id"].astype(str).map(HISTORY_OF)
         for new, d in strat[hist].groupby("arm_id")["decision_utc"]:
             last_hist[str(new)] = pd.Timestamp(d.max()) + pd.Timedelta(microseconds=1)
-    strat = strat[[str(a) in PRENAMED or not strategy_excluded(str(a), rules) for a in strat["arm_id"]]]
+    keep = [str(a) in PRENAMED or not strategy_excluded(str(a), rules) for a in strat["arm_id"]]
+    strat = strat[pd.Series(keep, index=strat.index, dtype=bool)]   # a mask: an empty list would select 0 columns
     out: dict[str, dict[str, Any]] = {}
     for arm_id, ar in strat.groupby("arm_id"):
         arm = str(arm_id)
