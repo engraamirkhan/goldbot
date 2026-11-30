@@ -123,3 +123,22 @@ def test_a_weekend_hold_the_row_does_not_show_stays_a_refusal(tmp_path):
     _replay(db, "wh", 0.1)
     got = _score(db, arm_facts=FACTS)
     assert got.loc["wh", "action"] == "refused" and got.loc["wh", "reward"] == pytest.approx(-0.02)
+
+
+# ------------------------------------------------------------------------------------------- conditions (quant round 2)
+@pytest.mark.parametrize("stop", [3.0, 5.9, 6.0, 6.1, 9.0])
+def test_logged_d_cap_is_the_gates_max_stop_distance_at_decision(tmp_path, stop):
+    """The d_cap a decision logs is `RiskGate.max_stop_distance` at the decision; the reward's mask must agree with
+    the gate: a stop above it is refused for its stop (`stop_above_cap`), one at or below it never is."""
+    from goldbot.risk import RiskLimits
+    from goldbot.risk.gate import RiskGate
+    from tests.test_dp_serving_guarantees import NOW as GATE_NOW
+    from tests.test_dp_serving_guarantees import _intent, _state
+    st = _state(equity=1_000, balance_closed_hwm=1_000, day_start_equity=1_000, week_start_equity=1_000)
+    gate = RiskGate(RiskLimits(probe_only=True, demo_unlimited=True, risk_per_trade=0.005))
+    intent = _intent(tmp_path, atr_usd=stop, deep_policy=True)
+    d_cap = gate.max_stop_distance(intent, st)
+    assert d_cap == pytest.approx(6.0)
+    refused_for_stop = "stop_above_cap" in gate.check(intent, st, GATE_NOW).reasons
+    masked = rl_reward.feasibility_mask(stop_dist=stop, d_cap=d_cap, min_lot=None, lot_cap=None) == "stop_above_cap"
+    assert refused_for_stop == masked == (stop > 6.0)
