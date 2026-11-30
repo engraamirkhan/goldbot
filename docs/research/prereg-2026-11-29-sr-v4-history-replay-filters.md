@@ -5,8 +5,34 @@ only data behind it are outcome-blind: the history-replay candidate counts of PR
 counts and timestamps only) and the live strategy-row count (274) from quant comment 7252622203 on PR #533 (C6). Every
 n_eff, capacity and power figure below was computed from decision and horizon timestamps only. No label was read.
 
-**Status: pre-registered, rev 6 (0 K text amendment; rev 5 signed on #557,** rev 4 on #545, rev 3 on #537). Real
+**Status: pre-registered, rev 9 (0 K harm-watch threshold amendment; rev 8 0 K harm-watch amendment; rev 7 0 K serving-only amendment; rev 6 0 K text amendment; rev 5 signed on #557,** rev 4 on #545, rev 3 on #537). Real
 money is untouched (section 8). It books **K 8** at fit time (section 9, rev 6), inside the 2026Q4 budget (ADR 0073).
+
+**Revision 9 (2026-11-30, quant ruling: the rev 8 item (9) spec passes power in every cell but fails false alarms at ICC 0.03 @ Poisson 22/day (real-OOF bootstrap 0.0512, CP upper 0.0557; t3 0.0573, CP upper 0.0620; rev 8 failure recorded, not rewritten); threshold selected from a fixed grid on null sims; label-blind, 0 K, docs only, fixed before the selecting run).** Quant text verbatim:
+
+> (9) Harm watch (rev 9; supersedes rev 8 item 9, label-blind: no forward label read; changes only the fire threshold and adds an envelope guard). The process, its inputs, the ordering, clipping and λ/μ/σ̂ recursions are exactly rev 8 item 9 (per-row predictable plug-in empirical-Bernstein e-process on X_s = clip(d_s, ±10R)/10, ξ_s = −X_s, λ cap 1/2). Fire when M_s ≥ c* after any row, where c* is the smallest value in {20, 25, 30, 40} for which the acceptance sims below pass in every cell; c* is fixed in code before Phase B starts and recorded in this file with the sim log hash. Validity statement: because a session-day random effect breaks the per-row conditional null within a day, Ville's inequality is not claimed; the false-alarm rate is claimed ≤ 0.05 only within the simulated dependence envelope (day ICC ≤ 0.075 at Poisson 5/day; ICC ≤ 0.03 at Poisson ≤ 22/day). Acceptance sims: as rev 8 (10,000 reps, seed 20261129, 750 days, sources real-OOF stationary block bootstrap mean block 5, synthetic, t3 σ 1.2 clip 10; variants none, ICC 0.075 @ Poisson 5/day, ICC 0.03 @ Poisson 22/day), all thresholds evaluated on the same paths. Pass, per cell, at c*: false-alarm Clopper-Pearson 95% upper ≤ 0.055 at δ = 0; power ≥ 0.80 of firing by 1,750 candidates at δ = −0.15R and by 600 at δ = −0.30R. Reported, not gating: ICC 0.045 @ 22/day and Poisson 2/day (none, ICC 0.075). Envelope guard: if the trailing 20-session-day mean candidate rate exceeds 22/day, the watch writes one persisted harm_watch_out_of_envelope row per breach episode and alerts the program-director; it keeps scoring and does not suspend on that basis alone, and the FA claim is void for rows entered during the breach. If no c in the grid passes every cell, Phase B stays blocked; no further amendment of the threshold axis. Rejected (info only): day-mean steps at λ cap 1/2 or 0.9 (power 0.10–0.13 / 0.69–0.20); day-sum steps with scale 10·n_d (identical to day mean); per-day row cap (power fails at 22/day); dropping the 22/day variant (post-hoc reading-rule change). Only v0 serves in Phase B; H-child is required before any learning version serves. 0 K.
+
+**c\* (rev 9): 25.** Selected 2026-11-30 by the rev 9 rule on null + power sims (10,000 reps, seed 20261129; all thresholds on the same paths): c = 20 FAIL (FA only: real-OOF ICC 0.03 @ 22/day CP upper 0.0557, t3 0.0620), c = 25 PASS in all 9 gating cells (worst FA CP upper 0.0478, t3 ICC 0.03 @ 22/day; worst power 0.9441 by 1,750 at −0.15 R and 0.9855 by 600 at −0.30 R), 30 and 40 PASS. Info only: ICC 0.045 @ 22/day exceeds α at c* (FA 0.052–0.070; outside the envelope, which is bounded by the measured OOF ICC upper 0.029; the rate guard does not detect ICC, so the FA claim assumes day ICC ≤ 0.03 at ≥ 22/day); Poisson 2/day FA ≤ 0.0044. Sim log `full-10k-rev9.txt` sha256 `f47e3e1961f938b989e15e21c8c397d5f2d63d69a008e399f982962defbb2ca7` (kept outside the repo; pinned in `goldbot/research/sr_v4_harm.py` `SIM_LOG_SHA256`).
+
+**Revision 8 (2026-11-30, quant ruling on #572: the rev 7 item (9) H-v0 spec fails its own power gate; per-row harm watch; label-blind, 0 K, docs only, merged before Phase B serves; item (9) superseded by rev 9).** Quant text verbatim:
+
+> (9) Harm watch (rev 8; supersedes rev 7 item 9, label-blind: no forward label read). watch_served never reads sr-v4. H-v0: d = (keep_v0 − 1) × clip(net, ±10R) per resolved candidate (rows without a vector are counted, never imputed; void/quarantined rows are excluded and counted; recomputed costs are flagged). Step unit = one candidate. A session day enters only when every one of its candidates is resolved, days enter in order, and a day's rows enter atomically in (decision_utc, candidate_id) order. Per row s: X_s = d_s/10 in [−1, 1], ξ_s = −X_s; predictable plug-in empirical-Bernstein e-process (Waudby-Smith & Ramdas 2024), M_s = Π exp(λ_s ξ_s − ψ_E(λ_s)(ξ_s − μ_{s−1})²), ψ_E(λ) = −log(1−λ) − λ, λ_s = min(sqrt(2 log(1/α)/(σ̂²_{s−1} s log(1+s))), 1/2), μ_s = min(0, Σξ/(s+1)), σ̂²_s = (1 + Σ(ξ_i − μ_i)²)/(s+1), α = 0.05. Fire when M_s ≥ 20 after any row (the day record stores max log M over its rows); a trigger writes one persisted gate_suspended row; v0 is never demoted and keeps scoring. H0 is the conditional null E[ξ_s | earlier rows] ≤ 0. Acceptance sims (10,000 reps, seed 20261129, 750 days, horizon cut at the criterion's candidate count): sources (i) stationary block bootstrap (mean block 5 rows) of centred RBR15 OOF d, (ii) synthetic d, (iii) t3 (σ 1.2, clip 10); arrivals Poisson 5/day; dependence variants: none, a day random effect with ICC 0.075 at 5/day (DEFF 1.3), and ICC 0.03 at Poisson 22/day (DEFF ≈ 1.63, the measured OOF upper bound). Pass: every variant has a false-alarm rate with Clopper-Pearson 95% upper ≤ 0.055 at δ = 0; every variant has power ≥ 0.80 of firing by 1,750 candidates at δ = −0.15R and by 600 at δ = −0.30R. Any failure blocks Phase B; no further amendment without a new label-blind revision. Considered and rejected (info only, 2k reps, nothing adopted): daily X = D/(10n) at λ cap 1/2 (failed power: 0.10–0.13 / 0.00), at cap 0.9 (0.69 / 0.20); daily clip ±3R (0.97 / 0.99, rejected: truncates the dropped-winner tail, the harm this watch targets); per-row clip ±3R (same reason). Only v0 serves in Phase B; H-child is required before any learning version serves. 0 K.
+>
+> Measured on RBR15 OOF (2014-17, 19,814 rows, 898 days, 22.1 rows/day): ICC 0.023 (bootstrap upper 0.029), DEFF 1.48 (upper 1.62), within-day lag-1 corr 0.046.
+
+**Revision 7 (2026-11-30, quant ruling with trading-safety co-sign on the sr-v4 Phase B design; label-blind, 0 K, docs only, merged before Phase B serves; item (9) superseded by rev 8).** Quant text verbatim:
+
+> Revision 7 (0 K, serving only; changes no fit, keep rule, evidence population, family or reading rule). §6's premise is corrected: when this card was written, RBR15 was not "no entry on any account". ADR 0095 (prereg-amendment-2026-11-24-demo-learning-cohort.md) had returned it to control_mode: broker on icm-probe from 2026-11-24. Phase B therefore gates RBR15 itself on icm-probe, as a cohort member. No RBR15V4 row is created.
+> (1) Exclusive filter: on RBR15 the gate reads only sr-v4 models (v0, or a learning version that passed the pre-serve check). sr-v2 models of RBR15 may be scored but never gate and are never the gate's primary. GATE_SPECS = {sr-v2, sr-v4}. sr-v4 gates only (icm-probe, RBR15) via SR_V4_GATED. ADR 0111 sr-v2 gating of other arms is unchanged.
+> (2) Keep rule ĝ − cost(x) > 0 with the live cost(x) of §2. Fail closed as §6 states (missing, stale or refused model, missing vector, missing or stale cost input, suspension: no entry, model_gate:stale), never the pre-model rule.
+> (3) Explore and propensity follow §6 and R5. The ADR 0095 cohort caps apply after the gate. A kept or explore candidate that a cap refuses is logged cap_refused with its propensity and is left out of the P4 fills.
+> (4) In §7, "forward replay-only candidates" reads, for RBR15: "every forward candidate of RBR15's row decided after v0's activation, taken or not, labelled by the r2 replay".
+> (5) The icm-demo step of Phase B lapses, because RBR15 does not trade there. Phase B on RBR15 ends when the cohort drops RBR15 (2027-01-15 or earlier). The forward read continues on replay labels. The cohort's 2027-01-15 read is unchanged; its RBR15 cells are expected to stay below 30 fills and unread.
+> (6) The RBR* end_utc of 2026-12-31 must be renewed byte-identical (Q7) before that date, or RBR15's forward evidence stops.
+> (7) For an arm exempt from the keep-rate floor, both breaker clauses are replaced by a ceiling: kept share over the trailing 50 candidates > max(10 × v0's 2017 keep share, 0.10) fails closed (K5). Label-free, 0 K.
+> (8) Live cost inputs at serve time. Per-leg slippage comes from an append-only sr_v4_live_slip row for the decision's session day (computed with replay_costs_v2(before=session_start), computed_utc ≤ decision); DTB3 comes by asof_join on available_utc ≤ decision, and is stale when its value_date is more than 7 days before session start; v0's night_share comes from an insert-only sidecar equal to the fit record. A missing or stale input fails closed (§6). Every scored candidate records its cost inputs, and the forward read and harm tests use the recorded values (a recomputation is flagged). 0 K.
+> (9) Harm watch: watch_served never reads sr-v4. H-v0 per §6 with the operational spec in the Phase B brief (empirical-Bernstein supermartingale, α 0.05, fire at M_t ≥ 20; sims FA ≤ 0.05, power ≥80 % within 1,750 candidates at −0.15 R and 600 at −0.30 R). A trigger writes a persisted gate_suspended row; v0 is never demoted and keeps scoring. Only v0 serves in Phase B; H-child is required before any learning version serves. 0 K.
+> Expected effect (state honestly): v0 keeps ~0; RBR15 entries on icm-probe fall to the 10 % explore sample; Phase B proves plumbing, P1 likely unreachable, K3 futility 2027-06-30 is the expected end. Never report it as "the model is trading".
 
 **Revision 6 (2026-11-30, evaluator blocker on booking K; quant rulings 1 and 2 on #542, PR comment 7256401145;
 0 K, docs only, text amendment from evidence already on record, no new statistic, merged before K is booked).**
@@ -359,16 +385,25 @@ matched stop within 10 %). The retired row stays retired: "no entry on any accou
 2026-11-24, rule 1). The arm's replay-only row keeps recording every candidate, so the take-all counterfactual is
 complete.
 
+**(rev 7) RBR15 premise corrected.** RBR15 was not "no entry on any account" when this card was written: ADR 0095
+(`prereg-amendment-2026-11-24-demo-learning-cohort.md`) returned it to `control_mode: broker` on icm-probe from
+2026-11-24. Phase B therefore gates RBR15 itself on icm-probe, as a cohort member; **no RBR15V4 row is created.** On
+RBR15 the gate reads only sr-v4 models (v0, or a learning version that passed the pre-serve check); sr-v2 models of
+RBR15 may be scored but never gate and are never the gate's primary. `GATE_SPECS = {"sr-v2", "sr-v4"}`; sr-v4 gates
+only (icm-probe, RBR15) via `SR_V4_GATED`. ADR 0111 sr-v2 gating of other arms is unchanged. Wherever this section,
+§7 or §8 says "`<ARM>V4` sends nothing" for RBR15, it reads "RBR15 sends no new entry on icm-probe".
+
 **Phases.**
 
 | Phase | What | Target |
 |---|---|---|
 | A, shadow | v0 of every non-HARMFUL arm scores every candidate of its replay-only row (`shadow_scoring`, spec `sr-v4`, the L-cw `LogitModel` export of `sr_v3_serve`, keep by ĝ − cost(x)). Forward evidence starts here **on completion** of the ordered steps in §9 (sign → K booked → relabel and parity → leak suite → fits). No waiting period: the P1 clock starts at activation |
-| B, gate 15m | RBR15V4 only, on icm-probe. `GATE_SPECS = {"sr-v4"}`, hook keep rule ĝ − cost(x) > 0. icm-demo follows 7 days later if the operational checks of sr-v3 L2 hold | **on completion** of Phase A and the trading-safety review of the hook. The deploy day is an ops choice, with no effect on bias |
+| B, gate 15m | (rev 7) RBR15 itself on icm-probe only, as an ADR 0095 cohort member (no RBR15V4 row). `GATE_SPECS = {"sr-v2", "sr-v4"}`, sr-v4 gates only `SR_V4_GATED` = {(icm-probe, RBR15)}; hook keep rule ĝ − cost(x) > 0 with the live cost(x) of §2. Only v0 serves. The icm-demo step lapses (RBR15 does not trade there). Phase B on RBR15 ends when the cohort drops RBR15 (2027-01-15 or earlier); the forward read continues on replay labels. The cohort's 2027-01-15 read is unchanged; its RBR15 cells are expected to stay below 30 fills and unread. The RBR* `end_utc` of 2026-12-31 must be renewed byte-identical (Q7) before that date, or RBR15's forward evidence stops | **on completion** of Phase A and the trading-safety review of the hook. The deploy day is an ops choice, with no effect on bias |
 | C, gate 1m/5m | the 8 scalping arms, once the three sr-v3 F3 conditions are met per cell: ≥ 200 shadow decisions with p95 vector wait ≤ 5 s; the wait charged in cost(x); fail-closed share ≤ 5 %. Until then they stay in Phase A (`GATE_EXCLUDED_TFS`) | **on completion** of the F3 measurement in Phase A |
 
-**Fail closed, unlike sr-v3.** For a `<ARM>V4` arm, the pre-model rule is **refuse**, not keep-all, because the rule
-behind it is retired for losing. A missing, stale or refused model, a missing vector, or a suspension means no entry.
+**Fail closed, unlike sr-v3.** For a `<ARM>V4` arm, and for RBR15 on icm-probe (rev 7), the pre-model rule is
+**refuse**, not keep-all, because the rule behind it is retired for losing. A missing, stale or refused model, a
+missing vector, a missing or stale cost input (rev 7), or a suspension means no entry; never the pre-model rule.
 It is logged `model_gate:stale` and the replay label is kept. Exits are never touched. Trading-safety co-signs the
 execution side (Q5). **Conditions (quant R5):**
 - (i) The forward evidence read scores v0 on **every** replay-only candidate, including those where the live gate
@@ -384,12 +419,22 @@ execution side (Q5). **Conditions (quant R5):**
 - Propensity is logged for every candidate: 1.0 for a kept one, 0.10 for a rejected one in the explore draw, 0 for
   a fail-closed one (R5). A refused explore candidate is logged `explore_refused`.
 - Explore applies only to model-rejected candidates of a live, non-failed-closed gate.
+- (rev 7) The ADR 0095 cohort caps apply after the gate. A kept or explore candidate that a cap refuses is logged
+  `cap_refused` with its propensity and is left out of the P4 fills.
 - Explore orders pass the RiskGate at the arm's normal size, never larger. They count toward every cap, drawdown halt,
   kill switch and money stop.
 - They are excluded from edge reads and n. They are used for the replay-vs-fill check and the secondary IPW estimate
   (§7).
 
-**Continuous retraining (learning versions, demo only).**
+**Live cost inputs at serve time (rev 7, 0 K).** Per-leg slippage comes from an append-only `sr_v4_live_slip` row
+for the decision's session day (computed with `replay_costs_v2(before=session_start)`, `computed_utc` ≤ decision);
+DTB3 comes by `asof_join` on `available_utc` ≤ decision, and is stale when its `value_date` is more than 7 days before
+session start; v0's `night_share` comes from an insert-only sidecar equal to the fit record. A missing or stale input
+fails closed. Every scored candidate records its cost inputs, and the forward read and harm tests use the recorded
+values (a recomputation is flagged).
+
+**Continuous retraining (learning versions, demo only).** (rev 7) Only v0 serves in Phase B; H-child is required
+before any learning version serves.
 - **Weekly refit,** Sunday after the 21:00 UTC data cutoff. The data are 2010-17 history plus every resolved live row
   of the arm, with live rows up-weighted by `LIVE_UPWEIGHT` = 1 + 2·2^(−age/13 weeks) (sr-v3 constant). Spec, c,
   columns, λ and the scaler rule are unchanged.
@@ -412,8 +457,28 @@ execution side (Q5). **Conditions (quant R5):**
 - **H-v0, per arm, v0 vs take-all.** d = (keep_v0 − 1)·net on every forward replay candidate. Upper bound < 0
   (the filter rejects winners): the arm's gating is **suspended**. Its `<ARM>V4` sends nothing, and v0 keeps scoring
   in shadow for the record.
+  - (rev 8, replaces the rev 7 operational spec) Per-row harm watch. `watch_served` never reads sr-v4.
+    d = (keep_v0 − 1) × clip(net, ±10 R) per resolved candidate (rows without a vector are counted, never imputed;
+    void/quarantined rows are excluded and counted; recomputed costs are flagged). Step unit = one candidate. A
+    session day enters only when every one of its candidates is resolved, days enter in order, and a day's rows enter
+    atomically in (decision_utc, candidate_id) order.
+  - (rev 8) Per row s: X_s = d_s/10 in [−1, 1], ξ_s = −X_s; predictable plug-in empirical-Bernstein e-process
+    (Waudby-Smith & Ramdas 2024), M_s = Π exp(λ_s ξ_s − ψ_E(λ_s)(ξ_s − μ_{s−1})²), ψ_E(λ) = −log(1−λ) − λ,
+    λ_s = min(sqrt(2 log(1/α)/(σ̂²_{s−1} s log(1+s))), 1/2), μ_s = min(0, Σξ/(s+1)),
+    σ̂²_s = (1 + Σ(ξ_i − μ_i)²)/(s+1), α = 0.05. H0 is the conditional null E[ξ_s | earlier rows] ≤ 0.
+  - (rev 9: threshold is c\* from the rev 9 grid, not 20; envelope guard per rev 9) (rev 8) Fire when M_s ≥ 20 after any row (the day record stores max log M over its rows); a trigger writes one
+    persisted `gate_suspended` row; v0 is never demoted and keeps scoring.
+  - (rev 8) Acceptance sims (10,000 reps, seed 20261129, 750 days, horizon cut at the criterion's candidate count):
+    sources (i) stationary block bootstrap (mean block 5 rows) of centred RBR15 OOF d, (ii) synthetic d, (iii) t3
+    (σ 1.2, clip 10); arrivals Poisson 5/day; dependence variants: none, a day random effect with ICC 0.075 at 5/day
+    (DEFF 1.3), and ICC 0.03 at Poisson 22/day (DEFF ≈ 1.63, the measured OOF upper bound: RBR15 OOF 2014-17,
+    19,814 rows, 898 days, ICC 0.023, bootstrap upper 0.029, DEFF 1.48, upper 1.62). Pass: every variant has a
+    false-alarm rate with Clopper-Pearson 95 % upper ≤ 0.055 at δ = 0, and power ≥ 0.80 of firing by 1,750
+    candidates at δ = −0.15 R and by 600 at δ = −0.30 R. Any failure blocks Phase B; no further amendment without a
+    new label-blind revision.
 - Both run continuously from Phase A, on replay labels, so they need no fills. A simulation test asserts a false-alarm
-  rate ≤ α at any stopping time, and detection of an injected −0.15 R.
+  rate ≤ α at any stopping time, and detection of an injected −0.15 R. (rev 8) For H-v0 the acceptance sims above
+  govern.
 - **Detection (80 %, σ 1.2 R, DEFF 1.3, α 0.05):** −0.30 R per affected candidate in about 480 candidates, −0.15 R in
   about 1,400, −0.05 R in about 11,500. For H-child the count is of disagreeing candidates only.
 - **Fast label-free guard:** the sr-v3 keep-rate breaker. Keep share over the trailing 50 candidates or 5 trading days
@@ -421,6 +486,8 @@ execution side (Q5). **Conditions (quant R5):**
   days with ≥ 10 candidates: revert to the parent.
   - Exception: an arm whose v0 2017 keep share is itself below 5 % is exempt from the floor. Refusing nearly
     everything is its expected behaviour, not a fault.
+  - (rev 7) For an arm exempt from the floor, both breaker clauses are replaced by a ceiling: kept share over the
+    trailing 50 candidates > max(10 × v0's 2017 keep share, 0.10) fails closed (K5). Label-free, 0 K.
 
 **Scope of every live action.** The gate, explore, refit, rollback and suspension act only on a new entry's first unit,
 before the RiskGate. They never see or change a stop, target, time exit, size, cap, pyramid add, kill switch or exit.
@@ -428,7 +495,8 @@ before the RiskGate. They never see or change a stop, target, time exit, size, c
 ## 7. What live evidence promotes a filter
 
 **The evidence object is the frozen v0 per arm.** Its K is booked once (§9). It is scored on **forward replay-only
-candidates decided after its Phase A activation**. Replay labels cover every candidate, kept or rejected, so the
+candidates decided after its Phase A activation**. (rev 7) For RBR15 this reads: every forward candidate of RBR15's
+row decided after v0's activation, taken or not, labelled by the r2 replay. Replay labels cover every candidate, kept or rejected, so the
 counterfactual is complete whatever is served. Learning versions serve, but they are never evidence (sr-v3 quant ruling
 4). A learning version can replace v0 as the evidence object only through ADR 0106 §6: it beats v0 for 30-60 days
 after costs, in a new card, K +1.
@@ -440,7 +508,7 @@ after costs, in a new card, K +1.
 | P1 | ≥ 30 calendar days since v0's activation (ADR 0106 §6); ≥ 200 forward candidates, ≥ 100 kept over ≥ 10 days, ≥ 50 control candidates in the same window (sr-v2 minimums) |
 | P2 | An e-process for "kept-row mean r2 net R > 0" (predictable plug-in betting or EB, Waudby-Smith & Ramdas 2024). It rejects under **e-BH at q = 0.10. The family is every registered arm (8, rev 6), served or not (R6)**: a HARMFUL, unserved or suspended arm stays in the family with its e-value (1 if never served). Wang & Ramdas 2022, *JRSS-B* 84(3) *(unverified this session)*. A lone discovery needs e ≥ 90 |
 | P3 | Point estimates: kept mean net ≥ +0.05 R; kept − take-all ≥ +0.05 R; kept − random control ≥ +0.05 R; gross skill ≥ 0. A pass whose gross-skill CI holds 0 is labelled **cost-avoidance-led** |
-| P4 | Fill check: on kept and explore fills, mean(fill net − replay net) has a 90 % CI holding 0 or > −0.05 R. Otherwise P2 and P3 are re-read on fills with IPW (weights 1 and 1/0.10; fail-closed candidates, propensity 0, excluded per R5) and must pass there too |
+| P4 | Fill check: on kept and explore fills (`cap_refused` candidates excluded, rev 7), mean(fill net − replay net) has a 90 % CI holding 0 or > −0.05 R. Otherwise P2 and P3 are re-read on fills with IPW (weights 1 and 1/0.10; fail-closed candidates, propensity 0, excluded per R5) and must pass there too |
 | P5 | ADR 0106 §2 sizing: the kept trades, sized as if at ≤ 1 % risk per trade under the real-money limits, never breach the 2 % daily loss and stay under the 15 % drawdown |
 
 - **A promotion grants** a demo strategy arm (out of the learning class) and a ledger-stamped evidence version.
@@ -460,6 +528,9 @@ after costs, in a new card, K +1.
   about **240 session days at +0.15 R** and about 500 at +0.10 R. RBR15 needs about 465 and 970. Every other arm needs
   more than 500 at +0.15 R.
 - **No realistic filter is promoted on forward evidence before late 2027.**
+- (rev 7) Expected effect of Phase B, stated honestly: v0 keeps about 0; RBR15 entries on icm-probe fall to the 10 %
+  explore sample; Phase B proves plumbing, P1 is likely unreachable, and K3 futility on 2027-06-30 is the expected end.
+  It is never reported as "the model is trading".
 - The sr-v2 gate (200 OOS rows, keep 2/3) has power 0.29 for a true +0.05 R edge and 0.57 for +0.10 R. It is kept
   only as the P1 floor, never as the test.
 - ~~The only powered route to evidence on these arms is a confirm read of the frozen v0s (2018-01..2025-09, n_eff
@@ -493,14 +564,16 @@ after costs, in a new card, K +1.
 | # | Trigger | Action |
 |---|---|---|
 | K1 | H-child fires | rollback to the parent; the version is quarantined |
-| K2 | H-v0 fires, or the kept-row confidence sequence for v0 has an upper bound < 0 (kept trades lose against abstaining) | the arm's gating stops and `<ARM>V4` sends nothing; v0 shadow-scores for the record; re-entry only through a new card (K +1) |
+| K2 | H-v0 fires, or the kept-row confidence sequence for v0 has an upper bound < 0 (kept trades lose against abstaining) | the arm's gating stops and `<ARM>V4` sends nothing (rev 7: RBR15 sends no new entry on icm-probe; a persisted `gate_suspended` row, v0 never demoted); v0 shadow-scores for the record; re-entry only through a new card (K +1) |
 | K3 | Futility: an anytime-valid upper bound for the kept mean < +0.05 R with ≥ 500 kept forward rows, or 2027-06-30 with no promotion (and no confirm pass under R7) | "arm + sr-v4 filter" is retired in `hypotheses.md` |
 | K4 | Family: every arm is NULL, HARMFUL or ABSTAIN at §5 **and** K3 fires for every served arm | "price-only per-arm filters on the retired gold arms" is retired as a family; no re-test without a new information block |
-| K5 | Operational: breaker trip, a stale model, or a hook error | fail closed (§6); the arm sends nothing until a new version passes the pre-serve check |
+| K5 | Operational: breaker trip (rev 7: the keep-share ceiling for floor-exempt arms), a stale model, a missing or stale cost input (rev 7), or a hook error | fail closed (§6); the arm sends nothing until a new version passes the pre-serve check |
 
 **Real money excluded in code.** The hook gates and samples only when `cfg.mode == "demo"` and `risk.gate.is_demo`
 holds at the signal. Config validation rejects `model_gate: true` on any non-demo account. Test: a non-demo account with
-`model_gate: true` never gates, never samples and never sends a `V4` arm, and a WARN is raised.
+`model_gate: true` never gates, never samples and never sends a `V4` arm, and a WARN is raised. (rev 7) sr-v4 gates
+only (icm-probe, RBR15) in `SR_V4_GATED`; every other account and arm behaves identically with or without `sr-v4` in
+`GATE_SPECS` (ADR 0111 sr-v2 gating of other arms is unchanged).
 
 ## 9. K and dates
 
@@ -531,7 +604,7 @@ Event-driven. Each step starts **on completion** of the one before, in this orde
 | 4 | leak suite, including the 1m/5m truncation tests (R1) | on 3 |
 | 5 | v0 fits and the training report | on 4 |
 | 6 | Phase A, shadow scoring of every non-HARMFUL v0, with the harm sequences | on 5. The forward clock starts here |
-| 7 | Phase B, the 15m arms gate on icm-probe | on 6 and the trading-safety review of the hook (keep rule ĝ − cost(x) > 0, fail closed, `GATE_SPECS`); icm-demo +7 days if `gate_fail_open` < 5 %, no breaker trip and no hook error |
+| 7 | Phase B, RBR15 itself gates on icm-probe (rev 7; no RBR15V4 row) | on 6 and the trading-safety review of the hook (keep rule ĝ − cost(x) > 0, fail closed, `GATE_SPECS`); the icm-demo step lapses (rev 7) |
 | 8 | Phase C, 1m/5m gating | on F3 being met per cell |
 
 - **Fixed dates.** RBR* `end_utc` 2026-12-31: renew before it, byte-identical (Q7), or RBR15's forward evidence stops.
