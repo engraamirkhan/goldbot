@@ -1,4 +1,4 @@
-- 2026-11-30 run-job and honest learner checks (CTO red-team item 2, R194). `sudo systemctl start
+- 2026-11-30 run-job and honest learner checks (CTO red-team item 2, R196). `sudo systemctl start
   --no-block goldbot-run-job@<job>` (oneshot unit, the scheduler's user, directory, environment and write paths, nice
   10, OOMScoreAdjust 500; another
   slot: the systemd-run line in RUNBOOK "Re-running a scheduled job") runs one scheduled job now through the

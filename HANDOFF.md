@@ -42,7 +42,7 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   verdict; an empty or invalid file reads MAINTENANCE. **A refusal on 01-15 is resolved the same day, or the
   evaluator posts MAINTENANCE on #34 (G3-D: never postponed); the script sets no time limit.** The store has no hash
   in the fingerprint: its #34 hash is the record.
-- 2026-11-30 run-job and honest learner checks (CTO red-team item 2, R194). `sudo systemctl start
+- 2026-11-30 run-job and honest learner checks (CTO red-team item 2, R196). `sudo systemctl start
   --no-block goldbot-run-job@<job>` (oneshot unit, the scheduler's user, directory, environment and write paths, nice
   10, OOMScoreAdjust 500; another
   slot: the systemd-run line in RUNBOOK "Re-running a scheduled job") runs one scheduled job now through the
