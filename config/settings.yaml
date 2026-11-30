@@ -356,6 +356,10 @@ research:
                                      #   active, GATES its arm's entries: drop only, 10 % explore sample with its
                                      #   propensity, before the RiskGate (engine/shadow_scoring.py; owner 2026-11-25);
                                      #   model_watch demotes a filter on forward harm (self_retrain.watch_served)
+    retired_brokers: [vantage]       # ADR 0115 (G5, CFO + CTO 2026-11-30): never read by the weekly run or the nightly
+                                     #   learner (rows kept); active models demoted. An unlisted broker that drops out
+                                     #   (exploration off on all its accounts) is demoted too but WARNs. Rollback:
+                                     #   drop vantage here AND vantage-demo `enabled: true`, restart
   lot_fit_equity: 1000               # H-27 lot-fit overlay (research/lot_fit.py, opt-in, reporting only): the account the
   lot_fit_acct_per_usd: 0.75         #   research sizes trades for, in its currency; GBP per USD (GBPUSD ~1.33), a research
                                      #   assumption (the engine reads the broker's figure). Trades the gate would refuse

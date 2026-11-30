@@ -267,6 +267,8 @@ because the cost in R scales with each candidate's own stop distance. So the no-
 Both edges are therefore read on each candidate's own r2 net R, and the gross edge must be >= 0, so that a filter
 that only selects wider stops (cheaper in R) with no gross edge cannot pass.
 
+Amendment 2026-11-30 (G5, ADR 0115): the run's brokers are those of the enabled accounts with exploration on; a broker outside that set has no run row and no judged pair. No pre-named arm runs on a retired broker, so the judged family is unchanged. 0 K.
+
 ## 4. Expectation (stated honestly)
 
 **Expected rows for the judged arms.** These come from the brain counts in section 2. They are not measured per

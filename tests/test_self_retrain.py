@@ -621,11 +621,13 @@ def _account(account_id: str, broker: str, *, exploration: bool = True) -> Any:
 
 
 def _ctx(tmp_path: Path, trials: _Trials, *, enabled: bool = True, clock: Any = None, accounts: Any = None,
-         store: Any = None) -> Any:
+         store: Any = None, retired: list[str] | None = None) -> Any:
+    """settings.yaml (research.self_retrain.retired_brokers: [vantage], ADR 0115) unless `retired` is given."""
     from goldbot.config import load_settings
     s = load_settings()
-    s = s.model_copy(update={"research": s.research.model_copy(update={
-        "self_retrain": s.research.self_retrain.model_copy(update={"enabled": enabled})})})
+    srs = s.research.self_retrain.model_copy(update={"enabled": enabled, **({} if retired is None else
+                                                                           {"retired_brokers": retired})})
+    s = s.model_copy(update={"research": s.research.model_copy(update={"self_retrain": srs})})
     return SimpleNamespace(settings=s, state_dir=tmp_path, trials=trials, clock=clock, store=store or _Store(),
                            accounts=[_account("icm-probe", "icm")] if accounts is None else accounts)
 
@@ -894,7 +896,7 @@ def test_an_active_model_of_a_retired_broker_is_demoted_fail_closed(tmp_path, db
         conn.execute("UPDATE self_retrain_models SET broker = 'vantage' WHERE status = 'active'")
     slot = pd.Timestamp("2027-01-03 15:00", tz="UTC")
     out = self_retrain(_ctx(tmp_path, _Trials(), clock=lambda: slot), slot)
-    assert out["retired"] == {"vantage": {"demoted": 1}}
+    assert out["retired"] == {"vantage": {"demoted": 1, "listed": True}}
     with db.connection() as conn:
         assert conn.execute("SELECT status, status_reason FROM self_retrain_models WHERE broker = 'vantage'"
                             ).fetchall() == [("demoted", "broker retired: no enabled account")]
@@ -919,3 +921,88 @@ def test_a_failed_read_of_an_enabled_broker_still_holds_every_broker(tmp_path, d
     assert out["hold"] == "broker read failed this run (pepper)"
     assert out["brokers"]["pepper"]["error"] == "KeyError" and "error" not in out["brokers"]["icm"]
     assert out["reactivation_candidates"] == []
+
+
+def _icm_active_model(db: Database) -> None:
+    _populate(db)
+    _run(db)
+    _populate(db, day_from=DAYS, days=7)
+    _run(db, days=DAYS + 7)
+    assert _models(db)["A"][-1][1] == "active"
+
+
+def test_exploration_off_on_every_icm_account_warns_not_silently_retires(tmp_path, db):
+    """Quant C1 on 023727d2: a broker dropped from the run without a retirement record (research.self_retrain.
+    retired_brokers, ADR 0115) is still demoted (fail closed) but under its own reason, and the run WARNs; a run
+    with no broker at all WARNs that learning is off."""
+    from goldbot.ops.jobs import self_retrain
+    _icm_active_model(db)
+    slot = pd.Timestamp("2027-01-03 15:00", tz="UTC")
+    out = self_retrain(_ctx(tmp_path, _Trials(), clock=lambda: slot,
+                            accounts=[_account("icm-probe", "icm", exploration=False)]), slot)
+    assert out["retired"]["icm"] == {"demoted": 1, "listed": False}
+    with db.connection() as conn:
+        assert conn.execute("SELECT DISTINCT status_reason FROM self_retrain_models WHERE broker = 'icm' AND "
+                            "status = 'demoted' AND status_reason LIKE 'broker%'").fetchall() == [
+            ("broker dropped: not retired by ADR (exploration off?)",)]
+    assert out["health"].startswith("WARN: ")
+    assert "broker(s) icm dropped from self-retrain without a retirement record" in out["health"]
+    assert "learning off: no enabled exploring broker" in out["health"]
+
+
+def test_listed_retired_broker_is_ok(tmp_path, db):
+    """ADR 0115: vantage is in retired_brokers, so its rows drop out quietly (demoted under the retirement reason, no
+    WARN about it); the same rows with an empty list are a dropped broker and WARN."""
+    from goldbot.ops.jobs import self_retrain
+    _populate(db)
+    _foreign_row(db, account_id="vantage-demo", broker="vantage")
+    slot = START + pd.Timedelta(days=DAYS + 6, hours=7)
+    out = self_retrain(_ctx(tmp_path, _Trials(), clock=lambda: slot), slot)
+    assert out["retired"] == {"vantage": {"demoted": 0, "listed": True}}
+    assert "dropped" not in out["health"] and "learning off" not in out["health"]
+    out2 = self_retrain(_ctx(tmp_path, _Trials(), clock=lambda: slot, retired=[]), slot)
+    assert out2["retired"] == {"vantage": {"demoted": 0, "listed": False}}
+    assert "broker(s) vantage dropped from self-retrain without a retirement record" in out2["health"]
+
+
+def test_a_failed_demotion_of_a_retired_broker_never_holds_an_enabled_broker(tmp_path, db, monkeypatch):
+    """Quant L2 on 023727d2: the retired broker's demotion is logged and skipped on error; icm still runs unheld."""
+    from goldbot.ops.jobs import self_retrain
+    _populate(db)
+    _foreign_row(db, account_id="vantage-demo", broker="vantage")
+    real = sr.demote_broker
+
+    def boom_on_vantage(db_: Database, broker: str, reason: str) -> int:
+        if broker == "vantage":
+            raise sqlite3.OperationalError("database is locked")
+        return real(db_, broker, reason)
+    monkeypatch.setattr(sr, "demote_broker", boom_on_vantage)
+    slot = START + pd.Timedelta(days=DAYS + 6, hours=7)
+    out = self_retrain(_ctx(tmp_path, _Trials(), clock=lambda: slot), slot)
+    assert "error" not in out and out["hold"] is None and "icm" in out["brokers"]
+    assert out["retired"]["vantage"] == {"demoted": None, "listed": True, "error": "OperationalError"}
+
+
+def test_the_snapshot_audit_never_reads_a_retired_brokers_minutes(tmp_path, db, monkeypatch):
+    """Quant L1 on 023727d2: the nominal-snapshot audit reads only the run's brokers."""
+    from goldbot.ops.jobs import self_retrain
+    from goldbot.research import snapshot_audit
+    _write(db, arm="A", day=25, k=0, r=0.5, x=_feats(np.random.default_rng(3)), pit="nominal")   # icm, after 11-15
+    _foreign_row(db, account_id="vantage-demo", broker="vantage")
+    at = START + pd.Timedelta(days=25)
+    with db.write() as conn:
+        conn.execute("UPDATE exploration_obs SET decision_ns = ? WHERE candidate_id = 'vantage-1'", (int(at.value),))
+        conn.execute("INSERT INTO exploration_feature_vectors (sha256, feature_version, n_columns, features, "
+                     "recorded_ns) VALUES ('x', 'f-test', 0, '{}', 0)")
+        conn.execute("INSERT INTO exploration_feature_snapshots (candidate_id, status, vector_sha256, decision_ns, "
+                     "available_utc_max_ns, bars_as_of_ns, pit, nominal_minutes, recorded_ns) VALUES "
+                     "('vantage-1', 'ok', 'x', ?, ?, ?, 'nominal', 5, 0)", (int(at.value),) * 3)
+    read: list[str] = []
+
+    def spy(store: Any, *, account_id: str, **_: Any) -> pd.DataFrame:
+        read.append(account_id)
+        raise OSError("no minutes in the test store")
+    monkeypatch.setattr(snapshot_audit, "minute_versions", spy)
+    slot = START + pd.Timedelta(days=DAYS + 6, hours=7)
+    self_retrain(_ctx(tmp_path, _Trials(), clock=lambda: slot), slot)
+    assert "icm-probe" in read and "vantage-demo" not in read

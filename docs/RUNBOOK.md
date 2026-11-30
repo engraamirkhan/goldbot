@@ -2182,6 +2182,11 @@ watcher has its own check. Claude runs every step below; the owner does nothing.
   /opt/goldbot/state [--to "2026-11-27 21:00"] [--json]` prints K1 usable rows (broker x class x 9 tf), K2 influence
   with its money effect, K4 liveness and self-retrain drift. It is read-only, and it goes at the top of the Friday
   #34 report.
+- **`self_retrain` WARN `<broker>: rows in exploration_obs this week but no run row` or `broker(s) ... dropped from
+  self-retrain`** (ADR 0115): exploration is off, or the account disabled, on every account of that broker, and the
+  broker is not in `research.self_retrain.retired_brokers`. Its active models were demoted. Turning exploration
+  back on does not restore them: they wait for the next weekly gate. If the broker is meant to go, record it (ADR,
+  then `retired_brokers`); if not, re-enable exploration on one of its accounts and restart that engine.
 
 ### needrestart
 

@@ -45,13 +45,16 @@ def nominal_candidates(db: Database, since: pd.Timestamp | None, until: pd.Times
 
 
 def audit(db: Database, store: Any, *, since: pd.Timestamp,
-          symbol_of: Mapping[str, str] | None = None) -> dict[str, Any]:
+          symbol_of: Mapping[str, str] | None = None, brokers: Collection[str] | None = None) -> dict[str, Any]:
     """{"clean": ids, "excluded": ids, "unread": ids, "counts": {...}}: per admitted nominal snapshot, whether every
     minute visible at its decision in the last AUDIT_WINDOW carries a write stamp. An account whose minutes cannot be
     read leaves its candidates `unread` (never clean). "rank3_beyond_24h": the clean ones that read a reference
     (rank-3, never stamped) minute stamped-era old, ts_utc in [STAMPS_FROM, decision - AUDIT_WINDOW) (quant H2 of
-    #451: sr-v2's remaining exposure, counted every run; sr-v3 excludes them)."""
+    #451: sr-v2's remaining exposure, counted every run; sr-v3 excludes them). `brokers`: only their candidates are
+    audited (the self-retrain run's brokers: a retired broker's minutes are never read, G5 / ADR 0115)."""
     cands = nominal_candidates(db, since)
+    if brokers is not None and len(cands):
+        cands = cands[cands["broker"].astype(str).isin(set(brokers))]
     clean: set[str] = set()
     rank3: set[str] = set()
     excluded: set[str] = set()
