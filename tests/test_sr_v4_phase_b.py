@@ -1036,3 +1036,35 @@ def test_the_offline_cost_ignores_an_older_minute_back_filled_at_the_decision(tm
     dec = pd.Timestamp(int(rec["decision_ns"]), unit="ns", tz="UTC")
     old = bars.iloc[[-30]].assign(visible_at=dec, ask_close=bars["ask_close"].iloc[-30] + 7)
     assert _offline(tmp_path, v, pd.concat([bars, old], ignore_index=True)).cost(rec) == d["cost_x"]
+
+
+def test_a_stale_refusal_recorded_before_a_model_was_chosen_counts_stale_and_is_scored_from_its_snapshot(
+        tmp_path, monkeypatch):
+    """Quant r2 F2: a stale row written before the gate chose a model (no_vector, models_not_loaded, ...) carries a
+    NULL model_version; the harm watch's join on v0's version missed it, so n_stale under-counted. It counts stale and
+    is scored offline from its pit-'written' snapshot."""
+    from goldbot.research import sr_v4_harm as H
+    v = _weighted_v4(tmp_path)
+    eng, _pb, _calls = _bound_run(tmp_path, monkeypatch)
+    rec, snap = _offline_rec(tmp_path, eng)
+    db = _db(tmp_path)
+    cid = rec["candidate_id"]
+    with db.write() as conn:
+        for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sr_v4_%'"
+                                    ).fetchall():
+            conn.execute(f"DROP TRIGGER {name}")
+        conn.execute("UPDATE sr_v4_gate_decisions SET outcome = 'stale', reason = 'no_vector', model_version = NULL, "
+                     "ghat = NULL, cost_x = NULL, keep = 0")
+        conn.execute("UPDATE self_retrain_models SET activation_ns = ? WHERE model_version = ?",
+                     (int(CLOSE.value) - 1, v))
+        conn.execute("INSERT INTO exploration_replay (candidate_id, replay_version, label_exit_ns, sim_r, mid_r, "
+                     "barrier, entry_price, exit_price, entry_charge_usd, exit_charge_usd, cost_model_version, "
+                     "cost_effective_ns, labelled_ns) VALUES (?, 'r2', ?, 1.5, 1.5, 'time', 1, 1, 0, 0, 'c', 0, 0)",
+                     (cid, int(CLOSE.value)))
+        conn.execute("INSERT INTO exploration_feature_vectors VALUES (?, ?, ?, ?, 0)",
+                     ("f" * 64, snap.feature_version, len(snap.features), rec["features"]))
+        conn.execute("INSERT INTO exploration_feature_snapshots (candidate_id, status, vector_sha256, decision_ns, "
+                     "bars_as_of_ns, pit, recorded_ns) VALUES (?, 'ok', ?, ?, ?, 'written', 0)",
+                     (cid, "f" * 64, rec["decision_ns"], rec["decision_ns"]))
+    out = H.run(db, today="2027-12-31", offline=_offline(tmp_path, v, eng.bars_1m))
+    assert (out["t"], out["n_stale"], out["n_recomputed"], out["n_no_vector"]) == (1, 1, 1, 0)

@@ -473,8 +473,11 @@ def read_rows(db: Database, *, account: str, arm: str, model_version: str, activ
         has_dec = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sr_v4_gate_decisions'"
                                ).fetchone() is not None
         dec_cols = "g.outcome, g.keep, g.ghat, g.cost_x" if has_dec else "NULL, NULL, NULL, NULL"
-        dec_join = ("LEFT JOIN sr_v4_gate_decisions g ON g.candidate_id = o.candidate_id AND g.model_version = ? "
-                    if has_dec else "")
+        # quant r2 F2: a stale row written before the gate chose a model (no_scorer, pyramid_add, not_gateable,
+        # not_demo, models_not_loaded, no_model, no_vector, model_refused, or an error before it) has no
+        # model_version; it is still this candidate's refusal (candidate_id is the table's key: one row at most)
+        dec_join = ("LEFT JOIN sr_v4_gate_decisions g ON g.candidate_id = o.candidate_id "
+                    "AND (g.model_version = ? OR g.model_version IS NULL) " if has_dec else "")
         vec_cols, vec_join = _vector_sql(conn)
         args: tuple[Any, ...] = (arm, account, activation_ns, REPLAY_VERSION, REPLAY_VERSION)
         got = conn.execute(
