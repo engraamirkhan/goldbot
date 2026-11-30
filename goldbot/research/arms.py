@@ -1025,6 +1025,12 @@ class Arm(FrozenRecord):
     # load on any other role or an id without the DP suffix. Run policy, like the role: not in the hash. False on every
     # row until a DP arm is registered (none in this release)
     deep_policy: bool = False
+    # rl-v1 card section 7 (trading-safety HIGH-1 on #554/#577): "`base_arm` is an explicit field on every <ARM>DP and
+    # <ARM>RL row, never parsed from the id; the base row is <ARM> (gated by sr-v4) or <ARM>V4 where one exists". The
+    # candidate's family (goldbot/engine/exit_policy.py `base_of`): one order per (account, base_arm, decision close,
+    # side) among the base row and its lower senders. Required on a DP row, refused on any other (RL adds its own flag
+    # later). Run policy, like deep_policy: not in the hash
+    base_arm: str | None = Field(None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
     entry_refused: str = ""
     config_hash: str | None = None
 
@@ -1058,6 +1064,11 @@ class Arm(FrozenRecord):
             raise ValueError(f"{self.id}: a deep_policy arm is role: learning (dp-v1 G7), never {self.role}")
         if self.deep_policy and not self.id.endswith("DP"):
             raise ValueError(f"{self.id}: a deep_policy arm's id is <ARM>DP (dp-v1 section 7)")
+        if self.deep_policy and not self.base_arm:
+            raise ValueError(f"{self.id}: a deep_policy arm names its base_arm (the <ARM> or <ARM>V4 row it decides "
+                             "after; rl-v1 card 7: never parsed from the id)")
+        if self.base_arm is not None and (self.base_arm == self.id or not self.deep_policy):
+            raise ValueError(f"{self.id}: base_arm {self.base_arm!r} is a DP row's base, another arm's id")
         if "window_utc" in self.params and "window_local" in self.params:
             raise ValueError(f"{self.id}: an arm has one decision window, window_utc or window_local, not both")
         try:

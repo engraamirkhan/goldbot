@@ -193,9 +193,10 @@ def _learn(arm_id: str, **kw: Any) -> Arm:
     return Arm(spec=tl._spec(arm_id, control="C" + arm_id, **kw), style="intraday")
 
 
-def _dp_arm(arm_id: str = DP, **kw: Any) -> Arm:
+def _dp_arm(arm_id: str = DP, base: str = V4, **kw: Any) -> Arm:
+    """A DP row; its explicit `base_arm` (rl-v1 card 7) is the V4 row, configured only where a test adds it."""
     arm = _learn(arm_id, **kw)
-    return arm.model_copy(update={"spec": arm.spec.model_copy(update={"deep_policy": True})})
+    return arm.model_copy(update={"spec": arm.spec.model_copy(update={"deep_policy": True, "base_arm": base})})
 
 
 def _pair_sent(eng: Any) -> list[str]:
@@ -241,28 +242,18 @@ KEEP = HeadOutput(keep=True, size_scale=0.5, model_version="dp-v1-test")
 
 
 # ---------------------------------------------------------------------------------------------- G3
-def test_dp_v4_candidate_bound_and_netting_refusal(tmp_path, monkeypatch):
-    """G3: the DP and V4 orders on one candidate together stay within ONE arm's runaway room (the second is refused
-    when it does not fit at the minimum lot), and on a netting host the second order is refused outright."""
-    eng, pb = _dp_engine(tmp_path, [_dp_arm(), _learn(V4)], heads=_Heads(KEEP))
-    exploration.on_pass(eng, _at(eng, pb, CLOSE))
-    assert set(_pair_sent(eng)) == {DP, V4}, eng.decisions        # both fit: 2 x (1 + 1) << 1,000
-    # one arm's runaway room of 2.5 (each order: £1 at the stop + £1 round trip): the first fits (2.5 - 1 >= 1), the
-    # second, with the first's £1 open on the same candidate, does not (2.5 - 1 - 1 < 1), whichever goes second
-    monkeypatch.setattr(exploration, "ARM_RUNAWAY_FRAC", 2.5 / 10_000)
-    eng2, pb2 = _dp_engine(tmp_path / "b", [_dp_arm(), _learn(V4)], heads=_Heads(KEEP))
-    exploration.on_pass(eng2, _at(eng2, pb2, CLOSE))
-    [first] = _pair_sent(eng2)
-    second = V4 if first == DP else DP
-    assert _refused(eng2, second) == ["dp_pair"]
-    monkeypatch.setattr(exploration, "ARM_RUNAWAY_FRAC", 0.10)
-    # a netting host: the second order of the pair is refused, never merged into the first's ticket
-    eng3, pb3 = _dp_engine(tmp_path / "c", [_dp_arm(), _learn(V4)], heads=_Heads(KEEP))
-    assert eng3.exploration is not None
-    eng3.exploration.netting = True
-    exploration.on_pass(eng3, _at(eng3, pb3, CLOSE))
-    [first] = _pair_sent(eng3)
-    assert _refused(eng3, V4 if first == DP else DP) == ["dp_netting_second_order"]
+def test_dp_v4_candidate_bound_and_netting_refusal(tmp_path):
+    """G3, as the rl-v1 card section 7 tightened it (trading-safety HIGH-1): the DP row and its base row (here the V4
+    row its explicit `base_arm` names) are ONE order per candidate: the base row decides first and sends, the DP row
+    is refused `candidate_claimed:L1V4` before the RiskGate, on a hedging and on a netting host alike. The family's
+    one runaway room and the netting refusal across candidates are tests/test_candidate_claim.py's."""
+    for sub, netting in (("hedging", False), ("netting", True)):
+        eng, pb = _dp_engine(tmp_path / sub, [_dp_arm(), _learn(V4)], heads=_Heads(KEEP))
+        assert eng.exploration is not None
+        eng.exploration.netting = netting
+        exploration.on_pass(eng, _at(eng, pb, CLOSE))
+        assert _pair_sent(eng) == [V4], (sub, eng.decisions)
+        assert _refused(eng, DP) == ["candidate_claimed:" + V4], sub
 
 
 def test_a_dp_arm_whose_template_0_stop_is_above_the_cap_is_not_sent(tmp_path):
@@ -284,12 +275,6 @@ def test_a_dp_arm_whose_template_0_stop_is_above_the_cap_is_not_sent(tmp_path):
     assert not any(i.arm_id == DP for i in gated)
     assert eng.gate.max_stop_distance(gated[0].model_copy(update={"purpose": "signal"}), eng.state) == \
         pytest.approx(2.4, abs=1e-3)           # less the round-trip commission per oz
-
-
-def test_dp_pair_room_is_one_arm_runaway_room():
-    assert exit_policy.sibling(DP) == V4 and exit_policy.sibling(V4) == DP and exit_policy.sibling(OTHER) is None
-    assert exit_policy.pair_room(10_000.0, 400.0, 2.0) == pytest.approx(exploration.ARM_RUNAWAY_FRAC * 10_000 - 402.0)
-    assert exit_policy.pair_room(10_000.0, None, 2.0) is None
 
 
 def test_single_stop_mover_per_ticket(tmp_path, monkeypatch):
