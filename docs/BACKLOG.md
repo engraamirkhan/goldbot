@@ -164,6 +164,7 @@ today (90, 105, 142, 175, 187, 212-217, 235, 237-243, 247, 251, 252, 254, 255) w
 | 284 | sr-v4 offline scorer for fail-closed candidates (before H-child or any learning version serves) | Learning and retraining · BUILD | M | done |
 | 285 | sr-v4 fit-path quotes onto quote_minutes at next refit | Learning and retraining · BUILD | S | proposed |
 | 286 | RL reward rl-v1 and swap in the exploration fill ledger | Research (RL) · data | M | built on feat/rl-reward (B1, B2, quant review H3/M2/M3/L4); card values lambda_os 1.0, lambda_dd 0.5, c_cap 0.02 |
+| 287 | Draw-independent logged propensity for a gate-rejected base row | Learning and retraining · BUILD | S | proposed |
 
 ### 1. MT5-under-Wine demo smoke test on Oracle
 Value: until a real terminal has run, no cost, fill or reconciliation number in the system is measured. Every later
@@ -1942,6 +1943,19 @@ Research job check 2026-10-16 (research director): not blocked, so it starts now
   `sr_v4.decision_quotes` equals `decision_quote` (spread, mid) for every decision and is NaN exactly where
   `decision_quote` raises `stale_quote`/`no_quote`/`quote_time`; any refit adopting it re-records the rows' hash.
 - **286. RL reward rl-v1 and swap in the exploration fill ledger.** Value: the RL policy needs one honest per-decision reward, scored with the account's own broker costs, and a missing swap must never read as free. B2: the swap the broker books on an exploration position's deals is on its closed `exploration_trades` row (`ExplorationRecord.swap`, read beside the commission by `closed_record.exit_deals` -> `deals.exit_summary`; already wired, now pinned by `tests/test_exploration_swap.py`): a history without swap leaves it NULL, a reported 0 stays 0. B1: `goldbot/research/rl_reward.py` (reward version `rl-v1`) and two append-only aux.db tables (migration 47). `policy_rewards` (on-policy): taken = f x net R (`label_fill_r_v2`: a missing cost is never 0) - lambda_os x f x the gross gap through the stop on stop exits - lambda_dd x the share of the account's UTC risk day's drawdown beyond 1 R; every block reason in one explicit class (skip 0, operational 0, mask no reward, RiskGate/cap refusal -c_cap, unknown NULL). `policy_replay_targets` (the trainer's input): z_f per candidate for f in {0.25, 0.5, 1} on its r2 label. Acceptance: with every lambda 0 the taken reward equals `label_fill_r` and z_f = f x r2 `label_sim_r` to 1e-9; a stop exit at its level has no overshoot whatever its costs; `label_fill_r_v2` never reads a missing cost as 0; every reason the engine emits is classified; both tables reject UPDATE and DELETE. Open: schedule `score` / `score_replay` and the trainer (later RL items); report the value gap with and without `swap_imputed` rows.
+- **287. Draw-independent logged propensity for a gate-rejected base row.** Value: quant review of the family
+  amendment (prereg-amendment-2026-12-01-family-one-order.md, 2026-11-30). A base row the sr-v4 gate rejects logs
+  p_send 0.10 (EXPLORE_P) when its explore draw misses, but 0 when the draw hits and a later cap or the RiskGate then
+  refuses it. So the logged propensity depends on the draw, and the lower senders' P(no higher sender sent) =
+  1 − Σ p_send (goldbot/engine/exit_policy.py `higher_refusal`) inherits that bias. Until this lands, the propensities
+  recomputed from the seeded draws (`shadow_scoring.explore_u`, `exit_policy.explore_u`) are binding for every read,
+  not the logged ones.
+  Acceptance:
+  - The logged p_send of a gate-rejected base candidate does not depend on its explore draw: either the downstream
+    blocks (caps, rooms, RiskGate pre-checks) are evaluated before the draw, or the draw-independent value is logged.
+  - A test with the draw hitting then a cap refusing, and the draw missing, logs the same p_send for the same
+    candidate, and the DP row's logged propensity matches the recomputed one in both cases.
+  - quant-reviewer signs the logged definition; trading-safety confirms nothing new is sent.
 
 ## Needs the owner
 Only money, going live and sizing stay here (owner rule; CLAUDE.md). Everything else is decided by the program
