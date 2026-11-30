@@ -1,0 +1,5 @@
+# G3 route-A eligible set, closed 2026-12-06 (prereg-2026-11-26-g3-read.md G3-A). Evaluator.
+# Empty: GD-1 controls not hour-matched (quant 11-27); RBR15/RBR1H/RBR4H retired 11-24; cohort retired (ADR 0095);
+# no card merged <= 12-06 names a side- and hour-matched replay twin. K 0.
+closed_on: 2026-12-06
+arms: []

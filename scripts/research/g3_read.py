@@ -1,39 +1,56 @@
 """The G3 read of 2027-01-15: kill or continue (docs/research/prereg-2026-11-26-g3-read.md, the signed text decides).
 
-Two modes, both on a COPY of aux.db taken through the SQLite backup API from a `mode=ro` connection (the live file is
+Both modes read a COPY of aux.db taken through the SQLite backup API from a `mode=ro` connection (the source file is
 never opened for writing; the copy lives in a private temp directory, deleted after):
 
-* `--counts` (the 2026-12-13 dry run, the 2027-01-10 eligibility snapshot, pre-flights): per-arm row counts against the
-  card's floors, route A (>= 30 paired days, >= 100 arm candidates) and route B (the signed sr-v2 floors
-  n_oos >= 200, n_kept >= 100, n_days >= 10, n_control >= 50), and `--project` linear projections to later cutoffs.
-  G3-0: "counts and eligibility only; no outcome field is computed or printed". Every value it prints is an integer,
-  a flag, a date or an id: no float, no R, no p, no edge (`assert_counts_only` refuses anything else).
-* `--verdict` (2027-01-15 12:00 UTC, once): refused before that instant. Exactly one of CONTINUE-A, CONTINUE-B,
-  MAINTENANCE ("if both routes pass, the verdict is CONTINUE-B"). G3-D: "evidence that cannot be produced (missed
-  runs, a broken chain, a snapshot outage, a script failure) gives MAINTENANCE, never postponed".
+* `--counts` (the 2026-12-13 dry run, the 2027-01-10 eligibility snapshot, pre-flights): per-arm row counts against
+  the card's floors, route A (>= 30 paired days, >= 100 arm candidates) and route B (the signed sr-v2 floors
+  n_oos >= 200, n_kept >= 100, n_days >= 10, n_control >= 50), the demo rows decided before 2026-10-01 per broker
+  (must be 0), and `--project` linear projections to later cutoffs. G3-0: "counts and eligibility only; no outcome
+  field is computed or printed". Every value it prints is an integer, a flag, or a string of an allowlisted format
+  (ids, dates, hashes, count reasons): no float, no R, no p, no edge (`assert_counts_only`). It also records the
+  FREEZE fingerprint (git head, sha256 of this script, of research/self_retrain.py, of the arm spec files and the
+  named-controls source, and of the `--db` file) that the verdict must match.
+* `--verdict` (2027-01-15 12:00 UTC, once): refused before that instant and when `<state-dir>/g3_verdict.json` exists
+  (created exclusively before anything is read). Exactly one of CONTINUE-A, CONTINUE-B, MAINTENANCE ("if both routes
+  pass, the verdict is CONTINUE-B"). G3-D: "evidence that cannot be produced (missed runs, a broken chain, a snapshot
+  outage, a script failure) gives MAINTENANCE, never postponed": any failure after the clock gate prints a
+  MAINTENANCE verdict with the error. Exit 0 on CONTINUE-A / CONTINUE-B, 3 on MAINTENANCE, 4 when an sr-v3 model is
+  active and its qualification is unrecorded or met (the script cannot re-derive sr-v3: adjudicate), 2 on a refusal.
 
-Route A (G3-A, ruling D20): per eligible arm (the set closed on 2026-12-06, `--route-a` YAML: arm_id, broker, card,
-merge_sha, merged_utc, twin_id), each candidate's r2 net R clipped at +-10 R and kept in; arm and twin averaged per
+The freeze (handoff 2026-11-30): right after the 2027-01-10 run, copy aux.db with the backup API (and the store the
+job read) to a frozen path, run `--counts --db <frozen aux.db>` at the read's cutoff and commit its JSON (the
+eligibility snapshot) by 2027-01-10 23:59 UTC. `--verdict --db <the same frozen file>` refuses (MAINTENANCE) when any
+fingerprint hash other than the git head differs, and route A refuses a snapshot that is not tracked in git by then,
+whose arm ids, route-A file hash or module hash differ from the closed set's.
+
+Route A (G3-A, ruling D20): per eligible arm of the set closed on 2026-12-06 (`--route-a`, default
+config/research/g3_route_a.yaml), each candidate's r2 net R clipped at +-10 R and kept in; arm and twin averaged per
 session day; d_t = arm_t - twin_t on days both exist; statistic mean(d_t); a stationary bootstrap (mean block 5,
 B = 10,000) of the ordered paired-day series, one numpy default_rng(20270115) stream, arms in arm_id order;
 p = (1 + #{boot mean <= 0}) / (1 + B); Holm across the eligible arms at alpha 0.025 one-sided; and the arm's own mean
-net R per candidate > 0. `insufficient` is decided from the 01-10 counts snapshot (`--snapshot`) before any outcome
-is computed, and books 0 K (not in the Holm family). An arm retired after the close stays in the family as a fail.
+net R per candidate > 0. An arm retired after the close (flag, or a spec retired_day after 2026-12-06) stays in the
+Holm family at p = 1, a fail. `insufficient` is decided from the 01-10 counts snapshot before any row is read, and
+books 0 K. An arm whose card merged after the close, or retired on or before it, is not eligible (0 K).
 
 Route B (G3-B): after the 2027-01-10 run (data cutoff 2027-01-08 21:00 UTC), at least one sr-v2 `self_retrain_models`
-row of that run is `active`, every broker's run of that cutoff is `ok` with its K rows written, and "the evaluator
-re-derives the passing run by re-running the frozen module at the same cutoff; the decision must reproduce": the
-weekly job's own inputs (goldbot/ops/jobs.py `self_retrain`) rebuilt on the copy, `self_retrain.compute_broker` per
-broker and one `decide`; a stored ACTIVE row counts only when the re-derived decision is ACTIVE too.
+row of that run is `active`, every broker's latest run at that cutoff (recorded or configured broker) is `ok` with its
+K rows written, and "the evaluator re-derives the passing run by re-running the frozen module at the same cutoff; the
+decision must reproduce": the weekly job's own inputs rebuilt on the frozen copy at the run's slot, `load_rows` +
+`read_arms` with the ACTIVE set as it stood before the run (`pre_run_active`, not today's) and that week's passers, and
+one `decide(serve=True)` (a stored ACTIVE row already proves serving was on). A stored ACTIVE row counts only when the
+re-derived decision is ACTIVE too. sr-v3 (`--sr-v3`, the closed record of its three dates) counts only when quant
+signed by 2026-12-06, the spec merged by 2026-12-18 and its first run by 2026-12-20.
 
 Integrity (G3-C): only demo rows are read (exploration_obs / exploration_replay carry no synthetic, dense, augmented
 or phase-offset row). Any row decided before 2026-10-01 (the sealed holdout 2025-10-01..2026-09-30, the confirm window
 and test_old all lie before it) or a label still open into the holdout is refused (`holdout_guard`). Quarantined,
 void and capped-day rows are excluded as in sr-v2; no day is dropped by hand.
 
-  python scripts/research/g3_read.py --counts --state-dir /opt/goldbot/state --cutoff 2026-12-04T21:00Z \
+  python scripts/research/g3_read.py --counts --state-dir /opt/goldbot/state [--db FROZEN] [--cutoff 2026-12-04T21:00Z]
       [--route-a FILE] [--project 2026-12-25T21:00Z 2027-01-01T21:00Z 2027-01-08T21:00Z] [--json OUT]
-  python scripts/research/g3_read.py --verdict --state-dir /opt/goldbot/state --route-a FILE --snapshot COUNTS.json
+  python scripts/research/g3_read.py --verdict --state-dir /opt/goldbot/state --db FROZEN --snapshot COUNTS.json
+      [--route-a FILE] [--sr-v3 FILE]
 """
 from __future__ import annotations
 
@@ -41,8 +58,10 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -54,12 +73,13 @@ from urllib.parse import quote
 import numpy as np
 import pandas as pd
 import yaml
-from pydantic import field_validator
+from pydantic import model_validator
 
 from goldbot.base import FrozenRecord, UtcTimestamp
 from goldbot.data import holdout_guard as G
 from goldbot.db.connection import Database
 from goldbot.research import self_retrain as sr
+from goldbot.research.arms import REPO_ROOT
 from goldbot.research.exploration_data import GOLD, REPLAY_V2, read_obs
 
 CARD = "docs/research/prereg-2026-11-26-g3-read.md"
@@ -67,8 +87,11 @@ READ_AT = pd.Timestamp("2027-01-15 12:00", tz="UTC")           # G3-0: the read,
 READ_CUTOFF = pd.Timestamp("2027-01-08 21:00", tz="UTC")       # G3-0: only labels resolved by then count
 SET_CLOSED = dt.date(2026, 12, 6)                              # G3-A: the eligible set is closed on 2026-12-06
 CLOSE_END = pd.Timestamp("2026-12-07 00:00", tz="UTC")         # "merged on or before 2026-12-06"
+SNAPSHOT_BY = pd.Timestamp("2027-01-11 00:00", tz="UTC")       # the 01-10 snapshot committed by 2027-01-10 23:59
 DEMO_FROM = G.HOLDOUT_END                                      # no judged row before the holdout's end
 VERDICTS = ("CONTINUE-A", "CONTINUE-B", "MAINTENANCE")
+VERDICT_FILE = "g3_verdict.json"                               # <state-dir>: created exclusively, the read is once
+ROUTE_A_DEFAULT = REPO_ROOT / "config" / "research" / "g3_route_a.yaml"
 # route A (G3-A), fixed at signing
 CLIP_R = 10.0
 MIN_PAIRED_DAYS = 30
@@ -82,22 +105,39 @@ SPEC_B = "sr-v2"
 FLOORS_B: dict[str, int] = {"n_oos": sr.MIN_OOS, "n_kept": sr.MIN_KEPT, "n_days": sr.MIN_OOS_DAYS,
                             "n_control": sr.MIN_CONTROL}
 FLOORS_A: dict[str, int] = {"n_arm_candidates": MIN_ARM_CANDIDATES, "n_paired_days": MIN_PAIRED_DAYS}
+# a run's status changes are written in its own `apply` transaction, just before its run row (run_ns)
+RUN_WRITE_WINDOW = pd.Timedelta(minutes=15)
+# sr-v3 (G3-B): counts only when quant-signed by 12-06, spec frozen and merged by 12-18, first run by 12-20
+SR_V3_BY = {"quant_signed": dt.date(2026, 12, 6), "spec_merged": dt.date(2026, 12, 18),
+            "first_run": dt.date(2026, 12, 20)}
 RATE_DAYS = 10                  # projections: the last 10 days' rate before the counts cutoff
 # what counts mode may never print (G3-0): any outcome of a row, its statistic, or its model score
 OUTCOME_KEYS = frozenset({"r", "d", "p", "sim_r", "label_sim_r", "label_mid_r", "label_r1", "mean_all", "mean_kept",
                           "mean_control", "mean_arm", "mean_d", "edge_vs_nomodel", "edge_vs_control", "edge_gross",
                           "edge_r1", "p_nomodel", "p_control", "p_holm", "p_raw", "auc", "boot_no_kept",
                           "dup_bar_share", "forward", "confirm"})
+# the string formats counts mode may print (fullmatch), never one holding a decimal number
+COUNT_STRINGS = tuple(re.compile(p) for p in (
+    r"[A-Za-z0-9_\-./:+]*",                                    # ids, dates, timestamps, paths, hashes, error:Name
+    r"n_\w+ \d+ < \d+",                                        # a floor not met
+    r"not in the 01-10 counts snapshot", r"none given", r"live aux\.db, not frozen",
+    r"closed \d{4}-\d{2}-\d{2}, \d+ arm\(s\)",
+    r"not eligible: [A-Za-z0-9 _\-:+,()]+",
+))
+DECIMAL = re.compile(r"\d\.\d")
+FROZEN_KEYS = ("script_sha256", "module_sha256", "spec_arms_sha256", "exploration_arms_sha256",
+               "named_controls_source_sha256", "db_sha256")
 POWER_NOTE = ("A1/A22 (amendment): a route-A pass at 100 candidates has about 6 % power for a true +0.05 R excess; "
               "route B's forward check on 30 rows is a harm check (a true +0.05 R edge fails it 39-41 % of the time, "
               "a true -0.10 R edge passes it 29-32 %), not a confirmation")
 
 
-# ---------------------------------------------------------------------------------------------- the eligible set
+# ---------------------------------------------------------------------------------------------- the closed records
 class TwinnedArm(FrozenRecord):
-    """One route-A eligible arm as closed on 2026-12-06 (G3-A): its card, merge, and side- and hour-matched replay
-    twin. Rows are read on `broker` only (evidence is never pooled across brokers, ADR 0043) and from `merged_utc`
-    on (candidates decided before the card merged are not forward rows of the card)."""
+    """One route-A arm of the set closed on 2026-12-06 (G3-A): its card, merge, and side- and hour-matched replay twin.
+    Rows are read on `broker` only (evidence is never pooled across brokers, ADR 0043) and from `merged_utc` on
+    (candidates decided before the card merged are not forward rows of the card). A card merged after the close loads
+    and is not eligible (`not_eligible`), never a crash."""
     arm_id: str
     broker: str
     card: str
@@ -106,24 +146,52 @@ class TwinnedArm(FrozenRecord):
     twin_id: str
     retired_after_close: bool = False    # "an arm retired after that stays in the Holm family and reads as fail"
 
-    @field_validator("merged_utc")
-    @classmethod
-    def _merged_by_close(cls, v: pd.Timestamp) -> pd.Timestamp:
-        if v >= CLOSE_END:
-            raise ValueError(f"card merged {v}: after the {SET_CLOSED} close, not eligible (G3-A)")
-        return v
-
 
 class RouteASet(FrozenRecord):
     """The closed eligible set (`--route-a` YAML: closed_on, arms). Empty is a valid set (route A then cannot pass)."""
     closed_on: dt.date
     arms: tuple[TwinnedArm, ...] = ()
 
+    @model_validator(mode="after")
+    def _unique_arms(self) -> RouteASet:
+        ids = [a.arm_id for a in self.arms]
+        if len(ids) != len(set(ids)):
+            raise ValueError(f"route-A set names an arm twice: {sorted({i for i in ids if ids.count(i) > 1})}")
+        return self
+
+
+class SrV3Record(FrozenRecord):
+    """The closed record of sr-v3's three G3-B dates (None: not met)."""
+    quant_signed: dt.date | None = None
+    spec_merged: dt.date | None = None
+    first_run: dt.date | None = None
+
 
 def load_route_a(path: Path | None) -> RouteASet | None:
     if path is None:
         return None
     return RouteASet.model_validate(yaml.safe_load(Path(path).read_text()) or {})
+
+
+def sr_v3_status(record: SrV3Record | None) -> dict[str, Any]:
+    """{counted, why}: sr-v3 counts for route B only when all three G3-B dates were met."""
+    if record is None:
+        return {"counted": False, "why": "no sr-v3 record given"}
+    late = [f"{k} {getattr(record, k) or 'not met'} (by {by})" for k, by in SR_V3_BY.items()
+            if getattr(record, k) is None or getattr(record, k) > by]
+    return {"counted": not late, "why": "; ".join(late) if late else "all three G3-B dates met"}
+
+
+def arm_eligibility(arm: TwinnedArm, rules: Mapping[str, Mapping[str, Any]]) -> tuple[str | None, bool]:
+    """(why not eligible or None, retired after the close). Retired: the record's flag or a spec retired_day after
+    2026-12-06; a retired_day on or before it means the arm was never eligible."""
+    if arm.merged_utc >= CLOSE_END:
+        return f"not eligible: card merged {arm.merged_utc.isoformat()} after the {SET_CLOSED} close", False
+    rd = (rules.get(arm.arm_id) or {}).get("retired_day")
+    day = pd.Timestamp(str(rd)).date() if rd is not None else None
+    if day is not None and day <= SET_CLOSED:
+        return f"not eligible: retired {day} on or before the {SET_CLOSED} close", False
+    return None, arm.retired_after_close or day is not None
 
 
 # ---------------------------------------------------------------------------------------------- integrity
@@ -135,29 +203,71 @@ def copy_ro(src: Path, dst_dir: Path) -> Path:
     return dst
 
 
+def _sha(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest() if Path(path).exists() else "missing"
+
+
+def fingerprint(db_file: Path | None) -> dict[str, str]:
+    """What the 01-10 snapshot freezes and the verdict must match (FROZEN_KEYS; the git head is reported only)."""
+    from goldbot.ops import jobs
+    try:
+        head = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              timeout=30, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        head = "unknown"
+    return {"git_head": head, "script_sha256": _sha(Path(__file__)), "module_sha256": _sha(Path(sr.__file__)),
+            "spec_arms_sha256": _sha(REPO_ROOT / "config" / "spec_arms.yaml"),
+            "exploration_arms_sha256": _sha(REPO_ROOT / "config" / "exploration_arms.yaml"),
+            "named_controls_source_sha256": _sha(Path(jobs.__file__)),
+            "db_sha256": _sha(db_file) if db_file is not None else "live aux.db, not frozen"}
+
+
+def first_commit_utc(path: Path) -> pd.Timestamp | None:
+    """When `path` was first committed to git (None: untracked or no git)."""
+    try:
+        got = subprocess.run(["git", "-C", str(Path(path).resolve().parent), "log", "--diff-filter=A", "--format=%cI",
+                              "--", Path(path).name], capture_output=True, text=True, timeout=30, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    dates = [ln for ln in got.stdout.splitlines() if ln.strip()]
+    return pd.Timestamp(dates[-1]).tz_convert("UTC") if dates else None
+
+
+def sealed_rows(db: Database, broker: str) -> int:
+    """The broker's demo rows decided before 2026-10-01 (a count: no row is read)."""
+    with db.connection() as conn:
+        return int(conn.execute("SELECT COUNT(*) FROM exploration_obs WHERE broker = ? AND decision_ns < ?",
+                                (broker, int(DEMO_FROM.value))).fetchone()[0])
+
+
 def refuse_sealed(db: Database, broker: str) -> None:
     """G3-C: the read never reads the holdout, the confirm window or test_old. A demo row decided before 2026-10-01
     (all of them lie before it) is refused outright, never filtered (HoldoutSealed)."""
-    with db.connection() as conn:
-        n = int(conn.execute("SELECT COUNT(*) FROM exploration_obs WHERE broker = ? AND decision_ns < ?",
-                             (broker, int(DEMO_FROM.value))).fetchone()[0])
+    n = sealed_rows(db, broker)
     if n:
         raise G.HoldoutSealed(f"g3 read: {n} {broker} row(s) decided before {DEMO_FROM.date()} (holdout, confirm "
                               "window or test_old): refused")
 
 
 def assert_counts_only(tree: Any, path: str = "") -> None:
-    """Counts mode prints integers, flags, dates and ids only: a float or an outcome key anywhere raises."""
+    """Counts mode prints integers, flags, None and allowlisted strings only: a float, an outcome key or a string of
+    another format (or holding a decimal number) anywhere raises."""
     if isinstance(tree, Mapping):
         for k, v in tree.items():
             if str(k) in OUTCOME_KEYS:
                 raise ValueError(f"g3 counts: outcome key {path}/{k} refused")
+            assert_counts_only(str(k), f"{path}/<key>")
             assert_counts_only(v, f"{path}/{k}")
     elif isinstance(tree, (list, tuple)):
         for i, v in enumerate(tree):
             assert_counts_only(v, f"{path}[{i}]")
     elif isinstance(tree, (float, np.floating)):
         raise ValueError(f"g3 counts: a float at {path} refused (no outcome in counts mode)")
+    elif isinstance(tree, str):
+        if DECIMAL.search(tree) or not any(p.fullmatch(tree) for p in COUNT_STRINGS):
+            raise ValueError(f"g3 counts: string {tree!r} at {path} is not an allowlisted format")
+    elif tree is not None and not isinstance(tree, (bool, int, np.integer)):
+        raise ValueError(f"g3 counts: a {type(tree).__name__} at {path} refused")
 
 
 # ---------------------------------------------------------------------------------------------- the job's inputs
@@ -192,12 +302,13 @@ def _read_kwargs(inp: Mapping[str, Any]) -> dict[str, Any]:
             "capped": inp["capped"], "rank3_beyond_24h": inp["rank3"]}
 
 
-# ---------------------------------------------------------------------------------------------- route A rows
+# ---------------------------------------------------------------------------------------------- route A
 def route_a_rows(db: Database, arm: TwinnedArm, *, cutoff: pd.Timestamp, held: Collection[str],
-                 capped: Collection[tuple[str, str]]) -> tuple[pd.DataFrame, pd.DataFrame]:
+                 capped: Collection[tuple[str, str]], with_r: bool = True) -> tuple[pd.DataFrame, pd.DataFrame]:
     """(arm rows, twin rows): the broker's gold candidates with an r2 label resolved and a full horizon by `cutoff`,
-    not quarantined, void or held out (`read_obs` posterior), not on a capped book day, decided from the card's
-    merge. Columns: session_day, decision_utc, r (clipped at +-CLIP_R)."""
+    not quarantined, void or held out (`read_obs` posterior), not on a capped book day, decided from the card's merge.
+    Columns: arm_id, session_day, decision_utc, and (`with_r`) r = the r2 net R clipped at +-CLIP_R. Counts mode
+    passes with_r=False: only whether a label exists is used."""
     refuse_sealed(db, arm.broker)
     obs = read_obs(db, broker=arm.broker, as_of=cutoff, evidence="posterior", held_out=held, instrument=GOLD,
                    replay_version=REPLAY_V2)
@@ -212,8 +323,9 @@ def route_a_rows(db: Database, arm: TwinnedArm, *, cutoff: pd.Timestamp, held: C
         keep = ~hit & ~np.asarray(sr.horizon_end(obs) > cutoff, dtype=bool) & (dec >= arm.merged_utc).to_numpy()
         obs = obs[keep].reset_index(drop=True)
     out = pd.DataFrame({"arm_id": obs["arm_id"].astype(str), "session_day": obs["session_day"].astype(str),
-                        "decision_utc": obs["decision_utc"],
-                        "r": np.clip(obs["label_sim_r"].to_numpy(dtype=float), -CLIP_R, CLIP_R)})
+                        "decision_utc": obs["decision_utc"]})
+    if with_r:
+        out["r"] = np.clip(obs["label_sim_r"].to_numpy(dtype=float), -CLIP_R, CLIP_R)
     return (out[out["arm_id"] == arm.arm_id].reset_index(drop=True),
             out[out["arm_id"] == arm.twin_id].reset_index(drop=True))
 
@@ -259,21 +371,26 @@ def stationary_means(d: np.ndarray, rng: np.random.Generator, *, boot: int = BOO
 
 
 def route_a(units: Mapping[str, tuple[pd.DataFrame, pd.DataFrame]], *, snapshot: Mapping[str, Any],
-            retired: Collection[str] = frozenset(), boot: int = BOOT_A) -> dict[str, Any]:
+            retired: Collection[str] = frozenset(), ineligible: Mapping[str, str] | None = None,
+            boot: int = BOOT_A) -> dict[str, Any]:
     """G3-A over the closed set: `units` arm_id -> (arm rows, twin rows); `snapshot` arm_id -> its 01-10 counts.
-    Insufficient arms are decided first, from the snapshot, and read no outcome; the others in arm_id order on one
-    default_rng(SEED_A) stream; Holm across them (a retired-after-close arm stays in at p = 1, a fail)."""
+    In order: a not-eligible arm is out (0 K); a retired-after-close arm stays in the Holm family at p = 1, a fail,
+    whatever its counts; an insufficient arm is decided from the snapshot and reads no outcome (0 K); the others in
+    arm_id order on one default_rng(SEED_A) stream. Holm across the family."""
     rng = np.random.default_rng(SEED_A)
     arms: dict[str, dict[str, Any]] = {}
     family: dict[str, float] = {}
     for arm_id in sorted(units):
-        why = insufficient_a(snapshot.get(arm_id))
-        if why is not None:
-            arms[arm_id] = {"status": "insufficient", "reason": why, "k": 0}
+        if arm_id in (ineligible or {}):
+            arms[arm_id] = {"status": "not_eligible", "reason": (ineligible or {})[arm_id], "k": 0}
             continue
         if arm_id in retired:
             arms[arm_id] = {"status": "fail", "reason": "retired after the 2026-12-06 close", "k": 1}
             family[arm_id] = 1.0
+            continue
+        why = insufficient_a(snapshot.get(arm_id))
+        if why is not None:
+            arms[arm_id] = {"status": "insufficient", "reason": why, "k": 0}
             continue
         a, t = units[arm_id]
         d = paired_days(a, t)
@@ -355,9 +472,8 @@ def project_counts(now: Mapping[str, int], rate: Mapping[str, int], *, cutoff: p
 
 def arm_ends(paths: Sequence[Path] | None = None) -> dict[str, pd.Timestamp]:
     """Each spec row's params.end_utc (the arm records no candidate after it)."""
-    from goldbot.research import arms as arm_spec
     if paths is None:
-        paths = [arm_spec.REPO_ROOT / "config" / "spec_arms.yaml", arm_spec.REPO_ROOT / "config" / "exploration_arms.yaml"]
+        paths = [REPO_ROOT / "config" / "spec_arms.yaml", REPO_ROOT / "config" / "exploration_arms.yaml"]
     out: dict[str, pd.Timestamp] = {}
     for p in paths:
         if not Path(p).exists():
@@ -365,39 +481,62 @@ def arm_ends(paths: Sequence[Path] | None = None) -> dict[str, pd.Timestamp]:
         for r in (yaml.safe_load(Path(p).read_text()) or {}).get("arms", []):
             end = ((r.get("params") or {}).get("end_utc") if isinstance(r, dict) else None)
             if end and "id" in r:
-                out[str(r["id"])] = pd.Timestamp(str(end)).tz_convert("UTC") if pd.Timestamp(str(end)).tzinfo \
-                    else pd.Timestamp(str(end), tz="UTC")
+                t = pd.Timestamp(str(end))
+                out[str(r["id"])] = t.tz_convert("UTC") if t.tzinfo else t.tz_localize("UTC")
     return out
 
 
+def pre_run_active(db: Database, broker: str, *, run_id: str, run_ns: int, slot: pd.Timestamp
+                   ) -> dict[str, dict[str, Any]]:
+    """The broker's ACTIVE models as they stood when the run started (what `active_models` returned to the job):
+    models of earlier runs activated before the slot that are still active, or whose status the run itself changed
+    (superseded or demoted inside its own write, RUN_WRITE_WINDOW before its run row). The latest activation per arm."""
+    lo = int(run_ns - RUN_WRITE_WINDOW.value)
+    with db.connection() as conn:
+        got = conn.execute(
+            "SELECT arm_id, model_version, activation_ns, model FROM self_retrain_models WHERE broker = ? AND "
+            "run_id != ? AND activation_ns < ? AND (status = 'active' OR (status IN ('superseded', 'demoted') AND "
+            "status_ns BETWEEN ? AND ?)) ORDER BY activation_ns",
+            (broker, run_id, int(slot.value), lo, int(run_ns))).fetchall()
+    return {str(a): {"model_version": v, "activation_ns": int(t), "model": sr._model(m)} for a, v, t, m in got}
+
+
+def latest_runs(db: Database, cutoff: pd.Timestamp) -> dict[str, tuple[Any, ...]]:
+    """The latest sr-v2 run row per broker at `cutoff` (run_id is spec-broker-cutoff, written INSERT OR REPLACE, so a
+    retry replaces the row; ordered by run_ns as `previous_passes` reads it, should two ever exist)."""
+    with db.connection() as conn:
+        runs = conn.execute("SELECT run_id, broker, status, slot_ns, run_ns, detail FROM self_retrain_runs WHERE "
+                            "spec_version = ? AND cutoff_ns = ? ORDER BY run_ns", (SPEC_B, int(cutoff.value))).fetchall()
+    return {str(r[1]): tuple(r) for r in runs}
+
+
 def route_b(db: Database, ctx: Any, *, cutoff: pd.Timestamp = READ_CUTOFF) -> dict[str, Any]:
-    """G3-B: the sr-v2 run of `cutoff` per broker; a pass needs every broker's run `ok` with K rows written, at least
-    one ACTIVE row of that run now, and the re-derived decision (the frozen module re-run on the job's inputs at the
-    run's slot) ACTIVE for it. sr-v3 rows are reported, never counted (see the hand-back: its qualification is not
-    machine-checkable)."""
+    """G3-B: the latest sr-v2 run of `cutoff` per broker; a pass needs every recorded or configured broker's run `ok`
+    with K rows written, at least one ACTIVE row of those runs now, and the re-derived decision (the frozen module
+    re-run on the job's inputs at the run's slot, with the pre-run ACTIVE set) ACTIVE for it."""
     if sr.SPEC_VERSION != SPEC_B:
         raise RuntimeError(f"self_retrain SPEC_VERSION {sr.SPEC_VERSION} is not the signed {SPEC_B}: refused")
+    runs = latest_runs(db, cutoff)
     with db.connection() as conn:
-        runs = conn.execute("SELECT run_id, broker, status, slot_ns, detail FROM self_retrain_runs WHERE "
-                            "spec_version = ? AND cutoff_ns = ?", (SPEC_B, int(cutoff.value))).fetchall()
         seen = {str(b) for (b,) in conn.execute("SELECT DISTINCT broker FROM exploration_obs WHERE broker IS NOT NULL "
                                                  "AND decision_ns <= ?", (int(cutoff.value),))}
         other = int(conn.execute("SELECT COUNT(*) FROM self_retrain_models WHERE status = 'active' AND spec_version "
                                  "!= ?", (SPEC_B,)).fetchone()[0])
-    res: dict[str, Any] = {"cutoff": cutoff.isoformat(), "runs": {}, "active": [], "reproduced": [],
-                           "active_other_spec": other, "passed": False}
+    expected = seen | {str(a.broker) for a in ctx.accounts}
+    res: dict[str, Any] = {"cutoff": cutoff.isoformat(), "runs": {}, "missing": sorted(expected - set(runs)),
+                           "active": [], "reproduced": [], "active_other_spec": other, "passed": False}
     if not runs:
         return res | {"reason": f"no {SPEC_B} run with cutoff {cutoff.isoformat()} (missed run: MAINTENANCE)"}
     fails = []
-    for run_id, broker, status, _slot, detail in runs:
+    for broker, (run_id, _b, status, _slot, _run_ns, detail) in sorted(runs.items()):
         k_ok = bool((json.loads(detail or "{}") or {}).get("k_ok", False))
-        res["runs"][str(broker)] = {"run_id": run_id, "status": status, "k_ok": k_ok}
+        res["runs"][broker] = {"run_id": run_id, "status": status, "k_ok": k_ok}
         if status != "ok":
             fails.append(f"{broker} run {status} (a failed broker read: fail closed)")
         elif not k_ok:
             fails.append(f"{broker} K rows not written")
-    fails += [f"{b}: no run at the cutoff" for b in sorted(seen - set(res["runs"]))]
-    ids = [str(r[0]) for r in runs]
+    fails += [f"{b}: no run at the cutoff" for b in res["missing"]]
+    ids = [str(r[0]) for r in runs.values()]
     with db.connection() as conn:
         active = conn.execute(f"SELECT broker, arm_id, model_version FROM self_retrain_models WHERE spec_version = ? "
                               f"AND status = 'active' AND run_id IN ({', '.join('?' * len(ids))}) ORDER BY broker, "
@@ -407,17 +546,21 @@ def route_b(db: Database, ctx: Any, *, cutoff: pd.Timestamp = READ_CUTOFF) -> di
         return res | {"reason": "; ".join(fails)}
     if not active:
         return res | {"reason": "no ACTIVE model after the run"}
-    slots = {int(r[3]) for r in runs}
+    slots = {int(r[3]) for r in runs.values()}
     if len(slots) != 1:
         return res | {"reason": f"the brokers' runs have {len(slots)} slots: not one run"}
     slot = pd.Timestamp(slots.pop(), unit="ns", tz="UTC")
     inp = job_inputs(ctx, db, slot)
     reads = []
-    for broker in inp["brokers"]:
+    for broker in sorted(runs):
         refuse_sealed(db, broker)
-        reads.append(sr.compute_broker(db, broker=broker, cutoff=cutoff, named_controls=inp["controls"],
-                                       rules=inp["rules"], **_read_kwargs(inp)))
-    decisions = sr.decide(reads, serve=bool(ctx.settings.research.self_retrain.serve))
+        run_id, _b, _s, _slot, run_ns, _d = runs[broker]
+        pre = pre_run_active(db, broker, run_id=str(run_id), run_ns=int(run_ns), slot=slot)
+        rows, counts = sr.load_rows(db, broker=broker, cutoff=cutoff, **_read_kwargs(inp))
+        arms = sr.read_arms(rows, named_controls=inp["controls"], rules=inp["rules"], cutoff=cutoff, active=pre,
+                            passes=sr.previous_passes(db, broker, cutoff))
+        reads.append({"broker": broker, "counts": counts, "arms": arms, "active": pre})
+    decisions = sr.decide(reads, serve=True)
     res["reproduced"] = [a for a in res["active"] if (decisions.get((a["broker"], a["arm"])) or {}).get("status")
                          == "active"]
     res["nominal_audit"] = inp["audit"]
@@ -431,8 +574,11 @@ def verdict(a_passed: bool, b_passed: bool) -> str:
     return "CONTINUE-B" if b_passed else ("CONTINUE-A" if a_passed else "MAINTENANCE")
 
 
-def module_sha() -> str:
-    return hashlib.sha256(Path(sr.__file__).read_bytes()).hexdigest()
+def exit_code(out: Mapping[str, Any]) -> int:
+    """4: adjudicate sr-v3 (only when it could change the verdict); 3 iff MAINTENANCE; else 0."""
+    if out.get("adjudicate") and out["verdict"] != "CONTINUE-B":
+        return 4
+    return 3 if out["verdict"] == "MAINTENANCE" else 0
 
 
 def _ctx(state_dir: Path, data_root: str | None) -> Any:
@@ -445,51 +591,89 @@ def _ctx(state_dir: Path, data_root: str | None) -> Any:
 
 
 def counts(db: Database, ctx: Any, *, cutoff: pd.Timestamp, route_a_set: RouteASet | None,
-           project: Sequence[pd.Timestamp] = ()) -> dict[str, Any]:
-    """Counts mode (G3-0 dry run and the 01-10 snapshot): integers, flags, dates and ids only."""
+           project: Sequence[pd.Timestamp] = (), fp: Mapping[str, str] | None = None,
+           route_a_sha256: str = "none") -> dict[str, Any]:
+    """Counts mode (G3-0 dry run and the 01-10 snapshot): integers, flags and allowlisted strings only."""
     if cutoff > READ_CUTOFF:
         raise ValueError(f"counts cutoff {cutoff} is after the read's data cutoff {READ_CUTOFF}")
     inp = job_inputs(ctx, db, cutoff)
-    out: dict[str, Any] = {"card": CARD, "cutoff": cutoff.isoformat(), "module_sha256": module_sha(),
-                           "floors_route_a": FLOORS_A, "floors_route_b": FLOORS_B, "nominal_audit": inp["audit"],
-                           "route_a": {}, "route_b": route_b_counts(db, inp, cutoff=cutoff, project=project,
-                                                                    ends=arm_ends())}
+    sealed = {b: sealed_rows(db, b) for b in inp["brokers"]}
+    out: dict[str, Any] = {"card": CARD, "cutoff": cutoff.isoformat(), "fingerprint": dict(fp or fingerprint(None)),
+                           "rows_before_2026_10_01": sealed, "floors_route_a": FLOORS_A, "floors_route_b": FLOORS_B,
+                           "nominal_audit": inp["audit"], "route_a": {}, "route_a_sha256": route_a_sha256,
+                           "route_a_ids": sorted(a.arm_id for a in route_a_set.arms) if route_a_set else []}
+    out["route_b"] = route_b_counts(db, inp, cutoff=cutoff, project=project, ends=arm_ends())
     for arm in (route_a_set.arms if route_a_set else ()):
-        a, t = route_a_rows(db, arm, cutoff=cutoff, held=inp["held"], capped=inp["capped"])
+        why, retired = arm_eligibility(arm, inp["rules"])
+        if why is not None:
+            out["route_a"][arm.arm_id] = {"not_eligible": why}
+            continue
+        a, t = route_a_rows(db, arm, cutoff=cutoff, held=inp["held"], capped=inp["capped"], with_r=False)
         c = route_a_counts(a, t)
         out["route_a"][arm.arm_id] = {**c, "twin_id": arm.twin_id, "broker": arm.broker,
-                                      "insufficient": insufficient_a(c)}
+                                      "retired_after_close": retired, "insufficient": insufficient_a(c)}
     out["route_a_set"] = "none given" if route_a_set is None else f"closed {route_a_set.closed_on}, " \
                                                                   f"{len(route_a_set.arms)} arm(s)"
     assert_counts_only(out)
     return out
 
 
-def read(db: Database, ctx: Any, *, route_a_set: RouteASet, snapshot: Mapping[str, Any], now: pd.Timestamp
-         ) -> dict[str, Any]:
-    """Verdict mode. Refused before READ_AT (no outcome is computed early). Any failure to produce the evidence of a
-    route reads as that route not passing and is reported (G3-D: MAINTENANCE, never postponed)."""
+def _check_snapshot_a(route_a_set: RouteASet, snapshot: Mapping[str, Any], *, fp: Mapping[str, str],
+                      route_a_sha256: str, committed: pd.Timestamp | None) -> None:
+    """The 01-10 snapshot belongs to this closed set: tracked in git by 2027-01-10 23:59 UTC, same arm ids, same
+    route-A file and module hashes, at the read's cutoff."""
+    if route_a_set.closed_on != SET_CLOSED:
+        raise ValueError(f"eligible set closed {route_a_set.closed_on}, the card closes it {SET_CLOSED}")
+    if snapshot.get("cutoff") != READ_CUTOFF.isoformat() or snapshot.get("card") != CARD:
+        raise ValueError("the counts snapshot is not the card's 01-10 snapshot at the read's cutoff")
+    if committed is None or committed >= SNAPSHOT_BY:
+        raise ValueError(f"the counts snapshot was not committed to git by {SNAPSHOT_BY} (first commit {committed})")
+    if list(snapshot.get("route_a_ids") or []) != sorted(a.arm_id for a in route_a_set.arms):
+        raise ValueError("the snapshot's route-A arms are not the closed set's")
+    if snapshot.get("route_a_sha256") != route_a_sha256:
+        raise ValueError("the route-A file changed since the snapshot")
+    if (snapshot.get("fingerprint") or {}).get("module_sha256") != fp.get("module_sha256"):
+        raise ValueError("research/self_retrain.py changed since the snapshot")
+
+
+def read(db: Database, ctx: Any, *, route_a_set: RouteASet, snapshot: Mapping[str, Any], now: pd.Timestamp,
+         fp: Mapping[str, str], route_a_sha256: str, snapshot_committed: pd.Timestamp | None,
+         sr_v3: SrV3Record | None = None) -> dict[str, Any]:
+    """Verdict mode. Refused before READ_AT (no outcome is computed early). A frozen fingerprint that differs from
+    the snapshot's reads MAINTENANCE before either route; any other failure to produce a route's evidence reads as
+    that route not passing and is reported (G3-D)."""
     if now < READ_AT:
         raise PermissionError(f"g3 verdict: the read is {READ_AT.isoformat()}, now {now.isoformat()}: refused "
                               "(counts mode only before it)")
     out: dict[str, Any] = {"card": CARD, "read_at": now.isoformat(), "cutoff": READ_CUTOFF.isoformat(),
-                           "module_sha256": module_sha(), "power": POWER_NOTE, "errors": {}}
+                           "fingerprint": dict(fp), "power": POWER_NOTE, "errors": {}}
+    frozen = snapshot.get("fingerprint") or {}
+    out["git_head_matches_snapshot"] = frozen.get("git_head") == fp.get("git_head")
+    differ = [k for k in FROZEN_KEYS if frozen.get(k) != fp.get(k)]
+    if fp.get("db_sha256") == "live aux.db, not frozen":
+        differ.append("db_sha256 (no frozen copy given)")
+    if differ:
+        out["errors"]["freeze"] = f"differs from the 01-10 snapshot: {', '.join(differ)}"
+        out["verdict"] = "MAINTENANCE"
+        return out
     a_ok = b_ok = False
     try:
-        if route_a_set.closed_on != SET_CLOSED:
-            raise ValueError(f"eligible set closed {route_a_set.closed_on}, the card closes it {SET_CLOSED}")
-        if snapshot.get("cutoff") != READ_CUTOFF.isoformat() or snapshot.get("card") != CARD:
-            raise ValueError("the counts snapshot is not the card's 01-10 snapshot at the read's cutoff")
+        _check_snapshot_a(route_a_set, snapshot, fp=fp, route_a_sha256=route_a_sha256, committed=snapshot_committed)
         inp = job_inputs(ctx, db, READ_CUTOFF)
         snap = snapshot.get("route_a") or {}
         units: dict[str, tuple[pd.DataFrame, pd.DataFrame]] = {}
+        retired: set[str] = set()
+        ineligible: dict[str, str] = {}
         for arm in route_a_set.arms:
-            if insufficient_a(snap.get(arm.arm_id)) is None and not arm.retired_after_close:
+            why, ret = arm_eligibility(arm, inp["rules"])
+            units[arm.arm_id] = (pd.DataFrame(), pd.DataFrame())
+            if why is not None:
+                ineligible[arm.arm_id] = why
+            elif ret:
+                retired.add(arm.arm_id)
+            elif insufficient_a(snap.get(arm.arm_id)) is None:   # decided from the snapshot: no row read otherwise
                 units[arm.arm_id] = route_a_rows(db, arm, cutoff=READ_CUTOFF, held=inp["held"], capped=inp["capped"])
-            else:      # decided from the snapshot, before any outcome: no row is read
-                units[arm.arm_id] = (pd.DataFrame(), pd.DataFrame())
-        out["route_a"] = route_a(units, snapshot=snap, retired={a.arm_id for a in route_a_set.arms
-                                                               if a.retired_after_close})
+        out["route_a"] = route_a(units, snapshot=snap, retired=retired, ineligible=ineligible)
         a_ok = bool(out["route_a"]["passed"])
     except Exception as exc:  # noqa: BLE001 - evidence that cannot be produced: the route does not pass
         out["errors"]["route_a"] = f"{type(exc).__name__}: {exc}"
@@ -498,6 +682,12 @@ def read(db: Database, ctx: Any, *, route_a_set: RouteASet, snapshot: Mapping[st
         b_ok = bool(out["route_b"]["passed"])
     except Exception as exc:  # noqa: BLE001 - as above
         out["errors"]["route_b"] = f"{type(exc).__name__}: {exc}"
+    out["sr_v3"] = sr_v3_status(sr_v3)
+    other = int((out.get("route_b") or {}).get("active_other_spec") or 0)
+    if other and (sr_v3 is None or out["sr_v3"]["counted"]):
+        out["adjudicate"] = (f"{other} active model(s) of another spec; sr-v3 "
+                             f"{'record missing' if sr_v3 is None else 'qualifies'} and this script cannot re-derive "
+                             "it: the evaluator and quant adjudicate")
     out["verdict"] = verdict(a_ok, b_ok)
     return out
 
@@ -505,6 +695,25 @@ def read(db: Database, ctx: Any, *, route_a_set: RouteASet, snapshot: Mapping[st
 def _ts(s: str) -> pd.Timestamp:
     t = pd.Timestamp(s)
     return t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+
+
+def _verdict(a: argparse.Namespace, ctx_factory: Callable[[Path, str | None], Any], now: pd.Timestamp
+             ) -> dict[str, Any]:
+    route_path = Path(a.route_a)
+    snap_path = Path(a.snapshot)
+    snap_text = snap_path.read_bytes()
+    work = Path(tempfile.mkdtemp(prefix="g3_read_"))
+    try:
+        db = Database(copy_ro(Path(a.db), work), "aux", migrate=False)
+        ctx = ctx_factory(Path(a.state_dir), a.data_root)
+        ras = load_route_a(route_path)
+        assert ras is not None
+        sr3 = SrV3Record.model_validate(yaml.safe_load(Path(a.sr_v3).read_text()) or {}) if a.sr_v3 else None
+        out = read(db, ctx, route_a_set=ras, snapshot=json.loads(snap_text), now=now, fp=fingerprint(Path(a.db)),
+                   route_a_sha256=_sha(route_path), snapshot_committed=first_commit_utc(snap_path), sr_v3=sr3)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return out | {"snapshot_sha256": hashlib.sha256(snap_text).hexdigest(), "route_a_sha256": _sha(route_path)}
 
 
 def main(argv: Sequence[str] | None = None, *, ctx_factory: Callable[[Path, str | None], Any] = _ctx,
@@ -515,31 +724,52 @@ def main(argv: Sequence[str] | None = None, *, ctx_factory: Callable[[Path, str 
     mode.add_argument("--verdict", action="store_true", help="the 2027-01-15 read (refused before it)")
     ap.add_argument("--state-dir", default="state")
     ap.add_argument("--data-root", default=None)
+    ap.add_argument("--db", default=None, help="a frozen aux.db copy (required for --verdict; default state-dir's)")
     ap.add_argument("--cutoff", default=None, help="counts mode only (default: the read's 2027-01-08 21:00 UTC)")
-    ap.add_argument("--route-a", default=None, help="the closed eligible set (YAML); required for verdict")
+    ap.add_argument("--route-a", default=str(ROUTE_A_DEFAULT), help="the closed eligible set (YAML)")
     ap.add_argument("--snapshot", default=None, help="verdict: the 01-10 counts snapshot (JSON of counts mode)")
+    ap.add_argument("--sr-v3", default=None, help="verdict: the closed sr-v3 record (YAML of its three dates)")
     ap.add_argument("--project", nargs="*", default=[], help="counts: later cutoffs to project route-B counts to")
     ap.add_argument("--json", default=None)
     a = ap.parse_args(argv)
-    if a.verdict and (a.route_a is None or a.snapshot is None or a.cutoff is not None or a.project):
-        ap.error("verdict needs --route-a and --snapshot, and takes no --cutoff or --project (fixed by the card)")
-    work = Path(tempfile.mkdtemp(prefix="g3_read_"))
-    try:
-        db = Database(copy_ro(Path(a.state_dir) / "aux.db", work), "aux", migrate=False)
-        ctx = ctx_factory(Path(a.state_dir), a.data_root)
-        route_a_set = load_route_a(Path(a.route_a) if a.route_a else None)
-        if a.counts:
-            out = counts(db, ctx, cutoff=_ts(a.cutoff) if a.cutoff else READ_CUTOFF, route_a_set=route_a_set,
-                         project=[_ts(p) for p in a.project])
-        else:
-            assert route_a_set is not None
-            out = read(db, ctx, route_a_set=route_a_set, snapshot=json.loads(Path(a.snapshot).read_text()),
-                       now=clock())
-        text = json.dumps(out, indent=1, sort_keys=True, default=str)
+    if a.verdict and (a.snapshot is None or a.db is None or a.cutoff is not None or a.project):
+        ap.error("verdict needs --snapshot and --db, and takes no --cutoff or --project (fixed by the card)")
+    if a.verdict:
+        now = clock()
+        if now < READ_AT:
+            print(json.dumps({"refused": f"the read is {READ_AT.isoformat()}, now {now.isoformat()}"}))
+            return 2
+        try:
+            fh = (Path(a.state_dir) / VERDICT_FILE).open("x")
+        except FileExistsError:
+            print(json.dumps({"refused": f"{VERDICT_FILE} exists: the read is once"}))
+            return 2
+        with fh:
+            try:
+                out = _verdict(a, ctx_factory, now)
+            except Exception as exc:  # noqa: BLE001 - G3-D: evidence that cannot be produced is MAINTENANCE
+                out = {"card": CARD, "read_at": now.isoformat(), "verdict": "MAINTENANCE",
+                       "errors": {"setup": f"{type(exc).__name__}: {exc}"}}
+            text = json.dumps(out, indent=1, sort_keys=True, default=str)
+            fh.write(text + "\n")
         print(text)
         if a.json:
             Path(a.json).write_text(text + "\n")
-        return 0 if a.counts or not out["errors"] else 3
+        return exit_code(out)
+    work = Path(tempfile.mkdtemp(prefix="g3_read_"))
+    try:
+        src = Path(a.db) if a.db else Path(a.state_dir) / "aux.db"
+        db = Database(copy_ro(src, work), "aux", migrate=False)
+        ctx = ctx_factory(Path(a.state_dir), a.data_root)
+        route_path = Path(a.route_a)
+        out = counts(db, ctx, cutoff=_ts(a.cutoff) if a.cutoff else READ_CUTOFF, route_a_set=load_route_a(route_path),
+                     project=[_ts(p) for p in a.project], fp=fingerprint(Path(a.db) if a.db else None),
+                     route_a_sha256=_sha(route_path))
+        text = json.dumps(out, indent=1, sort_keys=True)
+        print(text)
+        if a.json:
+            Path(a.json).write_text(text + "\n")
+        return 0
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

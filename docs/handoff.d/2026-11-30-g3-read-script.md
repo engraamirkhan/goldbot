@@ -1,12 +1,22 @@
-- 2026-11-30 G3 read kit (card prereg-2026-11-26-g3-read.md, due 2026-12-06; red-team 11-30 action 1; 0 K):
-  `scripts/research/g3_read.py` on a backup-API copy of aux.db (live file opened `mode=ro` only). `--counts` (the
-  12-13 dry run, the 01-10 eligibility snapshot, pre-flights): per-arm counts against the route-A floors (100 arm
-  candidates, 30 paired days) and the sr-v2 floors (200/100/10/50), with `--project` linear projections; prints only
-  integers, flags, dates and ids (`assert_counts_only` refuses a float or an outcome key). `--verdict`: refused before
-  2027-01-15 12:00 UTC; route A per the card (r2 net R clipped at +-10 R, day means, paired d_t, stationary bootstrap
-  mean block 5, B 10,000, one default_rng(20270115) stream, Holm at 0.025, own mean > 0; insufficient from the 01-10
-  snapshot, 0 K); route B re-derives the 01-10 sr-v2 run (the job's own inputs, `compute_broker` + `decide`) and
-  counts a stored ACTIVE row only when it reproduces and every broker's run is ok with K rows written; any failure
-  to produce evidence reads MAINTENANCE. Any demo row decided before 2026-10-01 raises `HoldoutSealed`. The route-A
-  eligible set is an input YAML (closed 2026-12-06) the evaluator commits; signatures stay the evaluator's and
-  quant's. Tests: `tests/research/test_g3_read.py`.
+- 2026-11-30 G3 read kit (card prereg-2026-11-26-g3-read.md, due 2026-12-06; red-team 11-30 action 1; 0 K; card
+  signed by quant and evaluator 2026-11-30): `scripts/research/g3_read.py` on a backup-API copy of aux.db (the
+  source opened `mode=ro` only). `--counts` (the 12-13 dry run, the 01-10 eligibility snapshot, pre-flights):
+  per-arm counts against the route-A floors (100 arm candidates, 30 paired days) and the sr-v2 floors
+  (200/100/10/50), demo rows before 2026-10-01 per broker (must be 0), `--project` linear projections, and the
+  freeze fingerprint; prints only integers, flags and allowlisted strings (`assert_counts_only`). `--verdict`:
+  refused before 2027-01-15 12:00 UTC and when `state/g3_verdict.json` exists (created exclusively: the read is
+  once); after that any failure prints MAINTENANCE (exit 3 iff MAINTENANCE, 4 = adjudicate an active sr-v3 model,
+  2 = refused). Route A per the card from the closed set `config/research/g3_route_a.yaml` (empty: K 0); retired
+  after the close = in the Holm family at p = 1; insufficient decided from the snapshot before any row is read.
+  Route B re-derives the 01-10 sr-v2 run with the job's inputs, the ACTIVE set as it stood BEFORE the run and
+  `decide(serve=True)`; a stored ACTIVE row counts only if it reproduces, every recorded or configured broker's
+  latest run is ok with K rows written. sr-v3 counts only with a `--sr-v3` record meeting 12-06 / 12-18 / 12-20.
+- **G3 freeze step (evaluator, right after the 2027-01-10 run, before 2027-01-10 23:59 UTC):** (1) copy aux.db with
+  the SQLite backup API from a `mode=ro` connection (`g3_read.copy_ro`; the brain has no sqlite3 binary) to
+  `/opt/goldbot/g3/aux-20270110.db`, and the store the job read (`data_root`: the decisions journals and broker minutes) to `/opt/goldbot/g3/`;
+  (2) `sha256sum` both and record them on #34; (3) run `g3_read.py --counts --db /opt/goldbot/g3/aux-20270110.db
+  --data-root <frozen store> --json docs/research/g3-snapshot-20270110.json` (cutoff defaults to the read's
+  2027-01-08 21:00) and commit that JSON by 23:59 UTC; (4) on 2027-01-15 12:00 run `--verdict --db <the same file>
+  --data-root <the same store> --snapshot docs/research/g3-snapshot-20270110.json [--sr-v3 FILE]`. A changed
+  script, self_retrain module, arm spec, named-controls source or aux.db copy reads MAINTENANCE. The store has no
+  hash in the fingerprint: keep it read-only.

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -19,7 +21,17 @@ from goldbot.db.connection import Database
 from goldbot.research import self_retrain as sr
 from goldbot.research.autodisc.stats import stationary_bootstrap_indices
 from goldbot.research.exploration_data import model_cutoff
-from tests.test_self_retrain import DAYS, PER_DAY, START, _ctx, _feats, _populate, _Trials, _write
+from tests.test_self_retrain import (
+    DAYS,
+    PER_DAY,
+    START,
+    _ctx,
+    _feats,
+    _populate,
+    _signal_r,
+    _Trials,
+    _write,
+)
 
 pytestmark = pytest.mark.usefixtures("unknown_arms_are_gold", "_test_arms_prenamed")
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,6 +47,8 @@ def _load() -> ModuleType:
 
 
 g3 = _load()
+FP = {"git_head": "g", **{k: f"h-{k}" for k in g3.FROZEN_KEYS}}
+COMMITTED = pd.Timestamp("2027-01-10 18:00", tz="UTC")
 
 
 @pytest.fixture
@@ -58,6 +72,10 @@ def _arm(arm_id: str = "A", twin: str = "C", **kw: Any) -> dict[str, Any]:
             "merged_utc": START.isoformat(), "twin_id": twin, **kw}
 
 
+def _set(*arms: dict[str, Any]) -> Any:
+    return g3.RouteASet.model_validate({"closed_on": "2026-12-06", "arms": list(arms)})
+
+
 def _factory(tmp_path: Path) -> Any:
     return lambda _state, _root: _ctx(tmp_path, _Trials())
 
@@ -68,6 +86,16 @@ def _walk(tree: Any, path: str = "") -> list[tuple[str, Any]]:
     if isinstance(tree, list):
         return [x for i, v in enumerate(tree) for x in _walk(v, f"{path}[{i}]")]
     return [(path, tree)]
+
+
+def _read(db: Database, tmp_path: Path, ras: Any, snapshot: dict[str, Any], **kw: Any) -> dict[str, Any]:
+    args: dict[str, Any] = {"now": g3.READ_AT, "fp": FP, "route_a_sha256": "ra", "snapshot_committed": COMMITTED}
+    return g3.read(db, _ctx(tmp_path, _Trials()), route_a_set=ras, snapshot=snapshot, **(args | kw))
+
+
+def _snapshot(db: Database, tmp_path: Path, ras: Any) -> dict[str, Any]:
+    return g3.counts(db, _ctx(tmp_path, _Trials()), cutoff=g3.READ_CUTOFF, route_a_set=ras, fp=FP,
+                     route_a_sha256="ra")
 
 
 # ---------------------------------------------------------------------------------------------- counts mode
@@ -90,20 +118,31 @@ def test_counts_mode_prints_per_arm_counts_against_the_floors_and_never_an_outco
                                                                                    DAYS)
     assert a["insufficient"] is None and out["floors_route_a"] == {"n_arm_candidates": 100, "n_paired_days": 30}
     assert out["floors_route_b"] == {"n_oos": 200, "n_kept": 100, "n_days": 10, "n_control": 50}
+    assert out["rows_before_2026_10_01"] == {"icm": 0} and out["route_a_ids"] == ["A"]
+    assert set(out["fingerprint"]) == {"git_head", *g3.FROZEN_KEYS}
+    assert out["fingerprint"]["db_sha256"] == "live aux.db, not frozen"
     b = out["route_b"]["icm"]["arms"]["A"]
     assert b["n_rows"] == DAYS * PER_DAY and b["n_oos"] > 0 and b["prenamed"] is True
     proj = b["projected"][f"{cut + pd.Timedelta(days=7):%Y-%m-%d}"]
     assert proj["n_oos"] >= b["n_oos"] and isinstance(proj["meets_floors"], bool)
 
 
-def test_counts_refuse_any_float_or_outcome_key_before_printing():
-    g3.assert_counts_only({"a": {"n_oos": 3, "ok": True, "day": "2026-12-04", "x": None}})
-    with pytest.raises(ValueError, match="float"):
-        g3.assert_counts_only({"a": [1, 2.5]})
-    with pytest.raises(ValueError, match="outcome key"):
-        g3.assert_counts_only({"a": {"mean_kept": 1}})
-    with pytest.raises(ValueError, match="float"):
-        g3.assert_counts_only({"a": np.float64(0.1)})
+def test_counts_mode_route_a_rows_carry_no_r_column(db):
+    _populate(db, days=2)
+    a, t = g3.route_a_rows(db, g3.TwinnedArm.model_validate(_arm()), cutoff=START + pd.Timedelta(days=3), held=(),
+                           capped=(), with_r=False)
+    assert len(a) and len(t) and "r" not in a.columns and "r" not in t.columns
+
+
+def test_counts_refuse_any_float_outcome_key_or_unlisted_string_before_printing():
+    g3.assert_counts_only({"a": {"n_oos": 3, "ok": True, "day": "2026-12-04", "x": None, "id": "RBR15",
+                                 "why": "n_oos 0 < 200", "ts": "2026-11-27T21:00:00+00:00", "sha": "ab12" * 16,
+                                 "e": "not eligible: retired 2026-11-24 on or before the 2026-12-06 close"}})
+    for bad, match in (({"a": [1, 2.5]}, "float"), ({"a": {"mean_kept": 1}}, "outcome key"),
+                       ({"a": np.float64(0.1)}, "float"), ({"a": "0.9"}, "allowlisted"),
+                       ({"a": "mean 21 R today"}, "allowlisted"), ({"a": "edge=+0"}, "allowlisted")):
+        with pytest.raises(ValueError, match=match):
+            g3.assert_counts_only(bad)
 
 
 def test_counts_after_the_reads_data_cutoff_are_refused(db, tmp_path):
@@ -131,6 +170,7 @@ def test_a_row_decided_before_2026_10_01_is_refused_never_read(db, tmp_path, sta
     _write(db, arm="A", day=0, k=PER_DAY, r=1.0, x=_feats(np.random.default_rng(0)),    # a fresh id, decided at `start`
            start=start - pd.Timedelta(minutes=30 * PER_DAY))
     ctx = _ctx(tmp_path, _Trials())
+    assert g3.sealed_rows(db, "icm") == 1
     with pytest.raises(G.HoldoutSealed, match="refused"):
         g3.counts(db, ctx, cutoff=START + pd.Timedelta(days=5), route_a_set=None)
     with pytest.raises(G.HoldoutSealed, match="refused"):
@@ -138,13 +178,81 @@ def test_a_row_decided_before_2026_10_01_is_refused_never_read(db, tmp_path, sta
                         capped=())
 
 
-def test_an_arm_whose_card_merged_after_the_close_is_not_eligible():
-    with pytest.raises(ValueError, match="after the 2026-12-06 close"):
-        g3.TwinnedArm.model_validate(_arm(merged_utc="2026-12-07T00:00:00Z"))
-    g3.TwinnedArm.model_validate(_arm(merged_utc="2026-12-06T23:59:00Z"))
+# ---------------------------------------------------------------------------------------------- the closed set
+def test_an_arm_whose_card_merged_after_the_close_loads_and_is_not_eligible():
+    late = g3.TwinnedArm.model_validate(_arm(merged_utc="2026-12-07T00:00:00Z"))
+    why, _ = g3.arm_eligibility(late, {})
+    assert why is not None and why.startswith("not eligible") and "after the 2026-12-06 close" in why
+    assert g3.arm_eligibility(g3.TwinnedArm.model_validate(_arm(merged_utc="2026-12-06T23:59:00Z")), {}) == \
+        (None, False)
 
 
-# ---------------------------------------------------------------------------------------------- route A
+def test_a_spec_retired_day_after_the_close_is_retired_and_on_or_before_it_never_eligible():
+    arm = g3.TwinnedArm.model_validate(_arm())
+    assert g3.arm_eligibility(arm, {"A": {"retired_day": "2026-12-20"}}) == (None, True)
+    why, _ = g3.arm_eligibility(arm, {"A": {"retired_day": "2026-12-06"}})
+    assert why is not None and "on or before" in why
+    assert g3.arm_eligibility(g3.TwinnedArm.model_validate(_arm(retired_after_close=True)), {}) == (None, True)
+
+
+def test_the_closed_set_refuses_an_arm_named_twice():
+    with pytest.raises(ValueError, match="names an arm twice"):
+        _set(_arm(), _arm())
+
+
+def test_the_committed_route_a_set_is_the_evaluators_empty_set_closed_2026_12_06():
+    ras = g3.load_route_a(g3.ROUTE_A_DEFAULT)
+    assert ras is not None and ras.closed_on == g3.SET_CLOSED and ras.arms == ()
+
+
+# ---------------------------------------------------------------------------------------------- route A truncation
+def test_a_label_resolved_after_the_cutoff_is_excluded(db):
+    rng = np.random.default_rng(6)
+    _write(db, arm="A", day=0, k=0, r=0.5, x=_feats(rng))
+    _write(db, arm="A", day=0, k=1, r=0.5, x=_feats(rng), exit_after=pd.Timedelta(days=3), hold_s=4 * 86_400)
+    a, _ = g3.route_a_rows(db, g3.TwinnedArm.model_validate(_arm()), cutoff=START + pd.Timedelta(days=1), held=(),
+                           capped=())
+    assert len(a) == 1
+
+
+def test_a_label_resolved_before_the_cutoff_whose_horizon_ends_after_it_is_excluded(db):
+    rng = np.random.default_rng(7)
+    _write(db, arm="A", day=0, k=0, r=0.5, x=_feats(rng))
+    _write(db, arm="A", day=0, k=1, r=0.5, x=_feats(rng), hold_s=3 * 86_400)        # label exits at 2 h
+    a, _ = g3.route_a_rows(db, g3.TwinnedArm.model_validate(_arm()), cutoff=START + pd.Timedelta(days=1), held=(),
+                           capped=())
+    assert len(a) == 1
+
+
+def test_rows_before_the_cards_merge_are_excluded_for_arm_and_twin(db):
+    _populate(db, days=4)
+    merged = START + pd.Timedelta(days=2)
+    a, t = g3.route_a_rows(db, g3.TwinnedArm.model_validate(_arm(merged_utc=merged.isoformat())),
+                           cutoff=START + pd.Timedelta(days=5), held=(), capped=())
+    assert len(a) == len(t) == 2 * PER_DAY
+    assert (a["decision_utc"] >= merged).all() and (t["decision_utc"] >= merged).all()
+
+
+def test_another_brokers_rows_never_enter_route_a(db):
+    _populate(db, days=2)
+    with db.write() as conn:
+        conn.execute("UPDATE exploration_obs SET broker = 'vantage' WHERE candidate_id LIKE 'A-0-%' OR "
+                     "candidate_id LIKE 'C-0-%'")
+    a, t = g3.route_a_rows(db, g3.TwinnedArm.model_validate(_arm()), cutoff=START + pd.Timedelta(days=3), held=(),
+                           capped=())
+    assert len(a) == len(t) == PER_DAY and set(a["session_day"]) == set(t["session_day"])
+
+
+def test_route_a_rows_are_clipped_at_ten_r_and_kept_in(db):
+    rng = np.random.default_rng(5)
+    for k in range(3):
+        _write(db, arm="A", day=0, k=k, r=25.0 if k == 0 else -30.0 if k == 1 else 0.5, x=_feats(rng))
+    a, _ = g3.route_a_rows(db, g3.TwinnedArm.model_validate(_arm()), cutoff=START + pd.Timedelta(days=2), held=(),
+                           capped=())
+    assert sorted(a["r"].tolist()) == [-10.0, 0.5, 10.0]
+
+
+# ---------------------------------------------------------------------------------------------- route A statistics
 def _units(rng: np.random.Generator, *, days: int, shift: float, arm_mean: float = 0.2, per_day: int = 5
            ) -> tuple[pd.DataFrame, pd.DataFrame]:
     sd = [f"2026-11-{1 + d // 30:02d}-{d % 30:02d}" for d in range(days)]       # ordered, distinct ids
@@ -187,31 +295,28 @@ def test_insufficient_is_decided_from_the_snapshot_books_no_k_and_computes_no_ou
     assert g3.route_a(units, snapshot={})["arms"]["A"]["reason"] == "not in the 01-10 counts snapshot"
 
 
+def test_a_retired_arm_below_the_floors_stays_in_the_holm_family_at_p_one():
+    rng = np.random.default_rng(8)
+    units = {"A": _units(rng, days=40, shift=1.0), "R": _units(rng, days=5, shift=1.0)}
+    snap = _snap(units)
+    assert g3.insufficient_a(snap["R"]) is not None
+    out = g3.route_a(units, snapshot=snap, retired={"R"}, boot=2000)
+    assert out["k"] == 2 and out["arms"]["R"]["status"] == "fail" and out["arms"]["R"]["p_holm"] == 1.0
+    assert out["arms"]["A"]["p_holm"] == pytest.approx(2 * out["arms"]["A"]["p_raw"])
+
+
+def test_a_not_eligible_arm_books_no_k_and_reads_nothing():
+    units = {"A": (pd.DataFrame(), pd.DataFrame())}
+    out = g3.route_a(units, snapshot={}, ineligible={"A": "not eligible: x"})
+    assert out == {"arms": {"A": {"status": "not_eligible", "reason": "not eligible: x", "k": 0}}, "k": 0,
+                   "passed": []}
+
+
 def test_beating_a_losing_twin_while_losing_is_not_a_pass():
     units = {"A": _units(np.random.default_rng(3), days=40, shift=1.0, arm_mean=-0.3)}
     out = g3.route_a(units, snapshot=_snap(units), boot=2000)
     assert out["passed"] == [] and "arm mean net R" in out["arms"]["A"]["reason"]
     assert out["arms"]["A"]["p_holm"] <= g3.ALPHA_A
-
-
-def test_holm_runs_across_the_eligible_arms_and_a_retired_arm_stays_in_the_family_as_a_fail():
-    rng = np.random.default_rng(4)
-    units = {"A": _units(rng, days=40, shift=0.15), "B": _units(rng, days=40, shift=1.0)}
-    alone = g3.route_a({"A": units["A"]}, snapshot=_snap(units), boot=2000)["arms"]["A"]
-    both = g3.route_a({**units, "R": units["B"]}, snapshot=_snap({**units, "R": units["B"]}), retired={"R"},
-                      boot=2000)
-    assert both["k"] == 3 and both["arms"]["R"]["status"] == "fail"
-    assert both["arms"]["A"]["p_holm"] >= 2 * alone["p_raw"] - 1e-12 or both["arms"]["A"]["p_holm"] == 1.0
-    assert "R" not in both["passed"]
-
-
-def test_route_a_rows_are_clipped_at_ten_r_and_kept_in(db):
-    rng = np.random.default_rng(5)
-    for k in range(3):
-        _write(db, arm="A", day=0, k=k, r=25.0 if k == 0 else -30.0 if k == 1 else 0.5, x=_feats(rng))
-    a, _ = g3.route_a_rows(db, g3.TwinnedArm.model_validate(_arm()), cutoff=START + pd.Timedelta(days=2), held=(),
-                           capped=())
-    assert sorted(a["r"].tolist()) == [-10.0, 0.5, 10.0]
 
 
 # ---------------------------------------------------------------------------------------------- the verdict
@@ -221,41 +326,138 @@ def test_exactly_one_verdict_and_both_routes_passing_reads_continue_b():
     assert set(g3.VERDICTS) == {"CONTINUE-A", "CONTINUE-B", "MAINTENANCE"}
 
 
+def test_exit_three_iff_maintenance_and_four_only_to_adjudicate_a_verdict_sr_v3_could_change():
+    assert g3.exit_code({"verdict": "MAINTENANCE", "errors": {}}) == 3
+    assert g3.exit_code({"verdict": "CONTINUE-B", "errors": {"route_a": "boom"}}) == 0
+    assert g3.exit_code({"verdict": "CONTINUE-A", "errors": {"route_b": "boom"}}) == 0
+    assert g3.exit_code({"verdict": "MAINTENANCE", "adjudicate": "x"}) == 4
+    assert g3.exit_code({"verdict": "CONTINUE-B", "adjudicate": "x"}) == 0
+
+
 def test_the_verdict_is_refused_before_2027_01_15_12_00_utc_and_computes_nothing(db, tmp_path, monkeypatch):
     def boom(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("an outcome was computed before the read")
     monkeypatch.setattr(g3, "route_a", boom)
     monkeypatch.setattr(g3, "route_b", boom)
+    monkeypatch.setattr(g3, "copy_ro", boom)
     with pytest.raises(PermissionError, match="refused"):
-        g3.read(db, _ctx(tmp_path, _Trials()), route_a_set=g3.RouteASet(closed_on="2026-12-06"), snapshot={},
-                now=g3.READ_AT - pd.Timedelta(minutes=1))
+        _read(db, tmp_path, _set(), {}, now=g3.READ_AT - pd.Timedelta(minutes=1))
+    rc = g3.main(["--verdict", "--state-dir", str(tmp_path), "--db", "x", "--snapshot", "y"],
+                 clock=lambda: g3.READ_AT - pd.Timedelta(minutes=1))
+    assert rc == 2 and not (tmp_path / g3.VERDICT_FILE).exists()
     with pytest.raises(SystemExit):                                      # the CLI: the card fixes the cutoff
-        g3.main(["--verdict", "--state-dir", str(tmp_path), "--cutoff", "2026-12-04"])
+        g3.main(["--verdict", "--state-dir", str(tmp_path), "--db", "x", "--snapshot", "y", "--cutoff", "2026-12-04"])
+
+
+def test_any_failure_after_the_clock_gate_prints_maintenance_exits_three_and_the_read_is_once(tmp_path, capsys):
+    bad = tmp_path / "dup.yaml"
+    bad.write_text(yaml.safe_dump({"closed_on": "2026-12-06", "arms": [_arm(), _arm()]}))
+    snap = tmp_path / "snap.json"
+    snap.write_text("{}")
+    rc = g3.main(["--verdict", "--state-dir", str(tmp_path), "--db", str(tmp_path / "missing.db"), "--snapshot",
+                  str(snap), "--route-a", str(bad)], clock=lambda: g3.READ_AT, ctx_factory=_factory(tmp_path))
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 3 and out["verdict"] == "MAINTENANCE" and "setup" in out["errors"]
+    assert json.loads((tmp_path / g3.VERDICT_FILE).read_text())["verdict"] == "MAINTENANCE"
+    rc2 = g3.main(["--verdict", "--state-dir", str(tmp_path), "--db", "x", "--snapshot", str(snap)],
+                  clock=lambda: g3.READ_AT)
+    assert rc2 == 2 and "once" in capsys.readouterr().out
+
+
+def test_a_fingerprint_that_differs_from_the_snapshot_reads_maintenance_before_either_route(db, tmp_path,
+                                                                                             monkeypatch):
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a route ran on unfrozen inputs")
+    monkeypatch.setattr(g3, "route_b", boom)
+    snap = {"fingerprint": FP | {"exploration_arms_sha256": "other"}}
+    out = _read(db, tmp_path, _set(), snap)
+    assert out["verdict"] == "MAINTENANCE" and "exploration_arms_sha256" in out["errors"]["freeze"]
+    out = _read(db, tmp_path, _set(), {"fingerprint": FP | {"db_sha256": "live aux.db, not frozen"}},
+                fp=FP | {"db_sha256": "live aux.db, not frozen"})
+    assert "no frozen copy" in out["errors"]["freeze"]
+    assert _read(db, tmp_path, _set(), {"fingerprint": FP | {"git_head": "other"}})["git_head_matches_snapshot"] \
+        is False
+
+
+@pytest.mark.parametrize(("change", "match"), [
+    ({"snapshot_committed": None}, "not committed"),
+    ({"snapshot_committed": pd.Timestamp("2027-01-11 00:00", tz="UTC")}, "not committed"),
+    ({"route_a_sha256": "changed"}, "route-A file changed"),
+    ({"route_a_set": "other-ids"}, "not the closed set"),
+], ids=["untracked", "committed-late", "file-changed", "ids-differ"])
+def test_route_a_refuses_a_snapshot_that_is_not_the_closed_sets(db, tmp_path, change, match):
+    _populate(db, days=2)
+    snap = _snapshot(db, tmp_path, _set())
+    ras = _set(_arm()) if change.pop("route_a_set", None) else _set()
+    out = _read(db, tmp_path, ras, snap, **change)
+    assert match in out["errors"]["route_a"] and out["verdict"] == "MAINTENANCE"
+
+
+def test_the_snapshots_first_git_commit_is_read_from_git(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = os.environ | {"GIT_COMMITTER_DATE": "2027-01-10T20:00:00+00:00", "GIT_AUTHOR_DATE": "2027-01-10T20:00:00Z"}
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run([*git, "init", "-q"], check=True, env=env)
+    (repo / "snap.json").write_text("{}")
+    assert g3.first_commit_utc(repo / "snap.json") is None
+    subprocess.run([*git, "add", "snap.json"], check=True, env=env)
+    subprocess.run([*git, "commit", "-q", "-m", "s"], check=True, env=env)
+    assert g3.first_commit_utc(repo / "snap.json") == pd.Timestamp("2027-01-10 20:00", tz="UTC")
+
+
+def test_an_insufficient_arm_in_the_snapshot_never_reads_its_rows(db, tmp_path, monkeypatch):
+    _populate(db, days=3)                                         # 3 paired days: insufficient
+    ras = _set(_arm())
+    snap = _snapshot(db, tmp_path, ras)
+
+    def spy(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("route_a_rows read an insufficient arm")
+    monkeypatch.setattr(g3, "route_a_rows", spy)
+    out = _read(db, tmp_path, ras, snap)
+    assert out["route_a"]["arms"]["A"]["status"] == "insufficient" and "route_a" not in out["errors"]
 
 
 def test_a_carded_arm_beating_its_twin_reads_continue_a_and_a_missed_route_b_run_does_not_count(db, tmp_path):
     _populate(db)                                  # arm A: +0.21 R a candidate; control C: -0.1 R (twin here)
-    ctx = _ctx(tmp_path, _Trials())
-    ras = g3.RouteASet.model_validate({"closed_on": "2026-12-06", "arms": [_arm()]})
-    snap = g3.counts(db, ctx, cutoff=g3.READ_CUTOFF, route_a_set=ras)
-    out = g3.read(db, ctx, route_a_set=ras, snapshot=snap, now=g3.READ_AT)
+    ras = _set(_arm())
+    out = _read(db, tmp_path, ras, _snapshot(db, tmp_path, ras))
     assert out["route_a"]["passed"] == ["A"] and out["route_a"]["k"] == 1
     assert out["route_b"]["passed"] is False and "no sr-v2 run" in out["route_b"]["reason"]
-    assert out["verdict"] == "CONTINUE-A" and out["errors"] == {}
+    assert out["verdict"] == "CONTINUE-A" and out["errors"] == {} and g3.exit_code(out) == 0
+    assert out["sr_v3"] == {"counted": False, "why": "no sr-v3 record given"} and "adjudicate" not in out
 
 
-def test_evidence_that_cannot_be_produced_reads_maintenance(db, tmp_path):
-    _populate(db, days=3)
-    ras = g3.RouteASet.model_validate({"closed_on": "2026-12-06", "arms": [_arm()]})
-    out = g3.read(db, _ctx(tmp_path, _Trials()), route_a_set=ras, snapshot={"cutoff": "wrong"}, now=g3.READ_AT)
-    assert out["verdict"] == "MAINTENANCE" and "snapshot" in out["errors"]["route_a"]
+def test_a_missed_route_b_run_alone_reads_maintenance_and_exits_three(db, tmp_path):
+    _populate(db, days=2)
+    out = _read(db, tmp_path, _set(), _snapshot(db, tmp_path, _set()))
+    assert out["verdict"] == "MAINTENANCE" and g3.exit_code(out) == 3
 
 
+# ---------------------------------------------------------------------------------------------- sr-v3
+def test_sr_v3_counts_only_when_all_three_dates_were_met():
+    ok = g3.SrV3Record(quant_signed="2026-12-06", spec_merged="2026-12-18", first_run="2026-12-20")
+    assert g3.sr_v3_status(ok)["counted"] is True
+    late = g3.SrV3Record(quant_signed="2026-12-07", spec_merged="2026-12-18", first_run=None)
+    st = g3.sr_v3_status(late)
+    assert st["counted"] is False and "quant_signed" in st["why"] and "first_run" in st["why"]
+
+
+def test_an_active_model_of_another_spec_without_a_record_asks_to_adjudicate(db, tmp_path, monkeypatch):
+    monkeypatch.setattr(g3, "route_b", lambda *_a, **_k: {"passed": False, "active_other_spec": 1})
+    out = _read(db, tmp_path, _set(), {"fingerprint": FP})
+    assert "adjudicate" in out and g3.exit_code(out) == 4
+    late = g3.SrV3Record(quant_signed="2026-12-07")
+    out = _read(db, tmp_path, _set(), {"fingerprint": FP}, sr_v3=late)
+    assert "adjudicate" not in out and out["sr_v3"]["counted"] is False and g3.exit_code(out) == 3
+
+
+# ---------------------------------------------------------------------------------------------- route B
 def _two_runs(tmp_path: Path, db: Database) -> pd.Timestamp:
     """Arm A passes in two consecutive weekly job runs (sr-v2): ACTIVE after the second. Returns its cutoff."""
     from goldbot.ops.jobs import self_retrain
     _populate(db)
-    slot1 = START + pd.Timedelta(days=DAYS + 6, hours=7)          # a Sunday 15:00 after the data
+    slot1 = START + pd.Timedelta(days=DAYS + 6, hours=7)
     self_retrain(_ctx(tmp_path, _Trials(), clock=lambda: slot1), slot1)
     _populate(db, day_from=DAYS, days=7)
     slot2 = slot1 + pd.Timedelta(days=7)
@@ -268,21 +470,69 @@ def test_route_b_passes_only_when_the_stored_active_model_reproduces_and_fails_c
     cut = _two_runs(tmp_path, db)
     ctx = _ctx(tmp_path, _Trials())
     res = g3.route_b(db, ctx, cutoff=cut)
-    assert res["passed"] is True and [a["arm"] for a in res["reproduced"]] == ["A"]
+    assert res["passed"] is True and [a["arm"] for a in res["reproduced"]] == ["A"] and res["missing"] == []
     assert res["runs"]["icm"] == {"run_id": res["runs"]["icm"]["run_id"], "status": "ok", "k_ok": True}
     real = sr.decide                                   # the re-derived decision differs: the stored one does not count
-    monkeypatch.setattr(sr, "decide", lambda reads, *, serve: {k: v | {"status": "shadow"}
-                                                               for k, v in real(reads, serve=serve).items()})
+    seen: list[bool] = []
+
+    def shadow(reads: Any, *, serve: bool) -> Any:
+        seen.append(serve)
+        return {k: v | {"status": "shadow"} for k, v in real(reads, serve=serve).items()}
+    monkeypatch.setattr(sr, "decide", shadow)
     res = g3.route_b(db, ctx, cutoff=cut)
-    assert res["passed"] is False and res["active"] and res["reproduced"] == []
+    assert res["passed"] is False and res["active"] and res["reproduced"] == [] and seen == [True]
     monkeypatch.setattr(sr, "decide", real)
+    ctx_v = _ctx(tmp_path, _Trials())                  # a configured broker with no run at the cutoff
+    ctx_v.accounts = [SimpleNamespace(broker="vantage", account_id="v", symbol="XAUUSD+")]
+    res = g3.route_b(db, ctx_v, cutoff=cut)
+    assert res["passed"] is False and res["missing"] == ["vantage"] and "vantage: no run" in res["reason"]
     with db.write() as conn:                           # a failed broker read of the run: fail closed
         conn.execute("UPDATE self_retrain_runs SET status = 'error' WHERE cutoff_ns = ?", (int(cut.value),))
     res = g3.route_b(db, ctx, cutoff=cut)
     assert res["passed"] is False and "fail closed" in res["reason"]
 
 
-def test_route_b_refuses_a_module_that_is_not_the_signed_sr_v2(db, tmp_path, monkeypatch):
-    monkeypatch.setattr(sr, "SPEC_VERSION", "sr-v9")
-    with pytest.raises(RuntimeError, match="not the signed sr-v2"):
-        g3.route_b(db, _ctx(tmp_path, _Trials()))
+def _week(db: Database, days: range, *, a_sign: float, per_day: int = PER_DAY, seed: int = 11) -> None:
+    """Arm A's net R is the signal times `a_sign` (-1: the frozen filter now keeps the losers); N noise; C control."""
+    rng = np.random.default_rng(seed)
+    for day in days:
+        for k in range(per_day):
+            x = _feats(rng)
+            _write(db, arm="A", day=day, k=k, r=a_sign * _signal_r(x) - 0.1, x=x)
+            _write(db, arm="N", day=day, k=k, r=float(rng.choice([1.0, -1.0])) - 0.1, x=_feats(rng))
+            _write(db, arm="C", day=day, k=k, r=float(rng.choice([1.0, -1.0])) - 0.1, x=_feats(rng), is_control=True)
+
+
+def test_the_rerun_reads_the_active_set_before_the_run_so_a_decayed_model_is_shadowed_even_if_tampered(db, tmp_path):
+    """Quant 1-3: A is ACTIVE from the second run; its forward record then decays (>= MIN_FORWARD rows below 0 R)
+    while the gap rows keep its confirmation positive, so the third run forces A to shadow. A tampered row saying
+    ACTIVE must not reproduce, though a re-run on the read-time ACTIVE set would say ACTIVE."""
+    from goldbot.ops.jobs import self_retrain
+    sun = START + pd.Timedelta(days=41, hours=7)                  # 2026-12-06, a Sunday, 15:00
+    assert sun.dayofweek == 6
+    _populate(db)                                                 # days 0..39
+    self_retrain(_ctx(tmp_path, _Trials(), clock=lambda: sun), sun)
+    _populate(db, day_from=DAYS, days=7)                          # days 40..46
+    s2 = sun + pd.Timedelta(days=7)
+    self_retrain(_ctx(tmp_path, _Trials(), clock=lambda: s2), s2)
+    with db.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM self_retrain_models WHERE arm_id = 'A' AND status = 'active'"
+                            ).fetchone()[0] == 1
+    _week(db, range(47, 48), a_sign=1.0, per_day=48)             # after run 2's cutoff, before its activation:
+    _week(db, range(48, 49), a_sign=1.0, per_day=28, seed=13)     # 76 winning rows (12-12 08:00 .. 12-13 21:30)
+    _week(db, range(49, 53), a_sign=-1.0, seed=12)                # after the activation: 64 losing forward rows
+    s3 = s2 + pd.Timedelta(days=7)
+    self_retrain(_ctx(tmp_path, _Trials(), clock=lambda: s3), s3)
+    cut3 = model_cutoff(s3)[0]
+    with db.write() as conn:
+        run3 = conn.execute("SELECT run_id FROM self_retrain_runs WHERE cutoff_ns = ?", (int(cut3.value),)).fetchone()[0]
+        status, reason = conn.execute("SELECT status, status_reason FROM self_retrain_models WHERE run_id = ? AND "
+                                      "arm_id = 'A'", (run3,)).fetchone()
+        assert status == "shadow" and reason.startswith("forced shadow")
+        conn.execute("UPDATE self_retrain_models SET status = 'active' WHERE run_id = ? AND arm_id = 'A'", (run3,))
+    ctx = _ctx(tmp_path, _Trials())
+    naive = sr.decide([sr.compute_broker(db, broker="icm", cutoff=cut3, holdout=None, named_controls={},
+                                         rules=sr.arm_rules())], serve=True)
+    assert naive[("icm", "A")]["status"] == "active"              # what the read-time ACTIVE set would reproduce
+    res = g3.route_b(db, ctx, cutoff=cut3)
+    assert [a["arm"] for a in res["active"]] == ["A"] and res["reproduced"] == [] and res["passed"] is False
