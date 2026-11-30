@@ -267,7 +267,7 @@ because the cost in R scales with each candidate's own stop distance. So the no-
 Both edges are therefore read on each candidate's own r2 net R, and the gross edge must be >= 0, so that a filter
 that only selects wider stops (cheaper in R) with no gross edge cannot pass.
 
-Amendment 2026-11-30 (G5, ADR 0115): the run's brokers are those of the enabled accounts with exploration on; a broker outside that set has no run row and no judged pair. No pre-named arm runs on a retired broker, so the judged family is unchanged. 0 K.
+Amendment 2026-11-30 (G5, ADR 0115): the run's brokers are those of the enabled accounts with exploration on, minus research.self_retrain.retired_brokers. A broker outside that set is not read, has no run row and no judged pair, and its active models are demoted. Section 3's "no broker read of the run failed" ranges over the run's brokers only. No pre-named arm (section 2) has ever run on vantage-demo (its arms are its own V*/Z*V ids), so no vantage pair was or could be judged and the judged family is unchanged. Booked rows stand: checked on the brain 2026-11-30, self_retrain_runs holds 2 vantage rows (one ok with no decisions, one error) with 0 judged pairs, and the registry holds 0 self-retrain K rows with broker vantage. The sr-v4 vantage SHADOW rows are not touched (sr-v4 card note). Written before the 2026-12-06 run. 0 K.
 
 ## 4. Expectation (stated honestly)
 
