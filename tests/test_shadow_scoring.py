@@ -529,10 +529,10 @@ def test_the_engine_calls_the_scorer_only_from_candidate_after_the_record_and_ga
     calls = [(fn.name, n.func.attr, n.lineno) for fn in ast.walk(ex) if isinstance(fn, ast.FunctionDef)
              for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
              and isinstance(n.func.value, ast.Name) and n.func.value.id == "shadow_scoring"]
-    assert sorted((f, a) for f, a, _ in calls) == [("_enter", "gate_waits"), ("_send", "gate"),
-                                                   ("candidate", "submit"), ("on_pass", "mark_pass"),
+    assert sorted((f, a) for f, a, _ in calls) == [("_enter", "gate_waits"), ("_send", "cap_refused"),
+                                                   ("_send", "gate"), ("candidate", "submit"), ("on_pass", "mark_pass"),
                                                    ("on_pass", "mark_pass"), ("on_pass_slow", "mark_pass"),
-                                                   ("on_pass_slow", "mark_pass")]
+                                                   ("on_pass_slow", "mark_pass"), ("refuse", "cap_refused")]
     line = {a: ln for _, a, ln in calls}
     cand = next(fn for fn in ast.walk(ex) if isinstance(fn, ast.FunctionDef) and fn.name == "candidate")
     record = [n.lineno for n in ast.walk(cand) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
@@ -615,7 +615,7 @@ def test_gating_defaults_off_and_is_set_only_on_demo_accounts():
     no live account can carry it (tests/test_demo_learning_live.py pins the accounts)."""
     from goldbot.engine import EngineConfig
     from goldbot.ops.accounts import Account, load_accounts
-    assert shadow_scoring.GATE_SPECS == frozenset({sr.SPEC_VERSION})
+    assert shadow_scoring.GATE_SPECS == frozenset({sr.SPEC_VERSION, "sr-v4"})   # sr-v4: SR_V4_GATED pairs only
     assert EngineConfig(account_id="x", broker_name="icm").model_gate is False
     assert Account.model_fields["model_gate"].default is False
     assert all(a.mode == "demo" for a in load_accounts().values() if a.model_gate)
@@ -911,9 +911,11 @@ def test_a_sample_fill_is_listed_with_its_own_evidence_in_the_trades_ledger():
 # ------------------------------------------------------------------------------------------------ sr-v4 Phase A
 # prereg-2026-11-29-sr-v4-history-replay-filters.md section 6, Phase A: "v0 of every non-HARMFUL arm scores every
 # candidate of its replay-only row ... keep by ĝ − cost(x)". Scored and logged; it gates nothing until Phase B.
-def test_sr_v4_is_a_scored_spec_and_not_a_gating_spec():
+def test_sr_v4_is_scored_and_the_generic_gate_never_lets_it_gate():
+    """Phase B (prereg rev 7 (1)): sr-v4 is in GATE_SPECS for its bound pairs only (`v4_gate`, SR_V4_GATED); the
+    generic `may_gate` still refuses it (tests/test_sr_v4_phase_b.py)."""
     assert shadow_scoring.SCORED_SPECS == frozenset({sr.SPEC_VERSION, "sr-v4"})
-    assert "sr-v4" not in shadow_scoring.GATE_SPECS
+    assert "sr-v4" in shadow_scoring.GATE_SPECS and "sr-v4" in shadow_scoring.GATE_HOOK_PENDING
     assert not shadow_scoring.may_gate("sr-v4", None)
 
 
