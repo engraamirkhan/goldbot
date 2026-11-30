@@ -984,7 +984,7 @@ def test_the_decision_quote_is_the_latest_minute_not_an_older_minute_back_filled
     bars = _q(["2026-12-01 10:00", "2026-12-01 08:00"], ["2026-12-01 10:01", "2026-12-01 10:01:30"],
               [2650.40, 2600.10], [2650.00, 2600.00])
     q = V.decision_quote(bars, pd.Timestamp("2026-12-01 10:01:45", tz="UTC"))
-    assert (q.spread_usd, q.mid, q.age_s) == (pytest.approx(0.40), pytest.approx(2650.20), 45.0)
+    assert q.spread_usd == pytest.approx(0.40) and q.mid == pytest.approx(2650.20) and q.age_s == 45.0
 
 
 def test_the_decision_quote_takes_the_first_feeds_version_of_a_minute_over_a_later_reference_version():
