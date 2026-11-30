@@ -267,13 +267,15 @@ def note_decision(ex: Exploration, key: CandidateKey, arm_id: str, p_send: float
 def higher_refusal(ex: Exploration, arm: Arm, key: CandidateKey) -> tuple[str | None, float]:
     """Card 7: "A sender decides only after every higher sender on that candidate has recorded its decision in the
     same pass; a higher sender whose decision is missing or unknown counts as sending -> lower sender refused (fail
-    closed)": (refusal or None, the product over higher senders of P(no send|x) from their logged propensities). A
+    closed)": (refusal or None, P(no higher sender sent|x)). Quant review 2 (amendment 2026-12-01): at most one sender
+    sends, so that is 1 - the sum over higher senders of their logged propensities, clamped at 0 (a lower sender's
+    logged propensity is already joint, so a product would count the higher senders twice). A
     higher sender that sent refuses the lower one `candidate_claimed:<it>` without reading the claim (its order may
     predate the claim table). A higher member whose rule does not run (`exploration.silent`, deregistered) can send
     nothing and is passed over; any claim it wrote is still read by the caller."""
     from goldbot.engine.exploration import silent
     seen = ex.family_decided.get(key, {})
-    p_none = 1.0
+    sent_p = 0.0
     for h in members(ex.arms, key.base_arm):
         if rank(h) >= rank(arm):
             break
@@ -282,10 +284,10 @@ def higher_refusal(ex: Exploration, arm: Arm, key: CandidateKey) -> tuple[str | 
                 continue
             return UNDECIDED + h.arm_id, 0.0
         p_send, sent = seen[h.arm_id]
-        p_none *= max(0.0, 1.0 - p_send)
+        sent_p += p_send
         if sent:
-            return CLAIMED + h.arm_id, p_none
-    return None, p_none
+            return CLAIMED + h.arm_id, max(0.0, 1.0 - sent_p)
+    return None, max(0.0, 1.0 - sent_p)
 
 
 def waits_on_higher(ex: Exploration, s: Pending, waiting: Iterable[Pending]) -> bool:

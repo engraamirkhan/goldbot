@@ -155,6 +155,23 @@ def test_a_rejected_unsampled_dp_row_logs_its_own_propensity_times_the_chance_th
     assert taken == 0 and got == pytest.approx(mu), eng.decisions
 
 
+def test_p_no_higher_sender_sent_is_one_minus_the_sum_of_their_logged_propensities(monkeypatch):
+    """Quant review 2: at most one sender sends, so P(no higher sender sent) = 1 - the sum of the higher senders'
+    logged propensities, clamped at 0 (never the product of 1 - p). Base 0.1 and DP's joint 0.9: 0; base 0.1 and DP's
+    joint 0.45 (its own 0.5 x 0.9): 0.45."""
+    from types import SimpleNamespace
+    rl = _learn("L1RL")
+    rl = rl.model_copy(update={"spec": rl.spec.model_copy(update={"base_arm": BASE})})
+    arms_ = {BASE: _learn(BASE), DP: _dp(), "L1RL": rl}
+    monkeypatch.setattr(exit_policy, "rank", lambda a: {BASE: 0, DP: 1, "L1RL": 2}[a.arm_id])
+    key = exit_policy.CandidateKey(account_id="a", base_arm=BASE, decision_ns=10**18, side=1)
+    for dp_joint, want in ((0.9, 0.0), (0.45, 0.45)):
+        ex = SimpleNamespace(arms=arms_, family_decided={key: {BASE: (0.1, False), DP: (dp_joint, False)}},
+                             deregistered=set(), retired=frozenset(), recording=frozenset())
+        why, p_none = exit_policy.higher_refusal(ex, arms_["L1RL"], key)   # type: ignore[arg-type]
+        assert why is None and p_none == pytest.approx(want)
+
+
 def test_the_dp_row_waits_while_its_base_row_is_still_queued_and_decides_after_it(tmp_path, monkeypatch):
     """A sender decides only after every higher sender on that candidate has recorded its decision: while the base
     row's signal waits (here for its gate's vector) the DP row's waits with it, and neither is sent."""
