@@ -9,8 +9,9 @@ here:
 * Tables (append-only, created with CREATE TABLE IF NOT EXISTS by `ensure_schema`; every write is one transaction of
   INSERT OR IGNORE, so a row once written is never changed):
   - `sr_v4_gate_suspended(account, arm, model_version, reason, trigger, written_ns)`: "any row for (account, arm) =>
-    refuse ... Cleared only by manual config + restart". Written by the H-v0 harm watch (another lane) and by the
-    keep-rate ceiling breaker here (`suspend`).
+    refuse ... Cleared only by manual config + restart" (UPDATE/DELETE refused by triggers, trading-safety L3).
+    Written by the H-v0 harm watch (another lane) and by the keep-rate ceiling breaker here (`suspend`). The gate reads
+    it before it replays a recorded decision (trading-safety L1).
   - `sr_v4_serving_params`, `sr_v4_live_slip`, `sr_v4_dtb3`: the cost lane's tables (goldbot/ops/sr_v4_cost_inputs.py
     writes them, from the fit record, `replay_costs_v2(before=session_start)` and FRED); the CREATE statements here are
     character for character its `DDL` (UPDATE/DELETE triggers included), so either side may create them first. The gate
@@ -22,7 +23,8 @@ here:
     share from the fit record (`<arm>.json` keep_share_2017_v0), the keep-rate ceiling's baseline (rev 7 (7)). Missing
     => refuse (the breaker cannot run without it). Insert-only (`write_baseline`).
   - `sr_v4_gate_decisions(candidate_id PK, ...)`: every bound candidate's decision with its recorded cost inputs
-    ("Every scored candidate records its cost inputs, and the forward read and harm tests use the recorded values").
+    ("Every scored candidate records its cost inputs, and the forward read and harm tests use the recorded values"),
+    its side, stop and hold (quant N4); a stale row keeps ĝ and every input read before the refusal (quant R1).
     Keyed by candidate id, so a candidate is decided once, across restarts (`recorded`); `cap_refused` is the one
     column written after the row (once, where NULL): a kept or explore candidate a cap later refused (rev 7 (3)).
 * Readers raise `InputStale(why)` on anything they cannot vouch for: a missing row, a value out of range or not
@@ -46,7 +48,7 @@ import pandas as pd
 
 from goldbot.base import FrozenRecord
 from goldbot.db.connection import now_ns
-from goldbot.db.sr_v4_tables import COST_DDL, SCHEMA  # the one CREATE source, re-exported
+from goldbot.db.sr_v4_tables import COST_DDL, SCHEMA, SLIP_SPEC  # the one CREATE source, re-exported
 
 if TYPE_CHECKING:
     from goldbot.db import Database
@@ -83,6 +85,7 @@ class ServingParams(FrozenRecord):
     night_share_v0: float
     live_costs_sha: str
     fit_record_sha256: str
+    cost_priors_sha: str                # the fit's sr_v4.cost_priors_sha256 (quant N1): the gate's own must equal it
     keep_share_2017_v0: float           # from sr_v4_ceiling_baseline
     written_ns: int
 
@@ -117,6 +120,9 @@ class Decision(FrozenRecord):
     decision_ns: int
     outcome: Outcome
     reason: str | None = None
+    side: int | None = None             # the candidate's own cost(x) inputs (quant N4): side, stop (USD), hold (s)
+    stop_dist: float | None = None
+    max_hold_s: float | None = None
     spread_dec: float | None = None
     price_dec: float | None = None
     quote_age_s: float | None = None
@@ -183,11 +189,11 @@ def serving_params(conn: sqlite3.Connection, model_version: str, decision_ns: in
     """The model's serving params and ceiling baseline, both written at or before the decision and from the same fit
     record (equal fit_record_sha256), every value in range: night_share and the 2017 keep share in [0, 1], the shas 64
     hex. Missing => InputStale("no_serving_params" / "no_ceiling_baseline")."""
-    rows = _q(conn, "SELECT model_version, night_share_v0, live_costs_sha, fit_record_sha256, written_ns "
-                    "FROM sr_v4_serving_params WHERE model_version = ?", (model_version,))
+    rows = _q(conn, "SELECT model_version, night_share_v0, live_costs_sha, fit_record_sha256, cost_priors_sha, "
+                    "written_ns FROM sr_v4_serving_params WHERE model_version = ?", (model_version,))
     if not rows:
         raise InputStale("no_serving_params", model_version)
-    mv, ns, lsha, fsha, wns = rows[0]
+    mv, ns, lsha, fsha, csha, wns = rows[0]
     base = _q(conn, "SELECT keep_share_2017_v0, fit_record_sha256, written_ns FROM sr_v4_ceiling_baseline "
                     "WHERE model_version = ?", (model_version,))
     if not base:
@@ -196,14 +202,15 @@ def serving_params(conn: sqlite3.Connection, model_version: str, decision_ns: in
     night, keep17 = _finite(ns, "serving_params_night_share"), _finite(k17, "ceiling_baseline_value")
     if not (0.0 <= night <= 1.0 and 0.0 <= keep17 <= 1.0):
         raise InputStale("serving_params_range", f"night_share {night}, keep_share_2017 {keep17}")
-    if not (_SHA.fullmatch(str(lsha)) and _SHA.fullmatch(str(fsha))):
-        raise InputStale("serving_params_sha", "live_costs_sha / fit_record_sha256 not 64 hex")
+    if not (_SHA.fullmatch(str(lsha)) and _SHA.fullmatch(str(fsha)) and _SHA.fullmatch(str(csha))):
+        raise InputStale("serving_params_sha", "live_costs_sha / fit_record_sha256 / cost_priors_sha not 64 hex")
     if str(bsha) != str(fsha):
         raise InputStale("ceiling_baseline_fit_record", "baseline and serving params name other fit records")
     if int(wns) > decision_ns or int(bns) > decision_ns:
         raise InputStale("serving_params_after_decision", model_version)
     return ServingParams(model_version=str(mv), night_share_v0=night, live_costs_sha=str(lsha),
-                         fit_record_sha256=str(fsha), keep_share_2017_v0=keep17, written_ns=int(wns))
+                         fit_record_sha256=str(fsha), cost_priors_sha=str(csha), keep_share_2017_v0=keep17,
+                         written_ns=int(wns))
 
 
 def insert_baseline(conn: sqlite3.Connection, *, model_version: str, keep_share_2017_v0: float,
@@ -245,7 +252,8 @@ def session_of(decision: pd.Timestamp) -> tuple[str, str]:
 def live_slip(conn: sqlite3.Connection, broker: str, decision: pd.Timestamp) -> SlipRead:
     """The broker's "<session>:per_leg" row of the decision's own session day (never another day's, never an audit
     leg row): finite in [SLIP_FLOOR_USD, SLIP_CEILING_USD] (the history-fit prior is its floor), n_fills >= 0,
-    computed at or before the decision, with an input sha. Anything else raises InputStale."""
+    computed at or before the decision, its input sha "<SLIP_SPEC>:<sha256>" (a row of another cost spec is never
+    read as this one, trading-safety L2). Anything else raises InputStale."""
     day, session = session_of(decision)
     key = f"{session}:{PER_LEG}"
     rows = _q(conn, "SELECT rowid, charge_usd, n_fills, computed_utc, input_sha FROM sr_v4_live_slip "
@@ -262,6 +270,9 @@ def live_slip(conn: sqlite3.Connection, broker: str, decision: pd.Timestamp) -> 
         raise InputStale("slip_after_decision", f"{broker} {day} {key}")
     if not sha:
         raise InputStale("slip_no_input_sha", key)
+    spec, _, digest = str(sha).partition(":")
+    if spec != SLIP_SPEC or not _SHA.fullmatch(digest):
+        raise InputStale("slip_spec", f"{key} input_sha is not {SLIP_SPEC}:<sha256>")
     return SlipRead(broker=broker, session_day=day, session=session, per_leg_usd=c, row_ids=(int(rid),))
 
 

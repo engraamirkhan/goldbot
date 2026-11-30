@@ -161,6 +161,8 @@ def fit(a: argparse.Namespace) -> None:
     manifest: dict[str, Any] = {"spec": V4.SPEC_VERSION, "prereg": V4.PREREG, "amendment": V4.AMENDMENT,
                                 "rows_sha256": meta.get("sha256"), "expected_sha": a.expected_sha,
                                 "live_costs_sha256": live_sha, "s_ref": dc.s_ref, "s_ref_sha256": dc.s_ref_sha256,
+                                # quant N1: the priors this fit priced cost(x) with; register-serving pins their sha
+                                "cost_priors": V4.cost_priors(dc), "cost_priors_sha256": V4.cost_priors_sha256(dc),
                                 "rows_feature_version": meta.get("feature_version"),
                                 "cost_model": meta.get("cost_model"), "parity_sha256": HR._sha256(parity_path),
                                 "tiers": str(a.tiers), "built_utc": str(pd.Timestamp.now(tz="UTC")), "arms": {}}

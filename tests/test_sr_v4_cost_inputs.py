@@ -2,6 +2,7 @@
 refusals at write, DTB3 dating over a holiday weekend, serving params bit-equal to the fit record, health edges."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import sqlite3
@@ -214,10 +215,18 @@ K17 = 0.0030120481927710845            # a 2017 keep share with a full mantissa 
 _ABSENT = object()
 
 
-def _fit_dir(tmp_path: Path, v0_sha: str, night: float = NS, keep17: Any = K17) -> Path:
+PRIORS = V4.cost_priors(V4.DecisionCost())
+
+
+def _fit_dir(tmp_path: Path, v0_sha: str, night: float = NS, keep17: Any = K17, priors: Any = PRIORS) -> Path:
     d = tmp_path / "fit"
     d.mkdir(exist_ok=True)
-    (d / "manifest.json").write_text(json.dumps({"live_costs_sha256": "b" * 64, "arms": {"RBR15": {"v0_sha": v0_sha}}}))
+    man: dict[str, Any] = {"live_costs_sha256": "b" * 64, "arms": {"RBR15": {"v0_sha": v0_sha}},
+                           "rows_sha256": "r" * 64, "cost_model": "hr-r2-vm-v2:abc"}
+    if priors is not _ABSENT:
+        man |= {"cost_priors": priors,
+                "cost_priors_sha256": hashlib.sha256(json.dumps(priors, sort_keys=True).encode()).hexdigest()}
+    (d / "manifest.json").write_text(json.dumps(man))
     rec: dict[str, Any] = {"v0_sha": v0_sha, "night_share_v0": night}
     if keep17 is not _ABSENT:
         rec["keep_share_2017_v0"] = keep17
@@ -378,3 +387,120 @@ def test_a_fit_record_without_a_valid_2017_keep_share_registers_nothing(tmp_path
 def test_the_cost_ddl_is_the_gates_one_source() -> None:
     from goldbot.engine import sr_v4_inputs as V
     assert C.DDL is V.COST_DDL and set(C.DDL) <= set(V.SCHEMA)
+
+
+# ---------------------------------------------------------------------------------------------- round 1 review
+def test_slip_rows_carry_the_cost_spec_id_in_their_input_sha() -> None:
+    """Trading-safety L2: input_sha = "sr-v4-live-slip-1:<sha256>", the prefix the gate requires."""
+    from goldbot.engine import sr_v4_inputs as V
+    from goldbot.research import sr_v4_live as L
+    rows, _ = _slip()
+    assert V.SLIP_SPEC == L.SLIP_SPEC
+    for r in rows:
+        spec, _, digest = r[6].partition(":")
+        assert spec == L.SLIP_SPEC and len(digest) == 64 and int(digest, 16) >= 0
+
+
+def test_serving_params_pin_the_fits_cost_priors_fingerprint(tmp_path: Path) -> None:
+    """Quant N1: sr_v4_serving_params.cost_priors_sha is the fit manifest's, which hashes its stated priors."""
+    db = _db(tmp_path)
+    sha = "e" * 64
+    _register(db, V4.model_version_of("icm", "RBR15", sha), "icm", "RBR15", sha)
+    C.register_serving_params(db, _fit_dir(tmp_path, sha))
+    [row] = _rows(db, C.SERVING_TABLE)
+    assert row[4] == V4.cost_priors_sha256(V4.DecisionCost())
+
+
+def test_a_fit_manifest_whose_priors_do_not_hash_to_its_sha_registers_nothing(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    sha = "e" * 64
+    _register(db, V4.model_version_of("icm", "RBR15", sha), "icm", "RBR15", sha)
+    fit = _fit_dir(tmp_path, sha)
+    man = json.loads((fit / "manifest.json").read_text())
+    man["cost_priors"]["prior_usd"] = (0.16).hex()
+    (fit / "manifest.json").write_text(json.dumps(man))
+    with pytest.raises(C.Refused, match="cost_priors"):
+        C.register_serving_params(db, fit)
+
+
+def test_a_cost_priors_fingerprint_changes_with_one_ulp_of_any_prior() -> None:
+    base = V4.cost_priors_sha256(V4.DecisionCost())
+    assert V4.cost_priors_sha256(V4.DecisionCost(prior_usd=math.nextafter(0.15, 1.0))) != base
+    assert V4.cost_priors_sha256(V4.DecisionCost(triple_weekday=3)) != base
+    assert V4.cost_priors_sha256(V4.DecisionCost(s_ref={"15m": 0.3})) == base     # not a live input (k = 1)
+
+
+def _rows_manifest(tmp_path: Path, *, sha: str = "r" * 64, cost_model: str = "hr-r2-vm-v2:abc",
+                   prior: float = 0.15) -> Path:
+    p = tmp_path / "rows_manifest.json"
+    refs = {tf: 1.0 for tf in V4.NATIVE_TF.values()}
+    p.write_text(json.dumps({"sha256": sha, "cost_model": cost_model,
+                             "cost_priors": {"prior_usd": prior, "commission_rt_per_oz": 0.08,
+                                             "markup_pct": [0.74, 0.74], "server_tz": "NY+7"},
+                             "s_ref": refs, "s_ref_sha256": "s", "l_ref": refs, "l_ref_sha256": "l"}))
+    return p
+
+
+def test_a_fit_without_cost_priors_registers_only_through_its_own_rows_manifest(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    sha = "e" * 64
+    _register(db, V4.model_version_of("icm", "RBR15", sha), "icm", "RBR15", sha)
+    fit = _fit_dir(tmp_path, sha, priors=_ABSENT)
+    with pytest.raises(C.Refused, match="--rows-manifest"):
+        C.register_serving_params(db, fit)
+    for bad in (_rows_manifest(tmp_path, sha="x" * 64), _rows_manifest(tmp_path, cost_model="other"),
+                _rows_manifest(tmp_path, prior=0.2)):
+        with pytest.raises(C.Refused):
+            C.register_serving_params(db, fit, rows_manifest=bad)
+    assert _rows(db, C.SERVING_TABLE) == []
+    C.register_serving_params(db, fit, rows_manifest=_rows_manifest(tmp_path))
+    [row] = _rows(db, C.SERVING_TABLE)
+    assert row[4] == V4.cost_priors_sha256(V4.DecisionCost())
+
+
+@pytest.mark.parametrize("arm", ["../RBR15", "RBR15/../../x", "RB R15", "RBR15\\x", ""])
+def test_register_serving_refuses_an_arm_id_that_is_not_a_plain_name(tmp_path: Path, arm: str) -> None:
+    db = _db(tmp_path)
+    sha = "e" * 64
+    _register(db, V4.model_version_of("icm", arm, sha), "icm", arm, sha)
+    with pytest.raises(C.Refused, match="arm id"):
+        C.register_serving_params(db, _fit_dir(tmp_path, sha))
+
+
+def test_register_serving_refuses_a_fit_record_that_resolves_outside_the_fit_dir(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    sha = "e" * 64
+    _register(db, V4.model_version_of("icm", "RBR15", sha), "icm", "RBR15", sha)
+    fit = _fit_dir(tmp_path, sha)
+    outside = tmp_path / "elsewhere.json"
+    outside.write_bytes((fit / "RBR15.json").read_bytes())
+    (fit / "RBR15.json").unlink()
+    (fit / "RBR15.json").symlink_to(outside)
+    with pytest.raises(C.Refused, match="no fit record"):
+        C.register_serving_params(db, fit)
+
+
+@pytest.mark.parametrize("decision", [pd.Timestamp("2026-12-01 14:00", tz="UTC"),      # winter: the roll 22:00 UTC
+                                      pd.Timestamp("2027-07-01 14:00", tz="UTC")])     # US summer: 21:00 UTC (2026-07 is holdout)
+def test_the_writers_rows_are_what_the_gate_reads_in_winter_and_us_summer(tmp_path: Path, decision: pd.Timestamp
+                                                                          ) -> None:
+    """Trading-safety L5: slip_rows + dtb3_rows written by the job's writer are read back by the gate's readers
+    (`sr_v4_inputs.live_slip` / `dtb3`) for a decision of that session day, the slot inside its own window."""
+    from goldbot.engine import sr_v4_inputs as V
+    db = _db(tmp_path)
+    day = C.session_day_of(decision)
+    slot = C.session_start(day) - pd.Timedelta(minutes=55)
+    assert C.next_session_day(slot) == day and C.in_write_window(day, slot)
+    rows, refused = C.slip_rows(pd.DataFrame(), brokers=("icm",), day=day, computed_utc=slot, min_fills=50,
+                                prior_usd=0.15)
+    assert not refused
+    C.write_rows(db, C.SLIP_TABLE, C.SLIP_COLUMNS, rows)
+    vd = (pd.Timestamp(day) - pd.Timedelta(days=4)).date()
+    drows, bad = C.dtb3_rows(pd.DataFrame({"value_date": pd.to_datetime([str(vd)]), "value": [4.1]}), fetched_utc=slot)
+    assert not bad
+    C.write_rows(db, C.DTB3_TABLE, C.DTB3_COLUMNS, drows)
+    with db.connection() as conn:
+        slip = V.live_slip(conn, "icm", decision)
+        rate = V.dtb3(conn, decision)
+    assert slip.session_day == day and slip.per_leg_usd == pytest.approx(0.15)
+    assert rate.rate_pct == pytest.approx(4.1) and rate.value_date == str(vd)

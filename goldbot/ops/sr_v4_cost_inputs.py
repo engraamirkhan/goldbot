@@ -14,7 +14,8 @@ written value is never overwritten and a re-run inserts nothing; times are epoch
         "<session>:per_leg"   THE rule the gate reads: max(0.15, (entry + the dearest exit leg) / 2) of the session's
                               cells (sr-v4-live-costs.md "live per-leg slippage"); n_fills = the thinner of the two
                               cells it rests on.
-      Written in the hour before the day's 17:00 New York roll (22:00 UTC in winter, 21:00 UTC in US summer; the
+      input_sha = "sr-v4-live-slip-1:<sha256 of the legs and parameters>" (`legs_sha`; the spec id is
+      sr_v4_tables.SLIP_SPEC, which the gate requires). Written in the hour before the day's 17:00 New York roll (22:00 UTC in winter, 21:00 UTC in US summer; the
       brief's "between the 21:00 cutoff and the 22:00 roll" is the winter case), so computed_utc < session start <= any
       decision of the day. A broker whose day holds any non-finite or out-of-range charge writes no row (refused,
       counted; the gate then fails closed on the missing row and `cost_feed_stale` goes FAIL).
@@ -22,9 +23,11 @@ written value is never overwritten and a re-run inserts nothing; times are epoch
       PK value_date. FRED DTB3 through the public fredgraph CSV (`macro.fetch_fred_csv`, free, no key). available_utc
       = max(`macro.fred_available_utc`, fetched_utc): never earlier than the instant this system first held the value.
       Values dated in the sealed holdout are cut. rate_pct outside [0, 20] or non-finite: that row refused, counted.
-  sr_v4_serving_params(model_version, night_share_v0, live_costs_sha, fit_record_sha256, written_ns)
+  sr_v4_serving_params(model_version, night_share_v0, live_costs_sha, fit_record_sha256, cost_priors_sha, written_ns)
       PK model_version. Insert-only, from the fit record (`<arm>.json` night_share_v0, bit for bit; `manifest.json`
-      live_costs_sha256; fit_record_sha256 = sha256 of `<arm>.json`'s bytes) for each REGISTERED sr-v4 v0 row of
+      live_costs_sha256; fit_record_sha256 = sha256 of `<arm>.json`'s bytes; cost_priors_sha = the fit's
+      `sr_v4.cost_priors_sha256`, `fit_cost_priors_sha`; the arm id a plain name whose record resolves under the fit
+      dir) for each REGISTERED sr-v4 v0 row of
       self_retrain_models (never registers a model). A row already present with other values raises. The same
       transaction inserts the gate's `sr_v4_ceiling_baseline` row (`<arm>.json` keep_share_2017_v0, bit for bit, the
       same fit_record_sha256; prereg rev 7 (7)) under the same rules.
@@ -40,6 +43,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import sqlite3
 import struct
 import sys
@@ -52,7 +56,7 @@ import pandas as pd
 
 from goldbot.data import holdout_guard
 from goldbot.data.timeutil import epoch_ns
-from goldbot.db.sr_v4_tables import COST_DDL, SCHEMA
+from goldbot.db.sr_v4_tables import COST_DDL, SCHEMA, SLIP_SPEC
 from goldbot.ops.checks._base import Check
 from goldbot.ops.checks.registry import BLOCK_TAIL, register_check
 
@@ -68,7 +72,8 @@ DTB3_TABLE = "sr_v4_dtb3"
 SERVING_TABLE = "sr_v4_serving_params"
 SLIP_COLUMNS = ("broker", "session_day", "session_leg", "charge_usd", "n_fills", "computed_utc", "input_sha")
 DTB3_COLUMNS = ("rate_pct", "value_date", "available_utc", "fetched_utc")
-SERVING_COLUMNS = ("model_version", "night_share_v0", "live_costs_sha", "fit_record_sha256", "written_ns")
+SERVING_COLUMNS = ("model_version", "night_share_v0", "live_costs_sha", "fit_record_sha256", "cost_priors_sha",
+                   "written_ns")
 
 # the one CREATE source, shared with the gate's reader (engine/sr_v4_inputs.py): never redeclared here
 DDL: tuple[str, ...] = COST_DDL
@@ -81,6 +86,7 @@ DTB3_STALE = pd.Timedelta(days=7)         # stale when dated more than 7 days be
 DTB3_LOOKBACK = pd.Timedelta(days=30)     # each run asks FRED for this much (holidays, a missed week)
 WRITE_WINDOW = pd.Timedelta(hours=1)      # the writer runs in [start - 1 h, start) of the session day it writes
 SHA_RE_LEN = 64
+ARM_ID_RE = re.compile(r"[A-Za-z0-9_.-]+")   # a registered arm id names its fit record file: never a path (security)
 
 
 class Refused(ValueError):
@@ -215,7 +221,7 @@ def slip_rows(legs: pd.DataFrame, *, brokers: Sequence[str], day: str, computed_
             refused[b] = f"{type(exc).__name__}: {exc}"
             log.warning("sr-v4 live slip %s %s refused: %s", b, day, exc)
             continue
-        rows.extend((b, day, k, v, n, cns, sha) for k, (v, n) in {**cells, **combined}.items())
+        rows.extend((b, day, k, v, n, cns, f"{SLIP_SPEC}:{sha}") for k, (v, n) in {**cells, **combined}.items())
     return rows, refused
 
 
@@ -276,16 +282,57 @@ def _bits(x: float) -> bytes:
     return struct.pack("<d", float(x))
 
 
-def serving_rows(conn: sqlite3.Connection, fit_dir: Path, *, written_ns: int) -> list[tuple[Any, ...]]:
+def serving_rows(conn: sqlite3.Connection, fit_dir: Path, *, written_ns: int,
+                 rows_manifest: Path | None = None) -> list[tuple[Any, ...]]:
     """One SERVING_COLUMNS row per registered sr-v4 v0 row (self_retrain_models, spec sr-v4, run PHASE_A_RUN) whose
     arm's fit record names the same v0_sha. A registered row with no fit record, or a record that disagrees, raises."""
-    return [r for r, _k in fit_rows(conn, fit_dir, written_ns=written_ns)]
+    return [r for r, _k in fit_rows(conn, fit_dir, written_ns=written_ns, rows_manifest=rows_manifest)]
 
 
-def fit_rows(conn: sqlite3.Connection, fit_dir: Path, *, written_ns: int) -> list[tuple[tuple[Any, ...], float]]:
+def fit_cost_priors_sha(manifest: Mapping[str, Any], rows_manifest: Path | None) -> str:
+    """Quant N1: the sha256 of the DecisionCost priors the fit priced cost(x) with (`sr_v4.cost_priors_sha256`). A fit
+    manifest states them (`cost_priors` and their `cost_priors_sha256`, which must agree). A fit written before it did
+    is read through its rows manifest (`rows_manifest`): that file's sha256 must be the fit's rows_sha256 and its
+    cost_model the fit's, and its priors are taken exactly as the fit took them (`DecisionCost.from_manifest`). Neither:
+    Refused (the gate cannot prove the priors it prices with are the fit's)."""
+    from goldbot.research import sr_v4 as V4
+    cp, sha = manifest.get("cost_priors"), manifest.get("cost_priors_sha256")
+    if cp is not None or sha is not None:
+        got = hashlib.sha256(json.dumps(cp, sort_keys=True).encode()).hexdigest()
+        if not isinstance(cp, dict) or got != sha or sorted(cp) != sorted(V4.PRIOR_FIELDS):
+            raise Refused(f"fit manifest cost_priors {cp!r} do not hash to its cost_priors_sha256 {sha!r}")
+        return got
+    if rows_manifest is None:
+        raise Refused("fit manifest without cost_priors: give the rows manifest it was fitted on (--rows-manifest)")
+    meta = json.loads(Path(rows_manifest).read_text())
+    if not manifest.get("rows_sha256") or meta.get("sha256") != manifest.get("rows_sha256") \
+            or meta.get("cost_model") != manifest.get("cost_model"):
+        raise Refused(f"rows manifest {Path(rows_manifest).name} (sha256 {str(meta.get('sha256'))[:12]}, cost model "
+                      f"{meta.get('cost_model')!r}) is not the fit's rows")
+    try:
+        return V4.cost_priors_sha256(V4.DecisionCost.from_manifest(meta))
+    except (ValueError, V4.RowsRefused) as exc:
+        raise Refused(f"rows manifest cost priors refused: {exc}") from exc
+
+
+def _fit_record(fit_dir: Path, mv: str, arm: str) -> Path:
+    """`<fit_dir>/<arm>.json`, refused unless the arm id is a plain name (ARM_ID_RE) and the file resolves under the
+    fit dir (security: a registered arm id never names a path outside it)."""
+    if not ARM_ID_RE.fullmatch(arm):
+        raise Refused(f"{mv}: arm id {arm!r} is not [A-Za-z0-9_.-]+")
+    root = fit_dir.resolve()
+    path = (fit_dir / f"{arm}.json").resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        raise Refused(f"{mv}: no fit record {arm}.json under {fit_dir.name}")
+    return path
+
+
+def fit_rows(conn: sqlite3.Connection, fit_dir: Path, *, written_ns: int,
+             rows_manifest: Path | None = None) -> list[tuple[tuple[Any, ...], float]]:
     """(the SERVING_COLUMNS row, v0's 2017 keep share) per registered v0 row (`serving_rows`). The keep share is the fit
     record's `keep_share_2017_v0` (sr_v4.fit_arm), the gate's keep-rate ceiling baseline (prereg rev 7 (7)): a record
-    without one, or with one not finite in [0, 1], raises (the gate refuses without it)."""
+    without one, or with one not finite in [0, 1], raises (the gate refuses without it). cost_priors_sha: the fit's
+    (`fit_cost_priors_sha`)."""
     from goldbot.research import sr_v4 as V4
     manifest = json.loads((fit_dir / "manifest.json").read_text())
     live_sha = str(manifest.get("live_costs_sha256", ""))
@@ -294,11 +341,10 @@ def fit_rows(conn: sqlite3.Connection, fit_dir: Path, *, written_ns: int) -> lis
     reg = conn.execute("SELECT model_version, broker, arm_id, oos FROM self_retrain_models "
                        "WHERE spec_version = ? AND run_id = ? ORDER BY model_version",
                        (V4.SPEC_VERSION, V4.PHASE_A_RUN)).fetchall()
+    priors_sha = fit_cost_priors_sha(manifest, rows_manifest) if reg else ""
     rows: list[tuple[tuple[Any, ...], float]] = []
     for mv, broker, arm, oos in reg:
-        path = fit_dir / f"{arm}.json"
-        if not path.is_file():
-            raise Refused(f"{mv}: no fit record {path.name}")
+        path = _fit_record(fit_dir, str(mv), str(arm))
         raw = path.read_bytes()
         rec = json.loads(raw)
         v0_sha = str(json.loads(oos or "{}").get("v0_sha", ""))
@@ -312,17 +358,18 @@ def fit_rows(conn: sqlite3.Connection, fit_dir: Path, *, written_ns: int) -> lis
         k17 = rec.get("keep_share_2017_v0")
         if isinstance(k17, bool) or not isinstance(k17, (int, float)) or not math.isfinite(k17) or not 0 <= k17 <= 1:
             raise Refused(f"{mv}: keep_share_2017_v0 {k17!r} not finite in [0, 1]")
-        rows.append(((str(mv), float(ns), live_sha, _sha256(raw), int(written_ns)), float(k17)))
+        rows.append(((str(mv), float(ns), live_sha, _sha256(raw), priors_sha, int(written_ns)), float(k17)))
     return rows
 
 
-def register_serving_params(db: Database, fit_dir: Path, *, dry_run: bool = False) -> list[dict[str, Any]]:
+def register_serving_params(db: Database, fit_dir: Path, *, dry_run: bool = False,
+                            rows_manifest: Path | None = None) -> list[dict[str, Any]]:
     """Insert-only serving params and ceiling baselines (`sr_v4_inputs.insert_baseline`: v0's 2017 keep share, the
     same fit_record_sha256) for the registered v0 rows, in one transaction; a present row with other values raises
     Refused (never overwritten, nothing written). Returns what was (or would be) written and whether it was new."""
     from goldbot.db.connection import now_ns
     with db.connection() as conn:
-        pairs = fit_rows(conn, fit_dir, written_ns=now_ns())
+        pairs = fit_rows(conn, fit_dir, written_ns=now_ns(), rows_manifest=rows_manifest)
     out: list[dict[str, Any]] = []
     if dry_run:
         return [dict(zip(SERVING_COLUMNS, r, strict=True)) | {"keep_share_2017_v0": k, "new": None} for r, k in pairs]
@@ -332,14 +379,14 @@ def register_serving_params(db: Database, fit_dir: Path, *, dry_run: bool = Fals
             conn.execute(stmt)
         for r, k17 in pairs:
             new = conn.execute(f"INSERT OR IGNORE INTO {SERVING_TABLE} ({', '.join(SERVING_COLUMNS)}) "
-                               "VALUES (?, ?, ?, ?, ?)", r).rowcount == 1
-            have = conn.execute(f"SELECT night_share_v0, live_costs_sha, fit_record_sha256 FROM {SERVING_TABLE} "
-                                "WHERE model_version = ?", (r[0],)).fetchone()
-            if _bits(have[0]) != _bits(r[1]) or tuple(have[1:]) != tuple(r[2:4]):
+                               f"VALUES ({', '.join('?' * len(SERVING_COLUMNS))})", r).rowcount == 1
+            have = conn.execute(f"SELECT night_share_v0, live_costs_sha, fit_record_sha256, cost_priors_sha "
+                                f"FROM {SERVING_TABLE} WHERE model_version = ?", (r[0],)).fetchone()
+            if _bits(have[0]) != _bits(r[1]) or tuple(have[1:]) != tuple(r[2:5]):
                 raise Refused(f"{r[0]}: serving params already recorded with other values (insert-only)")
             try:
                 base_new = insert_baseline(conn, model_version=str(r[0]), keep_share_2017_v0=k17,
-                                           fit_record_sha256=str(r[3]), written_ns=int(r[4]))
+                                           fit_record_sha256=str(r[3]), written_ns=int(r[5]))
             except ValueError as exc:
                 raise Refused(str(exc)) from exc
             out.append(dict(zip(SERVING_COLUMNS, r, strict=True)) | {"keep_share_2017_v0": k17, "new": new,
@@ -470,7 +517,8 @@ def check_cost_feed_stale(ctx: HealthContext) -> Check | None:
 # ---------------------------------------------------------------------------------------------- CLI
 def main(argv: list[str] | None = None) -> int:
     """`register-serving`: one-off, on the brain, after the v0 rows are registered:
-    python -m goldbot.ops.sr_v4_cost_inputs register-serving --fit-dir <fit dir> [--state-dir state] [--dry-run]"""
+    python -m goldbot.ops.sr_v4_cost_inputs register-serving --fit-dir <fit dir> [--state-dir state] [--dry-run]
+    [--rows-manifest <rows manifest json>]   (a fit manifest written before it carried cost_priors)"""
     from goldbot.db.connection import Database
     ap = argparse.ArgumentParser(prog="python -m goldbot.ops.sr_v4_cost_inputs", description=main.__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -478,13 +526,16 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--fit-dir", required=True, help="the fit output (manifest.json, <arm>.json)")
     r.add_argument("--state-dir", default="state")
     r.add_argument("--dry-run", action="store_true")
+    r.add_argument("--rows-manifest", default=None,
+                   help="the rows manifest the fit read: only for a fit manifest without cost_priors (quant N1)")
     a = ap.parse_args(argv)
     aux = Path(a.state_dir) / "aux.db"
     if not aux.is_file():
         print(f"{aux} not found: wrong --state-dir? (nothing created)", file=sys.stderr)
         return 2
     res = register_serving_params(Database.open(a.state_dir, "aux", migrate=False), Path(a.fit_dir).expanduser(),
-                                  dry_run=a.dry_run)
+                                  dry_run=a.dry_run,
+                                  rows_manifest=Path(a.rows_manifest).expanduser() if a.rows_manifest else None)
     for row in res:
         print(json.dumps(row), flush=True)
     print(f"{len(res)} registered v0 row(s); new {sum(1 for x in res if x['new'])}", flush=True)
@@ -497,5 +548,5 @@ if __name__ == "__main__":
 
 __all__ = ["DDL", "DTB3_COLUMNS", "DTB3_TABLE", "PER_LEG", "Refused", "SERVING_COLUMNS", "SERVING_TABLE",
            "SLIP_COLUMNS", "SLIP_TABLE", "check_cost_feed_stale", "current_trading_day", "dtb3_rows", "ensure_tables",
-           "feed_status", "fit_rows", "gated_brokers", "in_write_window", "job", "main", "next_session_day", "per_leg_rows",
+           "feed_status", "fit_cost_priors_sha", "fit_rows", "gated_brokers", "in_write_window", "job", "main", "next_session_day", "per_leg_rows",
            "register_serving_params", "serving_rows", "session_start", "slip_rows", "write_rows"]

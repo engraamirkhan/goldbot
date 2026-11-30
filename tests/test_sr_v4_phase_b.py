@@ -44,6 +44,8 @@ BOUND = "RBR15"
 SHA = "a" * 64
 DAY, SESSION = V.session_of(CLOSE)
 BEFORE = int((CLOSE - pd.Timedelta(hours=3)).value)   # inputs computed before the decision
+PRIORS = sr_v4.cost_priors_sha256(sr_v4.DecisionCost())        # the fit's priors = the gate's (quant N1)
+SLIP_SHA = f"{V.SLIP_SPEC}:{'5' * 64}"
 KEEP, REJECT = 0.9, 0.1          # σ(ĝ) of a zero-weight model: ĝ = logit(p) = +2.2 (keeps) / −2.2 (rejects)
 
 
@@ -55,18 +57,18 @@ def _db(tmp_path: Path) -> Any:
 
 
 def _params(tmp_path: Path, version: str, *, night: float = 0.5, keep17: float = 0.0, sha: str = SHA,
-            written: int = BEFORE) -> None:
+            written: int = BEFORE, priors: str = PRIORS) -> None:
     db = _db(tmp_path)
     with db.write() as conn:
-        conn.execute("INSERT OR IGNORE INTO sr_v4_serving_params VALUES (?, ?, ?, ?, ?)",
-                     (version, night, sha, sha, written))
+        conn.execute("INSERT OR IGNORE INTO sr_v4_serving_params VALUES (?, ?, ?, ?, ?, ?)",
+                     (version, night, sha, sha, priors, written))
         conn.execute("INSERT OR IGNORE INTO sr_v4_ceiling_baseline VALUES (?, ?, ?, ?)", (version, keep17, sha, written))
 
 
 def _slip(tmp_path: Path, *, day: str = DAY, per_leg: float = 0.2, computed: int = BEFORE, broker: str = "icm") -> None:
     """The cost lane's rows: the audit "<session>:<leg>" cells and the "<session>:per_leg" row the gate reads."""
-    rows = [(broker, day, f"{SESSION}:{leg}", 0.9, 60, computed, "s" * 64) for leg in ("entry", "stop", "target")]
-    rows.append((broker, day, f"{SESSION}:{V.PER_LEG}", per_leg, 60, computed, "s" * 64))
+    rows = [(broker, day, f"{SESSION}:{leg}", 0.9, 60, computed, SLIP_SHA) for leg in ("entry", "stop", "target")]
+    rows.append((broker, day, f"{SESSION}:{V.PER_LEG}", per_leg, 60, computed, SLIP_SHA))
     with _db(tmp_path).write() as conn:
         conn.executemany("INSERT OR IGNORE INTO sr_v4_live_slip VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
 
@@ -162,6 +164,7 @@ def test_a_kept_candidate_is_sent_with_its_cost_inputs_recorded_once(tmp_path, m
     assert d["slip_per_leg"] == pytest.approx(0.2) and len(d["slip_row_ids"].split(",")) == 1   # the per_leg row only
     assert d["dtb3_value_date"] == "2025-03-03" and d["dtb3_pct"] == pytest.approx(4.3)
     assert d["night_share"] == pytest.approx(0.5) and d["cap_refused"] is None
+    assert (d["side"], d["stop_dist"], d["max_hold_s"]) == (1, 5.0, 4 * 900.0)   # its own cost inputs (quant N4)
     [obs] = _obs(tmp_path)
     assert obs["taken"] == 1 and obs["model_version"] == v               # the sr-v4 score is the bound arm's primary
 
@@ -332,6 +335,12 @@ FAIL_CLOSED: dict[str, tuple[str, Any]] = {
     "slip negative": ("slip_range", _sql("UPDATE sr_v4_live_slip SET charge_usd = -0.01")),
     "slip below the history-fit prior": ("slip_range", _sql("UPDATE sr_v4_live_slip SET charge_usd = 0.14")),
     "slip without input sha": ("slip_no_input_sha", _sql("UPDATE sr_v4_live_slip SET input_sha = ''")),
+    "slip input sha of another cost spec": ("slip_spec", _sql(f"UPDATE sr_v4_live_slip SET input_sha = '{'5' * 64}'")),
+    "slip input sha with the spec id but no sha256": (
+        "slip_spec", _sql(f"UPDATE sr_v4_live_slip SET input_sha = '{V.SLIP_SPEC}:x'")),
+    "serving params priced on other cost priors": (
+        "cost_model", _sql(f"UPDATE sr_v4_serving_params SET cost_priors_sha = '{'c' * 64}'")),
+    "cost priors sha malformed": ("serving_params_sha", _sql("UPDATE sr_v4_serving_params SET cost_priors_sha = 'c'")),
     "slip not finite": ("slip_value", _sql("UPDATE sr_v4_live_slip SET charge_usd = 'inf'")),
     "dtb3 missing": ("no_dtb3", _sql("DELETE FROM sr_v4_dtb3")),
     "dtb3 published after the decision": (
@@ -595,6 +604,108 @@ def test_a_candidate_is_decided_once_across_a_restart(tmp_path, monkeypatch):
     got = shadow_scoring.gate(eng2, ex2, ex2.arms[BOUND], s, cid)
     assert got is not None and got.keep and got.model_version == v and got.stale is None
     assert _decisions(tmp_path) == [d]
+
+
+# ---------------------------------------------------------------------------------------------- suspension and stale records
+def test_a_kept_decision_recorded_before_a_suspension_is_refused_on_a_later_pass_and_never_rerecorded(tmp_path,
+                                                                                                    monkeypatch):
+    """Trading-safety L1 / quant R2: the suspension is read before the recorded verdict is replayed."""
+    _v4(tmp_path, KEEP)
+    eng, _pb, calls = _bound_run(tmp_path, monkeypatch)
+    [d] = _decisions(tmp_path)
+    assert d["outcome"] == "kept" and len(_sent(eng)) == 1
+    n_calls = len(calls)
+    V.suspend(_db(tmp_path), account="icm-probe", arm=BOUND, model_version=d["model_version"], reason="h_v0",
+              trigger="M >= 25")
+    ex = _ex(eng)
+    s = Pending(arm_id=BOUND, side=1, bar_ts=CLOSE, stop_usd=5.0, target_usd=10.0, hold_bars=4)
+    got = shadow_scoring.gate(eng, ex, ex.arms[BOUND], s, d["candidate_id"])
+    assert got is not None and got.stale == "suspended" and not got.keep and not got.sample
+    assert got.propensity == 0.0 and got.model_version == d["model_version"]
+    assert len(calls) == n_calls and len(_sent(eng)) == 1                 # nothing sent, the RiskGate never asked
+    assert _decisions(tmp_path) == [d]                                     # the kept row stands, nothing re-recorded
+
+
+def test_a_stale_refusal_records_the_margin_and_every_cost_input_read_before_it(tmp_path, monkeypatch):
+    """Quant R1: ĝ is computed before the cost reads; a refusal on a missing slip row keeps ĝ, the night share and the
+    candidate's side, stop and hold, and leaves what was never read empty."""
+    _v4(tmp_path, KEEP)
+    _sql("DELETE FROM sr_v4_live_slip WHERE session_leg LIKE '%:per_leg'")(tmp_path)
+    eng, _pb, calls = _bound_run(tmp_path, monkeypatch, u=0.0)
+    assert not _sent(eng) and not calls
+    [d] = _decisions(tmp_path)
+    assert d["outcome"] == "stale" and d["reason"] == "no_slip" and d["keep"] == 0 and d["propensity"] == 0.0
+    assert d["ghat"] == pytest.approx(math.log(KEEP / (1 - KEEP))) and d["night_share"] == pytest.approx(0.5)
+    assert (d["side"], d["stop_dist"], d["max_hold_s"]) == (1, 5.0, 4 * 900.0)
+    assert d["slip_per_leg"] is None and d["dtb3_pct"] is None and d["spread_dec"] is None and d["cost_x"] is None
+
+
+def test_a_negative_cost_stale_row_carries_ghat_and_cost_so_the_harm_watch_reads_v0s_decision(tmp_path, monkeypatch):
+    from goldbot.research import sr_v4_harm as H
+    _v4(tmp_path, REJECT)
+    monkeypatch.setattr(sr_v4, "live_cost_x", lambda *a, **k: np.array([-5.0]))
+    _bound_run(tmp_path, monkeypatch, u=0.0)
+    [d] = _decisions(tmp_path)
+    assert d["reason"] == "cost_negative" and d["cost_x"] == -5.0 and d["slip_per_leg"] == pytest.approx(0.2)
+    assert d["spread_dec"] is not None and d["dtb3_pct"] == pytest.approx(4.3)
+    assert H.recorded_keep(d) == (d["ghat"] - d["cost_x"] > 0, False)
+
+
+@pytest.mark.parametrize("cost", [math.nan, math.inf])
+def test_a_non_finite_cost_stale_row_still_carries_the_finite_margin(tmp_path, monkeypatch, cost):
+    from goldbot.research import sr_v4_harm as H
+    _v4(tmp_path, KEEP)
+    monkeypatch.setattr(sr_v4, "live_cost_x", lambda *a, **k: np.array([cost]))
+    _bound_run(tmp_path, monkeypatch, u=0.0)
+    [d] = _decisions(tmp_path)
+    assert d["reason"] == "non_finite" and d["ghat"] == pytest.approx(math.log(KEEP / (1 - KEEP)))
+    assert d["cost_x"] is None and H.recorded_keep(d) == (None, False)    # no finite cost: never imputed
+
+
+def test_a_suspended_pair_refuses_with_v0s_margin_and_cost_recorded(tmp_path, monkeypatch):
+    """K2: "v0 keeps scoring for the record" while the gate is suspended."""
+    v = _v4(tmp_path, KEEP)
+    V.suspend(_db(tmp_path), account="icm-probe", arm=BOUND, model_version=v, reason="h_v0", trigger="M >= 25")
+    eng, _pb, calls = _bound_run(tmp_path, monkeypatch, u=0.0)
+    assert not _sent(eng) and not calls
+    [d] = _decisions(tmp_path)
+    assert d["reason"] == "suspended" and d["propensity"] == 0.0 and d["explore_u"] is None
+    assert d["ghat"] > d["cost_x"] > 0                                     # v0 would have kept it: recorded, not sent
+
+
+def test_every_refusal_of_a_suspended_pair_says_suspended(tmp_path, monkeypatch):
+    v = _v4(tmp_path, KEEP)
+    V.suspend(_db(tmp_path), account="icm-probe", arm=BOUND, model_version=v, reason="h_v0", trigger="M >= 25")
+    _sql("DELETE FROM sr_v4_dtb3")(tmp_path)
+    _bound_run(tmp_path, monkeypatch, u=0.0)
+    [obs] = _obs(tmp_path)
+    assert obs["blocked_reason"] == "model_gate:stale:suspended"
+
+
+def test_the_gates_hold_is_sr_v4_live_engine_hold_s(tmp_path, monkeypatch):
+    """Quant N3: max_hold_s through the rows build's own rule (`sr_v4_live.engine_hold_s`), not a second formula."""
+    from goldbot.research import sr_v4_live
+    seen: list[Any] = []
+
+    def hold(max_bars: Any, tf: str) -> Any:
+        seen.append((list(max_bars), tf))
+        return np.array([1234.0])
+    monkeypatch.setattr(sr_v4_live, "engine_hold_s", hold)
+    _v4(tmp_path, KEEP)
+    _bound_run(tmp_path, monkeypatch)
+    [d] = _decisions(tmp_path)
+    assert seen == [([3], "15m")] and d["max_hold_s"] == 1234.0
+
+
+def test_the_suspension_table_refuses_updates_and_deletes(tmp_path):
+    """Trading-safety L3: a suspension is cleared only by config (the pair out of SR_V4_GATED) and a restart."""
+    db = _db(tmp_path)
+    V.suspend(db, account="icm-probe", arm=BOUND, model_version="m", reason="h_v0", trigger="t")
+    for stmt in ("UPDATE sr_v4_gate_suspended SET arm = 'x'", "DELETE FROM sr_v4_gate_suspended"):
+        with pytest.raises(sqlite3.IntegrityError), db.write() as conn:
+            conn.execute(stmt)
+    with db.connection() as conn:
+        assert V.suspended(conn, "icm-probe", BOUND)
 
 
 # ---------------------------------------------------------------------------------------------- cap_refused

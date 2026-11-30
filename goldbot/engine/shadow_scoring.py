@@ -86,10 +86,12 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import pandas as pd
 
 from goldbot.base import FrozenRecord, Record, load_record_json
 from goldbot.db.connection import now_ns
+from goldbot.db.sr_v4_tables import SR_V4_GATED
 from goldbot.instruments import GOLD
 
 if TYPE_CHECKING:
@@ -124,10 +126,10 @@ SCORED_SPECS: frozenset[str] = frozenset({"sr-v2", "sr-v4"})
 # the (account, arm) pairs of SR_V4_GATED (Phase B, signed design 2026-11-30)
 GATE_HOOK_PENDING: frozenset[str] = frozenset({"sr-v4"})
 SR_V4 = "sr-v4"
-# Phase B (prereg rev 7 (1): "sr-v4 gates only (icm-probe, RBR15) via SR_V4_GATED"; option A: RBR15 itself, K stays 8,
-# no RBR15V4 row). Static: rollback is removing the pair and restarting the engine (manual, recorded). On a bound arm
-# the gate reads only sr-v4 models; sr-v2 models of the arm are still scored but never gate and are never primary
-SR_V4_GATED: frozenset[tuple[str, str]] = frozenset({("icm-probe", "RBR15")})
+# SR_V4_GATED (goldbot/db/sr_v4_tables.py, the leaf the settings validator also reads): Phase B's (account, arm)
+# pairs, prereg rev 7 (1); static, rollback is removing the pair and restarting the engine (manual, recorded). On a
+# bound arm the gate reads only sr-v4 models; sr-v2 models of the arm are still scored but never gate and are never
+# primary
 V4_STALE = "stale:"              # GATE_REFUSAL + V4_STALE + <why>: every fail-closed refusal of the sr-v4 gate
 GATED_ROLES = ("strategy", "learning")
 # arms under an OPEN pre-registered read are never gated (quant C1 on #536): a filter would change the read's population
@@ -746,28 +748,39 @@ def v4_gate(eng: Engine, ex: Exploration, arm: Arm, s: Pending, candidate_id: st
     suspension: no entry, model_gate:stale", never the pre-model rule; any error refuses the same way. A refusal has
     propensity 0, no explore draw and never reaches the RiskGate. Only a model-rejected candidate of a LIVE gate is
     drawn: u < explore_p sends it as an explore sample (propensity explore_p). No pyramid add is sent while gated.
-    Every decision, stale ones too, is recorded once with its cost inputs (`sr_v4_inputs.record`); a candidate seen
-    again (a later pass, a restart) gets its recorded decision. Never raises; never counts `gate_fail_open`."""
+
+    The suspension is read FIRST, with the candidate's recorded decision (trading-safety L1): a candidate decided
+    before a suspension is refused `stale:suspended` on any later pass, never replayed as kept, and its row is not
+    written again. ĝ is computed as soon as the model is chosen, before the suspension and cost reads (quant R1), and
+    every stale refusal records ĝ, cost(x) when it was computed and every cost input read so far, so the harm watch
+    reads v0's decision on the recorded numbers (`sr_v4_harm.recorded_keep`). A candidate seen again (a later pass, a
+    restart) otherwise gets its recorded decision. The priors cost(x) is priced with must be bit-equal to the fit's
+    (`sr_v4.cost_priors_sha256` in sr_v4_serving_params, quant N1), else `stale:cost_model`. Never raises; never
+    counts `gate_fail_open`."""
     from goldbot.engine import sr_v4_inputs as V
     sc: ShadowScorer | None = getattr(ex, "shadow_scorer", None)
     account, arm_id = str(eng.cfg.account_id), arm.arm_id
     decision_ns = 0
     model_version: str | None = None
+    seen: dict[str, Any] = {}                 # the cost inputs (and ĝ, cost(x)) read so far: a stale row records them
+    held = {"suspended": False}               # the pair's suspension, read first: every refusal of it says so
 
-    def stale(why: str, detail: str = "") -> GateVerdict:
+    def stale(why: str, detail: str = "", *, record: bool = True) -> GateVerdict:
+        if held["suspended"] and why != "suspended":
+            why, detail = "suspended", f"(and {why} {detail})"
         if sc is not None:
             sc.counts["gate_stale"] += 1
             sc.error, sc.error_at = f"sr-v4 gate {candidate_id}: {why} {detail}"[:300], time.time()
         log.warning("sr-v4 gate refused %s (%s %s): stale %s %s", candidate_id, account, arm_id, why, detail[:200])
         try:
-            if sc is not None and decision_ns:
+            if record and sc is not None and decision_ns:
                 V.record(sc.db, V.Decision(candidate_id=candidate_id, account=account, arm=arm_id,
                                            model_version=model_version, decision_ns=decision_ns, outcome="stale",
-                                           reason=why, keep=False, propensity=0.0))
+                                           reason=why, keep=False, propensity=0.0, **seen))
         except Exception as exc:              # noqa: BLE001 - the refusal stands whether or not it is recorded
             log.warning("sr-v4 gate: stale refusal of %s not recorded (%s)", candidate_id, type(exc).__name__)
         return GateVerdict(keep=False, sample=False, score=math.nan, model_version=model_version or "",
-                           propensity=0.0, stale=why)
+                           propensity=0.0, stale=why, ghat=seen.get("ghat"), cost_x=seen.get("cost_x"))
 
     try:
         from goldbot.engine import arm_registry, long_bars
@@ -775,9 +788,13 @@ def v4_gate(eng: Engine, ex: Exploration, arm: Arm, s: Pending, candidate_id: st
         decision_ns = int(decision.value)
         if sc is None:
             return stale("no_scorer")
-        with sc.db.connection() as conn:
+        with sc.db.read() as conn:
             before = V.recorded(conn, candidate_id)
+            held["suspended"] = V.suspended(conn, account, arm_id)
         if before is not None:
+            if held["suspended"]:
+                model_version = before.model_version
+                return stale("suspended", "decided before the suspension: not replayed", record=False)
             return _replayed(sc, before)
         if s.group_id is not None:
             return stale("pyramid_add")                   # no adds on the arm while gated
@@ -799,24 +816,34 @@ def v4_gate(eng: Engine, ex: Exploration, arm: Arm, s: Pending, candidate_id: st
             return stale("model_refused", "in sample or feature version not trained on")
         model_version = head.model_version
         from goldbot.config import load_settings
-        explore_p = float(load_settings().research.self_retrain_v4.explore_p)
-        with sc.db.read() as conn:
-            if V.suspended(conn, account, arm_id):
-                return stale("suspended")
-            params = V.serving_params(conn, head.model_version, decision_ns)
-            slip = V.live_slip(conn, sc.broker, decision)
-            rate = V.dtb3(conn, decision)
-        quote = V.decision_quote(eng.bars_1m, decision)
-        from goldbot.config import tf_seconds
         from goldbot.research import self_retrain as sr
         from goldbot.research import sr_v4
-        x = sr.design_row(snap.features, int(s.side))
-        ghat = float(head.model.margin_row(x))
+        from goldbot.research.sr_v4_live import engine_hold_s
+        ghat = float(head.model.margin_row(sr.design_row(snap.features, int(s.side))))
+        hold_s = float(engine_hold_s(np.array([int(s.hold_bars) - 1]), arm.tf)[0])   # = hold_bars x tf (_pending)
+        seen.update(ghat=ghat if math.isfinite(ghat) else None, side=int(s.side), stop_dist=float(s.stop_usd),
+                    max_hold_s=hold_s)
+        explore_p = float(load_settings().research.self_retrain_v4.explore_p)
+        dc = sr_v4.DecisionCost()
+        with sc.db.read() as conn:
+            params = V.serving_params(conn, head.model_version, decision_ns)
+            seen.update(night_share=params.night_share_v0)
+            slip = V.live_slip(conn, sc.broker, decision)
+            seen.update(slip_row_ids=",".join(str(i) for i in slip.row_ids), slip_per_leg=slip.per_leg_usd)
+            rate = V.dtb3(conn, decision)
+            seen.update(dtb3_value_date=rate.value_date, dtb3_pct=rate.rate_pct)
+        quote = V.decision_quote(eng.bars_1m, decision)
+        seen.update(spread_dec=quote.spread_usd, price_dec=quote.mid, quote_age_s=quote.age_s)
         row = pd.DataFrame({"side": [float(s.side)], "stop_dist": [float(s.stop_usd)],
                             "spread_dec_usd": [quote.spread_usd], "price_dec": [quote.mid],
-                            "dtb3_pct": [rate.rate_pct], "max_hold_s": [float(s.hold_bars * tf_seconds(arm.tf))],
-                            "decision_utc": [decision]})
-        cost = float(sr_v4.live_cost_x(row, night_share=params.night_share_v0, slip_ub95_usd=slip.per_leg_usd)[0])
+                            "dtb3_pct": [rate.rate_pct], "max_hold_s": [hold_s], "decision_utc": [decision]})
+        cost = float(sr_v4.live_cost_x(row, night_share=params.night_share_v0, slip_ub95_usd=slip.per_leg_usd,
+                                       dc=dc)[0])
+        seen.update(cost_x=cost if math.isfinite(cost) else None)
+        if held["suspended"]:
+            return stale("suspended")                     # ĝ and cost(x) recorded: v0 keeps scoring (K2)
+        if params.cost_priors_sha != sr_v4.cost_priors_sha256(dc):
+            return stale("cost_model", "the gate's DecisionCost priors are not the fit's")
         if not (math.isfinite(ghat) and math.isfinite(cost)):
             return stale("non_finite", f"ghat {ghat}, cost {cost}")
         if cost < 0:
@@ -827,10 +854,7 @@ def v4_gate(eng: Engine, ex: Exploration, arm: Arm, s: Pending, candidate_id: st
         sample = u is not None and u < explore_p
         d = V.Decision(candidate_id=candidate_id, account=account, arm=arm_id, model_version=head.model_version,
                        decision_ns=decision_ns, outcome="kept" if keep else "explore" if sample else "rejected",
-                       spread_dec=quote.spread_usd, price_dec=quote.mid, quote_age_s=quote.age_s,
-                       slip_row_ids=",".join(str(i) for i in slip.row_ids), slip_per_leg=slip.per_leg_usd,
-                       dtb3_value_date=rate.value_date, dtb3_pct=rate.rate_pct, night_share=params.night_share_v0,
-                       cost_x=cost, ghat=ghat, keep=keep, propensity=1.0 if keep else explore_p, explore_u=u)
+                       **seen, keep=keep, propensity=1.0 if keep else explore_p, explore_u=u)
         got = V.record(sc.db, d)
         try:
             V.keep_rate_breaker(sc.db, account=account, arm=arm_id, model_version=head.model_version,
