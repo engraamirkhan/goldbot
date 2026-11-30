@@ -1127,13 +1127,13 @@ AUX: tuple[Migration, ...] = (
                written_ns INTEGER NOT NULL,
                PRIMARY KEY (candidate_id, variant_id),
                CHECK (abs(p_ts_skip + p_ts_f025 + p_ts_f050 + p_ts_f100 - 1) <= 1e-9),
-               -- mu is the logged action's (1 - eps) p_TS(a) + [take] eps / 3; a fail-closed (gate) decision is a skip
-               -- at mu 1, and a gated take has propensity 0
+               -- mu is the logged action's (1 - eps) p_TS(a) + [take] eps / 3; a gated decision is a skip at mu 1 (a
+               -- gated take at mu 0) and keeps the variant's p_TS, except stale / nonfinite (no p_TS: p_ts_skip 1)
                CHECK ((gate IS NULL AND abs(mu - ((1 - epsilon) * (CASE f_a WHEN 0 THEN p_ts_skip WHEN 0.25 THEN
                           p_ts_f025 WHEN 0.5 THEN p_ts_f050 ELSE p_ts_f100 END)
                           + (CASE WHEN action = 'take' THEN epsilon / 3.0 ELSE 0 END))) <= 1e-9)
-                      OR (gate IS NOT NULL AND ((action = 'take' AND mu = 0)
-                                                OR (action = 'skip' AND mu = 1 AND p_ts_skip = 1))))
+                      OR (gate IS NOT NULL AND ((action = 'take' AND mu = 0) OR (action = 'skip' AND mu = 1))
+                          AND (gate NOT IN ('rl_gate:stale', 'rl_gate:nonfinite') OR p_ts_skip = 1)))
            ) STRICT""",
         "CREATE INDEX IF NOT EXISTS rl_decisions_variant ON rl_decisions(broker, variant_id, decided_ns)",
         "CREATE INDEX IF NOT EXISTS rl_decisions_event ON rl_decisions(broker, variant_id, event_key)",

@@ -475,3 +475,36 @@ def test_fail_closed_decision_has_zero_take_propensity(tmp_path):
         decision("g", 0.0, gate="not_a_gate", mu=1.0)
     with db.write() as conn, pytest.raises(sqlite3.IntegrityError):
         conn.execute(_COPY.format(action="'take'", f_a="1.0", mu="0.3"))
+
+
+@pytest.mark.parametrize("gate", ["rl_gate:kill_latch", "rl_gate:breaker", "rl_gate:suspended", "rl_gate:kill_unread",
+                                  "rl_gate:ledger_unread"])
+def test_kill_or_breaker_gated_decision_keeps_the_variants_p_ts(tmp_path, gate):
+    """Quant G1: a gated decision whose posterior and inputs exist (kill latch, breaker, suspension, an unread kill or
+    ledger) is a skip at mu 1 with every take at propensity 0, and keeps the variant's computed p_TS for the OPE."""
+    db = _db(tmp_path)
+    _candidate(db, "k", taken=False, blocked=gate)
+    d = decision("k", 0.0, p_ts=(0.4, 0.2, 0.2, 0.2), gate=gate, mu=1.0, decision_close_utc=_close_of(db, "k"))
+    assert rl_reward.record_decision(db, d)
+    with db.connection() as conn:
+        assert conn.execute("SELECT p_ts_skip, p_ts_f100, mu FROM rl_decisions").fetchone() == (0.4, 0.2, 1.0)
+    assert rl_reward.take_propensities(d) == {0.25: 0.0, 0.5: 0.0, 1.0: 0.0}
+    with pytest.raises(ValueError):
+        decision("k", 0.0, p_ts=(0.4, 0.2, 0.2, 0.2), gate=gate, mu=0.36)     # a gated skip is mu 1
+
+
+@pytest.mark.parametrize("gate", ["rl_gate:stale", "rl_gate:nonfinite"])
+def test_stale_or_nonfinite_gate_records_p_ts_skip_one(tmp_path, gate):
+    """Quant G1: only a stale artifact or a non-finite input leaves no p_TS: those rows record p_TS(skip) 1, by the
+    record and by the table."""
+    db = _db(tmp_path)
+    _candidate(db, "s", taken=False, blocked=gate)
+    assert rl_reward.record_decision(db, decision("s", 0.0, p_ts=(1.0, 0.0, 0.0, 0.0), gate=gate, mu=1.0,
+                                                  decision_close_utc=_close_of(db, "s")))
+    with pytest.raises(ValueError):
+        decision("s", 0.0, p_ts=(0.4, 0.2, 0.2, 0.2), gate=gate, mu=1.0)
+    with db.write() as conn, pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO rl_decisions SELECT candidate_id, 'B', event_key, account_id, broker, arm_id, "
+                     "base_arm_id, side, decision_close_ns, action, f_a, served, explore, mu, d_cap, min_lot, "
+                     "lot_cap, 0.4, 0.2, 0.2, 0.2, epsilon, explore_u, posterior_sha, gate, decided_ns, written_ns "
+                     "FROM rl_decisions")

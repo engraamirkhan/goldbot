@@ -213,8 +213,10 @@ class RlDecision(FrozenRecord):
     served: bool
     explore: bool
     # quant F2, card section 3: the full propensity record, logged before any send. p_TS over (skip, 0.25, 0.5, 1)
-    # sums to 1; mu is the logged action's mu(a | x) = (1 - eps) p_TS(a) + [take] eps / 3; a fail-closed decision
-    # (`gate`, an rl_gate:* reason) is a skip with p_TS(skip) 1 and mu 1, every take's propensity 0
+    # sums to 1; mu is the logged action's mu(a | x) = (1 - eps) p_TS(a) + [take] eps / 3. A gated decision (`gate`,
+    # an rl_gate:* reason) is a skip at mu 1 (a gated take at mu 0): every take's propensity 0. It keeps the variant's
+    # computed p_TS whenever the posterior and inputs exist (kill latch, breaker, suspension, an unread kill or
+    # ledger: quant G1); only NO_P_TS_GATES (a stale artifact, a non-finite input) record p_TS(skip) 1
     p_ts_skip: float = Field(ge=0, le=1, allow_inf_nan=False)
     p_ts_f025: float = Field(ge=0, le=1, allow_inf_nan=False)
     p_ts_f050: float = Field(ge=0, le=1, allow_inf_nan=False)
@@ -243,14 +245,19 @@ class RlDecision(FrozenRecord):
         if self.gate is not None:
             if self.action == "take" and self.mu != 0.0:
                 raise ValueError("a fail-closed (rl_gate) take has propensity 0")
-            if self.action == "skip" and (self.mu != 1.0 or self.p_ts_skip != 1.0):
-                raise ValueError("a fail-closed (rl_gate) decision is a skip with p_TS(skip) 1 and mu 1")
+            if self.action == "skip" and self.mu != 1.0:
+                raise ValueError("a fail-closed (rl_gate) skip has mu 1")
+            if self.gate in NO_P_TS_GATES and self.p_ts_skip != 1.0:
+                raise ValueError(f"{self.gate}: no p_TS exists, so p_TS(skip) is recorded as 1")
         elif abs(self.mu - mu_of(self.f_a, p_ts, self.epsilon)) > MU_TOL:
             raise ValueError(f"mu {self.mu} is not (1 - eps) p_TS(a) + [take] eps / 3")
         return self
 
 
 MU_TOL = 1e-9
+# quant G1: the gates under which no p_TS exists (a stale artifact, a non-finite input): recorded p_TS(skip) 1. The OPE
+# reports, per cell, the share of candidates in them beside the DM-only share
+NO_P_TS_GATES: frozenset[str] = frozenset({"rl_gate:stale", "rl_gate:nonfinite"})
 _P_COLUMN: dict[float, int] = {0.0: 0, 0.25: 1, 0.5: 2, 1.0: 3}
 
 

@@ -98,6 +98,10 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   skip/0.25/0.5/1, epsilon, explore_u, posterior_sha, mu = (1 - eps) p_TS(a) + [take] eps / 3, fail-closed
   `rl_gate:*` rows at take propensity 0), enforced by the record and by table CHECKs. The masks and the zero-night
   swap read each account's own server clock (NY+7 on every rl-v1 account) and the engine's Friday cut.
+  Quant sign-off conditions: G1, a gated `rl_decisions` row is a skip at mu 1 (a gated take at mu 0) and keeps the
+  variant's computed p_TS whenever posterior and inputs exist (kill latch, breaker, suspension, kill or ledger
+  unread); only `rl_gate:stale` and `rl_gate:nonfinite` record p_ts_skip 1. The OPE (later item) must report, per
+  cell, the share of candidates where p_TS was unavailable (stale/nonfinite) beside the DM-only share.
 - 2026-11-30 run-job and honest learner checks (CTO red-team item 2, R196). `sudo systemctl start
   --no-block goldbot-run-job@<job>` (oneshot unit, the scheduler's user, directory, environment and write paths, nice
   10, OOMScoreAdjust 500; another
