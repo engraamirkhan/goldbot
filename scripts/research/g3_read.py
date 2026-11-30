@@ -20,11 +20,15 @@ never opened for writing; the copy lives in a private temp directory, deleted af
 
 The freeze (handoff 2026-11-30): right after the 2027-01-10 run, copy aux.db with the backup API (and the store the
 job read) to a frozen read-only path, run `--counts --db <frozen aux.db> --data-root <frozen read-only store>` at
-the read's cutoff and commit its JSON (the eligibility snapshot) by 2027-01-10 23:59 UTC. Run `--verdict` from
-`git worktree add <path> <commit that added the snapshot>` with PYTHONPATH=<path>, `--db <the same frozen file>
---data-root <the same store>`. Before `g3_verdict.json` is created (no outcome read) it refuses, exit 2, when the
-state dir is missing, the snapshot is unreadable or not the card's at the cutoff, a fingerprint hash differs, or
-goldbot/, config/ or this script at HEAD differ from the snapshot's git head (`code_drift`). Route A refuses a
+the read's cutoff (refused from an unknown git head or a dirty checkout) and commit its JSON (the eligibility
+snapshot) by 2027-01-10 23:59 UTC in a commit whose parent is the snapshot's git head. Run `--preflight`, then on
+01-15 `--verdict`, with `uv run` from `git worktree add <path> <commit that added the snapshot>`, `--db <the same
+frozen file> --data-root <the same store>`. `--preflight` runs the verdict's checks at any time and reads no outcome
+(exit 0 or 2). Before `g3_verdict.json` is created (no outcome read) the verdict refuses, exit 2, when the state dir
+is missing, the snapshot is unreadable or not the card's at the cutoff, a fingerprint hash differs, the frozen copy
+is not a rollback-journal file of this schema, or goldbot/, config/, this script, uv.lock or pyproject.toml at HEAD
+differ from the snapshot's git head (`code_drift`); it then writes {"in_progress": <utc>} first and refuses while
+that marker is there (an empty or invalid file reads MAINTENANCE). Route A refuses a
 snapshot whose bytes are not its last version committed by the deadline (`snapshot_git_problem`), or whose arm ids,
 route-A file hash or module hash differ from the closed set's.
 
@@ -252,24 +256,32 @@ def snapshot_git_problem(path: Path) -> str | None:
     return None
 
 
-CODE_PATHS = ("goldbot/", "config/", "scripts/research/g3_read.py")
+CODE_PATHS = ("goldbot/", "config/", "scripts/research/g3_read.py", "uv.lock", "pyproject.toml")
+
+
+def code_dirty() -> str | None:
+    """None when CODE_PATHS have no uncommitted or untracked change in the checkout goldbot is imported from."""
+    try:
+        dirty = _git(REPO_ROOT, "status", "--porcelain", "--", *CODE_PATHS)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"git unavailable: {type(exc).__name__}"
+    if dirty.returncode != 0 or dirty.stdout.strip():
+        return "uncommitted change in goldbot/, config/, the script, uv.lock or pyproject.toml"
+    return None
 
 
 def code_drift(base: str) -> str | None:
-    """None when goldbot/, config/ and this script at HEAD (committed and working tree) equal the snapshot's git head
-    `base`: the verdict runs the code the snapshot ran (quant R2). Else why not."""
+    """None when CODE_PATHS (goldbot/, config/, this script, uv.lock, pyproject.toml) at HEAD, committed and in the
+    working tree, equal the snapshot's git head `base`: the verdict runs the code the snapshot ran (quant R2)."""
     try:
         diff = _git(REPO_ROOT, "diff", "--quiet", base, "HEAD", "--", *CODE_PATHS)
-        dirty = _git(REPO_ROOT, "status", "--porcelain", "--", *CODE_PATHS)
     except (OSError, subprocess.SubprocessError) as exc:
         return f"git unavailable: {type(exc).__name__}"
     if diff.returncode == 1:
         return f"{', '.join(CODE_PATHS)} at HEAD differs from the snapshot head {base[:12]}"
     if diff.returncode != 0:
         return f"cannot compare with the snapshot head {base[:12]}"
-    if dirty.returncode != 0 or dirty.stdout.strip():
-        return "uncommitted change in goldbot/, config/ or the script"
-    return None
+    return code_dirty()
 
 
 def module_root_problem() -> str | None:
@@ -764,6 +776,22 @@ def preflight(a: argparse.Namespace) -> tuple[str | None, dict[str, Any]]:
     why = code_drift(str(frozen.get("git_head") or "")) or module_root_problem()
     if why is not None:
         return f"{why} (run --verdict from `git worktree add <path> <commit that added the snapshot>`)", {}
+    try:                     # header bytes 18-19: 1/1 rollback journal, 2/2 WAL (whose -wal file the hash misses)
+        with Path(a.db).open("rb") as f:
+            head = f.read(100)
+    except OSError as exc:
+        return f"frozen aux.db unreadable: {type(exc).__name__}", {}
+    if head[18:20] != b"\x01\x01":
+        return "frozen aux.db is not in rollback-journal mode (a WAL freeze: copy it with copy_ro)", {}
+    work = Path(tempfile.mkdtemp(prefix="g3_preflight_"))
+    try:                     # the frozen copy opens (a WAL-mode freeze in a read-only dir does not) at this schema
+        from goldbot.db.migrations import check_version
+        with sqlite3.connect(copy_ro(Path(a.db), work)) as conn:
+            check_version(conn, "aux")
+    except Exception as exc:  # noqa: BLE001 - a refusal, before anything is burnt
+        return f"frozen aux.db unusable: {type(exc).__name__}: {exc}", {}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
     return None, {"snapshot": snapshot, "fp": fp}
 
 
@@ -792,6 +820,7 @@ def main(argv: Sequence[str] | None = None, *, ctx_factory: Callable[[Path, str 
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--counts", action="store_true", help="per-arm counts against the floors, never an outcome")
     mode.add_argument("--verdict", action="store_true", help="the 2027-01-15 read (refused before it)")
+    mode.add_argument("--preflight", action="store_true", help="the verdict's checks only, at any time (exit 0 or 2)")
     ap.add_argument("--state-dir", default="state")
     ap.add_argument("--data-root", default=None)
     ap.add_argument("--db", default=None, help="a frozen aux.db copy (required for --verdict; default state-dir's)")
@@ -802,8 +831,12 @@ def main(argv: Sequence[str] | None = None, *, ctx_factory: Callable[[Path, str 
     ap.add_argument("--project", nargs="*", default=[], help="counts: later cutoffs to project route-B counts to")
     ap.add_argument("--json", default=None)
     a = ap.parse_args(argv)
-    if a.verdict and (a.snapshot is None or a.db is None or a.cutoff is not None or a.project):
-        ap.error("verdict needs --snapshot and --db, and takes no --cutoff or --project (fixed by the card)")
+    if (a.verdict or a.preflight) and (a.snapshot is None or a.db is None or a.cutoff is not None or a.project):
+        ap.error("verdict and preflight need --snapshot and --db, and take no --cutoff or --project (the card's)")
+    if a.preflight:
+        refusal, _ = preflight(a)
+        print(json.dumps({"refused": refusal} if refusal is not None else {"preflight": "ok"}))
+        return 2 if refusal is not None else 0
     if a.verdict:
         now = clock()
         if now < READ_AT:
@@ -824,22 +857,35 @@ def main(argv: Sequence[str] | None = None, *, ctx_factory: Callable[[Path, str 
             if isinstance(done, dict) and done.get("verdict") in VERDICTS:
                 print(json.dumps({"refused": f"{VERDICT_FILE} exists: the read is once"}))
                 return 2
+            if isinstance(done, dict) and "in_progress" in done:
+                print(json.dumps({"refused": f"a read is in progress since {done['in_progress']} ({VERDICT_FILE})"}))
+                return 2
             out = {"card": CARD, "read_at": now.isoformat(), "verdict": "MAINTENANCE",
                    "errors": {"verdict_file": f"an earlier read left an empty or invalid {VERDICT_FILE}"}}
             print(json.dumps(out, indent=1, sort_keys=True))
             return exit_code(out)
         with fh:
+            fh.write(json.dumps({"in_progress": now.isoformat()}) + "\n")
+            fh.flush()
             try:
                 out = _verdict(a, ctx_factory, now, checked)
             except Exception as exc:  # noqa: BLE001 - G3-D: evidence that cannot be produced is MAINTENANCE
                 out = {"card": CARD, "read_at": now.isoformat(), "verdict": "MAINTENANCE",
                        "errors": {"setup": f"{type(exc).__name__}: {exc}"}}
             text = json.dumps(out, indent=1, sort_keys=True, default=str)
+            fh.seek(0)
+            fh.truncate()
             fh.write(text + "\n")
         print(text)
         if a.json:
             Path(a.json).write_text(text + "\n")
         return exit_code(out)
+    if a.db:                 # a frozen snapshot: its code must be a known, clean commit (eval F3)
+        fp = fingerprint(Path(a.db))
+        why = "no git head" if fp.get("git_head") in (None, "", "unknown") else code_dirty()
+        if why is not None:
+            print(json.dumps({"refused": f"--counts --db: {why}"}))
+            return 2
     work = Path(tempfile.mkdtemp(prefix="g3_read_"))
     try:
         src = Path(a.db) if a.db else Path(a.state_dir) / "aux.db"

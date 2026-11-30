@@ -443,6 +443,13 @@ def test_code_drift_from_the_snapshot_head_in_goldbot_config_or_the_script_is_re
     assert "uncommitted" in str(g3.code_drift(base))
     _git(repo, "commit", "-q", "-am", "config")
     assert "differs from the snapshot head" in str(g3.code_drift(base))
+    (repo / "pyproject.toml").write_text("v1\n")
+    _git(repo, "add", "pyproject.toml")
+    _git(repo, "commit", "-q", "-m", "deps")
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD~1"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+    assert "differs from the snapshot head" in str(g3.code_drift(head))       # uv.lock / pyproject.toml count too
+    assert set(g3.CODE_PATHS) >= {"uv.lock", "pyproject.toml"}
     assert g3.code_drift("0" * 40) is not None                                # an unknown head refuses too
 
 
@@ -476,19 +483,94 @@ def test_pre_run_active_reads_an_active_model_whatever_its_activation(db):
 
 
 # ---------------------------------------------------------------------------------------------- refuse before burn
+def _frozen_db(tmp_path: Path) -> Path:
+    """A migrated aux.db copied the way the freeze copies it (rollback-journal mode)."""
+    live = tmp_path / "live"
+    live.mkdir(exist_ok=True)
+    src = Database.open(live, "aux").path
+    frozen = tmp_path / "frozen"
+    frozen.mkdir(exist_ok=True)
+    return g3.copy_ro(src, frozen)
+
+
 def _cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, snapshot: Any = "good",
          fp: dict[str, str] | None = None, drift: str | None = None, state: Path | None = None,
-         route_a: Path | None = None) -> tuple[int, Path]:
+         route_a: Path | None = None, mode: str = "--verdict", db_path: Path | None = None,
+         clock: pd.Timestamp = g3.READ_AT) -> tuple[int, Path]:
     monkeypatch.setattr(g3, "fingerprint", lambda _db: dict(fp or FP))
     monkeypatch.setattr(g3, "code_drift", lambda _base: drift)
     snap = tmp_path / "snap.json"
     good = {"card": g3.CARD, "cutoff": g3.READ_CUTOFF.isoformat(), "fingerprint": FP}
     snap.write_text("{not json" if snapshot is None else json.dumps(good if snapshot == "good" else snapshot))
     state = state or tmp_path
-    argv = ["--verdict", "--state-dir", str(state), "--db", str(tmp_path / "missing.db"), "--snapshot", str(snap)]
-    rc = g3.main([*argv, *(["--route-a", str(route_a)] if route_a else [])], clock=lambda: g3.READ_AT,
+    dbp = db_path or (tmp_path / "frozen" / "aux.db" if (tmp_path / "frozen" / "aux.db").exists()
+                      else _frozen_db(tmp_path))
+    argv = [mode, "--state-dir", str(state), "--db", str(dbp), "--snapshot", str(snap)]
+    rc = g3.main([*argv, *(["--route-a", str(route_a)] if route_a else [])], clock=lambda: clock,
                  ctx_factory=_factory(tmp_path))
     return rc, state / g3.VERDICT_FILE
+
+
+def test_preflight_mode_runs_at_any_time_reads_no_outcome_and_exits_0_or_2(tmp_path, monkeypatch, capsys):
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("preflight read an outcome")
+    for name in ("read", "route_a", "route_b", "route_a_rows", "_verdict"):
+        monkeypatch.setattr(g3, name, boom)
+    early = pd.Timestamp("2026-12-13 10:00", tz="UTC")
+    rc, out = _cli(tmp_path, monkeypatch, mode="--preflight", clock=early)
+    assert rc == 0 and json.loads(capsys.readouterr().out) == {"preflight": "ok"} and not out.exists()
+    rc, out = _cli(tmp_path, monkeypatch, mode="--preflight", clock=early, drift="goldbot/ differs")
+    assert rc == 2 and "refused" in capsys.readouterr().out and not out.exists()
+
+
+def test_preflight_refuses_a_wal_mode_freeze_in_a_read_only_directory(tmp_path, monkeypatch, capsys):
+    wal = tmp_path / "walfreeze"
+    wal.mkdir()
+    (tmp_path / "walsrc").mkdir()
+    src = Database.open(tmp_path / "walsrc", "aux").path
+    with sqlite3.connect(src) as s, sqlite3.connect(wal / "aux.db") as d:     # a plain backup: keeps WAL mode
+        s.backup(d)
+    with sqlite3.connect(wal / "aux.db") as d:
+        assert d.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    wal.chmod(0o555)
+    try:
+        rc, out = _cli(tmp_path, monkeypatch, db_path=wal / "aux.db")
+    finally:
+        wal.chmod(0o755)
+    assert rc == 2 and "frozen aux.db" in capsys.readouterr().out and not out.exists()
+
+
+def test_preflight_refuses_a_frozen_copy_of_another_schema_version(tmp_path, monkeypatch, capsys):
+    dbp = _frozen_db(tmp_path)
+    with sqlite3.connect(dbp) as conn:
+        conn.execute("DELETE FROM schema_version WHERE version = (SELECT MAX(version) FROM schema_version)")
+    rc, out = _cli(tmp_path, monkeypatch, db_path=dbp)
+    assert rc == 2 and "schema version" in capsys.readouterr().out and not out.exists()
+
+
+def test_a_verdict_in_progress_marker_is_written_first_and_refuses_a_second_run(tmp_path, monkeypatch, capsys):
+    seen: list[dict[str, Any]] = []
+
+    def peek(*_a: Any, **_k: Any) -> dict[str, Any]:
+        seen.append(json.loads((tmp_path / g3.VERDICT_FILE).read_text()))
+        return {"verdict": "MAINTENANCE", "errors": {}}
+    monkeypatch.setattr(g3, "_verdict", peek)
+    rc, path = _cli(tmp_path, monkeypatch)
+    assert rc == 3 and list(seen[0]) == ["in_progress"] and json.loads(path.read_text())["verdict"] == "MAINTENANCE"
+    capsys.readouterr()
+    path.write_text(json.dumps({"in_progress": g3.READ_AT.isoformat()}))
+    rc, _ = _cli(tmp_path, monkeypatch)
+    assert rc == 2 and "in progress" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("head", "dirty"), [("unknown", None), ("abc", "uncommitted change in goldbot/")],
+                         ids=["no-git-head", "dirty"])
+def test_counts_with_a_frozen_db_refuses_an_unknown_head_or_dirty_code(tmp_path, monkeypatch, capsys, head, dirty):
+    monkeypatch.setattr(g3, "fingerprint", lambda _db: FP | {"git_head": head})
+    monkeypatch.setattr(g3, "code_dirty", lambda: dirty)
+    rc = g3.main(["--counts", "--state-dir", str(tmp_path), "--db", str(_frozen_db(tmp_path))],
+                 ctx_factory=_factory(tmp_path))
+    assert rc == 2 and "refused" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("case", ["no-state-dir", "fingerprint", "card", "cutoff", "drift", "bad-json"])
