@@ -133,6 +133,59 @@ def test_an_enabled_live_account_without_the_phase_gate_still_never_starts(tmp_p
     assert built == []
 
 
+# ------------------------------------------------------------------------------- gold-only account with former books
+VANTAGE_OFF = accounts.load_accounts(logins=False)["vantage-demo"].model_copy(update={"enabled": False})
+
+
+def _account_positions(monkeypatch, positions: Any) -> None:
+    def read(self):
+        if isinstance(positions, Exception):
+            raise positions
+        return positions
+
+    monkeypatch.setattr(PaperBroker, "account_positions", read)
+
+
+def _former_book_position() -> Position:
+    """BTCUSD, a book vantage-demo no longer lists (gold only since 2026-11-30), in its range of that instrument."""
+    from goldbot.instruments import instrument_magic_base, registry
+    assert VANTAGE_OFF.instruments == () and VANTAGE_OFF.instrument_magic_index is not None
+    spec = registry().get("BTCUSD")
+    base = instrument_magic_base(VANTAGE_OFF.instrument_magic_index, spec)
+    return _position(base + 3).model_copy(update={"symbol": spec.broker_symbols["vantage"]})
+
+
+def test_a_disabled_gold_only_account_holding_only_a_former_book_position_winds_down_with_that_book(
+        tmp_path, monkeypatch):
+    """Trading-safety MEDIUM on 3e6239d1: a gold-only account still has registry blocks to wind down
+    (`account_managed_bases`), so `disabled_wind_down` reads every symbol against them; a BTCUSD position alone is
+    its own, never "flat" (exit 78 would strand it)."""
+    _paper(monkeypatch, [])                                     # nothing on its gold symbol
+    _account_positions(monkeypatch, [_former_book_position()])
+    built = _start(tmp_path, monkeypatch, VANTAGE_OFF)
+    with pytest.raises(_Built):
+        run_mod.run_engine("vantage-demo")
+    [cfg] = built
+    assert cfg.wind_down is True
+    assert [(b.key, b.blocked) for b in cfg.instruments] == [("BTCUSD", "instrument_wind_down")]
+
+
+def test_a_disabled_gold_only_account_whose_positions_stay_unreadable_exits_restartable_never_78(
+        tmp_path, monkeypatch):
+    """Trading-safety MEDIUM on 3e6239d1: a disabled account whose account read keeps failing exits EX_TEMPFAIL
+    (restarted, as ENGINE_DUPLICATE_EXIT) and writes no startup_error (the enabled accounts never halt); never
+    refuse_disabled's 78, which would strand a former book's position."""
+    _paper(monkeypatch, [])
+    _account_positions(monkeypatch, ConnectionError("bridge reply lost"))
+    monkeypatch.setattr(engine_service, "WIND_DOWN_READ_DELAY_S", 0.0)
+    built = _start(tmp_path, monkeypatch, VANTAGE_OFF)
+    with pytest.raises(SystemExit) as exc:
+        run_mod.run_engine("vantage-demo")
+    assert exc.value.code == engine_service.WIND_DOWN_UNREADABLE_EXIT == 75
+    assert built == []
+    assert not (tmp_path / "state" / "engine_vantage-demo.json").exists()
+
+
 def test_the_gate_refuses_every_entry_on_a_winding_down_account():
     gate = RiskGate(RiskLimits())
     st = AccountState(equity=1000, balance_closed_hwm=1000, day_start_equity=1000, week_start_equity=1000,

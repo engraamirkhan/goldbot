@@ -277,14 +277,17 @@ def disabled_wind_down(acc: Account, broker: Any) -> bool:
     (`refuse_disabled`). Design rule: exits are never gated, so a position this engine owns (its magic range, as
     Engine._own) is never stranded by a switch-off: the engine starts with every entry refused `account_disabled`
     and manages the exits; a positions read that fails counts as a position. With nothing of its own open the start is
-    refused; the next restart after the wind-down is flat refuses the same way."""
+    refused; the next restart after the wind-down is flat refuses the same way. Trading-safety MEDIUM on 3e6239d1: an
+    account with registry blocks to wind down (`account_managed_bases`, a gold-only demo whose instruments were taken
+    off) reads every symbol against its listed AND its managed blocks, so a former book's position alone is its own."""
     from goldbot.engine import magic
     try:
         bases = account_magic_bases(acc)
-        if len(bases) == 1:
+        managed = account_managed_bases(acc)
+        if len(bases) == 1 and not managed:
             own = [p for p in broker.positions() if acc.magic_base <= p.magic < acc.magic_base + 100]
-        else:                  # multi-instrument (lane L3): any book's range, on any symbol
-            own = [p for p in broker.account_positions() if magic.owns(p.magic, bases)]
+        else:                  # multi-instrument (lane L3) or former books: any block's range, on any symbol
+            own = [p for p in broker.account_positions() if magic.owns(p.magic, (*bases, *managed))]
     except Exception as exc:  # noqa: BLE001 - unknown exposure: manage it rather than strand it
         log.warning("%s is disabled and its positions are unreadable (%s): winding down, entries refused",
                     acc.account_id, type(exc).__name__)
@@ -436,8 +439,11 @@ def instrument_books(acc: Account, broker: Any, exploration_cfg: Any) -> tuple[A
     return (*out, *wind_down_books(acc, broker, reg, {b.symbol for b in out}))
 
 
-# wind_down_books: reads of account_positions() at start before the start is refused, and the pause between them
+# wind_down_books: reads of account_positions() at start before the start is refused, and the pause between them.
+# A DISABLED account still unreadable exits EX_TEMPFAIL (restarted, as ENGINE_DUPLICATE_EXIT) with nothing written:
+# refuse_disabled's 78 would never restart and strand a former book's position; a startup_error halts real accounts
 WIND_DOWN_READ_ATTEMPTS, WIND_DOWN_READ_DELAY_S = 3, 2.0
+WIND_DOWN_UNREADABLE_EXIT = ENGINE_DUPLICATE_EXIT
 
 
 def wind_down_books(acc: Account, broker: Any, reg: Any, have: set[str]) -> tuple[Any, ...]:
@@ -467,9 +473,13 @@ def wind_down_books(acc: Account, broker: Any, reg: Any, have: set[str]) -> tupl
         if account_managed_bases(acc):
             # trading-safety (vantage gold only, 2026-11-30): a former book's position would run unmanaged and unseen
             # on an engine without its book; fail closed as disabled_wind_down does (the supervisor restarts us)
-            start_refused(acc, f"refusing to start {acc.account_id}: account positions unreadable after "
-                               f"{WIND_DOWN_READ_ATTEMPTS} reads, so a removed instrument's open position could not "
-                               "get its wind-down book")
+            why = (f"account positions unreadable after {WIND_DOWN_READ_ATTEMPTS} reads, so a removed instrument's "
+                   "open position could not get its wind-down book")
+            if not acc.enabled:   # trading-safety MEDIUM on 3e6239d1: restartable, nothing written, never 78
+                log.error("refusing to start %s (disabled, winding down): %s (exit %d, restarted)", acc.account_id,
+                          why, WIND_DOWN_UNREADABLE_EXIT)
+                raise SystemExit(WIND_DOWN_UNREADABLE_EXIT)
+            start_refused(acc, f"refusing to start {acc.account_id}: {why}")
         return ()
     out = []
     for key, spec in reg.instruments.items():
