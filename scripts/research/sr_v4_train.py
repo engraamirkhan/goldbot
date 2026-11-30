@@ -1,5 +1,10 @@
 """sr-v4 trainer (goldbot/research/sr_v4.py; docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md, card
-section 9 steps 4-6, with the quant's rulings on PR #555). Two commands:
+section 9 steps 4-6, with the quant's rulings on PR #555). Commands:
+
+- `live-slip-export` (BRAIN, read-only), `live-rows` (Mac) and `live-costs` (Mac) build the --live-costs document
+  (goldbot/research/sr_v4_live.py; runbook in docs/research/sr-v4-live-costs.md). `live-costs` reads label_exit_utc
+  for v0's night_share, so it refuses exactly as `fit` does unless --k-booked names booked rows, and it computes
+  night_share through `arm_rows` + `v0_night_share`, the fit's own path (the fit re-checks it to 1e-12).
 
 - `fit`: refuses unless --k-booked names a booked registry trial row {"spec": "sr-v4", "arm": <arm>} for every arm
   (checked against --registry BEFORE any row is read). Then:
@@ -37,6 +42,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from goldbot.base import load_record_json  # noqa: E402
 from goldbot.config import load_settings  # noqa: E402
+from goldbot.data import holdout_guard  # noqa: E402
 from goldbot.data.timeutil import utc_index  # noqa: E402
 from goldbot.research import history_rows as HR  # noqa: E402
 from goldbot.research import objective as O  # noqa: E402
@@ -89,27 +95,66 @@ def shift_frames(minutes: pd.DataFrame, rows: pd.DataFrame, tf: str, *, n: int,
     return out[0], out[1]
 
 
+class Inputs:
+    """What `fit` and `live-costs` both read, in the same order and under the same checks: the rows' manifest and
+    provenance (quant M2), the parity report, the decision-cost priors, the tiers and the loader's rows."""
+
+    def __init__(self, a: argparse.Namespace):
+        rows_dir = Path(a.rows_dir)
+        self.meta: dict[str, Any] = json.loads((rows_dir / "rows_native.json").read_text())
+        self.parity_path = Path(a.parity) if a.parity else rows_dir / "parity.json"
+        self.report: dict[str, Any] = json.loads(self.parity_path.read_text())
+        V4.check_rows_provenance(self.meta, HR._sha256(rows_dir / "rows_native.parquet"), self.report,
+                                 expected_sha=a.expected_sha)
+        self.dc = V4.DecisionCost.from_manifest(self.meta)
+        self.tiers = _tiers(Path(a.tiers), a.instrument)
+        self.rows = HR.load_history_rows(rows_dir, broker=a.broker, parity=self.parity_path,
+                                         expected_sha={"rows_native": a.expected_sha}, volmatch=Path(a.volmatch))
+
+
+def arm_rows(inp: Inputs, arm: str, bars: pd.DataFrame | None) -> tuple[pd.DataFrame, dict[str, Any], dict[str, int],
+                                                                         int]:
+    """One arm's fit rows, the ONE path `fit` and `live-costs` share (so v0's night_share in the --live-costs document
+    is the fit's to the bit): the arm at its native tf, its final order, the r11 C/F/P tier drop, the decision quotes
+    (the rows lane's own, else `sr_v4.decision_quotes` on the learn bars) and the unquoted drop. Returns (rows, order,
+    tier counts, unquoted dropped)."""
+    tf = V4.NATIVE_TF[arm]
+    r = inp.rows[(inp.rows["arm_id"] == arm) & (inp.rows["tf"] == tf)].reset_index(drop=True)
+    order = V4.final_order(inp.report, arm)
+    r, tier_counts = V4.drop_tiered(r, inp.tiers)
+    if not {"spread_dec_usd", "price_dec"} <= set(r.columns):        # the rows lane's own quotes, else the bars'
+        if bars is None:
+            raise V4.RowsRefused(f"{arm}: rows without decision quotes and no --bars to take them from")
+        spread, mid = V4.decision_quotes(bars, utc_index(r["decision_utc"]))
+        r = r.assign(spread_dec_usd=spread, price_dec=mid)
+    spread = r["spread_dec_usd"].to_numpy(dtype=float)
+    unquoted = int((~np.isfinite(spread)).sum())
+    return r[np.isfinite(spread)].reset_index(drop=True), order, tier_counts, unquoted
+
+
+def v0_night_share(r: pd.DataFrame, dc: V4.DecisionCost) -> float:
+    """v0's history night_share (exit times of v0's training rows only; ruling 1), as `sr_v4.fit_v0` computes it."""
+    return V4.night_share_of(V4.v0_rows(r), dc)
+
+
+def _learn_bars(path: str) -> pd.DataFrame:
+    from goldbot.research import windows as W
+    return W.read_window_bars(Path(path), "learn", warmup_days=0)
+
+
 def fit(a: argparse.Namespace) -> None:
     cfg = load_settings().research.self_retrain_v4
     arms = _arms(a)
     booked = V4.require_k_booked(a.k_booked, _registry(Path(a.registry)), arms)     # K first: nothing read before
-    rows_dir = Path(a.rows_dir)
-    meta = json.loads((rows_dir / "rows_native.json").read_text())
-    parity_path = Path(a.parity) if a.parity else rows_dir / "parity.json"
-    report = json.loads(parity_path.read_text())
-    V4.check_rows_provenance(meta, HR._sha256(rows_dir / "rows_native.parquet"), report, expected_sha=a.expected_sha)
-    dc = V4.DecisionCost.from_manifest(meta)
+    inp = Inputs(a)
+    meta, report, dc, parity_path = inp.meta, inp.report, inp.dc, inp.parity_path
     live_path = Path(a.live_costs)
     live_sha = HR._sha256(live_path)
     if live_sha != a.live_costs_sha:
         raise V4.RowsRefused(f"--live-costs sha256 {live_sha[:12]} is not the pinned {str(a.live_costs_sha)[:12]}")
     live_doc = json.loads(live_path.read_text())
-    tiers = _tiers(Path(a.tiers), a.instrument)
-    rows = HR.load_history_rows(rows_dir, broker=a.broker, parity=parity_path,
-                                expected_sha={"rows_native": a.expected_sha}, volmatch=Path(a.volmatch))
     from goldbot.research import history_replay as H
-    from goldbot.research import windows as W
-    bars = W.read_window_bars(Path(a.bars), "learn", warmup_days=0)
+    bars = _learn_bars(a.bars)
     minutes = H.history_minutes(bars)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -121,16 +166,8 @@ def fit(a: argparse.Namespace) -> None:
                                 "tiers": str(a.tiers), "built_utc": str(pd.Timestamp.now(tz="UTC")), "arms": {}}
     for arm in arms:
         tf = V4.NATIVE_TF[arm]
-        r = rows[(rows["arm_id"] == arm) & (rows["tf"] == tf)].reset_index(drop=True)
-        order = V4.final_order(report, arm)
-        r, tier_counts = V4.drop_tiered(r, tiers)
-        if not {"spread_dec_usd", "price_dec"} <= set(r.columns):        # the rows lane's own quotes, else the bars'
-            spread, mid = V4.decision_quotes(bars, utc_index(r["decision_utc"]))
-            r = r.assign(spread_dec_usd=spread, price_dec=mid)
-        spread = r["spread_dec_usd"].to_numpy(dtype=float)
-        unquoted = int((~np.isfinite(spread)).sum())
-        r = r[np.isfinite(spread)].reset_index(drop=True)
-        ns = V4.night_share_of(V4.v0_rows(r), dc)          # v0's history night_share (exit times only)
+        r, order, tier_counts, unquoted = arm_rows(inp, arm, bars)
+        ns = v0_night_share(r, dc)
         live = V4.check_live_costs(live_doc, file_sha256=live_sha, expected_sha=a.live_costs_sha,
                                    night_share={arm: ns}, arms=(arm,))
         shift = shift_frames(minutes, r, tf, n=a.shift_sample, seed=cfg.seed)
@@ -149,6 +186,121 @@ def fit(a: argparse.Namespace) -> None:
         manifest["arms"][arm] = {"v0_sha": sha, "verdict": rec["verdict"]["verdict"], "rows": len(r)}
         print(f"{arm}: {len(r)} rows, verdict {rec['verdict']['verdict']}, v0 {sha[:12]}", flush=True)
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1, default=str))
+
+
+def live_costs(a: argparse.Namespace) -> None:
+    """The --live-costs document (`sr_v4.live_costs_record`) from the `live-rows` parquet: per arm its live rows at
+    the brokers `sr_v4_live.live_brokers` names, priced at k = 1 with each row's slippage cell and v0's night_share
+    through `arm_rows` + `v0_night_share`, the fit's own path. night_share reads label_exit_utc (an outcome), so K is
+    checked first, exactly as `fit`, before any row is read."""
+    from goldbot.research import sr_v4_live as L
+    arms = _arms(a)
+    booked = V4.require_k_booked(a.k_booked, _registry(Path(a.registry)), arms)     # K first: nothing read before
+    inp = Inputs(a)
+    bars = _learn_bars(a.bars) if a.bars else None
+    live_path = Path(a.live_rows)
+    live = pd.read_parquet(live_path)
+    missing = (V4.LIVE_COST_COLUMNS | {"broker", "arm"}) - set(live.columns)
+    if missing:
+        raise V4.RowsRefused(f"--live-rows without {sorted(missing)}: not a `live-rows` output")
+    per_arm: dict[str, pd.DataFrame] = {}
+    night_share: dict[str, float] = {}
+    rule: dict[str, Any] = {}
+    for arm in arms:
+        r, order, tier_counts, unquoted = arm_rows(inp, arm, bars)
+        night_share[arm] = v0_night_share(r, inp.dc)
+        brokers, why = L.live_brokers(inp.report, arm, order["order"])
+        per_arm[arm] = live[(live["arm"] == arm) & live["broker"].isin(brokers)].reset_index(drop=True)
+        rule[arm] = {"brokers": list(brokers), "reason": why, "tiers": tier_counts, "unquoted_dropped": unquoted,
+                     "fit_rows": len(r)}
+        print(f"{arm}: night_share {night_share[arm]:.12f} over {len(V4.v0_rows(r))} v0 rows; "
+              f"{len(per_arm[arm])} live rows ({why})", flush=True)
+    meta_path = live_path.with_suffix(".json")
+    prov = {"rows_sha256": inp.meta.get("sha256"), "parity_sha256": HR._sha256(inp.parity_path),
+            "live_rows_sha256": HR._sha256(live_path),
+            "live_rows_meta": json.loads(meta_path.read_text()) if meta_path.exists() else None,
+            "k_rows": {arm: {"trial": row.get("trial"), "config_hash": row.get("config_hash")}
+                       for arm, row in booked.items()},
+            "arms": rule, "built_utc": str(pd.Timestamp.now(tz="UTC"))}
+    doc = V4.live_costs_record(per_arm, night_share=night_share, dc=inp.dc, provenance=prov)
+    out = Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(doc, indent=1, sort_keys=True, default=str) + "\n")
+    print(f"wrote {out} sha256 {HR._sha256(out)} (pass it to fit as --live-costs-sha)", flush=True)
+
+
+def live_rows(a: argparse.Namespace) -> None:
+    """Mac, no outcome read and no K needed: each card arm's candidates on each broker's M1 store
+    (`sr_v4_live.broker_candidates`, candparity's path) with their decision-time columns (`sr_v4_live.live_rows`):
+    the broker's quote, DTB3 and the r2 slippage cell from the brain's `live-slip-export`. Writes --out (parquet) and
+    its .json (counts and input shas)."""
+    from goldbot.research import history_replay as H
+    from goldbot.research import sr_v4_live as L
+    raw = Path(a.bars)
+    slip_path = Path(a.slip)
+    slip = load_record_json(L.LiveSlip, slip_path.read_text(), source=str(slip_path))
+    blackout = H.load_blackout(Path(a.calendar) if a.calendar else raw / "calendar")
+    start = pd.Timestamp(V4.LIVE_COST_WINDOW[0], tz="UTC")
+    cands, bars_by_broker = [], {}
+    for broker in HR.PARITY_BROKERS:
+        b = L.broker_minutes(raw, L.BROKER_ACCOUNTS[broker], start=start)
+        bars_by_broker[broker] = b
+        for arm in _arms(a):
+            c = L.broker_candidates(arm, b, blackout, after=start + L.WARMUP)
+            cands.append(c.assign(broker=broker))
+            print(f"live-rows {broker} {arm}: {len(c)} candidates", flush=True)
+    rows, counts = L.live_rows(pd.concat(cands, ignore_index=True), bars_by_broker, slip)
+    out = Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    rows.to_parquet(out)
+    meta = {"spec": L.SLIP_SPEC, "window": list(V4.LIVE_COST_WINDOW), "rows": len(rows),
+            "per_arm_broker": {str(k): int(n) for k, n in (rows["arm"] + "|" + rows["broker"]).value_counts().sort_index().items()},
+            "excluded": counts, "slip_sha256": HR._sha256(slip_path), "warmup_days": L.WARMUP.days,
+            "built_utc": str(pd.Timestamp.now(tz="UTC"))}
+    out.with_suffix(".json").write_text(json.dumps(meta, indent=1, sort_keys=True) + "\n")
+    print(f"wrote {out} ({len(rows)} rows), excluded {counts}", flush=True)
+
+
+def live_slip_export(a: argparse.Namespace) -> None:
+    """BRAIN, read-only (aux.db is opened for reads; nothing is written to it): the r2 slippage cells of each parity
+    broker for every session day of the live-cost window (`sr_v4_live.live_slip`) over the labeller's own legs
+    (`exploration_data.ledger_legs` -> `bar_implied_stop_legs`), and DTB3 from the end of the holdout (FRED's public
+    CSV, or --fredgraph-csv). Aggregates only: no trade row, account login or host."""
+    from goldbot.data.account_bars import account_bars_1m
+    from goldbot.data.macro import fetch_fred_csv, fred_available_utc, parse_fredgraph_csv
+    from goldbot.data.store import Store
+    from goldbot.db.connection import Database
+    from goldbot.ops import accounts as ACC
+    from goldbot.ops.jobs import gold_symbols
+    from goldbot.research import exploration_data as EX
+    from goldbot.research import sr_v4_live as L
+    settings = load_settings()
+    days = L.window_days()
+    as_of = EX.session_start(days[-1])
+    accs = [acc for acc in ACC.load_accounts(logins=False).values()]
+    broker_of = {str(acc.account_id): str(acc.broker) for acc in accs}
+    legs, excluded = EX.ledger_legs(Database.open(a.state_dir, "aux", migrate=False), broker_of=broker_of, as_of=as_of)
+    store = Store(settings.data_root)
+    symbols = gold_symbols(accs)
+    bars_of = {}
+    for account in sorted(set(legs.loc[legs["leg"] == "stop", "account_id"].astype(str))) if len(legs) else []:
+        bars_of[account] = account_bars_1m(store, account_id=account, broker=broker_of[account],
+                                           symbol=symbols.get(account, "XAUUSD"), start=None, end=as_of, as_of=as_of)
+    legs, stop_no_bar = EX.bar_implied_stop_legs(legs, bars_of)
+    obs = parse_fredgraph_csv(Path(a.fredgraph_csv).read_text(), "DTB3") if a.fredgraph_csv else \
+        fetch_fred_csv("DTB3", start=str(holdout_guard.HOLDOUT_END.date()))
+    dtb3 = pd.DataFrame({"available_utc": fred_available_utc("DTB3", obs["value_date"]),
+                         "rate_pct": obs["value"].to_numpy(float)})
+    dtb3 = dtb3[utc_index(dtb3["available_utc"]) >= holdout_guard.HOLDOUT_END].reset_index(drop=True)
+    slip = L.live_slip(legs, brokers=HR.PARITY_BROKERS, days=days, min_fills=settings.research.min_fills_for_slippage,
+                       prior_usd=settings.costs.slippage_prior_usd, dtb3=dtb3,
+                       legs_excluded={**excluded, "stop_no_bar": stop_no_bar})
+    out = Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(slip.model_dump_json(indent=1) + "\n")
+    print(f"wrote {out} sha256 {HR._sha256(out)}: {len(days)} days x {list(slip.charges)}; "
+          f"{len(slip.dtb3)} DTB3 points; legs cut (holdout) {slip.legs_cut_holdout}, excluded {slip.legs_excluded}",
+          flush=True)
 
 
 def register(a: argparse.Namespace) -> None:
@@ -203,6 +355,30 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--arms", default=None)
     f.add_argument("--shift-sample", type=int, default=V4.SHIFT_SAMPLE, help="rows per arm for the ±1-bar shift leg")
     f.add_argument("--out", default=str(DEFAULT_OUT))
+    c = sub.add_parser("live-costs", help="the --live-costs document; K booked first (reads label_exit_utc)")
+    c.add_argument("--k-booked", required=True, help="the same registry row refs the fit will name")
+    c.add_argument("--expected-sha", required=True, help="the rows_native.parquet sha256 the fit pins")
+    c.add_argument("--registry", default=str(ROOT / load_settings().research.registry))
+    c.add_argument("--rows-dir", default=str(DEFAULT_ROWS))
+    c.add_argument("--parity", default=None)
+    c.add_argument("--volmatch", required=True)
+    c.add_argument("--tiers", required=True)
+    c.add_argument("--bars", default=None, help="the Dukascopy 1m raw dir, needed only when the rows lack quotes")
+    c.add_argument("--instrument", default="XAUUSD")
+    c.add_argument("--broker", default=HR.PARITY_BROKERS[0])
+    c.add_argument("--arms", default=None)
+    c.add_argument("--live-rows", required=True, help="the `live-rows` parquet")
+    c.add_argument("--out", required=True, help="the document (JSON); its sha256 is printed")
+    lr = sub.add_parser("live-rows", help="Mac: live candidates' decision-time rows (no outcome read)")
+    lr.add_argument("--bars", required=True, help="the raw dir holding broker_m1/<account>/ and calendar/")
+    lr.add_argument("--calendar", default=None)
+    lr.add_argument("--slip", required=True, help="the brain's `live-slip-export` JSON")
+    lr.add_argument("--arms", default=None)
+    lr.add_argument("--out", required=True, help="parquet; counts and input shas beside it (.json)")
+    x = sub.add_parser("live-slip-export", help="BRAIN, read-only: r2 slippage cells per broker x day + DTB3")
+    x.add_argument("--state-dir", default="state")
+    x.add_argument("--fredgraph-csv", default=None, help="a fredgraph.csv of DTB3 fetched elsewhere (no FRED access)")
+    x.add_argument("--out", required=True)
     r = sub.add_parser("register")
     r.add_argument("--fit-dir", default=str(DEFAULT_OUT))
     r.add_argument("--state-dir", required=True)
@@ -211,7 +387,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--brokers", default=",".join(HR.PARITY_BROKERS))
     r.add_argument("--activation", default=None)
     a = ap.parse_args(argv)
-    {"fit": fit, "register": register}[a.cmd](a)
+    {"fit": fit, "register": register, "live-costs": live_costs, "live-rows": live_rows,
+     "live-slip-export": live_slip_export}[a.cmd](a)
     return 0
 
 
