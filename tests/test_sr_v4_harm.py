@@ -403,7 +403,7 @@ def test_d_clips_at_10R():
 
 # ---------------------------------------------------------------------------------------------- round 1 review
 def _decided(db, day: str, i: int, *, outcome: str, ghat: float | None, cost: float | None, net: float | None,
-             features: str | None = None) -> str:
+             features: str | None = None, reason: str = "no_slip") -> str:
     """One candidate with a decision row of `outcome` carrying the recorded ĝ and cost(x)."""
     t0 = pd.Timestamp(day, tz="UTC") + pd.Timedelta(hours=1, minutes=7)     # its own decision bar
     cid = f"RBR15:15m:{day}:d{i}"
@@ -415,7 +415,7 @@ def _decided(db, day: str, i: int, *, outcome: str, ghat: float | None, cost: fl
         conn.execute("INSERT INTO sr_v4_gate_decisions (candidate_id, account, arm, model_version, decision_ns, "
                      "outcome, reason, ghat, cost_x, keep, propensity, written_ns) "
                      "VALUES (?, 'icm-probe', 'RBR15', ?, ?, ?, ?, ?, ?, 0, 0, 0)",
-                     (cid, V0, at, outcome, "no_slip" if outcome == "stale" else None, ghat, cost))
+                     (cid, V0, at, outcome, reason if outcome == "stale" else None, ghat, cost))
         if net is not None:
             _label(conn, cid, at, net)
     return cid
@@ -584,3 +584,18 @@ def test_an_unlabelled_friday_candidate_with_a_3_day_hold_is_voided_three_sessio
     assert held["entered"] == [] and held["waiting"] == "2026-12-04" and held["n_unresolved"] == 1
     out = H.run(db, today="2026-12-11", offline=_offline_keep)             # Tue, Wed, Thu: 3 -> void
     assert out["entered"] == ["2026-12-04"] and out["n_timeout"] == 1
+
+
+def test_a_cost_model_refusal_is_no_cost_never_stepped_on_its_recorded_numbers(tmp_path):
+    """Quant r2 F3: a stale:cost_model row's cost(x) was priced on the gate's DecisionCost, not v0's priors, so it is
+    not v0's decision: no cost (counted n_no_cost), never stepped, whatever its recorded ĝ and cost."""
+    rec = {"outcome": "stale", "reason": "cost_model", "ghat": 0.5, "cost_x": 0.1}
+    assert H.recorded_keep(rec) == (None, False)
+    db = _db(tmp_path)
+    [d1] = _days(1)
+    _decided(db, d1, 0, outcome="stale", ghat=0.5, cost=0.1, net=2.0, reason="cost_model")
+    out = H.run(db, today="2027-12-31")
+    assert out["entered"] == [d1] and out["t"] == 0
+    assert (out["n_stale"], out["n_no_cost"], out["n_no_vector"], out["n_recomputed"]) == (1, 1, 0, 0)
+    [row] = H.read_rows(db, account="icm-probe", arm="RBR15", model_version=V0, activation_ns=int(ACT.value))
+    assert row.missing == "cost" and row.keep is None

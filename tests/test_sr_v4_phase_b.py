@@ -1068,3 +1068,19 @@ def test_a_stale_refusal_recorded_before_a_model_was_chosen_counts_stale_and_is_
                      (cid, "f" * 64, rec["decision_ns"], rec["decision_ns"]))
     out = H.run(db, today="2027-12-31", offline=_offline(tmp_path, v, eng.bars_1m))
     assert (out["t"], out["n_stale"], out["n_recomputed"], out["n_no_vector"]) == (1, 1, 1, 0)
+
+
+def test_the_offline_scorer_recomputes_a_cost_model_refusals_cost_and_never_reuses_the_recorded_one(tmp_path,
+                                                                                                   monkeypatch):
+    """Quant r2 F3: a stale:cost_model row's recorded cost(x) is on the gate's priors, not v0's: the scorer recomputes
+    it through the priors check (here the priors match: the recomputed cost; a mismatch is no cost)."""
+    v = _weighted_v4(tmp_path)
+    eng, _pb, _calls = _bound_run(tmp_path, monkeypatch)
+    rec, _snap = _offline_rec(tmp_path, eng)
+    scorer = _offline(tmp_path, v, eng.bars_1m)
+    base = scorer.cost(rec)
+    assert base is not None and base != 0.25
+    assert scorer.cost(rec | {"cost_x": 0.25, "outcome": "stale", "reason": "cost_model"}) == base
+    assert scorer.cost(rec | {"cost_x": 0.25, "outcome": "stale", "reason": "no_slip"}) == 0.25
+    monkeypatch.setattr(sr_v4, "cost_priors_sha256", lambda dc: "0" * 64)
+    assert scorer.cost(rec | {"cost_x": 0.25, "outcome": "stale", "reason": "cost_model"}) is None

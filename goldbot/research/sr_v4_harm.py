@@ -84,6 +84,7 @@ MU0 = 0.0
 SIGMA2_0 = 1.0
 REASON = "H-v0 harm: v0 rejects winners against take-all (card §6, K2)"
 UNRESOLVED_TIMEOUT_DAYS = 3           # code review M1: unlabelled this many session days after its horizon -> void
+COST_MODEL = "cost_model"             # quant r2 F3: the gate's stale reason when its DecisionCost priors are not the fit's
 VOID_TIMEOUT = "unresolved_timeout"
 
 DAYS_DDL = """CREATE TABLE IF NOT EXISTS sr_v4_harm_days (
@@ -440,11 +441,13 @@ def recorded_keep(rec: Mapping[str, Any]) -> tuple[bool | None, bool]:
     """keep_v0 from the gate's decision record (`sr_v4_gate_decisions`, rev 7 (8)): for a decided candidate (outcome
     kept / rejected / explore) the recorded `keep`; for a fail-closed one (outcome stale) v0's own decision
     ĝ - cost_x > 0 on the recorded numbers when both were recorded finite (quant R1: the gate records them on every
-    stale row it priced). (None, False) otherwise: the caller scores it offline (flagged recomputed)."""
+    stale row it priced), except a cost_model refusal: its cost(x) is on the gate's DecisionCost priors, not the
+    fit's, so not v0's decision (quant r2 F3). (None, False) otherwise: the caller scores it offline (flagged
+    recomputed)."""
     outcome = rec.get("outcome")
     if outcome is not None and outcome != "stale" and rec.get("keep") is not None:
         return bool(rec["keep"]), False
-    g, c = rec.get("ghat"), rec.get("cost_x")
+    g, c = rec.get("ghat"), None if rec.get("reason") == COST_MODEL else rec.get("cost_x")
     if g is not None and c is not None and math.isfinite(float(g)) and math.isfinite(float(c)):
         return float(g) - float(c) > 0.0, False
     return None, False
@@ -472,7 +475,7 @@ def read_rows(db: Database, *, account: str, arm: str, model_version: str, activ
     with db.connection() as conn:
         has_dec = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sr_v4_gate_decisions'"
                                ).fetchone() is not None
-        dec_cols = "g.outcome, g.keep, g.ghat, g.cost_x" if has_dec else "NULL, NULL, NULL, NULL"
+        dec_cols = "g.outcome, g.reason, g.keep, g.ghat, g.cost_x" if has_dec else "NULL, NULL, NULL, NULL, NULL"
         # quant r2 F2: a stale row written before the gate chose a model (no_scorer, pyramid_add, not_gateable,
         # not_demo, models_not_loaded, no_model, no_vector, model_refused, or an error before it) has no
         # model_version; it is still this candidate's refusal (candidate_id is the table's key: one row at most)
@@ -492,7 +495,7 @@ def read_rows(db: Database, *, account: str, arm: str, model_version: str, activ
     # code review round 2 M1: unpacked by column name, never by position (a positional index read r.sim_r as the
     # hold once the vector columns gained feature_version)
     cols = ("cid", "day", "dec", "quar", "feats", "fver", "side", "stop", "hold", "sim_r", "void", "outcome",
-            "keep_rec", "ghat", "cost_x")
+            "reason", "keep_rec", "ghat", "cost_x")
     named = [dict(zip(cols, g, strict=True)) for g in got]
     out = []
     if named:
@@ -505,9 +508,9 @@ def read_rows(db: Database, *, account: str, arm: str, model_version: str, activ
             "max_hold_s": pd.Series([n["hold"] for n in named], dtype=float)}))
         horizon = [str(d) for d in sd(ends)]
     for i, n in enumerate(named):
-        cid, day, dec, quar, feats, fver, side, stop, hold, sim_r, void, outcome, keep_rec, ghat, cost_x = (
+        cid, day, dec, quar, feats, fver, side, stop, hold, sim_r, void, outcome, reason, keep_rec, ghat, cost_x = (
             n[c] for c in cols)
-        rec = {"outcome": outcome, "keep": keep_rec, "ghat": ghat, "cost_x": cost_x}
+        rec = {"outcome": outcome, "reason": reason, "keep": keep_rec, "ghat": ghat, "cost_x": cost_x}
         keep, recomputed = recorded_keep(rec)
         missing: str | None = None
         if keep is None and offline is not None:
@@ -575,7 +578,7 @@ class OfflineScorer:
         return val if math.isfinite(val) else None
 
     def cost(self, rec: Mapping[str, Any]) -> float | None:
-        c = rec.get("cost_x")
+        c = None if rec.get("reason") == COST_MODEL else rec.get("cost_x")     # quant r2 F3: not on v0's priors
         if c is not None and math.isfinite(float(c)):
             return float(c)
         from goldbot.engine import sr_v4_inputs as I
@@ -718,7 +721,7 @@ def clopper_pearson_upper(k: int, n: int, level: float = 0.95) -> float:
     return 1.0 if k >= n else float(beta.ppf(1.0 - (1.0 - level) / 2.0, k + 1, n - k))
 
 
-__all__ = ["OfflineScorer", "UNRESOLVED_TIMEOUT_DAYS", "VOID_TIMEOUT", "session_days_between", "timed_out",
+__all__ = ["COST_MODEL", "OfflineScorer", "UNRESOLVED_TIMEOUT_DAYS", "VOID_TIMEOUT", "session_days_between", "timed_out",
            "ACCOUNT", "ALPHA", "ARM", "CLIP_R", "Day", "ENVELOPE_DAYS", "ENVELOPE_RATE", "FIRE", "FIRE_THRESHOLD", "LAMBDA_CAP", "Ready", "Row", "State", "advance",
            "d_value", "ensure_tables", "lam_of", "load_state", "psi_e", "read_rows", "ready_days", "recorded_keep",
            "run", "run_paths", "run_rows", "simulate", "synthetic_d", "clopper_pearson_upper", "step", "suspended", "v0_version"]
