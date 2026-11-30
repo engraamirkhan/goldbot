@@ -305,7 +305,9 @@ def test_the_hook_is_called_only_from_the_entry_branch_of_send_and_never_from_an
     # the one other reader is offline research, never an engine path: rl_reward.time_mask evaluates the STATIC
     # refusals on stub objects to mask replay targets (quant R3 on rl-v1); it places, closes and gates nothing
     assert hits == [("exploration.py", "_send"), ("rl_reward.py", "time_mask")]
-    assert not any(p.name == "rl_reward.py" for p in (ROOT / "goldbot" / "engine").rglob("*.py"))
+    for pkg in ("engine", "risk", "execution", "ops/services"):                      # and no money path imports it
+        for path in (ROOT / "goldbot" / pkg).rglob("*.py"):
+            assert "rl_reward" not in path.read_text(), path
 
 
 def test_in_send_the_refusals_run_before_the_order_core_and_the_riskgate_check_is_the_only_call_before_the_order():
