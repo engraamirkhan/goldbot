@@ -4,7 +4,7 @@ rank: 103
 title: sr-v4 offline scorer for fail-closed candidates (before H-child or any learning version serves)
 stage: Learning and retraining · BUILD
 size: M
-status: proposed
+status: done
 ---
 - **284. sr-v4 offline scorer for fail-closed candidates (before H-child or any learning version serves).** Value:
   the card's evidence rule (prereg-2026-11-29-sr-v4 §6 R5 (i)) scores v0 on every forward candidate, including those
@@ -25,3 +25,8 @@ status: proposed
     nothing decided after the snapshot is read (lookahead test); keep at m = 0 refuses and at m = +eps keeps.
   - Required before H-child or any sr-v4 learning version serves (prereg rev 9 item 9). Reviews: quant, code.
   Depends on: sr-v4 Phase B gate (feat/sr-v4-phase-b-gate) and harm watch (feat/sr-v4-harm-watch).
+  Done 2026-11-30 on feat/sr-v4-phase-b-gate (code review M2): `sr_v4_harm.OfflineScorer` (KeepOf ->
+  (keep, recomputed, missing)), wired in jobs `sr_v4_harm`. The vector is exploration_obs.features when stored, else the
+  nightly snapshot with pit 'written' only (the engine does not store live vectors on the candidate row). Cost inputs
+  are read through the gate's own readers at the decision; a missing input counts `n_no_cost` (never imputed). Health
+  `sr_v4_harm` reports the n_stale / n_recomputed / n_no_cost / n_no_vector shares and WARNs above 10 % unscored.

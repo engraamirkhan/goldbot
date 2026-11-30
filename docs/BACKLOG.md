@@ -161,7 +161,7 @@ today (90, 105, 142, 175, 187, 212-217, 235, 237-243, 247, 251, 252, 254, 255) w
 | 281 | D-12-xt gate read also recomputes tau_a(tf) and the vs-gold level from the cells | Data (sr-v3 rho) | S | proposed (data-engineer; quant R3 on |
 | 282 | Power-read and Stage 0 drivers call data_sufficiency.require_power_read_rho | Data (sr-v3 rho) | S | proposed (data-engineer with the implementer; quant, re-verify of |
 | 283 | sr-v2.1 pooled money-objective filter in the weekly self-retrain (H-111) | Research (weekly self-retrain) | M | parked (NOT STARTED: quant DECLINE 2026-11-30, PD; K 0; do not build) |
-| 284 | sr-v4 offline scorer for fail-closed candidates (before H-child or any learning version serves) | Learning and retraining · BUILD | M | proposed |
+| 284 | sr-v4 offline scorer for fail-closed candidates (before H-child or any learning version serves) | Learning and retraining · BUILD | M | done |
 
 ### 1. MT5-under-Wine demo smoke test on Oracle
 Value: until a real terminal has run, no cost, fill or reconciliation number in the system is measured. Every later
@@ -1926,6 +1926,11 @@ Research job check 2026-10-16 (research director): not blocked, so it starts now
     nothing decided after the snapshot is read (lookahead test); keep at m = 0 refuses and at m = +eps keeps.
   - Required before H-child or any sr-v4 learning version serves (prereg rev 9 item 9). Reviews: quant, code.
   Depends on: sr-v4 Phase B gate (feat/sr-v4-phase-b-gate) and harm watch (feat/sr-v4-harm-watch).
+  Done 2026-11-30 on feat/sr-v4-phase-b-gate (code review M2): `sr_v4_harm.OfflineScorer` (KeepOf ->
+  (keep, recomputed, missing)), wired in jobs `sr_v4_harm`. The vector is exploration_obs.features when stored, else the
+  nightly snapshot with pit 'written' only (the engine does not store live vectors on the candidate row). Cost inputs
+  are read through the gate's own readers at the decision; a missing input counts `n_no_cost` (never imputed). Health
+  `sr_v4_harm` reports the n_stale / n_recomputed / n_no_cost / n_no_vector shares and WARNs above 10 % unscored.
 
 ## Needs the owner
 Only money, going live and sizing stay here (owner rule; CLAUDE.md). Everything else is decided by the program

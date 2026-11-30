@@ -3,28 +3,134 @@
   sr_v4_harm   WARN while the newest entered day of a watched (account, arm) is outside the simulated envelope
                (trailing 20-session-day mean above 22 candidates a day, `harm_watch_out_of_envelope`): the false-alarm
                claim is void for those rows; the watch keeps scoring and does not suspend on that alone. This WARN is
-               the program-director's alert path (health on the status issue). Also WARN when the no-vector share
-               over the trailing NO_VECTOR_DAYS entered session days (sum n_no_vector / sum candidates) exceeds
-               NO_VECTOR_MAX (quant, rev 9 sign-off): those candidates are counted, never imputed, so a high share
-               thins and may bias the watch (missing vectors cluster in fast markets). Otherwise ok, with each watch's rows,
-               M, threshold and whether the gate is suspended.
+               the program-director's alert path (health on the status issue).
+               WARN on the trailing SHARE_DAYS entered session days (shares of all candidates) when the unscored share
+               (n_no_vector + n_no_cost: counted, never imputed, so a high share thins and may bias the watch; missing
+               vectors cluster in fast markets) or the fail-closed share (n_stale, quant R1) exceeds SHARE_MAX; the
+               reason always reports the n_stale / n_recomputed / n_no_cost / n_no_vector shares (code review M2).
+               WARN when the watch stalls (code review M1): the oldest session day still waiting to enter is more than
+               WAIT_MAX_DAYS session days old, or no day has entered WAIT_MAX_DAYS session days after v0's activation.
+               Otherwise ok, with each watch's rows, M, threshold and whether the gate is suspended.
 
-Absent until the watch has entered a day. Reads aux.db read-only. No order path.
+Absent until the watch has run once (its table exists). Reads aux.db read-only. No order path.
 """
 from __future__ import annotations
 
 import sqlite3
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from goldbot.ops.checks._base import Check
 from goldbot.ops.checks.registry import BLOCK_TAIL, register_check
 
 if TYPE_CHECKING:
+    import pandas as pd
+
     from goldbot.ops.health import HealthContext
 
 NAME = "sr_v4_harm"
-NO_VECTOR_DAYS = 20
-NO_VECTOR_MAX = 0.10
+SHARE_DAYS = 20
+SHARE_MAX = 0.10
+NO_VECTOR_DAYS, NO_VECTOR_MAX = SHARE_DAYS, SHARE_MAX     # the rev 9 sign-off names (kept)
+WAIT_MAX_DAYS = 2                                          # code review M1: session days
+
+
+class Shares(NamedTuple):
+    """Per watch, over its trailing SHARE_DAYS entered days."""
+    n_rows: int
+    n_stale: int
+    n_recomputed: int
+    n_no_cost: int
+    n_no_vector: int
+
+
+class Wait(NamedTuple):
+    """Per watch: the oldest session day still waiting and how many session days it is behind; or, before any day
+    entered, the session days since v0's activation."""
+    waiting: str | None
+    waiting_days: int
+    entered_any: bool
+    since_activation_days: int
+
+
+def _pct(k: int, n: int) -> str:
+    return f"{k}/{n} = {k / n:.1%}" if n else f"{k}/0"
+
+
+def judge(rows: list[tuple[str, str, str, str, int, float, int, float, int]], suspended: set[tuple[str, str]],
+          threshold: float, envelope: float, shares: dict[tuple[str, str, str], Shares] | None = None,
+          waits: dict[tuple[str, str, str], Wait] | None = None) -> Check | None:
+    """rows: per watched (account, arm, model_version) its newest day (session_day, t, log_m, out_of_envelope,
+    rate20, fired); shares / waits: per watch (`Shares`, `Wait`)."""
+    keys = {(a, b, c) for a, b, c, *_ in rows} | set(waits or {})
+    if not keys:
+        return None
+    newest = {(a, b, c): (d, t, m, o, r, f) for a, b, c, d, t, m, o, r, f in rows}
+    parts, out = [], []
+    for key in sorted(keys):
+        account, arm, version = key
+        sus = (account, arm) in suspended
+        if key in newest:
+            day, t, log_m, out_env, rate, fired = newest[key]
+            parts.append(f"{account}/{arm} {version[-12:]}: {t} rows to {day}, log M {log_m:.2f} "
+                         f"(fires at M >= {threshold:g}){', FIRED' if fired else ''}"
+                         f"{', gate suspended' if sus else ''}")
+            if out_env:
+                out.append(f"{account}/{arm} out of the simulated envelope: trailing mean {rate:.1f} candidates/day > "
+                           f"{envelope:g} (FA claim void for these rows; still scoring, no suspension on that alone)")
+        else:
+            parts.append(f"{account}/{arm} {version[-12:]}: no day entered{', gate suspended' if sus else ''}")
+        sh = (shares or {}).get(key)
+        if sh is not None and sh.n_rows:
+            n = sh.n_rows
+            parts.append(f"shares over {SHARE_DAYS} days: stale {_pct(sh.n_stale, n)}, recomputed "
+                         f"{_pct(sh.n_recomputed, n)}, no cost {_pct(sh.n_no_cost, n)}, no vector "
+                         f"{_pct(sh.n_no_vector, n)}")
+            unscored = sh.n_no_vector + sh.n_no_cost
+            if unscored / n > SHARE_MAX:
+                out.append(f"{account}/{arm} unscored (no-vector + no-cost) share {_pct(unscored, n)} over the "
+                           f"trailing {SHARE_DAYS} days > {SHARE_MAX:.0%} (counted, never imputed: the watch thins "
+                           "and may be biased)")
+            if sh.n_stale / n > SHARE_MAX:
+                out.append(f"{account}/{arm} fail-closed (stale) share {_pct(sh.n_stale, n)} over the trailing "
+                           f"{SHARE_DAYS} days > {SHARE_MAX:.0%}")
+        w = (waits or {}).get(key)
+        if w is not None and w.waiting is not None and w.waiting_days > WAIT_MAX_DAYS:
+            out.append(f"{account}/{arm} harm watch stalled: session day {w.waiting} still waiting to enter, "
+                       f"{w.waiting_days} session days behind (> {WAIT_MAX_DAYS})")
+        if w is not None and not w.entered_any and w.since_activation_days > WAIT_MAX_DAYS:
+            out.append(f"{account}/{arm} harm watch has entered no day {w.since_activation_days} session days after "
+                       f"v0's activation (> {WAIT_MAX_DAYS})")
+    if out:
+        return Check(name=NAME, status="warn", reason="; ".join(out + parts))
+    return Check(name=NAME, status="ok", reason="; ".join(parts))
+
+
+def waits_of(con: sqlite3.Connection, now: pd.Timestamp) -> dict[tuple[str, str, str], Wait]:
+    """The watched pair's stall state at `now` (research/sr_v4_harm: v0 of (BROKER, ARM), its candidates on ACCOUNT):
+    the oldest closed session day after the last entered one that holds a candidate decided at or after v0's
+    activation, and its lag in session days."""
+    import pandas as pd
+
+    from goldbot.research import exploration_data as EX
+    from goldbot.research import sr_v4_harm as H
+    v0 = con.execute("SELECT model_version, activation_ns FROM self_retrain_models WHERE broker = ? AND arm_id = ? "
+                     "AND spec_version = ? ORDER BY activation_ns, model_version LIMIT 1",
+                     (H.BROKER, H.ARM, H.SPEC)).fetchone()
+    if v0 is None:
+        return {}
+    version, activation_ns = str(v0[0]), int(v0[1])
+    today = str(EX.session_day(now))
+    last = con.execute("SELECT MAX(session_day) FROM sr_v4_harm_days WHERE account = ? AND arm = ? AND "
+                       "model_version = ?", (H.ACCOUNT, H.ARM, version)).fetchone()[0]
+    waiting = con.execute("SELECT MIN(session_day) FROM exploration_obs WHERE arm_id = ? AND account_id = ? AND "
+                          "decision_ns >= ? AND session_day > ? AND session_day < ?",
+                          (H.ARM, H.ACCOUNT, activation_ns, last or "", today)).fetchone()[0]
+    act_day = str(EX.session_day(pd.Timestamp(activation_ns, unit="ns", tz="UTC")))
+    return {(H.ACCOUNT, H.ARM, version): Wait(
+        waiting=None if waiting is None else str(waiting),
+        waiting_days=0 if waiting is None else H.session_days_between(str(waiting), today) + 1,
+        entered_any=last is not None,
+        since_activation_days=H.session_days_between(act_day, today) + 1 if today > act_day else 0)}
 
 
 def _brain(ctx: HealthContext) -> bool:
@@ -32,35 +138,14 @@ def _brain(ctx: HealthContext) -> bool:
     return db_path(ctx.state_dir, "aux").exists()
 
 
-def judge(rows: list[tuple[str, str, str, str, int, float, int, float, int]], suspended: set[tuple[str, str]],
-          threshold: float, envelope: float,
-          no_vector: dict[tuple[str, str, str], tuple[int, int]] | None = None) -> Check | None:
-    """rows: per watched (account, arm, model_version) its newest day (session_day, t, log_m, out_of_envelope,
-    rate20, fired); no_vector: per watch (no-vector candidates, candidates) over its trailing NO_VECTOR_DAYS days."""
-    if not rows:
-        return None
-    parts, out = [], []
-    for account, arm, version, day, t, log_m, out_env, rate, fired in rows:
-        sus = (account, arm) in suspended
-        parts.append(f"{account}/{arm} {version[-12:]}: {t} rows to {day}, log M {log_m:.2f} "
-                     f"(fires at M >= {threshold:g}){', FIRED' if fired else ''}{', gate suspended' if sus else ''}")
-        nv, n = (no_vector or {}).get((account, arm, version), (0, 0))
-        if n and nv / n > NO_VECTOR_MAX:
-            out.append(f"{account}/{arm} no-vector share {nv}/{n} = {nv / n:.1%} over the trailing {NO_VECTOR_DAYS} "
-                       f"days > {NO_VECTOR_MAX:.0%} (counted, never imputed: the watch thins and may be biased)")
-        if out_env:
-            out.append(f"{account}/{arm} out of the simulated envelope: trailing mean {rate:.1f} candidates/day > "
-                       f"{envelope:g} (FA claim void for these rows; still scoring, no suspension on that alone)")
-    if out:
-        return Check(name=NAME, status="warn", reason="; ".join(out + parts))
-    return Check(name=NAME, status="ok", reason="; ".join(parts))
-
-
 @register_check("global", block=BLOCK_TAIL, pos=172, when=_brain)
 def check_sr_v4_harm(ctx: HealthContext) -> Check | None:
-    """WARN while a watch is out of its simulated envelope (module docstring)."""
+    """WARN while a watch is out of its envelope, thin, mostly fail-closed or stalled (module docstring)."""
+    import pandas as pd
+
     from goldbot.db.connection import db_path
     from goldbot.research import sr_v4_harm as H
+    now = pd.Timestamp(getattr(ctx, "now", None) or pd.Timestamp.now(tz="UTC"))
     try:
         con = sqlite3.connect(f"file:{db_path(ctx.state_dir, 'aux')}?mode=ro", uri=True, timeout=5)
         try:
@@ -70,17 +155,19 @@ def check_sr_v4_harm(ctx: HealthContext) -> Check | None:
                 "SELECT account, arm, model_version, session_day, t, log_m, out_of_envelope, rate20, fired FROM ("
                 "SELECT *, ROW_NUMBER() OVER (PARTITION BY account, arm, model_version ORDER BY session_day DESC) AS k "
                 "FROM sr_v4_harm_days) WHERE k = 1 ORDER BY account, arm, model_version").fetchall()
-            nvr = con.execute(
-                "SELECT account, arm, model_version, SUM(n_no_vector), SUM(n_rows) FROM ("
-                "SELECT *, ROW_NUMBER() OVER (PARTITION BY account, arm, model_version ORDER BY session_day DESC) AS k "
-                "FROM sr_v4_harm_days) WHERE k <= ? GROUP BY account, arm, model_version", (NO_VECTOR_DAYS,)).fetchall()
+            shr = con.execute(
+                "SELECT account, arm, model_version, SUM(n_rows), SUM(n_stale), SUM(n_recomputed), SUM(n_no_cost), "
+                "SUM(n_no_vector) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY account, arm, model_version "
+                "ORDER BY session_day DESC) AS k FROM sr_v4_harm_days) WHERE k <= ? "
+                "GROUP BY account, arm, model_version", (SHARE_DAYS,)).fetchall()
             has_sus = con.execute("SELECT 1 FROM sqlite_master WHERE name = 'sr_v4_gate_suspended'").fetchone()
             sus = {(str(a), str(b)) for a, b in con.execute("SELECT account, arm FROM sr_v4_gate_suspended")} \
                 if has_sus else set()
+            waits = waits_of(con, now)
         finally:
             con.close()
     except sqlite3.Error as exc:
         return Check(name=NAME, status="warn", reason=f"can't read sr_v4_harm_days: {type(exc).__name__}")
     return judge([(str(a), str(b), str(c), str(d), int(t), float(m), int(o), float(r), int(f))
                   for a, b, c, d, t, m, o, r, f in rows], sus, H.FIRE_THRESHOLD, H.ENVELOPE_RATE,
-                 {(str(a), str(b), str(c)): (int(x or 0), int(y or 0)) for a, b, c, x, y in nvr})
+                 {(str(a), str(b), str(c)): Shares(*(int(x or 0) for x in rest)) for a, b, c, *rest in shr}, waits)

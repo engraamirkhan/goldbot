@@ -6,6 +6,7 @@ tests/test_exploration_engine.py, models written the way the trainers write them
 from __future__ import annotations
 
 import ast
+import json
 import math
 import sqlite3
 from pathlib import Path
@@ -838,3 +839,118 @@ def test_the_bound_sr_v4_filter_is_covered_by_its_guard_and_uncovered_without_it
     with_guard = _gating(tmp_path)
     assert set(with_guard) == {v2} and other not in with_guard
     assert learning.judge_watcher(rep, must_cover=with_guard, now=now, grace=learning.GATE_FROM).status == "ok"
+
+
+# ---------------------------------------------------------------------------------------------- the offline scorer
+def _weighted_v4(tmp_path: Path) -> str:
+    """An sr-v4 v0 with non-zero weights (ĝ depends on the vector), every input present."""
+    rng = np.random.default_rng(20261201)
+    coef = tuple(float(x) for x in rng.normal(scale=0.05, size=len(sr.INPUTS)))
+    v = _store(tmp_path, BOUND, _model(0.5, tau=sr_v4.SERVE_TAU, coef=coef), spec="sr-v4")
+    _inputs(tmp_path, v)
+    return v
+
+
+def _stored_vector(snap: Any) -> str:
+    """The vector as exploration storage keeps it (non-finite -> null, exploration_data.record_candidate)."""
+    return json.dumps({k: (None if v is None or not math.isfinite(float(v)) else float(v))
+                       for k, v in snap.features.items()})
+
+
+def _offline_rec(tmp_path: Path, eng: Any) -> tuple[dict[str, Any], Any]:
+    [obs] = _obs(tmp_path)
+    built, snap = _scorer(eng).cached("15m", int(obs["decision_ns"]))
+    assert built and snap is not None
+    return ({"candidate_id": obs["candidate_id"], "decision_ns": obs["decision_ns"], "features": _stored_vector(snap),
+             "feature_version": snap.feature_version, "side": obs["side"], "stop_dist": obs["stop_dist"],
+             "max_hold_s": obs["max_hold_s"], "ghat": None, "cost_x": None, "outcome": None, "keep": None}, snap)
+
+
+def _offline(tmp_path: Path, v: str, minutes: Any) -> Any:
+    from goldbot.research import sr_v4_harm as H
+    return H.OfflineScorer.for_v0(_db(tmp_path), model_version=v, broker="icm", minutes=lambda: minutes)
+
+
+def test_the_offline_scorer_reproduces_the_gates_margin_and_cost_from_the_stored_vector(tmp_path, monkeypatch):
+    """Code review M2: ĝ from the decision-time vector equals the gate's to 1e-12 (the trainer parity is
+    test_the_served_margin_equals_the_trainers_offset_prediction_on_stored_vectors), and the recomputed cost from the
+    inputs available at the decision equals the gate's recorded cost(x)."""
+    v = _weighted_v4(tmp_path)
+    eng, _pb, _calls = _bound_run(tmp_path, monkeypatch)
+    [d] = _decisions(tmp_path)
+    rec, _snap = _offline_rec(tmp_path, eng)
+    scorer = _offline(tmp_path, v, eng.bars_1m)
+    assert abs(scorer.ghat(rec) - d["ghat"]) <= 1e-12
+    assert scorer.cost(rec) == d["cost_x"]
+    assert scorer(rec) == (bool(d["keep"]), True, None)
+
+
+def test_the_offline_cost_reads_only_inputs_available_at_the_decision(tmp_path, monkeypatch):
+    """No lookahead: a slip row computed, a DTB3 value published or fetched, serving params written or a minute
+    visible after the decision is never read (no cost: counted, not imputed); a later minute changes nothing."""
+    from goldbot.research import sr_v4_harm as H
+    v = _weighted_v4(tmp_path)
+    eng, _pb, _calls = _bound_run(tmp_path, monkeypatch)
+    rec, _snap = _offline_rec(tmp_path, eng)
+    bars = eng.bars_1m
+    base = _offline(tmp_path, v, bars).cost(rec)
+    assert base is not None and base > 0
+    after = int(CLOSE.value) + 1
+    spike = bars.tail(1).assign(visible_at=CLOSE + pd.Timedelta(minutes=1), ask_close=bars["ask_close"].iloc[-1] + 9)
+    assert _offline(tmp_path, v, pd.concat([bars[bars["visible_at"] <= CLOSE], spike])).cost(rec) == base
+    assert _offline(tmp_path, v, bars[bars["visible_at"] > CLOSE]).cost(rec) is None
+    for stmt in (f"UPDATE sr_v4_live_slip SET computed_utc = {after}", f"UPDATE sr_v4_dtb3 SET available_utc = {after}",
+                 f"UPDATE sr_v4_dtb3 SET fetched_utc = {after}", f"UPDATE sr_v4_serving_params SET written_ns = {after}"):
+        sub = tmp_path / str(abs(hash(stmt)))
+        _weighted_v4(sub)
+        _sql(stmt)(sub)
+        scorer = _offline(sub, v, bars)
+        assert scorer.cost(rec) is None, stmt
+        assert scorer(rec) == (None, False, "cost") and scorer.counts["no_cost"] == 1
+    assert H.OfflineScorer.cost(_offline(tmp_path, v, bars), rec | {"cost_x": 0.25}) == 0.25    # recorded wins
+
+
+def test_the_offline_scorer_counts_no_vector_for_a_missing_or_foreign_vector(tmp_path, monkeypatch):
+    v = _weighted_v4(tmp_path)
+    eng, _pb, _calls = _bound_run(tmp_path, monkeypatch)
+    rec, _snap = _offline_rec(tmp_path, eng)
+    scorer = _offline(tmp_path, v, eng.bars_1m)
+    assert scorer(rec | {"features": None}) == (None, False, "vector")
+    assert scorer(rec | {"feature_version": "other"}) == (None, False, "vector")
+    assert scorer.counts == {"scored": 0, "no_vector": 2, "no_cost": 0}
+
+
+@pytest.mark.parametrize(("pit", "stepped"), [("written", True), ("nominal", False)])
+def test_the_harm_watch_scores_a_candidate_dropped_before_the_gate_from_its_snapshot(tmp_path, monkeypatch, pit,
+                                                                                     stepped):
+    """A bound candidate with no decision row (dropped before the gate) is scored offline from its point-in-time
+    nightly snapshot (pit 'written'), flagged recomputed, and enters the watch; a 'nominal' snapshot (minutes whose
+    write time is unknown) is never read: no vector, counted."""
+    from goldbot.research import sr_v4_harm as H
+    v = _weighted_v4(tmp_path)
+    eng, _pb, _calls = _bound_run(tmp_path, monkeypatch)
+    rec, snap = _offline_rec(tmp_path, eng)
+    db = _db(tmp_path)
+    cid = rec["candidate_id"]
+    with db.write() as conn:
+        for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sr_v4_%'"
+                                    ).fetchall():
+            conn.execute(f"DROP TRIGGER {name}")
+        conn.execute("DELETE FROM sr_v4_gate_decisions")                         # as if dropped before the gate
+        conn.execute("UPDATE self_retrain_models SET activation_ns = ? WHERE model_version = ?",
+                     (int(CLOSE.value) - 1, v))
+        conn.execute("INSERT INTO exploration_replay (candidate_id, replay_version, label_exit_ns, sim_r, mid_r, "
+                     "barrier, entry_price, exit_price, entry_charge_usd, exit_charge_usd, cost_model_version, "
+                     "cost_effective_ns, labelled_ns) VALUES (?, 'r2', ?, 1.5, 1.5, 'time', 1, 1, 0, 0, 'c', 0, 0)",
+                     (cid, int(CLOSE.value)))
+        conn.execute("INSERT INTO exploration_feature_vectors VALUES (?, ?, ?, ?, 0)",
+                     ("f" * 64, snap.feature_version, len(snap.features), rec["features"]))
+        conn.execute("INSERT INTO exploration_feature_snapshots (candidate_id, status, vector_sha256, decision_ns, "
+                     "bars_as_of_ns, pit, recorded_ns) VALUES (?, 'ok', ?, ?, ?, ?, 0)",
+                     (cid, "f" * 64, rec["decision_ns"], rec["decision_ns"], pit))
+    out = H.run(db, today="2027-12-31", offline=_offline(tmp_path, v, eng.bars_1m))
+    if stepped:
+        assert out["t"] == 1 and out["n_recomputed"] == 1 and out["n_no_vector"] == 0
+        assert out["offline"] == {"scored": 1, "no_vector": 0, "no_cost": 0}
+    else:
+        assert out["t"] == 0 and out["n_no_vector"] == 1 and out["offline"]["no_vector"] == 1

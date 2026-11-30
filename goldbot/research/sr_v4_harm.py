@@ -8,10 +8,16 @@ The question: does v0's gate on (icm-probe, RBR15) reject winners? Per forward c
 Rows (one per arm x decision bar, the first candidate id, as `self_retrain.watch_served`, quant N4 on #536): every
 forward RBR15 candidate decided at or after v0's activation, taken or not, with a non-void r2 replay label (rev 7
 item (4)). keep_v0 is the RECORDED decision (ĝ - cost(x) > 0 on the cost inputs recorded at the decision, rev 7 item
-(8)); a candidate the live gate failed closed on is scored offline from its decision-time snapshot (§6 R5 (i): the
-evidence never depends on whether serving was available) and, when its cost was not recorded, its cost is recomputed
-and the row is FLAGGED `recomputed`. A candidate with no vector is counted (`no_vector`), never imputed. A
-quarantined or void candidate is counted and left out.
+(8)); a stale row whose ĝ and cost(x) were both recorded is v0's own decision on them (`recorded_keep`). A candidate
+the live gate failed closed on before pricing it, or one dropped before the gate (no decision row), is scored offline
+(`OfflineScorer`, wired by the job) from its decision-time vector (§6 R5 (i): the evidence never depends on whether
+serving was available) with its cost recomputed ONLY from inputs available at its decision (the gate's own readers:
+the slip row of its session day computed at or before it, DTB3 as of it, the last 1m quote visible at it, the serving
+params written by then); such a row is FLAGGED `recomputed`. A missing input is never imputed: no vector -> counted
+`n_no_vector`, a vector but a missing cost input -> `n_no_cost`. Fail-closed rows (outcome stale) are also counted
+`n_stale` (quant R1). A quarantined or void candidate is counted and left out; so is one still unlabelled
+UNRESOLVED_TIMEOUT_DAYS session days after its horizon (`n_timeout`, reason `unresolved_timeout`, code review M1: one
+label the labeller can never produce, a 1m feed gap, would otherwise hold every later day forever).
 
 Step unit = one candidate (rev 8). A session day enters only once every one of its candidates is resolved
 (labelled, void, quarantined or no-vector), days enter in order (an unresolved day holds every later one,
@@ -55,6 +61,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
 from goldbot.db.connection import Database, now_ns
 
@@ -76,6 +83,8 @@ LAMBDA_CAP = 0.5
 MU0 = 0.0
 SIGMA2_0 = 1.0
 REASON = "H-v0 harm: v0 rejects winners against take-all (card §6, K2)"
+UNRESOLVED_TIMEOUT_DAYS = 3           # code review M1: unlabelled this many session days after its horizon -> void
+VOID_TIMEOUT = "unresolved_timeout"
 
 DAYS_DDL = """CREATE TABLE IF NOT EXISTS sr_v4_harm_days (
        account TEXT NOT NULL,
@@ -96,6 +105,9 @@ DAYS_DDL = """CREATE TABLE IF NOT EXISTS sr_v4_harm_days (
        n_recomputed INTEGER NOT NULL,
        n_no_vector INTEGER NOT NULL,
        n_excluded INTEGER NOT NULL,
+       n_stale INTEGER NOT NULL,
+       n_no_cost INTEGER NOT NULL,
+       n_timeout INTEGER NOT NULL,
        rate20 REAL NOT NULL,
        out_of_envelope INTEGER NOT NULL CHECK (out_of_envelope IN (0, 1)),
        fired INTEGER NOT NULL CHECK (fired IN (0, 1)),
@@ -209,9 +221,11 @@ def run_rows(d: np.ndarray, length: np.ndarray | None = None, *, fire: float = F
 # ---------------------------------------------------------------------------------------------- rows -> days
 @dataclass(frozen=True)
 class Row:
-    """One forward candidate (one per arm x decision bar). `keep`: v0's decision (None: no vector, counted, never
-    imputed). `net_r`: the r2 replay net R (None: not resolved yet). `excluded`: void or quarantined (resolved, left
-    out). `recomputed`: keep came from a recomputed cost, not the recorded one (flagged)."""
+    """One forward candidate (one per arm x decision bar). `keep`: v0's decision (None: not scored, counted, never
+    imputed; `missing` says why: "vector" or "cost"). `net_r`: the r2 replay net R (None: not resolved yet).
+    `excluded`: void or quarantined (resolved, left out). `recomputed`: keep came from the offline scorer, not the
+    recorded decision (flagged). `stale`: the live gate failed closed on it. `horizon_day`: the session day its
+    horizon (decision + max hold) ends in, for the unresolved timeout."""
     candidate_id: str
     session_day: str
     decision_ns: int
@@ -219,10 +233,27 @@ class Row:
     net_r: float | None
     excluded: bool = False
     recomputed: bool = False
+    stale: bool = False
+    missing: str | None = None
+    horizon_day: str | None = None
 
     @property
     def resolved(self) -> bool:
         return self.excluded or self.keep is None or self.net_r is not None
+
+
+def session_days_between(a: str, b: str) -> int:
+    """The trading (Mon-Fri) session days strictly after day `a` and before day `b`."""
+    lo = np.datetime64(a, "D") + 1
+    hi = np.datetime64(b, "D")
+    return int(np.busday_count(lo, hi)) if hi > lo else 0
+
+
+def timed_out(r: Row, before: str) -> bool:
+    """Code review M1: still unlabelled UNRESOLVED_TIMEOUT_DAYS session days after its horizon's day (counted void,
+    reason VOID_TIMEOUT, so its day enters)."""
+    return (not r.resolved and r.horizon_day is not None
+            and session_days_between(r.horizon_day, before) >= UNRESOLVED_TIMEOUT_DAYS)
 
 
 def d_value(keep: bool, net_r: float) -> float:
@@ -239,6 +270,9 @@ class Day:
     n_recomputed: int
     n_no_vector: int
     n_excluded: int
+    n_stale: int = 0
+    n_no_cost: int = 0
+    n_timeout: int = 0
 
     @property
     def n(self) -> int:
@@ -258,24 +292,30 @@ class Ready:
 
 def ready_days(rows: Iterable[Row], *, after: str | None, before: str) -> Ready:
     """The session days in (after, before) whose candidates are all resolved, in order, up to the first unresolved
-    day (which holds every later one). `before` is the current session day (still open: never entered)."""
+    day (which holds every later one). `before` is the current session day (still open: never entered). A candidate
+    `timed_out` by `before` counts as void (n_excluded, n_timeout)."""
     by: dict[str, list[Row]] = {}
     for r in rows:
         if (after is None or r.session_day > after) and r.session_day < before:
             by.setdefault(r.session_day, []).append(r)
     out = Ready()
     for day in sorted(by):
-        rs = by[day]
+        late = [r for r in by[day] if timed_out(r, before)]
+        rs = [replace(r, excluded=True) if timed_out(r, before) else r for r in by[day]]
         pending = [r for r in rs if not r.resolved]
         if pending:
             out.waiting, out.n_unresolved = day, len(pending)
             break
         used = [r for r in rs if not r.excluded and r.keep is not None and r.net_r is not None]
         steps = sorted((r.decision_ns, r.candidate_id, d_value(bool(r.keep), r.net_r or 0.0)) for r in used)
+        unscored = [r for r in rs if r.keep is None and not r.excluded]
         out.days.append(Day(session_day=day, rows=tuple(steps), n_rows=len(rs),
                             n_recomputed=sum(r.recomputed for r in used),
-                            n_no_vector=sum(r.keep is None and not r.excluded for r in rs),
-                            n_excluded=sum(r.excluded for r in rs)))
+                            n_no_vector=sum(r.missing != "cost" for r in unscored),
+                            n_excluded=sum(r.excluded for r in rs),
+                            n_stale=sum(r.stale and not r.excluded for r in rs),
+                            n_no_cost=sum(r.missing == "cost" for r in unscored),
+                            n_timeout=len(late)))
     return out
 
 
@@ -352,11 +392,12 @@ def advance(db: Database, rows: Sequence[Row], *, account: str, arm: str, model_
         with db.write() as conn:
             conn.execute("INSERT INTO sr_v4_harm_days (account, arm, model_version, session_day, t, n, n_rows, d_sum, "
                          "lam_last, log_m, max_log_m, sum_xi, sum_sq, mu, sigma2, n_recomputed, n_no_vector, "
-                         "n_excluded, rate20, out_of_envelope, fired, written_ns) "
-                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         "n_excluded, n_stale, n_no_cost, n_timeout, rate20, out_of_envelope, fired, written_ns) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                          (account, arm, model_version, day.session_day, st.t, day.n, day.n_rows, day.d_sum, lam,
                           st.log_m, peak, st.sum_xi, st.sum_sq, st.mu, st.sigma2, day.n_recomputed, day.n_no_vector,
-                          day.n_excluded, rate, int(out), int(st.fired), now_ns()))
+                          day.n_excluded, day.n_stale, day.n_no_cost, day.n_timeout, rate, int(out), int(st.fired),
+                          now_ns()))
             if opens:
                 conn.execute("INSERT INTO harm_watch_out_of_envelope (account, arm, model_version, session_day, "
                              "mean_rate, window_days, written_ns) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -374,12 +415,16 @@ def advance(db: Database, rows: Sequence[Row], *, account: str, arm: str, model_
             "waiting": ready.waiting, "n_unresolved": ready.n_unresolved,
             "n_recomputed": sum(d.n_recomputed for d in ready.days),
             "n_no_vector": sum(d.n_no_vector for d in ready.days),
+            "n_no_cost": sum(d.n_no_cost for d in ready.days),
+            "n_stale": sum(d.n_stale for d in ready.days),
+            "n_timeout": sum(d.n_timeout for d in ready.days),
             "out_of_envelope": breach, "breach_opened": breaches,
             "suspended": suspended(db, account, arm)}
 
 
 # ---------------------------------------------------------------------------------------------- reading the candidates
-KeepOf = Callable[[Mapping[str, Any]], "tuple[bool | None, bool]"]
+# (keep, recomputed, missing): v0's offline decision, flagged, or None with why ("vector" / "cost"), never imputed
+KeepOf = Callable[[Mapping[str, Any]], "tuple[bool | None, bool, str | None]"]
 
 
 def v0_version(db: Database, *, broker: str = BROKER, arm: str = ARM) -> tuple[str, int] | None:
@@ -394,8 +439,8 @@ def v0_version(db: Database, *, broker: str = BROKER, arm: str = ARM) -> tuple[s
 def recorded_keep(rec: Mapping[str, Any]) -> tuple[bool | None, bool]:
     """keep_v0 from the gate's decision record (`sr_v4_gate_decisions`, rev 7 (8)): for a decided candidate (outcome
     kept / rejected / explore) the recorded `keep`; for a fail-closed one (outcome stale) v0's own decision
-    ĝ - cost_x > 0 on the recorded numbers when both were recorded. (None, False) otherwise: the caller scores it
-    offline (flagged recomputed)."""
+    ĝ - cost_x > 0 on the recorded numbers when both were recorded finite (quant R1: the gate records them on every
+    stale row it priced). (None, False) otherwise: the caller scores it offline (flagged recomputed)."""
     outcome = rec.get("outcome")
     if outcome is not None and outcome != "stale" and rec.get("keep") is not None:
         return bool(rec["keep"]), False
@@ -405,41 +450,155 @@ def recorded_keep(rec: Mapping[str, Any]) -> tuple[bool | None, bool]:
     return None, False
 
 
+def _vector_sql(conn: Any) -> tuple[str, str]:
+    """The decision-time vector of a candidate: exploration_obs.features when stored, else the nightly point-in-time
+    snapshot (research/feature_snapshots.py; pit = 'written' only: every minute it read was stored by the decision)."""
+    have = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if {"exploration_feature_snapshots", "exploration_feature_vectors"} <= have:
+        return ("COALESCE(o.features, fv.features), CASE WHEN o.features IS NOT NULL THEN o.feature_version "
+                "ELSE fv.feature_version END",
+                "LEFT JOIN exploration_feature_snapshots fs ON fs.candidate_id = o.candidate_id AND fs.status = 'ok' "
+                "AND fs.pit = 'written' LEFT JOIN exploration_feature_vectors fv ON fv.sha256 = fs.vector_sha256 ")
+    return "o.features, o.feature_version", ""
+
+
 def read_rows(db: Database, *, account: str, arm: str, model_version: str, activation_ns: int,
               offline: KeepOf | None = None) -> list[Row]:
     """Every forward candidate of (account, arm) decided at or after v0's activation, taken or not, one per decision
     bar (the first by candidate id), with v0's keep and the r2 label. keep: the gate's recorded decision for v0
     (`sr_v4_gate_decisions`, the gate lane's table; `recorded_keep`); otherwise `offline(candidate)` ->
-    (keep, recomputed) from the decision-time snapshot; None = no vector (counted, never imputed)."""
+    (keep, recomputed, missing) from the decision-time vector (`OfflineScorer`). Without a scorer an unscored row is
+    `missing` "vector" when no vector and no ĝ exist, else "cost"; never imputed."""
     with db.connection() as conn:
         has_dec = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sr_v4_gate_decisions'"
                                ).fetchone() is not None
         dec_cols = "g.outcome, g.keep, g.ghat, g.cost_x" if has_dec else "NULL, NULL, NULL, NULL"
         dec_join = ("LEFT JOIN sr_v4_gate_decisions g ON g.candidate_id = o.candidate_id AND g.model_version = ? "
                     if has_dec else "")
+        vec_cols, vec_join = _vector_sql(conn)
         args: tuple[Any, ...] = (arm, account, activation_ns, REPLAY_VERSION, REPLAY_VERSION)
         got = conn.execute(
-            "SELECT o.candidate_id, o.session_day, o.decision_ns, o.quarantine, o.features, o.side, "
-            f"r.sim_r, v.candidate_id, {dec_cols} FROM ("
+            f"SELECT o.candidate_id, o.session_day, o.decision_ns, o.quarantine, {vec_cols}, o.side, o.stop_dist, "
+            f"o.max_hold_s, r.sim_r, v.candidate_id, {dec_cols} FROM ("
             "  SELECT *, ROW_NUMBER() OVER (PARTITION BY decision_ns ORDER BY candidate_id) AS k "
             "  FROM exploration_obs WHERE arm_id = ? AND account_id = ? AND decision_ns >= ?) o "
             "LEFT JOIN exploration_replay r ON r.candidate_id = o.candidate_id AND r.replay_version = ? "
             "LEFT JOIN exploration_label_void v ON v.candidate_id = o.candidate_id AND v.replay_version = ? "
-            f"{dec_join}WHERE o.k = 1 ORDER BY o.decision_ns, o.candidate_id",
+            f"{vec_join}{dec_join}WHERE o.k = 1 ORDER BY o.decision_ns, o.candidate_id",
             args + ((model_version,) if has_dec else ())).fetchall()
     out = []
-    for g in got:
-        cid, day, dec, quar, feats, side, sim_r, void, outcome, keep_rec, ghat, cost_x = g
+    if got:
+        from goldbot.research.history_replay import session_day as sd
+        ends = pd.to_datetime([int(g[2]) + int(g[9] or 0) * 1_000_000_000 for g in got], unit="ns", utc=True)
+        horizon = [str(d) for d in sd(pd.DatetimeIndex(ends))]
+    for i, g in enumerate(got):
+        cid, day, dec, quar, feats, fver, side, stop, hold, sim_r, void, outcome, keep_rec, ghat, cost_x = g
         rec = {"outcome": outcome, "keep": keep_rec, "ghat": ghat, "cost_x": cost_x}
         keep, recomputed = recorded_keep(rec)
+        missing: str | None = None
         if keep is None and offline is not None:
-            keep, recomputed = offline({"candidate_id": cid, "decision_ns": dec, "features": feats, "side": side,
-                                        **rec})
+            keep, recomputed, missing = offline({"candidate_id": cid, "decision_ns": dec, "features": feats,
+                                                 "feature_version": fver, "side": side, "stop_dist": stop,
+                                                 "max_hold_s": hold, **rec})
             recomputed = recomputed or keep is not None
+        if keep is None and missing is None:
+            missing = "vector" if feats is None and ghat is None else "cost"
         out.append(Row(candidate_id=str(cid), session_day=str(day), decision_ns=int(dec), keep=keep,
                        net_r=None if sim_r is None else float(sim_r),
-                       excluded=quar is not None or void is not None, recomputed=bool(recomputed)))
+                       excluded=quar is not None or void is not None, recomputed=bool(recomputed),
+                       stale=outcome == "stale", missing=None if keep is not None else missing,
+                       horizon_day=horizon[i]))
     return out
+
+
+class OfflineScorer:
+    """Code review M2 (backlog 284): v0's decision for a candidate the live gate did not price, as `KeepOf`.
+
+    ĝ: the recorded one when finite, else v0's `LogitModel.margin_row` on the candidate's decision-time vector
+    (`sr.design_row(features, side)`, the gate's own path, so the same vector gives the same ĝ bit for bit); a vector
+    of a feature version v0 never trained on is no vector. cost(x): the recorded one when finite, else
+    `sr_v4.live_cost_x` recomputed ONLY from inputs available at the decision, read through the gate's own readers
+    (`sr_v4_inputs.serving_params` written by then, `live_slip` of the decision's session day computed by then,
+    `dtb3` public by then, `decision_quote` on the minutes visible by then) and the candidate's own side, stop and
+    hold; the fit's cost priors must be the scorer's (`cost_priors_sha256`). Any input missing or refused -> (None,
+    False, "cost"): counted `n_no_cost`, never imputed. Lookahead-free by construction: every reader filters on the
+    decision time. `minutes` is called once, lazily (only when a cost is recomputed)."""
+
+    def __init__(self, db: Database, *, model: Any, model_version: str, broker: str,
+                 minutes: Callable[[], Any]) -> None:
+        self.db, self.model, self.model_version, self.broker = db, model, model_version, broker
+        self._minutes = minutes
+        self._bars: Any = None
+        self.counts = {"scored": 0, "no_vector": 0, "no_cost": 0}
+
+    @classmethod
+    def for_v0(cls, db: Database, *, model_version: str, broker: str, minutes: Callable[[], Any]) -> OfflineScorer:
+        """v0 as the engine loads it (`shadow_scoring.load_models`: provenance checked); refused -> ValueError."""
+        from goldbot.engine.shadow_scoring import load_models
+        models, problems = load_models(db, broker)
+        for ms in models.values():
+            for m in ms:
+                if m.model_version == model_version:
+                    return cls(db, model=m, model_version=model_version, broker=broker, minutes=minutes)
+        raise ValueError(f"sr-v4 harm: v0 {model_version} not loadable at {broker}: {problems}")
+
+    def bars(self) -> Any:
+        if self._bars is None:
+            self._bars = self._minutes()
+        return self._bars
+
+    def ghat(self, rec: Mapping[str, Any]) -> float | None:
+        g = rec.get("ghat")
+        if g is not None and math.isfinite(float(g)):
+            return float(g)
+        feats, fver = rec.get("features"), rec.get("feature_version")
+        if feats is None or rec.get("side") is None or fver not in tuple(self.model.feature_versions):
+            return None
+        from goldbot.research import self_retrain as sr
+        f = json.loads(feats) if isinstance(feats, str) else dict(feats)
+        val = float(self.model.model.margin_row(sr.design_row(f, int(rec["side"]))))
+        return val if math.isfinite(val) else None
+
+    def cost(self, rec: Mapping[str, Any]) -> float | None:
+        c = rec.get("cost_x")
+        if c is not None and math.isfinite(float(c)):
+            return float(c)
+        from goldbot.engine import sr_v4_inputs as I
+        from goldbot.research import sr_v4
+        dns = int(rec["decision_ns"])
+        decision = pd.Timestamp(dns, unit="ns", tz="UTC")
+        try:
+            if rec.get("stop_dist") is None or rec.get("max_hold_s") is None or rec.get("side") is None:
+                return None
+            with self.db.connection() as conn:
+                params = I.serving_params(conn, self.model_version, dns)
+                slip = I.live_slip(conn, self.broker, decision)
+                rate = I.dtb3(conn, decision)
+            dc = sr_v4.DecisionCost()
+            if params.cost_priors_sha != sr_v4.cost_priors_sha256(dc):
+                return None
+            quote = I.decision_quote(self.bars(), decision)
+            row = pd.DataFrame({"side": [float(rec["side"])], "stop_dist": [float(rec["stop_dist"])],
+                                "spread_dec_usd": [quote.spread_usd], "price_dec": [quote.mid],
+                                "dtb3_pct": [rate.rate_pct], "max_hold_s": [float(rec["max_hold_s"])],
+                                "decision_utc": [decision]})
+            got = float(sr_v4.live_cost_x(row, night_share=params.night_share_v0, slip_ub95_usd=slip.per_leg_usd,
+                                          dc=dc)[0])
+        except (I.InputStale, ValueError):
+            return None
+        return got if math.isfinite(got) and got >= 0 else None
+
+    def __call__(self, rec: Mapping[str, Any]) -> tuple[bool | None, bool, str | None]:
+        g = self.ghat(rec)
+        if g is None:
+            self.counts["no_vector"] += 1
+            return None, False, "vector"
+        c = self.cost(rec)
+        if c is None:
+            self.counts["no_cost"] += 1
+            return None, False, "cost"
+        self.counts["scored"] += 1
+        return g - c > 0.0, True, None
 
 
 def run(db: Database, *, today: str, account: str = ACCOUNT, arm: str = ARM, broker: str = BROKER,
@@ -451,7 +610,10 @@ def run(db: Database, *, today: str, account: str = ACCOUNT, arm: str = ARM, bro
     version, activation_ns = v
     rows = read_rows(db, account=account, arm=arm, model_version=version, activation_ns=activation_ns,
                      offline=offline)
-    return advance(db, rows, account=account, arm=arm, model_version=version, today=today) | {"status": "ok"}
+    out = advance(db, rows, account=account, arm=arm, model_version=version, today=today) | {"status": "ok"}
+    if isinstance(offline, OfflineScorer):
+        out["offline"] = dict(offline.counts)
+    return out
 
 
 # ---------------------------------------------------------------------------------------------- simulations (tests)
@@ -535,6 +697,7 @@ def clopper_pearson_upper(k: int, n: int, level: float = 0.95) -> float:
     return 1.0 if k >= n else float(beta.ppf(1.0 - (1.0 - level) / 2.0, k + 1, n - k))
 
 
-__all__ = ["ACCOUNT", "ALPHA", "ARM", "CLIP_R", "Day", "ENVELOPE_DAYS", "ENVELOPE_RATE", "FIRE", "FIRE_THRESHOLD", "LAMBDA_CAP", "Ready", "Row", "State", "advance",
+__all__ = ["OfflineScorer", "UNRESOLVED_TIMEOUT_DAYS", "VOID_TIMEOUT", "session_days_between", "timed_out",
+           "ACCOUNT", "ALPHA", "ARM", "CLIP_R", "Day", "ENVELOPE_DAYS", "ENVELOPE_RATE", "FIRE", "FIRE_THRESHOLD", "LAMBDA_CAP", "Ready", "Row", "State", "advance",
            "d_value", "ensure_tables", "lam_of", "load_state", "psi_e", "read_rows", "ready_days", "recorded_keep",
            "run", "run_paths", "run_rows", "simulate", "synthetic_d", "clopper_pearson_upper", "step", "suspended", "v0_version"]

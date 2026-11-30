@@ -126,9 +126,9 @@ def test_health_warns_while_out_of_envelope_and_the_job_is_scheduled(tmp_path):
     from goldbot.config import load_settings
     from goldbot.ops import jobs
     from goldbot.ops.checks.sr_v4_harm import check_sr_v4_harm
-    ctx: Any = SimpleNamespace(state_dir=tmp_path)
+    ctx: Any = SimpleNamespace(state_dir=tmp_path, now=pd.Timestamp("2026-12-04 12:00", tz="UTC"))
     db = _db(tmp_path)
-    assert check_sr_v4_harm(ctx) is None                  # nothing entered yet
+    assert check_sr_v4_harm(ctx) is None                  # the watch has never run
     for d in _days(3):
         _cands(db, d, [(False, -1.0)] * 25)
     H.run(db, today="2027-12-31")
@@ -153,10 +153,10 @@ def test_health_warns_above_10pct_no_vector_over_20_days(tmp_path, no_vector_per
     assert out["n_no_vector"] == 25 * no_vector_per_day
     with db.connection() as conn:
         assert {r[0] for r in conn.execute("SELECT n_no_vector FROM sr_v4_harm_days")} == {no_vector_per_day}
-    ctx: Any = SimpleNamespace(state_dir=tmp_path)
+    ctx: Any = SimpleNamespace(state_dir=tmp_path, now=pd.Timestamp("2027-12-31 12:00", tz="UTC"))
     c = check_sr_v4_harm(ctx)
     assert c is not None and (c.status == "warn") is warns
-    assert ("no-vector share" in c.reason) is warns
+    assert ("unscored (no-vector + no-cost) share" in c.reason) is warns
 
 
 def test_a_new_breach_episode_writes_a_new_row(tmp_path):
@@ -212,7 +212,7 @@ def _days(n_days: int, start: str = "2026-12-01") -> list[str]:
 
 
 def _offline_keep(rec):
-    return False, True                    # v0 keeps ~0 (expected effect, rev 7): every candidate dropped, flagged
+    return False, True, None              # v0 keeps ~0 (expected effect, rev 7): every candidate dropped, flagged
 
 
 def test_suspends_but_v0_keeps_scoring(tmp_path):
@@ -278,13 +278,14 @@ def test_late_label_day_waits(tmp_path):
     _cands(db, d1, [(None, 1.0)] * 3)
     _cands(db, d2, [(None, 1.0), (None, None)])
     _cands(db, d3, [(None, 1.0)] * 2)
-    out = H.run(db, today="2027-12-31", offline=_offline_keep)
+    today = "2026-12-04"                              # inside the unresolved timeout (code review M1)
+    out = H.run(db, today=today, offline=_offline_keep)
     assert out["entered"] == [d1] and out["waiting"] == d2 and out["n_unresolved"] == 1
     with db.write() as conn:
         cid = f"RBR15:15m:{d2}:1"
         at = conn.execute("SELECT decision_ns FROM exploration_obs WHERE candidate_id = ?", (cid,)).fetchone()[0]
         _label(conn, cid, at, -0.5)
-    out = H.run(db, today="2027-12-31", offline=_offline_keep)
+    out = H.run(db, today=today, offline=_offline_keep)
     assert out["entered"] == [d2, d3] and out["waiting"] is None
 
 
@@ -398,3 +399,153 @@ def test_recorded_keep_is_the_cost_margin():
 def test_d_clips_at_10R():
     assert H.d_value(False, 25.0) == -10.0 and H.d_value(False, -1.2) == pytest.approx(1.2)
     assert H.d_value(True, 3.0) == 0.0
+
+
+# ---------------------------------------------------------------------------------------------- round 1 review
+def _decided(db, day: str, i: int, *, outcome: str, ghat: float | None, cost: float | None, net: float | None,
+             features: str | None = None) -> str:
+    """One candidate with a decision row of `outcome` carrying the recorded ĝ and cost(x)."""
+    t0 = pd.Timestamp(day, tz="UTC") + pd.Timedelta(hours=1, minutes=7)     # its own decision bar
+    cid = f"RBR15:15m:{day}:d{i}"
+    at = int((t0 + i * pd.Timedelta(minutes=15)).value)
+    with db.write() as conn:
+        conn.execute("INSERT INTO exploration_obs (candidate_id, account_id, arm_id, family, style, tf, side, "
+                     "is_control, decision_ns, session_day, taken, recorded_ns, features) VALUES (?, 'icm-probe', "
+                     "'RBR15', 'rb', 'intraday', '15m', 1, 0, ?, ?, 0, 0, ?)", (cid, at, day, features))
+        conn.execute("INSERT INTO sr_v4_gate_decisions (candidate_id, account, arm, model_version, decision_ns, "
+                     "outcome, reason, ghat, cost_x, keep, propensity, written_ns) "
+                     "VALUES (?, 'icm-probe', 'RBR15', ?, ?, ?, ?, ?, ?, 0, 0, 0)",
+                     (cid, V0, at, outcome, "no_slip" if outcome == "stale" else None, ghat, cost))
+        if net is not None:
+            _label(conn, cid, at, net)
+    return cid
+
+
+def test_a_stale_row_with_a_vector_counts_stale_and_no_cost_never_no_vector(tmp_path):
+    """Quant R1 (c): a no_slip refusal recorded ĝ but no cost: n_stale and n_no_cost, never n_no_vector."""
+    db = _db(tmp_path)
+    [d1] = _days(1)
+    _decided(db, d1, 0, outcome="stale", ghat=0.5, cost=None, net=2.0)
+    _cands(db, d1, [(False, -1.0)])
+    out = H.run(db, today="2027-12-31")
+    assert out["entered"] == [d1] and out["t"] == 1
+    assert (out["n_stale"], out["n_no_cost"], out["n_no_vector"]) == (1, 1, 0)
+    with db.connection() as conn:
+        assert conn.execute("SELECT n_stale, n_no_cost, n_no_vector, n_recomputed FROM sr_v4_harm_days"
+                            ).fetchone() == (1, 1, 0, 0)
+
+
+@pytest.mark.parametrize(("ghat", "cost", "d"), [(0.5, 0.1, 0.0), (-0.5, -5.0, 0.0), (0.1, 0.5, -2.0)],
+                         ids=["kept", "cost_negative", "dropped"])
+def test_a_stale_row_with_recorded_ghat_and_cost_steps_on_v0s_own_decision(tmp_path, ghat, cost, d):
+    """Quant R1 (c): keep = ĝ − cost > 0 on the recorded numbers (cost_negative included), not recomputed."""
+    db = _db(tmp_path)
+    [d1] = _days(1)
+    _decided(db, d1, 0, outcome="stale", ghat=ghat, cost=cost, net=2.0)
+    out = H.run(db, today="2027-12-31")
+    assert out["t"] == 1 and out["n_stale"] == 1 and out["n_recomputed"] == 0 and out["n_no_cost"] == 0
+    with db.connection() as conn:
+        assert conn.execute("SELECT d_sum FROM sr_v4_harm_days").fetchone()[0] == d
+
+
+def test_an_unlabelled_candidate_is_voided_three_session_days_after_its_horizon_and_its_day_enters(tmp_path):
+    """Code review M1 (~/tmp/srv4rev/exp3.py): one label the labeller never writes held every later day forever."""
+    db = _db(tmp_path)
+    days = _days(6)                                       # Tue 12-01 .. Tue 12-08
+    _cands(db, days[0], [(False, None), (False, -1.0)])
+    for d in days[1:]:
+        _cands(db, d, [(False, -1.0)])
+    held = H.run(db, today="2026-12-04")                  # Wed, Thu after Tue's horizon: 2 session days
+    assert held["entered"] == [] and held["waiting"] == days[0] and held["n_unresolved"] == 1
+    out = H.run(db, today="2026-12-07")                   # Wed, Thu, Fri: 3 -> void, the days enter in order
+    assert out["entered"] == days[:4] and out["n_timeout"] == 1 and out["waiting"] is None
+    with db.connection() as conn:
+        row = conn.execute("SELECT n_rows, n, n_excluded, n_timeout FROM sr_v4_harm_days WHERE session_day = ?",
+                           (days[0],)).fetchone()
+    assert row == (2, 1, 1, 1)                             # counted void, never stepped
+
+
+def test_the_timeout_runs_from_the_horizon_not_the_decision():
+    r = H.Row("a", "2026-12-01", 0, keep=False, net_r=None, horizon_day="2026-12-03")
+    assert not H.timed_out(r, "2026-12-07") and H.timed_out(r, "2026-12-09")
+    assert not H.timed_out(H.Row("b", "2026-12-01", 0, keep=False, net_r=1.0, horizon_day="2026-12-01"), "2027-01-01")
+    assert H.session_days_between("2026-12-04", "2026-12-08") == 1          # Fri -> Tue: Monday only
+
+
+def _check(tmp_path, now: str):
+    from types import SimpleNamespace
+
+    from goldbot.ops.checks.sr_v4_harm import check_sr_v4_harm
+    ctx: Any = SimpleNamespace(state_dir=tmp_path, now=pd.Timestamp(now, tz="UTC"))
+    return check_sr_v4_harm(ctx)
+
+
+def test_health_warns_when_the_oldest_waiting_day_is_more_than_two_session_days_behind(tmp_path):
+    db = _db(tmp_path)
+    d1, d2 = _days(2)
+    _cands(db, d1, [(False, None)])
+    _cands(db, d2, [(False, -1.0)])
+    H.run(db, today="2026-12-03")
+    ok = _check(tmp_path, "2026-12-03 12:00")                # waiting 12-01, 2 session days behind
+    assert ok is not None and ok.status == "ok"
+    late = _check(tmp_path, "2026-12-04 12:00")              # 3 behind
+    assert late is not None and late.status == "warn" and "still waiting to enter" in late.reason
+
+
+def test_health_warns_when_no_day_has_entered_two_session_days_after_activation(tmp_path):
+    db = _db(tmp_path)                                       # v0 active from 2026-12-01, no candidate yet
+    H.run(db, today="2026-12-02")
+    ok = _check(tmp_path, "2026-12-02 12:00")
+    assert ok is not None and ok.status == "ok" and "no day entered" in ok.reason
+    late = _check(tmp_path, "2026-12-04 12:00")
+    assert late is not None and late.status == "warn" and "entered no day" in late.reason
+
+
+def test_health_reports_the_four_shares_and_warns_above_10pct_stale(tmp_path):
+    db = _db(tmp_path)
+    for d in _days(20):
+        _cands(db, d, [(False, -1.0)] * 8)
+        _decided(db, d, 0, outcome="stale", ghat=0.5, cost=0.1, net=-1.0)
+        _decided(db, d, 1, outcome="stale", ghat=0.5, cost=0.1, net=-1.0)
+    H.run(db, today="2027-12-31")
+    c = _check(tmp_path, "2027-12-31 12:00")
+    assert c is not None and c.status == "warn" and "fail-closed (stale) share 40/200 = 20.0%" in c.reason
+    assert "stale 40/200 = 20.0%, recomputed 0/200 = 0.0%, no cost 0/200 = 0.0%, no vector 0/200 = 0.0%" in c.reason
+
+
+def _job_ctx(tmp_path):
+    from types import SimpleNamespace
+    return SimpleNamespace(state_dir=tmp_path, clock=lambda: pd.Timestamp("2027-12-31 00:20", tz="UTC"), accounts=[],
+                           store=None)
+
+
+def test_the_job_scores_unpriced_candidates_with_the_offline_scorer(tmp_path, monkeypatch):
+    """Code review M2: the daily job builds v0's OfflineScorer (backlog 284) and hands it to the watch."""
+    from goldbot.ops import jobs
+    db = _db(tmp_path)
+    for d in _days(2):
+        _cands(db, d, [(None, 2.0)] * 3)
+    seen: dict[str, Any] = {}
+
+    def for_v0(db: Any, *, model_version: str, broker: str, minutes: Any) -> Any:
+        seen.update(model_version=model_version, broker=broker)
+        return _offline_keep
+    monkeypatch.setattr(H.OfflineScorer, "for_v0", for_v0)
+    out = jobs.sr_v4_harm(_job_ctx(tmp_path), pd.Timestamp("2027-12-31 00:20", tz="UTC"))
+    assert seen == {"model_version": V0, "broker": "icm"}
+    assert out["status"] == "ok" and out["t"] == 6 and out["n_recomputed"] == 6 and "offline_error" not in out
+
+
+def test_the_job_runs_unscored_and_says_why_when_v0_cannot_be_loaded(tmp_path):
+    from goldbot.ops import jobs
+    db = _db(tmp_path)                                    # v0's model '{}' fails the provenance check
+    _cands(db, _days(1)[0], [(None, 2.0)])
+    out = jobs.sr_v4_harm(_job_ctx(tmp_path), pd.Timestamp("2027-12-31 00:20", tz="UTC"))
+    assert out["status"] == "ok" and out["offline_error"] and out["n_no_vector"] == 1 and out["t"] == 0
+
+
+@pytest.mark.parametrize(("delta", "keep"), [(0.0, False), (1e-12, True), (-1e-12, False)])
+def test_the_offline_keep_refuses_at_a_zero_margin_and_keeps_above_it(delta, keep):
+    db: Any = None
+    scorer = H.OfflineScorer(db, model=None, model_version=V0, broker="icm", minutes=lambda: None)
+    assert scorer({"ghat": 0.3 + delta, "cost_x": 0.3, "decision_ns": 0}) == (keep, True, None)
