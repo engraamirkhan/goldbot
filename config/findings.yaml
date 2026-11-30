@@ -162,7 +162,7 @@ findings:
     severity: high
     due: 2026-11-27
     source: audit 2026-11-20 plan 3, research s.6
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-11-20, evidence: "TPC-1 (docs/research/prereg-2026-11-20-trend-pool-confirm.md): pre-registered pooled gold 1h/4h trend confirm against a drift-matched twin with a power gate; power 0.33 < 0.80 so not run (K +0); its 2018-25 excess over the drift control is -0.005 R (SE 0.031): the out-of-sample gross is gold drift, not timing. Line closed. Same day MIM-1 explore FAIL (trial 3446)"}}
 
   - id: RES-DISCOVERY-RULING
     title: Quant ruling on discovery running before its start condition, before the wet night's output is used
