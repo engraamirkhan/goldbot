@@ -1074,6 +1074,7 @@ AUX: tuple[Migration, ...] = (
         # quant H3(c): the trainer's replay targets, one per candidate, version, variant and size f
         """CREATE TABLE IF NOT EXISTS policy_replay_targets (
                candidate_id TEXT NOT NULL,
+               event_key TEXT NOT NULL,
                reward_version TEXT NOT NULL,
                variant_id TEXT NOT NULL,
                account_id TEXT NOT NULL,
@@ -1089,7 +1090,8 @@ AUX: tuple[Migration, ...] = (
                decision_ns INTEGER NOT NULL,
                written_ns INTEGER NOT NULL
            ) STRICT""",
-        "CREATE UNIQUE INDEX IF NOT EXISTS policy_replay_targets_key ON policy_replay_targets(candidate_id, "
+        # quant F1: one target per (event, variant, f): the event is the broker's signal, whatever account recorded it
+        "CREATE UNIQUE INDEX IF NOT EXISTS policy_replay_targets_key ON policy_replay_targets(event_key, "
         "reward_version, variant_id, size_f)",
         # quant R1: the rl-v1 decision log, one row per (candidate, variant): the variant's served action where it
         # serves, otherwise its shadow-sampled one (explore draws included); a skip is f 0. Written by the rl-v1
@@ -1097,23 +1099,44 @@ AUX: tuple[Migration, ...] = (
         """CREATE TABLE IF NOT EXISTS rl_decisions (
                candidate_id TEXT NOT NULL,
                variant_id TEXT NOT NULL,
+               event_key TEXT NOT NULL,
                account_id TEXT NOT NULL,
                broker TEXT NOT NULL,
                arm_id TEXT NOT NULL,
                base_arm_id TEXT NOT NULL,
+               side INTEGER NOT NULL CHECK (side IN (-1, 1)),
+               decision_close_ns INTEGER NOT NULL,
                action TEXT NOT NULL CHECK (action IN ('skip', 'take')),
                f_a REAL NOT NULL CHECK (f_a IN (0, 0.25, 0.5, 1) AND (action = 'skip') = (f_a = 0)),
                served INTEGER NOT NULL CHECK (served IN (0, 1)),
                explore INTEGER NOT NULL CHECK (explore IN (0, 1)),
-               mu REAL,
+               mu REAL NOT NULL CHECK (mu >= 0 AND mu <= 1),
                d_cap REAL CHECK (d_cap IS NULL OR d_cap >= 0),
                min_lot REAL CHECK (min_lot IS NULL OR min_lot > 0),
                lot_cap REAL CHECK (lot_cap IS NULL OR lot_cap > 0),
+               -- quant F2 (card section 3): p_TS over (skip, 0.25, 0.5, 1), the floor, the explore draw, the posterior
+               p_ts_skip REAL NOT NULL CHECK (p_ts_skip BETWEEN 0 AND 1),
+               p_ts_f025 REAL NOT NULL CHECK (p_ts_f025 BETWEEN 0 AND 1),
+               p_ts_f050 REAL NOT NULL CHECK (p_ts_f050 BETWEEN 0 AND 1),
+               p_ts_f100 REAL NOT NULL CHECK (p_ts_f100 BETWEEN 0 AND 1),
+               epsilon REAL NOT NULL CHECK (epsilon BETWEEN 0 AND 1),
+               explore_u REAL NOT NULL CHECK (explore_u >= 0 AND explore_u < 1),
+               posterior_sha TEXT NOT NULL CHECK (length(posterior_sha) > 0),
+               gate TEXT CHECK (gate IS NULL OR gate LIKE 'rl_gate:%'),
                decided_ns INTEGER NOT NULL,
                written_ns INTEGER NOT NULL,
-               PRIMARY KEY (candidate_id, variant_id)
+               PRIMARY KEY (candidate_id, variant_id),
+               CHECK (abs(p_ts_skip + p_ts_f025 + p_ts_f050 + p_ts_f100 - 1) <= 1e-9),
+               -- mu is the logged action's (1 - eps) p_TS(a) + [take] eps / 3; a fail-closed (gate) decision is a skip
+               -- at mu 1, and a gated take has propensity 0
+               CHECK ((gate IS NULL AND abs(mu - ((1 - epsilon) * (CASE f_a WHEN 0 THEN p_ts_skip WHEN 0.25 THEN
+                          p_ts_f025 WHEN 0.5 THEN p_ts_f050 ELSE p_ts_f100 END)
+                          + (CASE WHEN action = 'take' THEN epsilon / 3.0 ELSE 0 END))) <= 1e-9)
+                      OR (gate IS NOT NULL AND ((action = 'take' AND mu = 0)
+                                                OR (action = 'skip' AND mu = 1 AND p_ts_skip = 1))))
            ) STRICT""",
         "CREATE INDEX IF NOT EXISTS rl_decisions_variant ON rl_decisions(broker, variant_id, decided_ns)",
+        "CREATE INDEX IF NOT EXISTS rl_decisions_event ON rl_decisions(broker, variant_id, event_key)",
         "CREATE INDEX IF NOT EXISTS policy_replay_targets_broker ON policy_replay_targets(broker, reward_version, "
         "decision_ns)",
         *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}

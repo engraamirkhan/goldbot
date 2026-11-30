@@ -63,10 +63,19 @@ no c_cap in a target.
 The decision log `rl_decisions` (aux migration 47, append-only, one row per (candidate, variant)) is the contract the
 rl-v1 decision code writes (`record_decision`) and these readers read.
 
+Events (quant F1): a candidate id hashes the account (`exploration.make_order_id`), so one signal of a broker is one
+candidate per account. Every replay reader works on the EVENT, `event_key` = sha1 of (broker, base arm, decision close
+per `long_bars.origin`, side): the candidate-claim key without the account. One decision per (event, variant) is on
+P_v and one target per (event, variant, f) is written: the serving account's row where the variant serves on that
+broker (a `served` decision there), else the row of the lowest account id. The event's label, mask and logged
+feasibility are that row's (an r2 label is the same on every account of a broker:
+`test_r2_label_identical_across_accounts_of_one_broker`).
+
 Isolation: research only. Nothing here sends, sizes, gates or exits an order, and no engine decision reads the table.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -78,7 +87,7 @@ import pandas as pd
 from pydantic import Field, model_validator
 
 from goldbot.base import FrozenRecord, UtcTimestamp
-from goldbot.data.timeutil import risk_day
+from goldbot.data.timeutil import epoch_ns, risk_day
 from goldbot.db.connection import Database, now_ns
 from goldbot.labels.triple_barrier import SwapSpec, rollover_nights
 from goldbot.research.exploration_data import REPLAY_V2, read_obs
@@ -96,6 +105,9 @@ C_CAP = 0.02                    # c_cap, R charged for proposing what a cap or t
 # the server clock a hold's rollovers are counted on when the broker's SwapSpec is not given (SwapSpec's own default:
 # ICM and Vantage run NY+7, Athens time); only to tell "crossed no midnight" (swap 0, nothing missing) from "held over"
 DEFAULT_SERVER_TZ = SwapSpec.model_fields["server_tz"].default
+# the engine's Friday cut (EngineConfig.weekend_cut; no account can change it): the weekend masks read it on each
+# account's own server clock (`account_clocks`: every rl-v1 account runs NY+7, not DEFAULT_SERVER_TZ)
+WEEKEND_CUT = "21:30"
 DD_FREE_R = 1.0                 # the day's drawdown up to 1 R is not penalised (H3(b); 1 R = 1 % of balance, ADR 0106)
 ON_POLICY_F = 1.0               # an exploration trade's size fraction: the arm's own lot, all of it
 REPLAY_SIZES: tuple[float, ...] = (0.25, 0.5, 1.0)     # the sizes a replay target is written at (H3(c))
@@ -194,11 +206,24 @@ class RlDecision(FrozenRecord):
     broker: str
     arm_id: str
     base_arm_id: str
+    side: Literal[-1, 1]
+    decision_close_utc: UtcTimestamp        # the candidate's decision close (`long_bars.origin`): the event's clock
     action: Literal["skip", "take"]
     f_a: float
     served: bool
     explore: bool
-    mu: float | None = None
+    # quant F2, card section 3: the full propensity record, logged before any send. p_TS over (skip, 0.25, 0.5, 1)
+    # sums to 1; mu is the logged action's mu(a | x) = (1 - eps) p_TS(a) + [take] eps / 3; a fail-closed decision
+    # (`gate`, an rl_gate:* reason) is a skip with p_TS(skip) 1 and mu 1, every take's propensity 0
+    p_ts_skip: float = Field(ge=0, le=1, allow_inf_nan=False)
+    p_ts_f025: float = Field(ge=0, le=1, allow_inf_nan=False)
+    p_ts_f050: float = Field(ge=0, le=1, allow_inf_nan=False)
+    p_ts_f100: float = Field(ge=0, le=1, allow_inf_nan=False)
+    epsilon: float = Field(ge=0, le=1, allow_inf_nan=False)
+    explore_u: float = Field(ge=0, lt=1, allow_inf_nan=False)
+    posterior_sha: str = Field(min_length=1)
+    mu: float = Field(ge=0, le=1, allow_inf_nan=False)
+    gate: str | None = Field(None, pattern=r"^rl_gate:")
     decided_utc: UtcTimestamp
     # quant R2: the candidate's feasibility as the decision saw it (None: not known): `RiskGate.max_stop_distance`
     # (the minimum-lot arithmetic at the account's risk, USD/oz), the instrument's minimum lot and the section 7c lot
@@ -212,7 +237,40 @@ class RlDecision(FrozenRecord):
             raise ValueError(f"f_a {self.f_a} is not 0 or one of {REPLAY_SIZES}")
         if (self.action == "skip") != (self.f_a == 0.0):
             raise ValueError("a skip is f 0 and a take has f > 0")
+        p_ts = (self.p_ts_skip, self.p_ts_f025, self.p_ts_f050, self.p_ts_f100)
+        if abs(sum(p_ts) - 1.0) > MU_TOL:
+            raise ValueError(f"p_TS {p_ts} does not sum to 1")
+        if self.gate is not None:
+            if self.action == "take" and self.mu != 0.0:
+                raise ValueError("a fail-closed (rl_gate) take has propensity 0")
+            if self.action == "skip" and (self.mu != 1.0 or self.p_ts_skip != 1.0):
+                raise ValueError("a fail-closed (rl_gate) decision is a skip with p_TS(skip) 1 and mu 1")
+        elif abs(self.mu - mu_of(self.f_a, p_ts, self.epsilon)) > MU_TOL:
+            raise ValueError(f"mu {self.mu} is not (1 - eps) p_TS(a) + [take] eps / 3")
         return self
+
+
+MU_TOL = 1e-9
+_P_COLUMN: dict[float, int] = {0.0: 0, 0.25: 1, 0.5: 2, 1.0: 3}
+
+
+def mu_of(f_a: float, p_ts: Sequence[float], epsilon: float) -> float:
+    """Card section 3: the logged propensity of action f_a (0: skip) from p_TS over (skip, 0.25, 0.5, 1) and the
+    exploration floor: (1 - eps) p_TS(a) + eps / 3 for a take size, (1 - eps) p_TS(skip) for skip."""
+    return (1.0 - epsilon) * float(p_ts[_P_COLUMN[float(f_a)]]) + (epsilon / 3.0 if f_a > 0 else 0.0)
+
+
+def take_propensities(d: RlDecision) -> dict[float, float]:
+    """Every take size's mu(a | x) under the decision's policy: 0 for each on a fail-closed (`gate`) decision."""
+    p_ts = (d.p_ts_skip, d.p_ts_f025, d.p_ts_f050, d.p_ts_f100)
+    return {f: 0.0 if d.gate is not None else mu_of(f, p_ts, d.epsilon) for f in REPLAY_SIZES}
+
+
+def event_key(broker: str, base_arm: str, decision_close: pd.Timestamp, side: int) -> str:
+    """Quant F1: one broker signal whatever account recorded it: sha1 of (broker, base arm, decision close in epoch
+    ns, side), the candidate-claim key (`exit_policy.candidate_key`) without the account."""
+    ns = int(epoch_ns(pd.DatetimeIndex([pd.Timestamp(decision_close)]))[0])
+    return hashlib.sha1(f"{broker}|{base_arm}|{ns}|{int(side)}".encode()).hexdigest()
 
 
 class PolicyReward(FrozenRecord):
@@ -402,25 +460,32 @@ def load_arm_facts() -> dict[str, ArmFacts]:
     return out
 
 
-def _engine_defaults() -> tuple[str, str]:
-    """The engine's server clock and Friday cut defaults (EngineConfig)."""
-    from goldbot.engine.runner import EngineConfig
-    return EngineConfig.model_fields["server_tz"].default, EngineConfig.model_fields["weekend_cut"].default
+def account_clocks() -> dict[str, str]:
+    """Each account's server clock (config/accounts.yaml `server_tz`; NY+7 on every rl-v1 account). Empty when the
+    file cannot be read (logged): the masks then read DEFAULT_SERVER_TZ."""
+    from goldbot.ops.accounts import load_accounts
+    try:
+        return {a: acc.server_tz for a, acc in load_accounts(logins=False).items()}
+    except (OSError, ValueError) as exc:
+        log.warning("accounts unreadable (%s): masks read the default server clock %s", type(exc).__name__,
+                    DEFAULT_SERVER_TZ)
+        return {}
 
 
 def time_mask(*, arm_id: str, decision_utc: pd.Timestamp, max_hold_s: int, broker: str,
-              facts: ArmFacts | None) -> tuple[str | None, bool]:
+              facts: ArmFacts | None, server_tz: str = DEFAULT_SERVER_TZ) -> tuple[str | None, bool]:
     """Quant R3: (the time or broker mask the row shows, whether the arm-dependent refusals could be read). The
     engine's own static refusals (`entry_refusals.REFUSALS` named in STATIC: window_0207, f1_pit, asia_5m,
     learning_icm_only) run on the decision time and broker; then the market weekend (server Friday from the cut to
-    Monday) and a hold that reaches the Friday cut (`exploration.crosses_friday`), both on the engine's defaults."""
+    Monday) and a hold that reaches the Friday cut (`exploration.crosses_friday`), both on the account's server clock
+    (`server_tz`) and the engine's cut (WEEKEND_CUT)."""
     from types import SimpleNamespace
 
     from goldbot.data.timeutil import server_wall
     from goldbot.engine import entry_refusals
     from goldbot.engine.exploration import crosses_friday
     at = pd.Timestamp(decision_utc)
-    server_tz, cut = _engine_defaults()
+    cut = WEEKEND_CUT
     if facts is not None:
         eng: Any = SimpleNamespace(cfg=SimpleNamespace(weekend_window=None, broker_name=broker))
         arm: Any = SimpleNamespace(arm_id=arm_id, tf=facts.tf, instrument=facts.instrument,
@@ -449,15 +514,16 @@ class Mask(FrozenRecord):
 
 
 def mask_of(o: Mapping[Any, Any], logged: Mapping[str, Logged], *, facts: Mapping[str, ArmFacts],
-            broker: str) -> Mask:
+            broker: str, clocks: Mapping[str, str] | None = None) -> Mask:
     """Quant R2/R3: the row decides, whatever was decided: its time and broker mask (`time_mask`), then its stop
     against the logged d_cap and the section 7c lot (`feasibility_mask`). The block reason is the cross-check: a take
     on an infeasible row, or a mask reason the row can read and does not show, is `mask_mismatch` (the latter left
     unscored); a mask reason the row cannot read (no logged d_cap: `feasibility_unlogged`; an arm without facts:
     `arm_facts_unknown`) decides alone."""
     cid, arm, taken = str(o["candidate_id"]), str(o["arm_id"]), bool(o["taken"])
+    tz = (clocks or {}).get(str(o.get("account_id", ""))) or DEFAULT_SERVER_TZ   # the account's own server clock
     timed, readable = time_mask(arm_id=arm, decision_utc=pd.Timestamp(o["decision_utc"]),
-                                max_hold_s=int(o["max_hold_s"]), broker=broker, facts=facts.get(arm))
+                                max_hold_s=int(o["max_hold_s"]), broker=broker, facts=facts.get(arm), server_tz=tz)
     d_cap, min_lot, lot_cap = logged.get(cid, (None, None, None))
     row = timed or (None if d_cap is None else feasibility_mask(stop_dist=float(o["stop_dist"]), d_cap=d_cap,
                                                                  min_lot=min_lot, lot_cap=lot_cap))
@@ -494,7 +560,8 @@ class FillNet(FrozenRecord):
     flags: tuple[str, ...] = ()
 
 
-def _paid_swap_per_oz(rec: ExplorationRecord, oz: float, swap_spec: SwapSpec | None) -> tuple[float | None, list[str]]:
+def _paid_swap_per_oz(rec: ExplorationRecord, oz: float, swap_spec: SwapSpec | None,
+                      server_tz: str | None = None) -> tuple[float | None, list[str]]:
     """USD per oz of swap paid (never credited): the broker's booked swap; else 0 when the hold crossed no server
     midnight (no swap is owed, so nothing is missing: quant L4), counted on the spec's server clock or
     DEFAULT_SERVER_TZ, weekend midnights included; else imputed from the broker's rate per rollover held (flagged
@@ -505,7 +572,7 @@ def _paid_swap_per_oz(rec: ExplorationRecord, oz: float, swap_spec: SwapSpec | N
     if rec.exit_utc is None:
         return None, ["swap_missing"]
     entry, exit_ = pd.DatetimeIndex([rec.sent_utc]), pd.DatetimeIndex([rec.exit_utc])
-    tz = swap_spec.server_tz if swap_spec is not None else DEFAULT_SERVER_TZ
+    tz = swap_spec.server_tz if swap_spec is not None else server_tz or DEFAULT_SERVER_TZ
     if int(rollover_nights(entry, exit_, tz, 0, seven_night=True)[0]) == 0:
         return 0.0, []
     if swap_spec is None:
@@ -516,7 +583,8 @@ def _paid_swap_per_oz(rec: ExplorationRecord, oz: float, swap_spec: SwapSpec | N
     return max(0.0, -rate) * nights, ["swap_missing", "swap_imputed"]
 
 
-def label_fill_r_v2(rec: ExplorationRecord, *, side: int, stop_dist: float, swap_spec: SwapSpec | None) -> FillNet:
+def label_fill_r_v2(rec: ExplorationRecord, *, side: int, stop_dist: float, swap_spec: SwapSpec | None,
+                    server_tz: str | None = None) -> FillNet:
     """The fill label v2 (quant review M2): `exploration_obs.label_fill_r`'s net R (fill prices, less commission and
     paid swap per oz at the row's fx and contract size), but a missing cost is never read as 0. A missing commission,
     fx or contract size, or an unreadable fill, is None (flagged); a swap the deals did not book is imputed from the
@@ -532,7 +600,7 @@ def label_fill_r_v2(rec: ExplorationRecord, *, side: int, stop_dist: float, swap
     oz = rec.lots * contract
     fill_r = side * (float(rec.exit_price) - float(rec.fill_price)) / float(stop_dist)
     comm_r = float(rec.commission) / (oz * float(rec.fx_acct_per_usd)) / float(stop_dist)
-    swap, flags = _paid_swap_per_oz(rec, oz, swap_spec)
+    swap, flags = _paid_swap_per_oz(rec, oz, swap_spec, server_tz)
     swap_r = None if swap is None else swap / float(stop_dist)
     return FillNet(net_r=None if swap_r is None else fill_r - comm_r - swap_r, fill_r=fill_r, commission_r=comm_r,
                    swap_r=swap_r, flags=tuple(flags))
@@ -609,7 +677,7 @@ def read_rewards(db: Database, *, broker: str, reward_version: str = REWARD_VERS
 
 def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties | None = None,
           swap_spec: SwapSpec | None = None, variant_id: str | None = None,
-          arm_facts: Mapping[str, ArmFacts] | None = None) -> int:
+          arm_facts: Mapping[str, ArmFacts] | None = None, clocks: Mapping[str, str] | None = None) -> int:
     """Score every unscored, unquarantined candidate of `broker` and append its reward; returns the rows written.
     A taken candidate waits for its closed ledger row and the end of its exit's UTC risk day (+ DAY_SETTLE: its
     drawdown is the whole day's); a skipped or refused one for its r2 counterfactual, at most LABEL_WAIT after its
@@ -628,10 +696,11 @@ def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties 
     rows: list[PolicyReward] = []
     logged = logged_feasibility(db, broker=broker)
     facts = load_arm_facts() if arm_facts is None else arm_facts
+    clock = account_clocks() if clocks is None else clocks
     masks: dict[str, Mask] = {}
     for o in obs.to_dict("records"):
         cid, account = str(o["candidate_id"]), str(o["account_id"])
-        masks[cid] = mk = mask_of(o, logged, facts=facts, broker=broker)
+        masks[cid] = mk = mask_of(o, logged, facts=facts, broker=broker, clocks=clock)
         action, flags = action_of(bool(o["taken"]), o.get("blocked_reason"), arm_id=str(o["arm_id"]))
         if action != "taken":
             action, flags = ("masked", mk.flags) if mk.reason is not None else \
@@ -642,7 +711,8 @@ def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties 
             rec = ledgers[account].get(cid)
             if rec is None or rec.exit_utc is None:
                 continue                                        # still open, or never filled: not scored yet
-            fn = label_fill_r_v2(rec, side=int(o["side"]), stop_dist=float(o["stop_dist"]), swap_spec=swap_spec)
+            fn = label_fill_r_v2(rec, side=int(o["side"]), stop_dist=float(o["stop_dist"]), swap_spec=swap_spec,
+                                 server_tz=clock.get(account))
             if cid in rl_f:                                     # the variant's RL row: on its day's path
                 days.setdefault(risk_day(pd.DatetimeIndex([rec.exit_utc]))[0], []).append((o, rec, fn))
             elif cid not in done:
@@ -708,7 +778,7 @@ def _row(o: Mapping[Any, Any], broker: str, variant_id: str | None, action: Acti
 
 
 # ------------------------------------------------------------------------------------------- replay targets (H3(c))
-_TARGET_COLS = ("candidate_id", "reward_version", "variant_id", "account_id", "broker", "size_f", "target", "net_r",
+_TARGET_COLS = ("candidate_id", "event_key", "reward_version", "variant_id", "account_id", "broker", "size_f", "target", "net_r",
                 "overshoot_r", "drawdown_r", "components", "risk_day", "label_exit_ns", "decision_ns", "written_ns")
 
 
@@ -724,38 +794,58 @@ def _replay_legs(db: Database, ids: Sequence[str]) -> dict[str, tuple[float, flo
     return out
 
 
-_DECISION_COLS = ("candidate_id", "variant_id", "account_id", "broker", "arm_id", "base_arm_id", "action", "f_a",
-                  "served", "explore", "mu", "d_cap", "min_lot", "lot_cap", "decided_ns", "written_ns")
+_DECISION_COLS = ("candidate_id", "variant_id", "event_key", "account_id", "broker", "arm_id", "base_arm_id", "side",
+                  "decision_close_ns", "action", "f_a", "served", "explore", "mu", "d_cap", "min_lot", "lot_cap",
+                  "p_ts_skip", "p_ts_f025", "p_ts_f050", "p_ts_f100", "epsilon", "explore_u", "posterior_sha", "gate",
+                  "decided_ns", "written_ns")
 
 
 def record_decision(db: Database, d: RlDecision) -> bool:
     """Append one variant's decision on a candidate; False when (candidate, variant) is already logged (the first
     record stands: a decision is never rewritten)."""
-    vals = (d.candidate_id, d.variant_id, d.account_id, d.broker, d.arm_id, d.base_arm_id, d.action, float(d.f_a),
-            int(d.served), int(d.explore), _finite(d.mu), d.d_cap, d.min_lot, d.lot_cap, int(d.decided_utc.value),
-            now_ns())
+    vals = (d.candidate_id, d.variant_id, event_key(d.broker, d.base_arm_id, d.decision_close_utc, d.side),
+            d.account_id, d.broker, d.arm_id, d.base_arm_id, int(d.side), int(d.decision_close_utc.value), d.action,
+            float(d.f_a), int(d.served), int(d.explore), float(d.mu), d.d_cap, d.min_lot, d.lot_cap,
+            d.p_ts_skip, d.p_ts_f025, d.p_ts_f050, d.p_ts_f100, d.epsilon, d.explore_u, d.posterior_sha, d.gate,
+            int(d.decided_utc.value), now_ns())
     with db.write() as conn:
         return conn.execute(f"INSERT OR IGNORE INTO rl_decisions ({', '.join(_DECISION_COLS)}) "
                             f"VALUES ({', '.join('?' * len(_DECISION_COLS))})", vals).rowcount == 1
 
 
-def variant_takes(db: Database, *, broker: str, variant_id: str,
-                  arms: Collection[str] | None = None) -> dict[str, float]:
-    """The variant's logged takes on `broker` (candidate id -> f_a), only its arms (`base_arm_id` in `arms`) when
-    given. Skips (f 0) are not takes."""
+def variant_events(db: Database, *, broker: str, variant_id: str) -> tuple[dict[str, Mapping[str, Any]], str | None]:
+    """Quant F1: the variant's one decision per event on `broker` (event key -> its row) and the account it serves on
+    there (an account with a `served` decision; None while it serves nowhere). The serving account's row wins an
+    event, else the lowest account id's."""
     with db.connection() as conn:
-        rows = conn.execute("SELECT candidate_id, base_arm_id, f_a FROM rl_decisions WHERE broker = ? AND "
-                            "variant_id = ? AND action = 'take'", (broker, variant_id)).fetchall()
-    return {str(c): float(f) for c, arm, f in rows if arms is None or str(arm) in arms}
+        conn.row_factory = _dict_row
+        rows = conn.execute("SELECT * FROM rl_decisions WHERE broker = ? AND variant_id = ? ORDER BY account_id",
+                            (broker, variant_id)).fetchall()
+    serving = min((str(r["account_id"]) for r in rows if r["served"]), default=None)
+    out: dict[str, Mapping[str, Any]] = {}
+    for r in rows:                                   # lowest account first: a later row replaces it only if serving
+        k = str(r["event_key"])
+        if k not in out or (str(r["account_id"]) == serving and str(out[k]["account_id"]) != serving):
+            out[k] = r
+    return out, serving
+
+
+def _dict_row(cursor: Any, row: tuple[Any, ...]) -> dict[str, Any]:
+    return {d[0]: v for d, v in zip(cursor.description, row, strict=True)}
+
+
+def obs_event(o: Mapping[Any, Any], broker: str) -> str:
+    """A candidate row's event key (its arm is the base arm of its family; `decision_utc` is its decision close)."""
+    return event_key(broker, str(o["arm_id"]), pd.Timestamp(o["decision_utc"]), int(o["side"]))
 
 
 def replay_drawdown_r(path: Sequence[tuple[pd.Timestamp, str, float]], candidate: tuple[pd.Timestamp, str, float]
                       ) -> float:
     """Quant R1: candidate i's share of the drawdown beyond 1 R of P_v(day) u {i at f}. `path` holds the variant's
-    resolved takes of i's day as (label exit, candidate id, f_logged x r2 net); `candidate` is i's own (exit, id,
-    f x r2 net), which replaces i's logged take when i is on the path."""
+    resolved takes of i's day as (label exit, event key, f_logged x r2 net); `candidate` is i's own (exit, event key,
+    f x r2 net), which replaces i's logged take when its event is on the path."""
     steps = sorted([p for p in path if p[1] != candidate[1]] + [candidate], key=lambda p: (p[0], p[1]))
-    return day_drawdown_shares([(cid, v) for _, cid, v in steps])[candidate[1]]
+    return day_drawdown_shares([(k, v) for _, k, v in steps])[candidate[1]]
 
 
 def day_settled(start: pd.Timestamp, now: pd.Timestamp,
@@ -770,46 +860,56 @@ def day_settled(start: pd.Timestamp, now: pd.Timestamp,
 
 def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestamp,
                  penalties: Penalties | None = None, arms: Collection[str] | None = None,
-                 arm_facts: Mapping[str, ArmFacts] | None = None) -> int:
-    """Append the replay targets of `variant_id` on `broker` (module docstring) for every resolved candidate of its
-    arms (`arms`, every arm when None) whose UTC risk day has settled; returns the rows written. A (candidate, size)
-    already written for this version and variant is left as it stands. Refuses a missing variant: a target's
+                 arm_facts: Mapping[str, ArmFacts] | None = None, clocks: Mapping[str, str] | None = None) -> int:
+    """Append the replay targets of `variant_id` on `broker` (module docstring): one per event of its arms (`arms`,
+    every arm when None) and size, once the event's UTC risk day has settled; returns the rows written. An (event,
+    size) already written for this version and variant is left as it stands. Refuses a missing variant: a target's
     drawdown is the variant's own."""
     if not variant_id:
         raise ValueError("score_replay needs the variant whose path the drawdown is measured on")
     pen = penalties or Penalties()
     every = read_obs(db, broker=broker, replay_version=REPLAY_V2)
-    obs = every[every["label_sim_r"].notna() & every["label_exit_utc"].notna()]
-    if obs.empty:
+    if every.empty:
         return 0
-    logged = logged_feasibility(db, broker=broker)
-    facts = load_arm_facts() if arm_facts is None else arm_facts
-    feasible = [mask_of(o, logged, facts=facts, broker=broker).reason is None for o in obs.to_dict("records")]
-    obs = obs[feasible]                                         # a masked action did not exist: no target
-    legs = _replay_legs(db, obs["candidate_id"].astype(str).tolist())
+    decided, serving = variant_events(db, broker=broker, variant_id=variant_id)
+    # one candidate row per event: the serving account's, else the lowest account id's
+    chosen: dict[str, Mapping[Any, Any]] = {}
+    for cand in sorted(every.to_dict("records"), key=lambda r: str(r["account_id"])):
+        k = obs_event(cand, broker)
+        if k not in chosen or (str(cand["account_id"]) == serving and str(chosen[k]["account_id"]) != serving):
+            chosen[k] = cand
+    resolved = {k: o for k, o in chosen.items() if pd.notna(o["label_sim_r"]) and pd.notna(o["label_exit_utc"])}
+    legs = _replay_legs(db, [str(o["candidate_id"]) for o in resolved.values()])
     with db.connection() as conn:
         done = {(str(r[0]), float(r[1])) for r in conn.execute(
-            "SELECT candidate_id, size_f FROM policy_replay_targets WHERE broker = ? AND reward_version = ? AND "
+            "SELECT event_key, size_f FROM policy_replay_targets WHERE broker = ? AND reward_version = ? AND "
             "variant_id = ?", (broker, REWARD_VERSION, variant_id))}
-    takes = variant_takes(db, broker=broker, variant_id=variant_id, arms=arms)
-    resolved = {str(o["candidate_id"]): o for o in obs.to_dict("records")}
-    # P_v by UTC risk day of the label exit: (exit, id, f_logged x net) of each resolved take
+    takes = {k: float(r["f_a"]) for k, r in decided.items()
+             if r["action"] == "take" and (arms is None or str(r["base_arm_id"]) in arms)}
+    # P_v by UTC risk day of the label exit: (exit, event, f_logged x net) of each resolved take
     by_day: dict[pd.Timestamp, list[tuple[pd.Timestamp, str, float]]] = {}
-    for cid, f_logged in takes.items():
-        if (m := resolved.get(cid)) is not None:
+    for k, f_logged in takes.items():
+        if (m := resolved.get(k)) is not None:
             at = pd.Timestamp(m["label_exit_utc"])
             by_day.setdefault(risk_day(pd.DatetimeIndex([at]))[0], []).append(
-                (at, cid, f_logged * float(m["label_sim_r"])))
+                (at, k, f_logged * float(m["label_sim_r"])))
     # the variant's takes without a resolved label: (decision, the latest exit its hold allows)
     open_takes = [(pd.Timestamp(o["decision_utc"]),
                    pd.Timestamp(o["decision_utc"]) + pd.Timedelta(seconds=int(o["max_hold_s"])) + DAY_SETTLE)
-                  for o in every.to_dict("records") if str(o["candidate_id"]) in takes
-                  and str(o["candidate_id"]) not in resolved]
+                  for k, o in chosen.items() if k in takes and k not in resolved]
+    # the event's feasibility is the d_cap the variant's chosen decision logged (quant F1)
+    logged: dict[str, Logged] = {str(resolved[k]["candidate_id"]): (r["d_cap"], r["min_lot"], r["lot_cap"])
+                                 for k, r in decided.items() if k in resolved}
+    facts = load_arm_facts() if arm_facts is None else arm_facts
+    clock = account_clocks() if clocks is None else clocks
     settled: dict[pd.Timestamp, bool] = {}
     rows: list[tuple[Any, ...]] = []
-    for cid, o in resolved.items():
+    for k, o in resolved.items():
+        cid = str(o["candidate_id"])
         if cid not in legs or (arms is not None and str(o["arm_id"]) not in arms):
             continue
+        if mask_of(o, logged, facts=facts, broker=broker, clocks=clock).reason is not None:
+            continue                                            # a masked action did not exist: no target
         at = pd.Timestamp(o["label_exit_utc"])
         day = risk_day(pd.DatetimeIndex([at]))[0]
         if day not in settled:
@@ -820,13 +920,13 @@ def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestam
         over = overshoot_r(int(o["side"]) * (exit_ - entry) / float(o["stop_dist"])) if barrier == "stop" else 0.0
         net = float(o["label_sim_r"])
         for f in REPLAY_SIZES:
-            if (cid, f) in done:
+            if (k, f) in done:
                 continue
-            dd = replay_drawdown_r(by_day.get(day, []), (at, cid, f * net))
+            dd = replay_drawdown_r(by_day.get(day, []), (at, k, f * net))
             z = f * net - pen.overshoot * f * over - pen.drawdown * dd
             comp = {"lambda_os": pen.overshoot, "lambda_dd": pen.drawdown,
                     "path_takes": float(len(by_day.get(day, [])))}
-            rows.append((cid, REWARD_VERSION, variant_id, str(o["account_id"]), broker, f, z, net, over, dd,
+            rows.append((cid, k, REWARD_VERSION, variant_id, str(o["account_id"]), broker, f, z, net, over, dd,
                          json.dumps(comp, sort_keys=True), str(pd.Timestamp(day).date()), int(at.value),
                          int(pd.Timestamp(o["decision_utc"]).value), now_ns()))
     if not rows:

@@ -16,15 +16,13 @@ import pytest
 from goldbot.research import rl_reward
 from goldbot.research.rl_reward import Penalties
 from tests.test_rl_replay_targets import DAY, SETTLED, VARIANT
-from tests.test_rl_reward import BROKER, NOW, _candidate, _db, _replay, _score, _trade
+from tests.test_rl_reward import BROKER, NOW, _candidate, _close_of, _db, _replay, _score, _trade, decision
 
 
 def _logged(db, cid: str, *, d_cap: float | None = None, min_lot: float | None = None,
             lot_cap: float | None = None, f: float = 0.0) -> None:
-    assert rl_reward.record_decision(db, rl_reward.RlDecision(
-        candidate_id=cid, variant_id=VARIANT, account_id="icm-demo", broker=BROKER, arm_id="aRL", base_arm_id="a",
-        action="take" if f > 0 else "skip", f_a=f, served=False, explore=False, decided_utc=DAY, d_cap=d_cap,
-        min_lot=min_lot, lot_cap=lot_cap))
+    assert rl_reward.record_decision(db, decision(cid, f, variant_id=VARIANT, d_cap=d_cap, min_lot=min_lot,
+                                                  lot_cap=lot_cap, decision_close_utc=_close_of(db, cid)))
 
 
 def _flags(got, cid: str) -> set[str]:
@@ -125,3 +123,41 @@ def test_a_weekend_hold_the_row_does_not_show_stays_a_refusal(tmp_path):
     _replay(db, "wh", 0.1)
     got = _score(db, arm_facts=FACTS)
     assert got.loc["wh", "action"] == "refused" and got.loc["wh", "reward"] == pytest.approx(-0.02)
+
+
+# ------------------------------------------------------------------------------------------- conditions (quant round 2)
+@pytest.mark.parametrize("stop", [3.0, 5.9, 6.0, 6.1, 9.0])
+def test_logged_d_cap_is_the_gates_max_stop_distance_at_decision(tmp_path, stop):
+    """The d_cap a decision logs is `RiskGate.max_stop_distance` at the decision; the reward's mask must agree with
+    the gate: a stop above it is refused for its stop (`stop_above_cap`), one at or below it never is."""
+    from goldbot.risk import RiskLimits
+    from goldbot.risk.gate import RiskGate
+    from tests.test_dp_serving_guarantees import NOW as GATE_NOW
+    from tests.test_dp_serving_guarantees import _intent, _state
+    st = _state(equity=1_000, balance_closed_hwm=1_000, day_start_equity=1_000, week_start_equity=1_000)
+    gate = RiskGate(RiskLimits(probe_only=True, demo_unlimited=True, risk_per_trade=0.005))
+    intent = _intent(tmp_path, atr_usd=stop, deep_policy=True)
+    d_cap = gate.max_stop_distance(intent, st)
+    assert d_cap == pytest.approx(6.0)
+    refused_for_stop = "stop_above_cap" in gate.check(intent, st, GATE_NOW).reasons
+    masked = rl_reward.feasibility_mask(stop_dist=stop, d_cap=d_cap, min_lot=None, lot_cap=None) == "stop_above_cap"
+    assert refused_for_stop == masked == (stop > 6.0)
+
+
+def test_rl_masks_use_each_accounts_server_clock_and_the_engines_weekend_cut():
+    """Every rl-v1 account runs NY+7 (config/accounts.yaml: icm-probe, icm-demo, vantage-demo), not EngineConfig's
+    Europe/Athens default, so the masks read the account's own server clock; the Friday cut is the engine's, which no
+    account can change. In the US-EU DST gap week the two clocks differ by an hour: Friday 2026-03-13 18:45 UTC is
+    21:45 on NY+7 (past the 21:30 cut: the weekend) and 20:45 on Athens (not)."""
+    from goldbot.engine.runner import EngineConfig
+    from goldbot.ops.accounts import Account, load_accounts
+    at = pd.Timestamp("2026-03-13 18:45", tz="UTC")
+    row = {"candidate_id": "x", "arm_id": "a", "taken": False, "blocked_reason": "control_thinned", "stop_dist": 5.0,
+           "decision_utc": at, "max_hold_s": 900, "account_id": "icm-probe"}
+    assert rl_reward.mask_of(row, {}, facts={}, broker="icm", clocks={"icm-probe": "NY+7"}).reason == "weekend"
+    assert rl_reward.mask_of(row, {}, facts={}, broker="icm", clocks={"icm-probe": "Europe/Athens"}).reason is None
+    clocks = rl_reward.account_clocks()
+    accounts = load_accounts(logins=False)
+    assert all(clocks[a] == accounts[a].server_tz == "NY+7" for a in ("icm-probe", "icm-demo", "vantage-demo"))
+    assert "weekend_cut" not in Account.model_fields                      # the cut is the engine's, for every account
+    assert rl_reward.WEEKEND_CUT == EngineConfig.model_fields["weekend_cut"].default

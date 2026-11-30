@@ -16,7 +16,7 @@ import pytest
 
 from goldbot.research import rl_reward
 from goldbot.research.rl_reward import Penalties
-from tests.test_rl_reward import BROKER, TUE, _candidate, _db, _obs, _replay
+from tests.test_rl_reward import BROKER, TUE, _candidate, _close_of, _db, _obs, _replay, decision
 
 VARIANT = "A"
 
@@ -31,16 +31,16 @@ def _targets(db, variant: str = VARIANT, **kw):
 
 
 def _decide(db, cid: str, f: float, *, variant: str = VARIANT, arm: str = "a", served: bool = False,
-            explore: bool = False) -> None:
-    """The variant's logged decision on candidate `cid` (f 0: skip)."""
-    assert rl_reward.record_decision(db, rl_reward.RlDecision(
-        candidate_id=cid, variant_id=variant, account_id="icm-demo", broker=BROKER, arm_id=arm + "RL",
-        base_arm_id=arm, action="take" if f > 0 else "skip", f_a=f, served=served, explore=explore, mu=0.3,
-        decided_utc=DAY))
+            explore: bool = False, account: str = "icm-demo") -> None:
+    """The variant's logged decision on candidate `cid` (f 0: skip), at the candidate's own decision close."""
+    assert rl_reward.record_decision(db, decision(cid, f, variant_id=variant, arm_id=arm + "RL", base_arm_id=arm,
+                                                  served=served, explore=explore, account_id=account,
+                                                  decision_close_utc=_close_of(db, cid)))
 
 
-def _labelled(db, cid: str, net: float, minute: int, *, arm: str = "a") -> None:
-    _candidate(db, cid, taken=False, blocked="control_thinned", arm=arm)
+def _labelled(db, cid: str, net: float, minute: int, *, arm: str = "a", account: str = "icm-demo",
+              at: pd.Timestamp | None = None) -> None:
+    _candidate(db, cid, taken=False, blocked="control_thinned", arm=arm, account=account, at=at)
     _replay(db, cid, net, at=DAY + pd.Timedelta(minutes=minute), barrier="time")
 
 
@@ -212,3 +212,37 @@ def test_replay_overshoot_is_the_stop_leg_only_no_entry_slippage_no_spread(tmp_p
     got = _targets(db, penalties=Penalties(overshoot=1.0, drawdown=0.0))
     assert got[("long", 1.0)]["overshoot_r"] == pytest.approx(0.3 / 5.0, abs=1e-12)
     assert got[("short", 1.0)]["overshoot_r"] == pytest.approx(0.3 / 5.0, abs=1e-12)
+
+
+# ------------------------------------------------------------------------------------------- event key (quant F1)
+def test_one_event_on_two_icm_accounts_is_one_path_step_and_one_target(tmp_path):
+    """The candidate id hashes the account, so one icm signal is two candidates (icm-probe, icm-demo). Keyed by event
+    (broker, base arm, decision close, side) it is one step of the variant's path and one target per size: the
+    serving account's row (A serves on icm-probe)."""
+    db = _db(tmp_path)
+    for account, cid in (("icm-probe", "e-probe"), ("icm-demo", "e-demo")):
+        _labelled(db, cid, -1.5, 0, account=account, at=TUE)            # one signal: the same close, arm and side
+        _decide(db, cid, 1.0, account=account, served=account == "icm-probe")
+    _labelled(db, "i", -0.4, 1, account="icm-probe", at=TUE + pd.Timedelta(minutes=15))
+    got = _targets(db, penalties=Penalties(overshoot=0.0, drawdown=0.5))
+    assert {c for c, _ in got} == {"e-probe", "i"}                        # one event, one target per size
+    assert got[("i", 1.0)]["drawdown_r"] == pytest.approx(0.4 / 1.9 * 0.9)   # -1.5 once, not twice (3.4 R)
+    keys = rl_reward.read_replay_targets(db, broker=BROKER, variant_id=VARIANT)["event_key"]
+    assert keys.nunique() == 2 and len(keys) == 6
+    assert rl_reward.event_key(BROKER, "a", TUE, 1) == got[("e-probe", 1.0)]["event_key"]
+
+
+@pytest.mark.usefixtures("unknown_arms_are_gold")      # made-up arm ids read as gold (conftest)
+def test_r2_label_identical_across_accounts_of_one_broker(tmp_path):
+    """One event's r2 label is the same on every account of the broker (the broker's bars and cost cells, the arm's
+    send delay: nothing of the account), so the event's label may be read from any of its rows."""
+    from goldbot.research import exploration_data as ex
+    from tests.test_eval2_replay_v2 import T0, _cand, _fixed, _m1, _v2
+    db = _db(tmp_path)
+    for account in ("icm-probe", "icm-demo"):
+        _cand(db, f"x-{account}", account=account)
+    bars = _m1(T0, [(2000.0, 2000.0, 2000.0), (2000.0, 2003.0, 1999.5)] + [(2000.0, 2000.0, 2000.0)] * 20)
+    assert ex.label_candidates_v2(db, bars, _fixed(_v2()), broker="icm", cutoff=T0 + pd.Timedelta(minutes=30)) == 2
+    obs = ex.read_obs(db, replay_version="r2").set_index("candidate_id")
+    for col in ("label_sim_r", "label_mid_r", "label_exit_utc", "label_barrier"):
+        assert obs.loc["x-icm-probe", col] == obs.loc["x-icm-demo", col], col
