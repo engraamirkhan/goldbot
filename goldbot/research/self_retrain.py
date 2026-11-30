@@ -763,11 +763,14 @@ def watch_served(db: Database, *, specs: Collection[str], min_forward: int = MIN
 
 
 def served_counts(conn: sqlite3.Connection, *, eligible: Mapping[str, Collection[str]],
-                  specs: Collection[str]) -> dict[str, int]:
-    """Per broker of `eligible` (`shadow_scoring.gate_eligible_arms`), the active or shadow filters that can reach a
-    decision: a spec in `specs` that `shadow_scoring.may_gate` accepts, on a gate-eligible arm (quant C3 on #536: an
-    OOS-harmful, unparsable or ineligible-arm filter serves nothing, and one broker never masks another). Read-only."""
-    from goldbot.engine.shadow_scoring import may_gate
+                  specs: Collection[str], bound: Mapping[str, Collection[str]] | None = None) -> dict[str, int]:
+    """Per broker of `eligible` (`shadow_scoring.gate_eligible_arms`, the generic gate's arms: SR_V4_GATED pairs left
+    out), the active or shadow filters that can reach a decision: a spec in `specs` that `shadow_scoring.may_gate`
+    accepts, on a gate-eligible arm (quant C3 on #536: an OOS-harmful, unparsable or ineligible-arm filter serves
+    nothing, and one broker never masks another). `bound` (`gate_eligible_arms(..., sr_v4_bound=True)`): an sr-v4
+    filter of a bound arm serves through `v4_gate` and counts; an sr-v2 filter of an arm only a bound pair can enter
+    does not (prereg rev 7 (1)). Read-only."""
+    from goldbot.engine.shadow_scoring import SR_V4, may_gate
     out = {str(b): 0 for b in eligible}
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'self_retrain_models'").fetchone() \
             is None:
@@ -775,7 +778,11 @@ def served_counts(conn: sqlite3.Connection, *, eligible: Mapping[str, Collection
     for broker, arm, spec, oos in conn.execute("SELECT broker, arm_id, spec_version, oos FROM self_retrain_models "
                                                "WHERE status IN ('active', 'shadow')"):
         b = str(broker)
-        if b in out and str(arm) in eligible[b] and str(spec) in specs and may_gate(str(spec), oos_edge(oos)):
+        if b not in out:
+            continue
+        if str(arm) in eligible[b] and str(spec) in specs and may_gate(str(spec), oos_edge(oos)):
+            out[b] += 1
+        elif bound is not None and str(spec) == SR_V4 and SR_V4 in specs and str(arm) in bound.get(b, ()):
             out[b] += 1
     return out
 

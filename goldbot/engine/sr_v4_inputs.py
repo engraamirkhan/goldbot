@@ -38,6 +38,7 @@ from __future__ import annotations
 import math
 import re
 import sqlite3
+import struct
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -45,36 +46,11 @@ import pandas as pd
 
 from goldbot.base import FrozenRecord
 from goldbot.db.connection import now_ns
+from goldbot.db.sr_v4_tables import COST_DDL, SCHEMA  # the one CREATE source, re-exported
 
 if TYPE_CHECKING:
     from goldbot.db import Database
 
-SCHEMA: tuple[str, ...] = (
-    "CREATE TABLE IF NOT EXISTS sr_v4_gate_suspended (account TEXT NOT NULL, arm TEXT NOT NULL, "
-    "model_version TEXT NOT NULL, reason TEXT NOT NULL, trigger TEXT NOT NULL, written_ns INTEGER NOT NULL, "
-    "PRIMARY KEY (account, arm, model_version, reason))",
-    # the cost lane's DDL (goldbot/ops/sr_v4_cost_inputs.py), identical: tests/test_sr_v4_phase_b.py pins it
-    "CREATE TABLE IF NOT EXISTS sr_v4_live_slip (broker TEXT NOT NULL, session_day TEXT NOT NULL, "
-    "session_leg TEXT NOT NULL, charge_usd REAL NOT NULL, n_fills INTEGER NOT NULL, computed_utc INTEGER NOT NULL, "
-    "input_sha TEXT NOT NULL, PRIMARY KEY (broker, session_day, session_leg))",
-    "CREATE TABLE IF NOT EXISTS sr_v4_dtb3 (rate_pct REAL NOT NULL, value_date TEXT NOT NULL PRIMARY KEY, "
-    "available_utc INTEGER NOT NULL, fetched_utc INTEGER NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS sr_v4_serving_params (model_version TEXT NOT NULL PRIMARY KEY, "
-    "night_share_v0 REAL NOT NULL, live_costs_sha TEXT NOT NULL, fit_record_sha256 TEXT NOT NULL, "
-    "written_ns INTEGER NOT NULL)",
-    *(f"CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t} "
-      f"BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"
-      for t in ("sr_v4_live_slip", "sr_v4_dtb3", "sr_v4_serving_params") for op in ("UPDATE", "DELETE")),
-    "CREATE TABLE IF NOT EXISTS sr_v4_ceiling_baseline (model_version TEXT NOT NULL PRIMARY KEY, "
-    "keep_share_2017_v0 REAL NOT NULL, fit_record_sha256 TEXT NOT NULL, written_ns INTEGER NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS sr_v4_gate_decisions (candidate_id TEXT PRIMARY KEY, account TEXT NOT NULL, "
-    "arm TEXT NOT NULL, model_version TEXT, decision_ns INTEGER NOT NULL, outcome TEXT NOT NULL, reason TEXT, "
-    "spread_dec REAL, price_dec REAL, quote_age_s REAL, slip_row_ids TEXT, slip_per_leg REAL, dtb3_value_date TEXT, "
-    "dtb3_pct REAL, night_share REAL, cost_x REAL, ghat REAL, keep INTEGER NOT NULL, propensity REAL NOT NULL, "
-    "explore_u REAL, cap_refused TEXT, written_ns INTEGER NOT NULL)",
-    "CREATE INDEX IF NOT EXISTS sr_v4_gate_decisions_arm ON sr_v4_gate_decisions (account, arm, model_version, "
-    "decision_ns)",
-)
 TABLES: tuple[str, ...] = ("sr_v4_gate_suspended", "sr_v4_serving_params", "sr_v4_live_slip", "sr_v4_dtb3",
                            "sr_v4_ceiling_baseline", "sr_v4_gate_decisions")
 PER_LEG = "per_leg"                         # the slip row the gate reads: "<session>:per_leg"
@@ -230,20 +206,31 @@ def serving_params(conn: sqlite3.Connection, model_version: str, decision_ns: in
                          fit_record_sha256=str(fsha), keep_share_2017_v0=keep17, written_ns=int(wns))
 
 
-def write_baseline(db: Database, *, model_version: str, keep_share_2017_v0: float, fit_record_sha256: str) -> None:
+def insert_baseline(conn: sqlite3.Connection, *, model_version: str, keep_share_2017_v0: float,
+                    fit_record_sha256: str, written_ns: int) -> bool:
     """Insert v0's 2017 keep share from its fit record (`<arm>.json` keep_share_2017_v0; fit_record_sha256 the sha256
-    of that file's bytes, as in sr_v4_serving_params). Insert-only: a row already present is never changed, and one
-    with other values raises."""
-    k = float(keep_share_2017_v0)
-    if not (math.isfinite(k) and 0.0 <= k <= 1.0) or not _SHA.fullmatch(fit_record_sha256):
-        raise ValueError(f"ceiling baseline {model_version}: keep share {k} / sha {fit_record_sha256!r} refused")
+    of that file's bytes, as in sr_v4_serving_params) on the caller's transaction. Insert-only: a row already present
+    is never changed, and one with other values (bit for bit) raises ValueError; a value not finite in [0, 1] or a
+    malformed sha raises. True when the row is new."""
+    k = keep_share_2017_v0
+    if isinstance(k, bool) or not isinstance(k, (int, float)) or not (math.isfinite(k) and 0.0 <= k <= 1.0) \
+            or not _SHA.fullmatch(str(fit_record_sha256)):
+        raise ValueError(f"ceiling baseline {model_version}: keep share {k!r} / sha {fit_record_sha256!r} refused")
+    new = conn.execute("INSERT OR IGNORE INTO sr_v4_ceiling_baseline VALUES (?, ?, ?, ?)",
+                       (model_version, float(k), fit_record_sha256, int(written_ns))).rowcount == 1
+    got = conn.execute("SELECT keep_share_2017_v0, fit_record_sha256 FROM sr_v4_ceiling_baseline "
+                       "WHERE model_version = ?", (model_version,)).fetchone()
+    if got is None or struct.pack("<d", float(got[0])) != struct.pack("<d", float(k)) \
+            or str(got[1]) != fit_record_sha256:
+        raise ValueError(f"ceiling baseline {model_version}: already recorded with other values (insert-only)")
+    return new
+
+
+def write_baseline(db: Database, *, model_version: str, keep_share_2017_v0: float, fit_record_sha256: str) -> bool:
+    """`insert_baseline` in its own transaction (a refusal rolls it back)."""
     with db.write() as conn:
-        conn.execute("INSERT OR IGNORE INTO sr_v4_ceiling_baseline VALUES (?, ?, ?, ?)",
-                     (model_version, k, fit_record_sha256, now_ns()))
-        got = conn.execute("SELECT keep_share_2017_v0, fit_record_sha256 FROM sr_v4_ceiling_baseline "
-                           "WHERE model_version = ?", (model_version,)).fetchone()
-    if got is None or float(got[0]) != k or str(got[1]) != fit_record_sha256:
-        raise ValueError(f"ceiling baseline {model_version}: a different row is already recorded")
+        return insert_baseline(conn, model_version=model_version, keep_share_2017_v0=keep_share_2017_v0,
+                               fit_record_sha256=fit_record_sha256, written_ns=now_ns())
 
 
 def session_of(decision: pd.Timestamp) -> tuple[str, str]:
@@ -396,7 +383,7 @@ def keep_rate_breaker(db: Database, *, account: str, arm: str, model_version: st
 
 
 __all__ = ["CEILING_FLOOR", "CEILING_MULT", "CEILING_WINDOW", "DTB3_MAX_AGE", "DTB3_RANGE", "Decision", "Dtb3Read",
-           "InputStale", "LIVE_OUTCOMES", "PER_LEG", "SLIP_FLOOR_USD", "Quote", "SCHEMA", "SLIP_CEILING_USD", "STALE_QUOTE", "ServingParams",
+           "InputStale", "LIVE_OUTCOMES", "PER_LEG", "SLIP_FLOOR_USD", "Quote", "SCHEMA", "SLIP_CEILING_USD", "STALE_QUOTE", "ServingParams", "COST_DDL", "insert_baseline",
            "SlipRead", "TABLES", "ceiling", "decision_quote", "dtb3", "ensure_schema", "guard_ready",
            "keep_rate_breaker", "live_slip", "mark_cap_refused", "record", "recorded", "serving_params", "session_of",
            "suspend", "suspended", "write_baseline"]

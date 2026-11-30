@@ -1,6 +1,6 @@
 """sr-v4 Phase B live cost inputs: the brain's writers of the aux.db tables the Phase B gate reads (signed design
 2026-11-30; card docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md §2 "Live cost(x)" and rev 7 item (8);
-the reader side is goldbot/engine/sr_v4_inputs.py, which declares the same tables with the same columns).
+the reader side is goldbot/engine/sr_v4_inputs.py; both take their CREATE statements from goldbot/db/sr_v4_tables.py).
 
 Tables (append-only: INSERT OR IGNORE in one transaction per write, UPDATE/DELETE refused by triggers, so a first
 written value is never overwritten and a re-run inserts nothing; times are epoch nanoseconds, `timeutil.epoch_ns`):
@@ -25,7 +25,9 @@ written value is never overwritten and a re-run inserts nothing; times are epoch
   sr_v4_serving_params(model_version, night_share_v0, live_costs_sha, fit_record_sha256, written_ns)
       PK model_version. Insert-only, from the fit record (`<arm>.json` night_share_v0, bit for bit; `manifest.json`
       live_costs_sha256; fit_record_sha256 = sha256 of `<arm>.json`'s bytes) for each REGISTERED sr-v4 v0 row of
-      self_retrain_models (never registers a model). A row already present with other values raises.
+      self_retrain_models (never registers a model). A row already present with other values raises. The same
+      transaction inserts the gate's `sr_v4_ceiling_baseline` row (`<arm>.json` keep_share_2017_v0, bit for bit, the
+      same fit_record_sha256; prereg rev 7 (7)) under the same rules.
 
 Health `cost_feed_stale` (FAIL = RED): once the slip table exists, FAIL when a trading session day has started and a
 gated broker (`gated_brokers`; none: ok) has no "<session>:per_leg" row for it, or the newest DTB3 public by now is dated more than 7 days before
@@ -50,6 +52,7 @@ import pandas as pd
 
 from goldbot.data import holdout_guard
 from goldbot.data.timeutil import epoch_ns
+from goldbot.db.sr_v4_tables import COST_DDL, SCHEMA
 from goldbot.ops.checks._base import Check
 from goldbot.ops.checks.registry import BLOCK_TAIL, register_check
 
@@ -67,19 +70,8 @@ SLIP_COLUMNS = ("broker", "session_day", "session_leg", "charge_usd", "n_fills",
 DTB3_COLUMNS = ("rate_pct", "value_date", "available_utc", "fetched_utc")
 SERVING_COLUMNS = ("model_version", "night_share_v0", "live_costs_sha", "fit_record_sha256", "written_ns")
 
-DDL: tuple[str, ...] = (
-    f"CREATE TABLE IF NOT EXISTS {SLIP_TABLE} (broker TEXT NOT NULL, session_day TEXT NOT NULL, "
-    "session_leg TEXT NOT NULL, charge_usd REAL NOT NULL, n_fills INTEGER NOT NULL, computed_utc INTEGER NOT NULL, "
-    "input_sha TEXT NOT NULL, PRIMARY KEY (broker, session_day, session_leg))",
-    f"CREATE TABLE IF NOT EXISTS {DTB3_TABLE} (rate_pct REAL NOT NULL, value_date TEXT NOT NULL PRIMARY KEY, "
-    "available_utc INTEGER NOT NULL, fetched_utc INTEGER NOT NULL)",
-    f"CREATE TABLE IF NOT EXISTS {SERVING_TABLE} (model_version TEXT NOT NULL PRIMARY KEY, "
-    "night_share_v0 REAL NOT NULL, live_costs_sha TEXT NOT NULL, fit_record_sha256 TEXT NOT NULL, "
-    "written_ns INTEGER NOT NULL)",
-    *(f"CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t} "
-      f"BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"
-      for t in (SLIP_TABLE, DTB3_TABLE, SERVING_TABLE) for op in ("UPDATE", "DELETE")),
-)
+# the one CREATE source, shared with the gate's reader (engine/sr_v4_inputs.py): never redeclared here
+DDL: tuple[str, ...] = COST_DDL
 
 PER_LEG = "per_leg"
 SLIP_FLOOR_USD = 0.15                     # LIVE_UB95: max(0.15, the measured per-leg ub95)
@@ -287,6 +279,13 @@ def _bits(x: float) -> bytes:
 def serving_rows(conn: sqlite3.Connection, fit_dir: Path, *, written_ns: int) -> list[tuple[Any, ...]]:
     """One SERVING_COLUMNS row per registered sr-v4 v0 row (self_retrain_models, spec sr-v4, run PHASE_A_RUN) whose
     arm's fit record names the same v0_sha. A registered row with no fit record, or a record that disagrees, raises."""
+    return [r for r, _k in fit_rows(conn, fit_dir, written_ns=written_ns)]
+
+
+def fit_rows(conn: sqlite3.Connection, fit_dir: Path, *, written_ns: int) -> list[tuple[tuple[Any, ...], float]]:
+    """(the SERVING_COLUMNS row, v0's 2017 keep share) per registered v0 row (`serving_rows`). The keep share is the fit
+    record's `keep_share_2017_v0` (sr_v4.fit_arm), the gate's keep-rate ceiling baseline (prereg rev 7 (7)): a record
+    without one, or with one not finite in [0, 1], raises (the gate refuses without it)."""
     from goldbot.research import sr_v4 as V4
     manifest = json.loads((fit_dir / "manifest.json").read_text())
     live_sha = str(manifest.get("live_costs_sha256", ""))
@@ -295,7 +294,7 @@ def serving_rows(conn: sqlite3.Connection, fit_dir: Path, *, written_ns: int) ->
     reg = conn.execute("SELECT model_version, broker, arm_id, oos FROM self_retrain_models "
                        "WHERE spec_version = ? AND run_id = ? ORDER BY model_version",
                        (V4.SPEC_VERSION, V4.PHASE_A_RUN)).fetchall()
-    rows: list[tuple[Any, ...]] = []
+    rows: list[tuple[tuple[Any, ...], float]] = []
     for mv, broker, arm, oos in reg:
         path = fit_dir / f"{arm}.json"
         if not path.is_file():
@@ -310,29 +309,41 @@ def serving_rows(conn: sqlite3.Connection, fit_dir: Path, *, written_ns: int) ->
         ns = rec.get("night_share_v0")
         if isinstance(ns, bool) or not isinstance(ns, (int, float)) or not math.isfinite(ns) or not 0 <= ns <= 1:
             raise Refused(f"{mv}: night_share_v0 {ns!r} not finite in [0, 1]")
-        rows.append((str(mv), float(ns), live_sha, _sha256(raw), int(written_ns)))
+        k17 = rec.get("keep_share_2017_v0")
+        if isinstance(k17, bool) or not isinstance(k17, (int, float)) or not math.isfinite(k17) or not 0 <= k17 <= 1:
+            raise Refused(f"{mv}: keep_share_2017_v0 {k17!r} not finite in [0, 1]")
+        rows.append(((str(mv), float(ns), live_sha, _sha256(raw), int(written_ns)), float(k17)))
     return rows
 
 
 def register_serving_params(db: Database, fit_dir: Path, *, dry_run: bool = False) -> list[dict[str, Any]]:
-    """Insert-only serving params for the registered v0 rows; a present row with other values raises Refused (never
-    overwritten). Returns what was (or would be) written and whether it was new."""
+    """Insert-only serving params and ceiling baselines (`sr_v4_inputs.insert_baseline`: v0's 2017 keep share, the
+    same fit_record_sha256) for the registered v0 rows, in one transaction; a present row with other values raises
+    Refused (never overwritten, nothing written). Returns what was (or would be) written and whether it was new."""
     from goldbot.db.connection import now_ns
     with db.connection() as conn:
-        rows = serving_rows(conn, fit_dir, written_ns=now_ns())
+        pairs = fit_rows(conn, fit_dir, written_ns=now_ns())
     out: list[dict[str, Any]] = []
     if dry_run:
-        return [dict(zip(SERVING_COLUMNS, r, strict=True)) | {"new": None} for r in rows]
+        return [dict(zip(SERVING_COLUMNS, r, strict=True)) | {"keep_share_2017_v0": k, "new": None} for r, k in pairs]
+    from goldbot.engine.sr_v4_inputs import insert_baseline
     with db.write() as conn:
-        ensure_tables(conn)
-        for r in rows:
+        for stmt in SCHEMA:                     # the baseline table is the gate's; its CREATE is the same one source
+            conn.execute(stmt)
+        for r, k17 in pairs:
             new = conn.execute(f"INSERT OR IGNORE INTO {SERVING_TABLE} ({', '.join(SERVING_COLUMNS)}) "
                                "VALUES (?, ?, ?, ?, ?)", r).rowcount == 1
             have = conn.execute(f"SELECT night_share_v0, live_costs_sha, fit_record_sha256 FROM {SERVING_TABLE} "
                                 "WHERE model_version = ?", (r[0],)).fetchone()
             if _bits(have[0]) != _bits(r[1]) or tuple(have[1:]) != tuple(r[2:4]):
                 raise Refused(f"{r[0]}: serving params already recorded with other values (insert-only)")
-            out.append(dict(zip(SERVING_COLUMNS, r, strict=True)) | {"new": new})
+            try:
+                base_new = insert_baseline(conn, model_version=str(r[0]), keep_share_2017_v0=k17,
+                                           fit_record_sha256=str(r[3]), written_ns=int(r[4]))
+            except ValueError as exc:
+                raise Refused(str(exc)) from exc
+            out.append(dict(zip(SERVING_COLUMNS, r, strict=True)) | {"keep_share_2017_v0": k17, "new": new,
+                                                                      "baseline_new": base_new})
     return out
 
 
@@ -486,5 +497,5 @@ if __name__ == "__main__":
 
 __all__ = ["DDL", "DTB3_COLUMNS", "DTB3_TABLE", "PER_LEG", "Refused", "SERVING_COLUMNS", "SERVING_TABLE",
            "SLIP_COLUMNS", "SLIP_TABLE", "check_cost_feed_stale", "current_trading_day", "dtb3_rows", "ensure_tables",
-           "feed_status", "gated_brokers", "in_write_window", "job", "main", "next_session_day", "per_leg_rows",
+           "feed_status", "fit_rows", "gated_brokers", "in_write_window", "job", "main", "next_session_day", "per_leg_rows",
            "register_serving_params", "serving_rows", "session_start", "slip_rows", "write_rows"]

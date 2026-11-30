@@ -210,11 +210,18 @@ def _register(db: Database, version: str, broker: str, arm: str, v0_sha: str) ->
                      (version, V4.PHASE_A_RUN, broker, arm, V4.SPEC_VERSION, json.dumps({"v0_sha": v0_sha})))
 
 
-def _fit_dir(tmp_path: Path, v0_sha: str, night: float = NS) -> Path:
+K17 = 0.0030120481927710845            # a 2017 keep share with a full mantissa (bit-equality is tested)
+_ABSENT = object()
+
+
+def _fit_dir(tmp_path: Path, v0_sha: str, night: float = NS, keep17: Any = K17) -> Path:
     d = tmp_path / "fit"
     d.mkdir(exist_ok=True)
     (d / "manifest.json").write_text(json.dumps({"live_costs_sha256": "b" * 64, "arms": {"RBR15": {"v0_sha": v0_sha}}}))
-    (d / "RBR15.json").write_text(json.dumps({"v0_sha": v0_sha, "night_share_v0": night}))
+    rec: dict[str, Any] = {"v0_sha": v0_sha, "night_share_v0": night}
+    if keep17 is not _ABSENT:
+        rec["keep_share_2017_v0"] = keep17
+    (d / "RBR15.json").write_text(json.dumps(rec))
     return d
 
 
@@ -315,3 +322,59 @@ def test_health_check_reads_the_gated_brokers_from_config(tmp_path: Path, monkey
     ctx.now = pd.Timestamp("2026-12-01 22:30", tz="UTC")                       # Wednesday: no icm row
     chk = C.check_cost_feed_stale(ctx)
     assert chk is not None and chk.status == "fail"
+
+
+# ---------------------------------------------------------------------------------------------- ceiling baseline
+def test_register_serving_also_writes_the_ceiling_baseline_bit_equal_with_the_same_fit_record_sha(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    sha = "e" * 64
+    mv = V4.model_version_of("icm", "RBR15", sha)
+    _register(db, mv, "icm", "RBR15", sha)
+    fit = _fit_dir(tmp_path, sha)
+    [out] = C.register_serving_params(db, fit)
+    assert out["baseline_new"] is True and out["keep_share_2017_v0"] == K17
+    [(bmv, k, bsha, _ns)] = _rows(db, "sr_v4_ceiling_baseline")
+    [serving] = _rows(db, C.SERVING_TABLE)
+    assert bmv == mv and struct.pack("<d", k) == struct.pack("<d", K17) and bsha == serving[3]
+    assert [o["baseline_new"] for o in C.register_serving_params(db, fit)] == [False]   # re-run: nothing new
+
+
+def test_the_cli_writes_the_baseline_from_the_fit_record(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    sha = "e" * 64
+    _register(db, V4.model_version_of("icm", "RBR15", sha), "icm", "RBR15", sha)
+    fit = _fit_dir(tmp_path, sha)
+    assert C.main(["register-serving", "--fit-dir", str(fit), "--state-dir", str(tmp_path)]) == 0
+    assert len(_rows(db, "sr_v4_ceiling_baseline")) == 1
+
+
+def test_a_baseline_one_ulp_off_the_recorded_one_is_refused_and_nothing_is_written(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    sha = "e" * 64
+    _register(db, V4.model_version_of("icm", "RBR15", sha), "icm", "RBR15", sha)
+    [out] = C.register_serving_params(db, _fit_dir(tmp_path, sha))
+    from goldbot.engine import sr_v4_inputs as V
+    with pytest.raises(ValueError, match="insert-only"):                     # same record sha, keep share one ulp off
+        V.write_baseline(db, model_version=out["model_version"], keep_share_2017_v0=math.nextafter(K17, 1.0),
+                         fit_record_sha256=out["fit_record_sha256"])
+    [(_mv, k, _sha, _ns)] = _rows(db, "sr_v4_ceiling_baseline")
+    assert k == K17
+
+
+@pytest.mark.parametrize("keep17", [_ABSENT, None, math.nan, -0.01, 1.01, True, "0.1"])
+def test_a_fit_record_without_a_valid_2017_keep_share_registers_nothing(tmp_path: Path, keep17: Any) -> None:
+    db = _db(tmp_path)
+    sha = "e" * 64
+    _register(db, V4.model_version_of("icm", "RBR15", sha), "icm", "RBR15", sha)
+    fit = _fit_dir(tmp_path, sha, keep17=keep17)
+    with pytest.raises(C.Refused, match="keep_share_2017_v0"):
+        C.register_serving_params(db, fit)
+    with db.connection() as conn:
+        have = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    for t in (C.SERVING_TABLE, "sr_v4_ceiling_baseline"):
+        assert t not in have or _rows(db, t) == []
+
+
+def test_the_cost_ddl_is_the_gates_one_source() -> None:
+    from goldbot.engine import sr_v4_inputs as V
+    assert C.DDL is V.COST_DDL and set(C.DDL) <= set(V.SCHEMA)

@@ -476,8 +476,8 @@ def test_a_zero_margin_refuses_and_a_positive_one_keeps(tmp_path, monkeypatch, d
 
 def test_the_cost_tables_are_created_exactly_as_the_cost_lane_creates_them():
     """One DDL on both sides (goldbot/ops/sr_v4_cost_inputs.py writes, this module reads): either may create first."""
-    cost = pytest.importorskip("goldbot.ops.sr_v4_cost_inputs")
-    assert set(cost.DDL) <= set(V.SCHEMA)
+    from goldbot.ops import sr_v4_cost_inputs as cost
+    assert cost.DDL is V.COST_DDL and set(cost.DDL) <= set(V.SCHEMA)
 
 
 def test_the_cost_tables_refuse_updates_and_deletes(tmp_path):
@@ -664,10 +664,25 @@ def test_the_bound_accounts_are_the_cost_lanes_gated_accounts():
     """The cost lane writes slip rows and judges cost_feed_stale for settings research.self_retrain_v4.gated_accounts;
     the gate binds SR_V4_GATED in code. They name the same accounts (skips until both are on one branch)."""
     from goldbot.config import load_settings
-    got = getattr(load_settings().research.self_retrain_v4, "gated_accounts", None)
-    if got is None:
-        pytest.skip("research.self_retrain_v4.gated_accounts not on this branch yet")
-    assert {a for a, _ in shadow_scoring.SR_V4_GATED} == set(got)
+    got = load_settings().research.self_retrain_v4.gated_accounts
+    assert got and {a for a, _ in shadow_scoring.SR_V4_GATED} == set(got)
+
+
+def test_served_counts_count_the_bound_arms_sr_v4_filter_and_never_its_sr_v2_one(tmp_path):
+    """Health's served count (ops/checks/self_retrain.served_by_broker): on the bound arm only sr-v4 reaches a
+    decision; an sr-v2 filter of an arm only a bound pair can enter serves nothing."""
+    from goldbot.ops.accounts import load_accounts
+    accounts = list(load_accounts().values())
+    eligible = shadow_scoring.gate_eligible_arms(accounts)
+    bound = shadow_scoring.gate_eligible_arms(accounts, sr_v4_bound=True)
+    assert bound["icm"] == frozenset({BOUND}) and BOUND not in eligible["icm"]
+    _store(tmp_path, BOUND, _model(0.5, tau=0.5), status="shadow")
+    _store(tmp_path, "Z3D", _model(0.5, tau=sr_v4.SERVE_TAU), spec="sr-v4")     # a Phase A arm: scored, never served
+    with exploration.ledger_db(str(tmp_path)).connection() as conn:
+        assert sr.served_counts(conn, eligible=eligible, specs=shadow_scoring.GATE_SPECS, bound=bound)["icm"] == 0
+    _store(tmp_path, BOUND, _model(0.5, tau=sr_v4.SERVE_TAU), spec="sr-v4")
+    with exploration.ledger_db(str(tmp_path)).connection() as conn:
+        assert sr.served_counts(conn, eligible=eligible, specs=shadow_scoring.GATE_SPECS, bound=bound)["icm"] == 1
 
 
 # ---------------------------------------------------------------------------------------------- watch and health
