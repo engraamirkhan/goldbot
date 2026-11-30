@@ -414,6 +414,39 @@ def test_an_ok_self_retrain_reason_leads_with_the_next_slot(tmp_path):
     assert chk.reason.startswith("next slot 2026-12-06 15:00 UTC; last run 2026-11-29 15:20 UTC")
 
 
+def test_a_broker_with_fresh_rows_missing_from_the_run_warns_unless_it_is_retired(tmp_path):
+    """Quant C1 on 023727d2 (failure isolation): a broker with exploration_obs rows in the newest run's week but no
+    row in that run, and not in research.self_retrain.retired_brokers, was dropped silently: WARN. A listed broker
+    ("oldco" here; settings.yaml ships the list empty) is quiet."""
+    slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
+    s = _today_settings()
+    s = s.model_copy(update={"research": s.research.model_copy(update={
+        "self_retrain": s.research.self_retrain.model_copy(update={"retired_brokers": ["oldco"]})})})
+    db = _aux(tmp_path)
+    with db.write() as c:
+        c.execute("INSERT INTO self_retrain_runs (run_id, broker, spec_version, slot_ns, cutoff_ns, run_ns, status, "
+                  "n_labels, n_with_features, n_features, n_weights, n_arms, n_active, n_shadow, n_demoted, detail) "
+                  "VALUES ('r1', 'icm', 'sr-v2', ?, ?, ?, 'ok', 1000, 900, 40, 41, 1, 1, 0, 0, '{}')",
+                  (_ns(slot), _ns(slot) - 10 * NS, _ns(slot + pd.Timedelta(minutes=20))))
+        c.execute("INSERT INTO self_retrain_models (model_version, run_id, broker, arm_id, spec_version, status, "
+                  "status_reason, gate_pass, cutoff_ns, activation_ns, n_train, n_features, n_weights, model, oos, "
+                  "recorded_ns, status_ns) VALUES ('m1', 'r1', 'icm', 'RBR15', 'sr-v2', 'active', 'gate', 1, ?, ?, "
+                  "132, 40, 41, '{}', '{}', ?, ?)", (_ns(slot) - 10 * NS, _ns(slot) + 10 * NS, _ns(slot), _ns(slot)))
+        for cid, account, broker in (("o1", "oldco-demo", "oldco"), ("p1", "pepper-demo", "pepper")):
+            c.execute("INSERT INTO exploration_obs (candidate_id, account_id, arm_id, family, style, tf, side, "
+                      "is_control, decision_ns, session_day, taken, recorded_ns, broker) VALUES (?, ?, 'A', 'f', "
+                      "'scalp', '15m', 1, 0, ?, '2026-11-26', 0, ?, ?)",
+                      (cid, account, _ns(slot - pd.Timedelta(days=3)), _ns(slot - pd.Timedelta(days=3)), broker))
+    chk = health.check_self_retrain(make_ctx(tmp_path, now=slot + pd.Timedelta(hours=2), settings=s))
+    assert chk is not None and chk.status == "warn"
+    assert "pepper: rows in exploration_obs this week but no run row" in chk.reason
+    assert "oldco" not in chk.reason
+    with db.write() as c:
+        c.execute("DELETE FROM exploration_obs WHERE broker = 'pepper'")
+    chk = health.check_self_retrain(make_ctx(tmp_path, now=slot + pd.Timedelta(hours=2), settings=s))
+    assert chk is not None and chk.status == "ok"
+
+
 # ---------------------------------------------------------------------------------------------- stop coverage
 def test_every_open_position_with_a_broker_stop_is_ok_and_one_without_fails(tmp_path):
     rows = [{"position_id": 1, "side": 1, "lots": 0.01, "sl": 2600.0, "risk": 3.0},

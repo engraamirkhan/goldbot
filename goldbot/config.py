@@ -668,6 +668,12 @@ class SelfRetrainSettings(_Section):
     # scores each gold exploration candidate of its arm off the tick, logged on the candidate; never gates (no
     # decision reads a score). Off: nothing is scored and health model_influence WARNs at 0 % scored
     shadow_score: bool = True
+    # ADR 0116 decision 2 (failure isolation): brokers retired by a decision record; none today (vantage-demo is the
+    # third learner). Their rows stay in aux.db, but neither the weekly run nor the nightly learner reads them; their
+    # active models are demoted "broker retired: no enabled account". A broker that drops out of the run (no enabled
+    # account with exploration on) WITHOUT being listed here is demoted too, but the job and health self_retrain
+    # WARN, so learning is never switched off silently (quant C1 on 023727d2)
+    retired_brokers: list[str] = Field(default_factory=list)
 
 
 SR_V4_CARD = "docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md"

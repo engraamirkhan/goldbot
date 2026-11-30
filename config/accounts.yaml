@@ -545,7 +545,11 @@ accounts:
     # blocks keeps a wind-down book: entries refused, exits run). This host trades the 10 new instruments instead (their
     # Vantage terms read from this terminal 2026-11-04; config/instruments.yaml): 10 + gold = 11 books (was 8), so
     # icm-probe's CPU-bound box drops from 20 to 15. Rollback: restore the 7, restart.
-    instruments: [GBPJPY, EURGBP, EURJPY, AUDJPY, EURAUD, GBPAUD, BTCUSD, XAUJPY, USINDEX, US30]
+    # 2026-11-30: gold only — the 10 non-gold books have had no live arm since the 11-14 gold-only ruling and cost ~90%
+    # of vantage's bars-phase time (313 pass-budget overruns in 7.5 days); open positions in removed books keep their
+    # exits (wind-down books, services/engine.wind_down_books; ADR 0116). Rollback: restore the 10 below, restart.
+    # Was: [GBPJPY, EURGBP, EURJPY, AUDJPY, EURAUD, GBPAUD, BTCUSD, XAUJPY, USINDEX, US30]
+    instruments: []
     instrument_magic_index: 2
     # third learning host (PD 2026-10-26, owner: "all three accounts learn"); broker-separated evidence (loop lane L1,
     # ADR 0043 broker amendment) has merged: Vantage labels, costs, weights and models never pool with ICM's, and the

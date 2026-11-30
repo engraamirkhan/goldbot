@@ -48,15 +48,16 @@ def test_the_weekly_audit_reads_vantage_minutes_under_its_own_symbol(tmp_path, d
     from goldbot.research import snapshot_audit as sa
     seen: dict[str, Any] = {}
 
-    def audit(_db: Any, _store: Any, *, since: Any, symbol_of: Any = None) -> dict[str, Any]:
-        seen["symbol_of"] = symbol_of
+    def audit(_db: Any, _store: Any, *, since: Any, symbol_of: Any = None, brokers: Any = None) -> dict[str, Any]:
+        seen["symbol_of"], seen["brokers"] = symbol_of, brokers
         return {"clean": set(), "excluded": set(), "unread": set(), "counts": {}}
     monkeypatch.setattr(sa, "audit", audit)
-    ctx = _ctx(tmp_path, _Trials())
-    ctx.accounts = [SimpleNamespace(account_id="vantage-demo", broker="vantage", symbol="XAUUSD+")]
+    ctx = _ctx(tmp_path, _Trials(), retired=[])      # vantage-demo learns (nothing retired)
+    ctx.accounts = [SimpleNamespace(account_id="vantage-demo", broker="vantage", symbol="XAUUSD+",
+                                    exploration=SimpleNamespace(enabled=True, arms=()))]
     slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
     jobs.self_retrain(ctx, slot)
-    assert seen["symbol_of"] == {"vantage-demo": "XAUUSD+"}
+    assert seen["symbol_of"] == {"vantage-demo": "XAUUSD+"} and seen["brokers"] == ["vantage"]
 
 
 # ---------------------------------------------------------------------------------------------- snapshot quotas

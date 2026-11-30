@@ -935,8 +935,12 @@ def judged_pairs(reads: Sequence[Mapping[str, Any]]) -> list[tuple[str, str]]:
     return [(b, a) for b, a, _ in sorted(ok, key=lambda t: (-t[2], t[0], t[1]))[:MAX_JUDGED]]
 
 
-def decide(reads: Sequence[Mapping[str, Any]], *, serve: bool) -> dict[tuple[str, str], dict[str, Any]]:
-    """Every (broker, arm) of the run: gate, confirmation and demotion (module docstring steps 3-4)."""
+def decide(reads: Sequence[Mapping[str, Any]], *, serve: bool, unread: Collection[tuple[str, str]] = ()
+           ) -> dict[tuple[str, str], dict[str, Any]]:
+    """Every (broker, arm) of the run: gate, confirmation and demotion (module docstring steps 3-4).
+    `unread` (F4, prereg section 3 amendment 2026-11-30): "when a run broker's read fails, every pre-named arm
+    registered on that broker enters the run's Holm family at p = 1 (m may exceed MAX_JUDGED); its unread pairs book
+    no K". They widen m for the judged pairs and get no decision of their own (so no K row and no status)."""
     judged = judged_pairs(reads)
     pj: dict[tuple[str, str], float] = {}
     for rd in reads:
@@ -945,6 +949,7 @@ def decide(reads: Sequence[Mapping[str, Any]], *, serve: bool) -> dict[tuple[str
                 m = v["metrics"]
                 pj[(rd["broker"], a)] = max(float(m["p_nomodel"] if m["p_nomodel"] is not None else 1.0),
                                             float(m["p_control"] if m["p_control"] is not None else 1.0))
+    pj |= {(str(b), str(a)): 1.0 for b, a in unread if (str(b), str(a)) not in pj}
     adj = holm(pj)
     out: dict[tuple[str, str], dict[str, Any]] = {}
     for rd in reads:

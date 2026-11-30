@@ -134,15 +134,20 @@ def _table(account: str, *, slip: float, n_fills: int, commission: float = 3.5) 
                      commission_per_lot_side_usd=commission, slippage_prior_usd=0.15, n_fills=n_fills)
 
 
-def _ctx(tmp_path: Path, accounts: list[Any], bars: dict[str, pd.DataFrame] | None = None) -> Any:
+def _ctx(tmp_path: Path, accounts: list[Any], bars: dict[str, pd.DataFrame] | None = None,
+         retired: tuple[str, ...] = ()) -> Any:
+    """`retired`: research.self_retrain.retired_brokers (none by default, as settings.yaml ships it)."""
     store = SimpleNamespace(read=lambda table, source=None, **_: pd.DataFrame() if table == "bars_quarantine"
                             else (bars or {}).get(source, pd.DataFrame()))
-    return SimpleNamespace(settings=load_settings(), store=store, state_dir=tmp_path, accounts=accounts)
+    s = load_settings()
+    srs = s.research.self_retrain.model_copy(update={"retired_brokers": list(retired)})
+    s = s.model_copy(update={"research": s.research.model_copy(update={"self_retrain": srs})})
+    return SimpleNamespace(settings=s, store=store, state_dir=tmp_path, accounts=accounts)
 
 
-def _acc(account_id: str, broker: str, arms: tuple[Any, ...] = ()) -> Any:
+def _acc(account_id: str, broker: str, arms: tuple[Any, ...] = (), *, exploration: bool = True) -> Any:
     return SimpleNamespace(account_id=account_id, broker=broker, server_tz="Europe/Athens",
-                           exploration=SimpleNamespace(arms=arms))
+                           exploration=SimpleNamespace(arms=arms, enabled=exploration))
 
 
 def test_a_broker_without_its_own_cost_table_pays_the_conservative_prior_never_icms_measured_costs(tmp_path):
@@ -302,3 +307,20 @@ def test_a_broker_with_two_cost_tables_labels_with_the_one_resting_on_more_fills
     ctx = _ctx(tmp_path, [_acc("icm-demo", "icm"), _acc("icm-probe", "icm")])
     c = jobs.exploration_costs(ctx, T0, "icm")
     assert c.version.startswith("costs:icm-probe:") and c.slippage_usd == pytest.approx(0.20)
+
+
+def test_the_nightly_learner_learns_only_enabled_exploring_brokers_never_a_retired_or_dropped_one(tmp_path):
+    """Code review LOW-1 on 023727d2 (failure isolation): the learner's broker list is the self-retrain run's, the enabled
+    accounts with exploration on minus research.self_retrain.retired_brokers; rows alone no longer make a broker."""
+    db = _db(tmp_path)
+    _cand(db, "i1", "icm")
+    _cand(db, "v1", "vantage")
+    accounts = [_acc("icm-probe", "icm"), _acc("vantage-demo", "vantage")]
+    rep = jobs.exploration_learn(_ctx(tmp_path, accounts, retired=("vantage",)), T0 + pd.Timedelta(hours=1))
+    assert set(rep["brokers"]) == {"icm"}
+    rep = jobs.exploration_learn(_ctx(tmp_path, [_acc("icm-probe", "icm"),
+                                                 _acc("vantage-demo", "vantage", exploration=False)]),
+                                 T0 + pd.Timedelta(hours=1))
+    assert set(rep["brokers"]) == {"icm"}
+    rep = jobs.exploration_learn(_ctx(tmp_path, [_acc("icm-probe", "icm")]), T0 + pd.Timedelta(hours=1))
+    assert set(rep["brokers"]) == {"icm"}                       # vantage's rows alone: not a learning broker
