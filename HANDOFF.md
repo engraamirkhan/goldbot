@@ -42,6 +42,27 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   verdict; an empty or invalid file reads MAINTENANCE. **A refusal on 01-15 is resolved the same day, or the
   evaluator posts MAINTENANCE on #34 (G3-D: never postponed); the script sets no time limit.** The store has no hash
   in the fingerprint: its #34 hash is the record.
+- 2026-11-30 run-job and honest learner checks (CTO red-team item 2, R196). `sudo systemctl start
+  --no-block goldbot-run-job@<job>` (oneshot unit, the scheduler's user, directory, environment and write paths, nice
+  10, OOMScoreAdjust 500; another
+  slot: the systemd-run line in RUNBOOK "Re-running a scheduled job") runs one scheduled job now through the
+  scheduler's run record and a per-job flock (state/.job-<fn>.lock) the service also takes. Refused (exit 2): a job off
+  the allowlist (tournament, saturday_retrain, research_director: population.json is held by the service;
+  recalibrate, drift_watch), --force-rerun of self_retrain/discovery_nightly/monthly_walkforward (no K row), root or a
+  user not owning state/aux.db, a directory without the scheduler's aux.db rows, any job lock held (the lock, not a
+  stale mid-run record; --concurrent never overrides it), 00:55-04:10 UTC (unless --concurrent), a time off schedule,
+  a future/older/succeeded slot. The scheduler saves only the jobs it changed (its heartbeat never overwrites a run-job
+  record), defers a job while its own lock is held and, while a run-job runs self_retrain, model_watch and
+  drift_watch (`CONFLICTS`, readers of what it rewrites, max_late >= 12 h; logged once per hold), and a lock it cannot
+  open WARNs once and shows as health `scheduler:lock`. The status document carries each job's lock key; goldbot-deploy
+  treats a "running" record whose lock file exists and is free as stale ("stale run record: <job>", deploy goes on). goldbot-deploy waits while a run-job unit is active or a job lock is
+  held (checked again after the scheduler stops), never lists `goldbot-run-job@*` (a failed one stays loaded and
+  "static" passed is-enabled: the next deploy re-ran it synchronously), never restarts a oneshot, and with
+  --interrupt-jobs stops every run-job first. Clear a failed run: `systemctl reset-failed 'goldbot-run-job@*'`. Health: learning:exploration_weights is judged against nightly_costs (its writer, Mon-Fri 23:10)
+  and every learner's clock counts from its job's slots (no Monday "2.1 d" WARN; a long weekend never FAILs a weekday
+  job; weekly jobs still FAIL 48 h after due); watch:drift_watch WARNs "blind: PSI not computed for <model>".
+  Install the new unit on the brain (`install -m 644 goldbot/ops/linux/systemd/goldbot-run-job@.service
+  /etc/systemd/system/ && systemctl daemon-reload`) before first use: brain_bootstrap installs it on a new brain only.
 - sr-v4 `--live-costs` builder (card rev 5 §2, quant rulings 1 and 8 on #555): `scripts/research/sr_v4_train.py live-slip-export` (brain, read-only: the r2 labeller's own leg table, `exploration_data.replay_costs_v2`, per parity broker x session day of 2026-10-01..11-06 from fills before that day, holdout legs cut; DTB3 from 2026-10-01 via FRED's public CSV) -> `live-rows` (Mac: each card arm's rule on each broker M1 store, candparity's code path now shared as `sr_v4_live.broker_candidates`; quote via `sr_v4.decision_quotes`, stale refused and counted; DTB3 dated at the session start like the history labels; per-leg slip = (entry + dearest exit leg) / 2 of the cell) -> `live-costs` (Mac: refuses unless `--k-booked` names booked rows, like `fit`, because v0's night_share reads label_exit_utc; night_share through `arm_rows` + `v0_night_share`, the one path `fit` also runs, so the fit's check_live_costs holds to 1e-12). Brokers: pooled over the brokers where the arm's parity passes (the card prices live references at both brokers and serves v0 at each passing broker), icm fallback; flagged for the quant with the per-leg slip rule. Runbook: `docs/research/sr-v4-live-costs.md`. No document has been built yet: K is not booked. Review round on #570: aux.db read through a `mode=ro` URI into a temp copy (a missing aux.db refuses and creates nothing); holdout legs cut before the stop legs, leg bars from 2026-10-01; DTB3 values dated in the holdout cut by either route; the document records the pooled and the icm-only median per arm; `--rows-dir` required on `live-costs`, default build hr-rows-1130; broker, candidate, per-leg slip and max_hold_s rules written into the prereg rev 6 block (0 K). Live max_hold_s stays (max_bars + 1) x tf through one function `engine_hold_s` shared with the rows builder: every pinned row (f025cff1) carries that span, so `horizon_seconds` (quant F1) would price live nights over a longer window than v0's night_share; returned to the quant with the evidence.
 - 2026-11-30 sr-v4 prereg rev 6 (0 K text amendment, ADR 0114; clears the evaluator's booking blocker):
   `docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md`. Z1P dropped at 0 K (vol-match rel_diff 0.2575 >

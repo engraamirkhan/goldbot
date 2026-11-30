@@ -73,6 +73,13 @@ def _m1_backfill(cmd: str, args: list[str]) -> None:
     sys.exit(m1_backfill_main(args))
 
 
+@register_command("run-job", pos=215)
+def _run_job(cmd: str, args: list[str]) -> None:
+    """CTO red-team 2026-11-30 item 2: one scheduled job by name now, through the scheduler's run record and lock."""
+    from goldbot.ops.run_job import main as run_job_main
+    sys.exit(run_job_main(args))
+
+
 @register_command("monthly-report", pos=220)
 def _monthly_report(cmd: str, args: list[str]) -> None:
     from goldbot.ops.monthly_report import main as monthly_main
