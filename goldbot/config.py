@@ -694,6 +694,14 @@ SR_V4_FROZEN: dict[str, Any] = {
 }
 
 
+# sr-v4 Phase B: the (account, arm) pairs the sr-v4 gate binds (prereg rev 7 (1): "sr-v4 gates only (icm-probe, RBR15)
+# via SR_V4_GATED"; option A: RBR15 itself, K stays 8, no RBR15V4 row). Static, in code: rollback is removing the pair
+# (and its account from research.self_retrain_v4.gated_accounts, which must name exactly these accounts) and restarting
+# the engine, manual and recorded. Here rather than in the engine so the settings validator reads it on the MT5 bridge
+# too; engine/shadow_scoring re-exports it
+SR_V4_GATED: frozenset[tuple[str, str]] = frozenset({("icm-probe", "RBR15")})
+
+
 class SelfRetrainV4Settings(_Section):
     """sr-v4, per-arm entry filters trained on history replay and served on demo (goldbot/research/sr_v4.py; card
     docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md rev 3, section 10 "Frozen constants (a change is a
@@ -730,7 +738,7 @@ class SelfRetrainV4Settings(_Section):
     futility_date: date = Field(date(2027, 6, 30), le=date(2027, 6, 30))
     # Phase B (signed design 2026-11-30): the accounts whose sr-v4 gate is live; the cost-input writer and health
     # cost_feed_stale cover the brokers of the ENABLED ones only (goldbot/ops/sr_v4_cost_inputs.py). Must name exactly
-    # the accounts of the engine's SR_V4_GATED (goldbot/db/sr_v4_tables.py), else load fails (code review L3)
+    # the accounts of SR_V4_GATED (above the class), else load fails (code review L3)
     gated_accounts: tuple[str, ...] = ("icm-probe",)
 
     @model_validator(mode="after")
@@ -744,11 +752,10 @@ class SelfRetrainV4Settings(_Section):
     @model_validator(mode="after")
     def _gated_accounts_are_the_bound_pairs(self) -> SelfRetrainV4Settings:
         """gated_accounts == {account for account, _ in SR_V4_GATED}: the cost inputs cover exactly the gate's pairs."""
-        from goldbot.db.sr_v4_tables import SR_V4_GATED
         want = {a for a, _ in SR_V4_GATED}
         if set(self.gated_accounts) != want or len(set(self.gated_accounts)) != len(self.gated_accounts):
             raise ValueError(f"research.self_retrain_v4.gated_accounts {list(self.gated_accounts)} must be the accounts "
-                             f"of the engine's SR_V4_GATED {sorted(want)} (goldbot/db/sr_v4_tables.py)")
+                             f"of the engine's SR_V4_GATED {sorted(want)} (goldbot/config.py)")
         return self
 
 

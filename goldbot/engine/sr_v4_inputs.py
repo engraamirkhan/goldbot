@@ -46,7 +46,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 import pandas as pd
 
-from goldbot.base import FrozenRecord
+from goldbot.base import FrozenRecord, load_record
 from goldbot.db.connection import now_ns
 from goldbot.db.sr_v4_tables import COST_DDL, SCHEMA, SLIP_SPEC  # the one CREATE source, re-exported
 
@@ -333,7 +333,7 @@ def recorded(conn: sqlite3.Connection, candidate_id: str) -> Decision | None:
         return None
     d = dict(zip(_DECISION_COLS, rows[0], strict=True))
     d["keep"] = bool(d["keep"])
-    return Decision.model_validate(d)
+    return load_record(Decision, d, source="sr_v4_gate_decisions")     # ADR 0010: read tolerantly
 
 
 def record(db: Database, d: Decision) -> Decision:

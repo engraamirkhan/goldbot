@@ -90,8 +90,8 @@ import numpy as np
 import pandas as pd
 
 from goldbot.base import FrozenRecord, Record, load_record_json
+from goldbot.config import SR_V4_GATED
 from goldbot.db.connection import now_ns
-from goldbot.db.sr_v4_tables import SR_V4_GATED
 from goldbot.instruments import GOLD
 
 if TYPE_CHECKING:
@@ -126,7 +126,7 @@ SCORED_SPECS: frozenset[str] = frozenset({"sr-v2", "sr-v4"})
 # the (account, arm) pairs of SR_V4_GATED (Phase B, signed design 2026-11-30)
 GATE_HOOK_PENDING: frozenset[str] = frozenset({"sr-v4"})
 SR_V4 = "sr-v4"
-# SR_V4_GATED (goldbot/db/sr_v4_tables.py, the leaf the settings validator also reads): Phase B's (account, arm)
+# SR_V4_GATED (goldbot/config.py, where the settings validator also reads it): Phase B's (account, arm)
 # pairs, prereg rev 7 (1); static, rollback is removing the pair and restarting the engine (manual, recorded). On a
 # bound arm the gate reads only sr-v4 models; sr-v2 models of the arm are still scored but never gate and are never
 # primary

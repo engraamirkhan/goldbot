@@ -1,14 +1,10 @@
-"""The sr-v4 Phase B leaf contract: the CREATE statements of its aux.db tables, the gated (account, arm) set and the
-slip-row spec id. The ONE source for the gate's reader (goldbot/engine/sr_v4_inputs.py, which documents every table),
-the cost-input writer (goldbot/ops/sr_v4_cost_inputs.py, whose DDL is COST_DDL), the engine (shadow_scoring re-exports
-SR_V4_GATED) and the settings validator (config.SelfRetrainV4Settings.gated_accounts must name SR_V4_GATED's accounts,
-code review L3). A leaf module (no goldbot import), so config and the ops writer read it without importing the engine
-package. Append-only tables carry UPDATE/DELETE triggers."""
+"""The sr-v4 Phase B leaf contract: the CREATE statements of its aux.db tables and the slip-row spec id. The ONE source
+for the gate's reader (goldbot/engine/sr_v4_inputs.py, which documents every table) and the cost-input writer
+(goldbot/ops/sr_v4_cost_inputs.py, whose DDL is COST_DDL). A leaf module (no goldbot import), so the ops writer reads
+it without importing the engine package. Append-only tables carry UPDATE/DELETE triggers. The gated (account, arm)
+set is `goldbot.config.SR_V4_GATED` (config is on the MT5 bridge; goldbot/db is not)."""
 from __future__ import annotations
 
-# Phase B (prereg rev 7 (1): "sr-v4 gates only (icm-probe, RBR15) via SR_V4_GATED"; option A: RBR15 itself, K stays 8,
-# no RBR15V4 row). Static: rollback is removing the pair and restarting the engine (manual, recorded)
-SR_V4_GATED: frozenset[tuple[str, str]] = frozenset({("icm-probe", "RBR15")})
 # the cost spec of a slip row: the writer stores input_sha as "<SLIP_SPEC>:<sha256>" and the gate refuses any other
 # prefix (trading-safety L2: a row of another cost spec is never read as this one). = research/sr_v4_live.SLIP_SPEC
 SLIP_SPEC = "sr-v4-live-slip-1"
@@ -55,4 +51,4 @@ SCHEMA: tuple[str, ...] = (
     "decision_ns)",
 )
 
-__all__ = ["COST_DDL", "SCHEMA", "SLIP_SPEC", "SR_V4_GATED"]
+__all__ = ["COST_DDL", "SCHEMA", "SLIP_SPEC"]

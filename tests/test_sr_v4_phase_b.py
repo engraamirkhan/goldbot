@@ -709,6 +709,21 @@ def test_the_suspension_table_refuses_updates_and_deletes(tmp_path):
         assert V.suspended(conn, "icm-probe", BOUND)
 
 
+def test_a_decision_row_a_newer_release_wrote_with_an_extra_field_still_reads(tmp_path, monkeypatch):
+    """ADR 0010: a candidate decided by a newer release (an extra column, an extra field) keeps its decision."""
+    from goldbot.base import load_record
+    _v4(tmp_path, KEEP)
+    _bound_run(tmp_path, monkeypatch)
+    [d] = _decisions(tmp_path)
+    with _db(tmp_path).write() as conn:
+        conn.execute("ALTER TABLE sr_v4_gate_decisions ADD COLUMN future_field TEXT")
+    with _db(tmp_path).connection() as conn:
+        got = V.recorded(conn, d["candidate_id"])
+    assert got is not None and got.outcome == "kept" and got.keep
+    newer = load_record(V.Decision, got.model_dump() | {"future_field": "x"}, source="test")
+    assert newer == got
+
+
 # ---------------------------------------------------------------------------------------------- cap_refused
 def test_a_kept_candidate_a_later_cap_refuses_is_logged_cap_refused_with_its_propensity(tmp_path, monkeypatch):
     _v4(tmp_path, KEEP)

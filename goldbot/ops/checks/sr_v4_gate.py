@@ -112,8 +112,8 @@ def check_sr_v4_gate(ctx: HealthContext) -> Check | None:
     """The sr-v4 gate's fail-closed causes made visible (module docstring)."""
     import pandas as pd
 
+    from goldbot.config import SR_V4_GATED
     from goldbot.db.connection import db_path
-    from goldbot.db.sr_v4_tables import SR_V4_GATED
     from goldbot.ops import accounts as ACC
     if not SR_V4_GATED:
         return None
