@@ -13,7 +13,9 @@ The plan's rule (ml-researcher W1): "Every candidate gets the scores of every fr
   tick only puts a job on a bounded queue (well under 5 ms per candidate, measured in tests/test_shadow_scoring.py).
   The worker shares the GIL with the tick (trading-safety F1 of #463: a pure-Python tick ran 1.6x slower during a
   build). So a job waits DEFER_S after it was queued (a bar close's send burst is over by then), never runs while an
-  exploration pass is in progress, and runs one job per pass end (or per IDLE_S without a pass).
+  exploration pass is in progress, and runs one job per pass end (or per IDLE_S without a pass). A gate's build (one
+  per gated (timeframe, decision)) runs on a second thread of the block at the first moment no pass runs, without the
+  DEFER_S or the turn: behind the scoring queue it missed GATE_WAIT_S on every gated candidate.
 * Bounded memory (F4): at most QUEUE_MAX jobs, and one pinned 1m frame per (timeframe, decision), at most FRAMES_MAX
   of them. A job older than one bar of its timeframe (plus DEFER_S) is dropped. A full queue, a frame over the cap or
   an expired job is counted, logged and left unscored. Jobs queued at a restart are lost; health's model_influence
@@ -71,8 +73,13 @@ What it does, in `exploration._send`, before the RiskGate:
   kill stops do count it (NOT_STOP_EVIDENCE excludes only the cohort);
 - the rest are refused with `model_gate:<model_version>`, recorded and replay-labelled like any refused candidate.
 
-The vector is built on the worker. The queue holds the signal (`gate_waits`) at most GATE_WAIT_S after its bar
-closes. With no vector, no model or any error, the gate fails open to the existing rule. Exits never pass here.
+The vector is built on the gate's own worker (`ShadowScorer.builds`: never behind a scoring job's DEFER_S, never
+during a pass). The queue holds the signal (`gate_waits`) at most GATE_WAIT_S after the gate first asked for that
+decision's vector, not after the bar close: a 15m+ signal reaches the send only after the close step, 6-14 s after its
+close on the brain (2026-11-30, icm-probe RBR15: a window counted from the close was over before the build was queued,
+11/11 sr-v4 decisions `stale:no_vector`). The vector reads only minutes visible at the decision, so waiting changes
+when it is built, never what it holds. With no vector, no model or any error, the generic gate fails open to the
+existing rule (the sr-v4 gate refuses `stale:no_vector`). Exits never pass here.
 """
 from __future__ import annotations
 
@@ -144,7 +151,7 @@ EXPLORE_EVIDENCE = "explore_sample"
 # n or ranking (evidence_exclusions.NOT_EDGE_EVIDENCE); its money counts toward the arm's stops like a sample's
 KEPT_EVIDENCE = "model_kept"
 GATE_REFUSAL = "model_gate:"     # blocked_reason prefix (health model_influence counts it as "changed")
-GATE_WAIT_S = 5.0                # a gated signal waits at most this long after its bar close for its vector
+GATE_WAIT_S = 5.0                # a gated signal waits at most this long after the gate first asked for its vector
 # a 1m/5m signal never waits for a vector (trading-safety F3 of #463): the sr-v3 card allows them only after its three
 # conditions, so they stay out of the gate in code
 GATE_EXCLUDED_TFS = ("1m", "5m")
@@ -371,8 +378,12 @@ class ShadowScorer:
         self.error_at: float | None = None
         self._dropped_logged: float = 0.0
         self.counts |= {"expired": 0}
-        self.lock = threading.Lock()                       # guards `vectors`, `frames` and `warming`
+        self.lock = threading.Lock()                       # guards `vectors`, `frames`, `warming` and `asked`
         self.warming: set[tuple[str, int]] = set()
+        # when the gate first asked for a (timeframe, decision)'s vector (engine clock): its GATE_WAIT_S counts from here
+        self.asked: OrderedDict[tuple[str, int], pd.Timestamp] = OrderedDict()
+        # the gate's vector builds: their own queue and worker, so a build never waits behind a scoring job's DEFER_S
+        self.builds: queue.Queue[Job] = queue.Queue(maxsize=FRAMES_MAX)
         self.frames: dict[tuple[str, int], tuple[pd.DataFrame, int]] = {}   # key -> (frame, jobs waiting on it)
         self.cv = threading.Condition()                    # the engine's pass marks (F1)
         self.in_pass = False
@@ -380,6 +391,7 @@ class ShadowScorer:
         self._used_gap = -1
         self._last_turn = 0.0
         self.thread = threading.Thread(target=self._loop, name=f"shadow-score-{broker}", daemon=True)
+        self.builder = threading.Thread(target=self._build_loop, name=f"shadow-score-gate-{broker}", daemon=True)
         if any(a == account_id for a, _ in SR_V4_GATED):
             try:
                 from goldbot.engine import sr_v4_inputs
@@ -388,19 +400,22 @@ class ShadowScorer:
                 log.warning("sr-v4 gate tables not created (%s): its arms refuse every entry", type(exc).__name__)
         if start:
             self.thread.start()
+            self.builder.start()
 
     # ------------------------------------------------------------------------------------------ the tick's side
     def submit(self, job: Job, minutes: pd.DataFrame) -> bool:
         """Queue one job with the engine's 1m frame; never blocks, never raises. False when it was dropped (the queue
-        full, or a new decision's frame over FRAMES_MAX)."""
+        full, or a new decision's frame over FRAMES_MAX). A job without a candidate id (a gate's build) goes to
+        `builds`."""
         self.counts["submitted"] += 1
         job = Job(**{**job.__dict__, "queued_at": time.monotonic()})
+        target = self.jobs if job.candidate_id else self.builds
         with self.lock:
             have = job.key in self.frames or job.key in self.vectors
             ok = have or len(self.frames) < FRAMES_MAX
             if ok:
                 try:
-                    self.jobs.put_nowait(job)
+                    target.put_nowait(job)
                 except queue.Full:
                     ok = False
             if ok and job.key not in self.vectors:
@@ -428,14 +443,21 @@ class ShadowScorer:
             key = (tf, decision_ns)
             return key in self.vectors, self.vectors.get(key)
 
-    def prewarm(self, arm_id: str, tf: str, decision: pd.Timestamp, minutes: pd.DataFrame) -> bool:
+    def prewarm(self, arm_id: str, tf: str, decision: pd.Timestamp, minutes: pd.DataFrame, now: pd.Timestamp
+                ) -> bool:
         """True while the gate must wait for this decision's vector: the models are not loaded yet, or the arm has a
-        gating model and its vector is not built. Queues the build once (a job with no candidate id)."""
+        gating model and its vector is not built, and GATE_WAIT_S has not passed since the gate first asked for it
+        (`now`, the engine clock). Queues the build once (a job with no candidate id)."""
         key = (tf, int(decision.value))
         with self.lock:
             if key in self.vectors:
                 return False
             if self.loaded_at is not None and not self.gating(arm_id, self.models.get(arm_id, ())):
+                return False
+            first = self.asked.setdefault(key, now)
+            while len(self.asked) > VECTORS_KEPT:
+                self.asked.popitem(last=False)
+            if now >= first + pd.Timedelta(seconds=GATE_WAIT_S):
                 return False
             if key in self.warming:
                 return True
@@ -446,14 +468,15 @@ class ShadowScorer:
         return False
 
     def drain(self, timeout: float = 30.0) -> bool:
-        """Wait until every queued job is done (tests and shutdown); False on timeout."""
+        """Wait until every queued job and build is done (tests and shutdown); False on timeout."""
         end = time.monotonic() + timeout
-        with self.jobs.all_tasks_done:
-            while self.jobs.unfinished_tasks:
-                left = end - time.monotonic()
-                if left <= 0:
-                    return False
-                self.jobs.all_tasks_done.wait(left)
+        for q in (self.builds, self.jobs):
+            with q.all_tasks_done:
+                while q.unfinished_tasks:
+                    left = end - time.monotonic()
+                    if left <= 0:
+                        return False
+                    q.all_tasks_done.wait(left)
         return True
 
     # ------------------------------------------------------------------------------------------ the worker
@@ -471,16 +494,30 @@ class ShadowScorer:
                 self.fail(job.candidate_id, f"{type(exc).__name__}: {exc}")
             finally:
                 self._release(job.key)
-                if not job.candidate_id:
-                    self._warmed(job.key)
                 self.jobs.task_done()
 
+    def _build_loop(self) -> None:
+        """The gate's builds (`prewarm`): each at the first moment no exploration pass runs (F1), with no DEFER_S and
+        no one-per-pass-end turn (one build per gated (timeframe, decision), shared by every arm deciding on it)."""
+        while True:
+            job = self.builds.get()
+            try:
+                with self.cv:
+                    while self.in_pass:
+                        self.cv.wait(timeout=IDLE_S)
+                self.run(job)
+            except Exception as exc:          # noqa: BLE001 - one build's failure is logged; the gate decides without it
+                self.fail(job.arm_id, f"gate vector build: {type(exc).__name__}: {exc}")
+            finally:
+                self._release(job.key)
+                self._warmed(job.key)
+                self.builds.task_done()
+
     def _turn(self, job: Job) -> None:
-        """Wait for this job's turn (F1): DEFER_S after it was queued (a gate's build does not wait for that), then
-        outside a pass, one job per pass end or per IDLE_S without one."""
-        if job.candidate_id:
-            while (left := job.queued_at + DEFER_S - time.monotonic()) > 0:
-                time.sleep(min(left, 1.0))
+        """Wait for this scoring job's turn (F1): DEFER_S after it was queued, then outside a pass, one job per pass
+        end or per IDLE_S without one."""
+        while (left := job.queued_at + DEFER_S - time.monotonic()) > 0:
+            time.sleep(min(left, 1.0))
         with self.cv:
             while self.in_pass or (self.pass_ends == self._used_gap
                                    and time.monotonic() - self._last_turn < IDLE_S):
@@ -686,15 +723,17 @@ def gate_applies(eng: Engine, arm: Arm, s: Pending) -> bool:
 
 
 def gate_waits(eng: Engine, ex: Exploration, s: Pending, now: pd.Timestamp) -> bool:
-    """True while a gated signal should stay queued for its vector (at most GATE_WAIT_S after its bar close); never
-    raises (an error: no wait, the gate then fails open)."""
+    """True while a gated signal should stay queued for its vector: at most GATE_WAIT_S after the gate first asked for
+    its decision's vector (`ShadowScorer.prewarm`), never counted from the bar close, which the close step has often
+    used up before the signal is queued (module docstring). Never raises (an error: no wait, the gate then decides
+    without a vector: the generic gate fails open, the sr-v4 gate refuses stale)."""
     try:
         from goldbot.engine import long_bars
         arm = ex.arms[s.arm_id]
-        if not gate_applies(eng, arm, s) or not GATE_SPECS or now >= s.bar_ts + pd.Timedelta(seconds=GATE_WAIT_S):
+        if not gate_applies(eng, arm, s) or not GATE_SPECS:
             return False
         decision = pd.Timestamp(long_bars.origin(arm.tf, s.bar_ts, s.decision_utc)).tz_convert("UTC")
-        return scorer(eng, ex).prewarm(arm.arm_id, arm.tf, decision, eng.bars_1m)
+        return scorer(eng, ex).prewarm(arm.arm_id, arm.tf, decision, eng.bars_1m, now)
     except Exception as exc:                  # noqa: BLE001 - never holds an entry on an error
         log.warning("model gate: no wait for %s (%s)", s.arm_id, type(exc).__name__)
         return False

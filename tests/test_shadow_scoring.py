@@ -695,7 +695,26 @@ def test_no_vector_in_time_fails_open_to_the_existing_rule(tmp_path, monkeypatch
     assert ex is not None and ex.shadow_scorer is not None and ex.shadow_scorer.counts["gate_fail_open"] >= 1
 
 
-def test_the_gate_waits_at_most_gate_wait_s_for_the_vector(tmp_path, monkeypatch):
+def test_the_gate_waits_at_most_gate_wait_s_from_when_it_first_asked_not_from_the_bar_close(tmp_path, monkeypatch):
+    """Live (icm-probe RBR15, 2026-11-30): a 15m signal reaches the send only after the close step, 6-14 s after its
+    bar close. A window counted from the close was over before the build was ever queued, so every gated candidate
+    went without its vector. The window counts from the gate's first ask for the decision and stays bounded."""
+    eng, pb = _engine(tmp_path, [_arm("a")])
+    _at(eng, pb, CLOSE)
+    _gating(monkeypatch, eng)
+    _store(tmp_path, "a", _model(0.01), status="active")
+    ex = eng.exploration
+    assert ex is not None
+    sc = shadow_scoring.scorer(eng, ex)
+    monkeypatch.setattr(sc, "run", lambda job: None)                  # the build never lands: the window decides
+    s = Pending(arm_id="a", side=1, bar_ts=CLOSE, stop_usd=5.0, target_usd=10.0, hold_bars=4)
+    first = CLOSE + pd.Timedelta(seconds=8)                           # first seen after the close step
+    assert shadow_scoring.gate_waits(eng, ex, s, first) is True
+    assert shadow_scoring.gate_waits(eng, ex, s, first + pd.Timedelta(seconds=shadow_scoring.GATE_WAIT_S - 0.5))
+    assert shadow_scoring.gate_waits(eng, ex, s, first + pd.Timedelta(seconds=shadow_scoring.GATE_WAIT_S)) is False
+
+
+def test_the_gate_stops_waiting_once_the_vector_is_built(tmp_path, monkeypatch):
     eng, pb = _engine(tmp_path, [_arm("a")])
     _at(eng, pb, CLOSE)
     _gating(monkeypatch, eng)
@@ -703,11 +722,35 @@ def test_the_gate_waits_at_most_gate_wait_s_for_the_vector(tmp_path, monkeypatch
     ex = eng.exploration
     assert ex is not None
     s = Pending(arm_id="a", side=1, bar_ts=CLOSE, stop_usd=5.0, target_usd=10.0, hold_bars=4)
-    late = CLOSE + pd.Timedelta(seconds=shadow_scoring.GATE_WAIT_S)
-    assert shadow_scoring.gate_waits(eng, ex, s, late) is False
-    assert shadow_scoring.gate_waits(eng, ex, s, CLOSE + pd.Timedelta(seconds=1)) is True
+    first = CLOSE + pd.Timedelta(seconds=8)
+    assert shadow_scoring.gate_waits(eng, ex, s, first) is True
     assert ex.shadow_scorer is not None and ex.shadow_scorer.drain(60.0)
-    assert shadow_scoring.gate_waits(eng, ex, s, CLOSE + pd.Timedelta(seconds=1)) is False    # vector ready
+    assert shadow_scoring.gate_waits(eng, ex, s, first + pd.Timedelta(seconds=1)) is False    # vector ready
+    assert ex.shadow_scorer.cached("15m", int(CLOSE.value))[1] is not None
+
+
+def test_a_gate_build_never_queues_behind_deferred_scoring_jobs(tmp_path, monkeypatch):
+    """A scoring job sleeps DEFER_S (10 s) before it runs and every gold candidate of the account is one, so a gate
+    build queued behind them missed its GATE_WAIT_S. Gate builds run on their own worker, still never during a pass."""
+    monkeypatch.setattr(shadow_scoring, "DEFER_S", 30.0)
+    monkeypatch.setattr(shadow_scoring, "IDLE_S", 60.0)
+    db = exploration.ledger_db(str(tmp_path))
+    sc = shadow_scoring.ShadowScorer(db, "icm")
+    ran: list[str] = []
+    monkeypatch.setattr(sc, "run", lambda job: ran.append(job.candidate_id or "build"))
+    monkeypatch.setattr(sc, "gating", lambda arm_id, models: models or ("a model",))
+    sc.mark_pass(True)
+    for cid in ("c1", "c2"):
+        assert sc.submit(shadow_scoring.Job(candidate_id=cid, arm_id="a", tf="1m", side=1, decision=CLOSE),
+                         pd.DataFrame())
+    assert sc.prewarm("a", "15m", CLOSE, pd.DataFrame(), CLOSE + pd.Timedelta(seconds=8)) is True
+    time.sleep(0.3)
+    assert ran == []                                     # a pass is running: nothing builds during it (F1)
+    sc.mark_pass(False)
+    end = time.monotonic() + 5.0
+    while not ran and time.monotonic() < end:
+        time.sleep(0.02)
+    assert ran == ["build"]                              # the build ran at the pass end, the scoring jobs still wait
 
 
 def test_controls_replay_only_owner_experiments_and_pyramid_adds_are_never_gated(tmp_path, monkeypatch):

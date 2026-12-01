@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from goldbot.data.resample import ticks_to_1m
 from goldbot.engine import exploration, shadow_scoring
 from goldbot.engine import sr_v4_inputs as V
 from goldbot.engine.exploration import Pending
@@ -23,7 +24,7 @@ from goldbot.research import feature_snapshots as fs
 from goldbot.research import objective as O
 from goldbot.research import self_retrain as sr
 from goldbot.research import sr_v4
-from tests.test_exploration_engine import CLOSE, _actions, _arm, _at, _engine, _sent
+from tests.test_exploration_engine import CLOSE, TICKS, _actions, _arm, _at, _engine, _sent
 from tests.test_exploration_engine import (
     _rules as _rules,  # noqa: F401  (autouse: the test arms' fixed rules)
 )
@@ -383,6 +384,31 @@ def test_no_vector_in_time_refuses_stale_and_never_fails_open(tmp_path, monkeypa
     assert not _sent(eng) and not calls
     [obs] = _obs(tmp_path)
     assert obs["blocked_reason"] == "model_gate:stale:no_vector" and _scorer(eng).counts["gate_fail_open"] == 0
+
+
+def test_a_15m_signal_first_seen_seconds_after_its_close_is_decided_on_its_vector_not_refused_stale(tmp_path,
+                                                                                                   monkeypatch):
+    """Live fault 2026-11-30 (icm-probe RBR15, 11/11 decisions `stale:no_vector`): the 15m signal reaches the send after
+    the close step, here 8 s after its close. The gate waits for the vector from its first ask and decides on it. The
+    vector reads only minutes visible at the decision (visible_at <= the close): the one the nightly snapshot builds."""
+    v = _v4(tmp_path, KEEP)
+    eng, pb = _engine(tmp_path, [_arm(BOUND)])
+    tick = _at(eng, pb, CLOSE, lag_s=8.0)
+    visible = eng.bars_1m
+    eng.bars_1m = pd.concat([visible, ticks_to_1m(TICKS[(TICKS["ts_utc"] >= CLOSE)
+                                                        & (TICKS["ts_utc"] < CLOSE + pd.Timedelta(minutes=30))])],
+                            ignore_index=True)                     # minutes after the close are in the frame: unread
+    _phase_b(monkeypatch, eng)
+    shadow_scoring.scorer(eng, _ex(eng))              # running, as live (the account's other candidates started it)
+    _gated_pass(eng, tick)
+    [d] = _decisions(tmp_path)
+    assert d["outcome"] == "kept" and d["reason"] is None and d["model_version"] == v
+    assert d["ghat"] == pytest.approx(math.log(KEEP / (1 - KEEP)))
+    assert len(_sent(eng)) == 1
+    _built, snap = _scorer(eng).cached("15m", int(CLOSE.value))
+    want = fs.decision_features(visible, "15m", CLOSE)
+    assert snap is not None and want is not None
+    assert fs.vector_sha256(snap) == fs.vector_sha256(want)
 
 
 def test_a_stale_quote_refuses(tmp_path, monkeypatch):
