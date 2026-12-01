@@ -384,11 +384,13 @@ def logged_feasibility(db: Database, *, broker: str) -> dict[str, Logged]:
 
 
 class ArmFacts(FrozenRecord):
-    """What the time and broker masks read of an arm: its id, timeframe, instrument and role (its spec row)."""
+    """What the time and broker masks read of an arm: its id, timeframe, instrument, role and whether it is an rl-v1
+    `<ARM>RL` row (its spec row; N-1a's carve-out reads `rl_policy`, prereg-amendment-2026-12-01-n1a-rl-variant-c.md)."""
     arm_id: str
     tf: str
     instrument: str
     role: str = "strategy"
+    rl_policy: bool = False
 
 
 def load_arm_facts() -> dict[str, ArmFacts]:
@@ -406,7 +408,8 @@ def load_arm_facts() -> dict[str, ArmFacts]:
             if isinstance(r, dict) and "id" in r:
                 out[str(r["id"])] = ArmFacts(arm_id=str(r["id"]), tf=str(r.get("timeframe", "")),
                                              instrument=arm_instrument(r.get("params") or {}),
-                                             role=str(r.get("role", "strategy")))
+                                             role=str(r.get("role", "strategy")),
+                                             rl_policy=r.get("rl_policy") is True)
     return out
 
 
@@ -423,13 +426,17 @@ def account_clocks() -> dict[str, str]:
 
 
 def time_mask(*, arm_id: str, decision_utc: pd.Timestamp, max_hold_s: int, broker: str,
-              facts: ArmFacts | None, server_tz: str | None) -> tuple[str | None, bool, bool]:
+              facts: ArmFacts | None, server_tz: str | None,
+              account_id: str | None = None) -> tuple[str | None, bool, bool]:
     """Quant R3: (the time or broker mask the row shows, whether the arm-dependent refusals could be read, whether the
     server clock was known: None leaves the weekend and the weekend hold unread, quant G2). The
     engine's own static refusals (`entry_refusals.static_refusal`, the STATIC ones: window_0207, f1_pit, asia_5m,
     learning_icm_only) run on the decision time and broker; then the market weekend (server Friday from the cut to
     Monday) and a hold that reaches the Friday cut (`exploration.crosses_friday`), both on the account's server clock
-    (`server_tz`) and the engine's cut (WEEKEND_CUT)."""
+    (`server_tz`) and the engine's cut (WEEKEND_CUT). The stand-ins carry the row's `account_id` and the arm's
+    `rl_policy`, so N-1a's carve-out (`refusals_novel.rl_variant_c`) agrees with the engine (trading-safety N1); they
+    are demo and probe_only because only such an account records exploration candidates (load refuses an exploration
+    block elsewhere, the RiskGate `exploration_not_demo`). No account: the carve-out cannot hold."""
     from types import SimpleNamespace
 
     from goldbot.data.timeutil import server_wall
@@ -438,9 +445,10 @@ def time_mask(*, arm_id: str, decision_utc: pd.Timestamp, max_hold_s: int, broke
     at = pd.Timestamp(decision_utc)
     cut = WEEKEND_CUT
     if facts is not None:
-        eng: Any = SimpleNamespace(cfg=SimpleNamespace(weekend_window=None, broker_name=broker))
+        eng: Any = SimpleNamespace(cfg=SimpleNamespace(weekend_window=None, broker_name=broker, account_id=account_id,
+                                                       mode="demo", probe_only=True))
         arm: Any = SimpleNamespace(arm_id=arm_id, tf=facts.tf, instrument=facts.instrument,
-                                   spec=SimpleNamespace(role=facts.role))
+                                   spec=SimpleNamespace(role=facts.role, rl_policy=facts.rl_policy))
         got = entry_refusals.static_refusal(eng, arm, at)     # the sanctioned offline accessor; fails closed
         if got is not None:                                    # (a refusal that raises is refusal_error:<name>)
             return got.reason, True, server_tz is not None
@@ -482,7 +490,8 @@ def mask_of(o: Mapping[Any, Any], logged: Mapping[str, Logged], *, facts: Mappin
     tz = (clocks or {}).get(str(o.get("account_id", "")))     # the account's own server clock; never a default
     timed, readable, clocked = time_mask(arm_id=arm, decision_utc=pd.Timestamp(o["decision_utc"]),
                                          max_hold_s=int(o["max_hold_s"]), broker=broker, facts=facts.get(arm),
-                                         server_tz=tz)
+                                         server_tz=tz, account_id=str(o["account_id"]) if o.get("account_id")
+                                         else None)
     d_cap, min_lot, lot_cap = logged.get(cid, (None, None, None))
     row = timed or (None if d_cap is None else feasibility_mask(stop_dist=float(o["stop_dist"]), d_cap=d_cap,
                                                                  min_lot=min_lot, lot_cap=lot_cap))

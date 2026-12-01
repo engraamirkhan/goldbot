@@ -11,7 +11,10 @@ only". A new learning twin enters only by a prereg amendment (a test pins the se
 
 * `learning_icm_only` (N-1a): "Gold learning arms run on ICM" (allocation rule). An in-scope signal on an engine whose
   broker is not ICM is refused. Today no such arm is active (Z6V/Z7V/ZCV retired under A5 on 2026-11-06); the guard
-  keeps a future registration from breaking the routing. Vantage gold cost probes never pass `_send`.
+  keeps a future registration from breaking the routing. Vantage gold cost probes never pass `_send`. One carve-out
+  (prereg-amendment-2026-12-01-n1a-rl-variant-c.md, `rl_variant_c`): rl-v1 variant C's `<ARM>RL` row passes on
+  vantage-demo (broker vantage, demo, probe_only), never a SCOPE_CONTROLS member, never another account; passing
+  N-1a does not let it send (rl_serve's gates and the section 7c caps still decide).
 * `har_unavailable` (N-3, trading-safety objection 1: "A missing or stale HAR row gives har_unavailable plus an alert
   (fails closed)"): once the nightly job has written any row available at the decision time, an in-scope signal whose
   opportunity day has no `ok` row available then is refused, with a warning once a day; in the first WARN_GRACE (30
@@ -80,9 +83,23 @@ def _decision(s: Pending) -> pd.Timestamp:
     return _decision_utc(s)
 
 
+def rl_variant_c(eng: Engine, arm: Arm) -> bool:
+    """The N-1a carve-out (prereg-amendment-2026-12-01-n1a-rl-variant-c.md section 3): an rl-v1 `<ARM>RL` row
+    (`rl_policy` exactly True) on vantage-demo (`RL_VARIANT_ACCOUNT["C"]`), broker vantage, demo and probe_only, and
+    not a SCOPE_CONTROLS member. Every fact is read with a default that fails the test, so a missing one refuses."""
+    from goldbot.ops.accounts import RL_VARIANT_ACCOUNT
+    cfg = eng.cfg
+    return (getattr(arm.spec, "rl_policy", False) is True
+            and getattr(cfg, "account_id", None) == RL_VARIANT_ACCOUNT["C"]
+            and getattr(cfg, "broker_name", None) == "vantage"
+            and getattr(cfg, "mode", None) == "demo" and getattr(cfg, "probe_only", False) is True
+            and arm.arm_id not in SCOPE_CONTROLS)
+
+
 def learning_icm_only(eng: Engine, arm: Arm, s: Pending) -> bool:
-    """N-1a: an in-scope signal on a non-ICM engine is refused."""
-    return eng.cfg.broker_name != LEARNING_BROKER and in_scope(eng, arm)
+    """N-1a: an in-scope signal on a non-ICM engine is refused, except rl-v1 variant C's RL row on vantage-demo
+    (`rl_variant_c`)."""
+    return eng.cfg.broker_name != LEARNING_BROKER and in_scope(eng, arm) and not rl_variant_c(eng, arm)
 
 
 def _today(eng: Engine, s: Pending) -> tuple[bool, har.HarRow | None]:
