@@ -103,6 +103,24 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   rl-v1 slice A wires `load` into the engine service (the bars and native-tf callables); the aarch64 parity run on
   the brain is still the serving PR's PRC.
 - Gate build follow-ups (trading-safety C1, C2 on d6ebf2cf; `goldbot/engine/shadow_scoring.py`, `goldbot/ops/checks/sr_v4_gate.py`). C1: the last GATE_FRAMES frame is reserved for SR_V4_GATED pairs (a generic build takes at most GATE_FRAMES - 1), and a build refused for lack of a frame no longer ends the wait: `prewarm` returns "keep waiting" with the key unmarked, so a later pass queues it once a build ends, still bounded by gate_waits' deadline (bar close + GATE_WAIT_S); `gate_build_dropped` counts and logs each refused key once, and the general scoring `dropped` count no longer counts builds. C2: the scorer's counts are a `Counts` dict whose DAILY keys (gate verdicts, scored, write_failed, gate_build_late, gate_build_dropped, gate_fail_open) also accumulate per UTC day, published as `shadow_scoring.today`; health `sr_v4_gate` judges rates of today's block (late or refused builds, or fail-opens, above 5 % of today's gate decisions; failed writes above 5 % of today's writes), so a burst clears the next day instead of warning until a restart, and it now WARNs when the engine published `{"error": ...}` for the block (it was skipped). Tests: tests/test_sr_v4_phase_b.py (a refused build is retried and counted once; with generic builds filling their frames the bound pair's build is admitted and decided on its vector), tests/test_shadow_scoring.py (today's counts published and rolled over at midnight; main's frame-budget test updated to the wait-and-retry rule), tests/test_sr_v4_gate_health.py (rate WARNs, 5 % boundary, since-start and yesterday's counts ok, worker dead, error block).
+- Quant ruling on e20fadcf (rl-v1 card erratum E6) and the trading-safety follow-ups. (1) `degenerate_box`,
+  `stop_below_min` and `target_below_min` are rl_reward MASKS, not skips: no reward and no replay target.
+  `mask_of` decides from the row (`geometry_mask`: a stop or target distance below the instrument floor; a take there
+  is `mask_mismatch`). Where the row cannot show the cause (box height, or a broker stops level above the floor),
+  the block reason decides alone, flagged `geometry_unlogged`. (2) A definite broker reject is never a taken
+  candidate. `_send` records it `broker_rejected:<retcode>`, taken 0, with its propensity kept. rl_reward classes it
+  by an explicit retcode allowlist: 10014-10016 are masks, flagged `mask_mismatch` and alerted by `score` with the
+  reject share per (account, arm) (`reject_shares`); 10004/10006/10018/10019/10024/10031 are operational; none is
+  `refused`; any other retcode is unclassified, reward NULL. An ambiguous send that the look-up settles as no trade is
+  operational `broker_no_fill` (`cost_probe.note_resolution`), and a late adoption restores it. Void rows stay out of
+  KR1/KR2, `rl_fills_exist` and the fill-gap selection (`closed = 1`), so rl_gap.py needs no change. The labs
+  reports, the growth report and the slippage legs also skip void rows. The one-off repair
+  (`scripts/void_rejected_rows_2026_12_01.py`) now prints counts only, also sets the voided rows' candidates to taken
+  0 by retcode, and lists the open no-position rows it leaves, by retcode. LOW 1, measured read-only on the brain
+  2026-12-01: vantage-demo's XAUUSD+ stops level is 20 points ($0.20). Of 1,516 vantage gold candidates in the last
+  30 days, none had a stop or target under $0.20, so 0 that were sent before will now be refused. Decision: keep the
+  refusal as built. Non-gold books are judged on their own broker terms. LOW 2 (budgets count void rows) is left as
+  is (conservative).
 - BACKLOG 289, quant ruling (c), the stamping-epoch bound (card: sr-v4 rev 9 implementation note 4, mirrored in self-retrain):
   - `account_bars.STAMP_EPOCH` = 2026-11-13T12:29:23Z. This is the brain deploy of 9cb56de3 (PR #390, which carries commit 2cc3dfd9, the one that added stamping), from deploys.jsonl. All 61 later brain deploy and rollback records run descendants of 2cc3dfd9. On all three accounts the first stamped live minute is 12:27 (written 12:28:02, at the restart) and the last unstamped one is 12:26.
   - Rule: for a decision at or after the epoch, an unstamped minute read from a broker feed (ranks 0-2) counts as written. The release feed (rank 3) is never covered. The vector, its sha, `available_utc_max` and the minutes read are unchanged.

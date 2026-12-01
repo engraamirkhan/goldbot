@@ -124,17 +124,28 @@ class Voided(FrozenRecord):
     written: bool
 
 
+class VoidReport(FrozenRecord):
+    """The repair's outcome: the phantom rows (voided, or listed on a dry run), the candidates it set not taken, and
+    the open no-position rows it leaves, by retcode ("none": no retcode; trading-safety LOW 3)."""
+    rows: list[Voided] = []
+    not_taken: int = 0
+    residue: dict[str, int] = {}
+
+
 def void_rejected(state_dir: str | Path, account_id: str, *, reason: str, apply: bool = False,
-                  now: pd.Timestamp | None = None) -> list[Voided]:
+                  now: pd.Timestamp | None = None) -> VoidReport:
     """Void the account's phantom rows of rejected sends (module docstring) through `exploration.void_send`, the audit
-    reason `repair_rejected:<retcode>:<reason>` at `now`; `apply=False` lists them and writes nothing. A phantom: open
-    (closed 0), no position, no fill, no exit, no look-up resolution, and a definite-reject retcode."""
-    from goldbot.engine.exploration import LEDGER, ledger_db, void_send
+    reason `repair_rejected:<retcode>:<reason>` at `now`, and set their candidates not taken by retcode
+    (`broker_rejected:<retcode>`, `exploration_data.mark_not_taken`; quant ruling on e20fadcf); `apply=False` lists
+    them and writes nothing. A phantom: open (closed 0), no position, no fill, no exit, no look-up resolution, and a
+    definite-reject retcode. Every other open no-position row is counted by retcode in `residue`, never touched."""
+    from goldbot.engine.exploration import BROKER_REJECTED, LEDGER, ledger_db, void_send
     from goldbot.engine.runner import DEFINITE_REJECT_RETCODES
+    from goldbot.research.exploration_data import mark_not_taken
     if not reason.strip():
         raise ValueError("voiding rejected rows needs an audit reason (--reason)")
     if not (Path(state_dir) / "aux.db").exists():
-        return []
+        return VoidReport()
     at = now if now is not None else pd.Timestamp.now("UTC")
     db = ledger_db(str(state_dir))
     with db.connection() as conn:
@@ -142,13 +153,24 @@ def void_rejected(state_dir: str | Path, account_id: str, *, reason: str, apply:
                              order_by="ts_ns")
     phantoms = [r for r in rows if r.fill_price is None and r.exit_utc is None and r.resolution is None
                 and r.retcode is not None and r.retcode in DEFINITE_REJECT_RETCODES]
+    ids = {r.client_order_id for r in phantoms}
+    residue: dict[str, int] = {}
+    for r in rows:
+        if r.client_order_id not in ids:
+            key = "none" if r.retcode is None else str(r.retcode)
+            residue[key] = residue.get(key, 0) + 1
     writes = [void_send(r, f"{VOID_REPAIR}:{r.retcode}:{reason.strip()}", at) for r in phantoms]
+    not_taken = 0
     if apply and writes:
         with db.write() as conn:
             for rec in writes:
                 LEDGER.upsert(conn, rec)
-    return [Voided(client_order_id=r.client_order_id, arm_id=r.arm_id, retcode=int(r.retcode or 0),
-                   sent_utc=r.sent_utc, written=apply) for r in phantoms]
+        for code in sorted({int(r.retcode or 0) for r in phantoms}):
+            not_taken += mark_not_taken(db, [r.client_order_id for r in phantoms if r.retcode == code],
+                                        f"{BROKER_REJECTED}{code}")
+    return VoidReport(rows=[Voided(client_order_id=r.client_order_id, arm_id=r.arm_id, retcode=int(r.retcode or 0),
+                                   sent_utc=r.sent_utc, written=apply) for r in phantoms],
+                      not_taken=not_taken, residue=residue)
 
 
 def main_void(argv: list[str]) -> int:
@@ -172,11 +194,16 @@ def main_void(argv: list[str]) -> int:
     except ValueError as exc:
         print(f"refused: {exc}")
         return EXIT_REFUSED
-    for v in out:
-        print(f"{v.client_order_id}: arm {v.arm_id}, retcode {v.retcode}, sent {v.sent_utc.isoformat()}: "
-              f"{'voided' if v.written else 'would be voided [dry run]'}")
-    if not out:
-        print("no phantom rows of rejected sends")
+    by_code: dict[int, int] = {}
+    for v in out.rows:
+        by_code[v.retcode] = by_code.get(v.retcode, 0) + 1
+    codes = ", ".join(f"retcode {c}: {n}" for c, n in sorted(by_code.items())) or "none"
+    if a.apply:
+        print(f"voided {len(out.rows)} ({codes}); candidates set not taken {out.not_taken}")
+    else:
+        print(f"would void {len(out.rows)} ({codes}) [dry run: nothing written]")
+    for code, n in sorted(out.residue.items()):
+        print(f"not voided: retcode {code}: {n} (open, no position: left for the look-up or a person)")
     return EXIT_OK
 
 
