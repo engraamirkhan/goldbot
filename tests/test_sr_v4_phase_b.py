@@ -961,22 +961,32 @@ def test_the_offline_scorer_counts_no_vector_for_a_missing_or_foreign_vector(tmp
     assert scorer.counts == {"scored": 0, "no_vector": 2, "no_cost": 0}
 
 
-@pytest.mark.parametrize(("pit", "stepped"), [("written", True), ("nominal", False)])
+@pytest.mark.parametrize(("pit", "engine_score", "stepped"),
+                         [("written", True, True), ("nominal", True, True), ("nominal", False, False)],
+                         ids=["written-snapshot", "nominal-snapshot-engine-score", "nominal-snapshot-no-score"])
 def test_the_harm_watch_scores_a_candidate_dropped_before_the_gate_from_its_snapshot(tmp_path, monkeypatch, pit,
-                                                                                     stepped):
+                                                                                     engine_score, stepped):
     """A bound candidate with no decision row (dropped before the gate) is scored offline from its point-in-time
     nightly snapshot (pit 'written'), flagged recomputed, and enters the watch; a 'nominal' snapshot (minutes whose
-    write time is unknown) is never read: no vector, counted."""
+    write time is unknown) is never read. Without a written snapshot the engine's own decision-time v0 score is the
+    third source (prereg rev 9 implementation note 2, quant F2 12-01): v0's decision on it equals the gate's. With
+    none of the three: no vector, counted."""
     from goldbot.research import sr_v4_harm as H
     v = _weighted_v4(tmp_path)
     eng, _pb, _calls = _bound_run(tmp_path, monkeypatch)
     rec, snap = _offline_rec(tmp_path, eng)
+    [gate] = _decisions(tmp_path)
     db = _db(tmp_path)
     cid = rec["candidate_id"]
     with db.write() as conn:
-        for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sr_v4_%'"
-                                    ).fetchall():
+        [(score,)] = conn.execute("SELECT score FROM exploration_model_scores WHERE candidate_id = ? AND "
+                                  "model_version = ?", (cid, v)).fetchall()
+        assert abs(sr_v4.gross_from_score(score) - gate["ghat"]) <= 1e-9     # the engine's score is the gate's ĝ
+        for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND (name LIKE 'sr_v4_%' "
+                                    "OR name LIKE 'exploration_model_scores_%')").fetchall():
             conn.execute(f"DROP TRIGGER {name}")
+        if not engine_score:
+            conn.execute("DELETE FROM exploration_model_scores")
         conn.execute("DELETE FROM sr_v4_gate_decisions")                         # as if dropped before the gate
         conn.execute("UPDATE self_retrain_models SET activation_ns = ? WHERE model_version = ?",
                      (int(CLOSE.value) - 1, v))
@@ -993,6 +1003,8 @@ def test_the_harm_watch_scores_a_candidate_dropped_before_the_gate_from_its_snap
     if stepped:
         assert out["t"] == 1 and out["n_recomputed"] == 1 and out["n_no_vector"] == 0
         assert out["offline"] == {"scored": 1, "no_vector": 0, "no_cost": 0}
+        with db.connection() as conn:
+            assert conn.execute("SELECT d_sum FROM sr_v4_harm_days").fetchone()[0] == H.d_value(bool(gate["keep"]), 1.5)
     else:
         assert out["t"] == 0 and out["n_no_vector"] == 1 and out["offline"]["no_vector"] == 1
 

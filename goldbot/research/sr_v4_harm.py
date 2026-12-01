@@ -13,8 +13,11 @@ the live gate failed closed on before pricing it, or one dropped before the gate
 (`OfflineScorer`, wired by the job) from its decision-time vector (§6 R5 (i): the evidence never depends on whether
 serving was available) with its cost recomputed ONLY from inputs available at its decision (the gate's own readers:
 the slip row of its session day computed at or before it, DTB3 as of it, the last 1m quote visible at it, the serving
-params written by then); such a row is FLAGGED `recomputed`. A missing input is never imputed: no vector -> counted
-`n_no_vector`, a vector but a missing cost input -> `n_no_cost`. Fail-closed rows (outcome stale) are also counted
+params written by then); such a row is FLAGGED `recomputed`. Its ĝ comes, in this order, from the vector stored on
+the candidate, its pit-'written' nightly snapshot, or the engine's own decision-time score of v0's model version
+(`exploration_model_scores`, ĝ = `sr_v4.gross_from_score`; prereg rev 9 implementation note 2, quant F2 12-01: "when no
+written snapshot or obs vector exists, the offline scorer uses the engine's own decision-time score for v0's model
+version"). A missing input is never imputed: none of the three -> counted `n_no_vector`, a vector but a missing cost input -> `n_no_cost`. Fail-closed rows (outcome stale) are also counted
 `n_stale` (quant R1). A quarantined or void candidate is counted and left out; so is one still unlabelled
 UNRESOLVED_TIMEOUT_DAYS session days after its horizon (`n_timeout`, reason `unresolved_timeout`, code review M1: one
 label the labeller can never produce, a 1m feed gap, would otherwise hold every later day forever).
@@ -453,16 +456,37 @@ def recorded_keep(rec: Mapping[str, Any]) -> tuple[bool | None, bool]:
     return None, False
 
 
-def _vector_sql(conn: Any) -> tuple[str, str]:
-    """The decision-time vector of a candidate: exploration_obs.features when stored, else the nightly point-in-time
-    snapshot (research/feature_snapshots.py; pit = 'written' only: every minute it read was stored by the decision)."""
+def _vector_sql(conn: Any) -> tuple[str, str, bool]:
+    """The decision-time inputs of ĝ for a candidate, in precedence order: exploration_obs.features when stored, else
+    the nightly point-in-time snapshot (research/feature_snapshots.py; pit = 'written' only: every minute it read was
+    stored by the decision), and, as the third source, the engine's own decision-time score of v0's model version
+    (`exploration_model_scores`, written at the decision by the frozen model; spec sr-v4 and v0's model_version only,
+    the join's one `?`; prereg rev 9 implementation note 2). Returns (columns: features, feature_version, score; joins;
+    whether the joins take v0's model_version)."""
     have = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    cols, joins = "o.features, o.feature_version", ""
     if {"exploration_feature_snapshots", "exploration_feature_vectors"} <= have:
-        return ("COALESCE(o.features, fv.features), CASE WHEN o.features IS NOT NULL THEN o.feature_version "
-                "ELSE fv.feature_version END",
-                "LEFT JOIN exploration_feature_snapshots fs ON fs.candidate_id = o.candidate_id AND fs.status = 'ok' "
-                "AND fs.pit = 'written' LEFT JOIN exploration_feature_vectors fv ON fv.sha256 = fs.vector_sha256 ")
-    return "o.features, o.feature_version", ""
+        cols = ("COALESCE(o.features, fv.features), CASE WHEN o.features IS NOT NULL THEN o.feature_version "
+                "ELSE fv.feature_version END")
+        joins = ("LEFT JOIN exploration_feature_snapshots fs ON fs.candidate_id = o.candidate_id AND fs.status = 'ok' "
+                 "AND fs.pit = 'written' LEFT JOIN exploration_feature_vectors fv ON fv.sha256 = fs.vector_sha256 ")
+    if "exploration_model_scores" not in have:
+        return cols + ", NULL", joins, False
+    return (cols + ", ms.score", joins + "LEFT JOIN exploration_model_scores ms ON ms.candidate_id = o.candidate_id "
+            f"AND ms.model_version = ? AND ms.spec_version = '{SPEC}' ", True)
+
+
+def ghat_of_score(score: Any) -> float | None:
+    """ĝ from the engine's logged score σ(ĝ) (`sr_v4.gross_from_score`); a score outside (0, 1), or none, is no score
+    (never clipped into one)."""
+    if score is None:
+        return None
+    p = float(score)
+    if not (math.isfinite(p) and 0.0 < p < 1.0):
+        return None
+    from goldbot.research import sr_v4
+    g = sr_v4.gross_from_score(p)
+    return g if math.isfinite(g) else None
 
 
 def read_rows(db: Database, *, account: str, arm: str, model_version: str, activation_ns: int,
@@ -470,8 +494,9 @@ def read_rows(db: Database, *, account: str, arm: str, model_version: str, activ
     """Every forward candidate of (account, arm) decided at or after v0's activation, taken or not, one per decision
     bar (the first by candidate id), with v0's keep and the r2 label. keep: the gate's recorded decision for v0
     (`sr_v4_gate_decisions`, the gate lane's table; `recorded_keep`); otherwise `offline(candidate)` ->
-    (keep, recomputed, missing) from the decision-time vector (`OfflineScorer`). Without a scorer an unscored row is
-    `missing` "vector" when no vector and no ĝ exist, else "cost"; never imputed."""
+    (keep, recomputed, missing) from the decision-time vector or v0's engine score (`OfflineScorer`, `_vector_sql`).
+    Without a scorer an unscored row is `missing` "vector" when no vector, no ĝ and no engine score exist, else
+    "cost"; never imputed."""
     with db.connection() as conn:
         has_dec = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sr_v4_gate_decisions'"
                                ).fetchone() is not None
@@ -481,8 +506,9 @@ def read_rows(db: Database, *, account: str, arm: str, model_version: str, activ
         # model_version; it is still this candidate's refusal (candidate_id is the table's key: one row at most)
         dec_join = ("LEFT JOIN sr_v4_gate_decisions g ON g.candidate_id = o.candidate_id "
                     "AND (g.model_version = ? OR g.model_version IS NULL) " if has_dec else "")
-        vec_cols, vec_join = _vector_sql(conn)
+        vec_cols, vec_join, vec_arg = _vector_sql(conn)
         args: tuple[Any, ...] = (arm, account, activation_ns, REPLAY_VERSION, REPLAY_VERSION)
+        args += (model_version,) if vec_arg else ()
         got = conn.execute(
             f"SELECT o.candidate_id, o.session_day, o.decision_ns, o.quarantine, {vec_cols}, o.side, o.stop_dist, "
             f"o.max_hold_s, r.sim_r, v.candidate_id AS void, {dec_cols} FROM ("
@@ -494,7 +520,7 @@ def read_rows(db: Database, *, account: str, arm: str, model_version: str, activ
             args + ((model_version,) if has_dec else ())).fetchall()
     # code review round 2 M1: unpacked by column name, never by position (a positional index read r.sim_r as the
     # hold once the vector columns gained feature_version)
-    cols = ("cid", "day", "dec", "quar", "feats", "fver", "side", "stop", "hold", "sim_r", "void", "outcome",
+    cols = ("cid", "day", "dec", "quar", "feats", "fver", "score", "side", "stop", "hold", "sim_r", "void", "outcome",
             "reason", "keep_rec", "ghat", "cost_x")
     named = [dict(zip(cols, g, strict=True)) for g in got]
     out = []
@@ -508,18 +534,18 @@ def read_rows(db: Database, *, account: str, arm: str, model_version: str, activ
             "max_hold_s": pd.Series([n["hold"] for n in named], dtype=float)}))
         horizon = [str(d) for d in sd(ends)]
     for i, n in enumerate(named):
-        cid, day, dec, quar, feats, fver, side, stop, hold, sim_r, void, outcome, reason, keep_rec, ghat, cost_x = (
-            n[c] for c in cols)
+        cid, day, dec, quar, feats, fver, score, side, stop, hold, sim_r, void, outcome, reason, keep_rec, ghat, \
+            cost_x = (n[c] for c in cols)
         rec = {"outcome": outcome, "reason": reason, "keep": keep_rec, "ghat": ghat, "cost_x": cost_x}
         keep, recomputed = recorded_keep(rec)
         missing: str | None = None
         if keep is None and offline is not None:
             keep, recomputed, missing = offline({"candidate_id": cid, "decision_ns": dec, "features": feats,
-                                                 "feature_version": fver, "side": side, "stop_dist": stop,
+                                                 "feature_version": fver, "score": score, "side": side, "stop_dist": stop,
                                                  "max_hold_s": hold, **rec})
             recomputed = recomputed or keep is not None
         if keep is None and missing is None:
-            missing = "vector" if feats is None and ghat is None else "cost"
+            missing = "vector" if feats is None and ghat is None and ghat_of_score(score) is None else "cost"
         out.append(Row(candidate_id=str(cid), session_day=str(day), decision_ns=int(dec), keep=keep,
                        net_r=None if sim_r is None else float(sim_r),
                        excluded=quar is not None or void is not None, recomputed=bool(recomputed),
@@ -533,7 +559,9 @@ class OfflineScorer:
 
     ĝ: the recorded one when finite, else v0's `LogitModel.margin_row` on the candidate's decision-time vector
     (`sr.design_row(features, side)`, the gate's own path, so the same vector gives the same ĝ bit for bit); a vector
-    of a feature version v0 never trained on is no vector. cost(x): the recorded one when finite, else
+    of a feature version v0 never trained on is no vector. With no usable vector, the engine's own decision-time score
+    of v0's model version (`score`, read by `_vector_sql`): ĝ = `sr_v4.gross_from_score(score)` (prereg rev 9
+    implementation note 2, quant F2). None of these -> no vector. cost(x): the recorded one when finite, else
     `sr_v4.live_cost_x` recomputed ONLY from inputs available at the decision, read through the gate's own readers
     (`sr_v4_inputs.serving_params` written by then, `live_slip` of the decision's session day computed by then,
     `dtb3` public by then, `decision_quote` on `sr_v4_inputs.quote_minutes` at the decision: one version per minute,
@@ -570,12 +598,12 @@ class OfflineScorer:
         if g is not None and math.isfinite(float(g)):
             return float(g)
         feats, fver = rec.get("features"), rec.get("feature_version")
-        if feats is None or rec.get("side") is None or fver not in tuple(self.model.feature_versions):
-            return None
-        from goldbot.research import self_retrain as sr
-        f = json.loads(feats) if isinstance(feats, str) else dict(feats)
-        val = float(self.model.model.margin_row(sr.design_row(f, int(rec["side"]))))
-        return val if math.isfinite(val) else None
+        if feats is not None and rec.get("side") is not None and fver in tuple(self.model.feature_versions):
+            from goldbot.research import self_retrain as sr
+            f = json.loads(feats) if isinstance(feats, str) else dict(feats)
+            val = float(self.model.model.margin_row(sr.design_row(f, int(rec["side"]))))
+            return val if math.isfinite(val) else None
+        return ghat_of_score(rec.get("score"))
 
     def cost(self, rec: Mapping[str, Any]) -> float | None:
         c = None if rec.get("reason") == COST_MODEL else rec.get("cost_x")     # quant r2 F3: not on v0's priors
@@ -723,5 +751,5 @@ def clopper_pearson_upper(k: int, n: int, level: float = 0.95) -> float:
 
 __all__ = ["COST_MODEL", "OfflineScorer", "UNRESOLVED_TIMEOUT_DAYS", "VOID_TIMEOUT", "session_days_between", "timed_out",
            "ACCOUNT", "ALPHA", "ARM", "CLIP_R", "Day", "ENVELOPE_DAYS", "ENVELOPE_RATE", "FIRE", "FIRE_THRESHOLD", "LAMBDA_CAP", "Ready", "Row", "State", "advance",
-           "d_value", "ensure_tables", "lam_of", "load_state", "psi_e", "read_rows", "ready_days", "recorded_keep",
+           "d_value", "ensure_tables", "ghat_of_score", "lam_of", "load_state", "psi_e", "read_rows", "ready_days", "recorded_keep",
            "run", "run_paths", "run_rows", "simulate", "synthetic_d", "clopper_pearson_upper", "step", "suspended", "v0_version"]
