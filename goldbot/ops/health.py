@@ -240,6 +240,7 @@ from goldbot.ops.checks.services import (
 )
 from goldbot.ops.checks.sr_v4_gate import (
     check_sr_v4_gate,  # sr-v4 Phase B gate fail-closed causes (registers it)
+    check_sr_v4_gate_rates,  # BACKLOG 288: its rate rules on a notifying line (registers it)
 )
 from goldbot.ops.checks.sr_v4_harm import (
     check_sr_v4_harm,  # sr-v4 rev 9 (9) harm watch envelope (registers it)
@@ -404,6 +405,7 @@ __all__ = [
     "check_cost_feed_stale",
     "check_sr_v4_harm",
     "check_sr_v4_gate",
+    "check_sr_v4_gate_rates",
     "check_family_claims",
     "check_dp_serving",
     "check_aux_growth",
@@ -740,7 +742,8 @@ NOTIFY_ON_WARN = ("daily_cap:", "weekly_cap:", "order_failed:", "backup_age", "b
                   "discovery_last_run",  # ADR 0090 SRE GO: an enabled discovery job with no successful night in 26 h
                   "duplicate_engine:",   # ADR 0091 S1: a second engine refused, told once
                   "duplicate_engine_1h:",   # ... and again once the refusals have run an hour
-                  "quote_age:")  # incident 2026-11-18/19: a traded symbol's quote stale in its open session
+                  "quote_age:",  # incident 2026-11-18/19: a traded symbol's quote stale in its open session
+                  "sr_v4_gate_rates:")  # BACKLOG 288: the sr-v4 gate's late/dropped/fail-open/write/stale rates
 
 # Hysteresis exceptions (owner complaint 2026-11-04): a failing check on this list alerts on the first poll. Real money
 # and position safety must not wait (a loss cap, a kill switch, an order that failed, a broken backup), and the

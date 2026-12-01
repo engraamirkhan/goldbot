@@ -2231,6 +2231,31 @@ policy. It needs data-engineer and quant sign-off before anything is removed. Th
 goldbot/ops/checks/aux_growth.py with the new measurement. The `disk` check FAILs, and pages, near a full volume
 whatever this line says.
 
+### sr-v4 gate rates (health `sr_v4_gate_rates:<account>`, told on Telegram)
+
+The sr-v4 gate fails closed, so its faults show as refused entries, not as errors. `sr_v4_gate_rates:<account>` WARNs,
+and the owner is told, when one of these holds:
+* today's (UTC) late or dropped vector builds, generic fail-opens or failed score writes are above 5 % of today's gate
+  decisions (or score writes);
+* stale refusals are above half of yesterday's (the last trading day's) decisions for a bound arm;
+* the engine's scoring worker is not alive;
+* the engine could not build its `shadow_scoring` block.
+
+Each rate waits for 20 in its denominator, so the first decisions of a UTC day do not flap. Slow states (a suspension,
+`model_gate` off, no live decision) stay on `sr_v4_gate`, which is not paged.
+
+What to do:
+* worker not alive or block unreadable: read the engine log (`journalctl -u goldbot-engine@<account>`) for the
+  scoring worker's exception and restart that engine once.
+* high late or dropped builds: check host load (`cpu_steal`, `host`) and the engine loop's lag. The worker is slower
+  than the decision deadline.
+* failed writes: check aux.db (`disk`, `aux_growth`, `job:backup` locks). The score rows and the vector share one
+  transaction, so the harm watch's third ĝ source is lost too. Tell the quant reviewer.
+* high stale share: check `sr_v4_gate` for missing serving params or a stale cost model (run register-serving).
+
+Each recovery is checked by the line going back to ok. On the next UTC day the engine-side counts start again from
+zero.
+
 ### Re-running a scheduled job (`run-job`, `job:<name>` failed)
 
 Use it when `job:<name>` reads failed (or a slot was skipped) and the next slot is too far away, for example the
