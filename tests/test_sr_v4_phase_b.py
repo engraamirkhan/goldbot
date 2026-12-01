@@ -390,8 +390,9 @@ def test_no_vector_in_time_refuses_stale_and_never_fails_open(tmp_path, monkeypa
 def test_a_15m_signal_first_seen_seconds_after_its_close_is_decided_on_its_vector_not_refused_stale(tmp_path,
                                                                                                    monkeypatch):
     """Live fault 2026-11-30 (icm-probe RBR15, 11/11 decisions `stale:no_vector`): the 15m signal reaches the send after
-    the close step, here 8 s after its close. The gate waits for the vector from its first ask and decides on it. The
-    vector reads only minutes visible at the decision (visible_at <= the close): the one the nightly snapshot builds."""
+    the close step, here 8 s after its close (the brain's refusals came 6-14 s after it), still inside GATE_WAIT_S of the
+    close: the gate waits for the vector and decides on it. The vector reads only minutes visible at the decision
+    (visible_at <= the close): the one the nightly snapshot builds."""
     v = _v4(tmp_path, KEEP)
     eng, pb = _engine(tmp_path, [_arm(BOUND)])
     tick = _at(eng, pb, CLOSE, lag_s=8.0)
@@ -412,47 +413,47 @@ def test_a_15m_signal_first_seen_seconds_after_its_close_is_decided_on_its_vecto
     assert fs.vector_sha256(snap) == fs.vector_sha256(want)
 
 
-def test_the_gates_build_is_queued_and_decided_on_even_with_every_scoring_frame_slot_held(tmp_path, monkeypatch):
-    """Trading-safety M1 on a3f568eb: at an hour/4h/day close the scoring jobs of many timeframes each hold a frame for
-    DEFER_S; FRAMES_MAX must never refuse the gate's own build, or it decides stale:no_vector again."""
-    monkeypatch.setattr(shadow_scoring, "DEFER_S", 600.0)          # the scoring jobs keep their frames for the test
-    v = _v4(tmp_path, KEEP)
-    eng, pb = _engine(tmp_path, [_arm(BOUND)])
-    tick = _at(eng, pb, CLOSE, lag_s=8.0)
-    _phase_b(monkeypatch, eng)
-    sc = shadow_scoring.scorer(eng, _ex(eng))
-    for k in range(shadow_scoring.FRAMES_MAX):
-        at = CLOSE - pd.Timedelta(minutes=k + 1)
-        assert sc.submit(shadow_scoring.Job(candidate_id=f"s{k}", arm_id="X", tf="1m", side=1, decision=at),
-                         eng.bars_1m)
-    assert len(sc.frames) == shadow_scoring.FRAMES_MAX
-
-    def builds_done() -> None:
-        end = time.monotonic() + 60.0
-        while sc.builds.unfinished_tasks and time.monotonic() < end:
-            time.sleep(0.01)
-        assert not sc.builds.unfinished_tasks
-
-    exploration.on_pass(eng, tick)
-    builds_done()
-    exploration.on_pass(eng, tick)
-    [d] = _decisions(tmp_path)
-    assert d["outcome"] == "kept" and d["model_version"] == v
-    assert sc.counts["gate_build_dropped"] == 0 and sc.build_frames == {}
-
-
 def test_a_dropped_gate_build_is_counted_and_logged_with_its_arm_timeframe_and_decision(tmp_path, caplog):
+    """Trading-safety M1 on a3f568eb: a build refused because GATE_FRAMES builds are already pinned leaves that
+    decision without its vector (stale:no_vector); it is counted `gate_build_dropped` (health sr_v4_gate WARNs) and
+    logged with its arm, timeframe and decision."""
     db = exploration.ledger_db(str(tmp_path))
-    sc = shadow_scoring.ShadowScorer(db, "icm", start=False)
-    for k in range(shadow_scoring.FRAMES_MAX):                     # `builds` full: the one bound left on a build
-        assert sc.submit(shadow_scoring.Job(candidate_id="", arm_id=BOUND, tf="15m", side=1,
-                                            decision=CLOSE + pd.Timedelta(minutes=15 * k)), pd.DataFrame())
+    sc = shadow_scoring.ShadowScorer(db, "icm", account_id="icm-probe", start=False)
+    for k in range(shadow_scoring.GATE_FRAMES):
+        assert sc.prewarm(BOUND, "15m", CLOSE + pd.Timedelta(minutes=15 * k), pd.DataFrame()) is True
     late = CLOSE + pd.Timedelta(days=1)
     with caplog.at_level("WARNING", logger="goldbot.shadow_scoring"):
-        assert not sc.submit(shadow_scoring.Job(candidate_id="", arm_id=BOUND, tf="15m", side=1, decision=late),
-                             pd.DataFrame())
-    assert sc.counts["gate_build_dropped"] == 1 and sc.counts["dropped"] == 0
+        assert sc.prewarm(BOUND, "15m", late, pd.DataFrame()) is False
+    assert sc.counts["gate_build_dropped"] == 1
     assert f"{BOUND} 15m at {late.isoformat()} dropped" in caplog.text
+
+
+def test_a_bound_arms_vector_is_built_and_decided_inside_the_wait_when_scoring_jobs_were_queued_first(
+        tmp_path, monkeypatch):
+    """Incident 2026-11-30/12-01 on icm-probe: every RBR15 decision refused `stale:no_vector` "not built in time",
+    because the gate's build waited behind the 1m/5m arms' scoring jobs and their 10 s deferral. With the production
+    deferral, a scoring job queued before the close, and the engine passing on, the vector is built between passes and
+    the candidate is decided (kept) inside GATE_WAIT_S of its close."""
+    from tests.test_shadow_scoring import _real_courtesy, _until
+    _real_courtesy(monkeypatch)
+    v = _v4(tmp_path, KEEP)
+    eng, pb = _engine(tmp_path, [_arm(BOUND)])
+    tick = _at(eng, pb, CLOSE)
+    _phase_b(monkeypatch, eng)
+    ex = _ex(eng)
+    sc = shadow_scoring.scorer(eng, ex)
+    assert sc.submit(shadow_scoring.Job(candidate_id="scalp", arm_id="other", tf="1m", side=1,
+                                        decision=CLOSE - pd.Timedelta(minutes=1)), eng.bars_1m)
+    time.sleep(0.05)                                     # the worker holds the scalp's job in its deferral
+    exploration.on_pass(eng, tick)                       # the close: RBR15's signal waits, its build is queued
+    assert not _sent(eng) and not _decisions(tmp_path)
+    tf = ex.arms[BOUND].tf
+    assert _until(lambda: any(k[0] == tf and snap is not None for k, snap in list(sc.vectors.items())), 5.0), \
+        "the vector was not built between passes"
+    exploration.on_pass(eng, tick)                       # a later pass, still inside GATE_WAIT_S: decided
+    [d] = _decisions(tmp_path)
+    assert d["outcome"] == "kept" and d["model_version"] == v and len(_sent(eng)) == 1
+    assert sc.counts["gate_stale"] == 0
 
 
 def test_a_stale_quote_refuses(tmp_path, monkeypatch):

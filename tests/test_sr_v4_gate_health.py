@@ -131,15 +131,17 @@ def test_warn_when_a_bound_account_has_model_gate_off_or_is_not_configured(tmp_p
     assert c is not None and c.status == "warn" and "icm-probe" in c.reason and "model_gate" in c.reason
 
 
-def _engine_state(tmp_path: Path, account: str = "icm-probe", **counts: int) -> None:
+def _engine_state(tmp_path: Path, account: str = "icm-probe", **counts: Any) -> None:
     import json
-    block = {"submitted": 9, "write_failed": 0, "gate_build_dropped": 0, **counts}
+    block = {"submitted": 9, "write_failed": 0, "gate_build_dropped": 0, "worker_alive": True, **counts}
     (tmp_path / f"engine_{account}.json").write_text(json.dumps({"shadow_scoring": block}), encoding="utf-8")
 
 
 @pytest.mark.parametrize(("counts", "words"), [({"write_failed": 2}, "2 score write(s) failed"),
                                                ({"gate_build_dropped": 3}, "3 gate vector build(s) dropped"),
-                                               ({"gate_fail_open": 1}, "1 generic gate fail-open(s)")])
+                                               ({"gate_build_late": 4}, "4 gate vector build(s) past their deadline"),
+                                               ({"gate_fail_open": 1}, "1 generic gate fail-open(s)"),
+                                               ({"worker_alive": False}, "shadow scoring worker is not alive")])
 def test_warn_when_the_bound_engine_published_failed_score_writes_or_dropped_gate_builds(tmp_path, monkeypatch,
                                                                                           counts, words):
     """Quant F4.2: a failed score write loses the vector and the score rows together (one transaction), and a dropped
