@@ -180,7 +180,7 @@ class _Proc:
         def counted(n: int = -1) -> bytes:
             self.reads.append(n)
             return read(n)
-        self.stdout.read = counted  # type: ignore[method-assign]
+        self.stdout.read = counted  # type: ignore[method-assign,assignment]
 
     def poll(self) -> int | None:
         return self.returncode
