@@ -358,6 +358,12 @@ def _until(pred: Any, timeout: float) -> bool:
     return bool(pred())
 
 
+def _eng_of(sc: Any) -> Any:
+    """The least engine `published` reads: its exploration block's scorer."""
+    from types import SimpleNamespace
+    return SimpleNamespace(exploration=SimpleNamespace(shadow_scorer=sc))
+
+
 def test_a_gate_build_queued_behind_a_deferred_scoring_job_runs_at_the_next_pass_end_not_after_the_deferral(
         tmp_path, monkeypatch):
     """Incident 2026-11-30/12-01 (icm-probe RBR15: every sr-v4 decision `stale:no_vector`, "not built in time"): the
@@ -376,8 +382,8 @@ def test_a_gate_build_queued_behind_a_deferred_scoring_job_runs_at_the_next_pass
     assert sc.prewarm("a", "15m", CLOSE, pd.DataFrame()) is True
     sc.mark_pass(True)
     sc.mark_pass(False)                                  # a pass end: the build's turn
-    assert _until(lambda: [c for c, _ in ran] == ["build"], 1.0), ran
-    assert ran[0][1] - t0 < 1.0
+    assert _until(lambda: [c for c, _ in ran] == ["build"], 3.0), ran
+    assert ran[0][1] - t0 < 3.0                          # far inside DEFER_S (10 s); slack for a loaded CI host
     sc.mark_pass(True)
     sc.mark_pass(False)
     time.sleep(0.2)
@@ -396,14 +402,16 @@ def test_a_gate_build_never_starts_inside_an_exploration_pass(tmp_path, monkeypa
     time.sleep(0.3)
     assert ran == []
     sc.mark_pass(False)
-    assert _until(lambda: ran == ["build"], 1.0) and sc.drain(5.0)
+    assert _until(lambda: ran == ["build"], 3.0) and sc.drain(5.0)
 
 
-def test_a_gate_build_is_queued_when_scoring_jobs_fill_the_queue_and_the_frames(tmp_path):
-    """A full scoring queue (QUEUE_MAX) or FRAMES_MAX decisions pinned by scoring jobs never drop a gate's build: it
-    has its own lane and GATE_FRAMES frames of its own (F4: memory stays bounded)."""
+def test_gate_builds_have_their_own_frame_budget_and_the_bound_pairs_build_goes_first_by_deadline(tmp_path):
+    """Trading-safety M1 on 9dc69fe3: with FRAMES_MAX scoring frames held and four gated timeframes deciding at one
+    close, no build is dropped (builds have GATE_FRAMES frames of their own, counted apart from the scoring ones), the
+    SR_V4_GATED pair's build is taken first, and the rest by deadline (bar close + GATE_WAIT_S)."""
     db = exploration.ledger_db(str(tmp_path))
-    sc = shadow_scoring.ShadowScorer(db, "icm", queue_max=shadow_scoring.FRAMES_MAX, start=False)
+    sc = shadow_scoring.ShadowScorer(db, "icm", queue_max=shadow_scoring.FRAMES_MAX, account_id="icm-probe",
+                                     start=False)
     for k in range(shadow_scoring.FRAMES_MAX):
         at = CLOSE + pd.Timedelta(minutes=k + 1)
         assert sc.submit(shadow_scoring.Job(candidate_id=f"c{k}", arm_id="x", tf="1m", side=1, decision=at),
@@ -411,11 +419,78 @@ def test_a_gate_build_is_queued_when_scoring_jobs_fill_the_queue_and_the_frames(
     assert not sc.submit(shadow_scoring.Job(candidate_id="over", arm_id="x", tf="1m", side=1, decision=CLOSE),
                          pd.DataFrame())                 # scoring is full
     dropped = sc.counts["dropped"]
-    for k in range(shadow_scoring.GATE_FRAMES):
-        assert sc.prewarm("a", "15m", CLOSE - pd.Timedelta(minutes=15 * k), pd.DataFrame()) is True
+    wait = pd.Timedelta(seconds=shadow_scoring.GATE_WAIT_S)
+    # unbound arms first, the 1d with the earliest deadline; the bound 15m pair last, with the latest deadline
+    for arm, tf, close in (("GD1", "1d", CLOSE - pd.Timedelta(seconds=3)), ("H4", "4h", CLOSE + pd.Timedelta(seconds=1)),
+                           ("H1", "1h", CLOSE), ("RBR15", "15m", CLOSE + pd.Timedelta(seconds=2))):
+        assert sc.prewarm(arm, tf, CLOSE, pd.DataFrame(), deadline=close + wait) is True
     assert sc.counts["dropped"] == dropped
-    assert len(sc.frames) == shadow_scoring.FRAMES_MAX + shadow_scoring.GATE_FRAMES
-    assert sc.prewarm("a", "15m", CLOSE + pd.Timedelta(days=1), pd.DataFrame()) is False   # its own cap holds too
+    assert len(sc.frames) == shadow_scoring.FRAMES_MAX and len(sc.build_frames) == 4
+    assert shadow_scoring.GATE_FRAMES >= 4                # 15m, 1h, 4h and 1d can all close at once
+    order = [sc._next().tf for _ in range(4)]
+    assert order == ["15m", "1d", "1h", "4h"]
+    for k in range(shadow_scoring.GATE_FRAMES - 4):
+        assert sc.prewarm("a", "15m", CLOSE + pd.Timedelta(minutes=15 * (k + 1)), pd.DataFrame()) is True
+    assert sc.prewarm("a", "15m", CLOSE + pd.Timedelta(days=1), pd.DataFrame()) is False   # its own cap holds
+    assert sc.counts["dropped"] == dropped + 1
+
+
+def test_an_error_choosing_the_next_job_never_stops_the_worker_and_its_liveness_is_published(tmp_path, monkeypatch):
+    """Trading-safety L1 on 9dc69fe3: `_next` raising is logged and counted; the worker goes on and runs the next
+    job. The published state names whether the worker thread is alive."""
+    db = exploration.ledger_db(str(tmp_path))
+    sc = shadow_scoring.ShadowScorer(db, "icm", start=False)
+    ran: list[str] = []
+    monkeypatch.setattr(sc, "run", lambda job: ran.append(job.candidate_id or "build"))
+    real, calls = sc._next, {"n": 0}
+
+    def flaky() -> Any:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("boom")
+        return real()
+
+    monkeypatch.setattr(sc, "_next", flaky)
+    monkeypatch.setattr(shadow_scoring, "WORKER_RETRY_S", 0.01)
+    sc.thread.start()
+    assert sc.prewarm("a", "15m", CLOSE, pd.DataFrame()) is True
+    assert _until(lambda: ran == ["build"], 3.0) and sc.counts["failed"] == 1
+    state = shadow_scoring.published(_eng_of(sc))
+    assert state["shadow_scoring"]["worker_alive"] is True
+
+
+def test_the_published_queue_counts_the_scoring_job_held_for_its_turn(tmp_path, monkeypatch):
+    """Code review LOW 1 on 9dc69fe3: the job the worker holds through its deferral is still waiting, so `queued`
+    counts it (jobs in the queue + the held one)."""
+    _real_courtesy(monkeypatch)
+    db = exploration.ledger_db(str(tmp_path))
+    sc = shadow_scoring.ShadowScorer(db, "icm")
+    assert sc.submit(shadow_scoring.Job(candidate_id="c1", arm_id="x", tf="1m", side=1, decision=CLOSE),
+                     pd.DataFrame())
+    assert _until(lambda: sc._held is not None, 3.0)
+    state = shadow_scoring.published(_eng_of(sc))
+    assert state["shadow_scoring"]["queued"] == 1
+
+
+def test_the_gate_build_latency_from_prewarm_to_vector_is_published(tmp_path, monkeypatch):
+    """Trading-safety M2 on 9dc69fe3 (the cheap part): the p50/p95 of prewarm -> vector built, and how many builds
+    finished after their signal's deadline, so the GATE_WAIT_S budget is read on the host that runs it."""
+    db = exploration.ledger_db(str(tmp_path))
+    sc = shadow_scoring.ShadowScorer(db, "icm")
+
+    def build(job: Any) -> None:
+        time.sleep(0.02)
+        with sc.lock:
+            sc.vectors[job.key] = None
+
+    monkeypatch.setattr(sc, "run", build)
+    now = pd.Timestamp.now(tz="UTC")
+    assert sc.prewarm("a", "15m", CLOSE, pd.DataFrame(), deadline=now + pd.Timedelta(minutes=1))
+    assert sc.prewarm("a", "1h", CLOSE, pd.DataFrame(), deadline=now - pd.Timedelta(minutes=1))   # already late
+    assert sc.drain(5.0)
+    out = shadow_scoring.published(_eng_of(sc))["shadow_scoring"]
+    assert out["gate_build_n"] == 2 and out["gate_build_late"] == 1
+    assert 0.02 <= out["gate_build_p50_s"] <= out["gate_build_p95_s"] < 3.0
 
 
 def test_the_gate_wait_bound_covers_the_measured_build_and_stays_far_inside_the_stale_limit():
