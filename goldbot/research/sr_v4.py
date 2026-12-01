@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -78,6 +79,8 @@ from goldbot.research import objective as O
 from goldbot.research import self_retrain as sr
 from goldbot.research.feature_snapshots import ENGINE_MINUTES
 from goldbot.research.registry import is_trial
+
+log = logging.getLogger(__name__)
 
 SPEC_VERSION = "sr-v4"
 PREREG = "docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md"
@@ -137,6 +140,10 @@ class RowsRefused(ValueError):
 
 class NotServed(ValueError):
     """A HARMFUL arm, one whose parity fails at the broker or one without its oracle record is never registered."""
+
+
+class CapacityExceeded(ValueError):
+    """Erratum 1: c is above the floored Riley count on the realised smallest-fold training design."""
 
 
 # ---------------------------------------------------------------------------------------------- the seal
@@ -562,6 +569,45 @@ def train_mask(rows: pd.DataFrame, year: int, embargo_days: int) -> np.ndarray:
                       & (end < first - pd.Timedelta(days=int(embargo_days))))
 
 
+# Erratum 1 (2026-12-01, quant ruling): the card's capacity rule on the REALISED training design (the rows the fit
+# reads, after the tier drop): smallest fold = the training rows of the first OOF year, n_eff at the tf's rho_u,day,
+# Riley (1 - 430/n)(n + 540)/430, floored. sr-v4's served v0 exceeds it and stays frozen as fitted, disclosed (Erratum
+# 1, docs/research/history-replay/sr-v4-capacity-realised-2026-12-01.md); every other spec is refused
+FIRST_OOF_YEAR = 2014
+RILEY_PER_INPUT = 430.0
+CAPACITY_DISCLOSED: dict[str, str] = {
+    "sr-v4": "Erratum 1 (2026-12-01): every served v0 frozen as fitted over the card's capacity; no refit, no K"}
+
+
+def realised_capacity(rows: pd.DataFrame, arm: str, cfg: SelfRetrainV4Settings) -> dict[str, Any]:
+    """{fold_rows, fold_n_eff, riley, allowed} of `arm` on `rows` (the fit's own rows): the smallest fold's n_eff
+    (`train_mask(rows, FIRST_OOF_YEAR, embargo)`, `uniqueness`, `n_eff` at the arm's tf rho) and the floored Riley
+    count (0 when n <= 430). Reads decision and horizon times only, never a label."""
+    tf = NATIVE_TF[arm]
+    fold = rows[train_mask(rows, FIRST_OOF_YEAR, int(cfg.embargo_days[arm]))].reset_index(drop=True)
+    n = n_eff(fold, uniqueness(fold), rho=float(cfg.rho_u_day[tf])) if len(fold) else 0.0
+    riley = (1.0 - RILEY_PER_INPUT / n) * (n + cfg.lambda_rows) / RILEY_PER_INPUT if n > 0 else 0.0
+    return {"fold_rows": len(fold), "fold_n_eff": n, "riley": riley, "allowed": max(0, math.floor(riley))}
+
+
+def check_capacity(rows: pd.DataFrame, arm: str, order: Sequence[str], cfg: SelfRetrainV4Settings) -> dict[str, Any]:
+    """Erratum 1: refuse (CapacityExceeded) a fit whose c (`len(order)`, the β columns it fits) exceeds
+    `realised_capacity`. Only a spec in CAPACITY_DISCLOSED (the frozen sr-v4 v0, never refit) is let through, with
+    the over-capacity returned and logged, so re-running its trainer reproduces its fit unchanged. Returns the
+    capacity with c, over and disclosed."""
+    cap = realised_capacity(rows, arm, cfg) | {"c": len(order)}
+    cap["over"] = cap["c"] > cap["allowed"]
+    cap["disclosed"] = bool(cap["over"] and SPEC_VERSION in CAPACITY_DISCLOSED)
+    if cap["over"] and not cap["disclosed"]:
+        raise CapacityExceeded(f"{SPEC_VERSION} {arm}: c {cap['c']} exceeds the floored Riley count {cap['allowed']} "
+                               f"on the realised smallest fold (n_eff {cap['fold_n_eff']:.1f}, {cap['fold_rows']} rows):"
+                               " refused before any fit (Erratum 1)")
+    if cap["over"]:
+        log.warning("%s %s: c %d over the realised capacity %d (fold n_eff %.1f): %s", SPEC_VERSION, arm, cap["c"],
+                    cap["allowed"], cap["fold_n_eff"], CAPACITY_DISCLOSED[SPEC_VERSION])
+    return cap
+
+
 def fit(train: pd.DataFrame, order: Sequence[str], cfg: SelfRetrainV4Settings, tf: str) -> O.OffsetModel:
     """The fixed model on one training set: fit_offset on r2 gross, uniqueness weights scaled to Σw = n_eff."""
     if not len(train):
@@ -932,6 +978,7 @@ def fit_arm(rows: pd.DataFrame, arm: str, order: Sequence[str], cfg: SelfRetrain
     if not k_row:
         raise KNotBooked(f"sr-v4 {arm}: no booked registry trial row: refused")
     assert_learn(rows)
+    check_capacity(rows, arm, order, cfg)          # Erratum 1: before any statistic
     check_vol_k(rows, arm)
     leak = leak_suite(rows, arm, order, cfg, dc, shift=shift)
     if not leak["pass"]:
@@ -1026,7 +1073,7 @@ def register_v0(db: Database, *, broker: str, arm: str, v0: V0, sha: str, featur
     return version
 
 
-__all__ = ["ALLOWED_COST_MODELS", "AMENDMENT", "ARMS", "CANARY_R", "DecisionCost", "KNotBooked", "LeakSuiteFailed",
+__all__ = ["ALLOWED_COST_MODELS", "CAPACITY_DISCLOSED", "CapacityExceeded", "FIRST_OOF_YEAR", "check_capacity", "realised_capacity", "AMENDMENT", "ARMS", "CANARY_R", "DecisionCost", "KNotBooked", "LeakSuiteFailed",
            "LearnWindowBreach", "LIVE_COST_WINDOW", "NATIVE_TF", "NotServed", "ParityRefused", "PLANTED_LEAK_AUC",
            "PREREG", "REGISTRY_FAMILY", "RowsRefused", "SEAL", "SERVE_TAU", "SLIP_COL", "SPEC_VERSION", "STALE_QUOTE", "V0",
            "WalkForward", "assert_learn", "check_cost_model", "check_live_costs", "check_oracle",

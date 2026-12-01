@@ -148,13 +148,21 @@ def fit(a: argparse.Namespace) -> None:
     booked = V4.require_k_booked(a.k_booked, _registry(Path(a.registry)), arms)     # K first: nothing read before
     inp = Inputs(a)
     meta, report, dc, parity_path = inp.meta, inp.report, inp.dc, inp.parity_path
+    # Erratum 1: every arm's realised capacity before the live costs, the bars or the output dir are touched, so a
+    # refused arm leaves no artifact (label-free: the rows' decision and horizon times only)
+    # rows without the rows lane's own quotes take them from the bars (read only, nothing written yet)
+    quoted = {"spread_dec_usd", "price_dec"} <= set(getattr(inp.rows, "columns", ()))
+    pre_bars = None if quoted else _learn_bars(a.bars)
+    fit_rows = {arm: arm_rows(inp, arm, pre_bars) for arm in arms}       # the fit reads exactly these rows
+    for arm, (r, order, _t, _u) in fit_rows.items():
+        V4.check_capacity(r, arm, order["order"], cfg)
     live_path = Path(a.live_costs)
     live_sha = HR._sha256(live_path)
     if live_sha != a.live_costs_sha:
         raise V4.RowsRefused(f"--live-costs sha256 {live_sha[:12]} is not the pinned {str(a.live_costs_sha)[:12]}")
     live_doc = json.loads(live_path.read_text())
     from goldbot.research import history_replay as H
-    bars = _learn_bars(a.bars)
+    bars = pre_bars if pre_bars is not None else _learn_bars(a.bars)
     minutes = H.history_minutes(bars)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -168,7 +176,7 @@ def fit(a: argparse.Namespace) -> None:
                                 "tiers": str(a.tiers), "built_utc": str(pd.Timestamp.now(tz="UTC")), "arms": {}}
     for arm in arms:
         tf = V4.NATIVE_TF[arm]
-        r, order, tier_counts, unquoted = arm_rows(inp, arm, bars)
+        r, order, tier_counts, unquoted = fit_rows[arm]
         ns = v0_night_share(r, dc)
         live = V4.check_live_costs(live_doc, file_sha256=live_sha, expected_sha=a.live_costs_sha,
                                    night_share={arm: ns}, arms=(arm,))
