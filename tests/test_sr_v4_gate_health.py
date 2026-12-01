@@ -205,7 +205,7 @@ def test_a_suspended_pair_does_not_hide_a_new_rate_warning(tmp_path, monkeypatch
     V.suspend(db, account="icm-probe", arm="RBR15", model_version=V0, reason="keep_rate_ceiling", trigger="K5")
     gate = _check(tmp_path, monkeypatch)
     assert gate is not None and gate.status == "warn"
-    prev = {"sr_v4_gate": "warn", "sr_v4_gate_rates:icm-probe": "ok"}
+    prev: dict[str, Any] = {"sr_v4_gate": "warn", "sr_v4_gate_rates:icm-probe": "ok"}
     _engine_state(tmp_path, today={"day": TODAY, "gate_kept": 20, "gate_build_dropped": 5})
     rates = _rates(tmp_path, monkeypatch)
     new, _ = health._changes(prev, health.HealthReport(ts=NOW, status="warn", checks=[gate, rates]))
