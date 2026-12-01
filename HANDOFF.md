@@ -6,6 +6,20 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
 
 ## Where things are (as of 2026-10-05)
 - Health-check registry: a check module run as `python -m goldbot.ops.<mod>` (it executes as `__main__`) and then imported again under its package name by `goldbot.ops.health` no longer dies with "slot is taken by" its own check. `registry.register_check` treats the two copies (same qualified name, exactly one in `__main__`) as one check and keeps the package copy, the one health exports; two different checks on one slot still raise. Found on the brain 2026-11-30: `python -m goldbot.ops.sr_v4_cost_inputs register-serving` crashed in its lazy `goldbot.engine` import, so the documented post-deploy step could not run (it was run through `from goldbot.ops.sr_v4_cost_inputs import main`; 16 serving + 16 baseline rows written). The scheduled cost-input job imports the package and was never affected. Tests: tests/test_check_registry_main_reimport.py.
+- Loss attribution 2026-12-01, two engine bugs (RBR15 on icm-probe, 2026-11-30 10:45 UTC: zero-height red box, $0.02
+  target, broker retcode 10016). (1) `engine/entry_refusals.py` adds `degenerate_box` (a box rule's
+  `Pending.box_height` <= 0 or NaN), `stop_below_min` and `target_below_min` (a distance under max(the broker's
+  stops level, `MIN_BRACKET_POINTS` 10) x point, from the decision cycle's `symbol_info`; unreadable terms refuse as
+  `refusal_error:stop_below_min`). They are appended after the pre-registered refusals and run before the RiskGate,
+  shadow-logged as blocked candidates, never STATIC. There is no reward:risk filter (that is H-a). Owner text is in
+  `api/entry_status.py` and `telegram/labs.py`, and rl_reward classes them `skip`. (2) A definite broker reject at send
+  now writes its `exploration_trades` row void (`ExplorationRecord.void` = `send_rejected:<retcode>`, `void_utc`,
+  `closed` column `VOID_CLOSED` = 2), never open. An ambiguous (-1) send keeps its row open for the look-up, and
+  `record_close` clears a void. The engine readers (cohort read, learning loss, realised loss, rl-v1 KR ledger,
+  pending charges, open risk) already skipped the phantom shape (no fill, no position); tests now pin that. One-off
+  repair of the old rows (dry run unless `--apply`): `scripts/void_rejected_rows_2026_12_01.py <account> --reason
+  TEXT`, which goes through `exploration.void_send` with `repair_rejected:<retcode>:<reason>`. It does not need the
+  engine stopped and has not been run on the brain.
 - dp-v1 artifacts, security review conditions on 7574eee0 (F1 health half, F2-F7):
   - **F2:** `promote` reads each inbox file once (O_NOFOLLOW, size-capped) into a private `models/dp-v1/.staging-<rand>/`, verifies that copy and places those same bytes, re-hashes what was placed, and clears the inbox. A `receive` racing a promote can no longer place unverified bytes or wedge later installs. Regression test from the reviewer's harness.
   - **F3:** promote is all or nothing on a write failure: the staging directory is renamed into place in one step, and only the targets this call created are removed on failure.

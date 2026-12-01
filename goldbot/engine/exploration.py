@@ -675,6 +675,13 @@ class ExplorationRecord(FrozenRecord):
     # quant F2 (review of #454): on that epoch, the market-state reasons a capped account would have refused this entry
     # for (`order_send.capped_reasons`); `evidence_exclusions.unlimited_market_state` reads it. JSON body only
     capped_reasons: list[str] | None = None
+    # loss attribution 2026-12-01 (bug 2): an order that never existed at the broker, so never an open or a closed
+    # trade: a definite reject at send (`send_rejected:<retcode>`, `void_send`) or an old such row voided by the repair
+    # (`repair_rejected:<retcode>:<audit reason>`, goldbot/ops/repair_records.py). Its row's `closed` column is
+    # VOID_CLOSED, so no reader of open rows (closed = 0) or of closed trades (closed = 1) sees it; exit, fill and P&L
+    # stay None. A real close of the order (`record_close`) or its adoption clears it. JSON body only (no migration)
+    void: str | None = None
+    void_utc: UtcTimestamp | None = None
 
 
 class TwinRecord(FrozenRecord):
@@ -712,13 +719,28 @@ def _ns(ts: pd.Timestamp) -> int:
     return int(epoch_ns(pd.DatetimeIndex([ts]))[0])
 
 
+VOID_CLOSED = 2                     # `exploration_trades.closed` of a void row: neither open (0) nor a closed trade (1)
 LEDGER: RecordRepo[ExplorationRecord] = RecordRepo(
     "exploration_trades", ExplorationRecord, key="client_order_id", tolerant=True, columns={
         "client_order_id": lambda r: r.client_order_id, "account_id": lambda r: r.account_id,
         "arm_id": lambda r: r.arm_id, "position_id": lambda r: r.position_id, "ts_ns": lambda r: _ns(r.sent_utc),
         "signal_ns": lambda r: _ns(r.signal_utc),            # aux migrations 23-24: the daily budget counts on it
-        "closed": lambda r: int(r.exit_utc is not None),
+        "closed": lambda r: VOID_CLOSED if r.void is not None else int(r.exit_utc is not None),
         "exit_ns": lambda r: _ns(r.exit_utc) if r.exit_utc is not None else None})
+VOID_SEND = "send_rejected"         # `ExplorationRecord.void` of a definite reject at send: "send_rejected:<retcode>"
+
+
+def void_send(rec: ExplorationRecord, why: str, at: pd.Timestamp) -> ExplorationRecord:
+    """Loss attribution 2026-12-01 (bug 2): `rec` as a void row, an order the broker never held ("a rejected send
+    never leaves an open row"): `void` = `why` (the audit reason) at `at`, and no position, fill, exit or P&L, so it is
+    no open trade, no closed trade and no loss to any reader. The one way a row is voided: at send (`_send`'s record of
+    a definite reject) and by the repair of the rows written before (`repair_records.void_rejected`). Refuses a row
+    that has a position, a fill or an exit: that order existed."""
+    if rec.position_id is not None or rec.fill_price is not None or rec.exit_utc is not None:
+        raise ValueError(f"exploration order {rec.client_order_id} has a position, fill or exit: never void")
+    if not why.strip():
+        raise ValueError("a void row needs its audit reason")
+    return rec.model_copy(update={"void": why, "void_utc": at})
 
 
 TWINS: RecordRepo[TwinRecord] = RecordRepo(
@@ -749,6 +771,9 @@ class Pending(FrozenRecord):
     # `bar_ts` is the pass that saw the level reached, its id is the group's (`pending_id`)
     group_id: str | None = None
     add_no: int = 0
+    # a box rule's broken box height (the red-box rule's `box_height`), judged by `entry_refusals.degenerate_box`
+    # (loss attribution 2026-12-01: a zero-height box sent a $0.02 target); None for a rule without boxes
+    box_height: float | None = None
 
 
 class _ArmAgent:
@@ -1182,15 +1207,17 @@ def _pending(arm: Arm, rows: pd.DataFrame, through: pd.Timestamp) -> list[Pendin
     or its end), so its target is `exploration_pyramid.NO_TARGET_R` R, live and in the shadow replay alike."""
     from goldbot.engine.exploration_pyramid import NO_TARGET_R
     struct = rows["struct_r"].to_numpy(dtype=float) if "struct_r" in rows.columns else [None] * len(rows)
+    box = rows["box_height"].to_numpy(dtype=float) if "box_height" in rows.columns else [None] * len(rows)
     return [Pending(arm_id=arm.arm_id, side=int(side), bar_ts=through, stop_usd=float(risk),
                     target_usd=(NO_TARGET_R if arm.adds > 0 else float(target_r)) * float(risk),
                     hold_bars=int(max_bars) + 1,
-                    struct_r=None if struct_r is None else float(struct_r))
-            for side, risk, target_r, max_bars, struct_r in zip(rows["side"].to_numpy(dtype=int),
-                                                                rows["risk_usd"].to_numpy(dtype=float),
-                                                                rows["target_r"].to_numpy(dtype=float),
-                                                                rows["max_bars"].to_numpy(dtype=int), struct,
-                                                                strict=True)]
+                    struct_r=None if struct_r is None else float(struct_r),
+                    box_height=None if height is None else float(height))
+            for side, risk, target_r, max_bars, struct_r, height in zip(rows["side"].to_numpy(dtype=int),
+                                                                        rows["risk_usd"].to_numpy(dtype=float),
+                                                                        rows["target_r"].to_numpy(dtype=float),
+                                                                        rows["max_bars"].to_numpy(dtype=int), struct,
+                                                                        box, strict=True)]
 
 
 def _skipped(eng: Engine, ex: Exploration, arm: Arm, s: Pending, why: str) -> None:
@@ -2843,7 +2870,7 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
                                   "action": "exploration_dp_size" if rung is not None else "exploration_rl_size",
                                   "size_scale": scaled.size_scale, "realised_f": gd.size_scale,
                                   "note": gd.size_scale_note, "lots": gd.lots})
-        return ExplorationRecord(
+        rec = ExplorationRecord(
             client_order_id=pid, account_id=eng.cfg.account_id, arm_id=arm.arm_id, family=arm.ledger_family, tf=arm.tf,
             side=side, lots=float(res.filled_lots if filled else gd.lots), signal_utc=s.bar_ts, sent_utc=sent,
             atr_usd=stop_d, stop_usd=gd.stop_distance, target_usd=target_d, hold_s=hold_s,
@@ -2860,6 +2887,11 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
             symbol=eng.cfg.instrument,      # the instrument KEY (never the store symbol): never pooled with XAUUSD
             limits_epoch=LIMITS_EPOCH if free else None,
             capped_reasons=order_send.capped_reasons(eng) if free else None)
+        if not filled and rejected(eng, res):
+            # loss attribution 2026-12-01 (bug 2): a definite reject placed nothing, so its row is void, never open; an
+            # ambiguous answer keeps its row open for the look-up (engine/unconfirmed.py), which may adopt the trade
+            rec = void_send(rec, f"{VOID_SEND}:{res.retcode}", sent)
+        return rec
 
     from goldbot.engine import exploration_pyramid as pyr
 
@@ -2909,6 +2941,14 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         pyr.heal(eng, ex, arm, plan.group, now, force=True)     # again from the add's fill and the stop it got
     open_twins(eng, ex, arm, s, pid, pos)
     return "sent"
+
+
+def rejected(eng: Engine, res: OrderResult) -> bool:
+    """Whether the broker's answer is a definite reject (nothing placed): the pending_orders `rejected` status
+    (`unconfirmed.sent_status`: a DEFINITE_REJECT_RETCODES code or the bridge's own refusal), never an ambiguous one."""
+    from goldbot.engine.runner import DEFINITE_REJECT_RETCODES
+    from goldbot.engine.unconfirmed import sent_status
+    return sent_status(res, paper=eng.cfg.mode == "paper", definite=DEFINITE_REJECT_RETCODES) == "rejected"
 
 
 def growth_lots(rooms: Mapping[str, float], arm_cap: float, loss_per_lot: float, cost_per_lot: float,
@@ -3307,7 +3347,9 @@ def record_close(eng: Engine, pid: int, tr: OpenTrade, reason: str, px: float | 
             "position_id": pid, "exit_utc": known.get("exit_utc", at), "exit_price": known.get("exit_price", px),
             "exit_reason": why, "swap": known.get("swap"), "commission": known.get("commission"),
             "pnl": known.get("pnl"), "censored": censored,
-            "exit_bid": tr.exit_bid, "exit_ask": tr.exit_ask, "exit_quote_utc": tr.exit_quote_utc})
+            "exit_bid": tr.exit_bid, "exit_ask": tr.exit_ask, "exit_quote_utc": tr.exit_quote_utc,
+            # a close proves the order existed: a void row (`void_send`) is a trade again, its loss counted
+            "void": None, "void_utc": None})
         rec = rec.model_copy(update=_excursion(eng, pid, tr, rec, start, exit_known=info is not None or px is not None))
         LEDGER.upsert(conn, rec)
     level = {"stop": tr.sl, "target": tr.tp}.get(known["reason"]) if known.get("reason") else None

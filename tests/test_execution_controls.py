@@ -137,7 +137,9 @@ def test_learning_icm_only_does_not_refuse_an_execution_control_on_vantage(accs,
     s = _sig(arm, TUE + pd.Timedelta(hours=10))                         # 10:00 UTC: inside every window
     assert not refusals_novel.in_scope(eng, arm)
     assert not refusals_novel.learning_icm_only(eng, arm, s)
-    assert entry_refusals.first_refusal(eng, arm, s) is None
+    # the pre-registered refusals only: this stub engine has no broker, whose terms the geometry refusals read
+    prereg = tuple(r for r in entry_refusals.REFUSALS if r.name not in entry_refusals.GEOMETRY)
+    assert entry_refusals.first_refusal(eng, arm, s, prereg) is None
 
 
 # ------------------------------------------------------------------------------------------------ stops

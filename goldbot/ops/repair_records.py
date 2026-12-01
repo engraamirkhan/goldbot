@@ -16,6 +16,18 @@ record (`not_exploration`: a strategy's or a cost probe's), no exit deal yet (`n
 It holds the account's engine lock (`engine_lock`: an engine start is refused meanwhile, and a running engine refuses
 the repair), and reads the engine's unit and heartbeat again immediately before writing (any change: nothing written).
 Exit 0 all repaired (or none lost), 1 some left, 2 refused (engine running, unknown account, no bridge endpoint).
+
+Void the phantom rows of rejected sends (loss attribution 2026-12-01, bug 2):
+
+  python scripts/void_rejected_rows_2026_12_01.py <account> --reason TEXT [--state DIR] [--apply]
+
+Before the fix, an exploration order the broker refused outright (a DEFINITE_REJECT_RETCODES code: 10016 invalid
+stops on 2026-11-30 10:45 UTC) left its `exploration_trades` row open (closed 0) with no position. Each such row of
+the account (open, no position, no fill, no exit, never settled by the look-up, a definite-reject retcode) is voided
+through the engine's own `exploration.void_send` with the audit reason `repair_rejected:<retcode>:<reason>`; nothing
+is deleted. A row with retcode -1 (ambiguous: the look-up settles it) or any position, fill or exit is never touched.
+A dry run (the default) lists the rows and writes nothing. The engine may run meanwhile: it never writes such a row
+again (no position, no look-up). Exit 0 (rows voided or listed, or none), 2 refused (unknown account, empty reason).
 """
 from __future__ import annotations
 
@@ -27,7 +39,7 @@ from typing import Any, Literal
 
 import pandas as pd
 
-from goldbot.base import FrozenRecord
+from goldbot.base import FrozenRecord, UtcTimestamp
 
 EXIT_OK, EXIT_LEFT, EXIT_REFUSED = 0, 1, 2
 
@@ -98,6 +110,74 @@ def repair(state_dir: str | Path, account_id: str, broker: Any, *, positions: Co
                 LEDGER.upsert(conn, rec)
     store.save_orders(snap.model_copy(update={"records_lost": [p for p in snap.records_lost if p not in done]}))
     return out
+
+
+VOID_REPAIR = "repair_rejected"     # the audit prefix of a row the repair voided: repair_rejected:<retcode>:<reason>
+
+
+class Voided(FrozenRecord):
+    """One phantom row of a rejected send and whether the repair wrote it void."""
+    client_order_id: str
+    arm_id: str
+    retcode: int
+    sent_utc: UtcTimestamp
+    written: bool
+
+
+def void_rejected(state_dir: str | Path, account_id: str, *, reason: str, apply: bool = False,
+                  now: pd.Timestamp | None = None) -> list[Voided]:
+    """Void the account's phantom rows of rejected sends (module docstring) through `exploration.void_send`, the audit
+    reason `repair_rejected:<retcode>:<reason>` at `now`; `apply=False` lists them and writes nothing. A phantom: open
+    (closed 0), no position, no fill, no exit, no look-up resolution, and a definite-reject retcode."""
+    from goldbot.engine.exploration import LEDGER, ledger_db, void_send
+    from goldbot.engine.runner import DEFINITE_REJECT_RETCODES
+    if not reason.strip():
+        raise ValueError("voiding rejected rows needs an audit reason (--reason)")
+    if not (Path(state_dir) / "aux.db").exists():
+        return []
+    at = now if now is not None else pd.Timestamp.now("UTC")
+    db = ledger_db(str(state_dir))
+    with db.connection() as conn:
+        rows = LEDGER.select(conn, "account_id = ? AND closed = 0 AND position_id IS NULL", (account_id,),
+                             order_by="ts_ns")
+    phantoms = [r for r in rows if r.fill_price is None and r.exit_utc is None and r.resolution is None
+                and r.retcode is not None and r.retcode in DEFINITE_REJECT_RETCODES]
+    writes = [void_send(r, f"{VOID_REPAIR}:{r.retcode}:{reason.strip()}", at) for r in phantoms]
+    if apply and writes:
+        with db.write() as conn:
+            for rec in writes:
+                LEDGER.upsert(conn, rec)
+    return [Voided(client_order_id=r.client_order_id, arm_id=r.arm_id, retcode=int(r.retcode or 0),
+                   sent_utc=r.sent_utc, written=apply) for r in phantoms]
+
+
+def main_void(argv: list[str]) -> int:
+    """scripts/void_rejected_rows_2026_12_01.py `<account> --reason TEXT [--state DIR] [--apply]`: dry run unless `--apply`."""
+    ap = argparse.ArgumentParser(prog="scripts/void_rejected_rows_2026_12_01.py",
+                                 description="Void the exploration ledger rows of orders the broker refused outright "
+                                             "(left open before the 2026-12-01 fix), with an audit reason. Dry run "
+                                             "unless --apply. Exit 0 done, 2 refused.")
+    ap.add_argument("account")
+    ap.add_argument("--reason", required=True, help="the audit reason written on each voided row")
+    ap.add_argument("--state", default="state", help="state directory (default: state)")
+    ap.add_argument("--apply", action="store_true", help="write the void rows (default: list them only)")
+    a = ap.parse_args(argv)
+    from goldbot.ops import accounts
+    acc = accounts.load_accounts(logins=False).get(a.account)
+    if acc is None:
+        print(f"unknown account {a.account!r} (config/accounts.yaml)")
+        return EXIT_REFUSED
+    try:
+        out = void_rejected(a.state, acc.account_id, reason=a.reason, apply=a.apply)
+    except ValueError as exc:
+        print(f"refused: {exc}")
+        return EXIT_REFUSED
+    for v in out:
+        print(f"{v.client_order_id}: arm {v.arm_id}, retcode {v.retcode}, sent {v.sent_utc.isoformat()}: "
+              f"{'voided' if v.written else 'would be voided [dry run]'}")
+    if not out:
+        print("no phantom rows of rejected sends")
+    return EXIT_OK
 
 
 def main(argv: list[str]) -> int:

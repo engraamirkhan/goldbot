@@ -98,7 +98,9 @@ def test_a_raising_pairs_never_refuses_a_strategy_control(tmp_path, monkeypatch)
     eng = _eng(tmp_path, ARMS)
     _write(eng, _row("2025-03-04", low=True))
     arm = eng.exploration.arms["S0"]
-    assert entry_refusals.first_refusal(eng, arm, _sig(arm, TUE + pd.Timedelta(hours=10))) is None
+    # the pre-registered refusals only: this stub engine has no broker, whose terms the geometry refusals read
+    prereg = tuple(r for r in entry_refusals.REFUSALS if r.name not in entry_refusals.GEOMETRY)
+    assert entry_refusals.first_refusal(eng, arm, _sig(arm, TUE + pd.Timedelta(hours=10)), prereg) is None
     assert refusals_novel.in_scope(eng, eng.exploration.arms["LCZ3D"])
 
 
@@ -272,10 +274,11 @@ def test_no_active_gold_learning_arm_or_learning_control_is_registered_on_a_non_
 
 
 # ------------------------------------------------------------------------------------------------ registration
-def test_the_shipped_refusals_add_the_icm_guard_then_har_unavailable_then_har_low_range():
+def test_the_shipped_refusals_add_the_icm_guard_then_har_unavailable_then_har_low_range_then_the_geometry_guards():
     assert [r.name for r in entry_refusals.REFUSALS] == [
         entry_refusals.WINDOW_0207, entry_refusals.F1_PIT, entry_refusals.ASIA_5M, refusals_novel.LEARNING_ICM_ONLY,
-        refusals_novel.HAR_UNAVAILABLE, refusals_novel.HAR_LOW_RANGE]
+        refusals_novel.HAR_UNAVAILABLE, refusals_novel.HAR_LOW_RANGE,
+        entry_refusals.DEGENERATE_BOX, entry_refusals.STOP_BELOW_MIN, entry_refusals.TARGET_BELOW_MIN]
 
 
 def test_the_novel_refusals_module_never_reaches_an_order_or_a_close():

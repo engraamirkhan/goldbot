@@ -130,9 +130,12 @@ Klass = Literal["skip", "operational", "mask", "refused", "unclassified"]
 # (`cost_probe._place`: ",".join(gd.reasons)) takes the first class of its tokens in CLASS_ORDER.
 #
 # skip (0): the policy's or its rule's own "not this one": a control's admission draw, a replay-only control, the
-# rule's stop band and its own screens (arm_rules), any model or deep-policy gate (prefixes).
+# rule's stop band and its own screens (arm_rules), any model or deep-policy gate (prefixes), and the engine's refusal
+# of a bracket the broker cannot hold (engine/entry_refusals.py, loss attribution 2026-12-01: the rule's own geometry,
+# like stop_lt_floor and no_next_box; nothing a cap judged).
 SKIP_REASONS: frozenset[str] = frozenset({
-    "control_thinned", "replay_only", "stop_lt_floor", "spread_wide", "no_next_box", "har_low_range"})
+    "control_thinned", "replay_only", "stop_lt_floor", "spread_wide", "no_next_box", "har_low_range",
+    "degenerate_box", "stop_below_min", "target_below_min"})
 # rl-v1 slice A (engine/rl_serve.py): `rl_skip:<variant>` is the variant's own Thompson skip
 SKIP_PREFIXES: tuple[str, ...] = ("model_gate:", "dp_fallback:", "dp_rejected:", "rl_skip:")
 # operational (0, flagged `blocked:<reason>`): the engine could not or would not propose (stale, unsettled, retired,
