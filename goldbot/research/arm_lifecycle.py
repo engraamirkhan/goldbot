@@ -4,8 +4,8 @@ it). A nightly job (`ops.jobs.arm_lifecycle`) after the daily review. This is a 
 (as amended 2026-11-15), NOT the ADR 0086 forward read: it can retire an arm, it never promotes or sizes one.
 
 The rule, as registered:
-* Decided: role strategy and learning arms, running, not spec-retired. Controls, cost arms and owner experiments are
-  never decided. Every decided arm's existing kill rules are read (a learning arm's loss cap, its read at 300
+* Decided: role strategy and learning arms, running, not spec-retired. Controls, cost arms, owner experiments and
+  rl-v1 `<ARM>RL` rows (card section 9 KR1-KR5 are their only kills, quant C1 of 2026-12-01) are never decided. Every decided arm's existing kill rules are read (a learning arm's loss cap, its read at 300
   admissible fills, its last day). A fixed-window experiment registered to run to its end (`params.prereg` in
   FIXED_WINDOW_PREREGS: the red-box week arms RB*/RBC*, to 2026-11-22 22:00 UTC) is decided by its kill rules only,
   never on evidence.
@@ -17,7 +17,8 @@ The rule, as registered:
   null; `exploration_data.read_obs`, replay r2, evidence `posterior`, gold), a learning arm's from its `since` on:
   excess = label_sim_r - twin. The twin: the mean r2 replay label of the matched control's candidates (`controls`:
   the strategy ranking's pairing; a learning arm's `learning.control`), taken or not, in the same (UTC hour, side)
-  cell, decided on or before the candidate's session day (point in time). Replay against replay: no fill cost enters
+  cell, decided on or before the candidate's session day (point in time), each event (broker, arm, decision close,
+  side) once however many accounts of the broker recorded it (`exploration_data.one_per_event`). Replay against replay: no fill cost enters
   either side. The replay-parity monitor only VOIDS a read (its broker x band scope revoked, or not PASS: HOLD); it
   never shifts the excess. A candidate whose cell has no control label is unmatched; above MAX_UNMATCHED the read is
   not readable.
@@ -77,7 +78,7 @@ from goldbot.research.arm_integrity import (
 )
 from goldbot.research.arms import Arm, Learning
 from goldbot.research.eval2.forward import TF_BAND, e_edge
-from goldbot.research.exploration_data import GOLD, REPLAY_V2, read_obs, void_ids
+from goldbot.research.exploration_data import GOLD, REPLAY_V2, one_per_event, read_obs, void_ids
 
 log = logging.getLogger(__name__)
 
@@ -143,8 +144,10 @@ class ArmRead(FrozenRecord):
 
 
 def decided(arm: Arm) -> bool:
-    """Whether the rule reads `arm` (module docstring: roles, running, no spec retirement)."""
-    return arm.role in DECIDED_ROLES and arm.status == "run" and not arm.retired
+    """Whether the rule reads `arm` (module docstring: roles, running, no spec retirement). Never an rl-v1 `<ARM>RL`
+    row (`rl_policy`): "its kills are card section 9 KR1-KR5 only", per (account, variant), and this lifecycle is no
+    kill rule the card pre-registered (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md, quant C1)."""
+    return arm.role in DECIDED_ROLES and arm.status == "run" and not arm.retired and not arm.rl_policy
 
 
 def fixed_window(arm: Arm) -> bool:
@@ -272,7 +275,8 @@ def day_terms(obs: pd.DataFrame, arm: Arm, *, control: str | None, day: str) -> 
                           if "max_hold_s" in a else np.nan})
     per = every.groupby("day", sort=True).agg(n_all=("unlabelled", "size"), n_unlabelled=("unlabelled", "sum"),
                                               hold_s=("hold_s", "max")).reset_index()
-    twin = twin_means(cands, obs[(obs["arm_id"] == control) & obs["label_sim_r"].notna()])
+    # quant C1 (b): a control on two accounts of the broker is one candidate per account; each event counts once
+    twin = twin_means(cands, one_per_event(obs[(obs["arm_id"] == control) & obs["label_sim_r"].notna()]))
     ok = np.isfinite(twin)
     fig["unmatched_share"] = float(1 - ok.mean()) if len(cands) else None
     x = pd.DataFrame({"day": cands["session_day"].astype(str).to_numpy()[ok],

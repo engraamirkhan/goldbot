@@ -426,6 +426,22 @@ def read_obs(db: Database, *, broker: str | None = None, style: str | None = Non
     return df
 
 
+EVENT_COLUMNS: tuple[str, ...] = ("broker", "arm_id", "decision_utc", "side")
+
+
+def one_per_event(rows: pd.DataFrame) -> pd.DataFrame:
+    """Each event once: one row per (broker, arm, decision close, side), the fields of `rl_log.event_key` (quant F1),
+    the lowest account id's row kept. A candidate id hashes the account, so an arm registered on two accounts of a
+    broker records one candidate per account for one signal; every per-broker count or mean of such rows reads each
+    event once (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md, quant C1 (b) and C2). A frame without
+    `broker` or `account_id` is one broker's or one account's and keys on the columns it has."""
+    if rows.empty:
+        return rows
+    keys = [c for c in EVENT_COLUMNS if c in rows]
+    ordered = rows.sort_values("account_id", kind="stable") if "account_id" in rows else rows
+    return ordered.drop_duplicates(keys, keep="first").sort_index()
+
+
 def stamp_brokers(db: Database, broker_of: Mapping[str, str]) -> int:
     """Key the rows recorded before migration 17 (broker NULL) by their account's broker (accounts.yaml), once: a
     recorded broker is never rewritten, and a row whose account is unknown stays unkeyed, so no learner reads it.

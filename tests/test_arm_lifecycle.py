@@ -507,3 +507,37 @@ def test_a_candidate_voided_for_a_stop_inside_the_spread_is_not_counted_as_unlab
     ex.void_inside_spread(db, ["tiny"])
     obs = L.lifecycle_obs(db, "icm", instruments={"A1": "XAUUSD"})
     assert list(obs["candidate_id"]) == ["ok"]
+
+
+# ------------------------------------------------------------------- rl-v1 rows (quant C1 on the account amendments)
+def test_an_rl_policy_row_is_never_decided(db, monkeypatch):
+    """prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md (quant C1 (d)): an `<ARM>RL` row's kills are card
+    section 9 KR1-KR5 only, per (account, variant); the kill-only lifecycle, which the card never pre-registered,
+    never reads or retires it, whatever its fills say."""
+    arms = {a.id: a for a in load_arms(ROOT / "config" / "exploration_arms.yaml", check_hash=False)}
+    rl = arms["RBR15RL"]
+    assert rl.rl_policy and rl.role == "learning" and rl.status == "run" and not rl.retired
+    assert not L.decided(rl)
+    assert L.decided(rl.model_copy(update={"rl_policy": False}))    # the same row without the flag would be read
+    monkeypatch.setattr(L, "read_obs", lambda *a, **k: _obs(-3.0, arm_id="RBR15RL", control="RBRC15"))
+    reads = L.run(db, hosts={"icm-probe": "icm", "icm-demo": "icm"}, arms=[rl], controls={}, caps={}, day=DAY,
+                  now=SETTLED, parity=PASS)
+    assert reads == []
+    with db.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM exploration_arm_status").fetchone()[0] == 0
+
+
+def test_the_twin_counts_a_shared_control_event_once():
+    """Quant C1 (b): a control registered on two accounts of one broker records one candidate per account for one
+    event; the twin reads each event (broker, arm, decision close, side) once, the lowest account id's row, so an
+    event both accounts saw never weighs twice in its cell's mean."""
+    ctrl = pd.DataFrame({"arm_id": "C1", "account_id": "icm-probe", "broker": "icm", "taken": False,
+                         "label_fill_r": np.nan, "side": 1, "label_sim_r": [1.0, 3.0],
+                         "decision_utc": pd.to_datetime(["2026-11-02 09:05", "2026-11-03 09:05"], utc=True),
+                         "session_day": ["2026-11-02", "2026-11-03"]})
+    demo = ctrl.iloc[[1]].assign(account_id="icm-demo")           # icm-demo saw only the second event
+    cand = pd.DataFrame({"arm_id": "A1", "account_id": "icm-probe", "broker": "icm", "taken": False,
+                         "label_fill_r": np.nan, "side": 1, "label_sim_r": [2.0],
+                         "decision_utc": pd.to_datetime(["2026-11-03 09:15"], utc=True), "session_day": ["2026-11-03"]})
+    days, _ = L.day_terms(pd.concat([cand, ctrl, demo], ignore_index=True), _arm(), control="C1", day=DAY)
+    assert days["term"].tolist() == [pytest.approx(0.0)]          # 2.0 - mean(1.0, 3.0); counted twice: 2.0 - 7/3

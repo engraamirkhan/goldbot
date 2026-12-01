@@ -58,7 +58,14 @@ import yaml
 from goldbot.base import FrozenRecord, UtcTimestamp, load_record_json
 from goldbot.data.timeutil import epoch_ns
 from goldbot.db.connection import Database, now_ns
-from goldbot.research.exploration_data import GOLD, REPLAY_V1, REPLAY_V2, VOID_INSIDE_SPREAD, read_obs
+from goldbot.research.exploration_data import (
+    GOLD,
+    REPLAY_V1,
+    REPLAY_V2,
+    VOID_INSIDE_SPREAD,
+    one_per_event,
+    read_obs,
+)
 from goldbot.research.model import check_feature_cap
 
 log = logging.getLogger("goldbot.self_retrain")
@@ -621,8 +628,11 @@ def control_rows(rows: pd.DataFrame, arm_id: str, *, named: Mapping[str, str], s
     """The arm's random baseline over its OOS window: its named control's candidates when it has rows, else the
     MATCHED-STOP controls (same timeframe, median stop within STOP_MATCH of the arm's; quant Bias 3: never a
     small-stop style fallback) admitted by `baseline_rows`; none: no baseline (insufficient). Same broker: `rows` is
-    one broker's."""
+    one broker's. A control registered on two accounts of the broker (RBRC15 on icm-probe and icm-demo) records one
+    candidate per account for one event: each event counts once, the lowest account id's row
+    (`exploration_data.one_per_event`; quant C1 (b) on the rl-v1 account amendments, 2026-12-01)."""
     ctrl = rows[rows["is_control"].astype(bool) & (pd.to_datetime(rows["decision_utc"], utc=True) >= since)]
+    ctrl = one_per_event(ctrl)          # quant C1 (b) of 2026-12-01: a shared control's event counts once per broker
     mine = ctrl[ctrl["arm_id"] == named[arm_id]] if arm_id in named else ctrl.iloc[0:0]
     if mine.empty and len(ctrl):
         arm = rows[rows["arm_id"] == arm_id]

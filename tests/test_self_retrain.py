@@ -1081,3 +1081,18 @@ def test_settings_ship_no_retired_broker_and_both_demo_brokers_learn():
     assert s.research.self_retrain.retired_brokers == []
     ctx: Any = SimpleNamespace(settings=s, accounts=enabled_accounts(logins=False))
     assert {"icm", "vantage"} <= set(jobs.learning_brokers(ctx))
+
+
+def test_shared_control_rows_on_two_accounts_of_a_broker_count_once():
+    """Quant C1 (b) on the rl-v1 account amendments: a control registered on two accounts of one broker (RBRC15 on
+    icm-probe and icm-demo) records one candidate per account for each event; the baseline counts each event (broker,
+    arm, decision close, side) once, the lowest account id's row, before any count or mean."""
+    f = _frame(np.random.default_rng(31), arms=1, days=12, per_day=5, ctrl_per_day=5).assign(account_id="icm-probe",
+                                                                                            broker="icm")
+    since = START - pd.Timedelta(days=1)
+    one = sr.control_rows(f, "A0", named={"A0": "CTRL"}, since=since)
+    ctrl = f[f["arm_id"] == "CTRL"]
+    twin = ctrl.iloc[: len(ctrl) // 2].assign(account_id="icm-demo", candidate_id=lambda d: d["candidate_id"] + "-d")
+    both = sr.control_rows(pd.concat([f, twin], ignore_index=True), "A0", named={"A0": "CTRL"}, since=since)
+    assert len(both) == len(one) == 60
+    assert sorted(both["r"]) == sorted(one["r"])
