@@ -419,3 +419,38 @@ def test_rl_inputs_gap_equals_rl_gap_estimate_at_the_posteriors_as_of(tmp_path):
     scored = [r for r in rows if r[2] is None or r[2] == U.NOT_REACHED]
     assert scored and all(r[0] == "RBR15" and r[1] == pytest.approx(expected) for r in scored)
     assert U.DpV1Unserved().gap(BROKER, "RBR15", CUTOFF) == 0.0
+
+
+def _take_all_post() -> P.Posterior:
+    """A degenerate posterior over (arm:RBR15, pc1) that takes f 1 on every candidate (zero covariance)."""
+    zero = ((0.0, 0.0), (0.0, 0.0))
+    acts = tuple(P.ActionPosterior(f=f, mean=(5.0 * f, 0.0), cov=zero, sigma2=1.0, n_rows=10, prior_rows=5.0)
+                 for f in (0.25, 0.5, 1.0))
+    return P.Posterior(account_id="icm-probe", broker=BROKER, variant_id="A", as_of_utc=CUTOFF,
+                       columns=("arm:RBR15", "pc1"), actions=acts)
+
+
+def test_take_share_excludes_rows_without_p_ts_from_the_denominator(tmp_path):
+    """Quant P1 (consistent with E3): the pre-serve take share counts only candidates with both a vector and a
+    readable gap, in the numerator and the denominator; candidates without a vector or with an unreadable gap leave
+    it unchanged. With no such candidate the share is undefined (None) and the pre-serve check fails."""
+    db = _db(tmp_path)
+    ctx: dict[str, U.Context] = {}
+    for i in range(4):
+        cid = f"v{i}"
+        _cand(db, cid, at=CUTOFF - pd.Timedelta(days=1, hours=i))
+        ctx[cid] = U.Context(arm_id="RBR15", side=1, cost_r=0.07, pcs={"pc1": 0.0})
+    for i in range(4):
+        _cand(db, f"novec{i}", at=CUTOFF - pd.Timedelta(days=2, hours=i))       # no dp-v1 vector
+
+    class Unread(Inputs):
+        def gap(self, broker: str, arm: str, as_of: pd.Timestamp) -> float:
+            raise OSError("locked")
+
+    post = _take_all_post()
+    kw: dict[str, Any] = dict(broker=BROKER, accounts=["icm-probe"], cutoff_ns=int(CUTOFF.value))
+    assert U._take_share(db, post, inputs=Inputs(ctx), **kw) == pytest.approx(1.0)
+    assert U._take_share(db, post, inputs=Unread(ctx), **kw) is None
+    assert U._take_share(db, post, inputs=Inputs({}), **kw) is None
+    assert "take_share:undefined" in U.preserve_problems(post, post, account_id="icm-probe", take_share=None,
+                                                         parity_ok=True)

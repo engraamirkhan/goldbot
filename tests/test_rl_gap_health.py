@@ -88,14 +88,18 @@ def test_rl_gap_health_warns_when_the_gap_is_above_a_quarter_r(tmp_path):
     assert c is not None and c.status == "warn" and "> 0.25 R" in c.reason
 
 
-def test_rl_gap_health_warns_when_one_fill_carries_half_the_weight(tmp_path):
-    """An explore fill (w 30) beside three exploitation fills (w 1.07 each): one row is over half of the sum of
-    weights -> WARN."""
+def test_gap_dominance_warn_needs_five_fills(tmp_path):
+    """Quant (b): the "one fill carries more than half of the weight" WARN applies from 5 fills. An explore fill
+    (w 30) beside three exploitation fills (4 fills): ok, with the shrink factor sum w/(sum w + 30) and max_w shown;
+    a fourth exploitation fill (5 fills): WARN."""
     db = _aux(tmp_path)
     _mark(db)
     for k in range(3):
         _rl_fill(db, f"f{k}", f=1.0, p_take=1.0, fill_net=0.0, r2_net=0.0, at=CUTOFF - pd.Timedelta(days=1, hours=k))
     _rl_fill(db, "x", f=0.25, p_take=0.0, fill_net=0.0, r2_net=0.0, at=CUTOFF - pd.Timedelta(days=2), explore=True)
+    c = _judge(tmp_path)
+    assert c is not None and c.status == "ok" and "shrink" in c.reason and "max_w 30.0" in c.reason
+    _rl_fill(db, "f3", f=1.0, p_take=1.0, fill_net=0.0, r2_net=0.0, at=CUTOFF - pd.Timedelta(days=1, hours=5))
     c = _judge(tmp_path)
     assert c is not None and c.status == "warn" and "half of the weight" in c.reason
 
