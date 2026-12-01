@@ -650,6 +650,64 @@ None of these is evidence for gold.
 - Stop counting pooled gold arms as independent: on one path they are duplicates for slopes.
 - Stop expecting entry filters on these arms to carry the money. Size and exits are where the information is.
 
+## Erratum 2026-12-01 (0 K, label-blind, written before any dp-v1 K row is booked)
+
+This erratum comes from the quant review of the H1 heads trainer (`goldbot/research/dp_v1_train.py`). It was written
+from timestamp counts only. No dp-v1 label, fit or OOF statistic exists, and no K row is booked.
+
+**F1c, capacity branch.** The §3 Riley rule is applied to the realised fold-2014 pooled training design (8 arms,
+after the full-view drop). If floor((1 − 430/n)(n + 540)/430) < 5 at that n_eff, every head in every fold and in v0
+uses the first 4 columns of its frozen order (E1: intercept, PC1, side·PC1, PC2; S1: intercept, PC1, PC2, PC3). This
+is decided from the label-blind count before K is booked and is part of spec dp-v1, not a new version.
+`dp_v1_train.record_heads` refuses an OOF fold whose floor(Riley) is below the heads' column count
+(`CapacityRefused`).
+
+**F2, cross-fit seeds.** Cross-fit seed s ∈ {0..4}: the training session days are cut into 20 contiguous runs, and
+run r goes to inner block π_s(r) mod 5, where π_s is drawn with seed 20261129 + s. s = 0 is the 5 contiguous blocks.
+The same purge applies. §6 reads s = 0, and stability is the SD over s = 0..4. These are robustness refits: 0 K,
+never recorded as artifacts.
+
+**F3, views.** E1 and S1 reads (§6 and §8) are on candidates with full views. Candidates without them are DP fallback
+(V4 only), counted per arm and year, and reported with V4's keep share and net on them.
+
+**F5, §2.3.** The residual is clip(gross) − ĝ_v4,cf, ±10 R, in the offset's units.
+
+**F6, record.**
+- The §11 constants are module constants of `dp_v1_train` (`FROZEN`). `build` refuses any other value, so no
+  `research.deep_policy_v1` settings block exists.
+- The arm set is sr-v4's 8 `ARMS`: Z1P was dropped at 0 K by sr-v4 rev 6.
+- n_eff restated: the §0 / §3 figures (4,914 on 2010-17, 2,387 on fold 2010-13) were computed on the 9 arms before
+  the r11 tier drop and the full-view drop. The realised figures are below.
+
+**Capacity record (label-free; `scripts/research/dp_v1_train.py capacity`, 2026-12-01).** Each fold's pooled training
+design for the 8 arms is built from timestamps, session day and the full-view mask, at ρ 0.268:
+
+| Rows read | Drops | n_eff 2014 / 2015 / 2016 / 2017 / v0 | floor(Riley) 2014 / 2015 / 2016 / 2017 / v0 |
+|---|---|---|---|
+| the pinned rows build (`hr-rows-1130/cache_native_1129.parquet`, sha256 f025cff1…) | r11 C/F/P tiers, unquoted, full views | 759.5 / 1,037.8 / 1,388.4 / 1,712.8 / 2,181.5 | 1 / 2 / 3 / 3 / 5 |
+| `hr-counts-1129/learn/rows_learn.parquet` (sha256 920ec4f8…) | r11 C/F/P tiers, full views | 1,026.5 / 1,373.4 / 1,839.5 / 2,289.1 / 2,935.3 | 2 / 3 / 4 / 5 / 6 |
+| the same | full views only (no tier drop) | 2,176.0 / 2,767.7 / 3,377.0 / 3,982.8 / 4,615.8 | 5 / 6 / 7 / 9 / 10 |
+
+The quant's estimate (n_eff about 2,150 on fold 2014) matches the last row. The r11 tier drop, which sr-v4's rows apply
+and so the heads inherit, removes 40-45 % of the rows. The first row is the realised design: on the pinned build,
+RBR15 has 50,418 learn rows against 13,602 in the 11-29 counts file, and its concurrency raises m̄.
+
+**Branch selected by F1c: 4 columns** (fold-2014 floor 1 < 5). `dp_v1_train.HEAD_COLUMNS = 4`.
+
+**OPEN, blocking the fit.** The 4-column branch also fails the §3 rule:
+- on the pinned build, floor(Riley) is 1, 2, 3 and 3 on folds 2014-2017; only v0 (5) clears 4;
+- so `record_heads` refuses every OOF fold, and the fit cannot run as specified.
+
+F1c does not cover this case. It needs a quant ruling before K is booked, for example:
+- (a) intercept-only heads on the folds below 2 columns;
+- (b) fewer OOF folds;
+- (c) charge-A n_eff computed before the tier drop.
+
+Whichever it is, it must be ruled label-blind and before any K. This erratum takes none of them.
+
+Quant-reviewer: ______________________ (signature and date; the OPEN item must be ruled before the dp-v1 K rows are
+booked)
+
 ## References
 
 The in-house references are:

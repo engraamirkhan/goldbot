@@ -32,6 +32,35 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
     always agree. A prc.json rewritten after the pin is DP off until the sha is pinned again. `load` lost its unused
     `machine` / `numpy_version` test parameters (nothing called them; `load_pinned` reads this host's).
 - dp-v1 serving R2 (built, not installed anywhere): `goldbot/ops/dp_artifacts.py` installs a recorded `seq1-emb-v2` encoder and its PCA from a Mac fold directory onto the brain. The steps are bundle (refuses a sha not in the fold's manifest or without its own PCA), stream to `state/inbox/dp-v1/<sha>/` over the `~/.ssh/goldbot.conf` alias, then a brain-side `promote` that checks every file's sha256 against bundle.json and the fit manifest, loads the pair with `seq1_np.load_or_off`, and places it read-only in `models/dp-v1/<sha>/` and `models/manifests/dp-v1-<sha>.json`. Promote is idempotent and all or nothing, and never overwrites a different file. `pin` (refused without an installed, intact sha whose PRC passed on this machine and numpy), `rollback` (previous pin, or DP off) and `unpin` keep `models/dp-v1/pin.json`. New health check `dp_serving` (BLOCK_TAIL 175, brain only, absent until models/dp-v1 exists) shows DP off with its reason (no pin / sha missing / bad artifact / parity unmeasured, failed or stale after a numpy or machine change) or `DP servable`. `scripts/ops/dp_prc.py` measures aarch64 parity against the committed fixture and the bundle's reference outputs, p50/p95 latency, RSS, and load and restart time, and records `prc.json`. The restore drill (`backup.verify_models`) now checks every dp-v1 bundle file. RUNBOOK 0.5 "dp-v1 artifacts". Tests: tests/test_dp_artifacts.py.
+- 2026-12-01 dp-v1 heads trainer, track H1 (card prereg-2026-11-29-deep-policy.md rev 2 step 2c; TRACEABILITY R202):
+  `goldbot/research/dp_v1_train.py` and `scripts/research/dp_v1_train.py fit`. K first: refused (`KNotBooked`) unless
+  `--k-booked` names booked trial rows `{"spec": "dp-v1", "head": "E1"}` and `{..."S1"}` with rule_ref the card, before
+  any other file is opened. The evaluator must book them with exactly that config (`dp_v1_train.K_CONFIG`). Learn only:
+  `DpWindowBreach` for any decision or horizon end outside 2010-17 (2018-01..2026-09 always). Offsets are sr-v4's own
+  `fit` / `train_mask`, cross-fitted over 5 inner session-day blocks with the purge and the arm embargo. E1 and S1 are
+  ridges at λ 540 with 5 columns each, pooled uniqueness weights at charge A (ρ 0.268). S1 is fit on the cross-fitted
+  v4 residual, never on E1. Each fold reads its own encoder + PCA, refused unless the fit dir records the cutoff
+  y-01-01 − 97.6 d. Only candidates with three full 64-bar views are used, the serving rule. The `DpHeadsArtifact`
+  is recorded through `run_manifest.fit_and_record` and rebuilds byte for byte. Outputs go to `~/tmp/dp-v1-heads`
+  (never committed). The real fit has NOT run: it needs the encoder fits, sr-v4 v0 and the K booking. The leak suite,
+  the §6 read and serving the heads are separate lanes.
+  Quant review F1-F7 (same day):
+  - `capacity` subcommand: label-free, reading timestamps only. It prints each fold's pooled training n_eff and
+    Riley allowance, and the erratum F1c column branch.
+  - `CapacityRefused`: an OOF fold below its Riley allowance is not recorded.
+  - Cross-fit seeds 0-4 (seed 0 = the 5 contiguous blocks), purged around every run. A seed > 0 design is never
+    recorded. There is a λ sensitivity hook.
+  - Rows without full views are counted per arm (train / test / before 2010-04-06), and the test ones go to a
+    label-free V4 fallback frame.
+  - `--registry` is required, and its sha256, row count and latest ts are recorded. K rows are named only by ts or
+    config hash, with family `deep_policy_v1` and a budget_quarter, and must not be withdrawn. They are recorded as
+    `<head>:<ts>:<config_hash>`.
+  - A clip audit is recorded per fold.
+  - A test checks that keep_v4 equals sr-v4's own walk-forward keep.
+
+  The 0 K erratum in the card records the capacity run. On the pinned rows build (f025cff1, after the r11 tier drop),
+  fold-2014 n_eff is 759.5, so floor(Riley) is 1. F1c therefore selects 4 columns. Even 4 fails on folds 2014-2017
+  (floors 1, 2, 3, 3), so the fit refuses every OOF fold until the quant rules on the OPEN item.
 - 2026-12-01 dp-v1 serving track R1: the live trunk + PCA that rl-v1 reads (card prereg-2026-11-29-deep-policy.md
   rev 2 section 2.1, section 7; ADR 0113 C2; rl-v1 card section 3; TRACEABILITY R200). OFF: nothing calls it yet and
   `config/models/dp_v1_served.yaml` pins null shas, so DP is off and no order changes.
