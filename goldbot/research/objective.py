@@ -80,6 +80,13 @@ UNGUARDED_USERS: dict[str, str] = {
                                  "the -1-bar shift a one-sided refusal at a fixed 4·SE band): it can only refuse an arm "
                                  "already booked in K, never rank, tune or select one; self_retrain imports are "
                                  "containers/constants (#555)",
+    "goldbot/research/dp_v1_train.py": "the dp-v1 E1/S1 heads trainer: fit_ridge is fit_offset's closed-form algebra "
+                                       "with the sr-v4 offset at the fixed lambda 540 and the c_f column rule (no "
+                                       "search), keep_rule's fixed g - cost > 0 (no fitted threshold, no calibration "
+                                       "map), S1's f a fixed clamp; it scores OOF candidates and its own source has no "
+                                       "banned name (no metric, AUC or verdict: the read and leak suite are not here); "
+                                       "the metrics reach is transitive only, via the registry, history_rows, "
+                                       "model_quality, run_manifest and sr_v4 imports (containers/constants)",
     "scripts/research/obj_v1_h101_recompute.py": "descriptive retro of the seen H-101 Stage L read (0 K); reads "
                                                  "zoo-v1's judged-row definition, which carries its own AUC leak check",
 }

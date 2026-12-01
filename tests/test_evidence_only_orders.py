@@ -10,6 +10,11 @@ deploy: zero orders from any other arm.
 One exception since 2026-11-24 (ADR 0095, prereg-amendment-2026-11-24-demo-learning-cohort.md): icm-probe's demo
 learning cohort. Its retired arms keep their retirement in the spec (so the read below is unchanged) and send capped
 minimum-lot demo orders on icm-probe only (tests/test_demo_learning_cohort.py).
+
+One more since 2026-12-01 (H-112 rl-v1, docs/research/prereg-2026-11-30-rl-v1.md section 7 and amendment E4): the RL
+row RBR15RL, a pre-registered learning arm with its own K row and replay-only control RBRC15, loads unrefused from its
+`learning.since`. It is registered on demo probe_only accounts only and sends nothing until that account's
+`rl_policy` names a variant (card 7a R1, refused at load on any other account).
 """
 from __future__ import annotations
 
@@ -25,6 +30,8 @@ from goldbot.research import arms as A
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = ROOT / "config" / "exploration_arms.yaml"
 EVIDENCE = frozenset({"GD1D", "GD1P"})
+RL_ROWS = frozenset({"RBR15RL"})       # rl-v1 section 7: from learning.since 2026-12-01
+RL_SINCE = pd.Timestamp("2026-12-01", tz="UTC")
 NO_EVIDENCE_1122 = frozenset({"GS1", "GS1C", "RB15", "RBC15", "RB1H", "RBC1H", "RB4H", "RBC4H"})
 
 
@@ -49,7 +56,16 @@ def _can_send(a: A.Arm) -> bool:
 @pytest.mark.parametrize("at", ["2026-11-23 00:00", "2026-11-25 12:00", "2026-12-15 08:00"])
 def test_only_the_evidence_backed_learning_arms_can_reach_the_broker(tmp_path, at) -> None:
     loaded = _load(tmp_path, at)
-    assert {k for k, a in loaded.items() if _can_send(a)} == EVIDENCE
+    expected = EVIDENCE | (RL_ROWS if pd.Timestamp(at, tz="UTC") >= RL_SINCE else frozenset())
+    assert {k for k, a in loaded.items() if _can_send(a)} == expected
+
+
+def test_the_rl_rows_that_may_reach_the_broker_are_registered_on_demo_probe_only_accounts_alone() -> None:
+    """rl-v1 card 7a R1: real money never serves an RL row; it is registered only where rl_policy may be set."""
+    from goldbot.ops import accounts as acc_mod
+    accs = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)
+    hosts = {n for n, a in accs.items() for arm in RL_ROWS if arm in a.exploration.arms}
+    assert hosts and all(accs[n].mode == "demo" and accs[n].probe_only for n in hosts), hosts
 
 
 def test_a_sunday_deploy_loads_gd1_unrefused_so_the_monday_open_is_taken(tmp_path) -> None:

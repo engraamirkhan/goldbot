@@ -5,6 +5,11 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- CI #589 on the carrier (PR #588), tests only plus one listed reason: the goldbot-mt5-authorize tests read the M2
+  wrapper (exact 68-character ed25519 body, awk removal by key field, drift key refused with exit 3, one line per box
+  for every bridge port); `objective.UNGUARDED_USERS` lists dp_v1_train (fixed lambda, keep_rule's g - cost > 0, no
+  banned name in its own source); tests/test_evidence_only_orders.py names RBR15RL as the rl-v1 RL row that may reach
+  the broker from its learning.since 2026-12-01 (rl-v1 section 7, E4, 8396c786), registered on demo probe_only only.
 - Quant and trading-safety conditions on #588 (branch fix/carrier-b-quant):
   - sr-v4 capacity guard: `CAPACITY_DISCLOSED` is now keyed on the exact served (arm, c) of each v0 (Z2P 7, Z9D 6, Z10D 6, Z5P 6, Z3D 5, S1B 5, S1A 3, RBR15 2). An over-capacity fit passes only at its own served c; any other c of the same arm is refused (`CapacityExceeded`). The disclosure text moved to `CAPACITY_DISCLOSURE`. Erratum 1 now says the bias is "about 0.01 R or less on S per arm, at the over-capacity shown in the table".
   - Self-retrain (sr-v2): a count-only vantage pair (`count_only_arms`) is no longer fitted. No new shadow filter of it exists to gate the cohort's sends under vantage-demo's `model_gate: true`. Shadow models of these pairs written by runs before the cohort stay in `self_retrain_models` and are still scored by `shadow_scoring.load_models` (all `shadow` rows). They are not removed by this change.
