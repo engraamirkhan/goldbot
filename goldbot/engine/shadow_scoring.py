@@ -34,8 +34,13 @@ The plan's rule (ml-researcher W1): "Every candidate gets the scores of every fr
   trained on is not scored by that model.
 * Parity: scores use the trainer's arithmetic without pandas, `self_retrain.design_row` (signed columns, side) and
   `LogitModel.score_row`, bit for bit `design` then `LogitModel.score` (tested), so the gate decides on the tick. The
-  vector's sha256 is the nightly snapshot's (`feature_snapshots.vector_sha256`), so an engine-vs-snapshot parity read
-  is a join on `vector_sha256`.
+  vector is hashed and stored as the nightly snapshot's (`feature_snapshots.vector_sha256` / `store_vector`), so the
+  two shas are equal when both builds read the same minutes (tested). They are NOT always equal live: on the brain
+  (quant F4 on a3f568eb) 0 of 21 RBR15 engine shas matched the nightly one while ĝ matched exactly, so the two
+  differ only in columns v0 does not use, and they read different minutes (the engine's memory since its start, the
+  nightly job the store's minute versions as of each decision). The engine's vector is now kept in the feature-vector
+  table through `feature_snapshots.store_vector` (content-addressed, append-only, never read by a fit), so a mismatch
+  is a query naming its columns.
 * Write-once. Rows go to `exploration_model_scores`, which is append-only. `exploration_obs` gets `meta_p`,
   `model_version` and `feature_version` only where all three are still NULL. The `meta_p` value is the arm's ACTIVE
   model's score, or the score of its newest model when none is active. Health's `model_influence` counts these rows
@@ -44,8 +49,8 @@ The plan's rule (ml-researcher W1): "Every candidate gets the scores of every fr
   into the engine.
 
 Scope: the models are gold-only (the trainer is gold-only), so non-gold arms are never queued. The scorer reads
-`self_retrain_models` and writes `exploration_model_scores` plus those three NULL columns of `exploration_obs`. It
-never reaches an order, a close, a size, a limit or the gate.
+`self_retrain_models` and writes `exploration_model_scores`, those three NULL columns of `exploration_obs` and each
+scored vector once (`feature_snapshots.store_vector`). It never reaches an order, a close, a size, a limit or the gate.
 
 The demo entry gate. Owner 2026-11-25: "everything should be live immediately", then "before deploying, the models
 should be trained"; on since 2026-11-29 (ADR 0111). It acts only when every one of these holds:
@@ -340,10 +345,11 @@ def score(models: tuple[ServedModel, ...], snap: Snapshot, side: int, decision_n
 def write(db: Database, candidate_id: str, decision_ns: int, snap: Snapshot, scored: list[Scored]) -> None:
     """The scores (append-only rows) and the candidate's primary score, model and feature version, written once: never
     over a value already recorded (nothing when no score is primary: a bound arm with no sr-v4 score)."""
-    from goldbot.research.feature_snapshots import vector_sha256
-    vsha, at = vector_sha256(snap), now_ns()
+    from goldbot.research.feature_snapshots import store_vector
+    at = now_ns()
     head = next((s for s in scored if s.primary), None)
     with db.write() as conn:
+        vsha = store_vector(conn, snap)          # the vector itself, once: a parity mismatch names its columns (F4)
         conn.executemany(
             "INSERT OR IGNORE INTO exploration_model_scores (candidate_id, model_version, model_sha256, spec_version, "
             "feature_version, vector_sha256, score, is_primary, decision_ns, scored_ns) "

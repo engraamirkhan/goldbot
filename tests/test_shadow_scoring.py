@@ -506,8 +506,8 @@ def test_model_influence_reports_the_scored_share_and_zero_changed(tmp_path):
 
 # ------------------------------------------------------------------------------------------------ structure
 def test_the_scorer_reaches_no_order_close_size_limit_or_gate_and_writes_only_scores():
-    """Trading-safety: the module names nothing on the order path, and its only writes are the scores table and the
-    three NULL score columns of exploration_obs."""
+    """Trading-safety: the module names nothing on the order path, and its only writes are the scores table, the
+    three NULL score columns of exploration_obs and the scored vector (`feature_snapshots.store_vector`, quant F4)."""
     text = (ROOT / "goldbot" / "engine" / "shadow_scoring.py").read_text()
     mod = ast.parse(text)
     names = {n.attr for n in ast.walk(mod) if isinstance(n, ast.Attribute)} | {
@@ -522,6 +522,26 @@ def test_the_scorer_reaches_no_order_close_size_limit_or_gate_and_writes_only_sc
                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    "UPDATE exploration_obs SET meta_p = ?, model_version = ?, feature_version = ? WHERE candidate_id "
                    "= ? AND meta_p IS NULL AND model_version IS NULL AND feature_version IS NULL"]
+    imported = {a.name for n in ast.walk(mod) if isinstance(n, ast.ImportFrom)
+                and n.module == "goldbot.research.feature_snapshots" for a in n.names}
+    assert imported - {"Snapshot"} == {"store_vector"}   # the type, and the one write through another module
+
+
+def test_every_scored_candidates_engine_vector_is_kept_once_and_joins_from_its_scores(tmp_path):
+    """Quant F4 on a3f568eb: the engine's vector was not kept, so a sha that differs from the nightly snapshot's could
+    not say which columns differ. It is now written once (content-addressed, append-only) with its scores."""
+    _store(tmp_path, "a", _model(0.3))
+    _store(tmp_path, "b", _model(0.6))
+    _pass(tmp_path, [_arm("a"), _arm("b")], on=True)
+    scores = _scores(tmp_path)
+    assert {s["candidate_id"] for s in scores} and all(s["vector_sha256"] for s in scores)
+    vectors = {r["sha256"]: r for r in _rows(tmp_path, "exploration_feature_vectors", "sha256")}
+    assert len(vectors) == 1                             # two arms on one bar share one vector row
+    [row] = vectors.values()
+    assert {s["vector_sha256"] for s in scores} == {row["sha256"]}
+    want = fs.decision_features(ticks_to_1m(TICKS[TICKS["ts_utc"] < CLOSE]), "15m", CLOSE)
+    assert want is not None and row["sha256"] == fs.vector_sha256(want)
+    assert json.loads(row["features"]) == json.loads(json.dumps(want.features, sort_keys=True))
 
 
 def test_the_engine_calls_the_scorer_only_from_candidate_after_the_record_and_gates_only_before_the_riskgate():

@@ -188,8 +188,10 @@ def test_the_sanity_model_never_reads_more_than_forty_columns(minutes):
 
 # ---------------------------------------------------------------------------------------------- isolation
 def test_no_engine_module_reads_or_writes_the_snapshots_so_they_never_touch_a_decision():
-    """No engine module touches the snapshot tables. The one engine user of the module is the shadow scorer
-    (ADR 0101), which calls the pure `decision_features` / `vector_sha256` for train/serve parity, off the tick."""
+    """No engine module names the snapshot tables, and none reads them. The one engine user of the module is the
+    shadow scorer (ADR 0101), which calls the pure `decision_features` for train/serve parity, off the tick, and keeps
+    each scored vector through `store_vector` (append-only, quant F4); no research reader joins a vector except from
+    `exploration_feature_snapshots`, so an engine-only row never reaches a fit."""
     root = Path(__file__).resolve().parents[1] / "goldbot" / "engine"
     for path in root.rglob("*.py"):
         text = path.read_text(encoding="utf-8")
@@ -199,6 +201,41 @@ def test_no_engine_module_reads_or_writes_the_snapshots_so_they_never_touch_a_de
     tree = ast.parse(Path(fs.__file__).read_text(encoding="utf-8"))
     imported = {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
     assert not any(m.startswith("goldbot.engine") or m.startswith("goldbot.execution") for m in imported)
+
+
+def _differing_columns(db: Database, sha_a: str, sha_b: str) -> list[str]:
+    """The audit read of quant F4: the columns two stored vectors disagree on (both kept in exploration_feature_vectors)."""
+    import json
+    with db.connection() as conn:
+        a, b = (json.loads(conn.execute("SELECT features FROM exploration_feature_vectors WHERE sha256 = ?",
+                                        (s,)).fetchone()[0]) for s in (sha_a, sha_b))
+    return sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
+
+
+def test_the_engine_vector_and_the_nightly_snapshot_of_one_decision_on_the_same_minutes_share_a_sha(tmp_path,
+                                                                                                    minutes):
+    """Quant F4 on a3f568eb: the engine scorer's frame (its 1m memory, visible_at per minute) and the nightly job's
+    (the store's minute versions as of the decision) give one vector when they hold the same minutes; both are kept, so
+    a live mismatch is read as the columns that differ (named here on failure)."""
+    store = Store(tmp_path / "data")
+    store.append("bars_1m_live", minutes.drop(columns=["visible_at"]), source="icm", symbol="XAUUSD")
+    db = Database.open(tmp_path, "aux")
+    at = DECISIONS[0]
+    _cand(db, "c0", at, tf="1h")
+    fs.snapshot_pending(db, store, broker_of={"icm-probe": "icm"}, symbol_of={"icm-probe": "XAUUSD"},
+                        as_of=START + pd.Timedelta(days=DAYS), max_decisions=5)
+    engine = fs.decision_features(minutes.tail(fs.ENGINE_MINUTES), "1h", at)      # the engine's frame, as held
+    assert engine is not None
+    with db.write() as conn:
+        engine_sha = fs.store_vector(conn, engine)
+    with db.connection() as conn:
+        (nightly_sha,) = conn.execute("SELECT vector_sha256 FROM exploration_feature_snapshots WHERE candidate_id = 'c0'"
+                                      ).fetchone()
+    assert nightly_sha == engine_sha, f"differing columns: {_differing_columns(db, nightly_sha, engine_sha)}"
+    with db.write() as conn:
+        assert fs.store_vector(conn, engine) == engine_sha                         # once: INSERT OR IGNORE
+    with db.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM exploration_feature_vectors").fetchone()[0] == 1
 
 
 def test_the_snapshot_window_is_the_engines_memory_and_feature_window():
