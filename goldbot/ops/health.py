@@ -134,7 +134,10 @@ from goldbot.ops.checks.capture import (  # ADR 0105 (ii) capture guard (registe
     check_broker_m1_capture,
     check_broker_m1_copy,
 )
-from goldbot.ops.checks.checkout_drift import check_checkout_drift  # incident 2026-12-01 (registers it)
+from goldbot.ops.checks.checkout_drift import (  # incident 2026-12-01 (registers them)
+    check_checkout_drift,
+    check_checkout_drift_mt5,
+)
 from goldbot.ops.checks.compaction import check_compaction
 from goldbot.ops.checks.cpcv import check_cpcv_evidence
 from goldbot.ops.checks.discovery import check_discovery_last_run  # ADR 0090 SRE GO (registers it)
@@ -411,6 +414,7 @@ __all__ = [
     "check_sr_v4_gate_rates",
     "check_rl_chain",
     "check_checkout_drift",
+    "check_checkout_drift_mt5",
     "check_family_claims",
     "check_rl_gap",
     "check_dp_serving",
@@ -751,7 +755,7 @@ NOTIFY_ON_WARN = ("daily_cap:", "weekly_cap:", "order_failed:", "backup_age", "b
                   "quote_age:",  # incident 2026-11-18/19: a traded symbol's quote stale in its open session
                   "sr_v4_gate_rates:",  # BACKLOG 288: the sr-v4 gate's late/dropped/fail-open/write/stale rates
                   "rl_chain",  # rl-v1: a chain step left its mark pending (the day's fit skipped) or a posterior > 49 h
-                  "checkout_drift")  # incident 2026-12-01: tracked changes or a HEAD goldbot-deploy did not put there
+                  "checkout_drift")  # incident 2026-12-01: brain and checkout_drift:mt5:<box>; tracked changes or a moved HEAD
 
 # Hysteresis exceptions (owner complaint 2026-11-04): a failing check on this list alerts on the first poll. Real money
 # and position safety must not wait (a loss cap, a kill switch, an order that failed, a broken backup), and the

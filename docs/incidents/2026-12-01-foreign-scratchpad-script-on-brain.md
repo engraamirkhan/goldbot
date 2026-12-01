@@ -64,6 +64,7 @@ Nothing to restore. The checks that confirmed it were `sudo -u goldbot -H git -C
 | (2) Never upload or run a file you did not write in this task | runbook | same section | shipped (this branch) |
 | (3) A RUNBOOK line stating both rules | runbook | same section | shipped (this branch) |
 | Detect a checkout that drifted between deploys: health `checkout_drift`, told on Telegram, never FAIL | check | goldbot/ops/checks/checkout_drift.py, tests/test_checkout_drift_health.py, RUNBOOK "Checkout drift" | shipped (branch feat/checkout-drift) |
+| The same on each MT5 box: `checkout_drift:mt5:<name>` via a forced-command key and a read-only box report | check | goldbot/ops/checks/checkout_drift.py, goldbot/ops/linux/goldbot-drift-report.sh, tests/test_checkout_drift_mt5.py | shipped (branch feat/checkout-drift-mt5); install on the brain and boxes per RUNBOOK |
 | Inspect and remove the older `<stdout>` file (outside this incident) | backlog | BACKLOG 290 | open (SRE) |
 
 ## Lessons
