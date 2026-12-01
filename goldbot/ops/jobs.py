@@ -1792,7 +1792,8 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     `ticks.job_budget_s`, and an account whose last `ticks.max_page_timeouts` pulls in a row each ended on a page
     timeout or a slow page has its remaining instruments skipped for this run. The account whose gold record is
     furthest behind is pulled first (`_most_behind_first`; vantage-demo 2026-11-30: listed last, it got 401 pages of
-    the budget after a holiday backlog and fell behind 2)."""
+    the budget after a holiday backlog and fell behind 2), and each account gets at most the time left divided by the
+    accounts still to page (its `deadline`), so one that never finishes a day cannot starve the others."""
     import time
 
     from goldbot.data.ticks import market_quiet, record_ticks, weekend_quiet
@@ -1807,10 +1808,17 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     spent = f"job budget of {cfg.job_budget_s:.0f} s spent: pulled by a later run"
     out: dict[str, Any] = {}
     failed: list[str] = []
-    for acc in _most_behind_first(ctx.state_dir, ctx.accounts):
+    order = _most_behind_first(ctx.state_dir, ctx.accounts)
+    paged = [a.account_id for a in order if getattr(a, "sessions", "broker") != "always_open"]
+    for acc in order:
         if clock() >= deadline:
             out[acc.account_id] = {"skipped": spent}
             continue
+        # review L1 of 90c6dd47: an account's share is the time left over the accounts still to page, so one that
+        # cannot finish a server day never holds the whole budget run after run (it sorts first every night); a share
+        # it leaves unused rolls on to the next account
+        left = len(paged) - paged.index(acc.account_id) if acc.account_id in paged else 1
+        share = min(deadline, clock() + (deadline - clock()) / max(left, 1))
         if getattr(acc, "sessions", "broker") == "always_open":
             # ADR 0062: its quiet hours are not gold's (it trades the weekend this job pulls in) and it has weekend
             # server days the weekday pull skips; its engine records every tick it sees (store `ticks`, its own
@@ -1824,7 +1832,7 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                 out[acc.account_id] = {"skipped": "no read-only broker connection for this account"}
                 continue
             res = record_ticks(broker, ctx.state_dir, acc.account_id, acc.symbol, acc.server_tz, cfg, clock=clock,
-                               sleep=ctx.sleep or time.sleep, deadline=deadline)
+                               sleep=ctx.sleep or time.sleep, deadline=share)
             out[acc.account_id] = res
             timeouts = 1 if res.get("page_timeout") else 0      # timed-out pulls in a row on this account's bridge
             for sym in account_symbols(acc)[1:]:
@@ -1832,7 +1840,7 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                 if not weekend_quiet(clock()):
                     out[key] = {"skipped": "another instrument: pulled only at the weekend, when every market is shut"}
                     continue
-                if clock() >= deadline:
+                if clock() >= share:
                     out[key] = {"skipped": spent}
                     continue
                 if timeouts >= cfg.max_page_timeouts:
@@ -1840,7 +1848,7 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                                            "of its instruments wait for a later run"}
                     continue
                 res = record_ticks(broker, ctx.state_dir, acc.account_id, sym, acc.server_tz, cfg, clock=clock,
-                                   sleep=ctx.sleep or time.sleep, instrument=sym, deadline=deadline)
+                                   sleep=ctx.sleep or time.sleep, instrument=sym, deadline=share)
                 out[key] = res
                 timeouts = timeouts + 1 if res.get("page_timeout") else 0
         except Exception as exc:
