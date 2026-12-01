@@ -1190,7 +1190,8 @@ def arm_hash(arm: Arm) -> str:
 def load_arms(path: Path, *, check_hash: bool = True, live_class: bool = False, root: Path | None = None,
               registry: Path | None = None, rejected: dict[str, str] | None = None) -> list[Arm]:
     """The arms of `path`. With `check_hash` every arm must carry a `config_hash` equal to its own: an arm edited after
-    it was frozen is refused (ARM-SPEC: an edit needs a written amendment and a new arm id). With `live_class` (the
+    it was frozen is refused (ARM-SPEC: an edit needs a written amendment and a new arm id; exception for the seven
+    RBR* replay-only rows: docs/research/prereg-amendment-2026-12-01-rbr-end-utc-renewal.md renewed end_utc in place). With `live_class` (the
     arms are loaded for an account that is not demo) a `spec_rule` arm is refused: ADR 0058 "Demo arms are data rows
     run by one reviewed interpreter (`spec_rule`), loaded only on demo accounts".
 

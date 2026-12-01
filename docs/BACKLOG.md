@@ -168,6 +168,7 @@ today (90, 105, 142, 175, 187, 212-217, 235, 237-243, 247, 251, 252, 254, 255) w
 | 288 | aux.db growth watch covers exploration_feature_vectors; sr_v4_gate scorer-count WARNs reach the owner | Ops (health) · SRE | S | done |
 | 289 | Certify pit='written' snapshots from stamped lower-rank copies (quant-signed fix a) | Research data (feature snapshots) · data-engineer + quant | M | proposed |
 | 290 | Inspect and remove the stray 2.9 MB /opt/goldbot/<stdout> file on the brain | Ops (hygiene) · SRE | S | proposed |
+| 291 | Renew RBR15RL learning.until before 2027-01-15 (research director) | Research (rl-v1) · research-director | S | proposed |
 
 ### 1. MT5-under-Wine demo smoke test on Oracle
 Value: until a real terminal has run, no cost, fill or reconciliation number in the system is measured. Every later
@@ -1970,6 +1971,7 @@ Research job check 2026-10-16 (research director): not blocked, so it starts now
   record what it is in this item without copying any secret or account id into the repo; (2) find the writer (grep
   the code and scripts for `<stdout>`, the journal for 2026-11-26) and fix it if it is ours; (3) remove the file as
   the service user once (1) and (2) are recorded; (4) if a writer is found, add a test so the class does not recur.
+- **291. Renew RBR15RL learning.until before 2027-01-15 (research director).** Value: RBR15RL's `learning.until` is 2027-01-15 (45-day cap from `since` 2026-12-01, arms.py `learning_refusal`); past it the learning refresh stops the arm `learning_expired`. Run policy, unhashed, 0 K (quant + research-director, RBR* renewal amendment 2026-12-01). Acceptance: a config change before 2027-01-08 moves `until` (and `since` if needed) within the 45-day rule, with `test_rbr_renewal_changes_only_end_utc`-style pinning that no hashed field changes.
 
 ## Needs the owner
 Only money, going live and sizing stay here (owner rule; CLAUDE.md). Everything else is decided by the program
