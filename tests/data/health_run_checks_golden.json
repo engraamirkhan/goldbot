@@ -456,14 +456,14 @@
    "no lower-sender candidate in 7 days"
   ],
   [
-   "sr_v4_gate_rates:icm-probe",
-   "ok",
-   "icm-probe/RBR15: no decision yet"
-  ],
-  [
    "cpcv_evidence",
    "ok",
    "no trial registry"
+  ],
+  [
+   "sr_v4_gate_rates:icm-probe",
+   "ok",
+   "icm-probe/RBR15: no decision yet"
   ]
  ],
  "healthy_static": [
@@ -1065,14 +1065,14 @@
    "no lower-sender candidate in 7 days"
   ],
   [
-   "sr_v4_gate_rates:icm-probe",
-   "ok",
-   "icm-probe/RBR15: no decision yet"
-  ],
-  [
    "cpcv_evidence",
    "ok",
    "no trial registry"
+  ],
+  [
+   "sr_v4_gate_rates:icm-probe",
+   "ok",
+   "icm-probe/RBR15: no decision yet"
   ]
  ],
  "busy_static": [

@@ -253,7 +253,7 @@ def check_sr_v4_gate(ctx: HealthContext) -> Check | None:
         return Check(name=NAME, status="fail", reason=f"can't read the sr-v4 gate tables: {type(exc).__name__}")
 
 
-@register_check("global", block=BLOCK_TAIL, pos=176, when=_brain)
+@register_check("global", block=BLOCK_TAIL, pos=181, when=_brain)   # 176 is pit_stamp_epoch (carrier collision)
 def check_sr_v4_gate_rates(ctx: HealthContext) -> list[Check] | None:
     """The sr-v4 gate's rate rules, one notifying line per bound account (module docstring)."""
     import pandas as pd
