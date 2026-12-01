@@ -106,7 +106,8 @@ runs the card. It is not a new trial. RBR15RL's learning `k_id` stays a NOT_TRIA
 
 Confirmed blocker (trading-safety, 2026-12-01): refused first at `research/arms.py` `learning_cross_refusals`, then at
 `exploration_learning.start`; fixed in both layers, for RL rows only, before Phase B (fix and tests as in the
-trading-safety sign-off).
+trading-safety sign-off). Fixed in commit 8396c786 (tests/test_learning_replay_only_control.py, 11 tests), signed by
+trading-safety and quant 2026-12-01.
 
 What the drafting found: RBRC15's spec row has `retired_day: 2026-11-24`. `exploration.spec_retired` therefore puts it in `ex.retired`, and
 `exploration_learning.start` then stops RBR15RL at every engine start with "control RBRC15 may not enter on
