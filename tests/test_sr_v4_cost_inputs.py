@@ -325,7 +325,8 @@ def test_health_check_reads_the_gated_brokers_from_config(tmp_path: Path, monkey
                                settings=load_settings())
     assert ctx.settings.research.self_retrain_v4.gated_accounts == ("icm-probe",)
     chk = C.check_cost_feed_stale(ctx)
-    assert chk is not None and chk.status == "ok"
+    # vantage-demo is described (slip_accounts): its missing row warns, never RED (data 2026-12-01)
+    assert chk is not None and chk.status == "warn" and "vantage" in chk.reason
     monkeypatch.setattr(ACC, "load_accounts", lambda *a, **k: {"icm-probe": SimpleNamespace(
         account_id="icm-probe", broker="icm", enabled=True)})
     ctx.now = pd.Timestamp("2026-12-01 22:30", tz="UTC")                       # Wednesday: no icm row
@@ -504,3 +505,77 @@ def test_the_writers_rows_are_what_the_gate_reads_in_winter_and_us_summer(tmp_pa
         rate = V.dtb3(conn, decision)
     assert slip.session_day == day and slip.per_leg_usd == pytest.approx(0.15)
     assert rate.rate_pct == pytest.approx(4.1) and rate.value_date == str(vd)
+
+
+# ---------------------------------------------------------------------------------------------- vantage cells (data 12-01)
+def _vantage_entries(n: int, slip: float) -> pd.DataFrame:
+    """n vantage entry fills in London, one a day before DAY's start, each about `slip` adverse to the quote."""
+    ts = pd.date_range("2026-11-02 09:00", periods=n, freq="1D", tz="UTC")
+    ts = ts[ts < C.session_start(DAY)]
+    return pd.DataFrame({"client_order_id": [f"v{i}" for i in range(len(ts))], "account_id": "vantage-demo",
+                         "broker": "vantage", "leg": "entry", "ts_utc": ts, "side": 1.0, "level": 2000.0,
+                         "requested": 2000.0, "filled": [2000.0 + slip + 0.001 * (i % 3) for i in range(len(ts))]})
+
+
+def test_slip_brokers_are_the_gated_ones_plus_the_enabled_described_accounts() -> None:
+    assert C.slip_brokers(("icm-probe",), ("vantage-demo",), ACCOUNTS) == (("icm",), ("vantage",))
+    off = [*ACCOUNTS[:2], SimpleNamespace(account_id="vantage-demo", broker="vantage", enabled=False)]
+    assert C.slip_brokers(("icm-probe",), ("vantage-demo",), off) == (("icm",), ())
+    assert C.slip_brokers(("icm-probe",), ("icm-demo",), ACCOUNTS) == (("icm",), ())   # gated already: never twice
+    assert C.slip_brokers(("icm-probe",), ("no-such-account",), ACCOUNTS) == (("icm",), ())
+
+
+def test_the_config_describes_vantage_demo_and_gates_only_icm_probe() -> None:
+    from goldbot.config import load_settings
+    v4 = load_settings().research.self_retrain_v4
+    assert v4.gated_accounts == ("icm-probe",) and v4.slip_accounts == ("vantage-demo",)
+
+
+def test_vantage_entry_cells_come_from_its_own_fills_and_a_thin_cell_takes_the_prior() -> None:
+    legs = _vantage_entries(25, 0.05)
+    thick, _ = C.slip_rows(legs, brokers=("vantage",), day=DAY, computed_utc=IN_WINDOW, min_fills=10, prior_usd=0.15)
+    cell = {r[2]: (r[3], r[4]) for r in thick}
+    assert cell["london:entry"][1] == len(legs) >= 10                            # its own fills, counted
+    assert 0.05 <= cell["london:entry"][0] < 0.15                                # measured, not the prior
+    thin, _ = C.slip_rows(_vantage_entries(5, 0.05), brokers=("vantage",), day=DAY, computed_utc=IN_WINDOW,
+                          min_fills=10, prior_usd=0.15)
+    cell = {r[2]: (r[3], r[4]) for r in thin}
+    assert cell["london:entry"] == (0.15, 5)               # too few fills: the card's prior, with the true count
+    assert cell["asia:entry"] == (0.15, 0)                 # no fills at all: the prior and n 0, never invented fills
+
+
+def test_job_writes_vantages_cells_as_described_rows_never_gated(tmp_path: Path,
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    from goldbot.research import exploration_data as EX
+    monkeypatch.setattr(EX, "ledger_legs", lambda *a, **k: (_vantage_entries(25, 0.05), {}))
+    monkeypatch.setattr(C, "fetch_dtb3", lambda now: pd.DataFrame({"value_date": pd.to_datetime(["2026-11-27"]),
+                                                                    "value": [3.79]}))
+    v4 = SimpleNamespace(gated_accounts=("icm-probe",), slip_accounts=("vantage-demo",))
+    settings = SimpleNamespace(research=SimpleNamespace(min_fills_for_slippage=50, self_retrain_v4=v4),
+                               costs=SimpleNamespace(slippage_prior_usd=0.15))
+    ctx: Any = SimpleNamespace(clock=lambda: IN_WINDOW, state_dir=tmp_path, accounts=ACCOUNTS, store=None,
+                               settings=settings)
+    out = C.job(ctx, IN_WINDOW)
+    assert out["brokers"] == ["icm"] and out["described"] == ["vantage"]
+    rows = _rows(Database.open(tmp_path, "aux"), C.SLIP_TABLE)
+    assert {r[0] for r in rows} == {"icm", "vantage"} and out["slip"]["inserted"] == len(rows)
+    van = {r[2]: r for r in rows if r[0] == "vantage"}
+    assert van["london:entry"][4] == 25 and str(van["london:per_leg"][6]).startswith(f"{C.SLIP_SPEC}:")
+    assert C.job(ctx, IN_WINDOW)["slip"]["inserted"] == 0                     # idempotent for vantage too
+
+
+def test_health_a_missing_described_broker_warns_and_a_missing_gated_one_fails(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    C.write_rows(db, C.SLIP_TABLE, C.SLIP_COLUMNS, [r for r in _slip()[0] if r[0] == "icm"])
+    _dtb3(db, "2026-11-27")
+    now = pd.Timestamp("2026-11-30 22:30", tz="UTC")
+    with db.connection() as conn:
+        st = C.feed_status(conn, now, brokers=("icm",), described=("vantage",))
+    assert st is not None and st[0] == "warn" and "vantage" in st[1]
+    C.write_rows(db, C.SLIP_TABLE, C.SLIP_COLUMNS, [r for r in _slip()[0] if r[0] == "vantage"])
+    with db.connection() as conn:
+        both = C.feed_status(conn, now, brokers=("icm",), described=("vantage",))
+        late = C.feed_status(conn, pd.Timestamp("2026-12-01 22:30", tz="UTC"), brokers=("icm",),
+                             described=("vantage",))
+    assert both is not None and both[0] == "ok"
+    assert late is not None and late[0] == "fail" and "icm" in late[1]           # icm missing: still RED
