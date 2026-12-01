@@ -301,3 +301,39 @@ def test_in_the_engine_a_low_day_refuses_the_signal_shadows_it_and_the_riskgate_
     assert seen and all(a[0].agent_id != "explore:a" for a in seen)
     rows = [r for r in _obs(tmp_path) if r["arm_id"] == "a"]
     assert rows and all(r["taken"] == 0 and r["blocked_reason"] == refusals_novel.HAR_LOW_RANGE for r in rows)
+
+
+# ---------------------------------------------- N-1a carve-out (prereg-amendment-2026-12-01-n1a-rl-variant-c.md)
+def _n1a(*, arm_id: str = "RBR15RL", role: str = "learning", rl_policy: Any = True, broker: str = "vantage",
+         account: Any = "vantage-demo", mode: str = "demo", probe_only: bool = True) -> bool:
+    """`learning_icm_only` on stand-ins: the facts the carve-out reads, one changed at a time (a missing one: None)."""
+    spec = SimpleNamespace(role=role) if rl_policy is None else SimpleNamespace(role=role, rl_policy=rl_policy)
+    cfg = SimpleNamespace(broker_name=broker, mode=mode, probe_only=probe_only)
+    if account is not None:
+        cfg.account_id = account
+    arm: Any = SimpleNamespace(arm_id=arm_id, instrument="XAUUSD", spec=spec)
+    return refusals_novel.learning_icm_only(SimpleNamespace(cfg=cfg), arm, None)  # type: ignore[arg-type]
+
+
+def test_an_rl_row_passes_n1a_on_vantage_demo_only():
+    """Section 3: an RL row passes only on (vantage, vantage-demo, demo, probe_only); any other fact, or a missing
+    one, refuses as before, and a non-RL learning arm on vantage-demo is still refused."""
+    from goldbot.ops.accounts import RL_VARIANT_ACCOUNT
+    assert RL_VARIANT_ACCOUNT["C"] == "vantage-demo"
+    assert _n1a() is False
+    assert _n1a(broker="vantage247", account="vantage-247") is True
+    assert _n1a(account="vantage-247") is True                      # a vantage engine with another account id
+    assert _n1a(account="icm-demo") is True
+    assert _n1a(mode="live") is True and _n1a(probe_only=False) is True
+    assert _n1a(rl_policy=None) is True and _n1a(account=None) is True
+    assert _n1a(rl_policy="yes") is True                              # only a real True passes
+    assert _n1a(arm_id="Z3D", rl_policy=False) is True                # a non-RL learning arm (a cohort member)
+    assert _n1a(arm_id="Z6V", rl_policy=False) is True                # a killed vantage arm stays dead
+    assert _n1a(broker="icm", account="icm-probe") is False           # on ICM nothing changes
+
+
+def test_scope_controls_stay_refused_on_vantage_demo():
+    """Section 3: every SCOPE_CONTROLS member (RBRC15, the LC* twins) stays refused on vantage-demo, even flagged."""
+    for arm_id in ("RBRC15", "LCZ3D"):
+        assert _n1a(arm_id=arm_id, role="control", rl_policy=False) is True
+        assert _n1a(arm_id=arm_id, role="control", rl_policy=True) is True

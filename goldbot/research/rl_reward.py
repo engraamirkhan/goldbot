@@ -69,7 +69,9 @@ per `long_bars.origin`, side): the candidate-claim key without the account. One 
 P_v and one target per (event, variant, f) is written: the serving account's row where the variant serves on that
 broker (a `served` decision there), else the row of the lowest account id. The event's label, mask and logged
 feasibility are that row's (an r2 label is the same on every account of a broker:
-`test_r2_label_identical_across_accounts_of_one_broker`).
+`test_r2_label_identical_across_accounts_of_one_broker`). The §6.2 fill check (`fill_check`, `rl_fill_gaps`) keeps
+every RL fill of the broker, counts its 100 in distinct event keys and clusters its standard error by event key
+(prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md, quant C1 (a), C2).
 
 Isolation: research only. Nothing here sends, sizes, gates or exits an order, and no engine decision reads the table.
 """
@@ -403,11 +405,13 @@ def logged_feasibility(db: Database, *, broker: str) -> dict[str, Logged]:
 
 
 class ArmFacts(FrozenRecord):
-    """What the time and broker masks read of an arm: its id, timeframe, instrument and role (its spec row)."""
+    """What the time and broker masks read of an arm: its id, timeframe, instrument, role and whether it is an rl-v1
+    `<ARM>RL` row (its spec row; N-1a's carve-out reads `rl_policy`, prereg-amendment-2026-12-01-n1a-rl-variant-c.md)."""
     arm_id: str
     tf: str
     instrument: str
     role: str = "strategy"
+    rl_policy: bool = False
 
 
 def load_arm_facts() -> dict[str, ArmFacts]:
@@ -425,7 +429,8 @@ def load_arm_facts() -> dict[str, ArmFacts]:
             if isinstance(r, dict) and "id" in r:
                 out[str(r["id"])] = ArmFacts(arm_id=str(r["id"]), tf=str(r.get("timeframe", "")),
                                              instrument=arm_instrument(r.get("params") or {}),
-                                             role=str(r.get("role", "strategy")))
+                                             role=str(r.get("role", "strategy")),
+                                             rl_policy=r.get("rl_policy") is True)
     return out
 
 
@@ -442,13 +447,17 @@ def account_clocks() -> dict[str, str]:
 
 
 def time_mask(*, arm_id: str, decision_utc: pd.Timestamp, max_hold_s: int, broker: str,
-              facts: ArmFacts | None, server_tz: str | None) -> tuple[str | None, bool, bool]:
+              facts: ArmFacts | None, server_tz: str | None,
+              account_id: str | None = None) -> tuple[str | None, bool, bool]:
     """Quant R3: (the time or broker mask the row shows, whether the arm-dependent refusals could be read, whether the
     server clock was known: None leaves the weekend and the weekend hold unread, quant G2). The
     engine's own static refusals (`entry_refusals.static_refusal`, the STATIC ones: window_0207, f1_pit, asia_5m,
     learning_icm_only) run on the decision time and broker; then the market weekend (server Friday from the cut to
     Monday) and a hold that reaches the Friday cut (`exploration.crosses_friday`), both on the account's server clock
-    (`server_tz`) and the engine's cut (WEEKEND_CUT)."""
+    (`server_tz`) and the engine's cut (WEEKEND_CUT). The stand-ins carry the row's `account_id` and the arm's
+    `rl_policy`, so N-1a's carve-out (`refusals_novel.rl_variant_c`) agrees with the engine (trading-safety N1); they
+    are demo and probe_only because only such an account records exploration candidates (load refuses an exploration
+    block elsewhere, the RiskGate `exploration_not_demo`). No account: the carve-out cannot hold."""
     from types import SimpleNamespace
 
     from goldbot.data.timeutil import server_wall
@@ -457,9 +466,10 @@ def time_mask(*, arm_id: str, decision_utc: pd.Timestamp, max_hold_s: int, broke
     at = pd.Timestamp(decision_utc)
     cut = WEEKEND_CUT
     if facts is not None:
-        eng: Any = SimpleNamespace(cfg=SimpleNamespace(weekend_window=None, broker_name=broker))
+        eng: Any = SimpleNamespace(cfg=SimpleNamespace(weekend_window=None, broker_name=broker, account_id=account_id,
+                                                       mode="demo", probe_only=True))
         arm: Any = SimpleNamespace(arm_id=arm_id, tf=facts.tf, instrument=facts.instrument,
-                                   spec=SimpleNamespace(role=facts.role))
+                                   spec=SimpleNamespace(role=facts.role, rl_policy=facts.rl_policy))
         got = entry_refusals.static_refusal(eng, arm, at)     # the sanctioned offline accessor; fails closed
         if got is not None:                                    # (a refusal that raises is refusal_error:<name>)
             return got.reason, True, server_tz is not None
@@ -521,7 +531,8 @@ def mask_of(o: Mapping[Any, Any], logged: Mapping[str, Logged], *, facts: Mappin
     tz = (clocks or {}).get(str(o.get("account_id", "")))     # the account's own server clock; never a default
     timed, readable, clocked = time_mask(arm_id=arm, decision_utc=pd.Timestamp(o["decision_utc"]),
                                          max_hold_s=int(o["max_hold_s"]), broker=broker, facts=facts.get(arm),
-                                         server_tz=tz)
+                                         server_tz=tz, account_id=str(o["account_id"]) if o.get("account_id")
+                                         else None)
     d_cap, min_lot, lot_cap = logged.get(cid, (None, None, None))
     row = timed or geometry_mask(o, facts.get(arm)) or \
         (None if d_cap is None else feasibility_mask(stop_dist=float(o["stop_dist"]), d_cap=d_cap, min_lot=min_lot,
@@ -903,6 +914,70 @@ def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestam
     log.info("rl replay targets %s: %d rows written for broker %s variant %s", REWARD_VERSION, written, broker,
              variant_id)
     return written
+
+
+# ------------------------------------------------------------------------------------------- the fill check (§6.2)
+FILL_CHECK_MIN_EVENTS = 100     # card section 6.2 (quant M4): "on >= 100 RL fills of that broker", counted in events
+FILL_CHECK_FLOOR_R = -0.05      # ... "the 90 % CI lower bound of the mean gap (label_fill_r_v2 - r2) > -0.05 R"
+Z_90 = 1.6448536269514722       # the two-sided 90 % interval's lower bound
+
+
+class FillCheck(FrozenRecord):
+    """One broker's §6.2 fill check over its RL fills (prereg-2026-11-30-rl-v1.md section 6.2, quant M4, as amended
+    2026-12-01: prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md section 3, quant C1 (a) and C2). `status`:
+    `pass` / `fail` on >= FILL_CHECK_MIN_EVENTS distinct events; below that `snips_needed` (PASS then also needs the
+    SNIPS read on fills); `empty` with no readable fill."""
+    broker: str
+    n_fills: int                    # every readable RL fill, each account's (none dropped by account)
+    n_events: int                   # distinct event keys among them: what the threshold counts
+    n_unreadable: int = 0           # RL fills with no readable net R: left out of the gap, counted here
+    mean_gap_r: float | None = None
+    se_r: float | None = None       # clustered by event key
+    lower_90: float | None = None
+    status: Literal["pass", "fail", "snips_needed", "empty"]
+
+
+def fill_check(fills: pd.DataFrame, *, broker: str) -> FillCheck:
+    """The §6.2 fill check on `fills` (one row per RL fill: `event_key`, `gap_r` = label_fill_r_v2 - r2; NaN gap:
+    unreadable). Quant C1 (a) / C2 of 2026-12-01: every fill keeps its row (one icm event served by A on icm-probe and
+    B on icm-demo is two fills), the count threshold counts DISTINCT event keys, and the standard error is clustered by
+    event key (CR1: G/(G-1) x sum over events of (sum of the event's residuals)^2 / n^2), so two accounts' fills of one
+    signal are never read as two independent observations."""
+    gap = pd.to_numeric(fills["gap_r"], errors="coerce") if len(fills) else pd.Series(dtype=float)
+    ok = fills[gap.notna().to_numpy()] if len(fills) else fills
+    unreadable = int(len(fills) - len(ok))
+    if ok.empty:
+        return FillCheck(broker=broker, n_fills=0, n_events=0, n_unreadable=unreadable, status="empty")
+    x = pd.to_numeric(ok["gap_r"]).to_numpy(dtype=float)
+    keys = ok["event_key"].astype(str).to_numpy()
+    n, mean = len(x), float(x.mean())
+    sums = pd.Series(x - mean).groupby(keys).sum().to_numpy(dtype=float)
+    g = len(sums)
+    se = math.sqrt(g / (g - 1) * float((sums ** 2).sum())) / n if g > 1 else None
+    lower = mean - Z_90 * se if se is not None else None
+    status: Literal["pass", "fail", "snips_needed", "empty"] = "snips_needed"
+    if g >= FILL_CHECK_MIN_EVENTS and lower is not None:
+        status = "pass" if lower > FILL_CHECK_FLOOR_R else "fail"
+    return FillCheck(broker=broker, n_fills=n, n_events=g, n_unreadable=unreadable, mean_gap_r=mean, se_r=se,
+                     lower_90=lower, status=status)
+
+
+def rl_fill_gaps(db: Database, *, broker: str, reward_version: str = REWARD_VERSION) -> pd.DataFrame:
+    """The broker's RL fills for the fill check: every taken `policy_rewards` row a variant served as an `<ARM>RL`
+    take (`rl_decisions` served = 1, action take), each account's, with its event key (the decision log's) and its gap
+    = net R (`components.net_r`, label_fill_r_v2) - its r2 counterfactual (NaN when either is unknown)."""
+    with db.connection() as conn:
+        got = conn.execute(
+            "SELECT p.candidate_id, p.account_id, p.components, p.counterfactual, d.event_key FROM policy_rewards p "
+            "JOIN (SELECT DISTINCT candidate_id, event_key FROM rl_decisions WHERE broker = ? AND served = 1 AND "
+            "action = 'take') d ON d.candidate_id = p.candidate_id WHERE p.broker = ? AND p.reward_version = ? AND "
+            "p.action = 'taken' ORDER BY p.decision_ns, p.candidate_id", (broker, broker, reward_version)).fetchall()
+    rows = []
+    for cid, account, comp, cf, key in got:
+        net = json.loads(comp).get("net_r")
+        gap = float(net) - float(cf) if net is not None and cf is not None else math.nan
+        rows.append({"candidate_id": str(cid), "account_id": str(account), "event_key": str(key), "gap_r": gap})
+    return pd.DataFrame(rows, columns=["candidate_id", "account_id", "event_key", "gap_r"])
 
 
 def read_replay_targets(db: Database, *, broker: str, variant_id: str,

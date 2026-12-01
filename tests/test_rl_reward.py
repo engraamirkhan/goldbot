@@ -509,3 +509,23 @@ def test_stale_or_nonfinite_gate_records_p_ts_skip_one(tmp_path, gate):
                      "base_arm_id, side, decision_close_ns, action, f_a, served, explore, mu, d_cap, min_lot, "
                      "lot_cap, 0.4, 0.2, 0.2, 0.2, epsilon, explore_u, posterior_sha, gate, decided_ns, written_ns, cost_r, cost_model_version, cost_broker, gap_r, p_none "
                      "FROM rl_decisions")
+
+
+def test_time_mask_agrees_with_the_engine_on_n1a_for_vantage_demo_rl_rows():
+    """prereg-amendment-2026-12-01-n1a-rl-variant-c.md (trading-safety N1): the replay's time mask runs the engine's
+    own N-1a with the row's account and the arm's rl_policy, so a vantage-demo RL row is not masked
+    `learning_icm_only` while the same row on vantage-247, and a non-RL learning arm on vantage-demo, are."""
+    at = pd.Timestamp("2026-12-02 10:00", tz="UTC")
+    rl = rl_reward.ArmFacts(arm_id="RBR15RL", tf="15m", instrument="XAUUSD", role="learning", rl_policy=True)
+    plain = rl_reward.ArmFacts(arm_id="Z3D", tf="5m", instrument="XAUUSD", role="learning")
+
+    def mask(facts: rl_reward.ArmFacts, broker: str, account: str | None) -> str | None:
+        return rl_reward.time_mask(arm_id=facts.arm_id, decision_utc=at, max_hold_s=900, broker=broker,
+                                   facts=facts, server_tz="Etc/GMT-2", account_id=account)[0]
+    assert mask(rl, "vantage", "vantage-demo") is None
+    assert mask(rl, "vantage247", "vantage-247") == "learning_icm_only"
+    assert mask(rl, "vantage", "vantage-247") == "learning_icm_only"
+    assert mask(plain, "vantage", "vantage-demo") == "learning_icm_only"
+    assert mask(rl, "vantage", None) == "learning_icm_only"            # no account: the carve-out cannot hold
+    facts = rl_reward.load_arm_facts()
+    assert facts["RBR15RL"].rl_policy is True and facts["RBR15"].rl_policy is False

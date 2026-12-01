@@ -2372,11 +2372,12 @@ def self_retrain(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                         type(exc).__name__)
     reads: list[dict[str, Any]] = []
     out: dict[str, Any] = {}
+    counted = sr.count_only_arms(ctx.accounts)     # quant C7: vantage pairs of rl-v1's arms, counts only, never judged
     for broker in brokers:
         try:                       # one broker's failure never skips another's read
             rd = sr.compute_broker(db, broker=broker, cutoff=cutoff, holdout=ctx.settings.research.holdout_window(),
                                    named_controls=controls, rules=rules, held_out=held, nominal_ok=nominal_ok,
-                                   capped=capped, rank3_beyond_24h=rank3)
+                                   capped=capped, rank3_beyond_24h=rank3, count_only=counted.get(broker, ()))
             reads.append(rd)
         except Exception as exc:   # noqa: BLE001 - recorded: health WARNs on a failed run
             log.exception("self-retrain failed for broker %s", broker)
