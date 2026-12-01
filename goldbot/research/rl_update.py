@@ -127,8 +127,10 @@ class RlInputs(Protocol):
 
     def parity_ok(self, broker: str) -> bool: ...
 
-    def gap(self, broker: str, arm: str) -> float:
-        """The broker's fill gap for the arm as of the last cutoff (RL fills only, Hajek IPW, 30 pseudo-rows)."""
+    def gap(self, broker: str, arm: str, as_of: pd.Timestamp) -> float:
+        """The broker's fill gap for the base arm as of `as_of`, the as_of of the posterior that scores the candidate
+        (card section 3: RL fills only, Hajek IPW, 30 pseudo-rows; quant G3): the engine's `rl_gap.estimate`, so a
+        shadow row and the engine read the same gap (`LedgerGap`). Raises when it cannot be read (the row is stale)."""
         ...
 
 
@@ -147,8 +149,33 @@ class DpV1Unserved:
     def parity_ok(self, broker: str) -> bool:
         return False
 
-    def gap(self, broker: str, arm: str) -> float:
+    def gap(self, broker: str, arm: str, as_of: pd.Timestamp) -> float:
         return 0.0
+
+
+class LedgerGap:
+    """The production `RlInputs.gap` (quant G3, trading-safety G2): `rl_gap.estimate` at the posterior's as_of on the
+    store the update runs on, with the swap inputs the engine's KR reads (`swap_spec`, `server_tz`; give the same, or
+    a fill whose swap the deals did not book reads NULL here and the shadow row goes stale where the engine did not).
+    Raises `rl_gap.GapUnreadable` (or the store's error) when the gap cannot be read."""
+
+    def __init__(self, db: Database, *, swap_spec: Any = None, server_tz: str | None = None) -> None:
+        self.db, self.swap_spec, self.server_tz = db, swap_spec, server_tz
+
+    def gap(self, broker: str, arm: str, as_of: pd.Timestamp) -> float:
+        from goldbot.research import rl_gap
+        return rl_gap.estimate(self.db, broker=broker, arm=arm, as_of=as_of, swap_spec=self.swap_spec,
+                               server_tz=self.server_tz).gap_r
+
+
+def ledger_gap_for(db: Database, *, state_dir: Any, account_id: str, server_tz: str | None, prior: Any) -> LedgerGap:
+    """The production `LedgerGap` constructor (quant P2; R201 Phase B condition): the swap spec the engine of
+    `account_id` reads (`rl_gap.engine_swap_spec`: its cost table on its server clock, else the prior; the same value
+    as `rl_serve._swap_spec(eng)`) and that server clock, so the update reads an overnight fill as the engine does.
+    The production RlInputs builds its gap with this, from the broker's serving account."""
+    from goldbot.research import rl_gap
+    return LedgerGap(db, swap_spec=rl_gap.engine_swap_spec(state_dir, account_id, server_tz, prior),
+                     server_tz=server_tz)
 
 
 class _Policy(Protocol):
@@ -364,6 +391,7 @@ def _shadow(db: Database, *, broker: str, variant: P.Variant, accounts: Sequence
     order = sorted(rows, key=lambda r: (r["account_id"] not in serving, r["account_id"], r["decision_ns"]))
     pending = [r for r in order if not serving or r["decision_ns"] <= cutoff_ns - int(SERVED_FILL_AFTER.value)]
     ctx = inputs.contexts(db, broker, [r["candidate_id"] for r in pending])
+    gaps: dict[tuple[str, int], float | None] = {}
     written = 0
     for r in pending:                                # serving account first, then the lowest account id
         at = _ts(r["decision_ns"])
@@ -389,24 +417,25 @@ def _shadow(db: Database, *, broker: str, variant: P.Variant, accounts: Sequence
                                     side=r["side"], decision_close_utc=at, served=False, decided_utc=at,
                                     epsilon=P.EPSILON[variant], explore_u=u, d_cap=f.d_cap, min_lot=f.min_lot,
                                     lot_cap=f.lot_cap)
-        if post is None or c is None or x is None:
+        gap = None if post is None or x is None else _gap_of(inputs, broker, r["arm_id"], post.as_of_utc, gaps)
+        if post is None or c is None or x is None or gap is None:
             d = RlDecision(**base, action="skip", f_a=0.0, explore=False, p_ts_skip=1.0, p_ts_f025=0.0,
                            p_ts_f050=0.0, p_ts_f100=0.0, mu=1.0, gate="rl_gate:stale",
                            posterior_sha="none" if post is None else post.sha)
         else:
             stop = float(r.get("stop_dist") or 0.0)
             masked = REPLAY_SIZES if logged_f is None or logged_f.infeasible(stop) is not None else ()
-            o = P.thompson(post, x, c.cost_r, inputs.gap(broker, r["arm_id"]), variant, r["candidate_id"],
-                           masked=masked)
+            o = P.thompson(post, x, c.cost_r, gap, variant, r["candidate_id"], masked=masked)
             gate = NOT_REACHED if serving and o.gate is None else o.gate
+            gap_r = None if o.gate == P.NONFINITE else gap      # quant G3: the gap its draw used, as the engine logs
             if gate is not None:
                 d = RlDecision(**base, action="skip", f_a=0.0, explore=False, p_ts_skip=o.p_ts[0],
                                p_ts_f025=o.p_ts[1], p_ts_f050=o.p_ts[2], p_ts_f100=o.p_ts[3], mu=1.0, gate=gate,
-                               posterior_sha=o.posterior_sha)
+                               posterior_sha=o.posterior_sha, gap_r=gap_r)
             else:
                 d = RlDecision(**base, action=o.action, f_a=o.f_a, explore=o.explore, p_ts_skip=o.p_ts[0],
                                p_ts_f025=o.p_ts[1], p_ts_f050=o.p_ts[2], p_ts_f100=o.p_ts[3], mu=o.mu, gate=None,
-                               posterior_sha=o.posterior_sha)
+                               posterior_sha=o.posterior_sha, gap_r=gap_r)
         written += int(record_decision(db, d))
         done.add(ek)
     return written
@@ -414,29 +443,52 @@ def _shadow(db: Database, *, broker: str, variant: P.Variant, accounts: Sequence
 
 # ------------------------------------------------------------------------------------------- pre-serve check
 def _take_share(db: Database, post: P.Posterior, *, broker: str, accounts: Sequence[str], cutoff_ns: int,
-                inputs: RlInputs) -> float:
-    """p_TS take share of `post` on the broker's candidates of the last PRESERVE_WINDOW (one per event; a candidate
-    without a vector counts as a skip)."""
+                inputs: RlInputs) -> float | None:
+    """p_TS take share of `post` on the broker's candidates of the last PRESERVE_WINDOW, one per event, over the
+    candidates that have a p_TS (quant P1, consistent with E3): a vector, a readable gap and a finite draw, in the
+    numerator and the denominator. None (undefined: the pre-serve check fails) when no candidate has one."""
     rows = _candidates(db, broker, accounts, cutoff_ns - int(PRESERVE_WINDOW.value), cutoff_ns)
     seen: dict[str, dict[str, Any]] = {}
     for r in rows:
         if r["arm_id"] in ARMS[broker]:
             seen.setdefault(event_key(broker, r["arm_id"], _ts(r["decision_ns"]), r["side"]), r)
     if not seen:
-        return 0.0
+        return None
     ctx = inputs.contexts(db, broker, [r["candidate_id"] for r in seen.values()])
-    share = 0.0
+    gaps: dict[tuple[str, int], float | None] = {}
+    share, n = 0.0, 0
     for r in seen.values():
         c = ctx.get(r["candidate_id"])
         x = None if c is None else _x(post.columns, r["arm_id"], r["side"], c.pcs)
         if c is None or x is None:
             continue
-        o = P.thompson(post, x, c.cost_r, inputs.gap(broker, r["arm_id"]), post.variant_id, r["candidate_id"])
+        gap = _gap_of(inputs, broker, r["arm_id"], post.as_of_utc, gaps)
+        if gap is None:
+            continue                         # an unreadable gap: the engine would be stale there, no p_TS
+        o = P.thompson(post, x, c.cost_r, gap, post.variant_id, r["candidate_id"])
+        if o.gate == P.NONFINITE:
+            continue                         # no p_TS either
         share += 1.0 - o.p_ts[0]
-    return share / len(seen)
+        n += 1
+    return share / n if n else None
 
 
-def preserve_problems(post: P.Posterior, again: P.Posterior | None, *, account_id: str, take_share: float,
+def _gap_of(inputs: RlInputs, broker: str, arm: str, as_of: pd.Timestamp,
+            memo: dict[tuple[str, int], float | None]) -> float | None:
+    """`inputs.gap` at the scoring posterior's as_of (quant G3), once per (arm, as_of) in a run; None when it cannot be
+    read or is not finite (the engine's rl_gate:stale)."""
+    key = (arm, int(pd.Timestamp(as_of).value))
+    if key not in memo:
+        try:
+            g = float(inputs.gap(broker, arm, as_of))
+            memo[key] = g if math.isfinite(g) else None
+        except Exception as exc:             # noqa: BLE001 - the row is stale, as the engine's would be
+            log.warning("rl gap of %s/%s as of %s unreadable (%s)", broker, arm, as_of, type(exc).__name__)
+            memo[key] = None
+    return memo[key]
+
+
+def preserve_problems(post: P.Posterior, again: P.Posterior | None, *, account_id: str, take_share: float | None,
                       parity_ok: bool) -> list[str]:
     """The pre-serve check's failures (card section 7); empty: the posterior may serve."""
     out = []
@@ -448,7 +500,9 @@ def preserve_problems(post: P.Posterior, again: P.Posterior | None, *, account_i
         out.append("account_or_sha_mismatch")
     if not parity_ok:
         out.append("parity")
-    if take_share > PRESERVE_TAKE_MAX:
+    if take_share is None:
+        out.append("take_share:undefined")        # quant P1: no candidate with a p_TS, so the share is unknown
+    elif take_share > PRESERVE_TAKE_MAX:
         out.append(f"take_share:{take_share:.3f}")
     return out
 

@@ -27,7 +27,8 @@
 # of backend + frontend). A rollback must be on main, an ancestor of what runs, and must have passed CI or have run
 # here before (deploys.jsonl). Before anything is touched: aux.db's schema must be one the target can open (a target
 # from before schema compatibility gets aux.db stepped back 5 -> 4 with every service stopped and every row kept;
-# any other unknown version is refused), settings.local.yaml must validate with the TARGET's own Settings model, and
+# any other unknown version is refused), settings.local.yaml must validate with the TARGET's own Settings model, on the
+# brain the TARGET's load_accounts() and exploration.config_for must pass for every enabled account (check_validators), and
 # no scheduler job may be mid-run (the scheduler is stopped first and checked again). After the restart every enabled
 # service must be active and un-restarted for 30 s AND each service with a heartbeat (supervisor, scheduler, telegram,
 # news, api) must have written a new one since its restart AND (brain) the supervisor must have
@@ -442,6 +443,85 @@ os.replace(tmp, path)
 print(os.path.basename(bak))
 PY
 )
+
+# ---------------------------------------------------------------- account validators against the target (trading-safety
+# LOW A1, 2026-12-01). goldbot.ops.accounts.load_accounts (cohort_clashes, shared_arm_problems, magic and broker clashes)
+# and goldbot.engine.exploration.config_for (shared_rl_problems, arms with a bad row) raise on a bad config, and an
+# engine that raises at its start runs none of its engine-managed exits (time barrier, Friday cut, orphan handling;
+# broker SL/TP stand). So on the brain, before anything moves or restarts, the TARGET's code runs both on a temporary
+# copy of its goldbot/ and config/ (git archive, owned by the service user, settings.local.yaml beside it), as the
+# service user, under a timeout, with logins=False (no keyring) and no state_dir (no aux.db read or write): the engine's
+# own checks short of the attach. Exit 0 ok, 3 a problem (refused, nothing changed: the running checkout and engines
+# stay), anything else could not check (a target without these modules, a dependency change): noted, the 90 s check
+# and its rollback decide. The MT5 boxes' twin is `bridge_files check` (checkout_only). Output: at most 300 characters
+# of [A-Za-z0-9_.:,<>/ -], so the record stays valid JSON.
+VALIDATORS_PY=$(cat <<'PY'
+import os, sys
+src = sys.argv[1]
+sys.path.insert(0, src)
+real = lambda p: os.path.normcase(os.path.realpath(p))
+try:
+    from goldbot.ops.accounts import load_accounts
+    from goldbot.engine.exploration import config_for
+except Exception as exc:
+    print(f"cannot import the target's account validators ({type(exc).__name__})")
+    sys.exit(4)
+import goldbot.ops.accounts as A, goldbot.engine.exploration as E
+if not all(real(m.__file__).startswith(real(src) + os.sep) for m in (A, E)):
+    print("cannot isolate the target's account validators")
+    sys.exit(4)
+try:
+    accounts = load_accounts(logins=False)
+except Exception as exc:
+    print(f"load_accounts: {type(exc).__name__}: {str(exc)[:240]}")
+    sys.exit(3)
+bad = []
+for aid in sorted(accounts):
+    acc = accounts[aid]
+    if not getattr(acc, "enabled", False):
+        continue
+    try:
+        config_for(acc)
+    except Exception as exc:
+        bad.append(f"config_for {aid}: {type(exc).__name__}: {str(exc)[:200]}")
+if bad:
+    print("; ".join(bad))
+    sys.exit(3)
+print("ok")
+PY
+)
+
+validator_problems() {  # $1 target; prints at most 300 safe characters; returns 0 ok, 3 a problem, else could not check
+  local localf=$ROOT/config/settings.local.yaml dir rc=0 py=() t=() out=""
+  read -r -a py <<< "$(target_py)"
+  command -v timeout > /dev/null && t=(timeout "$START_CHECK_S")
+  dir=$(as_owner mktemp -d /tmp/goldbot-deploy-validators.XXXXXX) || return 4
+  local paths=(goldbot config)
+  g cat-file -e "$1:docs/decisions" 2>/dev/null && paths+=(docs/decisions)
+  if g archive "$1" "${paths[@]}" | as_owner tar -x -C "$dir"; then
+    if as_owner test -f "$localf"; then as_owner cp -- "$localf" "$dir/config/settings.local.yaml" || rc=4; fi
+    if [ "$rc" = 0 ]; then
+      out=$(as_owner "${t[@]}" "${py[@]}" -I -c "$VALIDATORS_PY" "$(pypath "$dir")" 2>/dev/null) || rc=$?
+    fi
+  else
+    rc=4
+  fi
+  as_owner rm -rf -- "$dir"
+  printf '%s' "$out" | tr '\n' ' ' | tr -cd 'A-Za-z0-9_.:,<>/ -' | head -c 300
+  return "$rc"
+}
+
+check_validators() {  # brain: refuse a target whose engines would refuse to start; nothing has moved or restarted yet
+  local out rc=0
+  out=$(validator_problems "$TARGET") || rc=$?
+  case "$rc" in
+    0) ;;
+    3) echo "the target's account validators failed: $out"
+       refuse "account validators failed with the target code (${out:-no detail}); previous checkout kept, nothing restarted" ;;
+    124) refuse "account validators timed out after $START_CHECK_S s with the target code; previous checkout kept, nothing restarted" ;;
+    *) echo "note: account validators not checked (${out:-exit $rc}); the 90 s check decides" ;;
+  esac
+}
 
 target_py() { if [ "$ROLE" = mt5 ]; then echo "env WINEDEBUG=-all DISPLAY=:99 wine $WINPY"; else echo "$PY_BRAIN"; fi; }
 
@@ -1213,6 +1293,7 @@ main() {
   [[ "$aux" != refuse* ]] \
     || refuse "aux.db is at schema ${aux#refuse }, which the target cannot open and no step-back is known; nothing changed"
   check_settings
+  if [ "$ROLE" = brain ]; then check_validators; fi   # trading-safety LOW A1: before anything moves or restarts
   if [ "$ROLE" = mt5 ] && [ "$MODE" = deploy ]; then   # ADR 0094: a rollback is recovery and is never held back
     bridge_files_changed "$CUR" "$TARGET" || checkout_only || true   # exits unless the full deploy must run after all
     if market_hours && [ "$NOW" != 1 ]; then

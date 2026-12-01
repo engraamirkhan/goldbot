@@ -976,6 +976,14 @@ To switch DP off at once whatever the history: `ssh -F ~/.ssh/goldbot.conf goldb
 The daily backup copies `models/` (dp-v1 included), and the restore drill checks every `models/dp-v1/*/bundle.json`
 file against its sha256.
 
+**When `rl_gap` warns** (the rl-v1 fill gap per (broker, base arm); a WARN, never a FAIL; R201):
+
+| reason | what it means | recovery |
+| --- | --- | --- |
+| `gap stale for more than 24 h` | the gap of that arm cannot be read, so its `<ARM>RL` rows send nothing (`rl_gate:stale`); the reason names the fill | an RL fill row has a NULL `label_fill_r_v2` (missing commission, fx or swap), no logged propensity or p_none, or a gap row beyond ±10 R (erratum E5, unreconciled): the data-engineer replaces the `exploration_trades` record from the broker's deals; the arm resumes at the next decision. Open a `docs/incidents/` note |
+| `RL fills unresolvable` | over 5 % of the arm's RL fills closed 8+ days ago with no replay target | the replay label of those candidates did not resolve: data-engineer checks the r2 replay of the events (`rl_targets` job) |
+| `\|gap\| > 0.25 R` / `one fill carries ... half of the weight` (from 5 fills) | monitoring only: the engine still uses the gap (no cap) | read it with the quant reviewer; nothing to switch off |
+
 ### 0.6 Backups and restore (brain)
 The scheduler backs up the brain's state every day at 22:15 UTC with `restic`. The backup is encrypted on the
 brain and sent to **Oracle Object Storage** (free tier, 20 GB). It never goes to GitHub. Each backup holds:
@@ -2094,6 +2102,18 @@ sudo -u goldbot /opt/goldbot/.venv/bin/python -c "import sqlite3,sys,time; d=int
 3. It clears by itself when the next UTC day starts with supply, or once a market-closed day passes. A silent run
    stays the longest of the day, so a fill after it does not clear the warning that day.
 
+### Deploy refused: account validators failed
+
+A brain deploy is refused with "account validators failed with the target code (...)", and the record says
+`previous checkout kept, nothing restarted`. Before anything moves or restarts, goldbot-deploy runs
+`load_accounts()` and `exploration.config_for` for every enabled account, from the target's code, as the service
+user. A failure means the target's engines would refuse to start, and they would then run none of their
+engine-managed exits: the time barrier, the Friday cut, orphan handling. The running engines stay up and the
+checkout stays where it was. The message names the check and the account, for example "load_accounts: ValueError:
+config/accounts.yaml: ..." or "config_for icm-probe: ...". Fix config/accounts.yaml or the arm rows on main, let CI
+pass, and deploy again. "note: account validators not checked" means the target predates the validators, or its
+dependencies changed. The deploy then goes ahead, and the 90 s check and its rollback decide.
+
 ### Settings refuse to load: a day anchor
 
 A deploy is refused with "settings.local.yaml does not validate with the target code (keys: risk_day_anchor)" (or
@@ -2217,6 +2237,156 @@ update script. The Telegram service runs the same checks every minute and messag
 and when it recovers (needs `telegram.allowed_user_ids` and the Telegram service running; the `alerts` check shows
 when that loop has stopped). When the whole brain is down, the outside dead man's switch tells you instead ("Outside
 alert" below; the `deadman` check says whether it is set).
+
+### Running a one-off script on the brain
+
+Two rules (incident 2026-12-01, docs/incidents/2026-12-01-foreign-scratchpad-script-on-brain.md):
+1. A one-off script reaches the brain only on stdin, from a directory made for this task, with its sha256 printed
+   and checked before it runs. No scp, and no file left in /tmp.
+   - Print the hash on the Mac with `shasum -a 256 <task-dir>/x.py`. Check it against the hash of the file you
+     just wrote: the Write tool's content, or a `shasum` taken straight after writing.
+   - Only if the hashes match, run it:
+     `ssh -F ~/.ssh/goldbot.conf -o BatchMode=yes goldbot-brain "sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -'" < <task-dir>/x.py`
+     (no `-n`: stdin carries the script).
+   - A read-only measurement opens SQLite with `?mode=ro`.
+2. Never upload or run a file you did not write in this task. A shared scratchpad holds other sessions' files under
+   the same short names. A write that was refused or failed leaves the old file in place, so check the hash after
+   every write, not only once.
+
+### Checkout drift (health `checkout_drift`, told on Telegram)
+
+`checkout_drift` WARNs when the deployed checkout has tracked changes, or when HEAD is not the sha goldbot-deploy last
+recorded as running in `state/deploys.jsonl`. Untracked files do not count. It never FAILs.
+
+Two cases where it does not compare HEAD:
+* after a `failed` deploy record, because `deploy` FAILs on that already;
+* inside goldbot-deploy's own window. A manual alert window does not hide drift.
+
+What to do:
+1. Look first, without changing anything. As the service user:
+   `sudo -u goldbot -H git --no-optional-locks -C /opt/goldbot status --short --untracked-files=no` and
+   `sudo -u goldbot -H git -C /opt/goldbot diff HEAD --stat`.
+2. Find out how the change got there: a one-off script (see the rules above), a hand edit, or a checkout outside
+   goldbot-deploy. Keep the diff for the postmortem: `git diff HEAD > ~/drift-<date>.patch`, in the admin's home and
+   never in the repo.
+3. Restore the state the record says runs.
+   * **Tracked changes, HEAD right:** discard them as the service user, never as root:
+     `sudo -u goldbot -H git -C /opt/goldbot restore --source=HEAD --staged --worktree -- <paths>`.
+     Then compare each service's start time (`systemctl show -p ActiveEnterTimestamp 'goldbot-*'`) with the files'
+     modification times. A service started after the edit may have loaded it, so restart that service.
+   * **HEAD moved:** go back to the recorded sha with goldbot-deploy. It checks out the sha, restarts and checks the
+     services, and records the result. goldbot-deploy takes HEAD as "running", so pick the form by direction:
+     - HEAD is newer than the recorded sha: `sudo goldbot-deploy --rollback <recorded sha>`.
+     - HEAD is older: `sudo goldbot-deploy <recorded sha>`, a fast-forward.
+     - HEAD has diverged from main: neither form will run. This is an incident; stop and escalate.
+
+     Do not run `git checkout` or `git reset` by hand: that leaves the running services on code nothing checked.
+4. Write the incident (docs/incidents/).
+
+The line goes back to ok once HEAD is the recorded sha and the tree is clean. Brain value on 2026-12-01: clean, HEAD
+b0d80037 = last deployed.
+
+**MT5 boxes (`checkout_drift:mt5:<name>`, one line per box).** The brain judges each box from the box's own report,
+`/usr/local/bin/goldbot-drift-report`. The report runs as mt5, read-only, and prints one fixed-format JSON line.
+Changed paths stay on the box. The brain reaches it through a second ssh key that can only run that command
+(`restrict,command=...`). The tunnel key is unchanged: it can forward the bridge port and nothing else. Nothing here
+is a bridge file, so this deploys in market hours without a bridge restart. The line is absent until it is
+installed. It refreshes once per box every 10 min. A HEAD that changed under 15 min ago is "deploy in progress".
+
+Install (Claude runs it; nothing in the repo names a host):
+1. On the brain, make the key as goldbot:
+   `sudo -u goldbot -H ssh-keygen -t ed25519 -N '' -C goldbot-drift@brain -f /var/lib/goldbot/.ssh/id_drift`
+2. On each MT5 box, as root:
+   - `sudo bash mt5_bootstrap.sh <40-hex sha> --drift-only` installs the report and `goldbot-mt5-authorize-drift`.
+     It uses root's own clone at exactly that commit, as every bootstrap step does. Without a sha it refuses.
+   - `sudo goldbot-mt5-authorize-drift '<contents of id_drift.pub>'` authorises the key. It accepts only an exact
+     ed25519 key line and replaces only the line holding that same key. It refuses the tunnel's key, and
+     `goldbot-mt5-authorize` refuses the drift key, so the wrong .pub can never replace the bridge tunnel's line.
+3. On the brain, write `/var/lib/goldbot/.ssh/drift.conf` with one block per box. It must be owned by goldbot with
+   mode 0600: `sudo chown goldbot:goldbot` and `sudo chmod 0600` on it. ssh refuses a config others can write, and
+   the file names the boxes. Each block holds:
+   `Host goldbot-drift-<name>`, then `HostName` (the box's private address, from `/etc/goldbot/bridge-<account>.env`),
+   `User mt5`, `IdentityFile /var/lib/goldbot/.ssh/id_drift`, `IdentitiesOnly yes`,
+   `UserKnownHostsFile /var/lib/goldbot/.ssh/known_hosts` (the tunnel already pinned these hosts). Name each block
+   after the box's first account. A box that hosts two terminals has one checkout, so it gets one block.
+4. Check from the brain: `sudo -u goldbot -H ssh -F /var/lib/goldbot/.ssh/drift.conf -o BatchMode=yes goldbot-drift-<name>`
+   must print one `{"v":1,...}` line. Then `goldbot run health` shows `checkout_drift:mt5:<name>` ok.
+
+The health check itself always passes `BatchMode=yes`, `StrictHostKeyChecking=yes`, `ClearAllForwardings=yes`,
+`ForwardAgent=no`, `PermitLocalCommand=no`, `ControlPath=none` and `UpdateHostKeys=no`, whatever drift.conf says. It
+reads ssh's output as bytes, at most 513, and discards stderr. A box that sends anything else gives one WARN for that
+box only.
+
+On a box WARN, follow the same steps as above, on the box as mt5 (`sudo -u mt5 -H git -C /opt/goldbot ...`). A box
+redeploys with its own goldbot-deploy. "can't check: ssh ... exit 255" means the box is down, the key was not
+authorised, or the host key changed. Read `bridge:<account>` first: it tells you whether the box itself is up.
+
+### aux.db growth (health `aux_growth`)
+
+`aux_growth` WARNs when aux.db (with its WAL) is above 1 GB or more than 2,000 `exploration_feature_vectors` rows were
+recorded in the last 24 h. Measured on the brain on 2026-12-01: 78 MB, 354-600 vectors a day of about 8 KB each.
+Worst case with the engine's scorer is about 1,000 a day. The table is append-only and has no trim. Do not delete
+rows or VACUUM it by hand: the vectors back the parity audit and the harm watch's third ĝ source. On a WARN: (1) read
+the line's rows per day; a jump points at the writer (a scorer writing per arm instead of per distinct (timeframe,
+decision), or a nightly job re-running). Check `job:` lines and the engine log. (2) check `disk` and the last backup's
+size and duration (`backup_age`); the restore must stay within 1 hour. (3) open a backlog item for a trim or archive
+policy. It needs data-engineer and quant sign-off before anything is removed. Then raise the budget in
+goldbot/ops/checks/aux_growth.py with the new measurement. The `disk` check FAILs, and pages, near a full volume
+whatever this line says.
+
+### sr-v4 gate rates (health `sr_v4_gate_rates:<account>`, told on Telegram)
+
+The sr-v4 gate fails closed, so its faults show as refused entries, not as errors. `sr_v4_gate_rates:<account>` WARNs,
+and the owner is told, when one of these holds:
+* today's (UTC) late or dropped vector builds, generic fail-opens or failed score writes are above 5 % of today's gate
+  decisions (or score writes);
+* stale refusals are above half of yesterday's (the last trading day's) decisions for a bound arm;
+* the engine's scoring worker is not alive;
+* the engine could not build its `shadow_scoring` block.
+
+Each rate waits for 20 in its denominator, so the first decisions of a UTC day do not flap. Slow states (a suspension,
+`model_gate` off, no live decision) stay on `sr_v4_gate`, which is not paged.
+
+What to do:
+* worker not alive or block unreadable: read the engine log (`journalctl -u goldbot-engine@<account>`) for the
+  scoring worker's exception and restart that engine once.
+* high late or dropped builds: check host load (`cpu_steal`, `host`) and the engine loop's lag. The worker is slower
+  than the decision deadline.
+* failed writes: check aux.db (`disk`, `aux_growth`, `job:backup` locks). The score rows and the vector share one
+  transaction, so the harm watch's third ĝ source is lost too. Tell the quant reviewer.
+* high stale share: check `sr_v4_gate` for missing serving params or a stale cost model (run register-serving).
+
+Each recovery is checked by the line going back to ok. On the next UTC day the engine-side counts start again from
+zero.
+
+### rl-v1 daily chain (health `rl_chain`, told on Telegram)
+
+The chain is rl_shadow 21:05 -> rl_targets 21:10 -> rl_update 21:15 UTC. Each step waits for the previous step's
+mark in aux `rl_job_marks`. A job can finish ok and still leave its step undone. `rl_chain` judges the latest 21:00
+cutoff at least an hour old: from 22:00 UTC, that day's.
+
+It WARNs on:
+* the first missing link per broker: rl_shadow's or rl_targets' mark, or an rl_update that skipped the broker as
+  `targets_pending` or never reported the cutoff;
+* a served posterior older than 49 h. The engine then refuses `rl_gate:stale`, and the RL arms take no entries.
+
+What to do:
+1. Read `job:rl_shadow`, `job:rl_targets` and `job:rl_update`, and the scheduler journal
+   (`journalctl -u goldbot-scheduler --since "today 21:00"`). The usual cause is a step that started late, after a
+   long job or a scheduler restart, so the next step found no mark.
+2. Nothing needs re-running. The next night catches up: rl_shadow fills every event with no row, and rl_targets
+   writes every settled day. One miss costs one day of fit.
+3. If the same link is missed two nights in a row, the posterior goes stale at 49 h. Fix the cause before the third
+   21:05. The rl jobs are not on the run-job allowlist, so a same-day re-run is a code change that needs quant
+   sign-off.
+
+The line is absent while RL is off (no enabled demo probe_only account on an rl-v1 broker) and before the chain ever
+ran. While dp-v1 is not served, rl_update reports `dp_v1_unserved`. That is RL off by design: the line stays ok and
+the posterior age is not judged.
+
+Never FAIL (deploy-watch note): `dp_serving` and `rl_chain` read ok, or are absent, while DP and RL are off on
+purpose. A deploy that turns either one to WARN is reported as `deployed_degraded` with its name. Read the line
+before acting: it is not a reason to roll back. Tests: tests/test_rl_chain_health.py.
 
 ### Re-running a scheduled job (`run-job`, `job:<name>` failed)
 

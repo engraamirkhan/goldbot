@@ -21,7 +21,13 @@ Design rules:
 - The guarantee, precisely: no snapshot reads a minute whose stored write time is after its decision. A minute with no
   stored write time (written before 2026-11-13, or a release minute) is taken at its nominal close, which can be
   earlier than when it really reached the store; such a snapshot is marked `pit = nominal` with the count of such
-  minutes, and research that needs strict point in time reads `pit = written` rows only. The frame rule is the
+  minutes, and research that needs strict point in time reads `pit = written` rows only. A minute without its own write
+  time still counts as written when a lower-precedence feed holds a copy written by the decision and bit-equal on
+  every column the features read (BACKLOG 289, quant fix (a), `account_bars.certified_written`): it certifies only,
+  the minutes read and the vector never change (sr-v4 card rev 9 implementation note 3). And for a decision at or after
+  `account_bars.STAMP_EPOCH` (the deploy after which every broker-feed writer stamps), an unstamped broker-feed minute
+  (ranks 0-2, never the release feed) counts as written, unless that account and feed holds an unstamped row at or
+  after the epoch (checked every night, fail closed; health `pit_stamp_epoch`; card rev 9 implementation note 4). The frame rule is the
   engine's (tests hold the row equal to `engine.frames.frame` on the same minutes).
 - Bounded and fair: at most `snapshot_max_decisions` decision bars a night. With per-timeframe quotas (`TF_QUOTAS`,
   label unlock 2026-11-25: the shared cap left the slow timeframes, where the judged arms are, behind a 1m backlog)
@@ -42,7 +48,7 @@ import hashlib
 import json
 import logging
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
 import numpy as np
@@ -50,7 +56,13 @@ import pandas as pd
 
 from goldbot.base import FrozenRecord, UtcTimestamp
 from goldbot.data import holdout_guard
-from goldbot.data.account_bars import as_of_minutes, minute_versions
+from goldbot.data.account_bars import (
+    EPOCH_RANKS,
+    as_of_minutes,
+    certified_written,
+    minute_versions,
+    stamp_epoch_violations,
+)
 from goldbot.data.resample import mid, resample_bars
 from goldbot.data.timeutil import epoch_ns
 from goldbot.db.connection import Database, now_ns
@@ -127,11 +139,12 @@ def _num(v: Any) -> float | None:
 
 
 def decision_features(minutes: pd.DataFrame, tf: str, at: pd.Timestamp, *,
-                      ctx: dict[str, Any] | None = None) -> Snapshot | None:
+                      ctx: dict[str, Any] | None = None, epoch_ranks: Collection[int] = ()) -> Snapshot | None:
     """The engine's frame of `tf` at the decision `at` (engine/frames.py `frame` and `Engine._context`) from 1m bars
     with `visible_at`, reading only minutes visible by `at` (with a `rank` column, the stored versions of
     `minute_versions`, resolved as of `at`): its last row's default features plus context columns. None with fewer
-    than MIN_BARS decision bars."""
+    than MIN_BARS decision bars. `epoch_ranks`: the broker feeds the stamping-epoch rule covers for this account
+    (`account_feeds`; ruling (c), card rev 9 note 4); they change `nominal_minutes` only."""
     at = pd.Timestamp(at).tz_convert("UTC")
     if "rank" in minutes.columns:
         seen = as_of_minutes(minutes, at)
@@ -155,12 +168,29 @@ def decision_features(minutes: pd.DataFrame, tf: str, at: pd.Timestamp, *,
         X = merge_higher_tf(X, build_features(mid(hb), list(CONTEXT_FEATURES), ctx=ctx), hb, TF_LABEL[ctf])
         latest = max(latest, pd.to_datetime(hb["visible_at"], utc=True).max())
     row = X.drop(columns=[c for c in ("ts_utc", "visible_at") if c in X.columns]).iloc[-1]
-    nominal = int((~complete["written"].astype(bool)).sum()) if "written" in complete.columns else len(complete)
+    if "written" not in complete.columns:
+        nominal = len(complete)
+    elif "rank" in minutes.columns:     # BACKLOG 289 fix (a): certify from stamped bit-equal lower copies, never swap
+        nominal = int((~certified_written(minutes, complete, at, epoch_ranks=epoch_ranks)).sum())
+    else:
+        nominal = int((~complete["written"].astype(bool)).sum())
     return Snapshot(features={str(k): _num(v) for k, v in row.items()}, feature_version=version,
                     available_utc_max=latest, nominal_minutes=nominal)
 
 
 # ---------------------------------------------------------------------------------------------- the nightly job
+def epoch_feeds(store: Any, account: str, broker: str, symbol: str) -> tuple[tuple[int, ...], dict[str, Any]]:
+    """(the broker feeds the stamping-epoch rule covers for `account`, the P3 report {rank: unstamped rows at or after
+    STAMP_EPOCH} or {"error": ...}): ruling (c), card rev 9 note 4, evaluated each night. Fail closed: a feed with a
+    violation, or any unreadable feed, is not covered (the note 3 count stands); health `pit_stamp_epoch` shows it."""
+    try:
+        bad = stamp_epoch_violations(store, account_id=account, broker=broker, symbol=symbol)
+    except Exception as exc:   # noqa: BLE001 - unproven: the rule is off for the account
+        log.warning("stamping-epoch check of %s unreadable (%s): the rule is off for it", account, type(exc).__name__)
+        return (), {"error": type(exc).__name__}
+    return tuple(r for r in EPOCH_RANKS if bad.get(r, 1) == 0), {str(r): int(bad.get(r, -1)) for r in EPOCH_RANKS}
+
+
 def _gold(df: pd.DataFrame, instruments: Mapping[str, str] | None) -> pd.DataFrame:
     from goldbot.research import arms as arm_spec
     inst = arm_spec.arm_instruments() if instruments is None else instruments
@@ -277,7 +307,7 @@ def snapshot_pending(db: Database, store: Any, *, broker_of: Mapping[str, str], 
     as_of = pd.Timestamp(as_of).tz_convert("UTC")
     now = clock or (lambda: pd.Timestamp.now(tz="UTC"))
     out: dict[str, Any] = {"written": 0, "decisions": 0, "status": {}, "no_bars": [], "unknown_account": [],
-                           "deferred": [], "stopped": None}
+                           "deferred": [], "stopped": None, "stamp_epoch": {}}
     todo = _pending(db, as_of, instruments)
     if todo.empty:
         return out
@@ -298,6 +328,7 @@ def snapshot_pending(db: Database, store: Any, *, broker_of: Mapping[str, str], 
     # account is read over the WHOLE range of its pending decisions before any is chosen (code review of #451: a
     # re-selection could hand an account decisions outside a narrower read, built from stale minutes and stored ok)
     minutes_of: dict[str, pd.DataFrame] = {}
+    epoch_of: dict[str, tuple[int, ...]] = {}
     for key, part in todo.groupby("account_id", sort=True):
         account = str(key)
         first = pd.Timestamp(int(part["decision_ns"].min()), tz="UTC")
@@ -314,6 +345,8 @@ def snapshot_pending(db: Database, store: Any, *, broker_of: Mapping[str, str], 
                         as_of + ACCOUNT_RETRY_AFTER)
             continue
         minutes_of[account] = minutes
+        epoch_of[account], out["stamp_epoch"][account] = epoch_feeds(store, account, broker_of[account],
+                                                                     symbol_of.get(account, GOLD))
     bars = bars[bars["account_id"].astype(str).isin(set(minutes_of))]
     keys = select_keys(bars[["account_id", "tf", "decision_ns", "_bar"]], quotas=quotas, limit=max_decisions)
     for account, tf, dec_ns, bar in zip(keys["account_id"].astype(str), keys["tf"].astype(str),
@@ -329,7 +362,7 @@ def snapshot_pending(db: Database, store: Any, *, broker_of: Mapping[str, str], 
         detail: str | None = None
         try:
             holdout_guard.refuse(pd.DatetimeIndex([at]), what="feature snapshot decision")   # recorded as error
-            snap = decision_features(minutes_of[account], tf, at)
+            snap = decision_features(minutes_of[account], tf, at, epoch_ranks=epoch_of[account])
             st = "ok" if snap is not None else "insufficient_bars"
         except Exception as exc:   # noqa: BLE001 - one bar's failure is recorded; the others go on
             log.exception("feature snapshot of %s %s at %s failed", account, tf, at)

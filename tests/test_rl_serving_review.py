@@ -581,7 +581,9 @@ def test_rl_infeasible_take_masked_in_policy_and_ope(tmp_path, monkeypatch):
 
 # ================================================================================ quant MEDIUM 6, LOW 8, 10, 11
 def test_rl_gap_zero_only_without_rl_fills(tmp_path):
-    """Quant MEDIUM 6: with a closed RL fill of (broker, arm) and no gap estimator wired, the decision is stale."""
+    """Quant MEDIUM 6 (gap now wired, goldbot/research/rl_gap.py): a closed RL fill of (broker, arm) that carries no
+    logged propensity cannot be weighted, so the gap is never read as 0: the decision is stale (tests/test_rl_gap.py
+    covers the estimator)."""
     tl._fill(tmp_path, "f0", RL, pnl=1.0, sent=CLOSE - pd.Timedelta(days=1))
     from goldbot.research.exploration_data import record_candidate
     record_candidate(exploration.ledger_db(str(tmp_path)), candidate_id="f0", account_id="icm-probe", broker="icm",
@@ -589,6 +591,7 @@ def test_rl_gap_zero_only_without_rl_fills(tmp_path):
                      decision_utc=CLOSE - pd.Timedelta(days=1), stop_dist=5.0, target_dist=10.0, max_hold_s=3600,
                      taken=True, mu=1.0)
     eng, pb = _engine(tmp_path, [_rl()], post=_post())
+    U.mark(exploration.ledger_db(str(tmp_path)), "targets", "icm", _post().as_of_utc)
     exploration.on_pass(eng, _at(eng, pb, CLOSE))
     assert not _rl_sent(eng) and _refused(eng, RL) == [rl_serve.STALE]
 
@@ -707,6 +710,22 @@ def test_rl_targets_waits_for_the_cutoffs_shadow_decisions(tmp_path, monkeypatch
     rl_targets.run(db, now, accounts=tu.ACCOUNTS)
     assert [c["variant_id"] for c in calls] == ["A"]          # B and C have no posterior yet: not activated
     assert U.marked(db, "targets", tu.BROKER, tu.CUTOFF) is not None
+
+
+def test_rl_targets_reports_each_brokers_cells_above_five_percent_geometry_unlogged(tmp_path, monkeypatch):
+    """Quant condition on #588: the job's result carries, per broker, the cells whose geometry_unlogged share is
+    above 5 % (`rl_reward.warn_geometry_unlogged`), the line health rl_chain WARNs on; none, nothing."""
+    from goldbot.ops import rl_targets
+    from goldbot.research import rl_reward
+    over = {"icm-probe/RBR15": "3/20"}
+    monkeypatch.setattr(rl_reward, "score_replay", lambda db, **k: 0)
+    monkeypatch.setattr(rl_reward, "warn_geometry_unlogged", lambda db, *, broker: over)
+    db = tu._db(tmp_path)
+    _mark_shadow(db, tu.CUTOFF)
+    out = rl_targets.run(db, tu.CUTOFF + pd.Timedelta(minutes=10), accounts=tu.ACCOUNTS)
+    assert out["geometry_unlogged"] == {tu.BROKER: over}
+    monkeypatch.setattr(rl_reward, "warn_geometry_unlogged", lambda db, *, broker: {})
+    assert rl_targets.run(db, tu.CUTOFF + pd.Timedelta(minutes=10), accounts=tu.ACCOUNTS)["geometry_unlogged"] == {}
 
 
 def test_rl_targets_writes_nothing_before_activation(tmp_path):

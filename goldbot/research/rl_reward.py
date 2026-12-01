@@ -69,7 +69,9 @@ per `long_bars.origin`, side): the candidate-claim key without the account. One 
 P_v and one target per (event, variant, f) is written: the serving account's row where the variant serves on that
 broker (a `served` decision there), else the row of the lowest account id. The event's label, mask and logged
 feasibility are that row's (an r2 label is the same on every account of a broker:
-`test_r2_label_identical_across_accounts_of_one_broker`).
+`test_r2_label_identical_across_accounts_of_one_broker`). The §6.2 fill check (`fill_check`, `rl_fill_gaps`) keeps
+every RL fill of the broker, counts its 100 in distinct event keys and clusters its standard error by event key
+(prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md, quant C1 (a), C2).
 
 Isolation: research only. Nothing here sends, sizes, gates or exits an order, and no engine decision reads the table.
 """
@@ -133,6 +135,15 @@ Klass = Literal["skip", "operational", "mask", "refused", "unclassified"]
 # rule's stop band and its own screens (arm_rules), any model or deep-policy gate (prefixes).
 SKIP_REASONS: frozenset[str] = frozenset({
     "control_thinned", "replay_only", "stop_lt_floor", "spread_wide", "no_next_box", "har_low_range"})
+# Quant ruling on e20fadcf (card erratum E6): a definite broker reject is a refusal, never a taken candidate; the engine
+# records it `broker_rejected:<retcode>` (taken 0, its propensity kept). Classed by an explicit retcode allowlist:
+# invalid price, stops or volume (10014-10016) are masks the pre-send refusals should make rare (flagged mask_mismatch,
+# alerted by `score`); requote, the broker's refusal, market closed, no money, too many requests and no connection are
+# operational; never `refused`; any other retcode is unclassified (reward NULL)
+BROKER_REJECTED = "broker_rejected:"
+BROKER_REJECT_MASK: frozenset[int] = frozenset({10014, 10015, 10016})
+BROKER_REJECT_OPERATIONAL: frozenset[int] = frozenset({10004, 10006, 10018, 10019, 10024, 10031})
+BROKER_NO_FILL = "broker_no_fill"       # an ambiguous send the look-up settled as no trade (engine/unconfirmed.py)
 # rl-v1 slice A (engine/rl_serve.py): `rl_skip:<variant>` is the variant's own Thompson skip
 SKIP_PREFIXES: tuple[str, ...] = ("model_gate:", "dp_fallback:", "dp_rejected:", "rl_skip:")
 # operational (0, flagged `blocked:<reason>`): the engine could not or would not propose (stale, unsettled, retired,
@@ -145,7 +156,8 @@ OPERATIONAL_REASONS: frozenset[str] = frozenset({
     "loss_unknown", "open_risk_unknown", "probe_loss_unknown", "not_auto", "gate_unsupported", "stop_move_failed",
     "registry_unverified", "not_demo", "bracket_void", "broker_bar_late", "group_unknown", "group_closed",
     "add_stop_through_price", "positions_unknown", "thin_cell_complete", "har_unavailable", "family_netting_second_order",
-    "candidate_claim_unreadable", "rl_ledger_unread", "deep_policy_off", "deep_policy_not_demo"})
+    "candidate_claim_unreadable", "rl_ledger_unread", "deep_policy_off", "deep_policy_not_demo", BROKER_NO_FILL,
+    *(f"{BROKER_REJECTED}{c}" for c in BROKER_REJECT_OPERATIONAL)})
 OPERATIONAL_PREFIXES: tuple[str, ...] = ("rl_gate:", "candidate_claimed:", "candidate_higher_undecided:",
                                          "refusal_error:", "bracket_late:", "bracket_unreadable:", "bracket_mismatch:")
 # mask (no reward, flagged `mask:<reason>` and `arm:<arm>`; card T1): deterministic infeasibility, the action did not
@@ -154,6 +166,11 @@ OPERATIONAL_PREFIXES: tuple[str, ...] = ("rl_gate:", "candidate_claimed:", "cand
 # Quant R3: the pre-registered time windows, the ICM-only learning rule and the market weekend are deterministic from
 # the decision time and the broker (TIME_MASKS, evaluated from the row by `time_mask`); a weekend hold is a mask only
 # when the row shows the hold crossing the Friday cut, else a refusal
+# Card erratum E6 (quant ruling 2026-12-01): "Deterministic feasibility also includes the broker's minimum stop and
+# target distance and a non-zero box height". The row shows a stop or target below the instrument floor
+# (`geometry_mask`); a box height or a broker stops level above the floor is not on the row, so there the block reason
+# decides alone (`geometry_unlogged`)
+GEOMETRY_MASKS: frozenset[str] = frozenset({"degenerate_box", "stop_below_min", "target_below_min"})
 TIME_MASKS: frozenset[str] = frozenset({"window_0207", "f1_pit", "asia_5m", "learning_icm_only", "weekend"})
 MASK_REASONS: frozenset[str] = frozenset({
     "stop_gt_cap", "stop_above_cap", "dp_stop_above_cap", "native_stop_above_cap", "probe_loss_above_cap",
@@ -161,6 +178,10 @@ MASK_REASONS: frozenset[str] = frozenset({
     "min_lot_exceeds_risk", "invalid_volume", "exploration_not_min_lot", "learning_probe_not_min_lot",
     # rl-v1 slice A (engine/rl_serve.py): an RL stop above d_cap (7a R4) and a minimum lot above the section 7c lot
     "rl_stop_above_cap", "lot_cap_7c",
+    # card erratum E6: the broker's minimum stop and target distance and a non-zero box height (engine/entry_refusals.py)
+    *GEOMETRY_MASKS,
+    # quant ruling on e20fadcf: a definite broker reject of the price, the stops or the volume
+    *(f"{BROKER_REJECTED}{c}" for c in BROKER_REJECT_MASK),
     *TIME_MASKS})
 # refused (-c_cap): the explicit allowlist of the exploration caps (slots, budgets, rooms, loss caps, the daily entry
 # budget, the cohort's caps, the pause) and the RiskGate's reasons (risk/gate.py and the book check, engine/books.py)
@@ -384,11 +405,13 @@ def logged_feasibility(db: Database, *, broker: str) -> dict[str, Logged]:
 
 
 class ArmFacts(FrozenRecord):
-    """What the time and broker masks read of an arm: its id, timeframe, instrument and role (its spec row)."""
+    """What the time and broker masks read of an arm: its id, timeframe, instrument, role and whether it is an rl-v1
+    `<ARM>RL` row (its spec row; N-1a's carve-out reads `rl_policy`, prereg-amendment-2026-12-01-n1a-rl-variant-c.md)."""
     arm_id: str
     tf: str
     instrument: str
     role: str = "strategy"
+    rl_policy: bool = False
 
 
 def load_arm_facts() -> dict[str, ArmFacts]:
@@ -406,7 +429,8 @@ def load_arm_facts() -> dict[str, ArmFacts]:
             if isinstance(r, dict) and "id" in r:
                 out[str(r["id"])] = ArmFacts(arm_id=str(r["id"]), tf=str(r.get("timeframe", "")),
                                              instrument=arm_instrument(r.get("params") or {}),
-                                             role=str(r.get("role", "strategy")))
+                                             role=str(r.get("role", "strategy")),
+                                             rl_policy=r.get("rl_policy") is True)
     return out
 
 
@@ -423,13 +447,17 @@ def account_clocks() -> dict[str, str]:
 
 
 def time_mask(*, arm_id: str, decision_utc: pd.Timestamp, max_hold_s: int, broker: str,
-              facts: ArmFacts | None, server_tz: str | None) -> tuple[str | None, bool, bool]:
+              facts: ArmFacts | None, server_tz: str | None,
+              account_id: str | None = None) -> tuple[str | None, bool, bool]:
     """Quant R3: (the time or broker mask the row shows, whether the arm-dependent refusals could be read, whether the
     server clock was known: None leaves the weekend and the weekend hold unread, quant G2). The
     engine's own static refusals (`entry_refusals.static_refusal`, the STATIC ones: window_0207, f1_pit, asia_5m,
     learning_icm_only) run on the decision time and broker; then the market weekend (server Friday from the cut to
     Monday) and a hold that reaches the Friday cut (`exploration.crosses_friday`), both on the account's server clock
-    (`server_tz`) and the engine's cut (WEEKEND_CUT)."""
+    (`server_tz`) and the engine's cut (WEEKEND_CUT). The stand-ins carry the row's `account_id` and the arm's
+    `rl_policy`, so N-1a's carve-out (`refusals_novel.rl_variant_c`) agrees with the engine (trading-safety N1); they
+    are demo and probe_only because only such an account records exploration candidates (load refuses an exploration
+    block elsewhere, the RiskGate `exploration_not_demo`). No account: the carve-out cannot hold."""
     from types import SimpleNamespace
 
     from goldbot.data.timeutil import server_wall
@@ -438,9 +466,10 @@ def time_mask(*, arm_id: str, decision_utc: pd.Timestamp, max_hold_s: int, broke
     at = pd.Timestamp(decision_utc)
     cut = WEEKEND_CUT
     if facts is not None:
-        eng: Any = SimpleNamespace(cfg=SimpleNamespace(weekend_window=None, broker_name=broker))
+        eng: Any = SimpleNamespace(cfg=SimpleNamespace(weekend_window=None, broker_name=broker, account_id=account_id,
+                                                       mode="demo", probe_only=True))
         arm: Any = SimpleNamespace(arm_id=arm_id, tf=facts.tf, instrument=facts.instrument,
-                                   spec=SimpleNamespace(role=facts.role))
+                                   spec=SimpleNamespace(role=facts.role, rl_policy=facts.rl_policy))
         got = entry_refusals.static_refusal(eng, arm, at)     # the sanctioned offline accessor; fails closed
         if got is not None:                                    # (a refusal that raises is refusal_error:<name>)
             return got.reason, True, server_tz is not None
@@ -455,6 +484,26 @@ def time_mask(*, arm_id: str, decision_utc: pd.Timestamp, max_hold_s: int, broke
     if crosses_friday(stub, at, int(max_hold_s)):
         return "weekend_hold", facts is not None, True
     return None, facts is not None, True
+
+
+def geometry_mask(o: Mapping[Any, Any], facts: ArmFacts | None) -> str | None:
+    """Card erratum E6, from the row: its stop (`stop_below_min`) or target (`target_below_min`) distance below the
+    engine's instrument floor (`entry_refusals.MIN_BRACKET_POINTS` of the instrument's point); None when both clear it
+    or the arm's instrument is unknown. The broker's stops level and the box height are not on the row."""
+    from goldbot.engine.entry_refusals import MIN_BRACKET_POINTS, STOP_BELOW_MIN, TARGET_BELOW_MIN
+    from goldbot.instruments import point_of
+    if facts is None:
+        return None
+    try:
+        floor = MIN_BRACKET_POINTS * float(point_of(facts.instrument))
+    except KeyError:
+        return None
+    if not float(o["stop_dist"]) >= floor - 1e-9:
+        return STOP_BELOW_MIN
+    target = o.get("target_dist")
+    if target is not None and pd.notna(target) and not float(target) >= floor - 1e-9:
+        return TARGET_BELOW_MIN
+    return None
 
 
 class Mask(FrozenRecord):
@@ -482,12 +531,18 @@ def mask_of(o: Mapping[Any, Any], logged: Mapping[str, Logged], *, facts: Mappin
     tz = (clocks or {}).get(str(o.get("account_id", "")))     # the account's own server clock; never a default
     timed, readable, clocked = time_mask(arm_id=arm, decision_utc=pd.Timestamp(o["decision_utc"]),
                                          max_hold_s=int(o["max_hold_s"]), broker=broker, facts=facts.get(arm),
-                                         server_tz=tz)
+                                         server_tz=tz, account_id=str(o["account_id"]) if o.get("account_id")
+                                         else None)
     d_cap, min_lot, lot_cap = logged.get(cid, (None, None, None))
-    row = timed or (None if d_cap is None else feasibility_mask(stop_dist=float(o["stop_dist"]), d_cap=d_cap,
-                                                                 min_lot=min_lot, lot_cap=lot_cap))
+    row = timed or geometry_mask(o, facts.get(arm)) or \
+        (None if d_cap is None else feasibility_mask(stop_dist=float(o["stop_dist"]), d_cap=d_cap, min_lot=min_lot,
+                                                     lot_cap=lot_cap))
     why = None if taken else str(o.get("blocked_reason") or "")
     said = why is not None and classify(why) == "mask"
+    if said and why is not None and why.startswith(BROKER_REJECTED) and row is None:
+        # quant ruling on e20fadcf: the broker said the action did not exist, which the pre-send refusals should have
+        # caught: a mask flagged mask_mismatch (alerted by `score`), with no replay target
+        return Mask(reason=why, flags=(f"mask:{why}", f"arm:{arm}", "mask_mismatch"))
     if row is not None:
         extra = ("mask_mismatch",) if taken else ()
         return Mask(reason=row, flags=(f"mask:{row}", f"arm:{arm}", *extra))
@@ -500,6 +555,8 @@ def mask_of(o: Mapping[Any, Any], logged: Mapping[str, Logged], *, facts: Mappin
     if not said:
         return Mask()
     assert why is not None
+    if why in GEOMETRY_MASKS:       # the row cleared the floor: the box height or the broker's stops level decided it
+        return Mask(reason=why, flags=(f"mask:{why}", f"arm:{arm}", "geometry_unlogged"))
     unread = "feasibility_unlogged" if why not in TIME_MASKS and d_cap is None else \
         "arm_facts_unknown" if why in TIME_MASKS and why != "weekend" and not readable else None
     if unread is None:
@@ -650,7 +707,82 @@ def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties 
     written = sum(record_reward(db, r) for r in rows)
     if written:
         log.info("rl reward %s: %d rows written for broker %s", REWARD_VERSION, written, broker)
+    _alert_broker_rejects(rows, db, broker)
+    warn_geometry_unlogged(db, broker=broker, arm_facts=facts, clocks=clock)
     return written
+
+
+def reject_shares(db: Database, *, broker: str) -> dict[tuple[str, str], tuple[int, int, float]]:
+    """Quant ruling on e20fadcf: the reject share per (account, arm) of `broker`: (definite broker rejects, sends,
+    rejects / sends), a send being a taken candidate, a definite reject or an ambiguous send settled as no trade."""
+    with db.connection() as conn:
+        rows = conn.execute(
+            "SELECT account_id, arm_id, SUM(blocked_reason LIKE ?), COUNT(*) FROM exploration_obs WHERE broker = ? "
+            "AND (taken = 1 OR blocked_reason LIKE ? OR blocked_reason = ?) GROUP BY account_id, arm_id",
+            (BROKER_REJECTED + "%", broker, BROKER_REJECTED + "%", BROKER_NO_FILL)).fetchall()
+    return {(str(a), str(m)): (int(r), int(n), int(r) / int(n)) for a, m, r, n in rows if n}
+
+
+# quant condition on #588: WARN when more than 5 % of a cell's candidates are masked by a geometry refusal the row
+# cannot show (`geometry_unlogged`: box height and the broker's stops level are not on the candidate). Until the
+# exploration_obs migration logs both (BACKLOG obs-geometry-columns, before the first OPE statistic), such a mask rests
+# on the block reason alone, and a large share of them is a share of the action space the replay cannot verify
+GEOMETRY_UNLOGGED_WARN_SHARE = 0.05
+
+
+def geometry_unlogged_shares(db: Database, *, broker: str, arm_facts: Mapping[str, ArmFacts] | None = None,
+                             clocks: Mapping[str, str] | None = None) -> dict[tuple[str, str], tuple[int, int, float]]:
+    """The `geometry_unlogged` share per (account, arm) of `broker`, beside `reject_shares`: (candidates `mask_of`
+    flags geometry_unlogged, candidates, share), over every candidate of the cell `score` would read (its logged
+    feasibility and `rl_gate:infeasible` rows, the arm facts and server clocks)."""
+    obs = read_obs(db, broker=broker, replay_version=REPLAY_V2)
+    if obs.empty:
+        return {}
+    logged = logged_feasibility(db, broker=broker)
+    infeasible = infeasible_rows(db, broker=broker)
+    facts = load_arm_facts() if arm_facts is None else arm_facts
+    clock = account_clocks() if clocks is None else clocks
+    seen: dict[tuple[str, str], list[int]] = {}
+    for o in obs.to_dict("records"):
+        mk = mask_of(o, logged, facts=facts, broker=broker, clocks=clock, infeasible=infeasible)
+        cell = seen.setdefault((str(o["account_id"]), str(o["arm_id"])), [0, 0])
+        cell[0] += int("geometry_unlogged" in mk.flags)
+        cell[1] += 1
+    return {k: (u, n, u / n) for k, (u, n) in sorted(seen.items())}
+
+
+def warn_geometry_unlogged(db: Database, *, broker: str, arm_facts: Mapping[str, ArmFacts] | None = None,
+                           clocks: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The cells of `broker` whose geometry_unlogged share exceeds GEOMETRY_UNLOGGED_WARN_SHARE ("account/arm" ->
+    "flagged/candidates"), logged as one WARNING; {} when none. Reporting only: never raises (an unreadable store is
+    logged and returns {})."""
+    try:
+        shares = geometry_unlogged_shares(db, broker=broker, arm_facts=arm_facts, clocks=clocks)
+    except Exception as exc:                 # noqa: BLE001 - the report never stops the scoring
+        log.warning("geometry_unlogged shares of %s unreadable (%s)", broker, type(exc).__name__)
+        return {}
+    over = {f"{a}/{m}": f"{u}/{n}" for (a, m), (u, n, s) in shares.items() if s > GEOMETRY_UNLOGGED_WARN_SHARE}
+    if over:
+        log.warning("rl reward %s: geometry_unlogged above %.0f%% of a cell's candidates on %s (masked on the block "
+                    "reason alone: box height and stops level are not logged): %s", REWARD_VERSION,
+                    100 * GEOMETRY_UNLOGGED_WARN_SHARE, broker, over)
+    return over
+
+
+def _alert_broker_rejects(rows: Sequence[PolicyReward], db: Database, broker: str) -> None:
+    """The alert on a masked broker reject (mask_mismatch: the pre-send refusals should make them rare), with the
+    reject share of each (account, arm) that has one. Reporting only: never raises."""
+    hits = sum(1 for r in rows if r.action == "masked" and any(f.startswith("mask:" + BROKER_REJECTED) for f in r.flags))
+    if not hits:
+        return
+    try:
+        shares = {k: v for k, v in reject_shares(db, broker=broker).items() if v[0]}
+    except Exception as exc:                 # noqa: BLE001 - the alert never stops the scoring
+        shares = {}
+        log.warning("reject shares of %s unreadable (%s)", broker, type(exc).__name__)
+    log.warning("rl reward %s: %d broker rejects masked on %s (mask_mismatch: the pre-send refusals missed them); "
+                "reject share by (account, arm): %s", REWARD_VERSION, hits, broker,
+                {f"{a}/{m}": f"{r}/{n}" for (a, m), (r, n, _) in sorted(shares.items())})
 
 
 def served_takes(db: Database, *, broker: str, variant_id: str) -> dict[str, float]:
@@ -829,6 +961,70 @@ def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestam
     log.info("rl replay targets %s: %d rows written for broker %s variant %s", REWARD_VERSION, written, broker,
              variant_id)
     return written
+
+
+# ------------------------------------------------------------------------------------------- the fill check (§6.2)
+FILL_CHECK_MIN_EVENTS = 100     # card section 6.2 (quant M4): "on >= 100 RL fills of that broker", counted in events
+FILL_CHECK_FLOOR_R = -0.05      # ... "the 90 % CI lower bound of the mean gap (label_fill_r_v2 - r2) > -0.05 R"
+Z_90 = 1.6448536269514722       # the two-sided 90 % interval's lower bound
+
+
+class FillCheck(FrozenRecord):
+    """One broker's §6.2 fill check over its RL fills (prereg-2026-11-30-rl-v1.md section 6.2, quant M4, as amended
+    2026-12-01: prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md section 3, quant C1 (a) and C2). `status`:
+    `pass` / `fail` on >= FILL_CHECK_MIN_EVENTS distinct events; below that `snips_needed` (PASS then also needs the
+    SNIPS read on fills); `empty` with no readable fill."""
+    broker: str
+    n_fills: int                    # every readable RL fill, each account's (none dropped by account)
+    n_events: int                   # distinct event keys among them: what the threshold counts
+    n_unreadable: int = 0           # RL fills with no readable net R: left out of the gap, counted here
+    mean_gap_r: float | None = None
+    se_r: float | None = None       # clustered by event key
+    lower_90: float | None = None
+    status: Literal["pass", "fail", "snips_needed", "empty"]
+
+
+def fill_check(fills: pd.DataFrame, *, broker: str) -> FillCheck:
+    """The §6.2 fill check on `fills` (one row per RL fill: `event_key`, `gap_r` = label_fill_r_v2 - r2; NaN gap:
+    unreadable). Quant C1 (a) / C2 of 2026-12-01: every fill keeps its row (one icm event served by A on icm-probe and
+    B on icm-demo is two fills), the count threshold counts DISTINCT event keys, and the standard error is clustered by
+    event key (CR1: G/(G-1) x sum over events of (sum of the event's residuals)^2 / n^2), so two accounts' fills of one
+    signal are never read as two independent observations."""
+    gap = pd.to_numeric(fills["gap_r"], errors="coerce") if len(fills) else pd.Series(dtype=float)
+    ok = fills[gap.notna().to_numpy()] if len(fills) else fills
+    unreadable = int(len(fills) - len(ok))
+    if ok.empty:
+        return FillCheck(broker=broker, n_fills=0, n_events=0, n_unreadable=unreadable, status="empty")
+    x = pd.to_numeric(ok["gap_r"]).to_numpy(dtype=float)
+    keys = ok["event_key"].astype(str).to_numpy()
+    n, mean = len(x), float(x.mean())
+    sums = pd.Series(x - mean).groupby(keys).sum().to_numpy(dtype=float)
+    g = len(sums)
+    se = math.sqrt(g / (g - 1) * float((sums ** 2).sum())) / n if g > 1 else None
+    lower = mean - Z_90 * se if se is not None else None
+    status: Literal["pass", "fail", "snips_needed", "empty"] = "snips_needed"
+    if g >= FILL_CHECK_MIN_EVENTS and lower is not None:
+        status = "pass" if lower > FILL_CHECK_FLOOR_R else "fail"
+    return FillCheck(broker=broker, n_fills=n, n_events=g, n_unreadable=unreadable, mean_gap_r=mean, se_r=se,
+                     lower_90=lower, status=status)
+
+
+def rl_fill_gaps(db: Database, *, broker: str, reward_version: str = REWARD_VERSION) -> pd.DataFrame:
+    """The broker's RL fills for the fill check: every taken `policy_rewards` row a variant served as an `<ARM>RL`
+    take (`rl_decisions` served = 1, action take), each account's, with its event key (the decision log's) and its gap
+    = net R (`components.net_r`, label_fill_r_v2) - its r2 counterfactual (NaN when either is unknown)."""
+    with db.connection() as conn:
+        got = conn.execute(
+            "SELECT p.candidate_id, p.account_id, p.components, p.counterfactual, d.event_key FROM policy_rewards p "
+            "JOIN (SELECT DISTINCT candidate_id, event_key FROM rl_decisions WHERE broker = ? AND served = 1 AND "
+            "action = 'take') d ON d.candidate_id = p.candidate_id WHERE p.broker = ? AND p.reward_version = ? AND "
+            "p.action = 'taken' ORDER BY p.decision_ns, p.candidate_id", (broker, broker, reward_version)).fetchall()
+    rows = []
+    for cid, account, comp, cf, key in got:
+        net = json.loads(comp).get("net_r")
+        gap = float(net) - float(cf) if net is not None and cf is not None else math.nan
+        rows.append({"candidate_id": str(cid), "account_id": str(account), "event_key": str(key), "gap_r": gap})
+    return pd.DataFrame(rows, columns=["candidate_id", "account_id", "event_key", "gap_r"])
 
 
 def read_replay_targets(db: Database, *, broker: str, variant_id: str,

@@ -26,6 +26,8 @@ One weekly run (the job `self_retrain` in goldbot/ops/jobs.py drives it):
    retired_day, its earlier rows train only) are Holm-adjusted together on p = max(p vs no-model, p vs control) (intersection-union).
    A pass needs both edges >= MIN_EDGE_R, the gross edge (label_mid_r) >= 0 and Holm p <= ALPHA. ACTIVE needs a pass
    in TWO consecutive runs, and the first passer's frozen forward edge >= 0 once it has MIN_CONFIRM forward rows.
+   While the vantage learning cohort or rl-v1 C runs, the vantage pairs of rl-v1's vantage arms are read with counts
+   only and never judged (`count_only_arms`, prereg-amendment-2026-12-01-vantage-learning-cohort.md section 5).
 4. Demotion is read first: a previous ACTIVE model whose forward edge is missing or below DEMOTE_EDGE_R on at least
    MIN_FORWARD rows is demoted and this run's model of the arm is forced to shadow. An ACTIVE model is otherwise
    superseded by a new active one or demoted (gate failed, or no rows this run).
@@ -58,7 +60,14 @@ import yaml
 from goldbot.base import FrozenRecord, UtcTimestamp, load_record_json
 from goldbot.data.timeutil import epoch_ns
 from goldbot.db.connection import Database, now_ns
-from goldbot.research.exploration_data import GOLD, REPLAY_V1, REPLAY_V2, VOID_INSIDE_SPREAD, read_obs
+from goldbot.research.exploration_data import (
+    GOLD,
+    REPLAY_V1,
+    REPLAY_V2,
+    VOID_INSIDE_SPREAD,
+    one_per_event,
+    read_obs,
+)
 from goldbot.research.model import check_feature_cap
 
 log = logging.getLogger("goldbot.self_retrain")
@@ -621,8 +630,11 @@ def control_rows(rows: pd.DataFrame, arm_id: str, *, named: Mapping[str, str], s
     """The arm's random baseline over its OOS window: its named control's candidates when it has rows, else the
     MATCHED-STOP controls (same timeframe, median stop within STOP_MATCH of the arm's; quant Bias 3: never a
     small-stop style fallback) admitted by `baseline_rows`; none: no baseline (insufficient). Same broker: `rows` is
-    one broker's."""
+    one broker's. A control registered on two accounts of the broker (RBRC15 on icm-probe and icm-demo) records one
+    candidate per account for one event: each event counts once, the lowest account id's row
+    (`exploration_data.one_per_event`; quant C1 (b) on the rl-v1 account amendments, 2026-12-01)."""
     ctrl = rows[rows["is_control"].astype(bool) & (pd.to_datetime(rows["decision_utc"], utc=True) >= since)]
+    ctrl = one_per_event(ctrl)          # quant C1 (b) of 2026-12-01: a shared control's event counts once per broker
     mine = ctrl[ctrl["arm_id"] == named[arm_id]] if arm_id in named else ctrl.iloc[0:0]
     if mine.empty and len(ctrl):
         arm = rows[rows["arm_id"] == arm_id]
@@ -814,13 +826,34 @@ def previous_passes(db: Database, broker: str, cutoff: pd.Timestamp) -> dict[str
             for a, v, t, c, m in got}
 
 
+def count_only_arms(accounts: Collection[Any]) -> dict[str, frozenset[str]]:
+    """Broker -> the arms sr-v2 reports with counts only and never judges (prereg-amendment-2026-12-01-vantage-learning-
+    cohort.md section 5, quant C7, decided before any vantage row existed): "sr-v2 reports vantage pairs of the seven
+    with counts only and never judges them while this cohort or rl-v1 C runs. They book no K and cannot become
+    ACTIVE." It runs while an enabled vantage account's cohort names one of `rl_update.ARMS["vantage"]`, or an enabled
+    account serves rl-v1 variant C. F4 is unchanged: a failed vantage read still puts its pre-named arms into Holm at
+    p = 1."""
+    from goldbot.research.rl_update import ARMS
+    seven = frozenset(ARMS["vantage"])
+    for acc in accounts:
+        cohort = getattr(getattr(acc, "exploration", None), "cohort", None)
+        names = cohort is not None and acc.broker == "vantage" and bool(seven & set(cohort.arms))
+        serves_c = getattr(getattr(acc, "rl_policy", None), "variant", None) == "C"
+        if names or serves_c:
+            return {"vantage": seven}
+    return {}
+
+
 def read_arms(rows: pd.DataFrame, *, named_controls: Mapping[str, str], rules: Mapping[str, Mapping[str, Any]],
               cutoff: pd.Timestamp, active: Mapping[str, Mapping[str, Any]] | None = None,
               passes: Mapping[str, Mapping[str, Any]] | None = None, boot: int = BOOT,
-              spec: Spec = SR_V2) -> dict[str, dict[str, Any]]:
+              spec: Spec = SR_V2, count_only: Collection[str] = ()) -> dict[str, dict[str, Any]]:
     """Per eligible strategy arm: OOS metrics, the final model fitted on all its rows, the forward read of its active
     model (demotion) and of its previous-run passer (confirmation). Pure: no store. sr-v3 (`oos_judged_only`): the
-    metrics are counts only (`count_metrics`); `complete_judged` reads the outcomes of the run's judged pairs."""
+    metrics are counts only (`count_metrics`); `complete_judged` reads the outcomes of the run's judged pairs. An arm
+    in `count_only` (`count_only_arms`, quant C7) gets counts only under every spec, no fitted model (no shadow
+    filter of it exists to gate the cohort's sends under `model_gate`) and is flagged `count_only`: `judged_pairs`
+    never takes it."""
     if rows.empty:
         return {}
     strat = rows[~rows["is_control"].astype(bool)]
@@ -842,11 +875,15 @@ def read_arms(rows: pd.DataFrame, *, named_controls: Mapping[str, str], rules: M
         oos = walk_forward(ar, oos_from=max(cuts) if cuts else None, embargo=embargo_of(ar, spec))
         since = pd.Timestamp(oos["decision_utc"].min()) if len(oos) else cutoff
         ctrl = control_rows(rows, arm, named=named_controls, since=since, rules=rules)
-        m = count_metrics(oos, ctrl) if spec.oos_judged_only else oos_metrics(oos, ctrl, boot=boot)
+        counted = arm in count_only
+        m = count_metrics(oos, ctrl) if spec.oos_judged_only or counted else oos_metrics(oos, ctrl, boot=boot)
         m["n_rows"] = int(len(ar))
         m["dup_bar_share"] = dup_bar_share(ar)
         y = (ar["label_sim_r"].to_numpy(dtype=float) > 0).astype(int)
-        model = fit_logit(design(ar), y) if len(ar) >= MIN_TRAIN and len(set(y.tolist())) == 2 else None
+        # quant condition on #588: a count-only pair is never fitted, so no shadow filter of it can gate the vantage
+        # cohort's sends on a `model_gate` account
+        model = fit_logit(design(ar), y) if not counted and len(ar) >= MIN_TRAIN and len(set(y.tolist())) == 2 \
+            else None
         act = (active or {}).get(arm)
         first = (passes or {}).get(arm)
         fv = ar["_feature_version"].dropna().astype(str) if "_feature_version" in ar else pd.Series(dtype=str)
@@ -856,8 +893,8 @@ def read_arms(rows: pd.DataFrame, *, named_controls: Mapping[str, str], rules: M
                     # code review L3: from the first passer's DATA cutoff, not its (late, for a catch-up) activation
                     "first_pass": first, "confirm": forward_read(rows, arm, first["model"],
                                                                  first.get("cutoff_ns", first["activation_ns"]))
-                    if first else None}
-        if spec.oos_judged_only:
+                    if first else None, "count_only": counted}
+        if spec.oos_judged_only and not counted:
             out[arm] |= {"_oos": oos, "_control": ctrl, "_boot": boot}
     return out
 
@@ -879,14 +916,14 @@ def compute_broker(db: Database, *, broker: str, cutoff: pd.Timestamp,
                    rules: Mapping[str, Mapping[str, Any]], held_out: Collection[str] = (),
                    instruments: Mapping[str, str] | None = None, nominal_ok: Collection[str] = (),
                    capped: Collection[tuple[str, str]] = (), spec: Spec = SR_V2,
-                   rank3_beyond_24h: Collection[str] = ()) -> dict[str, Any]:
-    """One broker's reads (nothing written)."""
+                   rank3_beyond_24h: Collection[str] = (), count_only: Collection[str] = ()) -> dict[str, Any]:
+    """One broker's reads (nothing written); `count_only`: its arms read with counts only (`count_only_arms`)."""
     rows, counts = load_rows(db, broker=broker, cutoff=cutoff, holdout=holdout, held_out=held_out,
                              instruments=instruments, nominal_ok=nominal_ok, capped=capped, spec=spec,
                              rank3_beyond_24h=rank3_beyond_24h)
     active = active_models(db, broker)
     arms = read_arms(rows, named_controls=named_controls, rules=rules, cutoff=cutoff, active=active,
-                     passes=previous_passes(db, broker, cutoff), spec=spec)
+                     passes=previous_passes(db, broker, cutoff), spec=spec, count_only=count_only)
     return {"broker": broker, "counts": counts, "arms": arms, "active": active}
 
 
@@ -928,9 +965,10 @@ def cells(db: Database, *, broker: str, by_tf: Mapping[str, Mapping[str, int]], 
 
 def judged_pairs(reads: Sequence[Mapping[str, Any]]) -> list[tuple[str, str]]:
     """The run's judged (broker, arm) pairs: eligible pairs of a PRENAMED arm, at most MAX_JUDGED, most candidates
-    first (label-blind ranking; ties by broker then arm)."""
+    first (label-blind ranking; ties by broker then arm). Never a `count_only` pair (quant C7)."""
     ok = [(str(rd["broker"]), a, int(v["metrics"].get("n_rows") or 0)) for rd in reads
-          for a, v in rd["arms"].items() if eligible(v["metrics"]) is None and v["model"] is not None]
+          for a, v in rd["arms"].items() if eligible(v["metrics"]) is None and v["model"] is not None
+          and not v.get("count_only")]
     ok = [t for t in ok if t[1] in PRENAMED]
     return [(b, a) for b, a, _ in sorted(ok, key=lambda t: (-t[2], t[0], t[1]))[:MAX_JUDGED]]
 
@@ -958,7 +996,10 @@ def decide(reads: Sequence[Mapping[str, Any]], *, serve: bool, unread: Collectio
             m = v["metrics"]
             why = eligible(m)
             fails: list[str] = []
-            if why is not None:
+            if v.get("count_only"):
+                fails.append("counted, never judged: a vantage pair of rl-v1's arms while the vantage cohort or "
+                             "rl-v1 C runs (vantage-learning-cohort amendment section 5, quant C7)")
+            elif why is not None:
                 fails.append(f"insufficient: {why}")
             elif key not in adj:
                 fails.append(f"not judged: not a pre-named arm, or outside the run's {MAX_JUDGED} judged pairs")

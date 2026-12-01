@@ -30,13 +30,14 @@ PY_SHA256=5ee42c4eee1e6b4464bb23722f90b45303f79442df63083f05322f1785f5fdde
 WINPY=/home/mt5/.wine/drive_c/users/mt5/AppData/Local/Programs/Python/Python311/python.exe
 REF=
 ACCOUNT=${ACCOUNT:-icm-demo}
-INSTANCE="" PORT="" BESIDE=""
+INSTANCE="" PORT="" BESIDE="" DRIFT_ONLY=""
 LOG=/root/goldbot-bootstrap.log
-USAGE="usage: sudo bash mt5_bootstrap.sh [<40-hex commit id on main>] [--account <account id, default icm-demo>] [--instance <install dir> --port <bridge port> --beside <account>]"
+USAGE="usage: sudo bash mt5_bootstrap.sh [<40-hex commit id on main>] [--account <account id, default icm-demo>] [--instance <install dir> --port <bridge port> --beside <account>] [--drift-only]"
 while [ $# -gt 0 ]; do
   case "$1" in
     --account) [ $# -ge 2 ] || { echo "$USAGE"; exit 2; }; ACCOUNT=$2; shift 2 ;;
     --account=*) ACCOUNT=${1#--account=}; shift ;;
+    --drift-only) DRIFT_ONLY=1; shift ;;   # a built box: install only the checkout-drift report (incident 2026-12-01)
     --instance|--port|--beside) [ $# -ge 2 ] || { echo "$USAGE"; exit 2; }
       case "$1" in --instance) INSTANCE=$2 ;; --port) PORT=$2 ;; *) BESIDE=$2 ;; esac; shift 2 ;;
     *) [ -z "$REF" ] || { echo "$USAGE"; exit 2; }; REF=$1; [ -n "$REF" ] || { echo "$USAGE"; exit 2; }; shift ;;
@@ -44,6 +45,9 @@ while [ $# -gt 0 ]; do
 done
 if [ -n "$REF" ] && ! [[ "$REF" =~ ^[0-9a-f]{40}$ ]]; then
   echo "$USAGE"; exit 2
+fi
+if [ -n "$DRIFT_ONLY" ] && [ -z "$REF" ]; then      # security L2: root installs exactly the commit checked off-box
+  echo "$USAGE"; echo "refused: --drift-only needs the 40-hex commit id"; exit 2
 fi
 # the account id goes into unit instance names run by root: lowercase id only, as in config/accounts.yaml
 if ! [[ "$ACCOUNT" =~ ^[a-z][a-z0-9-]{0,31}$ ]]; then
@@ -96,11 +100,12 @@ cat > /usr/local/bin/goldbot-mt5-authorize <<'WRAP'
 set -euo pipefail
 export LC_ALL=C
 key=${1-}
-re='^ssh-ed25519 [A-Za-z0-9+/=]+( [[:print:]]*)?$'
+re='^ssh-ed25519 (AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43})( [[:print:]]*)?$'
 if [[ "$key" == *$'\n'* || "$key" == *$'\r'* ]] || ! [[ "$key" =~ $re ]]; then
-  echo "refused: expected one ssh-ed25519 public key line (the brain's ~/.ssh/id_ed25519.pub)"
+  echo "refused: expected one ssh-ed25519 public key line with its 68-character body (the brain's ~/.ssh/id_ed25519.pub)"
   exit 1
 fi
+body=${BASH_REMATCH[1]}
 shift
 [ $# -gt 0 ] || set -- 8765
 opts="restrict,port-forwarding,permitlisten=\"127.0.0.1:1\"" to=""
@@ -110,13 +115,77 @@ for p in "$@"; do
   fi
   opts="$opts,permitopen=\"127.0.0.1:$p\"" to="${to:+$to, }127.0.0.1:$p"
 done
-body=$(printf '%s' "$key" | cut -d' ' -f2)
-sudo -u mt5 -H sh -c 'umask 077; mkdir -p ~/.ssh && chmod 700 ~/.ssh && f=~/.ssh/authorized_keys && touch "$f" && { grep -vF -- "$2" "$f" || true; printf "%s\n" "$1"; } > "$f.goldbot" && mv -f "$f.goldbot" "$f" && chmod 600 ~/.ssh/authorized_keys' \
-  _ "$opts,command=\"/bin/false\" $key" "$body"
+# Security M2 (review of the drift check): only the line whose key field equals this exact body is replaced (awk on
+# the field after the key type, never a substring match), and a key already authorised for the drift report (goldbot-mt5-authorize-drift) is refused
+# (exit 3), so a mistyped paste cannot empty the file and the wrong .pub cannot replace the other role's line. Every
+# write into mt5's home runs AS mt5.
+mine='command="/bin/false"'
+prog='{ k = ""; for (i = 1; i < NF; i++) if ($i ~ /^(ssh-|ecdsa-|sk-)/) { k = $(i + 1); break } }
+k == body && index($0, mine) == 0 { other = 1 }
+k != body { print }
+END { exit other ? 3 : 0 }'
+rc=0
+sudo -u mt5 -H sh -c 'umask 077; mkdir -p ~/.ssh && chmod 700 ~/.ssh && f=~/.ssh/authorized_keys && touch "$f" || exit 1
+awk -v body="$2" -v mine="$3" "$4" "$f" > "$f.goldbot" || { rc=$?; rm -f "$f.goldbot"; exit "$rc"; }
+printf "%s\n" "$1" >> "$f.goldbot" && mv -f "$f.goldbot" "$f" && chmod 600 "$f"' \
+  _ "$opts,command=\"/bin/false\" $key" "$body" "$mine" "$prog" || rc=$?
+case "$rc" in
+  0) ;;
+  3) echo "refused: this key is already authorised for the drift report (goldbot-mt5-authorize-drift) on this box; nothing changed"; exit 1 ;;
+  *) echo "failed: authorized_keys left as it was (exit $rc)"; exit 1 ;;
+esac
 echo "authorised (forwarding to $to only)"
 WRAP
 chmod 755 /usr/local/bin/goldbot-mt5-authorize
 }
+
+# Checkout drift (incident 2026-12-01, health checkout_drift:mt5:<name>): the read-only report the brain's drift key
+# is forced to, and the wrapper that authorises that key. The report runs as mt5 (the checkout's owner), never as
+# root; the key line is `restrict,command="/usr/local/bin/goldbot-drift-report"`: no pty, no forwarding, the client's
+# command ignored. A different key from the tunnel's (sshd takes the first line of a key, and the tunnel's line forces
+# /bin/false). Root only validates the key and writes into mt5's home AS mt5, as goldbot-mt5-authorize does.
+write_drift_report() {
+install -m 755 -o root -g root "$OPS/goldbot-drift-report.sh" /usr/local/bin/goldbot-drift-report
+cat > /usr/local/bin/goldbot-mt5-authorize-drift <<'WRAP'
+#!/usr/bin/env bash
+# sudo goldbot-mt5-authorize-drift '<ssh-ed25519 ... goldbot-drift@brain>'
+set -euo pipefail
+export LC_ALL=C
+key=${1-}
+re='^ssh-ed25519 (AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43})( [[:print:]]*)?$'
+if [ $# -ne 1 ] || [[ "$key" == *$'\n'* || "$key" == *$'\r'* ]] || ! [[ "$key" =~ $re ]]; then
+  echo "refused: expected one ssh-ed25519 public key line with its 68-character body (the brain's drift key, not its tunnel key)"
+  exit 1
+fi
+body=${BASH_REMATCH[1]}
+# Security M2 (review of the drift check): only the line whose key field equals this exact body is replaced (awk on
+# the field after the key type, never a substring match), and a key already authorised for the bridge tunnel (goldbot-mt5-authorize) is refused
+# (exit 3), so a mistyped paste cannot empty the file and the wrong .pub cannot replace the other role's line. Every
+# write into mt5's home runs AS mt5.
+mine='command="/usr/local/bin/goldbot-drift-report"'
+prog='{ k = ""; for (i = 1; i < NF; i++) if ($i ~ /^(ssh-|ecdsa-|sk-)/) { k = $(i + 1); break } }
+k == body && index($0, mine) == 0 { other = 1 }
+k != body { print }
+END { exit other ? 3 : 0 }'
+rc=0
+sudo -u mt5 -H sh -c 'umask 077; mkdir -p ~/.ssh && chmod 700 ~/.ssh && f=~/.ssh/authorized_keys && touch "$f" || exit 1
+awk -v body="$2" -v mine="$3" "$4" "$f" > "$f.goldbot" || { rc=$?; rm -f "$f.goldbot"; exit "$rc"; }
+printf "%s\n" "$1" >> "$f.goldbot" && mv -f "$f.goldbot" "$f" && chmod 600 "$f"' \
+  _ "restrict,command=\"/usr/local/bin/goldbot-drift-report\" $key" "$body" "$mine" "$prog" || rc=$?
+case "$rc" in
+  0) ;;
+  3) echo "refused: this key is already authorised for the bridge tunnel (goldbot-mt5-authorize) on this box; nothing changed"; exit 1 ;;
+  *) echo "failed: authorized_keys left as it was (exit $rc)"; exit 1 ;;
+esac
+echo "authorised (runs goldbot-drift-report only)"
+WRAP
+chmod 755 /usr/local/bin/goldbot-mt5-authorize-drift
+}
+if [ -n "$DRIFT_ONLY" ]; then
+  fetch_ops
+  write_drift_report
+  exit 0
+fi
 
 # ADR 0062: a second terminal on a box this script already built (vantage-247 beside vantage-demo): no swap, apt,
 # Wine or Python step below runs for it (an upgrade under the sibling's running terminal is never done here); root's
@@ -126,6 +195,7 @@ if [ -n "$INSTANCE" ]; then
   fetch_ops
   bash "$OPS/mt5-second-terminal.sh" "$ACCOUNT" "$INSTANCE" "$PORT" "$BESIDE" "$WINPY"
   write_authorize            # the wrapper that takes the second bridge's port and replaces the key's line
+  write_drift_report
   exit 0
 fi
 # ADR 0062: end of the second terminal
@@ -228,6 +298,7 @@ sudo -u mt5 -H bash -lc "
 "
 
 write_authorize
+write_drift_report
 
 cat > /usr/local/bin/goldbot-mt5 <<'WRAP'
 #!/usr/bin/env bash

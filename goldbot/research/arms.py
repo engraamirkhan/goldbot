@@ -1190,7 +1190,8 @@ def arm_hash(arm: Arm) -> str:
 def load_arms(path: Path, *, check_hash: bool = True, live_class: bool = False, root: Path | None = None,
               registry: Path | None = None, rejected: dict[str, str] | None = None) -> list[Arm]:
     """The arms of `path`. With `check_hash` every arm must carry a `config_hash` equal to its own: an arm edited after
-    it was frozen is refused (ARM-SPEC: an edit needs a written amendment and a new arm id). With `live_class` (the
+    it was frozen is refused (ARM-SPEC: an edit needs a written amendment and a new arm id; exception for the seven
+    RBR* replay-only rows: docs/research/prereg-amendment-2026-12-01-rbr-end-utc-renewal.md renewed end_utc in place). With `live_class` (the
     arms are loaded for an account that is not demo) a `spec_rule` arm is refused: ADR 0058 "Demo arms are data rows
     run by one reviewed interpreter (`spec_rule`), loaded only on demo accounts".
 
@@ -1314,9 +1315,10 @@ def _reject(rejected: dict[str, str], name: str, path: Path, why: object) -> Non
 def learning_cross_refusals(rows: list[Arm]) -> dict[str, str]:
     """The refusals that need more than one row (ADR 0061 amendment 2026-11-02), by arm id, for rows not refused yet:
     a learning arm whose `learning.control` names no matched control row (`control_match_refusal`, the control not
-    retired); a strategy whose qualification cites a learning arm's K row; and a dedicated control
-    (`dedicated_control_of`) once every learning arm it serves is refused, retired or missing ("a control of a refused
-    or killed learning arm is refused with it"; a shared pre-registered control keeps its own role)."""
+    blocked, and not retired unless it is an RL row's replay_only control: it records, never sends); a strategy whose
+    qualification cites a learning arm's K row; and a dedicated control (`dedicated_control_of`) once every learning
+    arm it serves is refused, retired or missing ("a control of a refused or killed learning arm is refused with it"; a
+    shared pre-registered control keeps its own role)."""
     by_id = {a.id: a for a in rows}
     out: dict[str, str] = {}
     kids: set[str] = set()
@@ -1333,7 +1335,10 @@ def learning_cross_refusals(rows: list[Arm]) -> dict[str, str]:
         ctl = by_id.get(block.control)
         if ctl is None:
             out[a.id] = f"{LEARNING_RULE}: control {block.control!r} names no row of the spec"
-        elif ctl.retired or ctl.status != "run":
+        elif (ctl.retired and not (a.rl_policy and ctl.role == "control" and ctl.control_mode == "replay_only")) \
+                or ctl.status != "run":
+            # an RL row's replay-only control is retired for sending only: it records every candidate, the matched
+            # null the row is read against (rl-v1 prereg amendment E4: RBRC15 "never reaches `_send`")
             out[a.id] = f"{LEARNING_RULE}: control {ctl.id} does not run (retired or blocked)"
         elif (why := control_match_refusal(a, ctl)) is not None:
             out[a.id] = f"{LEARNING_RULE}: {why}"

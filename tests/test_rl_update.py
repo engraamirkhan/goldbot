@@ -63,7 +63,7 @@ class Inputs:
     def parity_ok(self, broker: str) -> bool:
         return self._parity
 
-    def gap(self, broker: str, arm: str) -> float:
+    def gap(self, broker: str, arm: str, as_of: pd.Timestamp) -> float:
         return 0.0
 
 
@@ -369,9 +369,130 @@ def test_rl_update_runs_daily_at_2115_utc_on_the_scheduler_and_starts_nothing_wi
 
 def test_rl_update_with_no_targets_yet_starts_a_and_c_from_the_prior_and_b_waits_for_its_expected_shortfall(tmp_path):
     db = _db(tmp_path)
-    out = U.update_and_publish(db, NOW, accounts=ACCOUNTS, inputs=Inputs())
+    # quant P1: the pre-serve take share needs candidates with a p_TS in its window (none at all: undefined, nothing
+    # publishes), so a few unresolved candidates with vectors and no targets
+    ctx: dict[str, U.Context] = {}
+    for i in range(3):
+        _cand(db, f"u{i}", at=CUTOFF - pd.Timedelta(hours=1 + i))
+        ctx[f"u{i}"] = U.Context(arm_id="RBR15", side=1, cost_r=0.07, pcs={"pc1": 0.0})
+    out = U.update_and_publish(db, NOW, accounts=ACCOUNTS, inputs=Inputs(ctx))
     assert {(r["account_id"], r["variant_id"]) for r in _posteriors(db)} == {
         (a, v) for a in ("icm-demo", "icm-probe") for v in ("A", "C")}
     assert {r["why"] for r in out["rows"] if not r.get("published", True)} == {"no_expected_shortfall"}
     a = P.read_served(db, "icm-probe", "A", now=NOW)
     assert a is not None and all(act.n_rows == 0 and act.prior_rows > 0 for act in a.actions)
+
+
+def test_rl_inputs_gap_equals_rl_gap_estimate_at_the_posteriors_as_of(tmp_path):
+    """Quant G3 / trading-safety G2 (engine-update parity): the update reads the fill gap as `gap(broker, arm,
+    as_of)` at the as_of of the posterior served at each shadow decision (and of the posterior under the pre-serve
+    check in its take share); `rl_update.LedgerGap` answers it with `rl_gap.estimate` at that as_of, the engine's
+    estimator; each shadow row logs the gap its Thompson draw used (gap_r), the same value the engine would use."""
+    from goldbot.research import rl_gap as G
+    from tests.test_rl_gap import _mark as gap_mark
+    from tests.test_rl_gap import _rl_fill
+    db = _db(tmp_path)
+    ctx = _stream(db, 40, net=-0.1)
+    fill_at = CUTOFF - pd.Timedelta(days=3, hours=1, minutes=7)
+    _rl_fill(db, "rl-fill", f=1.0, p_take=1.0, fill_net=0.8, r2_net=-0.1, at=fill_at, base="RBR15", arm="RBR15RL",
+             written=CUTOFF)
+    gap_mark(db, CUTOFF)
+    calls: list[tuple[str, str, pd.Timestamp]] = []
+
+    class GapInputs(Inputs):
+        def __init__(self, contexts: dict[str, U.Context]) -> None:
+            super().__init__(contexts)
+            self.ledger = U.LedgerGap(db)
+
+        def gap(self, broker: str, arm: str, as_of: pd.Timestamp) -> float:
+            calls.append((broker, arm, pd.Timestamp(as_of)))
+            return self.ledger.gap(broker, arm, as_of)
+
+    U.update_and_publish(db, NOW, accounts=ACCOUNTS, inputs=GapInputs(ctx))
+    day2 = NOW + pd.Timedelta(days=1)
+    for i in range(6):
+        cid = f"n{i}"
+        _cand(db, cid, at=NOW + pd.Timedelta(hours=1 + i), account="icm-demo")
+        ctx[cid] = U.Context(arm_id="RBR15", side=1, cost_r=0.07, pcs={"pc1": 0.0})
+    U.update_and_publish(db, day2, accounts=ACCOUNTS, inputs=GapInputs(ctx))
+    as_ofs = {pd.Timestamp(json.loads(r["body"])["as_of_utc"]) for r in _posteriors(db)}
+    assert calls and {c[2] for c in calls} <= as_ofs
+    expected = G.estimate(db, broker=BROKER, arm="RBR15", as_of=CUTOFF).gap_r
+    assert expected != 0.0
+    with db.connection() as conn:
+        rows = conn.execute("SELECT base_arm_id, gap_r, gate, posterior_sha FROM rl_decisions WHERE served = 0"
+                            ).fetchall()
+    scored = [r for r in rows if r[2] is None or r[2] == U.NOT_REACHED]
+    assert scored and all(r[0] == "RBR15" and r[1] == pytest.approx(expected) for r in scored)
+    assert U.DpV1Unserved().gap(BROKER, "RBR15", CUTOFF) == 0.0
+
+
+def _take_all_post() -> P.Posterior:
+    """A degenerate posterior over (arm:RBR15, pc1) that takes f 1 on every candidate (zero covariance)."""
+    zero = ((0.0, 0.0), (0.0, 0.0))
+    acts = tuple(P.ActionPosterior(f=f, mean=(5.0 * f, 0.0), cov=zero, sigma2=1.0, n_rows=10, prior_rows=5.0)
+                 for f in (0.25, 0.5, 1.0))
+    return P.Posterior(account_id="icm-probe", broker=BROKER, variant_id="A", as_of_utc=CUTOFF,
+                       columns=("arm:RBR15", "pc1"), actions=acts)
+
+
+def test_take_share_excludes_rows_without_p_ts_from_the_denominator(tmp_path):
+    """Quant P1 (consistent with E3): the pre-serve take share counts only candidates with both a vector and a
+    readable gap, in the numerator and the denominator; candidates without a vector or with an unreadable gap leave
+    it unchanged. With no such candidate the share is undefined (None) and the pre-serve check fails."""
+    db = _db(tmp_path)
+    ctx: dict[str, U.Context] = {}
+    for i in range(4):
+        cid = f"v{i}"
+        _cand(db, cid, at=CUTOFF - pd.Timedelta(days=1, hours=i))
+        ctx[cid] = U.Context(arm_id="RBR15", side=1, cost_r=0.07, pcs={"pc1": 0.0})
+    for i in range(4):
+        _cand(db, f"novec{i}", at=CUTOFF - pd.Timedelta(days=2, hours=i))       # no dp-v1 vector
+
+    class Unread(Inputs):
+        def gap(self, broker: str, arm: str, as_of: pd.Timestamp) -> float:
+            raise OSError("locked")
+
+    post = _take_all_post()
+    kw: dict[str, Any] = dict(broker=BROKER, accounts=["icm-probe"], cutoff_ns=int(CUTOFF.value))
+    assert U._take_share(db, post, inputs=Inputs(ctx), **kw) == pytest.approx(1.0)
+    assert U._take_share(db, post, inputs=Unread(ctx), **kw) is None
+    assert U._take_share(db, post, inputs=Inputs({}), **kw) is None
+    assert "take_share:undefined" in U.preserve_problems(post, post, account_id="icm-probe", take_share=None,
+                                                         parity_ok=True)
+
+
+def test_rl_broker_fill_reads_count_an_icm_event_once(tmp_path):
+    """prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md section 3 (quant C1 (a), C2): one icm event served
+    by A on icm-probe and B on icm-demo is two RL fills, both kept (none dropped by account), but the §6.2 fill check's
+    100 counts distinct event keys and its standard error is clustered by event key."""
+    from goldbot.research import rl_reward as R
+    keys = [f"e{i}" for i in range(60)]
+    gaps = [(-1) ** i * 0.2 + 0.01 * (i % 7) for i in range(60)]
+    one = pd.DataFrame({"event_key": keys, "gap_r": gaps})
+    two = pd.concat([one, one], ignore_index=True)                    # every event filled on both icm accounts
+    a, b = R.fill_check(one, broker="icm"), R.fill_check(two, broker="icm")
+    assert (b.n_fills, b.n_events) == (120, 60)
+    assert b.status == a.status == "snips_needed"                     # 120 fills are 60 events: below 100
+    assert b.se_r == pytest.approx(a.se_r) and b.mean_gap_r == pytest.approx(a.mean_gap_r)
+    many = pd.DataFrame({"event_key": [f"e{i}" for i in range(120)], "gap_r": gaps * 2})
+    assert R.fill_check(many, broker="icm").status == "pass"           # 120 distinct events: read
+    assert R.fill_check(many.assign(gap_r=many["gap_r"] - 0.2), broker="icm").status == "fail"
+    # the reader: every served RL take of the broker, each account's, keyed by the decision log's event key
+    db = _db(tmp_path)
+    at = DAY0 + pd.Timedelta(hours=10)
+    for cid, account, variant in (("p1", "icm-probe", "A"), ("d1", "icm-demo", "B")):
+        _cand(db, cid, at=at, account=account, arm="RBR15RL")
+        assert R.record_decision(db, R.RlDecision(
+            candidate_id=cid, variant_id=variant, account_id=account, broker="icm", arm_id="RBR15RL",
+            base_arm_id="RBR15", side=1, decision_close_utc=at, action="take", f_a=1.0, served=True, explore=False,
+            decided_utc=at, p_ts_skip=0.4, p_ts_f025=0.2, p_ts_f050=0.2, p_ts_f100=0.2, epsilon=0.1, explore_u=0.5,
+            posterior_sha="sha", mu=R.mu_of(1.0, (0.4, 0.2, 0.2, 0.2), 0.1)))
+        assert R.record_reward(db, R.PolicyReward(
+            candidate_id=cid, account_id=account, broker="icm", variant_id=variant, action="taken", reward=-0.3,
+            components={"net_r": -0.3}, counterfactual=-0.2, counterfactual_version="r2", size_f=1.0,
+            decision_ns=int(at.value)))
+    got = R.rl_fill_gaps(db, broker="icm")
+    assert sorted(got["account_id"]) == ["icm-demo", "icm-probe"] and got["event_key"].nunique() == 1
+    assert got["gap_r"].tolist() == [pytest.approx(-0.1)] * 2
+    assert (R.fill_check(got, broker="icm").n_fills, R.fill_check(got, broker="icm").n_events) == (2, 1)

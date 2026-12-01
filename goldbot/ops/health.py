@@ -115,6 +115,7 @@ from goldbot.ops.checks._base import (
     log,
 )
 from goldbot.ops.checks.auth import check_email_link, check_secrets
+from goldbot.ops.checks.aux_growth import check_aux_growth  # BACKLOG 288: aux.db growth (registers it)
 from goldbot.ops.checks.bridge import (
     BRIDGE_DOWN_FAIL_S,
     BRIDGE_DOWN_FILE,
@@ -132,6 +133,10 @@ from goldbot.ops.checks.bridge import (
 from goldbot.ops.checks.capture import (  # ADR 0105 (ii) capture guard (registers them)
     check_broker_m1_capture,
     check_broker_m1_copy,
+)
+from goldbot.ops.checks.checkout_drift import (  # incident 2026-12-01 (registers them)
+    check_checkout_drift,
+    check_checkout_drift_mt5,
 )
 from goldbot.ops.checks.compaction import check_compaction
 from goldbot.ops.checks.cpcv import check_cpcv_evidence
@@ -196,6 +201,7 @@ from goldbot.ops.checks.operations import (
     check_restore_drill,
     check_settings,
 )
+from goldbot.ops.checks.pit_stamp_epoch import check_pit_stamp_epoch  # BACKLOG 289 ruling (c) (registers it)
 from goldbot.ops.checks.registry import blocks as check_blocks
 from goldbot.ops.checks.registry import resolve
 from goldbot.ops.checks.risk import (
@@ -218,6 +224,8 @@ from goldbot.ops.checks.risk import (
     check_supervisor,
     check_throttle,
 )
+from goldbot.ops.checks.rl_chain import check_rl_chain  # rl-v1 daily chain marks (registers it)
+from goldbot.ops.checks.rl_gap import check_rl_gap  # rl-v1 fill-gap watch, R201 Phase B (registers it)
 from goldbot.ops.checks.self_retrain import check_self_retrain  # owner 2026-11-24 (registers it)
 from goldbot.ops.checks.services import (
     SKEW_CLICK_SOURCE,
@@ -239,6 +247,7 @@ from goldbot.ops.checks.services import (
 )
 from goldbot.ops.checks.sr_v4_gate import (
     check_sr_v4_gate,  # sr-v4 Phase B gate fail-closed causes (registers it)
+    check_sr_v4_gate_rates,  # BACKLOG 288: its rate rules on a notifying line (registers it)
 )
 from goldbot.ops.checks.sr_v4_harm import (
     check_sr_v4_harm,  # sr-v4 rev 9 (9) harm watch envelope (registers it)
@@ -399,12 +408,19 @@ __all__ = [
     "check_kill_switch",
     "check_limits_controller",
     "check_long_history",
+    "check_pit_stamp_epoch",
     "check_self_retrain",
     "check_cost_feed_stale",
     "check_sr_v4_harm",
     "check_sr_v4_gate",
+    "check_sr_v4_gate_rates",
+    "check_rl_chain",
+    "check_checkout_drift",
+    "check_checkout_drift_mt5",
     "check_family_claims",
+    "check_rl_gap",
     "check_dp_serving",
+    "check_aux_growth",
     "check_learning_liveness",
     "check_model_influence",
     "check_stop_coverage",
@@ -738,7 +754,10 @@ NOTIFY_ON_WARN = ("daily_cap:", "weekly_cap:", "order_failed:", "backup_age", "b
                   "discovery_last_run",  # ADR 0090 SRE GO: an enabled discovery job with no successful night in 26 h
                   "duplicate_engine:",   # ADR 0091 S1: a second engine refused, told once
                   "duplicate_engine_1h:",   # ... and again once the refusals have run an hour
-                  "quote_age:")  # incident 2026-11-18/19: a traded symbol's quote stale in its open session
+                  "quote_age:",  # incident 2026-11-18/19: a traded symbol's quote stale in its open session
+                  "sr_v4_gate_rates:",  # BACKLOG 288: the sr-v4 gate's late/dropped/fail-open/write/stale rates
+                  "rl_chain",  # rl-v1: a chain step left its mark pending (the day's fit skipped) or a posterior > 49 h
+                  "checkout_drift")  # incident 2026-12-01: brain and checkout_drift:mt5:<box>; tracked changes or a moved HEAD
 
 # Hysteresis exceptions (owner complaint 2026-11-04): a failing check on this list alerts on the first poll. Real money
 # and position safety must not wait (a loss cap, a kill switch, an order that failed, a broken backup), and the

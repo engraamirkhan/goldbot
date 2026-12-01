@@ -56,7 +56,7 @@ icm-probe/icm-demo record of 2026-10-26..11-13:
 
 New rows, the red-box rule (rule body of RB15/RB1H/RB4H and RBC15/RBC1H/RBC4H; `end_utc` 2026-12-31 22:00 UTC, re-decided
 at the quarter review). The old rows cannot record: their hashed `end_utc` decides no candidate after 2026-11-22
-22:00 UTC, and a new `end_utc` is a new frozen body, so it is a new id. RBR15, RBR1H, RBR4H (role strategy) and
+22:00 UTC, and a new `end_utc` is a new frozen body, so it is a new id. (For RBR15, RBR1H, RBR4H, RBRC15, RBRC1H, RBRC4H and RBR15RL this is overridden by prereg-amendment-2026-12-01-rbr-end-utc-renewal.md: end_utc renewed in place, same id, hash recomputed.) RBR15, RBR1H, RBR4H (role strategy) and
 RBRC15, RBRC1H, RBRC4H (their random-ladder twins, role control) are born retired and replay-only on icm-probe. The
 red-box week ran about 30 candidates a day over the six.
 

@@ -43,13 +43,18 @@ def run(db: Database, now: pd.Timestamp, *, accounts: Sequence[Any] | None = Non
     rl_shadow marked this cutoff (`pending`); a variant with no published posterior on the broker is not activated and
     gets none, and an activated one only events decided at or after its activation (a target is permanent). The
     broker's `targets` mark is written last, and rl_update fits only after it. Returns rows written per (broker,
-    variant)."""
-    from goldbot.research.rl_reward import score_replay  # the pinned, only importer (module docstring)
+    variant), and per broker the cells whose geometry_unlogged share is above 5 % (`rl_reward.warn_geometry_unlogged`,
+    read by health rl_chain)."""
+    from goldbot.research.rl_reward import (  # the pinned, only importer (module docstring)
+        score_replay,
+        warn_geometry_unlogged,
+    )
     if accounts is None:
         from goldbot.ops.accounts import load_accounts
         accounts = list(load_accounts(logins=False).values())
     cutoff = U.cutoff_of(now)
-    out: dict[str, Any] = {"cutoff": cutoff.isoformat(), "written": {}, "pending": [], "not_activated": []}
+    out: dict[str, Any] = {"cutoff": cutoff.isoformat(), "written": {}, "pending": [], "not_activated": [],
+                           "geometry_unlogged": {}}
     for broker in sorted({a.broker for a in accounts if U.eligible(a)}):
         if broker not in U.ARMS:
             continue
@@ -64,6 +69,8 @@ def run(db: Database, now: pd.Timestamp, *, accounts: Sequence[Any] | None = Non
             out["written"][f"{broker}:{v}"] = score_replay(db, broker=broker, variant_id=v, now=cutoff,
                                                            arms=U.ARMS[broker],
                                                            decided_from=pd.Timestamp(act, unit="ns", tz="UTC"))
+        if over := warn_geometry_unlogged(db, broker=broker):
+            out["geometry_unlogged"][broker] = over
         U.mark(db, "targets", broker, cutoff)
     log.info("rl replay targets as of %s: %s (pending %s)", cutoff.isoformat(), out["written"], out["pending"])
     return out

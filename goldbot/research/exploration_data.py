@@ -328,6 +328,27 @@ def record_candidate(db: Database, *, candidate_id: str, account_id: str, broker
     return written
 
 
+def mark_not_taken(db: Database, candidate_ids: Collection[str], reason: str) -> int:
+    """Quant ruling on e20fadcf: candidates recorded taken whose order never existed at the broker (a definite reject
+    voided by the repair, `broker_rejected:<retcode>`; an ambiguous send settled as no trade, `broker_no_fill`) are
+    set taken 0 with `reason`; their propensity, draw and branch stay as decided. Only a taken row with no fill is
+    changed; the rows changed are counted."""
+    if not reason:
+        raise ValueError("mark_not_taken needs the reason")
+    with db.write() as conn:
+        return sum(conn.execute("UPDATE exploration_obs SET taken = 0, blocked_reason = ? WHERE candidate_id = ? "
+                                "AND taken = 1 AND fill_recorded_ns IS NULL", (reason, str(c))).rowcount
+                   for c in candidate_ids)
+
+
+def restore_taken(db: Database, candidate_id: str, reason: str) -> bool:
+    """The undo of `mark_not_taken` for one candidate still blocked `reason`: the look-up found its order after all
+    (an `unfilled` row adopted late, engine/unconfirmed.py condition 6), so it was taken."""
+    with db.write() as conn:
+        return conn.execute("UPDATE exploration_obs SET taken = 1, blocked_reason = NULL WHERE candidate_id = ? "
+                            "AND taken = 0 AND blocked_reason = ?", (candidate_id, reason)).rowcount == 1
+
+
 def record_fill(db: Database, *, candidate_id: str, entry_utc: pd.Timestamp, exit_utc: pd.Timestamp,
                 entry_price: float, exit_price: float, cost_per_oz: float, censored: bool) -> bool:
     """A taken candidate's broker fill and close (the fill's client order id is `candidate_id`): `label_fill_r` =
@@ -424,6 +445,22 @@ def read_obs(db: Database, *, broker: str | None = None, style: str | None = Non
     for c in ("label_sim_r", "label_mid_r", "label_fill_r", "stop_dist", "target_dist", "mu", "meta_p"):
         df[c] = pd.to_numeric(df[c], errors="coerce").astype(float)
     return df
+
+
+EVENT_COLUMNS: tuple[str, ...] = ("broker", "arm_id", "decision_utc", "side")
+
+
+def one_per_event(rows: pd.DataFrame) -> pd.DataFrame:
+    """Each event once: one row per (broker, arm, decision close, side), the fields of `rl_log.event_key` (quant F1),
+    the lowest account id's row kept. A candidate id hashes the account, so an arm registered on two accounts of a
+    broker records one candidate per account for one signal; every per-broker count or mean of such rows reads each
+    event once (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md, quant C1 (b) and C2). A frame without
+    `broker` or `account_id` is one broker's or one account's and keys on the columns it has."""
+    if rows.empty:
+        return rows
+    keys = [c for c in EVENT_COLUMNS if c in rows]
+    ordered = rows.sort_values("account_id", kind="stable") if "account_id" in rows else rows
+    return ordered.drop_duplicates(keys, keep="first").sort_index()
 
 
 def stamp_brokers(db: Database, broker_of: Mapping[str, str]) -> int:
@@ -750,6 +787,8 @@ def ledger_legs(db: Database, *, broker_of: Mapping[str, str], as_of: pd.Timesta
             counts["evidence_void"] += 1
             continue
         r = json.loads(body)
+        if r.get("void") is not None:           # an order the broker never held (a definite reject): no leg at all
+            continue
         if unlimited_market_state(r):
             counts[MARKET_STATE_COUNTER] += 1
             continue

@@ -37,6 +37,17 @@ The refusals (`REFUSALS`, in order; the first that applies names the refusal):
   not Asia here (the audit's "asia(late)", not in the evidence).
 * `learning_icm_only`, `har_unavailable`, `har_low_range` (signed plan 2026-11-07 WS-6, `refusals_novel`): gold
   learning entries on ICM only (N-1a) and the N-3 HAR low-range-day abstention, fail closed once its job has run.
+* `degenerate_box`, `stop_below_min`, `target_below_min` (loss attribution 2026-12-01, an engine bug, not a hypothesis):
+  "refuse, before the RiskGate, a box height <= 0 and a target or stop distance below the broker's minimum stop level
+  or a sane floor from the instrument terms". On 2026-11-30 10:45 UTC RBR15 built a zero-height red box (top ==
+  bottom) and a $0.02 target, and the broker answered 10016 (invalid stops). A box rule's signal carries its broken
+  box's height (`Pending.box_height`, the red-box rule's `box_height`; None for a rule without boxes), and a height
+  that is not > 0 (zero, negative, NaN) is not a box. A stop or target distance under max(the broker's
+  `stops_level_points`, MIN_BRACKET_POINTS) x the broker's `point` (one `symbol_info` read per decision cycle, the
+  one `_sizing_terms` reads next) is not a bracket the broker can hold. Broker terms that cannot be read raise, so
+  the entry is refused `refusal_error:stop_below_min` (fail closed). NOT a reward:risk filter: a $1.28 target against
+  a $3.64 stop passes (a reward:risk floor is hypothesis H-a, a pre-registration question). The RiskGate still floors
+  the stop at the stops level plus the spread and judges the trade as before; these only refuse earlier.
 
 Adding a refusal: append an `EntryRefusal` to REFUSALS (its `name` is the journalled and recorded reason), with a
 pre-registered rule that can only refuse, and a boundary test.
@@ -44,6 +55,7 @@ pre-registered rule that can only refuse, and a boundary test.
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable
 from datetime import time
 from typing import TYPE_CHECKING, Any
@@ -73,6 +85,13 @@ F1_PIT_WINDOW = (time(8, 0), time(13, 30))          # [08:00, 13:30) in F1_PIT_T
 F1_PIT_TZ = ZoneInfo("America/New_York")
 F1_PIT_ARMS = frozenset({"F1A", "F1C"})             # the F-1 cost arm and its control share the window
 COST_CONTROL_IDS = frozenset(COST_CONTROLS.values())
+DEGENERATE_BOX = "degenerate_box"
+STOP_BELOW_MIN = "stop_below_min"
+TARGET_BELOW_MIN = "target_below_min"
+GEOMETRY = frozenset({DEGENERATE_BOX, STOP_BELOW_MIN, TARGET_BELOW_MIN})   # the geometry guards (2026-12-01)
+# the floor of a stop or target distance in the instrument's points, whatever the broker's stops level (IC Markets: 0):
+# gold $0.10, under any spread the engine trades at, so it refuses geometry that cannot be a bracket, never a small one
+MIN_BRACKET_POINTS = 10.0
 
 
 class EntryRefusal(FrozenRecord):
@@ -125,6 +144,35 @@ def f1_pit(eng: Engine, arm: Arm, s: Pending) -> bool:
     return not lo <= _decision_utc(s).tz_convert(F1_PIT_TZ).time() < hi
 
 
+def degenerate_box(eng: Engine, arm: Arm, s: Pending) -> bool:
+    """Loss attribution 2026-12-01: a box rule's signal whose broken box has no height (top == bottom, or a height
+    that is negative or not a number) is refused; a rule without boxes (`box_height` None) is not judged."""
+    h = s.box_height
+    return h is not None and not h > 0
+
+
+def min_distance(eng: Engine, s: Pending) -> float:
+    """The smallest stop or target distance (price units) the signal may carry: max(the broker's stops level,
+    MIN_BRACKET_POINTS) in the broker's points, from the decision cycle's `symbol_info`. Raises when the terms cannot
+    be read or make no sense (the hook refuses: fail closed)."""
+    info = eng._symbol_info(pd.Timestamp(s.bar_ts))
+    point, level = float(info.point), float(info.stops_level_points)
+    if not (math.isfinite(point) and point > 0 and math.isfinite(level) and level >= 0):
+        raise ValueError(f"unusable broker terms: point {point}, stops level {level}")
+    return max(level, MIN_BRACKET_POINTS) * point
+
+
+def stop_below_min(eng: Engine, arm: Arm, s: Pending) -> bool:
+    """Loss attribution 2026-12-01: a stop distance below `min_distance` (not a number: refused too)."""
+    return not s.stop_usd >= min_distance(eng, s) - 1e-9
+
+
+def target_below_min(eng: Engine, arm: Arm, s: Pending) -> bool:
+    """Loss attribution 2026-12-01: a target distance below `min_distance` (the 10:45 RBR15 order's $0.02 target;
+    not a number: refused too)."""
+    return not s.target_usd >= min_distance(eng, s) - 1e-9
+
+
 REFUSALS: tuple[EntryRefusal, ...] = (
     EntryRefusal(name=WINDOW_0207, applies=window_0207),
     EntryRefusal(name=F1_PIT, applies=f1_pit),
@@ -135,6 +183,11 @@ REFUSALS: tuple[EntryRefusal, ...] = (
     EntryRefusal(name=refusals_novel.LEARNING_ICM_ONLY, applies=refusals_novel.learning_icm_only),
     EntryRefusal(name=refusals_novel.HAR_UNAVAILABLE, applies=refusals_novel.har_unavailable),
     EntryRefusal(name=refusals_novel.HAR_LOW_RANGE, applies=refusals_novel.har_low_range),
+    # loss attribution 2026-12-01: geometry the broker cannot hold (an engine bug guard, not a filter); after the
+    # pre-registered refusals, so a signal they refuse keeps their name in the shadow log
+    EntryRefusal(name=DEGENERATE_BOX, applies=degenerate_box),
+    EntryRefusal(name=STOP_BELOW_MIN, applies=stop_below_min),
+    EntryRefusal(name=TARGET_BELOW_MIN, applies=target_below_min),
 )
 
 

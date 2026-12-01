@@ -112,7 +112,9 @@ def test_the_experts_script_scopes_its_dir_and_running_check_to_a_named_install(
 def test_the_tunnel_key_may_forward_to_every_bridge_port_of_its_box_on_one_line():
     s = BOOT.read_text(encoding="utf-8")
     m = re.search(r"cat > /usr/local/bin/goldbot-mt5-authorize <<'WRAP'\n(.*?)\nWRAP\n", s, re.S)
-    assert m and "permitopen" in m.group(1) and "grep -vF" in m.group(1)
+    assert m and "permitopen" in m.group(1)
+    # security M2: the old line of this key goes by its exact key field (awk), never a substring match
+    assert "awk -v body=" in m.group(1) and "k != body { print }" in m.group(1) and "grep" not in m.group(1)
 
 
 def test_the_bootstrap_takes_an_instance_beside_an_account_and_never_reinstalls_wine_for_it():

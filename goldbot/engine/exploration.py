@@ -108,7 +108,7 @@ import math
 import re
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
@@ -521,6 +521,8 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
         if bad := [i for i in lost if i in invalid or unnamed or not readable]:
             raise ValueError(f"exploration arms {bad} on {acc.account_id} have a bad row and no last good row: "
                              f"refusing to start (dropping them would close their positions as orphans)")
+    if bad_shared := shared_rl_problems(ex.arms, specs):
+        raise ValueError(f"{acc.account_id}: {'; '.join(bad_shared)}")
     arms, dropped = [], []
     for arm_id in sorted(ex.arms):
         reg = ex.arms[arm_id]
@@ -553,6 +555,27 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
                              learning_max_open=ex.learning_max_open, daily=ex.daily, cohort=ex.cohort,
                              hash_refused=tuple(i for i in hash_refused if i in running),
                              invalid=invalid, base_specs=base_specs)
+
+
+def shared_rl_problems(registered: Collection[str], specs: Mapping[str, SpecArm]) -> list[str]:
+    """prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md section 3 condition 1 (trading-safety R3): a
+    `SHARED_RL_ARMS` id (the ids `ops.accounts.shared_arm_problems` lets onto several variant accounts) registered here
+    must be an `rl_policy: true` row, or a `control_mode: replay_only` control named in such a row's
+    `learning.control`; else the in-code table would let a broker control or a plain arm run on several accounts.
+    One problem per id; `config_for` raises them at engine start. An id with no spec row is dropped by the load (it
+    can send nothing) and is not judged here."""
+    from goldbot.ops.accounts import SHARED_RL_ARMS
+    named = {str((s.learning or {}).get("control")) for s in specs.values()
+             if s.rl_policy and isinstance(s.learning, dict)}
+    out = []
+    for arm_id in sorted(set(registered) & SHARED_RL_ARMS):
+        spec = specs.get(arm_id)
+        if spec is None or spec.rl_policy:
+            continue
+        if not (spec.role == "control" and spec.control_mode == "replay_only" and arm_id in named):
+            out.append(f"shared rl-v1 id {arm_id} is neither an rl_policy row nor a replay_only control named in one's "
+                       "learning.control (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md)")
+    return out
 
 
 HASH_RULE = "arm hash mismatch"         # an ARM-SPEC row edited after it was frozen: entries refused (`_hash_checked`)
@@ -675,6 +698,13 @@ class ExplorationRecord(FrozenRecord):
     # quant F2 (review of #454): on that epoch, the market-state reasons a capped account would have refused this entry
     # for (`order_send.capped_reasons`); `evidence_exclusions.unlimited_market_state` reads it. JSON body only
     capped_reasons: list[str] | None = None
+    # loss attribution 2026-12-01 (bug 2): an order that never existed at the broker, so never an open or a closed
+    # trade: a definite reject at send (`send_rejected:<retcode>`, `void_send`) or an old such row voided by the repair
+    # (`repair_rejected:<retcode>:<audit reason>`, goldbot/ops/repair_records.py). Its row's `closed` column is
+    # VOID_CLOSED, so no reader of open rows (closed = 0) or of closed trades (closed = 1) sees it; exit, fill and P&L
+    # stay None. A real close of the order (`record_close`) or its adoption clears it. JSON body only (no migration)
+    void: str | None = None
+    void_utc: UtcTimestamp | None = None
 
 
 class TwinRecord(FrozenRecord):
@@ -712,13 +742,32 @@ def _ns(ts: pd.Timestamp) -> int:
     return int(epoch_ns(pd.DatetimeIndex([ts]))[0])
 
 
+VOID_CLOSED = 2                     # `exploration_trades.closed` of a void row: neither open (0) nor a closed trade (1)
 LEDGER: RecordRepo[ExplorationRecord] = RecordRepo(
     "exploration_trades", ExplorationRecord, key="client_order_id", tolerant=True, columns={
         "client_order_id": lambda r: r.client_order_id, "account_id": lambda r: r.account_id,
         "arm_id": lambda r: r.arm_id, "position_id": lambda r: r.position_id, "ts_ns": lambda r: _ns(r.sent_utc),
         "signal_ns": lambda r: _ns(r.signal_utc),            # aux migrations 23-24: the daily budget counts on it
-        "closed": lambda r: int(r.exit_utc is not None),
+        "closed": lambda r: VOID_CLOSED if r.void is not None else int(r.exit_utc is not None),
         "exit_ns": lambda r: _ns(r.exit_utc) if r.exit_utc is not None else None})
+VOID_SEND = "send_rejected"
+# quant ruling on e20fadcf: the candidate of a definite broker reject, never taken (`research.rl_reward` classes it by
+# retcode); an ambiguous send the look-up settles as no trade is BROKER_NO_FILL (`cost_probe.note_resolution`)
+BROKER_REJECTED = "broker_rejected:"
+BROKER_NO_FILL = "broker_no_fill"         # `ExplorationRecord.void` of a definite reject at send: "send_rejected:<retcode>"
+
+
+def void_send(rec: ExplorationRecord, why: str, at: pd.Timestamp) -> ExplorationRecord:
+    """Loss attribution 2026-12-01 (bug 2): `rec` as a void row, an order the broker never held ("a rejected send
+    never leaves an open row"): `void` = `why` (the audit reason) at `at`, and no position, fill, exit or P&L, so it is
+    no open trade, no closed trade and no loss to any reader. The one way a row is voided: at send (`_send`'s record of
+    a definite reject) and by the repair of the rows written before (`repair_records.void_rejected`). Refuses a row
+    that has a position, a fill or an exit: that order existed."""
+    if rec.position_id is not None or rec.fill_price is not None or rec.exit_utc is not None:
+        raise ValueError(f"exploration order {rec.client_order_id} has a position, fill or exit: never void")
+    if not why.strip():
+        raise ValueError("a void row needs its audit reason")
+    return rec.model_copy(update={"void": why, "void_utc": at})
 
 
 TWINS: RecordRepo[TwinRecord] = RecordRepo(
@@ -749,6 +798,9 @@ class Pending(FrozenRecord):
     # `bar_ts` is the pass that saw the level reached, its id is the group's (`pending_id`)
     group_id: str | None = None
     add_no: int = 0
+    # a box rule's broken box height (the red-box rule's `box_height`), judged by `entry_refusals.degenerate_box`
+    # (loss attribution 2026-12-01: a zero-height box sent a $0.02 target); None for a rule without boxes
+    box_height: float | None = None
 
 
 class _ArmAgent:
@@ -1182,15 +1234,17 @@ def _pending(arm: Arm, rows: pd.DataFrame, through: pd.Timestamp) -> list[Pendin
     or its end), so its target is `exploration_pyramid.NO_TARGET_R` R, live and in the shadow replay alike."""
     from goldbot.engine.exploration_pyramid import NO_TARGET_R
     struct = rows["struct_r"].to_numpy(dtype=float) if "struct_r" in rows.columns else [None] * len(rows)
+    box = rows["box_height"].to_numpy(dtype=float) if "box_height" in rows.columns else [None] * len(rows)
     return [Pending(arm_id=arm.arm_id, side=int(side), bar_ts=through, stop_usd=float(risk),
                     target_usd=(NO_TARGET_R if arm.adds > 0 else float(target_r)) * float(risk),
                     hold_bars=int(max_bars) + 1,
-                    struct_r=None if struct_r is None else float(struct_r))
-            for side, risk, target_r, max_bars, struct_r in zip(rows["side"].to_numpy(dtype=int),
-                                                                rows["risk_usd"].to_numpy(dtype=float),
-                                                                rows["target_r"].to_numpy(dtype=float),
-                                                                rows["max_bars"].to_numpy(dtype=int), struct,
-                                                                strict=True)]
+                    struct_r=None if struct_r is None else float(struct_r),
+                    box_height=None if height is None else float(height))
+            for side, risk, target_r, max_bars, struct_r, height in zip(rows["side"].to_numpy(dtype=int),
+                                                                        rows["risk_usd"].to_numpy(dtype=float),
+                                                                        rows["target_r"].to_numpy(dtype=float),
+                                                                        rows["max_bars"].to_numpy(dtype=int), struct,
+                                                                        box, strict=True)]
 
 
 def _skipped(eng: Engine, ex: Exploration, arm: Arm, s: Pending, why: str) -> None:
@@ -2297,7 +2351,7 @@ def _enter(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick, limit: i
             # ADR 0101: a model-gate refusal carries the exploration sample's propensity (ADR 0098 section 3)
             mu = ps.mu if res == "sent" or ps.why == "control_thinned" or \
                 (ps.why or "").startswith((shadow_scoring.GATE_REFUSAL, exit_policy.REJECTED_REFUSAL,
-                                           rl_serve.SKIP, *exit_policy.FAMILY_REFUSALS)) else None
+                                           rl_serve.SKIP, BROKER_REJECTED, *exit_policy.FAMILY_REFUSALS)) else None
             candidate(eng, ex, s, now, None if res == "sent" else ps.why, ps.share.get(arm.arm_id), mu=mu)
         if res == "sent":
             sent += 1
@@ -2833,6 +2887,7 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
             return "refused"
         intent = intent.model_copy(update={"deep_policy": True, "size_scale": rung.size_scale})
     at_gate: list[float] = []
+    broker_rejected: list[int] = []         # a definite reject's retcode (quant ruling on e20fadcf: never taken)
 
     def record(res: OrderResult, gd: GateDecision, filled: bool, at_stop: float, sent: pd.Timestamp,
                latency_ms: float) -> ExplorationRecord:
@@ -2843,7 +2898,7 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
                                   "action": "exploration_dp_size" if rung is not None else "exploration_rl_size",
                                   "size_scale": scaled.size_scale, "realised_f": gd.size_scale,
                                   "note": gd.size_scale_note, "lots": gd.lots})
-        return ExplorationRecord(
+        rec = ExplorationRecord(
             client_order_id=pid, account_id=eng.cfg.account_id, arm_id=arm.arm_id, family=arm.ledger_family, tf=arm.tf,
             side=side, lots=float(res.filled_lots if filled else gd.lots), signal_utc=s.bar_ts, sent_utc=sent,
             atr_usd=stop_d, stop_usd=gd.stop_distance, target_usd=target_d, hold_s=hold_s,
@@ -2860,6 +2915,12 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
             symbol=eng.cfg.instrument,      # the instrument KEY (never the store symbol): never pooled with XAUUSD
             limits_epoch=LIMITS_EPOCH if free else None,
             capped_reasons=order_send.capped_reasons(eng) if free else None)
+        if not filled and rejected(eng, res):
+            # loss attribution 2026-12-01 (bug 2): a definite reject placed nothing, so its row is void, never open; an
+            # ambiguous answer keeps its row open for the look-up (engine/unconfirmed.py), which may adopt the trade
+            rec = void_send(rec, f"{VOID_SEND}:{res.retcode}", sent)
+            broker_rejected.append(int(res.retcode))
+        return rec
 
     from goldbot.engine import exploration_pyramid as pyr
 
@@ -2897,6 +2958,12 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         refuse(exit_policy.CLAIM_UNREADABLE)
         return "refused"
     if pos is None:
+        if broker_rejected:
+            # quant ruling on e20fadcf: a definite broker reject is a refusal, never a taken candidate; its candidate
+            # is recorded `broker_rejected:<retcode>` with the propensity it was sent with (the journal row of the
+            # send, `exploration:auto_rejected:<retcode>`, is already written)
+            ps.why = BROKER_REJECTED + str(broker_rejected[0])
+            ps.mu = ps.mu if ps.mu is not None else PI_RANDOM
         return "refused"
     ex.open_loss[pos] = at_gate[0] if at_gate else loss
     ps.note(arm, ex.open_loss[pos], slot=not add)
@@ -2909,6 +2976,14 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         pyr.heal(eng, ex, arm, plan.group, now, force=True)     # again from the add's fill and the stop it got
     open_twins(eng, ex, arm, s, pid, pos)
     return "sent"
+
+
+def rejected(eng: Engine, res: OrderResult) -> bool:
+    """Whether the broker's answer is a definite reject (nothing placed): the pending_orders `rejected` status
+    (`unconfirmed.sent_status`: a DEFINITE_REJECT_RETCODES code or the bridge's own refusal), never an ambiguous one."""
+    from goldbot.engine.runner import DEFINITE_REJECT_RETCODES
+    from goldbot.engine.unconfirmed import sent_status
+    return sent_status(res, paper=eng.cfg.mode == "paper", definite=DEFINITE_REJECT_RETCODES) == "rejected"
 
 
 def growth_lots(rooms: Mapping[str, float], arm_cap: float, loss_per_lot: float, cost_per_lot: float,
@@ -3307,7 +3382,9 @@ def record_close(eng: Engine, pid: int, tr: OpenTrade, reason: str, px: float | 
             "position_id": pid, "exit_utc": known.get("exit_utc", at), "exit_price": known.get("exit_price", px),
             "exit_reason": why, "swap": known.get("swap"), "commission": known.get("commission"),
             "pnl": known.get("pnl"), "censored": censored,
-            "exit_bid": tr.exit_bid, "exit_ask": tr.exit_ask, "exit_quote_utc": tr.exit_quote_utc})
+            "exit_bid": tr.exit_bid, "exit_ask": tr.exit_ask, "exit_quote_utc": tr.exit_quote_utc,
+            # a close proves the order existed: a void row (`void_send`) is a trade again, its loss counted
+            "void": None, "void_utc": None})
         rec = rec.model_copy(update=_excursion(eng, pid, tr, rec, start, exit_known=info is not None or px is not None))
         LEDGER.upsert(conn, rec)
     level = {"stop": tr.sl, "target": tr.tp}.get(known["reason"]) if known.get("reason") else None

@@ -38,7 +38,7 @@ def _registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     reg = tmp_path / "research_registry.jsonl"
     reg.write_text("".join(json.dumps({"config_hash": arms.learning_k_id(i, arms.arm_hash(tl._spec(i)), tl.PREREG),
                                        "family": arms.LEARNING_FAMILY}) + "\n"
-                           for i in (BASE, DP, OTHER_BASE, "L1V4")))
+                           for i in (BASE, DP, OTHER_BASE, "L1V4", "L1RL")))
     monkeypatch.setattr(arms, "REGISTRY_PATH", reg)
 
 
@@ -104,6 +104,36 @@ def test_one_order_per_candidate_base_and_dp(tmp_path, monkeypatch):
     assert (acct, base, side, holder) == ("icm-probe", BASE, 1, BASE)
     # the refused DP candidate is still recorded (shadow-scored) with mu_own x P(base sends nothing) = 1 x (1 - 1)
     assert _obs_mu(tmp_path, DP) == [(0, 0.0)]
+
+
+def test_a_broker_reject_of_the_base_order_still_refuses_the_lower_rl_sender_one_order_per_candidate(
+        tmp_path, monkeypatch):
+    """Trading-safety B1 on #588: the base row's order gets a definite broker reject (10016 invalid stops); its claim
+    was written in before_send, so the lower `<ARM>RL` row on the same candidate is refused `candidate_claimed:L1`
+    and the broker sees exactly one order for the candidate, never a second one after the reject."""
+    from goldbot.engine import rl_serve
+    from goldbot.execution.broker import OrderResult
+    from goldbot.research import rl_posterior as P
+    from tests.test_rl_serving import RL, _engine, _post, _rl
+    monkeypatch.setattr(P, "explore_u", lambda cid, variant: 0.99)
+    monkeypatch.setattr(rl_serve, "live_cost", lambda *a, **k: rl_serve.CostRead(
+        cost_r=0.05, model_version="sr-v4-test", base_columns=()))
+    eng, pb = _engine(tmp_path, [_learn(BASE), _rl()], post=_post())
+    orders: list[str] = []
+
+    def reject(intent: Any) -> OrderResult:
+        orders.append(intent.client_order_id)
+        return OrderResult(ok=False, retcode=10016, order_id=None, position_id=None, filled_lots=0.0, price=None,
+                           message="Invalid stops")
+    pb.place_order = reject
+    _passes(eng, pb, CLOSE)
+    sent = [d for d in _sent(eng) if not d["arm"].startswith("C")]           # the members (controls replay apart)
+    assert [(d["arm"], d["action"]) for d in sent] == [(BASE, "exploration:auto_rejected:10016")], eng.decisions
+    assert [o for o in orders if o in {d["proposal"] for d in _sent(eng) if d["arm"] in (BASE, RL)}] == \
+        [sent[0]["proposal"]]                                                  # one order reached the broker
+    assert _refused(eng, RL) == ["candidate_claimed:" + BASE]
+    assert [c[-1] for c in _claims(tmp_path) if c[1] == BASE] == [BASE]      # the claim stands after the reject
+    assert _obs_mu(tmp_path, BASE) == [(0, 1.0)]                              # recorded not taken, mu kept
 
 
 def test_a_base_row_its_gate_refused_lets_the_dp_row_send_and_claim(tmp_path, monkeypatch):

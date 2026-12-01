@@ -1232,6 +1232,14 @@ def note_resolution(eng: Engine, agent_id: str, cid: str, resolution: Resolution
             rec = repo.get(conn, cid)
             if rec is not None and rec.resolution != resolution:
                 repo.upsert(conn, rec.model_copy(update={"resolution": resolution}))
+        if exploration.is_exploration(agent_id):
+            # quant ruling on e20fadcf: no trade is no taken candidate (operational `broker_no_fill`); a late adoption
+            # puts it back
+            from goldbot.research import exploration_data
+            if resolution == "unfilled":
+                exploration_data.mark_not_taken(db, [cid], exploration.BROKER_NO_FILL)
+            else:
+                exploration_data.restore_taken(db, cid, exploration.BROKER_NO_FILL)
     except Exception as exc:  # noqa: BLE001 - the ledger note never changes the look-up's outcome
         log.warning("ledger resolution %s for %s not written (%s)", resolution, cid, type(exc).__name__)
 

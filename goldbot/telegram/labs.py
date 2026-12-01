@@ -100,6 +100,9 @@ REFUSAL_WORDS = {
     "lot_cap_7c": "lot over the limit", "rl_vantage_day": "daily trades used", "rl_vantage_hour": "hourly trades used",
     "rl_vantage_arm_day": "strategy's daily trades used", "rl_vantage_open": "strategy already has a trade open",
     "rl_vantage_arm_loss": "strategy loss limit reached", "rl_vantage_week_loss": "weekly loss limit reached",
+    # loss attribution 2026-12-01 (engine/entry_refusals.py): geometry the broker cannot hold
+    "degenerate_box": "box had no height", "stop_below_min": "stop too close for the broker",
+    "target_below_min": "target too close for the broker",
 }
 OTHER_REASON = "other reason"
 
@@ -209,9 +212,10 @@ def counts_toward_stops(t: ExplorationRecord) -> bool:
 
 
 def trades(conn: sqlite3.Connection, where: str = "", params: Sequence[object] = ()) -> list[ExplorationRecord]:
-    """`exploration_trades` rows (a trusted `where` over its columns), in exit order then send order."""
+    """`exploration_trades` rows (a trusted `where` over its columns), in exit order then send order. A void row (an
+    order the broker never held, `ExplorationRecord.void`) is no trade and never read as sent without a fill."""
     from goldbot.engine.exploration import LEDGER
-    rows = LEDGER.select(conn, where, params)
+    rows = [t for t in LEDGER.select(conn, where, params) if t.void is None]
     return sorted(rows, key=lambda t: (t.exit_utc is None, t.exit_utc or t.sent_utc, t.sent_utc, t.client_order_id))
 
 

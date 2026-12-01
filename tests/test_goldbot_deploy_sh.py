@@ -1614,3 +1614,82 @@ def test_a_refused_brain_deploy_opens_no_alert_window(tmp_path):
 def test_now_without_a_target_is_a_usage_error(tmp_path):
     box = Box(tmp_path, running="c1", aux=4)
     assert box.run("--now").returncode == 2
+
+
+# ---------------------------------------------------------------- trading-safety LOW A1: the load validators before a
+# restart. ops/accounts.load_accounts (shared_arm_problems, cohort_clashes, ...) and exploration.config_for
+# (shared_rl_problems) raise on a bad config; a target whose engines would refuse to start must never stop the running
+# ones (their time barrier, Friday cut and orphan handling run only while they run). The brain runs both from the
+# TARGET's code, as the service user, on a temporary copy, before anything moves or restarts.
+FAKE_ACCOUNTS = """
+import os
+from pathlib import Path
+from types import SimpleNamespace
+HERE = Path(__file__).resolve()
+MODE = (HERE.parents[2] / "config" / "preflight_mode.txt").read_text().strip()
+def load_accounts(path=None, *, logins=True):
+    with open(os.path.join(os.environ["T"], "preflight.log"), "a") as fh:
+        fh.write(f"load logins={logins} {HERE}\\n")
+    if MODE == "bad_accounts":
+        raise ValueError('config/accounts.yaml: RBR15RL is on icm-demo and icm-probe outside the "variant" cohort')
+    return {"icm-demo": SimpleNamespace(account_id="icm-demo", enabled=True),
+            "icm-probe": SimpleNamespace(account_id="icm-probe", enabled=True),
+            "vantage-demo": SimpleNamespace(account_id="vantage-demo", enabled=False)}
+"""
+FAKE_EXPLORATION = """
+import os
+from pathlib import Path
+MODE = (Path(__file__).resolve().parents[2] / "config" / "preflight_mode.txt").read_text().strip()
+def config_for(acc, *a, **k):
+    with open(os.path.join(os.environ["T"], "preflight.log"), "a") as fh:
+        fh.write(f"config_for {acc.account_id} state_dir={k.get('state_dir')}\\n")
+    if MODE == "bad_rl" and acc.account_id == "icm-probe":
+        raise ValueError("icm-probe: shared rl arm RBR15RL registered off a variant account")
+    return None
+"""
+
+
+def _validators(box: Box, mode: str) -> str:
+    return _commit(box.origin, {"goldbot/ops/accounts.py": FAKE_ACCOUNTS, "goldbot/engine/__init__.py": "",
+                                "goldbot/engine/exploration.py": FAKE_EXPLORATION,
+                                "config/preflight_mode.txt": mode + "\n"}, f"validators {mode}")
+
+
+@pytest.mark.parametrize(("mode", "words"), [("bad_accounts", "accounts.yaml"), ("bad_rl", "icm-probe")])
+def test_a_target_whose_validators_raise_is_refused_and_nothing_restarts(tmp_path, mode, words):
+    box = Box(tmp_path, running="c2", aux=5)
+    c3 = _validators(box, mode)
+    p = box.run(c3)
+    assert p.returncode == 1, p.stdout + p.stderr
+    rec = box.records()[-1]
+    assert rec["result"] == "refused" and "account validators" in rec["detail"] and words in rec["detail"], rec
+    assert "nothing restarted" in rec["detail"] and '"' not in rec["detail"]
+    assert box.head() == box.c2 and box.actions() == []                  # old checkout, old engines still running
+    assert words in p.stdout                                              # the error is printed
+
+
+def test_the_validators_run_from_the_target_code_as_the_service_user(tmp_path):
+    box = Box(tmp_path, running="c2", aux=5)
+    c3 = _validators(box, "good")
+    p = box.run(c3)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert box.records()[-1]["result"] == "deployed" and box.head() == c3
+    log = _lines(box, "preflight.log")
+    assert log[0].startswith("load logins=False ") and str(box.root) not in log[0]     # a temp copy of the target
+    assert log[1:] == ["config_for icm-demo state_dir=None", "config_for icm-probe state_dir=None"]   # enabled only
+    sudo = (tmp_path / "sudo.log").read_text()
+    assert any(line.startswith("goldbot ") and "-I -c import os, sys" in line for line in sudo.splitlines())
+    assert "from goldbot.ops.accounts import load_accounts" in sudo
+
+
+def test_a_target_without_the_validators_is_noted_not_refused(tmp_path):
+    box = Box(tmp_path, running="c1", aux=5)
+    p = box.run(box.c2)
+    assert "account validators not checked" in p.stdout
+    assert not (tmp_path / "preflight.log").exists()
+
+
+def test_the_deploy_script_is_not_a_bridge_file():
+    """A change to goldbot-deploy.sh restarts no MT5 bridge (ADR 0094)."""
+    from goldbot.ops.bridge_files import BRIDGE_FILES_RE
+    assert not re.match(BRIDGE_FILES_RE, "goldbot/ops/linux/goldbot-deploy.sh")

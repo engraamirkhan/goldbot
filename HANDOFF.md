@@ -5,7 +5,32 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- CI #589 on the carrier (PR #588), tests only plus one listed reason: the goldbot-mt5-authorize tests read the M2
+  wrapper (exact 68-character ed25519 body, awk removal by key field, drift key refused with exit 3, one line per box
+  for every bridge port); `objective.UNGUARDED_USERS` lists dp_v1_train (fixed lambda, keep_rule's g - cost > 0, no
+  banned name in its own source); tests/test_evidence_only_orders.py names RBR15RL as the rl-v1 RL row that may reach
+  the broker from its learning.since 2026-12-01 (rl-v1 section 7, E4, 8396c786), registered on demo probe_only only.
+- Quant and trading-safety conditions on #588 (branch fix/carrier-b-quant):
+  - sr-v4 capacity guard: `CAPACITY_DISCLOSED` is now keyed on the exact served (arm, c) of each v0 (Z2P 7, Z9D 6, Z10D 6, Z5P 6, Z3D 5, S1B 5, S1A 3, RBR15 2). An over-capacity fit passes only at its own served c; any other c of the same arm is refused (`CapacityExceeded`). The disclosure text moved to `CAPACITY_DISCLOSURE`. Erratum 1 now says the bias is "about 0.01 R or less on S per arm, at the over-capacity shown in the table".
+  - Self-retrain (sr-v2): a count-only vantage pair (`count_only_arms`) is no longer fitted. No new shadow filter of it exists to gate the cohort's sends under vantage-demo's `model_gate: true`. Shadow models of these pairs written by runs before the cohort stay in `self_retrain_models` and are still scored by `shadow_scoring.load_models` (all `shadow` rows). They are not removed by this change.
+  - rl-v1 `geometry_unlogged`: `rl_reward.geometry_unlogged_shares` gives the share per (account, arm), beside `reject_shares`. `warn_geometry_unlogged` logs a WARNING above 5 % of a cell's candidates. `rl_targets` runs it once per broker and puts the cells over 5 % in its result (`geometry_unlogged`). Health `rl_chain` WARNs from that result. No new health slot. BACKLOG 292 (obs-geometry-columns) logs box height and stops level per candidate, before the first OPE statistic.
+  - rl_gap: `GapEstimate.n_events` gives the distinct event keys among the averaged fills. The docstring now says `n_fills` must never be used as a sample size.
+  - accounts: `COHORT_SHARED` uses the frozen literal `COHORT_VANTAGE_ARMS` (the seven vantage arms). `goldbot.ops.accounts` no longer imports `goldbot.research.rl_update`, and a test pins the literal equal to `rl_update.ARMS["vantage"]`. A new pin test shows that a broker reject (10016) of the base order still refuses the lower RL sender `candidate_claimed:L1`, so one order per candidate holds.
 - Health-check registry: a check module run as `python -m goldbot.ops.<mod>` (it executes as `__main__`) and then imported again under its package name by `goldbot.ops.health` no longer dies with "slot is taken by" its own check. `registry.register_check` treats the two copies (same qualified name, exactly one in `__main__`) as one check and keeps the package copy, the one health exports; two different checks on one slot still raise. Found on the brain 2026-11-30: `python -m goldbot.ops.sr_v4_cost_inputs register-serving` crashed in its lazy `goldbot.engine` import, so the documented post-deploy step could not run (it was run through `from goldbot.ops.sr_v4_cost_inputs import main`; 16 serving + 16 baseline rows written). The scheduled cost-input job imports the package and was never affected. Tests: tests/test_check_registry_main_reimport.py.
+- Loss attribution 2026-12-01, two engine bugs (RBR15 on icm-probe, 2026-11-30 10:45 UTC: zero-height red box, $0.02
+  target, broker retcode 10016). (1) `engine/entry_refusals.py` adds `degenerate_box` (a box rule's
+  `Pending.box_height` <= 0 or NaN), `stop_below_min` and `target_below_min` (a distance under max(the broker's
+  stops level, `MIN_BRACKET_POINTS` 10) x point, from the decision cycle's `symbol_info`; unreadable terms refuse as
+  `refusal_error:stop_below_min`). They are appended after the pre-registered refusals and run before the RiskGate,
+  shadow-logged as blocked candidates, never STATIC. There is no reward:risk filter (that is H-a). Owner text is in
+  `api/entry_status.py` and `telegram/labs.py`, and rl_reward classes them `skip`. (2) A definite broker reject at send
+  now writes its `exploration_trades` row void (`ExplorationRecord.void` = `send_rejected:<retcode>`, `void_utc`,
+  `closed` column `VOID_CLOSED` = 2), never open. An ambiguous (-1) send keeps its row open for the look-up, and
+  `record_close` clears a void. The engine readers (cohort read, learning loss, realised loss, rl-v1 KR ledger,
+  pending charges, open risk) already skipped the phantom shape (no fill, no position); tests now pin that. One-off
+  repair of the old rows (dry run unless `--apply`): `scripts/void_rejected_rows_2026_12_01.py <account> --reason
+  TEXT`, which goes through `exploration.void_send` with `repair_rejected:<retcode>:<reason>`. It does not need the
+  engine stopped and has not been run on the brain.
 - dp-v1 artifacts, security review conditions on 7574eee0 (F1 health half, F2-F7):
   - **F2:** `promote` reads each inbox file once (O_NOFOLLOW, size-capped) into a private `models/dp-v1/.staging-<rand>/`, verifies that copy and places those same bytes, re-hashes what was placed, and clears the inbox. A `receive` racing a promote can no longer place unverified bytes or wedge later installs. Regression test from the reviewer's harness.
   - **F3:** promote is all or nothing on a write failure: the staging directory is renamed into place in one step, and only the targets this call created are removed on failure.
@@ -32,6 +57,43 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
     always agree. A prc.json rewritten after the pin is DP off until the sha is pinned again. `load` lost its unused
     `machine` / `numpy_version` test parameters (nothing called them; `load_pinned` reads this host's).
 - dp-v1 serving R2 (built, not installed anywhere): `goldbot/ops/dp_artifacts.py` installs a recorded `seq1-emb-v2` encoder and its PCA from a Mac fold directory onto the brain. The steps are bundle (refuses a sha not in the fold's manifest or without its own PCA), stream to `state/inbox/dp-v1/<sha>/` over the `~/.ssh/goldbot.conf` alias, then a brain-side `promote` that checks every file's sha256 against bundle.json and the fit manifest, loads the pair with `seq1_np.load_or_off`, and places it read-only in `models/dp-v1/<sha>/` and `models/manifests/dp-v1-<sha>.json`. Promote is idempotent and all or nothing, and never overwrites a different file. `pin` (refused without an installed, intact sha whose PRC passed on this machine and numpy), `rollback` (previous pin, or DP off) and `unpin` keep `models/dp-v1/pin.json`. New health check `dp_serving` (BLOCK_TAIL 175, brain only, absent until models/dp-v1 exists) shows DP off with its reason (no pin / sha missing / bad artifact / parity unmeasured, failed or stale after a numpy or machine change) or `DP servable`. `scripts/ops/dp_prc.py` measures aarch64 parity against the committed fixture and the bundle's reference outputs, p50/p95 latency, RSS, and load and restart time, and records `prc.json`. The restore drill (`backup.verify_models`) now checks every dp-v1 bundle file. RUNBOOK 0.5 "dp-v1 artifacts". Tests: tests/test_dp_artifacts.py.
+- 2026-12-01 dp-v1 heads trainer, track H1 (card prereg-2026-11-29-deep-policy.md rev 2 step 2c; TRACEABILITY R202):
+  `goldbot/research/dp_v1_train.py` and `scripts/research/dp_v1_train.py fit`. K first: refused (`KNotBooked`) unless
+  `--k-booked` names booked trial rows `{"spec": "dp-v1", "head": "E1"}` and `{..."S1"}` with rule_ref the card, before
+  any other file is opened. The evaluator must book them with exactly that config (`dp_v1_train.K_CONFIG`). Learn only:
+  `DpWindowBreach` for any decision or horizon end outside 2010-17 (2018-01..2026-09 always). Offsets are sr-v4's own
+  `fit` / `train_mask`, cross-fitted over 5 inner session-day blocks with the purge and the arm embargo. E1 and S1 are
+  ridges at λ 540 with 5 columns each, pooled uniqueness weights at charge A (ρ 0.268). S1 is fit on the cross-fitted
+  v4 residual, never on E1. Each fold reads its own encoder + PCA, refused unless the fit dir records the cutoff
+  y-01-01 − 97.6 d. Only candidates with three full 64-bar views are used, the serving rule. The `DpHeadsArtifact`
+  is recorded through `run_manifest.fit_and_record` and rebuilds byte for byte. Outputs go to `~/tmp/dp-v1-heads`
+  (never committed). The real fit has NOT run: it needs the encoder fits, sr-v4 v0 and the K booking. The leak suite,
+  the §6 read and serving the heads are separate lanes.
+  Quant review F1-F7 (same day):
+  - `capacity` subcommand: label-free, reading timestamps only. It prints each fold's pooled training n_eff and
+    Riley allowance, and the erratum F1c column branch.
+  - `CapacityRefused`: an OOF fold below its Riley allowance is not recorded.
+  - Cross-fit seeds 0-4 (seed 0 = the 5 contiguous blocks), purged around every run. A seed > 0 design is never
+    recorded. There is a λ sensitivity hook.
+  - Rows without full views are counted per arm (train / test / before 2010-04-06), and the test ones go to a
+    label-free V4 fallback frame.
+  - `--registry` is required, and its sha256, row count and latest ts are recorded. K rows are named only by ts or
+    config hash, with family `deep_policy_v1` and a budget_quarter, and must not be withdrawn. They are recorded as
+    `<head>:<ts>:<config_hash>`.
+  - A clip audit is recorded per fold.
+  - A test checks that keep_v4 equals sr-v4's own walk-forward keep.
+
+  Capacity per fold (quant ruling 2026-12-01, card erratum F1c):
+  - Each fold fits c_f = min(5, floor(Riley(n_eff))) columns, computed from that fold's own design, v0 included.
+  - `columns_for` holds the rule, and c_f < 1 refuses the fold.
+  - The manifest settings carry c_f, and `build` recomputes it from the design file and refuses a mismatch.
+  - Expected on the pinned build: 1 / 2 / 3 / 3 / 5 for 2014 / 2015 / 2016 / 2017 / v0. A 1-column E1 is ĝ_v4 + b;
+    a 1-column S1 is constant, so f = 1.
+  - `capacity` also reports the pooled OOF test-row n_eff (1,426.9) and the §6 MDEs restated at it: E1 0.035 R
+    against 0.02, S1 0.028 R against 0.015.
+  Audit (quant, non-blocking): each fold's manifest results record `v4_orders` (the sr-v4 column order per arm the
+  offsets were fit with) and `v4_report_sha256` (the sr-v4 parity report they came from); audit only, not a build
+  setting, so a rebuild is unaffected.
 - 2026-12-01 dp-v1 serving track R1: the live trunk + PCA that rl-v1 reads (card prereg-2026-11-29-deep-policy.md
   rev 2 section 2.1, section 7; ADR 0113 C2; rl-v1 card section 3; TRACEABILITY R200). OFF: nothing calls it yet and
   `config/models/dp_v1_served.yaml` pins null shas, so DP is off and no order changes.
@@ -52,6 +114,108 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   rl-v1 slice A wires `load` into the engine service (the bars and native-tf callables); the aarch64 parity run on
   the brain is still the serving PR's PRC.
 - Gate build follow-ups (trading-safety C1, C2 on d6ebf2cf; `goldbot/engine/shadow_scoring.py`, `goldbot/ops/checks/sr_v4_gate.py`). C1: the last GATE_FRAMES frame is reserved for SR_V4_GATED pairs (a generic build takes at most GATE_FRAMES - 1), and a build refused for lack of a frame no longer ends the wait: `prewarm` returns "keep waiting" with the key unmarked, so a later pass queues it once a build ends, still bounded by gate_waits' deadline (bar close + GATE_WAIT_S); `gate_build_dropped` counts and logs each refused key once, and the general scoring `dropped` count no longer counts builds. C2: the scorer's counts are a `Counts` dict whose DAILY keys (gate verdicts, scored, write_failed, gate_build_late, gate_build_dropped, gate_fail_open) also accumulate per UTC day, published as `shadow_scoring.today`; health `sr_v4_gate` judges rates of today's block (late or refused builds, or fail-opens, above 5 % of today's gate decisions; failed writes above 5 % of today's writes), so a burst clears the next day instead of warning until a restart, and it now WARNs when the engine published `{"error": ...}` for the block (it was skipped). Tests: tests/test_sr_v4_phase_b.py (a refused build is retried and counted once; with generic builds filling their frames the bound pair's build is admitted and decided on its vector), tests/test_shadow_scoring.py (today's counts published and rolled over at midnight; main's frame-budget test updated to the wait-and-retry rule), tests/test_sr_v4_gate_health.py (rate WARNs, 5 % boundary, since-start and yesterday's counts ok, worker dead, error block).
+- Quant ruling on e20fadcf (rl-v1 card erratum E6) and the trading-safety follow-ups. (1) `degenerate_box`,
+  `stop_below_min` and `target_below_min` are rl_reward MASKS, not skips: no reward and no replay target.
+  `mask_of` decides from the row (`geometry_mask`: a stop or target distance below the instrument floor; a take there
+  is `mask_mismatch`). Where the row cannot show the cause (box height, or a broker stops level above the floor),
+  the block reason decides alone, flagged `geometry_unlogged`. (2) A definite broker reject is never a taken
+  candidate. `_send` records it `broker_rejected:<retcode>`, taken 0, with its propensity kept. rl_reward classes it
+  by an explicit retcode allowlist: 10014-10016 are masks, flagged `mask_mismatch` and alerted by `score` with the
+  reject share per (account, arm) (`reject_shares`); 10004/10006/10018/10019/10024/10031 are operational; none is
+  `refused`; any other retcode is unclassified, reward NULL. An ambiguous send that the look-up settles as no trade is
+  operational `broker_no_fill` (`cost_probe.note_resolution`), and a late adoption restores it. Void rows stay out of
+  KR1/KR2, `rl_fills_exist` and the fill-gap selection (`closed = 1`), so rl_gap.py needs no change. The labs
+  reports, the growth report and the slippage legs also skip void rows. The one-off repair
+  (`scripts/void_rejected_rows_2026_12_01.py`) now prints counts only, also sets the voided rows' candidates to taken
+  0 by retcode, and lists the open no-position rows it leaves, by retcode. LOW 1, measured read-only on the brain
+  2026-12-01: vantage-demo's XAUUSD+ stops level is 20 points ($0.20). Of 1,516 vantage gold candidates in the last
+  30 days, none had a stop or target under $0.20, so 0 that were sent before will now be refused. Decision: keep the
+  refusal as built. Non-gold books are judged on their own broker terms. LOW 2 (budgets count void rows) is left as
+  is (conservative).
+- BACKLOG 289, quant ruling (c), the stamping-epoch bound (card: sr-v4 rev 9 implementation note 4, mirrored in self-retrain):
+  - `account_bars.STAMP_EPOCH` = 2026-11-13T12:29:23Z. This is the brain deploy of 9cb56de3 (PR #390, which carries commit 2cc3dfd9, the one that added stamping), from deploys.jsonl. All 61 later brain deploy and rollback records run descendants of 2cc3dfd9. On all three accounts the first stamped live minute is 12:27 (written 12:28:02, at the restart) and the last unstamped one is 12:26.
+  - Rule: for a decision at or after the epoch, an unstamped minute read from a broker feed (ranks 0-2) counts as written. The release feed (rank 3) is never covered. The vector, its sha, `available_utc_max` and the minutes read are unchanged.
+  - P1 (writers): the engine's live minute write, gap fill and book backfill all go through `history.BarWriter`, and the broker-M1 puller and `m1-backfill` go through `crossfeed.store_new_m1`; all of them stamp. A source scan test pins these as the only appends to the broker feeds. `release.load_into_store` now stamps any non-release source (rank 2). It was latent: no code writes `bars_1m` under an account, and the brain holds 0 such rows. The release feed stays unstamped.
+  - P3 (brain, read-only): 0 unstamped rows at or after the epoch in rank 0 (own and legacy keys), rank 1 and rank 2 on icm-probe, icm-demo and vantage-demo. The nightly snapshot writer re-checks this per account and feed (`epoch_feeds`). A violation or an unreadable feed turns the rule off for that feed, fail closed, back to the note 3 count. The result goes into `feature_snapshots.stamp_epoch` in the job output, and health `pit_stamp_epoch` WARNs on any feed that is off.
+  - P4: any restore of a broker feed after the epoch must be logged in the incident record, and P3 re-run, before the next snapshot night (in the note).
+  - Runtime: the note 3 bit-join costs about 70-80 ms per decision in the worst case (synthetic: 90,000 unstamped minutes, each with a stamped copy). Under rule (c) it costs about 0 ms, because nothing is left to join after the epoch. 950 decisions stay well inside SNAPSHOT_BUDGET (25 min).
+  - Effect: new snapshot rows decided after 2026-11-13 12:29 UTC whose window reads no release minute become `pit = 'written'`. Existing rows are insert-only and stay as they are. Self-retrain recomputes its admitted set at its next fit.
+- BACKLOG 289, pit='written' certify (quant fix (a): "certify only, never swap"):
+  - Measured first (brain, read-only, 2026-12-01). The unstamped block 2026-10-05..11-13 is all the broker's legacy live key (rank 0). Broker-M1 copies (rank 1) that are stamped AND bit-equal on the 11 feature columns: icm-probe 14,054 of 38,433 (36.6 %), icm-demo 11,875 of 38,433 (30.9 %), vantage-demo 7,747 of 33,461 (23.2 %). Every unstamped minute has a rank-1 copy, but only 35-44 % of those copies are stamped. On vantage, the bid side always matches while ask, tick_count and spread differ on 4,546-6,852 copies. No bars_1m copies exist. Release copies carry no write time. The matched copies were written 2026-11-13..11-20.
+  - Card first: sr-v4 rev 9 implementation note 3 (0 K, label-blind) and a pointer note in the self-retrain prereg.
+  - Code: `account_bars.certified_written` joins on exact float64 bits, strictly lower-precedence feeds only, write time <= decision in ns. `feature_snapshots.decision_features` uses it only to count `nominal_minutes`. `as_of_minutes`, the vector, `vector_sha256` and `available_utc_max` are unchanged (tests prove this byte for byte).
+  - What it does NOT deliver: with 63-77 % of the block uncertifiable, no snapshot whose 90,000-minute window holds the block turns `pit = 'written'`; `nominal_minutes` drops by about a third. Snapshot rows are insert-only, so the 7,112 existing rows stay as they are. Strict-PIT research still has no rows until about mid-February 2027, unless the quant rules on a further route (see the data-engineer hand-back for options).
+- RBR* replay-only `end_utc` renewed before 2026-12-31 (prereg-amendment-2026-12-01-rbr-end-utc-renewal.md; 0 K, text only, outcome-blind; quant condition 1 met: 0 brain registry rows cite the seven old hashes):
+  - config/exploration_arms.yaml: RBR15, RBR1H, RBR4H, RBRC15, RBRC1H, RBRC4H and RBR15RL change only `params.end_utc` to 2027-06-30T22:00:00Z (the futility date of sr-v4 K3 and rl-v1 FUTILITY_DATE). Each row keeps its id and gets its config_hash recomputed (`research.arms.arm_hash`). RBR15RL's learning `k_id` is re-derived (`learning_k_id`) and its `learning.until` moves 2026-12-31 -> 2027-01-15 (45 days from `since`, the LEARNING_MAX_DAYS limit; renew again before then).
+  - Ordering: RBR15RL's K row (K 3, rl-v1 step 4) and RBRC15's NOT_TRIAL control row must be written after this lands; if either exists under the old hash, RBR15RL needs a new card. Until the K row is booked RBR15RL stays entry_refused, as before.
+  - Test: tests/test_rbr_renewal.py (only end_utc differs, hashes recomputed, check_families passes, the last good rows (R136) keep each arm by id).
+  - Signatures pending in the amendment: quant-reviewer, trading-safety-reviewer, research-director.
+- rl-v1 serving blocker: RBR15RL could never enter on icm-probe, even after Phase B names a variant:
+  - Root cause: RBRC15, its replay-only learning control, is retired in its spec row ("replay-only recording from birth", 2026-11-24). Two layers refused the RL row for that. The load (`research.arms.learning_cross_refusals`, `ctl.retired`) stamped it `control RBRC15 does not run (retired or blocked)`, and the engine's start (`exploration_learning.start`, `ctl in ex.retired`) would have refused it with `may not enter`. Yet RBRC15 records every candidate (`Exploration.recording`) and never reaches `_send` (rl-v1 prereg amendment E4).
+  - Fix, RL rows only (`rl_policy`): a retired control with `control_mode: replay_only` counts as running for its RL row, at load if the row is `status: run`, and at start only while the engine records it (not hash-refused, invalid or dark). RBRC15 stays retired, replay-only, and is refused `replay_only` before any check in `_send`. Every non-RL learning arm, every RL row whose retired control sends (broker) or is blocked, and every RL row whose control is not recorded is still refused. The order path, RiskGate and exits are unchanged.
+  - Scan of the 55 learning rows whose control is retired: RBR15RL is the only one that is not itself retired. The others (the LB-* rows, RB15/RB1H/RB4H, S5A/S5B, Z4D/Z4P/Z6D/Z6V/Z7D/Z7P/Z7V, and the cohort members Z1P/Z2P/Z3D/Z5P/Z9D/Z10D, which the cohort handles) stay refused or retired on their own rows. This change does not open any of them.
+  - Still needed before RBR15RL sends: its K row cca75a93a0b5 booked in the brain registry (card step 4), and Phase B's `rl_policy` variant on icm-probe. Tests: tests/test_learning_replay_only_control.py.
+- rl-v1 account amendments 2026-12-01, code (rl-rows-on-variant-accounts, n1a-rl-variant-c, vantage-learning-cohort;
+  quant C1, C2, C7, trading-safety R3, V1, V2, N1, N2). No config change: accounts.yaml and exploration_arms.yaml
+  registrations follow in their own PR. (1) `arm_lifecycle.decided` never reads an `rl_policy` row (KR1-KR5 are its only
+  kills); the engine's learning read of an RL row counts its own account only (`exploration_learning.read_accounts`);
+  sr-v2 control rows and the lifecycle twin count each event (broker, arm, decision close, side) once
+  (`exploration_data.one_per_event`). (2) `ops.accounts.shared_arm_problems` (raised by `load_accounts`) lets one id
+  onto several exploration accounts only for `SHARED_RL_ARMS` on variant accounts or the frozen `COHORT_SHARED` pair
+  {icm-probe, vantage-demo} with the seven rl-v1 vantage arms; `cohort_clashes` allows that pair only;
+  `Account._cohort_fenced` refuses a non-icm cohort with `demo_unlimited`; `exploration.config_for` refuses a
+  `SHARED_RL_ARMS` id that is neither an RL row nor its named replay-only control. (3) N-1a lets RBR15RL through on
+  vantage-demo only (`refusals_novel.rl_variant_c`: rl_policy True, vantage-demo, vantage, demo, probe_only, not a
+  scope control); `rl_reward.time_mask` carries the row's account and rl_policy. (4) sr-v2 reads the vantage pairs of
+  `rl_update.ARMS["vantage"]` with counts only and never judges them while a vantage cohort names them or an account
+  serves C (`self_retrain.count_only_arms`). (5) `rl_reward.fill_check` / `rl_fill_gaps`: the section 6.2 fill check
+  counts distinct event keys and clusters its SE by event key; the Hajek gap estimator (feat/rl-v1-gap) must do the same.
+- **rl-v1 fill-gap estimator wired and signed** (R201 Phase B entry gate, still partial). Until now any
+  (broker, arm) with a closed RL fill was `rl_gate:stale`; the engine now uses the measured gap from the card. Quant
+  signed all five readings, and trading-safety signed the wiring once TS-G1 was fixed. Nothing trades:
+  `rl_policy` is null on every account, nothing here sends an order, RiskGate stays the only order path and exits
+  are untouched.
+  - `goldbot/research/rl_gap.py` `estimate(db, broker, arm, as_of)`:
+    - The card section 3 Hájek IPW mean over RL fills only, shrunk with 30 pseudo-rows:
+      ĝap = Σ w·gap / (Σ w + 30).
+    - Each fill's weight is w = 1/(μ·p_none) (quant G2). `p_none` is P(no higher sender sent), logged on the
+      decision row.
+    - Each gap row is clipped at ±CLIP_R. A row beyond CLIP_R has not reconciled, so ĝap is unreadable (erratum E5,
+      now in the card).
+    - It reads only up to the broker's latest `targets` mark at or before the posterior's `as_of_utc`. Nothing past
+      that frontier changes the result (quant G1).
+    - `pending` counts fills still waiting for a replay target; `unresolvable` counts those that closed more than
+      8 days before the cutoff (quant G4).
+    - The gap is per unit risk, which is how R201 reads the card's clause "normalised to the intended f_a". It is
+      keyed by (broker, base arm), with every RL variant on the broker pooled.
+    - It never imports `rl_reward` (the `RL_SERVING` pin covers it).
+  - Engine (`rl_serve.fill_gap`):
+    - An unreadable estimate is `rl_gate:stale`, never 0.
+    - The gap and `p_none` are logged on the decision row as `gap_r` and `p_none` (aux migration 51).
+    - The estimate is read once per posterior and targets mark (TS-G1 cache). The fill query looks rows up by key
+      with correlated `EXISTS` and never scans `exploration_obs`.
+    - TS-G1 (3), running the kill and breaker gates before the estimate, was declined. Those gated rows keep the
+      variant's computed p_TS (quant G1 on slice A), and that p_TS needs the gap; the cache bounds the cost instead.
+  - Update (quant G3):
+    - `RlInputs.gap(broker, arm, as_of)` is read at the as_of of the posterior that scores each shadow row, and of
+      the posterior under the pre-serve take share.
+    - `rl_update.LedgerGap` is the production implementation; it calls `rl_gap.estimate`.
+    - Shadow rows log `gap_r`. An unreadable gap makes the shadow row stale. `DpV1Unserved` still returns 0.
+  - Health `rl_gap` (new module `goldbot/ops/checks/rl_gap.py`): WARN when the gap has been stale for more than
+    24 h, when more than 5 % of an arm's RL fills are unresolvable, when |ĝap| > 0.25 R, or, from 5 fills, when one
+    fill carries more than half of Σ w (below 5 fills it shows the shrink factor and max_w). It reads with the swap
+    spec of the arm's serving account, as the engine does. The RUNBOOK has a table of recoveries.
+  - Follow-up round (TS Low, quant P1-P3, (a), (b)):
+    - The gap cache key now includes a fingerprint of the RL arm's closed fills: count, latest exit and total body
+      size. It reads the new index `exploration_trades(arm_id, closed, exit_ns)` (aux migration 52). A fill that is
+      recorded late or repaired now changes the next decision's gap, or makes it stale, under the same posterior.
+    - The pre-serve take share counts only candidates that have a p_TS. If none do (an empty window included), the
+      share is undefined and the parent stays served.
+    - `rl_update.ledger_gap_for` builds the production `LedgerGap` with the engine's swap spec and server clock
+      (`rl_gap.engine_swap_spec`).
+    - A kill or breaker row whose gap could not be read is recorded `rl_gate:stale`.
+  - Phase B condition: the production RlInputs must use `ledger_gap_for`, with a parity test on its constructor. The
+    OPE's q̂ reads `gap_r` as logged and never recomputes it.
 - **rl-v1 serving, slice A: the engine side** (H-112, TRACEABILITY R201, still partial; card
   prereg-2026-11-30-rl-v1.md sections 7, 7a, 7c, 9). Nothing trades from this: no account names an `rl_policy`
   variant (Phase B is its own config PR after Stage 0), rl_update publishes nothing until dp-v1 v0 serves, and
@@ -143,10 +307,59 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
 - Engine vector kept for parity audits (quant F4 on a3f568eb): the shadow scorer now writes each scored vector to `exploration_feature_vectors` through `feature_snapshots.store_vector` (the nightly job's own writer: INSERT OR IGNORE, content-addressed, append-only triggers), in the same transaction as its scores. On the brain 0 of 21 RBR15 engine shas matched the nightly snapshot while ĝ matched exactly; on identical minutes the two builds give one sha (tested), so the live difference comes from the minutes each reads (engine memory vs the store's versions as of the decision), in columns v0 does not use. Which columns: after deploy, join `exploration_model_scores.vector_sha256` and `exploration_feature_snapshots.vector_sha256` per candidate to their vectors and diff the JSON. Research readers join vectors only from `exploration_feature_snapshots`, so engine-only rows never enter a fit, drift read or harm watch. Tests: tests/test_feature_snapshots.py (engine and nightly share a sha on the same minutes, else the failure names the columns), tests/test_shadow_scoring.py (every scored candidate's vector kept once and joinable).
 - Merged with main's PR #584 (the overnight cycle's fix of the same incident) on 2026-12-01: main's design replaces this branch's for the gate vector build. The first-ask wait window, the second builder thread, the `work` mutex and our `build_frames` are gone; main's single worker with a deadline-ordered build lane (SR_V4_GATED pairs first), its own GATE_FRAMES budget, GATE_WAIT_S 15 s from the bar close, `worker_alive`, `gate_build_late` and build latency stand (they cover trading-safety M1 and L1). Kept from this branch: the engine vector persisted with its scores (`store_vector`, quant F4) and its reader guard, `write_failed`, `gate_build_dropped` (a build refused at the GATE_FRAMES cap, counted in `prewarm`), and health `sr_v4_gate` reading those plus main's `gate_build_late` and `worker_alive` from the engine state.
 - Engine-vector guard (quant F4.1-F4.3 on 57fb4615): a test seeds an engine-only vector (a vector row and a score row naming it, no snapshot row) and shows that none of the four research readers (`feature_snapshots.read_snapshots`, `self_retrain._snapshots`, `drift._sr_rows`, `sr_v4_harm.read_rows` source 2) reads it while a snapshotted candidate beside it is read; `store_vector`'s docstring now says a new reader must join through `exploration_feature_snapshots` and names that test. The scorer counts a failed score write as `write_failed` (the vector and the scores stay in one transaction, so both are lost together), and health `sr_v4_gate` now reads the bound account's engine state (`engine_<account>.json` `shadow_scoring`) and WARNs on `write_failed`, `gate_build_dropped` or `gate_fail_open` (counts since the engine started). These WARNs show in health and on the dashboard but do not notify: `sr_v4_gate` is not in NOTIFY_ON_WARN; BACKLOG 288 (SRE) covers that and an aux.db growth watch for the append-only vectors table. Migration 32 carries a comment that `exploration_feature_vectors.recorded_ns` is whichever build wrote first, never a point-in-time stamp (comment only).
+- SRE follow-ups of the 2026-12-01 reviews (BACKLOG 288 done). Three new health lines plus a routing change:
+  - `aux_growth` (BLOCK_TAIL 178) reads aux.db's size and the rows `exploration_feature_vectors` gained in the last
+    24 h and over 7 days. It uses a binary search on rowid, so no JSON body is scanned. Budgets come from the brain,
+    measured read-only on 2026-12-01: aux.db 78 MB on a 48 GB disk with 33 GB free, 354-600 vectors a day of about
+    8 KB each, and an engine-scorer ceiling of 365 a day. The line WARNs above 1 GB or 2,000 rows a day. It never
+    FAILs and does not page (`disk` owns a full volume). It is absent until the table has a row.
+  - The sr-v4 gate's rate rules moved to their own line per bound account, `sr_v4_gate_rates:<account>`
+    (BLOCK_TAIL 176). That line is in NOTIFY_ON_WARN. It carries today's late or dropped builds, generic fail-opens,
+    failed writes, `worker_alive` false, the error block, and yesterday's stale share. Each rate is judged only from
+    20 in its denominator, so 1/1 = 100 % no longer flaps after 00:00 UTC. `sr_v4_gate` keeps the FAILs and the slow
+    WARNs (suspension, model_gate off, no live decision) and is not paged. The reason for the split: a suspension holds
+    that line at WARN for days, and alerts fire only on a change of status, so adding `sr_v4_gate` to NOTIFY_ON_WARN
+    would never have told a new scorer fault. The brief's "stale-share FAIL" is a WARN in code. It is now paged, not
+    escalated.
+  - `rl_chain` (BLOCK_TAIL 177, in NOTIFY_ON_WARN) WARNs on the first missing link of the latest 21:00 cutoff at least
+    an hour old: rl_shadow's or rl_targets' mark, or an rl_update that skipped the broker as `targets_pending` or never
+    reported the cutoff. It also WARNs when a served posterior is past 49 h (rl_gate:stale). It is absent while RL is
+    off and before the chain ever ran. `dp_v1_unserved` and `history_prior_missing` count as off by design (ok).
+  - Deploy-watch note: `rl_chain` and `dp_serving` never FAIL. Tests pin every off state. The golden gained only the
+    two ok `sr_v4_gate_rates:icm-probe` lines, regenerated in a worktree with no data/.
+  - RUNBOOK: "aux.db growth", "sr-v4 gate rates", "rl-v1 daily chain".
+  - Tests: tests/test_aux_growth_health.py, tests/test_sr_v4_gate_health.py, tests/test_rl_chain_health.py.
+  - Incident 2026-12-01 (S3 near miss, no impact): an edit script another session left in the shared scratchpad ran
+    on the brain as `goldbot` and aborted before writing anything. The postmortem is
+    docs/incidents/2026-12-01-foreign-scratchpad-script-on-brain.md. The new RUNBOOK rule, "Running a one-off script
+    on the brain": stdin only, from a per-task directory, sha256 checked first; never run a file not written in this
+    task. BACKLOG 290 covers inspecting and removing the older `/opt/goldbot/<stdout>` (dated 2026-11-26).
+  - New health check `checkout_drift` (BLOCK_TAIL 52, in NOTIFY_ON_WARN, never FAIL). It WARNs on tracked changes in
+    the deployed checkout (`git --no-optional-locks status --porcelain --untracked-files=no`), or when HEAD is not the
+    sha goldbot-deploy last recorded as running in state/deploys.jsonl. It uses the same rule as the script's
+    ran_here(). HEAD is not compared after a `failed` record or inside goldbot-deploy's own window, so health_after
+    never reads worse on a deploy. It runs only where deploys.jsonl sits in the state dir of the checkout the code
+    runs from, so it is absent on dev trees and in the golden. Brain on 2026-12-01: clean, HEAD b0d80037 = last
+    deployed. RUNBOOK "Checkout drift". Tests: tests/test_checkout_drift_health.py (temp git repo, index untouched).
+  - MT5 boxes: `checkout_drift:mt5:<name>` (BLOCK_TAIL 53, one line per box). Health had never used ssh to the
+    boxes, and the tunnel key can only forward. So a second brain key, forced in mt5's authorized_keys to
+    `/usr/local/bin/goldbot-drift-report` (`restrict,command=...`), runs a read-only report as mt5. The report is
+    one fixed-format JSON line: shas, a count, a token, no paths. The brain reaches each box only through the
+    `goldbot-drift-<name>` aliases in `/var/lib/goldbot/.ssh/drift.conf`, outside the repo. It refreshes once per
+    box every 10 min and never FAILs. ssh stderr is never shown, because it names the host. No bridge file changes.
+    The check stays absent until installed: RUNBOOK install steps, including `mt5_bootstrap.sh --drift-only`. Tests:
+    tests/test_checkout_drift_mt5.py (the bash report on a temp repo, shellcheck, the brain parser, the ssh argv,
+    caching).
 - vantage-demo history_gap again (2026-11-28..12-01: every 1h/4h specialist close refused, "old holes sum 244 > cap 240"; health WARN `history_gap:vantage-demo`):
   - Root cause: our own two session tables, not the broker. The engine builds 1m bars on `weekend_lane.bar_table` (DEFAULT_SESSIONS, Athens clock) and judged holes on the account's own table (NY+7). In the US/EU DST-gap week (10-26..10-30) Athens drops 22:00-23:02 UTC while NY+7 calls 22:02-23:02 open. The broker traded that hour (the tick record's 10-27 file starts 10-26 22:00:00 UTC), but no bar can exist there, so every gap-week weekday carried a 61-open-minute hole (20:58 + 22:02-23:01) that no fill could ever fill. The four of them (10-26..10-29) passed the 30-day fill floor by 11-28 and summed past the 240-minute old-hole cap. A backfill could not help: every path (live builder, history fill, release) drops those minutes again.
   - Fix (engine/history.py `open_gaps(..., built_on=)`): a minute counts as missing only when the account's table AND the bar table call it open. Every caller passes the bar table (refusal, fill spans, rebase, book backfill, shadow replay). A real hole that both tables call open is still refused (fail closed). The cap was not raised. Without this fix the spring gap (2027-03-14..03-26, 10 weekdays) would have refused for about six weeks.
   - tick_record (health `ticks:vantage-demo`, newest day 11-26): the recorder is running but was starved. The Thanksgiving early closes are pulled again only after the next session opens. On 11-30 the backlog and the 600 s budget let icm-demo and icm-probe (listed first, the same IC Markets feed twice) use about 8 minutes, so vantage-demo got 401 pages: 11-26 written, 11-27 deferred, behind 2. `tick_record` now pulls the account furthest behind first (a stable sort, so a normal night is unchanged).
+- sr-v4 cost inputs now write vantage's own slip cells (data 2026-12-01; rl-v1 variant C and any sr-v4 cost read on vantage need them):
+  - New setting `research.self_retrain_v4.slip_accounts` (default `vantage-demo`). The daily `sr_v4_cost_inputs` job (21:05 / 20:05 UTC) writes `sr_v4_live_slip` rows for the brokers of these enabled accounts, using the same rule as icm. Entry cells come from the broker's own ledger fills when a cell has at least `min_fills_for_slippage`, otherwise the prior. Exit cells follow `DEMO_EXIT_AT_LEVEL`: the larger of the ICM ub95 and the prior. The time leg always uses the prior. No row is invented: a thin cell carries the prior and its true fill count.
+  - Described, never gated: `gated_accounts` and `SR_V4_GATED` are unchanged. `cost_feed_stale` WARNs when a described broker has no row, and FAILs only for a gated broker. Job output gains `described`.
+  - Brain dry read (read-only, 2026-12-01): vantage has 580 entry, 237 stop and 104 target legs. All three entry cells are measured: asia n 220 ($0.094), london 182 ($0.099), newyork 178 ($0.091). Its entry at-quote share is 5.3 %, so entries are its own, not synthetic. Quant C8 count: london:entry n 182 and newyork:entry n 178 over all legs, but 0 and 0 since 2026-11-24, because vantage-demo's last ledger fill was 2026-11-20 13:00 UTC. So these cells are frozen, and only new fills would move them (the entry half only). The per-leg rows read 0.15 (the floor) in every session, the same as icm. Nothing was refused.
+  - Ruling (b) check (read-only): `goldbot-engine@vantage-demo` runs on the brain from `/opt/goldbot` with the default `state` dir, the same `/opt/goldbot/state/aux.db` as icm-probe and the scheduler. aux.db holds sr-v4 v0 rows for both brokers (icm 8, vantage 8, all shadow) and 16 `sr_v4_serving_params` rows, so `rl_serve._live_cost` finds vantage's own v0 first. The `icm` fallback is reachable from the same file. Before this change `sr_v4_live_slip` held icm rows only, so any vantage RL cost read would have been refused as `rl_gate:stale` (`no_slip`), because the slip cell is always the decision broker's own. The first vantage rows land at the first job run after deploy.
+  - Cost: about 15 more rows a day in aux.db. The job's extra time is one more `replay_costs_v2` pass (well under a second). No Actions minutes.
 - **One candidate, one order across sr-v4 base, DP and RL senders** (trading-safety HIGH-1 on #554/#577, signed
   2026-11-30 with follow-ups M2, M3, L1-L4; rl-v1 card section 7; prereg-amendment-2026-12-01-family-one-order.md;
   TRACEABILITY R199). Before this, a DP row was paired only with `<ARM>V4` by id suffix, so on icm-probe (`free`)
