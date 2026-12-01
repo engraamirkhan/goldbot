@@ -639,3 +639,39 @@ def test_health_findings_warns_on_a_register_that_is_not_yaml(tmp_path, monkeypa
     monkeypatch.setattr(fm, "register_path", lambda settings: bad)
     got = hf.check_findings(_hctx(tmp_path))
     assert got.status == "warn" and got.reason.startswith("can't check")
+
+
+def _waiver(**kw: Any) -> dict[str, Any]:
+    base = {"account": "icm-demo", "arm": "BAD", "since": "2026-11-01T00:00:00Z", "until": "2026-12-15T00:00:00Z",
+            "max_net_loss": 15.0, "max_fills_per_day": 3, "max_fills_from": "2026-11-01T00:00:00Z",
+            "ruling": "rd 12-01"}
+    return base | kw
+
+
+def _pnl(rows: list[LearningClose], pnl: float) -> list[LearningClose]:
+    return [r.model_copy(update={"pnl": pnl}) for r in rows]
+
+
+def test_bleeding_arms_waiver_passes_a_waived_arm_and_names_it(tmp_path):
+    # 6 fills spread over separate days so the per-day fill cap is not what is tested here
+    rows = _pnl([close(arm="BAD", r=-0.6, opened=NOW - pd.Timedelta(hours=5 + 24 * i)) for i in range(6)], 0.5)
+    got = run("bleeding_arms", ctx(tmp_path, rows), max_mean_r=-0.25, min_n=5, waivers=[_waiver()])
+    assert got.verdict == "pass" and "BAD@icm-demo -0.60 R n 6 waived to 2026-12-15 (rd 12-01)" in (got.value or "")
+    other = run("bleeding_arms", ctx(tmp_path, rows), max_mean_r=-0.25, min_n=5, waivers=[_waiver(arm="X")])
+    assert other.verdict == "fail"
+
+
+def test_bleeding_arms_waiver_is_void_on_expiry_money_stop_or_too_many_fills_a_day(tmp_path):
+    spread = [close(arm="BAD", r=-0.6, opened=NOW - pd.Timedelta(hours=5 + 24 * i)) for i in range(6)]
+    expired = run("bleeding_arms", ctx(tmp_path, _pnl(spread, 0.5)), max_mean_r=-0.25, min_n=5,
+                  waivers=[_waiver(until=str(NOW))])
+    assert expired.verdict == "fail" and "waiver void: expired" in (expired.value or "")
+    lost = run("bleeding_arms", ctx(tmp_path, _pnl(spread, -2.5)), max_mean_r=-0.25, min_n=5, waivers=[_waiver()])
+    assert lost.verdict == "fail" and "net -15.00" in (lost.value or "")
+    one_day = _pnl([close(arm="BAD", r=-0.6, opened=NOW - pd.Timedelta(hours=5))] * 6, 0.5)
+    busy = run("bleeding_arms", ctx(tmp_path, one_day), max_mean_r=-0.25, min_n=5, waivers=[_waiver()])
+    assert busy.verdict == "fail" and "6 fills on" in (busy.value or "")
+    # fills before max_fills_from do not count toward the per-day cap
+    calm = run("bleeding_arms", ctx(tmp_path, one_day), max_mean_r=-0.25, min_n=5,
+               waivers=[_waiver(max_fills_from=str(NOW))])
+    assert calm.verdict == "pass"

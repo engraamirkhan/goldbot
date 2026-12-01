@@ -245,12 +245,41 @@ def trades_per_day(ctx: FindingsContext, p: PerDayParams) -> CheckResult:
     return CheckResult(verdict="pass", value=value, reason=f"every weekday of {len(days)} inside {p.min}-{p.max} a day")
 
 
+class BleedWaiver(FrozenRecord):
+    """A dated, conditional exemption of one (account, arm) from `bleeding_arms`, recorded from a research-director
+    ruling. It holds only before `until` and only while the arm's net P&L (account currency) on trades opened since
+    `since` stays above `max_net_loss`, and no UTC day from `max_fills_from` has more than `max_fills_per_day`
+    fills. Any breach voids it at once: the arm is judged as if never waived, and the value says why."""
+    account: str
+    arm: str
+    since: UtcTimestamp
+    until: UtcTimestamp
+    max_net_loss: float = Field(..., gt=0)
+    max_fills_per_day: int = Field(..., ge=1)
+    max_fills_from: UtcTimestamp
+    ruling: str = Field(..., min_length=1)
+
+    def void_reason(self, rows: list[Any], now: pd.Timestamp) -> str | None:
+        if now >= self.until:
+            return f"expired {self.until:%Y-%m-%d}"
+        mine = [c for c in rows if c.account == self.account and c.arm_id == self.arm and c.opened_utc >= self.since]
+        net = sum(c.pnl for c in mine if c.pnl is not None)
+        if net <= -self.max_net_loss:
+            return f"net {net:+.2f} since {self.since:%Y-%m-%d} <= -{self.max_net_loss:.2f}"
+        per_day: Counter[str] = Counter(f"{c.opened_utc:%Y-%m-%d}" for c in mine if c.opened_utc >= self.max_fills_from)
+        over = sorted(d for d, k in per_day.items() if k > self.max_fills_per_day)
+        if over:
+            return f"{per_day[over[0]]} fills on {over[0]} > {self.max_fills_per_day}"
+        return None
+
+
 class BleedParams(FrozenRecord):
     max_mean_r: float = Field(..., le=0)
     min_n: int = Field(..., ge=5)
     days: int = Field(14, ge=1, le=90)
     active_days: int = Field(2, ge=1, le=14)
     kinds: list[Kind] = Field(default_factory=_arm_kinds)
+    waivers: list[BleedWaiver] = Field(default_factory=list)
 
 
 @register("bleeding_arms", BleedParams)
@@ -271,16 +300,23 @@ def bleeding_arms(ctx: FindingsContext, p: BleedParams) -> CheckResult:
         last[key] = max(last.get(key, c.opened_utc), c.opened_utc)
         if c.r is not None and not c.censored:
             rs[key].append(c.r)
-    bleeding = []
+    waivers = {(w.account, w.arm): w for w in p.waivers}
+    bleeding, waived = [], []
     for key, vals in sorted(rs.items()):
         mean = sum(vals) / len(vals)
         if len(vals) >= p.min_n and mean < p.max_mean_r and last[key] >= active_from:
-            bleeding.append(f"{key[1]}@{key[0]} {mean:+.2f} R n {len(vals)}")
+            txt = f"{key[1]}@{key[0]} {mean:+.2f} R n {len(vals)}"
+            w = waivers.get(key)
+            void = w.void_reason(rows, ctx.now) if w is not None else None
+            if w is not None and void is None:
+                waived.append(f"{txt} waived to {w.until:%Y-%m-%d} ({w.ruling})")
+            else:
+                bleeding.append(txt + (f" (waiver void: {void})" if void else ""))
     if bleeding:
-        return CheckResult(verdict="fail", value=_clip("; ".join(bleeding)),
+        return CheckResult(verdict="fail", value=_clip("; ".join(bleeding + waived)),
                            reason=f"{len(bleeding)} arm(s) below {p.max_mean_r:+.2f} R on n >= {p.min_n} still trading")
-    return CheckResult(verdict="pass", value=f"{len(rs)} arm(s) read",
-                       reason=f"no arm below {p.max_mean_r:+.2f} R on n >= {p.min_n} still trading")
+    return CheckResult(verdict="pass", value=_clip("; ".join([f"{len(rs)} arm(s) read", *waived])),
+                       reason=f"no unwaived arm below {p.max_mean_r:+.2f} R on n >= {p.min_n} still trading")
 
 
 class FilledParams(FrozenRecord):

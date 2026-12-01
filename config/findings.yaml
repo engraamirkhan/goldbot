@@ -73,7 +73,22 @@ findings:
     severity: high
     due: 2026-11-27
     source: audit 2026-11-20 summary 4, performance s.6 bleeding arms; finance R5
-    check: {fn: bleeding_arms, params: {max_mean_r: -0.25, min_n: 30, days: 14, active_days: 2}}
+    # research-director ruling 2026-12-01 (RBR15 vs its random twin RBRC15 on r2 replay labels: -0.135 R, day-
+    # clustered CI [-0.51, +0.21], not distinguishable from random; fill net positive; 23/24 of the 11-30 fills
+    # before the sr-v4 gate went live). Conditional waiver to 2026-12-15, void at once when the net since 11-24
+    # reaches the cohort's own per-arm cap or > 3 fills a UTC day from 12-01; also void (research-director moves
+    # RBR15 to replay_only) if the sr-v4 harm watch still cannot score on 2026-12-08. Never renewed without a new reason.
+    check:
+      fn: bleeding_arms
+      params:
+        max_mean_r: -0.25
+        min_n: 30
+        days: 14
+        active_days: 2
+        waivers:
+          - {account: icm-probe, arm: RBR15, since: "2026-11-24T00:00:00Z", until: "2026-12-15T00:00:00Z",
+             max_net_loss: 15.0, max_fills_per_day: 3, max_fills_from: "2026-12-01T00:00:00Z",
+             ruling: "research-director 2026-12-01, RBR15 = random twin"}
 
   - id: P5-COST-MODEL
     title: The engine's per-trade cost estimate recalibrated to realised costs (2.8x over since 9 Nov)
