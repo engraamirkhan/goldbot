@@ -239,10 +239,9 @@ checkout_only() {  # MT5 box, no bridge file changed: move the checkout, restart
   # checkout rather than the bridge's running commit is exact: every checkout move without a bridge restart changed no bridge file, so a running bridge's files always equal
   # the checkout's (ADR 0094; the root-run probe returns one token, never the /health body with the commit).
   local out rc=0
-  if ! g checkout -q --detach "$TARGET"; then
-    restore_checkout "the checkout of the target failed"
-    FULL_NOTE="checkout failed, full deploy; "
-    return 1
+  if ! g checkout -q --detach "$TARGET"; then   # ADR 0117: refused; the full deploy's identical checkout would run
+    restore_checkout "the checkout of the target failed"   # only after every unit is stopped, and repair nothing
+    refuse "no bridge file changed, but the checkout of the target failed (git status as $OWNER in $ROOT); previous checkout kept, nothing restarted"
   fi
   out=$(bridge_start_check) || rc=$?
   if [ "$rc" = 0 ]; then
@@ -1374,6 +1373,14 @@ main() {
       exit "$DEFERRED_EXIT"
     fi
     [ "$NOW" != 1 ] || ! market_hours || FULL_NOTE+="bridges restarted in market hours (--now); "
+    # ADR 0117 hardening: the switch's checkout must not fail after every bridge is stopped: the target commit is
+    # here and no tracked file is changed (staged or not); refused while every unit still runs
+    if ! g cat-file -e "$TARGET^{commit}" 2> /dev/null; then
+      refuse "${FULL_NOTE}the target commit is not in the checkout's object store; nothing stopped"
+    fi
+    if ! g diff --quiet HEAD || ! g diff --cached --quiet; then
+      refuse "${FULL_NOTE}the checkout has tracked changes (git status as $OWNER in $ROOT); nothing stopped"
+    fi
   fi
   BASELINE=0
   if [ "$ROLE" = brain ]; then

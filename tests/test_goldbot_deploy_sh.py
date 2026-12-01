@@ -1620,6 +1620,57 @@ def test_the_rollback_exception_is_kept_in_checkout_only():
     assert '[ "$MODE" = rollback ]' in body and "a rollback" in body
 
 
+@pytest.mark.parametrize("mode", ["rollback", "deploy"])
+def test_checkout_only_with_an_unrunnable_check_falls_through_for_a_rollback_and_refuses_a_deploy(mode):
+    """ADR 0117 exception 1, called directly (main never calls checkout_only for a rollback today)."""
+    assert BASH is not None
+    script = (f'source "{SCRIPT}"; set +e; MODE={mode}; CUR={"a" * 40}; TARGET={"b" * 40}; FULL_NOTE=""\n'
+              'g() { return 0; }                                 # checkout ok; no dependency change; the check exists\n'
+              'bridge_start_check() { printf boom; return 1; }   # the target crashes\n'
+              'restore_checkout() { echo restored; }\n'
+              'refuse() { echo "REFUSED $*"; exit 1; }\n'
+              'log() { echo "LOG $*"; }\n'
+              'checkout_only; echo "rc=$? note=$FULL_NOTE"\n')
+    out = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60).stdout.splitlines()
+    assert out[0] == "restored", out
+    if mode == "rollback":
+        assert out[1:] == ["rc=1 note=start check could not run (exit 1), full deploy: a rollback; "], out
+    else:
+        assert out[1:] == ["REFUSED no bridge file changed, but the target's start check could not run (exit 1: boom); "
+                           "previous checkout kept, nothing restarted"], out
+
+
+def test_a_failed_checkout_of_the_target_refuses_and_restarts_nothing(tmp_path):
+    """Trading-safety ruling 2026-12-01 (ADR 0117): no fall-through, since the full deploy's switch_to runs the identical
+    checkout, only after stopping every unit, and repairs nothing. Here a dirty tracked file the target changes."""
+    box = _mt5_box(tmp_path, answer_after=1, running="c2")         # Saturday: a full deploy would be allowed
+    c3 = _ahead(box, {".gitignore": "config/settings.local.yaml\nstate/\nlogs/\n"}, "ignore logs")
+    (box.root / ".gitignore").write_text("local edit\n")
+    p = box.run(c3)
+    assert p.returncode == 1, (p.stdout + p.stderr, box.records(), box.actions())
+    rec = box.records()[-1]
+    assert rec["result"] == "refused", rec
+    assert "no bridge file changed, but the checkout of the target failed (git status as mt5 in " in rec["detail"], rec
+    assert "previous checkout kept, nothing restarted" in rec["detail"] and "full deploy" not in rec["detail"], rec
+    assert box.head() == box.c2 and box.actions() == [] and _lines(box, "start_check.log") == []
+
+
+@pytest.mark.parametrize("dirty", ["unstaged", "staged"])
+def test_a_bridge_deploy_with_tracked_changes_in_the_checkout_refuses_before_stopping_anything(tmp_path, dirty):
+    """Trading-safety hardening (ADR 0117): the bridge-files-changed full path checks the target commit and a clean
+    tracked tree before stop_all; a switch that would fail is refused while every unit still runs."""
+    box = _mt5_box(tmp_path, answer_after=1)                       # runs c1; c2 changes goldbot/config.py
+    f = box.root / "goldbot" / "db" / "migrations.py"              # a tracked file c2 also changes
+    f.write_text(f.read_text() + "# local edit\n")
+    if dirty == "staged":
+        _git(box.root, "add", "goldbot/db/migrations.py")
+    p = box.run(box.c2)
+    assert p.returncode == 1, (p.stdout + p.stderr, box.records(), box.actions())
+    rec = box.records()[-1]
+    assert rec["result"] == "refused" and "tracked changes" in rec["detail"] and "nothing stopped" in rec["detail"], rec
+    assert box.head() == box.c1 and box.actions() == []
+
+
 def test_a_bridge_change_in_market_hours_is_refused_unless_now(tmp_path):
     box = _mt5_box(tmp_path, answer_after=1, at=WEDNESDAY_NOON)
     p = box.run(box.c2)                                                       # c2 changes goldbot/config.py
