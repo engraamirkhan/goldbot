@@ -469,12 +469,15 @@ def test_dp_row_without_base_still_refused():
                           base_specs={BASE: tl._spec(BASE)})
 
 
-def test_rbr15rl_is_registered_on_the_three_demo_learners_with_rl_policy_null():
+def test_rbr15rl_is_registered_on_icm_probe_only_with_rl_policy_null():
+    """R201: RBR15RL is on icm-probe only. icm-demo waits on an amendment of "no arm on two enabled accounts" and
+    vantage-demo on one of N-1a "gold learning arms run on ICM" (the M3 ruling allows the row there; it does not
+    require it). rl_policy is null everywhere."""
     accs = acc_mod.load_accounts(logins=False)
-    for aid in ("icm-probe", "icm-demo", "vantage-demo"):
-        assert "RBR15RL" in accs[aid].exploration.arms and accs[aid].rl_policy is None, aid
-        cfg = exploration.config_for(accs[aid])
-        assert cfg is not None and "RBR15RL" in {a.arm_id for a in cfg.arms}, aid
+    assert all(a.rl_policy is None for a in accs.values())
+    assert [aid for aid, a in accs.items() if "RBR15RL" in a.exploration.arms] == ["icm-probe"]
+    cfg = exploration.config_for(accs["icm-probe"])
+    assert cfg is not None and "RBR15RL" in {a.arm_id for a in cfg.arms}
 
 
 # ================================================================================ quant HIGH 1: cost(x)
