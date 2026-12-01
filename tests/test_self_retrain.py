@@ -1096,3 +1096,47 @@ def test_shared_control_rows_on_two_accounts_of_a_broker_count_once():
     both = sr.control_rows(pd.concat([f, twin], ignore_index=True), "A0", named={"A0": "CTRL"}, since=since)
     assert len(both) == len(one) == 60
     assert sorted(both["r"]) == sorted(one["r"])
+
+
+def test_vantage_pairs_of_the_cohort_are_counted_never_judged(monkeypatch, tmp_path):
+    """prereg-amendment-2026-12-01-vantage-learning-cohort.md section 5 (quant C7, decided pre-data): while the vantage
+    cohort or rl-v1 C runs, sr-v2 reports the vantage pairs of rl_update.ARMS["vantage"] with counts only and never
+    judges them: they book no K and cannot become ACTIVE. The same arm on icm is judged as before."""
+    from goldbot.ops.jobs import self_retrain
+    from goldbot.research.rl_update import ARMS
+    seven = frozenset(ARMS["vantage"])
+    cohort = SimpleNamespace(arms=("RBR15", "S1A"))
+    vantage = SimpleNamespace(account_id="vantage-demo", broker="vantage", symbol="XAUUSD+", rl_policy=None,
+                              exploration=SimpleNamespace(enabled=True, cohort=cohort))
+    serving_c = SimpleNamespace(account_id="vantage-demo", broker="vantage", rl_policy=SimpleNamespace(variant="C"),
+                                exploration=SimpleNamespace(enabled=True, cohort=None))
+    icm = _account("icm-probe", "icm")
+    assert sr.count_only_arms([icm, vantage]) == {"vantage": seven}
+    assert sr.count_only_arms([icm, serving_c]) == {"vantage": seven}
+    assert sr.count_only_arms([icm, _account("vantage-demo", "vantage")]) == {}
+    # the read: counts only, flagged
+    f = _frame(np.random.default_rng(5), arms=1, days=30, per_day=12, ctrl_per_day=12)
+    f.loc[f["arm_id"] == "A0", "arm_id"] = "RBR15"
+    got = sr.read_arms(f, named_controls={"RBR15": "CTRL"}, rules={}, cutoff=START + pd.Timedelta(days=31),
+                       boot=200, count_only={"RBR15"})
+    assert got["RBR15"]["count_only"] is True and "_oos" not in got["RBR15"]
+    assert set(got["RBR15"]["metrics"]) <= set(sr.COUNT_KEYS)
+    # the gate: a passing vantage read flagged count-only is never judged; the icm one is
+    flagged = _passing_read("vantage", 0.001, count_only=True)
+    flagged["arms"] = {"RBR15": flagged["arms"].pop("A")}
+    plain = _passing_read("icm", 0.001)
+    plain["arms"] = {"RBR15": plain["arms"].pop("A")}
+    assert sr.judged_pairs([flagged, plain]) == [("icm", "RBR15")]
+    d = sr.decide([flagged, plain], serve=True)
+    assert d[("vantage", "RBR15")]["judged"] is False and d[("vantage", "RBR15")]["status"] == "shadow"
+    assert "never judged" in d[("vantage", "RBR15")]["reason"] and d[("icm", "RBR15")]["judged"] is True
+    # the job hands each broker its count-only arms
+    seen: dict[str, Any] = {}
+
+    def spy(db: Database, **kw: Any) -> Any:
+        seen[kw["broker"]] = frozenset(kw.get("count_only", ()))
+        return {"broker": kw["broker"], "counts": {}, "arms": {}, "active": {}}
+    monkeypatch.setattr(sr, "compute_broker", spy)
+    slot = pd.Timestamp("2026-12-06 15:00", tz="UTC")
+    self_retrain(_ctx(tmp_path, _Trials(), clock=lambda: slot, accounts=[icm, vantage]), slot)
+    assert seen == {"icm": frozenset(), "vantage": seven}
