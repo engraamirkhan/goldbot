@@ -725,13 +725,25 @@ def manifest_key(fold: Fold) -> str:
 
 
 def record_heads(design: Design, *, encoder_sha256: str, pca_sha256: str, booked: Mapping[str, Mapping[str, Any]],
-                 registry: Mapping[str, Any], data_root: Path | str, data_version: str, root: Path | str,
-                 results: Mapping[str, Any] | None = None,
+                 registry: Mapping[str, Any], v4: Mapping[str, Any], data_root: Path | str, data_version: str,
+                 root: Path | str, results: Mapping[str, Any] | None = None,
                  repo: Path | str = RM.ROOT) -> tuple[DpHeadsArtifact, RM.RunManifest]:
     """Write the fold's training design under `data_root` (content-addressed parquet) and fit and record the heads
     through `build`, so `run_manifest.rebuild` reproduces the bytes. Refused, before anything is written, without both
-    K rows booked, for a cross-fit seed other than 0, or on a fold (v0 included) whose c_f < 1."""
+    K rows booked, for a cross-fit seed other than 0, or on a fold (v0 included) whose c_f < 1.
+
+    `v4` = {"orders": {arm: the sr-v4 column order its offsets were fit with}, "report_sha256": the sha256 of the
+    sr-v4 parity report the orders came from}: recorded in the manifest results (`v4_orders`, `v4_report_sha256`) so
+    the control each fold was fitted against can be audited. Audit only: not a build setting, so a rebuild is
+    unaffected."""
     refs = k_refs(booked)                         # K first (card §10): nothing is written without both rows
+    orders = {str(a): [str(c) for c in o] for a, o in dict(v4.get("orders") or {}).items()}
+    missing = sorted(set(design.train["arm"].astype(str)) - set(orders))
+    if missing:
+        raise ValueError(f"dp-v1 fold {design.fold}: no recorded sr-v4 order for {missing}")
+    sha = str(v4.get("report_sha256") or "")
+    if len(sha) != 64 or any(ch not in "0123456789abcdef" for ch in sha):
+        raise ValueError(f"dp-v1 fold {design.fold}: the sr-v4 report sha256 {sha!r} is not a sha256 hex digest")
     if design.seed != 0:
         raise ValueError(f"dp-v1: a cross-fit seed {design.seed} design is a robustness refit (erratum F2): never "
                          "recorded")
@@ -753,7 +765,7 @@ def record_heads(design: Design, *, encoder_sha256: str, pca_sha256: str, booked
     end = pd.Timestamp(train["decision_utc"].max())
     res = {**dict(results or {}), "registry": dict(registry), "clip_audit": clip_audit(train["gross"]),
            "n_eff": ne, "design_effect": deff, "riley_columns": riley_columns(ne), "c_f": c,
-           "no_views": design.no_views}
+           "no_views": design.no_views, "v4_orders": orders, "v4_report_sha256": sha}
     raw, m = RM.fit_and_record(BUILDER, model=MODEL, family=FAMILY, data_version=data_version, data_root=data_root,
                                data_files=[f.name], settings=_settings(design.fold, encoder_sha256, pca_sha256, refs, c),
                                manifest_key=key, served="seed0", seeds=MQ.seed_list(key, 1), train_end=end,
