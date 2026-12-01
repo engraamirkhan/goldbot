@@ -53,12 +53,22 @@ restart. v0 is never demoted and `self_retrain_models` is never written: v0 keep
 State: one append-only row per entered day in `sr_v4_harm_days` (the martingale state after the day's last row, and
 the max log M over its rows), the day row and any suspension written in ONE transaction, so a restart resumes from
 the last row and never counts a row twice. H-child is not built here: only v0 serves in Phase B.
+
+Re-record (quant F2 condition 2, prereg rev 9 implementation note 2): `rerecord` enters ONE already recorded session
+day again through `advance`'s own day entry (`_enter`) on the current reader, once per day and only with a reason. It
+is refused unless the day is the latest recorded day of (account, arm, model), the state stored before it is the
+state the old row was entered from, the old row neither fired nor was out of the envelope, and the day is ready under
+the current reader. Everything stays append-only: the new row goes to `sr_v4_harm_days_rerecorded`, the audit (reason,
+old row, new row, time) to `sr_v4_harm_supersede`, both in one transaction, and every reader reads the view
+`sr_v4_harm_days_current` (a superseded row hidden, its re-record shown once). Nothing is updated or deleted. Run by
+`python -m goldbot.research.sr_v4_harm rerecord ...` under the job's own lock (a one-off, quant-signed tool).
 """
 from __future__ import annotations
 
 import json
 import logging
 import math
+import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -90,6 +100,10 @@ UNRESOLVED_TIMEOUT_DAYS = 3           # code review M1: unlabelled this many ses
 COST_MODEL = "cost_model"             # quant r2 F3: the gate's stale reason when its DecisionCost priors are not the fit's
 VOID_TIMEOUT = "unresolved_timeout"
 
+DAYS_TABLE = "sr_v4_harm_days"
+RERECORDED = "sr_v4_harm_days_rerecorded"
+SUPERSEDE = "sr_v4_harm_supersede"
+CURRENT = "sr_v4_harm_days_current"           # what every reader reads: superseded rows out, their re-records in
 DAYS_DDL = """CREATE TABLE IF NOT EXISTS sr_v4_harm_days (
        account TEXT NOT NULL,
        arm TEXT NOT NULL,
@@ -118,6 +132,23 @@ DAYS_DDL = """CREATE TABLE IF NOT EXISTS sr_v4_harm_days (
        written_ns INTEGER NOT NULL,
        PRIMARY KEY (account, arm, model_version, session_day)
    ) STRICT"""
+RERECORDED_DDL = DAYS_DDL.replace(DAYS_TABLE, RERECORDED, 1)
+SUPERSEDE_DDL = """CREATE TABLE IF NOT EXISTS sr_v4_harm_supersede (
+       account TEXT NOT NULL,
+       arm TEXT NOT NULL,
+       model_version TEXT NOT NULL,
+       session_day TEXT NOT NULL,
+       reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+       old_row TEXT NOT NULL CHECK (json_valid(old_row)),
+       new_row TEXT NOT NULL CHECK (json_valid(new_row)),
+       written_ns INTEGER NOT NULL,
+       PRIMARY KEY (account, arm, model_version, session_day)
+   ) STRICT"""
+_KEY = ("x.account = s.account AND x.arm = s.arm AND x.model_version = s.model_version "
+        "AND x.session_day = s.session_day")
+CURRENT_DDL = (f"CREATE VIEW IF NOT EXISTS {CURRENT} AS "
+               f"SELECT x.* FROM {DAYS_TABLE} x WHERE NOT EXISTS (SELECT 1 FROM {SUPERSEDE} s WHERE {_KEY}) "
+               f"UNION ALL SELECT x.* FROM {RERECORDED} x WHERE EXISTS (SELECT 1 FROM {SUPERSEDE} s WHERE {_KEY})")
 ENVELOPE_DDL = """CREATE TABLE IF NOT EXISTS harm_watch_out_of_envelope (
        account TEXT NOT NULL,
        arm TEXT NOT NULL,
@@ -130,7 +161,11 @@ ENVELOPE_DDL = """CREATE TABLE IF NOT EXISTS harm_watch_out_of_envelope (
    ) STRICT"""
 APPEND_ONLY = tuple(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
                         BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"""
-                    for t in ("sr_v4_harm_days", "harm_watch_out_of_envelope") for op in ("UPDATE", "DELETE"))
+                    for t in (DAYS_TABLE, "harm_watch_out_of_envelope", RERECORDED, SUPERSEDE)
+                    for op in ("UPDATE", "DELETE"))
+DAY_COLS = ("account", "arm", "model_version", "session_day", "t", "n", "n_rows", "d_sum", "lam_last", "log_m",
+            "max_log_m", "sum_xi", "sum_sq", "mu", "sigma2", "n_recomputed", "n_no_vector", "n_excluded", "n_stale",
+            "n_no_cost", "n_timeout", "rate20", "out_of_envelope", "fired", "written_ns")
 
 
 # ---------------------------------------------------------------------------------------------- the e-process
@@ -330,28 +365,42 @@ def ensure_tables(db: Database) -> None:
     with db.write() as conn:
         conn.execute(DAYS_DDL)
         conn.execute(ENVELOPE_DDL)
+        conn.execute(RERECORDED_DDL)
+        conn.execute(SUPERSEDE_DDL)
+        conn.execute(CURRENT_DDL)
         for s in APPEND_ONLY:
             conn.execute(s)
 
 
-def load_state(db: Database, account: str, arm: str, model_version: str) -> State:
-    """The state after the last entered day (a fresh State when none): a restart resumes exactly here."""
+def load_state(db: Database, account: str, arm: str, model_version: str, *, before: str | None = None) -> State:
+    """The state after the last entered day (a fresh State when none), on the current reader: a restart resumes
+    exactly here. `before`: the state stored before that session day instead."""
     with db.connection() as conn:
-        r = conn.execute("SELECT t, log_m, sum_xi, sum_sq, mu, sigma2, fired, session_day "
-                         "FROM sr_v4_harm_days WHERE account = ? AND arm = ? AND model_version = ? "
-                         "ORDER BY session_day DESC LIMIT 1", (account, arm, model_version)).fetchone()
+        r = conn.execute(f"SELECT t, log_m, sum_xi, sum_sq, mu, sigma2, fired, session_day FROM {CURRENT} "
+                         "WHERE account = ? AND arm = ? AND model_version = ? AND (? IS NULL OR session_day < ?) "
+                         "ORDER BY session_day DESC LIMIT 1", (account, arm, model_version, before, before)).fetchone()
     if r is None:
         return State()
     return State(t=int(r[0]), log_m=float(r[1]), sum_xi=float(r[2]), sum_sq=float(r[3]), mu=float(r[4]),
                  sigma2=float(r[5]), fired=bool(r[6]), last_day=str(r[7]))
 
 
-def _recent(db: Database, account: str, arm: str, model_version: str) -> tuple[list[int], bool]:
-    """The n_rows of the last ENVELOPE_DAYS - 1 entered days (oldest first) and whether the last one was in breach."""
+def day_rows(db: Database, account: str, arm: str, model_version: str) -> list[dict[str, Any]]:
+    """Every entered day of (account, arm, model) as the readers see it (`sr_v4_harm_days_current`), oldest first."""
     with db.connection() as conn:
-        got = conn.execute("SELECT n_rows, out_of_envelope FROM sr_v4_harm_days WHERE account = ? AND arm = ? AND "
-                           "model_version = ? ORDER BY session_day DESC LIMIT ?",
-                           (account, arm, model_version, ENVELOPE_DAYS - 1)).fetchall()
+        got = conn.execute(f"SELECT {', '.join(DAY_COLS)} FROM {CURRENT} WHERE account = ? AND arm = ? AND "
+                           "model_version = ? ORDER BY session_day", (account, arm, model_version)).fetchall()
+    return [dict(zip(DAY_COLS, r, strict=True)) for r in got]
+
+
+def _recent(db: Database, account: str, arm: str, model_version: str,
+            before: str | None = None) -> tuple[list[int], bool]:
+    """The n_rows of the last ENVELOPE_DAYS - 1 entered days (oldest first) and whether the last one was in breach
+    (`before`: of the days before that session day)."""
+    with db.connection() as conn:
+        got = conn.execute(f"SELECT n_rows, out_of_envelope FROM {CURRENT} WHERE account = ? AND arm = ? AND "
+                           "model_version = ? AND (? IS NULL OR session_day < ?) ORDER BY session_day DESC LIMIT ?",
+                           (account, arm, model_version, before, before, ENVELOPE_DAYS - 1)).fetchall()
     return [int(r[0]) for r in reversed(got)], bool(got and got[0][1])
 
 
@@ -379,35 +428,14 @@ def advance(db: Database, rows: Sequence[Row], *, account: str, arm: str, model_
     ready = ready_days(rows, after=st.last_day, before=today)
     entered, breaches = [], []
     for day in ready.days:
-        was = st.fired
-        lam, peak, trig = 0.0, st.log_m, None
-        for dec, cid, d in day.rows:
-            st, lam = step(st, d)
-            peak = max(peak, st.log_m)
-            if st.fired and not was and trig is None:
-                trig = json.dumps({"session_day": day.session_day, "candidate_id": cid, "decision_ns": dec,
-                                   "t": st.t, "M": st.m, "alpha": ALPHA, "fire": FIRE}, sort_keys=True)
-        st = replace(st, last_day=day.session_day)
-        window = (window + [day.n_rows])[-ENVELOPE_DAYS:]
-        rate = float(np.mean(window))
-        out = rate > ENVELOPE_RATE
-        opens = out and not breach
-        breach = out
+        e = _enter(st, day, window, breach, account=account, arm=arm, model_version=model_version)
+        st, window, breach, rate, opens = e.state, e.window, e.out, e.rate, e.opens
         with db.write() as conn:
-            conn.execute("INSERT INTO sr_v4_harm_days (account, arm, model_version, session_day, t, n, n_rows, d_sum, "
-                         "lam_last, log_m, max_log_m, sum_xi, sum_sq, mu, sigma2, n_recomputed, n_no_vector, "
-                         "n_excluded, n_stale, n_no_cost, n_timeout, rate20, out_of_envelope, fired, written_ns) "
-                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                         (account, arm, model_version, day.session_day, st.t, day.n, day.n_rows, day.d_sum, lam,
-                          st.log_m, peak, st.sum_xi, st.sum_sq, st.mu, st.sigma2, day.n_recomputed, day.n_no_vector,
-                          day.n_excluded, day.n_stale, day.n_no_cost, day.n_timeout, rate, int(out), int(st.fired),
-                          now_ns()))
+            _insert_day(conn, DAYS_TABLE, e.row)
             if opens:
-                conn.execute("INSERT INTO harm_watch_out_of_envelope (account, arm, model_version, session_day, "
-                             "mean_rate, window_days, written_ns) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                             (account, arm, model_version, day.session_day, rate, len(window), now_ns()))
-        if trig is not None:
-            I.suspend(db, account=account, arm=arm, model_version=model_version, reason=REASON, trigger=trig)
+                _insert_envelope(conn, e)
+        if e.trig is not None:
+            I.suspend(db, account=account, arm=arm, model_version=model_version, reason=REASON, trigger=e.trig)
         entered.append(day.session_day)
         if opens:
             breaches.append(day.session_day)
@@ -424,6 +452,121 @@ def advance(db: Database, rows: Sequence[Row], *, account: str, arm: str, model_
             "n_timeout": sum(d.n_timeout for d in ready.days),
             "out_of_envelope": breach, "breach_opened": breaches,
             "suspended": suspended(db, account, arm)}
+
+
+@dataclass(frozen=True)
+class Entered:
+    """One day entered on a state: the state after it, its day row (DAY_COLS order), the envelope window, rate and
+    breach after it, whether it opens a breach episode, and the suspension trigger when it fired."""
+    state: State
+    row: tuple[Any, ...]
+    window: list[int]
+    rate: float
+    out: bool
+    opens: bool
+    trig: str | None
+
+
+def _enter(st: State, day: Day, window: list[int], breach: bool, *, account: str, arm: str,
+           model_version: str) -> Entered:
+    """`advance`'s and `rerecord`'s one day entry: one step per row in order, the in-day max, the firing trigger,
+    the envelope rate over the trailing entered days."""
+    was = st.fired
+    lam, peak, trig = 0.0, st.log_m, None
+    for dec, cid, d in day.rows:
+        st, lam = step(st, d)
+        peak = max(peak, st.log_m)
+        if st.fired and not was and trig is None:
+            trig = json.dumps({"session_day": day.session_day, "candidate_id": cid, "decision_ns": dec,
+                               "t": st.t, "M": st.m, "alpha": ALPHA, "fire": FIRE}, sort_keys=True)
+    st = replace(st, last_day=day.session_day)
+    window = (window + [day.n_rows])[-ENVELOPE_DAYS:]
+    rate = float(np.mean(window))
+    out = rate > ENVELOPE_RATE
+    row = (account, arm, model_version, day.session_day, st.t, day.n, day.n_rows, day.d_sum, lam, st.log_m, peak,
+           st.sum_xi, st.sum_sq, st.mu, st.sigma2, day.n_recomputed, day.n_no_vector, day.n_excluded, day.n_stale,
+           day.n_no_cost, day.n_timeout, rate, int(out), int(st.fired), now_ns())
+    return Entered(state=st, row=row, window=window, rate=rate, out=out, opens=out and not breach, trig=trig)
+
+
+def _insert_day(conn: Any, table: str, row: Sequence[Any]) -> None:
+    conn.execute(f"INSERT INTO {table} ({', '.join(DAY_COLS)}) VALUES ({', '.join('?' * len(DAY_COLS))})", tuple(row))
+
+
+def _insert_envelope(conn: Any, e: Entered) -> None:
+    account, arm, model_version, day = e.row[:4]
+    conn.execute("INSERT INTO harm_watch_out_of_envelope (account, arm, model_version, session_day, mean_rate, "
+                 "window_days, written_ns) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                 (account, arm, model_version, day, e.rate, len(e.window), now_ns()))
+
+
+class RerecordRefused(ValueError):
+    """A re-record that does not meet every condition (`rerecord`): nothing is written."""
+
+
+_STATE_COLS = ("t", "log_m", "sum_xi", "sum_sq", "mu", "sigma2")
+
+
+def rerecord(db: Database, *, account: str, arm: str, model_version: str, day: str, reason: str, today: str,
+             offline: KeepOf | None = None) -> dict[str, Any]:
+    """Enter the recorded session day `day` of (account, arm, model_version) once more on the current reader
+    (`read_rows` with `offline`, the job's own scorer) through `advance`'s day entry (`_enter`). Quant F2 condition 2:
+    "a one-off, audited re-record of a single session day through the harm job's own code path".
+
+    Refused (`RerecordRefused`, nothing written) unless: a reason is given; the model is v0 of the arm; the day is
+    recorded and is the LATEST recorded day of the triple; it was never re-recorded (once per day); the state stored
+    before it (`load_state(before=day)`; the starting state M = 1, sigma2 = 1, t = 0 when none) is the state the old
+    row was entered from (t_old - n_old = t_before, and the whole state equal when the old row stepped nothing); the
+    old row neither fired (a suspension is never undone) nor was out of the envelope; the day is ready under the
+    current reader. Writes in ONE transaction the new row to `sr_v4_harm_days_rerecorded` and the audit row (reason,
+    old row, new row, time) to `sr_v4_harm_supersede`, plus an envelope row if the new row opens a breach; a firing
+    then suspends as `advance` does. Append-only: nothing is updated or deleted; `sr_v4_harm_days_current` shows the
+    new row once."""
+    if not reason or not reason.strip():
+        raise RerecordRefused("a re-record needs a reason")
+    ensure_tables(db)
+    v = v0_version(db, arm=arm)
+    if v is None or v[0] != model_version:
+        raise RerecordRefused(f"{model_version} is not v0 of {arm} ({v[0] if v else None})")
+    days = day_rows(db, account, arm, model_version)
+    old = next((r for r in days if r["session_day"] == day), None)
+    if old is None:
+        raise RerecordRefused(f"{day} is not recorded for {account}/{arm}/{model_version}")
+    if days[-1]["session_day"] != day:
+        raise RerecordRefused(f"{day} is not the latest recorded day ({days[-1]['session_day']})")
+    with db.connection() as conn:
+        if conn.execute(f"SELECT 1 FROM {SUPERSEDE} WHERE account = ? AND arm = ? AND model_version = ? AND "
+                        "session_day = ?", (account, arm, model_version, day)).fetchone() is not None:
+            raise RerecordRefused(f"{day} was already re-recorded (once per day)")
+    before = load_state(db, account, arm, model_version, before=day)
+    if int(old["t"]) - int(old["n"]) != before.t or (
+            int(old["n"]) == 0 and tuple(float(old[c]) for c in _STATE_COLS)
+            != tuple(float(getattr(before, c)) for c in _STATE_COLS)):
+        raise RerecordRefused(f"the old row of {day} was not entered from the state stored before it")
+    if old["fired"] or old["out_of_envelope"]:
+        raise RerecordRefused(f"the old row of {day} fired or was out of the envelope: not re-recordable")
+    rows = read_rows(db, account=account, arm=arm, model_version=model_version, activation_ns=v[1], offline=offline)
+    ready = ready_days(rows, after=before.last_day, before=today)
+    if not ready.days or ready.days[0].session_day != day:
+        raise RerecordRefused(f"{day} is not ready under the current reader (waiting {ready.waiting})")
+    window, breach = _recent(db, account, arm, model_version, before=day)
+    e = _enter(before, ready.days[0], window, breach, account=account, arm=arm, model_version=model_version)
+    new = dict(zip(DAY_COLS, e.row, strict=True))
+    with db.write() as conn:
+        _insert_day(conn, RERECORDED, e.row)
+        conn.execute(f"INSERT INTO {SUPERSEDE} (account, arm, model_version, session_day, reason, old_row, new_row, "
+                     "written_ns) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                     (account, arm, model_version, day, reason.strip(), json.dumps(old, sort_keys=True),
+                      json.dumps(new, sort_keys=True), now_ns()))
+        if e.opens:
+            _insert_envelope(conn, e)
+    if e.trig is not None:
+        from goldbot.engine import sr_v4_inputs as I
+        I.suspend(db, account=account, arm=arm, model_version=model_version, reason=REASON, trigger=e.trig)
+    log.warning("sr-v4 harm watch %s/%s/%s: %s re-recorded (%s): t %s -> %s, M %.4g", account, arm, model_version,
+                day, reason.strip(), old["t"], e.state.t, e.state.m)
+    return {"account": account, "arm": arm, "model_version": model_version, "session_day": day,
+            "old": old, "new": new, "M": e.state.m, "fired": e.state.fired}
 
 
 # ---------------------------------------------------------------------------------------------- reading the candidates
@@ -602,6 +745,7 @@ class OfflineScorer:
             from goldbot.research import self_retrain as sr
             f = json.loads(feats) if isinstance(feats, str) else dict(feats)
             val = float(self.model.model.margin_row(sr.design_row(f, int(rec["side"]))))
+            # a known-version vector whose margin is non-finite is no vector: it never falls through to the score
             return val if math.isfinite(val) else None
         return ghat_of_score(rec.get("score"))
 
@@ -749,7 +893,54 @@ def clopper_pearson_upper(k: int, n: int, level: float = 0.95) -> float:
     return 1.0 if k >= n else float(beta.ppf(1.0 - (1.0 - level) / 2.0, k + 1, n - k))
 
 
-__all__ = ["COST_MODEL", "OfflineScorer", "UNRESOLVED_TIMEOUT_DAYS", "VOID_TIMEOUT", "session_days_between", "timed_out",
+__all__ = ["COST_MODEL", "CURRENT", "DAY_COLS", "DAYS_TABLE", "Entered", "RerecordRefused", "day_rows", "main",
+           "rerecord", "OfflineScorer", "UNRESOLVED_TIMEOUT_DAYS", "VOID_TIMEOUT", "session_days_between", "timed_out",
            "ACCOUNT", "ALPHA", "ARM", "CLIP_R", "Day", "ENVELOPE_DAYS", "ENVELOPE_RATE", "FIRE", "FIRE_THRESHOLD", "LAMBDA_CAP", "Ready", "Row", "State", "advance",
            "d_value", "ensure_tables", "ghat_of_score", "lam_of", "load_state", "psi_e", "read_rows", "ready_days", "recorded_keep",
            "run", "run_paths", "run_rows", "simulate", "synthetic_d", "clopper_pearson_upper", "step", "suspended", "v0_version"]
+
+
+# ---------------------------------------------------------------------------------------------- CLI (re-record)
+def main(argv: Sequence[str] | None = None) -> int:
+    """`python -m goldbot.research.sr_v4_harm rerecord --account A --arm ARM --model M --day YYYY-MM-DD --reason TEXT`:
+    `rerecord` with the job's own offline scorer (`jobs.sr_v4_harm_rerecord`), under the job's lock (refused while
+    the scheduler or a run-job holds it). Exit 0 re-recorded, 2 refused."""
+    import argparse
+    from pathlib import Path
+    ap = argparse.ArgumentParser(prog="python -m goldbot.research.sr_v4_harm")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    rr = sub.add_parser("rerecord", help="re-record the latest recorded session day once, audited")
+    rr.add_argument("--account", required=True)
+    rr.add_argument("--arm", required=True)
+    rr.add_argument("--model", required=True)
+    rr.add_argument("--day", required=True)
+    rr.add_argument("--reason", required=True)
+    rr.add_argument("--state-dir", default="state")
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    if not a.reason.strip():
+        print("rerecord refused: a re-record needs a reason", file=sys.stderr)
+        return 2
+    from goldbot.ops.scheduler import JobBusy, job_lock, job_lock_path
+    state = Path(a.state_dir)
+    try:
+        with job_lock(job_lock_path(state, "sr_v4_harm")):
+            from goldbot.config import load_settings
+            from goldbot.ops.jobs import sr_v4_harm_rerecord
+            from goldbot.ops.services.scheduler import job_context
+            ctx = job_context(load_settings())
+            ctx = ctx.model_copy(update={"state_dir": state})
+            out = sr_v4_harm_rerecord(ctx, pd.Timestamp.now(tz="UTC"), account=a.account, arm=a.arm,
+                                      model_version=a.model, day=a.day, reason=a.reason)
+    except JobBusy:
+        print("rerecord refused: job sr_v4_harm is running (its lock is held)", file=sys.stderr)
+        return 2
+    except RerecordRefused as exc:
+        print(f"rerecord refused: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(out, indent=1, sort_keys=True, default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

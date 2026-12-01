@@ -113,6 +113,14 @@ def judge(rows: list[tuple[str, str, str, str, int, float, int, float, int]], su
     return Check(name=NAME, status="ok", reason="; ".join(parts))
 
 
+def days_source(con: sqlite3.Connection) -> str:
+    """The entered days as the watch reads them: the view `sr_v4_harm_days_current` (a re-recorded day once, with its
+    new row; research/sr_v4_harm `rerecord`), or the table on an aux.db the watch has not opened since it was added."""
+    from goldbot.research import sr_v4_harm as H
+    have = con.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (H.CURRENT,)).fetchone()
+    return H.CURRENT if have else H.DAYS_TABLE
+
+
 def waits_of(con: sqlite3.Connection, now: pd.Timestamp) -> dict[tuple[str, str, str], Wait]:
     """The watched pair's stall state at `now` (research/sr_v4_harm: v0 of (BROKER, ARM), its candidates on ACCOUNT):
     the oldest closed session day after the last entered one that holds a candidate decided at or after v0's
@@ -128,7 +136,7 @@ def waits_of(con: sqlite3.Connection, now: pd.Timestamp) -> dict[tuple[str, str,
         return {}
     version, activation_ns = str(v0[0]), int(v0[1])
     today = str(EX.session_day(now))
-    last = con.execute("SELECT MAX(session_day) FROM sr_v4_harm_days WHERE account = ? AND arm = ? AND "
+    last = con.execute(f"SELECT MAX(session_day) FROM {days_source(con)} WHERE account = ? AND arm = ? AND "
                        "model_version = ?", (H.ACCOUNT, H.ARM, version)).fetchone()[0]
     waiting = con.execute("SELECT MIN(session_day) FROM exploration_obs WHERE arm_id = ? AND account_id = ? AND "
                           "decision_ns >= ? AND session_day > ? AND session_day < ?",
@@ -159,14 +167,15 @@ def check_sr_v4_harm(ctx: HealthContext) -> Check | None:
         try:
             if con.execute("SELECT 1 FROM sqlite_master WHERE name = 'sr_v4_harm_days'").fetchone() is None:
                 return None
+            src = days_source(con)
             rows = con.execute(
                 "SELECT account, arm, model_version, session_day, t, log_m, out_of_envelope, rate20, fired FROM ("
                 "SELECT *, ROW_NUMBER() OVER (PARTITION BY account, arm, model_version ORDER BY session_day DESC) AS k "
-                "FROM sr_v4_harm_days) WHERE k = 1 ORDER BY account, arm, model_version").fetchall()
+                f"FROM {src}) WHERE k = 1 ORDER BY account, arm, model_version").fetchall()
             shr = con.execute(
                 "SELECT account, arm, model_version, SUM(n_rows), SUM(n_stale), SUM(n_recomputed), SUM(n_no_cost), "
                 "SUM(n_no_vector), SUM(n_timeout) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY account, arm, model_version "
-                "ORDER BY session_day DESC) AS k FROM sr_v4_harm_days) WHERE k <= ? "
+                f"ORDER BY session_day DESC) AS k FROM {src}) WHERE k <= ? "
                 "GROUP BY account, arm, model_version", (SHARE_DAYS,)).fetchall()
             has_sus = con.execute("SELECT 1 FROM sqlite_master WHERE name = 'sr_v4_gate_suspended'").fetchone()
             sus = {(str(a), str(b)) for a, b in con.execute("SELECT account, arm FROM sr_v4_gate_suspended")} \
