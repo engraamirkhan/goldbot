@@ -24,10 +24,13 @@ What the card fixes and where it lives here:
   drawn with seed 20261129 + s. s = 0 is the 5 contiguous blocks. The same purge applies ... These are robustness
   refits: 0 K, never recorded as artifacts" (`inner_blocks(seed=)`; `record_heads` refuses s != 0).
 - **Columns** (§3 "Columns (frozen)", §11 `COLS_E1`, `COLS_S1`): E1 "intercept, PC1, side·PC1, PC2, side·PC2"; S1
-  "intercept, PC1..PC4". Erratum F1c: "If floor((1 − 430/n)(n + 540)/430) < 5 at that n_eff [the realised fold-2014
-  pooled training design], every head in every fold and in v0 uses the first 4 columns of its frozen order".
-  `HEAD_COLUMNS` is that branch, fixed from the label-blind `capacity` count before K; `record_heads` refuses an OOF
-  fold whose Riley allowance is below it (`CapacityRefused`).
+  "intercept, PC1..PC4". Erratum F1c (quant ruling 2026-12-01): "Each fold f (OOF 2014-2017 and v0), and every later
+  learning version, fits each head with c_f = min(5, floor((1 − 430/n)(n + 540)/430)) columns including the
+  intercept ... The columns are the first c_f of the frozen order ... c_f < 1 refuses the fold (`CapacityRefused`).
+  The count is recomputed from the design at fit time and again at rebuild." `columns_for` is that rule;
+  `fit_heads`, `record_heads` (every fold, v0 included) and `build` (which refuses a recorded count its design file
+  does not give) all derive c_f from the design's own pooled n_eff. "A 1-column E1 is ĝ_v4 + b. A 1-column S1 is
+  constant, so f ≡ 1."
 - **Model** (§2.2, §2.3): "a closed-form ridge with λ = 540 effective rows, uniqueness weights normalised to
   Σw = n_eff, and the gross r2 label clipped at ±10 R" (`fit_ridge`, the algebra of `objective.fit_offset` with an
   offset term: weighted standardisation, intercept unpenalised). E1 fits clip(gross) − ĝ_v4,cf. S1 fits
@@ -61,6 +64,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from statistics import NormalDist
 from typing import Any, Literal
 
 import numpy as np
@@ -89,9 +93,10 @@ HEADS: tuple[str, ...] = ("E1", "S1")
 K_CONFIG: dict[str, dict[str, str]] = {h: {"spec": SPEC_VERSION, "head": h} for h in HEADS}   # §5: dp-v1:E1, dp-v1:S1
 COLS_E1: tuple[str, ...] = ("pc1", "side_pc1", "pc2", "side_pc2")    # the frozen order, after the intercept (§3)
 COLS_S1: tuple[str, ...] = ("pc1", "pc2", "pc3", "pc4")
-# Erratum F1c: the column count including the intercept, from the label-blind fold-2014 capacity count (scripts/
-# research/dp_v1_train.py capacity) before K: 5 if floor(Riley) >= 5 there, else 4 (the first 3 of each order).
-HEAD_COLUMNS: Literal[4, 5] = 4
+MAX_COLUMNS = 5                                    # §3 / erratum F1c: c_f = min(5, floor(Riley(n_eff)))
+MAX_COLUMNS_CPRIME = 7                             # erratum F1c: "C′ learning versions use the same rule capped at 7"
+COLUMNS_RULE = ("per fold: c_f = min(5, floor((1 - 430/n)(n + 540)/430)) columns incl. the intercept, n the fold's "
+                "pooled charge-A n_eff; the first c_f of the frozen order; c_f < 1 refuses (erratum F1c)")
 PCS: tuple[str, ...] = ("pc1", "pc2", "pc3", "pc4")
 LAMBDA_ROWS = 540.0                                # §11 LAMBDA_ROWS
 RILEY_PER_PARAM = 430                              # §11 RILEY_PER_PARAM (§3 rule; erratum F1)
@@ -103,6 +108,10 @@ INNER_FOLDS = 5                                    # §2.2: "5 inner day-block f
 INNER_RUNS = 20                                    # erratum F2: 20 contiguous runs for a cross-fit seed s > 0
 OOF_YEARS: tuple[int, ...] = (2014, 2015, 2016, 2017)
 SEED = 20261129                                    # §11 SEED; erratum F2 π_s is drawn with SEED + s
+POWER_Z = NormalDist().inv_cdf(0.95) + NormalDist().inv_cdf(0.80)   # §6 power: one-sided α 0.05, 80 % power
+POWER_SIGMA_R = 1.2                                # §6: σ 1.2 R per candidate
+POWER_DISAGREE = 0.2                               # §6: E1 disagreement share 0.2
+POWER_SD_S1_R = 0.42                               # §6: S1 sd 0.42 R
 FOLD_EMBARGO = pd.Timedelta(days=97, hours=14, minutes=24)   # §2.1 max(1d view span + 5 d hold, xl-v1 2H) = 97.6 d
 VIEW_WARMUP_END = pd.Timestamp("2010-04-06", tz="UTC")       # learn's first 64-session 1d view (+ ATR warm-up)
 LEARN_FROM = HR.LEARN_FROM                         # 2010-01-01
@@ -117,7 +126,7 @@ CAPACITY_COLUMNS: tuple[str, ...] = ("candidate_id", "arm", "arm_id", "tf", "dec
                                      "session_day", "spread_dec_usd")   # what the label-free count may read
 FROZEN: dict[str, Any] = {"lambda_rows": LAMBDA_ROWS, "rho": RHO, "f_min": F_MIN, "sigma_ref_q": SIGMA_REF_Q,
                           "s1_eps": S1_EPS, "cols_e1": list(COLS_E1), "cols_s1": list(COLS_S1),
-                          "head_columns": HEAD_COLUMNS, "clip_r": O.CLIP_R, "inner_folds": INNER_FOLDS}
+                          "head_columns": COLUMNS_RULE, "clip_r": O.CLIP_R, "inner_folds": INNER_FOLDS}
 
 Fold = str                                         # "2014".."2017" or "v0"
 
@@ -135,15 +144,25 @@ class EncoderRefused(ValueError):
 
 
 class CapacityRefused(ValueError):
-    """An OOF fold whose pooled training n_eff allows fewer columns than the heads carry (card §3; erratum F1b)."""
+    """A fold whose pooled training n_eff allows no column (c_f < 1), or a column count its design does not give
+    (card §3; erratum F1c)."""
 
 
-def cols_e1() -> tuple[str, ...]:
-    return COLS_E1[:HEAD_COLUMNS - 1]
+def columns_for(n_eff: float, *, cap: int = MAX_COLUMNS) -> int:
+    """Erratum F1c: c_f = min(cap, floor((1 − 430/n)(n + 540)/430)) columns including the intercept at the fold's
+    pooled charge-A n_eff; c_f < 1 raises CapacityRefused."""
+    c = min(cap, int(np.floor(riley_columns(n_eff))))
+    if c < 1:
+        raise CapacityRefused(f"dp-v1: pooled training n_eff {float(n_eff):.1f} allows {c} columns (Riley, card §3; "
+                              "erratum F1c: c_f < 1 refuses the fold)")
+    return c
 
 
-def cols_s1() -> tuple[str, ...]:
-    return COLS_S1[:HEAD_COLUMNS - 1]
+def mde(n_eff: float) -> dict[str, float]:
+    """§6's MDEs (80 % power, one-sided α 0.05) restated at `n_eff` (erratum F1c reading rule (v))."""
+    n = max(float(n_eff), 1e-12)
+    return {"mde_e1": POWER_Z * POWER_SIGMA_R * float(np.sqrt(POWER_DISAGREE)) / float(np.sqrt(n)),
+            "mde_s1": POWER_Z * POWER_SD_S1_R / float(np.sqrt(n))}
 
 
 # ---------------------------------------------------------------------------------------------- K booked first
@@ -437,38 +456,40 @@ def label_free(rows: pd.DataFrame) -> pd.DataFrame:
     return rows.drop(columns=[c for c in rows.columns if str(c).startswith("label") or c == "gross"])
 
 
-def check_capacity(n_eff: float, n_cols: int, *, fold: Fold) -> None:
-    """Card §3 / erratum F1b: floor((1 − 430/n)(n + 540)/430) at the fold's pooled training n_eff must be at least
-    the head's columns (intercept included), else CapacityRefused."""
-    allowed = int(np.floor(riley_columns(n_eff)))
-    if allowed < n_cols:
-        raise CapacityRefused(f"dp-v1 fold {fold}: pooled training n_eff {n_eff:.1f} allows {allowed} columns "
-                              f"(Riley, card §3), the heads carry {n_cols}: refused")
-
-
 def capacity(rows_by_arm: Mapping[str, pd.DataFrame], full_by_arm: Mapping[str, np.ndarray]) -> dict[str, Any]:
-    """Each fold's pooled training n_eff and Riley allowance from timestamps, session days and the full-view mask
-    only (erratum F1a); `branch` is the erratum F1c column count (5 if floor(Riley) >= 5 on fold 2014, else 4).
-    A frame that still holds a label column is refused."""
+    """Each fold's pooled training n_eff, Riley allowance and c_f (erratum F1c) from timestamps, session days and
+    the full-view mask only (erratum F1a), and the pooled OOF test-row n_eff with §6's MDEs restated at it (reading
+    rule (v)). A frame that still holds a label column is refused."""
     for arm, r in rows_by_arm.items():
         held = [c for c in r.columns if str(c).startswith("label") or c == "gross"]
         if held:
             raise ValueError(f"dp-v1 capacity is label-free: {arm} rows still hold {held} (use label_free first)")
+    cols = ["decision_utc", "horizon_end_utc", "session_day"]
+
+    def pooled(parts: list[pd.DataFrame]) -> tuple[int, float]:
+        d = pd.concat(parts, ignore_index=True).sort_values("decision_utc", kind="stable").reset_index(drop=True)
+        d["session_day"] = d["session_day"].astype(str)
+        return len(d), (weights(d)[1] if len(d) else 0.0)
+
     folds: dict[str, Any] = {}
+    tests: list[pd.DataFrame] = []
     for fold in (*OOF_YEARS, None):
         parts = []
         for arm, r in rows_by_arm.items():
             assert_learn(r, what=f"dp-v1 capacity {arm} rows")
-            train, _ = fold_rows(r.assign(_full=np.asarray(full_by_arm[arm], dtype=bool)), arm, fold)
-            parts.append(train.loc[train["_full"], ["decision_utc", "horizon_end_utc", "session_day"]])
-        d = pd.concat(parts, ignore_index=True).sort_values("decision_utc", kind="stable").reset_index(drop=True)
-        d["session_day"] = d["session_day"].astype(str)
-        _, ne, _ = weights(d)
+            train, test = fold_rows(r.assign(_full=np.asarray(full_by_arm[arm], dtype=bool)), arm, fold)
+            parts.append(train.loc[train["_full"], cols])
+            if len(test):
+                tests.append(test.loc[test["_full"], cols])
+        n, ne = pooled(parts)
         riley = riley_columns(ne)
-        folds[fold_name(fold)] = {"n_train": len(d), "n_eff": ne, "riley": riley, "riley_floor": int(np.floor(riley))}
-    branch = 5 if folds["2014"]["riley_floor"] >= 5 else 4
-    return {"folds": folds, "branch": branch, "head_columns": HEAD_COLUMNS,
-            "rule": "erratum F1c: 5 columns if floor(Riley) >= 5 on the fold-2014 pooled training design, else 4"}
+        c = min(MAX_COLUMNS, int(np.floor(riley)))
+        folds[fold_name(fold)] = {"n_train": n, "n_eff": ne, "riley": riley, "riley_floor": int(np.floor(riley)),
+                                  "c_f": c, "refused": c < 1}
+    n_test, ne_test = pooled(tests)
+    return {"folds": folds, "oof_test": {"n_test": n_test, "n_eff": ne_test, **mde(ne_test),
+                                         "min_delta_e": 0.02, "min_delta_s": 0.015},
+            "rule": COLUMNS_RULE}
 
 
 # ---------------------------------------------------------------------------------------------- the heads
@@ -552,16 +573,18 @@ def weights(d: pd.DataFrame) -> tuple[np.ndarray, float, float]:
     return u, ne, (max(1.0, O.kish_n_eff(u) / ne) if ne > 0 else 1.0)
 
 
-def fit_e1(d: pd.DataFrame, u: np.ndarray, deff: float, *, lam0: float = LAMBDA_ROWS) -> LinearHead:
-    """E1: clip(gross) = ĝ_v4,cf + b + γᵀu(x) (ĝ_v4 the offset; HEAD_COLUMNS columns with b)."""
-    cols = cols_e1()
+def fit_e1(d: pd.DataFrame, u: np.ndarray, deff: float, *, columns: int,
+           lam0: float = LAMBDA_ROWS) -> LinearHead:
+    """E1: clip(gross) = ĝ_v4,cf + b + γᵀu(x) (ĝ_v4 the offset; `columns` with b, the first of COLS_E1)."""
+    cols = COLS_E1[:columns - 1]
     return _head("E1", cols, fit_ridge(e1_columns(d)[:, :len(cols)], O.clip_r(d["gross"].to_numpy(float)), u,
                                        offset=d["g_v4"].to_numpy(float), lam0=lam0, design_effect=deff))
 
 
-def fit_s1(d: pd.DataFrame, u: np.ndarray, deff: float, *, lam0: float = LAMBDA_ROWS) -> LinearHead:
-    """S1: log σ̂²(x) = a + δᵀ PCs on the v4 residual (`s1_target`). It never receives E1."""
-    cols = cols_s1()
+def fit_s1(d: pd.DataFrame, u: np.ndarray, deff: float, *, columns: int,
+           lam0: float = LAMBDA_ROWS) -> LinearHead:
+    """S1: log σ̂²(x) = a + δᵀ PCs on the v4 residual (`s1_target`; `columns` with a). It never receives E1."""
+    cols = COLS_S1[:columns - 1]
     return _head("S1", cols, fit_ridge(s1_columns(d)[:, :len(cols)], s1_target(d), u, lam0=lam0,
                                        design_effect=deff))
 
@@ -589,6 +612,7 @@ class DpHeadsArtifact(FrozenRecord):
     f_min: float = F_MIN
     lambda_rows: float = LAMBDA_ROWS
     rho: float = RHO
+    head_columns: int                                  # c_f of this fold, intercept included (erratum F1c)
     n_train: int
     n_eff: float
     design_effect: float
@@ -624,21 +648,30 @@ def load_artifact(raw: str | bytes) -> DpHeadsArtifact:
 
 
 def fit_heads(train: pd.DataFrame, *, fold: Fold, encoder_sha256: str, pca_sha256: str, design_sha256: str,
-              k_rows: Sequence[str], lam0: float = LAMBDA_ROWS) -> DpHeadsArtifact:
-    """E1 and S1 on one fold's training design (each from the cross-fitted offsets alone), σ_ref the 25th percentile
-    of σ̂ on the same rows. `lam0` other than LAMBDA_ROWS is the §6 sensitivity fit only (`build` never passes it)."""
+              k_rows: Sequence[str], lam0: float = LAMBDA_ROWS, columns: int | None = None) -> DpHeadsArtifact:
+    """E1 and S1 on one fold's training design (each from the cross-fitted offsets alone) with c_f =
+    `columns_for(n_eff)` of that design (erratum F1c), σ_ref the 25th percentile of σ̂ on the same rows. `columns`
+    may only lower c_f (a test of the 1-column case); more than the design allows raises CapacityRefused. `lam0` other
+    than LAMBDA_ROWS is the §6 sensitivity fit only (`build` never passes it)."""
     missing = set(DESIGN_COLUMNS) - set(train.columns)
     if missing:
         raise ValueError(f"dp-v1 design without {sorted(missing)}")
     assert_learn(train, what="dp-v1 head design")
     u, ne, deff = weights(train)
-    e1 = fit_e1(train, u, deff, lam0=lam0)
-    s1 = fit_s1(train, u, deff, lam0=lam0)
+    try:
+        allowed = columns_for(ne)
+    except CapacityRefused as exc:
+        raise CapacityRefused(f"dp-v1 fold {fold}: {exc}") from None
+    c = allowed if columns is None else int(columns)
+    if not 1 <= c <= allowed:
+        raise CapacityRefused(f"dp-v1 fold {fold}: {c} columns asked, the design's n_eff {ne:.1f} allows {allowed}")
+    e1 = fit_e1(train, u, deff, columns=c, lam0=lam0)
+    s1 = fit_s1(train, u, deff, columns=c, lam0=lam0)
     sig = np.sqrt(np.exp(s1.predict(s1_columns(train))))
     art = DpHeadsArtifact(fold=fold, encoder_sha256=encoder_sha256, pca_sha256=pca_sha256,
                           design_sha256=design_sha256, k_rows=tuple(k_rows), e1=e1, s1=s1,
                           sigma_ref=float(np.quantile(sig, SIGMA_REF_Q)), lambda_rows=float(lam0),
-                          n_train=len(train), n_eff=float(ne), design_effect=float(deff))
+                          head_columns=c, n_train=len(train), n_eff=float(ne), design_effect=float(deff))
     return art.model_copy(update={"sha256": art.compute_sha256()})
 
 
@@ -656,14 +689,17 @@ def score(art: DpHeadsArtifact, test: pd.DataFrame) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------------------------------------- build and record
-def _settings(fold: Fold, encoder_sha256: str, pca_sha256: str, k_rows: Sequence[str]) -> dict[str, Any]:
+def _settings(fold: Fold, encoder_sha256: str, pca_sha256: str, k_rows: Sequence[str],
+              head_columns: int) -> dict[str, Any]:
     return {"spec": SPEC_VERSION, "prereg": PREREG, "fold": fold, "encoder_sha256": encoder_sha256,
-            "pca_sha256": pca_sha256, "k_rows": list(k_rows), "frozen": dict(FROZEN)}
+            "pca_sha256": pca_sha256, "k_rows": list(k_rows), "head_columns": int(head_columns),
+            "frozen": dict(FROZEN)}
 
 
 def build(spec: RM.BuildSpec) -> bytes:
     """The run_manifest builder: the heads from the one design file and the settings; a settings block whose frozen
-    constants are not this module's (a new SPEC_VERSION) is refused."""
+    constants are not this module's (a new SPEC_VERSION) is refused, and so is a recorded c_f the design file's own
+    pooled n_eff does not give (erratum F1c: "recomputed from the design at fit time and again at rebuild")."""
     s = spec.settings
     if s.get("spec") != SPEC_VERSION or s.get("frozen") != json.loads(json.dumps(FROZEN)):
         raise ValueError("dp-v1 build: the settings' frozen constants are not this module's (a change is a new spec)")
@@ -671,7 +707,15 @@ def build(spec: RM.BuildSpec) -> bytes:
         raise ValueError("dp-v1 build reads exactly one design file")
     path = Path(next(iter(spec.data_files.values())))
     d = pd.read_parquet(path)
-    art = fit_heads(d, fold=str(s["fold"]), encoder_sha256=str(s["encoder_sha256"]), pca_sha256=str(s["pca_sha256"]),
+    assert_learn(d, what="dp-v1 head design")
+    try:
+        c = columns_for(weights(d)[1])
+    except CapacityRefused as exc:
+        raise CapacityRefused(f"dp-v1 build: head_columns {s.get('head_columns')} recorded, but {exc}") from None
+    if s.get("head_columns") != c:
+        raise CapacityRefused(f"dp-v1 build: head_columns {s.get('head_columns')} recorded, the design file's n_eff "
+                              f"gives {c} (erratum F1c): refused")
+    art = fit_heads(d, fold=str(s["fold"]), columns=c, encoder_sha256=str(s["encoder_sha256"]), pca_sha256=str(s["pca_sha256"]),
                     design_sha256=RM.file_sha256(path), k_rows=[str(x) for x in s["k_rows"]])
     return art.model_dump_json().encode()
 
@@ -686,7 +730,7 @@ def record_heads(design: Design, *, encoder_sha256: str, pca_sha256: str, booked
                  repo: Path | str = RM.ROOT) -> tuple[DpHeadsArtifact, RM.RunManifest]:
     """Write the fold's training design under `data_root` (content-addressed parquet) and fit and record the heads
     through `build`, so `run_manifest.rebuild` reproduces the bytes. Refused, before anything is written, without both
-    K rows booked, for a cross-fit seed other than 0, or on an OOF fold below the Riley allowance."""
+    K rows booked, for a cross-fit seed other than 0, or on a fold (v0 included) whose c_f < 1."""
     refs = k_refs(booked)                         # K first (card §10): nothing is written without both rows
     if design.seed != 0:
         raise ValueError(f"dp-v1: a cross-fit seed {design.seed} design is a robustness refit (erratum F2): never "
@@ -696,8 +740,10 @@ def record_heads(design: Design, *, encoder_sha256: str, pca_sha256: str, booked
     if not len(train):
         raise ValueError(f"dp-v1 fold {design.fold}: no training rows")
     _, ne, deff = weights(train)
-    if design.fold != "v0":
-        check_capacity(ne, HEAD_COLUMNS, fold=design.fold)
+    try:
+        c = columns_for(ne)
+    except CapacityRefused as exc:
+        raise CapacityRefused(f"dp-v1 fold {design.fold}: {exc}") from None
     data_root = Path(data_root)
     data_root.mkdir(parents=True, exist_ok=True)
     tmp = data_root / f"dp-v1-heads-{design.fold}.tmp.parquet"
@@ -706,10 +752,10 @@ def record_heads(design: Design, *, encoder_sha256: str, pca_sha256: str, booked
     key = manifest_key(design.fold)
     end = pd.Timestamp(train["decision_utc"].max())
     res = {**dict(results or {}), "registry": dict(registry), "clip_audit": clip_audit(train["gross"]),
-           "n_eff": ne, "design_effect": deff, "riley_columns": riley_columns(ne), "head_columns": HEAD_COLUMNS,
+           "n_eff": ne, "design_effect": deff, "riley_columns": riley_columns(ne), "c_f": c,
            "no_views": design.no_views}
     raw, m = RM.fit_and_record(BUILDER, model=MODEL, family=FAMILY, data_version=data_version, data_root=data_root,
-                               data_files=[f.name], settings=_settings(design.fold, encoder_sha256, pca_sha256, refs),
+                               data_files=[f.name], settings=_settings(design.fold, encoder_sha256, pca_sha256, refs, c),
                                manifest_key=key, served="seed0", seeds=MQ.seed_list(key, 1), train_end=end,
                                scaler_fit_end=end, label_end_max=pd.Timestamp(train["horizon_end_utc"].max()),
                                fold_keys=[] if design.fold == "v0" else [design.fold], results=res,
@@ -718,11 +764,12 @@ def record_heads(design: Design, *, encoder_sha256: str, pca_sha256: str, booked
 
 
 __all__ = ["BUILDER", "CAPACITY_COLUMNS", "COLS_E1", "COLS_S1", "DESIGN_COLUMNS", "FALLBACK_COLUMNS", "F_MIN",
-           "FOLD_EMBARGO", "FROZEN", "HEADS", "HEAD_COLUMNS", "INNER_FOLDS", "INNER_RUNS", "K_CONFIG", "LAMBDA_ROWS",
+           "COLUMNS_RULE", "FOLD_EMBARGO", "FROZEN", "HEADS", "INNER_FOLDS", "MAX_COLUMNS",
+           "MAX_COLUMNS_CPRIME", "POWER_Z", "INNER_RUNS", "K_CONFIG", "LAMBDA_ROWS",
            "OOF_YEARS", "PCS", "PREREG", "REGISTRY_FAMILY", "RHO", "RILEY_PER_PARAM", "S1_EPS", "SIGMA_REF_Q",
            "SPEC_VERSION", "VIEW_WARMUP_END", "CapacityRefused", "Design", "DpHeadsArtifact", "DpWindowBreach",
-           "EncoderRefused", "KNotBooked", "LinearHead", "assert_learn", "build", "capacity", "check_capacity",
-           "clip_audit", "cols_e1", "cols_s1", "e1_columns", "fit_e1", "fit_heads", "fit_ridge", "fit_s1",
+           "EncoderRefused", "KNotBooked", "LinearHead", "assert_learn", "build", "capacity", "clip_audit",
+           "columns_for", "e1_columns", "mde", "fit_e1", "fit_heads", "fit_ridge", "fit_s1",
            "fold_name", "fold_rows", "head_design", "inner_blocks", "inner_train_mask", "k_refs", "label_free",
            "load_artifact", "load_fold", "manifest_key", "pcs_frame", "read_registry", "record_heads",
            "require_k_booked", "riley_columns", "s1_columns", "s1_target", "score", "v4_offsets", "views", "weights"]

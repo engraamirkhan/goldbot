@@ -72,9 +72,14 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   - A clip audit is recorded per fold.
   - A test checks that keep_v4 equals sr-v4's own walk-forward keep.
 
-  The 0 K erratum in the card records the capacity run. On the pinned rows build (f025cff1, after the r11 tier drop),
-  fold-2014 n_eff is 759.5, so floor(Riley) is 1. F1c therefore selects 4 columns. Even 4 fails on folds 2014-2017
-  (floors 1, 2, 3, 3), so the fit refuses every OOF fold until the quant rules on the OPEN item.
+  Capacity per fold (quant ruling 2026-12-01, card erratum F1c):
+  - Each fold fits c_f = min(5, floor(Riley(n_eff))) columns, computed from that fold's own design, v0 included.
+  - `columns_for` holds the rule, and c_f < 1 refuses the fold.
+  - The manifest settings carry c_f, and `build` recomputes it from the design file and refuses a mismatch.
+  - Expected on the pinned build: 1 / 2 / 3 / 3 / 5 for 2014 / 2015 / 2016 / 2017 / v0. A 1-column E1 is ĝ_v4 + b;
+    a 1-column S1 is constant, so f = 1.
+  - `capacity` also reports the pooled OOF test-row n_eff (1,426.9) and the §6 MDEs restated at it: E1 0.035 R
+    against 0.02, S1 0.028 R against 0.015.
 - 2026-12-01 dp-v1 serving track R1: the live trunk + PCA that rl-v1 reads (card prereg-2026-11-29-deep-policy.md
   rev 2 section 2.1, section 7; ADR 0113 C2; rl-v1 card section 3; TRACEABILITY R200). OFF: nothing calls it yet and
   `config/models/dp_v1_served.yaml` pins null shas, so DP is off and no order changes.

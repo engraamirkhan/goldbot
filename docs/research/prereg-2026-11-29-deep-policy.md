@@ -655,12 +655,23 @@ None of these is evidence for gold.
 This erratum comes from the quant review of the H1 heads trainer (`goldbot/research/dp_v1_train.py`). It was written
 from timestamp counts only. No dp-v1 label, fit or OOF statistic exists, and no K row is booked.
 
-**F1c, capacity branch.** The §3 Riley rule is applied to the realised fold-2014 pooled training design (8 arms,
-after the full-view drop). If floor((1 − 430/n)(n + 540)/430) < 5 at that n_eff, every head in every fold and in v0
-uses the first 4 columns of its frozen order (E1: intercept, PC1, side·PC1, PC2; S1: intercept, PC1, PC2, PC3). This
-is decided from the label-blind count before K is booked and is part of spec dp-v1, not a new version.
-`dp_v1_train.record_heads` refuses an OOF fold whose floor(Riley) is below the heads' column count
-(`CapacityRefused`).
+**F1c, capacity per fold (ruled by the quant-reviewer 2026-12-01, 0 K, label-blind, before any K).**
+- Each fold f (OOF 2014-2017 and v0), and every later learning version, fits each head with c_f = min(5, floor((1 − 430/n)(n + 540)/430)) columns including the intercept. n is the pooled charge-A n_eff (ρ 0.268) of that fold's realised training design: the 8 arms, after the r11 tier, unquoted and full-view drops.
+- The columns are the first c_f of the frozen order:
+  - E1: intercept, PC1, side·PC1, PC2, side·PC2;
+  - S1: intercept, PC1, PC2, PC3, PC4.
+- c_f < 1 refuses the fold (`CapacityRefused`).
+- The count is recomputed from the design at fit time and again at rebuild. The label-free capacity record below is the expected value.
+- On the pinned build that gives E1 and S1 c = 1 / 2 / 3 / 3 / 5 for 2014 / 2015 / 2016 / 2017 / v0. A 1-column E1 is ĝ_v4 + b. A 1-column S1 is constant, so f ≡ 1.
+- This rule is part of spec dp-v1. It is not a new version and it costs 0 K.
+- C′ learning versions use the same rule capped at 7.
+
+**Reading rule, stricter only (§6):**
+- (i) E1 SCREEN-POSITIVE also needs the point Δ_E > 0 on the pooled OOF folds with c_f ≥ 2. S1 SCREEN-POSITIVE also needs the point Δ_S > 0 on those folds.
+- (ii) In S1's "risk-adjusted ratio ≥ 1 in ≥ 3 of 4 OOF years", a fold where S1 has c_f = 1 counts as not met.
+- (iii) The GBT comparator of each fold gets the same charged inputs as its head in that fold: the v4 columns plus the head's first c_f − 1 PC columns.
+- (iv) The training report gives c_f, Δ_E and Δ_S per fold.
+- (v) The capacity record adds the pooled OOF test-row n_eff and the §6 MDEs restated at it. A NULL whose 95 % upper bound is above MIN_DELTA is recorded "NULL (underpowered)".
 
 **F2, cross-fit seeds.** Cross-fit seed s ∈ {0..4}: the training session days are cut into 20 contiguous runs, and
 run r goes to inner block π_s(r) mod 5, where π_s is drawn with seed 20261129 + s. s = 0 is the 5 contiguous blocks.
@@ -692,21 +703,26 @@ The quant's estimate (n_eff about 2,150 on fold 2014) matches the last row. The 
 and so the heads inherit, removes 40-45 % of the rows. The first row is the realised design: on the pinned build,
 RBR15 has 50,418 learn rows against 13,602 in the 11-29 counts file, and its concurrency raises m̄.
 
-**Branch selected by F1c: 4 columns** (fold-2014 floor 1 < 5). `dp_v1_train.HEAD_COLUMNS = 4`.
+**Capacity record per fold, pinned build (`scripts/research/dp_v1_train.py capacity`, 2026-12-01; the expected
+c_f, recomputed at fit and at rebuild):**
 
-**OPEN, blocking the fit.** The 4-column branch also fails the §3 rule:
-- on the pinned build, floor(Riley) is 1, 2, 3 and 3 on folds 2014-2017; only v0 (5) clears 4;
-- so `record_heads` refuses every OOF fold, and the fit cannot run as specified.
+| Fold | Training rows | n_eff | Riley | c_f (E1 and S1) |
+|---|---|---|---|---|
+| 2014 | 33,750 | 759.5 | 1.311 | 1 |
+| 2015 | 45,269 | 1,037.8 | 2.149 | 2 |
+| 2016 | 59,688 | 1,388.4 | 3.096 | 3 |
+| 2017 | 73,664 | 1,712.8 | 3.924 | 3 |
+| v0 | 91,513 | 2,181.5 | 5.081 | 5 |
 
-F1c does not cover this case. It needs a quant ruling before K is booked, for example:
-- (a) intercept-only heads on the folds below 2 columns;
-- (b) fewer OOF folds;
-- (c) charge-A n_eff computed before the tier drop.
+Reading rule (v) on the same build:
+- The pooled OOF test rows (2014-2017, full views) number 57,763, with n_eff 1,426.9.
+- The §6 MDEs restated at that n_eff (80 % power, one-sided α 0.05; σ 1.2 R, disagreement share 0.2, S1 sd 0.42 R):
+  - E1 paired Δ: 0.035 R, against MIN_DELTA_E 0.02;
+  - S1 Δ: 0.028 R, against MIN_DELTA_S 0.015.
 
-Whichever it is, it must be ruled label-blind and before any K. This erratum takes none of them.
+Both MDEs are above their MIN_DELTA. So a NULL at these sizes will usually be "NULL (underpowered)" under rule (v).
 
-Quant-reviewer: ______________________ (signature and date; the OPEN item must be ruled before the dp-v1 K rows are
-booked)
+Quant-reviewer: ______________________ (signature and date; the quant signs on the PR)
 
 ## References
 
