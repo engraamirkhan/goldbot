@@ -1162,6 +1162,46 @@ AUX: tuple[Migration, ...] = (
         *(f"""CREATE TRIGGER IF NOT EXISTS candidate_claims_no_{op.lower()} BEFORE {op} ON candidate_claims
               BEGIN SELECT RAISE(ABORT, 'candidate_claims is append-only'); END""" for op in ("UPDATE", "DELETE")),
     )),
+    # additive (rl-v1 serving, R201; prereg-2026-11-30-rl-v1.md sections 3, 7, 7a R1, 9; goldbot/research/rl_posterior.py
+    # and rl_update.py). `rl_posteriors`: one row per daily publish and (account, variant), the posterior's canonical
+    # JSON body and its sha256 (the engine recomputes it and refuses a mismatch), its parent (the posterior served when
+    # it was published) and whether it passed the pre-serve check (`preserve_ok` 0 keeps the parent served).
+    # `rl_kill_latch`: a tripped KR1-KR3 kill per (account, variant), cleared only by a new card or a signed amendment
+    # (never by a row change). `rl_breaker_trips`: each breaker trip, failing closed until a posterior newer than it
+    # passes the pre-serve check. All three append-only; a release without them never reads the tables
+    Migration(version=49, name="rl_serving", additive=True, statements=(
+        """CREATE TABLE IF NOT EXISTS rl_posteriors (
+               account_id TEXT NOT NULL,
+               broker TEXT NOT NULL,
+               variant_id TEXT NOT NULL CHECK (variant_id IN ('A', 'B', 'C')),
+               sha TEXT NOT NULL CHECK (length(sha) = 64),
+               parent_sha TEXT CHECK (parent_sha IS NULL OR length(parent_sha) = 64),
+               body TEXT NOT NULL,
+               published_ns INTEGER NOT NULL,
+               preserve_ok INTEGER NOT NULL CHECK (preserve_ok IN (0, 1)),
+               PRIMARY KEY (account_id, variant_id, sha)
+           ) STRICT""",
+        "CREATE INDEX IF NOT EXISTS rl_posteriors_served ON rl_posteriors(account_id, variant_id, preserve_ok, "
+        "published_ns)",
+        """CREATE TABLE IF NOT EXISTS rl_kill_latch (
+               account_id TEXT NOT NULL,
+               variant_id TEXT NOT NULL CHECK (variant_id IN ('A', 'B', 'C')),
+               rule TEXT NOT NULL CHECK (rule IN ('KR1', 'KR2', 'KR3')),
+               latched_ns INTEGER NOT NULL,
+               detail TEXT NOT NULL,
+               PRIMARY KEY (account_id, variant_id, rule)
+           ) STRICT""",
+        """CREATE TABLE IF NOT EXISTS rl_breaker_trips (
+               account_id TEXT NOT NULL,
+               variant_id TEXT NOT NULL CHECK (variant_id IN ('A', 'B', 'C')),
+               tripped_ns INTEGER NOT NULL,
+               posterior_sha TEXT NOT NULL,
+               PRIMARY KEY (account_id, variant_id, tripped_ns)
+           ) STRICT""",
+        *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
+              BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"""
+          for t in ("rl_posteriors", "rl_kill_latch", "rl_breaker_trips") for op in ("UPDATE", "DELETE")),
+    )),
 )
 
 CORE: tuple[Migration, ...] = (

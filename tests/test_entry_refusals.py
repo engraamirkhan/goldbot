@@ -306,17 +306,45 @@ def test_the_hook_is_called_only_from_the_entry_branch_of_send_and_never_from_an
     assert hits == [("engine/exploration.py", "_send")]
     # rl-v1's offline masks read the STATIC refusals only through entry_refusals.static_refusal; the reward module is
     # imported by nothing else in goldbot, so no money path can reach it (trading-safety on #577)
-    def imports_rl_reward(tree: ast.AST) -> bool:
-        for n in ast.walk(tree):
-            if isinstance(n, ast.Import) and any("rl_reward" in a.name for a in n.names):
-                return True
-            if isinstance(n, ast.ImportFrom) and ("rl_reward" in (n.module or "")
-                                                  or any(a.name == "rl_reward" for a in n.names)):
-                return True
-        return False
     importers = {p.relative_to(ROOT / "goldbot").as_posix() for p in (ROOT / "goldbot").rglob("*.py")
-                 if imports_rl_reward(ast.parse(p.read_text()))}
+                 if _imports_rl_reward(ast.parse(p.read_text()))}
     assert importers == set()                       # nothing in goldbot imports the offline reward module
+
+
+def _imports_rl_reward(tree: ast.AST) -> bool:
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import) and any("rl_reward" in a.name for a in n.names):
+            return True
+        if isinstance(n, ast.ImportFrom) and ("rl_reward" in (n.module or "")
+                                              or any(a.name == "rl_reward" for a in n.names)):
+            return True
+    return False
+
+
+# rl-v1 serving (R201): the modules the engine's rl-v1 path and the daily update may import. They carry the decision
+# contract (rl_log), the fill label (fill_label), the posterior and Thompson decision (rl_posterior) and the daily
+# update (rl_update), split out of rl_reward so that nothing reachable from an order path loads the offline reward code
+RL_SERVING = ("research/rl_posterior.py", "research/rl_log.py", "research/fill_label.py", "research/rl_update.py",
+              "engine/rl_serve.py")
+
+
+def test_no_engine_or_serving_module_imports_rl_reward():
+    """Trading-safety (R201 slice B): no goldbot/engine module and no rl-v1 serving module imports rl_reward, directly
+    (AST) or through anything it imports (a fresh interpreter importing all of them never loads rl_reward)."""
+    import subprocess
+    import sys
+    base = ROOT / "goldbot"
+    paths = sorted({*(base / "engine").rglob("*.py"), *(base / r for r in RL_SERVING if (base / r).exists())})
+    assert {p.relative_to(base).as_posix() for p in paths} >= set(RL_SERVING[:4])     # the split modules exist
+    assert [p.relative_to(base).as_posix() for p in paths if _imports_rl_reward(ast.parse(p.read_text()))] == []
+    mods = sorted(".".join(("goldbot", *p.relative_to(base).with_suffix("").parts)) for p in paths
+                  if p.name != "__init__.py")
+    code = ("import importlib, sys\n"
+            f"for m in {mods!r}:\n    importlib.import_module(m)\n"
+            "print(sorted(k for k in sys.modules if k.endswith('rl_reward')))")
+    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=300)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.strip().splitlines()[-1] == "[]"
 
 
 def test_in_send_the_refusals_run_before_the_order_core_and_the_riskgate_check_is_the_only_call_before_the_order():

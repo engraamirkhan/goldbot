@@ -26,6 +26,25 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   Left to other lanes: the recorded seq1-emb-v2 fits fill both shas (artifacts go under `models/seq1_emb_v2/v0/`);
   rl-v1 slice A wires `load` into the engine service (the bars and native-tf callables); the aarch64 parity run on
   the brain is still the serving PR's PRC.
+- **rl-v1 serving, slice B: posterior store, Thompson decision and daily update** (H-112, TRACEABILITY R201, partial:
+  blocked until the dp-v1 v0 trunk is served). Nothing trades from this and nothing is published yet.
+  - aux migration 49 `rl_serving`: `rl_posteriors` (one row per daily publish and (account, variant), body + sha256,
+    parent, `preserve_ok`), `rl_kill_latch`, `rl_breaker_trips`; all append-only by trigger and never pruned (about
+    6 posterior rows a day per broker).
+  - `goldbot/research/rl_posterior.py`: what the engine reads. `read_served` refuses a sha mismatch, a corrupt
+    body, another account's or variant's body, an unreadable store and a posterior published more than 49 h ago
+    (fail closed: `rl_gate:stale`). `thompson`: 256 seeded draws, the Thompson action drawn from the logged p_TS (the
+    exact propensity), non-finite = skip with no explore draw, ties go to skip then the smallest f. `killed`: no latch
+    row = not killed, unreadable = killed.
+  - `goldbot/research/rl_update.py`, scheduler job `rl_update` daily 21:15 UTC: shadow decisions for the variants an
+    account does not serve, one ridge per take size with the 2010-17 history prior (tau 0.25), B's ES, the pre-serve
+    check (take share > 0.30 or a parity failure keeps the parent), only for enabled demo probe_only accounts. It reads
+    replay targets only, never `policy_rewards` or a fill column. Until dp-v1 serves vectors it reports
+    `not_started: icm:dp_v1_unserved`.
+  - `rl_log.py` (decision log) and `fill_label.py` (`label_fill_r_v2`) split out of `rl_reward.py`, which re-exports
+    them; the pin `test_no_engine_or_serving_module_imports_rl_reward` keeps engine and serving code off rl_reward.
+  - Open: the replay-target writer (`rl_reward.score_replay`) has no scheduled job (it needs a pin decision by
+    trading-safety), and it must run after the day's shadow decisions; the fill gap input is 0 until RL fills exist.
 - Model gate vector timing (`goldbot/engine/shadow_scoring.py`): the gate's wait for its feature vector now counts GATE_WAIT_S (5 s) from the gate's first ask for the (timeframe, decision), not from the bar close, and the vector build runs on its own worker thread (`ShadowScorer.builds`, `shadow-score-gate-<broker>`) at the first moment no pass runs, never behind a scoring job's 10 s DEFER_S. Found on the brain 2026-11-30: a 15m signal reaches the send only after the close step, 6-14 s after its close, so the close-anchored window was already over and no build was ever queued; 11/11 sr-v4 decisions of (icm-probe, RBR15) were `stale:no_vector` and the generic sr-v2 gate failed open ("no feature vector in time") for the same reason on every pass. The vector still reads only minutes visible at the decision (`decision_features`, visible_at <= the close), and the sr-v4 gate still refuses `stale:no_vector` when the vector genuinely is not there by the end of the wait. `meta_p` on those rows was not vector-less: it is the shadow scorer's own score on a real vector (35/35 sr-v4 score rows carry a vector_sha256, written 17-25 s after the decision); its narrow band (0.483 short / 0.492 long) is v0's near-constant margin, a model property for quant review, not a logging bug. Tests: tests/test_shadow_scoring.py (window from first ask, stops once built, build not behind deferred scoring jobs), tests/test_sr_v4_phase_b.py (a 15m signal first seen 8 s after its close is decided on its vector, the vector equal to the visible-minutes one).
 - vantage-demo history_gap again (2026-11-28..12-01: every 1h/4h specialist close refused, "old holes sum 244 > cap 240"; health WARN `history_gap:vantage-demo`):
   - Root cause: our own two session tables, not the broker. The engine builds 1m bars on `weekend_lane.bar_table` (DEFAULT_SESSIONS, Athens clock) and judged holes on the account's own table (NY+7). In the US/EU DST-gap week (10-26..10-30) Athens drops 22:00-23:02 UTC while NY+7 calls 22:02-23:02 open. The broker traded that hour (the tick record's 10-27 file starts 10-26 22:00:00 UTC), but no bar can exist there, so every gap-week weekday carried a 61-open-minute hole (20:58 + 22:02-23:01) that no fill could ever fill. The four of them (10-26..10-29) passed the 30-day fill floor by 11-28 and summed past the 240-minute old-hole cap. A backfill could not help: every path (live builder, history fill, release) drops those minutes again.
