@@ -6,6 +6,19 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
 
 ## Where things are (as of 2026-10-05)
 - Health-check registry: a check module run as `python -m goldbot.ops.<mod>` (it executes as `__main__`) and then imported again under its package name by `goldbot.ops.health` no longer dies with "slot is taken by" its own check. `registry.register_check` treats the two copies (same qualified name, exactly one in `__main__`) as one check and keeps the package copy, the one health exports; two different checks on one slot still raise. Found on the brain 2026-11-30: `python -m goldbot.ops.sr_v4_cost_inputs register-serving` crashed in its lazy `goldbot.engine` import, so the documented post-deploy step could not run (it was run through `from goldbot.ops.sr_v4_cost_inputs import main`; 16 serving + 16 baseline rows written). The scheduled cost-input job imports the package and was never affected. Tests: tests/test_check_registry_main_reimport.py.
+- 2026-12-01 dp-v1 serving: `dp_serve.load` now follows the approve / pin / PRC gate (security review F1, Medium;
+  TRACEABILITY R200). It serves a pair only when all three of these hold:
+  - `config/models/dp_v1_served.yaml` lists it under `approved` (encoder + PCA sha pairs, reviewed in git; empty
+    now, so DP is off);
+  - `models/dp-v1/pin.json` pins it (`dp_artifacts.current_pin`; set by `dp_artifacts pin` / `rollback`);
+  - its PRC passed on this host's machine and numpy (`dp_artifacts.prc_status`).
+  Files load from `models/dp-v1/<sha>/` through `seq1_np.load_or_off`. Anything else is DP off with `DpServe.reason`
+  naming the first failing check: no approved sha, no pin, pin unreadable, not approved, PRC (unmeasured, failed,
+  other machine, numpy or encoder), or files missing or mismatched. Each load re-reads all three, so a restart after
+  `dp_artifacts rollback` serves the previous pin if it is still approved and its PRC still passes, and removing a
+  pair from the yaml turns it off at the next start. The `pcs(arm_id, s)` contract is unchanged. The yaml's old
+  single-sha keys (`encoder_path`, `pca_path`, `encoder_sha256`, `pca_sha256`) are gone. Not done: the dp_serving
+  health check still runs its own copy of these checks (the R2 author is switching it to this loader).
 - dp-v1 serving R2 (built, not installed anywhere): `goldbot/ops/dp_artifacts.py` installs a recorded `seq1-emb-v2` encoder and its PCA from a Mac fold directory onto the brain. The steps are bundle (refuses a sha not in the fold's manifest or without its own PCA), stream to `state/inbox/dp-v1/<sha>/` over the `~/.ssh/goldbot.conf` alias, then a brain-side `promote` that checks every file's sha256 against bundle.json and the fit manifest, loads the pair with `seq1_np.load_or_off`, and places it read-only in `models/dp-v1/<sha>/` and `models/manifests/dp-v1-<sha>.json`. Promote is idempotent and all or nothing, and never overwrites a different file. `pin` (refused without an installed, intact sha whose PRC passed on this machine and numpy), `rollback` (previous pin, or DP off) and `unpin` keep `models/dp-v1/pin.json`. New health check `dp_serving` (BLOCK_TAIL 175, brain only, absent until models/dp-v1 exists) shows DP off with its reason (no pin / sha missing / bad artifact / parity unmeasured, failed or stale after a numpy or machine change) or `DP servable`. `scripts/ops/dp_prc.py` measures aarch64 parity against the committed fixture and the bundle's reference outputs, p50/p95 latency, RSS, and load and restart time, and records `prc.json`. The restore drill (`backup.verify_models`) now checks every dp-v1 bundle file. RUNBOOK 0.5 "dp-v1 artifacts". Tests: tests/test_dp_artifacts.py.
 - 2026-12-01 dp-v1 serving track R1: the live trunk + PCA that rl-v1 reads (card prereg-2026-11-29-deep-policy.md
   rev 2 section 2.1, section 7; ADR 0113 C2; rl-v1 card section 3; TRACEABILITY R200). OFF: nothing calls it yet and
