@@ -8,6 +8,7 @@ holding an unstamped row with ts_utc >= STAMP_EPOCH (P3, fail closed). The minut
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -152,7 +153,7 @@ def test_health_shows_the_epoch_rule_per_account_and_feed(tmp_path):
 
 
 # ---------------------------------------------------------------------------------------------- 5: P1 writers
-def _engine_write(store: Store, bars: pd.DataFrame) -> None:
+def _engine_write(store: Store, bars: pd.DataFrame, tmp: Path) -> None:
     from goldbot.engine import history
     w = history.BarWriter(store, "icm-probe", "XAUUSD")
     eng: Any = SimpleNamespace(store=store, history=SimpleNamespace(writer=w))
@@ -160,14 +161,14 @@ def _engine_write(store: Store, bars: pd.DataFrame) -> None:
     assert w.join(30)
 
 
-def _live_write(store: Store, bars: pd.DataFrame) -> None:
+def _live_write(store: Store, bars: pd.DataFrame, tmp: Path) -> None:
     from goldbot.engine import history
     w = history.BarWriter(store, "icm-probe", "XAUUSD")
     w.put(bars)                                                         # the engine's live minute write
     assert w.join(30)
 
 
-def _broker_m1(store: Store, bars: pd.DataFrame) -> None:
+def _broker_m1(store: Store, bars: pd.DataFrame, tmp: Path) -> None:
     from goldbot.data import crossfeed
     crossfeed.store_new_m1(store, bars.drop(columns=["visible_at"]), "icm-probe", "XAUUSD")
 
@@ -179,7 +180,7 @@ def _bars_1m(store: Store, bars: pd.DataFrame, tmp: Path) -> None:
     release.load_into_store(store, [f], source="icm-probe")
 
 
-WRITERS = {"engine live minute": ("bars_1m_live", _live_write), "engine gap/book backfill": ("bars_1m_live",
+WRITERS: dict[str, tuple[str, Callable[[Store, pd.DataFrame, Path], None]]] = {"engine live minute": ("bars_1m_live", _live_write), "engine gap/book backfill": ("bars_1m_live",
            _engine_write), "broker-M1 puller": ("bars_1m_broker", _broker_m1), "bars_1m writer": ("bars_1m", _bars_1m)}
 
 
@@ -188,10 +189,7 @@ def test_every_broker_feed_writer_persists_a_write_time_on_every_row(tmp_path, n
     table, write = WRITERS[name]
     bars = _minutes(days=1)
     store = Store(tmp_path / "data")
-    if write is _bars_1m:
-        _bars_1m(store, bars, tmp_path)
-    else:
-        write(store, bars)
+    write(store, bars, tmp_path)
     got = store.read(table, source="icm-probe", symbol="XAUUSD")
     assert len(got) == len(bars) and "available_utc" in got.columns
     assert pd.to_datetime(got["available_utc"], utc=True).notna().all()

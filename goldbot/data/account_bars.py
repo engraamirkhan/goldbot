@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Collection
 from typing import Any, Literal
 
 import numpy as np
@@ -282,14 +283,56 @@ def _bits(df: pd.DataFrame) -> np.ndarray:
     return np.ascontiguousarray(df[CERTIFY_COLUMNS].to_numpy(dtype=np.float64)).view(np.uint64)
 
 
-def certified_written(versions: pd.DataFrame, seen: pd.DataFrame, at: pd.Timestamp) -> np.ndarray:
+# BACKLOG 289, quant ruling (c) (sr-v4 card rev 9 implementation note 4): the brain deploy of 9cb56de3 (PR #390, commit
+# 2cc3dfd9 "engine minute writer and broker-M1 reconcile stamp available_utc"), deploys.jsonl 2026-11-13T12:29:23Z.
+# From it every writer of the broker feeds (ranks 0-2) stores `available_utc` (tests/test_pit_stamp_epoch.py P1), so an
+# unstamped broker minute was stored, with its present content, before it. A test holds this equal to the note
+EPOCH_RANKS: tuple[int, ...] = (0, 1, 2)                  # the broker feeds; the release feed (rank 3) never
+STAMP_EPOCH = pd.Timestamp("2026-11-13T12:29:23", tz="UTC")
+
+
+def _unstamped_after(df: pd.DataFrame | None, cut_ns: int) -> int:
+    """Rows of `df` with ts_utc >= the epoch and no write time (no `available_utc` column: none has one)."""
+    if df is None or df.empty:
+        return 0
+    ts = epoch_ns(pd.DatetimeIndex(pd.to_datetime(df["ts_utc"], utc=True)))
+    late = ts >= cut_ns
+    if "available_utc" not in df.columns:
+        return int(late.sum())
+    return int((late & pd.to_datetime(df["available_utc"], utc=True).isna().to_numpy()).sum())
+
+
+def stamp_epoch_violations(store: Any, *, account_id: str, broker: str, symbol: str) -> dict[int, int]:
+    """P3 of ruling (c), per broker feed rank of `account_id` (EPOCH_RANKS, as `minute_versions` ranks them): how many
+    stored rows have ts_utc >= STAMP_EPOCH and no write time. Rank 0 counts both live keys (the account's and the
+    broker's legacy one). Any count above 0 voids the rule for that account and feed. Reads only; raises what the
+    store read raises (the caller fails closed)."""
+    cut = int(STAMP_EPOCH.value)
+    live = _unstamped_after(store.read(LIVE_TABLE, source=account_id, symbol=symbol, start=STAMP_EPOCH, end=None), cut)
+    if broker != account_id:
+        live += _unstamped_after(store.read(LIVE_TABLE, source=broker, symbol=symbol, start=STAMP_EPOCH, end=None), cut)
+    return {0: live,
+            1: _unstamped_after(store.read("bars_1m_broker", source=account_id, symbol=symbol, start=STAMP_EPOCH,
+                                           end=None), cut),
+            2: _unstamped_after(store.read("bars_1m", source=account_id, symbol=symbol, start=STAMP_EPOCH, end=None),
+                                cut)}
+
+
+def certified_written(versions: pd.DataFrame, seen: pd.DataFrame, at: pd.Timestamp, *,
+                      epoch_ranks: Collection[int] = ()) -> np.ndarray:
     """Per row of `seen` (the minutes read at `at`: `as_of_minutes(versions, at)`, or any slice of it), whether it
     counts as written at `at` (BACKLOG 289, quant-signed fix (a), "certify only, never swap"): the row read carries a
     write time (`written`, the existing rule), or a copy of the same minute in `versions` from a feed of strictly
     lower precedence (higher `rank`) carries a write time <= `at` and is bit-equal to the row read on every
     CERTIFY_COLUMNS column. Reads only; `seen`, `versions` and so the minutes and the vector never change. The
-    reference release feed carries no write time, so it never certifies."""
+    reference release feed carries no write time, so it never certifies.
+
+    Ruling (c): with `at` >= STAMP_EPOCH, a row read from a feed in `epoch_ranks` (those of EPOCH_RANKS whose P3 check
+    found no violation, `stamp_epoch_violations`) counts as written too; rank 3 is never covered."""
     written = seen["written"].astype(bool).to_numpy()
+    covered = sorted(set(epoch_ranks) & set(EPOCH_RANKS))
+    if covered and pd.Timestamp(at).tz_convert("UTC") >= STAMP_EPOCH:
+        written = written | np.isin(seen["rank"].to_numpy(dtype=np.int64), covered)
     if written.all() or versions.empty:
         return written
     copies = versions[versions["written"].astype(bool).to_numpy()]
@@ -315,6 +358,6 @@ def certified_written(versions: pd.DataFrame, seen: pd.DataFrame, at: pd.Timesta
     return out
 
 
-__all__ = ["BOOT_CHECK", "CERTIFY_COLUMNS", "FEEDS", "LEGACY", "META_COLUMNS", "OWN", "REFERENCE_FEED", "account_bars_1m",
-           "as_of_minutes", "cached_cutover", "certified_written", "engine_boots", "live_cutover", "live_rows",
-           "minute_versions"]
+__all__ = ["account_bars_1m", "as_of_minutes", "BOOT_CHECK", "cached_cutover", "certified_written", "CERTIFY_COLUMNS",
+           "engine_boots", "EPOCH_RANKS", "FEEDS", "LEGACY", "live_cutover", "live_rows", "META_COLUMNS",
+           "minute_versions", "OWN", "REFERENCE_FEED", "STAMP_EPOCH", "stamp_epoch_violations"]
