@@ -619,7 +619,12 @@ and the rest still arrives. It never contains account numbers or emails.
   commits change no bridge file (`goldbot/ops/bridge_files.py` `BRIDGE_FILES_RE`) moves the checkout and restarts
   nothing, once the target's start check says ok. The record says `no bridge file changed: checkout only`. If the
   check finds a problem, the record says `refused ... would not start (...)`, the old checkout stays and nothing
-  restarted. A check that hangs past 300 s is refused the same way (`timed out`). If the old checkout cannot be put
+  restarted. A check that hangs past 300 s is refused the same way (`timed out`). A check that cannot run at all is
+  refused too (`start check could not run (exit N...)`, ADR 0117): a box with no enabled bridge now refuses
+  checkout-only deploys (exit 4), as does a full or read-only /tmp, unless an ADR 0117 exception applies (a rollback,
+  a dependency change, a target without the start check). A failed checkout of the target (`checkout of the target
+  failed`: `git status` as mt5 in /opt/goldbot) and, for a bridge change, tracked changes in the checkout are refused
+  with nothing stopped. If the old checkout cannot be put
   back, the record is `failed ... checkout NOT restored`, and goldbot-deploy-all reports it: the bridges keep running,
   but fix the checkout (`git status` as mt5 in /opt/goldbot, then `sudo goldbot-deploy --rollback <running commit>`)
   before anything restarts them. Fix the cause it names, or run the same check by hand on the box:

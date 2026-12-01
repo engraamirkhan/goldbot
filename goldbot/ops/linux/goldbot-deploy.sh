@@ -233,16 +233,15 @@ bridge_start_check() {  # MT5 box, in the checkout: the target's own start check
 }
 
 checkout_only() {  # MT5 box, no bridge file changed: move the checkout, restart nothing, once the start check says ok.
-  # Exits on ok (deployed), on a problem or a timeout (old checkout back, refused) and when the old checkout cannot be
-  # put back (failed). Returns when the check could not run, with the old checkout back, so the full deploy runs
-  # instead (with its own rollback). Diffing against the checkout rather than the bridge's running commit is exact:
-  # every checkout move without a bridge restart changed no bridge file, so a running bridge's files always equal
+  # Exits on ok (deployed), on a problem, a timeout or a check that could not run (old checkout back, refused) and
+  # when the old checkout cannot be put back (failed). Returns, with the old checkout back so the full deploy runs
+  # (with its own rollback), only when the target's checkout failed or for ADR 0117's exceptions. Diffing against the
+  # checkout rather than the bridge's running commit is exact: every checkout move without a bridge restart changed no bridge file, so a running bridge's files always equal
   # the checkout's (ADR 0094; the root-run probe returns one token, never the /health body with the commit).
   local out rc=0
-  if ! g checkout -q --detach "$TARGET"; then
-    restore_checkout "the checkout of the target failed"
-    FULL_NOTE="checkout failed, full deploy; "
-    return 1
+  if ! g checkout -q --detach "$TARGET"; then   # ADR 0117: refused; the full deploy's identical checkout would run
+    restore_checkout "the checkout of the target failed"   # only after every unit is stopped, and repair nothing
+    refuse "no bridge file changed, but the checkout of the target failed (git status as $OWNER in $ROOT); previous checkout kept, nothing restarted"
   fi
   out=$(bridge_start_check) || rc=$?
   if [ "$rc" = 0 ]; then
@@ -258,8 +257,24 @@ checkout_only() {  # MT5 box, no bridge file changed: move the checkout, restart
       restore_checkout "the target's start check timed out after $START_CHECK_S s"
       refuse "no bridge file changed, but the target's start check timed out after $START_CHECK_S s; previous checkout kept, nothing restarted" ;;
   esac
+  # ADR 0117 (amends 0094; trading-safety ruling 2026-12-01): a check that could not run (a crash, no temp dir, no
+  # enabled bridge) refuses: an unchecked target never reaches a bridge restart. Only these fall through to the full
+  # deploy (its own rollback, and the market-hours hold in main): a rollback (recovery), a target that changes the
+  # dependencies (the running venv cannot judge it) and a target with no start check at all.
   restore_checkout "the target's start check could not run (exit $rc)"
-  FULL_NOTE="start check could not run (exit $rc), full deploy; "
+  # Exit codes are read exactly (security L1): a git error (128) is never an exception, it refuses
+  local why="" drc=0 crc=0
+  if [ "$MODE" = rollback ]; then why="a rollback"   # never reached today (main: MODE=deploy only); a guard, tested
+  else
+    g diff --quiet "$CUR" "$TARGET" -- pyproject.toml uv.lock || drc=$?
+    if [ "$drc" = 1 ]; then why="the target changes dependencies"
+    elif [ "$drc" = 0 ]; then
+      g cat-file -e "$TARGET:goldbot/ops/bridge_files.py" 2> /dev/null || crc=$?
+      if [ "$crc" != 0 ] && g cat-file -e "$TARGET^{commit}" 2> /dev/null; then why="the target has no start check"; fi
+    fi
+  fi
+  [ -n "$why" ] || refuse "no bridge file changed, but the target's start check could not run (exit $rc${out:+: $out}); previous checkout kept, nothing restarted"
+  FULL_NOTE="start check could not run (exit $rc), full deploy: $why; "
   return 1
 }
 
@@ -1364,6 +1379,16 @@ main() {
       exit "$DEFERRED_EXIT"
     fi
     [ "$NOW" != 1 ] || ! market_hours || FULL_NOTE+="bridges restarted in market hours (--now); "
+  fi
+  if [ "$ROLE" = mt5 ]; then   # a forward deploy and a manual --rollback alike
+    # ADR 0117 hardening: the switch's checkout must not fail after every bridge is stopped: the target commit is
+    # here and no tracked file is changed (staged or not); refused while every unit still runs
+    if ! g cat-file -e "$TARGET^{commit}" 2> /dev/null; then
+      refuse "${FULL_NOTE}the target commit is not in the checkout's object store; nothing stopped"
+    fi
+    if ! g diff --quiet HEAD || ! g diff --cached --quiet; then
+      refuse "${FULL_NOTE}the checkout has tracked changes (git status as $OWNER in $ROOT); nothing stopped"
+    fi
   fi
   BASELINE=0
   if [ "$ROLE" = brain ]; then
