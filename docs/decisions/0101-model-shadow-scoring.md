@@ -112,7 +112,7 @@ reaching it, so no vector was ready inside the 5 s wait (the generic gate failed
 gated signal waits at most 5 s" and the worker's rules above for builds only:
 - a gate's build has its own bounded lane, goes before every scoring job and never waits the deferral. Within the
   lane, the SR_V4_GATED pairs' builds go first, then the rest by deadline (bar close + 15 s). A build still never
-  starts inside an exploration pass (F1). Scoring jobs keep the 10 s deferral and one job per pass end;
+  starts inside an exploration pass (F1). Builds do not take the one-start-per-gap turn (several may run back to back between passes; accepted, TS-L2). Scoring jobs keep the 10 s deferral and one job per pass end;
 - builds have a frame budget of their own, 4 frames counted apart from the scoring jobs' 8, so full scoring frames or
   a full scoring queue cannot crowd a build out. All four gated timeframes (15m, 1h, 4h, 1d) closing at once fit. A
   fifth distinct build waiting at the same time is dropped: the sr-v4 gate then refuses `stale:no_vector` and the

@@ -1015,7 +1015,7 @@ def published(eng: Engine) -> dict[str, Any]:
                                "gate_builds": len(sc.builds), "frames": len(sc.frames),
                                "build_frames": len(sc.build_frames), "worker_alive": sc.thread.is_alive(),
                                "models": sum(len(m) for m in sc.models.values()), "refused_models": len(sc.problems)}
-        lat = sorted(sc.build_latency)
+        lat = sorted(sc.build_latency.copy())   # one C-level copy: the worker may append meanwhile (TS-N1)
         if lat:
             out |= {"gate_build_n": len(lat), "gate_build_p50_s": round(lat[len(lat) // 2], 3),
                     "gate_build_p95_s": round(lat[min(len(lat) - 1, math.ceil(0.95 * len(lat)) - 1)], 3)}
