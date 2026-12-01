@@ -383,6 +383,32 @@ def write(db: Database, candidate_id: str, decision_ns: int, snap: Snapshot, sco
                      (head.score, head.model_version, snap.feature_version, candidate_id))
 
 
+# the counts health judges as rates of the current UTC day (`Counts.today`; trading-safety C2 on d6ebf2cf: counts since
+# the engine started kept a WARN up until the next restart): the gate's decisions, the builds and the score writes
+DAILY = frozenset({"scored", "write_failed", "gate_build_dropped", "gate_build_late", "gate_fail_open", "gate_kept",
+                   "gate_refused", "gate_sampled", "gate_stale"})
+
+
+class Counts(dict[str, int]):
+    """The scorer's counts since the engine started; every increase of a DAILY count also lands in `today`, the counts
+    of the current UTC day (`day`), cleared when the day changes. Plain dict reads and `+=` writes, so no call site
+    changes; updates through `|=` (the zeroed initial counts) are not counted."""
+
+    def __init__(self, *args: Any, **kw: int) -> None:
+        super().__init__(*args, **kw)
+        self.day = ""
+        self.today: dict[str, int] = {}
+
+    def __setitem__(self, key: str, value: int) -> None:
+        old = self.get(key, 0)
+        super().__setitem__(key, value)
+        if key in DAILY and value > old:
+            day = time.strftime("%Y-%m-%d", time.gmtime(time.time()))
+            if day != self.day:
+                self.day, self.today = day, {}
+            self.today[key] = self.today.get(key, 0) + (value - old)
+
+
 class ShadowScorer:
     """One exploration block's scorer: a bounded job queue and one daemon worker thread that loads the models, builds
     each decision's vector once, scores and writes. Counters are for the engine state file (`published`)."""
@@ -403,8 +429,8 @@ class ShadowScorer:
         self.problems: list[str] = []
         self.loaded_at: float | None = None
         self.vectors: OrderedDict[tuple[str, int], Snapshot | None] = OrderedDict()
-        self.counts: dict[str, int] = {"submitted": 0, "scored": 0, "scores": 0, "no_model": 0, "not_scored": 0,
-                                       "failed": 0, "dropped": 0}
+        self.counts = Counts({"submitted": 0, "scored": 0, "scores": 0, "no_model": 0, "not_scored": 0,
+                              "failed": 0, "dropped": 0})
         # a failed `write` (vector + scores in one transaction, so both are lost; quant F4.2), read by health sr_v4_gate
         self.counts |= {"write_failed": 0}
         self.counts |= {"gate_kept": 0, "gate_refused": 0, "gate_sampled": 0, "gate_fail_open": 0}
@@ -414,9 +440,10 @@ class ShadowScorer:
         self.error_at: float | None = None
         self._dropped_logged: float = 0.0
         self.counts |= {"expired": 0, "gate_build_late": 0}
-        # a gate build refused at submit (GATE_FRAMES builds already pinned): that decision goes without its vector
-        # (health sr_v4_gate WARNs; trading-safety M1 on a3f568eb)
+        # a gate build refused at submit (no GATE_FRAMES frame free for it), once per key: `prewarm` keeps the signal
+        # waiting and retries on later passes (trading-safety M1 on a3f568eb, C1 on d6ebf2cf; health sr_v4_gate)
         self.counts |= {"gate_build_dropped": 0}
+        self._refused: OrderedDict[tuple[str, int], None] = OrderedDict()   # keys counted in gate_build_dropped
         self.lock = threading.Lock()                       # guards `vectors`, `frames`, `build_frames`, `warming`
         self.warming: set[tuple[str, int]] = set()
         self.frames: dict[tuple[str, int], tuple[pd.DataFrame, int]] = {}   # key -> (frame, jobs waiting on it)
@@ -458,7 +485,7 @@ class ShadowScorer:
             if ok:
                 with self.cv:
                     self.cv.notify_all()
-        if not ok:
+        if not ok and job.candidate_id:                    # a refused build is `prewarm`'s (gate_build_dropped)
             self.counts["dropped"] += 1
             if time.monotonic() - self._dropped_logged >= DROP_LOG_EVERY_S:
                 self._dropped_logged = time.monotonic()
@@ -467,14 +494,18 @@ class ShadowScorer:
         return ok
 
     def _submit_build(self, job: Job, minutes: pd.DataFrame) -> bool:
-        """A gate's build onto its heap; one frame of GATE_FRAMES pinned (`prewarm` queues a key once)."""
+        """A gate's build onto its heap; one frame of GATE_FRAMES pinned (`prewarm` queues a key once). The last frame
+        is reserved for SR_V4_GATED pairs (trading-safety C1 on d6ebf2cf: after a restart an hour close can bring more
+        gated keys than GATE_FRAMES, and the bound pair's build was refused): a generic build takes at most
+        GATE_FRAMES - 1."""
+        first = 0 if bound(self.account_id, job.arm_id) else 1
         with self.lock:
             if job.key not in self.vectors:
-                if job.key not in self.build_frames and len(self.build_frames) >= GATE_FRAMES:
+                cap = GATE_FRAMES if first == 0 else GATE_FRAMES - 1
+                if job.key not in self.build_frames and len(self.build_frames) >= cap:
                     return False
                 self.build_frames[job.key] = minutes
         with self.cv:
-            first = 0 if bound(self.account_id, job.arm_id) else 1
             heapq.heappush(self.builds, (first, job.deadline_ns, next(self._seq), job))
             self._builds_open += 1
             self.cv.notify_all()                           # a build waits for no scoring job's deferral
@@ -512,11 +543,19 @@ class ShadowScorer:
         job = Job(candidate_id="", arm_id=arm_id, tf=tf, side=1, decision=decision, deadline_ns=int(due.value))
         if self.submit(job, minutes):
             return True
-        self.counts["gate_build_dropped"] += 1
-        log.warning("model gate: vector build of %s %s at %s dropped (%d gate frames pinned): it decides without one",
-                    arm_id, tf, decision.isoformat(), len(self.build_frames))
-        self._warmed(key)       # dropped: no wait (the generic gate fails open, the sr-v4 gate refuses stale)
-        return False
+        # refused (no frame free): keep waiting with the key unmarked, so a later pass retries it once a build ends;
+        # gate_waits' deadline (bar close + GATE_WAIT_S) still bounds the wait (trading-safety C1 on d6ebf2cf)
+        self._warmed(key)
+        with self.lock:
+            newly_refused = key not in self._refused
+            self._refused[key] = None
+            while len(self._refused) > VECTORS_KEPT:
+                self._refused.popitem(last=False)
+        if newly_refused:
+            self.counts["gate_build_dropped"] += 1
+            log.warning("model gate: vector build of %s %s at %s refused (%d gate frames pinned): retried on later "
+                        "passes until its deadline", arm_id, tf, decision.isoformat(), len(self.build_frames))
+        return True
 
     def drain(self, timeout: float = 30.0) -> bool:
         """Wait until every queued job of both lanes is done (tests and shutdown); False on timeout."""
@@ -1034,7 +1073,9 @@ def published(eng: Engine) -> dict[str, Any]:
         if sc is None:
             return {}
         # queued: the scoring jobs waiting, the one the worker holds through its deferral included (+1)
-        out: dict[str, Any] = {**sc.counts, "queued": sc.jobs.qsize() + (sc._held is not None),
+        # today: the DAILY counts of the current UTC day (`Counts`), the ones health sr_v4_gate judges as rates
+        out: dict[str, Any] = {**sc.counts, "today": {"day": sc.counts.day, **sc.counts.today},
+                               "queued": sc.jobs.qsize() + (sc._held is not None),
                                "gate_builds": len(sc.builds), "frames": len(sc.frames),
                                "build_frames": len(sc.build_frames), "worker_alive": sc.thread.is_alive(),
                                "models": sum(len(m) for m in sc.models.values()), "refused_models": len(sc.problems)}
