@@ -1678,7 +1678,8 @@ def test_the_validators_run_from_the_target_code_as_the_service_user(tmp_path):
     assert log[0].startswith("load logins=False ") and str(box.root) not in log[0]     # a temp copy of the target
     assert log[1:] == ["config_for icm-demo state_dir=None", "config_for icm-probe state_dir=None"]   # enabled only
     sudo = (tmp_path / "sudo.log").read_text()
-    assert any(line.startswith("goldbot ") and "-I -c" in line and "load_accounts" in line for line in sudo.splitlines())
+    assert any(line.startswith("goldbot ") and "-I -c import os, sys" in line for line in sudo.splitlines())
+    assert "from goldbot.ops.accounts import load_accounts" in sudo
 
 
 def test_a_target_without_the_validators_is_noted_not_refused(tmp_path):
