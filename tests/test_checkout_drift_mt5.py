@@ -198,6 +198,7 @@ class _Proc:
         self._code, self._delay, self._hang = code, delay, hang
         self.killed = False
         self.waits: list[float | None] = []
+        self.events: list[str] = []
 
     @property
     def reads(self) -> list[int]:
@@ -208,12 +209,14 @@ class _Proc:
 
     def kill(self) -> None:
         self.killed = True
+        self.events.append("kill")
         self._kill_evt.set()
         if self.returncode is None:
             self.returncode = -9
 
     def wait(self, timeout: float | None = None) -> int:
         self.waits.append(timeout)
+        self.events.append("wait")
         if self.returncode is not None:
             return self.returncode
         if self._hang or (timeout is not None and timeout < self._delay):
@@ -338,7 +341,7 @@ def test_over_the_cap_is_killed_at_once_without_waiting_for_it(tmp_path, monkeyp
     proc = _Proc(b"a" * (C.MAX_REPORT_BYTES + 1), 0, hang=True)
     out = _poll(tmp_path, monkeypatch, _Spawn(per_alias={"goldbot-drift-a": proc}), "a")
     assert out[0].status == "warn" and "over" in out[0].reason and proc.killed
-    assert C.EXIT_WAIT_S not in proc.waits                              # no grace for a box that streams
+    assert proc.events[0] == "kill"                                     # no grace for a box that streams
 
 
 def test_a_hung_read_is_killed_by_the_timer_and_says_timeout(tmp_path, monkeypatch):
@@ -495,3 +498,23 @@ def test_the_tunnel_wrapper_still_replaces_its_own_line(mt5_home):
 def test_drift_only_needs_a_full_commit_id():
     r = subprocess.run(["bash", str(BOOT), "--drift-only"], capture_output=True, text=True, timeout=20)
     assert r.returncode == 2 and "40-hex" in r.stdout and "--drift-only" in r.stdout
+
+
+@pytest.mark.parametrize(("script", "ok", "words"), [
+    ('printf "%s\\n" "$R"; exec 1>&-; sleep 0.3; exit 0', True, ""),                 # EOF, then a slow clean exit
+    ('printf "%s\\n" "$R"; exec 1>&-; sleep 0.3; exit 3', False, "exit 3"),
+    ('printf "%s\\n" "$R"; exec 1>&-; sleep 30', False, "did not exit"),
+    ("yes a | head -c 100000", False, "over")])
+def test_with_a_real_process(tmp_path, monkeypatch, script, ok, words):
+    """The same paths with a real child process (Popen, a closed stdout, a delayed exit) in place of ssh."""
+    monkeypatch.setattr(C, "EXIT_WAIT_S", 1.0)
+    env = {**os.environ, "R": _line()}
+
+    def spawn(argv: list[str], **kw: Any) -> Any:
+        return subprocess.Popen(["sh", "-c", script], env=env, **kw)
+
+    if ok:
+        assert C.fetch_report("goldbot-drift-a", tmp_path / "drift.conf", spawn=spawn).strip() == _ok_line()
+    else:
+        with pytest.raises(C.CantCheck, match=words):
+            C.fetch_report("goldbot-drift-a", tmp_path / "drift.conf", spawn=spawn)
