@@ -6,7 +6,7 @@ worth a look before it steers takes. Monitoring, not a rule: there is no cap on 
   rl_gap  per (broker, base arm) with a served RL take, the gap as of now (the broker's latest targets mark):
           WARN when it has been unreadable for more than STALE_WARN (unreadable now and as of STALE_WARN ago), when
           more than UNRESOLVABLE_WARN_SHARE of its RL fills are unresolvable (closed by the cutoff, no replay target
-          8 days on), when |gap| > GAP_WARN_R, or, from DOMINANCE_MIN_FILLS fills, when one fill carries more than
+          8 days on), when |gap| > GAP_WARN_R, or, from DOMINANCE_MIN_EVENTS distinct events, when one fill carries more than
           WEIGHT_WARN_SHARE of the weight (below that, the shrink factor sum w/(sum w + 30) and max_w are shown).
           Otherwise ok, with each (broker, arm)'s gap, fills and pending.
 
@@ -34,7 +34,7 @@ STALE_WARN_H = 24                  # the ruling: WARN when the gap has been unre
 UNRESOLVABLE_WARN_SHARE = 0.05     # ... when more than 5 % of a (broker, arm)'s RL fills are unresolvable
 GAP_WARN_R = 0.25                  # ... when |gap| > 0.25 R (E5 ruling: monitoring only, no cap)
 WEIGHT_WARN_SHARE = 0.5            # ... when one fill carries more than half of the sum of weights,
-DOMINANCE_MIN_FILLS = 5            # ... from 5 fills (quant (b)); below, shrink and max_w are shown, no WARN
+DOMINANCE_MIN_EVENTS = 5           # ... from 5 distinct events (quant (b), counted in events on #588); below, shrink and max_w are shown
 
 
 def judge(con: sqlite3.Connection, now: pd.Timestamp, *, state_dir: Any = None,
@@ -73,13 +73,13 @@ def judge(con: sqlite3.Connection, now: pd.Timestamp, *, state_dir: Any = None,
             parts.append(f"{cell}: gap unreadable since less than {STALE_WARN_H} h ({exc})")
             continue
         seen = est.n_fills + est.pending
-        text = f"{cell}: gap {est.gap_r:+.3f} R over {est.n_fills} fills, {est.pending} pending"
+        text = f"{cell}: gap {est.gap_r:+.3f} R over {est.n_fills} fills ({est.n_events} events), {est.pending} pending"
         if seen and est.unresolvable / seen > UNRESOLVABLE_WARN_SHARE:
             warns.append(f"{cell}: {est.unresolvable}/{seen} RL fills unresolvable "
                          f"> {UNRESOLVABLE_WARN_SHARE:.0%}")
         if abs(est.gap_r) > GAP_WARN_R:
             warns.append(f"{cell}: |gap| {abs(est.gap_r):.3f} > {GAP_WARN_R} R")
-        if est.n_fills >= DOMINANCE_MIN_FILLS and est.max_w > WEIGHT_WARN_SHARE * est.sum_w:
+        if est.n_events >= DOMINANCE_MIN_EVENTS and est.max_w > WEIGHT_WARN_SHARE * est.sum_w:
             warns.append(f"{cell}: one fill carries {est.max_w / est.sum_w:.0%} > half of the weight")
         elif est.n_fills:
             text += (f" (shrink {est.sum_w / (est.sum_w + G.PSEUDO_ROWS):.2f}, max_w {est.max_w:.1f} of "

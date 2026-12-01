@@ -113,3 +113,21 @@ def test_rl_gap_health_check_runs_through_the_registry_entry(tmp_path):
         _rl_fill(db, f"f{k}", f=1.0, p_take=1.0, fill_net=0.1, r2_net=0.0, at=CUTOFF - pd.Timedelta(days=1, hours=k))
     c = H.check_rl_gap(cast(Any, SimpleNamespace(state_dir=str(tmp_path), now=NOW)))
     assert c is not None and c.name == "rl_gap" and c.status == "ok"
+
+
+def test_dominance_warn_floor_counts_distinct_events(tmp_path):
+    """Quant ruling on #588: the dominance floor is a sample-size floor, so it counts distinct events (n_events),
+    never fills. Six fills on three events (variants A and B on each signal), one an explore take carrying most of
+    the weight: no dominance WARN (3 events < 5)."""
+    db = _aux(tmp_path)
+    _mark(db)
+    for k in range(3):
+        at = CUTOFF - pd.Timedelta(days=1, hours=k)
+        explore = k == 0
+        _rl_fill(db, f"a{k}", f=0.25 if explore else 1.0, p_take=0.0 if explore else 1.0, fill_net=0.0, r2_net=0.0,
+                 at=at, explore=explore)
+        _decided(db, f"b{k}", f=1.0, p_take=1.0, at=at, variant="B")
+        _fill(db, f"b{k}", net_r=0.0, exit_utc=at + pd.Timedelta(hours=1))
+        _target(db, f"b{k}", net_r=0.0, at=at, written=CUTOFF + pd.Timedelta(minutes=5), variant="B")
+    c = _judge(tmp_path)
+    assert c is not None and "half of the weight" not in c.reason and c.status == "ok"
