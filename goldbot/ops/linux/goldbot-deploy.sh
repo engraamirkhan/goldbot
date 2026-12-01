@@ -88,6 +88,9 @@
 # deployed_degraded with "engine@<account> blocked by its bridge (<check>)"; down with its bridge ok, it rolls back.
 # An engine that was active before and is not after still rolls the deploy back.
 set -euo pipefail
+# security I1: run as root, so no command resolves through the caller's PATH (as goldbot-drift-report); children
+# (sudo, systemd-run, timeout) inherit this one
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 ROOT=/opt/goldbot
 REPO_API=https://api.github.com/repos/engraamirkhan/goldbot
 ACTIONS_APP_ID=15368

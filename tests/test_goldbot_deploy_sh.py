@@ -51,7 +51,9 @@ def _ps_works() -> bool:
 HARNESS = r"""
 set -euo pipefail
 export HARNESS_PID=$$
+TEST_PATH=$PATH                                    # the script pins PATH (I1); the stubs in $T/bin need the test's
 source "$SCRIPT"
+export PATH=$TEST_PATH
 [ -z "${TEST_POLL_S:-}" ] || POLL_S=$TEST_POLL_S   # fewer fake-clock polls: each one spawns python stubs
 PROBE=$T/bin/goldbot-bridge-probe                  # MT5 box: the bridge's /health token (present only when a test writes it)
 setpriv() {                                         # no uid switch, and the test's env kept, in a test
@@ -1693,3 +1695,11 @@ def test_the_deploy_script_is_not_a_bridge_file():
     """A change to goldbot-deploy.sh restarts no MT5 bridge (ADR 0094)."""
     from goldbot.ops.bridge_files import BRIDGE_FILES_RE
     assert not re.match(BRIDGE_FILES_RE, "goldbot/ops/linux/goldbot-deploy.sh")
+
+
+def test_the_script_pins_and_exports_path(tmp_path):
+    """Security I1: the root-run script never resolves a command through the caller's PATH (as goldbot-drift-report)."""
+    assert BASH is not None
+    script = f'PATH=/nowhere; source "{SCRIPT}"; printf "%s\\n" "$PATH"; /usr/bin/env | /usr/bin/grep "^PATH="'
+    out = subprocess.run([BASH, "-c", script], capture_output=True, text=True, env={}, timeout=60)
+    assert out.stdout.splitlines() == ["/usr/sbin:/usr/bin:/sbin:/bin", "PATH=/usr/sbin:/usr/bin:/sbin:/bin"], out
