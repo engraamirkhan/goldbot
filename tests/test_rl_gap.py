@@ -75,11 +75,11 @@ def _fill(db: Database, cid: str, *, net_r: float, exit_utc: pd.Timestamp, arm_i
 def _decided(db: Database, cid: str, *, f: float, p_take: float, at: pd.Timestamp, explore: bool = False,
              variant: str = "A", broker: str = "icm") -> None:
     """The served RL take that sent fill `cid`: mu = (1 - eps) p_TS(f) + eps / 3 (an explore take: p_TS(f) 0)."""
-    col = {0.25: "p_ts_f025", 0.5: "p_ts_f050", 1.0: "p_ts_f100"}[f]
-    p = {"p_ts_skip": 1.0 - p_take, "p_ts_f025": 0.0, "p_ts_f050": 0.0, "p_ts_f100": 0.0} | {col: p_take}
+    p = [p_take if f == size else 0.0 for size in (0.25, 0.5, 1.0)]
     record_decision(db, RlDecision(
         candidate_id=cid, variant_id=variant, account_id="icm-probe", broker=broker, arm_id=RL, base_arm_id=BASE,
-        side=1, decision_close_utc=at, action="take", f_a=f, served=True, explore=explore, **p, epsilon=EPS,
+        side=1, decision_close_utc=at, action="take", f_a=f, served=True, explore=explore, p_ts_skip=1.0 - p_take,
+        p_ts_f025=p[0], p_ts_f050=p[1], p_ts_f100=p[2], epsilon=EPS,
         explore_u=0.01 if explore else 0.99, posterior_sha="s", mu=(1 - EPS) * p_take + EPS / 3, decided_utc=at))
 
 

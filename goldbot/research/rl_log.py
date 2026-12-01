@@ -90,6 +90,10 @@ class RlDecision(FrozenRecord):
     # ruling (b) on slice A: the sr-v4 v0 (version, broker) cost_r was read with (on vantage, the arm's icm v0)
     cost_model_version: str | None = None
     cost_broker: str | None = None
+    # card section 3 (R201 Phase B gate): the fill gap per unit risk the decision's Q_a used (`rl_gap.estimate` as of
+    # the served posterior's cutoff), so the OPE's q(x_i, a) reads the gap "as of the posterior that scored i"; None
+    # when no gap was read (a gate before scoring, a stale or unreadable estimate, a shadow row) (aux migration 51)
+    gap_r: float | None = Field(None, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def _skip_is_f0(self) -> RlDecision:
@@ -115,7 +119,7 @@ class RlDecision(FrozenRecord):
 _DECISION_COLS = ("candidate_id", "variant_id", "event_key", "account_id", "broker", "arm_id", "base_arm_id", "side",
                   "decision_close_ns", "action", "f_a", "served", "explore", "mu", "d_cap", "min_lot", "lot_cap",
                   "p_ts_skip", "p_ts_f025", "p_ts_f050", "p_ts_f100", "epsilon", "explore_u", "posterior_sha", "gate",
-                  "decided_ns", "written_ns", "cost_r", "cost_model_version", "cost_broker")
+                  "decided_ns", "written_ns", "cost_r", "cost_model_version", "cost_broker", "gap_r")
 
 
 def record_decision(db: Database, d: RlDecision) -> bool:
@@ -125,7 +129,7 @@ def record_decision(db: Database, d: RlDecision) -> bool:
             d.account_id, d.broker, d.arm_id, d.base_arm_id, int(d.side), int(d.decision_close_utc.value), d.action,
             float(d.f_a), int(d.served), int(d.explore), float(d.mu), d.d_cap, d.min_lot, d.lot_cap,
             d.p_ts_skip, d.p_ts_f025, d.p_ts_f050, d.p_ts_f100, d.epsilon, d.explore_u, d.posterior_sha, d.gate,
-            int(d.decided_utc.value), now_ns(), d.cost_r, d.cost_model_version, d.cost_broker)
+            int(d.decided_utc.value), now_ns(), d.cost_r, d.cost_model_version, d.cost_broker, d.gap_r)
     with db.write() as conn:
         return conn.execute(f"INSERT OR IGNORE INTO rl_decisions ({', '.join(_DECISION_COLS)}) "
                             f"VALUES ({', '.join('?' * len(_DECISION_COLS))})", vals).rowcount == 1

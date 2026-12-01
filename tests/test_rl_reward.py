@@ -435,7 +435,7 @@ def test_rl_row_reward_scales_with_its_logged_f(tmp_path):
 # ------------------------------------------------------------------------------------------- the decision log (F2)
 _COPY = ("INSERT INTO rl_decisions SELECT candidate_id, 'B', event_key, account_id, broker, arm_id, base_arm_id, side, "
          "decision_close_ns, {action}, {f_a}, served, explore, {mu}, d_cap, min_lot, lot_cap, p_ts_skip, p_ts_f025, "
-         "p_ts_f050, p_ts_f100, epsilon, explore_u, posterior_sha, gate, decided_ns, written_ns, cost_r, cost_model_version, cost_broker FROM rl_decisions")
+         "p_ts_f050, p_ts_f100, epsilon, explore_u, posterior_sha, gate, decided_ns, written_ns, cost_r, cost_model_version, cost_broker, gap_r FROM rl_decisions")
 
 
 def test_rl_decision_carries_full_propensity_vectors(tmp_path):
@@ -507,5 +507,5 @@ def test_stale_or_nonfinite_gate_records_p_ts_skip_one(tmp_path, gate):
     with db.write() as conn, pytest.raises(sqlite3.IntegrityError):
         conn.execute("INSERT INTO rl_decisions SELECT candidate_id, 'B', event_key, account_id, broker, arm_id, "
                      "base_arm_id, side, decision_close_ns, action, f_a, served, explore, mu, d_cap, min_lot, "
-                     "lot_cap, 0.4, 0.2, 0.2, 0.2, epsilon, explore_u, posterior_sha, gate, decided_ns, written_ns, cost_r, cost_model_version, cost_broker "
+                     "lot_cap, 0.4, 0.2, 0.2, 0.2, epsilon, explore_u, posterior_sha, gate, decided_ns, written_ns, cost_r, cost_model_version, cost_broker, gap_r "
                      "FROM rl_decisions")
