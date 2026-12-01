@@ -121,6 +121,7 @@ MARKET_TO_H=21                            # ... to 21:00 UTC (London open to the
 DEFERRED_EXIT=75                          # EX_TEMPFAIL: refused for the window, deploy again after it (or --now)
 START_CHECK_S=300                         # the start check's limit (the Wine Python imports everything once)
 KILL_AFTER_S=10                           # security L1: a check still running this long after its TERM is KILLed
+CHECK_TMP=/tmp                            # the target-code checks' temporary copies (made as the service user)
 MUTE_AFTER_S=1200                         # brain: tick_errors' 15 min memory + the 5 min alert confirmation
 APPROVED=$ROOT/state/deploy/approved.json
 PY_BRAIN=$ROOT/.venv/bin/python           # run only as the service user
@@ -505,11 +506,37 @@ print("ok")
 PY
 )
 
+CHECK_DIR=""                                  # the temporary copy a target-code check is using
+CHECK_OWN_TRAPS=0                             # 1 while check_dir_make's INT/TERM traps are set
+
+check_dir_make() {  # $1 validators|check: a fresh temporary directory, made as the service user, in CHECK_DIR. Until
+  # check_dir_drop an INT or TERM removes it before the deploy exits (security L2: it holds a copy of
+  # settings.local.yaml). bash runs the trap once the foreground child ends, which check_timeout bounds. A RETURN trap
+  # would not do: it never runs when a signal ends the shell. INT/TERM already handled or ignored (main's F2 window)
+  # are left as they are.
+  CHECK_DIR=$(as_owner mktemp -d "$CHECK_TMP/goldbot-deploy-$1.XXXXXX") || { CHECK_DIR=""; return 4; }
+  if [ -z "$(trap -p INT TERM)" ]; then
+    CHECK_OWN_TRAPS=1
+    trap 'check_dir_drop; exit 130' INT
+    trap 'check_dir_drop; exit 143' TERM
+  fi
+}
+
+check_dir_drop() {  # removes CHECK_DIR, as the service user, only when it has check_dir_make's exact shape: never an
+  # empty, other or parent path
+  if [[ "$CHECK_DIR" =~ ^"$CHECK_TMP"/goldbot-deploy-(validators|check)\.[A-Za-z0-9]{6}$ ]]; then
+    as_owner rm -rf -- "$CHECK_DIR"
+  fi
+  CHECK_DIR=""
+  if [ "$CHECK_OWN_TRAPS" = 1 ]; then trap - INT TERM; CHECK_OWN_TRAPS=0; fi
+}
+
 validator_problems() {  # $1 target; prints at most 300 safe characters; returns 0 ok, 3 a problem, else could not check
   local localf=$ROOT/config/settings.local.yaml dir rc=0 py=() t=() out=""
   read -r -a py <<< "$(target_py)"
   check_timeout
-  dir=$(as_owner mktemp -d /tmp/goldbot-deploy-validators.XXXXXX) || return 4
+  check_dir_make validators || return 4
+  dir=$CHECK_DIR
   local paths=(goldbot config)
   g cat-file -e "$1:docs/decisions" 2>/dev/null && paths+=(docs/decisions)
   if g archive "$1" "${paths[@]}" | as_owner tar -x -C "$dir"; then
@@ -520,7 +547,7 @@ validator_problems() {  # $1 target; prints at most 300 safe characters; returns
   else
     rc=4
   fi
-  as_owner rm -rf -- "$dir"
+  check_dir_drop
   printf '%s' "$out" | tr '\n' ' ' | tr -cd 'A-Za-z0-9_.:,<>/ -' | head -c 300
   return "$rc"
 }
@@ -545,7 +572,8 @@ settings_problems() {  # $1 target; prints problems; returns 0 valid, 3 invalid,
   as_owner test -f "$localf" || return 0
   read -r -a py <<< "$(target_py)"
   check_timeout
-  dir=$(as_owner mktemp -d /tmp/goldbot-deploy-check.XXXXXX) || return 4
+  check_dir_make check || return 4
+  dir=$CHECK_DIR
   local paths=(goldbot config)   # owner ADRs back research budget overrides above 500 (ADR 0073)
   g cat-file -e "$1:docs/decisions" 2>/dev/null && paths+=(docs/decisions)
   if g archive "$1" "${paths[@]}" | as_owner tar -x -C "$dir" \
@@ -554,7 +582,7 @@ settings_problems() {  # $1 target; prints problems; returns 0 valid, 3 invalid,
   else
     rc=4
   fi
-  as_owner rm -rf -- "$dir"
+  check_dir_drop
   return "$rc"
 }
 
