@@ -2285,16 +2285,25 @@ Install (Claude runs it; nothing in the repo names a host):
 1. On the brain, make the key as goldbot:
    `sudo -u goldbot -H ssh-keygen -t ed25519 -N '' -C goldbot-drift@brain -f /var/lib/goldbot/.ssh/id_drift`
 2. On each MT5 box, as root:
-   - `sudo bash mt5_bootstrap.sh <sha> --drift-only` installs the report and `goldbot-mt5-authorize-drift`. It uses
-     root's own clone, as every bootstrap step does.
-   - `sudo goldbot-mt5-authorize-drift '<contents of id_drift.pub>'` authorises the key.
-3. On the brain, write `/var/lib/goldbot/.ssh/drift.conf` (goldbot, 0600) with one block per box:
+   - `sudo bash mt5_bootstrap.sh <40-hex sha> --drift-only` installs the report and `goldbot-mt5-authorize-drift`.
+     It uses root's own clone at exactly that commit, as every bootstrap step does. Without a sha it refuses.
+   - `sudo goldbot-mt5-authorize-drift '<contents of id_drift.pub>'` authorises the key. It accepts only an exact
+     ed25519 key line and replaces only the line holding that same key. It refuses the tunnel's key, and
+     `goldbot-mt5-authorize` refuses the drift key, so the wrong .pub can never replace the bridge tunnel's line.
+3. On the brain, write `/var/lib/goldbot/.ssh/drift.conf` with one block per box. It must be owned by goldbot with
+   mode 0600: `sudo chown goldbot:goldbot` and `sudo chmod 0600` on it. ssh refuses a config others can write, and
+   the file names the boxes. Each block holds:
    `Host goldbot-drift-<name>`, then `HostName` (the box's private address, from `/etc/goldbot/bridge-<account>.env`),
    `User mt5`, `IdentityFile /var/lib/goldbot/.ssh/id_drift`, `IdentitiesOnly yes`,
    `UserKnownHostsFile /var/lib/goldbot/.ssh/known_hosts` (the tunnel already pinned these hosts). Name each block
    after the box's first account. A box that hosts two terminals has one checkout, so it gets one block.
 4. Check from the brain: `sudo -u goldbot -H ssh -F /var/lib/goldbot/.ssh/drift.conf -o BatchMode=yes goldbot-drift-<name>`
    must print one `{"v":1,...}` line. Then `goldbot run health` shows `checkout_drift:mt5:<name>` ok.
+
+The health check itself always passes `BatchMode=yes`, `StrictHostKeyChecking=yes`, `ClearAllForwardings=yes`,
+`ForwardAgent=no`, `PermitLocalCommand=no`, `ControlPath=none` and `UpdateHostKeys=no`, whatever drift.conf says. It
+reads ssh's output as bytes, at most 513, and discards stderr. A box that sends anything else gives one WARN for that
+box only.
 
 On a box WARN, follow the same steps as above, on the box as mt5 (`sudo -u mt5 -H git -C /opt/goldbot ...`). A box
 redeploys with its own goldbot-deploy. "can't check: ssh ... exit 255" means the box is down, the key was not

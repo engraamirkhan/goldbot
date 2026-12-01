@@ -176,8 +176,8 @@ def _monotonic() -> float:
     return time.monotonic()
 
 
-def _run(argv: list[str], **kw: Any) -> Any:
-    return subprocess.run(argv, **kw)
+def _spawn(argv: list[str], **kw: Any) -> Any:
+    return subprocess.Popen(argv, **kw)
 
 
 def drift_aliases(config: Path) -> list[str]:
@@ -194,26 +194,56 @@ def drift_aliases(config: Path) -> list[str]:
     return out
 
 
-def fetch_report(alias: str, config: Path, run: Callable[..., Any] | None = None) -> str:
-    """The box's one report line over ssh by alias (BatchMode, host key checked strictly); raises CantCheck."""
-    runner = run if run is not None else _run
-    argv = ["ssh", "-F", str(config), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o",
-            "ConnectTimeout=8", "-T", "--", alias]
+SSH_OPTIONS = ("BatchMode=yes", "StrictHostKeyChecking=yes", "ConnectTimeout=8", "ClearAllForwardings=yes",
+               "ForwardAgent=no", "PermitLocalCommand=no", "ControlPath=none", "UpdateHostKeys=no")   # security I1
+
+
+def fetch_report(alias: str, config: Path, spawn: Callable[..., Any] | None = None) -> bytes:
+    """The box's report over ssh by alias, as bytes (security M1: never decoded here; stderr discarded, so a non-ASCII
+    sshd banner cannot reach the check). At most MAX_REPORT_BYTES + 1 bytes are read and the process is then killed
+    (security L1: a hostile box cannot stream into this process); a timer kills it after SSH_TIMEOUT_S. Raises
+    CantCheck."""
+    import threading
+    argv = ["ssh", "-F", str(config)]
+    for opt in SSH_OPTIONS:
+        argv += ["-o", opt]
+    argv += ["-T", "--", alias]
     try:
-        r = runner(argv, capture_output=True, text=True, timeout=SSH_TIMEOUT_S, check=False)
-    except (OSError, subprocess.SubprocessError) as exc:
+        proc = (spawn or _spawn)(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except (OSError, ValueError) as exc:
         raise CantCheck(f"ssh {alias}: {type(exc).__name__}") from exc
-    if r.returncode != 0:
-        raise CantCheck(f"ssh {alias} exit {r.returncode}")
-    return str(r.stdout)[:MAX_REPORT_BYTES]
+    timer = threading.Timer(SSH_TIMEOUT_S, proc.kill)
+    timer.daemon = True
+    timer.start()
+    try:
+        data = proc.stdout.read(MAX_REPORT_BYTES + 1)
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            proc.kill()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        proc.stdout.close()
+    if len(data) > MAX_REPORT_BYTES:
+        raise CantCheck(f"ssh {alias}: report over {MAX_REPORT_BYTES} bytes (nothing of it shown)")
+    if proc.returncode != 0:
+        raise CantCheck(f"ssh {alias} exit {proc.returncode}")
+    return bytes(data)
 
 
-def judge_report(name: str, line: str) -> Check:
-    """One box's line from its report (block comment above)."""
+def judge_report(name: str, raw: bytes | str) -> Check:
+    """One box's line from its report (block comment above). Bytes are decoded as ASCII here: anything else is a
+    malformed report (security M1)."""
     cname = f"{NAME}:mt5:{name}"
     bad = Check(name=cname, status="warn", reason="can't check: the box's report is malformed (nothing of it shown); "
                                                   "see RUNBOOK 'Checkout drift'")
-    if len(line) > MAX_REPORT_BYTES:
+    try:
+        line = (raw.decode("ascii") if isinstance(raw, bytes) else raw).strip()
+    except UnicodeDecodeError:
+        return bad
+    if len(line) > MAX_REPORT_BYTES or not line.isascii():
         return bad
     try:
         r = json.loads(line)
@@ -267,10 +297,14 @@ def check_checkout_drift_mt5(ctx: HealthContext) -> list[Check] | None:
             out.append(hit[1])
             continue
         try:
-            c = judge_report(m.group(1), fetch_report(alias, DRIFT_SSH_CONFIG, run=_run).strip())
+            c = judge_report(m.group(1), fetch_report(alias, DRIFT_SSH_CONFIG, spawn=_spawn))
         except CantCheck as exc:
             c = Check(name=f"{NAME}:mt5:{m.group(1)}", status="warn",
                       reason=f"can't check: {exc}; see RUNBOOK 'Checkout drift'")
+        except Exception as exc:      # noqa: BLE001 - one box gives one WARN, never a guarded FAIL over all (M1)
+            c = Check(name=f"{NAME}:mt5:{m.group(1)}", status="warn",
+                      reason=f"can't check: {type(exc).__name__} reading the box's report; see RUNBOOK "
+                             "'Checkout drift'")
         _MT5_CACHE[alias] = (now, c)
         out.append(c)
     return out or None
