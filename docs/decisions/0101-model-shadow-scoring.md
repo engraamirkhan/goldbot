@@ -103,3 +103,17 @@ cheaper vector that differs from the trainer's.
   sampled candidate that a later cap refuses is recorded with that cap's reason and mu 0, as any refused candidate.
 - Trading-safety review covers the gate's order-path placement (drop-only, before `cost_probe._place`) before any
   account sets `model_gate`.
+
+## Amendment (2026-12-01): the gate's vector build has its own lane; the wait is 15 s
+
+Incident 2026-11-30/12-01 on icm-probe: every sr-v4 Phase B decision of RBR15 was refused `stale:no_vector`. The
+gate's build shared the scoring jobs' FIFO queue, and the worker slept each scoring job's 10 s deferral before
+reaching it, so no vector was ready inside the 5 s wait (the generic gate failed open the same way). It replaces "a
+gated signal waits at most 5 s" and the worker's rules above for builds only:
+- a gate's build has its own bounded lane, goes before every scoring job and never waits the deferral. It still never
+  starts inside an exploration pass (F1). Scoring jobs keep the 10 s deferral and one job per pass end;
+- builds may pin 2 frames beyond the 8 of the scoring jobs, so a full scoring queue never drops one;
+- a gated 15m+ signal waits at most 15 s after its bar close (`GATE_WAIT_S`). Measured: `decision_features` on a
+  90,000-minute frame takes 0.42-0.85 s on the Mac; the close step takes 2-5 s. The wait ends at the first pass after
+  the build, so 15 s is the bound, not the usual delay. It is a quarter of the 15m+ stale limit (60 s). 1m/5m stay
+  ungated: the sr-v3 card caps their wait at 5 s.

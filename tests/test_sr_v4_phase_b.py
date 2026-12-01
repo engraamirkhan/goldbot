@@ -9,6 +9,7 @@ import ast
 import json
 import math
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -383,6 +384,34 @@ def test_no_vector_in_time_refuses_stale_and_never_fails_open(tmp_path, monkeypa
     assert not _sent(eng) and not calls
     [obs] = _obs(tmp_path)
     assert obs["blocked_reason"] == "model_gate:stale:no_vector" and _scorer(eng).counts["gate_fail_open"] == 0
+
+
+def test_a_bound_arms_vector_is_built_and_decided_inside_the_wait_when_scoring_jobs_were_queued_first(
+        tmp_path, monkeypatch):
+    """Incident 2026-11-30/12-01 on icm-probe: every RBR15 decision refused `stale:no_vector` "not built in time",
+    because the gate's build waited behind the 1m/5m arms' scoring jobs and their 10 s deferral. With the production
+    deferral, a scoring job queued before the close, and the engine passing on, the vector is built between passes and
+    the candidate is decided (kept) inside GATE_WAIT_S of its close."""
+    from tests.test_shadow_scoring import _real_courtesy, _until
+    _real_courtesy(monkeypatch)
+    v = _v4(tmp_path, KEEP)
+    eng, pb = _engine(tmp_path, [_arm(BOUND)])
+    tick = _at(eng, pb, CLOSE)
+    _phase_b(monkeypatch, eng)
+    ex = _ex(eng)
+    sc = shadow_scoring.scorer(eng, ex)
+    assert sc.submit(shadow_scoring.Job(candidate_id="scalp", arm_id="other", tf="1m", side=1,
+                                        decision=CLOSE - pd.Timedelta(minutes=1)), eng.bars_1m)
+    time.sleep(0.05)                                     # the worker holds the scalp's job in its deferral
+    exploration.on_pass(eng, tick)                       # the close: RBR15's signal waits, its build is queued
+    assert not _sent(eng) and not _decisions(tmp_path)
+    tf = ex.arms[BOUND].tf
+    assert _until(lambda: any(k[0] == tf and snap is not None for k, snap in list(sc.vectors.items())), 5.0), \
+        "the vector was not built between passes"
+    exploration.on_pass(eng, tick)                       # a later pass, still inside GATE_WAIT_S: decided
+    [d] = _decisions(tmp_path)
+    assert d["outcome"] == "kept" and d["model_version"] == v and len(_sent(eng)) == 1
+    assert sc.counts["gate_stale"] == 0
 
 
 def test_a_stale_quote_refuses(tmp_path, monkeypatch):

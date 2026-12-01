@@ -343,6 +343,90 @@ def test_the_worker_waits_out_the_deferral_and_every_pass(tmp_path, monkeypatch)
     assert sc.drain(5.0) and [c for c, _ in ran] == ["a", "b"]
 
 
+def _real_courtesy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The production DEFER_S and IDLE_S (the autouse fixture shortens them)."""
+    monkeypatch.setattr(shadow_scoring, "DEFER_S", 10.0)
+    monkeypatch.setattr(shadow_scoring, "IDLE_S", 2.0)
+
+
+def _until(pred: Any, timeout: float) -> bool:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.01)
+    return bool(pred())
+
+
+def test_a_gate_build_queued_behind_a_deferred_scoring_job_runs_at_the_next_pass_end_not_after_the_deferral(
+        tmp_path, monkeypatch):
+    """Incident 2026-11-30/12-01 (icm-probe RBR15: every sr-v4 decision `stale:no_vector`, "not built in time"): the
+    worker took jobs FIFO and slept a scoring job's DEFER_S (10 s) before the gate's build behind it, so the vector
+    could never be ready inside GATE_WAIT_S. A gate's build jumps the scoring jobs and never waits a deferral; the
+    scoring job keeps its own."""
+    _real_courtesy(monkeypatch)
+    db = exploration.ledger_db(str(tmp_path))
+    sc = shadow_scoring.ShadowScorer(db, "icm")
+    ran: list[tuple[str, float]] = []
+    monkeypatch.setattr(sc, "run", lambda job: ran.append((job.candidate_id or "build", time.monotonic())))
+    assert sc.submit(shadow_scoring.Job(candidate_id="c1", arm_id="x", tf="1m", side=1, decision=CLOSE),
+                     pd.DataFrame())
+    time.sleep(0.05)                                     # the worker holds c1 in its deferral
+    t0 = time.monotonic()
+    assert sc.prewarm("a", "15m", CLOSE, pd.DataFrame()) is True
+    sc.mark_pass(True)
+    sc.mark_pass(False)                                  # a pass end: the build's turn
+    assert _until(lambda: [c for c, _ in ran] == ["build"], 1.0), ran
+    assert ran[0][1] - t0 < 1.0
+    sc.mark_pass(True)
+    sc.mark_pass(False)
+    time.sleep(0.2)
+    assert [c for c, _ in ran] == ["build"]              # the scoring job still waits out its DEFER_S (F1)
+
+
+def test_a_gate_build_never_starts_inside_an_exploration_pass(tmp_path, monkeypatch):
+    """F1 of #463 holds for the gate's build: it never starts while a pass runs; it starts at the pass's end."""
+    _real_courtesy(monkeypatch)
+    db = exploration.ledger_db(str(tmp_path))
+    sc = shadow_scoring.ShadowScorer(db, "icm")
+    ran: list[str] = []
+    monkeypatch.setattr(sc, "run", lambda job: ran.append(job.candidate_id or "build"))
+    sc.mark_pass(True)
+    assert sc.prewarm("a", "15m", CLOSE, pd.DataFrame()) is True
+    time.sleep(0.3)
+    assert ran == []
+    sc.mark_pass(False)
+    assert _until(lambda: ran == ["build"], 1.0) and sc.drain(5.0)
+
+
+def test_a_gate_build_is_queued_when_scoring_jobs_fill_the_queue_and_the_frames(tmp_path):
+    """A full scoring queue (QUEUE_MAX) or FRAMES_MAX decisions pinned by scoring jobs never drop a gate's build: it
+    has its own lane and GATE_FRAMES frames of its own (F4: memory stays bounded)."""
+    db = exploration.ledger_db(str(tmp_path))
+    sc = shadow_scoring.ShadowScorer(db, "icm", queue_max=shadow_scoring.FRAMES_MAX, start=False)
+    for k in range(shadow_scoring.FRAMES_MAX):
+        at = CLOSE + pd.Timedelta(minutes=k + 1)
+        assert sc.submit(shadow_scoring.Job(candidate_id=f"c{k}", arm_id="x", tf="1m", side=1, decision=at),
+                         pd.DataFrame())
+    assert not sc.submit(shadow_scoring.Job(candidate_id="over", arm_id="x", tf="1m", side=1, decision=CLOSE),
+                         pd.DataFrame())                 # scoring is full
+    dropped = sc.counts["dropped"]
+    for k in range(shadow_scoring.GATE_FRAMES):
+        assert sc.prewarm("a", "15m", CLOSE - pd.Timedelta(minutes=15 * k), pd.DataFrame()) is True
+    assert sc.counts["dropped"] == dropped
+    assert len(sc.frames) == shadow_scoring.FRAMES_MAX + shadow_scoring.GATE_FRAMES
+    assert sc.prewarm("a", "15m", CLOSE + pd.Timedelta(days=1), pd.DataFrame()) is False   # its own cap holds too
+
+
+def test_the_gate_wait_bound_covers_the_measured_build_and_stays_far_inside_the_stale_limit():
+    """GATE_WAIT_S is the hard bound from a gated signal's bar close to its decision (module docstring: measured
+    build latency). It must stay well inside the 15m+ stale limit, so the gate, never staleness, decides."""
+    assert shadow_scoring.GATE_WAIT_S == 15.0
+    assert shadow_scoring.GATE_WAIT_S <= exploration.stale_s("15m") / 4
+    # prereg-2026-11-26-sr-v3.md: a gated 1m/5m cell waits at most 5 s, so above 5 s they must stay ungated
+    assert {"1m", "5m"} <= set(shadow_scoring.GATE_EXCLUDED_TFS)
+
+
 def test_the_models_are_reloaded_after_a_failed_read_not_cached_as_loaded(tmp_path, monkeypatch):
     db = exploration.ledger_db(str(tmp_path))
     sc = shadow_scoring.ShadowScorer(db, "icm", start=False)
