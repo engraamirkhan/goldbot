@@ -67,6 +67,42 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   - Fix, RL rows only (`rl_policy`): a retired control with `control_mode: replay_only` counts as running for its RL row, at load if the row is `status: run`, and at start only while the engine records it (not hash-refused, invalid or dark). RBRC15 stays retired, replay-only, and is refused `replay_only` before any check in `_send`. Every non-RL learning arm, every RL row whose retired control sends (broker) or is blocked, and every RL row whose control is not recorded is still refused. The order path, RiskGate and exits are unchanged.
   - Scan of the 55 learning rows whose control is retired: RBR15RL is the only one that is not itself retired. The others (the LB-* rows, RB15/RB1H/RB4H, S5A/S5B, Z4D/Z4P/Z6D/Z6V/Z7D/Z7P/Z7V, and the cohort members Z1P/Z2P/Z3D/Z5P/Z9D/Z10D, which the cohort handles) stay refused or retired on their own rows. This change does not open any of them.
   - Still needed before RBR15RL sends: its K row cca75a93a0b5 booked in the brain registry (card step 4), and Phase B's `rl_policy` variant on icm-probe. Tests: tests/test_learning_replay_only_control.py.
+- **rl-v1 fill-gap estimator wired and signed** (R201 Phase B entry gate, still partial). Until now any
+  (broker, arm) with a closed RL fill was `rl_gate:stale`; the engine now uses the measured gap from the card. Quant
+  signed all five readings, and trading-safety signed the wiring once TS-G1 was fixed. Nothing trades:
+  `rl_policy` is null on every account, nothing here sends an order, RiskGate stays the only order path and exits
+  are untouched.
+  - `goldbot/research/rl_gap.py` `estimate(db, broker, arm, as_of)`:
+    - The card section 3 Hájek IPW mean over RL fills only, shrunk with 30 pseudo-rows:
+      ĝap = Σ w·gap / (Σ w + 30).
+    - Each fill's weight is w = 1/(μ·p_none) (quant G2). `p_none` is P(no higher sender sent), logged on the
+      decision row.
+    - Each gap row is clipped at ±CLIP_R. A row beyond CLIP_R has not reconciled, so ĝap is unreadable (erratum E5,
+      now in the card).
+    - It reads only up to the broker's latest `targets` mark at or before the posterior's `as_of_utc`. Nothing past
+      that frontier changes the result (quant G1).
+    - `pending` counts fills still waiting for a replay target; `unresolvable` counts those that closed more than
+      8 days before the cutoff (quant G4).
+    - The gap is per unit risk, which is how R201 reads the card's clause "normalised to the intended f_a". It is
+      keyed by (broker, base arm), with every RL variant on the broker pooled.
+    - It never imports `rl_reward` (the `RL_SERVING` pin covers it).
+  - Engine (`rl_serve.fill_gap`):
+    - An unreadable estimate is `rl_gate:stale`, never 0.
+    - The gap and `p_none` are logged on the decision row as `gap_r` and `p_none` (aux migration 51).
+    - The estimate is read once per posterior and targets mark (TS-G1 cache). The fill query looks rows up by key
+      with correlated `EXISTS` and never scans `exploration_obs`.
+    - TS-G1 (3), running the kill and breaker gates before the estimate, was declined. Those gated rows keep the
+      variant's computed p_TS (quant G1 on slice A), and that p_TS needs the gap; the cache bounds the cost instead.
+  - Update (quant G3):
+    - `RlInputs.gap(broker, arm, as_of)` is read at the as_of of the posterior that scores each shadow row, and of
+      the posterior under the pre-serve take share.
+    - `rl_update.LedgerGap` is the production implementation; it calls `rl_gap.estimate`.
+    - Shadow rows log `gap_r`. An unreadable gap makes the shadow row stale. `DpV1Unserved` still returns 0.
+  - Health `rl_gap` (new module `goldbot/ops/checks/rl_gap.py`): WARN when the gap has been stale for more than
+    24 h, when more than 5 % of an arm's RL fills are unresolvable, when |ĝap| > 0.25 R, or when one fill carries
+    more than half of Σ w. A single fill always triggers that last WARN. The RUNBOOK has a table of recoveries.
+  - Still open: the production RlInputs must compose `LedgerGap` with the engine's swap spec and server clock, and
+    the OPE reader must read `gap_r`.
 - **rl-v1 serving, slice A: the engine side** (H-112, TRACEABILITY R201, still partial; card
   prereg-2026-11-30-rl-v1.md sections 7, 7a, 7c, 9). Nothing trades from this: no account names an `rl_policy`
   variant (Phase B is its own config PR after Stage 0), rl_update publishes nothing until dp-v1 v0 serves, and

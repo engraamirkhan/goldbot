@@ -28,8 +28,11 @@ ladder stands for a DP row.
 7. **The inputs** (section 3): dp-v1's served PCs (`DpServe.pcs`, PC1-PC4; None is `rl_gate:stale`: section 7 "a
    missing vector ... means `<ARM>RL` sends nothing"), side, the arm's intercept, the decision-time cost(x) in R at
    f 1 (`live_cost`: `sr_v4.live_cost_x` on the sr-v4 gate's inputs; any missing or stale input is `rl_gate:stale`,
-   quant HIGH 1) and the broker's fill gap (0 only while no RL fill of (broker, arm) has closed; then, with no
-   estimator wired, `rl_gate:stale`, quant MEDIUM 6). The feasibility (`feasibility`: d_cap, the minimum lot, the 0.01
+   quant HIGH 1) and the broker's fill gap (`rl_gap.estimate`, card section 3: Hajek IPW over the RL fills of
+   (broker, arm) resolved by the served posterior's cutoff, shrunk to 0 with 30 pseudo-rows; 0 with no RL fill; an
+   estimator that cannot be read or any non-finite input is `rl_gate:stale`, never a guessed 0, quant MEDIUM 6; read
+   once per posterior and targets mark, trading-safety G1; the value is logged on the decision row, `gap_r`, beside
+   P(no higher sender sent), `p_none`, which makes a fill's propensity mu x p_none, quant G2). The feasibility (`feasibility`: d_cap, the minimum lot, the 0.01
    lot) masks every take when infeasible (card T1; the row's gate `rl_gate:infeasible`, the refusal the mask). Then
    `rl_posterior.thompson`; a non-finite input or score is `rl_gate:nonfinite` (R9).
 8. **vantage section 7c** (on the `vantage` broker only): "frozen spec caps ... not account config, so ADR 0097 `free`
@@ -65,6 +68,7 @@ from pydantic import Field
 
 from goldbot.base import FrozenRecord
 from goldbot.data.timeutil import epoch_ns
+from goldbot.research import rl_gap as G
 from goldbot.research import rl_posterior as P
 from goldbot.research.rl_log import REPLAY_SIZES, Feasibility, RlDecision, record_decision, record_feasibility
 
@@ -113,7 +117,6 @@ BREAKER_WINDOW = 200                           # BREAKER_TAKE_MAX: 60 of the tra
 BREAKER_TAKE_MAX = 60
 BREAKER_DAY_MIN = 3                            # ... daily max(3, 0.30 x day candidates)
 BREAKER_DAY_SHARE = 0.30
-FILL_GAP_R = 0.0                               # GAP: RL fills only; none yet, so 0 (R201 slice B)
 VANTAGE = "vantage"                            # the broker key section 7c binds on
 COST_FALLBACK_BROKER = "icm"                   # ruling (b): the arm's v0 broker when the decision's has none
 BASE_SR_V4_MAX = 8                             # section 3: the base row's sr-v4 columns, at most 8
@@ -438,42 +441,82 @@ def note_feasibility(eng: Engine, ex: Exploration, arm: Arm, s: Pending, candida
         log.warning("rl-v1 feasibility of %s not logged (%s)", candidate_id, type(exc).__name__)
 
 
-def rl_fills_exist(ex: Exploration, arm: Arm) -> bool:
-    """Quant MEDIUM 6: a closed RL fill of (broker, arm) exists (any account of the broker). Raises when unreadable."""
-    with ex.db.connection() as conn:
-        return conn.execute("SELECT 1 FROM exploration_trades t JOIN exploration_obs o ON o.candidate_id = "
-                            "t.client_order_id WHERE o.broker = ? AND t.arm_id = ? AND t.closed = 1 LIMIT 1",
-                            (ex.broker, arm.arm_id)).fetchone() is not None
+# trading-safety G1: one estimate per (store, broker, base arm, as_of, targets mark, swap spec, server clock, RL arm),
+# exact by the frontier (nothing past the mark reaches it); bounded, oldest out. A failed read is never cached
+_GAP_CACHE: dict[tuple[Any, ...], float] = {}
+GAP_CACHE_MAX = 64
+
+
+def fill_gap(eng: Engine, ex: Exploration, arm: Arm, post: P.Posterior) -> float | None:
+    """Card section 3 (R201 Phase B gate): the fill gap of (broker, the arm's base arm) per unit risk "as of the
+    posterior that scored i (fills resolved by the previous cutoff only)" (`rl_gap.estimate` at the served posterior's
+    `as_of_utc`, with the engine's swap spec as KR reads it), read once per posterior and targets mark (`_GAP_CACHE`);
+    None (the caller's `rl_gate:stale`) when the estimator cannot be read or an input is not finite. Never raises."""
+    base = str(arm.spec.base_arm)
+    try:
+        swap = _swap_spec(eng)
+        tz = getattr(eng.cfg, "server_tz", None)
+        with ex.db.connection() as conn:
+            mark = G.frontier(conn, ex.broker, post.as_of_utc)
+        key = (str(ex.db.path), ex.broker, base, int(post.as_of_utc.value), mark,
+               None if swap is None else swap.model_dump_json(), tz, arm.arm_id)
+        if key in _GAP_CACHE:
+            return _GAP_CACHE[key]
+        est = G.estimate(ex.db, broker=ex.broker, arm=base, as_of=post.as_of_utc, swap_spec=swap, server_tz=tz,
+                         rl_arm_ids=(arm.arm_id,))
+    except Exception as exc:                 # noqa: BLE001 - quant MEDIUM 6: an unknown gap is never read as 0
+        log.warning("rl-v1 fill gap of %s/%s unreadable (%s: %s): rl_gate:stale", ex.broker, base,
+                    type(exc).__name__, exc)
+        return None
+    if not math.isfinite(est.gap_r):
+        return None
+    while len(_GAP_CACHE) >= GAP_CACHE_MAX:
+        del _GAP_CACHE[next(iter(_GAP_CACHE))]
+    _GAP_CACHE[key] = est.gap_r
+    return est.gap_r
+
+
+def higher_p_none(eng: Engine, ex: Exploration, arm: Arm, s: Pending) -> float | None:
+    """Quant G2 on the gap: P(no higher sender of the family sent | x) as the claim reads it in this pass
+    (`exit_policy.higher_refusal`, no side effect; 1 with no higher sender), logged on the decision row so a fill's
+    propensity is mu x p_none; None when it cannot be read (such a fill is never weighted). Never raises."""
+    from goldbot.engine import exit_policy
+    try:
+        _, p_none = exit_policy.higher_refusal(ex, arm, exit_policy.candidate_key(eng, arm, s))
+    except Exception as exc:                 # noqa: BLE001 - unknown: logged NULL, the gap refuses such a fill
+        log.warning("rl-v1 higher senders of %s unread (%s): p_none not logged", arm.arm_id, type(exc).__name__)
+        return None
+    return float(p_none) if math.isfinite(p_none) else None
 
 
 def _score(eng: Engine, ex: Exploration, arm: Arm, s: Pending, pid: str, variant: str, now: pd.Timestamp,
-           feas: Feasibility) -> tuple[P.Posterior | None, P.TsOut | None, CostRead | None]:
-    """The posterior served now, the Thompson decision on this candidate and its cost read (a None decision: stale:
-    no posterior, no vector, no intercept, no cost(x), base columns over the cap, or a fill gap that is not wired)."""
+           feas: Feasibility) -> tuple[P.Posterior | None, P.TsOut | None, CostRead | None, float | None]:
+    """The posterior served now, the Thompson decision on this candidate, its cost read and the fill gap it used (a
+    None decision: stale: no posterior, no vector, no intercept, no cost(x), base columns over the cap, or a fill gap
+    that cannot be read)."""
     post = P.read_served(ex.db, str(eng.cfg.account_id), variant, now=now)
     if post is None:
-        return None, None, None
+        return None, None, None, None
     pcs = _pcs(ex, arm, s)
     if pcs is None:
-        return post, None, None
+        return post, None, None, None
     try:
         x = P.design(post.columns, arm=str(arm.spec.base_arm), side=int(s.side), pcs=pcs)
     except KeyError:
-        return post, None, None
+        return post, None, None, None
     cost = live_cost(eng, ex, arm, s)
     if cost is None or len(cost.base_columns) > BASE_SR_V4_MAX:
-        return post, None, cost
+        return post, None, cost, None
     from goldbot.research import model
     # card section 3: "the composite distinct inputs are rl-v1's 7 (the arm's intercept + 6 slopes) + the base row's
     # sr-v4 columns (<= 8), within 40; `check_feature_cap` asserts it at serve time" (the base's served columns)
     mine = [c for c in post.columns if not c.startswith("arm:") or c == f"arm:{arm.spec.base_arm}"]
     model.check_feature_cap([*mine, *cost.base_columns])
-    if rl_fills_exist(ex, arm):
-        # quant MEDIUM 6: GAP is "RL fills only"; with one closed and no estimator wired, 0 would be a wrong input
-        log.warning("rl-v1 %s has closed RL fills and no fill-gap estimator: rl_gate:stale", arm.arm_id)
-        return post, None, cost
+    gap = fill_gap(eng, ex, arm, post)
+    if gap is None:
+        return post, None, cost, None
     masked = REPLAY_SIZES if feas.infeasible(float(s.stop_usd)) is not None else ()
-    return post, P.thompson(post, x, cost.cost_r, FILL_GAP_R, variant, pid, masked=masked), cost
+    return post, P.thompson(post, x, cost.cost_r, gap, variant, pid, masked=masked), cost, gap
 
 
 def _vantage(eng: Engine, ex: Exploration, arm: Arm, now: pd.Timestamp
@@ -510,10 +553,11 @@ def _vantage(eng: Engine, ex: Exploration, arm: Arm, now: pd.Timestamp
 
 def _record(ex: Exploration, eng: Engine, arm: Arm, s: Pending, pid: str, variant: str, now: pd.Timestamp, *,
             post: P.Posterior | None, ts: P.TsOut | None, gate: str | None, feas: Feasibility | None,
-            cost: CostRead | None) -> bool:
+            cost: CostRead | None, gap: float | None = None, p_none: float | None = None) -> bool:
     """Write the decision row (raises on a store that cannot be written). A gated decision is a skip at mu 1 that
     keeps the variant's p_TS when it exists (quant G1); without one (stale, non-finite) p_TS(skip) is 1. The row
-    carries the feasibility (d_cap, the minimum lot, the 7c lot) and cost(x) the decision read."""
+    carries the feasibility (d_cap, the minimum lot, the 7c lot), cost(x) and the fill gap the decision read (no gap
+    on a stale or non-finite row: no Q was computed)."""
     from goldbot.engine import long_bars
     eps = P.EPSILON[variant]
     u = ts.explore_u if ts is not None else P.explore_u(pid, variant)
@@ -527,7 +571,8 @@ def _record(ex: Exploration, eng: Engine, arm: Arm, s: Pending, pid: str, varian
         posterior_sha=ts.posterior_sha if ts is not None else post.sha if post is not None else "none",
         d_cap=f.d_cap, min_lot=f.min_lot, lot_cap=f.lot_cap, cost_r=None if cost is None else cost.cost_r,
         cost_model_version=None if cost is None else cost.model_version,
-        cost_broker=None if cost is None or not cost.broker else cost.broker)
+        cost_broker=None if cost is None or not cost.broker else cost.broker,
+        gap_r=None if ts is None or gate in (STALE, NONFINITE) else gap, p_none=p_none)
     if gate is not None or ts is None:
         d = RlDecision(**base, action="skip", f_a=0.0, explore=False, mu=1.0, gate=gate or STALE)
     else:
@@ -560,15 +605,17 @@ def _decide(eng: Engine, ex: Exploration, arm: Arm, s: Pending, pid: str, now: p
     variant = str(eng.cfg.rl_variant)
     account = str(eng.cfg.account_id)
     feas = feasibility(eng, ex, arm, s, now)
+    p_none = higher_p_none(eng, ex, arm, s)
     try:
-        post, ts, cost = _score(eng, ex, arm, s, pid, variant, now, feas)
+        post, ts, cost, gap = _score(eng, ex, arm, s, pid, variant, now, feas)
     except Exception as exc:                 # noqa: BLE001 - an input fault is a stale artifact (section 7)
         log.warning("rl-v1 inputs of %s unusable (%s): rl_gate:stale", pid, type(exc).__name__)
-        post, ts, cost = None, None, None
+        post, ts, cost, gap = None, None, None, None
 
     def gated(gate: str, refusal: str | None = None) -> tuple[None, str]:
         try:
-            _record(ex, eng, arm, s, pid, variant, now, post=post, ts=ts, gate=gate, feas=feas, cost=cost)
+            _record(ex, eng, arm, s, pid, variant, now, post=post, ts=ts, gate=gate, feas=feas, cost=cost, gap=gap,
+                    p_none=p_none)
         except Exception as exc:             # noqa: BLE001 - refused either way; the row is best effort here
             log.warning("rl-v1 decision row of %s not written (%s)", pid, type(exc).__name__)
         return None, refusal or gate
@@ -614,7 +661,8 @@ def _decide(eng: Engine, ex: Exploration, arm: Arm, s: Pending, pid: str, now: p
             log.warning("rl-v1 ledger unread on %s (%s): rl_ledger_unread", account, type(exc).__name__)
             return gated(LEDGER_GATE, LEDGER_UNREAD)
     try:
-        written = _record(ex, eng, arm, s, pid, variant, now, post=post, ts=ts, gate=None, feas=feas, cost=cost)
+        written = _record(ex, eng, arm, s, pid, variant, now, post=post, ts=ts, gate=None, feas=feas, cost=cost,
+                          gap=gap, p_none=p_none)
     except Exception as exc:                 # noqa: BLE001 - no propensity row, no send (R6)
         log.warning("rl-v1 decision row of %s not written (%s): not sent", pid, type(exc).__name__)
         return None, LOG_UNWRITABLE
@@ -720,5 +768,5 @@ def wire(eng: Engine, models_dir: str, load: Any) -> None:
 
 __all__ = ["GATES", "RL_REFUSALS", "SKIP", "STOP_CAP", "LOT_CAP", "VANTAGE_CAPS", "CostRead", "RlRung", "VantageCaps",
            "breaker_trips", "decide", "engine_bars", "engine_native_of", "feasibility", "fill_net_r", "journal",
-           "kill_arm_ids", "kill_rule", "kr1_trips", "live_cost", "note_feasibility", "permitted", "rl_fills_exist",
+           "kill_arm_ids", "kill_rule", "kr1_trips", "live_cost", "note_feasibility", "permitted", "fill_gap", "higher_p_none",
            "send_propensity", "skip_propensity", "vantage_rooms", "wire"]

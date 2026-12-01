@@ -221,6 +221,7 @@ from goldbot.ops.checks.risk import (
     check_throttle,
 )
 from goldbot.ops.checks.rl_chain import check_rl_chain  # rl-v1 daily chain marks (registers it)
+from goldbot.ops.checks.rl_gap import check_rl_gap  # rl-v1 fill-gap watch, R201 Phase B (registers it)
 from goldbot.ops.checks.self_retrain import check_self_retrain  # owner 2026-11-24 (registers it)
 from goldbot.ops.checks.services import (
     SKEW_CLICK_SOURCE,
@@ -411,6 +412,7 @@ __all__ = [
     "check_rl_chain",
     "check_checkout_drift",
     "check_family_claims",
+    "check_rl_gap",
     "check_dp_serving",
     "check_aux_growth",
     "check_learning_liveness",

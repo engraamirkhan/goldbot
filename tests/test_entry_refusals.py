@@ -354,9 +354,10 @@ def _imports_rl_reward(tree: ast.AST) -> bool:
 
 # rl-v1 serving (R201): the modules the engine's rl-v1 path and the daily update may import. They carry the decision
 # contract (rl_log), the fill label (fill_label), the posterior and Thompson decision (rl_posterior) and the daily
-# update (rl_update), split out of rl_reward so that nothing reachable from an order path loads the offline reward code
+# update (rl_update) and the fill-gap estimator (rl_gap, read by the engine before every RL decision), split out of
+# rl_reward so that nothing reachable from an order path loads the offline reward code
 RL_SERVING = ("research/rl_posterior.py", "research/rl_log.py", "research/fill_label.py", "research/rl_update.py",
-              "engine/rl_serve.py", "ops/services/engine.py")       # trading-safety L7: the engine service too
+              "research/rl_gap.py", "engine/rl_serve.py", "ops/services/engine.py")   # trading-safety L7: the service
 
 
 def test_no_engine_or_serving_module_imports_rl_reward():
@@ -366,7 +367,7 @@ def test_no_engine_or_serving_module_imports_rl_reward():
     import sys
     base = ROOT / "goldbot"
     paths = sorted({*(base / "engine").rglob("*.py"), *(base / r for r in RL_SERVING if (base / r).exists())})
-    assert {p.relative_to(base).as_posix() for p in paths} >= set(RL_SERVING[:4])     # the split modules exist
+    assert {p.relative_to(base).as_posix() for p in paths} >= set(RL_SERVING[:5])     # the split modules exist
     assert [p.relative_to(base).as_posix() for p in paths if _imports_rl_reward(ast.parse(p.read_text()))] == []
     mods = sorted(".".join(("goldbot", *p.relative_to(base).with_suffix("").parts)) for p in paths
                   if p.name != "__init__.py")

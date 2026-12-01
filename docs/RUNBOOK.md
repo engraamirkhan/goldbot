@@ -976,6 +976,14 @@ To switch DP off at once whatever the history: `ssh -F ~/.ssh/goldbot.conf goldb
 The daily backup copies `models/` (dp-v1 included), and the restore drill checks every `models/dp-v1/*/bundle.json`
 file against its sha256.
 
+**When `rl_gap` warns** (the rl-v1 fill gap per (broker, base arm); a WARN, never a FAIL; R201):
+
+| reason | what it means | recovery |
+| --- | --- | --- |
+| `gap stale for more than 24 h` | the gap of that arm cannot be read, so its `<ARM>RL` rows send nothing (`rl_gate:stale`); the reason names the fill | an RL fill row has a NULL `label_fill_r_v2` (missing commission, fx or swap), no logged propensity or p_none, or a gap row beyond ±10 R (erratum E5, unreconciled): the data-engineer replaces the `exploration_trades` record from the broker's deals; the arm resumes at the next decision. Open a `docs/incidents/` note |
+| `RL fills unresolvable` | over 5 % of the arm's RL fills closed 8+ days ago with no replay target | the replay label of those candidates did not resolve: data-engineer checks the r2 replay of the events (`rl_targets` job) |
+| `\|gap\| > 0.25 R` / `one fill carries ... half of the weight` | monitoring only: the engine still uses the gap (no cap) | read it with the quant reviewer; nothing to switch off |
+
 ### 0.6 Backups and restore (brain)
 The scheduler backs up the brain's state every day at 22:15 UTC with `restic`. The backup is encrypted on the
 brain and sent to **Oracle Object Storage** (free tier, 20 GB). It never goes to GitHub. Each backup holds:

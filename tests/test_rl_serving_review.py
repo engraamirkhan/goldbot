@@ -581,7 +581,9 @@ def test_rl_infeasible_take_masked_in_policy_and_ope(tmp_path, monkeypatch):
 
 # ================================================================================ quant MEDIUM 6, LOW 8, 10, 11
 def test_rl_gap_zero_only_without_rl_fills(tmp_path):
-    """Quant MEDIUM 6: with a closed RL fill of (broker, arm) and no gap estimator wired, the decision is stale."""
+    """Quant MEDIUM 6 (gap now wired, goldbot/research/rl_gap.py): a closed RL fill of (broker, arm) that carries no
+    logged propensity cannot be weighted, so the gap is never read as 0: the decision is stale (tests/test_rl_gap.py
+    covers the estimator)."""
     tl._fill(tmp_path, "f0", RL, pnl=1.0, sent=CLOSE - pd.Timedelta(days=1))
     from goldbot.research.exploration_data import record_candidate
     record_candidate(exploration.ledger_db(str(tmp_path)), candidate_id="f0", account_id="icm-probe", broker="icm",
@@ -589,6 +591,7 @@ def test_rl_gap_zero_only_without_rl_fills(tmp_path):
                      decision_utc=CLOSE - pd.Timedelta(days=1), stop_dist=5.0, target_dist=10.0, max_hold_s=3600,
                      taken=True, mu=1.0)
     eng, pb = _engine(tmp_path, [_rl()], post=_post())
+    U.mark(exploration.ledger_db(str(tmp_path)), "targets", "icm", _post().as_of_utc)
     exploration.on_pass(eng, _at(eng, pb, CLOSE))
     assert not _rl_sent(eng) and _refused(eng, RL) == [rl_serve.STALE]
 
