@@ -385,6 +385,14 @@ class ShadowScorer:
         # the gate's vector builds: their own queue and worker, so a build never waits behind a scoring job's DEFER_S
         self.builds: queue.Queue[Job] = queue.Queue(maxsize=FRAMES_MAX)
         self.frames: dict[tuple[str, int], tuple[pd.DataFrame, int]] = {}   # key -> (frame, jobs waiting on it)
+        # a build's own frame (trading-safety M1 on a3f568eb): never counted against FRAMES_MAX, or the scoring jobs of
+        # an hour/4h/day close (many timeframes, each frame held >= DEFER_S) refuse the gate's build and it decides
+        # stale:no_vector again; `builds` (maxsize FRAMES_MAX) bounds these, so at most 2 x FRAMES_MAX frames are held
+        self.build_frames: dict[tuple[str, int], tuple[pd.DataFrame, int]] = {}
+        self.counts |= {"gate_build_dropped": 0}
+        # at most ONE background thread competes with the engine for the GIL (trading-safety L1 on a3f568eb, the F1
+        # measurement): both workers run `run` under `work`, and a scoring job yields to any build waiting for it
+        self.work = threading.Lock()
         self.cv = threading.Condition()                    # the engine's pass marks (F1)
         self.in_pass = False
         self.pass_ends = 0
@@ -406,22 +414,28 @@ class ShadowScorer:
     def submit(self, job: Job, minutes: pd.DataFrame) -> bool:
         """Queue one job with the engine's 1m frame; never blocks, never raises. False when it was dropped (the queue
         full, or a new decision's frame over FRAMES_MAX). A job without a candidate id (a gate's build) goes to
-        `builds`."""
+        `builds` with its frame in `build_frames`: FRAMES_MAX never refuses it, only a full `builds` does."""
         self.counts["submitted"] += 1
         job = Job(**{**job.__dict__, "queued_at": time.monotonic()})
-        target = self.jobs if job.candidate_id else self.builds
+        build = not job.candidate_id
+        target, pinned, other = ((self.builds, self.build_frames, self.frames) if build
+                                 else (self.jobs, self.frames, self.build_frames))
         with self.lock:
-            have = job.key in self.frames or job.key in self.vectors
-            ok = have or len(self.frames) < FRAMES_MAX
+            have = job.key in pinned or job.key in other or job.key in self.vectors   # a shared frame: no new memory
+            ok = build or have or len(self.frames) < FRAMES_MAX
             if ok:
                 try:
                     target.put_nowait(job)
                 except queue.Full:
                     ok = False
             if ok and job.key not in self.vectors:
-                frame, n = self.frames.get(job.key, (minutes, 0))
-                self.frames[job.key] = (frame, n + 1)
-        if not ok:
+                frame, n = pinned.get(job.key, (other.get(job.key, (minutes, 0))[0], 0))
+                pinned[job.key] = (frame, n + 1)
+        if not ok and build:
+            self.counts["gate_build_dropped"] += 1
+            log.warning("model gate: vector build of %s %s at %s dropped (%d builds queued): it decides without one",
+                        job.arm_id, job.tf, job.decision.isoformat(), self.builds.qsize())
+        elif not ok:
             self.counts["dropped"] += 1
             if time.monotonic() - self._dropped_logged >= DROP_LOG_EVERY_S:
                 self._dropped_logged = time.monotonic()
@@ -464,7 +478,7 @@ class ShadowScorer:
             self.warming.add(key)
         if self.submit(Job(candidate_id="", arm_id=arm_id, tf=tf, side=1, decision=decision), minutes):
             return True
-        self._warmed(key)                                  # dropped: no wait, the gate fails open
+        self._warmed(key)       # dropped: no wait (the generic gate fails open, the sr-v4 gate refuses stale)
         return False
 
     def drain(self, timeout: float = 30.0) -> bool:
@@ -489,12 +503,29 @@ class ShadowScorer:
                     self.counts["expired"] += 1
                     log.info("shadow scoring of %s expired (older than one %s bar): skipped", job.candidate_id, job.tf)
                 else:
-                    self.run(job)
+                    self._exclusive(build=False)
+                    try:
+                        self.run(job)
+                    finally:
+                        self.work.release()
             except Exception as exc:          # noqa: BLE001 - one job's failure is logged and skipped
                 self.fail(job.candidate_id, f"{type(exc).__name__}: {exc}")
             finally:
                 self._release(job.key)
                 self.jobs.task_done()
+
+    def _exclusive(self, *, build: bool) -> None:
+        """Take `work` outside a pass (F1); a scoring job also waits while any build is queued or running, so the
+        builder is first in line. Returns holding `work`."""
+        while True:
+            with self.cv:
+                while self.in_pass or (not build and self.builds.unfinished_tasks):
+                    self.cv.wait(timeout=IDLE_S)
+            self.work.acquire()
+            with self.cv:
+                if not self.in_pass and (build or not self.builds.unfinished_tasks):
+                    return
+            self.work.release()
 
     def _build_loop(self) -> None:
         """The gate's builds (`prewarm`): each at the first moment no exploration pass runs (F1), with no DEFER_S and
@@ -502,16 +533,19 @@ class ShadowScorer:
         while True:
             job = self.builds.get()
             try:
-                with self.cv:
-                    while self.in_pass:
-                        self.cv.wait(timeout=IDLE_S)
-                self.run(job)
+                self._exclusive(build=True)
+                try:
+                    self.run(job)
+                finally:
+                    self.work.release()
             except Exception as exc:          # noqa: BLE001 - one build's failure is logged; the gate decides without it
                 self.fail(job.arm_id, f"gate vector build: {type(exc).__name__}: {exc}")
             finally:
-                self._release(job.key)
+                self._release(job.key, build=True)
                 self._warmed(job.key)
                 self.builds.task_done()
+                with self.cv:
+                    self.cv.notify_all()           # a scoring job waiting on the builder may go
 
     def _turn(self, job: Job) -> None:
         """Wait for this scoring job's turn (F1): DEFER_S after it was queued, then outside a pass, one job per pass
@@ -524,14 +558,15 @@ class ShadowScorer:
                 self.cv.wait(timeout=IDLE_S)
             self._used_gap, self._last_turn = self.pass_ends, time.monotonic()
 
-    def _release(self, key: tuple[str, int]) -> None:
+    def _release(self, key: tuple[str, int], *, build: bool = False) -> None:
+        pinned = self.build_frames if build else self.frames
         with self.lock:
-            got = self.frames.get(key)
+            got = pinned.get(key)
             if got is not None:
                 if got[1] <= 1:
-                    del self.frames[key]
+                    del pinned[key]
                 else:
-                    self.frames[key] = (got[0], got[1] - 1)
+                    pinned[key] = (got[0], got[1] - 1)
 
     def fail(self, candidate_id: str, why: str) -> None:
         self.counts["failed"] += 1
@@ -554,7 +589,7 @@ class ShadowScorer:
         built, snap = self.cached(*key)
         if not built:
             with self.lock:
-                got = self.frames.get(key)
+                got = self.frames.get(key) or self.build_frames.get(key)
             if got is None:
                 raise RuntimeError("no 1m frame held for the decision")
             snap = fs.decision_features(got[0], job.tf, job.decision)
@@ -957,6 +992,7 @@ def published(eng: Engine) -> dict[str, Any]:
         if sc is None:
             return {}
         out: dict[str, Any] = {**sc.counts, "queued": sc.jobs.qsize(), "frames": len(sc.frames),
+                               "builds_queued": sc.builds.qsize(), "build_frames": len(sc.build_frames),
                                "models": sum(len(m) for m in sc.models.values()), "refused_models": len(sc.problems)}
         if sc.error is not None and sc.error_at is not None and time.time() - sc.error_at <= ERROR_WINDOW_S:
             out |= {"last_error": sc.error, "last_error_at": float(sc.error_at)}

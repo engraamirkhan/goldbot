@@ -753,6 +753,32 @@ def test_a_gate_build_never_queues_behind_deferred_scoring_jobs(tmp_path, monkey
     assert ran == ["build"]                              # the build ran at the pass end, the scoring jobs still wait
 
 
+def test_at_most_one_background_thread_runs_and_a_waiting_build_goes_before_a_scoring_job(tmp_path, monkeypatch):
+    """Trading-safety L1 on a3f568eb: the builder and the scoring worker never run at once (one thread competes with
+    the engine for the GIL, the F1 measurement), and a scoring job yields to a build that is waiting."""
+    db = exploration.ledger_db(str(tmp_path))
+    sc = shadow_scoring.ShadowScorer(db, "icm")
+    spans: list[tuple[str, float, float]] = []
+
+    def run(job: Any) -> None:
+        t0 = time.monotonic()
+        time.sleep(0.2)
+        spans.append((job.candidate_id or "build", t0, time.monotonic()))
+
+    monkeypatch.setattr(sc, "run", run)
+    monkeypatch.setattr(sc, "gating", lambda arm_id, models: models or ("a model",))
+    sc.mark_pass(True)
+    assert sc.submit(shadow_scoring.Job(candidate_id="c1", arm_id="a", tf="15m", side=1, decision=CLOSE),
+                     pd.DataFrame())
+    assert sc.prewarm("a", "15m", CLOSE + pd.Timedelta(minutes=15), pd.DataFrame(), CLOSE + pd.Timedelta(minutes=15))
+    time.sleep(0.1)
+    sc.mark_pass(False)
+    assert sc.drain(10.0)
+    assert [n for n, _, _ in spans] == ["build", "c1"]
+    (_, _, end_build), (_, start_c1, _) = spans
+    assert start_c1 >= end_build                         # no overlap
+
+
 def test_controls_replay_only_owner_experiments_and_pyramid_adds_are_never_gated(tmp_path, monkeypatch):
     from goldbot.research.arms import Arm as SpecArm
     from tests.test_exploration_engine import LONG, QUALIFIED
