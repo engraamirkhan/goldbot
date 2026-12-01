@@ -1,11 +1,15 @@
-# dp-v1 served v0 trunk + PCA pins (goldbot/engine/dp_serve.py; card docs/research/prereg-2026-11-29-deep-policy.md
-# rev 2 section 2.1, section 7; ADR 0113 C2). rl-v1 reads its live PCs from these (prereg-2026-11-30-rl-v1.md section 3).
-# Paths are relative to settings `research.models_dir`. A sha is the artifact's own `compute_sha256` (the `sha256`
-# field the recorded fit writes), recomputed on load by `seq1_np.load_or_off`.
-# Null shas = DP off (the engine continues, reason logged): the recorded seq1-emb-v2 fits (step 3) have not landed;
-# the lane that records them fills both shas in one reviewed commit. Never pin a sha by hand from an unrecorded fit.
+# dp-v1 served trunk + PCA: the APPROVED (encoder, PCA) pairs (goldbot/engine/dp_serve.py; card
+# docs/research/prereg-2026-11-29-deep-policy.md rev 2 section 2.1, section 7; ADR 0113 C2; security review F1).
+# rl-v1 reads its live PCs from the served pair (prereg-2026-11-30-rl-v1.md section 3).
+# This file only approves. The brain serves a pair when all three hold: it is listed here, models/dp-v1/pin.json pins it
+# (`python -m goldbot.ops.dp_artifacts pin <sha>`; `rollback` re-pins the previous one), and its PRC
+# (models/dp-v1/<sha>/prc.json, scripts/ops/dp_prc.py) passed on that host's machine and numpy. Otherwise DP is off,
+# the engine continues and the reason is logged.
+# A sha is the artifact's own `compute_sha256` (the `sha256` field the recorded fit writes; also the bundle directory
+# name under models/dp-v1/), recomputed on load by `seq1_np.load_or_off`.
+# Empty = DP off: the recorded seq1-emb-v2 fits (step 3) have not landed. Add a pair only in a reviewed commit, from
+# the recorded fit's manifest (artifact_sha256 / pca_sha256); never from an unrecorded fit. Removing a pair turns it
+# off on the next engine start even while it stays pinned.
+# Entry shape:  - {encoder_sha256: <64 hex>, pca_sha256: <64 hex>}
 spec_id: seq1-emb-v2
-encoder_path: seq1_emb_v2/v0/encoder.json
-pca_path: seq1_emb_v2/v0/pca.json
-encoder_sha256: null
-pca_sha256: null
+approved: []

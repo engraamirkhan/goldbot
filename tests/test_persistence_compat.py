@@ -595,7 +595,7 @@ def test_every_persisted_record_model_has_a_compat_case():
                # aux.db sr_v4_gate_decisions (sr-v4 Phase B, goldbot/engine/sr_v4_inputs.py): tests/test_sr_v4_phase_b.py::
                # test_a_decision_row_a_newer_release_wrote_with_an_extra_field_still_reads
                sr_v4_inputs.Decision,
-               # config/models/dp_v1_served.yaml (dp-v1 trunk + PCA pins, goldbot/engine/dp_serve.py):
+               # config/models/dp_v1_served.yaml (dp-v1 approved trunk + PCA pairs, goldbot/engine/dp_serve.py):
                # tests/test_dp_serve.py::test_a_manifest_a_newer_release_wrote_with_an_extra_field_still_loads
                dp_serve.ServedManifest}
     loaded = {f.model for f in _tolerant_finds() if f.model not in GENERIC_MODEL_ARGS.values()}

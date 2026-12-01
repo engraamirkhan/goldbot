@@ -14,8 +14,9 @@ This module serves the trunk and the PCA only, not the E1 / S1 heads (they are `
 - returns the standardised PCs of the candidate's three views, shape `(n_components,)` float64 (24 for the v0 PCA),
   PC1 first, in the PCA artifact's sign convention (each PC's largest-magnitude loading positive); rl-v1 reads PC1..PC4;
 - the decision instant is `s.decision_utc` when set, else `s.bar_ts` (the signal bar's close);
-- returns **None** (never raises) when DP is off (`on` False: an artifact unpinned, missing, unreadable, sha-mismatched
-  or a PCA of another encoder; `reason` says which), when the arm's native tf is unknown or not a native tf (1w is
+- returns **None** (never raises) when DP is off (`on` False: nothing approved, no pin, the pin not approved, the PRC
+  missing, failed or measured on another machine or numpy, an artifact missing, unreadable, sha-mismatched or a PCA
+  of another encoder; `reason` says which), when the arm's native tf is unknown or not a native tf (1w is
   corpus-only), when a view has no bars, when any view is not a full 64-bar window of valid bars (stricter than the
   research `ok`, which admits a zero-padded window after the ATR warm-up: a padded view is never served), or when the
   forward pass fails. None means "no PCs for this candidate": the caller falls back as its card says.
@@ -28,12 +29,21 @@ earlier bar's availability), found by `asof_join` on that availability. So a 1h 
 only once it was written, and a later bar never enters before an earlier one (a late-written bar holds the bars after
 it back with it, so a window never has a hole). On bars written on time this is exactly `view_inputs`.
 
-`load(models_dir, manifest)` reads the pins from `config/models/dp_v1_served.yaml` (never settings.yaml): artifact
-paths relative to `research.models_dir` and the encoder's and the PCA's sha256 (their `compute_sha256`, which
-`seq1_np.load_or_off` recomputes). Null shas (the committed state until the recorded fits land), a missing or
-malformed manifest, another spec id or anything `load_or_off` refuses is DP off with the reason recorded and logged at
-WARN; the engine and every other arm go on (card §7 ladder: "E1 or the encoder, or an artifact missing or
-sha-mismatched (C2: DP off)"). A restart reloads the same pinned bytes or is DP off; it never serves an unpinned file.
+`load(models_dir, manifest)` serves a pair only when three independent records agree (security review F1 on the
+serving PR: "the yaml lists the APPROVED shas, pin.json picks the active one, and dp_serve serves only a pinned sha
+that is in the approved list and whose PRC passes on this machine"):
+1. `config/models/dp_v1_served.yaml` (`ServedManifest.approved`, reviewed in git; never settings.yaml) lists the
+   approved (encoder, PCA) sha pairs. Empty, the committed state until the recorded fits land, is DP off.
+2. `models/dp-v1/pin.json` (`dp_artifacts.current_pin`, written by `dp_artifacts pin` / `rollback` on the brain) picks
+   the active pair; no pin is DP off. A pinned pair that is not in the approved list is DP off.
+3. `models/dp-v1/<sha>/prc.json` (`dp_artifacts.prc_status`): the parity run passed for that encoder on this host's
+   machine and numpy; missing, failed or measured elsewhere is DP off.
+The files are `models/dp-v1/<sha>/encoder.json` and `pca.json`, loaded by `seq1_np.load_or_off` against the pinned
+shas (their `compute_sha256`): missing, unreadable, edited or a PCA of another encoder is DP off. Any refusal, and a
+missing or malformed manifest or another spec id, is DP off with `DpServe.reason` naming the first failing check, logged
+at WARN; the engine and every other arm go on (card §7 ladder: "E1 or the encoder, or an artifact missing or
+sha-mismatched (C2: DP off)"). Every load re-reads all three, so a restart after `dp_artifacts rollback` serves the
+previous pin (if it is still approved and its PRC still passes) and never an unapproved file.
 
 The serving objects read bars through two callables the engine wiring supplies (rl-v1 slice A): `bars(arm_id, tf)`,
 the arm's instrument bars of `tf` (BAR_COLUMNS, optionally `available_utc`) or None, and `native_of(arm_id)`, the arm's
@@ -68,13 +78,19 @@ BarsFor = Callable[[str, str], "pd.DataFrame | None"]
 NativeOf = Callable[[str], "str | None"]
 
 
+class ApprovedPair(FrozenRecord):
+    """One reviewed (encoder, PCA) pair the brain may serve once pinned and its PRC passes."""
+    encoder_sha256: str
+    pca_sha256: str
+
+
 class ServedManifest(FrozenRecord):
-    """The pins of dp-v1's served v0 trunk and PCA (config/models/dp_v1_served.yaml). A null sha is DP off."""
+    """The approved dp-v1 trunk + PCA pairs (config/models/dp_v1_served.yaml). Empty is DP off."""
     spec_id: str = V.SPEC_ID
-    encoder_path: str
-    pca_path: str
-    encoder_sha256: str | None = None
-    pca_sha256: str | None = None
+    approved: tuple[ApprovedPair, ...] = ()
+
+    def approves(self, encoder_sha256: str, pca_sha256: str) -> bool:
+        return ApprovedPair(encoder_sha256=encoder_sha256, pca_sha256=pca_sha256) in self.approved
 
 
 def _ns(ts: Any) -> np.ndarray:
@@ -180,32 +196,51 @@ class DpServe:
 
 
 def load_manifest(path: Path | str = MANIFEST_PATH) -> ServedManifest:
-    """The pins, read tolerantly (ADR 0010): a field a newer release added (say the E1 / S1 heads' pins) is dropped
-    and counted in `schema_skew()`, so an older brain still serves the trunk; a wrong type or a missing path raises."""
+    """The approved pairs, read tolerantly (ADR 0010): a field a newer release added (say the E1 / S1 heads' pairs) is
+    dropped and counted in `schema_skew()`, so an older brain still serves the trunk; a wrong type raises."""
     return load_record(ServedManifest, yaml.safe_load(Path(path).read_text()), source="dp_v1_served")
 
 
-def load(models_dir: Path | str, manifest: Path | str = MANIFEST_PATH, *, bars: BarsFor,
-         native_of: NativeOf) -> DpServe:
-    """The served trunk + PCA from the pinned manifest, fail closed: any problem is DP off with its reason (WARN)."""
-    enc: NpEncoder | None = None
+def _active(models_dir: Path, manifest: Path | str, machine: str | None, numpy_version: str | None
+            ) -> tuple[NpEncoder | None, str]:
+    """(encoder, "ok") for the pinned, approved pair with a passing PRC here, else (None, the first failing check)."""
+    from goldbot.ops import dp_artifacts as A
     try:
         m = load_manifest(manifest)
         if m.spec_id != V.SPEC_ID:
             raise ValueError(f"spec {m.spec_id} is not {V.SPEC_ID}")
     except Exception as exc:                  # noqa: BLE001 - DP off, the engine continues
-        why = f"bad manifest {manifest}: {type(exc).__name__}: {exc}"
-    else:
-        if m.encoder_sha256 is None or m.pca_sha256 is None:
-            why = f"dp-v1 not pinned ({Path(manifest).name} has a null sha)"
-        else:
-            root = Path(models_dir)
-            enc, why = load_or_off(root / m.encoder_path, root / m.pca_path, encoder_sha256=m.encoder_sha256,
-                                   pca_sha256=m.pca_sha256)
+        return None, f"bad manifest {manifest}: {type(exc).__name__}: {exc}"
+    if not m.approved:
+        return None, f"no approved sha ({Path(manifest).name} approves none)"
+    try:
+        pin = A.current_pin(models_dir)
+    except A.Refused as exc:
+        return None, f"pin unreadable: {exc}"
+    if pin is None:
+        return None, f"no pin ({models_dir / A.SPEC_DIR / A.PIN} absent)"
+    sha, pca_sha = str(pin["encoder_sha256"]), str(pin.get("pca_sha256", ""))
+    if not m.approves(sha, pca_sha):
+        return None, f"pinned encoder {sha[:12]} / PCA {pca_sha[:12]} is not approved in {Path(manifest).name}"
+    d = models_dir / A.SPEC_DIR / sha
+    enc, why = load_or_off(d / "encoder.json", d / "pca.json", encoder_sha256=sha, pca_sha256=pca_sha)
+    if enc is None:
+        return None, why
+    ok, why, _ = A.prc_status(models_dir, sha, machine=machine, numpy_version=numpy_version)
+    if not ok:
+        return None, f"PRC: {why}"
+    return enc, "ok"
+
+
+def load(models_dir: Path | str, manifest: Path | str = MANIFEST_PATH, *, bars: BarsFor, native_of: NativeOf,
+         machine: str | None = None, numpy_version: str | None = None) -> DpServe:
+    """The served trunk + PCA (approved in the manifest, pinned, PRC passed here), fail closed: any problem is DP off
+    with its reason (WARN). `machine` / `numpy_version` default to this host's (tests pass another)."""
+    enc, why = _active(Path(models_dir), manifest, machine, numpy_version)
     if enc is None:
         log.warning("dp-v1 trunk not served (%s): DP off", why)
     return DpServe(enc, why, bars=bars, native_of=native_of)
 
 
-__all__ = ["MANIFEST_PATH", "DpServe", "ServedManifest", "availability", "last_available", "live_views", "load",
+__all__ = ["MANIFEST_PATH", "ApprovedPair", "DpServe", "ServedManifest", "availability", "last_available", "live_views", "load",
            "load_manifest"]

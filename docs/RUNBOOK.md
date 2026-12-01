@@ -941,9 +941,11 @@ that contains `goldbot/ops/dp_artifacts.py`. `<sha>` below is the served encoder
    ```bash
    ssh -F ~/.ssh/goldbot.conf goldbot-brain goldbot dp_artifacts pin <sha>
    ```
-   When the engine starts serving the pin is up to `goldbot/engine/dp_serve.py` and
-   `config/models/dp_v1_served.yaml`, which come from the serving lane and are documented with it. Never restart the
-   engine inside the deploy watcher's 90 s window.
+   The engine serves the pinned pair only if it is also approved: `config/models/dp_v1_served.yaml` must list it
+   under `approved` (`- {encoder_sha256: <sha>, pca_sha256: <the fold manifest's pca_sha256>}`), added in a
+   reviewed commit and deployed. `goldbot/engine/dp_serve.py` re-checks approval, pin, files and PRC every time it
+   loads, at engine start. Anything missing means DP is off, and the engine logs the reason
+   (`dp-v1 trunk not served (...)`). Never restart the engine inside the deploy watcher's 90 s window.
 4. Check: `ssh -F ~/.ssh/goldbot.conf goldbot-brain goldbot dp_artifacts status`, and the health line `dp_serving`
    reads `DP servable: encoder <sha12> ...`.
 
