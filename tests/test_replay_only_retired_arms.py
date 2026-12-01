@@ -92,14 +92,14 @@ def test_the_arms_left_retired_keep_recording_nothing():
         assert rows[a].retired and pd.Timestamp(rows[a].params["end_utc"]) <= pd.Timestamp("2026-11-22T22:00Z"), a
 
 
-def test_the_red_box_rule_records_again_under_new_replay_only_ids_with_the_old_body_until_the_quarter_end():
+def test_the_red_box_rule_records_again_under_new_replay_only_ids_with_the_old_body_until_the_renewed_end():
     rows = _rows()
     for new, old in REDBOX_REPLAY.items():
         a, b = rows[new], rows[old]
         assert (a.rule, a.timeframe, a.max_open) == (b.rule, b.timeframe, b.max_open), new
         assert {k: v for k, v in a.params.items() if k not in ("end_utc", "control", "prereg")} == \
             {k: v for k, v in b.params.items() if k not in ("end_utc", "control", "prereg")}, new
-        assert a.params["end_utc"] == "2026-12-31T22:00:00Z", new
+        assert a.params["end_utc"] == "2027-06-30T22:00:00Z", new   # renewed (prereg-amendment-2026-12-01-rbr-end-utc-renewal.md)
         assert a.retired and a.control_mode == ("broker" if new in COHORT else "replay_only"), new
 
 
