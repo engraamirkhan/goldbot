@@ -922,10 +922,12 @@ that contains `goldbot/ops/dp_artifacts.py`. `<sha>` below is the served encoder
 `encoder_sha256` in the fold's `pca.json` (`jq -r .encoder_sha256 ~/tmp/seq1-emb-v2/fold-v0/pca.json`).
 
 1. Install (on the Mac, in the repo). This builds the bundle and refuses a sha that is not in the fold's
-   `manifest.json` or has no PCA of its own. It streams each file to `state/inbox/dp-v1/<sha>/` on the brain, checks
-   every sha256 there and loads the pair, then places it in `models/dp-v1/<sha>/` and
-   `models/manifests/dp-v1-<sha>.json`. It is safe to run again: identical files are left alone, and a different file
-   at the same path refuses the whole step without writing anything.
+   `manifest.json` or has no PCA of its own. It streams each file to `state/inbox/dp-v1/<sha>/` on the brain. There it
+   reads each file once into a private staging directory, checks every sha256 and loads the pair from that copy, moves
+   the copy to `models/dp-v1/<sha>/` in one rename, writes `models/manifests/dp-v1-<sha>.json` and clears the inbox.
+   It is safe to run again: identical files are left alone. A different file at the same path refuses the whole step,
+   and so does a failure partway through; in both cases no new file is left behind. A leftover
+   `models/dp-v1/<sha>/` without every bundle file is refused: move it aside, then install again.
    ```bash
    uv run python -m goldbot.ops.dp_artifacts install ~/tmp/seq1-emb-v2/fold-v0 --sha <sha>
    ```
@@ -937,7 +939,8 @@ that contains `goldbot/ops/dp_artifacts.py`. `<sha>` below is the served encoder
    Put the `latency_ms` and `rss_mb` figures in the deploy note. The budget is p95 under 50 ms a decision and under
    100 MB of RSS added to the engine.
 3. Pin. This is refused unless the sha is installed, its files are intact and its PRC passed on this machine with this
-   numpy:
+   numpy. The pin records the sha256 of that `prc.json`, so after a new PRC (a numpy upgrade, say) pin again to
+   accept it:
    ```bash
    ssh -F ~/.ssh/goldbot.conf goldbot-brain goldbot dp_artifacts pin <sha>
    ```
@@ -947,8 +950,9 @@ that contains `goldbot/ops/dp_artifacts.py`. `<sha>` below is the served encoder
 4. Check: `ssh -F ~/.ssh/goldbot.conf goldbot-brain goldbot dp_artifacts status`, and the health line `dp_serving`
    reads `DP servable: encoder <sha12> ...`.
 
-**Rollback** puts the previous pin back. If there was none, it removes the pin, so DP is off and V4 serves.
-Artifacts are never deleted:
+**Rollback** puts the previous pin back after checking its files again and that its PRC still passes here; otherwise it
+is refused and the pin is unchanged (use `unpin`). If there was no previous pin, it removes the pin, so DP is off and V4
+serves. Artifacts are never deleted:
 ```bash
 ssh -F ~/.ssh/goldbot.conf goldbot-brain goldbot dp_artifacts rollback
 ```
@@ -959,6 +963,8 @@ To switch DP off at once whatever the history: `ssh -F ~/.ssh/goldbot.conf goldb
 | reason | recovery |
 | --- | --- |
 | `pin unreadable` | `goldbot dp_artifacts unpin`, then pin again (step 3) |
+| `not in the approved list` | the pinned pair is not in `config/models/dp_v1_served.yaml`: `rollback`, or ship the yaml change through review and deploy |
+| `parity record changed since the pin` | a new PRC was recorded: if it passed, pin again (step 3) |
 | `pinned sha <x> missing` | install it again (step 1; idempotent) or `rollback` |
 | `bad artifact: ...` / `missing artifact` | a file was edited or lost: restore `models/dp-v1/<sha>/` from the backup (0.6) or `rollback`, then reinstall |
 | `parity unmeasured on this host` | run the PRC (step 2) |

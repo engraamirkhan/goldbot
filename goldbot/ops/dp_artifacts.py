@@ -9,15 +9,28 @@ servable encoder is the one the PCA was fit on (`pca.encoder_sha256`); its conte
                                      PCA), stream each file to the brain's state/inbox/dp-v1/S/ (`receive`), then
                                      `promote` there; prints what was placed
   brain  receive S NAME   (stdin)    one bundle file into the inbox (a fixed name list, a size cap)
-  brain  promote S                   verify every inbox file's sha256 against bundle.json and the fit manifest, load the
-                                     pair with the serving loader (seq1_np.load_or_off), then place them in
-                                     models/dp-v1/S/ and the fit manifest in models/manifests/dp-v1-S.json. Every
-                                     target is checked before any is written: an identical file is left as is, a
-                                     different one refuses the whole promote (never overwritten)
-  brain  pin S                       make S the served pair (models/dp-v1/pin.json); refused unless S is installed and
-                                     its PRC (scripts/ops/dp_prc.py) passed on this host's machine and numpy
-  brain  rollback                    re-pin the previous sha; with none before it, remove the pin (DP off, V4 serves)
+  brain  promote S                   read each inbox file once (O_NOFOLLOW, size-capped) into a private staging
+                                     directory models/dp-v1/.staging-<rand>/, verify that copy (every sha256 against
+                                     bundle.json and the fit manifest, the pair loaded by seq1_np.load_or_off), then
+                                     rename the staging directory to models/dp-v1/S/ in one step and write the fit
+                                     manifest to models/manifests/dp-v1-S.json; re-hash what was placed; remove the
+                                     inbox. All or nothing: a refusal or a write failure leaves no new target behind.
+                                     An identical existing install is left as is; a different file at a target
+                                     refuses the whole promote (never overwritten)
+  brain  pin S                       make S the served pair (models/dp-v1/pin.json, with the sha256 of the prc.json it
+                                     was pinned on); refused unless S is installed intact and its PRC
+                                     (scripts/ops/dp_prc.py) passed on this host's machine and numpy
+  brain  rollback                    re-pin the previous sha (verified, its PRC passing again); with none before it,
+                                     remove the pin (DP off, V4 serves)
   brain  status                      the pin and DP's state as the health check `dp_serving` reads it
+
+`load_pinned(models, approved)` is the one serving chain (pin -> approved list -> installed -> PRC passed and the same
+prc.json as at pin time -> load_or_off), shared by goldbot/engine/dp_serve.py and the health check.
+
+Trust domain: the inbox, models/ and pin.json are written by the `goldbot` service user and read by the engine as the
+same user. These checks protect against transport corruption, a concurrent or repeated `receive`, a crash mid-promote
+and operator mistakes; they do not protect against a hostile process already running as `goldbot`, which could rewrite
+these files and the code itself. Root never runs any of this.
 
 On the brain each command runs as the service user through the `goldbot` wrapper (brain_bootstrap.sh), so nothing
 here runs as root and every path written is under /opt/goldbot. The Mac reaches the brain only through the host alias
@@ -33,10 +46,11 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +67,7 @@ SSH_CONFIG = Path.home() / ".ssh" / "goldbot.conf"  # the host alias and address
 BRAIN_HOST = "goldbot-brain"
 SSH_TIMEOUT_S = 300
 _SHA = re.compile(r"^[0-9a-f]{64}$")
+_ARG = re.compile(r"^[A-Za-z0-9._-]+$")              # every word sent to the brain's shell over ssh
 FIXTURE = Path(__file__).resolve().parents[2] / "tests" / "research" / "fixtures" / "seq1_np"
 REF_VIEWS = 4                                       # reference PCs over the fixture's first 4 x 3 windows
 
@@ -80,8 +95,10 @@ def file_sha256(path: Path) -> str:
 
 def _json(path: Path) -> dict[str, Any]:
     try:
+        if path.stat().st_size > MAX_FILE_BYTES:
+            raise Refused(f"{path.name} is larger than {MAX_FILE_BYTES >> 20} MiB")
         doc = json.loads(path.read_text())
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise Refused(f"{path.name} unreadable: {exc}") from exc
     if not isinstance(doc, dict):
         raise Refused(f"{path.name} is not a JSON object")
@@ -180,6 +197,9 @@ def _ssh(argv: list[str], *, host: str, ssh_config: Path, stdin: bytes | None = 
     ssh option is refused."""
     if not host or host.startswith("-"):
         raise ValueError(f"ssh host {host!r} looks like an option: refusing")
+    for a in (host, *argv):
+        if not _ARG.match(a) or a.startswith("-"):
+            raise ValueError(f"ssh argument {a!r} is not [A-Za-z0-9._-]+ or starts with '-': refusing")
     cmd = ["ssh", "-F", str(ssh_config), "-o", "BatchMode=yes", "--", host, "goldbot", "dp_artifacts", *argv]
     try:
         r = subprocess.run(cmd, input=stdin, capture_output=True, check=False, timeout=SSH_TIMEOUT_S)
@@ -250,9 +270,31 @@ def _regular(path: Path) -> Path:
     return path
 
 
+def _read_once(path: Path) -> bytes:
+    """A regular file's bytes, opened once without following a symlink and capped at MAX_FILE_BYTES."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as exc:
+        raise Refused(f"{path.name} is missing, a symlink or unreadable: {exc.strerror}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Refused(f"{path.name} is not a regular file")
+        chunks, n = [], 0
+        while chunk := os.read(fd, 1 << 20):
+            n += len(chunk)
+            if n > MAX_FILE_BYTES:
+                raise Refused(f"{path.name} is larger than {MAX_FILE_BYTES >> 20} MiB")
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 def verify(src: Path, sha: str) -> dict[str, Any]:
     """bundle.json in `src` names encoder `sha`; every file matches its sha256 there; the fit manifest names the pair;
-    the serving loader loads it. Returns bundle.json."""
+    the serving loader loads it. Returns bundle.json. `src` must not change while this runs: promote verifies its
+    private staging copy, pin and rollback the read-only installed files."""
     from goldbot.research import seq1_np as N
     doc = _json(_regular(src / BUNDLE))
     if doc.get("encoder_sha256") != sha or doc.get("spec") != SPEC_DIR:
@@ -273,39 +315,79 @@ def verify(src: Path, sha: str) -> dict[str, Any]:
     return doc
 
 
-def _plan(pairs: list[tuple[Path, Path]]) -> dict[str, str]:
-    """{target: "new" | "same"} for every (source, target); Refused on a target holding other bytes."""
-    out: dict[str, str] = {}
-    for s, t in pairs:
-        if t.is_symlink():
-            raise Refused(f"{t} is a symlink: refusing")
-        if t.exists():
-            if file_sha256(t) != file_sha256(s):
-                raise Refused(f"{t} is a different file at the same path: never overwritten")
-            out[str(t)] = "same"
-        else:
-            out[str(t)] = "new"
-    return out
+def _same_or_absent(target: Path, data: bytes) -> bool:
+    """True when `target` already holds exactly `data`, False when absent; Refused when it holds other bytes."""
+    if target.is_symlink():
+        raise Refused(f"{target} is a symlink: refusing")
+    if not target.exists():
+        return False
+    if file_sha256(target) != hashlib.sha256(data).hexdigest():
+        raise Refused(f"{target} is a different file at the same path: never overwritten")
+    return True
+
+
+def _remove(p: Path) -> None:
+    if p.is_dir() and not p.is_symlink():
+        shutil.rmtree(p)
+    else:
+        p.unlink(missing_ok=True)
 
 
 def promote(root: Path, sha: str, *, models: Path = MODELS) -> dict[str, Any]:
-    """Inbox -> models/dp-v1/<sha>/ and models/manifests/dp-v1-<sha>.json, after `verify`. Idempotent; all or
-    nothing against existing files (every target is checked before the first write)."""
+    """Inbox -> private staging copy -> verify -> models/dp-v1/<sha>/ (one rename) and models/manifests/dp-v1-<sha>.json
+    (module docstring). The verified bytes are the placed bytes: each inbox file is read once, before verification, so
+    a `receive` landing mid-promote cannot slip unverified bytes in. Idempotent; all or nothing: on any refusal or
+    error the targets this call created are removed and the existing ones are untouched."""
     check_sha(sha)
     root = Path(root)
     src = root / INBOX / sha
-    doc = verify(src, sha)
     mdir = Path(models) if Path(models).is_absolute() else root / models
-    dest = mdir / SPEC_DIR / sha
-    pairs = [(src / n, dest / n) for n in (*FILES, BUNDLE)]
-    pairs.append((src / "fit_manifest.json", mdir / "manifests" / f"{SPEC_DIR}-{sha}.json"))
-    plan = _plan(pairs)
-    for s, t in pairs:
-        if plan[str(t)] == "new":
-            try:
-                _write_new(t, s.read_bytes())
-            except FileExistsError as exc:      # appeared since the plan: re-check, never clobber
-                raise Refused(f"{t} appeared during promote: re-run") from exc
+    spec = mdir / SPEC_DIR
+    dest = spec / sha
+    man = mdir / "manifests" / f"{SPEC_DIR}-{sha}.json"
+    names = (*FILES, BUNDLE)
+    spec.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(dir=spec, prefix=".staging-"))
+    created: list[Path] = []
+    plan: dict[str, str] = {}
+    try:
+        blobs = {n: _read_once(src / n) for n in names}
+        for n in names:
+            _write_new(stage / n, blobs[n])
+        doc = verify(stage, sha)
+        if dest.is_symlink():
+            raise Refused(f"{dest} is a symlink: refusing")
+        if dest.exists():
+            for n in names:
+                if not _same_or_absent(dest / n, blobs[n]):
+                    raise Refused(f"{dest} exists without {n}: an incomplete install is never completed in place "
+                                  "(move it aside by hand, then promote again)")
+                plan[str(dest / n)] = "same"
+        if _same_or_absent(man, blobs["fit_manifest.json"]):
+            plan[str(man)] = "same"
+        else:
+            _write_new(man, blobs["fit_manifest.json"])
+            created.append(man)
+            plan[str(man)] = "new"
+        if not dest.exists():
+            os.chmod(stage, 0o755)
+            os.rename(stage, dest)                   # one step: the directory is complete or absent
+            created.append(dest)
+            plan.update({str(dest / n): "new" for n in names})
+        for n in names:                              # what is in place is what was verified
+            if file_sha256(dest / n) != hashlib.sha256(blobs[n]).hexdigest():
+                raise Refused(f"{dest / n} changed after it was placed")
+        if file_sha256(man) != hashlib.sha256(blobs["fit_manifest.json"]).hexdigest():
+            raise Refused(f"{man} changed after it was placed")
+    except BaseException:
+        for c in reversed(created):                  # undo only what this promote created
+            _remove(c)
+        raise
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage)
+    if src.is_dir() and not src.is_symlink():
+        shutil.rmtree(src)                           # promoted: a later receive starts a fresh inbox
     rel = {(str(Path(k).relative_to(root)) if Path(k).is_relative_to(root) else k): v for k, v in plan.items()}
     return {"encoder_sha256": sha, "pca_sha256": doc["pca_sha256"], "placed": rel}
 
@@ -365,24 +447,26 @@ def pin(models: Path, sha: str, *, now: str | None = None) -> dict[str, Any]:
     if not (d / BUNDLE).exists():
         raise Refused(f"encoder {sha[:12]} is not installed in {d}")
     doc = verify(d, sha)
-    ok, why, _ = prc_status(models, sha)
-    if not ok:
-        raise Refused(f"encoder {sha[:12]}: {why}")
+    prc_sha = _passing_prc_sha(models, sha)
     cur = current_pin(models)
     if cur is not None and cur["encoder_sha256"] == sha:
-        return cur
-    hist = list(cur.get("history", [])) if cur else []
-    if cur is not None:
-        hist.append({k: cur[k] for k in ("encoder_sha256", "pca_sha256", "pinned_utc") if k in cur})
-    new = {"encoder_sha256": sha, "pca_sha256": doc["pca_sha256"],
+        if cur.get("prc_sha256") == prc_sha:
+            return cur
+        hist = list(cur.get("history", []))          # the same sha on a new PRC: re-recorded, no history entry
+    else:
+        hist = list(cur.get("history", [])) if cur else []
+        if cur is not None:
+            hist.append({k: cur[k] for k in ("encoder_sha256", "pca_sha256", "pinned_utc") if k in cur})
+    new = {"encoder_sha256": sha, "pca_sha256": doc["pca_sha256"], "prc_sha256": prc_sha,
            "pinned_utc": now or pd.Timestamp.now(tz="UTC").isoformat(), "history": hist[-PIN_HISTORY:]}
     _write_pin(models, new)
     return new
 
 
 def rollback(models: Path, *, now: str | None = None) -> dict[str, Any] | None:
-    """Re-pin the previous sha (no PRC re-check: it served before; health shows it off if its PRC went stale); with
-    none before it remove the pin, so DP is off and V4 serves. Never deletes an artifact."""
+    """Re-pin the previous sha after verifying its installed files and that its PRC still passes here (refused
+    otherwise: `unpin` turns DP off whatever the history); with none before it remove the pin, so DP is off and V4
+    serves. Never deletes an artifact."""
     import pandas as pd
     cur = current_pin(models)
     if cur is None:
@@ -393,12 +477,56 @@ def rollback(models: Path, *, now: str | None = None) -> dict[str, Any] | None:
         return None
     prev = hist.pop()
     sha = check_sha(str(prev.get("encoder_sha256", "")))
-    if not (Path(models) / SPEC_DIR / sha / BUNDLE).exists():
+    d = Path(models) / SPEC_DIR / sha
+    if not (d / BUNDLE).exists():
         raise Refused(f"previous encoder {sha[:12]} is no longer installed: rollback refused (use `unpin`)")
-    new = {"encoder_sha256": sha, "pca_sha256": prev.get("pca_sha256", ""),
+    doc = verify(d, sha)
+    try:
+        prc_sha = _passing_prc_sha(models, sha)
+    except Refused as exc:
+        raise Refused(f"rollback refused: {exc} (use `unpin` to turn DP off)") from exc
+    new = {"encoder_sha256": sha, "pca_sha256": doc["pca_sha256"], "prc_sha256": prc_sha,
            "pinned_utc": now or pd.Timestamp.now(tz="UTC").isoformat(), "history": hist}
     _write_pin(models, new)
     return new
+
+
+def _passing_prc_sha(models: Path, sha: str) -> str:
+    ok, why, _ = prc_status(models, sha)
+    if not ok:
+        raise Refused(f"encoder {sha[:12]}: {why}")
+    return file_sha256(Path(models) / SPEC_DIR / sha / PRC)
+
+
+def load_pinned(models: Path, approved: Collection[tuple[str, str]]) -> tuple[Any, str]:
+    """(NpEncoder, "ok") for the pinned pair, or (None, reason): DP off, never an exception. The serving chain shared
+    by goldbot/engine/dp_serve.py and the health check `dp_serving`: a pin that reads; its (encoder, PCA) pair in
+    `approved` (config/models/dp_v1_served.yaml); installed; its PRC passing on this machine and numpy and the very
+    prc.json the pin was made on (pin.json `prc_sha256`); `seq1_np.load_or_off` loading it."""
+    from goldbot.research import seq1_np as N
+    try:
+        p = current_pin(models)
+    except Refused as exc:
+        return None, f"pin unreadable ({exc})"
+    if p is None:
+        return None, f"no pin ({Path(models) / SPEC_DIR / PIN} absent)"
+    sha, pca_sha = str(p["encoder_sha256"]), str(p.get("pca_sha256", ""))
+    if (sha, pca_sha) not in {(str(a), str(b)) for a, b in approved}:
+        return None, f"pinned encoder {sha[:12]} / PCA {pca_sha[:12]} is not in the approved list (dp_v1_served.yaml)"
+    d = Path(models) / SPEC_DIR / sha
+    if not (d / "encoder.json").exists() or not (d / "pca.json").exists():
+        return None, f"pinned sha {sha[:12]} missing in {d.parent}"
+    ok, why, _ = prc_status(models, sha)
+    if not ok:
+        return None, why
+    try:
+        prc_sha = file_sha256(d / PRC)
+    except OSError as exc:
+        return None, f"parity record unreadable: {exc}"
+    if p.get("prc_sha256") != prc_sha:
+        return None, "parity record changed since the pin (a new PRC): pin again to accept it"
+    enc, why = N.load_or_off(d / "encoder.json", d / "pca.json", encoder_sha256=sha, pca_sha256=pca_sha)
+    return (enc, "ok") if enc is not None else (None, why)
 
 
 def unpin(models: Path) -> None:
