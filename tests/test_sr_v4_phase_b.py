@@ -413,19 +413,45 @@ def test_a_15m_signal_first_seen_seconds_after_its_close_is_decided_on_its_vecto
     assert fs.vector_sha256(snap) == fs.vector_sha256(want)
 
 
-def test_a_dropped_gate_build_is_counted_and_logged_with_its_arm_timeframe_and_decision(tmp_path, caplog):
-    """Trading-safety M1 on a3f568eb: a build refused because GATE_FRAMES builds are already pinned leaves that
-    decision without its vector (stale:no_vector); it is counted `gate_build_dropped` (health sr_v4_gate WARNs) and
-    logged with its arm, timeframe and decision."""
+def test_a_refused_gate_build_keeps_waiting_and_is_retried_on_a_later_pass_counted_once(tmp_path, caplog):
+    """Trading-safety C1 on d6ebf2cf: a build refused at GATE_FRAMES no longer ends the wait in the same pass (the
+    candidate went stale:no_vector at once); `prewarm` keeps waiting without marking the key, so a later pass queues it
+    once a frame is free, still bounded by gate_waits' deadline. Counted `gate_build_dropped` and logged once per key."""
     db = exploration.ledger_db(str(tmp_path))
     sc = shadow_scoring.ShadowScorer(db, "icm", account_id="icm-probe", start=False)
     for k in range(shadow_scoring.GATE_FRAMES):
         assert sc.prewarm(BOUND, "15m", CLOSE + pd.Timedelta(minutes=15 * k), pd.DataFrame()) is True
     late = CLOSE + pd.Timedelta(days=1)
     with caplog.at_level("WARNING", logger="goldbot.shadow_scoring"):
-        assert sc.prewarm(BOUND, "15m", late, pd.DataFrame()) is False
-    assert sc.counts["gate_build_dropped"] == 1
-    assert f"{BOUND} 15m at {late.isoformat()} dropped" in caplog.text
+        assert sc.prewarm(BOUND, "15m", late, pd.DataFrame()) is True          # refused, still waiting
+        assert sc.prewarm(BOUND, "15m", late, pd.DataFrame()) is True          # the next pass: refused again
+    key = ("15m", int(late.value))
+    assert key not in sc.warming and key not in sc.build_frames
+    assert sc.counts["gate_build_dropped"] == 1 and caplog.text.count(f"{BOUND} 15m at {late.isoformat()}") == 1
+    sc.build_frames.clear()                                                    # the pinned builds finished
+    assert sc.prewarm(BOUND, "15m", late, pd.DataFrame()) is True              # retried: queued now
+    assert key in sc.warming and key in sc.build_frames
+
+
+def test_generic_builds_never_take_the_last_gate_frame_so_the_bound_pairs_build_is_admitted_and_decided(
+        tmp_path, monkeypatch):
+    """Trading-safety C1 on d6ebf2cf: after a restart more than GATE_FRAMES gated keys can close at once (an hour
+    close); one frame is reserved for SR_V4_GATED pairs, so RBR15's build is admitted and decided on its vector."""
+    v = _v4(tmp_path, KEEP)
+    eng, pb = _engine(tmp_path, [_arm(BOUND)])
+    tick = _at(eng, pb, CLOSE)
+    _phase_b(monkeypatch, eng)
+    sc = shadow_scoring.scorer(eng, _ex(eng))
+    sc.mark_pass(True)                                   # the generic builds stay pinned while the lane fills
+    pinned = [sc.prewarm(f"G{k}", "1h", CLOSE - pd.Timedelta(hours=k + 1), eng.bars_1m)
+              for k in range(shadow_scoring.GATE_FRAMES)]
+    assert all(pinned) and len(sc.build_frames) == shadow_scoring.GATE_FRAMES - 1     # the last one waits
+    exploration.on_pass(eng, tick)                       # RBR15's signal: its build takes the reserved frame
+    assert sc.counts["gate_build_dropped"] == 1          # only the fourth generic build
+    assert sc.drain(60.0)
+    exploration.on_pass(eng, tick)
+    [d] = _decisions(tmp_path)
+    assert d["outcome"] == "kept" and d["model_version"] == v
 
 
 def test_a_bound_arms_vector_is_built_and_decided_inside_the_wait_when_scoring_jobs_were_queued_first(

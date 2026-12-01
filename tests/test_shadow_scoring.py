@@ -14,6 +14,7 @@ import sqlite3
 import statistics
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pandas as pd
@@ -431,8 +432,10 @@ def test_gate_builds_have_their_own_frame_budget_and_the_bound_pairs_build_goes_
     assert order == ["15m", "1d", "1h", "4h"]
     for k in range(shadow_scoring.GATE_FRAMES - 4):
         assert sc.prewarm("a", "15m", CLOSE + pd.Timedelta(minutes=15 * (k + 1)), pd.DataFrame()) is True
-    assert sc.prewarm("a", "15m", CLOSE + pd.Timedelta(days=1), pd.DataFrame()) is False   # its own cap holds
-    assert sc.counts["dropped"] == dropped + 1
+    over = CLOSE + pd.Timedelta(days=1)
+    assert sc.prewarm("a", "15m", over, pd.DataFrame()) is True    # its own cap holds: refused, still waiting (C1)
+    assert ("15m", int(over.value)) not in sc.build_frames and len(sc.build_frames) == shadow_scoring.GATE_FRAMES
+    assert sc.counts["gate_build_dropped"] == 1 and sc.counts["dropped"] == dropped   # a build's own count
 
 
 def test_an_error_choosing_the_next_job_never_stops_the_worker_and_its_liveness_is_published(tmp_path, monkeypatch):
@@ -607,6 +610,28 @@ def test_a_scoring_failure_is_logged_counted_skipped_and_never_reaches_the_engin
     assert any("shadow scoring" in r.getMessage() and "ZeroDivisionError" in r.getMessage() for r in caplog.records)
     pub = shadow_scoring.published(eng)["shadow_scoring"]
     assert pub["failed"] == 1 and "ZeroDivisionError" in pub["last_error"]
+
+
+def test_the_gate_and_build_counts_of_the_current_utc_day_are_published_and_roll_over_at_midnight(tmp_path,
+                                                                                                    monkeypatch):
+    """Trading-safety C2 on d6ebf2cf: health judges rates of today's counts, not counts since the engine started (a
+    WARN on those never cleared). Every increment of a DAILY count also lands in the published `today` block."""
+    db = exploration.ledger_db(str(tmp_path))
+    sc = shadow_scoring.ShadowScorer(db, "icm", start=False)
+    clock = [pd.Timestamp("2026-12-02 23:59", tz="UTC").timestamp()]
+    monkeypatch.setattr(shadow_scoring.time, "time", lambda: clock[0])
+    sc.counts["gate_kept"] += 1
+    sc.counts["gate_build_late"] += 2
+    sc.counts["submitted"] += 5                          # not a daily count
+    assert sc.counts.today == {"gate_kept": 1, "gate_build_late": 2} and sc.counts.day == "2026-12-02"
+    clock[0] = pd.Timestamp("2026-12-03 00:01", tz="UTC").timestamp()
+    sc.counts["gate_kept"] += 1
+    assert sc.counts.today == {"gate_kept": 1} and sc.counts.day == "2026-12-03"
+    assert sc.counts["gate_kept"] == 2                   # since the start, unchanged meaning
+    ex = SimpleNamespace(shadow_scorer=sc)
+    eng: Any = SimpleNamespace(primary=SimpleNamespace(exploration=ex))
+    pub = shadow_scoring.published(eng)["shadow_scoring"]
+    assert pub["today"] == {"day": "2026-12-03", "gate_kept": 1}
 
 
 def test_a_failed_score_write_rolls_back_vector_and_scores_together_and_is_counted_for_health(tmp_path,

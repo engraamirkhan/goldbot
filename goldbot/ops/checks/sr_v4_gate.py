@@ -11,13 +11,15 @@ failure modes are invisible in fills: this check makes each one visible.
                pair's decisions, or the pair had no live decision (kept / rejected / explore) at all; judged once the
                gate has decided anything for the pair.
                WARN when a bound account is not configured or has `model_gate` off (the gate is then silently off).
-               WARN when the bound account's engine published (engine_<account>.json `shadow_scoring`, counts since
-               the engine started) a failed score write (`write_failed`: the scorer's vector and score rows share one
-               transaction, so the harm watch's third ĝ source is lost with it, quant F4.2), a dropped gate vector
-               build (`gate_build_dropped`: that decision refuses stale:no_vector), a build that finished past its
-               signal's deadline (`gate_build_late`, PR #584) or a generic-gate fail-open (`gate_fail_open`); and
-               when it published `worker_alive` false (PR #584: no build runs). No engine file or no block: nothing
-               to read, no rule.
+               WARN, from the bound account's engine state (engine_<account>.json `shadow_scoring`, its `today`
+               block: the counts of the current UTC day, so a burst clears the next day; trading-safety C2 on
+               d6ebf2cf), when more than RATE_MAX of today's gate decisions had a late or refused vector build
+               (`gate_build_late`, `gate_build_dropped`: such a decision refuses stale:no_vector) or failed open
+               (`gate_fail_open`), or more than RATE_MAX of today's score writes failed (`write_failed`: the vector
+               and the score rows share one transaction, so the harm watch's third ĝ source is lost with it, quant
+               F4.2). WARN when it published `worker_alive` false (no build runs) or a block it could not build
+               ({"error": ...}). No engine file, no block, no `today` (an older engine) or a `today` of another day:
+               no rate rule.
                Otherwise ok, with the pair's last-day counts.
 
 Absent without an aux.db. Reads aux.db read-only, the engine state files and config/accounts.yaml (no keyring). No
@@ -56,30 +58,59 @@ def _has(con: sqlite3.Connection, table: str) -> bool:
     return con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone() is not None
 
 
-SCORER_COUNTS = (("write_failed", "score write(s) failed"), ("gate_build_dropped", "gate vector build(s) dropped"),
-                 ("gate_build_late", "gate vector build(s) past their deadline"),
-                 ("gate_fail_open", "generic gate fail-open(s)"))
-WORKER_DEAD = "worker_dead"      # `scorer_counts` key: 1 when the engine published worker_alive false
+RATE_MAX = 0.05                  # share of today's gate decisions (or score writes) that WARNs when exceeded
+DECISIONS = ("gate_kept", "gate_refused", "gate_sampled", "gate_stale", "gate_fail_open")   # the gate's verdicts
 
 
-def scorer_counts(state_dir: Path, account: str) -> dict[str, int] | None:
-    """The SCORER_COUNTS the account's engine published in its state file; None without the file or the block."""
+def scorer_block(state_dir: Path, account: str) -> dict[str, Any] | None:
+    """The `shadow_scoring` block the account's engine published in its state file; None without the file, the block
+    or a readable file (the engine checks report those)."""
     import json
     try:
         block = json.loads((state_dir / f"engine_{account}.json").read_text(encoding="utf-8")).get("shadow_scoring")
-        if not isinstance(block, dict) or "error" in block:
-            return None
-        out = {k: int(block.get(k) or 0) for k, _ in SCORER_COUNTS}
-        out[WORKER_DEAD] = int(block.get("worker_alive") is False)       # main's #584 liveness; absent: not judged
-        return out
     except (OSError, ValueError, TypeError, AttributeError):
         return None
+    return block if isinstance(block, dict) else None
+
+
+def scorer_rules(account: str, block: Mapping[str, Any], now: pd.Timestamp) -> tuple[list[str], list[str]]:
+    """(warns, parts) of one bound account's shadow_scoring block (module docstring)."""
+    import pandas as pd
+    if "error" in block and "submitted" not in block:
+        return [f"{account} engine: shadow_scoring block unreadable (the engine could not build it: "
+                f"{str(block['error'])[:80]}; see its log)"], []
+    warns: list[str] = []
+    if block.get("worker_alive") is False:
+        warns.append(f"{account} engine: the shadow scoring worker is not alive (no gate vector is built: every gated "
+                     "entry refuses stale:no_vector)")
+    today = block.get("today")
+    day = str(pd.Timestamp(now).tz_convert("UTC").date())
+    if not isinstance(today, dict) or today.get("day") != day:
+        return warns, [f"{account} engine: no gate or scoring counts for {day}"]
+
+    def n(key: str) -> int:
+        try:
+            return int(today.get(key) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    decided = sum(n(k) for k in DECISIONS)
+    builds = n("gate_build_late") + n("gate_build_dropped")
+    writes = n("scored") + n("write_failed")
+    rates = (("late or dropped gate builds", builds, decided), ("generic gate fail-opens", n("gate_fail_open"), decided),
+             ("failed score writes", n("write_failed"), writes))
+    text = ", ".join(f"{what} {k}/{of}" for what, k, of in rates)
+    over = [f"{what} {k}/{of} = {k / of:.0%}" for what, k, of in rates if of and k / of > RATE_MAX]
+    if over:
+        warns.append(f"{account} engine {day}: " + "; ".join(over) + f" > {RATE_MAX:.0%}")
+        return warns, []
+    return warns, [f"{account} engine {day}: {text}"]
 
 
 def judge(con: sqlite3.Connection, now: pd.Timestamp, accounts: dict[str, Any],
-          gated: frozenset[tuple[str, str]], scorer: Mapping[str, Mapping[str, int] | None] | None = None) -> Check:
+          gated: frozenset[tuple[str, str]], scorer: Mapping[str, Mapping[str, Any] | None] | None = None) -> Check:
     """The rules of the module docstring over every bound (account, arm) pair; `scorer`: each bound account's
-    published SCORER_COUNTS (`scorer_counts`)."""
+    published shadow_scoring block (`scorer_block`)."""
     import pandas as pd
 
     from goldbot.research.exploration_data import session_start
@@ -127,17 +158,11 @@ def judge(con: sqlite3.Connection, now: pd.Timestamp, accounts: dict[str, Any],
         if not live:
             warns.append(f"{account}/{arm}: no live decision on {day} (every candidate refused stale or none seen)")
     for account in sorted({a for a, _ in gated}):
-        counts = (scorer or {}).get(account)
-        if counts is None:
-            continue
-        text = ", ".join(f"{int(counts.get(k, 0))} {what}" for k, what in SCORER_COUNTS)
-        if counts.get(WORKER_DEAD):
-            warns.append(f"{account} engine: the shadow scoring worker is not alive (no gate vector is built: every "
-                         "gated entry refuses stale:no_vector)")
-        if any(int(counts.get(k, 0)) for k, _ in SCORER_COUNTS):
-            warns.append(f"{account} engine since its start: {text}")
-        else:
-            parts.append(f"{account} engine: {text}")
+        block = (scorer or {}).get(account)
+        if block is not None:
+            w, p = scorer_rules(account, block, now)
+            warns += w
+            parts += p
     if fails:
         return Check(name=NAME, status="fail", reason="; ".join(fails + warns + parts))
     if warns:
@@ -170,7 +195,7 @@ def check_sr_v4_gate(ctx: HealthContext) -> Check | None:
         try:
             if not _has(con, "self_retrain_models"):
                 return None
-            scorer = {a: scorer_counts(Path(ctx.state_dir), a) for a, _ in SR_V4_GATED}
+            scorer = {a: scorer_block(Path(ctx.state_dir), a) for a, _ in SR_V4_GATED}
             return judge(con, now, accounts, SR_V4_GATED, scorer)
         finally:
             con.close()
