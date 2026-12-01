@@ -58,14 +58,20 @@ def pcs(rows) -> dict[str, pd.DataFrame]:
     return _pcs(rows)
 
 
-def _row(status: str = "evaluated", *, head: str = "E1", trial: int | None = 7,
-         rule_ref: str = DP.PREREG) -> dict[str, Any]:
+def _row(status: str = "evaluated", *, head: str = "E1", trial: int | None = 7, rule_ref: str = DP.PREREG,
+         family: str = DP.REGISTRY_FAMILY, quarter: str | None = "2026Q4") -> dict[str, Any]:
     cfg = DP.K_CONFIG[head]
-    return {"trial": trial, "ts": f"2026-12-03T10:0{trial or 0}:00+00:00", "config": dict(cfg),
-            "config_hash": f"hash-{head}-{trial}", "status": status, "rule_ref": rule_ref, "family": "dp_v1"}
+    row = {"trial": trial, "ts": f"2026-12-03T10:0{trial or 0}:00+00:00", "config": dict(cfg),
+           "config_hash": f"hash-{head}-{trial}", "status": status, "rule_ref": rule_ref, "family": family}
+    if quarter is not None:
+        row["budget_quarter"] = quarter
+    return row
 
 
 BOOKED = {"E1": _row(head="E1", trial=7), "S1": _row(head="S1", trial=8)}
+REFS = f"{BOOKED['E1']['ts']},{BOOKED['S1']['config_hash']}"
+REG = {"path": "registry.jsonl", "sha256": "r" * 64, "rows": 2, "max_ts": BOOKED["S1"]["ts"]}
+K_ROWS = DP.k_refs(BOOKED)
 
 
 def _fit_dir(tmp: Path, fold: str, *, cutoff: pd.Timestamp | None = None, embargo: str | None = None) -> Path:
@@ -112,7 +118,7 @@ def test_s1_residual_uses_cross_fitted_v4_never_e1(rows, pcs, monkeypatch):
     e = O.clip_r(d.train["gross"].to_numpy()) - d.train["g_v4"].to_numpy()
     np.testing.assert_array_equal(DP.s1_target(d.train), np.log(e * e + DP.S1_EPS))
     # and never E1's output: S1 is identical whatever E1 fits
-    k = [f"E1:7:{BOOKED['E1']['config_hash']}", f"S1:8:{BOOKED['S1']['config_hash']}"]
+    k = K_ROWS
     base = DP.fit_heads(d.train, fold="2015", encoder_sha256="e" * 64, pca_sha256="p" * 64, design_sha256="d" * 64,
                         k_rows=k)
     wild = DP.LinearHead(head="E1", columns=DP.COLS_E1, center=(0.0,) * 4, scale=(1.0,) * 4, coef=(9.0,) * 4,
@@ -162,26 +168,26 @@ def test_refuses_before_k_booked(rows, pcs, tmp_path):
     with pytest.raises(DP.KNotBooked, match="--k-booked"):
         DP.require_k_booked(None, [BOOKED["E1"], BOOKED["S1"]])
     with pytest.raises(DP.KNotBooked, match="S1"):
-        DP.require_k_booked("7,8", [BOOKED["E1"]])
+        DP.require_k_booked(REFS, [BOOKED["E1"]])
     with pytest.raises(DP.KNotBooked, match="S1"):            # a pre-registration is written before the look: no K
-        DP.require_k_booked("7,8", [BOOKED["E1"], _row("preregistered", head="S1", trial=8)])
+        DP.require_k_booked(REFS, [BOOKED["E1"], _row("preregistered", head="S1", trial=8)])
     with pytest.raises(DP.KNotBooked, match="S1"):            # a row citing another card is not this card's K
-        DP.require_k_booked("7,8", [BOOKED["E1"], _row(head="S1", trial=8, rule_ref="docs/research/other.md")])
+        DP.require_k_booked(REFS, [BOOKED["E1"], _row(head="S1", trial=8, rule_ref="docs/research/other.md")])
     with pytest.raises(DP.KNotBooked, match="E1"):            # booked but not named by --k-booked
-        DP.require_k_booked("8", [BOOKED["E1"], BOOKED["S1"]])
-    got = DP.require_k_booked("hash-E1-7, 8", [BOOKED["E1"], BOOKED["S1"]])
+        DP.require_k_booked("hash-S1-8", [BOOKED["E1"], BOOKED["S1"]])
+    got = DP.require_k_booked(f"hash-E1-7, {BOOKED['S1']['ts']}", [BOOKED["E1"], BOOKED["S1"]])
     assert set(got) == {"E1", "S1"}
     # the library refuses too: nothing is written without both rows
     d = DP.head_design(rows, ORDERS, pcs, fold=2016, dc=DC)
     with pytest.raises(DP.KNotBooked, match="S1"):
-        DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked={"E1": BOOKED["E1"]},
+        DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked={"E1": BOOKED["E1"]}, registry=REG,
                         data_root=tmp_path / "data", data_version=DV, root=tmp_path / "mf")
     assert not (tmp_path / "data").exists() and not (tmp_path / "mf").exists()
     # and the driver refuses before any input is opened (the rows, fit and raw dirs below do not exist)
     reg = tmp_path / "registry.jsonl"
     reg.write_text(json.dumps(BOOKED["E1"]) + "\n")
     got_p = subprocess.run([sys.executable, str(ROOT / "scripts" / "research" / "dp_v1_train.py"), "fit",
-                            "--k-booked", "7,8", "--registry", str(reg), "--fit-dir", str(tmp_path / "nofit"),
+                            "--k-booked", REFS, "--registry", str(reg), "--fit-dir", str(tmp_path / "nofit"),
                             "--rows-dir", str(tmp_path / "norows"), "--expected-sha", "a" * 64,
                             "--volmatch", str(tmp_path / "novm.json"), "--tiers", str(tmp_path / "no.csv"),
                             "--raw", str(tmp_path / "noraw"), "--out", str(tmp_path / "out")],
@@ -195,20 +201,21 @@ def test_refuses_before_k_booked(rows, pcs, tmp_path):
 def test_artifact_rebuilds_byte_exact(rows, pcs, tmp_path):
     repo = git_repo(tmp_path / "repo")
     d = DP.head_design(rows, ORDERS, pcs, fold=2016, dc=DC)
-    art, m = DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED,
+    art, m = DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG,
                              data_root=tmp_path / "data", data_version=DV, root=tmp_path / "mf", repo=repo)
     assert m.builder == DP.BUILDER and m.model == DP.MODEL and m.spec_id == DP.SPEC_VERSION
     assert m.fold_keys == ["2016"] and m.seeds == RM.expected_seeds(DP.SPEC_VERSION, DP.manifest_key("2016"), 1,
                                                                     fold=True)
     assert m.artifact_sha256 == RM.sha256_bytes(art.model_dump_json().encode())
     assert art.sha256 == art.compute_sha256() and DP.load_artifact(art.model_dump_json()) == art
-    assert art.k_rows == ("E1:7:hash-E1-7", "S1:8:hash-S1-8") and art.fold == "2016"
+    assert art.k_rows == (f"E1:{BOOKED['E1']['ts']}:hash-E1-7", f"S1:{BOOKED['S1']['ts']}:hash-S1-8")
+    assert art.fold == "2016" and m.results["registry"] == REG and "clip_audit" in m.results
     assert (art.spec_id, art.encoder_spec, art.prereg) == (DP.SPEC_VERSION, DP.ENCODER_SPEC, DP.PREREG)
     assert art.design_sha256 == next(iter(m.data_files.values()))
     assert m.train_end < pd.Timestamp("2016-01-01", tz="UTC") and m.label_end_max < pd.Timestamp("2016-01-01", tz="UTC")
     assert RM.rebuild(m, repo=repo, data_root=tmp_path / "data") == m.artifact_sha256
     # a second record of the same design gives the same bytes
-    art2, m2 = DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED,
+    art2, m2 = DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG,
                                data_root=tmp_path / "data2", data_version=DV, root=tmp_path / "mf2", repo=repo)
     assert m2.artifact_sha256 == m.artifact_sha256 and art2 == art
     # an edited artifact or a changed frozen constant is refused
@@ -265,7 +272,10 @@ def test_a_design_file_edited_to_reach_2018_is_refused_at_rebuild(rows, pcs, tmp
 
 # ---------------------------------------------------------------------------------------------- the frozen card
 def test_each_head_has_five_columns_with_the_intercept_and_the_card_constants():
-    assert len(DP.COLS_E1) + 1 == len(DP.COLS_S1) + 1 == DP.N_COLUMNS == 5
+    assert len(DP.COLS_E1) + 1 == len(DP.COLS_S1) + 1 == 5                # the frozen orders, card §3
+    assert DP.HEAD_COLUMNS in (4, 5)                                      # erratum F1c: the label-blind branch
+    assert DP.cols_e1() == DP.COLS_E1[:DP.HEAD_COLUMNS - 1] and DP.cols_s1() == DP.COLS_S1[:DP.HEAD_COLUMNS - 1]
+    assert DP.FROZEN["head_columns"] == DP.HEAD_COLUMNS
     assert DP.COLS_E1 == ("pc1", "side_pc1", "pc2", "side_pc2") and DP.COLS_S1 == ("pc1", "pc2", "pc3", "pc4")
     assert (DP.LAMBDA_ROWS, DP.RILEY_PER_PARAM, DP.RHO, DP.SIGMA_REF_Q, DP.S1_EPS) == (540.0, 430, 0.268, 0.25, 0.01)
     assert DP.F_MIN == sizing.SIZE_SCALE_MIN == 0.25
@@ -296,7 +306,7 @@ def test_s1_learns_dispersion_and_f_is_clamped_between_f_min_and_one(rows):
         r[a]["label_mid_r"] = rng.normal(0, 1, len(pc1)) * np.exp(0.5 * pc1)
     d = DP.head_design(r, ORDERS, p, fold=2017, dc=DC)
     art = DP.fit_heads(d.train, fold="2017", encoder_sha256="e" * 64, pca_sha256="p" * 64, design_sha256="d" * 64,
-                       k_rows=["E1:7:x", "S1:8:y"])
+                       k_rows=K_ROWS)
     assert art.s1.coef[0] > 0.3                                    # σ̂ rises with PC1
     f = art.size_scale(d.test)
     assert ((f >= DP.F_MIN) & (f <= 1.0)).all() and (f == 1.0).any() and (f < 1.0).any()
@@ -310,9 +320,10 @@ def test_s1_learns_dispersion_and_f_is_clamped_between_f_min_and_one(rows):
 def test_oof_scores_carry_no_label_and_rows_without_full_views_are_counted(rows, pcs):
     d = DP.head_design(rows, ORDERS, pcs, fold=2014, dc=DC)
     assert d.fold == "2014" and set(d.no_views) == set(ARMS)
-    assert d.no_views == {a: 5 for a in ARMS}     # each arm's first 5 candidates (2010, training rows) have no views
+    # each arm's first 5 candidates (early January 2010, training rows) have no views
+    assert d.no_views == {a: {"train": 5, "test": 0, "pre_2010_04": 5} for a in ARMS}
     art = DP.fit_heads(d.train, fold="2014", encoder_sha256="e" * 64, pca_sha256="p" * 64, design_sha256="d" * 64,
-                       k_rows=["E1:7:x", "S1:8:y"])
+                       k_rows=K_ROWS)
     out = DP.score(art, d.test)
     assert {"gross", "net", "label_mid_r", "label_sim_r"}.isdisjoint(out.columns)
     assert len(out) == len(d.test) and (out["year"] == 2014).all()
@@ -333,3 +344,151 @@ def test_pcs_come_only_from_views_of_64_valid_bars():
     f = DP.pcs_frame(enc, X, full, ["a", "b"])
     assert list(f.index) == ["b"] and list(f.columns) == list(DP.PCS) and np.isfinite(f.to_numpy()).all()
     np.testing.assert_array_equal(f.to_numpy()[0], enc.pcs(X[1:2])[0, :4])
+
+
+# ---------------------------------------------------------------------------------------------- quant review on H1
+def test_capacity_refused_below_riley_on_fold_2014(rows, pcs, tmp_path):
+    d = DP.head_design(rows, ORDERS, pcs, fold=2014, dc=DC)
+    _, ne, _ = DP.weights(d.train)
+    assert int(DP.riley_columns(ne)) < DP.HEAD_COLUMNS                # 2 arms over 2010-13: too few effective rows
+    with pytest.raises(DP.CapacityRefused, match="2014"):
+        DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG,
+                        data_root=tmp_path / "data", data_version=DV, root=tmp_path / "mf")
+    assert not (tmp_path / "data").exists() and not (tmp_path / "mf").exists()
+    with pytest.raises(DP.CapacityRefused):
+        DP.check_capacity(2147.0, 5, fold="2014")                     # floor(riley(2147)) = 4 < 5
+    DP.check_capacity(2149.0, 5, fold="2014")                         # floor(riley(2149)) = 5
+    DP.check_capacity(2147.0, 4, fold="2014")
+
+
+def test_inner_block_seed_0_is_contiguous_and_every_seed_keeps_the_purge(rows, pcs, tmp_path):
+    arm = "Z5P"
+    train, _ = DP.fold_rows(rows[arm], arm, 2016)
+    b0 = DP.inner_blocks(train, seed=0)
+    days = train["session_day"].astype(str).to_numpy()
+    uniq = np.unique(days)
+    want = {d: i for i, part in enumerate(np.array_split(uniq, 5)) for d in part}
+    np.testing.assert_array_equal(b0, [want[x] for x in days])        # seed 0: the 5 contiguous blocks
+    emb = pd.Timedelta(days=CFG.embargo_days[arm])
+    dec = pd.DatetimeIndex(train["decision_utc"])
+    end = pd.DatetimeIndex(train["horizon_end_utc"])
+    for s in range(5):
+        b = DP.inner_blocks(train, seed=s)
+        assert sorted(set(b)) == [0, 1, 2, 3, 4]
+        if s:
+            assert not np.array_equal(b, b0)
+            for run in np.array_split(uniq, 20):                       # 20 contiguous runs, each whole in one block
+                assert len(set(b[np.isin(days, run)])) == 1
+        for k in range(5):
+            m = DP.inner_train_mask(train, b, k, CFG.embargo_days[arm])
+            assert not (m & (b == k)).any()
+            # no fit row's [decision, horizon end] comes within the embargo of any row of the block
+            for i in (int(j) for j in np.flatnonzero(b == k)):
+                assert not np.any(m & (end >= dec[i] - emb) & (dec < end[i] + emb))
+    d1 = DP.head_design(rows, ORDERS, pcs, fold=2016, dc=DC, seed=1)
+    d0 = DP.head_design(rows, ORDERS, pcs, fold=2016, dc=DC)
+    assert d1.seed == 1 and d0.seed == 0 and not np.allclose(d1.train["g_v4"], d0.train["g_v4"])
+    np.testing.assert_array_equal(d1.test["g_v4"], d0.test["g_v4"])   # test rows: the full-training fit either way
+    with pytest.raises(ValueError, match="seed"):                     # robustness refits are never recorded
+        DP.record_heads(d1, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG,
+                        data_root=tmp_path / "data", data_version=DV, root=tmp_path / "mf")
+    a = DP.fit_heads(d0.train, fold="2016", encoder_sha256="e" * 64, pca_sha256="p" * 64, design_sha256="d" * 64,
+                     k_rows=K_ROWS)
+    b_ = DP.fit_heads(d0.train, fold="2016", encoder_sha256="e" * 64, pca_sha256="p" * 64, design_sha256="d" * 64,
+                      k_rows=K_ROWS, lam0=DP.LAMBDA_ROWS * 1.1)       # the ±10 % λ sensitivity hook
+    assert b_.lambda_rows == pytest.approx(594.0) and b_.e1.coef != a.e1.coef
+
+
+def test_k_rows_named_by_ts_hash_family_not_withdrawn():
+    rows_ = [BOOKED["E1"], BOOKED["S1"]]
+    with pytest.raises(DP.KNotBooked):                               # a trial number alone names nothing
+        DP.require_k_booked("7,8", rows_)
+    got = DP.require_k_booked(REFS, rows_)
+    assert DP.k_refs(got) == [f"E1:{BOOKED['E1']['ts']}:hash-E1-7", f"S1:{BOOKED['S1']['ts']}:hash-S1-8"]
+    with pytest.raises(DP.KNotBooked, match="S1"):                   # another family's row
+        DP.require_k_booked(REFS, [BOOKED["E1"], _row(head="S1", trial=8, family="self_retrain_v4_filter")])
+    with pytest.raises(DP.KNotBooked, match="S1"):                   # no budget quarter
+        DP.require_k_booked(REFS, [BOOKED["E1"], _row(head="S1", trial=8, quarter=None)])
+    withdrawal = {"trial": None, "ts": "2026-12-03T11:00:00+00:00", "status": "withdrawn", "config": {},
+                  "config_hash": "w", "withdraws": {"ts": BOOKED["S1"]["ts"],
+                                                    "config_hash": BOOKED["S1"]["config_hash"], "trial": 8}}
+    with pytest.raises(DP.KNotBooked, match="withdrawn"):
+        DP.require_k_booked(REFS, [*rows_, withdrawal])
+    with pytest.raises(DP.KNotBooked, match="E1"):
+        DP.k_refs({"E1": {**BOOKED["E1"], "family": "other"}, "S1": BOOKED["S1"]})
+
+
+def test_registry_record_carries_sha_rows_and_max_ts(tmp_path):
+    reg = tmp_path / "registry.jsonl"
+    reg.write_text(json.dumps(BOOKED["E1"]) + "\n\n" + json.dumps(BOOKED["S1"]) + "\n")
+    rec, rows_ = DP.read_registry(reg)
+    assert rec == {"path": str(reg), "sha256": RM.file_sha256(reg), "rows": 2, "max_ts": BOOKED["S1"]["ts"]}
+    assert rows_ == [BOOKED["E1"], BOOKED["S1"]]
+    with pytest.raises(DP.KNotBooked, match="not found"):
+        DP.read_registry(tmp_path / "missing.jsonl")
+
+
+def test_keep_v4_equals_sr_v4_walk_forward_oof_keep(rows, pcs):
+    for arm in ARMS:
+        ref = V4.walk_forward(rows[arm], arm, TWO, CFG, DC).oof.set_index("candidate_id")
+        for y in DP.OOF_YEARS:
+            d = DP.head_design(rows, ORDERS, pcs, fold=y, dc=DC)
+            art = DP.fit_heads(d.train, fold=str(y), encoder_sha256="e" * 64, pca_sha256="p" * 64,
+                               design_sha256="d" * 64, k_rows=K_ROWS)
+            out = DP.score(art, d.test)
+            out = out[out["arm"] == arm].set_index("candidate_id")
+            assert len(out) > 100
+            r = ref.loc[out.index]
+            np.testing.assert_allclose(out["g_v4"], r["g_hat"], rtol=0, atol=1e-12)
+            np.testing.assert_allclose(out["cost_x"], r["cost_x"], rtol=0, atol=1e-12)
+            np.testing.assert_array_equal(out["keep_v4"].to_numpy(), r["keep"].to_numpy())
+
+
+def test_test_rows_without_views_are_v4_fallback_counted_and_label_free(rows):
+    p = {}
+    n_mar = {}
+    for a, r in rows.items():
+        dec = pd.DatetimeIndex(r["decision_utc"])
+        march = np.asarray(dec.month == 3)                           # no full views in any March
+        ids = r["candidate_id"].astype(str).to_numpy()
+        p[a] = _pcs({a: r}, drop=0)[a].drop(index=ids[march])
+        n_mar[a] = int((march & np.asarray(dec.year == 2015)).sum())
+        assert n_mar[a] > 0
+    d = DP.head_design(rows, ORDERS, p, fold=2015, dc=DC)
+    for a in ARMS:
+        assert d.no_views[a]["test"] == n_mar[a]
+        dec = pd.DatetimeIndex(rows[a]["decision_utc"])
+        assert d.no_views[a]["pre_2010_04"] == int(((dec.year == 2010) & (dec.month == 3)).sum()) > 0
+    fb = d.fallback
+    assert len(fb) == sum(n_mar.values()) and (fb["year"] == 2015).all()
+    assert {"gross", "label_mid_r", "label_sim_r", "net"}.isdisjoint(fb.columns)
+    np.testing.assert_array_equal(fb["keep_v4"], (fb["g_v4"] - fb["cost_x"]) > 0)
+
+
+def test_capacity_is_label_free_and_picks_the_column_branch(rows):
+    free = {a: DP.label_free(r) for a, r in rows.items()}
+    assert all(not [c for c in f.columns if c.startswith("label") or c == "gross"] for f in free.values())
+    full = {a: np.ones(len(r), dtype=bool) for a, r in rows.items()}
+    full["RBR15"][:30] = False                                       # the first 30 (2010) candidates: no views
+    rep = DP.capacity(free, full)
+    assert set(rep["folds"]) == {"2014", "2015", "2016", "2017", "v0"}
+    f14 = rep["folds"]["2014"]
+    assert f14["n_train"] == sum(len(DP.fold_rows(r, a, 2014)[0]) for a, r in rows.items()) - 30
+    assert f14["riley_floor"] == int(DP.riley_columns(f14["n_eff"]))
+    assert rep["branch"] == (5 if f14["riley_floor"] >= 5 else 4)
+    with pytest.raises(ValueError, match="label"):
+        DP.capacity(dict(rows), full)                                 # a frame still holding labels is refused
+
+
+def test_capacity_subcommand_reads_no_label_column(rows, tmp_path):
+    f = tmp_path / "rows.parquet"
+    pd.concat([r.rename(columns={"arm_id": "arm"}) for r in rows.values()], ignore_index=True).to_parquet(f)
+    got = subprocess.run([sys.executable, str(ROOT / "scripts" / "research" / "dp_v1_train.py"), "capacity",
+                          "--rows", str(f), "--no-views", "--arms", ",".join(ARMS)],
+                         capture_output=True, text=True, cwd=ROOT, check=True)
+    rep = json.loads(got.stdout)
+    assert not [c for c in rep["columns_read"] if c.startswith("label") or c == "gross"]
+    assert rep["branch"] in (4, 5) and set(rep["folds"]) == {"2014", "2015", "2016", "2017", "v0"}
+    free = {a: DP.label_free(r) for a, r in rows.items()}
+    want = DP.capacity(free, {a: np.ones(len(r), dtype=bool) for a, r in rows.items()})
+    assert rep["folds"]["2014"]["n_eff"] == pytest.approx(want["folds"]["2014"]["n_eff"], rel=1e-12)
