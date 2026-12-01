@@ -81,11 +81,17 @@ def upload_asset(token: str, tag: str, name: str, data: bytes, *, title: str, no
 
 
 def load_into_store(store: Store, files: list[Path], *, source: str = "dukascopy") -> dict[str, int]:
-    """Append 1m bars and their resampled timeframes; the store de-duplicates, so re-loading is idempotent."""
+    """Append 1m bars and their resampled timeframes; the store de-duplicates, so re-loading is idempotent. The
+    reference release (source dukascopy, the rank-3 feed of `account_bars.minute_versions`) keeps no write time; 1m
+    bars loaded under any other source (an account's `bars_1m`, a broker feed, rank 2) carry `available_utc` = now,
+    as every broker-feed writer does after STAMP_EPOCH (BACKLOG 289 ruling (c), card rev 9 note 4, P1)."""
     if not files:
         return {}
     b1 = pd.concat([pd.read_parquet(f) for f in files]).drop_duplicates("ts_utc").sort_values("ts_utc").reset_index(drop=True)
-    counts = {"1m": store.append("bars_1m", b1.drop(columns=["source", "dq_flag"], errors="ignore"), source=source)}
+    m1 = b1.drop(columns=["source", "dq_flag"], errors="ignore")
+    if source != "dukascopy":
+        m1 = m1.assign(available_utc=pd.Timestamp.now("UTC"))
+    counts = {"1m": store.append("bars_1m", m1, source=source)}
     for tf in HIGHER_TFS:
         counts[tf] = store.append(f"bars_{tf}", resample_bars(b1, tf), source=source)
     return counts

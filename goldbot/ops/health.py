@@ -201,6 +201,7 @@ from goldbot.ops.checks.operations import (
     check_restore_drill,
     check_settings,
 )
+from goldbot.ops.checks.pit_stamp_epoch import check_pit_stamp_epoch  # BACKLOG 289 ruling (c) (registers it)
 from goldbot.ops.checks.registry import blocks as check_blocks
 from goldbot.ops.checks.registry import resolve
 from goldbot.ops.checks.risk import (
@@ -407,6 +408,7 @@ __all__ = [
     "check_kill_switch",
     "check_limits_controller",
     "check_long_history",
+    "check_pit_stamp_epoch",
     "check_self_retrain",
     "check_cost_feed_stale",
     "check_sr_v4_harm",
