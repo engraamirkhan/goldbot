@@ -1,8 +1,13 @@
 """Health `sr_v4_gate` (goldbot/ops/checks/sr_v4_gate.py, trading-safety M1 on the Phase B branch): one test per rule.
 
 FAIL: an active or shadow sr-v4 v0 of a bound arm without its serving params or ceiling baseline (the gate refuses
-every entry). WARN: a suspension of a bound pair (reason and trigger); stale refusals above half of the pair's
-decisions on the last trading day, or no live decision that day; a bound account with model_gate off."""
+every entry). WARN: a suspension of a bound pair (reason and trigger); no live decision on the last trading day; a
+bound account with model_gate off.
+
+Health `sr_v4_gate_rates:<account>` (BACKLOG 288 (2), notifying): the rate rules, each judged only from MIN_DECISIONS
+(20) in its denominator: stale refusals above half of the pair's decisions on the last trading day; today's late or
+dropped builds, generic fail-opens or failed score writes above 5 %; the scorer worker not alive; an unreadable
+shadow_scoring block."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -56,6 +61,16 @@ def _check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, accounts: dict[str, 
     return G.check_sr_v4_gate(ctx)
 
 
+def _rates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, accounts: dict[str, Any] | None = None) -> Any:
+    """The single `sr_v4_gate_rates:icm-probe` line."""
+    from goldbot.ops import accounts as ACC
+    monkeypatch.setattr(ACC, "load_accounts", lambda *a, **k: accounts if accounts is not None else _accounts())
+    ctx: Any = SimpleNamespace(state_dir=tmp_path, now=NOW)
+    out = G.check_sr_v4_gate_rates(ctx)
+    assert out is not None and [c.name for c in out] == ["sr_v4_gate_rates:icm-probe"], out
+    return out[0]
+
+
 def test_ok_with_serving_params_baseline_and_a_live_day(tmp_path, monkeypatch):
     db = _db(tmp_path)
     _decide(db, "2026-12-02", ["rejected", "kept", "stale"])
@@ -90,14 +105,17 @@ def test_warn_while_a_bound_pair_is_suspended_with_reason_and_trigger(tmp_path, 
     assert "suspended" in c.reason and "keep_rate_ceiling" in c.reason and "K5: kept 0.2" in c.reason
 
 
-@pytest.mark.parametrize(("outcomes", "warns"), [(["stale"] * 2 + ["rejected"] * 2, False),
-                                                 (["stale"] * 3 + ["rejected"] * 2, True)])
-def test_warn_when_stale_refusals_are_over_half_of_the_last_trading_days_decisions(tmp_path, monkeypatch, outcomes,
-                                                                                   warns):
+@pytest.mark.parametrize(("outcomes", "warns"), [(["stale"] * 10 + ["rejected"] * 10, False),
+                                                 (["stale"] * 11 + ["rejected"] * 9, True),
+                                                 (["stale"] * 4 + ["rejected"] * 1, False)])   # 5 < 20: not judged
+def test_rates_warn_when_stale_refusals_are_over_half_of_the_last_trading_days_decisions(tmp_path, monkeypatch,
+                                                                                         outcomes, warns):
     db = _db(tmp_path)
     _decide(db, "2026-12-02", outcomes)
-    c = _check(tmp_path, monkeypatch)
-    assert c is not None and (c.status == "warn") is warns and ("stale refusals" in c.reason) is warns
+    c = _rates(tmp_path, monkeypatch)
+    assert (c.status == "warn") is warns and ("stale refusals" in c.reason) is warns, c
+    gate = _check(tmp_path, monkeypatch)
+    assert gate is not None and "stale refusals" not in gate.reason      # moved: told once, on its own line
 
 
 def test_warn_when_the_last_trading_day_had_no_live_decision(tmp_path, monkeypatch):
@@ -141,10 +159,10 @@ TODAY = "2026-12-03"                                    # NOW's UTC day
 
 
 @pytest.mark.parametrize(("today", "words"), [
-    ({"gate_kept": 10, "gate_build_late": 1}, "late or dropped gate builds 1/10"),
-    ({"gate_kept": 8, "gate_stale": 1, "gate_build_dropped": 1}, "late or dropped gate builds 1/9"),
-    ({"gate_refused": 9, "gate_fail_open": 1}, "generic gate fail-opens 1/10"),
-    ({"scored": 9, "write_failed": 1}, "failed score writes 1/10")])
+    ({"gate_kept": 20, "gate_build_late": 2}, "late or dropped gate builds 2/20"),
+    ({"gate_kept": 18, "gate_stale": 2, "gate_build_dropped": 2}, "late or dropped gate builds 2/20"),
+    ({"gate_refused": 18, "gate_fail_open": 2}, "generic gate fail-opens 2/20"),
+    ({"scored": 18, "write_failed": 2}, "failed score writes 2/20")])
 def test_warn_when_todays_late_dropped_fail_open_or_failed_write_share_is_over_five_percent(tmp_path, monkeypatch,
                                                                                             today, words):
     """Trading-safety C2 on d6ebf2cf (quant F4.2): rates of the engine's counts for today's UTC day, so a burst
@@ -152,8 +170,46 @@ def test_warn_when_todays_late_dropped_fail_open_or_failed_write_share_is_over_f
     db = _db(tmp_path)
     _decide(db, "2026-12-02", ["kept"])
     _engine_state(tmp_path, today={"day": TODAY, **today})
-    c = _check(tmp_path, monkeypatch)
-    assert c is not None and c.status == "warn" and words in c.reason and "icm-probe" in c.reason, c
+    c = _rates(tmp_path, monkeypatch)
+    assert c.status == "warn" and words in c.reason and "icm-probe" in c.reason, c
+    gate = _check(tmp_path, monkeypatch)
+    assert gate is not None and gate.status == "ok", gate                 # moved to the notifying line
+
+
+@pytest.mark.parametrize("today", [
+    {"gate_build_late": 1, "gate_fail_open": 1},                    # 1/1 = 100 % at 00:05 UTC (the flap this stops)
+    {"gate_fail_open": 19},                                         # 19/19: still under 20 decisions
+    {"scored": 1, "write_failed": 18}])                             # 18/19 writes
+def test_a_rate_rule_waits_for_twenty_in_its_denominator(tmp_path, monkeypatch, today):
+    db = _db(tmp_path)
+    _decide(db, "2026-12-02", ["kept"])
+    _engine_state(tmp_path, today={"day": TODAY, **today})
+    c = _rates(tmp_path, monkeypatch)
+    assert c.status == "ok" and "under 20" in c.reason, c
+
+
+def test_the_rate_line_notifies_and_the_gate_line_does_not():
+    """SRE decision (BACKLOG 288 (2)): a long-lived WARN (a suspension waits for a recorded config change) on the same
+    line would hold it at warn, and the owner is told only on a change of status, so a new scorer failure would never
+    reach Telegram. The rates get their own notifying line per account; the slow states stay on sr_v4_gate."""
+    from goldbot.ops import health
+    assert health._alerting("sr_v4_gate_rates:icm-probe", "warn")
+    assert not health._alerting("sr_v4_gate", "warn")
+    assert health._alerting("sr_v4_gate", "fail")
+
+
+def test_a_suspended_pair_does_not_hide_a_new_rate_warning(tmp_path, monkeypatch):
+    from goldbot.ops import health
+    db = _db(tmp_path)
+    _decide(db, "2026-12-02", ["kept"])
+    V.suspend(db, account="icm-probe", arm="RBR15", model_version=V0, reason="keep_rate_ceiling", trigger="K5")
+    gate = _check(tmp_path, monkeypatch)
+    assert gate is not None and gate.status == "warn"
+    prev = {"sr_v4_gate": "warn", "sr_v4_gate_rates:icm-probe": "ok"}
+    _engine_state(tmp_path, today={"day": TODAY, "gate_kept": 20, "gate_build_dropped": 5})
+    rates = _rates(tmp_path, monkeypatch)
+    new, _ = health._changes(prev, health.HealthReport(ts=NOW, status="warn", checks=[gate, rates]))
+    assert [c.name for c in new] == ["sr_v4_gate_rates:icm-probe"]
 
 
 @pytest.mark.parametrize("body", [
@@ -165,16 +221,16 @@ def test_counts_since_the_start_or_from_another_day_or_at_five_percent_leave_the
     db = _db(tmp_path)
     _decide(db, "2026-12-02", ["kept"])
     _engine_state(tmp_path, **body)
-    c = _check(tmp_path, monkeypatch)
-    assert c is not None and c.status == "ok", c
+    c = _rates(tmp_path, monkeypatch)
+    assert c.status == "ok", c
 
 
 def test_warn_when_the_scoring_worker_is_not_alive(tmp_path, monkeypatch):
     db = _db(tmp_path)
     _decide(db, "2026-12-02", ["kept"])
     _engine_state(tmp_path, worker_alive=False)
-    c = _check(tmp_path, monkeypatch)
-    assert c is not None and c.status == "warn" and "shadow scoring worker is not alive" in c.reason
+    c = _rates(tmp_path, monkeypatch)
+    assert c.status == "warn" and "shadow scoring worker is not alive" in c.reason
 
 
 def test_warn_when_the_engine_could_not_build_its_shadow_scoring_block(tmp_path, monkeypatch):
@@ -184,8 +240,8 @@ def test_warn_when_the_engine_could_not_build_its_shadow_scoring_block(tmp_path,
     _decide(db, "2026-12-02", ["kept"])
     (tmp_path / "engine_icm-probe.json").write_text(json.dumps({"shadow_scoring": {"error": "KeyError"}}),
                                                     encoding="utf-8")
-    c = _check(tmp_path, monkeypatch)
-    assert c is not None and c.status == "warn" and "shadow_scoring block unreadable" in c.reason
+    c = _rates(tmp_path, monkeypatch)
+    assert c.status == "warn" and "shadow_scoring block unreadable" in c.reason
     assert "KeyError" in c.reason
 
 
@@ -194,6 +250,7 @@ def test_no_engine_state_leaves_the_check_ok(tmp_path, monkeypatch):
     _decide(db, "2026-12-02", ["kept"])
     c = _check(tmp_path, monkeypatch)
     assert c is not None and c.status == "ok", c
+    assert _rates(tmp_path, monkeypatch).status == "ok"
 
 
 def test_absent_without_an_aux_db(tmp_path):
@@ -203,4 +260,4 @@ def test_absent_without_an_aux_db(tmp_path):
 
 def test_the_check_is_registered():
     from goldbot.ops import health
-    assert "check_sr_v4_gate" in health.__all__
+    assert "check_sr_v4_gate" in health.__all__ and "check_sr_v4_gate_rates" in health.__all__
