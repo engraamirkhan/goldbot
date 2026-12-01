@@ -66,6 +66,15 @@ def _prc(models: Path, sha: str, **over: object) -> None:
     (models / A.SPEC_DIR / sha / A.PRC).write_text(json.dumps(doc))
 
 
+def _repin(models: Path) -> None:
+    """Bind pin.json to the current prc.json (`prc_sha256`), as `dp_artifacts pin` does (security review F5)."""
+    f = models / A.SPEC_DIR / A.PIN
+    doc = json.loads(f.read_text())
+    prc = models / A.SPEC_DIR / doc["encoder_sha256"] / A.PRC
+    doc["prc_sha256"] = A.file_sha256(prc) if prc.exists() else None
+    f.write_text(json.dumps(doc))
+
+
 def _pin(tmp_path: Path, *, pca: N.PcaArtifact | None = None, approve: bool = True, pinned: bool = True,
          prc: bool = True, spec_id: str = "seq1-emb-v2") -> Path:
     """The brain layout for the fixture encoder: models/dp-v1/<sha>/{encoder,pca,prc}.json, models/dp-v1/pin.json,
@@ -83,6 +92,7 @@ def _pin(tmp_path: Path, *, pca: N.PcaArtifact | None = None, approve: bool = Tr
         (models / A.SPEC_DIR / A.PIN).write_text(json.dumps({"encoder_sha256": art.sha256, "pca_sha256": p.sha256,
                                                              "pinned_utc": "2026-12-01T00:00:00+00:00",
                                                              "history": []}))
+        _repin(models)
     pair = {"encoder_sha256": art.sha256, "pca_sha256": p.sha256}
     f = tmp_path / "dp_v1_served.yaml"
     f.write_text(yaml.safe_dump({"spec_id": spec_id, "approved": [pair] if approve else []}))
@@ -182,10 +192,26 @@ def test_an_approved_sha_without_a_passing_prc_stays_dp_off(bars, tmp_path):
         if name != "missing":
             _prc(models, sha, **over)
         s = _serve(tmp_path, man, bb)
-        assert not s.on and "PRC" in s.reason and why in s.reason, (name, s.reason)
+        assert not s.on and why in s.reason, (name, s.reason)
         assert s.pcs("RBR15DP", _pending(t)) is None, name
     _prc(models, sha)
+    _repin(models)                                                      # the PRC passes and the pin accepts it
     assert _serve(tmp_path, man, bb).on                                 # the same files with a passing PRC serve
+
+
+def test_a_prc_json_changed_after_the_pin_is_dp_off(bars, tmp_path):
+    bb = {tf: _engine_shape(b) for tf, b in bars.items()}
+    man = _pin(tmp_path)
+    models = tmp_path / "models"
+    assert _serve(tmp_path, man, bb).on
+    # a passing, this-host PRC written after the pin (another run, or an edit): not the record the pin accepted
+    _prc(models, _art().sha256, fixture_parity={"ok": True, "max_abs": 2e-7})
+    s = _serve(tmp_path, man, bb)
+    assert not s.on and "changed since the pin" in s.reason
+    t = _decisions(bars["15m"], 1, np.random.default_rng(10)).iloc[0]
+    assert s.pcs("RBR15DP", _pending(t)) is None
+    _repin(models)                                                      # pinning again accepts the new record
+    assert _serve(tmp_path, man, bb).on
 
 
 def test_a_pin_not_in_the_approved_list_is_dp_off(bars, tmp_path):
@@ -196,11 +222,11 @@ def test_a_pin_not_in_the_approved_list_is_dp_off(bars, tmp_path):
     other = {"encoder_sha256": "a" * 64, "pca_sha256": doc["approved"][0]["pca_sha256"]}
     man.write_text(yaml.safe_dump({**doc, "approved": [other]}))        # another pair approved, not the pinned one
     s = _serve(tmp_path, man, bb)
-    assert not s.on and "not approved" in s.reason
+    assert not s.on and "not in the approved list" in s.reason
     assert s.pcs("RBR15DP", _pending(t)) is None
     swapped = {"encoder_sha256": doc["approved"][0]["encoder_sha256"], "pca_sha256": "b" * 64}
     man.write_text(yaml.safe_dump({**doc, "approved": [swapped]}))      # the encoder approved with another PCA
-    assert "not approved" in _serve(tmp_path, man, bb).reason
+    assert "not in the approved list" in _serve(tmp_path, man, bb).reason
     man.write_text(yaml.safe_dump({**doc, "approved": []}))             # the committed state: nothing approved
     assert "no approved sha" in _serve(tmp_path, man, bb).reason
 
@@ -245,7 +271,7 @@ def test_missing_or_sha_mismatched_artifact_is_dp_off_engine_continues(bars, tmp
     cases["pin unreadable"] = (m, "pin unreadable")
     m = _pin(tmp_path / "d")
     (tmp_path / "d" / "models" / A.SPEC_DIR / sha / "pca.json").unlink()
-    cases["pca missing"] = (m, "missing artifact")
+    cases["pca missing"] = (m, "missing in")
     m = _pin(tmp_path / "e")
     (tmp_path / "e" / "models" / A.SPEC_DIR / sha / "encoder.json").write_text("{not json")
     cases["encoder corrupt"] = (m, "bad artifact")
