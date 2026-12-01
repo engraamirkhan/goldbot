@@ -100,6 +100,9 @@ REFUSAL_WORDS = {
     "lot_cap_7c": "lot over the limit", "rl_vantage_day": "daily trades used", "rl_vantage_hour": "hourly trades used",
     "rl_vantage_arm_day": "strategy's daily trades used", "rl_vantage_open": "strategy already has a trade open",
     "rl_vantage_arm_loss": "strategy loss limit reached", "rl_vantage_week_loss": "weekly loss limit reached",
+    # loss attribution 2026-12-01 (engine/entry_refusals.py): geometry the broker cannot hold
+    "degenerate_box": "box had no height", "stop_below_min": "stop too close for the broker",
+    "target_below_min": "target too close for the broker",
 }
 OTHER_REASON = "other reason"
 
