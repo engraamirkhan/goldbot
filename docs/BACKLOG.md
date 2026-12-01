@@ -165,7 +165,7 @@ today (90, 105, 142, 175, 187, 212-217, 235, 237-243, 247, 251, 252, 254, 255) w
 | 285 | sr-v4 fit-path quotes onto quote_minutes at next refit | Learning and retraining · BUILD | S | proposed |
 | 286 | RL reward rl-v1 and swap in the exploration fill ledger | Research (RL) · data | M | built on feat/rl-reward (B1, B2, quant review H3/M2/M3/L4); card values lambda_os 1.0, lambda_dd 0.5, c_cap 0.02 |
 | 287 | Draw-independent logged propensity for a gate-rejected base row | Learning and retraining · BUILD | S | proposed |
-| 288 | aux.db growth watch covers exploration_feature_vectors; sr_v4_gate scorer-count WARNs reach the owner | Ops (health) · SRE | S | proposed |
+| 288 | aux.db growth watch covers exploration_feature_vectors; sr_v4_gate scorer-count WARNs reach the owner | Ops (health) · SRE | S | done |
 | 289 | Certify pit='written' snapshots from stamped lower-rank copies (quant-signed fix a) | Research data (feature snapshots) · data-engineer + quant | M | proposed |
 
 ### 1. MT5-under-Wine demo smoke test on Oracle
