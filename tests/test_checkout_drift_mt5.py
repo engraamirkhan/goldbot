@@ -167,7 +167,8 @@ def test_a_malformed_report_warns_and_echoes_nothing(line):
 
 class _Run:
     def __init__(self, out: str = "", code: int = 0, err: str = "Connection to 192.0.2.1 refused") -> None:
-        self.out, self.code, self.err, self.calls = out, code, err, []
+        self.out, self.code, self.err = out, code, err
+        self.calls: list[list[str]] = []
 
     def __call__(self, argv: list[str], **kw: Any) -> Any:
         self.calls.append(argv)

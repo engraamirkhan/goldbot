@@ -27,8 +27,9 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
@@ -142,3 +143,134 @@ def check_checkout_drift(ctx: HealthContext) -> Check | None:
     if not deployed_checkout(ctx):
         return None
     return judge(Path(ROOT), Path(ctx.state_dir), pd.Timestamp(ctx.now))
+
+
+# ------------------------------------------------------------------------------------------------ MT5 boxes
+# checkout_drift:mt5:<name>  one line per MT5 box, judged on the brain from the box's own report
+#   (goldbot/ops/linux/goldbot-drift-report.sh). Route (SRE, 2026-12-01): health had never used ssh from the brain to
+#   the boxes, and the tunnel key cannot run a command (`restrict,port-forwarding,...,command="/bin/false"`). A second
+#   key on the brain is forced, in mt5's authorized_keys, to the read-only report command (`restrict,command=...`,
+#   goldbot-mt5-authorize-drift): no pty, no forwarding, the client's command ignored, run as mt5 (the box checkout's
+#   owner; root is never involved). The brain reaches each box only by an alias `goldbot-drift-<name>` in
+#   DRIFT_SSH_CONFIG (key, host, user and known_hosts live there, never in the repo). No file of BRIDGE_FILES_RE
+#   changes, so a deploy of this restarts no bridge.
+#   The box sends one fixed-format line (no path or record text); anything else is "can't check" and echoes nothing.
+#   warn  tracked changes on the box; HEAD not the box's last deployed sha (not judged while HEAD is younger than
+#         IN_PROGRESS_S: a box deploy writes its record after its bridge checks); can't check (ssh failed: its exit
+#         code only, never its stderr, which names the host; a malformed report)
+#   ok    HEAD = the box's last deployed sha and no tracked change, or a mismatch not compared (failed record)
+#   absent while DRIFT_SSH_CONFIG does not exist (not installed: RUNBOOK "Checkout drift" install steps)
+# One ssh per box per REFRESH_S in a long-lived process (the Telegram loop polls every minute); never FAIL.
+DRIFT_SSH_CONFIG = Path("/var/lib/goldbot/.ssh/drift.conf")
+DRIFT_ALIAS = re.compile(r"^goldbot-drift-([a-z0-9][a-z0-9-]{0,31})$")
+REFRESH_S = 600.0
+IN_PROGRESS_S = 900
+SSH_TIMEOUT_S = 20.0
+MAX_REPORT_BYTES = 512
+_WHY = ("deployed", "restored", "failed", "no_record", "no_sha", "git_error")
+_MT5_CACHE: dict[str, tuple[float, Check]] = {}
+
+
+def _monotonic() -> float:
+    import time
+    return time.monotonic()
+
+
+def _run(argv: list[str], **kw: Any) -> Any:
+    return subprocess.run(argv, **kw)
+
+
+def drift_aliases(config: Path) -> list[str]:
+    """The `goldbot-drift-<name>` aliases on the config's Host lines (no wildcard), in file order."""
+    try:
+        text = config.read_text(encoding="utf-8")[:65536]
+    except OSError:
+        return []
+    out: list[str] = []
+    for line in text.splitlines():
+        words = line.split()
+        if len(words) >= 2 and words[0].lower() == "host":
+            out += [w for w in words[1:] if DRIFT_ALIAS.match(w) and w not in out]
+    return out
+
+
+def fetch_report(alias: str, config: Path, run: Callable[..., Any] | None = None) -> str:
+    """The box's one report line over ssh by alias (BatchMode, host key checked strictly); raises CantCheck."""
+    runner = run if run is not None else _run
+    argv = ["ssh", "-F", str(config), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o",
+            "ConnectTimeout=8", "-T", "--", alias]
+    try:
+        r = runner(argv, capture_output=True, text=True, timeout=SSH_TIMEOUT_S, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise CantCheck(f"ssh {alias}: {type(exc).__name__}") from exc
+    if r.returncode != 0:
+        raise CantCheck(f"ssh {alias} exit {r.returncode}")
+    return str(r.stdout)[:MAX_REPORT_BYTES]
+
+
+def judge_report(name: str, line: str) -> Check:
+    """One box's line from its report (block comment above)."""
+    cname = f"{NAME}:mt5:{name}"
+    bad = Check(name=cname, status="warn", reason="can't check: the box's report is malformed (nothing of it shown); "
+                                                  "see RUNBOOK 'Checkout drift'")
+    if len(line) > MAX_REPORT_BYTES:
+        return bad
+    try:
+        r = json.loads(line)
+    except ValueError:
+        return bad
+    if not isinstance(r, dict) or r.get("v") != 1:
+        return bad
+    head, expected, why, changed, age = (r.get(k) for k in ("head", "expected", "why", "changed", "head_age_s"))
+    if not (isinstance(head, str) and (head == "" or _SHA.match(head)) and isinstance(expected, str)
+            and (expected == "" or _SHA.match(expected)) and why in _WHY
+            and type(changed) is int and type(age) is int):
+        return bad
+    if why == "git_error" or changed < 0:
+        return Check(name=cname, status="warn", reason="can't check: git on the box could not read its checkout; "
+                                                       "see RUNBOOK 'Checkout drift'")
+    warns: list[str] = []
+    parts: list[str] = []
+    if changed:
+        warns.append(f"{changed} tracked change(s) in the box's checkout (paths stay on the box)")
+    if not expected:
+        parts.append(f"HEAD {head[:8]} not compared ({why})")
+    elif head == expected:
+        parts.append(f"HEAD {head[:8]} = last deployed ({why})")
+    elif 0 <= age < IN_PROGRESS_S:
+        parts.append(f"HEAD {head[:8]}, last recorded {expected[:8]}: HEAD changed {age} s ago, deploy in progress, "
+                     "not judged")
+    else:
+        warns.append(f"HEAD {head[:8]} is not the last deployed {expected[:8]}: the box's checkout was moved outside "
+                     "goldbot-deploy")
+    if warns:
+        return Check(name=cname, status="warn", reason="; ".join(warns + parts) + "; see RUNBOOK 'Checkout drift'")
+    return Check(name=cname, status="ok", reason="no tracked change; " + "; ".join(parts))
+
+
+def drift_installed(ctx: HealthContext) -> bool:
+    return DRIFT_SSH_CONFIG.is_file()
+
+
+@register_check("global", block=BLOCK_TAIL, pos=53, when=drift_installed)
+def check_checkout_drift_mt5(ctx: HealthContext) -> list[Check] | None:
+    """Each MT5 box's checkout drift, from its forced-command report (block comment above)."""
+    if not drift_installed(ctx):
+        return None
+    out: list[Check] = []
+    now = _monotonic()
+    for alias in drift_aliases(DRIFT_SSH_CONFIG):
+        m = DRIFT_ALIAS.match(alias)
+        assert m is not None
+        hit = _MT5_CACHE.get(alias)
+        if hit is not None and now - hit[0] < REFRESH_S:
+            out.append(hit[1])
+            continue
+        try:
+            c = judge_report(m.group(1), fetch_report(alias, DRIFT_SSH_CONFIG, run=_run).strip())
+        except CantCheck as exc:
+            c = Check(name=f"{NAME}:mt5:{m.group(1)}", status="warn",
+                      reason=f"can't check: {exc}; see RUNBOOK 'Checkout drift'")
+        _MT5_CACHE[alias] = (now, c)
+        out.append(c)
+    return out or None

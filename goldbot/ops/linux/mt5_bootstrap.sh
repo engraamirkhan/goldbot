@@ -30,13 +30,14 @@ PY_SHA256=5ee42c4eee1e6b4464bb23722f90b45303f79442df63083f05322f1785f5fdde
 WINPY=/home/mt5/.wine/drive_c/users/mt5/AppData/Local/Programs/Python/Python311/python.exe
 REF=
 ACCOUNT=${ACCOUNT:-icm-demo}
-INSTANCE="" PORT="" BESIDE=""
+INSTANCE="" PORT="" BESIDE="" DRIFT_ONLY=""
 LOG=/root/goldbot-bootstrap.log
-USAGE="usage: sudo bash mt5_bootstrap.sh [<40-hex commit id on main>] [--account <account id, default icm-demo>] [--instance <install dir> --port <bridge port> --beside <account>]"
+USAGE="usage: sudo bash mt5_bootstrap.sh [<40-hex commit id on main>] [--account <account id, default icm-demo>] [--instance <install dir> --port <bridge port> --beside <account>] [--drift-only]"
 while [ $# -gt 0 ]; do
   case "$1" in
     --account) [ $# -ge 2 ] || { echo "$USAGE"; exit 2; }; ACCOUNT=$2; shift 2 ;;
     --account=*) ACCOUNT=${1#--account=}; shift ;;
+    --drift-only) DRIFT_ONLY=1; shift ;;   # a built box: install only the checkout-drift report (incident 2026-12-01)
     --instance|--port|--beside) [ $# -ge 2 ] || { echo "$USAGE"; exit 2; }
       case "$1" in --instance) INSTANCE=$2 ;; --port) PORT=$2 ;; *) BESIDE=$2 ;; esac; shift 2 ;;
     *) [ -z "$REF" ] || { echo "$USAGE"; exit 2; }; REF=$1; [ -n "$REF" ] || { echo "$USAGE"; exit 2; }; shift ;;
@@ -118,6 +119,37 @@ WRAP
 chmod 755 /usr/local/bin/goldbot-mt5-authorize
 }
 
+# Checkout drift (incident 2026-12-01, health checkout_drift:mt5:<name>): the read-only report the brain's drift key
+# is forced to, and the wrapper that authorises that key. The report runs as mt5 (the checkout's owner), never as
+# root; the key line is `restrict,command="/usr/local/bin/goldbot-drift-report"`: no pty, no forwarding, the client's
+# command ignored. A different key from the tunnel's (sshd takes the first line of a key, and the tunnel's line forces
+# /bin/false). Root only validates the key and writes into mt5's home AS mt5, as goldbot-mt5-authorize does.
+write_drift_report() {
+install -m 755 -o root -g root "$OPS/goldbot-drift-report.sh" /usr/local/bin/goldbot-drift-report
+cat > /usr/local/bin/goldbot-mt5-authorize-drift <<'WRAP'
+#!/usr/bin/env bash
+# sudo goldbot-mt5-authorize-drift '<ssh-ed25519 ... goldbot-drift@brain>'
+set -euo pipefail
+export LC_ALL=C
+key=${1-}
+re='^ssh-ed25519 [A-Za-z0-9+/=]+( [[:print:]]*)?$'
+if [ $# -ne 1 ] || [[ "$key" == *$'\n'* || "$key" == *$'\r'* ]] || ! [[ "$key" =~ $re ]]; then
+  echo "refused: expected one ssh-ed25519 public key line (the brain's drift key, not its tunnel key)"
+  exit 1
+fi
+body=$(printf '%s' "$key" | cut -d' ' -f2)
+sudo -u mt5 -H sh -c 'umask 077; mkdir -p ~/.ssh && chmod 700 ~/.ssh && f=~/.ssh/authorized_keys && touch "$f" && { grep -vF -- "$2" "$f" || true; printf "%s\n" "$1"; } > "$f.goldbot" && mv -f "$f.goldbot" "$f" && chmod 600 ~/.ssh/authorized_keys' \
+  _ "restrict,command=\"/usr/local/bin/goldbot-drift-report\" $key" "$body"
+echo "authorised (runs goldbot-drift-report only)"
+WRAP
+chmod 755 /usr/local/bin/goldbot-mt5-authorize-drift
+}
+if [ -n "$DRIFT_ONLY" ]; then
+  fetch_ops
+  write_drift_report
+  exit 0
+fi
+
 # ADR 0062: a second terminal on a box this script already built (vantage-247 beside vantage-demo): no swap, apt,
 # Wine or Python step below runs for it (an upgrade under the sibling's running terminal is never done here); root's
 # own clone's mt5-second-terminal.sh installs the terminal at C:\MT5\<instance> and writes per-instance drop-ins
@@ -126,6 +158,7 @@ if [ -n "$INSTANCE" ]; then
   fetch_ops
   bash "$OPS/mt5-second-terminal.sh" "$ACCOUNT" "$INSTANCE" "$PORT" "$BESIDE" "$WINPY"
   write_authorize            # the wrapper that takes the second bridge's port and replaces the key's line
+  write_drift_report
   exit 0
 fi
 # ADR 0062: end of the second terminal
@@ -228,6 +261,7 @@ sudo -u mt5 -H bash -lc "
 "
 
 write_authorize
+write_drift_report
 
 cat > /usr/local/bin/goldbot-mt5 <<'WRAP'
 #!/usr/bin/env bash

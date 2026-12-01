@@ -2266,6 +2266,32 @@ What to do:
 The line goes back to ok once HEAD is the recorded sha and the tree is clean. Brain value on 2026-12-01: clean, HEAD
 b0d80037 = last deployed.
 
+**MT5 boxes (`checkout_drift:mt5:<name>`, one line per box).** The brain judges each box from the box's own report,
+`/usr/local/bin/goldbot-drift-report`. The report runs as mt5, read-only, and prints one fixed-format JSON line.
+Changed paths stay on the box. The brain reaches it through a second ssh key that can only run that command
+(`restrict,command=...`). The tunnel key is unchanged: it can forward the bridge port and nothing else. Nothing here
+is a bridge file, so this deploys in market hours without a bridge restart. The line is absent until it is
+installed. It refreshes once per box every 10 min. A HEAD that changed under 15 min ago is "deploy in progress".
+
+Install (Claude runs it; nothing in the repo names a host):
+1. On the brain, make the key as goldbot:
+   `sudo -u goldbot -H ssh-keygen -t ed25519 -N '' -C goldbot-drift@brain -f /var/lib/goldbot/.ssh/id_drift`
+2. On each MT5 box, as root:
+   - `sudo bash mt5_bootstrap.sh <sha> --drift-only` installs the report and `goldbot-mt5-authorize-drift`. It uses
+     root's own clone, as every bootstrap step does.
+   - `sudo goldbot-mt5-authorize-drift '<contents of id_drift.pub>'` authorises the key.
+3. On the brain, write `/var/lib/goldbot/.ssh/drift.conf` (goldbot, 0600) with one block per box:
+   `Host goldbot-drift-<name>`, then `HostName` (the box's private address, from `/etc/goldbot/bridge-<account>.env`),
+   `User mt5`, `IdentityFile /var/lib/goldbot/.ssh/id_drift`, `IdentitiesOnly yes`,
+   `UserKnownHostsFile /var/lib/goldbot/.ssh/known_hosts` (the tunnel already pinned these hosts). Name each block
+   after the box's first account. A box that hosts two terminals has one checkout, so it gets one block.
+4. Check from the brain: `sudo -u goldbot -H ssh -F /var/lib/goldbot/.ssh/drift.conf -o BatchMode=yes goldbot-drift-<name>`
+   must print one `{"v":1,...}` line. Then `goldbot run health` shows `checkout_drift:mt5:<name>` ok.
+
+On a box WARN, follow the same steps as above, on the box as mt5 (`sudo -u mt5 -H git -C /opt/goldbot ...`). A box
+redeploys with its own goldbot-deploy. "can't check: ssh ... exit 255" means the box is down, the key was not
+authorised, or the host key changed. Read `bridge:<account>` first: it tells you whether the box itself is up.
+
 ### aux.db growth (health `aux_growth`)
 
 `aux_growth` WARNs when aux.db (with its WAL) is above 1 GB or more than 2,000 `exploration_feature_vectors` rows were

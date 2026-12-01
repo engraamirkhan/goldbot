@@ -177,6 +177,15 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
     never reads worse on a deploy. It runs only where deploys.jsonl sits in the state dir of the checkout the code
     runs from, so it is absent on dev trees and in the golden. Brain on 2026-12-01: clean, HEAD b0d80037 = last
     deployed. RUNBOOK "Checkout drift". Tests: tests/test_checkout_drift_health.py (temp git repo, index untouched).
+  - MT5 boxes: `checkout_drift:mt5:<name>` (BLOCK_TAIL 53, one line per box). Health had never used ssh to the
+    boxes, and the tunnel key can only forward. So a second brain key, forced in mt5's authorized_keys to
+    `/usr/local/bin/goldbot-drift-report` (`restrict,command=...`), runs a read-only report as mt5. The report is
+    one fixed-format JSON line: shas, a count, a token, no paths. The brain reaches each box only through the
+    `goldbot-drift-<name>` aliases in `/var/lib/goldbot/.ssh/drift.conf`, outside the repo. It refreshes once per
+    box every 10 min and never FAILs. ssh stderr is never shown, because it names the host. No bridge file changes.
+    The check stays absent until installed: RUNBOOK install steps, including `mt5_bootstrap.sh --drift-only`. Tests:
+    tests/test_checkout_drift_mt5.py (the bash report on a temp repo, shellcheck, the brain parser, the ssh argv,
+    caching).
 - vantage-demo history_gap again (2026-11-28..12-01: every 1h/4h specialist close refused, "old holes sum 244 > cap 240"; health WARN `history_gap:vantage-demo`):
   - Root cause: our own two session tables, not the broker. The engine builds 1m bars on `weekend_lane.bar_table` (DEFAULT_SESSIONS, Athens clock) and judged holes on the account's own table (NY+7). In the US/EU DST-gap week (10-26..10-30) Athens drops 22:00-23:02 UTC while NY+7 calls 22:02-23:02 open. The broker traded that hour (the tick record's 10-27 file starts 10-26 22:00:00 UTC), but no bar can exist there, so every gap-week weekday carried a 61-open-minute hole (20:58 + 22:02-23:01) that no fill could ever fill. The four of them (10-26..10-29) passed the 30-day fill floor by 11-28 and summed past the 240-minute old-hole cap. A backfill could not help: every path (live builder, history fill, release) drops those minutes again.
   - Fix (engine/history.py `open_gaps(..., built_on=)`): a minute counts as missing only when the account's table AND the bar table call it open. Every caller passes the bar table (refusal, fill spans, rebase, book backfill, shadow replay). A real hole that both tables call open is still refused (fail closed). The cap was not raised. Without this fix the spring gap (2027-03-14..03-26, 10 weekdays) would have refused for about six weeks.
