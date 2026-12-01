@@ -2233,6 +2233,39 @@ Two rules (incident 2026-12-01, docs/incidents/2026-12-01-foreign-scratchpad-scr
    the same short names. A write that was refused or failed leaves the old file in place, so check the hash after
    every write, not only once.
 
+### Checkout drift (health `checkout_drift`, told on Telegram)
+
+`checkout_drift` WARNs when the deployed checkout has tracked changes, or when HEAD is not the sha goldbot-deploy last
+recorded as running in `state/deploys.jsonl`. Untracked files do not count. It never FAILs.
+
+Two cases where it does not compare HEAD:
+* after a `failed` deploy record, because `deploy` FAILs on that already;
+* inside goldbot-deploy's own window. A manual alert window does not hide drift.
+
+What to do:
+1. Look first, without changing anything. As the service user:
+   `sudo -u goldbot -H git --no-optional-locks -C /opt/goldbot status --short --untracked-files=no` and
+   `sudo -u goldbot -H git -C /opt/goldbot diff HEAD --stat`.
+2. Find out how the change got there: a one-off script (see the rules above), a hand edit, or a checkout outside
+   goldbot-deploy. Keep the diff for the postmortem: `git diff HEAD > ~/drift-<date>.patch`, in the admin's home and
+   never in the repo.
+3. Restore the state the record says runs.
+   * **Tracked changes, HEAD right:** discard them as the service user, never as root:
+     `sudo -u goldbot -H git -C /opt/goldbot restore --source=HEAD --staged --worktree -- <paths>`.
+     Then compare each service's start time (`systemctl show -p ActiveEnterTimestamp 'goldbot-*'`) with the files'
+     modification times. A service started after the edit may have loaded it, so restart that service.
+   * **HEAD moved:** go back to the recorded sha with goldbot-deploy. It checks out the sha, restarts and checks the
+     services, and records the result. goldbot-deploy takes HEAD as "running", so pick the form by direction:
+     - HEAD is newer than the recorded sha: `sudo goldbot-deploy --rollback <recorded sha>`.
+     - HEAD is older: `sudo goldbot-deploy <recorded sha>`, a fast-forward.
+     - HEAD has diverged from main: neither form will run. This is an incident; stop and escalate.
+
+     Do not run `git checkout` or `git reset` by hand: that leaves the running services on code nothing checked.
+4. Write the incident (docs/incidents/).
+
+The line goes back to ok once HEAD is the recorded sha and the tree is clean. Brain value on 2026-12-01: clean, HEAD
+b0d80037 = last deployed.
+
 ### aux.db growth (health `aux_growth`)
 
 `aux_growth` WARNs when aux.db (with its WAL) is above 1 GB or more than 2,000 `exploration_feature_vectors` rows were

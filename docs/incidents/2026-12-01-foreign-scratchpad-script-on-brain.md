@@ -49,9 +49,9 @@ next restart.
 ## Detection
 Found at once, from the traceback. That was luck: the foreign script failed loudly. A script that succeeded silently,
 or one that edited files without printing anything, would have gone unnoticed until an engine restart loaded the change
-or someone ran `git status` on the brain. Nothing on the brain reports an
-unexpected change in the checkout between deploys. The prevention here stops the cause instead of adding that
-detection.
+or someone ran `git status` on the brain. At the time, nothing on the brain reported an unexpected change in the
+checkout between deploys. The new health check `checkout_drift` closes that gap. It WARNs, and tells the owner, on
+any tracked change, or when HEAD is not the sha goldbot-deploy last recorded.
 
 ## Recovery
 Nothing to restore. The checks that confirmed it were `sudo -u goldbot -H git -C /opt/goldbot status --short`,
@@ -63,6 +63,7 @@ Nothing to restore. The checks that confirmed it were `sudo -u goldbot -H git -C
 | (1) Ops scripts reach the brain only by stdin (`ssh … python3 - < file`) from a per-task directory, with the sha256 printed and checked before the run | runbook | docs/RUNBOOK.md "Running a one-off script on the brain" | shipped (this branch, feat/sre-1201) |
 | (2) Never upload or run a file you did not write in this task | runbook | same section | shipped (this branch) |
 | (3) A RUNBOOK line stating both rules | runbook | same section | shipped (this branch) |
+| Detect a checkout that drifted between deploys: health `checkout_drift`, told on Telegram, never FAIL | check | goldbot/ops/checks/checkout_drift.py, tests/test_checkout_drift_health.py, RUNBOOK "Checkout drift" | shipped (branch feat/checkout-drift) |
 | Inspect and remove the older `<stdout>` file (outside this incident) | backlog | BACKLOG 290 | open (SRE) |
 
 ## Lessons
