@@ -165,6 +165,11 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
     two ok `sr_v4_gate_rates:icm-probe` lines, regenerated in a worktree with no data/.
   - RUNBOOK: "aux.db growth", "sr-v4 gate rates", "rl-v1 daily chain".
   - Tests: tests/test_aux_growth_health.py, tests/test_sr_v4_gate_health.py, tests/test_rl_chain_health.py.
+  - Incident 2026-12-01 (S3 near miss, no impact): an edit script another session left in the shared scratchpad ran
+    on the brain as `goldbot` and aborted before writing anything. The postmortem is
+    docs/incidents/2026-12-01-foreign-scratchpad-script-on-brain.md. The new RUNBOOK rule, "Running a one-off script
+    on the brain": stdin only, from a per-task directory, sha256 checked first; never run a file not written in this
+    task. BACKLOG 290 covers inspecting and removing the older `/opt/goldbot/<stdout>` (dated 2026-11-26).
 - vantage-demo history_gap again (2026-11-28..12-01: every 1h/4h specialist close refused, "old holes sum 244 > cap 240"; health WARN `history_gap:vantage-demo`):
   - Root cause: our own two session tables, not the broker. The engine builds 1m bars on `weekend_lane.bar_table` (DEFAULT_SESSIONS, Athens clock) and judged holes on the account's own table (NY+7). In the US/EU DST-gap week (10-26..10-30) Athens drops 22:00-23:02 UTC while NY+7 calls 22:02-23:02 open. The broker traded that hour (the tick record's 10-27 file starts 10-26 22:00:00 UTC), but no bar can exist there, so every gap-week weekday carried a 61-open-minute hole (20:58 + 22:02-23:01) that no fill could ever fill. The four of them (10-26..10-29) passed the 30-day fill floor by 11-28 and summed past the 240-minute old-hole cap. A backfill could not help: every path (live builder, history fill, release) drops those minutes again.
   - Fix (engine/history.py `open_gaps(..., built_on=)`): a minute counts as missing only when the account's table AND the bar table call it open. Every caller passes the bar table (refusal, fill spans, rebase, book backfill, shadow replay). A real hole that both tables call open is still refused (fail closed). The cap was not raised. Without this fix the spring gap (2027-03-14..03-26, 10 weekdays) would have refused for about six weeks.

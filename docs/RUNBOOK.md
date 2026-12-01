@@ -2218,6 +2218,21 @@ and when it recovers (needs `telegram.allowed_user_ids` and the Telegram service
 when that loop has stopped). When the whole brain is down, the outside dead man's switch tells you instead ("Outside
 alert" below; the `deadman` check says whether it is set).
 
+### Running a one-off script on the brain
+
+Two rules (incident 2026-12-01, docs/incidents/2026-12-01-foreign-scratchpad-script-on-brain.md):
+1. A one-off script reaches the brain only on stdin, from a directory made for this task, with its sha256 printed
+   and checked before it runs. No scp, and no file left in /tmp.
+   - Print the hash on the Mac with `shasum -a 256 <task-dir>/x.py`. Check it against the hash of the file you
+     just wrote: the Write tool's content, or a `shasum` taken straight after writing.
+   - Only if the hashes match, run it:
+     `ssh -F ~/.ssh/goldbot.conf -o BatchMode=yes goldbot-brain "sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -'" < <task-dir>/x.py`
+     (no `-n`: stdin carries the script).
+   - A read-only measurement opens SQLite with `?mode=ro`.
+2. Never upload or run a file you did not write in this task. A shared scratchpad holds other sessions' files under
+   the same short names. A write that was refused or failed leaves the old file in place, so check the hash after
+   every write, not only once.
+
 ### aux.db growth (health `aux_growth`)
 
 `aux_growth` WARNs when aux.db (with its WAL) is above 1 GB or more than 2,000 `exploration_feature_vectors` rows were
