@@ -6,6 +6,25 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
 
 ## Where things are (as of 2026-10-05)
 - Health-check registry: a check module run as `python -m goldbot.ops.<mod>` (it executes as `__main__`) and then imported again under its package name by `goldbot.ops.health` no longer dies with "slot is taken by" its own check. `registry.register_check` treats the two copies (same qualified name, exactly one in `__main__`) as one check and keeps the package copy, the one health exports; two different checks on one slot still raise. Found on the brain 2026-11-30: `python -m goldbot.ops.sr_v4_cost_inputs register-serving` crashed in its lazy `goldbot.engine` import, so the documented post-deploy step could not run (it was run through `from goldbot.ops.sr_v4_cost_inputs import main`; 16 serving + 16 baseline rows written). The scheduled cost-input job imports the package and was never affected. Tests: tests/test_check_registry_main_reimport.py.
+- 2026-12-01 dp-v1 serving track R1: the live trunk + PCA that rl-v1 reads (card prereg-2026-11-29-deep-policy.md
+  rev 2 section 2.1, section 7; ADR 0113 C2; rl-v1 card section 3; TRACEABILITY R200). OFF: nothing calls it yet and
+  `config/models/dp_v1_served.yaml` pins null shas, so DP is off and no order changes.
+  - `goldbot/engine/dp_serve.py` (numpy only, no torch; tested in a subprocess that refuses torch):
+    `live_views(bars_by_tf, native, decision_utc) -> (X, ok)` reuses the research `prepare` / `cut` / `one_hot`, so
+    the native / 1h / 1d views equal `seq1_emb_v2.view_inputs` bit for bit (2,000 decisions over 1m, 15m, 1h, 4h).
+    A live bar enters at max(visible_at, available_utc, every earlier bar's), found by `asof_join`: a 1h or 1d bar
+    enters only at its close and once written, and a late-written bar holds later ones back (no hole in a window).
+  - `DpServe.pcs(arm_id: str, s: Pending) -> np.ndarray | None`, the contract for rl-v1's `rl_serve.py`: the
+    standardised PCs (shape (n_components,) float64, 24 for v0, PC1 first) at `s.decision_utc` or else `s.bar_ts`.
+    None, never an exception, when DP is off, the arm's native tf is unknown or 1w, a view has no bars, any view is
+    not a full 64 valid bars (stricter than the research `ok`, which admits a zero-padded window), or the forward fails.
+  - `load(models_dir, manifest)` goes through `seq1_np.load_or_off`. Null shas, a missing or malformed manifest,
+    another spec id, a missing, unreadable or sha-mismatched artifact or a PCA of another encoder are DP off with
+    `DpServe.reason` recorded and a WARN. The manifest is read tolerantly (ADR 0010), so a heads pin added later
+    does not switch off an older brain.
+  Left to other lanes: the recorded seq1-emb-v2 fits fill both shas (artifacts go under `models/seq1_emb_v2/v0/`);
+  rl-v1 slice A wires `load` into the engine service (the bars and native-tf callables); the aarch64 parity run on
+  the brain is still the serving PR's PRC.
 - Model gate vector timing (`goldbot/engine/shadow_scoring.py`): the gate's wait for its feature vector now counts GATE_WAIT_S (5 s) from the gate's first ask for the (timeframe, decision), not from the bar close, and the vector build runs on its own worker thread (`ShadowScorer.builds`, `shadow-score-gate-<broker>`) at the first moment no pass runs, never behind a scoring job's 10 s DEFER_S. Found on the brain 2026-11-30: a 15m signal reaches the send only after the close step, 6-14 s after its close, so the close-anchored window was already over and no build was ever queued; 11/11 sr-v4 decisions of (icm-probe, RBR15) were `stale:no_vector` and the generic sr-v2 gate failed open ("no feature vector in time") for the same reason on every pass. The vector still reads only minutes visible at the decision (`decision_features`, visible_at <= the close), and the sr-v4 gate still refuses `stale:no_vector` when the vector genuinely is not there by the end of the wait. `meta_p` on those rows was not vector-less: it is the shadow scorer's own score on a real vector (35/35 sr-v4 score rows carry a vector_sha256, written 17-25 s after the decision); its narrow band (0.483 short / 0.492 long) is v0's near-constant margin, a model property for quant review, not a logging bug. Tests: tests/test_shadow_scoring.py (window from first ask, stops once built, build not behind deferred scoring jobs), tests/test_sr_v4_phase_b.py (a 15m signal first seen 8 s after its close is decided on its vector, the vector equal to the visible-minutes one).
 - **One candidate, one order across sr-v4 base, DP and RL senders** (trading-safety HIGH-1 on #554/#577, signed
   2026-11-30 with follow-ups M2, M3, L1-L4; rl-v1 card section 7; prereg-amendment-2026-12-01-family-one-order.md;

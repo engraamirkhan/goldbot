@@ -527,7 +527,7 @@ def test_an_older_release_loads_a_file_with_ambiguous_rows(tmp_path):
 
 def test_every_persisted_record_model_has_a_compat_case():
     """A new persisted model must add a case above (and a default that is safe when missing, AGENT_STANDARDS S12)."""
-    from goldbot.engine import sr_v4_inputs
+    from goldbot.engine import dp_serve, sr_v4_inputs
     from goldbot.research import arm_lifecycle, arms, realised_costs, self_retrain
     from goldbot.research import daily_review as dr
     covered = {ClosedTrade, Proposal, VersionBook, PerfStats, ModelEntry, Member, ResearchPlan,
@@ -594,7 +594,10 @@ def test_every_persisted_record_model_has_a_compat_case():
                CandidateArm,
                # aux.db sr_v4_gate_decisions (sr-v4 Phase B, goldbot/engine/sr_v4_inputs.py): tests/test_sr_v4_phase_b.py::
                # test_a_decision_row_a_newer_release_wrote_with_an_extra_field_still_reads
-               sr_v4_inputs.Decision}
+               sr_v4_inputs.Decision,
+               # config/models/dp_v1_served.yaml (dp-v1 trunk + PCA pins, goldbot/engine/dp_serve.py):
+               # tests/test_dp_serve.py::test_a_manifest_a_newer_release_wrote_with_an_extra_field_still_loads
+               dp_serve.ServedManifest}
     loaded = {f.model for f in _tolerant_finds() if f.model not in GENERIC_MODEL_ARGS.values()}
     assert loaded - {m.__name__ for m in covered} == set()
 
