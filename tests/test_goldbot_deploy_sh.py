@@ -51,8 +51,13 @@ def _ps_works() -> bool:
 HARNESS = r"""
 set -euo pipefail
 export HARNESS_PID=$$
+TEST_PATH=$PATH                                    # the script pins PATH (I1); the stubs in $T/bin need the test's
 source "$SCRIPT"
+export PATH=$TEST_PATH
 [ -z "${TEST_POLL_S:-}" ] || POLL_S=$TEST_POLL_S   # fewer fake-clock polls: each one spawns python stubs
+[ -z "${TEST_START_CHECK_S:-}" ] || START_CHECK_S=$TEST_START_CHECK_S   # real seconds: `timeout` runs on the wall clock
+[ -z "${TEST_KILL_AFTER_S:-}" ] || KILL_AFTER_S=$TEST_KILL_AFTER_S
+CHECK_TMP=$T/tmp                                   # the checks' temporary copies, per test (never the shared /tmp)
 PROBE=$T/bin/goldbot-bridge-probe                  # MT5 box: the bridge's /health token (present only when a test writes it)
 setpriv() {                                         # no uid switch, and the test's env kept, in a test
   echo "setpriv $*" >> "$T/setpriv.log"
@@ -381,6 +386,7 @@ class Box:
         (tmp / "role").write_text("brain\n")
         (tmp / "clock").write_text(str(int(time.time())))
         (tmp / "bin").mkdir()
+        (tmp / "tmp").mkdir()
         for name, body in (("npm", FAKE_NPM), ("uv", FAKE_UV)):
             (tmp / "bin" / name).write_text(body)
             (tmp / "bin" / name).chmod(0o755)
@@ -403,15 +409,17 @@ class Box:
         p.write_text(text)
         return p
 
-    def run(self, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    def env(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         # TEST_POLL_S 10 (script: 2): the 90 s fake window is ~45 polls, twice for a failed deploy's recovery, each poll
         # spawning python stubs: ~85 s of real CPU per test, past the 120 s timeout under load. Same fake-clock semantics.
-        env = {"T": str(self.t), "TEST_POLL_S": "10", "SCRIPT": str(SCRIPT), "PYTHON": sys.executable,
-               "PATH": f"{self.t / 'bin'}:{Path(sys.executable).parent}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
-               "HOME": str(self.t), **(env or {})}
+        return {"T": str(self.t), "TEST_POLL_S": "10", "SCRIPT": str(SCRIPT), "PYTHON": sys.executable,
+                "PATH": f"{self.t / 'bin'}:{Path(sys.executable).parent}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+                "HOME": str(self.t), **(extra or {})}
+
+    def run(self, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         assert BASH is not None
-        return subprocess.run([BASH, str(self.t / "harness.sh"), *args], capture_output=True, text=True, env=env,
-                              timeout=RUN_TIMEOUT_S)
+        return subprocess.run([BASH, str(self.t / "harness.sh"), *args], capture_output=True, text=True,
+                              env=self.env(env), timeout=RUN_TIMEOUT_S)
 
     def head(self) -> str:
         return _git(self.root, "rev-parse", "HEAD")
@@ -1522,12 +1530,13 @@ def test_a_start_check_that_finds_a_problem_restores_the_checkout_and_refuses(tm
     assert '"' not in rec["detail"] and "\\" not in rec["detail"]          # the problem text kept the line valid
 
 
-def test_a_start_check_that_times_out_refuses_like_a_problem(tmp_path):
-    """Code review LOW3: a hung check (timeout's exit 124) is a target whose bridge may not start: refused, never a full
-    deploy that would restart the bridges onto it."""
+@pytest.mark.parametrize("rc", ["124", "137"])
+def test_a_start_check_that_times_out_refuses_like_a_problem(tmp_path, rc):
+    """Code review LOW3: a hung check (timeout's exit 124; 137 once -k had to KILL it, security L1) is a target whose
+    bridge may not start: refused, never a full deploy that would restart the bridges onto it."""
     box = _mt5_box(tmp_path, answer_after=1, running="c2")
     c3 = _ahead(box, {"docs/x.md": "doc\n"}, "docs")
-    (tmp_path / "start_check_rc").write_text("124")
+    (tmp_path / "start_check_rc").write_text(rc)
     p = box.run(c3)
     assert p.returncode == 1, p.stdout + p.stderr
     rec = box.records()[-1]
@@ -1630,6 +1639,15 @@ MODE = (HERE.parents[2] / "config" / "preflight_mode.txt").read_text().strip()
 def load_accounts(path=None, *, logins=True):
     with open(os.path.join(os.environ["T"], "preflight.log"), "a") as fh:
         fh.write(f"load logins={logins} {HERE}\\n")
+    if MODE == "hang":                              # a slow target, interrupted by a test (TERM honoured)
+        import time
+        time.sleep(40)
+    if MODE == "ignore_term":                       # a hung target: TERM ignored, and a child holding stdout open
+        import signal, subprocess, sys, time
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        subprocess.Popen([sys.executable, "-c",
+                          "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(45)"])
+        time.sleep(40)
     if MODE == "bad_accounts":
         raise ValueError('config/accounts.yaml: RBR15RL is on icm-demo and icm-probe outside the "variant" cohort')
     return {"icm-demo": SimpleNamespace(account_id="icm-demo", enabled=True),
@@ -1682,6 +1700,46 @@ def test_the_validators_run_from_the_target_code_as_the_service_user(tmp_path):
     assert "from goldbot.ops.accounts import load_accounts" in sudo
 
 
+TIMEOUT_K = shutil.which("timeout")
+
+
+@pytest.mark.skipif(TIMEOUT_K is None, reason="needs GNU coreutils timeout (-k), as on the VMs")
+def test_a_validator_target_that_ignores_sigterm_is_killed_and_refused_as_a_timeout(tmp_path):
+    """Security L1: without -k a target that ignores TERM (or leaves a child holding stdout) hangs the deploy and its
+    lock forever; timeout -k kills the whole group, and its exit 137 is a timeout like 124."""
+    box = Box(tmp_path, running="c2", aux=5)
+    c3 = _validators(box, "ignore_term")
+    t0 = time.monotonic()
+    p = box.run(c3, env={"TEST_START_CHECK_S": "2", "TEST_KILL_AFTER_S": "1"})
+    assert time.monotonic() - t0 < 30, "the hung target was not killed"
+    assert p.returncode == 1, p.stdout + p.stderr
+    rec = box.records()[-1]
+    assert rec["result"] == "refused" and "account validators timed out after 2 s" in rec["detail"], rec
+    assert box.head() == box.c2 and box.actions() == []
+
+
+HANG_ON_IMPORT = """import signal, subprocess, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(45)"])
+time.sleep(40)
+"""
+
+
+@pytest.mark.skipif(TIMEOUT_K is None, reason="needs GNU coreutils timeout (-k), as on the VMs")
+def test_a_settings_check_that_ignores_sigterm_is_killed_and_refused_as_a_timeout(tmp_path):
+    """Security L1: the settings check had no timeout at all; now it is bounded as the validators are."""
+    box = Box(tmp_path, running="c2", aux=5)
+    box.local("risk:\n  max_risk: 0.01\n")
+    c3 = _commit(box.origin, {"goldbot/config.py": HANG_ON_IMPORT + CONFIG_NEW}, "settings model hangs on import")
+    t0 = time.monotonic()
+    p = box.run(c3, env={"TEST_START_CHECK_S": "2", "TEST_KILL_AFTER_S": "1"})
+    assert time.monotonic() - t0 < 30, "the hung settings check was not killed"
+    assert p.returncode == 1, p.stdout + p.stderr
+    rec = box.records()[-1]
+    assert rec["result"] == "refused" and "settings.local.yaml check timed out after 2 s" in rec["detail"], rec
+    assert box.head() == box.c2 and box.actions() == []
+
+
 def test_a_target_without_the_validators_is_noted_not_refused(tmp_path):
     box = Box(tmp_path, running="c1", aux=5)
     p = box.run(box.c2)
@@ -1693,3 +1751,145 @@ def test_the_deploy_script_is_not_a_bridge_file():
     """A change to goldbot-deploy.sh restarts no MT5 bridge (ADR 0094)."""
     from goldbot.ops.bridge_files import BRIDGE_FILES_RE
     assert not re.match(BRIDGE_FILES_RE, "goldbot/ops/linux/goldbot-deploy.sh")
+
+
+def test_the_script_pins_and_exports_path(tmp_path):
+    """Security I1: the root-run script never resolves a command through the caller's PATH (as goldbot-drift-report)."""
+    assert BASH is not None
+    script = f'PATH=/nowhere; source "{SCRIPT}"; printf "%s\\n" "$PATH"; /usr/bin/env | /usr/bin/grep "^PATH="'
+    out = subprocess.run([BASH, "-c", script], capture_output=True, text=True, env={}, timeout=60)
+    assert out.stdout.splitlines() == ["/usr/sbin:/usr/bin:/sbin:/bin", "PATH=/usr/sbin:/usr/bin:/sbin:/bin"], out
+
+
+def test_every_check_timeout_kills_a_target_that_ignores_term():
+    """Security L1: every bound comes from check_timeout (always -k), and every target-code check writes its output
+    through owner_run_to (a file, never a `$(...)` pipe a straggler could hold: CI #591, uutils' timeout)."""
+    text = SCRIPT.read_text()
+    code = "\n".join(line.split(" #", 1)[0] for line in text.splitlines() if not line.lstrip().startswith("#"))
+    assert re.findall(r"\b(?:gnu)?timeout +[-\"$0-9]", code) == []                   # no timeout run directly
+    assert 't=("$tb" -k "$KILL_AFTER_S" "${1:-$START_CHECK_S}")' in code
+    for fn in ("validator_problems", "settings_problems", "bridge_start_check", "health_out"):
+        body = text.split(f"\n{fn}() {{", 1)[1].split("\n}\n", 1)[0]
+        assert "check_timeout" in body, fn
+    for fn in ("validator_problems", "settings_problems", "bridge_start_check"):
+        body = text.split(f"\n{fn}() {{", 1)[1].split("\n}\n", 1)[0]
+        assert "owner_run_to " in body and '"${t[@]}" "${py[@]}"' in body and "$(as_owner" not in body, fn
+
+
+@pytest.mark.parametrize(("have", "want"), [(("gnutimeout", "timeout"), "gnutimeout"), (("timeout",), "timeout"),
+                                            ((), "")])
+def test_check_timeout_prefers_gnu_timeout_which_kills_the_whole_group(tmp_path, have, want):
+    """CI #591: on Ubuntu 26.04 `timeout` is uutils', whose KILL reaches only the direct child; GNU's is `gnutimeout`."""
+    assert BASH is not None
+    for name in have:
+        (tmp_path / name).write_text("#!/bin/sh\n")
+        (tmp_path / name).chmod(0o755)
+    script = f'source "{SCRIPT}"; PATH="{tmp_path}"; t=(); check_timeout; echo "${{t[*]}}"; check_timeout 180; echo "${{t[*]}}"'
+    out = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60).stdout.splitlines()
+    assert out == ([f"{want} -k 10 300", f"{want} -k 10 180"] if want else ["", ""]), out
+
+
+def test_owner_run_to_returns_when_the_command_does_even_if_a_straggler_keeps_its_output_open(tmp_path):
+    """CI #591: a straggler that outlives the command (uutils' timeout leaves it) holds a file, never the deploy."""
+    assert BASH is not None
+    script = (f'source "{SCRIPT}"; OWNER=x; as_owner() {{ "$@"; }}\n'
+              f'owner_run_to "{tmp_path}" "{tmp_path}/out" bash -c \'(exec sleep 30) & echo hi; echo err >&2\'; '
+              f'echo "rc=$?"; owner_read "{tmp_path}/out"\n')
+    t0 = time.monotonic()
+    out = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60)
+    assert time.monotonic() - t0 < 10, "waited for the straggler"
+    assert out.stdout.splitlines() == ["rc=0", "hi"] and "err" not in out.stderr, out
+
+
+def _tmp_copies(box: Box, kind: str) -> list[Path]:
+    return sorted((box.t / "tmp").glob(f"goldbot-deploy-{kind}.*"))
+
+
+@pytest.mark.skipif(TIMEOUT_K is None, reason="needs GNU coreutils timeout (-k), as on the VMs")
+@pytest.mark.parametrize("int_ignored", [False, True])
+@pytest.mark.parametrize("kind", ["validators", "check"])
+def test_an_interrupted_check_leaves_no_temporary_copy_of_the_local_settings(tmp_path, kind, int_ignored):
+    """Security L2: a TERM to the deploy's process group (systemctl stop of its unit) while a check runs left
+    /tmp/goldbot-deploy-<kind>.* behind, holding a copy of settings.local.yaml. The check's own trap removes it; it runs
+    once the bounded check ends (bash runs a trap after the foreground child), and nothing has moved or restarted.
+    int_ignored: INT ignored at entry (a non-interactive `cmd &` parent) must not disable the TERM cleanup (security
+    follow-up L1: one trap test per signal)."""
+    import signal
+
+    def ignore_int() -> None:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    box = Box(tmp_path, running="c2", aux=5)
+    box.local("risk:\n  max_risk: 0.01\n")
+    if kind == "validators":
+        c3 = _validators(box, "hang")
+    else:
+        c3 = _commit(box.origin, {"goldbot/config.py": HANG_ON_IMPORT + CONFIG_NEW}, "settings model hangs")
+    assert BASH is not None
+    p = subprocess.Popen([BASH, str(box.t / "harness.sh"), c3], env=box.env({"TEST_START_CHECK_S": "4",
+                                                                                "TEST_KILL_AFTER_S": "1"}),
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                         preexec_fn=ignore_int if int_ignored else None)
+    try:
+        deadline = time.monotonic() + 60
+        while not any((d / "config" / "settings.local.yaml").exists() for d in _tmp_copies(box, kind)):
+            assert p.poll() is None and time.monotonic() < deadline, "the check never started"
+            time.sleep(0.1)
+        time.sleep(1)                                                    # inside the target's check now
+        os.killpg(p.pid, signal.SIGTERM)
+        p.wait(timeout=60)
+    finally:
+        if p.poll() is None:
+            os.killpg(p.pid, signal.SIGKILL)
+    deadline = time.monotonic() + 30
+    while _tmp_copies(box, kind) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert _tmp_copies(box, kind) == []
+    assert box.head() == box.c2 and box.actions() == []
+
+
+def test_the_temporary_copy_is_removed_only_when_it_is_the_checks_own():
+    """Security L2: the cleanup removes only a mktemp directory of this script's own pattern under CHECK_TMP."""
+    assert BASH is not None
+    script = (f'source "{SCRIPT}"; OWNER=x; CHECK_TMP=/tmp\n'
+              'as_owner() { echo "$*"; }\n'
+              'for d in "" / /tmp /opt/goldbot /tmp/goldbot-deploy-validators.abc /tmp/goldbot-deploy-x.abcdef \\\n'
+              '    "/tmp/goldbot-deploy-check.abcdef/.." /tmp/goldbot-deploy-check.abcDE9; do\n'
+              '  CHECK_DIR=$d; check_dir_drop; echo "[$CHECK_DIR]"; done\n')
+    out = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60).stdout.splitlines()
+    assert [x for x in out if x.startswith("rm ")] == ["rm -rf -- /tmp/goldbot-deploy-check.abcDE9"], out
+    assert all(x == "[]" for x in out if not x.startswith("rm ")), out
+
+
+@pytest.mark.parametrize(("in_script", "int_at_entry", "ignored"), [
+    ("", False, set()),                                     # nothing set: both cleanup traps, both reset after
+    ("trap '' INT TERM", False, {"INT", "TERM"}),           # main's F2 window: neither touched
+    ("", True, {"INT"}),                                    # INT ignored by the parent (`cmd &`): TERM still cleans up
+    ("trap '' TERM", False, {"TERM"}),
+])
+def test_the_cleanup_traps_are_set_per_signal_and_never_unignore_the_f2_window(tmp_path, in_script, int_at_entry,
+                                                                              ignored):
+    """Security L2 + follow-up L1 / review F2: each of INT and TERM gets the cleanup trap only when it had none (one
+    test per signal, so an inherited INT ignore cannot disable the TERM cleanup), and check_dir_drop resets only the
+    traps it set: an ignored signal stays ignored throughout."""
+    import signal
+
+    def ignore_int() -> None:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    assert BASH is not None
+    script = (f'source "{SCRIPT}"; CHECK_TMP="{tmp_path}"\n'
+              'as_owner() { "$@"; }\n'
+              f'{in_script}\n'
+              'check_dir_make check; [ -d "$CHECK_DIR" ] && echo exists\n'
+              'echo "during INT [$(trap -p INT)]"; echo "during TERM [$(trap -p TERM)]"\n'
+              'check_dir_drop\n'
+              'echo "after INT [$(trap -p INT)]"; echo "after TERM [$(trap -p TERM)]"\n')
+    out = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60,
+                         preexec_fn=ignore_int if int_at_entry else None).stdout.splitlines()
+    assert "exists" in out and list(tmp_path.iterdir()) == []
+    for sig, code in (("INT", 130), ("TERM", 143)):
+        ign = f"[trap -- '' SIG{sig}]"
+        if sig in ignored:
+            assert f"during {sig} {ign}" in out and f"after {sig} {ign}" in out, out
+        else:
+            assert f"during {sig} [trap -- 'check_dir_drop; exit {code}' SIG{sig}]" in out, out
+            assert f"after {sig} []" in out, out

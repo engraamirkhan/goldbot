@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -166,29 +167,60 @@ def test_a_malformed_report_warns_and_echoes_nothing(line):
     assert c.status == "warn" and "can't check" in c.reason and "evil" not in c.reason and "xxxx" not in c.reason
 
 
-class _Proc:
-    """A Popen stand-in: bytes on stdout, a return code, and whether it was killed."""
+class _Stdout:
+    """ssh's stdout: the report, then EOF; with `block`, read waits until the process is killed (a hung box)."""
 
-    def __init__(self, out: bytes, code: int) -> None:
-        self.stdout = io.BytesIO(out)
-        self.returncode: int | None = None
-        self._code = code
-        self.killed = False
+    def __init__(self, out: bytes, block: bool, killed: threading.Event) -> None:
+        self._buf = io.BytesIO(out)
+        self._block, self._killed = block, killed
         self.reads: list[int] = []
-        read = self.stdout.read
 
-        def counted(n: int = -1) -> bytes:
-            self.reads.append(n)
-            return read(n)
-        self.stdout.read = counted  # type: ignore[method-assign,assignment]
+    def read(self, n: int = -1) -> bytes:
+        self.reads.append(n)
+        if self._block:
+            self._killed.wait(5)
+            return b""
+        return self._buf.read(n)
+
+    def close(self) -> None:
+        pass
+
+
+class _Proc:
+    """A Popen stand-in that behaves like ssh at teardown (live 2026-12-01: exit -9 on random boxes): stdout reaches
+    EOF before the process has exited; it exits `delay` s later with `code`, or never (`hang`). kill() makes it exit
+    -9 at once. poll() is None until it has exited, as Popen's is."""
+
+    def __init__(self, out: bytes, code: int, delay: float = 0.2, hang: bool = False, block: bool = False) -> None:
+        self._kill_evt = threading.Event()
+        self.stdout = _Stdout(out, block, self._kill_evt)
+        self.returncode: int | None = None
+        self._code, self._delay, self._hang = code, delay, hang
+        self.killed = False
+        self.waits: list[float | None] = []
+        self.events: list[str] = []
+
+    @property
+    def reads(self) -> list[int]:
+        return self.stdout.reads
 
     def poll(self) -> int | None:
         return self.returncode
 
     def kill(self) -> None:
         self.killed = True
+        self.events.append("kill")
+        self._kill_evt.set()
+        if self.returncode is None:
+            self.returncode = -9
 
     def wait(self, timeout: float | None = None) -> int:
+        self.waits.append(timeout)
+        self.events.append("wait")
+        if self.returncode is not None:
+            return self.returncode
+        if self._hang or (timeout is not None and timeout < self._delay):
+            raise subprocess.TimeoutExpired("ssh", timeout or 0)
         self.returncode = self._code
         return self._code
 
@@ -208,7 +240,7 @@ class _Spawn:
         got = self.per_alias.get(argv[-1], (self.out, self.code))
         if isinstance(got, BaseException):
             raise got
-        proc = _Proc(*got)
+        proc = got if isinstance(got, _Proc) else _Proc(*got)
         self.procs.append(proc)
         return proc
 
@@ -239,7 +271,8 @@ def test_the_ssh_call_is_batch_strict_by_alias_and_bytes_without_stderr(tmp_path
     argv, kw = spawn.calls[0], spawn.kw[0]
     assert argv[0] == "ssh" and argv[-1] == "goldbot-drift-icm-demo" and argv[-2] == "--"
     for opt in ("BatchMode=yes", "StrictHostKeyChecking=yes", "ClearAllForwardings=yes", "ForwardAgent=no",
-                "PermitLocalCommand=no", "ControlPath=none", "UpdateHostKeys=no"):
+                "PermitLocalCommand=no", "ControlPath=none", "UpdateHostKeys=no",
+                "ForkAfterAuthentication=no", "ProxyCommand=none"):   # security L1 on 34da6667
         assert opt in argv, opt
     assert "-F" in argv and str(tmp_path / "drift.conf") in argv
     assert kw.get("stderr") is subprocess.DEVNULL and kw.get("stdout") is subprocess.PIPE
@@ -281,6 +314,43 @@ def test_an_oversized_report_is_read_to_one_byte_over_the_cap_and_killed(tmp_pat
     out = _poll(tmp_path, monkeypatch, spawn, "icm-demo")
     assert [c.status for c in out] == ["warn"] and "over" in out[0].reason
     assert spawn.procs[0].reads == [C.MAX_REPORT_BYTES + 1] and spawn.procs[0].killed
+
+
+def test_ssh_still_tearing_down_after_eof_is_waited_for_not_killed(tmp_path, monkeypatch):
+    """Live 2026-12-01: the report arrived, stdout hit EOF, and ssh was killed while it was still exiting, so 1-2
+    random boxes per run read "exit -9". After EOF the check waits for the exit and judges the waited code."""
+    procs = {f"goldbot-drift-{n}": _Proc(_ok_line(), 0, delay=0.5) for n in ("a", "b", "c")}
+    out = _poll(tmp_path, monkeypatch, _Spawn(per_alias=procs), "a", "b", "c")
+    assert [c.status for c in out] == ["ok", "ok", "ok"], [c.reason for c in out]
+    assert not any(p.killed for p in procs.values())
+    assert all(p.waits and p.waits[0] == C.EXIT_WAIT_S for p in procs.values())
+
+
+def test_a_nonzero_exit_after_eof_is_still_a_failure(tmp_path, monkeypatch):
+    proc = _Proc(b"", 255, delay=0.1)
+    out = _poll(tmp_path, monkeypatch, _Spawn(per_alias={"goldbot-drift-a": proc}), "a")
+    assert out[0].status == "warn" and "exit 255" in out[0].reason and not proc.killed
+
+
+def test_ssh_that_never_exits_after_eof_is_killed_and_warns(tmp_path, monkeypatch):
+    proc = _Proc(_ok_line(), 0, hang=True)
+    out = _poll(tmp_path, monkeypatch, _Spawn(per_alias={"goldbot-drift-a": proc}), "a")
+    assert out[0].status == "warn" and "did not exit" in out[0].reason and proc.killed
+
+
+def test_over_the_cap_is_killed_at_once_without_waiting_for_it(tmp_path, monkeypatch):
+    proc = _Proc(b"a" * (C.MAX_REPORT_BYTES + 1), 0, hang=True)
+    out = _poll(tmp_path, monkeypatch, _Spawn(per_alias={"goldbot-drift-a": proc}), "a")
+    assert out[0].status == "warn" and "over" in out[0].reason and proc.killed
+    assert proc.events[0] == "kill"                                     # no grace for a box that streams
+
+
+def test_a_hung_read_is_killed_by_the_timer_and_says_timeout(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "SSH_TIMEOUT_S", 0.2)
+    proc = _Proc(b"", 0, hang=True, block=True)
+    out = _poll(tmp_path, monkeypatch, _Spawn(per_alias={"goldbot-drift-a": proc}), "a")
+    assert out[0].status == "warn" and "timed out" in out[0].reason and "exit -9" not in out[0].reason
+    assert proc.killed
 
 
 def test_failures_are_cached_too(tmp_path, monkeypatch):
@@ -429,3 +499,23 @@ def test_the_tunnel_wrapper_still_replaces_its_own_line(mt5_home):
 def test_drift_only_needs_a_full_commit_id():
     r = subprocess.run(["bash", str(BOOT), "--drift-only"], capture_output=True, text=True, timeout=20)
     assert r.returncode == 2 and "40-hex" in r.stdout and "--drift-only" in r.stdout
+
+
+@pytest.mark.parametrize(("script", "ok", "words"), [
+    ('printf "%s\\n" "$R"; exec 1>&-; sleep 0.3; exit 0', True, ""),                 # EOF, then a slow clean exit
+    ('printf "%s\\n" "$R"; exec 1>&-; sleep 0.3; exit 3', False, "exit 3"),
+    ('printf "%s\\n" "$R"; exec 1>&-; sleep 30', False, "did not exit"),
+    ("yes a | head -c 100000", False, "over")])
+def test_with_a_real_process(tmp_path, monkeypatch, script, ok, words):
+    """The same paths with a real child process (Popen, a closed stdout, a delayed exit) in place of ssh."""
+    monkeypatch.setattr(C, "EXIT_WAIT_S", 1.0)
+    env = {**os.environ, "R": _line()}
+
+    def spawn(argv: list[str], **kw: Any) -> Any:
+        return subprocess.Popen(["sh", "-c", script], env=env, **kw)
+
+    if ok:
+        assert C.fetch_report("goldbot-drift-a", tmp_path / "drift.conf", spawn=spawn).strip() == _ok_line()
+    else:
+        with pytest.raises(C.CantCheck, match=words):
+            C.fetch_report("goldbot-drift-a", tmp_path / "drift.conf", spawn=spawn)

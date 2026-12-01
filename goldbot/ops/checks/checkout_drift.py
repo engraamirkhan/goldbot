@@ -166,6 +166,7 @@ DRIFT_ALIAS = re.compile(r"^goldbot-drift-([a-z0-9][a-z0-9-]{0,31})$")
 REFRESH_S = 600.0
 IN_PROGRESS_S = 900
 SSH_TIMEOUT_S = 20.0
+EXIT_WAIT_S = 5.0          # after EOF, how long ssh may take to exit (teardown) before it is killed (live 2026-12-01)
 MAX_REPORT_BYTES = 512
 _WHY = ("deployed", "restored", "failed", "no_record", "no_sha", "git_error")
 _MT5_CACHE: dict[str, tuple[float, Check]] = {}
@@ -195,14 +196,22 @@ def drift_aliases(config: Path) -> list[str]:
 
 
 SSH_OPTIONS = ("BatchMode=yes", "StrictHostKeyChecking=yes", "ConnectTimeout=8", "ClearAllForwardings=yes",
-               "ForwardAgent=no", "PermitLocalCommand=no", "ControlPath=none", "UpdateHostKeys=no")   # security I1
+               "ForwardAgent=no", "PermitLocalCommand=no", "ControlPath=none", "UpdateHostKeys=no",   # security I1
+               # security L1 on 34da6667: no backgrounded ssh can hold the stdout pipe past the timer, and the boxes
+               # are reached directly (no ProxyCommand from drift.conf)
+               "ForkAfterAuthentication=no", "ProxyCommand=none")
 
 
 def fetch_report(alias: str, config: Path, spawn: Callable[..., Any] | None = None) -> bytes:
     """The box's report over ssh by alias, as bytes (security M1: never decoded here; stderr discarded, so a non-ASCII
-    sshd banner cannot reach the check). At most MAX_REPORT_BYTES + 1 bytes are read and the process is then killed
-    (security L1: a hostile box cannot stream into this process); a timer kills it after SSH_TIMEOUT_S. Raises
-    CantCheck."""
+    sshd banner cannot reach the check). At most MAX_REPORT_BYTES + 1 bytes are read (security L1: a hostile box
+    cannot stream into this process). Then:
+    * over the cap: killed at once, no grace;
+    * EOF inside the cap: ssh is still tearing the session down, so it is waited for up to EXIT_WAIT_S and judged by
+      the code it exits with; killed only if it has not exited by then (live 2026-12-01: killing at EOF read
+      "exit -9" on 1-2 random boxes per run while a direct ssh exited 0 in 0.3 s);
+    * a timer kills it after SSH_TIMEOUT_S in any state (a box that never sends EOF): "timed out", never "exit -9".
+    Raises CantCheck."""
     import threading
     argv = ["ssh", "-F", str(config)]
     for opt in SSH_OPTIONS:
@@ -212,11 +221,26 @@ def fetch_report(alias: str, config: Path, spawn: Callable[..., Any] | None = No
         proc = (spawn or _spawn)(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except (OSError, ValueError) as exc:
         raise CantCheck(f"ssh {alias}: {type(exc).__name__}") from exc
-    timer = threading.Timer(SSH_TIMEOUT_S, proc.kill)
+    fired = threading.Event()
+
+    def on_timeout() -> None:
+        fired.set()
+        proc.kill()
+
+    timer = threading.Timer(SSH_TIMEOUT_S, on_timeout)
     timer.daemon = True
     timer.start()
+    data, hung = b"", False
     try:
         data = proc.stdout.read(MAX_REPORT_BYTES + 1)
+        if len(data) > MAX_REPORT_BYTES:
+            proc.kill()                                  # streaming past the cap: no grace
+        elif not fired.is_set():
+            try:
+                proc.wait(timeout=EXIT_WAIT_S)           # EOF: let ssh finish its teardown and take its exit code
+            except subprocess.TimeoutExpired:
+                hung = True
+                proc.kill()
     finally:
         timer.cancel()
         if proc.poll() is None:
@@ -228,6 +252,10 @@ def fetch_report(alias: str, config: Path, spawn: Callable[..., Any] | None = No
         proc.stdout.close()
     if len(data) > MAX_REPORT_BYTES:
         raise CantCheck(f"ssh {alias}: report over {MAX_REPORT_BYTES} bytes (nothing of it shown)")
+    if fired.is_set():
+        raise CantCheck(f"ssh {alias}: timed out after {SSH_TIMEOUT_S:g} s")
+    if hung:
+        raise CantCheck(f"ssh {alias}: did not exit {EXIT_WAIT_S:g} s after its report")
     if proc.returncode != 0:
         raise CantCheck(f"ssh {alias} exit {proc.returncode}")
     return bytes(data)
