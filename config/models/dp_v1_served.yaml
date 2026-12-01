@@ -1,0 +1,11 @@
+# dp-v1 served v0 trunk + PCA pins (goldbot/engine/dp_serve.py; card docs/research/prereg-2026-11-29-deep-policy.md
+# rev 2 section 2.1, section 7; ADR 0113 C2). rl-v1 reads its live PCs from these (prereg-2026-11-30-rl-v1.md section 3).
+# Paths are relative to settings `research.models_dir`. A sha is the artifact's own `compute_sha256` (the `sha256`
+# field the recorded fit writes), recomputed on load by `seq1_np.load_or_off`.
+# Null shas = DP off (the engine continues, reason logged): the recorded seq1-emb-v2 fits (step 3) have not landed;
+# the lane that records them fills both shas in one reviewed commit. Never pin a sha by hand from an unrecorded fit.
+spec_id: seq1-emb-v2
+encoder_path: seq1_emb_v2/v0/encoder.json
+pca_path: seq1_emb_v2/v0/pca.json
+encoder_sha256: null
+pca_sha256: null
