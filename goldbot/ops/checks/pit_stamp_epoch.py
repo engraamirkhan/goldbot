@@ -60,7 +60,7 @@ def _brain(ctx: HealthContext) -> bool:
     return ctx.settings is not None and db_path(ctx.state_dir, "aux").exists()
 
 
-@register_check("global", block=BLOCK_TAIL, pos=181, when=_brain)
+@register_check("global", block=BLOCK_TAIL, pos=176, when=_brain)
 def check_pit_stamp_epoch(ctx: HealthContext) -> Check | None:
     """WARN when the stamping-epoch rule is off for any account's broker feed (module docstring)."""
     return evaluate(ctx, _jobs(ctx))
