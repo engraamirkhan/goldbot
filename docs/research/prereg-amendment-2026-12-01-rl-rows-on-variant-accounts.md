@@ -1,6 +1,6 @@
-# Amendment (0 K, draft for signature): the rl-v1 `<ARM>RL` row and its replay-only control on each variant's account
+# Amendment (0 K, signed with changes 2026-12-01): the rl-v1 `<ARM>RL` row and its replay-only control on each variant's account
 
-Status: **draft, not in force.** In force only with all three signatures below and the config PR that follows. Written
+Status: **signed with changes 2026-12-01 (quant C1-C13, trading-safety R1-R4, N1-N3, V1-V5; applied).** In force with the config PR that follows. Written
 before any rl-v1 read, before Phase B, with `rl_policy` null on every account.
 
 Amends, for rl-v1 rows only:
@@ -46,21 +46,34 @@ One arm id may be registered on more than one enabled exploration account **only
    the RL row is the sole sender, or its base row is present and the family is whole.
 
 Any other arm id on two enabled accounts still fails the test. It is also refused at load by a new validator, so a
-config edit can no longer slip past a test that only runs in CI.
+config edit can no longer slip past a test that only runs in CI (`ops.accounts.shared_arm_problems`, §8, trading-safety R3).
 
 **P1 is kept.** rl-v1 evidence is keyed (broker, variant). The variant comes from the serving account's `rl_policy`,
 so rows of A, B and C never mix. Replay targets, the Δdd path and the OPE hold one row per (event, variant),
 de-duplicated by event key (broker, base arm, decision close, side) (erratum E2). KR1, KR2 and the latch are per
-(account, variant). Candidate and order ids still hash the account. **New condition:** any broker-level statistic of
-RL fills (the §6.2 fill check, and the Hajek fill-gap estimator when it is built) counts the fills of icm-probe and
-icm-demo on one event key once (the lowest account id's), or clusters by event key. Any future reader of RBRC15's
-replay rows de-duplicates by event key. RBRC15 has no read of its own today.
+(account, variant). Candidate and order ids still hash the account. **New conditions (quant C1, C2):**
+
+- (a) For any broker-level statistic of RL fills (the §6.2 fill check, and the Hajek fill-gap estimator when it is
+  built): every RL fill keeps its own logger's propensity (card §6.1 H4), and no fill is dropped by account. Any count
+  threshold on a broker's RL fills (the §6.2 fill check's 100) counts distinct event keys, and every CI or SE on them
+  (the fill check, ĝap) is clustered by event key. Any future reader of RBRC15's replay rows de-duplicates by event
+  key.
+- (b) Every per-broker reader of exploration rows de-duplicates a shared id by event key before any count or mean:
+  sr-v2's control rows and the arm lifecycle's twin.
+- (c) Ledger reads of an `rl_policy` row are per serving account: `exploration_learning.read` and
+  `arm_lifecycle._kill`/`_ledger` get `accounts=[account]`.
+- (d) `<ARM>RL` rows are not decided by the kill-only arm lifecycle (`arm_lifecycle.decided`). Their kills are card
+  §9 KR1-KR5 only. (d) also amends docs/research/arm-lifecycle-2026-11-18.md and is needed before Phase B.
 
 **P2 is kept, with the worst case stated.** On one icm RBR15 event, icm-probe sends at most one order (RBR15 in the
 cohort, or RBR15RL for A, never both: one order per candidate per account) and icm-demo at most one (RBR15RL for B).
-That is at most 2 × 0.01 lot × f, with f ≤ 1. Each order is at most GBP 15 at its stop (per-trade cap 15.0). Each
-account still has its learning cap (GBP 130 per (account, arm)), KR2 (−40 R), the family room, the RiskGate and its
-demo day limit. vantage is a different broker and quote, held to the §7c caps. As in the 2026-10-26 trading-safety
+That is at most two orders of 0.01 lot. An RL order is at most GBP 15 at its stop on every account (the gate's
+minimum-lot stop cap includes the arm cap without the demo exception, `RiskGate.max_stop_distance`). The cohort RBR15
+order on icm-probe, a `demo_unlimited` account, is bounded only by its frozen `max_stop_usd` 40 (about GBP 32 at 0.01
+lot) and the ARM_RUNAWAY family room; icm-demo's caps (`demo_unlimited: false`) all bind. The RL row keeps its
+learning cap (GBP 130 per (account, arm)), KR2 (−40 R), the family room and the RiskGate on every account. With the
+vantage cohort and N-1a drafts in force, one RBR15 event opens at most three 0.01-lot orders, one per account
+(icm-probe, icm-demo, vantage-demo), on two brokers; accepted on demo only. vantage is a different broker and quote, held to the §7c caps. As in the 2026-10-26 trading-safety
 note, this is accepted on demo and never on real money: R1 refuses `rl_policy` off demo and probe_only, and the
 RiskGate refuses `deep_policy_not_demo`. A cross-account cap was rejected: the M3 amendment already rejected
 cross-account load conditions, because reading another account's config or ledger is a new way to fail.
@@ -89,15 +102,17 @@ runs the card. It is not a new trial. RBR15RL's learning `k_id` stays a NOT_TRIA
 - vantage-demo: the same two lines, only once the N-1a draft is signed.
 - `rl_policy` stays null everywhere. Phase B is its own PR, under every R201 gate.
 
-## 7. Probable blocker found while drafting (verify first; not fixed here)
+## 7. Confirmed blocker
 
-RBRC15's spec row has `retired_day: 2026-11-24`. `exploration.spec_retired` therefore puts it in `ex.retired`, and
+Confirmed blocker (trading-safety, 2026-12-01): refused first at `research/arms.py` `learning_cross_refusals`, then at
+`exploration_learning.start`; fixed in both layers, for RL rows only, before Phase B (fix and tests as in the
+trading-safety sign-off).
+
+What the drafting found: RBRC15's spec row has `retired_day: 2026-11-24`. `exploration.spec_retired` therefore puts it in `ex.retired`, and
 `exploration_learning.start` then stops RBR15RL at every engine start with "control RBRC15 may not enter on
-<account>" (`exploration_arm_unqualified`). On a code reading, this already happens on icm-probe today, so no account
-could serve a variant at Phase B. Proposed test:
-`tests/test_rl_serving_review.py::test_rbr15rl_is_not_stopped_at_start_by_its_replay_only_control`. If the test
-fails, the fix is a code change with trading-safety review: a replay-only control that never sends counts as
-running for its RL row.
+<account>" (`exploration_arm_unqualified`). This already happens on icm-probe today, so without the fix no account
+could serve a variant at Phase B. Test:
+`tests/test_rl_serving_review.py::test_rbr15rl_is_not_stopped_at_start_by_its_replay_only_control`.
 
 ## 8. Tests that change
 
@@ -107,13 +122,16 @@ running for its RL row.
 | `tests/test_demo_learning_host.py::test_icm_demo_ships_as_the_intraday_swing_and_h81_scalp_learning_host` | expected arms add `{"RBR15RL", "RBRC15"}` |
 | `tests/test_rl_serving_review.py::test_rbr15rl_is_registered_on_icm_probe_only_with_rl_policy_null` | renamed `test_rbr15rl_is_registered_on_each_variant_account_with_rl_policy_null`; the accounts are `["icm-demo", "icm-probe", "vantage-demo"]`, with `rl_policy` null on all |
 | `tests/test_qualify_before_demo.py` `RL_ROWS` | icm-demo `{"RBR15RL"}`, vantage-demo `{"RBR15RL"}` |
-| new `tests/test_accounts.py::test_a_shared_arm_is_refused_at_load_unless_an_rl_row_or_its_replay_only_control_on_variant_accounts` | covers the new load validator `ops.accounts.shared_arm_problems` (a 4th account, a non-RL id, and a broker control are refused) |
+| new `tests/test_accounts.py::test_a_shared_arm_is_refused_at_load_unless_an_rl_row_or_its_replay_only_control_on_variant_accounts` | `ops.accounts.shared_arm_problems`, called in `load_accounts` and raising ValueError, judges every account with `exploration.enabled`, switched on or not (as the test, `tests/test_demo_learning_host.py:125`). An id on two or more such accounts passes only if (a) it is in the frozen in-code table `SHARED_RL_ARMS = {"RBR15RL", "RBRC15"}` and every account holding it is in `RL_VARIANT_ACCOUNT.values()`, is `mode: demo` and `probe_only`; or (b) `cohort_clashes` allows the pair (cohort draft). `exploration.config_for` raises at engine start if a `SHARED_RL_ARMS` id is neither `rl_policy: true` nor a `replay_only` control named in such a row's `learning.control`. |
 | new `tests/test_rl_serving_review.py::test_rbr15rl_is_not_stopped_at_start_by_its_replay_only_control` | §7 |
-| new, with the fill-gap estimator: `tests/test_rl_update.py::test_rl_broker_fill_reads_count_an_icm_event_once` | P1 condition |
+| new, with the fill-gap estimator: `tests/test_rl_update.py::test_rl_broker_fill_reads_count_an_icm_event_once` | P1 condition (a): count thresholds on distinct event keys, CI/SE clustered by event key, no fill dropped by account |
+| new `tests/test_arm_lifecycle.py::test_an_rl_policy_row_is_never_decided` | P1 condition (d) |
+| new `tests/test_exploration_learning.py::test_rl_row_learning_read_is_its_own_account` | P1 condition (c) |
+| new `tests/test_self_retrain.py::test_shared_control_rows_on_two_accounts_of_a_broker_count_once` | P1 condition (b) |
 | unchanged | `tests/test_rl_serving_review.py::test_rl_row_without_base_is_sole_sender_and_claims` (icm-demo is its case), `tests/test_accounts.py::test_rl_variant_unique_per_account`, `::test_rl_policy_refused_off_probe_only` |
 
 ## 9. Signatures
 
-- quant-reviewer (P1, event-key de-duplication, K 0): ____________________ date ________
-- trading-safety-reviewer (P2, the double-exposure bound, the load validator, §7): ____________________ date ________
-- research-director (decision and reasons; drafted 2026-12-01): ____________________ date ________
+- quant-reviewer 2026-12-01 (signed with changes C1-C13, applied)
+- trading-safety-reviewer 2026-12-01 (signed with changes R1-R4, N1-N3, V1-V5, applied)
+- research-director 2026-12-01 (drafted; changes applied verbatim; signed)
