@@ -164,6 +164,26 @@ def test_warn_when_a_served_posterior_is_past_49_hours_while_the_fit_should_run(
     assert c is not None and c.status == "warn" and "icm-probe/A" in c.reason and "rl_gate:stale" in c.reason, c
 
 
+def test_warn_when_rl_targets_reported_a_cell_above_five_percent_geometry_unlogged(tmp_path, monkeypatch):
+    """Quant condition on #588: a cell whose candidates are more than 5 % geometry_unlogged (masked on the block
+    reason alone) is told, from rl_targets' last result; another broker's cells are not this account's."""
+    db = _db(tmp_path)
+    _marks(db, PREV)
+    _marks(db, C)
+    _posterior(db, "icm-probe", C + pd.Timedelta(minutes=16))
+    geo = {"icm": {"icm-probe/RBR15": "3/20"}, "vantage": {"vantage-demo/S1A": "9/10"}}
+    targets: dict[str, Any] = {"last_started": (C + pd.Timedelta(minutes=10)).isoformat(), "last_ok": True,
+                               "last_result": {"cutoff": C.isoformat(), "geometry_unlogged": geo}}
+    _scheduler(tmp_path, rl_update=_update(C), rl_targets=targets)
+    c = _check(tmp_path, monkeypatch)
+    assert c is not None and c.status == "warn", c
+    assert "geometry_unlogged" in c.reason and "icm-probe/RBR15 3/20" in c.reason and "vantage" not in c.reason
+    targets["last_result"]["geometry_unlogged"] = {}
+    _scheduler(tmp_path, rl_update=_update(C), rl_targets=targets)
+    c = _check(tmp_path, monkeypatch)
+    assert c is not None and c.status == "ok", c
+
+
 @pytest.mark.parametrize("accounts", [[], [_acc(probe_only=False)], [_acc(enabled=False)], [_acc(mode="live")],
                                       [_acc(broker="pepperstone")]])
 def test_absent_while_rl_is_off(tmp_path, monkeypatch, accounts):

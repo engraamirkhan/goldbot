@@ -147,6 +147,23 @@ def test_gap_hajek_matches_hand_computation(tmp_path):
     assert est.gap_r == pytest.approx(sum(w) / (sum(w) + 30.0) * hajek, rel=1e-12)
 
 
+def test_gap_counts_distinct_events_beside_fills_so_two_loggers_of_one_signal_are_one_event(tmp_path):
+    """Quant condition on #588: `n_events` is the number of distinct event keys among the averaged fills; one signal
+    sent by variant A and by variant B is two fills but one event, so n_fills is never a sample size."""
+    db = _db(tmp_path)
+    t0 = CUTOFF - pd.Timedelta(days=2)
+    _rl_fill(db, "f1", f=1.0, p_take=1.0, fill_net=0.4, r2_net=0.5, at=t0)
+    _decided(db, "f1b", f=1.0, p_take=1.0, at=t0, variant="B")                 # the same event, B's logger
+    _fill(db, "f1b", net_r=0.3, exit_utc=t0 + pd.Timedelta(hours=1))
+    _target(db, "f1b", net_r=0.5, at=t0, written=CUTOFF + pd.Timedelta(minutes=5), variant="B")
+    _rl_fill(db, "f2", f=0.5, p_take=0.5, fill_net=-1.0, r2_net=-0.8, at=t0 + pd.Timedelta(hours=2))
+    _mark(db)
+    est = G.estimate(db, broker="icm", arm=BASE, as_of=CUTOFF)
+    assert (est.n_fills, est.n_events) == (3, 2)
+    assert "never" in (G.GapEstimate.__doc__ or "") and "sample size" in (G.GapEstimate.__doc__ or "")
+    assert G.estimate(_db(tmp_path / "empty"), broker="icm", arm=BASE, as_of=CUTOFF).n_events == 0
+
+
 def test_gap_shrinks_with_few_fills(tmp_path):
     """One fill with a +0.5 R gap moves gap by under 0.02 R (w 1.07 against 30 pseudo-rows); a hundred such fills
     move it most of the way (to w/(w + 30) x 0.5), never past the raw mean."""

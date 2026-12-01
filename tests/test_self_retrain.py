@@ -1140,3 +1140,18 @@ def test_vantage_pairs_of_the_cohort_are_counted_never_judged(monkeypatch, tmp_p
     slot = pd.Timestamp("2026-12-06 15:00", tz="UTC")
     self_retrain(_ctx(tmp_path, _Trials(), clock=lambda: slot, accounts=[icm, vantage]), slot)
     assert seen == {"icm": frozenset(), "vantage": seven}
+
+
+def test_a_count_only_vantage_pair_has_no_fitted_model():
+    """Quant condition on #588: a count-only pair (`count_only_arms`) is never fitted, so no sr-v2 shadow filter of it
+    exists to gate the vantage cohort's sends on vantage-demo (`model_gate: true`). The same rows without the flag
+    are fitted as before."""
+    f = _frame(np.random.default_rng(5), arms=1, days=30, per_day=12, ctrl_per_day=12)
+    f.loc[f["arm_id"] == "A0", "arm_id"] = "RBR15"
+    kw: dict[str, Any] = {"named_controls": {"RBR15": "CTRL"}, "rules": {}, "cutoff": START + pd.Timedelta(days=31),
+                          "boot": 200}
+    assert sr.read_arms(f, **kw)["RBR15"]["model"] is not None
+    got = sr.read_arms(f, **kw, count_only={"RBR15"})["RBR15"]
+    assert got["model"] is None and got["count_only"] is True
+    d = sr.decide([{"broker": "vantage", "counts": {}, "active": {}, "arms": {"RBR15": got}}], serve=True)
+    assert d[("vantage", "RBR15")]["gate_pass"] is False and "never judged" in d[("vantage", "RBR15")]["reason"]

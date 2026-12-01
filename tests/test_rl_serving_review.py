@@ -712,6 +712,22 @@ def test_rl_targets_waits_for_the_cutoffs_shadow_decisions(tmp_path, monkeypatch
     assert U.marked(db, "targets", tu.BROKER, tu.CUTOFF) is not None
 
 
+def test_rl_targets_reports_each_brokers_cells_above_five_percent_geometry_unlogged(tmp_path, monkeypatch):
+    """Quant condition on #588: the job's result carries, per broker, the cells whose geometry_unlogged share is
+    above 5 % (`rl_reward.warn_geometry_unlogged`), the line health rl_chain WARNs on; none, nothing."""
+    from goldbot.ops import rl_targets
+    from goldbot.research import rl_reward
+    over = {"icm-probe/RBR15": "3/20"}
+    monkeypatch.setattr(rl_reward, "score_replay", lambda db, **k: 0)
+    monkeypatch.setattr(rl_reward, "warn_geometry_unlogged", lambda db, *, broker: over)
+    db = tu._db(tmp_path)
+    _mark_shadow(db, tu.CUTOFF)
+    out = rl_targets.run(db, tu.CUTOFF + pd.Timedelta(minutes=10), accounts=tu.ACCOUNTS)
+    assert out["geometry_unlogged"] == {tu.BROKER: over}
+    monkeypatch.setattr(rl_reward, "warn_geometry_unlogged", lambda db, *, broker: {})
+    assert rl_targets.run(db, tu.CUTOFF + pd.Timedelta(minutes=10), accounts=tu.ACCOUNTS)["geometry_unlogged"] == {}
+
+
 def test_rl_targets_writes_nothing_before_activation(tmp_path):
     """Quant HIGH 3: only events decided at or after the variant's first published posterior on the broker get a
     target; none before activation."""

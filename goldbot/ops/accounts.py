@@ -48,7 +48,6 @@ from goldbot.base import FrozenRecord, Record, write_private
 from goldbot.config import ROOT, safe_load_cached
 from goldbot.data.calendar import PauseWindow, WeekendWindow
 from goldbot.data.timeutil import server_zone
-from goldbot.research.rl_update import ARMS as RL_ARMS
 from goldbot.risk.limits_profile import RiskOverrides
 from goldbot.risk.pilot import PILOT_MAX_DAILY_LOSS, PilotRules
 
@@ -332,9 +331,12 @@ RL_VARIANT_ACCOUNT: dict[str, str] = {"A": "icm-probe", "B": "icm-demo", "C": "v
 SHARED_RL_ARMS: frozenset[str] = frozenset({"RBR15RL", "RBRC15"})
 # prereg-amendment-2026-12-01-vantage-learning-cohort.md section 5 (trading-safety V2, quant C3), frozen in code: the
 # one pair of accounts whose cohorts may both name an id, and the ids they may share (rl-v1 card section 11's vantage
-# arms, `rl_update.ARMS["vantage"]`); both accounts demo and probe_only, on two brokers (`cohort_shared`)
+# arms, `rl_update.ARMS["vantage"]`); both accounts demo and probe_only, on two brokers (`cohort_shared`). A literal,
+# not an import (trading-safety A2 on #588): loading accounts never depends on the rl research code importing
+# cleanly; tests/test_accounts.py pins it equal to rl_update.ARMS["vantage"]
+COHORT_VANTAGE_ARMS: frozenset[str] = frozenset({"RBR15", "Z3D", "Z5P", "Z9D", "Z10D", "S1A", "S1B"})
 COHORT_SHARED: dict[frozenset[str], frozenset[str]] = {
-    frozenset({"icm-probe", "vantage-demo"}): frozenset(RL_ARMS["vantage"])}
+    frozenset({"icm-probe", "vantage-demo"}): COHORT_VANTAGE_ARMS}
 
 
 class RlPolicy(FrozenRecord):

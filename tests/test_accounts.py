@@ -405,6 +405,22 @@ def test_a_shared_arm_is_refused_at_load_unless_an_rl_row_or_its_replay_only_con
         acc_mod.load_accounts(logins=False)
 
 
+def test_loading_accounts_never_imports_the_rl_research_code_and_the_frozen_seven_are_rl_updates():
+    """Trading-safety A2 on #588: every process that loads accounts must not depend on goldbot.research.rl_update
+    importing cleanly, so COHORT_SHARED's ids are a frozen literal in accounts.py; this test (not the module) checks
+    the literal still equals rl_update.ARMS["vantage"]."""
+    import subprocess
+    import sys
+    code = ("import sys, goldbot.ops.accounts as a; "
+            "print(int('goldbot.research.rl_update' in sys.modules), sorted(a.COHORT_VANTAGE_ARMS))")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                         cwd=Path(__file__).parents[1]).stdout.split(maxsplit=1)
+    assert out[0] == "0", "goldbot.ops.accounts imports goldbot.research.rl_update at load"
+    from goldbot.research.rl_update import ARMS
+    assert acc_mod.COHORT_VANTAGE_ARMS == frozenset(ARMS["vantage"]) == frozenset(
+        {"RBR15", "Z3D", "Z5P", "Z9D", "Z10D", "S1A", "S1B"})
+
+
 def test_a_cohort_id_on_two_accounts_passes_only_for_the_frozen_icm_probe_vantage_demo_pair():
     """prereg-amendment-2026-12-01-vantage-learning-cohort.md section 5 (trading-safety V2, quant C3): `cohort_clashes`
     allows an id named in two accounts' cohorts only for COHORT_SHARED, the rl-v1 vantage arms on {icm-probe,

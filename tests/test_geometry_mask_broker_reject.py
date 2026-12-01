@@ -80,6 +80,28 @@ def test_degenerate_geometry_is_masked_with_no_replay_target(tmp_path):
     assert _targets(db) == {"ctl"}                                       # no masked candidate has a target
 
 
+def test_the_geometry_unlogged_share_is_reported_per_account_and_arm_and_warned_above_five_percent(tmp_path, caplog):
+    """Quant condition on #588: beside the reject shares, the share of a cell's candidates masked geometry_unlogged
+    (decided on the block reason alone) per (account, arm), and a WARNING when it exceeds 5 % of the cell."""
+    db = _db(tmp_path)
+    _cand(db, "g-box", blocked="degenerate_box")                         # geometry_unlogged
+    _cand(db, "g-tgt", blocked="target_below_min", target=0.02)          # decided from the row: not unlogged
+    for i in range(8):
+        _cand(db, f"ctl-{i}", blocked="control_thinned")
+    kw: dict[str, Any] = {"broker": BROKER, "arm_facts": FACTS, "clocks": CLOCKS}
+    assert rl_reward.GEOMETRY_UNLOGGED_WARN_SHARE == 0.05
+    assert rl_reward.geometry_unlogged_shares(db, **kw) == {("icm-demo", "a"): (1, 10, 0.1)}
+    with caplog.at_level("WARNING", logger="goldbot.rl_reward"):
+        assert rl_reward.warn_geometry_unlogged(db, **kw) == {"icm-demo/a": "1/10"}
+    assert "geometry_unlogged above 5%" in caplog.text and "icm-demo/a" in caplog.text
+    for i in range(8, 20):                                                # 1 of 22: 4.5 %, no warning
+        _cand(db, f"ctl-{i}", blocked="control_thinned")
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="goldbot.rl_reward"):
+        assert rl_reward.warn_geometry_unlogged(db, **kw) == {}
+    assert "geometry_unlogged" not in caplog.text
+
+
 # ------------------------------------------------------------------------------------------------ (2) broker rejects
 @pytest.mark.parametrize("retcode, klass", [(10014, "mask"), (10015, "mask"), (10016, "mask"),
                                             (10004, "operational"), (10006, "operational"), (10018, "operational"),

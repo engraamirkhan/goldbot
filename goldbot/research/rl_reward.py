@@ -708,6 +708,7 @@ def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties 
     if written:
         log.info("rl reward %s: %d rows written for broker %s", REWARD_VERSION, written, broker)
     _alert_broker_rejects(rows, db, broker)
+    warn_geometry_unlogged(db, broker=broker, arm_facts=facts, clocks=clock)
     return written
 
 
@@ -720,6 +721,52 @@ def reject_shares(db: Database, *, broker: str) -> dict[tuple[str, str], tuple[i
             "AND (taken = 1 OR blocked_reason LIKE ? OR blocked_reason = ?) GROUP BY account_id, arm_id",
             (BROKER_REJECTED + "%", broker, BROKER_REJECTED + "%", BROKER_NO_FILL)).fetchall()
     return {(str(a), str(m)): (int(r), int(n), int(r) / int(n)) for a, m, r, n in rows if n}
+
+
+# quant condition on #588: WARN when more than 5 % of a cell's candidates are masked by a geometry refusal the row
+# cannot show (`geometry_unlogged`: box height and the broker's stops level are not on the candidate). Until the
+# exploration_obs migration logs both (BACKLOG obs-geometry-columns, before the first OPE statistic), such a mask rests
+# on the block reason alone, and a large share of them is a share of the action space the replay cannot verify
+GEOMETRY_UNLOGGED_WARN_SHARE = 0.05
+
+
+def geometry_unlogged_shares(db: Database, *, broker: str, arm_facts: Mapping[str, ArmFacts] | None = None,
+                             clocks: Mapping[str, str] | None = None) -> dict[tuple[str, str], tuple[int, int, float]]:
+    """The `geometry_unlogged` share per (account, arm) of `broker`, beside `reject_shares`: (candidates `mask_of`
+    flags geometry_unlogged, candidates, share), over every candidate of the cell `score` would read (its logged
+    feasibility and `rl_gate:infeasible` rows, the arm facts and server clocks)."""
+    obs = read_obs(db, broker=broker, replay_version=REPLAY_V2)
+    if obs.empty:
+        return {}
+    logged = logged_feasibility(db, broker=broker)
+    infeasible = infeasible_rows(db, broker=broker)
+    facts = load_arm_facts() if arm_facts is None else arm_facts
+    clock = account_clocks() if clocks is None else clocks
+    seen: dict[tuple[str, str], list[int]] = {}
+    for o in obs.to_dict("records"):
+        mk = mask_of(o, logged, facts=facts, broker=broker, clocks=clock, infeasible=infeasible)
+        cell = seen.setdefault((str(o["account_id"]), str(o["arm_id"])), [0, 0])
+        cell[0] += int("geometry_unlogged" in mk.flags)
+        cell[1] += 1
+    return {k: (u, n, u / n) for k, (u, n) in sorted(seen.items())}
+
+
+def warn_geometry_unlogged(db: Database, *, broker: str, arm_facts: Mapping[str, ArmFacts] | None = None,
+                           clocks: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The cells of `broker` whose geometry_unlogged share exceeds GEOMETRY_UNLOGGED_WARN_SHARE ("account/arm" ->
+    "flagged/candidates"), logged as one WARNING; {} when none. Reporting only: never raises (an unreadable store is
+    logged and returns {})."""
+    try:
+        shares = geometry_unlogged_shares(db, broker=broker, arm_facts=arm_facts, clocks=clocks)
+    except Exception as exc:                 # noqa: BLE001 - the report never stops the scoring
+        log.warning("geometry_unlogged shares of %s unreadable (%s)", broker, type(exc).__name__)
+        return {}
+    over = {f"{a}/{m}": f"{u}/{n}" for (a, m), (u, n, s) in shares.items() if s > GEOMETRY_UNLOGGED_WARN_SHARE}
+    if over:
+        log.warning("rl reward %s: geometry_unlogged above %.0f%% of a cell's candidates on %s (masked on the block "
+                    "reason alone: box height and stops level are not logged): %s", REWARD_VERSION,
+                    100 * GEOMETRY_UNLOGGED_WARN_SHARE, broker, over)
+    return over
 
 
 def _alert_broker_rejects(rows: Sequence[PolicyReward], db: Database, broker: str) -> None:

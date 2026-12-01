@@ -851,8 +851,9 @@ def read_arms(rows: pd.DataFrame, *, named_controls: Mapping[str, str], rules: M
     """Per eligible strategy arm: OOS metrics, the final model fitted on all its rows, the forward read of its active
     model (demotion) and of its previous-run passer (confirmation). Pure: no store. sr-v3 (`oos_judged_only`): the
     metrics are counts only (`count_metrics`); `complete_judged` reads the outcomes of the run's judged pairs. An arm
-    in `count_only` (`count_only_arms`, quant C7) gets counts only under every spec and is flagged `count_only`:
-    `judged_pairs` never takes it."""
+    in `count_only` (`count_only_arms`, quant C7) gets counts only under every spec, no fitted model (no shadow
+    filter of it exists to gate the cohort's sends under `model_gate`) and is flagged `count_only`: `judged_pairs`
+    never takes it."""
     if rows.empty:
         return {}
     strat = rows[~rows["is_control"].astype(bool)]
@@ -879,7 +880,10 @@ def read_arms(rows: pd.DataFrame, *, named_controls: Mapping[str, str], rules: M
         m["n_rows"] = int(len(ar))
         m["dup_bar_share"] = dup_bar_share(ar)
         y = (ar["label_sim_r"].to_numpy(dtype=float) > 0).astype(int)
-        model = fit_logit(design(ar), y) if len(ar) >= MIN_TRAIN and len(set(y.tolist())) == 2 else None
+        # quant condition on #588: a count-only pair is never fitted, so no shadow filter of it can gate the vantage
+        # cohort's sends on a `model_gate` account
+        model = fit_logit(design(ar), y) if not counted and len(ar) >= MIN_TRAIN and len(set(y.tolist())) == 2 \
+            else None
         act = (active or {}).get(arm)
         first = (passes or {}).get(arm)
         fv = ar["_feature_version"].dropna().astype(str) if "_feature_version" in ar else pd.Series(dtype=str)

@@ -75,12 +75,17 @@ class GapEstimate(FrozenRecord):
     """The fill gap of (broker, arm) as of a posterior's cutoff: `gap_r` per unit risk (Q_a adds f_a x gap_r), the
     fills it averaged (`n_fills`, weights `sum_w`, the largest single weight `max_w`), the fills closed by the cutoff
     whose replay target had not landed by the targets mark (`pending`), of which `unresolvable` closed more than
-    UNRESOLVABLE_AFTER before the cutoff, and the frontier's cutoff (None: no mark, and no fill to need one)."""
+    UNRESOLVABLE_AFTER before the cutoff, and the frontier's cutoff (None: no mark, and no fill to need one).
+
+    `n_events` is the number of distinct event keys among the averaged fills: the sample size. `n_fills` must never be
+    used as a sample size: one signal sent by two loggers (A on one account, B on another) is two fills but one event
+    (quant C1 (a) / C2 of 2026-12-01, the rule `fill_check` counts its threshold by; quant condition on #588)."""
     broker: str
     arm: str
     as_of_utc: UtcTimestamp
     gap_r: FiniteFloat
     n_fills: int = Field(ge=0)
+    n_events: int = Field(0, ge=0)          # distinct event keys among the n_fills: the sample size, never n_fills
     sum_w: float = Field(ge=0, allow_inf_nan=False)
     max_w: float = Field(0.0, ge=0, allow_inf_nan=False)
     pending: int = Field(ge=0)
@@ -202,6 +207,7 @@ def estimate_conn(conn: sqlite3.Connection, *, broker: str, arm: str, as_of: pd.
     old_ns = mark[0] - int(UNRESOLVABLE_AFTER.value)
     weights: list[float] = []
     gaps: list[float] = []
+    events: set[str] = set()
     pending = unresolvable = 0
     for rec in fills:
         d = decided.get(rec.client_order_id)
@@ -229,9 +235,10 @@ def estimate_conn(conn: sqlite3.Connection, *, broker: str, arm: str, as_of: pd.
             raise GapUnreadable(f"RL fill {rec.client_order_id}: unreconciled, gap row {g:.3f} R beyond +-{CLIP_R}")
         weights.append(1.0 / prop)           # quant G2: the product propensity mu x P(no higher sender sent)
         gaps.append(max(-CLIP_R, min(CLIP_R, g)))
+        events.add(ek)
     gap = hajek_shrunk(weights, gaps)
     if not math.isfinite(gap):
         raise GapUnreadable(f"gap of ({broker}, {arm}) is not finite")
-    return GapEstimate(broker=broker, arm=arm, as_of_utc=as_of, gap_r=gap, n_fills=len(weights), sum_w=sum(weights),
-                       max_w=max(weights, default=0.0), pending=pending, unresolvable=unresolvable,
-                       cutoff_utc=cutoff)
+    return GapEstimate(broker=broker, arm=arm, as_of_utc=as_of, gap_r=gap, n_fills=len(weights),
+                       n_events=len(events), sum_w=sum(weights), max_w=max(weights, default=0.0), pending=pending,
+                       unresolvable=unresolvable, cutoff_utc=cutoff)

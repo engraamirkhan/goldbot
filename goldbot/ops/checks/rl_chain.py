@@ -12,6 +12,10 @@ refuses rl_gate:stale. `job:<name>` sees only a failed or overdue job; this line
                    rl_update's report of the cutoff (skipped the broker as targets_pending, or no report at all)
              warn  an eligible account's newest served posterior (preserve_ok) of a variant is older than
                    STALE_AFTER while its broker's fit is meant to run
+             warn  rl_targets' last run reported a cell (account, arm) of an eligible broker with more than 5 % of
+                   its candidates masked `geometry_unlogged` (rl_reward.warn_geometry_unlogged: a geometry refusal
+                   the row cannot show, decided on the block reason alone until BACKLOG obs-geometry-columns logs
+                   box height and the broker's stops level)
              ok    per broker, what the update did: fitted, or not started by design (`dp_v1_unserved`,
                    `history_prior_missing`: "If dp-v1 v0 does not exist, rl-v1 does not start", card section 3)
 
@@ -128,6 +132,12 @@ def judge(con: sqlite3.Connection, now: pd.Timestamp, accounts: Sequence[Any],
                     judged = True
                     warns.append(f"{a.account_id}/{variant}: served posterior published {age / 3.6e12:.0f} h ago "
                                  f"> {P.STALE_AFTER.total_seconds() / 3600:.0f} h (the engine refuses rl_gate:stale)")
+    geo = dict((jobs.get("rl_targets") or {}).get("last_result") or {}).get("geometry_unlogged") or {}
+    for b in brokers:
+        if cells := dict(geo.get(b) or {}):
+            judged = True
+            warns.append(f"{b}: geometry_unlogged above 5% of a cell's candidates (masked on the block reason alone): "
+                         + ", ".join(f"{k} {v}" for k, v in sorted(cells.items())))
     if not judged and not parts:
         return None                           # the chain never ran here
     if warns:
