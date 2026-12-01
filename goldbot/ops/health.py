@@ -115,6 +115,7 @@ from goldbot.ops.checks._base import (
     log,
 )
 from goldbot.ops.checks.auth import check_email_link, check_secrets
+from goldbot.ops.checks.aux_growth import check_aux_growth  # BACKLOG 288: aux.db growth (registers it)
 from goldbot.ops.checks.bridge import (
     BRIDGE_DOWN_FAIL_S,
     BRIDGE_DOWN_FILE,
@@ -405,6 +406,7 @@ __all__ = [
     "check_sr_v4_gate",
     "check_family_claims",
     "check_dp_serving",
+    "check_aux_growth",
     "check_learning_liveness",
     "check_model_influence",
     "check_stop_coverage",

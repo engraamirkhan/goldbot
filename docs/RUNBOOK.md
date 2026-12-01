@@ -2218,6 +2218,19 @@ and when it recovers (needs `telegram.allowed_user_ids` and the Telegram service
 when that loop has stopped). When the whole brain is down, the outside dead man's switch tells you instead ("Outside
 alert" below; the `deadman` check says whether it is set).
 
+### aux.db growth (health `aux_growth`)
+
+`aux_growth` WARNs when aux.db (with its WAL) is above 1 GB or more than 2,000 `exploration_feature_vectors` rows were
+recorded in the last 24 h. Measured on the brain on 2026-12-01: 78 MB, 354-600 vectors a day of about 8 KB each.
+Worst case with the engine's scorer is about 1,000 a day. The table is append-only and has no trim. Do not delete
+rows or VACUUM it by hand: the vectors back the parity audit and the harm watch's third ĝ source. On a WARN: (1) read
+the line's rows per day; a jump points at the writer (a scorer writing per arm instead of per distinct (timeframe,
+decision), or a nightly job re-running). Check `job:` lines and the engine log. (2) check `disk` and the last backup's
+size and duration (`backup_age`); the restore must stay within 1 hour. (3) open a backlog item for a trim or archive
+policy. It needs data-engineer and quant sign-off before anything is removed. Then raise the budget in
+goldbot/ops/checks/aux_growth.py with the new measurement. The `disk` check FAILs, and pages, near a full volume
+whatever this line says.
+
 ### Re-running a scheduled job (`run-job`, `job:<name>` failed)
 
 Use it when `job:<name>` reads failed (or a slot was skipped) and the next slot is too far away, for example the
