@@ -262,10 +262,16 @@ checkout_only() {  # MT5 box, no bridge file changed: move the checkout, restart
   # deploy (its own rollback, and the market-hours hold in main): a rollback (recovery), a target that changes the
   # dependencies (the running venv cannot judge it) and a target with no start check at all.
   restore_checkout "the target's start check could not run (exit $rc)"
-  local why=""
-  if [ "$MODE" = rollback ]; then why="a rollback"
-  elif ! g diff --quiet "$CUR" "$TARGET" -- pyproject.toml uv.lock; then why="the target changes dependencies"
-  elif ! g cat-file -e "$TARGET:goldbot/ops/bridge_files.py" 2> /dev/null; then why="the target has no start check"
+  # Exit codes are read exactly (security L1): a git error (128) is never an exception, it refuses
+  local why="" drc=0 crc=0
+  if [ "$MODE" = rollback ]; then why="a rollback"   # never reached today (main: MODE=deploy only); a guard, tested
+  else
+    g diff --quiet "$CUR" "$TARGET" -- pyproject.toml uv.lock || drc=$?
+    if [ "$drc" = 1 ]; then why="the target changes dependencies"
+    elif [ "$drc" = 0 ]; then
+      g cat-file -e "$TARGET:goldbot/ops/bridge_files.py" 2> /dev/null || crc=$?
+      if [ "$crc" != 0 ] && g cat-file -e "$TARGET^{commit}" 2> /dev/null; then why="the target has no start check"; fi
+    fi
   fi
   [ -n "$why" ] || refuse "no bridge file changed, but the target's start check could not run (exit $rc${out:+: $out}); previous checkout kept, nothing restarted"
   FULL_NOTE="start check could not run (exit $rc), full deploy: $why; "

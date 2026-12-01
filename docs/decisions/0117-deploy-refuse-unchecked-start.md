@@ -20,10 +20,16 @@ In `checkout_only` (goldbot/ops/linux/goldbot-deploy.sh):
   checkout kept, nothing restarted`.
 
 Only three cases restore and then fall through to the full deploy (its own rollback; FULL_NOTE names the case):
-1. `MODE=rollback` (recovery is never held back; main runs `checkout_only` for forward deploys only, the exception
-   is kept for any later caller);
-2. the target changes dependencies (`pyproject.toml` or `uv.lock` differ): the running environment cannot judge it;
-3. the target has no start check (`goldbot/ops/bridge_files.py` absent at the target).
+1. `MODE=rollback` (recovery is never held back). Rollbacks never reach `checkout_only` today (main runs it for
+   forward deploys only); the branch is a guard for any later caller, kept by
+   `test_checkout_only_with_an_unrunnable_check_falls_through_for_a_rollback_and_refuses_a_deploy`;
+2. the target changes dependencies: `git diff --quiet <cur> <target> -- pyproject.toml uv.lock` exits exactly 1
+   (the running environment cannot judge it);
+3. the target has no start check: `git cat-file -e <target>:goldbot/ops/bridge_files.py` fails while
+   `git cat-file -e <target>^{commit}` succeeds.
+
+Exit codes are read exactly: any other result of these git calls (a git error, 128) refuses, never falls through
+(security L1 on the first version of this rule).
 
 The market-hours hold of ADR 0094 applies to every fall-through.
 

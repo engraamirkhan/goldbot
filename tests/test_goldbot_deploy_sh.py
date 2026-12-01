@@ -76,6 +76,11 @@ if [ -n "${FAIL_CHECKOUT_TO:-}" ]; then              # a checkout back to this c
   eval "$(declare -f g | sed '1s/^g ()/real_g2 ()/')"
   g() { if [ "$*" = "checkout -q --detach $FAIL_CHECKOUT_TO" ]; then return 1; else real_g2 "$@"; fi; }
 fi
+if [ -n "${FAIL_GIT_ARGS:-}" ]; then                 # git calls matching this glob fail as a git error (exit 128)
+  eval "$(declare -f g | sed '1s/^g ()/real_g3 ()/')"
+  # shellcheck disable=SC2053
+  g() { if [[ "$*" == $FAIL_GIT_ARGS ]]; then return 128; else real_g3 "$@"; fi; }
+fi
 id() { echo 0; }
 install() { mkdir -p "${@: -1}"; }
 flock() { return 0; }
@@ -1600,6 +1605,29 @@ def test_a_start_check_that_cannot_run_falls_through_only_for_the_ruled_exceptio
     assert box.head() == c3 and any(a.startswith("restart goldbot-bridge@icm-probe") for a in box.actions())
     detail = box.records()[-1]["detail"]
     assert "start check could not run (exit " in detail and why in detail, detail
+
+
+@pytest.mark.parametrize("case", ["diff_error", "commit_lookup_error"])
+def test_a_git_error_in_the_exception_tests_refuses_never_falls_through(tmp_path, case):
+    """Security L1 on 1f600ada: `! g ...` is true on any non-zero exit, so a git error (128) took an exception and
+    reached a bridge restart. Only `git diff --quiet` exit 1 means a dependency change, and "no start check" needs the
+    target commit itself to be readable; any other exit refuses."""
+    box = _mt5_box(tmp_path, answer_after=1, running="c2")         # Saturday: a full deploy would be allowed
+    if case == "diff_error":
+        c3 = _ahead(box, {"docs/x.md": "doc\n"}, "docs")
+        (tmp_path / "start_check_rc").write_text("1")
+        fail = "diff --quiet * -- pyproject.toml uv.lock"
+    else:
+        _git(box.origin, "rm", "-q", "goldbot/ops/bridge_files.py")   # the start check fails to import: exit 1
+        _git(box.origin, "commit", "-q", "-m", "no start check")
+        c3 = _git(box.origin, "rev-parse", "HEAD")
+        fail = "cat-file -e *^{commit}"
+    p = box.run(c3, env={"FAIL_GIT_ARGS": fail})
+    assert p.returncode == 1, (p.stdout + p.stderr, box.records(), box.actions())
+    rec = box.records()[-1]
+    assert rec["result"] == "refused", rec
+    assert "the target's start check could not run (exit " in rec["detail"] and "full deploy" not in rec["detail"], rec
+    assert box.head() == box.c2 and box.actions() == []
 
 
 def test_a_falling_through_deploy_is_still_held_in_market_hours(tmp_path):
