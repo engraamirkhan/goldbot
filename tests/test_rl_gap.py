@@ -58,16 +58,17 @@ def _db(tmp_path: Path) -> Database:
 
 
 def _fill(db: Database, cid: str, *, net_r: float, exit_utc: pd.Timestamp, arm_id: str = RL,
-          commission: float | None = 0.0) -> None:
-    """A closed long fill of 0.01 lot on a $5 stop whose `label_fill_r_v2` net R is `net_r` (no commission, no swap,
-    fx 1), unless `commission` is None (the label is then NULL)."""
+          commission: float | None = 0.0, swap: float | None = 0.0,
+          hold: pd.Timedelta = pd.Timedelta(hours=1)) -> None:
+    """A closed long fill of 0.01 lot on a $5 stop held `hold`, whose `label_fill_r_v2` fill R is `net_r` (no
+    commission, fx 1, booked swap `swap`), unless `commission` is None (the label is then NULL)."""
     entry = 2400.0
     rec = ExplorationRecord(
         client_order_id=cid, account_id="icm-probe", arm_id=arm_id, family="x", tf="15m", side=1, lots=0.01,
-        signal_utc=exit_utc - pd.Timedelta(hours=1), sent_utc=exit_utc - pd.Timedelta(hours=1), atr_usd=5.0,
+        signal_utc=exit_utc - hold, sent_utc=exit_utc - hold, atr_usd=5.0,
         stop_usd=5.0, target_usd=10.0, hold_s=3600, fill_price=entry, position_id=abs(hash(cid)) % 10**6,
         stop_loss=5.0, cost=0.5, exit_utc=exit_utc, exit_price=entry + 5.0 * net_r, exit_reason="target",
-        pnl=net_r * 5.0, swap=0.0, commission=commission, fx_acct_per_usd=1.0)
+        pnl=net_r * 5.0, swap=swap, commission=commission, fx_acct_per_usd=1.0)
     with db.write() as conn:
         exploration.LEDGER.upsert(conn, rec)
 
@@ -413,3 +414,76 @@ def test_gap_estimated_once_per_posterior_and_arm(tmp_path, monkeypatch):
     rows = [r for r in _decisions(tmp_path) if r["candidate_id"] != "f-old"]
     assert len(rows) == 2 and all(r["gate"] is None for r in rows)
     assert calls == [BASE]
+
+
+# ---------------------------------------------------------------------------------------------- trading-safety Low
+def test_gap_cache_is_invalidated_by_a_fill_row_landing_after_the_first_estimate(tmp_path):
+    """TS Low on a217285f: the cache key carries a fingerprint of the RL arm's closed fills (count, latest exit, body
+    size), so a fill record that lands after the first estimate (closed before the cutoff, recorded late) changes the
+    next decision's gap at once under the same posterior; an unreconciled one landing then makes it stale."""
+    eng, pb, db = _engine_with_fill(tmp_path, take=False, r2_net=0.1)
+    as_of = _post().as_of_utc
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    at = as_of - pd.Timedelta(days=2)
+    _decided(db, "f-late", f=1.0, p_take=1.0, at=at)
+    _target(db, "f-late", net_r=0.0, at=at, written=as_of)
+    _fill(db, "f-late", net_r=-0.9, exit_utc=at + pd.Timedelta(hours=1))
+    exploration.on_pass(eng, _at(eng, pb, CLOSE + pd.Timedelta(minutes=15)))
+    first, second = [r for r in _decisions(tmp_path) if r["candidate_id"] not in ("f-old", "f-late")]
+    assert first["gap_r"] != pytest.approx(second["gap_r"])
+    assert second["gap_r"] == pytest.approx(G.estimate(db, broker="icm", arm=BASE, as_of=as_of).gap_r)
+    at2 = as_of - pd.Timedelta(days=3)
+    _decided(db, "f-bad", f=1.0, p_take=1.0, at=at2)
+    _target(db, "f-bad", net_r=0.0, at=at2, written=as_of)
+    _fill(db, "f-bad", net_r=40.0, exit_utc=at2 + pd.Timedelta(hours=1))
+    exploration.on_pass(eng, _at(eng, pb, CLOSE + pd.Timedelta(minutes=30)))
+    third = [r for r in _decisions(tmp_path) if not str(r["candidate_id"]).startswith("f-")][-1]
+    assert third["gate"] == rl_serve.STALE and third["gap_r"] is None
+
+
+def test_gap_fill_fingerprint_reads_the_arm_closed_exit_index(tmp_path):
+    """TS Low: the fingerprint is a range read of exploration_trades(arm_id, closed, exit_ns) (aux migration 52)."""
+    db = _db(tmp_path)
+    sql, params = G.fingerprint_sql(["L1RL"])
+    with db.connection() as conn:
+        plan = " | ".join(str(r[-1]) for r in conn.execute(f"EXPLAIN QUERY PLAN {sql}", params))
+    assert "exploration_trades_arm_closed" in plan and "SCAN exploration_trades" not in plan, plan
+
+
+# ---------------------------------------------------------------------------------------------- quant P2, (a)
+def test_update_and_engine_gap_agree_on_an_overnight_fill_without_booked_swap(tmp_path):
+    """Quant P2: an RL fill held over a server midnight whose swap the deals did not book is imputed from the swap
+    spec. The engine's gap and the update's production `LedgerGap` (built by `rl_update.ledger_gap_for` from the
+    account's state dir, server clock and swap prior, as the engine's `_swap_spec` is) agree; without the spec the
+    update would read that fill unreadable where the engine did not."""
+    from goldbot.research import rl_update as U
+    post = _post(take=False)
+    eng, pb = _engine(tmp_path, [_rl()], post=post)
+    db = eng.exploration.db
+    exit_at = post.as_of_utc - pd.Timedelta(hours=17)                 # 01:00 UTC: the hold spans the server midnight
+    at = exit_at - pd.Timedelta(hours=6)
+    _decided(db, "f-night", f=1.0, p_take=1.0, at=at)
+    _fill(db, "f-night", net_r=0.4, exit_utc=exit_at, swap=None, hold=pd.Timedelta(hours=6))
+    _target(db, "f-night", net_r=0.0, at=at, written=post.as_of_utc)
+    _mark(db, post.as_of_utc)
+    cfg = eng.cfg
+    assert G.engine_swap_spec(cfg.state_dir, cfg.account_id, cfg.server_tz, cfg.swap_prior) == rl_serve._swap_spec(eng)
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    [row] = [r for r in _decisions(tmp_path) if r["candidate_id"] != "f-night"]
+    assert row["gate"] is None and row["gap_r"] is not None
+    ledger = U.ledger_gap_for(db, state_dir=cfg.state_dir, account_id=cfg.account_id, server_tz=cfg.server_tz,
+                              prior=cfg.swap_prior)
+    assert ledger.gap("icm", BASE, post.as_of_utc) == pytest.approx(row["gap_r"])
+    with pytest.raises(G.GapUnreadable, match="swap_missing"):
+        U.LedgerGap(db).gap("icm", BASE, post.as_of_utc)
+
+
+def test_rl_kill_row_with_an_unreadable_gap_is_recorded_stale(tmp_path):
+    """Quant allowance (a): a kill-latched decision whose gap cannot be read has no p_TS, so its row is recorded
+    rl_gate:stale (p_TS skip 1, excluded from d_i by E3); the refusal is still the kill."""
+    eng, pb, db = _engine_with_fill(tmp_path, fill_net=40.0)                # an unreconciled fill: gap unreadable
+    P.latch_kill(db, "icm-probe", "A", "KR2", "test", now=CLOSE)
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    assert not _rl_sent(eng) and _refused(eng, RL) == [rl_serve.KILLED]
+    [row] = [r for r in _decisions(tmp_path) if r["candidate_id"] != "f-old"]
+    assert row["gate"] == rl_serve.STALE and row["p_ts_skip"] == 1.0 and row["gap_r"] is None

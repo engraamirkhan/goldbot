@@ -168,6 +168,16 @@ class LedgerGap:
                                server_tz=self.server_tz).gap_r
 
 
+def ledger_gap_for(db: Database, *, state_dir: Any, account_id: str, server_tz: str | None, prior: Any) -> LedgerGap:
+    """The production `LedgerGap` constructor (quant P2; R201 Phase B condition): the swap spec the engine of
+    `account_id` reads (`rl_gap.engine_swap_spec`: its cost table on its server clock, else the prior; the same value
+    as `rl_serve._swap_spec(eng)`) and that server clock, so the update reads an overnight fill as the engine does.
+    The production RlInputs builds its gap with this, from the broker's serving account."""
+    from goldbot.research import rl_gap
+    return LedgerGap(db, swap_spec=rl_gap.engine_swap_spec(state_dir, account_id, server_tz, prior),
+                     server_tz=server_tz)
+
+
 class _Policy(Protocol):
     @property
     def variant(self) -> str: ...
@@ -433,19 +443,20 @@ def _shadow(db: Database, *, broker: str, variant: P.Variant, accounts: Sequence
 
 # ------------------------------------------------------------------------------------------- pre-serve check
 def _take_share(db: Database, post: P.Posterior, *, broker: str, accounts: Sequence[str], cutoff_ns: int,
-                inputs: RlInputs) -> float:
-    """p_TS take share of `post` on the broker's candidates of the last PRESERVE_WINDOW (one per event; a candidate
-    without a vector counts as a skip)."""
+                inputs: RlInputs) -> float | None:
+    """p_TS take share of `post` on the broker's candidates of the last PRESERVE_WINDOW, one per event, over the
+    candidates that have a p_TS (quant P1, consistent with E3): a vector, a readable gap and a finite draw, in the
+    numerator and the denominator. None (undefined: the pre-serve check fails) when no candidate has one."""
     rows = _candidates(db, broker, accounts, cutoff_ns - int(PRESERVE_WINDOW.value), cutoff_ns)
     seen: dict[str, dict[str, Any]] = {}
     for r in rows:
         if r["arm_id"] in ARMS[broker]:
             seen.setdefault(event_key(broker, r["arm_id"], _ts(r["decision_ns"]), r["side"]), r)
     if not seen:
-        return 0.0
+        return None
     ctx = inputs.contexts(db, broker, [r["candidate_id"] for r in seen.values()])
     gaps: dict[tuple[str, int], float | None] = {}
-    share = 0.0
+    share, n = 0.0, 0
     for r in seen.values():
         c = ctx.get(r["candidate_id"])
         x = None if c is None else _x(post.columns, r["arm_id"], r["side"], c.pcs)
@@ -453,10 +464,13 @@ def _take_share(db: Database, post: P.Posterior, *, broker: str, accounts: Seque
             continue
         gap = _gap_of(inputs, broker, r["arm_id"], post.as_of_utc, gaps)
         if gap is None:
-            continue                         # an unreadable gap: the engine would be stale there, a skip
+            continue                         # an unreadable gap: the engine would be stale there, no p_TS
         o = P.thompson(post, x, c.cost_r, gap, post.variant_id, r["candidate_id"])
+        if o.gate == P.NONFINITE:
+            continue                         # no p_TS either
         share += 1.0 - o.p_ts[0]
-    return share / len(seen)
+        n += 1
+    return share / n if n else None
 
 
 def _gap_of(inputs: RlInputs, broker: str, arm: str, as_of: pd.Timestamp,
@@ -474,7 +488,7 @@ def _gap_of(inputs: RlInputs, broker: str, arm: str, as_of: pd.Timestamp,
     return memo[key]
 
 
-def preserve_problems(post: P.Posterior, again: P.Posterior | None, *, account_id: str, take_share: float,
+def preserve_problems(post: P.Posterior, again: P.Posterior | None, *, account_id: str, take_share: float | None,
                       parity_ok: bool) -> list[str]:
     """The pre-serve check's failures (card section 7); empty: the posterior may serve."""
     out = []
@@ -486,7 +500,9 @@ def preserve_problems(post: P.Posterior, again: P.Posterior | None, *, account_i
         out.append("account_or_sha_mismatch")
     if not parity_ok:
         out.append("parity")
-    if take_share > PRESERVE_TAKE_MAX:
+    if take_share is None:
+        out.append("take_share:undefined")        # quant P1: no candidate with a p_TS, so the share is unknown
+    elif take_share > PRESERVE_TAKE_MAX:
         out.append(f"take_share:{take_share:.3f}")
     return out
 
