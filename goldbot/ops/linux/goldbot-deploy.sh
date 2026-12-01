@@ -233,10 +233,10 @@ bridge_start_check() {  # MT5 box, in the checkout: the target's own start check
 }
 
 checkout_only() {  # MT5 box, no bridge file changed: move the checkout, restart nothing, once the start check says ok.
-  # Exits on ok (deployed), on a problem or a timeout (old checkout back, refused) and when the old checkout cannot be
-  # put back (failed). Returns when the check could not run, with the old checkout back, so the full deploy runs
-  # instead (with its own rollback). Diffing against the checkout rather than the bridge's running commit is exact:
-  # every checkout move without a bridge restart changed no bridge file, so a running bridge's files always equal
+  # Exits on ok (deployed), on a problem, a timeout or a check that could not run (old checkout back, refused) and
+  # when the old checkout cannot be put back (failed). Returns, with the old checkout back so the full deploy runs
+  # (with its own rollback), only when the target's checkout failed or for ADR 0117's exceptions. Diffing against the
+  # checkout rather than the bridge's running commit is exact: every checkout move without a bridge restart changed no bridge file, so a running bridge's files always equal
   # the checkout's (ADR 0094; the root-run probe returns one token, never the /health body with the commit).
   local out rc=0
   if ! g checkout -q --detach "$TARGET"; then
@@ -258,8 +258,18 @@ checkout_only() {  # MT5 box, no bridge file changed: move the checkout, restart
       restore_checkout "the target's start check timed out after $START_CHECK_S s"
       refuse "no bridge file changed, but the target's start check timed out after $START_CHECK_S s; previous checkout kept, nothing restarted" ;;
   esac
+  # ADR 0117 (amends 0094; trading-safety ruling 2026-12-01): a check that could not run (a crash, no temp dir, no
+  # enabled bridge) refuses: an unchecked target never reaches a bridge restart. Only these fall through to the full
+  # deploy (its own rollback, and the market-hours hold in main): a rollback (recovery), a target that changes the
+  # dependencies (the running venv cannot judge it) and a target with no start check at all.
   restore_checkout "the target's start check could not run (exit $rc)"
-  FULL_NOTE="start check could not run (exit $rc), full deploy; "
+  local why=""
+  if [ "$MODE" = rollback ]; then why="a rollback"
+  elif ! g diff --quiet "$CUR" "$TARGET" -- pyproject.toml uv.lock; then why="the target changes dependencies"
+  elif ! g cat-file -e "$TARGET:goldbot/ops/bridge_files.py" 2> /dev/null; then why="the target has no start check"
+  fi
+  [ -n "$why" ] || refuse "no bridge file changed, but the target's start check could not run (exit $rc${out:+: $out}); previous checkout kept, nothing restarted"
+  FULL_NOTE="start check could not run (exit $rc), full deploy: $why; "
   return 1
 }
 

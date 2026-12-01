@@ -1557,14 +1557,67 @@ def test_a_checkout_that_cannot_be_restored_is_recorded_failed_never_kept(tmp_pa
     assert "kept" not in rec["detail"] and box.actions() == []
 
 
-def test_a_start_check_that_cannot_run_falls_back_to_the_full_deploy(tmp_path):
-    box = _mt5_box(tmp_path, answer_after=1, running="c2")         # Saturday: restarts allowed
+@pytest.mark.parametrize("case", ["target_crash", "no_temp_dir", "no_enabled_bridge"])
+def test_a_start_check_that_cannot_run_restores_the_checkout_and_refuses(tmp_path, case):
+    """ADR 0117 (amends 0094), trading-safety ruling 2026-12-01: an unchecked target never reaches a bridge restart. Any
+    start-check exit but 0, 3 and a timeout (a crash, no temp dir, no enabled bridge) restores and refuses."""
+    box = _mt5_box(tmp_path, answer_after=1, running="c2")         # Saturday: a full deploy would be allowed
     c3 = _ahead(box, {"docs/x.md": "doc\n"}, "docs")
-    (tmp_path / "start_check_rc").write_text("1")                             # e.g. no such module on an old target
+    if case == "target_crash":
+        (tmp_path / "start_check_rc").write_text("1")
+    elif case == "no_temp_dir":
+        shutil.rmtree(tmp_path / "tmp")                                       # check_dir_make fails: exit 4
+    else:
+        (tmp_path / "units.json").write_text(json.dumps({"units": {
+            "goldbot-bridge@icm-probe.service": {"enabled": False, "active": False}}}))
+    p = box.run(c3)
+    assert p.returncode == 1, (p.stdout + p.stderr, box.records(), box.actions())
+    rec = box.records()[-1]
+    assert rec["result"] == "refused", rec
+    assert "no bridge file changed, but the target's start check could not run (exit " in rec["detail"], rec
+    assert "previous checkout kept, nothing restarted" in rec["detail"], rec
+    assert box.head() == box.c2 and box.actions() == []
+    if case == "no_enabled_bridge":
+        assert "(exit 4: no enabled bridge)" in rec["detail"], rec
+
+
+@pytest.mark.parametrize("case", ["dependencies", "no_start_check"])
+def test_a_start_check_that_cannot_run_falls_through_only_for_the_ruled_exceptions(tmp_path, case):
+    """The exceptions that restore and run the full deploy (with its own rollback), FULL_NOTE naming the case: the
+    target changes dependencies (an old venv cannot import it), or has no start check at all."""
+    box = _mt5_box(tmp_path, answer_after=1, running="c2")         # Saturday: restarts allowed
+    if case == "dependencies":
+        c3 = _ahead(box, {"pyproject.toml": "[project]\nname = 'x'\n"}, "deps")
+        (tmp_path / "start_check_rc").write_text("1")
+        why = "the target changes dependencies"
+    else:
+        _git(box.origin, "rm", "-q", "goldbot/ops/bridge_files.py")
+        _git(box.origin, "commit", "-q", "-m", "no start check")
+        c3 = _git(box.origin, "rev-parse", "HEAD")
+        why = "the target has no start check"
     p = box.run(c3)
     assert p.returncode == 0, (p.stdout + p.stderr, box.records(), box.actions())
     assert box.head() == c3 and any(a.startswith("restart goldbot-bridge@icm-probe") for a in box.actions())
-    assert "start check could not run" in box.records()[-1]["detail"]
+    detail = box.records()[-1]["detail"]
+    assert "start check could not run (exit " in detail and why in detail, detail
+
+
+def test_a_falling_through_deploy_is_still_held_in_market_hours(tmp_path):
+    box = _mt5_box(tmp_path, answer_after=1, at=WEDNESDAY_NOON, running="c2")
+    c3 = _ahead(box, {"pyproject.toml": "[project]\nname = 'x'\n"}, "deps")
+    (tmp_path / "start_check_rc").write_text("1")
+    p = box.run(c3)
+    assert p.returncode == 75, p.stdout + p.stderr
+    rec = box.records()[-1]
+    assert rec["result"] == "refused" and "market hours" in rec["detail"] and "dependencies" in rec["detail"], rec
+    assert box.head() == box.c2 and box.actions() == []
+
+
+def test_the_rollback_exception_is_kept_in_checkout_only():
+    """MODE=rollback never reaches checkout_only today (main runs it for MODE=deploy only); the rule keeps the
+    exception there too, so a later caller cannot turn a rollback (recovery) into a refusal."""
+    body = SCRIPT.read_text().split("\ncheckout_only() {", 1)[1].split("\n}\n", 1)[0]
+    assert '[ "$MODE" = rollback ]' in body and "a rollback" in body
 
 
 def test_a_bridge_change_in_market_hours_is_refused_unless_now(tmp_path):

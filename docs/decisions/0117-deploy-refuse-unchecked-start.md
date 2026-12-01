@@ -1,0 +1,36 @@
+# 0117: goldbot-deploy refuses an MT5 target whose start check could not run (amends ADR 0094)
+
+Status: accepted (sre, trading-safety, 2026-12-01)
+
+## Context
+ADR 0094 lets a forward MT5 deploy that changes no bridge file move the checkout without restarting the bridges,
+once the target's own start check (`goldbot.ops.bridge_files check`, as the service user) says ok. A problem (exit 3)
+or a timeout (124, or 137 once `timeout -k` had to KILL it) restores the old checkout and refuses. Any other exit
+("could not run": a crash of the target, no temporary directory, no enabled bridge) fell through to the full deploy,
+which stops and restarts every bridge onto the target. So the one case where nothing had checked the target was the
+one that reached a bridge restart (security review I3/L1 of PR #590). A bridge that does not come back costs the
+engine its broker, and exits only run while it does.
+
+## Decision
+In `checkout_only` (goldbot/ops/linux/goldbot-deploy.sh):
+- exit 0: checkout only, as before;
+- exit 3 or a timeout (124/137): restore the old checkout and refuse, as before;
+- any other exit, including 4 from the temporary directory and "no enabled bridge": restore the old checkout and
+  refuse with `no bridge file changed, but the target's start check could not run (exit <rc>[: <detail>]); previous
+  checkout kept, nothing restarted`.
+
+Only three cases restore and then fall through to the full deploy (its own rollback; FULL_NOTE names the case):
+1. `MODE=rollback` (recovery is never held back; main runs `checkout_only` for forward deploys only, the exception
+   is kept for any later caller);
+2. the target changes dependencies (`pyproject.toml` or `uv.lock` differ): the running environment cannot judge it;
+3. the target has no start check (`goldbot/ops/bridge_files.py` absent at the target).
+
+The market-hours hold of ADR 0094 applies to every fall-through.
+
+## Consequences
+- An unchecked target never reaches a bridge restart, except for the three cases above, which keep the full deploy's
+  rollback.
+- A fault on the host (a full or read-only /tmp, no enabled bridge, a broken Wine Python) now blocks forward deploys
+  until it is fixed; the refusal names the exit and the detail. Rollbacks and dependency changes still land.
+- Tests: tests/test_goldbot_deploy_sh.py (`cannot_run_restores_the_checkout_and_refuses`, `ruled_exceptions`,
+  `held_in_market_hours`, `rollback_exception`); exits 0, 3 and 124/137 keep their tests.
