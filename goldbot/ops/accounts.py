@@ -48,6 +48,7 @@ from goldbot.base import FrozenRecord, Record, write_private
 from goldbot.config import ROOT, safe_load_cached
 from goldbot.data.calendar import PauseWindow, WeekendWindow
 from goldbot.data.timeutil import server_zone
+from goldbot.research.rl_update import ARMS as RL_ARMS
 from goldbot.risk.limits_profile import RiskOverrides
 from goldbot.risk.pilot import PILOT_MAX_DAILY_LOSS, PilotRules
 
@@ -323,6 +324,17 @@ UNLIMITED_ORDER_TIMEOUT_S = 15.0
 # rl-v1 card section 4 (frozen): "Each account serves exactly one variant and no two accounts serve the same one:
 # icm-probe A, icm-demo B, vantage-demo C" (trading-safety L1: any other pairing is refused at load)
 RL_VARIANT_ACCOUNT: dict[str, str] = {"A": "icm-probe", "B": "icm-demo", "C": "vantage-demo"}
+# prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md section 3 (trading-safety R3), frozen in code: the only ids
+# one config may register on more than one exploration account outside the cohort pair below: the rl-v1 `<ARM>RL` row
+# and its replay-only control, on variant accounts (demo, probe_only) only (`shared_arm_problems`). The spec side of the
+# rule (`rl_policy: true`, or a replay_only control named in such a row's learning.control) is
+# `engine.exploration.config_for`'s, at engine start
+SHARED_RL_ARMS: frozenset[str] = frozenset({"RBR15RL", "RBRC15"})
+# prereg-amendment-2026-12-01-vantage-learning-cohort.md section 5 (trading-safety V2, quant C3), frozen in code: the
+# one pair of accounts whose cohorts may both name an id, and the ids they may share (rl-v1 card section 11's vantage
+# arms, `rl_update.ARMS["vantage"]`); both accounts demo and probe_only, on two brokers (`cohort_shared`)
+COHORT_SHARED: dict[frozenset[str], frozenset[str]] = {
+    frozenset({"icm-probe", "vantage-demo"}): frozenset(RL_ARMS["vantage"])}
 
 
 class RlPolicy(FrozenRecord):
@@ -652,13 +664,20 @@ class Account(Record):
         """ADR 0095 (amendment 2026-11-24: "real demo orders ... on icm-probe only, 0.01 lot, as a capped learning
         cohort"): a cohort lives only inside an enabled exploration block (itself demo probe_only, `_exploration_fenced`),
         and each of its arms is registered here at the minimum lot (no growth sizing, adds or unit lots), is no control
-        (no control_share) and loses at most the cohort's per-arm cap in one trade (max_loss <= arm_loss_cap_gbp)."""
+        (no control_share) and loses at most the cohort's per-arm cap in one trade (max_loss <= arm_loss_cap_gbp). A
+        cohort on an account whose broker is not icm refuses demo_unlimited (prereg-amendment-2026-12-01-vantage-
+        learning-cohort.md rule 3: an unlimited account lifts the cohort's caps)."""
         co = self.exploration.cohort
         if co is None:
             return self
         if not (self.exploration.enabled and self.mode == "demo" and self.probe_only):
             raise ValueError(f"{self.account_id}: a learning cohort needs exploration enabled on a demo probe_only "
                              "account (ADR 0095)")
+        if self.demo_unlimited and self.broker != "icm":
+            # prereg-amendment-2026-12-01-vantage-learning-cohort.md rule 3: "demo_unlimited stays false on vantage-demo
+            # while it names a cohort" (ADR 0097 lifts the cohort's caps on an unlimited account)
+            raise ValueError(f"{self.account_id}: a learning cohort on a {self.broker} account needs demo_unlimited "
+                             "false (its caps would be lifted; vantage-learning-cohort amendment rule 3)")
         for arm_id in co.arms:
             reg = self.exploration.arms.get(arm_id)
             if reg is None:
@@ -1029,6 +1048,8 @@ def load_accounts(path: Path | None = None, *, logins: bool = True) -> dict[str,
         raise ValueError(f"config/accounts.yaml: {clash}")
     if clash := cohort_clashes(out.values()):
         raise ValueError(f"config/accounts.yaml: {clash}")
+    if shared := shared_arm_problems(out.values()):
+        raise ValueError("config/accounts.yaml: " + "; ".join(shared))
     hosts =[a for a in out.values() if a.enabled and a.shadow_host]
     if len(hosts) > 1:      # ADR 0037 amendment 4: one shadow book, one host; two would trade it twice
         raise ValueError(f"{len(hosts)} enabled accounts are the shadow host in config/accounts.yaml: exactly one may "
@@ -1092,9 +1113,21 @@ def magic_clashes(accounts: Iterable[Account]) -> str | None:
     return None
 
 
+def cohort_shared(a: Account, b: Account, arm_id: str) -> bool:
+    """Whether `arm_id` may be named by both accounts' cohorts (prereg-amendment-2026-12-01-vantage-learning-cohort.md
+    section 5, trading-safety V2): the pair is COHORT_SHARED's, on two brokers, the id is in its frozen set, both
+    cohorts name it and both accounts are demo and probe_only. Each account's orders are then bound by its own
+    cohort's caps."""
+    allowed = COHORT_SHARED.get(frozenset({a.account_id, b.account_id}), frozenset())
+    return (arm_id in allowed and a.broker != b.broker
+            and all(x.exploration.cohort is not None and arm_id in x.exploration.cohort.arms
+                    and x.mode == "demo" and x.probe_only for x in (a, b)))
+
+
 def cohort_clashes(accounts: Iterable[Account]) -> str | None:
     """ADR 0095 ("real demo orders again on icm-probe only"): why a learning cohort's orders could leave its account,
-    None when they cannot: a cohort arm registered on any other account, or named by two accounts' cohorts."""
+    None when they cannot: a cohort arm registered on any other account, or named by two accounts' cohorts, except an
+    id `cohort_shared` allows (the frozen icm-probe / vantage-demo pair, each bound by its own cohort)."""
     accs = list(accounts)
     for a in accs:
         co = a.exploration.cohort
@@ -1103,9 +1136,38 @@ def cohort_clashes(accounts: Iterable[Account]) -> str | None:
         for b in accs:
             if b.account_id == a.account_id:
                 continue
-            if both := sorted(set(co.arms) & set(b.exploration.arms)):
+            if both := sorted(x for x in set(co.arms) & set(b.exploration.arms) if not cohort_shared(a, b, x)):
                 return f"cohort arms {both} of {a.account_id} are also registered on {b.account_id} (ADR 0095)"
     return None
+
+
+def shared_arm_problems(accounts: Iterable[Account]) -> list[str]:
+    """prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md section 3 (trading-safety R3): "One arm id may be
+    registered on more than one enabled exploration account only if" it is an rl-v1 row or its replay-only control
+    (SHARED_RL_ARMS) and every account holding it is a variant account (`RL_VARIANT_ACCOUNT`), demo and probe_only; or
+    every pair of its holders is one `cohort_shared` allows (two brokers, so at most one account per broker). Every
+    account with exploration enabled is judged, switched on or not (switching an account on runs no other load check).
+    One problem per refused id, sorted; `load_accounts` raises them, so a config edit fails in CI before a host reads
+    it."""
+    holders: dict[str, list[Account]] = {}
+    for a in accounts:
+        if a.exploration.enabled:
+            for arm_id in a.exploration.arms:
+                holders.setdefault(arm_id, []).append(a)
+    out: list[str] = []
+    variant_accounts = set(RL_VARIANT_ACCOUNT.values())
+    for arm_id, held in sorted(holders.items()):
+        if len(held) < 2:
+            continue
+        rl_ok = arm_id in SHARED_RL_ARMS and all(
+            a.account_id in variant_accounts and a.mode == "demo" and a.probe_only for a in held)
+        cohort_ok = all(cohort_shared(a, b, arm_id) for i, a in enumerate(held) for b in held[i + 1:])
+        if not (rl_ok or cohort_ok):
+            out.append(f"arm {arm_id} is registered on {', '.join(sorted(a.account_id for a in held))}: one id runs on "
+                       "one account unless it is an rl-v1 row or its replay-only control on variant accounts, or a "
+                       "cohort arm of the frozen icm-probe / vantage-demo pair (ADR 0043 amendment 2026-10-26, "
+                       "prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md)")
+    return out
 
 
 def pooled_brokers(accounts: Iterable[Account]) -> list[str]:

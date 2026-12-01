@@ -351,3 +351,108 @@ def test_rl_variant_unique_per_account():
     acc_mod.rl_variants_unique([a, b.model_copy(update={"rl_policy": None})])
     # and load_accounts calls it: the repo's file serves no variant twice
     acc_mod.rl_variants_unique(acc_mod.load_accounts(logins=False).values())
+
+
+# ------------------------------------------------------- rl-v1 account amendments 2026-12-01 (trading-safety R3, V1, V2)
+VANTAGE_SEVEN = ("RBR15", "Z3D", "Z5P", "Z9D", "Z10D", "S1A", "S1B")
+
+
+def _cohort(*arms: str) -> acc_mod.LearningCohort:
+    return acc_mod.LearningCohort(prereg="docs/research/prereg-amendment-2026-12-01-vantage-learning-cohort.md",
+                                  arms=arms, since="2026-12-02", until="2027-01-15", arm_loss_cap_gbp=15.0,
+                                  week_loss_cap_gbp=30.0, max_per_day=12, max_per_hour=3)
+
+
+def explorer(account_id: str, broker: str, arms: tuple[str, ...], *, cohort: acc_mod.LearningCohort | None = None,
+             exploring: bool = True, **kw: Any) -> acc_mod.Account:
+    """A demo probe_only account registering `arms` (exploration on unless `exploring` is False)."""
+    ex = acc_mod.Exploration(enabled=True, pot_budgets=False, cohort=cohort,
+                             arms={i: acc_mod.ExplorationArm(style="intraday", max_loss=15.0) for i in arms},
+                             pots={"intraday": acc_mod.ExplorationPot(max_open=4)})
+    base: dict[str, Any] = dict(broker=broker, server="s", login=None, terminal_path="t", server_tz="UTC",
+                                symbol="XAUUSD", magic_base=1, enabled=True, mode="demo", probe_only=True,
+                                daily_loss_limit_abs=200.0)
+    acc = acc_mod.Account(account_id=account_id, exploration=ex, **(base | kw))
+    return acc if exploring else acc.model_copy(update={"exploration": ex.model_copy(update={"enabled": False})})
+
+
+def _variants(arms: tuple[str, ...]) -> list[acc_mod.Account]:
+    return [explorer("icm-probe", "icm", arms), explorer("icm-demo", "icm", arms),
+            explorer("vantage-demo", "vantage", arms)]
+
+
+def test_a_shared_arm_is_refused_at_load_unless_an_rl_row_or_its_replay_only_control_on_variant_accounts(monkeypatch):
+    """prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md section 3 (trading-safety R3): an id on two or more
+    accounts with exploration enabled, switched on or not, passes only if it is in SHARED_RL_ARMS on variant accounts
+    (demo, probe_only), or the cohort rule allows the pair. Load refuses anything else, so a config edit fails in CI."""
+    assert acc_mod.SHARED_RL_ARMS == frozenset({"RBR15RL", "RBRC15"})
+    assert acc_mod.shared_arm_problems(_variants(("RBR15RL", "RBRC15"))) == []
+    fourth = explorer("icm-x", "icm", ("RBR15RL",))
+    assert "icm-x" in acc_mod.shared_arm_problems([*_variants(("RBR15RL",)), fourth])[0]
+    assert "Z1P" in acc_mod.shared_arm_problems([explorer("icm-probe", "icm", ("Z1P",)),
+                                                 explorer("icm-demo", "icm", ("Z1P",))])[0]
+    off_probe = explorer("icm-demo", "icm", ("RBR15RL",)).model_copy(update={"probe_only": False})
+    assert acc_mod.shared_arm_problems([explorer("icm-probe", "icm", ("RBR15RL",)), off_probe])
+    # switched off still counts (the account can be switched on without another load check); exploration off does not
+    parked = explorer("icm-demo", "icm", ("Z1P",), enabled=False)
+    assert acc_mod.shared_arm_problems([explorer("icm-probe", "icm", ("Z1P",)), parked])
+    assert acc_mod.shared_arm_problems([explorer("icm-probe", "icm", ("Z1P",)),
+                                        explorer("icm-demo", "icm", ("Z1P",), exploring=False)]) == []
+    # the shipped file passes, and load_accounts raises what the validator finds
+    assert acc_mod.shared_arm_problems(acc_mod.load_accounts(logins=False).values()) == []
+    monkeypatch.setattr(acc_mod, "shared_arm_problems", lambda accs: ["arm X on a and b"])
+    with pytest.raises(ValueError, match="arm X on a and b"):
+        acc_mod.load_accounts(logins=False)
+
+
+def test_a_cohort_id_on_two_accounts_passes_only_for_the_frozen_icm_probe_vantage_demo_pair():
+    """prereg-amendment-2026-12-01-vantage-learning-cohort.md section 5 (trading-safety V2, quant C3): `cohort_clashes`
+    allows an id named in two accounts' cohorts only for COHORT_SHARED, the rl-v1 vantage arms on {icm-probe,
+    vantage-demo}, both demo and probe_only; every other registration of a cohort arm on a second account is refused,
+    and shared_arm_problems accepts those ids through it."""
+    from goldbot.research.rl_update import ARMS
+    assert acc_mod.COHORT_SHARED == {frozenset({"icm-probe", "vantage-demo"}): frozenset(ARMS["vantage"])}
+    assert set(VANTAGE_SEVEN) == set(ARMS["vantage"])
+    probe = explorer("icm-probe", "icm", (*VANTAGE_SEVEN, "Z1P"), cohort=_cohort(*VANTAGE_SEVEN, "Z1P"))
+    vantage = explorer("vantage-demo", "vantage", VANTAGE_SEVEN, cohort=_cohort(*VANTAGE_SEVEN))
+    assert acc_mod.cohort_clashes([probe, vantage]) is None
+    assert acc_mod.shared_arm_problems([probe, vantage]) == []
+    bare = explorer("vantage-demo", "vantage", ("RBR15",))                    # registered, not in its own cohort
+    assert acc_mod.cohort_clashes([probe, bare]) is not None
+    assert acc_mod.shared_arm_problems([probe, bare])
+    z1p = explorer("vantage-demo", "vantage", ("Z1P",), cohort=_cohort("Z1P"))   # outside the frozen seven
+    assert acc_mod.cohort_clashes([probe, z1p]) is not None
+    demo = explorer("icm-demo", "icm", ("RBR15",), cohort=_cohort("RBR15"))      # not the pair
+    assert acc_mod.cohort_clashes([probe, demo]) is not None
+    loose = vantage.model_copy(update={"probe_only": False})
+    assert acc_mod.cohort_clashes([probe, loose]) is not None
+
+
+def test_a_non_icm_cohort_refuses_demo_unlimited_at_load():
+    """prereg-amendment-2026-12-01-vantage-learning-cohort.md rule 3: on an unlimited account the cohort's caps are
+    lifted (ADR 0097), so a cohort on an account whose broker is not icm is refused at load while demo_unlimited is
+    true; icm-probe (icm, unlimited, cohort) still loads."""
+    with pytest.raises(ValueError, match="demo_unlimited"):
+        explorer("vantage-demo", "vantage", ("RBR15",), cohort=_cohort("RBR15"), demo_unlimited=True,
+                 order_timeout_s=10.0)
+    explorer("vantage-demo", "vantage", ("RBR15",), cohort=_cohort("RBR15"))
+    explorer("icm-probe", "icm", ("RBR15",), cohort=_cohort("RBR15"), demo_unlimited=True, order_timeout_s=10.0)
+
+
+def test_a_shared_rl_id_must_be_an_rl_row_or_its_replay_only_control_at_engine_start(tmp_path):
+    """trading-safety R3: `exploration.config_for` raises at engine start when a SHARED_RL_ARMS id registered on the
+    account is neither an `rl_policy: true` row nor a replay_only control named in such a row's learning.control (the
+    in-code table can never let a broker control or a plain arm onto several accounts)."""
+    from goldbot.engine import exploration
+    from goldbot.research import arms as arms_mod
+    acc = acc_mod.load_accounts(logins=False)["icm-probe"]
+    assert {"RBR15RL", "RBRC15"} <= set(acc.exploration.arms)
+    assert exploration.config_for(acc) is not None                         # the shipped spec passes
+    text = (arms_mod.REPO_ROOT / "config" / "exploration_arms.yaml").read_text()
+    row = next(line for line in text.splitlines() if line.lstrip().startswith("- { id: RBRC15,"))
+    for bad in (row.replace("control_mode: replay_only", "control_mode: broker"),
+                row.replace("role: control, control_mode: replay_only", "role: strategy")):
+        spec = tmp_path / "arms.yaml"
+        spec.write_text(text.replace(row, bad))
+        with pytest.raises(ValueError, match="RBRC15"):
+            exploration.config_for(acc, spec_path=spec)

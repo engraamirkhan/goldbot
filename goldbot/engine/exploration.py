@@ -108,7 +108,7 @@ import math
 import re
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
@@ -521,6 +521,8 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
         if bad := [i for i in lost if i in invalid or unnamed or not readable]:
             raise ValueError(f"exploration arms {bad} on {acc.account_id} have a bad row and no last good row: "
                              f"refusing to start (dropping them would close their positions as orphans)")
+    if bad_shared := shared_rl_problems(ex.arms, specs):
+        raise ValueError(f"{acc.account_id}: {'; '.join(bad_shared)}")
     arms, dropped = [], []
     for arm_id in sorted(ex.arms):
         reg = ex.arms[arm_id]
@@ -553,6 +555,27 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
                              learning_max_open=ex.learning_max_open, daily=ex.daily, cohort=ex.cohort,
                              hash_refused=tuple(i for i in hash_refused if i in running),
                              invalid=invalid, base_specs=base_specs)
+
+
+def shared_rl_problems(registered: Collection[str], specs: Mapping[str, SpecArm]) -> list[str]:
+    """prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md section 3 condition 1 (trading-safety R3): a
+    `SHARED_RL_ARMS` id (the ids `ops.accounts.shared_arm_problems` lets onto several variant accounts) registered here
+    must be an `rl_policy: true` row, or a `control_mode: replay_only` control named in such a row's
+    `learning.control`; else the in-code table would let a broker control or a plain arm run on several accounts.
+    One problem per id; `config_for` raises them at engine start. An id with no spec row is dropped by the load (it
+    can send nothing) and is not judged here."""
+    from goldbot.ops.accounts import SHARED_RL_ARMS
+    named = {str((s.learning or {}).get("control")) for s in specs.values()
+             if s.rl_policy and isinstance(s.learning, dict)}
+    out = []
+    for arm_id in sorted(set(registered) & SHARED_RL_ARMS):
+        spec = specs.get(arm_id)
+        if spec is None or spec.rl_policy:
+            continue
+        if not (spec.role == "control" and spec.control_mode == "replay_only" and arm_id in named):
+            out.append(f"shared rl-v1 id {arm_id} is neither an rl_policy row nor a replay_only control named in one's "
+                       "learning.control (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md)")
+    return out
 
 
 HASH_RULE = "arm hash mismatch"         # an ARM-SPEC row edited after it was frozen: entries refused (`_hash_checked`)
