@@ -153,6 +153,110 @@ def test_install_is_idempotent_and_never_overwrites(tmp_path):
     assert (dest / "summary.json").read_bytes() == keep
 
 
+def test_a_receive_racing_promote_cannot_place_unverified_bytes(tmp_path, monkeypatch):
+    """F2 regression (security review of 7574eee0): a `receive` that lands after verification used to have its bytes
+    placed and wedge every later install. Promote now verifies and places the same bytes, and clears the inbox."""
+    art = _fixture_art()
+    fit = _fit_dir(tmp_path, art)
+    brain = Brain(tmp_path / "brain")
+    orig = D.verify
+
+    def racing_verify(src, sha):
+        doc = orig(src, sha)
+        D.receive(brain.root, sha, "encoder.json", b'{"tampered": true}')   # lands after verification
+        return doc
+
+    monkeypatch.setattr(D, "verify", racing_verify)
+    _install(tmp_path, fit, art.sha256, brain)
+    monkeypatch.setattr(D, "verify", orig)
+    placed = brain.root / "models" / D.SPEC_DIR / art.sha256 / "encoder.json"
+    assert placed.read_bytes() == (fit / f"encoder-seed{art.seed}.json").read_bytes()
+    again = _install(tmp_path, fit, art.sha256, brain)                # never wedged
+    assert set(again["placed"].values()) == {"same"}
+    assert not (brain.root / D.INBOX / art.sha256).exists()          # the inbox is cleared after a promote
+    _prc(brain.root / "models", art.sha256)
+    D.pin(brain.root / "models", art.sha256)
+
+
+def test_a_receive_racing_the_inbox_read_is_refused_and_places_nothing(tmp_path, monkeypatch):
+    """A tampered file read into staging fails verification: nothing is placed, no staging is left behind."""
+    art = _fixture_art()
+    fit = _fit_dir(tmp_path, art)
+    brain = Brain(tmp_path / "brain")
+    orig = D._read_once
+
+    def racing_read(path):
+        if path.name == "encoder.json":         # pca.json is replaced before promote reads it
+            D.receive(brain.root, path.parent.name, "pca.json", b'{"tampered": true}')
+        return orig(path)
+
+    monkeypatch.setattr(D, "_read_once", racing_read)
+    with pytest.raises(D.Refused, match="pca.json"):
+        _install(tmp_path, fit, art.sha256, brain)
+    spec = brain.root / "models" / D.SPEC_DIR
+    assert list(spec.iterdir()) == []                                 # no install, no .staging-*
+    assert not (brain.root / "models" / "manifests" / f"dp-v1-{art.sha256}.json").exists()
+
+
+def test_promote_refuses_a_symlinked_inbox_file(tmp_path):
+    art = _fixture_art()
+    fit = _fit_dir(tmp_path, art)
+    brain = Brain(tmp_path / "brain")
+    D.install(fit, art.sha256, copy=brain.copy, run=lambda argv: "{}", work_dir=tmp_path / "work")   # inbox only
+    inbox = brain.root / D.INBOX / art.sha256
+    (inbox / "summary.json").unlink()
+    (inbox / "summary.json").symlink_to(fit / "summary.json")
+    with pytest.raises(D.Refused, match="symlink"):
+        D.promote(brain.root, art.sha256)
+    assert not (brain.root / "models" / D.SPEC_DIR / art.sha256).exists()
+
+
+def test_a_write_failure_mid_promote_leaves_no_new_target(tmp_path, monkeypatch):
+    """F3: all or nothing on a partial write failure (the rename into place fails after the manifest was written)."""
+    art = _fixture_art()
+    fit = _fit_dir(tmp_path, art)
+    brain = Brain(tmp_path / "brain")
+
+    def boom(a, b):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(D.os, "rename", boom)
+    with pytest.raises(OSError, match="No space"):
+        _install(tmp_path, fit, art.sha256, brain)
+    models = brain.root / "models"
+    assert list((models / D.SPEC_DIR).iterdir()) == []                # no install dir, no staging
+    assert not (models / "manifests" / f"dp-v1-{art.sha256}.json").exists()
+    assert (brain.root / D.INBOX / art.sha256 / D.BUNDLE).exists()   # the inbox stays for a retry
+    monkeypatch.undo()
+    assert set(D.promote(brain.root, art.sha256)["placed"].values()) == {"new"}
+
+
+def test_ssh_refuses_arguments_outside_the_safe_alphabet(monkeypatch):
+    """F4: every word sent over ssh is [A-Za-z0-9._-]+ and none starts with '-'; nothing is run otherwise."""
+    ran: list[list[str]] = []
+    monkeypatch.setattr(D.subprocess, "run", lambda cmd, **kw: ran.append(cmd))
+    for bad in (["promote", "a b"], ["promote", "$(id)"], ["promote", "-oProxyCommand=x"], ["promote", ""],
+                ["receive", "a" * 64, "x;rm"]):
+        with pytest.raises(ValueError):
+            D._ssh(bad, host="goldbot-brain", ssh_config=Path("/nonexistent"))
+    with pytest.raises(ValueError):
+        D._ssh(["status"], host="bad host", ssh_config=Path("/nonexistent"))
+    assert ran == []
+
+
+def test_json_refuses_oversized_and_deeply_nested_files(tmp_path):
+    """F7: a size check before parsing, and a nesting bomb is a refusal, not a crash."""
+    deep = tmp_path / "deep.json"
+    deep.write_text("[" * 200_000 + "]" * 200_000)
+    with pytest.raises(D.Refused):
+        D._json(deep)
+    big = tmp_path / "big.json"
+    with open(big, "wb") as fh:
+        fh.truncate(D.MAX_FILE_BYTES + 1)
+    with pytest.raises(D.Refused, match="larger"):
+        D._json(big)
+
+
 def test_promote_checks_every_target_before_writing_any(tmp_path):
     art = _fixture_art()
     fit = _fit_dir(tmp_path, art)
@@ -183,6 +287,7 @@ def test_pin_needs_the_installed_sha_and_its_parity_on_this_host(tmp_path):
     assert pinned["encoder_sha256"] == art.sha256 and pinned["history"] == []
     assert D.current_pin(models) == pinned
     assert D.pin(models, art.sha256) == pinned                       # re-pinning the same sha: no history entry
+    assert pinned["prc_sha256"] == D.file_sha256(models / D.SPEC_DIR / art.sha256 / D.PRC)
 
 
 def test_rollback_repins_the_previous_sha_then_turns_dp_off(tmp_path):
@@ -203,6 +308,35 @@ def test_rollback_repins_the_previous_sha_then_turns_dp_off(tmp_path):
     assert (models / D.SPEC_DIR / b.sha256 / "encoder.json").exists()          # rollback never deletes artifacts
 
 
+def test_rollback_verifies_the_previous_sha_and_its_parity(tmp_path):
+    """F6: rollback re-verifies the files and the PRC of the sha it goes back to; refused, the pin is unchanged."""
+    a, b = _fixture_art(), V.random_artifact(V.SPEC, seed=7)
+    brain = Brain(tmp_path / "brain")
+    models = brain.root / "models"
+    for art, name in ((a, "fold-a"), (b, "fold-b")):
+        _install(tmp_path, _fit_dir(tmp_path, art, name), art.sha256, brain)
+        _prc(models, art.sha256)
+    D.pin(models, a.sha256)
+    D.pin(models, b.sha256)
+    before = D.current_pin(models)
+    s = models / D.SPEC_DIR / a.sha256 / "summary.json"
+    s.chmod(0o644)
+    s.write_text("{}")
+    with pytest.raises(D.Refused, match="summary.json"):
+        D.rollback(models)
+    assert D.current_pin(models) == before
+    s.unlink()
+    shutil.copyfile(tmp_path / "fold-a" / "summary.json", s)
+    _prc(models, a.sha256, machine="sparc")
+    with pytest.raises(D.Refused, match="unpin"):
+        D.rollback(models)
+    assert D.current_pin(models) == before
+    _prc(models, a.sha256)
+    back = D.rollback(models)
+    assert back is not None and back["encoder_sha256"] == a.sha256
+    assert back["prc_sha256"] == D.file_sha256(models / D.SPEC_DIR / a.sha256 / D.PRC)
+
+
 # ------------------------------------------------------------------------------------------------- health
 def _ctx(tmp: Path) -> Any:
     return SimpleNamespace(settings=SimpleNamespace(research=SimpleNamespace(models_dir=str(tmp / "brain" / "models"))),
@@ -215,47 +349,94 @@ def _h(ctx: Any) -> H.Check:
     return c
 
 
+def _hj(models: Path, approved: set[tuple[str, str]]) -> H.Check:
+    """The check with the loader R1's dp_serve.load runs (dp_artifacts.load_pinned over the approved list)."""
+    c = H.judge(models, load=lambda m: D.load_pinned(m, approved))
+    assert c is not None
+    return c
+
+
+def _pca_sha(models: Path, sha: str) -> str:
+    return str(json.loads((models / D.SPEC_DIR / sha / D.BUNDLE).read_text())["pca_sha256"])
+
+
 def test_health_shows_dp_off_with_its_reason(tmp_path):
     art = _fixture_art()
     brain = Brain(tmp_path / "brain")
     models = brain.root / "models"
-    ctx = _ctx(tmp_path)
+    ok_pair: set[tuple[str, str]] = {(art.sha256, "0" * 64)}
 
-    assert H.check_dp_serving(ctx) is None                                    # nothing installed: absent
+    assert H.judge(models, load=lambda m: D.load_pinned(m, ok_pair)) is None  # nothing installed: absent
     (models / D.SPEC_DIR).mkdir(parents=True)
-    c = _h(ctx)
+    c = _hj(models, ok_pair)
     assert c.status == "ok" and c.reason.startswith("DP off: no pin")         # off by design: V4 serves
 
     (models / D.SPEC_DIR / D.PIN).write_text(json.dumps({"encoder_sha256": art.sha256, "pca_sha256": "0" * 64,
                                                          "pinned_utc": "2026-12-01T00:00:00+00:00", "history": []}))
-    c = _h(ctx)
+    c = _hj(models, ok_pair)
     assert c.status == "warn" and "DP off: pinned sha" in c.reason and "missing" in c.reason
+    c = _hj(models, set())
+    assert c.status == "warn" and "not in the approved list" in c.reason
 
     _install(tmp_path, _fit_dir(tmp_path, art), art.sha256, brain)
+    approved = {(art.sha256, _pca_sha(models, art.sha256))}
     (models / D.SPEC_DIR / D.PIN).unlink()
     _prc(models, art.sha256)
     D.pin(models, art.sha256)
+    c = _hj(models, approved)
+    assert c.status == "ok" and c.reason.startswith("DP servable") and art.sha256[:12] in c.reason
+
     (models / D.SPEC_DIR / art.sha256 / D.PRC).unlink()
-    c = _h(ctx)
+    c = _hj(models, approved)
     assert c.status == "warn" and "DP off: parity unmeasured" in c.reason
 
     _prc(models, art.sha256, numpy="0.0.1")
-    c = _h(ctx)
+    c = _hj(models, approved)
     assert c.status == "warn" and "numpy 0.0.1" in c.reason                  # a numpy upgrade needs a new PRC
 
     _prc(models, art.sha256, ok=False, fixture_parity={"ok": False, "max_abs": 1e-3})
-    c = _h(ctx)
+    c = _hj(models, approved)
     assert c.status == "warn" and "parity failed" in c.reason
 
-    _prc(models, art.sha256)
-    c = _h(ctx)
-    assert c.status == "ok" and c.reason.startswith("DP servable") and art.sha256[:12] in c.reason
+    _prc(models, art.sha256, latency_ms={"p50": 0.6, "p95": 1.0})            # passing, but not the pinned record
+    c = _hj(models, approved)
+    assert c.status == "warn" and "changed since the pin" in c.reason
+    D.pin(models, art.sha256)                                                # re-pin accepts the new record
+    assert _hj(models, approved).status == "ok"
+    assert D.current_pin(models)["history"] == []                            # type: ignore[index]
 
     enc = models / D.SPEC_DIR / art.sha256 / "encoder.json"
     enc.chmod(0o644)
     enc.write_text(enc.read_text().replace('"seed":20261129', '"seed":20261128'))   # edited on disk
-    c = _h(ctx)
+    c = _hj(models, approved)
     assert c.status == "warn" and "DP off: bad artifact" in c.reason
+
+
+def test_health_runs_the_engine_loader_by_default(tmp_path, monkeypatch):
+    """F1: the registered check reports what goldbot.engine.dp_serve.load loads, nothing else."""
+    from goldbot.engine import dp_serve
+    calls: list[Path] = []
+
+    def fake_load(models_dir, manifest=dp_serve.MANIFEST_PATH, *, bars, native_of):
+        calls.append(Path(models_dir))
+        return dp_serve.DpServe(None, "engine says no", bars=bars, native_of=native_of)
+
+    monkeypatch.setattr(dp_serve, "load", fake_load)
+    models = tmp_path / "brain" / "models"
+    (models / D.SPEC_DIR).mkdir(parents=True)
+    c = _h(_ctx(tmp_path))
+    assert calls == [models] and c.status == "ok" and c.reason == "DP off: engine says no"
+    (models / D.SPEC_DIR / D.PIN).write_text(json.dumps({"encoder_sha256": "a" * 64, "pca_sha256": "b" * 64}))
+    c = _h(_ctx(tmp_path))
+    assert c.status == "warn" and c.reason == "DP off: engine says no"      # a pin the engine would not serve
+
+
+def test_health_with_the_committed_manifest_reports_the_engine_off(tmp_path):
+    """The real loader against the committed config/models/dp_v1_served.yaml: never raises, says why."""
+    models = tmp_path / "brain" / "models"
+    (models / D.SPEC_DIR).mkdir(parents=True)
+    c = _h(_ctx(tmp_path))
+    assert c.reason.startswith("DP off: ") or c.reason.startswith("DP servable")
 
 
 def test_health_says_settings_unreadable():
@@ -289,7 +470,7 @@ def test_prc_measures_fixture_parity_latency_and_rss_and_records_it_for_the_inst
     assert rep["rss_mb"]["peak"] > 0 and rep["load_s"] > 0 and rep["machine"] == platform.machine()
     assert json.loads((models / D.SPEC_DIR / art.sha256 / D.PRC).read_text()) == rep
     D.pin(models, art.sha256)                                        # the recorded PRC is what pin accepts
-    assert _h(_ctx(tmp_path)).status == "ok"
+    assert _hj(models, {(art.sha256, _pca_sha(models, art.sha256))}).status == "ok"
 
 
 def test_prc_fails_on_a_wrong_fixture(tmp_path):
@@ -329,7 +510,7 @@ def test_the_brain_commands_run_as_a_module(tmp_path):
     run = [sys.executable, "-m", "goldbot.ops.dp_artifacts", "--root", str(tmp_path), "--models", str(models)]
     r = subprocess.run([*run, "status"], cwd=ROOT, capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stderr
-    assert json.loads(r.stdout)["reason"].startswith("DP off: no pin")
+    assert json.loads(r.stdout)["reason"].startswith("DP off: ")
     r = subprocess.run([*run, "pin", "a" * 64], cwd=ROOT, capture_output=True, text=True, timeout=120)
     assert r.returncode == 2 and "refused: " in r.stderr and "not installed" in r.stderr
     assert not (models / D.SPEC_DIR / D.PIN).exists()

@@ -6,6 +6,14 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
 
 ## Where things are (as of 2026-10-05)
 - Health-check registry: a check module run as `python -m goldbot.ops.<mod>` (it executes as `__main__`) and then imported again under its package name by `goldbot.ops.health` no longer dies with "slot is taken by" its own check. `registry.register_check` treats the two copies (same qualified name, exactly one in `__main__`) as one check and keeps the package copy, the one health exports; two different checks on one slot still raise. Found on the brain 2026-11-30: `python -m goldbot.ops.sr_v4_cost_inputs register-serving` crashed in its lazy `goldbot.engine` import, so the documented post-deploy step could not run (it was run through `from goldbot.ops.sr_v4_cost_inputs import main`; 16 serving + 16 baseline rows written). The scheduled cost-input job imports the package and was never affected. Tests: tests/test_check_registry_main_reimport.py.
+- dp-v1 artifacts, security review conditions on 7574eee0 (F1 health half, F2-F7):
+  - **F2:** `promote` reads each inbox file once (O_NOFOLLOW, size-capped) into a private `models/dp-v1/.staging-<rand>/`, verifies that copy and places those same bytes, re-hashes what was placed, and clears the inbox. A `receive` racing a promote can no longer place unverified bytes or wedge later installs. Regression test from the reviewer's harness.
+  - **F3:** promote is all or nothing on a write failure: the staging directory is renamed into place in one step, and only the targets this call created are removed on failure.
+  - **F4:** every ssh argument must match `[A-Za-z0-9._-]+` and must not start with `-`.
+  - **F5:** pin.json records the sha256 of the prc.json it was pinned on, and serving refuses a different one (pin again after a new PRC). The module docstring now states the same-user trust domain.
+  - **F6:** rollback re-verifies the files and the PRC of the sha it returns to.
+  - **F7:** `_json` checks the size before parsing and catches RecursionError.
+  - **F1:** the `dp_serving` health check now runs the engine's own loader, `goldbot.engine.dp_serve.load`. `dp_artifacts.load_pinned(models, approved)` is the shared chain for dp_serve to adopt: pin, approved list, installed, PRC passing with the pinned prc.json, then load_or_off. RUNBOOK updated. Tests: tests/test_dp_artifacts.py (23).
 - 2026-12-01 dp-v1 serving: `dp_serve.load` now follows the approve / pin / PRC gate (security review F1, Medium;
   TRACEABILITY R200). It serves a pair only when all three of these hold:
   - `config/models/dp_v1_served.yaml` lists it under `approved` (encoder + PCA sha pairs, reviewed in git; empty
