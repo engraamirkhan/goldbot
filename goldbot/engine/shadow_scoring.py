@@ -35,8 +35,13 @@ The plan's rule (ml-researcher W1): "Every candidate gets the scores of every fr
   trained on is not scored by that model.
 * Parity: scores use the trainer's arithmetic without pandas, `self_retrain.design_row` (signed columns, side) and
   `LogitModel.score_row`, bit for bit `design` then `LogitModel.score` (tested), so the gate decides on the tick. The
-  vector's sha256 is the nightly snapshot's (`feature_snapshots.vector_sha256`), so an engine-vs-snapshot parity read
-  is a join on `vector_sha256`.
+  vector is hashed and stored as the nightly snapshot's (`feature_snapshots.vector_sha256` / `store_vector`), so the
+  two shas are equal when both builds read the same minutes (tested). They are NOT always equal live: on the brain
+  (quant F4 on a3f568eb) 0 of 21 RBR15 engine shas matched the nightly one while ĝ matched exactly, so the two
+  differ only in columns v0 does not use, and they read different minutes (the engine's memory since its start, the
+  nightly job the store's minute versions as of each decision). The engine's vector is kept in the feature-vector
+  table through `feature_snapshots.store_vector` (content-addressed, append-only, never read by a fit), so a
+  mismatch is a query naming its columns.
 * Write-once. Rows go to `exploration_model_scores`, which is append-only. `exploration_obs` gets `meta_p`,
   `model_version` and `feature_version` only where all three are still NULL. The `meta_p` value is the arm's ACTIVE
   model's score, or the score of its newest model when none is active. Health's `model_influence` counts these rows
@@ -45,8 +50,8 @@ The plan's rule (ml-researcher W1): "Every candidate gets the scores of every fr
   into the engine.
 
 Scope: the models are gold-only (the trainer is gold-only), so non-gold arms are never queued. The scorer reads
-`self_retrain_models` and writes `exploration_model_scores` plus those three NULL columns of `exploration_obs`. It
-never reaches an order, a close, a size, a limit or the gate.
+`self_retrain_models` and writes `exploration_model_scores`, those three NULL columns of `exploration_obs` and each
+scored vector once (`feature_snapshots.store_vector`). It never reaches an order, a close, a size, a limit or the gate.
 
 The demo entry gate. Owner 2026-11-25: "everything should be live immediately", then "before deploying, the models
 should be trained"; on since 2026-11-29 (ADR 0111). It acts only when every one of these holds:
@@ -91,7 +96,7 @@ import threading
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -184,6 +189,10 @@ class ModelScoringConfig(Record):
     # accounts.yaml `deep_policy` on a demo account (dp-v1 G4, `ops.services.engine.engine_deep_policy`; off on every
     # account): the account's `<ARM>DP` arms may be served by the deep policy (goldbot/engine/exit_policy.py)
     deep_policy: bool = False
+    # accounts.yaml `rl_policy.variant` on a demo probe_only account (rl-v1 7a R1, `ops.services.engine.
+    # engine_rl_variant`; null on every account until Phase B): the variant its `<ARM>RL` arms serve
+    # (goldbot/engine/rl_serve.py). None: every RL decision is refused `rl_gate:off`
+    rl_variant: Literal["A", "B", "C"] | None = None
 
 
 @dataclass(frozen=True)
@@ -356,10 +365,11 @@ def score(models: tuple[ServedModel, ...], snap: Snapshot, side: int, decision_n
 def write(db: Database, candidate_id: str, decision_ns: int, snap: Snapshot, scored: list[Scored]) -> None:
     """The scores (append-only rows) and the candidate's primary score, model and feature version, written once: never
     over a value already recorded (nothing when no score is primary: a bound arm with no sr-v4 score)."""
-    from goldbot.research.feature_snapshots import vector_sha256
-    vsha, at = vector_sha256(snap), now_ns()
+    from goldbot.research.feature_snapshots import store_vector
+    at = now_ns()
     head = next((s for s in scored if s.primary), None)
     with db.write() as conn:
+        vsha = store_vector(conn, snap)          # the vector itself, once: a parity mismatch names its columns (F4)
         conn.executemany(
             "INSERT OR IGNORE INTO exploration_model_scores (candidate_id, model_version, model_sha256, spec_version, "
             "feature_version, vector_sha256, score, is_primary, decision_ns, scored_ns) "
@@ -371,6 +381,32 @@ def write(db: Database, candidate_id: str, decision_ns: int, snap: Snapshot, sco
         conn.execute("UPDATE exploration_obs SET meta_p = ?, model_version = ?, feature_version = ? "
                      "WHERE candidate_id = ? AND meta_p IS NULL AND model_version IS NULL AND feature_version IS NULL",
                      (head.score, head.model_version, snap.feature_version, candidate_id))
+
+
+# the counts health judges as rates of the current UTC day (`Counts.today`; trading-safety C2 on d6ebf2cf: counts since
+# the engine started kept a WARN up until the next restart): the gate's decisions, the builds and the score writes
+DAILY = frozenset({"scored", "write_failed", "gate_build_dropped", "gate_build_late", "gate_fail_open", "gate_kept",
+                   "gate_refused", "gate_sampled", "gate_stale"})
+
+
+class Counts(dict[str, int]):
+    """The scorer's counts since the engine started; every increase of a DAILY count also lands in `today`, the counts
+    of the current UTC day (`day`), cleared when the day changes. Plain dict reads and `+=` writes, so no call site
+    changes; updates through `|=` (the zeroed initial counts) are not counted."""
+
+    def __init__(self, *args: Any, **kw: int) -> None:
+        super().__init__(*args, **kw)
+        self.day = ""
+        self.today: dict[str, int] = {}
+
+    def __setitem__(self, key: str, value: int) -> None:
+        old = self.get(key, 0)
+        super().__setitem__(key, value)
+        if key in DAILY and value > old:
+            day = time.strftime("%Y-%m-%d", time.gmtime(time.time()))
+            if day != self.day:
+                self.day, self.today = day, {}
+            self.today[key] = self.today.get(key, 0) + (value - old)
 
 
 class ShadowScorer:
@@ -393,8 +429,10 @@ class ShadowScorer:
         self.problems: list[str] = []
         self.loaded_at: float | None = None
         self.vectors: OrderedDict[tuple[str, int], Snapshot | None] = OrderedDict()
-        self.counts: dict[str, int] = {"submitted": 0, "scored": 0, "scores": 0, "no_model": 0, "not_scored": 0,
-                                       "failed": 0, "dropped": 0}
+        self.counts = Counts({"submitted": 0, "scored": 0, "scores": 0, "no_model": 0, "not_scored": 0,
+                              "failed": 0, "dropped": 0})
+        # a failed `write` (vector + scores in one transaction, so both are lost; quant F4.2), read by health sr_v4_gate
+        self.counts |= {"write_failed": 0}
         self.counts |= {"gate_kept": 0, "gate_refused": 0, "gate_sampled": 0, "gate_fail_open": 0}
         # the sr-v4 gate (`v4_gate`): it never fails open, every refusal it cannot decide is `gate_stale`
         self.counts |= {"gate_stale": 0}
@@ -402,6 +440,10 @@ class ShadowScorer:
         self.error_at: float | None = None
         self._dropped_logged: float = 0.0
         self.counts |= {"expired": 0, "gate_build_late": 0}
+        # a gate build refused at submit (no GATE_FRAMES frame free for it), once per key: `prewarm` keeps the signal
+        # waiting and retries on later passes (trading-safety M1 on a3f568eb, C1 on d6ebf2cf; health sr_v4_gate)
+        self.counts |= {"gate_build_dropped": 0}
+        self._refused: OrderedDict[tuple[str, int], None] = OrderedDict()   # keys counted in gate_build_dropped
         self.lock = threading.Lock()                       # guards `vectors`, `frames`, `build_frames`, `warming`
         self.warming: set[tuple[str, int]] = set()
         self.frames: dict[tuple[str, int], tuple[pd.DataFrame, int]] = {}   # key -> (frame, jobs waiting on it)
@@ -443,7 +485,7 @@ class ShadowScorer:
             if ok:
                 with self.cv:
                     self.cv.notify_all()
-        if not ok:
+        if not ok and job.candidate_id:                    # a refused build is `prewarm`'s (gate_build_dropped)
             self.counts["dropped"] += 1
             if time.monotonic() - self._dropped_logged >= DROP_LOG_EVERY_S:
                 self._dropped_logged = time.monotonic()
@@ -452,14 +494,18 @@ class ShadowScorer:
         return ok
 
     def _submit_build(self, job: Job, minutes: pd.DataFrame) -> bool:
-        """A gate's build onto its heap; one frame of GATE_FRAMES pinned (`prewarm` queues a key once)."""
+        """A gate's build onto its heap; one frame of GATE_FRAMES pinned (`prewarm` queues a key once). The last frame
+        is reserved for SR_V4_GATED pairs (trading-safety C1 on d6ebf2cf: after a restart an hour close can bring more
+        gated keys than GATE_FRAMES, and the bound pair's build was refused): a generic build takes at most
+        GATE_FRAMES - 1."""
+        first = 0 if bound(self.account_id, job.arm_id) else 1
         with self.lock:
             if job.key not in self.vectors:
-                if job.key not in self.build_frames and len(self.build_frames) >= GATE_FRAMES:
+                cap = GATE_FRAMES if first == 0 else GATE_FRAMES - 1
+                if job.key not in self.build_frames and len(self.build_frames) >= cap:
                     return False
                 self.build_frames[job.key] = minutes
         with self.cv:
-            first = 0 if bound(self.account_id, job.arm_id) else 1
             heapq.heappush(self.builds, (first, job.deadline_ns, next(self._seq), job))
             self._builds_open += 1
             self.cv.notify_all()                           # a build waits for no scoring job's deferral
@@ -497,8 +543,19 @@ class ShadowScorer:
         job = Job(candidate_id="", arm_id=arm_id, tf=tf, side=1, decision=decision, deadline_ns=int(due.value))
         if self.submit(job, minutes):
             return True
-        self._warmed(key)                                  # dropped: no wait, the gate fails open
-        return False
+        # refused (no frame free): keep waiting with the key unmarked, so a later pass retries it once a build ends;
+        # gate_waits' deadline (bar close + GATE_WAIT_S) still bounds the wait (trading-safety C1 on d6ebf2cf)
+        self._warmed(key)
+        with self.lock:
+            newly_refused = key not in self._refused
+            self._refused[key] = None
+            while len(self._refused) > VECTORS_KEPT:
+                self._refused.popitem(last=False)
+        if newly_refused:
+            self.counts["gate_build_dropped"] += 1
+            log.warning("model gate: vector build of %s %s at %s refused (%d gate frames pinned): retried on later "
+                        "passes until its deadline", arm_id, tf, decision.isoformat(), len(self.build_frames))
+        return True
 
     def drain(self, timeout: float = 30.0) -> bool:
         """Wait until every queued job of both lanes is done (tests and shutdown); False on timeout."""
@@ -649,7 +706,11 @@ class ShadowScorer:
             if skipped:
                 log.info("shadow scoring of %s: no model scored (%s)", job.candidate_id, "; ".join(skipped)[:300])
             return
-        write(self.db, job.candidate_id, decision_ns, snap, scored)
+        try:
+            write(self.db, job.candidate_id, decision_ns, snap, scored)
+        except Exception:
+            self.counts["write_failed"] += 1
+            raise                                # `_loop` logs and counts it `failed`, as every job failure
         self.counts["scored"] += 1
         self.counts["scores"] += len(scored)
 
@@ -738,7 +799,8 @@ def arm_gateable(arm: Arm) -> bool:
     spec = arm.spec
     return arm.instrument == GOLD and arm.tf not in GATE_EXCLUDED_TFS and spec.role in GATED_ROLES \
         and arm.control_share is None and spec.control_mode != "replay_only" and spec.rule != SPEC_CONTROL \
-        and arm.arm_id not in GATE_EXEMPT and not spec.deep_policy   # a DP arm's entries are the deep policy's (G5)
+        and arm.arm_id not in GATE_EXEMPT and not spec.deep_policy \
+        and not spec.rl_policy           # a DP arm's entries are the deep policy's (G5), an RL arm's rl-v1's (card 7)
 
 
 def gate_eligible_arms(accounts: Any, *, sr_v4_bound: bool = False) -> dict[str, frozenset[str]]:
@@ -1011,7 +1073,9 @@ def published(eng: Engine) -> dict[str, Any]:
         if sc is None:
             return {}
         # queued: the scoring jobs waiting, the one the worker holds through its deferral included (+1)
-        out: dict[str, Any] = {**sc.counts, "queued": sc.jobs.qsize() + (sc._held is not None),
+        # today: the DAILY counts of the current UTC day (`Counts`), the ones health sr_v4_gate judges as rates
+        out: dict[str, Any] = {**sc.counts, "today": {"day": sc.counts.day, **sc.counts.today},
+                               "queued": sc.jobs.qsize() + (sc._held is not None),
                                "gate_builds": len(sc.builds), "frames": len(sc.frames),
                                "build_frames": len(sc.build_frames), "worker_alive": sc.thread.is_alive(),
                                "models": sum(len(m) for m in sc.models.values()), "refused_models": len(sc.problems)}

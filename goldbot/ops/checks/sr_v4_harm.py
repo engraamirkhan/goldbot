@@ -13,6 +13,11 @@
                reason always reports the n_stale / n_recomputed / n_no_cost / n_no_vector / n_timeout shares.
                WARN when the watch stalls (code review M1): the oldest session day still waiting to enter is more than
                WAIT_MAX_DAYS session days old, or no day has entered WAIT_MAX_DAYS session days after v0's activation.
+               FAIL when a re-record audit row (`sr_v4_harm_supersede`) has no re-recorded row of the same key
+               (`sr_v4_harm_days_rerecorded`): the current view would hide that recorded day (quant F2.R1).
+               WARN when the current chain forks (SRE F2): a current row's t - n is not the previous current row's
+               t (0 for the first) of the same (account, arm, model), e.g. a rollback below the re-record that
+               spanned a 00:20 run entered a day from the superseded state.
                Otherwise ok, with each watch's rows, M, threshold and whether the gate is suspended.
 
 Absent until the watch has run once (its table exists). Reads aux.db read-only. No order path.
@@ -113,6 +118,37 @@ def judge(rows: list[tuple[str, str, str, str, int, float, int, float, int]], su
     return Check(name=NAME, status="ok", reason="; ".join(parts))
 
 
+def days_source(con: sqlite3.Connection) -> str:
+    """The entered days as the watch reads them: the view `sr_v4_harm_days_current` (a re-recorded day once, with its
+    new row; research/sr_v4_harm `rerecord`), or the table on an aux.db the watch has not opened since it was added."""
+    from goldbot.research import sr_v4_harm as H
+    have = con.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (H.CURRENT,)).fetchone()
+    return H.CURRENT if have else H.DAYS_TABLE
+
+
+def orphan_supersedes(con: sqlite3.Connection) -> list[tuple[str, str, str, str]]:
+    """Quant F2.R1: the (account, arm, model_version, session_day) of every audit row in `sr_v4_harm_supersede` with
+    no row of the same key in `sr_v4_harm_days_rerecorded`, the only way `sr_v4_harm_days_current` can hide a
+    recorded day. Empty before the re-record tables exist."""
+    from goldbot.research import sr_v4_harm as H
+    have = {str(r[0]) for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if not {H.SUPERSEDE, H.RERECORDED} <= have:
+        return []
+    return [(str(a), str(b), str(c), str(d)) for a, b, c, d in con.execute(
+        f"SELECT s.account, s.arm, s.model_version, s.session_day FROM {H.SUPERSEDE} s WHERE NOT EXISTS (SELECT 1 "
+        f"FROM {H.RERECORDED} x WHERE x.account = s.account AND x.arm = s.arm AND x.model_version = s.model_version "
+        "AND x.session_day = s.session_day) ORDER BY s.account, s.arm, s.model_version, s.session_day")]
+
+
+def chain_breaks(con: sqlite3.Connection, src: str) -> list[tuple[str, str, str, str, int, int, int]]:
+    """SRE F2: every current row (`src`) whose t - n is not the previous current row's t (0 for the first) of the same
+    (account, arm, model_version): (account, arm, model, session_day, t, n, previous t)."""
+    return [(str(a), str(b), str(c), str(d), int(t), int(n), int(p)) for a, b, c, d, t, n, p in con.execute(
+        "SELECT account, arm, model_version, session_day, t, n, prev FROM (SELECT account, arm, model_version, "
+        "session_day, t, n, COALESCE(LAG(t) OVER (PARTITION BY account, arm, model_version ORDER BY session_day), 0) "
+        f"AS prev FROM {src}) WHERE t - n != prev ORDER BY account, arm, model_version, session_day")]
+
+
 def waits_of(con: sqlite3.Connection, now: pd.Timestamp) -> dict[tuple[str, str, str], Wait]:
     """The watched pair's stall state at `now` (research/sr_v4_harm: v0 of (BROKER, ARM), its candidates on ACCOUNT):
     the oldest closed session day after the last entered one that holds a candidate decided at or after v0's
@@ -128,7 +164,7 @@ def waits_of(con: sqlite3.Connection, now: pd.Timestamp) -> dict[tuple[str, str,
         return {}
     version, activation_ns = str(v0[0]), int(v0[1])
     today = str(EX.session_day(now))
-    last = con.execute("SELECT MAX(session_day) FROM sr_v4_harm_days WHERE account = ? AND arm = ? AND "
+    last = con.execute(f"SELECT MAX(session_day) FROM {days_source(con)} WHERE account = ? AND arm = ? AND "
                        "model_version = ?", (H.ACCOUNT, H.ARM, version)).fetchone()[0]
     waiting = con.execute("SELECT MIN(session_day) FROM exploration_obs WHERE arm_id = ? AND account_id = ? AND "
                           "decision_ns >= ? AND session_day > ? AND session_day < ?",
@@ -148,7 +184,9 @@ def _brain(ctx: HealthContext) -> bool:
 
 @register_check("global", block=BLOCK_TAIL, pos=172, when=_brain)
 def check_sr_v4_harm(ctx: HealthContext) -> Check | None:
-    """WARN while a watch is out of its envelope, thin, mostly fail-closed or stalled (module docstring)."""
+    """FAIL on a re-record audit row without its re-recorded row; WARN on a forked chain or while a watch is out of
+    its envelope, thin,
+    mostly fail-closed or stalled (module docstring)."""
     import pandas as pd
 
     from goldbot.db.connection import db_path
@@ -159,23 +197,37 @@ def check_sr_v4_harm(ctx: HealthContext) -> Check | None:
         try:
             if con.execute("SELECT 1 FROM sqlite_master WHERE name = 'sr_v4_harm_days'").fetchone() is None:
                 return None
+            src = days_source(con)
             rows = con.execute(
                 "SELECT account, arm, model_version, session_day, t, log_m, out_of_envelope, rate20, fired FROM ("
                 "SELECT *, ROW_NUMBER() OVER (PARTITION BY account, arm, model_version ORDER BY session_day DESC) AS k "
-                "FROM sr_v4_harm_days) WHERE k = 1 ORDER BY account, arm, model_version").fetchall()
+                f"FROM {src}) WHERE k = 1 ORDER BY account, arm, model_version").fetchall()
             shr = con.execute(
                 "SELECT account, arm, model_version, SUM(n_rows), SUM(n_stale), SUM(n_recomputed), SUM(n_no_cost), "
                 "SUM(n_no_vector), SUM(n_timeout) FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY account, arm, model_version "
-                "ORDER BY session_day DESC) AS k FROM sr_v4_harm_days) WHERE k <= ? "
+                f"ORDER BY session_day DESC) AS k FROM {src}) WHERE k <= ? "
                 "GROUP BY account, arm, model_version", (SHARE_DAYS,)).fetchall()
             has_sus = con.execute("SELECT 1 FROM sqlite_master WHERE name = 'sr_v4_gate_suspended'").fetchone()
             sus = {(str(a), str(b)) for a, b in con.execute("SELECT account, arm FROM sr_v4_gate_suspended")} \
                 if has_sus else set()
             waits = waits_of(con, now)
+            orphans = orphan_supersedes(con)
+            forks = chain_breaks(con, src)
         finally:
             con.close()
     except sqlite3.Error as exc:
         return Check(name=NAME, status="warn", reason=f"can't read sr_v4_harm_days: {type(exc).__name__}")
-    return judge([(str(a), str(b), str(c), str(d), int(t), float(m), int(o), float(r), int(f))
-                  for a, b, c, d, t, m, o, r, f in rows], sus, H.FIRE_THRESHOLD, H.ENVELOPE_RATE,
-                 {(str(a), str(b), str(c)): Shares(*(int(x or 0) for x in rest)) for a, b, c, *rest in shr}, waits)
+    fork = ("harm watch chain forked (a day entered from another state than the previous current row's): " +
+            ", ".join(f"{a}/{b}/{c} {d}: t - n = {t - n} != previous t {p}" for a, b, c, d, t, n, p in forks)
+            ) if forks else None
+    if orphans:
+        return Check(name=NAME, status="fail", reason="; ".join(x for x in (
+            f"{len(orphans)} re-record audit row(s) in {H.SUPERSEDE} with no re-recorded row in {H.RERECORDED}: "
+            "the view hides these recorded days (" + ", ".join(f"{a}/{b}/{c} {d}" for a, b, c, d in orphans) + ")",
+            fork) if x))
+    res = judge([(str(a), str(b), str(c), str(d), int(t), float(m), int(o), float(r), int(f))
+                 for a, b, c, d, t, m, o, r, f in rows], sus, H.FIRE_THRESHOLD, H.ENVELOPE_RATE,
+                {(str(a), str(b), str(c)): Shares(*(int(x or 0) for x in rest)) for a, b, c, *rest in shr}, waits)
+    if fork is None:
+        return res
+    return Check(name=NAME, status="warn", reason=fork if res is None else f"{fork}; {res.reason}")

@@ -130,6 +130,7 @@ from goldbot.engine import (
     exit_policy,
     long_bars,
     order_send,
+    rl_serve,
     shadow_scoring,
     weekend_lane,
 )
@@ -255,9 +256,12 @@ class Arm(FrozenRecord):
     def _dp_first_unit_only(self) -> Arm:
         """dp-v1 section 7 Scope: "dp-v1 acts on the first unit of a new entry only ... It never touches a cap, kill
         switch, pyramid add, stop or exit": a deep_policy arm registered with pyramid adds is refused at load (G3: a
-        pyramid moves its units' stops, a second stop-mover on the ticket)."""
-        if self.spec.deep_policy and self.adds > 0:
-            raise ValueError(f"{self.arm_id}: a deep_policy arm never pyramids (dp-v1 G3: one stop-mover per ticket)")
+        pyramid moves its units' stops, a second stop-mover on the ticket). rl-v1 card 7 RL_ROW: an `<ARM>RL` row is
+        `adds: 0` the same way."""
+        if (self.spec.deep_policy or self.spec.rl_policy) and self.adds > 0:
+            kind = "deep_policy" if self.spec.deep_policy else "rl_policy"
+            raise ValueError(f"{self.arm_id}: a {kind} arm never pyramids (dp-v1 G3 / rl-v1 card 7: one stop-mover "
+                             "per ticket)")
         return self
 
     @property
@@ -346,6 +350,9 @@ class ExplorationConfig(FrozenRecord):
     daily: DailyEntries | None = None
     # ADR 0095: the account's demo learning cohort (accounts.yaml `exploration.cohort`, `exploration_cohort`); None: none
     cohort: LearningCohort | None = None
+    # rl-v1 M3 amended (trading-safety 2026-12-01): the spec rows of the base arms an `<ARM>RL` row names that are not
+    # configured on this account (`config_for`), so `exit_policy.check_families` can admit it as the sole sender
+    base_specs: dict[str, SpecArm] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _consistent(self) -> ExplorationConfig:
@@ -359,11 +366,14 @@ class ExplorationConfig(FrozenRecord):
         for style in self.pots:
             if sum(a.control_share or 0.0 for a in self.arms if a.style == style) > 1 + 1e-9:
                 raise ValueError(f"exploration controls' shares of the {style} pot exceed 1")
-        dp = {a.arm_id for a in self.arms if a.spec.deep_policy}
+        dp = {a.arm_id for a in self.arms if a.spec.deep_policy or a.spec.rl_policy}
         if self.cohort is not None and (both := sorted(dp & set(self.cohort.arms))):
-            # dp-v1 G7 (TS LOW-5): the learning loss cap is skipped for a cohort member, so a DP arm never is one
-            raise ValueError(f"deep_policy arms {both} are never learning cohort members (dp-v1 G7)")
-        exit_policy.check_families(self.arms)       # rl-v1 card 7: every DP row names its base_arm, a base row
+            # dp-v1 G7 (TS LOW-5) / rl-v1 7a R7: the learning loss cap is skipped for a cohort member, so a DP or RL arm
+            # never is one
+            raise ValueError(f"deep_policy / rl_policy arms {both} are never learning cohort members (dp-v1 G7, "
+                             "rl-v1 7a R7)")
+        exit_policy.check_families(self.arms, self.base_specs)    # rl-v1 card 7 (M3 amended for RL rows)
+        exit_policy.assert_single_mover(self.arms)  # trading-safety L2: one stop-mover per ticket, over the block
         return self
 
 
@@ -520,6 +530,10 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
             dropped.append(arm_id)
             continue
         spec = specs[arm_id]
+        if spec.rl_policy and (reg.sizing == "growth" or reg.adds):
+            # rl-v1 card 7 RL_ROW: "never in `growth_arms`", `adds: 0`; refused at load, loudly (as a DP arm with adds)
+            raise ValueError(f"{arm_id} on {acc.account_id}: an rl_policy arm is minimum-lot sizing with no pyramid "
+                             "adds (rl-v1 card 7)")
         if spec.role == "learning" and (reg.sizing == "growth" or reg.adds):
             # ADR 0061 amendment 2026-11-02: a learning arm trades the minimum lot, one unit (refused, kept configured)
             why = "pyramid adds" if reg.adds else "growth sizing"
@@ -529,12 +543,16 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
                         unit_lots=reg.unit_lots))
     running = {a.arm_id for a in arms}
     dropped += [i for i in invalid if i not in running and i not in dropped]
+    # rl-v1 M3 amended: the spec rows of RL rows' bases not configured here (judged from this account and the spec only)
+    base_specs = {a.spec.base_arm: specs[a.spec.base_arm] for a in arms
+                  if a.spec.rl_policy and a.spec.base_arm and a.spec.base_arm not in running
+                  and a.spec.base_arm in specs}
     return ExplorationConfig(enabled=True, budget_share=ex.budget_share, max_open_total=ex.max_open_total,
                              pots={k: Pot(gbp=v.gbp, max_open=v.max_open) for k, v in ex.pots.items()},
                              arms=tuple(arms), dropped=tuple(dropped), pot_budgets=ex.pot_budgets,
                              learning_max_open=ex.learning_max_open, daily=ex.daily, cohort=ex.cohort,
                              hash_refused=tuple(i for i in hash_refused if i in running),
-                             invalid=invalid)
+                             invalid=invalid, base_specs=base_specs)
 
 
 HASH_RULE = "arm hash mismatch"         # an ARM-SPEC row edited after it was frozen: entries refused (`_hash_checked`)
@@ -915,6 +933,9 @@ class Exploration:
         # rl-v1 card 7 (`exit_policy.note_decision`): each family candidate's senders' decisions, as their logged
         # propensity of sending, so a lower sender decides only after every higher one (in memory, like the queue)
         self.family_decided: dict[exit_policy.CandidateKey, dict[str, tuple[float, bool]]] = {}
+        # rl-v1 (goldbot/engine/rl_serve.py): dp-v1's served PCs for the `<ARM>RL` rows (`rl_serve.wire`, from the
+        # engine service on an account that serves a variant); None: every RL decision is `rl_gate:stale`
+        self.dp_serve: Any = None
         arm_registry.init(eng, self)
 
     @classmethod
@@ -2276,7 +2297,7 @@ def _enter(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick, limit: i
             # ADR 0101: a model-gate refusal carries the exploration sample's propensity (ADR 0098 section 3)
             mu = ps.mu if res == "sent" or ps.why == "control_thinned" or \
                 (ps.why or "").startswith((shadow_scoring.GATE_REFUSAL, exit_policy.REJECTED_REFUSAL,
-                                           *exit_policy.FAMILY_REFUSALS)) else None
+                                           rl_serve.SKIP, *exit_policy.FAMILY_REFUSALS)) else None
             candidate(eng, ex, s, now, None if res == "sent" else ps.why, ps.share.get(arm.arm_id), mu=mu)
         if res == "sent":
             sent += 1
@@ -2357,7 +2378,16 @@ def candidate(eng: Engine, ex: Exploration, s: Pending, now: pd.Timestamp, block
     except Exception as exc:
         log.warning("exploration candidate %s not recorded (%s)", cid, type(exc).__name__)
         return
+    if s.group_id is None and (arm.spec.rl_policy or arm.arm_id in rl_update_arms(ex.broker)):
+        # rl-v1 quant HIGH 2: the base candidate's feasibility (d_cap, minimum lot, 7c lot) for the update's shadow rows
+        rl_serve.note_feasibility(eng, ex, arm, s, cid, now)
     shadow_scoring.submit(eng, ex, arm, s, cid, decision)      # after the record: nothing here reads a score
+
+
+def rl_update_arms(broker: str) -> tuple[str, ...]:
+    """The rl-v1 base arms of a broker (card section 11 ARMS / VANTAGE_ARMS: `research.rl_update.ARMS`)."""
+    from goldbot.research.rl_update import ARMS
+    return ARMS.get(broker, ())
 
 
 def _note_family(eng: Engine, ex: Exploration, arm: Arm, s: Pending, p_send: float, *, sent: bool) -> None:
@@ -2519,7 +2549,35 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         if sampled:
             eng.decisions.append({"ts": now.isoformat(), "agent": tag, "proposal": pid,
                                   "action": "exploration_dp_sample", **applied})
-    gv = None if arm.spec.deep_policy else shadow_scoring.gate(eng, ex, arm, s, pid)
+    rl_rung: rl_serve.RlRung | None = None
+    if arm.spec.rl_policy:
+        # rl-v1 (goldbot/engine/rl_serve.py, 7a R1/R6/R8/R10): demo now or nothing is decided; the kill latch, KR1/KR2,
+        # the breaker, the account-bound posterior, the dp-v1 PCs, Thompson and the vantage caps, its decision row
+        # written before this returns (so before the claim and the send). An RL arm is never model-gated
+        rl_rung, why = rl_serve.decide(eng, ex, arm, s, pid, now=now)
+        applied.update(rl_serve.journal(rl_rung))
+        if why is not None and why.startswith(rl_serve.SKIP):
+            # the policy's own skip: the candidate row carries its logged P(send) (quant F2), x the higher senders'
+            # P(no send) below
+            ps.mu = (ps.mu if ps.mu is not None else PI_RANDOM) * (rl_serve.skip_propensity(eng, ex, pid) or 0.0)
+        elif rl_rung is not None:
+            ps.mu = (ps.mu if ps.mu is not None else PI_RANDOM) * rl_rung.propensity
+        if why is not None and ps.mu is not None and s.group_id is None:
+            # card 7: a refused lower sender's logged propensity is its own x P(no higher sender sent)
+            try:
+                _, p_none = exit_policy.higher_refusal(ex, arm, exit_policy.candidate_key(eng, arm, s))
+            except Exception as exc:                  # noqa: BLE001 - unknown: propensity 0 (never overstated)
+                log.warning("rl-v1: higher senders of %s unread (%s): propensity 0", pid, type(exc).__name__)
+                p_none = 0.0
+            ps.mu *= p_none
+        if why is not None or rl_rung is None:
+            refuse(why or rl_serve.STALE)
+            return "refused"
+        kept, sampled = not rl_rung.explore, rl_rung.explore
+        if sampled:
+            eng.decisions.append({"ts": now.isoformat(), "agent": tag, "proposal": pid,
+                                  "action": "exploration_rl_sample", **applied})
+    gv = None if arm.spec.deep_policy or arm.spec.rl_policy else shadow_scoring.gate(eng, ex, arm, s, pid)
     if gv is not None and gv.ghat is not None:
         applied.update(ghat=round(gv.ghat, 6), cost_x=None if gv.cost_x is None else round(gv.cost_x, 6))
     if gv is not None and gv.stale is not None:
@@ -2713,6 +2771,24 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
             refuse("open_risk_unknown")
             return "refused"
         rooms[exit_policy.FAMILY_ROOM] = fam
+    if rl_rung is not None:
+        # rl-v1 (trading-safety L6): an RL arm trades the 0.01 lot on every account, never growth-sized; a minimum lot
+        # or a lot ceiling above it is refused (the decision already masked a minimum lot above 0.01: a backstop)
+        if growth:
+            refuse(rl_serve.GROWTH)
+            return "refused"
+        if max(float(lot), float(volume_max)) > rl_serve.VANTAGE_CAPS.lot + 1e-9:
+            refuse(rl_serve.LOT_CAP)
+            return "refused"
+    if rl_rung is not None and ex.broker == rl_serve.VANTAGE:
+        # rl-v1 section 7c (frozen spec caps, never lifted by ADR 0097 `free`): the GBP 15 per arm and GBP 35 per ISO
+        # week rooms on realised loss + open risk at the stops + this trade's loss and round trip
+        held_rl = [ps.held.get(a.arm_id, 0.0) for a in rl_serve.rl_arms(ex)]
+        if held_arm is None or any(h is None for h in held_rl):
+            refuse("open_risk_unknown")
+            return "refused"
+        rooms.update(rl_serve.vantage_rooms(rl_rung, held_arm=float(held_arm),
+                                            held_rl=float(sum(h or 0.0 for h in held_rl)), cost=cost))
     if growth:
         sized = growth_lots(rooms, arm_cap, loss / float(lot), cost / float(lot), terms, side,
                             sum(t.side * t.lots for t in eng.open.values()),
@@ -2735,6 +2811,16 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         refuse("gate_unsupported")
         return "refused"
     d_cap: float | None = None
+    if rl_rung is not None:
+        # rl-v1 7a R1/R3/R4: template 0 only (the arm's own bracket), within the minimum-lot stop cap WITHOUT the demo
+        # exception (above it, no send); the Intent is `deep_policy` (the RiskGate refuses it off demo and re-checks
+        # its own floored stop) and carries f as `size_scale` (never the multiplier)
+        d_cap = eng.gate.max_stop_distance(intent, eng.state)
+        if not exit_policy.feasible([exit_policy.Bracket(template=rl_rung.template, stop_usd=stop_d,
+                                                         target_usd=target_d)], d_cap):
+            refuse(rl_serve.STOP_CAP)
+            return "refused"
+        intent = intent.model_copy(update={"deep_policy": True, "size_scale": rl_rung.size_scale})
     if rung is not None:
         # dp-v1 G2/G8: template 0 (the arm's own bracket: stop_d, target_d) only until xl-v1 is signed for DP, kept
         # only when its stop is within the minimum-lot stop cap WITHOUT the demo exception; the Intent carries the size
@@ -2751,9 +2837,11 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
     def record(res: OrderResult, gd: GateDecision, filled: bool, at_stop: float, sent: pd.Timestamp,
                latency_ms: float) -> ExplorationRecord:
         at_gate.append(at_stop)
-        if rung is not None:   # dp-v1 G1: "The realised f after lot rounding is logged on every order"
-            eng.decisions.append({"ts": now.isoformat(), "agent": tag, "proposal": pid, "action": "exploration_dp_size",
-                                  "size_scale": rung.size_scale, "realised_f": gd.size_scale,
+        scaled = rung if rung is not None else rl_rung
+        if scaled is not None:   # dp-v1 G1 / rl-v1 7a R3: "The realised f after lot rounding is logged on every order"
+            eng.decisions.append({"ts": now.isoformat(), "agent": tag, "proposal": pid,
+                                  "action": "exploration_dp_size" if rung is not None else "exploration_rl_size",
+                                  "size_scale": scaled.size_scale, "realised_f": gd.size_scale,
                                   "note": gd.size_scale_note, "lots": gd.lots})
         return ExplorationRecord(
             client_order_id=pid, account_id=eng.cfg.account_id, arm_id=arm.arm_id, family=arm.ledger_family, tf=arm.tf,

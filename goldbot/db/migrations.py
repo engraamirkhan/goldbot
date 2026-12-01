@@ -722,7 +722,12 @@ AUX: tuple[Migration, ...] = (
     # `exploration_snapshot_accounts` (an account with no bars or not in accounts.yaml, and when to try it again) are
     # the job's own bookkeeping, updated in place. Written by the nightly job, read by research only; the engine never
     # reads any of them. A release without them never reads them. After the weekly review's 30 and the monthly
-    # review's 31 (numbers run 1..n without gaps, `_check_sequence`)
+    # review's 31 (numbers run 1..n without gaps, `_check_sequence`).
+    # Since quant F4 (2026-12-01) the engine's shadow scorer also writes its scored vectors to
+    # exploration_feature_vectors (`feature_snapshots.store_vector`; it still reads none of these tables).
+    # exploration_feature_vectors.recorded_ns is whichever build wrote the vector first (nightly job or engine) and is
+    # never a point-in-time stamp: availability lives on the snapshot row (exploration_feature_snapshots
+    # available_utc_max_ns, pit), and every research reader joins vectors through it (quant F4.3; comment only)
     Migration(version=32, name="exploration_feature_snapshots", additive=True, statements=(
         """CREATE TABLE IF NOT EXISTS exploration_feature_vectors (
                sha256 TEXT PRIMARY KEY,
@@ -1161,6 +1166,81 @@ AUX: tuple[Migration, ...] = (
            ) STRICT""",
         *(f"""CREATE TRIGGER IF NOT EXISTS candidate_claims_no_{op.lower()} BEFORE {op} ON candidate_claims
               BEGIN SELECT RAISE(ABORT, 'candidate_claims is append-only'); END""" for op in ("UPDATE", "DELETE")),
+    )),
+    # additive (rl-v1 serving, R201; prereg-2026-11-30-rl-v1.md sections 3, 7, 7a R1, 9; goldbot/research/rl_posterior.py
+    # and rl_update.py). `rl_posteriors`: one row per daily publish and (account, variant), the posterior's canonical
+    # JSON body and its sha256 (the engine recomputes it and refuses a mismatch), its parent (the posterior served when
+    # it was published) and whether it passed the pre-serve check (`preserve_ok` 0 keeps the parent served).
+    # `rl_kill_latch`: a tripped KR1-KR3 kill per (account, variant), cleared only by a new card or a signed amendment
+    # (never by a row change). `rl_breaker_trips`: each breaker trip, failing closed until a posterior newer than it
+    # passes the pre-serve check. All three append-only; a release without them never reads the tables
+    Migration(version=49, name="rl_serving", additive=True, statements=(
+        """CREATE TABLE IF NOT EXISTS rl_posteriors (
+               account_id TEXT NOT NULL,
+               broker TEXT NOT NULL,
+               variant_id TEXT NOT NULL CHECK (variant_id IN ('A', 'B', 'C')),
+               sha TEXT NOT NULL CHECK (length(sha) = 64),
+               parent_sha TEXT CHECK (parent_sha IS NULL OR length(parent_sha) = 64),
+               body TEXT NOT NULL,
+               published_ns INTEGER NOT NULL,
+               preserve_ok INTEGER NOT NULL CHECK (preserve_ok IN (0, 1)),
+               PRIMARY KEY (account_id, variant_id, sha)
+           ) STRICT""",
+        "CREATE INDEX IF NOT EXISTS rl_posteriors_served ON rl_posteriors(account_id, variant_id, preserve_ok, "
+        "published_ns)",
+        """CREATE TABLE IF NOT EXISTS rl_kill_latch (
+               account_id TEXT NOT NULL,
+               variant_id TEXT NOT NULL CHECK (variant_id IN ('A', 'B', 'C')),
+               rule TEXT NOT NULL CHECK (rule IN ('KR1', 'KR2', 'KR3')),
+               latched_ns INTEGER NOT NULL,
+               detail TEXT NOT NULL,
+               PRIMARY KEY (account_id, variant_id, rule)
+           ) STRICT""",
+        """CREATE TABLE IF NOT EXISTS rl_breaker_trips (
+               account_id TEXT NOT NULL,
+               variant_id TEXT NOT NULL CHECK (variant_id IN ('A', 'B', 'C')),
+               tripped_ns INTEGER NOT NULL,
+               posterior_sha TEXT NOT NULL,
+               PRIMARY KEY (account_id, variant_id, tripped_ns)
+           ) STRICT""",
+        *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
+              BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"""
+          for t in ("rl_posteriors", "rl_kill_latch", "rl_breaker_trips") for op in ("UPDATE", "DELETE")),
+    )),
+    # additive (rl-v1 serving R201 slice A review, quant HIGH 1-3 and MEDIUM 4-5; goldbot/engine/rl_serve.py,
+    # goldbot/research/rl_update.py, goldbot/ops/rl_targets.py). `rl_decisions.cost_r`: the decision-time cost(x) in R
+    # the engine's decision read (sr_v4.live_cost_x), which the update's contexts reuse for decided events; NULL on a
+    # shadow row; `cost_model_version` / `cost_broker` the sr-v4 v0 it was read with (on vantage, the arm's icm v0:
+    # ruling (b)). One row per (event, variant): a unique index (card section 4, quant M4). `rl_feasibility`: the
+    # deterministic feasibility of an rl-v1 arm's candidate (d_cap, the minimum lot, the section 7c lot) logged by the
+    # engine on the base candidate, so the update's shadow rows and the replay targets' mask read the same d_cap (quant
+    # HIGH 2). `rl_job_marks`: the daily chain rl_shadow -> rl_targets -> rl_update, one row per (job, broker, cutoff)
+    # when that step finished (quant HIGH 3, M5). All append-only; a release without them never reads them
+    Migration(version=50, name="rl_serving_review", additive=True,
+              add_columns=(("rl_decisions", "cost_r", "REAL"), ("rl_decisions", "cost_model_version", "TEXT"),
+                           ("rl_decisions", "cost_broker", "TEXT")), statements=(
+        "CREATE UNIQUE INDEX IF NOT EXISTS rl_decisions_one_per_event ON rl_decisions(event_key, variant_id)",
+        """CREATE TABLE IF NOT EXISTS rl_feasibility (
+               candidate_id TEXT NOT NULL PRIMARY KEY,
+               event_key TEXT NOT NULL,
+               account_id TEXT NOT NULL,
+               broker TEXT NOT NULL,
+               d_cap REAL CHECK (d_cap IS NULL OR d_cap >= 0),
+               min_lot REAL CHECK (min_lot IS NULL OR min_lot > 0),
+               lot_cap REAL CHECK (lot_cap IS NULL OR lot_cap > 0),
+               written_ns INTEGER NOT NULL
+           ) STRICT""",
+        "CREATE INDEX IF NOT EXISTS rl_feasibility_event ON rl_feasibility(broker, event_key)",
+        """CREATE TABLE IF NOT EXISTS rl_job_marks (
+               job TEXT NOT NULL CHECK (job IN ('shadow', 'targets')),
+               broker TEXT NOT NULL,
+               cutoff_ns INTEGER NOT NULL,
+               written_ns INTEGER NOT NULL,
+               PRIMARY KEY (job, broker, cutoff_ns)
+           ) STRICT""",
+        *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
+              BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"""
+          for t in ("rl_feasibility", "rl_job_marks") for op in ("UPDATE", "DELETE")),
     )),
 )
 

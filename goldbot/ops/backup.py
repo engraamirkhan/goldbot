@@ -373,21 +373,43 @@ def build_snapshot(paths: BackupPaths, dest: Path) -> dict[str, Any]:
 
 # ------------------------------------------------------------------------------------------------ verification
 def verify_models(models_dir: Path) -> list[str]:
-    """Every artefact in models/registry.json exists and matches its recorded SHA-256 (ModelRegistry.load's check)."""
+    """Every artefact in models/registry.json exists and matches its recorded SHA-256 (ModelRegistry.load's check),
+    and every installed dp-v1 bundle's files match their bundle.json (goldbot/ops/dp_artifacts.py)."""
+    out = _verify_dp_bundles(models_dir)
     reg = models_dir / "registry.json"
     if not reg.is_file():
-        return []
+        return out
     try:
         entries = json.loads(reg.read_text(encoding="utf-8"))
     except (ValueError, OSError) as exc:
-        return [f"models/registry.json unreadable: {exc}"]
-    out = []
+        return [*out, f"models/registry.json unreadable: {exc}"]
     for e in entries:
         f = models_dir / str(e.get("artefact", ""))
         if not f.is_file():
             out.append(f"model {e.get('version')}: artefact {e.get('artefact')} missing")
         elif sha256_file(f) != e.get("sha256"):
             out.append(f"model {e.get('version')}: artefact {e.get('artefact')} checksum mismatch")
+    return out
+
+
+def _verify_dp_bundles(models_dir: Path) -> list[str]:
+    """models/dp-v1/<sha>/: each file listed in bundle.json exists and matches its SHA-256 (a restore that lost or
+    changed one would leave a pinned DP off; the drill says so first)."""
+    out: list[str] = []
+    for b in sorted(models_dir.glob("dp-v1/*/bundle.json")):
+        if b.parent.name.startswith("."):       # an interrupted promote's .staging-<rand>: not an installed bundle
+            continue
+        try:
+            files = json.loads(b.read_text(encoding="utf-8"))["files"]
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            out.append(f"dp-v1 {b.parent.name[:12]}: bundle.json unreadable: {exc}")
+            continue
+        for name, sha in sorted(files.items()):
+            f = b.parent / str(name)
+            if not f.is_file():
+                out.append(f"dp-v1 {b.parent.name[:12]}: {name} missing")
+            elif sha256_file(f) != sha:
+                out.append(f"dp-v1 {b.parent.name[:12]}: {name} checksum mismatch")
     return out
 
 

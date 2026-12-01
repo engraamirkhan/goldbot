@@ -597,14 +597,18 @@ def test_a_success_between_page_timeouts_resets_the_count(tmp_path, monkeypatch)
 
 def test_the_whole_run_stops_at_the_job_time_budget(tmp_path, monkeypatch):
     """A total budget (ticks.job_budget_s, 10 min by default) across every account and instrument, so the job can no
-    longer hold the scheduler for (accounts x instruments) x run_budget_s."""
+    longer hold the scheduler for (accounts x instruments) x run_budget_s. Each account gets the time left over the
+    accounts still to page (review L1 of 90c6dd47): icm-demo's other instruments stop at its 30 s share, so icm-probe's
+    gold is still pulled in the same run instead of 'job budget spent'."""
     clock = _Clock(NOW)
     s, e = _bounds("2026-10-16")
     broker = SlowBroker(synthetic_day(s, e, 20_000), clock, page_s=1.0)
     out = tick_record(_bounded_ctx(tmp_path, lambda acc: broker, clock, monkeypatch, job_budget_s=60, backfill_days=0,
                                    page_ticks=1_000, run_budget_s=600), NOW)
     assert broker.calls and clock() <= NOW + pd.Timedelta(seconds=60 + 5)       # at most one page past the budget
-    assert "job budget" in out["icm-probe"]["skipped"]
+    assert out["icm-demo"]["written"] == ["2026-10-16"] and out["icm-probe"]["written"] == ["2026-10-16"]
+    assert any("job budget" in out[f"icm-demo:{sym}"].get("skipped", "") for sym in FIVE[1:])
+    assert any("job budget" in out[f"icm-probe:{sym}"].get("skipped", "") for sym in FIVE[1:])
     assert load_settings().ticks.job_budget_s == 600 and load_settings().ticks.max_page_timeouts == 3
 
 

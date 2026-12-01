@@ -48,6 +48,7 @@ FORWARD_ONLY |= {"VEX15", "VEX1H", "IEX15", "IEX1H"}   # execution controls (pre
 FORWARD_ONLY |= {"RB15", "RB1H", "RB4H", "RBC15", "RBC1H", "RBC4H"}   # the red-box week (prereg-amendment-2026-11-15)
 FORWARD_ONLY |= {"GD1D", "GD1P", "GD1CD", "GD1CP"}     # GD-1 A1 on demo (prereg-amendment-2026-11-20-gd1-asia-learning)
 FORWARD_ONLY |= {"RBR15", "RBR1H", "RBR4H", "RBRC15", "RBRC1H", "RBRC4H"}   # replay-only red-box (amendment 2026-11-24)
+FORWARD_ONLY |= {"RBR15RL"}             # rl-v1 (prereg-2026-11-30-rl-v1.md section 7): RBR15's rule body, forward only
 # account -> arm id -> (style, max_loss, control_share)
 HOSTS: dict[str, dict[str, tuple[str, float, float | None]]] = {
     "icm-probe": {"KA15": ("scalp", 6.5, None), "XC15": ("scalp", 6.5, 0.10),

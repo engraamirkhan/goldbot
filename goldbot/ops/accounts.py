@@ -320,6 +320,11 @@ def exploration_arm_caps(acc: Account) -> dict[str, float]:
 UNLIMITED_ORDER_TIMEOUT_S = 15.0
 
 
+# rl-v1 card section 4 (frozen): "Each account serves exactly one variant and no two accounts serve the same one:
+# icm-probe A, icm-demo B, vantage-demo C" (trading-safety L1: any other pairing is refused at load)
+RL_VARIANT_ACCOUNT: dict[str, str] = {"A": "icm-probe", "B": "icm-demo", "C": "vantage-demo"}
+
+
 class RlPolicy(FrozenRecord):
     """An account's rl-v1 policy (prereg-2026-11-30-rl-v1.md section 4): the one variant it serves."""
     variant: Literal["A", "B", "C"]
@@ -536,9 +541,16 @@ class Account(Record):
 
     @model_validator(mode="after")
     def _rl_policy_demo_only(self) -> Account:
-        """rl-v1 card 7a R1: rl_policy is refused at load on any non-demo account."""
+        """rl-v1 card 7a R1: "`rl_policy` is refused at load unless the account is `mode: demo` and `probe_only`"."""
         if self.rl_policy is not None and self.mode != "demo":
             raise ValueError("rl_policy is allowed on demo accounts only (rl-v1 section 7a R1): real money never serves it")
+        if self.rl_policy is not None and not self.probe_only:
+            raise ValueError("rl_policy is allowed on demo probe_only accounts only (rl-v1 section 7a R1)")
+        if self.rl_policy is not None and RL_VARIANT_ACCOUNT[self.rl_policy.variant] != self.account_id:
+            # trading-safety L1 (slice A review): the card's pairing is frozen (section 4: "icm-probe A, icm-demo B,
+            # vantage-demo C"); any other pairing is refused at load
+            raise ValueError(f"rl_policy variant {self.rl_policy.variant} serves on "
+                             f"{RL_VARIANT_ACCOUNT[self.rl_policy.variant]} only (rl-v1 section 4)")
         return self
 
     @model_validator(mode="after")
@@ -936,6 +948,18 @@ def _check_account_name(name: str) -> None:
                          f"{ACCOUNT_ID_MAX_BYTES} bytes at most, rename it ({len(name.encode('utf-8'))} bytes)")
 
 
+def rl_variants_unique(accounts: Iterable[Account]) -> None:
+    """rl-v1 card section 4 (quant rev 2 T2): "Each account serves exactly one variant and no two accounts serve the same
+    one ... Load refuses two accounts with the same `rl_policy.variant`". Raises ValueError naming the variant only."""
+    seen: dict[str, int] = {}
+    for a in accounts:
+        if a.rl_policy is not None:
+            seen[a.rl_policy.variant] = seen.get(a.rl_policy.variant, 0) + 1
+    if dup := sorted(v for v, n in seen.items() if n > 1):
+        raise ValueError(f"config/accounts.yaml: rl_policy variant {', '.join(dup)} is served by more than one account "
+                         "(rl-v1 section 4: one variant per account, no two accounts the same)")
+
+
 def load_accounts(path: Path | None = None, *, logins: bool = True) -> dict[str, Account]:
     """config/accounts.yaml as Account records. `logins` False: a `login: null` stays None (no keyring read), for the
     readers that need only which accounts exist and are enabled (`enabled_account_ids`, polled by the dashboard)."""
@@ -995,6 +1019,7 @@ def load_accounts(path: Path | None = None, *, logins: bool = True) -> dict[str,
             why = "; ".join(str(e.get("msg", "")) for e in exc.errors()) or "invalid"
             _refused_observe[aid] = why
             log.error("config/accounts.yaml: observe_only account %s refused at load and dropped: %s", aid, why)
+    rl_variants_unique(out.values())
     if pooled := pooled_brokers(out.values()):
         raise ValueError("broker key " + ", ".join(pooled) + " is shared by an always-open account and a weekday "
                          "account in config/accounts.yaml: evidence, costs and weights are keyed by broker, so the "

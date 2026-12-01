@@ -912,6 +912,70 @@ more: the watchdog timer is still off and no floor is set, so a rollback is allo
    Keep the engine stopped until `/health` shows `"terminal": "ok"`. Open a postmortem in `docs/incidents/` and
    tell the program director within 24 h what failed and the new date.
 
+#### dp-v1 artifacts: install, PRC, pin, rollback (brain)
+The deep-policy encoder `seq1-emb-v2` and its PCA are fitted on the Mac (`scripts/research/train_seq1_emb_v2.py
+--record`, output in `~/tmp/seq1-emb-v2/fold-<fold>/`) and are never committed (ADR 0048). The brain serves them with
+numpy only (ADR 0113 C2). `goldbot/ops/dp_artifacts.py` moves them; nothing runs as root, every brain step runs as the
+`goldbot` user through the `goldbot` wrapper, and the brain is reached only through the alias in
+`~/.ssh/goldbot.conf`. Installing never pins and never restarts anything. The brain must already run a release
+that contains `goldbot/ops/dp_artifacts.py`. `<sha>` below is the served encoder's sha256, which is the
+`encoder_sha256` in the fold's `pca.json` (`jq -r .encoder_sha256 ~/tmp/seq1-emb-v2/fold-v0/pca.json`).
+
+1. Install (on the Mac, in the repo). This builds the bundle and refuses a sha that is not in the fold's
+   `manifest.json` or has no PCA of its own. It streams each file to `state/inbox/dp-v1/<sha>/` on the brain. There it
+   reads each file once into a private staging directory, checks every sha256 and loads the pair from that copy, moves
+   the copy to `models/dp-v1/<sha>/` in one rename, writes `models/manifests/dp-v1-<sha>.json` and clears the inbox.
+   It is safe to run again: identical files are left alone. A different file at the same path refuses the whole step,
+   and so does a failure partway through; in both cases no new file is left behind. A leftover
+   `models/dp-v1/<sha>/` without every bundle file is refused: move it aside, then install again.
+   ```bash
+   uv run python -m goldbot.ops.dp_artifacts install ~/tmp/seq1-emb-v2/fold-v0 --sha <sha>
+   ```
+2. PRC on the brain (aarch64 parity against the committed fixture and against the bundle's reference outputs, p50/p95
+   latency, RSS, load and restart time). It writes `models/dp-v1/<sha>/prc.json` and exits 1 when parity fails:
+   ```bash
+   ssh -F ~/.ssh/goldbot.conf goldbot-brain 'cd /opt/goldbot && sudo -n -u goldbot .venv/bin/python scripts/ops/dp_prc.py --models /opt/goldbot/models --sha <sha>'
+   ```
+   Put the `latency_ms` and `rss_mb` figures in the deploy note. The budget is p95 under 50 ms a decision and under
+   100 MB of RSS added to the engine.
+3. Pin. This is refused unless the sha is installed, its files are intact and its PRC passed on this machine with this
+   numpy. The pin records the sha256 of that `prc.json`, so after a new PRC (a numpy upgrade, say) pin again to
+   accept it:
+   ```bash
+   ssh -F ~/.ssh/goldbot.conf goldbot-brain goldbot dp_artifacts pin <sha>
+   ```
+   The engine serves the pinned pair only if it is also approved: `config/models/dp_v1_served.yaml` must list it
+   under `approved` (`- {encoder_sha256: <sha>, pca_sha256: <the fold manifest's pca_sha256>}`), added in a
+   reviewed commit and deployed. `goldbot/engine/dp_serve.py` re-checks approval, pin, files and PRC every time it
+   loads, at engine start. Anything missing means DP is off, and the engine logs the reason
+   (`dp-v1 trunk not served (...)`). Never restart the engine inside the deploy watcher's 90 s window.
+4. Check: `ssh -F ~/.ssh/goldbot.conf goldbot-brain goldbot dp_artifacts status`, and the health line `dp_serving`
+   reads `DP servable: encoder <sha12> ...`.
+
+**Rollback** puts the previous pin back after checking its files again and that its PRC still passes here; otherwise it
+is refused and the pin is unchanged (use `unpin`). If there was no previous pin, it removes the pin, so DP is off and V4
+serves. Artifacts are never deleted:
+```bash
+ssh -F ~/.ssh/goldbot.conf goldbot-brain goldbot dp_artifacts rollback
+```
+To switch DP off at once whatever the history: `ssh -F ~/.ssh/goldbot.conf goldbot-brain goldbot dp_artifacts unpin`.
+
+**When `dp_serving` warns** (DP is off and V4 serves; this is never a FAIL):
+
+| reason | recovery |
+| --- | --- |
+| `pin unreadable` | `goldbot dp_artifacts unpin`, then pin again (step 3) |
+| `not in the approved list` | the pinned pair is not in `config/models/dp_v1_served.yaml`: `rollback`, or ship the yaml change through review and deploy |
+| `parity record changed since the pin` | a new PRC was recorded: if it passed, pin again (step 3) |
+| `pinned sha <x> missing` | install it again (step 1; idempotent) or `rollback` |
+| `bad artifact: ...` / `missing artifact` | a file was edited or lost: restore `models/dp-v1/<sha>/` from the backup (0.6) or `rollback`, then reinstall |
+| `parity unmeasured on this host` | run the PRC (step 2) |
+| `parity measured on numpy X, now Y` / `on <machine>` | a numpy upgrade or re-host changed the BLAS: run the PRC again (step 2) |
+| `parity failed` | `rollback`; do not pin again until the PRC passes. Open a `docs/incidents/` postmortem |
+
+The daily backup copies `models/` (dp-v1 included), and the restore drill checks every `models/dp-v1/*/bundle.json`
+file against its sha256.
+
 ### 0.6 Backups and restore (brain)
 The scheduler backs up the brain's state every day at 22:15 UTC with `restic`. The backup is encrypted on the
 brain and sent to **Oracle Object Storage** (free tier, 20 GB). It never goes to GitHub. Each backup holds:
@@ -2212,6 +2276,14 @@ a deploy: it prints "stale run record: <job>" and goes on. A run that was killed
 and never finished (`job:<name>` "never finished"). Start it again: the slot did not succeed, so no flag is needed.
 Health `scheduler:lock` WARN: the scheduler could not take a job's lock (check `state/` ownership: `goldbot:goldbot`)
 and ran it unlocked; fix the ownership, restart the scheduler.
+
+### sr-v4 harm watch: one-off re-record
+
+- Run it only as the service user through systemd, never as root and never from a TTY: `sudo systemd-run --uid=goldbot --wait --collect --unit=goldbot-sr-v4-harm-rerecord -p WorkingDirectory=/opt/goldbot -p Environment="PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring" /opt/goldbot/.venv/bin/python -m goldbot.research.sr_v4_harm rerecord --account <A> --arm <ARM> --model <M> --day <D> --reason "<text>"`.
+- Readers (the watch, `load_state`, health `sr_v4_harm`) read the view `sr_v4_harm_days_current`. It hides a superseded day row and shows its re-record once. Nothing is updated or deleted.
+- Exit 0 means re-recorded (the unit journal holds the old and new rows). Exit 2 means refused and nothing was written: no reason given, root, not the owner of `state/aux.db`, the job lock held or not takeable, not the latest day, already re-recorded, a broken chain, fired or out of envelope, not ready, or v0 not loadable.
+- A rollback below the re-record's commit must not span a 00:20 UTC `sr_v4_harm` run: an older release reads the table, not the view, and enters the next day from the superseded state. Health `sr_v4_harm` WARNs on that forked chain, and FAILs on an audit row without its re-recorded row.
+- A restore from a snapshot taken before the re-record loses the supersede row. Recover the old and new rows from the unit journal (`journalctl -u goldbot-sr-v4-harm-rerecord`) and tell the quant reviewer; do not re-record from memory.
 
 ### Learning liveness, model influence and stop coverage (`learning:<name>`, `watch:<name>`, `model_influence`, `stop_coverage`)
 

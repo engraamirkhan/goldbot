@@ -44,6 +44,8 @@ NO_BRACKET = {"BXR15", "BXR30", "BXR1H", "BXR4H", "XBB15", "S1A", "S1B"}
 REDBOX = {"RB15": "RBC15", "RB1H": "RBC1H", "RB4H": "RBC4H"}
 # GD-1 A1 (prereg-amendment-2026-11-20-gd1-asia-learning.md): one arm per ICM host, each with a replay-only control
 GD1 = {"GD1D": "GD1CD", "GD1P": "GD1CP"}
+# rl-v1 (prereg-2026-11-30-rl-v1.md section 7): the RL rows, learning rows whose K is the card's (never the K script's)
+RL_ARMS = {"RBR15RL"}
 # ADR 0095 (demo learning cohort, 2026-11-24): these icm-demo learning arms moved to icm-probe's cohort with their
 # dedicated replay-only controls
 COHORT_MOVED = {"Z3D": "icm-probe", "Z9D": "icm-probe", "Z10D": "icm-probe"}
@@ -278,7 +280,7 @@ def k_rows(tmp_path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_the_spec_registers_every_fixed_bracket_arm_the_gate_refused_as_a_learning_row(k_rows) -> None:
     spec = {a.id: a for a in arms.load_arms(SPEC)}
     wanted = {a for per in LEARNING.values() for a in per}
-    assert {i for i, a in spec.items() if a.role == "learning"} == wanted | MI_ARMS | set(REDBOX) | set(GD1)
+    assert {i for i, a in spec.items() if a.role == "learning"} == wanted | MI_ARMS | set(REDBOX) | set(GD1) | RL_ARMS
     for per in LEARNING.values():
         for arm_id, control in per.items():
             a = spec[arm_id]
@@ -335,7 +337,7 @@ def test_every_learning_arm_is_registered_on_its_account_with_its_control_and_no
 # ------------------------------------------------------------------------------------------------ reports
 def test_the_spec_names_its_learning_arms_for_the_reports() -> None:
     assert arms.learning_arm_ids(SPEC) == frozenset(a for per in LEARNING.values() for a in per) | MI_ARMS | set(REDBOX) \
-        | set(GD1)
+        | set(GD1) | RL_ARMS
 
 
 def test_the_perf_report_shows_learning_arms_in_their_own_section_never_in_the_family_rankings(

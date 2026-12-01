@@ -75,7 +75,6 @@ Isolation: research only. Nothing here sends, sizes, gates or exits an order, an
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import math
@@ -84,22 +83,34 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pandas as pd
-from pydantic import Field, model_validator
+from pydantic import Field
 
-from goldbot.base import FrozenRecord, UtcTimestamp
-from goldbot.data.timeutil import epoch_ns, risk_day
+from goldbot.base import FrozenRecord
+from goldbot.data.timeutil import risk_day
 from goldbot.db.connection import Database, now_ns
-from goldbot.labels.triple_barrier import SwapSpec, rollover_nights
+from goldbot.labels.triple_barrier import SwapSpec
 from goldbot.research.exploration_data import REPLAY_V2, read_obs
+
+# R201 slice B: the decision log and the fill label moved to modules the serving path may import; re-exported unchanged
+from goldbot.research.fill_label import FillNet as FillNet
+from goldbot.research.fill_label import label_fill_r_v2 as label_fill_r_v2
+from goldbot.research.rl_log import LAMBDA_OVERSHOOT as LAMBDA_OVERSHOOT
+from goldbot.research.rl_log import MU_TOL as MU_TOL
+from goldbot.research.rl_log import NO_P_TS_GATES as NO_P_TS_GATES
+from goldbot.research.rl_log import REPLAY_SIZES as REPLAY_SIZES
+from goldbot.research.rl_log import REWARD_VERSION as REWARD_VERSION
+from goldbot.research.rl_log import RlDecision as RlDecision
+from goldbot.research.rl_log import event_key as event_key
+from goldbot.research.rl_log import mu_of as mu_of
+from goldbot.research.rl_log import record_decision as record_decision
 
 if TYPE_CHECKING:
     from goldbot.engine.exploration import ExplorationRecord
 
 log = logging.getLogger("goldbot.rl_reward")
 
-REWARD_VERSION = "rl-v1"
-# prereg-2026-11-30-rl-v1.md section 2 (H-112), fixed under REWARD_VERSION rl-v1
-LAMBDA_OVERSHOOT = 1.0          # lambda_os, per R of gross gap through the stop (at size f)
+# prereg-2026-11-30-rl-v1.md section 2 (H-112), fixed under REWARD_VERSION rl-v1 (REWARD_VERSION, LAMBDA_OVERSHOOT and
+# REPLAY_SIZES are rl_log's, re-exported above)
 LAMBDA_DRAWDOWN = 0.5           # lambda_dd, per R of the trade's share of its day's drawdown beyond 1 R
 C_CAP = 0.02                    # c_cap, R charged for proposing what a cap or the RiskGate refused (training only)
 # the engine's Friday cut (EngineConfig.weekend_cut; no account can change it): the weekend masks read it on each
@@ -108,7 +119,6 @@ C_CAP = 0.02                    # c_cap, R charged for proposing what a cap or t
 WEEKEND_CUT = "21:30"
 DD_FREE_R = 1.0                 # the day's drawdown up to 1 R is not penalised (H3(b); 1 R = 1 % of balance, ADR 0106)
 ON_POLICY_F = 1.0               # an exploration trade's size fraction: the arm's own lot, all of it
-REPLAY_SIZES: tuple[float, ...] = (0.25, 0.5, 1.0)     # the sizes a replay target is written at (H3(c))
 DAY_SETTLE = pd.Timedelta(hours=1)     # a UTC risk day's taken trades are scored this long after it ends
 # a skipped or refused candidate is written once its r2 counterfactual resolves, or after this long without one
 LABEL_WAIT = pd.Timedelta(days=7)
@@ -123,7 +133,8 @@ Klass = Literal["skip", "operational", "mask", "refused", "unclassified"]
 # rule's stop band and its own screens (arm_rules), any model or deep-policy gate (prefixes).
 SKIP_REASONS: frozenset[str] = frozenset({
     "control_thinned", "replay_only", "stop_lt_floor", "spread_wide", "no_next_box", "har_low_range"})
-SKIP_PREFIXES: tuple[str, ...] = ("model_gate:", "dp_fallback:", "dp_rejected:")
+# rl-v1 slice A (engine/rl_serve.py): `rl_skip:<variant>` is the variant's own Thompson skip
+SKIP_PREFIXES: tuple[str, ...] = ("model_gate:", "dp_fallback:", "dp_rejected:", "rl_skip:")
 # operational (0, flagged `blocked:<reason>`): the engine could not or would not propose (stale, unsettled, retired,
 # unread state, fail-closed unknowns, the bracket check), the RL gate, the one-order-per-candidate claim (a later
 # sender refused by a claim or an undecided higher sender, an unreadable claim: engine/exit_policy.py) and the family
@@ -148,6 +159,8 @@ MASK_REASONS: frozenset[str] = frozenset({
     "stop_gt_cap", "stop_above_cap", "dp_stop_above_cap", "native_stop_above_cap", "probe_loss_above_cap",
     "cost_measurement_stop_above_cap", "pilot_stop_above_cap", "pilot_trade_risk_above_cap", "above_minimum_lot",
     "min_lot_exceeds_risk", "invalid_volume", "exploration_not_min_lot", "learning_probe_not_min_lot",
+    # rl-v1 slice A (engine/rl_serve.py): an RL stop above d_cap (7a R4) and a minimum lot above the section 7c lot
+    "rl_stop_above_cap", "lot_cap_7c",
     *TIME_MASKS})
 # refused (-c_cap): the explicit allowlist of the exploration caps (slots, budgets, rooms, loss caps, the daily entry
 # budget, the cohort's caps, the pause) and the RiskGate's reasons (risk/gate.py and the book check, engine/books.py)
@@ -158,6 +171,9 @@ REFUSED_REASONS: frozenset[str] = frozenset({
     "cohort_max_open",
     "cohort_daily_entries", "cohort_hourly_entries", "cohort_loss_cap", "cohort_week_cap", "daily_entries",
     "hourly_entries", "session_entries", "thin_controls", "scalp_day_cap",
+    # rl-v1 section 7c vantage caps (engine/rl_serve.py: counts in `decide`, the GBP rooms in `_send`)
+    "rl_vantage_day", "rl_vantage_hour", "rl_vantage_arm_day", "rl_vantage_open", "rl_vantage_arm_loss",
+    "rl_vantage_week_loss",
     # the RiskGate
     "account_class_unknown", "account_disabled", "bridge_incompatible", "calendar_unavailable", "capacity_ceiling",
     "cost_measurement_budget", "cost_measurement_hold", "cost_measurement_terminal_not_demo", "daily_cap",
@@ -194,88 +210,10 @@ class Scored(FrozenRecord):
     flags: tuple[str, ...] = ()
 
 
-class RlDecision(FrozenRecord):
-    """One variant's logged decision on one candidate (`rl_decisions`): its served action where it serves, otherwise
-    its shadow-sampled one (explore draws included). `f_a` 0 is a skip; `arm_id` the `<ARM>RL` arm, `base_arm_id` the
-    arm whose candidate it is."""
-    candidate_id: str
-    variant_id: str = Field(min_length=1)
-    account_id: str
-    broker: str
-    arm_id: str
-    base_arm_id: str
-    side: Literal[-1, 1]
-    decision_close_utc: UtcTimestamp        # the candidate's decision close (`long_bars.origin`): the event's clock
-    action: Literal["skip", "take"]
-    f_a: float
-    served: bool
-    explore: bool
-    # quant F2, card section 3: the full propensity record, logged before any send. p_TS over (skip, 0.25, 0.5, 1)
-    # sums to 1; mu is the logged action's mu(a | x) = (1 - eps) p_TS(a) + [take] eps / 3. A gated decision (`gate`,
-    # an rl_gate:* reason) is a skip at mu 1 (a gated take at mu 0): every take's propensity 0. It keeps the variant's
-    # computed p_TS whenever the posterior and inputs exist (kill latch, breaker, suspension, an unread kill or
-    # ledger: quant G1); only NO_P_TS_GATES (a stale artifact, a non-finite input) record p_TS(skip) 1
-    p_ts_skip: float = Field(ge=0, le=1, allow_inf_nan=False)
-    p_ts_f025: float = Field(ge=0, le=1, allow_inf_nan=False)
-    p_ts_f050: float = Field(ge=0, le=1, allow_inf_nan=False)
-    p_ts_f100: float = Field(ge=0, le=1, allow_inf_nan=False)
-    epsilon: float = Field(ge=0, le=1, allow_inf_nan=False)
-    explore_u: float = Field(ge=0, lt=1, allow_inf_nan=False)
-    posterior_sha: str = Field(min_length=1)
-    mu: float = Field(ge=0, le=1, allow_inf_nan=False)
-    gate: str | None = Field(None, pattern=r"^rl_gate:")
-    decided_utc: UtcTimestamp
-    # quant R2: the candidate's feasibility as the decision saw it (None: not known): `RiskGate.max_stop_distance`
-    # (the minimum-lot arithmetic at the account's risk, USD/oz), the instrument's minimum lot and the section 7c lot
-    d_cap: float | None = Field(None, ge=0, allow_inf_nan=False)
-    min_lot: float | None = Field(None, gt=0, allow_inf_nan=False)
-    lot_cap: float | None = Field(None, gt=0, allow_inf_nan=False)
-
-    @model_validator(mode="after")
-    def _skip_is_f0(self) -> RlDecision:
-        if self.f_a not in (0.0, *REPLAY_SIZES):
-            raise ValueError(f"f_a {self.f_a} is not 0 or one of {REPLAY_SIZES}")
-        if (self.action == "skip") != (self.f_a == 0.0):
-            raise ValueError("a skip is f 0 and a take has f > 0")
-        p_ts = (self.p_ts_skip, self.p_ts_f025, self.p_ts_f050, self.p_ts_f100)
-        if abs(sum(p_ts) - 1.0) > MU_TOL:
-            raise ValueError(f"p_TS {p_ts} does not sum to 1")
-        if self.gate is not None:
-            if self.action == "take" and self.mu != 0.0:
-                raise ValueError("a fail-closed (rl_gate) take has propensity 0")
-            if self.action == "skip" and self.mu != 1.0:
-                raise ValueError("a fail-closed (rl_gate) skip has mu 1")
-            if self.gate in NO_P_TS_GATES and self.p_ts_skip != 1.0:
-                raise ValueError(f"{self.gate}: no p_TS exists, so p_TS(skip) is recorded as 1")
-        elif abs(self.mu - mu_of(self.f_a, p_ts, self.epsilon)) > MU_TOL:
-            raise ValueError(f"mu {self.mu} is not (1 - eps) p_TS(a) + [take] eps / 3")
-        return self
-
-
-MU_TOL = 1e-9
-# quant G1: the gates under which no p_TS exists (a stale artifact, a non-finite input): recorded p_TS(skip) 1. The OPE
-# reports, per cell, the share of candidates in them beside the DM-only share
-NO_P_TS_GATES: frozenset[str] = frozenset({"rl_gate:stale", "rl_gate:nonfinite"})
-_P_COLUMN: dict[float, int] = {0.0: 0, 0.25: 1, 0.5: 2, 1.0: 3}
-
-
-def mu_of(f_a: float, p_ts: Sequence[float], epsilon: float) -> float:
-    """Card section 3: the logged propensity of action f_a (0: skip) from p_TS over (skip, 0.25, 0.5, 1) and the
-    exploration floor: (1 - eps) p_TS(a) + eps / 3 for a take size, (1 - eps) p_TS(skip) for skip."""
-    return (1.0 - epsilon) * float(p_ts[_P_COLUMN[float(f_a)]]) + (epsilon / 3.0 if f_a > 0 else 0.0)
-
-
 def take_propensities(d: RlDecision) -> dict[float, float]:
     """Every take size's mu(a | x) under the decision's policy: 0 for each on a fail-closed (`gate`) decision."""
     p_ts = (d.p_ts_skip, d.p_ts_f025, d.p_ts_f050, d.p_ts_f100)
     return {f: 0.0 if d.gate is not None else mu_of(f, p_ts, d.epsilon) for f in REPLAY_SIZES}
-
-
-def event_key(broker: str, base_arm: str, decision_close: pd.Timestamp, side: int) -> str:
-    """Quant F1: one broker signal whatever account recorded it: sha1 of (broker, base arm, decision close in epoch
-    ns, side), the candidate-claim key (`exit_policy.candidate_key`) without the account."""
-    ns = int(epoch_ns(pd.DatetimeIndex([pd.Timestamp(decision_close)]))[0])
-    return hashlib.sha1(f"{broker}|{base_arm}|{ns}|{int(side)}".encode()).hexdigest()
 
 
 class PolicyReward(FrozenRecord):
@@ -427,6 +365,13 @@ def feasibility_mask(*, stop_dist: float, d_cap: float | None, min_lot: float | 
 Logged = tuple[float | None, float | None, float | None]
 
 
+def infeasible_rows(db: Database, *, broker: str) -> set[str]:
+    """The candidates of `broker` with a decided row gated `rl_gate:infeasible` (every take masked)."""
+    with db.connection() as conn:
+        return {str(r[0]) for r in conn.execute("SELECT candidate_id FROM rl_decisions WHERE broker = ? AND gate = ?",
+                                                (broker, INFEASIBLE_GATE))}
+
+
 def logged_feasibility(db: Database, *, broker: str) -> dict[str, Logged]:
     """Each candidate's (d_cap, min_lot, lot_cap) from its decisions on `broker` (the first that logged a d_cap)."""
     with db.connection() as conn:
@@ -522,13 +467,17 @@ class Mask(FrozenRecord):
     unknown: bool = False
 
 
+INFEASIBLE_GATE = "rl_gate:infeasible"    # rl-v1 slice A: a decided row on which every take was masked (card T1)
+
+
 def mask_of(o: Mapping[Any, Any], logged: Mapping[str, Logged], *, facts: Mapping[str, ArmFacts],
-            broker: str, clocks: Mapping[str, str] | None = None) -> Mask:
+            broker: str, clocks: Mapping[str, str] | None = None, infeasible: Collection[str] = ()) -> Mask:
     """Quant R2/R3: the row decides, whatever was decided: its time and broker mask (`time_mask`), then its stop
     against the logged d_cap and the section 7c lot (`feasibility_mask`). The block reason is the cross-check: a take
     on an infeasible row, or a mask reason the row can read and does not show, is `mask_mismatch` (the latter left
     unscored); a mask reason the row cannot read (no logged d_cap: `feasibility_unlogged`; an arm without facts:
-    `arm_facts_unknown`) decides alone."""
+    `arm_facts_unknown`) decides alone. A candidate in `infeasible` (its decided row gated `rl_gate:infeasible`) is a
+    mask even with no d_cap logged, flagged `feasibility_unlogged` (quant, slice A sign-off)."""
     cid, arm, taken = str(o["candidate_id"]), str(o["arm_id"]), bool(o["taken"])
     tz = (clocks or {}).get(str(o.get("account_id", "")))     # the account's own server clock; never a default
     timed, readable, clocked = time_mask(arm_id=arm, decision_utc=pd.Timestamp(o["decision_utc"]),
@@ -542,6 +491,10 @@ def mask_of(o: Mapping[Any, Any], logged: Mapping[str, Logged], *, facts: Mappin
     if row is not None:
         extra = ("mask_mismatch",) if taken else ()
         return Mask(reason=row, flags=(f"mask:{row}", f"arm:{arm}", *extra))
+    if cid in infeasible and d_cap is None:
+        extra = ("mask_mismatch",) if taken else ()
+        return Mask(reason=INFEASIBLE_GATE, flags=(f"mask:{INFEASIBLE_GATE}", f"arm:{arm}", "feasibility_unlogged",
+                                                   *extra))
     if not clocked:
         return Mask(unknown=True, flags=("clock_unknown", *((f"blocked:{why}",) if said else ())))
     if not said:
@@ -555,71 +508,6 @@ def mask_of(o: Mapping[Any, Any], logged: Mapping[str, Logged], *, facts: Mappin
 
 
 # ------------------------------------------------------------------------------------------- a ledger row's reward
-def _contract(symbol: str) -> float | None:
-    from goldbot.instruments import contract_size
-    try:
-        return float(contract_size(symbol))
-    except (KeyError, OSError, ValueError):
-        return None
-
-
-class FillNet(FrozenRecord):
-    """A closed ledger row's fill label v2 in R (`label_fill_r_v2`): `net_r` None when a cost is missing (`flags`)."""
-    net_r: float | None
-    fill_r: float | None = None
-    commission_r: float | None = None
-    swap_r: float | None = None
-    flags: tuple[str, ...] = ()
-
-
-def _paid_swap_per_oz(rec: ExplorationRecord, oz: float, swap_spec: SwapSpec | None,
-                      server_tz: str | None = None) -> tuple[float | None, list[str]]:
-    """USD per oz of swap paid (never credited): the broker's booked swap; else 0 when the hold crossed no server
-    midnight (no swap is owed, so nothing is missing: quant L4), counted on the spec's server clock or the
-    account's (`server_tz`; none known: the rule is not applied, quant G2), weekend midnights included; else imputed from the broker's rate per rollover held (flagged
-    `swap_missing`, `swap_imputed`), else None (`swap_missing`)."""
-    fx = float(rec.fx_acct_per_usd or 0.0)
-    if rec.swap is not None:
-        return max(0.0, -float(rec.swap)) / (oz * fx), []
-    if rec.exit_utc is None:
-        return None, ["swap_missing"]
-    entry, exit_ = pd.DatetimeIndex([rec.sent_utc]), pd.DatetimeIndex([rec.exit_utc])
-    tz = swap_spec.server_tz if swap_spec is not None else server_tz
-    if tz is None:                                  # quant G2: no clock, no zero-night rule (and no rate: NULL)
-        return None, ["swap_missing", "clock_unknown"]
-    if int(rollover_nights(entry, exit_, tz, 0, seven_night=True)[0]) == 0:
-        return 0.0, []
-    if swap_spec is None:
-        return None, ["swap_missing"]
-    nights = int(rollover_nights(entry, exit_, swap_spec.server_tz, swap_spec.triple_weekday,
-                                 swap_spec.seven_night)[0])
-    rate = float(swap_spec.usd_per_oz(np.array([rec.side]))[0])
-    return max(0.0, -rate) * nights, ["swap_missing", "swap_imputed"]
-
-
-def label_fill_r_v2(rec: ExplorationRecord, *, side: int, stop_dist: float, swap_spec: SwapSpec | None,
-                    server_tz: str | None = None) -> FillNet:
-    """The fill label v2 (quant review M2): `exploration_obs.label_fill_r`'s net R (fill prices, less commission and
-    paid swap per oz at the row's fx and contract size), but a missing cost is never read as 0. A missing commission,
-    fx or contract size, or an unreadable fill, is None (flagged); a swap the deals did not book is imputed from the
-    broker's rate per rollover held (`swap_missing`, `swap_imputed`), None without one. v1 stays as recorded."""
-    if rec.pnl is None or rec.fill_price is None or rec.exit_price is None:
-        return FillNet(net_r=None, flags=("pnl_unreadable",))
-    contract = _contract(rec.symbol)
-    problems = tuple(f for f, bad in (("fx_unknown", not rec.fx_acct_per_usd), ("contract_unknown", not contract),
-                                      ("commission_missing", rec.commission is None)) if bad)
-    if problems:
-        return FillNet(net_r=None, flags=problems)
-    assert contract is not None and rec.commission is not None and rec.fx_acct_per_usd is not None
-    oz = rec.lots * contract
-    fill_r = side * (float(rec.exit_price) - float(rec.fill_price)) / float(stop_dist)
-    comm_r = float(rec.commission) / (oz * float(rec.fx_acct_per_usd)) / float(stop_dist)
-    swap, flags = _paid_swap_per_oz(rec, oz, swap_spec, server_tz)
-    swap_r = None if swap is None else swap / float(stop_dist)
-    return FillNet(net_r=None if swap_r is None else fill_r - comm_r - swap_r, fill_r=fill_r, commission_r=comm_r,
-                   swap_r=swap_r, flags=tuple(flags))
-
-
 def _round_trip_r(rec: ExplorationRecord) -> float | None:
     """The row's measured round trip in R of its loss at the gate's stop (both at send, account currency)."""
     return None if rec.cost is None or not rec.stop_loss else float(rec.cost) / float(rec.stop_loss)
@@ -709,12 +597,13 @@ def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties 
     rl_f = served_takes(db, broker=broker, variant_id=variant_id) if variant_id else {}
     rows: list[PolicyReward] = []
     logged = logged_feasibility(db, broker=broker)
+    infeasible = infeasible_rows(db, broker=broker)
     facts = load_arm_facts() if arm_facts is None else arm_facts
     clock = account_clocks() if clocks is None else clocks
     masks: dict[str, Mask] = {}
     for o in obs.to_dict("records"):
         cid, account = str(o["candidate_id"]), str(o["account_id"])
-        masks[cid] = mk = mask_of(o, logged, facts=facts, broker=broker, clocks=clock)
+        masks[cid] = mk = mask_of(o, logged, facts=facts, broker=broker, clocks=clock, infeasible=infeasible)
         action, flags = action_of(bool(o["taken"]), o.get("blocked_reason"), arm_id=str(o["arm_id"]))
         if action != "taken":
             action, flags = ("masked", mk.flags) if mk.reason is not None else \
@@ -809,25 +698,6 @@ def _replay_legs(db: Database, ids: Sequence[str]) -> dict[str, tuple[float, flo
     return out
 
 
-_DECISION_COLS = ("candidate_id", "variant_id", "event_key", "account_id", "broker", "arm_id", "base_arm_id", "side",
-                  "decision_close_ns", "action", "f_a", "served", "explore", "mu", "d_cap", "min_lot", "lot_cap",
-                  "p_ts_skip", "p_ts_f025", "p_ts_f050", "p_ts_f100", "epsilon", "explore_u", "posterior_sha", "gate",
-                  "decided_ns", "written_ns")
-
-
-def record_decision(db: Database, d: RlDecision) -> bool:
-    """Append one variant's decision on a candidate; False when (candidate, variant) is already logged (the first
-    record stands: a decision is never rewritten)."""
-    vals = (d.candidate_id, d.variant_id, event_key(d.broker, d.base_arm_id, d.decision_close_utc, d.side),
-            d.account_id, d.broker, d.arm_id, d.base_arm_id, int(d.side), int(d.decision_close_utc.value), d.action,
-            float(d.f_a), int(d.served), int(d.explore), float(d.mu), d.d_cap, d.min_lot, d.lot_cap,
-            d.p_ts_skip, d.p_ts_f025, d.p_ts_f050, d.p_ts_f100, d.epsilon, d.explore_u, d.posterior_sha, d.gate,
-            int(d.decided_utc.value), now_ns())
-    with db.write() as conn:
-        return conn.execute(f"INSERT OR IGNORE INTO rl_decisions ({', '.join(_DECISION_COLS)}) "
-                            f"VALUES ({', '.join('?' * len(_DECISION_COLS))})", vals).rowcount == 1
-
-
 def variant_events(db: Database, *, broker: str, variant_id: str) -> tuple[dict[str, Mapping[str, Any]], str | None]:
     """Quant F1: the variant's one decision per event on `broker` (event key -> its row) and the account it serves on
     there (an account with a `served` decision; None while it serves nowhere). The serving account's row wins an
@@ -875,11 +745,13 @@ def day_settled(start: pd.Timestamp, now: pd.Timestamp,
 
 def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestamp,
                  penalties: Penalties | None = None, arms: Collection[str] | None = None,
-                 arm_facts: Mapping[str, ArmFacts] | None = None, clocks: Mapping[str, str] | None = None) -> int:
+                 arm_facts: Mapping[str, ArmFacts] | None = None, clocks: Mapping[str, str] | None = None,
+                 decided_from: pd.Timestamp | None = None) -> int:
     """Append the replay targets of `variant_id` on `broker` (module docstring): one per event of its arms (`arms`,
     every arm when None) and size, once the event's UTC risk day has settled; returns the rows written. An (event,
     size) already written for this version and variant is left as it stands. Refuses a missing variant: a target's
-    drawdown is the variant's own."""
+    drawdown is the variant's own. `decided_from` (quant HIGH 3 on slice A): only events decided at or after it (the
+    variant's activation on the broker) get a target; a target is permanent, so none is written before activation."""
     if not variant_id:
         raise ValueError("score_replay needs the variant whose path the drawdown is measured on")
     pen = penalties or Penalties()
@@ -894,6 +766,8 @@ def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestam
         if k not in chosen or (str(cand["account_id"]) == serving and str(chosen[k]["account_id"]) != serving):
             chosen[k] = cand
     resolved = {k: o for k, o in chosen.items() if pd.notna(o["label_sim_r"]) and pd.notna(o["label_exit_utc"])}
+    if decided_from is not None:
+        resolved = {k: o for k, o in resolved.items() if pd.Timestamp(o["decision_utc"]) >= pd.Timestamp(decided_from)}
     legs = _replay_legs(db, [str(o["candidate_id"]) for o in resolved.values()])
     with db.connection() as conn:
         done = {(str(r[0]), float(r[1])) for r in conn.execute(
@@ -915,6 +789,8 @@ def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestam
     # the event's feasibility is the d_cap the variant's chosen decision logged (quant F1)
     logged: dict[str, Logged] = {str(resolved[k]["candidate_id"]): (r["d_cap"], r["min_lot"], r["lot_cap"])
                                  for k, r in decided.items() if k in resolved}
+    infeasible = {str(resolved[k]["candidate_id"]) for k, r in decided.items()
+                  if k in resolved and r.get("gate") == INFEASIBLE_GATE}
     facts = load_arm_facts() if arm_facts is None else arm_facts
     clock = account_clocks() if clocks is None else clocks
     settled: dict[pd.Timestamp, bool] = {}
@@ -923,7 +799,7 @@ def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestam
         cid = str(o["candidate_id"])
         if cid not in legs or (arms is not None and str(o["arm_id"]) not in arms):
             continue
-        mk = mask_of(o, logged, facts=facts, broker=broker, clocks=clock)
+        mk = mask_of(o, logged, facts=facts, broker=broker, clocks=clock, infeasible=infeasible)
         if mk.reason is not None or mk.unknown:
             continue                                            # masked (the action did not exist) or unreadable
         at = pd.Timestamp(o["label_exit_utc"])

@@ -87,6 +87,19 @@ REFUSAL_WORDS = {
     "candidate_higher_undecided": "a policy before it had not decided",
     "candidate_claim_unreadable": "signal claims not read", "family_runaway": "family loss room used",
     "family_netting_second_order": "family already holds a position",
+    # rl-v1 (engine/rl_serve.py): the learning policy's own refusals (its skips are not refusals and are never shown)
+    "rl_gate": "learning policy stopped itself",
+    "rl_gate:off": "learning policy off", "rl_gate:not_demo": "learning policy demo only",
+    "rl_gate:not_learning": "learning policy misconfigured", "rl_gate:cohort": "learning policy misconfigured",
+    "rl_gate:killed": "learning policy stopped (kill rule)", "rl_gate:kill_unread": "kill record not read",
+    "rl_gate:breaker": "learning policy paused (breaker)", "rl_gate:stale": "learning model stale",
+    "rl_gate:nonfinite": "learning model input invalid", "rl_gate:decided": "signal already decided",
+    "rl_gate:log_unwritable": "decision record not written", "rl_gate:ledger_unread": "trade record not read",
+    "rl_gate:infeasible": "stop or lot over the limit", "rl_gate:growth": "learning policy misconfigured",
+    "rl_ledger_unread": "trade record not read", "rl_stop_above_cap": "stop over the limit",
+    "lot_cap_7c": "lot over the limit", "rl_vantage_day": "daily trades used", "rl_vantage_hour": "hourly trades used",
+    "rl_vantage_arm_day": "strategy's daily trades used", "rl_vantage_open": "strategy already has a trade open",
+    "rl_vantage_arm_loss": "strategy loss limit reached", "rl_vantage_week_loss": "weekly loss limit reached",
 }
 OTHER_REASON = "other reason"
 

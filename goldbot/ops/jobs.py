@@ -1184,31 +1184,58 @@ def sr_v4_harm(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     inputs available at its decision; the account's minutes are read only if a cost is recomputed). Nothing without
     an aux.db or without v0. A failure raises: job:sr_v4_harm goes red (a harm watch is never silently off); a v0 the
     scorer cannot load leaves those rows unscored (counted, health sr_v4_harm WARNs on their share)."""
-    from goldbot.data.account_bars import minute_versions
     from goldbot.db.connection import db_path
     from goldbot.research import exploration_data as EX
     from goldbot.research import sr_v4_harm as H
     if not db_path(ctx.state_dir, "aux").exists():
         return {}
     db = Database.open(ctx.state_dir, "aux")
-    now = ctx.clock() if ctx.clock is not None else pd.Timestamp.now(tz="UTC")
-    v = H.v0_version(db)
-    offline: H.OfflineScorer | None = None
-    err: str | None = None
-    if v is not None:
-        symbol = gold_symbols(ctx.accounts).get(H.ACCOUNT, "XAUUSD")
-
-        def minutes(activation_ns: int = v[1]) -> pd.DataFrame:
-            start = pd.Timestamp(activation_ns, unit="ns", tz="UTC") - pd.Timedelta(hours=1)
-            return minute_versions(ctx.store, account_id=H.ACCOUNT, broker=H.BROKER, symbol=symbol, start=start,
-                                   end=now, as_of=now)
-        try:
-            offline = H.OfflineScorer.for_v0(db, model_version=v[0], broker=H.BROKER, minutes=minutes)
-        except ValueError as exc:
-            err = str(exc)[:300]
-            log.warning("sr_v4_harm: offline scorer unavailable (%s): unpriced rows stay unscored", err)
+    offline, err = _harm_scorer(ctx, db)
     out = H.run(db, today=EX.session_day(slot), offline=offline)
     return out | ({"offline_error": err} if err else {})
+
+
+def _harm_scorer(ctx: JobContext, db: Database) -> tuple[Any, str | None]:
+    """The harm watch's offline scorer of v0 (`sr_v4_harm.OfflineScorer.for_v0`) on the account's minute versions as
+    of now, read lazily; (None, why) when v0 cannot be loaded, (None, None) without v0. Shared by the daily job and
+    its one-off re-record, so both score a row the same way."""
+    from goldbot.data.account_bars import minute_versions
+    from goldbot.research import sr_v4_harm as H
+    now = ctx.clock() if ctx.clock is not None else pd.Timestamp.now(tz="UTC")
+    v = H.v0_version(db)
+    if v is None:
+        return None, None
+    symbol = gold_symbols(ctx.accounts).get(H.ACCOUNT, "XAUUSD")
+
+    def minutes(activation_ns: int = v[1]) -> pd.DataFrame:
+        start = pd.Timestamp(activation_ns, unit="ns", tz="UTC") - pd.Timedelta(hours=1)
+        return minute_versions(ctx.store, account_id=H.ACCOUNT, broker=H.BROKER, symbol=symbol, start=start,
+                               end=now, as_of=now)
+    try:
+        return H.OfflineScorer.for_v0(db, model_version=v[0], broker=H.BROKER, minutes=minutes), None
+    except ValueError as exc:
+        err = str(exc)[:300]
+        log.warning("sr_v4_harm: offline scorer unavailable (%s): unpriced rows stay unscored", err)
+        return None, err
+
+
+def sr_v4_harm_rerecord(ctx: JobContext, now: pd.Timestamp, *, account: str, arm: str, model_version: str, day: str,
+                        reason: str) -> dict[str, Any]:
+    """The one-off audited re-record of one session day (quant F2 condition 2; `sr_v4_harm.rerecord`) with the daily
+    job's own scorer. Not scheduled: run by `python -m goldbot.research.sr_v4_harm rerecord` under the job's lock.
+    Refused (`RerecordRefused`) without an aux.db or when the scorer cannot load v0 (a re-record never runs on a
+    weaker reader than the job's)."""
+    from goldbot.db.connection import db_path
+    from goldbot.research import exploration_data as EX
+    from goldbot.research import sr_v4_harm as H
+    if not db_path(ctx.state_dir, "aux").exists():
+        raise H.RerecordRefused(f"no aux.db in {ctx.state_dir}")
+    db = Database.open(ctx.state_dir, "aux")
+    offline, err = _harm_scorer(ctx, db)
+    if offline is None:
+        raise H.RerecordRefused(f"the offline scorer is unavailable: {err or 'no v0'}")
+    return H.rerecord(db, account=account, arm=arm, model_version=model_version, day=day, reason=reason,
+                      today=str(EX.session_day(now)), offline=offline)
 
 
 # ---------------------------------------------------------------------------------------------- recalibration
@@ -1790,7 +1817,12 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     is reported skipped under `<account>:<symbol>`. Bounded so it cannot hold the single-threaded scheduler (outage
     2026-11-13: 22:10 to 22:47 on copy_ticks timeouts, the 22:15 backup failed as overdue): the whole run stops at
     `ticks.job_budget_s`, and an account whose last `ticks.max_page_timeouts` pulls in a row each ended on a page
-    timeout or a slow page has its remaining instruments skipped for this run."""
+    timeout or a slow page has its remaining instruments skipped for this run. The account whose gold record is
+    furthest behind is pulled first (`_most_behind_first`; vantage-demo 2026-11-30: listed last, it got 401 pages of
+    the budget after a holiday backlog and fell behind 2), and each account gets at most the time left divided by the
+    accounts still to page (its `deadline`), so one that never finishes a day cannot starve the others; a second pass
+    then gives the time left to the accounts the budget deferred, furthest behind first (a day needing more than one
+    share is still written in one run), bounded by the same job deadline and `market_quiet`."""
     import time
 
     from goldbot.data.ticks import market_quiet, record_ticks, weekend_quiet
@@ -1805,10 +1837,17 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     spent = f"job budget of {cfg.job_budget_s:.0f} s spent: pulled by a later run"
     out: dict[str, Any] = {}
     failed: list[str] = []
-    for acc in ctx.accounts:
+    order = _most_behind_first(ctx.state_dir, ctx.accounts)
+    paged = [a.account_id for a in order if getattr(a, "sessions", "broker") != "always_open"]
+    for acc in order:
         if clock() >= deadline:
             out[acc.account_id] = {"skipped": spent}
             continue
+        # review L1 of 90c6dd47: an account's share is the time left over the accounts still to page, so one that
+        # cannot finish a server day never holds the whole budget run after run (it sorts first every night); a share
+        # it leaves unused rolls on to the next account
+        left = len(paged) - paged.index(acc.account_id) if acc.account_id in paged else 1
+        share = min(deadline, clock() + (deadline - clock()) / max(left, 1))
         if getattr(acc, "sessions", "broker") == "always_open":
             # ADR 0062: its quiet hours are not gold's (it trades the weekend this job pulls in) and it has weekend
             # server days the weekday pull skips; its engine records every tick it sees (store `ticks`, its own
@@ -1822,7 +1861,7 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                 out[acc.account_id] = {"skipped": "no read-only broker connection for this account"}
                 continue
             res = record_ticks(broker, ctx.state_dir, acc.account_id, acc.symbol, acc.server_tz, cfg, clock=clock,
-                               sleep=ctx.sleep or time.sleep, deadline=deadline)
+                               sleep=ctx.sleep or time.sleep, deadline=share)
             out[acc.account_id] = res
             timeouts = 1 if res.get("page_timeout") else 0      # timed-out pulls in a row on this account's bridge
             for sym in account_symbols(acc)[1:]:
@@ -1830,7 +1869,7 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                 if not weekend_quiet(clock()):
                     out[key] = {"skipped": "another instrument: pulled only at the weekend, when every market is shut"}
                     continue
-                if clock() >= deadline:
+                if clock() >= share:
                     out[key] = {"skipped": spent}
                     continue
                 if timeouts >= cfg.max_page_timeouts:
@@ -1838,7 +1877,7 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                                            "of its instruments wait for a later run"}
                     continue
                 res = record_ticks(broker, ctx.state_dir, acc.account_id, sym, acc.server_tz, cfg, clock=clock,
-                                   sleep=ctx.sleep or time.sleep, instrument=sym, deadline=deadline)
+                                   sleep=ctx.sleep or time.sleep, instrument=sym, deadline=share)
                 out[key] = res
                 timeouts = timeouts + 1 if res.get("page_timeout") else 0
         except Exception as exc:
@@ -1846,9 +1885,53 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
         finally:
             if broker is not None and hasattr(broker, "shutdown"):
                 broker.shutdown()
+    # review N1 of eaca0513: a capped share can be shorter than one whole server day of the furthest-behind account,
+    # and a deferred day is discarded (data/ticks.py), so it would never catch up. Second pass: the run time the
+    # others left goes to the accounts whose gold pull was deferred by the budget (not a page timeout), furthest
+    # behind first, each up to the job deadline, while the market is still quiet
+    for acc in order:
+        first = out.get(acc.account_id) or {}
+        if "deferred" not in first or first.get("page_timeout"):
+            continue
+        if clock() >= deadline or not market_quiet(clock()):
+            break
+        broker = None
+        try:
+            broker = ctx.broker_for(acc)
+            if broker is None:
+                continue
+            res = record_ticks(broker, ctx.state_dir, acc.account_id, acc.symbol, acc.server_tz, cfg, clock=clock,
+                               sleep=ctx.sleep or time.sleep, deadline=deadline)
+            res["written"] = list(first.get("written", [])) + list(res.get("written", []))
+            res["second_pass"] = True
+            out[acc.account_id] = res
+        except Exception as exc:
+            failed.append(f"{acc.account_id} (second pass): {type(exc).__name__}: {exc}")
+        finally:
+            if broker is not None and hasattr(broker, "shutdown"):
+                broker.shutdown()
     if failed:                                # the scheduler records the failure (health: scheduler check)
         raise RuntimeError("tick_record failed for " + "; ".join(failed) + f" (done: {sorted(out)})")
     return out
+
+
+def _most_behind_first(state_dir: Path | None, accounts: list[Any]) -> list[Any]:
+    """`accounts` ordered by their newest recorded gold tick day, oldest first, so a bounded run spends its budget
+    where the record lags most. No record, or an index that cannot be read, sorts first (furthest behind); ties keep
+    the config order (a stable sort), so a night with every account level pulls as before."""
+    from datetime import date
+
+    from goldbot.data.ticks import read_index
+
+    def newest(acc: Any) -> date:
+        if state_dir is None:
+            return date.min
+        try:
+            days = read_index(state_dir, acc.account_id)
+        except (ValueError, OSError):             # unreadable: the pull rewrites it; never a crash of the job
+            return date.min
+        return max((r.server_date for r in days.values()), default=date.min)
+    return sorted(accounts, key=newest)
 
 
 # ---------------------------------------------------------------------------------------------- journal compaction (BACKLOG 170)
@@ -2374,6 +2457,46 @@ def monthly_walkforward(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                    manifests_root=Path(ctx.settings.research.models_dir) / "manifests")
 
 
+def rl_update(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
+    """Daily at 21:15 UTC (rl-v1 card section 3; research/rl_update.py): shadow decisions, then one posterior per
+    enabled demo probe_only account and variant on the replay targets resolved by 21:00 UTC, each through the
+    pre-serve check. Nothing without an aux.db; nothing is published while dp-v1 v0 is not served (reported in
+    `not_started`). Learning versions only: 0 K, never evidence; nothing here sends an order."""
+    from goldbot.db.connection import db_path
+    from goldbot.research import rl_update as R
+    if not db_path(ctx.state_dir, "aux").exists():
+        return {}
+    now = ctx.clock() if ctx.clock is not None else pd.Timestamp.now(tz="UTC")
+    # the daily chain (quant M5): rl_shadow wrote the shadow rows and rl_targets the targets of this cutoff; a broker
+    # without the targets mark is not fitted (`not_started`)
+    out = R.update_and_publish(Database.open(ctx.state_dir, "aux"), now, accounts=ctx.accounts, shadow=False,
+                               require_targets=True)
+    return {k: v for k, v in out.items() if k != "rows"} | {"rows": len(out["rows"])}
+
+
+def rl_shadow(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
+    """Daily at 21:05 UTC, the rl-v1 chain's first step (research/rl_update.shadow_step): one row per (event, variant)
+    for the events up to the 21:00 cutoff, then the cutoff's shadow mark. Research only: nothing here sends an order."""
+    from goldbot.db.connection import db_path
+    from goldbot.research import rl_update as R
+    if not db_path(ctx.state_dir, "aux").exists():
+        return {}
+    now = ctx.clock() if ctx.clock is not None else pd.Timestamp.now(tz="UTC")
+    return R.shadow_step(Database.open(ctx.state_dir, "aux"), now, accounts=ctx.accounts)
+
+
+def rl_targets(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
+    """Daily at 21:10 UTC, the rl-v1 chain's second step (goldbot/ops/rl_targets.py): the replay targets of the days
+    settled by the 21:00 UTC cutoff, after rl_shadow's mark. Research only: writes policy_replay_targets, never an
+    order or a posterior."""
+    from goldbot.db.connection import db_path
+    from goldbot.ops import rl_targets as T
+    if not db_path(ctx.state_dir, "aux").exists():
+        return {}
+    now = ctx.clock() if ctx.clock is not None else pd.Timestamp.now(tz="UTC")
+    return T.run(Database.open(ctx.state_dir, "aux"), now, accounts=ctx.accounts)
+
+
 def sr_v4_cost_inputs(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     """sr-v4 Phase B live cost inputs (goldbot/ops/sr_v4_cost_inputs.py): next session day's slip rows + DTB3."""
     from goldbot.ops import sr_v4_cost_inputs as C
@@ -2419,6 +2542,9 @@ JOBS: dict[str, Callable[[JobContext, pd.Timestamp], dict[str, Any]]] = {
     "sr_v4_cost_inputs": sr_v4_cost_inputs,       # sr-v4 Phase B: slip rows + DTB3 before the roll (winter slot)
     "sr_v4_cost_inputs_summer": sr_v4_cost_inputs,  # ... the same job in the US-summer hour (one slot skips)
     "sr_v4_harm": sr_v4_harm,                     # prereg rev 9 (9): sr-v4 H-v0 harm watch, suspends the gate on harm
+    "rl_update": rl_update,                       # rl-v1 H-112: daily posteriors + shadow decisions (research/rl_update.py)
+    "rl_shadow": rl_shadow,                       # rl-v1 chain 1: shadow rows + mark (research/rl_update.shadow_step)
+    "rl_targets": rl_targets,                     # rl-v1 chain 2: replay targets after the mark (ops/rl_targets.py)
 }
 
 

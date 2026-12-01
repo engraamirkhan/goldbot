@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from goldbot.data.resample import ticks_to_1m
 from goldbot.engine import exploration, shadow_scoring
 from goldbot.engine import sr_v4_inputs as V
 from goldbot.engine.exploration import Pending
@@ -24,7 +25,7 @@ from goldbot.research import feature_snapshots as fs
 from goldbot.research import objective as O
 from goldbot.research import self_retrain as sr
 from goldbot.research import sr_v4
-from tests.test_exploration_engine import CLOSE, _actions, _arm, _at, _engine, _sent
+from tests.test_exploration_engine import CLOSE, TICKS, _actions, _arm, _at, _engine, _sent
 from tests.test_exploration_engine import (
     _rules as _rules,  # noqa: F401  (autouse: the test arms' fixed rules)
 )
@@ -384,6 +385,73 @@ def test_no_vector_in_time_refuses_stale_and_never_fails_open(tmp_path, monkeypa
     assert not _sent(eng) and not calls
     [obs] = _obs(tmp_path)
     assert obs["blocked_reason"] == "model_gate:stale:no_vector" and _scorer(eng).counts["gate_fail_open"] == 0
+
+
+def test_a_15m_signal_first_seen_seconds_after_its_close_is_decided_on_its_vector_not_refused_stale(tmp_path,
+                                                                                                   monkeypatch):
+    """Live fault 2026-11-30 (icm-probe RBR15, 11/11 decisions `stale:no_vector`): the 15m signal reaches the send after
+    the close step, here 8 s after its close (the brain's refusals came 6-14 s after it), still inside GATE_WAIT_S of the
+    close: the gate waits for the vector and decides on it. The vector reads only minutes visible at the decision
+    (visible_at <= the close): the one the nightly snapshot builds."""
+    v = _v4(tmp_path, KEEP)
+    eng, pb = _engine(tmp_path, [_arm(BOUND)])
+    tick = _at(eng, pb, CLOSE, lag_s=8.0)
+    visible = eng.bars_1m
+    eng.bars_1m = pd.concat([visible, ticks_to_1m(TICKS[(TICKS["ts_utc"] >= CLOSE)
+                                                        & (TICKS["ts_utc"] < CLOSE + pd.Timedelta(minutes=30))])],
+                            ignore_index=True)                     # minutes after the close are in the frame: unread
+    _phase_b(monkeypatch, eng)
+    shadow_scoring.scorer(eng, _ex(eng))              # running, as live (the account's other candidates started it)
+    _gated_pass(eng, tick)
+    [d] = _decisions(tmp_path)
+    assert d["outcome"] == "kept" and d["reason"] is None and d["model_version"] == v
+    assert d["ghat"] == pytest.approx(math.log(KEEP / (1 - KEEP)))
+    assert len(_sent(eng)) == 1
+    _built, snap = _scorer(eng).cached("15m", int(CLOSE.value))
+    want = fs.decision_features(visible, "15m", CLOSE)
+    assert snap is not None and want is not None
+    assert fs.vector_sha256(snap) == fs.vector_sha256(want)
+
+
+def test_a_refused_gate_build_keeps_waiting_and_is_retried_on_a_later_pass_counted_once(tmp_path, caplog):
+    """Trading-safety C1 on d6ebf2cf: a build refused at GATE_FRAMES no longer ends the wait in the same pass (the
+    candidate went stale:no_vector at once); `prewarm` keeps waiting without marking the key, so a later pass queues it
+    once a frame is free, still bounded by gate_waits' deadline. Counted `gate_build_dropped` and logged once per key."""
+    db = exploration.ledger_db(str(tmp_path))
+    sc = shadow_scoring.ShadowScorer(db, "icm", account_id="icm-probe", start=False)
+    for k in range(shadow_scoring.GATE_FRAMES):
+        assert sc.prewarm(BOUND, "15m", CLOSE + pd.Timedelta(minutes=15 * k), pd.DataFrame()) is True
+    late = CLOSE + pd.Timedelta(days=1)
+    with caplog.at_level("WARNING", logger="goldbot.shadow_scoring"):
+        assert sc.prewarm(BOUND, "15m", late, pd.DataFrame()) is True          # refused, still waiting
+        assert sc.prewarm(BOUND, "15m", late, pd.DataFrame()) is True          # the next pass: refused again
+    key = ("15m", int(late.value))
+    assert key not in sc.warming and key not in sc.build_frames
+    assert sc.counts["gate_build_dropped"] == 1 and caplog.text.count(f"{BOUND} 15m at {late.isoformat()}") == 1
+    sc.build_frames.clear()                                                    # the pinned builds finished
+    assert sc.prewarm(BOUND, "15m", late, pd.DataFrame()) is True              # retried: queued now
+    assert key in sc.warming and key in sc.build_frames
+
+
+def test_generic_builds_never_take_the_last_gate_frame_so_the_bound_pairs_build_is_admitted_and_decided(
+        tmp_path, monkeypatch):
+    """Trading-safety C1 on d6ebf2cf: after a restart more than GATE_FRAMES gated keys can close at once (an hour
+    close); one frame is reserved for SR_V4_GATED pairs, so RBR15's build is admitted and decided on its vector."""
+    v = _v4(tmp_path, KEEP)
+    eng, pb = _engine(tmp_path, [_arm(BOUND)])
+    tick = _at(eng, pb, CLOSE)
+    _phase_b(monkeypatch, eng)
+    sc = shadow_scoring.scorer(eng, _ex(eng))
+    sc.mark_pass(True)                                   # the generic builds stay pinned while the lane fills
+    pinned = [sc.prewarm(f"G{k}", "1h", CLOSE - pd.Timedelta(hours=k + 1), eng.bars_1m)
+              for k in range(shadow_scoring.GATE_FRAMES)]
+    assert all(pinned) and len(sc.build_frames) == shadow_scoring.GATE_FRAMES - 1     # the last one waits
+    exploration.on_pass(eng, tick)                       # RBR15's signal: its build takes the reserved frame
+    assert sc.counts["gate_build_dropped"] == 1          # only the fourth generic build
+    assert sc.drain(60.0)
+    exploration.on_pass(eng, tick)
+    [d] = _decisions(tmp_path)
+    assert d["outcome"] == "kept" and d["model_version"] == v
 
 
 def test_a_bound_arms_vector_is_built_and_decided_inside_the_wait_when_scoring_jobs_were_queued_first(
@@ -964,22 +1032,32 @@ def test_the_offline_scorer_counts_no_vector_for_a_missing_or_foreign_vector(tmp
     assert scorer.counts == {"scored": 0, "no_vector": 2, "no_cost": 0}
 
 
-@pytest.mark.parametrize(("pit", "stepped"), [("written", True), ("nominal", False)])
+@pytest.mark.parametrize(("pit", "engine_score", "stepped"),
+                         [("written", True, True), ("nominal", True, True), ("nominal", False, False)],
+                         ids=["written-snapshot", "nominal-snapshot-engine-score", "nominal-snapshot-no-score"])
 def test_the_harm_watch_scores_a_candidate_dropped_before_the_gate_from_its_snapshot(tmp_path, monkeypatch, pit,
-                                                                                     stepped):
+                                                                                     engine_score, stepped):
     """A bound candidate with no decision row (dropped before the gate) is scored offline from its point-in-time
     nightly snapshot (pit 'written'), flagged recomputed, and enters the watch; a 'nominal' snapshot (minutes whose
-    write time is unknown) is never read: no vector, counted."""
+    write time is unknown) is never read. Without a written snapshot the engine's own decision-time v0 score is the
+    third source (prereg rev 9 implementation note 2, quant F2 12-01): v0's decision on it equals the gate's. With
+    none of the three: no vector, counted."""
     from goldbot.research import sr_v4_harm as H
     v = _weighted_v4(tmp_path)
     eng, _pb, _calls = _bound_run(tmp_path, monkeypatch)
     rec, snap = _offline_rec(tmp_path, eng)
+    [gate] = _decisions(tmp_path)
     db = _db(tmp_path)
     cid = rec["candidate_id"]
     with db.write() as conn:
-        for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sr_v4_%'"
-                                    ).fetchall():
+        [(score,)] = conn.execute("SELECT score FROM exploration_model_scores WHERE candidate_id = ? AND "
+                                  "model_version = ?", (cid, v)).fetchall()
+        assert abs(sr_v4.gross_from_score(score) - gate["ghat"]) <= 1e-9     # the engine's score is the gate's ĝ
+        for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' AND (name LIKE 'sr_v4_%' "
+                                    "OR name LIKE 'exploration_model_scores_%')").fetchall():
             conn.execute(f"DROP TRIGGER {name}")
+        if not engine_score:
+            conn.execute("DELETE FROM exploration_model_scores")
         conn.execute("DELETE FROM sr_v4_gate_decisions")                         # as if dropped before the gate
         conn.execute("UPDATE self_retrain_models SET activation_ns = ? WHERE model_version = ?",
                      (int(CLOSE.value) - 1, v))
@@ -996,6 +1074,8 @@ def test_the_harm_watch_scores_a_candidate_dropped_before_the_gate_from_its_snap
     if stepped:
         assert out["t"] == 1 and out["n_recomputed"] == 1 and out["n_no_vector"] == 0
         assert out["offline"] == {"scored": 1, "no_vector": 0, "no_cost": 0}
+        with db.connection() as conn:
+            assert conn.execute("SELECT d_sum FROM sr_v4_harm_days").fetchone()[0] == H.d_value(bool(gate["keep"]), 1.5)
     else:
         assert out["t"] == 0 and out["n_no_vector"] == 1 and out["offline"]["no_vector"] == 1
 

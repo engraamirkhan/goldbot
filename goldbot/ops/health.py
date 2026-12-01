@@ -136,6 +136,9 @@ from goldbot.ops.checks.capture import (  # ADR 0105 (ii) capture guard (registe
 from goldbot.ops.checks.compaction import check_compaction
 from goldbot.ops.checks.cpcv import check_cpcv_evidence
 from goldbot.ops.checks.discovery import check_discovery_last_run  # ADR 0090 SRE GO (registers it)
+from goldbot.ops.checks.dp_serving import (
+    check_dp_serving,  # dp-v1 serving R2: DP on/off with its reason (registers it)
+)
 from goldbot.ops.checks.engine import (
     HISTORY_GAP_MIN_CLOSES,
     HISTORY_GAP_WINDOW_H,
@@ -401,6 +404,7 @@ __all__ = [
     "check_sr_v4_harm",
     "check_sr_v4_gate",
     "check_family_claims",
+    "check_dp_serving",
     "check_learning_liveness",
     "check_model_influence",
     "check_stop_coverage",

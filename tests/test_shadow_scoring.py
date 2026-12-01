@@ -14,6 +14,7 @@ import sqlite3
 import statistics
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pandas as pd
@@ -431,8 +432,10 @@ def test_gate_builds_have_their_own_frame_budget_and_the_bound_pairs_build_goes_
     assert order == ["15m", "1d", "1h", "4h"]
     for k in range(shadow_scoring.GATE_FRAMES - 4):
         assert sc.prewarm("a", "15m", CLOSE + pd.Timedelta(minutes=15 * (k + 1)), pd.DataFrame()) is True
-    assert sc.prewarm("a", "15m", CLOSE + pd.Timedelta(days=1), pd.DataFrame()) is False   # its own cap holds
-    assert sc.counts["dropped"] == dropped + 1
+    over = CLOSE + pd.Timedelta(days=1)
+    assert sc.prewarm("a", "15m", over, pd.DataFrame()) is True    # its own cap holds: refused, still waiting (C1)
+    assert ("15m", int(over.value)) not in sc.build_frames and len(sc.build_frames) == shadow_scoring.GATE_FRAMES
+    assert sc.counts["gate_build_dropped"] == 1 and sc.counts["dropped"] == dropped   # a build's own count
 
 
 def test_an_error_choosing_the_next_job_never_stops_the_worker_and_its_liveness_is_published(tmp_path, monkeypatch):
@@ -609,6 +612,48 @@ def test_a_scoring_failure_is_logged_counted_skipped_and_never_reaches_the_engin
     assert pub["failed"] == 1 and "ZeroDivisionError" in pub["last_error"]
 
 
+def test_the_gate_and_build_counts_of_the_current_utc_day_are_published_and_roll_over_at_midnight(tmp_path,
+                                                                                                    monkeypatch):
+    """Trading-safety C2 on d6ebf2cf: health judges rates of today's counts, not counts since the engine started (a
+    WARN on those never cleared). Every increment of a DAILY count also lands in the published `today` block."""
+    db = exploration.ledger_db(str(tmp_path))
+    sc = shadow_scoring.ShadowScorer(db, "icm", start=False)
+    clock = [pd.Timestamp("2026-12-02 23:59", tz="UTC").timestamp()]
+    monkeypatch.setattr(shadow_scoring.time, "time", lambda: clock[0])
+    sc.counts["gate_kept"] += 1
+    sc.counts["gate_build_late"] += 2
+    sc.counts["submitted"] += 5                          # not a daily count
+    assert sc.counts.today == {"gate_kept": 1, "gate_build_late": 2} and sc.counts.day == "2026-12-02"
+    clock[0] = pd.Timestamp("2026-12-03 00:01", tz="UTC").timestamp()
+    sc.counts["gate_kept"] += 1
+    assert sc.counts.today == {"gate_kept": 1} and sc.counts.day == "2026-12-03"
+    assert sc.counts["gate_kept"] == 2                   # since the start, unchanged meaning
+    ex = SimpleNamespace(shadow_scorer=sc)
+    eng: Any = SimpleNamespace(primary=SimpleNamespace(exploration=ex))
+    pub = shadow_scoring.published(eng)["shadow_scoring"]
+    assert pub["today"] == {"day": "2026-12-03", "gate_kept": 1}
+
+
+def test_a_failed_score_write_rolls_back_vector_and_scores_together_and_is_counted_for_health(tmp_path,
+                                                                                               monkeypatch):
+    """Quant F4.2: the vector insert shares the scores' transaction (kept: a score row always has its vector), so a
+    failed insert also loses the score rows, the harm watch's third ĝ source. `write_failed` counts it, and health
+    `sr_v4_gate` reads it from the engine state (tests/test_sr_v4_gate_health.py)."""
+    def boom(conn: Any, snap: Any) -> str:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    eng, pb = _engine(tmp_path, [_arm("a")])
+    tick = _at(eng, pb, CLOSE)
+    _scoring(eng)
+    _store(tmp_path, "a", _model(0.6))
+    monkeypatch.setattr(fs, "store_vector", boom)
+    exploration.on_pass(eng, tick)
+    _drain(eng)
+    assert _scores(tmp_path) == [] and _rows(tmp_path, "exploration_feature_vectors", "sha256") == []
+    pub = shadow_scoring.published(eng)["shadow_scoring"]
+    assert pub["write_failed"] == 1 and pub["failed"] == 1
+
+
 def test_an_unreadable_model_table_scores_nothing_and_the_engine_goes_on(tmp_path, monkeypatch):
     def unreadable(*_: Any, **__: Any) -> Any:
         raise sqlite3.OperationalError("disk")
@@ -665,8 +710,8 @@ def test_model_influence_reports_the_scored_share_and_zero_changed(tmp_path):
 
 # ------------------------------------------------------------------------------------------------ structure
 def test_the_scorer_reaches_no_order_close_size_limit_or_gate_and_writes_only_scores():
-    """Trading-safety: the module names nothing on the order path, and its only writes are the scores table and the
-    three NULL score columns of exploration_obs."""
+    """Trading-safety: the module names nothing on the order path, and its only writes are the scores table, the
+    three NULL score columns of exploration_obs and the scored vector (`feature_snapshots.store_vector`, quant F4)."""
     text = (ROOT / "goldbot" / "engine" / "shadow_scoring.py").read_text()
     mod = ast.parse(text)
     names = {n.attr for n in ast.walk(mod) if isinstance(n, ast.Attribute)} | {
@@ -681,6 +726,26 @@ def test_the_scorer_reaches_no_order_close_size_limit_or_gate_and_writes_only_sc
                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    "UPDATE exploration_obs SET meta_p = ?, model_version = ?, feature_version = ? WHERE candidate_id "
                    "= ? AND meta_p IS NULL AND model_version IS NULL AND feature_version IS NULL"]
+    imported = {a.name for n in ast.walk(mod) if isinstance(n, ast.ImportFrom)
+                and n.module == "goldbot.research.feature_snapshots" for a in n.names}
+    assert imported - {"Snapshot"} == {"store_vector"}   # the type, and the one write through another module
+
+
+def test_every_scored_candidates_engine_vector_is_kept_once_and_joins_from_its_scores(tmp_path):
+    """Quant F4 on a3f568eb: the engine's vector was not kept, so a sha that differs from the nightly snapshot's could
+    not say which columns differ. It is now written once (content-addressed, append-only) with its scores."""
+    _store(tmp_path, "a", _model(0.3))
+    _store(tmp_path, "b", _model(0.6))
+    _pass(tmp_path, [_arm("a"), _arm("b")], on=True)
+    scores = _scores(tmp_path)
+    assert {s["candidate_id"] for s in scores} and all(s["vector_sha256"] for s in scores)
+    vectors = {r["sha256"]: r for r in _rows(tmp_path, "exploration_feature_vectors", "sha256")}
+    assert len(vectors) == 1                             # two arms on one bar share one vector row
+    [row] = vectors.values()
+    assert {s["vector_sha256"] for s in scores} == {row["sha256"]}
+    want = fs.decision_features(ticks_to_1m(TICKS[TICKS["ts_utc"] < CLOSE]), "15m", CLOSE)
+    assert want is not None and row["sha256"] == fs.vector_sha256(want)
+    assert json.loads(row["features"]) == json.loads(json.dumps(want.features, sort_keys=True))
 
 
 def test_the_engine_calls_the_scorer_only_from_candidate_after_the_record_and_gates_only_before_the_riskgate():
@@ -700,9 +765,13 @@ def test_the_engine_calls_the_scorer_only_from_candidate_after_the_record_and_ga
     send = next(fn for fn in ast.walk(ex) if isinstance(fn, ast.FunctionDef) and fn.name == "_send")
     places = [n.lineno for n in ast.walk(send) if isinstance(n, ast.Attribute) and n.attr == "_place"]
     assert places and line["gate"] < min(places)                       # the gate acts before the RiskGate path
+    # rl-v1 (R201 slice A, quant HIGH 1): rl_serve reads the base row's served sr-v4 model for cost(x) through the
+    # two read-only helpers only (`load_models`, `primary`), never the scorer or the gate
+    read_only = {"rl_serve.py": {"load_models", "primary"}}
     for path in sorted((ROOT / "goldbot").rglob("*.py")):
+        used = set(re.findall(r"\bshadow_scoring\.([A-Za-z_]+)\(", path.read_text()))
         if path.name not in ("exploration.py", "shadow_scoring.py", "runner.py") and \
-                re.search(r"\bshadow_scoring\.[A-Za-z_]+\(", path.read_text()):
+                used - read_only.get(path.name, set()):
             raise AssertionError(path)
 
 
@@ -854,7 +923,21 @@ def test_no_vector_in_time_fails_open_to_the_existing_rule(tmp_path, monkeypatch
     assert ex is not None and ex.shadow_scorer is not None and ex.shadow_scorer.counts["gate_fail_open"] >= 1
 
 
-def test_the_gate_waits_at_most_gate_wait_s_for_the_vector(tmp_path, monkeypatch):
+def test_the_gate_waits_at_most_gate_wait_s_after_the_bar_close_for_the_vector(tmp_path, monkeypatch):
+    eng, pb = _engine(tmp_path, [_arm("a")])
+    _at(eng, pb, CLOSE)
+    _gating(monkeypatch, eng)
+    _store(tmp_path, "a", _model(0.01), status="active")
+    ex = eng.exploration
+    assert ex is not None
+    sc = shadow_scoring.scorer(eng, ex)
+    monkeypatch.setattr(sc, "run", lambda job: None)                  # the build never lands: the bound decides
+    s = Pending(arm_id="a", side=1, bar_ts=CLOSE, stop_usd=5.0, target_usd=10.0, hold_bars=4)
+    assert shadow_scoring.gate_waits(eng, ex, s, CLOSE + pd.Timedelta(seconds=8)) is True   # after the close step
+    assert shadow_scoring.gate_waits(eng, ex, s, CLOSE + pd.Timedelta(seconds=shadow_scoring.GATE_WAIT_S)) is False
+
+
+def test_the_gate_stops_waiting_once_the_vector_is_built(tmp_path, monkeypatch):
     eng, pb = _engine(tmp_path, [_arm("a")])
     _at(eng, pb, CLOSE)
     _gating(monkeypatch, eng)
@@ -862,11 +945,11 @@ def test_the_gate_waits_at_most_gate_wait_s_for_the_vector(tmp_path, monkeypatch
     ex = eng.exploration
     assert ex is not None
     s = Pending(arm_id="a", side=1, bar_ts=CLOSE, stop_usd=5.0, target_usd=10.0, hold_bars=4)
-    late = CLOSE + pd.Timedelta(seconds=shadow_scoring.GATE_WAIT_S)
-    assert shadow_scoring.gate_waits(eng, ex, s, late) is False
-    assert shadow_scoring.gate_waits(eng, ex, s, CLOSE + pd.Timedelta(seconds=1)) is True
+    first = CLOSE + pd.Timedelta(seconds=8)
+    assert shadow_scoring.gate_waits(eng, ex, s, first) is True
     assert ex.shadow_scorer is not None and ex.shadow_scorer.drain(60.0)
-    assert shadow_scoring.gate_waits(eng, ex, s, CLOSE + pd.Timedelta(seconds=1)) is False    # vector ready
+    assert shadow_scoring.gate_waits(eng, ex, s, first + pd.Timedelta(seconds=1)) is False    # vector ready
+    assert ex.shadow_scorer.cached("15m", int(CLOSE.value))[1] is not None
 
 
 def test_controls_replay_only_owner_experiments_and_pyramid_adds_are_never_gated(tmp_path, monkeypatch):

@@ -18,7 +18,7 @@
   [
    "disk",
    "ok",
-   "50.0 GB free (50%) on the volume of data"
+   "50.0 GB free (50%) on the volume of <tmp>/data"
   ],
   [
    "supervisor",
@@ -241,6 +241,21 @@
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
   [
+   "job:rl_shadow",
+   "ok",
+   "waiting for its first slot; next 2026-10-07 23:00"
+  ],
+  [
+   "job:rl_targets",
+   "ok",
+   "waiting for its first slot; next 2026-10-07 23:00"
+  ],
+  [
+   "job:rl_update",
+   "ok",
+   "waiting for its first slot; next 2026-10-07 23:00"
+  ],
+  [
    "job:saturday_retrain",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
@@ -436,6 +451,11 @@
    "icm-probe/RBR15: no decision yet"
   ],
   [
+   "family_claims",
+   "ok",
+   "no lower-sender candidate in 7 days"
+  ],
+  [
    "cpcv_evidence",
    "ok",
    "no trial registry"
@@ -460,7 +480,7 @@
   [
    "disk",
    "ok",
-   "50.0 GB free (50%) on the volume of data"
+   "50.0 GB free (50%) on the volume of <tmp>/data"
   ]
  ],
  "busy": [
@@ -800,6 +820,21 @@
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
   [
+   "job:rl_shadow",
+   "ok",
+   "waiting for its first slot; next 2026-10-07 23:00"
+  ],
+  [
+   "job:rl_targets",
+   "ok",
+   "waiting for its first slot; next 2026-10-07 23:00"
+  ],
+  [
+   "job:rl_update",
+   "ok",
+   "waiting for its first slot; next 2026-10-07 23:00"
+  ],
+  [
    "job:saturday_retrain",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
@@ -1018,6 +1053,11 @@
    "sr_v4_gate",
    "ok",
    "icm-probe/RBR15: no decision yet"
+  ],
+  [
+   "family_claims",
+   "ok",
+   "no lower-sender candidate in 7 days"
   ],
   [
    "cpcv_evidence",

@@ -219,6 +219,7 @@ arms:
   S1A: {variant: "target VWAP"}
   S1B: {variant: "target 1R"}
   RBR15: {variant: "replay only"}
+  RBR15RL: {variant: "learning policy"}    # rl-v1 (prereg-2026-11-30-rl-v1.md section 7): RBR15's rule, rl-v1 decides
   RBR1H: {variant: "replay only"}
   RBR4H: {variant: "replay only"}
   RBRC15: {variant: "replay only"}

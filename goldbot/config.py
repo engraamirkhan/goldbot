@@ -384,6 +384,15 @@ class SchedulerSettings(_Section):
     # prereg-2026-11-29 sr-v4 rev 9 item (9) (goldbot/research/sr_v4_harm.py): the H-v0 harm watch after the 23:10 r2
     # labelling, clear of the 01:00-04:05 discovery window
     sr_v4_harm: ScheduleSettings = ScheduleSettings(kind="daily", at="00:20", max_late_hours=20)
+    # rl-v1 (H-112, prereg-2026-11-30-rl-v1.md section 3: "Daily update. 21:15 UTC on every candidate of that broker
+    # resolved by 21:00 UTC"; goldbot/research/rl_update.py): shadow decisions, the daily posteriors and their
+    # pre-serve check. A late run keeps the 21:00 cutoff of its day; a cutoff already published is not redone
+    rl_update: ScheduleSettings = ScheduleSettings(kind="daily", at="21:15", max_late_hours=20)
+    # rl-v1 R201 slice A, quant HIGH 3 / M5: the daily chain rl_shadow 21:05 -> rl_targets 21:10 -> rl_update 21:15,
+    # each step waiting for the previous one's mark (aux rl_job_marks): the shadow decisions (the targets' drawdown
+    # path), then the replay targets of the days settled by the 21:00 cutoff (goldbot/ops/rl_targets.py), then the fit
+    rl_shadow: ScheduleSettings = ScheduleSettings(kind="daily", at="21:05", max_late_hours=20)
+    rl_targets: ScheduleSettings = ScheduleSettings(kind="daily", at="21:10", max_late_hours=20)
 
 
 class BackupSettings(_Section):

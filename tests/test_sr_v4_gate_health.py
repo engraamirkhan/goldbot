@@ -131,6 +131,71 @@ def test_warn_when_a_bound_account_has_model_gate_off_or_is_not_configured(tmp_p
     assert c is not None and c.status == "warn" and "icm-probe" in c.reason and "model_gate" in c.reason
 
 
+def _engine_state(tmp_path: Path, account: str = "icm-probe", **body: Any) -> None:
+    import json
+    block = {"submitted": 9, "worker_alive": True, **body}
+    (tmp_path / f"engine_{account}.json").write_text(json.dumps({"shadow_scoring": block}), encoding="utf-8")
+
+
+TODAY = "2026-12-03"                                    # NOW's UTC day
+
+
+@pytest.mark.parametrize(("today", "words"), [
+    ({"gate_kept": 10, "gate_build_late": 1}, "late or dropped gate builds 1/10"),
+    ({"gate_kept": 8, "gate_stale": 1, "gate_build_dropped": 1}, "late or dropped gate builds 1/9"),
+    ({"gate_refused": 9, "gate_fail_open": 1}, "generic gate fail-opens 1/10"),
+    ({"scored": 9, "write_failed": 1}, "failed score writes 1/10")])
+def test_warn_when_todays_late_dropped_fail_open_or_failed_write_share_is_over_five_percent(tmp_path, monkeypatch,
+                                                                                            today, words):
+    """Trading-safety C2 on d6ebf2cf (quant F4.2): rates of the engine's counts for today's UTC day, so a burst
+    clears the next day instead of warning until a restart."""
+    db = _db(tmp_path)
+    _decide(db, "2026-12-02", ["kept"])
+    _engine_state(tmp_path, today={"day": TODAY, **today})
+    c = _check(tmp_path, monkeypatch)
+    assert c is not None and c.status == "warn" and words in c.reason and "icm-probe" in c.reason, c
+
+
+@pytest.mark.parametrize("body", [
+    {"today": {"day": TODAY, "gate_kept": 40, "gate_build_late": 2}},              # 2/40 = 5 %: not over
+    {"gate_build_late": 50, "write_failed": 7, "gate_fail_open": 3},                # since the start only
+    {"gate_build_late": 50, "today": {"day": "2026-12-02", "gate_kept": 2, "gate_build_late": 2}}])   # yesterday
+def test_counts_since_the_start_or_from_another_day_or_at_five_percent_leave_the_check_ok(tmp_path, monkeypatch,
+                                                                                          body):
+    db = _db(tmp_path)
+    _decide(db, "2026-12-02", ["kept"])
+    _engine_state(tmp_path, **body)
+    c = _check(tmp_path, monkeypatch)
+    assert c is not None and c.status == "ok", c
+
+
+def test_warn_when_the_scoring_worker_is_not_alive(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    _decide(db, "2026-12-02", ["kept"])
+    _engine_state(tmp_path, worker_alive=False)
+    c = _check(tmp_path, monkeypatch)
+    assert c is not None and c.status == "warn" and "shadow scoring worker is not alive" in c.reason
+
+
+def test_warn_when_the_engine_could_not_build_its_shadow_scoring_block(tmp_path, monkeypatch):
+    """Trading-safety C2 on d6ebf2cf: a block of {"error": <type>} (`published` failed) was silently skipped."""
+    import json
+    db = _db(tmp_path)
+    _decide(db, "2026-12-02", ["kept"])
+    (tmp_path / "engine_icm-probe.json").write_text(json.dumps({"shadow_scoring": {"error": "KeyError"}}),
+                                                    encoding="utf-8")
+    c = _check(tmp_path, monkeypatch)
+    assert c is not None and c.status == "warn" and "shadow_scoring block unreadable" in c.reason
+    assert "KeyError" in c.reason
+
+
+def test_no_engine_state_leaves_the_check_ok(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    _decide(db, "2026-12-02", ["kept"])
+    c = _check(tmp_path, monkeypatch)
+    assert c is not None and c.status == "ok", c
+
+
 def test_absent_without_an_aux_db(tmp_path):
     ctx: Any = SimpleNamespace(state_dir=tmp_path, now=NOW)
     assert not G._brain(ctx)

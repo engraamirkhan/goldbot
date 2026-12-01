@@ -2,6 +2,7 @@ import json
 import os
 import stat
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -321,3 +322,32 @@ def test_export_piped_into_set_stdin_round_trips(isolated, monkeypatch):
     monkeypatch.setattr(acc_mod.sys, "stdin", _Pipe(value))
     assert acc_mod.main(["set", "dst", "--stdin"]) == 0
     assert acc_mod.get_secret("dst") == "token-123"
+
+
+
+# ---------------------------------------------------------------------------------------------- rl-v1 (R201 slice A)
+def test_rl_policy_refused_off_probe_only():
+    """rl-v1 7a R1: "`rl_policy` is refused at load unless the account is `mode: demo` and `probe_only`"."""
+    from pydantic import ValidationError
+    base: dict[str, Any] = dict(account_id="x", broker="icm", server="s", login=None, terminal_path="t",
+                                server_tz="UTC", symbol="XAUUSD", magic_base=1, enabled=True)
+    rl = acc_mod.RlPolicy(variant="A")
+    with pytest.raises(ValidationError, match="probe_only"):
+        acc_mod.Account(**base, mode="demo", rl_policy=rl)
+    with pytest.raises(ValidationError, match="demo accounts only"):
+        acc_mod.Account(**base, mode="live", rl_policy=rl)
+
+
+def test_rl_variant_unique_per_account():
+    """rl-v1 section 4 (quant rev 2 T2): load refuses two accounts serving the same `rl_policy.variant`."""
+    rl = acc_mod.RlPolicy(variant="A")
+    base: dict[str, Any] = dict(broker="icm", server="s", login=None, terminal_path="t", server_tz="UTC", symbol="XAUUSD",
+                magic_base=1, enabled=True, mode="demo")
+    a = acc_mod.Account(account_id="a", **base).model_copy(update={"probe_only": True, "rl_policy": rl})
+    b = acc_mod.Account(account_id="b", **base).model_copy(update={"probe_only": True, "rl_policy": rl})
+    with pytest.raises(ValueError, match="variant A is served by more than one account"):
+        acc_mod.rl_variants_unique([a, b])
+    acc_mod.rl_variants_unique([a, b.model_copy(update={"rl_policy": acc_mod.RlPolicy(variant="B")})])
+    acc_mod.rl_variants_unique([a, b.model_copy(update={"rl_policy": None})])
+    # and load_accounts calls it: the repo's file serves no variant twice
+    acc_mod.rl_variants_unique(acc_mod.load_accounts(logins=False).values())

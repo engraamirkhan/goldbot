@@ -212,22 +212,36 @@ def _accounts_file(tmp_path, **acct):
     body = {k: v for k, v in body.items() if v is not ...}
     tmp_path.mkdir(parents=True, exist_ok=True)
     path = tmp_path / "accounts.yaml"
-    path.write_text(yaml.safe_dump({"accounts": {"rl-test": body}}))
+    path.write_text(yaml.safe_dump({"accounts": {"icm-probe": body}}))     # rl-v1 L1: variant A serves on icm-probe
     return path
 
 
 def test_rl_account_requires_explicit_server_tz(tmp_path):
     """Quant G2: an account with rl_policy must name its server clock in config/accounts.yaml (an IANA zone or NY+7),
-    else it is refused at load; rl_policy is demo only (card section 7a R1)."""
+    else it is refused at load; rl_policy is demo probe_only only (card section 7a R1)."""
     from goldbot.ops.accounts import load_accounts
-    ok = load_accounts(_accounts_file(tmp_path / "ok", rl_policy={"variant": "A"}), logins=False)
-    assert ok["rl-test"].rl_policy is not None and ok["rl-test"].rl_policy.variant == "A"
+    ok = load_accounts(_accounts_file(tmp_path / "ok", rl_policy={"variant": "A"}, probe_only=True,
+                                     exploration={"enabled": True}, daily_loss_limit_abs=50.0), logins=False)
+    assert ok["icm-probe"].rl_policy is not None and ok["icm-probe"].rl_policy.variant == "A"
     with pytest.raises(ValueError, match="server_tz"):
         load_accounts(_accounts_file(tmp_path / "missing", rl_policy={"variant": "A"}, server_tz=...), logins=False)
     with pytest.raises(ValueError, match="server_tz"):
         load_accounts(_accounts_file(tmp_path / "typo", rl_policy={"variant": "A"}, server_tz="Mars/Base"),
                       logins=False)
+    with pytest.raises(ValueError, match="probe_only"):
+        load_accounts(_accounts_file(tmp_path / "notprobe", rl_policy={"variant": "A"}), logins=False)
     with pytest.raises(ValueError, match="rl_policy"):
         load_accounts(_accounts_file(tmp_path / "live", rl_policy={"variant": "A"}, mode="live",
                                      daily_loss_limit_abs=10.0), logins=False)
-    assert load_accounts(_accounts_file(tmp_path / "plain"), logins=False)["rl-test"].rl_policy is None
+    assert load_accounts(_accounts_file(tmp_path / "plain"), logins=False)["icm-probe"].rl_policy is None
+
+
+def test_mask_of_masks_an_infeasible_gate_row_without_d_cap():
+    """Quant (slice A sign-off, Low): a candidate whose decided row is gated rl_gate:infeasible is a mask even when its
+    d_cap was not logged (flagged feasibility_unlogged), whatever its block reason says."""
+    row = {"candidate_id": "inf", "arm_id": "a", "taken": False, "blocked_reason": "control_thinned", "stop_dist": 5.0,
+           "decision_utc": pd.Timestamp("2025-03-04 10:00", tz="UTC"), "max_hold_s": 900, "account_id": "acc"}
+    plain = rl_reward.mask_of(row, {}, facts=FACTS, broker="icm", clocks=CLOCKS)
+    assert plain.reason is None
+    got = rl_reward.mask_of(row, {}, facts=FACTS, broker="icm", clocks=CLOCKS, infeasible={"inf"})
+    assert got.reason == "rl_gate:infeasible" and "feasibility_unlogged" in got.flags and "arm:a" in got.flags

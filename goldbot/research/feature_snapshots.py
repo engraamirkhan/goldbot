@@ -98,9 +98,24 @@ class Snapshot(FrozenRecord):
 
 def vector_sha256(snap: Snapshot) -> str:
     """A vector's content address (`exploration_feature_vectors.sha256`): SHA-256 of its feature version and its
-    values as sorted JSON. The engine's shadow scorer stores the same hash, so engine-vs-snapshot parity is a join."""
+    values as sorted JSON. The engine's shadow scorer stores the same hash and its vector (`store_vector`), so an
+    engine-vs-snapshot parity read is a join, and a mismatch names its columns."""
     body = json.dumps(snap.features, sort_keys=True)
     return hashlib.sha256(f"{snap.feature_version}|{body}".encode()).hexdigest()
+
+
+def store_vector(conn: Any, snap: Snapshot) -> str:
+    """Write one vector to `exploration_feature_vectors` once (content-addressed, append-only: INSERT OR IGNORE) inside
+    the caller's write transaction; its sha256. The nightly job and the engine's shadow scorer (quant F4 on a3f568eb:
+    the engine vector was not kept, so a sha mismatch could not be audited) write through this one function. Every
+    research reader joins vectors from `exploration_feature_snapshots`, so an engine-only row never enters a fit: a
+    new reader of exploration_feature_vectors must join through exploration_feature_snapshots (test
+    tests/test_feature_snapshots.py::test_an_engine_only_vector_reaches_no_research_reader)."""
+    body = json.dumps(snap.features, sort_keys=True)
+    sha = vector_sha256(snap)
+    conn.execute("INSERT OR IGNORE INTO exploration_feature_vectors (sha256, feature_version, n_columns, features, "
+                 "recorded_ns) VALUES (?, ?, ?, ?, ?)", (sha, snap.feature_version, len(snap.features), body, now_ns()))
+    return sha
 
 
 def _num(v: Any) -> float | None:
@@ -238,13 +253,9 @@ def _write(db: Database, rows: list[Row], as_of: pd.Timestamp) -> int:
                     continue
             sha = avail = pit = nominal = None
             if snap is not None:
-                body = json.dumps(snap.features, sort_keys=True)
-                sha = vector_sha256(snap)
+                sha = store_vector(conn, snap)
                 avail = int(epoch_ns(pd.DatetimeIndex([snap.available_utc_max]))[0])
                 pit, nominal = snap.pit, snap.nominal_minutes
-                conn.execute("INSERT OR IGNORE INTO exploration_feature_vectors (sha256, feature_version, n_columns, "
-                             "features, recorded_ns) VALUES (?, ?, ?, ?, ?)",
-                             (sha, snap.feature_version, len(snap.features), body, now_ns()))
             cur = conn.execute(
                 "INSERT OR IGNORE INTO exploration_feature_snapshots (candidate_id, status, vector_sha256, "
                 "decision_ns, available_utc_max_ns, bars_as_of_ns, pit, nominal_minutes, detail, recorded_ns) "

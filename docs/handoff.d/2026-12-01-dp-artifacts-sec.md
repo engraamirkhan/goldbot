@@ -1,0 +1,8 @@
+- dp-v1 artifacts, security review conditions on 7574eee0 (F1 health half, F2-F7):
+  - **F2:** `promote` reads each inbox file once (O_NOFOLLOW, size-capped) into a private `models/dp-v1/.staging-<rand>/`, verifies that copy and places those same bytes, re-hashes what was placed, and clears the inbox. A `receive` racing a promote can no longer place unverified bytes or wedge later installs. Regression test from the reviewer's harness.
+  - **F3:** promote is all or nothing on a write failure: the staging directory is renamed into place in one step, and only the targets this call created are removed on failure.
+  - **F4:** every ssh argument must match `[A-Za-z0-9._-]+` and must not start with `-`.
+  - **F5:** pin.json records the sha256 of the prc.json it was pinned on, and serving refuses a different one (pin again after a new PRC). The module docstring now states the same-user trust domain.
+  - **F6:** rollback re-verifies the files and the PRC of the sha it returns to.
+  - **F7:** `_json` checks the size before parsing and catches RecursionError.
+  - **F1:** the `dp_serving` health check now runs the engine's own loader, `goldbot.engine.dp_serve.load`. `dp_artifacts.load_pinned(models, approved)` is the shared chain for dp_serve to adopt: pin, approved list, installed, PRC passing with the pinned prc.json, then load_or_off. RUNBOOK updated. Tests: tests/test_dp_artifacts.py (23).

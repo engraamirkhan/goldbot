@@ -12,7 +12,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, NoReturn
+from typing import TYPE_CHECKING, Any, Callable, Literal, NoReturn
 
 from goldbot.ops.services._base import log, resolve
 
@@ -782,6 +782,7 @@ def _run_engine(account_id: str, watch: "LoopWatch") -> None:
                               shadow_score=settings.research.self_retrain.shadow_score,   # ADR 0101
                               model_gate=engine_model_gate(acc),            # ADR 0101: demo only
                               deep_policy=engine_deep_policy(acc),          # dp-v1 G4: demo only
+                              rl_variant=engine_rl_variant(acc),            # rl-v1 7a R1: demo probe_only only
                               cost_record=settings.costs.engine_record,     # P5: the versioned engine cost of record
                               # demo non-gold fill audit 2026-11-03: the cost and the planned risk count commission
                               commission_per_lot_side_usd=settings.costs.commission_per_lot_side_usd.get(acc.broker,
@@ -790,6 +791,10 @@ def _run_engine(account_id: str, watch: "LoopWatch") -> None:
                  champions(), center, limits=limits, limits_policy=policy, shadow_models=shadow_set() if shadow_host else None,
                  live_shares=live_shares, live_versions=live_versions())
     wire_terminal_check(eng, acc, verify)      # R1 (engine/terminal_account.py): None on the paper stand-in
+    from goldbot.engine import rl_serve
+    # rl-v1 (R201 slice A): dp-v1's served PCs on the exploration block of an account that serves a variant; any
+    # failure leaves them off, so every RL decision is rl_gate:stale and nothing else changes
+    rl_serve.wire(eng, settings.research.models_dir, load_dp_serve)
     from goldbot.engine import history
     history.record_boot(eng, held=writer.held, at=boot_at)   # the nightly read proves this boot's rows by it
     if shadow_host and eng.store is not None:      # replica agents (box_break_close): carried state, shadow only
@@ -1001,6 +1006,22 @@ def engine_deep_policy(acc: Account) -> bool:
     (refused at load anywhere else; checked again here, the second of three layers; the demo predicate is read again
     at every decision, `exit_policy.permitted`, and by the RiskGate on every DP order, `RiskGate.demo_at_check`)."""
     return bool(acc.deep_policy and acc.mode == "demo")
+
+
+def engine_rl_variant(acc: Account) -> Literal["A", "B", "C"] | None:
+    """rl-v1 7a R1: the variant this engine's `<ARM>RL` rows serve, only on a demo probe_only account whose
+    accounts.yaml names `rl_policy` (refused at load anywhere else; checked again here, the second of three layers;
+    the demo predicate is read again at every decision, `rl_serve.permitted`, and by the RiskGate on every RL order)."""
+    if acc.rl_policy is None or acc.mode != "demo" or not acc.probe_only:
+        return None
+    return acc.rl_policy.variant
+
+
+def load_dp_serve(models_dir: str, *, bars: Any, native_of: Any) -> Any:
+    """The one call into dp-v1's served trunk + PCA (`goldbot.engine.dp_serve.load`, the pinned and PRC-checked pair
+    from config/models/dp_v1_served.yaml); kept to this adapter so a change of its signature is a one-line merge."""
+    from goldbot.engine import dp_serve
+    return dp_serve.load(models_dir, bars=bars, native_of=native_of)
 
 
 def demo_unlimited(acc: Account, *, paper: bool = False) -> bool:

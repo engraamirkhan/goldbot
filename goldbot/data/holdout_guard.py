@@ -121,6 +121,10 @@ def pull_spans(start: pd.Timestamp, end: pd.Timestamp) -> list[tuple[pd.Timestam
 # Live paths that read or write holdout minutes on purpose (the engine trades on today's bars; these stores also hold
 # 2025-10..2026-09). They are never research inputs: a research reader of them calls `refuse` or `cut` first.
 LIVE_EXEMPT: dict[str, str] = {
+    "goldbot.ops.dp_artifacts": "np.load of the committed synthetic seq1_np parity fixture (tests/research/fixtures); "
+                                "reads no market bars",
+    "scripts.ops.dp_prc": "np.load of the committed synthetic seq1_np parity fixture for the brain PRC; reads no "
+                          "market bars",
     "goldbot.data.store": "the live store (ticks, bars, broker M1, fills) the engine and bridge write and read; "
                           "research readers of it guard at their own call",
     "goldbot.data.compact": "compacts the live store's closed months in place; reads and writes the same rows",
