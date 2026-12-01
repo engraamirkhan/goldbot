@@ -1017,3 +1017,63 @@ def test_health_fails_when_an_audit_row_has_no_rerecorded_row(tmp_path, _identit
     c = _check(tmp_path, "2027-12-31 12:00")
     assert c is not None and c.status == "fail"
     assert f"icm-probe/RBR15/{V0} {d1}" in c.reason and "no re-recorded row" in c.reason
+
+
+# ---------------------------------------------------------------------------------------------- SRE F1 / F2 (12-01)
+@pytest.mark.parametrize("case", ["no_flock", "root", "not_owner"])
+def test_the_rerecord_cli_refuses_as_root_as_a_non_owner_and_without_the_lock_and_writes_nothing(
+        tmp_path, monkeypatch, _identity_design, case):
+    """SRE F1 (mirrors run_job.refusal and Scheduler.run_job): exit 2, the job never reached, nothing written, when
+    the flock cannot be taken, when run as root, or by a user who does not own state/aux.db."""
+    import os
+    from contextlib import contextmanager
+
+    from goldbot.ops import jobs, scheduler
+    db = _db(tmp_path)
+    [d1] = _days(1)
+    _engine_scored_day(db, d1, SCORES, NETS)
+    _old_reader_run(db, today="2027-12-31")
+    reached: list[Any] = []
+
+    def job(*a: Any, **k: Any) -> dict[str, Any]:
+        reached.append(a)
+        return {}
+
+    monkeypatch.setattr(jobs, "sr_v4_harm_rerecord", job)
+    if case == "no_flock":
+        @contextmanager
+        def no_lock(_path):
+            yield False
+        monkeypatch.setattr(scheduler, "job_lock", no_lock)
+    else:
+        uid = 0 if case == "root" else os.geteuid() + 1
+        monkeypatch.setattr(os, "geteuid", lambda: uid)
+    assert H.main(["rerecord", "--account", "icm-probe", "--arm", "RBR15", "--model", V0, "--day", d1,
+                   "--reason", "quant F2", "--state-dir", str(tmp_path)]) == 2
+    assert reached == []
+    with db.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM sr_v4_harm_supersede").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM sr_v4_harm_days_rerecorded").fetchone()[0] == 0
+
+
+def _day(conn, day: str, t: int, n: int) -> None:
+    H._insert_day(conn, H.DAYS_TABLE, ("icm-probe", "RBR15", V0, day, t, n, n, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+                                       0, 0, 0, 0, 0, 0, float(n), 0, 0, 1))
+
+
+def test_health_warns_when_the_current_chain_forks(tmp_path):
+    """SRE F2: each current row's t - n must equal the previous current row's t (0 for the first) for the same
+    (account, arm, model); a fork (a rollback below the re-record spanning a 00:20 run) WARNs naming the day."""
+    db = _db(tmp_path)
+    d1, d2, d3 = _days(3)
+    H.ensure_tables(db)
+    with db.write() as conn:
+        _day(conn, d1, 3, 3)
+        _day(conn, d2, 5, 2)
+    c = _check(tmp_path, "2027-12-31 12:00")
+    assert c is not None and "chain" not in c.reason
+    with db.write() as conn:
+        _day(conn, d3, 4, 2)                                            # entered from t = 2, not 5: forked
+    c = _check(tmp_path, "2027-12-31 12:00")
+    assert c is not None and c.status == "warn"
+    assert f"icm-probe/RBR15/{V0} {d3}: t - n = 2 != previous t 5" in c.reason, c.reason

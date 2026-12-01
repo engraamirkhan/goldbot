@@ -904,7 +904,8 @@ __all__ = ["COST_MODEL", "CURRENT", "DAY_COLS", "DAYS_TABLE", "Entered", "Rereco
 def main(argv: Sequence[str] | None = None) -> int:
     """`python -m goldbot.research.sr_v4_harm rerecord --account A --arm ARM --model M --day YYYY-MM-DD --reason TEXT`:
     `rerecord` with the job's own offline scorer (`jobs.sr_v4_harm_rerecord`), under the job's lock (refused while
-    the scheduler or a run-job holds it). Exit 0 re-recorded, 2 refused."""
+    the scheduler or a run-job holds it, or when the flock cannot be taken at all), never as root and only as the
+    owner of state/aux.db (SRE F1, as `run_job.refusal`). Exit 0 re-recorded, 2 refused (nothing written)."""
     import argparse
     from pathlib import Path
     ap = argparse.ArgumentParser(prog="python -m goldbot.research.sr_v4_harm")
@@ -921,8 +922,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not a.reason.strip():
         print("rerecord refused: a re-record needs a reason", file=sys.stderr)
         return 2
+    import os
+
+    from goldbot.db.connection import db_path
     from goldbot.ops.scheduler import JobBusy, job_lock, job_lock_path
     state = Path(a.state_dir)
+    # SRE F1, as run_job.refusal: never as root, only as the owner of aux.db (the service's files stay its user's)
+    euid = os.geteuid()
+    aux = db_path(state, "aux")
+    why = ("never as root: as the service user (RUNBOOK 'sr-v4 harm watch: one-off re-record')" if euid == 0
+           else f"no aux.db in {state.resolve()}" if not aux.is_file()
+           else f"this user (uid {euid}) is not the owner of {aux}" if aux.stat().st_uid != euid else None)
+    if why is not None:
+        print(f"rerecord refused: {why}", file=sys.stderr)
+        return 2
     try:
         with job_lock(job_lock_path(state, "sr_v4_harm")) as held:
             if not held:      # quant F2.R2: no flock here (or an unwritable state dir): never run beside the job
