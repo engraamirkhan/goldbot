@@ -2102,6 +2102,18 @@ sudo -u goldbot /opt/goldbot/.venv/bin/python -c "import sqlite3,sys,time; d=int
 3. It clears by itself when the next UTC day starts with supply, or once a market-closed day passes. A silent run
    stays the longest of the day, so a fill after it does not clear the warning that day.
 
+### Deploy refused: account validators failed
+
+A brain deploy is refused with "account validators failed with the target code (...)", and the record says
+`previous checkout kept, nothing restarted`. Before anything moves or restarts, goldbot-deploy runs
+`load_accounts()` and `exploration.config_for` for every enabled account, from the target's code, as the service
+user. A failure means the target's engines would refuse to start, and they would then run none of their
+engine-managed exits: the time barrier, the Friday cut, orphan handling. The running engines stay up and the
+checkout stays where it was. The message names the check and the account, for example "load_accounts: ValueError:
+config/accounts.yaml: ..." or "config_for icm-probe: ...". Fix config/accounts.yaml or the arm rows on main, let CI
+pass, and deploy again. "note: account validators not checked" means the target predates the validators, or its
+dependencies changed. The deploy then goes ahead, and the 90 s check and its rollback decide.
+
 ### Settings refuse to load: a day anchor
 
 A deploy is refused with "settings.local.yaml does not validate with the target code (keys: risk_day_anchor)" (or
