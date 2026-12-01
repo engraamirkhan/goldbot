@@ -335,7 +335,7 @@ def test_no_engine_or_serving_module_imports_rl_reward():
     import sys
     base = ROOT / "goldbot"
     paths = sorted({*(base / "engine").rglob("*.py"), *(base / r for r in RL_SERVING if (base / r).exists())})
-    assert {p.relative_to(base).as_posix() for p in paths} >= set(RL_SERVING[:3])     # the split modules exist
+    assert {p.relative_to(base).as_posix() for p in paths} >= set(RL_SERVING[:4])     # the split modules exist
     assert [p.relative_to(base).as_posix() for p in paths if _imports_rl_reward(ast.parse(p.read_text()))] == []
     mods = sorted(".".join(("goldbot", *p.relative_to(base).with_suffix("").parts)) for p in paths
                   if p.name != "__init__.py")

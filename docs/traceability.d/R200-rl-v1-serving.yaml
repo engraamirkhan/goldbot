@@ -1,0 +1,49 @@
+id: R200
+requirement: >-
+  rl-v1 serving (H-112, prereg-2026-11-30-rl-v1.md sections 3, 4, 5, 7, 7a R1/R9/R10, 9; amendment
+  prereg-amendment-2026-12-01-family-one-order.md). Slice B: aux migration 49 rl_serving (rl_posteriors with account id,
+  broker, variant, sha, parent sha, body, published time and preserve_ok; rl_kill_latch per (account, variant, KR1-KR3);
+  rl_breaker_trips; all append-only); the posterior bound to its account (the engine recomputes the sha and refuses
+  another account's or variant's body, a corrupt body, an unreadable store and a posterior published more than 49 h
+  ago: rl_gate:stale); the Thompson decision (256 draws seeded by candidate, variant and posterior sha; p_TS logged and
+  the Thompson action drawn from it, so it is the exact propensity; non-finite input, draw, cost, gap, Q or B score is a
+  skip with p_TS(skip) 1, mu 1 and no explore draw; a masked take is -inf, out of the argmax; ties go to skip, then the
+  smallest f; explore_u reads only candidate id and variant); the kill latch read (no row = not killed, unreadable store
+  = killed); the daily 21:15 UTC update on replay targets written and label exited by 21:00 UTC only (never
+  policy_rewards, a fill or a ledger column), per-action ridge (540 rows) with the 2010-17 history power prior (tau 0.25,
+  WindowBreach outside), B's ES (eta 0.05, worst 10 % of the trailing 2,000), shadow decisions served 0 for the variants
+  an account does not serve (engine writes only its served variant; the job writes the rest from the seed with the
+  posterior served at the decision, one per (event, variant) by event_key, on the lowest non-serving account), the
+  pre-serve check (deterministic, account and sha, parity, p_TS take share on the last 4 weeks <= 0.30, else
+  preserve_ok 0 and the parent stays served), one row per (account, variant) and cutoff, nothing for an account that is
+  not enabled, demo and probe_only (R1), nothing while dp-v1 v0 is not served or the history prior is missing.
+  rl_log (decision log), fill_label (label_fill_r_v2) split out of rl_reward, which re-exports them unchanged; no
+  engine or serving module imports rl_reward.
+status: >-
+  partial: blocked until the dp-v1 v0 trunk is served (no PC vectors, no parity, no history-prior rows feed
+  rl_update yet, so it publishes nothing: not_started icm:dp_v1_unserved). Slice A (engine rl_serve, arms, accounts,
+  breaker and kill writers, API, Telegram) not in this row yet. The replay-target writer (rl_reward.score_replay) is
+  not scheduled: that needs an import of rl_reward from goldbot/ops, which the pin forbids until trading-safety rules
+  on it; the target job must run after the day's shadow decisions are written. The fill gap (Hajek IPW on RL fills) is
+  an input (RlInputs.gap), 0 until RL fills exist.
+code: >-
+  goldbot/db/migrations.py aux 49 rl_serving; goldbot/research/rl_posterior.py (Posterior, ActionPosterior,
+  posterior_sha, thompson, TsOut, explore_u, design, publish, served_row, read_served, killed, STALE_AFTER);
+  goldbot/research/rl_update.py (update_and_publish, fit, preserve_problems, cutoff_of, eligible, Context, HistoryRow,
+  RlInputs, DpV1Unserved, ARMS); goldbot/research/rl_log.py (RlDecision, mu_of, record_decision, event_key);
+  goldbot/research/fill_label.py (FillNet, label_fill_r_v2); goldbot/research/rl_reward.py (re-exports);
+  goldbot/ops/jobs.py rl_update; goldbot/config.py + config/settings.yaml scheduler.rl_update (daily 21:15)
+test: >-
+  tests/test_rl_posterior.py::test_rl_nonfinite_is_skip, ::test_rl_ties_resolve_to_skip_then_smallest_f,
+  ::test_rl_posterior_account_bound, ::test_rl_corrupt_posterior_body_not_served,
+  ::test_rl_explore_u_reads_only_candidate_and_variant, ::test_rl_masked_take_is_minus_infinity_not_a_nonfinite_skip,
+  ::test_rl_served_posterior_is_the_latest_that_passed_the_preserve_check_and_is_stale_after_49_hours,
+  ::test_rl_posterior_store_unreadable_serves_nothing,
+  ::test_rl_kill_latch_absent_is_not_killed_and_unreadable_store_is_killed, ::test_rl_serving_tables_are_append_only;
+  tests/test_rl_update.py::test_rl_update_refuses_non_demo, ::test_rl_update_truncation_bit_identical,
+  ::test_rl_trainer_reads_no_reward_or_fill_column, ::test_rl_preserve_take_share_above_030_keeps_parent,
+  ::test_rl_preserve_parity_failure_keeps_parent, ::test_rl_history_prior_outside_2010_2017_raises,
+  ::test_rl_update_writes_shadow_decisions_for_variants_an_account_does_not_serve,
+  ::test_rl_shadow_decision_skips_an_event_the_serving_engine_already_decided,
+  ::test_rl_update_publishes_nothing_while_dp_v1_is_not_served_or_the_prior_is_missing;
+  tests/test_entry_refusals.py::test_no_engine_or_serving_module_imports_rl_reward

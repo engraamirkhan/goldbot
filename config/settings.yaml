@@ -241,6 +241,7 @@ scheduler:
   sr_v4_cost_inputs: { kind: daily, at: "21:05", weekdays: [0, 1, 2, 3, 6], max_late_hours: 0.9 }   # sr-v4 Phase B (goldbot/ops/sr_v4_cost_inputs.py): next session day's sr_v4_live_slip rows + DTB3, written in the hour before the 17:00 New York roll (winter 21:00-22:00 UTC; outside it the slot skips); Sun-Thu; health cost_feed_stale
   sr_v4_cost_inputs_summer: { kind: daily, at: "20:05", weekdays: [0, 1, 2, 3, 6], max_late_hours: 0.9 }   # ... the same job in the US-summer hour (20:00-21:00 UTC); one of the two slots skips every day
   sr_v4_harm:       { kind: daily,   at: "00:20", max_late_hours: 20 }   # prereg sr-v4 rev 9 (9) (goldbot/research/sr_v4_harm.py): H-v0 harm watch of (icm-probe, RBR15) after the 23:10 r2 labelling; one step per candidate, M >= 25 -> sr_v4_gate_suspended (never a demotion); trailing 20-day rate > 22/day -> harm_watch_out_of_envelope + health sr_v4_harm WARN
+  rl_update:        { kind: daily,   at: "21:15", max_late_hours: 20 }   # rl-v1 H-112 (goldbot/research/rl_update.py): daily on the replay targets resolved by 21:00 UTC: shadow decisions, one posterior per (demo probe_only account, variant) in aux.db rl_posteriors, pre-serve check (take share > 0.30 keeps the parent); publishes nothing while dp-v1 v0 is not served
 
 agents:
   monthly_cap_usd: 40.0              # total spend of all staff agents per calendar month (design: capped)

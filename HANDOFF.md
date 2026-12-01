@@ -6,6 +6,25 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
 
 ## Where things are (as of 2026-10-05)
 - Health-check registry: a check module run as `python -m goldbot.ops.<mod>` (it executes as `__main__`) and then imported again under its package name by `goldbot.ops.health` no longer dies with "slot is taken by" its own check. `registry.register_check` treats the two copies (same qualified name, exactly one in `__main__`) as one check and keeps the package copy, the one health exports; two different checks on one slot still raise. Found on the brain 2026-11-30: `python -m goldbot.ops.sr_v4_cost_inputs register-serving` crashed in its lazy `goldbot.engine` import, so the documented post-deploy step could not run (it was run through `from goldbot.ops.sr_v4_cost_inputs import main`; 16 serving + 16 baseline rows written). The scheduled cost-input job imports the package and was never affected. Tests: tests/test_check_registry_main_reimport.py.
+- **rl-v1 serving, slice B: posterior store, Thompson decision and daily update** (H-112, TRACEABILITY R200, partial:
+  blocked until the dp-v1 v0 trunk is served). Nothing trades from this and nothing is published yet.
+  - aux migration 49 `rl_serving`: `rl_posteriors` (one row per daily publish and (account, variant), body + sha256,
+    parent, `preserve_ok`), `rl_kill_latch`, `rl_breaker_trips`; all append-only by trigger and never pruned (about
+    6 posterior rows a day per broker).
+  - `goldbot/research/rl_posterior.py`: what the engine reads. `read_served` refuses a sha mismatch, a corrupt
+    body, another account's or variant's body, an unreadable store and a posterior published more than 49 h ago
+    (fail closed: `rl_gate:stale`). `thompson`: 256 seeded draws, the Thompson action drawn from the logged p_TS (the
+    exact propensity), non-finite = skip with no explore draw, ties go to skip then the smallest f. `killed`: no latch
+    row = not killed, unreadable = killed.
+  - `goldbot/research/rl_update.py`, scheduler job `rl_update` daily 21:15 UTC: shadow decisions for the variants an
+    account does not serve, one ridge per take size with the 2010-17 history prior (tau 0.25), B's ES, the pre-serve
+    check (take share > 0.30 or a parity failure keeps the parent), only for enabled demo probe_only accounts. It reads
+    replay targets only, never `policy_rewards` or a fill column. Until dp-v1 serves vectors it reports
+    `not_started: icm:dp_v1_unserved`.
+  - `rl_log.py` (decision log) and `fill_label.py` (`label_fill_r_v2`) split out of `rl_reward.py`, which re-exports
+    them; the pin `test_no_engine_or_serving_module_imports_rl_reward` keeps engine and serving code off rl_reward.
+  - Open: the replay-target writer (`rl_reward.score_replay`) has no scheduled job (it needs a pin decision by
+    trading-safety), and it must run after the day's shadow decisions; the fill gap input is 0 until RL fills exist.
 - **One candidate, one order across sr-v4 base, DP and RL senders** (trading-safety HIGH-1 on #554/#577, signed
   2026-11-30 with follow-ups M2, M3, L1-L4; rl-v1 card section 7; prereg-amendment-2026-12-01-family-one-order.md;
   TRACEABILITY R199). Before this, a DP row was paired only with `<ARM>V4` by id suffix, so on icm-probe (`free`)

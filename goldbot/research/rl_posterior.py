@@ -223,6 +223,7 @@ def design(columns: Sequence[str], *, arm: str, side: int, pcs: dict[str, float]
 
 
 # ------------------------------------------------------------------------------------------- the store
+_MAX_NS = 2 ** 63 - 1
 _POST_COLS = ("account_id", "broker", "variant_id", "sha", "parent_sha", "body", "published_ns", "preserve_ok")
 
 
@@ -242,21 +243,24 @@ def publish(db: Database, post: Posterior, *, preserve_ok: bool, parent_sha: str
     return sha
 
 
-def served_row(db: Database, account_id: str, variant: str) -> tuple[str, str, int] | None:
-    """(sha, body, published_ns) of the newest posterior of (account, variant) that passed the pre-serve check."""
+def served_row(db: Database, account_id: str, variant: str, *, at_ns: int | None = None
+               ) -> tuple[str, str, int] | None:
+    """(sha, body, published_ns) of the newest posterior of (account, variant) that passed the pre-serve check
+    (published at or before `at_ns` when given)."""
     with db.connection() as conn:
         row = conn.execute("SELECT sha, body, published_ns FROM rl_posteriors WHERE account_id = ? AND variant_id = ? "
-                           "AND preserve_ok = 1 ORDER BY published_ns DESC, sha LIMIT 1",
-                           (account_id, variant)).fetchone()
+                           "AND preserve_ok = 1 AND published_ns <= ? ORDER BY published_ns DESC, sha LIMIT 1",
+                           (account_id, variant, _MAX_NS if at_ns is None else at_ns)).fetchone()
     return None if row is None else (str(row[0]), str(row[1]), int(row[2]))
 
 
 def read_served(db: Database, account_id: str, variant: str, *, now: pd.Timestamp | None = None) -> Posterior | None:
     """The posterior (account, variant) may serve, or None (fail closed: rl_gate:stale): none published, the store
     unreadable, the sha not the body's, a body that is not a posterior or names another account or variant, or (with
-    `now`) one published more than STALE_AFTER ago."""
+    `now`) one published more than STALE_AFTER before it. With `now` only posteriors published by then are seen (the
+    one served at that time)."""
     try:
-        row = served_row(db, account_id, variant)
+        row = served_row(db, account_id, variant, at_ns=None if now is None else _ns(now))
     except sqlite3.Error as exc:
         log.warning("rl posterior store unreadable (%s): %s/%s serves nothing", type(exc).__name__, account_id,
                     variant)

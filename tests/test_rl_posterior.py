@@ -21,6 +21,7 @@ from goldbot.research.rl_log import mu_of
 
 NOW = pd.Timestamp("2026-12-01 21:15", tz="UTC")
 AS_OF = pd.Timestamp("2026-12-01 21:00", tz="UTC")
+LATER = NOW + pd.Timedelta(seconds=1)
 
 
 def _db(tmp_path: Path) -> Database:
@@ -149,7 +150,7 @@ def test_rl_posterior_account_bound(tmp_path):
     with db.write() as conn:
         conn.execute("INSERT INTO rl_posteriors VALUES ('icm-demo', 'icm', 'A', ?, NULL, ?, ?, 1)",
                      (P.posterior_sha(body), body, int(NOW.value) + 1))
-    assert P.read_served(db, "icm-demo", "A", now=NOW) is None
+    assert P.read_served(db, "icm-demo", "A", now=LATER) is None
 
 
 def test_rl_corrupt_posterior_body_not_served(tmp_path):
@@ -161,11 +162,12 @@ def test_rl_corrupt_posterior_body_not_served(tmp_path):
     with db.write() as conn:      # a newer row whose body no longer matches its sha, then one that is not a posterior
         conn.execute("INSERT INTO rl_posteriors VALUES ('icm-probe', 'icm', 'A', ?, ?, ?, ?, 1)",
                      ("f" * 64, good, tampered, int(NOW.value) + 1))
-    assert P.read_served(db, "icm-probe", "A", now=NOW) is None
+    assert P.read_served(db, "icm-probe", "A", now=NOW) == post                # before it was written
+    assert P.read_served(db, "icm-probe", "A", now=LATER) is None
     with db.write() as conn:
         conn.execute("INSERT INTO rl_posteriors VALUES ('icm-probe', 'icm', 'A', ?, ?, ?, ?, 1)",
                      (P.posterior_sha(junk), good, junk, int(NOW.value) + 2))
-    assert P.read_served(db, "icm-probe", "A", now=NOW) is None
+    assert P.read_served(db, "icm-probe", "A", now=LATER) is None
 
 
 def test_rl_served_posterior_is_the_latest_that_passed_the_preserve_check_and_is_stale_after_49_hours(tmp_path):

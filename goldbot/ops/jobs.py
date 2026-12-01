@@ -2374,6 +2374,20 @@ def monthly_walkforward(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                    manifests_root=Path(ctx.settings.research.models_dir) / "manifests")
 
 
+def rl_update(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
+    """Daily at 21:15 UTC (rl-v1 card section 3; research/rl_update.py): shadow decisions, then one posterior per
+    enabled demo probe_only account and variant on the replay targets resolved by 21:00 UTC, each through the
+    pre-serve check. Nothing without an aux.db; nothing is published while dp-v1 v0 is not served (reported in
+    `not_started`). Learning versions only: 0 K, never evidence; nothing here sends an order."""
+    from goldbot.db.connection import db_path
+    from goldbot.research import rl_update as R
+    if not db_path(ctx.state_dir, "aux").exists():
+        return {}
+    now = ctx.clock() if ctx.clock is not None else pd.Timestamp.now(tz="UTC")
+    out = R.update_and_publish(Database.open(ctx.state_dir, "aux"), now, accounts=ctx.accounts)
+    return {k: v for k, v in out.items() if k != "rows"} | {"rows": len(out["rows"])}
+
+
 def sr_v4_cost_inputs(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     """sr-v4 Phase B live cost inputs (goldbot/ops/sr_v4_cost_inputs.py): next session day's slip rows + DTB3."""
     from goldbot.ops import sr_v4_cost_inputs as C
@@ -2419,6 +2433,7 @@ JOBS: dict[str, Callable[[JobContext, pd.Timestamp], dict[str, Any]]] = {
     "sr_v4_cost_inputs": sr_v4_cost_inputs,       # sr-v4 Phase B: slip rows + DTB3 before the roll (winter slot)
     "sr_v4_cost_inputs_summer": sr_v4_cost_inputs,  # ... the same job in the US-summer hour (one slot skips)
     "sr_v4_harm": sr_v4_harm,                     # prereg rev 9 (9): sr-v4 H-v0 harm watch, suspends the gate on harm
+    "rl_update": rl_update,                       # rl-v1 H-112: daily posteriors + shadow decisions (research/rl_update.py)
 }
 
 
