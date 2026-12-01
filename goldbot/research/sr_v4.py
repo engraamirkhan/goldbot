@@ -572,11 +572,14 @@ def train_mask(rows: pd.DataFrame, year: int, embargo_days: int) -> np.ndarray:
 # Erratum 1 (2026-12-01, quant ruling): the card's capacity rule on the REALISED training design (the rows the fit
 # reads, after the tier drop): smallest fold = the training rows of the first OOF year, n_eff at the tf's rho_u,day,
 # Riley (1 - 430/n)(n + 540)/430, floored. sr-v4's served v0 exceeds it and stays frozen as fitted, disclosed (Erratum
-# 1, docs/research/history-replay/sr-v4-capacity-realised-2026-12-01.md); every other spec is refused
+# 1, docs/research/history-replay/sr-v4-capacity-realised-2026-12-01.md). The disclosure is keyed on the exact served
+# (arm, c) of each v0 (the table's "served c"), so a refit of a disclosed arm at any other c is refused like every
+# other spec
 FIRST_OOF_YEAR = 2014
 RILEY_PER_INPUT = 430.0
-CAPACITY_DISCLOSED: dict[str, str] = {
-    "sr-v4": "Erratum 1 (2026-12-01): every served v0 frozen as fitted over the card's capacity; no refit, no K"}
+CAPACITY_DISCLOSED: dict[str, dict[str, int]] = {
+    "sr-v4": {"Z2P": 7, "Z9D": 6, "Z10D": 6, "Z5P": 6, "Z3D": 5, "S1B": 5, "S1A": 3, "RBR15": 2}}
+CAPACITY_DISCLOSURE = "Erratum 1 (2026-12-01): the served v0 frozen as fitted over the card's capacity; no refit, no K"
 
 
 def realised_capacity(rows: pd.DataFrame, arm: str, cfg: SelfRetrainV4Settings) -> dict[str, Any]:
@@ -592,19 +595,19 @@ def realised_capacity(rows: pd.DataFrame, arm: str, cfg: SelfRetrainV4Settings) 
 
 def check_capacity(rows: pd.DataFrame, arm: str, order: Sequence[str], cfg: SelfRetrainV4Settings) -> dict[str, Any]:
     """Erratum 1: refuse (CapacityExceeded) a fit whose c (`len(order)`, the β columns it fits) exceeds
-    `realised_capacity`. Only a spec in CAPACITY_DISCLOSED (the frozen sr-v4 v0, never refit) is let through, with
-    the over-capacity returned and logged, so re-running its trainer reproduces its fit unchanged. Returns the
-    capacity with c, over and disclosed."""
+    `realised_capacity`. Only a served (arm, c) in CAPACITY_DISCLOSED (the frozen sr-v4 v0, never refit) is let
+    through, with the over-capacity returned and logged, so re-running its trainer reproduces its fit unchanged; the
+    same arm at any other c is refused. Returns the capacity with c, over and disclosed."""
     cap = realised_capacity(rows, arm, cfg) | {"c": len(order)}
     cap["over"] = cap["c"] > cap["allowed"]
-    cap["disclosed"] = bool(cap["over"] and SPEC_VERSION in CAPACITY_DISCLOSED)
+    cap["disclosed"] = bool(cap["over"] and CAPACITY_DISCLOSED.get(SPEC_VERSION, {}).get(arm) == cap["c"])
     if cap["over"] and not cap["disclosed"]:
         raise CapacityExceeded(f"{SPEC_VERSION} {arm}: c {cap['c']} exceeds the floored Riley count {cap['allowed']} "
                                f"on the realised smallest fold (n_eff {cap['fold_n_eff']:.1f}, {cap['fold_rows']} rows):"
                                " refused before any fit (Erratum 1)")
     if cap["over"]:
         log.warning("%s %s: c %d over the realised capacity %d (fold n_eff %.1f): %s", SPEC_VERSION, arm, cap["c"],
-                    cap["allowed"], cap["fold_n_eff"], CAPACITY_DISCLOSED[SPEC_VERSION])
+                    cap["allowed"], cap["fold_n_eff"], CAPACITY_DISCLOSURE)
     return cap
 
 
@@ -1073,7 +1076,7 @@ def register_v0(db: Database, *, broker: str, arm: str, v0: V0, sha: str, featur
     return version
 
 
-__all__ = ["ALLOWED_COST_MODELS", "CAPACITY_DISCLOSED", "CapacityExceeded", "FIRST_OOF_YEAR", "check_capacity", "realised_capacity", "AMENDMENT", "ARMS", "CANARY_R", "DecisionCost", "KNotBooked", "LeakSuiteFailed",
+__all__ = ["ALLOWED_COST_MODELS", "CAPACITY_DISCLOSED", "CAPACITY_DISCLOSURE", "CapacityExceeded", "FIRST_OOF_YEAR", "check_capacity", "realised_capacity", "AMENDMENT", "ARMS", "CANARY_R", "DecisionCost", "KNotBooked", "LeakSuiteFailed",
            "LearnWindowBreach", "LIVE_COST_WINDOW", "NATIVE_TF", "NotServed", "ParityRefused", "PLANTED_LEAK_AUC",
            "PREREG", "REGISTRY_FAMILY", "RowsRefused", "SEAL", "SERVE_TAU", "SLIP_COL", "SPEC_VERSION", "STALE_QUOTE", "V0",
            "WalkForward", "assert_learn", "check_cost_model", "check_live_costs", "check_oracle",

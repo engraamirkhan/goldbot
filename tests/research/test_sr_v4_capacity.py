@@ -84,3 +84,17 @@ def test_the_frozen_sr_v4_v0_is_disclosed_not_refused(rows):
     kept, _ = V4.drop_tiered(rows, _tiers((2010, 2011, 2012)))
     got = V4.check_capacity(kept, ARM, ORDER, CFG)
     assert got["over"] is True and got["disclosed"] is True and got["allowed"] < 3
+
+
+def test_capacity_disclosed_passes_only_the_served_c_of_each_arm(rows):
+    """Erratum 1 discloses the served (arm, c) tuples, not the spec: the frozen v0 of each arm passes at its own c,
+    any other c of the same arm (a refit with more or fewer columns) is refused like any undisclosed fit."""
+    assert V4.CAPACITY_DISCLOSED == {"sr-v4": {"Z2P": 7, "Z9D": 6, "Z10D": 6, "Z5P": 6, "Z3D": 5, "S1B": 5,
+                                               "S1A": 3, "RBR15": 2}}
+    kept, _ = V4.drop_tiered(rows, _tiers((2010, 2011, 2012)))
+    assert V4.realised_capacity(kept, ARM, CFG)["allowed"] < 2
+    assert V4.check_capacity(kept, ARM, ORDER, CFG)["disclosed"] is True             # S1A served at c 3
+    with pytest.raises(V4.CapacityExceeded):                                         # S1A at c 2: not the served fit
+        V4.check_capacity(kept, ARM, ORDER[:2], CFG)
+    with pytest.raises(V4.CapacityExceeded):                                         # S1A at c 4
+        V4.check_capacity(kept, ARM, [*ORDER, "dist_vwap48_atr"], CFG)
