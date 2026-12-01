@@ -25,7 +25,7 @@ prints each fold's pooled training n_eff and Riley allowance and the erratum F1c
 5. Gold 1m minutes 2010-17 from --raw (`seq1_emb_v2.load_minutes`, which refuses a sealed year before reading),
    the three views per candidate, and PC1..PC4 from each fold's encoder + PCA where all views are 64 valid bars.
 6. Per fold: the pooled design (cross-fitted sr-v4 offsets on training rows at seed 0, the full-training fit on test
-   rows), the E1 / S1 ridge (λ 540, `HEAD_COLUMNS` columns each), refused on an OOF fold below the Riley allowance,
+   rows), the E1 / S1 ridge (λ 540, c_f columns each from the fold's own n_eff, erratum F1c; c_f < 1 refuses),
    recorded with `run_manifest.fit_and_record` (rebuildable).
 
 Writes to --out (local, market-derived, never committed, ADR 0048): fold-<f>/heads.json (DpHeadsArtifact),

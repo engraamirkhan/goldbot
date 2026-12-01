@@ -259,7 +259,7 @@ def test_a_design_file_edited_to_reach_2018_is_refused_at_rebuild(rows, pcs, tmp
     f = tmp_path / "design.parquet"
     t.to_parquet(f, index=False)
     spec = RM.BuildSpec(data_files={"design.parquet": str(f)},
-                        settings=json.loads(json.dumps(DP._settings("2014", "e" * 64, "p" * 64, ["E1:7:x", "S1:8:y"]))),
+                        settings=json.loads(json.dumps(DP._settings("2014", "e" * 64, "p" * 64, ["E1:7:x", "S1:8:y"], 3))),
                         seeds=[1], train_end=pd.Timestamp("2013-12-31", tz="UTC"),
                         scaler_fit_end=pd.Timestamp("2013-12-31", tz="UTC"))
     with pytest.raises(DP.DpWindowBreach, match="confirm"):
@@ -273,9 +273,8 @@ def test_a_design_file_edited_to_reach_2018_is_refused_at_rebuild(rows, pcs, tmp
 # ---------------------------------------------------------------------------------------------- the frozen card
 def test_each_head_has_five_columns_with_the_intercept_and_the_card_constants():
     assert len(DP.COLS_E1) + 1 == len(DP.COLS_S1) + 1 == 5                # the frozen orders, card §3
-    assert DP.HEAD_COLUMNS in (4, 5)                                      # erratum F1c: the label-blind branch
-    assert DP.cols_e1() == DP.COLS_E1[:DP.HEAD_COLUMNS - 1] and DP.cols_s1() == DP.COLS_S1[:DP.HEAD_COLUMNS - 1]
-    assert DP.FROZEN["head_columns"] == DP.HEAD_COLUMNS
+    assert DP.FROZEN["head_columns"] == DP.COLUMNS_RULE and "per fold" in DP.COLUMNS_RULE   # erratum F1c
+    assert DP.MAX_COLUMNS == 5
     assert DP.COLS_E1 == ("pc1", "side_pc1", "pc2", "side_pc2") and DP.COLS_S1 == ("pc1", "pc2", "pc3", "pc4")
     assert (DP.LAMBDA_ROWS, DP.RILEY_PER_PARAM, DP.RHO, DP.SIGMA_REF_Q, DP.S1_EPS) == (540.0, 430, 0.268, 0.25, 0.01)
     assert DP.F_MIN == sizing.SIZE_SCALE_MIN == 0.25
@@ -347,18 +346,22 @@ def test_pcs_come_only_from_views_of_64_valid_bars():
 
 
 # ---------------------------------------------------------------------------------------------- quant review on H1
-def test_capacity_refused_below_riley_on_fold_2014(rows, pcs, tmp_path):
-    d = DP.head_design(rows, ORDERS, pcs, fold=2014, dc=DC)
+def test_capacity_refused_below_riley_on_fold_2014(tmp_path):
+    small = {"Z5P": synth("Z5P", end="2011-06-30", per_day=1, seed=4)}          # ~1.5 years of one arm
+    d = DP.head_design(small, {"Z5P": TWO}, _pcs(small), fold=2014, dc=DC)
     _, ne, _ = DP.weights(d.train)
-    assert int(DP.riley_columns(ne)) < DP.HEAD_COLUMNS                # 2 arms over 2010-13: too few effective rows
+    assert DP.riley_columns(ne) < 1                                   # c_f < 1: the fold is refused
     with pytest.raises(DP.CapacityRefused, match="2014"):
         DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG,
                         data_root=tmp_path / "data", data_version=DV, root=tmp_path / "mf")
     assert not (tmp_path / "data").exists() and not (tmp_path / "mf").exists()
     with pytest.raises(DP.CapacityRefused):
-        DP.check_capacity(2147.0, 5, fold="2014")                     # floor(riley(2147)) = 4 < 5
-    DP.check_capacity(2149.0, 5, fold="2014")                         # floor(riley(2149)) = 5
-    DP.check_capacity(2147.0, 4, fold="2014")
+        DP.fit_heads(d.train, fold="2014", encoder_sha256="e" * 64, pca_sha256="p" * 64, design_sha256="d" * 64,
+                     k_rows=K_ROWS)
+    with pytest.raises(DP.CapacityRefused):
+        DP.columns_for(600.0)                                         # Riley 0.75
+    with pytest.raises(DP.CapacityRefused):
+        DP.columns_for(400.0)                                         # below 430: negative
 
 
 def test_inner_block_seed_0_is_contiguous_and_every_seed_keeps_the_purge(rows, pcs, tmp_path):
@@ -465,7 +468,7 @@ def test_test_rows_without_views_are_v4_fallback_counted_and_label_free(rows):
     np.testing.assert_array_equal(fb["keep_v4"], (fb["g_v4"] - fb["cost_x"]) > 0)
 
 
-def test_capacity_is_label_free_and_picks_the_column_branch(rows):
+def test_capacity_is_label_free_and_gives_c_f_per_fold(rows):
     free = {a: DP.label_free(r) for a, r in rows.items()}
     assert all(not [c for c in f.columns if c.startswith("label") or c == "gross"] for f in free.values())
     full = {a: np.ones(len(r), dtype=bool) for a, r in rows.items()}
@@ -475,7 +478,14 @@ def test_capacity_is_label_free_and_picks_the_column_branch(rows):
     f14 = rep["folds"]["2014"]
     assert f14["n_train"] == sum(len(DP.fold_rows(r, a, 2014)[0]) for a, r in rows.items()) - 30
     assert f14["riley_floor"] == int(DP.riley_columns(f14["n_eff"]))
-    assert rep["branch"] == (5 if f14["riley_floor"] >= 5 else 4)
+    assert "branch" not in rep
+    for v in rep["folds"].values():
+        assert v["c_f"] == min(5, v["riley_floor"])
+    oof = rep["oof_test"]
+    assert oof["n_test"] > 0 and oof["n_eff"] > 0
+    z = 2.486                                                         # z_0.95 + z_0.80, card §6 power
+    assert oof["mde_e1"] == pytest.approx(z * 1.2 * np.sqrt(0.2) / np.sqrt(oof["n_eff"]), rel=1e-3)
+    assert oof["mde_s1"] == pytest.approx(z * 0.42 / np.sqrt(oof["n_eff"]), rel=1e-3)
     with pytest.raises(ValueError, match="label"):
         DP.capacity(dict(rows), full)                                 # a frame still holding labels is refused
 
@@ -488,7 +498,72 @@ def test_capacity_subcommand_reads_no_label_column(rows, tmp_path):
                          capture_output=True, text=True, cwd=ROOT, check=True)
     rep = json.loads(got.stdout)
     assert not [c for c in rep["columns_read"] if c.startswith("label") or c == "gross"]
-    assert rep["branch"] in (4, 5) and set(rep["folds"]) == {"2014", "2015", "2016", "2017", "v0"}
+    assert "oof_test" in rep and set(rep["folds"]) == {"2014", "2015", "2016", "2017", "v0"}
     free = {a: DP.label_free(r) for a, r in rows.items()}
     want = DP.capacity(free, {a: np.ones(len(r), dtype=bool) for a, r in rows.items()})
     assert rep["folds"]["2014"]["n_eff"] == pytest.approx(want["folds"]["2014"]["n_eff"], rel=1e-12)
+
+
+# ---------------------------------------------------------------------------------------------- erratum F1c per fold
+def test_columns_follow_riley_per_fold_including_v0(rows, pcs, tmp_path):
+    assert DP.columns_for(759.5) == 1 and DP.columns_for(1037.8) == 2 and DP.columns_for(1388.4) == 3
+    assert DP.columns_for(1712.8) == 3 and DP.columns_for(2181.5) == 5 and DP.columns_for(1e6) == 5
+    assert DP.columns_for(1e6, cap=7) == 7                            # C' learning versions: capped at 7
+    seen = set()
+    for fold in (2014, 2016, None):
+        d = DP.head_design(rows, ORDERS, pcs, fold=fold, dc=DC)
+        _, ne, _ = DP.weights(d.train)
+        c = DP.columns_for(ne)
+        seen.add(c)
+        art = DP.fit_heads(d.train, fold=DP.fold_name(fold), encoder_sha256="e" * 64, pca_sha256="p" * 64,
+                           design_sha256="d" * 64, k_rows=K_ROWS)
+        assert art.head_columns == c
+        assert art.e1.columns == DP.COLS_E1[:c - 1] and art.s1.columns == DP.COLS_S1[:c - 1]
+        assert len(art.e1.coef) == len(art.s1.coef) == c - 1
+    assert len(seen) > 1                                              # the synthetic folds differ in capacity
+    repo = git_repo(tmp_path / "repo")
+    d0 = DP.head_design(rows, ORDERS, pcs, fold=None, dc=DC)        # v0 is counted too, never skipped
+    art0, m0 = DP.record_heads(d0, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG,
+                               data_root=tmp_path / "data", data_version=DV, root=tmp_path / "mf", repo=repo)
+    assert m0.settings["head_columns"] == art0.head_columns == DP.columns_for(DP.weights(d0.train)[1])
+    assert m0.results["c_f"] == art0.head_columns
+    assert RM.rebuild(m0, repo=repo, data_root=tmp_path / "data") == m0.artifact_sha256
+
+
+def test_one_column_heads_e1_is_offset_plus_intercept_and_s1_gives_f_1(rows, pcs):
+    rng = np.random.default_rng(3)
+    X0 = np.zeros((50, 0))
+    y = rng.normal(size=50)
+    c, s_, b, a = DP.fit_ridge(X0, y, np.ones(50))
+    assert c.shape == s_.shape == b.shape == (0,) and a == pytest.approx(y.mean())
+    head = DP.LinearHead(head="E1", columns=(), center=(), scale=(), coef=(), intercept=0.7)
+    np.testing.assert_array_equal(head.predict(rng.normal(size=(9, 4))), np.full(9, 0.7))
+    d = DP.head_design(rows, ORDERS, pcs, fold=2015, dc=DC)
+    art = DP.fit_heads(d.train, fold="2015", encoder_sha256="e" * 64, pca_sha256="p" * 64, design_sha256="d" * 64,
+                       k_rows=K_ROWS, columns=1)                      # forced: the c_f = 1 case of fold 2014
+    assert art.head_columns == 1 and art.e1.columns == () and art.s1.columns == ()
+    np.testing.assert_allclose(art.gross(d.test), d.test["g_v4"].to_numpy() + art.e1.intercept, rtol=0, atol=0)
+    assert (art.size_scale(d.test) == 1.0).all()                      # S1 constant, so f = 1 exactly
+    with pytest.raises(DP.CapacityRefused):                           # more columns than the design allows
+        DP.fit_heads(d.train, fold="2015", encoder_sha256="e" * 64, pca_sha256="p" * 64, design_sha256="d" * 64,
+                     k_rows=K_ROWS, columns=DP.columns_for(DP.weights(d.train)[1]) + 1)
+
+
+def test_build_refuses_a_column_count_its_design_does_not_allow(rows, pcs, tmp_path):
+    repo = git_repo(tmp_path / "repo")
+    d = DP.head_design(rows, ORDERS, pcs, fold=2016, dc=DC)
+    art, m = DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG,
+                             data_root=tmp_path / "data", data_version=DV, root=tmp_path / "mf", repo=repo)
+    files = {k: str(tmp_path / "data" / k) for k in m.data_files}
+    for c in {1, 2, 3, 4, 5} - {art.head_columns}:
+        spec = RM.BuildSpec(data_files=files, settings={**m.settings, "head_columns": c}, seeds=m.seeds,
+                            train_end=m.train_end, scaler_fit_end=m.scaler_fit_end)
+        with pytest.raises(DP.CapacityRefused, match="head_columns"):
+            DP.build(spec)
+    t = pd.read_parquet(next(iter(files.values())))                  # a design cut down after recording
+    small = tmp_path / "small.parquet"
+    t.iloc[: len(t) // 3].to_parquet(small, index=False)
+    spec = RM.BuildSpec(data_files={"small.parquet": str(small)}, settings=m.settings, seeds=m.seeds,
+                        train_end=m.train_end, scaler_fit_end=m.scaler_fit_end)
+    with pytest.raises(DP.CapacityRefused):
+        DP.build(spec)
