@@ -14,8 +14,10 @@ failure modes are invisible in fills: this check makes each one visible.
                WARN when the bound account's engine published (engine_<account>.json `shadow_scoring`, counts since
                the engine started) a failed score write (`write_failed`: the scorer's vector and score rows share one
                transaction, so the harm watch's third ĝ source is lost with it, quant F4.2), a dropped gate vector
-               build (`gate_build_dropped`: that decision refuses stale:no_vector) or a generic-gate fail-open
-               (`gate_fail_open`). No engine file or no block: nothing to read, no rule.
+               build (`gate_build_dropped`: that decision refuses stale:no_vector), a build that finished past its
+               signal's deadline (`gate_build_late`, PR #584) or a generic-gate fail-open (`gate_fail_open`); and
+               when it published `worker_alive` false (PR #584: no build runs). No engine file or no block: nothing
+               to read, no rule.
                Otherwise ok, with the pair's last-day counts.
 
 Absent without an aux.db. Reads aux.db read-only, the engine state files and config/accounts.yaml (no keyring). No
@@ -55,7 +57,9 @@ def _has(con: sqlite3.Connection, table: str) -> bool:
 
 
 SCORER_COUNTS = (("write_failed", "score write(s) failed"), ("gate_build_dropped", "gate vector build(s) dropped"),
+                 ("gate_build_late", "gate vector build(s) past their deadline"),
                  ("gate_fail_open", "generic gate fail-open(s)"))
+WORKER_DEAD = "worker_dead"      # `scorer_counts` key: 1 when the engine published worker_alive false
 
 
 def scorer_counts(state_dir: Path, account: str) -> dict[str, int] | None:
@@ -65,7 +69,9 @@ def scorer_counts(state_dir: Path, account: str) -> dict[str, int] | None:
         block = json.loads((state_dir / f"engine_{account}.json").read_text(encoding="utf-8")).get("shadow_scoring")
         if not isinstance(block, dict) or "error" in block:
             return None
-        return {k: int(block.get(k) or 0) for k, _ in SCORER_COUNTS}
+        out = {k: int(block.get(k) or 0) for k, _ in SCORER_COUNTS}
+        out[WORKER_DEAD] = int(block.get("worker_alive") is False)       # main's #584 liveness; absent: not judged
+        return out
     except (OSError, ValueError, TypeError, AttributeError):
         return None
 
@@ -125,6 +131,9 @@ def judge(con: sqlite3.Connection, now: pd.Timestamp, accounts: dict[str, Any],
         if counts is None:
             continue
         text = ", ".join(f"{int(counts.get(k, 0))} {what}" for k, what in SCORER_COUNTS)
+        if counts.get(WORKER_DEAD):
+            warns.append(f"{account} engine: the shadow scoring worker is not alive (no gate vector is built: every "
+                         "gated entry refuses stale:no_vector)")
         if any(int(counts.get(k, 0)) for k, _ in SCORER_COUNTS):
             warns.append(f"{account} engine since its start: {text}")
         else:
