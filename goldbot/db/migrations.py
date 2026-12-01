@@ -722,7 +722,12 @@ AUX: tuple[Migration, ...] = (
     # `exploration_snapshot_accounts` (an account with no bars or not in accounts.yaml, and when to try it again) are
     # the job's own bookkeeping, updated in place. Written by the nightly job, read by research only; the engine never
     # reads any of them. A release without them never reads them. After the weekly review's 30 and the monthly
-    # review's 31 (numbers run 1..n without gaps, `_check_sequence`)
+    # review's 31 (numbers run 1..n without gaps, `_check_sequence`).
+    # Since quant F4 (2026-12-01) the engine's shadow scorer also writes its scored vectors to
+    # exploration_feature_vectors (`feature_snapshots.store_vector`; it still reads none of these tables).
+    # exploration_feature_vectors.recorded_ns is whichever build wrote the vector first (nightly job or engine) and is
+    # never a point-in-time stamp: availability lives on the snapshot row (exploration_feature_snapshots
+    # available_utc_max_ns, pit), and every research reader joins vectors through it (quant F4.3; comment only)
     Migration(version=32, name="exploration_feature_snapshots", additive=True, statements=(
         """CREATE TABLE IF NOT EXISTS exploration_feature_vectors (
                sha256 TEXT PRIMARY KEY,

@@ -11,13 +11,21 @@ failure modes are invisible in fills: this check makes each one visible.
                pair's decisions, or the pair had no live decision (kept / rejected / explore) at all; judged once the
                gate has decided anything for the pair.
                WARN when a bound account is not configured or has `model_gate` off (the gate is then silently off).
+               WARN when the bound account's engine published (engine_<account>.json `shadow_scoring`, counts since
+               the engine started) a failed score write (`write_failed`: the scorer's vector and score rows share one
+               transaction, so the harm watch's third ĝ source is lost with it, quant F4.2), a dropped gate vector
+               build (`gate_build_dropped`: that decision refuses stale:no_vector) or a generic-gate fail-open
+               (`gate_fail_open`). No engine file or no block: nothing to read, no rule.
                Otherwise ok, with the pair's last-day counts.
 
-Absent without an aux.db. Reads aux.db read-only and config/accounts.yaml (no keyring). No order path.
+Absent without an aux.db. Reads aux.db read-only, the engine state files and config/accounts.yaml (no keyring). No
+order path.
 """
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from goldbot.ops.checks._base import Check
@@ -46,9 +54,26 @@ def _has(con: sqlite3.Connection, table: str) -> bool:
     return con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone() is not None
 
 
+SCORER_COUNTS = (("write_failed", "score write(s) failed"), ("gate_build_dropped", "gate vector build(s) dropped"),
+                 ("gate_fail_open", "generic gate fail-open(s)"))
+
+
+def scorer_counts(state_dir: Path, account: str) -> dict[str, int] | None:
+    """The SCORER_COUNTS the account's engine published in its state file; None without the file or the block."""
+    import json
+    try:
+        block = json.loads((state_dir / f"engine_{account}.json").read_text(encoding="utf-8")).get("shadow_scoring")
+        if not isinstance(block, dict) or "error" in block:
+            return None
+        return {k: int(block.get(k) or 0) for k, _ in SCORER_COUNTS}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
 def judge(con: sqlite3.Connection, now: pd.Timestamp, accounts: dict[str, Any],
-          gated: frozenset[tuple[str, str]]) -> Check:
-    """The rules of the module docstring over every bound (account, arm) pair."""
+          gated: frozenset[tuple[str, str]], scorer: Mapping[str, Mapping[str, int] | None] | None = None) -> Check:
+    """The rules of the module docstring over every bound (account, arm) pair; `scorer`: each bound account's
+    published SCORER_COUNTS (`scorer_counts`)."""
     import pandas as pd
 
     from goldbot.research.exploration_data import session_start
@@ -95,6 +120,15 @@ def judge(con: sqlite3.Connection, now: pd.Timestamp, accounts: dict[str, Any],
                          f"> {STALE_MAX:.0%}")
         if not live:
             warns.append(f"{account}/{arm}: no live decision on {day} (every candidate refused stale or none seen)")
+    for account in sorted({a for a, _ in gated}):
+        counts = (scorer or {}).get(account)
+        if counts is None:
+            continue
+        text = ", ".join(f"{int(counts.get(k, 0))} {what}" for k, what in SCORER_COUNTS)
+        if any(int(counts.get(k, 0)) for k, _ in SCORER_COUNTS):
+            warns.append(f"{account} engine since its start: {text}")
+        else:
+            parts.append(f"{account} engine: {text}")
     if fails:
         return Check(name=NAME, status="fail", reason="; ".join(fails + warns + parts))
     if warns:
@@ -127,7 +161,8 @@ def check_sr_v4_gate(ctx: HealthContext) -> Check | None:
         try:
             if not _has(con, "self_retrain_models"):
                 return None
-            return judge(con, now, accounts, SR_V4_GATED)
+            scorer = {a: scorer_counts(Path(ctx.state_dir), a) for a, _ in SR_V4_GATED}
+            return judge(con, now, accounts, SR_V4_GATED, scorer)
         finally:
             con.close()
     except sqlite3.Error as exc:

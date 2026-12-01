@@ -377,6 +377,8 @@ class ShadowScorer:
         self.vectors: OrderedDict[tuple[str, int], Snapshot | None] = OrderedDict()
         self.counts: dict[str, int] = {"submitted": 0, "scored": 0, "scores": 0, "no_model": 0, "not_scored": 0,
                                        "failed": 0, "dropped": 0}
+        # a failed `write` (vector + scores in one transaction, so both are lost; quant F4.2), read by health sr_v4_gate
+        self.counts |= {"write_failed": 0}
         self.counts |= {"gate_kept": 0, "gate_refused": 0, "gate_sampled": 0, "gate_fail_open": 0}
         # the sr-v4 gate (`v4_gate`): it never fails open, every refusal it cannot decide is `gate_stale`
         self.counts |= {"gate_stale": 0}
@@ -635,7 +637,11 @@ class ShadowScorer:
             if skipped:
                 log.info("shadow scoring of %s: no model scored (%s)", job.candidate_id, "; ".join(skipped)[:300])
             return
-        write(self.db, job.candidate_id, decision_ns, snap, scored)
+        try:
+            write(self.db, job.candidate_id, decision_ns, snap, scored)
+        except Exception:
+            self.counts["write_failed"] += 1
+            raise                                # `_loop` logs and counts it `failed`, as every job failure
         self.counts["scored"] += 1
         self.counts["scores"] += len(scored)
 

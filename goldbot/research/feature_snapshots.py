@@ -108,7 +108,9 @@ def store_vector(conn: Any, snap: Snapshot) -> str:
     """Write one vector to `exploration_feature_vectors` once (content-addressed, append-only: INSERT OR IGNORE) inside
     the caller's write transaction; its sha256. The nightly job and the engine's shadow scorer (quant F4 on a3f568eb:
     the engine vector was not kept, so a sha mismatch could not be audited) write through this one function. Every
-    research reader joins vectors from `exploration_feature_snapshots`, so an engine-only row never enters a fit."""
+    research reader joins vectors from `exploration_feature_snapshots`, so an engine-only row never enters a fit: a
+    new reader of exploration_feature_vectors must join through exploration_feature_snapshots (test
+    tests/test_feature_snapshots.py::test_an_engine_only_vector_reaches_no_research_reader)."""
     body = json.dumps(snap.features, sort_keys=True)
     sha = vector_sha256(snap)
     conn.execute("INSERT OR IGNORE INTO exploration_feature_vectors (sha256, feature_version, n_columns, features, "
