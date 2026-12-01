@@ -66,6 +66,9 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
     a 1-column S1 is constant, so f = 1.
   - `capacity` also reports the pooled OOF test-row n_eff (1,426.9) and the §6 MDEs restated at it: E1 0.035 R
     against 0.02, S1 0.028 R against 0.015.
+  Audit (quant, non-blocking): each fold's manifest results record `v4_orders` (the sr-v4 column order per arm the
+  offsets were fit with) and `v4_report_sha256` (the sr-v4 parity report they came from); audit only, not a build
+  setting, so a rebuild is unaffected.
 - 2026-12-01 dp-v1 serving track R1: the live trunk + PCA that rl-v1 reads (card prereg-2026-11-29-deep-policy.md
   rev 2 section 2.1, section 7; ADR 0113 C2; rl-v1 card section 3; TRACEABILITY R200). OFF: nothing calls it yet and
   `config/models/dp_v1_served.yaml` pins null shas, so DP is off and no order changes.

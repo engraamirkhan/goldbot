@@ -72,6 +72,7 @@ BOOKED = {"E1": _row(head="E1", trial=7), "S1": _row(head="S1", trial=8)}
 REFS = f"{BOOKED['E1']['ts']},{BOOKED['S1']['config_hash']}"
 REG = {"path": "registry.jsonl", "sha256": "r" * 64, "rows": 2, "max_ts": BOOKED["S1"]["ts"]}
 K_ROWS = DP.k_refs(BOOKED)
+V4REC = {"orders": {a: list(o) for a, o in ORDERS.items()}, "report_sha256": "b" * 64}
 
 
 def _fit_dir(tmp: Path, fold: str, *, cutoff: pd.Timestamp | None = None, embargo: str | None = None) -> Path:
@@ -180,7 +181,7 @@ def test_refuses_before_k_booked(rows, pcs, tmp_path):
     # the library refuses too: nothing is written without both rows
     d = DP.head_design(rows, ORDERS, pcs, fold=2016, dc=DC)
     with pytest.raises(DP.KNotBooked, match="S1"):
-        DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked={"E1": BOOKED["E1"]}, registry=REG,
+        DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked={"E1": BOOKED["E1"]}, registry=REG, v4=V4REC,
                         data_root=tmp_path / "data", data_version=DV, root=tmp_path / "mf")
     assert not (tmp_path / "data").exists() and not (tmp_path / "mf").exists()
     # and the driver refuses before any input is opened (the rows, fit and raw dirs below do not exist)
@@ -201,7 +202,7 @@ def test_refuses_before_k_booked(rows, pcs, tmp_path):
 def test_artifact_rebuilds_byte_exact(rows, pcs, tmp_path):
     repo = git_repo(tmp_path / "repo")
     d = DP.head_design(rows, ORDERS, pcs, fold=2016, dc=DC)
-    art, m = DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG,
+    art, m = DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG, v4=V4REC,
                              data_root=tmp_path / "data", data_version=DV, root=tmp_path / "mf", repo=repo)
     assert m.builder == DP.BUILDER and m.model == DP.MODEL and m.spec_id == DP.SPEC_VERSION
     assert m.fold_keys == ["2016"] and m.seeds == RM.expected_seeds(DP.SPEC_VERSION, DP.manifest_key("2016"), 1,
@@ -215,7 +216,7 @@ def test_artifact_rebuilds_byte_exact(rows, pcs, tmp_path):
     assert m.train_end < pd.Timestamp("2016-01-01", tz="UTC") and m.label_end_max < pd.Timestamp("2016-01-01", tz="UTC")
     assert RM.rebuild(m, repo=repo, data_root=tmp_path / "data") == m.artifact_sha256
     # a second record of the same design gives the same bytes
-    art2, m2 = DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG,
+    art2, m2 = DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG, v4=V4REC,
                                data_root=tmp_path / "data2", data_version=DV, root=tmp_path / "mf2", repo=repo)
     assert m2.artifact_sha256 == m.artifact_sha256 and art2 == art
     # an edited artifact or a changed frozen constant is refused
@@ -352,7 +353,7 @@ def test_capacity_refused_below_riley_on_fold_2014(tmp_path):
     _, ne, _ = DP.weights(d.train)
     assert DP.riley_columns(ne) < 1                                   # c_f < 1: the fold is refused
     with pytest.raises(DP.CapacityRefused, match="2014"):
-        DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG,
+        DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG, v4=V4REC,
                         data_root=tmp_path / "data", data_version=DV, root=tmp_path / "mf")
     assert not (tmp_path / "data").exists() and not (tmp_path / "mf").exists()
     with pytest.raises(DP.CapacityRefused):
@@ -393,7 +394,7 @@ def test_inner_block_seed_0_is_contiguous_and_every_seed_keeps_the_purge(rows, p
     assert d1.seed == 1 and d0.seed == 0 and not np.allclose(d1.train["g_v4"], d0.train["g_v4"])
     np.testing.assert_array_equal(d1.test["g_v4"], d0.test["g_v4"])   # test rows: the full-training fit either way
     with pytest.raises(ValueError, match="seed"):                     # robustness refits are never recorded
-        DP.record_heads(d1, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG,
+        DP.record_heads(d1, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG, v4=V4REC,
                         data_root=tmp_path / "data", data_version=DV, root=tmp_path / "mf")
     a = DP.fit_heads(d0.train, fold="2016", encoder_sha256="e" * 64, pca_sha256="p" * 64, design_sha256="d" * 64,
                      k_rows=K_ROWS)
@@ -523,7 +524,7 @@ def test_columns_follow_riley_per_fold_including_v0(rows, pcs, tmp_path):
     assert len(seen) > 1                                              # the synthetic folds differ in capacity
     repo = git_repo(tmp_path / "repo")
     d0 = DP.head_design(rows, ORDERS, pcs, fold=None, dc=DC)        # v0 is counted too, never skipped
-    art0, m0 = DP.record_heads(d0, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG,
+    art0, m0 = DP.record_heads(d0, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG, v4=V4REC,
                                data_root=tmp_path / "data", data_version=DV, root=tmp_path / "mf", repo=repo)
     assert m0.settings["head_columns"] == art0.head_columns == DP.columns_for(DP.weights(d0.train)[1])
     assert m0.results["c_f"] == art0.head_columns
@@ -552,7 +553,7 @@ def test_one_column_heads_e1_is_offset_plus_intercept_and_s1_gives_f_1(rows, pcs
 def test_build_refuses_a_column_count_its_design_does_not_allow(rows, pcs, tmp_path):
     repo = git_repo(tmp_path / "repo")
     d = DP.head_design(rows, ORDERS, pcs, fold=2016, dc=DC)
-    art, m = DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG,
+    art, m = DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG, v4=V4REC,
                              data_root=tmp_path / "data", data_version=DV, root=tmp_path / "mf", repo=repo)
     files = {k: str(tmp_path / "data" / k) for k in m.data_files}
     for c in {1, 2, 3, 4, 5} - {art.head_columns}:
@@ -567,3 +568,22 @@ def test_build_refuses_a_column_count_its_design_does_not_allow(rows, pcs, tmp_p
                         train_end=m.train_end, scaler_fit_end=m.scaler_fit_end)
     with pytest.raises(DP.CapacityRefused):
         DP.build(spec)
+
+
+def test_manifest_records_v4_orders_and_report_sha(rows, pcs, tmp_path):
+    repo = git_repo(tmp_path / "repo")
+    d = DP.head_design(rows, ORDERS, pcs, fold=2016, dc=DC)
+    art, m = DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG, v4=V4REC,
+                             data_root=tmp_path / "data", data_version=DV, root=tmp_path / "mf", repo=repo)
+    assert m.results["v4_orders"] == V4REC["orders"] and m.results["v4_report_sha256"] == "b" * 64
+    assert "v4_orders" not in m.settings                              # audit only: the rebuild is unaffected
+    assert RM.rebuild(m, repo=repo, data_root=tmp_path / "data") == m.artifact_sha256
+    with pytest.raises(ValueError, match="RBR15"):                    # every fitted arm's order is recorded
+        DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG,
+                        v4={"orders": {"Z5P": list(TWO)}, "report_sha256": "b" * 64},
+                        data_root=tmp_path / "d2", data_version=DV, root=tmp_path / "m2", repo=repo)
+    with pytest.raises(ValueError, match="sha256"):
+        DP.record_heads(d, encoder_sha256="e" * 64, pca_sha256="p" * 64, booked=BOOKED, registry=REG,
+                        v4={**V4REC, "report_sha256": "not-a-sha"},
+                        data_root=tmp_path / "d3", data_version=DV, root=tmp_path / "m3", repo=repo)
+    assert not (tmp_path / "d2").exists() and not (tmp_path / "d3").exists()

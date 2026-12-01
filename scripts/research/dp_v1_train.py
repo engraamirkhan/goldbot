@@ -181,13 +181,15 @@ def fit(a: argparse.Namespace) -> None:
         say(f"{arm}: {n_full} of {len(r)} candidates with full views")
 
     out = Path(a.out).expanduser()
+    # the control each fold is fitted against, for audit: the orders above and the sr-v4 parity report they came from
+    v4 = {"orders": orders, "report_path": str(inp.parity_path), "report_sha256": _sha(Path(inp.parity_path))}
     for f in folds:
         d = DP.head_design(rows, orders, pcs[f], fold=None if f == "v0" else int(f), dc=inp.dc)
         enc = encoders[f]
         if enc.pca is None:                                     # load_fold always attaches it; never record without
             raise SystemExit(f"fold {f}: no PCA attached to the encoder")
         art, m = DP.record_heads(d, encoder_sha256=enc.sha256, pca_sha256=enc.pca.sha256, booked=booked,
-                                 registry=registry, data_root=out / "data",
+                                 registry=registry, v4=v4, data_root=out / "data",
                                  data_version=a.data_version or f"hr-rows:{a.expected_sha}", root=out / "manifests",
                                  results={"n_train": len(d.train), "n_test": len(d.test), "rows": drops})
         fd = out / f"fold-{f}"
