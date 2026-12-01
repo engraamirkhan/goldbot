@@ -578,3 +578,51 @@ findings:
       (base, then DP, then RL; fail-closed; survives restart) and a family loss room are merged with tests and
       trading-safety signs, before 2026-12-08
     check: {fn: manual, params: {}}
+
+  # ---------------------------------------------------------------- cycle 2026-12-01 (autonomous)
+  - id: SRV4-VECTOR-IN-TIME
+    title: The sr-v4 gate refuses every RBR15 candidate stale no_vector (vector build queued behind deferred scoring jobs)
+    owner: implementer
+    severity: high
+    due: 2026-12-03
+    source: brain journal 2026-11-30/12-01, sr_v4_gate_decisions all outcome stale reason no_vector "not built in time";
+      fix on branch fix/sr-v4-gate-vector-in-time (build lane ahead of scoring, GATE_WAIT_S 15 s); closes when
+      icm-probe RBR15 records live gate decisions (kept/rejected/explore) after the deploy, verified on the brain
+    check: {fn: manual, params: {}}
+
+  - id: GATE-FAIL-OPEN-UNWATCHED
+    title: The generic sr-v2 gate's fail-open count is published only in the engine state file; no health check reads it
+    owner: sre
+    severity: medium
+    due: 2026-12-10
+    source: implementer report on SRV4-VECTOR-IN-TIME (2026-12-01); the same timing failure made sr-v2 fail open on
+      icm-demo unseen; closes when a health check WARNs on fail-opens above 5 percent of gated candidates per day
+    check: {fn: manual, params: {}}
+
+  - id: COST-OF-RECORD-STALE
+    title: The cost of record was last measured 2026-10-30; one pinned version per file blocks a refresh
+    owner: data-engineer
+    severity: medium
+    due: 2026-12-12
+    source: health costs:of_record WARN 2026-12-01; config/cost_of_record.yaml holds one version and several
+      pre-registrations and tests pin cor-2026-10-31.2, so a rebuild needs multi-version loading (quant-reviewer
+      signs); closes when a newer version is loaded beside the pinned one and the health line is OK
+    check: {fn: manual, params: {}}
+
+  - id: TICK-BUDGET-FAIRNESS
+    title: tick_record spends its nightly budget on one account's other instruments before later accounts' gold
+    owner: data-engineer
+    severity: medium
+    due: 2026-12-10
+    source: sre 2026-12-01 (vantage ticks stalled 11-26 to 11-30 on weekend runs); fix in goldbot/ops/jobs.py
+      tick_record - gold for every account first, then other instruments; one pull per broker feed
+    check: {fn: manual, params: {}}
+
+  - id: BACKUP-RETENTION-OPS-VM
+    title: Backup retention has never run (Mac lacks restic and the retention keys); move it to the ops VM
+    owner: sre
+    severity: medium
+    due: 2026-12-15
+    source: health backup_prune WARN 2026-12-01; nothing-on-laptop rule (2026-11-23) conflicts with RUNBOOK 0.6;
+      storage growth reaches the warn level about mid-February; closes when health backup_prune is OK
+    check: {fn: manual, params: {}}
