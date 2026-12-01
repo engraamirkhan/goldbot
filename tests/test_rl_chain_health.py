@@ -55,7 +55,8 @@ def _check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, accounts: list[Any] 
     from goldbot.ops import accounts as ACC
     accs = accounts if accounts is not None else [_acc()]
     monkeypatch.setattr(ACC, "load_accounts", lambda *a, **k: {a.account_id: a for a in accs})
-    return R.check_rl_chain(SimpleNamespace(state_dir=tmp_path, now=now))
+    ctx: Any = SimpleNamespace(state_dir=tmp_path, now=now)
+    return R.check_rl_chain(ctx)
 
 
 def _posterior(db: Any, account: str, published: pd.Timestamp, variant: str = "A", ok: int = 1) -> None:
@@ -189,8 +190,8 @@ def test_the_check_is_registered_and_tells_the_owner():
 
 def test_the_judge_window_follows_the_chain():
     assert U.CUTOFF_HOUR == 21 and R.JUDGE_AFTER == pd.Timedelta(hours=1)
-    from goldbot.config import Settings
-    s = Settings().scheduler
+    from goldbot.config import load_settings
+    s = load_settings().scheduler                 # the shipped settings, not only the defaults
     assert (s.rl_shadow.at, s.rl_targets.at, s.rl_update.at) == ("21:05", "21:10", "21:15")
 
 
@@ -231,4 +232,6 @@ def test_dp_serving_never_fails_while_dp_is_off(tmp_path):
     (models / "dp-v1" / "pin.json").write_text("{not json", encoding="utf-8")
     c = D.judge(models, load=boom)
     assert c is not None and c.status == "warn"                               # a pin the team set does not serve
-    assert D.check_dp_serving(SimpleNamespace(settings=None)).status == "warn"   # type: ignore[arg-type]
+    no_settings: Any = SimpleNamespace(settings=None)
+    c = D.check_dp_serving(no_settings)
+    assert c is not None and c.status == "warn"                               # settings unreadable: unknown

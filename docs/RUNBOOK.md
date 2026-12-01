@@ -2256,6 +2256,35 @@ What to do:
 Each recovery is checked by the line going back to ok. On the next UTC day the engine-side counts start again from
 zero.
 
+### rl-v1 daily chain (health `rl_chain`, told on Telegram)
+
+The chain is rl_shadow 21:05 -> rl_targets 21:10 -> rl_update 21:15 UTC. Each step waits for the previous step's
+mark in aux `rl_job_marks`. A job can finish ok and still leave its step undone. `rl_chain` judges the latest 21:00
+cutoff at least an hour old: from 22:00 UTC, that day's.
+
+It WARNs on:
+* the first missing link per broker: rl_shadow's or rl_targets' mark, or an rl_update that skipped the broker as
+  `targets_pending` or never reported the cutoff;
+* a served posterior older than 49 h. The engine then refuses `rl_gate:stale`, and the RL arms take no entries.
+
+What to do:
+1. Read `job:rl_shadow`, `job:rl_targets` and `job:rl_update`, and the scheduler journal
+   (`journalctl -u goldbot-scheduler --since "today 21:00"`). The usual cause is a step that started late, after a
+   long job or a scheduler restart, so the next step found no mark.
+2. Nothing needs re-running. The next night catches up: rl_shadow fills every event with no row, and rl_targets
+   writes every settled day. One miss costs one day of fit.
+3. If the same link is missed two nights in a row, the posterior goes stale at 49 h. Fix the cause before the third
+   21:05. The rl jobs are not on the run-job allowlist, so a same-day re-run is a code change that needs quant
+   sign-off.
+
+The line is absent while RL is off (no enabled demo probe_only account on an rl-v1 broker) and before the chain ever
+ran. While dp-v1 is not served, rl_update reports `dp_v1_unserved`. That is RL off by design: the line stays ok and
+the posterior age is not judged.
+
+Never FAIL (deploy-watch note): `dp_serving` and `rl_chain` read ok, or are absent, while DP and RL are off on
+purpose. A deploy that turns either one to WARN is reported as `deployed_degraded` with its name. Read the line
+before acting: it is not a reason to roll back. Tests: tests/test_rl_chain_health.py.
+
 ### Re-running a scheduled job (`run-job`, `job:<name>` failed)
 
 Use it when `job:<name>` reads failed (or a slot was skipped) and the next slot is too far away, for example the

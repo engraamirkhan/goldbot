@@ -219,6 +219,7 @@ from goldbot.ops.checks.risk import (
     check_supervisor,
     check_throttle,
 )
+from goldbot.ops.checks.rl_chain import check_rl_chain  # rl-v1 daily chain marks (registers it)
 from goldbot.ops.checks.self_retrain import check_self_retrain  # owner 2026-11-24 (registers it)
 from goldbot.ops.checks.services import (
     SKEW_CLICK_SOURCE,
@@ -406,6 +407,7 @@ __all__ = [
     "check_sr_v4_harm",
     "check_sr_v4_gate",
     "check_sr_v4_gate_rates",
+    "check_rl_chain",
     "check_family_claims",
     "check_dp_serving",
     "check_aux_growth",
@@ -743,7 +745,8 @@ NOTIFY_ON_WARN = ("daily_cap:", "weekly_cap:", "order_failed:", "backup_age", "b
                   "duplicate_engine:",   # ADR 0091 S1: a second engine refused, told once
                   "duplicate_engine_1h:",   # ... and again once the refusals have run an hour
                   "quote_age:",  # incident 2026-11-18/19: a traded symbol's quote stale in its open session
-                  "sr_v4_gate_rates:")  # BACKLOG 288: the sr-v4 gate's late/dropped/fail-open/write/stale rates
+                  "sr_v4_gate_rates:",  # BACKLOG 288: the sr-v4 gate's late/dropped/fail-open/write/stale rates
+                  "rl_chain")  # rl-v1: a chain step left its mark pending (the day's fit skipped) or a posterior > 49 h
 
 # Hysteresis exceptions (owner complaint 2026-11-04): a failing check on this list alerts on the first poll. Real money
 # and position safety must not wait (a loss cap, a kill switch, an order that failed, a broken backup), and the
