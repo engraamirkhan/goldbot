@@ -305,10 +305,41 @@ def test_the_hook_is_called_only_from_the_entry_branch_of_send_and_never_from_an
         hits += [(rel, fn) for fn, _ in _calls_in(tree, "REFUSALS")]
     assert hits == [("engine/exploration.py", "_send")]
     # rl-v1's offline masks read the STATIC refusals only through entry_refusals.static_refusal; the reward module is
-    # imported by nothing else in goldbot, so no money path can reach it (trading-safety on #577)
+    # imported by nothing else in goldbot but the replay-target job (R201 slice A, trading-safety sign-off asked):
+    # no money path can reach it (trading-safety on #577)
     importers = {p.relative_to(ROOT / "goldbot").as_posix() for p in (ROOT / "goldbot").rglob("*.py")
                  if _imports_rl_reward(ast.parse(p.read_text()))}
-    assert importers == set()                       # nothing in goldbot imports the offline reward module
+    assert importers == RL_REWARD_IMPORTERS
+
+
+# R201 slice A: the ONE goldbot importer of the offline reward module, the scheduler's replay-target job, and only
+# lazily inside its `run` (goldbot/ops/rl_targets.py says why rewards still cannot steer serving)
+RL_REWARD_IMPORTERS = {"ops/rl_targets.py"}
+
+
+def test_the_only_rl_reward_importer_is_the_replay_target_job_lazily_inside_run():
+    """Trading-safety (R201 slice A): exactly one importer, `goldbot.ops.rl_targets`, and only inside its function
+    `run` (never at module level); the module itself is imported only by the scheduler's `jobs.rl_targets`, lazily,
+    and by no engine or serving module."""
+    base = ROOT / "goldbot"
+    tree = ast.parse((base / "ops" / "rl_targets.py").read_text())
+    top = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]
+    assert not any(_imports_rl_reward(n) for n in top)
+    funcs = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and _imports_rl_reward(n)}
+    assert funcs == {"run"}
+    users: set[str] = set()
+    for path in sorted(base.rglob("*.py")):
+        t = ast.parse(path.read_text())
+        for n in ast.walk(t):
+            hit = (isinstance(n, ast.ImportFrom) and (n.module == "goldbot.ops.rl_targets" or (
+                n.module == "goldbot.ops" and any(a.name == "rl_targets" for a in n.names)))) or (
+                isinstance(n, ast.Import) and any(a.name == "goldbot.ops.rl_targets" for a in n.names))
+            if hit:
+                users.add(path.relative_to(base).as_posix())
+    assert users == {"ops/jobs.py"}
+    jobs = ast.parse((base / "ops" / "jobs.py").read_text())
+    assert not any(isinstance(n, ast.ImportFrom) and n.module == "goldbot.ops" and
+                   any(a.name == "rl_targets" for a in n.names) for n in jobs.body)      # lazy in the job only
 
 
 def _imports_rl_reward(tree: ast.AST) -> bool:

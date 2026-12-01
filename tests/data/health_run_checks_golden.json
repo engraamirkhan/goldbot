@@ -241,6 +241,11 @@
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
   [
+   "job:rl_targets",
+   "ok",
+   "waiting for its first slot; next 2026-10-07 23:00"
+  ],
+  [
    "job:rl_update",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
@@ -439,6 +444,11 @@
    "sr_v4_gate",
    "ok",
    "icm-probe/RBR15: no decision yet"
+  ],
+  [
+   "family_claims",
+   "ok",
+   "no lower-sender candidate in 7 days"
   ],
   [
    "cpcv_evidence",
@@ -805,6 +815,11 @@
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
   [
+   "job:rl_targets",
+   "ok",
+   "waiting for its first slot; next 2026-10-07 23:00"
+  ],
+  [
    "job:rl_update",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
@@ -917,7 +932,7 @@
   [
    "data_quality",
    "ok",
-   "no data-quality events recorded"
+   "no error events in 24 h (0 warnings)"
   ],
   [
    "drift",
@@ -1028,6 +1043,11 @@
    "sr_v4_gate",
    "ok",
    "icm-probe/RBR15: no decision yet"
+  ],
+  [
+   "family_claims",
+   "ok",
+   "no lower-sender candidate in 7 days"
   ],
   [
    "cpcv_evidence",

@@ -200,7 +200,10 @@ def base_of(arm: Arm) -> str:
 
 
 def rank(arm: Arm) -> int:
-    """The arm's place in SENDERS: 0 a base row, 1 a DP row (an RL row is 2 once its flag lands)."""
+    """The arm's place in SENDERS: 0 a base row, 1 a DP row, 2 an RL row (rl-v1 card 7: "(1) the base row ...; (2)
+    `<ARM>DP`; (3) `<ARM>RL`")."""
+    if arm.spec.rl_policy:
+        return SENDERS.index("rl")
     return SENDERS.index("dp") if arm.spec.deep_policy else SENDERS.index("base")
 
 
@@ -222,8 +225,8 @@ def check_families(arms: Sequence[Arm]) -> None:
     rank. Raises ValueError."""
     by_id = {a.arm_id: a for a in arms}
     for a in arms:
-        if a.spec.deep_policy and not a.spec.base_arm:
-            raise ValueError(f"{a.arm_id}: a deep_policy arm names its base_arm (rl-v1 card 7)")
+        if (a.spec.deep_policy or a.spec.rl_policy) and not a.spec.base_arm:
+            raise ValueError(f"{a.arm_id}: a deep_policy or rl_policy arm names its base_arm (rl-v1 card 7)")
         if a.spec.base_arm is None:
             continue
         base = by_id.get(a.spec.base_arm)
@@ -379,7 +382,10 @@ def stop_mover(arm: Arm) -> str | None:
     """G3: the one policy that may move this arm's tickets' stops. A DP ticket's stop is xl-v1's once it is signed for
     DP, and nobody's before (template 0's bracket stands, section 2.4); an H-80 runner's is its trail; any other arm's
     stop is never moved by a policy (the pyramid moves its own group's units, `exploration_pyramid`, never a DP
-    arm's: refused at load)."""
+    arm's: refused at load). An RL ticket has no mover at all (rl-v1 card 7: "`<ARM>RL` tickets have no mover:
+    template 0 only, no H-80 trail, no xl-v1")."""
+    if arm.spec.rl_policy:
+        return None
     if arm.spec.deep_policy:
         return XL_MOVER if XL_SIGNED_FOR_DP else None
     from goldbot.engine.exploration import _is_runner
@@ -395,8 +401,9 @@ def assert_single_mover(arms: Sequence[Arm]) -> None:
     """G3, over a configuration: no DP arm pyramids (a second mover on its units) and none is an H-80 runner's ticket
     while it is DP (`stop_mover` gives one owner). Raises StopOwnerConflict."""
     for arm in arms:
-        if arm.spec.deep_policy and arm.adds > 0:
-            raise StopOwnerConflict(f"{arm.arm_id}: a deep_policy arm with pyramid adds has two stop-movers")
+        if (arm.spec.deep_policy or arm.spec.rl_policy) and arm.adds > 0:
+            raise StopOwnerConflict(f"{arm.arm_id}: a deep_policy or rl_policy arm with pyramid adds has two "
+                                    "stop-movers")
 
 
 def claim_stop(owners: MutableMapping[int, str], ticket: int, mover: str) -> bool:

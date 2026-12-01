@@ -96,7 +96,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -174,6 +174,10 @@ class ModelScoringConfig(Record):
     # accounts.yaml `deep_policy` on a demo account (dp-v1 G4, `ops.services.engine.engine_deep_policy`; off on every
     # account): the account's `<ARM>DP` arms may be served by the deep policy (goldbot/engine/exit_policy.py)
     deep_policy: bool = False
+    # accounts.yaml `rl_policy.variant` on a demo probe_only account (rl-v1 7a R1, `ops.services.engine.
+    # engine_rl_variant`; null on every account until Phase B): the variant its `<ARM>RL` arms serve
+    # (goldbot/engine/rl_serve.py). None: every RL decision is refused `rl_gate:off`
+    rl_variant: Literal["A", "B", "C"] | None = None
 
 
 @dataclass(frozen=True)
@@ -724,7 +728,8 @@ def arm_gateable(arm: Arm) -> bool:
     spec = arm.spec
     return arm.instrument == GOLD and arm.tf not in GATE_EXCLUDED_TFS and spec.role in GATED_ROLES \
         and arm.control_share is None and spec.control_mode != "replay_only" and spec.rule != SPEC_CONTROL \
-        and arm.arm_id not in GATE_EXEMPT and not spec.deep_policy   # a DP arm's entries are the deep policy's (G5)
+        and arm.arm_id not in GATE_EXEMPT and not spec.deep_policy \
+        and not spec.rl_policy           # a DP arm's entries are the deep policy's (G5), an RL arm's rl-v1's (card 7)
 
 
 def gate_eligible_arms(accounts: Any, *, sr_v4_bound: bool = False) -> dict[str, frozenset[str]]:

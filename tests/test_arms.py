@@ -51,6 +51,7 @@ ARM_SPEC_IDS |= {"RB15", "RB1H", "RB4H", "RBC15", "RBC1H", "RBC4H"}
 ARM_SPEC_IDS |= {"GD1D", "GD1P", "GD1CD", "GD1CP"}
 # the red-box rule recorded replay-only (prereg-amendment-2026-11-24-replay-only-retired-arms.md)
 ARM_SPEC_IDS |= {"RBR15", "RBR1H", "RBR4H", "RBRC15", "RBRC1H", "RBRC4H"}
+ARM_SPEC_IDS |= {"RBR15RL"}            # rl-v1 R201 slice A: the RL row of RBR15 (prereg-2026-11-30-rl-v1.md section 7)
 
 
 def test_time_structure_arms_are_forward_only_and_never_run_on_history() -> None:
@@ -255,3 +256,59 @@ def test_a_refusal_is_logged_once_per_process_at_info_then_at_debug(caplog: pyte
     assert [r for r in caplog.records if r.levelname == "DEBUG" and "refuses new demo entries" in r.message]
     # qualification behaviour is unchanged (ADR 0061)
     assert [(a.id, a.entry_refused) for a in first] == [(a.id, a.entry_refused) for a in second]
+
+
+
+# ---------------------------------------------------------------------------------------------- rl-v1 (R201 slice A)
+def _rl_row(**kw):
+    learning = {"prereg": "docs/research/prereg-2026-11-30-rl-v1.md", "k_id": "0" * 12, "control": "C1",
+                "loss_cap_gbp": 130.0, "until": "2026-12-31", "since": "2026-12-01"}
+    row = dict(id="X1RL", rule="random_bracket", timeframe="15m",
+               params={"stop_usd": 5.0, "target_r": 2.0, "hold_bars": 4}, role="learning", learning=learning,
+               rl_policy=True, base_arm="X1")
+    return {**row, **kw}
+
+
+def test_rl_arm_flags_refused_at_load():
+    """rl-v1 7a R11 / card RL_ROW: an RL row loads only as `<ARM>RL`, with its base_arm, role learning,
+    learning.loss_cap_gbp 130, never also a DP row and never a runner; base_arm on a plain row is refused."""
+    from pydantic import ValidationError
+    assert arms.Arm(**_rl_row()).rl_policy
+    for bad, match in (({"id": "X1R"}, "<ARM>RL"), ({"base_arm": None}, "base_arm"),
+                       ({"role": "strategy", "learning": None}, "learning"),
+                       ({"learning": {**_rl_row()["learning"], "loss_cap_gbp": 100.0}}, "130"),
+                       ({"deep_policy": True}, "never both")):
+        with pytest.raises(ValidationError, match=match):
+            arms.Arm(**_rl_row(**bad))
+    with pytest.raises(ValidationError, match="base"):
+        arms.Arm(**{**_rl_row(), "rl_policy": False, "id": "X2"})
+
+
+def test_rl_arm_with_a_runner_trail_is_refused(monkeypatch):
+    from pydantic import ValidationError
+
+    from goldbot.research import arm_rules_clock_box
+    monkeypatch.setattr(arm_rules_clock_box, "is_runner", lambda arm: True)
+    with pytest.raises(ValidationError, match="runner"):
+        arms.Arm(**_rl_row())
+
+
+def test_rl_arms_learning_not_cohort():
+    """rl-v1 7a R7: `<ARM>RL` is role learning (refused otherwise at load) and never a cohort member (the engine's
+    exploration block refuses one)."""
+    from pydantic import ValidationError
+
+    from goldbot.engine.exploration import Arm as EngineArm
+    from goldbot.engine.exploration import ExplorationConfig, Pot
+    from goldbot.ops import accounts as acc_mod
+    with pytest.raises(ValidationError, match="learning"):
+        arms.Arm(**_rl_row(role="strategy"))
+    rl = EngineArm(spec=arms.Arm(**_rl_row()), style="intraday")
+    base = EngineArm(spec=arms.Arm(id="X1", rule="random_bracket", timeframe="15m",
+                                   params={"stop_usd": 5.0, "target_r": 2.0, "hold_bars": 4}), style="intraday")
+    cohort = acc_mod.LearningCohort(prereg="x.md", arms=("X1RL",), since="2025-03-01", until="2025-03-20",
+                                    arm_loss_cap_gbp=10.0, week_loss_cap_gbp=20.0, max_per_day=5, max_per_hour=2)
+    with pytest.raises(ValidationError, match="cohort"):
+        ExplorationConfig(enabled=True, pots={"intraday": Pot(gbp=48, max_open=8)}, arms=(base, rl), cohort=cohort)
+    ok = ExplorationConfig(enabled=True, pots={"intraday": Pot(gbp=48, max_open=8)}, arms=(base, rl))
+    assert {a.arm_id for a in ok.arms} == {"X1", "X1RL"}

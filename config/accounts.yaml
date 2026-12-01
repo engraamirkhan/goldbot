@@ -524,6 +524,12 @@ accounts:
         # cap is the cohort's £15 per-arm cap (was £30), so one trade never loses more than the arm may in all; a stop
         # wider than about $19 at 0.01 lot is refused and recorded. Rollback: max_loss 30.0 with the cohort's removal
         RBR15: { style: intraday, max_loss: 15.0 }
+        # rl-v1 (prereg-2026-11-30-rl-v1.md section 7, R201 slice A): RBR15's RL row (variant A here at Phase B); it
+        # sends nothing until this account's rl_policy names a variant (null now: Phase B is its own config PR) and
+        # its K row is booked. Per-trade cap as RBR15's; the learning cap (130) binds in the engine. Not on icm-demo
+        # or vantage-demo yet: their base row RBR15 may not be registered there (ADR 0095 cohort_clashes against
+        # trading-safety M3, a ruling is open). Rollback: drop these lines, restart
+        RBR15RL: { style: intraday, max_loss: 15.0 }
         RBRC15: { style: intraday, max_loss: 30.0, control_share: 0.01 }
         RBR1H: { style: intraday, max_loss: 30.0 }
         RBRC1H: { style: intraday, max_loss: 30.0, control_share: 0.01 }

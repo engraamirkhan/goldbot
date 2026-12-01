@@ -409,7 +409,8 @@ def test_every_owner_text_is_for_a_real_or_declared_reason():
     src = "".join((root / f).read_text() for f in ("goldbot/risk/gate.py", "goldbot/risk/supervisor.py",
                                                    "goldbot/engine/runner.py",
                                                    "goldbot/engine/books.py",    # non-gold books (lane L3)
-                                                   "goldbot/engine/exit_policy.py"))   # rl-v1 card 7 family codes
+                                                   "goldbot/engine/exit_policy.py",   # rl-v1 card 7 family codes
+                                                   "goldbot/engine/rl_serve.py"))     # rl-v1 slice A codes
     for code in es.REASONS:
         # a code the engine sends as "<code>:<arm>" is declared with its colon (exit_policy.CLAIMED, UNDECIDED)
         assert f'"{code}"' in src or f'"{code}:"' in src or code in es.API_ONLY | es.FUTURE, code

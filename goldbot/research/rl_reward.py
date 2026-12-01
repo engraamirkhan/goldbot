@@ -133,7 +133,8 @@ Klass = Literal["skip", "operational", "mask", "refused", "unclassified"]
 # rule's stop band and its own screens (arm_rules), any model or deep-policy gate (prefixes).
 SKIP_REASONS: frozenset[str] = frozenset({
     "control_thinned", "replay_only", "stop_lt_floor", "spread_wide", "no_next_box", "har_low_range"})
-SKIP_PREFIXES: tuple[str, ...] = ("model_gate:", "dp_fallback:", "dp_rejected:")
+# rl-v1 slice A (engine/rl_serve.py): `rl_skip:<variant>` is the variant's own Thompson skip
+SKIP_PREFIXES: tuple[str, ...] = ("model_gate:", "dp_fallback:", "dp_rejected:", "rl_skip:")
 # operational (0, flagged `blocked:<reason>`): the engine could not or would not propose (stale, unsettled, retired,
 # unread state, fail-closed unknowns, the bracket check), the RL gate, the one-order-per-candidate claim (a later
 # sender refused by a claim or an undecided higher sender, an unreadable claim: engine/exit_policy.py) and the family
@@ -158,6 +159,8 @@ MASK_REASONS: frozenset[str] = frozenset({
     "stop_gt_cap", "stop_above_cap", "dp_stop_above_cap", "native_stop_above_cap", "probe_loss_above_cap",
     "cost_measurement_stop_above_cap", "pilot_stop_above_cap", "pilot_trade_risk_above_cap", "above_minimum_lot",
     "min_lot_exceeds_risk", "invalid_volume", "exploration_not_min_lot", "learning_probe_not_min_lot",
+    # rl-v1 slice A (engine/rl_serve.py): an RL stop above d_cap (7a R4) and a minimum lot above the section 7c lot
+    "rl_stop_above_cap", "lot_cap_7c",
     *TIME_MASKS})
 # refused (-c_cap): the explicit allowlist of the exploration caps (slots, budgets, rooms, loss caps, the daily entry
 # budget, the cohort's caps, the pause) and the RiskGate's reasons (risk/gate.py and the book check, engine/books.py)
@@ -168,6 +171,9 @@ REFUSED_REASONS: frozenset[str] = frozenset({
     "cohort_max_open",
     "cohort_daily_entries", "cohort_hourly_entries", "cohort_loss_cap", "cohort_week_cap", "daily_entries",
     "hourly_entries", "session_entries", "thin_controls", "scalp_day_cap",
+    # rl-v1 section 7c vantage caps (engine/rl_serve.py: counts in `decide`, the GBP rooms in `_send`)
+    "rl_vantage_day", "rl_vantage_hour", "rl_vantage_arm_day", "rl_vantage_open", "rl_vantage_arm_loss",
+    "rl_vantage_week_loss",
     # the RiskGate
     "account_class_unknown", "account_disabled", "bridge_incompatible", "calendar_unavailable", "capacity_ceiling",
     "cost_measurement_budget", "cost_measurement_hold", "cost_measurement_terminal_not_demo", "daily_cap",

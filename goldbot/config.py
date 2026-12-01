@@ -388,6 +388,9 @@ class SchedulerSettings(_Section):
     # resolved by 21:00 UTC"; goldbot/research/rl_update.py): shadow decisions, the daily posteriors and their
     # pre-serve check. A late run keeps the 21:00 cutoff of its day; a cutoff already published is not redone
     rl_update: ScheduleSettings = ScheduleSettings(kind="daily", at="21:15", max_late_hours=20)
+    # rl-v1 R201 slice A (goldbot/ops/rl_targets.py): the replay targets the update trains on, AFTER rl_update (its
+    # shadow decisions are the targets' drawdown path), settling only days that ended before the 21:00 UTC cutoff
+    rl_targets: ScheduleSettings = ScheduleSettings(kind="daily", at="21:45", max_late_hours=20)
 
 
 class BackupSettings(_Section):

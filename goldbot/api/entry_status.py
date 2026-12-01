@@ -138,6 +138,29 @@ REASONS: dict[str, Reason] = {
                                      "wait"),
     "family_runaway": _r("Trade not sent: the strategy's policies together used their loss room for today",
                          f"{NOTHING}: the room frees as their trades close.", "wait"),
+    # rl-v1 (goldbot/engine/rl_serve.py; prereg-2026-11-30-rl-v1.md 7, 7a, 7c, 9): the learning policy's own refusals.
+    # Its fail-closed codes are "rl_gate:<why>" (stripped to "rl_gate" before this lookup); demo accounts only
+    "rl_gate": _r("Learning-policy trade not sent: one of its safety checks failed closed",
+                  f"{NOTHING}: it stops itself (kill rule, breaker, stale model or unread record) by design; exits "
+                  "are unaffected.", "wait"),
+    "rl_ledger_unread": _r("Learning-policy trade not sent: its trade record couldn't be read yet",
+                           f"{NOTHING} unless it repeats; then check the Health tab. Exits are unaffected.", "wait"),
+    "rl_stop_above_cap": _r("Learning-policy trade refused: its stop is wider than its limit",
+                            f"{NOTHING}: wide-stop entries are refused by design.", "wait"),
+    "lot_cap_7c": _r("Learning-policy trade refused: the broker's smallest lot is above its 0.01 lot limit",
+                     f"{NOTHING}: refused here by design.", "wait"),
+    "rl_vantage_day": _r("Learning-policy trade skipped: its 20 trades for today on this account are used",
+                         f"{NOTHING}: the count resets at midnight UTC.", "wait"),
+    "rl_vantage_hour": _r("Learning-policy trade skipped: its 3 trades for this hour are used",
+                          f"{NOTHING}: the count resets on the hour.", "wait"),
+    "rl_vantage_arm_day": _r("Learning-policy trade skipped: this strategy's 4 trades for today are used",
+                             f"{NOTHING}: the count resets at midnight UTC.", "wait"),
+    "rl_vantage_open": _r("Learning-policy trade skipped: this strategy already has a trade open",
+                          f"{NOTHING}: one open trade per strategy by design.", "wait"),
+    "rl_vantage_arm_loss": _r("Learning-policy trade refused: this strategy has reached its £15 loss limit",
+                              f"{NOTHING}: it stops for good by design.", "wait"),
+    "rl_vantage_week_loss": _r("Learning-policy trade refused: the learning policy reached its £35 loss for this week",
+                               f"{NOTHING}: it resumes on Monday 00:00 UTC.", "wait"),
     "family_netting_second_order": _r("Trade not sent: another policy of the same strategy holds a position",
                                       f"{NOTHING}: one position per strategy on this account by design.", "wait"),
     "entry_reasons_missing": _r("Can't check whether new trades are allowed: this engine version doesn't report it",
@@ -668,7 +691,7 @@ def _refusal_blocks(refusals: Any) -> list[EntryBlock]:
     for aid, v in refusals.items():
         code = v.get("code") if isinstance(v, dict) else None
         if isinstance(code, str):
-            code = code.split(":", 1)[0]    # `candidate_claimed:<arm>` (rl-v1 card 7): the code without its arm
+            code = code.split(":", 1)[0]    # `candidate_claimed:<arm>`, `rl_gate:<why>` (rl-v1): the code alone
         if not isinstance(code, str) or not CODE.fullmatch(code) or not AGENT.fullmatch(str(aid)):
             continue
         why = REFUSAL_TEXT.get(code)

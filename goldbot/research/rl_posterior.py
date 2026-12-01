@@ -285,12 +285,30 @@ def read_served(db: Database, account_id: str, variant: str, *, now: pd.Timestam
     return post
 
 
-def killed(db: Database, account_id: str, variant: str) -> bool:
-    """Card section 9: True when a kill is latched for (account, variant), or when the latch cannot be read."""
+def kill_state(db: Database, account_id: str, variant: str) -> Literal["clear", "killed", "unread"]:
+    """Card section 9 ("a missing or unreadable latch counts as a kill"; no latch ROW is not a kill): `killed` when a
+    KR1-KR3 kill is latched for (account, variant), `unread` when the latch store cannot be read (the engine refuses
+    `rl_gate:kill_unread`, never sends), `clear` otherwise."""
     try:
         with db.connection() as conn:
-            return conn.execute("SELECT 1 FROM rl_kill_latch WHERE account_id = ? AND variant_id = ? LIMIT 1",
-                                (account_id, variant)).fetchone() is not None
+            row = conn.execute("SELECT 1 FROM rl_kill_latch WHERE account_id = ? AND variant_id = ? LIMIT 1",
+                               (account_id, variant)).fetchone()
     except sqlite3.Error as exc:
         log.warning("rl kill latch unreadable (%s): %s/%s counted as killed", type(exc).__name__, account_id, variant)
-        return True
+        return "unread"
+    return "clear" if row is None else "killed"
+
+
+def killed(db: Database, account_id: str, variant: str) -> bool:
+    """Card section 9: True when a kill is latched for (account, variant), or when the latch cannot be read."""
+    return kill_state(db, account_id, variant) != "clear"
+
+
+def latch_kill(db: Database, account_id: str, variant: str, rule: Literal["KR1", "KR2", "KR3"], detail: str, *,
+               now: pd.Timestamp) -> None:
+    """Card section 9: "A tripped kill is latched per (account, variant) in SQLite before the next decision". Append
+    only (a second trip of the same rule keeps the first row); cleared only by a new card or a signed amendment.
+    Raises when the store cannot be written (the caller fails closed)."""
+    with db.write() as conn:
+        conn.execute("INSERT OR IGNORE INTO rl_kill_latch (account_id, variant_id, rule, latched_ns, detail) "
+                     "VALUES (?, ?, ?, ?, ?)", (account_id, variant, rule, _ns(now), detail))

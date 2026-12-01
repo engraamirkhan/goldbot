@@ -218,15 +218,18 @@ def _accounts_file(tmp_path, **acct):
 
 def test_rl_account_requires_explicit_server_tz(tmp_path):
     """Quant G2: an account with rl_policy must name its server clock in config/accounts.yaml (an IANA zone or NY+7),
-    else it is refused at load; rl_policy is demo only (card section 7a R1)."""
+    else it is refused at load; rl_policy is demo probe_only only (card section 7a R1)."""
     from goldbot.ops.accounts import load_accounts
-    ok = load_accounts(_accounts_file(tmp_path / "ok", rl_policy={"variant": "A"}), logins=False)
+    ok = load_accounts(_accounts_file(tmp_path / "ok", rl_policy={"variant": "A"}, probe_only=True,
+                                     exploration={"enabled": True}, daily_loss_limit_abs=50.0), logins=False)
     assert ok["rl-test"].rl_policy is not None and ok["rl-test"].rl_policy.variant == "A"
     with pytest.raises(ValueError, match="server_tz"):
         load_accounts(_accounts_file(tmp_path / "missing", rl_policy={"variant": "A"}, server_tz=...), logins=False)
     with pytest.raises(ValueError, match="server_tz"):
         load_accounts(_accounts_file(tmp_path / "typo", rl_policy={"variant": "A"}, server_tz="Mars/Base"),
                       logins=False)
+    with pytest.raises(ValueError, match="probe_only"):
+        load_accounts(_accounts_file(tmp_path / "notprobe", rl_policy={"variant": "A"}), logins=False)
     with pytest.raises(ValueError, match="rl_policy"):
         load_accounts(_accounts_file(tmp_path / "live", rl_policy={"variant": "A"}, mode="live",
                                      daily_loss_limit_abs=10.0), logins=False)

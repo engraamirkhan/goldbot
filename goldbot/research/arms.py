@@ -1028,9 +1028,17 @@ class Arm(FrozenRecord):
     # rl-v1 card section 7 (trading-safety HIGH-1 on #554/#577): "`base_arm` is an explicit field on every <ARM>DP and
     # <ARM>RL row, never parsed from the id; the base row is <ARM> (gated by sr-v4) or <ARM>V4 where one exists". The
     # candidate's family (goldbot/engine/exit_policy.py `base_of`): one order per (account, base_arm, decision close,
-    # side) among the base row and its lower senders. Required on a DP row, refused on any other (RL adds its own flag
-    # later). Run policy, like deep_policy: not in the hash
+    # side) among the base row and its lower senders. Required on a DP or RL row, refused on any other. Run policy,
+    # like deep_policy: not in the hash
     base_arm: str | None = Field(None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+    # rl-v1 (prereg-2026-11-30-rl-v1.md section 7, 7a R11): an `<ARM>RL` row, the base arm's frozen rule body whose
+    # entries and size the account's rl-v1 variant decides (goldbot/engine/rl_serve.py). "Every `<ARM>RL` row carries
+    # `rl_policy: true` and `base_arm: <ARM>`, `adds: 0`, `role: learning`, `learning.loss_cap_gbp: 130.0` per
+    # (account, arm). It is never a cohort member, never in `growth_arms`, never gated by `shadow_scoring.gate`, and
+    # has no runner trail. Load refuses any other configuration." The row-level half is here; adds, the cohort and
+    # growth sizing are the account's (engine/exploration.py `config_for`, `Arm`, `ExplorationConfig`). Run policy,
+    # like deep_policy: not in the hash
+    rl_policy: bool = False
     entry_refused: str = ""
     config_hash: str | None = None
 
@@ -1060,6 +1068,9 @@ class Arm(FrozenRecord):
             raise ValueError(f"{self.id}: control_mode replay_only is for gold controls only (the r2 replay is gold's)")
         if self.status == "blocked" and not self.note:
             raise ValueError(f"{self.id}: a blocked arm needs a note saying what unblocks it")
+        if self.deep_policy and self.rl_policy:
+            raise ValueError(f"{self.id}: one row is a DP row or an RL row, never both (rl-v1 card 7: one sender per "
+                             "rank)")
         if self.deep_policy and self.role != "learning":
             raise ValueError(f"{self.id}: a deep_policy arm is role: learning (dp-v1 G7), never {self.role}")
         if self.deep_policy and not self.id.endswith("DP"):
@@ -1067,8 +1078,10 @@ class Arm(FrozenRecord):
         if self.deep_policy and not self.base_arm:
             raise ValueError(f"{self.id}: a deep_policy arm names its base_arm (the <ARM> or <ARM>V4 row it decides "
                              "after; rl-v1 card 7: never parsed from the id)")
-        if self.base_arm is not None and (self.base_arm == self.id or not self.deep_policy):
-            raise ValueError(f"{self.id}: base_arm {self.base_arm!r} is a DP row's base, another arm's id")
+        if self.rl_policy:
+            self._rl_row()
+        if self.base_arm is not None and (self.base_arm == self.id or not (self.deep_policy or self.rl_policy)):
+            raise ValueError(f"{self.id}: base_arm {self.base_arm!r} is a DP or RL row's base, another arm's id")
         if "window_utc" in self.params and "window_local" in self.params:
             raise ValueError(f"{self.id}: an arm has one decision window, window_utc or window_local, not both")
         try:
@@ -1106,6 +1119,25 @@ class Arm(FrozenRecord):
         except ValueError as exc:
             raise ValueError(f"{self.id}: {exc}") from exc
         return self
+
+
+    def _rl_row(self) -> None:
+        """rl-v1 card section 7 / 7a R11: the row-level RL_ROW refusals (module field comment)."""
+        if not self.id.endswith("RL"):
+            raise ValueError(f"{self.id}: an rl_policy arm's id is <ARM>RL (rl-v1 section 7)")
+        if self.role != "learning":
+            raise ValueError(f"{self.id}: an rl_policy arm is role: learning (rl-v1 7a R7), never {self.role}")
+        if not self.base_arm:
+            raise ValueError(f"{self.id}: an rl_policy arm names its base_arm (rl-v1 card 7: never parsed from the id)")
+        cap = self.learning.get("loss_cap_gbp") if isinstance(self.learning, dict) else None
+        if not isinstance(cap, (int, float)) or abs(float(cap) - RL_LOSS_CAP_GBP) > 1e-9:
+            raise ValueError(f"{self.id}: an rl_policy arm's learning.loss_cap_gbp is {RL_LOSS_CAP_GBP} (rl-v1 RL_ROW)")
+        from goldbot.research.arm_rules_clock_box import is_runner
+        if is_runner(self):
+            raise ValueError(f"{self.id}: an rl_policy arm has no runner trail (rl-v1 card 7: template 0 only)")
+
+
+RL_LOSS_CAP_GBP = 130.0          # rl-v1 card section 11 RL_ROW: learning.loss_cap_gbp per (account, arm)
 
 
 def family_of(rule: str, params: dict[str, Any]) -> str:
