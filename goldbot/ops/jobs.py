@@ -1790,7 +1790,9 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     is reported skipped under `<account>:<symbol>`. Bounded so it cannot hold the single-threaded scheduler (outage
     2026-11-13: 22:10 to 22:47 on copy_ticks timeouts, the 22:15 backup failed as overdue): the whole run stops at
     `ticks.job_budget_s`, and an account whose last `ticks.max_page_timeouts` pulls in a row each ended on a page
-    timeout or a slow page has its remaining instruments skipped for this run."""
+    timeout or a slow page has its remaining instruments skipped for this run. The account whose gold record is
+    furthest behind is pulled first (`_most_behind_first`; vantage-demo 2026-11-30: listed last, it got 401 pages of
+    the budget after a holiday backlog and fell behind 2)."""
     import time
 
     from goldbot.data.ticks import market_quiet, record_ticks, weekend_quiet
@@ -1805,7 +1807,7 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     spent = f"job budget of {cfg.job_budget_s:.0f} s spent: pulled by a later run"
     out: dict[str, Any] = {}
     failed: list[str] = []
-    for acc in ctx.accounts:
+    for acc in _most_behind_first(ctx.state_dir, ctx.accounts):
         if clock() >= deadline:
             out[acc.account_id] = {"skipped": spent}
             continue
@@ -1849,6 +1851,25 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     if failed:                                # the scheduler records the failure (health: scheduler check)
         raise RuntimeError("tick_record failed for " + "; ".join(failed) + f" (done: {sorted(out)})")
     return out
+
+
+def _most_behind_first(state_dir: Path | None, accounts: list[Any]) -> list[Any]:
+    """`accounts` ordered by their newest recorded gold tick day, oldest first, so a bounded run spends its budget
+    where the record lags most. No record, or an index that cannot be read, sorts first (furthest behind); ties keep
+    the config order (a stable sort), so a night with every account level pulls as before."""
+    from datetime import date
+
+    from goldbot.data.ticks import read_index
+
+    def newest(acc: Any) -> date:
+        if state_dir is None:
+            return date.min
+        try:
+            days = read_index(state_dir, acc.account_id)
+        except (ValueError, OSError):             # unreadable: the pull rewrites it; never a crash of the job
+            return date.min
+        return max((r.server_date for r in days.values()), default=date.min)
+    return sorted(accounts, key=newest)
 
 
 # ---------------------------------------------------------------------------------------------- journal compaction (BACKLOG 170)

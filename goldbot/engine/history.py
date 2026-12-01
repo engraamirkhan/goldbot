@@ -27,6 +27,12 @@ Design rules (trading-safety and quant reviews of 9525b5b8):
   (`load_closures`), so a confirmed closure stays one after the hole is older than the fill reaches. A hole wholly older than the fill floor (backfill_max_days) that no pull covered, with at most
   `history_stale_gap_max_min` open minutes, is a closure for the refusal (`stale`, logged once per hole): no fill can
   ever reach it again; the old holes inside one decision frame together may hold at most that many (quant review). Off with either at 0; a hole inside the fill window is judged as before (fail closed).
+- A minute the bar table closes is never missing (vantage-demo 2026-11-28..12-01: "old holes sum 244 > cap 240").
+  The bars are built on `weekend_lane.bar_table` (DEFAULT_SESSIONS, Athens clock, on every weekday account) and the
+  gap rule reads the account's own table (`eng.sessions`, NY+7 on vantage and IC Markets); in a US/EU DST-gap week
+  they differ by an hour (22:02-23:02 UTC open on NY+7, closed on Athens), so the broker's traded hour can never be a
+  bar and no fill can ever fill it. `open_gaps(..., built_on=)` counts a minute only when both tables call it open:
+  every caller (the refusal, the fill's spans, the rebase, the book backfill, the shadow replay) passes the bar table.
 - A hole before the cut-over that the release cannot fill moves the cut-over back to the hole (`rebase`; vantage-demo
   2026-10-26..11-03: the release lacked the 10-11 Sunday open, the account's own minutes began 10-19, and every close
   refused for eight days). The broker's 1m bars from the hole to the old cut-over replace the release minutes there,
@@ -136,37 +142,45 @@ class GapMemo:
 
 
 def open_gaps(ts_utc: pd.DatetimeIndex, sessions: SessionTable, *, max_open_min: int,
-              covered: list[Span] | tuple[Span, ...] = (), memo: GapMemo | None = None) -> list[HistoryGap]:
+              covered: list[Span] | tuple[Span, ...] = (), memo: GapMemo | None = None,
+              built_on: SessionTable | None = None) -> list[HistoryGap]:
     """Every hole in `ts_utc` (sorted 1m bar opens) with more than `max_open_min` missing minutes that the session
-    table calls open and no `covered` span (a broker pull that found the market without ticks) explains. Only spans
-    longer than `max_open_min` wall minutes are examined, so a 60000-bar window costs one diff. `memo`: the holes
-    already judged with the same table, spans and limit (GapMemo)."""
+    table calls open and no `covered` span (a broker pull that found the market without ticks) explains. `built_on`:
+    the table the bars were built on (`weekend_lane.bar_table`); a minute it calls closed can never be a bar, so it is
+    never missing (the US/EU DST-gap week: the account's NY+7 clock calls 22:02-23:02 UTC open, the Athens bar table
+    drops it). Only spans longer than `max_open_min` wall minutes are examined, so a 60000-bar window costs one diff.
+    `memo`: the holes already judged with the same tables, spans and limit (GapMemo)."""
     if len(ts_utc) < 2:
         return []
     ns = epoch_ns(ts_utc)
     idx = np.flatnonzero(np.diff(ns) > (max_open_min + 1) * MINUTE_NS)
     holes: dict[tuple[int, int], HistoryGap | None] = {}
     if memo is not None:
-        inputs = (sessions, tuple(covered), max_open_min)
-        if memo.inputs is None or memo.inputs[0] is not sessions or memo.inputs[1:] != inputs[1:]:
+        inputs = (sessions, tuple(covered), max_open_min, built_on)
+        if memo.inputs is None or memo.inputs[0] is not sessions or memo.inputs[3] is not built_on \
+                or memo.inputs[1:3] != inputs[1:3]:
             memo.inputs, memo.holes = inputs, {}
         holes = memo.holes
     seen: dict[tuple[int, int], HistoryGap | None] = {}
     for i in idx:
         key = (int(ns[i]), int(ns[i + 1]))
-        seen[key] = holes[key] if key in holes else _hole(ns[i], ns[i + 1], sessions, max_open_min, covered)
+        seen[key] = holes[key] if key in holes else _hole(ns[i], ns[i + 1], sessions, max_open_min, covered,
+                                                                  built_on)
     if memo is not None:
         memo.holes = seen
     return [g for g in seen.values() if g is not None]
 
 
 def _hole(before_ns: int, after_ns: int, sessions: SessionTable, max_open_min: int,
-          covered: list[Span] | tuple[Span, ...]) -> HistoryGap | None:
-    """The hole between two consecutive bars, or None when at most `max_open_min` of its minutes are open, uncovered."""
+          covered: list[Span] | tuple[Span, ...], built_on: SessionTable | None = None) -> HistoryGap | None:
+    """The hole between two consecutive bars, or None when at most `max_open_min` of its minutes are open (by
+    `sessions`, and by `built_on` when given), uncovered."""
     start = pd.Timestamp(before_ns + MINUTE_NS, unit="ns", tz="UTC")
     end = pd.Timestamp(after_ns, unit="ns", tz="UTC")
     minutes = pd.date_range(start, end, freq="min", inclusive="left")
     missing = np.asarray(sessions.expected_open(minutes), dtype=bool)     # CME holiday closures are not holes
+    if built_on is not None and built_on is not sessions:
+        missing &= np.asarray(built_on.is_open(minutes), dtype=bool)      # no bar can exist there: not missing
     for lo, hi in covered:
         missing &= ~((minutes >= lo) & (minutes < hi))
     n = int(missing.sum())
@@ -745,7 +759,7 @@ def start_fill(eng: Engine, now: pd.Timestamp) -> None:
     rebase: Span | None = None
     if not eng.bars_1m.empty:
         for g in open_gaps(pd.DatetimeIndex(eng.bars_1m["ts_utc"]), eng.sessions, max_open_min=cfg.history_gap_max_min,
-                           covered=h.covered):
+                           covered=h.covered, built_on=weekend_lane.bar_table(eng)):
             if g.end > floor:
                 spans.append(((max(g.start, floor), g.end), bool(g.start >= cut)))
             if h.cutover is not None and floor <= g.start < h.cutover and (rebase is None or g.start < rebase[0]):
@@ -811,7 +825,7 @@ def _rebase(eng: Engine, f: HistoryFill) -> bool:
         return False
     first, old = f.rebase
     holes = open_gaps(pd.DatetimeIndex(eng.bars_1m["ts_utc"]), eng.sessions, max_open_min=eng.cfg.history_gap_max_min,
-                      covered=[*h.covered, *f.covered])
+                      covered=[*h.covered, *f.covered], built_on=weekend_lane.bar_table(eng))
     starts = [g.start for g in holes if first <= g.start < old]
     if not starts:
         log.info("history: the hole before the cut-over at %s is a vouched closure: the cut-over stays", first)
@@ -1074,7 +1088,7 @@ def after_close(eng: Engine, close_ts: pd.Timestamp) -> None:
 def window_gaps(eng: Engine, complete: pd.DataFrame) -> list[HistoryGap]:
     """The holes in the completed 1m bars a bar close decides on (the engine's session table, covered spans out)."""
     return open_gaps(pd.DatetimeIndex(complete["ts_utc"]), eng.sessions, max_open_min=eng.cfg.history_gap_max_min,
-                     covered=eng.history.covered, memo=eng.history.gap_memo)
+                     covered=eng.history.covered, memo=eng.history.gap_memo, built_on=weekend_lane.bar_table(eng))
 
 
 def refuse(eng: Engine, tf: str, fr: Any, gaps: list[HistoryGap], agents: list[Specialist],
