@@ -5,6 +5,7 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- Health-check registry: a check module run as `python -m goldbot.ops.<mod>` (it executes as `__main__`) and then imported again under its package name by `goldbot.ops.health` no longer dies with "slot is taken by" its own check. `registry.register_check` treats the two copies (same qualified name, exactly one in `__main__`) as one check and keeps the package copy, the one health exports; two different checks on one slot still raise. Found on the brain 2026-11-30: `python -m goldbot.ops.sr_v4_cost_inputs register-serving` crashed in its lazy `goldbot.engine` import, so the documented post-deploy step could not run (it was run through `from goldbot.ops.sr_v4_cost_inputs import main`; 16 serving + 16 baseline rows written). The scheduled cost-input job imports the package and was never affected. Tests: tests/test_check_registry_main_reimport.py.
 - **One candidate, one order across sr-v4 base, DP and RL senders** (trading-safety HIGH-1 on #554/#577, signed
   2026-11-30 with follow-ups M2, M3, L1-L4; rl-v1 card section 7; prereg-amendment-2026-12-01-family-one-order.md;
   TRACEABILITY R199). Before this, a DP row was paired only with `<ARM>V4` by id suffix, so on icm-probe (`free`)

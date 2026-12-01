@@ -61,6 +61,12 @@ class CheckSpec(FrozenRecord):
 _REGISTRY: dict[tuple[int, int], CheckSpec] = {}
 
 
+def _same_check_run_as_main(a: Callable[..., Any], b: Callable[..., Any]) -> bool:
+    """One check module loaded twice: once as `__main__` (`python -m goldbot.ops.<mod>`) and once under its package
+    name (health.py imports it). Same qualified name, exactly one copy in `__main__`."""
+    return a is not b and a.__qualname__ == b.__qualname__ and (a.__module__ == "__main__") != (b.__module__ == "__main__")
+
+
 def register_check(scope: Scope, *, block: int, pos: int, guard: str | None = None, pass_account: bool = False,
                    services: tuple[str, ...] = (), when: Callable[[Any], bool] | None = None) -> Callable[[F], F]:
     """Decorator: register `fn` at (block, pos); the function itself is returned unchanged. The guard name defaults
@@ -74,6 +80,10 @@ def register_check(scope: Scope, *, block: int, pos: int, guard: str | None = No
         if (scope == "service") != bool(services):
             raise ValueError(f"{fn.__name__}: services are given exactly for the service scope")
         taken = _REGISTRY.get((block, pos))
+        if taken is not None and _same_check_run_as_main(taken.fn, fn):
+            if fn.__module__ == "__main__":     # keep the package copy: the one goldbot.ops.health exports
+                return fn
+            taken = None
         if taken is not None and taken.fn is not fn:
             raise ValueError(f"health check slot ({block}, {pos}) is taken by {taken.fn.__name__}")
         for other in _REGISTRY.values():
