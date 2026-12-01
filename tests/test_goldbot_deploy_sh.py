@@ -55,6 +55,8 @@ TEST_PATH=$PATH                                    # the script pins PATH (I1); 
 source "$SCRIPT"
 export PATH=$TEST_PATH
 [ -z "${TEST_POLL_S:-}" ] || POLL_S=$TEST_POLL_S   # fewer fake-clock polls: each one spawns python stubs
+[ -z "${TEST_START_CHECK_S:-}" ] || START_CHECK_S=$TEST_START_CHECK_S   # real seconds: `timeout` runs on the wall clock
+[ -z "${TEST_KILL_AFTER_S:-}" ] || KILL_AFTER_S=$TEST_KILL_AFTER_S
 PROBE=$T/bin/goldbot-bridge-probe                  # MT5 box: the bridge's /health token (present only when a test writes it)
 setpriv() {                                         # no uid switch, and the test's env kept, in a test
   echo "setpriv $*" >> "$T/setpriv.log"
@@ -1524,12 +1526,13 @@ def test_a_start_check_that_finds_a_problem_restores_the_checkout_and_refuses(tm
     assert '"' not in rec["detail"] and "\\" not in rec["detail"]          # the problem text kept the line valid
 
 
-def test_a_start_check_that_times_out_refuses_like_a_problem(tmp_path):
-    """Code review LOW3: a hung check (timeout's exit 124) is a target whose bridge may not start: refused, never a full
-    deploy that would restart the bridges onto it."""
+@pytest.mark.parametrize("rc", ["124", "137"])
+def test_a_start_check_that_times_out_refuses_like_a_problem(tmp_path, rc):
+    """Code review LOW3: a hung check (timeout's exit 124; 137 once -k had to KILL it, security L1) is a target whose
+    bridge may not start: refused, never a full deploy that would restart the bridges onto it."""
     box = _mt5_box(tmp_path, answer_after=1, running="c2")
     c3 = _ahead(box, {"docs/x.md": "doc\n"}, "docs")
-    (tmp_path / "start_check_rc").write_text("124")
+    (tmp_path / "start_check_rc").write_text(rc)
     p = box.run(c3)
     assert p.returncode == 1, p.stdout + p.stderr
     rec = box.records()[-1]
@@ -1632,6 +1635,12 @@ MODE = (HERE.parents[2] / "config" / "preflight_mode.txt").read_text().strip()
 def load_accounts(path=None, *, logins=True):
     with open(os.path.join(os.environ["T"], "preflight.log"), "a") as fh:
         fh.write(f"load logins={logins} {HERE}\\n")
+    if MODE == "ignore_term":                       # a hung target: TERM ignored, and a child holding stdout open
+        import signal, subprocess, sys, time
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        subprocess.Popen([sys.executable, "-c",
+                          "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(45)"])
+        time.sleep(40)
     if MODE == "bad_accounts":
         raise ValueError('config/accounts.yaml: RBR15RL is on icm-demo and icm-probe outside the "variant" cohort')
     return {"icm-demo": SimpleNamespace(account_id="icm-demo", enabled=True),
@@ -1684,6 +1693,46 @@ def test_the_validators_run_from_the_target_code_as_the_service_user(tmp_path):
     assert "from goldbot.ops.accounts import load_accounts" in sudo
 
 
+TIMEOUT_K = shutil.which("timeout")
+
+
+@pytest.mark.skipif(TIMEOUT_K is None, reason="needs GNU coreutils timeout (-k), as on the VMs")
+def test_a_validator_target_that_ignores_sigterm_is_killed_and_refused_as_a_timeout(tmp_path):
+    """Security L1: without -k a target that ignores TERM (or leaves a child holding stdout) hangs the deploy and its
+    lock forever; timeout -k kills the whole group, and its exit 137 is a timeout like 124."""
+    box = Box(tmp_path, running="c2", aux=5)
+    c3 = _validators(box, "ignore_term")
+    t0 = time.monotonic()
+    p = box.run(c3, env={"TEST_START_CHECK_S": "2", "TEST_KILL_AFTER_S": "1"})
+    assert time.monotonic() - t0 < 30, "the hung target was not killed"
+    assert p.returncode == 1, p.stdout + p.stderr
+    rec = box.records()[-1]
+    assert rec["result"] == "refused" and "account validators timed out after 2 s" in rec["detail"], rec
+    assert box.head() == box.c2 and box.actions() == []
+
+
+HANG_ON_IMPORT = """import signal, subprocess, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(45)"])
+time.sleep(40)
+"""
+
+
+@pytest.mark.skipif(TIMEOUT_K is None, reason="needs GNU coreutils timeout (-k), as on the VMs")
+def test_a_settings_check_that_ignores_sigterm_is_killed_and_refused_as_a_timeout(tmp_path):
+    """Security L1: the settings check had no timeout at all; now it is bounded as the validators are."""
+    box = Box(tmp_path, running="c2", aux=5)
+    box.local("risk:\n  max_risk: 0.01\n")
+    c3 = _commit(box.origin, {"goldbot/config.py": HANG_ON_IMPORT + CONFIG_NEW}, "settings model hangs on import")
+    t0 = time.monotonic()
+    p = box.run(c3, env={"TEST_START_CHECK_S": "2", "TEST_KILL_AFTER_S": "1"})
+    assert time.monotonic() - t0 < 30, "the hung settings check was not killed"
+    assert p.returncode == 1, p.stdout + p.stderr
+    rec = box.records()[-1]
+    assert rec["result"] == "refused" and "settings.local.yaml check timed out after 2 s" in rec["detail"], rec
+    assert box.head() == box.c2 and box.actions() == []
+
+
 def test_a_target_without_the_validators_is_noted_not_refused(tmp_path):
     box = Box(tmp_path, running="c1", aux=5)
     p = box.run(box.c2)
@@ -1703,3 +1752,13 @@ def test_the_script_pins_and_exports_path(tmp_path):
     script = f'PATH=/nowhere; source "{SCRIPT}"; printf "%s\\n" "$PATH"; /usr/bin/env | /usr/bin/grep "^PATH="'
     out = subprocess.run([BASH, "-c", script], capture_output=True, text=True, env={}, timeout=60)
     assert out.stdout.splitlines() == ["/usr/sbin:/usr/bin:/sbin:/bin", "PATH=/usr/sbin:/usr/bin:/sbin:/bin"], out
+
+
+def test_every_check_timeout_kills_a_target_that_ignores_term():
+    """Security L1: each `timeout` in the script has -k, and each caller reads 137 (killed) as a timeout too."""
+    text = SCRIPT.read_text()
+    calls = re.findall(r"=\(timeout\b[^)]*\)", text)
+    assert len(calls) >= 2 and all(c.startswith("=(timeout -k ") for c in calls), calls
+    for fn in ("validator_problems", "settings_problems", "bridge_start_check"):
+        body = text.split(f"\n{fn}() {{", 1)[1].split("\n}\n", 1)[0]
+        assert "check_timeout" in body, fn
