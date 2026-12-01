@@ -230,7 +230,8 @@ def _plan(eng: Engine, now: pd.Timestamp) -> Plan:
     head = end
     if not b.empty:
         ts = pd.DatetimeIndex(pd.to_datetime(b["ts_utc"], utc=True))
-        holes = [(max(g.start, floor), g.end) for g in open_gaps(ts, eng.sessions, max_open_min=cfg.history_gap_max_min)
+        holes = [(max(g.start, floor), g.end) for g in open_gaps(ts, eng.sessions, max_open_min=cfg.history_gap_max_min,
+                                                                 built_on=weekend_lane.bar_table(eng))
                  if g.end > floor]
         last = max(ts[-1] + MINUTE, floor)
         tail = (last, end) if last < end else None

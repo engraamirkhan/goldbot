@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
+from goldbot.engine import weekend_lane
 from goldbot.engine.history import open_gaps
 from goldbot.engine.shadow import ShadowBook, ShadowTrade, minutes_of
 
@@ -81,4 +82,5 @@ def _covered(eng: Engine, ts: pd.DatetimeIndex, since: pd.Timestamp, close_ts: p
         return False
     lo = ts[ts <= since][-1]
     span = pd.DatetimeIndex(ts[(ts >= lo) & (ts < close_ts)].append(pd.DatetimeIndex([close_ts])))
-    return not open_gaps(span, eng.sessions, max_open_min=0, covered=eng.history.covered)
+    return not open_gaps(span, eng.sessions, max_open_min=0, covered=eng.history.covered,
+                         built_on=weekend_lane.bar_table(eng))     # a minute no bar can hold is never missing
