@@ -924,7 +924,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     from goldbot.ops.scheduler import JobBusy, job_lock, job_lock_path
     state = Path(a.state_dir)
     try:
-        with job_lock(job_lock_path(state, "sr_v4_harm")):
+        with job_lock(job_lock_path(state, "sr_v4_harm")) as held:
+            if not held:      # quant F2.R2: no flock here (or an unwritable state dir): never run beside the job
+                print("rerecord refused: the job lock of sr_v4_harm could not be taken", file=sys.stderr)
+                return 2
             from goldbot.config import load_settings
             from goldbot.ops.jobs import sr_v4_harm_rerecord
             from goldbot.ops.services.scheduler import job_context

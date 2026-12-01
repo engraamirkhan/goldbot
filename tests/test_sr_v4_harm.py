@@ -966,3 +966,54 @@ def test_the_job_rerecord_uses_the_jobs_scorer_and_refuses_when_it_cannot_load_v
     monkeypatch.setattr(H.OfflineScorer, "for_v0", classmethod(lambda cls, db, **_k: _scorer(db)))
     out = jobs.sr_v4_harm_rerecord(_job_ctx(tmp_path), now, **kw)
     assert (out["old"]["t"], out["new"]["t"]) == (0, 3)
+
+
+def test_the_rerecord_cli_refuses_and_writes_nothing_when_the_job_lock_cannot_be_taken(tmp_path, monkeypatch,
+                                                                                         _identity_design):
+    """Quant F2.R2: job_lock yields False when the flock cannot be taken for any reason but another holder (no flock,
+    an unwritable state dir): the re-record is refused (exit 2) and never reaches the job."""
+    from contextlib import contextmanager
+
+    from goldbot.ops import jobs, scheduler
+    db = _db(tmp_path)
+    [d1] = _days(1)
+    _engine_scored_day(db, d1, SCORES, NETS)
+    _old_reader_run(db, today="2027-12-31")
+
+    @contextmanager
+    def no_lock(_path):
+        yield False
+
+    reached: list[Any] = []
+
+    def job(*a: Any, **k: Any) -> dict[str, Any]:
+        reached.append(a)
+        return {}
+
+    monkeypatch.setattr(scheduler, "job_lock", no_lock)
+    monkeypatch.setattr(jobs, "sr_v4_harm_rerecord", job)
+    assert H.main(["rerecord", "--account", "icm-probe", "--arm", "RBR15", "--model", V0, "--day", d1,
+                   "--reason", "quant F2", "--state-dir", str(tmp_path)]) == 2
+    assert reached == []
+    with db.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM sr_v4_harm_supersede").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM sr_v4_harm_days_rerecorded").fetchone()[0] == 0
+
+
+def test_health_fails_when_an_audit_row_has_no_rerecorded_row(tmp_path, _identity_design):
+    """Quant F2.R1: the view hides a recorded day only through a supersede row; one whose re-recorded row is missing
+    would hide the day silently, so health FAILs naming it. A complete re-record stays ok/warn."""
+    db = _db(tmp_path)
+    [d1] = _days(1)
+    _engine_scored_day(db, d1, SCORES, NETS)
+    _old_reader_run(db, today="2027-12-31")
+    _rerecord(db, d1)
+    c = _check(tmp_path, "2027-12-31 12:00")
+    assert c is not None and c.status != "fail"
+    with db.write() as conn:
+        conn.execute("DROP TRIGGER sr_v4_harm_days_rerecorded_no_delete")
+        conn.execute("DELETE FROM sr_v4_harm_days_rerecorded")
+    assert H.day_rows(db, "icm-probe", "RBR15", V0) == []                 # the day is hidden
+    c = _check(tmp_path, "2027-12-31 12:00")
+    assert c is not None and c.status == "fail"
+    assert f"icm-probe/RBR15/{V0} {d1}" in c.reason and "no re-recorded row" in c.reason

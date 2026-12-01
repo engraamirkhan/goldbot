@@ -13,6 +13,8 @@
                reason always reports the n_stale / n_recomputed / n_no_cost / n_no_vector / n_timeout shares.
                WARN when the watch stalls (code review M1): the oldest session day still waiting to enter is more than
                WAIT_MAX_DAYS session days old, or no day has entered WAIT_MAX_DAYS session days after v0's activation.
+               FAIL when a re-record audit row (`sr_v4_harm_supersede`) has no re-recorded row of the same key
+               (`sr_v4_harm_days_rerecorded`): the current view would hide that recorded day (quant F2.R1).
                Otherwise ok, with each watch's rows, M, threshold and whether the gate is suspended.
 
 Absent until the watch has run once (its table exists). Reads aux.db read-only. No order path.
@@ -121,6 +123,20 @@ def days_source(con: sqlite3.Connection) -> str:
     return H.CURRENT if have else H.DAYS_TABLE
 
 
+def orphan_supersedes(con: sqlite3.Connection) -> list[tuple[str, str, str, str]]:
+    """Quant F2.R1: the (account, arm, model_version, session_day) of every audit row in `sr_v4_harm_supersede` with
+    no row of the same key in `sr_v4_harm_days_rerecorded`, the only way `sr_v4_harm_days_current` can hide a
+    recorded day. Empty before the re-record tables exist."""
+    from goldbot.research import sr_v4_harm as H
+    have = {str(r[0]) for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if not {H.SUPERSEDE, H.RERECORDED} <= have:
+        return []
+    return [(str(a), str(b), str(c), str(d)) for a, b, c, d in con.execute(
+        f"SELECT s.account, s.arm, s.model_version, s.session_day FROM {H.SUPERSEDE} s WHERE NOT EXISTS (SELECT 1 "
+        f"FROM {H.RERECORDED} x WHERE x.account = s.account AND x.arm = s.arm AND x.model_version = s.model_version "
+        "AND x.session_day = s.session_day) ORDER BY s.account, s.arm, s.model_version, s.session_day")]
+
+
 def waits_of(con: sqlite3.Connection, now: pd.Timestamp) -> dict[tuple[str, str, str], Wait]:
     """The watched pair's stall state at `now` (research/sr_v4_harm: v0 of (BROKER, ARM), its candidates on ACCOUNT):
     the oldest closed session day after the last entered one that holds a candidate decided at or after v0's
@@ -156,7 +172,8 @@ def _brain(ctx: HealthContext) -> bool:
 
 @register_check("global", block=BLOCK_TAIL, pos=172, when=_brain)
 def check_sr_v4_harm(ctx: HealthContext) -> Check | None:
-    """WARN while a watch is out of its envelope, thin, mostly fail-closed or stalled (module docstring)."""
+    """FAIL on a re-record audit row without its re-recorded row; WARN while a watch is out of its envelope, thin,
+    mostly fail-closed or stalled (module docstring)."""
     import pandas as pd
 
     from goldbot.db.connection import db_path
@@ -181,10 +198,15 @@ def check_sr_v4_harm(ctx: HealthContext) -> Check | None:
             sus = {(str(a), str(b)) for a, b in con.execute("SELECT account, arm FROM sr_v4_gate_suspended")} \
                 if has_sus else set()
             waits = waits_of(con, now)
+            orphans = orphan_supersedes(con)
         finally:
             con.close()
     except sqlite3.Error as exc:
         return Check(name=NAME, status="warn", reason=f"can't read sr_v4_harm_days: {type(exc).__name__}")
+    if orphans:
+        return Check(name=NAME, status="fail", reason=(
+            f"{len(orphans)} re-record audit row(s) in {H.SUPERSEDE} with no re-recorded row in {H.RERECORDED}: "
+            "the view hides these recorded days (" + ", ".join(f"{a}/{b}/{c} {d}" for a, b, c, d in orphans) + ")"))
     return judge([(str(a), str(b), str(c), str(d), int(t), float(m), int(o), float(r), int(f))
                   for a, b, c, d, t, m, o, r, f in rows], sus, H.FIRE_THRESHOLD, H.ENVELOPE_RATE,
                  {(str(a), str(b), str(c)): Shares(*(int(x or 0) for x in rest)) for a, b, c, *rest in shr}, waits)
