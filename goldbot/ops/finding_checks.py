@@ -247,9 +247,11 @@ def trades_per_day(ctx: FindingsContext, p: PerDayParams) -> CheckResult:
 
 class BleedWaiver(FrozenRecord):
     """A dated, conditional exemption of one (account, arm) from `bleeding_arms`, recorded from a research-director
-    ruling. It holds only before `until` and only while the arm's net P&L (account currency) on trades opened since
-    `since` stays above `max_net_loss`, and no UTC day from `max_fills_from` has more than `max_fills_per_day`
-    fills. Any breach voids it at once: the arm is judged as if never waived, and the value says why."""
+    ruling. It holds only before `until` and only while the arm's net P&L (in `currency`) on its closed trades opened
+    from `since` (the whole ledger, not the check's window) stays above `-max_net_loss`, and no UTC day from
+    `max_fills_from` has more than `max_fills_per_day` closed fills (a fill still open counts once it closes). These
+    stops are judged on every run, whether or not the arm is under the R floor: a void unexpired waiver fails the
+    finding and the value says why. Detective only: nothing here stops the arm; the switch to replay_only is manual."""
     account: str
     arm: str
     since: UtcTimestamp
@@ -257,20 +259,40 @@ class BleedWaiver(FrozenRecord):
     max_net_loss: float = Field(..., gt=0)
     max_fills_per_day: int = Field(..., ge=1)
     max_fills_from: UtcTimestamp
+    currency: str = "GBP"
     ruling: str = Field(..., min_length=1)
 
-    def void_reason(self, rows: list[Any], now: pd.Timestamp) -> str | None:
-        if now >= self.until:
-            return f"expired {self.until:%Y-%m-%d}"
-        mine = [c for c in rows if c.account == self.account and c.arm_id == self.arm and c.opened_utc >= self.since]
+    @model_validator(mode="after")
+    def _dates(self) -> BleedWaiver:
+        if not self.since < self.until <= self.since + pd.Timedelta(days=31):
+            raise ValueError("bleeding_arms waiver: since < until <= since + 31 days")
+        if self.max_fills_from < self.since:
+            raise ValueError("bleeding_arms waiver: max_fills_from before since")
+        return self
+
+    def expired(self, now: pd.Timestamp) -> bool:
+        return now >= self.until
+
+    def read(self, rows: list[Any], now: pd.Timestamp) -> tuple[str | None, str]:
+        """(void reason or None, a short note of what was read)."""
+        if self.expired(now):
+            return f"expired {self.until:%Y-%m-%d}", ""
+        mine = [c for c in rows if c.account == self.account and c.arm_id == self.arm and self.since <= c.opened_utc < now]
+        other = sorted({c.currency for c in mine if c.currency is not None and c.currency != self.currency})
+        if other:
+            return f"P&L in {', '.join(other)}, not {self.currency}", ""
+        blind = sum(c.pnl is None for c in mine)
+        if blind:
+            return f"net unknown: {blind} closed fill(s) without P&L since {self.since:%Y-%m-%d}", ""
         net = sum(c.pnl for c in mine if c.pnl is not None)
+        note = f"net {net:+.2f} {self.currency} since {self.since:%Y-%m-%d}"
         if net <= -self.max_net_loss:
-            return f"net {net:+.2f} since {self.since:%Y-%m-%d} <= -{self.max_net_loss:.2f}"
+            return f"{note} <= -{self.max_net_loss:.2f}", note
         per_day: Counter[str] = Counter(f"{c.opened_utc:%Y-%m-%d}" for c in mine if c.opened_utc >= self.max_fills_from)
         over = sorted(d for d, k in per_day.items() if k > self.max_fills_per_day)
         if over:
-            return f"{per_day[over[0]]} fills on {over[0]} > {self.max_fills_per_day}"
-        return None
+            return f"{per_day[over[0]]} fills on {over[0]} > {self.max_fills_per_day}", note
+        return None, note
 
 
 class BleedParams(FrozenRecord):
@@ -281,15 +303,25 @@ class BleedParams(FrozenRecord):
     kinds: list[Kind] = Field(default_factory=_arm_kinds)
     waivers: list[BleedWaiver] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def _one_waiver_per_arm(self) -> BleedParams:
+        keys = [(w.account, w.arm) for w in self.waivers]
+        if len(keys) != len(set(keys)):
+            raise ValueError("bleeding_arms: more than one waiver for the same (account, arm)")
+        return self
+
 
 @register("bleeding_arms", BleedParams)
 def bleeding_arms(ctx: FindingsContext, p: BleedParams) -> CheckResult:
     """Performance audit 2026-11-20 (leaks 1, 5): no (account, arm) whose mean net R over its trades opened in the
     last `days` is below `max_mean_r` on at least `min_n` trades still trading (an entry in the last `active_days`).
-    Censored trades (closed by anything but the arm's own stop, target or hold) and trades without R are left out."""
+    Censored trades (closed by anything but the arm's own stop, target or hold) and trades without R are left out.
+    A `waivers` entry exempts one arm while its own stops hold (BleedWaiver); a void unexpired waiver always fails."""
     rows = _traded(ctx, p.days)
     if isinstance(rows, CheckResult):
         return rows
+    ledger = ctx.closes().rows
+    reads = {(w.account, w.arm): (w, *w.read(ledger, ctx.now)) for w in p.waivers}
     active_from = ctx.now - pd.Timedelta(days=p.active_days)
     rs: dict[tuple[str, str], list[float]] = defaultdict(list)
     last: dict[tuple[str, str], pd.Timestamp] = {}
@@ -300,21 +332,26 @@ def bleeding_arms(ctx: FindingsContext, p: BleedParams) -> CheckResult:
         last[key] = max(last.get(key, c.opened_utc), c.opened_utc)
         if c.r is not None and not c.censored:
             rs[key].append(c.r)
-    waivers = {(w.account, w.arm): w for w in p.waivers}
     bleeding, waived = [], []
     for key, vals in sorted(rs.items()):
         mean = sum(vals) / len(vals)
         if len(vals) >= p.min_n and mean < p.max_mean_r and last[key] >= active_from:
             txt = f"{key[1]}@{key[0]} {mean:+.2f} R n {len(vals)}"
-            w = waivers.get(key)
-            void = w.void_reason(rows, ctx.now) if w is not None else None
-            if w is not None and void is None:
-                waived.append(f"{txt} waived to {w.until:%Y-%m-%d} ({w.ruling})")
+            if key in reads and reads[key][1] is None:
+                w, _, note = reads[key]
+                waived.append(f"{txt} waived to {w.until:%Y-%m-%d} ({w.ruling}; {note})")
             else:
+                void = reads[key][1] if key in reads else None
                 bleeding.append(txt + (f" (waiver void: {void})" if void else ""))
+    # a waiver's own stops fire whatever the R floor says (an arm above the floor, or under min_n, is still stopped)
+    flagged = {b.split(" ", 1)[0] for b in bleeding}
+    for (acc, arm), (w, void, _) in sorted(reads.items()):
+        if void is not None and not w.expired(ctx.now) and f"{arm}@{acc}" not in flagged:
+            bleeding.append(f"{arm}@{acc} waiver void: {void}")
     if bleeding:
         return CheckResult(verdict="fail", value=_clip("; ".join(bleeding + waived)),
-                           reason=f"{len(bleeding)} arm(s) below {p.max_mean_r:+.2f} R on n >= {p.min_n} still trading")
+                           reason=f"{len(bleeding)} arm(s) below {p.max_mean_r:+.2f} R on n >= {p.min_n} still trading"
+                                  " or past a waiver's stop")
     return CheckResult(verdict="pass", value=_clip("; ".join([f"{len(rs)} arm(s) read", *waived])),
                        reason=f"no unwaived arm below {p.max_mean_r:+.2f} R on n >= {p.min_n} still trading")
 

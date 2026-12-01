@@ -642,7 +642,7 @@ def test_health_findings_warns_on_a_register_that_is_not_yaml(tmp_path, monkeypa
 
 
 def _waiver(**kw: Any) -> dict[str, Any]:
-    base = {"account": "icm-demo", "arm": "BAD", "since": "2026-11-01T00:00:00Z", "until": "2026-12-15T00:00:00Z",
+    base = {"account": "icm-demo", "arm": "BAD", "since": "2026-11-01T00:00:00Z", "until": "2026-11-30T00:00:00Z",
             "max_net_loss": 15.0, "max_fills_per_day": 3, "max_fills_from": "2026-11-01T00:00:00Z",
             "ruling": "rd 12-01"}
     return base | kw
@@ -656,7 +656,7 @@ def test_bleeding_arms_waiver_passes_a_waived_arm_and_names_it(tmp_path):
     # 6 fills spread over separate days so the per-day fill cap is not what is tested here
     rows = _pnl([close(arm="BAD", r=-0.6, opened=NOW - pd.Timedelta(hours=5 + 24 * i)) for i in range(6)], 0.5)
     got = run("bleeding_arms", ctx(tmp_path, rows), max_mean_r=-0.25, min_n=5, waivers=[_waiver()])
-    assert got.verdict == "pass" and "BAD@icm-demo -0.60 R n 6 waived to 2026-12-15 (rd 12-01)" in (got.value or "")
+    assert got.verdict == "pass" and "BAD@icm-demo -0.60 R n 6 waived to 2026-11-30 (rd 12-01; net +3.00 GBP" in (got.value or "")
     other = run("bleeding_arms", ctx(tmp_path, rows), max_mean_r=-0.25, min_n=5, waivers=[_waiver(arm="X")])
     assert other.verdict == "fail"
 
@@ -675,3 +675,41 @@ def test_bleeding_arms_waiver_is_void_on_expiry_money_stop_or_too_many_fills_a_d
     calm = run("bleeding_arms", ctx(tmp_path, one_day), max_mean_r=-0.25, min_n=5,
                waivers=[_waiver(max_fills_from=str(NOW))])
     assert calm.verdict == "pass"
+
+
+def test_a_void_waiver_fails_even_when_the_arm_is_above_the_floor_or_under_min_n(tmp_path):
+    good = _pnl([close(arm="BAD", r=0.2, opened=NOW - pd.Timedelta(hours=5 + 24 * i)) for i in range(6)], -2.5)
+    got = run("bleeding_arms", ctx(tmp_path, good), max_mean_r=-0.25, min_n=5, waivers=[_waiver()])
+    assert got.verdict == "fail" and "BAD@icm-demo waiver void: net -15.00" in (got.value or "")
+    busy = _pnl([close(arm="BAD", r=0.2, opened=NOW - pd.Timedelta(hours=5))] * 4, 0.5)
+    got = run("bleeding_arms", ctx(tmp_path, busy), max_mean_r=-0.25, min_n=30, waivers=[_waiver()])
+    assert got.verdict == "fail" and "4 fills on" in (got.value or "")
+    # an expired waiver on an arm that is not bleeding is no failure
+    assert run("bleeding_arms", ctx(tmp_path, good), max_mean_r=-0.25, min_n=5,
+               waivers=[_waiver(until=str(NOW))]).verdict == "pass"
+
+
+def test_the_waiver_net_reads_the_whole_ledger_from_since_not_the_check_window(tmp_path):
+    old = _pnl([close(arm="BAD", r=0.2, opened=NOW - pd.Timedelta(days=20))], -14.0)
+    recent = _pnl([close(arm="BAD", r=0.2, opened=NOW - pd.Timedelta(hours=5))], -1.5)
+    got = run("bleeding_arms", ctx(tmp_path, old + recent), max_mean_r=-0.25, min_n=5, days=14,
+              waivers=[_waiver(since="2026-10-25T00:00:00Z", until="2026-11-25T00:00:00Z", max_fills_from="2026-10-25T00:00:00Z")])
+    assert got.verdict == "fail" and "net -15.50" in (got.value or "")
+
+
+def test_the_waiver_refuses_a_foreign_currency_and_duplicate_waivers(tmp_path):
+    rows = [r.model_copy(update={"currency": "USD"}) for r in _pnl([close(arm="BAD", r=0.2)], 1.0)]
+    got = run("bleeding_arms", ctx(tmp_path, rows), max_mean_r=-0.25, min_n=5, waivers=[_waiver()])
+    assert got.verdict == "fail" and "P&L in USD, not GBP" in (got.value or "")
+    with pytest.raises(ValueError, match="more than one waiver"):
+        run("bleeding_arms", ctx(tmp_path, rows), max_mean_r=-0.25, min_n=5, waivers=[_waiver(), _waiver()])
+
+
+def test_the_waiver_is_void_on_a_fill_without_pnl_and_refuses_bad_dates(tmp_path):
+    rows = [close(arm="BAD", r=0.2, opened=NOW - pd.Timedelta(hours=5 + 24 * i)) for i in range(2)]
+    got = run("bleeding_arms", ctx(tmp_path, rows), max_mean_r=-0.25, min_n=5, waivers=[_waiver()])
+    assert got.verdict == "fail" and "net unknown: 2 closed fill(s) without P&L" in (got.value or "")
+    for bad in ({"until": "2026-10-31T00:00:00Z"}, {"until": "2026-12-30T00:00:00Z"},
+                {"max_fills_from": "2026-10-01T00:00:00Z"}):
+        with pytest.raises(ValueError, match="bleeding_arms waiver"):
+            run("bleeding_arms", ctx(tmp_path, rows), max_mean_r=-0.25, min_n=5, waivers=[_waiver(**bad)])
