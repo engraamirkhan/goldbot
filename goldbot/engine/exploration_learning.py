@@ -6,7 +6,10 @@ qualification, inside bounds of its own:
 
 * At the engine's start (`start`) its `learning.control` must be configured on THIS account, not refused, and matched
   (`research.arms.control_match_refusal`: same timeframe, stop, target and hold), else the arm is refused from the start
-  (`exploration_arm_unqualified`), like an unqualified strategy: configured, so an open position keeps every exit.
+  (`exploration_arm_unqualified`), like an unqualified strategy: configured, so an open position keeps every exit. An RL
+  row's (`rl_policy`) replay-only control, retired for sending, runs for it while the engine records it
+  (`Exploration.recording`; rl-v1 prereg amendment E4: RBRC15 "never reaches `_send`"); one the engine does not record
+  (hash-refused, invalid, dark) does not, and neither does a retired control of any other learning arm.
 * Once a minute (`refresh`, beside the cost reads) this host's ledger is read over the fills sent on or after the
   block's `since` (its registration day, quant ruling 2026-11-02 (1)): each learning arm's admissible closed fills
   (`exploration.admissible_fills`'s rule), its censored fills apart (quant (5)) and its cumulative net P&L over every
@@ -120,7 +123,9 @@ def start(eng: Engine, ex: Exploration) -> None:
         ctl = ex.arms.get(block.control)
         if ctl is None:
             why: str | None = f"control {block.control} is not configured on {eng.cfg.account_id}"
-        elif ctl.arm_id in ex.retired:
+        elif ctl.arm_id in ex.retired and not (arm.spec.rl_policy and ctl.spec.control_mode == "replay_only"
+                                               and ctl.arm_id in ex.recording):
+            # an RL row's replay-only control retired for sending still records (`Exploration.recording`): it runs
             why = f"control {block.control} may not enter on {eng.cfg.account_id}"
         else:
             why = control_match_refusal(arm.spec, ctl.spec)
