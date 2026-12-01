@@ -606,6 +606,11 @@ def test_every_persisted_record_model_has_a_compat_case():
 # Direct model_validate / model_validate_json calls allowed in goldbot/, keyed by (file, enclosing function, receiver).
 # Everything else must use load_record / load_record_json. Keep each entry's reason; remove it when its call goes away.
 STRICT_OR_NOT_PERSISTED: dict[tuple[str, str, str], str] = {
+    # rl-v1 serving (R201): the pre-serve check re-reads the body it just built, to prove it round-trips exactly
+    ("goldbot/research/rl_update.py", "preserve_problems", "P.Posterior"):
+        "strict: a round-trip of a just-built, sha-named posterior body (a dropped field would change the sha)",
+    ("goldbot/research/rl_posterior.py", "read_served", "Posterior"):
+        "strict: a sha-checked served posterior (the sha covers every field; a tolerant read would serve another model)",
     # history models (ADR 0107, ADR 0109): artifacts and build settings are hashed into a run manifest, so a field
     # this release does not know would change the bytes the manifest's sha names; they are refused, never dropped
     ("goldbot/research/seq1.py", "load", "Seq1Artifact"):
