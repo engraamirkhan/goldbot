@@ -1776,12 +1776,18 @@ def _tmp_copies(box: Box, kind: str) -> list[Path]:
 
 
 @pytest.mark.skipif(TIMEOUT_K is None, reason="needs GNU coreutils timeout (-k), as on the VMs")
+@pytest.mark.parametrize("int_ignored", [False, True])
 @pytest.mark.parametrize("kind", ["validators", "check"])
-def test_an_interrupted_check_leaves_no_temporary_copy_of_the_local_settings(tmp_path, kind):
+def test_an_interrupted_check_leaves_no_temporary_copy_of_the_local_settings(tmp_path, kind, int_ignored):
     """Security L2: a TERM to the deploy's process group (systemctl stop of its unit) while a check runs left
     /tmp/goldbot-deploy-<kind>.* behind, holding a copy of settings.local.yaml. The check's own trap removes it; it runs
-    once the bounded check ends (bash runs a trap after the foreground child), and nothing has moved or restarted."""
+    once the bounded check ends (bash runs a trap after the foreground child), and nothing has moved or restarted.
+    int_ignored: INT ignored at entry (a non-interactive `cmd &` parent) must not disable the TERM cleanup (security
+    follow-up L1: one trap test per signal)."""
     import signal
+
+    def ignore_int() -> None:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
     box = Box(tmp_path, running="c2", aux=5)
     box.local("risk:\n  max_risk: 0.01\n")
     if kind == "validators":
@@ -1791,7 +1797,8 @@ def test_an_interrupted_check_leaves_no_temporary_copy_of_the_local_settings(tmp
     assert BASH is not None
     p = subprocess.Popen([BASH, str(box.t / "harness.sh"), c3], env=box.env({"TEST_START_CHECK_S": "4",
                                                                                 "TEST_KILL_AFTER_S": "1"}),
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                         preexec_fn=ignore_int if int_ignored else None)
     try:
         deadline = time.monotonic() + 60
         while not any((d / "config" / "settings.local.yaml").exists() for d in _tmp_copies(box, kind)):
@@ -1823,18 +1830,36 @@ def test_the_temporary_copy_is_removed_only_when_it_is_the_checks_own():
     assert all(x == "[]" for x in out if not x.startswith("rm ")), out
 
 
-@pytest.mark.parametrize("ignored", [False, True])
-def test_the_cleanup_traps_are_scoped_to_the_check_and_never_unignore_the_f2_window(tmp_path, ignored):
-    """Security L2 / review F2: the check sets its INT/TERM traps only where none were set, and puts back what was."""
+@pytest.mark.parametrize(("in_script", "int_at_entry", "ignored"), [
+    ("", False, set()),                                     # nothing set: both cleanup traps, both reset after
+    ("trap '' INT TERM", False, {"INT", "TERM"}),           # main's F2 window: neither touched
+    ("", True, {"INT"}),                                    # INT ignored by the parent (`cmd &`): TERM still cleans up
+    ("trap '' TERM", False, {"TERM"}),
+])
+def test_the_cleanup_traps_are_set_per_signal_and_never_unignore_the_f2_window(tmp_path, in_script, int_at_entry,
+                                                                              ignored):
+    """Security L2 + follow-up L1 / review F2: each of INT and TERM gets the cleanup trap only when it had none (one
+    test per signal, so an inherited INT ignore cannot disable the TERM cleanup), and check_dir_drop resets only the
+    traps it set: an ignored signal stays ignored throughout."""
+    import signal
+
+    def ignore_int() -> None:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
     assert BASH is not None
     script = (f'source "{SCRIPT}"; CHECK_TMP="{tmp_path}"\n'
               'as_owner() { "$@"; }\n'
-              + ("trap '' INT TERM\n" if ignored else "")
-              + 'check_dir_make check; echo "made $(trap -p TERM)"; [ -d "$CHECK_DIR" ] && echo exists\n'
-              'check_dir_drop; echo "after [$(trap -p INT TERM)]"\n')
-    out = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60).stdout.splitlines()
+              f'{in_script}\n'
+              'check_dir_make check; [ -d "$CHECK_DIR" ] && echo exists\n'
+              'echo "during INT [$(trap -p INT)]"; echo "during TERM [$(trap -p TERM)]"\n'
+              'check_dir_drop\n'
+              'echo "after INT [$(trap -p INT)]"; echo "after TERM [$(trap -p TERM)]"\n')
+    out = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60,
+                         preexec_fn=ignore_int if int_at_entry else None).stdout.splitlines()
     assert "exists" in out and list(tmp_path.iterdir()) == []
-    if ignored:
-        assert out[0] == "made trap -- '' SIGTERM" and out[-2:] == ["after [trap -- '' SIGINT", "trap -- '' SIGTERM]"], out
-    else:
-        assert "check_dir_drop" in out[0] and out[-1] == "after []", out
+    for sig, code in (("INT", 130), ("TERM", 143)):
+        ign = f"[trap -- '' SIG{sig}]"
+        if sig in ignored:
+            assert f"during {sig} {ign}" in out and f"after {sig} {ign}" in out, out
+        else:
+            assert f"during {sig} [trap -- 'check_dir_drop; exit {code}' SIG{sig}]" in out, out
+            assert f"after {sig} []" in out, out

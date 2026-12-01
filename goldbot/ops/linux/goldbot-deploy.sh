@@ -507,28 +507,28 @@ PY
 )
 
 CHECK_DIR=""                                  # the temporary copy a target-code check is using
-CHECK_OWN_TRAPS=0                             # 1 while check_dir_make's INT/TERM traps are set
+CHECK_OWN_INT=0                               # 1 while check_dir_make's INT trap is set
+CHECK_OWN_TERM=0                              # 1 while check_dir_make's TERM trap is set
 
 check_dir_make() {  # $1 validators|check: a fresh temporary directory, made as the service user, in CHECK_DIR. Until
   # check_dir_drop an INT or TERM removes it before the deploy exits (security L2: it holds a copy of
   # settings.local.yaml). bash runs the trap once the foreground child ends, which check_timeout bounds. A RETURN trap
-  # would not do: it never runs when a signal ends the shell. INT/TERM already handled or ignored (main's F2 window)
-  # are left as they are.
+  # would not do: it never runs when a signal ends the shell. Each signal is tested on its own (security follow-up
+  # L1): one already handled or ignored (main's F2 window, or INT ignored by a non-interactive `cmd &` parent) is left
+  # as it is, and never stops the other from cleaning up.
   CHECK_DIR=$(as_owner mktemp -d "$CHECK_TMP/goldbot-deploy-$1.XXXXXX") || { CHECK_DIR=""; return 4; }
-  if [ -z "$(trap -p INT TERM)" ]; then
-    CHECK_OWN_TRAPS=1
-    trap 'check_dir_drop; exit 130' INT
-    trap 'check_dir_drop; exit 143' TERM
-  fi
+  if [ -z "$(trap -p INT)" ]; then CHECK_OWN_INT=1; trap 'check_dir_drop; exit 130' INT; fi
+  if [ -z "$(trap -p TERM)" ]; then CHECK_OWN_TERM=1; trap 'check_dir_drop; exit 143' TERM; fi
 }
 
 check_dir_drop() {  # removes CHECK_DIR, as the service user, only when it has check_dir_make's exact shape: never an
-  # empty, other or parent path
+  # empty, other or parent path. Resets only the traps check_dir_make set, so an ignored signal stays ignored
   if [[ "$CHECK_DIR" =~ ^"$CHECK_TMP"/goldbot-deploy-(validators|check)\.[A-Za-z0-9]{6}$ ]]; then
     as_owner rm -rf -- "$CHECK_DIR"
   fi
   CHECK_DIR=""
-  if [ "$CHECK_OWN_TRAPS" = 1 ]; then trap - INT TERM; CHECK_OWN_TRAPS=0; fi
+  if [ "$CHECK_OWN_INT" = 1 ]; then trap - INT; CHECK_OWN_INT=0; fi
+  if [ "$CHECK_OWN_TERM" = 1 ]; then trap - TERM; CHECK_OWN_TERM=0; fi
 }
 
 validator_problems() {  # $1 target; prints at most 300 safe characters; returns 0 ok, 3 a problem, else could not check

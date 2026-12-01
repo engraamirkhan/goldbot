@@ -645,6 +645,10 @@ and the rest still arrives. It never contains account numbers or emails.
   ignores a hang-up and keeps going either way,
   but only then do you see its last lines. `/var/lib/goldbot-deploy/deploys.jsonl` (and Telegram) is the record of
   what happened; the end of the terminal output can be lost.
+  To stop a deploy during its pre-checks, prefer `sudo systemctl stop goldbot-deploy-manual` (or the unit's name) to
+  a Ctrl-C: `timeout` runs each check in its own process group, so a terminal Ctrl-C may not reach it, and the
+  temporary copy of settings.local.yaml (`/tmp/goldbot-deploy-*`) can take up to 310 s (300 s check + 10 s kill)
+  to be removed. Nothing has moved or restarted at that point (security I2).
 * **What ran before runs after (incident 2026-10-20).** Before it stops anything, goldbot-deploy records the units
   that are active. One unit that fails to start never keeps the others down. A rollback starts only those units, and
   after any rollback (successful or not) starts each of them again that is not active; the record (and Telegram) ends
