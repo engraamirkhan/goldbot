@@ -119,6 +119,12 @@ fails the run.
   counts.
 - Backlog 267 moves the count into the snapshot writer itself.
 
+*Implementation note 2026-12-01 (BACKLOG 289, quant-signed fix (a); 0 K, label-blind): `pit = written` also counts
+a minute without its own write time when a lower-precedence feed holds a copy written by the decision and bit-equal on
+every column the features read; the vector is unchanged. The definition, and the match rate measured on the brain
+(23-37 % of the 2026-10-05..11-13 block, so no snapshot holding it turns written), are in
+prereg-2026-11-29-sr-v4-history-replay-filters.md, rev 9 implementation note 3. The admission rule above is unchanged.*
+
 *Bug fix 2026-11-25 (PR #451, quant ruling): the audit reads each account's own store symbol (vantage-demo: XAUUSD+).
 It had read XAUUSD and excluded every vantage nominal snapshot. The admission criterion is unchanged. The judged set
 and icm's admitted ids are unchanged at both the 11-24 and 11-29 cutoffs. No K, no chain reset.*

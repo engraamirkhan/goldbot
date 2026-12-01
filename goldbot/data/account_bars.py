@@ -273,5 +273,48 @@ def as_of_minutes(versions: pd.DataFrame, at: pd.Timestamp) -> pd.DataFrame:
     return v.drop_duplicates("ts_utc", keep="first").reset_index(drop=True)
 
 
-__all__ = ["BOOT_CHECK", "FEEDS", "LEGACY", "META_COLUMNS", "OWN", "REFERENCE_FEED", "account_bars_1m", "as_of_minutes",
-           "cached_cutover", "engine_boots", "live_cutover", "live_rows", "minute_versions"]
+# every column the features read from a minute (resample_bars + mid): what a lower copy must match bit for bit
+CERTIFY_COLUMNS = [*PRICE_COLUMNS, *META_COLUMNS]
+
+
+def _bits(df: pd.DataFrame) -> np.ndarray:
+    """The IEEE-754 float64 bit patterns of CERTIFY_COLUMNS, one row per minute (bit-equal: no tolerance)."""
+    return np.ascontiguousarray(df[CERTIFY_COLUMNS].to_numpy(dtype=np.float64)).view(np.uint64)
+
+
+def certified_written(versions: pd.DataFrame, seen: pd.DataFrame, at: pd.Timestamp) -> np.ndarray:
+    """Per row of `seen` (the minutes read at `at`: `as_of_minutes(versions, at)`, or any slice of it), whether it
+    counts as written at `at` (BACKLOG 289, quant-signed fix (a), "certify only, never swap"): the row read carries a
+    write time (`written`, the existing rule), or a copy of the same minute in `versions` from a feed of strictly
+    lower precedence (higher `rank`) carries a write time <= `at` and is bit-equal to the row read on every
+    CERTIFY_COLUMNS column. Reads only; `seen`, `versions` and so the minutes and the vector never change. The
+    reference release feed carries no write time, so it never certifies."""
+    written = seen["written"].astype(bool).to_numpy()
+    if written.all() or versions.empty:
+        return written
+    copies = versions[versions["written"].astype(bool).to_numpy()]
+    if copies.empty:
+        return written
+    wat = epoch_ns(pd.DatetimeIndex(pd.to_datetime(copies["written_at"], utc=True)))
+    copies = copies[wat <= int(pd.Timestamp(at).tz_convert("UTC").value)]
+    if copies.empty:
+        return written
+    need = seen[~written]
+    keys = [f"_b{i}" for i in range(len(CERTIFY_COLUMNS))]
+
+    def keyed(df: pd.DataFrame) -> pd.DataFrame:
+        out = pd.DataFrame(_bits(df), columns=keys)
+        out["_ts"] = epoch_ns(pd.DatetimeIndex(pd.to_datetime(df["ts_utc"], utc=True)))
+        out["_rank"] = df["rank"].to_numpy(dtype=np.int64)
+        return out
+    left = keyed(need).assign(_pos=np.flatnonzero(~written))
+    hit = left.merge(keyed(copies), on=["_ts", *keys], suffixes=("", "_copy"))     # exact bit join, same minute
+    ok = hit.loc[hit["_rank_copy"].to_numpy() > hit["_rank"].to_numpy(), "_pos"].to_numpy(dtype=np.int64)
+    out = written.copy()
+    out[ok] = True
+    return out
+
+
+__all__ = ["BOOT_CHECK", "CERTIFY_COLUMNS", "FEEDS", "LEGACY", "META_COLUMNS", "OWN", "REFERENCE_FEED", "account_bars_1m",
+           "as_of_minutes", "cached_cutover", "certified_written", "engine_boots", "live_cutover", "live_rows",
+           "minute_versions"]

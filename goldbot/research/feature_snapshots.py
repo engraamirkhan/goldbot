@@ -21,7 +21,10 @@ Design rules:
 - The guarantee, precisely: no snapshot reads a minute whose stored write time is after its decision. A minute with no
   stored write time (written before 2026-11-13, or a release minute) is taken at its nominal close, which can be
   earlier than when it really reached the store; such a snapshot is marked `pit = nominal` with the count of such
-  minutes, and research that needs strict point in time reads `pit = written` rows only. The frame rule is the
+  minutes, and research that needs strict point in time reads `pit = written` rows only. A minute without its own write
+  time still counts as written when a lower-precedence feed holds a copy written by the decision and bit-equal on
+  every column the features read (BACKLOG 289, quant fix (a), `account_bars.certified_written`): it certifies only,
+  the minutes read and the vector never change (sr-v4 card rev 9 implementation note 3). The frame rule is the
   engine's (tests hold the row equal to `engine.frames.frame` on the same minutes).
 - Bounded and fair: at most `snapshot_max_decisions` decision bars a night. With per-timeframe quotas (`TF_QUOTAS`,
   label unlock 2026-11-25: the shared cap left the slow timeframes, where the judged arms are, behind a 1m backlog)
@@ -50,7 +53,7 @@ import pandas as pd
 
 from goldbot.base import FrozenRecord, UtcTimestamp
 from goldbot.data import holdout_guard
-from goldbot.data.account_bars import as_of_minutes, minute_versions
+from goldbot.data.account_bars import as_of_minutes, certified_written, minute_versions
 from goldbot.data.resample import mid, resample_bars
 from goldbot.data.timeutil import epoch_ns
 from goldbot.db.connection import Database, now_ns
@@ -155,7 +158,12 @@ def decision_features(minutes: pd.DataFrame, tf: str, at: pd.Timestamp, *,
         X = merge_higher_tf(X, build_features(mid(hb), list(CONTEXT_FEATURES), ctx=ctx), hb, TF_LABEL[ctf])
         latest = max(latest, pd.to_datetime(hb["visible_at"], utc=True).max())
     row = X.drop(columns=[c for c in ("ts_utc", "visible_at") if c in X.columns]).iloc[-1]
-    nominal = int((~complete["written"].astype(bool)).sum()) if "written" in complete.columns else len(complete)
+    if "written" not in complete.columns:
+        nominal = len(complete)
+    elif "rank" in minutes.columns:     # BACKLOG 289 fix (a): certify from stamped bit-equal lower copies, never swap
+        nominal = int((~certified_written(minutes, complete, at)).sum())
+    else:
+        nominal = int((~complete["written"].astype(bool)).sum())
     return Snapshot(features={str(k): _num(v) for k, v in row.items()}, feature_version=version,
                     available_utc_max=latest, nominal_minutes=nominal)
 
