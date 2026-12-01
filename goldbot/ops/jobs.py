@@ -1184,31 +1184,58 @@ def sr_v4_harm(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     inputs available at its decision; the account's minutes are read only if a cost is recomputed). Nothing without
     an aux.db or without v0. A failure raises: job:sr_v4_harm goes red (a harm watch is never silently off); a v0 the
     scorer cannot load leaves those rows unscored (counted, health sr_v4_harm WARNs on their share)."""
-    from goldbot.data.account_bars import minute_versions
     from goldbot.db.connection import db_path
     from goldbot.research import exploration_data as EX
     from goldbot.research import sr_v4_harm as H
     if not db_path(ctx.state_dir, "aux").exists():
         return {}
     db = Database.open(ctx.state_dir, "aux")
-    now = ctx.clock() if ctx.clock is not None else pd.Timestamp.now(tz="UTC")
-    v = H.v0_version(db)
-    offline: H.OfflineScorer | None = None
-    err: str | None = None
-    if v is not None:
-        symbol = gold_symbols(ctx.accounts).get(H.ACCOUNT, "XAUUSD")
-
-        def minutes(activation_ns: int = v[1]) -> pd.DataFrame:
-            start = pd.Timestamp(activation_ns, unit="ns", tz="UTC") - pd.Timedelta(hours=1)
-            return minute_versions(ctx.store, account_id=H.ACCOUNT, broker=H.BROKER, symbol=symbol, start=start,
-                                   end=now, as_of=now)
-        try:
-            offline = H.OfflineScorer.for_v0(db, model_version=v[0], broker=H.BROKER, minutes=minutes)
-        except ValueError as exc:
-            err = str(exc)[:300]
-            log.warning("sr_v4_harm: offline scorer unavailable (%s): unpriced rows stay unscored", err)
+    offline, err = _harm_scorer(ctx, db)
     out = H.run(db, today=EX.session_day(slot), offline=offline)
     return out | ({"offline_error": err} if err else {})
+
+
+def _harm_scorer(ctx: JobContext, db: Database) -> tuple[Any, str | None]:
+    """The harm watch's offline scorer of v0 (`sr_v4_harm.OfflineScorer.for_v0`) on the account's minute versions as
+    of now, read lazily; (None, why) when v0 cannot be loaded, (None, None) without v0. Shared by the daily job and
+    its one-off re-record, so both score a row the same way."""
+    from goldbot.data.account_bars import minute_versions
+    from goldbot.research import sr_v4_harm as H
+    now = ctx.clock() if ctx.clock is not None else pd.Timestamp.now(tz="UTC")
+    v = H.v0_version(db)
+    if v is None:
+        return None, None
+    symbol = gold_symbols(ctx.accounts).get(H.ACCOUNT, "XAUUSD")
+
+    def minutes(activation_ns: int = v[1]) -> pd.DataFrame:
+        start = pd.Timestamp(activation_ns, unit="ns", tz="UTC") - pd.Timedelta(hours=1)
+        return minute_versions(ctx.store, account_id=H.ACCOUNT, broker=H.BROKER, symbol=symbol, start=start,
+                               end=now, as_of=now)
+    try:
+        return H.OfflineScorer.for_v0(db, model_version=v[0], broker=H.BROKER, minutes=minutes), None
+    except ValueError as exc:
+        err = str(exc)[:300]
+        log.warning("sr_v4_harm: offline scorer unavailable (%s): unpriced rows stay unscored", err)
+        return None, err
+
+
+def sr_v4_harm_rerecord(ctx: JobContext, now: pd.Timestamp, *, account: str, arm: str, model_version: str, day: str,
+                        reason: str) -> dict[str, Any]:
+    """The one-off audited re-record of one session day (quant F2 condition 2; `sr_v4_harm.rerecord`) with the daily
+    job's own scorer. Not scheduled: run by `python -m goldbot.research.sr_v4_harm rerecord` under the job's lock.
+    Refused (`RerecordRefused`) without an aux.db or when the scorer cannot load v0 (a re-record never runs on a
+    weaker reader than the job's)."""
+    from goldbot.db.connection import db_path
+    from goldbot.research import exploration_data as EX
+    from goldbot.research import sr_v4_harm as H
+    if not db_path(ctx.state_dir, "aux").exists():
+        raise H.RerecordRefused(f"no aux.db in {ctx.state_dir}")
+    db = Database.open(ctx.state_dir, "aux")
+    offline, err = _harm_scorer(ctx, db)
+    if offline is None:
+        raise H.RerecordRefused(f"the offline scorer is unavailable: {err or 'no v0'}")
+    return H.rerecord(db, account=account, arm=arm, model_version=model_version, day=day, reason=reason,
+                      today=str(EX.session_day(now)), offline=offline)
 
 
 # ---------------------------------------------------------------------------------------------- recalibration

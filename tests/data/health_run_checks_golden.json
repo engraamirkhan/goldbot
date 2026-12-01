@@ -18,7 +18,7 @@
   [
    "disk",
    "ok",
-   "50.0 GB free (50%) on the volume of data"
+   "50.0 GB free (50%) on the volume of <tmp>/data"
   ],
   [
    "supervisor",
@@ -333,7 +333,7 @@
   [
    "data_quality",
    "ok",
-   "no error events in 24 h (0 warnings)"
+   "no data-quality events recorded"
   ],
   [
    "drift",
@@ -475,7 +475,7 @@
   [
    "disk",
    "ok",
-   "50.0 GB free (50%) on the volume of data"
+   "50.0 GB free (50%) on the volume of <tmp>/data"
   ]
  ],
  "busy": [

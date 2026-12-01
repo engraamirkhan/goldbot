@@ -397,6 +397,8 @@ def _verify_dp_bundles(models_dir: Path) -> list[str]:
     changed one would leave a pinned DP off; the drill says so first)."""
     out: list[str] = []
     for b in sorted(models_dir.glob("dp-v1/*/bundle.json")):
+        if b.parent.name.startswith("."):       # an interrupted promote's .staging-<rand>: not an installed bundle
+            continue
         try:
             files = json.loads(b.read_text(encoding="utf-8"))["files"]
         except (ValueError, OSError, KeyError, TypeError) as exc:

@@ -796,3 +796,284 @@ def test_without_a_scorer_a_row_with_only_an_engine_score_is_no_cost_not_no_vect
     _engine_score(db, "c", at, 0.9)
     [row] = H.read_rows(db, account="icm-probe", arm="RBR15", model_version=V0, activation_ns=int(ACT.value))
     assert (row.keep, row.missing) == (None, "cost")
+
+
+# ---------------------------------------------------------------------------------------------- re-record (F2 cond. 2)
+def _engine_scored_day(db, day: str, scores: Sequence[float], nets: Sequence[float]) -> None:
+    """A day of stale-before-model candidates the engine scored (no vector, no snapshot): unscored by a reader
+    without the engine-score source, scored by the current one."""
+    for i, (p, net) in enumerate(zip(scores, nets, strict=True)):
+        cid = f"RBR15:15m:{day}:e{i}"
+        at = _bare(db, cid, day, i, stale_before_model=True, net=net)
+        _engine_score(db, cid, at, p)
+
+
+def _old_reader_run(db, today: str) -> dict[str, Any]:
+    """The 2026-11-30 situation: the day recorded by a reader that could not score these rows (t = 0)."""
+    return H.run(db, today=today)
+
+
+def _state_cols(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{k: v for k, v in r.items() if k != "written_ns"} for r in rows]
+
+
+def _rerecord(db, day: str, **kw: Any) -> dict[str, Any]:
+    args: dict[str, Any] = {"account": "icm-probe", "arm": "RBR15", "model_version": V0, "day": day, "reason": "quant F2 note 2",
+            "today": "2027-12-31", "offline": _scorer(db)} | kw
+    return H.rerecord(db, **args)
+
+
+SCORES, NETS = (_logistic(-2.0), _logistic(2.0), _logistic(-3.0)), (2.5, -1.0, 4.0)
+
+
+def test_rerecord_gives_exactly_the_state_the_current_reader_would_have_produced_from_the_start(
+        tmp_path, _identity_design):
+    """Quant F2 condition 2: a day recorded at t = 0 by the old reader, re-recorded, equals (every column but the
+    write time) the same day entered by the current reader from the start; a later day then continues from it
+    exactly as it would have."""
+    old, fresh = _db(tmp_path / "old"), _db(tmp_path / "fresh")
+    d1, d2 = _days(2)
+    for db in (old, fresh):
+        _engine_scored_day(db, d1, SCORES, NETS)
+    assert _old_reader_run(old, today=d2)["t"] == 0
+    assert H.run(fresh, today=d2, offline=_scorer(fresh))["t"] == 3
+    out = _rerecord(old, d1)
+    assert out["old"]["t"] == 0 and out["new"]["t"] == 3
+    assert _state_cols(H.day_rows(old, "icm-probe", "RBR15", V0)) == _state_cols(H.day_rows(fresh, "icm-probe",
+                                                                                             "RBR15", V0))
+    assert H.load_state(old, "icm-probe", "RBR15", V0) == H.load_state(fresh, "icm-probe", "RBR15", V0)
+    for db in (old, fresh):
+        _engine_scored_day(db, d2, SCORES[:2], NETS[:2])
+        H.run(db, today="2027-12-31", offline=_scorer(db))
+    assert _state_cols(H.day_rows(old, "icm-probe", "RBR15", V0)) == _state_cols(H.day_rows(fresh, "icm-probe",
+                                                                                             "RBR15", V0))
+
+
+def test_after_a_rerecord_every_reader_sees_the_day_once_with_its_new_row(tmp_path, _identity_design):
+    """The view hides the superseded row and shows its re-record once (load_state, the envelope window, health);
+    the old row stays in sr_v4_harm_days and the audit row keeps the reason, the old row and the time."""
+    from goldbot.ops.checks import sr_v4_harm as C
+    db = _db(tmp_path)
+    [d1] = _days(1)
+    _engine_scored_day(db, d1, SCORES, NETS)
+    _old_reader_run(db, today="2027-12-31")
+    _rerecord(db, d1)
+    rows = H.day_rows(db, "icm-probe", "RBR15", V0)
+    assert [(r["session_day"], r["t"]) for r in rows] == [(d1, 3)]
+    assert H.load_state(db, "icm-probe", "RBR15", V0).t == 3
+    assert H._recent(db, "icm-probe", "RBR15", V0) == ([3], False)
+    with db.connection() as conn:
+        assert conn.execute("SELECT t FROM sr_v4_harm_days").fetchall() == [(0,)]          # never deleted
+        reason, old, new, at = conn.execute("SELECT reason, old_row, new_row, written_ns FROM sr_v4_harm_supersede"
+                                            ).fetchone()
+        assert reason == "quant F2 note 2" and json.loads(old)["t"] == 0 and json.loads(new)["t"] == 3 and at > 0
+        for t in ("sr_v4_harm_supersede", "sr_v4_harm_days_rerecorded"):
+            with pytest.raises(Exception, match="append-only"):
+                conn.execute(f"DELETE FROM {t}")
+    from goldbot.db.connection import db_path
+    con = __import__("sqlite3").connect(str(db_path(tmp_path, "aux")))
+    try:
+        waits = C.waits_of(con, pd.Timestamp("2027-12-31 12:00", tz="UTC"))
+    finally:
+        con.close()
+    assert next(iter(waits.values())).entered_any
+    c = _check(tmp_path, "2027-12-31 12:00")
+    assert c is not None and f": 3 rows to {d1}" in c.reason and "recomputed 3/3 = 100.0%" in c.reason, c.reason
+
+
+def test_rerecord_refuses_a_day_that_is_not_the_latest(tmp_path, _identity_design):
+    db = _db(tmp_path)
+    d1, d2 = _days(2)
+    _engine_scored_day(db, d1, SCORES, NETS)
+    _engine_scored_day(db, d2, SCORES, NETS)
+    _old_reader_run(db, today="2027-12-31")
+    with pytest.raises(H.RerecordRefused, match="not the latest"):
+        _rerecord(db, d1)
+    with db.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM sr_v4_harm_supersede").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("reason", ["", "   "])
+def test_rerecord_refuses_without_a_reason(tmp_path, _identity_design, reason):
+    db = _db(tmp_path)
+    [d1] = _days(1)
+    _engine_scored_day(db, d1, SCORES, NETS)
+    _old_reader_run(db, today="2027-12-31")
+    with pytest.raises(H.RerecordRefused, match="reason"):
+        _rerecord(db, d1, reason=reason)
+    assert H.load_state(db, "icm-probe", "RBR15", V0).t == 0
+
+
+def test_rerecord_is_once_per_day_and_refuses_a_day_never_recorded(tmp_path, _identity_design):
+    db = _db(tmp_path)
+    d1, d2 = _days(2)
+    _engine_scored_day(db, d1, SCORES, NETS)
+    _old_reader_run(db, today="2027-12-31")
+    with pytest.raises(H.RerecordRefused, match="not recorded"):
+        _rerecord(db, d2)
+    _rerecord(db, d1)
+    with pytest.raises(H.RerecordRefused, match="already re-recorded"):
+        _rerecord(db, d1)
+
+
+def test_rerecord_refuses_when_the_old_row_was_not_entered_from_the_stored_state(tmp_path, _identity_design):
+    """The state stored before the day must be the one the old row was entered from (here: a later day's row whose
+    t does not continue the chain)."""
+    db = _db(tmp_path)
+    d1, d2 = _days(2)
+    H.ensure_tables(db)
+    with db.write() as conn:
+        for day, t, n in ((d1, 2, 2), (d2, 7, 1)):                    # 7 - 1 != 2: a broken chain
+            H._insert_day(conn, H.DAYS_TABLE, ("icm-probe", "RBR15", V0, day, t, n, n, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0,
+                                               0.0, 1.0, 0, 0, 0, 0, 0, 0, 1.0, 0, 0, 1))
+    with pytest.raises(H.RerecordRefused, match="not entered from the state"):
+        _rerecord(db, d2)
+
+
+def test_rerecord_refuses_a_fired_day(tmp_path, _identity_design):
+    db = _db(tmp_path)
+    [d1] = _days(1)
+    H.ensure_tables(db)
+    with db.write() as conn:
+        H._insert_day(conn, H.DAYS_TABLE, ("icm-probe", "RBR15", V0, d1, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                           0.0, 1.0, 0, 0, 0, 0, 0, 0, 0.0, 0, 1, 1))
+    with pytest.raises(H.RerecordRefused, match="fired"):
+        _rerecord(db, d1)
+
+
+def test_the_rerecord_cli_refuses_without_a_reason_and_while_the_job_lock_is_held(tmp_path, monkeypatch):
+    from goldbot.ops.scheduler import job_lock, job_lock_path
+    assert H.main(["rerecord", "--account", "icm-probe", "--arm", "RBR15", "--model", V0, "--day", "2026-11-30",
+                   "--reason", " ", "--state-dir", str(tmp_path)]) == 2
+    _db(tmp_path)
+    with job_lock(job_lock_path(tmp_path, "sr_v4_harm")):
+        assert H.main(["rerecord", "--account", "icm-probe", "--arm", "RBR15", "--model", V0, "--day", "2026-11-30",
+                       "--reason", "quant F2", "--state-dir", str(tmp_path)]) == 2
+
+
+def test_the_job_rerecord_uses_the_jobs_scorer_and_refuses_when_it_cannot_load_v0(tmp_path, monkeypatch,
+                                                                                    _identity_design):
+    """The re-record runs on the daily job's own reader (`jobs._harm_scorer`), never a weaker one."""
+    from goldbot.ops import jobs
+    db = _db(tmp_path)
+    [d1] = _days(1)
+    _engine_scored_day(db, d1, SCORES, NETS)
+    _old_reader_run(db, today="2027-12-31")
+    kw: dict[str, Any] = {"account": "icm-probe", "arm": "RBR15", "model_version": V0, "day": d1, "reason": "F2"}
+    now = pd.Timestamp("2027-12-31 12:00", tz="UTC")
+    with pytest.raises(H.RerecordRefused, match="offline scorer is unavailable"):   # v0's model '{}': not loadable
+        jobs.sr_v4_harm_rerecord(_job_ctx(tmp_path), now, **kw)
+    monkeypatch.setattr(H.OfflineScorer, "for_v0", classmethod(lambda cls, db, **_k: _scorer(db)))
+    out = jobs.sr_v4_harm_rerecord(_job_ctx(tmp_path), now, **kw)
+    assert (out["old"]["t"], out["new"]["t"]) == (0, 3)
+
+
+def test_the_rerecord_cli_refuses_and_writes_nothing_when_the_job_lock_cannot_be_taken(tmp_path, monkeypatch,
+                                                                                         _identity_design):
+    """Quant F2.R2: job_lock yields False when the flock cannot be taken for any reason but another holder (no flock,
+    an unwritable state dir): the re-record is refused (exit 2) and never reaches the job."""
+    from contextlib import contextmanager
+
+    from goldbot.ops import jobs, scheduler
+    db = _db(tmp_path)
+    [d1] = _days(1)
+    _engine_scored_day(db, d1, SCORES, NETS)
+    _old_reader_run(db, today="2027-12-31")
+
+    @contextmanager
+    def no_lock(_path):
+        yield False
+
+    reached: list[Any] = []
+
+    def job(*a: Any, **k: Any) -> dict[str, Any]:
+        reached.append(a)
+        return {}
+
+    monkeypatch.setattr(scheduler, "job_lock", no_lock)
+    monkeypatch.setattr(jobs, "sr_v4_harm_rerecord", job)
+    assert H.main(["rerecord", "--account", "icm-probe", "--arm", "RBR15", "--model", V0, "--day", d1,
+                   "--reason", "quant F2", "--state-dir", str(tmp_path)]) == 2
+    assert reached == []
+    with db.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM sr_v4_harm_supersede").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM sr_v4_harm_days_rerecorded").fetchone()[0] == 0
+
+
+def test_health_fails_when_an_audit_row_has_no_rerecorded_row(tmp_path, _identity_design):
+    """Quant F2.R1: the view hides a recorded day only through a supersede row; one whose re-recorded row is missing
+    would hide the day silently, so health FAILs naming it. A complete re-record stays ok/warn."""
+    db = _db(tmp_path)
+    [d1] = _days(1)
+    _engine_scored_day(db, d1, SCORES, NETS)
+    _old_reader_run(db, today="2027-12-31")
+    _rerecord(db, d1)
+    c = _check(tmp_path, "2027-12-31 12:00")
+    assert c is not None and c.status != "fail"
+    with db.write() as conn:
+        conn.execute("DROP TRIGGER sr_v4_harm_days_rerecorded_no_delete")
+        conn.execute("DELETE FROM sr_v4_harm_days_rerecorded")
+    assert H.day_rows(db, "icm-probe", "RBR15", V0) == []                 # the day is hidden
+    c = _check(tmp_path, "2027-12-31 12:00")
+    assert c is not None and c.status == "fail"
+    assert f"icm-probe/RBR15/{V0} {d1}" in c.reason and "no re-recorded row" in c.reason
+
+
+# ---------------------------------------------------------------------------------------------- SRE F1 / F2 (12-01)
+@pytest.mark.parametrize("case", ["no_flock", "root", "not_owner"])
+def test_the_rerecord_cli_refuses_as_root_as_a_non_owner_and_without_the_lock_and_writes_nothing(
+        tmp_path, monkeypatch, _identity_design, case):
+    """SRE F1 (mirrors run_job.refusal and Scheduler.run_job): exit 2, the job never reached, nothing written, when
+    the flock cannot be taken, when run as root, or by a user who does not own state/aux.db."""
+    import os
+    from contextlib import contextmanager
+
+    from goldbot.ops import jobs, scheduler
+    db = _db(tmp_path)
+    [d1] = _days(1)
+    _engine_scored_day(db, d1, SCORES, NETS)
+    _old_reader_run(db, today="2027-12-31")
+    reached: list[Any] = []
+
+    def job(*a: Any, **k: Any) -> dict[str, Any]:
+        reached.append(a)
+        return {}
+
+    monkeypatch.setattr(jobs, "sr_v4_harm_rerecord", job)
+    if case == "no_flock":
+        @contextmanager
+        def no_lock(_path):
+            yield False
+        monkeypatch.setattr(scheduler, "job_lock", no_lock)
+    else:
+        uid = 0 if case == "root" else os.geteuid() + 1
+        monkeypatch.setattr(os, "geteuid", lambda: uid)
+    assert H.main(["rerecord", "--account", "icm-probe", "--arm", "RBR15", "--model", V0, "--day", d1,
+                   "--reason", "quant F2", "--state-dir", str(tmp_path)]) == 2
+    assert reached == []
+    with db.connection() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM sr_v4_harm_supersede").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM sr_v4_harm_days_rerecorded").fetchone()[0] == 0
+
+
+def _day(conn, day: str, t: int, n: int) -> None:
+    H._insert_day(conn, H.DAYS_TABLE, ("icm-probe", "RBR15", V0, day, t, n, n, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+                                       0, 0, 0, 0, 0, 0, float(n), 0, 0, 1))
+
+
+def test_health_warns_when_the_current_chain_forks(tmp_path):
+    """SRE F2: each current row's t - n must equal the previous current row's t (0 for the first) for the same
+    (account, arm, model); a fork (a rollback below the re-record spanning a 00:20 run) WARNs naming the day."""
+    db = _db(tmp_path)
+    d1, d2, d3 = _days(3)
+    H.ensure_tables(db)
+    with db.write() as conn:
+        _day(conn, d1, 3, 3)
+        _day(conn, d2, 5, 2)
+    c = _check(tmp_path, "2027-12-31 12:00")
+    assert c is not None and "chain" not in c.reason
+    with db.write() as conn:
+        _day(conn, d3, 4, 2)                                            # entered from t = 2, not 5: forked
+    c = _check(tmp_path, "2027-12-31 12:00")
+    assert c is not None and c.status == "warn"
+    assert f"icm-probe/RBR15/{V0} {d3}: t - n = 2 != previous t 5" in c.reason, c.reason

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import sqlite3
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -210,6 +211,49 @@ def _differing_columns(db: Database, sha_a: str, sha_b: str) -> list[str]:
         a, b = (json.loads(conn.execute("SELECT features FROM exploration_feature_vectors WHERE sha256 = ?",
                                         (s,)).fetchone()[0]) for s in (sha_a, sha_b))
     return sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
+
+
+def test_an_engine_only_vector_reaches_no_research_reader(tmp_path, minutes):
+    """Quant F4.1: the engine scorer keeps its vector in exploration_feature_vectors with no snapshot row. Every
+    research reader joins vectors through exploration_feature_snapshots, so an engine-only vector (a vector row and a
+    score row naming it, no snapshot) is read by none of them; a snapshotted candidate beside it is (the test's power).
+    A new reader of the table must join the same way and be added here."""
+    from goldbot.research import drift
+    from goldbot.research import self_retrain as sr
+    from goldbot.research import sr_v4_harm as H
+    db = Database.open(tmp_path, "aux")
+    engine_at, snap_at = DECISIONS[0], DECISIONS[1]
+    _cand(db, "engine-only", engine_at)
+    _cand(db, "snapshotted", snap_at)
+    engine = fs.decision_features(minutes, "1h", engine_at)
+    nightly = fs.decision_features(minutes, "1h", snap_at)
+    assert engine is not None and nightly is not None
+    v0 = "sr-v4-v0-icm-I1-abc"
+    with db.write() as conn:
+        engine_sha, nightly_sha = fs.store_vector(conn, engine), fs.store_vector(conn, nightly)
+        conn.execute("INSERT INTO exploration_model_scores (candidate_id, model_version, model_sha256, spec_version, "
+                     "feature_version, vector_sha256, score, is_primary, decision_ns, scored_ns) "
+                     "VALUES ('engine-only', ?, ?, 'sr-v4', ?, ?, 0.48, 1, ?, 0)",
+                     (v0, "b" * 64, engine.feature_version, engine_sha, int(engine_at.value)))
+        conn.execute("INSERT INTO exploration_feature_snapshots (candidate_id, status, vector_sha256, decision_ns, "
+                     "available_utc_max_ns, bars_as_of_ns, pit, nominal_minutes, detail, recorded_ns) "
+                     "VALUES ('snapshotted', 'ok', ?, ?, ?, ?, 'written', 0, NULL, 0)",
+                     (nightly_sha, int(snap_at.value), int(snap_at.value), int(snap_at.value)))
+    assert list(fs.read_snapshots(db).index) == ["snapshotted"]
+    assert list(sr._snapshots(db, None)["candidate_id"]) == ["snapshotted"]
+    with db.connection() as conn:
+        got = drift._sr_rows(conn, "icm", "I1", 0, tuple(sr.FEATURES))
+    assert list(got["decision_ns"]) == [int(snap_at.value)]
+    seen: dict[str, Any] = {}
+
+    def offline(rec: Mapping[str, Any]) -> tuple[bool | None, bool, str | None]:
+        seen[str(rec["candidate_id"])] = rec
+        return None, False, "cost"
+
+    H.read_rows(db, account="icm-probe", arm="I1", model_version=v0, activation_ns=0, offline=offline)
+    assert seen["engine-only"]["features"] is None                  # its engine score is source 3, its vector unread
+    assert seen["engine-only"]["score"] == pytest.approx(0.48)
+    assert seen["snapshotted"]["features"] is not None
 
 
 def test_the_engine_vector_and_the_nightly_snapshot_of_one_decision_on_the_same_minutes_share_a_sha(tmp_path,

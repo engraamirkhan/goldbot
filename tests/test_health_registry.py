@@ -112,8 +112,11 @@ def _capture(tmp_path: Path) -> dict[str, list[list[str]]]:
     busy = tmp_path / "busy"
     busy.mkdir()
     _busy_state(busy)
-    return {"healthy": _rows(health.run_checks(make_ctx(healthy)), healthy),
-            "healthy_static": _rows(health.run_checks(make_ctx(healthy), static_only=True), healthy),
+    # a temp data root: the default `data_root` is relative to the working directory, so a dev tree with local
+    # data/dq_events leaked into the golden (code review LOW 2 on the rl-v1 carrier)
+    hs = SETTINGS.model_copy(update={"data_root": str(healthy / "data")})
+    return {"healthy": _rows(health.run_checks(make_ctx(healthy, settings=hs)), healthy),
+            "healthy_static": _rows(health.run_checks(make_ctx(healthy, settings=hs), static_only=True), healthy),
             "busy": _rows(health.run_checks(_busy_ctx(busy)), busy),
             "busy_static": _rows(health.run_checks(_busy_ctx(busy), static_only=True), busy)}
 

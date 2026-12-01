@@ -450,6 +450,26 @@ def test_a_scoring_failure_is_logged_counted_skipped_and_never_reaches_the_engin
     assert pub["failed"] == 1 and "ZeroDivisionError" in pub["last_error"]
 
 
+def test_a_failed_score_write_rolls_back_vector_and_scores_together_and_is_counted_for_health(tmp_path,
+                                                                                               monkeypatch):
+    """Quant F4.2: the vector insert shares the scores' transaction (kept: a score row always has its vector), so a
+    failed insert also loses the score rows, the harm watch's third ĝ source. `write_failed` counts it, and health
+    `sr_v4_gate` reads it from the engine state (tests/test_sr_v4_gate_health.py)."""
+    def boom(conn: Any, snap: Any) -> str:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    eng, pb = _engine(tmp_path, [_arm("a")])
+    tick = _at(eng, pb, CLOSE)
+    _scoring(eng)
+    _store(tmp_path, "a", _model(0.6))
+    monkeypatch.setattr(fs, "store_vector", boom)
+    exploration.on_pass(eng, tick)
+    _drain(eng)
+    assert _scores(tmp_path) == [] and _rows(tmp_path, "exploration_feature_vectors", "sha256") == []
+    pub = shadow_scoring.published(eng)["shadow_scoring"]
+    assert pub["write_failed"] == 1 and pub["failed"] == 1
+
+
 def test_an_unreadable_model_table_scores_nothing_and_the_engine_goes_on(tmp_path, monkeypatch):
     def unreadable(*_: Any, **__: Any) -> Any:
         raise sqlite3.OperationalError("disk")
