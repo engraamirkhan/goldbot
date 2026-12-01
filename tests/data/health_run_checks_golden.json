@@ -328,7 +328,7 @@
   [
    "data_quality",
    "ok",
-   "no error events in 24 h (0 warnings)"
+   "no data-quality events recorded"
   ],
   [
    "drift",
