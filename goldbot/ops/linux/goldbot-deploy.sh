@@ -88,6 +88,9 @@
 # deployed_degraded with "engine@<account> blocked by its bridge (<check>)"; down with its bridge ok, it rolls back.
 # An engine that was active before and is not after still rolls the deploy back.
 set -euo pipefail
+# security I1: run as root, so no command resolves through the caller's PATH (as goldbot-drift-report); children
+# (sudo, systemd-run, timeout) inherit this one
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 ROOT=/opt/goldbot
 REPO_API=https://api.github.com/repos/engraamirkhan/goldbot
 ACTIONS_APP_ID=15368
@@ -117,6 +120,8 @@ MARKET_FROM_H=7                           # MT5 box: bridge restarts refused Mon
 MARKET_TO_H=21                            # ... to 21:00 UTC (London open to the New York close) unless --now
 DEFERRED_EXIT=75                          # EX_TEMPFAIL: refused for the window, deploy again after it (or --now)
 START_CHECK_S=300                         # the start check's limit (the Wine Python imports everything once)
+KILL_AFTER_S=10                           # security L1: a check still running this long after its TERM is KILLed
+CHECK_TMP=/tmp                            # the target-code checks' temporary copies (made as the service user)
 MUTE_AFTER_S=1200                         # brain: tick_errors' 15 min memory + the 5 min alert confirmation
 APPROVED=$ROOT/state/deploy/approved.json
 PY_BRAIN=$ROOT/.venv/bin/python           # run only as the service user
@@ -177,6 +182,15 @@ deploy_window() {  # brain, $1 seconds: state/deploy_window.json {"from","until"
     | sudo -u "$OWNER" sh -c 'cat > "$1.tmp" && mv -f "$1.tmp" "$1"' _ "$ROOT/state/deploy_window.json" || true
 }
 
+check_timeout() {  # sets the caller's t=(): the target-code checks' bound. -k: a target that ignores TERM, or leaves a
+  # child holding the output pipe open, is KILLed with its process group (timeout's own), so no check holds the deploy
+  # and its lock for ever (security L1). A timeout exits 124, or 137 when the KILL was needed: see timed_out
+  t=()
+  if command -v timeout > /dev/null; then t=(timeout -k "$KILL_AFTER_S" "$START_CHECK_S"); fi
+}
+
+timed_out() { [ "$1" = 124 ] || [ "$1" = 137 ]; }  # $1 exit status of a check run under check_timeout
+
 market_hours() {  # 0 Mon-Fri MARKET_FROM_H..MARKET_TO_H UTC, from `date +%s` (1970-01-01 was a Thursday)
   local now dow hr
   now=$(date +%s); dow=$(( (now / 86400 + 4) % 7 )); hr=$(( now % 86400 / 3600 ))
@@ -195,7 +209,7 @@ bridge_start_check() {  # MT5 box, in the checkout: the target's own start check
   read -r -a py <<< "$(target_py)"
   for s in $(services); do enabled "$s" || continue; s=${s#goldbot-bridge@}; accts+=("${s%.service}"); done
   [ "${#accts[@]}" -gt 0 ] || { echo "no enabled bridge"; return 4; }
-  command -v timeout > /dev/null && t=(timeout "$START_CHECK_S")
+  check_timeout
   out=$(as_owner bash -c 'cd -- "$1" && shift && exec "$@"' _ "$ROOT" "${t[@]}" "${py[@]}" \
           -m goldbot.ops.bridge_files check "${accts[@]}" 2>/dev/null) || rc=$?
   printf '%s' "$out" | tr '\n' ' ' | tr -cd 'A-Za-z0-9_.:,<> -' | head -c 200
@@ -219,6 +233,7 @@ checkout_only() {  # MT5 box, no bridge file changed: move the checkout, restart
     log deployed "$CUR" "$TARGET" "no bridge file changed: checkout only, bridges not restarted (start check ok)${MANUAL:+ (manual)}"
     exit 0
   fi
+  timed_out "$rc" && rc=124
   case "$rc" in
     3)
       restore_checkout "the target's bridge would not start (${out:-no detail})"
@@ -491,11 +506,37 @@ print("ok")
 PY
 )
 
+CHECK_DIR=""                                  # the temporary copy a target-code check is using
+CHECK_OWN_TRAPS=0                             # 1 while check_dir_make's INT/TERM traps are set
+
+check_dir_make() {  # $1 validators|check: a fresh temporary directory, made as the service user, in CHECK_DIR. Until
+  # check_dir_drop an INT or TERM removes it before the deploy exits (security L2: it holds a copy of
+  # settings.local.yaml). bash runs the trap once the foreground child ends, which check_timeout bounds. A RETURN trap
+  # would not do: it never runs when a signal ends the shell. INT/TERM already handled or ignored (main's F2 window)
+  # are left as they are.
+  CHECK_DIR=$(as_owner mktemp -d "$CHECK_TMP/goldbot-deploy-$1.XXXXXX") || { CHECK_DIR=""; return 4; }
+  if [ -z "$(trap -p INT TERM)" ]; then
+    CHECK_OWN_TRAPS=1
+    trap 'check_dir_drop; exit 130' INT
+    trap 'check_dir_drop; exit 143' TERM
+  fi
+}
+
+check_dir_drop() {  # removes CHECK_DIR, as the service user, only when it has check_dir_make's exact shape: never an
+  # empty, other or parent path
+  if [[ "$CHECK_DIR" =~ ^"$CHECK_TMP"/goldbot-deploy-(validators|check)\.[A-Za-z0-9]{6}$ ]]; then
+    as_owner rm -rf -- "$CHECK_DIR"
+  fi
+  CHECK_DIR=""
+  if [ "$CHECK_OWN_TRAPS" = 1 ]; then trap - INT TERM; CHECK_OWN_TRAPS=0; fi
+}
+
 validator_problems() {  # $1 target; prints at most 300 safe characters; returns 0 ok, 3 a problem, else could not check
   local localf=$ROOT/config/settings.local.yaml dir rc=0 py=() t=() out=""
   read -r -a py <<< "$(target_py)"
-  command -v timeout > /dev/null && t=(timeout "$START_CHECK_S")
-  dir=$(as_owner mktemp -d /tmp/goldbot-deploy-validators.XXXXXX) || return 4
+  check_timeout
+  check_dir_make validators || return 4
+  dir=$CHECK_DIR
   local paths=(goldbot config)
   g cat-file -e "$1:docs/decisions" 2>/dev/null && paths+=(docs/decisions)
   if g archive "$1" "${paths[@]}" | as_owner tar -x -C "$dir"; then
@@ -506,7 +547,7 @@ validator_problems() {  # $1 target; prints at most 300 safe characters; returns
   else
     rc=4
   fi
-  as_owner rm -rf -- "$dir"
+  check_dir_drop
   printf '%s' "$out" | tr '\n' ' ' | tr -cd 'A-Za-z0-9_.:,<>/ -' | head -c 300
   return "$rc"
 }
@@ -514,6 +555,7 @@ validator_problems() {  # $1 target; prints at most 300 safe characters; returns
 check_validators() {  # brain: refuse a target whose engines would refuse to start; nothing has moved or restarted yet
   local out rc=0
   out=$(validator_problems "$TARGET") || rc=$?
+  timed_out "$rc" && rc=124
   case "$rc" in
     0) ;;
     3) echo "the target's account validators failed: $out"
@@ -526,19 +568,21 @@ check_validators() {  # brain: refuse a target whose engines would refuse to sta
 target_py() { if [ "$ROLE" = mt5 ]; then echo "env WINEDEBUG=-all DISPLAY=:99 wine $WINPY"; else echo "$PY_BRAIN"; fi; }
 
 settings_problems() {  # $1 target; prints problems; returns 0 valid, 3 invalid, 4 could not check
-  local localf=$ROOT/config/settings.local.yaml dir rc=0 py
+  local localf=$ROOT/config/settings.local.yaml dir rc=0 py t=()
   as_owner test -f "$localf" || return 0
   read -r -a py <<< "$(target_py)"
-  dir=$(as_owner mktemp -d /tmp/goldbot-deploy-check.XXXXXX) || return 4
+  check_timeout
+  check_dir_make check || return 4
+  dir=$CHECK_DIR
   local paths=(goldbot config)   # owner ADRs back research budget overrides above 500 (ADR 0073)
   g cat-file -e "$1:docs/decisions" 2>/dev/null && paths+=(docs/decisions)
   if g archive "$1" "${paths[@]}" | as_owner tar -x -C "$dir" \
       && as_owner cp -- "$localf" "$dir/config/settings.local.yaml"; then
-    as_owner "${py[@]}" -I -c "$SETTINGS_PY" "$(pypath "$dir")" || rc=$?
+    as_owner "${t[@]}" "${py[@]}" -I -c "$SETTINGS_PY" "$(pypath "$dir")" || rc=$?
   else
     rc=4
   fi
-  as_owner rm -rf -- "$dir"
+  check_dir_drop
   return "$rc"
 }
 
@@ -546,6 +590,7 @@ check_settings() {  # refuse (default) or, with --drop-unknown-local-keys, move 
   local out rc=0 kind key where names=() keys=() droppable=1 list bak py
   out=$(settings_problems "$TARGET") || rc=$?
   [ "$rc" = 0 ] && return 0
+  timed_out "$rc" && refuse "settings.local.yaml check timed out after $START_CHECK_S s with the target code; nothing changed"
   if [ "$rc" != 3 ]; then
     if g diff --quiet "$CUR" "$TARGET" -- pyproject.toml; then
       refuse "settings.local.yaml could not be checked with the target code; nothing changed"
@@ -1131,7 +1176,7 @@ HEALTH_BEFORE=logs/health_before_deploy.json
 HEALTH_AFTER=logs/health_after_deploy.json
 
 health_out() {  # $1 file under $ROOT: `goldbot run health --out`, as the service user, with the code that runs now
-  local t=(); command -v timeout > /dev/null && t=(timeout 180)
+  local t=(); command -v timeout > /dev/null && t=(timeout -k "$KILL_AFTER_S" 180)   # -k: security L1
   as_owner bash -c 'cd -- "$1" && mkdir -p logs && rm -f -- "$3" && "${@:4}" "$2" -m goldbot.ops.run health --out "$3" > /dev/null 2>&1; test -s "$3"' \
     _ "$ROOT" "$PY_BRAIN" "$1" "${t[@]}"
 }
