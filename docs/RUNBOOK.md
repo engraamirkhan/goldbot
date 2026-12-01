@@ -649,6 +649,9 @@ and the rest still arrives. It never contains account numbers or emails.
   a Ctrl-C: `timeout` runs each check in its own process group, so a terminal Ctrl-C may not reach it, and the
   temporary copy of settings.local.yaml (`/tmp/goldbot-deploy-*`) can take up to 310 s (300 s check + 10 s kill)
   to be removed. Nothing has moved or restarted at that point (security I2).
+  On Ubuntu 26.04 `timeout` is uutils', whose kill reaches only the check itself, not processes it started; the
+  deploy uses GNU's `gnutimeout` (package `gnu-coreutils`) when present, and never waits on a leftover process
+  either way (CI #591). Check with `command -v gnutimeout` after a rebuild on 26.04.
 * **What ran before runs after (incident 2026-10-20).** Before it stops anything, goldbot-deploy records the units
   that are active. One unit that fails to start never keeps the others down. A rollback starts only those units, and
   after any rollback (successful or not) starts each of them again that is not active; the record (and Telegram) ends

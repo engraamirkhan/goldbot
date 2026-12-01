@@ -182,14 +182,28 @@ deploy_window() {  # brain, $1 seconds: state/deploy_window.json {"from","until"
     | sudo -u "$OWNER" sh -c 'cat > "$1.tmp" && mv -f "$1.tmp" "$1"' _ "$ROOT/state/deploy_window.json" || true
 }
 
-check_timeout() {  # sets the caller's t=(): the target-code checks' bound. -k: a target that ignores TERM, or leaves a
-  # child holding the output pipe open, is KILLed with its process group (timeout's own), so no check holds the deploy
-  # and its lock for ever (security L1). A timeout exits 124, or 137 when the KILL was needed: see timed_out
+check_timeout() {  # [$1 limit, default START_CHECK_S] sets the caller's t=(): the target-code checks' bound. -k: a target
+  # that ignores TERM is KILLed, so no check holds the deploy and its lock for ever (security L1). A timeout exits 124,
+  # or 137 when the KILL was needed: see timed_out. GNU timeout KILLs its whole process group (stragglers too); the
+  # uutils timeout that Ubuntu 26.04 installs as `timeout` KILLs only the direct child, so GNU's (`gnutimeout` there)
+  # is preferred, and owner_run_to never lets a straggler hold the deploy through an output pipe either way.
+  local tb
   t=()
-  if command -v timeout > /dev/null; then t=(timeout -k "$KILL_AFTER_S" "$START_CHECK_S"); fi
+  for tb in gnutimeout timeout; do
+    if command -v "$tb" > /dev/null; then t=("$tb" -k "$KILL_AFTER_S" "${1:-$START_CHECK_S}"); return 0; fi
+  done
 }
 
 timed_out() { [ "$1" = 124 ] || [ "$1" = 137 ]; }  # $1 exit status of a check run under check_timeout
+
+owner_run_to() {  # $1 directory to run in, $2 output file (inside a check dir), rest: the command. As the service user,
+  # stdout to the file and stderr dropped: the deploy waits for the command (bounded by check_timeout) and never for a
+  # straggler that would keep a `$(...)` pipe open (CI #591: uutils' timeout KILLs only its direct child). The file is
+  # opened and read only as the service user, never by root.
+  as_owner bash -c 'cd -- "$1" && o=$2 && shift 2 && exec "$@" > "$o" 2> /dev/null' _ "$@"
+}
+
+owner_read() { as_owner head -c 65536 -- "$1" 2> /dev/null || true; }  # $1 owner_run_to's output file
 
 market_hours() {  # 0 Mon-Fri MARKET_FROM_H..MARKET_TO_H UTC, from `date +%s` (1970-01-01 was a Thursday)
   local now dow hr
@@ -210,8 +224,10 @@ bridge_start_check() {  # MT5 box, in the checkout: the target's own start check
   for s in $(services); do enabled "$s" || continue; s=${s#goldbot-bridge@}; accts+=("${s%.service}"); done
   [ "${#accts[@]}" -gt 0 ] || { echo "no enabled bridge"; return 4; }
   check_timeout
-  out=$(as_owner bash -c 'cd -- "$1" && shift && exec "$@"' _ "$ROOT" "${t[@]}" "${py[@]}" \
-          -m goldbot.ops.bridge_files check "${accts[@]}" 2>/dev/null) || rc=$?
+  check_dir_make start || { echo "no temporary directory"; return 4; }
+  owner_run_to "$ROOT" "$CHECK_DIR/out" "${t[@]}" "${py[@]}" -m goldbot.ops.bridge_files check "${accts[@]}" || rc=$?
+  out=$(owner_read "$CHECK_DIR/out")
+  check_dir_drop
   printf '%s' "$out" | tr '\n' ' ' | tr -cd 'A-Za-z0-9_.:,<> -' | head -c 200
   return "$rc"
 }
@@ -510,7 +526,7 @@ CHECK_DIR=""                                  # the temporary copy a target-code
 CHECK_OWN_INT=0                               # 1 while check_dir_make's INT trap is set
 CHECK_OWN_TERM=0                              # 1 while check_dir_make's TERM trap is set
 
-check_dir_make() {  # $1 validators|check: a fresh temporary directory, made as the service user, in CHECK_DIR. Until
+check_dir_make() {  # $1 validators|check|start: a fresh temporary directory, made as the service user, in CHECK_DIR. Until
   # check_dir_drop an INT or TERM removes it before the deploy exits (security L2: it holds a copy of
   # settings.local.yaml). bash runs the trap once the foreground child ends, which check_timeout bounds. A RETURN trap
   # would not do: it never runs when a signal ends the shell. Each signal is tested on its own (security follow-up
@@ -523,7 +539,7 @@ check_dir_make() {  # $1 validators|check: a fresh temporary directory, made as 
 
 check_dir_drop() {  # removes CHECK_DIR, as the service user, only when it has check_dir_make's exact shape: never an
   # empty, other or parent path. Resets only the traps check_dir_make set, so an ignored signal stays ignored
-  if [[ "$CHECK_DIR" =~ ^"$CHECK_TMP"/goldbot-deploy-(validators|check)\.[A-Za-z0-9]{6}$ ]]; then
+  if [[ "$CHECK_DIR" =~ ^"$CHECK_TMP"/goldbot-deploy-(validators|check|start)\.[A-Za-z0-9]{6}$ ]]; then
     as_owner rm -rf -- "$CHECK_DIR"
   fi
   CHECK_DIR=""
@@ -542,7 +558,8 @@ validator_problems() {  # $1 target; prints at most 300 safe characters; returns
   if g archive "$1" "${paths[@]}" | as_owner tar -x -C "$dir"; then
     if as_owner test -f "$localf"; then as_owner cp -- "$localf" "$dir/config/settings.local.yaml" || rc=4; fi
     if [ "$rc" = 0 ]; then
-      out=$(as_owner "${t[@]}" "${py[@]}" -I -c "$VALIDATORS_PY" "$(pypath "$dir")" 2>/dev/null) || rc=$?
+      owner_run_to "$dir" "$dir/.check-out" "${t[@]}" "${py[@]}" -I -c "$VALIDATORS_PY" "$(pypath "$dir")" || rc=$?
+      out=$(owner_read "$dir/.check-out")
     fi
   else
     rc=4
@@ -578,7 +595,8 @@ settings_problems() {  # $1 target; prints problems; returns 0 valid, 3 invalid,
   g cat-file -e "$1:docs/decisions" 2>/dev/null && paths+=(docs/decisions)
   if g archive "$1" "${paths[@]}" | as_owner tar -x -C "$dir" \
       && as_owner cp -- "$localf" "$dir/config/settings.local.yaml"; then
-    as_owner "${t[@]}" "${py[@]}" -I -c "$SETTINGS_PY" "$(pypath "$dir")" || rc=$?
+    owner_run_to "$dir" "$dir/.check-out" "${t[@]}" "${py[@]}" -I -c "$SETTINGS_PY" "$(pypath "$dir")" || rc=$?
+    owner_read "$dir/.check-out"
   else
     rc=4
   fi
@@ -1176,7 +1194,7 @@ HEALTH_BEFORE=logs/health_before_deploy.json
 HEALTH_AFTER=logs/health_after_deploy.json
 
 health_out() {  # $1 file under $ROOT: `goldbot run health --out`, as the service user, with the code that runs now
-  local t=(); command -v timeout > /dev/null && t=(timeout -k "$KILL_AFTER_S" 180)   # -k: security L1
+  local t=(); check_timeout 180                        # output to a file and /dev/null: no pipe a straggler can hold
   as_owner bash -c 'cd -- "$1" && mkdir -p logs && rm -f -- "$3" && "${@:4}" "$2" -m goldbot.ops.run health --out "$3" > /dev/null 2>&1; test -s "$3"' \
     _ "$ROOT" "$PY_BRAIN" "$1" "${t[@]}"
 }

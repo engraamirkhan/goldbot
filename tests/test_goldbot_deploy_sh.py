@@ -1762,13 +1762,43 @@ def test_the_script_pins_and_exports_path(tmp_path):
 
 
 def test_every_check_timeout_kills_a_target_that_ignores_term():
-    """Security L1: each `timeout` in the script has -k, and each caller reads 137 (killed) as a timeout too."""
+    """Security L1: every bound comes from check_timeout (always -k), and every target-code check writes its output
+    through owner_run_to (a file, never a `$(...)` pipe a straggler could hold: CI #591, uutils' timeout)."""
     text = SCRIPT.read_text()
-    calls = re.findall(r"=\(timeout\b[^)]*\)", text)
-    assert len(calls) >= 2 and all(c.startswith("=(timeout -k ") for c in calls), calls
-    for fn in ("validator_problems", "settings_problems", "bridge_start_check"):
+    code = "\n".join(line.split(" #", 1)[0] for line in text.splitlines() if not line.lstrip().startswith("#"))
+    assert re.findall(r"\b(?:gnu)?timeout +[-\"$0-9]", code) == []                   # no timeout run directly
+    assert 't=("$tb" -k "$KILL_AFTER_S" "${1:-$START_CHECK_S}")' in code
+    for fn in ("validator_problems", "settings_problems", "bridge_start_check", "health_out"):
         body = text.split(f"\n{fn}() {{", 1)[1].split("\n}\n", 1)[0]
         assert "check_timeout" in body, fn
+    for fn in ("validator_problems", "settings_problems", "bridge_start_check"):
+        body = text.split(f"\n{fn}() {{", 1)[1].split("\n}\n", 1)[0]
+        assert "owner_run_to " in body and '"${t[@]}" "${py[@]}"' in body and "$(as_owner" not in body, fn
+
+
+@pytest.mark.parametrize(("have", "want"), [(("gnutimeout", "timeout"), "gnutimeout"), (("timeout",), "timeout"),
+                                            ((), "")])
+def test_check_timeout_prefers_gnu_timeout_which_kills_the_whole_group(tmp_path, have, want):
+    """CI #591: on Ubuntu 26.04 `timeout` is uutils', whose KILL reaches only the direct child; GNU's is `gnutimeout`."""
+    assert BASH is not None
+    for name in have:
+        (tmp_path / name).write_text("#!/bin/sh\n")
+        (tmp_path / name).chmod(0o755)
+    script = f'source "{SCRIPT}"; PATH="{tmp_path}"; t=(); check_timeout; echo "${{t[*]}}"; check_timeout 180; echo "${{t[*]}}"'
+    out = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60).stdout.splitlines()
+    assert out == ([f"{want} -k 10 300", f"{want} -k 10 180"] if want else ["", ""]), out
+
+
+def test_owner_run_to_returns_when_the_command_does_even_if_a_straggler_keeps_its_output_open(tmp_path):
+    """CI #591: a straggler that outlives the command (uutils' timeout leaves it) holds a file, never the deploy."""
+    assert BASH is not None
+    script = (f'source "{SCRIPT}"; OWNER=x; as_owner() {{ "$@"; }}\n'
+              f'owner_run_to "{tmp_path}" "{tmp_path}/out" bash -c \'(exec sleep 30) & echo hi; echo err >&2\'; '
+              f'echo "rc=$?"; owner_read "{tmp_path}/out"\n')
+    t0 = time.monotonic()
+    out = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60)
+    assert time.monotonic() - t0 < 10, "waited for the straggler"
+    assert out.stdout.splitlines() == ["rc=0", "hi"] and "err" not in out.stderr, out
 
 
 def _tmp_copies(box: Box, kind: str) -> list[Path]:
