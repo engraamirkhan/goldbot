@@ -63,7 +63,7 @@ def test_fit_refuses_c_above_riley_on_the_realised_fold(rows, monkeypatch, tmp_p
     out = tmp_path / "fit"
     monkeypatch.setattr(S, "_registry", lambda path: [])
     monkeypatch.setattr(S.V4, "require_k_booked", lambda ref, reg, arms: {a: {"trial": 1} for a in arms})
-    inp = SimpleNamespace(meta={}, report={}, dc=None, parity_path=tmp_path / "parity.json", tiers={}, rows=None)
+    inp = SimpleNamespace(meta={}, report={}, dc=None, parity_path=tmp_path / "parity.json", tiers={}, rows=kept)
     monkeypatch.setattr(S, "Inputs", lambda a: inp)
     monkeypatch.setattr(S, "arm_rows", lambda i, arm, bars: (kept, {"order": ORDER}, counts, 0))
 
