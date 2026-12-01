@@ -234,3 +234,14 @@ def test_rl_account_requires_explicit_server_tz(tmp_path):
         load_accounts(_accounts_file(tmp_path / "live", rl_policy={"variant": "A"}, mode="live",
                                      daily_loss_limit_abs=10.0), logins=False)
     assert load_accounts(_accounts_file(tmp_path / "plain"), logins=False)["icm-probe"].rl_policy is None
+
+
+def test_mask_of_masks_an_infeasible_gate_row_without_d_cap():
+    """Quant (slice A sign-off, Low): a candidate whose decided row is gated rl_gate:infeasible is a mask even when its
+    d_cap was not logged (flagged feasibility_unlogged), whatever its block reason says."""
+    row = {"candidate_id": "inf", "arm_id": "a", "taken": False, "blocked_reason": "control_thinned", "stop_dist": 5.0,
+           "decision_utc": pd.Timestamp("2025-03-04 10:00", tz="UTC"), "max_hold_s": 900, "account_id": "acc"}
+    plain = rl_reward.mask_of(row, {}, facts=FACTS, broker="icm", clocks=CLOCKS)
+    assert plain.reason is None
+    got = rl_reward.mask_of(row, {}, facts=FACTS, broker="icm", clocks=CLOCKS, infeasible={"inf"})
+    assert got.reason == "rl_gate:infeasible" and "feasibility_unlogged" in got.flags and "arm:a" in got.flags

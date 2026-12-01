@@ -365,6 +365,13 @@ def feasibility_mask(*, stop_dist: float, d_cap: float | None, min_lot: float | 
 Logged = tuple[float | None, float | None, float | None]
 
 
+def infeasible_rows(db: Database, *, broker: str) -> set[str]:
+    """The candidates of `broker` with a decided row gated `rl_gate:infeasible` (every take masked)."""
+    with db.connection() as conn:
+        return {str(r[0]) for r in conn.execute("SELECT candidate_id FROM rl_decisions WHERE broker = ? AND gate = ?",
+                                                (broker, INFEASIBLE_GATE))}
+
+
 def logged_feasibility(db: Database, *, broker: str) -> dict[str, Logged]:
     """Each candidate's (d_cap, min_lot, lot_cap) from its decisions on `broker` (the first that logged a d_cap)."""
     with db.connection() as conn:
@@ -460,13 +467,17 @@ class Mask(FrozenRecord):
     unknown: bool = False
 
 
+INFEASIBLE_GATE = "rl_gate:infeasible"    # rl-v1 slice A: a decided row on which every take was masked (card T1)
+
+
 def mask_of(o: Mapping[Any, Any], logged: Mapping[str, Logged], *, facts: Mapping[str, ArmFacts],
-            broker: str, clocks: Mapping[str, str] | None = None) -> Mask:
+            broker: str, clocks: Mapping[str, str] | None = None, infeasible: Collection[str] = ()) -> Mask:
     """Quant R2/R3: the row decides, whatever was decided: its time and broker mask (`time_mask`), then its stop
     against the logged d_cap and the section 7c lot (`feasibility_mask`). The block reason is the cross-check: a take
     on an infeasible row, or a mask reason the row can read and does not show, is `mask_mismatch` (the latter left
     unscored); a mask reason the row cannot read (no logged d_cap: `feasibility_unlogged`; an arm without facts:
-    `arm_facts_unknown`) decides alone."""
+    `arm_facts_unknown`) decides alone. A candidate in `infeasible` (its decided row gated `rl_gate:infeasible`) is a
+    mask even with no d_cap logged, flagged `feasibility_unlogged` (quant, slice A sign-off)."""
     cid, arm, taken = str(o["candidate_id"]), str(o["arm_id"]), bool(o["taken"])
     tz = (clocks or {}).get(str(o.get("account_id", "")))     # the account's own server clock; never a default
     timed, readable, clocked = time_mask(arm_id=arm, decision_utc=pd.Timestamp(o["decision_utc"]),
@@ -480,6 +491,10 @@ def mask_of(o: Mapping[Any, Any], logged: Mapping[str, Logged], *, facts: Mappin
     if row is not None:
         extra = ("mask_mismatch",) if taken else ()
         return Mask(reason=row, flags=(f"mask:{row}", f"arm:{arm}", *extra))
+    if cid in infeasible and d_cap is None:
+        extra = ("mask_mismatch",) if taken else ()
+        return Mask(reason=INFEASIBLE_GATE, flags=(f"mask:{INFEASIBLE_GATE}", f"arm:{arm}", "feasibility_unlogged",
+                                                   *extra))
     if not clocked:
         return Mask(unknown=True, flags=("clock_unknown", *((f"blocked:{why}",) if said else ())))
     if not said:
@@ -582,12 +597,13 @@ def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties 
     rl_f = served_takes(db, broker=broker, variant_id=variant_id) if variant_id else {}
     rows: list[PolicyReward] = []
     logged = logged_feasibility(db, broker=broker)
+    infeasible = infeasible_rows(db, broker=broker)
     facts = load_arm_facts() if arm_facts is None else arm_facts
     clock = account_clocks() if clocks is None else clocks
     masks: dict[str, Mask] = {}
     for o in obs.to_dict("records"):
         cid, account = str(o["candidate_id"]), str(o["account_id"])
-        masks[cid] = mk = mask_of(o, logged, facts=facts, broker=broker, clocks=clock)
+        masks[cid] = mk = mask_of(o, logged, facts=facts, broker=broker, clocks=clock, infeasible=infeasible)
         action, flags = action_of(bool(o["taken"]), o.get("blocked_reason"), arm_id=str(o["arm_id"]))
         if action != "taken":
             action, flags = ("masked", mk.flags) if mk.reason is not None else \
@@ -773,6 +789,8 @@ def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestam
     # the event's feasibility is the d_cap the variant's chosen decision logged (quant F1)
     logged: dict[str, Logged] = {str(resolved[k]["candidate_id"]): (r["d_cap"], r["min_lot"], r["lot_cap"])
                                  for k, r in decided.items() if k in resolved}
+    infeasible = {str(resolved[k]["candidate_id"]) for k, r in decided.items()
+                  if k in resolved and r.get("gate") == INFEASIBLE_GATE}
     facts = load_arm_facts() if arm_facts is None else arm_facts
     clock = account_clocks() if clocks is None else clocks
     settled: dict[pd.Timestamp, bool] = {}
@@ -781,7 +799,7 @@ def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestam
         cid = str(o["candidate_id"])
         if cid not in legs or (arms is not None and str(o["arm_id"]) not in arms):
             continue
-        mk = mask_of(o, logged, facts=facts, broker=broker, clocks=clock)
+        mk = mask_of(o, logged, facts=facts, broker=broker, clocks=clock, infeasible=infeasible)
         if mk.reason is not None or mk.unknown:
             continue                                            # masked (the action did not exist) or unreadable
         at = pd.Timestamp(o["label_exit_utc"])
