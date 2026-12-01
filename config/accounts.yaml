@@ -358,6 +358,10 @@ accounts:
       # Monday 00:00 UTC at a £50 net loss in the ISO week. Each check counts realised loss + open risk at the stops +
       # the new trade. At most 30 cohort fills a day and 4 an hour (the account keeps its other 4 an hour for GD1P).
       # Exits are never gated. Rollback: drop `cohort`, set the ten rows back to control_mode: replay_only, restart
+      # NOTE (ADR 0097, prereg-amendment-2026-11-26-cohort-unlimited.md): while this account has demo_unlimited: true
+      # the caps above do NOT apply: the engine skips the cohort's one-open-per-arm, per-arm loss, weekly loss (shadow
+      # evaluated only) and fills-a-day/hour checks. The frozen spec's own arm max_open, the RiskGate's stops and
+      # stop cap and every exit still apply (no loss cap of any kind binds a cohort arm here). Set demo_unlimited: false to bring the caps back.
       cohort:
         prereg: docs/research/prereg-amendment-2026-11-24-demo-learning-cohort.md
         arms: [RBR15, Z3D, Z1P, Z9D, Z10D, S1A, S1B, F1A, Z2P, Z5P]
