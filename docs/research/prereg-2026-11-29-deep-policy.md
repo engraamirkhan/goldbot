@@ -722,7 +722,7 @@ Reading rule (v) on the same build:
 
 Both MDEs are above their MIN_DELTA. So a NULL at these sizes will usually be "NULL (underpowered)" under rule (v).
 
-Quant-reviewer: ______________________ (signature and date; the quant signs on the PR)
+Quant-reviewer: SIGNED 2026-12-01, principal quantitative researcher (methodology review), on 2cc56ab5 (erratum) and fc47ac4a (code). F1c per-fold capacity c_f = min(5, floor(Riley(n_eff))) and reading rules (i)-(v) ruled label-blind before any K is booked; no dp-v1 label, fit or OOF statistic has been seen. F2-F7 closers verified (5de9f238). Remaining pre-K conditions: the rows-manifest note on the RBR15 rule-body change, and the sr-v4 RBR15 c ruling landed and pinned.
 
 ## References
 
