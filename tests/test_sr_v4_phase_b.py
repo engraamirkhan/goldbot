@@ -9,6 +9,7 @@ import ast
 import json
 import math
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -409,6 +410,49 @@ def test_a_15m_signal_first_seen_seconds_after_its_close_is_decided_on_its_vecto
     want = fs.decision_features(visible, "15m", CLOSE)
     assert snap is not None and want is not None
     assert fs.vector_sha256(snap) == fs.vector_sha256(want)
+
+
+def test_the_gates_build_is_queued_and_decided_on_even_with_every_scoring_frame_slot_held(tmp_path, monkeypatch):
+    """Trading-safety M1 on a3f568eb: at an hour/4h/day close the scoring jobs of many timeframes each hold a frame for
+    DEFER_S; FRAMES_MAX must never refuse the gate's own build, or it decides stale:no_vector again."""
+    monkeypatch.setattr(shadow_scoring, "DEFER_S", 600.0)          # the scoring jobs keep their frames for the test
+    v = _v4(tmp_path, KEEP)
+    eng, pb = _engine(tmp_path, [_arm(BOUND)])
+    tick = _at(eng, pb, CLOSE, lag_s=8.0)
+    _phase_b(monkeypatch, eng)
+    sc = shadow_scoring.scorer(eng, _ex(eng))
+    for k in range(shadow_scoring.FRAMES_MAX):
+        at = CLOSE - pd.Timedelta(minutes=k + 1)
+        assert sc.submit(shadow_scoring.Job(candidate_id=f"s{k}", arm_id="X", tf="1m", side=1, decision=at),
+                         eng.bars_1m)
+    assert len(sc.frames) == shadow_scoring.FRAMES_MAX
+
+    def builds_done() -> None:
+        end = time.monotonic() + 60.0
+        while sc.builds.unfinished_tasks and time.monotonic() < end:
+            time.sleep(0.01)
+        assert not sc.builds.unfinished_tasks
+
+    exploration.on_pass(eng, tick)
+    builds_done()
+    exploration.on_pass(eng, tick)
+    [d] = _decisions(tmp_path)
+    assert d["outcome"] == "kept" and d["model_version"] == v
+    assert sc.counts["gate_build_dropped"] == 0 and sc.build_frames == {}
+
+
+def test_a_dropped_gate_build_is_counted_and_logged_with_its_arm_timeframe_and_decision(tmp_path, caplog):
+    db = exploration.ledger_db(str(tmp_path))
+    sc = shadow_scoring.ShadowScorer(db, "icm", start=False)
+    for k in range(shadow_scoring.FRAMES_MAX):                     # `builds` full: the one bound left on a build
+        assert sc.submit(shadow_scoring.Job(candidate_id="", arm_id=BOUND, tf="15m", side=1,
+                                            decision=CLOSE + pd.Timedelta(minutes=15 * k)), pd.DataFrame())
+    late = CLOSE + pd.Timedelta(days=1)
+    with caplog.at_level("WARNING", logger="goldbot.shadow_scoring"):
+        assert not sc.submit(shadow_scoring.Job(candidate_id="", arm_id=BOUND, tf="15m", side=1, decision=late),
+                             pd.DataFrame())
+    assert sc.counts["gate_build_dropped"] == 1 and sc.counts["dropped"] == 0
+    assert f"{BOUND} 15m at {late.isoformat()} dropped" in caplog.text
 
 
 def test_a_stale_quote_refuses(tmp_path, monkeypatch):
