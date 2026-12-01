@@ -2025,3 +2025,16 @@ def test_the_cleanup_traps_are_set_per_signal_and_never_unignore_the_f2_window(t
         else:
             assert f"during {sig} [trap -- 'check_dir_drop; exit {code}' SIG{sig}]" in out, out
             assert f"after {sig} []" in out, out
+
+
+def test_a_manual_rollback_with_tracked_changes_refuses_before_stopping_anything(tmp_path):
+    """ADR 0117 (decision 2026-12-01): the pre-stop check covers a manual --rollback too. A dirty tree already made the
+    rollback's checkout fail, but only after every unit was stopped; refusing first lets the operator clean and retry."""
+    box = _mt5_box(tmp_path, answer_after=1, running="c2")
+    f = box.root / "goldbot" / "db" / "migrations.py"              # a tracked file the rollback to c1 changes
+    f.write_text(f.read_text() + "# local edit\n")
+    p = box.run("--rollback", box.c1)
+    assert p.returncode == 1, (p.stdout + p.stderr, box.records(), box.actions())
+    rec = box.records()[-1]
+    assert rec["result"] == "refused" and "tracked changes" in rec["detail"] and "nothing stopped" in rec["detail"], rec
+    assert box.head() == box.c2 and box.actions() == []

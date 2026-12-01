@@ -1379,6 +1379,8 @@ main() {
       exit "$DEFERRED_EXIT"
     fi
     [ "$NOW" != 1 ] || ! market_hours || FULL_NOTE+="bridges restarted in market hours (--now); "
+  fi
+  if [ "$ROLE" = mt5 ]; then   # a forward deploy and a manual --rollback alike
     # ADR 0117 hardening: the switch's checkout must not fail after every bridge is stopped: the target commit is
     # here and no tracked file is changed (staged or not); refused while every unit still runs
     if ! g cat-file -e "$TARGET^{commit}" 2> /dev/null; then

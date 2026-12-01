@@ -34,10 +34,12 @@ Exit codes are read exactly: any other result of these git calls (a git error, 1
 The market-hours hold of ADR 0094 applies to every fall-through.
 
 A failed checkout of the target refuses; the full deploy's identical checkout repairs nothing and runs only after
-every unit is stopped. Hardening on the same ruling: the bridge-files-changed full path checks, before anything is
-stopped, that the target commit is in the checkout's object store (`git cat-file -e <sha>^{commit}`) and that no
-tracked file is changed (`git diff --quiet HEAD`, `git diff --cached --quiet`); otherwise it refuses with nothing
-stopped. A manual rollback (recovery) is not held by this check.
+every unit is stopped. Hardening on the same ruling: on the MT5 box, every full switch (a forward deploy whose
+bridge files changed, and a manual `--rollback`) checks, before anything is stopped, that the target commit is in
+the checkout's object store (`git cat-file -e <sha>^{commit}`) and that no tracked file is changed
+(`git diff --quiet HEAD`, `git diff --cached --quiet`); otherwise it refuses with nothing stopped. This covers
+rollbacks too (decision 2026-12-01): a dirty tree already made a rollback's checkout fail, only after every unit was
+stopped; refused first, the operator cleans the tree and retries.
 
 ## Consequences
 - An unchecked target never reaches a bridge restart, except for the three cases above, which keep the full deploy's
