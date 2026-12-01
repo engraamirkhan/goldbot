@@ -107,3 +107,36 @@ def test_the_hour_the_account_clock_calls_open_and_the_bar_table_closes_is_never
     eng.history.cutover = pd.Timestamp("2026-10-12", tz="UTC")
     history.start_fill(eng, end - pd.Timedelta(minutes=1))
     assert eng.history.fill is None
+
+
+# ------------------------------------------------------------------- non-gold books keep the old rule (review L2)
+def _multi_book_engine(tmp_path: Path) -> Engine:
+    from goldbot.engine.books import BookSpec
+    spec = BookSpec(key="BTCUSD", symbol="BTCUSD", store_symbol="BTCUSD", magic_block=1, digits=2, point=0.01,
+                    contract_size=1.0)
+    return Engine(EngineConfig(account_id="vantage-demo", broker_name="vantage", mode="demo", server_tz="NY+7",
+                               state_dir=str(tmp_path), data_root=str(tmp_path / "data"), instruments=(spec,)),
+                  PaperBroker(equity=10_000), [], {})
+
+
+def test_only_golds_book_narrows_by_the_bar_table(tmp_path):
+    from goldbot.engine.books import using
+    eng = _multi_book_engine(tmp_path)
+    assert history.gap_bar_table(eng) is DEFAULT_SESSIONS
+    with using(eng, eng.books["BTCUSD"]):
+        assert history.gap_bar_table(eng) is None
+
+
+def test_a_7_day_books_missing_weekend_is_still_refused(tmp_path):
+    """A BTCUSD book on its broker's 24/7 hours (E3) holding only metals-hours minutes is missing its weekend: a
+    hole, refused, never hidden by gold's bar table (which closes the weekend)."""
+    from goldbot.engine.books import using
+    eng = _multi_book_engine(tmp_path)
+    end = pd.Timestamp("2026-11-09 12:00", tz="UTC")                      # Monday: a whole weekend in the window
+    ts = pd.date_range(pd.Timestamp("2026-11-02", tz="UTC"), end, freq="min", inclusive="left")
+    ts = ts[DEFAULT_SESSIONS.is_open(ts)]
+    with using(eng, eng.books["BTCUSD"]):
+        eng.sessions = SessionTable(always_open=True)
+        gaps = history.window_gaps(eng, pd.DataFrame({"ts_utc": ts}))
+        assert any(g.start.dayofweek >= 4 and g.open_min > 24 * 60 for g in gaps)
+        assert _refuse(eng, ts, end) is not None
