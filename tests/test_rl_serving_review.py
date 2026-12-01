@@ -94,7 +94,7 @@ def _break_rl(eng: Any, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]
     return calls
 
 
-@pytest.mark.parametrize("kind", ["time_barrier", "friday_cut", "kill_switch", "reconcile_stop"])
+@pytest.mark.parametrize("kind", ["time_barrier", "friday_cut", "kill_switch", "reconcile_stop", "target"])
 def test_rl_failure_never_blocks_exits(tmp_path, monkeypatch, kind):
     """R12 (trading-safety M1): with the breaker tripped, the kill latched and the ledger unread, an open RL position
     closes at its time barrier, the Friday cut, the kill-switch flatten and the reconciliation stop, and no exit path
@@ -121,6 +121,12 @@ def test_rl_failure_never_blocks_exits(tmp_path, monkeypatch, kind):
         eng._kill_switch(everything=False)
         eng._retry_closes(CLOSE + pd.Timedelta(seconds=5))
         eng._flush_closed()
+    elif kind == "target":
+        tp = tr.tp
+        assert tp is not None
+        eng._last_reconcile = CLOSE
+        eng.on_tick(tick.model_copy(update={"ts_utc": CLOSE + pd.Timedelta(seconds=40), "bid": tp + 1.0,
+                                            "ask": tp + 1.2}))
     else:
         sl = tr.sl
         assert sl is not None
@@ -231,6 +237,7 @@ def test_size_scale_clamps_and_demo_only_rl(tmp_path, monkeypatch):
     exploration.on_pass(eng2, _at(eng2, pb2, CLOSE))
     assert [i.size_scale for i in gated2 if i.arm_id == RL] == [0.25]
     assert not _rl_sent(eng2) and not _rl_tag(eng2)
+    assert any("deep_policy_not_demo" in r for r in _refused(eng2, RL)), _refused(eng2, RL)
 
 
 def test_rl_targets_job_runs_the_target_writer_on_the_aux_db(tmp_path, monkeypatch):
@@ -250,10 +257,20 @@ def test_rl_targets_job_runs_the_target_writer_on_the_aux_db(tmp_path, monkeypat
 
 
 def test_kr1_power_on_constant_loss():
-    """Quant LOW 9(c): the unclipped predictable mean (clipped to [-1, 1]) puts no variance penalty on a steady loss:
-    a constant -1 R trips KR1 by the 60th trade (the min(0, mean) centring needed 63)."""
-    assert rl_serve.kr1_trips([-1.0] * 60)
-    assert not rl_serve.kr1_trips([-1.0] * 50)
+    """Quant C1 (9(c) reverted): the predictable mean is clipped to [-1, 0], so a constant -1 R trips KR1 at trade 63,
+    not 62 (the centring that keeps the bet a supermartingale under H0)."""
+    assert rl_serve.kr1_trips([-1.0] * 63)
+    assert not rl_serve.kr1_trips([-1.0] * 62)
+
+
+def test_kr1_centre_never_positive():
+    """Quant C1: xi_t - mu_{t-1} >= -1 at every step (the condition of the Fan et al. bound the test rests on), and
+    mu never above 0, on random sequences with big wins and losses."""
+    rng = np.random.default_rng(1201)
+    for _ in range(200):
+        seq = list(rng.choice([-12.0, -3.0, -1.0, 1.0, 4.0, 15.0], 120))
+        for xi, mu_prev, _log_m in rl_serve.kr1_steps(seq):
+            assert -1.0 <= mu_prev <= 0.0 and xi - mu_prev >= -1.0 - 1e-12
 
 
 def test_kr1_false_trip_rate_under_h0_is_at_most_alpha():
@@ -795,3 +812,136 @@ def test_rl_update_uses_the_logged_cost_for_decided_events(tmp_path):
         p_ts_skip=1.0, p_ts_f025=0.0, p_ts_f050=0.0, p_ts_f100=0.0, epsilon=0.1, explore_u=0.99, posterior_sha="s",
         mu=0.9, decided_utc=at, cost_r=0.31))
     assert U.logged_costs(db, tu.BROKER, [ek]) == {ek: pytest.approx(0.31)}
+
+
+# ================================================================================ quant sign-off C2, C3, ruling (b)
+def test_rl_shadow_masks_a_candidate_with_no_feasibility_row(tmp_path):
+    """Quant C2: a base candidate with no logged feasibility is masked in the shadow row (rl_gate:infeasible)."""
+    db = tu._db(tmp_path)
+    at = tu.CUTOFF - pd.Timedelta(hours=5)
+    tu._cand(db, "e1", at=at, feasibility=False)
+    for acc in ("icm-probe", "icm-demo"):
+        for v in U.VARIANTS:
+            P.publish(db, _post(account=acc, variant=v, arm="RBR15"), preserve_ok=True, parent_sha=None,
+                      now=at - pd.Timedelta(hours=1))
+    inp = tu.Inputs({"e1": U.Context(arm_id="RBR15", side=1, cost_r=0.07,
+                                     pcs={"pc1": 0.0, "pc2": 0.0, "pc3": 0.0, "pc4": 0.0})})
+    U.shadow_step(db, tu.NOW - pd.Timedelta(minutes=10), accounts=tu.ACCOUNTS, inputs=inp)
+    with db.connection() as conn:
+        rows = conn.execute("SELECT variant_id, gate, action FROM rl_decisions WHERE variant_id = 'C'").fetchall()
+    assert [tuple(r) for r in rows] == [("C", "rl_gate:infeasible", "skip")]
+
+
+def test_rl_activation_is_the_first_passing_posterior(tmp_path):
+    """Quant C3: a posterior that failed the pre-serve check does not activate the variant."""
+    db = tu._db(tmp_path)
+    first, passing = tu.DAY0, tu.DAY0 + pd.Timedelta(days=2)
+    P.publish(db, _post(variant="A"), preserve_ok=False, parent_sha=None, now=first)
+    assert U.activation(db, "icm", "A") is None
+    P.publish(db, _post(variant="A").model_copy(update={"as_of_utc": passing}), preserve_ok=True, parent_sha=None,
+              now=passing)
+    assert U.activation(db, "icm", "A") == int(passing.value)
+
+
+def _cost_stubs(monkeypatch: pytest.MonkeyPatch, *, models: dict[str, Any], slips: dict[str, Any]) -> list[Any]:
+    """The sr-v4 inputs stubbed per broker (`models`, `slips`); returns the calls (what each read was keyed by)."""
+    from goldbot.engine import sr_v4_inputs as V
+    from goldbot.research import sr_v4
+    calls: list[Any] = []
+    monkeypatch.setattr(rl_serve, "live_cost", rl_serve.__dict__["_live_cost"])
+
+    def load(db: Any, broker: str) -> Any:
+        calls.append(("models", broker))
+        return models.get(broker, {}), []
+
+    def params(conn: Any, mv: str, ns: int) -> Any:
+        calls.append(("params", mv))
+        return V.ServingParams(model_version=mv, night_share_v0=0.2, live_costs_sha="a" * 64,
+                               fit_record_sha256="b" * 64,
+                               cost_priors_sha=sr_v4.cost_priors_sha256(sr_v4.DecisionCost()), keep_share_2017_v0=0.5,
+                               written_ns=0)
+
+    def slip(conn: Any, broker: str, d: Any) -> Any:
+        calls.append(("slip", broker))
+        if broker not in slips:
+            raise V.InputStale("no_slip", broker)
+        return V.SlipRead(broker=broker, session_day="2025-03-04", session="ny", row_ids=(1,), per_leg_usd=slips[broker])
+
+    monkeypatch.setattr(shadow_scoring, "load_models", load)
+    monkeypatch.setattr(V, "serving_params", params)
+    monkeypatch.setattr(V, "live_slip", slip)
+    monkeypatch.setattr(V, "dtb3", lambda conn, d: V.Dtb3Read(value_date="2025-03-03", rate_pct=4.0))
+    monkeypatch.setattr(V, "decision_quote", lambda bars, d: V.Quote(spread_usd=0.2, mid=2400.0, age_s=1.0))
+    return calls
+
+
+def _v0(version: str) -> Any:
+    return shadow_scoring.ServedModel(model_version=version, arm_id=BASE, status="active", spec_version="sr-v4",
+                                      sha256="0" * 64, cutoff_ns=0, activation_ns=0, feature_versions=("f",),
+                                      model=type("M", (), {"inputs": ("a", "b")})())
+
+
+def test_rl_cost_on_a_second_account_of_the_broker_reads_the_brokers_v0(tmp_path, monkeypatch):
+    """Ruling (b): models, slip and serving params are keyed by broker, so a second icm account (icm-demo) reads icm's
+    v0 and is never stale for want of its own; the row names the source model and broker."""
+    calls = _cost_stubs(monkeypatch, models={"icm": {BASE: (_v0("v4-icm"),)}}, slips={"icm": 0.03})
+    eng, pb = _engine(tmp_path, [_rl()], post=_post(account="icm-demo", variant="B"), variant="B")
+    eng.cfg.account_id = "icm-demo"
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    [row] = _decisions(tmp_path)
+    assert row["cost_r"] is not None and row["gate"] is None
+    assert (row["cost_model_version"], row["cost_broker"]) == ("v4-icm", "icm")
+    assert ("models", "icm") in calls and ("slip", "icm") in calls
+
+
+def test_rl_vantage_cost_uses_the_arms_icm_v0_night_share_with_vantage_inputs(tmp_path, monkeypatch):
+    """Ruling (b): on vantage with no vantage v0, night_share, the cost-priors check and the base columns come from the
+    arm's icm v0, while the quote, the slip cell and DTB3 are vantage's own; missing vantage slip rows are stale."""
+    calls = _cost_stubs(monkeypatch, models={"icm": {BASE: (_v0("v4-icm"),)}}, slips={"vantage": 0.05})
+    eng, pb = _engine(tmp_path / "ok", [_rl()], post=_post(broker="vantage"))
+    assert eng.exploration is not None
+    eng.exploration.broker = "vantage"
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    [row] = _decisions(tmp_path / "ok")
+    assert row["cost_r"] is not None and (row["cost_model_version"], row["cost_broker"]) == ("v4-icm", "icm")
+    assert ("params", "v4-icm") in calls and ("slip", "vantage") in calls and ("slip", "icm") not in calls
+    calls = _cost_stubs(monkeypatch, models={"icm": {BASE: (_v0("v4-icm"),)}}, slips={})
+    eng, pb = _engine(tmp_path / "stale", [_rl()], post=_post(broker="vantage"))
+    assert eng.exploration is not None
+    eng.exploration.broker = "vantage"
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    assert _refused(eng, RL) == [rl_serve.STALE]
+    calls = _cost_stubs(monkeypatch, models={"vantage": {BASE: (_v0("v4-vantage"),)}, "icm": {BASE: (_v0("v4-icm"),)}},
+                        slips={"vantage": 0.05})
+    eng, pb = _engine(tmp_path / "own", [_rl()], post=_post(broker="vantage"))
+    assert eng.exploration is not None
+    eng.exploration.broker = "vantage"
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    [row] = _decisions(tmp_path / "own")
+    assert (row["cost_model_version"], row["cost_broker"]) == ("v4-vantage", "vantage")
+
+
+# ================================================================================ trading-safety re-verify N1, N2
+def test_rl_breaker_trips_again_after_a_later_posterior(tmp_path):
+    """N1: after a trip cleared by P2, 61 non-explore takes in the trailing 200 after P2 trip again even once P3 is
+    published (the window counts from the first passing posterior after the latest trip, not from every later one)."""
+    db = exploration.ledger_db(str(tmp_path))
+    now = pd.Timestamp("2026-11-30 10:00", tz="UTC")
+    P.publish(db, _post(), preserve_ok=True, parent_sha=None, now=now - pd.Timedelta(days=5))
+    _decision_rows(db, 200, 61, start=now - pd.Timedelta(days=4), prefix="o")
+    assert rl_serve._breaker(db, "icm-probe", "A", now - pd.Timedelta(days=3)) is True
+    p2 = now - pd.Timedelta(days=2)
+    P.publish(db, _post().model_copy(update={"as_of_utc": p2}), preserve_ok=True, parent_sha=None, now=p2)
+    _decision_rows(db, 200, 61, start=p2 + pd.Timedelta(hours=1), prefix="n")
+    p3 = now - pd.Timedelta(hours=1)
+    P.publish(db, _post().model_copy(update={"as_of_utc": p3}), preserve_ok=True, parent_sha=None, now=p3)
+    assert rl_serve._breaker(db, "icm-probe", "A", now) is True
+
+
+def test_rl_feasibility_of_an_rl_row_is_keyed_by_its_base_event(tmp_path):
+    """N2: the feasibility an RL row logs carries its family's event key (base_arm, never the RL id)."""
+    eng, pb = _engine(tmp_path, [_rl()], post=_post())
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    with exploration.ledger_db(str(tmp_path)).connection() as conn:
+        keys = {r[0] for r in conn.execute("SELECT event_key FROM rl_feasibility")}
+    assert keys == {event_key("icm", BASE, CLOSE, 1)}

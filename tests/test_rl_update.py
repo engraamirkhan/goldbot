@@ -83,10 +83,16 @@ def _db(tmp_path: Path) -> Database:
 
 
 def _cand(db: Database, cid: str, *, at: pd.Timestamp, account: str = "icm-probe", arm: str = "RBR15",
-          side: int = 1) -> None:
+          side: int = 1, feasibility: bool = True) -> None:
+    """One base candidate; with `feasibility` its engine-logged feasibility too (d_cap $50 > its $5 stop: feasible;
+    quant C2 on slice A: a candidate with no feasibility row is masked in shadow)."""
     assert record_candidate(db, candidate_id=cid, account_id=account, broker=BROKER, arm_id=arm, family="fam",
                             style="intraday", tf="15m", side=side, decision_utc=at, stop_dist=5.0, target_dist=10.0,
                             max_hold_s=86400, taken=False, blocked_reason="control_thinned", mu=0.0)
+    if feasibility:
+        from goldbot.research.rl_log import Feasibility, record_feasibility
+        record_feasibility(db, candidate_id=cid, account_id=account, broker=BROKER, base_arm=arm, decision_close=at,
+                           side=side, f=Feasibility(d_cap=50.0, min_lot=0.01, lot_cap=0.01))
 
 
 def _target(db: Database, cid: str, *, variant: str, at: pd.Timestamp, net: float, over: float = 0.0,

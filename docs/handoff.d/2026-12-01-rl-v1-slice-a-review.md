@@ -27,3 +27,12 @@
     - A target now enters the first update after its day settles.
   - Card erratum E3 (OPE excludes stale and nonfinite rows) is in the prereg header. The RBR* `end_utc` renewal is
     still on HOLD.
+  - Sign-off round (quant C1-C3, ruling (b); trading-safety N1, N2, N5):
+    - KR1 is centred on max(-1, min(0, mean)) again; that centring is what keeps the test's proof valid.
+    - A candidate with no feasibility row is masked.
+    - Activation is the first posterior that passed the pre-serve check.
+    - cost(x) comes from the arm's sr-v4 v0 on the decision's broker; on vantage it falls back to icm's v0 with
+      vantage's own inputs. The source is logged.
+    - The breaker window counts from the first passing posterior after the latest trip.
+    - An RL row's feasibility is keyed by its base event.
+    - The M3 amendment is countersigned by quant.

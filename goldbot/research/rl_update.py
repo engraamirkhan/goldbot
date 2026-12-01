@@ -24,11 +24,12 @@ scheduler's `rl_update` job; `update_and_publish(db, now)` uses the latest 21:00
   cutoff later (an event its engine never reached), on the serving account's candidate where it has one, gated
   `rl_gate:not_reached`. Each is drawn deterministically from the seed with the posterior served at the candidate's
   decision (none yet: not written; stale or no vector: rl_gate:stale), masked by the feasibility the engine logged on
-  the candidate (`rl_feasibility`, quant HIGH 2). `served` 0.
+  the candidate (`rl_feasibility`, quant HIGH 2; none logged is masked, quant C2). `served` 0. A not_reached row on
+  another account's candidate carries that account's d_cap (a known approximation: R201).
 * The daily chain (quant HIGH 3, M5): rl_shadow 21:05 -> rl_targets 21:10 -> rl_update 21:15, each waiting for the
   previous step's mark (`mark`, `marked`; aux `rl_job_marks`). The fit reads the targets the targets step wrote for
   this cutoff, label exited by it and decided at or after the variant's activation (its first published posterior on
-  the broker, `activation`); for an event the engine decided, the context's cost(x) is the one its decision logged
+  the broker that passed the pre-serve check, `activation`, quant C3); for an event the engine decided, the context's cost(x) is the one its decision logged
   (`logged_costs`, quant HIGH 1).
 * Pre-serve check (section 7): "Finite parameters; deterministic artifact; the posterior's account id and sha match;
   parity of inputs on the last 500 vectors; p_TS take share on the last 4 weeks of candidates <= 0.30"; a posterior
@@ -212,10 +213,11 @@ def marked(db: Database, job: str, broker: str, cutoff: pd.Timestamp) -> int | N
 
 
 def activation(db: Database, broker: str, variant: str) -> int | None:
-    """Quant HIGH 3: the variant's activation on the broker, its first published posterior (epoch ns), or None."""
+    """Quant HIGH 3 / C3: the variant's activation on the broker, its first published posterior that passed the
+    pre-serve check (epoch ns), or None."""
     with db.connection() as conn:
-        row = conn.execute("SELECT MIN(published_ns) FROM rl_posteriors WHERE broker = ? AND variant_id = ?",
-                           (broker, variant)).fetchone()
+        row = conn.execute("SELECT MIN(published_ns) FROM rl_posteriors WHERE broker = ? AND variant_id = ? AND "
+                           "preserve_ok = 1", (broker, variant)).fetchone()
     return None if row is None or row[0] is None else int(row[0])
 
 
@@ -380,8 +382,8 @@ def _shadow(db: Database, *, broker: str, variant: P.Variant, accounts: Sequence
         c = ctx.get(r["candidate_id"])
         x = None if post is None or c is None else _x(post.columns, r["arm_id"], r["side"], c.pcs)
         u = P.explore_u(r["candidate_id"], variant)
-        logged_f = feas.get(r["candidate_id"])          # none logged (an older row): not masked here, d_cap None;
-        f = logged_f or Feasibility()                   # rl_reward.mask_of then reads the block reason (quant R2)
+        logged_f = feas.get(r["candidate_id"])          # quant C2: none logged is masked (feasibility unknown)
+        f = logged_f or Feasibility()
         base: dict[str, Any] = dict(candidate_id=r["candidate_id"], variant_id=variant, account_id=acct,
                                     broker=broker, arm_id=f"{r['arm_id']}RL", base_arm_id=r["arm_id"],
                                     side=r["side"], decision_close_utc=at, served=False, decided_utc=at,
@@ -393,7 +395,7 @@ def _shadow(db: Database, *, broker: str, variant: P.Variant, accounts: Sequence
                            posterior_sha="none" if post is None else post.sha)
         else:
             stop = float(r.get("stop_dist") or 0.0)
-            masked = REPLAY_SIZES if logged_f is not None and logged_f.infeasible(stop) is not None else ()
+            masked = REPLAY_SIZES if logged_f is None or logged_f.infeasible(stop) is not None else ()
             o = P.thompson(post, x, c.cost_r, inputs.gap(broker, r["arm_id"]), variant, r["candidate_id"],
                            masked=masked)
             gate = NOT_REACHED if serving and o.gate is None else o.gate

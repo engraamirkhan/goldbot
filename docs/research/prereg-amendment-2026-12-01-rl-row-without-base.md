@@ -1,6 +1,6 @@
 # Amendment (0 K, text only): an `<ARM>RL` row on an account without its base row
 
-Signed: trading-safety-reviewer, 2026-12-01 (ruling on the slice A review; relayed by the program-director).
+Signed: trading-safety-reviewer, 2026-12-01 (ruling on the slice A review; re-verified on 7e211841). Quant countersignature required for evidence de-duplication on the shared `icm` broker key (icm-demo's RBR15RL is a sole sender beside icm-probe's cohort RBR15).
 
 This amends prereg-2026-11-30-rl-v1.md §7 ("One candidate, one order") and trading-safety M3 (signing the claim code,
 2026-11-30: "the base row is configured on the account"). The cross-account condition proposed in the slice A
@@ -32,3 +32,5 @@ icm-probe's ADR 0095 cohort arm and is not registered elsewhere. `rl_policy` sta
 
 Evidence reads, K, the replay labels and the reward are unchanged. The replay still scores every candidate of the
 broker, whatever was served.
+
+Countersigned: quant-reviewer, 2026-12-01 (evidence is keyed by broker; a sole RL sender logs p_none = 1).

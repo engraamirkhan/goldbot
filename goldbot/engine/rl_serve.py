@@ -56,7 +56,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -115,6 +115,7 @@ BREAKER_DAY_MIN = 3                            # ... daily max(3, 0.30 x day can
 BREAKER_DAY_SHARE = 0.30
 FILL_GAP_R = 0.0                               # GAP: RL fills only; none yet, so 0 (R201 slice B)
 VANTAGE = "vantage"                            # the broker key section 7c binds on
+COST_FALLBACK_BROKER = "icm"                   # ruling (b): the arm's v0 broker when the decision's has none
 BASE_SR_V4_MAX = 8                             # section 3: the base row's sr-v4 columns, at most 8
 
 
@@ -173,26 +174,35 @@ def permitted(eng: Engine) -> str | None:
     return None
 
 
-def kr1_trips(net_r: Sequence[float]) -> bool:
-    """KR1: the anytime-valid one-sided empirical-Bernstein test (Waudby-Smith & Ramdas 2024, predictable plug-in, as
-    goldbot/research/sr_v4_harm.py) of H0 "mean net R per trade >= 0", on rows clipped at +-CLIP_R and scaled to
-    [-1, 1], betting on a negative mean: True once the wealth M reaches 1 / ALPHA, i.e. the alpha upper confidence
-    bound on the mean is below 0 at some row. Centred on the unclipped predictable mean, clipped to [-1, 1] (quant LOW
-    9(c): no variance penalty on a steady loss; its false-trip rate under H0 is pinned by a seeded Monte Carlo,
-    tests/test_rl_serving_review.py)."""
+def kr1_steps(net_r: Sequence[float]) -> Iterator[tuple[float, float, float]]:
+    """KR1's wealth process, one step per trade: (xi_t, mu_{t-1}, log M_t). The exact rule (quant C1 on slice A,
+    reverting 9(c)):
+        xi_t = -clip(v_t / CLIP_R, -1, 1)
+        lambda_t = min(sqrt(2 ln(1/alpha) / (sigma2_{t-1} t ln(1 + t))), LAMBDA_CAP)
+        log M_t = sum[lambda_t xi_t - psi_E(lambda_t) (xi_t - mu_{t-1})^2],   psi_E(l) = -ln(1 - l) - l
+        mu_t = max(-1, min(0, sum_{s<=t} xi_s / (t + 1))),  mu_0 = 0
+        sigma2_t = (1 + sum_{s<=t} (xi_s - mu_s)^2) / (t + 1),  sigma2_0 = 1
+    Under H0 (E[xi_t | past] <= 0), xi_t - mu_{t-1} >= -1 (xi >= -1, mu <= 0) and lambda in [0, 1) make M a
+    nonnegative supermartingale (Fan et al. 2015), so Ville's inequality bounds the false-trip rate by alpha."""
     log_m, s_xi, s_sq, mu, sigma2 = 0.0, 0.0, 0.0, 0.0, 1.0
     for s, v in enumerate(net_r, start=1):
         xi = -max(-1.0, min(1.0, float(v) / CLIP_R))
         lam = min(math.sqrt(2.0 * math.log(1.0 / ALPHA) / (sigma2 * s * math.log(1.0 + s))), LAMBDA_CAP)
         psi = -math.log(1.0 - lam) - lam
         log_m += lam * xi - psi * (xi - mu) ** 2
-        if log_m >= math.log(1.0 / ALPHA):
-            return True
+        yield xi, mu, log_m
         s_xi += xi
-        mu = max(-1.0, min(1.0, s_xi / (s + 1)))
+        mu = max(-1.0, min(0.0, s_xi / (s + 1)))
         s_sq += (xi - mu) ** 2
         sigma2 = (1.0 + s_sq) / (s + 1)
-    return False
+
+
+def kr1_trips(net_r: Sequence[float]) -> bool:
+    """KR1: the anytime-valid one-sided empirical-Bernstein test (Waudby-Smith & Ramdas 2024, predictable plug-in, as
+    goldbot/research/sr_v4_harm.py) of H0 "mean net R per trade >= 0", on rows clipped at +-CLIP_R and scaled to
+    [-1, 1], betting on a negative mean (`kr1_steps`): True once log M_t >= ln(1 / ALPHA), i.e. the alpha upper
+    confidence bound on the mean is below 0 at some trade. The predictable centre is clipped to [-1, 0] (quant C1)."""
+    return any(log_m >= math.log(1.0 / ALPHA) for _, _, log_m in kr1_steps(net_r))
 
 
 def _round_trip_r(rec: ExplorationRecord) -> float:
@@ -298,12 +308,16 @@ def _breaker(db: Database, account_id: str, variant: str, now: pd.Timestamp) -> 
     with db.connection() as conn:
         held = conn.execute("SELECT 1 FROM rl_breaker_trips WHERE account_id = ? AND variant_id = ? AND "
                             "tripped_ns >= ? LIMIT 1", (account_id, variant, published)).fetchone()
-        cleared = conn.execute("SELECT 1 FROM rl_breaker_trips WHERE account_id = ? AND variant_id = ? AND "
-                               "tripped_ns < ? LIMIT 1", (account_id, variant, published)).fetchone()
+        # trading-safety N1: count from the first passing posterior after the LATEST trip (not from every later one,
+        # which would reset the window at each publication and never let the 60-of-200 rule fire again)
+        cleared = conn.execute("SELECT MIN(published_ns) FROM rl_posteriors WHERE account_id = ? AND variant_id = ? "
+                               "AND preserve_ok = 1 AND published_ns > (SELECT MAX(tripped_ns) FROM rl_breaker_trips "
+                               "WHERE account_id = ? AND variant_id = ?)",
+                               (account_id, variant, account_id, variant)).fetchone()
     if held is not None:
         return True
     day0 = pd.Timestamp(now).tz_convert("UTC").normalize()
-    since = published if cleared is not None else -1
+    since = int(cleared[0]) if cleared is not None and cleared[0] is not None else -1
     if not breaker_trips(*breaker_counts(db, account_id, variant, _ns(day0), since)):
         return False
     with db.write() as conn:
@@ -335,6 +349,7 @@ class CostRead(FrozenRecord):
     cost_r: float = Field(ge=0, allow_inf_nan=False)
     model_version: str
     base_columns: tuple[str, ...] = ()
+    broker: str = ""                 # the broker whose sr-v4 v0 gave night_share, the priors check and the columns
 
 
 def _live_cost(eng: Engine, ex: Exploration, arm: Arm, s: Pending) -> CostRead | None:
@@ -347,8 +362,16 @@ def _live_cost(eng: Engine, ex: Exploration, arm: Arm, s: Pending) -> CostRead |
     from goldbot.engine import sr_v4_inputs as V
     from goldbot.research import sr_v4
     from goldbot.research.sr_v4_live import engine_hold_s
-    models, _ = shadow_scoring.load_models(ex.db, ex.broker)
-    head = shadow_scoring.primary(models.get(str(arm.spec.base_arm), ()), is_bound=True)
+    # ruling (b) (quant sign-off): the arm's sr-v4 v0 on the decision's broker (load_models, the serving params and
+    # the slip are keyed by broker, so a second account of a broker reads that broker's v0); with none there, the
+    # arm's v0 on `icm` gives night_share, the cost-priors check and the base columns, while the quote, the slip cell
+    # and DTB3 are the decision broker's own (a missing slip row of that broker is stale)
+    base = str(arm.spec.base_arm)
+    source = ex.broker
+    head = shadow_scoring.primary(shadow_scoring.load_models(ex.db, source)[0].get(base, ()), is_bound=True)
+    if head is None and source != COST_FALLBACK_BROKER:
+        source = COST_FALLBACK_BROKER
+        head = shadow_scoring.primary(shadow_scoring.load_models(ex.db, source)[0].get(base, ()), is_bound=True)
     if head is None:
         return None
     decision = pd.Timestamp(long_bars.origin(arm.tf, s.bar_ts, s.decision_utc)).tz_convert("UTC")
@@ -371,7 +394,7 @@ def _live_cost(eng: Engine, ex: Exploration, arm: Arm, s: Pending) -> CostRead |
     cost = float(sr_v4.live_cost_x(row, night_share=params.night_share_v0, slip_ub95_usd=slip.per_leg_usd, dc=dc)[0])
     if not (math.isfinite(cost) and cost >= 0):
         return None
-    return CostRead(cost_r=cost, model_version=head.model_version,
+    return CostRead(cost_r=cost, model_version=head.model_version, broker=source,
                     base_columns=tuple(str(c) for c in getattr(head.model, "inputs", ()) or ()))
 
 
@@ -405,10 +428,11 @@ def note_feasibility(eng: Engine, ex: Exploration, arm: Arm, s: Pending, candida
                      now: pd.Timestamp) -> None:
     """Quant HIGH 2: log the feasibility on an rl-v1 base arm's candidate row (`rl_feasibility`), so the update's
     shadow rows of every variant carry the d_cap the engine saw. Best effort: never raises."""
-    from goldbot.engine import long_bars
+    from goldbot.engine import exit_policy, long_bars
     try:
         record_feasibility(ex.db, candidate_id=candidate_id, account_id=str(eng.cfg.account_id), broker=ex.broker,
-                           base_arm=arm.arm_id, decision_close=long_bars.origin(arm.tf, s.bar_ts, s.decision_utc),
+                           base_arm=exit_policy.base_of(arm),       # N2: the family's event key (base_arm)
+                           decision_close=long_bars.origin(arm.tf, s.bar_ts, s.decision_utc),
                            side=int(s.side), f=feasibility(eng, ex, arm, s, now))
     except Exception as exc:                 # noqa: BLE001 - the shadow row is then masked as unknown
         log.warning("rl-v1 feasibility of %s not logged (%s)", candidate_id, type(exc).__name__)
@@ -501,7 +525,9 @@ def _record(ex: Exploration, eng: Engine, arm: Arm, s: Pending, pid: str, varian
         decision_close_utc=long_bars.origin(arm.tf, s.bar_ts, s.decision_utc), served=True, decided_utc=now,
         epsilon=eps, explore_u=u, p_ts_skip=p[0], p_ts_f025=p[1], p_ts_f050=p[2], p_ts_f100=p[3],
         posterior_sha=ts.posterior_sha if ts is not None else post.sha if post is not None else "none",
-        d_cap=f.d_cap, min_lot=f.min_lot, lot_cap=f.lot_cap, cost_r=None if cost is None else cost.cost_r)
+        d_cap=f.d_cap, min_lot=f.min_lot, lot_cap=f.lot_cap, cost_r=None if cost is None else cost.cost_r,
+        cost_model_version=None if cost is None else cost.model_version,
+        cost_broker=None if cost is None or not cost.broker else cost.broker)
     if gate is not None or ts is None:
         d = RlDecision(**base, action="skip", f_a=0.0, explore=False, mu=1.0, gate=gate or STALE)
     else:

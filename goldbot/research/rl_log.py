@@ -87,6 +87,9 @@ class RlDecision(FrozenRecord):
     # quant HIGH 1 (slice A review): the decision-time cost(x) in R at f 1 the engine read (`sr_v4.live_cost_x` on the
     # sr-v4 gate's inputs), reused by the update's contexts for decided events; None on a shadow row (aux migration 50)
     cost_r: float | None = Field(None, allow_inf_nan=False)
+    # ruling (b) on slice A: the sr-v4 v0 (version, broker) cost_r was read with (on vantage, the arm's icm v0)
+    cost_model_version: str | None = None
+    cost_broker: str | None = None
 
     @model_validator(mode="after")
     def _skip_is_f0(self) -> RlDecision:
@@ -112,7 +115,7 @@ class RlDecision(FrozenRecord):
 _DECISION_COLS = ("candidate_id", "variant_id", "event_key", "account_id", "broker", "arm_id", "base_arm_id", "side",
                   "decision_close_ns", "action", "f_a", "served", "explore", "mu", "d_cap", "min_lot", "lot_cap",
                   "p_ts_skip", "p_ts_f025", "p_ts_f050", "p_ts_f100", "epsilon", "explore_u", "posterior_sha", "gate",
-                  "decided_ns", "written_ns", "cost_r")
+                  "decided_ns", "written_ns", "cost_r", "cost_model_version", "cost_broker")
 
 
 def record_decision(db: Database, d: RlDecision) -> bool:
@@ -122,7 +125,7 @@ def record_decision(db: Database, d: RlDecision) -> bool:
             d.account_id, d.broker, d.arm_id, d.base_arm_id, int(d.side), int(d.decision_close_utc.value), d.action,
             float(d.f_a), int(d.served), int(d.explore), float(d.mu), d.d_cap, d.min_lot, d.lot_cap,
             d.p_ts_skip, d.p_ts_f025, d.p_ts_f050, d.p_ts_f100, d.epsilon, d.explore_u, d.posterior_sha, d.gate,
-            int(d.decided_utc.value), now_ns(), d.cost_r)
+            int(d.decided_utc.value), now_ns(), d.cost_r, d.cost_model_version, d.cost_broker)
     with db.write() as conn:
         return conn.execute(f"INSERT OR IGNORE INTO rl_decisions ({', '.join(_DECISION_COLS)}) "
                             f"VALUES ({', '.join('?' * len(_DECISION_COLS))})", vals).rowcount == 1

@@ -1210,13 +1210,15 @@ AUX: tuple[Migration, ...] = (
     # additive (rl-v1 serving R201 slice A review, quant HIGH 1-3 and MEDIUM 4-5; goldbot/engine/rl_serve.py,
     # goldbot/research/rl_update.py, goldbot/ops/rl_targets.py). `rl_decisions.cost_r`: the decision-time cost(x) in R
     # the engine's decision read (sr_v4.live_cost_x), which the update's contexts reuse for decided events; NULL on a
-    # shadow row. One row per (event, variant): a unique index (card section 4, quant M4). `rl_feasibility`: the
+    # shadow row; `cost_model_version` / `cost_broker` the sr-v4 v0 it was read with (on vantage, the arm's icm v0:
+    # ruling (b)). One row per (event, variant): a unique index (card section 4, quant M4). `rl_feasibility`: the
     # deterministic feasibility of an rl-v1 arm's candidate (d_cap, the minimum lot, the section 7c lot) logged by the
     # engine on the base candidate, so the update's shadow rows and the replay targets' mask read the same d_cap (quant
     # HIGH 2). `rl_job_marks`: the daily chain rl_shadow -> rl_targets -> rl_update, one row per (job, broker, cutoff)
     # when that step finished (quant HIGH 3, M5). All append-only; a release without them never reads them
     Migration(version=50, name="rl_serving_review", additive=True,
-              add_columns=(("rl_decisions", "cost_r", "REAL"),), statements=(
+              add_columns=(("rl_decisions", "cost_r", "REAL"), ("rl_decisions", "cost_model_version", "TEXT"),
+                           ("rl_decisions", "cost_broker", "TEXT")), statements=(
         "CREATE UNIQUE INDEX IF NOT EXISTS rl_decisions_one_per_event ON rl_decisions(event_key, variant_id)",
         """CREATE TABLE IF NOT EXISTS rl_feasibility (
                candidate_id TEXT NOT NULL PRIMARY KEY,
