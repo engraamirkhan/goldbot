@@ -375,3 +375,39 @@ def test_rl_update_with_no_targets_yet_starts_a_and_c_from_the_prior_and_b_waits
     assert {r["why"] for r in out["rows"] if not r.get("published", True)} == {"no_expected_shortfall"}
     a = P.read_served(db, "icm-probe", "A", now=NOW)
     assert a is not None and all(act.n_rows == 0 and act.prior_rows > 0 for act in a.actions)
+
+
+def test_rl_broker_fill_reads_count_an_icm_event_once(tmp_path):
+    """prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md section 3 (quant C1 (a), C2): one icm event served
+    by A on icm-probe and B on icm-demo is two RL fills, both kept (none dropped by account), but the §6.2 fill check's
+    100 counts distinct event keys and its standard error is clustered by event key."""
+    from goldbot.research import rl_reward as R
+    keys = [f"e{i}" for i in range(60)]
+    gaps = [(-1) ** i * 0.2 + 0.01 * (i % 7) for i in range(60)]
+    one = pd.DataFrame({"event_key": keys, "gap_r": gaps})
+    two = pd.concat([one, one], ignore_index=True)                    # every event filled on both icm accounts
+    a, b = R.fill_check(one, broker="icm"), R.fill_check(two, broker="icm")
+    assert (b.n_fills, b.n_events) == (120, 60)
+    assert b.status == a.status == "snips_needed"                     # 120 fills are 60 events: below 100
+    assert b.se_r == pytest.approx(a.se_r) and b.mean_gap_r == pytest.approx(a.mean_gap_r)
+    many = pd.DataFrame({"event_key": [f"e{i}" for i in range(120)], "gap_r": gaps * 2})
+    assert R.fill_check(many, broker="icm").status == "pass"           # 120 distinct events: read
+    assert R.fill_check(many.assign(gap_r=many["gap_r"] - 0.2), broker="icm").status == "fail"
+    # the reader: every served RL take of the broker, each account's, keyed by the decision log's event key
+    db = _db(tmp_path)
+    at = DAY0 + pd.Timedelta(hours=10)
+    for cid, account, variant in (("p1", "icm-probe", "A"), ("d1", "icm-demo", "B")):
+        _cand(db, cid, at=at, account=account, arm="RBR15RL")
+        assert R.record_decision(db, R.RlDecision(
+            candidate_id=cid, variant_id=variant, account_id=account, broker="icm", arm_id="RBR15RL",
+            base_arm_id="RBR15", side=1, decision_close_utc=at, action="take", f_a=1.0, served=True, explore=False,
+            decided_utc=at, p_ts_skip=0.4, p_ts_f025=0.2, p_ts_f050=0.2, p_ts_f100=0.2, epsilon=0.1, explore_u=0.5,
+            posterior_sha="sha", mu=R.mu_of(1.0, (0.4, 0.2, 0.2, 0.2), 0.1)))
+        assert R.record_reward(db, R.PolicyReward(
+            candidate_id=cid, account_id=account, broker="icm", variant_id=variant, action="taken", reward=-0.3,
+            components={"net_r": -0.3}, counterfactual=-0.2, counterfactual_version="r2", size_f=1.0,
+            decision_ns=int(at.value)))
+    got = R.rl_fill_gaps(db, broker="icm")
+    assert sorted(got["account_id"]) == ["icm-demo", "icm-probe"] and got["event_key"].nunique() == 1
+    assert got["gap_r"].tolist() == [pytest.approx(-0.1)] * 2
+    assert (R.fill_check(got, broker="icm").n_fills, R.fill_check(got, broker="icm").n_events) == (2, 1)

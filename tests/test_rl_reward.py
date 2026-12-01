@@ -519,7 +519,7 @@ def test_time_mask_agrees_with_the_engine_on_n1a_for_vantage_demo_rl_rows():
     rl = rl_reward.ArmFacts(arm_id="RBR15RL", tf="15m", instrument="XAUUSD", role="learning", rl_policy=True)
     plain = rl_reward.ArmFacts(arm_id="Z3D", tf="5m", instrument="XAUUSD", role="learning")
 
-    def mask(facts: rl_reward.ArmFacts, broker: str, account: str) -> str | None:
+    def mask(facts: rl_reward.ArmFacts, broker: str, account: str | None) -> str | None:
         return rl_reward.time_mask(arm_id=facts.arm_id, decision_utc=at, max_hold_s=900, broker=broker,
                                    facts=facts, server_tz="Etc/GMT-2", account_id=account)[0]
     assert mask(rl, "vantage", "vantage-demo") is None

@@ -69,7 +69,9 @@ per `long_bars.origin`, side): the candidate-claim key without the account. One 
 P_v and one target per (event, variant, f) is written: the serving account's row where the variant serves on that
 broker (a `served` decision there), else the row of the lowest account id. The event's label, mask and logged
 feasibility are that row's (an r2 label is the same on every account of a broker:
-`test_r2_label_identical_across_accounts_of_one_broker`).
+`test_r2_label_identical_across_accounts_of_one_broker`). The §6.2 fill check (`fill_check`, `rl_fill_gaps`) keeps
+every RL fill of the broker, counts its 100 in distinct event keys and clusters its standard error by event key
+(prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md, quant C1 (a), C2).
 
 Isolation: research only. Nothing here sends, sizes, gates or exits an order, and no engine decision reads the table.
 """
@@ -838,6 +840,70 @@ def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestam
     log.info("rl replay targets %s: %d rows written for broker %s variant %s", REWARD_VERSION, written, broker,
              variant_id)
     return written
+
+
+# ------------------------------------------------------------------------------------------- the fill check (§6.2)
+FILL_CHECK_MIN_EVENTS = 100     # card section 6.2 (quant M4): "on >= 100 RL fills of that broker", counted in events
+FILL_CHECK_FLOOR_R = -0.05      # ... "the 90 % CI lower bound of the mean gap (label_fill_r_v2 - r2) > -0.05 R"
+Z_90 = 1.6448536269514722       # the two-sided 90 % interval's lower bound
+
+
+class FillCheck(FrozenRecord):
+    """One broker's §6.2 fill check over its RL fills (prereg-2026-11-30-rl-v1.md section 6.2, quant M4, as amended
+    2026-12-01: prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md section 3, quant C1 (a) and C2). `status`:
+    `pass` / `fail` on >= FILL_CHECK_MIN_EVENTS distinct events; below that `snips_needed` (PASS then also needs the
+    SNIPS read on fills); `empty` with no readable fill."""
+    broker: str
+    n_fills: int                    # every readable RL fill, each account's (none dropped by account)
+    n_events: int                   # distinct event keys among them: what the threshold counts
+    n_unreadable: int = 0           # RL fills with no readable net R: left out of the gap, counted here
+    mean_gap_r: float | None = None
+    se_r: float | None = None       # clustered by event key
+    lower_90: float | None = None
+    status: Literal["pass", "fail", "snips_needed", "empty"]
+
+
+def fill_check(fills: pd.DataFrame, *, broker: str) -> FillCheck:
+    """The §6.2 fill check on `fills` (one row per RL fill: `event_key`, `gap_r` = label_fill_r_v2 - r2; NaN gap:
+    unreadable). Quant C1 (a) / C2 of 2026-12-01: every fill keeps its row (one icm event served by A on icm-probe and
+    B on icm-demo is two fills), the count threshold counts DISTINCT event keys, and the standard error is clustered by
+    event key (CR1: G/(G-1) x sum over events of (sum of the event's residuals)^2 / n^2), so two accounts' fills of one
+    signal are never read as two independent observations."""
+    gap = pd.to_numeric(fills["gap_r"], errors="coerce") if len(fills) else pd.Series(dtype=float)
+    ok = fills[gap.notna().to_numpy()] if len(fills) else fills
+    unreadable = int(len(fills) - len(ok))
+    if ok.empty:
+        return FillCheck(broker=broker, n_fills=0, n_events=0, n_unreadable=unreadable, status="empty")
+    x = pd.to_numeric(ok["gap_r"]).to_numpy(dtype=float)
+    keys = ok["event_key"].astype(str).to_numpy()
+    n, mean = len(x), float(x.mean())
+    sums = pd.Series(x - mean).groupby(keys).sum().to_numpy(dtype=float)
+    g = len(sums)
+    se = math.sqrt(g / (g - 1) * float((sums ** 2).sum())) / n if g > 1 else None
+    lower = mean - Z_90 * se if se is not None else None
+    status: Literal["pass", "fail", "snips_needed", "empty"] = "snips_needed"
+    if g >= FILL_CHECK_MIN_EVENTS and lower is not None:
+        status = "pass" if lower > FILL_CHECK_FLOOR_R else "fail"
+    return FillCheck(broker=broker, n_fills=n, n_events=g, n_unreadable=unreadable, mean_gap_r=mean, se_r=se,
+                     lower_90=lower, status=status)
+
+
+def rl_fill_gaps(db: Database, *, broker: str, reward_version: str = REWARD_VERSION) -> pd.DataFrame:
+    """The broker's RL fills for the fill check: every taken `policy_rewards` row a variant served as an `<ARM>RL`
+    take (`rl_decisions` served = 1, action take), each account's, with its event key (the decision log's) and its gap
+    = net R (`components.net_r`, label_fill_r_v2) - its r2 counterfactual (NaN when either is unknown)."""
+    with db.connection() as conn:
+        got = conn.execute(
+            "SELECT p.candidate_id, p.account_id, p.components, p.counterfactual, d.event_key FROM policy_rewards p "
+            "JOIN (SELECT DISTINCT candidate_id, event_key FROM rl_decisions WHERE broker = ? AND served = 1 AND "
+            "action = 'take') d ON d.candidate_id = p.candidate_id WHERE p.broker = ? AND p.reward_version = ? AND "
+            "p.action = 'taken' ORDER BY p.decision_ns, p.candidate_id", (broker, broker, reward_version)).fetchall()
+    rows = []
+    for cid, account, comp, cf, key in got:
+        net = json.loads(comp).get("net_r")
+        gap = float(net) - float(cf) if net is not None and cf is not None else math.nan
+        rows.append({"candidate_id": str(cid), "account_id": str(account), "event_key": str(key), "gap_r": gap})
+    return pd.DataFrame(rows, columns=["candidate_id", "account_id", "event_key", "gap_r"])
 
 
 def read_replay_targets(db: Database, *, broker: str, variant_id: str,

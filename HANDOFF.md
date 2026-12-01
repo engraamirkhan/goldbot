@@ -52,6 +52,21 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   rl-v1 slice A wires `load` into the engine service (the bars and native-tf callables); the aarch64 parity run on
   the brain is still the serving PR's PRC.
 - Gate build follow-ups (trading-safety C1, C2 on d6ebf2cf; `goldbot/engine/shadow_scoring.py`, `goldbot/ops/checks/sr_v4_gate.py`). C1: the last GATE_FRAMES frame is reserved for SR_V4_GATED pairs (a generic build takes at most GATE_FRAMES - 1), and a build refused for lack of a frame no longer ends the wait: `prewarm` returns "keep waiting" with the key unmarked, so a later pass queues it once a build ends, still bounded by gate_waits' deadline (bar close + GATE_WAIT_S); `gate_build_dropped` counts and logs each refused key once, and the general scoring `dropped` count no longer counts builds. C2: the scorer's counts are a `Counts` dict whose DAILY keys (gate verdicts, scored, write_failed, gate_build_late, gate_build_dropped, gate_fail_open) also accumulate per UTC day, published as `shadow_scoring.today`; health `sr_v4_gate` judges rates of today's block (late or refused builds, or fail-opens, above 5 % of today's gate decisions; failed writes above 5 % of today's writes), so a burst clears the next day instead of warning until a restart, and it now WARNs when the engine published `{"error": ...}` for the block (it was skipped). Tests: tests/test_sr_v4_phase_b.py (a refused build is retried and counted once; with generic builds filling their frames the bound pair's build is admitted and decided on its vector), tests/test_shadow_scoring.py (today's counts published and rolled over at midnight; main's frame-budget test updated to the wait-and-retry rule), tests/test_sr_v4_gate_health.py (rate WARNs, 5 % boundary, since-start and yesterday's counts ok, worker dead, error block).
+- rl-v1 account amendments 2026-12-01, code (rl-rows-on-variant-accounts, n1a-rl-variant-c, vantage-learning-cohort;
+  quant C1, C2, C7, trading-safety R3, V1, V2, N1, N2). No config change: accounts.yaml and exploration_arms.yaml
+  registrations follow in their own PR. (1) `arm_lifecycle.decided` never reads an `rl_policy` row (KR1-KR5 are its only
+  kills); the engine's learning read of an RL row counts its own account only (`exploration_learning.read_accounts`);
+  sr-v2 control rows and the lifecycle twin count each event (broker, arm, decision close, side) once
+  (`exploration_data.one_per_event`). (2) `ops.accounts.shared_arm_problems` (raised by `load_accounts`) lets one id
+  onto several exploration accounts only for `SHARED_RL_ARMS` on variant accounts or the frozen `COHORT_SHARED` pair
+  {icm-probe, vantage-demo} with the seven rl-v1 vantage arms; `cohort_clashes` allows that pair only;
+  `Account._cohort_fenced` refuses a non-icm cohort with `demo_unlimited`; `exploration.config_for` refuses a
+  `SHARED_RL_ARMS` id that is neither an RL row nor its named replay-only control. (3) N-1a lets RBR15RL through on
+  vantage-demo only (`refusals_novel.rl_variant_c`: rl_policy True, vantage-demo, vantage, demo, probe_only, not a
+  scope control); `rl_reward.time_mask` carries the row's account and rl_policy. (4) sr-v2 reads the vantage pairs of
+  `rl_update.ARMS["vantage"]` with counts only and never judges them while a vantage cohort names them or an account
+  serves C (`self_retrain.count_only_arms`). (5) `rl_reward.fill_check` / `rl_fill_gaps`: the section 6.2 fill check
+  counts distinct event keys and clusters its SE by event key; the Hajek gap estimator (feat/rl-v1-gap) must do the same.
 - **rl-v1 serving, slice A: the engine side** (H-112, TRACEABILITY R201, still partial; card
   prereg-2026-11-30-rl-v1.md sections 7, 7a, 7c, 9). Nothing trades from this: no account names an `rl_policy`
   variant (Phase B is its own config PR after Stage 0), rl_update publishes nothing until dp-v1 v0 serves, and
