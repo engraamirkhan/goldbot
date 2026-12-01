@@ -912,6 +912,62 @@ more: the watchdog timer is still off and no floor is set, so a rollback is allo
    Keep the engine stopped until `/health` shows `"terminal": "ok"`. Open a postmortem in `docs/incidents/` and
    tell the program director within 24 h what failed and the new date.
 
+#### dp-v1 artifacts: install, PRC, pin, rollback (brain)
+The deep-policy encoder `seq1-emb-v2` and its PCA are fitted on the Mac (`scripts/research/train_seq1_emb_v2.py
+--record`, output in `~/tmp/seq1-emb-v2/fold-<fold>/`) and are never committed (ADR 0048). The brain serves them with
+numpy only (ADR 0113 C2). `goldbot/ops/dp_artifacts.py` moves them; nothing runs as root, every brain step runs as the
+`goldbot` user through the `goldbot` wrapper, and the brain is reached only through the alias in
+`~/.ssh/goldbot.conf`. Installing never pins and never restarts anything. The brain must already run a release
+that contains `goldbot/ops/dp_artifacts.py`. `<sha>` below is the served encoder's sha256, which is the
+`encoder_sha256` in the fold's `pca.json` (`jq -r .encoder_sha256 ~/tmp/seq1-emb-v2/fold-v0/pca.json`).
+
+1. Install (on the Mac, in the repo). This builds the bundle and refuses a sha that is not in the fold's
+   `manifest.json` or has no PCA of its own. It streams each file to `state/inbox/dp-v1/<sha>/` on the brain, checks
+   every sha256 there and loads the pair, then places it in `models/dp-v1/<sha>/` and
+   `models/manifests/dp-v1-<sha>.json`. It is safe to run again: identical files are left alone, and a different file
+   at the same path refuses the whole step without writing anything.
+   ```bash
+   uv run python -m goldbot.ops.dp_artifacts install ~/tmp/seq1-emb-v2/fold-v0 --sha <sha>
+   ```
+2. PRC on the brain (aarch64 parity against the committed fixture and against the bundle's reference outputs, p50/p95
+   latency, RSS, load and restart time). It writes `models/dp-v1/<sha>/prc.json` and exits 1 when parity fails:
+   ```bash
+   ssh -F ~/.ssh/goldbot.conf goldbot-brain 'cd /opt/goldbot && sudo -n -u goldbot .venv/bin/python scripts/ops/dp_prc.py --models /opt/goldbot/models --sha <sha>'
+   ```
+   Put the `latency_ms` and `rss_mb` figures in the deploy note. The budget is p95 under 50 ms a decision and under
+   100 MB of RSS added to the engine.
+3. Pin. This is refused unless the sha is installed, its files are intact and its PRC passed on this machine with this
+   numpy:
+   ```bash
+   ssh -F ~/.ssh/goldbot.conf goldbot-brain goldbot dp_artifacts pin <sha>
+   ```
+   When the engine starts serving the pin is up to `goldbot/engine/dp_serve.py` and
+   `config/models/dp_v1_served.yaml`, which come from the serving lane and are documented with it. Never restart the
+   engine inside the deploy watcher's 90 s window.
+4. Check: `ssh -F ~/.ssh/goldbot.conf goldbot-brain goldbot dp_artifacts status`, and the health line `dp_serving`
+   reads `DP servable: encoder <sha12> ...`.
+
+**Rollback** puts the previous pin back. If there was none, it removes the pin, so DP is off and V4 serves.
+Artifacts are never deleted:
+```bash
+ssh -F ~/.ssh/goldbot.conf goldbot-brain goldbot dp_artifacts rollback
+```
+To switch DP off at once whatever the history: `ssh -F ~/.ssh/goldbot.conf goldbot-brain goldbot dp_artifacts unpin`.
+
+**When `dp_serving` warns** (DP is off and V4 serves; this is never a FAIL):
+
+| reason | recovery |
+| --- | --- |
+| `pin unreadable` | `goldbot dp_artifacts unpin`, then pin again (step 3) |
+| `pinned sha <x> missing` | install it again (step 1; idempotent) or `rollback` |
+| `bad artifact: ...` / `missing artifact` | a file was edited or lost: restore `models/dp-v1/<sha>/` from the backup (0.6) or `rollback`, then reinstall |
+| `parity unmeasured on this host` | run the PRC (step 2) |
+| `parity measured on numpy X, now Y` / `on <machine>` | a numpy upgrade or re-host changed the BLAS: run the PRC again (step 2) |
+| `parity failed` | `rollback`; do not pin again until the PRC passes. Open a `docs/incidents/` postmortem |
+
+The daily backup copies `models/` (dp-v1 included), and the restore drill checks every `models/dp-v1/*/bundle.json`
+file against its sha256.
+
 ### 0.6 Backups and restore (brain)
 The scheduler backs up the brain's state every day at 22:15 UTC with `restic`. The backup is encrypted on the
 brain and sent to **Oracle Object Storage** (free tier, 20 GB). It never goes to GitHub. Each backup holds:
