@@ -271,7 +271,8 @@ def test_the_ssh_call_is_batch_strict_by_alias_and_bytes_without_stderr(tmp_path
     argv, kw = spawn.calls[0], spawn.kw[0]
     assert argv[0] == "ssh" and argv[-1] == "goldbot-drift-icm-demo" and argv[-2] == "--"
     for opt in ("BatchMode=yes", "StrictHostKeyChecking=yes", "ClearAllForwardings=yes", "ForwardAgent=no",
-                "PermitLocalCommand=no", "ControlPath=none", "UpdateHostKeys=no"):
+                "PermitLocalCommand=no", "ControlPath=none", "UpdateHostKeys=no",
+                "ForkAfterAuthentication=no", "ProxyCommand=none"):   # security L1 on 34da6667
         assert opt in argv, opt
     assert "-F" in argv and str(tmp_path / "drift.conf") in argv
     assert kw.get("stderr") is subprocess.DEVNULL and kw.get("stdout") is subprocess.PIPE

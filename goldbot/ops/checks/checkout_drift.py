@@ -196,7 +196,10 @@ def drift_aliases(config: Path) -> list[str]:
 
 
 SSH_OPTIONS = ("BatchMode=yes", "StrictHostKeyChecking=yes", "ConnectTimeout=8", "ClearAllForwardings=yes",
-               "ForwardAgent=no", "PermitLocalCommand=no", "ControlPath=none", "UpdateHostKeys=no")   # security I1
+               "ForwardAgent=no", "PermitLocalCommand=no", "ControlPath=none", "UpdateHostKeys=no",   # security I1
+               # security L1 on 34da6667: no backgrounded ssh can hold the stdout pipe past the timer, and the boxes
+               # are reached directly (no ProxyCommand from drift.conf)
+               "ForkAfterAuthentication=no", "ProxyCommand=none")
 
 
 def fetch_report(alias: str, config: Path, spawn: Callable[..., Any] | None = None) -> bytes:
