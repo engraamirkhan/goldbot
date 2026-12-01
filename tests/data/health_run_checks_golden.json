@@ -18,7 +18,7 @@
   [
    "disk",
    "ok",
-   "50.0 GB free (50%) on the volume of data"
+   "50.0 GB free (50%) on the volume of <tmp>/data"
   ],
   [
    "supervisor",
@@ -465,7 +465,7 @@
   [
    "disk",
    "ok",
-   "50.0 GB free (50%) on the volume of data"
+   "50.0 GB free (50%) on the volume of <tmp>/data"
   ]
  ],
  "busy": [
