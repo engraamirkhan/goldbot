@@ -54,7 +54,7 @@ SCOPE_CONTROLS = frozenset({
     "RBC15", "RBC1H", "RBC4H",
     # prereg-amendment-2026-11-20-gd1-asia-learning.md: GD-1 A1's replay-only controls (they never reach `_send`)
     "GD1CD", "GD1CP",
-    # prereg-2026-11-30-rl-v1.md section 7 (R201): RBR15RL's learning control, replay-only (it never reaches `_send`)
+    # prereg-2026-11-30-rl-v1.md erratum E4 (R201): RBR15RL's learning control, replay-only (it never reaches `_send`)
     "RBRC15"})
 WARN_GRACE = pd.Timedelta(minutes=30)           # after the cut-off a missing row is expected: refused, not warned
 _warned: set[tuple[str, date]] = set()          # (account, day) whose har_unavailable was logged
