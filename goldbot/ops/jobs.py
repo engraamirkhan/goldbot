@@ -1793,7 +1793,9 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     timeout or a slow page has its remaining instruments skipped for this run. The account whose gold record is
     furthest behind is pulled first (`_most_behind_first`; vantage-demo 2026-11-30: listed last, it got 401 pages of
     the budget after a holiday backlog and fell behind 2), and each account gets at most the time left divided by the
-    accounts still to page (its `deadline`), so one that never finishes a day cannot starve the others."""
+    accounts still to page (its `deadline`), so one that never finishes a day cannot starve the others; a second pass
+    then gives the time left to the accounts the budget deferred, furthest behind first (a day needing more than one
+    share is still written in one run), bounded by the same job deadline and `market_quiet`."""
     import time
 
     from goldbot.data.ticks import market_quiet, record_ticks, weekend_quiet
@@ -1853,6 +1855,31 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                 timeouts = timeouts + 1 if res.get("page_timeout") else 0
         except Exception as exc:
             failed.append(f"{acc.account_id}: {type(exc).__name__}: {exc}")
+        finally:
+            if broker is not None and hasattr(broker, "shutdown"):
+                broker.shutdown()
+    # review N1 of eaca0513: a capped share can be shorter than one whole server day of the furthest-behind account,
+    # and a deferred day is discarded (data/ticks.py), so it would never catch up. Second pass: the run time the
+    # others left goes to the accounts whose gold pull was deferred by the budget (not a page timeout), furthest
+    # behind first, each up to the job deadline, while the market is still quiet
+    for acc in order:
+        first = out.get(acc.account_id) or {}
+        if "deferred" not in first or first.get("page_timeout"):
+            continue
+        if clock() >= deadline or not market_quiet(clock()):
+            break
+        broker = None
+        try:
+            broker = ctx.broker_for(acc)
+            if broker is None:
+                continue
+            res = record_ticks(broker, ctx.state_dir, acc.account_id, acc.symbol, acc.server_tz, cfg, clock=clock,
+                               sleep=ctx.sleep or time.sleep, deadline=deadline)
+            res["written"] = list(first.get("written", [])) + list(res.get("written", []))
+            res["second_pass"] = True
+            out[acc.account_id] = res
+        except Exception as exc:
+            failed.append(f"{acc.account_id} (second pass): {type(exc).__name__}: {exc}")
         finally:
             if broker is not None and hasattr(broker, "shutdown"):
                 broker.shutdown()
