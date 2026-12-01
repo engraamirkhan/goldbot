@@ -2277,6 +2277,14 @@ and never finished (`job:<name>` "never finished"). Start it again: the slot did
 Health `scheduler:lock` WARN: the scheduler could not take a job's lock (check `state/` ownership: `goldbot:goldbot`)
 and ran it unlocked; fix the ownership, restart the scheduler.
 
+### sr-v4 harm watch: one-off re-record
+
+- Run it only as the service user through systemd, never as root and never from a TTY: `sudo systemd-run --uid=goldbot --wait --collect --unit=goldbot-sr-v4-harm-rerecord -p WorkingDirectory=/opt/goldbot -p Environment="PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring" /opt/goldbot/.venv/bin/python -m goldbot.research.sr_v4_harm rerecord --account <A> --arm <ARM> --model <M> --day <D> --reason "<text>"`.
+- Readers (the watch, `load_state`, health `sr_v4_harm`) read the view `sr_v4_harm_days_current`. It hides a superseded day row and shows its re-record once. Nothing is updated or deleted.
+- Exit 0 means re-recorded (the unit journal holds the old and new rows). Exit 2 means refused and nothing was written: no reason given, root, not the owner of `state/aux.db`, the job lock held or not takeable, not the latest day, already re-recorded, a broken chain, fired or out of envelope, not ready, or v0 not loadable.
+- A rollback below the re-record's commit must not span a 00:20 UTC `sr_v4_harm` run: an older release reads the table, not the view, and enters the next day from the superseded state. Health `sr_v4_harm` WARNs on that forked chain, and FAILs on an audit row without its re-recorded row.
+- A restore from a snapshot taken before the re-record loses the supersede row. Recover the old and new rows from the unit journal (`journalctl -u goldbot-sr-v4-harm-rerecord`) and tell the quant reviewer; do not re-record from memory.
+
 ### Learning liveness, model influence and stop coverage (`learning:<name>`, `watch:<name>`, `model_influence`, `stop_coverage`)
 
 These checks judge learning by what it wrote, not by whether a job ran (plan 2026-11-25 S5). Each learner and
