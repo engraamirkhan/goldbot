@@ -1970,7 +1970,7 @@ Research job check 2026-10-16 (research director): not blocked, so it starts now
   the checkout. Acceptance: (1) read it as the service user (`file`, `head`, size, owner, mtime), never as root, and
   record what it is in this item without copying any secret or account id into the repo; (2) find the writer (grep
   the code and scripts for `<stdout>`, the journal for 2026-11-26) and fix it if it is ours; (3) remove the file as
-  the service user once (1) and (2) are recorded; (4) if a writer is found, add a test so the class does not recur.
+  the service user once (1) and (2) are recorded; (4) if a writer is found, add a test so the class does not recur. Also inspect and remove stale ad-hoc scripts left in the brain's /tmp by earlier sessions (e.g. arms_mi*.py from 2026-11-03); read as the service user first, never copy contents into the repo.
 - **291. Renew RBR15RL learning.until before 2027-01-15 (research director).** Value: RBR15RL's `learning.until` is 2027-01-15 (45-day cap from `since` 2026-12-01, arms.py `learning_refusal`); past it the learning refresh stops the arm `learning_expired`. Run policy, unhashed, 0 K (quant + research-director, RBR* renewal amendment 2026-12-01). Acceptance: a config change before 2027-01-08 moves `until` (and `since` if needed) within the 45-day rule, with `test_rbr_renewal_changes_only_end_utc`-style pinning that no hashed field changes.
 
 ## Needs the owner

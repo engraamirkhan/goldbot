@@ -14,4 +14,4 @@ status: proposed
   the checkout. Acceptance: (1) read it as the service user (`file`, `head`, size, owner, mtime), never as root, and
   record what it is in this item without copying any secret or account id into the repo; (2) find the writer (grep
   the code and scripts for `<stdout>`, the journal for 2026-11-26) and fix it if it is ours; (3) remove the file as
-  the service user once (1) and (2) are recorded; (4) if a writer is found, add a test so the class does not recur.
+  the service user once (1) and (2) are recorded; (4) if a writer is found, add a test so the class does not recur. Also inspect and remove stale ad-hoc scripts left in the brain's /tmp by earlier sessions (e.g. arms_mi*.py from 2026-11-03); read as the service user first, never copy contents into the repo.
