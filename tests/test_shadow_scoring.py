@@ -581,9 +581,13 @@ def test_the_engine_calls_the_scorer_only_from_candidate_after_the_record_and_ga
     send = next(fn for fn in ast.walk(ex) if isinstance(fn, ast.FunctionDef) and fn.name == "_send")
     places = [n.lineno for n in ast.walk(send) if isinstance(n, ast.Attribute) and n.attr == "_place"]
     assert places and line["gate"] < min(places)                       # the gate acts before the RiskGate path
+    # rl-v1 (R201 slice A, quant HIGH 1): rl_serve reads the base row's served sr-v4 model for cost(x) through the
+    # two read-only helpers only (`load_models`, `primary`), never the scorer or the gate
+    read_only = {"rl_serve.py": {"load_models", "primary"}}
     for path in sorted((ROOT / "goldbot").rglob("*.py")):
+        used = set(re.findall(r"\bshadow_scoring\.([A-Za-z_]+)\(", path.read_text()))
         if path.name not in ("exploration.py", "shadow_scoring.py", "runner.py") and \
-                re.search(r"\bshadow_scoring\.[A-Za-z_]+\(", path.read_text()):
+                used - read_only.get(path.name, set()):
             raise AssertionError(path)
 
 

@@ -17,11 +17,19 @@ scheduler's `rl_update` job; `update_and_publish(db, now)` uses the latest 21:00
   plug-in residual variance sigma2; cov = sigma2 x precision^-1.
 * Variant B (section 4): ES_a, "the mean of the worst 10 %" of f_a net - lambda_os f_a o "over the trailing 2,000
   resolved broker candidates"; with none, B publishes nothing (it would only skip on a non-finite score).
-* Shadow decisions (section 4, erratum E2): "Every account shadow-scores every variant". The engine writes only the
-  variant its account serves; this job writes, for every other variant, one decision per (event, variant): on the
-  lowest account id that does not serve it, unless any account already decided that event for the variant (deduped by
-  `event_key`). Each is drawn deterministically from the seed with the posterior served at the candidate's decision
-  (none yet: not written; stale or no vector: rl_gate:stale). `served` 0.
+* Shadow decisions (section 4, erratum E2; quant M4 on slice A): "Every account shadow-scores every variant", one row
+  per (event, variant), enforced by a unique index (aux migration 50). The engine writes its account's served variant
+  at the decision; `shadow_step` (the scheduler's rl_shadow, 21:05 UTC) fills every event with no row for a variant: a
+  variant no account serves at the first cutoff after the decision, on the lowest account id; a serving variant one
+  cutoff later (an event its engine never reached), on the serving account's candidate where it has one, gated
+  `rl_gate:not_reached`. Each is drawn deterministically from the seed with the posterior served at the candidate's
+  decision (none yet: not written; stale or no vector: rl_gate:stale), masked by the feasibility the engine logged on
+  the candidate (`rl_feasibility`, quant HIGH 2). `served` 0.
+* The daily chain (quant HIGH 3, M5): rl_shadow 21:05 -> rl_targets 21:10 -> rl_update 21:15, each waiting for the
+  previous step's mark (`mark`, `marked`; aux `rl_job_marks`). The fit reads the targets the targets step wrote for
+  this cutoff, label exited by it and decided at or after the variant's activation (its first published posterior on
+  the broker, `activation`); for an event the engine decided, the context's cost(x) is the one its decision logged
+  (`logged_costs`, quant HIGH 1).
 * Pre-serve check (section 7): "Finite parameters; deterministic artifact; the posterior's account id and sha match;
   parity of inputs on the last 500 vectors; p_TS take share on the last 4 weeks of candidates <= 0.30"; a posterior
   that fails is recorded with `preserve_ok` 0 and its parent stays served.
@@ -52,8 +60,10 @@ from goldbot.research.rl_log import (
     LAMBDA_OVERSHOOT,
     REPLAY_SIZES,
     REWARD_VERSION,
+    Feasibility,
     RlDecision,
     event_key,
+    read_feasibility,
     record_decision,
 )
 
@@ -73,6 +83,9 @@ CVAR_WINDOW = 2000                          # ... of the trailing 2,000 resolved
 CUTOFF_HOUR = 21                            # UPDATE: candidates resolved by 21:00 UTC
 PRESERVE_TAKE_MAX = 0.30                    # pre-serve: p_TS take share on the last 4 weeks <= 0.30
 PRESERVE_WINDOW = pd.Timedelta(weeks=4)
+NOT_REACHED = "rl_gate:not_reached"         # quant M4: the serving variant's row for an event the engine never decided
+SERVED_FILL_AFTER = pd.Timedelta(days=1)    # ... filled one cutoff after the event's decision close
+MARK_JOBS = ("shadow", "targets")           # quant HIGH 3 / M5: rl_shadow 21:05 -> rl_targets 21:10 -> rl_update 21:15
 
 
 class Context(FrozenRecord):
@@ -179,15 +192,60 @@ def _ts(ns: int) -> pd.Timestamp:
     return pd.Timestamp(int(ns), unit="ns", tz="UTC")
 
 
+# ------------------------------------------------------------------------------------------- the daily chain
+def mark(db: Database, job: str, broker: str, cutoff: pd.Timestamp, *, at: pd.Timestamp | None = None) -> None:
+    """Quant HIGH 3 / M5: record that `job` (shadow, targets) finished its step for (broker, cutoff); append-only."""
+    if job not in MARK_JOBS:
+        raise ValueError(f"unknown chain step {job!r}")
+    written = _ns(at) if at is not None else int(pd.Timestamp.now(tz="UTC").value)
+    with db.write() as conn:
+        conn.execute("INSERT OR IGNORE INTO rl_job_marks (job, broker, cutoff_ns, written_ns) VALUES (?, ?, ?, ?)",
+                     (job, broker, _ns(cutoff), written))
+
+
+def marked(db: Database, job: str, broker: str, cutoff: pd.Timestamp) -> int | None:
+    """When `job` finished its step for (broker, cutoff) (epoch ns), or None."""
+    with db.connection() as conn:
+        row = conn.execute("SELECT written_ns FROM rl_job_marks WHERE job = ? AND broker = ? AND cutoff_ns = ?",
+                           (job, broker, _ns(cutoff))).fetchone()
+    return None if row is None else int(row[0])
+
+
+def activation(db: Database, broker: str, variant: str) -> int | None:
+    """Quant HIGH 3: the variant's activation on the broker, its first published posterior (epoch ns), or None."""
+    with db.connection() as conn:
+        row = conn.execute("SELECT MIN(published_ns) FROM rl_posteriors WHERE broker = ? AND variant_id = ?",
+                           (broker, variant)).fetchone()
+    return None if row is None or row[0] is None else int(row[0])
+
+
+def logged_costs(db: Database, broker: str, event_keys: Sequence[str]) -> dict[str, float]:
+    """Quant HIGH 1: the cost(x) the engine's decision logged for each decided event (`rl_decisions.cost_r`)."""
+    keys = sorted(set(event_keys))
+    out: dict[str, float] = {}
+    with db.connection() as conn:
+        for i in range(0, len(keys), 500):
+            part = keys[i:i + 500]
+            for k, c in conn.execute(f"SELECT event_key, cost_r FROM rl_decisions WHERE broker = ? AND cost_r IS NOT "
+                                     f"NULL AND event_key IN ({', '.join('?' * len(part))}) ORDER BY served DESC, "
+                                     "decided_ns", (broker, *part)):
+                out.setdefault(str(k), float(c))
+    return out
+
+
 # ------------------------------------------------------------------------------------------- reads
-def _targets(db: Database, broker: str, variant: str, cutoff_ns: int) -> pd.DataFrame:
-    """The variant's replay targets on `broker` resolved by the cutoff (written and label exited by then)."""
+def _targets(db: Database, broker: str, variant: str, cutoff_ns: int, *, written_by_ns: int | None = None,
+             activation_ns: int | None = None) -> pd.DataFrame:
+    """The variant's replay targets on `broker` resolved by the cutoff: label exited by it, written by it (or, in the
+    daily chain, by the targets step of this cutoff, `written_by_ns`), and decided at or after the variant's
+    activation on the broker (quant HIGH 3)."""
     with db.connection() as conn:
         return pd.read_sql_query(
             "SELECT candidate_id, event_key, size_f, target, net_r, overshoot_r, decision_ns FROM policy_replay_targets "
             "WHERE broker = ? AND reward_version = ? AND variant_id = ? AND written_ns <= ? AND label_exit_ns <= ? "
-            "ORDER BY decision_ns, candidate_id, size_f", conn,
-            params=(broker, REWARD_VERSION, variant, cutoff_ns, cutoff_ns))
+            "AND decision_ns >= ? ORDER BY decision_ns, candidate_id, size_f", conn,
+            params=(broker, REWARD_VERSION, variant, cutoff_ns if written_by_ns is None else written_by_ns, cutoff_ns,
+                    -1 if activation_ns is None else activation_ns))
 
 
 def _candidates(db: Database, broker: str, accounts: Sequence[str], lo_ns: int, hi_ns: int) -> list[dict[str, Any]]:
@@ -196,11 +254,12 @@ def _candidates(db: Database, broker: str, accounts: Sequence[str], lo_ns: int, 
         return []
     with db.connection() as conn:
         rows = conn.execute(
-            "SELECT candidate_id, account_id, arm_id, side, decision_ns FROM exploration_obs WHERE broker = ? AND "
-            f"account_id IN ({', '.join('?' * len(accounts))}) AND decision_ns > ? AND decision_ns <= ? "
-            "ORDER BY account_id, decision_ns, candidate_id", (broker, *accounts, lo_ns, hi_ns)).fetchall()
-    return [{"candidate_id": str(c), "account_id": str(a), "arm_id": str(m), "side": int(s), "decision_ns": int(d)}
-            for c, a, m, s, d in rows]
+            "SELECT candidate_id, account_id, arm_id, side, decision_ns, stop_dist FROM exploration_obs WHERE "
+            f"broker = ? AND account_id IN ({', '.join('?' * len(accounts))}) AND decision_ns > ? AND "
+            "decision_ns <= ? ORDER BY account_id, decision_ns, candidate_id", (broker, *accounts, lo_ns, hi_ns)
+        ).fetchall()
+    return [{"candidate_id": str(c), "account_id": str(a), "arm_id": str(m), "side": int(s), "decision_ns": int(d),
+             "stop_dist": None if sd is None else float(sd)} for c, a, m, s, d, sd in rows]
 
 
 def _decided_events(db: Database, broker: str, variant: str) -> set[str]:
@@ -287,16 +346,24 @@ def fit(*, broker: str, variant: P.Variant, account_id: str, cutoff: pd.Timestam
 # ------------------------------------------------------------------------------------------- shadow decisions
 def _shadow(db: Database, *, broker: str, variant: P.Variant, accounts: Sequence[AccountLike], cutoff_ns: int,
             inputs: RlInputs) -> int:
-    """Write the variant's shadow decisions on `broker` (module docstring); returns the rows written."""
-    others = sorted(a.account_id for a in accounts if a.rl_policy is None or a.rl_policy.variant != variant)
-    rows = _candidates(db, broker, others, -1, cutoff_ns)
-    rows = [r for r in rows if r["arm_id"] in ARMS[broker]]
+    """Write the variant's rows on `broker` for every event that has none (module docstring; quant M4: one row per
+    (event, variant), the serving variant's included): for a variant no account here serves, its shadow-sampled
+    decision on the lowest account's candidate; for the serving variant, an event its engine never decided, one cutoff
+    after the decision close, on the serving account: served 0, `rl_gate:not_reached`, p_TS from the posterior served
+    at the decision. The candidate's logged feasibility masks every take when infeasible (quant HIGH 2). Returns the
+    rows written."""
+    serving = sorted(a.account_id for a in accounts if a.rl_policy is not None and a.rl_policy.variant == variant)
+    ids = sorted(a.account_id for a in accounts)
+    rows = [r for r in _candidates(db, broker, ids, -1, cutoff_ns) if r["arm_id"] in ARMS[broker]]
     if not rows:
         return 0
     done = _decided_events(db, broker, variant)
-    ctx = inputs.contexts(db, broker, [r["candidate_id"] for r in rows])
+    feas = read_feasibility(db, ids)
+    order = sorted(rows, key=lambda r: (r["account_id"] not in serving, r["account_id"], r["decision_ns"]))
+    pending = [r for r in order if not serving or r["decision_ns"] <= cutoff_ns - int(SERVED_FILL_AFTER.value)]
+    ctx = inputs.contexts(db, broker, [r["candidate_id"] for r in pending])
     written = 0
-    for r in rows:                                   # lowest account first: the first row of an event wins
+    for r in pending:                                # serving account first, then the lowest account id
         at = _ts(r["decision_ns"])
         ek = event_key(broker, r["arm_id"], at, r["side"])
         if ek in done:
@@ -313,19 +380,31 @@ def _shadow(db: Database, *, broker: str, variant: P.Variant, accounts: Sequence
         c = ctx.get(r["candidate_id"])
         x = None if post is None or c is None else _x(post.columns, r["arm_id"], r["side"], c.pcs)
         u = P.explore_u(r["candidate_id"], variant)
+        logged_f = feas.get(r["candidate_id"])          # none logged (an older row): not masked here, d_cap None;
+        f = logged_f or Feasibility()                   # rl_reward.mask_of then reads the block reason (quant R2)
         base: dict[str, Any] = dict(candidate_id=r["candidate_id"], variant_id=variant, account_id=acct,
                                     broker=broker, arm_id=f"{r['arm_id']}RL", base_arm_id=r["arm_id"],
                                     side=r["side"], decision_close_utc=at, served=False, decided_utc=at,
-                                    epsilon=P.EPSILON[variant], explore_u=u)
+                                    epsilon=P.EPSILON[variant], explore_u=u, d_cap=f.d_cap, min_lot=f.min_lot,
+                                    lot_cap=f.lot_cap)
         if post is None or c is None or x is None:
             d = RlDecision(**base, action="skip", f_a=0.0, explore=False, p_ts_skip=1.0, p_ts_f025=0.0,
                            p_ts_f050=0.0, p_ts_f100=0.0, mu=1.0, gate="rl_gate:stale",
                            posterior_sha="none" if post is None else post.sha)
         else:
-            o = P.thompson(post, x, c.cost_r, inputs.gap(broker, r["arm_id"]), variant, r["candidate_id"])
-            d = RlDecision(**base, action=o.action, f_a=o.f_a, explore=o.explore, p_ts_skip=o.p_ts[0],
-                           p_ts_f025=o.p_ts[1], p_ts_f050=o.p_ts[2], p_ts_f100=o.p_ts[3], mu=o.mu, gate=o.gate,
-                           posterior_sha=o.posterior_sha)
+            stop = float(r.get("stop_dist") or 0.0)
+            masked = REPLAY_SIZES if logged_f is not None and logged_f.infeasible(stop) is not None else ()
+            o = P.thompson(post, x, c.cost_r, inputs.gap(broker, r["arm_id"]), variant, r["candidate_id"],
+                           masked=masked)
+            gate = NOT_REACHED if serving and o.gate is None else o.gate
+            if gate is not None:
+                d = RlDecision(**base, action="skip", f_a=0.0, explore=False, p_ts_skip=o.p_ts[0],
+                               p_ts_f025=o.p_ts[1], p_ts_f050=o.p_ts[2], p_ts_f100=o.p_ts[3], mu=1.0, gate=gate,
+                               posterior_sha=o.posterior_sha)
+            else:
+                d = RlDecision(**base, action=o.action, f_a=o.f_a, explore=o.explore, p_ts_skip=o.p_ts[0],
+                               p_ts_f025=o.p_ts[1], p_ts_f050=o.p_ts[2], p_ts_f100=o.p_ts[3], mu=o.mu, gate=None,
+                               posterior_sha=o.posterior_sha)
         written += int(record_decision(db, d))
         done.add(ek)
     return written
@@ -373,10 +452,36 @@ def preserve_problems(post: P.Posterior, again: P.Posterior | None, *, account_i
 
 
 # ------------------------------------------------------------------------------------------- the job
+def shadow_step(db: Database, now: pd.Timestamp, *, accounts: Sequence[AccountLike] | None = None,
+                inputs: RlInputs | None = None) -> dict[str, Any]:
+    """The scheduler's rl_shadow step (21:05 UTC; quant M5): every eligible broker's rows for every variant
+    (`_shadow`), then its `shadow` mark for the cutoff, which rl_targets waits for. Returns the rows written."""
+    if accounts is None:
+        from goldbot.ops.accounts import load_accounts
+        accounts = list(load_accounts(logins=False).values())
+    src: RlInputs = inputs if inputs is not None else DpV1Unserved()
+    cutoff = cutoff_of(now)
+    ok = [a for a in accounts if eligible(a)]
+    out: dict[str, Any] = {"cutoff": cutoff.isoformat(), "shadow": 0, "marked": []}
+    for broker in sorted({a.broker for a in ok}):
+        if broker not in ARMS:
+            continue
+        mine = sorted((a for a in ok if a.broker == broker), key=lambda a: a.account_id)
+        for v in VARIANTS:
+            out["shadow"] += _shadow(db, broker=broker, variant=v, accounts=mine, cutoff_ns=_ns(cutoff), inputs=src)
+        mark(db, "shadow", broker, cutoff, at=now)
+        out["marked"].append(broker)
+    return out
+
+
 def update_and_publish(db: Database, now: pd.Timestamp, *, accounts: Sequence[AccountLike] | None = None,
-                       inputs: RlInputs | None = None) -> dict[str, Any]:
-    """The daily rl-v1 update at `now` (module docstring): shadow decisions, then per eligible account and variant one
-    posterior on the targets resolved by the cutoff, published once per cutoff. Returns counts and per-row checks."""
+                       inputs: RlInputs | None = None, shadow: bool = True,
+                       require_targets: bool = False) -> dict[str, Any]:
+    """The daily rl-v1 update at `now` (module docstring): shadow decisions (unless `shadow` is False: the daily chain
+    runs them in rl_shadow), then per eligible account and variant one posterior on the targets resolved by the
+    cutoff and decided at or after the variant's activation, published once per cutoff. With `require_targets` (the
+    scheduler's chain, quant M5) a broker is fitted only once rl_targets marked this cutoff, and the targets that step
+    wrote after 21:00 are read. Returns counts and per-row checks."""
     if accounts is None:
         from goldbot.ops.accounts import load_accounts
         accounts = list(load_accounts(logins=False).values())
@@ -402,12 +507,26 @@ def update_and_publish(db: Database, now: pd.Timestamp, *, accounts: Sequence[Ac
         if not set(slopes) <= set(SLOPES):
             raise ValueError(f"{broker}: slopes {slopes} are not a subset of {SLOPES}")
         columns = (*(f"arm:{a}" for a in ARMS[broker]), *(s for s in SLOPES if s in slopes))
-        for v in VARIANTS:
-            out["shadow"] += _shadow(db, broker=broker, variant=v, accounts=mine, cutoff_ns=cutoff_ns, inputs=src)
+        written_by: int | None = None
+        if require_targets:
+            written_by = marked(db, "targets", broker, cutoff)
+            if written_by is None:
+                out["not_started"].append(f"{broker}:targets_pending")
+                log.info("rl update: %s waits for rl_targets of %s", broker, cutoff.isoformat())
+                continue
+        if shadow:
+            for v in VARIANTS:
+                out["shadow"] += _shadow(db, broker=broker, variant=v, accounts=mine, cutoff_ns=cutoff_ns,
+                                         inputs=src)
         parity = src.parity_ok(broker)
         for v in VARIANTS:
-            targets = _targets(db, broker, v, cutoff_ns)
-            ctx = src.contexts(db, broker, sorted(set(targets["candidate_id"].astype(str))))
+            targets = _targets(db, broker, v, cutoff_ns, written_by_ns=written_by,
+                               activation_ns=activation(db, broker, v))
+            ctx = dict(src.contexts(db, broker, sorted(set(targets["candidate_id"].astype(str)))))
+            logged = logged_costs(db, broker, list(targets["event_key"].astype(str)))
+            for cid, ek in zip(targets["candidate_id"].astype(str), targets["event_key"].astype(str), strict=True):
+                if cid in ctx and ek in logged:      # quant HIGH 1: the cost the engine's decision read
+                    ctx[cid] = ctx[cid].model_copy(update={"cost_r": logged[ek]})
             for acc in mine:
                 with db.connection() as conn:
                     if conn.execute("SELECT 1 FROM rl_posteriors WHERE account_id = ? AND variant_id = ? AND "

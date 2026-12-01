@@ -84,6 +84,9 @@ class RlDecision(FrozenRecord):
     d_cap: float | None = Field(None, ge=0, allow_inf_nan=False)
     min_lot: float | None = Field(None, gt=0, allow_inf_nan=False)
     lot_cap: float | None = Field(None, gt=0, allow_inf_nan=False)
+    # quant HIGH 1 (slice A review): the decision-time cost(x) in R at f 1 the engine read (`sr_v4.live_cost_x` on the
+    # sr-v4 gate's inputs), reused by the update's contexts for decided events; None on a shadow row (aux migration 50)
+    cost_r: float | None = Field(None, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def _skip_is_f0(self) -> RlDecision:
@@ -109,7 +112,7 @@ class RlDecision(FrozenRecord):
 _DECISION_COLS = ("candidate_id", "variant_id", "event_key", "account_id", "broker", "arm_id", "base_arm_id", "side",
                   "decision_close_ns", "action", "f_a", "served", "explore", "mu", "d_cap", "min_lot", "lot_cap",
                   "p_ts_skip", "p_ts_f025", "p_ts_f050", "p_ts_f100", "epsilon", "explore_u", "posterior_sha", "gate",
-                  "decided_ns", "written_ns")
+                  "decided_ns", "written_ns", "cost_r")
 
 
 def record_decision(db: Database, d: RlDecision) -> bool:
@@ -119,7 +122,45 @@ def record_decision(db: Database, d: RlDecision) -> bool:
             d.account_id, d.broker, d.arm_id, d.base_arm_id, int(d.side), int(d.decision_close_utc.value), d.action,
             float(d.f_a), int(d.served), int(d.explore), float(d.mu), d.d_cap, d.min_lot, d.lot_cap,
             d.p_ts_skip, d.p_ts_f025, d.p_ts_f050, d.p_ts_f100, d.epsilon, d.explore_u, d.posterior_sha, d.gate,
-            int(d.decided_utc.value), now_ns())
+            int(d.decided_utc.value), now_ns(), d.cost_r)
     with db.write() as conn:
         return conn.execute(f"INSERT OR IGNORE INTO rl_decisions ({', '.join(_DECISION_COLS)}) "
                             f"VALUES ({', '.join('?' * len(_DECISION_COLS))})", vals).rowcount == 1
+
+
+class Feasibility(FrozenRecord):
+    """Card T1 / quant HIGH 2: a candidate's deterministic feasibility as the engine saw it at the decision: d_cap
+    (`RiskGate.max_stop_distance` of the minimum-lot intent: the minimum-lot stop cap within the arm's per-trade
+    cap, USD/oz), the instrument's minimum lot and the section 7c lot. None: not known (nothing is feasible then)."""
+    d_cap: float | None = Field(None, ge=0, allow_inf_nan=False)
+    min_lot: float | None = Field(None, gt=0, allow_inf_nan=False)
+    lot_cap: float | None = Field(None, gt=0, allow_inf_nan=False)
+
+    def infeasible(self, stop_dist: float) -> str | None:
+        """Why no take of a candidate with this stop could be sent (a mask: rl_stop_above_cap, lot_cap_7c), or None."""
+        if self.min_lot is None or (self.lot_cap is not None and self.min_lot > self.lot_cap + 1e-9):
+            return "lot_cap_7c"
+        if self.d_cap is None or not stop_dist <= self.d_cap + 1e-9:
+            return "rl_stop_above_cap"
+        return None
+
+
+def record_feasibility(db: Database, *, candidate_id: str, account_id: str, broker: str, base_arm: str,
+                       decision_close: pd.Timestamp, side: int, f: Feasibility) -> bool:
+    """Append one candidate's feasibility (aux migration 50 `rl_feasibility`); the first record stands."""
+    with db.write() as conn:
+        return conn.execute(
+            "INSERT OR IGNORE INTO rl_feasibility (candidate_id, event_key, account_id, broker, d_cap, min_lot, "
+            "lot_cap, written_ns) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (candidate_id, event_key(broker, base_arm, decision_close, side), account_id, broker, f.d_cap, f.min_lot,
+             f.lot_cap, now_ns())).rowcount == 1
+
+
+def read_feasibility(db: Database, accounts: Sequence[str]) -> dict[str, Feasibility]:
+    """Candidate id -> its logged feasibility, for the candidates of `accounts`."""
+    if not accounts:
+        return {}
+    with db.connection() as conn:
+        rows = conn.execute(f"SELECT candidate_id, d_cap, min_lot, lot_cap FROM rl_feasibility WHERE account_id IN "
+                            f"({', '.join('?' * len(accounts))})", tuple(accounts)).fetchall()
+    return {str(c): Feasibility(d_cap=d, min_lot=m, lot_cap=lc) for c, d, m, lc in rows}

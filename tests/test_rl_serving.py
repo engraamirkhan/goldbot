@@ -24,7 +24,7 @@ from goldbot.research import arms
 from goldbot.research import rl_posterior as P
 from goldbot.risk.gate import Intent, RiskGate, RiskLimits
 from tests import test_exploration_demo_limits as tl
-from tests.test_dp_serving_guarantees import _dp_engine, _gate, _intent, _learn, _refused, _state
+from tests.test_dp_serving_guarantees import _dp_engine, _intent, _learn, _refused, _state
 from tests.test_exploration_demo_limits import (
     _rules as _rules,  # noqa: F401  (autouse: the test rules, £1 at a stop)
 )
@@ -47,8 +47,12 @@ def _registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _no_explore(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The Thompson action, not an explore draw, unless a test says otherwise."""
+    """The Thompson action, not an explore draw, unless a test says otherwise; cost(x) read (its own tests are
+    tests/test_rl_serving_review.py's)."""
     monkeypatch.setattr(P, "explore_u", lambda cid, variant: 0.99)
+    if hasattr(rl_serve, "CostRead"):
+        monkeypatch.setattr(rl_serve, "live_cost", lambda *a, **k: rl_serve.CostRead(
+            cost_r=0.05, model_version="sr-v4-test", base_columns=()))
 
 
 # ---------------------------------------------------------------------------------------------- fixtures
@@ -58,16 +62,17 @@ def _rl(base: str = BASE, arm_id: str = RL) -> Arm:
 
 
 def _post(*, take: bool = True, account: str = "icm-probe", variant: P.Variant = "A",
-          broker: str = "icm") -> P.Posterior:
+          broker: str = "icm", arm: str = "L1") -> P.Posterior:
     """A degenerate posterior (zero covariance: every draw is its mean): take at f 1 (`take`) or skip everything."""
     m = 5.0 if take else -5.0
-    d = len(COLUMNS)
+    columns = (f"arm:{arm}", *COLUMNS[1:])
+    d = len(columns)
     zero = tuple(tuple(0.0 for _ in range(d)) for _ in range(d))
     acts = tuple(P.ActionPosterior(f=f, mean=(m * f, *(0.0,) * (d - 1)), cov=zero, sigma2=1.0,
                                    es=-1.0 if variant == "B" else None, n_rows=10, prior_rows=5.0)
                  for f in (0.25, 0.5, 1.0))
     return P.Posterior(account_id=account, broker=broker, variant_id=variant, as_of_utc=CLOSE - pd.Timedelta(hours=2),
-                       columns=COLUMNS, actions=acts)
+                       columns=columns, actions=acts)
 
 
 class _Pcs:
@@ -203,12 +208,13 @@ def test_rl_kill_falls_back_and_shadow_continues(tmp_path):
 
 
 def test_rl_kill_rules_kr1_and_kr2():
-    """KR2 at -40 R exactly, not at -39 R; KR1 (rows clipped at +-10 R, so a -1 R row is a small bet) trips on a long
-    steady loss and never on a fair coin of +-1 R or on a few losers (section 9: KR2 binds first at these rates)."""
-    assert rl_serve.kill_rule([-1.0] * 40) == ("KR2", rl_serve.kill_rule([-1.0] * 40)[1])     # type: ignore[index]
+    """KR2 at -40 R exactly, not at -39 R; KR1 trips on a long steady loss and never on a fair coin of +-1 R or on a
+    few losers (section 9: KR2 binds first at these rates)."""
+    rule = rl_serve.kill_rule([-1.0] * 40)
+    assert rule is not None and rule[0] == "KR2" and "-40.000 R" in rule[1]
     assert rl_serve.kill_rule([-1.0] * 39) is None
     assert rl_serve.kr1_trips([-1.0] * 70) and not rl_serve.kr1_trips([-1.0] * 39)
-    assert rl_serve.kill_rule([-2.0] * 15 + [1.0] * 0) is None and rl_serve.kr1_trips([-5.0] * 15)
+    assert rl_serve.kill_rule([-5.0] * 7) is None and rl_serve.kr1_trips([-5.0] * 15)
     assert not rl_serve.kr1_trips([1.0, -1.0] * 200)
     assert not rl_serve.kr1_trips([-1.0] * 3)
 
@@ -463,7 +469,8 @@ def test_rl_skip_is_the_policy_own_skip_with_its_propensity(tmp_path):
 
 def test_rl_a_candidate_is_decided_once(tmp_path):
     """R6: a decision row is never rewritten: a second decision on the candidate (a restart) is refused."""
-    eng, _ = _engine(tmp_path, [_rl()], post=_post())
+    eng, pb = _engine(tmp_path, [_rl()], post=_post())
+    _at(eng, pb, CLOSE)                                  # a quote: the decision's feasibility reads it
     ex = eng.exploration
     assert ex is not None
     pid = exploration.pending_id(eng, ex.arms[RL], _pending())
@@ -542,41 +549,6 @@ def test_rl_order_has_sltp_and_persisted_client_id(tmp_path):
     assert req.sl == pytest.approx(tick.ask - 5.0, abs=0.01) and req.tp == pytest.approx(tick.ask + 10.0, abs=0.01)
 
 
-def test_rl_failure_never_blocks_exits(tmp_path, monkeypatch):
-    """R12: with every rl-v1 input broken (no PCs, the latch unreadable, the decision raising), an open RL position
-    still closes at its stop: exits never call rl-v1."""
-    eng, pb = _engine(tmp_path, [_rl()], post=_post())
-    tick = _at(eng, pb, CLOSE)
-    exploration.on_pass(eng, tick)
-    assert len(_rl_sent(eng)) == 1 and eng.open
-    assert eng.exploration is not None
-    eng.exploration.dp_serve = None
-    monkeypatch.setattr(P, "kill_state", lambda *a: "unread")
-
-    def boom(*a: Any, **k: Any) -> Any:
-        raise AssertionError("an exit path called rl-v1")
-
-    monkeypatch.setattr(rl_serve, "decide", boom)
-    [pos] = [t for t in eng.open.values() if t.agent_id == exploration.PREFIX + RL]
-    through = tick.model_copy(update={"ts_utc": tick.ts_utc + pd.Timedelta(minutes=1), "bid": tick.bid - 8.0,
-                                      "ask": tick.ask - 8.0})
-    pb.on_tick(through)
-    eng.on_tick(through)
-    assert not any(t.agent_id == exploration.PREFIX + RL for t in eng.open.values()), pos
-    exploration.exits(eng, through.ts_utc)
-
-
-def test_size_scale_clamps_and_demo_only_rl(tmp_path):
-    """R3: f rides `size_scale` (never the multiplier), clamped to [0.25, 1], applied min(target, target x f) at the
-    gate, never above the unscaled lots; off demo the RL Intent is refused, never sent with the scale ignored."""
-    gate = _gate()
-    for f, lots in ((0.25, 0.25), (0.5, 0.5), (1.0, 1.0), (1.5, 1.0)):
-        d = gate.check(_intent(tmp_path, deep_policy=True, size_scale=f), _state(), NOW)
-        assert d.allowed and d.lots == pytest.approx(lots), (f, d.reasons)
-    d = gate.check(_intent(tmp_path, deep_policy=True, size_scale=0.5, terminal_trade_mode="real"), _state(), NOW)
-    assert not d.allowed and "deep_policy_not_demo" in d.reasons
-
-
 # ---------------------------------------------------------------------------------------------- precedence, movers
 def test_rl_is_rank_2_with_no_stop_mover_and_never_pyramids():
     rl, base = _rl(), _learn(BASE)
@@ -588,21 +560,6 @@ def test_rl_is_rank_2_with_no_stop_mover_and_never_pyramids():
         exit_policy.assert_single_mover([rl.model_construct(**{**dict(rl), "adds": 1})])
     from goldbot.engine import shadow_scoring
     assert not shadow_scoring.arm_gateable(rl)
-
-
-def test_rl_feature_cap_is_asserted_at_serve_time(tmp_path, monkeypatch):
-    """Section 3: rl-v1's inputs + the base row's sr-v4 columns are within 40; `check_feature_cap` runs per decision."""
-    from goldbot.research import model
-    seen: list[int] = []
-    real = model.check_feature_cap
-    def spy(names: list[str]) -> None:
-        seen.append(len(names))
-        real(names)
-
-    monkeypatch.setattr(model, "check_feature_cap", spy)
-    eng, pb = _engine(tmp_path, [_rl()], post=_post())
-    exploration.on_pass(eng, _at(eng, pb, CLOSE))
-    assert seen == [7 + rl_serve.BASE_SR_V4_MAX] and seen[0] <= 40
 
 
 # ---------------------------------------------------------------------------------------------- owner text, classes
@@ -640,18 +597,21 @@ def test_no_account_serves_rl_yet_and_rbr15rl_is_rbr15_body_on_icm_probe():
 
 
 # ---------------------------------------------------------------------------------------------- rl_targets
-def test_rl_targets_runs_after_rl_update_and_settles_only_to_the_cutoff(tmp_path, monkeypatch):
-    """Slice B risks 1-2: the replay-target job is scheduled after rl_update and passes the last 21:00 UTC cutoff as
-    `now`, so no day the cutoff had not settled gets a target; only eligible accounts' brokers, every variant."""
+def test_rl_targets_runs_in_the_daily_chain_and_settles_only_to_the_cutoff(tmp_path, monkeypatch):
+    """Slice B risks 1-2, quant HIGH 3 / M5: rl_shadow 21:05 -> rl_targets 21:10 -> rl_update 21:15; the target job
+    passes the last 21:00 UTC cutoff as `now` (no day the cutoff had not settled gets a target) and the variant's
+    activation as `decided_from`; only eligible accounts' brokers, every activated variant."""
     from goldbot.config import load_settings
     from goldbot.ops import rl_targets
     from goldbot.research import rl_reward
+    from goldbot.research import rl_update as U
     sch = load_settings().scheduler
-    assert sch.rl_targets.kind == "daily" == sch.rl_update.kind
-    assert pd.Timedelta(sch.rl_targets.at + ":00") > pd.Timedelta(sch.rl_update.at + ":00")
-    calls: list[tuple[str, str, pd.Timestamp]] = []
-    def score(db: Any, *, broker: str, variant_id: str, now: pd.Timestamp, arms: Any) -> int:
-        calls.append((broker, variant_id, now))
+    times = [pd.Timedelta(x.at + ":00") for x in (sch.rl_shadow, sch.rl_targets, sch.rl_update)]
+    assert times == sorted(times) and len(set(times)) == 3
+    calls: list[tuple[str, str, pd.Timestamp, pd.Timestamp]] = []
+
+    def score(db: Any, *, broker: str, variant_id: str, now: pd.Timestamp, arms: Any, decided_from: Any) -> int:
+        calls.append((broker, variant_id, now, decided_from))
         return 0
 
     monkeypatch.setattr(rl_reward, "score_replay", score)
@@ -659,18 +619,18 @@ def test_rl_targets_runs_after_rl_update_and_settles_only_to_the_cutoff(tmp_path
                                 magic_base=1, enabled=True, mode="demo")
     accs = [acc_mod.Account(account_id="icm-probe", broker="icm", **base).model_copy(update={"probe_only": True}),
             acc_mod.Account(account_id="icm-live", broker="icm2", **{**base, "mode": "live"})]
-    out = rl_targets.run(exploration.ledger_db(str(tmp_path)), pd.Timestamp("2026-12-02 21:45", tz="UTC"),
-                         accounts=accs)
+    db = exploration.ledger_db(str(tmp_path))
+    act = pd.Timestamp("2026-11-20 21:15", tz="UTC")
+    for v in ("A", "B", "C"):
+        P.publish(db, _post(variant=v), preserve_ok=True, parent_sha=None, now=act)
+    for cutoff in (pd.Timestamp("2026-12-02 21:00", tz="UTC"), pd.Timestamp("2026-12-01 21:00", tz="UTC")):
+        U.mark(db, "shadow", "icm", cutoff)
+    out = rl_targets.run(db, pd.Timestamp("2026-12-02 21:10", tz="UTC"), accounts=accs)
     cutoff = pd.Timestamp("2026-12-02 21:00", tz="UTC")
-    assert calls == [("icm", v, cutoff) for v in ("A", "B", "C")] and out["cutoff"] == cutoff.isoformat()
+    assert calls == [("icm", v, cutoff, act) for v in ("A", "B", "C")] and out["cutoff"] == cutoff.isoformat()
     calls.clear()
-    rl_targets.run(exploration.ledger_db(str(tmp_path)), pd.Timestamp("2026-12-02 20:59", tz="UTC"), accounts=accs)
+    rl_targets.run(db, pd.Timestamp("2026-12-02 20:59", tz="UTC"), accounts=accs)
     assert {c[2] for c in calls} == {pd.Timestamp("2026-12-01 21:00", tz="UTC")}
-
-
-def test_rl_targets_job_is_registered():
-    from goldbot.ops import jobs
-    assert jobs.JOBS["rl_targets"] is jobs.rl_targets
 
 
 # ---------------------------------------------------------------------------------------------- load refusals

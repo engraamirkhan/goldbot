@@ -729,11 +729,13 @@ def day_settled(start: pd.Timestamp, now: pd.Timestamp,
 
 def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestamp,
                  penalties: Penalties | None = None, arms: Collection[str] | None = None,
-                 arm_facts: Mapping[str, ArmFacts] | None = None, clocks: Mapping[str, str] | None = None) -> int:
+                 arm_facts: Mapping[str, ArmFacts] | None = None, clocks: Mapping[str, str] | None = None,
+                 decided_from: pd.Timestamp | None = None) -> int:
     """Append the replay targets of `variant_id` on `broker` (module docstring): one per event of its arms (`arms`,
     every arm when None) and size, once the event's UTC risk day has settled; returns the rows written. An (event,
     size) already written for this version and variant is left as it stands. Refuses a missing variant: a target's
-    drawdown is the variant's own."""
+    drawdown is the variant's own. `decided_from` (quant HIGH 3 on slice A): only events decided at or after it (the
+    variant's activation on the broker) get a target; a target is permanent, so none is written before activation."""
     if not variant_id:
         raise ValueError("score_replay needs the variant whose path the drawdown is measured on")
     pen = penalties or Penalties()
@@ -748,6 +750,8 @@ def score_replay(db: Database, *, broker: str, variant_id: str, now: pd.Timestam
         if k not in chosen or (str(cand["account_id"]) == serving and str(chosen[k]["account_id"]) != serving):
             chosen[k] = cand
     resolved = {k: o for k, o in chosen.items() if pd.notna(o["label_sim_r"]) and pd.notna(o["label_exit_utc"])}
+    if decided_from is not None:
+        resolved = {k: o for k, o in resolved.items() if pd.Timestamp(o["decision_utc"]) >= pd.Timestamp(decided_from)}
     legs = _replay_legs(db, [str(o["candidate_id"]) for o in resolved.values()])
     with db.connection() as conn:
         done = {(str(r[0]), float(r[1])) for r in conn.execute(

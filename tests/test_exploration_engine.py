@@ -941,7 +941,8 @@ def test_the_two_hosts_ship_the_adr_0043_budget_with_exploration_on():
     # LB/LBC; I0-<key>; £30 the red-box week's arms (prereg-amendment-2026-11-15-redbox-week.md: the intraday ceiling)
     # ADR 0095: RBR15, a cohort arm, at the cohort's GBP 15 per-arm cap
     assert {a.max_loss for a in probe.arms.values() if a.style == "intraday"} == {8.0, 15.0, 17.0, 30.0}
-    assert {a.max_loss for a in demo.arms.values() if a.style == "intraday"} == {17.0, 30.0}   # £30: wave-1 1h arms
+    # £30: wave-1 1h arms; £15: RBR15RL, the rl-v1 row (RBR15's per-trade cap; M3 amended 2026-12-01, sole sender)
+    assert {a.max_loss for a in demo.arms.values() if a.style == "intraday"} == {15.0, 17.0, 30.0}
     assert {a.max_loss for a in demo.arms.values() if a.style == "swing"} == {40.0}
 
 

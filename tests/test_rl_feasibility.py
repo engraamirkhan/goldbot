@@ -212,7 +212,7 @@ def _accounts_file(tmp_path, **acct):
     body = {k: v for k, v in body.items() if v is not ...}
     tmp_path.mkdir(parents=True, exist_ok=True)
     path = tmp_path / "accounts.yaml"
-    path.write_text(yaml.safe_dump({"accounts": {"rl-test": body}}))
+    path.write_text(yaml.safe_dump({"accounts": {"icm-probe": body}}))     # rl-v1 L1: variant A serves on icm-probe
     return path
 
 
@@ -222,7 +222,7 @@ def test_rl_account_requires_explicit_server_tz(tmp_path):
     from goldbot.ops.accounts import load_accounts
     ok = load_accounts(_accounts_file(tmp_path / "ok", rl_policy={"variant": "A"}, probe_only=True,
                                      exploration={"enabled": True}, daily_loss_limit_abs=50.0), logins=False)
-    assert ok["rl-test"].rl_policy is not None and ok["rl-test"].rl_policy.variant == "A"
+    assert ok["icm-probe"].rl_policy is not None and ok["icm-probe"].rl_policy.variant == "A"
     with pytest.raises(ValueError, match="server_tz"):
         load_accounts(_accounts_file(tmp_path / "missing", rl_policy={"variant": "A"}, server_tz=...), logins=False)
     with pytest.raises(ValueError, match="server_tz"):
@@ -233,4 +233,4 @@ def test_rl_account_requires_explicit_server_tz(tmp_path):
     with pytest.raises(ValueError, match="rl_policy"):
         load_accounts(_accounts_file(tmp_path / "live", rl_policy={"variant": "A"}, mode="live",
                                      daily_loss_limit_abs=10.0), logins=False)
-    assert load_accounts(_accounts_file(tmp_path / "plain"), logins=False)["rl-test"].rl_policy is None
+    assert load_accounts(_accounts_file(tmp_path / "plain"), logins=False)["icm-probe"].rl_policy is None

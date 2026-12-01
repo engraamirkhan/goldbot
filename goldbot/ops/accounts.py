@@ -320,6 +320,11 @@ def exploration_arm_caps(acc: Account) -> dict[str, float]:
 UNLIMITED_ORDER_TIMEOUT_S = 15.0
 
 
+# rl-v1 card section 4 (frozen): "Each account serves exactly one variant and no two accounts serve the same one:
+# icm-probe A, icm-demo B, vantage-demo C" (trading-safety L1: any other pairing is refused at load)
+RL_VARIANT_ACCOUNT: dict[str, str] = {"A": "icm-probe", "B": "icm-demo", "C": "vantage-demo"}
+
+
 class RlPolicy(FrozenRecord):
     """An account's rl-v1 policy (prereg-2026-11-30-rl-v1.md section 4): the one variant it serves."""
     variant: Literal["A", "B", "C"]
@@ -541,6 +546,11 @@ class Account(Record):
             raise ValueError("rl_policy is allowed on demo accounts only (rl-v1 section 7a R1): real money never serves it")
         if self.rl_policy is not None and not self.probe_only:
             raise ValueError("rl_policy is allowed on demo probe_only accounts only (rl-v1 section 7a R1)")
+        if self.rl_policy is not None and RL_VARIANT_ACCOUNT[self.rl_policy.variant] != self.account_id:
+            # trading-safety L1 (slice A review): the card's pairing is frozen (section 4: "icm-probe A, icm-demo B,
+            # vantage-demo C"); any other pairing is refused at load
+            raise ValueError(f"rl_policy variant {self.rl_policy.variant} serves on "
+                             f"{RL_VARIANT_ACCOUNT[self.rl_policy.variant]} only (rl-v1 section 4)")
         return self
 
     @model_validator(mode="after")

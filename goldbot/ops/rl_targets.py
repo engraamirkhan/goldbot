@@ -15,12 +15,13 @@ and only inside `run`), and why rewards still cannot steer serving (trading-safe
   its 21:15 UTC run, only after the pre-serve check (finite, deterministic, account and sha bound, parity, p_TS take
   share <= 0.30), and read by the engine bound to its account and variant (`rl_posterior.read_served`). Every
   RiskGate check, cap, kill rule and breaker stands whatever a target says.
-* Point in time (slice B handoff risk 2): it settles only days that ended before the last `rl_update` cutoff:
-  `score_replay(now=cutoff)` with cutoff the latest 21:00 UTC at or before the run, so a target is never written for
-  a day the 21:00 cutoff had not settled, and `rl_update` reads only targets written by its own cutoff
-  (`written_ns <= cutoff`). It runs after `rl_update` because a target's drawdown path is the variant's own decisions,
-  and `rl_update` writes the day's shadow decisions first. Consequence: a target enters the update one day after the
-  first update that could have used it (erratum E1 says the first 21:15 update after the day settled), never earlier.
+* Point in time and order (slice B risk 2; quant HIGH 3, M5 on slice A): the daily chain is rl_shadow 21:05 ->
+  rl_targets 21:10 -> rl_update 21:15, chained by `rl_job_marks`. This job writes nothing for a broker until
+  rl_shadow marked the cutoff (a target's drawdown path is the variant's own decisions, so they must be written
+  first), settles only days that ended before the cutoff (`score_replay(now=cutoff)`), writes only events decided at
+  or after the variant's activation (its first published posterior on the broker), and marks `targets` last;
+  rl_update fits a broker only after that mark and reads exactly the targets written by it with label exits by the
+  cutoff. So a target enters the first 21:15 update after its day settled (erratum E1).
 """
 from __future__ import annotations
 
@@ -38,18 +39,31 @@ log = logging.getLogger("goldbot.rl_targets")
 
 def run(db: Database, now: pd.Timestamp, *, accounts: Sequence[Any] | None = None) -> dict[str, Any]:
     """Append the replay targets settled by the last cutoff for every rl-v1 (broker, variant) of the eligible accounts
-    (`rl_update.eligible`: enabled, demo, probe_only); returns the rows written per broker and variant."""
+    (`rl_update.eligible`: enabled, demo, probe_only), in the daily chain (quant HIGH 3, M5): a broker waits until
+    rl_shadow marked this cutoff (`pending`); a variant with no published posterior on the broker is not activated and
+    gets none, and an activated one only events decided at or after its activation (a target is permanent). The
+    broker's `targets` mark is written last, and rl_update fits only after it. Returns rows written per (broker,
+    variant)."""
     from goldbot.research.rl_reward import score_replay  # the pinned, only importer (module docstring)
     if accounts is None:
         from goldbot.ops.accounts import load_accounts
         accounts = list(load_accounts(logins=False).values())
     cutoff = U.cutoff_of(now)
-    out: dict[str, Any] = {"cutoff": cutoff.isoformat(), "written": {}}
+    out: dict[str, Any] = {"cutoff": cutoff.isoformat(), "written": {}, "pending": [], "not_activated": []}
     for broker in sorted({a.broker for a in accounts if U.eligible(a)}):
         if broker not in U.ARMS:
             continue
+        if U.marked(db, "shadow", broker, cutoff) is None:
+            out["pending"].append(f"{broker}:shadow")
+            continue
         for v in U.VARIANTS:
-            n = score_replay(db, broker=broker, variant_id=v, now=cutoff, arms=U.ARMS[broker])
-            out["written"][f"{broker}:{v}"] = n
-    log.info("rl replay targets as of %s: %s", cutoff.isoformat(), out["written"])
+            act = U.activation(db, broker, v)
+            if act is None:
+                out["not_activated"].append(f"{broker}:{v}")
+                continue
+            out["written"][f"{broker}:{v}"] = score_replay(db, broker=broker, variant_id=v, now=cutoff,
+                                                           arms=U.ARMS[broker],
+                                                           decided_from=pd.Timestamp(act, unit="ns", tz="UTC"))
+        U.mark(db, "targets", broker, cutoff)
+    log.info("rl replay targets as of %s: %s (pending %s)", cutoff.isoformat(), out["written"], out["pending"])
     return out

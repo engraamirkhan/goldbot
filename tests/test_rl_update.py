@@ -207,7 +207,8 @@ def test_rl_update_is_deterministic_and_publishes_once_per_cutoff(tmp_path):
 
 
 # ------------------------------------------------------------------------------------------- replay only
-_DECISION_TIME = {"candidate_id", "account_id", "broker", "arm_id", "side", "decision_ns"}
+# the decision-time columns; stop_dist is the rule's stop at the decision (the shadow row's feasibility mask reads it)
+_DECISION_TIME = {"candidate_id", "account_id", "broker", "arm_id", "side", "decision_ns", "stop_dist"}
 
 
 @pytest.fixture
@@ -265,31 +266,38 @@ def test_rl_update_learns_to_skip_a_losing_stream_and_b_carries_its_expected_sho
 
 
 def test_rl_update_writes_shadow_decisions_for_variants_an_account_does_not_serve(tmp_path):
-    """The job writes, per (event, variant), one shadow decision (served 0) for each variant no account of the broker
-    has already decided on that event, from the posterior served at the candidate's decision; never for an account's
-    own served variant (the engine writes those), never before the first posterior, and once."""
+    """One row per (event, variant) (quant M4 on slice A): a variant no account of the broker serves gets its
+    shadow-sampled decision (served 0) on the lowest account at the first cutoff after the decision; a serving variant
+    gets a row only one cutoff later, and only for an event its engine never decided (`rl_gate:not_reached`, served
+    0) on the serving account's candidate; from the posterior served at the decision, never before the first one,
+    once."""
     db = _db(tmp_path)
     ctx = _stream(db, 40, net=-0.1)
     U.update_and_publish(db, NOW, accounts=ACCOUNTS, inputs=Inputs(ctx))       # day 1: posteriors, no candidates after
-    day2 = NOW + pd.Timedelta(days=1)
+    day2, day3 = NOW + pd.Timedelta(days=1), NOW + pd.Timedelta(days=2)
     for i in range(6):
         at = NOW + pd.Timedelta(hours=1 + i)
         for acct in ("icm-probe", "icm-demo"):
             cid = f"{acct}-n{i}"
             _cand(db, cid, at=at, account=acct)
             ctx[cid] = U.Context(arm_id="RBR15", side=1, cost_r=0.07, pcs={"pc1": 0.0})
+
+    def rows() -> list[tuple[Any, ...]]:
+        with db.connection() as conn:
+            return conn.execute("SELECT account_id, variant_id, served, posterior_sha, event_key, gate FROM "
+                                "rl_decisions").fetchall()
+
     out = U.update_and_publish(db, day2, accounts=ACCOUNTS, inputs=Inputs(ctx))
-    with db.connection() as conn:
-        rows = conn.execute("SELECT account_id, variant_id, served, posterior_sha, event_key FROM rl_decisions"
-                            ).fetchall()
-    # one row per (event, variant): C on the lowest account (icm-demo); A from icm-demo (icm-probe serves A); B from
-    # icm-probe (icm-demo serves B). The engine would write A on icm-probe and B on icm-demo
-    assert sorted({(a, v) for a, v, *_ in rows}) == [("icm-demo", "A"), ("icm-demo", "C"), ("icm-probe", "B")]
-    assert len(rows) == 18 and all(s == 0 for _, _, s, _, _ in rows) and out["shadow"] == 18
-    assert len({(v, e) for _, v, _, _, e in rows}) == 18
+    assert sorted({(a, v) for a, v, *_ in rows()}) == [("icm-demo", "C")] and out["shadow"] == 6
+    out = U.update_and_publish(db, day3, accounts=ACCOUNTS, inputs=Inputs(ctx))
+    got = rows()
+    assert sorted({(a, v) for a, v, *_ in got}) == [("icm-demo", "B"), ("icm-demo", "C"), ("icm-probe", "A")]
+    assert len(got) == 18 and all(r[2] == 0 for r in got) and out["shadow"] == 12
+    assert {r[5] for r in got if r[1] in ("A", "B")} == {U.NOT_REACHED}
+    assert len({(r[1], r[4]) for r in got}) == 18
     served = {(r["account_id"], r["variant_id"]): r["sha"] for r in _posteriors(db) if r["published_ns"] < day2.value}
-    assert all(sha == served[(a, v)] for a, v, _, sha, _ in rows)
-    assert U.update_and_publish(db, day2 + pd.Timedelta(hours=1), accounts=ACCOUNTS, inputs=Inputs(ctx))["shadow"] == 0
+    assert all(sha == served[(a, v)] for a, v, _, sha, _, _ in got)
+    assert U.update_and_publish(db, day3 + pd.Timedelta(hours=1), accounts=ACCOUNTS, inputs=Inputs(ctx))["shadow"] == 0
 
 
 def test_rl_shadow_decision_skips_an_event_the_serving_engine_already_decided(tmp_path):
@@ -322,8 +330,9 @@ def test_rl_preserve_take_share_above_030_keeps_parent(tmp_path):
     parent = P.read_served(db, "icm-probe", "A", now=NOW)
     assert parent is not None
     day2 = NOW + pd.Timedelta(days=1)
-    ctx.update(_stream(db, 600, net=1.5, start=NOW - pd.Timedelta(days=13), prefix="w",
-                       step=pd.Timedelta(minutes=30)))
+    # after the variant's activation (its first posterior, published at NOW): quant HIGH 3, the fit reads only those
+    ctx.update(_stream(db, 600, net=1.5, start=NOW + pd.Timedelta(minutes=5), prefix="w",
+                       step=pd.Timedelta(minutes=1)))
     U.update_and_publish(db, day2, accounts=ACCOUNTS, inputs=Inputs(ctx))
     newest = [r for r in _posteriors(db) if r["account_id"] == "icm-probe" and r["variant_id"] == "A"][-1]
     assert newest["preserve_ok"] == 0 and newest["parent_sha"] == parent.sha

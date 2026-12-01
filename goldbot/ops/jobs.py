@@ -2467,13 +2467,28 @@ def rl_update(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     if not db_path(ctx.state_dir, "aux").exists():
         return {}
     now = ctx.clock() if ctx.clock is not None else pd.Timestamp.now(tz="UTC")
-    out = R.update_and_publish(Database.open(ctx.state_dir, "aux"), now, accounts=ctx.accounts)
+    # the daily chain (quant M5): rl_shadow wrote the shadow rows and rl_targets the targets of this cutoff; a broker
+    # without the targets mark is not fitted (`not_started`)
+    out = R.update_and_publish(Database.open(ctx.state_dir, "aux"), now, accounts=ctx.accounts, shadow=False,
+                               require_targets=True)
     return {k: v for k, v in out.items() if k != "rows"} | {"rows": len(out["rows"])}
 
 
+def rl_shadow(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
+    """Daily at 21:05 UTC, the rl-v1 chain's first step (research/rl_update.shadow_step): one row per (event, variant)
+    for the events up to the 21:00 cutoff, then the cutoff's shadow mark. Research only: nothing here sends an order."""
+    from goldbot.db.connection import db_path
+    from goldbot.research import rl_update as R
+    if not db_path(ctx.state_dir, "aux").exists():
+        return {}
+    now = ctx.clock() if ctx.clock is not None else pd.Timestamp.now(tz="UTC")
+    return R.shadow_step(Database.open(ctx.state_dir, "aux"), now, accounts=ctx.accounts)
+
+
 def rl_targets(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
-    """Daily at 21:45 UTC, after rl_update (R201 slice A; goldbot/ops/rl_targets.py): the rl-v1 replay targets of the
-    days settled by the 21:00 UTC cutoff. Research only: writes policy_replay_targets, never an order or a posterior."""
+    """Daily at 21:10 UTC, the rl-v1 chain's second step (goldbot/ops/rl_targets.py): the replay targets of the days
+    settled by the 21:00 UTC cutoff, after rl_shadow's mark. Research only: writes policy_replay_targets, never an
+    order or a posterior."""
     from goldbot.db.connection import db_path
     from goldbot.ops import rl_targets as T
     if not db_path(ctx.state_dir, "aux").exists():
@@ -2528,7 +2543,8 @@ JOBS: dict[str, Callable[[JobContext, pd.Timestamp], dict[str, Any]]] = {
     "sr_v4_cost_inputs_summer": sr_v4_cost_inputs,  # ... the same job in the US-summer hour (one slot skips)
     "sr_v4_harm": sr_v4_harm,                     # prereg rev 9 (9): sr-v4 H-v0 harm watch, suspends the gate on harm
     "rl_update": rl_update,                       # rl-v1 H-112: daily posteriors + shadow decisions (research/rl_update.py)
-    "rl_targets": rl_targets,                     # rl-v1 R201 A: replay targets after rl_update (ops/rl_targets.py)
+    "rl_shadow": rl_shadow,                       # rl-v1 chain 1: shadow rows + mark (research/rl_update.shadow_step)
+    "rl_targets": rl_targets,                     # rl-v1 chain 2: replay targets after the mark (ops/rl_targets.py)
 }
 
 

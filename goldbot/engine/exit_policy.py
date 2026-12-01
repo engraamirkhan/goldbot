@@ -217,13 +217,22 @@ def in_family(ex: Exploration, arm: Arm) -> bool:
     return len(members(ex.arms, base_of(arm))) > 1
 
 
-def check_families(arms: Sequence[Arm]) -> None:
+def check_families(arms: Sequence[Arm], base_specs: Mapping[str, Any] | None = None) -> None:
     """At load (`ExplorationConfig`): every DP row names a `base_arm` (a row edited in memory skips the row's own
     validator), never itself and never another lower sender (the base row is <ARM> or <ARM>V4). Trading-safety M3
     (signing the claim code, 2026-11-30): the base row is configured on the account, the DP row's frozen rule body
     (rule, timeframe, params) is the base's (it decides on the base's candidates), and a family has one sender per
-    rank. Raises ValueError."""
+    rank. Raises ValueError.
+
+    M3 amended (trading-safety 2026-12-01; prereg-amendment-2026-12-01-rl-row-without-base.md; `<ARM>RL` rows only,
+    never `<ARM>DP`): "An <ARM>RL row may be configured on an account where its base_arm is not configured; it is then
+    the only sender of its candidates there. Load accepts it only if, judged from this account's configuration and
+    config/exploration_arms.yaml alone, never from another account's configuration: (1) base_arm names a spec row that
+    is not role: control, and the RL row's (rule, timeframe, params) equal that spec row's byte for byte; (2) no row on
+    the account has arm_id == base_arm and no other row names the same base_arm." `base_specs` is that spec mapping
+    (base arm id -> its spec row), from `exploration.config_for`."""
     by_id = {a.arm_id: a for a in arms}
+    specs = base_specs or {}
     for a in arms:
         if (a.spec.deep_policy or a.spec.rl_policy) and not a.spec.base_arm:
             raise ValueError(f"{a.arm_id}: a deep_policy or rl_policy arm names its base_arm (rl-v1 card 7)")
@@ -233,13 +242,32 @@ def check_families(arms: Sequence[Arm]) -> None:
         if a.spec.base_arm == a.arm_id or (base is not None and rank(base) > 0):
             raise ValueError(f"{a.arm_id}: base_arm {a.spec.base_arm!r} is not a base row")
         if base is None:
-            raise ValueError(f"{a.arm_id}: its base_arm {a.spec.base_arm!r} is not configured on this account")
+            _sole_rl_sender(a, arms, specs.get(a.spec.base_arm))
+            continue
         if (a.spec.rule, a.spec.timeframe, a.spec.params) != (base.spec.rule, base.spec.timeframe, base.spec.params):
             raise ValueError(f"{a.arm_id}: its rule body (rule, timeframe, params) differs from its base {base.arm_id}")
     for base_id in {base_of(a) for a in arms}:
         ranks = [rank(a) for a in members(by_id, base_id)]
         if len(ranks) != len(set(ranks)):
             raise ValueError(f"family {base_id}: two senders of one rank {sorted(ranks)} (one base, DP, RL each)")
+
+
+def _sole_rl_sender(a: Arm, arms: Sequence[Arm], spec: Any) -> None:
+    """M3 amended (`check_families`): an RL row whose base is not on the account loads only as its family's sole
+    sender, on a non-control spec row with its exact rule body. Raises ValueError otherwise (a DP row always)."""
+    where = f"{a.arm_id}: its base_arm {a.spec.base_arm!r} is not configured on this account"
+    if not a.spec.rl_policy:
+        raise ValueError(where + " (a DP row needs its base on the account)")
+    if spec is None:
+        raise ValueError(where + " and names no spec row")
+    if getattr(spec, "role", None) == "control":
+        raise ValueError(f"{a.arm_id}: base_arm {a.spec.base_arm!r} is a control row (M3 amended)")
+    if (a.spec.rule, a.spec.timeframe, a.spec.params) != (spec.rule, spec.timeframe, spec.params):
+        raise ValueError(f"{a.arm_id}: its rule body (rule, timeframe, params) differs from its base spec row "
+                         f"{a.spec.base_arm} (M3 amended)")
+    if others := sorted(o.arm_id for o in arms if o.arm_id != a.arm_id and o.spec.base_arm == a.spec.base_arm):
+        raise ValueError(f"{a.arm_id}: {others} name the same base_arm {a.spec.base_arm!r}: an RL row without its base "
+                         "is the sole sender (M3 amended)")
 
 
 def _candidate_close(arm: Arm, s: Pending) -> Any:

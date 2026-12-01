@@ -356,7 +356,7 @@ def _imports_rl_reward(tree: ast.AST) -> bool:
 # contract (rl_log), the fill label (fill_label), the posterior and Thompson decision (rl_posterior) and the daily
 # update (rl_update), split out of rl_reward so that nothing reachable from an order path loads the offline reward code
 RL_SERVING = ("research/rl_posterior.py", "research/rl_log.py", "research/fill_label.py", "research/rl_update.py",
-              "engine/rl_serve.py")
+              "engine/rl_serve.py", "ops/services/engine.py")       # trading-safety L7: the engine service too
 
 
 def test_no_engine_or_serving_module_imports_rl_reward():

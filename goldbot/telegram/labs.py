@@ -95,6 +95,7 @@ REFUSAL_WORDS = {
     "rl_gate:breaker": "learning policy paused (breaker)", "rl_gate:stale": "learning model stale",
     "rl_gate:nonfinite": "learning model input invalid", "rl_gate:decided": "signal already decided",
     "rl_gate:log_unwritable": "decision record not written", "rl_gate:ledger_unread": "trade record not read",
+    "rl_gate:infeasible": "stop or lot over the limit", "rl_gate:growth": "learning policy misconfigured",
     "rl_ledger_unread": "trade record not read", "rl_stop_above_cap": "stop over the limit",
     "lot_cap_7c": "lot over the limit", "rl_vantage_day": "daily trades used", "rl_vantage_hour": "hourly trades used",
     "rl_vantage_arm_day": "strategy's daily trades used", "rl_vantage_open": "strategy already has a trade open",

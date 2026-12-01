@@ -222,7 +222,11 @@ def test_one_event_on_two_icm_accounts_is_one_path_step_and_one_target(tmp_path)
     db = _db(tmp_path)
     for account, cid in (("icm-probe", "e-probe"), ("icm-demo", "e-demo")):
         _labelled(db, cid, -1.5, 0, account=account, at=TUE)            # one signal: the same close, arm and side
-        _decide(db, cid, 1.0, account=account, served=account == "icm-probe")
+    _decide(db, "e-probe", 1.0, account="icm-probe", served=True)
+    # quant M4 on slice A: at most one row per (event, variant), by the table's unique index: a second is refused
+    assert not rl_reward.record_decision(db, decision("e-demo", 1.0, variant_id=VARIANT, arm_id="aRL", base_arm_id="a",
+                                                      account_id="icm-demo",
+                                                      decision_close_utc=_close_of(db, "e-demo")))
     _labelled(db, "i", -0.4, 1, account="icm-probe", at=TUE + pd.Timedelta(minutes=15))
     got = _targets(db, penalties=Penalties(overshoot=0.0, drawdown=0.5))
     assert {c for c, _ in got} == {"e-probe", "i"}                        # one event, one target per size

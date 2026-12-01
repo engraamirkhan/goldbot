@@ -53,6 +53,7 @@ CVAR_ETA = 0.05                                                   # CVAR (B): et
 MAX_INPUTS = 14                                                   # INPUTS: d <= 14
 STALE_AFTER = pd.Timedelta(hours=49)    # R201 reading: two missed 21:15 updates and an hour; then rl_gate:stale
 NONFINITE = "rl_gate:nonfinite"
+INFEASIBLE = "rl_gate:infeasible"       # card T1: every take deterministically infeasible (a mask), a skip at mu 1
 _EXPLORE_TAG = "rl-v1|explore"
 _UNIT = float(16 ** 13)                 # 13 hex digits = 52 bits: a uniform in [0, 1) exact in a double
 
@@ -169,6 +170,11 @@ def thompson(post: Posterior, x: Sequence[float], cost: float, gap: float, varia
     u = explore_u(candidate_id, variant)
     skip = TsOut(p_ts=(1.0, 0.0, 0.0, 0.0), f_ts=0.0, explore=False, explore_u=u, f_a=0.0, mu=1.0, epsilon=eps,
                  gate=NONFINITE, posterior_sha=sha)
+    masked = {float(f) for f in masked}
+    if masked & set(REPLAY_SIZES) == set(REPLAY_SIZES):
+        # card T1 (quant HIGH 2): every take infeasible: Q = -inf for each, so the decision is skip, and the explore
+        # draw (uniform over take sizes) has no action to take either: logged as a gate (mu 1, p_TS(skip) 1)
+        return skip.model_copy(update={"gate": INFEASIBLE})
     xv = np.asarray([float(v) for v in x], dtype=float)
     if xv.shape != (len(post.columns),):
         raise ValueError(f"x has {xv.size} values for {len(post.columns)} columns")
@@ -295,6 +301,18 @@ def kill_state(db: Database, account_id: str, variant: str) -> Literal["clear", 
                                (account_id, variant)).fetchone()
     except sqlite3.Error as exc:
         log.warning("rl kill latch unreadable (%s): %s/%s counted as killed", type(exc).__name__, account_id, variant)
+        return "unread"
+    return "clear" if row is None else "killed"
+
+
+def account_kill_state(db: Database, account_id: str) -> Literal["clear", "killed", "unread"]:
+    """Trading-safety L5 (slice A review): a kill latched for ANY variant on the account refuses rl-v1 there until a
+    signed amendment clears it; unreadable is `unread`."""
+    try:
+        with db.connection() as conn:
+            row = conn.execute("SELECT 1 FROM rl_kill_latch WHERE account_id = ? LIMIT 1", (account_id,)).fetchone()
+    except sqlite3.Error as exc:
+        log.warning("rl kill latch unreadable (%s): %s counted as killed", type(exc).__name__, account_id)
         return "unread"
     return "clear" if row is None else "killed"
 

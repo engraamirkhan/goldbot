@@ -350,6 +350,9 @@ class ExplorationConfig(FrozenRecord):
     daily: DailyEntries | None = None
     # ADR 0095: the account's demo learning cohort (accounts.yaml `exploration.cohort`, `exploration_cohort`); None: none
     cohort: LearningCohort | None = None
+    # rl-v1 M3 amended (trading-safety 2026-12-01): the spec rows of the base arms an `<ARM>RL` row names that are not
+    # configured on this account (`config_for`), so `exit_policy.check_families` can admit it as the sole sender
+    base_specs: dict[str, SpecArm] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _consistent(self) -> ExplorationConfig:
@@ -369,7 +372,8 @@ class ExplorationConfig(FrozenRecord):
             # never is one
             raise ValueError(f"deep_policy / rl_policy arms {both} are never learning cohort members (dp-v1 G7, "
                              "rl-v1 7a R7)")
-        exit_policy.check_families(self.arms)       # rl-v1 card 7: every DP row names its base_arm, a base row
+        exit_policy.check_families(self.arms, self.base_specs)    # rl-v1 card 7 (M3 amended for RL rows)
+        exit_policy.assert_single_mover(self.arms)  # trading-safety L2: one stop-mover per ticket, over the block
         return self
 
 
@@ -539,12 +543,16 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
                         unit_lots=reg.unit_lots))
     running = {a.arm_id for a in arms}
     dropped += [i for i in invalid if i not in running and i not in dropped]
+    # rl-v1 M3 amended: the spec rows of RL rows' bases not configured here (judged from this account and the spec only)
+    base_specs = {a.spec.base_arm: specs[a.spec.base_arm] for a in arms
+                  if a.spec.rl_policy and a.spec.base_arm and a.spec.base_arm not in running
+                  and a.spec.base_arm in specs}
     return ExplorationConfig(enabled=True, budget_share=ex.budget_share, max_open_total=ex.max_open_total,
                              pots={k: Pot(gbp=v.gbp, max_open=v.max_open) for k, v in ex.pots.items()},
                              arms=tuple(arms), dropped=tuple(dropped), pot_budgets=ex.pot_budgets,
                              learning_max_open=ex.learning_max_open, daily=ex.daily, cohort=ex.cohort,
                              hash_refused=tuple(i for i in hash_refused if i in running),
-                             invalid=invalid)
+                             invalid=invalid, base_specs=base_specs)
 
 
 HASH_RULE = "arm hash mismatch"         # an ARM-SPEC row edited after it was frozen: entries refused (`_hash_checked`)
@@ -2370,7 +2378,16 @@ def candidate(eng: Engine, ex: Exploration, s: Pending, now: pd.Timestamp, block
     except Exception as exc:
         log.warning("exploration candidate %s not recorded (%s)", cid, type(exc).__name__)
         return
+    if s.group_id is None and (arm.spec.rl_policy or arm.arm_id in rl_update_arms(ex.broker)):
+        # rl-v1 quant HIGH 2: the base candidate's feasibility (d_cap, minimum lot, 7c lot) for the update's shadow rows
+        rl_serve.note_feasibility(eng, ex, arm, s, cid, now)
     shadow_scoring.submit(eng, ex, arm, s, cid, decision)      # after the record: nothing here reads a score
+
+
+def rl_update_arms(broker: str) -> tuple[str, ...]:
+    """The rl-v1 base arms of a broker (card section 11 ARMS / VANTAGE_ARMS: `research.rl_update.ARMS`)."""
+    from goldbot.research.rl_update import ARMS
+    return ARMS.get(broker, ())
 
 
 def _note_family(eng: Engine, ex: Exploration, arm: Arm, s: Pending, p_send: float, *, sent: bool) -> None:
@@ -2754,12 +2771,18 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
             refuse("open_risk_unknown")
             return "refused"
         rooms[exit_policy.FAMILY_ROOM] = fam
-    if rl_rung is not None and ex.broker == rl_serve.VANTAGE:
-        # rl-v1 section 7c (frozen spec caps, never lifted by ADR 0097 `free`): 0.01 lot only, and the GBP 15 per arm
-        # and GBP 35 per ISO week rooms on realised loss + open risk at the stops + this trade's loss and round trip
-        if float(lot) > rl_serve.VANTAGE_CAPS.lot + 1e-9:
+    if rl_rung is not None:
+        # rl-v1 (trading-safety L6): an RL arm trades the 0.01 lot on every account, never growth-sized; a minimum lot
+        # or a lot ceiling above it is refused (the decision already masked a minimum lot above 0.01: a backstop)
+        if growth:
+            refuse(rl_serve.GROWTH)
+            return "refused"
+        if max(float(lot), float(volume_max)) > rl_serve.VANTAGE_CAPS.lot + 1e-9:
             refuse(rl_serve.LOT_CAP)
             return "refused"
+    if rl_rung is not None and ex.broker == rl_serve.VANTAGE:
+        # rl-v1 section 7c (frozen spec caps, never lifted by ADR 0097 `free`): the GBP 15 per arm and GBP 35 per ISO
+        # week rooms on realised loss + open risk at the stops + this trade's loss and round trip
         held_rl = [ps.held.get(a.arm_id, 0.0) for a in rl_serve.rl_arms(ex)]
         if held_arm is None or any(h is None for h in held_rl):
             refuse("open_risk_unknown")

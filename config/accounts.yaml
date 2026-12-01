@@ -160,6 +160,11 @@ accounts:
       pots: { scalp: { max_open: 11 }, intraday: { max_open: 10 }, swing: { max_open: 3 },
               growth: { gbp: 80, max_open: 2 } }
       arms:
+        # rl-v1 (prereg-2026-11-30-rl-v1.md section 7; M3 amended 2026-12-01, prereg-amendment-2026-12-01-rl-row-
+        # without-base.md): RBR15's RL row as its family's sole sender here (RBR15 itself is icm-probe's cohort arm
+        # and is not registered on this account, ADR 0095). It sends nothing until this account's rl_policy names
+        # its variant (null now: Phase B is its own config PR) and its K row is booked. Rollback: drop these lines
+        RBR15RL: { style: intraday, max_loss: 15.0 }
         I0: { style: intraday, max_loss: 17.0, control_share: 0.30 }
         I2A: { style: intraday, max_loss: 17.0 }
         I2B: { style: intraday, max_loss: 17.0 }
@@ -526,9 +531,8 @@ accounts:
         RBR15: { style: intraday, max_loss: 15.0 }
         # rl-v1 (prereg-2026-11-30-rl-v1.md section 7, R201 slice A): RBR15's RL row (variant A here at Phase B); it
         # sends nothing until this account's rl_policy names a variant (null now: Phase B is its own config PR) and
-        # its K row is booked. Per-trade cap as RBR15's; the learning cap (130) binds in the engine. Not on icm-demo
-        # or vantage-demo yet: their base row RBR15 may not be registered there (ADR 0095 cohort_clashes against
-        # trading-safety M3, a ruling is open). Rollback: drop these lines, restart
+        # its K row is booked. Per-trade cap as RBR15's; the learning cap (130) binds in the engine. On icm-demo and
+        # vantage-demo it is the sole sender (M3 amended 2026-12-01). Rollback: drop these lines, restart
         RBR15RL: { style: intraday, max_loss: 15.0 }
         RBRC15: { style: intraday, max_loss: 30.0, control_share: 0.01 }
         RBR1H: { style: intraday, max_loss: 30.0 }
@@ -658,6 +662,11 @@ accounts:
       # still bind. Rollback: 10, restart
       pots: { scalp: { max_open: 11 }, intraday: { max_open: 14 }, swing: { max_open: 2 } }
       arms:
+        # rl-v1 (prereg-2026-11-30-rl-v1.md section 7; M3 amended 2026-12-01, prereg-amendment-2026-12-01-rl-row-
+        # without-base.md): RBR15's RL row as its family's sole sender here (RBR15 itself is icm-probe's cohort arm
+        # and is not registered on this account, ADR 0095). It sends nothing until this account's rl_policy names
+        # its variant (null now: Phase B is its own config PR) and its K row is booked. Rollback: drop these lines
+        RBR15RL: { style: intraday, max_loss: 15.0 }
         VI0: { style: intraday, max_loss: 17.0, control_share: 0.30 }
         VI2A: { style: intraday, max_loss: 17.0 }
         VI2B: { style: intraday, max_loss: 17.0 }
