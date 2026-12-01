@@ -63,7 +63,7 @@ class Inputs:
     def parity_ok(self, broker: str) -> bool:
         return self._parity
 
-    def gap(self, broker: str, arm: str) -> float:
+    def gap(self, broker: str, arm: str, as_of: pd.Timestamp) -> float:
         return 0.0
 
 
@@ -375,3 +375,47 @@ def test_rl_update_with_no_targets_yet_starts_a_and_c_from_the_prior_and_b_waits
     assert {r["why"] for r in out["rows"] if not r.get("published", True)} == {"no_expected_shortfall"}
     a = P.read_served(db, "icm-probe", "A", now=NOW)
     assert a is not None and all(act.n_rows == 0 and act.prior_rows > 0 for act in a.actions)
+
+
+def test_rl_inputs_gap_equals_rl_gap_estimate_at_the_posteriors_as_of(tmp_path):
+    """Quant G3 / trading-safety G2 (engine-update parity): the update reads the fill gap as `gap(broker, arm,
+    as_of)` at the as_of of the posterior served at each shadow decision (and of the posterior under the pre-serve
+    check in its take share); `rl_update.LedgerGap` answers it with `rl_gap.estimate` at that as_of, the engine's
+    estimator; each shadow row logs the gap its Thompson draw used (gap_r), the same value the engine would use."""
+    from goldbot.research import rl_gap as G
+    from tests.test_rl_gap import _mark as gap_mark
+    from tests.test_rl_gap import _rl_fill
+    db = _db(tmp_path)
+    ctx = _stream(db, 40, net=-0.1)
+    fill_at = CUTOFF - pd.Timedelta(days=3, hours=1, minutes=7)
+    _rl_fill(db, "rl-fill", f=1.0, p_take=1.0, fill_net=0.8, r2_net=-0.1, at=fill_at, base="RBR15", arm="RBR15RL",
+             written=CUTOFF)
+    gap_mark(db, CUTOFF)
+    calls: list[tuple[str, str, pd.Timestamp]] = []
+
+    class GapInputs(Inputs):
+        def __init__(self, contexts: dict[str, U.Context]) -> None:
+            super().__init__(contexts)
+            self.ledger = U.LedgerGap(db)
+
+        def gap(self, broker: str, arm: str, as_of: pd.Timestamp) -> float:
+            calls.append((broker, arm, pd.Timestamp(as_of)))
+            return self.ledger.gap(broker, arm, as_of)
+
+    U.update_and_publish(db, NOW, accounts=ACCOUNTS, inputs=GapInputs(ctx))
+    day2 = NOW + pd.Timedelta(days=1)
+    for i in range(6):
+        cid = f"n{i}"
+        _cand(db, cid, at=NOW + pd.Timedelta(hours=1 + i), account="icm-demo")
+        ctx[cid] = U.Context(arm_id="RBR15", side=1, cost_r=0.07, pcs={"pc1": 0.0})
+    U.update_and_publish(db, day2, accounts=ACCOUNTS, inputs=GapInputs(ctx))
+    as_ofs = {pd.Timestamp(json.loads(r["body"])["as_of_utc"]) for r in _posteriors(db)}
+    assert calls and {c[2] for c in calls} <= as_ofs
+    expected = G.estimate(db, broker=BROKER, arm="RBR15", as_of=CUTOFF).gap_r
+    assert expected != 0.0
+    with db.connection() as conn:
+        rows = conn.execute("SELECT base_arm_id, gap_r, gate, posterior_sha FROM rl_decisions WHERE served = 0"
+                            ).fetchall()
+    scored = [r for r in rows if r[2] is None or r[2] == U.NOT_REACHED]
+    assert scored and all(r[0] == "RBR15" and r[1] == pytest.approx(expected) for r in scored)
+    assert U.DpV1Unserved().gap(BROKER, "RBR15", CUTOFF) == 0.0

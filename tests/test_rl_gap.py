@@ -73,18 +73,21 @@ def _fill(db: Database, cid: str, *, net_r: float, exit_utc: pd.Timestamp, arm_i
 
 
 def _decided(db: Database, cid: str, *, f: float, p_take: float, at: pd.Timestamp, explore: bool = False,
-             variant: str = "A", broker: str = "icm") -> None:
-    """The served RL take that sent fill `cid`: mu = (1 - eps) p_TS(f) + eps / 3 (an explore take: p_TS(f) 0)."""
+             variant: str = "A", broker: str = "icm", base: str = BASE, arm: str = RL,
+             p_none: float | None = 1.0) -> None:
+    """The served RL take that sent fill `cid`: mu = (1 - eps) p_TS(f) + eps / 3 (an explore take: p_TS(f) 0), and
+    P(no higher sender sent) `p_none` (1: no higher sender decided the candidate)."""
     p = [p_take if f == size else 0.0 for size in (0.25, 0.5, 1.0)]
     record_decision(db, RlDecision(
-        candidate_id=cid, variant_id=variant, account_id="icm-probe", broker=broker, arm_id=RL, base_arm_id=BASE,
+        candidate_id=cid, variant_id=variant, account_id="icm-probe", broker=broker, arm_id=arm, base_arm_id=base,
         side=1, decision_close_utc=at, action="take", f_a=f, served=True, explore=explore, p_ts_skip=1.0 - p_take,
         p_ts_f025=p[0], p_ts_f050=p[1], p_ts_f100=p[2], epsilon=EPS,
-        explore_u=0.01 if explore else 0.99, posterior_sha="s", mu=(1 - EPS) * p_take + EPS / 3, decided_utc=at))
+        explore_u=0.01 if explore else 0.99, posterior_sha="s", mu=(1 - EPS) * p_take + EPS / 3, decided_utc=at,
+        p_none=p_none))
 
 
 def _target(db: Database, cid: str, *, net_r: float, at: pd.Timestamp, written: pd.Timestamp,
-            variant: str = "A", broker: str = "icm") -> None:
+            variant: str = "A", broker: str = "icm", base: str = BASE) -> None:
     """The r2 replay target rows of the event (`net_r` is the unit r2 net, the same at every size f)."""
     with db.write() as conn:
         for f in (0.25, 0.5, 1.0):
@@ -92,7 +95,7 @@ def _target(db: Database, cid: str, *, net_r: float, at: pd.Timestamp, written: 
                 "INSERT INTO policy_replay_targets (candidate_id, event_key, reward_version, variant_id, account_id, "
                 "broker, size_f, target, net_r, overshoot_r, drawdown_r, components, risk_day, label_exit_ns, "
                 "decision_ns, written_ns) VALUES (?, ?, 'rl-v1', ?, 'icm-probe', ?, ?, ?, ?, 0, 0, '{}', ?, ?, ?, ?)",
-                (cid, event_key(broker, BASE, at, 1), variant, broker, f, f * net_r, net_r,
+                (cid, event_key(broker, base, at, 1), variant, broker, f, f * net_r, net_r,
                  str(at.date()), int(at.value) + 3600 * 10**9, int(at.value), int(written.value)))
 
 
@@ -105,11 +108,13 @@ def _mark(db: Database, cutoff: pd.Timestamp = CUTOFF, *, broker: str = "icm",
 
 
 def _rl_fill(db: Database, cid: str, *, f: float, p_take: float, fill_net: float, r2_net: float,
-             at: pd.Timestamp, explore: bool = False, written: pd.Timestamp | None = None) -> None:
+             at: pd.Timestamp, explore: bool = False, written: pd.Timestamp | None = None,
+             p_none: float | None = 1.0, base: str = BASE, arm: str = RL) -> None:
     """One RL fill end to end: its served decision at `at`, the fill closed an hour later, its replay target."""
-    _decided(db, cid, f=f, p_take=p_take, at=at, explore=explore)
-    _fill(db, cid, net_r=fill_net, exit_utc=at + pd.Timedelta(hours=1))
-    _target(db, cid, net_r=r2_net, at=at, written=written if written is not None else CUTOFF + pd.Timedelta(minutes=5))
+    _decided(db, cid, f=f, p_take=p_take, at=at, explore=explore, p_none=p_none, base=base, arm=arm)
+    _fill(db, cid, net_r=fill_net, exit_utc=at + pd.Timedelta(hours=1), arm_id=arm)
+    _target(db, cid, net_r=r2_net, at=at, written=written if written is not None else CUTOFF + pd.Timedelta(minutes=5),
+            base=base)
 
 
 # ---------------------------------------------------------------------------------------------- the estimator
@@ -219,14 +224,15 @@ def test_gap_nonfinite_input_is_unreadable_and_the_estimate_is_always_finite(tmp
 
 
 # ---------------------------------------------------------------------------------------------- the engine
-def _engine_with_fill(tmp_path: Path, *, r2_net: float = 0.0) -> tuple[Any, Any, Database]:
+def _engine_with_fill(tmp_path: Path, *, r2_net: float = 0.0, fill_net: float = 0.6,
+                      take: bool = True) -> tuple[Any, Any, Database]:
     """An engine serving A, and one closed RL fill of (icm, L1) resolved by the served posterior's cutoff."""
-    post = _post()
+    post = _post(take=take)
     eng, pb = _engine(tmp_path, [_rl()], post=post)
     db = eng.exploration.db
     at = post.as_of_utc - pd.Timedelta(days=1)
     _decided(db, "f-old", f=1.0, p_take=1.0, at=at)
-    _fill(db, "f-old", net_r=0.6, exit_utc=at + pd.Timedelta(hours=1))
+    _fill(db, "f-old", net_r=fill_net, exit_utc=at + pd.Timedelta(hours=1))
     _target(db, "f-old", net_r=r2_net, at=at, written=post.as_of_utc)
     _mark(db, post.as_of_utc)
     return eng, pb, db
@@ -275,3 +281,135 @@ def test_gap_logged_on_decision_row(tmp_path, monkeypatch):
     [row] = [r for r in _decisions(tmp_path) if r["candidate_id"] != "f-old"]
     assert row["gate"] is None and row["gap_r"] == pytest.approx(expected)
     assert G.estimate(db, broker="icm", arm=BASE, as_of=_post().as_of_utc).gap_r == pytest.approx(row["gap_r"])
+
+
+# ---------------------------------------------------------------------------------------------- quant G1-G4, E5
+def test_gap_truncation_fill_or_target_after_the_mark_leaves_the_gap_unchanged(tmp_path):
+    """Quant G1: the estimate and `pending` at one as_of are bit-identical after a fill closed after the mark's cutoff
+    is added, changed and NULLed (an orphan one too), a target is written after the mark's written_ns, and a later
+    mark lands: nothing past the frontier reaches the gap."""
+    db = _db(tmp_path)
+    t0 = CUTOFF - pd.Timedelta(days=2)
+    _rl_fill(db, "f1", f=1.0, p_take=1.0, fill_net=0.4, r2_net=0.5, at=t0)
+    _rl_fill(db, "f2", f=0.5, p_take=0.5, fill_net=-1.0, r2_net=-0.3, at=t0 + pd.Timedelta(hours=2), p_none=0.8)
+    _rl_fill(db, "pend", f=1.0, p_take=1.0, fill_net=2.0, r2_net=0.0, at=t0 + pd.Timedelta(hours=4),
+             written=CUTOFF + pd.Timedelta(days=1))
+    _mark(db)
+    before = G.estimate(db, broker="icm", arm=BASE, as_of=CUTOFF)
+    assert before.n_fills == 2 and before.pending == 1
+    late = CUTOFF + pd.Timedelta(minutes=1)
+    _rl_fill(db, "late", f=1.0, p_take=1.0, fill_net=3.0, r2_net=0.0, at=late - pd.Timedelta(hours=1),
+             written=CUTOFF + pd.Timedelta(minutes=5))
+    _fill(db, "late", net_r=-7.0, exit_utc=late)                         # changed
+    _fill(db, "late", net_r=-7.0, exit_utc=late, commission=None)        # NULLed
+    _fill(db, "orphan-late", net_r=1.0, exit_utc=late)                   # no logged propensity, after the cutoff
+    _target(db, "pend", net_r=0.0, at=t0 + pd.Timedelta(hours=4), written=CUTOFF + pd.Timedelta(hours=2),
+            variant="B")                                                 # after the mark's written_ns
+    _mark(db, CUTOFF + pd.Timedelta(days=1))
+    after = G.estimate(db, broker="icm", arm=BASE, as_of=CUTOFF, rl_arm_ids=(RL,))
+    assert after.model_dump() == before.model_dump()
+    assert after.gap_r.hex() == before.gap_r.hex() and after.pending == before.pending
+
+
+def test_gap_weight_is_the_product_propensity_under_a_higher_sender(tmp_path, monkeypatch):
+    """Quant G2: a lower sender's fill was sent with probability mu x P(no higher sender sent), so its weight is
+    1/(mu p_none); a fill with no logged p_none cannot be weighted (unreadable). The engine logs p_none on the RL
+    decision row: 1 - the base row's logged P(send) when the base row decided the candidate first."""
+    db = _db(tmp_path)
+    _mark(db)
+    _rl_fill(db, "p", f=1.0, p_take=1.0, fill_net=0.5, r2_net=0.0, at=CUTOFF - pd.Timedelta(days=1), p_none=0.6)
+    mu = (1 - EPS) + EPS / 3
+    w = 1.0 / (mu * 0.6)
+    est = G.estimate(db, broker="icm", arm=BASE, as_of=CUTOFF)
+    assert est.sum_w == pytest.approx(w) and est.gap_r == pytest.approx(w * 0.5 / (w + 30.0))
+    db2 = _db(tmp_path / "b")
+    _mark(db2)
+    _rl_fill(db2, "q", f=1.0, p_take=1.0, fill_net=0.5, r2_net=0.0, at=CUTOFF - pd.Timedelta(days=1), p_none=None)
+    with pytest.raises(G.GapUnreadable, match="p_none"):
+        G.estimate(db2, broker="icm", arm=BASE, as_of=CUTOFF)
+
+    from goldbot.engine import shadow_scoring
+    from tests.test_candidate_claim import REJECTED, _gate_for
+    from tests.test_dp_serving_guarantees import _learn
+    eng, pb = _engine(tmp_path / "e", [_learn(BASE), _rl()], post=_post())
+    monkeypatch.setattr(shadow_scoring, "gate", _gate_for(BASE, REJECTED))
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    [book] = list(eng.exploration.family_decided.values())
+    p_send, sent = book[BASE]
+    assert not sent and 0.0 < p_send < 1.0
+    [row] = _decisions(tmp_path / "e")
+    assert row["p_none"] == pytest.approx(1.0 - p_send)
+
+
+def test_gap_reports_unresolvable_fills(tmp_path):
+    """Quant G4: an RL fill closed by the cutoff whose replay target has not landed is pending; one that closed more
+    than 8 days (LABEL_WAIT 7 d + 1 d) before the frontier's cutoff is also reported unresolvable."""
+    db = _db(tmp_path)
+    _mark(db)
+    _rl_fill(db, "ok", f=1.0, p_take=1.0, fill_net=0.1, r2_net=0.0, at=CUTOFF - pd.Timedelta(days=1))
+    for cid, days in (("old", 9), ("young", 2)):
+        at = CUTOFF - pd.Timedelta(days=days)
+        _decided(db, cid, f=1.0, p_take=1.0, at=at)
+        _fill(db, cid, net_r=0.1, exit_utc=at + pd.Timedelta(hours=1))
+    est = G.estimate(db, broker="icm", arm=BASE, as_of=CUTOFF)
+    assert (est.n_fills, est.pending, est.unresolvable) == (1, 2, 1)
+    assert G.UNRESOLVABLE_AFTER == pd.Timedelta(days=8)
+
+
+def test_gap_rows_are_clipped_at_clip_r(tmp_path):
+    """Erratum E5: each fill's gap row is a row in the sense of section 2, clipped at +-CLIP_R: rows of exactly +10 R
+    and -10 R are kept at their value (the clip binds at the boundary), and the gap is their shrunk Hajek mean."""
+    db = _db(tmp_path)
+    _mark(db)
+    _rl_fill(db, "hi", f=1.0, p_take=1.0, fill_net=rl_serve.CLIP_R, r2_net=0.0, at=CUTOFF - pd.Timedelta(days=1))
+    _rl_fill(db, "lo", f=1.0, p_take=1.0, fill_net=-rl_serve.CLIP_R, r2_net=0.0, at=CUTOFF - pd.Timedelta(days=2))
+    _rl_fill(db, "hi2", f=1.0, p_take=1.0, fill_net=rl_serve.CLIP_R, r2_net=0.0, at=CUTOFF - pd.Timedelta(days=3))
+    w = 1.0 / ((1 - EPS) + EPS / 3)
+    est = G.estimate(db, broker="icm", arm=BASE, as_of=CUTOFF)
+    assert est.n_fills == 3 and est.gap_r == pytest.approx(w * rl_serve.CLIP_R / (3 * w + 30.0))
+
+
+def test_gap_row_beyond_clip_r_is_unreconciled_and_stale(tmp_path):
+    """Erratum E5: a fill whose unclipped gap row is beyond CLIP_R (+40 R) has not reconciled: the gap is unreadable
+    and the engine's decision is rl_gate:stale, never a large gap."""
+    db = _db(tmp_path)
+    _mark(db)
+    _rl_fill(db, "big", f=1.0, p_take=1.0, fill_net=40.0, r2_net=0.0, at=CUTOFF - pd.Timedelta(days=1))
+    with pytest.raises(G.GapUnreadable, match="unreconciled"):
+        G.estimate(db, broker="icm", arm=BASE, as_of=CUTOFF)
+    eng, pb, _ = _engine_with_fill(tmp_path / "e", fill_net=40.0)
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    assert not _rl_sent(eng) and _refused(eng, RL) == [rl_serve.STALE]
+    [row] = [r for r in _decisions(tmp_path / "e") if r["candidate_id"] != "f-old"]
+    assert row["gate"] == rl_serve.STALE and row["gap_r"] is None
+
+
+# ---------------------------------------------------------------------------------------------- trading-safety G1
+def test_gap_fill_query_never_scans_exploration_obs(tmp_path):
+    """TS-G1: the RL fills' select finds an RL fill's broker by a correlated lookup on exploration_obs' key, never a
+    SCAN of exploration_obs (the engine runs it in the pass that also runs exits)."""
+    db = _db(tmp_path)
+    where, params = G.fills_where(["L1RL", "L2RL"], broker="icm", horizon_ns=1)
+    with db.connection() as conn:
+        plan = [str(r[-1]) for r in conn.execute(f"EXPLAIN QUERY PLAN SELECT body FROM exploration_trades WHERE "
+                                                 f"{where}", params)]
+    assert plan and not any("SCAN exploration_obs" in d or d.startswith("SCAN o") for d in plan), plan
+
+
+def test_gap_estimated_once_per_posterior_and_arm(tmp_path, monkeypatch):
+    """TS-G1: the engine caches the estimate per (broker, base arm, as_of, targets mark, swap spec), exact by the
+    determinism of the frontier: two RL decisions under one posterior read the estimator once."""
+    eng, pb, _ = _engine_with_fill(tmp_path, take=False)
+    calls: list[Any] = []
+    real = G.estimate
+
+    def counted(*a: Any, **k: Any) -> Any:
+        calls.append(k.get("arm"))
+        return real(*a, **k)
+
+    monkeypatch.setattr(G, "estimate", counted)
+    for k in range(2):
+        exploration.on_pass(eng, _at(eng, pb, CLOSE + pd.Timedelta(minutes=15 * k)))
+    rows = [r for r in _decisions(tmp_path) if r["candidate_id"] != "f-old"]
+    assert len(rows) == 2 and all(r["gate"] is None for r in rows)
+    assert calls == [BASE]
