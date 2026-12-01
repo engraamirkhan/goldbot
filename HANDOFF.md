@@ -52,33 +52,42 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   rl-v1 slice A wires `load` into the engine service (the bars and native-tf callables); the aarch64 parity run on
   the brain is still the serving PR's PRC.
 - Gate build follow-ups (trading-safety C1, C2 on d6ebf2cf; `goldbot/engine/shadow_scoring.py`, `goldbot/ops/checks/sr_v4_gate.py`). C1: the last GATE_FRAMES frame is reserved for SR_V4_GATED pairs (a generic build takes at most GATE_FRAMES - 1), and a build refused for lack of a frame no longer ends the wait: `prewarm` returns "keep waiting" with the key unmarked, so a later pass queues it once a build ends, still bounded by gate_waits' deadline (bar close + GATE_WAIT_S); `gate_build_dropped` counts and logs each refused key once, and the general scoring `dropped` count no longer counts builds. C2: the scorer's counts are a `Counts` dict whose DAILY keys (gate verdicts, scored, write_failed, gate_build_late, gate_build_dropped, gate_fail_open) also accumulate per UTC day, published as `shadow_scoring.today`; health `sr_v4_gate` judges rates of today's block (late or refused builds, or fail-opens, above 5 % of today's gate decisions; failed writes above 5 % of today's writes), so a burst clears the next day instead of warning until a restart, and it now WARNs when the engine published `{"error": ...}` for the block (it was skipped). Tests: tests/test_sr_v4_phase_b.py (a refused build is retried and counted once; with generic builds filling their frames the bound pair's build is admitted and decided on its vector), tests/test_shadow_scoring.py (today's counts published and rolled over at midnight; main's frame-budget test updated to the wait-and-retry rule), tests/test_sr_v4_gate_health.py (rate WARNs, 5 % boundary, since-start and yesterday's counts ok, worker dead, error block).
-- **rl-v1 fill-gap estimator wired** (R201 Phase B entry gate, still partial). Until now any (broker, arm) with a
-  closed RL fill was `rl_gate:stale`; the engine now uses the measured gap from the card. Nothing trades:
+- **rl-v1 fill-gap estimator wired and signed** (R201 Phase B entry gate, still partial). Until now any
+  (broker, arm) with a closed RL fill was `rl_gate:stale`; the engine now uses the measured gap from the card. Quant
+  signed all five readings, and trading-safety signed the wiring once TS-G1 was fixed. Nothing trades:
   `rl_policy` is null on every account, nothing here sends an order, RiskGate stays the only order path and exits
-  are untouched. Waiting on quant and trading-safety review.
-  - `goldbot/research/rl_gap.py` `estimate(db, broker, arm, as_of)`: the card section 3 Hájek IPW mean over RL fills
-    only, shrunk with 30 pseudo-rows, gap = Σ w·gap / (Σ w + 30) with w = 1/mu of the logger that sent the fill. It
-    reads only `rl_decisions`, the RL fills, `policy_replay_targets` and `rl_job_marks`. It never imports `rl_reward`
-    (the `RL_SERVING` pin covers it).
-  - Readings for quant to rule on:
-    - The gap is **per unit risk**: `label_fill_r_v2` net minus the r2 `net_r`, both per unit of the arm's stop, so
-      f_a scales it once in Q_a and in q̂.
-    - The key is (broker, base arm), as card section 11 `GAP` and `EVIDENCE_KEY` say. Every RL logger of the broker
-      is pooled, each fill weighted by its own mu. The brief said (broker, arm, variant); the frozen card wins.
-    - "As of the scoring posterior": counted fills closed by the broker's latest `targets` mark at or before the
-      posterior's `as_of_utc`, whose target was written by that mark. Fills whose target arrives later wait
-      (`pending`), so the same posterior always gets the same gap.
-    - A NULL `label_fill_r_v2` (for example a missing commission), a non-finite r2 net or mu, an RL fill with no
-      logged propensity, or RL fills with no targets mark all make the estimate unreadable. The engine treats that
-      as `rl_gate:stale` and never reads it as 0. A permanently NULL fill row therefore holds that (broker, arm)
-      stale until the row is repaired.
-  - Engine (`rl_serve.fill_gap`): reads the gap at the served posterior's cutoff, replacing `rl_fills_exist` and
-    `FILL_GAP_R`. An unreadable estimate is `rl_gate:stale`. The value goes to Thompson and is logged on the
-    decision row as `rl_decisions.gap_r` (aux migration 51 `rl_decision_gap`; NULL on stale or non-finite rows and on
-    shadow rows).
-  - Still open: the production `RlInputs.gap` (shadow rows and the pre-serve take share) must call
-    `rl_gap.estimate` with the same as_of. `DpV1Unserved.gap` returns 0 while nothing is published. The OPE reader
-    must read `gap_r` from the row.
+  are untouched.
+  - `goldbot/research/rl_gap.py` `estimate(db, broker, arm, as_of)`:
+    - The card section 3 Hájek IPW mean over RL fills only, shrunk with 30 pseudo-rows:
+      ĝap = Σ w·gap / (Σ w + 30).
+    - Each fill's weight is w = 1/(μ·p_none) (quant G2). `p_none` is P(no higher sender sent), logged on the
+      decision row.
+    - Each gap row is clipped at ±CLIP_R. A row beyond CLIP_R has not reconciled, so ĝap is unreadable (erratum E5,
+      now in the card).
+    - It reads only up to the broker's latest `targets` mark at or before the posterior's `as_of_utc`. Nothing past
+      that frontier changes the result (quant G1).
+    - `pending` counts fills still waiting for a replay target; `unresolvable` counts those that closed more than
+      8 days before the cutoff (quant G4).
+    - The gap is per unit risk, which is how R201 reads the card's clause "normalised to the intended f_a". It is
+      keyed by (broker, base arm), with every RL variant on the broker pooled.
+    - It never imports `rl_reward` (the `RL_SERVING` pin covers it).
+  - Engine (`rl_serve.fill_gap`):
+    - An unreadable estimate is `rl_gate:stale`, never 0.
+    - The gap and `p_none` are logged on the decision row as `gap_r` and `p_none` (aux migration 51).
+    - The estimate is read once per posterior and targets mark (TS-G1 cache). The fill query looks rows up by key
+      with correlated `EXISTS` and never scans `exploration_obs`.
+    - TS-G1 (3), running the kill and breaker gates before the estimate, was declined. Those gated rows keep the
+      variant's computed p_TS (quant G1 on slice A), and that p_TS needs the gap; the cache bounds the cost instead.
+  - Update (quant G3):
+    - `RlInputs.gap(broker, arm, as_of)` is read at the as_of of the posterior that scores each shadow row, and of
+      the posterior under the pre-serve take share.
+    - `rl_update.LedgerGap` is the production implementation; it calls `rl_gap.estimate`.
+    - Shadow rows log `gap_r`. An unreadable gap makes the shadow row stale. `DpV1Unserved` still returns 0.
+  - Health `rl_gap` (new module `goldbot/ops/checks/rl_gap.py`): WARN when the gap has been stale for more than
+    24 h, when more than 5 % of an arm's RL fills are unresolvable, when |ĝap| > 0.25 R, or when one fill carries
+    more than half of Σ w. A single fill always triggers that last WARN. The RUNBOOK has a table of recoveries.
+  - Still open: the production RlInputs must compose `LedgerGap` with the engine's swap spec and server clock, and
+    the OPE reader must read `gap_r`.
 - **rl-v1 serving, slice A: the engine side** (H-112, TRACEABILITY R201, still partial; card
   prereg-2026-11-30-rl-v1.md sections 7, 7a, 7c, 9). Nothing trades from this: no account names an `rl_policy`
   variant (Phase B is its own config PR after Stage 0), rl_update publishes nothing until dp-v1 v0 serves, and

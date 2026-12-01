@@ -30,8 +30,9 @@ ladder stands for a DP row.
    f 1 (`live_cost`: `sr_v4.live_cost_x` on the sr-v4 gate's inputs; any missing or stale input is `rl_gate:stale`,
    quant HIGH 1) and the broker's fill gap (`rl_gap.estimate`, card section 3: Hajek IPW over the RL fills of
    (broker, arm) resolved by the served posterior's cutoff, shrunk to 0 with 30 pseudo-rows; 0 with no RL fill; an
-   estimator that cannot be read or any non-finite input is `rl_gate:stale`, never a guessed 0, quant MEDIUM 6; the
-   value is logged on the decision row, `gap_r`). The feasibility (`feasibility`: d_cap, the minimum lot, the 0.01
+   estimator that cannot be read or any non-finite input is `rl_gate:stale`, never a guessed 0, quant MEDIUM 6; read
+   once per posterior and targets mark, trading-safety G1; the value is logged on the decision row, `gap_r`, beside
+   P(no higher sender sent), `p_none`, which makes a fill's propensity mu x p_none, quant G2). The feasibility (`feasibility`: d_cap, the minimum lot, the 0.01
    lot) masks every take when infeasible (card T1; the row's gate `rl_gate:infeasible`, the refusal the mask). Then
    `rl_posterior.thompson`; a non-finite input or score is `rl_gate:nonfinite` (R9).
 8. **vantage section 7c** (on the `vantage` broker only): "frozen spec caps ... not account config, so ADR 0097 `free`
@@ -440,20 +441,52 @@ def note_feasibility(eng: Engine, ex: Exploration, arm: Arm, s: Pending, candida
         log.warning("rl-v1 feasibility of %s not logged (%s)", candidate_id, type(exc).__name__)
 
 
+# trading-safety G1: one estimate per (store, broker, base arm, as_of, targets mark, swap spec, server clock, RL arm),
+# exact by the frontier (nothing past the mark reaches it); bounded, oldest out. A failed read is never cached
+_GAP_CACHE: dict[tuple[Any, ...], float] = {}
+GAP_CACHE_MAX = 64
+
+
 def fill_gap(eng: Engine, ex: Exploration, arm: Arm, post: P.Posterior) -> float | None:
     """Card section 3 (R201 Phase B gate): the fill gap of (broker, the arm's base arm) per unit risk "as of the
     posterior that scored i (fills resolved by the previous cutoff only)" (`rl_gap.estimate` at the served posterior's
-    `as_of_utc`, with the engine's swap spec as KR reads it); None (the caller's `rl_gate:stale`) when the estimator
-    cannot be read or an input is not finite. Never raises."""
+    `as_of_utc`, with the engine's swap spec as KR reads it), read once per posterior and targets mark (`_GAP_CACHE`);
+    None (the caller's `rl_gate:stale`) when the estimator cannot be read or an input is not finite. Never raises."""
+    base = str(arm.spec.base_arm)
     try:
-        est = G.estimate(ex.db, broker=ex.broker, arm=str(arm.spec.base_arm), as_of=post.as_of_utc,
-                         swap_spec=_swap_spec(eng), server_tz=getattr(eng.cfg, "server_tz", None),
+        swap = _swap_spec(eng)
+        tz = getattr(eng.cfg, "server_tz", None)
+        with ex.db.connection() as conn:
+            mark = G.frontier(conn, ex.broker, post.as_of_utc)
+        key = (str(ex.db.path), ex.broker, base, int(post.as_of_utc.value), mark,
+               None if swap is None else swap.model_dump_json(), tz, arm.arm_id)
+        if key in _GAP_CACHE:
+            return _GAP_CACHE[key]
+        est = G.estimate(ex.db, broker=ex.broker, arm=base, as_of=post.as_of_utc, swap_spec=swap, server_tz=tz,
                          rl_arm_ids=(arm.arm_id,))
     except Exception as exc:                 # noqa: BLE001 - quant MEDIUM 6: an unknown gap is never read as 0
-        log.warning("rl-v1 fill gap of %s/%s unreadable (%s: %s): rl_gate:stale", ex.broker, arm.spec.base_arm,
+        log.warning("rl-v1 fill gap of %s/%s unreadable (%s: %s): rl_gate:stale", ex.broker, base,
                     type(exc).__name__, exc)
         return None
-    return est.gap_r if math.isfinite(est.gap_r) else None
+    if not math.isfinite(est.gap_r):
+        return None
+    while len(_GAP_CACHE) >= GAP_CACHE_MAX:
+        del _GAP_CACHE[next(iter(_GAP_CACHE))]
+    _GAP_CACHE[key] = est.gap_r
+    return est.gap_r
+
+
+def higher_p_none(eng: Engine, ex: Exploration, arm: Arm, s: Pending) -> float | None:
+    """Quant G2 on the gap: P(no higher sender of the family sent | x) as the claim reads it in this pass
+    (`exit_policy.higher_refusal`, no side effect; 1 with no higher sender), logged on the decision row so a fill's
+    propensity is mu x p_none; None when it cannot be read (such a fill is never weighted). Never raises."""
+    from goldbot.engine import exit_policy
+    try:
+        _, p_none = exit_policy.higher_refusal(ex, arm, exit_policy.candidate_key(eng, arm, s))
+    except Exception as exc:                 # noqa: BLE001 - unknown: logged NULL, the gap refuses such a fill
+        log.warning("rl-v1 higher senders of %s unread (%s): p_none not logged", arm.arm_id, type(exc).__name__)
+        return None
+    return float(p_none) if math.isfinite(p_none) else None
 
 
 def _score(eng: Engine, ex: Exploration, arm: Arm, s: Pending, pid: str, variant: str, now: pd.Timestamp,
@@ -520,7 +553,7 @@ def _vantage(eng: Engine, ex: Exploration, arm: Arm, now: pd.Timestamp
 
 def _record(ex: Exploration, eng: Engine, arm: Arm, s: Pending, pid: str, variant: str, now: pd.Timestamp, *,
             post: P.Posterior | None, ts: P.TsOut | None, gate: str | None, feas: Feasibility | None,
-            cost: CostRead | None, gap: float | None = None) -> bool:
+            cost: CostRead | None, gap: float | None = None, p_none: float | None = None) -> bool:
     """Write the decision row (raises on a store that cannot be written). A gated decision is a skip at mu 1 that
     keeps the variant's p_TS when it exists (quant G1); without one (stale, non-finite) p_TS(skip) is 1. The row
     carries the feasibility (d_cap, the minimum lot, the 7c lot), cost(x) and the fill gap the decision read (no gap
@@ -539,7 +572,7 @@ def _record(ex: Exploration, eng: Engine, arm: Arm, s: Pending, pid: str, varian
         d_cap=f.d_cap, min_lot=f.min_lot, lot_cap=f.lot_cap, cost_r=None if cost is None else cost.cost_r,
         cost_model_version=None if cost is None else cost.model_version,
         cost_broker=None if cost is None or not cost.broker else cost.broker,
-        gap_r=None if ts is None or gate in (STALE, NONFINITE) else gap)
+        gap_r=None if ts is None or gate in (STALE, NONFINITE) else gap, p_none=p_none)
     if gate is not None or ts is None:
         d = RlDecision(**base, action="skip", f_a=0.0, explore=False, mu=1.0, gate=gate or STALE)
     else:
@@ -572,6 +605,7 @@ def _decide(eng: Engine, ex: Exploration, arm: Arm, s: Pending, pid: str, now: p
     variant = str(eng.cfg.rl_variant)
     account = str(eng.cfg.account_id)
     feas = feasibility(eng, ex, arm, s, now)
+    p_none = higher_p_none(eng, ex, arm, s)
     try:
         post, ts, cost, gap = _score(eng, ex, arm, s, pid, variant, now, feas)
     except Exception as exc:                 # noqa: BLE001 - an input fault is a stale artifact (section 7)
@@ -580,7 +614,8 @@ def _decide(eng: Engine, ex: Exploration, arm: Arm, s: Pending, pid: str, now: p
 
     def gated(gate: str, refusal: str | None = None) -> tuple[None, str]:
         try:
-            _record(ex, eng, arm, s, pid, variant, now, post=post, ts=ts, gate=gate, feas=feas, cost=cost, gap=gap)
+            _record(ex, eng, arm, s, pid, variant, now, post=post, ts=ts, gate=gate, feas=feas, cost=cost, gap=gap,
+                    p_none=p_none)
         except Exception as exc:             # noqa: BLE001 - refused either way; the row is best effort here
             log.warning("rl-v1 decision row of %s not written (%s)", pid, type(exc).__name__)
         return None, refusal or gate
@@ -627,7 +662,7 @@ def _decide(eng: Engine, ex: Exploration, arm: Arm, s: Pending, pid: str, now: p
             return gated(LEDGER_GATE, LEDGER_UNREAD)
     try:
         written = _record(ex, eng, arm, s, pid, variant, now, post=post, ts=ts, gate=None, feas=feas, cost=cost,
-                          gap=gap)
+                          gap=gap, p_none=p_none)
     except Exception as exc:                 # noqa: BLE001 - no propensity row, no send (R6)
         log.warning("rl-v1 decision row of %s not written (%s): not sent", pid, type(exc).__name__)
         return None, LOG_UNWRITABLE
@@ -733,5 +768,5 @@ def wire(eng: Engine, models_dir: str, load: Any) -> None:
 
 __all__ = ["GATES", "RL_REFUSALS", "SKIP", "STOP_CAP", "LOT_CAP", "VANTAGE_CAPS", "CostRead", "RlRung", "VantageCaps",
            "breaker_trips", "decide", "engine_bars", "engine_native_of", "feasibility", "fill_net_r", "journal",
-           "kill_arm_ids", "kill_rule", "kr1_trips", "live_cost", "note_feasibility", "permitted", "fill_gap",
+           "kill_arm_ids", "kill_rule", "kr1_trips", "live_cost", "note_feasibility", "permitted", "fill_gap", "higher_p_none",
            "send_propensity", "skip_propensity", "vantage_rooms", "wire"]

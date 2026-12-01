@@ -1246,9 +1246,10 @@ AUX: tuple[Migration, ...] = (
     # goldbot/research/rl_gap.py, goldbot/engine/rl_serve.py). `rl_decisions.gap_r`: the broker's fill gap per unit
     # risk the decision's Q_a used (Hajek IPW over RL fills, 30 pseudo-rows, as of the served posterior's cutoff), so
     # the OPE reads the gap "as of the posterior that scored i". NULL when no gap was read (gated before scoring, stale,
-    # a shadow row). A release without it never reads the column
+    # nonfinite). `rl_decisions.p_none`: P(no higher sender of the family sent | x) at the decision (quant G2), so an RL
+    # fill's propensity is mu x p_none; NULL when unread or on a shadow row. A release without them never reads them
     Migration(version=51, name="rl_decision_gap", additive=True, statements=(),
-              add_columns=(("rl_decisions", "gap_r", "REAL"),)),
+              add_columns=(("rl_decisions", "gap_r", "REAL"), ("rl_decisions", "p_none", "REAL"))),
 )
 
 CORE: tuple[Migration, ...] = (
