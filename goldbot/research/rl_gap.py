@@ -120,6 +120,39 @@ def fills_where(arms: Sequence[str], *, broker: str, horizon_ns: int) -> tuple[s
     return where, (horizon_ns, *arms, broker, broker)
 
 
+def fingerprint_sql(arms: Sequence[str]) -> tuple[str, tuple[Any, ...]]:
+    """The closed RL fills' fingerprint (trading-safety Low on a217285f): count, latest exit and total body size of the
+    closed `exploration_trades` rows of `arms`, a range read of the (arm_id, closed, exit_ns) index (aux migration 52).
+    A fill recorded late, or repaired (a commission or swap filled in), changes it, so the engine's cached gap is
+    invalidated at the next decision instead of a posterior later."""
+    return (f"SELECT COUNT(*), MAX(exit_ns), TOTAL(length(body)) FROM exploration_trades WHERE arm_id IN "
+            f"({', '.join('?' * len(arms))}) AND closed = 1", tuple(arms))
+
+
+def fill_fingerprint(conn: sqlite3.Connection, arms: Sequence[str]) -> tuple[int, int | None, float]:
+    """`fingerprint_sql` read: (closed fills, latest exit ns, total body size)."""
+    sql, params = fingerprint_sql(arms)
+    n, last, size = conn.execute(sql, params).fetchone()
+    return int(n), None if last is None else int(last), float(size or 0.0)
+
+
+def engine_swap_spec(state_dir: Any, account_id: str, server_tz: str | None, prior: SwapSpec) -> SwapSpec:
+    """The swap spec the engine of `account_id` reads (`rl_serve._swap_spec`, `Engine._swap_usd_per_oz`) without an
+    engine (quant P2): its cost table's measured rates (`<state_dir>/costs_<account>.json`, the gold book's) on the
+    account's server clock, else the prior on that clock (`cost_imputation.account_swap`). For the update's
+    `LedgerGap` and the health watch, so they read an overnight fill as the engine does."""
+    from pathlib import Path
+
+    from goldbot.execution.costs import CostTable
+    from goldbot.ops.cost_imputation import account_swap
+    path = Path(state_dir, f"costs_{account_id}.json")
+    try:
+        table = CostTable.load(path) if path.exists() else None
+    except (ValueError, OSError):            # as the engine: a bad file falls back to the prior
+        table = None
+    return account_swap(table, prior.model_copy(update={"server_tz": server_tz}))
+
+
 def estimate(db: Database, *, broker: str, arm: str, as_of: pd.Timestamp, swap_spec: SwapSpec | None = None,
              server_tz: str | None = None, rl_arm_ids: Collection[str] = ()) -> GapEstimate:
     """The fill gap of (`broker`, base `arm`) as of `as_of` (module docstring). `swap_spec` / `server_tz` are the

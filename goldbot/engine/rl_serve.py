@@ -441,8 +441,9 @@ def note_feasibility(eng: Engine, ex: Exploration, arm: Arm, s: Pending, candida
         log.warning("rl-v1 feasibility of %s not logged (%s)", candidate_id, type(exc).__name__)
 
 
-# trading-safety G1: one estimate per (store, broker, base arm, as_of, targets mark, swap spec, server clock, RL arm),
-# exact by the frontier (nothing past the mark reaches it); bounded, oldest out. A failed read is never cached
+# trading-safety G1: one estimate per (store, broker, base arm, as_of, targets mark, the RL arm's closed-fill
+# fingerprint, swap spec, server clock, RL arm): exact by the frontier (nothing past the mark reaches it) and by the
+# fingerprint (a fill recorded late or repaired changes it: TS Low); bounded, oldest out. A failed read is never cached
 _GAP_CACHE: dict[tuple[Any, ...], float] = {}
 GAP_CACHE_MAX = 64
 
@@ -458,7 +459,8 @@ def fill_gap(eng: Engine, ex: Exploration, arm: Arm, post: P.Posterior) -> float
         tz = getattr(eng.cfg, "server_tz", None)
         with ex.db.connection() as conn:
             mark = G.frontier(conn, ex.broker, post.as_of_utc)
-        key = (str(ex.db.path), ex.broker, base, int(post.as_of_utc.value), mark,
+            fills = G.fill_fingerprint(conn, [arm.arm_id])          # TS Low: a late or repaired fill invalidates it
+        key = (str(ex.db.path), ex.broker, base, int(post.as_of_utc.value), mark, fills,
                None if swap is None else swap.model_dump_json(), tz, arm.arm_id)
         if key in _GAP_CACHE:
             return _GAP_CACHE[key]
@@ -490,23 +492,23 @@ def higher_p_none(eng: Engine, ex: Exploration, arm: Arm, s: Pending) -> float |
 
 
 def _score(eng: Engine, ex: Exploration, arm: Arm, s: Pending, pid: str, variant: str, now: pd.Timestamp,
-           feas: Feasibility) -> tuple[P.Posterior | None, P.TsOut | None, CostRead | None, float | None]:
-    """The posterior served now, the Thompson decision on this candidate, its cost read and the fill gap it used (a
-    None decision: stale: no posterior, no vector, no intercept, no cost(x), base columns over the cap, or a fill gap
-    that cannot be read)."""
+           feas: Feasibility) -> tuple[P.Posterior | None, P.TsOut | None, CostRead | None, float | None, bool]:
+    """The posterior served now, the Thompson decision on this candidate, its cost read, the fill gap it used and
+    whether the gap could not be read (a None decision: stale: no posterior, no vector, no intercept, no cost(x), base
+    columns over the cap, or a fill gap that cannot be read)."""
     post = P.read_served(ex.db, str(eng.cfg.account_id), variant, now=now)
     if post is None:
-        return None, None, None, None
+        return None, None, None, None, False
     pcs = _pcs(ex, arm, s)
     if pcs is None:
-        return post, None, None, None
+        return post, None, None, None, False
     try:
         x = P.design(post.columns, arm=str(arm.spec.base_arm), side=int(s.side), pcs=pcs)
     except KeyError:
-        return post, None, None, None
+        return post, None, None, None, False
     cost = live_cost(eng, ex, arm, s)
     if cost is None or len(cost.base_columns) > BASE_SR_V4_MAX:
-        return post, None, cost, None
+        return post, None, cost, None, False
     from goldbot.research import model
     # card section 3: "the composite distinct inputs are rl-v1's 7 (the arm's intercept + 6 slopes) + the base row's
     # sr-v4 columns (<= 8), within 40; `check_feature_cap` asserts it at serve time" (the base's served columns)
@@ -514,9 +516,9 @@ def _score(eng: Engine, ex: Exploration, arm: Arm, s: Pending, pid: str, variant
     model.check_feature_cap([*mine, *cost.base_columns])
     gap = fill_gap(eng, ex, arm, post)
     if gap is None:
-        return post, None, cost, None
+        return post, None, cost, None, True
     masked = REPLAY_SIZES if feas.infeasible(float(s.stop_usd)) is not None else ()
-    return post, P.thompson(post, x, cost.cost_r, gap, variant, pid, masked=masked), cost, gap
+    return post, P.thompson(post, x, cost.cost_r, gap, variant, pid, masked=masked), cost, gap, False
 
 
 def _vantage(eng: Engine, ex: Exploration, arm: Arm, now: pd.Timestamp
@@ -607,15 +609,18 @@ def _decide(eng: Engine, ex: Exploration, arm: Arm, s: Pending, pid: str, now: p
     feas = feasibility(eng, ex, arm, s, now)
     p_none = higher_p_none(eng, ex, arm, s)
     try:
-        post, ts, cost, gap = _score(eng, ex, arm, s, pid, variant, now, feas)
+        post, ts, cost, gap, gap_unread = _score(eng, ex, arm, s, pid, variant, now, feas)
     except Exception as exc:                 # noqa: BLE001 - an input fault is a stale artifact (section 7)
         log.warning("rl-v1 inputs of %s unusable (%s): rl_gate:stale", pid, type(exc).__name__)
-        post, ts, cost, gap = None, None, None, None
+        post, ts, cost, gap, gap_unread = None, None, None, None, False
 
     def gated(gate: str, refusal: str | None = None) -> tuple[None, str]:
+        # quant allowance (a) on the gap: a kill or breaker row whose gap could not be read has no p_TS, so it is
+        # recorded rl_gate:stale (E3 excludes it); the refusal stays the kill or the breaker
+        row_gate = STALE if gap_unread and gate in (KILLED, KILL_UNREAD, BREAKER) else gate
         try:
-            _record(ex, eng, arm, s, pid, variant, now, post=post, ts=ts, gate=gate, feas=feas, cost=cost, gap=gap,
-                    p_none=p_none)
+            _record(ex, eng, arm, s, pid, variant, now, post=post, ts=ts, gate=row_gate, feas=feas, cost=cost,
+                    gap=gap, p_none=p_none)
         except Exception as exc:             # noqa: BLE001 - refused either way; the row is best effort here
             log.warning("rl-v1 decision row of %s not written (%s)", pid, type(exc).__name__)
         return None, refusal or gate

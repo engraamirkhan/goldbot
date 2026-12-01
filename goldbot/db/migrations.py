@@ -1250,6 +1250,13 @@ AUX: tuple[Migration, ...] = (
     # fill's propensity is mu x p_none; NULL when unread or on a shadow row. A release without them never reads them
     Migration(version=51, name="rl_decision_gap", additive=True, statements=(),
               add_columns=(("rl_decisions", "gap_r", "REAL"), ("rl_decisions", "p_none", "REAL"))),
+    # additive (rl-v1 R201, trading-safety Low on the gap cache; goldbot/research/rl_gap.py `fingerprint_sql`): the
+    # engine fingerprints an RL arm's closed fills (count, latest exit, body size) before every RL decision to keep its
+    # cached gap exact; this index makes that a range read instead of a scan of the ledger. A release without it never
+    # needs it (an index only)
+    Migration(version=52, name="exploration_trades_arm_closed", additive=True, statements=(
+        "CREATE INDEX IF NOT EXISTS exploration_trades_arm_closed ON exploration_trades(arm_id, closed, exit_ns)",
+    )),
 )
 
 CORE: tuple[Migration, ...] = (

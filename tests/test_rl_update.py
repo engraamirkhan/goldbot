@@ -369,7 +369,13 @@ def test_rl_update_runs_daily_at_2115_utc_on_the_scheduler_and_starts_nothing_wi
 
 def test_rl_update_with_no_targets_yet_starts_a_and_c_from_the_prior_and_b_waits_for_its_expected_shortfall(tmp_path):
     db = _db(tmp_path)
-    out = U.update_and_publish(db, NOW, accounts=ACCOUNTS, inputs=Inputs())
+    # quant P1: the pre-serve take share needs candidates with a p_TS in its window (none at all: undefined, nothing
+    # publishes), so a few unresolved candidates with vectors and no targets
+    ctx: dict[str, U.Context] = {}
+    for i in range(3):
+        _cand(db, f"u{i}", at=CUTOFF - pd.Timedelta(hours=1 + i))
+        ctx[f"u{i}"] = U.Context(arm_id="RBR15", side=1, cost_r=0.07, pcs={"pc1": 0.0})
+    out = U.update_and_publish(db, NOW, accounts=ACCOUNTS, inputs=Inputs(ctx))
     assert {(r["account_id"], r["variant_id"]) for r in _posteriors(db)} == {
         (a, v) for a in ("icm-demo", "icm-probe") for v in ("A", "C")}
     assert {r["why"] for r in out["rows"] if not r.get("published", True)} == {"no_expected_shortfall"}
