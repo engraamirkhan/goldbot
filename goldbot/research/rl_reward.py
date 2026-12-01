@@ -130,12 +130,18 @@ Klass = Literal["skip", "operational", "mask", "refused", "unclassified"]
 # (`cost_probe._place`: ",".join(gd.reasons)) takes the first class of its tokens in CLASS_ORDER.
 #
 # skip (0): the policy's or its rule's own "not this one": a control's admission draw, a replay-only control, the
-# rule's stop band and its own screens (arm_rules), any model or deep-policy gate (prefixes), and the engine's refusal
-# of a bracket the broker cannot hold (engine/entry_refusals.py, loss attribution 2026-12-01: the rule's own geometry,
-# like stop_lt_floor and no_next_box; nothing a cap judged).
+# rule's stop band and its own screens (arm_rules), any model or deep-policy gate (prefixes).
 SKIP_REASONS: frozenset[str] = frozenset({
-    "control_thinned", "replay_only", "stop_lt_floor", "spread_wide", "no_next_box", "har_low_range",
-    "degenerate_box", "stop_below_min", "target_below_min"})
+    "control_thinned", "replay_only", "stop_lt_floor", "spread_wide", "no_next_box", "har_low_range"})
+# Quant ruling on e20fadcf (card erratum E6): a definite broker reject is a refusal, never a taken candidate; the engine
+# records it `broker_rejected:<retcode>` (taken 0, its propensity kept). Classed by an explicit retcode allowlist:
+# invalid price, stops or volume (10014-10016) are masks the pre-send refusals should make rare (flagged mask_mismatch,
+# alerted by `score`); requote, the broker's refusal, market closed, no money, too many requests and no connection are
+# operational; never `refused`; any other retcode is unclassified (reward NULL)
+BROKER_REJECTED = "broker_rejected:"
+BROKER_REJECT_MASK: frozenset[int] = frozenset({10014, 10015, 10016})
+BROKER_REJECT_OPERATIONAL: frozenset[int] = frozenset({10004, 10006, 10018, 10019, 10024, 10031})
+BROKER_NO_FILL = "broker_no_fill"       # an ambiguous send the look-up settled as no trade (engine/unconfirmed.py)
 # rl-v1 slice A (engine/rl_serve.py): `rl_skip:<variant>` is the variant's own Thompson skip
 SKIP_PREFIXES: tuple[str, ...] = ("model_gate:", "dp_fallback:", "dp_rejected:", "rl_skip:")
 # operational (0, flagged `blocked:<reason>`): the engine could not or would not propose (stale, unsettled, retired,
@@ -148,7 +154,8 @@ OPERATIONAL_REASONS: frozenset[str] = frozenset({
     "loss_unknown", "open_risk_unknown", "probe_loss_unknown", "not_auto", "gate_unsupported", "stop_move_failed",
     "registry_unverified", "not_demo", "bracket_void", "broker_bar_late", "group_unknown", "group_closed",
     "add_stop_through_price", "positions_unknown", "thin_cell_complete", "har_unavailable", "family_netting_second_order",
-    "candidate_claim_unreadable", "rl_ledger_unread", "deep_policy_off", "deep_policy_not_demo"})
+    "candidate_claim_unreadable", "rl_ledger_unread", "deep_policy_off", "deep_policy_not_demo", BROKER_NO_FILL,
+    *(f"{BROKER_REJECTED}{c}" for c in BROKER_REJECT_OPERATIONAL)})
 OPERATIONAL_PREFIXES: tuple[str, ...] = ("rl_gate:", "candidate_claimed:", "candidate_higher_undecided:",
                                          "refusal_error:", "bracket_late:", "bracket_unreadable:", "bracket_mismatch:")
 # mask (no reward, flagged `mask:<reason>` and `arm:<arm>`; card T1): deterministic infeasibility, the action did not
@@ -157,6 +164,11 @@ OPERATIONAL_PREFIXES: tuple[str, ...] = ("rl_gate:", "candidate_claimed:", "cand
 # Quant R3: the pre-registered time windows, the ICM-only learning rule and the market weekend are deterministic from
 # the decision time and the broker (TIME_MASKS, evaluated from the row by `time_mask`); a weekend hold is a mask only
 # when the row shows the hold crossing the Friday cut, else a refusal
+# Card erratum E6 (quant ruling 2026-12-01): "Deterministic feasibility also includes the broker's minimum stop and
+# target distance and a non-zero box height". The row shows a stop or target below the instrument floor
+# (`geometry_mask`); a box height or a broker stops level above the floor is not on the row, so there the block reason
+# decides alone (`geometry_unlogged`)
+GEOMETRY_MASKS: frozenset[str] = frozenset({"degenerate_box", "stop_below_min", "target_below_min"})
 TIME_MASKS: frozenset[str] = frozenset({"window_0207", "f1_pit", "asia_5m", "learning_icm_only", "weekend"})
 MASK_REASONS: frozenset[str] = frozenset({
     "stop_gt_cap", "stop_above_cap", "dp_stop_above_cap", "native_stop_above_cap", "probe_loss_above_cap",
@@ -164,6 +176,10 @@ MASK_REASONS: frozenset[str] = frozenset({
     "min_lot_exceeds_risk", "invalid_volume", "exploration_not_min_lot", "learning_probe_not_min_lot",
     # rl-v1 slice A (engine/rl_serve.py): an RL stop above d_cap (7a R4) and a minimum lot above the section 7c lot
     "rl_stop_above_cap", "lot_cap_7c",
+    # card erratum E6: the broker's minimum stop and target distance and a non-zero box height (engine/entry_refusals.py)
+    *GEOMETRY_MASKS,
+    # quant ruling on e20fadcf: a definite broker reject of the price, the stops or the volume
+    *(f"{BROKER_REJECTED}{c}" for c in BROKER_REJECT_MASK),
     *TIME_MASKS})
 # refused (-c_cap): the explicit allowlist of the exploration caps (slots, budgets, rooms, loss caps, the daily entry
 # budget, the cohort's caps, the pause) and the RiskGate's reasons (risk/gate.py and the book check, engine/books.py)
@@ -460,6 +476,26 @@ def time_mask(*, arm_id: str, decision_utc: pd.Timestamp, max_hold_s: int, broke
     return None, facts is not None, True
 
 
+def geometry_mask(o: Mapping[Any, Any], facts: ArmFacts | None) -> str | None:
+    """Card erratum E6, from the row: its stop (`stop_below_min`) or target (`target_below_min`) distance below the
+    engine's instrument floor (`entry_refusals.MIN_BRACKET_POINTS` of the instrument's point); None when both clear it
+    or the arm's instrument is unknown. The broker's stops level and the box height are not on the row."""
+    from goldbot.engine.entry_refusals import MIN_BRACKET_POINTS, STOP_BELOW_MIN, TARGET_BELOW_MIN
+    from goldbot.instruments import point_of
+    if facts is None:
+        return None
+    try:
+        floor = MIN_BRACKET_POINTS * float(point_of(facts.instrument))
+    except KeyError:
+        return None
+    if not float(o["stop_dist"]) >= floor - 1e-9:
+        return STOP_BELOW_MIN
+    target = o.get("target_dist")
+    if target is not None and pd.notna(target) and not float(target) >= floor - 1e-9:
+        return TARGET_BELOW_MIN
+    return None
+
+
 class Mask(FrozenRecord):
     """A candidate's mask verdict: `reason` (None: feasible), its flags, `contradiction` when a mask block reason is
     contradicted by the row (left unscored), and `unknown` when the row cannot be read (no server clock: quant G2; no
@@ -487,10 +523,15 @@ def mask_of(o: Mapping[Any, Any], logged: Mapping[str, Logged], *, facts: Mappin
                                          max_hold_s=int(o["max_hold_s"]), broker=broker, facts=facts.get(arm),
                                          server_tz=tz)
     d_cap, min_lot, lot_cap = logged.get(cid, (None, None, None))
-    row = timed or (None if d_cap is None else feasibility_mask(stop_dist=float(o["stop_dist"]), d_cap=d_cap,
-                                                                 min_lot=min_lot, lot_cap=lot_cap))
+    row = timed or geometry_mask(o, facts.get(arm)) or \
+        (None if d_cap is None else feasibility_mask(stop_dist=float(o["stop_dist"]), d_cap=d_cap, min_lot=min_lot,
+                                                     lot_cap=lot_cap))
     why = None if taken else str(o.get("blocked_reason") or "")
     said = why is not None and classify(why) == "mask"
+    if said and why is not None and why.startswith(BROKER_REJECTED) and row is None:
+        # quant ruling on e20fadcf: the broker said the action did not exist, which the pre-send refusals should have
+        # caught: a mask flagged mask_mismatch (alerted by `score`), with no replay target
+        return Mask(reason=why, flags=(f"mask:{why}", f"arm:{arm}", "mask_mismatch"))
     if row is not None:
         extra = ("mask_mismatch",) if taken else ()
         return Mask(reason=row, flags=(f"mask:{row}", f"arm:{arm}", *extra))
@@ -503,6 +544,8 @@ def mask_of(o: Mapping[Any, Any], logged: Mapping[str, Logged], *, facts: Mappin
     if not said:
         return Mask()
     assert why is not None
+    if why in GEOMETRY_MASKS:       # the row cleared the floor: the box height or the broker's stops level decided it
+        return Mask(reason=why, flags=(f"mask:{why}", f"arm:{arm}", "geometry_unlogged"))
     unread = "feasibility_unlogged" if why not in TIME_MASKS and d_cap is None else \
         "arm_facts_unknown" if why in TIME_MASKS and why != "weekend" and not readable else None
     if unread is None:
@@ -653,7 +696,35 @@ def score(db: Database, *, broker: str, now: pd.Timestamp, penalties: Penalties 
     written = sum(record_reward(db, r) for r in rows)
     if written:
         log.info("rl reward %s: %d rows written for broker %s", REWARD_VERSION, written, broker)
+    _alert_broker_rejects(rows, db, broker)
     return written
+
+
+def reject_shares(db: Database, *, broker: str) -> dict[tuple[str, str], tuple[int, int, float]]:
+    """Quant ruling on e20fadcf: the reject share per (account, arm) of `broker`: (definite broker rejects, sends,
+    rejects / sends), a send being a taken candidate, a definite reject or an ambiguous send settled as no trade."""
+    with db.connection() as conn:
+        rows = conn.execute(
+            "SELECT account_id, arm_id, SUM(blocked_reason LIKE ?), COUNT(*) FROM exploration_obs WHERE broker = ? "
+            "AND (taken = 1 OR blocked_reason LIKE ? OR blocked_reason = ?) GROUP BY account_id, arm_id",
+            (BROKER_REJECTED + "%", broker, BROKER_REJECTED + "%", BROKER_NO_FILL)).fetchall()
+    return {(str(a), str(m)): (int(r), int(n), int(r) / int(n)) for a, m, r, n in rows if n}
+
+
+def _alert_broker_rejects(rows: Sequence[PolicyReward], db: Database, broker: str) -> None:
+    """The alert on a masked broker reject (mask_mismatch: the pre-send refusals should make them rare), with the
+    reject share of each (account, arm) that has one. Reporting only: never raises."""
+    hits = sum(1 for r in rows if r.action == "masked" and any(f.startswith("mask:" + BROKER_REJECTED) for f in r.flags))
+    if not hits:
+        return
+    try:
+        shares = {k: v for k, v in reject_shares(db, broker=broker).items() if v[0]}
+    except Exception as exc:                 # noqa: BLE001 - the alert never stops the scoring
+        shares = {}
+        log.warning("reject shares of %s unreadable (%s)", broker, type(exc).__name__)
+    log.warning("rl reward %s: %d broker rejects masked on %s (mask_mismatch: the pre-send refusals missed them); "
+                "reject share by (account, arm): %s", REWARD_VERSION, hits, broker,
+                {f"{a}/{m}": f"{r}/{n}" for (a, m), (r, n, _) in sorted(shares.items())})
 
 
 def served_takes(db: Database, *, broker: str, variant_id: str) -> dict[str, float]:

@@ -89,7 +89,8 @@ def growth_test(state_dir: str | Path, *, account_id: str = GROWTH_ACCOUNT,
             conn = sqlite3.connect(f"file:{aux}?mode=ro", uri=True, timeout=5)
             try:
                 recs = [r for r in LEDGER.select(conn, f"arm_id IN ({marks}) AND account_id = ?",
-                                                 (*GROWTH_ARMS, account_id)) if r.signal_utc >= start]
+                                                 (*GROWTH_ARMS, account_id))
+                        if r.signal_utc >= start and r.void is None]          # a void row is no trade
                 rows = conn.execute(
                     "SELECT candidate_id, arm_id, decision_ns, blocked_reason, label_sim_r, label_exit_ns, max_hold_s "
                     f"FROM exploration_obs WHERE arm_id IN ({marks}) AND account_id = ? AND taken = 0 "

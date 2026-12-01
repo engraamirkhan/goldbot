@@ -239,7 +239,7 @@ def test_every_geometry_refusal_has_owner_text_a_labs_word_and_a_reward_class():
         r = es.REASONS[code]
         assert r.kind == "wait" and r.text and "_" not in r.text, code
         assert labs.refusal_word(code) != labs.OTHER_REASON, code
-        assert rl_reward.classify(code) == "skip", code
+        assert rl_reward.classify(code) == "mask", code     # quant ruling on e20fadcf (card erratum E6)
 
 
 # ------------------------------------------------------------------------------------------------ bug 2: phantom row
@@ -317,11 +317,11 @@ def test_the_repair_voids_only_definite_reject_phantoms_through_the_engines_void
     other = _record("exa-0000000005-otheracc").model_copy(update={"account_id": "icm-demo"})
     _write(tmp_path, phantom, ambiguous, open_fill, closed, other)
 
-    dry = repair_records.void_rejected(tmp_path, ACCOUNT, reason="loss attribution 2026-12-01", apply=False)
+    dry = repair_records.void_rejected(tmp_path, ACCOUNT, reason="loss attribution 2026-12-01", apply=False).rows
     assert [v.client_order_id for v in dry] == [phantom.client_order_id] and not dry[0].written
     assert ("exa-0000000001-phantom1", 0, None) in _rows(tmp_path)              # a dry run writes nothing
 
-    done = repair_records.void_rejected(tmp_path, ACCOUNT, reason="loss attribution 2026-12-01", apply=True)
+    done = repair_records.void_rejected(tmp_path, ACCOUNT, reason="loss attribution 2026-12-01", apply=True).rows
     assert [(v.client_order_id, v.retcode, v.written) for v in done] == [(phantom.client_order_id, 10016, True)]
     with exploration.ledger_db(str(tmp_path)).connection() as conn:
         rec = LEDGER.get(conn, phantom.client_order_id)
@@ -330,7 +330,7 @@ def test_the_repair_voids_only_definite_reject_phantoms_through_the_engines_void
     assert rec.void_utc is not None and rec.exit_utc is None and rec.pnl is None
     assert untouched == {r.client_order_id: r for r in (ambiguous, open_fill, closed, other)}
     assert dict((c, k) for c, k, _ in _rows(tmp_path))[phantom.client_order_id] == exploration.VOID_CLOSED
-    assert repair_records.void_rejected(tmp_path, ACCOUNT, reason="again", apply=True) == []      # idempotent
+    assert repair_records.void_rejected(tmp_path, ACCOUNT, reason="again", apply=True).rows == []  # idempotent
 
 
 def test_the_repair_refuses_an_empty_audit_reason(tmp_path):
@@ -344,7 +344,7 @@ def test_the_repair_command_is_dry_run_by_default_and_prints_each_row(tmp_path, 
     _write(tmp_path, _record("exa-0000000001-phantom1"))
     assert repair_records.main_void([ACCOUNT, "--state", str(tmp_path), "--reason", "audit"]) == 0
     out = capsys.readouterr().out
-    assert "exa-0000000001-phantom1" in out and "dry run" in out
+    assert "would void 1" in out and "dry run" in out
     assert ("exa-0000000001-phantom1", 0, None) in _rows(tmp_path)
     assert repair_records.main_void([ACCOUNT, "--state", str(tmp_path), "--reason", "audit", "--apply"]) == 0
     assert ("exa-0000000001-phantom1", exploration.VOID_CLOSED, None) in _rows(tmp_path)

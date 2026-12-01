@@ -212,9 +212,10 @@ def counts_toward_stops(t: ExplorationRecord) -> bool:
 
 
 def trades(conn: sqlite3.Connection, where: str = "", params: Sequence[object] = ()) -> list[ExplorationRecord]:
-    """`exploration_trades` rows (a trusted `where` over its columns), in exit order then send order."""
+    """`exploration_trades` rows (a trusted `where` over its columns), in exit order then send order. A void row (an
+    order the broker never held, `ExplorationRecord.void`) is no trade and never read as sent without a fill."""
     from goldbot.engine.exploration import LEDGER
-    rows = LEDGER.select(conn, where, params)
+    rows = [t for t in LEDGER.select(conn, where, params) if t.void is None]
     return sorted(rows, key=lambda t: (t.exit_utc is None, t.exit_utc or t.sent_utc, t.sent_utc, t.client_order_id))
 
 

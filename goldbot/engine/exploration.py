@@ -727,7 +727,11 @@ LEDGER: RecordRepo[ExplorationRecord] = RecordRepo(
         "signal_ns": lambda r: _ns(r.signal_utc),            # aux migrations 23-24: the daily budget counts on it
         "closed": lambda r: VOID_CLOSED if r.void is not None else int(r.exit_utc is not None),
         "exit_ns": lambda r: _ns(r.exit_utc) if r.exit_utc is not None else None})
-VOID_SEND = "send_rejected"         # `ExplorationRecord.void` of a definite reject at send: "send_rejected:<retcode>"
+VOID_SEND = "send_rejected"
+# quant ruling on e20fadcf: the candidate of a definite broker reject, never taken (`research.rl_reward` classes it by
+# retcode); an ambiguous send the look-up settles as no trade is BROKER_NO_FILL (`cost_probe.note_resolution`)
+BROKER_REJECTED = "broker_rejected:"
+BROKER_NO_FILL = "broker_no_fill"         # `ExplorationRecord.void` of a definite reject at send: "send_rejected:<retcode>"
 
 
 def void_send(rec: ExplorationRecord, why: str, at: pd.Timestamp) -> ExplorationRecord:
@@ -2324,7 +2328,7 @@ def _enter(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick, limit: i
             # ADR 0101: a model-gate refusal carries the exploration sample's propensity (ADR 0098 section 3)
             mu = ps.mu if res == "sent" or ps.why == "control_thinned" or \
                 (ps.why or "").startswith((shadow_scoring.GATE_REFUSAL, exit_policy.REJECTED_REFUSAL,
-                                           rl_serve.SKIP, *exit_policy.FAMILY_REFUSALS)) else None
+                                           rl_serve.SKIP, BROKER_REJECTED, *exit_policy.FAMILY_REFUSALS)) else None
             candidate(eng, ex, s, now, None if res == "sent" else ps.why, ps.share.get(arm.arm_id), mu=mu)
         if res == "sent":
             sent += 1
@@ -2860,6 +2864,7 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
             return "refused"
         intent = intent.model_copy(update={"deep_policy": True, "size_scale": rung.size_scale})
     at_gate: list[float] = []
+    broker_rejected: list[int] = []         # a definite reject's retcode (quant ruling on e20fadcf: never taken)
 
     def record(res: OrderResult, gd: GateDecision, filled: bool, at_stop: float, sent: pd.Timestamp,
                latency_ms: float) -> ExplorationRecord:
@@ -2891,6 +2896,7 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
             # loss attribution 2026-12-01 (bug 2): a definite reject placed nothing, so its row is void, never open; an
             # ambiguous answer keeps its row open for the look-up (engine/unconfirmed.py), which may adopt the trade
             rec = void_send(rec, f"{VOID_SEND}:{res.retcode}", sent)
+            broker_rejected.append(int(res.retcode))
         return rec
 
     from goldbot.engine import exploration_pyramid as pyr
@@ -2929,6 +2935,12 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         refuse(exit_policy.CLAIM_UNREADABLE)
         return "refused"
     if pos is None:
+        if broker_rejected:
+            # quant ruling on e20fadcf: a definite broker reject is a refusal, never a taken candidate; its candidate
+            # is recorded `broker_rejected:<retcode>` with the propensity it was sent with (the journal row of the
+            # send, `exploration:auto_rejected:<retcode>`, is already written)
+            ps.why = BROKER_REJECTED + str(broker_rejected[0])
+            ps.mu = ps.mu if ps.mu is not None else PI_RANDOM
         return "refused"
     ex.open_loss[pos] = at_gate[0] if at_gate else loss
     ps.note(arm, ex.open_loss[pos], slot=not add)
