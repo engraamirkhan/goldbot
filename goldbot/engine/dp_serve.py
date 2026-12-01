@@ -37,11 +37,14 @@ that is in the approved list and whose PRC passes on this machine"):
 2. `models/dp-v1/pin.json` (`dp_artifacts.current_pin`, written by `dp_artifacts pin` / `rollback` on the brain) picks
    the active pair; no pin is DP off. A pinned pair that is not in the approved list is DP off.
 3. `models/dp-v1/<sha>/prc.json` (`dp_artifacts.prc_status`): the parity run passed for that encoder on this host's
-   machine and numpy; missing, failed or measured elsewhere is DP off.
-The files are `models/dp-v1/<sha>/encoder.json` and `pca.json`, loaded by `seq1_np.load_or_off` against the pinned
-shas (their `compute_sha256`): missing, unreadable, edited or a PCA of another encoder is DP off. Any refusal, and a
-missing or malformed manifest or another spec id, is DP off with `DpServe.reason` naming the first failing check, logged
-at WARN; the engine and every other arm go on (card §7 ladder: "E1 or the encoder, or an artifact missing or
+   machine and numpy, and it is the very prc.json the pin was made on (pin.json `prc_sha256`, security review F5); a
+   PRC missing, failed, measured elsewhere or changed since the pin is DP off.
+Steps 2 and 3 and the file load (`models/dp-v1/<sha>/encoder.json` and `pca.json` through `seq1_np.load_or_off`
+against the pinned shas: missing, unreadable, edited or a PCA of another encoder is DP off) are ONE chain,
+`dp_artifacts.load_pinned`, which the health check `dp_serving` also runs through this `load`: the engine and the
+health line can never disagree. This module adds step 1 (the manifest) and the `DpServe` wrapper. Any refusal, and a
+missing or malformed manifest or another spec id, is DP off with `DpServe.reason` naming the first failing check,
+logged at WARN; the engine and every other arm go on (card §7 ladder: "E1 or the encoder, or an artifact missing or
 sha-mismatched (C2: DP off)"). Every load re-reads all three, so a restart after `dp_artifacts rollback` serves the
 previous pin (if it is still approved and its PRC still passes) and never an unapproved file.
 
@@ -64,7 +67,7 @@ from goldbot.base import FrozenRecord, load_record
 from goldbot.data.store import asof_join
 from goldbot.data.timeutil import epoch_ns
 from goldbot.research import seq1_emb_v2 as V
-from goldbot.research.seq1_np import NpEncoder, load_or_off
+from goldbot.research.seq1_np import NpEncoder
 
 if TYPE_CHECKING:
     from goldbot.engine.exploration import Pending
@@ -201,9 +204,9 @@ def load_manifest(path: Path | str = MANIFEST_PATH) -> ServedManifest:
     return load_record(ServedManifest, yaml.safe_load(Path(path).read_text()), source="dp_v1_served")
 
 
-def _active(models_dir: Path, manifest: Path | str, machine: str | None, numpy_version: str | None
-            ) -> tuple[NpEncoder | None, str]:
-    """(encoder, "ok") for the pinned, approved pair with a passing PRC here, else (None, the first failing check)."""
+def _active(models_dir: Path, manifest: Path | str) -> tuple[NpEncoder | None, str]:
+    """(encoder, "ok") for the pinned, approved pair (`dp_artifacts.load_pinned`), else (None, the first failing
+    check)."""
     from goldbot.ops import dp_artifacts as A
     try:
         m = load_manifest(manifest)
@@ -213,30 +216,15 @@ def _active(models_dir: Path, manifest: Path | str, machine: str | None, numpy_v
         return None, f"bad manifest {manifest}: {type(exc).__name__}: {exc}"
     if not m.approved:
         return None, f"no approved sha ({Path(manifest).name} approves none)"
-    try:
-        pin = A.current_pin(models_dir)
-    except A.Refused as exc:
-        return None, f"pin unreadable: {exc}"
-    if pin is None:
-        return None, f"no pin ({models_dir / A.SPEC_DIR / A.PIN} absent)"
-    sha, pca_sha = str(pin["encoder_sha256"]), str(pin.get("pca_sha256", ""))
-    if not m.approves(sha, pca_sha):
-        return None, f"pinned encoder {sha[:12]} / PCA {pca_sha[:12]} is not approved in {Path(manifest).name}"
-    d = models_dir / A.SPEC_DIR / sha
-    enc, why = load_or_off(d / "encoder.json", d / "pca.json", encoder_sha256=sha, pca_sha256=pca_sha)
-    if enc is None:
-        return None, why
-    ok, why, _ = A.prc_status(models_dir, sha, machine=machine, numpy_version=numpy_version)
-    if not ok:
-        return None, f"PRC: {why}"
-    return enc, "ok"
+    enc, why = A.load_pinned(models_dir, [(a.encoder_sha256, a.pca_sha256) for a in m.approved])
+    return (enc, why) if isinstance(enc, NpEncoder) else (None, why)
 
 
-def load(models_dir: Path | str, manifest: Path | str = MANIFEST_PATH, *, bars: BarsFor, native_of: NativeOf,
-         machine: str | None = None, numpy_version: str | None = None) -> DpServe:
-    """The served trunk + PCA (approved in the manifest, pinned, PRC passed here), fail closed: any problem is DP off
-    with its reason (WARN). `machine` / `numpy_version` default to this host's (tests pass another)."""
-    enc, why = _active(Path(models_dir), manifest, machine, numpy_version)
+def load(models_dir: Path | str, manifest: Path | str = MANIFEST_PATH, *, bars: BarsFor,
+         native_of: NativeOf) -> DpServe:
+    """The served trunk + PCA (approved in the manifest, pinned, PRC passed here and bound to the pin), fail closed:
+    any problem is DP off with its reason (WARN)."""
+    enc, why = _active(Path(models_dir), manifest)
     if enc is None:
         log.warning("dp-v1 trunk not served (%s): DP off", why)
     return DpServe(enc, why, bars=bars, native_of=native_of)
