@@ -755,6 +755,11 @@ class SelfRetrainV4Settings(_Section):
     # cost_feed_stale cover the brokers of the ENABLED ones only (goldbot/ops/sr_v4_cost_inputs.py). Must name exactly
     # the accounts of SR_V4_GATED (above the class), else load fails (code review L3)
     gated_accounts: tuple[str, ...] = ("icm-probe",)
+    # Described, never gated (data 2026-12-01): the cost-input writer also writes the slip rows of these accounts'
+    # brokers (enabled ones; a broker already gated is not repeated), so rl-v1 variant C and any sr-v4 cost read on
+    # vantage price on vantage's own cells (prereg-2026-11-30-rl-v1.md section 4, ADR 0116). cost_feed_stale only
+    # WARNs on a missing described row: no gate rests on it
+    slip_accounts: tuple[str, ...] = ("vantage-demo",)
 
     @model_validator(mode="after")
     def _card_frozen(self) -> SelfRetrainV4Settings:
