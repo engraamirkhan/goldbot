@@ -77,8 +77,9 @@ REDBOX_CONTROLS = {k: {"RBC" + a.removeprefix("RB") for a in v} for k, v in REDB
 # refused without their K rows like every learning pair
 GD1 = {"icm-demo": {"GD1D"}, "icm-probe": {"GD1P"}, "vantage-demo": set(), "vantage-247": set()}
 GD1_CONTROLS = {k: {a[:3] + "C" + a[3:] for a in v} for k, v in GD1.items()}
-# rl-v1 (prereg-2026-11-30-rl-v1.md section 7, R201): RBR15RL on icm-probe only, refused until its K row is booked
-RL_ROWS = {"icm-demo": set(), "icm-probe": {"RBR15RL"}, "vantage-demo": set(), "vantage-247": set()}
+# rl-v1 (prereg-2026-11-30-rl-v1.md section 7, R201): RBR15RL on each variant account
+# (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md), refused until its K row is booked
+RL_ROWS = {"icm-demo": {"RBR15RL"}, "icm-probe": {"RBR15RL"}, "vantage-demo": {"RBR15RL"}, "vantage-247": set()}
 NO_REGISTRY = Path("/nonexistent/research_registry.jsonl")
 # retired 2026-11-06 (spec rows; prereg-amendment-2026-11-06-control-thinning.md, a5-signoff-2026-11-06.md): neither
 # running nor in the qualification view's refused list (a retirement is its own refusal); still configured

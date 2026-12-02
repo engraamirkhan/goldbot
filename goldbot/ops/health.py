@@ -252,6 +252,9 @@ from goldbot.ops.checks.sr_v4_gate import (
 from goldbot.ops.checks.sr_v4_harm import (
     check_sr_v4_harm,  # sr-v4 rev 9 (9) harm watch envelope (registers it)
 )
+from goldbot.ops.checks.vantage_cohort import (
+    check_vantage_cohort_end_due,  # vantage cohort rule 7, counts only (registers it)
+)
 from goldbot.ops.limits_job import check_limits_controller
 from goldbot.ops.observe import check_observe
 from goldbot.ops.sr_v4_cost_inputs import check_cost_feed_stale  # sr-v4 Phase B cost inputs (registers it)
@@ -419,6 +422,7 @@ __all__ = [
     "check_checkout_drift_mt5",
     "check_family_claims",
     "check_rl_gap",
+    "check_vantage_cohort_end_due",
     "check_dp_serving",
     "check_aux_growth",
     "check_learning_liveness",

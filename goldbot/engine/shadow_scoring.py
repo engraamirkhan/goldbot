@@ -829,8 +829,12 @@ def gate_eligible_arms(accounts: Any, *, sr_v4_bound: bool = False) -> dict[str,
     entry-refused, unless the account's learning cohort names it). Every such account's broker is a key, so a broker
     with no eligible arm reads as an empty set, never as missing. By default the GENERIC gate's arms: a pair SR_V4_GATED
     binds is left out (sr-v2 never gates it, prereg rev 7 (1)); `sr_v4_bound=True` returns only those pairs' arms (the
-    sr-v4 gate's). Read-only (the spec and accounts files)."""
+    sr-v4 gate's). A count-only pair (`self_retrain.count_only_arms` over the same accounts) is never gated (`gate`),
+    so it is left out too. Read-only (the spec and accounts files)."""
     from goldbot.engine import exploration
+    from goldbot.research.self_retrain import count_only_arms
+    accounts = list(accounts)
+    counted = count_only_arms([a for a in accounts if a.enabled])
     out: dict[str, set[str]] = {}
     for acc in accounts:
         if not (acc.enabled and acc.model_gate and acc.mode == "demo" and acc.exploration.enabled):
@@ -841,8 +845,9 @@ def gate_eligible_arms(accounts: Any, *, sr_v4_bound: bool = False) -> dict[str,
             continue
         cohort = frozenset(cfg.cohort.arms) if cfg.cohort is not None else frozenset()
         blocked = set(exploration.spec_retired(cfg)) | set(exploration.entry_refused(cfg))
+        never = counted.get(str(acc.broker), frozenset())
         mine |= {a.arm_id for a in cfg.arms if arm_gateable(a) and (a.arm_id not in blocked or a.arm_id in cohort)
-                 and bound(str(acc.account_id), a.arm_id) is sr_v4_bound}
+                 and bound(str(acc.account_id), a.arm_id) is sr_v4_bound and a.arm_id not in never}
     return {b: frozenset(a) for b, a in out.items()}
 
 

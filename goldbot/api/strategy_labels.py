@@ -22,7 +22,10 @@ Design rules kept:
 * Each strategy arm is measured against one control (the strategy board, item 132), in this order: a control whose
   frozen `params.control` names the arm; else a control of the arm's own family (`<family>_control`, or the same rule)
   on its timeframe and a shared account; else a generic random control (one of no strategy's family) on a shared
-  account and sleeve, preferring the arm's pre-registration, then its timeframe, then the spec's order. A learning
+  account and sleeve, preferring the arm's pre-registration, then its timeframe, then the spec's order. An arm's
+  registration on the vantage side of the frozen cross-broker cohort pair (`ops.accounts.COHORT_SHARED`; its fills are
+  learning_cohort, never evidence and never pooled with icm: prereg-amendment-2026-12-01-vantage-learning-cohort.md
+  rule 5) is no shared account for this pairing, so another broker's control never becomes the arm's. A learning
   arm (ADR 0061 amendment 2026-11-02) is read against the matched control its `learning.control` names; a control
   dedicated to learning arms (`params.control: "learning:<ids>"`) is never another arm's generic control.
 """
@@ -197,26 +200,33 @@ def account_label(account: str | None) -> str:
     return SHADOW_LABEL if account is None else role(account)
 
 
-def _registrations() -> tuple[set[str], dict[str, str], dict[str, tuple[str, ...]]]:
-    """(arms registered as controls on any account, arm -> its sleeve, arm -> the accounts registering it) from
+def _registrations() -> tuple[set[str], dict[str, str], dict[str, tuple[str, ...]], dict[str, frozenset[str]]]:
+    """(arms registered as controls on any account, arm -> its sleeve, arm -> the accounts registering it, arm -> the
+    accounts that register it only as the vantage side of the frozen cross-broker cohort pair, never paired from) from
     config/accounts.yaml; empty when unreadable."""
     try:
-        from goldbot.ops.accounts import load_accounts
+        from goldbot.ops.accounts import COHORT_SHARED, load_accounts
         accounts = load_accounts(logins=False)
     except Exception as exc:             # noqa: BLE001 - labels only: an unreadable file leaves the spec's controls
         log.warning("strategy labels: accounts.yaml unreadable (%s)", type(exc).__name__)
-        return set(), {}, {}
+        return set(), {}, {}, {}
     controls: set[str] = set()
     styles: dict[str, str] = {}
     where: dict[str, list[str]] = {}
+    cohort_side: dict[str, set[str]] = {}
     for name, acc in accounts.items():
+        co = acc.exploration.cohort
         for arm_id, reg in acc.exploration.arms.items():
             if reg.control_share is not None:
                 controls.add(arm_id)
             if reg.style:
                 styles.setdefault(arm_id, reg.style)
             where.setdefault(arm_id, []).append(name)
-    return controls, styles, {a: tuple(sorted(v)) for a, v in where.items()}
+            if (acc.broker != "icm" and co is not None and arm_id in co.arms
+                    and any(name in pair and arm_id in ids for pair, ids in COHORT_SHARED.items())):
+                cohort_side.setdefault(arm_id, set()).add(name)
+    return (controls, styles, {a: tuple(sorted(v)) for a, v in where.items()},
+            {a: frozenset(v) for a, v in cohort_side.items()})
 
 
 def _reads_file(path: Path) -> tuple[ReadsFile, bool]:
@@ -255,8 +265,10 @@ def _owns(control_family: str, family: str) -> bool:
     return family == base or family.startswith(base + "_")
 
 
-def _pairs(spec: list[Arm], arms: dict[str, ArmInfo]) -> dict[str, str]:
-    """Strategy arm -> the control it is measured against (module docstring, in that order of preference)."""
+def _pairs(spec: list[Arm], arms: dict[str, ArmInfo],
+           cohort_side: dict[str, frozenset[str]] | None = None) -> dict[str, str]:
+    """Strategy arm -> the control it is measured against (module docstring, in that order of preference).
+    `cohort_side`: arm -> accounts that are no shared account for its pairing (`_registrations`)."""
     from goldbot.research.arms import dedicated_control_of
     by_id = {a.id: a for a in spec}
     strategy_families = {i.family for i in arms.values() if not i.is_control}
@@ -265,11 +277,12 @@ def _pairs(spec: list[Arm], arms: dict[str, ArmInfo]) -> dict[str, str]:
     for info in arms.values():
         if info.is_control:
             continue
-        shared = [c for c in controls if not info.accounts or set(c.accounts) & set(info.accounts)]
+        mine = set(info.accounts) - (cohort_side or {}).get(info.arm_id, frozenset())
+        shared = [c for c in controls if not mine or set(c.accounts) & mine]
         token = re.compile(rf"(?<![A-Z0-9]){re.escape(info.arm_id)}(?![A-Z0-9])")
         block = by_id[info.arm_id].learning if by_id[info.arm_id].role == "learning" else None
-        mine = block.get("control") if isinstance(block, dict) else None
-        named = [c for c in shared if c.arm_id == mine] or             [c for c in shared if token.search(str(by_id[c.arm_id].params.get("control", "")))]
+        named_id = block.get("control") if isinstance(block, dict) else None
+        named = [c for c in shared if c.arm_id == named_id] or             [c for c in shared if token.search(str(by_id[c.arm_id].params.get("control", "")))]
         own = [c for c in shared if _owns(c.family, info.family) and c.timeframe == info.timeframe]
         generic = [c for c in shared if not any(_owns(c.family, f) for f in strategy_families)
                    and (c.style is None or info.style is None or c.style == info.style)
@@ -296,7 +309,7 @@ def load_catalog(labels_path: Path = LABELS_PATH, spec_path: Path | None = None,
     except (OSError, ValueError) as exc:
         log.warning("arm spec unreadable (%s): arms named by their ledger rows", type(exc).__name__)
         spec = []
-    controls, styles, where = _registrations()
+    controls, styles, where, cohort_side = _registrations()
     rf, reads_ok = _reads_file(reads_path)
     unit_of = {a: (uid, u) for uid, u in rf.read_units.items() for a in u.arms}
     by_id = {a.id: a for a in spec}
@@ -316,7 +329,7 @@ def load_catalog(labels_path: Path = LABELS_PATH, spec_path: Path | None = None,
                              read_days=rf.min_session_days.get(a.id, 0),
                              retired_day=date.fromisoformat(a.retired_day) if a.retired_day else None,
                              counted=u is None or a.id in (u.counted or u.arms), count=rf.counts.get(a.id, "trades"))
-    pairs = _pairs(spec, arms)
+    pairs = _pairs(spec, arms, cohort_side)
     arms = {k: v.model_copy(update={"control_arm": pairs.get(k)}) for k, v in arms.items()}
     return Catalog(labels=labels, arms=arms, reads=rf.reads, reads_ok=reads_ok)
 

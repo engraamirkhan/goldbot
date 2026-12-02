@@ -254,7 +254,9 @@ def test_the_icm_routing_guard_leaves_vantage_strategy_arms_and_controls_alone(t
 
 
 def test_no_active_gold_learning_arm_or_learning_control_is_registered_on_a_non_icm_account():
-    """N-1a: the config already routes them to ICM (Z6V/Z7V/LCZ6V/LCZ7V/ZCV retired under A5 on 2026-11-06)."""
+    """N-1a: the config already routes them to ICM (Z6V/Z7V/LCZ6V/LCZ7V/ZCV retired under A5 on 2026-11-06). An rl-v1
+    row (`rl_policy: true`) on vantage-demo only is skipped (prereg-amendment-2026-12-01-n1a-rl-variant-c.md section 7);
+    the vantage cohort's members are retired rows, skipped as before."""
     import yaml
     rows = {r["id"]: r for r in yaml.safe_load((ROOT / "config" / "exploration_arms.yaml").read_text())["arms"]}
     accounts = yaml.safe_load((ROOT / "config" / "accounts.yaml").read_text())["accounts"]
@@ -265,6 +267,8 @@ def test_no_active_gold_learning_arm_or_learning_control_is_registered_on_a_non_
         for reg in ((acc or {}).get("exploration") or {}).get("arms") or []:
             r = rows.get(reg["id"] if isinstance(reg, dict) else reg)
             if r is None or r.get("retired_day") or r.get("status") != "run":
+                continue
+            if r.get("rl_policy") is True and name == "vantage-demo":
                 continue
             gold = (r.get("params") or {}).get("instrument", "XAUUSD") == "XAUUSD"
             learning_ctl = str((r.get("params") or {}).get("control", "")).startswith("learning:")
@@ -337,3 +341,55 @@ def test_scope_controls_stay_refused_on_vantage_demo():
     for arm_id in ("RBRC15", "LCZ3D"):
         assert _n1a(arm_id=arm_id, role="control", rl_policy=False) is True
         assert _n1a(arm_id=arm_id, role="control", rl_policy=True) is True
+
+
+# ------------------------------------------ the vantage learning cohort (prereg-amendment-2026-12-01-vantage-learning-
+# cohort.md rule 4: "N-1a is unchanged for the learning members ... Only RBR15, S1A and S1B send")
+def test_vantage_cohort_learning_members_are_refused_by_n1a_and_still_recorded(tmp_path, monkeypatch):
+    """On vantage-demo's shipped rows: Z3D, Z5P, Z9D and Z10D (`role: learning`) and RBRC15 are refused by N-1a;
+    RBR15, S1A, S1B and RBR15RL are not. In the engine a learning member of a vantage cohort is refused
+    `learning_icm_only`, never reaches the RiskGate and is still recorded (a refused candidate row), while a strategy
+    member of the same cohort sends."""
+    from goldbot.engine import Engine, EngineConfig, exploration_cohort
+    from goldbot.engine.exploration import ExplorationConfig, Pot
+    from goldbot.ops import accounts as acc_mod
+    from goldbot.ops.accounts import LearningCohort
+    from goldbot.risk import RiskLimits
+    from goldbot.telegram.approvals import ApprovalCenter
+    from tests.test_exploration_engine import CLOSE, _Terminal
+    acc = acc_mod.load_accounts(logins=False)["vantage-demo"]
+    cfg = exploration.config_for(acc)
+    assert cfg is not None
+    by = {a.arm_id: a for a in cfg.arms}
+    eng = SimpleNamespace(cfg=SimpleNamespace(broker_name=acc.broker, account_id=acc.account_id, mode=acc.mode,
+                                              probe_only=acc.probe_only, weekend_window=None),
+                          exploration=SimpleNamespace(arms=by))
+    refused = {a for a in ("RBR15", "Z3D", "Z5P", "Z9D", "Z10D", "S1A", "S1B", "RBR15RL", "RBRC15")
+               if refusals_novel.learning_icm_only(eng, by[a], _sig(by[a], TUE + pd.Timedelta(hours=10)))}  # type: ignore[arg-type]
+    assert refused == {"Z3D", "Z5P", "Z9D", "Z10D", "RBRC15"}
+
+    def member(arm_id: str, role: str) -> Arm:
+        spec = SpecArm(id=arm_id, rule=LONG, timeframe="15m", max_open=5,
+                       params={"stop_usd": 5.0, "target_r": 2.0, "hold_bars": 4})
+        return Arm(spec=spec.model_copy(update={"role": role, "retired_day": "2025-02-20",
+                                                "retired_rule": "test: retired, a cohort member"}), style="intraday")
+
+    monkeypatch.setattr(exploration_cohort, "_today", lambda eng: TUE)
+    arm_list = [member("Z3D", "learning"), member("S1A", "strategy")]
+    cohort = LearningCohort(prereg="p.md", arms=("Z3D", "S1A"), since="2025-03-01", until="2025-04-15",
+                            arm_loss_cap_gbp=15.0, week_loss_cap_gbp=30.0, max_open_per_arm=1, max_per_day=12,
+                            max_per_hour=3)
+    ecfg = ExplorationConfig(enabled=True, budget_share=0.9, max_open_total=18, pots={"intraday": Pot(max_open=10)},
+                             pot_budgets=False, arms=tuple(arm_list), learning_max_open=6, cohort=cohort)
+    pb = _Terminal(equity=10_000, adverse_slip_points=0.0)
+    limits = RiskLimits(risk_per_trade=0.002, multiplier_bounds=(1.0, 1.0), max_positions=50, probe_only=True,
+                        exploration_arms={a.arm_id: 15.0 for a in arm_list}, daily_loss_limit_abs=200.0)
+    real = Engine(EngineConfig(account_id="vantage-demo", broker_name="vantage", mode="demo", approval_mode="auto",
+                               declared_class="raw", state_dir=str(tmp_path), owner_user_id=111, probe_only=True,
+                               exploration_config=ecfg), pb, [], {}, ApprovalCenter({111}), limits=limits)
+    seen = _spy_gate(real)
+    exploration.on_pass(real, _at(real, pb, CLOSE))
+    assert [d["arm"] for d in _sent(real)] == ["S1A"], real.decisions
+    assert all(a[0].agent_id != exploration.PREFIX + "Z3D" for a in seen)
+    rows = [r for r in _obs(tmp_path) if r["arm_id"] == "Z3D"]
+    assert rows and all(r["taken"] == 0 and r["blocked_reason"] == refusals_novel.LEARNING_ICM_ONLY for r in rows)

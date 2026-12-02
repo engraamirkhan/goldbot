@@ -57,14 +57,17 @@ def _spec_rows() -> dict[str, SpecArm]:
 
 # ------------------------------------------------------------------------------------------------ the config
 def test_the_cohort_is_exactly_the_ten_arms_the_self_retrain_judges_and_lives_on_icm_probe_only() -> None:
+    """The ten live on icm-probe; rl-v1's seven vantage arms are also in vantage-demo's own cohort
+    (prereg-amendment-2026-12-01-vantage-learning-cohort.md), and on no other account."""
+    from goldbot.research.rl_update import ARMS
     accounts = _accounts()
     with_cohort = {k: a["exploration"]["cohort"] for k, a in accounts.items() if (a.get("exploration") or {})
                    .get("cohort")}
-    assert list(with_cohort) == ["icm-probe"]
+    assert list(with_cohort) == ["icm-probe", "vantage-demo"]
     assert set(with_cohort["icm-probe"]["arms"]) == set(PRENAMED) and len(PRENAMED) == 10
     for arm_id in PRENAMED:
         on = [k for k, a in accounts.items() if arm_id in ((a.get("exploration") or {}).get("arms") or {})]
-        assert on == ["icm-probe"], (arm_id, on)
+        assert on == (["icm-probe", "vantage-demo"] if arm_id in ARMS["vantage"] else ["icm-probe"]), (arm_id, on)
 
 
 def test_the_cohort_caps_are_15_per_arm_50_a_week_one_open_each_until_2027_01_15() -> None:
@@ -138,7 +141,7 @@ def test_a_cohort_runs_at_most_60_days_and_its_arm_cap_is_within_its_weekly_cap(
         LearningCohort(**_cohort(arm_loss_cap_gbp=60.0))
 
 
-def test_a_cohort_arm_registered_on_a_second_account_is_refused_so_its_orders_never_leave_icm_probe() -> None:
+def test_a_cohort_arm_registered_on_a_second_account_of_the_same_broker_is_refused() -> None:
     accounts = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)
     assert acc_mod.cohort_clashes(accounts.values()) is None
     demo = accounts["icm-demo"]
@@ -147,6 +150,69 @@ def test_a_cohort_arm_registered_on_a_second_account_is_refused_so_its_orders_ne
     moved = demo.model_validate({**demo.model_dump(), "exploration": ex})
     clash = acc_mod.cohort_clashes([accounts["icm-probe"], moved])
     assert clash is not None and "Z1P" in clash and "icm-demo" in clash
+
+
+def _vantage_with(*, cohort: bool) -> acc_mod.Account:
+    """The shipped vantage-demo, with or without its cohort (its arms registered either way)."""
+    van = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)["vantage-demo"]
+    ex = van.exploration.model_dump()
+    if not cohort:
+        ex["cohort"] = None
+    return van.model_validate({**van.model_dump(), "exploration": ex})
+
+
+def test_a_cohort_arm_on_another_broker_needs_that_accounts_own_cohort() -> None:
+    """prereg-amendment-2026-12-01-vantage-learning-cohort.md section 5: vantage-demo registering RBR15 without a
+    cohort of its own is a clash (its orders would be bound by no cohort); with its own cohort naming RBR15 there is
+    none. Only the frozen pair and the seven ids pass."""
+    probe = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)["icm-probe"]
+    clash = acc_mod.cohort_clashes([probe, _vantage_with(cohort=False)])
+    assert clash is not None and "RBR15" in clash and "vantage-demo" in clash
+    assert acc_mod.cohort_clashes([probe, _vantage_with(cohort=True)]) is None
+    other = _vantage_with(cohort=True)
+    renamed = other.model_validate({**other.model_dump(), "account_id": "vantage-247x"})
+    assert acc_mod.cohort_clashes([probe, renamed]) is not None          # another vantage account: refused
+
+
+def test_vantage_cohort_ships_the_rl_v1_vantage_arms_with_tighter_caps() -> None:
+    """Rule 1 and 2: arms == rl_update.ARMS["vantage"]; caps GBP 15 per arm, GBP 30 a week, one open, 12 a day and 3
+    an hour, each at most icm-probe's; until at most 2027-01-15; the members keep icm-probe's per-trade caps at the
+    minimum lot, no control; only RBR15, S1A and S1B are not role learning (rule 4: the others are N-1a refused)."""
+    from goldbot.research.rl_update import ARMS
+    accounts = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)
+    van, probe = accounts["vantage-demo"], accounts["icm-probe"]
+    co, ico = van.exploration.cohort, probe.exploration.cohort
+    assert co is not None and ico is not None
+    assert set(co.arms) == set(ARMS["vantage"]) and len(co.arms) == 7
+    caps = (co.arm_loss_cap_gbp, co.week_loss_cap_gbp, co.max_open_per_arm, co.max_per_day, co.max_per_hour)
+    assert caps == (15.0, 30.0, 1, 12, 3)
+    assert all(v <= i for v, i in zip(caps, (ico.arm_loss_cap_gbp, ico.week_loss_cap_gbp, ico.max_open_per_arm,
+                                             ico.max_per_day, ico.max_per_hour)))
+    assert co.since >= "2026-12-02" and co.until <= "2027-01-15" and (ROOT / co.prereg).is_file()
+    daily = van.exploration.daily
+    assert daily is not None and daily.max_per_hour is not None and co.max_per_hour < daily.max_per_hour
+    for arm_id in co.arms:
+        reg, icm_reg = van.exploration.arms[arm_id], probe.exploration.arms[arm_id]
+        assert (reg.style, reg.max_loss) == (icm_reg.style, icm_reg.max_loss), arm_id
+        assert reg.sizing == "min_lot" and reg.adds == 0 and reg.control_share is None, arm_id
+    rows = _spec_rows()
+    assert {a for a in co.arms if rows[a].role != "learning"} == {"RBR15", "S1A", "S1B"}
+    assert all(rows[a].retired for a in co.arms)
+    assert not {f"LC{a}" for a in co.arms} & set(van.exploration.arms)        # no LC* control on vantage (no read)
+    from goldbot.research.self_retrain import count_only_arms
+    assert count_only_arms([a for a in accounts.values() if a.enabled]) == {"vantage": frozenset(ARMS["vantage"])}
+
+
+def test_an_account_naming_a_cohort_on_vantage_is_not_demo_unlimited() -> None:
+    """Rule 3 (config pin): an unlimited account lifts the cohort's caps (ADR 0097), so every non-icm account with a
+    cohort is demo_unlimited false; `Account._cohort_fenced` refuses it at load too."""
+    accounts = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)
+    named = [a for a in accounts.values() if a.exploration.cohort is not None and a.broker != "icm"]
+    assert [a.account_id for a in named] == ["vantage-demo"]
+    assert all(a.demo_unlimited is False for a in named)
+    van = named[0]
+    with pytest.raises(ValueError, match="demo_unlimited"):
+        van.model_validate({**van.model_dump(), "demo_unlimited": True})
 
 
 # ------------------------------------------------------------------------------------------------ the engine
