@@ -187,6 +187,9 @@ def datafeed_url(day: dt.date, side: str, inst: Instrument | None = None) -> str
 # Seconds to wait before each archive request (`--pause`). 0 on Actions (one runner, its own throttling); a local Mac
 # pull of the pre-2010 years runs with a pause so a backfill of thousands of day files stays polite.
 REQUEST_PAUSE_S = 0.0
+# Seconds a single archive request may take (`--timeout`). 2026-12-02: from the brain the datafeed throttled by answering
+# slowly (32 s; one request hung 134 s), so a 30 s limit turned slow answers into lost days; the brain pull passes 90.
+REQUEST_TIMEOUT_S = 30.0
 # `--no-node-fallback`: archive only. A local pull does not download and run dukascopy-node from npm.
 NODE_FALLBACK = True
 
@@ -208,7 +211,8 @@ def _retry_after(exc: urllib.error.HTTPError) -> float | None:
         return None
 
 
-def _http_get(url: str, timeout: int = 30) -> bytes:
+def _http_get(url: str, timeout: float | None = None) -> bytes:
+    timeout = REQUEST_TIMEOUT_S if timeout is None else timeout
     req = urllib.request.Request(url, headers={"User-Agent": "goldbot-data/1"})
     for attempt in range(len(THROTTLE_BACKOFF_S) + 1):
         if REQUEST_PAUSE_S > 0:
@@ -483,11 +487,14 @@ def main() -> int:
     ap.add_argument("--sealed", action="store_true",
                     help="map instruments only: allow months at or after the holdout cut 2025-10-01 (sealed output, "
                          "never a research store; quant R10)")
+    ap.add_argument("--timeout", type=float, default=30.0,
+                    help="seconds one archive request may take (default 30; the brain pull passes 90)")
     ap.add_argument("--no-node-fallback", action="store_true",
                     help="read the bi5 archive only; never fall back to dukascopy-node (npx)")
     args = ap.parse_args()
-    global REQUEST_PAUSE_S, NODE_FALLBACK
+    global REQUEST_PAUSE_S, NODE_FALLBACK, REQUEST_TIMEOUT_S
     REQUEST_PAUSE_S = max(0.0, args.pause)
+    REQUEST_TIMEOUT_S = max(5.0, args.timeout)
     NODE_FALLBACK = not args.no_node_fallback
     try:
         inst = instrument(args.symbol)

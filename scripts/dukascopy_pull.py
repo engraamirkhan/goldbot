@@ -47,6 +47,7 @@ WORK = Path("_work") / "dukascopy_pull"
 MANIFEST = "MANIFEST.jsonl"
 PREFIX = "xauusd_1m_dukascopy_"
 DEFAULT_PAUSE_S = 1.0          # one archive request a second at most (about 60 requests for an open month a side)
+DEFAULT_TIMEOUT_S = 90.0      # per request: the datafeed throttles the brain by answering slowly (2026-12-02: 32-134 s)
 BUILD_TIMEOUT_S = 3 * 3600     # the unit's TimeoutStartSec is the outer bound
 
 
@@ -146,10 +147,10 @@ def deliver(built: Path, inbox: Path, name: str, *, now: pd.Timestamp) -> Delive
 
 
 def build_command(scripts_dir: Path, year: int, *, existing: Path, out: Path, report: Path, tmp: Path,
-                  pause: float) -> list[str]:
+                  pause: float, timeout: float = DEFAULT_TIMEOUT_S) -> list[str]:
     return [sys.executable, str(scripts_dir / "dukascopy_year.py"), str(year), "--existing", str(existing),
             "--out", str(out), "--report", str(report), "--tmp", str(tmp), "--pause", str(pause),
-            "--no-node-fallback"]
+            "--timeout", str(timeout), "--no-node-fallback"]
 
 
 def _build(cmd: list[str]) -> int:

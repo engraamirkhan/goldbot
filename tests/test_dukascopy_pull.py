@@ -141,3 +141,9 @@ def test_a_mirror_is_brought_up_to_date_even_when_the_inbox_was_already(tmp_path
     res = dp.run_year(2026, data_root=tmp_path, scripts_dir=tmp_path, pause=1.0,
                       now=pd.Timestamp("2026-12-05 04:30", tz="UTC"), mirrors=[mirror])
     assert res.action == "unchanged" and _sha(mirror / NAME) == _sha(inbox / NAME)
+
+
+def test_build_command_passes_a_request_timeout_for_a_slow_datafeed(tmp_path):
+    cmd = dp.build_command(Path("/s"), 2026, existing=tmp_path / NAME, out=tmp_path / "o", report=tmp_path / "r.md",
+                           tmp=tmp_path / "t", pause=1.0, timeout=90.0)
+    assert cmd[cmd.index("--timeout") + 1] == "90.0"

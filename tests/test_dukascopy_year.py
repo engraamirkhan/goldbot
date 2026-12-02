@@ -772,3 +772,14 @@ def test_http_get_does_not_retry_a_404(monkeypatch):
     with pytest.raises(dy.urllib.error.HTTPError):
         dy._http_get("https://datafeed.dukascopy.com/x")
     assert calls == [1] and slept == []
+
+
+def test_http_get_uses_the_request_timeout_setting(monkeypatch):
+    """2026-12-02: from the brain the datafeed answered slowly (32 s, one request hung 134 s) rather than with 429; a
+    fixed 30 s timeout turned slow answers into lost days. `--timeout` sets it (the brain pull passes 90)."""
+    seen: list[float] = []
+    monkeypatch.setattr(dy, "REQUEST_PAUSE_S", 0.0)
+    monkeypatch.setattr(dy, "REQUEST_TIMEOUT_S", 90.0)
+    monkeypatch.setattr(dy.urllib.request, "urlopen", lambda req, timeout: (seen.append(timeout), _Body(b"x"))[1])
+    dy._http_get("https://datafeed.dukascopy.com/x")
+    assert seen == [90.0]
