@@ -10,9 +10,14 @@ account, no host).
 Definitions (every one in USD per oz, adverse positive):
 * population: filled exploration market orders sent in the window; order ids void for `cost_cells`
   (`evidence_exclusions`) are dropped from the entries, the closes, the stop exits and the exit legs alike;
-* spread = ask - bid at send; entry slip = side x (fill - requested); exit slip = side x (requested - filled) on the
-  store's `exit_fills` legs of exploration agents; a broker with no exit leg in a session reads its own scheduled
-  probes (`cost_probes`, purpose cost_measurement): side x (exit touch - exit price) (ADR 0043: never another broker);
+* spread = ask - bid at send; entry slip = side x (fill - requested); exit slip = side x (requested - filled) on exit
+  legs other than target fills and the stop exits charged as overshoot (the store's `exit_fills` legs of exploration
+  agents; a stop exit at the INITIAL stop is charged once, as overshoot, so its leg is dropped and counted; a moved-stop
+  exit keeps its leg; `read_frames(stop_legs=True)`, its default, keeps the old definition for like-for-like reads
+  against cor-2026-10-31.2, and the builder passes False); a broker with no exit leg in a session reads its own scheduled probes (`cost_probes`, purpose
+  cost_measurement): side x (exit touch - exit price) (ADR 0043: never another broker);
+* non-positive spread (quant F4, 2026-12-02): an entry recorded with spread <= 0 (bid = ask at send) or a probe whose
+  exit ask <= exit bid is a quote error, not a free cost: quarantined from the frames and counted in `source`;
 * commission = |booked commission| / (lots x contract x account-per-USD rate), on the window's closes (XAUUSD: 100 oz);
 * round trip = spread + max(0, entry slip) + max(0, exit slip) + commission, pooled first and floored after;
 * overshoot = side x ((requested - side x stop_usd) - exit price) on stop exits at the INITIAL stop: exits of an arm
@@ -22,7 +27,9 @@ Definitions (every one in USD per oz, adverse positive):
   `MIN_STOPS_FOR_TRUST`) is a demo artefact: `trusted` false on every cell of that broker;
 * intervals: 5th-95th percentile of a bootstrap that resamples whole minutes (fills on the same bar are correlated):
   entries cluster on their send minute, closes, stop exits and exit legs on their exit minute; spread and entry slip
-  share their resample.
+  share their resample. `cluster="day"` resamples whole opportunity days instead (a sensitivity, not the charge);
+* sparse (quant F2, 2026-12-02): a cell with fewer than FTB_MIN_FILLS fills or FTB_MIN_DAYS opportunity days of entries
+  is `sparse`: `arms.ArmCosts` refuses to price a trade in it (the session is excluded, never priced on noise).
 * per instrument (multi-instrument plan 2026-11-02: "costs per (account, symbol)", never pooled with XAUUSD): a fill's
   instrument is its ledger row's `symbol` (a row before it is XAUUSD) and an exit leg's the store's `symbol` column when
   it has one; XAUUSD cells keep their broker key (`brk`), another instrument's are `brk:<instrument>`, in units of its
@@ -34,7 +41,7 @@ import argparse
 import json
 import sqlite3
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -42,7 +49,7 @@ import numpy as np
 import pandas as pd
 
 from goldbot.data.calendar import DEFAULT_SESSIONS
-from goldbot.data.timeutil import epoch_ns
+from goldbot.data.timeutil import ROLLOVER_UTC_H, epoch_ns
 from goldbot.instruments import GOLD, contract_size, registry
 
 SESSIONS = tuple(DEFAULT_SESSIONS.sessions_local)
@@ -56,6 +63,8 @@ MIN_STOPS_FOR_TRUST = 20
 RESAMPLES = 4000
 SEED = 20261031
 MINUTE_NS = 60_000_000_000
+DAY_SHIFT_MIN = (24 - ROLLOVER_UTC_H) * 60     # minute + this, // 1440 = the opportunity day (22:00 UTC)
+CLUSTERS = ("minute", "day")
 COLUMNS = {"entries": ["broker", "symbol", "session", "minute", "spread", "slip"],
            "closes": ["broker", "symbol", "session", "minute", "comm", "stop", "over", "moved"],
            "legs": ["broker", "symbol", "session", "minute", "xslip"],
@@ -94,6 +103,14 @@ class Frames:
     probes: pd.DataFrame
     n_void: int
     n_market_state: int = 0      # ADR 0097 (quant F1): unlimited-epoch market-state fills left out, counted
+    n_stop_legs: int = 0         # quant F1 2026-12-02: exit legs of initial-stop exits (charged as overshoot) dropped
+    n_bad_spread: int = 0        # quant F4 2026-12-02: entries / probes with a non-positive spread quarantined
+    stale_quote_s: float | None = None   # quant option (b), 2026-12-02: the stale decision-quote threshold (s)
+    n_stale_quote: int = 0       # exit legs whose close attempt came more than stale_quote_s after their quote: dropped
+    n_no_decision: int = 0       # exit legs with no successful close-attempt row to join: kept, counted
+    n_negative_age: int = 0      # joined legs whose quote age is below -NEGATIVE_AGE_S (join or clock error): kept
+    n_aged: int = 0              # exit legs joined to a close attempt (the quote-age gate's denominator)
+    quote_ages: pd.DataFrame | None = None   # broker, quote_age_s of every joined leg kept (the gate's distribution)
 
 
 def _labels(ts: Sequence[pd.Timestamp]) -> list[str]:
@@ -115,8 +132,27 @@ def _frame(rows: dict[str, list[Any]], kind: str) -> pd.DataFrame:
 
 
 def read_frames(conn: sqlite3.Connection, exit_legs: Mapping[str, pd.DataFrame], hosts: Mapping[str, str],
-                lo: pd.Timestamp, hi: pd.Timestamp) -> Frames:
-    """The window [lo, hi) of `hosts` (account -> broker): entries by send time, closes and exit legs by exit time."""
+                lo: pd.Timestamp, hi: pd.Timestamp, *, stop_legs: bool = True,
+                stale_quote_s: float | None = None,
+                close_attempts: Mapping[str, pd.DataFrame] | None = None) -> Frames:
+    """The window [lo, hi) of `hosts` (account -> broker): entries by send time, closes and exit legs by exit time.
+
+    `stop_legs` (quant F1, 2026-12-02): True (the default) keeps the exit legs of initial-stop exits in the exit slip,
+    the definition `cor-2026-10-31.2` was built on, so a like-for-like read against it (and every existing caller) is
+    unchanged. False drops them (their slip is charged once, as overshoot; counted in `Frames.n_stop_legs`); the
+    builder of a new table (`main`) passes False explicitly; a reader checking against cor-2026-10-31.2 passes True
+    explicitly (ops/cost_refresh.py, quant C3 on dd029008). Moved-stop exits keep their legs either way.
+
+    `stale_quote_s` with `close_attempts` (quant option (b), 2026-12-02; the QuoteFeed backlog defect fixed in aa9a046f
+    on 2026-11-19): a leg's requested price and its `ts_utc` are the engine's held quote and its tick stamp; the close
+    attempt that produced it is journalled on the wall clock (store `decisions`, account -> rows; a row with a
+    `position`, `ok` true and a retcode). Each leg (after the F1 and target filters) is joined to the successful close
+    attempt of its position (or client order id) nearest its stamp, and quote_age_s = attempt_utc - leg ts_utc. A leg
+    with quote_age_s > stale_quote_s was priced on a stale quote and is dropped, whatever its sign, broker or kind
+    (`Frames.n_stale_quote`); a leg with no attempt row is kept and counted (`n_no_decision`); an age below
+    -NEGATIVE_AGE_S is a join or clock error, kept and counted (`n_negative_age`; `quote_age_gate` fails a build where
+    they pass NEGATIVE_AGE_MAX_SHARE). None (the default) applies no such rule; the builder passes
+    `risk.stale_tick_seconds` and the accounts' decision rows."""
     from goldbot.engine import cost_probe
     from goldbot.engine.exploration import LEDGER
     from goldbot.research.evidence_exclusions import excluded, unlimited_market_state
@@ -133,6 +169,10 @@ def read_frames(conn: sqlite3.Connection, exit_legs: Mapping[str, pd.DataFrame],
     n_market = sum(t.client_order_id in shock for t in sent)
     sent = [t for t in sent if t.client_order_id not in void and t.client_order_id not in shock]
     void = void | shock
+    # quant F4: bid = ask at send is a quote error, never a free spread
+    ok = [t for t in sent if t.spread_usd is None or float(t.spread_usd) > 0]
+    n_bad = len(sent) - len(ok)
+    sent = ok
     closed = [t for t in closed_all if t.client_order_id not in void]
     entries = _frame({"broker": [hosts[t.account_id] for t in sent], "symbol": [t.symbol for t in sent],
                       "session": _labels([t.sent_utc for t in sent]),
@@ -156,6 +196,12 @@ def read_frames(conn: sqlite3.Connection, exit_legs: Mapping[str, pd.DataFrame],
                      "session": _labels(ex_ts), "minute": _minute(ex_ts),
                      "comm": comm, "stop": [t.exit_reason in STOP_EXITS for t in closed], "over": over, "moved": moved},
                     "closes")
+    # quant F1: an exit at the initial stop is charged once, as overshoot; its leg would charge the same slip again
+    over_ids = {t.client_order_id for t, m in zip(closed, moved, strict=True)
+                if not stop_legs and t.exit_reason in STOP_EXITS and not m}
+    n_stop_legs = 0
+    n_stale = n_nodec = n_neg = n_aged = 0
+    ages: dict[str, list[Any]] = {"broker": [], "quote_age_s": []}
     leg_rows: dict[str, list[Any]] = {k: [] for k in COLUMNS["legs"]}
     for host, df in exit_legs.items():
         if host not in hosts or df is None or df.empty:
@@ -163,10 +209,27 @@ def read_frames(conn: sqlite3.Connection, exit_legs: Mapping[str, pd.DataFrame],
         df = df[df["agent_id"].astype(str).str.startswith("explore:")].dropna(subset=["requested", "filled"])
         if "kind" in df.columns:
             df = df[df["kind"].astype(str) != "target"]    # a target is a limit fill: it never offsets a stop's cost
-        if "client_order_id" in df.columns:
-            df = df[~df["client_order_id"].astype(str).isin(void)]
         ts = pd.to_datetime(df["ts_utc"], utc=True)
         df = df[((ts >= lo) & (ts < hi)).to_numpy()]
+        if "client_order_id" in df.columns:
+            cid = df["client_order_id"].astype(str)
+            n_stop_legs += int((cid.isin(over_ids) & ~cid.isin(void)).sum())
+            df = df[~cid.isin(void | over_ids)]
+        elif not stop_legs and "kind" in df.columns:          # no order id to match: every stop leg is taken as charged as overshoot
+            stop_leg = df["kind"].astype(str).isin(STOP_EXITS)
+            n_stop_legs += int(stop_leg.sum())
+            df = df[~stop_leg]
+        if stale_quote_s is not None:
+            age = _quote_ages(df, (close_attempts or {}).get(host))
+            stale = (age > stale_quote_s).to_numpy()
+            n_stale += int(stale.sum())
+            n_nodec += int(age.isna().sum())
+            n_aged += int(age.notna().sum())
+            n_neg += int((age < -NEGATIVE_AGE_S).sum())
+            kept = age[~stale].dropna()
+            ages["broker"] += [hosts[host]] * len(kept)
+            ages["quote_age_s"] += [float(x) for x in kept]
+            df = df[~stale]
         stamps = list(pd.to_datetime(df["ts_utc"], utc=True))
         leg_rows["broker"] += [hosts[host]] * len(df)
         leg_rows["symbol"] += _leg_symbols(df, hosts[host])
@@ -178,13 +241,97 @@ def read_frames(conn: sqlite3.Connection, exit_legs: Mapping[str, pd.DataFrame],
                                                   (*hosts, a, b))
               if p.purpose == "cost_measurement" and p.client_order_id not in void and p.exit_price is not None
               and p.exit_bid is not None and p.exit_ask is not None and not unlimited_market_state(p)]
+    n_bad += sum(float(p.exit_ask or 0.0) <= float(p.exit_bid or 0.0) for p in probes)     # quant F4
+    probes = [p for p in probes if float(p.exit_ask or 0.0) > float(p.exit_bid or 0.0)]
     pr = _frame({"broker": [hosts[p.account_id] for p in probes], "symbol": [GOLD] * len(probes),   # gold probes only
                  "session": _labels([p.sent_utc for p in probes]),
                  "minute": _minute([p.sent_utc for p in probes]),
                  "xslip": [p.side * ((float(p.exit_bid or 0.0) if p.side > 0 else float(p.exit_ask or 0.0)) - float(p.exit_price or 0.0))
                            for p in probes]}, "probes")
     return Frames(entries=entries, closes=closes, legs=_frame(leg_rows, "legs"), probes=pr, n_void=n_void,
-                  n_market_state=n_market)
+                  n_market_state=n_market, n_stop_legs=n_stop_legs, n_bad_spread=n_bad, stale_quote_s=stale_quote_s,
+                  n_stale_quote=n_stale, n_no_decision=n_nodec, n_negative_age=n_neg, n_aged=n_aged,
+                  quote_ages=pd.DataFrame(ages) if stale_quote_s is not None else None)
+
+
+NEGATIVE_AGE_S = 2.0              # an attempt this far BEFORE its leg's quote stamp is a join or clock error
+NEGATIVE_AGE_MAX_SHARE = 0.05     # more joined legs than this below -NEGATIVE_AGE_S fails the build (quote_age_gate)
+
+
+def _close_attempts(rows: pd.DataFrame | None) -> pd.DataFrame:
+    """The successful close attempts in an account's decision rows: ts_utc, position, client_order_id."""
+    out = pd.DataFrame(columns=["ts_utc", "position", "client_order_id"])
+    if rows is None or rows.empty or "detail" not in rows.columns:
+        return out
+    rows = rows[rows["detail"].astype(str).str.contains('"position"', regex=False)]    # cheap pre-filter
+    got = []
+    for ts, action, detail in zip(rows["ts_utc"], rows.get("action", pd.Series([""] * len(rows))), rows["detail"],
+                                  strict=True):
+        try:
+            d = json.loads(detail) if isinstance(detail, str) else {}
+        except ValueError:
+            continue
+        if str(action) == "order" or d.get("ok") is not True or d.get("retcode") is None:
+            continue           # an entry, a refusal or a row that is not a close attempt
+        pos, cid = d.get("position"), d.get("client_order_id")
+        if (pos is None or pos != pos) and not cid:
+            continue
+        got.append({"ts_utc": pd.Timestamp(ts), "position": None if pos is None or pos != pos else int(float(pos)),
+                    "client_order_id": None if not cid else str(cid)})
+    return pd.DataFrame(got, columns=out.columns) if got else out
+
+
+def _quote_ages(legs: pd.DataFrame, rows: pd.DataFrame | None) -> pd.Series:
+    """Per leg: the successful close attempt of its position (else client order id) nearest its stamp among those at
+    or after stamp - NEGATIVE_AGE_S (an earlier scale-out of the same position never stands in for the close that
+    produced the leg; quant hardening on 92027a61), less the stamp, in seconds; NaN without one. A leg whose only
+    attempts are earlier than that reads the nearest of them, a negative age the quote-age gate counts as a join or
+    clock error (never a silent "no decision row")."""
+    att = _close_attempts(rows)
+    out = pd.Series(np.nan, index=legs.index, dtype=float)
+    if att.empty or legs.empty:
+        return out
+    at_ns = epoch_ns(pd.DatetimeIndex(pd.to_datetime(att["ts_utc"], utc=True)))
+    by_pos: dict[int, list[int]] = {}
+    by_cid: dict[str, list[int]] = {}
+    for i, (p, c) in enumerate(zip(att["position"], att["client_order_id"], strict=True)):
+        if p is not None and p == p:
+            by_pos.setdefault(int(p), []).append(i)
+        if c:
+            by_cid.setdefault(str(c), []).append(i)
+    leg_ns = epoch_ns(pd.DatetimeIndex(pd.to_datetime(legs["ts_utc"], utc=True)))
+    pos = legs["position_id"] if "position_id" in legs.columns else pd.Series([None] * len(legs), index=legs.index)
+    cid = legs["client_order_id"] if "client_order_id" in legs.columns else pd.Series([None] * len(legs),
+                                                                                      index=legs.index)
+    floor_ns = int(NEGATIVE_AGE_S * 1e9)
+    for k, (ix, p, c) in enumerate(zip(legs.index, pos, cid, strict=True)):
+        lo_ns = int(leg_ns[k]) - floor_ns
+        every = by_pos.get(int(float(p)), []) if p is not None and p == p else []
+        if not every and c is not None and c == c:
+            every = by_cid.get(str(c), [])
+        # only an attempt before stamp - NEGATIVE_AGE_S: kept as the (negative) join or clock error the gate counts
+        cand = [i for i in every if int(at_ns[i]) >= lo_ns] or every
+        if cand:
+            j = min(cand, key=lambda i: abs(int(at_ns[i]) - int(leg_ns[k])))
+            out[ix] = (int(at_ns[j]) - int(leg_ns[k])) / 1e9
+    return out
+
+
+def quote_age_gate(fr: Frames) -> list[str]:
+    """The quote-age sanity gate (quant option (b)): p50 / p95 / max quote_age_s per broker over the joined legs kept,
+    and a SystemExit when more than NEGATIVE_AGE_MAX_SHARE of the joined legs sit below -NEGATIVE_AGE_S (a join or
+    clock error, never a cost)."""
+    lines: list[str] = []
+    qa = fr.quote_ages
+    if qa is not None and not qa.empty:
+        for broker, g in qa.groupby("broker"):
+            v = g["quote_age_s"].to_numpy(dtype=float)
+            lines.append(f"quote_age_s {broker}: n {len(v)} p50 {np.percentile(v, 50):.2f} p95 "
+                         f"{np.percentile(v, 95):.2f} max {v.max():.2f}")
+    if fr.n_aged and fr.n_negative_age / fr.n_aged > NEGATIVE_AGE_MAX_SHARE:
+        raise SystemExit(f"negative quote age on {fr.n_negative_age} of {fr.n_aged} joined exit legs (> "
+                         f"{NEGATIVE_AGE_MAX_SHARE:.0%} below -{NEGATIVE_AGE_S:g} s): a join or clock error; not built")
+    return lines
 
 
 def clustered_means(values: np.ndarray, clusters: np.ndarray, rng: np.random.Generator, resamples: int = RESAMPLES,
@@ -245,6 +392,7 @@ def _cell(fr: Frames, broker: str, session: str, rng: np.random.Generator, resam
     rt_b = rt_b[~np.isnan(rt_b)]
     rt = sp["mean"] + max(en["mean"], 0.0) + max(ex["mean"], 0.0) + cm["mean"]
     o = stops["over"].dropna().to_numpy(dtype=float)
+    n_days = int(len(np.unique((e["minute"].to_numpy(dtype=np.int64) + DAY_SHIFT_MIN) // 1440)))
     exact = len(o) >= MIN_STOPS_FOR_TRUST and float(np.mean(np.abs(o) < EXACT_STOP_USD)) >= EXACT_STOP_SHARE
     return {"n_fills": sp["n"], "n_minutes": int(len(keys)), "spread_usd": sp["mean"], "spread_p90_usd": sp["p90"],
             "spread_ci90": sp["ci90"], "entry_slip_usd": en["mean"], "entry_slip_ci90": en["ci90"],
@@ -253,21 +401,37 @@ def _cell(fr: Frames, broker: str, session: str, rng: np.random.Generator, resam
             "round_trip_ci90": (min(float(np.percentile(rt_b, 5)), rt), max(float(np.percentile(rt_b, 95)), rt))
             if len(rt_b) else (rt, rt),
             "n_stop_exits": ov["n"], "n_moved_stop_exits": int(c["moved"].astype(bool).sum()),
-            "overshoot_usd": ov["mean"], "overshoot_ci90": ov["ci90"], "overshoot_trusted": not exact}
+            "overshoot_usd": ov["mean"], "overshoot_ci90": ov["ci90"], "overshoot_trusted": not exact,
+            "sparse": sp["n"] < FTB_MIN_FILLS or n_days < FTB_MIN_DAYS}
 
 
 def _gold_by_default(fr: Frames) -> Frames:
     """Frames built without a `symbol` column (before the multi-instrument plan) are XAUUSD's."""
     def tag(df: pd.DataFrame) -> pd.DataFrame:
         return df if "symbol" in df.columns else df.assign(symbol=GOLD)
-    return Frames(entries=tag(fr.entries), closes=tag(fr.closes), legs=tag(fr.legs), probes=tag(fr.probes),
-                  n_void=fr.n_void)
+    return replace(fr, entries=tag(fr.entries), closes=tag(fr.closes), legs=tag(fr.legs), probes=tag(fr.probes))
+
+
+def _by_day(fr: Frames) -> Frames:
+    """The frames with every cluster key (`minute`) replaced by its opportunity day: the day-clustered sensitivity."""
+    def day(df: pd.DataFrame) -> pd.DataFrame:
+        if df.empty:
+            return df
+        day = (df["minute"].astype("int64") + DAY_SHIFT_MIN) // 1440
+        return df.assign(minute=day * 1440 - DAY_SHIFT_MIN)       # the day's first minute: still its own day
+    return replace(fr, entries=day(fr.entries), closes=day(fr.closes), legs=day(fr.legs), probes=day(fr.probes))
 
 
 def build_table(fr: Frames, *, version: str, window_utc: tuple[str, str], seed: int = SEED,
-                resamples: int = RESAMPLES) -> dict[str, Any]:
+                resamples: int = RESAMPLES, cluster: str = "minute") -> dict[str, Any]:
+    """The table from `fr`. `cluster` "minute" (the charge) or "day" (quant F5: the bootstrap resamples whole
+    opportunity days; a sensitivity, not the charge; `n_minutes` then counts days)."""
+    if cluster not in CLUSTERS:
+        raise ValueError(f"cluster {cluster!r}: one of {CLUSTERS}")
     rng = np.random.default_rng(seed)
     fr = _gold_by_default(fr)
+    if cluster == "day":
+        fr = _by_day(fr)
     cells: dict[str, dict[str, Any]] = {}
     pairs = sorted(set(zip(fr.entries["broker"], fr.entries["symbol"], strict=True)),
                    key=lambda bs: (bs[1] != GOLD, bs[0], bs[1]))    # every gold cell first: its draws as before
@@ -280,9 +444,16 @@ def build_table(fr: Frames, *, version: str, window_utc: tuple[str, str], seed: 
             cells[cell_key(broker, symbol)] = row
     return {"version": version, "window_utc": list(window_utc),
             "source": f"exploration fills (aux.db exploration_trades), market orders, evidence exclusions removed "
-                      f"({fr.n_void} fills)",
-            "interval": f"bootstrap clustered by minute (entries: send minute; closes and exit legs: exit minute), "
-                        f"{resamples} resamples, seed {seed}",
+                      f"({fr.n_void} fills); stop-exit legs charged as overshoot dropped ({fr.n_stop_legs}); "
+                      f"non-positive spread quarantined ({fr.n_bad_spread})"
+                      + ("" if fr.stale_quote_s is None else
+                         f"; stale decision quote quarantined ({fr.n_stale_quote}); threshold {fr.stale_quote_s:g} s "
+                         f"from the leg's quote stamp to its close attempt; legs without a decision row kept "
+                         f"({fr.n_no_decision}); negative quote age ({fr.n_negative_age})"),
+            "interval": ("bootstrap clustered by minute (entries: send minute; closes and exit legs: exit minute), "
+                         if cluster == "minute" else "bootstrap clustered by opportunity day (22:00 UTC), ")
+                        + f"{resamples} resamples, seed {seed}; sparse: < {FTB_MIN_FILLS} fills or < {FTB_MIN_DAYS} "
+                          f"opportunity days, unpriceable",
             "cells": cells}
 
 
@@ -606,19 +777,35 @@ def build_fill_to_bar(rows: pd.DataFrame, *, version: str, window_utc: tuple[str
             "cells": cells}
 
 
-def refresh_due(table: Mapping[str, Any], rows: pd.DataFrame) -> list[str]:
-    """ADR 0084 point 6: the cells ("broker/session/exit") whose realised mean on `rows` (`fill_to_bar_rows` of a later
-    window of ten session days) exceeds the table's charge. Any entry forces a new version (.N+1)."""
-    out: list[str] = []
+def refresh_review(table: Mapping[str, Any], rows: pd.DataFrame, *, min_fills: int = FTB_MIN_FILLS,
+                   min_days: int = FTB_MIN_DAYS) -> tuple[list[str], list[str]]:
+    """ADR 0084 point 6: (due, thin). `due`: the cells ("broker/session/exit") whose realised mean on `rows`
+    (`fill_to_bar_rows` of a later window of ten session days) exceeds the table's charge; any entry forces a new
+    version (.N+1). Amendment 2026-12-02 (quant C1 on dd029008): "A cell is judged only on at least FTB_MIN_FILLS
+    fills over FTB_MIN_DAYS session days in the window, the table's sparse rule; a thinner cell is covered by its
+    broker's pooled cell of the same exit." `thin`: those cells, "<cell> thin (<fills>, <days>)", never due."""
+    due: list[str] = []
+    thin: list[str] = []
     for broker, sessions in table["cells"].items():
         rb = rows[rows["broker"] == broker]
         for session, got in sessions.items():
             rs = rb if session == ALL else rb[rb["session"] == session]
             for ex, c in got.items():
                 x = rs if ex == ALL else rs[rs["exit"] == ex]
-                if len(x) and float(x["cost_usd"].mean()) > float(c["charged_usd"]):
-                    out.append(f"{broker}/{session}/{ex}")
-    return out
+                if not len(x):
+                    continue
+                cell, days = f"{broker}/{session}/{ex}", int(x["day"].nunique())
+                if len(x) < min_fills or days < min_days:
+                    thin.append(f"{cell} thin ({len(x)}, {days})")
+                elif float(x["cost_usd"].mean()) > float(c["charged_usd"]):
+                    due.append(cell)
+    return due, thin
+
+
+def refresh_due(table: Mapping[str, Any], rows: pd.DataFrame, *, min_fills: int = FTB_MIN_FILLS,
+                min_days: int = FTB_MIN_DAYS) -> list[str]:
+    """The due cells of `refresh_review`."""
+    return refresh_review(table, rows, min_fills=min_fills, min_days=min_days)[0]
 
 
 def atr14_medians(b: MidBars, lo: pd.Timestamp, hi: pd.Timestamp) -> dict[str, float]:
@@ -769,11 +956,24 @@ def main(argv: Sequence[str] | None = None) -> None:
         for host in hosts:
             df = store.read("exit_fills", source=host, symbol=None, start=lo, end=hi)   # Vantage: XAUUSD+
             legs[host] = df if df is not None else pd.DataFrame()
+    from goldbot.config import load_settings
+    stale_tick_s = float(load_settings().risk.stale_tick_seconds)     # the engine's own stale-quote threshold
+    attempts: dict[str, pd.DataFrame] = {}
+    if args.data_root:
+        pad = pd.Timedelta(days=1)          # a close attempt can follow its leg's (stale) stamp by hours
+        for host in hosts:
+            d = store.read("decisions", source=host, symbol=None, start=lo - pad, end=hi + pad)
+            attempts[host] = d if d is not None else pd.DataFrame()
     conn = sqlite3.connect(f"file:{Path(args.state_dir) / 'aux.db'}?mode=ro", uri=True)
     try:
-        fr = read_frames(conn, legs, hosts, lo, hi)
+        # quant F1: a new table charges a stop once; option (b): never a leg priced on a stale quote
+        fr = read_frames(conn, legs, hosts, lo, hi, stop_legs=False, stale_quote_s=stale_tick_s,
+                         close_attempts=attempts)
     finally:
         conn.close()
+    import sys
+    for line in quote_age_gate(fr):        # the distribution to stderr: stdout is the table
+        print(line, file=sys.stderr)
     text = render_yaml(build_table(fr, version=args.version, window_utc=(lo.isoformat(), hi.isoformat())))
     if args.out:
         _write_new(args.out, text)

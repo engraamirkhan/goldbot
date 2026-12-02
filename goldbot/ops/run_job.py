@@ -46,7 +46,7 @@ ALLOWED = frozenset({
     "feed_reconcile", "broker_ledger", "tick_record", "tick_record_winter", "broker_m1_copy", "limits_job",
     "model_watch", "arm_lifecycle", "har_days", "har_days_retry", "self_retrain", "nightly_costs", "daily_review",
     "weekly_review", "findings_check", "loop_check", "registry_outbox", "backup", "discovery_nightly",
-    "monthly_walkforward",
+    "monthly_walkforward", "cost_refresh_check",
 })
 _POPULATION = ("the scheduler service loads state/population.json once and saves it whole, so a change run-job "
                "makes is silently undone or revives a retired agent; it runs only in the service")

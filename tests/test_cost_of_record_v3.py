@@ -176,6 +176,23 @@ def test_a_cell_whose_realised_mean_exceeds_its_charge_forces_a_refresh() -> Non
     assert C.refresh_due(t, dear) == ["brk/london/time", "brk/london/all", "brk/all/time", "brk/all/all"]
 
 
+def test_refresh_due_ignores_a_cell_under_30_fills_or_5_days_and_flags_the_pooled_cell() -> None:
+    """Quant C1 on dd029008 (ADR 0084 point 6 amendment 2026-12-02): a cell is judged only on FTB_MIN_FILLS fills over
+    FTB_MIN_DAYS session days, the table's sparse rule; a thinner one is listed as thin, never due, and its broker's
+    pooled cell of the same exit carries it."""
+    base = pd.concat([_frame(8, 10, 0.10, "stop", s) for s in ("asia", "london", "newyork")]
+                     + [_frame(8, 10, 0.08, "target"), _frame(8, 10, 0.2, "time")])
+    t = C.build_fill_to_bar(base, version="t", window_utc=("a", "b"), atr14={"1m": 1.0, "5m": 2.0, "15m": 4.0})
+    few = _frame(3, 3, 5.0, "stop", "asia")                     # 9 fills, 3 days: far dearer, but thin
+    short = _frame(4, 10, 5.0, "stop", "newyork")               # 40 fills over 4 days: thin on days
+    trailing = pd.concat([few, short, _frame(8, 10, 0.10, "stop", "london")])
+    due, thin = C.refresh_review(t, trailing)
+    assert "brk/asia/stop" not in due and "brk/newyork/stop" not in due and "brk/london/stop" not in due
+    assert "brk/all/stop" in due and "brk/all/all" in due
+    assert "brk/asia/stop thin (9, 3)" in thin and "brk/newyork/stop thin (40, 4)" in thin
+    assert C.refresh_due(t, trailing) == due
+
+
 def test_scheduled_probes_are_time_exits_at_the_nearest_minute_boundary() -> None:
     bars = _bars(DAY0, 30, {1: (BASE + 0.2, BASE + 0.4, BASE, BASE + 0.4)})
     p = cost_probe.ProbeRecord(client_order_id="p1", account_id="acct-a", agent_id="sched", side=1, lots=0.01,

@@ -738,3 +738,10 @@ The in-house references are:
 - the handoff `2026-11-28-seq1-embed-first-fit.md`.
 
 External references are in §13.
+
+## Erratum 2026-12-02 (pointer only; 0 K, label-blind)
+
+`seq1-emb-v2` failed §2.1 at Stage 0 (5-seed mean CKA 0.690 against CKA_MIN 0.85). It is terminal and recorded K 0.
+The refit is spec `dp-v1.1`, encoder `seq1-emb-v3`, under
+`prereg-amendment-2026-12-02-dp-v1-encoder-v3.md`, which governs where it differs from this card. Nothing above is
+edited.
