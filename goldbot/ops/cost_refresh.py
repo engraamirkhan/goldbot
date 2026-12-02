@@ -101,12 +101,12 @@ def v1_costs(path: Path) -> Any:
     """The v1 table at `path` as a screen charges it: `arms.ArmCosts` with the frozen round trip and overshoot
     scenarios of the cost model beside it (arm_costs.yaml) and the table as `of_record`."""
     from goldbot.base import load_record
-    from goldbot.research import arms
+    from goldbot.research.arms import ArmCosts, CostOfRecord
     raw = yaml.safe_load((Path(path).parent / "arm_costs.yaml").read_text(encoding="utf-8"))
     table = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-    return arms.ArmCosts(round_trip_usd=float(raw["round_trip_usd"]),
-                         overshoot_scenarios_usd=tuple(float(x) for x in raw["overshoot_scenarios_usd"]),
-                         of_record=load_record(arms.CostOfRecord, table, source="cost_of_record"))
+    return ArmCosts(round_trip_usd=float(raw["round_trip_usd"]),
+                    overshoot_scenarios_usd=tuple(float(x) for x in raw["overshoot_scenarios_usd"]),
+                    of_record=load_record(CostOfRecord, table, source="cost_of_record"))
 
 
 def v1_check(costs: Any, trailing: Mapping[str, Any]) -> dict[str, Any]:
