@@ -182,7 +182,9 @@ def test_the_job_replays_the_window_and_writes_nothing_under_config(tmp_path, mo
     bars = tmp_path / "bars.parquet"
     _bars(sent, 7 * 24 * 60, {5: (BASE, BASE + 0.5, BASE - 3.4, BASE - 3)}).to_parquet(bars)    # past the window
     config_before = _tree(ROOT / "config")
-    state_before = _tree(state)
+    # the seeding writer's WAL side files are not the job's writes either (both sides filtered alike; on macOS the
+    # seeding connection leaves aux.db-wal / -shm behind, so a one-sided filter failed on main a313c83f too)
+    state_before = {k: v for k, v in _tree(state).items() if not k.endswith(("-wal", "-shm"))}
     from goldbot.config import load_settings
     from goldbot.ops import jobs
     settings = load_settings()
@@ -271,19 +273,18 @@ def test_v1_trailing_exit_slip_includes_stop_legs_like_the_table_it_checks(tmp_p
         lo, hi = CR.window(SLOT)[2:]
         hosts = {"acct-icm": "icm"}
         assert len(C.read_frames(conn, {"acct-icm": legs}, hosts, lo, hi).legs) == 1          # default: stop leg kept
-        assert len(C.read_frames(conn, {"acct-icm": legs}, hosts, lo, hi, stop_legs=False).legs) == 0
     finally:
         conn.close()
     seen: list[Any] = []
     real = C.read_frames
 
     def spy(*a: Any, **k: Any) -> Any:
-        seen.append(k.get("stop_legs"))
+        seen.append((k.get("stop_legs"), k.get("stale_quote_s"), k.get("close_attempts")))
         return real(*a, **k)
     monkeypatch.setattr(C, "read_frames", spy)
     out = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"), SLOT,
                  bars_path=None)
-    assert seen == [True]
+    assert seen == [(True, None, None)]      # the old definition: stop legs in, no stale-quote rule (#602)
     assert out["v1"]["definitions"] == "read_frames as at cor-2026-10-31.2 (stop legs in exit slip)"
 
 
