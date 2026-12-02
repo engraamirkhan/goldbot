@@ -18,15 +18,17 @@ of the market, so a close the engine never saw (a restart, a deploy, a crash) st
 * the credit is logged per trade and summed in `downtime_bars` (orders file, then the closed-trade record): such a
   trade's time exit or hard flat comes at the restart close, not at its label's deadline (quant review Q-2).
 
-The same any-minute rule counts the dead-feed time barrier's bars (`open_bars`, backlog 164), so the no-quote barrier
-and the catch-up agree on a hold. The last processed base close is saved with the orders file before its decisions run
-(`processed`) and restored at start (`restore`, backlog 163): a restart never decides a close twice.
+The same any-minute rule counts the time barrier's bars (`open_bars`, backlog 164; `time_barrier`), so the barrier and
+the catch-up agree on a hold. The barrier runs on dead-feed passes and, with the bar-close grace, on every valid pass
+(trading-safety R1, 2026-12-02: a valid quote with a frozen stamp closes no bar). The last processed base close is
+saved with the orders file before its decisions run (`processed`) and restored at start (`restore`, backlog 163): a
+restart never decides a close twice.
 
 Exits only get earlier than before, never later. A trade with no `bars_through` (saved before it existed: the first
 deploy; adopted at the broker) counts from its next close, as before. A session table that cannot answer credits
 nothing (logged); a downtime longer than CATCH_UP_DAYS is credited its first CATCH_UP_DAYS. Closes this engine skipped
-while running (a failed positions read, a bar no tick fell in) are not credited: that is unchanged. Automatic, never
-gated."""
+while running (a failed positions read, a bar no tick fell in) are not credited to `bars_held`; the time barrier
+still counts an open bar no tick fell in (R1). Automatic, never gated."""
 from __future__ import annotations
 
 import logging
@@ -58,12 +60,50 @@ def missed_closes(sessions: SessionTable, sec: int, after: pd.Timestamp, before:
 
 
 def open_bars(sessions: SessionTable, sec: int, base: pd.Timestamp, now: pd.Timestamp) -> int:
-    """The dead-feed time barrier (`Engine._host_clock_exits`; backlog 164, moved out of runner.py): whole `sec`-second
+    """The time barrier's count (`time_barrier`; backlog 164, moved out of runner.py): whole `sec`-second
     bars from `base` to `now` that `missed_closes`' rule counts (a minute in `SessionTable.expected_open`), so the
     no-quote barrier and the downtime catch-up agree on a hold; at most 7 days of bars. 0 when the table cannot answer
     (the time exit then waits for a bar close; the broker's stop stays in place)."""
     n = min(int((now - base).total_seconds() // sec), 7 * 86400 // sec)
     return _open_count(sessions, sec, base, n, "the priceless time barrier (%s)")
+
+
+def time_barrier(eng: Engine, now: pd.Timestamp, through: pd.Timestamp, *, counted_only: bool = False,
+                 **extra: object) -> None:
+    """The time barrier on the clock (`open_bars`): a trade whose `bars_held` plus the open bars from the last close
+    counted in it (`counted_through`, never before its entry bar) to `through` reaches `max_bars` is closed `time_exit`
+    at `now`. The dead-feed path passes `through` = now once quotes have been invalid for QUOTE_DEAD_S
+    (`Engine._host_clock_exits`); every valid pass passes now less BAR_CLOSE_GRACE_S (trading-safety R1, 2026-12-02):
+    a decision bar closes only when a quote is stamped in the next bar, so a valid quote with a frozen stamp closed no
+    bar and the exit waited for a fresh tick, while the label counts every open bar. A bar counted here is one the
+    bar-close path would have counted at the same moment or one it never closed, so an exit only gets earlier;
+    `bars_held` is never written (the bar closes stay its only writer) and nothing but a close is ever sent.
+
+    `counted_only` (the valid pass): a trade with bars already held but no known counted close (a cold start before
+    its first close, an adopted or pre-`bars_through` trade) is left to the bar closes, since counting from its entry
+    bar would count its held bars twice and close it before its label's hold. The dead-feed path keeps counting such
+    a trade from its entry bar (safety review S-2: its exit is then never later).
+
+    Called every pass: the session table is read only when the elapsed whole bars could make the trade due, and once
+    per trade and bar (`Engine._barrier_counts`), so a frozen weekend quote never rescans the window on every pass."""
+    sec = tf_seconds(eng.cfg.decision_tf)
+    memo: dict[int, tuple[pd.Timestamp, int, int]] = {}
+    for pid, tr in list(eng.open.items()):
+        opened = tr.opened_utc or tr.entry_bar_ts
+        last = counted_through(eng, tr)                  # its bars_held's last close, when known
+        bases = [x for x in (last, opened.floor(f"{sec}s") if opened is not None else None) if x is not None]
+        if pid in eng._close_due or not bases or (counted_only and last is None and tr.bars_held > 0):
+            continue
+        base = max(bases)
+        whole = int((through - base).total_seconds() // sec)
+        if tr.bars_held + whole < tr.max_bars:           # open_bars <= whole: cannot be due, no table read
+            continue
+        seen = eng._barrier_counts.get(pid)
+        n = seen[2] if seen is not None and seen[:2] == (base, whole) else open_bars(eng.sessions, sec, base, through)
+        memo[pid] = (base, whole, n)
+        if tr.bars_held + n >= tr.max_bars:
+            eng._try_close(pid, "time_exit", now, **extra)
+    eng._barrier_counts = memo
 
 
 def _open_count(sessions: SessionTable, sec: int, start: pd.Timestamp, n: int, unusable: str) -> int:

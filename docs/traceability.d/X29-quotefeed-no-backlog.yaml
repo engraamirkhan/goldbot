@@ -1,0 +1,5 @@
+id: X29
+requirement: 'Defect fixed 2026-11-19 (aa9a046f): the quote feed never serves a backlog tick; a closed symbol never holds another''s quotes. QuoteFeed.since is bounded by the newest known tick less risk.stale_tick_seconds, and a backlog batch (half the bridge cap, older than the stale limit, or older than the held quote) is replaced by the terminal''s newest quote, so backlog ticks never drive exits'
+status: implemented (aa9a046f, merged 2026-11-19)
+code: goldbot/engine/books.py `QuoteFeed`, `QuoteFeed.since`; goldbot/ops/checks/engine.py quote_age
+test: tests/test_quotefeed_since.py; tests/test_health_quote_age.py
