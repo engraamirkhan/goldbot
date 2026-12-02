@@ -548,9 +548,7 @@ class Engine:
         # health FAILs after QUOTE_INVALID_FAIL_S), and when the state file was last written meanwhile
         self._quote_invalid_since: pd.Timestamp | None = None
         self._invalid_state_written: pd.Timestamp | None = None
-        self._barrier_counts: dict[int, tuple[int, int, int]] = {}   # downtime.time_barrier's open-bar memo
-        self._first_quote: pd.Timestamp | None = None   # this process's first valid pass, its clock (time_barrier)
-        self._pending_downtime: dict[int, int] = {}   # time_barrier credits applied when recorded closed (M1)
+        self.barrier = downtime.Barrier()            # the time barrier's state (engine/downtime.py, R1 2026-12-02)
         self._dq_repeats: dict[str, int] = {}        # ticks folded into the pending event of each check (LOW-1)
         self._looks = unconfirmed.Looks()            # BACKLOG 72: this process's looks at unconfirmed orders
         self._last_state_write: pd.Timestamp | None = None   # tick time of the last account refresh and write
@@ -664,8 +662,7 @@ class Engine:
             return []
         self._quote_invalid_since = self._invalid_state_written = None
         prev, self._last_tick = self._last_tick, t
-        if self._first_quote is None:   # safety L5: the host clock live, so a frozen stale stamp never shortens it
-            self._first_quote = self._now(t)
+        self.barrier.first_pass = self.barrier.first_pass or self._now(t)   # L5: its clock, never a stale stamp
         if self._error_awaits_tick:     # date a pending tick error by this tick's stamp (never earlier than it was)
             self._error_tick_ts = t.ts_utc if self._error_tick_ts is None else max(self._error_tick_ts, t.ts_utc)
             self._error_awaits_tick = False
@@ -720,10 +717,7 @@ class Engine:
             self._last_state_write = t.ts_utc
         elif self._state_heartbeat_due():
             self._guard(lambda: state_heartbeat.write(self))
-        if self.broker_m1.held is None:     # a held close runs its time exits at once (broker_bars._held_exits)
-            now = self._now(t)              # R1 2026-12-02: a frozen stamp closes no bar; the hold still ends on time
-            self._guard(lambda: downtime.time_barrier(self, now, now - pd.Timedelta(seconds=BAR_CLOSE_GRACE_S),
-                                                      counted_only=True, clock="host" if self.cfg.live_clock else "tick"))
+        self._guard(lambda: downtime.valid_pass(self, t))   # R1: a frozen stamp closes no bar; the hold still ends
         self.last_bar_close = bar_close if self.broker_m1.held is None else self.last_bar_close   # a held close stays due
         books.exploration_pass(self, t)    # after the exits and the bar close's decisions (+ key zones); never raises
         self._flush_closed()               # after every exit of this tick has been sent
@@ -763,11 +757,10 @@ class Engine:
     def _host_clock_exits(self, now: pd.Timestamp) -> None:
         """Without a price, and only once the feed is dead (re-verification NEW-1/2): never on a single bad quote.
 
-        Time barrier (`downtime.time_barrier`): a trade whose `bars_held` plus the whole decision bars elapsed since the
-        last close counted in it (`bars_through`, else a close this engine processed, or its entry bar) with a minute
-        expected open (`downtime.open_bars`, the downtime catch-up's rule) reaches `max_bars` is closed (`time_exit`),
-        once quotes have been invalid for QUOTE_DEAD_S. A weekend, a whole daily break or an exchange holiday never
-        counts. A valid pass runs the same barrier with the bar-close grace (`_on_tick`, R1 2026-12-02).
+        Time barrier (`downtime.time_barrier`, which every valid pass also runs: `downtime.valid_pass`): a trade whose
+        `bars_held` plus the whole decision bars since its last counted close (else its entry bar) with a minute expected
+        open (`downtime.open_bars`) reaches `max_bars` is closed (`time_exit`), once quotes have been invalid for
+        QUOTE_DEAD_S. A weekend, a whole daily break or an exchange holiday never counts.
 
         Friday flatten: past the weekend cut (server time) and before the weekend rule completed, every position of
         this engine is closed (`weekend_close_no_quote`: no valid quote tells losers from winners, and a flat book

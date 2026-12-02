@@ -217,7 +217,7 @@ def note_closed(eng: Engine, pid: int, tr: OpenTrade, reason: str, res: OrderRes
     """Queue the record of a fully closed position. Nothing is read or written here, so an exit never waits on the
     record: the queue is written after the tick's exits (`on_tick`) and before the open-trade table is saved. A
     downtime credit the time barrier held for it (`downtime.time_barrier`, safety review M1) joins `downtime_bars`."""
-    credit = eng._pending_downtime.pop(pid, 0)
+    credit = eng.barrier.pending.pop(pid, 0)
     if pid in eng._recorded or any(c.position_id == pid for c in eng._closes):
         return
     tr.downtime_bars += credit
