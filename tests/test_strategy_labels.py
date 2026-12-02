@@ -81,6 +81,26 @@ def test_each_strategy_arm_is_read_against_its_named_or_own_family_control_else_
     assert all(i.control_arm is None for i in arms.values() if i.is_control)
 
 
+def test_an_arm_registered_only_on_the_vantage_cohort_side_is_paired_with_no_control():
+    """Quant / code review (prereg-amendment-2026-12-01-vantage-learning-cohort.md rule 5): an arm whose only
+    registration is the vantage side of the cross-broker cohort pair has no shared account for pairing, so it gets no
+    control (never every control); a registered arm on icm keeps its pairing."""
+    from goldbot.api.strategy_labels import ArmInfo, _pairs
+    from goldbot.research.arms import Arm as SpecArm
+    spec = [SpecArm(id=i, rule="random_bracket" if i.startswith("C") else "box_break_close", timeframe="5m",
+                    params={"stop_usd": 3.0}) for i in ("X1", "X2", "CV", "CI")]
+    arms = {"X1": ArmInfo(arm_id="X1", family="box_break_close", timeframe="5m", style="scalp",
+                          accounts=("vantage-demo",)),
+            "X2": ArmInfo(arm_id="X2", family="box_break_close", timeframe="5m", style="scalp",
+                          accounts=("icm-probe", "vantage-demo")),
+            "CV": ArmInfo(arm_id="CV", family="random", timeframe="5m", style="scalp", is_control=True,
+                          accounts=("vantage-demo",)),
+            "CI": ArmInfo(arm_id="CI", family="random", timeframe="5m", style="scalp", is_control=True,
+                          accounts=("icm-probe",))}
+    side = {"X1": frozenset({"vantage-demo"}), "X2": frozenset({"vantage-demo"})}
+    assert _pairs(spec, arms, side) == {"X2": "CI"}
+
+
 def test_pooled_families_and_read_sizes_come_from_the_evaluators_arm_reads_file(tmp_path):
     """Quant 2026-10-27: the read unit and n are the evaluator's (config/arm_reads.yaml `read_at`, `read_units`)."""
     cat = load_catalog()

@@ -464,6 +464,11 @@
    "sr_v4_gate_rates:icm-probe",
    "ok",
    "icm-probe/RBR15: no decision yet"
+  ],
+  [
+   "vantage_cohort_end_due",
+   "ok",
+   "vantage-demo since 2026-12-02: entries london:entry 0/50, newyork:entry 0/50 (0 in all, n/a at the quote); weekly cap bound in no week"
   ]
  ],
  "healthy_static": [
@@ -1073,6 +1078,11 @@
    "sr_v4_gate_rates:icm-probe",
    "ok",
    "icm-probe/RBR15: no decision yet"
+  ],
+  [
+   "vantage_cohort_end_due",
+   "ok",
+   "vantage-demo since 2026-12-02: entries london:entry 0/50, newyork:entry 0/50 (0 in all, n/a at the quote); weekly cap bound in no week"
   ]
  ],
  "busy_static": [

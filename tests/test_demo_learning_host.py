@@ -55,6 +55,15 @@ WEEKEND_247 = {"WKS0", "WKI0"}      # ADR 0062: vantage-247's weekend random con
 # owner decision 2026-11-04: icm-probe keeps 14 of its 19, vantage-demo trades the 10 added instruments
 ICM_INSTRUMENTS = {f"{p}-{k}" for k in ['XAGUSD', 'XAUEUR', 'US500', 'USTEC', 'DE40', 'UK100', 'EURUSD', 'USDJPY', 'GBPUSD', 'AUDUSD', 'USDCAD', 'USDCHF', 'NZDUSD', 'XTIUSD'] for p in ("S0", "I0")}
 VANTAGE_INSTRUMENTS = {f"{p}-{k}" for k in ['GBPJPY', 'EURGBP', 'EURJPY', 'AUDJPY', 'EURAUD', 'GBPAUD', 'BTCUSD', 'XAUJPY', 'USINDEX', 'US30'] for p in ("S0", "I0")}
+# One arm id on several enabled accounts is allowed only for these ids, on accounts within the given set (ADR 0043
+# amendment 2026-10-26 as amended): rl-v1's row and its replay-only control on the variant accounts
+# (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md section 8), and rl-v1's seven vantage arms as members of
+# both cohorts of the pair {icm-probe, vantage-demo} only (prereg-amendment-2026-12-01-vantage-learning-cohort.md)
+RL_SHARED = frozenset({"RBR15RL", "RBRC15"})
+COHORT_SHARED = frozenset({"RBR15", "Z3D", "Z5P", "Z9D", "Z10D", "S1A", "S1B"})
+ALLOWED_SHARED: dict[frozenset[str], frozenset[str]] = {
+    RL_SHARED: frozenset({"icm-probe", "icm-demo", "vantage-demo"}),
+    COHORT_SHARED: frozenset({"icm-probe", "vantage-demo"})}
 VANTAGE = {"VI0", "VI2A", "VI2B", "VMB15", "VMB30", "VMB1H", "VMS15", "VW0", "VW1A", "VW1B", "VW2",
            "VXRIP1H", "VXRT1H", "VXFK1H", "VXTL1H", "VXTV2", "VXBO1H", "VXBO15", "VXTR1H", "VC1H",   # wave 1
            "KSQ1", "PDC1", "DON4"}                                                                     # wave 2
@@ -96,7 +105,7 @@ def test_icm_demo_ships_as_the_intraday_swing_and_h81_scalp_learning_host(accs):
     # demo-limits ADR 0072 (2026-11-02): host cap 24 (23 open), pots slots only; the £198 budget is unchanged
     assert not acc.shadow_host and not acc.cost_probe.enabled and acc.max_positions == 24
     assert ex.enabled and set(ex.arms) == INTRADAY | SWING | DEMO_SCALP | GROWTH | EXECUTION_ICM | GD1_DEMO \
-        and set(ex.pots) == {"scalp", "intraday", "swing", "growth"}
+        | RL_SHARED and set(ex.pots) == {"scalp", "intraday", "swing", "growth"}
     assert {(ex.arms[a].style, ex.arms[a].max_loss) for a in DEMO_SCALP} == {("scalp", 6.5)}
     assert ex.budget_share * 220 == pytest.approx(198, abs=0.05) and ex.max_open_total == 23
     assert not ex.pot_budgets
@@ -121,16 +130,27 @@ def test_icm_probe_ships_the_scalp_arms_with_its_cost_probes_kept_but_switched_o
 
 
 def test_no_arm_runs_on_two_enabled_accounts(accs):
+    """Only an ALLOWED_SHARED id may be on two hosts, and only on that entry's accounts; a cohort id only as a member
+    of every holder's cohort. Every other clash fails."""
     seen: dict[str, str] = {}
+    holders: dict[str, set[str]] = {}
     for aid, acc in accs.items():          # every configured host, switched on or not: enabling one never clashes
         if not acc.exploration.enabled:
             continue
-        clash = {arm: seen[arm] for arm in acc.exploration.arms if arm in seen}
-        assert not clash, f"{aid} shares arms with another host: {clash}"
+        for arm in acc.exploration.arms:
+            holders.setdefault(arm, set()).add(aid)
         seen.update(dict.fromkeys(acc.exploration.arms, aid))
+    for arm, held in sorted(holders.items()):
+        if len(held) < 2:
+            continue
+        allowed = [hosts for ids, hosts in ALLOWED_SHARED.items() if arm in ids]
+        assert allowed and held <= allowed[0], f"{arm} runs on {sorted(held)}"
+        if arm in COHORT_SHARED:
+            assert all(arm in (accs[a].exploration.cohort.arms if accs[a].exploration.cohort else ()) for a in held)
+    assert {a for a, h in holders.items() if len(h) > 1} == RL_SHARED | COHORT_SHARED
     assert set(seen) == (SCALP | INTRADAY | SWING | VANTAGE | DEMO_SCALP | VANTAGE_SCALP | WEEKEND_247 | GROWTH
                          | EXECUTION_ICM | EXECUTION_VANTAGE | ICM_INSTRUMENTS | VANTAGE_INSTRUMENTS | MI_ON["icm-probe"] | MI_ON["vantage-demo"]
-                         | REDBOX | GD1_DEMO | GD1_PROBE | REPLAY_BORN_RETIRED | {"RBR15RL"})   # rl-v1: icm-probe only
+                         | REDBOX | GD1_DEMO | GD1_PROBE | REPLAY_BORN_RETIRED | {"RBR15RL"})
 
 
 def test_each_hosts_exploration_magic_and_order_ids_are_its_own(accs, tmp_path):

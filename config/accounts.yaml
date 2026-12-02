@@ -239,6 +239,14 @@ accounts:
         # lines once it is flat, restart
         GD1D: { style: swing, max_loss: 40.0 }
         GD1CD: { style: swing, max_loss: 40.0, control_share: 0.01 }
+        # rl-v1 variant B's row and its replay-only control (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md
+        # section 6): RBR15 is not registered here (cohort rule 1), so RBR15RL is the sole sender (M3 amendment). It
+        # sends nothing until this account's rl_policy names B (null now: Phase B is its own config PR, under every
+        # R201 gate) and its K row is booked. Per-trade cap as on icm-probe; the learning cap (130) binds in the engine.
+        # RBRC15 is replay_only: recorded refused, never sent (share and cap never used). One id on several variant
+        # accounts only through `ops.accounts.shared_arm_problems`. Rollback: drop these two lines, restart
+        RBR15RL: { style: intraday, max_loss: 15.0 }
+        RBRC15: { style: intraday, max_loss: 30.0, control_share: 0.01 }
   icm-probe:
     broker: icm
     mode: demo
@@ -362,6 +370,9 @@ accounts:
       # the caps above do NOT apply: the engine skips the cohort's one-open-per-arm, per-arm loss, weekly loss (shadow
       # evaluated only) and fills-a-day/hour checks. The frozen spec's own arm max_open, the RiskGate's stops and
       # stop cap and every exit still apply (no loss cap of any kind binds a cohort arm here). Set demo_unlimited: false to bring the caps back.
+      # prereg-amendment-2026-12-01-vantage-learning-cohort.md: seven of the ten (RBR15, Z3D, Z5P, Z9D, Z10D, S1A, S1B,
+      # rl-v1's vantage arms) are also in vantage-demo's own, tighter cohort; each account's orders are bound by its
+      # own cohort (ops.accounts.COHORT_SHARED, the frozen pair). Nothing here changes
       cohort:
         prereg: docs/research/prereg-amendment-2026-11-24-demo-learning-cohort.md
         arms: [RBR15, Z3D, Z1P, Z9D, Z10D, S1A, S1B, F1A, Z2P, Z5P]
@@ -526,10 +537,10 @@ accounts:
         RBR15: { style: intraday, max_loss: 15.0 }
         # rl-v1 (prereg-2026-11-30-rl-v1.md section 7, R201 slice A): RBR15's RL row (variant A here at Phase B); it
         # sends nothing until this account's rl_policy names a variant (null now: Phase B is its own config PR) and
-        # its K row is booked. Per-trade cap as RBR15's; the learning cap (130) binds in the engine. Registered here
-        # only: icm-demo waits on an amendment of "no arm on two enabled accounts" (one arm id per account; tests/
-        # test_demo_learning_host.py) and vantage-demo on one of N-1a "gold learning arms run on ICM"
-        # (goldbot/engine/refusals_novel.py `learning_icm_only`). Rollback: drop these lines, restart
+        # its K row is booked. Per-trade cap as RBR15's; the learning cap (130) binds in the engine. Also on icm-demo
+        # (variant B) and vantage-demo (variant C), with RBRC15 beside it on each
+        # (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md, prereg-amendment-2026-12-01-n1a-rl-variant-c.md;
+        # `ops.accounts.shared_arm_problems`). Rollback: drop these lines, restart
         RBR15RL: { style: intraday, max_loss: 15.0 }
         RBRC15: { style: intraday, max_loss: 30.0, control_share: 0.01 }
         RBR1H: { style: intraday, max_loss: 30.0 }
@@ -605,8 +616,14 @@ accounts:
     max_positions: 24         # PD 2026-10-26 host cap 18; demo-limits ADR 2026-11-02: 24, as icm-demo and icm-probe
     demo_weekend_flat: true   # demo-limits ADR 2026-11-02, as icm-demo
     news_blackout_entries: false
-    demo_unlimited: false     # ADR 0097: after a clean 24 h icm-probe canary and the W2-4 EDF dispatch (D22)
-    model_gate: true          # ADR 0101 demo gate from 2026-11-29 (as icm-demo); idle until a vantage filter is fitted
+    # ADR 0097: after a clean 24 h icm-probe canary and the W2-4 EDF dispatch (D22). PINNED false while this account
+    # names a learning cohort (prereg-amendment-2026-12-01-vantage-learning-cohort.md rule 3: an unlimited account
+    # lifts the cohort's caps); `Account._cohort_fenced` refuses true at load and tests/test_demo_learning_cohort.py
+    # pins it
+    demo_unlimited: false
+    # ADR 0101 demo gate from 2026-11-29 (as icm-demo); idle until a vantage filter is fitted. The cohort's vantage
+    # pairs are never gated: sr-v2 counts them only (self_retrain.count_only_arms, shadow_scoring.gate)
+    model_gate: true
     dynamic_limits: true      # probes' loss and count from their own stops and the budget; the values above are ceilings
     # live issue 2026-10-27 (SRE: Vantage fills 2.6-5.3 s p95, up to 31 s): an entry order waits this long for the
     # terminal's reply on its own worker thread (goldbot/engine/order_send.py); the default 15 s timed out while the
@@ -648,6 +665,33 @@ accounts:
       # only; exits are never gated. The three accounts' budgets + daily_review.probe_plan stay <= 250
       # (tests/test_exploration_daily_budget.py). Rollback: drop the line, restart
       daily: { max_per_day: 40, max_per_hour: 4, controls_per_edge: 1.0, thin_control_share: 0.25, thin_control_fills: 30, scalp_day_cap: 30 }
+      # Demo learning cohort on vantage-demo (ADR 0095 mechanism; docs/research/prereg-amendment-2026-12-01-vantage-
+      # learning-cohort.md, signed 2026-12-01; K 0): rl-v1's seven vantage arms (rl_update.ARMS["vantage"], the same
+      # spec ids and config_hash as on icm-probe, nothing re-cut) record vantage candidates for rl-v1 section 7b and
+      # make vantage gold fills for R201's slip gate. Paid execution measurement, never evidence: they stay retired,
+      # fills are `learning_cohort` (not_evidence), keyed vantage, never pooled with icm. Only RBR15, S1A and S1B send:
+      # Z3D, Z5P, Z9D and Z10D are `role: learning`, so N-1a (`learning_icm_only`) refuses them here by design (rule 4);
+      # as members they still record, refused and shadowed. Their LC* controls are not registered here (no read).
+      # Caps of its own, tighter than icm-probe's (rule 2): an arm stops for good at a £15 net loss since `since`; the
+      # seven are held to next Monday 00:00 UTC at a £30 net loss in the ISO week; one open per arm; 12 cohort fills a
+      # day and 3 an hour (the account keeps 1 of its 4 an hour). Every account cap still binds: the RiskGate, the £200
+      # day, weekly 0.06, the daily budget (40 / 4), the slots, order_timeout_s 35. demo_unlimited stays false (rule 3).
+      # Ends (rule 7, tighten only): both r2 entry cells (london:entry, newyork:entry) reach 50 cohort entries since
+      # `since`, or 50 cohort entries show >= 95 % filled within $0.005 of the quote, or the weekly cap binds two ISO
+      # weeks running: the research director then sets `until` to that day (health line vantage_cohort_end_due counts
+      # it). Rule 8: it also ends with the vantage instance if rl-v1 section 7b fails at 2026-12-31 (ADR 0116). RBR15's
+      # end_utc is 2027-06-30T22:00Z (prereg-amendment-2026-12-01-rbr-end-utc-renewal.md), after this cohort's
+      # `until`. Exits are never gated. Rollback: drop `cohort` and the seven arm lines below, restart
+      cohort:
+        prereg: docs/research/prereg-amendment-2026-12-01-vantage-learning-cohort.md
+        arms: [RBR15, Z3D, Z5P, Z9D, Z10D, S1A, S1B]
+        since: "2026-12-02"
+        until: "2027-01-15"
+        arm_loss_cap_gbp: 15.0
+        week_loss_cap_gbp: 30.0
+        max_open_per_arm: 1
+        max_per_day: 12
+        max_per_hour: 3
       # ADR 0049 D1a (CFO 2026-10-27, H-81 3.4 V1): a scalp pot carved inside the unchanged £180 budget for the
       # H-81 scalp strata, so they are retired on the scalp stop (-30 R in 300), never the intraday one; intraday 98 / 9 -> 40 / 4, swing 82 / 2 -> 40 / 1.
       # budget_share, max_open_total 17 and max_positions 18 unchanged. Until option A (one shared host budget) lands.
@@ -750,6 +794,23 @@ accounts:
         LBC-USINDEX: { style: intraday, max_loss: 8.0, control_share: 0.02 }
         LB-US30: { style: intraday, max_loss: 8.0 }
         LBC-US30: { style: intraday, max_loss: 8.0, control_share: 0.02 }
+        # the vantage learning cohort's seven (prereg-amendment-2026-12-01-vantage-learning-cohort.md rule 1): the same
+        # per-trade caps as on icm-probe, minimum lot, no control. One id on two accounts only as members of both
+        # cohorts of the frozen icm-probe / vantage-demo pair (ops.accounts.COHORT_SHARED). Rollback: drop with `cohort`
+        RBR15: { style: intraday, max_loss: 15.0 }
+        Z3D: { style: scalp, max_loss: 6.5 }
+        Z5P: { style: scalp, max_loss: 6.5 }
+        Z9D: { style: scalp, max_loss: 6.5 }
+        Z10D: { style: scalp, max_loss: 6.5 }
+        S1A: { style: scalp, max_loss: 6.5 }
+        S1B: { style: scalp, max_loss: 6.5 }
+        # rl-v1 variant C's row and its replay-only control (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md
+        # section 6, prereg-amendment-2026-12-01-n1a-rl-variant-c.md: N-1a lets the RL row through here only). With
+        # RBR15 in the cohort the family is whole: base first, then RL, one order per candidate (M3 amendment). It
+        # sends nothing until rl_policy names C (null now; Phase B is its own config PR under every R201 gate) and its
+        # K row is booked. RBRC15 is replay_only and stays refused by N-1a. Rollback: drop these two lines, restart
+        RBR15RL: { style: intraday, max_loss: 15.0 }
+        RBRC15: { style: intraday, max_loss: 30.0, control_share: 0.01 }
   icm-depth:
     broker: icm
     mode: demo

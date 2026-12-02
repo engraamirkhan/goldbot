@@ -166,3 +166,37 @@ change is co-signed here by the research director and also needs the sr-v2 card'
 - trading-safety-reviewer 2026-12-01 (signed with changes R1-R4, N1-N3, V1-V5, applied)
 - research-director 2026-12-01 (drafted; changes applied verbatim; signed, incl. the sr-v2 self-retrain change of §5,
   which also needs the sr-v2 card's signers)
+
+## Erratum 2026-12-02 (premise of §1 corrected; 0 K; no rule changed; signed)
+
+The signed text above is unchanged. This erratum corrects one premise and records the quant C7 cost read. It was
+written after two label-free reads on 2026-12-02 (counts and fill-vs-quote gaps only; no P&L, no R, no outcome, no
+exit leg): the data-engineer's §1 print (docs/research/history-replay/vantage-nfills-2026-12-02.md) and the research
+director's C7 read below.
+
+1. **§1, third bullet, corrected.** It implies the cohort is needed for vantage's entry cells to be measured. They
+   already are: vantage `london:entry` n_fills 182 and `newyork:entry` 178, both over `min_fills` 50, from probe and
+   arm fills of 2026-10-26..2026-11-20 (580 vantage gold entry legs in all sessions; 0 since 2026-11-20). The cohort's
+   expected 40-70 fills (§3) refresh these cells and move the entry charge a little; they are not what makes the cells
+   measured. The cohort's other two inputs stand unchanged: the seven arms' vantage candidate stream that §7b needs
+   (0 rows today, and 0 by construction without the cohort) and fresh vantage gold fills after a 12-day gap.
+2. **Quant C7 read: does not hold.** Share of vantage gold entry legs filled within $0.005 of the send quote:
+   **31 of 580 = 5.3 %** (london 4.9 %, n 182; newyork 6.2 %, n 178; asia 5.0 %, n 220; October 6.7 %, November
+   4.7 %), against the 95 % threshold. `replay_costs_v2(...).entry_at_quote_share` returns the same 0.0534 for
+   session days 2026-12-02 and 2026-12-03, so `synthetic_entry` is false and vantage's entry cells are charged from
+   vantage's own legs, not ICM's. Median absolute entry gap $0.16/oz (ICM, same read: 2.5 % at quote, median
+   $0.23/oz, n 4,024). Brain, read-only (aux.db `mode=ro`), stdin route, script sha256
+   `7902e476282b54347d0d0c4703df447347da44d073e5e06ac5887c445d763efa`, checked before sending; nothing written on the
+   brain.
+3. **What does not change.** §2-§10 stand as signed: arms, caps, `since`, `until`, the rule 7 stop conditions (they
+   count cohort entries since `since` only, so they are unaffected by the older legs), the close date, K, the tests
+   and the acceptance checks. No rule was loosened, tightened or added after these reads. **K stays 0**: neither read
+   is a label read, a trial or a qualification, and the C7 read is the cost check rule 7 and quant C7 already named.
+4. **Why it still ships (research director).** ADR 0106, survival first: demo money only, capped at GBP 15 per arm
+   and GBP 30 per ISO week, every account cap and the RiskGate still bind, `demo_unlimited` stays false, real cash
+   GBP 0, so survival is not at stake. ADR 0004: no edge is claimed (§3) and none can be read from these fills (rule
+   5). The spend buys learning: ADR 0116 makes vantage-demo one of three learners, and without the cohort §7b cannot be
+   met and C never serves on vantage. The weaker cost premise lowers the cohort's measurement value, not its learning
+   value, so it does not justify a hold.
+
+Signatures for this erratum: research-director 2026-12-02 (drafted, signed). quant-reviewer 2026-12-02 (signed: diff additions only; C7 read re-checked against costs.entry_at_quote_share and replay_costs_v2, 31/580 = 0.0534, synthetic_entry false, script sha256 7902e476…d763efa verified; both reads are label-free cost checks named in the signed text; K 0; no rule changed after the reads).

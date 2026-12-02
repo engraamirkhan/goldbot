@@ -392,6 +392,8 @@ def test_n_served_excludes_oos_harmful_and_ineligible_arm_filters(tmp_path):
     # RBR15 serves at icm; the C3 rules are read on it as if it were a generic gate's arm
     assert "RBR15" in bound["icm"] and "RBR15" not in eligible["icm"]
     assert not {"Z3D", "GD1D", "GD1P", "F1A"} & (eligible["icm"] | bound["icm"])
+    # vantage-demo's cohort sends RBR15, but its vantage pair is count-only (self_retrain.count_only_arms): never gated,
+    # so never eligible (prereg-amendment-2026-12-01-vantage-learning-cohort.md section 5)
     assert not eligible.get("vantage") and not bound.get("vantage")
     with exploration.ledger_db(str(tmp_path)).connection() as conn:
         got = sr.served_counts(conn, eligible={b: a | {"RBR15"} if b == "icm" else a for b, a in eligible.items()},

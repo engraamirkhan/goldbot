@@ -101,11 +101,15 @@ def test_no_enabled_account_sends_cost_probes() -> None:
     assert on == []
 
 
-def test_the_only_retired_arms_that_may_reach_the_broker_are_icm_probes_cohort_and_only_there() -> None:
-    """ADR 0095: the cohort is the one named exception, on one demo probe_only account; no other account has one."""
+def test_the_only_retired_arms_that_may_reach_the_broker_are_the_two_demo_cohorts_and_only_there() -> None:
+    """ADR 0095: the cohort is the one named exception: icm-probe's ten, and vantage-demo's own cohort of rl-v1's seven
+    vantage arms (prereg-amendment-2026-12-01-vantage-learning-cohort.md), each on a demo probe_only account; no other
+    account has one."""
     from goldbot.ops import accounts as acc_mod
+    from goldbot.research.rl_update import ARMS
     from goldbot.research.self_retrain import PRENAMED
     accs = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)
     cohorts = {n: a.exploration.cohort for n, a in accs.items() if a.exploration.cohort is not None}
-    assert list(cohorts) == ["icm-probe"] and set(cohorts["icm-probe"].arms) == set(PRENAMED)
-    assert accs["icm-probe"].mode == "demo" and accs["icm-probe"].probe_only
+    assert list(cohorts) == ["icm-probe", "vantage-demo"] and set(cohorts["icm-probe"].arms) == set(PRENAMED)
+    assert set(cohorts["vantage-demo"].arms) == set(ARMS["vantage"]) <= set(PRENAMED)
+    assert all(accs[n].mode == "demo" and accs[n].probe_only for n in cohorts)

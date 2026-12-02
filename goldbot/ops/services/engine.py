@@ -634,6 +634,7 @@ def _run_engine(account_id: str, watch: "LoopWatch") -> None:
         broker_bars,
         exploration,
         order_send,
+        shadow_scoring,
     )
     from goldbot.execution.costs import settings_swap
     from goldbot.instruments import GOLD
@@ -781,6 +782,8 @@ def _run_engine(account_id: str, watch: "LoopWatch") -> None:
                               swap_prior=settings_swap(settings), instruments=instruments, boot_id=boot_id,
                               shadow_score=settings.research.self_retrain.shadow_score,   # ADR 0101
                               model_gate=engine_model_gate(acc),            # ADR 0101: demo only
+                              # the vantage cohort's count-only pairs (D3 section 5): never gated, read once here
+                              count_only_arms=shadow_scoring.count_only_for(configured.values(), acc.broker),
                               deep_policy=engine_deep_policy(acc),          # dp-v1 G4: demo only
                               rl_variant=engine_rl_variant(acc),            # rl-v1 7a R1: demo probe_only only
                               cost_record=settings.costs.engine_record,     # P5: the versioned engine cost of record

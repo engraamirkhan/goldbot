@@ -45,6 +45,11 @@ V_EXEC = {"VEX15": 17.0, "VEX1H": 30.0}
 # multi-instrument demo (lane L3): the random controls of the instruments vantage-demo lists (owner decision 2026-11-04:
 # the 10 added instruments, the 7 Vantage ones removed)
 V_INSTRUMENTS = {f"{p}-{k}" for k in ['GBPJPY', 'EURGBP', 'EURJPY', 'AUDJPY', 'EURAUD', 'GBPAUD', 'BTCUSD', 'XAUJPY', 'USINDEX', 'US30'] for p in ("S0", "I0")}         # LCZ6V/LCZ7V: learning controls (ADR 0072)
+# the vantage learning cohort (prereg-amendment-2026-12-01-vantage-learning-cohort.md rule 1): rl-v1's seven vantage arms
+# at icm-probe's per-trade caps
+V_COHORT = {"RBR15": 15.0, "Z3D": 6.5, "Z5P": 6.5, "Z9D": 6.5, "Z10D": 6.5, "S1A": 6.5, "S1B": 6.5}
+# rl-v1 variant C's row and its replay-only control (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md)
+V_RL = {"RBR15RL": 15.0, "RBRC15": 30.0}
 
 
 @pytest.fixture(scope="module")
@@ -79,7 +84,8 @@ def test_vantage_demo_keeps_its_probe_sleeve_with_the_scheduled_probes_switched_
 def test_vantage_demo_exploration_pots_are_100_scalp_40_intraday_and_40_swing_of_180(vantage):
     ex = vantage.exploration
     assert ex.enabled and set(ex.arms) == (V_INTRADAY | V_SWING | set(V_WAVE1) | set(V_WAVE2) | V_SCALP
-                                           | set(V_EXEC) | V_INSTRUMENTS | MI_ON["vantage-demo"])
+                                           | set(V_EXEC) | V_INSTRUMENTS | MI_ON["vantage-demo"] | set(V_COHORT)
+                                           | set(V_RL))
     # demo-limits ADR 0072 (2026-11-02): budget £180 -> £165 (0.825), pots slots only (x1.35), 23 open at most
     assert ex.budget_share * 200 == pytest.approx(165, abs=0.01) and ex.max_open_total == 23
     assert {k: (p.gbp, p.max_open) for k, p in ex.pots.items()} == {"scalp": (None, 11), "intraday": (None, 14),
@@ -90,7 +96,8 @@ def test_vantage_demo_exploration_pots_are_100_scalp_40_intraday_and_40_swing_of
     assert {a: ex.arms[a].max_loss for a in {**V_WAVE1, **V_WAVE2}} == {**V_WAVE1, **V_WAVE2}
     assert {a.max_loss for a in ex.arms.values() if a.style == "swing"} == {40.0}
     assert {k for k, a in ex.arms.items() if a.control_share} == {"VI0", "VW0", "VC1H", "ZCV", "LCZ6V", "LCZ7V"} | {
-        i for i in MI_ON["vantage-demo"] if i.startswith("LBC-")} | V_INSTRUMENTS | set(V_EXEC)
+        i for i in MI_ON["vantage-demo"] if i.startswith("LBC-")} | V_INSTRUMENTS | set(V_EXEC) | {"RBRC15"}
+    assert {a: ex.arms[a].max_loss for a in {**V_COHORT, **V_RL}} == {**V_COHORT, **V_RL}
     assert ex.budget_share + vantage.cost_probe.budget_share <= 1           # one day's allowance
 
 
@@ -143,11 +150,13 @@ def test_vantage_engine_config_builds_its_runnable_arms_from_the_spec_and_drops_
     cfg = exploration.config_for(vantage)
     assert cfg is not None and cfg.dropped == ()      # VXTV2 runs since lane E2 carries the smc replica state
     assert {a.arm_id for a in cfg.arms} == (V_INTRADAY | V_SWING | set(V_WAVE1) | set(V_WAVE2) | V_SCALP
-                                            | set(V_EXEC) | V_INSTRUMENTS | MI_ON["vantage-demo"])
-    assert len(cfg.arms) == 30 + 20 + 20               # + the instruments' S0/I0 and LB/LBC pairs (lane L3)
-    gold = exploration.book_config(cfg, "XAUUSD")       # gold's book runs gold's 30 only (28 + VEX15/VEX1H)
+                                            | set(V_EXEC) | V_INSTRUMENTS | MI_ON["vantage-demo"] | set(V_COHORT)
+                                            | set(V_RL))
+    assert len(cfg.arms) == 30 + 20 + 20 + 7 + 2       # + the instruments' S0/I0 and LB/LBC pairs (lane L3), the
+    gold = exploration.book_config(cfg, "XAUUSD")       # cohort's 7 and rl-v1's 2; gold's book runs gold's 39 only
     assert gold is not None and {a.arm_id for a in gold.arms} == (V_INTRADAY | V_SWING | set(V_WAVE1)
-                                                                  | set(V_WAVE2) | V_SCALP | set(V_EXEC))
+                                                                  | set(V_WAVE2) | V_SCALP | set(V_EXEC)
+                                                                  | set(V_COHORT) | set(V_RL))
     by = {a.arm_id: a for a in cfg.arms}
     assert by["DON4"].style == "swing" and by["KSQ1"].style == by["PDC1"].style == "intraday"
     assert by["VI0"].control_share == 0.30 and by["VW0"].control_share == 0.33
@@ -160,7 +169,7 @@ def test_vantage_riskgate_limits_carry_its_host_cap_probe_only_fence_and_arm_cap
     assert limits.exploration_arms == {**{a: (17.0 if a in V_INTRADAY else 40.0) for a in V_INTRADAY | V_SWING},
                                        **V_WAVE1, **V_WAVE2, **dict.fromkeys(V_SCALP, 6.5), **V_EXEC,
                                        **{a: (6.5 if a.startswith("S0-") else 17.0) for a in V_INSTRUMENTS},
-                                       **dict.fromkeys(MI_ON["vantage-demo"], 8.0)}
+                                       **dict.fromkeys(MI_ON["vantage-demo"], 8.0), **V_COHORT, **V_RL}
 
 
 class _Recorder(_Terminal):

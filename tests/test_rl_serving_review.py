@@ -469,15 +469,107 @@ def test_dp_row_without_base_still_refused():
                           base_specs={BASE: tl._spec(BASE)})
 
 
-def test_rbr15rl_is_registered_on_icm_probe_only_with_rl_policy_null():
-    """R201: RBR15RL is on icm-probe only. icm-demo waits on an amendment of "no arm on two enabled accounts" and
-    vantage-demo on one of N-1a "gold learning arms run on ICM" (the M3 ruling allows the row there; it does not
-    require it). rl_policy is null everywhere."""
+def test_rbr15rl_is_registered_on_each_variant_account_with_rl_policy_null():
+    """prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md section 8: RBR15RL and its replay-only control RBRC15
+    are on icm-demo, icm-probe and vantage-demo (each variant's account), with rl_policy null on every account (Phase
+    B is its own config PR). icm-demo has no RBR15, so RBR15RL is its sole sender; on icm-probe and vantage-demo the
+    base is present (the cohort) and the family is whole."""
     accs = acc_mod.load_accounts(logins=False)
     assert all(a.rl_policy is None for a in accs.values())
-    assert [aid for aid, a in accs.items() if "RBR15RL" in a.exploration.arms] == ["icm-probe"]
-    cfg = exploration.config_for(accs["icm-probe"])
-    assert cfg is not None and "RBR15RL" in {a.arm_id for a in cfg.arms}
+    on = ["icm-demo", "icm-probe", "vantage-demo"]
+    assert sorted(aid for aid, a in accs.items() if "RBR15RL" in a.exploration.arms) == on
+    assert sorted(aid for aid, a in accs.items() if "RBRC15" in a.exploration.arms) == on
+    for aid in on:
+        cfg = exploration.config_for(accs[aid])
+        assert cfg is not None and {"RBR15RL", "RBRC15"} <= {a.arm_id for a in cfg.arms}, aid
+    assert "RBR15" not in accs["icm-demo"].exploration.arms
+    assert all("RBR15" in accs[a].exploration.arms for a in ("icm-probe", "vantage-demo"))
+
+
+# ======================================================== the vantage learning cohort with rl-v1 variant C (D3 section 6)
+def _cohort_family_engine(tmp_path: Path, *, account: str = "vantage-demo", broker: str = "vantage",
+                          variant: P.Variant = "C") -> tuple[Any, Any]:
+    """vantage-demo as prereg-amendment-2026-12-01-vantage-learning-cohort.md section 6 runs it: the base (a retired
+    strategy row, as RBR15) is a cohort member, its RL row serves variant C, and the RL row's dedicated control is
+    configured. The cohort's caps are vantage's: GBP 15 per arm, GBP 30 a week, one open, 12 a day, 3 an hour."""
+    from goldbot.engine import Engine, EngineConfig
+    from goldbot.ops.accounts import LearningCohort
+    from goldbot.risk.gate import RiskLimits
+    from goldbot.telegram.approvals import ApprovalCenter
+    from tests.test_exploration_engine import _Terminal
+    from tests.test_rl_serving import _Pcs
+    base_spec = tl._spec(BASE).model_copy(update={"role": "strategy", "learning": None, "retired_day": "2025-02-20",
+                                                  "retired_rule": "test: retired, a cohort member as RBR15"})
+    arm_list = [Arm(spec=base_spec, style="intraday"), _rl(), tl._control("C" + RL, serves=RL)]
+    cohort = LearningCohort(prereg="p.md", arms=(BASE,), since="2025-03-01", until="2025-04-15", arm_loss_cap_gbp=15.0,
+                            week_loss_cap_gbp=30.0, max_open_per_arm=1, max_per_day=12, max_per_hour=3)
+    cfg = ExplorationConfig(enabled=True, budget_share=0.9, max_open_total=18,
+                            pots={"intraday": Pot(gbp=48, max_open=8)}, arms=tuple(arm_list), learning_max_open=6,
+                            cohort=cohort)
+    pb = _Terminal(equity=10_000, adverse_slip_points=0.0)
+    limits = RiskLimits(risk_per_trade=0.002, multiplier_bounds=(1.0, 1.0), max_positions=50, probe_only=True,
+                        exploration_arms={a.arm_id: 15.0 for a in arm_list}, daily_loss_limit_abs=200.0)
+    eng = Engine(EngineConfig(account_id=account, broker_name=broker, mode="demo", approval_mode="auto",
+                              declared_class="raw", state_dir=str(tmp_path), owner_user_id=111, probe_only=True,
+                              exploration_config=cfg), pb, [], {}, ApprovalCenter({111}), limits=limits)
+    eng.cfg.rl_variant = variant
+    assert eng.exploration is not None
+    eng.exploration.dp_serve = _Pcs()
+    P.publish(eng.exploration.db, _post(account=account, broker=broker, variant=variant), preserve_ok=True,
+              parent_sha=None, now=CLOSE - pd.Timedelta(hours=1))
+    return eng, pb
+
+
+@pytest.fixture
+def _cohort_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cohort's clock on the engine's test day (CLOSE is Tue 2025-03-04)."""
+    from goldbot.engine import exploration_cohort
+    monkeypatch.setattr(exploration_cohort, "_today", lambda eng: pd.Timestamp("2025-03-04", tz="UTC"))
+
+
+@pytest.mark.usefixtures("_cohort_day")
+def test_rbr15rl_on_vantage_with_its_cohort_base_is_a_whole_family(tmp_path):
+    """Section 6 (M3 amendment's last clause): with RBR15 in vantage's cohort, RBR15RL is not a sole sender. The base
+    decides first and sends (a cohort order); the RL row then decides, its decision row is logged, and it is refused
+    `candidate_claimed:<base>` before the RiskGate: one order per candidate. Its candidate row logs mu x P(no higher
+    sender sent) = 1 x (1 - 1) = 0."""
+    eng, pb = _cohort_family_engine(tmp_path)
+    gated = _spy_gate(eng)
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    assert [d["arm"] for d in _family_sent(eng)] == [BASE], eng.decisions
+    assert _refused(eng, RL) == ["candidate_claimed:" + BASE]
+    assert not any(i.arm_id == RL for i in gated)
+    [row] = _decisions(tmp_path)
+    assert row["arm_id"] == RL and row["base_arm_id"] == BASE and row["account_id"] == "vantage-demo"
+    assert [m for t, m in _obs_mu(tmp_path, RL)] == [pytest.approx(0.0)]
+
+
+@pytest.mark.usefixtures("_cohort_day")
+def test_a_cap_stopped_cohort_base_records_no_send_so_rl_is_not_fail_closed(tmp_path):
+    """Section 6 (trading-safety): once RBR15 has lost its GBP 15 cohort cap it stops sending for good and records
+    replay-only. Its decision is a recorded no-send, never "missing", so RBR15RL is not refused
+    `candidate_higher_undecided:` (fail closed): C decides alone, sends, and logs mu x P(no higher sender sent) = 1."""
+    from goldbot.db import Database
+    from goldbot.engine.exploration import LEDGER, ExplorationRecord
+    sent = CLOSE - pd.Timedelta(days=1)
+    rec = ExplorationRecord(client_order_id="old-1", account_id="vantage-demo", arm_id=BASE, family="x", tf="15m",
+                            side=1, lots=0.01, signal_utc=sent, sent_utc=sent, atr_usd=5.0, stop_usd=5.0,
+                            target_usd=10.0, hold_s=3600, fill_price=2400.0, stop_loss=2.0, cost=0.5,
+                            exit_utc=sent + pd.Timedelta(minutes=30), exit_price=2384.0, exit_reason="stop",
+                            pnl=-16.0, censored=False, evidence_class="learning_cohort")
+    with Database.open(tmp_path, "aux").write() as conn:
+        LEDGER.upsert(conn, rec)
+    eng, pb = _cohort_family_engine(tmp_path)
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    assert [d["arm"] for d in _family_sent(eng)] == [RL], eng.decisions
+    assert not any(r.startswith(exit_policy.UNDECIDED) for r in _refused(eng, RL))
+    assert [m for t, m in _obs_mu(tmp_path, RL) if t == 1] == [pytest.approx(1.0)]
+
+
+def _family_sent(eng: Any) -> list[dict[str, Any]]:
+    """The family's sends (its dedicated control's left out)."""
+    from tests.test_exploration_engine import _sent
+    return [d for d in _sent(eng) if not str(d["arm"]).startswith("C")]
 
 
 # ================================================================================ quant HIGH 1: cost(x)

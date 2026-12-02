@@ -613,3 +613,28 @@ def test_a_page_breaks_its_closed_trades_down_by_asset_class_and_family_x_class_
     assert {(c.family, c.asset_class) for c in page.by_family_class} == \
         {("box", "metal"), ("box", "fx"), ("vwap", "index")}
     assert page.class_splits == ["box"]
+
+
+# ------------------------------------------------------------------------------------------------ the vantage cohort
+def test_a_cohort_id_on_two_brokers_is_reported_per_broker(tmp_path, enabled_accounts):
+    """prereg-amendment-2026-12-01-vantage-learning-cohort.md rule 5: RBR15 trades in icm-probe's and vantage-demo's
+    cohorts under one id. The ledger lists each fill on its own account (never pooled into one RBR15 line), an arm
+    filter with an account filter gives each broker's own totals, and neither broker's cohort fills are ranked."""
+    from goldbot.api import strategy_ranking as sr
+    van = "vantage-demo"
+    enabled_accounts(SCALP, DAY, LIVE, van)
+    for acc in (SCALP, van):
+        _engine(tmp_path, acc)
+    _arm(tmp_path, "icm-1", "RBR15", tf="15m", pnl=4.0, evidence_class="learning_cohort")
+    _arm(tmp_path, "van-1", "RBR15", account=van, tf="15m", pnl=-3.0, evidence_class="learning_cohort")
+    _arm(tmp_path, "van-2", "RBR15", account=van, tf="15m", pnl=-1.0, evidence_class="learning_cohort",
+         sent=NOW - pd.Timedelta(hours=2))
+    led = _ledger(tmp_path, _catalog(tmp_path))
+    rows = [r for r in led.rows if r.arm_id == "RBR15"]
+    assert sorted((r.account, r.pnl) for r in rows) == [(SCALP, 4.0), (van, -3.0), (van, -1.0)]
+    assert all(r.evidence == "learning_cohort" for r in rows)
+    per = {acc: tl.query(led, _q(arm=("RBR15",), account=(acc,))).totals for acc in (SCALP, van)}
+    assert (per[SCALP].n_closed, per[SCALP].net_pnl) == (1, 4.0)
+    assert (per[van].n_closed, per[van].net_pnl) == (2, -4.0)
+    ranked = sr.rank(led.rows, _catalog(tmp_path), NOW, window="all")
+    assert not ranked.rows                          # the only fills are the two brokers' cohort fills: none is ranked

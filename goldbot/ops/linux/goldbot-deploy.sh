@@ -1378,7 +1378,6 @@ main() {
       log refused "$CUR" "$TARGET" "${FULL_NOTE}bridge files changed: bridge restarts are held in market hours (Mon-Fri $MARKET_FROM_H:00-$MARKET_TO_H:00 UTC); deploy again after $MARKET_TO_H:00 UTC, or with --now for a safety fix; nothing changed"
       exit "$DEFERRED_EXIT"
     fi
-    [ "$NOW" != 1 ] || ! market_hours || FULL_NOTE+="bridges restarted in market hours (--now); "
   fi
   if [ "$ROLE" = mt5 ]; then   # a forward deploy and a manual --rollback alike
     # ADR 0117 hardening: the switch's checkout must not fail after every bridge is stopped: the target commit is
@@ -1389,6 +1388,22 @@ main() {
     if ! g diff --quiet HEAD || ! g diff --cached --quiet; then
       refuse "${FULL_NOTE}the checkout has tracked changes (git status as $OWNER in $ROOT); nothing stopped"
     fi
+    # security I2: an untracked file at a path the target tracks (or a file where it has a directory) also fails the
+    # checkout after stop_all. A dry run of checkout's own two-way merge, as the service user, writes no file; the
+    # refresh first (index stat data only, as `git status` does) keeps a touched but unchanged file from refusing.
+    # git's words only pick the fixed text below; they are never logged
+    local rt_err
+    g update-index -q --refresh > /dev/null 2>&1 || true
+    if ! rt_err=$(g read-tree -m -u -n HEAD "$TARGET" 2>&1 > /dev/null); then
+      if [[ "$rt_err" == *"Untracked working tree file"* ]]; then
+        refuse "${FULL_NOTE}an untracked file would be overwritten by the target (git status as $OWNER in $ROOT); nothing stopped"
+      fi
+      refuse "${FULL_NOTE}a dry run of the checkout of the target failed (git status as $OWNER in $ROOT); nothing stopped"
+    fi
+  fi
+  # security I1: the --now note only once the pre-stop check passed (a refusal there restarted nothing)
+  if [ "$ROLE" = mt5 ] && [ "$MODE" = deploy ] && [ "$NOW" = 1 ] && market_hours; then
+    FULL_NOTE+="bridges restarted in market hours (--now); "
   fi
   BASELINE=0
   if [ "$ROLE" = brain ]; then
