@@ -698,3 +698,75 @@ def test_map_instruments_join_with_era_bands_and_the_holdout_cut():
     assert not us30.price_ok(16_000.0, dt.date(2024, 1, 1))          # a 2014 level in 2024: wrong era
     assert dy.INSTRUMENTS["xauusd"].era_key is None                   # gold's weekly pipeline is unchanged
     assert {"us30", "btcusd", "usindex", "xaueur", "eurgbp", "eurusd", "de40"} <= set(dy._map_instruments())
+
+
+# --- HTTP 429/503 backoff (ADR dukascopy-pull-on-the-brain): honour Retry-After, back off, then give up -------------
+class _Throttled(dy.urllib.error.HTTPError):
+    def __init__(self, code: int, retry_after: str | None):
+        hdrs = dy.email.message.Message()
+        if retry_after is not None:
+            hdrs["Retry-After"] = retry_after
+        super().__init__("https://datafeed.dukascopy.com/x", code, "throttled", hdrs, None)
+
+
+class _Body:
+    def __init__(self, data: bytes):
+        self.data = data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self):
+        return self.data
+
+
+def test_http_get_backs_off_on_429_honouring_retry_after_then_succeeds(monkeypatch):
+    slept: list[float] = []
+    monkeypatch.setattr(dy.time, "sleep", slept.append)
+    monkeypatch.setattr(dy, "REQUEST_PAUSE_S", 0.0)
+    answers: list[object] = [_Throttled(429, "7"), _Throttled(503, None), _Body(b"ok")]
+
+    def urlopen(req, timeout):
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    monkeypatch.setattr(dy.urllib.request, "urlopen", urlopen)
+    assert dy._http_get("https://datafeed.dukascopy.com/x") == b"ok"
+    assert slept[0] == 7.0                            # the server's Retry-After
+    assert slept[1] == dy.THROTTLE_BACKOFF_S[1]       # no header: the schedule
+
+
+def test_http_get_gives_up_after_the_backoff_schedule_and_caps_retry_after(monkeypatch):
+    slept: list[float] = []
+    monkeypatch.setattr(dy.time, "sleep", slept.append)
+    monkeypatch.setattr(dy, "REQUEST_PAUSE_S", 0.0)
+
+    def urlopen(req, timeout):
+        raise _Throttled(429, "86400")
+
+    monkeypatch.setattr(dy.urllib.request, "urlopen", urlopen)
+    with pytest.raises(dy.urllib.error.HTTPError):
+        dy._http_get("https://datafeed.dukascopy.com/x")
+    assert len(slept) == len(dy.THROTTLE_BACKOFF_S)
+    assert max(slept) <= dy.THROTTLE_MAX_WAIT_S
+
+
+def test_http_get_does_not_retry_a_404(monkeypatch):
+    slept: list[float] = []
+    monkeypatch.setattr(dy.time, "sleep", slept.append)
+    monkeypatch.setattr(dy, "REQUEST_PAUSE_S", 0.0)
+    calls: list[int] = []
+
+    def urlopen(req, timeout):
+        calls.append(1)
+        raise _Throttled(404, None)
+
+    monkeypatch.setattr(dy.urllib.request, "urlopen", urlopen)
+    with pytest.raises(dy.urllib.error.HTTPError):
+        dy._http_get("https://datafeed.dukascopy.com/x")
+    assert calls == [1] and slept == []
