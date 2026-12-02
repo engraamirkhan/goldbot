@@ -1,0 +1,189 @@
+"""The bridge backoff seen from the engine (reviews of fix/bridge-backoff, 2026-12-02):
+- trading-safety L1: an exit through the engine's real sequence (tick read, positions read, close: `engine_pass`)
+  against a bridge that comes back at t=3 s lands inside the 6.5 s exit SLO, with one 0.5 s cap for every call;
+- trading-safety L2: an entry the backoff blocked before sending is a definite "not sent" (its row `rejected`,
+  refusal code not_sent:mt5_box), never an ambiguous order that holds entries `unconfirmed_order_pending`;
+- P1 (before this change): one raising stop modify in `_reconcile` never loses the later positions' stops."""
+from __future__ import annotations
+
+import functools
+import json
+import threading
+from http.server import HTTPServer
+from typing import Any, Iterator
+
+import pandas as pd
+import pytest
+import requests
+
+from goldbot.engine import order_send, unconfirmed
+from goldbot.engine.books import PASS_BUDGET_S
+from goldbot.engine.order_send import ENTRY_PASS_S, Sender
+from goldbot.execution.bridge import BACKING_OFF_REFUSAL, BridgeBackingOff, RemoteBroker, make_handler
+from goldbot.execution.bridge_backoff import BACKOFF_MAX_S, JITTER, BridgeBackoff
+from goldbot.execution.broker import DEFINITE_REJECT_RETCODES, OrderIntent, OrderResult
+from goldbot.execution.not_placed import NOT_SENT, not_placed, refusal_code
+from goldbot.execution.paper import PaperBroker
+from goldbot.ops.run import engine_pass
+from tests.test_engine_safety import T0, _prop, _tick
+from tests.test_order_not_confirmed import AGENT, PID, SL, TP, _engine
+
+TOKEN = "t" * 40
+EXIT_SLO_S = PASS_BUDGET_S + ENTRY_PASS_S      # order_send.exit_slo_s on a multi-book account (icm-probe): 6.5 s
+LOOP_SLEEP_S = 0.25                            # ops/services/engine.py: the engine loop sleeps this between passes
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.t = 0.0
+
+    def __call__(self) -> float:
+        return self.t
+
+    def sleep(self, s: float) -> None:
+        self.t += s
+
+
+@pytest.fixture
+def served() -> Iterator[tuple[str, PaperBroker]]:
+    pb = PaperBroker(equity=10_000)
+    pb.on_tick(_tick(T0))
+    httpd = HTTPServer(("127.0.0.1", 0), make_handler(pb, TOKEN))
+    th = threading.Thread(target=httpd.serve_forever, daemon=True)
+    th.start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}", pb
+    httpd.shutdown()
+    httpd.server_close()
+
+
+class Restarting:
+    """The tunnel to a real bridge: every connection is refused while the clock is in [down_from, up_at)."""
+
+    def __init__(self, clock: Clock) -> None:
+        self.clock, self.down_from, self.up_at = clock, float("inf"), float("inf")
+        self.seen: list[tuple[float, str]] = []
+
+    def __call__(self, url: str, data: str, **kw: Any) -> Any:
+        method = json.loads(data)["method"]
+        self.seen.append((self.clock.t, method))
+        if self.down_from <= self.clock.t < self.up_at:
+            self.clock.t += 0.001
+            raise requests.ConnectionError("Connection refused")
+        return requests.post(url, data=data, **kw)
+
+
+def test_an_exit_through_the_engine_pass_lands_within_the_exit_slo_when_the_bridge_is_back_at_three_seconds(
+        served, tmp_path) -> None:
+    url, pb = served
+    clock = Clock()
+    tunnel = Restarting(clock)
+    rb = RemoteBroker(url, TOKEN, post=tunnel,      # the longest jittered waits
+                      backoff=BridgeBackoff(clock=clock, sleep=clock.sleep, rand=functools.partial(float, 1.0)))
+    eng, _ = _engine(tmp_path, pb)
+    eng.broker = rb
+    eng.clock = lambda: T0 + pd.Timedelta(seconds=clock.t)
+    res = eng._execute(_prop(PID), AGENT, 0.1, SL, TP, requested=2400.2)
+    assert res is not None and res.ok and res.position_id is not None
+    pid = res.position_id
+    tunnel.down_from, tunnel.up_at = 0.0, 3.0           # the bridge restarts; the engine decides the close at t=0
+    eng._policy_close(pid, eng.open[pid], "time_exit")
+    assert pid in eng._close_due and [p.position_id for p in pb.positions()] == [pid]
+    done = None
+    while clock.t < EXIT_SLO_S + 1.0:
+        pb.on_tick(_tick(T0 + pd.Timedelta(seconds=clock.t)))     # the terminal's market moves on meanwhile
+        engine_pass(eng, rb, "XAUUSD")                              # the loop body: tick read, then the exits
+        if not pb.positions():
+            done = clock.t
+            break
+        clock.t += LOOP_SLEEP_S
+    assert done is not None and done < EXIT_SLO_S, (done, tunnel.seen[-6:])
+    assert done <= 3.0 + BACKOFF_MAX_S * (1 + JITTER) + LOOP_SLEEP_S + 0.05
+    after = [m for t, m in tunnel.seen if t >= 3.0]
+    assert after.index("last_tick") < after.index("close")         # the real sequence, a fresh tick first
+    assert any(m in ("positions", "account_positions") for m in after[:after.index("close")])
+    assert pid not in eng.open and pid not in eng._close_due
+
+
+class _BackingOff(PaperBroker):
+    """`place_order` blocked by the client's backoff: raised before anything was sent."""
+
+    def __init__(self, **kw: Any) -> None:
+        super().__init__(equity=10_000, **kw)
+        self.sends = 0
+
+    def place_order(self, intent: OrderIntent) -> OrderResult:
+        self.sends += 1
+        raise BridgeBackingOff(f"{BACKING_OFF_REFUSAL}: bridge place_order: backing off, nothing sent")
+
+
+@pytest.mark.parametrize("worker", [False, True])     # a direct client, and the bridge sender's worker thread
+def test_an_entry_blocked_by_the_backoff_is_not_sent_and_leaves_no_unconfirmed_order_pending(tmp_path, worker):
+    pb = _BackingOff()
+    pb.on_tick(_tick(T0))
+    eng, _ = _engine(tmp_path, pb)
+    if worker:
+        eng.order_sender = Sender(pb, wait_s=5.0)
+    res = eng._execute(_prop(PID), AGENT, 0.1, SL, TP, requested=2400.2)
+    assert res is not None and not res.ok and not order_send.unanswered(res)
+    assert eng._orders[PID].status == "rejected" and eng._orders[PID].status != unconfirmed.AMBIGUOUS
+    code = refusal_code(res, paper=False, definite=DEFINITE_REJECT_RETCODES)
+    assert code == f"{NOT_SENT}:mt5_box"
+    np_ = not_placed(code)
+    assert np_ is not None and np_.not_sent and np_.by == "mt5_box"
+    assert "unconfirmed_order_pending" not in eng.gate.account_reasons(eng.state)
+    assert not eng.state.tick_error and pb.sends == 1
+
+
+class _ModifyRaises(PaperBroker):
+    """`modify` raises for the positions in `bad` (a bridge blip on one call)."""
+
+    def __init__(self, **kw: Any) -> None:
+        super().__init__(equity=10_000, **kw)
+        self.bad: set[int] = set()
+
+    def modify(self, position_id: int, sl: float | None, tp: float | None) -> OrderResult:
+        if position_id in self.bad:
+            raise BridgeBackingOff(f"{BACKING_OFF_REFUSAL}: bridge modify: backing off, nothing sent")
+        return super().modify(position_id, sl, tp)
+
+
+def test_a_raising_stop_modify_on_one_position_still_reinstates_the_next_positions_stop(tmp_path, monkeypatch):
+    pb = _ModifyRaises()
+    pb.on_tick(_tick(T0))
+    eng, _ = _engine(tmp_path, pb)
+    a = eng._execute(_prop("icm-demo-72-a"), AGENT, 0.1, SL, TP, requested=2400.2)
+    b = eng._execute(_prop("icm-demo-72-b"), AGENT, 0.1, SL, TP, requested=2400.2)
+    assert a is not None and b is not None and a.position_id is not None and b.position_id is not None
+    for pid in (a.position_id, b.position_id):
+        pb._positions[pid].sl = None                  # both stops lost at the broker
+    pb.bad = {a.position_id}
+    swept: list[set[int]] = []
+    from goldbot.engine import exploration
+    monkeypatch.setattr(exploration, "sweep", lambda eng_, live: swept.append(set(live)))
+    eng._reconcile(T0)                                # never raises
+    stops = {p.position_id: p.sl for p in pb.positions()}
+    assert stops[b.position_id] == SL and stops[a.position_id] is None
+    assert swept == [{a.position_id, b.position_id}]
+    rows = {d["position"]: d for d in eng.decisions if d.get("action") == "reinstate_stops"}
+    assert rows[a.position_id]["ok"] is False and rows[b.position_id]["ok"] is True
+    assert eng._modify_backoff[a.position_id][0] == 1     # backed off like a reject, retried after reconcile_every_s
+
+
+def test_a_raising_orphan_stop_modify_keeps_the_engine_stop_for_the_next_pass(tmp_path, monkeypatch) -> None:
+    pb = _ModifyRaises()
+    pb.on_tick(_tick(T0))
+    eng, _ = _engine(tmp_path, pb)
+    a = eng._execute(_prop("icm-demo-72-a"), AGENT, 0.1, SL, TP, requested=2400.2)
+    b = eng._execute(_prop("icm-demo-72-b"), AGENT, 0.1, SL, TP, requested=2400.2)
+    assert a is not None and b is not None and a.position_id is not None and b.position_id is not None
+    for pid in (a.position_id, b.position_id):
+        pb._positions[pid].sl = None
+        eng.open[pid].sl = None                       # an orphan without a stop on either side
+    monkeypatch.setattr(eng, "_atr_now", lambda: 2.0)
+    pb.bad = {a.position_id}
+    eng._reconcile(T0)
+    stops = {p.position_id: p.sl for p in pb.positions()}
+    assert stops[a.position_id] is None and stops[b.position_id] is not None
+    assert eng.open[a.position_id].sl is not None      # the reinstate path sends it again on a later pass
+    rows = {d["position"]: d for d in eng.decisions if d.get("action") == "orphan_stop"}
+    assert rows[a.position_id]["ok"] is False and rows[b.position_id]["ok"] is True

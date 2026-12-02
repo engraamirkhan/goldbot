@@ -1767,7 +1767,7 @@ class Engine:
                     self.decisions.append({"ts": time.time(), "action": "orphan_stop_pending", "position": p.position_id})
                     continue                  # no ATR yet (no bars): retried on the next pass
                 tr.sl = round(p.open_price - p.side * self.cfg.orphan_stop_atr * a, self.cfg.price_digits)
-                res = self.broker.modify(p.position_id, tr.sl, p.tp)
+                res = self._reconcile_modify(p.position_id, tr.sl, p.tp)   # raised: tr.sl kept, reinstated next pass
                 self.decisions.append({"ts": time.time(), "action": "orphan_stop", "position": p.position_id, "sl": tr.sl,
                                        "ok": res.ok, "retcode": res.retcode})
                 continue
@@ -1779,7 +1779,7 @@ class Engine:
                     continue                  # backing off after rejects; the per-tick stop check still guards
                 sl = tr.sl if loose else p.sl
                 tp = tr.tp if lost_tp else p.tp
-                res = self.broker.modify(p.position_id, sl, tp)
+                res = self._reconcile_modify(p.position_id, sl, tp)     # raised: backed off like a reject
                 if res.ok:
                     self._modify_backoff.pop(p.position_id, None)
                 elif now is not None:
@@ -1794,6 +1794,17 @@ class Engine:
         exploration.sweep(self, live)       # an arm's slot freed by the broker's stop, without waiting for a bar close
         if changed:
             self._save_orders()             # an adoption or a resolved row survives a restart (review MEDIUM-2)
+
+    def _reconcile_modify(self, pid: int, sl: float | None, tp: float | None) -> OrderResult:
+        """`_reconcile`'s stop/target send; never raises (P1 of the fix/bridge-backoff review, as weekend_lane and
+        unconfirmed already do): one position's raising modify never loses the later positions' stops, the
+        exploration sweep or the saved orders. A raise is a failed result (retcode -1, the type only)."""
+        try:
+            return self.broker.modify(pid, sl, tp)
+        except Exception as e:                            # noqa: BLE001 - one position never stops the others
+            log.warning("stop modify failed for position %s (%s); retried on a later reconcile", pid, type(e).__name__)
+            return OrderResult(ok=False, retcode=-1, order_id=None, position_id=pid, filled_lots=0.0, price=None,
+                               message=type(e).__name__)
 
     def _adopt(self, p: Position) -> OpenTrade:
         """An open position of this engine's magic range that the open table does not list. When this engine sent it
