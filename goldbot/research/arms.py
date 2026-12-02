@@ -239,21 +239,39 @@ class ArmCosts(FrozenRecord):
         if self._is_v3(version):
             return self._v3_charges(broker, [str(x) for x in np.asarray(sessions)], exits, with_stress)
         self.require_version(version)
-        cells = list(SESSION_NAMES)
-        rt = {s: self.charged_round_trip_usd(broker, s) for s in cells}
-        os_ = {s: self.overshoot_charge_usd(broker, s) for s in cells}
-        rt[""], os_[""] = max(rt.values()), max(os_.values())
+        os_ = {s: self.overshoot_charge_usd(broker, s) for s in SESSION_NAMES}
+        os_[""] = max(os_.values())
         labels = [str(x) for x in np.asarray(sessions)]
-        return (np.array([rt[x] if x in rt else self.charged_round_trip_usd(broker, x) for x in labels], dtype=float),
+        rt: dict[str, float] = {}          # priced per label met: a sparse session nobody trades in never stops a screen
+        for x in dict.fromkeys(labels):
+            rt[x] = self.charged_round_trip_usd(broker, x)
+        return (np.array([rt[x] for x in labels], dtype=float),
                 np.array([os_[x] if x in os_ else self.overshoot_charge_usd(broker, x) for x in labels], dtype=float))
 
     def charged_round_trip_usd(self, broker: str, session: str) -> float:
         """The round trip a screen charges per oz on `broker` in `session` (a session the table does not split reads
         the broker's pooled cell): the measured round trip's upper 90% bound, never below the frozen `round_trip_usd`
         (the frozen model is itself the conservative case, so like is charged for like). The frozen figure alone
-        without a table."""
+        without a table. Quant F2 (2026-12-02): a `sparse` cell is unpriceable and raises (exclude the session); ""
+        (outside every session) charges the dearest non-sparse session cell."""
+        if session == "":
+            if self.of_record is None:
+                return self.round_trip_usd
+            got = [self.charged_round_trip_usd(broker, s) for s in SESSION_NAMES if not self._sparse(broker, s)]
+            if not got:
+                raise ValueError(f"every session cell of {broker} is sparse on {self.of_record.version}: unpriceable")
+            return max(got)
         cell = self._cell(broker, session)
-        return self.round_trip_usd if cell is None else max(self.round_trip_usd, cell.round_trip_ci90[1])
+        if cell is None:
+            return self.round_trip_usd
+        if cell.sparse:
+            version = self.of_record.version if self.of_record is not None else "?"
+            raise ValueError(f"cell {broker}/{session} is sparse on {version}: unpriceable, exclude the session")
+        return max(self.round_trip_usd, cell.round_trip_ci90[1])
+
+    def _sparse(self, broker: str, session: str) -> bool:
+        cell = self._cell(broker, session)
+        return cell is not None and cell.sparse
 
     def overshoot_of_record_usd(self, broker: str, session: str) -> float | None:
         """The measured stop-exit overshoot's upper 90% bound, charged on stop exits only; None without a table or
@@ -322,6 +340,8 @@ class CostOfRecordCell(FrozenRecord):
     overshoot_usd: float
     overshoot_ci90: tuple[float, float]
     overshoot_trusted: bool
+    # quant F2 (2026-12-02): < 30 fills or < 5 opportunity days; unpriceable (ArmCosts raises). Older tables: False
+    sparse: bool = False
 
     @model_validator(mode="after")
     def _consistent(self) -> "CostOfRecordCell":

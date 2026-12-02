@@ -10,9 +10,14 @@ account, no host).
 Definitions (every one in USD per oz, adverse positive):
 * population: filled exploration market orders sent in the window; order ids void for `cost_cells`
   (`evidence_exclusions`) are dropped from the entries, the closes, the stop exits and the exit legs alike;
-* spread = ask - bid at send; entry slip = side x (fill - requested); exit slip = side x (requested - filled) on the
-  store's `exit_fills` legs of exploration agents; a broker with no exit leg in a session reads its own scheduled
-  probes (`cost_probes`, purpose cost_measurement): side x (exit touch - exit price) (ADR 0043: never another broker);
+* spread = ask - bid at send; entry slip = side x (fill - requested); exit slip = side x (requested - filled) on exit
+  legs other than target fills and the stop exits charged as overshoot (the store's `exit_fills` legs of exploration
+  agents; a stop exit at the INITIAL stop is charged once, as overshoot, so its leg is dropped and counted; a moved-stop
+  exit keeps its leg; `read_frames(stop_legs=True)`, its default, keeps the old definition for like-for-like reads
+  against cor-2026-10-31.2, and the builder passes False); a broker with no exit leg in a session reads its own scheduled probes (`cost_probes`, purpose
+  cost_measurement): side x (exit touch - exit price) (ADR 0043: never another broker);
+* non-positive spread (quant F4, 2026-12-02): an entry recorded with spread <= 0 (bid = ask at send) or a probe whose
+  exit ask <= exit bid is a quote error, not a free cost: quarantined from the frames and counted in `source`;
 * commission = |booked commission| / (lots x contract x account-per-USD rate), on the window's closes (XAUUSD: 100 oz);
 * round trip = spread + max(0, entry slip) + max(0, exit slip) + commission, pooled first and floored after;
 * overshoot = side x ((requested - side x stop_usd) - exit price) on stop exits at the INITIAL stop: exits of an arm
@@ -22,7 +27,9 @@ Definitions (every one in USD per oz, adverse positive):
   `MIN_STOPS_FOR_TRUST`) is a demo artefact: `trusted` false on every cell of that broker;
 * intervals: 5th-95th percentile of a bootstrap that resamples whole minutes (fills on the same bar are correlated):
   entries cluster on their send minute, closes, stop exits and exit legs on their exit minute; spread and entry slip
-  share their resample.
+  share their resample. `cluster="day"` resamples whole opportunity days instead (a sensitivity, not the charge);
+* sparse (quant F2, 2026-12-02): a cell with fewer than FTB_MIN_FILLS fills or FTB_MIN_DAYS opportunity days of entries
+  is `sparse`: `arms.ArmCosts` refuses to price a trade in it (the session is excluded, never priced on noise).
 * per instrument (multi-instrument plan 2026-11-02: "costs per (account, symbol)", never pooled with XAUUSD): a fill's
   instrument is its ledger row's `symbol` (a row before it is XAUUSD) and an exit leg's the store's `symbol` column when
   it has one; XAUUSD cells keep their broker key (`brk`), another instrument's are `brk:<instrument>`, in units of its
@@ -34,7 +41,7 @@ import argparse
 import json
 import sqlite3
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -42,7 +49,7 @@ import numpy as np
 import pandas as pd
 
 from goldbot.data.calendar import DEFAULT_SESSIONS
-from goldbot.data.timeutil import epoch_ns
+from goldbot.data.timeutil import ROLLOVER_UTC_H, epoch_ns
 from goldbot.instruments import GOLD, contract_size, registry
 
 SESSIONS = tuple(DEFAULT_SESSIONS.sessions_local)
@@ -56,6 +63,8 @@ MIN_STOPS_FOR_TRUST = 20
 RESAMPLES = 4000
 SEED = 20261031
 MINUTE_NS = 60_000_000_000
+DAY_SHIFT_MIN = (24 - ROLLOVER_UTC_H) * 60     # minute + this, // 1440 = the opportunity day (22:00 UTC)
+CLUSTERS = ("minute", "day")
 COLUMNS = {"entries": ["broker", "symbol", "session", "minute", "spread", "slip"],
            "closes": ["broker", "symbol", "session", "minute", "comm", "stop", "over", "moved"],
            "legs": ["broker", "symbol", "session", "minute", "xslip"],
@@ -94,6 +103,8 @@ class Frames:
     probes: pd.DataFrame
     n_void: int
     n_market_state: int = 0      # ADR 0097 (quant F1): unlimited-epoch market-state fills left out, counted
+    n_stop_legs: int = 0         # quant F1 2026-12-02: exit legs of initial-stop exits (charged as overshoot) dropped
+    n_bad_spread: int = 0        # quant F4 2026-12-02: entries / probes with a non-positive spread quarantined
 
 
 def _labels(ts: Sequence[pd.Timestamp]) -> list[str]:
@@ -115,8 +126,13 @@ def _frame(rows: dict[str, list[Any]], kind: str) -> pd.DataFrame:
 
 
 def read_frames(conn: sqlite3.Connection, exit_legs: Mapping[str, pd.DataFrame], hosts: Mapping[str, str],
-                lo: pd.Timestamp, hi: pd.Timestamp) -> Frames:
-    """The window [lo, hi) of `hosts` (account -> broker): entries by send time, closes and exit legs by exit time."""
+                lo: pd.Timestamp, hi: pd.Timestamp, *, stop_legs: bool = True) -> Frames:
+    """The window [lo, hi) of `hosts` (account -> broker): entries by send time, closes and exit legs by exit time.
+
+    `stop_legs` (quant F1, 2026-12-02): True (the default) keeps the exit legs of initial-stop exits in the exit slip,
+    the definition `cor-2026-10-31.2` was built on, so a like-for-like read against it (and every existing caller) is
+    unchanged. False drops them (their slip is charged once, as overshoot; counted in `Frames.n_stop_legs`); the
+    builder of a new table (`main`) passes False explicitly. Moved-stop exits keep their legs either way."""
     from goldbot.engine import cost_probe
     from goldbot.engine.exploration import LEDGER
     from goldbot.research.evidence_exclusions import excluded, unlimited_market_state
@@ -133,6 +149,10 @@ def read_frames(conn: sqlite3.Connection, exit_legs: Mapping[str, pd.DataFrame],
     n_market = sum(t.client_order_id in shock for t in sent)
     sent = [t for t in sent if t.client_order_id not in void and t.client_order_id not in shock]
     void = void | shock
+    # quant F4: bid = ask at send is a quote error, never a free spread
+    ok = [t for t in sent if t.spread_usd is None or float(t.spread_usd) > 0]
+    n_bad = len(sent) - len(ok)
+    sent = ok
     closed = [t for t in closed_all if t.client_order_id not in void]
     entries = _frame({"broker": [hosts[t.account_id] for t in sent], "symbol": [t.symbol for t in sent],
                       "session": _labels([t.sent_utc for t in sent]),
@@ -156,6 +176,10 @@ def read_frames(conn: sqlite3.Connection, exit_legs: Mapping[str, pd.DataFrame],
                      "session": _labels(ex_ts), "minute": _minute(ex_ts),
                      "comm": comm, "stop": [t.exit_reason in STOP_EXITS for t in closed], "over": over, "moved": moved},
                     "closes")
+    # quant F1: an exit at the initial stop is charged once, as overshoot; its leg would charge the same slip again
+    over_ids = {t.client_order_id for t, m in zip(closed, moved, strict=True)
+                if not stop_legs and t.exit_reason in STOP_EXITS and not m}
+    n_stop_legs = 0
     leg_rows: dict[str, list[Any]] = {k: [] for k in COLUMNS["legs"]}
     for host, df in exit_legs.items():
         if host not in hosts or df is None or df.empty:
@@ -163,10 +187,16 @@ def read_frames(conn: sqlite3.Connection, exit_legs: Mapping[str, pd.DataFrame],
         df = df[df["agent_id"].astype(str).str.startswith("explore:")].dropna(subset=["requested", "filled"])
         if "kind" in df.columns:
             df = df[df["kind"].astype(str) != "target"]    # a target is a limit fill: it never offsets a stop's cost
-        if "client_order_id" in df.columns:
-            df = df[~df["client_order_id"].astype(str).isin(void)]
         ts = pd.to_datetime(df["ts_utc"], utc=True)
         df = df[((ts >= lo) & (ts < hi)).to_numpy()]
+        if "client_order_id" in df.columns:
+            cid = df["client_order_id"].astype(str)
+            n_stop_legs += int((cid.isin(over_ids) & ~cid.isin(void)).sum())
+            df = df[~cid.isin(void | over_ids)]
+        elif not stop_legs and "kind" in df.columns:          # no order id to match: every stop leg is taken as charged as overshoot
+            stop_leg = df["kind"].astype(str).isin(STOP_EXITS)
+            n_stop_legs += int(stop_leg.sum())
+            df = df[~stop_leg]
         stamps = list(pd.to_datetime(df["ts_utc"], utc=True))
         leg_rows["broker"] += [hosts[host]] * len(df)
         leg_rows["symbol"] += _leg_symbols(df, hosts[host])
@@ -178,13 +208,15 @@ def read_frames(conn: sqlite3.Connection, exit_legs: Mapping[str, pd.DataFrame],
                                                   (*hosts, a, b))
               if p.purpose == "cost_measurement" and p.client_order_id not in void and p.exit_price is not None
               and p.exit_bid is not None and p.exit_ask is not None and not unlimited_market_state(p)]
+    n_bad += sum(float(p.exit_ask or 0.0) <= float(p.exit_bid or 0.0) for p in probes)     # quant F4
+    probes = [p for p in probes if float(p.exit_ask or 0.0) > float(p.exit_bid or 0.0)]
     pr = _frame({"broker": [hosts[p.account_id] for p in probes], "symbol": [GOLD] * len(probes),   # gold probes only
                  "session": _labels([p.sent_utc for p in probes]),
                  "minute": _minute([p.sent_utc for p in probes]),
                  "xslip": [p.side * ((float(p.exit_bid or 0.0) if p.side > 0 else float(p.exit_ask or 0.0)) - float(p.exit_price or 0.0))
                            for p in probes]}, "probes")
     return Frames(entries=entries, closes=closes, legs=_frame(leg_rows, "legs"), probes=pr, n_void=n_void,
-                  n_market_state=n_market)
+                  n_market_state=n_market, n_stop_legs=n_stop_legs, n_bad_spread=n_bad)
 
 
 def clustered_means(values: np.ndarray, clusters: np.ndarray, rng: np.random.Generator, resamples: int = RESAMPLES,
@@ -245,6 +277,7 @@ def _cell(fr: Frames, broker: str, session: str, rng: np.random.Generator, resam
     rt_b = rt_b[~np.isnan(rt_b)]
     rt = sp["mean"] + max(en["mean"], 0.0) + max(ex["mean"], 0.0) + cm["mean"]
     o = stops["over"].dropna().to_numpy(dtype=float)
+    n_days = int(len(np.unique((e["minute"].to_numpy(dtype=np.int64) + DAY_SHIFT_MIN) // 1440)))
     exact = len(o) >= MIN_STOPS_FOR_TRUST and float(np.mean(np.abs(o) < EXACT_STOP_USD)) >= EXACT_STOP_SHARE
     return {"n_fills": sp["n"], "n_minutes": int(len(keys)), "spread_usd": sp["mean"], "spread_p90_usd": sp["p90"],
             "spread_ci90": sp["ci90"], "entry_slip_usd": en["mean"], "entry_slip_ci90": en["ci90"],
@@ -253,21 +286,37 @@ def _cell(fr: Frames, broker: str, session: str, rng: np.random.Generator, resam
             "round_trip_ci90": (min(float(np.percentile(rt_b, 5)), rt), max(float(np.percentile(rt_b, 95)), rt))
             if len(rt_b) else (rt, rt),
             "n_stop_exits": ov["n"], "n_moved_stop_exits": int(c["moved"].astype(bool).sum()),
-            "overshoot_usd": ov["mean"], "overshoot_ci90": ov["ci90"], "overshoot_trusted": not exact}
+            "overshoot_usd": ov["mean"], "overshoot_ci90": ov["ci90"], "overshoot_trusted": not exact,
+            "sparse": sp["n"] < FTB_MIN_FILLS or n_days < FTB_MIN_DAYS}
 
 
 def _gold_by_default(fr: Frames) -> Frames:
     """Frames built without a `symbol` column (before the multi-instrument plan) are XAUUSD's."""
     def tag(df: pd.DataFrame) -> pd.DataFrame:
         return df if "symbol" in df.columns else df.assign(symbol=GOLD)
-    return Frames(entries=tag(fr.entries), closes=tag(fr.closes), legs=tag(fr.legs), probes=tag(fr.probes),
-                  n_void=fr.n_void)
+    return replace(fr, entries=tag(fr.entries), closes=tag(fr.closes), legs=tag(fr.legs), probes=tag(fr.probes))
+
+
+def _by_day(fr: Frames) -> Frames:
+    """The frames with every cluster key (`minute`) replaced by its opportunity day: the day-clustered sensitivity."""
+    def day(df: pd.DataFrame) -> pd.DataFrame:
+        if df.empty:
+            return df
+        day = (df["minute"].astype("int64") + DAY_SHIFT_MIN) // 1440
+        return df.assign(minute=day * 1440 - DAY_SHIFT_MIN)       # the day's first minute: still its own day
+    return replace(fr, entries=day(fr.entries), closes=day(fr.closes), legs=day(fr.legs), probes=day(fr.probes))
 
 
 def build_table(fr: Frames, *, version: str, window_utc: tuple[str, str], seed: int = SEED,
-                resamples: int = RESAMPLES) -> dict[str, Any]:
+                resamples: int = RESAMPLES, cluster: str = "minute") -> dict[str, Any]:
+    """The table from `fr`. `cluster` "minute" (the charge) or "day" (quant F5: the bootstrap resamples whole
+    opportunity days; a sensitivity, not the charge; `n_minutes` then counts days)."""
+    if cluster not in CLUSTERS:
+        raise ValueError(f"cluster {cluster!r}: one of {CLUSTERS}")
     rng = np.random.default_rng(seed)
     fr = _gold_by_default(fr)
+    if cluster == "day":
+        fr = _by_day(fr)
     cells: dict[str, dict[str, Any]] = {}
     pairs = sorted(set(zip(fr.entries["broker"], fr.entries["symbol"], strict=True)),
                    key=lambda bs: (bs[1] != GOLD, bs[0], bs[1]))    # every gold cell first: its draws as before
@@ -280,9 +329,12 @@ def build_table(fr: Frames, *, version: str, window_utc: tuple[str, str], seed: 
             cells[cell_key(broker, symbol)] = row
     return {"version": version, "window_utc": list(window_utc),
             "source": f"exploration fills (aux.db exploration_trades), market orders, evidence exclusions removed "
-                      f"({fr.n_void} fills)",
-            "interval": f"bootstrap clustered by minute (entries: send minute; closes and exit legs: exit minute), "
-                        f"{resamples} resamples, seed {seed}",
+                      f"({fr.n_void} fills); stop-exit legs charged as overshoot dropped ({fr.n_stop_legs}); "
+                      f"non-positive spread quarantined ({fr.n_bad_spread})",
+            "interval": ("bootstrap clustered by minute (entries: send minute; closes and exit legs: exit minute), "
+                         if cluster == "minute" else "bootstrap clustered by opportunity day (22:00 UTC), ")
+                        + f"{resamples} resamples, seed {seed}; sparse: < {FTB_MIN_FILLS} fills or < {FTB_MIN_DAYS} "
+                          f"opportunity days, unpriceable",
             "cells": cells}
 
 
@@ -771,7 +823,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             legs[host] = df if df is not None else pd.DataFrame()
     conn = sqlite3.connect(f"file:{Path(args.state_dir) / 'aux.db'}?mode=ro", uri=True)
     try:
-        fr = read_frames(conn, legs, hosts, lo, hi)
+        fr = read_frames(conn, legs, hosts, lo, hi, stop_legs=False)     # quant F1: a new table charges a stop once
     finally:
         conn.close()
     text = render_yaml(build_table(fr, version=args.version, window_utc=(lo.isoformat(), hi.isoformat())))
