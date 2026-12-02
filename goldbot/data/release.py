@@ -15,10 +15,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from goldbot.data import holdout_guard
-from goldbot.data.quality import check_bars, events_frame, quarantine
+from goldbot.data.quality import DQEvent, check_bars, events_frame, quarantine
 from goldbot.data.resample import BAR_COLUMNS, resample_bars
 from goldbot.data.store import Store
 
@@ -97,43 +98,66 @@ def newest_bar_utc(root: Path, table: str = "bars_1m", *, source: str = "dukasco
     return None
 
 
+def _stored_minutes(store: Store, source: str) -> pd.DatetimeIndex:
+    """Every minute `source` already holds in bars_1m or (from bars_1m) in bars_quarantine."""
+    have = store.read("bars_1m", source=source, columns=["ts_utc"])
+    q = store.read("bars_quarantine", source=source)
+    parts = [pd.to_datetime(have["ts_utc"], utc=True)] if not have.empty else []
+    if not q.empty and "from_table" in q.columns:
+        parts.append(pd.to_datetime(q.loc[q["from_table"] == "bars_1m", "ts_utc"], utc=True))
+    return pd.DatetimeIndex(pd.concat(parts)) if parts else pd.DatetimeIndex([], tz="UTC")
+
+
+INGEST_CONTEXT_BARS = 60      # bars in front of each new run: check_bars' trailing spike sigma and the boundary gap
+
+
 def ingest_checks(store: Store, b1: pd.DataFrame, *, source: str) -> pd.DataFrame:
-    """Design (Data quality): checks on every ingest. `check_bars` runs on the minutes newer than everything the store
-    already holds for `source` (in bars_1m or bars_quarantine), with the last held minute in front so a hole at the
-    boundary (a week never delivered) is seen; error rows go to `bars_quarantine` (from_table bars_1m, reason = their
-    flag) and are dropped from the returned frame; warnings stay; every event, plus one `ingest` info row (counts and
-    span), goes to `dq_events` (source = `source`). Re-loading the same files finds no new minute and records nothing."""
+    """Design (Data quality): checks on every ingest. The minutes of `b1` (sorted, one row per minute) that the store
+    does not hold yet for `source` (bars_1m, or quarantined from it) are new: appended after the last bar, or a day a
+    targeted refetch repaired. Each contiguous run of new minutes goes through `check_bars` with the
+    INGEST_CONTEXT_BARS minutes in front of it and the one after it, so a hole at either edge is seen (a week never
+    delivered); events on the context minutes alone are not recorded again. Error rows go to `bars_quarantine`
+    (from_table bars_1m, reason = their flag) and are dropped from the returned frame; warnings stay; every event, plus
+    one `ingest` info row (counts and span), goes to `dq_events` (source = `source`). Re-loading the same files finds
+    no new minute and records nothing."""
     if b1.empty:
         return b1
-    known = [t for t in (newest_bar_utc(store.root, "bars_1m", source=source),
-                         newest_bar_utc(store.root, "bars_quarantine", source=source)) if t is not None]
-    last = max(known) if known else None
-    ts = pd.to_datetime(b1["ts_utc"], utc=True)
-    new = b1[ts > last] if last is not None else b1
-    if new.empty:
+    b1 = b1.reset_index(drop=True)
+    ts = pd.DatetimeIndex(pd.to_datetime(b1["ts_utc"], utc=True))
+    is_new = ~ts.isin(_stored_minutes(store, source))
+    if not is_new.any():
         return _without_quarantined(store, b1, source)
-    head = b1[ts <= last].tail(1) if last is not None else b1.iloc[0:0]
     cols = [c for c in b1.columns if c != "dq_flag"]
-    checked, events = check_bars(pd.concat([head[cols], new[cols]], ignore_index=True))
-    checked = checked[pd.to_datetime(checked["ts_utc"], utc=True) > last] if last is not None else checked
-    if "dq_flag" in new.columns:            # a flag the builder set (imputed side, partial month) is kept
-        prior = new.set_index(pd.to_datetime(new["ts_utc"], utc=True))["dq_flag"].fillna("").astype(str)
-        mine = checked["dq_flag"].astype(str).to_numpy()
+    pos = np.flatnonzero(is_new)
+    breaks = np.flatnonzero(np.diff(pos) > 1)
+    runs = zip(np.r_[pos[0], pos[breaks + 1]], np.r_[pos[breaks], pos[-1]])
+    events: list[DQEvent] = []
+    flagged: list[pd.DataFrame] = []
+    for a, z in runs:
+        lo, hi = max(0, int(a) - INGEST_CONTEXT_BARS), min(len(b1), int(z) + 2)
+        checked, ev = check_bars(b1.iloc[lo:hi][cols])
+        edge = ts[int(a) - 1] if a > 0 else ts[0]       # the gap after the minute in front belongs to this run
+        events += [e for e in ev if e.ts_utc >= edge]
+        cts = pd.to_datetime(checked["ts_utc"], utc=True)
+        flagged.append(checked[(cts >= ts[int(a)]) & (cts <= ts[int(z)])])
+    checked = pd.concat(flagged, ignore_index=True)
+    if "dq_flag" in b1.columns:            # a flag the builder set (imputed side, partial month) is kept
+        prior = pd.Series(b1["dq_flag"].fillna("").astype(str).to_numpy(), index=ts)
         was = prior.reindex(pd.to_datetime(checked["ts_utc"], utc=True)).fillna("").to_numpy()
-        checked["dq_flag"] = [a if a else b for a, b in zip(mine, was)]
+        checked["dq_flag"] = [x if x else y for x, y in zip(checked["dq_flag"].astype(str).to_numpy(), was)]
     _clean, held = quarantine(checked)
     now = pd.Timestamp.now("UTC")
     if not held.empty:
         store.append("bars_quarantine", held.assign(from_table="bars_1m", quarantine_reason=held["dq_flag"],
                                                     quarantined_utc=now), source=source)
-    nts = pd.to_datetime(new["ts_utc"], utc=True)
+    nts = ts[is_new]
     warned = sum(e.severity == "warning" for e in events)
-    detail = (f"{len(new)} new 1m bars {nts.min():%Y-%m-%d %H:%M}..{nts.max():%Y-%m-%d %H:%M} UTC; "
-              f"{len(held)} quarantined; {warned} warnings")
-    ev = events_frame(events)
-    ev = pd.concat([ev, pd.DataFrame([{"ts_utc": nts.max(), "check": "ingest", "severity": "info",
-                                       "detail": detail}])], ignore_index=True)
-    store.append("dq_events", ev.assign(table="bars_1m"), source=source, dedupe=False)
+    detail = (f"{int(is_new.sum())} new 1m bars {nts.min():%Y-%m-%d %H:%M}..{nts.max():%Y-%m-%d %H:%M} UTC in "
+              f"{len(breaks) + 1} run(s); {len(held)} quarantined; {warned} warnings")
+    ev_rows = events_frame(events)
+    ev_rows = pd.concat([ev_rows, pd.DataFrame([{"ts_utc": nts.max(), "check": "ingest", "severity": "info",
+                                                 "detail": detail}])], ignore_index=True)
+    store.append("dq_events", ev_rows.assign(table="bars_1m"), source=source, dedupe=False)
     log.info("bar ingest (%s): %s", source, detail)
     return _without_quarantined(store, b1, source)
 

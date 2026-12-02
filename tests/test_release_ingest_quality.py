@@ -78,3 +78,20 @@ def test_the_boundary_with_the_stored_bars_is_checked_too(tmp_path):
     release.load_into_store(store, [_file(tmp_path, pd.concat([_bars("2026-11-03 10:00", 30), later]))])
     gaps = store.read("dq_events", source="dukascopy").query("check == 'gap_in_session'")
     assert len(gaps) == 1 and pd.Timestamp(gaps["ts_utc"].iloc[0]) == pd.Timestamp("2026-11-03 10:29", tz="UTC")
+
+
+def test_a_repaired_interior_day_is_checked_and_recorded_too(tmp_path):
+    """A targeted refetch adds minutes before the newest stored bar (a lost Sunday open): they are new to the store and
+    go through the same checks, with an ingest row, though they are not after the last bar."""
+    store = Store(tmp_path)
+    mon = _bars("2026-11-09 00:00", 60)
+    store.append("bars_1m", mon[BAR_COLUMNS], source="dukascopy")
+    sun = _bars("2026-11-08 23:00", 60)
+    sun.loc[sun.index[5], "ask_close"] = sun.loc[sun.index[5], "bid_close"] - 1.0
+    release.load_into_store(store, [_file(tmp_path, pd.concat([sun, mon], ignore_index=True))])
+    assert len(store.read("bars_1m", source="dukascopy")) == 119
+    assert len(store.read("bars_quarantine", source="dukascopy")) == 1
+    ev = store.read("dq_events", source="dukascopy")
+    assert "bid_gt_ask" in set(ev["check"]) and "60 new 1m bars" in ev.loc[ev["check"] == "ingest", "detail"].iloc[0]
+    release.load_into_store(store, [_file(tmp_path, pd.concat([sun, mon], ignore_index=True))])
+    assert len(store.read("dq_events", source="dukascopy")) == len(ev)
