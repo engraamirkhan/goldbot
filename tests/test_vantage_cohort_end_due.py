@@ -89,6 +89,26 @@ def test_the_weekly_cap_bound_in_two_consecutive_iso_weeks_ends_the_cohort():
     assert gap.due == ()
 
 
+def test_the_weekly_cap_counts_a_close_without_pnl_at_its_stop_and_ignores_cost_cell_voids():
+    """Quant Q1: the week's P&L is `exploration_cohort.read`'s: a close without a P&L is charged at -(its stop loss,
+    else the member's per-trade cap) - its cost; a fill void for the cost cells leaves the entry cells only, never the
+    week's money."""
+    w50 = pd.Timestamp("2026-12-07 10:00", tz="UTC")
+    w51 = pd.Timestamp("2026-12-14 10:00", tz="UTC")
+    rows = [("a", "vantage-demo", _body(w50, pnl=-18.0, arm_id="S1A")),
+            ("b", "vantage-demo", _body(w50 + pd.Timedelta(hours=1), arm_id="S1A", stop_loss=12.0, cost=0.5)),
+            ("c", "vantage-demo", _body(w51, arm_id="RBR15", cost=0.5)),
+            ("d", "vantage-demo", _body(w51 + pd.Timedelta(hours=1), pnl=-15.0, arm_id="S1B"))]
+    for cid in ("b", "c"):                                   # no P&L recorded on these closes
+        r = json.loads(next(b for c, _, b in rows if c == cid))
+        r.pop("pnl")
+        rows = [(c, a, json.dumps(r) if c == cid else b) for c, a, b in rows]
+    got = _due(rows, void={"d"}, caps={"S1A": 6.5, "S1B": 6.5, "RBR15": 15.0})
+    # W50: -18 - (12 + 0.5) = -30.5; W51: -(15 + 0.5) (RBR15's cap, no stop recorded) - 15 (void d still counts) = -30.5
+    assert got.bound_weeks == ("2026-W50", "2026-W51") and "weekly cap bound" in got.due[-1]
+    assert got.entries == 3                                  # the void fill leaves the entry legs only
+
+
 def _aux(tmp_path: Path, rows: list[tuple[str, str, str]]) -> sqlite3.Connection:
     con = sqlite3.connect(tmp_path / "aux.db")
     con.execute("CREATE TABLE exploration_trades (client_order_id TEXT, account_id TEXT, ts_ns INTEGER, body TEXT)")
@@ -97,8 +117,8 @@ def _aux(tmp_path: Path, rows: list[tuple[str, str, str]]) -> sqlite3.Connection
 
 
 def _acc(account: str = "vantage-demo", broker: str = "vantage", until: str = "2027-01-15") -> Any:
-    co = SimpleNamespace(since=SINCE, until=until, week_loss_cap_gbp=30.0)
-    return SimpleNamespace(account_id=account, broker=broker, exploration=SimpleNamespace(cohort=co))
+    co = SimpleNamespace(since=SINCE, until=until, week_loss_cap_gbp=30.0, arms=())
+    return SimpleNamespace(account_id=account, broker=broker, exploration=SimpleNamespace(cohort=co, arms={}))
 
 
 def test_the_health_line_warns_only_when_an_end_condition_holds_and_is_absent_without_a_vantage_cohort(tmp_path):

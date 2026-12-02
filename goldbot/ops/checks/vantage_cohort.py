@@ -14,9 +14,12 @@ cohort.md rule 7, "Stop paying once measured (tighten only, 0 K)"). Counts only:
 
 The legs are the r2 table's own (`execution.costs.leg_slippage_table` and `entry_at_quote_share` on the ledger's entry
 legs: the send quote vs the fill, `research.exploration_data.ledger_legs`' rule), so the counts are the r2 cells'. A fill
-void for the cost cells (`evidence_exclusions`) or the broker never held is left out, as there. The weekly cap is read
-on realised closes only, by the ISO week the close fell in (as the engine charges a loss); the engine's own hold also
-counts open risk at the stops, so this line can report a binding week later than the engine held, never earlier.
+void for the cost cells (`evidence_exclusions`) leaves the entry legs, as there, never the week's money; an order the
+broker never held is left out of both. The at-quote share is over the cohort's entries from all sessions, as
+`research.exploration_data.replay_costs_v2` charges its entry cells (one share per broker, every session). The weekly
+cap is read on realised closes and no-P&L closes at their stop, as `exploration_cohort.read`, by the ISO week the close
+fell in; unrecorded pending charges are not seen, so this line can report a bound week later than the engine's hold,
+never earlier.
 
 Absent without an aux.db or a configured non-ICM cohort on an enabled account. Reads aux.db read-only and
 config/accounts.yaml (no keyring). No order path, no write.
@@ -25,7 +28,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from goldbot.base import FrozenRecord
@@ -69,19 +72,23 @@ def _consecutive(weeks: Sequence[str], run: int) -> bool:
 
 
 def end_due(rows: Iterable[tuple[str, str, str]], *, account: str, since: str, week_cap: float, now: pd.Timestamp,
-            void: Iterable[str] = ()) -> EndDue:
+            void: Iterable[str] = (), caps: Mapping[str, float] | None = None) -> EndDue:
     """Rule 7's counts over exploration_trades rows (client_order_id, account_id, body JSON): only `account`'s cohort
     fills (`evidence_class` learning_cohort) sent on or after `since` 00:00 UTC and by `now`. Entry legs only (the
-    send quote vs the fill); `void` order ids and orders the broker never held are left out."""
+    send quote vs the fill), `void` order ids left out of them; orders the broker never held left out of everything.
+    A filled close without a P&L is charged -(its stop loss, else its member's per-trade cap in `caps`, else the
+    largest) - its cost, as `exploration_cohort.read`."""
     import pandas as pd
 
     from goldbot.execution.costs import ENTRY_AT_QUOTE_SHARE, entry_at_quote_share, leg_slippage_table
     start, at = pd.Timestamp(since, tz="UTC"), pd.Timestamp(now).tz_convert("UTC")
     skip = set(void)
+    cap_of = dict(caps or {})
+    widest = max(cap_of.values(), default=0.0)
     legs: list[tuple[pd.Timestamp, str, int, float, float]] = []
     week_pnl: dict[str, float] = {}
     for cid, acct, body in rows:
-        if str(acct) != account or cid in skip:
+        if str(acct) != account:
             continue
         r: dict[str, Any] = json.loads(body)
         if r.get("evidence_class") != EVIDENCE or r.get("void") is not None:
@@ -90,14 +97,20 @@ def end_due(rows: Iterable[tuple[str, str, str]], *, account: str, since: str, w
         if not start <= sent <= at:
             continue
         q, fill = r.get("requested_price"), r.get("fill_price")
-        if q is not None and fill is not None:
+        if q is not None and fill is not None and cid not in skip:
             legs.append((sent, "entry", int(r["side"]), float(q), float(fill)))
-        if r.get("exit_utc") is not None and r.get("pnl") is not None:
+        if fill is not None and r.get("exit_utc") is not None:
             closed = pd.Timestamp(r["exit_utc"]).tz_convert("UTC")
             if closed <= at:
+                if r.get("pnl") is not None:
+                    v = float(r["pnl"])
+                else:
+                    stop = r.get("stop_loss")
+                    v = -((float(stop) if stop is not None else cap_of.get(str(r.get("arm_id")), widest))
+                          + float(r.get("cost") or 0.0))
                 iso = closed.isocalendar()
                 key = f"{iso[0]:04d}-W{iso[1]:02d}"
-                week_pnl[key] = week_pnl.get(key, 0.0) + float(r["pnl"])
+                week_pnl[key] = week_pnl.get(key, 0.0) + v
     frame = pd.DataFrame(legs, columns=["ts_utc", "leg", "side", "requested", "filled"])
     table = leg_slippage_table(frame, prior_usd=0.0, min_fills=CELL_ENTRIES)
     cells = {c: table[c].n for c in CELLS}
@@ -132,7 +145,9 @@ def judge(con: sqlite3.Connection, accounts: Iterable[Any], now: pd.Timestamp) -
     parts: list[str] = []
     for acc in named:
         co = acc.exploration.cohort
-        got = end_due(rows, account=acc.account_id, since=co.since, week_cap=co.week_loss_cap_gbp, now=at, void=void)
+        caps = {a: acc.exploration.arms[a].max_loss for a in co.arms if a in acc.exploration.arms}
+        got = end_due(rows, account=acc.account_id, since=co.since, week_cap=co.week_loss_cap_gbp, now=at, void=void,
+                      caps=caps)
         share = "n/a" if got.at_quote_share is None else f"{got.at_quote_share:.0%}"
         text = (f"{acc.account_id} since {co.since}: entries " + ", ".join(f"{c} {n}/{CELL_ENTRIES}"
                                                                         for c, n in got.cells.items())

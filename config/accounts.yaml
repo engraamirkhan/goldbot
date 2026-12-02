@@ -679,9 +679,9 @@ accounts:
       # Ends (rule 7, tighten only): both r2 entry cells (london:entry, newyork:entry) reach 50 cohort entries since
       # `since`, or 50 cohort entries show >= 95 % filled within $0.005 of the quote, or the weekly cap binds two ISO
       # weeks running: the research director then sets `until` to that day (health line vantage_cohort_end_due counts
-      # it). Rule 8: it also ends with the vantage instance if rl-v1 section 7b fails at 2026-12-31 (ADR 0116), and
-      # RBR15 stops at its 2026-12-31 end_utc unless renewed. Exits are never gated. Rollback: drop `cohort` and the
-      # seven arm lines below, restart
+      # it). Rule 8: it also ends with the vantage instance if rl-v1 section 7b fails at 2026-12-31 (ADR 0116). RBR15's
+      # end_utc is 2027-06-30T22:00Z (prereg-amendment-2026-12-01-rbr-end-utc-renewal.md), after this cohort's
+      # `until`. Exits are never gated. Rollback: drop `cohort` and the seven arm lines below, restart
       cohort:
         prereg: docs/research/prereg-amendment-2026-12-01-vantage-learning-cohort.md
         arms: [RBR15, Z3D, Z5P, Z9D, Z10D, S1A, S1B]

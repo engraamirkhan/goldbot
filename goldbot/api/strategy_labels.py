@@ -278,7 +278,7 @@ def _pairs(spec: list[Arm], arms: dict[str, ArmInfo],
         if info.is_control:
             continue
         mine = set(info.accounts) - (cohort_side or {}).get(info.arm_id, frozenset())
-        shared = [c for c in controls if not mine or set(c.accounts) & mine]
+        shared = [c for c in controls if set(c.accounts) & mine] if info.accounts else controls
         token = re.compile(rf"(?<![A-Z0-9]){re.escape(info.arm_id)}(?![A-Z0-9])")
         block = by_id[info.arm_id].learning if by_id[info.arm_id].role == "learning" else None
         named_id = block.get("control") if isinstance(block, dict) else None
