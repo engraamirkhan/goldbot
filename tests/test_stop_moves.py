@@ -204,7 +204,9 @@ def test_modify_always_carries_sl_and_tp(side):
 # and list it. A stale entry fails too, so the list only shrinks.
 MODIFY_ALLOWED: Counter[tuple[str, str]] = Counter({
     ("goldbot/execution/stop_moves.py", "_move"): 1,               # tighten_stop itself
-    ("goldbot/engine/runner.py", "Engine._reconcile"): 2,         # orphan stop; reinstate a lost or loose stop/target
+    # `_reconcile`'s orphan stop and reinstated lost or loose stop/target, sent through this never-raising wrapper (P1 of
+    # the fix/bridge-backoff review): the guards stay in `_reconcile`, the wrapper only catches a raise
+    ("goldbot/engine/runner.py", "Engine._reconcile_modify"): 1,
     ("goldbot/engine/weekend_lane.py", "weekday_rule"): 1,        # the weekend rule, never looser than the engine stop
     ("goldbot/engine/exploration_pyramid.py", "confirm_move"): 1,  # pyramid group stop, confirmed at the broker
     ("goldbot/engine/unconfirmed.py", "_opened"): 1,              # recovered send: never looser than the broker's (TS 6)

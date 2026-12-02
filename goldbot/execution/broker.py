@@ -22,6 +22,9 @@ ACCOUNT_REFUSAL = "terminal_account_changed"
 # called. Negative (no MT5 trade-server code is) and distinct from -1 (a send that may have reached the server)
 RETCODE_PRECHECK_FAILED = -2
 PRECHECK_REFUSAL = "terminal_precheck_failed"
+# order_send: the bridge client was backing off a refusing bridge and sent nothing (bridge.BridgeBackingOff,
+# trading-safety L2 of fix/bridge-backoff): a definite "not sent", never an ambiguous -1 that holds entries
+RETCODE_NOT_SENT = -3
 # The longest order comment the MT5 terminal accepts, measured 2026-10-20 on icm-probe (MetaTrader5 Python package
 # 5.0.6231 under Wine): a comment of 30 characters or more makes `order_check` return None with
 # `(-2, 'Invalid "comment" argument')`; 29 passes. Every comment the engine sends is at most this long.
@@ -47,8 +50,9 @@ def comment_keys(client_order_id: str) -> tuple[str, str, str]:
 # undefined or future code) is ambiguous: auto entries stop for the rest of that bar close (trading-safety review HIGH).
 # RETCODE_PRECHECK_FAILED: the terminal's own order_check refused it or returned None, BEFORE any send (incident
 # 2026-10-20, trading-safety ruling): definite, whatever MT5 code it came with; a None from order_send stays -1.
+# RETCODE_NOT_SENT: the bridge client sent nothing (backing off a refusing bridge): definite.
 DEFINITE_REJECT_RETCODES = frozenset({
-    RETCODE_PRECHECK_FAILED,
+    RETCODE_PRECHECK_FAILED, RETCODE_NOT_SENT,
     10004, 10006, 10007,
     10013, 10014, 10015, 10016, 10017, 10018, 10019, 10020, 10021, 10022,
     10024, 10025, 10026, 10027, 10028, 10029, 10030,
