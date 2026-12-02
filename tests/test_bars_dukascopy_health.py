@@ -91,3 +91,19 @@ def test_ok_when_store_and_research_bars_path_are_both_fresh(tmp_path):
     _research_file(raw, NOW - pd.Timedelta(days=2))
     c = health.check_bars_dukascopy(_ctx_with_bars_path(tmp_path, raw))
     assert c is not None and c.status == "ok" and "research bars 2.0 d" in c.reason
+
+
+def test_a_holiday_friday_does_not_trip_the_warning(tmp_path):
+    """Code review LOW 4: Christmas 2026 and New Year 2027 are Fridays. Before the 2027-01-02 06:00 load the newest bar
+    is Thursday 2026-12-24's early close, 8 d 12 h old: one closure day in the window adds a day of slack."""
+    now = pd.Timestamp("2027-01-02 05:59", tz="UTC")
+    _store_with_last_bar(tmp_path, pd.Timestamp("2026-12-24 17:45", tz="UTC"))
+    c = health.check_bars_dukascopy(make_ctx(tmp_path, now=now, settings=SETTINGS.model_copy(
+        update={"data_root": str(tmp_path / "data")})))
+    assert c is not None and c.status == "ok", c
+
+
+def test_a_missed_week_still_warns_after_8_and_a_half_days(tmp_path):
+    _store_with_last_bar(tmp_path, NOW - pd.Timedelta(days=8, hours=13))
+    c = health.check_bars_dukascopy(_ctx(tmp_path))
+    assert c is not None and c.status == "warn"

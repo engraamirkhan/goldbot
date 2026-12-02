@@ -159,3 +159,57 @@ def test_the_manifest_stamps_the_delivery_time_not_the_run_start(tmp_path, monke
     dp.run_year(2026, data_root=tmp_path, scripts_dir=tmp_path, pause=1.0, now=start)
     row = json.loads((tmp_path / "_inbox" / "bars" / dp.MANIFEST).read_text().splitlines()[-1])
     assert pd.Timestamp(row["delivered_utc"]) > start + pd.Timedelta(days=1)
+
+
+# --- review of afda82e0 (code MEDIUM 1, LOW 2) ---------------------------------------------------------------------
+def _fake_build(rc: int, df: pd.DataFrame | None):
+    def build(cmd):
+        if df is not None:
+            _write(Path(cmd[cmd.index("--out") + 1]), df)
+        return rc
+    return build
+
+
+def test_a_mid_year_exit_2_delivers_what_was_built_and_fails_the_run(tmp_path, monkeypatch):
+    """A throttled month (MISSING, exit 2) mid-year: the file the builder wrote (that month left out, every other kept)
+    still passes the shrink check and is delivered, and the run exits 1 so the unit fails visibly; it used to be
+    'not_ready', exit 0, nothing delivered, any week of the year."""
+    inbox = tmp_path / "_inbox" / "bars"
+    _write(inbox / NAME, _bars("2026-11-02 00:00", 500))
+    monkeypatch.setattr(dp, "_build", _fake_build(2, _bars("2026-11-02 00:00", 800)))
+    monkeypatch.setattr(dp, "_coverage", lambda *a: 0)
+    res = dp.run_year(2026, data_root=tmp_path, scripts_dir=tmp_path, pause=1.0,
+                      now=pd.Timestamp("2026-06-06 04:20", tz="UTC"))
+    assert res.action == "delivered" and res.incomplete and "exit 2" in res.detail
+    assert dp.sha256_of(inbox / NAME) == res.sha256
+    assert dp.run_failed(res)
+
+
+def test_a_mid_year_exit_2_that_would_shrink_is_refused(tmp_path, monkeypatch):
+    inbox = tmp_path / "_inbox" / "bars"
+    _write(inbox / NAME, _bars("2026-11-02 00:00", 500))
+    monkeypatch.setattr(dp, "_build", _fake_build(2, _bars("2026-11-02 00:00", 100)))
+    monkeypatch.setattr(dp, "_coverage", lambda *a: 0)
+    res = dp.run_year(2026, data_root=tmp_path, scripts_dir=tmp_path, pause=1.0,
+                      now=pd.Timestamp("2026-06-06 04:20", tz="UTC"))
+    assert res.action == "refused" and dp.run_failed(res)
+
+
+def test_not_ready_only_in_januarys_first_week(tmp_path, monkeypatch):
+    monkeypatch.setattr(dp, "_build", _fake_build(1, None))
+    early = dp.run_year(2027, data_root=tmp_path, scripts_dir=tmp_path, pause=1.0,
+                        now=pd.Timestamp("2027-01-02 04:20", tz="UTC"))
+    assert early.action == "not_ready" and not dp.run_failed(early)
+    late = dp.run_year(2026, data_root=tmp_path, scripts_dir=tmp_path, pause=1.0,
+                       now=pd.Timestamp("2026-06-06 04:20", tz="UTC"))
+    assert late.action == "build_failed" and dp.run_failed(late)
+
+
+def test_a_build_that_times_out_is_build_failed_not_a_crash(tmp_path, monkeypatch):
+    def slow(cmd, timeout, check):
+        raise dp.subprocess.TimeoutExpired(cmd, timeout)
+
+    monkeypatch.setattr(dp.subprocess, "run", slow)
+    res = dp.run_year(2026, data_root=tmp_path, scripts_dir=tmp_path, pause=1.0,
+                      now=pd.Timestamp("2026-06-06 04:20", tz="UTC"))
+    assert res.action == "build_failed" and "timed out" in res.detail

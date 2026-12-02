@@ -37,3 +37,28 @@ def test_timer_fires_saturday_after_discovery_and_before_the_retrain():
     minute = int(m.group(1)) * 60 + int(m.group(2))
     assert 4 * 60 + 10 <= minute and minute + 10 < 6 * 60        # discovery ends 04:10, saturday_retrain at 06:00
     assert kv["Persistent"] == "true"
+
+
+def test_service_is_hardened_beyond_the_write_paths():
+    """Security review of afda82e0: no capabilities, IP and unix sockets only, the systemd sandbox set."""
+    kv = _kv((UNITS / "goldbot-dukascopy-pull.service").read_text())
+    want = {"CapabilityBoundingSet": "", "RestrictAddressFamilies": "AF_INET AF_INET6 AF_UNIX",
+            "ProtectKernelModules": "true", "ProtectKernelLogs": "true", "ProtectClock": "true",
+            "ProtectHostname": "true", "LockPersonality": "true", "RestrictNamespaces": "true",
+            "RestrictRealtime": "true", "SystemCallArchitectures": "native",
+            "SystemCallFilter": "@system-service", "UMask": "0027"}
+    for k, v in want.items():
+        assert kv.get(k) == v, k
+
+
+def test_the_build_budget_fits_the_units_timeout_for_two_years():
+    """January pulls two years; each build plus its coverage check must end before systemd kills the unit."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("dp_units", ROOT / "scripts" / "dukascopy_pull.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    kv = _kv((UNITS / "goldbot-dukascopy-pull.service").read_text())
+    m = re.fullmatch(r"(\d+)h", kv["TimeoutStartSec"])
+    assert m
+    assert 2 * (mod.BUILD_TIMEOUT_S + mod.COVERAGE_TIMEOUT_S) < int(m.group(1)) * 3600

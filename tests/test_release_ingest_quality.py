@@ -95,3 +95,27 @@ def test_a_repaired_interior_day_is_checked_and_recorded_too(tmp_path):
     assert "bid_gt_ask" in set(ev["check"]) and "60 new 1m bars" in ev.loc[ev["check"] == "ingest", "detail"].iloc[0]
     release.load_into_store(store, [_file(tmp_path, pd.concat([sun, mon], ignore_index=True))])
     assert len(store.read("dq_events", source="dukascopy")) == len(ev)
+
+
+def test_a_refetched_minute_that_passes_the_checks_repairs_its_quarantined_copy(tmp_path):
+    """Code review LOW 3 of afda82e0: a quarantined minute is not blocked for ever. A later delivery with different
+    values for it goes through the checks again and, clean, reaches bars_1m; the quarantine row stays as lineage
+    (quarantine.py: never edited, never deleted) but no longer hides the minute. The same bad values stay out."""
+    store = Store(tmp_path)
+    rows = _bars("2026-11-03 10:00", 60)
+    bad_ts = rows.loc[30, "ts_utc"]
+    broken = rows.copy()
+    broken.loc[30, "ask_close"] = broken.loc[30, "bid_close"] - 1.0
+    broken.loc[30, "spread_mean"] = -1.0
+    release.load_into_store(store, [_file(tmp_path, broken)])
+    assert bad_ts not in set(store.read("bars_1m", source="dukascopy")["ts_utc"])
+    release.load_into_store(store, [_file(tmp_path, broken)])          # same bad copy again: still out
+    assert bad_ts not in set(store.read("bars_1m", source="dukascopy")["ts_utc"])
+    release.load_into_store(store, [_file(tmp_path, rows)])            # a clean refetch: repaired
+    m1 = store.read("bars_1m", source="dukascopy")
+    assert bad_ts in set(m1["ts_utc"]) and len(m1) == 60
+    assert len(store.read("bars_quarantine", source="dukascopy")) == 1
+    ev = store.read("dq_events", source="dukascopy")
+    assert "1 new 1m bars" in ev.loc[ev["check"] == "ingest", "detail"].iloc[-1]
+    release.load_into_store(store, [_file(tmp_path, rows)])            # idempotent after the repair
+    assert len(store.read("dq_events", source="dukascopy")) == len(ev)

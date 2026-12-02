@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pandas as pd
@@ -791,3 +792,25 @@ def test_http_get_uses_the_request_timeout_setting(monkeypatch):
     monkeypatch.setattr(dy.urllib.request, "urlopen", lambda req, timeout: (seen.append(timeout), _Body(b"x"))[1])
     dy._http_get("https://datafeed.dukascopy.com/x")
     assert seen == [90.0]
+
+
+# --- security review of afda82e0: bounded reads, https-only redirects ------------------------------------------------
+def test_http_get_refuses_a_body_over_the_cap(monkeypatch):
+    monkeypatch.setattr(dy, "REQUEST_PAUSE_S", 0.0)
+
+    class _Big(_Body):
+        def read(self, n=-1):
+            return b"x" * (dy.MAX_BODY_BYTES + 1 if n < 0 else min(n, dy.MAX_BODY_BYTES + 1))
+
+    monkeypatch.setattr(dy.urllib.request, "urlopen", lambda req, timeout: _Big(b""))
+    with pytest.raises(OSError, match="larger than"):
+        dy._http_get("https://datafeed.dukascopy.com/x")
+
+
+def test_a_redirect_that_leaves_https_is_refused():
+    h = dy._HttpsOnlyRedirect()
+    req = urllib.request.Request("https://datafeed.dukascopy.com/x")
+    with pytest.raises(urllib.error.HTTPError):
+        h.redirect_request(req, None, 302, "Found", {}, "http://evil.example/x")
+    ok = h.redirect_request(req, None, 302, "Found", {}, "https://datafeed.dukascopy.com/y")
+    assert ok is not None and ok.full_url.startswith("https://")
