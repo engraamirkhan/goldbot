@@ -24,8 +24,9 @@ the new minutes (bars_quarantine, dq_events) and resamples. This script never to
 
   python scripts/dukascopy_pull.py --data-root /opt/goldbot/data [--years 2026] [--pause 1.0] [--scripts-dir DIR]
 
-Exit 0 when every due year was delivered or unchanged, 1 when a build failed or a delivery was refused (the inbox
-keeps its file), 2 on bad arguments. Runs as the unit goldbot-dukascopy-pull.service (timer: Saturday 04:20 UTC).
+Exit 0 when every due year was delivered or unchanged (or not ready in January's first week), 1 when a build failed
+or timed out, a delivery was refused (the inbox keeps its file) or the builder left a MISSING month out (exit 2: what it
+built is still delivered when it passes the shrink check), 2 on bad arguments. Runs as the unit goldbot-dukascopy-pull.service (timer: Saturday 04:20 UTC).
 """
 from __future__ import annotations
 
@@ -48,7 +49,9 @@ MANIFEST = "MANIFEST.jsonl"
 PREFIX = "xauusd_1m_dukascopy_"
 DEFAULT_PAUSE_S = 1.0          # one archive request a second at most (about 60 requests for an open month a side)
 DEFAULT_TIMEOUT_S = 90.0      # per request: the datafeed throttles the brain by answering slowly (2026-12-02: 32-134 s)
-BUILD_TIMEOUT_S = 3 * 3600     # the unit's TimeoutStartSec is the outer bound
+# per year: January builds two years, and both with their coverage checks end inside the unit's TimeoutStartSec (3 h)
+BUILD_TIMEOUT_S = 80 * 60
+COVERAGE_TIMEOUT_S = 5 * 60
 
 
 class Refused(Exception):
@@ -64,6 +67,16 @@ class Delivery(NamedTuple):
     last_bar_utc: str | None = None
     detail: str = ""
     mirrored: list[str] = []      # mirror folders (--mirror) this run brought up to date
+    incomplete: bool = False      # the builder exited 2 (a MISSING month left out): delivered, but the run fails
+
+
+def run_failed(res: Delivery) -> bool:
+    """Whether this year makes the run exit 1 (the unit fails visibly)."""
+    return res.action in ("build_failed", "refused") or res.incomplete
+
+
+def _early_january(now: pd.Timestamp) -> bool:
+    return now.month == 1 and now.day <= 7
 
 
 def years_due(today: dt.date) -> list[int]:
@@ -153,13 +166,22 @@ def build_command(scripts_dir: Path, year: int, *, existing: Path, out: Path, re
             "--timeout", str(timeout), "--no-node-fallback"]
 
 
+BUILD_TIMED_OUT = -1
+
+
 def _build(cmd: list[str]) -> int:
-    return subprocess.run(cmd, timeout=BUILD_TIMEOUT_S, check=False).returncode
+    try:
+        return subprocess.run(cmd, timeout=BUILD_TIMEOUT_S, check=False).returncode
+    except subprocess.TimeoutExpired:
+        return BUILD_TIMED_OUT
 
 
 def _coverage(scripts_dir: Path, path: Path, report: Path) -> int:
     cmd = [sys.executable, str(scripts_dir / "check_coverage.py"), str(path), "--report", str(report)]
-    return subprocess.run(cmd, timeout=600, check=False).returncode
+    try:
+        return subprocess.run(cmd, timeout=COVERAGE_TIMEOUT_S, check=False).returncode
+    except subprocess.TimeoutExpired:
+        return BUILD_TIMED_OUT
 
 
 def run_year(year: int, *, data_root: Path, scripts_dir: Path, pause: float, now: pd.Timestamp,
@@ -171,15 +193,23 @@ def run_year(year: int, *, data_root: Path, scripts_dir: Path, pause: float, now
     out.unlink(missing_ok=True)
     rc = _build(build_command(scripts_dir, year, existing=inbox / name, out=out, report=work / f"coverage-{year}.md",
                               tmp=work / "tmp", pause=pause))
-    if rc != 0 or not out.exists() or out.stat().st_size == 0:
+    written = out.exists() and out.stat().st_size > 0
+    # only a new year's first days may have no month yet (exit 1) or a short one (exit 2): not ready, the inbox stays
+    # (as local_bars.sh). Any other week an exit 2 is a MISSING month (throttling): the file it wrote, that month left
+    # out and every other kept, is delivered if it passes the shrink check, and the run exits 1 (review of afda82e0)
+    if rc in (1, 2) and year == now.year and _early_january(now):
         out.unlink(missing_ok=True)
-        # a new year in its first days has no month yet (1) or a short one (2): not ready, the inbox stays (as
-        # local_bars.sh); any other failure keeps the inbox file too, and the run exits 1
-        if year == now.year and rc in (1, 2):
-            return Delivery(year, "not_ready", detail=f"build exit {rc}")
-        return Delivery(year, "build_failed", detail=f"build exit {rc}")
+        return Delivery(year, "not_ready", detail=f"build exit {rc}")
+    if rc == BUILD_TIMED_OUT or not written or rc not in (0, 2):
+        out.unlink(missing_ok=True)
+        why = f"build timed out after {BUILD_TIMEOUT_S // 60} min" if rc == BUILD_TIMED_OUT else f"build exit {rc}"
+        return Delivery(year, "build_failed", detail=why)
+    incomplete = rc == 2
     cov = _coverage(scripts_dir, out, work / f"daycov-{year}.md")
     note = "" if cov == 0 else f"coverage exit {cov}: see {work / f'daycov-{year}.md'}"
+    if incomplete:
+        note = (f"build exit 2: a MISSING month is left out (see {work / f'coverage-{year}.md'})"
+                + (f"; {note}" if note else ""))
     try:
         landed = pd.Timestamp.now(tz="UTC")     # the manifest stamps the delivery, not the run start
         res = deliver(out, inbox, name, now=landed)
@@ -192,10 +222,10 @@ def run_year(year: int, *, data_root: Path, scripts_dir: Path, pause: float, now
             except Refused as exc:
                 note = (note + "; " if note else "") + f"mirror {m} refused: {exc}"
     except Refused as exc:
-        return Delivery(year, "refused", detail=str(exc))
+        return Delivery(year, "refused", detail=str(exc), incomplete=incomplete)
     finally:
         out.unlink(missing_ok=True)
-    return res._replace(detail=note, mirrored=mirrored)
+    return res._replace(detail=note, mirrored=mirrored, incomplete=incomplete)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -224,7 +254,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         res = run_year(y, data_root=root, scripts_dir=Path(a.scripts_dir), pause=a.pause, now=now,
                        mirrors=[Path(m) for m in a.mirror])
         print(json.dumps({"dukascopy_pull": res._asdict()}), flush=True)
-        bad |= res.action in ("build_failed", "refused")
+        bad |= run_failed(res)
     return 1 if bad else 0
 
 
