@@ -2233,7 +2233,7 @@ plus an `ingest` row to `dq_events`. The pull touches no service. Nothing for yo
 Install or update (Claude). Use root's own clone of the deployed commit `<SHA>` (the 40-character commit
 `goldbot-deploy` last recorded in `/var/lib/goldbot-deploy/deploys.jsonl`). Never install from `/opt/goldbot`.
 ```
-sudo env S=<SHA> bash -c 'set -e; [ ${#S} = 40 ]; d=$(mktemp -d /root/goldbot-ops.XXXXXX); trap "rm -rf -- $d" EXIT; git clone -q --filter=blob:none --no-checkout https://github.com/engraamirkhan/goldbot.git $d/r; git -C $d/r merge-base --is-ancestor $S origin/main; git -C $d/r checkout -q --detach $S; for u in goldbot-dukascopy-pull.service goldbot-dukascopy-pull.timer; do install -m 644 -o root -g root $d/r/goldbot/ops/linux/systemd/$u /etc/systemd/system/; done; systemctl daemon-reload' && sudo systemctl enable --now goldbot-dukascopy-pull.timer
+sudo env S=<SHA> bash -c 'set -e; [[ $S =~ ^[0-9a-f]{40}$ ]]; d=$(mktemp -d /root/goldbot-ops.XXXXXX); trap "rm -rf -- \"$d\"" EXIT; git clone -q --filter=blob:none --no-checkout https://github.com/engraamirkhan/goldbot.git "$d/r"; git -C "$d/r" merge-base --is-ancestor "$S" origin/main; git -C "$d/r" checkout -q --detach "$S"; for u in goldbot-dukascopy-pull.service goldbot-dukascopy-pull.timer; do install -m 644 -o root -g root "$d/r/goldbot/ops/linux/systemd/$u" /etc/systemd/system/; done; systemctl daemon-reload' && sudo systemctl enable --now goldbot-dukascopy-pull.timer
 ```
 The unit runs `/opt/goldbot/scripts/dukascopy_pull.py`, so the deployed commit must contain it. Re-run the line when a
 release changes either unit, because the installed units are copies.
