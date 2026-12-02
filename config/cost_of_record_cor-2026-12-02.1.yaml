@@ -5,7 +5,7 @@
 # USD per oz (= per 0.01 lot), adverse positive. Aggregates only: no trade row, account or host.
 version: cor-2026-12-02.1
 window_utc: ["2026-11-08T22:00:00+00:00", "2026-11-27T22:00:00+00:00"]
-source: "exploration fills (aux.db exploration_trades), market orders, evidence exclusions removed (0 fills); stop-exit legs charged as overshoot dropped (468); non-positive spread quarantined (11)"
+source: "exploration fills (aux.db exploration_trades), market orders, evidence exclusions removed (0 fills); stop-exit legs charged as overshoot dropped (468); non-positive spread quarantined (11); stale requested quote quarantined (0); threshold 20 s of quote age at the leg; legs without a quote timestamp kept (168)"
 interval: "bootstrap clustered by minute (entries: send minute; closes and exit legs: exit minute), 4000 resamples, seed 20261031; sparse: < 30 fills or < 5 opportunity days, unpriceable"
 cells:
   icm:

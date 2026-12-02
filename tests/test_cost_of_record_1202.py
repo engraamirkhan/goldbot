@@ -107,7 +107,8 @@ def _trade(cid: str, *, sent: pd.Timestamp = LONDON, reason: str = "time_exit", 
 
 
 def _frames(tmp_path: Path, rows: list[ExplorationRecord], legs: pd.DataFrame | None = None,
-            probes: list[cost_probe.ProbeRecord] | None = None, stop_legs: bool = False) -> C.Frames:
+            probes: list[cost_probe.ProbeRecord] | None = None, stop_legs: bool = False,
+            stale_quote_s: float | None = None) -> C.Frames:
     db = Database.open(tmp_path, "aux")
     with db.write() as conn:
         for r in rows:
@@ -116,7 +117,8 @@ def _frames(tmp_path: Path, rows: list[ExplorationRecord], legs: pd.DataFrame | 
             cost_probe.LEDGER.upsert(conn, p)
     conn = sqlite3.connect(f"file:{tmp_path / 'aux.db'}?mode=ro", uri=True)
     try:
-        return C.read_frames(conn, {"acct-a": legs} if legs is not None else {}, HOSTS, LO, HI, stop_legs=stop_legs)
+        return C.read_frames(conn, {"acct-a": legs} if legs is not None else {}, HOSTS, LO, HI, stop_legs=stop_legs,
+                             stale_quote_s=stale_quote_s)
     finally:
         conn.close()
 
@@ -248,3 +250,75 @@ def test_f5_a_day_clustered_build_resamples_whole_days(tmp_path: Path) -> None:
     assert by_day["n_minutes"] == 1 and "opportunity day" in day_t["interval"]
     with pytest.raises(ValueError, match="cluster"):
         _build(fr, cluster="hour")
+
+
+# ---------------------------------------------------------------- re-verification rulings (quant, 2026-12-02)
+AT = LONDON + pd.Timedelta(minutes=5)          # every fixture leg's ts_utc
+
+
+def _quoted(cid: str, age_s: float | None) -> ExplorationRecord:
+    t = _trade(cid)
+    return t if age_s is None else t.model_copy(update={"exit_quote_utc": AT - pd.Timedelta(seconds=age_s)})
+
+
+def test_ruling2_a_leg_on_a_stale_requested_quote_is_quarantined_whatever_its_sign(tmp_path: Path) -> None:
+    rows = [_quoted("fresh1", 1.0), _quoted("fresh2", 10.0), _quoted("stale", 30.0), _quoted("noq", None)]
+    legs = _legs(["fresh1", "fresh2", "stale", "noq"], ["time_exit"] * 4, [2401.0] * 4,
+                 [2400.9, 2400.7, 2397.0, 2400.8])               # slips 0.10, 0.30, +4.00 (stale), 0.20 (no stamp)
+    fr = _frames(tmp_path, rows, legs, stale_quote_s=20)
+    assert fr.n_stale_quote == 1 and fr.n_no_quote == 1
+    t = _build(fr)
+    cell = t["cells"]["brk"]["london"]
+    assert cell["n_exit_legs"] == 3 and cell["exit_slip_usd"] == pytest.approx((0.10 + 0.30 + 0.20) / 3)
+    assert "stale requested quote quarantined (1)" in t["source"]
+    assert "legs without a quote timestamp kept (1)" in t["source"]
+
+
+def test_ruling2_a_favourable_stale_leg_is_dropped_too_and_the_rule_is_off_by_default(tmp_path: Path) -> None:
+    rows = [_quoted("fresh", 1.0), _quoted("stale", 30.0)]
+    legs = _legs(["fresh", "stale"], ["time_exit"] * 2, [2401.0] * 2, [2400.9, 2405.0])    # stale slip -4.00
+    on = _frames(tmp_path / "a", rows, legs, stale_quote_s=20)
+    assert list(on.legs["xslip"]) == [pytest.approx(0.10)]
+    off = _frames(tmp_path / "b", rows, legs)
+    assert len(off.legs) == 2 and off.n_stale_quote == 0
+
+
+def test_ruling2_the_builder_uses_the_risk_stale_tick_threshold() -> None:
+    import inspect
+    src = inspect.getsource(C.main)
+    assert "stale_tick_seconds" in src and "stale_quote_s=" in src
+
+
+def _london_only(tmp_path: Path) -> tuple[arms.ArmCosts, dict]:
+    t = yaml.safe_load((ROOT / "config" / "cost_of_record.yaml").read_text())
+    # a session cell for london only (the table keeps its required pooled `all`, read only when asked for)
+    t["cells"] = {"icm": {"london": t["cells"]["icm"]["london"], "all": t["cells"]["icm"]["all"]}}
+    return _costs_with(tmp_path, t), t
+
+
+def test_ruling1_a_session_with_no_cell_is_unpriceable(tmp_path: Path) -> None:
+    c, t = _london_only(tmp_path)
+    lon = t["cells"]["icm"]["london"]
+    with pytest.raises(ValueError, match="no cell icm/asia on cor-2026-10-31.2: unpriceable, exclude the session"):
+        c.charged_round_trip_usd("icm", "asia")
+    assert c.charged_round_trip_usd("icm", "all") == pytest.approx(
+        max(FROZEN_FLOOR_USD, t["cells"]["icm"]["all"]["round_trip_ci90"][1]))
+    with pytest.raises(ValueError, match="no cell icm/newyork"):
+        c.overshoot_charge_usd("icm", "newyork")
+    with pytest.raises(ValueError, match="no cell icm/asia"):
+        c.screen_charges("icm", pd.Series(["asia"]).to_numpy(), t["version"])
+    want = max(FROZEN_FLOOR_USD, lon["round_trip_ci90"][1])
+    assert c.charged_round_trip_usd("icm", "london") == pytest.approx(want)
+    rt, os_ = c.screen_charges("icm", pd.Series(["london", ""]).to_numpy(), t["version"])
+    assert list(rt) == [pytest.approx(want), pytest.approx(want)]
+    assert os_[0] == pytest.approx(max(arms.OVERSHOOT_FLOOR_USD, lon["overshoot_ci90"][1]))
+    assert os_[1] == pytest.approx(os_[0])
+
+
+def test_ruling1_all_is_read_only_when_asked_and_refused_if_sparse(tmp_path: Path) -> None:
+    t = yaml.safe_load((ROOT / "config" / "cost_of_record.yaml").read_text())
+    t["cells"]["icm"]["all"]["sparse"] = True
+    c = _costs_with(tmp_path, t)
+    with pytest.raises(ValueError, match="cell icm/all is sparse"):
+        c.charged_round_trip_usd("icm", "all")
+    assert c.charged_round_trip_usd("icm", "asia") > 0          # a named session never falls back to `all`
