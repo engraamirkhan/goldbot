@@ -40,8 +40,8 @@ def test_reads_the_newest_month_even_when_it_is_a_new_year(tmp_path):
     store = _store_with_last_bar(tmp_path, NOW - pd.Timedelta(days=40))
     ts = pd.date_range(end=NOW - pd.Timedelta(days=1), periods=5, freq="1min")
     df = pd.DataFrame({"ts_utc": ts, "visible_at": ts + pd.Timedelta(minutes=1)})
-    for c in BAR_COLUMNS[2:]:
-        df[c] = 1.0
+    for col in BAR_COLUMNS[2:]:
+        df[col] = 1.0
     store.append("bars_1m", df, source="dukascopy")
     c = health.check_bars_dukascopy(_ctx(tmp_path))
     assert c is not None and c.status == "ok" and "1.0 d" in c.reason
@@ -57,3 +57,37 @@ def test_warns_when_the_inbox_holds_files_but_the_store_has_no_bars(tmp_path):
     (inbox / "xauusd_1m_dukascopy_2026.parquet").write_bytes(b"x")
     c = health.check_bars_dukascopy(_ctx(tmp_path))
     assert c is not None and c.status == "warn" and "no Dukascopy 1m bars" in c.reason
+
+
+def _research_file(folder, last: pd.Timestamp):
+    folder.mkdir(parents=True, exist_ok=True)
+    ts = pd.date_range(end=last, periods=10, freq="1min")
+    pd.DataFrame({"ts_utc": ts, "bid_close": 1.0}).to_parquet(folder / f"xauusd_1m_dukascopy_{last.year}.parquet")
+    pd.DataFrame({"ts_utc": ts - pd.Timedelta(days=400), "bid_close": 1.0}).to_parquet(
+        folder / f"xauusd_1m_dukascopy_{last.year - 1}.parquet")
+
+
+def _ctx_with_bars_path(tmp_path, path):
+    s = SETTINGS.model_copy(update={"data_root": str(tmp_path / "data")})
+    disc = s.research.discovery.model_copy(update={"bars_path": str(path)})
+    s = s.model_copy(update={"research": s.research.model_copy(update={"discovery": disc})})
+    return make_ctx(tmp_path, settings=s)
+
+
+def test_warns_when_the_research_bars_path_is_stale_though_the_store_is_fresh(tmp_path):
+    """Coordinator 2026-12-02: research.discovery.bars_path (_raw/bars on the brain) ended 2026-10-18 while the store
+    moved on; discovery and the cost-of-record refresh read it, so the line covers it too."""
+    _store_with_last_bar(tmp_path, NOW - pd.Timedelta(days=1))
+    raw = tmp_path / "data" / "_raw" / "bars"
+    _research_file(raw, NOW - pd.Timedelta(days=45))
+    c = health.check_bars_dukascopy(_ctx_with_bars_path(tmp_path, raw))
+    assert c is not None and c.status == "warn" and "research.discovery.bars_path" in c.reason
+    assert "45.0 d" in c.reason
+
+
+def test_ok_when_store_and_research_bars_path_are_both_fresh(tmp_path):
+    _store_with_last_bar(tmp_path, NOW - pd.Timedelta(days=1))
+    raw = tmp_path / "data" / "_raw" / "bars"
+    _research_file(raw, NOW - pd.Timedelta(days=2))
+    c = health.check_bars_dukascopy(_ctx_with_bars_path(tmp_path, raw))
+    assert c is not None and c.status == "ok" and "research bars 2.0 d" in c.reason

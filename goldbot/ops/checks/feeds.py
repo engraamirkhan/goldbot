@@ -608,3 +608,79 @@ def check_discovered_arm_reads(ctx: HealthContext) -> Check:
                      "never evidence (check the hosts' decisions, dq_events and minutes reach the brain store): "
                      + "; ".join(bad))
     return Check(name=name, status="ok", reason="every discovered arm read verified on its last nights")
+
+
+# ---- research bars freshness (2026-12-02: the store's Dukascopy 1m ended 2026-11-06 for 26 days, the research
+# bars_path 2026-10-18, and no line said so). The weekly pull (scripts/dukascopy_pull.py, unit
+# goldbot-dukascopy-pull.timer, Saturday 04:20 UTC) delivers into the inbox and the bars_path folder, the Saturday
+# 06:00 retrain loads the inbox: a healthy week peaks at about 7 d 8 h, so 8 d means one week was missed.
+BARS_DUKASCOPY_WARN_DAYS = 8.0
+BARS_DUKASCOPY_REMEDY = ("RUNBOOK 'Weekly Dukascopy pull': systemctl status goldbot-dukascopy-pull.timer, journalctl -u "
+                         "goldbot-dukascopy-pull")
+_RESEARCH_BARS: dict[tuple[str, float], pd.Timestamp | None] = {}    # (file, mtime) -> its newest ts_utc
+
+
+def _newest_research_bar(path: Path) -> tuple[pd.Timestamp | None, str]:
+    """(newest ts_utc, the file read) of a research bars path: a parquet file, or a folder of per-year files (the
+    highest year's file is read). One column, cached by the file's mtime."""
+    import re
+    f = path
+    if path.is_dir():
+        years = [(int(m.group(1)), q) for q in path.glob("*.parquet") if (m := re.search(r"_(\d{4})\.parquet$", q.name))]
+        if not years:
+            return None, str(path)
+        f = max(years)[1]
+    if not f.is_file():
+        return None, str(f)
+    key = (str(f), f.stat().st_mtime)
+    if key not in _RESEARCH_BARS:
+        ts = pd.read_parquet(f, columns=["ts_utc"])["ts_utc"]
+        _RESEARCH_BARS[key] = pd.Timestamp(pd.to_datetime(ts, utc=True).max()) if len(ts) else None
+    return _RESEARCH_BARS[key], str(f)
+
+
+@register_check("global", block=BLOCK_TAIL, pos=12)
+def check_bars_dukascopy(ctx: HealthContext) -> Check | None:
+    """bars:dukascopy. WARN when the newest Dukascopy 1m bar in the store (bars_1m, source dukascopy), or in the
+    research bars path (settings research.discovery.bars_path, when set), is more than BARS_DUKASCOPY_WARN_DAYS old;
+    never FAIL (nothing trades on these bars; research, cost of record and history replay read them). None where the
+    store keeps no Dukascopy bars and the inbox is empty (a dev tree, CI)."""
+    from goldbot.data.release import BAR_FILE_GLOB, LOCAL_BARS_INBOX, newest_bar_utc
+    if ctx.settings is None:
+        return None
+    root = Path(ctx.settings.data_root)
+    name = "bars:dukascopy"
+    try:
+        last = newest_bar_utc(root)
+    except (OSError, ValueError) as exc:
+        return Check(name=name, status="warn", reason=f"store bars unreadable: {type(exc).__name__}: {exc}"[:400])
+    if last is None:
+        inbox = root / LOCAL_BARS_INBOX
+        if inbox.is_dir() and any(inbox.glob(BAR_FILE_GLOB)):
+            return Check(name=name, status="warn", reason=(
+                "no Dukascopy 1m bars in the store though the inbox holds yearly files: the Saturday load has not run "
+                "or failed (job saturday_retrain, bars_synced)"))
+        return None
+    warns: list[str] = []
+    days = (ctx.now - last).total_seconds() / 86400
+    parts = [f"store {days:.1f} d (last bar {last:%Y-%m-%d %H:%M} UTC)"]
+    if days > BARS_DUKASCOPY_WARN_DAYS:
+        warns.append(parts[0])
+    bp = ctx.settings.research.discovery.bars_path
+    if bp:
+        try:
+            rlast, rfile = _newest_research_bar(Path(bp).expanduser())
+        except (OSError, ValueError) as exc:
+            rlast, rfile = None, f"{bp} ({type(exc).__name__})"
+        if rlast is None:
+            warns.append(f"research.discovery.bars_path {rfile} has no readable bars")
+        else:
+            rdays = (ctx.now - rlast).total_seconds() / 86400
+            parts.append(f"research bars {rdays:.1f} d")
+            if rdays > BARS_DUKASCOPY_WARN_DAYS:
+                warns.append(f"research.discovery.bars_path {rfile} {rdays:.1f} d (last bar {rlast:%Y-%m-%d %H:%M} UTC)")
+    if warns:
+        return Check(name=name, status="warn", reason=(
+            f"Dukascopy 1m bars older than {BARS_DUKASCOPY_WARN_DAYS:.0f} d: {'; '.join(warns)}; research, cost of "
+            f"record and history replay read stale bars; {BARS_DUKASCOPY_REMEDY}")[:600])
+    return Check(name=name, status="ok", reason="; ".join(parts))

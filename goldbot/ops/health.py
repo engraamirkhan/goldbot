@@ -168,6 +168,7 @@ from goldbot.ops.checks.family_claims import (
 from goldbot.ops.checks.feeds import (
     PNL_BASIS_GROSS_WARN_PCT,
     PNL_BASIS_WINDOW_DAYS,
+    check_bars_dukascopy,
     check_cost_of_record,
     check_costs,
     check_costs_published,
@@ -374,6 +375,7 @@ __all__ = [
     "check_broker_m1_copy",
     "check_compaction",
     "check_costs",
+    "check_bars_dukascopy",
     "check_cost_of_record",
     "check_cpcv_evidence",
     "check_costs_published",
