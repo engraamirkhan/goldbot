@@ -127,6 +127,8 @@ LIVE_EXEMPT: dict[str, str] = {
                           "market bars",
     "goldbot.data.store": "the live store (ticks, bars, broker M1, fills) the engine and bridge write and read; "
                           "research readers of it guard at their own call",
+    "scripts.dukascopy_pull": "ingest: delivers the builder's yearly 1m file into the brain inbox; reads only ts_utc to "
+                              "refuse a shrinking file (ADR 0118), no research output",
     "goldbot.data.compact": "compacts the live store's closed months in place; reads and writes the same rows",
     "goldbot.data.quarantine": "moves live-store rows that failed a data-quality check aside; no research output",
     "goldbot.data.ticks": "the live tick store reader the engine and reconcile use; research reads bars through "
