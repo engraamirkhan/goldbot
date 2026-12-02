@@ -18,6 +18,7 @@ from pathlib import Path
 import pandas as pd
 
 from goldbot.data import holdout_guard
+from goldbot.data.quality import check_bars, events_frame, quarantine
 from goldbot.data.resample import BAR_COLUMNS, resample_bars
 from goldbot.data.store import Store
 
@@ -80,6 +81,75 @@ def upload_asset(token: str, tag: str, name: str, data: bytes, *, title: str, no
     return str(up.get("browser_download_url", "")) if isinstance(up, dict) else ""
 
 
+def newest_bar_utc(root: Path, table: str = "bars_1m", *, source: str = "dukascopy",
+                   symbol: str = "XAUUSD") -> pd.Timestamp | None:
+    """The newest ts_utc of `table`/source/symbol, read from its newest year=/month= partition that holds a part file
+    (one month of one column, a few ms); None when there is none. A partition is written whole under a new name and
+    then renamed (Store._write_atomic), so the newest month always reads complete."""
+    base = Path(root) / table / f"source={source}" / f"symbol={symbol}"
+    months = sorted(base.glob("year=*/month=*"),
+                    key=lambda d: (int(d.parent.name.split("=")[1]), int(d.name.split("=")[1])), reverse=True)
+    for mdir in months:
+        parts = sorted(mdir.glob("*.parquet"))
+        if parts:
+            ts = pd.concat([pd.read_parquet(f, columns=["ts_utc"]) for f in parts])["ts_utc"]
+            return pd.Timestamp(pd.to_datetime(ts, utc=True).max())
+    return None
+
+
+def ingest_checks(store: Store, b1: pd.DataFrame, *, source: str) -> pd.DataFrame:
+    """Design (Data quality): checks on every ingest. `check_bars` runs on the minutes newer than everything the store
+    already holds for `source` (in bars_1m or bars_quarantine), with the last held minute in front so a hole at the
+    boundary (a week never delivered) is seen; error rows go to `bars_quarantine` (from_table bars_1m, reason = their
+    flag) and are dropped from the returned frame; warnings stay; every event, plus one `ingest` info row (counts and
+    span), goes to `dq_events` (source = `source`). Re-loading the same files finds no new minute and records nothing."""
+    if b1.empty:
+        return b1
+    known = [t for t in (newest_bar_utc(store.root, "bars_1m", source=source),
+                         newest_bar_utc(store.root, "bars_quarantine", source=source)) if t is not None]
+    last = max(known) if known else None
+    ts = pd.to_datetime(b1["ts_utc"], utc=True)
+    new = b1[ts > last] if last is not None else b1
+    if new.empty:
+        return _without_quarantined(store, b1, source)
+    head = b1[ts <= last].tail(1) if last is not None else b1.iloc[0:0]
+    cols = [c for c in b1.columns if c != "dq_flag"]
+    checked, events = check_bars(pd.concat([head[cols], new[cols]], ignore_index=True))
+    checked = checked[pd.to_datetime(checked["ts_utc"], utc=True) > last] if last is not None else checked
+    if "dq_flag" in new.columns:            # a flag the builder set (imputed side, partial month) is kept
+        prior = new.set_index(pd.to_datetime(new["ts_utc"], utc=True))["dq_flag"].fillna("").astype(str)
+        mine = checked["dq_flag"].astype(str).to_numpy()
+        was = prior.reindex(pd.to_datetime(checked["ts_utc"], utc=True)).fillna("").to_numpy()
+        checked["dq_flag"] = [a if a else b for a, b in zip(mine, was)]
+    _clean, held = quarantine(checked)
+    now = pd.Timestamp.now("UTC")
+    if not held.empty:
+        store.append("bars_quarantine", held.assign(from_table="bars_1m", quarantine_reason=held["dq_flag"],
+                                                    quarantined_utc=now), source=source)
+    nts = pd.to_datetime(new["ts_utc"], utc=True)
+    warned = sum(e.severity == "warning" for e in events)
+    detail = (f"{len(new)} new 1m bars {nts.min():%Y-%m-%d %H:%M}..{nts.max():%Y-%m-%d %H:%M} UTC; "
+              f"{len(held)} quarantined; {warned} warnings")
+    ev = events_frame(events)
+    ev = pd.concat([ev, pd.DataFrame([{"ts_utc": nts.max(), "check": "ingest", "severity": "info",
+                                       "detail": detail}])], ignore_index=True)
+    store.append("dq_events", ev.assign(table="bars_1m"), source=source, dedupe=False)
+    log.info("bar ingest (%s): %s", source, detail)
+    return _without_quarantined(store, b1, source)
+
+
+def _without_quarantined(store: Store, b1: pd.DataFrame, source: str) -> pd.DataFrame:
+    """`b1` without the minutes `bars_quarantine` holds for `source`'s bars_1m: a re-load of the same yearly file must
+    not write a quarantined row back into the bar table."""
+    q = store.read("bars_quarantine", source=source)
+    if q.empty or "from_table" not in q.columns:
+        return b1
+    gone = pd.DatetimeIndex(pd.to_datetime(q.loc[q["from_table"] == "bars_1m", "ts_utc"], utc=True))
+    if gone.empty:
+        return b1
+    return b1[~pd.to_datetime(b1["ts_utc"], utc=True).isin(gone)].reset_index(drop=True)
+
+
 def load_into_store(store: Store, files: list[Path], *, source: str = "dukascopy") -> dict[str, int]:
     """Append 1m bars and their resampled timeframes; the store de-duplicates, so re-loading is idempotent. The
     reference release (source dukascopy, the rank-3 feed of `account_bars.minute_versions`) keeps no write time; 1m
@@ -88,6 +158,7 @@ def load_into_store(store: Store, files: list[Path], *, source: str = "dukascopy
     if not files:
         return {}
     b1 = pd.concat([pd.read_parquet(f) for f in files]).drop_duplicates("ts_utc").sort_values("ts_utc").reset_index(drop=True)
+    b1 = ingest_checks(store, b1, source=source)
     m1 = b1.drop(columns=["source", "dq_flag"], errors="ignore")
     if source != "dukascopy":
         m1 = m1.assign(available_utc=pd.Timestamp.now("UTC"))
