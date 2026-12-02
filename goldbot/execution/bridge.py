@@ -18,7 +18,9 @@ Order safety: `place_order`, `modify` and `close` are never retried. A timeout a
 `BridgeUnavailable`, exactly like a terminal that died after `order_send`; the engine treats an entry that raised it as
 an ambiguous order (goldbot/engine/order_send.py) and finds the fill by its client order id in positions and deals
 (row X7, BACKLOG 72), so an order is never sent twice. The engine sends entries through a client of their own on a
-worker thread with the account's `order_timeout_s`. Read-only calls are retried once. While the bridge is unreachable there are no ticks, so the gate's stale-data rule blocks entries;
+worker thread with the account's `order_timeout_s`. Read-only calls are retried once. A refusing bridge (a restart) is
+backed off, 50 ms rising to 1 s with jitter, the exit path capped inside the exit SLO; a call inside the window is not
+sent and raises BridgeUnavailable (goldbot/execution/bridge_backoff.py). While the bridge is unreachable there are no ticks, so the gate's stale-data rule blocks entries;
 open positions keep their broker-side stop and target (sent with every order).
 
 Defence in depth on the terminal's side: requests time out after `SOCKET_TIMEOUT_S` (a stalled connection holds
@@ -71,6 +73,7 @@ from pydantic import BaseModel
 
 from goldbot.base import load_record
 from goldbot.data.calendar import TradingSession
+from goldbot.execution.bridge_backoff import BACKOFF_FIRST_S, BACKOFF_MAX_S, EXIT_METHODS, BridgeBackoff
 from goldbot.execution.bridge_queue import (
     HEALTH,
     MAX_QUEUED,
@@ -1080,11 +1083,12 @@ def bridge_server_tz(url: str, timeout_s: float = 5.0, get: Callable[..., Any] =
 
 class RemoteBroker:
     """The `Broker` protocol over the bridge. Read-only calls retry once; order calls never retry. `observe_only`
-    (ADR 0063): every call outside OBSERVE_METHODS raises ObserveOnlyRefused before anything is sent."""
+    (ADR 0063): every call outside OBSERVE_METHODS raises ObserveOnlyRefused before anything is sent. `backoff`
+    (bridge_backoff.py): refused connections back off, and a call inside the window raises BridgeUnavailable unsent."""
 
     def __init__(self, url: str, token: str, *, name: str = "mt5-remote", timeout_s: float = 10.0,
                  order_timeout_s: float = 15.0, post: Callable[..., Any] | None = None,
-                 observe_only: bool = False) -> None:
+                 observe_only: bool = False, backoff: BridgeBackoff | None = None) -> None:
         self.url, self.name = url.rstrip("/"), name
         self.observe_only = observe_only
         self._token, self.timeout_s, self.order_timeout_s = token, timeout_s, order_timeout_s
@@ -1092,6 +1096,7 @@ class RemoteBroker:
         self._session = requests.Session()
         self._post = post or self._session.post
         self._ticks_many_served = True  # False after a v9 bridge refused ticks_many: one last_tick per symbol since
+        self.backoff = backoff or BridgeBackoff()
 
     def _call(self, method: str, *args: Any) -> Any:
         if self.observe_only and method not in OBSERVE_METHODS:
@@ -1099,7 +1104,12 @@ class RemoteBroker:
         _, retry = METHODS[method]
         attempts = self.read_attempts if retry else 1
         timeout = self.timeout_s if retry else self.order_timeout_s
+        exit_path = method in EXIT_METHODS
         for i in range(attempts):
+            if (left := self.backoff.wait_left(exit_path=exit_path)) > 0.0:
+                if i == 0 or left > BACKOFF_FIRST_S:      # only a read's one retry waits out the first step
+                    raise BridgeUnavailable(f"bridge {method}: backing off a refusing bridge, nothing sent")
+                self.backoff.sleep(left)
             # timeout_s (v7): the bridge drops a read still queued after it (BACKLOG 135); v6 bridges ignore it
             body = json.dumps({"method": method, "args": [_encode(a) for a in args], "sent_at": time.time(),
                                "timeout_s": timeout})
@@ -1107,9 +1117,16 @@ class RemoteBroker:
                 r = self._post(f"{self.url}/rpc", data=body, timeout=timeout,
                                headers={"Authorization": f"Bearer {self._token}", "Content-Type": "application/json"})
             except requests.RequestException as exc:
+                if isinstance(exc, requests.ConnectionError):     # refused or reset, not a slow answer (ReadTimeout)
+                    if not self.backoff.failures:
+                        log.warning("bridge %s refused the connection: backing off (%g s rising to %g s)",
+                                    self.name, BACKOFF_FIRST_S, BACKOFF_MAX_S)
+                    self.backoff.refused()
                 if i + 1 < attempts:
                     continue
                 raise BridgeUnavailable(f"bridge {method}: {type(exc).__name__}") from exc
+            if (n := self.backoff.answered()):
+                log.info("bridge %s answering again after %d refused connections", self.name, n)
             if r.status_code != 200:
                 try:
                     msg = r.json().get("error", "")
