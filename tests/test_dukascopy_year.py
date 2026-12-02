@@ -405,10 +405,18 @@ def _day_frame(days: list[dt.date]) -> pd.DataFrame:
     return pd.DataFrame({"ts_utc": ts, "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 1.0})
 
 
-def test_missing_weekdays_lists_only_empty_weekdays():
+def test_missing_weekdays_lists_only_empty_trading_days():
     have = _day_frame([dt.date(2020, 5, 25), dt.date(2020, 5, 29)])
     miss = dy.missing_weekdays(have, dt.date(2020, 5, 25), dt.date(2020, 6, 1))
-    assert miss == [dt.date(2020, 5, 26), dt.date(2020, 5, 27), dt.date(2020, 5, 28)]
+    # Sunday 05-31 carries the Asian open (about 60-120 bars): asked for again too; Saturday 05-30 never trades
+    assert miss == [dt.date(2020, 5, 26), dt.date(2020, 5, 27), dt.date(2020, 5, 28), dt.date(2020, 5, 31)]
+
+
+def test_a_throttled_sunday_is_asked_for_again():
+    """2026-12-02: 9 of 48 Sunday opens were missing from the 2026 file (11-08, 11-15, 11-22 in the backfill), each
+    showing as a Monday 00:00 'spike': missing_weekdays skipped Sundays, so a throttled Sunday was never retried."""
+    have = _day_frame([dt.date(2026, 11, 9), dt.date(2026, 11, 10)])
+    assert dt.date(2026, 11, 8) in dy.missing_weekdays(have, dt.date(2026, 11, 8), dt.date(2026, 11, 11))
 
 
 def test_download_side_refetches_days_a_salvage_pass_silently_dropped(monkeypatch, tmp_path):

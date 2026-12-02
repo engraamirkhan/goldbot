@@ -348,10 +348,11 @@ def download_side(start: dt.date, end: dt.date, side: str, outdir: Path, attempt
 
 
 def missing_weekdays(df: pd.DataFrame, start: dt.date, end: dt.date) -> list[dt.date]:
-    """Weekdays in [start, end) with no bar at all (closures included: a refetch of those is cheap and returns empty)."""
+    """Trading days (Sunday to Friday) in [start, end) with no bar at all (closures included: a refetch of those is cheap
+    and returns empty). Sunday counts: it carries the Asian open, and a throttled Sunday used to be lost for good."""
     have = set(pd.DatetimeIndex(df["ts_utc"]).date)
     days = (start + dt.timedelta(days=i) for i in range((end - start).days))
-    return [d for d in days if d.weekday() < 5 and d not in have]
+    return [d for d in days if d.weekday() != 5 and d not in have]   # Sunday carries the Asian open
 
 
 def month_bars(start: dt.date, end: dt.date, tmp: Path, attempts: int = 2,
