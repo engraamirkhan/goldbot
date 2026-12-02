@@ -15,7 +15,10 @@ depends on is stale or failing, so a silent loop is an alert, not a discovery.
                bare HTTP 403 in their results with no alert
   parity       a replay-parity fire (aux.db review_actions kind replay_parity; amendment 2026-11-15 section 3) within
                replay_parity.ALERT_DAYS: replay-twin reads unvalidated
-  jobs         a scheduler job whose last run errored (also job:<name>; listed here so the ci-loop issue names it)
+  jobs         a scheduler job whose last run errored (also job:<name>; listed here so the ci-loop issue names it), or
+               whose last run returned but reports a failure inside its result: a non-empty top-level `error` /
+               `errors`, or a `brokers.<broker>.error` (diagnostics 2026-12-02: self_retrain with one broker's read
+               failed, and a setup `{"error": ...}`, were recorded ok)
 
 State that cannot be read is "can't check": a WARN that reaches the owner (NOTIFY_ON_WARN), never a pass. A writer
 not in use yet (no aux.db, a job that never ran) is not judged. Reads only: files and aux.db read-only; no order path.
@@ -56,6 +59,13 @@ REGISTRY_JOBS_HINT = "tournament, research_director"   # the jobs that sync it (
 Verdict = Literal["ok", "fail", "cant_check"]
 _LONG_NUMBER = re.compile(r"\d{6,}")
 _HOST = re.compile(r"\b\d{1,3}(\.\d{1,3}){3}\b")
+# security review of d8d1e14a: emails, scheme://host URLs and dotted DNS names read <host> too. A DNS name is two or
+# more labels ending in one of HOST_TLDS, so qualified Python names (goldbot.ops.jobs, self.app, jobs.py: py, app, io
+# and info are left out on purpose) and decimals survive; a host under another TLD is not masked (accepted gap)
+HOST_TLDS = ("com", "net", "org", "uk", "eu", "de", "us", "cloud", "internal", "arpa")
+_URL = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s/'\"<>]+", re.IGNORECASE)
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+_DNS = re.compile(rf"(?<![\w.@-])(?:[a-z0-9-]+\.)+(?:{'|'.join(HOST_TLDS)})(?![\w-]|\.\w)", re.IGNORECASE)
 
 
 class LoopItem(FrozenRecord):
@@ -65,9 +75,11 @@ class LoopItem(FrozenRecord):
 
 
 def _clean(text: str, limit: int = ERROR_CHARS) -> str:
-    """First line, ids and hosts masked: the text reaches a public issue (a 6+ digit run would also drop the whole
+    """First line, ids, hosts (IPv4, DNS names under HOST_TLDS, emails, URLs) masked: the text reaches a public issue (a 6+ digit run would also drop the whole
     line in daily_review.scrub, e.g. a release id in a GitHub URL)."""
     first = (text.strip().splitlines() or [""])[0]
+    for pattern in (_URL, _EMAIL, _DNS):
+        first = pattern.sub("<host>", first)
     return _HOST.sub("<host>", _LONG_NUMBER.sub("<n>", first))[:limit]
 
 
@@ -296,11 +308,31 @@ def _parity(state_dir: Path, now: pd.Timestamp) -> LoopItem:
                                                           f"{', '.join(sorted(at))}")
 
 
+def _inner_errors(result: Any) -> list[str]:
+    """What a job that returned normally still reports as failed in its `last_result`: a non-empty top-level `error`
+    or `errors`, or a non-empty `brokers.<broker>.error` (self_retrain's per-broker read, failure-isolated so the job
+    itself succeeds). Diagnostics 2026-12-02: such a run was recorded as ok and the jobs line stayed green."""
+    if not isinstance(result, dict):
+        return []
+    out = [f"{k} {v if isinstance(v, str) else json.dumps(v, default=str)}" for k in ("error", "errors")
+           if (v := result.get(k))]
+    brokers = result.get("brokers")
+    if isinstance(brokers, dict):
+        out += [f"{b} error {o['error']}" for b, o in sorted(brokers.items())
+                if isinstance(o, dict) and o.get("error")]
+    return out
+
+
 def _errored(jobs: dict[str, Any]) -> LoopItem:
     bad = [f"{n}: {_clean(str(j.get('last_error') or '?'), 120)}" for n, j in sorted(jobs.items())
            if isinstance(j, dict) and j.get("last_ok") is False]
-    if bad:
-        return LoopItem(writer="jobs", verdict="fail", reason="last run errored: " + "; ".join(bad))
+    inner = [f"{n}: {_clean('; '.join(errs), 120)}" for n, j in sorted(jobs.items())
+             if isinstance(j, dict) and j.get("last_ok") is not False
+             and (errs := _inner_errors(j.get("last_result")))]
+    if bad or inner:
+        parts = (["last run errored: " + "; ".join(bad)] if bad else []) + \
+                (["last run reported errors inside: " + "; ".join(inner)] if inner else [])
+        return LoopItem(writer="jobs", verdict="fail", reason="; ".join(parts))
     return LoopItem(writer="jobs", verdict="ok", reason="no job's last run errored")
 
 

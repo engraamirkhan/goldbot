@@ -144,6 +144,13 @@ RUN_MAX_AGE = pd.Timedelta(days=8)
 # "skipped"), never an error. The table's status CHECK (migration 43) stays 'ok' for it, so no table rebuild and a
 # rollback still reads the row (as an ok row with 0 labels, which the older health WARNs on).
 SKIP_NO_LABELS = "no labels"
+# diagnostics 2026-12-02: a failed read of LabelsMissing (below) has its own status, so health names it instead of a
+# generic "error". Same route as the skip: the table's status CHECK (migration 43) has no such value, so the row is
+# stored 'error' with detail["status"] and `latest_runs` reads it back (a rollback reads it as an error row). A row of
+# `record_failure` has no counts: its NOT NULL count columns keep a 0 on disk and `latest_runs` reads them as None
+# (FAILED_COUNTS), so no reader prints a failed run as "0 labels".
+LABELS_MISSING = "labels_missing"
+FAILED_COUNTS = ("n_labels", "n_with_features", "n_weights", "n_arms", "n_shadow", "n_demoted")
 
 Status = Literal["active", "shadow", "demoted", "superseded"]
 
@@ -1174,14 +1181,18 @@ def run_broker(db: Database, *, broker: str, slot: pd.Timestamp, cutoff: pd.Time
 
 def record_failure(db: Database, *, broker: str, slot: pd.Timestamp, cutoff: pd.Timestamp, status: str,
                    error: str) -> None:
-    """A run that could not train (error, or switched off): a row all the same, so health sees it."""
+    """A run that could not train (error, LABELS_MISSING, or switched off): a row all the same, so health sees it. Its
+    counts are unknown, not 0: the 0s on disk only satisfy migration 43's NOT NULL (`latest_runs` reads them None);
+    LABELS_MISSING is stored 'error' with detail["status"] (comment at LABELS_MISSING)."""
+    stored = "error" if status == LABELS_MISSING else status
+    detail = {"error": error[:500], **({"status": status} if stored != status else {})}
     with db.write() as conn:
         conn.execute(
             "INSERT OR REPLACE INTO self_retrain_runs (run_id, broker, spec_version, slot_ns, cutoff_ns, run_ns, status, "
             "n_labels, n_with_features, n_features, n_weights, n_arms, n_active, n_shadow, n_demoted, detail) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, 0, 0, 0, 0, 0, ?)",
             (f"{SPEC_VERSION}-{broker}-{cutoff:%Y%m%dT%H%M}", broker, SPEC_VERSION, int(slot.value), int(cutoff.value),
-             now_ns(), status, len(INPUTS), json.dumps({"error": error[:500]})))
+             now_ns(), stored, len(INPUTS), json.dumps(detail)))
 
 
 def demote_broker(db: Database, broker: str, reason: str) -> int:
@@ -1208,10 +1219,21 @@ def skip_of(run: Mapping[str, Any]) -> str | None:
     return str(skip) if skip else None
 
 
+def _detail_status(run: Mapping[str, Any]) -> str | None:
+    """A failed row's own status in its detail (LABELS_MISSING), or None."""
+    try:
+        d = json.loads(str(run.get("detail") or "{}"))
+    except ValueError:
+        return None
+    st = d.get("status") if isinstance(d, dict) else None
+    return str(st) if st else None
+
+
 def latest_runs(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """The newest run's rows (one per broker), each with `n_active` read from the models table (every model active
     now, not only this run's decisions); [] before any run or before the table exists. A skipped broker's row (stored
-    'ok' with detail["skip"]) reads status "skipped" with its `skip` reason."""
+    'ok' with detail["skip"]) reads status "skipped" with its `skip` reason; a failed row (`record_failure`) reads its
+    FAILED_COUNTS as None, and status LABELS_MISSING when its detail says so."""
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'self_retrain_runs'").fetchone() \
             is None:
         return []
@@ -1228,6 +1250,10 @@ def latest_runs(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         g["n_active"] = int(active.get(g["broker"], 0))
         if g["status"] == "ok" and (skip := skip_of(g)) is not None:
             g["status"], g["skip"] = "skipped", skip
+        elif g["status"] != "ok":                     # record_failure: no counts (diagnostics 2026-12-02)
+            g.update(dict.fromkeys(FAILED_COUNTS))
+            if _detail_status(g) == LABELS_MISSING:
+                g["status"] = LABELS_MISSING
     return got   # `n_served` is the health check's (`served_counts`: it needs the accounts and the arm spec)
 
 
@@ -1235,21 +1261,27 @@ def health(runs: Sequence[Mapping[str, Any]], now: pd.Timestamp, *, enabled: boo
     """(status, reason) for the `self_retrain` health check: WARN when switched off, when no run in RUN_MAX_AGE, when
     the newest run failed or trained on 0 labels (learning must never be silently off). Counts, never schedules. A
     broker skipped for no labels is not a failure (SKIP_NO_LABELS): named in the reason, never "run failed"; a run in
-    which every broker skipped still WARNs on its 0 labels."""
+    which every broker skipped still WARNs on its 0 labels. A LABELS_MISSING row is a failed run named as such. The
+    counts are summed over the ok rows only; with a failed row the reason says its counts are unknown, not 0."""
     if not enabled:
         return "warn", "self-retrain is switched off (research.self_retrain.enabled): nothing learns from the labels"
     if not runs:
         return "warn", "no self-retrain run recorded yet (weekly, Sunday; job self_retrain)"
     last = pd.Timestamp(max(int(r["run_ns"]) for r in runs), unit="ns", tz="UTC")
-    labels = sum(int(r["n_labels"] or 0) for r in runs)
-    feats = sum(int(r["n_with_features"] or 0) for r in runs)
-    weights = sum(int(r["n_weights"] or 0) for r in runs)
-    active = sum(int(r["n_active"] or 0) for r in runs)
-    served = sum(int(r.get("n_served") or 0) for r in runs)
-    arms = sum(int(r["n_arms"] or 0) for r in runs)
-    bad = [f"{r['broker']}:{r['status']}" for r in runs if r["status"] not in ("ok", "skipped")]
+    ok = [r for r in runs if r["status"] == "ok"]     # quant LOW-1 on d8d1e14a: a failed row's counts are unknown
+    labels = sum(int(r["n_labels"] or 0) for r in ok)
+    feats = sum(int(r["n_with_features"] or 0) for r in ok)
+    weights = sum(int(r["n_weights"] or 0) for r in ok)
+    active = sum(int(r["n_active"] or 0) for r in ok)
+    served = sum(int(r.get("n_served") or 0) for r in ok)
+    arms = sum(int(r["n_arms"] or 0) for r in ok)
+    bad = [f"{r['broker']}:{r['status']}" + (" (labels missing: horizon-complete gold candidates with 0 r2 labels by "
+                                              "the cutoff; replay labeller stalled?)"
+                                              if r["status"] == LABELS_MISSING else "")
+           for r in runs if r["status"] not in ("ok", "skipped")]
     skipped = [f"{r['broker']} skipped ({r.get('skip') or SKIP_NO_LABELS})" for r in runs if r["status"] == "skipped"]
-    msg = (f"last run {last:%Y-%m-%d %H:%M} UTC: {labels} labels, {feats} with features, {arms} arms, {weights} "
+    unknown = f" ({len(bad)} broker(s) failed: counts unknown, not 0)" if bad else ""
+    msg = (f"last run {last:%Y-%m-%d %H:%M} UTC: {labels} labels{unknown}, {feats} with features, {arms} arms, {weights} "
            f"weights, {active} active (promoted), {served} serving the demo gate (filters `may_gate` accepts on "
            "gate-eligible arms, engine/shadow_scoring.py; model_watch rolls back a shadow one on harm)"
            + "".join(f"; {s}" for s in skipped))

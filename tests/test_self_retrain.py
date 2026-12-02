@@ -1054,11 +1054,31 @@ def test_horizon_complete_candidates_with_no_r2_label_are_a_failed_read_never_a_
         runs = {r["broker"]: r for r in sr.latest_runs(conn)}
         assert conn.execute("SELECT status FROM self_retrain_models WHERE broker = 'vantage'").fetchall() == [
             ("demoted",)]
-    assert runs["vantage"]["status"] == "error"
+    assert runs["vantage"]["status"] == "labels_missing"         # its own status, not a generic error (diag 12-02)
     assert "1 horizon-complete candidates" in json.loads(runs["vantage"]["detail"])["error"]
     at = pd.Timestamp(max(r["run_ns"] for r in runs.values()), unit="ns", tz="UTC")
     status, reason = sr.health(list(runs.values()), at, enabled=True)
-    assert status == "warn" and "self-retrain run failed (vantage:error)" in reason
+    assert status == "warn" and "self-retrain run failed (vantage:labels_missing" in reason
+    assert "labels missing" in reason
+
+
+def test_a_failed_run_row_reads_its_counts_as_unknown_not_zero(db):
+    """Diagnostics 2026-12-02: an error row read as "0 labels". A row of `record_failure` has no counts: they read
+    None (the table's NOT NULL columns keep a 0 on disk, migration 43, so no table rebuild); an ok row keeps its own."""
+    slot = START + pd.Timedelta(days=9)
+    sr.record_failure(db, broker="icm", slot=slot, cutoff=slot - pd.Timedelta(days=1), status="error",
+                      error="KeyError: 'arm_id'")
+    sr.record_failure(db, broker="vantage", slot=slot, cutoff=slot - pd.Timedelta(days=1), status="labels_missing",
+                      error="vantage: 3 horizon-complete candidates by the cutoff and 0 r2 labels")
+    with db.connection() as conn:
+        runs = {r["broker"]: r for r in sr.latest_runs(conn)}
+    assert runs["icm"]["status"] == "error" and runs["vantage"]["status"] == "labels_missing"
+    for r in runs.values():
+        assert all(r[c] is None for c in ("n_labels", "n_with_features", "n_weights", "n_arms", "n_shadow",
+                                          "n_demoted")), r
+    status, reason = sr.health(list(runs.values()), pd.Timestamp(max(r["run_ns"] for r in runs.values()),
+                                                                 unit="ns", tz="UTC"), enabled=True)
+    assert status == "warn" and "icm:error" in reason and "vantage:labels_missing" in reason
 
 
 def test_load_rows_counts_horizon_complete_unlabelled_candidates_without_r2_voids(db):
@@ -1263,3 +1283,22 @@ def test_a_count_only_vantage_pair_has_no_fitted_model():
     assert got["model"] is None and got["count_only"] is True
     d = sr.decide([{"broker": "vantage", "counts": {}, "active": {}, "arms": {"RBR15": got}}], serve=True)
     assert d[("vantage", "RBR15")]["gate_pass"] is False and "never judged" in d[("vantage", "RBR15")]["reason"]
+
+
+def test_health_sums_counts_over_ok_rows_only_and_says_failed_counts_are_unknown(db):
+    """Quant LOW-1 on d8d1e14a: two failed brokers' counts are unknown, not 0; the summary counts the ok rows and says
+    so."""
+    slot = START + pd.Timedelta(days=9)
+    for broker in ("icm", "vantage"):
+        sr.record_failure(db, broker=broker, slot=slot, cutoff=slot - pd.Timedelta(days=1), status="error",
+                          error="KeyError: 'arm_id'")
+    with db.connection() as conn:
+        runs = sr.latest_runs(conn)
+    at = pd.Timestamp(max(r["run_ns"] for r in runs), unit="ns", tz="UTC")
+    status, reason = sr.health(runs, at, enabled=True)
+    assert status == "warn" and "0 labels (2 broker(s) failed: counts unknown, not 0)" in reason
+    ok = {"broker": "x", "status": "ok", "run_ns": runs[0]["run_ns"], "n_labels": 900, "n_with_features": 850,
+          "n_weights": 82, "n_arms": 3, "n_active": 1}
+    assert "900 labels (2 broker(s) failed: counts unknown, not 0), 850 with features" in sr.health(
+        [ok, *runs], at, enabled=True)[1]
+    assert "counts unknown" not in sr.health([ok], at, enabled=True)[1]

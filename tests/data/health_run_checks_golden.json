@@ -333,7 +333,7 @@
   [
    "costs:of_record",
    "ok",
-   "every broker's cost-of-record cells measured within 30 d"
+   "every broker's cost-of-record cells measured within 30 d (v1, v3)"
   ],
   [
    "data_quality",
@@ -947,7 +947,7 @@
   [
    "costs:of_record",
    "ok",
-   "every broker's cost-of-record cells measured within 30 d"
+   "every broker's cost-of-record cells measured within 30 d (v1, v3)"
   ],
   [
    "data_quality",

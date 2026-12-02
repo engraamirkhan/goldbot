@@ -5,7 +5,7 @@ account, no host).
 
     python -m goldbot.research.cost_of_record --state-dir state --data-root <store> \
         --from-day 2026-10-26 --to-day 2026-10-30 --host icm-demo=icm --host vantage-demo=vantage \
-        --version cor-2026-10-31.2 --out config/cost_of_record.yaml
+        --version cor-2026-10-31.2 --out config/cost_of_record_<version>.yaml
 
 Definitions (every one in USD per oz, adverse positive):
 * population: filled exploration market orders sent in the window; order ids void for `cost_cells`
@@ -295,7 +295,16 @@ HEADER = """# The cost of record (docs/research/cost-of-record-2026-10-31.md): w
 
 
 def _num(x: float) -> str:
-    return f"{round(float(x), 3) + 0.0:g}"
+    """A table number: 4 significant figures, never fewer than 3 decimals (diagnostics 2026-12-02: 3 decimals rounded
+    an FX spread such as EURUSD's 0.00012 to 0, a free cost), positional (a YAML 1.1 reader takes "1e-05" for a
+    string); integers exact, nan / inf as before."""
+    v = float(x)
+    if not np.isfinite(v):
+        return f"{v:g}"
+    if v.is_integer():
+        return str(int(v))
+    digits = max(3, 3 - int(np.floor(np.log10(abs(v)))))
+    return np.format_float_positional(round(v, digits) + 0.0, trim="-")
 
 
 def render_yaml(table: dict[str, Any]) -> str:
@@ -334,7 +343,7 @@ def _day_bounds(first: str, last: str) -> tuple[pd.Timestamp, pd.Timestamp]:
 #
 #     python -m goldbot.research.cost_of_record fill-to-bar --state-dir state --bars <xauusd_1m_dukascopy_2026.parquet> \
 #         --from-day 2026-10-26 --to-day 2026-11-06 --host <account>=icm ... --host <account>=vantage \
-#         --version cor-2026-11-15.3 --out config/cost_of_record_v3.yaml
+#         --version cor-2026-11-15.3 --out config/cost_of_record_<version>.yaml
 #
 # Definitions (USD per oz, adverse positive):
 # * population: closed gold exploration fills sent in the window (pyramid adds and `cost_cells` exclusions dropped)
@@ -686,6 +695,25 @@ def load_research_bars(path: str | Path, lo: pd.Timestamp, hi: pd.Timestamp) -> 
     return b1[((ts >= a) & (ts < z)).to_numpy()].reset_index(drop=True)
 
 
+REFUSE_OVERWRITE = ("refusing to overwrite a published cost of record (ADR 0084 point 6): write a new file for "
+                    "version .N+1")
+
+
+def _refuse_published(out: str | None) -> None:
+    """Quant MED-1 on d8d1e14a (ADR 0084 point 6): a published version is never rewritten. Checked before any read."""
+    if out and Path(out).exists():
+        raise SystemExit(REFUSE_OVERWRITE)
+
+
+def _write_new(out: str, text: str) -> None:
+    """Exclusive create: a file that appeared during the build is refused too, never truncated."""
+    try:
+        with Path(out).open("x", encoding="utf-8") as fh:
+            fh.write(text)
+    except FileExistsError:
+        raise SystemExit(REFUSE_OVERWRITE) from None
+
+
 def main_fill_to_bar(argv: Sequence[str]) -> None:
     ap = argparse.ArgumentParser(description="Build the cost of record v3 (fill-to-research-bar)")
     ap.add_argument("--state-dir", required=True, help="the folder holding aux.db (opened read-only)")
@@ -696,6 +724,7 @@ def main_fill_to_bar(argv: Sequence[str]) -> None:
     ap.add_argument("--version", required=True)
     ap.add_argument("--out", help="the YAML to write (default: stdout)")
     args = ap.parse_args(argv)
+    _refuse_published(args.out)
     hosts = dict(h.split("=", 1) for h in args.host)
     lo, hi = _day_bounds(args.from_day, args.to_day)
     b = mid_bars(load_research_bars(args.bars, lo, hi))
@@ -710,7 +739,7 @@ def main_fill_to_bar(argv: Sequence[str]) -> None:
                               atr14=atr14_medians(b, lo, end))
     text = render_fill_to_bar_yaml(table)
     if args.out:
-        Path(args.out).write_text(text)
+        _write_new(args.out, text)
     else:
         print(text, end="")
 
@@ -730,6 +759,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--version", required=True)
     ap.add_argument("--out", help="the YAML to write (default: stdout)")
     args = ap.parse_args(rest)
+    _refuse_published(args.out)
     hosts = dict(h.split("=", 1) for h in args.host)
     lo, hi = _day_bounds(args.from_day, args.to_day)
     legs: dict[str, pd.DataFrame] = {}
@@ -746,7 +776,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         conn.close()
     text = render_yaml(build_table(fr, version=args.version, window_utc=(lo.isoformat(), hi.isoformat())))
     if args.out:
-        Path(args.out).write_text(text)
+        _write_new(args.out, text)
     else:
         print(text, end="")
 

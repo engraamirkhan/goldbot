@@ -5,6 +5,49 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- Detection and hygiene fixes from the 2026-12-02 diagnostics (fix/diag-1202). No order or exit path changed, and
+  no table rebuilt or published.
+  (1) The `feedback_loop` "jobs" line now also FAILs on a job that returned normally but reports a failure in its
+  `last_result`: a non-empty top-level `error`/`errors`, or a `brokers.<b>.error` (self_retrain with one broker's
+  read failed; setup `{"error": ...}`). Before, both were recorded as ok (goldbot/ops/checks/loop.py
+  `_inner_errors`).
+  (2) Self-retrain failure rows no longer read as "0 labels". `latest_runs` reads a failed row's counts as None
+  (`FAILED_COUNTS`), and the self_retrain check prints "run failed (<status>)" instead of "N: 0 labels" or "trained
+  on 0 of 0". `LabelsMissing` now has its own status, `labels_missing`, which health names ("labels missing:
+  horizon-complete gold candidates with 0 r2 labels"). Migration 43 keeps NOT NULL counts and a status CHECK without
+  that value, so, as with the no-labels skip, the row is stored as `error` with detail["status"], with 0s on disk. No
+  table rebuild, and a rollback still reads the row.
+  (3) `scripts/backup_retention.sh --dry-run` no longer runs `restic unlock`, which deletes lock files. The real run
+  still unlocks. Role checks are unchanged.
+  (4) `.gitignore` now covers `/<stdout>`; root `*.parquet` was already covered by `*.parquet`. `checkout_drift`
+  WARNs on a stray `*.parquet` or `<stdout>` file in the checkout root, ignored or not. It lists the root directly
+  and makes one `git ls-files` call, only when such a name exists, to drop tracked files. RUNBOOK "Checkout drift"
+  has a step for it.
+  (5) `costs:of_record` watches both v1 (config/cost_of_record.yaml) and v3 (config/cost_of_record_v3.yaml, the
+  research default). Its remedy is now "publish a new version via PR (ADR 0064)" instead of a command that rewrites
+  config/.
+  (6) `cost_of_record._num` renders 4 significant figures, never fewer than 3 decimals, positional, with integers
+  exact. An FX cell such as 0.00012 no longer renders as 0. Existing tables are unchanged until the next publish.
+  Review follow-up (quant, security and code review of d8d1e14a):
+  - self-retrain health sums its counts over ok rows only, and says "N broker(s) failed: counts unknown, not 0".
+  - The `costs:of_record` remedy names a new `.N+1` file; an existing version is never rewritten. `cost_of_record`
+    refuses an existing `--out` (in both commands, before any read, and again with an exclusive create).
+  - `loop._clean` also masks emails, `scheme://host` URLs and dotted DNS names. A DNS name is 2+ labels ending in
+    `HOST_TLDS`; py, app, io and info are left out so that Python names survive.
+  - `nightly_costs` lists its nested failures in a top-level `errors` (`jobs.nightly_errors`), so the jobs line
+    catches them.
+  - `registry_sync.check_outbox` names its unreadable-release reason `read_error`, so a cant_check is not a job
+    failure (health judges the outbox's age).
+- The vantage learning cohort is not inert (diagnosis 2026-12-02, branch fix/vantage-cohort-retired; test only, no
+  engine or config change). The `exploration arm <ARM> retired in the spec ...: no new entries` WARNING is written by
+  `Exploration.__init__` before `exploration_cohort.start` takes the members out of `retired`; icm-probe logs the same
+  lines for its members at every start. On vantage-demo all seven were admitted (`exploration_arm_cohort`, 07:17:48 and
+  07:54:23 UTC). No exploration_obs row 07:17-08:00 was right: the seven rules run on vantage's own stored minutes
+  (bars_1m_live vantage-demo XAUUSD+) gave no candidate after 07:05, and icm-probe's one (Z3D 07:25) did not fire on
+  vantage's bars. New guard: tests/test_vantage_learning_host.py builds both gold books from the shipped
+  accounts.yaml and exploration_arms.yaml, starts them on the cohort's `since` day and checks that the seven are recorded
+  at one close on both hosts (vantage: RBR15/S1A/S1B taken, the four learning members `learning_icm_only`) and that
+  RBR15RL stays refused. Before this, every cohort engine test built its own cohort with made-up arms and dates.
 - vantage-demo trades again through the signed vantage learning cohort (2026-12-02, branch feat/vantage-cohort;
   docs/research/prereg-amendment-2026-12-01-vantage-learning-cohort.md D3, with the companions D1
   rl-rows-on-variant-accounts and D2 n1a-rl-variant-c; K 0). Config (config/accounts.yaml, a bridge file: deploy in the

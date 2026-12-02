@@ -165,34 +165,49 @@ def check_costs_published(ctx: HealthContext) -> Check:
     return Check(name=name, status="ok", reason=msg)
 
 
-# quant ruling 2026-11-06 Q9: research screens, qualification and the cost stop charge config/cost_of_record.yaml; a
-# broker's cells last measured longer ago than this are stale (the probes were halved on ICM the same day)
-COST_OF_RECORD_PATH = Path(__file__).resolve().parents[3] / "config" / "cost_of_record.yaml"
+# quant ruling 2026-11-06 Q9: research screens, qualification and the cost stop charge the cost of record; a broker's
+# cells last measured longer ago than this are stale (the probes were halved on ICM the same day). Both published
+# tables are watched (diagnostics 2026-12-02: only v1 was, while v3 is research.discovery.cost_of_record's default and
+# what new pre-registrations pin, ADR 0084); lines pinned to v1 still read config/cost_of_record.yaml
+_CONFIG = Path(__file__).resolve().parents[3] / "config"
+COST_OF_RECORD_PATHS: dict[str, Path] = {"v1": _CONFIG / "cost_of_record.yaml",
+                                         "v3": _CONFIG / "cost_of_record_v3.yaml"}
 COST_OF_RECORD_STALE_DAYS = 30.0
+# quant LOW-2 on d8d1e14a: a published version is never rewritten (ADR 0084 point 6; cost_of_record refuses --out on
+# an existing file)
+COST_OF_RECORD_REMEDY = ("publish a new version (.N+1, a new file; an existing version is never rewritten) via PR "
+                         "(ADR 0064, ADR 0084 point 6); lines pinned to an older version keep charging it until "
+                         "re-pinned")
 
 
 @register_check("global", block=BLOCK_COSTS_PUBLISHED, pos=20)
 def check_cost_of_record(ctx: HealthContext) -> Check:
-    """WARN when the cost of record's measurement window (config/cost_of_record.yaml `window_utc`, every broker's
-    cells: ICM and Vantage) ended more than COST_OF_RECORD_STALE_DAYS ago, or the file is unreadable; never FAIL (no
-    entry depends on it)."""
+    """WARN when a cost of record's measurement window (`window_utc` of each table in COST_OF_RECORD_PATHS, every
+    broker's cells: ICM and Vantage) ended more than COST_OF_RECORD_STALE_DAYS ago, or a table is unreadable; never
+    FAIL (no entry depends on it). The tables are config of record: the remedy is a new version in a new file,
+    published via PR (COST_OF_RECORD_REMEDY), never a command that rewrites config/ on the host."""
     import yaml
     name = "costs:of_record"
-    try:
-        raw = yaml.safe_load(COST_OF_RECORD_PATH.read_text()) or {}
-        end = pd.Timestamp(raw["window_utc"][1])
-        brokers = sorted(raw.get("cells") or {})
-    except (OSError, ValueError, KeyError, IndexError, TypeError, yaml.YAMLError) as exc:
-        return Check(name=name, status="warn", reason=f"cost of record unreadable: {type(exc).__name__}")
-    end = end.tz_localize("UTC") if end.tzinfo is None else end
-    days = (ctx.now - end).total_seconds() / 86400
-    if days > COST_OF_RECORD_STALE_DAYS:
+    warns: list[str] = []
+    for version, path in COST_OF_RECORD_PATHS.items():
+        try:
+            raw = yaml.safe_load(path.read_text()) or {}
+            end = pd.Timestamp(raw["window_utc"][1])
+            brokers = sorted(raw.get("cells") or {})
+        except (OSError, ValueError, KeyError, IndexError, TypeError, yaml.YAMLError) as exc:
+            warns.append(f"cost of record {version} unreadable: {type(exc).__name__}")
+            continue
+        end = end.tz_localize("UTC") if end.tzinfo is None else end
+        days = (ctx.now - end).total_seconds() / 86400
+        if days > COST_OF_RECORD_STALE_DAYS:
+            warns.append(f"cost of record {version} cells of {', '.join(brokers)} last measured {days:.0f} d ago (> "
+                         f"{COST_OF_RECORD_STALE_DAYS:.0f} d)")
+    if warns:
         return Check(name=name, status="warn", reason=(
-            f"cost of record cells of {', '.join(brokers)} last measured {days:.0f} d ago (> "
-            f"{COST_OF_RECORD_STALE_DAYS:.0f} d): research and qualification charge stale costs; rebuild with "
-            "`python -m goldbot.research.cost_of_record`"))
+            "; ".join(warns) + ": research and qualification charge stale costs; " + COST_OF_RECORD_REMEDY))
     return Check(name=name, status="ok",
-                 reason=f"every broker's cost-of-record cells measured within {COST_OF_RECORD_STALE_DAYS:.0f} d")
+                 reason=f"every broker's cost-of-record cells measured within {COST_OF_RECORD_STALE_DAYS:.0f} d "
+                        f"({', '.join(COST_OF_RECORD_PATHS)})")
 
 
 # data root -> (dq_events' part files when read, the window start read from, its rows): the same part-file cache as

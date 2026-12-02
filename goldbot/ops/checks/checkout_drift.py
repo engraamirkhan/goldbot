@@ -7,6 +7,11 @@ loads it. Nothing else compares the tree with what goldbot-deploy put there.
                   box wherever health runs there); never on a dev tree or a test state dir
                   warn  a tracked file is modified, staged or deleted (`git status --porcelain --untracked-files=no`;
                         untracked files are not drift: logs, raw/, a stray output file)
+                  warn  a stray data file in the checkout root: an untracked `*.parquet` or a file named `<stdout>`
+                        (diagnostics 2026-12-02: both were found in the brain's checkout, written by a script given a
+                        relative or literal output path). Ignored or not (.gitignore covers both, so `git status`
+                        never shows them): the root is listed directly, and only when it holds such a name one
+                        `git ls-files` with the same timeout drops any that are tracked. Subdirectories are not walked
                   warn  HEAD is not the sha goldbot-deploy last recorded as running (`running_sha`, the same rule as
                         the script's ran_here(): deployed / deployed_degraded / rolled_back_manual run `to`,
                         rolled_back / rollback_reverted restored `from`, refused changes nothing). Not judged after a
@@ -45,6 +50,8 @@ GIT = "git"
 GIT_TIMEOUT_S = 10.0
 MAX_RECORD_BYTES = 4 << 20
 SHOW_PATHS = 5
+STRAY_NAMES = ("<stdout>",)
+STRAY_SUFFIXES = (".parquet",)
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 RUNS_TO = ("deployed", "deployed_degraded", "rolled_back_manual")
 RUNS_FROM = ("rolled_back", "rollback_reverted")
@@ -63,6 +70,19 @@ def _git(repo: Path, *args: str) -> str:
     if r.returncode != 0:
         raise CantCheck((r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[0][:120])
     return r.stdout
+
+
+def stray_files(repo: Path) -> list[str]:
+    """The checkout root's untracked data files (module docstring), sorted. Raises CantCheck."""
+    try:
+        names = sorted(p.name for p in repo.iterdir()
+                       if (p.name in STRAY_NAMES or p.name.endswith(STRAY_SUFFIXES)) and p.is_file())
+    except OSError as exc:
+        raise CantCheck(type(exc).__name__) from exc
+    if not names:
+        return []
+    tracked = set(_git(repo, "ls-files", "-z", "--", *(f":(literal){n}" for n in names)).split("\0"))
+    return [n for n in names if n not in tracked]
 
 
 def running_sha(state_dir: Path) -> tuple[str | None, str]:
@@ -104,6 +124,7 @@ def judge(repo: Path, state_dir: Path, now: pd.Timestamp) -> Check:
     try:
         head = _git(repo, "rev-parse", "HEAD").strip()
         changed = [ln[3:] for ln in _git(repo, "status", "--porcelain", "--untracked-files=no").splitlines() if ln]
+        stray = stray_files(repo)
     except CantCheck as exc:
         return Check(name=NAME, status="warn", reason=f"can't check the checkout {repo}: {exc}")
     warns: list[str] = []
@@ -112,6 +133,9 @@ def judge(repo: Path, state_dir: Path, now: pd.Timestamp) -> Check:
         more = f" and {len(changed) - SHOW_PATHS} more" if len(changed) > SHOW_PATHS else ""
         warns.append(f"{len(changed)} tracked change(s) in the deployed checkout: "
                      f"{', '.join(changed[:SHOW_PATHS])}{more}")
+    if stray:
+        more = f" and {len(stray) - SHOW_PATHS} more" if len(stray) > SHOW_PATHS else ""
+        warns.append(f"{len(stray)} stray data file(s) in the checkout root: {', '.join(stray[:SHOW_PATHS])}{more}")
     expected, why = running_sha(state_dir)
     if expected is None:
         parts.append(f"HEAD {head[:8]} not compared ({why})")
