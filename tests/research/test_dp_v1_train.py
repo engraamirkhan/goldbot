@@ -120,6 +120,8 @@ def _fit_dir(tmp: Path, fold: str, *, cutoff: pd.Timestamp | None = None, embarg
     elif stability is not None:
         summary["stability"] = stability
     (d / "summary.json").write_text(json.dumps(summary))
+    (d / "stability-sample.json").write_text(json.dumps({"sample_sha256": V3.STAB_SAMPLE_V0,
+                                                         "stride_sha256": "t" * 64}))
     (d / "manifest.json").write_text(json.dumps({"seeds": seeds, "artifact_sha256": shas,
                                                  "pca_sha256": pca.sha256, "labels_read": 0, "k_booked": 0}))
     return tmp
@@ -250,6 +252,15 @@ def test_load_fold_binds_the_spec_the_losses_and_the_kill_rule(tmp_path):
     f.write_text(json.dumps(art))
     with pytest.raises(DP.EncoderRefused, match="val_loss"):
         DP.load_fold(fit, "2015")
+    for name, sample in (("nosample", None), ("othersample", {"sample_sha256": "e" * 64, "stride_sha256": "t" * 64})):
+        fit = _fit_dir(tmp_path / name, "2015")                               # amendment A5: the sample sha binds
+        sfile = fit / "fold-2015" / "stability-sample.json"
+        if sample is None:
+            sfile.unlink()
+        else:
+            sfile.write_text(json.dumps(sample))
+        with pytest.raises(DP.EncoderRefused, match="stability-sample"):
+            DP.load_fold(fit, "2015")
     ok = _fit_dir(tmp_path / "kill", "2015")
     assert DP.load_fold(ok, "2015").pca is not None
     (ok / "fold-v0").mkdir()

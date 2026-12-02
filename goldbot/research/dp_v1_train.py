@@ -271,7 +271,8 @@ def load_fold(fit_dir: Path | str, fold: Fold) -> NpEncoder:
     (`seq1_emb_v3.stability_refusal`). A missing record is refused: seq1-emb-v2's v0 (CKA 0.690) never loads. Also
     refused: any `fold-*/stability-failed.json` under the fit dir (a failed gate is terminal, amendment §4); an
     encoder whose spec is not seq1-emb-v3's (`seq1_emb_v3.spec_matches`); a record whose per-seed validation losses
-    are not the summary's `loss_in_sample_validation_per_seed` or whose first is not the served artifact's val_loss."""
+    are not the summary's `loss_in_sample_validation_per_seed` or whose first is not the served artifact's val_loss;
+    sample shas other than the ones `stability-sample.json` recorded before the fit."""
     failed = V3.failed_gates(fit_dir)
     if failed:
         raise EncoderRefused(f"fold {fold}: {failed[0]} exists: a seq1-emb-v3 stability gate failed and the route is "
@@ -300,6 +301,14 @@ def load_fold(fit_dir: Path | str, fold: Fold) -> NpEncoder:
                                shas=summary.get("artifact_sha256") or [])
     if why is not None:
         raise EncoderRefused(f"fold {fold}: {why} (seq1-emb-v3 stability run gate): refused")
+    try:                                                 # amendment A5: the record binds the sample recorded pre-fit
+        smp = json.loads((d / "stability-sample.json").read_text())
+    except (OSError, ValueError):
+        smp = {}
+    rec = summary["stability"]
+    if (smp.get("sample_sha256"), smp.get("stride_sha256")) != (rec.get("sample_sha256"), rec.get("stride_sha256")):
+        raise EncoderRefused(f"fold {fold}: the stability record's sample shas are not the ones stability-sample.json "
+                             "recorded before the fit (or it is missing)")
     if manifest.get("labels_read") != 0:
         raise EncoderRefused(f"fold {fold}: the encoder manifest does not record labels_read 0")
     art = E.load((d / f"encoder-seed{seed}.json").read_text())
