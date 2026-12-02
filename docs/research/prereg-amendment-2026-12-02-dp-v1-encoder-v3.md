@@ -246,6 +246,6 @@ cap is never raised without the owner.
 
 ## Signatures
 
-Quant-reviewer: ______________________ (date, sha)
+Quant-reviewer: GO. Principal Quantitative Researcher (methodology review), 2026-12-02, sha 61991f25. Ruled: leg (f) binding; fold information bar 0.890 × fit_mean on loss_in_sample_validation; per-seed and per-pair rules upheld; K 2 in place, encoder fits 0 K, human-choice clause not triggered.
 
 Research-director: ______________________ (date, sha)
