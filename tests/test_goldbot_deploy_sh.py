@@ -2052,3 +2052,67 @@ def test_a_now_deploy_refused_at_the_pre_stop_check_does_not_say_restarted(tmp_p
     assert rec["result"] == "refused" and "tracked changes" in rec["detail"] and "nothing stopped" in rec["detail"], rec
     assert "restarted" not in rec["detail"], rec
     assert box.head() == box.c1 and box.actions() == []
+
+
+UNTRACKED_REFUSAL = "an untracked file would be overwritten by the target (git status as mt5 in "
+
+
+@pytest.mark.parametrize(("adds", "untracked"), [
+    ("goldbot/ops/newmod.py", "goldbot/ops/newmod.py"),            # the same path
+    ("goldbot/ops/pkg/x.py", "goldbot/ops/pkg"),                    # a file where the target has a directory
+])
+def test_a_bridge_deploy_over_an_untracked_file_refuses_before_stopping_anything(tmp_path, adds, untracked):
+    """Security I2: the tracked-changes check ignores untracked files, and `git checkout` refuses to overwrite one only
+    after stop_all. A dry run of the same two-way merge (read-tree -m -u -n) refuses first, as the service user."""
+    box = _mt5_box(tmp_path, answer_after=1, running="c2")
+    c3 = _ahead(box, {adds: "x = 1\n", "goldbot/config.py": CONFIG_NEW + "# bridge change\n"}, "adds a file")
+    (box.root / untracked).parent.mkdir(parents=True, exist_ok=True)
+    (box.root / untracked).write_text("operator scratch\n")
+    p = box.run(c3)
+    assert p.returncode == 1, (p.stdout + p.stderr, box.records(), box.actions())
+    rec = box.records()[-1]
+    assert rec["result"] == "refused" and UNTRACKED_REFUSAL in rec["detail"], rec
+    assert rec["detail"].endswith("; nothing stopped"), rec
+    assert box.head() == box.c2 and box.actions() == []
+    assert (box.root / untracked).read_text() == "operator scratch\n"
+
+
+def test_a_bridge_deploy_whose_checkout_dry_run_fails_otherwise_refuses_without_blaming_an_untracked_file(tmp_path):
+    """A held index.lock (a stale one, or another git process) fails checkout too: refused before stop_all, with the
+    generic wording, since no untracked file is involved."""
+    box = _mt5_box(tmp_path, answer_after=1, running="c2")
+    c3 = _ahead(box, {"goldbot/config.py": CONFIG_NEW + "# bridge change\n"}, "bridge change")
+    _git(box.root, "fetch", "-q", "origin")                         # the target is here; only the lock is in the way
+    (box.root / ".git" / "index.lock").write_text("")
+    p = box.run(c3)
+    assert p.returncode == 1, (p.stdout + p.stderr, box.records(), box.actions())
+    rec = box.records()[-1]
+    assert rec["result"] == "refused" and "a dry run of the checkout of the target failed" in rec["detail"], rec
+    assert UNTRACKED_REFUSAL not in rec["detail"] and rec["detail"].endswith("; nothing stopped"), rec
+    assert box.head() == box.c2 and box.actions() == []
+
+
+def test_an_untracked_file_the_target_does_not_touch_does_not_block_a_bridge_deploy(tmp_path):
+    box = _mt5_box(tmp_path, answer_after=1, running="c2")
+    c3 = _ahead(box, {"goldbot/config.py": CONFIG_NEW + "# bridge change\n"}, "bridge change")
+    (box.root / "notes.txt").write_text("operator scratch\n")
+    p = box.run(c3)
+    assert p.returncode == 0, (p.stdout + p.stderr, box.records(), box.actions())
+    assert box.head() == c3 and box.records()[-1]["result"] == "deployed"
+
+
+def test_a_manual_rollback_over_an_untracked_file_refuses_before_stopping_anything(tmp_path):
+    """Security I2, the rollback half: the rollback target has a file the running commit deleted; an untracked copy
+    in the working tree would make the rollback's checkout fail after every unit was stopped."""
+    box = _mt5_box(tmp_path, answer_after=1, running="c2")
+    _git(box.origin, "rm", "-q", "goldbot/db/migrations.py")
+    c3 = _commit(box.origin, {"goldbot/config.py": CONFIG_NEW + "# bridge change\n"}, "drops migrations.py")
+    _git(box.root, "fetch", "-q", "origin")
+    _git(box.root, "checkout", "-q", "--detach", c3)
+    (box.root / "goldbot" / "db").mkdir(exist_ok=True)               # git removed the emptied directory
+    (box.root / "goldbot" / "db" / "migrations.py").write_text("operator copy\n")
+    p = box.run("--rollback", box.c2)
+    assert p.returncode == 1, (p.stdout + p.stderr, box.records(), box.actions())
+    rec = box.records()[-1]
+    assert rec["result"] == "refused" and UNTRACKED_REFUSAL in rec["detail"], rec
+    assert box.head() == c3 and box.actions() == []
