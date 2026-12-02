@@ -1,0 +1,30 @@
+[Unit]
+# Weekly Dukascopy XAUUSD 1m pull into the bar inbox and the research bars folder (scripts/dukascopy_pull.py; ADR 0048
+# storage, ADR 0118 host). Writes files only: no service is stopped, restarted or written to; the Saturday 06:00
+# retrain loads the inbox (quality checks, bars_quarantine, dq_events). Started by goldbot-dukascopy-pull.timer.
+Description=goldbot weekly Dukascopy 1m pull (inbox + research bars)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=goldbot
+WorkingDirectory=/opt/goldbot
+ExecStart=/opt/goldbot/.venv/bin/python /opt/goldbot/scripts/dukascopy_pull.py --data-root /opt/goldbot/data --pause 1.0 --mirror /opt/goldbot/data/_raw/bars
+TimeoutStartSec=3h
+Nice=15
+IOSchedulingClass=idle
+CPUQuota=50%
+MemoryMax=1500M
+OOMScoreAdjust=800
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/goldbot/data
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
