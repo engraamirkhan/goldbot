@@ -202,6 +202,42 @@ def test_errored_job_fails(tmp_path):
     assert c.status == "fail" and "nightly_costs" in c.reason and "10.0.0.1" not in c.reason
 
 
+def test_a_self_retrain_run_with_one_broker_errored_inside_fails_the_jobs_line(tmp_path):
+    _healthy(tmp_path)
+    doc = json.loads((tmp_path / "scheduler.json").read_text())
+    doc["jobs"]["self_retrain"] = _job(NOW - pd.Timedelta("3D"), result={
+        "brokers": {"icm": {"run_id": "r", "labels": 812}, "vantage": {"error": "LabelsMissing", "demoted": 2}},
+        "health": "WARN: self-retrain run failed"})
+    write(tmp_path / "scheduler.json", doc)
+    items = {i.writer: i for i in loop.loop_items(tmp_path, NOW, None)}
+    assert items["jobs"].verdict == "fail", items["jobs"]
+    assert "self_retrain" in items["jobs"].reason and "vantage" in items["jobs"].reason
+    assert "LabelsMissing" in items["jobs"].reason and "icm" not in items["jobs"].reason
+    assert _check(tmp_path).status == "fail"
+
+
+def test_a_job_whose_result_carries_a_top_level_error_or_errors_fails_the_jobs_line(tmp_path):
+    for n, result in enumerate(({"error": "keyring locked at 10.0.0.1"}, {"errors": ["a: timeout"], "done": 3})):
+        tmp = tmp_path / str(n)
+        tmp.mkdir()
+        _healthy(tmp)
+        doc = json.loads((tmp / "scheduler.json").read_text())
+        doc["jobs"]["setup"] = _job(NOW - pd.Timedelta("1h"), result=result)
+        write(tmp / "scheduler.json", doc)
+        item = {i.writer: i for i in loop.loop_items(tmp, NOW, None)}["jobs"]
+        assert item.verdict == "fail" and "setup" in item.reason, (result, item)
+        assert "10.0.0.1" not in item.reason
+
+
+def test_a_result_with_an_empty_error_field_is_not_a_failure(tmp_path):
+    _healthy(tmp_path)
+    doc = json.loads((tmp_path / "scheduler.json").read_text())
+    doc["jobs"]["setup"] = _job(NOW - pd.Timedelta("1h"), result={"error": None, "errors": [],
+                                                                    "brokers": {"icm": {"error": ""}}})
+    write(tmp_path / "scheduler.json", doc)
+    assert {i.writer: i for i in loop.loop_items(tmp_path, NOW, None)}["jobs"].verdict == "ok"
+
+
 def test_registered_in_the_health_report(tmp_path):
     _healthy(tmp_path)
     names = [c.name for c in health.run_checks(make_ctx(tmp_path, now=NOW)).checks]

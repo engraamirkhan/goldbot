@@ -15,7 +15,10 @@ depends on is stale or failing, so a silent loop is an alert, not a discovery.
                bare HTTP 403 in their results with no alert
   parity       a replay-parity fire (aux.db review_actions kind replay_parity; amendment 2026-11-15 section 3) within
                replay_parity.ALERT_DAYS: replay-twin reads unvalidated
-  jobs         a scheduler job whose last run errored (also job:<name>; listed here so the ci-loop issue names it)
+  jobs         a scheduler job whose last run errored (also job:<name>; listed here so the ci-loop issue names it), or
+               whose last run returned but reports a failure inside its result: a non-empty top-level `error` /
+               `errors`, or a `brokers.<broker>.error` (diagnostics 2026-12-02: self_retrain with one broker's read
+               failed, and a setup `{"error": ...}`, were recorded ok)
 
 State that cannot be read is "can't check": a WARN that reaches the owner (NOTIFY_ON_WARN), never a pass. A writer
 not in use yet (no aux.db, a job that never ran) is not judged. Reads only: files and aux.db read-only; no order path.
@@ -296,11 +299,31 @@ def _parity(state_dir: Path, now: pd.Timestamp) -> LoopItem:
                                                           f"{', '.join(sorted(at))}")
 
 
+def _inner_errors(result: Any) -> list[str]:
+    """What a job that returned normally still reports as failed in its `last_result`: a non-empty top-level `error`
+    or `errors`, or a non-empty `brokers.<broker>.error` (self_retrain's per-broker read, failure-isolated so the job
+    itself succeeds). Diagnostics 2026-12-02: such a run was recorded as ok and the jobs line stayed green."""
+    if not isinstance(result, dict):
+        return []
+    out = [f"{k} {v if isinstance(v, str) else json.dumps(v, default=str)}" for k in ("error", "errors")
+           if (v := result.get(k))]
+    brokers = result.get("brokers")
+    if isinstance(brokers, dict):
+        out += [f"{b} error {o['error']}" for b, o in sorted(brokers.items())
+                if isinstance(o, dict) and o.get("error")]
+    return out
+
+
 def _errored(jobs: dict[str, Any]) -> LoopItem:
     bad = [f"{n}: {_clean(str(j.get('last_error') or '?'), 120)}" for n, j in sorted(jobs.items())
            if isinstance(j, dict) and j.get("last_ok") is False]
-    if bad:
-        return LoopItem(writer="jobs", verdict="fail", reason="last run errored: " + "; ".join(bad))
+    inner = [f"{n}: {_clean('; '.join(errs), 120)}" for n, j in sorted(jobs.items())
+             if isinstance(j, dict) and j.get("last_ok") is not False
+             and (errs := _inner_errors(j.get("last_result")))]
+    if bad or inner:
+        parts = (["last run errored: " + "; ".join(bad)] if bad else []) + \
+                (["last run reported errors inside: " + "; ".join(inner)] if inner else [])
+        return LoopItem(writer="jobs", verdict="fail", reason="; ".join(parts))
     return LoopItem(writer="jobs", verdict="ok", reason="no job's last run errored")
 
 

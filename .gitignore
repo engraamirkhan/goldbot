@@ -14,6 +14,8 @@ __pycache__/
 *.db-wal
 *.db-shm
 *.db-journal
+# root-level parquet files (stray script output in the deployed checkout, diagnostics 2026-12-02) are covered here;
+# health checkout_drift still WARNs on them
 *.parquet
 *.feather
 *.arrow
@@ -52,6 +54,9 @@ owner_history_*
 
 # performance reports (python -m goldbot.ops.run perf-report, default --out reports): account P&L, never in this public repo
 /reports/
+
+# a literal `<stdout>` file: a script given "<stdout>" as an output path (diagnostics 2026-12-02); checkout_drift WARNs
+/<stdout>
 
 # pytest-testmon database (local iteration only)
 .testmondata

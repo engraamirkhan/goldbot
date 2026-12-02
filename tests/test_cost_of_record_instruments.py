@@ -65,3 +65,15 @@ def test_another_instruments_commission_is_per_unit_of_its_own_contract(tmp_path
 def test_a_symbol_the_registry_no_longer_lists_leaves_its_commission_unread(tmp_path: Path) -> None:
     t = _table(tmp_path, [_trade("g1"), _trade("x1", symbol="GONE", req=5.0, spread=0.01, slip=0.0)])
     assert t["cells"]["brk:GONE"]["all"]["commission_usd"] == 0.0 and "brk" in t["cells"]
+
+
+def test_an_fx_spread_survives_rendering_as_non_zero_at_four_significant_figures() -> None:
+    """Diagnostics 2026-12-02: `_num` rounded to 3 decimals, so an EURUSD-like 0.00012 rendered as 0 and the table
+    charged a free spread. Four significant figures (never fewer decimals than before, never an exponent YAML reads
+    as a string); counts stay exact."""
+    import yaml
+    assert C._num(0.00012) == "0.00012" and yaml.safe_load(C._num(0.00012)) == pytest.approx(0.00012)
+    assert C._num(0.0000123456) == "0.00001235" and yaml.safe_load(C._num(0.0000123456)) > 0
+    assert C._num(-0.000987654) == "-0.0009877"
+    assert C._num(0.791) == "0.791" and C._num(0.80000001) == "0.8" and C._num(-0.0) == "0"
+    assert C._num(4068.74) == "4068.74" and C._num(1048) == "1048" and C._num(12345678) == "12345678"

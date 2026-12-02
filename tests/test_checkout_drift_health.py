@@ -68,6 +68,32 @@ def test_warn_on_a_tracked_change(repo):
     assert c.status == "warn" and "a.py" in c.reason and "tracked change" in c.reason, c
 
 
+def test_warn_on_a_stray_data_file_in_the_checkout_root_even_when_gitignored(repo):
+    """Diagnostics 2026-12-02: a `<stdout>` file and root-level parquet files were left in the brain's checkout (a
+    script writing to a literal path). Other untracked files are still not drift, nor parquet files below the root."""
+    (repo / ".gitignore").write_text("state/\n*.parquet\n/<stdout>\n")
+    _git(repo, "commit", "-q", "-am", "ignore")
+    _deploys(repo, {"result": "deployed", "to": _head(repo)})
+    (repo / "notes.txt").write_text("not data\n")
+    (repo / "sub").mkdir()
+    (repo / "sub" / "deep.parquet").write_bytes(b"PAR1")
+    assert _judge(repo).status == "ok"
+    (repo / "bars.parquet").write_bytes(b"PAR1")
+    (repo / "<stdout>").write_text("x\n")
+    c = _judge(repo)
+    assert c.status == "warn", c
+    assert "2 stray data file(s) in the checkout root: <stdout>, bars.parquet" in c.reason
+    assert "notes.txt" not in c.reason and "deep.parquet" not in c.reason
+
+
+def test_a_tracked_parquet_in_the_root_is_not_stray(repo):
+    (repo / "fixture.parquet").write_bytes(b"PAR1")
+    _git(repo, "add", "fixture.parquet")
+    _git(repo, "commit", "-q", "-m", "fixture")
+    _deploys(repo, {"result": "deployed", "to": _head(repo)})
+    assert _judge(repo).status == "ok"
+
+
 def test_warn_on_a_staged_or_deleted_tracked_file(repo):
     _deploys(repo, {"result": "deployed", "to": _head(repo)})
     (repo / ".gitignore").unlink()

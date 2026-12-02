@@ -372,7 +372,20 @@ def test_retention_script_refuses_on_a_goldbot_server_and_dry_run_uploads_no_mar
     assert p.returncode == 2 and "refusing" in p.stderr and calls == []
     p, calls = _retention_script(tmp_path, "--dry-run")
     assert p.returncode == 0, p.stderr
-    assert calls[1].endswith("--prune --dry-run") and not any(c.startswith("backup") for c in calls)
+    assert calls[0].endswith("--prune --dry-run") and not any(c.startswith("backup") for c in calls)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash not installed")
+def test_retention_dry_run_never_unlocks_the_repository(tmp_path):
+    """Diagnostics 2026-12-02: `--dry-run` "changes nothing", but `restic unlock` deletes lock files (a brain backup's
+    own lock among them, if it judged one stale). The dry run only runs the dry forget; the real run still unlocks."""
+    p, calls = _retention_script(tmp_path, "--dry-run")
+    assert p.returncode == 0, p.stderr
+    assert not any(c.split()[0] == "unlock" for c in calls), calls
+    assert len(calls) == 1 and calls[0].startswith("forget ") and calls[0].endswith("--prune --dry-run")
+    p, calls = _retention_script(tmp_path)
+    assert p.returncode == 0, p.stderr
+    assert calls[0] == "unlock"
 
 
 def test_restic_error_output_is_masked_and_the_last_good_backup_is_kept(brain, caplog):

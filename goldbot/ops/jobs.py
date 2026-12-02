@@ -2306,7 +2306,8 @@ def self_retrain(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     cutoff (r2 voids excluded) is a skip: none of its pairs is read or enters the Holm family, and its active models
     are demoted. A broker with at least one such candidate and 0 r2 labels is a failed read under F4." The skip
     (sr.SKIP_NO_LABELS) is recorded in its row and named by health without "run failed"; the failed read is
-    sr.LabelsMissing on the error path below, like any other exception in a read."""
+    sr.LabelsMissing on the error path below, like any other exception in a read, recorded with its own status
+    sr.LABELS_MISSING (diagnostics 2026-12-02) so health names it."""
     from goldbot.research import self_retrain as sr
     from goldbot.research.exploration_data import model_cutoff
     db = Database.open(ctx.state_dir, "aux")
@@ -2386,7 +2387,8 @@ def self_retrain(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
             reads.append(rd)
         except Exception as exc:   # noqa: BLE001 - recorded: health WARNs on a failed run
             log.exception("self-retrain failed for broker %s", broker)
-            sr.record_failure(db, broker=broker, slot=slot, cutoff=cutoff, status="error",
+            sr.record_failure(db, broker=broker, slot=slot, cutoff=cutoff,
+                              status=sr.LABELS_MISSING if isinstance(exc, sr.LabelsMissing) else "error",
                               error=f"{type(exc).__name__}: {exc}")
             demoted = sr.demote_broker(db, broker, f"read failed in the run of {cutoff:%Y-%m-%d}: fail closed")
             out[broker] = {"error": type(exc).__name__, "demoted": demoted}

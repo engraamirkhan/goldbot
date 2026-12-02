@@ -384,6 +384,22 @@ def test_a_broker_skipped_for_no_labels_raises_no_zero_label_or_zero_served_warn
     assert "vantage: 0 labels" in sr_check.extra_warnings([icm, dark_ok], max_late_h=6.0, now=NOW_SR)
 
 
+def test_a_failed_broker_row_is_never_reported_as_zero_labels():
+    """Diagnostics 2026-12-02: an error row (counts unknown, `latest_runs` reads them None) already reads "run
+    failed" in health's reason; it never adds "N: 0 labels" or a "trained on 0 of 0" label use. Another broker's
+    real 0 labels still WARNs."""
+    icm = _sr_run("icm", 8000, 1800, admissible=2000, pre_nominal_from=6000)
+    for status in ("error", "labels_missing"):
+        bad = _sr_run("vantage", 0, 0) | {"status": status, "n_labels": None, "n_with_features": None,
+                                          "n_active": 0, "n_served": 0}
+        got = sr_check.extra_warnings([icm, bad], max_late_h=6.0, now=NOW_SR)
+        assert not any("0 labels" in w for w in got), got
+        use = sr_check.label_use([icm, bad])
+        assert f"vantage: run failed ({status})" in use and "vantage: trained" not in use
+    dark_ok = _sr_run("vantage", 0, 0) | {"n_active": 0, "n_served": 0}
+    assert "vantage: 0 labels" in sr_check.extra_warnings([icm, dark_ok], max_late_h=6.0, now=NOW_SR)
+
+
 def test_label_use_reports_label_coverage_of_horizon_complete_candidates_without_a_threshold():
     """Quant review of df017896 (optional): labels / (labels + horizon-complete unlabelled), reported only."""
     run = _sr_run("icm", 900, 850, admissible=900, pre_nominal_from=0, unlabelled_complete=100) | {

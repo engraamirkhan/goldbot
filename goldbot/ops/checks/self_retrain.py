@@ -12,7 +12,8 @@
                  plumbing loss; ADR 0112), a broker had 0 labels in a run row that is not a skip (a broker with no
                  horizon-complete gold candidate by the cutoff is recorded as a SKIP, "no labels", prereg section 3
                  note 2026-12-02: named in the reason, raising neither this nor the 0-served WARN; one with such
-                 candidates and 0 r2 labels is an error row, "run failed"; a run in which every broker skipped still
+                 candidates and 0 r2 labels is a failed row of its own status, labels_missing, "run failed"; a failed
+                 row has no counts and never reads "0 labels" here, diagnostics 2026-12-02; a run in which every broker skipped still
                  WARNs on 0 labels; label coverage of the horizon-complete candidates is reported, never judged), or
                  a broker has 0 served models (per
                  broker, ADR 0111 / quant C3 on #536: no filter that `shadow_scoring.gating_models` accepts on a
@@ -157,6 +158,9 @@ def label_use(runs: Sequence[Mapping[str, Any]]) -> str:
         if r.get("status") == "skipped":          # brain 2026-11-29: no labels is a skip, not a 0 % label use
             parts.append(f"{r['broker']}: skipped ({r.get('skip') or 'no labels'})")
             continue
+        if r.get("status") not in (None, "ok"):   # a failed row has no counts: never "trained on 0 of 0"
+            parts.append(f"{r['broker']}: run failed ({r.get('status')})")
+            continue
         u = _broker_use(r)
         raw = f"{u.used} of {u.labels} labels ({_pct(u.used, u.labels)})"
         if not u.admissible:
@@ -193,7 +197,8 @@ def extra_warnings(runs: Sequence[Mapping[str, Any]], *, max_late_h: float, now:
             out.append(f"{u.broker}: trained on {u.used} of {u.base} {kind} ({100 * u.used / u.base:.1f} % of "
                        f"{kind}, < {100 * MIN_LABEL_USE:.0f} %)")
     ran = [r for r in runs if r.get("status") != "skipped"]   # a skip (no labels) is no failure: health.reason names it
-    out += [f"{r['broker']}: 0 labels" for r in ran if not int(r.get("n_labels") or 0)]
+    # diagnostics 2026-12-02: a failed row has no counts (None) and already reads "run failed": never "0 labels" too
+    out += [f"{r['broker']}: 0 labels" for r in ran if r.get("status") == "ok" and not int(r.get("n_labels") or 0)]
     for r in ran:      # per broker (quant C3 / code review LOW on #536: one broker never masks another)
         if "n_served" in r and r["n_served"] is None:
             out.append(f"{r['broker']}: served filters not counted (accounts or arm spec unreadable)")

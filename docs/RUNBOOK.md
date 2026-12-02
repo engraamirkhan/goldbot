@@ -2268,7 +2268,9 @@ Two rules (incident 2026-12-01, docs/incidents/2026-12-01-foreign-scratchpad-scr
 ### Checkout drift (health `checkout_drift`, told on Telegram)
 
 `checkout_drift` WARNs when the deployed checkout has tracked changes, or when HEAD is not the sha goldbot-deploy last
-recorded as running in `state/deploys.jsonl`. Untracked files do not count. It never FAILs.
+recorded as running in `state/deploys.jsonl`. Untracked files do not count, with one exception: a stray data file in
+the checkout root (an untracked `*.parquet`, or a file named `<stdout>`) WARNs even though .gitignore hides it. It
+never FAILs.
 
 Two cases where it does not compare HEAD:
 * after a `failed` deploy record, because `deploy` FAILs on that already;
@@ -2293,9 +2295,12 @@ What to do:
      - HEAD has diverged from main: neither form will run. This is an incident; stop and escalate.
 
      Do not run `git checkout` or `git reset` by hand: that leaves the running services on code nothing checked.
+   * **Stray data file in the root:** find the script that wrote it (a relative output path, or "<stdout>" taken as a
+     file name) and fix it. Then, as the service user, move the file out of /opt/goldbot to a directory outside the
+     checkout. Delete it only once nothing needs it. No restart is needed.
 4. Write the incident (docs/incidents/).
 
-The line goes back to ok once HEAD is the recorded sha and the tree is clean. Brain value on 2026-12-01: clean, HEAD
+The line goes back to ok once HEAD is the recorded sha, the tree is clean and the root holds no stray data file. Brain value on 2026-12-01: clean, HEAD
 b0d80037 = last deployed.
 
 **MT5 boxes (`checkout_drift:mt5:<name>`, one line per box).** The brain judges each box from the box's own report,

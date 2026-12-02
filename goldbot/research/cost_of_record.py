@@ -295,7 +295,16 @@ HEADER = """# The cost of record (docs/research/cost-of-record-2026-10-31.md): w
 
 
 def _num(x: float) -> str:
-    return f"{round(float(x), 3) + 0.0:g}"
+    """A table number: 4 significant figures, never fewer than 3 decimals (diagnostics 2026-12-02: 3 decimals rounded
+    an FX spread such as EURUSD's 0.00012 to 0, a free cost), positional (a YAML 1.1 reader takes "1e-05" for a
+    string); integers exact, nan / inf as before."""
+    v = float(x)
+    if not np.isfinite(v):
+        return f"{v:g}"
+    if v.is_integer():
+        return str(int(v))
+    digits = max(3, 3 - int(np.floor(np.log10(abs(v)))))
+    return np.format_float_positional(round(v, digits) + 0.0, trim="-")
 
 
 def render_yaml(table: dict[str, Any]) -> str:

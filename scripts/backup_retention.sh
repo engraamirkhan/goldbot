@@ -5,7 +5,7 @@
 # retention key held here has. A compromised brain therefore cannot forget or prune its own backups.
 #
 #   scripts/backup_retention.sh            # unlock stale locks, forget + prune, upload the retention marker
-#   scripts/backup_retention.sh --dry-run  # show what would be forgotten; changes nothing, no marker
+#   scripts/backup_retention.sh --dry-run  # show what would be forgotten; changes nothing: no unlock, no marker
 #
 # Credentials come from the environment or, when unset, from the macOS Keychain (account "goldbot"):
 #   RESTIC_REPOSITORY      <- restic-repository              (same repository as the brain)
@@ -60,7 +60,11 @@ fi
 HOST=${GOLDBOT_BACKUP_HOST:-goldbot-brain}
 MARKER=goldbot-retention
 
-"$RESTIC" unlock    # stale locks, including ones the brain's key could not remove
+# stale locks, including ones the brain's key could not remove. Never on a dry run: unlock deletes lock files
+# (diagnostics 2026-12-02), and "changes nothing" must hold
+if [[ ${#DRY_RUN[@]} -eq 0 ]]; then
+  "$RESTIC" unlock
+fi
 "$RESTIC" forget --host "$HOST" --tag goldbot --keep-daily "${KEEP_DAILY:-14}" --keep-weekly "${KEEP_WEEKLY:-8}" \
   --keep-monthly "${KEEP_MONTHLY:-12}" --prune ${DRY_RUN[@]+"${DRY_RUN[@]}"}
 
