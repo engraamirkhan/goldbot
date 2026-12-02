@@ -1,12 +1,15 @@
 # Cost of record, 2026-12-02 rebuild
 
-Quant ruled GO-with-changes twice on `cor-2026-12-02.1`: first F1-F5, then, on re-verification, rulings 1
-(missing session cells) and 2 (stale requested quotes). The table was unmerged and unpinned, so it was rebuilt under
-the same version name each time. The window is
-**2026-11-08T22:00 .. 2026-11-27T22:00 UTC**: opportunity days Mon 11-09 .. Fri 11-27, **15 session days** (F3). The
-fills come from the two ICM demo accounts and the Vantage demo account. In practice:
-- ICM has no fills on 11-23.
-- Vantage has fills only on 11-10 .. 11-20 (9 days); it placed none after 11-20.
+Quant ruled GO-with-changes on `cor-2026-12-02.1` three times:
+1. F1-F5.
+2. On re-verification, rulings 1 (missing session cells) and 2 (stale requested quotes).
+3. Option (b) for ruling 2: measure quote age against the decision journal's close attempt.
+
+The table was unmerged and unpinned, so it was rebuilt under the same version name each time.
+
+The window is **2026-11-08T22:00 .. 2026-11-27T22:00 UTC**: opportunity days Mon 11-09 .. Fri 11-27, **15 session
+days** (F3). The fills come from the two ICM demo accounts and the Vantage demo account. ICM has no fills on 11-23.
+Vantage has fills only on 11-10 .. 11-20 (9 days); it placed none after 11-20.
 
 The new table is `config/cost_of_record_cor-2026-12-02.1.yaml`. These are unchanged:
 - `cor-2026-10-31.2` (`config/cost_of_record.yaml`);
@@ -18,127 +21,142 @@ counted in K. It never amends a trial already run.
 
 Build:
 - Run on the brain as the service user under `ProtectSystem=strict`, with `aux.db` opened `mode=ro`.
-- The branch's builder was sent over stdin with its sha256 checked; output went to stdout. Nothing was written
-  under `config/` on the brain or copied to it.
-- The final code reproduces the committed table byte for byte.
+- The branch's builder was sent over stdin with its sha256 checked. The table went to stdout and the quote-age
+  distribution to stderr. Nothing was written under `config/` on the brain or copied to it.
+- The committed file is that output.
 - The window is November 2026, outside the holdout.
 
-## What changed in the builder (quant F1, F2, F4, F5)
+## What changed in the builder
 
 - **F1: a stop is charged once.**
   - An exit at the initial stop is charged as overshoot. Its exit leg used to be charged again through exit slippage.
-  - `read_frames(stop_legs=False)` drops those legs. In this window the builder drops **468 legs across all
-    instruments** (`source`). About 407 of them are gold: ICM 328 and Vantage 79 (diagnostic count). The diagnostic's
-    looser join finds 474 in total, because it does not require a fill price on the trade.
-  - The 459 in the previous version of this note was wrong: it came from the ex-Thanksgiving sensitivity build (window
-    ending 11-25), not from this window.
+  - `read_frames(stop_legs=False)` drops those legs: **468 across all instruments** (`source`). About 407 of them are
+    gold: ICM 328 and Vantage 79 (diagnostic count). The diagnostic's looser join finds 474, because it does not
+    require a fill price on the trade.
+  - An earlier version of this note said 459. That was wrong: it came from the ex-Thanksgiving sensitivity build.
   - Moved-stop exits keep their legs.
-  - `stop_legs=True` is the default. It keeps the old definition, so a like-for-like read against `cor-2026-10-31.2`
-    (the cost refresh check) is unchanged.
-  - The builder passes `stop_legs=False` explicitly.
+  - `stop_legs=True` is the default, so a like-for-like read against `cor-2026-10-31.2` (the cost refresh check) is
+    unchanged. The builder passes False.
 - **F4: a non-positive spread is quarantined, not priced as free.**
   - This covers an entry with `spread_usd <= 0` and a probe whose exit ask <= exit bid.
-  - 11 were quarantined in this window. Vantage EURAUD's lone zero-spread fill was one of them, so that cell is gone.
-- **F2: sparse cells cannot be priced.**
-  - A cell is `sparse` when it has fewer than 30 fills or fewer than 5 opportunity days.
-  - `ArmCosts.charged_round_trip_usd` and `screen_charges` raise for a trade in a sparse session: "cell <broker>/<session>
-    is sparse on <version>: unpriceable, exclude the session".
-  - **Ruling 1: a session with no cell is unpriceable too.**
-    - The error is "no cell <broker>/<session> on <version>: unpriceable, exclude the session".
-    - A named session never falls back to the pooled `all` cell. `all` is read only when it is asked for by name, and
-      is refused if it is sparse.
-    - `screen_charges` prices the round trip and the overshoot only for the session labels it is given.
-    - The outside-session label "" charges the dearest session cell that exists and is not sparse.
+  - 11 were quarantined. The Vantage EURAUD cell is gone.
+- **F2 and ruling 1: unpriceable cells.**
+  - A cell is `sparse` when it has fewer than 30 fills or fewer than 5 opportunity days. `ArmCosts` raises for a trade
+    in a sparse session: "cell <broker>/<session> is sparse on <version>: unpriceable, exclude the session".
+  - A session with no cell raises: "no cell <broker>/<session> on <version>: unpriceable, exclude the session". It
+    never falls back to the pooled cell.
+  - `all` is read only when it is asked for by name, and is refused if sparse.
+  - `screen_charges` prices the round trip and the overshoot only for the session labels it is given. The
+    outside-session label "" takes the dearest session cell that exists and is not sparse.
   - Older tables load with `sparse: false`.
   - **Pre-registration rule:**
     - A screen may exclude a session only if its pre-registration says so before the run.
     - The screen reports how many trades it excluded.
     - Dropping trades after a run breaks the pre-registration.
-- **F5: `build_table(cluster="day")`** resamples whole opportunity days. It is a sensitivity, not the charge (see
-  the recommendation below).
-- **Ruling 2: stale requested quote.**
-  - Each exit leg is joined on client_order_id to its trade's `exit_quote_utc`.
-  - A leg whose quote is more than `risk.stale_tick_seconds` (20 s) old at the leg's `ts_utc` is quarantined,
-    whatever its sign, broker or kind.
-  - A leg with no quote timestamp is kept and counted.
-  - `read_frames(stale_quote_s=None)` (the default) applies no such rule. The builder passes the risk setting.
-  - Result: see "Stale requested quote" below.
+- **F5: `build_table(cluster="day")`** resamples whole opportunity days. It is a reported line, not the charge.
+- **Ruling 2, option (b): stale decision quote.**
+  - An exit leg's requested price and its `ts_utc` are the engine's held quote and that quote's tick stamp. The close
+    attempt that produced the leg is journalled in `decisions` on the wall clock.
+  - After the F1 and target filters, each leg is joined to the successful close attempt of its position (or client
+    order id) nearest its stamp. quote_age_s = attempt_utc - leg ts_utc.
+  - A leg with quote_age_s greater than `risk.stale_tick_seconds` is quarantined, whatever its sign, broker or kind.
+    The threshold is read from settings (20 s), not hard-coded.
+  - A leg with no attempt row is kept and counted.
+  - An age below -2 s is counted as a join or clock error. The build fails if more than 5% of joined legs fall there.
+  - The earlier `exit_quote_utc` version of the rule was removed. That stamp is the same tick as the leg's, so its
+    age is zero by construction.
+
+## Quote ages and the quarantined set
+
+`source` reads: stale decision quote quarantined (6); legs without a decision row kept (23); negative quote age (0).
+Of 159 legs joined to a close attempt, the sanity gate finds **0 below -2 s**.
+
+Quote age of the legs kept:
+
+| broker | joined legs kept | p50 | p95 | max |
+|---|---|---|---|---|
+| ICM | 121 | 1.15 s | 4.80 s | 10.42 s |
+| Vantage | 32 | 0.87 s | 3.87 s | 6.66 s |
+
+The quarantined legs, by count and date: **6 Vantage gold time exits in the asia session**.
+- 3 on the night of 11-12/13.
+- 3 on the night of 11-16/17.
+
+None are ICM legs and none are non-gold. These are exactly diagnosis legs 3-8 below, with quote ages of 63.7, 50.8,
+6.5, 3.0, 89.6 and 9.5 minutes. That matches trading-safety's per-leg list. Legs 1, 2 and 9 (about 1 s) are kept.
+
+**Mechanism: the QuoteFeed backlog defect, fixed in aa9a046f and deployed 2026-11-19.**
+- `QuoteFeed.refresh` took `since` from the oldest latest tick of every book on the account.
+- A book closed over the daily break (an index, 21:59-01:00 UTC) held it back. After the reopen, the bridge served
+  gold's oldest ticks.
+- The engine then priced and stamped exits on a gold quote up to about 1.5 h old.
+- The fix bounds `since` and replaces a backlog batch with the terminal's newest quote.
+- These six legs measure the price move across that backlog. They are not an execution cost.
 
 ## Gold: before and after (USD per oz per 0.01 lot)
 
 A pin is charged max(0.23 frozen floor, round-trip CI90 upper bound) per session.
 
-| broker / session | before `cor-2026-10-31.2`: n, charge | after: n fills (minutes) | round trip | CI90 | **charge** | day-clustered upper bound (sensitivity, not the charge) |
+| broker / session | before `cor-2026-10-31.2`: n, charge | after: n fills (minutes) | round trip | CI90 | **charge** | day-clustered upper bound (reported line) |
 |---|---|---|---|---|---|---|
 | ICM asia | 309, 0.272 | 185 (143) | 0.199 | [0.166, 0.365] | **0.365** | 0.421 |
 | ICM london | 376, 0.230 | 244 (193) | 0.181 | [0.162, 0.294] | **0.294** | 0.231 |
 | ICM newyork | 593, 0.230 | 230 (187) | 0.166 | [0.161, 0.266] | **0.266** | 0.256 |
 | ICM all | 1278, 0.230 | 659 (523) | 0.166 | [0.164, 0.233] | **0.233** | 0.235 |
-| Vantage asia | 81, 0.230 | **9**, sparse | 1.081 | [0.271, 2.164] | **unpriceable** | 1.898 |
-| Vantage london | 44, 0.450 | 49 (44) | 0.159 | [0.158, 0.265] | **0.265** | 0.305 |
-| Vantage newyork | 69, 0.378 | 73 (68) | 0.162 | [0.157, 0.265] | **0.265** | 0.265 |
-| Vantage all | 194, 0.275 | 131 (121) | 0.347 | [0.159, 0.694] | **0.694** | 0.585 |
+| Vantage asia | 81, 0.230 | **9**, sparse | 0.306 | [0.176, 0.541] | **unpriceable** | 0.495 |
+| Vantage london | 44, 0.450 | 49 (44) | 0.159 | [0.158, 0.259] | **0.259** | 0.303 |
+| Vantage newyork | 69, 0.378 | 73 (68) | 0.162 | [0.157, 0.269] | **0.269** | 0.258 |
+| Vantage all | 194, 0.275 | 131 (121) | 0.161 | [0.158, 0.229] | **0.230** (floor; measured 0.229) | 0.250 |
 
-**ICM all before and after F1**, same window and accounts:
+**The stale-quote rule, cell by cell** (previous build: F1-F5 and ruling 1; this build adds option (b)):
+
+| cell | exit legs before / after | exit slip before / after | round trip before / after | charge before / after |
+|---|---|---|---|---|
+| ICM asia | 29 / 29 | +0.031 / +0.031 | 0.199 / 0.199 | 0.365 / 0.365 |
+| ICM london | 44 / 44 | -0.010 / -0.010 | 0.181 / 0.181 | 0.294 / 0.294 |
+| ICM newyork | 39 / 39 | -0.170 / -0.170 | 0.166 / 0.166 | 0.266 / 0.266 |
+| ICM all | 112 / 112 | -0.055 / -0.055 | 0.166 / 0.166 | 0.233 / 0.233 |
+| Vantage asia | 9 / 3 | +0.774 / -0.117 | 1.081 / 0.306 | unpriceable / unpriceable (CI90 upper 2.164 -> 0.541) |
+| Vantage london | 8 / 8 | -0.008 / -0.008 | 0.159 / 0.159 | 0.265 / 0.259 |
+| Vantage newyork | 18 / 18 | -0.023 / -0.023 | 0.162 / 0.162 | 0.265 / 0.269 |
+| Vantage all | 35 / 29 | +0.186 / -0.028 | 0.347 / 0.161 | 0.694 / **0.230** (measured upper bound 0.229) |
+
+- ICM is identical: no ICM leg is older than 10.4 s.
+- Vantage all falls from 0.694 to its measured 0.229, so the 0.23 floor binds.
+- The small moves in Vantage london and newyork (±0.006) and in the non-gold cells are bootstrap draws. Every cell
+  shares one RNG stream in table order, and Vantage asia and all now resample fewer legs.
+
+**ICM all before and after F1** (same window and accounts; unchanged by option (b)):
 
 | | n exit legs | exit slip | round trip | CI90 upper (charge) |
 |---|---|---|---|---|
 | without F1 (main's builder) | 439 | +0.071 | 0.237 | 0.294 |
-| with F1 (this table) | 112 | -0.055 | 0.166 | **0.233** |
+| with F1 | 112 | -0.055 | 0.166 | **0.233** |
 
 The first build's "ICM got dearer in every session" was the double count. The 332 dropped ICM XAU initial-stop legs
-(328 XAUUSD and 4 XAUEUR) average +0.112. That matches the ICM stop overshoot the table charges separately: 0.114, CI90 [0.089, 0.142]. With the stop
-charged once:
-- ICM all is back at the floor (0.233).
-- London and New York are $0.04-0.06 above it.
-- Asia is $0.09 above `.2`.
+(328 XAUUSD and 4 XAUEUR) average +0.112. That matches the separately charged ICM overshoot: 0.114, CI90
+[0.089, 0.142]. ICM stop exits still pay that overshoot on top: max(0.12, 0.142) = 0.142.
 
-ICM stop exits still pay the overshoot charge on top: max(0.12, 0.142) = 0.142.
-
-**Day-clustered upper bound (reported line).** It is wider than the minute-clustered charge in three of the eight
-cells: ICM asia 0.421 vs 0.365, ICM all 0.235 vs 0.233, and Vantage london 0.305 vs 0.265. **Recommendation:** the next v1 version should charge max(minute-clustered, day-clustered) upper bound. This
-must be decided before that run, never after seeing its numbers. On this window that rule would charge:
+**Day-clustered upper bound (reported line).** It is wider than the charge in four of the eight cells: ICM asia,
+ICM all, Vantage london and Vantage all. **Recommendation:** the next v1 version should charge max(minute-clustered,
+day-clustered) upper bound. This must be decided before that run. On this window that rule would charge:
 - ICM: asia 0.421, london 0.294, newyork 0.266, all 0.235;
-- Vantage: london 0.305, newyork 0.265, all 0.694.
+- Vantage: london 0.303, newyork 0.269, all 0.250.
 
-## Stale requested quote (ruling 2): no leg quarantined in this window
+## Entries during the backlog span (sensitivity only, not a filter)
 
-ICM before and after the rule, gold exit legs kept in the cells:
+Entry decision rows carry no quote stamp. `order` rows hold ok, retcode, price, lots and message;
+`exploration:executed:auto` rows hold no stamp either. So the age check cannot be applied to entries.
 
-| broker / kind | n | mean slip before | quarantined | mean slip after | legs with no quote timestamp | quote age at the leg (median / max) |
-|---|---|---|---|---|---|---|
-| ICM time exit | 39 | -0.153 | 0 | -0.153 | 31 | 0.1 s / 0.4 s |
-| ICM market close at hold expiry | 61 | -0.001 | 0 | -0.001 | 56 | 1.9 s / 2.3 s |
-| ICM moved stop | 10 | -0.001 | 0 | -0.001 | 10 | - |
-| ICM weekend flat | 1 | +0.010 | 0 | +0.010 | 1 | - |
-| Vantage time exit | 28 | +0.249 | 0 | +0.249 | 28 | - |
-| Vantage weekend flat | 4 | -0.120 | 0 | -0.120 | 3 | 0.0 s |
+As a sensitivity line:
+- Vantage gold entries from the backlog onset to the 11-19 fix, inside this window: **127, mean entry slip +0.0065**.
+- The other 4 Vantage gold entries in the window: mean -0.11.
+- I took the onset proxy as the account's first non-gold book entry, 2026-11-03. A second book is what lets a closed
+  book hold the feed back.
+- Nothing is filtered on this. No dq_events row was written (the build is read-only); trading-safety may add one for
+  audit, but it is never a `cost_cells` filter.
 
-- **Nothing changes in the table.** The cells are numerically identical to the F1-F5 build; only `source` gains the
-  counts: "stale requested quote quarantined (0)", plus "legs without a quote timestamp kept (168)" across all
-  instruments.
-- **ICM** is unchanged, before and after. **Vantage all** recomputes to the same 0.694.
-- **The rule cannot see the Vantage break legs**, for two reasons:
-  1. The exit quote has been recorded on the trade only since the finance audit of 2026-11-20 (P6). Vantage placed no
-     fills after 11-20, so 31 of its 32 gold legs (all 9 asia legs included) have no timestamp to check. Most ICM legs
-     in the window pre-date P6 too: 98 of 111 have none.
-  2. Where a timestamp exists, the quote and the leg's `ts_utc` come from the same engine tick. Their difference is
-     therefore near zero by construction (at most 2.3 s here). A close that waited for the market would still show a
-     fresh age on this measure.
-- **Options for quant** (no change made):
-  - **(a)** Quarantine legs with no quote timestamp. In this window that drops almost every leg, and Vantage cells would
-    lose their exit slippage entirely.
-  - **(b)** Measure staleness against the decision journal's close attempt, which uses the wall clock. That is not
-    usable on Vantage until the clock question below is resolved.
-  - **(c)** Exclude the six identified Vantage legs through `evidence_exclusions` (scope `cost_cells`), with a dq_events
-    span as the reference. That is the existing quarantine path, and a version built after it would show them in
-    `source`.
-  - My recommendation is (c) now and (b) once trading-safety has resolved the clock offset.
-
-## Exit slippage by leg kind, October (`.2` window) vs now
-
-The diagnostic grouped gold legs by `kind` and the trade's exit. Its counts can differ by a few legs from the cell
-counts, because it groups XAU symbols together.
+## Exit slippage by leg kind, October (`.2` window) vs now (gold, after F1)
 
 | broker | leg kind | October: n, mean | now: n, mean | in the cell |
 |---|---|---|---|---|
@@ -149,54 +167,42 @@ counts, because it groups XAU symbols together.
 | ICM | initial stop | 0 | 332, +0.112 | **no** (F1: charged as overshoot) |
 | ICM | target | 0 | 221, -0.166 | no (limit fill, never offsets) |
 | Vantage | market close at hold expiry | 110, -0.020 | 0 | |
-| Vantage | time exit | 3, -0.263 | 28, +0.249 | yes |
+| Vantage | time exit | 3, -0.263 | 28, +0.249 (22 after quarantining the 6 stale legs) | yes |
 | Vantage | weekend flat | 0 | 4, -0.120 | yes |
 | Vantage | initial stop | 0 | 79, 0.000 | **no** |
 | Vantage | target | 0 | 26 | no |
 
-**`.2` had no exploration stop legs.** In October, every exit leg was a market close at hold expiry or a time exit. So
-F1 changes nothing for `.2`. The double count only appeared once stop legs were being recorded.
+**`.2` had no exploration stop legs.** In October, every exit leg was a market close at hold expiry or a time exit,
+so F1 changes nothing for `.2`.
 
 ## Vantage asia: the 9 market-exit legs
 
-All 9 gold asia legs in the cell are time exits. In each one, the engine journalled exactly one close attempt, and it
-succeeded first time (retcode 10009). **None went through a `close_retry.market_closed` retry**: there was no
-10017/10018 refusal for these positions. Times are UTC. "Late" is the journalled close attempt minus the scheduled
-exit (signal + hold). "Leg stamp gap" is the journalled attempt (wall clock) minus the leg's `ts_utc` (the engine's
-tick stamp).
+All 9 are time exits. Each had exactly one journalled close attempt, which succeeded first time (retcode 10009). None
+went through a `close_retry.market_closed` retry: there was no 10017/10018 refusal. Times are UTC.
+- "Late" is the attempt minus the scheduled exit (signal + hold).
+- "Quote age" is the attempt minus the leg's quote stamp.
 
-| leg | scheduled exit | close attempt | late | leg stamp gap | exit slip |
-|---|---|---|---|---|---|
-| 1 | 11-11 00:30 | 01:30 | 60 min | 1 s | -0.26 |
-| 2 | 11-12 02:00 | 03:00 | 60 min | 1 s | +0.20 |
-| 3 | 11-12 23:00 | 11-13 01:01 | 121 min | 64 min | **+4.06** |
-| 4 | 11-12 23:15 | 11-13 01:01 | 106 min | 51 min | **-1.71** |
-| 5 | 11-13 00:00 | 01:02 | 62 min | 7 min | **+4.39** |
-| 6 | 11-16 22:15 | 23:15 | 60 min | 3 min | -0.47 |
-| 7 | 11-16 22:30 | 11-17 01:00 | 150 min | 90 min | +0.07 |
-| 8 | 11-17 00:00 | 01:01 | 61 min | 9 min | +0.98 |
-| 9 | 11-19 01:00 | 02:00 | 60 min | 1 s | -0.29 |
+| leg | scheduled exit | close attempt | late | quote age | exit slip | option (b) |
+|---|---|---|---|---|---|---|
+| 1 | 11-11 00:30 | 01:30 | 60 min | 1 s | -0.26 | kept |
+| 2 | 11-12 02:00 | 03:00 | 60 min | 1 s | +0.20 | kept |
+| 3 | 11-12 23:00 | 11-13 01:01 | 121 min | 63.7 min | +4.06 | quarantined |
+| 4 | 11-12 23:15 | 11-13 01:01 | 106 min | 50.8 min | -1.71 | quarantined |
+| 5 | 11-13 00:00 | 01:02 | 62 min | 6.5 min | +4.39 | quarantined |
+| 6 | 11-16 22:15 | 23:15 | 60 min | 3.0 min | -0.47 | quarantined |
+| 7 | 11-16 22:30 | 11-17 01:00 | 150 min | 89.6 min | +0.07 | quarantined |
+| 8 | 11-17 00:00 | 01:01 | 61 min | 9.5 min | +0.98 | quarantined |
+| 9 | 11-19 01:00 | 02:00 | 60 min | 1 s | -0.29 | kept |
 
-Diagnosis:
-- **Every one of these exits ran about an hour or more late.** Legs 1, 2 and 9 are exactly 60 minutes late.
-- Legs 3-8 were due between 22:15 and 00:00 UTC, around the daily rollover. Their close attempts were journalled
-  between 23:15 and 01:02 UTC (five of the six at 01:00-01:02). The tick stamps on their legs are 3 to 90 minutes
-  earlier than that.
-- Two readings fit: the requested price was a stale quote, or the tick clock is offset. In either case the
-  "slippage" is not a measured execution cost.
-- Two legs, +4.06 and +4.39, give the cell its 0.774 mean exit slip.
-- **Quant's clock note:**
-  - Vantage `fill_utc` (the leg stamp) is up to about 1 h earlier than the close attempt.
-  - Three exits are exactly 60 minutes late. That may be a DST or server-clock offset.
-  - **Until this is resolved, Vantage `exit_fills` timing fields are not usable for latency.**
-  - Trading-safety is investigating.
-- The cell is sparse and cannot be priced (F2).
-- The same legs make Vantage `all` charge 0.694. A Vantage screen is priced per session (london 0.265, newyork 0.265,
-  outside-session 0.265). It reads `all` only for a label the table does not split.
+- Legs 3-8 were priced on the backlog quote (aa9a046f) and are quarantined.
+- Legs 1, 2 and 9 had a fresh quote and stay in.
+- Their hour of lateness against a simple signal + hold is a separate question; trading-safety is reviewing it. It
+  does not change their price, because the quote they closed on was current.
+- With those three legs, the cell (n 9) is still sparse and cannot be priced (F2).
 
 **Vantage stops are still untrusted.** The 79 initial-stop legs fill exactly at the stop (slip 0.000), so every
-Vantage cell has `overshoot_trusted: false`. The 0.70 stress per stop exit (`OVERSHOOT_STRESS_USD`) therefore applies
-to every Vantage pin on this version.
+Vantage cell has `overshoot_trusted: false`. The 0.70 stress per stop exit (`OVERSHOOT_STRESS_USD`) applies to every
+Vantage pin on this version.
 
 ## Non-gold cells: existence check, not priceable through ArmCosts
 
@@ -206,11 +212,11 @@ are not a charge.
 
 - Every non-gold cell has a positive round trip and a positive upper bound
   (`tests/test_cost_of_record_1202.py::test_no_non_gold_cell_charges_zero`).
-- F4 removed Vantage EURAUD's zero-spread fill.
+- Some moved slightly in this build because of RNG draws; no non-gold leg was quarantined.
 
 | cell | n (all) | CI90 upper (all) | note |
 |---|---|---|---|
-| ICM AUDUSD | 4 | 0.0000999 | |
+| ICM AUDUSD | 4 | 0.0000998 | |
 | ICM DE40 | 2 | 0.5 | commission 0 (spread-only CFD) |
 | ICM EURUSD | 4 | 0.000177 | |
 | ICM GBPUSD | 2 | 0.0000898 | |
@@ -220,13 +226,13 @@ are not a charge.
 | ICM USDCAD | 7 | 0.000141 | |
 | ICM USDCHF | 2 | 0.0000863 | |
 | ICM USDJPY | 3 | 0.0227 | |
-| ICM USTEC | 14 | 4.75 | commission 0 |
-| ICM XAGUSD | 6 | 0.0268 | |
-| ICM XAUEUR | 4 | 0.447 | new: fills on 11-09 |
+| ICM USTEC | 14 | 4.643 | commission 0 |
+| ICM XAGUSD | 6 | 0.0271 | |
+| ICM XAUEUR | 4 | 0.447 | fills on 11-09 |
 | ICM XTIUSD | 3 | 0.0283 | commission 0 |
 | Vantage AUDJPY | 18 | 0.0159 | |
 | Vantage BTCUSD | 18 | 17.88 | commission 0 |
-| Vantage GBPAUD | 15 | 0.000176 | |
+| Vantage GBPAUD | 15 | 0.000175 | |
 | Vantage GBPJPY | 3 | 0.0335 | |
 | Vantage USINDEX | 2 | 0.035 | commission 0 |
 
@@ -240,17 +246,16 @@ sensitivity build that ends at 11-25 22:00 (same builder, not committed) gives:
 | ICM asia | 185 / 181 | 0.365 | 0.293 |
 | ICM london | 244 / 238 | 0.294 | 0.305 |
 | ICM newyork | 230 / 223 | 0.266 | 0.277 |
-| ICM all | 659 / 642 | 0.233 | 0.227 |
-| Vantage asia (sparse) | 9 / 9 | 2.164 | 2.214 |
-| Vantage london | 49 / 49 | 0.265 | 0.260 |
-| Vantage newyork | 73 / 73 | 0.265 | 0.267 |
-| Vantage all | 131 / 131 | 0.694 | 0.685 |
+| ICM all | 659 / 642 | 0.233 | 0.230 (measured 0.227) |
+| Vantage asia (sparse) | 9 / 9 | CI90 upper 0.541 | 0.535 |
+| Vantage london | 49 / 49 | 0.259 | 0.259 |
+| Vantage newyork | 73 / 73 | 0.269 | 0.268 |
+| Vantage all | 131 / 131 | 0.230 (0.229) | 0.231 |
 
 - **Vantage has no fills on 11-26..27, yet its numbers move.** The bootstrap draws every cell from one RNG stream in
-  table order, ICM first. Removing ICM fills shifts the draws Vantage gets. That noise alone moves the sparse cell by
-  about 0.04-0.05 and the others by up to 0.01.
+  table order, ICM first. Removing ICM fills shifts the draws Vantage gets. That noise moves Vantage cells by up to
+  about 0.006 here. With the six stale legs it was about 0.05 in the sparse asia cell.
 - ICM asia moves 0.07 for 4 fewer fills. Read the ICM asia charge as sensitive to a handful of fills and to the draw.
-- The pooled ICM charge moves 0.006.
 - The holiday days stay in, because the ruling's window includes them.
 
 ## Not built here
