@@ -95,3 +95,11 @@ The quant review found that matched-only pricing selects on the outcome. Across 
   - `goldbot/research/arms.py`: `FillToBarTable`, `check_pin`, `fill_to_bar_charge_usd(with_stress=)`,
     `cost_dominates`, `screen_charges(exits=)`;
   - `scripts/run_arm_backtest.py`.
+
+## Amendment 2026-12-02 (quant ruling on dd029008, point 6)
+
+- **Minimum sample for the trigger.** A cell is judged only on at least FTB_MIN_FILLS fills over FTB_MIN_DAYS session
+  days in the window, the table's sparse rule; a thinner cell is covered by its broker's pooled cell of the same exit
+  (quant ruling 2026-12-02). `cost_of_record.refresh_review` lists such cells as thin, never due.
+- **Where it runs.** The nightly job `cost_refresh_check` (goldbot/ops/cost_refresh.py) applies point 6 to a window that
+  starts after the table's own measurement window ended, and health `costs:refresh_due` reports it (WARN only).
