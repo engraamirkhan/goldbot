@@ -80,7 +80,7 @@ measures: decoder row-space against null-space CKA, PC1-4 principal-angle overla
 - `dp_v1_train.load_fold` refuses (`EncoderRefused`) any encoder that has no passing stability record. The record
   must match the encoder's artifact sha, its spec id `seq1-emb-v3`, the sample sha and the frozen bars.
 - Named tests: `test_stability_gate_writes_failed_only`, `test_load_fold_refuses_without_stability`,
-  `test_stability_constants_frozen`, `test_stability_sample_reproduces_frozen_sha` (the regenerated v0 draw's first 20k hashes to `STAB_SAMPLE_V0`; a mismatch refuses the fit).
+  `test_stability_constants_frozen`, `test_stability_sample_reproduces_frozen_sha` (the regenerated v0 draw's first 20k hashes to `STAB_SAMPLE_V0`; a mismatch refuses the fit), `test_information_leg_gates_every_seed` (a fixture where only a non-served seed exceeds the bar fails the gate and writes `stability-failed.json`).
 - Code obligation, so that leg (e) can be computed: the `pca_views` sample carries a per-row instrument tag. The tag
   is label-free and is written with the sample. A test checks that it matches the instrument-major cut order of
   `build_corpus`.
@@ -92,7 +92,7 @@ measures: decoder row-space against null-space CKA, PC1-4 principal-angle overla
 Unchanged:
 - the corpus (members, tiers file sha ff653ea7…, windows);
 - `CORPUS_N` 2,000,000, seed 20261129;
-- the five seeds, the first served;
+- the five seeds at v0 (folds per A4), the first served;
 - the seq1-v1 trunk and every `ENC_TRUNK` value, including the validation split;
 - the next-bar pretext;
 - `FOLD_EMBARGO`;
@@ -143,7 +143,7 @@ weak directions.
 | (d) | index-matched |corr(PC_k seed i, PC_k seed j)| for k = 1 and k = 2, in **every** pair | ≥ 0.90 | quant A3, director |
 | (e) | mean linear CKA over all pairs on the gold-only rows of the sample (XAUUSD by the instrument tag) | ≥ 0.85 | director |
 | (f) | mean linear CKA over all pairs on the stride sample `views[::5]` of the same 100k `pca_views` draw (v0 and every fold) | ≥ 0.85 | quant-reviewer sign-off 2026-12-02 (stricter only) |
-| (g) information | v0: **every** seed's `loss_in_sample_validation` ≤ 0.894 **and** < `baselines_validation.trailing_range`. Folds: **every** fold seed's `loss_in_sample_validation` ≤ 0.890 × that fold's `baselines_validation.fit_mean` **and** < that fold's `baselines_validation.trailing_range`. Field names are those of the trainer's `summary.json`; `loss_out_of_fold` is reported and never gates | as stated | director (v0); fold ratio 0.890 ≈ 0.894 / 1.0046 (0.88991, rounded to the v0 bar's three decimals), the v0 bar as a ratio to v0's fit_mean, quant-reviewer sign-off 2026-12-02 |
+| (g) information | v0: **every** seed's `loss_in_sample_validation` ≤ 0.894 **and** < `baselines_validation.trailing_range`. Folds: **every** fold seed's `loss_in_sample_validation` ≤ 0.890 × that fold's `baselines_validation.fit_mean` **and** < that fold's `baselines_validation.trailing_range`. Per-seed losses are each seed's artifact `val_loss`. `summary.json`'s scalar `loss_in_sample_validation` is the served seed only (`arts[0]`), so the v3 trainer writes `loss_in_sample_validation_per_seed` (one entry per seed, in `seeds` order) and the gate reads every entry. `baselines_validation` is one per fold, because all seeds share the fold's validation split; `loss_out_of_fold` is reported and never gates | as stated | director (v0); fold ratio 0.890 ≈ 0.894 / 1.0046 (0.88991, rounded to the v0 bar's three decimals), the v0 bar as a ratio to v0's fit_mean, quant-reviewer sign-off 2026-12-02 |
 
 **Why leg (f) is added.** `build_corpus` cuts the view sample instrument-major in the order XAUUSD, AUDJPY, AUDUSD,
 …. Recomputed from the v0 quotas (stride 20), `views[:20_000]` is about 8.9k XAUUSD rows, about 9.0k AUDJPY and about
@@ -173,6 +173,7 @@ weak directions.
 - No fallback in §3 follows.
 - Only new evidence from outside this line can reopen a deep encoder for these heads, through a new pre-registration.
   A v2 or v3 diagnostic is not new evidence.
+- Dates: the v0 gate is read by 2026-12-04 23:59 UTC and the fold gates by 2026-12-05 23:59 UTC. A gate not read by its date is reported to the program-director within 24 h with the cause and a new date. A missed date is never a pass.
 
 **K stop.** The brain registry's `TrialRegistry.check_budget` runs before the fit. If it, or the quant-reviewer,
 finds that the refit costs K +2 on top of dp-v1, rather than K 2 in total, **dp-v1 stops**. It does not book 4. The
@@ -215,8 +216,7 @@ cap is never raised without the owner.
 
 ## 7. Cost, compute and expected value
 
-- **Compute:** about 14.5 h on 8 threads, the director's estimate. For scale, v2's v0 took 7.0 h of wall time for
-  five seeds, and the narrower bottleneck leaves the trunk cost unchanged. The 12 fold fits run only if v0 passes.
+- **Compute:** about 28 h on 8 threads if every gate is reached, re-derived from v2's wall times. v0 with five seeds took 25,351 s (7.0 h). The four fold fits at one seed took 26,831 s (7.5 h; fit time alone 24,270 s), so three seeds per fold is about 21 h. The earlier 14.5 h was the one-seed-per-fold figure. If v0 fails, the line stops at about 7 h. The narrower bottleneck leaves the cost per epoch unchanged; the number of epochs may differ.
 - **Host:** the 11-23 rule puts research on the goldbot-ops VM. If this run happens on the Mac, the run log records it
   as **an exception to the 11-23 rule**, with the reason.
 - **Expected value, cost-aware, stated plainly:** about **£0.3-5/day** on the demo-sized book if both heads later
