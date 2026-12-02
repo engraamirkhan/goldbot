@@ -223,6 +223,77 @@ def test_a_vantage_label_pays_vantages_own_spread_once_never_icms(tmp_path):
     assert got == pytest.approx((-0.3 - 2 * cm.slip - cm.commission_rt_per_oz) / 2.0)
 
 
+# ------------------------------------------------------------------------------------------------ the cohort, shipped
+COHORT_RULES = ("round_break", "extreme_break", "htf_reclaim", "three_horizon", "session_vwap_fade", "redbox_break")
+
+
+def _always_long(arm: Any, ctx: Any) -> pd.DataFrame:
+    """A candidate on the bar that just closed, at the arm's own stop (stop_usd, else the $4.50 bar), target and hold:
+    stands in for the seven arms' real rules so every member has a candidate at the same close on both hosts."""
+    p = arm.params
+    return pd.DataFrame({"idx": [len(ctx.bars) - 1], "side": [1], "risk_usd": [float(p.get("stop_usd", 4.5))],
+                         "target_r": [float(p.get("target_r", 1.5))], "max_bars": [int(p.get("hold_bars", 6)) - 1]})
+
+
+def _shipped_engine(tmp_path: Path, account_id: str) -> Engine:
+    """The account's gold book as goldbot.ops.services.engine builds it from the shipped config/accounts.yaml and
+    config/exploration_arms.yaml (exploration.book_config, engine_limits, settings engine.timeframes_live)."""
+    settings = load_settings()
+    acc = acc_mod.load_accounts(logins=False)[account_id]
+    cfg = exploration.config_for(acc)
+    assert cfg is not None
+    term = _Terminal(symbol=acc.symbol, equity=10_000, adverse_slip_points=0.0)
+    return Engine(EngineConfig(account_id=account_id, broker_name=acc.broker, mode=acc.mode,
+                               approval_mode=acc.approval_mode, declared_class="raw",
+                               state_dir=str(tmp_path / account_id), owner_user_id=111, probe_only=acc.probe_only,
+                               symbol=acc.symbol, magic_base=acc.magic_base,
+                               exploration_config=exploration.book_config(cfg, "XAUUSD"),
+                               timeframes_live=tuple(settings.engine.timeframes_live)),
+                  term, [], {}, ApprovalCenter({111}), limits=engine_limits(settings, acc), live_shares={})
+
+
+def test_the_shipped_vantage_cohort_is_evaluated_on_its_start_day_and_recorded_as_on_icm_probe(tmp_path, monkeypatch):
+    """prereg-amendment-2026-12-01-vantage-learning-cohort.md rule 4: "Only RBR15, S1A and S1B send: Z3D, Z5P, Z9D and
+    Z10D are `role: learning`, so N-1a (`learning_icm_only`) refuses them here by design; as members they still
+    record". On the shipped config, with the engine started on the cohort's `since` day (2026-12-02, the day of the
+    deploy), none of the seven stays in `retired`, each is in `recording`, and at one close every member is
+    recorded on vantage-demo exactly as on icm-probe; RBR15RL stays refused (its k_id is not in the registry)."""
+    from goldbot.engine import cost_probe, exploration_cohort
+    from goldbot.research import arm_rules
+    for rule in COHORT_RULES:
+        monkeypatch.setitem(arm_rules.RULE_FUNCS, rule, _always_long)
+    monkeypatch.setattr(cost_probe, "stop_loss", lambda *a, **k: 1.0)
+    since = acc_mod.load_accounts(logins=False)["vantage-demo"].exploration.cohort
+    assert since is not None and since.since == "2026-12-02"
+    monkeypatch.setattr(exploration_cohort, "_today", lambda eng: pd.Timestamp(since.since, tz="UTC"))
+    seven = set(V_COHORT)
+    recorded: dict[str, dict[str, tuple[int, str | None]]] = {}
+    for account_id in ("icm-probe", "vantage-demo"):
+        eng = _shipped_engine(tmp_path, account_id)
+        exp = eng.exploration
+        assert exp is not None
+        assert seven <= exp.cohort, (account_id, sorted(seven - exp.cohort))
+        assert not seven & exp.retired, (account_id, sorted(seven & exp.retired))
+        assert seven <= exp.recording and not seven & exp.deregistered, account_id
+        term = eng.broker
+        assert isinstance(term, _Terminal)
+        for lag_s in (2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0):        # PER_PASS orders a pass: the queue drains
+            exploration.on_pass(eng, _at(eng, term, CLOSE, lag_s=lag_s))
+        assert not exp.queue, account_id
+        with exp.db.connection() as conn:
+            rows = conn.execute("SELECT arm_id, taken, blocked_reason FROM exploration_obs WHERE account_id = ?",
+                                (account_id,)).fetchall()
+        recorded[account_id] = {a: (int(t), b) for a, t, b in rows if a in seven}
+    assert set(recorded["vantage-demo"]) == set(recorded["icm-probe"]) == seven
+    assert all(taken == 1 for taken, _ in recorded["icm-probe"].values()), recorded["icm-probe"]
+    from goldbot.engine import refusals_novel
+    assert recorded["vantage-demo"] == {**dict.fromkeys(("RBR15", "S1A", "S1B"), (1, None)),
+                                        **dict.fromkeys(("Z3D", "Z5P", "Z9D", "Z10D"),
+                                                        (0, refusals_novel.LEARNING_ICM_ONLY))}
+    van = _shipped_engine(tmp_path / "again", "vantage-demo").exploration
+    assert van is not None and "RBR15RL" in van.retired and "k_id" in van.unqualified["RBR15RL"]
+
+
 def test_a_vantage_spread_profile_is_built_from_vantages_own_recorded_ticks_only(tmp_path):
     from tests.test_costs_gbp_and_tick_spread import NOW, _record, _weekdays
     _record(tmp_path, _weekdays(12))                                 # twelve recorded days of icm-demo ticks
