@@ -89,7 +89,7 @@ from goldbot.risk import sizing
 
 # ---------------------------------------------------------------------------------------------- §11 frozen constants
 SPEC_VERSION = "dp-v1"
-ENCODER_SPEC = V.SPEC_ID                           # "seq1-emb-v2"
+ENCODER_SPEC = V3.SPEC_ID                          # "seq1-emb-v3" (the refit; v2 failed its stability bar)
 PREREG = "docs/research/prereg-2026-11-29-deep-policy.md"
 REGISTRY_FAMILY = "deep_policy_v1"                 # erratum F4: the K rows' registry family
 HEADS: tuple[str, ...] = ("E1", "S1")
@@ -264,11 +264,18 @@ def fold_name(fold: int | None) -> Fold:
 
 
 def load_fold(fit_dir: Path | str, fold: Fold) -> NpEncoder:
-    """The fold's encoder + PCA (torch-free) from the seq1-emb-v2 fit dir (`<fit_dir>/fold-<fold>/`), refused
+    """The fold's encoder + PCA (torch-free) from the seq1-emb-v3 fit dir (`<fit_dir>/fold-<fold>/`), refused
     (EncoderRefused) unless its summary records the fold's cutoff (y-01-01 − 97.6 d; v0 2018-01-01) and the 97.6 d
     embargo, the card's first seed, the artifact's and the PCA's sha, and no label read; and a stability record whose
     bars equal seq1_emb_v3's frozen constants and all pass, over the fold's seeds and encoders
-    (`seq1_emb_v3.stability_refusal`). A missing record is refused: seq1-emb-v2's v0 (CKA 0.690) never loads."""
+    (`seq1_emb_v3.stability_refusal`). A missing record is refused: seq1-emb-v2's v0 (CKA 0.690) never loads. Also
+    refused: any `fold-*/stability-failed.json` under the fit dir (a failed gate is terminal, amendment §4); an
+    encoder whose spec is not seq1-emb-v3's (`seq1_emb_v3.spec_matches`); a record whose per-seed validation losses
+    are not the summary's `loss_in_sample_validation_per_seed` or whose first is not the served artifact's val_loss."""
+    failed = V3.failed_gates(fit_dir)
+    if failed:
+        raise EncoderRefused(f"fold {fold}: {failed[0]} exists: a seq1-emb-v3 stability gate failed and the route is "
+                             "closed (amendment §4 kill rule)")
     d = Path(fit_dir).expanduser() / f"fold-{fold}"
     try:
         summary = json.loads((d / "summary.json").read_text())
@@ -299,6 +306,16 @@ def load_fold(fit_dir: Path | str, fold: Fold) -> NpEncoder:
     pca = load_pca((d / "pca.json").read_text())
     if art.seed != seed or art.sha256 != summary["artifact_sha256"][0] or art.sha256 not in manifest["artifact_sha256"]:
         raise EncoderRefused(f"fold {fold}: encoder {art.sha256[:12]} is not the summary's and manifest's")
+    if not V3.spec_matches(art.spec):
+        raise EncoderRefused(f"fold {fold}: the encoder's spec {art.spec.spec_id} (dim {art.spec.dim}) is not "
+                             f"{V3.SPEC_ID}'s (dim {V3.DIM})")
+    rec_losses = list(summary["stability"].get("val_losses") or [])
+    if rec_losses != list(summary.get("loss_in_sample_validation_per_seed") or []):
+        raise EncoderRefused(f"fold {fold}: the stability record's validation losses {rec_losses} are not the "
+                             "summary's loss_in_sample_validation_per_seed (per seed, in seed order)")
+    if rec_losses[0] != art.val_loss:
+        raise EncoderRefused(f"fold {fold}: the record's served-seed val_loss {rec_losses[0]} is not the served "
+                             f"artifact's {art.val_loss}")
     if pca.sha256 != (summary.get("pca") or {}).get("sha256") or pca.sha256 != manifest.get("pca_sha256"):
         raise EncoderRefused(f"fold {fold}: PCA {pca.sha256[:12]} is not the summary's and manifest's")
     if pca.n_components < len(PCS):
@@ -608,7 +625,7 @@ class DpHeadsArtifact(FrozenRecord):
     """One fold's E1 and S1 heads (card §2.2, §2.3), bound to the encoder and PCA whose PCs they read, the design file
     they were fit on and the booked K rows. `sha256` is the content hash of every other field."""
     spec_id: Literal["dp-v1"] = "dp-v1"                # = SPEC_VERSION
-    encoder_spec: Literal["seq1-emb-v2"] = "seq1-emb-v2"   # = ENCODER_SPEC
+    encoder_spec: Literal["seq1-emb-v3"] = "seq1-emb-v3"   # = ENCODER_SPEC
     prereg: str = PREREG
     fold: str
     encoder_sha256: str

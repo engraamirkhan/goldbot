@@ -7,9 +7,9 @@
 # the engine continues and the reason is logged.
 # A sha is the artifact's own `compute_sha256` (the `sha256` field the recorded fit writes; also the bundle directory
 # name under models/dp-v1/), recomputed on load by `seq1_np.load_or_off`.
-# Empty = DP off: the recorded seq1-emb-v2 fits (step 3) have not landed. Add a pair only in a reviewed commit, from
+# Empty = DP off: the recorded seq1-emb-v3 fits have not landed (seq1-emb-v2 failed its stability bar). Add a pair only in a reviewed commit, from
 # the recorded fit's manifest (artifact_sha256 / pca_sha256); never from an unrecorded fit. Removing a pair turns it
 # off on the next engine start even while it stays pinned.
 # Entry shape:  - {encoder_sha256: <64 hex>, pca_sha256: <64 hex>}
-spec_id: seq1-emb-v2
+spec_id: seq1-emb-v3
 approved: []

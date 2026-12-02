@@ -39,7 +39,8 @@ def _record(embs: list[np.ndarray], *, stride: list[np.ndarray] | None = None, g
     return V3.stability(embs, embs_stride=stride if stride is not None else [e[::5] for e in embs],
                         gold=np.arange(len(embs[0])) < 500 if gold is None else gold,
                         val_losses=losses or [0.85] * n, baselines=base or BASE, seeds=SEEDS[:n], shas=_shas(n),
-                        fold=fold, sample_sha256=V3.STAB_SAMPLE_V0, stride_sha256="t" * 64, code_sha="c" * 40,
+                        fold=fold, n_views=V3.PCA_VIEWS, sample_sha256=V3.STAB_SAMPLE_V0, stride_sha256="t" * 64,
+                        code_sha="c" * 40,
                         code_dirty=False)
 
 
@@ -58,14 +59,15 @@ def test_v3_is_v2_with_two_dims_per_view_and_v2_stays_intact():
     assert dict(zip(names, shapes, strict=True))["bottleneck.weight"] == (2, V3.SPEC.base.hidden)
 
 
-def test_the_stability_bars_are_frozen_module_constants():
-    assert (V3.CKA_MIN, V3.CKA_PAIR_MIN, V3.PC_SPAN_CC_MIN, V3.PC_MATCH_CORR_MIN, V3.GOLD_SUBSET_CKA_MIN,
-            V3.VAL_LOSS_MAX_V0, V3.VAL_RATIO_MAX_FOLD) == (0.85, 0.80, 0.85, 0.90, 0.85, 0.894, 0.890)
+def test_stability_constants_frozen():
+    """The amendment §5 names: CKA_MIN (legs a, e, f), CKA_PAIR_MIN (b), CANCORR_MIN (c), PC_CORR_MIN (d)."""
+    assert (V3.CKA_MIN, V3.CKA_PAIR_MIN, V3.CANCORR_MIN, V3.PC_CORR_MIN, V3.VAL_LOSS_MAX_V0,
+            V3.VAL_RATIO_MAX_FOLD) == (0.85, 0.80, 0.85, 0.90, 0.894, 0.890)
     assert V3.PC_SPANS == (4, 2) and V3.PC_MATCHED == (1, 2) and V3.STABILITY_N == 20_000
-    assert V3.STAB_SAMPLE_STRIDE == 5
+    assert V3.STAB_SAMPLE_STRIDE == 5 and V3.PCA_VIEWS == 100_000
     assert V3.STAB_SAMPLE_V0 == "c9f3de86b216e4329b1ba48505772b7ca8235964d1a381415121f06f94e797ad"
-    common = {"cka_mean": (">=", 0.85), "cka_pair_min": (">=", 0.80), "pc1_4_span_cc_min": (">=", 0.85),
-              "pc1_2_span_cc_min": (">=", 0.85), "pc1_match_corr_min": (">=", 0.90),
+    common = {"cka_mean": (">=", 0.85), "cka_pair_min": (">=", 0.80), "pc1_4_span_cc_mean": (">=", 0.85),
+              "pc1_2_span_cc_mean": (">=", 0.85), "pc1_match_corr_min": (">=", 0.90),
               "pc2_match_corr_min": (">=", 0.90), "gold_cka_mean": (">=", 0.85), "stride_cka_mean": (">=", 0.85),
               "val_over_trailing_range_max": ("<", 1.0)}
     assert V3.bars_for("v0") == {**common, "val_loss_max": ("<=", 0.894)}
@@ -170,7 +172,7 @@ def test_canonical_correlations_of_pc_spans_are_one_for_a_rotated_span_and_low_f
     # swapping PC2 and PC3's variances keeps the PC1-4 span and breaks the PC1-2 span
     swapped = z[:, [0, 2, 1, 3, 4, 5]] * np.array([1, 3 / 2, 2 / 3, 1, 1, 1])
     assert V3.pc_span_cc(z, swapped, 4) > 0.999
-    assert V3.pc_span_cc(z, swapped, 2) < 0.1
+    assert V3.pc_span_cc(z, swapped, 2) < 0.6                         # one of two directions shared: mean ~0.5
 
 
 def test_matched_pc_correlation_is_sign_free_and_catches_a_pc_swap_inside_the_same_span():
@@ -183,6 +185,68 @@ def test_matched_pc_correlation_is_sign_free_and_catches_a_pc_swap_inside_the_sa
     assert V3.matched_pc_corr(z, swap, 1) < 0.1 and V3.matched_pc_corr(z, swap, 2) < 0.1
 
 
+def _partial(z: np.ndarray, rho: float, seed: int) -> np.ndarray:
+    """z with its 4th PC direction replaced by rho * itself + noise, so that one canonical correlation of the PC1-4
+    spans is about rho and the other three stay 1."""
+    rng = np.random.default_rng(seed)
+    out = z.copy()
+    out[:, 3] = rho * z[:, 3] + np.sqrt(1 - rho ** 2) * z[:, 3].std() * rng.normal(size=len(z))
+    return out
+
+
+def test_pc_span_leg_is_mean_over_pairs_of_mean_canonical_correlation():
+    """Leg (c) is the signed statistic: per pair the mean canonical correlation of the two seeds' own PC spans, then
+    the mean over pairs. One pair whose smallest correlation is about 0.6 does not fail it; min-of-min is a
+    diagnostic only."""
+    z = _codes()
+    w = _partial(z, 0.6, seed=11)
+    cc = V3.canonical_correlations(V3.pc_scores(z, 4), V3.pc_scores(w, 4))
+    assert cc.min() == pytest.approx(0.6, abs=0.05) and cc.mean() >= 0.85
+    assert V3.pc_span_cc(z, w, 4) == pytest.approx(float(cc.mean()))
+    rec = _record([z, z.copy(), w])
+    pairs = [V3.pc_span_cc(a, b, 4) for a, b in ((z, z), (z, w), (z, w))]
+    assert rec.values["pc1_4_span_cc_mean"] == pytest.approx(float(np.mean(pairs)))
+    assert rec.passed["pc1_4_span_cc_mean"] and rec.all_pass
+    assert rec.diagnostics["pc1_4_span_cc_min_min"] == pytest.approx(0.6, abs=0.05)
+    assert "pc1_4_span_cc_min_min" not in rec.bars and "pc1_4_span_cc_min_min" not in rec.values
+
+
+def test_flat_code_dimensions_count_as_zero_correlation():
+    """A rank-2 code padded with exactly flat columns cannot pass the PC1-4 span leg: a missing dimension counts as
+    canonical correlation 0, never as whatever an orthogonalised zero column happens to give."""
+    rng = np.random.default_rng(13)
+    z = np.zeros((2_000, 6))
+    z[:, :2] = rng.normal(size=(2_000, 2)) * np.array([3.0, 1.0])
+    cc = V3.canonical_correlations(z, z.copy())
+    assert len(cc) == 6 and cc[:2] == pytest.approx([1.0, 1.0]) and (cc[2:] == 0).all()
+    assert V3.pc_span_cc(z, z.copy(), 4) == pytest.approx(0.5)
+    assert V3.pc_span_cc(z, z.copy(), 2) == pytest.approx(1.0)
+    rec = _record([z, z.copy()])
+    assert not rec.passed["pc1_4_span_cc_mean"] and not rec.all_pass
+
+
+def test_non_finite_codes_fail_the_gate_instead_of_crashing():
+    z = _codes()
+    bad = z.copy()
+    bad[7, 2] = np.nan
+    rec = _record([z, bad])
+    assert not rec.all_pass and rec.diagnostics["codes_finite"] is False
+    for k in ("cka_mean", "pc1_4_span_cc_mean", "pc1_match_corr_min", "gold_cka_mean"):
+        assert not rec.passed[k] and not np.isfinite(rec.values[k])
+    rec = _record([z, z.copy()], stride=[z[::5], np.full_like(z[::5], np.inf)])
+    assert not rec.passed["stride_cka_mean"] and rec.diagnostics["codes_finite"] is False
+    json.loads(rec.model_dump_json())                                 # writable as stability-failed.json
+
+
+def test_a_record_of_another_spec_is_refused():
+    z = _codes()
+    ok = _dump(_record([z] * 3, fold="2015"))
+    kw: dict[str, Any] = {"fold": "2015", "seeds": SEEDS[:3], "shas": _shas(3)}
+    assert V3.stability_refusal(ok, **kw) is None
+    ok["spec_id"] = "seq1-emb-v2"
+    assert "seq1-emb-v3" in str(V3.stability_refusal(ok, **kw))
+
+
 def test_identical_seeds_pass_every_bar_and_the_record_states_bars_values_and_shas():
     z = _codes()
     for fold, n in (("v0", 5), ("2015", 3)):
@@ -191,7 +255,8 @@ def test_identical_seeds_pass_every_bar_and_the_record_states_bars_values_and_sh
         assert rec.values["cka_mean"] == pytest.approx(1.0) and rec.values["stride_cka_mean"] == pytest.approx(1.0)
         assert rec.bars == V3.bars_for(fold) and rec.seeds == tuple(SEEDS[:n]) and len(rec.artifact_sha256) == n
         assert rec.n_rows == len(z) and rec.n_stride == len(z[::5]) and len(rec.pairwise_cka) == n * (n - 1) // 2
-        assert rec.val_losses == (0.85,) * n and rec.baselines_validation == BASE
+        assert rec.val_losses == (0.85,) * n and rec.baselines_validation == BASE and rec.n_views == V3.PCA_VIEWS
+        assert rec.spec_id == V3.SPEC_ID and set(rec.diagnostics) >= {"pc1_4_span_cc_min_min", "pc1_2_span_cc_min_min"}
         assert V3.stability_refusal(_dump(rec), fold=fold, seeds=SEEDS[:n], shas=_shas(n)) is None
     assert _record([z] * 5).values["val_loss_max"] == pytest.approx(0.85)
     assert _record([z] * 3, fold="2015").values["val_over_fit_mean_max"] == pytest.approx(0.85)
@@ -205,7 +270,7 @@ def test_each_bar_fails_on_its_own():
     assert not rec.passed["cka_pair_min"] and not rec.passed["cka_mean"] and not rec.all_pass
     swap = z[:, [1, 0, 2, 3, 4, 5]] * np.array([5 / 3, 3 / 5, 1, 1, 1, 1])
     rec = _record([z, swap])
-    assert rec.passed["pc1_2_span_cc_min"] and not rec.passed["pc1_match_corr_min"]
+    assert rec.passed["pc1_2_span_cc_mean"] and not rec.passed["pc1_match_corr_min"]
     assert not rec.passed["pc2_match_corr_min"]
     rec = _record([z, z.copy(), swap])                                # one pair is enough: never averaged
     assert not rec.passed["pc1_match_corr_min"] and rec.values["pc1_match_corr_min"] < 0.1

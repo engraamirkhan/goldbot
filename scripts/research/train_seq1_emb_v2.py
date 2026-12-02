@@ -19,7 +19,10 @@ The stability run gate (`seq1_emb_v3.stability`; the bars are that module's cons
 anything is built (v0 five, a fold three); v0's regenerated views[:20_000] must hash to STAB_SAMPLE_V0 before any fit;
 the samples' shas go to <fold>/stability-sample.json before the first seed; after the fits, every bar is read on the
 frozen and stride view samples BEFORE pca.json. A failure writes <fold>/stability-failed.json (bars, values, shas,
-code sha) and exits: no pca.json, manifest.json or summary.json. v0-first staging: v0 runs first, and an OOF fold is
+code sha) and exits: no pca.json, manifest.json or summary.json. A failure is terminal (amendment §4 kill rule): any
+fold-*/stability-failed.json under --out refuses every later run, and nothing removes it. A recorded run reads the
+100k pca_views draw only and never takes --max-epochs; a reused encoder file must carry this run's spec, and
+stability-sample.json is never rewritten with other shas. v0-first staging: v0 runs first, and an OOF fold is
 refused until <out>/fold-v0/summary.json carries a passing record (`require_v0_stable`). A smoke run usually stops at
 the gate (2 epochs): that is the gate working.
 
@@ -300,6 +303,9 @@ def run_fold(fold: str, a: argparse.Namespace, members: list[str], years: list[i
     from goldbot.research import seq1_embed as E
     from goldbot.research import seq1_np as N
 
+    if V3.failed_gates(a.out):                          # terminal: checked before anything, even a finished fold
+        raise SystemExit("refused: a seq1-emb-v3 stability gate failed (kill rule, amendment §4); the route is closed "
+                         f"- record the H-109 null ({', '.join(map(str, V3.failed_gates(a.out)))})")
     out = Path(a.out).expanduser() / f"fold-{fold}"
     out.mkdir(parents=True, exist_ok=True)
     seeds = V3.fold_seeds(fold, spec)                   # the card's, never the manifest key's (quant ruling 1)
@@ -335,10 +341,19 @@ def run_fold(fold: str, a: argparse.Namespace, members: list[str], years: list[i
                 "recorded draw; a smoke v0 is never loadable: load_fold re-checks STAB_SAMPLE_V0)")
         else:
             V3.check_frozen_sample(smp["head_sha256"])
-    (out / "stability-sample.json").write_text(json.dumps({     # the samples' shas, recorded before any fit
-        "fold": fold, "sample": f"views[:{V3.STABILITY_N}]", "sample_sha256": smp["head_sha256"],
-        "stride": f"views[::{V3.STAB_SAMPLE_STRIDE}]", "stride_sha256": smp["stride_sha256"],
-        "n_views": len(views), "n_gold": int(smp["gold"].sum())}, indent=1))
+    sfile = out / "stability-sample.json"               # the samples' shas, recorded before any fit, never rewritten
+    if sfile.exists():
+        prev = json.loads(sfile.read_text())
+        if (prev.get("sample_sha256"), prev.get("stride_sha256")) != (smp["head_sha256"], smp["stride_sha256"]):
+            raise SystemExit(f"refused: fold {fold}: {sfile} records other sample shas than this draw "
+                             f"({str(prev.get('sample_sha256'))[:12]} against {smp['head_sha256'][:12]}); not "
+                             "overwritten, no fit")
+    else:
+        sfile.write_text(json.dumps({
+            "fold": fold, "sample": f"views[:{V3.STABILITY_N}]", "sample_sha256": smp["head_sha256"],
+            "stride": f"views[::{V3.STAB_SAMPLE_STRIDE}]", "stride_sha256": smp["stride_sha256"],
+            "sample_sha256_raw_bytes": smp["head_sha256_raw_bytes"],   # diagnostic: the bytes without the .npy header
+            "n_views": len(views), "n_gold": int(smp["gold"].sum())}, indent=1))
     arts = []
     walls = []
     epoch_s: list[list[float]] = []
@@ -348,6 +363,9 @@ def run_fold(fold: str, a: argparse.Namespace, members: list[str], years: list[i
             arts.append(E.load(f.read_text()))
             if arts[-1].seed != s:
                 raise SystemExit(f"refused: {f} holds seed {arts[-1].seed}, not the card's {s}")
+            if arts[-1].spec != spec:
+                raise SystemExit(f"refused: {f} was fitted under spec {arts[-1].spec.spec_id} (dim "
+                                 f"{arts[-1].spec.dim}), not this run's {spec.spec_id}: never reused")
             walls.append(0.0)
             epoch_s.append([])
             continue
@@ -369,8 +387,9 @@ def run_fold(fold: str, a: argparse.Namespace, members: list[str], years: list[i
     rec = V3.stability([V.embed_views(x, smp["head"]) for x in arts],
                        embs_stride=[V.embed_views(x, smp["stride"]) for x in arts], gold=smp["gold"],
                        val_losses=[x.val_loss for x in arts], baselines=base_val, seeds=seeds,
-                       shas=[x.sha256 for x in arts], fold=fold, sample_sha256=smp["head_sha256"],
-                       stride_sha256=smp["stride_sha256"], code_sha=sha, code_dirty=dirty)
+                       shas=[x.sha256 for x in arts], fold=fold, n_views=len(views),
+                       sample_sha256=smp["head_sha256"], stride_sha256=smp["stride_sha256"], code_sha=sha,
+                       code_dirty=dirty)
     if not rec.all_pass:
         for stale in ("pca.json", "manifest.json"):
             (out / stale).unlink(missing_ok=True)                           # never beside a failed record
@@ -378,8 +397,7 @@ def run_fold(fold: str, a: argparse.Namespace, members: list[str], years: list[i
         failed = ", ".join(f"{k} {rec.values[k]:.4f} (bar {op} {bar})" for k, (op, bar) in rec.bars.items()
                            if not rec.passed[k])
         raise SystemExit(f"fold {fold}: the seq1-emb-v3 stability gate failed: {failed}; stability-failed.json "
-                         "written, no PCA, manifest or summary")
-    (out / "stability-failed.json").unlink(missing_ok=True)
+                         "written, no PCA, manifest or summary (terminal: amendment §4 kill rule)")
     rng = np.random.default_rng(V.CORPUS_SEED)
     fit_s = np.sort(rng.choice(fit_ix, min(len(fit_ix), 200_000), replace=False))
     res: dict[str, Any] = {
@@ -455,6 +473,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not (a.smoke or a.record):
         raise SystemExit("refused: the recorded fits need --record (or use --dry-run / --smoke)")
+    if not a.smoke:
+        from goldbot.research import seq1_emb_v3 as V3
+        if a.pca_n != V3.PCA_VIEWS:
+            raise SystemExit(f"refused: a recorded fit reads the {V3.PCA_VIEWS} pca_views draw (the frozen sample's), "
+                             f"not --pca-n {a.pca_n}")
+        if a.max_epochs is not None:
+            raise SystemExit("refused: --max-epochs is for --smoke only; a recorded fit uses the card's max_epochs")
     if ci_local_running():
         raise SystemExit("refused: a ci_local run is in progress (ADR 0113 C1: never alongside a full ci_local)")
     caf = caffeinate()

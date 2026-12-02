@@ -7,19 +7,22 @@ is v2's and is run through `seq1_emb_v2`'s machinery with `SPEC`. v2's spec stay
 
 The run gate (`stability`), on the fold's own pca_views draw (100k decisions' three views, `build_corpus`):
 - (a) mean pairwise linear CKA >= CKA_MIN and (b) every pair >= CKA_PAIR_MIN, on the frozen sample `views[:20_000]`;
-- (c) PC span: in every seed pair, the smallest canonical correlation between the two seeds' PC1-4 scores (and again
-  PC1-2) >= PC_SPAN_CC_MIN; each seed's PCs are fit on its own codes of the sample;
-- (d) matched PCs: in every pair, |corr| of PC1 with PC1 and of PC2 with PC2 >= PC_MATCH_CORR_MIN (a PC's sign is
+- (c) PC span, the signed statistic: per seed pair the MEAN canonical correlation between the two seeds' own PC1-4
+  scores (and again PC1-2), then the mean over pairs, >= CANCORR_MIN; each seed's PCs are fit on its own codes of the
+  sample, and a flat (missing) dimension counts as correlation 0. The min-of-min is a diagnostic, never a bar;
+- (d) matched PCs: in every pair, |corr| of PC1 with PC1 and of PC2 with PC2 >= PC_CORR_MIN (a PC's sign is
   arbitrary across seeds);
-- (e) gold only: mean pairwise CKA on the sample's XAUUSD rows (the per-row instrument tag) >= GOLD_SUBSET_CKA_MIN;
+- (e) gold only: mean pairwise CKA on the sample's XAUUSD rows (the per-row instrument tag) >= CKA_MIN;
 - (f) mean pairwise CKA on the stride sample `views[::STAB_SAMPLE_STRIDE]` of the same draw >= CKA_MIN;
 - information, per seed, never averaged: v0 every seed's validation loss <= VAL_LOSS_MAX_V0 and < the validation
   trailing-range baseline; a fold every seed's validation loss <= VAL_RATIO_MAX_FOLD x the fold's validation fit-mean
   baseline and < its trailing-range baseline. The out-of-fold loss never gates.
-v0's `views[:20_000]` must hash to STAB_SAMPLE_V0 (the frozen sample v2's 0.690 was read on) before any v3 fit.
-v0 fits the card's five seeds; an OOF fold its first FOLD_SEED_COUNT (3). The bars are the module constants below and
-nowhere else; a record whose bars differ, whose values fail, or whose seeds and shas are not the fold's is refused
-(`stability_refusal`, read by `dp_v1_train.load_fold`).
+Non-finite codes fail every code leg (a failed record, never a crash). v0's `views[:20_000]` of the PCA_VIEWS draw must
+hash to STAB_SAMPLE_V0 (the frozen sample v2's 0.690 was read on) before any v3 fit. v0 fits the card's five seeds; an
+OOF fold its first FOLD_SEED_COUNT (3). The bars are the module constants below (amendment §5 names) and nowhere else;
+a record of another spec, whose bars differ, whose values fail, or whose seeds and shas are not the fold's is refused
+(`stability_refusal`, read by `dp_v1_train.load_fold`). A failed gate is terminal (amendment §4 kill rule): the
+trainer and `load_fold` refuse a fit dir holding any `fold-*/stability-failed.json`, and nothing removes it.
 """
 from __future__ import annotations
 
@@ -27,6 +30,7 @@ import hashlib
 import io
 import json
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
@@ -42,17 +46,18 @@ SPEC = E.EmbedSpec(spec_id=SPEC_ID, base=V2.BASE, dim=DIM, pretext=V2.SPEC.prete
 FOLD_SEED_COUNT = 3                       # an OOF fold fits the card's first three seeds; v0 all five
 
 # ---------------------------------------------------------------------------------------------- the frozen bars
-CKA_MIN = 0.85                            # (a), (f): mean pairwise linear CKA (card §11 CKA_MIN)
+CKA_MIN = 0.85                            # (a), (e) gold only, (f) stride: mean pairwise linear CKA (card §11)
 CKA_PAIR_MIN = 0.80                       # (b): every seed pair
-PC_SPAN_CC_MIN = 0.85                     # (c): smallest canonical correlation of PC1-4 and of PC1-2, every pair
-PC_MATCH_CORR_MIN = 0.90                  # (d): |corr| PC1-PC1 and PC2-PC2, every pair
-GOLD_SUBSET_CKA_MIN = 0.85                # (e): mean pairwise CKA on the sample's gold rows
+CANCORR_MIN = 0.85                        # (c): mean over pairs of the mean canonical correlation, PC1-4 and PC1-2
+PC_CORR_MIN = 0.90                        # (d): |corr| PC1-PC1 and PC2-PC2, every pair
 VAL_LOSS_MAX_V0 = 0.894                   # information, v0: every seed's validation pretext loss
 VAL_RATIO_MAX_FOLD = 0.890                # information, folds: every seed's loss / the fold's fit-mean baseline
-BAR_CONSTANTS = frozenset({"CKA_MIN", "CKA_PAIR_MIN", "PC_SPAN_CC_MIN", "PC_MATCH_CORR_MIN", "GOLD_SUBSET_CKA_MIN",
-                           "VAL_LOSS_MAX_V0", "VAL_RATIO_MAX_FOLD"})
+BAR_CONSTANTS = frozenset({"CKA_MIN", "CKA_PAIR_MIN", "CANCORR_MIN", "PC_CORR_MIN", "VAL_LOSS_MAX_V0",
+                           "VAL_RATIO_MAX_FOLD"})
 PC_SPANS: tuple[int, ...] = (4, 2)
 PC_MATCHED: tuple[int, ...] = (1, 2)
+CC_RTOL = 1e-8                            # a basis direction below this share of the largest singular value is flat
+PCA_VIEWS = 100_000                       # the pca_views draw a recorded fit reads (the frozen sample's draw)
 STABILITY_N = 20_000                      # the frozen sample: views[:20_000] of the pca_views draw
 STAB_SAMPLE_STRIDE = 5                    # (f): views[::5] of the same draw
 STAB_SAMPLE_V0 = "c9f3de86b216e4329b1ba48505772b7ca8235964d1a381415121f06f94e797ad"   # sha256 of v0's views[:20_000]
@@ -61,9 +66,9 @@ GOLD = V2.GOLD
 Op = Literal[">=", "<=", "<"]
 _COMMON: dict[str, tuple[Op, float]] = {
     "cka_mean": (">=", CKA_MIN), "cka_pair_min": (">=", CKA_PAIR_MIN),
-    "pc1_4_span_cc_min": (">=", PC_SPAN_CC_MIN), "pc1_2_span_cc_min": (">=", PC_SPAN_CC_MIN),
-    "pc1_match_corr_min": (">=", PC_MATCH_CORR_MIN), "pc2_match_corr_min": (">=", PC_MATCH_CORR_MIN),
-    "gold_cka_mean": (">=", GOLD_SUBSET_CKA_MIN), "stride_cka_mean": (">=", CKA_MIN),
+    "pc1_4_span_cc_mean": (">=", CANCORR_MIN), "pc1_2_span_cc_mean": (">=", CANCORR_MIN),
+    "pc1_match_corr_min": (">=", PC_CORR_MIN), "pc2_match_corr_min": (">=", PC_CORR_MIN),
+    "gold_cka_mean": (">=", CKA_MIN), "stride_cka_mean": (">=", CKA_MIN),
     "val_over_trailing_range_max": ("<", 1.0)}
 BARS_V0: dict[str, tuple[Op, float]] = {**_COMMON, "val_loss_max": ("<=", VAL_LOSS_MAX_V0)}
 BARS_FOLD: dict[str, tuple[Op, float]] = {**_COMMON, "val_over_fit_mean_max": ("<=", VAL_RATIO_MAX_FOLD)}
@@ -113,6 +118,23 @@ def views_sha256(X: np.ndarray) -> str:
     return hashlib.sha256(buf.getvalue()).hexdigest()
 
 
+def views_sha256_raw(X: np.ndarray) -> str:
+    """sha256 of the float32 C-order bytes alone (no .npy header): recorded as a diagnostic beside `views_sha256`."""
+    return hashlib.sha256(np.ascontiguousarray(X, dtype=np.float32).tobytes()).hexdigest()
+
+
+def failed_gates(fit_dir: Path | str) -> list[Path]:
+    """Every `fold-*/stability-failed.json` under a fit dir: any one closes the route (amendment §4 kill rule)."""
+    return sorted(Path(fit_dir).expanduser().glob("fold-*/stability-failed.json"))
+
+
+def spec_matches(spec: E.EmbedSpec) -> bool:
+    """True when `spec` is seq1-emb-v3's SPEC, up to the thread count (which a fit may lower under load, ADR 0113 C1;
+    it never changes the network)."""
+    base = spec.base.model_copy(update={"threads": SPEC.base.threads})
+    return spec.model_copy(update={"base": base}) == SPEC
+
+
 def samples(views: np.ndarray, cells: np.ndarray | None) -> dict[str, Any]:
     """The two stability samples of a pca_views draw: the frozen head views[:STABILITY_N] (with its gold mask) and
     the stride views[::STAB_SAMPLE_STRIDE], each with its sha256."""
@@ -121,7 +143,7 @@ def samples(views: np.ndarray, cells: np.ndarray | None) -> dict[str, Any]:
         raise ValueError("the view sample carries a per-row instrument tag (build_corpus views_cell); none given")
     gold = np.array([str(c).split(":")[0] == GOLD for c in cells[:STABILITY_N]], dtype=bool)
     return {"head": head, "stride": stride, "gold": gold, "head_sha256": views_sha256(head),
-            "stride_sha256": views_sha256(stride)}
+            "stride_sha256": views_sha256(stride), "head_sha256_raw_bytes": views_sha256_raw(head)}
 
 
 def check_frozen_sample(head_sha256: str) -> None:
@@ -137,12 +159,24 @@ def _centred(a: np.ndarray) -> np.ndarray:
     return x - x.mean(axis=0)
 
 
+def _basis(x: np.ndarray) -> np.ndarray:
+    """An orthonormal basis of the centred columns' span, truncated at CC_RTOL x the largest singular value (an
+    exactly flat or collinear column adds no direction)."""
+    u, s, _ = np.linalg.svd(_centred(x), full_matrices=False)
+    keep = s > CC_RTOL * s[0] if len(s) and s[0] > 0 else np.zeros(len(s), dtype=bool)
+    return u[:, keep]
+
+
 def canonical_correlations(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Canonical correlations (descending) between the column spans of `a` and `b` on the same rows: the singular
-    values of Qa' Qb, Qa and Qb orthonormal bases of the centred columns."""
-    qa, _ = np.linalg.qr(_centred(a))
-    qb, _ = np.linalg.qr(_centred(b))
-    return np.clip(np.linalg.svd(qa.T @ qb, compute_uv=False), 0.0, 1.0)
+    """min(columns of a, columns of b) canonical correlations (descending) between the column spans of `a` and `b`
+    on the same rows: the singular values of Ua' Ub over the truncated bases (`_basis`); a dimension either span
+    lacks (a flat column) counts as correlation 0."""
+    k = min(np.shape(a)[1], np.shape(b)[1])
+    ua, ub = _basis(a), _basis(b)
+    cc = np.linalg.svd(ua.T @ ub, compute_uv=False) if ua.shape[1] and ub.shape[1] else np.zeros(0)
+    out = np.zeros(k)
+    out[:min(k, len(cc))] = np.clip(cc[:k], 0.0, 1.0)
+    return out
 
 
 def pc_scores(z: np.ndarray, k: int) -> np.ndarray:
@@ -153,7 +187,13 @@ def pc_scores(z: np.ndarray, k: int) -> np.ndarray:
 
 
 def pc_span_cc(a: np.ndarray, b: np.ndarray, k: int) -> float:
-    """The smallest canonical correlation between two seeds' PC1..k scores: 1 = the same k-dim subspace."""
+    """The mean canonical correlation between two seeds' own PC1..k scores (leg c's per-pair statistic): 1 = the same
+    k-dim subspace."""
+    return float(canonical_correlations(pc_scores(a, k), pc_scores(b, k)).mean())
+
+
+def pc_span_cc_min(a: np.ndarray, b: np.ndarray, k: int) -> float:
+    """The smallest of those canonical correlations (a diagnostic only, never a bar)."""
     return float(canonical_correlations(pc_scores(a, k), pc_scores(b, k)).min())
 
 
@@ -173,6 +213,7 @@ class StabilityRecord(FrozenRecord):
     sample: str = f"views[:{STABILITY_N}] and views[::{STAB_SAMPLE_STRIDE}] of the fold's pca_views draw"
     sample_sha256: str
     stride_sha256: str
+    n_views: int                                          # the pca_views draw's size (PCA_VIEWS for a recorded fit)
     n_rows: int
     n_stride: int
     n_gold: int
@@ -183,6 +224,7 @@ class StabilityRecord(FrozenRecord):
     bars: dict[str, tuple[Op, float]]
     passed: dict[str, bool]
     all_pass: bool
+    diagnostics: dict[str, Any]                           # non-gating: min-of-min span cc, codes_finite
     code_sha: str
     code_dirty: bool
 
@@ -206,11 +248,12 @@ def information(fold: str, val_losses: Sequence[float], baselines: Mapping[str, 
 
 def stability(embs: Sequence[np.ndarray], *, embs_stride: Sequence[np.ndarray], gold: np.ndarray,
               val_losses: Sequence[float], baselines: Mapping[str, float], seeds: Sequence[int],
-              shas: Sequence[str], fold: str, sample_sha256: str, stride_sha256: str, code_sha: str,
-              code_dirty: bool) -> StabilityRecord:
+              shas: Sequence[str], fold: str, n_views: int, sample_sha256: str, stride_sha256: str,
+              code_sha: str, code_dirty: bool) -> StabilityRecord:
     """Every bar of `bars_for(fold)` on the seeds' codes of the frozen sample (`embs`, one (n, N_Z) per seed, same
-    rows) and of the stride sample (`embs_stride`); pair legs are the worst pair, the information leg the worst
-    seed. Reads codes and pretext losses only."""
+    rows) and of the stride sample (`embs_stride`): CKA legs are means over pairs (and the pair minimum), leg (c) the
+    mean over pairs of the per-pair mean canonical correlation, leg (d) the worst pair, the information leg the worst
+    seed. Non-finite codes fail every code leg (NaN values). Reads codes and pretext losses only."""
     if len(embs) < 2 or len(embs_stride) != len(embs):
         raise ValueError(f"stability needs at least 2 seeds' codes on both samples, got {len(embs)} and "
                          f"{len(embs_stride)}")
@@ -220,35 +263,48 @@ def stability(embs: Sequence[np.ndarray], *, embs_stride: Sequence[np.ndarray], 
     if len(g) != len(embs[0]):
         raise ValueError("stability: the gold mask must cover the sample's rows")
     pr = _pairs(len(embs))
-    cka = [E.linear_cka(embs[i], embs[j]) for i, j in pr]
-    values: dict[str, float] = {"cka_mean": float(np.mean(cka)), "cka_pair_min": float(np.min(cka))}
-    for k in PC_SPANS:
-        values[f"pc1_{k}_span_cc_min"] = min(pc_span_cc(embs[i], embs[j], k) for i, j in pr)
-    for j_ in PC_MATCHED:
-        values[f"pc{j_}_match_corr_min"] = min(matched_pc_corr(embs[i], embs[j], j_) for i, j in pr)
-    values["gold_cka_mean"] = (float(np.mean([E.linear_cka(embs[i][g], embs[j][g]) for i, j in pr]))
-                               if g.sum() > N_Z else float("nan"))
-    values["stride_cka_mean"] = float(np.mean([E.linear_cka(embs_stride[i], embs_stride[j]) for i, j in pr]))
+    nan = float("nan")
+    finite = all(bool(np.isfinite(e).all()) for e in (*embs, *embs_stride))
+    values: dict[str, float] = {}
+    diagnostics: dict[str, Any] = {"codes_finite": finite}
+    cka: list[float] = []
+    if finite:
+        cka = [E.linear_cka(embs[i], embs[j]) for i, j in pr]
+        values.update({"cka_mean": float(np.mean(cka)), "cka_pair_min": float(np.min(cka))})
+        for k in PC_SPANS:
+            values[f"pc1_{k}_span_cc_mean"] = float(np.mean([pc_span_cc(embs[i], embs[j], k) for i, j in pr]))
+            diagnostics[f"pc1_{k}_span_cc_min_min"] = min(pc_span_cc_min(embs[i], embs[j], k) for i, j in pr)
+        for j_ in PC_MATCHED:
+            values[f"pc{j_}_match_corr_min"] = min(matched_pc_corr(embs[i], embs[j], j_) for i, j in pr)
+        values["gold_cka_mean"] = (float(np.mean([E.linear_cka(embs[i][g], embs[j][g]) for i, j in pr]))
+                                   if g.sum() > N_Z else nan)
+        values["stride_cka_mean"] = float(np.mean([E.linear_cka(embs_stride[i], embs_stride[j]) for i, j in pr]))
+    else:                                                 # never a PCA of non-finite codes: every code leg fails
+        values.update({k: nan for k in ("cka_mean", "cka_pair_min", "gold_cka_mean", "stride_cka_mean",
+                                        *(f"pc1_{k}_span_cc_mean" for k in PC_SPANS),
+                                        *(f"pc{j}_match_corr_min" for j in PC_MATCHED))})
     values.update(information(fold, val_losses, baselines))
     bars = bars_for(fold)
     passed = {k: _passes(op, values[k], bar) for k, (op, bar) in bars.items()}
     return StabilityRecord(fold=fold, seeds=tuple(int(s) for s in seeds), artifact_sha256=tuple(shas),
-                           sample_sha256=sample_sha256, stride_sha256=stride_sha256, n_rows=len(embs[0]),
-                           n_stride=len(embs_stride[0]), n_gold=int(g.sum()), pairwise_cka=tuple(cka),
-                           val_losses=tuple(float(x) for x in val_losses),
+                           sample_sha256=sample_sha256, stride_sha256=stride_sha256, n_views=int(n_views),
+                           n_rows=len(embs[0]), n_stride=len(embs_stride[0]), n_gold=int(g.sum()),
+                           pairwise_cka=tuple(cka), val_losses=tuple(float(x) for x in val_losses),
                            baselines_validation={k: float(baselines[k]) for k in ("fit_mean", "trailing_range")},
                            values=values, bars=bars, passed=passed, all_pass=all(passed.values()),
-                           code_sha=code_sha, code_dirty=code_dirty)
+                           diagnostics=diagnostics, code_sha=code_sha, code_dirty=code_dirty)
 
 
 def stability_refusal(rec: Mapping[str, Any] | None, *, fold: str, seeds: Sequence[int],
                       shas: Sequence[str]) -> str | None:
-    """Why a fold's stability record does not admit its encoder, or None. Refused: no record; bars other than
-    `bars_for(fold)`; seeds or artifact shas other than the fold's; information values that do not follow from the
-    recorded per-seed losses and baselines; v0 read on a sample other than STAB_SAMPLE_V0; any value failing its bar
-    (re-checked here: a recorded `passed` flag is never trusted on its own)."""
+    """Why a fold's stability record does not admit its encoder, or None. Refused: no record; a record of another
+    spec; bars other than `bars_for(fold)`; seeds or artifact shas other than the fold's; information values that do
+    not follow from the recorded per-seed losses and baselines; v0 read on a sample other than STAB_SAMPLE_V0; any
+    value failing its bar (re-checked here: a recorded `passed` flag is never trusted on its own)."""
     if not isinstance(rec, Mapping):
         return "the stability record is missing (an encoder without a passing stability run gate is never read)"
+    if rec.get("spec_id") != SPEC_ID:
+        return f"the record is not seq1-emb-v3's (spec_id {rec.get('spec_id')!r})"
     want = json.loads(json.dumps(bars_for(fold)))
     if rec.get("bars") != want:
         return f"the record's bars {rec.get('bars')} are not the frozen bars {want}"
@@ -275,9 +331,10 @@ def stability_refusal(rec: Mapping[str, Any] | None, *, fold: str, seeds: Sequen
     return None
 
 
-__all__ = ["BARS_FOLD", "BARS_V0", "BAR_CONSTANTS", "CKA_MIN", "CKA_PAIR_MIN", "DIM", "FOLD_SEED_COUNT",
-           "GOLD_SUBSET_CKA_MIN", "N_Z", "PC_MATCHED", "PC_MATCH_CORR_MIN", "PC_SPANS", "PC_SPAN_CC_MIN", "SPEC",
-           "SPEC_ID", "STABILITY_N", "STAB_SAMPLE_STRIDE", "STAB_SAMPLE_V0", "VAL_LOSS_MAX_V0", "VAL_RATIO_MAX_FOLD",
+__all__ = ["BARS_FOLD", "BARS_V0", "BAR_CONSTANTS", "CANCORR_MIN", "CC_RTOL", "CKA_MIN", "CKA_PAIR_MIN", "DIM",
+           "FOLD_SEED_COUNT", "N_Z", "PCA_VIEWS", "PC_CORR_MIN", "PC_MATCHED", "PC_SPANS", "SPEC", "SPEC_ID",
+           "STABILITY_N", "STAB_SAMPLE_STRIDE", "STAB_SAMPLE_V0", "VAL_LOSS_MAX_V0", "VAL_RATIO_MAX_FOLD",
            "StabilityRecord", "bars_for", "canonical_correlations", "check_frozen_sample", "check_manifest_seeds",
-           "check_seed_count", "fold_seeds", "information", "matched_pc_corr", "pc_scores", "pc_span_cc", "samples",
-           "stability", "stability_refusal", "views_sha256"]
+           "check_seed_count", "failed_gates", "fold_seeds", "information", "matched_pc_corr", "pc_scores",
+           "pc_span_cc", "pc_span_cc_min", "samples", "spec_matches", "stability", "stability_refusal",
+           "views_sha256", "views_sha256_raw"]
