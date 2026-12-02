@@ -99,13 +99,29 @@ def newest_bar_utc(root: Path, table: str = "bars_1m", *, source: str = "dukasco
 
 
 def _stored_minutes(store: Store, source: str) -> pd.DatetimeIndex:
-    """Every minute `source` already holds in bars_1m or (from bars_1m) in bars_quarantine."""
+    """Every minute `source` already holds in bars_1m."""
     have = store.read("bars_1m", source=source, columns=["ts_utc"])
+    return pd.DatetimeIndex(pd.to_datetime(have["ts_utc"], utc=True)) if not have.empty \
+        else pd.DatetimeIndex([], tz="UTC")
+
+
+_QKEY = ("bid_close", "ask_close")
+
+
+def _quarantined_copies(store: Store, b1: pd.DataFrame, source: str) -> pd.Series:
+    """Per row of `b1` (positional): True when bars_quarantine holds this very copy of the minute (same ts_utc, bid and
+    ask close) quarantined from bars_1m. A refetched minute with other values is not a quarantined copy: it is checked
+    again and, clean, repairs the minute (code review LOW 3 of afda82e0). The quarantine row itself stays, as lineage
+    (data/quarantine.py: never edited, never deleted)."""
     q = store.read("bars_quarantine", source=source)
-    parts = [pd.to_datetime(have["ts_utc"], utc=True)] if not have.empty else []
-    if not q.empty and "from_table" in q.columns:
-        parts.append(pd.to_datetime(q.loc[q["from_table"] == "bars_1m", "ts_utc"], utc=True))
-    return pd.DatetimeIndex(pd.concat(parts)) if parts else pd.DatetimeIndex([], tz="UTC")
+    if q.empty or not {"from_table", *_QKEY} <= set(q.columns):
+        return pd.Series(False, index=range(len(b1)))
+    q = q[q["from_table"] == "bars_1m"]
+    keys = pd.MultiIndex.from_arrays([pd.to_datetime(q["ts_utc"], utc=True), q["bid_close"].astype(float),
+                                      q["ask_close"].astype(float)])
+    mine = pd.MultiIndex.from_arrays([pd.to_datetime(b1["ts_utc"], utc=True), b1["bid_close"].astype(float),
+                                      b1["ask_close"].astype(float)])
+    return pd.Series(mine.isin(keys), index=range(len(b1)))
 
 
 INGEST_CONTEXT_BARS = 60      # bars in front of each new run: check_bars' trailing spike sigma and the boundary gap
@@ -124,7 +140,8 @@ def ingest_checks(store: Store, b1: pd.DataFrame, *, source: str) -> pd.DataFram
         return b1
     b1 = b1.reset_index(drop=True)
     ts = pd.DatetimeIndex(pd.to_datetime(b1["ts_utc"], utc=True))
-    is_new = ~ts.isin(_stored_minutes(store, source))
+    held_copy = _quarantined_copies(store, b1, source).to_numpy()
+    is_new = ~ts.isin(_stored_minutes(store, source)) & ~held_copy
     if not is_new.any():
         return _without_quarantined(store, b1, source)
     cols = [c for c in b1.columns if c != "dq_flag"]
@@ -163,15 +180,11 @@ def ingest_checks(store: Store, b1: pd.DataFrame, *, source: str) -> pd.DataFram
 
 
 def _without_quarantined(store: Store, b1: pd.DataFrame, source: str) -> pd.DataFrame:
-    """`b1` without the minutes `bars_quarantine` holds for `source`'s bars_1m: a re-load of the same yearly file must
-    not write a quarantined row back into the bar table."""
-    q = store.read("bars_quarantine", source=source)
-    if q.empty or "from_table" not in q.columns:
-        return b1
-    gone = pd.DatetimeIndex(pd.to_datetime(q.loc[q["from_table"] == "bars_1m", "ts_utc"], utc=True))
-    if gone.empty:
-        return b1
-    return b1[~pd.to_datetime(b1["ts_utc"], utc=True).isin(gone)].reset_index(drop=True)
+    """`b1` without the copies of minutes `bars_quarantine` holds for `source`'s bars_1m (same values): a re-load of the
+    same yearly file must not write a quarantined row back into the bar table; a repaired copy passes."""
+    b1 = b1.reset_index(drop=True)
+    held = _quarantined_copies(store, b1, source).to_numpy()
+    return b1[~held].reset_index(drop=True) if held.any() else b1
 
 
 def load_into_store(store: Store, files: list[Path], *, source: str = "dukascopy") -> dict[str, int]:
