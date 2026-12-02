@@ -10,16 +10,21 @@ BAR_CLOSE_GRACE_S, as the bar-close path counts it. It only moves an exit earlie
 close as before."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
-from goldbot.engine import Engine, EngineConfig
+from goldbot.data.resample import ticks_to_1m
+from goldbot.data.store import Store
+from goldbot.engine import Engine, EngineConfig, downtime
 from goldbot.engine.runner import BAR_CLOSE_GRACE_S
 from goldbot.execution.broker import Tick
 from goldbot.execution.paper import PaperBroker
 from goldbot.specialists import SPECIALISTS
 from goldbot.telegram.approvals import ApprovalCenter, Proposal
+from tests import test_engine_broker_bars as bb
 from tests.test_engine_downtime_catch_up import _counted_trade, _engine, _feed
 
 OWNER = 111
@@ -64,6 +69,17 @@ def _time_exit(eng: Engine, pid: int) -> bool:
     return any(d.get("action") == "time_exit" and d.get("position") == pid and d["ok"] for d in eng.decisions)
 
 
+def _exit_row(eng: Engine, pid: int) -> dict:
+    [row] = [d for d in eng.decisions if d.get("action") == "time_exit" and d.get("position") == pid and d["ok"]]
+    return row
+
+
+def _closed(tmp_path: Path, pid: int) -> dict:
+    rows = [json.loads(x) for x in (tmp_path / "closed_trades_icm-demo.jsonl").read_text().splitlines()]
+    [rec] = [r for r in rows if r["position_id"] == pid]
+    return rec
+
+
 def _frozen(eng: Engine, pb: PaperBroker, clock: _Clock, pid: int, stamp: pd.Timestamp,
             until: pd.Timestamp) -> pd.Timestamp | None:
     """The same valid quote stamped `stamp`, one pass per STEP of the host clock from `stamp` to `until`; the host
@@ -87,6 +103,16 @@ def test_a_frozen_valid_quote_in_open_hours_closes_the_trade_by_time_at_its_bar_
     assert at is not None, "the frozen quote never let the time exit fire"
     assert due <= at <= due + STEP
     assert pid not in eng.open and pid not in {p.position_id for p in pb.positions()}
+    assert _exit_row(eng, pid)["source"] == "time_barrier"          # trading-safety L4: the barrier's row is tagged
+
+
+def test_a_frozen_feed_barrier_close_with_no_downtime_records_no_downtime_bars(tmp_path):
+    """Quant R-1 counterpart: a trade this engine counted throughout, closed by the barrier on a frozen feed, was
+    never down: its closed record carries no `downtime_bars`, so label-vs-live reconciliation keeps it."""
+    eng, pb, clock, pid = _live(tmp_path, OPEN_HOURS, max_bars=4)
+    assert _frozen(eng, pb, clock, pid, OPEN_HOURS, OPEN_HOURS + pd.Timedelta(minutes=75)) is not None
+    rec = _closed(tmp_path, pid)
+    assert rec["exit_reason"] == "time_exit" and rec.get("downtime_bars") is None
 
 
 def test_a_frozen_valid_quote_across_the_daily_break_never_counts_the_break_hour(tmp_path):
@@ -136,6 +162,12 @@ def test_a_trade_the_downtime_made_overdue_closes_on_the_first_quote_after_the_r
     _feed(eng, pb, last + 8 * M15, 1)
     assert pid not in eng.open and _time_exit(eng, pid)
     assert eng._last_tick is not None and eng._last_tick.ts_utc == last + 8 * M15
+    # quant R-1: the closes missed while down (12:00 .. 13:45, all open on a Wednesday) are recorded as for the
+    # catch-up at a first close (`downtime.age`), so label-vs-live reconciliation can exclude the trade
+    missed = downtime.missed_closes(eng.sessions, 900, last, last + 9 * M15)
+    assert missed == 8
+    rec = _closed(tmp_path, pid)
+    assert rec["exit_reason"] == "time_exit" and rec["downtime_bars"] == missed
 
 
 def test_a_trade_with_bars_held_but_no_counted_close_is_never_counted_twice_by_the_valid_pass_barrier(tmp_path):
@@ -157,3 +189,65 @@ def test_a_trade_with_bars_held_but_no_counted_close_is_never_counted_twice_by_t
             break
         t += pd.Timedelta(minutes=1)
     assert closed_at == pd.Timestamp("2025-03-05 11:45", tz="UTC")
+
+
+def _first_valid_pass(tmp_path: Path, opened: pd.Timestamp, first: pd.Timestamp) -> tuple[Engine, int]:
+    """An orphan with nothing held (`bars_held` 0, no `bars_through`, adopted at the broker) filled at `opened`, max 4
+    bars; the engine's first valid quote at `first`."""
+    eng, pb, clock, pid = _live(tmp_path, opened, max_bars=4)
+    tr = eng.open[pid]
+    assert tr.bars_held == 0 and tr.bars_through is None
+    clock.now = first
+    pb.on_tick(_tick(first))
+    eng.on_tick(_tick(first))
+    return eng, pid
+
+
+def test_an_old_adopted_orphan_with_no_bars_held_is_time_exited_on_the_first_valid_pass(tmp_path):
+    """Trading-safety L1: only a trade with bars held > 0 and no counted close waits for the bar closes. An orphan
+    with none held cannot be counted twice, so it counts from its entry bar: filled at 09:30, 5 open bars have passed
+    by 11:00, past its 4: closed on that first pass."""
+    eng, pid = _first_valid_pass(tmp_path, pd.Timestamp("2025-03-05 09:30", tz="UTC"),
+                                 pd.Timestamp("2025-03-05 11:00:05", tz="UTC"))
+    assert pid not in eng.open and _exit_row(eng, pid)["source"] == "time_barrier"
+
+
+def test_a_fresh_adopted_orphan_with_no_bars_held_is_not_time_exited_on_the_first_valid_pass(tmp_path):
+    eng, pid = _first_valid_pass(tmp_path, pd.Timestamp("2025-03-05 10:58", tz="UTC"),
+                                 pd.Timestamp("2025-03-05 11:00:05", tz="UTC"))
+    assert pid in eng.open and not _time_exit(eng, pid)
+
+
+def test_the_valid_pass_barrier_is_silent_while_a_close_is_held_and_the_holds_own_time_exit_fires(tmp_path,
+                                                                                                   monkeypatch):
+    """Trading-safety L2: while a decision close waits for its broker bar (`broker_m1.held`), the valid-pass barrier
+    does not run; the held close's own exits (`broker_bars._held_exits`) close the trade at once, untagged."""
+    live = pd.Timestamp("2025-03-13", tz="UTC")
+    ticks = bb._ticks("2025-03-03", "2025-03-13 09:30", 2, 8)
+    Store(tmp_path / "data").append("bars_1m", ticks_to_1m(ticks[ticks["ts_utc"] < live]), source="dukascopy")
+    term = bb.Terminal(ticks)
+    fetcher = bb.Inline(term)
+    eng = bb._engine(tmp_path, term, fetcher=fetcher)
+    eng.warm_start(live)
+    s = bb._sampled(ticks[ticks["ts_utc"] >= live])
+    close = pd.Timestamp("2025-03-13 08:45", tz="UTC")
+    bb._feed(eng, s[s["ts_utc"] < close])
+    [(pid, tr)] = list(eng.open.items())
+    tr.bars_held = tr.max_bars - 1                           # its time barrier is this close
+    calls: list[Any] = []
+    barrier = downtime.time_barrier
+
+    def spy(*a: Any, **k: Any) -> None:
+        calls.append(eng.broker_m1.held)
+        barrier(*a, **k)
+    monkeypatch.setattr(downtime, "time_barrier", spy)
+    fetcher.paused = True                                    # the call for 08:44 is in flight: the close is held
+    q = s[s["ts_utc"] >= close].iloc[0]
+    eng.on_tick(bb._tick(close + pd.Timedelta(seconds=2), q["bid"], q["ask"]))
+    assert eng.broker_m1.held == close
+    assert calls == []                                       # silent while held
+    assert pid not in {p.position_id for p in term.positions()}
+    assert "source" not in _exit_row(eng, pid)               # the hold's own time exit, not the barrier's
+    fetcher.release()
+    eng.on_tick(bb._tick(close + pd.Timedelta(seconds=3), q["bid"], q["ask"]))
+    assert eng.broker_m1.held is None and calls == [None]    # it runs again once the close is decided

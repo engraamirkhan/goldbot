@@ -548,7 +548,8 @@ class Engine:
         # health FAILs after QUOTE_INVALID_FAIL_S), and when the state file was last written meanwhile
         self._quote_invalid_since: pd.Timestamp | None = None
         self._invalid_state_written: pd.Timestamp | None = None
-        self._barrier_counts: dict[int, tuple[pd.Timestamp, int, int]] = {}   # downtime.time_barrier's open-bar memo
+        self._barrier_counts: dict[int, tuple[int, int, int]] = {}   # downtime.time_barrier's open-bar memo
+        self._first_quote: pd.Timestamp | None = None   # this process's first valid quote (downtime.time_barrier)
         self._dq_repeats: dict[str, int] = {}        # ticks folded into the pending event of each check (LOW-1)
         self._looks = unconfirmed.Looks()            # BACKLOG 72: this process's looks at unconfirmed orders
         self._last_state_write: pd.Timestamp | None = None   # tick time of the last account refresh and write
@@ -662,6 +663,8 @@ class Engine:
             return []
         self._quote_invalid_since = self._invalid_state_written = None
         prev, self._last_tick = self._last_tick, t
+        if self._first_quote is None:
+            self._first_quote = t.ts_utc
         if self._error_awaits_tick:     # date a pending tick error by this tick's stamp (never earlier than it was)
             self._error_tick_ts = t.ts_utc if self._error_tick_ts is None else max(self._error_tick_ts, t.ts_utc)
             self._error_awaits_tick = False
