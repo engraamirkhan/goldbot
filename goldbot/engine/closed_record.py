@@ -215,9 +215,12 @@ def sweep_closed(eng: Engine, live: set[int]) -> None:
 
 def note_closed(eng: Engine, pid: int, tr: OpenTrade, reason: str, res: OrderResult | None = None) -> None:
     """Queue the record of a fully closed position. Nothing is read or written here, so an exit never waits on the
-    record: the queue is written after the tick's exits (`on_tick`) and before the open-trade table is saved."""
+    record: the queue is written after the tick's exits (`on_tick`) and before the open-trade table is saved. A
+    downtime credit the time barrier held for it (`downtime.time_barrier`, safety review M1) joins `downtime_bars`."""
+    credit = eng._pending_downtime.pop(pid, 0)
     if pid in eng._recorded or any(c.position_id == pid for c in eng._closes):
         return
+    tr.downtime_bars += credit
     px = res.price if res is not None and res.ok else None
     at = eng._last_tick.ts_utc if eng._last_tick is not None else pd.Timestamp.now("UTC")
     eng._closes.append(PendingClose(position_id=pid, trade=tr, reason=reason, price=px, at=at))

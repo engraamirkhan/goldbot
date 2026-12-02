@@ -86,10 +86,14 @@ def time_barrier(eng: Engine, now: pd.Timestamp, through: pd.Timestamp, *, count
     its exit is then never later).
 
     A trade restored from the orders file and closed here before this engine counted any close (a downtime made it
-    overdue) is recorded like the catch-up at a first close (`age`, quant review Q-2 / R-1): `downtime_bars` gains the
-    open closes between its `bars_through` and this engine's first quote, so label-vs-live reconciliation can exclude
-    it; a close the broker refuses takes the credit back (`age` then credits it at the first close). Rows are tagged
-    `source: time_barrier`.
+    overdue) is recorded like the catch-up at a first close (`age`, quant review Q-2 / R-1): the open closes between
+    its `bars_through` and this engine's first valid pass (the host clock live, `Engine._first_quote`: a frozen
+    pre-downtime stamp never shortens it, safety review L5) are held in `Engine._pending_downtime` and added to
+    `downtime_bars` when the position is recorded closed (`closed_record.note_closed`), whichever path closes it (this
+    close, a `_retry_closes` retry after a refusal, the broker; safety review M1), so label-vs-live reconciliation can
+    exclude it. `age` drops the pending credit when it credits the same closes at the first counted close, so they
+    are counted once; it lives in memory only, so a restart credits from `bars_through` again, never twice. Rows are
+    tagged `source: time_barrier`.
 
     Called every pass: the session table is read only when the elapsed whole bars could make the trade due, and once
     per trade and bar (`Engine._barrier_counts`), so a frozen weekend quote never rescans the window on every pass;
@@ -114,16 +118,14 @@ def time_barrier(eng: Engine, now: pd.Timestamp, through: pd.Timestamp, *, count
             n = open_bars(eng.sessions, sec, pd.Timestamp(base_s, unit="s", tz="UTC"), through)
         memo[pid] = (base_s, whole, n)
         if tr.bars_held + n >= tr.max_bars:
-            credit = 0
             if last is not None and eng._first_counted is None:          # restored: closes missed while down
                 start = eng._first_quote if eng._first_quote is not None else through
                 credit = missed_closes(eng.sessions, sec, last, start.floor(f"{sec}s") + pd.Timedelta(seconds=sec))
                 if credit:
                     log.info("position %s credited %d base bar(s) closed while the engine was down (%s to %s) "
                              "at its time barrier", pid, credit, last, start)
-            tr.downtime_bars += credit
-            if not eng._try_close(pid, "time_exit", now, source="time_barrier", **extra).ok:
-                tr.downtime_bars -= credit               # still open: `age` credits it at the first close
+                    eng._pending_downtime[pid] = credit    # added when it is recorded closed (note_closed)
+            eng._try_close(pid, "time_exit", now, source="time_barrier", **extra)
     eng._barrier_counts = memo
 
 
@@ -215,6 +217,7 @@ def age(eng: Engine, live: set[int]) -> None:
                              pid, n, tr.bars_through, close)
                 tr.bars_held += n
                 tr.downtime_bars += n
+                eng._pending_downtime.pop(pid, None)  # the same closes a refused barrier close held (M1): once
             tr.bars_held += 1
             tr.bars_through = close
         if tr.bars_held >= tr.max_bars and pid not in eng._close_due:

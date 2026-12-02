@@ -20,7 +20,7 @@ from goldbot.data.resample import ticks_to_1m
 from goldbot.data.store import Store
 from goldbot.engine import Engine, EngineConfig, downtime
 from goldbot.engine.runner import BAR_CLOSE_GRACE_S
-from goldbot.execution.broker import Tick
+from goldbot.execution.broker import OrderResult, Tick
 from goldbot.execution.paper import PaperBroker
 from goldbot.specialists import SPECIALISTS
 from goldbot.telegram.approvals import ApprovalCenter, Proposal
@@ -251,3 +251,65 @@ def test_the_valid_pass_barrier_is_silent_while_a_close_is_held_and_the_holds_ow
     fetcher.release()
     eng.on_tick(bb._tick(close + pd.Timedelta(seconds=3), q["bid"], q["ask"]))
     assert eng.broker_m1.held is None and calls == [None]    # it runs again once the close is decided
+
+
+def _flaky(pb: PaperBroker, refuse: dict[str, bool]) -> None:
+    """The broker refuses closes (a requote) while `refuse["on"]`."""
+    real = pb.close
+
+    def close(p: int, lots: float | None = None) -> OrderResult:
+        if refuse["on"]:
+            return OrderResult(ok=False, retcode=10004, order_id=None, position_id=p, filled_lots=0.0, price=None,
+                               message="requote")
+        return real(p, lots)
+    pb.close = close                                 # type: ignore[method-assign,assignment]
+
+
+def test_a_refused_barrier_close_retried_before_the_first_close_keeps_its_downtime_bars(tmp_path):
+    """Trading-safety M1: the overdue trade's barrier close is refused, then `_retry_closes` closes it before this
+    engine counts a close (`age` never runs for it): the closes missed while down are still on its record."""
+    pb, pid, last = _counted_trade(tmp_path)
+    eng = _engine(tmp_path, pb)
+    eng.open[pid].max_bars = 3 + 6
+    refuse = {"on": True}
+    _flaky(pb, refuse)
+    restart = last + 8 * M15
+    _feed(eng, pb, restart, 1)
+    assert pid in eng.open and pid in eng._close_due
+    refuse["on"] = False
+    _feed(eng, pb, restart + pd.Timedelta(minutes=1), 1)      # the retry succeeds at 13:46, before the 14:00 close
+    assert pid not in eng.open and eng._first_counted is None
+    assert _closed(tmp_path, pid)["downtime_bars"] == 8
+
+
+def test_a_refused_barrier_close_retried_after_the_first_close_credits_the_downtime_once(tmp_path):
+    """The same, but the broker refuses until after the 14:00 close: `age` credits the 8 missed closes there and the
+    barrier's pending credit is dropped, so the record says 8, never 16."""
+    pb, pid, last = _counted_trade(tmp_path)
+    eng = _engine(tmp_path, pb)
+    eng.open[pid].max_bars = 3 + 6
+    refuse = {"on": True}
+    _flaky(pb, refuse)
+    restart = last + 8 * M15
+    _feed(eng, pb, restart, 16)                              # through the 14:00 close, every close refused
+    assert pid in eng.open and eng._first_counted == restart + M15
+    refuse["on"] = False
+    _feed(eng, pb, restart + 16 * pd.Timedelta(minutes=1), 1)
+    assert pid not in eng.open
+    assert _closed(tmp_path, pid)["downtime_bars"] == 8
+
+
+def test_a_frozen_pre_downtime_stamp_never_under_credits_the_downtime(tmp_path):
+    """Trading-safety L5: the restart's first valid quote is the terminal's stale one, stamped 11:43, before the
+    engine went down; the host clock says 13:45:05. The downtime ends at the host clock, so the 8 missed closes are
+    credited; the stamp would have credited none."""
+    pb, pid, last = _counted_trade(tmp_path)
+    eng = _engine(tmp_path, pb)
+    eng.open[pid].max_bars = 3 + 6
+    host = last + 8 * M15 + pd.Timedelta(seconds=5)
+    eng.cfg.live_clock, eng.clock = True, (lambda: host)
+    stale = _tick(last - pd.Timedelta(minutes=2))
+    pb.on_tick(stale)
+    eng.on_tick(stale)
+    assert pid not in eng.open and _exit_row(eng, pid)["source"] == "time_barrier"
+    assert _closed(tmp_path, pid)["downtime_bars"] == 8

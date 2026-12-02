@@ -105,7 +105,7 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   an open bar no tick fell in now counts toward the time exit (live and replay), and a trade a downtime made overdue
   closes on the restart's first quote instead of at its first close (tests/test_engine_downtime_catch_up.py's
   restart time-exit case now sets max_bars due exactly at that close). Brain-only, no bridge file. Tests:
-  tests/test_engine_frozen_quote_barrier.py (10). Also TRACEABILITY X29 for the already-fixed QuoteFeed backlog
+  tests/test_engine_frozen_quote_barrier.py (13). Also TRACEABILITY X29 for the already-fixed QuoteFeed backlog
   defect (aa9a046f, tests/test_quotefeed_since.py).
   Review follow-up (trading-safety GO, quant GO-with-changes): a restored trade the barrier closes before this
   engine's first counted close now records the open closes missed while down in `downtime_bars` (quant R-1; else the
@@ -115,6 +115,10 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   the program ledger (state/program.db) as an execution-fidelity change, and every read of live time exits, holds or
   label-vs-live that spans the deploy reports n before and n after it. Follow-ups: BACKLOG items for vantage-live
   `server_tz`, the shadow tracker's time barrier and the no-tick bar share in research bars.
+  Re-check fix (trading-safety M1, L5): the barrier's downtime credit is held in memory (`Engine._pending_downtime`)
+  and added when the position is recorded closed (`closed_record.note_closed`), so a refused close that a
+  `_retry_closes` retry completes before the first counted close keeps it; `age` drops it when it credits the same
+  closes, so never twice. The downtime ends at the first valid pass's host clock, not its (possibly stale) stamp.
 - The vantage learning cohort is not inert (diagnosis 2026-12-02, branch fix/vantage-cohort-retired; test only, no
   engine or config change). The `exploration arm <ARM> retired in the spec ...: no new entries` WARNING is written by
   `Exploration.__init__` before `exploration_cohort.start` takes the members out of `retired`; icm-probe logs the same
