@@ -143,7 +143,7 @@ weak directions.
 | (d) | index-matched |corr(PC_k seed i, PC_k seed j)| for k = 1 and k = 2, in **every** pair | ≥ 0.90 | quant A3, director |
 | (e) | mean linear CKA over all pairs on the gold-only rows of the sample (XAUUSD by the instrument tag) | ≥ 0.85 | director |
 | (f) | mean linear CKA over all pairs on the stride sample `views[::5]` of the same 100k `pca_views` draw (v0 and every fold) | ≥ 0.85 | quant-reviewer sign-off 2026-12-02 (stricter only) |
-| (g) information | v0: **every** seed's `loss_in_sample_validation` ≤ 0.894 **and** < `baselines_validation.trailing_range`. Folds: **every** fold seed's `loss_in_sample_validation` ≤ 0.890 × that fold's `baselines_validation.fit_mean` **and** < that fold's `baselines_validation.trailing_range`. Field names are those of the trainer's `summary.json`; `loss_out_of_fold` is reported and never gates | as stated | director (v0); fold ratio 0.890 = 0.894 / 1.0046, the v0 bar as a ratio to v0's fit_mean, quant-reviewer sign-off 2026-12-02 |
+| (g) information | v0: **every** seed's `loss_in_sample_validation` ≤ 0.894 **and** < `baselines_validation.trailing_range`. Folds: **every** fold seed's `loss_in_sample_validation` ≤ 0.890 × that fold's `baselines_validation.fit_mean` **and** < that fold's `baselines_validation.trailing_range`. Field names are those of the trainer's `summary.json`; `loss_out_of_fold` is reported and never gates | as stated | director (v0); fold ratio 0.890 ≈ 0.894 / 1.0046 (0.88991, rounded to the v0 bar's three decimals), the v0 bar as a ratio to v0's fit_mean, quant-reviewer sign-off 2026-12-02 |
 
 **Why leg (f) is added.** `build_corpus` cuts the view sample instrument-major in the order XAUUSD, AUDJPY, AUDUSD,
 …. Recomputed from the v0 quotas (stride 20), `views[:20_000]` is about 8.9k XAUUSD rows, about 9.0k AUDJPY and about
@@ -157,7 +157,7 @@ weak directions.
 
 **Notes.**
 - At v0, leg (g)'s trailing_range clause (1.1052) does not bind once ≤ 0.894 holds. It is kept as the director wrote
-  it. At the folds, where 0.894 does not apply, the fold's own constants are the binding bars.
+  it. At the folds the absolute 0.894 does not apply. The binding bars are `VAL_RATIO_MAX_FOLD` (0.890 × the fold's `baselines_validation.fit_mean`) and the fold's `baselines_validation.trailing_range`. The ratio bar is the stricter of the two at every v2 fold.
 - The validation loss is reported for every seed and is never used to choose one. For scale (diagnostic, v2): fold ratios 0.871-0.882, v0 0.885.
 
 **Staging (binding).**
