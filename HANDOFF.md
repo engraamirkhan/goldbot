@@ -38,6 +38,14 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
     catches them.
   - `registry_sync.check_outbox` names its unreadable-release reason `read_error`, so a cant_check is not a job
     failure (health judges the outbox's age).
+- **Dukascopy research bars: the brain now runs the weekly pull itself (2026-12-02, ADR 0118).** The store's bars had
+  ended 2026-11-06 and `research.discovery.bars_path` (`_raw/bars`) 2026-10-18. Cause: the weekly pull was
+  `local_bars.sh weekly`, run by hand on the Mac. Its launchd job was never built, the Mac jobs were retired 11-23, and
+  goldbot-ops does not exist. Fix: `scripts/dukascopy_pull.py` with `goldbot-dukascopy-pull.{service,timer}` (Saturday
+  04:20 UTC on the brain). It reuses `dukascopy_year.py`, which now backs off on HTTP 429/503, and delivers to
+  `_inbox/bars` and `_raw/bars` with sha256 sidecars and `MANIFEST.jsonl`. `load_into_store` now runs quality checks on
+  new minutes (`bars_quarantine`, `dq_events`, an `ingest` info row). Health `bars:dukascopy` WARNs past 8 days.
+  Install the units after the deploy that carries them (RUNBOOK "Weekly Dukascopy pull").
 - The vantage learning cohort is not inert (diagnosis 2026-12-02, branch fix/vantage-cohort-retired; test only, no
   engine or config change). The `exploration arm <ARM> retired in the spec ...: no new entries` WARNING is written by
   `Exploration.__init__` before `exploration_cohort.start` takes the members out of `retired`; icm-probe logs the same
