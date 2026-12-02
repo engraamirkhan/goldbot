@@ -1,8 +1,10 @@
 import datetime as dt
+import email.message
 import importlib.util
 import os
 import subprocess
 import sys
+import urllib.error
 from pathlib import Path
 
 import pandas as pd
@@ -700,10 +702,10 @@ def test_map_instruments_join_with_era_bands_and_the_holdout_cut():
     assert {"us30", "btcusd", "usindex", "xaueur", "eurgbp", "eurusd", "de40"} <= set(dy._map_instruments())
 
 
-# --- HTTP 429/503 backoff (ADR dukascopy-pull-on-the-brain): honour Retry-After, back off, then give up -------------
-class _Throttled(dy.urllib.error.HTTPError):
+# --- HTTP 429/503 backoff (ADR 0118): honour Retry-After, back off, then give up -------------
+class _Throttled(urllib.error.HTTPError):
     def __init__(self, code: int, retry_after: str | None):
-        hdrs = dy.email.message.Message()
+        hdrs = email.message.Message()
         if retry_after is not None:
             hdrs["Retry-After"] = retry_after
         super().__init__("https://datafeed.dukascopy.com/x", code, "throttled", hdrs, None)

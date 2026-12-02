@@ -191,12 +191,39 @@ REQUEST_PAUSE_S = 0.0
 NODE_FALLBACK = True
 
 
+# HTTP 429 (throttled) and 503 (busy): wait and ask again, honouring the server's Retry-After (seconds, capped), else
+# this schedule; then the error goes up to the day/week retries as before. Measured 2026-10-26 and 2026-12-02: the
+# datafeed answers a burst from one host with 429; before this a 429 cost the whole week chunk a 10-30 s retry and,
+# on the last attempt, the day (missing_weekdays asked again). Any other HTTP error is not retried here.
+THROTTLE_CODES = frozenset({429, 503})
+THROTTLE_BACKOFF_S = (5.0, 15.0, 45.0, 120.0)
+THROTTLE_MAX_WAIT_S = 300.0
+
+
+def _retry_after(exc: urllib.error.HTTPError) -> float | None:
+    raw = exc.headers.get("Retry-After") if exc.headers is not None else None
+    try:
+        return max(0.0, float(raw)) if raw is not None else None
+    except ValueError:            # an HTTP date: use the schedule
+        return None
+
+
 def _http_get(url: str, timeout: int = 30) -> bytes:
-    if REQUEST_PAUSE_S > 0:
-        time.sleep(REQUEST_PAUSE_S)
     req = urllib.request.Request(url, headers={"User-Agent": "goldbot-data/1"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 (fixed https host)
-        return bytes(r.read())
+    for attempt in range(len(THROTTLE_BACKOFF_S) + 1):
+        if REQUEST_PAUSE_S > 0:
+            time.sleep(REQUEST_PAUSE_S)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 (fixed https host)
+                return bytes(r.read())
+        except urllib.error.HTTPError as exc:
+            if exc.code not in THROTTLE_CODES or attempt == len(THROTTLE_BACKOFF_S):
+                raise
+            wait = _retry_after(exc)
+            wait = min(THROTTLE_BACKOFF_S[attempt] if wait is None else wait, THROTTLE_MAX_WAIT_S)
+            print(f"  HTTP {exc.code} from the datafeed; waiting {wait:.0f} s (attempt {attempt + 1})", flush=True)
+            time.sleep(wait)
+    raise AssertionError("unreachable")
 
 
 def _fetch_datafeed(start: dt.date, end: dt.date, side: str, inst: Instrument | None = None) -> tuple[pd.DataFrame | None, str]:
