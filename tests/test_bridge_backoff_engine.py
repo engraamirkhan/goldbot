@@ -19,7 +19,13 @@ import requests
 from goldbot.engine import order_send, unconfirmed
 from goldbot.engine.books import PASS_BUDGET_S
 from goldbot.engine.order_send import ENTRY_PASS_S, Sender
-from goldbot.execution.bridge import BACKING_OFF_REFUSAL, BridgeBackingOff, RemoteBroker, make_handler
+from goldbot.execution.bridge import (
+    BACKING_OFF_REFUSAL,
+    BridgeBackingOff,
+    BridgeUnavailable,
+    RemoteBroker,
+    make_handler,
+)
 from goldbot.execution.bridge_backoff import BACKOFF_MAX_S, JITTER, BridgeBackoff
 from goldbot.execution.broker import DEFINITE_REJECT_RETCODES, OrderIntent, OrderResult
 from goldbot.execution.not_placed import NOT_SENT, not_placed, refusal_code
@@ -135,15 +141,22 @@ def test_an_entry_blocked_by_the_backoff_is_not_sent_and_leaves_no_unconfirmed_o
 
 
 class _ModifyRaises(PaperBroker):
-    """`modify` raises for the positions in `bad` (a bridge blip on one call)."""
+    """`modify` raises for the positions in `bad` (a bridge blip on one call), rejects those in `rejected` (10016,
+    the broker's invalid stops), and counts every call per position."""
 
     def __init__(self, **kw: Any) -> None:
         super().__init__(equity=10_000, **kw)
         self.bad: set[int] = set()
+        self.rejected: set[int] = set()
+        self.calls: list[int] = []
 
     def modify(self, position_id: int, sl: float | None, tp: float | None) -> OrderResult:
+        self.calls.append(position_id)
         if position_id in self.bad:
             raise BridgeBackingOff(f"{BACKING_OFF_REFUSAL}: bridge modify: backing off, nothing sent")
+        if position_id in self.rejected:
+            return OrderResult(ok=False, retcode=10016, order_id=None, position_id=position_id, filled_lots=0.0,
+                               price=None, message="invalid stops")
         return super().modify(position_id, sl, tp)
 
 
@@ -166,7 +179,7 @@ def test_a_raising_stop_modify_on_one_position_still_reinstates_the_next_positio
     assert swept == [{a.position_id, b.position_id}]
     rows = {d["position"]: d for d in eng.decisions if d.get("action") == "reinstate_stops"}
     assert rows[a.position_id]["ok"] is False and rows[b.position_id]["ok"] is True
-    assert eng._modify_backoff[a.position_id][0] == 1     # backed off like a reject, retried after reconcile_every_s
+    assert eng._modify_backoff[a.position_id] == (0, T0 + pd.Timedelta(seconds=eng.cfg.reconcile_every_s))   # LOW-b
 
 
 def test_a_raising_orphan_stop_modify_keeps_the_engine_stop_for_the_next_pass(tmp_path, monkeypatch) -> None:
@@ -187,3 +200,48 @@ def test_a_raising_orphan_stop_modify_keeps_the_engine_stop_for_the_next_pass(tm
     assert eng.open[a.position_id].sl is not None      # the reinstate path sends it again on a later pass
     rows = {d["position"]: d for d in eng.decisions if d.get("action") == "orphan_stop"}
     assert rows[a.position_id]["ok"] is False and rows[b.position_id]["ok"] is True
+
+
+def test_a_raising_reinstate_is_retried_every_reconcile_while_a_broker_reject_still_doubles_its_backoff(tmp_path):
+    """Trading-safety LOW-b on b831beb8: a modify that raised (no answer: nothing to learn from the broker) is retried
+    on the next reconcile pass, reconcile_every_s later, never doubled; a real reject keeps 30 s, then 60 s."""
+    pb = _ModifyRaises()
+    pb.on_tick(_tick(T0))
+    eng, _ = _engine(tmp_path, pb)
+    a = eng._execute(_prop("icm-demo-72-a"), AGENT, 0.1, SL, TP, requested=2400.2)
+    b = eng._execute(_prop("icm-demo-72-b"), AGENT, 0.1, SL, TP, requested=2400.2)
+    assert a is not None and b is not None and a.position_id is not None and b.position_id is not None
+    ra, rb_ = a.position_id, b.position_id
+    for pid in (ra, rb_):
+        pb._positions[pid].sl = None
+    pb.bad, pb.rejected = {ra}, {rb_}
+    every = pd.Timedelta(seconds=eng.cfg.reconcile_every_s)
+    assert every == pd.Timedelta(seconds=30)
+    eng._reconcile(T0)
+    assert eng._modify_backoff[ra] == (0, T0 + every)
+    assert eng._modify_backoff[rb_] == (1, T0 + every)
+    eng._reconcile(T0 + every)                              # the next reconcile pass: both are sent again
+    assert pb.calls.count(ra) == 2 and pb.calls.count(rb_) == 2
+    assert eng._modify_backoff[ra] == (0, T0 + 2 * every)    # never doubled
+    assert eng._modify_backoff[rb_] == (2, T0 + every + 2 * every)   # a reject: 30 s, then 60 s
+    eng._reconcile(T0 + 2 * every)
+    assert pb.calls.count(ra) == 3 and pb.calls.count(rb_) == 2     # the rejected one still waits out its 60 s
+
+
+def test_a_refused_connection_on_place_order_is_bridge_unavailable_and_an_ambiguous_order(tmp_path):
+    """Trading-safety LOW-a on b831beb8: a send whose connection failed may have reached the bridge, so it stays the
+    plain BridgeUnavailable (never BridgeBackingOff) and the order is unanswered, its row AMBIGUOUS (BACKLOG 72)."""
+    def refused(url: str, data: str, **kw: Any) -> Any:
+        raise requests.ConnectionError("Connection refused")
+
+    rb = RemoteBroker("http://bridge", TOKEN, post=refused, backoff=BridgeBackoff(clock=Clock()))
+    with pytest.raises(BridgeUnavailable) as caught:
+        rb.place_order(OrderIntent(client_order_id=PID, symbol="XAUUSD", side=1, lots=0.1, sl=SL, tp=TP, magic=260101))
+    assert type(caught.value) is BridgeUnavailable
+    pb = PaperBroker(equity=10_000)
+    pb.on_tick(_tick(T0))
+    eng, _ = _engine(tmp_path, pb)
+    eng.broker = RemoteBroker("http://bridge", TOKEN, post=refused, backoff=BridgeBackoff(clock=Clock()))
+    res = eng._execute(_prop(PID), AGENT, 0.1, SL, TP, requested=2400.2)
+    assert res is not None and order_send.unanswered(res) and res.message == f"{order_send.UNANSWERED}: BridgeUnavailable"
+    assert eng._orders[PID].status == unconfirmed.AMBIGUOUS

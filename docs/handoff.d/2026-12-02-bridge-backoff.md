@@ -15,6 +15,7 @@
   entries `unconfirmed_order_pending`.
 - `_reconcile`'s orphan-stop and stop-reinstate modifies no longer raise (`Engine._reconcile_modify`, as weekend_lane
   and unconfirmed already did): one position's raising modify never loses later positions' stops, the exploration
-  sweep or the saved orders; a raise backs off like a reject.
+  sweep or the saved orders; a raise (`modify_raised`) is retried on the next reconcile pass, while a broker reject
+  keeps its doubling backoff.
 - The start log of a spec-retired arm that is a configured learning cohort member (ADR 0095) now says "the learning
   cohort decides next" instead of "no new entries" (goldbot/engine/exploration.py; log only).

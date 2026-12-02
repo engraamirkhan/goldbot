@@ -180,6 +180,7 @@ TICK_ERROR_STATE_S = 10.0
 QUOTE_DEAD_S = 60.0
 # a close refused for any reason but a closed market is re-sent no sooner than this (re-verification LOW-A)
 CLOSE_RETRY_MIN_S = 1.0
+MODIFY_RAISED = "modify_raised"   # `_reconcile_modify`: the modify raised (no broker answer), not a broker reject
 TICK_LOG_MAX = 20_000        # ticks kept for the store while writes fail (a full disk): the oldest are dropped
 
 
@@ -1779,9 +1780,12 @@ class Engine:
                     continue                  # backing off after rejects; the per-tick stop check still guards
                 sl = tr.sl if loose else p.sl
                 tp = tr.tp if lost_tp else p.tp
-                res = self._reconcile_modify(p.position_id, sl, tp)     # raised: backed off like a reject
+                res = self._reconcile_modify(p.position_id, sl, tp)
                 if res.ok:
                     self._modify_backoff.pop(p.position_id, None)
+                elif now is not None and res.message.startswith(MODIFY_RAISED):
+                    # trading-safety LOW-b: no answer, nothing the broker said: the next reconcile pass, never doubled
+                    self._modify_backoff[p.position_id] = (fails, now + pd.Timedelta(seconds=self.cfg.reconcile_every_s))
                 elif now is not None:
                     wait = min(self.cfg.reconcile_every_s * 2 ** fails, self.cfg.modify_backoff_max_s)
                     self._modify_backoff[p.position_id] = (fails + 1, now + pd.Timedelta(seconds=wait))
@@ -1798,13 +1802,14 @@ class Engine:
     def _reconcile_modify(self, pid: int, sl: float | None, tp: float | None) -> OrderResult:
         """`_reconcile`'s stop/target send; never raises (P1 of the fix/bridge-backoff review, as weekend_lane and
         unconfirmed already do): one position's raising modify never loses the later positions' stops, the
-        exploration sweep or the saved orders. A raise is a failed result (retcode -1, the type only)."""
+        exploration sweep or the saved orders. A raise is a failed result (retcode -1, MODIFY_RAISED and the type only),
+        retried on the next reconcile pass without doubling the reject backoff (trading-safety LOW-b)."""
         try:
             return self.broker.modify(pid, sl, tp)
         except Exception as e:                            # noqa: BLE001 - one position never stops the others
             log.warning("stop modify failed for position %s (%s); retried on a later reconcile", pid, type(e).__name__)
             return OrderResult(ok=False, retcode=-1, order_id=None, position_id=pid, filled_lots=0.0, price=None,
-                               message=type(e).__name__)
+                               message=f"{MODIFY_RAISED}: {type(e).__name__}")
 
     def _adopt(self, p: Position) -> OpenTrade:
         """An open position of this engine's magic range that the open table does not list. When this engine sent it
