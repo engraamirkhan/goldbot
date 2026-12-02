@@ -2038,3 +2038,17 @@ def test_a_manual_rollback_with_tracked_changes_refuses_before_stopping_anything
     rec = box.records()[-1]
     assert rec["result"] == "refused" and "tracked changes" in rec["detail"] and "nothing stopped" in rec["detail"], rec
     assert box.head() == box.c2 and box.actions() == []
+
+
+def test_a_now_deploy_refused_at_the_pre_stop_check_does_not_say_restarted(tmp_path):
+    """Security I1 (review of d97aefe9): the --now note is added only once the pre-stop check passed, so a refused
+    record never reads "bridges restarted ..." next to "nothing stopped"."""
+    box = _mt5_box(tmp_path, answer_after=1, at=WEDNESDAY_NOON)    # market hours; c2 changes goldbot/config.py
+    f = box.root / "goldbot" / "db" / "migrations.py"
+    f.write_text(f.read_text() + "# local edit\n")
+    p = box.run(box.c2, "--now")
+    assert p.returncode == 1, (p.stdout + p.stderr, box.records(), box.actions())
+    rec = box.records()[-1]
+    assert rec["result"] == "refused" and "tracked changes" in rec["detail"] and "nothing stopped" in rec["detail"], rec
+    assert "restarted" not in rec["detail"], rec
+    assert box.head() == box.c1 and box.actions() == []
