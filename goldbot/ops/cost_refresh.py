@@ -1,0 +1,250 @@
+"""The cost-of-record refresh trigger, run nightly (job `cost_refresh_check`; ADR 0084 point 6, quant MED-2 2026-12-02).
+
+ADR 0084 point 6: "Trigger: any cell whose realised mean over a later 10-session-day window exceeds its charge forces
+`.N+1` (`cost_of_record.refresh_due`)", amended 2026-12-02 (quant C1 on dd029008): "A cell is judged only on at least
+FTB_MIN_FILLS fills over FTB_MIN_DAYS session days in the window, the table's sparse rule; a thinner cell is covered by
+its broker's pooled cell of the same exit." This job runs it after nightly_costs, over the REFRESH_SESSION_DAYS
+session days (Monday-Friday opportunity days from 22:00 UTC, CME metals full closures left out) before the slot, on
+the send time, [lo, hi):
+
+* v3 (the table in force for new pre-registrations, `checks.feeds.COST_OF_RECORD_PATHS["v3"]`): the window's closed
+  gold exploration fills and scheduled probes, replayed on the research 1m bars (`cost_of_record.fill_to_bar_rows`,
+  the v3 definitions), against each cell's `charged_usd` (`refresh_review`: due, and thin cells listed apart). When
+  the bars end before a fill of the window closed (FTB_TAIL_MIN before their end) or before its last day's close, the
+  window moves back, up to MAX_SHIFT_SESSION_DAYS, to the latest whole session days they cover, and reports the span
+  it used (quant C8); with none, it is skipped and says why;
+* v1 (`cor-2026-10-31.2`, still pinned by running lines): the window's frames as that table read them (`read_frames`
+  with stop legs in the exit slip, asked explicitly: quant C3) through `build_table`; each broker x session cell with
+  at least FTB_MIN_FILLS fills against what a screen charges for it, `ArmCosts.charged_round_trip_usd` (the larger of
+  the frozen round trip and the cell's round_trip_ci90[1], quant C2), and the trusted stop overshoot against
+  `overshoot_of_record_usd` (quant C6).
+
+A window that starts before the table's own measurement window ended is skipped: point 6 judges a LATER window (quant
+C5). Read-only: aux.db is opened `mode=ro`, the bars through `cost_of_record.load_research_bars` (it refuses the
+holdout), the tables are only read. It writes nothing: no file under config/ (a refresh is a new version in a new file,
+published via PR: `checks.feeds.COST_OF_RECORD_REMEDY`), no state file. Its result, stored by the scheduler in the job
+record, holds cell names, counts and aggregate USD only (no trade row, account or host); health `costs:refresh_due`
+reads it and only ever WARNs. A missing aux.db, missing bars or an unreadable table is a `skipped` reason inside the
+result, never an `error`; any other exception (a bug) fails the job (quant C4).
+"""
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Mapping, Sequence
+from datetime import date
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import yaml
+
+from goldbot.ops.report_days import day_before, day_bounds
+from goldbot.research import cost_of_record as COR
+
+REFRESH_SESSION_DAYS = 10      # ADR 0084 point 6: "a later 10-session-day window"
+MAX_SHIFT_SESSION_DAYS = 10    # how far back the v3 window may move to days the research bars cover (quant C8)
+# a day is whole when the bars run to within this of its 22:00 UTC end: gold's daily break starts 21:00 UTC in US
+# summer time (last bar 20:59) and 22:00 in winter
+WHOLE_DAY_SLACK = pd.Timedelta(minutes=75)
+V1_RESAMPLES = 200             # only the point estimates are compared with v1's charges; the interval is not read
+V1_DEFINITIONS = "read_frames as at cor-2026-10-31.2 (stop legs in exit slip)"
+LATER_WINDOW = "window overlaps the table's measurement window (ADR 0084 point 6: a later window)"
+JOB = "cost_refresh_check"
+
+
+@lru_cache(maxsize=16)
+def _closures(year: int) -> tuple[date, ...]:
+    """CME metals full closures of `year` (Christmas, New Year, Good Friday): no session day. Early halts count."""
+    from goldbot.data.cme_holidays import cme_metals_holidays
+    return tuple(d for d, c in cme_metals_holidays(year).items() if c.kind == "full")
+
+
+def _holidays(d: date) -> list[date]:
+    return [h for y in (d.year - 1, d.year, d.year + 1) for h in _closures(y)]
+
+
+def _session_back(d: date, k: int) -> date:
+    """The session day `k` session days before `d` (`d` itself rolled back to a session day first)."""
+    out = np.busday_offset(np.datetime64(d), -k, roll="backward", holidays=_holidays(d))
+    return date.fromisoformat(str(out))
+
+
+def window_ending(last: date) -> tuple[str, str, pd.Timestamp, pd.Timestamp]:
+    """(first day, last day, lo, hi): the REFRESH_SESSION_DAYS session days ending with `last` (rolled back to a
+    session day) and their UTC bounds [lo, hi) ([D-1 22:00, D 22:00) UTC is day D)."""
+    z = _session_back(last, 0)
+    a = _session_back(z, REFRESH_SESSION_DAYS - 1)
+    return a.isoformat(), z.isoformat(), day_bounds(a.isoformat())[0], day_bounds(z.isoformat())[1]
+
+
+def window(slot: pd.Timestamp) -> tuple[str, str, pd.Timestamp, pd.Timestamp]:
+    """The window ending with the last session day completed before `slot`."""
+    return window_ending(date.fromisoformat(day_before(slot)))
+
+
+def v3_check(table: Mapping[str, Any], rows: pd.DataFrame) -> dict[str, Any]:
+    """`refresh_review` on the window's replayed fills, with the fills per broker and per due cell."""
+    due, thin = COR.refresh_review(table, rows)
+    n_due: dict[str, int] = {}
+    for cell in due:
+        broker, session, ex = cell.split("/")
+        x = rows[rows["broker"] == broker]
+        x = x if session == COR.ALL else x[x["session"] == session]
+        n_due[cell] = int(len(x if ex == COR.ALL else x[x["exit"] == ex]))
+    return {"version": str(table.get("version")), "due": due, "thin": thin, "n_due": n_due,
+            "n_fills": {str(b): int(n) for b, n in rows["broker"].value_counts().sort_index().items()}}
+
+
+def v1_costs(path: Path) -> Any:
+    """The v1 table at `path` as a screen charges it: `arms.ArmCosts` with the frozen round trip and overshoot
+    scenarios of the cost model beside it (arm_costs.yaml) and the table as `of_record`."""
+    from goldbot.base import load_record
+    from goldbot.research.arms import ArmCosts, CostOfRecord
+    raw = yaml.safe_load((Path(path).parent / "arm_costs.yaml").read_text(encoding="utf-8"))
+    table = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    return ArmCosts(round_trip_usd=float(raw["round_trip_usd"]),
+                    overshoot_scenarios_usd=tuple(float(x) for x in raw["overshoot_scenarios_usd"]),
+                    of_record=load_record(CostOfRecord, table, source="cost_of_record"))
+
+
+def v1_check(costs: Any, trailing: Mapping[str, Any]) -> dict[str, Any]:
+    """Each broker x session cell of the v1 table (`costs.of_record`) with at least FTB_MIN_FILLS fills over the window
+    (`trailing`, a `build_table` of it): due when its round trip exceeds `charged_round_trip_usd(broker, session)`
+    ("<broker>/<session>") or, where the table trusts the overshoot and the window has FTB_MIN_FILLS stop exits, its
+    overshoot exceeds `overshoot_of_record_usd` ("<broker>/<session>/overshoot"). Thinner cells: `thin`."""
+    due: list[str] = []
+    thin: list[str] = []
+    rt: dict[str, float] = {}
+    over: dict[str, float] = {}
+    charge: dict[str, float] = {}
+    n: dict[str, int] = {}
+    for broker, sessions in costs.of_record.cells.items():
+        got = (trailing.get("cells") or {}).get(broker) or {}
+        if COR.ALL in got:
+            n[broker] = int(got[COR.ALL]["n_fills"])
+        for session in sessions:
+            now = got.get(session)
+            if now is None:
+                continue
+            cell = f"{broker}/{session}"
+            if int(now["n_fills"]) < COR.FTB_MIN_FILLS:
+                thin.append(f"{cell} thin ({int(now['n_fills'])})")
+                continue
+            rt[cell] = round(float(now["round_trip_usd"]), 3)
+            charge[cell] = round(float(costs.charged_round_trip_usd(broker, session)), 3)
+            if float(now["round_trip_usd"]) > float(costs.charged_round_trip_usd(broker, session)):
+                due.append(cell)
+            ov = costs.overshoot_of_record_usd(broker, session)
+            if ov is not None and int(now.get("n_stop_exits") or 0) >= COR.FTB_MIN_FILLS:
+                key = f"{cell}/overshoot"
+                over[key], charge[key] = round(float(now["overshoot_usd"]), 3), round(float(ov), 3)
+                if float(now["overshoot_usd"]) > float(ov):
+                    due.append(key)
+    return {"version": str(costs.of_record.version), "due": sorted(due), "thin": thin, "round_trip_usd": rt,
+            "overshoot_usd": over, "charge_usd": charge, "n_fills": n, "definitions": V1_DEFINITIONS}
+
+
+def _span(first: str, last: str) -> dict[str, str]:
+    return {"from_day": first, "to_day": last}
+
+
+def _v3(conn: sqlite3.Connection, table: Mapping[str, Any], hosts: Mapping[str, str], bars_path: str | None,
+        slot: pd.Timestamp, after: pd.Timestamp) -> dict[str, Any]:
+    version = str(table.get("version"))
+    last = date.fromisoformat(window(slot)[1])
+    wins = [window_ending(_session_back(last, k)) for k in range(MAX_SHIFT_SESSION_DAYS + 1)]
+    if wins[0][2] < after:
+        return {"version": version, "window": _span(*wins[0][:2]), "skipped": LATER_WINDOW}
+    if not bars_path:
+        return {"version": version, "skipped": "no research 1m bars configured (costs.refresh_bars_path or "
+                                               "research.discovery.bars_path)"}
+    lo_min, hi_max = wins[-1][2], wins[0][3]
+    fills, probes = COR.read_fill_to_bar(conn, hosts, lo_min, hi_max)
+    b = COR.mid_bars(COR.load_research_bars(bars_path, lo_min, hi_max))
+    end = b.ts[-1] if len(b.ts) else None
+    for first, z, lo, hi in wins:
+        if lo < after:          # moving back further would overlap the table's own window: the bars are the cause
+            break
+        if end is None or end < hi - WHOLE_DAY_SLACK:
+            continue
+        f = [x for x in fills if lo <= pd.Timestamp(x.sent_utc) < hi]
+        p = [x for x in probes if lo <= pd.Timestamp(x.sent_utc) < hi]
+        if any(pd.Timestamp(x.exit_utc) >= end - pd.Timedelta(minutes=COR.FTB_TAIL_MIN) for x in (*f, *p)):
+            continue
+        if not f and not p:
+            return {"version": version, "window": _span(first, z),
+                    "skipped": "no closed gold exploration fill or probe in the window"}
+        return {**v3_check(table, COR.fill_to_bar_rows(f, p, b, hosts)), "window": _span(first, z)}
+    shown = f"{end:%Y-%m-%d %H:%M} UTC" if end is not None else "before the window"
+    return {"version": version, "skipped": f"research 1m bars end {shown}: no {REFRESH_SESSION_DAYS} whole session "
+                                           f"days within {MAX_SHIFT_SESSION_DAYS} of the slot and after the table's window cover their fills; "
+                                           "refresh the research bars"}
+
+
+def _v1(conn: sqlite3.Connection, costs: Any, hosts: Mapping[str, str], store: Any, slot: pd.Timestamp,
+        after: pd.Timestamp) -> dict[str, Any]:
+    version = str(costs.of_record.version)
+    first, z, lo, hi = window(slot)
+    if lo < after:
+        return {"version": version, "window": _span(first, z), "skipped": LATER_WINDOW}
+    legs: dict[str, pd.DataFrame] = {}
+    for host in hosts:
+        df = store.read("exit_fills", source=host, symbol=None, start=lo, end=hi)
+        legs[host] = df if df is not None else pd.DataFrame()
+    fr = COR.read_frames(conn, legs, hosts, lo, hi, stop_legs=True)     # as cor-2026-10-31.2 read them (quant C3)
+    if fr.entries.empty:
+        return {"version": version, "window": _span(first, z), "skipped": "no exploration fill in the window"}
+    trailing = COR.build_table(fr, version="trailing", window_utc=(lo.isoformat(), hi.isoformat()),
+                               resamples=V1_RESAMPLES)
+    return {**v1_check(costs, trailing), "window": _span(first, z)}
+
+
+# the only errors that are a `skipped` at the compute step (quant C4): unreadable files, aux.db, bad data; a KeyError,
+# TypeError or the like is a bug and fails the job (health then says the run failed)
+_COMPUTE_ERRORS = (OSError, sqlite3.Error, ValueError, yaml.YAMLError)
+
+
+def _measured_until(table: Mapping[str, Any]) -> pd.Timestamp:
+    end = pd.Timestamp(table["window_utc"][1])
+    return end.tz_localize("UTC") if end.tzinfo is None else end
+
+
+def run(accounts: Sequence[Any], state_dir: Path, store: Any, slot: pd.Timestamp, *, bars_path: str | None,
+        tables: Mapping[str, Path] | None = None) -> dict[str, Any]:
+    """The job's result (module docstring): {"window", "v3", "v1", "due"}; `due` lists "<version key> <cell>"."""
+    from goldbot.ops.checks.feeds import COST_OF_RECORD_PATHS
+    paths = dict(tables or COST_OF_RECORD_PATHS)
+    first, last, _, _ = window(slot)
+    out: dict[str, Any] = {"window": {**_span(first, last), "session_days": REFRESH_SESSION_DAYS}}
+    hosts_all = {str(a.account_id): str(a.broker) for a in accounts}
+    aux = Path(state_dir) / "aux.db"
+    conn = sqlite3.connect(f"file:{aux}?mode=ro", uri=True) if aux.exists() else None
+    try:
+        for key in ("v3", "v1"):
+            try:        # a table that does not load is a skip of its half, whatever the reason
+                table = yaml.safe_load(paths[key].read_text(encoding="utf-8"))
+                cells, after = dict(table["cells"]), _measured_until(table)
+                costs = v1_costs(paths[key]) if key == "v1" else None
+            except Exception as exc:    # noqa: BLE001 - reported in the result; health says can't check
+                out[key] = {"skipped": f"cost of record {key} unreadable: {type(exc).__name__}"}
+                continue
+            hosts = {a: b for a, b in hosts_all.items() if b in cells}
+            if conn is None or not hosts:
+                why = "no aux.db" if conn is None else "no enabled account of a broker in the table"
+                out[key] = {"version": str(table.get("version")), "skipped": why}
+                continue
+            try:
+                out[key] = _v3(conn, table, hosts, bars_path, slot, after) if key == "v3" else \
+                    _v1(conn, costs, hosts, store, slot, after)
+            except _COMPUTE_ERRORS as exc:
+                out[key] = {"version": str(table.get("version")), "skipped": f"not computed: {type(exc).__name__}"}
+    finally:
+        if conn is not None:
+            conn.close()
+    out["due"] = [f"{k} {c}" for k in ("v3", "v1") for c in out[k].get("due", [])]
+    return out
+
+
+__all__ = ["JOB", "REFRESH_SESSION_DAYS", "run", "v1_check", "v1_costs", "v3_check", "window", "window_ending"]

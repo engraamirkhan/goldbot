@@ -115,8 +115,10 @@ def _frame(rows: dict[str, list[Any]], kind: str) -> pd.DataFrame:
 
 
 def read_frames(conn: sqlite3.Connection, exit_legs: Mapping[str, pd.DataFrame], hosts: Mapping[str, str],
-                lo: pd.Timestamp, hi: pd.Timestamp) -> Frames:
-    """The window [lo, hi) of `hosts` (account -> broker): entries by send time, closes and exit legs by exit time."""
+                lo: pd.Timestamp, hi: pd.Timestamp, *, stop_legs: bool = True) -> Frames:
+    """The window [lo, hi) of `hosts` (account -> broker): entries by send time, closes and exit legs by exit time.
+    `stop_legs`: whether stop exit legs (`kind` "stop") count in the exit slip, as they did in cor-2026-10-31.2; a
+    reader that checks against that table passes True explicitly (ops/cost_refresh.py, quant C3 on dd029008)."""
     from goldbot.engine import cost_probe
     from goldbot.engine.exploration import LEDGER
     from goldbot.research.evidence_exclusions import excluded, unlimited_market_state
@@ -163,6 +165,8 @@ def read_frames(conn: sqlite3.Connection, exit_legs: Mapping[str, pd.DataFrame],
         df = df[df["agent_id"].astype(str).str.startswith("explore:")].dropna(subset=["requested", "filled"])
         if "kind" in df.columns:
             df = df[df["kind"].astype(str) != "target"]    # a target is a limit fill: it never offsets a stop's cost
+            if not stop_legs:
+                df = df[df["kind"].astype(str) != "stop"]
         if "client_order_id" in df.columns:
             df = df[~df["client_order_id"].astype(str).isin(void)]
         ts = pd.to_datetime(df["ts_utc"], utc=True)
@@ -606,19 +610,35 @@ def build_fill_to_bar(rows: pd.DataFrame, *, version: str, window_utc: tuple[str
             "cells": cells}
 
 
-def refresh_due(table: Mapping[str, Any], rows: pd.DataFrame) -> list[str]:
-    """ADR 0084 point 6: the cells ("broker/session/exit") whose realised mean on `rows` (`fill_to_bar_rows` of a later
-    window of ten session days) exceeds the table's charge. Any entry forces a new version (.N+1)."""
-    out: list[str] = []
+def refresh_review(table: Mapping[str, Any], rows: pd.DataFrame, *, min_fills: int = FTB_MIN_FILLS,
+                   min_days: int = FTB_MIN_DAYS) -> tuple[list[str], list[str]]:
+    """ADR 0084 point 6: (due, thin). `due`: the cells ("broker/session/exit") whose realised mean on `rows`
+    (`fill_to_bar_rows` of a later window of ten session days) exceeds the table's charge; any entry forces a new
+    version (.N+1). Amendment 2026-12-02 (quant C1 on dd029008): "A cell is judged only on at least FTB_MIN_FILLS
+    fills over FTB_MIN_DAYS session days in the window, the table's sparse rule; a thinner cell is covered by its
+    broker's pooled cell of the same exit." `thin`: those cells, "<cell> thin (<fills>, <days>)", never due."""
+    due: list[str] = []
+    thin: list[str] = []
     for broker, sessions in table["cells"].items():
         rb = rows[rows["broker"] == broker]
         for session, got in sessions.items():
             rs = rb if session == ALL else rb[rb["session"] == session]
             for ex, c in got.items():
                 x = rs if ex == ALL else rs[rs["exit"] == ex]
-                if len(x) and float(x["cost_usd"].mean()) > float(c["charged_usd"]):
-                    out.append(f"{broker}/{session}/{ex}")
-    return out
+                if not len(x):
+                    continue
+                cell, days = f"{broker}/{session}/{ex}", int(x["day"].nunique())
+                if len(x) < min_fills or days < min_days:
+                    thin.append(f"{cell} thin ({len(x)}, {days})")
+                elif float(x["cost_usd"].mean()) > float(c["charged_usd"]):
+                    due.append(cell)
+    return due, thin
+
+
+def refresh_due(table: Mapping[str, Any], rows: pd.DataFrame, *, min_fills: int = FTB_MIN_FILLS,
+                min_days: int = FTB_MIN_DAYS) -> list[str]:
+    """The due cells of `refresh_review`."""
+    return refresh_review(table, rows, min_fills=min_fills, min_days=min_days)[0]
 
 
 def atr14_medians(b: MidBars, lo: pd.Timestamp, hi: pd.Timestamp) -> dict[str, float]:
