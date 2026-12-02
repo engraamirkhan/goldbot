@@ -211,6 +211,25 @@ def _retry_after(exc: urllib.error.HTTPError) -> float | None:
         return None
 
 
+# A day's m1 bi5 is about 15-40 kB; anything near this cap is not a candle file (security review of afda82e0)
+MAX_BODY_BYTES = 16 * 1024 * 1024
+
+
+class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to another https URL; one that leaves https is refused as an HTTP error."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        if not str(newurl).lower().startswith("https://"):
+            raise urllib.error.HTTPError(req.full_url, code, f"redirect to a non-https URL refused: {newurl}",
+                                         headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def install_https_only_opener() -> None:
+    """urlopen through _HttpsOnlyRedirect for the rest of this process (main(); tests patch urlopen itself)."""
+    urllib.request.install_opener(urllib.request.build_opener(_HttpsOnlyRedirect()))
+
+
 def _http_get(url: str, timeout: float | None = None) -> bytes:
     timeout = REQUEST_TIMEOUT_S if timeout is None else timeout
     req = urllib.request.Request(url, headers={"User-Agent": "goldbot-data/1"})
@@ -219,7 +238,10 @@ def _http_get(url: str, timeout: float | None = None) -> bytes:
             time.sleep(REQUEST_PAUSE_S)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 (fixed https host)
-                return bytes(r.read())
+                body = bytes(r.read(MAX_BODY_BYTES + 1))
+            if len(body) > MAX_BODY_BYTES:
+                raise OSError(f"{url}: response larger than {MAX_BODY_BYTES} bytes; refused")
+            return body
         except urllib.error.HTTPError as exc:
             if exc.code not in THROTTLE_CODES or attempt == len(THROTTLE_BACKOFF_S):
                 raise
@@ -496,6 +518,7 @@ def main() -> int:
     global REQUEST_PAUSE_S, NODE_FALLBACK, REQUEST_TIMEOUT_S
     REQUEST_PAUSE_S = max(0.0, args.pause)
     REQUEST_TIMEOUT_S = max(5.0, args.timeout)
+    install_https_only_opener()
     NODE_FALLBACK = not args.no_node_fallback
     try:
         inst = instrument(args.symbol)
