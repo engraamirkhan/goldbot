@@ -105,9 +105,12 @@ class Frames:
     n_market_state: int = 0      # ADR 0097 (quant F1): unlimited-epoch market-state fills left out, counted
     n_stop_legs: int = 0         # quant F1 2026-12-02: exit legs of initial-stop exits (charged as overshoot) dropped
     n_bad_spread: int = 0        # quant F4 2026-12-02: entries / probes with a non-positive spread quarantined
-    stale_quote_s: float | None = None   # quant ruling 2 (re-verification 2026-12-02): the stale-quote rule's threshold
-    n_stale_quote: int = 0       # exit legs whose requested quote was older than stale_quote_s at the leg: dropped
-    n_no_quote: int = 0          # exit legs with no quote timestamp to check: kept, counted
+    stale_quote_s: float | None = None   # quant option (b), 2026-12-02: the stale decision-quote threshold (s)
+    n_stale_quote: int = 0       # exit legs whose close attempt came more than stale_quote_s after their quote: dropped
+    n_no_decision: int = 0       # exit legs with no successful close-attempt row to join: kept, counted
+    n_negative_age: int = 0      # joined legs whose quote age is below -NEGATIVE_AGE_S (join or clock error): kept
+    n_aged: int = 0              # exit legs joined to a close attempt (the quote-age gate's denominator)
+    quote_ages: pd.DataFrame | None = None   # broker, quote_age_s of every joined leg kept (the gate's distribution)
 
 
 def _labels(ts: Sequence[pd.Timestamp]) -> list[str]:
@@ -130,7 +133,8 @@ def _frame(rows: dict[str, list[Any]], kind: str) -> pd.DataFrame:
 
 def read_frames(conn: sqlite3.Connection, exit_legs: Mapping[str, pd.DataFrame], hosts: Mapping[str, str],
                 lo: pd.Timestamp, hi: pd.Timestamp, *, stop_legs: bool = True,
-                stale_quote_s: float | None = None) -> Frames:
+                stale_quote_s: float | None = None,
+                close_attempts: Mapping[str, pd.DataFrame] | None = None) -> Frames:
     """The window [lo, hi) of `hosts` (account -> broker): entries by send time, closes and exit legs by exit time.
 
     `stop_legs` (quant F1, 2026-12-02): True (the default) keeps the exit legs of initial-stop exits in the exit slip,
@@ -138,11 +142,16 @@ def read_frames(conn: sqlite3.Connection, exit_legs: Mapping[str, pd.DataFrame],
     unchanged. False drops them (their slip is charged once, as overshoot; counted in `Frames.n_stop_legs`); the
     builder of a new table (`main`) passes False explicitly. Moved-stop exits keep their legs either way.
 
-    `stale_quote_s` (quant ruling 2, re-verification 2026-12-02): an exit leg's requested price is the quote the close
-    was sent on; joined on client_order_id to its trade's `exit_quote_utc`, a leg whose quote is more than this many
-    seconds old at the leg's `ts_utc` is dropped whatever its sign, broker or kind (`Frames.n_stale_quote`); a leg with
-    no quote timestamp is kept and counted (`n_no_quote`). None (the default) applies no such rule, as before; the
-    builder passes `risk.stale_tick_seconds`."""
+    `stale_quote_s` with `close_attempts` (quant option (b), 2026-12-02; the QuoteFeed backlog defect fixed in aa9a046f
+    on 2026-11-19): a leg's requested price and its `ts_utc` are the engine's held quote and its tick stamp; the close
+    attempt that produced it is journalled on the wall clock (store `decisions`, account -> rows; a row with a
+    `position`, `ok` true and a retcode). Each leg (after the F1 and target filters) is joined to the successful close
+    attempt of its position (or client order id) nearest its stamp, and quote_age_s = attempt_utc - leg ts_utc. A leg
+    with quote_age_s > stale_quote_s was priced on a stale quote and is dropped, whatever its sign, broker or kind
+    (`Frames.n_stale_quote`); a leg with no attempt row is kept and counted (`n_no_decision`); an age below
+    -NEGATIVE_AGE_S is a join or clock error, kept and counted (`n_negative_age`; `quote_age_gate` fails a build where
+    they pass NEGATIVE_AGE_MAX_SHARE). None (the default) applies no such rule; the builder passes
+    `risk.stale_tick_seconds` and the accounts' decision rows."""
     from goldbot.engine import cost_probe
     from goldbot.engine.exploration import LEDGER
     from goldbot.research.evidence_exclusions import excluded, unlimited_market_state
@@ -190,8 +199,8 @@ def read_frames(conn: sqlite3.Connection, exit_legs: Mapping[str, pd.DataFrame],
     over_ids = {t.client_order_id for t, m in zip(closed, moved, strict=True)
                 if not stop_legs and t.exit_reason in STOP_EXITS and not m}
     n_stop_legs = 0
-    quote_at = {t.client_order_id: t.exit_quote_utc for t in closed if getattr(t, "exit_quote_utc", None) is not None}
-    n_stale = n_noq = 0
+    n_stale = n_nodec = n_neg = n_aged = 0
+    ages: dict[str, list[Any]] = {"broker": [], "quote_age_s": []}
     leg_rows: dict[str, list[Any]] = {k: [] for k in COLUMNS["legs"]}
     for host, df in exit_legs.items():
         if host not in hosts or df is None or df.empty:
@@ -210,13 +219,15 @@ def read_frames(conn: sqlite3.Connection, exit_legs: Mapping[str, pd.DataFrame],
             n_stop_legs += int(stop_leg.sum())
             df = df[~stop_leg]
         if stale_quote_s is not None:
-            quoted = df["client_order_id"].astype(str).map(quote_at) if "client_order_id" in df.columns \
-                else pd.Series([None] * len(df), index=df.index, dtype=object)
-            q = pd.to_datetime(quoted, utc=True)
-            age = (pd.to_datetime(df["ts_utc"], utc=True) - q).dt.total_seconds()
+            age = _quote_ages(df, (close_attempts or {}).get(host))
             stale = (age > stale_quote_s).to_numpy()
             n_stale += int(stale.sum())
-            n_noq += int(q.isna().sum())
+            n_nodec += int(age.isna().sum())
+            n_aged += int(age.notna().sum())
+            n_neg += int((age < -NEGATIVE_AGE_S).sum())
+            kept = age[~stale].dropna()
+            ages["broker"] += [hosts[host]] * len(kept)
+            ages["quote_age_s"] += [float(x) for x in kept]
             df = df[~stale]
         stamps = list(pd.to_datetime(df["ts_utc"], utc=True))
         leg_rows["broker"] += [hosts[host]] * len(df)
@@ -238,7 +249,81 @@ def read_frames(conn: sqlite3.Connection, exit_legs: Mapping[str, pd.DataFrame],
                            for p in probes]}, "probes")
     return Frames(entries=entries, closes=closes, legs=_frame(leg_rows, "legs"), probes=pr, n_void=n_void,
                   n_market_state=n_market, n_stop_legs=n_stop_legs, n_bad_spread=n_bad, stale_quote_s=stale_quote_s,
-                  n_stale_quote=n_stale, n_no_quote=n_noq)
+                  n_stale_quote=n_stale, n_no_decision=n_nodec, n_negative_age=n_neg, n_aged=n_aged,
+                  quote_ages=pd.DataFrame(ages) if stale_quote_s is not None else None)
+
+
+NEGATIVE_AGE_S = 2.0              # an attempt this far BEFORE its leg's quote stamp is a join or clock error
+NEGATIVE_AGE_MAX_SHARE = 0.05     # more joined legs than this below -NEGATIVE_AGE_S fails the build (quote_age_gate)
+
+
+def _close_attempts(rows: pd.DataFrame | None) -> pd.DataFrame:
+    """The successful close attempts in an account's decision rows: ts_utc, position, client_order_id."""
+    out = pd.DataFrame(columns=["ts_utc", "position", "client_order_id"])
+    if rows is None or rows.empty or "detail" not in rows.columns:
+        return out
+    rows = rows[rows["detail"].astype(str).str.contains('"position"', regex=False)]    # cheap pre-filter
+    got = []
+    for ts, action, detail in zip(rows["ts_utc"], rows.get("action", pd.Series([""] * len(rows))), rows["detail"],
+                                  strict=True):
+        try:
+            d = json.loads(detail) if isinstance(detail, str) else {}
+        except ValueError:
+            continue
+        if str(action) == "order" or d.get("ok") is not True or d.get("retcode") is None:
+            continue           # an entry, a refusal or a row that is not a close attempt
+        pos, cid = d.get("position"), d.get("client_order_id")
+        if (pos is None or pos != pos) and not cid:
+            continue
+        got.append({"ts_utc": pd.Timestamp(ts), "position": None if pos is None or pos != pos else int(float(pos)),
+                    "client_order_id": None if not cid else str(cid)})
+    return pd.DataFrame(got, columns=out.columns) if got else out
+
+
+def _quote_ages(legs: pd.DataFrame, rows: pd.DataFrame | None) -> pd.Series:
+    """Per leg: the successful close attempt of its position (else client order id) nearest its stamp, less the
+    stamp, in seconds; NaN without one."""
+    att = _close_attempts(rows)
+    out = pd.Series(np.nan, index=legs.index, dtype=float)
+    if att.empty or legs.empty:
+        return out
+    at_ns = epoch_ns(pd.DatetimeIndex(pd.to_datetime(att["ts_utc"], utc=True)))
+    by_pos: dict[int, list[int]] = {}
+    by_cid: dict[str, list[int]] = {}
+    for i, (p, c) in enumerate(zip(att["position"], att["client_order_id"], strict=True)):
+        if p is not None and p == p:
+            by_pos.setdefault(int(p), []).append(i)
+        if c:
+            by_cid.setdefault(str(c), []).append(i)
+    leg_ns = epoch_ns(pd.DatetimeIndex(pd.to_datetime(legs["ts_utc"], utc=True)))
+    pos = legs["position_id"] if "position_id" in legs.columns else pd.Series([None] * len(legs), index=legs.index)
+    cid = legs["client_order_id"] if "client_order_id" in legs.columns else pd.Series([None] * len(legs),
+                                                                                      index=legs.index)
+    for k, (ix, p, c) in enumerate(zip(legs.index, pos, cid, strict=True)):
+        cand = by_pos.get(int(float(p)), []) if p is not None and p == p else []
+        if not cand and c is not None and c == c:
+            cand = by_cid.get(str(c), [])
+        if cand:
+            j = min(cand, key=lambda i: abs(int(at_ns[i]) - int(leg_ns[k])))
+            out[ix] = (int(at_ns[j]) - int(leg_ns[k])) / 1e9
+    return out
+
+
+def quote_age_gate(fr: Frames) -> list[str]:
+    """The quote-age sanity gate (quant option (b)): p50 / p95 / max quote_age_s per broker over the joined legs kept,
+    and a SystemExit when more than NEGATIVE_AGE_MAX_SHARE of the joined legs sit below -NEGATIVE_AGE_S (a join or
+    clock error, never a cost)."""
+    lines: list[str] = []
+    qa = fr.quote_ages
+    if qa is not None and not qa.empty:
+        for broker, g in qa.groupby("broker"):
+            v = g["quote_age_s"].to_numpy(dtype=float)
+            lines.append(f"quote_age_s {broker}: n {len(v)} p50 {np.percentile(v, 50):.2f} p95 "
+                         f"{np.percentile(v, 95):.2f} max {v.max():.2f}")
+    if fr.n_aged and fr.n_negative_age / fr.n_aged > NEGATIVE_AGE_MAX_SHARE:
+        raise SystemExit(f"negative quote age on {fr.n_negative_age} of {fr.n_aged} joined exit legs (> "
+                         f"{NEGATIVE_AGE_MAX_SHARE:.0%} below -{NEGATIVE_AGE_S:g} s): a join or clock error; not built")
+    return lines
 
 
 def clustered_means(values: np.ndarray, clusters: np.ndarray, rng: np.random.Generator, resamples: int = RESAMPLES,
@@ -354,8 +439,9 @@ def build_table(fr: Frames, *, version: str, window_utc: tuple[str, str], seed: 
                       f"({fr.n_void} fills); stop-exit legs charged as overshoot dropped ({fr.n_stop_legs}); "
                       f"non-positive spread quarantined ({fr.n_bad_spread})"
                       + ("" if fr.stale_quote_s is None else
-                         f"; stale requested quote quarantined ({fr.n_stale_quote}); threshold {fr.stale_quote_s:g} s of quote age at "
-                         f"the leg; legs without a quote timestamp kept ({fr.n_no_quote})"),
+                         f"; stale decision quote quarantined ({fr.n_stale_quote}); threshold {fr.stale_quote_s:g} s "
+                         f"from the leg's quote stamp to its close attempt; legs without a decision row kept "
+                         f"({fr.n_no_decision}); negative quote age ({fr.n_negative_age})"),
             "interval": ("bootstrap clustered by minute (entries: send minute; closes and exit legs: exit minute), "
                          if cluster == "minute" else "bootstrap clustered by opportunity day (22:00 UTC), ")
                         + f"{resamples} resamples, seed {seed}; sparse: < {FTB_MIN_FILLS} fills or < {FTB_MIN_DAYS} "
@@ -847,13 +933,23 @@ def main(argv: Sequence[str] | None = None) -> None:
             df = store.read("exit_fills", source=host, symbol=None, start=lo, end=hi)   # Vantage: XAUUSD+
             legs[host] = df if df is not None else pd.DataFrame()
     from goldbot.config import load_settings
-    stale_tick_s = float(load_settings().risk.stale_tick_seconds)     # the engine's own stale-quote threshold (20 s)
+    stale_tick_s = float(load_settings().risk.stale_tick_seconds)     # the engine's own stale-quote threshold
+    attempts: dict[str, pd.DataFrame] = {}
+    if args.data_root:
+        pad = pd.Timedelta(days=1)          # a close attempt can follow its leg's (stale) stamp by hours
+        for host in hosts:
+            d = store.read("decisions", source=host, symbol=None, start=lo - pad, end=hi + pad)
+            attempts[host] = d if d is not None else pd.DataFrame()
     conn = sqlite3.connect(f"file:{Path(args.state_dir) / 'aux.db'}?mode=ro", uri=True)
     try:
-        # quant F1: a new table charges a stop once; ruling 2: never a leg priced on a stale quote
-        fr = read_frames(conn, legs, hosts, lo, hi, stop_legs=False, stale_quote_s=stale_tick_s)
+        # quant F1: a new table charges a stop once; option (b): never a leg priced on a stale quote
+        fr = read_frames(conn, legs, hosts, lo, hi, stop_legs=False, stale_quote_s=stale_tick_s,
+                         close_attempts=attempts)
     finally:
         conn.close()
+    import sys
+    for line in quote_age_gate(fr):        # the distribution to stderr: stdout is the table
+        print(line, file=sys.stderr)
     text = render_yaml(build_table(fr, version=args.version, window_utc=(lo.isoformat(), hi.isoformat())))
     if args.out:
         _write_new(args.out, text)

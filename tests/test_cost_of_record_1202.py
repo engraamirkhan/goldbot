@@ -6,6 +6,7 @@ spread is quarantined; F5: a day-clustered interval as a sensitivity."""
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Sequence
 from pathlib import Path
 
 import pandas as pd
@@ -108,7 +109,8 @@ def _trade(cid: str, *, sent: pd.Timestamp = LONDON, reason: str = "time_exit", 
 
 def _frames(tmp_path: Path, rows: list[ExplorationRecord], legs: pd.DataFrame | None = None,
             probes: list[cost_probe.ProbeRecord] | None = None, stop_legs: bool = False,
-            stale_quote_s: float | None = None) -> C.Frames:
+            stale_quote_s: float | None = None,
+            close_attempts: dict[str, pd.DataFrame] | None = None) -> C.Frames:
     db = Database.open(tmp_path, "aux")
     with db.write() as conn:
         for r in rows:
@@ -118,7 +120,7 @@ def _frames(tmp_path: Path, rows: list[ExplorationRecord], legs: pd.DataFrame | 
     conn = sqlite3.connect(f"file:{tmp_path / 'aux.db'}?mode=ro", uri=True)
     try:
         return C.read_frames(conn, {"acct-a": legs} if legs is not None else {}, HOSTS, LO, HI, stop_legs=stop_legs,
-                             stale_quote_s=stale_quote_s)
+                             stale_quote_s=stale_quote_s, close_attempts=close_attempts)
     finally:
         conn.close()
 
@@ -253,40 +255,90 @@ def test_f5_a_day_clustered_build_resamples_whole_days(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------- re-verification rulings (quant, 2026-12-02)
-AT = LONDON + pd.Timedelta(minutes=5)          # every fixture leg's ts_utc
+AT = LONDON + pd.Timedelta(minutes=5)          # every fixture leg's ts_utc (the engine's tick stamp)
 
 
-def _quoted(cid: str, age_s: float | None) -> ExplorationRecord:
-    t = _trade(cid)
-    return t if age_s is None else t.model_copy(update={"exit_quote_utc": AT - pd.Timedelta(seconds=age_s)})
+def _attempts(rows: Sequence[tuple[int, float | None]], action: str = "time_exit") -> pd.DataFrame:
+    """Decision-journal close attempts: (position, seconds after the leg stamp); None = no row for that position."""
+    import json
+    got = [(p, s) for p, s in rows if s is not None]
+    return pd.DataFrame({"ts_utc": [AT + pd.Timedelta(seconds=s) for _, s in got], "action": [action] * len(got),
+                         "detail": [json.dumps({"position": p, "ok": True, "retcode": 10009, "price": 1.0})
+                                    for p, _ in got]})
 
 
-def test_ruling2_a_leg_on_a_stale_requested_quote_is_quarantined_whatever_its_sign(tmp_path: Path) -> None:
-    rows = [_quoted("fresh1", 1.0), _quoted("fresh2", 10.0), _quoted("stale", 30.0), _quoted("noq", None)]
-    legs = _legs(["fresh1", "fresh2", "stale", "noq"], ["time_exit"] * 4, [2401.0] * 4,
-                 [2400.9, 2400.7, 2397.0, 2400.8])               # slips 0.10, 0.30, +4.00 (stale), 0.20 (no stamp)
-    fr = _frames(tmp_path, rows, legs, stale_quote_s=20)
-    assert fr.n_stale_quote == 1 and fr.n_no_quote == 1
+def _aged(tmp_path: Path, ages: Sequence[float | None], filled: list[float], stale_quote_s: float | None = 20) -> C.Frames:
+    cids = [f"c{i}" for i in range(len(ages))]
+    legs = _legs(cids, ["time_exit"] * len(ages), [2401.0] * len(ages), filled)
+    legs["position_id"] = list(range(len(ages)))
+    return _frames(tmp_path, [_trade(c) for c in cids], legs, stale_quote_s=stale_quote_s,
+                   close_attempts={"acct-a": _attempts(list(enumerate(ages)))})
+
+
+def test_option_b_a_leg_whose_close_attempt_came_30_s_after_its_quote_is_quarantined(tmp_path: Path) -> None:
+    fr = _aged(tmp_path, [1.0, 10.0, 30.0], [2400.9, 2400.7, 2397.0])      # slips 0.10, 0.30, +4.00 (stale)
+    assert fr.n_stale_quote == 1 and fr.n_no_decision == 0 and fr.n_negative_age == 0
     t = _build(fr)
     cell = t["cells"]["brk"]["london"]
-    assert cell["n_exit_legs"] == 3 and cell["exit_slip_usd"] == pytest.approx((0.10 + 0.30 + 0.20) / 3)
-    assert "stale requested quote quarantined (1)" in t["source"]
-    assert "legs without a quote timestamp kept (1)" in t["source"]
+    assert cell["n_exit_legs"] == 2 and cell["exit_slip_usd"] == pytest.approx(0.20)
+    assert "stale decision quote quarantined (1)" in t["source"]
+    assert "legs without a decision row kept (0)" in t["source"] and "negative quote age (0)" in t["source"]
 
 
-def test_ruling2_a_favourable_stale_leg_is_dropped_too_and_the_rule_is_off_by_default(tmp_path: Path) -> None:
-    rows = [_quoted("fresh", 1.0), _quoted("stale", 30.0)]
-    legs = _legs(["fresh", "stale"], ["time_exit"] * 2, [2401.0] * 2, [2400.9, 2405.0])    # stale slip -4.00
-    on = _frames(tmp_path / "a", rows, legs, stale_quote_s=20)
-    assert list(on.legs["xslip"]) == [pytest.approx(0.10)]
-    off = _frames(tmp_path / "b", rows, legs)
-    assert len(off.legs) == 2 and off.n_stale_quote == 0
+def test_option_b_a_favourable_stale_leg_is_dropped_too(tmp_path: Path) -> None:
+    fr = _aged(tmp_path, [1.0, 30.0], [2400.9, 2405.0])                    # stale slip -4.00
+    assert list(fr.legs["xslip"]) == [pytest.approx(0.10)] and fr.n_stale_quote == 1
 
 
-def test_ruling2_the_builder_uses_the_risk_stale_tick_threshold() -> None:
+def test_option_b_a_leg_10_s_old_is_kept(tmp_path: Path) -> None:
+    fr = _aged(tmp_path, [10.0], [2400.9])
+    assert len(fr.legs) == 1 and fr.n_stale_quote == 0
+
+
+def test_option_b_a_leg_without_a_decision_row_is_kept_and_counted(tmp_path: Path) -> None:
+    fr = _aged(tmp_path, [None, 1.0], [2400.9, 2400.8])
+    assert len(fr.legs) == 2 and fr.n_no_decision == 1
+    assert "legs without a decision row kept (1)" in _build(fr)["source"]
+
+
+def test_option_b_a_negative_quote_age_is_counted_and_kept(tmp_path: Path) -> None:
+    fr = _aged(tmp_path, [-5.0, 1.0], [2400.9, 2400.8])
+    assert len(fr.legs) == 2 and fr.n_negative_age == 1
+    assert "negative quote age (1)" in _build(fr)["source"]
+
+
+def test_option_b_the_rule_is_off_without_a_threshold(tmp_path: Path) -> None:
+    fr = _aged(tmp_path, [1.0, 30.0], [2400.9, 2397.0], stale_quote_s=None)
+    assert len(fr.legs) == 2 and fr.n_stale_quote == 0 and "stale decision quote" not in _build(fr)["source"]
+
+
+def test_option_b_joins_the_successful_attempt_nearest_the_leg_and_skips_refusals(tmp_path: Path) -> None:
+    import json
+    legs = _legs(["c0"], ["time_exit"], [2401.0], [2397.0])
+    legs["position_id"] = [7]
+    att = pd.DataFrame({"ts_utc": [AT - pd.Timedelta(hours=3), AT + pd.Timedelta(seconds=40), AT + pd.Timedelta(seconds=2)],
+                        "action": ["time_exit"] * 3,
+                        "detail": [json.dumps({"position": 7, "ok": True, "retcode": 10009}),      # another close
+                                   json.dumps({"position": 7, "ok": False, "retcode": 10018}),     # refused
+                                   json.dumps({"position": 7, "ok": True, "retcode": 10009})]})
+    fr = _frames(tmp_path, [_trade("c0")], legs, stale_quote_s=20, close_attempts={"acct-a": att})
+    assert len(fr.legs) == 1 and fr.n_stale_quote == 0
+
+
+def test_option_b_the_quote_age_gate_fails_a_build_with_too_many_negative_ages(tmp_path: Path) -> None:
+    ok = _aged(tmp_path / "a", [1.0] * 20 + [-5.0], [2400.9] * 21)        # 1 of 21 below -2 s: 4.8 %, passes
+    lines = C.quote_age_gate(ok)
+    assert any("p50" in x for x in lines)
+    bad = _aged(tmp_path / "b", [1.0] * 9 + [-5.0], [2400.9] * 10)        # 10 %: a join or clock error
+    with pytest.raises(SystemExit, match="negative quote age"):
+        C.quote_age_gate(bad)
+
+
+def test_option_b_the_builder_reads_the_threshold_from_settings_and_the_old_rule_is_gone() -> None:
     import inspect
     src = inspect.getsource(C.main)
-    assert "stale_tick_seconds" in src and "stale_quote_s=" in src
+    assert "stale_tick_seconds" in src and "close_attempts=" in src and "quote_age_gate" in src
+    assert "exit_quote_utc" not in inspect.getsource(C.read_frames)
 
 
 def _london_only(tmp_path: Path) -> tuple[arms.ArmCosts, dict]:
