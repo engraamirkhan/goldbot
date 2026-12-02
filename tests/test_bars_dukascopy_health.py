@@ -23,11 +23,11 @@ def _ctx(tmp_path):
     return make_ctx(tmp_path, settings=SETTINGS.model_copy(update={"data_root": str(tmp_path / "data")}))
 
 
-def test_warns_when_the_newest_bar_is_more_than_8_days_old(tmp_path):
-    _store_with_last_bar(tmp_path, NOW - pd.Timedelta(days=8, hours=1))
+def test_warns_when_the_newest_bar_is_more_than_8_and_a_half_days_old(tmp_path):
+    _store_with_last_bar(tmp_path, NOW - pd.Timedelta(days=8, hours=13))
     c = health.check_bars_dukascopy(_ctx(tmp_path))
     assert c is not None and c.name == "bars:dukascopy" and c.status == "warn"
-    assert "8.0 d" in c.reason and "goldbot-dukascopy-pull" in c.reason
+    assert "8.5 d" in c.reason and "goldbot-dukascopy-pull" in c.reason
 
 
 def test_ok_within_8_days(tmp_path):

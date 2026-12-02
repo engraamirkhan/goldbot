@@ -62,3 +62,17 @@ def test_the_build_budget_fits_the_units_timeout_for_two_years():
     m = re.fullmatch(r"(\d+)h", kv["TimeoutStartSec"])
     assert m
     assert 2 * (mod.BUILD_TIMEOUT_S + mod.COVERAGE_TIMEOUT_S) < int(m.group(1)) * 3600
+
+
+def test_holdout_exemption_reads_ts_only():
+    """Quant ruling on the holdout (review of afda82e0): the LIVE_EXEMPT entry for scripts.dukascopy_pull holds only
+    while it reads nothing but ts_utc."""
+    import ast
+    src = (ROOT / "scripts" / "dukascopy_pull.py").read_text()
+    calls = [n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Call)
+             and getattr(n.func, "attr", "") in {"read_parquet", "read_csv", "read_table"}]
+    assert calls, "dukascopy_pull no longer reads bars: drop it from LIVE_EXEMPT"
+    for c in calls:
+        kw = {k.arg: k.value for k in c.keywords}
+        assert "columns" in kw and ast.literal_eval(kw["columns"]) == ["ts_utc"], \
+            "LIVE_EXEMPT reason for scripts.dukascopy_pull says it reads only ts_utc"

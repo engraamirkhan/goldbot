@@ -69,3 +69,4 @@ reaches the datafeed, and the pull costs a few minutes of one core a week.
   download overwrites the stored values for that day. First-release values for such days survive only in the
   previous inbox file (recorded in the manifest by sha256). Tracked for a follow-up decision. It is not changed here
   because it would also block repairs of imputed days.
+- The 2026 build may re-download holdout months (2025-10..2026-09) when the inbox copy is absent or a month is short (dukascopy_year.py: gold has no era cut). This is storage, not a read: the yearly file holds holdout rows by construction, as data-v1 always did, and every research reader cuts or refuses them (read_bar_files, load_research_bars, load_explore_bars, cut_at_holdout). The pull never passes --refetch-all or --retry-flagged.

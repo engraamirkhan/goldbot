@@ -98,7 +98,7 @@ def test_build_command_is_polite_archive_only_and_keeps_complete_months(tmp_path
     assert "--no-node-fallback" in cmd                    # never downloads and runs npx code on the brain
     assert cmd[cmd.index("--pause") + 1] == "1.5"
     assert cmd[cmd.index("--existing") + 1] == str(tmp_path / NAME)
-    assert "--refetch-all" not in cmd and "--retry-flagged" not in cmd
+    assert "--refetch-all" not in cmd and "--retry-flagged" not in cmd and "--sealed" not in cmd
 
 
 def test_run_year_keeps_the_inbox_when_the_build_fails(tmp_path, monkeypatch):

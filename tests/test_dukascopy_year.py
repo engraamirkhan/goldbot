@@ -652,7 +652,7 @@ def test_http_get_waits_the_pause_before_each_request(monkeypatch):
         def __exit__(self, *a):
             return False
 
-        def read(self):
+        def read(self, n=-1):
             return b""
 
     monkeypatch.setattr(dy.urllib.request, "urlopen", lambda req, timeout: _Resp())
@@ -730,7 +730,7 @@ class _Body:
     def __exit__(self, *a):
         return False
 
-    def read(self):
+    def read(self, n=-1):
         return self.data
 
 
@@ -789,7 +789,12 @@ def test_http_get_uses_the_request_timeout_setting(monkeypatch):
     seen: list[float] = []
     monkeypatch.setattr(dy, "REQUEST_PAUSE_S", 0.0)
     monkeypatch.setattr(dy, "REQUEST_TIMEOUT_S", 90.0)
-    monkeypatch.setattr(dy.urllib.request, "urlopen", lambda req, timeout: (seen.append(timeout), _Body(b"x"))[1])
+
+    def urlopen(req, timeout):
+        seen.append(timeout)
+        return _Body(b"x")
+
+    monkeypatch.setattr(dy.urllib.request, "urlopen", urlopen)
     dy._http_get("https://datafeed.dukascopy.com/x")
     assert seen == [90.0]
 
