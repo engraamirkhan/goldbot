@@ -521,7 +521,8 @@ def build_corpus(raw: Path | str, *, tiers: Mapping[str, Mapping[str, str]], cut
     """The fold corpus: windows deciding in [lo, cutoff], equal per (instrument, tf) cell (`quotas`), from raw 1m.
     Pass 1 counts eligible windows per cell (skipped when `counts` is given); pass 2 cuts the drawn windows.
     `pca_views` > 0 also returns that many gold/FX10 corpus decisions' three views (for the label-free PCA).
-    Returns (corpus, report, {"views": X (m, 3, C, L)})."""
+    Returns (corpus, report, {"views": X (m, 3, C, L), "views_cell": (m,) "<instrument>:<native tf>" per view row}).
+    """
     raw = Path(raw)
     lo_ns = (lo or SEGMENTS[0][0]).value
     hi_ns = pd.Timestamp(cutoff).value
@@ -540,6 +541,7 @@ def build_corpus(raw: Path | str, *, tiers: Mapping[str, Mapping[str, str]], cut
     seen: dict[str, int] = {}
     parts: list[Corpus] = []
     views: list[np.ndarray] = []
+    view_cells: list[np.ndarray] = []          # each view row's "<instrument>:<native tf>" (the stability gold tag)
     # the PCA's view sample: every `stride`-th corpus window of the gold / FX10 cells below 1w, cut per instrument
     # segment while its bars are in memory (fixed, so the sample is part of the corpus' definition)
     pca_cells = [c for c in q if c.split(":")[0] in (GOLD, *FX10) and c.split(":")[1] != "1w"]
@@ -552,6 +554,7 @@ def build_corpus(raw: Path | str, *, tiers: Mapping[str, Mapping[str, str]], cut
         for tf_, ds in gdec:
             X, ok = view_inputs(gprep, tf_, pd.Series(pd.to_datetime(ds, utc=True)), spec)
             views.append(X[ok])
+            view_cells.append(np.full(int(ok.sum()), f"{group[0] if group else ''}:{tf_}", dtype=object))
         gprep.clear()
         gdec.clear()
 
@@ -590,6 +593,7 @@ def build_corpus(raw: Path | str, *, tiers: Mapping[str, Mapping[str, str]], cut
     if pca_views > 0:
         out["views"] = (np.concatenate(views) if views else
                         np.zeros((0, len(VIEWS), S.n_inputs(spec.base), spec.base.window), np.float32))
+        out["views_cell"] = np.concatenate(view_cells) if view_cells else np.zeros(0, dtype=object)
     report = {"cutoff": str(cutoff), "lo": str(pd.Timestamp(lo_ns, tz="UTC")), "n_target": n, "n": len(corpus),
               "cells": len(q), "counts": dict(sorted(counts.items())), "quotas": dict(sorted(q.items())),
               "pass2_s": round(time.perf_counter() - t1, 1), "corpus_sha256": corpus.sha256(),

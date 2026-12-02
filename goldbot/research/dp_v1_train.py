@@ -45,7 +45,9 @@ What the card fixes and where it lives here:
 - **Folds** (§5): expanding yearly OOF 2014-17 as sr-v4 §4; each fold's PCs come from that fold's own encoder and PCA
   (`load_fold`), which must record the cutoff y-01-01 minus the 97.6 d fold embargo (`FOLD_EMBARGO`,
   `seq1_emb_v2.fold_embargo`): "the fold-2014 encoder's corpus holds no bar inside the fold embargo (raises)". v0 is
-  fit on all of 2010-17 with the served v0 encoder (cutoff 2018-01-01).
+  fit on all of 2010-17 with the served v0 encoder (cutoff 2018-01-01). Since the seq1-emb-v3 amendment `load_fold`
+  also refuses a fold whose summary lacks a passing stability record at `seq1_emb_v3`'s frozen bars
+  (`seq1_emb_v3.stability_refusal`): seq1-emb-v2's encoders (5-seed CKA 0.690) are never read.
 - **Views** (erratum F3): "E1 and S1 reads (§6 and §8) are on candidates with full views. Candidates without them are
   DP fallback (V4 only), counted per arm and year": `Design.no_views` and the label-free `Design.fallback` frame.
 - **Artifact** (ADR 0106 §7, ADR 0109): `DpHeadsArtifact` carries its own content sha256 and the encoder and PCA
@@ -78,6 +80,7 @@ from goldbot.research import model_quality as MQ
 from goldbot.research import objective as O
 from goldbot.research import run_manifest as RM
 from goldbot.research import seq1_emb_v2 as V
+from goldbot.research import seq1_emb_v3 as V3
 from goldbot.research import seq1_embed as E
 from goldbot.research import sr_v4 as V4
 from goldbot.research.registry import WITHDRAWN, is_trial, refers_to
@@ -263,7 +266,9 @@ def fold_name(fold: int | None) -> Fold:
 def load_fold(fit_dir: Path | str, fold: Fold) -> NpEncoder:
     """The fold's encoder + PCA (torch-free) from the seq1-emb-v2 fit dir (`<fit_dir>/fold-<fold>/`), refused
     (EncoderRefused) unless its summary records the fold's cutoff (y-01-01 − 97.6 d; v0 2018-01-01) and the 97.6 d
-    embargo, the card's first seed, the artifact's and the PCA's sha, and no label read."""
+    embargo, the card's first seed, the artifact's and the PCA's sha, and no label read; and a stability record whose
+    bars equal seq1_emb_v3's frozen constants and all pass, over the fold's seeds and encoders
+    (`seq1_emb_v3.stability_refusal`). A missing record is refused: seq1-emb-v2's v0 (CKA 0.690) never loads."""
     d = Path(fit_dir).expanduser() / f"fold-{fold}"
     try:
         summary = json.loads((d / "summary.json").read_text())
@@ -284,6 +289,10 @@ def load_fold(fit_dir: Path | str, fold: Fold) -> NpEncoder:
     seed = RM.CARD_SEEDS[ENCODER_SPEC][0]
     if list(summary.get("seeds", [])[:1]) != [seed]:
         raise EncoderRefused(f"fold {fold}: the served seed {summary.get('seeds')} is not the card's first {seed}")
+    why = V3.stability_refusal(summary.get("stability"), fold=fold, seeds=V3.fold_seeds(fold),
+                               shas=summary.get("artifact_sha256") or [])
+    if why is not None:
+        raise EncoderRefused(f"fold {fold}: {why} (seq1-emb-v3 stability run gate): refused")
     if manifest.get("labels_read") != 0:
         raise EncoderRefused(f"fold {fold}: the encoder manifest does not record labels_read 0")
     art = E.load((d / f"encoder-seed{seed}.json").read_text())
