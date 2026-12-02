@@ -19,6 +19,10 @@
                     research.exploration.meta_labeller is on (retired 2026-11-13), the H-62 style models whose retrain
                     is due (a failure is reported and never stops the cost table; stale weights read as equal shares).
                     Then the candidates' point-in-time feature snapshots (research/feature_snapshots.py), bounded.
+* cost_refresh_check after each weekday nightly_costs (ADR 0084 point 6, quant MED-2 2026-12-02, ops/cost_refresh.py):
+                    `cost_of_record.refresh_due` over the trailing 10 session days against the v3 table in force,
+                    and each broker's pooled v1 round trip against v1's round_trip_ci90[1]. Read-only; cell names,
+                    counts and aggregate USD in the job record only (health costs:refresh_due, WARN-only).
 * saturday_retrain  refresh bars from the data release (best effort), then per specialist: evaluate any challenger
                     that has a shadow record against the promotion gates (promote automatically when all pass),
                     and, only while research.specialist_retrain is on (retired 2026-11-13, ML review), retrain on the
@@ -376,9 +380,11 @@ def nightly_costs(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
 
 def nightly_errors(out: Mapping[str, Any]) -> list[str]:
     """The failures nightly_costs nests in its result, each "<path>: <reason>" (the reasons are exception type names or
-    the job's own short tags): exploration.error, exploration.brokers.<b>.error, exploration.label_void.error and
-    feature_snapshots.error. Listed at the top level (`errors`) so feedback_loop's jobs line FAILs on them (code review
-    of d8d1e14a: they were recorded as an ok run)."""
+    the job's own short tags): exploration.error, exploration.brokers.<b>.error, exploration.label_void.error,
+    exploration.replay_v2.error, feature_snapshots.error and each account's classifier_error (its exception type
+    only). Listed at the top level (`errors`) so feedback_loop's jobs line FAILs on them (code review of d8d1e14a: they
+    were recorded as an ok run). The last two were added 2026-12-02 after none of them was set in the brain's journal
+    over the 15 nights before (so they do not turn health red every night)."""
     found: list[str] = []
     exp = out.get("exploration")
     if isinstance(exp, Mapping):
@@ -391,10 +397,25 @@ def nightly_errors(out: Mapping[str, Any]) -> list[str]:
         void = exp.get("label_void")
         if isinstance(void, Mapping) and void.get("error"):
             found.append(f"exploration.label_void: {void['error']}")
+        r2 = exp.get("replay_v2")
+        if isinstance(r2, Mapping) and r2.get("error"):
+            found.append(f"exploration.replay_v2: {r2['error']}")
     snaps = out.get("feature_snapshots")
     if isinstance(snaps, Mapping) and snaps.get("error"):
         found.append(f"feature_snapshots: {snaps['error']}")
+    found += [f"{acc}.classifier: {str(row['classifier_error']).split(':', 1)[0]}" for acc, row in sorted(out.items())
+              if isinstance(row, Mapping) and row.get("classifier_error")]
     return found
+
+
+def cost_refresh_check(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
+    """ADR 0084 point 6: "any cell whose realised mean over a later 10-session-day window exceeds its charge forces
+    `.N+1` (`cost_of_record.refresh_due`)" (goldbot/ops/cost_refresh.py). Read-only: writes nothing under config/ or
+    state/; the result (cell names, counts, aggregate USD) lives in the job record only."""
+    from goldbot.ops import cost_refresh
+    costs = ctx.settings.costs
+    bars = costs.refresh_bars_path or ctx.settings.research.discovery.bars_path
+    return cost_refresh.run(ctx.accounts, ctx.state_dir, ctx.store, slot, bars_path=bars)
 
 
 def gold_symbols(accounts: Sequence[Any]) -> dict[str, str]:
@@ -2538,6 +2559,7 @@ def sr_v4_cost_inputs(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
 
 JOBS: dict[str, Callable[[JobContext, pd.Timestamp], dict[str, Any]]] = {
     "nightly_costs": nightly_costs,
+    "cost_refresh_check": cost_refresh_check,     # ADR 0084 point 6: refresh_due over 10 session days (read-only)
     "saturday_retrain": saturday_retrain,
     "model_watch": model_watch,
     "tournament": tournament,

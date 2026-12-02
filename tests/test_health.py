@@ -410,13 +410,23 @@ def test_alert_loop_freshness(tmp_path):
 
 
 # ------------------------------------------------------------------------------------------------ report + CLI
+# a cost_refresh_check night with nothing due (goldbot/ops/cost_refresh.py result shape)
+CLEAN_REFRESH = {"window": {"from_day": "2026-09-23", "to_day": "2026-10-06", "session_days": 10},
+                 "v3": {"version": "cor-2026-11-15.5", "due": [], "n_due": {}, "n_fills": {"icm": 900}},
+                 "v1": {"version": "cor-2026-10-31.2", "due": [], "round_trip_usd": {"icm": 0.17},
+                        "of_record_ci90_hi": {"icm": 0.188}, "n_fills": {"icm": 900}},
+                 "due": []}
+
+
 def healthy_state(tmp_path: Path) -> None:
     write(tmp_path / "supervisor.json", {"ts": ago(2), "halt": False, "reasons": []})
     engine(tmp_path, 60, entry_blocks=[])   # a current engine: it publishes its entry reasons (entry_status)
     write(tmp_path / "risk_icm-demo.json", {"last_reset": NOW.isoformat(), "stage": "normal"})
     sch = Scheduler(tmp_path / "scheduler.json", clock=lambda: NOW)
     for name in type(SETTINGS.scheduler).model_fields:
-        sch.add(name, Schedule(kind="daily", at="23:00"), lambda slot: None)
+        sch.add(name, Schedule(kind="daily", at="23:00"),
+                (lambda slot: CLEAN_REFRESH) if name == "cost_refresh_check" else (lambda slot: None))
+    sch.run_job("cost_refresh_check")      # costs:refresh_due reads its last result ("can't check" with none)
     write(tmp_path / "costs_icm-demo.json", {"built_utc": (NOW - pd.Timedelta(hours=14)).isoformat(),
                                              "swap_long_usd_per_lot": -48.0, "swap_short_usd_per_lot": 9.0})
     write(tmp_path / "news_feeds.json", {"a": {"ok": True, "ts": NOW.isoformat()}})

@@ -210,6 +210,78 @@ def check_cost_of_record(ctx: HealthContext) -> Check:
                         f"({', '.join(COST_OF_RECORD_PATHS)})")
 
 
+def _refresh_job(ctx: HealthContext) -> dict[str, Any]:
+    """The scheduler's record of job cost_refresh_check ({} when none), read as check_scheduler reads it."""
+    from goldbot.db.bookkeeping import scheduler_status
+    from goldbot.ops.cost_refresh import JOB
+    doc = scheduler_status(ctx.state_dir)
+    if doc is None:
+        f = ctx.state_dir / "scheduler.json"
+        try:
+            doc = _read_json(f) if f.exists() else None
+        except (ValueError, OSError):
+            doc = None
+    return dict(((doc or {}).get("jobs") or {}).get(JOB) or {})
+
+
+def _refresh_half(key: str, half: Any) -> tuple[list[str], str | None, str]:
+    """(due cells, can't-check reason, ok summary) of one half (v3 or v1) of the job's result."""
+    if not isinstance(half, dict):
+        return [], f"{key} result malformed", ""
+    version = half.get("version") or "?"
+    if half.get("skipped"):
+        return [], f"{key} {version}: {half['skipped']}", ""
+    due = half.get("due")
+    if not isinstance(due, list):
+        return [], f"{key} result malformed", ""
+    raw_n = half.get("n_fills")
+    n: dict[str, Any] = raw_n if isinstance(raw_n, dict) else {}
+    counts = ", ".join(f"{b} {v}" for b, v in sorted(n.items()))
+    if key == "v1":
+        rt, hi = half.get("round_trip_usd") or {}, half.get("of_record_ci90_hi") or {}
+        cells = [f"{c} (round trip {rt.get(c.split('/')[0], '?')} > {hi.get(c.split('/')[0], '?')})" for c in due]
+    else:
+        nd = half.get("n_due") or {}
+        cells = [f"{c} (n {nd[c]})" if c in nd else str(c) for c in due]
+    return ([f"{key} {version}: {', '.join(cells)}"] if cells else []), None, f"{key} {version} (fills {counts or 0})"
+
+
+@register_check("global", block=BLOCK_COSTS_PUBLISHED, pos=30)
+def check_cost_refresh_due(ctx: HealthContext) -> Check:
+    """ADR 0084 point 6 (quant MED-2 2026-12-02): "any cell whose realised mean over a later 10-session-day window
+    exceeds its charge forces `.N+1`". From job cost_refresh_check's last result (goldbot/ops/cost_refresh.py): WARN
+    naming the cells due ("icm/all/all"), or "can't check" when there is no run, the run failed or a half was skipped
+    (no research bars over the window, no aux.db); ok when nothing is due. Never FAIL: no entry depends on it."""
+    name = "costs:refresh_due"
+    job = _refresh_job(ctx)
+    if job.get("last_ok") is False:
+        return Check(name=name, status="warn", reason="can't check: the last cost_refresh_check run failed (see "
+                                                      "job:cost_refresh_check)")
+    result = job.get("last_result")
+    if not isinstance(result, dict):
+        return Check(name=name, status="warn", reason="can't check: cost_refresh_check has not run yet")
+    raw_win = result.get("window")
+    win: dict[str, Any] = raw_win if isinstance(raw_win, dict) else {}
+    span = f"{win.get('from_day', '?')}..{win.get('to_day', '?')}"
+    due: list[str] = []
+    cant: list[str] = []
+    fine: list[str] = []
+    for key in ("v3", "v1"):
+        d, c, f = _refresh_half(key, result.get(key))
+        due += d
+        cant += [c] if c else []
+        fine += [f] if f else []
+    parts = []
+    if due:
+        parts.append(f"cost of record refresh due over {span} (realised above the charge): {'; '.join(due)}; "
+                     + COST_OF_RECORD_REMEDY)
+    if cant:
+        parts.append("can't check " + "; ".join(cant))
+    if parts:
+        return Check(name=name, status="warn", reason=" | ".join(parts)[:600])
+    return Check(name=name, status="ok", reason=f"no cell due over {span}: {', '.join(fine)}")
+
+
 # data root -> (dq_events' part files when read, the window start read from, its rows): the same part-file cache as
 # the decisions journal's (`_cached_window`); a fresh DuckDB read of dq_events cost ~0.4 s a pass (2026-11-10, round 3)
 _DQ: WindowCache = {}

@@ -1,0 +1,5 @@
+id: R204
+requirement: 'ADR 0084 point 6 wired (quant MED-2, 2026-12-02): a cell whose realised mean over a later 10-session-day window exceeds its charge forces .N+1 (cost_of_record.refresh_due), checked nightly against the v3 table in force, plus each broker''s pooled v1 round trip against v1''s round_trip_ci90[1]; read-only, result in the job record only (cell names, counts, aggregate USD); health costs:refresh_due WARN-only naming the cells due, ok when none, can''t check when no run; nightly_costs also lists exploration.replay_v2.error and per-account classifier_error in its top-level errors'
+status: implemented
+code: goldbot/ops/cost_refresh.py; goldbot/ops/jobs.py (cost_refresh_check, JOBS, nightly_errors); goldbot/ops/run_job.py (ALLOWED); goldbot/ops/checks/feeds.py (check_cost_refresh_due); goldbot/ops/health.py; goldbot/config.py (costs.refresh_bars_path, scheduler.cost_refresh_check); config/settings.yaml
+test: tests/test_cost_refresh_check.py; tests/test_loop_health.py; tests/test_health_registry.py (golden)
