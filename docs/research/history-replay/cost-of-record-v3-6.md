@@ -12,13 +12,21 @@ The table is a new file, `config/cost_of_record_cor-2026-11-15.6.yaml`. These ar
 
 **F8: nothing is re-pinned.** A re-screen under `.6` is a new registry trial, counted in K.
 
+**Pin rule (ADR 0084, amendment 2026-12-02 (b)):** Pin rule: from the merge of `cor-2026-11-15.6`, a new v3
+pre-registration pins the latest published v3 version. `.5` is priced only for registrations made before that merge.
+A review refuses a new registration that pins a superseded v3 version. Until the version-addressable loader lands
+(backlog: v3-pin-latest), `arms.load_costs` still finds `.5` by default; the loader must land before the first `.6`
+screen is registered.
+
 Build:
 - It ran on the brain as the service user under `ProtectSystem=strict`, with `aux.db` opened `mode=ro`.
 - main's builder (`origin/main` 43729913) was sent over stdin with its sha256 checked; output went to stdout.
 - The scripts are derived from the hash-checked `s3_v3.sh` and `s4_refresh.sh`. The changes are the window (from-day
   11-09, so it starts 11-08T22:00), the version, and main's module sent over stdin.
-- The research bars are the restored Dukascopy 1m file. It runs to 2026-12-01 23:59, with no gaps beyond the daily
-  break, weekends and the Thanksgiving close.
+- The research bars are the restored Dukascopy 1m file, with no gaps beyond the daily break, weekends and the
+  Thanksgiving close.
+  - **The `.6` build read bars to 2026-11-30T21:58 UTC** (`bars_last`): the window plus the builder's 3-day pad.
+  - The refresh_due read went further, to the file's end at 2026-12-01 23:59.
 - A second in-memory build has the same sha256 as the committed file. The window is outside the holdout.
 
 ## Headline: `.5` vs `.6` (USD per oz, charged = max(commission, upper bounds); sparse cells charge at least their pooled cell)
@@ -45,14 +53,17 @@ Every cell is in the file with its n, days, unmatched count, both intervals and 
 
 Reading:
 - **`.6` charges about twice `.5` on ICM's pooled cell (0.593 vs 0.281).**
-  - The means are similar to `.5`'s order of magnitude (0.37 vs 0.21). The charge rises because the intervals are
-    wider: about a fifth of the fills, and fewer days. The interval is day-clustered, so fewer days widen it directly.
-  - The fills whose broker exit disagreed with the research barrier are dear: ICM target 22 unmatched, time 14. The
-    v3 rule always charges an adverse disagreement.
-  - The matched-only means stay low: ICM all/all 0.153 and target 0.242.
+  - The matched cost is unchanged (0.159 → 0.153).
+  - The mean rises from 0.214 to 0.373 because barrier disagreements rose from 5.1% to 6.9% of fills. This is
+    `n_unmatched`, which counts disagreements in either direction; v3 always charges the adverse ones.
+  - The interval is wider despite more days (14 against 10). There are far fewer fills per day (49 against 358), and
+    day sizes are uneven (8–114).
 - **The Vantage target cells rest on one or two disagreeing fills** (london target: 13 fills, 1 unmatched). They are
   sparse, so they also lift the pooled target cell to 4.948.
-- I would not let a screen read the Vantage target cells as a cost estimate without quant's view.
+- **The Vantage target cells (and the Vantage pooled target cell) are screening penalties, not cost estimates.**
+  - No report, dashboard or finance read quotes them as Vantage's cost.
+  - A screen whose verdict changes on a Vantage target charge reports `cost-indeterminate (Vantage target sparse)`.
+  - Vantage exploration stopped after 11-20, so these cells will not refresh without new Vantage target-exit fills.
 - Exploration volume fell from about 3,600 ICM fills over 10 days (`.5`) to 685 over 14 days.
 
 ## refresh_due: latest 10 whole session days the bars cover (2026-11-18 .. 2026-12-01)
@@ -66,8 +77,10 @@ least 30 fills over 5 days (quant C1 amendment); thinner cells are covered by th
   - Any due cell forces a new version, so this is the trigger evidence for `.6`.
   - Thin, so not judged: every Vantage cell (3 days), and the thin ICM cells (asia stop / target / time, london
     time, newyork time).
-- **Against `.6`: due = none.** The largest realised means sit under the `.6` charges: ICM all/all 0.326 vs 0.593,
-  ICM all/target 0.875 vs 1.338, ICM all/time 0.512 vs 1.327.
+- **Against `.6`: not tested.**
+  - 11-18..11-27 is inside `.6`'s own window, and the 2 later session days are under the 5-day minimum.
+  - The first valid check is the nightly `cost_refresh_check` on a 10-session-day window starting 2026-11-29T22:00
+    (about 2026-12-11).
 
 ## Consistency with the v1 rules now on main (reported, not forced into v3)
 
@@ -91,8 +104,9 @@ least 30 fills over 5 days (quant C1 amendment); thinner cells are covered by th
   replay ends at the stamped minute.
 - Without them: Vantage newyork/time 0.981 -> 1.041, all/time 0.718 -> 0.752, all/all 0.811 -> 0.829. They rise
   because the six include two large favourable costs. ICM is unchanged.
-- **Quant to rule:** whether v3 adopts option (b) (a definition change, so `.7`), or keeps replaying to the ledger
-  exit time and accepts these six.
+- **Quant ruled:** option (b) is adopted at `.7`, not `.6`. `.6` keeps replaying to the ledger exit time.
+- The v3 sparse and missing-cell rule (the pooled floor) is kept.
+- The `.7` pre-registration is recorded in ADR 0084, amendment 2026-12-02 (b).
 
 ## Thanksgiving caveat
 

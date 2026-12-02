@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pandas as pd
 import pytest
 import yaml
 
@@ -93,3 +94,39 @@ def test_the_new_table_carries_no_account_or_host() -> None:
     text = NEW.read_text().lower()
     for word in ("icm-demo", "icm-probe", "vantage-demo", "login", "account_id", "client_order_id", "cid"):
         assert word not in text
+
+
+def test_the_new_window_starts_after_the_previous_versions_window_ended() -> None:
+    prev = yaml.safe_load((ROOT / "config" / "cost_of_record_v3.yaml").read_text())
+    assert pd.Timestamp(_table()["window_utc"][0]) >= pd.Timestamp(prev["window_utc"][1])
+
+
+NOTE = ROOT / "docs" / "research" / "history-replay" / "cost-of-record-v3-6.md"
+ADR = ROOT / "docs" / "decisions" / "0084-cost-of-record-v3.md"
+PIN_RULE = ("Pin rule: from the merge of `cor-2026-11-15.6`, a new v3 pre-registration pins the latest published v3 "
+            "version. `.5` is priced only for registrations made before that merge. A review refuses a new registration "
+            "that pins a superseded v3 version.")
+
+
+def _flat(path: Path) -> str:
+    return " ".join(path.read_text().split())
+
+
+def test_the_note_never_claims_a_refresh_check_of_6_inside_its_own_window() -> None:
+    """Quant F1 on 6b335f88: 11-18..11-27 is inside `.6`'s window; the first valid check is the nightly job's."""
+    text = _flat(NOTE)
+    assert "Against `.6`: not tested." in text and "2026-11-29T22:00" in text
+    assert "Against `.6`: due = none" not in text
+    assert "fewer clustered days" not in text
+
+
+def test_the_pin_rule_and_the_7_preregistration_are_recorded_in_the_note_and_the_adr() -> None:
+    adr = _flat(ADR)
+    assert "Amendment 2026-12-02 (b)" in adr and PIN_RULE in adr and PIN_RULE in _flat(NOTE)
+    for words in ("20 session days", "option (b)", "pooled floor"):
+        assert words in adr
+    assert "Vantage target sparse" in _flat(NOTE)
+
+
+def test_the_note_states_the_bars_the_build_actually_read() -> None:
+    assert "2026-11-30T21:58" in _flat(NOTE)
