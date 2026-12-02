@@ -1,4 +1,4 @@
-"""The always-on weekly Dukascopy pull (scripts/dukascopy_pull.py, ADR dukascopy-pull-on-the-brain): it rebuilds the
+"""The always-on weekly Dukascopy pull (scripts/dukascopy_pull.py, ADR 0118): it rebuilds the
 current year next to the brain's inbox with the existing builder (scripts/dukascopy_year.py) and delivers the file into
 <data_root>/_inbox/bars with a sha256 manifest, never shrinking what the inbox holds."""
 import datetime as dt
@@ -109,3 +109,35 @@ def test_run_year_keeps_the_inbox_when_the_build_fails(tmp_path, monkeypatch):
     res = dp.run_year(2026, data_root=tmp_path, scripts_dir=tmp_path, pause=1.0,
                       now=pd.Timestamp("2026-12-05 04:30", tz="UTC"))
     assert res.action == "build_failed" and _sha(inbox / NAME) == before
+
+
+def test_run_year_mirrors_the_delivery_into_the_research_bars_path(tmp_path, monkeypatch):
+    """The brain's research.discovery.bars_path (/opt/goldbot/data/_raw/bars) was the data-v1 download folder, frozen
+    at 2026-10-18 since the inbox took over: the pull keeps it in step with the inbox (same guard, own manifest)."""
+    mirror = tmp_path / "_raw" / "bars"
+    _write(mirror / NAME, _bars("2026-10-01 00:00", 100))
+
+    def build(cmd):
+        _write(Path(cmd[cmd.index("--out") + 1]), _bars("2026-10-01 00:00", 300))
+        return 0
+
+    monkeypatch.setattr(dp, "_build", build)
+    monkeypatch.setattr(dp, "_coverage", lambda *a: 0)
+    res = dp.run_year(2026, data_root=tmp_path, scripts_dir=tmp_path, pause=1.0,
+                      now=pd.Timestamp("2026-12-05 04:30", tz="UTC"), mirrors=[mirror])
+    assert res.action == "delivered"
+    assert _sha(mirror / NAME) == _sha(tmp_path / "_inbox" / "bars" / NAME)
+    assert (mirror / dp.MANIFEST).exists() and (mirror / f"{NAME}.sha256").exists()
+    assert res.mirrored == [str(mirror)]
+
+
+def test_a_mirror_is_brought_up_to_date_even_when_the_inbox_was_already(tmp_path, monkeypatch):
+    inbox, mirror = tmp_path / "_inbox" / "bars", tmp_path / "_raw" / "bars"
+    built = _bars("2026-10-01 00:00", 300)
+    _write(inbox / NAME, built)
+    _write(mirror / NAME, _bars("2026-10-01 00:00", 100))
+    monkeypatch.setattr(dp, "_build", lambda cmd: (_write(Path(cmd[cmd.index("--out") + 1]), built), 0)[1])
+    monkeypatch.setattr(dp, "_coverage", lambda *a: 0)
+    res = dp.run_year(2026, data_root=tmp_path, scripts_dir=tmp_path, pause=1.0,
+                      now=pd.Timestamp("2026-12-05 04:30", tz="UTC"), mirrors=[mirror])
+    assert res.action == "unchanged" and _sha(mirror / NAME) == _sha(inbox / NAME)

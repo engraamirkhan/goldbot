@@ -16,6 +16,9 @@
 # the inbox instead of data-v1 at the next Saturday retrain. The push only writes files (`.<name>.part`, then an atomic
 # rename, sha256 checked on both sides): no service is stopped, restarted or written to. Idempotent: unchanged files are
 # skipped. Needs ssh to goldbot-brain (~/.ssh/goldbot.conf) with sudo, like scripts/release.sh.
+#
+# Since 2026-12-02 (ADR 0118) the brain pulls the current year itself every Saturday (scripts/dukascopy_pull.py,
+# goldbot-dukascopy-pull.timer); `weekly` here is a manual fallback only. The Mac never runs it on a schedule.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 RAW="$ROOT/raw"
