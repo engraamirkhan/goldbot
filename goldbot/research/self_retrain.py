@@ -145,7 +145,7 @@ RUN_MAX_AGE = pd.Timedelta(days=8)
 # rollback still reads the row (as an ok row with 0 labels, which the older health WARNs on).
 SKIP_NO_LABELS = "no labels"
 
-Status =Literal["active", "shadow", "demoted", "superseded"]
+Status = Literal["active", "shadow", "demoted", "superseded"]
 
 # the nine decision timeframes every run reports a cell for (label unlock 2026-11-25), whether or not a row exists
 CELL_TFS: tuple[str, ...] = ("1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d", "1w")
@@ -358,6 +358,35 @@ def _snapshot_tried(db: Database, ids: Collection[str]) -> set[str]:
     return out
 
 
+class LabelsMissing(RuntimeError):
+    """A broker with horizon-complete gold candidates and 0 r2 labels (the replay labeller stalled?): a failed read
+    under F4, never a skip (prereg section 3 note 2026-12-02)."""
+
+
+def unlabelled_complete(db: Database, *, broker: str, cutoff: pd.Timestamp,
+                        holdout: tuple[pd.Timestamp, pd.Timestamp] | None, held_out: Collection[str] = (),
+                        instruments: Mapping[str, str] | None = None, labelled: Collection[str] = ()) -> int:
+    """The broker's gold candidates (same scope as `load_rows`: not quarantined, not void as posterior evidence, not
+    held out) whose full horizon ended by `cutoff` (`horizon_end`) and that carry no r2 label resolved by then, the r2
+    voids excluded. Prereg section 3 note 2026-12-02: "A run broker whose read finds no gold candidate with a full
+    horizon by the cutoff (r2 voids excluded) is a skip ... A broker with at least one such candidate and 0 r2 labels
+    is a failed read under F4." A candidate inside the sealed holdout window is never counted; no label is read."""
+    cands = read_obs(db, broker=broker, evidence="posterior", held_out=held_out, instrument=GOLD,
+                     instruments=instruments, replay_version=REPLAY_V2)
+    if not len(cands):
+        return 0
+    done = np.asarray(horizon_end(cands) <= cutoff, dtype=bool)
+    if holdout is not None:
+        dec = pd.DatetimeIndex(pd.to_datetime(cands["decision_utc"], utc=True))
+        done &= ~np.asarray((dec >= holdout[0]) & (dec < holdout[1]), dtype=bool)
+    with db.connection() as conn:
+        void = {str(c) for (c,) in conn.execute(
+            "SELECT v.candidate_id FROM exploration_label_void v JOIN exploration_obs o ON o.candidate_id = "
+            "v.candidate_id WHERE v.replay_version = ? AND o.broker = ?", (REPLAY_V2, broker))}
+    known = set(labelled) | void
+    return int((done & ~cands["candidate_id"].astype(str).isin(known).to_numpy()).sum())
+
+
 def load_rows(db: Database, *, broker: str, cutoff: pd.Timestamp, holdout: tuple[pd.Timestamp, pd.Timestamp] | None,
               held_out: Collection[str] = (), instruments: Mapping[str, str] | None = None,
               nominal_ok: Collection[str] = (), capped: Collection[tuple[str, str]] = (), spec: Spec = SR_V2,
@@ -375,6 +404,8 @@ def load_rows(db: Database, *, broker: str, cutoff: pd.Timestamp, holdout: tuple
     if holdout is not None and len(obs) and ((dec >= holdout[0]) & (dec < holdout[1])).any():
         raise ValueError("self-retrain: a candidate decided inside the sealed holdout window: refused")
     n_labels = len(obs)
+    n_unlabelled = unlabelled_complete(db, broker=broker, cutoff=cutoff, holdout=holdout, held_out=held_out,
+                                       instruments=instruments, labelled=set(obs["candidate_id"].astype(str)))
     tf_all = _tf_counts(obs["tf"].astype(str)) if len(obs) else {}
     cap = {(str(a), str(d)) for a, d in capped}
     if cap and len(obs):
@@ -426,7 +457,9 @@ def load_rows(db: Database, *, broker: str, cutoff: pd.Timestamp, holdout: tuple
     strat_obs = ~obs["is_control"].astype(bool).to_numpy() if len(obs) else np.zeros(0, dtype=bool)
     strat_pre = ~miss["is_control"].astype(bool).to_numpy() & pre if len(miss) else np.zeros(0, dtype=bool)
     n_strat_used = int((~rows["is_control"].astype(bool)).sum()) if len(rows) else 0
-    counts: dict[str, Any] = {"labels": int(n_labels), "stop_inside_spread": inside, "capped_day": int(hit.sum()),
+    counts: dict[str, Any] = {"labels": int(n_labels), "unlabelled_complete": n_unlabelled,
+              "label_coverage": n_labels / (n_labels + n_unlabelled) if n_labels + n_unlabelled else None,
+              "stop_inside_spread": inside, "capped_day": int(hit.sum()),
               "open_horizon": int(np.asarray(open_h).sum()),
               "pre_nominal_from": n_pre, "admissible": int(len(obs) - n_pre), "snapshot_failed": n_failed,
               "strategy_admissible": int(strat_obs.sum() - strat_pre.sum()), "strategy_with_features": n_strat_used,
@@ -923,11 +956,16 @@ def compute_broker(db: Database, *, broker: str, cutoff: pd.Timestamp,
                    capped: Collection[tuple[str, str]] = (), spec: Spec = SR_V2,
                    rank3_beyond_24h: Collection[str] = (), count_only: Collection[str] = ()) -> dict[str, Any]:
     """One broker's reads (nothing written); `count_only`: its arms read with counts only (`count_only_arms`). A
-    broker with no labels is a skip, not a failure (SKIP_NO_LABELS): no arm is read, `skip` names the reason, and
-    `apply` demotes its active models as for any arm without rows (nothing serves that no run watches)."""
+    broker with no labels and no horizon-complete unlabelled candidate is a skip, not a failure (SKIP_NO_LABELS): no
+    arm is read, `skip` names the reason, and `apply` demotes its active models as for any arm without rows (nothing
+    serves that no run watches). With such candidates and 0 r2 labels it raises LabelsMissing: a failed read under F4
+    (prereg section 3 note 2026-12-02; quant F1 on df017896: a stalled labeller is never a quiet skip)."""
     rows, counts = load_rows(db, broker=broker, cutoff=cutoff, holdout=holdout, held_out=held_out,
                              instruments=instruments, nominal_ok=nominal_ok, capped=capped, spec=spec,
                              rank3_beyond_24h=rank3_beyond_24h)
+    if not counts["labels"] and counts["unlabelled_complete"]:
+        raise LabelsMissing(f"{broker}: {counts['unlabelled_complete']} horizon-complete candidates by "
+                            f"{cutoff:%Y-%m-%d %H:%M} UTC, 0 r2 labels (replay labeller stalled?)")
     active = active_models(db, broker)
     if not counts["labels"]:
         return {"broker": broker, "counts": counts, "arms": {}, "active": active, "skip": SKIP_NO_LABELS}

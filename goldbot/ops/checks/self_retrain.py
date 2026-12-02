@@ -10,9 +10,11 @@
                  decided before the spec's NOMINAL_FROM can never carry a point-in-time snapshot, prereg amendment
                  2026-11-25 section 6, so they are reported with the raw share in every reason, not counted as a
                  plumbing loss; ADR 0112), a broker had 0 labels in a run row that is not a skip (a broker with no
-                 labels is recorded as a SKIP, "no labels", since 2026-12-01: dark or no fills "is not a failure",
-                 so it is named in the reason and raises neither this nor the 0-served WARN; a run in which every
-                 broker skipped still WARNs on 0 labels), or a broker has 0 served models (per
+                 horizon-complete gold candidate by the cutoff is recorded as a SKIP, "no labels", prereg section 3
+                 note 2026-12-02: named in the reason, raising neither this nor the 0-served WARN; one with such
+                 candidates and 0 r2 labels is an error row, "run failed"; a run in which every broker skipped still
+                 WARNs on 0 labels; label coverage of the horizon-complete candidates is reported, never judged), or
+                 a broker has 0 served models (per
                  broker, ADR 0111 / quant C3 on #536: no filter that `shadow_scoring.gating_models` accepts on a
                  gate-eligible arm of a model_gate account, `shadow_scoring.gate_eligible_arms`; nothing it learnt
                  reaches a decision there; ACTIVE is the promotion, not what serves). WARN only, never FAIL: an
@@ -166,6 +168,9 @@ def label_use(runs: Sequence[Mapping[str, Any]]) -> str:
         parts.append(f"{u.broker}: trained on {u.used} of {u.base} admissible labels ({_pct(u.used, u.base)}){strat}; "
                      f"{raw}; {u.pre} decided before the spec's point-in-time floor (no write-stamped snapshot can "
                      f"exist for them)")
+        cov = _counts(r).get("label_coverage")        # quant review of df017896: reported only, no threshold
+        if cov is not None:
+            parts[-1] += f"; label coverage {100 * float(cov):.1f} % of its horizon-complete candidates"
     return "; ".join(parts)
 
 

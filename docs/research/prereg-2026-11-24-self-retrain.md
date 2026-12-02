@@ -281,6 +281,8 @@ Amendment 2026-11-30 (failure isolation, ADR 0116 decision 2): the run's brokers
 
 Amendment 2026-11-30 (before the first run with vantage in learning_brokers, before any vantage pair is judged; 0 K): when a run broker's read fails, every pre-named arm registered on that broker enters the run's Holm family at p = 1 (m may exceed MAX_JUDGED); its unread pairs book no K and its active models are demoted. Other brokers' pairs may activate. This replaces "no broker read of the run failed" for activation.
 
+Implementation note 2026-12-02 (before the 2026-12-06 run; label-blind; 0 K): A run broker whose read finds no gold candidate with a full horizon by the cutoff (r2 voids excluded) is a skip: none of its pairs is read or enters the Holm family, and its active models are demoted. A broker with at least one such candidate and 0 r2 labels is a failed read under F4.
+
 ## 4. Expectation (stated honestly)
 
 **Expected rows for the judged arms.** These come from the brain counts in section 2. They are not measured per

@@ -384,6 +384,14 @@ def test_a_broker_skipped_for_no_labels_raises_no_zero_label_or_zero_served_warn
     assert "vantage: 0 labels" in sr_check.extra_warnings([icm, dark_ok], max_late_h=6.0, now=NOW_SR)
 
 
+def test_label_use_reports_label_coverage_of_horizon_complete_candidates_without_a_threshold():
+    """Quant review of df017896 (optional): labels / (labels + horizon-complete unlabelled), reported only."""
+    run = _sr_run("icm", 900, 850, admissible=900, pre_nominal_from=0, unlabelled_complete=100) | {
+        "detail": json.dumps({"counts": {"admissible": 900, "pre_nominal_from": 0, "label_coverage": 0.9}})}
+    assert "label coverage 90.0 %" in sr_check.label_use([run])
+    assert sr_check.extra_warnings([run], max_late_h=6.0, now=NOW_SR) == []
+
+
 def test_the_health_check_reads_a_skipped_broker_row_as_ok(tmp_path):
     slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
     db = _aux(tmp_path)
