@@ -20,9 +20,10 @@
                     is due (a failure is reported and never stops the cost table; stale weights read as equal shares).
                     Then the candidates' point-in-time feature snapshots (research/feature_snapshots.py), bounded.
 * cost_refresh_check after each weekday nightly_costs (ADR 0084 point 6, quant MED-2 2026-12-02, ops/cost_refresh.py):
-                    `cost_of_record.refresh_due` over the trailing 10 session days against the v3 table in force,
-                    and each broker's pooled v1 round trip against v1's round_trip_ci90[1]. Read-only; cell names,
-                    counts and aggregate USD in the job record only (health costs:refresh_due, WARN-only).
+                    `cost_of_record.refresh_review` over the trailing 10 session days against the v3 table in force
+                    (cells of 30+ fills over 5+ days), and v1's broker x session cells against what a screen charges
+                    for them (`ArmCosts.charged_round_trip_usd`, trusted overshoot). Read-only; cell names, counts
+                    and aggregate USD in the job record only (health costs:refresh_due, WARN-only).
 * saturday_retrain  refresh bars from the data release (best effort), then per specialist: evaluate any challenger
                     that has a shadow record against the promotion gates (promote automatically when all pass),
                     and, only while research.specialist_retrain is on (retired 2026-11-13, ML review), retrain on the

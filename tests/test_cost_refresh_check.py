@@ -55,8 +55,8 @@ def _check(tmp: Path) -> Any:
 
 
 def _result(v3: dict[str, Any], v1: dict[str, Any] | None = None) -> dict[str, Any]:
-    v1 = v1 or {"version": "cor-2026-10-31.2", "due": [], "round_trip_usd": {"icm": 0.17},
-                "of_record_ci90_hi": {"icm": 0.188}, "n_fills": {"icm": 900}}
+    v1 = v1 or {"version": "cor-2026-10-31.2", "due": [], "round_trip_usd": {"icm/all": 0.17},
+                "charge_usd": {"icm/all": 0.23}, "n_fills": {"icm": 900}, "thin": []}
     return json.loads(json.dumps({"window": {"from_day": "2026-11-18", "to_day": "2026-12-01", "session_days": 10},
                                   "v3": v3, "v1": v1,
                                   "due": [f"{k} {c}" for k, h in (("v3", v3), ("v1", v1)) for c in h.get("due", [])]}))
@@ -95,18 +95,53 @@ def test_cheaper_trailing_fills_are_ok(tmp_path):
     assert "2026-11-18" in c.reason and "2026-12-01" in c.reason
 
 
-def test_a_v1_broker_whose_trailing_round_trip_exceeds_its_ci90_upper_bound_is_due(tmp_path):
-    v1 = {"version": "cor-2026-10-31.2", "cells": {"icm": {"all": {"round_trip_ci90": [0.164, 0.188]}},
-                                                   "vantage": {"all": {"round_trip_ci90": [0.158, 0.275]}}}}
-    trailing = {"cells": {"icm": {"all": {"round_trip_usd": 0.214, "n_fills": 812}},
-                          "vantage": {"all": {"round_trip_usd": 0.2, "n_fills": 40}}}}
-    got = CR.v1_check(v1, trailing)
-    assert got["due"] == ["icm/all"] and got["n_fills"] == {"icm": 812, "vantage": 40}
-    assert CR.v1_check(v1, {"cells": {"icm": {"all": {"round_trip_usd": 0.188, "n_fills": 812}}}})["due"] == []
+def _v1_costs() -> Any:
+    """The v1 table in force with the frozen round trip it is charged with (arm_costs.yaml), as screens read it."""
+    return CR.v1_costs(ROOT / "config" / "cost_of_record.yaml")
+
+
+def _cell(rt: float, n: int, *, over: float = 0.0, n_stops: int = 0) -> dict[str, Any]:
+    return {"round_trip_usd": rt, "n_fills": n, "overshoot_usd": over, "n_stop_exits": n_stops}
+
+
+def test_v1_icm_trailing_round_trip_between_ci90_hi_and_the_frozen_floor_is_not_due(tmp_path):
+    """quant C2 on dd029008: v1 is charged max(frozen 0.23, round_trip_ci90[1] 0.188) (charged_round_trip_usd), so a
+    trailing 0.20 is inside the charge; 0.25 is above it. The pooled cell needs 30 fills."""
+    costs = _v1_costs()
+    assert costs.charged_round_trip_usd("icm", "all") == pytest.approx(0.23)
+    inside = CR.v1_check(costs, {"cells": {"icm": {"all": _cell(0.20, 812)}}})
+    assert inside["due"] == [] and inside["charge_usd"]["icm/all"] == pytest.approx(0.23)
+    above = CR.v1_check(costs, {"cells": {"icm": {"all": _cell(0.25, 812)}}})
+    assert above["due"] == ["icm/all"] and above["n_fills"] == {"icm": 812}
+    thin = CR.v1_check(costs, {"cells": {"icm": {"all": _cell(0.90, 29)}}})
+    assert thin["due"] == [] and thin["thin"] == ["icm/all thin (29)"]
     v3 = CR.v3_check(_v3_table(), _icm())
-    _record(tmp_path, _result(v3, {**got, "cells": None}))
+    _record(tmp_path, _result(v3, above))
     c = _check(tmp_path)
-    assert c.status == "warn" and "v1 cor-2026-10-31.2" in c.reason and "icm/all" in c.reason, c.reason
+    assert c.status == "warn" and "v1 cor-2026-10-31.2" in c.reason and "icm/all (realised 0.25 > charge 0.23)" in \
+        c.reason, c.reason
+
+
+def test_v1_session_cells_and_the_trusted_overshoot_are_checked_against_their_own_charges():
+    """quant C6: each session cell with n >= 30 against charged_round_trip_usd(broker, session); the stop overshoot
+    against overshoot_of_record_usd where the table trusts it (never Vantage's, whose demo stops fill at the level)."""
+    costs = _v1_costs()
+    trailing = {"cells": {"icm": {"all": _cell(0.17, 900, over=0.20, n_stops=50),
+                                  "london": _cell(0.30, 40), "asia": _cell(0.90, 10)},
+                          "vantage": {"all": _cell(0.10, 200, over=5.0, n_stops=80)}}}
+    got = CR.v1_check(costs, trailing)
+    assert got["due"] == ["icm/all/overshoot", "icm/london"], got
+    assert "icm/asia thin (10)" in got["thin"]
+    assert got["charge_usd"]["icm/all/overshoot"] == pytest.approx(costs.overshoot_of_record_usd("icm", "all"))
+    assert costs.overshoot_of_record_usd("vantage", "all") is None and "vantage/all/overshoot" not in got["charge_usd"]
+
+
+def test_a_result_older_than_four_days_is_cant_check(tmp_path):
+    _record(tmp_path, _result(CR.v3_check(_v3_table(), _icm())))
+    fresh = health.check_cost_refresh_due(make_ctx(tmp_path, now=SLOT + pd.Timedelta(days=3)))
+    assert fresh.status == "ok", fresh
+    stale = health.check_cost_refresh_due(make_ctx(tmp_path, now=SLOT + pd.Timedelta(days=5)))
+    assert stale.status == "warn" and "can't check: last run 2026-12-02" in stale.reason, stale.reason
 
 
 @pytest.mark.parametrize("state", ["no_run", "job_failed", "garbage", "due", "skipped"])
@@ -132,10 +167,11 @@ def _tree(root: Path) -> dict[str, str]:
             for p in sorted(root.rglob("*")) if p.is_file()}
 
 
-def _seed(tmp: Path, sent: pd.Timestamp) -> None:
+def _seed(tmp: Path, *sent: pd.Timestamp) -> None:
     db = Database.open(tmp, "aux")
     with db.write() as conn:
-        LEDGER.upsert(conn, _fill("k1", sent, exit_px=BASE - 3.05, reason="stop", acct="acct-icm"))
+        for i, at in enumerate(sent):
+            LEDGER.upsert(conn, _fill(f"k{i + 1}", at, exit_px=BASE - 3.05, reason="stop", acct="acct-icm"))
 
 
 def test_the_job_replays_the_window_and_writes_nothing_under_config(tmp_path, monkeypatch):
@@ -144,7 +180,7 @@ def test_the_job_replays_the_window_and_writes_nothing_under_config(tmp_path, mo
     sent = pd.Timestamp("2026-11-25 09:00", tz="UTC")                 # London, inside the window
     _seed(state, sent)
     bars = tmp_path / "bars.parquet"
-    _bars(sent, 120, {5: (BASE, BASE + 0.5, BASE - 3.4, BASE - 3)}).to_parquet(bars)
+    _bars(sent, 7 * 24 * 60, {5: (BASE, BASE + 0.5, BASE - 3.4, BASE - 3)}).to_parquet(bars)    # past the window
     config_before = _tree(ROOT / "config")
     state_before = _tree(state)
     from goldbot.config import load_settings
@@ -165,20 +201,114 @@ def test_the_job_replays_the_window_and_writes_nothing_under_config(tmp_path, mo
     assert "acct-icm" not in text and "k1" not in text and str(int(BASE)) not in text
 
 
-def test_bars_that_end_before_the_windows_last_fill_skip_v3_with_the_reason(tmp_path):
+def test_v3_moves_back_to_the_latest_whole_days_the_bars_cover_and_reports_the_span(tmp_path):
+    """quant C8: bars ending before a fill of the default window closed move the v3 window back to the latest 10
+    whole session days whose fills all closed FTB_TAIL_MIN before the bars end; the span it used is reported."""
+    state = tmp_path / "state"
+    state.mkdir()
+    early, late = pd.Timestamp("2026-11-23 09:00", tz="UTC"), pd.Timestamp("2026-11-25 09:00", tz="UTC")
+    _seed(state, early, late)
+    bars = tmp_path / "bars.parquet"
+    _bars(early - pd.Timedelta(hours=1), 47 * 60).to_parquet(bars)    # to 2026-11-25 07:00, before `late` was sent
+    out = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"), SLOT,
+                 bars_path=str(bars))
+    assert out["v3"]["window"] == {"from_day": "2026-11-11", "to_day": "2026-11-24"}, out["v3"]
+    assert out["v3"]["n_fills"] == {"icm": 1}
+    assert out["v1"]["window"] == {"from_day": "2026-11-18", "to_day": "2026-12-01"} and out["v1"]["n_fills"] == \
+        {"icm": 2}
+    gone = tmp_path / "old.parquet"
+    _bars(pd.Timestamp("2026-11-09 09:00", tz="UTC"), 60).to_parquet(gone)     # no whole window within reach
+    old = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"), SLOT,
+                 bars_path=str(gone))
+    assert "research 1m bars end" in old["v3"]["skipped"] and "due" not in old["v3"]
+    none = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"), SLOT,
+                  bars_path=None)
+    assert "no research 1m bars configured" in none["v3"]["skipped"]
+
+
+def test_a_window_overlapping_the_tables_measurement_window_is_skipped(tmp_path):
+    """quant C5 (ADR 0084 point 6: "a later window"): the v3 table measured to 2026-11-06, v1 to 2026-10-30; a
+    Saturday 2026-11-14 slot's window starts 2026-11-02, inside v3's and after v1's."""
+    state = tmp_path / "state"
+    state.mkdir()
+    _seed(state, pd.Timestamp("2026-11-04 09:00", tz="UTC"))
+    out = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"),
+                 pd.Timestamp("2026-11-14 00:05", tz="UTC"), bars_path=None)
+    assert out["v3"]["skipped"] == "window overlaps the table's measurement window (ADR 0084 point 6: a later window)"
+    assert "skipped" not in out["v1"] and out["v1"]["n_fills"] == {"icm": 1}
+
+
+def test_a_key_error_in_the_v3_check_propagates_out_of_run(tmp_path, monkeypatch):
+    """quant C4: only the expected I/O and data errors are a `skipped`; a programming error fails the job."""
     state = tmp_path / "state"
     state.mkdir()
     sent = pd.Timestamp("2026-11-25 09:00", tz="UTC")
     _seed(state, sent)
     bars = tmp_path / "bars.parquet"
-    _bars(sent - pd.Timedelta(hours=2), 60).to_parquet(bars)        # end an hour before the fill was sent
+    _bars(sent, 7 * 24 * 60).to_parquet(bars)
+
+    def boom(*a: Any, **k: Any) -> Any:
+        raise KeyError("cells")
+    monkeypatch.setattr(CR, "v3_check", boom)
+    with pytest.raises(KeyError):
+        CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"), SLOT,
+               bars_path=str(bars))
+
+
+def test_v1_trailing_exit_slip_includes_stop_legs_like_the_table_it_checks(tmp_path, monkeypatch):
+    """quant C3: cor-2026-10-31.2 put stop legs in the exit slip; the trailing read asks read_frames for them
+    explicitly (stop_legs=True), so a later change of read_frames' default cannot shift this check unseen."""
+    import sqlite3
+    state = tmp_path / "state"
+    state.mkdir()
+    sent = pd.Timestamp("2026-11-25 09:00", tz="UTC")
+    _seed(state, sent)
+    legs = pd.DataFrame({"ts_utc": [sent + pd.Timedelta(minutes=2)] * 2, "client_order_id": ["k1", "k1"],
+                         "agent_id": ["explore:S0"] * 2, "side": [1, 1], "requested": [2397.0, 2403.0],
+                         "filled": [2396.9, 2403.0], "kind": ["stop", "target"]})
+    conn = sqlite3.connect(f"file:{state / 'aux.db'}?mode=ro", uri=True)
+    try:
+        lo, hi = CR.window(SLOT)[2:]
+        hosts = {"acct-icm": "icm"}
+        assert len(C.read_frames(conn, {"acct-icm": legs}, hosts, lo, hi).legs) == 1          # default: stop leg kept
+        assert len(C.read_frames(conn, {"acct-icm": legs}, hosts, lo, hi, stop_legs=False).legs) == 0
+    finally:
+        conn.close()
+    seen: list[Any] = []
+    real = C.read_frames
+
+    def spy(*a: Any, **k: Any) -> Any:
+        seen.append(k.get("stop_legs"))
+        return real(*a, **k)
+    monkeypatch.setattr(C, "read_frames", spy)
+    out = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"), SLOT,
+                 bars_path=None)
+    assert seen == [True]
+    assert out["v1"]["definitions"] == "read_frames as at cor-2026-10-31.2 (stop legs in exit slip)"
+
+
+def test_a_fill_at_lo_is_in_the_window_and_fills_at_lo_less_1ns_and_at_hi_are_not(tmp_path):
+    """quant C9: the window is [lo, hi) on the send time, for both halves."""
+    state = tmp_path / "state"
+    state.mkdir()
+    lo, hi = CR.window(SLOT)[2:]
+    db = Database.open(state, "aux")
+    with db.write() as conn:
+        for cid, at in (("before", lo - pd.Timedelta(1, "ns")), ("first", lo), ("after", hi)):
+            LEDGER.upsert(conn, _fill(cid, at, exit_px=BASE - 3.05, reason="stop", acct="acct-icm"))
+    bars = tmp_path / "bars.parquet"
+    _bars(lo - pd.Timedelta(hours=1), int((hi - lo).total_seconds() // 60) + 240).to_parquet(bars)
     out = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"), SLOT,
                  bars_path=str(bars))
-    assert "research 1m bars end" in out["v3"]["skipped"] and "due" not in out["v3"]
-    none = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"), SLOT,
-                  bars_path=None)
-    assert "no research 1m bars configured" in none["v3"]["skipped"]
-    assert none["v1"]["n_fills"] == {"icm": 1}                     # v1 needs no bars
+    assert out["v1"]["n_fills"] == {"icm": 1}, out["v1"]
+    assert out["v3"]["n_fills"] == {"icm": 1}, out["v3"]
+
+
+def test_the_window_skips_cme_full_closures():
+    """quant C9: Christmas 2026 (a CME metals full closure) is no session day; early halts still count."""
+    first, last, _, _ = CR.window(pd.Timestamp("2026-12-29 00:05", tz="UTC"))
+    assert (first, last) == ("2026-12-14", "2026-12-28")
+    assert CR.window(pd.Timestamp("2026-12-26 00:05", tz="UTC"))[1] == "2026-12-24"
 
 
 def test_no_aux_db_skips_both_halves(tmp_path):

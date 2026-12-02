@@ -413,8 +413,8 @@ def test_alert_loop_freshness(tmp_path):
 # a cost_refresh_check night with nothing due (goldbot/ops/cost_refresh.py result shape)
 CLEAN_REFRESH = {"window": {"from_day": "2026-09-23", "to_day": "2026-10-06", "session_days": 10},
                  "v3": {"version": "cor-2026-11-15.5", "due": [], "n_due": {}, "n_fills": {"icm": 900}},
-                 "v1": {"version": "cor-2026-10-31.2", "due": [], "round_trip_usd": {"icm": 0.17},
-                        "of_record_ci90_hi": {"icm": 0.188}, "n_fills": {"icm": 900}},
+                 "v1": {"version": "cor-2026-10-31.2", "due": [], "thin": [], "round_trip_usd": {"icm/all": 0.17},
+                        "overshoot_usd": {}, "charge_usd": {"icm/all": 0.23}, "n_fills": {"icm": 900}},
                  "due": []}
 
 

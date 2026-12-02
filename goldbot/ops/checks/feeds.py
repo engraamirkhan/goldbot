@@ -237,21 +237,32 @@ def _refresh_half(key: str, half: Any) -> tuple[list[str], str | None, str]:
     raw_n = half.get("n_fills")
     n: dict[str, Any] = raw_n if isinstance(raw_n, dict) else {}
     counts = ", ".join(f"{b} {v}" for b, v in sorted(n.items()))
-    if key == "v1":
-        rt, hi = half.get("round_trip_usd") or {}, half.get("of_record_ci90_hi") or {}
-        cells = [f"{c} (round trip {rt.get(c.split('/')[0], '?')} > {hi.get(c.split('/')[0], '?')})" for c in due]
+    raw_w = half.get("window")
+    span = f" {raw_w.get('from_day', '?')}..{raw_w.get('to_day', '?')}" if isinstance(raw_w, dict) else ""
+    thin = half.get("thin") if isinstance(half.get("thin"), list) else []
+    if key == "v1":       # what a screen charges the cell (quant C2): charged_round_trip_usd / overshoot_of_record_usd
+        seen = {**(half.get("round_trip_usd") or {}), **(half.get("overshoot_usd") or {})}
+        charge = half.get("charge_usd") or {}
+        cells = [f"{c} (realised {seen.get(c, '?')} > charge {charge.get(c, '?')})" for c in due]
     else:
         nd = half.get("n_due") or {}
         cells = [f"{c} (n {nd[c]})" if c in nd else str(c) for c in due]
-    return ([f"{key} {version}: {', '.join(cells)}"] if cells else []), None, f"{key} {version} (fills {counts or 0})"
+    fine = f"{key} {version}{span} (fills {counts or 0}" + (f"; {len(thin)} thin cells" if thin else "") + ")"
+    return ([f"{key} {version}{span}: {', '.join(cells)}"] if cells else []), None, fine
+
+
+# quant C7 on dd029008: an older result is no read of the current window (the job runs Tue-Sat, so a long weekend
+# leaves at most 3 days and a bit)
+COST_REFRESH_STALE_DAYS = 4.0
 
 
 @register_check("global", block=BLOCK_COSTS_PUBLISHED, pos=30)
 def check_cost_refresh_due(ctx: HealthContext) -> Check:
     """ADR 0084 point 6 (quant MED-2 2026-12-02): "any cell whose realised mean over a later 10-session-day window
     exceeds its charge forces `.N+1`". From job cost_refresh_check's last result (goldbot/ops/cost_refresh.py): WARN
-    naming the cells due ("icm/all/all"), or "can't check" when there is no run, the run failed or a half was skipped
-    (no research bars over the window, no aux.db); ok when nothing is due. Never FAIL: no entry depends on it."""
+    naming the cells due ("icm/all/all"), or "can't check" when there is no run, the run failed, its slot is more than
+    COST_REFRESH_STALE_DAYS old or a half was skipped (no research bars over the window, no aux.db, a window that is
+    not later than the table's); ok when nothing is due. Never FAIL: no entry depends on it."""
     name = "costs:refresh_due"
     job = _refresh_job(ctx)
     if job.get("last_ok") is False:
@@ -260,6 +271,10 @@ def check_cost_refresh_due(ctx: HealthContext) -> Check:
     result = job.get("last_result")
     if not isinstance(result, dict):
         return Check(name=name, status="warn", reason="can't check: cost_refresh_check has not run yet")
+    slot = pd.Timestamp(job["last_slot"]) if job.get("last_slot") else None
+    if slot is not None and (ctx.now - slot).total_seconds() > COST_REFRESH_STALE_DAYS * 86400:
+        return Check(name=name, status="warn", reason=f"can't check: last run {slot:%Y-%m-%d} (over "
+                                                      f"{COST_REFRESH_STALE_DAYS:.0f} d ago; see job:cost_refresh_check)")
     raw_win = result.get("window")
     win: dict[str, Any] = raw_win if isinstance(raw_win, dict) else {}
     span = f"{win.get('from_day', '?')}..{win.get('to_day', '?')}"
