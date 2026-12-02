@@ -2250,7 +2250,8 @@ the goldbot user, run `load_into_store(Store('/opt/goldbot/data'), local_bar_fil
 `bars:dukascopy` WARN (newest store or `bars_path` bar older than 8 days): read the journal. `action: refused` means
 the build had fewer bars than the inbox, usually throttling. Start the unit again later. HTTP 429 lines that persist
 across runs mean Dukascopy throttles the brain's IP: the fallback is ADR 0048's paid bucket, an owner decision.
-`build_failed` with `not_ready` in a year's first days is normal.
+`build_failed` with `not_ready` in a year's first days is normal. A slow run (an hour or more for one month) with
+HTTP 503 lines is the datafeed throttling. It finishes inside the 3 h limit.
 
 Rollback: `sudo systemctl disable --now goldbot-dukascopy-pull.timer`. Delivered files stay. The previous file's sha256
 is in `MANIFEST.jsonl`, and the Mac's `raw/` keeps the 2026-11-07 copy.

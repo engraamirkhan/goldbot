@@ -20,13 +20,20 @@ Root cause, with evidence:
   10-18) once the inbox took over. Discovery and the cost-of-record refresh still read it.
 - No health line watched how fresh the research bars were, so the 26 days passed without anyone being told.
 
-A probe from the brain on 2026-12-02 got HTTP 200 from datafeed.dukascopy.com. The Mac got HTTP 429.
+A probe from the brain on 2026-12-02 got HTTP 200 from datafeed.dukascopy.com. The Mac got HTTP 429. Under load the
+datafeed slows the brain down rather than refusing it: answers took 32 s, one request hung 134 s, and bursts of HTTP 503
+came back. November took 32 minutes to fetch the first time and 92 minutes on the repair.
+
+The backfill also turned up a second, older loss. `missing_weekdays` retried only Monday to Friday, so a throttled
+Sunday open (the Asian session, 58 to 118 bars) was dropped for good. 2026 has 9 of 48 Sundays missing. 2010-2025 has
+0 to 2 a year, which are the holiday closures.
 
 ## Decision
 1. The weekly pull runs on the brain as `goldbot-dukascopy-pull.service`, started by `goldbot-dukascopy-pull.timer`
    (Saturday 04:20 UTC, Persistent). It runs `scripts/dukascopy_pull.py`, which reuses the existing builder
    (`scripts/dukascopy_year.py`: complete months kept, never shrinking a day, archive only, a 1 s pause before each
-   request, and a new HTTP 429/503 backoff that honours Retry-After). The pull writes into `_inbox/bars` and
+   request, a new HTTP 429/503 backoff that honours Retry-After, a 90 s per-request timeout, and retries of a missing
+   Sunday). The pull writes into `_inbox/bars` and
    `_raw/bars` with `.part`, a sha256 check and an atomic rename, plus a `.sha256` sidecar and a `MANIFEST.jsonl`
    line. It refuses a file that would shrink either copy. It touches no service and no store table.
 2. The Saturday 06:00 `saturday_retrain` stays the only loader. `load_into_store` now runs `check_bars` on the new
@@ -53,6 +60,11 @@ reaches the datafeed, and the pull costs a few minutes of one core a week.
 - Two copies of the current year exist on the brain (`_inbox/bars`, `_raw/bars`). Repointing
   `research.discovery.bars_path` to `_inbox/bars` in `settings.local.yaml` would leave one copy. That needs a
   scheduler restart, so it waits for the next deploy (RUNBOOK "Weekly Dukascopy pull").
+- The brain's inbox now holds the newest copy of the current year, and the inbox is not in restic (ADR 0048: the Mac's
+  `raw/` was the master copy). Until the SRE adds `_inbox/bars` to the backup, a lost brain disk costs the weeks
+  since the Mac's last copy. The fix is to refetch: idempotent, about an hour a month under throttling.
+- Follow-up repair: the 2026 Sundays lost before this change (04-19, 07-12, 10-11, 10-25; 04-05 is Easter and
+  07-05 may be a holiday) need `dukascopy_year.py 2026 --months 2026-04,2026-07,2026-10` once this is deployed.
 - Open risk: `load_into_store` appends with `keep="last"`. A day that `merge_never_shrink` replaces with a fuller
   download overwrites the stored values for that day. First-release values for such days survive only in the
   previous inbox file (recorded in the manifest by sha256). Tracked for a follow-up decision. It is not changed here
