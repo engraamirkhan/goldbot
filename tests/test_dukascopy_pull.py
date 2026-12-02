@@ -147,3 +147,15 @@ def test_build_command_passes_a_request_timeout_for_a_slow_datafeed(tmp_path):
     cmd = dp.build_command(Path("/s"), 2026, existing=tmp_path / NAME, out=tmp_path / "o", report=tmp_path / "r.md",
                            tmp=tmp_path / "t", pause=1.0, timeout=90.0)
     assert cmd[cmd.index("--timeout") + 1] == "90.0"
+
+
+def test_the_manifest_stamps_the_delivery_time_not_the_run_start(tmp_path, monkeypatch):
+    """A build runs for minutes to hours: delivered_utc is when the file landed (2026-12-02: the first backfill
+    line said 09:09, the start of a 33-minute run)."""
+    monkeypatch.setattr(dp, "_build", lambda cmd: (_write(Path(cmd[cmd.index("--out") + 1]),
+                                                          _bars("2026-10-01 00:00", 30)), 0)[1])
+    monkeypatch.setattr(dp, "_coverage", lambda *a: 0)
+    start = pd.Timestamp("2026-01-03 04:20", tz="UTC")       # a run start well before the delivery
+    dp.run_year(2026, data_root=tmp_path, scripts_dir=tmp_path, pause=1.0, now=start)
+    row = json.loads((tmp_path / "_inbox" / "bars" / dp.MANIFEST).read_text().splitlines()[-1])
+    assert pd.Timestamp(row["delivered_utc"]) > start + pd.Timedelta(days=1)

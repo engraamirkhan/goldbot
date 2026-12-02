@@ -181,12 +181,13 @@ def run_year(year: int, *, data_root: Path, scripts_dir: Path, pause: float, now
     cov = _coverage(scripts_dir, out, work / f"daycov-{year}.md")
     note = "" if cov == 0 else f"coverage exit {cov}: see {work / f'daycov-{year}.md'}"
     try:
-        res = deliver(out, inbox, name, now=now)
+        landed = pd.Timestamp.now(tz="UTC")     # the manifest stamps the delivery, not the run start
+        res = deliver(out, inbox, name, now=landed)
         mirrored = []
         for m in mirrors:
             # the same file, the same guard, its own manifest; a mirror that refuses is reported, the inbox stands
             try:
-                if deliver(out, Path(m), name, now=now).action == "delivered":
+                if deliver(out, Path(m), name, now=landed).action == "delivered":
                     mirrored.append(str(m))
             except Refused as exc:
                 note = (note + "; " if note else "") + f"mirror {m} refused: {exc}"
