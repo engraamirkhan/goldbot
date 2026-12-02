@@ -9,7 +9,12 @@
                  (11-20: 812 of 9,289; since 2026-11-29 of its ADMISSIBLE labels when the run recorded them: rows
                  decided before the spec's NOMINAL_FROM can never carry a point-in-time snapshot, prereg amendment
                  2026-11-25 section 6, so they are reported with the raw share in every reason, not counted as a
-                 plumbing loss; ADR 0112), a broker had 0 labels (vantage), or a broker has 0 served models (per
+                 plumbing loss; ADR 0112), a broker had 0 labels in a run row that is not a skip (a broker with no
+                 horizon-complete gold candidate by the cutoff is recorded as a SKIP, "no labels", prereg section 3
+                 note 2026-12-02: named in the reason, raising neither this nor the 0-served WARN; one with such
+                 candidates and 0 r2 labels is an error row, "run failed"; a run in which every broker skipped still
+                 WARNs on 0 labels; label coverage of the horizon-complete candidates is reported, never judged), or
+                 a broker has 0 served models (per
                  broker, ADR 0111 / quant C3 on #536: no filter that `shadow_scoring.gating_models` accepts on a
                  gate-eligible arm of a model_gate account, `shadow_scoring.gate_eligible_arms`; nothing it learnt
                  reaches a decision there; ACTIVE is the promotion, not what serves). WARN only, never FAIL: an
@@ -148,7 +153,11 @@ def label_use(runs: Sequence[Mapping[str, Any]]) -> str:
     """Each broker's label use for the reason: of its admissible labels, of its strategy rows, then of all labels with
     the rows the spec's point-in-time floor excludes (reported every run, never hidden; ADR 0112 decision 2)."""
     parts: list[str] = []
-    for u in (_broker_use(r) for r in runs):
+    for r in runs:
+        if r.get("status") == "skipped":          # brain 2026-11-29: no labels is a skip, not a 0 % label use
+            parts.append(f"{r['broker']}: skipped ({r.get('skip') or 'no labels'})")
+            continue
+        u = _broker_use(r)
         raw = f"{u.used} of {u.labels} labels ({_pct(u.used, u.labels)})"
         if not u.admissible:
             parts.append(f"{u.broker}: trained on {raw}")
@@ -159,6 +168,9 @@ def label_use(runs: Sequence[Mapping[str, Any]]) -> str:
         parts.append(f"{u.broker}: trained on {u.used} of {u.base} admissible labels ({_pct(u.used, u.base)}){strat}; "
                      f"{raw}; {u.pre} decided before the spec's point-in-time floor (no write-stamped snapshot can "
                      f"exist for them)")
+        cov = _counts(r).get("label_coverage")        # quant review of df017896: reported only, no threshold
+        if cov is not None:
+            parts[-1] += f"; label coverage {100 * float(cov):.1f} % of its horizon-complete candidates"
     return "; ".join(parts)
 
 
@@ -180,8 +192,9 @@ def extra_warnings(runs: Sequence[Mapping[str, Any]], *, max_late_h: float, now:
         elif u.base and u.used / u.base < MIN_LABEL_USE:
             out.append(f"{u.broker}: trained on {u.used} of {u.base} {kind} ({100 * u.used / u.base:.1f} % of "
                        f"{kind}, < {100 * MIN_LABEL_USE:.0f} %)")
-    out += [f"{r['broker']}: 0 labels" for r in runs if not int(r.get("n_labels") or 0)]
-    for r in runs:     # per broker (quant C3 / code review LOW on #536: one broker never masks another)
+    ran = [r for r in runs if r.get("status") != "skipped"]   # a skip (no labels) is no failure: health.reason names it
+    out += [f"{r['broker']}: 0 labels" for r in ran if not int(r.get("n_labels") or 0)]
+    for r in ran:      # per broker (quant C3 / code review LOW on #536: one broker never masks another)
         if "n_served" in r and r["n_served"] is None:
             out.append(f"{r['broker']}: served filters not counted (accounts or arm spec unreadable)")
         elif not int(r.get("n_served", r.get("n_active")) or 0):

@@ -586,13 +586,17 @@ def route_b(db: Database, ctx: Any, *, cutoff: pd.Timestamp = READ_CUTOFF) -> di
                                  "!= ?", (SPEC_B,)).fetchone()[0])
     expected = seen | {str(a.broker) for a in ctx.accounts}
     res: dict[str, Any] = {"cutoff": cutoff.isoformat(), "runs": {}, "missing": sorted(expected - set(runs)),
-                           "active": [], "reproduced": [], "active_other_spec": other, "passed": False}
+                           "active": [], "reproduced": [], "active_other_spec": other, "skipped": [], "passed": False}
     if not runs:
         return res | {"reason": f"no {SPEC_B} run with cutoff {cutoff.isoformat()} (missed run: MAINTENANCE)"}
     fails = []
     for broker, (run_id, _b, status, _slot, _run_ns, detail) in sorted(runs.items()):
         k_ok = bool((json.loads(detail or "{}") or {}).get("k_ok", False))
         res["runs"][broker] = {"run_id": run_id, "status": status, "k_ok": k_ok}
+        if status == "ok" and (skip := sr.skip_of({"detail": detail})) is not None:
+            # stored `ok` (prereg section 3 note 2026-12-02: no pair read), never counted silently as a clean read
+            res["runs"][broker]["skip"] = skip
+            res["skipped"].append(broker)
         if status != "ok":
             fails.append(f"{broker} run {status} (a failed broker read: fail closed)")
         elif not k_ok:
@@ -627,7 +631,9 @@ def route_b(db: Database, ctx: Any, *, cutoff: pd.Timestamp = READ_CUTOFF) -> di
                          == "active"]
     res["nominal_audit"] = inp["audit"]
     res["passed"] = bool(res["reproduced"])
-    return res | {"reason": "" if res["passed"] else "stored ACTIVE decision(s) did not reproduce"}
+    skipped = "; ".join(f"{b} skipped ({res['runs'][b]['skip']})" for b in res["skipped"])
+    return res | {"reason": "; ".join(x for x in ("" if res["passed"] else "stored ACTIVE decision(s) did not "
+                                                  "reproduce", skipped) if x)}
 
 
 # ---------------------------------------------------------------------------------------------- the read

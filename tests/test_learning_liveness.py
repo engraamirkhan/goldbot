@@ -373,6 +373,45 @@ def test_label_use_reports_strategy_rows_apart_from_controls():
     assert "strategy rows 274 of 300 admissible (91.3 %)" in sr_check.label_use([run])
 
 
+def test_a_broker_skipped_for_no_labels_raises_no_zero_label_or_zero_served_warning():
+    """Brain 2026-11-29: a broker with no labels (dark, no fills) is a skip, not a failure: no "0 labels" or "0 served
+    models" WARN for it, and the reason names the skip. Another broker's 0 labels still WARNs."""
+    icm = _sr_run("icm", 8000, 1800, admissible=2000, pre_nominal_from=6000)
+    van = _sr_run("vantage", 0, 0) | {"status": "skipped", "n_active": 0, "n_served": 0}
+    assert sr_check.extra_warnings([icm, van], max_late_h=6.0, now=NOW_SR) == []
+    assert "vantage: skipped (no labels)" in sr_check.label_use([icm, van])
+    dark_ok = _sr_run("vantage", 0, 0) | {"n_active": 0, "n_served": 0}     # an `ok` row with 0 labels still WARNs
+    assert "vantage: 0 labels" in sr_check.extra_warnings([icm, dark_ok], max_late_h=6.0, now=NOW_SR)
+
+
+def test_label_use_reports_label_coverage_of_horizon_complete_candidates_without_a_threshold():
+    """Quant review of df017896 (optional): labels / (labels + horizon-complete unlabelled), reported only."""
+    run = _sr_run("icm", 900, 850, admissible=900, pre_nominal_from=0, unlabelled_complete=100) | {
+        "detail": json.dumps({"counts": {"admissible": 900, "pre_nominal_from": 0, "label_coverage": 0.9}})}
+    assert "label coverage 90.0 %" in sr_check.label_use([run])
+    assert sr_check.extra_warnings([run], max_late_h=6.0, now=NOW_SR) == []
+
+
+def test_the_health_check_reads_a_skipped_broker_row_as_ok(tmp_path):
+    slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
+    db = _aux(tmp_path)
+    with db.write() as c:
+        for run_id, broker, n, detail in (("r1", "icm", 1000, "{}"),
+                                          ("r2", "vantage", 0, json.dumps({"skip": "no labels"}))):
+            c.execute("INSERT INTO self_retrain_runs (run_id, broker, spec_version, slot_ns, cutoff_ns, run_ns, "
+                      "status, n_labels, n_with_features, n_features, n_weights, n_arms, n_active, n_shadow, "
+                      "n_demoted, detail) VALUES (?, ?, 'sr-v2', ?, ?, ?, 'ok', ?, ?, 40, 41, 1, 1, 0, 0, ?)",
+                      (run_id, broker, _ns(slot), _ns(slot) - 10 * NS, _ns(slot + pd.Timedelta(minutes=20)), n,
+                       int(n * 0.9), detail))
+        c.execute("INSERT INTO self_retrain_models (model_version, run_id, broker, arm_id, spec_version, status, "
+                  "status_reason, gate_pass, cutoff_ns, activation_ns, n_train, n_features, n_weights, model, oos, "
+                  "recorded_ns, status_ns) VALUES ('m1', 'r1', 'icm', 'RBR15', 'sr-v4', 'shadow', 'gate', 1, ?, ?, "
+                  "132, 40, 41, '{}', '{}', ?, ?)", (_ns(slot) - 10 * NS, _ns(slot) + 10 * NS, _ns(slot), _ns(slot)))
+    chk = health.check_self_retrain(make_ctx(tmp_path, now=slot + pd.Timedelta(hours=2), settings=_today_settings()))
+    assert chk is not None and chk.status == "ok", chk
+    assert "failed" not in chk.reason and "vantage skipped (no labels)" in chk.reason
+
+
 def test_the_warn_reason_also_carries_the_raw_share_and_the_pre_floor_count(tmp_path):
     """Quant C3 on #533 (ADR 0112 decision 2): every reason prints the raw share and the pre-floor count, WARN too."""
     _seed_today(tmp_path)

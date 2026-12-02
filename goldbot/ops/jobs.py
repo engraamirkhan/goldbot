@@ -2301,7 +2301,12 @@ def self_retrain(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     off?)" and the run WARNs, as it does when no broker is left ("learning must never be silently off").
     F4 (prereg section 3 amendment 2026-11-30): "when a run broker's read fails, every pre-named arm registered on that
     broker enters the run's Holm family at p = 1 (m may exceed MAX_JUDGED); its unread pairs book no K and its active
-    models are demoted. Other brokers' pairs may activate" (`unread_prenamed`), instead of holding every broker."""
+    models are demoted. Other brokers' pairs may activate" (`unread_prenamed`), instead of holding every broker.
+    Prereg section 3 note 2026-12-02: "A run broker whose read finds no gold candidate with a full horizon by the
+    cutoff (r2 voids excluded) is a skip: none of its pairs is read or enters the Holm family, and its active models
+    are demoted. A broker with at least one such candidate and 0 r2 labels is a failed read under F4." The skip
+    (sr.SKIP_NO_LABELS) is recorded in its row and named by health without "run failed"; the failed read is
+    sr.LabelsMissing on the error path below, like any other exception in a read."""
     from goldbot.research import self_retrain as sr
     from goldbot.research.exploration_data import model_cutoff
     db = Database.open(ctx.state_dir, "aux")

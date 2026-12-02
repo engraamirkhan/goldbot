@@ -139,6 +139,11 @@ MIN_FORWARD_KEPT = 20
 MIN_FORWARD_DROPPED = 20
 MIN_FORWARD_DAYS = 5
 RUN_MAX_AGE = pd.Timedelta(days=8)
+# brain 2026-11-29: vantage had 0 labels and the run recorded vantage:error. "A broker with no labels (dark, no fills)
+# is not a failure": its run row is a SKIP with this reason (detail["skip"]; `latest_runs` reads it as status
+# "skipped"), never an error. The table's status CHECK (migration 43) stays 'ok' for it, so no table rebuild and a
+# rollback still reads the row (as an ok row with 0 labels, which the older health WARNs on).
+SKIP_NO_LABELS = "no labels"
 
 Status = Literal["active", "shadow", "demoted", "superseded"]
 
@@ -353,6 +358,35 @@ def _snapshot_tried(db: Database, ids: Collection[str]) -> set[str]:
     return out
 
 
+class LabelsMissing(RuntimeError):
+    """A broker with horizon-complete gold candidates and 0 r2 labels (the replay labeller stalled?): a failed read
+    under F4, never a skip (prereg section 3 note 2026-12-02)."""
+
+
+def unlabelled_complete(db: Database, *, broker: str, cutoff: pd.Timestamp,
+                        holdout: tuple[pd.Timestamp, pd.Timestamp] | None, held_out: Collection[str] = (),
+                        instruments: Mapping[str, str] | None = None, labelled: Collection[str] = ()) -> int:
+    """The broker's gold candidates (same scope as `load_rows`: not quarantined, not void as posterior evidence, not
+    held out) whose full horizon ended by `cutoff` (`horizon_end`) and that carry no r2 label resolved by then, the r2
+    voids excluded. Prereg section 3 note 2026-12-02: "A run broker whose read finds no gold candidate with a full
+    horizon by the cutoff (r2 voids excluded) is a skip ... A broker with at least one such candidate and 0 r2 labels
+    is a failed read under F4." A candidate inside the sealed holdout window is never counted; no label is read."""
+    cands = read_obs(db, broker=broker, evidence="posterior", held_out=held_out, instrument=GOLD,
+                     instruments=instruments, replay_version=REPLAY_V2)
+    if not len(cands):
+        return 0
+    done = np.asarray(horizon_end(cands) <= cutoff, dtype=bool)
+    if holdout is not None:
+        dec = pd.DatetimeIndex(pd.to_datetime(cands["decision_utc"], utc=True))
+        done &= ~np.asarray((dec >= holdout[0]) & (dec < holdout[1]), dtype=bool)
+    with db.connection() as conn:
+        void = {str(c) for (c,) in conn.execute(
+            "SELECT v.candidate_id FROM exploration_label_void v JOIN exploration_obs o ON o.candidate_id = "
+            "v.candidate_id WHERE v.replay_version = ? AND o.broker = ?", (REPLAY_V2, broker))}
+    known = set(labelled) | void
+    return int((done & ~cands["candidate_id"].astype(str).isin(known).to_numpy()).sum())
+
+
 def load_rows(db: Database, *, broker: str, cutoff: pd.Timestamp, holdout: tuple[pd.Timestamp, pd.Timestamp] | None,
               held_out: Collection[str] = (), instruments: Mapping[str, str] | None = None,
               nominal_ok: Collection[str] = (), capped: Collection[tuple[str, str]] = (), spec: Spec = SR_V2,
@@ -370,6 +404,8 @@ def load_rows(db: Database, *, broker: str, cutoff: pd.Timestamp, holdout: tuple
     if holdout is not None and len(obs) and ((dec >= holdout[0]) & (dec < holdout[1])).any():
         raise ValueError("self-retrain: a candidate decided inside the sealed holdout window: refused")
     n_labels = len(obs)
+    n_unlabelled = unlabelled_complete(db, broker=broker, cutoff=cutoff, holdout=holdout, held_out=held_out,
+                                       instruments=instruments, labelled=set(obs["candidate_id"].astype(str)))
     tf_all = _tf_counts(obs["tf"].astype(str)) if len(obs) else {}
     cap = {(str(a), str(d)) for a, d in capped}
     if cap and len(obs):
@@ -421,7 +457,9 @@ def load_rows(db: Database, *, broker: str, cutoff: pd.Timestamp, holdout: tuple
     strat_obs = ~obs["is_control"].astype(bool).to_numpy() if len(obs) else np.zeros(0, dtype=bool)
     strat_pre = ~miss["is_control"].astype(bool).to_numpy() & pre if len(miss) else np.zeros(0, dtype=bool)
     n_strat_used = int((~rows["is_control"].astype(bool)).sum()) if len(rows) else 0
-    counts: dict[str, Any] = {"labels": int(n_labels), "stop_inside_spread": inside, "capped_day": int(hit.sum()),
+    counts: dict[str, Any] = {"labels": int(n_labels), "unlabelled_complete": n_unlabelled,
+              "label_coverage": n_labels / (n_labels + n_unlabelled) if n_labels + n_unlabelled else None,
+              "stop_inside_spread": inside, "capped_day": int(hit.sum()),
               "open_horizon": int(np.asarray(open_h).sum()),
               "pre_nominal_from": n_pre, "admissible": int(len(obs) - n_pre), "snapshot_failed": n_failed,
               "strategy_admissible": int(strat_obs.sum() - strat_pre.sum()), "strategy_with_features": n_strat_used,
@@ -917,11 +955,20 @@ def compute_broker(db: Database, *, broker: str, cutoff: pd.Timestamp,
                    instruments: Mapping[str, str] | None = None, nominal_ok: Collection[str] = (),
                    capped: Collection[tuple[str, str]] = (), spec: Spec = SR_V2,
                    rank3_beyond_24h: Collection[str] = (), count_only: Collection[str] = ()) -> dict[str, Any]:
-    """One broker's reads (nothing written); `count_only`: its arms read with counts only (`count_only_arms`)."""
+    """One broker's reads (nothing written); `count_only`: its arms read with counts only (`count_only_arms`). A
+    broker with no labels and no horizon-complete unlabelled candidate is a skip, not a failure (SKIP_NO_LABELS): no
+    arm is read, `skip` names the reason, and `apply` demotes its active models as for any arm without rows (nothing
+    serves that no run watches). With such candidates and 0 r2 labels it raises LabelsMissing: a failed read under F4
+    (prereg section 3 note 2026-12-02; quant F1 on df017896: a stalled labeller is never a quiet skip)."""
     rows, counts = load_rows(db, broker=broker, cutoff=cutoff, holdout=holdout, held_out=held_out,
                              instruments=instruments, nominal_ok=nominal_ok, capped=capped, spec=spec,
                              rank3_beyond_24h=rank3_beyond_24h)
+    if not counts["labels"] and counts["unlabelled_complete"]:
+        raise LabelsMissing(f"{broker}: {counts['unlabelled_complete']} horizon-complete candidates by "
+                            f"{cutoff:%Y-%m-%d %H:%M} UTC, 0 r2 labels (replay labeller stalled?)")
     active = active_models(db, broker)
+    if not counts["labels"]:
+        return {"broker": broker, "counts": counts, "arms": {}, "active": active, "skip": SKIP_NO_LABELS}
     arms = read_arms(rows, named_controls=named_controls, rules=rules, cutoff=cutoff, active=active,
                      passes=previous_passes(db, broker, cutoff), spec=spec, count_only=count_only)
     return {"broker": broker, "counts": counts, "arms": arms, "active": active}
@@ -1108,9 +1155,10 @@ def apply(db: Database, read: Mapping[str, Any], decisions: Mapping[tuple[str, s
             (run_id, broker, SPEC_VERSION, int(slot.value), int(cutoff.value), now_ns(), counts["labels"],
              counts["with_features"], len(INPUTS), n_weights, len(read["arms"]), n_active, n_shadow, n_demoted,
              json.dumps({"counts": counts, "decisions": detail, "k_ok": k_ok,
-                         **{k: read[k] for k in ("cells", "cells_sr_v3") if k in read}}, default=float)))
+                         **{k: read[k] for k in ("cells", "cells_sr_v3", "skip") if k in read}}, default=float)))
     return {"run_id": run_id, "broker": broker, **counts, "features": len(INPUTS), "weights": n_weights,
-            "arms_trained": len(read["arms"]), "active": n_active, "demoted": n_demoted, "shadow": n_shadow}
+            "arms_trained": len(read["arms"]), "active": n_active, "demoted": n_demoted, "shadow": n_shadow,
+            **({"skipped": read["skip"]} if "skip" in read else {})}
 
 
 def run_broker(db: Database, *, broker: str, slot: pd.Timestamp, cutoff: pd.Timestamp, activation: pd.Timestamp,
@@ -1150,9 +1198,20 @@ def demote_all(db: Database, reason: str) -> int:
                                 "WHERE status = 'active'", (reason, now_ns())).rowcount)
 
 
+def skip_of(run: Mapping[str, Any]) -> str | None:
+    """The reason a run row was a skip (detail["skip"], SKIP_NO_LABELS), or None (a run, or unreadable detail)."""
+    try:
+        d = json.loads(str(run.get("detail") or "{}"))
+    except ValueError:
+        return None
+    skip = d.get("skip") if isinstance(d, dict) else None
+    return str(skip) if skip else None
+
+
 def latest_runs(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """The newest run's rows (one per broker), each with `n_active` read from the models table (every model active
-    now, not only this run's decisions); [] before any run or before the table exists."""
+    now, not only this run's decisions); [] before any run or before the table exists. A skipped broker's row (stored
+    'ok' with detail["skip"]) reads status "skipped" with its `skip` reason."""
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'self_retrain_runs'").fetchone() \
             is None:
         return []
@@ -1167,12 +1226,16 @@ def latest_runs(conn: sqlite3.Connection) -> list[dict[str, Any]]:
                                "GROUP BY broker").fetchall())
     for g in got:
         g["n_active"] = int(active.get(g["broker"], 0))
+        if g["status"] == "ok" and (skip := skip_of(g)) is not None:
+            g["status"], g["skip"] = "skipped", skip
     return got   # `n_served` is the health check's (`served_counts`: it needs the accounts and the arm spec)
 
 
 def health(runs: Sequence[Mapping[str, Any]], now: pd.Timestamp, *, enabled: bool) -> tuple[str, str]:
     """(status, reason) for the `self_retrain` health check: WARN when switched off, when no run in RUN_MAX_AGE, when
-    the newest run failed or trained on 0 labels (learning must never be silently off). Counts, never schedules."""
+    the newest run failed or trained on 0 labels (learning must never be silently off). Counts, never schedules. A
+    broker skipped for no labels is not a failure (SKIP_NO_LABELS): named in the reason, never "run failed"; a run in
+    which every broker skipped still WARNs on its 0 labels."""
     if not enabled:
         return "warn", "self-retrain is switched off (research.self_retrain.enabled): nothing learns from the labels"
     if not runs:
@@ -1184,10 +1247,12 @@ def health(runs: Sequence[Mapping[str, Any]], now: pd.Timestamp, *, enabled: boo
     active = sum(int(r["n_active"] or 0) for r in runs)
     served = sum(int(r.get("n_served") or 0) for r in runs)
     arms = sum(int(r["n_arms"] or 0) for r in runs)
-    bad = [f"{r['broker']}:{r['status']}" for r in runs if r["status"] != "ok"]
+    bad = [f"{r['broker']}:{r['status']}" for r in runs if r["status"] not in ("ok", "skipped")]
+    skipped = [f"{r['broker']} skipped ({r.get('skip') or SKIP_NO_LABELS})" for r in runs if r["status"] == "skipped"]
     msg = (f"last run {last:%Y-%m-%d %H:%M} UTC: {labels} labels, {feats} with features, {arms} arms, {weights} "
            f"weights, {active} active (promoted), {served} serving the demo gate (filters `may_gate` accepts on "
-           "gate-eligible arms, engine/shadow_scoring.py; model_watch rolls back a shadow one on harm)")
+           "gate-eligible arms, engine/shadow_scoring.py; model_watch rolls back a shadow one on harm)"
+           + "".join(f"; {s}" for s in skipped))
     if now - last > RUN_MAX_AGE:
         return "warn", f"no self-retrain run for {(now - last).days} d (> {RUN_MAX_AGE.days} d); {msg}"
     if bad:

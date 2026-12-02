@@ -693,6 +693,22 @@ def test_route_b_passes_only_when_the_stored_active_model_reproduces_and_fails_c
     assert res["passed"] is False and "fail closed" in res["reason"]
 
 
+def test_route_b_names_a_broker_skipped_for_no_labels_instead_of_counting_it_a_clean_run(db, tmp_path):
+    """Code review of df017896 (LOW): a skip row is stored `ok` with detail["skip"] (prereg section 3 note 2026-12-02:
+    no horizon-complete candidate, none of its pairs read). It does not fail route B, but the verdict names it."""
+    cut = _two_runs(tmp_path, db)
+    with db.write() as conn:                           # vantage's skip row of the same run
+        conn.execute("INSERT INTO self_retrain_runs SELECT 'sr-v2-vantage', 'vantage', spec_version, slot_ns, "
+                     "cutoff_ns, run_ns, status, 0, 0, n_features, 0, 0, 0, 0, 0, ? FROM self_retrain_runs WHERE "
+                     "cutoff_ns = ? AND broker = 'icm'", (json.dumps({"skip": "no labels", "k_ok": True}),
+                                                          int(cut.value)))
+    ctx = _ctx(tmp_path, _Trials())
+    res = g3.route_b(db, ctx, cutoff=cut)
+    assert res["passed"] is True and res["skipped"] == ["vantage"]
+    assert res["runs"]["vantage"]["skip"] == "no labels" and "skip" not in res["runs"]["icm"]
+    assert "vantage skipped (no labels)" in res["reason"]
+
+
 def _week(db: Database, days: range, *, a_sign: float, per_day: int = PER_DAY, seed: int = 11) -> None:
     """Arm A's net R is the signal times `a_sign` (-1: the frozen filter now keeps the losers); N noise; C control."""
     rng = np.random.default_rng(seed)

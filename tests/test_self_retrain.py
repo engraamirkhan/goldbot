@@ -829,13 +829,14 @@ def test_a_broker_with_only_control_rows_reads_no_arms_instead_of_failing() -> N
 
 
 # ------------------------------------------------------------------------------- learning brokers (failure isolation)
-def _foreign_row(db: Database, *, account_id: str, broker: str, arm: str = "A") -> None:
+def _foreign_row(db: Database, *, account_id: str, broker: str, arm: str = "A", at: pd.Timestamp = START,
+                 hold_s: int = 7200) -> None:
     """One exploration candidate of another broker ("oldco": a broker whose accounts no longer learn; its rows stay
-    on the brain)."""
+    on the brain), never labelled."""
     ex.record_candidate(db, candidate_id=f"{broker}-1" if arm == "A" else f"{broker}-{arm}", account_id=account_id,
                         broker=broker, arm_id=arm,
-                        family="fam", style="intraday", tf="15m", side=1, decision_utc=START, stop_dist=3.0,
-                        target_dist=3.0, max_hold_s=7200, taken=False, mu=0.0, branch="blocked", u=0.5,
+                        family="fam", style="intraday", tf="15m", side=1, decision_utc=at, stop_dist=3.0,
+                        target_dist=3.0, max_hold_s=hold_s, taken=False, mu=0.0, branch="blocked", u=0.5,
                         blocked_reason="cap", is_control=False)
 
 
@@ -976,6 +977,113 @@ def test_a_failed_broker_read_enters_its_prenamed_arms_at_p_one_and_never_holds_
     p_base = {r["config"]["arm"]: r["results"]["p_holm"] for r in base_trials.rows}
     p_now = {r["config"]["arm"]: r["results"]["p_holm"] for r in trials.rows}
     assert p_base["A"] <= p_now["A"] <= sr.ALPHA                   # the larger m costs; A still passes
+
+
+# ------------------------------------------------------------------------- a broker with no labels is a skip (11-29)
+def _void_r2(db: Database, candidate_id: str) -> None:
+    with db.write() as conn:
+        conn.execute("INSERT INTO exploration_label_void (candidate_id, replay_version, reason, decided_ns) "
+                     "VALUES (?, 'r2', 'test', 0)", (candidate_id,))
+
+
+@pytest.mark.parametrize("vantage_row", ["open_horizon", "voided_r2_label"])
+def test_a_broker_with_no_labels_is_recorded_as_a_skip_and_the_run_still_trains_the_others(tmp_path, vantage_row):
+    """Brain 2026-11-29: vantage had 0 labels and the run recorded vantage:error, so health read "self-retrain run
+    failed". Prereg section 3 note 2026-12-02: "A run broker whose read finds no gold candidate with a full horizon by
+    the cutoff (r2 voids excluded) is a skip: none of its pairs is read or enters the Holm family, and its active
+    models are demoted." Here its only candidate, on the pre-named RBR15, has an open horizon or a voided r2 label."""
+    from goldbot.ops.jobs import self_retrain
+    from goldbot.research.exploration_data import model_cutoff
+    accounts = [_account("icm-probe", "icm"), _account("vantage-demo", "vantage")]
+    slot = _second_pass_ready(tmp_path)
+    db = Database.open(tmp_path, "aux")
+    if vantage_row == "open_horizon":                  # decided an hour before the cutoff, 2 h horizon: not complete
+        _foreign_row(db, account_id="vantage-demo", broker="vantage", arm="RBR15",
+                     at=model_cutoff(slot)[0] - pd.Timedelta(hours=1))
+    else:                                              # horizon complete, but its r2 label is void
+        _foreign_row(db, account_id="vantage-demo", broker="vantage", arm="RBR15")
+        _void_r2(db, "vantage-RBR15")
+    _active_model_of(db, broker="vantage", arm="RBR15")
+    out = self_retrain(_ctx(tmp_path, _Trials(), clock=lambda: slot, accounts=accounts), slot)
+
+    assert out["brokers"]["vantage"]["skipped"] == "no labels" and "error" not in out["brokers"]["vantage"]
+    assert out["holm_unread"] == {}         # a skip is no failed read: RBR15 (pre-named) enters no Holm family (F4)
+    assert "icm:A" in out["reactivation_candidates"]        # the run still trains and activates icm
+    with db.connection() as conn:
+        runs = {r["broker"]: r for r in sr.latest_runs(conn)}
+        assert conn.execute("SELECT status FROM self_retrain_models WHERE broker = 'vantage'").fetchall() == [
+            ("demoted",)]
+    assert runs["vantage"]["status"] == "skipped" and runs["icm"]["status"] == "ok"
+    assert json.loads(runs["vantage"]["detail"])["skip"] == "no labels"
+    assert "failed" not in out["health"] and "vantage skipped (no labels)" in out["health"]
+    at = pd.Timestamp(max(r["run_ns"] for r in runs.values()), unit="ns", tz="UTC")   # the fixture's slot is ahead
+    assert sr.health(list(runs.values()), at, enabled=True)[0] == "ok"
+
+
+def test_a_genuine_exception_on_a_broker_read_is_still_an_error_not_a_skip(tmp_path, monkeypatch):
+    from goldbot.ops.jobs import self_retrain
+    accounts = [_account("icm-probe", "icm"), _account("vantage-demo", "vantage")]
+    slot = _second_pass_ready(tmp_path)
+    _boom_on(monkeypatch, "vantage")
+    out = self_retrain(_ctx(tmp_path, _Trials(), clock=lambda: slot, accounts=accounts), slot)
+    assert out["brokers"]["vantage"]["error"] == "KeyError" and "skipped" not in out["brokers"]["vantage"]
+    with Database.open(tmp_path, "aux").connection() as conn:
+        runs = {r["broker"]: r for r in sr.latest_runs(conn)}
+    assert runs["vantage"]["status"] == "error"
+    at = pd.Timestamp(max(r["run_ns"] for r in runs.values()), unit="ns", tz="UTC")   # the fixture's slot is ahead
+    status, reason = sr.health(list(runs.values()), at, enabled=True)
+    assert status == "warn" and "self-retrain run failed (vantage:error)" in reason
+
+
+def test_horizon_complete_candidates_with_no_r2_label_are_a_failed_read_never_a_quiet_skip(tmp_path):
+    """Quant F1 on df017896 (prereg section 3 note 2026-12-02): "A broker with at least one such candidate and 0 r2
+    labels is a failed read under F4" (the replay labeller stalled): an error row, its pre-named RBR15 enters the
+    Holm family at p = 1, its active models are demoted and health says "run failed"."""
+    from goldbot.ops.jobs import self_retrain
+    accounts = [_account("icm-probe", "icm"), _account("vantage-demo", "vantage")]
+    slot = _second_pass_ready(tmp_path)
+    db = Database.open(tmp_path, "aux")
+    _foreign_row(db, account_id="vantage-demo", broker="vantage", arm="RBR15")     # complete horizon, no r2 label
+    _active_model_of(db, broker="vantage", arm="RBR15")
+    out = self_retrain(_ctx(tmp_path, _Trials(), clock=lambda: slot, accounts=accounts), slot)
+
+    assert out["brokers"]["vantage"]["error"] == "LabelsMissing" and "skipped" not in out["brokers"]["vantage"]
+    assert "RBR15" in out["holm_unread"]["vantage"]
+    assert out["holm_m"] == out["n_judged"] + len(out["holm_unread"]["vantage"])
+    with db.connection() as conn:
+        runs = {r["broker"]: r for r in sr.latest_runs(conn)}
+        assert conn.execute("SELECT status FROM self_retrain_models WHERE broker = 'vantage'").fetchall() == [
+            ("demoted",)]
+    assert runs["vantage"]["status"] == "error"
+    assert "1 horizon-complete candidates" in json.loads(runs["vantage"]["detail"])["error"]
+    at = pd.Timestamp(max(r["run_ns"] for r in runs.values()), unit="ns", tz="UTC")
+    status, reason = sr.health(list(runs.values()), at, enabled=True)
+    assert status == "warn" and "self-retrain run failed (vantage:error)" in reason
+
+
+def test_load_rows_counts_horizon_complete_unlabelled_candidates_without_r2_voids(db):
+    """The skip/fail line (prereg section 3 note 2026-12-02) and label_coverage = labels / (labels + unlabelled)."""
+    _populate(db, days=3)
+    cutoff = START + pd.Timedelta(days=4)
+    _foreign_row(db, account_id="icm-probe", broker="icm", arm="RBR15")                      # complete, unlabelled
+    _foreign_row(db, account_id="icm-probe", broker="icm", arm="A1")
+    _void_r2(db, "icm-A1")                                                                   # complete, r2 void
+    _foreign_row(db, account_id="icm-probe", broker="icm", arm="A2", at=cutoff - pd.Timedelta(hours=1))   # open
+    _, counts = sr.load_rows(db, broker="icm", cutoff=cutoff, holdout=None)
+    assert counts["unlabelled_complete"] == 1
+    assert counts["label_coverage"] == pytest.approx(counts["labels"] / (counts["labels"] + 1))
+
+
+def test_health_reads_a_skipped_broker_as_no_failure_but_an_all_skipped_run_still_warns():
+    now = pd.Timestamp("2026-11-30 12:00", tz="UTC")
+    run = {"broker": "icm", "status": "ok", "run_ns": int((now - pd.Timedelta(days=1)).value), "n_labels": 900,
+           "n_with_features": 800, "n_weights": 82, "n_active": 1, "n_arms": 2}
+    skip = run | {"broker": "vantage", "status": "skipped", "n_labels": 0, "n_with_features": 0, "n_weights": 0,
+                  "n_active": 0, "n_arms": 0}
+    status, reason = sr.health([run, skip], now, enabled=True)
+    assert status == "ok" and "failed" not in reason and "vantage skipped (no labels)" in reason
+    status, reason = sr.health([skip], now, enabled=True)       # learning must never be silently off
+    assert status == "warn" and "0 labels" in reason and "failed" not in reason
 
 
 def test_holm_counts_unread_pairs_at_p_one_beyond_the_judged_cap():
