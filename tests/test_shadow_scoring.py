@@ -1195,3 +1195,69 @@ def test_the_candidates_primary_score_is_the_gating_specs_over_a_newer_sr_v4_sco
     [obs] = _obs(tmp_path)
     assert obs["model_version"] == v2 and obs["meta_p"] == pytest.approx(0.4)
     assert {s["model_version"] for s in _scores(tmp_path)} == {v2, v4}
+
+
+# ------------------------------------------------------------------------------------------------ count-only pairs
+# prereg-amendment-2026-12-01-vantage-learning-cohort.md section 5 (quant C7) and the trading-safety ruling on it: a
+# (broker, arm) pair sr-v2 reports with counts only (`self_retrain.count_only_arms`) is never judged, so no filter of it
+# decides its entries; its candidates are still scored and logged.
+def _vantage_cohort_engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arms: list[Any]) -> tuple[Any, Any]:
+    """The synthetic engine as vantage-demo (account, broker, evidence key) with the accounts file holding vantage-demo's
+    cohort of rl_update.ARMS["vantage"]."""
+    from goldbot.ops import accounts as acc_mod
+    cohort = SimpleNamespace(arms=("RBR15", "Z3D", "Z5P", "Z9D", "Z10D", "S1A", "S1B"))
+    vantage = SimpleNamespace(account_id="vantage-demo", broker="vantage", enabled=True, rl_policy=None,
+                              exploration=SimpleNamespace(enabled=True, cohort=cohort))
+    monkeypatch.setattr(acc_mod, "load_accounts", lambda *a, **k: {"vantage-demo": vantage})
+    eng, pb = _engine(tmp_path, arms)
+    eng.cfg.account_id, eng.cfg.broker_name = "vantage-demo", "vantage"
+    assert eng.exploration is not None
+    eng.exploration.broker = "vantage"
+    return eng, pb
+
+
+def test_a_count_only_vantage_pair_is_never_gated_its_candidate_passes_unfiltered_and_its_score_is_still_written(
+        tmp_path, monkeypatch):
+    """A 'shadow' sr-v2 row for RBR15 on broker vantage that would refuse every candidate (score 0.01 < tau 0.5), the
+    demo gate on and vantage-demo's cohort naming RBR15: gate() returns None, the candidate is sent unfiltered and its
+    score is written. Arm `a` on the same engine with the same filter is still refused, so the gate itself is on."""
+    eng, pb = _vantage_cohort_engine(tmp_path, monkeypatch, [_arm("RBR15"), _arm("a")])
+    tick = _at(eng, pb, CLOSE)
+    _gating(monkeypatch, eng, u=0.5)
+    v_rbr = _store(tmp_path, "RBR15", _model(0.01, tau=0.5), status="shadow", broker="vantage")
+    v_a = _store(tmp_path, "a", _model(0.01, tau=0.5), status="shadow", broker="vantage")
+    verdicts: list[tuple[str, Any]] = []
+    real_gate = shadow_scoring.gate
+
+    def spy(eng_: Any, ex: Any, arm: Any, s: Any, cid: str) -> Any:
+        got = real_gate(eng_, ex, arm, s, cid)
+        verdicts.append((arm.arm_id, got))
+        return got
+
+    monkeypatch.setattr(shadow_scoring, "gate", spy)
+    _gated_pass(eng, tick)
+    assert [g for a, g in verdicts if a == "RBR15"] and all(g is None for a, g in verdicts if a == "RBR15")
+    assert any(g is not None and not g.keep for a, g in verdicts if a == "a")
+    assert [t["arm_id"] for t in _trades(tmp_path)] == ["RBR15"]
+    [refused] = _actions(eng, "exploration_refused:")
+    assert refused["action"] == "exploration_refused:model_gate:" + v_a
+    by_arm = {o["arm_id"]: o for o in _obs(tmp_path)}
+    assert by_arm["RBR15"]["taken"] == 1 and not by_arm["RBR15"]["blocked_reason"]
+    assert {s["model_version"] for s in _scores(tmp_path)} == {v_rbr, v_a}
+
+
+def test_a_count_only_pair_never_waits_for_a_gate_vector(tmp_path, monkeypatch):
+    """The count-only pair is not gated, so its signal is never held for a vector (`gate_waits`); arm `a` is."""
+    eng, pb = _vantage_cohort_engine(tmp_path, monkeypatch, [_arm("RBR15"), _arm("a")])
+    _at(eng, pb, CLOSE)
+    _gating(monkeypatch, eng)
+    _store(tmp_path, "RBR15", _model(0.01), broker="vantage")
+    _store(tmp_path, "a", _model(0.01), broker="vantage")
+    ex = eng.exploration
+    assert ex is not None
+    def sig(arm_id: str) -> Any:
+        return SimpleNamespace(arm_id=arm_id, group_id=None, bar_ts=CLOSE, decision_utc=None, side=1)
+
+    now = CLOSE + pd.Timedelta(seconds=1)
+    assert not shadow_scoring.gate_waits(eng, ex, sig("RBR15"), now)
+    assert shadow_scoring.gate_waits(eng, ex, sig("a"), now)

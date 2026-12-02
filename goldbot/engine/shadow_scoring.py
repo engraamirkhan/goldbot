@@ -61,6 +61,9 @@ should be trained"; on since 2026-11-29 (ADR 0111). It acts only when every one 
 - the arm is a strategy or learning arm's first unit, never a control, a replay_only, owner-experiment or cost arm,
   never an arm under an open pre-registered read (GATE_EXEMPT: GD1D / GD1P, quant C1 on #536), and never a pyramid
   add (`arm_gateable`);
+- the (broker, arm) pair is not one sr-v2 reports with counts only and never judges (`self_retrain.count_only_arms`:
+  the vantage pairs of rl-v1's seven arms while the vantage cohort or rl-v1 C runs; prereg-amendment-2026-12-01-
+  vantage-learning-cohort.md section 5). Such a pair is still scored and logged;
 - the served model's spec is in GATE_SPECS (sr-v2 since 2026-11-29; owner 2026-11-25, memory models-live-on-demo:
   "models serve and gate on demo as soon as fitted, ~10 % explore, auto-rollback on harm"; gates are for real money
   and edge claims, not for demo learning). A fitted filter gates whether the weekly run left it `shadow` or promoted
@@ -443,6 +446,9 @@ class ShadowScorer:
         # a gate build refused at submit (no GATE_FRAMES frame free for it), once per key: `prewarm` keeps the signal
         # waiting and retries on later passes (trading-safety M1 on a3f568eb, C1 on d6ebf2cf; health sr_v4_gate)
         self.counts |= {"gate_build_dropped": 0}
+        # the broker's count-only arms (`count_only`), re-read every RELOAD_S like the models
+        self.count_only_arms: frozenset[str] = frozenset()
+        self.count_only_at: float | None = None
         self._refused: OrderedDict[tuple[str, int], None] = OrderedDict()   # keys counted in gate_build_dropped
         self.lock = threading.Lock()                       # guards `vectors`, `frames`, `build_frames`, `warming`
         self.warming: set[tuple[str, int]] = set()
@@ -648,6 +654,20 @@ class ShadowScorer:
         self.error, self.error_at = f"{candidate_id}: {why}"[:300], time.time()
         log.warning("shadow scoring of %s failed (%s): skipped, nothing else changes", candidate_id, why)
 
+    def count_only(self, arm_id: str) -> bool:
+        """Whether sr-v2 reports this broker's `arm_id` with counts only (`count_only_pairs`): such a pair is never
+        gated (`gate`). The set is re-read at most every RELOAD_S; a failed read keeps the last one (at first: none,
+        so the gate decides as before) and is logged. Never raises."""
+        now = time.monotonic()
+        if self.count_only_at is None or now - self.count_only_at >= RELOAD_S:
+            self.count_only_at = now
+            try:
+                self.count_only_arms = count_only_pairs().get(self.broker, frozenset())
+            except Exception as exc:          # noqa: BLE001 - the last set stands
+                log.warning("model gate: count-only arms not read (%s); kept %s", type(exc).__name__,
+                            sorted(self.count_only_arms))
+        return arm_id in self.count_only_arms
+
     def _models(self) -> dict[str, tuple[ServedModel, ...]]:
         now = time.monotonic()
         if self.loaded_at is None or now - self.loaded_at >= RELOAD_S:
@@ -832,6 +852,14 @@ def explore_u(candidate_id: str) -> float:
     return int(hashlib.sha256(f"model_explore|{candidate_id}".encode()).hexdigest()[:13], 16) / float(16 ** 13)
 
 
+def count_only_pairs() -> dict[str, frozenset[str]]:
+    """Broker -> the arms sr-v2 reports with counts only and never judges (`self_retrain.count_only_arms`), on the
+    enabled accounts of config/accounts.yaml (as the weekly job's accounts). Raises on an unreadable file."""
+    from goldbot.ops.accounts import load_accounts
+    from goldbot.research.self_retrain import count_only_arms
+    return count_only_arms([a for a in load_accounts(logins=False).values() if a.enabled])
+
+
 def gate_applies(eng: Engine, arm: Arm, s: Pending) -> bool:
     """Static eligibility (module docstring): the account's flag on a demo engine, a gold strategy or learning arm's
     first unit (`arm_gateable`); never a control, replay_only, an arm under an open pre-registered read or a pyramid
@@ -847,6 +875,8 @@ def gate_waits(eng: Engine, ex: Exploration, s: Pending, now: pd.Timestamp) -> b
         arm = ex.arms[s.arm_id]
         if not gate_applies(eng, arm, s) or not GATE_SPECS or now >= s.bar_ts + pd.Timedelta(seconds=GATE_WAIT_S):
             return False
+        if not v4_applies(eng, arm) and scorer(eng, ex).count_only(arm.arm_id):
+            return False                      # never gated (`gate`): nothing to wait for
         decision = pd.Timestamp(long_bars.origin(arm.tf, s.bar_ts, s.decision_utc)).tz_convert("UTC")
         return scorer(eng, ex).prewarm(arm.arm_id, arm.tf, decision, eng.bars_1m,
                                        deadline=s.bar_ts + pd.Timedelta(seconds=GATE_WAIT_S))
@@ -856,13 +886,19 @@ def gate_waits(eng: Engine, ex: Exploration, s: Pending, now: pd.Timestamp) -> b
 
 
 def gate(eng: Engine, ex: Exploration, arm: Arm, s: Pending, candidate_id: str) -> GateVerdict | None:
-    """The candidate's verdict from its arm's gating model, or None: not gated (off, not eligible, no gating model,
-    not demo) or a fail-open (no vector in time, an error). Never raises; reads only the cached vector."""
+    """The candidate's verdict from its arm's gating model, or None: not gated (off, not eligible, a count-only pair,
+    no gating model, not demo) or a fail-open (no vector in time, an error). Never raises; reads only the cached vector.
+
+    A count-only pair (`ShadowScorer.count_only`, `self_retrain.count_only_arms`) is never gated
+    (prereg-amendment-2026-12-01-vantage-learning-cohort.md section 5, quant C7: "sr-v2 reports vantage pairs of the
+    seven with counts only and never judges them while this cohort or rl-v1 C runs"; trading-safety ruling on the
+    config PR): a filter of a pair that is never judged does not decide its entries. Its candidates are still scored
+    and logged (`load_models` and `score` are unchanged)."""
     if v4_applies(eng, arm):
         return v4_gate(eng, ex, arm, s, candidate_id)
     sc: ShadowScorer | None = getattr(ex, "shadow_scorer", None)
     try:
-        if sc is None or not GATE_SPECS or not gate_applies(eng, arm, s):
+        if sc is None or not GATE_SPECS or not gate_applies(eng, arm, s) or sc.count_only(arm.arm_id):
             return None
         models = gating_models(generic(sc.models.get(arm.arm_id, ())))
         if not models:
