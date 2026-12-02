@@ -978,6 +978,60 @@ def test_a_failed_broker_read_enters_its_prenamed_arms_at_p_one_and_never_holds_
     assert p_base["A"] <= p_now["A"] <= sr.ALPHA                   # the larger m costs; A still passes
 
 
+# ------------------------------------------------------------------------- a broker with no labels is a skip (11-29)
+def test_a_broker_with_no_labels_is_recorded_as_a_skip_and_the_run_still_trains_the_others(tmp_path):
+    """Brain 2026-11-29: vantage had 0 labels and the run recorded vantage:error, so health read "self-retrain run
+    failed". A broker with no labels (dark, no fills) is a SKIP with reason "no labels", never an error: its row says
+    so, its active models are demoted (nothing serves that no run watches), icm trains and health is not "failed"."""
+    from goldbot.ops.jobs import self_retrain
+    accounts = [_account("icm-probe", "icm"), _account("vantage-demo", "vantage")]
+    slot = _second_pass_ready(tmp_path)
+    db = Database.open(tmp_path, "aux")
+    _foreign_row(db, account_id="vantage-demo", broker="vantage", arm="A1")       # a candidate, never labelled
+    _active_model_of(db, broker="vantage", arm="A1")
+    out = self_retrain(_ctx(tmp_path, _Trials(), clock=lambda: slot, accounts=accounts), slot)
+
+    assert out["brokers"]["vantage"]["skipped"] == "no labels" and "error" not in out["brokers"]["vantage"]
+    assert out["holm_unread"] == {}                         # a skip is no failed read: no p = 1 pairs (F4)
+    assert "icm:A" in out["reactivation_candidates"]        # the run still trains and activates icm
+    with db.connection() as conn:
+        runs = {r["broker"]: r for r in sr.latest_runs(conn)}
+        assert conn.execute("SELECT status FROM self_retrain_models WHERE broker = 'vantage'").fetchall() == [
+            ("demoted",)]
+    assert runs["vantage"]["status"] == "skipped" and runs["icm"]["status"] == "ok"
+    assert json.loads(runs["vantage"]["detail"])["skip"] == "no labels"
+    assert "failed" not in out["health"] and "vantage skipped (no labels)" in out["health"]
+    at = pd.Timestamp(max(r["run_ns"] for r in runs.values()), unit="ns", tz="UTC")   # the fixture's slot is ahead
+    assert sr.health(list(runs.values()), at, enabled=True)[0] == "ok"
+
+
+def test_a_genuine_exception_on_a_broker_read_is_still_an_error_not_a_skip(tmp_path, monkeypatch):
+    from goldbot.ops.jobs import self_retrain
+    accounts = [_account("icm-probe", "icm"), _account("vantage-demo", "vantage")]
+    slot = _second_pass_ready(tmp_path)
+    _boom_on(monkeypatch, "vantage")
+    out = self_retrain(_ctx(tmp_path, _Trials(), clock=lambda: slot, accounts=accounts), slot)
+    assert out["brokers"]["vantage"]["error"] == "KeyError" and "skipped" not in out["brokers"]["vantage"]
+    with Database.open(tmp_path, "aux").connection() as conn:
+        runs = {r["broker"]: r for r in sr.latest_runs(conn)}
+    assert runs["vantage"]["status"] == "error"
+    at = pd.Timestamp(max(r["run_ns"] for r in runs.values()), unit="ns", tz="UTC")   # the fixture's slot is ahead
+    status, reason = sr.health(list(runs.values()), at, enabled=True)
+    assert status == "warn" and "self-retrain run failed (vantage:error)" in reason
+
+
+def test_health_reads_a_skipped_broker_as_no_failure_but_an_all_skipped_run_still_warns():
+    now = pd.Timestamp("2026-11-30 12:00", tz="UTC")
+    run = {"broker": "icm", "status": "ok", "run_ns": int((now - pd.Timedelta(days=1)).value), "n_labels": 900,
+           "n_with_features": 800, "n_weights": 82, "n_active": 1, "n_arms": 2}
+    skip = run | {"broker": "vantage", "status": "skipped", "n_labels": 0, "n_with_features": 0, "n_weights": 0,
+                  "n_active": 0, "n_arms": 0}
+    status, reason = sr.health([run, skip], now, enabled=True)
+    assert status == "ok" and "failed" not in reason and "vantage skipped (no labels)" in reason
+    status, reason = sr.health([skip], now, enabled=True)       # learning must never be silently off
+    assert status == "warn" and "0 labels" in reason and "failed" not in reason
+
+
 def test_holm_counts_unread_pairs_at_p_one_beyond_the_judged_cap():
     """F4: the unread pairs join the family at p = 1, so m is the judged pairs plus the unread ones (it may exceed
     MAX_JUDGED); they get no decision of their own."""

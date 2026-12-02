@@ -139,8 +139,13 @@ MIN_FORWARD_KEPT = 20
 MIN_FORWARD_DROPPED = 20
 MIN_FORWARD_DAYS = 5
 RUN_MAX_AGE = pd.Timedelta(days=8)
+# brain 2026-11-29: vantage had 0 labels and the run recorded vantage:error. "A broker with no labels (dark, no fills)
+# is not a failure": its run row is a SKIP with this reason (detail["skip"]; `latest_runs` reads it as status
+# "skipped"), never an error. The table's status CHECK (migration 43) stays 'ok' for it, so no table rebuild and a
+# rollback still reads the row (as an ok row with 0 labels, which the older health WARNs on).
+SKIP_NO_LABELS = "no labels"
 
-Status = Literal["active", "shadow", "demoted", "superseded"]
+Status =Literal["active", "shadow", "demoted", "superseded"]
 
 # the nine decision timeframes every run reports a cell for (label unlock 2026-11-25), whether or not a row exists
 CELL_TFS: tuple[str, ...] = ("1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d", "1w")
@@ -917,11 +922,15 @@ def compute_broker(db: Database, *, broker: str, cutoff: pd.Timestamp,
                    instruments: Mapping[str, str] | None = None, nominal_ok: Collection[str] = (),
                    capped: Collection[tuple[str, str]] = (), spec: Spec = SR_V2,
                    rank3_beyond_24h: Collection[str] = (), count_only: Collection[str] = ()) -> dict[str, Any]:
-    """One broker's reads (nothing written); `count_only`: its arms read with counts only (`count_only_arms`)."""
+    """One broker's reads (nothing written); `count_only`: its arms read with counts only (`count_only_arms`). A
+    broker with no labels is a skip, not a failure (SKIP_NO_LABELS): no arm is read, `skip` names the reason, and
+    `apply` demotes its active models as for any arm without rows (nothing serves that no run watches)."""
     rows, counts = load_rows(db, broker=broker, cutoff=cutoff, holdout=holdout, held_out=held_out,
                              instruments=instruments, nominal_ok=nominal_ok, capped=capped, spec=spec,
                              rank3_beyond_24h=rank3_beyond_24h)
     active = active_models(db, broker)
+    if not counts["labels"]:
+        return {"broker": broker, "counts": counts, "arms": {}, "active": active, "skip": SKIP_NO_LABELS}
     arms = read_arms(rows, named_controls=named_controls, rules=rules, cutoff=cutoff, active=active,
                      passes=previous_passes(db, broker, cutoff), spec=spec, count_only=count_only)
     return {"broker": broker, "counts": counts, "arms": arms, "active": active}
@@ -1108,9 +1117,10 @@ def apply(db: Database, read: Mapping[str, Any], decisions: Mapping[tuple[str, s
             (run_id, broker, SPEC_VERSION, int(slot.value), int(cutoff.value), now_ns(), counts["labels"],
              counts["with_features"], len(INPUTS), n_weights, len(read["arms"]), n_active, n_shadow, n_demoted,
              json.dumps({"counts": counts, "decisions": detail, "k_ok": k_ok,
-                         **{k: read[k] for k in ("cells", "cells_sr_v3") if k in read}}, default=float)))
+                         **{k: read[k] for k in ("cells", "cells_sr_v3", "skip") if k in read}}, default=float)))
     return {"run_id": run_id, "broker": broker, **counts, "features": len(INPUTS), "weights": n_weights,
-            "arms_trained": len(read["arms"]), "active": n_active, "demoted": n_demoted, "shadow": n_shadow}
+            "arms_trained": len(read["arms"]), "active": n_active, "demoted": n_demoted, "shadow": n_shadow,
+            **({"skipped": read["skip"]} if "skip" in read else {})}
 
 
 def run_broker(db: Database, *, broker: str, slot: pd.Timestamp, cutoff: pd.Timestamp, activation: pd.Timestamp,
@@ -1150,9 +1160,20 @@ def demote_all(db: Database, reason: str) -> int:
                                 "WHERE status = 'active'", (reason, now_ns())).rowcount)
 
 
+def skip_of(run: Mapping[str, Any]) -> str | None:
+    """The reason a run row was a skip (detail["skip"], SKIP_NO_LABELS), or None (a run, or unreadable detail)."""
+    try:
+        d = json.loads(str(run.get("detail") or "{}"))
+    except ValueError:
+        return None
+    skip = d.get("skip") if isinstance(d, dict) else None
+    return str(skip) if skip else None
+
+
 def latest_runs(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """The newest run's rows (one per broker), each with `n_active` read from the models table (every model active
-    now, not only this run's decisions); [] before any run or before the table exists."""
+    now, not only this run's decisions); [] before any run or before the table exists. A skipped broker's row (stored
+    'ok' with detail["skip"]) reads status "skipped" with its `skip` reason."""
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'self_retrain_runs'").fetchone() \
             is None:
         return []
@@ -1167,12 +1188,16 @@ def latest_runs(conn: sqlite3.Connection) -> list[dict[str, Any]]:
                                "GROUP BY broker").fetchall())
     for g in got:
         g["n_active"] = int(active.get(g["broker"], 0))
+        if g["status"] == "ok" and (skip := skip_of(g)) is not None:
+            g["status"], g["skip"] = "skipped", skip
     return got   # `n_served` is the health check's (`served_counts`: it needs the accounts and the arm spec)
 
 
 def health(runs: Sequence[Mapping[str, Any]], now: pd.Timestamp, *, enabled: bool) -> tuple[str, str]:
     """(status, reason) for the `self_retrain` health check: WARN when switched off, when no run in RUN_MAX_AGE, when
-    the newest run failed or trained on 0 labels (learning must never be silently off). Counts, never schedules."""
+    the newest run failed or trained on 0 labels (learning must never be silently off). Counts, never schedules. A
+    broker skipped for no labels is not a failure (SKIP_NO_LABELS): named in the reason, never "run failed"; a run in
+    which every broker skipped still WARNs on its 0 labels."""
     if not enabled:
         return "warn", "self-retrain is switched off (research.self_retrain.enabled): nothing learns from the labels"
     if not runs:
@@ -1184,10 +1209,12 @@ def health(runs: Sequence[Mapping[str, Any]], now: pd.Timestamp, *, enabled: boo
     active = sum(int(r["n_active"] or 0) for r in runs)
     served = sum(int(r.get("n_served") or 0) for r in runs)
     arms = sum(int(r["n_arms"] or 0) for r in runs)
-    bad = [f"{r['broker']}:{r['status']}" for r in runs if r["status"] != "ok"]
+    bad = [f"{r['broker']}:{r['status']}" for r in runs if r["status"] not in ("ok", "skipped")]
+    skipped = [f"{r['broker']} skipped ({r.get('skip') or SKIP_NO_LABELS})" for r in runs if r["status"] == "skipped"]
     msg = (f"last run {last:%Y-%m-%d %H:%M} UTC: {labels} labels, {feats} with features, {arms} arms, {weights} "
            f"weights, {active} active (promoted), {served} serving the demo gate (filters `may_gate` accepts on "
-           "gate-eligible arms, engine/shadow_scoring.py; model_watch rolls back a shadow one on harm)")
+           "gate-eligible arms, engine/shadow_scoring.py; model_watch rolls back a shadow one on harm)"
+           + "".join(f"; {s}" for s in skipped))
     if now - last > RUN_MAX_AGE:
         return "warn", f"no self-retrain run for {(now - last).days} d (> {RUN_MAX_AGE.days} d); {msg}"
     if bad:
