@@ -21,3 +21,6 @@
   Tests: tests/test_shadow_scoring.py (2 count-only), tests/test_demo_learning_cohort.py (3 new, 1 renamed),
   tests/test_vantage_cohort_end_due.py (5), tests/test_rl_serving_review.py (whole family, cap-stopped base, renamed
   variant-account inventory), tests/test_refusals_novel.py, tests/test_trades_ledger.py, and the inventory tests.
+- goldbot-deploy.sh tidy, carried in feat/carrier-1202 (fix/deploy-tidy 4cd97665 + 404ad3e0, security GO): the --now
+  note is added only after the MT5 pre-stop check passes (I1), and an MT5 switch over an untracked file is refused before
+  anything is stopped (I2); tests/test_goldbot_deploy_sh.py. New goldbot/ops/linux/goldbot-deploy.sh sha256 73c13009….
