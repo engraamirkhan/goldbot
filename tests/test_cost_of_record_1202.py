@@ -374,3 +374,21 @@ def test_ruling1_all_is_read_only_when_asked_and_refused_if_sparse(tmp_path: Pat
     with pytest.raises(ValueError, match="cell icm/all is sparse"):
         c.charged_round_trip_usd("icm", "all")
     assert c.charged_round_trip_usd("icm", "asia") > 0          # a named session never falls back to `all`
+
+
+def test_option_b_an_earlier_scale_out_never_stands_in_for_the_real_close(tmp_path: Path) -> None:
+    """Quant hardening on 92027a61: candidates are attempts at or after stamp - NEGATIVE_AGE_S, then the nearest; a
+    scale-out of the same position 30 s before the stamp must not hide the close 40 min after it."""
+    import json
+    legs = _legs(["c0", "c1"], ["time_exit", "time_exit"], [2401.0, 2401.0], [2397.0, 2400.9])
+    legs["position_id"] = [7, 8]
+    att = pd.DataFrame({"ts_utc": [AT - pd.Timedelta(seconds=30), AT + pd.Timedelta(minutes=40),
+                                   AT + pd.Timedelta(seconds=1)],
+                        "action": ["scale_out", "time_exit", "time_exit"],
+                        "detail": [json.dumps({"position": 7, "ok": True, "retcode": 10009}),
+                                   json.dumps({"position": 7, "ok": True, "retcode": 10009}),
+                                   json.dumps({"position": 8, "ok": True, "retcode": 10009})]})
+    fr = _frames(tmp_path, [_trade("c0"), _trade("c1")], legs, stale_quote_s=20, close_attempts={"acct-a": att})
+    assert fr.n_stale_quote == 1 and fr.n_negative_age == 0 and list(fr.legs["xslip"]) == [pytest.approx(0.10)]
+    ages = C._quote_ages(legs, att)
+    assert ages.iloc[0] == pytest.approx(40 * 60) and ages.iloc[1] == pytest.approx(1.0)

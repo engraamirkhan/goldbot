@@ -281,8 +281,11 @@ def _close_attempts(rows: pd.DataFrame | None) -> pd.DataFrame:
 
 
 def _quote_ages(legs: pd.DataFrame, rows: pd.DataFrame | None) -> pd.Series:
-    """Per leg: the successful close attempt of its position (else client order id) nearest its stamp, less the
-    stamp, in seconds; NaN without one."""
+    """Per leg: the successful close attempt of its position (else client order id) nearest its stamp among those at
+    or after stamp - NEGATIVE_AGE_S (an earlier scale-out of the same position never stands in for the close that
+    produced the leg; quant hardening on 92027a61), less the stamp, in seconds; NaN without one. A leg whose only
+    attempts are earlier than that reads the nearest of them, a negative age the quote-age gate counts as a join or
+    clock error (never a silent "no decision row")."""
     att = _close_attempts(rows)
     out = pd.Series(np.nan, index=legs.index, dtype=float)
     if att.empty or legs.empty:
@@ -299,10 +302,14 @@ def _quote_ages(legs: pd.DataFrame, rows: pd.DataFrame | None) -> pd.Series:
     pos = legs["position_id"] if "position_id" in legs.columns else pd.Series([None] * len(legs), index=legs.index)
     cid = legs["client_order_id"] if "client_order_id" in legs.columns else pd.Series([None] * len(legs),
                                                                                       index=legs.index)
+    floor_ns = int(NEGATIVE_AGE_S * 1e9)
     for k, (ix, p, c) in enumerate(zip(legs.index, pos, cid, strict=True)):
-        cand = by_pos.get(int(float(p)), []) if p is not None and p == p else []
-        if not cand and c is not None and c == c:
-            cand = by_cid.get(str(c), [])
+        lo_ns = int(leg_ns[k]) - floor_ns
+        every = by_pos.get(int(float(p)), []) if p is not None and p == p else []
+        if not every and c is not None and c == c:
+            every = by_cid.get(str(c), [])
+        # only an attempt before stamp - NEGATIVE_AGE_S: kept as the (negative) join or clock error the gate counts
+        cand = [i for i in every if int(at_ns[i]) >= lo_ns] or every
         if cand:
             j = min(cand, key=lambda i: abs(int(at_ns[i]) - int(leg_ns[k])))
             out[ix] = (int(at_ns[j]) - int(leg_ns[k])) / 1e9
