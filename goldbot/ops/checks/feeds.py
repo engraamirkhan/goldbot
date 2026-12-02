@@ -613,8 +613,10 @@ def check_discovered_arm_reads(ctx: HealthContext) -> Check:
 # ---- research bars freshness (2026-12-02: the store's Dukascopy 1m ended 2026-11-06 for 26 days, the research
 # bars_path 2026-10-18, and no line said so). The weekly pull (scripts/dukascopy_pull.py, unit
 # goldbot-dukascopy-pull.timer, Saturday 04:20 UTC) delivers into the inbox and the bars_path folder, the Saturday
-# 06:00 retrain loads the inbox: a healthy week peaks at about 7 d 8 h, so 8 d means one week was missed.
-BARS_DUKASCOPY_WARN_DAYS = 8.0
+# 06:00 retrain loads the inbox: a healthy week peaks at about 7 d 8 h, so 8.5 d means one week was missed. Each
+# full-day closure weekday in the window (25 Dec, 1 Jan, Good Friday) adds a day (code review LOW 4 of afda82e0:
+# Christmas 2026 and New Year 2027 are Fridays, and the 24 Dec early close is 8 d 12 h old before the 2 Jan load).
+BARS_DUKASCOPY_WARN_DAYS = 8.5
 BARS_DUKASCOPY_REMEDY = ("RUNBOOK 'Weekly Dukascopy pull': systemctl status goldbot-dukascopy-pull.timer, journalctl -u "
                          "goldbot-dukascopy-pull")
 _RESEARCH_BARS: dict[tuple[str, float], pd.Timestamp | None] = {}    # (file, mtime) -> its newest ts_utc
@@ -637,6 +639,33 @@ def _newest_research_bar(path: Path) -> tuple[pd.Timestamp | None, str]:
         ts = pd.read_parquet(f, columns=["ts_utc"])["ts_utc"]
         _RESEARCH_BARS[key] = pd.Timestamp(pd.to_datetime(ts, utc=True).max()) if len(ts) else None
     return _RESEARCH_BARS[key], str(f)
+
+
+def _good_friday(year: int) -> tuple[int, int]:
+    """(month, day) of Good Friday (Western; the anonymous Gregorian Easter algorithm, as scripts/check_coverage.py)."""
+    a, b, c = year % 19, year // 100, year % 100
+    d, e = b // 4, b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = c // 4, c % 4
+    m = (32 + 2 * e + 2 * i - h - k) % 7
+    n = (a + 11 * h + 22 * m) // 451
+    month, day = (h + m - 7 * n + 114) // 31, (h + m - 7 * n + 114) % 31 + 1
+    friday = pd.Timestamp(year, month, day) - pd.Timedelta(days=2)
+    return friday.month, friday.day
+
+
+def _closure_days(start: pd.Timestamp, end: pd.Timestamp) -> int:
+    """Weekdays in (start, end] that are full-day gold closures: 25 Dec, 1 Jan and Good Friday."""
+    days = pd.date_range(start.normalize() + pd.Timedelta(days=1), end.normalize(), freq="D")
+    return sum(1 for d in days if d.weekday() < 5
+               and (d.month, d.day) in ((12, 25), (1, 1), _good_friday(d.year)))
+
+
+def _bars_too_old(last: pd.Timestamp, now: pd.Timestamp) -> tuple[float, float]:
+    """(age in days, the limit for this window)."""
+    return (now - last).total_seconds() / 86400, BARS_DUKASCOPY_WARN_DAYS + _closure_days(last, now)
 
 
 @register_check("global", block=BLOCK_TAIL, pos=12)
@@ -662,9 +691,9 @@ def check_bars_dukascopy(ctx: HealthContext) -> Check | None:
                 "or failed (job saturday_retrain, bars_synced)"))
         return None
     warns: list[str] = []
-    days = (ctx.now - last).total_seconds() / 86400
+    days, limit = _bars_too_old(last, ctx.now)
     parts = [f"store {days:.1f} d (last bar {last:%Y-%m-%d %H:%M} UTC)"]
-    if days > BARS_DUKASCOPY_WARN_DAYS:
+    if days > limit:
         warns.append(parts[0])
     bp = ctx.settings.research.discovery.bars_path
     if bp:
@@ -675,12 +704,12 @@ def check_bars_dukascopy(ctx: HealthContext) -> Check | None:
         if rlast is None:
             warns.append(f"research.discovery.bars_path {rfile} has no readable bars")
         else:
-            rdays = (ctx.now - rlast).total_seconds() / 86400
+            rdays, rlimit = _bars_too_old(rlast, ctx.now)
             parts.append(f"research bars {rdays:.1f} d")
-            if rdays > BARS_DUKASCOPY_WARN_DAYS:
+            if rdays > rlimit:
                 warns.append(f"research.discovery.bars_path {rfile} {rdays:.1f} d (last bar {rlast:%Y-%m-%d %H:%M} UTC)")
     if warns:
         return Check(name=name, status="warn", reason=(
-            f"Dukascopy 1m bars older than {BARS_DUKASCOPY_WARN_DAYS:.0f} d: {'; '.join(warns)}; research, cost of "
+            f"Dukascopy 1m bars older than {BARS_DUKASCOPY_WARN_DAYS:g} d (plus closure days): {'; '.join(warns)}; research, cost of "
             f"record and history replay read stale bars; {BARS_DUKASCOPY_REMEDY}")[:600])
     return Check(name=name, status="ok", reason="; ".join(parts))
