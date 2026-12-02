@@ -259,6 +259,10 @@ class CostSettings(_Section):
     # (config/engine_costs/<version>.yaml, goldbot.research.realised_costs) the engine charges first, per account x
     # session x timeframe; null: the nightly legacy table only. A new version is a new file and a reviewed change here
     engine_record: str | None = None
+    # ADR 0084 point 6 (job cost_refresh_check, goldbot/ops/cost_refresh.py): the research 1m bid/ask parquet the
+    # v3 refresh trigger replays the trailing 10 session days on; null: research.discovery.bars_path. Bars that end
+    # before the window's last fill closed skip the v3 half (health costs:refresh_due: can't check)
+    refresh_bars_path: str | None = None
 
 
 class ScheduleSettings(_Section):
@@ -393,6 +397,11 @@ class SchedulerSettings(_Section):
     # path), then the replay targets of the days settled by the 21:00 cutoff (goldbot/ops/rl_targets.py), then the fit
     rl_shadow: ScheduleSettings = ScheduleSettings(kind="daily", at="21:05", max_late_hours=20)
     rl_targets: ScheduleSettings = ScheduleSettings(kind="daily", at="21:10", max_late_hours=20)
+    # ADR 0084 point 6 (quant MED-2 2026-12-02, goldbot/ops/cost_refresh.py): refresh_due over the trailing 10
+    # session days after each weekday nightly_costs (23:10 Mon-Fri, so 00:05 Tue-Sat); read-only, result in the
+    # job record only. Never caught up into the 01:00-04:05 discovery window
+    cost_refresh_check: ScheduleSettings = ScheduleSettings(kind="daily", at="00:05", weekdays=[1, 2, 3, 4, 5],
+                                                            max_late_hours=0.75)
 
 
 class BackupSettings(_Section):

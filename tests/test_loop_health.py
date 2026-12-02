@@ -333,3 +333,37 @@ def test_nightly_costs_nested_failures_reach_a_top_level_errors_list_and_fail_th
     assert top["errors"] == ["exploration: evidence_exclusions:ValueError"]
     clean = _nightly(tmp_path, monkeypatch, {"labelled": 4, "brokers": {"icm": {"arms": 3}}, "label_void": {}}, None)
     assert "errors" not in clean
+
+
+def _replay_v2(error: str | None) -> dict[str, Any]:
+    """exploration_learn's replay_v2 block as it builds it (goldbot/ops/jobs.py)."""
+    return {"labelled": {}, "cost_model": {"icm": "v2-2026-12-01"}, "legs": {"icm": {"entry": 40, "stop": 12}},
+            "entry_at_quote_share": {"icm": 0.31}, "legs_excluded": {"stop_no_bar": 0}, "synthetic_stop_fills": {},
+            "error": error}
+
+
+def _account_row(**extra: Any) -> dict[str, Any]:
+    """One account's row of nightly_costs as it builds it."""
+    return {"ticks": 120_000, "fills": 300, "probe_fills": 14, "round_trip_usd": {"asia": 0.2, "london": 0.18,
+                                                                                 "newyork": 0.19},
+            "swap_measured": True, "commission_measured": True, "spread_profile_days": 12, **extra}
+
+
+def test_a_replay_v2_failure_and_a_classifier_failure_reach_the_top_level_errors_in_short_form(tmp_path, monkeypatch):
+    """quant MED-2 follow-up 2026-12-02: exploration.replay_v2.error (r2 is failure-isolated, so the run was ok) and an
+    account's classifier_error are listed too: the reason as the job tags it, the classifier's as its exception type
+    only. A clean night (replay_v2.error None, no classifier_error) still has no `errors`."""
+    from goldbot.ops import jobs
+    learn = {"labelled": {"icm-demo": 4}, "no_bars": [], "cost_model": {"icm": "v1"}, "stamped": 0, "unkeyed": 0,
+             "evidence_exclusions": 0, "brokers": {"icm": {"arms": 3}}, "label_void": {"voided": 0},
+             "replay_v2": _replay_v2("icm-probe:KeyError"), "no_entry_bar": {"r1": {}, "r2": {}}}
+    out = _nightly(tmp_path, monkeypatch, learn, None)
+    assert out["errors"] == ["exploration.replay_v2: icm-probe:KeyError"]
+    night = {"icm-demo": _account_row(classifier_error="OSError: classifier file unreadable or invalid"),
+             "icm-probe": _account_row(account_class="ecn", classifier_reason="spread"),
+             "exploration": {**learn, "replay_v2": _replay_v2("ledger_legs:RuntimeError")},
+             "feature_snapshots": {"written": 3}}
+    assert jobs.nightly_errors(night) == ["exploration.replay_v2: ledger_legs:RuntimeError", "icm-demo.classifier: OSError"]
+    quiet = {"icm-demo": _account_row(), "exploration": {**learn, "replay_v2": _replay_v2(None)},
+             "feature_snapshots": {"written": 3}}
+    assert jobs.nightly_errors(quiet) == []

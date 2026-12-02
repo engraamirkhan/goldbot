@@ -860,9 +860,13 @@ class Exploration:
         self.champion_seen: dict[str, tuple[pd.Timestamp | None, bool]] = {}
         # arms retired at their stop (`refresh_retired`), from the start every arm its spec row retires (`spec_retired`)
         self.retired: frozenset[str] = spec_retired(cfg) & frozenset(a.arm_id for a in ok)
+        # a configured learning cohort member (ADR 0095) may enter again once `exploration_cohort.start` below runs:
+        # its line says so instead of "no new entries" (SRE 2026-12-02; log only, the cohort itself decides)
+        configured_cohort = frozenset(cfg.cohort.arms) if cfg.cohort is not None else frozenset()
         for a in sorted(self.retired):
-            log.warning("exploration arm %s retired in the spec (%s): no new entries, exits managed", a,
-                        self.arms[a].spec.retired_rule)
+            log.warning("exploration arm %s retired in the spec (%s): %s", a, self.arms[a].spec.retired_rule,
+                        "the learning cohort decides next" if a in configured_cohort
+                        else "no new entries, exits managed")
             eng.decisions.append({"ts": time.time(), "agent": PREFIX + a, "action": "exploration_arm_retired",
                                   "arm": a, "rule": self.arms[a].spec.retired_rule})
         # ADR 0061, second layer: every unqualified strategy arm, refused from the start as a spec retirement is (no new

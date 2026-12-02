@@ -7,7 +7,9 @@ engine/runner.py (ADR 0023): the runner calls in from `__init__` (`order_sender`
 Design rules:
 - "An order-send timeout is not a tick error": an order call that does not answer (`NO_ANSWER`: the bridge's read
   timeout or lost connection, BridgeUnavailable, is a ConnectionError) returns an unanswered result (retcode -1, message
-  `UNANSWERED: <type>`, never the error's text, which can name a host). Its pending_orders row is `ambiguous`
+  `UNANSWERED: <type>`, never the error's text, which can name a host). A call the bridge client never sent because it
+  was backing off a refusing bridge (BridgeBackingOff) is not that: it is a definite "not sent" (`not_sent`). An unanswered
+  order's pending_orders row is `ambiguous`
   (BACKLOG 72): looked up by comment at the broker on every pass, adopted when the position is there, `unfilled` after
   two clean looks AMBIGUOUS_SETTLE_S apart, never re-sent. Entries wait (`unconfirmed_order_pending`, condition 1) only
   until that look-up settles it, not for a decision bar. An error the bridge or terminal answered with is raised as
@@ -73,7 +75,8 @@ from typing import TYPE_CHECKING, Any, Callable
 import numpy as np
 import pandas as pd
 
-from goldbot.execution.broker import OrderIntent, OrderResult
+from goldbot.execution.bridge import BACKING_OFF_REFUSAL, BridgeBackingOff
+from goldbot.execution.broker import RETCODE_NOT_SENT, OrderIntent, OrderResult
 
 if TYPE_CHECKING:
     from goldbot.engine.runner import Engine
@@ -369,6 +372,8 @@ def _send(eng: Engine, intent: OrderIntent) -> OrderResult:
     if sender is None:
         try:
             return eng.broker.place_order(intent)
+        except BridgeBackingOff as exc:
+            return not_sent(intent, exc)
         except NO_ANSWER as exc:
             return _unanswered(intent, type(exc).__name__)
     flight = sender.start(intent)
@@ -376,11 +381,22 @@ def _send(eng: Engine, intent: OrderIntent) -> OrderResult:
         return _unanswered(intent, f"in flight after {sender.wait_s:g} s")
     sender.flight = None                  # answered in time: handled exactly as a call on this thread
     if flight.error is not None:
+        if isinstance(flight.error, BridgeBackingOff):
+            return not_sent(intent, flight.error)
         if isinstance(flight.error, NO_ANSWER):
             return _unanswered(intent, type(flight.error).__name__)
         raise flight.error
     assert flight.result is not None
     return flight.result
+
+
+def not_sent(intent: OrderIntent, exc: BridgeBackingOff) -> OrderResult:
+    """Trading-safety L2 of fix/bridge-backoff: the bridge client was backing off a refusing bridge and sent nothing, so
+    the order is a definite "not sent" (RETCODE_NOT_SENT, its row `rejected`, refusal code not_sent:mt5_box), never an
+    ambiguous one that holds entries `unconfirmed_order_pending` for a look-up that can find nothing."""
+    log.warning("order %s not sent: the bridge client is backing off a refusing bridge", intent.client_order_id)
+    return OrderResult(ok=False, retcode=RETCODE_NOT_SENT, order_id=None, position_id=None, filled_lots=0.0,
+                       price=None, message=f"{BACKING_OFF_REFUSAL}: nothing sent ({type(exc).__name__})")
 
 
 def _unanswered(intent: OrderIntent, why: str) -> OrderResult:

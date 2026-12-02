@@ -22,6 +22,7 @@ from typing import Literal
 from goldbot.base import FrozenRecord
 from goldbot.execution.bridge import (
     AUTOTRADING_REFUSAL,
+    BACKING_OFF_REFUSAL,
     CEILING_REFUSAL,
     ORDER_MAX_AGE_S,
     STALE_REFUSAL,
@@ -149,6 +150,8 @@ def refusal_code(res: OrderResult, *, paper: bool, definite: frozenset[int]) -> 
         return None
     if not res.ok and res.message.startswith(CEILING_REFUSAL):     # as runner.bridge_refused
         return CEILING_UNREADABLE if res.message.startswith(UNREADABLE_REFUSAL) else CEILING_REFUSAL
+    if res.message.startswith(BACKING_OFF_REFUSAL):     # the bridge client sent nothing (order_send.not_sent)
+        return f"{NOT_SENT}:mt5_box"
     if res.retcode not in definite:     # never claim "not placed" when the order may exist
         return None
     if res.message.startswith(ACCOUNT_REFUSAL):

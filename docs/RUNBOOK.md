@@ -2438,8 +2438,8 @@ finished ok; 1: it failed (recorded, as in the scheduler); 2: refused, with the 
 * **unknown job / not on the run-job allowlist.** Allowed: feed_reconcile, broker_ledger, tick_record,
   tick_record_winter, broker_m1_copy, limits_job, model_watch, arm_lifecycle, har_days, har_days_retry, self_retrain,
   nightly_costs, daily_review, weekly_review, findings_check, loop_check, registry_outbox, backup, discovery_nightly,
-  monthly_walkforward. Refused with their reason: tournament, saturday_retrain, research_director (the scheduler holds
-  `state/population.json` in memory and saves it whole, so a change would be undone or revive a retired agent),
+  monthly_walkforward, cost_refresh_check. Refused with their reason: tournament, saturday_retrain, research_director
+  (the scheduler holds `state/population.json` in memory and saves it whole, so a change would be undone or revive a retired agent),
   recalibrate and drift_watch (the live book reads their output); they run only at their slot.
 * **already succeeded for slot ...** add `--force-rerun` to run it again. Refused for self_retrain,
   discovery_nightly and monthly_walkforward: a second look is an extra trial with no K row; only a failed or missed
