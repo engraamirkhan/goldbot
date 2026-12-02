@@ -246,6 +246,6 @@ cap is never raised without the owner.
 
 ## Signatures
 
-Quant-reviewer: GO. Principal Quantitative Researcher (methodology review), 2026-12-02, sha 61991f25. Ruled: leg (f) binding; fold information bar 0.890 × fit_mean on loss_in_sample_validation; per-seed and per-pair rules upheld; K 2 in place, encoder fits 0 K, human-choice clause not triggered.
+Quant-reviewer: GO. Principal Quantitative Researcher (methodology review), 2026-12-02, sha e1990929. Ruled: leg (f) binding; fold information bar 0.890 × fit_mean on every seed's loss_in_sample_validation_per_seed entry (artifact val_loss); per-seed and per-pair rules upheld; K 2 in place, encoder fits 0 K, human-choice clause not triggered.
 
-Research-director: ______________________ (date, sha)
+Research-director: SIGNED, 2026-12-02, sha e1990929. Matches my ruling of 2026-12-02 (one refit, DIM 2 per view, v0 first, kill on any leg, no fallback, K 2 in place) merged with quant A1-A5 at the stricter rule; leg (g) reads every seed's val_loss; compute re-derived at about 28 h.
