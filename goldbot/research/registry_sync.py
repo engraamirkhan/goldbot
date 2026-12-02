@@ -598,7 +598,8 @@ def check_outbox(t: Transport, local: Path) -> dict[str, Any]:
         remote, _ = pull_stamped(t)
     except Exception as exc:
         log.warning("registry outbox check: could not read the release: %s", exc)
-        return {"outbox": "cant_check", "error": str(exc)[:200]}
+        # `read_error`, not `error` (code review of d8d1e14a): not a job failure, health judges the outbox's age
+        return {"outbox": "cant_check", "read_error": str(exc)[:200]}
     missing = _missing(merge_rows(*(read_rows(p) for p in files)), remote)
     if missing:
         return {"outbox": "waiting", "rows": len(missing)}

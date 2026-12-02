@@ -1283,3 +1283,22 @@ def test_a_count_only_vantage_pair_has_no_fitted_model():
     assert got["model"] is None and got["count_only"] is True
     d = sr.decide([{"broker": "vantage", "counts": {}, "active": {}, "arms": {"RBR15": got}}], serve=True)
     assert d[("vantage", "RBR15")]["gate_pass"] is False and "never judged" in d[("vantage", "RBR15")]["reason"]
+
+
+def test_health_sums_counts_over_ok_rows_only_and_says_failed_counts_are_unknown(db):
+    """Quant LOW-1 on d8d1e14a: two failed brokers' counts are unknown, not 0; the summary counts the ok rows and says
+    so."""
+    slot = START + pd.Timedelta(days=9)
+    for broker in ("icm", "vantage"):
+        sr.record_failure(db, broker=broker, slot=slot, cutoff=slot - pd.Timedelta(days=1), status="error",
+                          error="KeyError: 'arm_id'")
+    with db.connection() as conn:
+        runs = sr.latest_runs(conn)
+    at = pd.Timestamp(max(r["run_ns"] for r in runs), unit="ns", tz="UTC")
+    status, reason = sr.health(runs, at, enabled=True)
+    assert status == "warn" and "0 labels (2 broker(s) failed: counts unknown, not 0)" in reason
+    ok = {"broker": "x", "status": "ok", "run_ns": runs[0]["run_ns"], "n_labels": 900, "n_with_features": 850,
+          "n_weights": 82, "n_arms": 3, "n_active": 1}
+    assert "900 labels (2 broker(s) failed: counts unknown, not 0), 850 with features" in sr.health(
+        [ok, *runs], at, enabled=True)[1]
+    assert "counts unknown" not in sr.health([ok], at, enabled=True)[1]

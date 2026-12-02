@@ -249,9 +249,22 @@ def test_a_release_the_daily_check_cannot_read_keeps_the_outbox_for_the_age_fall
     rs.sync(local, "tok")
     monkeypatch.setattr(rs, "pull_stamped", _Release(fail=OSError("net down")).pull)
     out = rs.check_outbox(object(), local)  # type: ignore[arg-type]
-    assert out["outbox"] == "cant_check" and "net down" in out["error"]
+    assert out["outbox"] == "cant_check" and "net down" in out["read_error"] and "error" not in out
     assert rs._outbox_files(local.parent / rs.OUTBOX)
 
+
+
+def test_an_unreadable_release_in_the_outbox_check_is_not_a_job_failure(tmp_path, monkeypatch):
+    """Code review of d8d1e14a (LOW): cant_check keeps the outbox and health judges its age; one GitHub read failure
+    must not turn feedback_loop's jobs line red for a day, so the reason is `read_error`, never `error`."""
+    from goldbot.ops.checks import loop
+    local = _local(tmp_path, [("a", 1)])
+    _forbidden_push(monkeypatch, [])
+    rs.sync(local, "tok")
+    monkeypatch.setattr(rs, "pull_stamped", _Release(fail=OSError("HTTP 502")).pull)
+    out = rs.check_outbox(object(), local)  # type: ignore[arg-type]
+    job = {"last_ok": True, "last_error": None, "last_result": out}
+    assert loop._errored({"registry_outbox": job}).verdict == "ok"
 
 def test_a_sync_after_the_entry_was_published_restarts_the_wait_for_the_newer_rows(tmp_path, monkeypatch):
     """The age health judges is that of the oldest UNPUBLISHED payload: once the Mac published an entry, rows written

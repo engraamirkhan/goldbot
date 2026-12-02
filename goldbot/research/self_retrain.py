@@ -1261,24 +1261,27 @@ def health(runs: Sequence[Mapping[str, Any]], now: pd.Timestamp, *, enabled: boo
     """(status, reason) for the `self_retrain` health check: WARN when switched off, when no run in RUN_MAX_AGE, when
     the newest run failed or trained on 0 labels (learning must never be silently off). Counts, never schedules. A
     broker skipped for no labels is not a failure (SKIP_NO_LABELS): named in the reason, never "run failed"; a run in
-    which every broker skipped still WARNs on its 0 labels. A LABELS_MISSING row is a failed run named as such."""
+    which every broker skipped still WARNs on its 0 labels. A LABELS_MISSING row is a failed run named as such. The
+    counts are summed over the ok rows only; with a failed row the reason says its counts are unknown, not 0."""
     if not enabled:
         return "warn", "self-retrain is switched off (research.self_retrain.enabled): nothing learns from the labels"
     if not runs:
         return "warn", "no self-retrain run recorded yet (weekly, Sunday; job self_retrain)"
     last = pd.Timestamp(max(int(r["run_ns"]) for r in runs), unit="ns", tz="UTC")
-    labels = sum(int(r["n_labels"] or 0) for r in runs)
-    feats = sum(int(r["n_with_features"] or 0) for r in runs)
-    weights = sum(int(r["n_weights"] or 0) for r in runs)
-    active = sum(int(r["n_active"] or 0) for r in runs)
-    served = sum(int(r.get("n_served") or 0) for r in runs)
-    arms = sum(int(r["n_arms"] or 0) for r in runs)
+    ok = [r for r in runs if r["status"] == "ok"]     # quant LOW-1 on d8d1e14a: a failed row's counts are unknown
+    labels = sum(int(r["n_labels"] or 0) for r in ok)
+    feats = sum(int(r["n_with_features"] or 0) for r in ok)
+    weights = sum(int(r["n_weights"] or 0) for r in ok)
+    active = sum(int(r["n_active"] or 0) for r in ok)
+    served = sum(int(r.get("n_served") or 0) for r in ok)
+    arms = sum(int(r["n_arms"] or 0) for r in ok)
     bad = [f"{r['broker']}:{r['status']}" + (" (labels missing: horizon-complete gold candidates with 0 r2 labels by "
                                               "the cutoff; replay labeller stalled?)"
                                               if r["status"] == LABELS_MISSING else "")
            for r in runs if r["status"] not in ("ok", "skipped")]
     skipped = [f"{r['broker']} skipped ({r.get('skip') or SKIP_NO_LABELS})" for r in runs if r["status"] == "skipped"]
-    msg = (f"last run {last:%Y-%m-%d %H:%M} UTC: {labels} labels, {feats} with features, {arms} arms, {weights} "
+    unknown = f" ({len(bad)} broker(s) failed: counts unknown, not 0)" if bad else ""
+    msg = (f"last run {last:%Y-%m-%d %H:%M} UTC: {labels} labels{unknown}, {feats} with features, {arms} arms, {weights} "
            f"weights, {active} active (promoted), {served} serving the demo gate (filters `may_gate` accepts on "
            "gate-eligible arms, engine/shadow_scoring.py; model_watch rolls back a shadow one on harm)"
            + "".join(f"; {s}" for s in skipped))

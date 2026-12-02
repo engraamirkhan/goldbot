@@ -28,6 +28,16 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   config/.
   (6) `cost_of_record._num` renders 4 significant figures, never fewer than 3 decimals, positional, with integers
   exact. An FX cell such as 0.00012 no longer renders as 0. Existing tables are unchanged until the next publish.
+  Review follow-up (quant, security and code review of d8d1e14a):
+  - self-retrain health sums its counts over ok rows only, and says "N broker(s) failed: counts unknown, not 0".
+  - The `costs:of_record` remedy names a new `.N+1` file; an existing version is never rewritten. `cost_of_record`
+    refuses an existing `--out` (in both commands, before any read, and again with an exclusive create).
+  - `loop._clean` also masks emails, `scheme://host` URLs and dotted DNS names. A DNS name is 2+ labels ending in
+    `HOST_TLDS`; py, app, io and info are left out so that Python names survive.
+  - `nightly_costs` lists its nested failures in a top-level `errors` (`jobs.nightly_errors`), so the jobs line
+    catches them.
+  - `registry_sync.check_outbox` names its unreadable-release reason `read_error`, so a cant_check is not a job
+    failure (health judges the outbox's age).
 - vantage-demo trades again through the signed vantage learning cohort (2026-12-02, branch feat/vantage-cohort;
   docs/research/prereg-amendment-2026-12-01-vantage-learning-cohort.md D3, with the companions D1
   rl-rows-on-variant-accounts and D2 n1a-rl-variant-c; K 0). Config (config/accounts.yaml, a bridge file: deploy in the

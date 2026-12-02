@@ -151,7 +151,7 @@ import json
 import logging
 import pickle
 import sqlite3
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Callable, cast
 
@@ -369,7 +369,32 @@ def nightly_costs(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     except Exception as exc:       # noqa: BLE001 - the candidates are snapshotted another night
         log.exception("exploration feature snapshots failed")
         out["feature_snapshots"] = {"error": type(exc).__name__}
+    if errors := nightly_errors(out):
+        out["errors"] = errors
     return out
+
+
+def nightly_errors(out: Mapping[str, Any]) -> list[str]:
+    """The failures nightly_costs nests in its result, each "<path>: <reason>" (the reasons are exception type names or
+    the job's own short tags): exploration.error, exploration.brokers.<b>.error, exploration.label_void.error and
+    feature_snapshots.error. Listed at the top level (`errors`) so feedback_loop's jobs line FAILs on them (code review
+    of d8d1e14a: they were recorded as an ok run)."""
+    found: list[str] = []
+    exp = out.get("exploration")
+    if isinstance(exp, Mapping):
+        if exp.get("error"):
+            found.append(f"exploration: {exp['error']}")
+        brokers = exp.get("brokers")
+        if isinstance(brokers, Mapping):
+            found += [f"exploration.brokers.{b}: {o['error']}" for b, o in sorted(brokers.items())
+                      if isinstance(o, Mapping) and o.get("error")]
+        void = exp.get("label_void")
+        if isinstance(void, Mapping) and void.get("error"):
+            found.append(f"exploration.label_void: {void['error']}")
+    snaps = out.get("feature_snapshots")
+    if isinstance(snaps, Mapping) and snaps.get("error"):
+        found.append(f"feature_snapshots: {snaps['error']}")
+    return found
 
 
 def gold_symbols(accounts: Sequence[Any]) -> dict[str, str]:

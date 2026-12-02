@@ -173,14 +173,19 @@ _CONFIG = Path(__file__).resolve().parents[3] / "config"
 COST_OF_RECORD_PATHS: dict[str, Path] = {"v1": _CONFIG / "cost_of_record.yaml",
                                          "v3": _CONFIG / "cost_of_record_v3.yaml"}
 COST_OF_RECORD_STALE_DAYS = 30.0
+# quant LOW-2 on d8d1e14a: a published version is never rewritten (ADR 0084 point 6; cost_of_record refuses --out on
+# an existing file)
+COST_OF_RECORD_REMEDY = ("publish a new version (.N+1, a new file; an existing version is never rewritten) via PR "
+                         "(ADR 0064, ADR 0084 point 6); lines pinned to an older version keep charging it until "
+                         "re-pinned")
 
 
 @register_check("global", block=BLOCK_COSTS_PUBLISHED, pos=20)
 def check_cost_of_record(ctx: HealthContext) -> Check:
     """WARN when a cost of record's measurement window (`window_utc` of each table in COST_OF_RECORD_PATHS, every
     broker's cells: ICM and Vantage) ended more than COST_OF_RECORD_STALE_DAYS ago, or a table is unreadable; never
-    FAIL (no entry depends on it). The tables are config of record: the remedy is a new version published via PR (ADR
-    0064), never a command that rewrites config/ on the host."""
+    FAIL (no entry depends on it). The tables are config of record: the remedy is a new version in a new file,
+    published via PR (COST_OF_RECORD_REMEDY), never a command that rewrites config/ on the host."""
     import yaml
     name = "costs:of_record"
     warns: list[str] = []
@@ -199,8 +204,7 @@ def check_cost_of_record(ctx: HealthContext) -> Check:
                          f"{COST_OF_RECORD_STALE_DAYS:.0f} d)")
     if warns:
         return Check(name=name, status="warn", reason=(
-            "; ".join(warns) + ": research and qualification charge stale costs; publish a new version via PR (ADR "
-            "0064)"))
+            "; ".join(warns) + ": research and qualification charge stale costs; " + COST_OF_RECORD_REMEDY))
     return Check(name=name, status="ok",
                  reason=f"every broker's cost-of-record cells measured within {COST_OF_RECORD_STALE_DAYS:.0f} d "
                         f"({', '.join(COST_OF_RECORD_PATHS)})")

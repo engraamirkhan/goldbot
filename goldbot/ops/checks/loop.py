@@ -59,6 +59,13 @@ REGISTRY_JOBS_HINT = "tournament, research_director"   # the jobs that sync it (
 Verdict = Literal["ok", "fail", "cant_check"]
 _LONG_NUMBER = re.compile(r"\d{6,}")
 _HOST = re.compile(r"\b\d{1,3}(\.\d{1,3}){3}\b")
+# security review of d8d1e14a: emails, scheme://host URLs and dotted DNS names read <host> too. A DNS name is two or
+# more labels ending in one of HOST_TLDS, so qualified Python names (goldbot.ops.jobs, self.app, jobs.py: py, app, io
+# and info are left out on purpose) and decimals survive; a host under another TLD is not masked (accepted gap)
+HOST_TLDS = ("com", "net", "org", "uk", "eu", "de", "us", "cloud", "internal", "arpa")
+_URL = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s/'\"<>]+", re.IGNORECASE)
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+_DNS = re.compile(rf"(?<![\w.@-])(?:[a-z0-9-]+\.)+(?:{'|'.join(HOST_TLDS)})(?![\w-]|\.\w)", re.IGNORECASE)
 
 
 class LoopItem(FrozenRecord):
@@ -68,9 +75,11 @@ class LoopItem(FrozenRecord):
 
 
 def _clean(text: str, limit: int = ERROR_CHARS) -> str:
-    """First line, ids and hosts masked: the text reaches a public issue (a 6+ digit run would also drop the whole
+    """First line, ids, hosts (IPv4, DNS names under HOST_TLDS, emails, URLs) masked: the text reaches a public issue (a 6+ digit run would also drop the whole
     line in daily_review.scrub, e.g. a release id in a GitHub URL)."""
     first = (text.strip().splitlines() or [""])[0]
+    for pattern in (_URL, _EMAIL, _DNS):
+        first = pattern.sub("<host>", first)
     return _HOST.sub("<host>", _LONG_NUMBER.sub("<n>", first))[:limit]
 
 

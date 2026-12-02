@@ -217,7 +217,8 @@ def test_a_self_retrain_run_with_one_broker_errored_inside_fails_the_jobs_line(t
 
 
 def test_a_job_whose_result_carries_a_top_level_error_or_errors_fails_the_jobs_line(tmp_path):
-    for n, result in enumerate(({"error": "keyring locked at 10.0.0.1"}, {"errors": ["a: timeout"], "done": 3})):
+    results: list[dict[str, Any]] = [{"error": "keyring locked at 10.0.0.1"}, {"errors": ["a: timeout"], "done": 3}]
+    for n, result in enumerate(results):
         tmp = tmp_path / str(n)
         tmp.mkdir()
         _healthy(tmp)
@@ -279,3 +280,56 @@ def test_loop_job_posts_nothing_when_healthy_and_keeps_text_without_a_token(tmp_
     _scheduler(tmp_path, monthly_research=_job(NOW - pd.Timedelta("1D"), result={"registry_sync": FORBIDDEN}))
     out = loop.run_loop_check(tmp_path, NOW, SETTINGS, None)
     assert out["posted"] == "outbox"
+
+
+def test_job_errors_mask_hostnames_emails_and_urls_but_keep_python_names():
+    """Security review of d8d1e14a: the jobs line reaches a public issue. A dotted DNS name ending in a known TLD
+    (loop.HOST_TLDS), an email and a scheme://host URL read <host>; qualified Python names, quoted keys and decimals
+    stay readable."""
+    got = loop._clean("ConnectError: brain.vcn.oraclevcn.com refused; mail ops+x@example.org; "
+                      "GET https://api.github.com/repos/o/r failed")
+    assert "oraclevcn" not in got and "example.org" not in got and "api.github.com" not in got, got
+    assert got.count("<host>") == 3, got
+    for keep in ("KeyError: 'arm_id' in goldbot.ops.jobs.self_retrain", "ratio 0.75 of 1.5", "pd.Timestamp.now",
+                 "self.app.config", "settings.local.yaml", "jobs.py line 12"):
+        assert loop._clean(keep) == keep
+    assert loop._clean("at 10.0.0.1 id 1234567") == "at <host> id <n>"
+
+
+def _nightly(tmp: Path, monkeypatch: Any, learn: dict[str, Any], snapshots: Exception | None) -> dict[str, Any]:
+    from types import SimpleNamespace
+
+    from goldbot.ops import jobs
+
+    def fake_snapshots(ctx: Any, slot: Any) -> dict[str, Any]:
+        if snapshots is not None:
+            raise snapshots
+        return {"written": 3}
+    monkeypatch.setattr(jobs, "exploration_learn", lambda ctx, slot: learn)
+    monkeypatch.setattr(jobs, "feature_snapshots", fake_snapshots)
+    ctx = SimpleNamespace(settings=SimpleNamespace(research=SimpleNamespace(cost_window_days=7, fills_window_days=7)),
+                          accounts=[], upload_costs=None, state_dir=tmp)
+    return jobs.nightly_costs(ctx, NOW)  # type: ignore[arg-type]
+
+
+def test_nightly_costs_nested_failures_reach_a_top_level_errors_list_and_fail_the_jobs_line(tmp_path, monkeypatch):
+    """Code review of d8d1e14a (MEDIUM): nightly_costs nests its failures (exploration.brokers.<b>.error,
+    exploration.error, exploration.label_void.error, feature_snapshots.error); the job lists them in a top-level
+    `errors`, so the generic jobs line FAILs on them. A clean night has no `errors` key and stays ok."""
+    learn = {"labelled": 4, "brokers": {"icm": {"arms": 3}, "vantage": {"error": "KeyError"}},
+             "label_void": {"error": "label_void:OperationalError"}, "replay_v2": {"error": None}}
+    out = _nightly(tmp_path, monkeypatch, learn, RuntimeError("disk at 10.0.0.1"))
+    assert out["errors"] == ["exploration.brokers.vantage: KeyError",
+                             "exploration.label_void: label_void:OperationalError",
+                             "feature_snapshots: RuntimeError"]
+    _healthy(tmp_path)
+    doc = json.loads((tmp_path / "scheduler.json").read_text())
+    doc["jobs"]["nightly_costs"] = _job(NOW - pd.Timedelta("8h"), result=json.loads(json.dumps(out, default=str)))
+    write(tmp_path / "scheduler.json", doc)
+    item = {i.writer: i for i in loop.loop_items(tmp_path, NOW, None)}["jobs"]
+    assert item.verdict == "fail" and "nightly_costs" in item.reason and "vantage" in item.reason, item
+
+    top = _nightly(tmp_path, monkeypatch, {"error": "evidence_exclusions:ValueError"}, None)
+    assert top["errors"] == ["exploration: evidence_exclusions:ValueError"]
+    clean = _nightly(tmp_path, monkeypatch, {"labelled": 4, "brokers": {"icm": {"arms": 3}}, "label_void": {}}, None)
+    assert "errors" not in clean

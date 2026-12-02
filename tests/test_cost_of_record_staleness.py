@@ -46,7 +46,9 @@ def test_the_stale_message_points_at_a_pr_never_at_a_command_that_overwrites_con
     old = (ctx.now - pd.Timedelta(days=60)).isoformat()
     _paths(monkeypatch, _record(tmp_path, old), _record(tmp_path / "v3", old))
     c = feeds.check_cost_of_record(ctx)
-    assert c.status == "warn" and "publish a new version via PR (ADR 0064)" in c.reason
+    assert c.status == "warn" and c.reason.endswith(
+        "publish a new version (.N+1, a new file; an existing version is never rewritten) via PR (ADR 0064, ADR 0084 "
+        "point 6); lines pinned to an older version keep charging it until re-pinned")
     assert "python -m" not in c.reason and "rebuild" not in c.reason
 
 
