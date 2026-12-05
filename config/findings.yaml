@@ -380,7 +380,7 @@ findings:
   # CTO status review of the order-path ADRs 2026-12-05 (ENG-PROPOSED-ADRS): accepted what main does; the gaps below
   # are what the ADRs promise and main does not yet do.
   - id: ADR0031-REPLAY
-    title: ADR 0031 frozen limits rules replayed on evidence that exercises them (loosen and tighten paths), or the ADR formally parked while every demo account is probe_only
+    title: ADR 0031 limits rules replayed on evidence that exercises loosen and tighten paths, or the ADR parked while all demo accounts are probe_only
     owner: research-director
     severity: medium
     due: 2026-12-19
