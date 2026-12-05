@@ -284,7 +284,13 @@ K-stop check. It was written before any v3 gate value, loss or CKA existed or wa
   passes), the kill rule (any leg failing at v0 or any fold closes the dp-v1 encoder route; H-109 null, K 0; no re-run,
   widening or fallback), and K 2 in place.
 
-Quant-reviewer: ____ (date, sha)
+Quant-reviewer: GO. Principal Quantitative Researcher (methodology review), 2026-12-05, sha 7b4132ca. Re-verified:
+signed text e1990929 unchanged (additions only below the signatures); fold-v0 held only stability-sample.json and a
+checkpoint, no gate value read; A5 sample_sha256 = STAB_SAMPLE_V0 (main df5c94f1), file sha256 2d412b8f…b3c4; fit pid
+started 09:12:28 UTC from a clean worktree at 47823f59 (tree identical to main); new dates follow from §7 with the
+2026-12-06 06:00 re-slip trigger binding; brain 2026Q4 used 3,437 of 3,500, 0 dp-v1/H-109 rows, check_budget(2)
+passes, registry sha unchanged by the read; the late K-stop check is a procedural lapse at 0 K, not a bias; bars,
+staging, kill rule and K 2 unchanged; a missed date is never a pass.
 
 Research-director: SIGNED, 2026-12-05. Re-derived from the raw record, not relayed: the fit process start
 (09:12:28 UTC, cwd at 47823f59), the stability-sample.json content and file sha256, and the brain `check_budget`
