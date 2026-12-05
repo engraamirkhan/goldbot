@@ -643,6 +643,7 @@ None of these is evidence for gold.
 | H-62 meta-labeller; specialists' LightGBM retrain | retired 2026-11-13 |
 | R-15; H-99 RB1H/RB4H take-all | net −0.297 / −0.159 / −0.162 R |
 | sr-v4 confirm route | not powered (H-104 S0-3); the amendment in this PR |
+| dp-v1 encoder route (`seq1-emb-v2`, `seq1-emb-v3`) | Stage-0 FAIL, K 0, route CLOSED 2026-12-05 (v2 CKA 0.690; v3 CKA 0.648); see the kill note in `prereg-amendment-2026-12-02-dp-v1-encoder-v3.md` |
 
 ## 15. What I would stop doing
 
