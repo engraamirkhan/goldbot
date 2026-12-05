@@ -93,7 +93,9 @@ def test_the_limits_of_every_account_that_is_not_demo_probe_only_are_byte_identi
     dump there). A deliberate, owner-approved change to a live limit regenerates the fixture in its own PR, so the
     diff of this file is the review signal; nothing else may move it. Regenerated once for ADR 0106 decision 2 (the
     owner's real-money limits): `real_money` and `adv_reference` on every account, and icm-live's pilot within 1 % /
-    2 % with its drawdown stages back on."""
+    2 % with its drawdown stages back on. Regenerated 2026-12-05 for finding ADV-REFERENCE-XAUUSD: the live accounts'
+    `adv_reference` now carries the filled XAUUSD reference (config/data/adv_reference.yaml); nothing else moved. Every
+    refresh of that reference regenerates this fixture, and it expires after as_of + 400 days (then this fails)."""
     import json
     s = load_settings()
     now = {k: json.loads(engine_limits(s, a).model_dump_json(exclude={"demo_unlimited", "demo_floor"}))
