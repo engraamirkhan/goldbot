@@ -377,6 +377,32 @@ findings:
     source: audit 2026-11-20 engineering debt 4
     check: {fn: file_text, params: {patterns: ["docs/decisions/0016-*.md", "docs/decisions/0031-*.md", "docs/decisions/0032-*.md", "docs/decisions/0052-*.md", "docs/decisions/0056-*.md", "docs/decisions/0075-*.md"], regex: "(?im)^status: proposed", expect: absent}}
 
+  # CTO status review of the order-path ADRs 2026-12-05 (ENG-PROPOSED-ADRS): accepted what main does; the gaps below
+  # are what the ADRs promise and main does not yet do.
+  - id: ADR0031-REPLAY
+    title: The frozen adaptive-limits rules validated by a recorded replay (ADR 0031 replay log still says none was run)
+    owner: research-director
+    severity: medium
+    due: 2026-12-19
+    source: CTO ADR status review 2026-12-05 (ADR 0031 accepted with this gap); the controller decides demo limits nightly without the pre-registered validation; run scripts/replay_limits.py --data-root, quant-reviewer reads it, the dated run goes in the ADR's replay log
+    check: {fn: file_text, params: {patterns: ["docs/decisions/0031-*.md"], regex: "none run yet", expect: absent}}
+
+  - id: ADR0056-LANE-DRILL
+    title: Order-lane drill run on one demo Wine MT5 box and recorded (two terminal clients, close under 5 s with an entry in flight, memory, rollback)
+    owner: sre
+    severity: high
+    due: 2026-12-19
+    source: CTO ADR status review 2026-12-05 (ADR 0056 accepted with this gap); no enabled account runs the lane, so the under-5 s close bound is in force nowhere and the live pilot stays blocked (Amendment 1); RUNBOOK "Turn the lane on" on the least-at-stake demo box outside an active session, target-VM numbers and the order_lane false rollback time in the record
+    check: {fn: file_exists, params: {pattern: "docs/deploy/order-lane-drill-*.md"}}
+
+  - id: ADR0075-REPLAY-GUARD
+    title: History replay applies the spread-plus-commission over stop guard (ADR 0075) so history and live reads of an arm are comparable
+    owner: research-director
+    severity: medium
+    due: 2026-12-19
+    source: CTO ADR status review 2026-12-05 (ADR 0075 reading rule follow-up); goldbot/research/history_replay.py has no spread_over_stop, so replayed arms admit entries the RiskGate refuses
+    check: {fn: file_text, params: {patterns: ["goldbot/research/history_replay.py"], regex: "spread_over_stop", expect: present}}
+
   - id: ENG-ORDER-PATH-GUARD
     title: AST guard test that every place_order goes through order_send after RiskGate.check; exploration.py capped
     owner: cto

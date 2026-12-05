@@ -1,7 +1,9 @@
 # 0031: Adaptive risk limits
 
-Status: proposed (implementer, 2026-10-18; rules frozen before any replay; Amendment A1 from the quant review the same
-day, before any replay; needs trading-safety, quant re-review and CFO review). Lane A: the controller (`goldbot/risk/adaptive.py`) and its tables; lane B wires it into the runner.
+Status: accepted (CTO, 2026-12-05; the controller and its wiring are implemented as written on main 1c9bab4e; the
+pre-registered replay validation has not been run, finding ADR0031-REPLAY; see "Status change 2026-12-05" at the
+end). History: was proposed (implementer, 2026-10-18; rules frozen before any replay; Amendment A1 from the quant
+review the same day, before any replay; needs trading-safety, quant re-review and CFO review). Lane A: the controller (`goldbot/risk/adaptive.py`) and its tables; lane B wires it into the runner.
 
 Status note, lane B (implementer, 2026-10-18; needs trading-safety, quant and code review): wired in. The nightly
 `limits_job` (goldbot/ops/limits_job.py, 23:05 UTC) decides the next risk day for each demo account with ceilings from
@@ -140,3 +142,26 @@ ids, epoch_ns). The table names differ from ADR 0032's `limits_state` and `limit
 - The supervisor fields are computed with the same q as the account; a fleet with any live account uses default
   supervisor ceilings.
 - Any change to a frozen rule, a ceiling or a floor is an owner decision and a new ADR.
+
+## Status change 2026-12-05 (CTO): proposed -> accepted, with one recorded gap
+
+Verified against main 1c9bab4e (deployed on every host). Implemented as written:
+- The frozen statistic and Amendment A1: daily-sum LCB at t_{0.80} and the minimum across strategies
+  (`goldbot/risk/adaptive.py:78,356-385`), per-strategy quarter-Kelly (`:387-423`), the demo minimum of 60
+  (`:82`), the 4% drawdown floor (`:87`), the supervisor ladders (`:94`), the minimum-lot exploration budget of 60
+  trades and its permanent -10R stop (`:97-98,320`); state and change records `AdaptiveState` / `AdaptiveChange`
+  (`:308-345`).
+- Persistence: core.db `adaptive_state` and `adaptive_changes` (`goldbot/db/migrations.py:1293-1317`).
+- Lane B wiring: the nightly `limits_job` (`goldbot/ops/limits_job.py`, scheduled 23:05 UTC in
+  `config/settings.yaml:227`, registered `goldbot/ops/jobs.py:2085-2087,2580`); the engine reads it through
+  `AdaptiveLimitsController` (`goldbot/engine/limits_apply.py:194`) selected in
+  `goldbot/ops/services/engine.py:1086-1098` when `risk.adaptive_limits` is on (`config/settings.yaml:114`: on).
+- Replay tool: `scripts/replay_limits.py` / `goldbot/ops/limits_replay.py`, cost rule included (BACKLOG 255).
+
+Gap (not accepted as done): the "Replay log" above still reads that no replay was run. The rules are frozen and were
+meant to be validated by a replay before they decide limits; the controller has been deciding demo limits since lane B
+without that validation. Recorded as finding `ADR0031-REPLAY` in `config/findings.yaml` (owner research-director,
+due 2026-12-19; closes when the replay log above records a dated run with its range and result). Scope note: on an ADR
+0097 `demo_unlimited` account (icm-probe) the caps this controller sets are lifted by ADR 0097, not by this ADR. Live
+and tiny-live never rise above the defaults (`LimitBounds`, ADR 0032 `clamp`). No open HIGH/CRITICAL finding against
+this ADR.
