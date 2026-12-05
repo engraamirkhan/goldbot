@@ -359,7 +359,6 @@ def test_every_instrument_a_live_account_can_trade_has_a_filled_dated_reference(
     and not yet expired today. An observe_only account never orders, so it needs none."""
     from goldbot.instruments import registry
     reg = registry()
-    filled = dt.date(2026, 12, 5)
     live = {(a.symbol, a.broker) for a in acc_mod.load_accounts(logins=False).values()
             if a.mode != "demo" and a.kind != "observe_only"}
     assert live                                              # icm-live and vantage-live: a vacuous pass hides nothing
@@ -367,13 +366,13 @@ def test_every_instrument_a_live_account_can_trade_has_a_filled_dated_reference(
     assert all(s is not None for s in specs.values()), specs   # every live symbol is a registry instrument
     keys = {s.key for s in specs.values() if s is not None}
     today = dt.datetime.now(dt.timezone.utc).date()
-    for day in (filled, max(filled, today)):
+    for day in (today,):                                     # a refresh moves as_of; the loader refuses future dates
         refs = rm.load_adv_reference(rm.ADV_REFERENCE_FILE, today=day)
         for key in keys:
             ref = refs.get(key)
             assert ref is not None, f"{key}: no usable reference on {day} (unfilled, invalid or older than 400 days)"
             assert rm.volume_known(ref, reg.instruments[key].currency_profit, day), key
-            assert ref.as_of is not None and ref.as_of <= filled and len(ref.source) > 40, key
+            assert ref.as_of is not None and ref.as_of <= today and len(ref.source) > 40, key
     assert "adv_notional: null" not in rm.ADV_REFERENCE_FILE.read_text()   # the finding's own check
 
 
