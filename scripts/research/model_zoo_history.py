@@ -144,9 +144,11 @@ def _label_job(job: tuple[str, str, str, int, pd.Timestamp, pd.Timestamp, str]) 
         return pd.read_parquet(part)
     arm = _arm(arm_id)
     a, b = H.year_span(lo, hi, year)
-    out = H.label(arm_id, arm, H.year_bars(Path(bars), a, b), a, b, H.load_blackout(Path(cal)))
+    out, refused = H.label_with_refusals(arm_id, arm, H.year_bars(Path(bars), a, b), a, b, H.load_blackout(Path(cal)))
     out = out.assign(tf=arm.timeframe)
     part.parent.mkdir(parents=True, exist_ok=True)
+    # ADR 0075: the entries the live spread guard refuses are kept beside the labels, so a read can report them
+    refused.assign(tf=arm.timeframe).to_parquet(part.with_suffix(".refused.parquet"), index=False)
     out.to_parquet(part, index=False)
     return out
 

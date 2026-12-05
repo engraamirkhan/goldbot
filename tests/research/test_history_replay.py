@@ -162,3 +162,70 @@ def test_a_label_exit_past_even_the_wall_clock_horizon_still_raises(monkeypatch:
     arm = H.load_arm("RBR15", replay_as=Z.REPLAY_AS["RBR15"])
     with pytest.raises(ValueError, match="after its horizon"):
         H.label("RBR15", arm, _weekend_bars(), *SPAN, NO_BLACKOUT)
+
+
+# ADR 0075 (finding ADR0075-REPLAY-GUARD): the replay applies the live `spread_over_stop` guard with the live threshold,
+# its own round trip (RT_BP of the entry: spread plus commission) as the cost, and counts every refusal
+def _priced_candidate(monkeypatch: pytest.MonkeyPatch, risk_usd: float) -> None:
+    """One RBR15-like long decided Wed 12:00 UTC with a stop of `risk_usd` and a target no path reaches."""
+    from goldbot.research import arm_rules as R
+
+    def one(arm: object, ctx: R.RuleContext) -> pd.DataFrame:
+        close = pd.DatetimeIndex(pd.to_datetime(ctx.bars["visible_at"], utc=True))
+        idx = int(close.searchsorted(pd.Timestamp("2012-03-07 12:00", tz="UTC")))
+        return pd.DataFrame({"idx": [idx], "side": [1.0], "max_bars": [8], "target_r": [1000.0],
+                             "risk_usd": [risk_usd]})
+    monkeypatch.setattr(R, "candidates", one)
+
+
+def _guard_stop(entry: float) -> float:
+    """The smallest stop the guard admits at `entry`: the W2 round trip over the live fraction."""
+    from goldbot.config import load_settings
+    return H.RT_BP * 1e-4 * entry / load_settings().risk.max_spread_stop_frac
+
+
+def test_a_replayed_entry_whose_round_trip_is_over_the_guard_fraction_of_its_stop_is_refused_and_counted(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    _priced_candidate(monkeypatch, risk_usd=_guard_stop(1700.0) * 0.8)       # ~$0.26 stop, ~$0.10 round trip
+    arm = H.load_arm("RBR15", replay_as=Z.REPLAY_AS["RBR15"])
+    lab, refused = H.label_with_refusals("RBR15", arm, bars(10 * 1440), *SPAN, NO_BLACKOUT)
+    assert lab.empty
+    assert len(refused) == 1 and refused["reason"].iloc[0] == "spread_over_stop"
+    assert refused["cost_usd"].iloc[0] == pytest.approx(H.RT_BP * 1e-4 * refused["entry"].iloc[0])
+    assert H.label("RBR15", arm, bars(10 * 1440), *SPAN, NO_BLACKOUT).empty    # never labelled, whichever entry point
+
+
+def test_a_replayed_entry_whose_stop_clears_the_guard_is_labelled_and_nothing_is_refused(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    _priced_candidate(monkeypatch, risk_usd=_guard_stop(1700.0) * 1.25)
+    arm = H.load_arm("RBR15", replay_as=Z.REPLAY_AS["RBR15"])
+    lab, refused = H.label_with_refusals("RBR15", arm, bars(10 * 1440), *SPAN, NO_BLACKOUT)
+    assert len(lab) == 1 and refused.empty
+    assert list(refused.columns) == list(H.REFUSAL_COLS)
+
+
+@pytest.mark.parametrize("entry", [400.0, 1700.0, 4000.0])
+@pytest.mark.parametrize("ratio", [0.5, 0.99, 1.0, 1.01, 3.0])
+def test_the_replay_refuses_an_entry_exactly_when_the_live_risk_gate_refuses_it_spread_over_stop(
+        entry: float, ratio: float) -> None:
+    from goldbot.config import load_settings
+    from goldbot.risk.gate import AccountState, Intent, RiskGate, RiskLimits
+    stop = _guard_stop(entry) * ratio
+    cost = H.RT_BP * 1e-4 * entry
+    live = RiskGate(RiskLimits.from_settings(load_settings().risk, tiny_live=False)).check(
+        Intent(agent_id="x", side=1, p=0.7, target_atr=3.0, stop_atr=1.0, atr_usd=stop, cost_atr=0.01, multiplier=1.0,
+               price=entry, commission_usd_per_oz=cost),
+        AccountState(equity=10_000.0, balance_closed_hwm=10_000.0, day_start_equity=10_000.0,
+                     week_start_equity=10_000.0, open_positions=0, margin_used=0.0, last_tick_age_s=1.0,
+                     spread_points=0.0), pd.Timestamp("2026-11-03 10:00", tz="UTC"))
+    replay = H.spread_over_stop_refused(np.array([entry]), np.array([stop]))
+    assert bool(replay[0]) == ("spread_over_stop" in live.reasons)
+    assert bool(replay[0]) == (ratio < 1.0)            # a stop under the guard stop is refused; exactly at it is allowed
+
+
+def test_the_replay_guard_reads_the_live_threshold_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    from goldbot.config import load_settings
+    assert H.replay_limits().max_spread_stop_frac == load_settings().risk.max_spread_stop_frac
+    loose = H.replay_limits().model_copy(update={"max_spread_stop_frac": 1.0})
+    monkeypatch.setattr(H, "replay_limits", lambda: loose)
+    assert not H.spread_over_stop_refused(np.array([1700.0]), np.array([_guard_stop(1700.0) * 0.5]))[0]
