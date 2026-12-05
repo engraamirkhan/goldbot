@@ -67,6 +67,7 @@ from goldbot.base import FrozenRecord, load_record
 from goldbot.data.store import asof_join
 from goldbot.data.timeutil import epoch_ns
 from goldbot.research import seq1_emb_v2 as V
+from goldbot.research import seq1_emb_v3 as V3
 from goldbot.research.seq1_np import NpEncoder
 
 if TYPE_CHECKING:
@@ -75,6 +76,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 MANIFEST_PATH = Path(__file__).resolve().parents[2] / "config" / "models" / "dp_v1_served.yaml"
+# the trunks a manifest may name: seq1-emb-v3 (the refit, the default) and seq1-emb-v2 (kept readable for any v2
+# pair already approved; v2 failed its stability bar, so none should be). The views are the same for both.
+SERVED_SPECS = frozenset({V.SPEC_ID, V3.SPEC_ID})
 VALID = V.S.CHANNELS.index("valid")
 
 BarsFor = Callable[[str, str], "pd.DataFrame | None"]
@@ -89,7 +93,7 @@ class ApprovedPair(FrozenRecord):
 
 class ServedManifest(FrozenRecord):
     """The approved dp-v1 trunk + PCA pairs (config/models/dp_v1_served.yaml). Empty is DP off."""
-    spec_id: str = V.SPEC_ID
+    spec_id: str = V3.SPEC_ID
     approved: tuple[ApprovedPair, ...] = ()
 
     def approves(self, encoder_sha256: str, pca_sha256: str) -> bool:
@@ -210,8 +214,8 @@ def _active(models_dir: Path, manifest: Path | str) -> tuple[NpEncoder | None, s
     from goldbot.ops import dp_artifacts as A
     try:
         m = load_manifest(manifest)
-        if m.spec_id != V.SPEC_ID:
-            raise ValueError(f"spec {m.spec_id} is not {V.SPEC_ID}")
+        if m.spec_id not in SERVED_SPECS:
+            raise ValueError(f"spec {m.spec_id} is not one of {sorted(SERVED_SPECS)}")
     except Exception as exc:                  # noqa: BLE001 - DP off, the engine continues
         return None, f"bad manifest {manifest}: {type(exc).__name__}: {exc}"
     if not m.approved:
@@ -230,5 +234,5 @@ def load(models_dir: Path | str, manifest: Path | str = MANIFEST_PATH, *, bars: 
     return DpServe(enc, why, bars=bars, native_of=native_of)
 
 
-__all__ = ["MANIFEST_PATH", "ApprovedPair", "DpServe", "ServedManifest", "availability", "last_available", "live_views", "load",
+__all__ = ["MANIFEST_PATH", "SERVED_SPECS", "ApprovedPair", "DpServe", "ServedManifest", "availability", "last_available", "live_views", "load",
            "load_manifest"]

@@ -45,7 +45,9 @@ What the card fixes and where it lives here:
 - **Folds** (§5): expanding yearly OOF 2014-17 as sr-v4 §4; each fold's PCs come from that fold's own encoder and PCA
   (`load_fold`), which must record the cutoff y-01-01 minus the 97.6 d fold embargo (`FOLD_EMBARGO`,
   `seq1_emb_v2.fold_embargo`): "the fold-2014 encoder's corpus holds no bar inside the fold embargo (raises)". v0 is
-  fit on all of 2010-17 with the served v0 encoder (cutoff 2018-01-01).
+  fit on all of 2010-17 with the served v0 encoder (cutoff 2018-01-01). Since the seq1-emb-v3 amendment `load_fold`
+  also refuses a fold whose summary lacks a passing stability record at `seq1_emb_v3`'s frozen bars
+  (`seq1_emb_v3.stability_refusal`): seq1-emb-v2's encoders (5-seed CKA 0.690) are never read.
 - **Views** (erratum F3): "E1 and S1 reads (§6 and §8) are on candidates with full views. Candidates without them are
   DP fallback (V4 only), counted per arm and year": `Design.no_views` and the label-free `Design.fallback` frame.
 - **Artifact** (ADR 0106 §7, ADR 0109): `DpHeadsArtifact` carries its own content sha256 and the encoder and PCA
@@ -78,6 +80,7 @@ from goldbot.research import model_quality as MQ
 from goldbot.research import objective as O
 from goldbot.research import run_manifest as RM
 from goldbot.research import seq1_emb_v2 as V
+from goldbot.research import seq1_emb_v3 as V3
 from goldbot.research import seq1_embed as E
 from goldbot.research import sr_v4 as V4
 from goldbot.research.registry import WITHDRAWN, is_trial, refers_to
@@ -86,7 +89,7 @@ from goldbot.risk import sizing
 
 # ---------------------------------------------------------------------------------------------- §11 frozen constants
 SPEC_VERSION = "dp-v1"
-ENCODER_SPEC = V.SPEC_ID                           # "seq1-emb-v2"
+ENCODER_SPEC = V3.SPEC_ID                          # "seq1-emb-v3" (the refit; v2 failed its stability bar)
 PREREG = "docs/research/prereg-2026-11-29-deep-policy.md"
 REGISTRY_FAMILY = "deep_policy_v1"                 # erratum F4: the K rows' registry family
 HEADS: tuple[str, ...] = ("E1", "S1")
@@ -261,9 +264,19 @@ def fold_name(fold: int | None) -> Fold:
 
 
 def load_fold(fit_dir: Path | str, fold: Fold) -> NpEncoder:
-    """The fold's encoder + PCA (torch-free) from the seq1-emb-v2 fit dir (`<fit_dir>/fold-<fold>/`), refused
+    """The fold's encoder + PCA (torch-free) from the seq1-emb-v3 fit dir (`<fit_dir>/fold-<fold>/`), refused
     (EncoderRefused) unless its summary records the fold's cutoff (y-01-01 − 97.6 d; v0 2018-01-01) and the 97.6 d
-    embargo, the card's first seed, the artifact's and the PCA's sha, and no label read."""
+    embargo, the card's first seed, the artifact's and the PCA's sha, and no label read; and a stability record whose
+    bars equal seq1_emb_v3's frozen constants and all pass, over the fold's seeds and encoders
+    (`seq1_emb_v3.stability_refusal`). A missing record is refused: seq1-emb-v2's v0 (CKA 0.690) never loads. Also
+    refused: any `fold-*/stability-failed.json` under the fit dir (a failed gate is terminal, amendment §4); an
+    encoder whose spec is not seq1-emb-v3's (`seq1_emb_v3.spec_matches`); a record whose per-seed validation losses
+    are not the summary's `loss_in_sample_validation_per_seed` or whose first is not the served artifact's val_loss;
+    sample shas other than the ones `stability-sample.json` recorded before the fit."""
+    failed = V3.failed_gates(fit_dir)
+    if failed:
+        raise EncoderRefused(f"fold {fold}: {failed[0]} exists: a seq1-emb-v3 stability gate failed and the route is "
+                             "closed (amendment §4 kill rule)")
     d = Path(fit_dir).expanduser() / f"fold-{fold}"
     try:
         summary = json.loads((d / "summary.json").read_text())
@@ -284,12 +297,34 @@ def load_fold(fit_dir: Path | str, fold: Fold) -> NpEncoder:
     seed = RM.CARD_SEEDS[ENCODER_SPEC][0]
     if list(summary.get("seeds", [])[:1]) != [seed]:
         raise EncoderRefused(f"fold {fold}: the served seed {summary.get('seeds')} is not the card's first {seed}")
+    why = V3.stability_refusal(summary.get("stability"), fold=fold, seeds=V3.fold_seeds(fold),
+                               shas=summary.get("artifact_sha256") or [])
+    if why is not None:
+        raise EncoderRefused(f"fold {fold}: {why} (seq1-emb-v3 stability run gate): refused")
+    try:                                                 # amendment A5: the record binds the sample recorded pre-fit
+        smp = json.loads((d / "stability-sample.json").read_text())
+    except (OSError, ValueError):
+        smp = {}
+    rec = summary["stability"]
+    if (smp.get("sample_sha256"), smp.get("stride_sha256")) != (rec.get("sample_sha256"), rec.get("stride_sha256")):
+        raise EncoderRefused(f"fold {fold}: the stability record's sample shas are not the ones stability-sample.json "
+                             "recorded before the fit (or it is missing)")
     if manifest.get("labels_read") != 0:
         raise EncoderRefused(f"fold {fold}: the encoder manifest does not record labels_read 0")
     art = E.load((d / f"encoder-seed{seed}.json").read_text())
     pca = load_pca((d / "pca.json").read_text())
     if art.seed != seed or art.sha256 != summary["artifact_sha256"][0] or art.sha256 not in manifest["artifact_sha256"]:
         raise EncoderRefused(f"fold {fold}: encoder {art.sha256[:12]} is not the summary's and manifest's")
+    if not V3.spec_matches(art.spec):
+        raise EncoderRefused(f"fold {fold}: the encoder's spec {art.spec.spec_id} (dim {art.spec.dim}) is not "
+                             f"{V3.SPEC_ID}'s (dim {V3.DIM})")
+    rec_losses = list(summary["stability"].get("val_losses") or [])
+    if rec_losses != list(summary.get("loss_in_sample_validation_per_seed") or []):
+        raise EncoderRefused(f"fold {fold}: the stability record's validation losses {rec_losses} are not the "
+                             "summary's loss_in_sample_validation_per_seed (per seed, in seed order)")
+    if rec_losses[0] != art.val_loss:
+        raise EncoderRefused(f"fold {fold}: the record's served-seed val_loss {rec_losses[0]} is not the served "
+                             f"artifact's {art.val_loss}")
     if pca.sha256 != (summary.get("pca") or {}).get("sha256") or pca.sha256 != manifest.get("pca_sha256"):
         raise EncoderRefused(f"fold {fold}: PCA {pca.sha256[:12]} is not the summary's and manifest's")
     if pca.n_components < len(PCS):
@@ -599,7 +634,7 @@ class DpHeadsArtifact(FrozenRecord):
     """One fold's E1 and S1 heads (card §2.2, §2.3), bound to the encoder and PCA whose PCs they read, the design file
     they were fit on and the booked K rows. `sha256` is the content hash of every other field."""
     spec_id: Literal["dp-v1"] = "dp-v1"                # = SPEC_VERSION
-    encoder_spec: Literal["seq1-emb-v2"] = "seq1-emb-v2"   # = ENCODER_SPEC
+    encoder_spec: Literal["seq1-emb-v3"] = "seq1-emb-v3"   # = ENCODER_SPEC
     prereg: str = PREREG
     fold: str
     encoder_sha256: str
