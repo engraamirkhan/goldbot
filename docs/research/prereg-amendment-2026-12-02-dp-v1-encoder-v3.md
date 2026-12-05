@@ -249,3 +249,50 @@ cap is never raised without the owner.
 Quant-reviewer: GO. Principal Quantitative Researcher (methodology review), 2026-12-02, sha e1990929. Ruled: leg (f) binding; fold information bar 0.890 × fit_mean on every seed's loss_in_sample_validation_per_seed entry (artifact val_loss); per-seed and per-pair rules upheld; K 2 in place, encoder fits 0 K, human-choice clause not triggered.
 
 Research-director: SIGNED, 2026-12-02, sha e1990929. Matches my ruling of 2026-12-02 (one refit, DIM 2 per view, v0 first, kill on any leg, no fallback, K 2 in place) merged with quant A1-A5 at the stricter rule; leg (g) reads every seed's val_loss; compute re-derived at about 28 h.
+
+## Slip note 2026-12-05 (read-by dates only; 0 K; no analysis change)
+
+Added after signing. The signed text above (sha e1990929) is unchanged. This note moves the two read-by dates in §4
+under §4's own rule ("reported to the program-director within 24 h with the cause and a new date") and records the
+K-stop check. It was written before any v3 gate value, loss or CKA existed or was read.
+
+- **Missed and moving dates.** §4 set the v0 gate read-by at 2026-12-04 23:59 UTC; it was missed. The fold read-by of
+  2026-12-05 23:59 UTC cannot be met (the folds alone take about 21 h, §7, and start only after a v0 pass), so it is
+  moved here, before it passes. Neither date counts as a pass (§4: "A missed date is never a pass"). Cause: the lane
+  stalled on 2026-12-02 when the usage limit hit, and nothing was fitted until 2026-12-05. Reported to the
+  program-director on 2026-12-05, within 24 h of the v0 miss.
+- **Restart.** The recorded v0 fit started 2026-12-05 09:12:28 UTC from branch `feat/encoder-stability-gate` at
+  47823f59, `scripts/research/train_seq1_emb_v2.py --record --folds v0 --threads 8`, 5 seeds, output outside the repo
+  (never committed, ADR 0048). A first launch at 09:11 UTC was killed after about 40 s, in pass 1, before any sample
+  or fit file was written: its interpreter had no torch. It left only an empty `fold-v0/` directory.
+- **A5.** `fold-v0/stability-sample.json` was written at 09:20 UTC, before the first seed's fit: sample_sha256
+  c9f3de86…97ad (= `STAB_SAMPLE_V0`), stride_sha256 ae88e8c1…5cc5, n_views 99,475, n_gold 8,891; file sha256
+  2d412b8f…b3c4.
+- **v0 ETA** about 2026-12-05 16:30 UTC: v2's v0 wall time (25,351 s, 5 seeds, 8 threads) from the first epoch, which
+  took 359 s against v2's 370-390 s. Late bound about 19:00 UTC if the seeds run more epochs than v2's.
+- **New read-by dates.** The v0 gate is read by **2026-12-06 23:59 UTC**. The fold gates (2014-2017, 3 seeds each,
+  about 21 h, §7) are read by **2026-12-07 23:59 UTC**, assuming the folds start by about 2026-12-05 18:00 UTC after
+  a v0 pass. If the folds start later than 2026-12-06 06:00 UTC, a new note moves this date before it passes, never
+  in silence. A missed new date is still never a pass.
+- **K stop (§4).** §4 says `TrialRegistry.check_budget` runs before the fit; it was not run before the 09:12 start.
+  The encoder fits are 0 K, so no trial was spent without it. It was run read-only on the brain registry at
+  2026-12-05 09:28 UTC (brain at 09618a09; registry sha256 unchanged by the read): quarter 2026Q4, cap 3,500,
+  used 3,437, `check_budget(2)` passes; no `deep_policy_v1`, dp-v1 or H-109 row is booked. K 2 is therefore in total,
+  not on top of dp-v1, and the K stop is not triggered. The evaluator runs `check_budget` again, under the registry
+  lock, when it books the two rows after all five gates pass; if booking falls in 2027Q1, §8 applies.
+- **Unchanged:** the bars (§4 legs (a)-(g), §5 constants), the staging (v0 first; folds only after every v0 leg
+  passes), the kill rule (any leg failing at v0 or any fold closes the dp-v1 encoder route; H-109 null, K 0; no re-run,
+  widening or fallback), and K 2 in place.
+
+Quant-reviewer: GO. Principal Quantitative Researcher (methodology review), 2026-12-05, sha 7b4132ca. Re-verified:
+signed text e1990929 unchanged (additions only below the signatures); fold-v0 held only stability-sample.json and a
+checkpoint, no gate value read; A5 sample_sha256 = STAB_SAMPLE_V0 (main df5c94f1), file sha256 2d412b8f…b3c4; fit pid
+started 09:12:28 UTC from a clean worktree at 47823f59 (tree identical to main); new dates follow from §7 with the
+2026-12-06 06:00 re-slip trigger binding; brain 2026Q4 used 3,437 of 3,500, 0 dp-v1/H-109 rows, check_budget(2)
+passes, registry sha unchanged by the read; the late K-stop check is a procedural lapse at 0 K, not a bias; bars,
+staging, kill rule and K 2 unchanged; a missed date is never a pass.
+
+Research-director: SIGNED, 2026-12-05. Re-derived from the raw record, not relayed: the fit process start
+(09:12:28 UTC, cwd at 47823f59), the stability-sample.json content and file sha256, and the brain `check_budget`
+result. The 09:11 aborted launch is taken from the lane's report and not re-derived. No gate value, loss or CKA was
+read.
