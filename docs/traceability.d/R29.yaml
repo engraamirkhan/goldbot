@@ -1,5 +1,7 @@
 id: R29
 requirement: '"RiskGate is the only path to an order" (CLAUDE.md) and gate re-run at approval'
 status: implemented
-code: goldbot/engine/runner.py:309 (gate before proposal), :331-345 `_on_decision` re-checks
-test: tests/test_cov_engine.py::test_approval_re_runs_the_risk_gate_and_a_halt_meanwhile_blocks_the_entry
+code: goldbot/engine/runner.py:309 (gate before proposal), :331-345 `_on_decision` re-checks; every entry send site
+  in goldbot/ is allow-listed with its reason and gate (finding ENG-ORDER-PATH-GUARD)
+test: tests/test_cov_engine.py::test_approval_re_runs_the_risk_gate_and_a_halt_meanwhile_blocks_the_entry;
+  tests/test_order_path_guard.py::test_every_entry_send_is_listed_and_every_gated_one_reads_the_risk_gate_first
