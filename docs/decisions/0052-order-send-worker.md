@@ -1,6 +1,7 @@
 # 0052: Entry orders off the tick thread; an unanswered send is ambiguous, not a tick error
 
-Status: proposed (implementer, 2026-10-27)
+Status: accepted (CTO, 2026-12-05; implemented as written on main 1c9bab4e, see "Status change 2026-12-05" at the
+end). History: was proposed (implementer, 2026-10-27)
 
 ## Context
 On vantage-demo, `bridge place_order` timed out at the engine's 15 s read timeout while the broker was still filling
@@ -33,3 +34,23 @@ refused every entry until a whole clean decision bar (15 min), and the synchrono
   paths (the approval card is archived "not sent"), never a tick error.
 - `order_timeout_s` is bounded at 60 s, below `AMBIGUOUS_SETTLE_S` (120 s), so the look-up can never call an order not
   placed while its call can still answer.
+
+## Status change 2026-12-05 (CTO): proposed -> accepted
+
+Verified against main 1c9bab4e (deployed on every host). Implemented as written:
+- An unanswered call (`ConnectionError`, `TimeoutError`; `BridgeUnavailable` is a `ConnectionError`) returns an
+  unanswered result settled by the BACKLOG 72 look-up; a bridge answer still raises:
+  `goldbot/engine/order_send.py:90,95,351-378`.
+- `Sender`: one daemon thread per order, one order in flight per account, its own `RemoteBroker` with the account's
+  order timeout: `goldbot/engine/order_send.py:311-335`, attached in production at
+  `goldbot/ops/services/engine.py:858`; the tick thread waits `WAIT_S` = 5 s: `goldbot/engine/order_send.py:88`.
+- `OrderInFlight` journalled `entry_refused:order_in_flight`, never a tick error: `goldbot/engine/order_send.py:91,109,
+  282,338-346`; callers `goldbot/engine/runner.py:1176-1177`, `goldbot/engine/cost_probe.py:941-943`.
+- `order_timeout_s` bounded at 60 s (`goldbot/ops/accounts.py:423`) below `AMBIGUOUS_SETTLE_S` = 120 s
+  (`goldbot/execution/not_confirmed.py:24`); `exit_delay_bound_s` at `goldbot/engine/order_send.py:275`.
+- Tests: `tests/test_order_send.py`, `tests/test_order_not_confirmed.py`.
+
+The close-priority follow-up this ADR names (BACKLOG 135) is ADR 0056; its order-lane drill is still owed (finding
+`ADR0056-LANE-DRILL`); until it passes, no account runs the lane and engine-side closes still wait behind an
+in-flight entry (ADR 0056 option 1 bound: the order's hold plus one pass). No open HIGH/CRITICAL
+finding against this ADR.

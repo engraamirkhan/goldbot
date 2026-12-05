@@ -1,6 +1,8 @@
 # 0075: Spread against the stop and commission in the planned risk
 
-Status: proposed (implementer, 2026-11-03; for trading-safety and quant review)
+Status: accepted (CTO, 2026-12-05; implemented as written, with the 2026-11-04 amendment, on main 1c9bab4e; the
+research-replay follow-up is open, finding ADR0075-REPLAY-GUARD; see "Status change 2026-12-05" at the end).
+History: was proposed (implementer, 2026-11-03; for trading-safety and quant review)
 
 ## Context
 The read-only audit of demo non-gold fills (2026-11-03) found exploration arms taking entries whose stop sat inside the
@@ -58,3 +60,22 @@ min-lot scalps £0.06 commission is 25-75% of the £0.08-0.25 planned risk (18/1
   Gold is unaffected in practice: the smallest gold arm stop is $3, where a 0.25 spread + 0.07 commission is 0.11.
   The reading rule's "spread/stop <= 0.3" reads "(spread + commission)/stop <= 0.3" for entries from this deploy on;
   reads spanning it are split at its deploy timestamp. K unchanged.
+
+## Status change 2026-12-05 (CTO): proposed -> accepted
+
+Verified against main 1c9bab4e (deployed on every host). Implemented as written, the 2026-11-04 amendment included:
+- `spread_over_stop`: (spread x point + round-trip commission) > `max_spread_stop_frac` x the stop asked for
+  (stop_atr x atr_usd), equal allowed: `goldbot/risk/gate.py:686-699`; the fraction 0.3 in (0, 1]:
+  `goldbot/risk/gate.py:64-66`; applied on every entry purpose with no unlimited-demo exemption:
+  `goldbot/risk/gate.py:1278-1279`.
+- `Intent.commission_usd_per_oz` (default 0, non-negative, non-finite refused `invalid:commission_usd_per_oz`) in
+  sizing, the minimum-lot exception and the risk amounts: `goldbot/risk/gate.py:305-308,618-619,869,1307-1323`.
+- `_cost_atr` never below the live spread plus commission: `goldbot/engine/runner.py:2827-2830` via
+  `goldbot/engine/cost_record.py` and `goldbot/engine/commission.py:59` (`floor_cost`); the commission source (cost
+  table, else the broker prior for metal and FX, else 0): `goldbot/engine/commission.py:14-44`.
+- Tests: `tests/test_spread_stop_guard.py`.
+
+Open follow-up (named in the reading rule, not part of the decision): research replays and twins do not apply the
+predicate (`goldbot/research/history_replay.py` has no `spread_over_stop`), so history and live reads of an arm are not
+comparable across this change. Recorded as finding `ADR0075-REPLAY-GUARD` in `config/findings.yaml` (owner
+research-director, due 2026-12-19). No open HIGH/CRITICAL finding against this ADR.

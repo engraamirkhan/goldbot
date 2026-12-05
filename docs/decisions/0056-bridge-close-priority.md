@@ -1,6 +1,9 @@
 # 0056: MT5 bridge: closes ahead of reads and orders, and an order lane
 
-Status: proposed (implementer, 2026-10-27; trading-safety, sre and security review owed)
+Status: accepted (CTO, 2026-12-05; the queue, the lane code and the live-account guard are implemented on main
+1c9bab4e; the lane drill on a Wine box has not been run and no running account has the lane on, finding
+ADR0056-LANE-DRILL; see "Status change 2026-12-05" at the end). History: was proposed (implementer, 2026-10-27;
+trading-safety, sre and security review owed)
 
 ## Context
 BACKLOG 135, the trading-safety review of 5d661e94 (MEDIUM, ADR 0052). A terminal connection serves one call at a
@@ -67,3 +70,30 @@ Options considered:
 - An order the lane never sent (lane down before the write, or the write failed) is a definite reject
   (`order_lane_not_sent`, 10006), not silence, so the brain books no ambiguous order.
 - `load_accounts` now reads `order_lane` (the first commit dropped it, so the flag could never turn on).
+
+## Status change 2026-12-05 (CTO): proposed -> accepted, with one recorded gap
+
+Verified against main 1c9bab4e (deployed on every host; protocol on main is 11,
+`goldbot/execution/bridge.py:167`, MIN_COMPATIBLE 5 at `:168`). Implemented as written:
+- Concurrent bridge with one terminal worker per connection and the priority order close/modify, /health, reads,
+  `place_order`; abandoned or expired reads dropped, stale orders refused, nothing re-sent:
+  `goldbot/execution/bridge.py:67,638-655`, `goldbot/execution/bridge_queue.py:1-50`. The queue cap is now
+  `MAX_QUEUED` = 8 + 4 x 32 (`goldbot/execution/bridge_queue.py:36-42`, sized for the multi-symbol engines) instead of
+  64; Amendment 1's "cancelled requests do not count, a close is never refused by the cap" still holds.
+- Order lane: opt-in per account (`goldbot/ops/accounts.py:433,1025`), fixed /health tokens and the definite
+  `order_lane_not_sent` reject (`goldbot/execution/bridge_lane.py:45-46`), 90 s silence = no reply
+  (`goldbot/execution/bridge_lane.py:43-44`), exit 76 when the child spawned a terminal
+  (`goldbot/ops/services/bridge.py:14`).
+- Live account needs v7 and the lane `separate`, entries refused `bridge_incompatible` otherwise, exits never read it
+  (Amendment 1): `goldbot/ops/bridge_compat.py:59-60,279-284`; `icm-live` carries `order_lane: true`
+  (config/accounts.yaml, disabled).
+- Tests: `tests/test_bridge_close_priority.py`, `tests/test_bridge_close_priority_review.py`,
+  `tests/test_bridge_order_lane.py`.
+
+Gap (not accepted as done): the decision makes the lane safe to use only after the drill on that box (RUNBOOK "Order
+lane and close priority", "Turn the lane on"), and the ADR itself lists as unverified whether MT5 under Wine serves two
+Python IPC clients at once. No drill record exists and no enabled account has `order_lane: true`, so the under-5 s
+close bound is not in force anywhere: every running account has the option-1 bound (the order's hold plus one pass),
+and the live pilot stays blocked by Amendment 1. Recorded as finding `ADR0056-LANE-DRILL` in `config/findings.yaml`
+(owner sre, due 2026-12-19; closes when a drill record `docs/deploy/order-lane-drill-*.md` with the target-VM numbers
+is merged). No open HIGH/CRITICAL finding against this ADR.
