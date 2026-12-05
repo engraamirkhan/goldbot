@@ -1,7 +1,7 @@
 # 0031: Adaptive risk limits
 
 Status: accepted (CTO, 2026-12-05; the controller and its wiring are implemented as written on main 1c9bab4e; the
-pre-registered replay validation has not been run, finding ADR0031-REPLAY; see "Status change 2026-12-05" at the
+pre-registered replay ran once on no evidence (Run 1, vacuous); the validation is still open, finding ADR0031-REPLAY; see "Status change 2026-12-05" at the
 end). History: was proposed (implementer, 2026-10-18; rules frozen before any replay; Amendment A1 from the quant
 review the same day, before any replay; needs trading-safety, quant re-review and CFO review). Lane A: the controller (`goldbot/risk/adaptive.py`) and its tables; lane B wires it into the runner.
 
@@ -38,11 +38,15 @@ it showed):
   P1 two runs byte-identical; P2 every day conforms to the frozen rules (bounds, loosen preconditions, tighten
   triggers, fail-closed, Amendment A1); P3 the replayed limits equal what the nightly job recorded on the days it
   decided. Profit under the limits is not a criterion (none was pre-registered).
-  Result: **PASS on P1-P3, but vacuous.** P1: identical (the three accounts' outputs are also identical to each
+  Result: **PASS on P1-P3, but vacuous.** Not a validation of the frozen rules; finding ADR0031-REPLAY stays open
+  (re-scoped). The reading scoped P1-P3 to adaptive accounts; none was adaptive on any replayed day after 2026-10-26
+  (icm-probe after 2026-10-23), so the run replays the frozen rules counterfactually on all three demo accounts.
+  P1-P3 had no power condition: a controller that only returns its floors would also pass on this evidence. P1: identical (the three accounts' outputs are also identical to each
   other, sha256 `c83a8ef2...`). P2: every day daily 2.00%, weekly 5.00%, supervisor 1.50% / 4.00%, minimum-lot off
   (the floors), no reason code, no loosen, no tighten. P3: core.db `adaptive_state` holds the job's last decisions,
   the same floors with the minimum-lot cap off (icm-demo 2026-10-26, icm-probe 2026-10-23); `adaptive_changes` has
-  0 rows: the replay agrees.
+  0 rows. `adaptive_state` keeps only each account's last decision, so P3 could be tested on 2 account-days of 105
+  (icm-demo 2026-10-26, icm-probe 2026-10-23; vantage-demo none), where the replay agrees.
   Why vacuous: 0 demo and 0 shadow trades in the evidence on every day (no `closed_trades_*.jsonl` record exists in
   the brain's state: the demo accounts trade through exploration arms, recorded in aux.db `exploration_trades`), so
   q = 0 and only the floor path ran; the statistic, Kelly, loosen, loss-streak, drawdown and cost rules were never
@@ -186,8 +190,9 @@ Verified against main 1c9bab4e (deployed on every host). Implemented as written:
 - Replay tool: `scripts/replay_limits.py` / `goldbot/ops/limits_replay.py`, cost rule included (BACKLOG 255).
 
 Gap (not accepted as done): the "Replay log" above still reads that no replay was run. The rules are frozen and were
-meant to be validated by a replay before they decide limits; the controller has been deciding demo limits since lane B
-without that validation. Recorded as finding `ADR0031-REPLAY` in `config/findings.yaml` (owner research-director,
+meant to be validated by a replay before they decide limits; the controller decided demo limits from lane B until 2026-10-26 (icm-probe
+until 2026-10-23) without that validation; since then every enabled demo account is probe_only and runs
+StaticController at the demo ceilings. Recorded as finding `ADR0031-REPLAY` in `config/findings.yaml` (owner research-director,
 due 2026-12-19; closes when the replay log above records a dated run with its range and result). Scope note: on an ADR
 0097 `demo_unlimited` account (icm-probe) the caps this controller sets are lifted by ADR 0097, not by this ADR. Live
 and tiny-live never rise above the defaults (`LimitBounds`, ADR 0032 `clamp`). No open HIGH/CRITICAL finding against
