@@ -4,7 +4,7 @@ rev 2 and its 2026-12-01 erratum, §3, §4 steps 2c and 7, §5, §10; ADR 0113 C
     python scripts/research/dp_v1_train.py capacity --rows ~/tmp/hr-counts-1129/learn/rows_learn.parquet \\
         --raw ~/myproject/goldbot/raw --tiers <r11-v2.1 tiers csv>                  # label-free, no K
     python scripts/research/dp_v1_train.py fit --k-booked <E1 ts|hash>,<S1 ts|hash> --registry <brain registry> \\
-        --fit-dir ~/tmp/seq1-emb-v2 --expected-sha <rows_native sha256> --volmatch <record> --tiers <csv>
+        --fit-dir ~/tmp/seq1-emb-v3 --expected-sha <rows_native sha256> --volmatch <record> --tiers <csv>
 
 `capacity` (erratum F1a; 0 K, label-blind): reads only CAPACITY_COLUMNS of --rows (timestamps, session day, arm, tf,
 the decision quote), so no label column is ever loaded, and drops any label_*/gross column again; keeps the sr-v4 arms
@@ -51,7 +51,7 @@ sys.path.insert(0, str(ROOT))
 RAW = Path.home() / "myproject" / "goldbot" / "raw"
 DEFAULT_ROWS = Path.home() / "tmp" / "hr-rows-1130"
 DEFAULT_COUNT_ROWS = Path.home() / "tmp" / "hr-counts-1129" / "learn" / "rows_learn.parquet"
-DEFAULT_FIT = Path.home() / "tmp" / "seq1-emb-v2"
+DEFAULT_FIT = Path.home() / "tmp" / "seq1-emb-v3"
 DEFAULT_OUT = Path.home() / "tmp" / "dp-v1-heads"
 LEARN_YEARS = list(range(2010, 2018))
 
@@ -220,7 +220,8 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--k-booked", required=True, help="registry row timestamps or config hashes (comma-separated) of "
                    "the dp-v1:E1 and dp-v1:S1 trial rows the evaluator booked (card §5, §10; erratum F4)")
     f.add_argument("--registry", required=True, help="the brain trial registry JSONL (the local mirror is stale)")
-    f.add_argument("--fit-dir", default=str(DEFAULT_FIT), help="the seq1-emb-v2 fits (fold-<f>/ per fold)")
+    f.add_argument("--fit-dir", default=str(DEFAULT_FIT),
+                   help="the seq1-emb-v3 fits (fold-<f>/ per fold; each needs a passing stability record)")
     f.add_argument("--folds", default="2014,2015,2016,2017,v0")
     f.add_argument("--raw", default=str(RAW), help="the raw dir holding xauusd_1m_dukascopy_<year>.parquet")
     f.add_argument("--rows-dir", default=str(DEFAULT_ROWS), help="the pinned history rows build sr-v4 reads")
