@@ -26,7 +26,34 @@ the 3-day count, which counts trading days; the engine trades the floors on thos
 (f) a decision written before the roll for tomorrow applies from tomorrow's roll; until then today's is kept.
 
 Replay log (each run of scripts/replay_limits.py is a validation, never a tuning step; record date, range and what
-it showed): none run yet.
+it showed):
+
+- **Run 1, 2026-12-05 (research-director; validation, not tuning).** Command, on the brain at deployed main
+  4233848a, read only, against a snapshot copied to the brain's /tmp at 15:46 UTC (state record, shadow book, cost
+  tables, engine files, models, `bars_15m`, `exit_fills`; core.db by the SQLite backup API; the manifest of the
+  1,613 input files hashes to sha256 `7b4a0efe2aeb...`, kept on the brain, never published):
+  `scripts/replay_limits.py --account <a> --from 2026-10-19 --to 2026-12-04 --state <snap>/state --models
+  <snap>/models --data-root <snap>/data` for icm-demo, vantage-demo and icm-probe (35 risk days each, weekends
+  skipped). The ADR names no numeric pass rule for a replay; the reading written before the output was seen:
+  P1 two runs byte-identical; P2 every day conforms to the frozen rules (bounds, loosen preconditions, tighten
+  triggers, fail-closed, Amendment A1); P3 the replayed limits equal what the nightly job recorded on the days it
+  decided. Profit under the limits is not a criterion (none was pre-registered).
+  Result: **PASS on P1-P3, but vacuous.** P1: identical (the three accounts' outputs are also identical to each
+  other, sha256 `c83a8ef2...`). P2: every day daily 2.00%, weekly 5.00%, supervisor 1.50% / 4.00%, minimum-lot off
+  (the floors), no reason code, no loosen, no tighten. P3: core.db `adaptive_state` holds the job's last decisions,
+  the same floors with the minimum-lot cap off (icm-demo 2026-10-26, icm-probe 2026-10-23); `adaptive_changes` has
+  0 rows: the replay agrees.
+  Why vacuous: 0 demo and 0 shadow trades in the evidence on every day (no `closed_trades_*.jsonl` record exists in
+  the brain's state: the demo accounts trade through exploration arms, recorded in aux.db `exploration_trades`), so
+  q = 0 and only the floor path ran; the statistic, Kelly, loosen, loss-streak, drawdown and cost rules were never
+  exercised (cost/model None every day). Two findings for the CTO, outside this log's remit: (1) since 2026-10-26
+  this controller decides no account's limits: every enabled demo account is `probe_only`, so `adaptive_enabled` is
+  false and the engines run `StaticController` at the demo ceilings (daily 5%, weekly 6%, minimum-lot 1%), not this
+  ADR's decision; (2) the ATR15 inputs are never computed: the `bars_15m` store has `bid_*`/`ask_*` columns and
+  `limits_job._atr15` needs `high`/`low`/`close`, so the ATR is None on every day in the job (its state has
+  `vol_high` null) and in the replay alike and, by reading 11, the Amendment A1 exploration budget stays off.
+  Conformant as written (fail closed), but caused by a column name, not by missing data. Neither result is a reason
+  to change a frozen rule; a validation with power needs evidence the controller is actually fed.
 
 ## Context
 The owner wants the account limits to be "learnt over time" instead of fixed. Owner-approved DEMO ceilings: account
