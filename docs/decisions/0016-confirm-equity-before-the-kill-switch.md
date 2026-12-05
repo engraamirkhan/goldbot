@@ -1,8 +1,9 @@
 # 0016: Confirm a 12% equity read before the kill switch closes everything
 
-Status: proposed (implementer, 2026-10-11; BACKLOG 44, trading-safety re-verification LOW-C; revised 2026-10-12 after
-the trading-safety review of d2f2999: HIGH-1 sticky pending, MEDIUM-2 swap and every symbol, LOW-4 persisted; LOW-3
-declined, see below; needs trading-safety re-review)
+Status: accepted (CTO, 2026-12-05; implemented as written on main 1c9bab4e, see "Status change 2026-12-05" at the
+end). History: was proposed (implementer, 2026-10-11; BACKLOG 44, trading-safety re-verification LOW-C; revised
+2026-10-12 after the trading-safety review of d2f2999: HIGH-1 sticky pending, MEDIUM-2 swap and every symbol, LOW-4
+persisted; LOW-3 declined, see below; needs trading-safety re-review)
 
 ## Context
 The 12% drawdown kill switch (design: Drawdown kill switch) closes every position on the account at market, moves the
@@ -168,3 +169,26 @@ flatten them is an owner decision".
   of another symbol is never sent (its volume step is not read). Multi-account flattening and bridge protocol v6 are
   not part of this change. SRE follow-up (C9): a health WARN when `kill_everything` stays set with closes due.
 - **Evidence.** `tests/test_kill_switch_everything.py` (BACKLOG 62 section), `tests/test_close_any_symbol.py`.
+
+## Status change 2026-12-05 (CTO): proposed -> accepted
+
+Verified against main 1c9bab4e (deployed on every host). The decision and both amendments are in the code as written:
+- Rule 1 (corroboration by balance + profit + swap of every position, `account_positions`, within
+  `equity_check_tolerance`; equity and balance > 0; unreadable book never corroborates):
+  `goldbot/engine/runner.py:2057-2070` (`_equity_corroborated`); tolerance and recovery settings
+  `goldbot/config.py:223,225` (0.02, 60 s).
+- Rule 2, sticky pending, the 10% hysteresis line and the 60 s recovery clock, `equity_recovered` on clearing, re-read
+  on the next tick: `goldbot/engine/runner.py:2015-2055` (`_equity_unconfirmed`).
+- No stage moves while pending: `goldbot/risk/gate.py:741` (`update_stage`); entries refused `equity_unconfirmed`:
+  `goldbot/risk/gate.py:1030-1031`.
+- Pending survives a restart (`stage2_pending_since`, saved at once): `goldbot/engine/runner.py:2072-2078`,
+  `goldbot/engine/store.py:148,240,271` (`risk_<account>.json`), `goldbot/engine/risk_state.py:27,65`.
+- F1 correction (`_kill_everything` set before any I/O and persisted) and the BACKLOG 62 amendment (every symbol via
+  `account_positions`, fallback to `positions()` with the flag kept):
+  `goldbot/engine/runner.py:1396-1417,1985,2107-2143`.
+- Tests: `tests/test_equity_confirmation.py`, `tests/test_kill_switch_everything.py`, `tests/test_close_any_symbol.py`.
+
+Later changes that bound this rule (not edits to it): the confirmation threshold is `RiskGate.halt_at`
+(`goldbot/risk/gate.py:754-760`), i.e. `dd_stage2` (12%) and never above ADR 0106's 15% on real money; on an ADR 0097
+`demo_unlimited` account the stage machine is frozen below HALTED (`goldbot/risk/gate.py:818`), so this rule only
+filters reads there. No open HIGH/CRITICAL finding against this ADR.

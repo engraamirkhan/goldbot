@@ -8,12 +8,51 @@
 # A value needs `source` (where and which window) and `as_of` (the last day of the window); the loader refuses one
 # without them, and treats one older than 400 days (ADV_MAX_AGE_DAYS) as unknown.
 #
-# `adv_notional: null` = not filled yet: every real-money entry in that instrument is refused `rm_volume_unknown`
+# An adv_notional of null = not filled yet: every real-money entry in that instrument is refused `rm_volume_unknown`
 # (fail closed). Market data never lives here, only the one reference figure (ADR 0048).
+#
+# Schema trap: an entry is an AdvReference (extra="forbid"): only adv_notional, currency, source and as_of. Any other
+# key (method, url, ...) makes the entry invalid and the loader drops it, so real money is refused. The method goes
+# in `source` and in these comments; tests/test_real_money_limits.py proves every live-tradable instrument loads.
+#
+# Which instruments: a live account trades XAUUSD only (goldbot/ops/accounts.py `_gold_only_off_demo`; icm-live and
+# vantage-live, symbol XAUUSD; vantage-live-obs is observe_only and never orders). So XAUUSD is the only entry needed.
+#
+# XAUUSD, filled 2026-12-05 by the data engineer. All inputs are CME Group press releases (public, on PR Newswire):
+#   [1] 2026-07-27 "Traders Drive Strong Demand in First Weekend of CME Group's 24/7 Gold Futures": "A record
+#       $125 billion average notional traded each day across CME Group's gold futures this year"; "metals business ...
+#       first half of 2026 ... 1.3M contracts traded daily"; 1-Ounce Gold futures 87,000 contracts ADV in H1 2026.
+#       https://www.prnewswire.com/news-releases/traders-drive-strong-demand-in-first-weekend-of-cme-groups-247-gold-futures-302835516.html
+#   [2] 2026-04-02 "CME Group Reaches All-Time Record Monthly and Quarterly Average Daily Volume", Q1 2026: Gold (GC,
+#       100 oz) futures ADV 282,000 contracts; Micro Gold (MGC, 10 oz) futures ADV 714,000 contracts.
+#       https://www.prnewswire.com/news-releases/cme-group-reaches-all-time-record-monthly-and-quarterly-average-daily-volume-302732273.html
+#   [3] Monthly Metals ADV, all metals contracts: Jul 2026 788,000; Aug 1.0 M; Sep 1.0 M; Oct 805,000; Nov 1.2 M
+#       (releases of 2026-08-04, 09-02, 10-02, 11-03, 12-02), e.g. Nov 2026:
+#       https://www.prnewswire.com/news-releases/cme-group-hits-record-november-adv-of-39-5-million-contracts-up-19-year-over-year-302955298.html
+#       https://www.prnewswire.com/news-releases/cme-group-reports-record-october-adv-of-30-million-contracts-up-15-year-over-year-302927436.html
+# Method (USD notional per day, GC only, conservative at every step):
+#   a. GC share of gold-futures ounces, Q1 2026 [2]: 282,000 x 100 / (282,000 x 100 + 714,000 x 10 + 87,000 x 1)
+#      = 0.796 (micro and 1-oz contracts are excluded: they are not the GC reference).
+#   b. GC notional, 2026 year to date at [1]: 125e9 x 0.796 = 99.5e9 USD per day.
+#   c. Activity since then: mean monthly Metals ADV Jul-Nov 2026 [3] = 958,600 vs 1.3 M in H1 [1]: x 0.737
+#      = 73.4e9 USD per day. Price moves after July are ignored (a higher gold price would only raise the notional).
+#   d. Rounded DOWN to 70e9 USD per day. Implied price check: 70e9 / (282,000 x 100 x 0.737) = 3,366 USD/oz, below
+#      every 2026 gold price (the 2026-07-27 release puts 15,000 1-oz contracts at about 60 M USD, ~4,000 USD/oz),
+#      so the figure understates GC volume rather than overstates it.
+#   Cross-check (not re-verified on 2026-12-05): the World Gold Council puts COMEX gold at about 114e9 USD per day
+#   for 2025 (docs/research/xauusd-trader-playbook.md 2.1, https://www.gold.org/goldhub/data/gold-trading-volumes).
+#   Scale: 1 % of 70e9 = 700 M USD per order (about 1,750 lots at 4,000 USD/oz), so for this account size the rule
+#   never binds; being low costs nothing. The figure is a cap on order size, not a sizing input.
+# Refresh: quarterly (next by 2027-03-31; the loader expires it after 2028-01-04, as_of + 400 days) and after any
+# month whose Metals ADV falls below 600,000 contracts: re-derive from the latest CME releases (GC contracts x 100 oz x settle once a GC-specific ADV figure is published).
 schema: 1
 instruments:
   XAUUSD:
-    adv_notional: null        # USD per day; to be filled by the data engineer (COMEX GC reference)
+    adv_notional: 70000000000.0   # USD per day (70e9), COMEX GC futures notional, conservative; method above
     currency: USD
-    source: ""                # e.g. "CME Group GC daily volume report, 60 trading days to as_of, x 100 oz x settle"
-    as_of: null
+    source: >-
+      CME Group press releases (PR Newswire): 2026-07-27 gold futures avg notional 125e9 USD/day YTD 2026, times the
+      Q1 2026 GC ounce share 0.796 (GC 282k x 100 oz vs MGC 714k x 10 oz, 1-oz 87k; release 2026-04-02), times
+      Jul-Nov 2026 vs H1 2026 Metals ADV 0.737 (958.6k vs 1.3M; monthly releases to 2026-12-02) = 73.4e9, rounded
+      down to 70e9 USD per day
+    as_of: 2026-11-30          # the last day of the latest window used (November 2026 Metals ADV, released 2026-12-02)

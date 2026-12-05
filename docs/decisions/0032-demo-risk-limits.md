@@ -1,7 +1,8 @@
 # 0032: Demo risk limits under the owner's delegation
 
-Status: proposed (implementer, 2026-10-18); merge needs the owner's confirmation of the approval below (see
-"Consequences")
+Status: accepted (CTO, 2026-12-05; implemented as written on main 1c9bab4e, values since amended by ADR 0042; see
+"Status change 2026-12-05" at the end). History: was proposed (implementer, 2026-10-18); merge needs the owner's
+confirmation of the approval below (see "Consequences")
 
 ## Context
 
@@ -92,3 +93,27 @@ phrase; the demo-terminal check at start and per order; the trial budget, the ho
   files of accounts that no longer run.
 * **Rollback.** A release without this change ignores `risk_overrides` and the two core.db tables (migration 3 is
   additive), so it trades the defaults.
+
+## Status change 2026-12-05 (CTO): proposed -> accepted
+
+Verified against main 1c9bab4e (deployed on every host). Implemented as written:
+- 1. Ceilings, demo only: `RiskCeilings` bounded at daily 0.05, weekly 0.10, min-lot 0.01 and `DEMO_ENVELOPE`
+  (`goldbot/risk/limits_profile.py:54-65`); `risk_overrides` refused on a non-demo account or without
+  `daily_loss_limit_abs` (`goldbot/ops/accounts.py:520-526`).
+- 2. The seam: `StaticController` (`goldbot/risk/limits_profile.py:152`), `clamp` (`:220`); ADR 0031's controller
+  plugs in through it (`goldbot/ops/services/engine.py:1086-1098`).
+- 3. Limits read on every refresh and journalled / stored: `EngineLimits` (`goldbot/engine/limits_apply.py:299`,
+  resolve at `:352`; the decision's `Engine._apply_limits` moved there under ADR 0023), core.db `limits_state` /
+  `limits_changes` (`goldbot/db/migrations.py:1280-1290`).
+- 5. Supervisor lockstep: `SUPERVISOR_DEMO_ENVELOPE` = (0.0375, 0.075) and `supervisor_ceilings`
+  (`goldbot/risk/limits_profile.py:68,389`).
+- 6. Revert on size-down / halt, persisted, owner re-arm only at a normal stage, `limits_reset_refused` otherwise:
+  `goldbot/engine/limits_apply.py:306,403-425`.
+- 7. Tagging and the phase-gate rule: `ADR0032_CUTOVER` (`goldbot/risk/limits_profile.py:71`),
+  `counts_as_default_evidence` wired in `goldbot/ops/gates_phase.py:835`; shadow tag `goldbot/engine/shadow.py:104`.
+
+Values today: ADR 0042 amended the icm-demo and icm-probe figures (config/accounts.yaml `risk_overrides` and
+`daily_loss_limit_abs`); they remain inside the `RiskCeilings` bounds above, which only a new ADR can raise. The
+relayed owner approval was never confirmed in this file; the owner's later standing directives (demo limits are the
+experts' call, 2026-10-18 and 2026-11-26) cover it, and live and tiny-live still cannot be widened (`clamp`). No open
+HIGH/CRITICAL finding against this ADR.

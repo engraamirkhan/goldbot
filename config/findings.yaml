@@ -115,12 +115,32 @@ findings:
     source: audit 2026-11-20 finance N10 / P6 (0 of 811 exits since 9 Nov); replace with a measured check once the field exists
     check: {fn: manual, params: {}}
 
+  # Progress 2026-12-05 (cfo, docs/finance/hosting-books-2026-10-11.md): October and November BOOKED per resource
+  # from the provider's cost report; the invoice list is empty (account never upgraded from the sign-up promotion),
+  # so cash paid is nil. Not yet SETTLED: the promotion-credit draw-down is console-only and usage since the
+  # promotion expired is unrated. Stays open until P9-HOSTING-SETTLE closes; the reclaim risk is P9-PROMO-GRACE.
   - id: P9-HOSTING-BOOKS
     title: Hosting booked from the cloud provider's cost report and settled against the invoice
     owner: cfo
     severity: high
     due: 2026-12-03
     source: audit 2026-11-20 summary 10, finance N4 / P9, SRE cost section
+    check: {fn: manual, params: {}}
+
+  - id: P9-PROMO-GRACE
+    title: Paid bridge hosts survive the end of the provider's post-promotion grace period (owner decision on the plan)
+    owner: program-director
+    severity: high
+    due: 2026-12-12
+    source: cfo 2026-12-05 hosting books s.5 (promotion expired about 2026-11-15; paid VMs reclaimed after 30 days unless the account is upgraded; owner-only paid-plan decision, queued by the program-director)
+    check: {fn: manual, params: {}}
+
+  - id: P9-HOSTING-SETTLE
+    title: Hosting settled against the provider's promotion-credit statement and first invoice
+    owner: cfo
+    severity: medium
+    due: 2027-01-08
+    source: cfo 2026-12-05 hosting books s.6 (narrower part of P9-HOSTING-BOOKS; credit draw-down needs the owner's console read; grace-period usage settles on the first invoice after an upgrade)
     check: {fn: manual, params: {}}
 
   - id: P10-OCT-REVIEW
@@ -357,13 +377,39 @@ findings:
     source: audit 2026-11-20 engineering debt 4
     check: {fn: file_text, params: {patterns: ["docs/decisions/0016-*.md", "docs/decisions/0031-*.md", "docs/decisions/0032-*.md", "docs/decisions/0052-*.md", "docs/decisions/0056-*.md", "docs/decisions/0075-*.md"], regex: "(?im)^status: proposed", expect: absent}}
 
+  # CTO status review of the order-path ADRs 2026-12-05 (ENG-PROPOSED-ADRS): accepted what main does; the gaps below
+  # are what the ADRs promise and main does not yet do.
+  - id: ADR0031-REPLAY
+    title: The frozen adaptive-limits rules validated by a recorded replay (ADR 0031 replay log still says none was run)
+    owner: research-director
+    severity: medium
+    due: 2026-12-19
+    source: CTO ADR status review 2026-12-05 (ADR 0031 accepted with this gap); the controller decides demo limits nightly without the pre-registered validation; run scripts/replay_limits.py --data-root, quant-reviewer reads it, the dated run goes in the ADR's replay log
+    check: {fn: file_text, params: {patterns: ["docs/decisions/0031-*.md"], regex: "none run yet", expect: absent}}
+
+  - id: ADR0056-LANE-DRILL
+    title: Order-lane drill run on one demo Wine MT5 box and recorded (two terminal clients, close under 5 s with an entry in flight, memory, rollback)
+    owner: sre
+    severity: high
+    due: 2026-12-19
+    source: CTO ADR status review 2026-12-05 (ADR 0056 accepted with this gap); no enabled account runs the lane, so the under-5 s close bound is in force nowhere and the live pilot stays blocked (Amendment 1); RUNBOOK "Turn the lane on" on the least-at-stake demo box outside an active session, target-VM numbers and the order_lane false rollback time in the record
+    check: {fn: file_exists, params: {pattern: "docs/deploy/order-lane-drill-*.md"}}
+
+  - id: ADR0075-REPLAY-GUARD
+    title: History replay applies the spread-plus-commission over stop guard (ADR 0075) so history and live reads of an arm are comparable
+    owner: research-director
+    severity: medium
+    due: 2026-12-19
+    source: CTO ADR status review 2026-12-05 (ADR 0075 reading rule follow-up); goldbot/research/history_replay.py has no spread_over_stop, so replayed arms admit entries the RiskGate refuses
+    check: {fn: file_text, params: {patterns: ["goldbot/research/history_replay.py"], regex: "spread_over_stop", expect: present}}
+
   - id: ENG-ORDER-PATH-GUARD
     title: AST guard test that every place_order goes through order_send after RiskGate.check; exploration.py capped
     owner: cto
     severity: high
     due: 2026-12-04
     source: audit 2026-11-20 engineering debt 5
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-05, evidence: "tests/test_order_path_guard.py (commit \"test: AST guard that every entry send goes through RiskGate.check\", branch impl/order-path-guard-1205): every entry send site in goldbot/ allow-listed with its reason at its count, the three gate sites read books.check (RiskGate.check) before Engine._execute, exits ungated, engine/exploration.py capped at 3,500 lines; no ungated entry path found"}}
 
   - id: ENG-TEST-SPEED
     title: Default test run under 10 minutes; the five flakiest tests fixed (0 reruns in 5 runs)
@@ -612,7 +658,7 @@ findings:
     source: brain journal 2026-11-30/12-01, sr_v4_gate_decisions all outcome stale reason no_vector "not built in time";
       fix on branch fix/sr-v4-gate-vector-in-time (build lane ahead of scoring, GATE_WAIT_S 15 s); closes when
       icm-probe RBR15 records live gate decisions (kept/rejected/explore) after the deploy, verified on the brain
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-05, evidence: "brain health 2026-12-05 10:41 UTC on 1c9bab4e: sr_v4_gate icm-probe/RBR15 2026-12-04 11 decisions, 11 live, 0 stale; sr_v4_gate_rates stale 0/11"}}
 
   - id: GATE-FAIL-OPEN-UNWATCHED
     title: The generic sr-v2 gate's fail-open count is published only in the engine state file; no health check reads it

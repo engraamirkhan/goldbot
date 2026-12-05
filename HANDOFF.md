@@ -5,6 +5,15 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- Order-path guard (finding ENG-ORDER-PATH-GUARD, closed): `tests/test_order_path_guard.py` walks goldbot/ with the AST
+  and fails on any entry send (`place_order`, terminal `order_send`, `order_send.send`, an order Sender's `start`,
+  `Engine._execute`, `_call("place_order")`, `order_send._send`) that is not in its allow-list with a reason, at its exact count; importing `send`/`_send` from order_send, a send attribute taken as a value (stored, partial) and the order Sender read outside order_send.py always fail, and every other `.send(...)` call is listed. The three
+  gate sites (`Engine._decide`, `Engine._apply_decision`, `cost_probe._place`, which exploration sends through) must
+  assign `books.check` and read `.allowed` before `_execute`; `books.check` is `RiskGate.check` on every return that
+  can allow; the bridge smoke sends only behind `check_operational`. Exits stay ungated: no function that calls a
+  broker's `close`/`modify` may call a gate check. `engine/exploration.py` is capped at 3,500 lines (measured 3,475;
+  only falls). No ungated entry path was found. A new send site fails CI until it is listed: route it through
+  `Engine._execute` behind `books.check` instead.
 - dp-v1 encoder `seq1-emb-v3` read-by slip (research-director, 2026-12-05; 0 K, no analysis change): the v0 read-by of 2026-12-04 was missed after the 12-02 usage-limit stall, so the v0 gate moves to 2026-12-06 23:59 UTC and the fold gates to 2026-12-07 23:59 UTC. A missed date is never a pass. The note is appended after the signatures of `docs/research/prereg-amendment-2026-12-02-dp-v1-encoder-v3.md`; the signed text (e1990929) is unchanged. The v0 fit started 2026-12-05 09:12 UTC, and its A5 sample sha equals `STAB_SAMPLE_V0`. Brain `check_budget(2)` was read-only on 2026Q4 (3,437/3,500 used), with no dp-v1 row booked, so K 2 is in place and the K stop is not triggered. Bars, staging and the kill rule are unchanged. Quant-reviewer: GO 2026-12-05 (sha 7b4132ca).
 - The engine's bridge client backs off a refusing bridge (2026-12-02, branch fix/bridge-backoff; SRE: a 4 s bridge
   restart drew 386 refused connections through the icm-probe tunnel, up to 128 a second, 11,217 such journal lines

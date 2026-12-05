@@ -66,7 +66,14 @@
   "weekly_cap": 0.05
  },
  "icm-live": {
-  "adv_reference": {},
+  "adv_reference": {
+   "XAUUSD": {
+    "adv_notional": 70000000000.0,
+    "as_of": "2026-11-30",
+    "currency": "USD",
+    "source": "CME Group press releases (PR Newswire): 2026-07-27 gold futures avg notional 125e9 USD/day YTD 2026, times the Q1 2026 GC ounce share 0.796 (GC 282k x 100 oz vs MGC 714k x 10 oz, 1-oz 87k; release 2026-04-02), times Jul-Nov 2026 vs H1 2026 Metals ADV 0.737 (958.6k vs 1.3M; monthly releases to 2026-12-02) = 73.4e9, rounded down to 70e9 USD per day"
+   }
+  },
   "blackout_entries": true,
   "daily_cap": 0.02,
   "daily_loss_limit_abs": 6.25,
@@ -152,7 +159,14 @@
   "weekly_cap": 0.05
  },
  "vantage-live": {
-  "adv_reference": {},
+  "adv_reference": {
+   "XAUUSD": {
+    "adv_notional": 70000000000.0,
+    "as_of": "2026-11-30",
+    "currency": "USD",
+    "source": "CME Group press releases (PR Newswire): 2026-07-27 gold futures avg notional 125e9 USD/day YTD 2026, times the Q1 2026 GC ounce share 0.796 (GC 282k x 100 oz vs MGC 714k x 10 oz, 1-oz 87k; release 2026-04-02), times Jul-Nov 2026 vs H1 2026 Metals ADV 0.737 (958.6k vs 1.3M; monthly releases to 2026-12-02) = 73.4e9, rounded down to 70e9 USD per day"
+   }
+  },
   "blackout_entries": true,
   "daily_cap": 0.02,
   "daily_loss_limit_abs": null,
@@ -218,7 +232,14 @@
   "weekly_cap": 0.05
  },
  "vantage-live-obs": {
-  "adv_reference": {},
+  "adv_reference": {
+   "XAUUSD": {
+    "adv_notional": 70000000000.0,
+    "as_of": "2026-11-30",
+    "currency": "USD",
+    "source": "CME Group press releases (PR Newswire): 2026-07-27 gold futures avg notional 125e9 USD/day YTD 2026, times the Q1 2026 GC ounce share 0.796 (GC 282k x 100 oz vs MGC 714k x 10 oz, 1-oz 87k; release 2026-04-02), times Jul-Nov 2026 vs H1 2026 Metals ADV 0.737 (958.6k vs 1.3M; monthly releases to 2026-12-02) = 73.4e9, rounded down to 70e9 USD per day"
+   }
+  },
   "blackout_entries": true,
   "daily_cap": 0.02,
   "daily_loss_limit_abs": null,
