@@ -115,12 +115,32 @@ findings:
     source: audit 2026-11-20 finance N10 / P6 (0 of 811 exits since 9 Nov); replace with a measured check once the field exists
     check: {fn: manual, params: {}}
 
+  # Progress 2026-12-05 (cfo, docs/finance/hosting-books-2026-10-11.md): October and November BOOKED per resource
+  # from the provider's cost report; the invoice list is empty (account never upgraded from the sign-up promotion),
+  # so cash paid is nil. Not yet SETTLED: the promotion-credit draw-down is console-only and usage since the
+  # promotion expired is unrated. Stays open until P9-HOSTING-SETTLE closes; the reclaim risk is P9-PROMO-GRACE.
   - id: P9-HOSTING-BOOKS
     title: Hosting booked from the cloud provider's cost report and settled against the invoice
     owner: cfo
     severity: high
     due: 2026-12-03
     source: audit 2026-11-20 summary 10, finance N4 / P9, SRE cost section
+    check: {fn: manual, params: {}}
+
+  - id: P9-PROMO-GRACE
+    title: Paid bridge hosts survive the end of the provider's post-promotion grace period (owner decision on the plan)
+    owner: program-director
+    severity: high
+    due: 2026-12-12
+    source: cfo 2026-12-05 hosting books s.5 (promotion expired about 2026-11-15; paid VMs reclaimed after 30 days unless the account is upgraded; owner-only paid-plan decision, queued by the program-director)
+    check: {fn: manual, params: {}}
+
+  - id: P9-HOSTING-SETTLE
+    title: Hosting settled against the provider's promotion-credit statement and first invoice
+    owner: cfo
+    severity: medium
+    due: 2027-01-08
+    source: cfo 2026-12-05 hosting books s.6 (narrower part of P9-HOSTING-BOOKS; credit draw-down needs the owner's console read; grace-period usage settles on the first invoice after an upgrade)
     check: {fn: manual, params: {}}
 
   - id: P10-OCT-REVIEW
