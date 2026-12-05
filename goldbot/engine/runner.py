@@ -548,6 +548,7 @@ class Engine:
         # health FAILs after QUOTE_INVALID_FAIL_S), and when the state file was last written meanwhile
         self._quote_invalid_since: pd.Timestamp | None = None
         self._invalid_state_written: pd.Timestamp | None = None
+        self.barrier = downtime.Barrier()            # the time barrier's state (engine/downtime.py, R1 2026-12-02)
         self._dq_repeats: dict[str, int] = {}        # ticks folded into the pending event of each check (LOW-1)
         self._looks = unconfirmed.Looks()            # BACKLOG 72: this process's looks at unconfirmed orders
         self._last_state_write: pd.Timestamp | None = None   # tick time of the last account refresh and write
@@ -661,6 +662,7 @@ class Engine:
             return []
         self._quote_invalid_since = self._invalid_state_written = None
         prev, self._last_tick = self._last_tick, t
+        self.barrier.first_pass = self.barrier.first_pass or self._now(t)   # L5: its clock, never a stale stamp
         if self._error_awaits_tick:     # date a pending tick error by this tick's stamp (never earlier than it was)
             self._error_tick_ts = t.ts_utc if self._error_tick_ts is None else max(self._error_tick_ts, t.ts_utc)
             self._error_awaits_tick = False
@@ -715,6 +717,7 @@ class Engine:
             self._last_state_write = t.ts_utc
         elif self._state_heartbeat_due():
             self._guard(lambda: state_heartbeat.write(self))
+        self._guard(lambda: downtime.valid_pass(self, t))   # R1: a frozen stamp closes no bar; the hold still ends
         self.last_bar_close = bar_close if self.broker_m1.held is None else self.last_bar_close   # a held close stays due
         books.exploration_pass(self, t)    # after the exits and the bar close's decisions (+ key zones); never raises
         self._flush_closed()               # after every exit of this tick has been sent
@@ -754,9 +757,9 @@ class Engine:
     def _host_clock_exits(self, now: pd.Timestamp) -> None:
         """Without a price, and only once the feed is dead (re-verification NEW-1/2): never on a single bad quote.
 
-        Time barrier: a trade whose `bars_held` plus the whole decision bars elapsed since the last close counted in it
-        (`bars_through`, else a close this engine processed, or its entry bar) with a minute expected open (`downtime.open_bars`,
-        the downtime catch-up's rule) reaches `max_bars` is closed (`time_exit`), once quotes have been invalid for
+        Time barrier (`downtime.time_barrier`, which every valid pass also runs: `downtime.valid_pass`): a trade whose
+        `bars_held` plus the whole decision bars since its last counted close (else its entry bar) with a minute expected
+        open (`downtime.open_bars`) reaches `max_bars` is closed (`time_exit`), once quotes have been invalid for
         QUOTE_DEAD_S. A weekend, a whole daily break or an exchange holiday never counts.
 
         Friday flatten: past the weekend cut (server time) and before the weekend rule completed, every position of
@@ -769,15 +772,7 @@ class Engine:
         since = self._quote_invalid_since
         dead = since is not None and (now - since).total_seconds() >= QUOTE_DEAD_S
         if dead:
-            sec = tf_seconds(self.cfg.decision_tf)
-            for pid, tr in list(self.open.items()):
-                opened = tr.opened_utc or tr.entry_bar_ts
-                last = downtime.counted_through(self, tr)        # its bars_held's last close, when known
-                bases = [x for x in (last, opened.floor(f"{sec}s") if opened is not None else None) if x is not None]
-                if pid in self._close_due or not bases:
-                    continue
-                if tr.bars_held + downtime.open_bars(self.sessions, sec, max(bases), now) >= tr.max_bars:
-                    self._try_close(pid, "time_exit", now, clock="host")
+            self._guard(lambda: downtime.time_barrier(self, now, now, clock="host"))  # fails apart from the flatten
         if (ln := weekend_lane.lane(self.cfg, now)) is not None:
             weekend_lane.step(self, now, ln)       # ADR 0062: no Friday cut; the lane's flatten needs no price
             return

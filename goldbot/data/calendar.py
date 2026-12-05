@@ -17,8 +17,9 @@ Session profiles per asset class (multi-instrument plan 2026-11-02: "Sessions pe
 trading_sessions; Friday cut per symbol"; early closes): `SESSION_PROFILES` holds one static server-time table per
 registry `session_profile` (goldbot/instruments.py), from the exchange hours of the instrument's underlying market,
 widened at both ends to the union over the DST weeks in which the server clock (Europe/Athens) and the exchange's
-clock differ, so the table errs towards closed (entries only: a closed minute refuses an entry, it never touches an
-exit). A profile may add server-time pauses inside the day (`daily_pauses`: Osaka's midday break, the CBOT grains'
+clock differ, so the table errs towards closed (a closed minute refuses an entry; for exits, `expected_open` decides
+which bars a time exit counts: engine/downtime.py, the downtime catch-up, backlog 164's dead-feed barrier and
+trading-safety R1's valid-pass barrier, so a minute wrongly closed delays a time exit by that bar). A profile may add server-time pauses inside the day (`daily_pauses`: Osaka's midday break, the CBOT grains'
 morning gap), its own Friday cut (`friday_cut`, read by goldbot/risk/windows.py `weekend_cut`) and its exchange
 holidays (`holidays`: CME Globex closures and early halts, the CBOT/ICE US whole-day closures, the Eurex/ICE Europe
 closing days). A non-gold profile is intersected with the broker's own session list (`intersect_broker`): each can

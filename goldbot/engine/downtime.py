@@ -18,15 +18,17 @@ of the market, so a close the engine never saw (a restart, a deploy, a crash) st
 * the credit is logged per trade and summed in `downtime_bars` (orders file, then the closed-trade record): such a
   trade's time exit or hard flat comes at the restart close, not at its label's deadline (quant review Q-2).
 
-The same any-minute rule counts the dead-feed time barrier's bars (`open_bars`, backlog 164), so the no-quote barrier
-and the catch-up agree on a hold. The last processed base close is saved with the orders file before its decisions run
-(`processed`) and restored at start (`restore`, backlog 163): a restart never decides a close twice.
+The same any-minute rule counts the time barrier's bars (`open_bars`, backlog 164; `time_barrier`), so the barrier and
+the catch-up agree on a hold. The barrier runs on dead-feed passes and, with the bar-close grace, on every valid pass
+(trading-safety R1, 2026-12-02: a valid quote with a frozen stamp closes no bar). The last processed base close is
+saved with the orders file before its decisions run (`processed`) and restored at start (`restore`, backlog 163): a
+restart never decides a close twice.
 
 Exits only get earlier than before, never later. A trade with no `bars_through` (saved before it existed: the first
 deploy; adopted at the broker) counts from its next close, as before. A session table that cannot answer credits
 nothing (logged); a downtime longer than CATCH_UP_DAYS is credited its first CATCH_UP_DAYS. Closes this engine skipped
-while running (a failed positions read, a bar no tick fell in) are not credited: that is unchanged. Automatic, never
-gated."""
+while running (a failed positions read, a bar no tick fell in) are not credited to `bars_held`; the time barrier
+still counts an open bar no tick fell in (R1). Automatic, never gated."""
 from __future__ import annotations
 
 import logging
@@ -38,11 +40,12 @@ import pandas as pd
 
 from goldbot.config import tf_seconds
 from goldbot.data.calendar import SessionTable
-from goldbot.engine import below_floor
+from goldbot.engine import below_floor, broker_bars
 
 if TYPE_CHECKING:
     from goldbot.engine.runner import Engine
     from goldbot.engine.store import OpenTrade
+    from goldbot.execution.broker import Tick
     from goldbot.telegram.approvals import Proposal
 
 log = logging.getLogger(__name__)
@@ -58,12 +61,93 @@ def missed_closes(sessions: SessionTable, sec: int, after: pd.Timestamp, before:
 
 
 def open_bars(sessions: SessionTable, sec: int, base: pd.Timestamp, now: pd.Timestamp) -> int:
-    """The dead-feed time barrier (`Engine._host_clock_exits`; backlog 164, moved out of runner.py): whole `sec`-second
+    """The time barrier's count (`time_barrier`; backlog 164, moved out of runner.py): whole `sec`-second
     bars from `base` to `now` that `missed_closes`' rule counts (a minute in `SessionTable.expected_open`), so the
     no-quote barrier and the downtime catch-up agree on a hold; at most 7 days of bars. 0 when the table cannot answer
     (the time exit then waits for a bar close; the broker's stop stays in place)."""
     n = min(int((now - base).total_seconds() // sec), 7 * 86400 // sec)
     return _open_count(sessions, sec, base, n, "the priceless time barrier (%s)")
+
+
+class Barrier:
+    """The time barrier's state on the engine (`Engine.barrier`; moved out of runner.py, ADR 0023 line cap)."""
+
+    def __init__(self) -> None:
+        self.counts: dict[int, tuple[int, int, int]] = {}   # pid -> (base, whole bars, open bars): the per-bar memo
+        self.first_pass: pd.Timestamp | None = None         # this process's first valid pass, on its clock (L5)
+        self.pending: dict[int, int] = {}                   # downtime credits added when recorded closed (M1)
+
+
+def valid_pass(eng: Engine, t: Tick) -> None:
+    """Every valid pass, after its bar close (trading-safety R1, 2026-12-02): `time_barrier` with the bar-close grace
+    (broker_bars.GRACE = runner.BAR_CLOSE_GRACE_S, tested), unless a close is held for its broker bar (that close runs
+    its time exits at once: broker_bars._held_exits). Its rows say `clock: host` live, `tick` in a replay. The first
+    valid pass's clock (`Barrier.first_pass`) is set at the top of `Engine._on_tick`, before any step that may raise."""
+    now = eng._now(t)
+    if eng.broker_m1.held is None:
+        time_barrier(eng, now, now - broker_bars.GRACE, counted_only=True,
+                     clock="host" if eng.cfg.live_clock else "tick")
+
+
+def time_barrier(eng: Engine, now: pd.Timestamp, through: pd.Timestamp, *, counted_only: bool = False,
+                 **extra: object) -> None:
+    """The time barrier on the clock (`open_bars`): a trade whose `bars_held` plus the open bars from the last close
+    counted in it (`counted_through`, never before its entry bar) to `through` reaches `max_bars` is closed `time_exit`
+    at `now`. The dead-feed path passes `through` = now once quotes have been invalid for QUOTE_DEAD_S
+    (`Engine._host_clock_exits`); every valid pass passes now less BAR_CLOSE_GRACE_S (trading-safety R1, 2026-12-02):
+    a decision bar closes only when a quote is stamped in the next bar, so a valid quote with a frozen stamp closed no
+    bar and the exit waited for a fresh tick, while the label counts every open bar. A bar counted here is one the
+    bar-close path would have counted at the same moment or one it never closed, so an exit only gets earlier;
+    `bars_held` is never written (the bar closes stay its only writer) and nothing but a close is ever sent.
+
+    `counted_only` (the valid pass): a trade with bars held > 0 but no known counted close (a cold start before its
+    first close, an adopted or pre-`bars_through` trade) is left to the bar closes, since counting from its entry bar
+    would count its held bars twice and close it before its label's hold; one with no bars held counts from its entry
+    bar (nothing to count twice). The dead-feed path counts every such trade from its entry bar (safety review S-2:
+    its exit is then never later).
+
+    A trade restored from the orders file and closed here before this engine counted any close (a downtime made it
+    overdue) is recorded like the catch-up at a first close (`age`, quant review Q-2 / R-1): the open closes between
+    its `bars_through` and this engine's first valid pass (the host clock live, `Barrier.first_pass`: a frozen
+    pre-downtime stamp never shortens it, safety review L5) are held in `Barrier.pending` and added to
+    `downtime_bars` when the position is recorded closed (`closed_record.note_closed`), whichever path closes it (this
+    close, a `_retry_closes` retry after a refusal, the broker; safety review M1), so label-vs-live reconciliation can
+    exclude it. `age` drops the pending credit when it credits the same closes at the first counted close, so they
+    are counted once; it lives in memory only, so a restart credits from `bars_through` again, never twice. Rows are
+    tagged `source: time_barrier`.
+
+    Called every pass: the session table is read only when the elapsed whole bars could make the trade due, and once
+    per trade and bar (`Barrier.counts`), so a frozen weekend quote never rescans the window on every pass;
+    bar starts are integer epoch seconds, never a Timestamp floor per trade and pass."""
+    sec = tf_seconds(eng.cfg.decision_tf)
+    through_s = int(through.timestamp())
+    memo: dict[int, tuple[int, int, int]] = {}
+    for pid, tr in list(eng.open.items()):
+        opened = tr.opened_utc or tr.entry_bar_ts
+        last = counted_through(eng, tr)                  # its bars_held's last close, when known
+        bases = [int(x.timestamp()) // sec * sec for x in (last, opened) if x is not None]
+        if pid in eng._close_due or not bases or (counted_only and last is None and tr.bars_held > 0):
+            continue
+        base_s = max(bases)
+        whole = (through_s - base_s) // sec
+        if tr.bars_held + whole < tr.max_bars:           # open_bars <= whole: cannot be due, no table read
+            continue
+        seen = eng.barrier.counts.get(pid)
+        if seen is not None and seen[:2] == (base_s, whole):
+            n = seen[2]
+        else:
+            n = open_bars(eng.sessions, sec, pd.Timestamp(base_s, unit="s", tz="UTC"), through)
+        memo[pid] = (base_s, whole, n)
+        if tr.bars_held + n >= tr.max_bars:
+            if last is not None and eng._first_counted is None:          # restored: closes missed while down
+                start = eng.barrier.first_pass if eng.barrier.first_pass is not None else through
+                credit = missed_closes(eng.sessions, sec, last, start.floor(f"{sec}s") + pd.Timedelta(seconds=sec))
+                if credit:
+                    log.info("position %s credited %d base bar(s) closed while the engine was down (%s to %s) "
+                             "at its time barrier", pid, credit, last, start)
+                    eng.barrier.pending[pid] = credit    # added when it is recorded closed (note_closed)
+            eng._try_close(pid, "time_exit", now, source="time_barrier", **extra)
+    eng.barrier.counts = memo
 
 
 def _open_count(sessions: SessionTable, sec: int, start: pd.Timestamp, n: int, unusable: str) -> int:
@@ -154,6 +238,7 @@ def age(eng: Engine, live: set[int]) -> None:
                              pid, n, tr.bars_through, close)
                 tr.bars_held += n
                 tr.downtime_bars += n
+                eng.barrier.pending.pop(pid, None)  # the same closes a refused barrier close held (M1): once
             tr.bars_held += 1
             tr.bars_through = close
         if tr.bars_held >= tr.max_bars and pid not in eng._close_due:

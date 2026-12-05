@@ -88,13 +88,13 @@ def test_a_downtime_of_n_base_bars_is_credited_at_the_first_close_after_the_rest
 def test_a_time_exit_the_downtime_makes_due_fires_at_the_first_close_after_the_restart(tmp_path):
     pb, pid, last = _counted_trade(tmp_path)
     saved = json.loads((tmp_path / "orders_icm-demo.json").read_text())
-    saved["open"][str(pid)]["max_bars"] = 3 + 6                       # 6 bars to go when the engine died
+    saved["open"][str(pid)]["max_bars"] = 3 + 8 + 1                   # due with the restart's first close
     (tmp_path / "orders_icm-demo.json").write_text(json.dumps(saved))
     eng = _engine(tmp_path, pb)
     restart = last + 8 * M15                                          # 8 closes missed
     _feed(eng, pb, restart, 15)
-    assert pid in eng.open
-    _feed(eng, pb, restart + M15, 1)                                  # the first close: 3 + 8 + 1 >= 9
+    assert pid in eng.open                                            # the time barrier: 3 + 8 open bars < 12
+    _feed(eng, pb, restart + M15, 1)                                  # the first close: 3 + 8 + 1 >= 12
     assert pid not in eng.open and pid not in {p.position_id for p in pb.positions()}
     assert any(d.get("action") == "time_exit" and d.get("position") == pid and d["ok"] for d in eng.decisions)
 
