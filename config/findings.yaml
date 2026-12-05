@@ -363,7 +363,7 @@ findings:
     severity: high
     due: 2026-12-04
     source: audit 2026-11-20 engineering debt 5
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-05, evidence: "tests/test_order_path_guard.py (commit \"test: AST guard that every entry send goes through RiskGate.check\", branch impl/order-path-guard-1205): every entry send site in goldbot/ allow-listed with its reason at its count, the three gate sites read books.check (RiskGate.check) before Engine._execute, exits ungated, engine/exploration.py capped at 3,500 lines; no ungated entry path found"}}
 
   - id: ENG-TEST-SPEED
     title: Default test run under 10 minutes; the five flakiest tests fixed (0 reruns in 5 runs)
