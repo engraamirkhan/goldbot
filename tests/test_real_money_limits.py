@@ -352,6 +352,31 @@ def test_the_committed_reference_file_loads_and_refuses_until_the_data_team_fill
         assert "XAUUSD" not in refs
 
 
+def test_every_instrument_a_live_account_can_trade_has_a_filled_dated_reference():
+    """Finding ADV-REFERENCE-XAUUSD: each instrument a live (real-money) trading account can order has a reference
+    that loads (no unknown key: AdvReference forbids extras, and a dropped entry would refuse every real-money entry),
+    is in the instrument's profit currency, names its source and is dated in the past, fresh on the day it was filled
+    and not yet expired today. An observe_only account never orders, so it needs none."""
+    from goldbot.instruments import registry
+    reg = registry()
+    filled = dt.date(2026, 12, 5)
+    live = {(a.symbol, a.broker) for a in acc_mod.load_accounts(logins=False).values()
+            if a.mode != "demo" and a.kind != "observe_only"}
+    assert live                                              # icm-live and vantage-live: a vacuous pass hides nothing
+    specs = {(sym, broker): reg.resolve(sym, broker) or reg.resolve(sym) for sym, broker in live}
+    assert all(s is not None for s in specs.values()), specs   # every live symbol is a registry instrument
+    keys = {s.key for s in specs.values() if s is not None}
+    today = dt.datetime.now(dt.timezone.utc).date()
+    for day in (filled, max(filled, today)):
+        refs = rm.load_adv_reference(rm.ADV_REFERENCE_FILE, today=day)
+        for key in keys:
+            ref = refs.get(key)
+            assert ref is not None, f"{key}: no usable reference on {day} (unfilled, invalid or older than 400 days)"
+            assert rm.volume_known(ref, reg.instruments[key].currency_profit, day), key
+            assert ref.as_of is not None and ref.as_of <= filled and len(ref.source) > 40, key
+    assert "adv_notional: null" not in rm.ADV_REFERENCE_FILE.read_text()   # the finding's own check
+
+
 def test_a_reference_dated_in_the_future_or_aged_past_its_limit_is_unknown_at_the_order():
     """Review L1: the age is judged at every real-money entry, on the gate's clock, not only at engine start."""
     future = _adv(1e12, as_of=TODAY + dt.timedelta(days=1))
