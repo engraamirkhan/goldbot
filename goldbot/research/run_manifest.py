@@ -71,20 +71,23 @@ class ManifestError(ValueError):
 
 # Card-fixed seeds (quant ruling 1 on #556): for these spec ids the pre-registration fixes the seeds and the manifest
 # only records them; a manifest with other seeds is refused on record, on load and on rebuild. A fold run
-# (fold_keys non-empty) records the card's first seed only; the served run records all of them. Equal to the card
-# module's SPEC (tested: test_seq1_emb_v2.test_manifest_seeds_must_equal_the_spec_seeds).
+# (fold_keys non-empty) records the card's first CARD_FOLD_SEEDS (default 1); the served run records all of them.
+# Equal to the card module's SPEC (tested: test_seq1_emb_v2.test_manifest_seeds_must_equal_the_spec_seeds and
+# test_seq1_emb_v3.test_seeds_per_fold_v0_the_cards_five_folds_the_first_three).
 CARD_SEEDS: dict[str, tuple[int, ...]] = {
     "seq1-emb-v2": (20261126, 20261127, 20261128, 20261129, 20261130),     # dp-v1 §11 ENC_SEEDS
+    "seq1-emb-v3": (20261126, 20261127, 20261128, 20261129, 20261130),     # the v3 amendment: v2's seeds
 }
+CARD_FOLD_SEEDS: dict[str, int] = {"seq1-emb-v3": 3}    # v3 folds fit three seeds for their stability record
 
 
 def expected_seeds(spec_id: str, manifest_key: str, n: int, *, fold: bool) -> list[int]:
-    """The seeds a run must record: the card's (all, or the first for a fold run) for a CARD_SEEDS spec, otherwise
+    """The seeds a run must record: the card's (all, or the first CARD_FOLD_SEEDS for a fold run) for a CARD_SEEDS spec, otherwise
     `seed_list(manifest_key, n)` (fixed by the key before the first fit)."""
     card = CARD_SEEDS.get(spec_id)
     if card is None:
         return seed_list(manifest_key, n)
-    return [card[0]] if fold else list(card)
+    return list(card[:CARD_FOLD_SEEDS.get(spec_id, 1)]) if fold else list(card)
 
 
 def check_seeds(spec_id: str, manifest_key: str, seeds: Sequence[int], *, fold: bool) -> None:

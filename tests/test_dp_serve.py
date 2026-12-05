@@ -352,9 +352,18 @@ def test_a_manifest_a_newer_release_wrote_with_an_extra_field_still_loads(bars, 
     assert "manifest" in _serve(tmp_path, man, {}).reason
 
 
+def test_a_v3_manifest_serves_and_a_v2_manifest_stays_readable(tmp_path):
+    """The seq1-emb-v3 amendment: the manifest may name v3 (the refit) or v2 (any v2 pair already approved stays
+    readable); any other spec is DP off."""
+    for spec in ("seq1-emb-v3", "seq1-emb-v2"):
+        s = _serve(tmp_path / spec, _pin(tmp_path / spec, spec_id=spec), {})
+        assert s.on, (spec, s.reason)
+    assert not _serve(tmp_path / "x", _pin(tmp_path / "x", spec_id="seq1-emb-v4"), {}).on
+
+
 def test_the_committed_manifest_approves_nothing_and_dp_is_off(tmp_path):
     m = D.load_manifest(D.MANIFEST_PATH)
-    assert m.spec_id == "seq1-emb-v2"
+    assert m.spec_id == "seq1-emb-v3" and D.SERVED_SPECS == frozenset({"seq1-emb-v2", "seq1-emb-v3"})
     s = D.load(tmp_path, bars=lambda arm_id, tf: None, native_of=lambda arm_id: "15m")
     if not m.approved:
         assert not s.on and "no approved sha" in s.reason

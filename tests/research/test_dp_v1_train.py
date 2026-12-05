@@ -18,6 +18,7 @@ from goldbot.research import dp_v1_train as DP
 from goldbot.research import objective as O
 from goldbot.research import run_manifest as RM
 from goldbot.research import seq1_emb_v2 as V
+from goldbot.research import seq1_emb_v3 as V3
 from goldbot.research import sr_v4 as V4
 from goldbot.research.seq1_np import NpEncoder
 from goldbot.risk import sizing
@@ -75,24 +76,53 @@ K_ROWS = DP.k_refs(BOOKED)
 V4REC = {"orders": {a: list(o) for a, o in ORDERS.items()}, "report_sha256": "b" * 64}
 
 
-def _fit_dir(tmp: Path, fold: str, *, cutoff: pd.Timestamp | None = None, embargo: str | None = None) -> Path:
-    """A seq1-emb-v2 fit dir laid out as scripts/research/train_seq1_emb_v2.py writes it, with a torch-free
-    untrained encoder at the card's first seed and a PCA fit on its codes of random windows."""
-    seed = RM.CARD_SEEDS[V.SPEC_ID][0]
-    art = V.random_artifact(seed=seed)
+_STABLE = object()
+
+
+def _stability(fold: str, seeds: list[int], shas: list[str]) -> dict[str, Any]:
+    """A seq1-emb-v3 stability record of identical seeds' codes on the frozen sample: every bar passes."""
+    z = np.random.default_rng(4).normal(size=(500, V3.N_Z)) * np.arange(V3.N_Z, 0, -1)
+    rec = V3.stability([z] * len(seeds), embs_stride=[z[::5]] * len(seeds), gold=np.arange(500) < 100,
+                       val_losses=[0.85] * len(seeds), baselines={"fit_mean": 1.0, "trailing_range": 1.1},
+                       seeds=seeds, shas=shas, fold=fold, n_views=V3.PCA_VIEWS, sample_sha256=V3.STAB_SAMPLE_V0,
+                       stride_sha256="t" * 64,
+                       code_sha="c" * 40, code_dirty=False)
+    return dict(json.loads(rec.model_dump_json()))
+
+
+FIXTURE_V2 = ROOT / "tests/research/fixtures/seq1_emb_v2_v0_summary.json"
+
+
+def _fit_dir(tmp: Path, fold: str, *, cutoff: pd.Timestamp | None = None, embargo: str | None = None,
+             stability: Any = _STABLE, spec: Any = None, per_seed: Any = _STABLE) -> Path:
+    """A fit dir laid out as scripts/research/train_seq1_emb_v2.py writes it, with a torch-free untrained encoder at
+    the card's first seed, a PCA fit on its codes of random windows and a passing stability record over the fold's
+    seeds (v0 five, a fold three; the other seeds' shas are placeholders). `stability=None` leaves the record out."""
+    seeds = V3.fold_seeds(fold)
+    art = V.random_artifact(spec or V3.SPEC, seed=seeds[0]).model_copy(update={"val_loss": 0.85})
     rng = np.random.default_rng(1)
     X = rng.normal(0, 1, (40, 3, V.S.n_inputs(V.SPEC.base), V.SPEC.base.window)).astype(np.float32)
     X[:, :, 4, :] = 1.0
     pca = V.fit_pca(NpEncoder.from_artifact(art).embed_views(X), encoder_sha256=art.sha256)
     d = tmp / f"fold-{fold}"
     d.mkdir(parents=True, exist_ok=True)
-    (d / f"encoder-seed{seed}.json").write_text(art.model_dump_json())
+    (d / f"encoder-seed{seeds[0]}.json").write_text(art.model_dump_json())
     (d / "pca.json").write_text(pca.model_dump_json())
     cut = cutoff if cutoff is not None else V.fold_cutoff(None if fold == "v0" else int(fold))
-    (d / "summary.json").write_text(json.dumps({
-        "fold": fold, "cutoff": str(cut), "embargo": embargo or str(V.fold_embargo()), "seeds": [seed],
-        "artifact_sha256": [art.sha256], "pca": {"sha256": pca.sha256}}))
-    (d / "manifest.json").write_text(json.dumps({"seeds": [seed], "artifact_sha256": [art.sha256],
+    shas = [art.sha256, *(f"{i}" * 64 for i in range(1, len(seeds)))]
+    summary: dict[str, Any] = {"fold": fold, "cutoff": str(cut), "embargo": embargo or str(V.fold_embargo()),
+                               "seeds": seeds, "artifact_sha256": shas, "pca": {"sha256": pca.sha256},
+                               "loss_in_sample_validation_per_seed": [0.85] * len(seeds)}
+    if per_seed is not _STABLE:
+        summary["loss_in_sample_validation_per_seed"] = per_seed
+    if stability is _STABLE:
+        summary["stability"] = _stability(fold, seeds, shas)
+    elif stability is not None:
+        summary["stability"] = stability
+    (d / "summary.json").write_text(json.dumps(summary))
+    (d / "stability-sample.json").write_text(json.dumps({"sample_sha256": V3.STAB_SAMPLE_V0,
+                                                         "stride_sha256": "t" * 64}))
+    (d / "manifest.json").write_text(json.dumps({"seeds": seeds, "artifact_sha256": shas,
                                                  "pca_sha256": pca.sha256, "labels_read": 0, "k_booked": 0}))
     return tmp
 
@@ -152,7 +182,7 @@ def test_fold_purge_and_97_6d_embargo(rows, tmp_path):
                 assert ((fit["horizon_end_utc"] < lo - emb) | (fit["decision_utc"] >= hi + emb)).all()
     # a fold's PCs come only from an encoder whose corpus stopped 97.6 d before the fold
     enc = DP.load_fold(_fit_dir(tmp_path / "ok", "2014"), "2014")
-    assert enc.pca is not None and enc.pca.n_components == 24
+    assert enc.pca is not None and enc.pca.n_components == V3.N_Z
     assert DP.load_fold(_fit_dir(tmp_path / "v0", "v0"), "v0").sha256 == enc.sha256
     late = V.fold_cutoff(2014) + pd.Timedelta(days=30)
     with pytest.raises(DP.EncoderRefused, match="cutoff"):
@@ -163,6 +193,102 @@ def test_fold_purge_and_97_6d_embargo(rows, tmp_path):
         DP.load_fold(_fit_dir(tmp_path / "v0late", "v0", cutoff=pd.Timestamp("2018-06-01", tz="UTC")), "v0")
     with pytest.raises(DP.EncoderRefused, match="summary"):
         DP.load_fold(tmp_path / "missing", "2015")
+
+
+def test_load_fold_refuses_without_stability(tmp_path):
+    seeds = V3.fold_seeds("2015")
+    fit = _fit_dir(tmp_path / "ok", "2015")
+    assert DP.load_fold(fit, "2015").pca is not None
+    shas = json.loads((fit / "fold-2015" / "summary.json").read_text())["artifact_sha256"]
+    with pytest.raises(DP.EncoderRefused, match="missing"):                  # no record: refused
+        DP.load_fold(_fit_dir(tmp_path / "none", "2015", stability=None), "2015")
+    failed = _stability("2015", seeds, shas)
+    failed["values"]["cka_mean"] = 0.69                                       # seq1-emb-v2's mean, flags untouched
+    with pytest.raises(DP.EncoderRefused, match="cka_mean"):
+        DP.load_fold(_fit_dir(tmp_path / "cka", "2015", stability=failed), "2015")
+    loose = _stability("2015", seeds, shas)
+    loose["bars"]["cka_mean"] = [">=", 0.6]                                   # a bar other than the frozen one
+    with pytest.raises(DP.EncoderRefused, match="bars"):
+        DP.load_fold(_fit_dir(tmp_path / "loose", "2015", stability=loose), "2015")
+    v0_bars = _stability("v0", V3.fold_seeds("v0"), [*shas, "4" * 64, "5" * 64])
+    with pytest.raises(DP.EncoderRefused, match="bars"):                     # v0's information leg on a fold
+        DP.load_fold(_fit_dir(tmp_path / "v0bars", "2015", stability=v0_bars), "2015")
+    one = _stability("2015", seeds[:2], shas[:2])                             # fewer seeds than the fold's three
+    with pytest.raises(DP.EncoderRefused, match="seeds"):
+        DP.load_fold(_fit_dir(tmp_path / "two", "2015", stability=one), "2015")
+    weak = _stability("2015", seeds, shas)                                   # a seed no better than trailing range
+    weak["val_losses"][1] = 1.2
+    weak["values"].update({"val_over_trailing_range_max": 1.2 / 1.1, "val_over_fit_mean_max": 1.2})
+    with pytest.raises(DP.EncoderRefused, match="val_over_trailing_range_max"):
+        DP.load_fold(_fit_dir(tmp_path / "weak", "2015", stability=weak), "2015")
+    hidden = _stability("2015", seeds, shas)                                 # a loss the values do not follow
+    hidden["val_losses"][2] = 2.0
+    with pytest.raises(DP.EncoderRefused, match="follow"):
+        DP.load_fold(_fit_dir(tmp_path / "hidden", "2015", stability=hidden), "2015")
+    other = _stability("v0", V3.fold_seeds("v0"), ["a" * 64] * 5)
+    other["sample_sha256"] = "f" * 64                                         # v0 read on another sample
+    d = _fit_dir(tmp_path / "v0s", "v0", stability=other)
+    s = json.loads((d / "fold-v0" / "summary.json").read_text())
+    s["stability"]["artifact_sha256"] = s["artifact_sha256"]
+    (d / "fold-v0" / "summary.json").write_text(json.dumps(s))
+    with pytest.raises(DP.EncoderRefused, match="STAB_SAMPLE_V0"):
+        DP.load_fold(d, "v0")
+    v2rec = _stability("2015", seeds, shas)
+    v2rec["spec_id"] = "seq1-emb-v2"                                          # a record of another spec
+    with pytest.raises(DP.EncoderRefused, match="seq1-emb-v3"):
+        DP.load_fold(_fit_dir(tmp_path / "v2rec", "2015", stability=v2rec), "2015")
+
+
+def test_load_fold_binds_the_spec_the_losses_and_the_kill_rule(tmp_path):
+    with pytest.raises(DP.EncoderRefused, match="spec"):                     # a seq1-emb-v2 encoder (dim 8)
+        DP.load_fold(_fit_dir(tmp_path / "v2", "2015", spec=V.SPEC), "2015")
+    assert DP.ENCODER_SPEC == V3.SPEC_ID
+    with pytest.raises(DP.EncoderRefused, match="per seed"):                 # record and summary disagree
+        DP.load_fold(_fit_dir(tmp_path / "ps", "2015", per_seed=[0.85, 0.80, 0.85]), "2015")
+    fit = _fit_dir(tmp_path / "served", "2015")                                # the served artifact's own loss
+    f = next((fit / "fold-2015").glob("encoder-seed*.json"))
+    art = json.loads(f.read_text())
+    art["val_loss"] = 0.87
+    f.write_text(json.dumps(art))
+    with pytest.raises(DP.EncoderRefused, match="val_loss"):
+        DP.load_fold(fit, "2015")
+    for name, sample in (("nosample", None), ("othersample", {"sample_sha256": "e" * 64, "stride_sha256": "t" * 64})):
+        fit = _fit_dir(tmp_path / name, "2015")                               # amendment A5: the sample sha binds
+        sfile = fit / "fold-2015" / "stability-sample.json"
+        if sample is None:
+            sfile.unlink()
+        else:
+            sfile.write_text(json.dumps(sample))
+        with pytest.raises(DP.EncoderRefused, match="stability-sample"):
+            DP.load_fold(fit, "2015")
+    ok = _fit_dir(tmp_path / "kill", "2015")
+    assert DP.load_fold(ok, "2015").pca is not None
+    (ok / "fold-v0").mkdir()
+    (ok / "fold-v0" / "stability-failed.json").write_text("{}")             # any failed gate closes the route
+    with pytest.raises(DP.EncoderRefused, match="stability-failed"):
+        DP.load_fold(ok, "2015")
+
+
+def test_load_fold_refuses_seq1_emb_v2_v0(tmp_path):
+    """The recorded seq1-emb-v2 v0 (5-seed mean CKA 0.690; only its load_fold fields are in the fixture) passes the
+    cutoff, embargo and seed checks and is refused on stability: as recorded (no record), and with a record built
+    from its own CKA numbers."""
+    rec = json.loads(FIXTURE_V2.read_text())["summary"]
+    assert rec["cka"]["mean"] == pytest.approx(0.69, abs=0.001) and len(rec["cka"]["pairwise"]) == 10
+    d = tmp_path / "fold-v0"
+    d.mkdir()
+    (d / "summary.json").write_text(json.dumps(rec))
+    (d / "manifest.json").write_text(json.dumps({"seeds": rec["seeds"], "artifact_sha256": rec["artifact_sha256"],
+                                                 "pca_sha256": rec["pca"]["sha256"], "labels_read": 0}))
+    with pytest.raises(DP.EncoderRefused, match="stability record is missing"):
+        DP.load_fold(tmp_path, "v0")
+    own = _stability("v0", rec["seeds"], rec["artifact_sha256"])
+    own["pairwise_cka"] = rec["cka"]["pairwise"]
+    own["values"].update({"cka_mean": rec["cka"]["mean"], "cka_pair_min": min(rec["cka"]["pairwise"])})
+    (d / "summary.json").write_text(json.dumps({**rec, "stability": own}))
+    with pytest.raises(DP.EncoderRefused, match="cka_mean 0.6899") as e:
+        DP.load_fold(tmp_path, "v0")
+    assert "cka_pair_min" in str(e.value)
 
 
 def test_refuses_before_k_booked(rows, pcs, tmp_path):
