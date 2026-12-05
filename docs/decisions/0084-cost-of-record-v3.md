@@ -103,3 +103,21 @@ The quant review found that matched-only pricing selects on the outcome. Across 
   (quant ruling 2026-12-02). `cost_of_record.refresh_review` lists such cells as thin, never due.
 - **Where it runs.** The nightly job `cost_refresh_check` (goldbot/ops/cost_refresh.py) applies point 6 to a window that
   starts after the table's own measurement window ended, and health `costs:refresh_due` reports it (WARN only).
+
+## Amendment 2026-12-02 (b) (quant ruling on cor-2026-11-15.6, 6b335f88)
+
+- **Pin rule.** Pin rule: from the merge of `cor-2026-11-15.6`, a new v3 pre-registration pins the latest published v3
+  version. `.5` is priced only for registrations made before that merge. A review refuses a new registration that
+  pins a superseded v3 version. The version-addressable loader (backlog: v3-pin-latest) enforces it in code and must
+  land before the first `.6` screen is registered.
+- **`.7` pre-registration.**
+  - The window starts 2026-11-08T22:00 UTC.
+  - It ends at the first 22:00 UTC at which ICM has 20 session days with fills.
+  - It uses the option (b) stale decision-quote definition: a fill whose broker close was priced on a quote more than
+    `risk.stale_tick_seconds` old at its close attempt is quarantined, as in `cost_of_record.read_frames`.
+  - It is also reported without that rule.
+- **Option (b) is adopted at `.7`, not `.6`.** `.6` keeps replaying a broker time exit to the ledger's exit minute
+  (6 stale Vantage rows in its window, docs/research/history-replay/cost-of-record-v3-6.md).
+- **Sparse and missing cells keep the pooled floor.** A sparse v3 cell (fewer than FTB_MIN_FILLS fills or
+  FTB_MIN_DAYS days) charges at least its broker's pooled cell of the same exit. A session or exit the table does not
+  split reads the pooled cell. This differs from the v1 rule (ruling 1), which cannot price such cells.
