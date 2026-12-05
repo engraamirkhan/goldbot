@@ -772,7 +772,7 @@ class Engine:
         since = self._quote_invalid_since
         dead = since is not None and (now - since).total_seconds() >= QUOTE_DEAD_S
         if dead:
-            downtime.time_barrier(self, now, now, clock="host")
+            self._guard(lambda: downtime.time_barrier(self, now, now, clock="host"))  # fails apart from the flatten
         if (ln := weekend_lane.lane(self.cfg, now)) is not None:
             weekend_lane.step(self, now, ln)       # ADR 0062: no Friday cut; the lane's flatten needs no price
             return
