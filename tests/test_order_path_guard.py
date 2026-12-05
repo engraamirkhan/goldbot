@@ -7,7 +7,13 @@ An AST walk over goldbot/ finds every ENTRY send site, in any spelling the code 
 - `order_send.send(...)` (engine/order_send.py, the engine's one send) and `<sender>.start(...)` on an order Sender;
 - `<eng>._execute(...)` (Engine._execute: pending_orders row, then the send), `self._execute` inside class Engine only
   (the scheduler's `_execute` runs jobs);
-- `<x>._call("place_order", ...)` (RemoteBroker's dispatch) and `getattr(b, "place_order")`.
+- `<x>._call("place_order", ...)` (RemoteBroker's dispatch) and `getattr(b, "place_order")`;
+- `<x>.order_send._send(...)`, the send core, from anywhere: never listed (code review M1).
+Never allowed at all (`indirect`, code review M1/L1): importing `send`/`_send` (or `*`) from engine/order_send.py, a
+send attribute (`place_order`, `_execute`, `order_send`, `_send`, `_place`) read as a value rather than called (stored,
+`functools.partial`, passed on), and the order Sender (`order_sender`) read outside engine/order_send.py. Every other
+`.send(...)` call is listed by (module, function, receiver) in OTHER_SENDS, so the bridge smoke's `_Run.send` has one
+caller in all of goldbot/ (code review L2).
 
 Each site must be in ALLOWED, keyed (module, Class.function, kind) at its exact count: a new site fails until it is
 listed with its reason, a second site in a listed function fails, and a stale entry fails until it is struck. A site
@@ -17,8 +23,11 @@ tests below pin those chains: `order_send.send` only from `Engine._execute`, `En
 `books.check` (which is `RiskGate.check` on every return that can allow), the bridge smoke's send only behind
 `RiskGate.check_operational` (ADR 0021).
 
-Exits stay ungated: `close` and `modify` are not entry sites, and no function that calls a broker's `close` or `modify`
-may call a gate check (`test_no_exit_calls_a_risk_gate_check`).
+Exits stay ungated: `close` and `modify` are not entry sites. `test_no_exit_calls_a_risk_gate_check` covers this much
+and no more: a function that calls `<recv>.close(...)` or `<recv>.modify(...)` on a receiver whose last name contains
+"broker" (`self.broker`, `eng.broker`, `broker`) makes no `<x>.gate.check`, `<x>.gate.check_operational`, `books.check`
+call in its own body. A gate called from a helper the exit calls, or an exit through a differently named receiver,
+is not seen (code review L3).
 
 Limits, stated plainly: "before" is source order inside one function, not a data-flow proof; a call through a
 variable method name (the bridge server's `getattr(broker, method)`) is not seen. The bridge server is the transport for
@@ -124,6 +133,8 @@ def _kind(call: ast.Call, cls: str | None) -> str | None:
         return "place_order"
     if f.attr == "send" and recv == "order_send":
         return "order_send.send"
+    if f.attr == "_send" and recv.split(".")[-1] == "order_send":
+        return "order_send._send"         # the send core, never listed: only order_send.send calls it
     if f.attr == "order_send":
         return "order_send"
     if f.attr == "start" and recv.split(".")[-1] in ("sender", "order_sender"):
@@ -150,17 +161,7 @@ def _functions(tree: ast.Module) -> list[tuple[str, str | None, ast.AST]]:
 
 def _own_calls(fn: ast.AST) -> list[ast.Call]:
     """The calls in this function's own body (nested functions and classes are their own scopes; lambdas are not)."""
-    found: list[ast.Call] = []
-
-    def walk(node: ast.AST) -> None:
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                continue
-            if isinstance(child, ast.Call):
-                found.append(child)
-            walk(child)
-    walk(fn)
-    return found
+    return [n for n in _own_nodes(fn) if isinstance(n, ast.Call)]
 
 
 @functools.cache
@@ -200,8 +201,50 @@ def _gated_before(fn: ast.AST, send: ast.Call, gate: str) -> bool:
                for name, line in names for node in ast.walk(fn))
 
 
+ORDER_SEND = "engine/order_send.py"
+# taken as a value (stored, partial'd, passed on) these become a call the finder cannot see (code review L1)
+SEND_ATTRS = frozenset({"place_order", "_execute", "order_send", "_send", "_place"})
+SEND_IMPORTS = frozenset({"send", "_send", "*"})    # from goldbot.engine.order_send: a send under another name (M1)
+
+
+def indirect(root: Path) -> list[str]:
+    """Ways to send that bypass the call finder: importing `send`/`_send` from order_send (aliased or not, or `*`), a
+    send attribute (SEND_ATTRS) read as a value instead of called, and the order Sender (`order_sender`) read anywhere
+    but engine/order_send.py. None exists in goldbot/; each is a violation, never an allow-list entry."""
+    bad: list[str] = []
+    for mod, tree in _modules(root).items():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[-1] == "order_send":
+                bad += [f"{mod} line {node.lineno} imports {a.name} from goldbot.engine.order_send: call "
+                        "order_send.send only from Engine._execute" for a in node.names if a.name in SEND_IMPORTS]
+        for name, _, fn in _functions(tree):
+            callees = {id(c.func) for c in _own_calls(fn)}
+            for node in _own_nodes(fn):
+                if not isinstance(node, ast.Attribute) or not isinstance(node.ctx, ast.Load) or id(node) in callees:
+                    continue
+                if node.attr in SEND_ATTRS or (node.attr == "order_sender" and mod != ORDER_SEND):
+                    bad.append(f"{mod} {name}: `{node.attr}` taken as a value (line {node.lineno}): an entry is "
+                               "sent by a direct call the guard can see")
+    return bad
+
+
+def _own_nodes(fn: ast.AST) -> list[ast.AST]:
+    """Every node of this function's own body (nested functions and classes are their own scopes; lambdas are not)."""
+    found: list[ast.AST] = []
+
+    def walk(node: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            found.append(child)
+            walk(child)
+    walk(fn)
+    return found
+
+
 def violations(root: Path, allowed: dict[Site, Allowed]) -> list[str]:
-    """What breaks the order-path rule under `root`: unlisted sites, changed counts, stale entries, ungated sends."""
+    """What breaks the order-path rule under `root`: unlisted sites, changed counts, stale entries, ungated sends and
+    the indirect sends (`indirect`)."""
     counts, nodes = entry_sites(root)
     bad = [f"unlisted entry send {s.kind} in {s.module} {s.function} (x{n}): an entry goes out only behind "
            "RiskGate.check (list it with its reason and gate, or route it through Engine._execute)"
@@ -216,7 +259,7 @@ def violations(root: Path, allowed: dict[Site, Allowed]) -> list[str]:
             if not _gated_before(fn, call, a.gated_by):
                 bad.append(f"{s.kind} in {s.module} {s.function} line {call.lineno} is not behind "
                            f"`gd = {a.gated_by}(...)` and a read of `gd.allowed`")
-    return bad
+    return bad + indirect(root)
 
 
 def _function(mod: str, qualname: str) -> ast.AST:
@@ -239,6 +282,40 @@ def _callers(attr: str, *, receivers: tuple[str, ...] | None = None) -> set[tupl
     return out
 
 
+def send_core_callers(root: Path) -> set[tuple[str, str]]:
+    """(module, function) of every call of order_send's `_send` under `root`: `<x>.order_send._send(...)` from any
+    module, and a bare `_send(...)` in engine/order_send.py (elsewhere a bare `_send` is that module's own function,
+    since importing order_send's is a violation: `indirect`)."""
+    out: set[tuple[str, str]] = set()
+    for mod, tree in _modules(root).items():
+        for name, _, fn in _functions(tree):
+            for call in _own_calls(fn):
+                f = call.func
+                if (isinstance(f, ast.Attribute) and f.attr == "_send" and _dotted(f.value).split(".")[-1] == "order_send") \
+                        or (mod == ORDER_SEND and isinstance(f, ast.Name) and f.id == "_send"):
+                    out.add((mod, name))
+    return out
+
+
+# Every `.send(...)` call in goldbot/ but order_send.send (its own kind), by (module, function, receiver): the bridge
+# smoke's order is `_Run.send`, and a module holding a run could call it, so a new `.send` call fails until it is
+# listed here with what it sends (code review L2)
+OTHER_SENDS: frozenset[tuple[str, str, str]] = frozenset({
+    ("api/app.py", "create_app.mail_owner", "mailer"),                     # an email to the owner
+    ("api/app.py", "create_app.send_email_code", "code_delivery"),         # a sign-in code
+    ("api/code_delivery.py", "MailCodeDelivery.send", "self._mailer"),     # the sign-in code's email
+    ("api/mailer.py", "main", "m"),                                        # the mailer's test message
+    ("ops/bounded.py", "_child", "conn"),                                  # a multiprocessing pipe's result
+})
+
+
+def send_calls(root: Path) -> set[tuple[str, str, str]]:
+    """(module, function, receiver) of every `<receiver>.send(...)` call under `root` but `order_send.send`."""
+    return {(mod, name, _dotted(c.func.value))
+            for mod, tree in _modules(root).items() for name, _, fn in _functions(tree) for c in _own_calls(fn)
+            if isinstance(c.func, ast.Attribute) and c.func.attr == "send" and _dotted(c.func.value) != "order_send"}
+
+
 # ------------------------------------------------------------------ the rule on goldbot/
 def test_every_entry_send_is_listed_and_every_gated_one_reads_the_risk_gate_first():
     """"RiskGate is the only path to an order": each entry send in goldbot/ is an ALLOWED site at its count, with its
@@ -255,7 +332,7 @@ def test_order_send_send_is_reached_only_from_engine_execute():
     """engine/order_send.py `send` is the engine's one send; only `Engine._execute` calls it (pending_orders row first),
     and `_send` (the call on this thread or the Sender's) only from `send`."""
     assert _callers("send", receivers=("order_send",)) == {("engine/runner.py", "Engine._execute")}
-    assert {c for c in _callers("_send") if c[0] == "engine/order_send.py"} == {("engine/order_send.py", "send")}
+    assert send_core_callers(GOLDBOT) == {(ORDER_SEND, "send")}
 
 
 def test_engine_execute_is_called_only_behind_books_check():
@@ -294,8 +371,7 @@ def test_books_check_is_risk_gate_check_on_every_return_that_can_allow():
 def test_bridge_smoke_sends_only_behind_risk_gate_check_operational():
     """ADR 0021: `_Run.send` is called only from `_Run.approve_and_trade`, after `gd2 = self.decide(...)` and a read
     of `gd2.allowed`; `_Run.decide` returns `RiskGate.check_operational`'s decision."""
-    smoke_callers = {c for c in _callers("send", receivers=("self",)) if c[0] == "ops/smoke.py"}
-    assert smoke_callers == {("ops/smoke.py", "_Run.approve_and_trade")}
+    assert send_calls(GOLDBOT) == OTHER_SENDS | {("ops/smoke.py", "_Run.approve_and_trade", "self")}
     caller = _function("ops/smoke.py", "_Run.approve_and_trade")
     send = next(c for c in _own_calls(caller) if _dotted(c.func) == "self.send")
     assert _gated_before(caller, send, "self.decide")
@@ -306,8 +382,8 @@ def test_bridge_smoke_sends_only_behind_risk_gate_check_operational():
 
 
 def test_no_exit_calls_a_risk_gate_check():
-    """"Exits are never gated": no function in goldbot/ that calls a broker's `close` or `modify` also calls
-    `RiskGate.check`, `check_operational` or `books.check`."""
+    """"Exits are never gated", as far as one function body shows (module docstring, L3): no function in goldbot/ that
+    calls `close`/`modify` on a `*broker*` receiver also calls `gate.check`, `gate.check_operational` or `books.check`."""
     gates = {"check", "check_operational"}
     bad = []
     for mod, tree in _modules(GOLDBOT).items():
@@ -412,3 +488,67 @@ def test_a_second_send_in_a_listed_function_and_a_stale_entry_both_fail(tmp_path
     bad = violations(_write(tmp_path / "twice", src), {**_gated_fixture(),
                                                         Site("mod.py", "gone", "place_order"): Allowed(1, "gone")})
     assert any("2 sites, listed 1" in b for b in bad) and any("stale allow-list entry" in b for b in bad)
+
+
+# code review M1/L1/L2 of the guard: seven bypasses the first version did not see, each a violation now
+BYPASSES = '''
+import functools
+from goldbot.engine import order_send
+from goldbot.engine.order_send import send as fire
+
+def a(eng, oi):
+    return order_send._send(eng, oi)
+
+def b(eng, oi):
+    f = eng.broker.place_order
+    return f(oi)
+
+def c(eng, oi):
+    return functools.partial(eng.broker.place_order, oi)()
+
+def d(eng, oi):
+    return fire(eng, oi)
+
+def e(eng, oi):
+    s = eng.order_sender
+    return s.start(oi)
+
+def g(eng, prop):
+    run = eng._execute
+    return run(prop)
+
+def h(r):
+    return r.send()
+'''
+
+
+def _bypass_root(tmp_path: Path) -> Path:
+    root = tmp_path / "bypass"
+    (root / "engine").mkdir(parents=True)
+    (root / "engine" / "sneaky.py").write_text(BYPASSES)
+    return root
+
+
+def test_calling_the_private_send_core_from_another_module_is_a_violation(tmp_path):
+    bad = violations(_bypass_root(tmp_path), {})
+    assert any("order_send._send in engine/sneaky.py a" in b for b in bad)
+
+
+def test_importing_send_or_the_send_core_from_order_send_is_a_violation(tmp_path):
+    bad = violations(_bypass_root(tmp_path), {})
+    assert any("imports send from goldbot.engine.order_send" in b and "engine/sneaky.py" in b for b in bad)
+    root = _write(tmp_path / "star", "from goldbot.engine.order_send import _send as s\nfrom .order_send import *\n")
+    assert len([b for b in violations(root, {}) if "imports" in b]) == 2
+
+
+def test_a_send_taken_as_a_value_instead_of_called_is_a_violation(tmp_path):
+    """L1: a stored, partial'd or passed-on `place_order` / `_execute`, and the order Sender read outside order_send."""
+    bad = violations(_bypass_root(tmp_path), {})
+    for fn, what in (("b", "place_order"), ("c", "place_order"), ("g", "_execute"), ("e", "order_sender")):
+        assert any(f"engine/sneaky.py {fn}: `{what}` taken as a value" in x for x in bad), (fn, bad)
+
+
+def test_a_send_call_on_any_receiver_outside_the_listed_ones_is_flagged(tmp_path):
+    """L2: `_Run.send` (the bridge smoke's order) could be reached from any module holding a run, so every `.send(...)`
+    call in goldbot/ is listed by (module, function, receiver)."""
+    assert ("engine/sneaky.py", "h", "r") in send_calls(_bypass_root(tmp_path))
