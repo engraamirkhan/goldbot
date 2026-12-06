@@ -41,6 +41,7 @@ TAIL_BYTES=262144          # even: the log is UTF-16LE, so a tail of an even cou
 log() { echo "mt5-liveupdate: $*"; }
 
 mode=${1-}
+GIVEN=${2:+1}
 INSTALL=${2:-ICMarkets}
 case "$mode" in stop-post|apply|status) ;; *) echo "usage: mt5-liveupdate.sh <stop-post|apply|status> [<install dir>]"; exit 2 ;; esac
 [[ "$INSTALL" =~ ^[A-Za-z0-9]{1,32}$ ]] || { log "refused: install dir must be letters and digits"; [ "$mode" = stop-post ] && exit 0; exit 2; }
@@ -62,11 +63,19 @@ recent_log() {             # yesterday's and today's terminal log, the last TAIL
     echo
   done
 }
-# "<starts> <pending>" then, when pending, the last LiveUpdate line
+# "<starts> <pending>" then, when pending, the last LiveUpdate line. Only lines the terminal itself wrote count: the
+# log's four columns (code, level, time, source) with source Terminal, so an expert's or a symbol's message holding
+# the same words cannot start or hide an update (security review LOW-1). Starts are counted since the last change of
+# build: the ones before it have landed (code review LOW-3). No {n} intervals here: mawk on Ubuntu 22.04 lacks them.
+PREFIX_AWK='^[A-Z0-9][A-Z0-9]\t[0-9]+\t[0-9][0-9]:[0-9][0-9]:[0-9][0-9][.][0-9][0-9][0-9]\tTerminal\t'
 scan() {
-  recent_log | awk '
-    /LiveUpdate start "/ { n++; pending = 1; last = $0 }
-    / build [0-9]+ started/ { pending = 0 }
+  recent_log | awk -v pre="$PREFIX_AWK" '
+    { sub("^\357\273\277", "") }                       # the BOM before a log file'"'"'s first line
+    $0 ~ (pre "LiveUpdate start \"") { n++; pending = 1; last = $0 }
+    $0 ~ (pre ".* build [0-9]+ started") {
+      match($0, / build [0-9]+ started/); b = substr($0, RSTART + 7, RLENGTH - 15)
+      if (build != "" && b != build) n = 0
+      build = b; pending = 0 }
     END { print n + 0, pending + 0; if (pending) print last }'
 }
 
@@ -82,21 +91,42 @@ if [ "$mode" = stop-post ]; then
     exit 0                 # a stop, a crash or a kill: never an update from here (and nothing to say)
   fi
 fi
+# Code review MEDIUM-1: without an install dir the template means ICMarkets, but on a box with a second install whose
+# drop-in predates this hook it would also run in that install's unit: refuse, never guess
+if [ -z "$GIVEN" ]; then
+  installs=$(find "$MT5_ROOT" -mindepth 2 -maxdepth 2 -name terminal64.exe -type f 2>/dev/null | wc -l | tr -d ' ')
+  if [ "${installs:-0}" -gt 1 ]; then
+    log "more than one MT5 install on this box and no install dir given: not run (re-run mt5-instance.sh for both accounts; RUNBOOK 'MT5 LiveUpdate loop')"
+    [ "$mode" = apply ] && exit 2; exit 0
+  fi
+fi
 if [ "${pending:-0}" != 1 ]; then
   [ "$mode" = apply ] && { log "no LiveUpdate pending in the terminal log of $INSTALL: nothing to do"; exit 2; }
   exit 0                   # an ordinary exit 0 (closed from its menu): the unit restarts it as before
 fi
 line=${lines#*$'\n'}
-re='LiveUpdate start "([A-Za-z]:\\users\\[A-Za-z0-9._-]{1,32}\\AppData\\Roaming\\MetaQuotes\\Terminal\\[0-9A-Fa-f]{32}\\liveupdate\\terminal64\.exe)" /update /path:"([^"]{1,120})"( /portable)?[[:space:]]*$'
+# anchored on the terminal's own columns; drive C:, user mt5, MT5's upper-case data-folder id (security review LOW-1)
+TAB=$'\t'
+re="^[A-Z0-9]{2}${TAB}[0-9]+${TAB}[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}${TAB}Terminal${TAB}"
+re+='LiveUpdate start "(C:\\users\\mt5\\AppData\\Roaming\\MetaQuotes\\Terminal\\([0-9A-F]{32})\\liveupdate\\terminal64\.exe)" /update /path:"([^"]{1,120})"( /portable)?[[:space:]]*$'
 if ! [[ $line =~ $re ]]; then
   log "a LiveUpdate is pending for $INSTALL, but its line is not in the known form; not run (RUNBOOK 'MT5 LiveUpdate loop')"
   [ "$mode" = apply ] && exit 2; exit 0
 fi
 updater=${BASH_REMATCH[1]}
-path=${BASH_REMATCH[2]}
-portable=${BASH_REMATCH[3]# }
+hash=${BASH_REMATCH[2]}
+path=${BASH_REMATCH[3]}
+portable=${BASH_REMATCH[4]# }
 want="C:\\MT5\\$INSTALL"
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+upper() { printf '%s' "$1" | tr '[:lower:]' '[:upper:]'; }
+md5hex() { if command -v md5sum >/dev/null; then md5sum | cut -d' ' -f1; else md5 -q; fi; }
+# MT5 names a terminal's data folder by the MD5 of its install path, upper-cased, in UTF-16LE (the 2026-12-06 folder
+# 81CC3FB1... is that of C:\MT5\ICMarkets): the updater must be this install's own
+if [ "$hash" != "$(upper "$(upper "$want" | iconv -f UTF-8 -t UTF-16LE | md5hex)")" ]; then
+  log "a LiveUpdate is pending, but not this install's updater (another data folder); not run"
+  [ "$mode" = apply ] && exit 2; exit 0
+fi
 if [ "$(lower "$path")" != "$(lower "$want")" ]; then
   log "a LiveUpdate is pending, but for another install than $INSTALL; not run"
   [ "$mode" = apply ] && exit 2; exit 0

@@ -4,6 +4,7 @@ the update never landed and the terminal restarted 42 times (both ICM bridges do
 ExecStopPost now runs the updater again inside the stop, as mt5, and waits for it; plus the install wiring."""
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -17,8 +18,19 @@ LINUX = ROOT / "goldbot" / "ops" / "linux"
 SCRIPT = LINUX / "mt5" / "mt5-liveupdate.sh"
 UNITS = LINUX / "systemd"
 HOOK = "/usr/local/libexec/goldbot/mt5-liveupdate.sh"
-HASH = "A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5D6"   # synthetic: any 32 hex digits
-UPDATER = f"C:\\users\\mt5\\AppData\\Roaming\\MetaQuotes\\Terminal\\{HASH}\\liveupdate\\terminal64.exe"
+
+
+def _hash(install: str) -> str:
+    """MT5's data-folder id: MD5 of the install path, upper-cased, in UTF-16LE (security review LOW-1)."""
+    return hashlib.md5(f"C:\\MT5\\{install}".upper().encode("utf-16-le")).hexdigest().upper()
+
+
+def _updater(install: str = "ICMarkets") -> str:
+    return f"C:\\users\\mt5\\AppData\\Roaming\\MetaQuotes\\Terminal\\{_hash(install)}\\liveupdate\\terminal64.exe"
+
+
+HASH = _hash("ICMarkets")
+UPDATER = _updater()
 STARTED = "LK\t0\t00:52:58.120\tTerminal\tMetaTrader 5 x64 build 6370 started for MetaQuotes Ltd."
 LU = f'GN\t0\t00:53:04.511\tTerminal\tLiveUpdate start "{UPDATER}" /update /path:"C:\\MT5\\ICMarkets" /portable'
 EXITED = "QS\t0\t00:53:04.900\tTerminal\tTerminal exit with code 0"
@@ -95,11 +107,47 @@ def test_an_ordinary_exit_0_changes_nothing(tmp_path, lines):
     LU.replace("\\liveupdate\\terminal64.exe", "\\liveupdate\\evil.exe"),
     LU.replace("C:\\users\\mt5\\AppData", "Z:\\tmp"),
     LU.replace("/update", "/update /x"),
-], ids=["hash", "exe_name", "outside_appdata", "extra_flag"])
+    LU.replace("C:\\users", "Z:\\users"),
+    LU.replace("C:\\users", "D:\\users"),
+    LU.replace("\\users\\mt5\\", "\\users\\..\\"),
+    LU.replace("\\users\\mt5\\", "\\users\\root\\"),
+    LU.replace("\tTerminal\tLiveUpdate start", "\tTerminal\tnote: LiveUpdate start"),
+    LU.replace("\tTerminal\t", "\tExperts\t"),
+    LU.replace("\tTerminal\t", "\tExperts\tx\tTerminal\t"),
+    LU.replace(HASH, HASH.lower()),
+], ids=["hash", "exe_name", "outside_appdata", "extra_flag", "drive_z", "drive_d", "dotdot_user", "other_user",
+        "mid_line", "other_source", "injected_columns", "lowercase_hash"])
 def test_an_updater_line_in_any_other_form_is_not_run(tmp_path, bad):
     _, env = _box(tmp_path, [STARTED, bad, EXITED])
     r = _run(env, "stop-post")
-    assert r.returncode == 0 and _calls(tmp_path) == [] and "not in the known form" in r.stdout
+    assert r.returncode == 0 and _calls(tmp_path) == []
+    assert "not in the known form" in r.stdout or r.stdout == "", r.stdout     # or not even seen as pending
+
+
+@needs_tools
+def test_an_updater_of_another_installs_data_folder_is_not_run(tmp_path):
+    """The hash must be this install's (MD5 of the upper-cased path in UTF-16LE), not any 32 hex digits."""
+    _, env = _box(tmp_path, [STARTED, LU.replace(HASH, _hash("Vantage247")), EXITED])
+    r = _run(env, "stop-post")
+    assert r.returncode == 0 and _calls(tmp_path) == [] and "not this install's updater" in r.stdout
+
+
+@needs_tools
+def test_the_real_incident_hash_is_this_installs():
+    assert _hash("ICMarkets") == "81CC3FB1178D0E3AD091A3F0C68D301E"   # the 2026-12-06 log line's folder
+
+
+@needs_tools
+def test_without_an_install_dir_a_box_with_two_installs_is_refused(tmp_path):
+    """Code review MEDIUM-1: a vantage drop-in written before the hook has no ExecStopPost, so the template's
+    no-argument hook would run in vantage-247's unit with vantage-demo's ICMarkets updater."""
+    d, env = _box(tmp_path, [STARTED, LU, EXITED])
+    (d.parent / "Vantage247").mkdir()
+    (d.parent / "Vantage247" / "terminal64.exe").write_bytes(b"x")
+    r = _run(env, "stop-post")
+    assert r.returncode == 0 and _calls(tmp_path) == [] and "more than one MT5 install" in r.stdout
+    r2 = _run(env, "stop-post", "ICMarkets")                     # named explicitly: runs
+    assert r2.returncode == 0 and len(_calls(tmp_path)) == 1
 
 
 @needs_tools
@@ -112,11 +160,11 @@ def test_an_update_for_another_install_is_not_run(tmp_path):
 @needs_tools
 def test_a_second_install_updates_its_own_dir_not_icmarkets(tmp_path):
     """Terminal paths differ per box (ADR 0062): the drop-in passes the install dir."""
-    d, env = _box(tmp_path, [STARTED, LU.replace("C:\\MT5\\ICMarkets", "C:\\MT5\\Vantage247"), EXITED],
-                  install="Vantage247")
+    line = LU.replace("C:\\MT5\\ICMarkets", "C:\\MT5\\Vantage247").replace(UPDATER, _updater("Vantage247"))
+    d, env = _box(tmp_path, [STARTED, line, EXITED], install="Vantage247")
     r = _run(env, "stop-post", "Vantage247")
     assert r.returncode == 0, r.stderr
-    assert _calls(tmp_path) == [[UPDATER, "/update", "/path:C:\\MT5\\Vantage247", "/portable"]]
+    assert _calls(tmp_path) == [[_updater("Vantage247"), "/update", "/path:C:\\MT5\\Vantage247", "/portable"]]
     assert (d / "terminal64.exe").read_bytes() == b"new build, longer"
 
 
@@ -157,7 +205,14 @@ def test_apply_is_the_same_update_by_hand_without_the_exit_gate(tmp_path):
 
 @needs_tools
 @pytest.mark.parametrize("lines,out", [([STARTED, LU, EXITED, STARTED, LU, EXITED], "2 1"),
-                                       ([STARTED, LU, EXITED, NEW], "1 0"), ([STARTED], "0 0"), (None, "0 0")])
+                                       ([STARTED, LU, EXITED, NEW], "0 0"), ([STARTED], "0 0"), (None, "0 0"),
+                                       # code review LOW-3: starts before the build changed have landed
+                                       ([STARTED, LU, EXITED, NEW, LU.replace("6370", "6390"), EXITED], "1 1"),
+                                       ([STARTED, LU, EXITED, NEW, STARTED.replace("6370", "6380"), LU], "1 1"),
+                                       # an injected line is neither a start nor pending
+                                       ([STARTED, LU.replace("\tTerminal\t", "\tExperts\t")], "0 0")],
+                         ids=["loop", "landed", "no_update", "no_log", "landed_then_new", "same_build_restart",
+                              "injected"])
 def test_status_counts_liveupdates_and_says_whether_one_is_pending(tmp_path, lines, out):
     _, env = _box(tmp_path, lines)
     r = _run(env, "status")
