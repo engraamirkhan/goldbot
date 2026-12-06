@@ -129,8 +129,8 @@ def judge(account: str, state: int, up_s: int, restarts: int, lu_starts: int, lu
         return Check(name=name, status="fail", reason=(
             f"MT5 terminal restart loop: {recent} automatic restarts in the last {window} of {unit}, "
             f"{'restarting now' if state == 2 else f'up {up_s} s'}. {_NO_ENTRIES} On the box: `sudo journalctl -u "
-            f"{unit} -n 50` and the terminal log; a 'LiveUpdate start' line before each 'Terminal exit with code 0' "
-            f"is a LiveUpdate loop ({_RUNBOOK}); otherwise RUNBOOK 'Terminal down'"))
+            f"{unit} -n 50` and the terminal log; a line with source LiveUpdate and message 'start ...' after each "
+            f"build start is a LiveUpdate loop ({_RUNBOOK}); otherwise RUNBOOK 'Terminal down'"))
     if lu_pending:
         return Check(name=name, status="warn", reason=(
             "MT5 terminal installing a broker update (one LiveUpdate pending after its last start): the unit's stop "

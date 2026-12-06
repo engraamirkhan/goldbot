@@ -12,7 +12,8 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   - Terminal unit: `ExecStopPost=-/usr/local/libexec/goldbot/mt5-liveupdate.sh stop-post`, with `TimeoutStopSec=90s`.
     The hook runs as mt5 (no `+`), and only after an exit 0. It acts only on a LiveUpdate line the terminal itself
     wrote, pending after the last start, and checks three things before it runs anything:
-    - the line is anchored on the log's own columns with source Terminal;
+    - the line is in the log's real layout (code, level, time, source, message; checked on a box log): source
+      `LiveUpdate`, message `start "...`;
     - the updater is under `C:\users\mt5\...\Terminal\<id>\liveupdate\`, where `<id>` must equal MD5 of
       UTF-16LE(upper(`C:\MT5\<install>`)), the folder id MT5 uses;
     - `/path` names this install.

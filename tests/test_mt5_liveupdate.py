@@ -31,10 +31,15 @@ def _updater(install: str = "ICMarkets") -> str:
 
 HASH = _hash("ICMarkets")
 UPDATER = _updater()
-STARTED = "LK\t0\t00:52:58.120\tTerminal\tMetaTrader 5 x64 build 6370 started for MetaQuotes Ltd."
-LU = f'GN\t0\t00:53:04.511\tTerminal\tLiveUpdate start "{UPDATER}" /update /path:"C:\\MT5\\ICMarkets" /portable'
-EXITED = "QS\t0\t00:53:04.900\tTerminal\tTerminal exit with code 0"
-NEW = "LK\t0\t00:54:10.001\tTerminal\tMetaTrader 5 x64 build 6380 started for MetaQuotes Ltd."
+# The layout of a real box log (icm2, logs/20261206.log, read 2026-12-06 through iconv and cat -A): code, level (0, 1,
+# ...), time, SOURCE, message, CRLF. The updater line's source is `LiveUpdate` and its message starts `start "`; the
+# build line's source is `Terminal`. Login in the Network line is fake.
+STARTED = "OS\t0\t00:52:58.120\tTerminal\tMetaTrader 5 x64 build 6370 started for MetaQuotes Ltd."
+LU = f'CJ\t0\t00:53:22.105\tLiveUpdate\tstart "{UPDATER}" /update /path:"C:\\MT5\\ICMarkets" /portable'
+EXITED = "QS\t0\t00:53:22.900\tTerminal\tTerminal exit with code 0"
+UPDATED = "LG\t0\t07:26:41.278\tTerminal\t3 files updated"
+NEW = "OS\t0\t07:26:42.054\tTerminal\tMetaTrader 5 x64 build 6380 started for MetaQuotes Ltd."
+NETWORK = "FS\t1\t00:51:38.824\tNetwork\t'demo-login': connection to ICMarketsSC-Demo lost"
 
 needs_tools = pytest.mark.skipif(not (shutil.which("bash") and shutil.which("iconv")) or os.geteuid() == 0,
                                  reason="needs bash + iconv, non-root")
@@ -111,12 +116,16 @@ def test_an_ordinary_exit_0_changes_nothing(tmp_path, lines):
     LU.replace("C:\\users", "D:\\users"),
     LU.replace("\\users\\mt5\\", "\\users\\..\\"),
     LU.replace("\\users\\mt5\\", "\\users\\root\\"),
-    LU.replace("\tTerminal\tLiveUpdate start", "\tTerminal\tnote: LiveUpdate start"),
-    LU.replace("\tTerminal\t", "\tExperts\t"),
-    LU.replace("\tTerminal\t", "\tExperts\tx\tTerminal\t"),
+    LU.replace('\tLiveUpdate\tstart "', '\tLiveUpdate\tnote: start "'),
+    LU.replace("\tLiveUpdate\t", "\tExperts\t"),
+    LU.replace("\tLiveUpdate\t", "\tTerminal\t"),
+    LU.replace("\tLiveUpdate\t", "\tExperts\tx\tLiveUpdate\t"),
+    LU.replace("\tLiveUpdate\tstart", "\tTerminal\tLiveUpdate start"),        # the layout first assumed
+    LU.replace("CJ\t0\t", "CJ\tx\t"),
     LU.replace(HASH, HASH.lower()),
 ], ids=["hash", "exe_name", "outside_appdata", "extra_flag", "drive_z", "drive_d", "dotdot_user", "other_user",
-        "mid_line", "other_source", "injected_columns", "lowercase_hash"])
+        "mid_line", "other_source", "terminal_source", "injected_columns", "assumed_layout", "bad_level",
+        "lowercase_hash"])
 def test_an_updater_line_in_any_other_form_is_not_run(tmp_path, bad):
     _, env = _box(tmp_path, [STARTED, bad, EXITED])
     r = _run(env, "stop-post")
@@ -148,6 +157,15 @@ def test_without_an_install_dir_a_box_with_two_installs_is_refused(tmp_path):
     assert r.returncode == 0 and _calls(tmp_path) == [] and "more than one MT5 install" in r.stdout
     r2 = _run(env, "stop-post", "ICMarkets")                     # named explicitly: runs
     assert r2.returncode == 0 and len(_calls(tmp_path)) == 1
+
+
+@needs_tools
+@pytest.mark.parametrize("level", ["0", "1", "12"])
+def test_the_real_layout_runs_the_updater_at_any_level_amid_other_sources(tmp_path, level):
+    d, env = _box(tmp_path, [NETWORK, STARTED, LU.replace("CJ\t0\t", f"CJ\t{level}\t"), EXITED])
+    r = _run(env, "stop-post")
+    assert r.returncode == 0 and _calls(tmp_path) == [[UPDATER, "/update", "/path:C:\\MT5\\ICMarkets", "/portable"]]
+    assert (d / "terminal64.exe").read_bytes() == b"new build, longer"
 
 
 @needs_tools
@@ -210,9 +228,12 @@ def test_apply_is_the_same_update_by_hand_without_the_exit_gate(tmp_path):
                                        ([STARTED, LU, EXITED, NEW, LU.replace("6370", "6390"), EXITED], "1 1"),
                                        ([STARTED, LU, EXITED, NEW, STARTED.replace("6370", "6380"), LU], "1 1"),
                                        # an injected line is neither a start nor pending
-                                       ([STARTED, LU.replace("\tTerminal\t", "\tExperts\t")], "0 0")],
+                                       ([STARTED, LU.replace("\tLiveUpdate\t", "\tExperts\t")], "0 0"),
+                                       # the real night: network noise, the loop, then the update landing
+                                       ([NETWORK, STARTED, LU, EXITED, STARTED, LU, EXITED], "2 1"),
+                                       ([NETWORK, STARTED, LU, EXITED, UPDATED, NEW], "0 0")],
                          ids=["loop", "landed", "no_update", "no_log", "landed_then_new", "same_build_restart",
-                              "injected"])
+                              "injected", "real_loop", "real_landed"])
 def test_status_counts_liveupdates_and_says_whether_one_is_pending(tmp_path, lines, out):
     _, env = _box(tmp_path, lines)
     r = _run(env, "status")

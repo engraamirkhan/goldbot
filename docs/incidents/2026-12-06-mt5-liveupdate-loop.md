@@ -23,7 +23,7 @@ Vantage box, on a different build, was unaffected.
 ## Timeline (UTC)
 | Time (about) | Event |
 | --- | --- |
-| 00:53 | The broker pushes build 6380. The terminal log shows `LiveUpdate start "C:\users\mt5\AppData\Roaming\MetaQuotes\Terminal\<hash>\liveupdate\terminal64.exe" /update /path:"C:\MT5\ICMarkets" /portable`, then `Terminal exit with code 0`. systemd kills the rest of the cgroup, including the updater. |
+| 00:53 | The broker pushes build 6380. The terminal log shows a line with source `LiveUpdate` and message `start "C:\users\mt5\AppData\Roaming\MetaQuotes\Terminal\<hash>\liveupdate\terminal64.exe" /update /path:"C:\MT5\ICMarkets" /portable`, then `Terminal exit with code 0`. systemd kills the rest of the cgroup, including the updater. |
 | 00:53 onwards | Restart=always restarts the terminal on the old build. It starts the updater again and exits again: 42 times. Each bridge waits for a terminal it can attach to and cannot serve. |
 | +5 min | The brain's `bridge:icm-demo` and `bridge:icm-probe` go to FAIL ("unreachable"). Nothing names the terminal or the update. |
 | ~07:30 | Diagnosed on the boxes from the terminal journal and the terminal's own log (UTF-16LE, `logs/YYYYMMDD.log`). |

@@ -2727,9 +2727,12 @@ goldbot manages no exit on that account until the loop ends.
 - On the box: `systemctl show -p NRestarts goldbot-mt5-terminal@<account>` keeps rising.
 - In the terminal's log, read as mt5 (the log is UTF-16LE):
   `sudo -u mt5 sh -c 'iconv -f UTF-16LE -t UTF-8 ~/.wine/drive_c/MT5/ICMarkets/logs/$(date +%Y%m%d).log' | tail -20`.
-  A second install (vantage-247 and others) has its own directory under `MT5/`. The loop looks like
-  `LiveUpdate start "C:\users\mt5\AppData\Roaming\MetaQuotes\Terminal\<hash>\liveupdate\terminal64.exe" /update /path:"C:\MT5\ICMarkets" /portable`,
-  then `Terminal exit with code 0`, repeated after each `build NNNN started`.
+  A second install (vantage-247 and others) has its own directory under `MT5/`. Each line is code, level, time,
+  source and message, separated by tabs. In the loop, a `Terminal` line `MetaTrader 5 x64 build NNNN started` is
+  followed by a line whose source is `LiveUpdate` and whose message is
+  `start "C:\users\mt5\AppData\Roaming\MetaQuotes\Terminal\<hash>\liveupdate\terminal64.exe" /update /path:"C:\MT5\ICMarkets" /portable`.
+  The terminal then exits with code 0, and the pair repeats with the same build number. When the update lands, the
+  log shows `3 files updated` and then the start line with the new build.
 
 **What heals it by itself** (a box installed at or after this change; mt5_bootstrap, mt5-box-upgrade install or
 mt5-second-terminal):
