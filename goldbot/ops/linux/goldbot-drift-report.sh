@@ -74,9 +74,10 @@ case "$why" in deployed|restored|failed|no_record|no_sha) ;; *) why=no_record ;;
 # the brain only as "bridge unreachable", the bridge being down with its terminal). Same channel, same rules: read-only
 # (systemctl show needs no privilege; the log status is mt5-liveupdate.sh run as mt5, which this already is), integers
 # and validated account ids only, at most MAX_TERMS units. Per unit:
-#   [account, state (1 active, 2 restarting, 0 stopped), seconds up (-1 when not active), automatic restarts since its
-#    last manual start (NRestarts, -1 unknown), LiveUpdate starts in the recent terminal log (-1 unknown),
-#    1 when a LiveUpdate is pending after the terminal's last start]
+#   [account, state (1 active, 2 restarting or in its stop, e.g. the LiveUpdate hook's window; 0 stopped),
+#    seconds up (-1 when not active), automatic restarts since its last manual start (NRestarts, -1 unknown),
+#    LiveUpdate starts since the build last changed (-1 unknown), 1 when one is pending after the last start]
+# The brain turns NRestarts into a count over a window itself (goldbot/ops/checks/mt5_terminal.py).
 # A brain older than this ignores the key; a box older than this sends none (no mt5_terminal lines).
 LU=/usr/local/libexec/goldbot/mt5-liveupdate.sh
 MAX_TERMS=4
@@ -98,7 +99,7 @@ for u in $units; do
     s=$(date -d "$since" +%s 2>/dev/null || echo "")
     [[ "$s" =~ ^[0-9]{1,12}$ ]] && [ "$s" -gt 0 ] && up=$(( $(date +%s) - s ))
     [ "$up" -ge 0 ] || up=-1
-  elif [ "$active" = activating ] || [ "$sub" = auto-restart ]; then
+  elif [ "$active" = activating ] || [ "$active" = deactivating ] || [ "$sub" = auto-restart ]; then
     state=2
   fi
   nr=$(systemctl show -p NRestarts --value "$u" 2>/dev/null | head -c 12)

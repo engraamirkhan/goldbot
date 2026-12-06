@@ -77,7 +77,8 @@ def test_a_second_install_is_read_from_its_own_dir(tmp_path):
 @pytest.mark.parametrize(("unit", "want"), [
     (_unit(state="activating", sub="auto-restart", start=""), [2, -1]),
     (_unit(state="inactive", sub="dead", start=""), [0, -1]),
-    (_unit(state="failed", sub="auto-restart", start=""), [2, -1])])
+    (_unit(state="failed", sub="auto-restart", start=""), [2, -1]),
+    (_unit(state="deactivating", sub="stop-post", start=""), [2, -1])])   # the hook's window: not "stopped"
 def test_restarting_and_stopped_units(tmp_path, unit, want):
     r = _report(tmp_path, {"goldbot-mt5-terminal@icm-demo.service": unit})
     assert r["terms"][0][1:3] == want
@@ -119,19 +120,22 @@ def test_an_older_brain_still_reads_the_report():
 
 
 # ------------------------------------------------------------------ the brain half
-@pytest.mark.parametrize(("args", "status", "words"), [
-    ((1, 30, 42, 7, 1), "fail", "MT5 LiveUpdate loop"),                       # the incident
-    ((2, -1, 42, 2, 1), "fail", "MT5 LiveUpdate loop"),
-    ((1, 30, 1, 1, 1), "warn", "installing a broker update"),
-    ((2, -1, 12, 0, 0), "fail", "restart loop"),
-    ((1, 300, 12, 0, 0), "fail", "restart loop"),
-    ((1, 7200, 12, 0, 0), "ok", "12 automatic restart(s)"),                 # old restarts, up 2 h: no loop now
-    ((1, 300, 4, 0, 0), "warn", "4 times"),
-    ((0, -1, 50, 0, 0), "warn", "stopped and not restarting"),
-    ((1, 7200, 0, -1, 0), "ok", "LiveUpdate state not read"),
-    ((1, 7200, 0, 3, 0), "ok", "no LiveUpdate pending")])
-def test_judge(args, status, words):
-    c = M.judge("icm-demo", *args)
+@pytest.mark.parametrize(("args", "recent", "status", "words"), [
+    ((1, 30, 42, 7, 1), None, "fail", "MT5 LiveUpdate loop"),                 # the incident
+    ((2, -1, 42, 3, 1), None, "fail", "MT5 LiveUpdate loop"),
+    ((2, -1, 1, 2, 1), None, "warn", "installing a broker update"),          # LOW-3: one retry is not a loop
+    ((1, 30, 1, 1, 1), None, "warn", "installing a broker update"),
+    ((2, -1, 12, 0, 0), 6, "fail", "restart loop"),
+    ((1, 300, 12, 0, 0), 5, "fail", "restart loop"),
+    ((1, 120, 12, 0, 0), None, "ok", "12 automatic restart(s)"),             # MEDIUM-2: lifetime count alone
+    ((1, 120, 12, 0, 0), 1, "ok", "12 automatic restart(s)"),                # one restart in the window
+    ((1, 900, 12, 0, 0), 6, "ok", "12 automatic restart(s)"),                # healed: up 15 min
+    ((1, 300, 4, 0, 0), 3, "warn", "3 times in the last"),
+    ((0, -1, 50, 0, 0), None, "warn", "stopped and not restarting"),
+    ((1, 7200, 0, -1, 0), None, "ok", "LiveUpdate state not read"),
+    ((1, 7200, 0, 3, 0), None, "ok", "no LiveUpdate pending")])
+def test_judge(args, recent, status, words):
+    c = M.judge("icm-demo", *args, recent=recent)
     assert c.name == "mt5_terminal:icm-demo" and c.status == status and words in c.reason, c
 
 
@@ -200,11 +204,64 @@ def _line(terms: list[list[Any]]) -> bytes:
                         "terms": terms}) + "\n").encode()
 
 
+# ---- code review MEDIUM-2: the restart count over a window, from the brain's own record of NRestarts
+T0 = 1_800_000_000.0
+
+
+def test_window_first_sight_counts_nothing_then_the_rise_in_the_window(tmp_path):
+    assert M.windowed_restarts(tmp_path, "icm-demo", T0, 30) is None
+    assert M.windowed_restarts(tmp_path, "icm-demo", T0 + 600, 33) == 3
+    assert M.windowed_restarts(tmp_path, "icm-demo", T0 + 1200, 36) == 6
+    assert M.windowed_restarts(tmp_path, "icm-vantage", T0 + 1200, 99) is None    # per account
+
+
+def test_window_forgets_restarts_older_than_the_window(tmp_path):
+    M.windowed_restarts(tmp_path, "icm-demo", T0, 10)
+    M.windowed_restarts(tmp_path, "icm-demo", T0 + 600, 20)
+    assert M.windowed_restarts(tmp_path, "icm-demo", T0 + 600 + M.WINDOW_S + 1, 20) == 0
+
+
+def test_window_survives_a_manual_start_resetting_nrestarts(tmp_path):
+    M.windowed_restarts(tmp_path, "icm-demo", T0, 40)
+    assert M.windowed_restarts(tmp_path, "icm-demo", T0 + 600, 2) == 2           # reset to 0, then 2 more
+    assert M.windowed_restarts(tmp_path, "icm-demo", T0 + 1200, 5) == 5
+
+
+def test_window_record_is_private_and_unusable_means_unknown(tmp_path):
+    M.windowed_restarts(tmp_path, "icm-demo", T0, 1)
+    assert (tmp_path / D_FILE).stat().st_mode & 0o077 == 0
+    (tmp_path / "x").write_text("")
+    assert M.windowed_restarts(tmp_path / "x", "icm-demo", T0, 1) is None
+
+
+D_FILE = "health_outages.db"
+
+
+def test_a_loop_fails_on_the_second_report_and_a_healed_terminal_does_not(tmp_path, monkeypatch):
+    import pandas as pd
+    reports: dict[str, bytes | None] = {"icm-demo": _line([["icm-demo", 2, -1, 30, 0, 0]])}
+    _setup(tmp_path, monkeypatch, reports)
+    ctx: Any = SimpleNamespace(state_dir=tmp_path, now=pd.Timestamp(T0, unit="s", tz="UTC"))
+    out = M.check_mt5_terminal(ctx)
+    assert out is not None and out[0].status == "ok"                                # first sight: no window yet
+    D._RAW_CACHE.clear()
+    reports["icm-demo"] = _line([["icm-demo", 2, -1, 36, 0, 0]])
+    ctx.now = pd.Timestamp(T0 + 600, unit="s", tz="UTC")
+    out = M.check_mt5_terminal(ctx)
+    assert out is not None and out[0].status == "fail" and "6 automatic restarts in the last" in out[0].reason
+    D._RAW_CACHE.clear()                                    # healed: up 15 min on the new build, count unchanged
+    reports["icm-demo"] = _line([["icm-demo", 1, 900, 36, 0, 0]])
+    ctx.now = pd.Timestamp(T0 + 1500, unit="s", tz="UTC")
+    out = M.check_mt5_terminal(ctx)
+    assert out is not None and out[0].status == "ok", out
+
+
 def test_one_ssh_per_box_serves_the_drift_and_the_terminal_lines(tmp_path, monkeypatch):
     calls = _setup(tmp_path, monkeypatch, {"icm-demo": _line([["icm-demo", 1, 30, 42, 7, 1]]),
                                            "vantage-demo": _line([["vantage-demo", 1, 9000, 0, 0, 0],
                                                                   ["vantage-247", 1, 9000, 0, 0, 0]])})
-    ctx: Any = SimpleNamespace(state_dir=tmp_path, now=None)
+    import pandas as pd
+    ctx: Any = SimpleNamespace(state_dir=tmp_path, now=pd.Timestamp(T0, unit="s", tz="UTC"))
     drift = D.check_checkout_drift_mt5(ctx)
     out = M.check_mt5_terminal(ctx)
     assert drift is not None and out is not None
@@ -214,8 +271,9 @@ def test_one_ssh_per_box_serves_the_drift_and_the_terminal_lines(tmp_path, monke
 
 
 def test_alone_it_fetches_once_and_a_failed_box_gives_no_line(tmp_path, monkeypatch):
+    import pandas as pd
     calls = _setup(tmp_path, monkeypatch, {"a": _line([["icm-demo", 1, 30, 0, 0, 0]]), "b": None})
-    ctx: Any = SimpleNamespace(state_dir=tmp_path, now=None)
+    ctx: Any = SimpleNamespace(state_dir=tmp_path, now=pd.Timestamp(T0, unit="s", tz="UTC"))
     out = M.check_mt5_terminal(ctx)
     assert out is not None and [c.name for c in out] == ["mt5_terminal:icm-demo"]
     M.check_mt5_terminal(ctx)
