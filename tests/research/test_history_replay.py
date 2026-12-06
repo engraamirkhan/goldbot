@@ -229,3 +229,8 @@ def test_the_replay_guard_reads_the_live_threshold_from_settings(monkeypatch: py
     loose = H.replay_limits().model_copy(update={"max_spread_stop_frac": 1.0})
     monkeypatch.setattr(H, "replay_limits", lambda: loose)
     assert not H.spread_over_stop_refused(np.array([1700.0]), np.array([_guard_stop(1700.0) * 0.5]))[0]
+
+
+def test_a_nan_or_non_positive_stop_is_refused_never_labelled() -> None:
+    out = H.spread_over_stop_refused(np.array([2000.0, 2000.0, 2000.0]), np.array([np.nan, 0.0, -1.0]))
+    assert out.tolist() == [True, True, True]

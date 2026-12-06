@@ -215,6 +215,8 @@ def spread_over_stop_refused(entry: np.ndarray, risk_usd: np.ndarray) -> np.ndar
         intent = Intent(agent_id="history_replay", side=1, p=0.5, target_atr=1.0, stop_atr=1.0, atr_usd=float(stop),
                         cost_atr=0.0, multiplier=1.0, price=float(px), commission_usd_per_oz=RT_BP * 1e-4 * float(px))
         out[i] = spread_over_stop(intent, st, limits)
+    stops = np.asarray(risk_usd, float)
+    out |= ~np.isfinite(stops) | (stops <= 0)   # live refuses these earlier (`invalid:`); never label them
     return out
 
 

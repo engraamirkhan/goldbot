@@ -71,8 +71,17 @@ def feature_key(tf: str, year: int, decisions: pd.DatetimeIndex) -> str:
     return _sha(Z.SPEC_VERSION, H.code_hash(), tf, str(year), ns.tobytes())[:24]
 
 
+def _guard_key() -> str:
+    """What the ADR 0075 replay guard depends on beyond `code_hash`: the live threshold, the cost of record and the
+    gate predicate's source, so a tightened `risk.max_spread_stop_frac` or a gate change never serves stale labels."""
+    import inspect
+
+    from goldbot.risk.gate import spread_over_stop
+    return _sha(repr(H.replay_limits().max_spread_stop_frac), repr(H.RT_BP), inspect.getsource(spread_over_stop))
+
+
 def _label_key(arm_id: str, year: int, lo: pd.Timestamp, hi: pd.Timestamp) -> str:
-    return _sha(Z.SPEC_VERSION, H.code_hash(), arm_id, str(year), str(lo), str(hi))[:24]
+    return _sha(Z.SPEC_VERSION, H.code_hash(), _guard_key(), arm_id, str(year), str(lo), str(hi))[:24]
 
 
 def _git_sha() -> str:

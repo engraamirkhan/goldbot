@@ -746,3 +746,12 @@ def test_the_label_job_keeps_the_entries_the_spread_guard_refused_beside_its_lab
     assert list(out["r"]) == [0.5]
     side = list((tmp_path / "labels").glob("*.refused.parquet"))
     assert len(side) == 1 and list(pd.read_parquet(side[0])["reason"]) == ["spread_over_stop"]
+
+
+def test_the_label_cache_key_moves_with_the_guard_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
+    mod = _cli()
+    lo, hi = pd.Timestamp("2015-01-01", tz="UTC"), pd.Timestamp("2016-01-01", tz="UTC")
+    before = mod._label_key("RBR15", 2015, lo, hi)
+    limits = mod.H.replay_limits()
+    monkeypatch.setattr(mod.H, "replay_limits", lambda: limits.model_copy(update={"max_spread_stop_frac": 0.2}))
+    assert mod._label_key("RBR15", 2015, lo, hi) != before
