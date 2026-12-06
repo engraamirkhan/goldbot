@@ -71,8 +71,17 @@ def feature_key(tf: str, year: int, decisions: pd.DatetimeIndex) -> str:
     return _sha(Z.SPEC_VERSION, H.code_hash(), tf, str(year), ns.tobytes())[:24]
 
 
+def _guard_key() -> str:
+    """What the ADR 0075 replay guard depends on beyond `code_hash`: the live threshold, the cost of record and the
+    gate predicate's source, so a tightened `risk.max_spread_stop_frac` or a gate change never serves stale labels."""
+    import inspect
+
+    from goldbot.risk.gate import spread_over_stop
+    return _sha(repr(H.replay_limits().max_spread_stop_frac), repr(H.RT_BP), inspect.getsource(spread_over_stop))
+
+
 def _label_key(arm_id: str, year: int, lo: pd.Timestamp, hi: pd.Timestamp) -> str:
-    return _sha(Z.SPEC_VERSION, H.code_hash(), arm_id, str(year), str(lo), str(hi))[:24]
+    return _sha(Z.SPEC_VERSION, H.code_hash(), _guard_key(), arm_id, str(year), str(lo), str(hi))[:24]
 
 
 def _git_sha() -> str:
@@ -144,9 +153,11 @@ def _label_job(job: tuple[str, str, str, int, pd.Timestamp, pd.Timestamp, str]) 
         return pd.read_parquet(part)
     arm = _arm(arm_id)
     a, b = H.year_span(lo, hi, year)
-    out = H.label(arm_id, arm, H.year_bars(Path(bars), a, b), a, b, H.load_blackout(Path(cal)))
+    out, refused = H.label_with_refusals(arm_id, arm, H.year_bars(Path(bars), a, b), a, b, H.load_blackout(Path(cal)))
     out = out.assign(tf=arm.timeframe)
     part.parent.mkdir(parents=True, exist_ok=True)
+    # ADR 0075: the entries the live spread guard refuses are kept beside the labels, so a read can report them
+    refused.assign(tf=arm.timeframe).to_parquet(part.with_suffix(".refused.parquet"), index=False)
     out.to_parquet(part, index=False)
     return out
 
