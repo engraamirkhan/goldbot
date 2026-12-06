@@ -1,6 +1,10 @@
 """The nightly arm-vs-random-twin table for the demo learning cohort (autonomous cycle 2026-12-05). REPORT ONLY, K 0:
 it never decides, retires, freezes or sizes anything, and no row is evidence.
 
+Not the G3 read. G3 route A closed empty (docs/research/prereg-2026-12-05-g3-route-a-set.md); the 2027-01-15 read is
+scripts/research/g3_read.py only. Retired cohort arms are not G3-eligible; any figure here is descriptive. A CI that
+excludes 0 is unadjusted (arms, brokers and daily looks), never "beating" the twin.
+
 Why it exists: every arm that trades today trades through the ADR 0095 demo learning cohort (accounts.yaml
 `exploration.cohort`), and every cohort member is spec-retired, so `arm_lifecycle.decided` never reads it ("running,
 not spec-retired") and aux.db arm_lifecycle_terms has had no row since 2026-11-19. Loosening `decided` would make the
@@ -10,23 +14,36 @@ report measures them instead, by the lifecycle's own matching, and stops there.
 The measurement, per (broker, cohort arm):
 * Candidates: the arm's replayed gold candidates (r2 label, evidence `posterior`, voids out; `arm_lifecycle.
   lifecycle_obs`), taken and refused alike, from the cohort's `since` (the earliest of the broker's cohorts naming it)
-  to the report day; a learning arm's own `since` also binds (`arm_lifecycle.day_terms`).
+  to the report day; a learning arm's own `since` also binds (`arm_lifecycle.day_terms`). The cohort's `since` bounds
+  the control's rows too (quant F2): a control label from before the cohort is no twin of it.
 * The twin: "the mean r2 replay label of the matched control's candidates ... in the same (UTC hour, side) cell,
   decided on or before the candidate's session day (point in time), each event once" (`arm_lifecycle.twin_means`,
   `exploration_data.one_per_event`). Replay against replay: no fill cost enters either side.
 * The control: the arm's named random control in the ARM-SPEC (`ops.jobs.named_controls`), else the strategy
   catalogue's pairing (`api.strategy_labels`), else its learning block's `control`.
-* Figures: candidates, control candidates (one per event), matched candidates and the unmatched share, matched session
-  days, the cell excess R (candidate-weighted mean of the day terms), the paired-day d (mean / sd of the day terms),
-  a day-clustered percentile bootstrap CI of the excess (BOOT_DRAWS whole-day resamples, seeded BOOT_SEED), and the
-  approximate GBP per R (median loss at the gate's stop of the arm's closed fills on the broker's cohort accounts).
+* The same-day twin (quant F2, the G3-style statistic): the mean r2 label of the control's candidates in the same
+  (UTC hour, side) cell on the SAME session day. Its day term is the matched candidates' mean (arm r2 - same-day twin);
+  `excess_same_day_r` is the unweighted mean of those terms over the days where both exist.
+* Settle lag (quant F3, `arm_lifecycle.settled_at` with the longer of the day's candidates' holds and `arm_hold`): a
+  day not yet settled may still gain labels, so it counts in n_arm, n_unlabelled and n_unsettled_days and never in
+  a figure below.
+* Figures, over the settled days: matched candidates and session days; the cell excess R vs the cumulative twin
+  (`excess_r`, candidate-weighted mean of the day terms, and `excess_day_mean_r`, their unweighted mean; quant F6);
+  the arm's and the twin's own mean r2 over the matched candidates (`arm_mean_r` - `twin_mean_r` = `excess_r`; quant
+  F4); `day_d` (mean / sd of the day terms against the cumulative twin: a standardised day mean, not a paired-day
+  statistic); a day-clustered percentile bootstrap CI of `excess_r` (BOOT_DRAWS whole-day resamples, seeded
+  BOOT_SEED); and the approximate money per R (`gbp_per_r`, in the account currency named by `gbp_per_r_currency`:
+  median loss at the gate's stop of the arm's closed fills on the broker's cohort accounts, sent before the report
+  day's end). The unmatched share is over every labelled candidate, settled or not.
 * Flags: no control named; "control not recorded on broker" (no control row on that broker); a control with rows but
   no replay label; no arm candidate; unmatched above `arm_lifecycle.MAX_UNMATCHED` (the control's hours or sides do
   not cover the arm's: a GD1-like 00 UTC arm against a 07-13 UTC control reads 100 % unmatched); thinner than the
   lifecycle's MIN_N / MIN_DAYS.
-* No settle lag and no freezing: a recent day may still gain labels, so a re-run of the day can move its figures. That
-  is acceptable only because nothing reads this table to decide; any decision on these arms needs its own
-  pre-registered read.
+* No freezing: a settled day may still gain a late label, so a re-run of the day can move its figures. That is
+  acceptable only because nothing reads this table to decide; any decision on these arms needs its own pre-registered
+  read (a new card, K booked per arm, not eligible for the 2027-01-15 G3 read).
+* A broker whose candidate read raises gets one flagged row per cohort arm (`read raised <Exc>`); the other brokers
+  are still read.
 
 Writes aux.db `twin_report` only (one row per day, broker and arm; a re-run of the day replaces the day). Never
 arm_lifecycle_terms, arm_lifecycle_reads or exploration_arm_status; no order path.
@@ -42,7 +59,17 @@ import pandas as pd
 
 from goldbot.base import FrozenRecord, load_record_json
 from goldbot.db.connection import Database
-from goldbot.research.arm_lifecycle import MAX_UNMATCHED, MIN_DAYS, MIN_N, _learning, day_terms, lifecycle_obs
+from goldbot.research.arm_lifecycle import (
+    MAX_UNMATCHED,
+    MIN_DAYS,
+    MIN_N,
+    _learning,
+    arm_hold,
+    day_terms,
+    lifecycle_obs,
+    settled_at,
+    twin_means,
+)
 from goldbot.research.arms import Arm
 from goldbot.research.exploration_data import one_per_event
 
@@ -65,17 +92,25 @@ class TwinRow(FrozenRecord):
     control_arm: str | None = None
     control_source: ControlSource | None = None
     since: str | None = None                # the cohort's first day on this broker (None: the arm's whole history)
-    n_arm: int = 0                          # the arm's replayed candidates in the window, taken and refused
-    n_control: int = 0                      # the control's replay-labelled candidates up to the day, one per event
-    n_control_rows: int = 0                 # the control's candidates on the broker, labelled or not, one per event
-    n_matched: int = 0                      # arm candidates with a twin
-    unmatched_share: float | None = None
-    n_days: int = 0                         # session days with at least one matched candidate
-    excess_r: float | None = None           # candidate-weighted mean of the day terms (arm r2 - twin)
-    day_d: float | None = None              # paired-day d: mean / sd of the day terms
-    ci_lo: float | None = None              # day-clustered bootstrap CI of excess_r (CI_LEVEL)
+    n_arm: int = 0                          # the arm's replay-labelled candidates in the window, taken and refused
+    n_unlabelled: int = 0                   # the arm's candidates in the window with no r2 label yet
+    n_unsettled_days: int = 0               # the arm's session days not yet settled: counted, in no figure
+    n_control: int = 0                      # the control's replay-labelled candidates in the window, one per event
+    n_control_rows: int = 0                 # the control's candidates in the window, labelled or not, one per event
+    n_matched: int = 0                      # settled arm candidates with a twin
+    unmatched_share: float | None = None    # over every labelled candidate, settled or not
+    n_days: int = 0                         # settled session days with at least one matched candidate
+    excess_r: float | None = None           # candidate-weighted mean of the day terms (arm r2 - cumulative twin)
+    excess_day_mean_r: float | None = None  # unweighted mean of the same day terms (quant F6)
+    excess_same_day_r: float | None = None  # unweighted mean of the same-day-twin day terms (quant F2, G3-style)
+    n_same_days: int = 0                    # settled days where the arm and its same-day twin both exist
+    arm_mean_r: float | None = None         # the matched candidates' mean r2 (quant F4)
+    twin_mean_r: float | None = None        # their cumulative twins' mean: arm_mean_r - twin_mean_r = excess_r
+    day_d: float | None = None              # mean / sd of the cumulative-twin day terms (not a paired-day statistic)
+    ci_lo: float | None = None              # day-clustered bootstrap CI of excess_r (CI_LEVEL); unadjusted
     ci_hi: float | None = None
-    gbp_per_r: float | None = None          # median loss at the stop of the arm's closed fills (account currency)
+    gbp_per_r: float | None = None          # median loss at the stop of the arm's closed fills, account currency
+    gbp_per_r_currency: str | None = None   # that account currency (None: undeclared or mixed on the cohort accounts)
     n_gbp_per_r: int = 0
     flags: list[str] = []
     evidence: Literal[False] = False        # report only: never read for edge, never K
@@ -111,11 +146,13 @@ def day_bootstrap(terms: pd.DataFrame) -> tuple[float | None, float | None]:
 
 
 def gbp_per_r(db: Database, arm_id: str, accounts: Collection[str],
-              since: pd.Timestamp | None) -> tuple[float | None, int]:
-    """(the median loss at the gate's stop, account currency, of the arm's closed filled trades on `accounts`; their
-    number): the arm's 1 R in money, approximately (lots and stops vary per trade)."""
+              since: pd.Timestamp | None, *, day: str) -> tuple[float | None, int]:
+    """(the median loss at the gate's stop, account currency, of the arm's closed filled trades on `accounts` sent
+    before report day `day` ends; their number): the arm's 1 R in money, approximately (lots and stops vary per
+    trade). The upper bound keeps a re-run of an old day on that day's fills."""
     from goldbot.engine.exploration import LEDGER, _ns
-    where, args = "arm_id = ? AND closed = 1", list[Any]([arm_id])
+    from goldbot.ops.report_days import day_bounds
+    where, args = "arm_id = ? AND closed = 1 AND ts_ns < ?", list[Any]([arm_id, _ns(day_bounds(day)[1])])
     if since is not None:
         where, args = where + " AND ts_ns >= ?", [*args, _ns(since)]
     with db.connection() as conn:
@@ -125,36 +162,85 @@ def gbp_per_r(db: Database, arm_id: str, accounts: Collection[str],
     return (round(float(np.median(losses)), 2) if losses else None), len(losses)
 
 
+def same_day_means(cands: pd.DataFrame, ctrl: pd.DataFrame) -> np.ndarray:
+    """Each candidate's same-day twin: the mean r2 label of the control's candidates in its (UTC hour, side) cell on
+    its own session day (NaN: none there)."""
+    out = np.full(len(cands), np.nan)
+    if ctrl.empty or cands.empty:
+        return out
+    key = ["h", "s", "d"]
+    c = pd.DataFrame({"h": ctrl["decision_utc"].dt.hour.to_numpy(), "s": ctrl["side"].astype(int).to_numpy(),
+                      "d": ctrl["session_day"].astype(str).to_numpy(), "r": ctrl["label_sim_r"].to_numpy(dtype=float)})
+    cell = c.groupby(key)["r"].mean().rename("t").reset_index()
+    a = pd.DataFrame({"h": cands["decision_utc"].dt.hour.to_numpy(), "s": cands["side"].astype(int).to_numpy(),
+                      "d": cands["session_day"].astype(str).to_numpy()})
+    return a.merge(cell, on=key, how="left")["t"].to_numpy(dtype=float)
+
+
+def _settled_days(per: pd.DataFrame, arm: Arm, now: pd.Timestamp) -> set[str]:
+    """The session days of `per` (day_terms' day table) whose labels have settled by `now`: `settled_at` with the
+    longer of the day's candidates' holds and the arm's own (`arm_hold`), as `arm_lifecycle.freeze` reads them."""
+    own, out = arm_hold(arm), set()
+    for day, held in zip(per["day"].astype(str), per["hold_s"].to_numpy(dtype=float), strict=True):
+        hold = max(own, pd.Timedelta(seconds=float(held))) if np.isfinite(held) else own
+        if now >= settled_at(day, hold):
+            out.add(day)
+    return out
+
+
 def read_row(obs: pd.DataFrame, arm: Arm, *, broker: str, control: str | None, source: ControlSource | None,
-             since: str | None, day: str, money: tuple[float | None, int] = (None, 0)) -> TwinRow:
-    """One (broker, arm)'s row from the broker's candidates `obs` (module docstring)."""
-    start = pd.Timestamp(since, tz="UTC") if since is not None else None
-    window = obs if start is None else obs[(obs["arm_id"] != arm.id) | (obs["decision_utc"] >= start)]
-    terms, fig = day_terms(window, arm, control=control, day=day)
-    base: dict[str, Any] = dict(day=day, broker=broker, arm_id=arm.id, control_arm=control, control_source=source,
-                                since=since, n_arm=int(fig["n_cands"]), gbp_per_r=money[0], n_gbp_per_r=money[1])
+             since: str | None, day: str, now: pd.Timestamp, money: tuple[float | None, int] = (None, 0),
+             currency: str | None = None) -> TwinRow:
+    """One (broker, arm)'s row from the broker's candidates `obs` (module docstring). The cohort's `since` bounds the
+    arm's and the control's rows alike (quant F2); only settled days enter the figures (quant F3)."""
+    window = obs if since is None else obs[obs["decision_utc"] >= pd.Timestamp(since, tz="UTC")]
+    # an arm with no control still gets its day table (unlabelled and unsettled counts): "" names no arm, no twin
+    terms, fig = day_terms(window, arm, control=control if control is not None else "", day=day)
+    settled = _settled_days(terms, arm, now)
+    base: dict[str, Any] = dict(
+        day=day, broker=broker, arm_id=arm.id, control_arm=control, control_source=source, since=since,
+        n_arm=int(fig["n_cands"]), n_unlabelled=int(terms["n_unlabelled"].sum()),
+        n_unsettled_days=int((~terms["day"].astype(str).isin(settled)).sum()),
+        gbp_per_r=money[0], gbp_per_r_currency=currency, n_gbp_per_r=money[1])
     flags: list[str] = []
     if not base["n_arm"]:
         flags.append("no replayed arm candidate in the window")
     if control is None:
         flags.append("no control: neither the ARM-SPEC, the catalogue nor a learning block names one")
         return TwinRow(**base, flags=flags)
-    rows = obs[(obs["arm_id"] == control) & (obs["session_day"].astype(str) <= day)]
+    rows = window[(window["arm_id"] == control) & (window["session_day"].astype(str) <= day)]
     base["n_control_rows"] = len(one_per_event(rows))
-    base["n_control"] = len(one_per_event(rows[rows["label_sim_r"].notna()]))
+    ctrl = one_per_event(rows[rows["label_sim_r"].notna()])
+    base["n_control"] = len(ctrl)
     if not base["n_control_rows"]:
         return TwinRow(**base, flags=[*flags, NOT_RECORDED])
     if not base["n_control"]:
         return TwinRow(**base, flags=[*flags, "control has no replay label on broker"])
-    matched = terms[(terms["n"] > 0) & np.isfinite(terms["term"].to_numpy(dtype=float))]
     unmatched = fig.get("unmatched_share")
+    base["unmatched_share"] = unmatched
+    # the settled matched candidates, the same set day_terms' terms are built from
+    a = window[(window["arm_id"] == arm.id) & (window["session_day"].astype(str) <= day)]
+    block = _learning(arm)
+    if block is not None:
+        a = a[a["decision_utc"] >= pd.Timestamp(block.since, tz="UTC")]
+    cands = a[a["label_sim_r"].notna() & a["session_day"].astype(str).isin(settled)].reset_index(drop=True)
+    r = cands["label_sim_r"].to_numpy(dtype=float)
+    twin, same = twin_means(cands, ctrl), same_day_means(cands, ctrl)
+    ok = np.isfinite(twin)
+    per = pd.DataFrame({"day": cands["session_day"].astype(str).to_numpy()[ok], "term": r[ok] - twin[ok]})
+    matched = per.groupby("day", sort=True)["term"].agg(term="mean", n="count").reset_index()
     x, n = matched["term"].to_numpy(dtype=float), matched["n"].to_numpy(dtype=float)
-    base.update(unmatched_share=unmatched, n_matched=int(n.sum()), n_days=len(matched))
+    base.update(n_matched=int(n.sum()), n_days=len(matched))
     if len(x):
-        base["excess_r"] = round(float((x * n).sum() / n.sum()), 4)
+        base.update(excess_r=round(float((x * n).sum() / n.sum()), 4), excess_day_mean_r=round(float(x.mean()), 4),
+                    arm_mean_r=round(float(r[ok].mean()), 4), twin_mean_r=round(float(twin[ok].mean()), 4))
     if len(x) >= 2 and float(np.std(x, ddof=1)) > 0:
         base["day_d"] = round(float(x.mean() / np.std(x, ddof=1)), 4)
     base["ci_lo"], base["ci_hi"] = day_bootstrap(matched)
+    both = np.isfinite(same)
+    if both.any():
+        sd = pd.Series(r[both] - same[both]).groupby(cands["session_day"].astype(str).to_numpy()[both]).mean()
+        base.update(excess_same_day_r=round(float(sd.mean()), 4), n_same_days=len(sd))
     if unmatched is not None and unmatched > MAX_UNMATCHED:
         flags.append(f"unmatched {unmatched:.0%} > {MAX_UNMATCHED:.0%}: the control's (UTC hour, side) cells do not "
                      "cover the arm's")
@@ -166,13 +252,22 @@ def read_row(obs: pd.DataFrame, arm: Arm, *, broker: str, control: str | None, s
 
 def run(db: Database, *, members: Mapping[str, Mapping[str, str | None]], arms: Mapping[str, Arm],
         named: Mapping[str, str], catalogue: Mapping[str, str], accounts: Mapping[str, Collection[str]], day: str,
-        now: pd.Timestamp, obs: Mapping[str, pd.DataFrame] | None = None) -> list[TwinRow]:
+        now: pd.Timestamp, obs: Mapping[str, pd.DataFrame] | None = None,
+        currency: Mapping[str, str | None] | None = None) -> list[TwinRow]:
     """Every cohort arm of every broker (`members`: broker -> arm id -> the cohort's `since`), read and written to
-    aux.db `twin_report`. `obs`: the brokers' candidates (default `arm_lifecycle.lifecycle_obs`). A read that raises
-    is a row with the exception named; the others are still read."""
+    aux.db `twin_report`. `obs`: the brokers' candidates (default `arm_lifecycle.lifecycle_obs`); `currency`: broker ->
+    the cohort accounts' account currency. A read that raises (a broker's candidates, or one arm) is a flagged row per
+    arm it covers, with the exception named; the others are still read."""
     out: list[TwinRow] = []
     for broker in sorted(members):
-        frame = obs[broker] if obs is not None and broker in obs else lifecycle_obs(db, broker)
+        try:
+            frame = obs[broker] if obs is not None and broker in obs else lifecycle_obs(db, broker)
+        except Exception as exc:                # noqa: BLE001 - one broker's failure must not hide the others' rows
+            log.exception("twin report: the candidate read of %s raised", broker)
+            out.extend(TwinRow(day=day, broker=broker, arm_id=arm_id, since=since,
+                               flags=[f"read raised {type(exc).__name__}"])
+                       for arm_id, since in sorted(members[broker].items()))
+            continue
         for arm_id in sorted(members[broker]):
             since = members[broker][arm_id]
             arm = arms.get(arm_id)
@@ -183,9 +278,9 @@ def run(db: Database, *, members: Mapping[str, Mapping[str, str | None]], arms: 
             control, source = control_for(arm, named, catalogue)
             try:
                 money = gbp_per_r(db, arm_id, accounts.get(broker, ()),
-                                  pd.Timestamp(since, tz="UTC") if since is not None else None)
+                                  pd.Timestamp(since, tz="UTC") if since is not None else None, day=day)
                 out.append(read_row(frame, arm, broker=broker, control=control, source=source, since=since, day=day,
-                                    money=money))
+                                    now=now, money=money, currency=(currency or {}).get(broker)))
             except Exception as exc:            # noqa: BLE001 - one arm's failure must not hide the others' rows
                 log.exception("twin report: the read of %s on %s raised", arm_id, broker)
                 out.append(TwinRow(day=day, broker=broker, arm_id=arm_id, control_arm=control,
@@ -233,4 +328,5 @@ def summary(rows: list[TwinRow]) -> dict[str, Any]:
 
 
 __all__ = ["BOOT_DRAWS", "BOOT_SEED", "CI_LEVEL", "NOT_RECORDED", "TwinRow", "control_for", "day_bootstrap",
-           "gbp_per_r", "read_row", "recent_lifecycle_writes", "record", "rows_of", "run", "summary"]
+           "gbp_per_r", "read_row", "recent_lifecycle_writes", "record", "rows_of", "run", "same_day_means",
+           "summary"]

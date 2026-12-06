@@ -360,7 +360,9 @@ is the orchestrator's and is not re-derived here. Backlog item `trainer-host-exc
   learned representation from this line. Until a new card passes its own gate, any head uses hand features (the sr-v4
   and sr-v2 market columns, inside the 40-feature cap and the Riley capacity rule) and exits stay on template 0 (G8).
   Expected £/day from dp-v1 was £0.3-5 at best (§7); closing it costs no money route.
-- **Next-best evidence path for G3.** Not another encoder. In order: (1) an existing demo arm read against its random
-  twin matched by day, session and side at its pre-registered sample, net of costs; (2) an ACTIVE self-retrain model
-  (sr-v2 / sr-v2.1, H-111) with its gate-promoted versions read by counts and by net R against its control. Both read
-  money already on the demo book; neither needs new K beyond what their cards hold.
+- **Next-best evidence path for G3.** Not another encoder. In order: (1) a new pre-registered card, K booked per arm, not
+  eligible for the 2027-01-15 G3 read; (2) an ACTIVE self-retrain model (sr-v2 / sr-v2.1, H-111) with its
+  gate-promoted versions read by counts and by net R against its control, which reads money already on the demo book
+  and needs no new K beyond what its card holds. (Amended 2026-12-06, quant review of carrier/cycle-1206: point (1)
+  read "an existing demo arm read against its random twin ... neither needs new K"; the cohort arms are retired and
+  not G3-eligible, and G3 route A closed empty.)

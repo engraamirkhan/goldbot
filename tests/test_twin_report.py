@@ -31,14 +31,14 @@ def _retired(arm_id: str = "S1A") -> Arm:
 
 
 def _rows(arm_id: str, r: float, *, days: int, per_day: int, hours: tuple[int, ...], rng: np.random.Generator,
-          end: str = DAY, account: str = "icm-probe") -> list[dict[str, Any]]:
+          end: str = DAY, account: str = "icm-probe", sd: float = 1.0) -> list[dict[str, Any]]:
     out = []
     for d in pd.date_range(end=end, periods=days, freq="D"):
         at = d.tz_localize("UTC")
         for i in range(per_day):
             h, side = hours[i % len(hours)], 1 if (i // len(hours)) % 2 == 0 else -1
             out.append({"arm_id": arm_id, "account_id": account, "taken": False, "label_fill_r": np.nan,
-                        "label_sim_r": float(rng.normal(r, 1.0)), "side": side,
+                        "label_sim_r": float(rng.normal(r, sd)) if sd else r, "side": side,
                         "decision_utc": at + pd.Timedelta(hours=h, minutes=5 + i), "session_day": f"{d:%Y-%m-%d}"})
     return out
 
@@ -51,6 +51,11 @@ def _obs(arm_r: float = 0.3, ctrl_r: float = 0.0, *, days: int = 20, per_day: in
     if control is not None:
         rows += _rows(control, ctrl_r, days=days, per_day=2 * per_day, hours=ctrl_hours, rng=rng)
     return pd.DataFrame(rows)
+
+
+def _const(arm_id: str, day: str, r: float, per_day: int = 4) -> list[dict[str, Any]]:
+    """One session day of `arm_id` with every label exactly `r` (hours 9 and 14, both sides, per_day / 4 per cell)."""
+    return _rows(arm_id, r, days=1, per_day=per_day, hours=(9, 14), rng=np.random.default_rng(0), end=day, sd=0.0)
 
 
 @pytest.fixture
@@ -72,7 +77,9 @@ def test_a_spec_retired_cohort_arm_with_a_catalogue_control_gets_a_row_the_lifec
     assert not L.decided(arm)                          # the gap this report closes: the lifecycle skips it
     [row] = _report(db, {"icm": _obs(0.3, 0.0)}, arm=arm)
     assert (row.broker, row.arm_id, row.control_arm, row.control_source) == ("icm", "S1A", "S0", "catalogue")
-    assert row.n_arm == 80 and row.n_control == 160 and row.n_matched == 80 and row.n_days == 20
+    # 2026-12-04, a Friday, settles after the weekend: counted in n_arm, never in the figures
+    assert row.n_arm == 80 and row.n_control == 160 and row.n_matched == 76 and row.n_days == 19
+    assert row.n_unsettled_days == 1 and row.n_unlabelled == 0
     assert row.unmatched_share == 0.0 and row.flags == []
     assert row.excess_r is not None and abs(row.excess_r - 0.3) < 0.35
     assert row.ci_lo is not None and row.ci_hi is not None and row.ci_lo <= row.excess_r <= row.ci_hi
@@ -82,7 +89,7 @@ def test_a_spec_retired_cohort_arm_with_a_catalogue_control_gets_a_row_the_lifec
 def test_a_named_control_from_the_arm_spec_wins_over_the_catalogue_pairing(db):
     obs = _obs(control="LCS1A")
     [row] = _report(db, {"icm": obs}, controls={"S1A": "LCS1A"}, catalogue={"S1A": "S0"})
-    assert (row.control_arm, row.control_source) == ("LCS1A", "named") and row.n_matched == 80
+    assert (row.control_arm, row.control_source) == ("LCS1A", "named") and row.n_matched == 76
 
 
 def test_a_learning_arm_without_a_named_or_catalogue_control_reads_its_learning_control(db):
@@ -97,7 +104,7 @@ def test_a_learning_arm_without_a_named_or_catalogue_control_reads_its_learning_
 
 def test_an_arm_with_no_control_anywhere_is_a_row_with_a_flag_not_a_silent_gap(db):
     [row] = _report(db, {"icm": _obs(control=None)}, catalogue={})
-    assert row.control_arm is None and row.excess_r is None and row.n_arm == 80
+    assert row.control_arm is None and row.excess_r is None and row.n_arm == 80 and row.n_unsettled_days == 1
     assert any("no control" in f for f in row.flags)
 
 
@@ -113,7 +120,7 @@ def test_an_hour_mismatched_control_gives_unmatched_share_one_and_a_flag(db):
 def test_a_broker_with_no_control_rows_is_flagged_control_not_recorded_on_broker(db):
     obs = {"icm": _obs(), "vantage": _obs(control=None, seed=4)}
     rows = {r.broker: r for r in _report(db, obs)}
-    assert rows["icm"].flags == [] and rows["icm"].n_matched == 80
+    assert rows["icm"].flags == [] and rows["icm"].n_matched == 76
     v = rows["vantage"]
     assert v.n_control == 0 and v.excess_r is None and "control not recorded on broker" in v.flags
 
@@ -165,7 +172,86 @@ def test_the_cohort_window_leaves_the_arms_candidates_before_its_start_out(db):
     a = _retired()
     rows = T.run(db, members={"icm": {"S1A": "2026-11-25"}}, arms={"S1A": a}, named={}, catalogue={"S1A": "S0"},
                  accounts={"icm": {"icm-probe"}}, day=DAY, now=NOW, obs={"icm": _obs()})
-    assert rows[0].since == "2026-11-25" and rows[0].n_arm == 40 and rows[0].n_days == 10
+    assert rows[0].since == "2026-11-25" and rows[0].n_arm == 40 and rows[0].n_days == 9
+
+
+def test_a_control_label_before_the_cohort_since_never_enters_a_twin(db):
+    """Quant F2: the cohort's `since` bounds the control's rows too; a +5 R control history before it is no twin."""
+    since = "2026-12-01"
+    rows = [x for d in ("2026-11-27", "2026-11-28", "2026-11-30") for x in _const("S0", d, 5.0, per_day=8)]
+    rows += [x for d in ("2026-12-01", "2026-12-02", "2026-12-03") for x in _const("S0", d, 0.0, per_day=8)]
+    rows += [x for d in ("2026-12-01", "2026-12-02", "2026-12-03") for x in _const("S1A", d, 0.0)]
+    [row] = T.run(db, members={"icm": {"S1A": since}}, arms={"S1A": _retired()}, named={}, catalogue={"S1A": "S0"},
+                  accounts={"icm": {"icm-probe"}}, day=DAY, now=NOW, obs={"icm": pd.DataFrame(rows)})
+    assert row.n_control == 24 and row.n_control_rows == 24
+    assert row.excess_r == 0.0 and row.twin_mean_r == 0.0 and row.excess_same_day_r == 0.0
+
+
+def test_a_day_where_arm_and_control_both_gain_1R_gives_a_same_day_term_of_0(db):
+    """The same-day statistic compares the arm with its control on the same session day; the cumulative twin of the
+    second day still carries the first day's 0 R, so excess_r reads +0.5 R on it where the same-day term reads 0."""
+    rows = _const("S0", "2026-12-02", 0.0) + _const("S0", "2026-12-03", 1.0)
+    rows += _const("S1A", "2026-12-02", 0.0, per_day=8) + _const("S1A", "2026-12-03", 1.0)
+    [row] = T.run(db, members={"icm": {"S1A": None}}, arms={"S1A": _retired()}, named={}, catalogue={"S1A": "S0"},
+                  accounts={"icm": {"icm-probe"}}, day=DAY, now=NOW, obs={"icm": pd.DataFrame(rows)})
+    assert row.excess_same_day_r == 0.0 and row.n_same_days == 2
+    # quant F6: day terms 0 (8 candidates) and +0.5 (4): candidate-weighted 1/6, unweighted 1/4
+    assert row.excess_r == pytest.approx(1 / 6, abs=1e-4) and row.excess_day_mean_r == pytest.approx(0.25, abs=1e-4)
+
+
+def test_the_arm_and_twin_mean_r_are_the_matched_candidates_means_and_their_difference_is_the_excess(db):
+    """Quant F4: an excess near 0 from two good sides reads differently from one between two losing sides."""
+    rows = _const("S0", "2026-12-02", 0.0) + _const("S0", "2026-12-03", 1.0)
+    rows += _const("S1A", "2026-12-02", 0.0, per_day=8) + _const("S1A", "2026-12-03", 1.0)
+    [row] = T.run(db, members={"icm": {"S1A": None}}, arms={"S1A": _retired()}, named={}, catalogue={"S1A": "S0"},
+                  accounts={"icm": {"icm-probe"}}, day=DAY, now=NOW, obs={"icm": pd.DataFrame(rows)})
+    assert row.arm_mean_r == pytest.approx(4 / 12, abs=1e-4) and row.twin_mean_r == pytest.approx(2 / 12, abs=1e-4)
+    assert row.excess_r is not None and row.arm_mean_r is not None and row.twin_mean_r is not None
+    assert row.excess_r == pytest.approx(row.arm_mean_r - row.twin_mean_r, abs=1e-3)
+
+
+def test_a_day_not_yet_settled_is_counted_but_never_enters_excess_or_ci(db):
+    """Quant F3: 2026-12-04 (a Friday) settles after the weekend, so at NOW its labels may still move; whatever its
+    labels read, the excess, d and CI are those of the settled days."""
+    def with_last_day(r: float) -> pd.DataFrame:
+        obs = _obs()
+        last = (obs["arm_id"] == "S1A") & (obs["session_day"] == DAY)
+        obs.loc[last, "label_sim_r"] = r
+        return obs
+    up = _report(db, {"icm": with_last_day(50.0)})[0]
+    down = _report(db, {"icm": with_last_day(-50.0)})[0]
+    assert up.n_arm == down.n_arm == 80 and up.n_unsettled_days == 1
+    for f in ("excess_r", "excess_day_mean_r", "excess_same_day_r", "day_d", "ci_lo", "ci_hi", "arm_mean_r"):
+        assert getattr(up, f) == getattr(down, f), f
+    later = T.run(db, members={"icm": {"S1A": None}}, arms={"S1A": _retired()}, named={}, catalogue={"S1A": "S0"},
+                  accounts={"icm": {"icm-probe"}}, day=DAY, now=NOW + pd.Timedelta(days=5),
+                  obs={"icm": with_last_day(50.0)})[0]
+    assert later.n_unsettled_days == 0 and later.n_days == 20 and later.excess_r is not None
+    assert up.excess_r is not None and later.excess_r > up.excess_r + 1
+
+
+def test_unlabelled_arm_candidates_are_counted(db):
+    obs = _obs()
+    obs.loc[obs.index[(obs["arm_id"] == "S1A")][:3], "label_sim_r"] = np.nan
+    [row] = _report(db, {"icm": obs})
+    assert row.n_unlabelled == 3 and row.n_arm == 77
+
+
+def test_a_broker_whose_candidate_read_raises_gets_a_flagged_row_per_arm_and_the_others_are_still_read(
+        db, monkeypatch):
+    def boom(db: Any, broker: str) -> pd.DataFrame:
+        raise RuntimeError(f"{broker} store unreadable")
+    monkeypatch.setattr(T, "lifecycle_obs", boom)
+    rows = T.run(db, members={"icm": {"S1A": None}, "vantage": {"S1A": "2026-11-20", "S2A": None}},
+                 arms={"S1A": _retired(), "S2A": _retired("S2A")}, named={}, catalogue={"S1A": "S0"},
+                 accounts={"icm": {"icm-probe"}}, day=DAY, now=NOW, obs={"icm": _obs()})
+    by = {(r.broker, r.arm_id): r for r in rows}
+    assert by["icm", "S1A"].flags == [] and by["icm", "S1A"].excess_r is not None
+    for arm_id in ("S1A", "S2A"):
+        v = by["vantage", arm_id]
+        assert v.flags == ["read raised RuntimeError"] and v.excess_r is None
+    assert by["vantage", "S1A"].since == "2026-11-20"
+    assert len(T.rows_of(db, DAY)) == 3
 
 
 # ---------------------------------------------------------------- GBP per R from the host ledger
@@ -183,7 +269,33 @@ def test_gbp_per_r_is_the_median_loss_at_the_stop_of_the_arms_filled_closed_trad
                                                ("icm-probe", 4.0, True), ("icm-probe", 99.0, False),
                                                ("vantage-probe", 50.0, True)]):
             LEDGER.upsert(conn, rec(i, acc, sl, filled))
-    assert T.gbp_per_r(db, "S1A", {"icm-probe"}, since=None) == (3.0, 3)
+    assert T.gbp_per_r(db, "S1A", {"icm-probe"}, since=None, day=DAY) == (3.0, 3)
+
+
+def test_gbp_per_r_never_counts_a_fill_sent_after_the_report_days_end(db):
+    """A re-run of an old day reads the same money: a fill sent after the day (here the next one) never enters."""
+    from goldbot.engine.exploration import LEDGER, ExplorationRecord
+
+    def rec(i: int, at: pd.Timestamp, stop_loss: float) -> ExplorationRecord:
+        return ExplorationRecord(client_order_id=f"c{i}", account_id="icm-probe", arm_id="S1A", family="S", tf="5m",
+                                 side=1, lots=0.01, signal_utc=at, sent_utc=at, atr_usd=3.0, stop_usd=3.0,
+                                 target_usd=3.0, hold_s=3600, fill_price=2650.0, stop_loss=stop_loss,
+                                 exit_utc=at + pd.Timedelta(minutes=30), pnl=-1.0)
+    day = pd.Timestamp("2026-12-01 09:00", tz="UTC")
+    with db.write() as conn:
+        for i, sl in enumerate([2.0, 3.0, 4.0]):
+            LEDGER.upsert(conn, rec(i, day, sl))
+        LEDGER.upsert(conn, rec(9, pd.Timestamp("2026-12-04 22:00", tz="UTC"), 100.0))   # 12-05's first instant
+    assert T.gbp_per_r(db, "S1A", {"icm-probe"}, since=None, day=DAY) == (3.0, 3)
+    assert T.gbp_per_r(db, "S1A", {"icm-probe"}, since=None, day="2026-12-05") == (3.5, 4)
+
+
+def test_gbp_per_r_names_the_account_currency_of_the_brokers_cohort_accounts(db):
+    rows = T.run(db, members={"icm": {"S1A": None}, "vantage": {"S1A": None}}, arms={"S1A": _retired()}, named={},
+                 catalogue={"S1A": "S0"}, accounts={"icm": {"icm-probe"}, "vantage": {"vantage-probe"}}, day=DAY,
+                 now=NOW, obs={"icm": _obs(), "vantage": _obs(seed=4)}, currency={"icm": "GBP"})
+    by = {r.broker: r for r in rows}
+    assert by["icm"].gbp_per_r_currency == "GBP" and by["vantage"].gbp_per_r_currency is None
 
 
 # ---------------------------------------------------------------- the nightly job
@@ -212,6 +324,9 @@ def test_the_job_reads_every_cohort_arm_per_broker_with_its_control_and_counts_r
                if a.exploration.cohort is not None and a.mode == "demo" and a.probe_only and a.exploration.enabled}
     assert cohorts and {b: set(m) for b, m in seen["members"].items()} == cohorts
     assert seen["day"] == "2026-12-04"
+    declared = {b: {a.currency for a in accounts if a.broker == b and a.exploration.cohort is not None
+                    and a.mode == "demo" and a.probe_only and a.exploration.enabled} for b in cohorts}
+    assert seen["currency"] == {b: next(iter(c)) if len(c) == 1 else None for b, c in declared.items()}
     assert seen["catalogue"]["S1A"] == "S0" and seen["catalogue"]["RBR15"] == "RBRC15"
     assert seen["named"]["Z1P"] == "LCZ1P"
     assert out["rows"] == 1 and out["flagged"] == 1 and out["evidence"] is False

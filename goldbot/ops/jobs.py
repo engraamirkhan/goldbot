@@ -114,8 +114,9 @@
 * twin_report       daily at 06:40 (autonomous cycle 2026-12-05; goldbot/research/twin_report.py): REPORT ONLY, K 0.
                     Per broker, each demo learning cohort arm (spec-retired, so arm_lifecycle never reads it) against
                     its random control's replay twin by the lifecycle's matching: matched and unmatched candidates, cell
-                    excess R, paired-day d, day-clustered bootstrap CI, approx GBP per R, flags -> aux.db twin_report
-                    (evidence false). Never decides, retires or freezes; also counts lifecycle writes of the last 7 days.
+                    excess R (cumulative and same-day twin), settled days only, day-clustered CI, ~money per R, flags
+                    -> aux.db twin_report (evidence false; not the G3 read). Never decides, retires or freezes; also
+                    counts lifecycle writes of the last 7 days.
 * tva_scores        daily after feed_reconcile and nightly_costs (prereg-2026-10-28-tv-author-ideas.md section 6,
                     research/tv_ideas.py): the shadow score of the followed authors' live gold ideas from their
                     first-seen snapshot (state/tv_ideas.db read-only), direction read for both sides net of costs on
@@ -2246,11 +2247,13 @@ def twin_report(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
         return {"skipped": "research.twin_report.enabled is false"}
     members: dict[str, dict[str, str | None]] = {}
     accounts: dict[str, set[str]] = {}
+    currencies: dict[str, set[str | None]] = {}
     for a in ctx.accounts:
         cohort = a.exploration.cohort
         if cohort is None or not (a.exploration.enabled and a.mode == "demo" and a.probe_only):
             continue
         accounts.setdefault(a.broker, set()).add(a.account_id)
+        currencies.setdefault(a.broker, set()).add(a.currency)
         m = members.setdefault(a.broker, {})
         for arm_id in cohort.arms:                # the earliest cohort naming it on the broker opens its window
             m[arm_id] = min(m.get(arm_id) or cohort.since, cohort.since)
@@ -2262,8 +2265,10 @@ def twin_report(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     if X.SPEC_ARMS_PATH.exists():
         arms.update({a.id: a for a in load_arms(X.SPEC_ARMS_PATH, check_hash=False) if a.id not in arms})
     catalogue = {k: v.control_arm for k, v in load_catalog().arms.items() if v.control_arm}
+    # gbp_per_r's account currency: the one every cohort account of the broker declares, else None (undeclared/mixed)
+    currency = {b: next(iter(c)) if len(c) == 1 else None for b, c in currencies.items()}
     rows = T.run(aux, members=members, arms=arms, named=named_controls(), catalogue=catalogue, accounts=accounts,
-                 day=day_before(slot), now=slot)
+                 day=day_before(slot), now=slot, currency=currency)
     return {**T.summary(rows), **recent}
 
 
