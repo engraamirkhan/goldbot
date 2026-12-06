@@ -300,9 +300,17 @@ def test_the_coverage_check_warns_when_the_limits_job_decides_for_no_account():
     assert c.status == "ok" and "decides for 1 account: icm-demo" in c.reason
     off = S.model_copy(update={"risk": S.risk.model_copy(update={"adaptive_limits": False})})
     assert check_limits_coverage(_cov(*probes, settings=off)) == []            # switched off on purpose: no news
-    assert check_limits_coverage(_cov(AccountRef(account_id="icm-live", live=True))) == []   # no ceilings anywhere
     assert check_limits_coverage(_cov()) == [] and check_limits_coverage(_cov(*probes, settings=None)) == []
     assert health.check_limits_coverage is check_limits_coverage
+
+
+def test_the_coverage_check_warns_when_no_account_is_adaptive_even_with_no_probe_only_account():
+    """Code review L3 of carrier/cycle-1206: the controller is just as inactive when no enabled account has demo
+    ceilings and none is probe_only; the switch is on, so that is a WARN too (the probe_only count stays in the
+    reason)."""
+    (c,) = check_limits_coverage(_cov(AccountRef(account_id="icm-live", live=True)))
+    assert c.status == "warn"
+    assert c.reason.startswith("limits_job decides for 0 accounts (0 probe_only, 1 without demo ceilings); ADR 0031")
 
 
 # ---------------------------------------------------------------------------------------------- the engine side

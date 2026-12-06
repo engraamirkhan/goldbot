@@ -636,11 +636,12 @@ def check_limits_controller(ctx: HealthContext, account_id: str) -> list[Check]:
 
 
 def check_limits_coverage(ctx: HealthContext) -> list[Check]:
-    """limits_coverage: WARN when `risk.adaptive_limits` is on but no enabled account is adaptive because of a
-    probe-only account, so the nightly `limits_job` reports success while deciding for nobody (cycle 2026-12-05: every
-    demo account probe_only, a silent off-switch of ADR 0031). Never a FAIL: a probe-only account is never adaptive by
-    design (ADR 0037 am. 4) and trades its ceilings. Nothing when the switch is off, no account is enabled, or none is
-    probe-only (no account has the owner's demo ceilings: ADR 0031 has nothing to run on). Reporting only."""
+    """limits_coverage: WARN when `risk.adaptive_limits` is on, accounts are enabled and none is adaptive, so the
+    nightly `limits_job` reports success while deciding for nobody (cycle 2026-12-05: every demo account probe_only, a
+    silent off-switch of ADR 0031; code review L3 of carrier/cycle-1206: equally so with no probe-only account and no
+    demo ceilings anywhere). The reason keeps the probe_only count. Never a FAIL: a probe-only account is never
+    adaptive by design (ADR 0037 am. 4) and trades its ceilings. Nothing when the switch is off or no account is
+    enabled. Reporting only."""
     from goldbot.ops.health import Check
     if ctx.settings is None or not ctx.settings.risk.adaptive_limits or not ctx.accounts:
         return []
@@ -649,8 +650,6 @@ def check_limits_coverage(ctx: HealthContext) -> list[Check]:
         return [Check(name="limits_coverage", status="ok",
                       reason=f"limits_job decides for {len(on)} account{'' if len(on) == 1 else 's'}: {', '.join(on)}")]
     probes = sum(a.probe_only for a in ctx.accounts)
-    if not probes:
-        return []
     why = "all probe_only" if probes == len(ctx.accounts) else \
         f"{probes} probe_only, {len(ctx.accounts) - probes} without demo ceilings"
     return [Check(name="limits_coverage", status="warn",
