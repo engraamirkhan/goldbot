@@ -111,6 +111,12 @@
                     through exploration_arm_status, the engines' retirement), else HOLD. Kill-only: never promotes or sizes.
                     A discovered learning arm's voids read the engines' journal and the bracket recomputed from the
                     minutes each engine stored (prereg-amendment-2026-11-18-discovered-arms.md 4, 5.1 (5), 2.2).
+* twin_report       daily at 06:40 (autonomous cycle 2026-12-05; goldbot/research/twin_report.py): REPORT ONLY, K 0.
+                    Per broker, each demo learning cohort arm (spec-retired, so arm_lifecycle never reads it) against
+                    its random control's replay twin by the lifecycle's matching: matched and unmatched candidates, cell
+                    excess R (cumulative and same-day twin), settled days only, day-clustered CI, ~money per R, flags
+                    -> aux.db twin_report (evidence false; not the G3 read). Never decides, retires or freezes; also
+                    counts lifecycle writes of the last 7 days.
 * tva_scores        daily after feed_reconcile and nightly_costs (prereg-2026-10-28-tv-author-ideas.md section 6,
                     research/tv_ideas.py): the shadow score of the followed authors' live gold ideas from their
                     first-seen snapshot (state/tv_ideas.db read-only), direction read for both sides net of costs on
@@ -2225,6 +2231,47 @@ def arm_lifecycle(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     return summary(reads)
 
 
+def twin_report(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
+    """Autonomous cycle 2026-12-05 (research/twin_report.py): "REPORT ONLY, K 0: it never decides, retires, freezes or
+    sizes anything". Per broker, every arm of the demo probe_only accounts' learning cohorts (ADR 0095; spec-retired, so
+    arm_lifecycle never reads them) against its random control (the ARM-SPEC's named control, else the strategy
+    catalogue's pairing, else its learning block's), for the day before `slot` -> aux.db twin_report. The result also
+    counts the arm_lifecycle_terms and arm_lifecycle_reads rows written in the last 7 days (the scorecard's check that
+    the decided path still produces anything). Never a real-money account."""
+    from goldbot.api.strategy_labels import load_catalog
+    from goldbot.engine import exploration as X
+    from goldbot.ops.report_days import day_before
+    from goldbot.research import twin_report as T
+    from goldbot.research.arms import Arm, load_arms
+    if not ctx.settings.research.twin_report.enabled:
+        return {"skipped": "research.twin_report.enabled is false"}
+    members: dict[str, dict[str, str | None]] = {}
+    accounts: dict[str, set[str]] = {}
+    currencies: dict[str, set[str | None]] = {}
+    for a in ctx.accounts:
+        cohort = a.exploration.cohort
+        if cohort is None or not (a.exploration.enabled and a.mode == "demo" and a.probe_only):
+            continue
+        accounts.setdefault(a.broker, set()).add(a.account_id)
+        currencies.setdefault(a.broker, set()).add(a.currency)
+        m = members.setdefault(a.broker, {})
+        for arm_id in cohort.arms:                # the earliest cohort naming it on the broker opens its window
+            m[arm_id] = min(m.get(arm_id) or cohort.since, cohort.since)
+    aux = Database.open(ctx.state_dir, "aux")
+    recent = T.recent_lifecycle_writes(aux, slot)
+    if not members:
+        return {"skipped": "no demo probe_only account has a learning cohort", **recent}
+    arms: dict[str, Arm] = {a.id: a for a in load_arms(X.SPEC_PATH, check_hash=False)}
+    if X.SPEC_ARMS_PATH.exists():
+        arms.update({a.id: a for a in load_arms(X.SPEC_ARMS_PATH, check_hash=False) if a.id not in arms})
+    catalogue = {k: v.control_arm for k, v in load_catalog().arms.items() if v.control_arm}
+    # gbp_per_r's account currency: the one every cohort account of the broker declares, else None (undeclared/mixed)
+    currency = {b: next(iter(c)) if len(c) == 1 else None for b, c in currencies.items()}
+    rows = T.run(aux, members=members, arms=arms, named=named_controls(), catalogue=catalogue, accounts=accounts,
+                 day=day_before(slot), now=slot, currency=currency)
+    return {**T.summary(rows), **recent}
+
+
 def tva_scores(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     """The TradingView author ideas' nightly shadow score (research/tv_ideas.py): costs from the canonical broker's
     cost table (`research_costs`, priors before one exists), minutes from its own feeds. Reporting only."""
@@ -2588,6 +2635,7 @@ JOBS: dict[str, Callable[[JobContext, pd.Timestamp], dict[str, Any]]] = {
     "journal_compact": journal_compact,           # BACKLOG 170: closed months of the decisions journal -> one part each
     "weekly_review": weekly_review,               # ranked weekly action list the next director run consumes
     "arm_lifecycle": arm_lifecycle,               # build 2: per demo arm kill-only read, RETIRE or HOLD
+    "twin_report": twin_report,                   # cycle 12-05: report-only cohort arm vs random twin table (K 0)
     "monthly_review": monthly_review,             # R142: the month's review -> aux.db, Telegram, a review-monthly issue
     "swap_reconcile": swap_reconcile,             # BACKLOG 175: weekend crypto holds' broker swap vs the projection
     "long_history_refresh": long_history_refresh,  # BACKLOG 251: the 1d/1w warm-up file kept current (ops/long_history.py)

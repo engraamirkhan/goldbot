@@ -296,3 +296,73 @@ Research-director: SIGNED, 2026-12-05. Re-derived from the raw record, not relay
 (09:12:28 UTC, cwd at 47823f59), the stability-sample.json content and file sha256, and the brain `check_budget`
 result. The 09:11 aborted launch is taken from the lane's report and not re-derived. No gate value, loss or CKA was
 read.
+
+## Kill note 2026-12-05: `seq1-emb-v3` FAILED its v0 gate; dp-v1 encoder route CLOSED (0 K)
+
+Added after the signatures and the slip note. The signed text (sha e1990929) and the slip note (sha 7b4132ca) are
+unchanged. This is the written null that §4's kill rule requires. Evaluator verdict: **KILL**.
+
+**Fit validity.** Five v0 seeds 20261126-20261130; stability sample sha256 c9f3de86…97ad = `STAB_SAMPLE_V0`
+(A5 check passed before the first fit); stride sha256 ae88e8c1…5cc5; n_views 99,475, n_rows 20,000, n_stride 19,895,
+n_gold 8,891; code_sha 47823f59, `code_dirty` false. Gate read 2026-12-05, inside the slipped v0 read-by
+(2026-12-06 23:59 UTC).
+
+**Result file.** `fold-v0/stability-failed.json` (outside the repo, ADR 0048), sha256
+`4fa7c016b89f855eee936bffee592927eea72360ab2dee07e17889bdb4805463`. Every seed's artifact sha256 in it equals the
+`sha256` field of that seed's encoder file.
+
+| Leg | Statistic | Value | Bar | Result |
+|---|---|---|---|---|
+| (a) | mean pairwise CKA, 6-dim code | 0.648 | ≥ 0.85 | FAIL |
+| (b) | min pairwise CKA | 0.626 | ≥ 0.80 | FAIL |
+| (c1) | PC1-4 span mean canonical corr | 0.782 | ≥ 0.85 | FAIL |
+| (c2) | PC1-2 span mean canonical corr | 0.793 | ≥ 0.85 | FAIL |
+| (d) PC1 | min matched abs. corr over pairs | 0.798 | ≥ 0.90 | FAIL |
+| (d) PC2 | min matched abs. corr over pairs | 0.687 | ≥ 0.90 | FAIL |
+| (e) | gold-only mean CKA | 0.671 | ≥ 0.85 | FAIL |
+| (f) | stride-sample mean CKA | 0.662 | ≥ 0.85 | FAIL |
+| (g) | max seed val loss | 0.88975 | ≤ 0.894 | pass |
+| (g) | max val loss / trailing_range (1.1052) | 0.805 | < 1 | pass |
+
+8 of 10 legs failed. The 10 pairwise CKAs span 0.626-0.669. Re-derived by the research director from the raw file,
+not relayed: mean of the 10 pairwise CKAs 0.64759, min 0.62556, max val loss 0.88975, ratio to trailing_range 0.80505.
+
+**Consequences under §4 (binding, no judgement applied).**
+- H-109: "seq1-emb-v3 Stage-0 FAIL (encoder stability), K 0". The dp-v1 encoder route is closed.
+- No fold encoder is fitted (staging step 2 is never reached). No head is fitted. `dp-v1.1`'s K 2 is withdrawn and
+  never booked, as was dp-v1's. Nothing serves; DP arms do not exist; template 0 and the sr-v4 arms are unchanged.
+- No §3 fallback follows: no consensus code, gold-only corpus, new pretext, other DIM, view change, more seeds or seed
+  selection. Not re-run, widened or renamed.
+- Downstream: rl-v1 (H-112) is closed by dependency (its §3), K 0. xl-v1 (H-110) has no encoder to re-point to
+  (§8); its exit cells cannot consume a DP representation.
+- Reopening needs evidence from outside this line and a new pre-registration (§4). A v2 or v3 diagnostic is not that.
+
+**Host.** The fit ran on the owner's Mac, **an exception to the 11-23 rule** (research on the goldbot-ops VM), as §7
+requires the run log to record. Reason: the ops VM has no torch install and no capacity for a five-seed, 8-thread,
+roughly 7 h fit, and the slipped v0 read-by was 2026-12-06. The slip note and #608 state no host reason; this reason
+is the orchestrator's and is not re-derived here. Backlog item `trainer-host-exception` makes the trainer refuse
+`--record` off the ops VM without a stated exception.
+
+## Research-director reading 2026-12-05 (family level, 0 K, not a verdict)
+
+- **Two identifiability failures in a row count against the family, not the version.** v2 (24 dims) reached CKA
+  0.690; v3, narrowed to 2 dims per view precisely to force agreement, reached 0.648. Narrowing made it worse, which
+  rules out "too many free directions" as the main cause. On this corpus, a frozen self-supervised encoder trained on a
+  next-bar pretext does not produce the same object on reseeding: its validation loss sits about 11-12 % under the
+  fit-mean baseline on every seed, yet the seeds encode that information in different subspaces. Labels attached to
+  such a code would mean a different thing on every refit.
+- **What a new deep-encoder card must bring.** Outside evidence (published or independent replication on comparable
+  intraday FX/metal data) that the proposed pretext yields seed-stable representations, and an identifiability
+  argument different from width (for example, a pretext with a unique optimum or a contrastive target tied to
+  observable state). A v4 with another width, seed count, view set or corpus subset is a rename and is refused under
+  §3 and §4.
+- **Implication for the deep-learn-everything heads directive (2026-11-29).** Entry, size and exit heads do not get a
+  learned representation from this line. Until a new card passes its own gate, any head uses hand features (the sr-v4
+  and sr-v2 market columns, inside the 40-feature cap and the Riley capacity rule) and exits stay on template 0 (G8).
+  Expected £/day from dp-v1 was £0.3-5 at best (§7); closing it costs no money route.
+- **Next-best evidence path for G3.** Not another encoder. In order: (1) a new pre-registered card, K booked per arm, not
+  eligible for the 2027-01-15 G3 read; (2) an ACTIVE self-retrain model (sr-v2 / sr-v2.1, H-111) with its
+  gate-promoted versions read by counts and by net R against its control, which reads money already on the demo book
+  and needs no new K beyond what its card holds. (Amended 2026-12-06, quant review of carrier/cycle-1206: point (1)
+  read "an existing demo arm read against its random twin ... neither needs new K"; the cohort arms are retired and
+  not G3-eligible, and G3 route A closed empty.)

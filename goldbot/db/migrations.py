@@ -1257,6 +1257,20 @@ AUX: tuple[Migration, ...] = (
     Migration(version=52, name="exploration_trades_arm_closed", additive=True, statements=(
         "CREATE INDEX IF NOT EXISTS exploration_trades_arm_closed ON exploration_trades(arm_id, closed, exit_ns)",
     )),
+    # additive (autonomous cycle 2026-12-05; goldbot/research/twin_report.py): the nightly arm-vs-random-twin table per
+    # (broker, demo learning cohort arm), REPORT ONLY (K 0, every body evidence false): the cohort arms are spec-retired,
+    # so the lifecycle never reads them. One row per day, broker and arm; a re-run of the day replaces the day. Nothing
+    # that trades or decides reads it, and a release without it never opens the table
+    Migration(version=53, name="twin_report", additive=True, statements=(
+        f"""CREATE TABLE IF NOT EXISTS twin_report (
+               day TEXT NOT NULL,
+               broker TEXT NOT NULL,
+               arm_id TEXT NOT NULL,
+               recorded_ns INTEGER NOT NULL,
+               {_BODY},
+               PRIMARY KEY (day, broker, arm_id)
+           ) STRICT""",
+    )),
 )
 
 CORE: tuple[Migration, ...] = (

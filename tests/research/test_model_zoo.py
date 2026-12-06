@@ -729,3 +729,49 @@ def test_learn_is_refused_once_a_stage_l_outcome_was_written_back(tmp_path: Path
         _cli().main(["learn", "--out", str(tmp_path), "--cache", str(tmp_path), "--registry", str(reg_path)])
     with pytest.raises(ValueError, match="already"):
         Z.write_back_stage_l(reg, {"verdict": "NULL"}, frozen_hash="h")
+
+
+def test_the_label_job_keeps_the_entries_the_spread_guard_refused_beside_its_labels(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ADR 0075: a refused entry is counted, never silently dropped; the label cache carries a `.refused` sidecar."""
+    from goldbot.research import history_replay as H
+    cli = _cli()
+    refused = pd.DataFrame({c: ["x"] for c in H.REFUSAL_COLS}).assign(reason="spread_over_stop")
+    monkeypatch.setattr(cli, "_arm", lambda arm_id: type("Arm", (), {"timeframe": "15m"})())
+    monkeypatch.setattr(H, "year_bars", lambda *a: pd.DataFrame())
+    monkeypatch.setattr(H, "load_blackout", lambda *a: None)
+    monkeypatch.setattr(H, "label_with_refusals", lambda *a: (pd.DataFrame({"r": [0.5]}), refused))
+    lo, hi = pd.Timestamp("2012-01-01", tz="UTC"), pd.Timestamp("2013-01-01", tz="UTC")
+    out = cli._label_job(("RB15", "bars", "cal", 2012, lo, hi, str(tmp_path)))
+    assert list(out["r"]) == [0.5]
+    side = list((tmp_path / "labels").glob("*.refused.parquet"))
+    assert len(side) == 1 and list(pd.read_parquet(side[0])["reason"]) == ["spread_over_stop"]
+
+
+def test_the_stage_summary_reports_refused_entries_and_their_share_per_arm_and_year(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Quant C3a: the replay charges a constant RT_BP where live sees the real spread, so the refusals are reported
+    per arm x year (n_refused, refused_share of labelled + refused) beside every stage's figures."""
+    from goldbot.research import history_replay as H
+    cli = _cli()
+    refused = pd.DataFrame({c: ["x"] for c in H.REFUSAL_COLS}).assign(reason="spread_over_stop")
+    monkeypatch.setattr(cli, "_arm", lambda arm_id: type("Arm", (), {"timeframe": "1m"})())
+    monkeypatch.setattr(H, "year_bars", lambda *a: pd.DataFrame())
+    monkeypatch.setattr(H, "load_blackout", lambda *a: None)
+    monkeypatch.setattr(H, "label_with_refusals", lambda *a: (pd.DataFrame({"r": [0.5, -1.0, 0.2]}), refused))
+    lo, hi = pd.Timestamp("2012-01-01", tz="UTC"), pd.Timestamp("2014-01-01", tz="UTC")
+    for y in (2012, 2013):
+        cli._label_job(("Z1P", "bars", "cal", y, lo, hi, str(tmp_path)))
+    a = type("Args", (), {"cache": str(tmp_path)})()
+    got = cli.refusal_table(a, lo, hi, ["Z1P", "RB15"])
+    assert got["Z1P:2012"] == got["Z1P:2013"] == {"n_labelled": 3, "n_refused": 1, "refused_share": 0.25}
+    assert got["RB15:2012"] == {"n_labelled": None, "n_refused": None, "refused_share": None}   # never labelled
+
+
+def test_the_label_cache_key_moves_with_the_guard_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
+    mod = _cli()
+    lo, hi = pd.Timestamp("2015-01-01", tz="UTC"), pd.Timestamp("2016-01-01", tz="UTC")
+    before = mod._label_key("RBR15", 2015, lo, hi)
+    limits = mod.H.replay_limits()
+    monkeypatch.setattr(mod.H, "replay_limits", lambda: limits.model_copy(update={"max_spread_stop_frac": 0.2}))
+    assert mod._label_key("RBR15", 2015, lo, hi) != before

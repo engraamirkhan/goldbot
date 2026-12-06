@@ -1,5 +1,8 @@
 # G3 route-A eligible set, closed 2026-12-06 (prereg-2026-11-26-g3-read.md G3-A). Evaluator.
-# Empty: GD-1 controls not hour-matched (quant 11-27); RBR15/RBR1H/RBR4H retired 11-24; cohort retired (ADR 0095);
-# no card merged <= 12-06 names a side- and hour-matched replay twin. K 0.
+# Closed on counts and design only: docs/research/prereg-2026-12-05-g3-route-a-set.md (no outcome read).
+# Empty: (1) calendar - forward window 2026-12-07..2027-01-08 21:00 UTC holds <= 25 session days (23 ex 12-25/01-01),
+# below the 30 paired-day floor for any arm; (2) every arm with a matched replay twin is retired on or before the
+# close (RBR15/RBR1H/RBR4H 11-24; F1A, S1A/S1B, Z cohort 11-13, ADR 0095); GD-1 controls not hour-matched
+# (quant 11-27); vantage records no controls. Z cohort not extended for route A. K 0.
 closed_on: 2026-12-06
 arms: []

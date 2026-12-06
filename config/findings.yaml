@@ -143,6 +143,46 @@ findings:
     source: cfo 2026-12-05 hosting books s.6 (narrower part of P9-HOSTING-BOOKS; credit draw-down needs the owner's console read; grace-period usage settles on the first invoice after an upgrade)
     check: {fn: manual, params: {}}
 
+  - id: FIN-NOV-RECONCILE
+    title: November monthly check reconciles icm-demo and vantage-demo (net difference unexplained) and the November ledger is committed
+    owner: finance-auditor
+    severity: medium
+    due: 2026-12-10
+    source: scorecard 2026-12-06 (brain monthly check marks two demo accounts not reconciled)
+    check: {fn: manual, params: {}}
+
+  - id: ADR0031-PROBE-FLIP-GATE
+    title: No account leaves probe_only until ADR 0031 Run 2 (ATR15 live, --data-root) is recorded; night one opens min-lot exploration
+    owner: trading-safety-reviewer
+    severity: medium
+    due: 2026-12-19
+    source: trading-safety review of carrier/cycle-1206 finding 1 (ATR15 mid fix makes the A1 min-lot cap reachable)
+    check: {fn: manual, params: {}}
+
+  - id: LOPS-WEEKEND-PLAN
+    title: Daily learning-ops review uses a zero plan on market-closed days (12-05 review called a closed Saturday an opportunity day, 0 of 364)
+    owner: performance-analyst
+    severity: low
+    due: 2026-12-19
+    source: scorecard 2026-12-06
+    check: {fn: manual, params: {}}
+
+  - id: REPLAY-FORWARD-REFUSAL-PARITY
+    title: Forward r2 reads void or stratify entries the live gate refuses spread_over_stop, as the history replay does (both compare the same candidate sets)
+    owner: data-engineer
+    severity: medium
+    due: 2026-12-19
+    source: quant review of carrier/cycle-1206 C3c
+    check: {fn: manual, params: {}}
+
+  - id: TWIN-REPORT-RESIDUALS
+    title: twin_report residual LOWs closed (control-hold settle, money per R closed as of the day, void-day rule, session-day since) and limits_coverage warn scope
+    owner: implementer
+    severity: low
+    due: 2026-12-19
+    source: quant and code re-reviews of carrier/cycle-1206 (PR 613); limits_coverage broad warn reverted, it made every non-adaptive fixture warn
+    check: {fn: manual, params: {}}
+
   - id: P10-OCT-REVIEW
     title: October monthly review rebuilt with the #394 fix and its flags closed
     owner: finance-auditor
@@ -380,12 +420,28 @@ findings:
   # CTO status review of the order-path ADRs 2026-12-05 (ENG-PROPOSED-ADRS): accepted what main does; the gaps below
   # are what the ADRs promise and main does not yet do.
   - id: ADR0031-REPLAY
-    title: The frozen adaptive-limits rules validated by a recorded replay (ADR 0031 replay log still says none was run)
+    title: ADR 0031 limits rules replayed on evidence that exercises loosen and tighten paths, or the ADR parked while all demo accounts are probe_only
     owner: research-director
     severity: medium
     due: 2026-12-19
-    source: CTO ADR status review 2026-12-05 (ADR 0031 accepted with this gap); the controller decides demo limits nightly without the pre-registered validation; run scripts/replay_limits.py --data-root, quant-reviewer reads it, the dated run goes in the ADR's replay log
-    check: {fn: file_text, params: {patterns: ["docs/decisions/0031-*.md"], regex: "none run yet", expect: absent}}
+    source: CTO ADR status review 2026-12-05; replay Run 1 (2026-12-05) passed P1-P3 but was vacuous (0 demo and 0 shadow trades in evidence, floors only, ATR15 None from the bars_15m column bug, finding ATR15-STORE-COLUMNS) and replayed non-adaptive accounts (all probe_only, adaptive_enabled false since 2026-10-26). Closes on either (a) a dated replay whose evidence held >=60 demo or shadow trades on at least one account, with at least one loosen-eligible day and one tighten/floor-trigger day, the ATR15 inputs non-null, P1-P3 plus P4 (power) pre-registered in the ADR before the run, and quant-reviewer sign-off; any change to what counts as evidence (e.g. aux.db exploration_trades) is an ADR amendment recorded before that replay; or (b) the ADR status set to parked with the condition that un-parks it (an account with probe_only false and adaptive_enabled true). Quant recommends (b) now, (a) when an account leaves probe_only (CTO/PD call)
+    check: {fn: file_text, params: {patterns: ["docs/decisions/0031-*.md"], regex: "(Replay evidence: (demo|shadow) trades ([6-9][0-9]|[1-9][0-9]{2,}), loosen-eligible days [1-9][0-9]*, tighten days [1-9][0-9]*, ATR15 non-null days [1-9][0-9]*)|(^Status: parked)", expect: present}}
+
+  - id: ATR15-STORE-COLUMNS
+    title: ATR15 computed from the bars_15m store's bid/ask columns (limits job vol_high and the ADR 0039 volatility regime were always unknown)
+    owner: implementer
+    severity: high
+    due: 2026-12-12
+    source: ADR 0031 replay Run 1 2026-12-05 (limits_job._atr15 needs high/low/close; the store has bid_*/ask_*), branch fix/atr15-store-columns
+    check: {fn: manual, params: {}}
+
+  - id: CLOSED-TRADES-ABSENT
+    title: Missing closed-trade evidence raises a dq_event instead of silently feeding the controller and reports an empty record
+    owner: implementer
+    severity: medium
+    due: 2026-12-19
+    source: quant-reviewer 2026-12-05 on ADR 0031 Run 1 (goldbot/ops/gates_phase.py load_closed_trades returns [] with no error when no closed_trades file exists; demo P&L lives in aux.db exploration_trades); also check ledger/perf/digest consumers of load_closed_trades
+    check: {fn: manual, params: {}}
 
   - id: ADR0056-LANE-DRILL
     title: Order-lane drill run on one demo Wine MT5 box and recorded (two terminal clients, close under 5 s with an entry in flight, memory, rollback)

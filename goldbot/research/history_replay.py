@@ -8,6 +8,11 @@ scripts/research/rb_history.py for H-101, docs/research/prereg-2026-11-25-model-
   after the decision close, barriers on mid 1m bars) with the W2 bps cost of record (`bps_net`: RT_BP of the entry,
   OVERSHOOT_BP more on a stop exit; card 2.1 "net R per candidate under W2 bps costs ... the stop's overshoot
   included") and the gross diagnostic `r_mid` ("the same trade at mid, no cost": price move only, no swap).
+  ADR 0075: an entry the live RiskGate would refuse `spread_over_stop` is refused here too, by the gate's own predicate
+  and threshold (`spread_over_stop_refused`), and counted (`label_with_refusals`), never labelled. The replay charges
+  the constant RT_BP where live sees the real spread (wider at rollover and news), so it refuses fewer entries than
+  live there: a history read is slightly optimistic, mostly for 1m/5m arms (code review L4, quant C3b); the stage
+  summaries report n_refused and refused_share per arm x year (scripts/research/model_zoo_history.py).
 - `features_at`: `feature_snapshots.decision_features` per decision, "every minute joined with `asof_join` on
   `available_utc` (history minutes: `available_utc` = nominal close, the repo's stored-bar convention)"; a snapshot
   whose latest minute is later than its decision raises (look-ahead).
@@ -33,6 +38,7 @@ from goldbot.data.timeutil import epoch_ns, utc_index
 from goldbot.research import arm_rules as R
 from goldbot.research import arms as A
 from goldbot.research.feature_snapshots import ENGINE_MINUTES, decision_features
+from goldbot.risk.gate import AccountState, Intent, RiskLimits, spread_over_stop
 
 ROOT = Path(__file__).resolve().parents[2]
 RT_BP = 0.575            # W2 bps round trip ($0.23 at $4,000), cost of record scale
@@ -45,6 +51,7 @@ CACHE = Path.home() / "tmp" / "history-replay"
 
 
 LABEL_COST_COLS: tuple[str, ...] = ("entry", "risk_usd", "barrier_hit")   # decision-time cost inputs, persisted
+REFUSAL_COLS: tuple[str, ...] = ("candidate_id", "arm", "decision_utc", "side", "entry", "risk_usd", "cost_usd", "reason")
 CODE_FILES = ("goldbot/research/history_replay.py", "goldbot/research/feature_snapshots.py", "scripts/run_arm_backtest.py")
 
 
@@ -188,22 +195,68 @@ def _trade_hold_s(arm: A.Arm, b1: pd.DataFrame, blackout: tuple[np.ndarray, np.n
     return out
 
 
+def replay_limits() -> RiskLimits:
+    """The live RiskGate's limits, built from config/settings.yaml as the engine builds them (`RiskLimits.from_settings`):
+    the replay's guard reads the same `risk.max_spread_stop_frac` as the live gate."""
+    from goldbot.config import load_settings
+    return RiskLimits.from_settings(load_settings().risk, tiny_live=False)
+
+
+def spread_over_stop_refused(entry: np.ndarray, risk_usd: np.ndarray) -> np.ndarray:
+    """ADR 0075: "`spread_over_stop` compares the spread PLUS `Intent.commission_usd_per_oz` (round trip, same price
+    units) with `risk.max_spread_stop_frac` x the stop asked for". One predicate, not a lookalike: each entry is put to
+    the gate's own `spread_over_stop` with the live limits (`replay_limits`) and the replay's cost of record at the bar,
+    the W2 round trip RT_BP of the entry (spread and commission in one figure, as `bps_net` charges it), as the
+    round-trip commission over a zero book spread; the stop is the candidate's own (`risk_usd`, the stop it asks for)
+    as stop_atr 1 x atr_usd. The stop overshoot is not part of it (live, the guard sees no slippage either). True where
+    the live gate would refuse; equal to the fraction is allowed."""
+    limits = replay_limits()
+    st = AccountState(equity=1.0, balance_closed_hwm=1.0, day_start_equity=1.0, week_start_equity=1.0,
+                      open_positions=0, margin_used=0.0, last_tick_age_s=0.0, spread_points=0.0)
+    out = np.zeros(len(entry), dtype=bool)
+    for i, (px, stop) in enumerate(zip(np.asarray(entry, float), np.asarray(risk_usd, float), strict=True)):
+        intent = Intent(agent_id="history_replay", side=1, p=0.5, target_atr=1.0, stop_atr=1.0, atr_usd=float(stop),
+                        cost_atr=0.0, multiplier=1.0, price=float(px), commission_usd_per_oz=RT_BP * 1e-4 * float(px))
+        out[i] = spread_over_stop(intent, st, limits)
+    stops = np.asarray(risk_usd, float)
+    out |= ~np.isfinite(stops) | (stops <= 0)   # live refuses these earlier (`invalid:`); never label them
+    return out
+
+
 def label(arm_id: str, arm: A.Arm, b1: pd.DataFrame, lo: pd.Timestamp, hi: pd.Timestamp,
           blackout: tuple[np.ndarray, np.ndarray]) -> pd.DataFrame:
+    """The labelled candidates of `label_with_refusals`. The entries the guard refused are never labelled; a read that
+    reports them calls `label_with_refusals`."""
+    return label_with_refusals(arm_id, arm, b1, lo, hi, blackout)[0]
+
+
+def label_with_refusals(arm_id: str, arm: A.Arm, b1: pd.DataFrame, lo: pd.Timestamp, hi: pd.Timestamp,
+                        blackout: tuple[np.ndarray, np.ndarray]) -> tuple[pd.DataFrame, pd.DataFrame]:
     """The labelled candidates decided in [lo, hi): candidate_id, decision, side, label exit, max_hold_s, session day,
     net R `r` (W2 bps) and mid R `r_mid`, plus `entry`, `risk_usd` and `barrier_hit` (from 2026-11-25: the
     decision-time cost(x) of research/decision_cost.py needs entry / risk_usd, and the stop flag must not be guessed
     from r_mid). Called only by a booked stage (Stage L / C / T), never by a count. A label exit after the candidate's
-    horizon raises (the purge would be wrong)."""
+    horizon raises (the purge would be wrong).
+
+    Second frame (REFUSAL_COLS): the entries the live RiskGate would refuse `spread_over_stop` (ADR 0075,
+    `spread_over_stop_refused`), with entry, stop and round-trip cost. They are not labelled, so a history read refuses
+    by the live gate's rule; at the constant RT_BP, not the real spread, so it admits a few entries live would refuse
+    where the spread widens (rollover, news; mostly 1m/5m arms): slightly optimistic, never the same set. The arm replays with no slot limit (MAX_OPEN_EVERY), so a refusal frees
+    no slot another entry would have taken."""
     run = _run_arm_module()
     trades, _ = run.run_arm(b1, arm, lo, hi - pd.Timedelta(days=1), A.load_costs(ROOT / "config" / "arm_costs.yaml"),
                             blackout)
     cols = ["candidate_id", "arm", "decision_utc", "side", "label_exit_utc", "max_hold_s", "session_day", "r", "r_mid",
             *LABEL_COST_COLS]
     if trades.empty:
-        return pd.DataFrame(columns=cols)
+        return pd.DataFrame(columns=cols), pd.DataFrame(columns=list(REFUSAL_COLS))
     dec = utc_index(trades["ts_utc"])
     trades = trades[np.asarray((dec >= lo) & (dec < hi))].reset_index(drop=True)
+    refused = spread_over_stop_refused(trades["entry"].to_numpy(float), trades["risk_usd"].to_numpy(float))
+    out_refused = _refusals(arm_id, trades[refused])
+    trades = trades[~refused].reset_index(drop=True)
+    if trades.empty:
+        return pd.DataFrame(columns=cols), out_refused
     dec = utc_index(trades["ts_utc"])
     side = trades["side"].to_numpy(dtype=float)
     hold_s = _trade_hold_s(arm, b1, blackout, dec, side)
@@ -212,13 +265,28 @@ def label(arm_id: str, arm: A.Arm, b1: pd.DataFrame, lo: pd.Timestamp, hi: pd.Ti
     if (exit_ts > dec + MAX_SEND_DELAY + pd.to_timedelta(hold_s, unit="s")).any():
         raise ValueError(f"{arm_id}: a label exit after its horizon (decision + delay + max_hold_s)")
     mid_r = side * (trades["exit_px"].to_numpy(float) - trades["entry"].to_numpy(float)) / trades["risk_usd"].to_numpy(float)
-    ns = epoch_ns(dec)
-    return pd.DataFrame({"candidate_id": [f"{arm_id}:{int(t)}:{int(s)}" for t, s in zip(ns, side, strict=True)],
+    return pd.DataFrame({"candidate_id": _candidate_ids(arm_id, dec, side),
                          "arm": arm_id, "decision_utc": dec, "side": side, "label_exit_utc": exit_ts,
                          "max_hold_s": hold_s, "session_day": session_day(dec).astype(str),
                          "r": bps_net(trades), "r_mid": mid_r, "entry": trades["entry"].to_numpy(float),
                          "risk_usd": trades["risk_usd"].to_numpy(float),
-                         "barrier_hit": trades["barrier_hit"].astype(str).to_numpy()})
+                         "barrier_hit": trades["barrier_hit"].astype(str).to_numpy()}), out_refused
+
+
+def _candidate_ids(arm_id: str, dec: pd.DatetimeIndex, side: np.ndarray) -> list[str]:
+    return [f"{arm_id}:{int(t)}:{int(s)}" for t, s in zip(epoch_ns(dec), side, strict=True)]
+
+
+def _refusals(arm_id: str, trades: pd.DataFrame) -> pd.DataFrame:
+    """The refused entries (REFUSAL_COLS), keyed like a labelled candidate."""
+    if trades.empty:
+        return pd.DataFrame(columns=list(REFUSAL_COLS))
+    dec = utc_index(trades["ts_utc"])
+    side = trades["side"].to_numpy(dtype=float)
+    entry = trades["entry"].to_numpy(float)
+    return pd.DataFrame({"candidate_id": _candidate_ids(arm_id, dec, side), "arm": arm_id, "decision_utc": dec,
+                         "side": side, "entry": entry, "risk_usd": trades["risk_usd"].to_numpy(float),
+                         "cost_usd": RT_BP * 1e-4 * entry, "reason": "spread_over_stop"})
 
 
 def history_minutes(b1: pd.DataFrame) -> pd.DataFrame:
@@ -257,5 +325,6 @@ def features_at(minutes: pd.DataFrame, timeframe: str, decisions: pd.Series | pd
     return pd.DataFrame(rows)
 
 
-__all__ = ["CACHE", "LABEL_COST_COLS", "code_hash", "OVERSHOOT_BP", "RT_BP", "bps_net", "candidates", "features_at", "history_minutes", "label",
-           "load_arm", "load_blackout", "session_day", "year_bars", "year_span"]
+__all__ = ["CACHE", "LABEL_COST_COLS", "REFUSAL_COLS", "code_hash", "OVERSHOOT_BP", "RT_BP", "bps_net", "candidates",
+           "features_at", "history_minutes", "label", "label_with_refusals", "load_arm", "load_blackout",
+           "replay_limits", "session_day", "spread_over_stop_refused", "year_bars", "year_span"]

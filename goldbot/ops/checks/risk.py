@@ -26,7 +26,7 @@ from goldbot.ops.checks._base import (
     _worst,
 )
 from goldbot.ops.checks.registry import BLOCK_ACCOUNT, BLOCK_CORE, register_check
-from goldbot.ops.limits_job import check_limits_controller
+from goldbot.ops.limits_job import check_limits_controller, check_limits_coverage
 
 if TYPE_CHECKING:
     from goldbot.ops.health import HealthContext
@@ -468,6 +468,8 @@ def check_entry_windows(ctx: HealthContext, account_id: str) -> list[Check]:
 # ADR 0031: the nightly adaptive-limits decision lives with its job (goldbot/ops/limits_job.py); per account, right
 # after the risk state, nothing for an account that is not adaptive
 register_check("account", block=BLOCK_ACCOUNT, pos=22)(check_limits_controller)
+# ... and once for the whole run: an adaptive switch that is on while no account is adaptive warns (never fails)
+register_check("global", block=BLOCK_CORE, pos=55)(check_limits_coverage)
 
 
 # ADR 0097 (trading-safety H1): too few loop-pass gaps say nothing about a p99

@@ -32,11 +32,13 @@ from goldbot.ops.gates_phase import ClosedTrade, EntryAudit, append_closed_trade
 from goldbot.ops.jobs import JOBS
 from goldbot.ops.limits_job import (
     STALE_DECISION_H,
+    atr15_daily_stats,
     atr15_stats,
     bounds_for,
     build_evidence,
     change_notice,
     check_limits_controller,
+    check_limits_coverage,
     decide_account,
     decision_day_of,
     demo_evidence,
@@ -278,6 +280,29 @@ def test_the_limits_controller_check_fails_when_the_last_decision_is_older_than_
     assert check_limits_controller(_hctx(tmp_path, now=sun), "icm-demo")[0].status == "ok"
     mon = pd.Timestamp("2026-11-02 01:30", tz="UTC")                   # Sunday night's run missed: fails again
     assert check_limits_controller(_hctx(tmp_path, now=mon), "icm-demo")[0].status == "fail"
+
+
+def _cov(*refs: AccountRef, settings: Any = S) -> Any:
+    return health.HealthContext(state_dir=Path("."), now=T0, settings=settings, accounts=list(refs),
+                                get_secret=lambda k: None)
+
+
+def test_the_coverage_check_warns_when_the_limits_job_decides_for_no_account():
+    """Cycle 2026-12-05: every demo account was probe_only, so the nightly limits_job ran "ok" while deciding for
+    nobody, a silent off-switch of ADR 0031. A WARN, never a FAIL: probe_only is intentional."""
+    probes = [AccountRef(account_id=n, probe_only=True) for n in ("icm-probe", "vantage-demo")]
+    (c,) = check_limits_coverage(_cov(*probes))
+    assert c.name == "limits_coverage" and c.status == "warn"
+    assert c.reason.startswith("limits_job decides for 0 accounts (all probe_only); ADR 0031 controller inactive")
+    (c,) = check_limits_coverage(_cov(probes[0], AccountRef(account_id="icm-live", live=True)))
+    assert c.status == "warn" and "decides for 0 accounts (1 probe_only, 1 without demo ceilings)" in c.reason
+    (c,) = check_limits_coverage(_cov(probes[0], AccountRef(account_id="icm-demo", adaptive=True)))
+    assert c.status == "ok" and "decides for 1 account: icm-demo" in c.reason
+    off = S.model_copy(update={"risk": S.risk.model_copy(update={"adaptive_limits": False})})
+    assert check_limits_coverage(_cov(*probes, settings=off)) == []            # switched off on purpose: no news
+    assert check_limits_coverage(_cov(AccountRef(account_id="icm-live", live=True))) == []   # no ceilings anywhere
+    assert check_limits_coverage(_cov()) == [] and check_limits_coverage(_cov(*probes, settings=None)) == []
+    assert health.check_limits_coverage is check_limits_coverage
 
 
 # ---------------------------------------------------------------------------------------------- the engine side
@@ -585,6 +610,51 @@ def test_the_first_night_opens_the_minimum_lot_exploration_unless_atr_is_at_its_
         assert notices == []
 
 
+def _store_reader(root: Path, recent_range: float) -> Any:
+    """`_year_of_bars` written to a real Store as bid/ask bars (BAR_COLUMNS, a 0.20 spread around the mid) and read
+    back the way the nightly job reads them (`jobs._bars`), so the test sees exactly the store's columns."""
+    from goldbot.data.resample import BAR_COLUMNS
+    from goldbot.data.store import Store
+    from goldbot.ops.jobs import _bars
+    m = _year_of_bars(recent_range)
+    half = 0.10
+    raw = pd.DataFrame({"ts_utc": m["ts_utc"], "visible_at": m["ts_utc"] + pd.Timedelta(minutes=15)})
+    for side, sign in (("bid", -1.0), ("ask", 1.0)):
+        raw[f"{side}_open"] = m["close"] + sign * half
+        raw[f"{side}_high"] = m["high"] + sign * half
+        raw[f"{side}_low"] = m["low"] + sign * half
+        raw[f"{side}_close"] = m["close"] + sign * half
+    raw["tick_count"], raw["spread_mean"], raw["spread_max"] = 100, 2 * half, 2 * half
+    store = Store(root)
+    store.append("bars_15m", raw[BAR_COLUMNS], source="dukascopy")
+    ctx = SimpleNamespace(store=store)
+    return lambda s, e: _bars(ctx, "15m", s, e)                       # type: ignore[arg-type]
+
+
+def test_atr15_and_the_vol_regime_read_the_stores_bid_ask_bars_on_the_mid(tmp_path):
+    """Bug 2026-12-05 (ADR 0031 replay): bars_15m carries bid_*/ask_* columns, `_atr15` wanted high/low/close and
+    returned None for every store read, so the minimum-lot cap and ADR 0039's regime were always unknown."""
+    read = _store_reader(tmp_path / "data", 3.0)
+    end = pd.Timestamp(DAY, tz="UTC")
+    bars = read(end - pd.Timedelta(days=400), end)
+    assert "high" not in bars.columns and {"bid_high", "ask_low"} <= set(bars.columns)
+    before = day_start_ns(DAY)
+    mid = _year_of_bars(3.0)
+    assert atr15_stats(bars, before) == pytest.approx(atr15_stats(mid, before))
+    assert atr15_daily_stats(bars, before) == pytest.approx(atr15_daily_stats(mid, before))
+    med, p90 = atr15_stats(bars, before)
+    assert med == pytest.approx(3.0, rel=0.02) and p90 == pytest.approx(6.0, rel=0.02)
+
+
+@pytest.mark.parametrize("recent, cap", [(3.0, 0.01), (9.0, None)])
+def test_the_minimum_lot_exploration_opens_on_the_stores_bid_ask_bars(tmp_path, phase_file, recent, cap):
+    _engine_file(tmp_path)
+    a = _acc()
+    out = decide_account(S, a, [a], state_dir=tmp_path, models=MODELS, decision_day=DAY, now_ns=time.time_ns(),
+                         dq=_Sink(), bars_15m=_store_reader(tmp_path / "data", recent))
+    assert out["limits"]["min_lot_risk_cap"] == cap and out["limits"]["daily_cap"] == 0.02
+
+
 def test_a_weekend_night_makes_no_decision_and_keeps_the_loosening_count(tmp_path, phase_file):
     fri = date(2026, 10, 30)
     AdaptiveStore(tmp_path).save(AdaptiveState(account_id="icm-demo", day=fri, limits=FLOOR,
@@ -823,3 +893,17 @@ def test_the_nightly_volatility_cut_reaches_the_engine_as_risk_term_objects_or_d
     calm = rd.state_fields(False)["risk_terms"]
     assert k_vol(high) == 0.5 and k_vol({v: t.model_dump() for v, t in high.items()}) == 0.5
     assert k_vol(calm) == 1.0 and k_vol(rd.state_fields(None)["risk_terms"]) == 1.0
+
+
+def test_atr15_reads_bid_ask_bars_without_an_open_and_refuses_half_a_book(tmp_path):
+    """Only high/low/close enter ATR: store bars with no bid_open/ask_open still give the mid ATR; bars with one side
+    of the book only give None (ATR unknown, fail closed) instead of raising (CI 2026-12-06, limits_replay)."""
+    from goldbot.ops.limits_job import atr15_stats
+    end = pd.Timestamp(DAY, tz="UTC")
+    bars = _store_reader(tmp_path / "data", 3.0)(end - pd.Timedelta(days=400), end)
+    before = int(end.value)
+    full = atr15_stats(bars, before)
+    no_open = bars.drop(columns=[c for c in ("bid_open", "ask_open") if c in bars.columns])
+    assert atr15_stats(no_open, before) == pytest.approx(full)
+    one_side = bars.drop(columns=[c for c in bars.columns if c.startswith("ask_")])
+    assert atr15_stats(one_side, before) == (None, None)

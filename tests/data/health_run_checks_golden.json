@@ -311,6 +311,11 @@
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
   [
+   "job:twin_report",
+   "ok",
+   "waiting for its first slot; next 2026-10-07 23:00"
+  ],
+  [
    "job:weekly_review",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
@@ -906,6 +911,11 @@
   ],
   [
    "job:tva_scores",
+   "ok",
+   "waiting for its first slot; next 2026-10-07 23:00"
+  ],
+  [
+   "job:twin_report",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
