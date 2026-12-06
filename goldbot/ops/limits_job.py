@@ -219,8 +219,13 @@ def _atr15(bars: pd.DataFrame, before_ns: int) -> tuple[np.ndarray, np.ndarray] 
     2026-12-05 they were refused for lacking high/low/close, so the minimum-lot cap and ADR 0039's regime were
     always unknown."""
     from goldbot.features.technical import atr
-    from goldbot.research.min_lot import mid_ohlc
-    bars = mid_ohlc(bars)
+    hlc = ("high", "low", "close")
+    if not set(hlc) <= set(bars.columns):
+        need = {f"{side}_{c}" for side in ("bid", "ask") for c in hlc}
+        if not ({"ts_utc"} | need) <= set(bars.columns):
+            return None                                   # half a book or no prices: ATR unknown (fails closed)
+        bars = pd.DataFrame({"ts_utc": bars["ts_utc"],
+                             **{c: (bars[f"bid_{c}"] + bars[f"ask_{c}"]) / 2.0 for c in hlc}})
     if bars.empty or not {"ts_utc", "high", "low", "close"} <= set(bars.columns):
         return None
     b = bars.drop_duplicates("ts_utc", keep="last").sort_values("ts_utc")

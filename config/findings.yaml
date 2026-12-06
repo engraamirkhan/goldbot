@@ -175,6 +175,14 @@ findings:
     source: quant review of carrier/cycle-1206 C3c
     check: {fn: manual, params: {}}
 
+  - id: TWIN-REPORT-RESIDUALS
+    title: twin_report residual LOWs closed (control-hold settle, money per R closed as of the day, void-day rule, session-day since) and limits_coverage warn scope
+    owner: implementer
+    severity: low
+    due: 2026-12-19
+    source: quant and code re-reviews of carrier/cycle-1206 (PR 613); limits_coverage broad warn reverted, it made every non-adaptive fixture warn
+    check: {fn: manual, params: {}}
+
   - id: P10-OCT-REVIEW
     title: October monthly review rebuilt with the #394 fix and its flags closed
     owner: finance-auditor

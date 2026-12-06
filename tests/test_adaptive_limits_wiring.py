@@ -893,3 +893,17 @@ def test_the_nightly_volatility_cut_reaches_the_engine_as_risk_term_objects_or_d
     calm = rd.state_fields(False)["risk_terms"]
     assert k_vol(high) == 0.5 and k_vol({v: t.model_dump() for v, t in high.items()}) == 0.5
     assert k_vol(calm) == 1.0 and k_vol(rd.state_fields(None)["risk_terms"]) == 1.0
+
+
+def test_atr15_reads_bid_ask_bars_without_an_open_and_refuses_half_a_book(tmp_path):
+    """Only high/low/close enter ATR: store bars with no bid_open/ask_open still give the mid ATR; bars with one side
+    of the book only give None (ATR unknown, fail closed) instead of raising (CI 2026-12-06, limits_replay)."""
+    from goldbot.ops.limits_job import atr15_stats
+    end = pd.Timestamp(DAY, tz="UTC")
+    bars = _store_reader(tmp_path / "data", 3.0)(end - pd.Timedelta(days=400), end)
+    before = int(end.value)
+    full = atr15_stats(bars, before)
+    no_open = bars.drop(columns=[c for c in ("bid_open", "ask_open") if c in bars.columns])
+    assert atr15_stats(no_open, before) == pytest.approx(full)
+    one_side = bars.drop(columns=[c for c in bars.columns if c.startswith("ask_")])
+    assert atr15_stats(one_side, before) == (None, None)
