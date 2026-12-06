@@ -704,6 +704,8 @@ findings:
     due: 2026-12-11
     source: incident 2026-12-06 (docs/incidents/2026-12-06-mt5-liveupdate-loop.md); the unit's ExecStopPost hook
       mt5-liveupdate.sh, the bridge watchdog's start of a bridge left stopped and the drift report's terms key reach a
-      box only by an attended install (RUNBOOK 0.5); closes when every MT5 box runs them and the brain shows an
-      mt5_terminal line per terminal, recorded in the deploy note
+      box only by an attended install (RUNBOOK 0.5); on a box with a second install (Vantage) also re-run
+      mt5-instance.sh for both accounts so each drop-in passes its own install dir to the hook (until then the hook
+      refuses there); closes when every MT5 box runs them and the brain shows an mt5_terminal line per terminal,
+      recorded in the deploy note
     check: {fn: manual, params: {}}

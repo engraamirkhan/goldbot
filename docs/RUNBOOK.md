@@ -2740,6 +2740,16 @@ mt5-second-terminal):
   replaced after N s` or `... NOT replaced ...`.
 - The next start loads the new build, and the bridge re-attaches on its own.
 
+**Rollout on a box with a second install (Vantage).** The shared terminal template calls the hook without an install
+directory, which means ICMarkets. The drop-ins mt5-instance.sh wrote before this change have no ExecStopPost line of
+their own, so the hook would also run in the second install's unit. On such a box the hook therefore refuses, with
+the journal line `mt5-liveupdate: more than one MT5 install on this box and no install dir given`. After the attended
+install, re-run mt5-instance.sh for both accounts. Run it as root from root's own clone at the installed sha, once
+per extra install: `sudo bash mt5-instance.sh <account> <install dir> <bridge port> --beside <sibling account> ICMarkets`.
+Each run rewrites the drop-ins of both accounts. Then run `sudo systemctl daemon-reload`. Each drop-in then passes its own directory (`stop-post Vantage247`, `stop-post
+ICMarkets`). Check: `systemctl cat goldbot-mt5-terminal@<account> | grep ExecStopPost` shows the account's own
+directory. The new lines apply at each terminal's next restart.
+
 **Manual recovery** (the hook said NOT replaced, or the box predates it). On the box, in this order:
 1. Stop the watchdog timer and the terminal; the bridge stops with the terminal:
    `sudo systemctl stop goldbot-bridge-watchdog@<account>.timer goldbot-mt5-terminal@<account>`
