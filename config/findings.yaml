@@ -708,4 +708,4 @@ findings:
       mt5-instance.sh for both accounts so each drop-in passes its own install dir to the hook (until then the hook
       refuses there); closes when every MT5 box runs them and the brain shows an mt5_terminal line per terminal,
       recorded in the deploy note
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-06, evidence: "PR 611 deployed on all hosts; box files installed on icm2, probe2 and vantage by a hash-checked targeted install (no restart); vantage drop-ins pass Vantage247 and ICMarkets; brain health 13:54 UTC shows mt5_terminal OK for icm-demo, icm-probe, vantage-demo; first real LiveUpdate under the hook still to be watched"}}
