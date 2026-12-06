@@ -214,8 +214,13 @@ def shadow_evidence(book: ShadowBook, freezes: dict[str, int], *, extra_cost_usd
 
 def _atr15(bars: pd.DataFrame, before_ns: int) -> tuple[np.ndarray, np.ndarray] | None:
     """(bar times in epoch ns, ATR(14)) of the 15m bars closed before `before_ns`; None without a year of bars or
-    with the last bar more than ATR_MAX_LAG_DAYS old."""
+    with the last bar more than ATR_MAX_LAG_DAYS old. Store bars (bid_*/ask_* columns, as `Store.read("bars_15m")`
+    returns them) are read on the mid, like every other ATR of the system (`goldbot.data.resample.mid`); before
+    2026-12-05 they were refused for lacking high/low/close, so the minimum-lot cap and ADR 0039's regime were
+    always unknown."""
     from goldbot.features.technical import atr
+    from goldbot.research.min_lot import mid_ohlc
+    bars = mid_ohlc(bars)
     if bars.empty or not {"ts_utc", "high", "low", "close"} <= set(bars.columns):
         return None
     b = bars.drop_duplicates("ts_utc", keep="last").sort_values("ts_utc")
@@ -630,7 +635,30 @@ def check_limits_controller(ctx: HealthContext, account_id: str) -> list[Check]:
                          f"{_pct(L.weekly_cap)}, minimum-lot cap {_pct(L.min_lot_risk_cap)}")]
 
 
+def check_limits_coverage(ctx: HealthContext) -> list[Check]:
+    """limits_coverage: WARN when `risk.adaptive_limits` is on but no enabled account is adaptive because of a
+    probe-only account, so the nightly `limits_job` reports success while deciding for nobody (cycle 2026-12-05: every
+    demo account probe_only, a silent off-switch of ADR 0031). Never a FAIL: a probe-only account is never adaptive by
+    design (ADR 0037 am. 4) and trades its ceilings. Nothing when the switch is off, no account is enabled, or none is
+    probe-only (no account has the owner's demo ceilings: ADR 0031 has nothing to run on). Reporting only."""
+    from goldbot.ops.health import Check
+    if ctx.settings is None or not ctx.settings.risk.adaptive_limits or not ctx.accounts:
+        return []
+    on = [a.account_id for a in ctx.accounts if a.adaptive]
+    if on:
+        return [Check(name="limits_coverage", status="ok",
+                      reason=f"limits_job decides for {len(on)} account{'' if len(on) == 1 else 's'}: {', '.join(on)}")]
+    probes = sum(a.probe_only for a in ctx.accounts)
+    if not probes:
+        return []
+    why = "all probe_only" if probes == len(ctx.accounts) else \
+        f"{probes} probe_only, {len(ctx.accounts) - probes} without demo ceilings"
+    return [Check(name="limits_coverage", status="warn",
+                  reason=f"limits_job decides for 0 accounts ({why}); ADR 0031 controller inactive: no adaptive "
+                         "limits, no minimum-lot exploration budget (Amendment A1), no volatility regime")]
+
+
 __all__ = ["UNATTRIBUTED", "EngineFacts", "adaptive_enabled", "dynamic_enabled", "atr15_daily_stats", "atr15_stats", "bounds_for", "build_evidence",
-           "change_notice", "check_limits_controller", "decide_account", "decision_day_of", "demo_evidence",
+           "change_notice", "check_limits_controller", "check_limits_coverage", "decide_account", "decision_day_of", "demo_evidence",
            "market_closed_day",
            "engine_facts", "limits_job", "shadow_evidence", "strategy_freezes"]
