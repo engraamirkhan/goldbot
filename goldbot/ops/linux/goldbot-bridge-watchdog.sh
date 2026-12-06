@@ -130,8 +130,11 @@ case "$(prop ActiveState "$bridge")" in
     [ "$(systemctl is-enabled "$bridge" 2>/dev/null)" = enabled ] || exit 0
     down_s=-1
     down_at=$(prop InactiveEnterTimestamp "$bridge")
-    [ -z "$down_at" ] || down_s=$(age_s "$down_at")
-    if [ -n "$down_at" ] && [ "$down_s" -ge 0 ] && [ "$down_s" -lt "$term_up" ]; then
+    if [ -n "$down_at" ]; then
+      down_s=$(age_s "$down_at")
+      [ "$down_s" -ge 0 ] || exit 0                          # a stop time that does not parse: never a start
+    fi
+    if [ -n "$down_at" ] && [ "$down_s" -lt "$term_up" ]; then
       exit 0                                                 # stopped while the terminal ran: on purpose
     fi
     log "$bridge is stopped while $term runs (up $term_up s) and the bridge is enabled; starting $bridge"

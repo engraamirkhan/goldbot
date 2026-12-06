@@ -349,7 +349,7 @@ def _bridge_watchdog(tmp_path: Path, *, active: bool = True, up_s: int = 3600, c
                      bridge_state: str | None = None, term_active: bool = True, term_up_s: int = 3600,
                      term_restarted_meanwhile: bool = False, nrestarts: int = 0, baseline: int | None = 0,
                      state_link: bool = False, refused: bool = False, bridge_down_s: int | None = 60,
-                     bridge_enabled: bool = True) -> tuple[int, str, str]:
+                     bridge_enabled: bool = True, bridge_down_bad: bool = False) -> tuple[int, str, str]:
     """The root script (and its unprivileged probe) with fake systemctl / curl / date / setpriv first on PATH; only
     the test copies' PATH line and the probe's install path are changed. `bodies`: what GET /health returns on each
     probe in turn (None: no answer); default: `curl_ok` -> the legacy {"ok": true} body, else no answer. `baseline`:
@@ -392,7 +392,7 @@ case "$5" in goldbot-bridge@*) u=B ;; goldbot-mt5-terminal@*) u=T ;; *) echo "un
 case "$3" in
   ActiveState) if [ $u = B ]; then echo {states["B"]}; else echo {states["T"]}; fi ;;
   NRestarts) echo {nrestarts} ;;
-  InactiveEnterTimestamp) [ $u = B ] && echo "{"" if bridge_down_s is None else "BI stamp"}" ;;
+  InactiveEnterTimestamp) [ $u = B ] && echo "{"bad stamp" if bridge_down_bad else "" if bridge_down_s is None else "BI stamp"}" ;;
   ActiveEnterTimestamp) n=$(cat {tmp_path}/${{u}}_n); echo $((n + 1)) > {tmp_path}/${{u}}_n
      if [ "$n" = 0 ]; then echo "${{u}}0 stamp"
      elif [ $u = B ]; then echo "{later["B"]} stamp"; else echo "{later["T"]} stamp"; fi ;;
@@ -408,7 +408,7 @@ cat {tmp_path}/body_$n
         "date": f"""#!/bin/sh
 if [ "$1" = -d ]; then
   case "$2" in "B0 stamp") echo {now - up_s} ;; "T0 stamp") echo {now - term_up_s} ;;
-    "BI stamp") echo {now - (bridge_down_s or 0)} ;; *) echo {now - 1} ;; esac
+    "BI stamp") echo {now - (bridge_down_s or 0)} ;; "bad stamp") exit 1 ;; *) echo {now - 1} ;; esac
 else echo {now}; fi
 """,
         "setpriv": f"""#!/bin/sh
@@ -494,6 +494,13 @@ def test_bridge_watchdog_leaves_a_bridge_stopped_on_purpose_alone(tmp_path, kw):
     """A bridge stopped by hand while its terminal kept running (the owner's stop) stays stopped, as before."""
     rc, _, calls = _bridge_watchdog(tmp_path, active=False, **kw)
     assert rc == 0 and _started(calls) == [] and _restarted(calls) == [], calls
+
+
+@pytest.mark.skipif(not BASH, reason="needs bash")
+def test_bridge_watchdog_never_starts_on_an_unreadable_stop_time(tmp_path):
+    """Code review LOW-4: a stop time that does not parse is not "never ran": nothing is started."""
+    rc, _, calls = _bridge_watchdog(tmp_path, active=False, bridge_down_bad=True)
+    assert rc == 0 and _started(calls) == [], calls
 
 
 @pytest.mark.skipif(not BASH, reason="needs bash")
