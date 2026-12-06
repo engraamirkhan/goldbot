@@ -10,13 +10,15 @@
 # not_logged_in|wrong_account|autotrading_off today, any [a-z_] from a newer bridge) or noanswer. Root keeps at most 32
 # bytes of it, drops every byte outside [a-z_] and matches the rest with an exact `case`; a token it does not know is
 # logged without its value and never acted on (version skew: goldbot-deploy updates the bridge, not this script). The body never reaches root, the log, a path, a unit name
-# or an argument, and the only actions are restarts of the two literal units named from the validated <account>
+# or an argument, and the only actions are restarts of the two literal units (and a start of the bridge unit) named from the validated <account>
 # (docs/proposals/2026-10-mt5-terminal-lifecycle.md, security conditions 1-3). It writes one file, a restart count in
 # its own root-only runtime directory (refused when that is a symlink or not root's), and follows no path the mt5
 # user can write.
 #
 # Decisions, in order:
-# * bridge stopped (inactive/failed): nothing; Restart=always owns a failure and a stopped bridge was stopped on purpose.
+# * bridge stopped (inactive/failed): started when it is enabled, its terminal unit is active and it went down no later
+#   than the terminal's current run began (stopped by a terminal stop through Requires=; incident 2026-12-06). Else
+#   nothing: a bridge stopped while its terminal kept running was stopped on purpose.
 # * bridge restarting, or up less than GRACE_S: nothing, unless it has restarted ATTACH_RESTARTS times without settling
 #   (counted since the bridge was last seen settled, not since boot) while the terminal unit has been up
 #   TERMINAL_GRACE_S. That is a terminal the bridge cannot attach to (alive, its IPC dead: the bridge exits after two
@@ -119,7 +121,23 @@ bridge_up=-1
 case "$(prop ActiveState "$bridge")" in
   active) bridge_since=$(prop ActiveEnterTimestamp "$bridge"); bridge_up=$(age_s "$bridge_since") ;;
   activating) ;;                                             # between automatic restarts
-  *) exit 0 ;;                                               # stopped on purpose, or failed: Restart=always owns it
+  inactive|failed)
+    # incident 2026-12-06: a stop of the terminal unit stops the bridge with it (Requires=), and starting the terminal
+    # again does not start the bridge. A bridge that went down no later than the terminal's current run began, is
+    # enabled, and whose terminal unit is active was stopped BY that terminal stop: start it. A bridge stopped while
+    # its terminal kept running (inactive since after the terminal's start) was stopped on purpose: left alone.
+    [ "$term_up" -ge 0 ] || exit 0
+    [ "$(systemctl is-enabled "$bridge" 2>/dev/null)" = enabled ] || exit 0
+    down_s=-1
+    down_at=$(prop InactiveEnterTimestamp "$bridge")
+    [ -z "$down_at" ] || down_s=$(age_s "$down_at")
+    if [ -n "$down_at" ] && [ "$down_s" -ge 0 ] && [ "$down_s" -lt "$term_up" ]; then
+      exit 0                                                 # stopped while the terminal ran: on purpose
+    fi
+    log "$bridge is stopped while $term runs (up $term_up s) and the bridge is enabled; starting $bridge"
+    systemctl start "$bridge"
+    exit 0 ;;
+  *) exit 0 ;;
 esac
 
 total=$(prop NRestarts "$bridge")
