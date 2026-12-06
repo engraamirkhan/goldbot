@@ -70,7 +70,7 @@ def test_report_clean_and_deployed(box):
     _record(box, {"result": "deployed", "to": head})
     r = _report(box)
     assert r == {"v": 1, "head": head, "expected": head, "why": "deployed", "changed": 0,
-                 "head_age_s": r["head_age_s"]} and r["head_age_s"] >= 0
+                 "head_age_s": r["head_age_s"], "terms": []} and r["head_age_s"] >= 0   # no terminal units here
 
 
 def test_report_counts_tracked_changes_and_never_names_them(box):

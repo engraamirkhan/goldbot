@@ -194,6 +194,24 @@ EXIT_WAIT_S = 5.0          # after EOF, how long ssh may take to exit (teardown)
 MAX_REPORT_BYTES = 512
 _WHY = ("deployed", "restored", "failed", "no_record", "no_sha", "git_error")
 _MT5_CACHE: dict[str, tuple[float, Check]] = {}
+# the report bytes of the same ssh (None: it failed), for the checks that read other keys of the one report
+# (goldbot/ops/checks/mt5_terminal.py, incident 2026-12-06): one ssh per box per REFRESH_S across all of them
+_RAW_CACHE: dict[str, tuple[float, bytes | None]] = {}
+
+
+def box_report(alias: str) -> bytes | None:
+    """The box's report bytes from this REFRESH_S window (fetched now when there is none); None when ssh failed.
+    The drift check below fills the cache first (it runs earlier in the report), so this rarely opens an ssh."""
+    now = _monotonic()
+    hit = _RAW_CACHE.get(alias)
+    if hit is not None and now - hit[0] < REFRESH_S:
+        return hit[1]
+    try:
+        raw: bytes | None = fetch_report(alias, DRIFT_SSH_CONFIG, spawn=_spawn)
+    except Exception:                 # noqa: BLE001 - the drift line says why; this one says nothing
+        raw = None
+    _RAW_CACHE[alias] = (now, raw)
+    return raw
 
 
 def _monotonic() -> float:
@@ -348,8 +366,11 @@ def check_checkout_drift_mt5(ctx: HealthContext) -> list[Check] | None:
         if hit is not None and now - hit[0] < REFRESH_S:
             out.append(hit[1])
             continue
+        _RAW_CACHE[alias] = (now, None)
         try:
-            c = judge_report(m.group(1), fetch_report(alias, DRIFT_SSH_CONFIG, spawn=_spawn))
+            raw = fetch_report(alias, DRIFT_SSH_CONFIG, spawn=_spawn)
+            _RAW_CACHE[alias] = (now, raw)
+            c = judge_report(m.group(1), raw)
         except CantCheck as exc:
             c = Check(name=f"{NAME}:mt5:{m.group(1)}", status="warn",
                       reason=f"can't check: {exc}; see RUNBOOK 'Checkout drift'")
