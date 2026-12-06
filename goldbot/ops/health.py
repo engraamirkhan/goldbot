@@ -257,7 +257,7 @@ from goldbot.ops.checks.sr_v4_harm import (
 from goldbot.ops.checks.vantage_cohort import (
     check_vantage_cohort_end_due,  # vantage cohort rule 7, counts only (registers it)
 )
-from goldbot.ops.limits_job import check_limits_controller
+from goldbot.ops.limits_job import check_limits_controller, check_limits_coverage
 from goldbot.ops.observe import check_observe
 from goldbot.ops.sr_v4_cost_inputs import check_cost_feed_stale  # sr-v4 Phase B cost inputs (registers it)
 from goldbot.ops.swap_reconcile import check_swap_reconcile
@@ -413,6 +413,7 @@ __all__ = [
     "check_history_gap",
     "check_kill_switch",
     "check_limits_controller",
+    "check_limits_coverage",
     "check_long_history",
     "check_pit_stamp_epoch",
     "check_self_retrain",
@@ -543,7 +544,8 @@ class HealthContext(Record):
         try:
             from goldbot.ops.limits_job import adaptive_enabled
             accs = [AccountRef(account_id=a.account_id, server_tz=a.server_tz, symbol=a.symbol,
-                               adaptive=settings is not None and adaptive_enabled(settings, a), live=a.mode != "demo")
+                               adaptive=settings is not None and adaptive_enabled(settings, a), live=a.mode != "demo",
+                               probe_only=a.probe_only)
                     for a in accounts.enabled_accounts()]
             learn = {a.account_id: a.broker for a in accounts.enabled_accounts(logins=False) if a.exploration.enabled}
             on = {a.account_id for a in accs}
