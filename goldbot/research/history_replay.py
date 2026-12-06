@@ -9,7 +9,10 @@ scripts/research/rb_history.py for H-101, docs/research/prereg-2026-11-25-model-
   OVERSHOOT_BP more on a stop exit; card 2.1 "net R per candidate under W2 bps costs ... the stop's overshoot
   included") and the gross diagnostic `r_mid` ("the same trade at mid, no cost": price move only, no swap).
   ADR 0075: an entry the live RiskGate would refuse `spread_over_stop` is refused here too, by the gate's own predicate
-  and threshold (`spread_over_stop_refused`), and counted (`label_with_refusals`), never labelled.
+  and threshold (`spread_over_stop_refused`), and counted (`label_with_refusals`), never labelled. The replay charges
+  the constant RT_BP where live sees the real spread (wider at rollover and news), so it refuses fewer entries than
+  live there: a history read is slightly optimistic, mostly for 1m/5m arms (code review L4, quant C3b); the stage
+  summaries report n_refused and refused_share per arm x year (scripts/research/model_zoo_history.py).
 - `features_at`: `feature_snapshots.decision_features` per decision, "every minute joined with `asof_join` on
   `available_utc` (history minutes: `available_utc` = nominal close, the repo's stored-bar convention)"; a snapshot
   whose latest minute is later than its decision raises (look-ahead).
@@ -236,8 +239,9 @@ def label_with_refusals(arm_id: str, arm: A.Arm, b1: pd.DataFrame, lo: pd.Timest
     horizon raises (the purge would be wrong).
 
     Second frame (REFUSAL_COLS): the entries the live RiskGate would refuse `spread_over_stop` (ADR 0075,
-    `spread_over_stop_refused`), with entry, stop and round-trip cost. They are not labelled, so a history read and a
-    live read of an arm admit the same entries. The arm replays with no slot limit (MAX_OPEN_EVERY), so a refusal frees
+    `spread_over_stop_refused`), with entry, stop and round-trip cost. They are not labelled, so a history read refuses
+    by the live gate's rule; at the constant RT_BP, not the real spread, so it admits a few entries live would refuse
+    where the spread widens (rollover, news; mostly 1m/5m arms): slightly optimistic, never the same set. The arm replays with no slot limit (MAX_OPEN_EVERY), so a refusal frees
     no slot another entry would have taken."""
     run = _run_arm_module()
     trades, _ = run.run_arm(b1, arm, lo, hi - pd.Timedelta(days=1), A.load_costs(ROOT / "config" / "arm_costs.yaml"),

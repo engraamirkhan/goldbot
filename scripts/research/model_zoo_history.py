@@ -146,9 +146,13 @@ def count(a: argparse.Namespace) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------------------------- labelled rows
+def _label_part(cache: str, arm_id: str, year: int, lo: pd.Timestamp, hi: pd.Timestamp) -> Path:
+    return Path(cache) / "labels" / f"{arm_id}_{year}_{_label_key(arm_id, year, lo, hi)}.parquet"
+
+
 def _label_job(job: tuple[str, str, str, int, pd.Timestamp, pd.Timestamp, str]) -> pd.DataFrame:
     arm_id, bars, cal, year, lo, hi, cache = job
-    part = Path(cache) / "labels" / f"{arm_id}_{year}_{_label_key(arm_id, year, lo, hi)}.parquet"
+    part = _label_part(cache, arm_id, year, lo, hi)
     if part.exists():
         return pd.read_parquet(part)
     arm = _arm(arm_id)
@@ -159,6 +163,27 @@ def _label_job(job: tuple[str, str, str, int, pd.Timestamp, pd.Timestamp, str]) 
     # ADR 0075: the entries the live spread guard refuses are kept beside the labels, so a read can report them
     refused.assign(tf=arm.timeframe).to_parquet(part.with_suffix(".refused.parquet"), index=False)
     out.to_parquet(part, index=False)
+    return out
+
+
+def refusal_table(a: argparse.Namespace, lo: pd.Timestamp, hi: pd.Timestamp,
+                  arms: list[str]) -> dict[str, dict[str, int | float | None]]:
+    """Quant C3a: per "arm:year" of [lo, hi), the labelled candidates, the entries the replay guard refused
+    `spread_over_stop` (the `.refused` sidecar `_label_job` wrote) and refused_share = refused / (labelled + refused),
+    from the label cache, before the stage's edge drops. The replay charges a constant RT_BP where live sees the real
+    spread (wider at rollover and news), so it refuses fewer entries than live there: a read is that much optimistic,
+    mostly for 1m/5m arms, and this table shows how much the guard bit. None: the (arm, year) was never labelled."""
+    out: dict[str, dict[str, int | float | None]] = {}
+    for arm in arms:
+        for y in _years(lo, hi):
+            part = _label_part(a.cache, arm, y, lo, hi)
+            side = part.with_suffix(".refused.parquet")
+            if not (part.exists() and side.exists()):
+                out[f"{arm}:{y}"] = {"n_labelled": None, "n_refused": None, "refused_share": None}
+                continue
+            n, k = len(pd.read_parquet(part)), len(pd.read_parquet(side))
+            out[f"{arm}:{y}"] = {"n_labelled": n, "n_refused": k,
+                                 "refused_share": round(k / (n + k), 4) if n + k else None}
     return out
 
 
@@ -247,6 +272,7 @@ def learn(a: argparse.Namespace) -> dict[str, Any]:
         raise SystemExit(f"H-101's K is allocated from {Z.ALLOCATED_QUARTER}, not {quarter_of()}: no Stage L")
     reg.check_budget(len(Z.CANDIDATES), settings.research.budget_for(quarter_of()))     # fail fast, nothing read yet
     rows, dropped = Z.read_rows(build_rows(a, *LEARN, _arms_used(s0)), *LEARN)
+    refusals = refusal_table(a, *LEARN, _arms_used(s0))
     coverage = Z.check_inputs(rows)
     leak = Z.shuffled_label_check(rows)
     if not leak["ok"]:
@@ -263,6 +289,7 @@ def learn(a: argparse.Namespace) -> dict[str, Any]:
     fh = Z.frozen_hash(frozen)
     out = {"stage": "L", "spec": Z.SPEC_VERSION, "k_booked": len(booked), "leakage": leak, **res,
            "frozen_hash": fh, "arms": _arms_used(s0), "ledger": str(a.ledger), "dropped_at_learn_edge": dropped,
+           "refusals": refusals,
            "inputs": coverage, "note": f"{coverage['informative_inputs']} informative inputs: "
            f"{', '.join(Z.STRUCTURAL_NAN)} are always NaN on the engine's 90k-minute memory", **provenance}
     _write(a, "stage_l.json", out)        # the record first, then the registry write-back
@@ -290,10 +317,11 @@ def confirm(a: argparse.Namespace) -> dict[str, Any]:
                        resume_key=str(s["frozen_hash"]))
     rows, dropped = Z.read_rows(build_rows(a, Z.CONFIRM_FROM, Z.CONFIRM_TO, list(s["arms"])), Z.CONFIRM_FROM,
                                 Z.CONFIRM_TO)
+    refusals = refusal_table(a, Z.CONFIRM_FROM, Z.CONFIRM_TO, list(s["arms"]))
     j = pd.concat([rows, Z.score(frozen, rows)], axis=1)
     unj = Z.unjudged(j.assign(block=0), blocks=(0,))
     j = Z.judged(j.assign(block=0), blocks=(0,))
-    out = {"stage": "C", "dropped_at_holdout": dropped, "n_rows": len(j), "unjudged_by_arm": unj,
+    out = {"stage": "C", "dropped_at_holdout": dropped, "n_rows": len(j), "unjudged_by_arm": unj, "refusals": refusals,
            **Z.stage_c(j, continuing=list(s["continuing"]), best_base=str(s["best_base"]))}
     _write(a, "stage_c.json", out)
     return out
@@ -318,10 +346,11 @@ def test_old(a: argparse.Namespace) -> dict[str, Any]:
     W.record_read_once(a.ledger, Z.REGISTRY_FAMILY, W.Window.TEST_OLD, ref={"winner": winner, "allow": allow},
                        resume_key=f"{winner}:{s['frozen_hash']}")
     rows, dropped = Z.read_rows(build_rows(a, Z.TEST_OLD_FROM, Z.TEST_OLD_TO, left), Z.TEST_OLD_FROM, Z.TEST_OLD_TO)
+    refusals = refusal_table(a, Z.TEST_OLD_FROM, Z.TEST_OLD_TO, left)
     early = int((pd.to_datetime(rows["memory_from_utc"], utc=True) < Z.TEST_OLD_FROM).sum())
     j = pd.concat([rows, Z.score(frozen, rows)], axis=1)
     j = Z.judged(j.assign(block=0), blocks=(0,))
-    out = {"stage": "T", "excluded": excluded, "dropped_at_edge": dropped,
+    out = {"stage": "T", "excluded": excluded, "dropped_at_edge": dropped, "refusals": refusals,
            "memory_before_test_old": {"rows": early, "share": early / len(rows) if len(rows) else 0.0,
                                       "note": "feature memory reaching before 2008-02-01 (prices only), disclosed"},
            **Z.stage_t(j, winner=str(winner), arms_left=len(left))}
