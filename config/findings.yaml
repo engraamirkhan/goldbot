@@ -144,7 +144,7 @@ findings:
     check: {fn: manual, params: {}}
 
   - id: FIN-NOV-RECONCILE
-    title: November monthly check reconciles icm-demo and vantage-demo (-27.03 GBP net unexplained) and the November ledger is committed
+    title: November monthly check reconciles icm-demo and vantage-demo (net difference unexplained) and the November ledger is committed
     owner: finance-auditor
     severity: medium
     due: 2026-12-10
@@ -165,6 +165,14 @@ findings:
     severity: low
     due: 2026-12-19
     source: scorecard 2026-12-06
+    check: {fn: manual, params: {}}
+
+  - id: REPLAY-FORWARD-REFUSAL-PARITY
+    title: Forward r2 reads void or stratify entries the live gate refuses spread_over_stop, as the history replay does (both compare the same candidate sets)
+    owner: data-engineer
+    severity: medium
+    due: 2026-12-19
+    source: quant review of carrier/cycle-1206 C3c
     check: {fn: manual, params: {}}
 
   - id: P10-OCT-REVIEW
@@ -409,7 +417,7 @@ findings:
     severity: medium
     due: 2026-12-19
     source: CTO ADR status review 2026-12-05; replay Run 1 (2026-12-05) passed P1-P3 but was vacuous (0 demo and 0 shadow trades in evidence, floors only, ATR15 None from the bars_15m column bug, finding ATR15-STORE-COLUMNS) and replayed non-adaptive accounts (all probe_only, adaptive_enabled false since 2026-10-26). Closes on either (a) a dated replay whose evidence held >=60 demo or shadow trades on at least one account, with at least one loosen-eligible day and one tighten/floor-trigger day, the ATR15 inputs non-null, P1-P3 plus P4 (power) pre-registered in the ADR before the run, and quant-reviewer sign-off; any change to what counts as evidence (e.g. aux.db exploration_trades) is an ADR amendment recorded before that replay; or (b) the ADR status set to parked with the condition that un-parks it (an account with probe_only false and adaptive_enabled true). Quant recommends (b) now, (a) when an account leaves probe_only (CTO/PD call)
-    check: {fn: file_text, params: {patterns: ["docs/decisions/0031-*.md"], regex: "(Replay evidence: (demo|shadow) trades [1-9][0-9]+, loosen-eligible days [1-9][0-9]*, tighten days [1-9][0-9]*, ATR15 non-null days [1-9][0-9]*)|(^Status: parked)", expect: present}}
+    check: {fn: file_text, params: {patterns: ["docs/decisions/0031-*.md"], regex: "(Replay evidence: (demo|shadow) trades ([6-9][0-9]|[1-9][0-9]{2,}), loosen-eligible days [1-9][0-9]*, tighten days [1-9][0-9]*, ATR15 non-null days [1-9][0-9]*)|(^Status: parked)", expect: present}}
 
   - id: ATR15-STORE-COLUMNS
     title: ATR15 computed from the bars_15m store's bid/ask columns (limits job vol_high and the ADR 0039 volatility regime were always unknown)

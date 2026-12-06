@@ -156,6 +156,22 @@ def test_every_row_is_not_evidence_and_a_row_claiming_evidence_is_refused(db):
         T.TwinRow(day=DAY, broker="icm", arm_id="S1A", evidence=True)  # type: ignore[arg-type]
 
 
+def test_a_row_a_newer_or_older_release_wrote_still_reads(db):
+    """ADR 0010 / AGENT_STANDARDS S12: a body with a field from a newer release, and one from the release before
+    the 2026-12-06 review fixes (no same-day, settle or currency fields), both read; the missing fields default."""
+    import json
+    row = T.TwinRow(day=DAY, broker="icm", arm_id="S1A", excess_r=0.1, n_unsettled_days=2, gbp_per_r_currency="GBP")
+    newer = {**json.loads(row.model_dump_json()), "a_field_from_a_newer_release": 1}
+    older = {k: v for k, v in json.loads(row.model_dump_json()).items()
+             if k not in {"n_unlabelled", "n_unsettled_days", "excess_day_mean_r", "excess_same_day_r", "n_same_days",
+                          "arm_mean_r", "twin_mean_r", "gbp_per_r_currency"}} | {"arm_id": "S2A"}
+    with db.write() as conn:
+        conn.executemany("INSERT INTO twin_report (day, broker, arm_id, recorded_ns, body) VALUES (?, ?, ?, 0, ?)",
+                         [(DAY, "icm", b["arm_id"], json.dumps(b)) for b in (newer, older)])
+    a, b = T.rows_of(db, DAY)
+    assert a == row and b.arm_id == "S2A" and b.n_unsettled_days == 0 and b.gbp_per_r_currency is None
+
+
 def test_the_day_clustered_bootstrap_is_seeded_so_a_rerun_gives_the_same_interval(db):
     a = _report(db, {"icm": _obs()})[0]
     b = _report(db, {"icm": _obs()})[0]
