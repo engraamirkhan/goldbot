@@ -190,6 +190,7 @@ from goldbot.ops.checks.host import PROC_STAT, StealSampler, check_cpu_steal, ch
 from goldbot.ops.checks.learning import check_learning_liveness, check_model_influence  # S5 (registers them)
 from goldbot.ops.checks.long_history import check_long_history  # BACKLOG 251 (registers it)
 from goldbot.ops.checks.loop import check_feedback_loop
+from goldbot.ops.checks.mt5_terminal import check_mt5_terminal  # incident 2026-12-06 (registers it)
 from goldbot.ops.checks.operations import (
     check_accounts,
     check_agent_spend,
@@ -422,6 +423,7 @@ __all__ = [
     "check_rl_chain",
     "check_checkout_drift",
     "check_checkout_drift_mt5",
+    "check_mt5_terminal",
     "check_family_claims",
     "check_rl_gap",
     "check_vantage_cohort_end_due",

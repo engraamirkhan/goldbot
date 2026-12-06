@@ -262,6 +262,8 @@ install -m 755 -o root -g root "$OPS/goldbot-bridge-probe.sh" /usr/local/sbin/go
 install -d -m 755 -o root -g root /usr/local/libexec/goldbot
 install -m 755 -o root -g root "$OPS/mt5/mt5-experts-enable.sh" /usr/local/libexec/goldbot/mt5-experts-enable.sh
 install -m 755 -o root -g root "$OPS/mt5/mt5-ini.sh" /usr/local/libexec/goldbot/mt5-ini.sh
+# run as mt5 by the terminal unit after each stop: finishes a LiveUpdate the unit's stop killed (incident 2026-12-06)
+install -m 755 -o root -g root "$OPS/mt5/mt5-liveupdate.sh" /usr/local/libexec/goldbot/mt5-liveupdate.sh
 # needrestart (run by unattended-upgrades) never restarts a goldbot unit (incident 2026-10-22; library updates land at the attended restart or reboot)
 install -d -m 755 -o root -g root /etc/needrestart/conf.d
 install -m 644 -o root -g root "$OPS/needrestart/goldbot.conf" /etc/needrestart/conf.d/goldbot.conf

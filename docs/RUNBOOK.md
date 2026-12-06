@@ -2714,6 +2714,76 @@ blocked, stops and targets stay with the broker, and nothing is lost by waiting:
   registered demo account (0.3). Calls flow again on their own once it is back. Never change `config/accounts.yaml`
   to match the terminal.
 
+### MT5 LiveUpdate loop (`mt5_terminal:<account>`)
+
+Incident 2026-12-06 (docs/incidents/2026-12-06-mt5-liveupdate-loop.md). The broker pushes a new MT5 build. The
+terminal starts its updater and exits 0, which is how MT5 updates itself. If the updater dies with it, the terminal
+comes back on the old build and does the same again, forever. Entries are blocked and stops stay at the broker, but
+goldbot manages no exit on that account until the loop ends.
+
+**Symptoms.**
+- On the brain: `bridge:<account>` is unreachable. `mt5_terminal:<account>` FAILs with "MT5 LiveUpdate loop" or "MT5
+  terminal restart loop". It refreshes every 10 min and needs the drift key (RUNBOOK "Checkout drift").
+- On the box: `systemctl show -p NRestarts goldbot-mt5-terminal@<account>` keeps rising.
+- In the terminal's log, read as mt5 (the log is UTF-16LE):
+  `sudo -u mt5 sh -c 'iconv -f UTF-16LE -t UTF-8 ~/.wine/drive_c/MT5/ICMarkets/logs/$(date +%Y%m%d).log' | tail -20`.
+  A second install (vantage-247 and others) has its own directory under `MT5/`. Each line is code, level, time,
+  source and message, separated by tabs. In the loop, a `Terminal` line `MetaTrader 5 x64 build NNNN started` is
+  followed by a line whose source is `LiveUpdate` and whose message is
+  `start "C:\users\mt5\AppData\Roaming\MetaQuotes\Terminal\<hash>\liveupdate\terminal64.exe" /update /path:"C:\MT5\ICMarkets" /portable`.
+  The terminal then exits with code 0, and the pair repeats with the same build number. When the update lands, the
+  log shows `3 files updated` and then the start line with the new build.
+
+**What heals it by itself** (a box installed at or after this change; mt5_bootstrap, mt5-box-upgrade install or
+mt5-second-terminal):
+- The terminal unit's stop runs `/usr/local/libexec/goldbot/mt5-liveupdate.sh stop-post`. It runs as mt5, only after
+  an exit 0, and only when the log ends in a LiveUpdate line for that install. It runs the logged updater again inside
+  the stop and waits up to 75 s.
+- Then `journalctl -u goldbot-mt5-terminal@<account>` shows either `mt5-liveupdate: terminal64.exe of ICMarkets
+  replaced after N s` or `... NOT replaced ...`.
+- The next start loads the new build, and the bridge re-attaches on its own.
+
+**Rollout on a box with a second install (Vantage).** The shared terminal template calls the hook without an install
+directory, which means ICMarkets. The drop-ins mt5-instance.sh wrote before this change have no ExecStopPost line of
+their own, so the hook would also run in the second install's unit. On such a box the hook therefore refuses, with
+the journal line `mt5-liveupdate: more than one MT5 install on this box and no install dir given`. After the attended
+install, re-run mt5-instance.sh for both accounts. Run it as root from root's own clone at the installed sha, once
+per extra install: `sudo bash mt5-instance.sh <account> <install dir> <bridge port> --beside <sibling account> ICMarkets`.
+Each run rewrites the drop-ins of both accounts. Then run `sudo systemctl daemon-reload`. Each drop-in then passes its own directory (`stop-post Vantage247`, `stop-post
+ICMarkets`). Check: `systemctl cat goldbot-mt5-terminal@<account> | grep ExecStopPost` shows the account's own
+directory. The new lines apply at each terminal's next restart.
+
+**Manual recovery** (the hook said NOT replaced, or the box predates it). On the box, in this order:
+1. Stop the watchdog timer and the terminal; the bridge stops with the terminal:
+   `sudo systemctl stop goldbot-bridge-watchdog@<account>.timer goldbot-mt5-terminal@<account>`
+2. Check that no terminal is left: `pgrep -u mt5 -af terminal64` must print nothing. If it does:
+   `sudo pkill -u mt5 -f '[t]erminal64[.]exe'`
+3. Run the update.
+   - With the hook installed: `sudo -u mt5 -H env DISPLAY=:99 WINEDEBUG=-all /usr/local/libexec/goldbot/mt5-liveupdate.sh apply ICMarkets`
+     (the install directory: `ICMarkets` or the second install's own). It prints `replaced` or `NOT replaced`.
+   - Without it: copy the updater path from the LiveUpdate line in the log. Run it as mt5 in its own transient unit,
+     so it is outside the terminal's cgroup:
+     `sudo systemd-run --unit=mt5-liveupdate --uid=mt5 --setenv=HOME=/home/mt5 --setenv=DISPLAY=:99 --setenv=WINEDEBUG=-all /usr/bin/wine '<updater path>' /update '/path:C:\MT5\ICMarkets' /portable`
+     On 2026-12-06 the exe was replaced in about 3 s. Then run `sudo systemctl stop mt5-liveupdate` and
+     `sudo pkill -u mt5 -f '[t]erminal64[.]exe'`, in case the updater launched a terminal of its own.
+4. Check the exe changed **as mt5**: `sudo -u mt5 stat -c '%s %y' /home/mt5/.wine/drive_c/MT5/ICMarkets/terminal64.exe`.
+   Pitfall (2026-12-06): a plain `stat` runs as your login user. That user cannot enter mt5's 0700 home, so the stat
+   fails and the exe looks "unchanged". Read anything under /home/mt5 with `sudo -u mt5`.
+5. Start everything again: `sudo systemctl start goldbot-mt5-terminal@<account> goldbot-bridge@<account> goldbot-bridge-watchdog@<account>.timer`.
+   Name the bridge explicitly. `Requires=` stopped it with the terminal, but starting the terminal does not start it.
+   A box with this change's watchdog starts such a bridge within about 2 min and logs
+   `goldbot-bridge-watchdog: ... starting goldbot-bridge@<account>.service`. An older box does not.
+6. Verify: the log says `... files updated` and `build NNNN started` with the new number; `curl -s 127.0.0.1:8765/health`
+   shows `"terminal": "ok"`; on the brain, `bridge:<account>` and `mt5_terminal:<account>` are ok.
+
+**Keeping a bridge stopped on purpose.** The watchdog starts an enabled bridge that went down with its terminal's
+stop. It leaves alone a bridge stopped while its terminal kept running. To keep a bridge down across a terminal
+restart, stop the watchdog timer too, or `sudo systemctl disable goldbot-bridge@<account>`.
+
+**Rehearsal.** On the next attended box upgrade (0.5), market closed: after the install, read
+`journalctl -u goldbot-mt5-terminal@<account> | grep mt5-liveupdate` after the next broker build push, or replay the
+hook with `apply` on a copy as in step 3. Record the result in the deploy note.
+
 ### Cold-restart test of the saved login (MT5 box)
 
 This tests that the terminal comes back logged in after a full reboot, with no help from you. Plan:

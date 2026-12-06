@@ -35,7 +35,8 @@ ROLE_FILE=/etc/goldbot/role
 DEPLOY=/usr/local/sbin/goldbot-deploy
 UNIT_DIR=/etc/systemd/system
 SBIN=/usr/local/sbin
-# mt5-experts-enable.sh + mt5-ini.sh, run as mt5 by the terminal unit before each start
+# mt5-experts-enable.sh + mt5-ini.sh, run as mt5 by the terminal unit before each start; mt5-liveupdate.sh after each
+# stop (incident 2026-12-06)
 LIBEXEC=/usr/local/libexec/goldbot
 # needrestart's drop-in directory: goldbot units are never restarted by it (incident 2026-10-22)
 NEEDRESTART_DIR=/etc/needrestart/conf.d
@@ -148,6 +149,7 @@ phase_install() {
   done
   if [ ! -f "$ops/goldbot-bridge-watchdog.sh" ] || [ ! -f "$ops/goldbot-bridge-probe.sh" ] \
      || [ ! -f "$ops/mt5/mt5-experts-enable.sh" ] || [ ! -f "$ops/mt5/mt5-ini.sh" ] \
+     || [ ! -f "$ops/mt5/mt5-liveupdate.sh" ] \
      || [ ! -f "$ops/needrestart/goldbot.conf" ]; then
     row FAIL "watchdog scripts" "absent at sha"; return 0
   fi
@@ -157,6 +159,7 @@ phase_install() {
   install -d -m 755 -o root -g root "$LIBEXEC"
   install -m 755 -o root -g root "$ops/mt5/mt5-experts-enable.sh" "$LIBEXEC/mt5-experts-enable.sh"
   install -m 755 -o root -g root "$ops/mt5/mt5-ini.sh" "$LIBEXEC/mt5-ini.sh"
+  install -m 755 -o root -g root "$ops/mt5/mt5-liveupdate.sh" "$LIBEXEC/mt5-liveupdate.sh"
   install -d -m 755 -o root -g root "$NEEDRESTART_DIR"
   install -m 644 -o root -g root "$ops/needrestart/goldbot.conf" "$NEEDRESTART_DIR/goldbot.conf"
   systemctl daemon-reload

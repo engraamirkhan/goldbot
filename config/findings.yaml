@@ -696,3 +696,16 @@ findings:
     source: health backup_prune WARN 2026-12-01; nothing-on-laptop rule (2026-11-23) conflicts with RUNBOOK 0.6;
       storage growth reaches the warn level about mid-February; closes when health backup_prune is OK
     check: {fn: manual, params: {}}
+
+  - id: MT5-LIVEUPDATE-LOOP
+    title: A broker MT5 build push looped both ICM terminals for 404 min; the fix must be installed on every MT5 box
+    owner: sre
+    severity: high
+    due: 2026-12-11
+    source: incident 2026-12-06 (docs/incidents/2026-12-06-mt5-liveupdate-loop.md); the unit's ExecStopPost hook
+      mt5-liveupdate.sh, the bridge watchdog's start of a bridge left stopped and the drift report's terms key reach a
+      box only by an attended install (RUNBOOK 0.5); on a box with a second install (Vantage) also re-run
+      mt5-instance.sh for both accounts so each drop-in passes its own install dir to the hook (until then the hook
+      refuses there); closes when every MT5 box runs them and the brain shows an mt5_terminal line per terminal,
+      recorded in the deploy note
+    check: {fn: manual, params: {}}

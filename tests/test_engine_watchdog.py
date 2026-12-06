@@ -348,12 +348,15 @@ def _bridge_watchdog(tmp_path: Path, *, active: bool = True, up_s: int = 3600, c
                      env: dict[str, str] | None = None, bodies: list[bytes | None] | None = None,
                      bridge_state: str | None = None, term_active: bool = True, term_up_s: int = 3600,
                      term_restarted_meanwhile: bool = False, nrestarts: int = 0, baseline: int | None = 0,
-                     state_link: bool = False, refused: bool = False) -> tuple[int, str, str]:
+                     state_link: bool = False, refused: bool = False, bridge_down_s: int | None = 60,
+                     bridge_enabled: bool = True, bridge_down_bad: bool = False) -> tuple[int, str, str]:
     """The root script (and its unprivileged probe) with fake systemctl / curl / date / setpriv first on PATH; only
     the test copies' PATH line and the probe's install path are changed. `bodies`: what GET /health returns on each
     probe in turn (None: no answer); default: `curl_ok` -> the legacy {"ok": true} body, else no answer. `baseline`:
     the NRestarts the watchdog last saw on a settled bridge (None: no file yet); `state_link`: its state directory is a
-    symlink (refused). `refused`: the bridge's login refusal mark stands (state/mt5-login/icm-demo.refused)."""
+    symlink (refused). `refused`: the bridge's login refusal mark stands (state/mt5-login/icm-demo.refused).
+    `bridge_down_s`: seconds since the bridge unit went inactive (None: it never ran since boot); `bridge_enabled`:
+    what `systemctl is-enabled` says for it."""
     fake = tmp_path / "bin"
     fake.mkdir()
     login_dir = tmp_path / "mt5-login"
@@ -383,11 +386,13 @@ def _bridge_watchdog(tmp_path: Path, *, active: bool = True, up_s: int = 3600, c
     scripts = {
         "systemctl": f"""#!/bin/sh
 echo "systemctl $*" >> {log}
+if [ "$1" = is-enabled ]; then echo {"enabled" if bridge_enabled else "disabled"}; exit {0 if bridge_enabled else 1}; fi
 [ "$1" = show ] || exit 0
 case "$5" in goldbot-bridge@*) u=B ;; goldbot-mt5-terminal@*) u=T ;; *) echo "unexpected unit $5" >&2; exit 1 ;; esac
 case "$3" in
   ActiveState) if [ $u = B ]; then echo {states["B"]}; else echo {states["T"]}; fi ;;
   NRestarts) echo {nrestarts} ;;
+  InactiveEnterTimestamp) [ $u = B ] && echo "{"bad stamp" if bridge_down_bad else "" if bridge_down_s is None else "BI stamp"}" ;;
   ActiveEnterTimestamp) n=$(cat {tmp_path}/${{u}}_n); echo $((n + 1)) > {tmp_path}/${{u}}_n
      if [ "$n" = 0 ]; then echo "${{u}}0 stamp"
      elif [ $u = B ]; then echo "{later["B"]} stamp"; else echo "{later["T"]} stamp"; fi ;;
@@ -402,7 +407,8 @@ cat {tmp_path}/body_$n
 """,
         "date": f"""#!/bin/sh
 if [ "$1" = -d ]; then
-  case "$2" in "B0 stamp") echo {now - up_s} ;; "T0 stamp") echo {now - term_up_s} ;; *) echo {now - 1} ;; esac
+  case "$2" in "B0 stamp") echo {now - up_s} ;; "T0 stamp") echo {now - term_up_s} ;;
+    "BI stamp") echo {now - (bridge_down_s or 0)} ;; "bad stamp") exit 1 ;; *) echo {now - 1} ;; esac
 else echo {now}; fi
 """,
         "setpriv": f"""#!/bin/sh
@@ -458,6 +464,43 @@ def test_bridge_watchdog_restarts_a_bridge_that_never_answers(tmp_path):
 def test_bridge_watchdog_does_not_restart_when_it_should_not(tmp_path, kw):
     rc, _, calls = _bridge_watchdog(tmp_path, curl_ok=False, **kw)
     assert rc == 0 and "restart" not in calls, calls
+
+
+# ---- incident 2026-12-06: stopping the terminal unit stopped its bridge (Requires=); started again, the terminal ran
+# but the bridge stayed inactive and the watchdog left it so: bridges had to be started by hand
+def _started(calls: str) -> list[str]:
+    return [ln.split()[-1] for ln in calls.splitlines() if ln.startswith("systemctl start ")]
+
+
+@pytest.mark.skipif(not BASH, reason="needs bash")
+@pytest.mark.parametrize("state", ["inactive", "failed"])
+def test_bridge_watchdog_starts_a_bridge_left_stopped_by_its_terminals_stop(tmp_path, state):
+    rc, out, calls = _bridge_watchdog(tmp_path, bridge_state=state, bridge_down_s=4000, term_up_s=3600)
+    assert rc == 0 and _started(calls) == ["goldbot-bridge@icm-demo.service"] and _restarted(calls) == [], calls
+    assert "starting goldbot-bridge@icm-demo.service" in out and "curl " not in calls
+
+
+@pytest.mark.skipif(not BASH, reason="needs bash")
+def test_bridge_watchdog_starts_an_enabled_bridge_that_never_ran_beside_a_running_terminal(tmp_path):
+    rc, out, calls = _bridge_watchdog(tmp_path, active=False, bridge_down_s=None)
+    assert rc == 0 and _started(calls) == ["goldbot-bridge@icm-demo.service"], calls
+
+
+@pytest.mark.skipif(not BASH, reason="needs bash")
+@pytest.mark.parametrize("kw", [dict(bridge_down_s=60, term_up_s=3600), dict(bridge_down_s=4000, bridge_enabled=False),
+                                dict(bridge_down_s=4000, term_active=False)],
+                         ids=["stopped_by_hand_while_the_terminal_ran", "bridge_disabled", "terminal_not_active"])
+def test_bridge_watchdog_leaves_a_bridge_stopped_on_purpose_alone(tmp_path, kw):
+    """A bridge stopped by hand while its terminal kept running (the owner's stop) stays stopped, as before."""
+    rc, _, calls = _bridge_watchdog(tmp_path, active=False, **kw)
+    assert rc == 0 and _started(calls) == [] and _restarted(calls) == [], calls
+
+
+@pytest.mark.skipif(not BASH, reason="needs bash")
+def test_bridge_watchdog_never_starts_on_an_unreadable_stop_time(tmp_path):
+    """Code review LOW-4: a stop time that does not parse is not "never ran": nothing is started."""
+    rc, _, calls = _bridge_watchdog(tmp_path, active=False, bridge_down_bad=True)
+    assert rc == 0 and _started(calls) == [], calls
 
 
 @pytest.mark.skipif(not BASH, reason="needs bash")
