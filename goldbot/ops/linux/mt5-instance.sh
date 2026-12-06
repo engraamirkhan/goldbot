@@ -4,7 +4,8 @@
 # ADR 0062: a second MT5 terminal + bridge on one box (vantage-247 beside vantage-demo on the Vantage box). Run as root
 # by mt5_bootstrap.sh --instance, from root's own clone. It never edits the shared unit templates (every other box keeps
 # them byte for byte): it writes systemd drop-ins, root-owned 0644, under /etc/systemd/system/<unit>.d/:
-#   * <account>: the terminal at C:\MT5\<dir> (ExecStart), its one-terminal guard and its AutoTrading edit scoped to
+#   * <account>: the terminal at C:\MT5\<dir> (ExecStart), its one-terminal guard, its LiveUpdate hook (incident
+#     2026-12-06) and its AutoTrading edit scoped to
 #     that install, the bridge's terminal wait scoped to it, and the watchdog probing the bridge on <port>;
 #   * <sibling>: its terminal guard, AutoTrading edit and bridge wait narrowed to its own install <sibling dir>, so a
 #     restart of either terminal is never refused because the other one runs (nothing else of the sibling changes).
@@ -48,7 +49,9 @@ terminal() {  # terminal <account> <dir>
 $(guard "$2")
 ExecStartPre=-$LIBEXEC/mt5-experts-enable.sh $2
 ExecStart=
-ExecStart=/usr/bin/wine $WINE_MT5/$2/terminal64.exe /profile:goldbot"
+ExecStart=/usr/bin/wine $WINE_MT5/$2/terminal64.exe /profile:goldbot
+ExecStopPost=
+ExecStopPost=-$LIBEXEC/mt5-liveupdate.sh stop-post $2"
 }
 
 bridge() {  # bridge <account> <dir>: attach only to this install's terminal (never let initialize launch one)

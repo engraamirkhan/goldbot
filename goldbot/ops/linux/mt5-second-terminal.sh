@@ -27,6 +27,7 @@ avail=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
 bash "$HERE/mt5-instance.sh" "$acct" "$dir" "$port" --beside "$sib" ICMarkets
 install -m 755 -o root -g root "$HERE/mt5/mt5-experts-enable.sh" /usr/local/libexec/goldbot/mt5-experts-enable.sh
 install -m 755 -o root -g root "$HERE/mt5/mt5-ini.sh" /usr/local/libexec/goldbot/mt5-ini.sh
+install -m 755 -o root -g root "$HERE/mt5/mt5-liveupdate.sh" /usr/local/libexec/goldbot/mt5-liveupdate.sh
 # The install dir travels as "$1" (SRE review of 43ad25ee, HIGH): expanded into this shell's own argv, the pkill
 # pattern below matched the shell itself and killed the install half-way
 # shellcheck disable=SC2016  # the script is single-quoted on purpose: $1 and ~ expand in the mt5 shell

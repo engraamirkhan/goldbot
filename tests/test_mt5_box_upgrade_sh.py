@@ -22,7 +22,7 @@ UNITS = [
 ]
 SCRIPTS = {"goldbot-bridge-watchdog.sh": "goldbot-bridge-watchdog", "goldbot-bridge-probe.sh": "goldbot-bridge-probe"}
 # run as mt5 by the terminal unit before each start (AutoTrading on; incident 2026-10-20), root-owned in LIBEXEC
-LIBEXEC_SCRIPTS = ("mt5/mt5-experts-enable.sh", "mt5/mt5-ini.sh")
+LIBEXEC_SCRIPTS = ("mt5/mt5-experts-enable.sh", "mt5/mt5-ini.sh", "mt5/mt5-liveupdate.sh")
 # needrestart never restarts goldbot units (incident 2026-10-22), installed in NEEDRESTART_DIR
 NEEDRESTART_CONF = "needrestart/goldbot.conf"
 SECRET = "SECRETLOGIN-12345"

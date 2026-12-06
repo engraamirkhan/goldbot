@@ -24,6 +24,14 @@ ExecStartPre=-/usr/local/libexec/goldbot/mt5-experts-enable.sh
 # saved login in its own Config/; nothing about the account is in this file.
 # /profile:goldbot: open on the one XAUUSD M15 chart (goldbot/ops/linux/mt5/, docs/deploy/mt5-default-gold-chart.md).
 ExecStart=/usr/bin/wine /home/mt5/.wine/drive_c/MT5/ICMarkets/terminal64.exe /profile:goldbot
+# Incident 2026-12-06: a broker build push made the terminal start its LiveUpdate updater and exit 0; emptying this
+# cgroup killed the updater, so the update never landed and the terminal restarted 42 times. After the terminal exits
+# 0 with a LiveUpdate pending in its log, this runs the updater again inside the stop, as mt5 (no '+'), and waits for
+# it (at most 75 s, under TimeoutStopSec) before Restart= starts the new build. '-': a failed hook never fails the unit.
+# Root-owned copy installed with mt5-experts-enable.sh (RUNBOOK 'MT5 LiveUpdate loop'). A second install's drop-in
+# (mt5-instance.sh) passes its own dir.
+ExecStopPost=-/usr/local/libexec/goldbot/mt5-liveupdate.sh stop-post
+TimeoutStopSec=90s
 Restart=always
 RestartSec=15
 # Hardening staged, NOT on until the cold-restart test (RUNBOOK) shows the terminal still starts, logs in and is
