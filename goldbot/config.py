@@ -346,6 +346,10 @@ class SchedulerSettings(_Section):
     # owner directive 2026-11-18, build 2 (goldbot/research/arm_lifecycle.py): the kill-only read and decision per demo
     # arm after the 06:15 daily review (whose replay-parity step it reads); a late run still decides
     arm_lifecycle: ScheduleSettings = ScheduleSettings(kind="daily", at="06:25", max_late_hours=12)
+    # autonomous cycle 2026-12-05 (goldbot/research/twin_report.py): the report-only arm-vs-random-twin table per demo
+    # learning cohort arm, after arm_lifecycle (06:25) and monthly_review (06:30); first sight runs it once
+    twin_report: ScheduleSettings = ScheduleSettings(kind="daily", at="06:40", max_late_hours=12,
+                                                     run_if_never_run=True)
     # R142: the monthly review (goldbot/ops/monthly_review.py), daily after the 06:15 daily review: the 1st builds the
     # calendar month (UTC) before it, after its last day's 23:25 broker_ledger snapshot; a later tick builds it when the
     # 1st was missed (within monthly_review.catch_up_days) or failed, and retries every post that has not gone out. A
@@ -795,6 +799,13 @@ class ArmLifecycleSettings(_Section):
     enabled: bool = True
 
 
+class TwinReportSettings(_Section):
+    """Autonomous cycle 2026-12-05 (goldbot/research/twin_report.py): the nightly arm-vs-random-twin table per demo
+    learning cohort arm, "REPORT ONLY, K 0: it never decides, retires, freezes or sizes anything". The bootstrap draws
+    and seed are module constants; this only switches the job (off: nothing read, nothing written)."""
+    enabled: bool = True
+
+
 RHO_DAY_PRIOR = 0.25
 RHO_SCHEMA = "rho_day_measurement/v"
 RHO_LEARN_END = "2018-01-01"
@@ -1177,6 +1188,7 @@ class ResearchSettings(_Section):
     position: PositionSettings = Field(default_factory=PositionSettings)
     power_first: PowerFirstSettings = Field(default_factory=PowerFirstSettings)
     arm_lifecycle: ArmLifecycleSettings = Field(default_factory=ArmLifecycleSettings)
+    twin_report: TwinReportSettings = Field(default_factory=TwinReportSettings)
 
     @field_validator("reserved_trials_quarter")
     @classmethod
