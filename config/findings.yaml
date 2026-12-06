@@ -143,6 +143,30 @@ findings:
     source: cfo 2026-12-05 hosting books s.6 (narrower part of P9-HOSTING-BOOKS; credit draw-down needs the owner's console read; grace-period usage settles on the first invoice after an upgrade)
     check: {fn: manual, params: {}}
 
+  - id: FIN-NOV-RECONCILE
+    title: November monthly check reconciles icm-demo and vantage-demo (-27.03 GBP net unexplained) and the November ledger is committed
+    owner: finance-auditor
+    severity: medium
+    due: 2026-12-10
+    source: scorecard 2026-12-06 (brain monthly check marks two demo accounts not reconciled)
+    check: {fn: manual, params: {}}
+
+  - id: ADR0031-PROBE-FLIP-GATE
+    title: No account leaves probe_only until ADR 0031 Run 2 (ATR15 live, --data-root) is recorded; night one opens min-lot exploration
+    owner: trading-safety-reviewer
+    severity: medium
+    due: 2026-12-19
+    source: trading-safety review of carrier/cycle-1206 finding 1 (ATR15 mid fix makes the A1 min-lot cap reachable)
+    check: {fn: manual, params: {}}
+
+  - id: LOPS-WEEKEND-PLAN
+    title: Daily learning-ops review uses a zero plan on market-closed days (12-05 review called a closed Saturday an opportunity day, 0 of 364)
+    owner: performance-analyst
+    severity: low
+    due: 2026-12-19
+    source: scorecard 2026-12-06
+    check: {fn: manual, params: {}}
+
   - id: P10-OCT-REVIEW
     title: October monthly review rebuilt with the #394 fix and its flags closed
     owner: finance-auditor
