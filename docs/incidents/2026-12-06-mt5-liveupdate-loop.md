@@ -21,17 +21,21 @@ Vantage box, on a different build, was unaffected.
   (time barrier, Friday cut, kill switch) until someone acted. It would have been an S1.
 
 ## Timeline (UTC)
-| Time (about) | Event |
+| Time | Event |
 | --- | --- |
 | 00:53 | The broker pushes build 6380. The terminal log shows a line with source `LiveUpdate` and message `start "C:\users\mt5\AppData\Roaming\MetaQuotes\Terminal\<hash>\liveupdate\terminal64.exe" /update /path:"C:\MT5\ICMarkets" /portable`, then `Terminal exit with code 0`. systemd kills the rest of the cgroup, including the updater. |
 | 00:53 onwards | Restart=always restarts the terminal on the old build. It starts the updater again and exits again: 42 times. Each bridge waits for a terminal it can attach to and cannot serve. |
-| +5 min | The brain's `bridge:icm-demo` and `bridge:icm-probe` go to FAIL ("unreachable"). Nothing names the terminal or the update. |
-| ~07:30 | Diagnosed on the boxes from the terminal journal and the terminal's own log (UTF-16LE, `logs/YYYYMMDD.log`). |
-| ~07:37 | Mitigated per box: stop the terminal unit; run the logged updater command as mt5 in its own transient unit (`systemd-run --uid=mt5 ...`). terminal64.exe is replaced within about 3 s. On the next start the log says "3 files updated ... build 6380 started". |
-| ~07:37 | The bridges stay down. `goldbot-bridge@` has `Requires=goldbot-mt5-terminal@`, so stopping the terminal unit had stopped the bridge too. The bridge watchdog leaves an inactive bridge alone, so both bridges were started by hand. Service restored. |
+| 00:59:03 | First Telegram page (alert log `health_alerts`): `bridge:`, `engine:` and `tick_errors:` for icm-demo and icm-probe go to FAIL ("unreachable"), 6 min after the loop began. Nothing names the terminal or the update. Nobody acted on the page overnight, and nothing recovers this state by itself. |
+| 01:02:06 | Second page: `entry_status:` BLOCKED on both accounts. |
+| 07:13-07:20 | A diagnostics run (health) shows both ICM bridges unreachable for 379 min. Diagnosed on the boxes from the terminal journal and the terminal's own log (UTF-16LE, `logs/YYYYMMDD.log`). |
+| 07:16 (icm2), 07:28 (probe2) | Mitigated per box: stop the terminal unit; run the logged updater command as mt5 in its own transient unit (`systemd-run --uid=mt5 ...`). terminal64.exe is replaced within about 3 s. On the next start the log says "3 files updated ... build 6380 started". |
+| 07:38 (icm-demo), 07:40 (icm-probe) | The bridges stay down. `goldbot-bridge@` has `Requires=goldbot-mt5-terminal@`, so stopping the terminal unit had stopped the bridge too. The bridge watchdog leaves an inactive bridge alone, so both bridges were started by hand. Service restored. |
+| 07:44-07:48 | Recovery messages on Telegram; at 07:44 health shows only the unrelated `feedback_loop` FAIL. |
+| 13:50 | Fix (PR #611) deployed to all hosts and its box files installed on all three MT5 boxes; `mt5_terminal:` OK for every running terminal at 13:54. |
 
-The exact time of the first page and of the diagnosis are in the brain's alert log and the session notes. The table
-gives the 404 min outage measured on the boxes.
+Times come from the brain's alert log (`health_alerts` in aux.db), the boxes' journals and the terminal logs. Time to
+detect: 6 min (page at 00:59). Time to act: about 6 h 20 min, because the page reached no one overnight. Time to
+recover after acting: about 25 min. Outage: 404 min (icm-demo) and 406 min (icm-probe).
 
 ## Root cause
 - **The terminal's self-update outlives the terminal, and the unit did not allow for that.** MT5 updates itself by
