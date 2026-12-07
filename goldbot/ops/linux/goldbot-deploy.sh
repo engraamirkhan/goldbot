@@ -1065,7 +1065,11 @@ switch_to() {  # $1 from, $2 to; returns non-zero on any failure (the caller rol
     t0=$(date +%s)
     restart_one "$s"
     if [ "$gate" = 1 ] && ! first_pass "$s" "$t0"; then
-      PASS_FAIL="$(short "$s"): no completed pass within $ENGINE_PASS_S s of its restart (the engines after it were not started on this version)"
+      if systemctl is-active --quiet "$s"; then
+        PASS_FAIL="$(short "$s"): no completed pass within $ENGINE_PASS_S s of its restart (the engines after it were not started on this version)"
+      else
+        PASS_FAIL="$(short "$s") did not stay up after its restart (the engines after it were not started on this version)"
+      fi
       echo "$PASS_FAIL"
       return 1                                        # the caller rolls back and restarts every unit that ran before
     fi

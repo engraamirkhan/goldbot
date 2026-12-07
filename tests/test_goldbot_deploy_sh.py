@@ -57,6 +57,9 @@ export PATH=$TEST_PATH
 [ -z "${TEST_POLL_S:-}" ] || POLL_S=$TEST_POLL_S   # fewer fake-clock polls: each one spawns python stubs
 [ -z "${TEST_START_CHECK_S:-}" ] || START_CHECK_S=$TEST_START_CHECK_S   # real seconds: `timeout` runs on the wall clock
 [ -z "${TEST_KILL_AFTER_S:-}" ] || KILL_AFTER_S=$TEST_KILL_AFTER_S
+# the brain's London/New York hold (red-team 2026-12-07 F4) only where a test asks for it: every other test starts its
+# fake clock at the wall-clock time, which must never decide whether a brain deploy runs
+[ "${TEST_ENGINE_HOLD:-}" = real ] || ENGINE_HOLD=""
 CHECK_TMP=$T/tmp                                   # the checks' temporary copies, per test (never the shared /tmp)
 PROBE=$T/bin/goldbot-bridge-probe                  # MT5 box: the bridge's /health token (present only when a test writes it)
 setpriv() {                                         # no uid switch, and the test's env kept, in a test
@@ -376,6 +379,7 @@ def aux_state(path: Path) -> tuple[int, int, int]:
 class Box:
     def __init__(self, tmp: Path, running: str, aux: int | None = 5) -> None:
         self.t = tmp
+        self.engine_hold = False          # True: the brain's London/New York hold applies (it follows the fake clock)
         origin = tmp / "origin"
         origin.mkdir(parents=True)
         _git(origin, "init", "-q", "-b", "main")
@@ -426,7 +430,7 @@ class Box:
         # spawning python stubs: ~85 s of real CPU per test, past the 120 s timeout under load. Same fake-clock semantics.
         return {"T": str(self.t), "TEST_POLL_S": "10", "SCRIPT": str(SCRIPT), "PYTHON": sys.executable,
                 "PATH": f"{self.t / 'bin'}:{Path(sys.executable).parent}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
-                "HOME": str(self.t), **(extra or {})}
+                "HOME": str(self.t), **({"TEST_ENGINE_HOLD": "real"} if self.engine_hold else {}), **(extra or {})}
 
     def run(self, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         assert BASH is not None
@@ -2140,6 +2144,7 @@ def _three_engine_box(tmp_path: Path, at: int = SATURDAY_NOON, running: str = "c
     (tmp_path / "clock").write_text(str(at))
     st = {"units": {n: {"enabled": e, "active": e} for n, e in THREE_ENGINES.items()}, **extra}
     (tmp_path / "units.json").write_text(json.dumps(st))
+    box.engine_hold = True
     return box
 
 
@@ -2166,6 +2171,15 @@ def test_a_brain_deploy_in_a_guarded_window_goes_ahead_with_a_live_fault_reason_
     rec = box.records()[-1]                                     # the line parsed as JSON: the reason is filtered
     assert rec["result"] == "deployed" and box.head() == box.c2
     assert "live fault: exit fix x 2Jrm" in rec["detail"], rec
+
+
+def test_the_hold_follows_the_clock_not_the_wall_time_in_every_other_test(tmp_path):
+    """Without TEST_ENGINE_HOLD the harness clears ENGINE_HOLD: Box starts its fake clock at the wall-clock time, so a
+    test run at 12:30-15:30 UTC on a weekday would otherwise be refused (found 2026-12-07 12:30 UTC)."""
+    box = Box(tmp_path, running="c1", aux=4)
+    (tmp_path / "clock").write_text(str(WEDNESDAY_0830))
+    p = box.run(box.c2)
+    assert p.returncode == 0 and box.records()[-1]["result"] == "deployed", p.stdout + p.stderr
 
 
 @pytest.mark.parametrize("at", [WEDNESDAY_1100, SATURDAY_NOON, WEDNESDAY_NOON + 6 * 3600])
