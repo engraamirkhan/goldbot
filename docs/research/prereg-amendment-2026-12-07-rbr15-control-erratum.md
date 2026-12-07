@@ -1,7 +1,7 @@
 # Amendment (0 K): RBR15's named control, the vantage cohort ended, RBR15RL retired
 
 Signatures (filled in only from the reviewers' own outputs):
-- quant-reviewer: _pending_ (section 1: erratum, 0 K; section 2: no read is changed)
+- quant-reviewer: SIGNED section 1 on 2026-12-07 with conditions C1-C6 (signature text in section 1)
 - research-director: _pending_ (section 2: vantage cohort `until` under rule 7; the icm-probe RBR15 ruling stays
   with the 12-08 waiver read)
 - trading-safety-reviewer: _pending_ (sections 2 and 3 remove sends only; RiskGate, stops and exits are unchanged)
@@ -48,6 +48,52 @@ before 2027-01-10. Every sr-v2 run from 2026-12-13 to 2027-01-10, and the snapsh
 mapping, unchanged in flight from 12-13 on. The 11-29 and 12-06 runs read RBR15 without a control, and their records
 stay as written.
 
+**C1 (quant): the run's judged set at the 12-06 cutoff, with and without the fix (counts only).**
+Read-only on the brain: an `aux.db` copy, the job's `job_inputs`, the sr-v2 count spec and the job's count-only set,
+on main 5ef870bf.
+
+| | without the fix | with the fix |
+|---|---|---|
+| sr-v2 `judged_pairs` | [] | [] |
+| `holm_m` | 0 | 0 |
+| icm RBR15 n_oos / n_kept / n_days / n_control | 199 / 103 / 7 / 0 | 199 / 103 / 7 / 165 |
+| icm RBR15 eligible | no (n_oos 199 < 200) | no (n_oos 199 < 200) |
+| vantage RBR15 n_control | not read | not read |
+
+- **No pre-named pair met the floors at this cutoff**, with or without the fix, so the judged set and m are unchanged
+  for the 12-06 run.
+- **vantage RBR15.** The vantage read admitted no RBR15 row by this cutoff: its pairs were S1A, S1B, Z10D, Z3D, Z5P and
+  Z9D. So there is no vantage RBR15 n_control either way, and matched-stop never ran for it. From the run where vantage
+  RBR15 rows are admitted, it is read count-only (C3), and its named control RBRC15 (registered on vantage-demo) applies.
+- **Why matched-stop missed RBRC15 on icm.** Over all admitted rows, RBC15 ($3.98) and RBRC15 ($4.40) are within 10 % of
+  RBR15's $4.10. But `control_rows` matches on the control rows from the arm's OOS start (2026-11-25). There RBC15 has
+  no rows (it ended 2026-11-22), and RBRC15's median ($4.61) is outside 10 % of RBR15's ($4.00). So the fallback picked
+  nothing, and n_control was 0.
+- **K and Holm from 12-13.** Once icm RBR15 meets the floors (projected at the 12-13 run: n_oos 339, n_control 280), it
+  enters `judged_pairs`, books K + 1 for that run under "K = pairs judged", and the run's Holm m grows by one.
+  MAX_JUDGED is 10 and 0 pairs are eligible today, so no pair is displaced unless ten or more become eligible in one
+  run. The ranking is label-blind, by n_rows.
+
+**C2 (quant).** `scripts/research/g3_read.py` now calls `read_arms` with the job's own count-only set in both places:
+- the route-B reproduction;
+- the counts (`job_inputs["count_only"]` = `self_retrain.count_only_arms(ctx.accounts)`, per broker).
+
+The verdict therefore never re-derives a vantage pair as judged when the job counted it only. Test:
+`test_g3_route_b_reproduction_reads_vantage_pairs_count_only_like_the_job`.
+
+**C5 (quant).**
+- Every sr-v2 RBR15 result is reported with the RBRC15 twin-parity status (open question below).
+- No RBRC15 relabel before the G3 verdict without a further quant-signed erratum (not pre-data).
+- The twin report decides nothing until parity checks P1-P5 report.
+
+**Quant signature.** "quant-reviewer, 2026-12-07: SIGNED (section 1, 0 K erratum). The signed sr-v2 card
+(prereg-2026-11-24-self-retrain.md:56,59, committed before the quant signature and before any RBR15 row) names RBRC15 as
+RBR15's control; PR #435 wrote it as `replay:RBR15`, so named_controls reading that prefix is a code-to-card correction,
+not a choice. The erratum books 0 K; from the run where icm RBR15 first meets the floors sr-v2 books K for it under its
+signed 'K = pairs judged' rule and the run's Holm m grows by one. Conservative: a stronger control can only lower
+RBR15's edge vs control. RBR15's OOS rows are not pre-data (printed 2026-11-30, sr-v2-1 F1). Conditions C1, C2, C3, C5
+as recorded. The twin report decides nothing until parity checks P1-P5 are answered."
+
 ## 2. Vantage-demo's cohort ends; icm-probe's RBR15 and Z3D keep sending (run policy)
 
 Standing rule 2026-11-22: only arms with evidence place orders. The demo learning cohort is the exception, and it is
@@ -66,13 +112,27 @@ Own net R since the cohort start, day-clustered 90 % bootstrap (read 2026-12-07 
 | icm | RBR15 | -0.224 (n 282, 9 days) [-0.33, -0.10] | -0.18 (n 35) [-0.34, +0.56] | **left sending, for the research director on 12-08** |
 | icm | Z3D | -0.118 (n 251, 7 days) [-0.17, -0.06] | -0.07 (n 155) [-0.18, +0.02] | **left sending** |
 
-**Vantage-demo: `until` 2027-01-15 -> 2026-12-06.** Rule 7 lets the cohort end early: "tighten only; the research
-director sets `until`". Two reasons:
-- RBR15, its main sender, is clearly negative on both measures.
-- The cohort was set up for rl-v1 section 7b and R201's slip gate. rl-v1 is closed by dependency (K 0), so rule 8's
-  end ("ends with the vantage instance if rl-v1 section 7b fails") is already decided.
+**Vantage-demo: `until` 2027-01-15 -> 2026-12-06** (rule 7: "tighten only; the research director sets `until`").
 
-S1A and S1B stop with it. Their n is small, but both measures are negative.
+**The governing reason (quant C6) is rule 8.** The cohort was set up for rl-v1 section 7b and R201's slip gate. rl-v1 is
+closed by dependency (K 0), so rule 8's end ("ends with the vantage instance if rl-v1 section 7b fails") is decided.
+
+The net-R table above is a **loss-stopping observation only**. It is never evidence and is never cited in a card. S1A
+and S1B stop with the cohort.
+
+From the end, these stop accruing:
+- vantage measured slippage;
+- R201 slip-gate counts;
+- rl-v1 section 7b counts.
+
+Vantage cost priors freeze at their last measured values.
+
+**C3 (quant).** "For the life of sr-v2, the seven vantage pairs (rl_update.ARMS["vantage"]) stay counts-only and never
+judged, whatever the cohort's until and whether or not the cohort block exists. Their rows from 2026-12-02 were
+outcome-read in this amendment and are never pre-data evidence."
+
+`self_retrain.count_only_arms` now returns that frozen set whatever the accounts say. Test:
+`test_count_only_arms_holds_after_the_vantage_cohort_until_passes_or_is_removed`.
 
 The switch is per account and keeps the labels:
 - past `until`, every member is retired on vantage (`exploration_arm_cohort_expired`);

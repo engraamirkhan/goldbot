@@ -875,18 +875,14 @@ def count_only_arms(accounts: Collection[Any]) -> dict[str, frozenset[str]]:
     """Broker -> the arms sr-v2 reports with counts only and never judges (prereg-amendment-2026-12-01-vantage-learning-
     cohort.md section 5, quant C7, decided before any vantage row existed): "sr-v2 reports vantage pairs of the seven
     with counts only and never judges them while this cohort or rl-v1 C runs. They book no K and cannot become
-    ACTIVE." It runs while an enabled vantage account's cohort names one of `rl_update.ARMS["vantage"]`, or an enabled
-    account serves rl-v1 variant C. F4 is unchanged: a failed vantage read still puts its pre-named arms into Holm at
-    p = 1."""
+    ACTIVE." Frozen by quant C3 on prereg-amendment-2026-12-07-rbr15-control-erratum.md: "For the life of sr-v2, the
+    seven vantage pairs (rl_update.ARMS["vantage"]) stay counts-only and never judged, whatever the cohort's until and
+    whether or not the cohort block exists" (their rows from 2026-12-02 were outcome-read, never pre-data evidence), so
+    `accounts` no longer decides it (kept for the callers' signature). F4 is unchanged: a failed vantage read still
+    puts its pre-named arms into Holm at p = 1."""
     from goldbot.research.rl_update import ARMS
-    seven = frozenset(ARMS["vantage"])
-    for acc in accounts:
-        cohort = getattr(getattr(acc, "exploration", None), "cohort", None)
-        names = cohort is not None and acc.broker == "vantage" and bool(seven & set(cohort.arms))
-        serves_c = getattr(getattr(acc, "rl_policy", None), "variant", None) == "C"
-        if names or serves_c:
-            return {"vantage": seven}
-    return {}
+    del accounts
+    return {"vantage": frozenset(ARMS["vantage"])}
 
 
 def read_arms(rows: pd.DataFrame, *, named_controls: Mapping[str, str], rules: Mapping[str, Mapping[str, Any]],

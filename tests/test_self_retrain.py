@@ -1241,7 +1241,6 @@ def test_vantage_pairs_of_the_cohort_are_counted_never_judged(monkeypatch, tmp_p
     icm = _account("icm-probe", "icm")
     assert sr.count_only_arms([icm, vantage]) == {"vantage": seven}
     assert sr.count_only_arms([icm, serving_c]) == {"vantage": seven}
-    assert sr.count_only_arms([icm, _account("vantage-demo", "vantage")]) == {}
     # the read: counts only, flagged
     f = _frame(np.random.default_rng(5), arms=1, days=30, per_day=12, ctrl_per_day=12)
     f.loc[f["arm_id"] == "A0", "arm_id"] = "RBR15"
@@ -1348,3 +1347,20 @@ def test_every_named_control_agrees_with_the_strategy_catalogues_pairing():
     from goldbot.ops.jobs import named_controls
     cat = {k: v.control_arm for k, v in load_catalog().arms.items() if v.control_arm}
     assert {k: (v, cat[k]) for k, v in named_controls().items() if k in cat and cat[k] != v} == {}
+
+
+def test_count_only_arms_holds_after_the_vantage_cohort_until_passes_or_is_removed():
+    """Quant C3 on prereg-amendment-2026-12-07-rbr15-control-erratum.md: "For the life of sr-v2, the seven vantage pairs
+    (rl_update.ARMS["vantage"]) stay counts-only and never judged, whatever the cohort's until and whether or not the
+    cohort block exists." Their rows from 2026-12-02 were outcome-read, so they are never pre-data evidence."""
+    from goldbot.ops.accounts import load_accounts
+    from goldbot.research.rl_update import ARMS
+    seven = {"vantage": frozenset(ARMS["vantage"])}
+    ended = SimpleNamespace(account_id="vantage-demo", broker="vantage", rl_policy=None,
+                            exploration=SimpleNamespace(enabled=True, cohort=SimpleNamespace(
+                                arms=tuple(ARMS["vantage"]), until="2026-12-06")))
+    icm = _account("icm-probe", "icm")
+    assert sr.count_only_arms([icm, ended]) == seven
+    assert sr.count_only_arms([icm, _account("vantage-demo", "vantage")]) == seven       # no cohort block
+    assert sr.count_only_arms([icm]) == seven                                            # no vantage account
+    assert sr.count_only_arms([a for a in load_accounts(logins=False).values() if a.enabled]) == seven
