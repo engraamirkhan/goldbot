@@ -236,7 +236,7 @@ def test_every_move_reason_moves_bar_rows_out_of_the_bar_table(tmp_path, table, 
     store = Store(tmp_path / "data")
     bars = _bars()
     store.append(table, bars, source="icm", symbol="XAUUSD")
-    bad = bars["ts_utc"].iloc[[3, 7]]
+    bad = bars.loc[bars.index.isin([3, 7]), "ts_utc"]
     n = qr.move_rows(store, table, source="icm", symbol="XAUUSD", reason=reason, now=NOW, apply=True,
                      select=lambda _f, rows: pd.to_datetime(rows["ts_utc"], utc=True).isin(bad))
     assert n == 2
