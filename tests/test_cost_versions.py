@@ -61,6 +61,24 @@ def test_newest_ties_break_on_the_version_and_a_missing_basis_raises(tmp_path):
         CV.newest("v3", tmp_path)
 
 
+def test_a_version_tie_breaks_on_the_numeric_suffix_so_point_ten_beats_point_nine(tmp_path):
+    """Quant F2 (2026-12-07): ".10" sorts before ".9" as a string; the suffix is an integer."""
+    (tmp_path / "cost_of_record_cor-x.9.yaml").write_text(_table("cor-x.9", "2026-11-20T22:00:00+00:00"))
+    (tmp_path / "cost_of_record_cor-x.10.yaml").write_text(_table("cor-x.10", "2026-11-20T22:00:00+00:00"))
+    assert CV.newest("v1", tmp_path).version == "cor-x.10"
+    assert CV.version_key("cor-x.10") > CV.version_key("cor-x.9")
+
+
+def test_the_configured_consumers_resolve_the_tables_they_charge():
+    """Every default consumer of a cost table is named with the file it reads (quant NO-GO F1, 2026-12-07)."""
+    got = CV.consumers(CONFIG, discovery="config/cost_of_record_v3.yaml")
+    assert got["arm_costs.yaml cost_of_record"] == CONFIG / "cost_of_record.yaml"
+    assert got["arm_costs.yaml fill_to_bar_cost"] == CONFIG / "cost_of_record_v3.yaml"
+    assert got["research.discovery.cost_of_record"] == CONFIG / "cost_of_record_v3.yaml"
+    assert got["research.position COST_OF_RECORD"] == CONFIG / "cost_of_record.yaml"
+    assert got["weekly_review COST_OF_RECORD"] == CONFIG / "cost_of_record.yaml"
+
+
 def test_the_default_load_is_unchanged():
     """Nothing re-pinned: the unpinned load still carries the tables arm_costs.yaml names."""
     c = arms.load_costs(COSTS)

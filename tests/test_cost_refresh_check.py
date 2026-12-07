@@ -370,8 +370,49 @@ def test_in_force_a_v1_version_after_the_first_is_read_as_its_builder_built_it(t
     monkeypatch.setattr(C, "read_frames", spy)
     out = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"),
                  pd.Timestamp("2026-12-12 00:05", tz="UTC"), bars_path=None, stale_quote_s=20.0)
-    assert seen == [(False, 20.0, ["acct-icm"])]
+    # the newest v1 (builder definitions) and the consumers' cor-2026-10-31.2 (stop legs in the exit slip, quant C3)
+    assert sorted(seen, key=str) == sorted([(False, 20.0, ["acct-icm"]), (True, None, [])], key=str)
     assert out["v1"]["definitions"] == CR.V1_DEFINITIONS_BUILDER.format(s=20.0)
+
+
+def test_in_force_a_v1_table_built_at_another_stale_quote_threshold_is_skipped_not_misread(tmp_path):
+    """Quant F3 (2026-12-07): cor-2026-12-02.1 states "threshold 20 s"; a job reading at today's 30 s would judge
+    the table on other definitions, so that half is skipped with the reason."""
+    state = tmp_path / "state"
+    state.mkdir()
+    _seed(state, pd.Timestamp("2026-12-01 09:00", tz="UTC"))
+    out = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"),
+                 pd.Timestamp("2026-12-12 00:05", tz="UTC"), bars_path=None, stale_quote_s=30.0)
+    assert out["v1"]["version"] == "cor-2026-12-02.1"
+    assert out["v1"]["skipped"] == ("table built with a 20 s stale-quote threshold, the job's is 30 s "
+                                    "(risk.stale_tick_seconds): not like-for-like")
+
+
+def test_the_stale_quote_threshold_comes_from_the_tables_metadata_when_present():
+    assert CR.table_stale_quote_s({"stale_quote_s": 15}, 30.0) == (15.0, None)
+    assert CR.table_stale_quote_s({"source": "...; threshold 20 s from the leg's quote stamp"}, 20.0) == (20.0, None)
+    got, why = CR.table_stale_quote_s({"source": "no rule stated"}, 20.0)
+    assert got is None and why == "table states no stale-quote threshold: not like-for-like"
+
+
+def test_in_force_judges_every_consumer_table_beside_the_newest():
+    """Quant NO-GO F1 option (a): arm_costs.yaml, research.discovery, research.position and weekly_review still charge
+    cor-2026-10-31.2 and cor-2026-11-15.5, so the job judges them under "<basis>@<version>" beside the newest."""
+    got = CR.judged()
+    assert got == {"v3": ROOT / "config" / "cost_of_record_cor-2026-11-15.6.yaml",
+                   "v1": ROOT / "config" / "cost_of_record_cor-2026-12-02.1.yaml",
+                   "v3@cor-2026-11-15.5": ROOT / "config" / "cost_of_record_v3.yaml",
+                   "v1@cor-2026-10-31.2": ROOT / "config" / "cost_of_record.yaml"}
+
+
+def test_health_names_a_due_cell_of_a_consumer_table(tmp_path):
+    res = _result({"version": "cor-test.1", "due": [], "thin": [], "n_fills": {"icm": 30}})
+    res["v1@cor-2026-10-31.2"] = {"version": "cor-2026-10-31.2", "due": ["icm/all"], "round_trip_usd": {"icm/all": 0.4},
+                                  "charge_usd": {"icm/all": 0.23}, "n_fills": {"icm": 900}, "thin": []}
+    _record(tmp_path, res)
+    c = _check(tmp_path)
+    assert c.status == "warn" and "v1@cor-2026-10-31.2 cor-2026-10-31.2" in c.reason
+    assert "icm/all (realised 0.4 > charge 0.23)" in c.reason
 
 
 def test_in_force_two_files_of_one_version_skip_both_halves_without_failing(tmp_path, monkeypatch):
