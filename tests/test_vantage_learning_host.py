@@ -294,6 +294,38 @@ def test_the_shipped_vantage_cohort_is_evaluated_on_its_start_day_and_recorded_a
     assert van is not None and "RBR15RL" in van.retired and "k_id" in van.unqualified["RBR15RL"]
 
 
+def test_after_the_vantage_cohort_ends_its_members_send_nothing_there_but_keep_recording_and_icm_probe_still_sends(
+        tmp_path, monkeypatch):
+    """prereg-amendment-2026-12-07-rbr15-control-erratum.md section 2: vantage-demo's cohort ends (`until` 2026-12-06;
+    rule 7, the research director sets `until`); "a named arm refused only by the date window records replay-only as
+    it did before the cohort" (exploration_cohort), so every member's vantage rows continue, taken 0, and nothing is
+    sent. icm-probe's cohort is untouched: RBR15 there still sends (its waiver runs to 2026-12-15)."""
+    from goldbot.engine import cost_probe, exploration_cohort
+    from goldbot.research import arm_rules
+    for rule in COHORT_RULES:
+        monkeypatch.setitem(arm_rules.RULE_FUNCS, rule, _always_long)
+    monkeypatch.setattr(cost_probe, "stop_loss", lambda *a, **k: 1.0)
+    cohort = acc_mod.load_accounts(logins=False)["vantage-demo"].exploration.cohort
+    assert cohort is not None and cohort.until == "2026-12-06"
+    monkeypatch.setattr(exploration_cohort, "_today", lambda eng: pd.Timestamp("2026-12-08", tz="UTC"))
+    seven = set(V_COHORT)
+    recorded: dict[str, dict[str, int]] = {}
+    for account_id in ("icm-probe", "vantage-demo"):
+        eng = _shipped_engine(tmp_path / account_id, account_id)
+        exp = eng.exploration
+        assert exp is not None and seven <= exp.recording, account_id
+        term = eng.broker
+        assert isinstance(term, _Terminal)
+        for lag_s in (2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0):
+            exploration.on_pass(eng, _at(eng, term, CLOSE, lag_s=lag_s))
+        with exp.db.connection() as conn:
+            rows = conn.execute("SELECT arm_id, taken FROM exploration_obs WHERE account_id = ?",
+                                (account_id,)).fetchall()
+        recorded[account_id] = {a: int(t) for a, t in rows if a in seven}
+    assert set(recorded["vantage-demo"]) == seven and not any(recorded["vantage-demo"].values())
+    assert recorded["icm-probe"]["RBR15"] == 1
+
+
 def test_a_vantage_spread_profile_is_built_from_vantages_own_recorded_ticks_only(tmp_path):
     from tests.test_costs_gbp_and_tick_spread import NOW, _record, _weekdays
     _record(tmp_path, _weekdays(12))                                 # twelve recorded days of icm-demo ticks

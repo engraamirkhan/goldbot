@@ -682,11 +682,17 @@ accounts:
       # it). Rule 8: it also ends with the vantage instance if rl-v1 section 7b fails at 2026-12-31 (ADR 0116). RBR15's
       # end_utc is 2027-06-30T22:00Z (prereg-amendment-2026-12-01-rbr-end-utc-renewal.md), after this cohort's
       # `until`. Exits are never gated. Rollback: drop `cohort` and the seven arm lines below, restart
+      # Ended 2026-12-06 (prereg-amendment-2026-12-07-rbr15-control-erratum.md section 2; rule 7, tighten only): every
+      # vantage sender's own net R since `since` is negative (RBR15 r2 -0.73 R n 78, fills -0.32 R n 22; S1A and S1B
+      # negative on n 5-8), and rl-v1, whose section 7b and R201 slip gate were the cohort's purpose, is closed by
+      # dependency (K 0). Past `until` the members send nothing here and keep recording replay-only (taken 0, r2
+      # labelled; `exploration_cohort`: a named arm refused by the date window records as before), so the twin report
+      # and sr-v2's count-only vantage pairs keep their rows. Rollback: until back to "2027-01-15", restart
       cohort:
         prereg: docs/research/prereg-amendment-2026-12-01-vantage-learning-cohort.md
         arms: [RBR15, Z3D, Z5P, Z9D, Z10D, S1A, S1B]
         since: "2026-12-02"
-        until: "2027-01-15"
+        until: "2026-12-06"
         arm_loss_cap_gbp: 15.0
         week_loss_cap_gbp: 30.0
         max_open_per_arm: 1
