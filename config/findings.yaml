@@ -817,7 +817,7 @@ findings:
     severity: medium
     due: 2026-12-09
     source: G7 red-team 2026-12-07 research-director action 1 (P(continue) about 1 % or less); no new outcome read, K 0
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-07, evidence: "evaluator pre-call posted on issue 34 on 2026-12-07: likely MAINTENANCE; route A closed empty; route B needs one pair passing the 01-03 and 01-10 runs; stored numbers only, K 0"}}
 
   - id: RESEARCH-LINE-LEDGER
     title: Research plan and live-candidate list re-dated with a line ledger, at most 5 live lines, lines with no sized read by 2027-06-30 closed and their K released
