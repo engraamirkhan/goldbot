@@ -2,8 +2,10 @@
 "Bridge host reclaimed"). A stop and a target that rest with the broker are the only exits that survive the loss of
 an MT5 box, its bridge or the brain; before a box may be reclaimed, and after it went, this is the first question.
 
-Per enabled account it asks the account's bridge (`account_positions`, every symbol; the only call made, never an
-order or a modify) through the brain's tunnel. When the bridge does not answer (the box is gone) it falls back to the
+Per enabled account, demo and real (trading-safety TS2 2026-12-07: a real-money account's stops matter most), it asks
+the account's bridge (`account_positions`, every symbol; the only call made, never an order or a modify) through the
+brain's tunnel, with an observe-only client (`RemoteBroker(observe_only=True)`, ADR 0063): a write is refused by the
+client itself before the network, whatever the bridge serves. When the bridge does not answer (the box is gone) it falls back to the
 engine's last published rows (state/engine_<account>.json `open_risk_positions`), which carry the stop but not the
 target, and says how old they are: that answer is UNKNOWN, never "protected".
 
@@ -110,6 +112,18 @@ def render(results: list[AccountProtection]) -> str:
     return "\n".join(lines) or "no account"
 
 
+def protection_broker(url: str, token: str, account: str) -> Any:
+    """The bridge client this check reads through: observe-only (TS2), so only OBSERVE_METHODS can be sent."""
+    from goldbot.execution.bridge import RemoteBroker
+    return RemoteBroker(url, token, name=f"mt5-remote-{account}-protection", timeout_s=15.0, observe_only=True)
+
+
+def default_accounts() -> list[str]:
+    """Every enabled account, demo and real (TS2)."""
+    from goldbot.ops import accounts as acc_mod
+    return [x.account_id for x in acc_mod.enabled_accounts(logins=False)]
+
+
 def main(argv: list[str]) -> int:  # pragma: no cover - thin CLI over check (tested)
     ap = argparse.ArgumentParser(prog="python -m goldbot.ops.protection_check")
     ap.add_argument("--account", action="append")
@@ -117,15 +131,13 @@ def main(argv: list[str]) -> int:  # pragma: no cover - thin CLI over check (tes
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     from goldbot.ops import accounts as acc_mod
-    ids = a.account or [x.account_id for x in acc_mod.enabled_accounts(logins=False) if x.mode == "demo"]
+    ids = a.account or default_accounts()
 
     def read(account: str) -> list[Any] | None:
         endpoint = acc_mod.bridge_endpoint(account)
         if endpoint is None:
             return None
-        from goldbot.execution.bridge import RemoteBroker
-        return list(RemoteBroker(endpoint[0], endpoint[1], name=f"mt5-remote-{account}-protection",
-                                 timeout_s=15.0).account_positions())
+        return list(protection_broker(endpoint[0], endpoint[1], account).account_positions())
 
     results = check(ids, read, Path(a.state_dir), time.time())
     print(json.dumps([r.model_dump() for r in results]) if a.json else render(results))

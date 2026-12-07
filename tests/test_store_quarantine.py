@@ -214,3 +214,34 @@ def test_the_rewritten_part_keeps_the_kept_rows_write_times_and_a_rerun_selects_
     os.utime(part, (later + 3600, later + 3600))                  # a later touch of the file changes nothing
     assert qr.move_rows(store, "ticks", source="icm-demo", symbol="XAUUSD", select=_ahead_written,
                         reason=qr.TZ_MISLABEL, now=NOW, apply=False) == 0
+
+
+def _bars(n: int = 30) -> pd.DataFrame:
+    ts = pd.date_range("2026-11-10 10:00", periods=n, freq="1min", tz="UTC")
+    out = pd.DataFrame({"ts_utc": ts})
+    for side, off in (("bid", -0.1), ("ask", 0.1)):
+        for c in ("open", "high", "low", "close"):
+            out[f"{side}_{c}"] = 4000.0 + off
+    out["visible_at"] = ts + pd.Timedelta(minutes=1)
+    return out
+
+
+@pytest.mark.parametrize("table", ["bars_1m", "bars_1m_live"])
+@pytest.mark.parametrize("reason", sorted(qr.MOVE_REASONS))
+def test_every_move_reason_moves_bar_rows_out_of_the_bar_table(tmp_path, table, reason):
+    """Trading-safety TS6 (2026-12-07): every reason a quarantine may be recorded under (MOVE_REASONS, which holds
+    every SPAN_REASONS reason) actually takes the rows out of the bar tables the engine and the snapshots read, into
+    bars_quarantine; a span reason that only hid minutes from D12 while they stayed readable would be a silent hole."""
+    assert qr.SPAN_REASONS <= qr.MOVE_REASONS
+    store = Store(tmp_path / "data")
+    bars = _bars()
+    store.append(table, bars, source="icm", symbol="XAUUSD")
+    bad = bars["ts_utc"].iloc[[3, 7]]
+    n = qr.move_rows(store, table, source="icm", symbol="XAUUSD", reason=reason, now=NOW, apply=True,
+                     select=lambda _f, rows: pd.to_datetime(rows["ts_utc"], utc=True).isin(bad))
+    assert n == 2
+    left = store.read(table, source="icm", symbol="XAUUSD")
+    assert len(left) == len(bars) - 2 and not pd.to_datetime(left["ts_utc"], utc=True).isin(bad).any()
+    q = store.read("bars_quarantine", source="icm", symbol="XAUUSD")
+    assert sorted(pd.to_datetime(q["ts_utc"], utc=True)) == sorted(bad)
+    assert set(q["quarantine_reason"]) == {reason} and set(q["from_table"]) == {table}

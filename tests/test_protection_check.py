@@ -59,3 +59,27 @@ def test_the_check_reads_positions_only():
     assert ".account_positions()" in src
     for verb in (".modify(", ".close(", ".place_order("):
         assert verb not in src
+
+
+def test_the_check_builds_an_observe_only_bridge_client_so_a_write_is_refused_before_the_network():
+    """Trading-safety TS2 (2026-12-07): the client protection_check builds can only read; a modify, close or order is
+    refused by the client itself (ADR 0063), whatever the bridge serves."""
+    import pytest
+
+    from goldbot.execution.bridge import ObserveOnlyRefused
+    b = pc.protection_broker("http://127.0.0.1:9", "token-x", "icm-probe")
+    assert b.observe_only is True
+    with pytest.raises(ObserveOnlyRefused):
+        b.modify(1, 1.0, 2.0)
+    with pytest.raises(ObserveOnlyRefused):
+        b.close(1)
+
+
+def test_every_enabled_account_is_checked_demo_and_real(monkeypatch):
+    """TS2: a real-money account's stops matter most; the default list is every enabled account, not demo only."""
+    from types import SimpleNamespace
+
+    from goldbot.ops import accounts as acc_mod
+    rows = [SimpleNamespace(account_id="icm-probe", mode="demo"), SimpleNamespace(account_id="icm-live", mode="live")]
+    monkeypatch.setattr(acc_mod, "enabled_accounts", lambda logins=False: rows)
+    assert pc.default_accounts() == ["icm-probe", "icm-live"]
