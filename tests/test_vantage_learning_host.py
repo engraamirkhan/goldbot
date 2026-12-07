@@ -267,13 +267,16 @@ def test_the_shipped_vantage_cohort_is_evaluated_on_its_start_day_and_recorded_a
     assert since is not None and since.since == "2026-12-02"
     monkeypatch.setattr(exploration_cohort, "_today", lambda eng: pd.Timestamp(since.since, tz="UTC"))
     seven = set(V_COHORT)
+    # RBR15 is replay_only on every account since the research-director ruling of 2026-12-07
+    # (RBR15-WAIVER-HARM-WATCH: STOP): it still records, taken 0, but is never a sending cohort member.
+    senders = seven - {"RBR15"}
     recorded: dict[str, dict[str, tuple[int, str | None]]] = {}
     for account_id in ("icm-probe", "vantage-demo"):
         eng = _shipped_engine(tmp_path, account_id)
         exp = eng.exploration
         assert exp is not None
-        assert seven <= exp.cohort, (account_id, sorted(seven - exp.cohort))
-        assert not seven & exp.retired, (account_id, sorted(seven & exp.retired))
+        assert senders <= exp.cohort, (account_id, sorted(senders - exp.cohort))
+        assert not senders & exp.retired, (account_id, sorted(senders & exp.retired))
         assert seven <= exp.recording and not seven & exp.deregistered, account_id
         term = eng.broker
         assert isinstance(term, _Terminal)
@@ -285,9 +288,11 @@ def test_the_shipped_vantage_cohort_is_evaluated_on_its_start_day_and_recorded_a
                                 (account_id,)).fetchall()
         recorded[account_id] = {a: (int(t), b) for a, t, b in rows if a in seven}
     assert set(recorded["vantage-demo"]) == set(recorded["icm-probe"]) == seven
-    assert all(taken == 1 for taken, _ in recorded["icm-probe"].values()), recorded["icm-probe"]
+    assert recorded["icm-probe"]["RBR15"][0] == recorded["vantage-demo"]["RBR15"][0] == 0
+    assert all(taken == 1 for a, (taken, _) in recorded["icm-probe"].items() if a != "RBR15"), recorded["icm-probe"]
     from goldbot.engine import refusals_novel
-    assert recorded["vantage-demo"] == {**dict.fromkeys(("RBR15", "S1A", "S1B"), (1, None)),
+    recorded["vantage-demo"].pop("RBR15")
+    assert recorded["vantage-demo"] == {**dict.fromkeys(("S1A", "S1B"), (1, None)),
                                         **dict.fromkeys(("Z3D", "Z5P", "Z9D", "Z10D"),
                                                         (0, refusals_novel.LEARNING_ICM_ONLY))}
     van = _shipped_engine(tmp_path / "again", "vantage-demo").exploration
@@ -299,7 +304,8 @@ def test_after_the_vantage_cohort_ends_its_members_send_nothing_there_but_keep_r
     """prereg-amendment-2026-12-07-rbr15-control-erratum.md section 2: vantage-demo's cohort ends (`until` 2026-12-06;
     rule 7, the research director sets `until`); "a named arm refused only by the date window records replay-only as
     it did before the cohort" (exploration_cohort), so every member's vantage rows continue, taken 0, and nothing is
-    sent. icm-probe's cohort is untouched: RBR15 there still sends (its waiver runs to 2026-12-15)."""
+    sent. RBR15 is replay_only on every account since the 2026-12-07 ruling (RBR15-WAIVER-HARM-WATCH: STOP), so
+    icm-probe records it taken 0 too, while S1A there still sends."""
     from goldbot.engine import cost_probe, exploration_cohort
     from goldbot.research import arm_rules
     for rule in COHORT_RULES:
@@ -323,7 +329,8 @@ def test_after_the_vantage_cohort_ends_its_members_send_nothing_there_but_keep_r
                                 (account_id,)).fetchall()
         recorded[account_id] = {a: int(t) for a, t in rows if a in seven}
     assert set(recorded["vantage-demo"]) == seven and not any(recorded["vantage-demo"].values())
-    assert recorded["icm-probe"]["RBR15"] == 1
+    assert recorded["icm-probe"]["RBR15"] == 0
+    assert recorded["icm-probe"]["S1A"] == 1
 
 
 def test_a_vantage_spread_profile_is_built_from_vantages_own_recorded_ticks_only(tmp_path):

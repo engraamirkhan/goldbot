@@ -2,8 +2,17 @@
 
 Signatures (filled in only from the reviewers' own outputs):
 - quant-reviewer: SIGNED section 1 on 2026-12-07 with conditions C1-C6 (signature text in section 1)
-- research-director: _pending_ (section 2: vantage cohort `until` under rule 7; the icm-probe RBR15 ruling stays
-  with the 12-08 waiver read)
+- research-director, 2026-12-07: SIGNED (section 2, run policy, 0 K). The vantage-demo cohort `until` moves from
+  2027-01-15 to 2026-12-06 (tightening, rule 7); the governing reason is rule 8: rl-v1 section 7b is closed by dependency
+  (K 0). The net-R table is a loss-stopping observation only, never evidence, never cited in a card. S1A and S1B stop with
+  the cohort. Vantage slip, the R201 slip-gate counts and the rl-v1 7b counts stop accruing; vantage cost priors freeze at
+  their last measured values. C3 holds: the seven vantage pairs stay count-only for the life of sr-v2. Scope: (a) the
+  icm-probe RBR15 line of this section is superseded by the ruling of 2026-12-07 (RBR15-WAIVER-HARM-WATCH: STOP,
+  `control_mode: replay_only` on the RBR15 row), so "a global replay_only on RBR15 was rejected" no longer governs;
+  (b) icm-probe Z3D keeps sending under the house floor only and switches to replay_only the day its realised fill net R
+  falls under -0.25 R over 30+ fills in 14 days, or its day-clustered 90 % realised-fill CI lies wholly below 0 at
+  n >= 200, read at each Friday report; its own r2 CI (-0.17..-0.06) is below 0, so it holds no evidence status;
+  (c) no twin excess decides a send or a retirement until P1-P5 report.
 - trading-safety-reviewer: _pending_ (sections 2 and 3 remove sends only; RiskGate, stops and exits are unchanged)
 
 Implementer lane `fix/rbr15-control-and-losers-1207`, 2026-12-07.
