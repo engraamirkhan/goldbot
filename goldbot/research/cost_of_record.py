@@ -866,7 +866,9 @@ def render_fill_to_bar_yaml(table: dict[str, Any]) -> str:
 
 
 FTB_PAD = pd.Timedelta(days=3)          # bars read either side of the window (send-minute matching, ATR warm-up)
-_BAR_YEAR = re.compile(r"_((?:19|20)\d\d)\.parquet$")   # a per-year research bar file: <name>_<year>.parquet
+# a per-year gold 1m research bar file: xauusd_1m_<source>_<year>.parquet (code review LOW 2026-12-07: another
+# instrument's or timeframe's per-year file in the folder is never read)
+_BAR_YEAR = re.compile(r"^xauusd_1m_.*_((?:19|20)\d\d)\.parquet$")
 
 
 def load_research_bars(path: str | Path, lo: pd.Timestamp, hi: pd.Timestamp) -> pd.DataFrame:
@@ -889,6 +891,9 @@ def load_research_bars(path: str | Path, lo: pd.Timestamp, hi: pd.Timestamp) -> 
         parts = [pd.read_parquet(f, filters=[("ts_utc", ">=", a), ("ts_utc", "<", z)]) for f in files]
         parts = [x.assign(ts_utc=pd.to_datetime(x["ts_utc"], utc=True).dt.as_unit("ns")) for x in parts]
         b1 = pd.concat(parts, ignore_index=True).sort_values("ts_utc", kind="stable")
+        if not b1["ts_utc"].is_unique:      # two gold 1m files of one year (a re-pull beside the original)
+            raise ValueError(f"duplicate ts_utc across {', '.join(f.name for f in files)} in {p}: one gold 1m file "
+                             "per year")
     else:
         b1 = pd.read_parquet(p, filters=[("ts_utc", ">=", a), ("ts_utc", "<", z)])
     b1 = b1.assign(ts_utc=pd.to_datetime(b1["ts_utc"], utc=True).dt.as_unit("ns"))

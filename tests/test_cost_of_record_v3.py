@@ -522,3 +522,21 @@ def test_a_directory_of_per_year_files_with_a_manifest_and_mixed_units_reads(tmp
         C.load_research_bars(d, pd.Timestamp("2026-09-20", tz="UTC"), pd.Timestamp("2026-10-02", tz="UTC"))
     with pytest.raises(FileNotFoundError, match="2027"):
         C.load_research_bars(d, pd.Timestamp("2027-02-01", tz="UTC"), pd.Timestamp("2027-02-02", tz="UTC"))
+
+
+def test_a_bar_folder_reads_only_gold_1m_files_and_refuses_a_duplicated_minute(tmp_path: Path) -> None:
+    """Code review LOW (2026-12-07): another instrument's per-year file in the folder (eurusd_1m_<year>.parquet, or
+    an xauusd_5m one) is not gold 1m and is never read; two files carrying one minute (a re-pull beside the original)
+    are refused rather than double-counted."""
+    d = tmp_path / "bars"
+    d.mkdir()
+    b = _bars(pd.Timestamp("2026-11-30 23:00", tz="UTC"), 180)
+    b.to_parquet(d / "xauusd_1m_dukascopy_2026.parquet")
+    b.assign(bid_open=1.1, ask_open=1.1).to_parquet(d / "eurusd_1m_dukascopy_2026.parquet")
+    b.to_parquet(d / "xauusd_5m_dukascopy_2026.parquet")
+    lo, hi = pd.Timestamp("2026-12-01 00:00", tz="UTC"), pd.Timestamp("2026-12-01 01:00", tz="UTC")
+    got = C.load_research_bars(d, lo, hi)
+    assert len(got) == 180 and got["ts_utc"].is_unique
+    b.to_parquet(d / "xauusd_1m_tickstory_2026.parquet")
+    with pytest.raises(ValueError, match="duplicate"):
+        C.load_research_bars(d, lo, hi)
