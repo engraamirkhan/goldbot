@@ -285,6 +285,96 @@ def test_the_reconcile_still_stands_in_for_a_live_minute_revised_after_the_decis
     assert fs.engine_read(versions, None).tolist() == [True] * 7          # no cut-over known: every feed, as before
 
 
+def _stamped(m: pd.DataFrame) -> pd.DataFrame:
+    """`_written` keeping `visible_at`, as the engine's minute writer stores it (the engine's `_clean` reads it)."""
+    return _written(m).assign(visible_at=m["ts_utc"] + pd.Timedelta(minutes=1))
+
+
+def _engine_store(tmp_path, minutes: pd.DataFrame) -> tuple[Store, pd.Timestamp, pd.DataFrame]:
+    """One account's store as the feeds write it: the release over the whole span, the broker's legacy live key
+    before the own key (overlapping it by an hour, other prices), the own key with a hole, and the broker-M1
+    reconcile (other prices) everywhere. Returns (store, own_from, the hole's minutes)."""
+    store = Store(tmp_path / "data")
+    legacy_from, own_from = START + pd.Timedelta(days=15), START + pd.Timedelta(days=20)
+    hole = (minutes["ts_utc"] >= AT - pd.Timedelta(hours=3)) & (minutes["ts_utc"] < AT - pd.Timedelta(hours=2, minutes=30))
+    store.append("bars_1m", minutes, source="dukascopy", symbol="XAUUSD")
+    legacy = minutes[(minutes["ts_utc"] >= legacy_from) & (minutes["ts_utc"] < own_from + pd.Timedelta(hours=1))].copy()
+    legacy[PRICES] = legacy[PRICES] + 0.3
+    store.append("bars_1m_live", _stamped(legacy), source="icm", symbol="XAUUSD")
+    store.append("bars_1m_live", _stamped(minutes[(minutes["ts_utc"] >= own_from) & ~hole]), source="icm-probe",
+                 symbol="XAUUSD")
+    other = minutes.copy()
+    other[PRICES] = other[PRICES] + 0.7
+    store.append("bars_1m_broker", _stamped(other), source="icm-probe", symbol="XAUUSD")
+    return store, own_from, minutes[hole.to_numpy()]
+
+
+def test_the_snapshot_reader_and_the_engines_store_reader_resolve_the_same_minute_versions(tmp_path, minutes,
+                                                                                         monkeypatch):
+    """ADR 0120 quant condition (b), one source of truth: on one store the snapshot's read (`minute_versions` with
+    the legacy key unbound, `engine_read` at its `live_cutover`, `as_of_minutes`) and the engine's own warm-start read
+    (engine/history.py `_store_reader`, the release cut at the first own minute) hold the same minutes, version for
+    version. A change to either rule that the other does not follow fails here."""
+    from goldbot.data.account_bars import as_of_minutes, minute_versions
+    from goldbot.engine import books, history
+    store, _, hole = _engine_store(tmp_path, minutes)
+    monkeypatch.setattr(books, "live_key", lambda eng: ("icm-probe", "XAUUSD"))
+    monkeypatch.setattr(books, "legacy_live_key", lambda eng: ("icm", "XAUUSD"))
+    lo, now = START, SLOT
+    rel, own = history._store_reader(SimpleNamespace(store=store, cfg=SimpleNamespace(release_symbol="XAUUSD")),
+                                     lo, now)()
+    cut = pd.Timestamp(own["ts_utc"].iloc[0])
+    engine = pd.concat([rel[rel["ts_utc"] < cut], own], ignore_index=True).sort_values("ts_utc").reset_index(drop=True)
+    versions = minute_versions(store, account_id="icm-probe", broker="icm", symbol="XAUUSD", start=lo, end=now,
+                               as_of=now, legacy_before=None)
+    assert fs.live_cutover(versions) == cut
+    snap = as_of_minutes(versions[fs.engine_read(versions, cut)], now)
+    assert snap["ts_utc"].tolist() == engine["ts_utc"].tolist()
+    assert not set(hole["ts_utc"]) & set(snap["ts_utc"])                     # the hole stays a hole in both
+    pd.testing.assert_frame_equal(snap[PRICES].reset_index(drop=True), engine[PRICES].reset_index(drop=True),
+                                  check_dtype=False)
+
+
+def test_snapshot_on_store_truncated_at_decision_equals_full_store(tmp_path, minutes):
+    """ADR 0120 Consequences, residual RC4 (quant F4): the snapshot is rebuilt nightly from the whole store, not the
+    store as it stood at the decision. Equal in every case but one: a live hole back-filled AFTER the decision makes
+    the minute "held" by the live feed, so `engine_read` lets the broker-M1 copy written BEFORE the decision stand in
+    for it at the decision, while the engine then held no minute there. The documented difference is exactly that
+    minute (about 1e-3 relative on context columns)."""
+    store, _, hole = _engine_store(tmp_path, minutes)
+    db = Database.open(tmp_path, "aux")
+    _cand(db, "c", AT)
+    fs.snapshot_pending(db, store, as_of=SLOT, **ACC)
+    full = _stored(db, "c")
+    from goldbot.data.account_bars import minute_versions
+    held = minute_versions(store, account_id="icm-probe", broker="icm", symbol="XAUUSD",
+                           start=AT - pd.Timedelta(days=fs.READ_DAYS), end=AT, as_of=AT, legacy_before=None)
+    cut = fs.live_cutover(held)
+    assert _same(fs.decision_features(held, "1h", AT, cutover=cut), full)
+    # the same store with only the rows written by the decision is the same store here (nothing written after it)
+    truncated, _, _ = _engine_store(tmp_path / "t", minutes)
+    db_t = Database.open(tmp_path / "t", "aux")
+    _cand(db_t, "c", AT)
+    fs.snapshot_pending(db_t, truncated, as_of=AT, **ACC)
+    assert _same(_stored(db_t, "c"), full)
+    # RC4: the live hole is back-filled two hours after the decision; the full store now reads the reconcile's copy
+    store.append("bars_1m_live", _stamped(hole).assign(available_utc=AT + pd.Timedelta(hours=2)), source="icm-probe",
+                 symbol="XAUUSD")
+    db2 = Database.open(tmp_path / "late", "aux")
+    _cand(db2, "c", AT)
+    fs.snapshot_pending(db2, store, as_of=SLOT, **ACC)
+    late = _stored(db2, "c")
+    assert not _same(late, full)                                             # the documented difference ...
+    other = hole.copy()
+    other[PRICES] = other[PRICES] + 0.7                                      # the reconcile's copy of the hole
+    from goldbot.data.account_bars import as_of_minutes
+    engine_then = as_of_minutes(held[fs.engine_read(held, cut)], AT)        # what the engine held at the decision
+    assert not set(hole["ts_utc"]) & set(engine_then["ts_utc"])
+    cols = [c for c in other.columns if c in engine_then.columns]
+    with_copy = pd.concat([engine_then[cols], other[cols]], ignore_index=True).sort_values("ts_utc", kind="stable").reset_index(drop=True)
+    assert _same(late, fs.decision_features(with_copy, "1h", AT))           # ... is exactly the hole's minutes
+
+
 # ---------------------------------------------------------------------------------------------- coverage
 def test_coverage_counts_gold_candidates_only(tmp_path):
     db = Database.open(tmp_path, "aux")

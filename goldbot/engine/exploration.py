@@ -1431,7 +1431,7 @@ def _minutes(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
                                                "ask": [t.ask for t in ticks]}), weekend_lane.bar_table(eng)))
     extra.append(broker_bars.fetched(eng, through))     # last, so a minute's broker bar wins over its sampled one
     extra = [p for p in extra if not p.empty]
-    shadow_scoring.note_minutes(ex, through, extra)     # the scorer's vector reads these minutes too (never written)
+    shadow_scoring.note_minutes(eng, ex, through, extra)     # the scorer's vector reads these minutes too (never written)
     parts = ([b.tail(rows)] if not b.empty else []) + extra
     if not parts:
         return

@@ -98,6 +98,10 @@ DEFAULT_TF_QUOTA = 50          # a timeframe not named above
 SNAPSHOT_BUDGET = pd.Timedelta(minutes=25)
 QUIET_FROM, QUIET_TO = pd.Timedelta(minutes=45), pd.Timedelta(hours=4, minutes=5)   # UTC time of day: research window
 Row = tuple[str, str, "Snapshot | None", int, int, "str | None"]
+# ADR 0120 (quant condition (a)): the minute read rule a row was built with, stored on every new row
+# (`exploration_feature_snapshots.read_rule`, aux migration 54); NULL on rows written before it. Bump the suffix when
+# `engine_read` changes what a snapshot reads
+READ_RULE = "engine_read-1"
 
 
 class Snapshot(FrozenRecord):
@@ -321,9 +325,9 @@ def _write(db: Database, rows: list[Row], as_of: pd.Timestamp) -> int:
                 pit, nominal = snap.pit, snap.nominal_minutes
             cur = conn.execute(
                 "INSERT OR IGNORE INTO exploration_feature_snapshots (candidate_id, status, vector_sha256, "
-                "decision_ns, available_utc_max_ns, bars_as_of_ns, pit, nominal_minutes, detail, recorded_ns) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (cid, status, sha, dec_ns, avail, as_of_ns, pit, nominal, detail, now_ns()))
+                "decision_ns, available_utc_max_ns, bars_as_of_ns, pit, nominal_minutes, detail, recorded_ns, "
+                "read_rule) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (cid, status, sha, dec_ns, avail, as_of_ns, pit, nominal, detail, now_ns(), READ_RULE))
             written += cur.rowcount
     return written
 
@@ -418,14 +422,15 @@ def snapshot_pending(db: Database, store: Any, *, broker_of: Mapping[str, str], 
     return out
 
 
-def read_snapshots(db: Database, *, pit: str | None = None) -> pd.DataFrame:
-    """Every candidate's stored vector (status ok; only `pit` written or nominal rows when given), one column per
-    feature, indexed by candidate id."""
+def read_snapshots(db: Database, *, pit: str | None = None, read_rule: str | None = None) -> pd.DataFrame:
+    """Every candidate's stored vector (status ok; only `pit` written or nominal rows when given; only rows built with
+    `read_rule`, e.g. READ_RULE, when given: ADR 0120), one column per feature, indexed by candidate id."""
     with db.connection() as conn:
         rows = conn.execute(
             "SELECT s.candidate_id, v.features FROM exploration_feature_snapshots s "
             "JOIN exploration_feature_vectors v ON v.sha256 = s.vector_sha256 WHERE s.status = 'ok' "
-            "AND (? IS NULL OR s.pit = ?)", (pit, pit)).fetchall()
+            "AND (? IS NULL OR s.pit = ?) AND (? IS NULL OR s.read_rule = ?)",
+            (pit, pit, read_rule, read_rule)).fetchall()
     if not rows:
         return pd.DataFrame()
     return pd.DataFrame([json.loads(f) for _, f in rows], index=pd.Index([c for c, _ in rows], name="candidate_id"),
@@ -485,7 +490,8 @@ def shuffled_label_auc(X: pd.DataFrame, y: np.ndarray, *, seed: int = 0, columns
     return label_auc(X, np.random.default_rng(seed).permutation(np.asarray(y)), columns=columns, seed=seed)
 
 
-__all__ = ["ACCOUNT_RETRY_AFTER", "ENGINE_MINUTES", "FEATURE_WINDOW", "MAX_ATTEMPTS", "SNAPSHOT_BUDGET", "TF_QUOTAS",
+__all__ = ["ACCOUNT_RETRY_AFTER", "ENGINE_MINUTES", "FEATURE_WINDOW", "MAX_ATTEMPTS", "READ_RULE", "SNAPSHOT_BUDGET",
+           "TF_QUOTAS",
            "engine_read", "live_cutover", "scaled_quotas",
            "Snapshot", "coverage", "decision_features", "label_auc", "read_snapshots", "select_keys",
            "shuffled_label_auc", "snapshot_deadline", "snapshot_pending", "snapshot_pit"]

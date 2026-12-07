@@ -451,6 +451,9 @@ class ShadowScorer:
         # a gate build refused at submit (no GATE_FRAMES frame free for it), once per key: `prewarm` keeps the signal
         # waiting and retries on later passes (trading-safety M1 on a3f568eb, C1 on d6ebf2cf; health sr_v4_gate)
         self.counts |= {"gate_build_dropped": 0}
+        # a 1m/5m candidate submitted with no kept tail (`note_minutes`): its vector misses the decision bar's last
+        # minute (quant F6, ADR 0120); SUB_15M stays gate-excluded, so it is a parity count only
+        self.counts |= {"tail_missing": 0}
         # the broker's count-only arms (`count_only`), fixed at start (EngineConfig.count_only_arms)
         self.count_only_arms: frozenset[str] = frozenset(count_only)
         self._refused: OrderedDict[tuple[str, int], None] = OrderedDict()   # keys counted in gate_build_dropped
@@ -757,12 +760,15 @@ def with_tail(minutes: pd.DataFrame, tail: pd.DataFrame | None) -> pd.DataFrame:
     return out.sort_values("ts_utc", kind="stable").reset_index(drop=True)
 
 
-def note_minutes(ex: Exploration, through: pd.Timestamp, extra: list[pd.DataFrame]) -> None:
+def note_minutes(eng: Engine, ex: Exploration, through: pd.Timestamp, extra: list[pd.DataFrame]) -> None:
     """`exploration._minutes`: the minutes complete by `through` that its 1m/5m arms read beyond bars_1m (the unbuilt
     ticks' minutes, the fetched broker bars; later wins), kept for the candidates of that minute (`submit`). Feature
     parity 2026-12-07 (docs/data/feature-parity-2026-12-07.md): without them every 1m/5m vector missed the decision
-    bar's last minute. At most TAILS_KEPT minutes are kept; never raises."""
+    bar's last minute. Nothing is kept unless shadow scoring is on (trading-safety TS5: the tails are the scorer's
+    only). At most TAILS_KEPT minutes are kept; never raises."""
     try:
+        if not getattr(eng.cfg, "shadow_score", False):
+            return
         frame = pd.concat(extra, ignore_index=True) if len(extra) > 1 else extra[0] if extra else pd.DataFrame()
         if not frame.empty:
             frame = frame.drop_duplicates("ts_utc", keep="last")
@@ -811,7 +817,10 @@ def submit(eng: Engine, ex: Exploration, arm: Arm, s: Pending, candidate_id: str
         from goldbot.engine.exploration import SUB_15M
         at = pd.Timestamp(decision).tz_convert("UTC")
         tail = ex.minute_tails.get(at) if arm.tf in SUB_15M else None
-        scorer(eng, ex).submit(Job(candidate_id=candidate_id, arm_id=arm.arm_id, tf=arm.tf, side=int(s.side),
+        sc = scorer(eng, ex)
+        if arm.tf in SUB_15M and tail is None:
+            sc.counts["tail_missing"] += 1
+        sc.submit(Job(candidate_id=candidate_id, arm_id=arm.arm_id, tf=arm.tf, side=int(s.side),
                                    decision=at), eng.bars_1m, tail)
     except Exception as exc:                  # noqa: BLE001 - scoring never reaches the engine's path
         log.warning("shadow scoring: candidate %s not queued (%s)", candidate_id, type(exc).__name__)
