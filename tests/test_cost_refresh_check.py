@@ -27,6 +27,16 @@ ROOT = Path(__file__).resolve().parents[1]
 ATR = {"1m": 1.0, "5m": 2.0, "15m": 4.0}
 SLOT = pd.Timestamp("2026-12-02 00:05", tz="UTC")       # Wednesday: Tuesday's day is the last one complete
 NOW = SLOT + pd.Timedelta(hours=1)
+LEGACY = {"v3": ROOT / "config" / "cost_of_record_v3.yaml", "v1": ROOT / "config" / "cost_of_record.yaml"}
+
+
+@pytest.fixture(autouse=True)
+def _legacy_tables(request, monkeypatch):
+    """The mechanics below were written against cor-2026-11-15.5 and cor-2026-10-31.2 (windows ending 11-06 and
+    10-30, so a 2026-12-02 slot judges a later window); the default `in_force` (the newest versions) has its own tests
+    (named `*in_force*`)."""
+    if "in_force" not in request.node.name:
+        monkeypatch.setattr(CR, "in_force", lambda config_dir=None: dict(LEGACY))
 
 
 def _icm(cost_stop: float = 0.10, cost_target: float = 0.08, cost_time: float = 0.2) -> pd.DataFrame:
@@ -317,6 +327,62 @@ def test_no_aux_db_skips_both_halves(tmp_path):
                  bars_path=None)
     assert out["v3"]["skipped"] == out["v1"]["skipped"] == "no aux.db" and out["due"] == []
     assert not (tmp_path / "aux.db").exists()
+
+
+# ---------------------------------------------------------------- the tables in force (COST-OF-RECORD-STALE)
+def test_in_force_judges_the_newest_version_of_each_basis_not_the_pinned_defaults():
+    """Health 2026-12-07: the job judged cor-2026-10-31.2 (superseded by cor-2026-12-02.1) and cor-2026-11-15.5
+    (superseded by .6). Point 6's refresh of a superseded table is the newer version itself."""
+    got = CR.in_force()
+    assert got == {"v3": ROOT / "config" / "cost_of_record_cor-2026-11-15.6.yaml",
+                   "v1": ROOT / "config" / "cost_of_record_cor-2026-12-02.1.yaml"}
+
+
+def test_in_force_a_window_inside_the_newest_tables_is_skipped_until_a_later_one_exists(tmp_path):
+    """A 2026-12-08 slot's window (11-24 .. 12-07) overlaps both newest tables (measured to 11-27T22:00): both halves
+    say so (health: can't check) until the 2026-12-12 slot, whose window (11-30 .. 12-11) is later."""
+    state = tmp_path / "state"
+    state.mkdir()
+    _seed(state, pd.Timestamp("2026-12-01 09:00", tz="UTC"))
+    acc = [SimpleNamespace(account_id="acct-icm", broker="icm")]
+    out = CR.run(acc, state, Store(tmp_path / "data"), pd.Timestamp("2026-12-08 00:05", tz="UTC"), bars_path=None,
+                 stale_quote_s=20.0)
+    assert out["v1"]["version"] == "cor-2026-12-02.1" and out["v1"]["skipped"] == CR.LATER_WINDOW
+    assert out["v3"]["version"] == "cor-2026-11-15.6" and out["v3"]["skipped"] == CR.LATER_WINDOW
+    later = CR.run(acc, state, Store(tmp_path / "data"), pd.Timestamp("2026-12-12 00:05", tz="UTC"), bars_path=None,
+                   stale_quote_s=20.0)
+    assert later["v1"]["window"] == {"from_day": "2026-11-30", "to_day": "2026-12-11"}
+    assert "skipped" not in later["v1"] and later["v1"]["n_fills"] == {"icm": 1}
+
+
+def test_in_force_a_v1_version_after_the_first_is_read_as_its_builder_built_it(tmp_path, monkeypatch):
+    """quant C3, like-for-like: cor-2026-12-02.1 was built with initial-stop legs charged once (stop_legs=False) and
+    the stale decision-quote rule (option (b)) against the accounts' decision rows; the trailing read asks for both."""
+    state = tmp_path / "state"
+    state.mkdir()
+    _seed(state, pd.Timestamp("2026-12-01 09:00", tz="UTC"))
+    seen: list[Any] = []
+    real = C.read_frames
+
+    def spy(*a: Any, **k: Any) -> Any:
+        seen.append((k.get("stop_legs"), k.get("stale_quote_s"), sorted(k.get("close_attempts") or {})))
+        return real(*a, **k)
+    monkeypatch.setattr(C, "read_frames", spy)
+    out = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"),
+                 pd.Timestamp("2026-12-12 00:05", tz="UTC"), bars_path=None, stale_quote_s=20.0)
+    assert seen == [(False, 20.0, ["acct-icm"])]
+    assert out["v1"]["definitions"] == CR.V1_DEFINITIONS_BUILDER.format(s=20.0)
+
+
+def test_in_force_two_files_of_one_version_skip_both_halves_without_failing(tmp_path, monkeypatch):
+    from goldbot.ops.checks import feeds
+    for name in ("cost_of_record.yaml", "cost_of_record_cor-x.1.yaml"):
+        (tmp_path / name).write_text('version: cor-x.1\nwindow_utc: ["a", "2026-11-27T22:00:00+00:00"]\ncells: {}\n')
+    monkeypatch.setattr(feeds, "COST_OF_RECORD_DIR", tmp_path)
+    out = CR.run([SimpleNamespace(account_id="a", broker="icm")], tmp_path, Store(tmp_path / "data"), SLOT,
+                 bars_path=None)
+    assert out["v1"]["skipped"] == out["v3"]["skipped"] == "cost of record unreadable: ValueError"
+    assert out["due"] == []
 
 
 # ---------------------------------------------------------------- registration

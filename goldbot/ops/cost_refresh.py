@@ -7,14 +7,19 @@ its broker's pooled cell of the same exit." This job runs it after nightly_costs
 session days (Monday-Friday opportunity days from 22:00 UTC, CME metals full closures left out) before the slot, on
 the send time, [lo, hi):
 
-* v3 (the table in force for new pre-registrations, `checks.feeds.COST_OF_RECORD_PATHS["v3"]`): the window's closed
+Both halves judge the table in force for NEW pre-registrations: the newest published version of the basis
+(`in_force`, `research.cost_versions.newest`; finding COST-OF-RECORD-STALE 2026-12-07). A superseded version keeps
+charging the lines pinned to it, but its point-6 refresh is the newer version itself.
+
+* v3 (basis fill_to_research_bar): the window's closed
   gold exploration fills and scheduled probes, replayed on the research 1m bars (`cost_of_record.fill_to_bar_rows`,
   the v3 definitions), against each cell's `charged_usd` (`refresh_review`: due, and thin cells listed apart). When
   the bars end before a fill of the window closed (FTB_TAIL_MIN before their end) or before its last day's close, the
   window moves back, up to MAX_SHIFT_SESSION_DAYS, to the latest whole session days they cover, and reports the span
   it used (quant C8); with none, it is skipped and says why;
-* v1 (`cor-2026-10-31.2`, still pinned by running lines): the window's frames as that table read them (`read_frames`
-  with stop legs in the exit slip, asked explicitly: quant C3) through `build_table`; each broker x session cell with
+* v1 (spread + floored slippage + commission): the window's frames as that table read them (quant C3: for
+  cor-2026-10-31.2 `read_frames` with stop legs in the exit slip, asked explicitly; for every later version as
+  `cost_of_record.main` builds, stop_legs=False and the stale decision-quote rule) through `build_table`; each broker x session cell with
   at least FTB_MIN_FILLS fills against what a screen charges for it, `ArmCosts.charged_round_trip_usd` (the larger of
   the frozen round trip and the cell's round_trip_ci90[1], quant C2), and the trusted stop overshoot against
   `overshoot_of_record_usd` (quant C6).
@@ -50,6 +55,12 @@ MAX_SHIFT_SESSION_DAYS = 10    # how far back the v3 window may move to days the
 WHOLE_DAY_SLACK = pd.Timedelta(minutes=75)
 V1_RESAMPLES = 200             # only the point estimates are compared with v1's charges; the interval is not read
 V1_DEFINITIONS = "read_frames as at cor-2026-10-31.2 (stop legs in exit slip)"
+# the v1-basis versions built with stop legs in the exit slip and no stale-quote rule (read like-for-like, quant C3);
+# every later v1 version was built by `cost_of_record.main` (stop_legs=False, stale decision quote rule, option (b))
+V1_STOP_LEG_VERSIONS = frozenset({"cor-2026-10-31.2"})
+V1_DEFINITIONS_BUILDER = ("read_frames as cost_of_record.main builds (initial-stop legs charged as overshoot only; "
+                          "stale decision quote over {s:g} s quarantined)")
+DECISIONS_PAD = pd.Timedelta(days=1)   # a close attempt can follow its leg's (stale) stamp by hours (as the builder)
 LATER_WINDOW = "window overlaps the table's measurement window (ADR 0084 point 6: a later window)"
 JOB = "cost_refresh_check"
 
@@ -184,7 +195,10 @@ def _v3(conn: sqlite3.Connection, table: Mapping[str, Any], hosts: Mapping[str, 
 
 
 def _v1(conn: sqlite3.Connection, costs: Any, hosts: Mapping[str, str], store: Any, slot: pd.Timestamp,
-        after: pd.Timestamp) -> dict[str, Any]:
+        after: pd.Timestamp, stale_quote_s: float | None = None) -> dict[str, Any]:
+    """The v1 half, read with the definitions the table was built on (quant C3): cor-2026-10-31.2 with stop legs in
+    the exit slip and no stale-quote rule; every later version as `cost_of_record.main` builds it (stop_legs=False,
+    the stale decision-quote rule at `stale_quote_s`, `risk.stale_tick_seconds` when None)."""
     version = str(costs.of_record.version)
     first, z, lo, hi = window(slot)
     if lo < after:
@@ -193,12 +207,25 @@ def _v1(conn: sqlite3.Connection, costs: Any, hosts: Mapping[str, str], store: A
     for host in hosts:
         df = store.read("exit_fills", source=host, symbol=None, start=lo, end=hi)
         legs[host] = df if df is not None else pd.DataFrame()
-    fr = COR.read_frames(conn, legs, hosts, lo, hi, stop_legs=True)     # as cor-2026-10-31.2 read them (quant C3)
+    if version in V1_STOP_LEG_VERSIONS:
+        fr = COR.read_frames(conn, legs, hosts, lo, hi, stop_legs=True)     # as cor-2026-10-31.2 read them (C3)
+        definitions = V1_DEFINITIONS
+    else:
+        if stale_quote_s is None:
+            from goldbot.config import load_settings
+            stale_quote_s = float(load_settings().risk.stale_tick_seconds)
+        attempts: dict[str, pd.DataFrame] = {}
+        for host in hosts:
+            d = store.read("decisions", source=host, symbol=None, start=lo - DECISIONS_PAD, end=hi + DECISIONS_PAD)
+            attempts[host] = d if d is not None else pd.DataFrame()
+        fr = COR.read_frames(conn, legs, hosts, lo, hi, stop_legs=False, stale_quote_s=stale_quote_s,
+                             close_attempts=attempts)
+        definitions = V1_DEFINITIONS_BUILDER.format(s=stale_quote_s)
     if fr.entries.empty:
         return {"version": version, "window": _span(first, z), "skipped": "no exploration fill in the window"}
     trailing = COR.build_table(fr, version="trailing", window_utc=(lo.isoformat(), hi.isoformat()),
                                resamples=V1_RESAMPLES)
-    return {**v1_check(costs, trailing), "window": _span(first, z)}
+    return {**v1_check(costs, trailing), "window": _span(first, z), "definitions": definitions}
 
 
 # the only errors that are a `skipped` at the compute step (quant C4): unreadable files, aux.db, bad data; a KeyError,
@@ -211,11 +238,26 @@ def _measured_until(table: Mapping[str, Any]) -> pd.Timestamp:
     return end.tz_localize("UTC") if end.tzinfo is None else end
 
 
+def in_force(config_dir: Path | None = None) -> dict[str, Path]:
+    """basis -> the table a NEW pre-registration pins (the newest published version of each basis,
+    `cost_versions.newest`; finding COST-OF-RECORD-STALE): the tables point 6 judges. A superseded version keeps
+    charging the lines pinned to it, but its refresh is the newer version itself, so it is not re-judged."""
+    from goldbot.ops.checks.feeds import COST_OF_RECORD_DIR
+    from goldbot.research import cost_versions as CV
+    folder = config_dir or COST_OF_RECORD_DIR
+    return {basis: CV.newest(basis, folder).path for basis in ("v3", "v1")}
+
+
 def run(accounts: Sequence[Any], state_dir: Path, store: Any, slot: pd.Timestamp, *, bars_path: str | None,
-        tables: Mapping[str, Path] | None = None) -> dict[str, Any]:
-    """The job's result (module docstring): {"window", "v3", "v1", "due"}; `due` lists "<version key> <cell>"."""
-    from goldbot.ops.checks.feeds import COST_OF_RECORD_PATHS
-    paths = dict(tables or COST_OF_RECORD_PATHS)
+        tables: Mapping[str, Path] | None = None, stale_quote_s: float | None = None) -> dict[str, Any]:
+    """The job's result (module docstring): {"window", "v3", "v1", "due"}; `due` lists "<version key> <cell>".
+    `tables` (basis -> file) defaults to `in_force()`; `stale_quote_s` is the v1 builder's stale-quote threshold
+    (`risk.stale_tick_seconds`), read for a v1 version built with it."""
+    try:
+        paths = dict(tables or in_force())
+    except (LookupError, ValueError) as exc:     # no table or two files of one version: both halves can't check
+        why = f"cost of record unreadable: {type(exc).__name__}"
+        return {"window": _span(*window(slot)[:2]), "v3": {"skipped": why}, "v1": {"skipped": why}, "due": []}
     first, last, _, _ = window(slot)
     out: dict[str, Any] = {"window": {**_span(first, last), "session_days": REFRESH_SESSION_DAYS}}
     hosts_all = {str(a.account_id): str(a.broker) for a in accounts}
@@ -237,7 +279,7 @@ def run(accounts: Sequence[Any], state_dir: Path, store: Any, slot: pd.Timestamp
                 continue
             try:
                 out[key] = _v3(conn, table, hosts, bars_path, slot, after) if key == "v3" else \
-                    _v1(conn, costs, hosts, store, slot, after)
+                    _v1(conn, costs, hosts, store, slot, after, stale_quote_s)
             except _COMPUTE_ERRORS as exc:
                 out[key] = {"version": str(table.get("version")), "skipped": f"not computed: {type(exc).__name__}"}
     finally:
@@ -247,4 +289,4 @@ def run(accounts: Sequence[Any], state_dir: Path, store: Any, slot: pd.Timestamp
     return out
 
 
-__all__ = ["JOB", "REFRESH_SESSION_DAYS", "run", "v1_check", "v1_costs", "v3_check", "window", "window_ending"]
+__all__ = ["JOB", "REFRESH_SESSION_DAYS", "in_force", "run", "v1_check", "v1_costs", "v3_check", "window", "window_ending"]

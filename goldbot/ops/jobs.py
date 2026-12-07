@@ -422,7 +422,8 @@ def cost_refresh_check(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     from goldbot.ops import cost_refresh
     costs = ctx.settings.costs
     bars = costs.refresh_bars_path or ctx.settings.research.discovery.bars_path
-    return cost_refresh.run(ctx.accounts, ctx.state_dir, ctx.store, slot, bars_path=bars)
+    return cost_refresh.run(ctx.accounts, ctx.state_dir, ctx.store, slot, bars_path=bars,
+                            stale_quote_s=float(ctx.settings.risk.stale_tick_seconds))
 
 
 def gold_symbols(accounts: Sequence[Any]) -> dict[str, str]:

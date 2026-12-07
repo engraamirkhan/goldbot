@@ -36,6 +36,7 @@ class Published:
     basis: Basis
     path: Path
     measured_until: pd.Timestamp       # window_utc[1]: the end of its measurement window (UTC)
+    brokers: tuple[str, ...] = ()      # the brokers with gold cells (cell keys without an instrument suffix)
 
 
 def _read(path: Path) -> Published:
@@ -43,13 +44,14 @@ def _read(path: Path) -> Published:
         raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         version = str(raw["version"])
         end = pd.Timestamp(raw["window_utc"][1])
+        brokers = tuple(sorted(str(k) for k in (raw.get("cells") or {}) if ":" not in str(k)))
     except (OSError, yaml.YAMLError, KeyError, IndexError, TypeError, ValueError) as exc:
         raise ValueError(f"cost of record {path.name} unreadable: {type(exc).__name__}") from exc
     end = end.tz_localize("UTC") if end.tzinfo is None else end.tz_convert("UTC")
     basis: Basis = "v3" if raw.get("basis") == V3_BASIS else "v1"
     if path.name not in DEFAULT_FILES and path.stem != PREFIX + version:
         raise ValueError(f"{path.name} carries version {version!r}: a versioned file carries its own version")
-    return Published(version=version, basis=basis, path=path, measured_until=end)
+    return Published(version=version, basis=basis, path=path, measured_until=end, brokers=brokers)
 
 
 def published(config_dir: str | Path) -> dict[str, Published]:
