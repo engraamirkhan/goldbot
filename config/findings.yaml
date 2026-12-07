@@ -785,3 +785,60 @@ findings:
       refuses there); closes when every MT5 box runs them and the brain shows an mt5_terminal line per terminal,
       recorded in the deploy note
     check: {fn: manual, params: {done_on: 2026-12-06, evidence: "PR 611 deployed on all hosts; box files installed on icm2, probe2 and vantage by a hash-checked targeted install (no restart); vantage drop-ins pass Vantage247 and ICMarkets; brain health 13:54 UTC shows mt5_terminal OK for icm-demo, icm-probe, vantage-demo; first real LiveUpdate under the hook still to be watched"}}
+
+  # G7 red-team 2026-12-07 (research-director, ml-researcher, cto; ~/tmp/redteam-1207): team-originated, owner 0.
+  - id: ENG-FEATURE-PARITY
+    title: Engine-scored model inputs match the training snapshots (0 of 374 candidates matched in the 7 days to 2026-12-07)
+    owner: data-engineer
+    severity: high
+    due: 2026-12-14
+    source: G7 red-team 2026-12-07 CTO F7 and research-director finding 2; root-cause note by 12-10; passes at >= 99 % of candidates matching every served model's inputs on a trading day that includes an engine restart, with a daily health row
+    check: {fn: manual, params: {}}
+
+  - id: RBR15-CONTROL-MAP
+    title: The self-retrain maps RBR15's signed control RBRC15 (named_controls ignores replay:<ARM> controls; n_control 0 on 2026-12-06)
+    owner: implementer
+    severity: high
+    due: 2026-12-12
+    source: G7 red-team 2026-12-07 research-director finding 1 (code contradicts the signed sr-v2 card); passes when the 12-13 dry run projects RBR15 n_control >= 50
+    check: {fn: manual, params: {}}
+
+  - id: DEPLOY-BOUNDED
+    title: Deploys are bounded and staggered (ssh timeouts, one engine at a time, session guard, per-account 10-minute check in the log)
+    owner: sre
+    severity: medium
+    due: 2026-12-10
+    source: G7 red-team 2026-12-07 CTO F4/F8 (12-06 deploy hung 25 min on one host; engines stop in the same second, 9 of 13 in session); passes 12-08..12-14 with no two engine stops within 60 s and no deploy run over 15 min
+    check: {fn: manual, params: {}}
+
+  - id: G3-PRECALL
+    title: Evaluator pre-call of the 2027-01-15 kill/continue test from stored numbers only, posted on the status issue
+    owner: evaluator
+    severity: medium
+    due: 2026-12-09
+    source: G7 red-team 2026-12-07 research-director action 1 (P(continue) about 1 % or less); no new outcome read, K 0
+    check: {fn: manual, params: {}}
+
+  - id: RESEARCH-LINE-LEDGER
+    title: Research plan and live-candidate list re-dated with a line ledger, at most 5 live lines, lines with no sized read by 2027-06-30 closed and their K released
+    owner: research-director
+    severity: medium
+    due: 2026-12-11
+    source: G7 red-team 2026-12-07 research-director action 1 (both files unchanged since 2026-11-18)
+    check: {fn: manual, params: {}}
+
+  - id: RETRAIN-GATE-CALIBRATION
+    title: Self-retrain promotion gate calibrated with negative and positive label controls; a power line in every run record before the 12-13 read
+    owner: ml-researcher
+    severity: medium
+    due: 2026-12-12
+    source: G7 red-team 2026-12-07 ml-researcher action 1 (the 2026-11-30 power line did not land; 12-25 day clusters may over-reject); K 0
+    check: {fn: manual, params: {}}
+
+  - id: DRIFT-TRAIN-REFERENCE
+    title: drift_watch compares served inputs against the training-window distribution stored at fit, so a weekly-replaced model is measured from day one
+    owner: ml-researcher
+    severity: medium
+    due: 2026-12-15
+    source: G7 red-team 2026-12-07 CTO U1 (0 of 19 models measured; the 28-day post-activation reference is never reached); passes when >= 1 serving model is measured within 48 h of the 12-13 retrain
+    check: {fn: manual, params: {}}
