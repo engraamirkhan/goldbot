@@ -18,7 +18,17 @@ import pytest
 
 from goldbot.ops import health
 from goldbot.ops.health import AccountRef, HealthReport, HealthWatch
-from tests.test_health import NOW, SETTINGS, ago, engine, healthy_state, make_ctx, order_row, write
+from tests.test_health import (
+    NOW,
+    SETTINGS,
+    ago,
+    engine,
+    healthy_costs,
+    healthy_state,
+    make_ctx,
+    order_row,
+    write,
+)
 
 GOLDEN = Path(__file__).parent / "data" / "health_run_checks_golden.json"
 B = "icm-b"
@@ -121,7 +131,8 @@ def _capture(tmp_path: Path) -> dict[str, list[list[str]]]:
             "busy_static": _rows(health.run_checks(_busy_ctx(busy), static_only=True), busy)}
 
 
-def test_run_checks_gives_the_same_names_statuses_reasons_and_order_as_before_the_split(tmp_path):
+def test_run_checks_gives_the_same_names_statuses_reasons_and_order_as_before_the_split(tmp_path, monkeypatch):
+    healthy_costs(monkeypatch, tmp_path / "config")           # never the repository's own pins (they move)
     got = _capture(tmp_path)
     if os.environ.get("GOLDBOT_WRITE_HEALTH_GOLDEN"):
         GOLDEN.write_text(json.dumps(got, indent=1) + "\n", encoding="utf-8")

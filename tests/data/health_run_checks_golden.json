@@ -342,8 +342,8 @@
   ],
   [
    "costs:of_record",
-   "warn",
-   "consumer arm_costs.yaml cost_of_record, research.position COST_OF_RECORD, weekly_review COST_OF_RECORD charges cor-2026-10-31.2, superseded by cor-2026-12-02.1; 5 non-sparse cells charge less than the newest; consumer arm_costs.yaml fill_to_bar_cost, research.discovery.cost_of_record charges cor-2026-11-15.5, superseded by cor-2026-11-15.6; 26 non-sparse cells charge less than the newest: research and qualification charge stale costs; publish a new version (.N+1, a new file; an existing version is never rewritten) via PR (ADR 0064, ADR 0084 point 6); lines pinned to an older version keep charging it until re-pinned"
+   "ok",
+   "newest cost of record per basis measured within 30 d and every consumer charges it (v1 cor-h.1 1 d, v3 cor-h.2 1 d)"
   ],
   [
    "costs:refresh_due",
@@ -971,8 +971,8 @@
   ],
   [
    "costs:of_record",
-   "warn",
-   "consumer arm_costs.yaml cost_of_record, research.position COST_OF_RECORD, weekly_review COST_OF_RECORD charges cor-2026-10-31.2, superseded by cor-2026-12-02.1; 5 non-sparse cells charge less than the newest; consumer arm_costs.yaml fill_to_bar_cost, research.discovery.cost_of_record charges cor-2026-11-15.5, superseded by cor-2026-11-15.6; 26 non-sparse cells charge less than the newest: research and qualification charge stale costs; publish a new version (.N+1, a new file; an existing version is never rewritten) via PR (ADR 0064, ADR 0084 point 6); lines pinned to an older version keep charging it until re-pinned"
+   "ok",
+   "newest cost of record per basis measured within 30 d and every consumer charges it (v1 cor-h.1 1 d, v3 cor-h.2 1 d)"
   ],
   [
    "costs:refresh_due",
