@@ -321,8 +321,8 @@ def test_the_snapshot_reader_and_the_engines_store_reader_resolve_the_same_minut
     monkeypatch.setattr(books, "live_key", lambda eng: ("icm-probe", "XAUUSD"))
     monkeypatch.setattr(books, "legacy_live_key", lambda eng: ("icm", "XAUUSD"))
     lo, now = START, SLOT
-    rel, own = history._store_reader(SimpleNamespace(store=store, cfg=SimpleNamespace(release_symbol="XAUUSD")),
-                                     lo, now)()
+    eng: Any = SimpleNamespace(store=store, cfg=SimpleNamespace(release_symbol="XAUUSD"))
+    rel, own = history._store_reader(eng, lo, now)()
     cut = pd.Timestamp(own["ts_utc"].iloc[0])
     engine = pd.concat([rel[rel["ts_utc"] < cut], own], ignore_index=True).sort_values("ts_utc").reset_index(drop=True)
     versions = minute_versions(store, account_id="icm-probe", broker="icm", symbol="XAUUSD", start=lo, end=now,
