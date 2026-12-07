@@ -18,7 +18,9 @@ def _state(tmp: Path, a: str = "icm-probe", *, started: float = SINCE + 20, pass
     (st / f"heartbeat_engine-{a}.json").write_text(json.dumps(
         {"ts": beat, "started": started, "passes": passes, "phase": phase}))
     (st / f"engine_{a}.json").write_text(json.dumps({"ts": engine_ts, "open_positions": 2, "positions_unreadable": 0,
-                                                      "unconfirmed_orders": [], **engine}))
+                                                      "unconfirmed_orders": {"count": 0, "oldest_age_s": None,
+                                                                             "oldest_utc": None, "symbol": "XAUUSD"},
+                                                      **engine}))
     return st
 
 
@@ -51,6 +53,28 @@ def test_a_healthy_account_passes_every_item(tmp_path):
     assert dc.exit_code([r]) == 0
     text = dc.render([r], SINCE, NOW)
     assert "icm-probe: PASS" in text and "restarted by the deploy" in text and "OPEN" in text
+
+
+def test_an_empty_unconfirmed_summary_is_not_an_unconfirmed_order(tmp_path):
+    """engine/unconfirmed.py summary() always writes a dict; {"count": 0, ...} is truthy but means none."""
+    _state(tmp_path)
+    _decision_part(tmp_path, "icm-probe", SINCE + 300)
+    pos = dict((i.name, i) for i in _one(tmp_path).items)["positions"]
+    assert pos.status == "ok", pos
+
+
+def test_a_positive_unconfirmed_count_fails_positions(tmp_path):
+    _state(tmp_path, unconfirmed_orders={"count": 2, "oldest_age_s": 40.0, "oldest_utc": "x", "symbol": "XAUUSD"})
+    _decision_part(tmp_path, "icm-probe", SINCE + 300)
+    pos = dict((i.name, i) for i in _one(tmp_path).items)["positions"]
+    assert pos.status == "fail" and "2 unconfirmed orders" in pos.detail
+
+
+def test_an_unreadable_unconfirmed_summary_fails_closed(tmp_path):
+    _state(tmp_path, unconfirmed_orders={"count": "many"})
+    _decision_part(tmp_path, "icm-probe", SINCE + 300)
+    pos = dict((i.name, i) for i in _one(tmp_path).items)["positions"]
+    assert pos.status == "fail" and "unreadable" in pos.detail
 
 
 def test_no_decision_close_yet_is_pending_not_a_fault(tmp_path):

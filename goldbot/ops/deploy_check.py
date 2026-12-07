@@ -142,8 +142,17 @@ def _positions(checks: dict[str, dict[str, Any]], engine: dict[str, Any] | None,
     problems = []
     if int(engine.get("positions_unreadable") or 0):
         problems.append(f"broker positions unreadable {engine.get('positions_unreadable')}x in a row")
-    if engine.get("unconfirmed_orders"):
-        problems.append("unconfirmed orders")
+    # engine/unconfirmed.py summary() is always a dict ({"count": 0, ...} when none): judge the count, not truthiness.
+    # A shape it cannot read fails closed.
+    unconfirmed = engine.get("unconfirmed_orders") or {}
+    try:
+        n_unconfirmed = int(unconfirmed.get("count") or 0) if isinstance(unconfirmed, dict) else -1
+    except (TypeError, ValueError):
+        n_unconfirmed = -1
+    if n_unconfirmed < 0:
+        problems.append(f"unconfirmed_orders unreadable ({str(unconfirmed)[:60]})")
+    elif n_unconfirmed > 0:
+        problems.append(f"{n_unconfirmed} unconfirmed orders")
     stops = checks.get(f"stop_coverage:{a}")
     if stops is not None and stops.get("status") == "fail":
         problems.append(f"stop_coverage {str(stops.get('reason', ''))[:120]}")
