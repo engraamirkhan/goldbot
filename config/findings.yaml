@@ -801,7 +801,7 @@ findings:
     severity: high
     due: 2026-12-12
     source: G7 red-team 2026-12-07 research-director finding 1 (code contradicts the signed sr-v2 card); passes when the 12-13 dry run projects RBR15 n_control >= 50
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-07, evidence: "named_controls reads replay:<id> controls (carrier/cycle-1207, branch fix/rbr15-control-and-losers-1207); quant-signed 0 K erratum prereg-amendment-2026-12-07-rbr15-control-erratum.md with C1-C3 applied; icm RBR15 n_control 0 -> 165 at the 12-06 cutoff, projected 280 at 12-13"}}
 
   - id: DEPLOY-BOUNDED
     title: Deploys are bounded and staggered (ssh timeouts, one engine at a time, session guard, per-account 10-minute check in the log)
@@ -857,4 +857,61 @@ findings:
     severity: medium
     due: 2026-12-11
     source: ENG-FEATURE-PARITY root cause 2026-12-07 (docs/data/feature-parity-2026-12-07.md RC3); the engine reads quarantined minutes at warm start, trading-safety to check the other face; passes when the brain re-check shows icm-probe 15m at 0 columns differing
+    check: {fn: manual, params: {}}
+
+  # Review follow-ups, cycle 2026-12-07 (quant, code, trading-safety, security on carrier/cycle-1207).
+  - id: MODEL-WATCH-REREAD-1M5M
+    title: Every model_watch keep or demotion of a 1m/5m arm since 2026-11-29 re-scored on stored snapshot vectors under the same rule (K +0)
+    owner: ml-researcher
+    severity: medium
+    due: 2026-12-18
+    source: quant review 2026-12-07 (scorer tail RC1 skewed forward scores; keeps and demotions both re-read, never demotions only; windows restart at the deploy or use the re-scored history, never mixed)
+    check: {fn: manual, params: {}}
+
+  - id: COST-DEFAULT-REPIN
+    title: Default cost tables of research consumers moved to the newest cost of record, and past survivors re-read at it before any demo promotion
+    owner: research-director
+    severity: medium
+    due: 2026-12-14
+    source: quant review 2026-12-07 F1 (defaults charge cor-2026-10-31.2 / .5 while .6 and 12-02.1 exist; about 0.02-0.08 R a trade optimistic); quant signs; autodisc bps re-pin uses the gold price of the new table's window; health WARNs until done
+    check: {fn: manual, params: {}}
+
+  - id: SNAPSHOT-PRE-RULE-ROWS
+    title: Vantage snapshot rows written before the engine_read rule are recomputed under it or excluded from fits, before the 2026-12-13 self-retrain
+    owner: data-engineer
+    severity: medium
+    due: 2026-12-12
+    source: quant review 2026-12-07 (RC2 reached about 110 decision-frame columns on vantage; admit a pre-rule row only if recomputing it under engine_read gives the model inputs within 1e-3 relative; boundary is the snapshot write time, filter on read_rule)
+    check: {fn: manual, params: {}}
+
+  - id: TWIN-PARITY
+    title: Random twins read net positive after costs; label path, geometry, ladder-redraw, truncation and null-spread checks (P1-P5) before twin_report decides anything
+    owner: quant-reviewer
+    severity: high
+    due: 2026-12-18
+    source: evaluator and quant 2026-12-07 (icm RBRC15 +0.21 R, LCZ3D +0.32 R, vantage RBRC15 +0.42 R; stop-size gap explains about 0.01 R); history null 2010-2024 only
+    check: {fn: manual, params: {}}
+
+  - id: COHORT-SHADOW-FOLLOWUPS
+    title: Unlimited cohort end rule hardened (ledger read failure refuses entries, late closes re-read for the prior week, unread journal over 1 h raises a health WARN)
+    owner: implementer
+    severity: low
+    due: 2026-12-18
+    source: trading-safety review 2026-12-07 of the cohort shadow-end fix (three LOWs; under-counting only, demo only)
+    check: {fn: manual, params: {}}
+
+  - id: ENG-RELEASE-DIRS
+    title: Immutable per-release directories on the brain so engines stop one at a time, not in the same second
+    owner: sre
+    severity: medium
+    due: 2026-12-31
+    source: ADR 0119 option (c); trading-safety review 2026-12-07 (engine-side exits wait while every engine is down)
+    check: {fn: manual, params: {}}
+
+  - id: VANTAGE-10016
+    title: Cause of the vantage RBR15 send FAILED_EXEC retcode 10016 (invalid stops) on 2026-12-07 found before any vantage arm sends again
+    owner: microstructure-researcher
+    severity: low
+    due: 2026-12-18
+    source: research-director ruling 2026-12-07 (stop distance against the quoted spread and the broker stops level)
     check: {fn: manual, params: {}}
