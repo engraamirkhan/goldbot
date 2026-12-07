@@ -166,10 +166,13 @@ def check_costs_published(ctx: HealthContext) -> Check:
 
 
 # quant ruling 2026-11-06 Q9: research screens, qualification and the cost stop charge the cost of record; a broker's
-# cells last measured longer ago than this are stale (the probes were halved on ICM the same day). Both published
-# tables are watched (diagnostics 2026-12-02: only v1 was, while v3 is research.discovery.cost_of_record's default and
-# what new pre-registrations pin, ADR 0084); lines pinned to v1 still read config/cost_of_record.yaml
+# cells last measured longer ago than this are stale (the probes were halved on ICM the same day). Both bases are
+# watched (diagnostics 2026-12-02: only v1 was, while v3 is research.discovery.cost_of_record's default and what new
+# pre-registrations pin, ADR 0084). Finding COST-OF-RECORD-STALE (2026-12-07): every published version loads by its pin
+# (research.cost_versions), so the table that ages is the NEWEST of each basis, the one a new pre-registration pins;
+# COST_OF_RECORD_PATHS stay the defaults arm_costs.yaml and research.discovery name for the lines pinned to them
 _CONFIG = Path(__file__).resolve().parents[3] / "config"
+COST_OF_RECORD_DIR: Path = _CONFIG
 COST_OF_RECORD_PATHS: dict[str, Path] = {"v1": _CONFIG / "cost_of_record.yaml",
                                          "v3": _CONFIG / "cost_of_record_v3.yaml"}
 COST_OF_RECORD_STALE_DAYS = 30.0
@@ -182,32 +185,42 @@ COST_OF_RECORD_REMEDY = ("publish a new version (.N+1, a new file; an existing v
 
 @register_check("global", block=BLOCK_COSTS_PUBLISHED, pos=20)
 def check_cost_of_record(ctx: HealthContext) -> Check:
-    """WARN when a cost of record's measurement window (`window_utc` of each table in COST_OF_RECORD_PATHS, every
-    broker's cells: ICM and Vantage) ended more than COST_OF_RECORD_STALE_DAYS ago, or a table is unreadable; never
-    FAIL (no entry depends on it). The tables are config of record: the remedy is a new version in a new file,
-    published via PR (COST_OF_RECORD_REMEDY), never a command that rewrites config/ on the host."""
-    import yaml
+    """WARN when the newest published cost of record of a basis (v1, v3: `cost_versions.published` over
+    COST_OF_RECORD_DIR) ended its measurement window more than COST_OF_RECORD_STALE_DAYS ago (its gold brokers' cells:
+    ICM and Vantage), when a basis has none, or when a table is unreadable; never FAIL (no entry depends on it). Older
+    versions stay loadable for the lines pinned to them and are named in the reason. The remedy is a new version in a
+    new file, published via PR (COST_OF_RECORD_REMEDY), never a command that rewrites config/ on the host."""
+    from goldbot.research import cost_versions as CV
     name = "costs:of_record"
+    try:
+        pub = CV.published(COST_OF_RECORD_DIR)
+    except ValueError as exc:
+        return Check(name=name, status="warn", reason=f"{exc}: research and qualification may charge stale costs; "
+                                                      + COST_OF_RECORD_REMEDY)
     warns: list[str] = []
-    for version, path in COST_OF_RECORD_PATHS.items():
-        try:
-            raw = yaml.safe_load(path.read_text()) or {}
-            end = pd.Timestamp(raw["window_utc"][1])
-            brokers = sorted(raw.get("cells") or {})
-        except (OSError, ValueError, KeyError, IndexError, TypeError, yaml.YAMLError) as exc:
-            warns.append(f"cost of record {version} unreadable: {type(exc).__name__}")
+    fresh: list[str] = []
+    newest: set[str] = set()
+    for basis in CV.BASES:
+        got = [p for p in pub.values() if p.basis == basis]
+        if not got:
+            warns.append(f"cost of record {basis}: none published")
             continue
-        end = end.tz_localize("UTC") if end.tzinfo is None else end
-        days = (ctx.now - end).total_seconds() / 86400
+        p = max(got, key=lambda x: (x.measured_until, x.version))
+        newest.add(p.version)
+        days = (ctx.now - p.measured_until).total_seconds() / 86400
         if days > COST_OF_RECORD_STALE_DAYS:
-            warns.append(f"cost of record {version} cells of {', '.join(brokers)} last measured {days:.0f} d ago (> "
-                         f"{COST_OF_RECORD_STALE_DAYS:.0f} d)")
+            warns.append(f"cost of record {basis} {p.version} cells of {', '.join(p.brokers) or 'no broker'} last "
+                         f"measured {days:.0f} d ago (> {COST_OF_RECORD_STALE_DAYS:.0f} d)")
+        else:
+            fresh.append(f"{basis} {p.version} {days:.0f} d")
+    pinned = sorted(v for v in pub if v not in newest)
+    older = f"; older versions loadable for their pins: {', '.join(pinned)}" if pinned else ""
     if warns:
         return Check(name=name, status="warn", reason=(
             "; ".join(warns) + ": research and qualification charge stale costs; " + COST_OF_RECORD_REMEDY))
     return Check(name=name, status="ok",
-                 reason=f"every broker's cost-of-record cells measured within {COST_OF_RECORD_STALE_DAYS:.0f} d "
-                        f"({', '.join(COST_OF_RECORD_PATHS)})")
+                 reason=f"newest cost of record per basis measured within {COST_OF_RECORD_STALE_DAYS:.0f} d "
+                        f"({', '.join(fresh)}){older}")
 
 
 def _refresh_job(ctx: HealthContext) -> dict[str, Any]:

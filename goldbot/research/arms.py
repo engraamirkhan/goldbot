@@ -456,7 +456,29 @@ class FillToBarTable(FrozenRecord):
 ArmCosts.model_rebuild()          # `of_record` / `fill_to_bar` name tables defined after it
 
 
-def load_costs(path: Path) -> ArmCosts:
+def load_costs(path: Path, *, version: str | None = None) -> ArmCosts:
+    """The cost model at `path` with the tables it names (v1 `cost_of_record`, v3 `fill_to_bar_cost` or the sibling
+    FILL_TO_BAR_FILE). `version` (a pre-registration's pin; finding COST-OF-RECORD-STALE, backlog 294): the published
+    table of that version in the cost model's folder (`cost_versions.published`) replaces the default of its basis,
+    so a line pinned to an older version keeps it and a new one reads its own; an unpublished version raises before
+    any bar is read. None: the defaults, unchanged."""
+    costs = _load_costs(Path(path))
+    if version is None or version in (getattr(costs.of_record, "version", None),
+                                      getattr(costs.fill_to_bar, "version", None)):
+        return costs
+    from goldbot.research import cost_versions
+    got = cost_versions.published(Path(path).parent).get(version)
+    if got is None:
+        raise ValueError(f"cost of record version {version!r} is not published in {Path(path).parent}")
+    table = yaml.safe_load(got.path.read_text(encoding="utf-8"))
+    if got.basis == "v3":
+        swap: dict[str, Any] = {"fill_to_bar": load_record(FillToBarTable, table, source="cost_of_record_v3")}
+    else:
+        swap = {"of_record": load_record(CostOfRecord, table, source="cost_of_record")}
+    return costs.model_copy(update=swap)
+
+
+def _load_costs(path: Path) -> ArmCosts:
     raw = yaml.safe_load(Path(path).read_text())
     extra: dict[str, Any] = {"spread_both_legs_usd": float(raw["spread_both_legs_usd"])} \
         if "spread_both_legs_usd" in raw else {}
