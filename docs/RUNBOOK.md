@@ -427,7 +427,7 @@ upload of every box takes under 10 minutes).**
 |---|---|---|
 | P1 | Back up every box: on the operator machine `scripts/mt5_box_backup.sh <alias> ...` after 21:00 UTC or at the weekend (it refuses Mon-Fri 07:00-21:00 UTC: the bridge shares the CPU). First `--measure <alias>` (read-only `du`): the Object Storage budget is 20 GB with a warning at 15 GB (`object_storage`). Each box sends two parts, `wine` (Windows Python, the MT5 terminals, their server lists and settings) and `system` (goldbot units and drop-ins, `/etc/goldbot`, root-owned scripts), through the brain's append-only restic key, under restic host `mt5-box-<alias>`, as plain tar so restic deduplicates unchanged files; `scripts/backup_retention.sh` keeps 7 daily and 4 weekly per box and part. Never in it: the terminal's saved logins (`accounts.dat`), the goldbot secret store, keyrings, ssh and VNC files; an archive holding one of those names, a Wine prefix whose `user.reg` holds a Windows `Credential Manager` store, a truncated stream (the brain re-checks the operator's byte count and SHA-256) or one without `terminal64.exe` is never sent. The snapshots still name the broker accounts (MT5 logins in the terminals' settings): identifier-bearing, so a `dump` is never written to the repo, an issue, a chat or any shared place. | every part prints `stored`; on the brain `state/box_backup_last.json` has `"ok": true` per box and part |
 | P2 | Integrity drill (no VM needed): on the brain `.venv/bin/python -m goldbot.ops.box_backup dump --box <alias> --part wine \| tar -tf - \| grep -c terminal64.exe` | at least 1 |
-| P3 | Protection: on the brain `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.protection_check'` (read-only: the bridge's `account_positions`, no order, no modify) | exit 0: every open position on every demo account has a broker stop and target |
+| P3 | Protection: on the brain `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.protection_check'` (read-only: the bridge's `account_positions` through an observe-only client that refuses any write itself; every enabled account, demo and real) | exit 0: every open position on every enabled account has a broker stop and target |
 | P4 | Credentials: each account's MT5 password and login exist only in its box's secret store. Confirm (key names only) that a second copy exists outside the box (owner's password manager), else a rebuilt box cannot log in without the owner | written yes/no per account in the ops notes |
 
 **Detection.** On the brain `bridge:<account>` FAILs and Telegram pages after 5 minutes (the tunnel restarts every
@@ -690,21 +690,23 @@ and the rest still arrives. It never contains account numbers or emails.
   Before goldbot-deploy-all deploys the MT5 boxes it opens the brain's alert window (below). It deploys the boxes one
   at a time, the canary box (icm-probe) first, and holds every later box and the brain as soon as one box is not on
   the target.
-* **Brain engines: not in the opens, one at a time, each verified (red-team 2026-12-07 F4/F8).** A forward deploy on
-  the brain is refused Mon-Fri 07:00-10:00 and 12:30-15:30 UTC (the London and New York opens) while an engine is
-  enabled, unless `--live-fault "<reason>"` names the live fault it fixes. By hand it exits 75 with
+* **Brain engines: not in the opens or on Friday evening, the canary verified (red-team 2026-12-07 F4/F8,
+  trading-safety TS1/TS4).** A forward deploy on the brain is refused Mon-Fri 07:00-10:00 and 12:30-15:30 UTC (the
+  London and New York opens) and Fri 20:00-22:00 UTC (before the weekend close) while an engine is enabled, unless
+  `--live-fault "<reason>"` names the live fault it fixes. By hand it exits 75 with
   `refused: engine restarts are held in the London and New York opens ...` and nothing changed; deploy again after
   the window. A Telegram approval in the window is kept, told once as `refused ... the approval is kept and applied
   after the window`, and the deploy timer applies it when the window ends. A rollback is never held. The checkout is
-  shared, so all engines still stop together for the switch; they then start one at a time, `icm-probe` first, and
-  each must show a completed pass (its loop heartbeat `state/heartbeat_engine-<account>.json`: started after the
-  restart, `passes` at least 1) within 240 s before the next one starts. The other services come back right after
-  the canary's pass. No pass in time rolls the whole deploy back with
-  `engine@<account>: no completed pass within 240 s of its restart (the engines after it were not started on this
-  version)`: read that engine's journal (`journalctl -u goldbot-engine@<account> -n 200`). The cost is one pass of
-  extra downtime per later engine (record: `engine down N s`).
+  shared, so all engines still stop together for the switch; `icm-probe` then starts first, without blocking, and
+  must show two completed passes (its loop heartbeat `state/heartbeat_engine-<account>.json`: started after the
+  restart, `passes` at least 2) within 240 s of the restart. The other services and then the other engines come back
+  back to back. No passes in time roll the whole deploy back with
+  `engine@icm-probe: no completed pass within 240 s of its restart (the engines after it were not started on this
+  version)`: read its journal (`journalctl -u goldbot-engine@icm-probe -n 200`). The cost is the canary's start for
+  the other engines, once (record: `engine down N s; engine down per engine: icm-probe N s, ...`).
 * **goldbot-deploy-all is bounded (incident of 2026-12-06 19:52, red-team F8).** Every ssh has `ConnectTimeout=15`,
-  `ServerAliveInterval=15`, `ServerAliveCountMax=4` and an overall 600 s per host. A host that does not answer in
+  `ServerAliveInterval=15`, `ServerAliveCountMax=4` and an overall 600 s per host (the brain 600 s + 4 x 240 s, for
+  its canary's passes). A host argument that is not an ssh alias (one starting with `-` included) stops the run. A host that does not answer in
   time prints `<host> TIMED OUT after N s`; the box's own deploy ignores the hang-up and finishes, so the box is
   then judged by its checkout and its last record (`state/deploys.jsonl`): on the target and `deployed`, the run
   goes on; anything else holds every later host. Install or update the operator copy from the repo with

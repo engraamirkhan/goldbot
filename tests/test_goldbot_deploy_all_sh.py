@@ -167,3 +167,26 @@ def test_shellcheck_is_clean():
 def test_the_script_is_posix_sh():
     assert SCRIPT.read_text().startswith("#!/bin/sh\n")
     assert os.access(SCRIPT, os.X_OK) or True                    # installed with install -m 755
+
+
+def test_the_brain_gets_the_host_bound_plus_one_engine_pass_bound_per_engine(tmp_path):
+    """Trading-safety TS3 (2026-12-07): the brain's deploy waits for its canary's passes and restarts every engine,
+    so its ssh is bounded at HOST_TIMEOUT_S + engines x ENGINE_PASS_S; at the box bound rule 4 would read a brain still
+    deploying."""
+    (tmp_path / "hang-goldbot-brain").touch()
+    p = _run(tmp_path, "goldbot-brain", GOLDBOT_HOST_TIMEOUT_S="1", GOLDBOT_ENGINE_PASS_S="1",
+             GOLDBOT_BRAIN_ENGINES="2")
+    assert p.returncode == 1                                    # a timeout is never a clean run
+    line = next(ln for ln in _summary(tmp_path).splitlines() if ln.startswith("goldbot-brain TIMED OUT"))
+    took = int(line.split("after ")[1].split()[0])
+    assert 3 <= took < 10, line
+    text = SCRIPT.read_text()
+    assert "GOLDBOT_BRAIN_ENGINES:-4" in text and "GOLDBOT_ENGINE_PASS_S:-240" in text
+
+
+@pytest.mark.parametrize("host", ["-oProxyCommand=touch", "goldbot-brain;x", "Brain"])
+def test_a_host_argument_that_is_not_an_alias_is_refused_before_any_ssh(tmp_path, host):
+    """Security L3: a positional host starting with '-' would reach ssh as an option."""
+    p = _run(tmp_path, "goldbot-mt5-probe2", host)
+    assert p.returncode == 2 and "not an ssh alias" in p.stdout, p.stdout + p.stderr
+    assert _lines(tmp_path, "ssh.log") == []

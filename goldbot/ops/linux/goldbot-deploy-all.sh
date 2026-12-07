@@ -12,8 +12,11 @@
 #  * if ANY MT5 box does not reach the target, the remaining boxes and the brain are held (trading-safety M1: a
 #    brain ahead of its bridges can disagree on magic numbers, sizing or exit policy; CTO rule 3: stagger).
 #  * every ssh is bounded (red-team F8, 12-06: an ssh that never returned after the box finished skipped every
-#    other host): ConnectTimeout 15 s, keepalive 15 s x 4, and HOST_TIMEOUT_S (600 s) for the whole host. A timed
-#    out host is judged by its own record (state/deploys.jsonl) and its checkout, never assumed done.
+#    other host): ConnectTimeout 15 s, keepalive 15 s x 4, and HOST_TIMEOUT_S (600 s) for the whole host; the brain
+#    HOST_TIMEOUT_S + BRAIN_ENGINES x ENGINE_PASS_S (trading-safety TS3: its deploy waits for the canary engine's
+#    passes, ENGINE_PASS_S as goldbot-deploy.sh). A timed out host is judged by its own record (state/deploys.jsonl)
+#    and its checkout, never assumed done.
+#  * a host argument is an ssh alias ([a-z0-9-], never starting with "-": security L3), else nothing runs.
 #  * rule 4 (CTO): RULE4_AFTER_S (600 s) after the brain's record, the per-account check
 #    (python -m goldbot.ops.deploy_check) is printed into the deploy log; PENDING is re-checked once after the next
 #    15m close; FAIL is reported with the rollback command (the operator decides; nothing rolls back by itself here).
@@ -23,6 +26,9 @@ usage() { echo "usage: goldbot-deploy-all <sha> [--now] [--live-fault \"<reason>
 REPO=${GOLDBOT_REPO:-$HOME/myproject/goldbot}
 C=${GOLDBOT_SSH_CONF:-$HOME/.ssh/goldbot.conf}
 HOST_TIMEOUT_S=${GOLDBOT_HOST_TIMEOUT_S:-600}
+ENGINE_PASS_S=${GOLDBOT_ENGINE_PASS_S:-240}            # = goldbot-deploy.sh ENGINE_PASS_S
+BRAIN_ENGINES=${GOLDBOT_BRAIN_ENGINES:-4}              # engines on the brain, rounded up (icm-probe, icm-demo, vantage-demo)
+BRAIN_TIMEOUT_S=$((HOST_TIMEOUT_S + BRAIN_ENGINES * ENGINE_PASS_S))
 SHORT_TIMEOUT_S=${GOLDBOT_SHORT_TIMEOUT_S:-60}
 RULE4_AFTER_S=${GOLDBOT_RULE4_AFTER_S:-600}
 RULE4_RECHECK_S=${GOLDBOT_RULE4_RECHECK_S:-420}
@@ -43,6 +49,9 @@ done
 if [ -n "$NOW" ] && [ -z "$FAULT" ]; then echo "--now needs --live-fault \"<reason>\" (recorded on every host)"; exit 2; fi
 # the canary box (icm-probe, least at stake) first; then the other boxes; the brain last
 HOSTS=${*:-${GOLDBOT_DEPLOY_HOSTS:-goldbot-mt5-probe2 goldbot-mt5-icm2 goldbot-mt5-vantage goldbot-brain}}
+for h in $HOSTS; do
+  case "$h" in -*|*[!a-z0-9-]*|"") echo "$h: not an ssh alias"; exit 2 ;; esac
+done
 LOG=${GOLDBOT_DEPLOY_LOGS:-$HOME/tmp}/deploy-$(date -u +%Y%m%dT%H%M)-$(echo "$SHA" | cut -c1-8); mkdir -p "$LOG"
 short=$(echo "$SHA" | cut -c1-8)
 # a reason goes to the remote command line: printable, no quotes, no shell metacharacters (goldbot-deploy filters it
@@ -110,7 +119,8 @@ for h in $HOSTS; do
     say "$h HELD: an MT5 box is not on $short (trading-safety M1, CTO rule 3)"; rc=1; continue
   fi
   t0=$(date +%s)
-  rssh "$HOST_TIMEOUT_S" "$LOG/$h.log" "$h" "sudo goldbot-deploy $SHA $FLAGS"; r=$?
+  limit=$HOST_TIMEOUT_S; [ "$h" != goldbot-brain ] || limit=$BRAIN_TIMEOUT_S
+  rssh "$limit" "$LOG/$h.log" "$h" "sudo goldbot-deploy $SHA $FLAGS"; r=$?
   took=$(( $(date +%s) - t0 ))
   [ $r -ne 0 ] && rc=1
   if [ $r -eq 124 ]; then

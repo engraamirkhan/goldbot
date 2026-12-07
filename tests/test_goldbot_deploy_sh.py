@@ -59,7 +59,7 @@ export PATH=$TEST_PATH
 [ -z "${TEST_KILL_AFTER_S:-}" ] || KILL_AFTER_S=$TEST_KILL_AFTER_S
 # the brain's London/New York hold (red-team 2026-12-07 F4) only where a test asks for it: every other test starts its
 # fake clock at the wall-clock time, which must never decide whether a brain deploy runs
-[ "${TEST_ENGINE_HOLD:-}" = real ] || ENGINE_HOLD=""
+[ "${TEST_ENGINE_HOLD:-}" = real ] || { ENGINE_HOLD=""; ENGINE_HOLD_FRI=""; }
 CHECK_TMP=$T/tmp                                   # the checks' temporary copies, per test (never the shared /tmp)
 PROBE=$T/bin/goldbot-bridge-probe                  # MT5 box: the bridge's /health token (present only when a test writes it)
 setpriv() {                                         # no uid switch, and the test's env kept, in a test
@@ -121,6 +121,18 @@ st_path = os.path.join(T, "units.json")
 st = json.load(open(st_path))
 args = [a for a in sys.argv[1:] if not a.startswith("--") and a not in ("-p",)]
 cmd = args[0]
+# a slow-but-healthy engine ("slow_pass": {account: seconds}): its first completed pass lands once the fake clock
+# reaches its restart + those seconds, seen by whichever systemctl call comes next (the deploy polls is-active)
+_pend = os.path.join(T, "pending_beats.json")
+if os.path.exists(_pend):
+    _now = int(open(os.path.join(T, "clock")).read())
+    _left = {}
+    for _acct, (_due, _hb) in json.load(open(_pend)).items():
+        if _now >= _due:
+            open(os.path.join(T, "root", "state", f"heartbeat_engine-{_acct}.json"), "w").write(json.dumps(_hb))
+        else:
+            _left[_acct] = (_due, _hb)
+    json.dump(_left, open(_pend, "w"))
 def norm(n): return n if n.endswith(".service") else n + ".service"
 def head(): return subprocess.run(["git", "-C", os.path.join(T, "root"), "rev-parse", "HEAD"], capture_output=True,
                                   text=True).stdout.strip()
@@ -151,6 +163,8 @@ elif cmd == "show":
         print(st.get("types", {}).get(norm(args[-1]), "simple"))
     elif "ExecStart" in sys.argv:
         print(st.get("exec_start", {}).get(norm(args[-1]), ""))
+    elif "Job" in sys.argv:
+        print("")                                     # no job queued: an inactive unit is down
     elif "NRestarts" in sys.argv:
         calls = os.path.join(T, "show_calls")
         n = int(open(calls).read()) + 1 if os.path.exists(calls) else 1
@@ -202,10 +216,16 @@ elif cmd in ("stop", "start", "restart"):
     if cmd != "stop" and norm(args[1]).startswith("goldbot-engine@") and not failing(norm(args[1])):
         acct = norm(args[1])[len("goldbot-engine@"):-len(".service")]
         open(os.path.join(T, "engine_starts"), "a").write(acct + " " + head() + "\n")
-        if acct not in st.get("no_pass", []):           # its first completed pass (goldbot/ops/watchdog.py LoopWatch)
+        if acct not in st.get("no_pass", []):           # its completed passes (goldbot/ops/watchdog.py LoopWatch)
             now = int(open(os.path.join(T, "clock")).read())
-            hb = {"ts": now, "started": now, "passes": 1, "phase": "loop"}
-            open(os.path.join(T, "root", "state", f"heartbeat_engine-{acct}.json"), "w").write(json.dumps(hb))
+            hb = {"ts": now, "started": now, "passes": st.get("passes", {}).get(acct, 2), "phase": "loop"}
+            slow = st.get("slow_pass", {}).get(acct)
+            if slow:
+                pend = json.load(open(_pend)) if os.path.exists(_pend) else {}
+                pend[acct] = (now + slow, {**hb, "ts": now + slow})
+                json.dump(pend, open(_pend, "w"))
+            else:
+                open(os.path.join(T, "root", "state", f"heartbeat_engine-{acct}.json"), "w").write(json.dumps(hb))
     if cmd != "stop" and norm(args[1]) == "goldbot-supervisor.service":
         open(os.path.join(T, "root", "state", "supervisor.json"), "w").write("{}")   # its heartbeat
     if cmd != "stop" and head() == st.get("migrate_at"):
@@ -2205,16 +2225,16 @@ def test_now_needs_a_live_fault_reason(tmp_path):
     assert box.run(box.c2, "--now", "--live-fault", "").returncode == 2        # an empty reason is no reason
 
 
-def test_engines_restart_one_at_a_time_canary_first_each_after_the_previous_completed_a_pass(tmp_path):
+def test_engines_restart_canary_first_then_the_inputs_then_the_other_engines_after_its_passes(tmp_path):
     box = _three_engine_box(tmp_path)
     p = box.run(box.c2)
     assert p.returncode == 0, p.stdout + p.stderr
     assert _starts(box) == [("icm-probe", "c2"), ("icm-demo", "c2"), ("vantage-demo", "c2")]
-    restarts = [c.split()[1] for c in box.calls() if c.startswith("restart")]
+    restarts = [c.split()[-1] for c in box.calls() if c.startswith("restart")]
     assert restarts[:2] == ["goldbot-supervisor.service", "goldbot-engine@icm-probe.service"], restarts
     # the inputs come back once the canary passed, before the other engines
     assert restarts.index("goldbot-api.service") < restarts.index("goldbot-engine@icm-demo.service")
-    assert "one at a time" in p.stdout
+    assert "the others back to back after its first passes" in p.stdout
 
 
 def test_an_engine_without_a_first_pass_rolls_back_before_the_next_engine_runs_the_new_code(tmp_path):
@@ -2252,3 +2272,67 @@ def test_engine_session_guard_holds_an_approval_and_records_it_once(tmp_path):
     logs = [ln for ln in out if ln.startswith("LOG")]
     assert len(logs) == 1 and logs[0].startswith("LOG refused") and "approval is kept" in logs[0], out
     assert "DROPPED" not in out and out.count("rc=0") == 2, out
+
+
+# ---------------------------------------------------------------- trading-safety TS1/TS4 (2026-12-07): only the canary
+# is gated, without blocking; a Friday-evening hold; per-engine downtime in the record
+FRIDAY_2030 = SATURDAY_NOON - 15 * 3600 - 1800      # 2026-11-20 20:30 UTC: the weekend close is near
+
+
+def _down(rec: dict) -> dict[str, int]:
+    """{account: seconds} from the record's "engine down per engine: a 12 s, b 30 s" part."""
+    part = rec["detail"].split("engine down per engine: ", 1)[1].split(")", 1)[0]
+    return {a: int(v) for a, v, _ in (x.split() for x in part.split(", "))}
+
+
+def test_only_the_canary_is_restarted_without_blocking_and_gated_the_others_restart_back_to_back(tmp_path):
+    box = _three_engine_box(tmp_path)
+    p = box.run(box.c2)
+    assert p.returncode == 0, p.stdout + p.stderr
+    restarts = [c for c in box.calls() if c.startswith("restart") and "goldbot-engine@" in c]
+    assert restarts[0] == "restart --no-block goldbot-engine@icm-probe.service", restarts
+    assert restarts[1:] == ["restart goldbot-engine@icm-demo.service", "restart goldbot-engine@vantage-demo.service"]
+    assert "icm-probe first" in p.stdout and "the others back to back after its first passes" in p.stdout
+
+
+def test_a_slow_but_healthy_canary_bounds_every_engines_downtime_and_the_record_names_each(tmp_path):
+    """N = 3 engines, the canary's first passes land 200 s after its restart (inside ENGINE_PASS_S = 240): the deploy
+    goes ahead, the canary's downtime is its own start, and no engine is down longer than the canary's pass plus a
+    poll; the stagger costs the others at most ENGINE_PASS_S, never N x ENGINE_PASS_S."""
+    box = _three_engine_box(tmp_path, slow_pass={"icm-probe": 200})
+    p = box.run(box.c2)
+    assert p.returncode == 0, p.stdout + p.stderr
+    rec = box.records()[-1]
+    assert rec["result"] == "deployed", rec
+    down = _down(rec)
+    assert set(down) == {"icm-probe", "icm-demo", "vantage-demo"}, rec
+    assert 200 <= down["icm-probe"] <= 204
+    assert max(down.values()) <= 200 + 4 < 240 + 4
+    assert f"engine down {max(down.values())} s" in rec["detail"]
+
+
+def test_a_canary_heartbeat_with_only_its_first_pass_is_not_yet_a_pass(tmp_path):
+    """TS4: the first pass runs on the warm start; the gate waits for a second, a pass on live data."""
+    box = _three_engine_box(tmp_path, passes={"icm-probe": 1})
+    p = box.run(box.c2)
+    assert p.returncode == 1, p.stdout + p.stderr
+    assert "engine@icm-probe: no completed pass within 240 s" in box.records()[-1]["detail"]
+
+
+def test_a_brain_deploy_on_friday_evening_is_held_unless_a_live_fault_and_a_rollback_never(tmp_path):
+    box = _three_engine_box(tmp_path, at=FRIDAY_2030)
+    p = box.run(box.c2)
+    assert p.returncode == 75, p.stdout + p.stderr
+    rec = box.records()[-1]
+    assert rec["result"] == "refused" and "Fri 20:00-22:00 UTC" in rec["detail"], rec
+    assert box.head() == box.c1 and box.actions() == []
+    p = box.run(box.c2, "--live-fault", "exit fix")
+    assert p.returncode == 0 and box.head() == box.c2, p.stdout + p.stderr
+    p = box.run("--rollback", box.c1)
+    assert p.returncode == 0 and box.head() == box.c1, p.stdout + p.stderr
+
+
+def test_the_friday_hold_ends_at_the_weekend_close(tmp_path):
+    box = _three_engine_box(tmp_path, at=FRIDAY_2030 + 5400)          # 22:00 UTC Friday: market closed
+    p = box.run(box.c2)
+    assert p.returncode == 0 and box.head() == box.c2, p.stdout + p.stderr
