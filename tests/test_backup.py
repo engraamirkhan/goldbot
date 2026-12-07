@@ -361,9 +361,24 @@ def test_retention_script_prunes_with_the_settings_and_uploads_a_marker(tmp_path
     want = " ".join(bk.retention_args(bk.Retention(keep_daily=s.keep_daily, keep_weekly=s.keep_weekly,
                                                    keep_monthly=s.keep_monthly), s.host))
     assert calls[0] == "unlock" and calls[1] == want
-    assert calls[2] == f"backup --stdin --stdin-filename retention.json --host {bk.RETENTION_HOST} --tag {bk.RETENTION_TAG}"
+    assert calls[2] == BOX_FORGET
+    assert calls[3] == f"backup --stdin --stdin-filename retention.json --host {bk.RETENTION_HOST} --tag {bk.RETENTION_TAG}"
     assert "pruned_utc" in (tmp_path / "calls.txt.stdin").read_text()
-    assert calls[3].startswith(f"forget --host {bk.RETENTION_HOST}")
+    assert calls[4].startswith(f"forget --host {bk.RETENTION_HOST}")
+
+
+# security M1 on the MT5 box backup (2026-12-07): the boxes' snapshots (tag mt5-box, one restic host per box) are
+# thinned too, per box and part, or each weekly multi-GB part would grow the repository without bound
+BOX_FORGET = "forget --tag mt5-box --group-by host,tags --keep-daily 7 --keep-weekly 4 --prune"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash not installed")
+def test_retention_script_thins_the_mt5_box_snapshots_per_box_and_part(tmp_path):
+    p, calls = _retention_script(tmp_path)
+    assert p.returncode == 0, p.stderr
+    assert BOX_FORGET in calls
+    p, calls = _retention_script(tmp_path, "--dry-run")
+    assert f"{BOX_FORGET} --dry-run" in calls
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash not installed")
@@ -372,7 +387,7 @@ def test_retention_script_refuses_on_a_goldbot_server_and_dry_run_uploads_no_mar
     assert p.returncode == 2 and "refusing" in p.stderr and calls == []
     p, calls = _retention_script(tmp_path, "--dry-run")
     assert p.returncode == 0, p.stderr
-    assert calls[0].endswith("--prune --dry-run") and not any(c.startswith("backup") for c in calls)
+    assert all(c.endswith("--prune --dry-run") for c in calls) and not any(c.startswith("backup") for c in calls)
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash not installed")
@@ -382,7 +397,7 @@ def test_retention_dry_run_never_unlocks_the_repository(tmp_path):
     p, calls = _retention_script(tmp_path, "--dry-run")
     assert p.returncode == 0, p.stderr
     assert not any(c.split()[0] == "unlock" for c in calls), calls
-    assert len(calls) == 1 and calls[0].startswith("forget ") and calls[0].endswith("--prune --dry-run")
+    assert len(calls) == 2 and all(c.startswith("forget ") and c.endswith("--prune --dry-run") for c in calls)
     p, calls = _retention_script(tmp_path)
     assert p.returncode == 0, p.stderr
     assert calls[0] == "unlock"
