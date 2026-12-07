@@ -842,3 +842,11 @@ findings:
     due: 2026-12-15
     source: G7 red-team 2026-12-07 CTO U1 (0 of 19 models measured; the 28-day post-activation reference is never reached); passes when >= 1 serving model is measured within 48 h of the 12-13 retrain
     check: {fn: manual, params: {}}
+
+  - id: RESEARCH-BARS-STALE
+    title: Brain research bars end 2026-12-01 (weekly push did not run); delivery moved off the laptop with a health WARN past 7 days
+    owner: data-engineer
+    severity: medium
+    due: 2026-12-11
+    source: cost-of-record lane 2026-12-07 (blocks the pre-registered v3 cor-2026-11-15.7 build, the v3 refresh check and discovery's recent window; nothing-on-laptop rule 2026-11-23)
+    check: {fn: manual, params: {}}
