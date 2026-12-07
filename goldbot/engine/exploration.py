@@ -983,6 +983,9 @@ class Exploration:
         self.orphan_hold_from: pd.Timestamp | None = None
         # ADR 0101: started at the first candidate queued while research.self_retrain.shadow_score is on
         self.shadow_scorer: shadow_scoring.ShadowScorer | None = None
+        # the 1m/5m arms' minutes not in bars_1m yet at each decided minute (`_minutes`: the unbuilt ticks and the
+        # fetched broker bars), so a scored vector reads the minutes its arm decided on (feature parity 2026-12-07)
+        self.minute_tails: dict[pd.Timestamp, pd.DataFrame] = {}
         # dp-v1 (goldbot/engine/exit_policy.py): the served deep-policy heads; None in this release (no loader wired),
         # so a DP arm's ladder is `v4_only` and it sends nothing (G5)
         self.dp_heads: exit_policy.DpHeads | None = None
@@ -1421,13 +1424,15 @@ def _minutes(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
     # bars, never clock time (`_bars`)
     rows = max(max(tf_seconds(a.tf) * (lookback(a.spec) + 1) // 60 for a in arms), LOOKBACK_1M)
     b = eng.bars_1m
-    parts = [b.tail(rows)] if not b.empty else []
+    extra: list[pd.DataFrame] = []
     ticks = [t for t in eng.ticks if t.ts_utc < through]
     if ticks:
-        parts.append(ticks_to_1m(pd.DataFrame({"ts_utc": [t.ts_utc for t in ticks], "bid": [t.bid for t in ticks],
+        extra.append(ticks_to_1m(pd.DataFrame({"ts_utc": [t.ts_utc for t in ticks], "bid": [t.bid for t in ticks],
                                                "ask": [t.ask for t in ticks]}), weekend_lane.bar_table(eng)))
-    parts.append(broker_bars.fetched(eng, through))     # last, so a minute's broker bar wins over its sampled one
-    parts = [p for p in parts if not p.empty]
+    extra.append(broker_bars.fetched(eng, through))     # last, so a minute's broker bar wins over its sampled one
+    extra = [p for p in extra if not p.empty]
+    shadow_scoring.note_minutes(ex, through, extra)     # the scorer's vector reads these minutes too (never written)
+    parts = ([b.tail(rows)] if not b.empty else []) + extra
     if not parts:
         return
     frame = pd.concat(parts, ignore_index=True) if len(parts) > 1 else parts[0]

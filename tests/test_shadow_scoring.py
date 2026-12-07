@@ -23,6 +23,7 @@ import pytest
 from goldbot.data.resample import ticks_to_1m
 from goldbot.engine import exploration, long_bars, shadow_scoring
 from goldbot.engine.exploration import Pending
+from goldbot.execution.broker import Tick
 from goldbot.research import feature_snapshots as fs
 from goldbot.research import self_retrain as sr
 from tests.test_exploration_engine import CLOSE, TICKS, _actions, _arm, _at, _engine, _sent
@@ -748,12 +749,42 @@ def test_every_scored_candidates_engine_vector_is_kept_once_and_joins_from_its_s
     assert json.loads(row["features"]) == json.loads(json.dumps(want.features, sort_keys=True))
 
 
+@pytest.mark.parametrize("tf", ["1m", "5m"])
+def test_a_sub_15m_candidates_vector_reads_the_minutes_its_arm_decided_on_not_only_the_built_bars(tmp_path, tf):
+    """Feature parity 2026-12-07 (G7 red-team F7; docs/data/feature-parity-2026-12-07.md): a 1m/5m arm decides on the
+    built bars plus the minutes not built yet (its ticks, the fetched broker bars: `exploration._minutes`), but the
+    scorer read `eng.bars_1m` alone, so the decision bar's last minute was missing from every 1m/5m vector (brain,
+    12-01..12-04: 0 of 20 reconstructed vectors equal; dropping that minute from the nightly read reproduced the
+    engine's vector exactly). The scored vector must be the nightly snapshot's on the minutes complete at the
+    decision, the arm's own."""
+    eng, pb = _engine(tmp_path, [_arm("s", tf=tf, style="scalp", hold_bars=5)])
+    tick = _at(eng, pb, CLOSE)
+    _scoring(eng)
+    _store(tmp_path, "s", _model(0.5, coef=tuple(0.05 * ((i % 7) - 3) for i in range(len(sr.INPUTS)))))
+    minute = CLOSE + pd.Timedelta(minutes=5)              # a 1m and a 5m close; the 5 minutes since CLOSE are unbuilt
+    part = TICKS[(TICKS["ts_utc"] >= CLOSE) & (TICKS["ts_utc"] < minute + pd.Timedelta(seconds=1))]
+    eng.ticks = [Tick(ts_utc=ts, bid=float(b), ask=float(a)) for ts, b, a in zip(part["ts_utc"], part["bid"], part["ask"])]
+    exploration.on_pass(eng, Tick(ts_utc=minute + pd.Timedelta(seconds=2), bid=tick.bid, ask=tick.ask))
+    _drain(eng)
+    [obs] = _obs(tmp_path)
+    assert pd.Timestamp(int(obs["decision_ns"]), tz="UTC") == minute
+    [row] = _scores(tmp_path)
+    want = fs.decision_features(ticks_to_1m(TICKS[TICKS["ts_utc"] < minute]), tf, minute)
+    stale = fs.decision_features(eng.bars_1m, tf, minute)
+    assert want is not None and stale is not None and fs.vector_sha256(want) != fs.vector_sha256(stale)
+    assert row["vector_sha256"] == fs.vector_sha256(want)
+    assert eng.bars_1m["ts_utc"].max() < CLOSE                     # the engine's bars were never written
+
+
 def test_the_engine_calls_the_scorer_only_from_candidate_after_the_record_and_gates_only_before_the_riskgate():
     ex = ast.parse((ROOT / "goldbot" / "engine" / "exploration.py").read_text())
     calls = [(fn.name, n.func.attr, n.lineno) for fn in ast.walk(ex) if isinstance(fn, ast.FunctionDef)
              for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
              and isinstance(n.func.value, ast.Name) and n.func.value.id == "shadow_scoring"]
-    assert sorted((f, a) for f, a, _ in calls) == [("_enter", "gate_waits"), ("_send", "cap_refused"),
+    # `_minutes` hands the scorer the minutes its 1m/5m arms read beyond bars_1m (`note_minutes`: kept, never scored
+    # there; feature parity 2026-12-07)
+    assert sorted((f, a) for f, a, _ in calls) == [("_enter", "gate_waits"), ("_minutes", "note_minutes"),
+                                                   ("_send", "cap_refused"),
                                                    ("_send", "gate"), ("candidate", "submit"), ("on_pass", "mark_pass"),
                                                    ("on_pass", "mark_pass"), ("on_pass_slow", "mark_pass"),
                                                    ("on_pass_slow", "mark_pass"), ("refuse", "cap_refused")]

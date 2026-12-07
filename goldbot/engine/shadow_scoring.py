@@ -128,6 +128,7 @@ IDLE_S = 2.0                     # the worker runs one scoring job per explorati
 GATE_FRAMES = 4
 WORKER_RETRY_S = 1.0             # the worker sleeps this long after an error choosing its next job, then goes on
 BUILD_LATENCY_KEPT = 200         # gate builds whose prewarm -> vector latency is kept for the published p50/p95
+TAILS_KEPT = 4                  # decided minutes whose unbuilt minutes are kept (`note_minutes`): a 5m signal waits <= 30 s
 VECTORS_KEPT = 64                # (timeframe, decision) vectors kept: arms deciding on one bar share one build
 ERROR_WINDOW_S = 900.0           # the published state names the last failure while it is this recent (wall clock)
 DROP_LOG_EVERY_S = 60.0          # a full queue is logged at most this often
@@ -456,6 +457,9 @@ class ShadowScorer:
         self.lock = threading.Lock()                       # guards `vectors`, `frames`, `build_frames`, `warming`
         self.warming: set[tuple[str, int]] = set()
         self.frames: dict[tuple[str, int], tuple[pd.DataFrame, int]] = {}   # key -> (frame, jobs waiting on it)
+        # key -> the minutes a 1m/5m arm decided on that the pinned frame (bars_1m) did not hold yet (`note_minutes`):
+        # joined to the frame on the worker (`with_tail`), never on the tick; dropped with the frame
+        self.tails: dict[tuple[str, int], pd.DataFrame] = {}
         self.cv = threading.Condition()                    # the engine's pass marks (F1)
         self.in_pass = False
         self.pass_ends = 0
@@ -472,10 +476,11 @@ class ShadowScorer:
             self.thread.start()
 
     # ------------------------------------------------------------------------------------------ the tick's side
-    def submit(self, job: Job, minutes: pd.DataFrame) -> bool:
+    def submit(self, job: Job, minutes: pd.DataFrame, tail: pd.DataFrame | None = None) -> bool:
         """Queue one job with the engine's 1m frame; never blocks, never raises. False when it was dropped (the scoring
         queue full or a new decision's frame over FRAMES_MAX; for a gate's build, GATE_FRAMES builds already pinned).
-        A job with no candidate id is a gate's build and goes to its own lane (`builds`)."""
+        A job with no candidate id is a gate's build and goes to its own lane (`builds`). `tail`: the minutes the
+        decision read that `minutes` does not hold yet (a 1m/5m arm's, `note_minutes`), pinned with the frame."""
         self.counts["submitted"] += 1
         job = Job(**{**job.__dict__, "queued_at": time.monotonic()})
         if not job.candidate_id:
@@ -491,6 +496,8 @@ class ShadowScorer:
                 if ok and job.key not in self.vectors:
                     frame, n = self.frames.get(job.key, (minutes, 0))
                     self.frames[job.key] = (frame, n + 1)
+                    if n == 0 and tail is not None and not tail.empty:
+                        self.tails[job.key] = tail
             if ok:
                 with self.cv:
                     self.cv.notify_all()
@@ -649,6 +656,7 @@ class ShadowScorer:
             if got is not None:
                 if got[1] <= 1:
                     del self.frames[key]
+                    self.tails.pop(key, None)
                 else:
                     self.frames[key] = (got[0], got[1] - 1)
 
@@ -681,9 +689,10 @@ class ShadowScorer:
                 held = self.frames.get(key)
                 frame = self.build_frames.get(key) if not job.candidate_id else None
                 frame = frame if frame is not None else held[0] if held is not None else None
+                tail = self.tails.get(key) if job.candidate_id else None
             if frame is None:
                 raise RuntimeError("no 1m frame held for the decision")
-            snap = fs.decision_features(frame, job.tf, job.decision)
+            snap = fs.decision_features(with_tail(frame, tail), job.tf, job.decision)
             with self.lock:
                 self.vectors[key] = snap
                 while len(self.vectors) > VECTORS_KEPT:
@@ -737,6 +746,34 @@ class ShadowScorer:
             self.warming.discard(key)
 
 
+def with_tail(minutes: pd.DataFrame, tail: pd.DataFrame | None) -> pd.DataFrame:
+    """The engine's 1m frame joined with the minutes a 1m/5m arm decided on that it did not hold yet (a minute in
+    both: the tail's, as the arm read it, `exploration._minutes`). A new frame; neither input is changed."""
+    if tail is None or tail.empty:
+        return minutes
+    if minutes.empty:
+        return tail.reset_index(drop=True)
+    out = pd.concat([minutes, tail], ignore_index=True).drop_duplicates("ts_utc", keep="last")
+    return out.sort_values("ts_utc", kind="stable").reset_index(drop=True)
+
+
+def note_minutes(ex: Exploration, through: pd.Timestamp, extra: list[pd.DataFrame]) -> None:
+    """`exploration._minutes`: the minutes complete by `through` that its 1m/5m arms read beyond bars_1m (the unbuilt
+    ticks' minutes, the fetched broker bars; later wins), kept for the candidates of that minute (`submit`). Feature
+    parity 2026-12-07 (docs/data/feature-parity-2026-12-07.md): without them every 1m/5m vector missed the decision
+    bar's last minute. At most TAILS_KEPT minutes are kept; never raises."""
+    try:
+        frame = pd.concat(extra, ignore_index=True) if len(extra) > 1 else extra[0] if extra else pd.DataFrame()
+        if not frame.empty:
+            frame = frame.drop_duplicates("ts_utc", keep="last")
+            frame = frame[frame["visible_at"] <= through].sort_values("ts_utc", kind="stable").reset_index(drop=True)
+        ex.minute_tails[pd.Timestamp(through)] = frame
+        while len(ex.minute_tails) > TAILS_KEPT:
+            ex.minute_tails.pop(next(iter(ex.minute_tails)))
+    except Exception as exc:                  # noqa: BLE001 - scoring never reaches the engine's path
+        log.warning("shadow scoring: the minutes of %s not kept (%s)", through, type(exc).__name__)
+
+
 def _bar_s(tf: str) -> float:
     from goldbot.config import tf_seconds
     try:
@@ -771,8 +808,11 @@ def submit(eng: Engine, ex: Exploration, arm: Arm, s: Pending, candidate_id: str
     try:
         if not eng.cfg.shadow_score or arm.instrument != GOLD:
             return
+        from goldbot.engine.exploration import SUB_15M
+        at = pd.Timestamp(decision).tz_convert("UTC")
+        tail = ex.minute_tails.get(at) if arm.tf in SUB_15M else None
         scorer(eng, ex).submit(Job(candidate_id=candidate_id, arm_id=arm.arm_id, tf=arm.tf, side=int(s.side),
-                                   decision=pd.Timestamp(decision).tz_convert("UTC")), eng.bars_1m)
+                                   decision=at), eng.bars_1m, tail)
     except Exception as exc:                  # noqa: BLE001 - scoring never reaches the engine's path
         log.warning("shadow scoring: candidate %s not queued (%s)", candidate_id, type(exc).__name__)
 

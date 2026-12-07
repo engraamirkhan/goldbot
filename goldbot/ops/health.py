@@ -165,6 +165,7 @@ from goldbot.ops.checks.entries import check_entry_silence
 from goldbot.ops.checks.family_claims import (
     check_family_claims,  # one candidate, one order: lower senders refused undecided (registers it)
 )
+from goldbot.ops.checks.feature_parity import check_feature_parity  # G7 F7 train/serve parity (registers it)
 from goldbot.ops.checks.feeds import (
     PNL_BASIS_GROSS_WARN_PCT,
     PNL_BASIS_WINDOW_DAYS,
@@ -432,6 +433,7 @@ __all__ = [
     "check_aux_growth",
     "check_learning_liveness",
     "check_model_influence",
+    "check_feature_parity",
     "check_stop_coverage",
     "check_capped_reasons",
     "check_demo_floor",
