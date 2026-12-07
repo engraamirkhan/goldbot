@@ -247,6 +247,44 @@ def test_the_reference_minutes_the_engine_loads_after_a_restart_fill_an_early_hi
     assert fs.snapshot_pit(db, "c")[0] == "nominal"            # the release minutes carry no write time
 
 
+def test_a_snapshot_reads_only_the_minutes_the_engines_warm_start_and_live_feed_hold(tmp_path, minutes):
+    """Feature parity 2026-12-07 (G7 red-team F7; docs/data/feature-parity-2026-12-07.md). The engine holds the
+    release minutes before its live cut-over and its own live minutes from it on (engine/history.py `warm_start`),
+    never the broker-M1 reconcile's copy (bars_1m_broker): not before the cut-over, and not where its live feed has no
+    minute (vantage's DST-gap hour, which its bar table closes). The snapshot read the reconcile's minutes there, so
+    every brain vector's long context (d1/h4 EMAs, ATRs) and, on vantage, the decision frame itself differed from the
+    engine's (0 of 447 equal; reading as the engine does reproduced them exactly)."""
+    store = Store(tmp_path / "data")
+    own_from = START + pd.Timedelta(days=20)
+    hole = (minutes["ts_utc"] >= AT - pd.Timedelta(hours=3)) & (minutes["ts_utc"] < AT - pd.Timedelta(hours=2, minutes=30))
+    live = minutes[(minutes["ts_utc"] >= own_from) & ~hole]
+    store.append("bars_1m_live", _written(live), source="icm", symbol="XAUUSD")
+    store.append("bars_1m", minutes[minutes["ts_utc"] < own_from].drop(columns=["visible_at"]), source="dukascopy",
+                 symbol="XAUUSD")
+    other = minutes.copy()
+    other[PRICES] = other[PRICES] + 0.7                  # the broker's own M1: another feed, other prices
+    store.append("bars_1m_broker", _written(other[(other["ts_utc"] < own_from) | hole.to_numpy()]),
+                 source="icm-probe", symbol="XAUUSD")
+    db = Database.open(tmp_path, "aux")
+    _cand(db, "c", AT)
+    assert fs.snapshot_pending(db, store, as_of=SLOT, **ACC)["status"] == {"ok": 1}
+    engine = pd.concat([minutes[minutes["ts_utc"] < own_from], live], ignore_index=True)
+    assert _same(_stored(db, "c"), fs.decision_features(engine, "1h", AT))
+    assert not _same(_stored(db, "c"), fs.decision_features(
+        pd.concat([other[other["ts_utc"] < own_from], live, other[hole.to_numpy()]]).sort_values("ts_utc"), "1h", AT))
+
+
+def test_the_reconcile_still_stands_in_for_a_live_minute_revised_after_the_decision_but_never_fills_a_hole():
+    """The engine read rule (`engine_read`): ranks 1/2 only for a minute the live feed holds (its version known at the
+    decision may be gone: a revision), release only before the cut-over, live always."""
+    ts = pd.to_datetime(["2026-11-01 10:00", "2026-11-01 10:00", "2026-11-02 10:00", "2026-11-02 10:00",
+                         "2026-11-02 10:01", "2026-11-02 10:02", "2026-11-02 10:03"], utc=True)
+    versions = pd.DataFrame({"ts_utc": ts, "rank": [1, 3, 0, 1, 1, 3, 2]})
+    keep = fs.engine_read(versions, pd.Timestamp("2026-11-02", tz="UTC"))
+    assert keep.tolist() == [False, True, True, True, False, False, False]
+    assert fs.engine_read(versions, None).tolist() == [True] * 7          # no cut-over known: every feed, as before
+
+
 # ---------------------------------------------------------------------------------------------- coverage
 def test_coverage_counts_gold_candidates_only(tmp_path):
     db = Database.open(tmp_path, "aux")
