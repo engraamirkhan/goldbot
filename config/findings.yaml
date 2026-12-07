@@ -850,3 +850,11 @@ findings:
     due: 2026-12-11
     source: cost-of-record lane 2026-12-07 (blocks the pre-registered v3 cor-2026-11-15.7 build, the v3 refresh check and discovery's recent window; nothing-on-laptop rule 2026-11-23)
     check: {fn: manual, params: {}}
+
+  - id: PARITY-RC3-QUARANTINE
+    title: Quarantine removes only the minute version it names; an honest later copy stays readable from its write time (icm snapshots drop corrected minutes)
+    owner: data-engineer
+    severity: medium
+    due: 2026-12-11
+    source: ENG-FEATURE-PARITY root cause 2026-12-07 (docs/data/feature-parity-2026-12-07.md RC3); the engine reads quarantined minutes at warm start, trading-safety to check the other face; passes when the brain re-check shows icm-probe 15m at 0 columns differing
+    check: {fn: manual, params: {}}
