@@ -97,7 +97,7 @@ findings:
     severity: high
     due: 2026-12-08
     source: research-director ruling 2026-12-01 (PERF-BLEEDING-ARMS waiver), quant review of the waiver
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-07, evidence: "research-director ruling 2026-12-07: STOP. RBR15 control_mode replay_only (hash-neutral, 0 K, records every candidate taken 0 with r2 labels). The 12-01 waiver premises fail: the twin report decides nothing until parity P1-P5 (quant 12-07); own r2 net R -0.224 (n 282, 9 days, day-clustered 90 % CI -0.33..-0.10); realised fills -0.18 R (n 35); the per-arm cap that voids the waiver is off under demo_unlimited; the harm watch is out of its envelope (31.4/day vs 22) and 13.4 % unscored. ADR 0106 survival first; 11-22 only arms with evidence place orders. The PERF-BLEEDING-ARMS waiver lapses 12-15, not renewed"}}
 
   - id: P5-COST-MODEL
     title: The engine's per-trade cost estimate recalibrated to realised costs (2.8x over since 9 Nov)
