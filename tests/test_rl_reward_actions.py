@@ -27,7 +27,7 @@ EMIT_CALLS = {"refuse", "_block", "candidate", "_skipped"}
 REASON_FUNCS = {
     "engine/exploration.py": {"terminal_refusal"},
     "engine/exploration_budget.py": {"daily_refusal"},
-    "engine/exploration_cohort.py": {"max_open_refusal", "send_refusal", "rooms"},
+    "engine/exploration_cohort.py": {"max_open_refusal", "send_refusal", "rooms", "shadow_refusal"},
     "engine/exploration_pyramid.py": {"plan"},
     "engine/arm_registry.py": {"entry_refusal", "bracket_refusal"},
     "research/arm_rules_spec.py": {"bracket_mismatch"},

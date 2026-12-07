@@ -242,14 +242,18 @@ def _shipped_engine(tmp_path: Path, account_id: str) -> Engine:
     acc = acc_mod.load_accounts(logins=False)[account_id]
     cfg = exploration.config_for(acc)
     assert cfg is not None
+    from goldbot.data.store import Store
     term = _Terminal(symbol=acc.symbol, equity=10_000, adverse_slip_points=0.0)
-    return Engine(EngineConfig(account_id=account_id, broker_name=acc.broker, mode=acc.mode,
-                               approval_mode=acc.approval_mode, declared_class="raw",
-                               state_dir=str(tmp_path / account_id), owner_user_id=111, probe_only=acc.probe_only,
-                               symbol=acc.symbol, magic_base=acc.magic_base,
-                               exploration_config=exploration.book_config(cfg, "XAUUSD"),
-                               timeframes_live=tuple(settings.engine.timeframes_live)),
-                  term, [], {}, ApprovalCenter({111}), limits=engine_limits(settings, acc), live_shares={})
+    eng = Engine(EngineConfig(account_id=account_id, broker_name=acc.broker, mode=acc.mode,
+                              approval_mode=acc.approval_mode, declared_class="raw",
+                              state_dir=str(tmp_path / account_id), owner_user_id=111, probe_only=acc.probe_only,
+                              symbol=acc.symbol, magic_base=acc.magic_base,
+                              exploration_config=exploration.book_config(cfg, "XAUUSD"),
+                              timeframes_live=tuple(settings.engine.timeframes_live)),
+                 term, [], {}, ApprovalCenter({111}), limits=engine_limits(settings, acc), live_shares={})
+    # the decisions journal (services.engine passes data_root): an unlimited cohort reads its shadow weeks from it
+    eng.store = Store(tmp_path / "data" / account_id)
+    return eng
 
 
 def test_the_shipped_vantage_cohort_is_evaluated_on_its_start_day_and_recorded_as_on_icm_probe(tmp_path, monkeypatch):

@@ -152,7 +152,8 @@ SKIP_PREFIXES: tuple[str, ...] = ("model_gate:", "dp_fallback:", "dp_rejected:",
 # netting refusal (quant M3 addendum, trading-safety M1): nothing a cap judged, so never charged c_cap
 OPERATIONAL_REASONS: frozenset[str] = frozenset({
     "stale", "order_unsettled", "arm_retired", "book_warming", "duplicate", "arm_status_unread",
-    "stop_exit_read_unread", "hold_elapsed", "learning_unread", "cohort_unread", "cost_suspended", "cap_unknown",
+    "stop_exit_read_unread", "hold_elapsed", "learning_unread", "cohort_unread", "cohort_shadow_unread",
+    "cost_suspended", "cap_unknown",
     "loss_unknown", "open_risk_unknown", "probe_loss_unknown", "not_auto", "gate_unsupported", "stop_move_failed",
     "registry_unverified", "not_demo", "bracket_void", "broker_bar_late", "group_unknown", "group_closed",
     "add_stop_through_price", "positions_unknown", "thin_cell_complete", "har_unavailable", "family_netting_second_order",

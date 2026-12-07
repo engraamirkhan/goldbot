@@ -30,6 +30,13 @@ is a control or not at the minimum lot). In the engine:
   reaches `arm_loss_cap_gbp` retires for good (`exploration_arm_cohort_loss_cap`); past `until` every member retires
   (`exploration_arm_cohort_expired`). A week loss at `week_loss_cap_gbp` holds every member until next Monday
   (journalled `exploration_cohort_week_cap` once a week; the next week's read starts from 0).
+* On a demo account without limits (ADR 0097) the weekly cap holds nobody but is judged in shadow
+  (`exploration_cohort_week_cap_shadow`, once per ISO week), and prereg-amendment-2026-11-26-cohort-unlimited.md
+  binds: "The cohort ends early if that shadow cap is reached 3 consecutive weeks." The shadow weeks are read from the
+  account's decisions journal (`shadow_weeks`, once per start), so a restart keeps the count; once 3 ISO weeks in a
+  row reached it every member stops for good (`exploration_cohort_shadow_end`) and records replay-only, as at `until`.
+  Until the journal has been read no member sends (`cohort_shadow_unread`, fail closed; journalled once as
+  `exploration_cohort_shadow_unread` until a read succeeds).
 * At the send (`send_refusal`, in `exploration._send`): nothing until a read has succeeded (`cohort_unread`, fail
   closed); at most `max_open_per_arm` open per member (`cohort_max_open`); at most `max_per_day` / `max_per_hour`
   cohort fills (`cohort_daily_entries`, `cohort_hourly_entries`; trading-safety M2: the account's hour stays open for
@@ -70,6 +77,13 @@ EXPIRED = "exploration_arm_cohort_expired"
 WEEK_CAP = "exploration_cohort_week_cap"
 WEEK_CAP_SHADOW = "exploration_cohort_week_cap_shadow"   # ADR 0097: the weekly cap judged in shadow (quant F4)
 UNREAD = "exploration_cohort_unread"
+SHADOW_END = "exploration_cohort_shadow_end"        # the shadow cap reached SHADOW_END_WEEKS ISO weeks in a row
+SHADOW_UNREAD = "exploration_cohort_shadow_unread"  # the journal's shadow weeks could not be read: members refused
+SHADOW_END_WEEKS = 3                                # prereg-amendment-2026-11-26-cohort-unlimited.md
+SHADOW_RULE = "prereg-amendment-2026-11-26-cohort-unlimited.md: the cohort ends early if the shadow weekly cap is " \
+    "reached 3 consecutive weeks"
+# the journal columns the shadow read needs, cast as the whole table types them (Store.read folder_only)
+SHADOW_COLUMNS: dict[str, str | None] = {"ts_utc": None, "action": "VARCHAR", "detail": "VARCHAR"}
 
 
 def members(ex: Any) -> frozenset[str]:
@@ -197,10 +211,82 @@ def read(conn: Any, cohort: LearningCohort, arms: Collection[str], now: pd.Times
     return CohortRead(loss, round(week_pnl, 2), fills)
 
 
+def shadow_weeks(eng: Engine, cohort: LearningCohort) -> frozenset[pd.Timestamp]:
+    """The ISO weeks (their Mondays 00:00 UTC) this account's journal says reached the shadow weekly cap since the
+    cohort's `since` week (`exploration_cohort_week_cap_shadow` rows, as `refresh` writes them). Raises when there is
+    no journal (an engine without `data_root`) or a row cannot be read: the caller fails closed."""
+    import json
+
+    from goldbot.engine.books import store_symbol
+    if eng.store is None:
+        raise LookupError("no decisions journal (EngineConfig.data_root unset)")
+    df = eng.store.read("decisions", source=eng.cfg.account_id, symbol=store_symbol(eng),
+                        start=week_start(pd.Timestamp(cohort.since, tz="UTC")), columns=SHADOW_COLUMNS,
+                        folder_only=True)
+    if df.empty:
+        return frozenset()
+    rows = df[df["action"] == WEEK_CAP_SHADOW]
+    out: set[pd.Timestamp] = set()
+    for ts, detail in zip(rows["ts_utc"], rows["detail"], strict=True):
+        week_from = json.loads(detail or "{}").get("week_from")
+        out.add(week_start(pd.Timestamp(week_from) if week_from else pd.Timestamp(ts)))
+    return frozenset(out)
+
+
+def longest_run(weeks: Collection[pd.Timestamp]) -> tuple[pd.Timestamp, ...]:
+    """The longest run of consecutive ISO weeks in `weeks` (their Mondays), the latest on a tie; () for none."""
+    best: list[pd.Timestamp] = []
+    run: list[pd.Timestamp] = []
+    for w in sorted(weeks):
+        run = [*run, w] if run and w - run[-1] == pd.Timedelta(days=7) else [w]
+        if len(run) >= len(best):
+            best = run
+    return tuple(best)
+
+
+def shadow_refusal(ex: Exploration, arm_id: str) -> str | None:
+    """`cohort_shadow_unread` for a member while the journal's shadow weeks are unread (an unlimited account only:
+    the caller asks there), None otherwise."""
+    if arm_id not in members(ex):
+        return None
+    return "cohort_shadow_unread" if ex.cohort_shadow_weeks is None else None
+
+
+def _shadow(eng: Engine, ex: Exploration, cohort: LearningCohort, now: pd.Timestamp,
+            live: list[str]) -> tuple[pd.Timestamp, ...]:
+    """On an unlimited account: read the journal's shadow weeks once (a failure keeps them unread, members refused,
+    journalled once until a read succeeds), journal this week once its loss is at the shadow cap, and return the run
+    of consecutive shadow weeks when it reached SHADOW_END_WEEKS (the cohort ends), else ()."""
+    if ex.cohort_shadow_weeks is None:
+        try:
+            ex.cohort_shadow_weeks = shadow_weeks(eng, cohort)
+        except Exception as exc:
+            log.warning("learning cohort's shadow weeks unreadable (%s): cohort entries refused", type(exc).__name__)
+            if not ex.cohort_shadow_warned:
+                ex.cohort_shadow_warned = True
+                eng.decisions.append({"ts": now.isoformat(), "agent": None, "action": SHADOW_UNREAD, "arms": live,
+                                      "error": type(exc).__name__, "rule": SHADOW_RULE})
+            return ()
+        ex.cohort_shadow_warned = False
+    week = week_start(now)
+    loss = ex.cohort_week_loss or 0.0
+    if loss >= cohort.week_loss_cap_gbp - 1e-9 and week not in ex.cohort_shadow_weeks:
+        # ADR 0097, prereg-amendment-2026-11-26-cohort-unlimited.md (quant F4): the weekly cap is lifted but evaluated
+        # in shadow, once per ISO week (a restart reads the week back from the journal and does not say it again)
+        ex.cohort_week_told = week
+        ex.cohort_shadow_weeks = ex.cohort_shadow_weeks | {week}
+        eng.decisions.append({"ts": now.isoformat(), "agent": None, "action": WEEK_CAP_SHADOW, "rule": COHORT_RULE,
+                              "week_from": week.isoformat(), "week_loss": round(loss, 2),
+                              "week_loss_cap": cohort.week_loss_cap_gbp})
+    run = longest_run(ex.cohort_shadow_weeks)
+    return run if len(run) >= SHADOW_END_WEEKS else ()
+
+
 def refresh(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
     """Once a minute: read the cohort's ledger; retire a member at its loss cap, every member past `until`; hold every
-    member while the week's loss is at the weekly cap. A failed read keeps `cohort_ok` False (every member refused)
-    and is journalled once until a read succeeds."""
+    member while the week's loss is at the weekly cap; on an unlimited account judge that cap in shadow and end the
+    cohort once it is reached SHADOW_END_WEEKS ISO weeks in a row (`_shadow`). A failed read keeps `cohort_ok` False
+    (every member refused) and is journalled once until a read succeeds."""
     from goldbot.engine.exploration_learning import _stop
     cohort = ex.cfg.cohort if members(ex) else None      # membership first: a stand-in state has no cohort
     if cohort is None or not members(ex):
@@ -238,10 +324,14 @@ def refresh(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
     stops: dict[str, tuple[str, str, dict[str, Any]]] = {}
     expired = now.tz_convert("UTC").normalize() > pd.Timestamp(cohort.until, tz="UTC")
     free = eng.gate.unlimited()         # ADR 0097: no loss cap or weekly hold on an unlimited demo account
+    ended = _shadow(eng, ex, cohort, now, live) if free else ()
     for a in live:
         detail: dict[str, Any] = {"loss": round(got.loss.get(a, 0.0), 2), "loss_cap": cohort.arm_loss_cap_gbp}
         if expired:
             stops[a] = (EXPIRED, f"{COHORT_RULE}: the cohort ended after {cohort.until}", detail)
+        elif ended:
+            stops[a] = (SHADOW_END, f"{COHORT_RULE}; {SHADOW_RULE}",
+                        {**detail, "weeks": [w.isoformat() for w in ended], "week_loss_cap": cohort.week_loss_cap_gbp})
         elif not free and got.loss.get(a, 0.0) >= cohort.arm_loss_cap_gbp - 1e-9:
             stops[a] = (LOSS_CAP, f"{COHORT_RULE}: arm loss cap {cohort.arm_loss_cap_gbp:g} reached", detail)
     _stop(eng, ex, stops, now)          # a stopped member is in `recording` from the start: it records replay-only
@@ -254,13 +344,6 @@ def refresh(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
                               "week_from": week.isoformat(), "week_loss": round(ex.cohort_week_loss, 2),
                               "week_loss_cap": cohort.week_loss_cap_gbp,
                               "until": (week + pd.Timedelta(days=7)).isoformat()})
-    elif free and ex.cohort_week_loss >= cohort.week_loss_cap_gbp - 1e-9 and ex.cohort_week_told != week:
-        # ADR 0097, prereg-amendment-2026-11-26-cohort-unlimited.md (quant F4): the weekly cap is lifted but evaluated
-        # in shadow; the cohort's read ends it early once the shadow cap is reached 3 weeks in a row
-        ex.cohort_week_told = week
-        eng.decisions.append({"ts": now.isoformat(), "agent": None, "action": WEEK_CAP_SHADOW, "rule": COHORT_RULE,
-                              "week_from": week.isoformat(), "week_loss": round(ex.cohort_week_loss, 2),
-                              "week_loss_cap": cohort.week_loss_cap_gbp})
 
 
 def max_open_refusal(ex: Exploration, arm_id: str, open_now: int) -> str | None:
