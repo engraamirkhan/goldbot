@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -865,6 +866,7 @@ def render_fill_to_bar_yaml(table: dict[str, Any]) -> str:
 
 
 FTB_PAD = pd.Timedelta(days=3)          # bars read either side of the window (send-minute matching, ATR warm-up)
+_BAR_YEAR = re.compile(r"_((?:19|20)\d\d)\.parquet$")   # a per-year research bar file: <name>_<year>.parquet
 
 
 def load_research_bars(path: str | Path, lo: pd.Timestamp, hi: pd.Timestamp) -> pd.DataFrame:
@@ -875,8 +877,22 @@ def load_research_bars(path: str | Path, lo: pd.Timestamp, hi: pd.Timestamp) -> 
     a, z = lo - FTB_PAD, hi + FTB_PAD
     if a < HOLDOUT_END and z > HOLDOUT_START:
         raise ValueError(f"bar window {a} .. {z} reaches the holdout ({HOLDOUT_START.date()} .. {HOLDOUT_END.date()})")
-    b1 = pd.read_parquet(path, filters=[("ts_utc", ">=", a), ("ts_utc", "<", z)])
-    ts = pd.to_datetime(b1["ts_utc"], utc=True)
+    p = Path(path)
+    if p.is_dir():
+        # a folder of per-year files (the brain's research.discovery.bars_path) beside MANIFEST.jsonl and .sha256
+        # files, with ts_utc in each year's own unit: read year by year, never as one dataset (health 2026-12-07
+        # costs:refresh_due "not computed: ArrowInvalid")
+        years = range(a.year, (z - pd.Timedelta(1)).year + 1)
+        files = [f for f in sorted(p.glob("*.parquet")) if (m := _BAR_YEAR.search(f.name)) and int(m.group(1)) in years]
+        if not files:
+            raise FileNotFoundError(f"no per-year 1m parquet for {years.start}-{years.stop - 1} in {p}")
+        parts = [pd.read_parquet(f, filters=[("ts_utc", ">=", a), ("ts_utc", "<", z)]) for f in files]
+        parts = [x.assign(ts_utc=pd.to_datetime(x["ts_utc"], utc=True).dt.as_unit("ns")) for x in parts]
+        b1 = pd.concat(parts, ignore_index=True).sort_values("ts_utc", kind="stable")
+    else:
+        b1 = pd.read_parquet(p, filters=[("ts_utc", ">=", a), ("ts_utc", "<", z)])
+    b1 = b1.assign(ts_utc=pd.to_datetime(b1["ts_utc"], utc=True).dt.as_unit("ns"))
+    ts = b1["ts_utc"]
     if bool(((ts >= HOLDOUT_START) & (ts < HOLDOUT_END)).any()):
         raise ValueError("holdout bars came back from the bar file")
     return b1[((ts >= a) & (ts < z)).to_numpy()].reset_index(drop=True)
