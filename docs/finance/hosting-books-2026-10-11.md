@@ -108,3 +108,25 @@ probe), or the CTO finding the bridges need 1/2 (then A).
 | Whether Oracle bills the grace period (£17.76 Nov notional, £4.37 Dec 1-4) | cfo | re-run the cost report after the upgrade; read the first invoice | first invoice after upgrade, expected early 2027-01 |
 | Baseline 1/8 to 1/2 change of 2026-11-14 on two boxes | sre, with the CTO | record the decision and reason, or revert under A2 | 2026-12-09 |
 | Book Dec 2026 hosting from the invoice | finance-auditor | the December ledger, settled to the first invoice | by 2027-01-06 |
+
+## 7. Addendum 2026-12-07 (cfo): close the booking finding, fallback if the grace period ends
+
+| Item | Ruling |
+|---|---|
+| `P9-HOSTING-BOOKS`, booking half | **Done 2026-12-05** (commit 7881ff73, s.3): Oct £0.83 and Nov £22.24 notional booked per resource from the cost report, cash £0.00 against an empty invoice list. Close it |
+| Settlement half | Carried whole by `P9-HOSTING-SETTLE` (due 2027-01-08): rated £5.31 against the promotion credit, unrated £17.76 Nov + Dec grace usage against the first invoice after any upgrade |
+| Settlement without the owner | The credit draw-down settles from the cost report's rated total (£5.31 is by definition what the credit paid) plus the zero invoice list; the console figure is a cross-check, **not** a precondition. No ask goes to the owner for it |
+| Not a settlement item, so not in `P9-HOSTING-SETTLE` | The 2026-11-14 baseline change 1/8 to 1/2 on vantage and probe (+£14.06 a month, no recorded decision, s.4). Needs its own register row: owner `sre` with the CTO, record or revert, due 2026-12-09 |
+
+**If the account is not upgraded by about 2026-12-15 (option C happens by default).** The brain (A1, Always Free)
+survives; all three E5 bridge hosts and their boot volumes are reclaimed, so icm-demo, icm-probe and vantage-demo stop
+trading and stop producing live learning data. Always Free cannot host a compliant replacement: the only x86 Always Free
+shape is E2.1.Micro (1 GB, 1/8 OCPU, measured 40-58 % steal), which fails the RUNBOOK order-lane rule (at least 2 GB, steal
+under 20 %; docs/deploy/bridge-v7-rollout.md). Team fallback, no owner input: (1) SRE, by 2026-12-13: back up each bridge's
+MT5 data folder and bridge state to Object Storage (Always Free), and confirm every open demo position carries a
+broker-side stop and target so exits do not depend on a host that may vanish; (2) program-director: set the three accounts
+to no new entries from 2026-12-14 12:00 UTC so nothing opens on a box hours from deletion (exits stay automatic, never
+gated); (3) SRE: stand up up to two E2.1.Micro boxes as quote/data-only bridges (no order lane) so market data and
+features keep flowing to the brain; (4) the order lane stays down until a compliant host exists. Limits, RiskGate and
+the daily loss limit are unchanged in every branch. Cost of C: £0 cash; effect: zero demo trades and zero live
+learning labels from about 2026-12-15 until hosting is restored, which is why the recommendation stays A2 (£20.12 a month).
