@@ -45,7 +45,9 @@ def test_dump_args_take_latest_or_a_snapshot_id_only():
 
 class _Runner:
     def __init__(self, rc: int = 0, out: str = "") -> None:
-        self.rc, self.out, self.calls, self.seen = rc, out, [], []
+        self.rc, self.out = rc, out
+        self.calls: list[list[str]] = []
+        self.seen: list[tuple[int, bytes]] = []
 
     def __call__(self, argv, **kw):
         self.calls.append(argv)

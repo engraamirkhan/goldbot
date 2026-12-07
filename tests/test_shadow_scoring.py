@@ -1350,17 +1350,22 @@ def test_a_sub_15m_candidate_without_its_tail_is_counted_tail_missing(monkeypatc
     """Quant F6: a 1m/5m vector built without the decision bar's tail misses its last minute; the count shows it."""
     ex = _tail_ex()
     seen: list[Any] = []
-    sc = SimpleNamespace(counts={"tail_missing": 0}, submit=lambda job, minutes, tail: seen.append(tail) or True)
+
+    def queue(job: Any, minutes: Any, tail: Any) -> bool:
+        seen.append(tail)
+        return True
+    sc = SimpleNamespace(counts={"tail_missing": 0}, submit=queue)
     monkeypatch.setattr(shadow_scoring, "scorer", lambda eng, ex: sc)
-    eng = SimpleNamespace(cfg=SimpleNamespace(shadow_score=True), bars_1m=pd.DataFrame())
+    eng: Any = SimpleNamespace(cfg=SimpleNamespace(shadow_score=True), bars_1m=pd.DataFrame())
     at = pd.Timestamp("2026-12-01 10:05", tz="UTC")
-    pend = SimpleNamespace(side=1)
-    shadow_scoring.submit(eng, ex, SimpleNamespace(instrument="XAUUSD", tf="5m", arm_id="a"), pend, "c1", at)
+    pend: Any = SimpleNamespace(side=1)
+    arm: Any = SimpleNamespace(instrument="XAUUSD", tf="5m", arm_id="a")
+    shadow_scoring.submit(eng, ex, arm, pend, "c1", at)
     assert sc.counts["tail_missing"] == 1 and seen == [None]
     ex.minute_tails[at] = pd.DataFrame({"ts_utc": [at]})
-    shadow_scoring.submit(eng, ex, SimpleNamespace(instrument="XAUUSD", tf="5m", arm_id="a"), pend, "c2", at)
-    shadow_scoring.submit(eng, ex, SimpleNamespace(instrument="XAUUSD", tf="15m", arm_id="b"), pend, "c3",
-                          pd.Timestamp("2026-12-01 11:00", tz="UTC"))
+    shadow_scoring.submit(eng, ex, arm, pend, "c2", at)
+    slow: Any = SimpleNamespace(instrument="XAUUSD", tf="15m", arm_id="b")
+    shadow_scoring.submit(eng, ex, slow, pend, "c3", pd.Timestamp("2026-12-01 11:00", tz="UTC"))
     assert sc.counts["tail_missing"] == 1                   # a kept tail, and a 15m key (never has one), not counted
 
 
@@ -1369,7 +1374,9 @@ def test_note_minutes_keeps_nothing_unless_shadow_scoring_is_on():
     at = pd.Timestamp("2026-12-01 10:05", tz="UTC")
     frame = pd.DataFrame({"ts_utc": [at - pd.Timedelta(minutes=1)], "visible_at": [at]})
     ex = _tail_ex()
-    shadow_scoring.note_minutes(SimpleNamespace(cfg=SimpleNamespace(shadow_score=False)), ex, at, [frame])
+    off: Any = SimpleNamespace(cfg=SimpleNamespace(shadow_score=False))
+    on: Any = SimpleNamespace(cfg=SimpleNamespace(shadow_score=True))
+    shadow_scoring.note_minutes(off, ex, at, [frame])
     assert ex.minute_tails == {}
-    shadow_scoring.note_minutes(SimpleNamespace(cfg=SimpleNamespace(shadow_score=True)), ex, at, [frame])
+    shadow_scoring.note_minutes(on, ex, at, [frame])
     assert list(ex.minute_tails) == [at]
