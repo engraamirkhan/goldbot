@@ -2361,10 +2361,13 @@ def discovery_nightly(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
 
 def named_controls(path: Path | None = None) -> dict[str, str]:
     """Strategy arm -> its named random control from the ARM-SPEC (a learning arm's `learning.control`, or a control
-    row's params.control "learning:<id>,<id>"); arms with none fall back to their style's controls in the self-retrain."""
+    row's params.control "learning:<id>,<id>" or "replay:<id>"); arms with none fall back to their style's controls in
+    the self-retrain. "RBRC15 is RBR15's named control" (prereg-2026-11-24-self-retrain.md; its row's control is
+    "replay:RBR15"; erratum prereg-amendment-2026-12-07-rbr15-control-erratum.md)."""
     import yaml
 
     from goldbot.research import arms as arm_spec
+    prefixes = (arm_spec.LEARNING_CONTROL_PREFIX, "replay:")
     raw = yaml.safe_load(Path(arm_spec.REPO_ROOT / "config" / "exploration_arms.yaml" if path is None else path)
                          .read_text()) or {}
     out: dict[str, str] = {}
@@ -2375,8 +2378,9 @@ def named_controls(path: Path | None = None) -> dict[str, str]:
         if isinstance(lrn, dict) and isinstance(lrn.get("control"), str):
             out[str(r["id"])] = lrn["control"]
         named = (r.get("params") or {}).get("control") if r.get("role") == "control" else None
-        if isinstance(named, str) and named.startswith(arm_spec.LEARNING_CONTROL_PREFIX):
-            for a in named.removeprefix(arm_spec.LEARNING_CONTROL_PREFIX).split(","):
+        prefix = next((p for p in prefixes if isinstance(named, str) and named.startswith(p)), None)
+        if prefix is not None:
+            for a in str(named).removeprefix(prefix).split(","):
                 out.setdefault(a.strip(), str(r["id"]))
     return out
 

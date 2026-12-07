@@ -1302,3 +1302,49 @@ def test_health_sums_counts_over_ok_rows_only_and_says_failed_counts_are_unknown
     assert "900 labels (2 broker(s) failed: counts unknown, not 0), 850 with features" in sr.health(
         [ok, *runs], at, enabled=True)[1]
     assert "counts unknown" not in sr.health([ok], at, enabled=True)[1]
+
+
+# ---------------------------------------------------------------------------------------------- named controls (ARM-SPEC)
+def _spec(tmp_path: Path, rows: list[dict[str, Any]]) -> Path:
+    import yaml
+    p = tmp_path / "arms.yaml"
+    p.write_text(yaml.safe_dump({"arms": rows}))
+    return p
+
+
+def test_a_replay_control_row_is_the_named_control_of_the_arm_it_twins(tmp_path):
+    """Self-retrain card (prereg-2026-11-24-self-retrain.md): "RBRC15 is RBR15's named control"; RBRC15's row says
+    params.control "replay:RBR15" (erratum prereg-amendment-2026-12-07-rbr15-control-erratum.md)."""
+    from goldbot.ops.jobs import named_controls
+    p = _spec(tmp_path, [{"id": "X15", "role": "strategy", "params": {}},
+                         {"id": "XC15", "role": "control", "params": {"control": "replay:X15"}}])
+    assert named_controls(p) == {"X15": "XC15"}
+
+
+def test_a_learning_blocks_control_wins_over_a_replay_twin_naming_the_same_arm(tmp_path):
+    from goldbot.ops.jobs import named_controls
+    p = _spec(tmp_path, [{"id": "XC15", "role": "control", "params": {"control": "replay:X15"}},
+                         {"id": "X15", "role": "learning", "params": {}, "learning": {"control": "LX"}}])
+    assert named_controls(p) == {"X15": "LX"}
+
+
+def test_a_hash_rule_a_bare_id_or_a_non_control_row_names_no_arm(tmp_path):
+    from goldbot.ops.jobs import named_controls
+    p = _spec(tmp_path, [{"id": "F1C", "role": "control", "params": {"control": "hash_side_at_F1A_decision_times"}},
+                         {"id": "GS1C", "role": "control", "params": {"control": "GS1"}},
+                         {"id": "S0", "role": "strategy", "params": {"control": "replay:S1A"}}])
+    assert named_controls(p) == {}
+
+
+def test_the_arm_spec_names_rbrc15_as_rbr15s_control_as_the_signed_card_says():
+    from goldbot.ops.jobs import named_controls
+    got = named_controls()
+    assert (got["RBR15"], got["RBR15RL"]) == ("RBRC15", "RBRC15")
+
+
+def test_every_named_control_agrees_with_the_strategy_catalogues_pairing():
+    """One arm, one twin: the self-retrain baseline and the twin report (catalogue fallback) never disagree."""
+    from goldbot.api.strategy_labels import load_catalog
+    from goldbot.ops.jobs import named_controls
+    cat = {k: v.control_arm for k, v in load_catalog().arms.items() if v.control_arm}
+    assert {k: (v, cat[k]) for k, v in named_controls().items() if k in cat and cat[k] != v} == {}
