@@ -5,6 +5,27 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- **Cost of record: every published version loads by its pin (finding COST-OF-RECORD-STALE, backlog 294 loader part;
+  data-engineer 2026-12-07).**
+  - `goldbot/research/cost_versions.py` finds every `config/cost_of_record*.yaml` by version (basis v1 or v3, end of
+    its measurement window). Two files with one version, or a `cost_of_record_<version>.yaml` carrying another
+    version, are refused.
+  - `arms.load_costs(path, version=...)` swaps the pinned table in beside the defaults. `run_arm_backtest.py
+    --cost-version` uses it. The defaults and `arm_costs.yaml` are unchanged, so nothing is re-pinned and the
+    sprint3000 content hash holds.
+  - Health `costs:of_record` ages the newest version of each basis (now cor-2026-12-02.1 and cor-2026-11-15.6,
+    measured to 2026-11-27T22:00) and names the older versions still loadable for their pins.
+  - `cost_refresh_check` judges the same newest tables (`cost_refresh.in_force`). A v1 version after
+    cor-2026-10-31.2 is read as its builder built it: initial-stop legs charged once, stale decision-quote rule at
+    `risk.stale_tick_seconds` (quant C3, like for like).
+  - The v3 half's "not computed: ArrowInvalid" is fixed. `load_research_bars` now reads a folder of per-year files
+    year by year: it skips MANIFEST.jsonl and `.sha256`, and handles each year's own ts unit (2025 ms, 2026 us).
+  - No new version is published. Over the later window 2026-11-30..12-04, read on the brain with the cor-2026-12-02.1
+    definitions, no ICM cell exceeds its charge (round trip asia 0.269 vs 0.365, london 0.165 vs 0.294, newyork 0.213
+    vs 0.266, all 0.182 vs 0.233 USD/oz). The 11-23..12-04 WARN measured cor-2026-10-31.2's definition, with stop
+    legs charged twice.
+  - The pre-registered v3 `.7` window closes 2026-12-07T22:00 UTC, when ICM reaches 20 session days with fills. It
+    is buildable once the research bars on the brain reach that time; they end 2026-12-01 23:59.
 - MT5 LiveUpdate loop, incident 2026-12-06 (docs/incidents/2026-12-06-mt5-liveupdate-loop.md; branch
   ops/mt5-liveupdate-loop-1206). The broker pushed build 6380. The terminal started its updater and exited 0, and the
   terminal unit's cgroup stop killed the updater. Both ICM terminals restarted 42 times on the old build, and both
