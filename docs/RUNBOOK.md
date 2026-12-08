@@ -726,10 +726,14 @@ and the rest still arrives. It never contains account numbers or emails.
   in a row without a part. A gap there, fewer than 5 such closes, or a closed market is PENDING, with the close it is
   judged at: after a 21:40 UTC winter deploy, the 5th expected close from 00:45 UTC (01:45, re-check after 01:47).
   The run checks again at that time when it is within 30 min (`GOLDBOT_RULE4_RECHECK_MAX_S`); later, it schedules
-  the check on the brain as a one-shot timer (`goldbot-rule4-<deploy start>`, as the goldbot user) that sends a
-  PENDING or FAIL result to Telegram, and ends with `rule 4: PENDING until <time> UTC: scheduled on the brain ...`
-  (if it could not schedule it: `NOT scheduled ... Check again then with: ssh ... deploy_check --since <deploy
-  start>`, which you run at that time). Nothing is wrong yet. A long open-market silence (vantage-demo ~20 closes on
+  the check on the brain as a one-shot timer (`goldbot-rule4-<deploy start>`, as the goldbot user, hardened as
+  goldbot-run-job@, removed when done) that sends a PENDING or FAIL result to Telegram with the rollback for what the
+  run changed, and ends with `rule 4: PENDING until <time> UTC: scheduled on the brain ...` and exit 3. The timer is
+  lost if the brain reboots before then: `systemctl list-timers 'goldbot-rule4-*'` on the brain shows it; if it is
+  gone, run the printed command yourself. If it could not be scheduled: `NOT scheduled ... Check again then with:
+  ssh ... deploy_check --since <deploy start>`, which you run at that time, and exit 1. Exit codes of the run: 0
+  deployed and rule 4 PASS; 3 rule 4 PENDING with the recheck scheduled and nothing else wrong; 1 anything else (a
+  host failed or timed out, rule 4 FAIL or NOT CHECKED, a PENDING not scheduled). Nothing is wrong yet on 3. A long open-market silence (vantage-demo ~20 closes on
   2026-12-02) still FAILs a deploy that falls in it: a known limit until finding DECISIONS-FRESHNESS lands. FAIL ends
   the run with `rule 4: NOT MET` and the rollback for what the run changed: the brain's (`sudo goldbot-deploy
   --rollback <previous sha>` on the brain) only when the brain reported `deployed`; the MT5 boxes' (the same command

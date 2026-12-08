@@ -210,24 +210,64 @@ def test_a_pending_check_is_rechecked_at_the_time_deploy_check_names(tmp_path):
     assert "rule 4: PASS on every account" in _summary(tmp_path)
 
 
+UNIT = REPO / "goldbot" / "ops" / "linux" / "systemd" / "goldbot-run-job@.service"
+
+
+def _sched(at: int, hint: str) -> str:
+    """The recheck unit, hardened as goldbot-run-job@.service (SRE D6), collected when it ends (D1)."""
+    return (f"sudo systemd-run --unit=goldbot-rule4-1765000800 --on-calendar=@{at} --collect "
+            "--timer-property=AccuracySec=1s -p User=goldbot -p WorkingDirectory=/opt/goldbot "
+            "-p 'Environment=PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring GOLDBOT_ALLOW_PLAINTEXT=1' "
+            "-p Nice=10 -p OOMScoreAdjust=500 -p NoNewPrivileges=true -p ProtectSystem=strict "
+            "-p 'ReadWritePaths=/opt/goldbot/state /opt/goldbot/logs /opt/goldbot/data /opt/goldbot/models "
+            "/var/lib/goldbot -/opt/goldbot/raw' -p PrivateTmp=true "
+            f"/opt/goldbot/.venv/bin/python -m goldbot.ops.deploy_check --since 1765000800 --alert {hint}")
+
+
+def test_the_recheck_unit_carries_the_run_job_units_hardening():
+    unit = UNIT.read_text()
+    for line in ("ProtectSystem=strict", "PrivateTmp=true", "OOMScoreAdjust=500", "NoNewPrivileges=true", "Nice=10",
+                 "Environment=PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring GOLDBOT_ALLOW_PLAINTEXT=1",
+                 "ReadWritePaths=/opt/goldbot/state /opt/goldbot/logs /opt/goldbot/data /opt/goldbot/models "
+                 "/var/lib/goldbot -/opt/goldbot/raw"):
+        assert line in unit and line in _sched(0, ""), line
+
+
 def test_a_pending_check_due_after_the_wait_limit_is_scheduled_on_the_brain_with_an_alert(tmp_path):
-    """SRE F1: an evening deploy is due about 4 h later (after the reopen): the recheck is a one-shot transient timer
-    on the brain as the goldbot user at recheck_at, whose PENDING / FAIL goes to Telegram (--alert); the run is not
-    held for hours and does not recheck before the market can answer."""
+    """SRE F1: an evening deploy is due hours later (after the reopen): the recheck is a one-shot transient timer on
+    the brain as the goldbot user at recheck_at, whose PENDING / FAIL goes to Telegram (--alert, with the rollback
+    hint); the run is not held for hours, does not recheck early, and exits 3 (D2: PENDING, recheck scheduled)."""
     at = int(time.time()) + 9000
     _pending_then(tmp_path, at)
     p = _run(tmp_path)
-    assert p.returncode == 1, p.stdout + p.stderr
+    assert p.returncode == 3, p.stdout + p.stderr
     assert int((tmp_path / "rule4_calls").read_text()) == 1
     sched = [c for c in _lines(tmp_path, "ssh.log") if "systemd-run" in c]
-    assert len(sched) == 1, _lines(tmp_path, "ssh.log")
-    c = sched[0]
-    assert "goldbot-brain" in c and "sudo systemd-run" in c and f"--on-calendar=@{at}" in c, c
-    assert "--unit=goldbot-rule4-1765000800" in c and "-p User=goldbot" in c and "-p WorkingDirectory=/opt/goldbot" in c
-    assert c.endswith("/opt/goldbot/.venv/bin/python -m goldbot.ops.deploy_check --since 1765000800 --alert"), c
+    assert len(sched) == 1 and "goldbot-brain" in sched[0], _lines(tmp_path, "ssh.log")
+    assert sched[0].endswith(_sched(at, "--hint brain")), sched[0]
     log = _summary(tmp_path)
     assert "rule 4: PENDING until 00:17:00 UTC" in log and "scheduled on the brain" in log and "Telegram" in log, log
+    assert "lost if the brain reboots before then; `systemctl list-timers 'goldbot-rule4-*'` shows it" in log, log
     assert "roll back" not in log
+
+
+def test_a_boxes_only_run_passes_the_changed_boxes_to_the_scheduled_recheck(tmp_path):
+    at = int(time.time()) + 9000
+    _pending_then(tmp_path, at)
+    (tmp_path / "already-goldbot-brain").touch()
+    p = _run(tmp_path)
+    assert p.returncode == 3, p.stdout + p.stderr
+    sched = next(c for c in _lines(tmp_path, "ssh.log") if "systemd-run" in c)
+    assert sched.endswith(_sched(at, "--hint boxes --box goldbot-mt5-probe2 --box goldbot-mt5-icm2 "
+                                     "--box goldbot-mt5-vantage")), sched
+
+
+def test_a_failed_host_keeps_exit_1_even_when_the_recheck_is_scheduled(tmp_path):
+    """D2: 3 only when PENDING with the recheck scheduled is the run's only open point."""
+    _pending_then(tmp_path, int(time.time()) + 9000)
+    (tmp_path / "rc-goldbot-brain").write_text("1")
+    p = _run(tmp_path)
+    assert p.returncode == 1, p.stdout + p.stderr
 
 
 def test_a_recheck_that_cannot_be_scheduled_prints_the_command_to_run_then(tmp_path):
