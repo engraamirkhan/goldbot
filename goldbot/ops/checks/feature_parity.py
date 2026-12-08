@@ -14,9 +14,11 @@ also have an `ok` snapshot, the share whose vectors agree on every one of the mo
   warn   below MIN_SHARE: the model decides on a distribution it was not trained on. The reason names the worst
          WORST columns (how many candidates each differs on) and the full-vector match count (all columns)
 
-When the window's joins span more than one UTC day, the reason also gives the newest day's own share (`newest day
-<date>: a of b`): ENG-FEATURE-PARITY passes on a trading day, and the 7-day share keeps counting the days before a fix
-(docs/data/feature-parity-rc3.md). The status stays on the window.
+When the window's joins span more than one UTC day (or hold rows of an older read rule), the reason also gives the
+newest day's own share (`newest day <date> (<READ_RULE> snapshots): a of b`), counting only snapshots built under the
+current read rule (`feature_snapshots.READ_RULE`, quant C3): ENG-FEATURE-PARITY passes on such days, and the 7-day
+share keeps counting every row, the days before a fix included (docs/data/feature-parity-rc3.md). The status stays on
+the window.
 
 Never FAIL: skew degrades learning quality, it does not open or hold a position (the gate and the RiskGate are
 unchanged), and a FAIL would page for a research-data fault. Read at most every CACHE_S per host; aux.db read-only.
@@ -86,6 +88,7 @@ def parity(con: sqlite3.Connection, *, since: pd.Timestamp, until: pd.Timestamp)
     models = con.execute(
         f"SELECT model_version, model FROM self_retrain_models WHERE status IN ({','.join('?' * len(SERVED))}) "
         "ORDER BY recorded_ns DESC, model_version", SERVED).fetchall()
+    from goldbot.research.feature_snapshots import READ_RULE
     lo, hi = int(since.value), int(until.value)
     vectors: dict[str, dict[str, Any] | None] = {}
 
@@ -99,19 +102,25 @@ def parity(con: sqlite3.Connection, *, since: pd.Timestamp, until: pd.Timestamp)
     for version, body in models:
         inputs = model_inputs(body)
         pairs = con.execute(
-            "SELECT m.vector_sha256, s.vector_sha256, m.decision_ns FROM exploration_model_scores m "
+            "SELECT m.vector_sha256, s.vector_sha256, m.decision_ns, s.read_rule FROM exploration_model_scores m "
             "JOIN exploration_feature_snapshots s ON s.candidate_id = m.candidate_id "
             "WHERE m.model_version = ? AND m.decision_ns >= ? AND m.decision_ns < ? AND s.status = 'ok' "
             "AND s.vector_sha256 IS NOT NULL", (str(version), lo, hi)).fetchall()
         joined = matched = full = 0
         worst: Counter[str] = Counter()
-        days: dict[str, list[int]] = {}           # UTC decision day -> [joined, matched on the inputs]
-        for served_sha, snap_sha, dec_ns in pairs:
+        days: dict[str, list[int]] = {}   # UTC decision day -> [joined, matched on the inputs], current rule only
+        spans: set[str] = set()                   # every joined day; `older`: a joined row of another read rule
+        older = False
+        for served_sha, snap_sha, dec_ns, rule in pairs:
             served, trained = vector(str(served_sha)), vector(str(snap_sha))
             if served is None or trained is None:
                 continue
             joined += 1
-            day = days.setdefault(pd.Timestamp(int(dec_ns), tz="UTC").strftime("%Y-%m-%d"), [0, 0])
+            stamp = pd.Timestamp(int(dec_ns), tz="UTC").strftime("%Y-%m-%d")
+            spans.add(stamp)
+            current = rule == READ_RULE
+            older |= not current
+            day = days.setdefault(stamp, [0, 0]) if current else [0, 0]
             day[0] += 1
             if served_sha == snap_sha:
                 matched += 1
@@ -126,12 +135,14 @@ def parity(con: sqlite3.Connection, *, since: pd.Timestamp, until: pd.Timestamp)
         newest = max(days) if days else None
         out.append({"model_version": str(version), "inputs": len(inputs) if inputs else None, "joined": joined,
                     "matched": matched, "full": full, "worst": worst.most_common(WORST),
-                    "newest_day": (newest, *days[newest]) if newest is not None and len(days) > 1 else None})
+                    "newest_day": (newest, *days[newest]) if newest is not None and (len(spans) > 1 or older)
+                    else None})
     return out
 
 
 def rows(found: list[dict[str, Any]]) -> list[Check]:
     """One `parity:<model_version>` row per served model (module docstring)."""
+    from goldbot.research.feature_snapshots import READ_RULE
     out: list[Check] = []
     for p in found:
         name = f"{PREFIX}:{p['model_version']}"
@@ -145,7 +156,7 @@ def rows(found: list[dict[str, Any]]) -> list[Check]:
                 f"({share:.1%}, tol {TOL:g} rel); {p['full']} on all columns")
         if p.get("newest_day"):
             day, n, ok = p["newest_day"]
-            line += f"; newest day {day}: {ok} of {n} ({ok / n:.1%})"
+            line += f"; newest day {day} ({READ_RULE} snapshots): {ok} of {n} ({ok / n:.1%})"
         if share < MIN_SHARE:
             worst = ", ".join(f"{c} {n}" for c, n in p["worst"])
             out.append(Check(name=name, status="warn",
