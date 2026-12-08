@@ -1433,9 +1433,13 @@ class DeployCheckSettings(_Section):
     close of the account's published session table, or within `reopen_quiet_min` after a reopen, is not evidence: a
     gap there is PENDING with the next expected close, never PASS. Measured margins, not derivable from the engine
     (no code path stops journalling at a fixed time); widen rather than narrow them, a wider one only waits longer.
-    Reporting only."""
+    SRE evidence 12-01..12-08: the first part after a weekday reopen came at 23:30, 23:45 or 00:15:01 (zero slack at
+    60 min), hence 90. Open-market closes are not all journalled either (icm-demo 427/480, runs of 4 missed closes),
+    so a FAIL needs `missed_closes` expected closes in a row without a part: 5, one more than the longest healthy run
+    measured on icm-demo (3 would FAIL that run at its third close). Reporting only."""
     pre_close_quiet_min: int = Field(60, ge=0, le=240)      # a close this close before the market closes is quiet
-    reopen_quiet_min: int = Field(60, ge=0, le=240)         # a close this soon after a reopen is quiet
+    reopen_quiet_min: int = Field(90, ge=0, le=240)         # a close this soon after a reopen is quiet
+    missed_closes: int = Field(5, ge=1, le=96)              # FAIL only after this many expected closes with no part
 
 
 class TradesViewSettings(_Section):

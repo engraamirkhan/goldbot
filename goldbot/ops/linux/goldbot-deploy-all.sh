@@ -19,11 +19,16 @@
 #  * a host argument is an ssh alias ([a-z0-9-], never starting with "-": security L3), else nothing runs.
 #  * rule 4 (CTO): RULE4_AFTER_S (600 s) after the brain's record, the per-account check
 #    (python -m goldbot.ops.deploy_check) is printed into the deploy log. PENDING is re-checked once at the time the
-#    check names (recheck_at: the next close decisions are expected at, after the daily break for an evening deploy;
+#    check names (recheck_at: when the decisions item can be judged; after the daily break for an evening deploy;
 #    2026-12-08) when that is within RULE4_RECHECK_MAX_S, else after RULE4_RECHECK_S when it names none; a later one
-#    is reported with the exact command to run then. FAIL is reported with the rollback command for what this run
-#    changed: the brain's, or the boxes' when the brain was "already running" (the operator decides; nothing rolls
-#    back by itself here).
+#    is scheduled on the brain as a one-shot transient systemd timer (`systemd-run --on-calendar=@<recheck_at>`, as
+#    the goldbot user like goldbot-run-job@) running `deploy_check --alert`, which sends a PENDING or FAIL result to
+#    Telegram (the notice path); if that cannot be scheduled the exact command is printed. FAIL is reported with the
+#    rollback command for what this run changed: the brain's only when it reported `deployed`; the boxes' (each one
+#    whose checkout moved to the target, a timed-out one included) when the brain was held, not in the hosts or
+#    "already running"; both when unsure (the brain timed out or failed, or "already running" while deploy_check saw
+#    engines restarted by the deploy: the approval timer applied the same sha). The operator decides; nothing rolls
+#    back by itself here. Total: RULE4_AFTER_S + up to RULE4_RECHECK_MAX_S + 2 x 300 s for the checks.
 set -u
 usage() { echo "usage: goldbot-deploy-all <sha> [--now] [--live-fault \"<reason>\"] [hosts...]"; exit 2; }
 [ $# -ge 1 ] || usage
@@ -119,9 +124,14 @@ else
   say "note: deploy window not opened (exit $?: brain unreachable or module not deployed yet)"
 fi
 rc=0; held=0
+changed_boxes=""      # MT5 boxes whose checkout this run moved (deployed, or timed out on the target): rule-4 rollback
+brain="no"            # did this run deploy the brain: yes | no | unsure (timed out, failed, refused) - rule-4 advice
+brain_why="not in this run's hosts"
 for h in $HOSTS; do
   if [ $held -ne 0 ]; then
-    say "$h HELD: an MT5 box is not on $short (trading-safety M1, CTO rule 3)"; rc=1; continue
+    say "$h HELD: an MT5 box is not on $short (trading-safety M1, CTO rule 3)"; rc=1
+    [ "$h" != goldbot-brain ] || brain_why="held"
+    continue
   fi
   t0=$(date +%s)
   limit=$HOST_TIMEOUT_S; [ "$h" != goldbot-brain ] || limit=$BRAIN_TIMEOUT_S
@@ -133,8 +143,17 @@ for h in $HOSTS; do
   else
     say "$h exit=$r ${took}s $(grep -E '^deployed|^failed|already running|rolled|refused' "$LOG/$h.log" | tail -1 | cut -c1-160)"
   fi
+  if [ "$h" = goldbot-brain ]; then
+    if grep -q '^deployed' "$LOG/$h.log" 2>/dev/null; then brain="yes"
+    elif grep -q 'already running' "$LOG/$h.log" 2>/dev/null; then brain_why="already running"
+    else brain="unsure"; brain_why="its deploy did not report deployed (exit $r)"
+    fi
+  fi
   case "$h" in goldbot-mt5-*)
     now=$(head_of "$h")
+    if [ "$now" = "$short" ] && ! grep -q 'already running' "$LOG/$h.log" 2>/dev/null; then
+      changed_boxes="$changed_boxes $h"
+    fi
     if [ "$now" != "$short" ]; then
       held=1
     elif [ $r -eq 124 ] && ! record_says_deployed "$h"; then
@@ -159,31 +178,47 @@ else
     sleep "$RULE4_AFTER_S"
     check="sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.deploy_check --since $since'"
     rssh 300 "$LOG/rule4.log" goldbot-brain "$check"; r4=$?
+    sched=""
     if [ $r4 -eq 3 ]; then
       at=$(sed -n 's/.*(recheck_at=\([0-9][0-9]*\)).*/\1/p' "$LOG/rule4.log" | tail -1)
       if [ -n "$at" ]; then wait_s=$((at - $(date +%s))); [ "$wait_s" -ge 0 ] || wait_s=0; else wait_s=$RULE4_RECHECK_S; fi
       if [ "$wait_s" -le "$RULE4_RECHECK_MAX_S" ]; then
         sleep "$wait_s"
         rssh 300 "$LOG/rule4.log" goldbot-brain "$check"; r4=$?
+      else
+        # SRE F1 (2026-12-08): too late to wait for; a one-shot transient timer on the brain (as the run-job unit: user,
+        # directory, environment) runs the check at recheck_at on the brain's clock and alerts PENDING / FAIL by Telegram
+        sched="sudo systemd-run --unit=goldbot-rule4-$since --on-calendar=@$at --timer-property=AccuracySec=1s -p User=goldbot -p WorkingDirectory=/opt/goldbot -p 'Environment=PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring GOLDBOT_ALLOW_PLAINTEXT=1' -p Nice=10 -p NoNewPrivileges=true /opt/goldbot/.venv/bin/python -m goldbot.ops.deploy_check --since $since --alert"
+        if rssh "$SHORT_TIMEOUT_S" "$LOG/rule4-schedule.log" goldbot-brain "$sched"; then sched="ok"; else sched="failed"; fi
       fi
     fi
     tee -a "$LOG/summary.log" < "$LOG/rule4.log"
     case $r4 in
       0) say "rule 4: PASS on every account" ;;
       3) when=$(sed -n 's/.*re-check after \(.*\) UTC (recheck_at=.*/\1/p' "$LOG/rule4.log" | tail -1)
-         say "rule 4: PENDING until ${when:-the next 15m close} UTC (no expected decision close yet: quiet window before or after the daily break, or market closed). Check again then with: ssh -F $C goldbot-brain \"$check\""
+         head4="rule 4: PENDING until ${when:-the next 15m close} UTC (no expected decision close yet: quiet window before or after the daily break, or market closed)"
+         by_hand="ssh -F $C goldbot-brain \"$check\""
+         case "$sched" in
+           ok) say "$head4: scheduled on the brain at that time (unit goldbot-rule4-$since); a PENDING or FAIL result is sent to Telegram. By hand: $by_hand" ;;
+           failed) say "$head4: the recheck was NOT scheduled on the brain ($(tail -1 "$LOG/rule4-schedule.log" 2>/dev/null | cut -c1-120)). Check again then with: $by_hand" ;;
+           *) say "$head4. Check again then with: $by_hand" ;;
+         esac
          rc=1 ;;
-      *) if grep -q "already running" "$LOG/goldbot-brain.log" 2>/dev/null; then
-           say "rule 4: NOT MET (exit $r4). CTO rule 4: the brain was not restarted by this deploy (already running), so do not roll it back; roll back the box(es) this run deployed (RUNBOOK 'Going back by hand') and verify trading resumes:"
-           for h in $HOSTS; do
-             case "$h" in goldbot-mt5-*)
-               if grep -q '^deployed' "$LOG/$h.log" 2>/dev/null; then
-                 say "  ssh -F $C $h 'sudo goldbot-deploy --rollback <previous sha>'"
-               fi;;
-             esac
-           done
-         else
-           say "rule 4: NOT MET (exit $r4). CTO rule 4: roll back the brain with ssh goldbot-brain 'sudo goldbot-deploy --rollback <previous sha>' and verify trading resumes"
+      *) if [ "$brain" = no ] && [ "$brain_why" = "already running" ] && grep -q '(restarted by the deploy)' "$LOG/rule4.log"; then
+           brain="unsure"; brain_why="already running, but engines restarted after the deploy started (the approval timer?)"
+         fi
+         brain_rb="roll back the brain with ssh goldbot-brain 'sudo goldbot-deploy --rollback <previous sha>'"
+         case "$brain" in
+           yes) say "rule 4: NOT MET (exit $r4). CTO rule 4: $brain_rb and verify trading resumes" ;;
+           no) say "rule 4: NOT MET (exit $r4). CTO rule 4: the brain was not deployed by this run ($brain_why), so do not roll it back; roll back the box(es) this run changed (RUNBOOK 'Going back by hand') and verify trading resumes:" ;;
+           *) say "rule 4: NOT MET (exit $r4). CTO rule 4: not sure which changed (brain: $brain_why): $brain_rb, and/or roll back the box(es) this run changed, then verify trading resumes:" ;;
+         esac
+         if [ "$brain" != yes ]; then
+           if [ -n "$changed_boxes" ]; then
+             for h in $changed_boxes; do say "  ssh -F $C $h 'sudo goldbot-deploy --rollback <previous sha>'"; done
+           else
+             say "  no MT5 box was changed by this run: nothing to roll back on the boxes; read goldbot run health and the engine journals first"
+           fi
          fi
          rc=1 ;;
     esac

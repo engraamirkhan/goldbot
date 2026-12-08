@@ -32,6 +32,7 @@ case "$cmd" in
     echo "deployed: all services stable"; exit "$(cat "$T/rc-$host" 2>/dev/null || echo 0)" ;;
   *"rev-parse --short=8 HEAD"*) cat "$T/head-$host" 2>/dev/null || echo 5ef870bf ;;
   *"tail -1 /opt/goldbot/state/deploys.jsonl"*) cat "$T/record-$host" 2>/dev/null ;;
+  *systemd-run*) echo "Running timer as unit: goldbot-rule4.timer"; exit "$(cat "$T/systemd_run_rc" 2>/dev/null || echo 0)" ;;
   *deploy_check*)
     n=$(cat "$T/rule4_calls" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$T/rule4_calls"
     echo "rule 4 at 10:10:00 UTC: icm-probe: $(sed -n "${n}p" "$T/rule4_verdicts" 2>/dev/null || echo PASS)"
@@ -209,18 +210,49 @@ def test_a_pending_check_is_rechecked_at_the_time_deploy_check_names(tmp_path):
     assert "rule 4: PASS on every account" in _summary(tmp_path)
 
 
-def test_a_pending_check_due_after_the_wait_limit_prints_the_command_to_run_then(tmp_path):
-    """An evening deploy is due about 2.5 h later (after the reopen): print when and the exact command, do not hold the
-    run for hours and do not recheck before the market can answer."""
-    _pending_then(tmp_path, int(time.time()) + 9000)
+def test_a_pending_check_due_after_the_wait_limit_is_scheduled_on_the_brain_with_an_alert(tmp_path):
+    """SRE F1: an evening deploy is due about 4 h later (after the reopen): the recheck is a one-shot transient timer
+    on the brain as the goldbot user at recheck_at, whose PENDING / FAIL goes to Telegram (--alert); the run is not
+    held for hours and does not recheck before the market can answer."""
+    at = int(time.time()) + 9000
+    _pending_then(tmp_path, at)
     p = _run(tmp_path)
     assert p.returncode == 1, p.stdout + p.stderr
     assert int((tmp_path / "rule4_calls").read_text()) == 1
+    sched = [c for c in _lines(tmp_path, "ssh.log") if "systemd-run" in c]
+    assert len(sched) == 1, _lines(tmp_path, "ssh.log")
+    c = sched[0]
+    assert "goldbot-brain" in c and "sudo systemd-run" in c and f"--on-calendar=@{at}" in c, c
+    assert "--unit=goldbot-rule4-1765000800" in c and "-p User=goldbot" in c and "-p WorkingDirectory=/opt/goldbot" in c
+    assert c.endswith("/opt/goldbot/.venv/bin/python -m goldbot.ops.deploy_check --since 1765000800 --alert"), c
     log = _summary(tmp_path)
-    assert "rule 4: PENDING until 00:17:00 UTC" in log, log
+    assert "rule 4: PENDING until 00:17:00 UTC" in log and "scheduled on the brain" in log and "Telegram" in log, log
+    assert "roll back" not in log
+
+
+def test_a_recheck_that_cannot_be_scheduled_prints_the_command_to_run_then(tmp_path):
+    _pending_then(tmp_path, int(time.time()) + 9000)
+    (tmp_path / "systemd_run_rc").write_text("1")
+    p = _run(tmp_path)
+    assert p.returncode == 1
+    log = _summary(tmp_path)
+    assert "NOT scheduled" in log, log
     assert (f"ssh -F {tmp_path}/.ssh/goldbot.conf goldbot-brain \"sudo -u goldbot -H bash -c 'cd /opt/goldbot && "
             ".venv/bin/python -m goldbot.ops.deploy_check --since 1765000800'\"") in log, log
-    assert "roll back" not in log
+
+
+def _fail(tmp: Path, tail: str = "") -> None:
+    (tmp / "rule4_verdicts").write_text("FAIL\n")
+    (tmp / "rule4_rcs").write_text("1\n")
+    if tail:
+        (tmp / "rule4_tails").write_text(tail + "\n")
+
+
+def _box_cmd(tmp: Path, box: str) -> str:
+    return f"ssh -F {tmp}/.ssh/goldbot.conf {box} 'sudo goldbot-deploy --rollback <previous sha>'"
+
+
+BRAIN_RB = "roll back the brain with ssh goldbot-brain 'sudo goldbot-deploy --rollback <previous sha>'"
 
 
 def test_a_fail_after_a_deploy_that_left_the_brain_running_names_the_box_rollback(tmp_path):
@@ -232,9 +264,9 @@ def test_a_fail_after_a_deploy_that_left_the_brain_running_names_the_box_rollbac
     assert p.returncode == 1
     log = _summary(tmp_path)
     assert "rule 4: NOT MET" in log and "roll back the brain" not in log, log
-    assert "the brain was not restarted by this deploy" in log
+    assert "the brain was not deployed by this run" in log
     for box in ("goldbot-mt5-probe2", "goldbot-mt5-icm2", "goldbot-mt5-vantage"):
-        assert f"ssh -F {tmp_path}/.ssh/goldbot.conf {box} 'sudo goldbot-deploy --rollback <previous sha>'" in log, log
+        assert _box_cmd(tmp_path, box) in log, log
 
 
 def test_a_fail_after_a_brain_deploy_names_the_brain_rollback(tmp_path):
@@ -244,3 +276,55 @@ def test_a_fail_after_a_brain_deploy_names_the_brain_rollback(tmp_path):
     assert p.returncode == 1
     assert "roll back the brain with ssh goldbot-brain 'sudo goldbot-deploy --rollback <previous sha>'" in _summary(
         tmp_path)
+
+
+def test_a_held_brain_gets_the_box_rollback_only(tmp_path):
+    """SRE F2: probe2 deployed, icm2 left behind, so the brain was HELD (never deployed): roll back probe2 only."""
+    (tmp_path / "rc-goldbot-mt5-icm2").write_text("75")
+    (tmp_path / "head-goldbot-mt5-icm2").write_text("1111aaaa\n")
+    _fail(tmp_path)
+    p = _run(tmp_path)
+    assert p.returncode == 1
+    log = _summary(tmp_path)
+    assert "goldbot-brain HELD" in log and "roll back the brain" not in log, log
+    assert _box_cmd(tmp_path, "goldbot-mt5-probe2") in log and "goldbot-mt5-icm2 'sudo" not in log, log
+
+
+def test_a_boxes_only_run_without_the_brain_in_the_hosts_gets_the_box_rollback(tmp_path):
+    _fail(tmp_path)
+    p = _run(tmp_path, "goldbot-mt5-probe2", "goldbot-mt5-icm2")
+    assert p.returncode == 1
+    log = _summary(tmp_path)
+    assert "roll back the brain" not in log and _box_cmd(tmp_path, "goldbot-mt5-icm2") in log, log
+
+
+def test_a_timed_out_box_whose_record_says_deployed_is_in_the_box_rollback(tmp_path):
+    (tmp_path / "hang-goldbot-mt5-probe2").touch()
+    (tmp_path / "record-goldbot-mt5-probe2").write_text(f'{{"result":"deployed","to":"{SHA}"}}\n')
+    (tmp_path / "already-goldbot-brain").touch()
+    _fail(tmp_path)
+    p = _run(tmp_path)
+    log = _summary(tmp_path)
+    assert p.returncode == 1 and _box_cmd(tmp_path, "goldbot-mt5-probe2") in log, log
+
+
+def test_already_running_with_engines_restarted_since_the_deploy_names_both_rollbacks(tmp_path):
+    """The approval timer can apply the same sha moments before this run's own deploy reaches the brain: the run reads
+    "already running" but deploy_check saw engines restarted by the deploy. Unsure: name both."""
+    (tmp_path / "already-goldbot-brain").touch()
+    _fail(tmp_path, "    pass      ok   40 passes since 21:41:02 (restarted by the deploy)")
+    p = _run(tmp_path)
+    log = _summary(tmp_path)
+    assert p.returncode == 1 and BRAIN_RB in log and _box_cmd(tmp_path, "goldbot-mt5-vantage") in log, log
+    assert "not sure which" in log
+
+
+def test_a_timed_out_brain_with_no_box_changed_names_the_brain_and_says_no_box_changed(tmp_path):
+    for box in ("goldbot-mt5-probe2", "goldbot-mt5-icm2", "goldbot-mt5-vantage"):
+        (tmp_path / f"already-{box}").touch()
+    (tmp_path / "hang-goldbot-brain").touch()
+    _fail(tmp_path)
+    p = _run(tmp_path, GOLDBOT_ENGINE_PASS_S="0")
+    log = _summary(tmp_path)
+    assert p.returncode == 1 and BRAIN_RB in log, log
+    assert "no MT5 box was changed by this run" in log, log
