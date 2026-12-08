@@ -904,12 +904,17 @@ def test_settings_refuse_gated_accounts_other_than_the_bound_pairs_accounts_at_l
 
 def test_served_counts_count_the_bound_arms_sr_v4_filter_and_never_its_sr_v2_one(tmp_path):
     """Health's served count (ops/checks/self_retrain.served_by_broker): on the bound arm only sr-v4 reaches a
-    decision; an sr-v2 filter of an arm only a bound pair can enter serves nothing."""
+    decision; an sr-v2 filter of an arm only a bound pair can enter serves nothing.
+
+    Since the 2026-12-07 research-director ruling (RBR15-WAIVER-HARM-WATCH: STOP) RBR15 is replay_only on every
+    account, so the shipped config binds no sending arm and serves nothing at icm (the cost the ruling accepted); the
+    counting rule is read on the pair as it stood while RBR15 sent."""
     from goldbot.ops.accounts import load_accounts
     accounts = list(load_accounts().values())
     eligible = shadow_scoring.gate_eligible_arms(accounts)
-    bound = shadow_scoring.gate_eligible_arms(accounts, sr_v4_bound=True)
-    assert bound["icm"] == frozenset({BOUND}) and BOUND not in eligible["icm"]
+    shipped = shadow_scoring.gate_eligible_arms(accounts, sr_v4_bound=True)
+    assert not shipped.get("icm") and BOUND not in eligible["icm"]
+    bound = {**shipped, "icm": frozenset({BOUND})}
     _store(tmp_path, BOUND, _model(0.5, tau=0.5), status="shadow")
     _store(tmp_path, "Z3D", _model(0.5, tau=sr_v4.SERVE_TAU), spec="sr-v4")     # a Phase A arm: scored, never served
     with exploration.ledger_db(str(tmp_path)).connection() as conn:
@@ -917,6 +922,17 @@ def test_served_counts_count_the_bound_arms_sr_v4_filter_and_never_its_sr_v2_one
     _store(tmp_path, BOUND, _model(0.5, tau=sr_v4.SERVE_TAU), spec="sr-v4")
     with exploration.ledger_db(str(tmp_path)).connection() as conn:
         assert sr.served_counts(conn, eligible=eligible, specs=shadow_scoring.GATE_SPECS, bound=bound)["icm"] == 1
+
+
+def test_a_replay_only_bound_arm_records_and_never_reaches_the_sr_v4_gate_or_the_riskgate(tmp_path, monkeypatch):
+    """RBR15 replay_only (2026-12-07 ruling): the bound pair's candidates are recorded blocked `replay_only` and
+    refused before the gate, so sr-v4 writes no decision and the RiskGate is never asked; nothing crashes."""
+    arm = _arm(BOUND)
+    arm = arm.model_copy(update={"spec": arm.spec.model_copy(update={"control_mode": "replay_only"})})
+    _v4(tmp_path, KEEP)
+    eng, _pb, calls = _bound_run(tmp_path, monkeypatch, arms=[arm])
+    assert _sent(eng) == [] and calls == [] and _decisions(tmp_path) == []
+    assert _actions(eng, "exploration_refused:replay_only")
 
 
 # ---------------------------------------------------------------------------------------------- watch and health

@@ -17,7 +17,12 @@ Design rules:
   engine's minute writer and the broker-M1 reconcile since 2026-11-13). Feeds are resolved per decision
   (`data.account_bars.minute_versions` / `as_of_minutes`): a minute revised after the decision is read from the next
   feed that had it then, or not at all. A quarantined minute is read by no snapshot (a removal, never a value from the
-  future). Where a broker feed has no minute, the release minutes the engine loads after a restart are used.
+  future). Only the minutes the engine itself can hold are read (`engine_read`, feature parity 2026-12-07,
+  docs/data/feature-parity-2026-12-07.md): the release minutes before the account's live cut-over (its first live
+  minute, as the engine's warm start), its live minutes (own key, and the broker's legacy key with no bound, as the
+  engine reads them), and a broker-feed copy only of a minute the live feed holds (a live minute revised after the
+  decision); never a broker-feed minute the engine never held (before the cut-over, a hole, an hour its bar table
+  closes). Snapshots written before this rule stay as written (write-once); the two differ only in those minutes.
 - The guarantee, precisely: no snapshot reads a minute whose stored write time is after its decision. A minute with no
   stored write time (written before 2026-11-13, or a release minute) is taken at its nominal close, which can be
   earlier than when it really reached the store; such a snapshot is marked `pit = nominal` with the count of such
@@ -93,6 +98,10 @@ DEFAULT_TF_QUOTA = 50          # a timeframe not named above
 SNAPSHOT_BUDGET = pd.Timedelta(minutes=25)
 QUIET_FROM, QUIET_TO = pd.Timedelta(minutes=45), pd.Timedelta(hours=4, minutes=5)   # UTC time of day: research window
 Row = tuple[str, str, "Snapshot | None", int, int, "str | None"]
+# ADR 0120 (quant condition (a)): the minute read rule a row was built with, stored on every new row
+# (`exploration_feature_snapshots.read_rule`, aux migration 54); NULL on rows written before it. Bump the suffix when
+# `engine_read` changes what a snapshot reads
+READ_RULE = "engine_read-1"
 
 
 class Snapshot(FrozenRecord):
@@ -138,16 +147,44 @@ def _num(v: Any) -> float | None:
     return f if math.isfinite(f) else None
 
 
+def engine_read(versions: pd.DataFrame, cutover: pd.Timestamp | None) -> np.ndarray:
+    """Which stored minute versions (`minute_versions`) the engine itself can hold (feature parity 2026-12-07,
+    docs/data/feature-parity-2026-12-07.md; engine/history.py `warm_start`: "release minutes before the cut-over, the
+    traded broker's stored minutes from it on"): every live version (rank 0); a release minute (rank 3) only before
+    `cutover`, the account's first live minute; a broker-feed copy (ranks 1, 2) only at or after it and only of a
+    minute the live feed holds, so it still stands in for a live minute revised after a decision (the version the
+    engine read then is gone) but never fills a minute the engine never held (a hole, an hour its bar table closes)
+    and never replaces the release before the cut-over. Without a cut-over (no live minute) every version, as before.
+    A read mask only: certification (`certified_written`) still sees every version."""
+    n = len(versions)
+    if cutover is None or n == 0:
+        return np.ones(n, dtype=bool)
+    rank = versions["rank"].to_numpy(dtype=np.int64)
+    ts = epoch_ns(pd.DatetimeIndex(pd.to_datetime(versions["ts_utc"], utc=True)))
+    cut = int(pd.Timestamp(cutover).tz_convert("UTC").value)
+    held = np.isin(ts, ts[rank == 0])
+    broker = (rank == 1) | (rank == 2)
+    return (rank == 0) | ((rank == 3) & (ts < cut)) | (broker & (ts >= cut) & held)
+
+
+def live_cutover(versions: pd.DataFrame) -> pd.Timestamp | None:
+    """The first live minute (rank 0) of `versions`: where the engine's warm start stops reading the release."""
+    live = versions.loc[versions["rank"].to_numpy() == 0, "ts_utc"] if "rank" in versions.columns else None
+    return None if live is None or live.empty else pd.Timestamp(pd.to_datetime(live, utc=True).min())
+
+
 def decision_features(minutes: pd.DataFrame, tf: str, at: pd.Timestamp, *,
-                      ctx: dict[str, Any] | None = None, epoch_ranks: Collection[int] = ()) -> Snapshot | None:
+                      ctx: dict[str, Any] | None = None, epoch_ranks: Collection[int] = (),
+                      cutover: pd.Timestamp | None = None) -> Snapshot | None:
     """The engine's frame of `tf` at the decision `at` (engine/frames.py `frame` and `Engine._context`) from 1m bars
     with `visible_at`, reading only minutes visible by `at` (with a `rank` column, the stored versions of
     `minute_versions`, resolved as of `at`): its last row's default features plus context columns. None with fewer
     than MIN_BARS decision bars. `epoch_ranks`: the broker feeds the stamping-epoch rule covers for this account
-    (`account_feeds`; ruling (c), card rev 9 note 4); they change `nominal_minutes` only."""
+    (`account_feeds`; ruling (c), card rev 9 note 4); they change `nominal_minutes` only. `cutover`: the account's
+    live cut-over, so only the versions the engine can hold are read (`engine_read`)."""
     at = pd.Timestamp(at).tz_convert("UTC")
     if "rank" in minutes.columns:
-        seen = as_of_minutes(minutes, at)
+        seen = as_of_minutes(minutes[engine_read(minutes, cutover)], at)
     else:
         seen = minutes[(pd.to_datetime(minutes["visible_at"], utc=True) <= at).to_numpy()]
     complete = seen.tail(ENGINE_MINUTES).reset_index(drop=True)
@@ -288,9 +325,9 @@ def _write(db: Database, rows: list[Row], as_of: pd.Timestamp) -> int:
                 pit, nominal = snap.pit, snap.nominal_minutes
             cur = conn.execute(
                 "INSERT OR IGNORE INTO exploration_feature_snapshots (candidate_id, status, vector_sha256, "
-                "decision_ns, available_utc_max_ns, bars_as_of_ns, pit, nominal_minutes, detail, recorded_ns) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (cid, status, sha, dec_ns, avail, as_of_ns, pit, nominal, detail, now_ns()))
+                "decision_ns, available_utc_max_ns, bars_as_of_ns, pit, nominal_minutes, detail, recorded_ns, "
+                "read_rule) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (cid, status, sha, dec_ns, avail, as_of_ns, pit, nominal, detail, now_ns(), READ_RULE))
             written += cur.rowcount
     return written
 
@@ -328,6 +365,7 @@ def snapshot_pending(db: Database, store: Any, *, broker_of: Mapping[str, str], 
     # account is read over the WHOLE range of its pending decisions before any is chosen (code review of #451: a
     # re-selection could hand an account decisions outside a narrower read, built from stale minutes and stored ok)
     minutes_of: dict[str, pd.DataFrame] = {}
+    cutover_of: dict[str, pd.Timestamp | None] = {}
     epoch_of: dict[str, tuple[int, ...]] = {}
     for key, part in todo.groupby("account_id", sort=True):
         account = str(key)
@@ -335,9 +373,11 @@ def snapshot_pending(db: Database, store: Any, *, broker_of: Mapping[str, str], 
         last = pd.Timestamp(int(part["decision_ns"].max()), tz="UTC")
         # ADR holdout-lookback-warmup: holdout minutes are read only as lookback of a decision on/after HOLDOUT_END
         # (the engine's own memory); a decision inside the holdout is refused below
+        # the legacy key with no bound, as the engine reads it (engine/history.py `_store_reader`: own wins;
+        # feature parity 2026-12-07): the vector is the engine's, not the arm read's writer proof (ADR 0091 Q4)
         minutes = minute_versions(store, account_id=account, broker=broker_of[account],
                                   symbol=symbol_of.get(account, GOLD), start=first - pd.Timedelta(days=READ_DAYS),
-                                  end=last, as_of=as_of)
+                                  end=last, as_of=as_of, legacy_before=None)
         if minutes.empty:
             out["no_bars"].append(account)
             _defer(db, account, "no_bars", as_of)
@@ -345,6 +385,7 @@ def snapshot_pending(db: Database, store: Any, *, broker_of: Mapping[str, str], 
                         as_of + ACCOUNT_RETRY_AFTER)
             continue
         minutes_of[account] = minutes
+        cutover_of[account] = live_cutover(minutes)
         epoch_of[account], out["stamp_epoch"][account] = epoch_feeds(store, account, broker_of[account],
                                                                      symbol_of.get(account, GOLD))
     bars = bars[bars["account_id"].astype(str).isin(set(minutes_of))]
@@ -362,7 +403,8 @@ def snapshot_pending(db: Database, store: Any, *, broker_of: Mapping[str, str], 
         detail: str | None = None
         try:
             holdout_guard.refuse(pd.DatetimeIndex([at]), what="feature snapshot decision")   # recorded as error
-            snap = decision_features(minutes_of[account], tf, at, epoch_ranks=epoch_of[account])
+            snap = decision_features(minutes_of[account], tf, at, epoch_ranks=epoch_of[account],
+                                     cutover=cutover_of[account])
             st = "ok" if snap is not None else "insufficient_bars"
         except Exception as exc:   # noqa: BLE001 - one bar's failure is recorded; the others go on
             log.exception("feature snapshot of %s %s at %s failed", account, tf, at)
@@ -380,14 +422,15 @@ def snapshot_pending(db: Database, store: Any, *, broker_of: Mapping[str, str], 
     return out
 
 
-def read_snapshots(db: Database, *, pit: str | None = None) -> pd.DataFrame:
-    """Every candidate's stored vector (status ok; only `pit` written or nominal rows when given), one column per
-    feature, indexed by candidate id."""
+def read_snapshots(db: Database, *, pit: str | None = None, read_rule: str | None = None) -> pd.DataFrame:
+    """Every candidate's stored vector (status ok; only `pit` written or nominal rows when given; only rows built with
+    `read_rule`, e.g. READ_RULE, when given: ADR 0120), one column per feature, indexed by candidate id."""
     with db.connection() as conn:
         rows = conn.execute(
             "SELECT s.candidate_id, v.features FROM exploration_feature_snapshots s "
             "JOIN exploration_feature_vectors v ON v.sha256 = s.vector_sha256 WHERE s.status = 'ok' "
-            "AND (? IS NULL OR s.pit = ?)", (pit, pit)).fetchall()
+            "AND (? IS NULL OR s.pit = ?) AND (? IS NULL OR s.read_rule = ?)",
+            (pit, pit, read_rule, read_rule)).fetchall()
     if not rows:
         return pd.DataFrame()
     return pd.DataFrame([json.loads(f) for _, f in rows], index=pd.Index([c for c, _ in rows], name="candidate_id"),
@@ -447,7 +490,8 @@ def shuffled_label_auc(X: pd.DataFrame, y: np.ndarray, *, seed: int = 0, columns
     return label_auc(X, np.random.default_rng(seed).permutation(np.asarray(y)), columns=columns, seed=seed)
 
 
-__all__ = ["ACCOUNT_RETRY_AFTER", "ENGINE_MINUTES", "FEATURE_WINDOW", "MAX_ATTEMPTS", "SNAPSHOT_BUDGET", "TF_QUOTAS",
-           "scaled_quotas",
+__all__ = ["ACCOUNT_RETRY_AFTER", "ENGINE_MINUTES", "FEATURE_WINDOW", "MAX_ATTEMPTS", "READ_RULE", "SNAPSHOT_BUDGET",
+           "TF_QUOTAS",
+           "engine_read", "live_cutover", "scaled_quotas",
            "Snapshot", "coverage", "decision_features", "label_auc", "read_snapshots", "select_keys",
            "shuffled_label_auc", "snapshot_deadline", "snapshot_pending", "snapshot_pit"]

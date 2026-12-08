@@ -30,8 +30,9 @@ from goldbot.research import arms as A
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = ROOT / "config" / "exploration_arms.yaml"
 EVIDENCE = frozenset({"GD1D", "GD1P"})
-RL_ROWS = frozenset({"RBR15RL"})       # rl-v1 section 7: from learning.since 2026-12-01
-RL_SINCE = pd.Timestamp("2026-12-01", tz="UTC")
+# rl-v1 section 7's RBR15RL is retired 2026-12-07 (rl-v1 closed by dependency, K 0, never started;
+# prereg-amendment-2026-12-07-rbr15-control-erratum.md section 3): it never reaches the broker, whatever the load time
+RL_ROWS = frozenset({"RBR15RL"})
 NO_EVIDENCE_1122 = frozenset({"GS1", "GS1C", "RB15", "RBC15", "RB1H", "RBC1H", "RB4H", "RBC4H"})
 
 
@@ -56,8 +57,8 @@ def _can_send(a: A.Arm) -> bool:
 @pytest.mark.parametrize("at", ["2026-11-23 00:00", "2026-11-25 12:00", "2026-12-15 08:00"])
 def test_only_the_evidence_backed_learning_arms_can_reach_the_broker(tmp_path, at) -> None:
     loaded = _load(tmp_path, at)
-    expected = EVIDENCE | (RL_ROWS if pd.Timestamp(at, tz="UTC") >= RL_SINCE else frozenset())
-    assert {k for k, a in loaded.items() if _can_send(a)} == expected
+    assert {k for k, a in loaded.items() if _can_send(a)} == EVIDENCE
+    assert all(loaded[k].retired for k in RL_ROWS)
 
 
 def test_the_rl_rows_that_may_reach_the_broker_are_registered_on_demo_probe_only_accounts_alone() -> None:

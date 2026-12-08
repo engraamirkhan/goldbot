@@ -150,7 +150,7 @@ jobs:
     # each shard runs the tests tests/conftest.py assigns to GOLDBOT_SHARD=i/n, so every test runs exactly once;
     # the denominator must equal the matrix length (tests/test_ci_workflow.py checks it)
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    timeout-minutes: 25  # shard 4 reached 20 min on 2026-12-08 (17 min on main 12-06)
     permissions: { contents: read }
     strategy:
       fail-fast: false

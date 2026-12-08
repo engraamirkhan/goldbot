@@ -97,7 +97,7 @@ findings:
     severity: high
     due: 2026-12-08
     source: research-director ruling 2026-12-01 (PERF-BLEEDING-ARMS waiver), quant review of the waiver
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-07, evidence: "research-director ruling 2026-12-07: STOP. RBR15 control_mode replay_only (hash-neutral, 0 K, records every candidate taken 0 with r2 labels). The 12-01 waiver premises fail: the twin report decides nothing until parity P1-P5 (quant 12-07); own r2 net R -0.224 (n 282, 9 days, day-clustered 90 % CI -0.33..-0.10); realised fills -0.18 R (n 35); the per-arm cap that voids the waiver is off under demo_unlimited; the harm watch is out of its envelope (31.4/day vs 22) and 13.4 % unscored. ADR 0106 survival first; 11-22 only arms with evidence place orders. The PERF-BLEEDING-ARMS waiver lapses 12-15, not renewed"}}
 
   - id: P5-COST-MODEL
     title: The engine's per-trade cost estimate recalibrated to realised costs (2.8x over since 9 Nov)
@@ -115,16 +115,28 @@ findings:
     source: audit 2026-11-20 finance N10 / P6 (0 of 811 exits since 9 Nov); replace with a measured check once the field exists
     check: {fn: manual, params: {}}
 
-  # Progress 2026-12-05 (cfo, docs/finance/hosting-books-2026-10-11.md): October and November BOOKED per resource
-  # from the provider's cost report; the invoice list is empty (account never upgraded from the sign-up promotion),
-  # so cash paid is nil. Not yet SETTLED: the promotion-credit draw-down is console-only and usage since the
-  # promotion expired is unrated. Stays open until P9-HOSTING-SETTLE closes; the reclaim risk is P9-PROMO-GRACE.
   - id: P9-HOSTING-BOOKS
     title: Hosting booked from the cloud provider's cost report and settled against the invoice
     owner: cfo
     severity: high
     due: 2026-12-03
     source: audit 2026-11-20 summary 10, finance N4 / P9, SRE cost section
+    check: {fn: manual, params: {done_on: 2026-12-07, evidence: "cfo ruling docs/finance/hosting-books-2026-10-11.md s.7: BOOKED 2026-12-05 (7881ff73) per resource from the provider cost report, cash nil against an empty invoice list; settlement carried whole by P9-HOSTING-SETTLE (no owner read required); reclaim risk is P9-PROMO-GRACE; baseline-change approval gap split to P9-BASELINE-RECORD"}}
+
+  - id: P9-BASELINE-RECORD
+    title: The 2026-11-14 burst-baseline change 1/8 to 1/2 on the vantage and probe bridges is recorded with a reason or reverted
+    owner: sre
+    severity: medium
+    due: 2026-12-09
+    source: cfo hosting books 2026-12-05 s.4 / 2026-12-07 s.7 (a monthly cost increase with no recorded decision; the CTO confirms 1/8 is enough under A2, measured against the order-lane steal rule)
+    check: {fn: manual, params: {}}
+
+  - id: P9-GRACE-FALLBACK
+    title: Bridge-host reclaim fallback ready (bridge data backed up, broker-side stop+target on every open demo position, no-new-entries cut-off armed)
+    owner: sre
+    severity: high
+    due: 2026-12-13
+    source: cfo 2026-12-07 hosting books s.7 (P9-PROMO-GRACE statement); exits stay automatic and are never gated; RiskGate and limits unchanged
     check: {fn: manual, params: {}}
 
   - id: P9-PROMO-GRACE
@@ -140,7 +152,7 @@ findings:
     owner: cfo
     severity: medium
     due: 2027-01-08
-    source: cfo 2026-12-05 hosting books s.6 (narrower part of P9-HOSTING-BOOKS; credit draw-down needs the owner's console read; grace-period usage settles on the first invoice after an upgrade)
+    source: cfo 2026-12-05 hosting books s.6, amended 2026-12-07 s.7 (credit draw-down settles from the cost report's rated credit draw + zero invoice list; console read is a cross-check only; grace-period usage settles on the first invoice after an upgrade)
     check: {fn: manual, params: {}}
 
   - id: FIN-NOV-RECONCILE
@@ -703,6 +715,14 @@ findings:
       the pair only; the deep-policy prereg section 7/9a needs an amendment to match; closes when a family claim
       (base, then DP, then RL; fail-closed; survives restart) and a family loss room are merged with tests and
       trading-safety signs, before 2026-12-08
+    check: {fn: manual, params: {done_on: 2026-12-07, evidence: "closed FIXED (not moot) by trading-safety 2026-12-07 on main 5ef870bf (deployed): family claim + family loss room + load refusals merged in b1fef5e0, 038f3b83, 280c8ccb, a5591c18 (engine/exit_policy.py base_arm families, fail-closed claim before send, migration v48 candidate_claims); tests/test_candidate_claim.py + test_rl_serving_review.py 90 passed; prereg-amendment-2026-12-01-family-one-order.md; no *V4/*DP row, no account sets deep_policy or rl_policy; the source text predates the fix (9b5edaca); unlinked same-body rows moved to FAMILY-UNLINKED-TWIN"}}
+
+  - id: FAMILY-UNLINKED-TWIN
+    title: Load refuses two sending rows on one account with one rule body and no base_arm link (a V4 or copy row is its own family)
+    owner: implementer
+    severity: medium
+    due: 2026-12-14
+    source: trading-safety ruling on FAMILY-ONE-ORDER 2026-12-07 - families are defined only by base_arm, so an unlinked twin would send on the same candidate with its own runaway room; none configured today; fix exit_policy.check_unlinked_twins called from check_families with a load-refusal test; must land before any *V4/*DP row or rl_policy is configured
     check: {fn: manual, params: {}}
 
   # ---------------------------------------------------------------- cycle 2026-12-01 (autonomous)
@@ -765,3 +785,133 @@ findings:
       refuses there); closes when every MT5 box runs them and the brain shows an mt5_terminal line per terminal,
       recorded in the deploy note
     check: {fn: manual, params: {done_on: 2026-12-06, evidence: "PR 611 deployed on all hosts; box files installed on icm2, probe2 and vantage by a hash-checked targeted install (no restart); vantage drop-ins pass Vantage247 and ICMarkets; brain health 13:54 UTC shows mt5_terminal OK for icm-demo, icm-probe, vantage-demo; first real LiveUpdate under the hook still to be watched"}}
+
+  # G7 red-team 2026-12-07 (research-director, ml-researcher, cto; ~/tmp/redteam-1207): team-originated, owner 0.
+  - id: ENG-FEATURE-PARITY
+    title: Engine-scored model inputs match the training snapshots (0 of 374 candidates matched in the 7 days to 2026-12-07)
+    owner: data-engineer
+    severity: high
+    due: 2026-12-14
+    source: G7 red-team 2026-12-07 CTO F7 and research-director finding 2; root-cause note by 12-10; passes at >= 99 % of candidates matching every served model's inputs on a trading day that includes an engine restart, with a daily health row
+    check: {fn: manual, params: {}}
+
+  - id: RBR15-CONTROL-MAP
+    title: The self-retrain maps RBR15's signed control RBRC15 (named_controls ignores replay:<ARM> controls; n_control 0 on 2026-12-06)
+    owner: implementer
+    severity: high
+    due: 2026-12-12
+    source: G7 red-team 2026-12-07 research-director finding 1 (code contradicts the signed sr-v2 card); passes when the 12-13 dry run projects RBR15 n_control >= 50
+    check: {fn: manual, params: {done_on: 2026-12-07, evidence: "named_controls reads replay:<id> controls (carrier/cycle-1207, branch fix/rbr15-control-and-losers-1207); quant-signed 0 K erratum prereg-amendment-2026-12-07-rbr15-control-erratum.md with C1-C3 applied; icm RBR15 n_control 0 -> 165 at the 12-06 cutoff, projected 280 at 12-13"}}
+
+  - id: DEPLOY-BOUNDED
+    title: Deploys are bounded and staggered (ssh timeouts, one engine at a time, session guard, per-account 10-minute check in the log)
+    owner: sre
+    severity: medium
+    due: 2026-12-10
+    source: G7 red-team 2026-12-07 CTO F4/F8 (12-06 deploy hung 25 min on one host; engines stop in the same second, 9 of 13 in session); passes 12-08..12-14 with no two engine stops within 60 s and no deploy run over 15 min
+    check: {fn: manual, params: {}}
+
+  - id: G3-PRECALL
+    title: Evaluator pre-call of the 2027-01-15 kill/continue test from stored numbers only, posted on the status issue
+    owner: evaluator
+    severity: medium
+    due: 2026-12-09
+    source: G7 red-team 2026-12-07 research-director action 1 (P(continue) about 1 % or less); no new outcome read, K 0
+    check: {fn: manual, params: {done_on: 2026-12-07, evidence: "evaluator pre-call posted on issue 34 on 2026-12-07: likely MAINTENANCE; route A closed empty; route B needs one pair passing the 01-03 and 01-10 runs; stored numbers only, K 0"}}
+
+  - id: RESEARCH-LINE-LEDGER
+    title: Research plan and live-candidate list re-dated with a line ledger, at most 5 live lines, lines with no sized read by 2027-06-30 closed and their K released
+    owner: research-director
+    severity: medium
+    due: 2026-12-11
+    source: G7 red-team 2026-12-07 research-director action 1 (both files unchanged since 2026-11-18)
+    check: {fn: manual, params: {}}
+
+  - id: RETRAIN-GATE-CALIBRATION
+    title: Self-retrain promotion gate calibrated with negative and positive label controls; a power line in every run record before the 12-13 read
+    owner: ml-researcher
+    severity: medium
+    due: 2026-12-12
+    source: G7 red-team 2026-12-07 ml-researcher action 1 (the 2026-11-30 power line did not land; 12-25 day clusters may over-reject); K 0
+    check: {fn: manual, params: {}}
+
+  - id: DRIFT-TRAIN-REFERENCE
+    title: drift_watch compares served inputs against the training-window distribution stored at fit, so a weekly-replaced model is measured from day one
+    owner: ml-researcher
+    severity: medium
+    due: 2026-12-15
+    source: G7 red-team 2026-12-07 CTO U1 (0 of 19 models measured; the 28-day post-activation reference is never reached); passes when >= 1 serving model is measured within 48 h of the 12-13 retrain
+    check: {fn: manual, params: {}}
+
+  - id: RESEARCH-BARS-STALE
+    title: Brain research bars end 2026-12-01 (weekly push did not run); delivery moved off the laptop with a health WARN past 7 days
+    owner: data-engineer
+    severity: medium
+    due: 2026-12-11
+    source: cost-of-record lane 2026-12-07 (blocks the pre-registered v3 cor-2026-11-15.7 build, the v3 refresh check and discovery's recent window; nothing-on-laptop rule 2026-11-23)
+    check: {fn: manual, params: {}}
+
+  - id: PARITY-RC3-QUARANTINE
+    title: Quarantine removes only the minute version it names; an honest later copy stays readable from its write time (icm snapshots drop corrected minutes)
+    owner: data-engineer
+    severity: medium
+    due: 2026-12-11
+    source: ENG-FEATURE-PARITY root cause 2026-12-07 (docs/data/feature-parity-2026-12-07.md RC3); the engine reads quarantined minutes at warm start, trading-safety to check the other face; passes when the brain re-check shows icm-probe 15m at 0 columns differing
+    check: {fn: manual, params: {}}
+
+  # Review follow-ups, cycle 2026-12-07 (quant, code, trading-safety, security on carrier/cycle-1207).
+  - id: MODEL-WATCH-REREAD-1M5M
+    title: Every model_watch keep or demotion of a 1m/5m arm since 2026-11-29 re-scored on stored snapshot vectors under the same rule (K +0)
+    owner: ml-researcher
+    severity: medium
+    due: 2026-12-18
+    source: quant review 2026-12-07 (scorer tail RC1 skewed forward scores; keeps and demotions both re-read, never demotions only; windows restart at the deploy or use the re-scored history, never mixed)
+    check: {fn: manual, params: {}}
+
+  - id: COST-DEFAULT-REPIN
+    title: Default cost tables of research consumers moved to the newest cost of record, and past survivors re-read at it before any demo promotion
+    owner: research-director
+    severity: medium
+    due: 2026-12-14
+    source: quant review 2026-12-07 F1 (defaults charge cor-2026-10-31.2 / .5 while .6 and 12-02.1 exist; about 0.02-0.08 R a trade optimistic); quant signs; autodisc bps re-pin uses the gold price of the new table's window; health WARNs until done
+    check: {fn: manual, params: {}}
+
+  - id: SNAPSHOT-PRE-RULE-ROWS
+    title: Vantage snapshot rows written before the engine_read rule are recomputed under it or excluded from fits, before the 2026-12-13 self-retrain
+    owner: data-engineer
+    severity: medium
+    due: 2026-12-12
+    source: quant review 2026-12-07 (RC2 reached about 110 decision-frame columns on vantage; admit a pre-rule row only if recomputing it under engine_read gives the model inputs within 1e-3 relative; boundary is the snapshot write time, filter on read_rule)
+    check: {fn: manual, params: {}}
+
+  - id: TWIN-PARITY
+    title: Random twins read net positive after costs; label path, geometry, ladder-redraw, truncation and null-spread checks (P1-P5) before twin_report decides anything
+    owner: quant-reviewer
+    severity: high
+    due: 2026-12-18
+    source: evaluator and quant 2026-12-07 (icm RBRC15 +0.21 R, LCZ3D +0.32 R, vantage RBRC15 +0.42 R; stop-size gap explains about 0.01 R); history null 2010-2024 only
+    check: {fn: manual, params: {}}
+
+  - id: COHORT-SHADOW-FOLLOWUPS
+    title: Unlimited cohort end rule hardened (ledger read failure refuses entries, late closes re-read for the prior week, unread journal over 1 h raises a health WARN)
+    owner: implementer
+    severity: low
+    due: 2026-12-18
+    source: trading-safety review 2026-12-07 of the cohort shadow-end fix (three LOWs; under-counting only, demo only)
+    check: {fn: manual, params: {}}
+
+  - id: ENG-RELEASE-DIRS
+    title: Immutable per-release directories on the brain so engines stop one at a time, not in the same second
+    owner: sre
+    severity: medium
+    due: 2026-12-31
+    source: ADR 0119 option (c); trading-safety review 2026-12-07 (engine-side exits wait while every engine is down)
+    check: {fn: manual, params: {}}
+
+  - id: VANTAGE-10016
+    title: Cause of the vantage RBR15 send FAILED_EXEC retcode 10016 (invalid stops) on 2026-12-07 found before any vantage arm sends again
+    owner: microstructure-researcher
+    severity: low
+    due: 2026-12-18
+    source: research-director ruling 2026-12-07 (stop distance against the quoted spread and the broker stops level)
+    check: {fn: manual, params: {}}

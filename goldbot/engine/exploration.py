@@ -905,6 +905,10 @@ class Exploration:
         self.cohort_loss: dict[str, float] = {}        # member -> its net loss since the cohort's start, last read
         self.cohort_week_loss: float | None = None     # the cohort's net loss this ISO week, last read
         self.cohort_week_told: pd.Timestamp | None = None
+        # prereg-amendment-2026-11-26 (ADR 0097): the ISO weeks the journal says reached the shadow weekly cap, read
+        # once per start (None: unread, every member refused on an unlimited account); a failed read journalled once
+        self.cohort_shadow_weeks: frozenset[pd.Timestamp] | None = None
+        self.cohort_shadow_warned = False
         exploration_cohort.start(eng, self)
         # amendment 2026-11-24: the replay-only arms whose rule still runs whatever refuses their entries (they send
         # nothing at all); not a row edited after it was frozen, a bad row kept from its last good one, nor a dark tf.
@@ -983,6 +987,9 @@ class Exploration:
         self.orphan_hold_from: pd.Timestamp | None = None
         # ADR 0101: started at the first candidate queued while research.self_retrain.shadow_score is on
         self.shadow_scorer: shadow_scoring.ShadowScorer | None = None
+        # the 1m/5m arms' minutes not in bars_1m yet at each decided minute (`_minutes`: the unbuilt ticks and the
+        # fetched broker bars), so a scored vector reads the minutes its arm decided on (feature parity 2026-12-07)
+        self.minute_tails: dict[pd.Timestamp, pd.DataFrame] = {}
         # dp-v1 (goldbot/engine/exit_policy.py): the served deep-policy heads; None in this release (no loader wired),
         # so a DP arm's ladder is `v4_only` and it sends nothing (G5)
         self.dp_heads: exit_policy.DpHeads | None = None
@@ -1421,13 +1428,15 @@ def _minutes(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
     # bars, never clock time (`_bars`)
     rows = max(max(tf_seconds(a.tf) * (lookback(a.spec) + 1) // 60 for a in arms), LOOKBACK_1M)
     b = eng.bars_1m
-    parts = [b.tail(rows)] if not b.empty else []
+    extra: list[pd.DataFrame] = []
     ticks = [t for t in eng.ticks if t.ts_utc < through]
     if ticks:
-        parts.append(ticks_to_1m(pd.DataFrame({"ts_utc": [t.ts_utc for t in ticks], "bid": [t.bid for t in ticks],
+        extra.append(ticks_to_1m(pd.DataFrame({"ts_utc": [t.ts_utc for t in ticks], "bid": [t.bid for t in ticks],
                                                "ask": [t.ask for t in ticks]}), weekend_lane.bar_table(eng)))
-    parts.append(broker_bars.fetched(eng, through))     # last, so a minute's broker bar wins over its sampled one
-    parts = [p for p in parts if not p.empty]
+    extra.append(broker_bars.fetched(eng, through))     # last, so a minute's broker bar wins over its sampled one
+    extra = [p for p in extra if not p.empty]
+    shadow_scoring.note_minutes(eng, ex, through, extra)     # the scorer's vector reads these minutes too (never written)
+    parts = ([b.tail(rows)] if not b.empty else []) + extra
     if not parts:
         return
     frame = pd.concat(parts, ignore_index=True) if len(parts) > 1 else parts[0]
@@ -2693,6 +2702,10 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
     if in_cohort and not ex.cohort_ok and not free:
         # ADR 0095: the cohort's losses are not known (no read of the ledger yet, or it failed)
         refuse("cohort_unread")
+        return "refused"
+    if in_cohort and free and (why := exploration_cohort.shadow_refusal(ex, arm.arm_id)) is not None:
+        # prereg-amendment-2026-11-26 (ADR 0097): the shadow end rule's weeks are not known (journal unread), fail closed
+        refuse(why)
         return "refused"
     if ex.cost_scale.get(arm.arm_id) == 0.0 and not in_cohort:
         # ADR 0095: a cohort member is exempt (its cohort caps replace the evidence stops it was retired by)

@@ -46,10 +46,18 @@ def _registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(arms, "_now", lambda: DAY)
 
 
-def _probe_config() -> ExplorationConfig:
+def _shipped_config() -> ExplorationConfig:
     cfg = exploration.config_for(acc_mod.load_accounts(logins=False)["icm-probe"])
     assert cfg is not None
     return cfg
+
+
+def _probe_config() -> ExplorationConfig:
+    """icm-probe's registration with RBR15RL's row as it stood while rl-v1 ran. The shipped row is retired 2026-12-07
+    (rl-v1 closed by dependency, prereg-amendment-2026-12-07-rbr15-control-erratum.md section 3; unhashed), which
+    would hold it at start before its control is looked at; the replay-only control rule stays the engine's for any
+    RL row, so it is proven on the un-retired row."""
+    return _changed(_shipped_config(), RL, retired_day=None, retired_rule="")
 
 
 def _changed(cfg: ExplorationConfig, arm_id: str, **change: Any) -> ExplorationConfig:
@@ -76,6 +84,14 @@ def _refusal(eng: Engine) -> str | None:
 
 
 # ------------------------------------------------------------------------------------------------ the engine's start
+def test_the_shipped_rbr15rl_is_retired_and_held_at_start_while_rbrc15_still_records(tmp_path):
+    cfg = _shipped_config()
+    by_id = {a.arm_id: a for a in cfg.arms}
+    assert str(by_id[RL].spec.retired_day) == "2026-12-07"
+    ex = _start(tmp_path, cfg).exploration
+    assert ex is not None and RL in ex.retired and CTL in ex.retired and CTL in ex.recording
+
+
 def test_rbr15rl_is_not_stopped_at_start_by_its_replay_only_control(tmp_path):
     """The shipped spec and icm-probe's registration: RBRC15 is retired in its row and replay-only, so it records and
     never sends; RBR15RL is neither unqualified nor retired at start (rl-v1 can serve once Phase B names a variant)."""

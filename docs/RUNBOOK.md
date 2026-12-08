@@ -411,6 +411,57 @@ unit restarts every 5 s and the brain pages `FAIL bridge:<account>` after 5 min;
 after the switch: `<old>`'s units are disabled in R9 and the VM is stopped in R13; `pgrep -c -u mt5 -f '[t]erminal64[.]exe'`
 on `<old>` prints 0 before R13.
 
+### 0.3f Bridge host reclaimed (an MT5 box lost; red-team 2026-12-07 F10)
+The paid MT5 boxes can be stopped or terminated by the provider when the paid plan lapses (boot volume included).
+The owner's decision on the paid plan is pending; this section is the plan for the day it happens, and the steps
+before it that make it a one-hour job. Names: `<alias>` is the box's SSH alias in `~/.ssh/goldbot.conf`,
+`<account>` the account id. No address, OCID, login, password or token goes into the repo, a commit or a chat.
+
+**What still protects the money.** Only what rests with the broker: each position's stop and target. Without its
+box, an account's engine cannot close, trail or reconcile anything; the broker's stop and target still fire.
+Demo accounts only today; a real-money account would add the owner's MT5 app as the last resort.
+
+**Before (Claude-run; P1 once, then weekly until the decision; security M1 2026-12-07: daily only once a measured
+upload of every box takes under 10 minutes).**
+| Step | What | Pass |
+|---|---|---|
+| P1 | Back up every box: on the operator machine `scripts/mt5_box_backup.sh <alias> ...` after 21:00 UTC or at the weekend (it refuses Mon-Fri 07:00-21:00 UTC: the bridge shares the CPU). First `--measure <alias>` (read-only `du`): the Object Storage budget is 20 GB with a warning at 15 GB (`object_storage`). Each box sends two parts, `wine` (Windows Python, the MT5 terminals, their server lists and settings) and `system` (goldbot units and drop-ins, `/etc/goldbot`, root-owned scripts), through the brain's append-only restic key, under restic host `mt5-box-<alias>`, as plain tar so restic deduplicates unchanged files; `scripts/backup_retention.sh` keeps 7 daily and 4 weekly per box and part. Never in it: the terminal's saved logins (`accounts.dat`), the goldbot secret store, keyrings, ssh and VNC files; an archive holding one of those names, a Wine prefix whose `user.reg` holds a Windows `Credential Manager` store, a truncated stream (the brain re-checks the operator's byte count and SHA-256) or one without `terminal64.exe` is never sent. The snapshots still name the broker accounts (MT5 logins in the terminals' settings): identifier-bearing, so a `dump` is never written to the repo, an issue, a chat or any shared place. | every part prints `stored`; on the brain `state/box_backup_last.json` has `"ok": true` per box and part |
+| P2 | Integrity drill (no VM needed): on the brain `.venv/bin/python -m goldbot.ops.box_backup dump --box <alias> --part wine \| tar -tf - \| grep -c terminal64.exe` | at least 1 |
+| P3 | Protection: on the brain `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.protection_check'` (read-only: the bridge's `account_positions` through an observe-only client that refuses any write itself; every enabled account, demo and real) | exit 0: every open position on every enabled account has a broker stop and target |
+| P4 | Credentials: each account's MT5 password and login exist only in its box's secret store. Confirm (key names only) that a second copy exists outside the box (owner's password manager), else a rebuilt box cannot log in without the owner | written yes/no per account in the ops notes |
+
+**Detection.** On the brain `bridge:<account>` FAILs and Telegram pages after 5 minutes (the tunnel restarts every
+5 s and finds nothing); `terminal:<account>` and `engine:<account>` follow; the rule-4 block of any deploy shows the
+account FAIL on `bridge` and `positions`. The provider also emails the owner. Confirm it is a reclaim, not a crash:
+`ssh -F ~/.ssh/goldbot.conf -o ConnectTimeout=15 <alias> true` fails, and the read-only OCI query (owner's CLI
+profile, Claude may run it) shows the instance STOPPED or TERMINATED.
+
+**First 15 minutes.**
+1. `protection_check` on the brain (P3). For the lost account it cannot ask the broker and falls back to the engine's
+   last state: `UNKNOWN - bridge did not answer ...; engine state N min old lists K open, J with a stop; targets
+   unknown`. Every listed position must have a stop. A position without one: on demo, accept and record it in the
+   incident (it closes at the broker's stop-out at worst); on a real-money account the owner sets it in the MT5 app.
+2. Stop the lost account's engine and tunnel so they stop paging and retrying (open positions keep their broker
+   stops; the supervisor keeps counting the account's last exposure from `state/engine_<account>.json`, leave it):
+   `sudo systemctl disable --now goldbot-engine@<account> goldbot-bridge-tunnel@<account>`.
+3. Postmortem file `docs/incidents/<date>-<account>-host-reclaimed.md` from the template; minutes lost per account
+   count from the first `bridge:` FAIL.
+
+**Rebuild (SLO: trading again within 1 hour of the decision to rebuild).**
+| Step | What |
+|---|---|
+| B1 | A host: the owner launches one (paid shapes need his approval with the monthly figure; the Always Free E2.1.Micro costs nothing but carries one terminal only and starved the bridge before: incident 2026-11-02). One-line script, no OCIDs printed. |
+| B2 | Bootstrap as 0.3b B4 at the commit the old box ran (its last deploy log in `~/tmp/deploy-*/<alias>.log`, else the brain's commit). |
+| B3 | Restore the Wine prefix when the fresh install lacks what the backup has (the broker server list, chart settings, a LiveUpdate already applied): with the terminal and bridge units stopped on the new box, `ssh -F ~/.ssh/goldbot.conf goldbot-brain "sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.box_backup dump --box <old-alias> --part wine'" \| ssh -F ~/.ssh/goldbot.conf <new-alias> 'sudo -u mt5 -H tar -xf - -C /home/mt5'`. The `system` part is a reference only: root-owned files come from root's own clone (B2), never from a backup; diff the unit drop-ins (`mt5-instance.sh` ports) against it. |
+| B4 | Secrets, through the operator machine and never to disk or screen: the account's login and password (P4) and the bridge token the brain already holds (`mt5-bridge-token-<account>`), as 0.3e R5. Then 0.3e R6 (first login) to R11 (tunnel env with the new private IP, preflight, engine start). |
+| B5 | Rule 4 for the account (`deploy_check`, 0.5) and P3 `protection_check` exit 0. Record the times in the incident. |
+
+**Failure modes.** No backup for the box (P1 never ran or failed): fresh bootstrap only, the broker server list is
+added over VNC (0.3), about 30 minutes more. Backup older than the box's last LiveUpdate: the terminal updates itself
+on first start (allowed; the LiveUpdate hook finishes it). The password exists nowhere else (P4 "no"): the account
+cannot be logged in until the owner enters it once (`python -m goldbot.ops.accounts add <account>` prompt on the new
+box) or a new demo account replaces it. Object Storage near full: run the monthly retention first (0.6).
+
 ### 0.4 The brain
 ```bash
 ssh ubuntu@<brain public ip>
@@ -631,12 +682,42 @@ and the rest still arrives. It never contains account numbers or emails.
   `sudo -u mt5 -H bash -c 'cd /opt/goldbot && env WINEDEBUG=-all DISPLAY=:99 wine /home/mt5/.wine/drive_c/users/mt5/AppData/Local/Programs/Python/Python311/python.exe -m goldbot.ops.bridge_files check <account>'`.
   A deploy that does change a bridge file is refused Mon-Fri 07:00-21:00 UTC with exit 75 and the record
   `refused: bridge files changed: bridge restarts are held in market hours ...`. Nothing changed: deploy again after
-  21:00 UTC, or add `--now` for a safety fix (an exit, risk or broken-bridge fix). A `--rollback` is never held.
+  21:00 UTC, or add `--now --live-fault "<reason>"` for a safety fix (an exit, risk or broken-bridge fix; a bare
+  `--now` is refused since 2026-12-07 and the reason is written into the record). A `--rollback` is never held.
   `--now` exists only for a manual deploy with a target. The Telegram approval path (the brain's deploy timer)
   rejects it, and the MT5 boxes are not deployed by it. So an owner-approved safety fix that changes a bridge file
-  waits until 21:00 UTC unless Claude deploys it with `goldbot-deploy-all <sha> --now`.
-  Before goldbot-deploy-all deploys the MT5 boxes it opens the brain's alert window (below). It holds the brain
-  whenever any MT5 box is not on the target.
+  waits until 21:00 UTC unless Claude deploys it with `goldbot-deploy-all <sha> --now --live-fault "<reason>"`.
+  Before goldbot-deploy-all deploys the MT5 boxes it opens the brain's alert window (below). It deploys the boxes one
+  at a time, the canary box (icm-probe) first, and holds every later box and the brain as soon as one box is not on
+  the target.
+* **Brain engines: not in the opens or on Friday evening, the canary verified (red-team 2026-12-07 F4/F8,
+  trading-safety TS1/TS4).** A forward deploy on the brain is refused Mon-Fri 07:00-10:00 and 12:30-15:30 UTC (the
+  London and New York opens) and Fri 20:00-22:00 UTC (before the weekend close) while an engine is enabled, unless
+  `--live-fault "<reason>"` names the live fault it fixes. By hand it exits 75 with
+  `refused: engine restarts are held in the London and New York opens ...` and nothing changed; deploy again after
+  the window. A Telegram approval in the window is kept, told once as `refused ... the approval is kept and applied
+  after the window`, and the deploy timer applies it when the window ends. A rollback is never held. The checkout is
+  shared, so all engines still stop together for the switch; `icm-probe` then starts first, without blocking, and
+  must show two completed passes (its loop heartbeat `state/heartbeat_engine-<account>.json`: started after the
+  restart, `passes` at least 2) within 240 s of the restart. The other services and then the other engines come back
+  back to back. No passes in time roll the whole deploy back with
+  `engine@icm-probe: no completed pass within 240 s of its restart (the engines after it were not started on this
+  version)`: read its journal (`journalctl -u goldbot-engine@icm-probe -n 200`). The cost is the canary's start for
+  the other engines, once (record: `engine down N s; engine down per engine: icm-probe N s, ...`).
+* **goldbot-deploy-all is bounded (incident of 2026-12-06 19:52, red-team F8).** Every ssh has `ConnectTimeout=15`,
+  `ServerAliveInterval=15`, `ServerAliveCountMax=4` and an overall 600 s per host (the brain 600 s + 4 x 240 s, for
+  its canary's passes). A host argument that is not an ssh alias (one starting with `-` included) stops the run. A host that does not answer in
+  time prints `<host> TIMED OUT after N s`; the box's own deploy ignores the hang-up and finishes, so the box is
+  then judged by its checkout and its last record (`state/deploys.jsonl`): on the target and `deployed`, the run
+  goes on; anything else holds every later host. Install or update the operator copy from the repo with
+  `install -m 755 goldbot/ops/linux/goldbot-deploy-all.sh ~/bin/goldbot-deploy-all`.
+* **Rule 4 in every deploy log.** About 10 minutes after the brain's record, goldbot-deploy-all runs
+  `python -m goldbot.ops.deploy_check --since <deploy start>` on the brain and prints one block per account: bridge,
+  pass, decisions, entry, positions, each ok / wait / fail, and PASS / PENDING / FAIL. PENDING (no 15m decision
+  close since the deploy, or the market closed) is checked once more after the next close. FAIL ends the run with
+  `rule 4: NOT MET` and the rollback command; the operator rolls back (`sudo goldbot-deploy --rollback <previous
+  sha>` on the brain) and checks that trading resumed on that account. Run it by hand any time, on the brain:
+  `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.deploy_check --since $(( $(date +%s) - 900 ))'`.
 * **A deploy's own alerts are held (ADR 0094).** While `state/deploy_window.json` (written by goldbot-deploy on the
   brain, from the switch to 20 min after the record) or `state/deploy_window_manual.json` (opened on the brain with
   `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.deploy_window open --minutes 30'`; at most 30, re-run to extend)

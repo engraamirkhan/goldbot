@@ -693,6 +693,33 @@ def test_route_b_passes_only_when_the_stored_active_model_reproduces_and_fails_c
     assert res["passed"] is False and "fail closed" in res["reason"]
 
 
+def test_g3_route_b_reproduction_reads_vantage_pairs_count_only_like_the_job(db, tmp_path, monkeypatch):
+    """Quant C2 on prereg-amendment-2026-12-07-rbr15-control-erratum.md: the route-B reproduction and the counts call
+    `read_arms` with the job's own `count_only` (`self_retrain.count_only_arms(ctx.accounts)` per broker), so a pair the
+    job counts and never judges is never re-derived as judged."""
+    cut = _two_runs(tmp_path, db)
+    ctx = _ctx(tmp_path, _Trials())
+    assert sr.count_only_arms(ctx.accounts) == {"vantage": frozenset(sr_rl_vantage())}
+    monkeypatch.setattr(sr, "count_only_arms", lambda accounts: {"icm": frozenset({"A"})})
+    seen: list[frozenset[str]] = []
+    real = sr.read_arms
+
+    def spy(*a: Any, **k: Any) -> Any:
+        seen.append(frozenset(k.get("count_only", ())))
+        return real(*a, **k)
+    monkeypatch.setattr(sr, "read_arms", spy)
+    g3.route_b(db, ctx, cutoff=cut)
+    assert seen and all(s == {"A"} for s in seen)
+    seen.clear()
+    g3.counts(db, ctx, cutoff=cut, route_a_set=None)
+    assert seen and all(s == {"A"} for s in seen)
+
+
+def sr_rl_vantage() -> tuple[str, ...]:
+    from goldbot.research.rl_update import ARMS
+    return tuple(ARMS["vantage"])
+
+
 def test_route_b_names_a_broker_skipped_for_no_labels_instead_of_counting_it_a_clean_run(db, tmp_path):
     """Code review of df017896 (LOW): a skip row is stored `ok` with detail["skip"] (prereg section 3 note 2026-12-02:
     no horizon-complete candidate, none of its pairs read). It does not fail route B, but the verdict names it."""

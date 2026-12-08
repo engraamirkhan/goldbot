@@ -486,6 +486,21 @@ def test_rbr15rl_is_registered_on_each_variant_account_with_rl_policy_null():
     assert all("RBR15" in accs[a].exploration.arms for a in ("icm-probe", "vantage-demo"))
 
 
+def test_rbr15rl_is_retired_since_rl_v1_closed_by_dependency_so_it_neither_sends_nor_records_on_any_account():
+    """prereg-amendment-2026-12-07-rbr15-control-erratum.md section 3: rl-v1 is closed by dependency (K 0, never
+    started); RBR15RL keeps its frozen hash and registrations, is retired in the spec and stays `broker`, so it is
+    in no account's `recording` and no order path; RBR15's family has no RL sender left."""
+    row = {a.id: a for a in arms.load_arms(arms.REPO_ROOT / "config" / "exploration_arms.yaml")}["RBR15RL"]
+    assert (row.retired_day, row.control_mode, arms.arm_hash(row)) == ("2026-12-07", "broker", row.config_hash)
+    assert "rl-v1 closed by dependency" in str(row.retired_rule)
+    accs = acc_mod.load_accounts(logins=False)
+    for aid in ("icm-demo", "icm-probe", "vantage-demo"):
+        cfg = exploration.config_for(accs[aid])
+        assert cfg is not None
+        got = {a.arm_id: a for a in cfg.arms}["RBR15RL"]
+        assert got.spec.retired and got.spec.control_mode == "broker", aid
+
+
 # ======================================================== the vantage learning cohort with rl-v1 variant C (D3 section 6)
 def _cohort_family_engine(tmp_path: Path, *, account: str = "vantage-demo", broker: str = "vantage",
                           variant: P.Variant = "C") -> tuple[Any, Any]:

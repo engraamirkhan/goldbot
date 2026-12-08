@@ -5,7 +5,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import pandas as pd
+import yaml
 
+from goldbot.config import DiscoverySettings
 from goldbot.data.crossfeed import check_reconciliation
 from goldbot.data.ticks import check_tick_record
 from goldbot.data.tv_ideas import check_tv_ideas
@@ -166,10 +168,13 @@ def check_costs_published(ctx: HealthContext) -> Check:
 
 
 # quant ruling 2026-11-06 Q9: research screens, qualification and the cost stop charge the cost of record; a broker's
-# cells last measured longer ago than this are stale (the probes were halved on ICM the same day). Both published
-# tables are watched (diagnostics 2026-12-02: only v1 was, while v3 is research.discovery.cost_of_record's default and
-# what new pre-registrations pin, ADR 0084); lines pinned to v1 still read config/cost_of_record.yaml
+# cells last measured longer ago than this are stale (the probes were halved on ICM the same day). Both bases are
+# watched (diagnostics 2026-12-02: only v1 was, while v3 is research.discovery.cost_of_record's default and what new
+# pre-registrations pin, ADR 0084). Finding COST-OF-RECORD-STALE (2026-12-07): every published version loads by its pin
+# (research.cost_versions), so the table that ages is the NEWEST of each basis, the one a new pre-registration pins;
+# COST_OF_RECORD_PATHS stay the defaults arm_costs.yaml and research.discovery name for the lines pinned to them
 _CONFIG = Path(__file__).resolve().parents[3] / "config"
+COST_OF_RECORD_DIR: Path = _CONFIG
 COST_OF_RECORD_PATHS: dict[str, Path] = {"v1": _CONFIG / "cost_of_record.yaml",
                                          "v3": _CONFIG / "cost_of_record_v3.yaml"}
 COST_OF_RECORD_STALE_DAYS = 30.0
@@ -182,32 +187,67 @@ COST_OF_RECORD_REMEDY = ("publish a new version (.N+1, a new file; an existing v
 
 @register_check("global", block=BLOCK_COSTS_PUBLISHED, pos=20)
 def check_cost_of_record(ctx: HealthContext) -> Check:
-    """WARN when a cost of record's measurement window (`window_utc` of each table in COST_OF_RECORD_PATHS, every
-    broker's cells: ICM and Vantage) ended more than COST_OF_RECORD_STALE_DAYS ago, or a table is unreadable; never
-    FAIL (no entry depends on it). The tables are config of record: the remedy is a new version in a new file,
-    published via PR (COST_OF_RECORD_REMEDY), never a command that rewrites config/ on the host."""
-    import yaml
+    """WARN when a judged cost of record ended its measurement window more than COST_OF_RECORD_STALE_DAYS ago (its
+    gold brokers' cells: ICM and Vantage), when a basis has none, or when a table is unreadable; never FAIL (no entry
+    depends on it). Judged (quant NO-GO F1 2026-12-07, option (a)): the union of the newest published table of each
+    basis (v1, v3: `cost_versions.newest` over COST_OF_RECORD_DIR) and every table a configured consumer resolves
+    (`cost_versions.consumers`: arm_costs.yaml, research.discovery.cost_of_record, research.position, weekly_review).
+    A consumer still charging a superseded table WARNs "consumer <name> charges <version>, superseded by <newest>;
+    <k> non-sparse cells charge less than the newest"; re-pinning a default is a research decision, never this
+    check's. The remedy is a new version in a new file, published via PR (COST_OF_RECORD_REMEDY), never a command
+    that rewrites config/ on the host."""
+    from goldbot.research import cost_versions as CV
     name = "costs:of_record"
+    try:
+        pub = CV.published(COST_OF_RECORD_DIR)
+    except ValueError as exc:
+        return Check(name=name, status="warn", reason=f"{exc}: research and qualification may charge stale costs; "
+                                                      + COST_OF_RECORD_REMEDY)
     warns: list[str] = []
-    for version, path in COST_OF_RECORD_PATHS.items():
-        try:
-            raw = yaml.safe_load(path.read_text()) or {}
-            end = pd.Timestamp(raw["window_utc"][1])
-            brokers = sorted(raw.get("cells") or {})
-        except (OSError, ValueError, KeyError, IndexError, TypeError, yaml.YAMLError) as exc:
-            warns.append(f"cost of record {version} unreadable: {type(exc).__name__}")
+    fresh: list[str] = []
+    newest: dict[str, CV.Published] = {}
+    for basis in CV.BASES:
+        got = [p for p in pub.values() if p.basis == basis]
+        if not got:
+            warns.append(f"cost of record {basis}: none published")
             continue
-        end = end.tz_localize("UTC") if end.tzinfo is None else end
-        days = (ctx.now - end).total_seconds() / 86400
+        newest[basis] = max(got, key=lambda x: (x.measured_until, CV.version_key(x.version)))
+    discovery = ctx.settings.research.discovery.cost_of_record if ctx.settings is not None else \
+        DiscoverySettings().cost_of_record
+    by_file = {p.path.name: p for p in pub.values()}
+    on_table: dict[str, list[str]] = {}
+    try:
+        wanted = CV.consumers(COST_OF_RECORD_DIR, discovery=discovery)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        wanted = {}
+        warns.append(f"cost consumers unreadable: {type(exc).__name__}")
+    for consumer, path in wanted.items():
+        p = by_file.get(path.name)
+        if p is None:
+            warns.append(f"consumer {consumer} reads {path.name}: not a published cost of record")
+            continue
+        on_table.setdefault(p.version, []).append(consumer)
+    judged = {p.version: p for p in newest.values()} | {v: pub[v] for v in on_table}
+    for p in sorted(judged.values(), key=lambda x: (x.basis, CV.version_key(x.version))):
+        days = (ctx.now - p.measured_until).total_seconds() / 86400
         if days > COST_OF_RECORD_STALE_DAYS:
-            warns.append(f"cost of record {version} cells of {', '.join(brokers)} last measured {days:.0f} d ago (> "
-                         f"{COST_OF_RECORD_STALE_DAYS:.0f} d)")
+            warns.append(f"cost of record {p.basis} {p.version} cells of {', '.join(p.brokers) or 'no broker'} last "
+                         f"measured {days:.0f} d ago (> {COST_OF_RECORD_STALE_DAYS:.0f} d)")
+        elif p.version in {n.version for n in newest.values()}:
+            fresh.append(f"{p.basis} {p.version} {days:.0f} d")
+        top = newest.get(p.basis)
+        if top is not None and top.version != p.version and p.version in on_table:
+            k = CV.cheaper_cells(p.path, top.path)
+            warns.append(f"consumer {', '.join(sorted(on_table[p.version]))} charges {p.version}, superseded by "
+                         f"{top.version}; {k} non-sparse cells charge less than the newest")
+    pinned = sorted((v for v in pub if v not in judged), key=CV.version_key)
+    older = f"; older versions loadable for their pins: {', '.join(pinned)}" if pinned else ""
     if warns:
         return Check(name=name, status="warn", reason=(
             "; ".join(warns) + ": research and qualification charge stale costs; " + COST_OF_RECORD_REMEDY))
     return Check(name=name, status="ok",
-                 reason=f"every broker's cost-of-record cells measured within {COST_OF_RECORD_STALE_DAYS:.0f} d "
-                        f"({', '.join(COST_OF_RECORD_PATHS)})")
+                 reason=f"newest cost of record per basis measured within {COST_OF_RECORD_STALE_DAYS:.0f} d and "
+                        f"every consumer charges it ({', '.join(fresh)}){older}")
 
 
 def _refresh_job(ctx: HealthContext) -> dict[str, Any]:
@@ -225,7 +265,8 @@ def _refresh_job(ctx: HealthContext) -> dict[str, Any]:
 
 
 def _refresh_half(key: str, half: Any) -> tuple[list[str], str | None, str]:
-    """(due cells, can't-check reason, ok summary) of one half (v3 or v1) of the job's result."""
+    """(due cells, can't-check reason, ok summary) of one half (v3, v1 or a consumer's "<basis>@<version>") of the
+    job's result."""
     if not isinstance(half, dict):
         return [], f"{key} result malformed", ""
     version = half.get("version") or "?"
@@ -240,7 +281,7 @@ def _refresh_half(key: str, half: Any) -> tuple[list[str], str | None, str]:
     raw_w = half.get("window")
     span = f" {raw_w.get('from_day', '?')}..{raw_w.get('to_day', '?')}" if isinstance(raw_w, dict) else ""
     thin = half.get("thin") if isinstance(half.get("thin"), list) else []
-    if key == "v1":       # what a screen charges the cell (quant C2): charged_round_trip_usd / overshoot_of_record_usd
+    if key.split("@")[0] == "v1":       # what a screen charges the cell (quant C2): charged_round_trip_usd / overshoot_of_record_usd
         seen = {**(half.get("round_trip_usd") or {}), **(half.get("overshoot_usd") or {})}
         charge = half.get("charge_usd") or {}
         cells = [f"{c} (realised {seen.get(c, '?')} > charge {charge.get(c, '?')})" for c in due]
@@ -281,7 +322,9 @@ def check_cost_refresh_due(ctx: HealthContext) -> Check:
     due: list[str] = []
     cant: list[str] = []
     fine: list[str] = []
-    for key in ("v3", "v1"):
+    # "v3", "v1" (the newest of each basis) then every consumer table "<basis>@<version>" (quant NO-GO F1 2026-12-07)
+    keys = ["v3", "v1"] + sorted(k for k in result if "@" in str(k) and str(k).split("@")[0] in ("v3", "v1"))
+    for key in keys:
         d, c, f = _refresh_half(key, result.get(key))
         due += d
         cant += [c] if c else []

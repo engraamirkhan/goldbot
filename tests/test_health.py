@@ -418,6 +418,22 @@ CLEAN_REFRESH = {"window": {"from_day": "2026-09-23", "to_day": "2026-10-06", "s
                  "due": []}
 
 
+def healthy_costs(monkeypatch: Any, folder: Path) -> None:
+    """A cost-of-record folder where every configured consumer charges the newest table of its basis, measured a day
+    before NOW (health costs:of_record ok), for the tests of a whole healthy report: the repository's own tables and
+    pins change with research (quant NO-GO F1 2026-12-07: superseded defaults WARN) and are tested on their own
+    (tests/test_cost_of_record_staleness.py)."""
+    from goldbot.ops.checks import feeds
+    folder.mkdir(parents=True, exist_ok=True)
+    end = (NOW - pd.Timedelta(days=1)).isoformat()
+    (folder / "arm_costs.yaml").write_text("round_trip_usd: 0.23\ncost_of_record: cost_of_record.yaml\n")
+    (folder / "cost_of_record.yaml").write_text(f'version: cor-h.1\nwindow_utc: ["2026-09-01T22:00:00+00:00", "{end}"]\n'
+                                                "cells:\n  icm: {}\n")
+    (folder / "cost_of_record_v3.yaml").write_text(f'version: cor-h.2\nbasis: fill_to_research_bar\nwindow_utc: '
+                                                   f'["2026-09-01T22:00:00+00:00", "{end}"]\ncells:\n  icm: {{}}\n')
+    monkeypatch.setattr(feeds, "COST_OF_RECORD_DIR", folder)
+
+
 def healthy_state(tmp_path: Path) -> None:
     write(tmp_path / "supervisor.json", {"ts": ago(2), "halt": False, "reasons": []})
     engine(tmp_path, 60, entry_blocks=[])   # a current engine: it publishes its entry reasons (entry_status)
@@ -440,8 +456,9 @@ def healthy_state(tmp_path: Path) -> None:
     HealthWatch(tmp_path).record(HealthReport(ts=NOW, status="ok", checks=[]))
 
 
-def test_full_report_healthy_and_static_subset(tmp_path):
+def test_full_report_healthy_and_static_subset(tmp_path, monkeypatch):
     healthy_state(tmp_path)
+    healthy_costs(monkeypatch, tmp_path / "config")
     r = health.run_checks(make_ctx(tmp_path))
     assert r.status == "ok", health.render(r)
     assert {"supervisor", "engine:icm-demo", "risk:icm-demo", "job:research_director", "news", "alerts",
@@ -482,8 +499,9 @@ def test_cli_baseline_prints_what_got_worse(tmp_path, capsys):
     assert "worse than the baseline: " in capsys.readouterr().err
 
 
-def test_cli_json_out_and_baseline(tmp_path, capsys):
+def test_cli_json_out_and_baseline(tmp_path, capsys, monkeypatch):
     healthy_state(tmp_path)
+    healthy_costs(monkeypatch, tmp_path / "config")
     ctx = make_ctx(tmp_path)
     out = tmp_path / "logs" / "before.json"
     assert health.main(["--json", "--out", str(out)], ctx=ctx) == 0

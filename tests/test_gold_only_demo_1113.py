@@ -84,10 +84,12 @@ def test_the_gold_arms_and_their_matched_controls_keep_running(spec) -> None:
     # + the red-box week's gold arms and controls (prereg-amendment-2026-11-15-redbox-week.md), registered after it
     # + GD-1 A1's gold learning arms and replay-only controls (prereg-amendment-2026-11-20-gd1-asia-learning.md)
     # - GS1/GS1C and the red-box arms, retired 2026-11-22 (owner priority: only arms with evidence place orders)
-    # + rl-v1's RBR15RL (prereg-2026-11-30-rl-v1.md section 7): not retired; entry-refused until its K row is booked
+    # rl-v1's RBR15RL (prereg-2026-11-30-rl-v1.md section 7) is retired 2026-12-07: rl-v1 closed by dependency, K 0
+    # (prereg-amendment-2026-12-07-rbr15-control-erratum.md section 3)
     assert running == {"S0", "S0R", "Z3V", "Z5V", "WKS0", "WKI0",
                        "VEX15", "VEX1H", "IEX1H",
-                       "GD1D", "GD1P", "GD1CD", "GD1CP", "RBR15RL"}
+                       "GD1D", "GD1P", "GD1CD", "GD1CP"}
+    assert str(spec["RBR15RL"].retired_day) == "2026-12-07"
     assert all(spec[i].retired and str(spec[i].retired_day) == "2026-11-22" for i in NO_EVIDENCE_1122)
     assert all(spec[i].retired and str(spec[i].retired_day) == "2026-11-13" for i in COST_BUDGET_1113)
 

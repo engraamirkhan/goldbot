@@ -67,6 +67,9 @@ if [[ ${#DRY_RUN[@]} -eq 0 ]]; then
 fi
 "$RESTIC" forget --host "$HOST" --tag goldbot --keep-daily "${KEEP_DAILY:-14}" --keep-weekly "${KEEP_WEEKLY:-8}" \
   --keep-monthly "${KEEP_MONTHLY:-12}" --prune ${DRY_RUN[@]+"${DRY_RUN[@]}"}
+# the MT5 boxes' snapshots (goldbot/ops/box_backup.py: tag mt5-box, restic host mt5-box-<alias>), thinned per box and
+# part (security M1 2026-12-07); the brain's own (tag goldbot) are never in this group
+"$RESTIC" forget --tag mt5-box --group-by host,tags --keep-daily 7 --keep-weekly 4 --prune ${DRY_RUN[@]+"${DRY_RUN[@]}"}
 
 if [[ ${#DRY_RUN[@]} -eq 0 ]]; then
   printf '{"pruned_utc": "%s", "by": "scripts/backup_retention.sh"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" |

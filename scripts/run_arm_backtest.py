@@ -381,7 +381,8 @@ def main() -> None:
     if bool(args.screen_broker) != bool(args.cost_version):
         ap.error("--screen-broker and --cost-version go together")
     pin = A.ScreenPin(broker=args.screen_broker, cost_version=args.cost_version) if args.cost_version else None
-    trades, summary = run_arm(b1, arm, start, end, A.load_costs(Path(args.costs)), blackout, screen=pin)
+    trades, summary = run_arm(b1, arm, start, end, A.load_costs(Path(args.costs), version=args.cost_version),
+                             blackout, screen=pin)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     stem = f"{arm.id}__{start.date()}_{end.date()}"

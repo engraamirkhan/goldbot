@@ -69,6 +69,29 @@ def test_the_snapshot_migration_adds_the_snapshot_tables_additively_so_a_rollbac
     assert {"exploration_feature_snapshots", "exploration_feature_vectors"} <= tables
 
 
+def test_the_read_rule_column_is_added_additively_and_marks_every_new_row_with_the_engine_read_rule(tmp_path,
+                                                                                                     minutes):
+    """Quant condition (a) on ADR 0120: a fit filters on a fact, not a deploy date. Rows written before the engine
+    read rule carry NULL; every new row carries fs.READ_RULE."""
+    m = next(m for m in AUX if m.name == "exploration_feature_snapshots_read_rule")
+    assert m.additive and m.add_columns == (("exploration_feature_snapshots", "read_rule", "TEXT"),)
+    assert compat_back_to(AUX, m.version) == compat_back_to(AUX, m.version - 1)
+    store = Store(tmp_path / "data")
+    store.append("bars_1m_live", minutes, source="icm", symbol="XAUUSD")
+    db = Database.open(tmp_path, "aux")
+    with db.write() as conn:        # a row as the code before the rule wrote it (no read_rule column in its INSERT)
+        conn.execute("INSERT INTO exploration_feature_snapshots (candidate_id, status, decision_ns, bars_as_of_ns, "
+                     "recorded_ns) VALUES ('old', 'error', 1, 1, 1)")
+    _cand(db, "new", DECISIONS[0])
+    fs.snapshot_pending(db, store, broker_of={"icm-probe": "icm"}, symbol_of={"icm-probe": "XAUUSD"},
+                        as_of=START + pd.Timedelta(days=DAYS))
+    with db.connection() as conn:
+        got = dict(conn.execute("SELECT candidate_id, read_rule FROM exploration_feature_snapshots").fetchall())
+    assert got == {"old": None, "new": fs.READ_RULE} and fs.READ_RULE == "engine_read-1"
+    assert list(fs.read_snapshots(db, read_rule=fs.READ_RULE).index) == ["new"]
+    assert fs.read_snapshots(db, read_rule="engine_read-0").empty
+
+
 # ---------------------------------------------------------------------------------------------- the vector
 def test_a_snapshot_is_the_engines_default_feature_row_of_the_last_bar_visible_at_the_decision(minutes):
     at = DECISIONS[0]

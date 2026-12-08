@@ -56,7 +56,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import IO, Any, Callable, Iterator
 
 import pandas as pd
 from pydantic import Field
@@ -172,14 +172,16 @@ class Restic:
             text = text.replace(s, "***")
         return text
 
-    def run(self, args: list[str], *, timeout_s: float | None = None) -> str:
+    def run(self, args: list[str], *, timeout_s: float | None = None, stdin: IO[bytes] | None = None) -> str:
         """Run `restic <args>`; a read-only subcommand (READ_ONLY_COMMANDS) gets `--no-lock`, so it never leaves a
-        lock the no-delete key cannot remove and never waits on one."""
+        lock the no-delete key cannot remove and never waits on one. `stdin`: an open binary file restic reads (a
+        `backup --stdin` of a verified spool, `box_backup.put`); else stdin is inherited."""
         log.info("restic %s", args[0])               # the subcommand only: arguments carry paths, never secrets
         argv = ["--no-lock", *args] if args[0] in READ_ONLY_COMMANDS else list(args)
+        extra: dict[str, Any] = {"stdin": stdin} if stdin is not None else {}
         try:
             p = self.runner([self.binary, *argv], env=self.env, capture_output=True, text=True,
-                            timeout=timeout_s or self.timeout_s, check=False)
+                            timeout=timeout_s or self.timeout_s, check=False, **extra)
         except FileNotFoundError as exc:
             raise BackupError(f"{self.binary} is not installed (brain_bootstrap.sh installs it with apt)") from exc
         except subprocess.TimeoutExpired as exc:

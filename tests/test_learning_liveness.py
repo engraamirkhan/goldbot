@@ -408,7 +408,20 @@ def test_label_use_reports_label_coverage_of_horizon_complete_candidates_without
     assert sr_check.extra_warnings([run], max_late_h=6.0, now=NOW_SR) == []
 
 
-def test_the_health_check_reads_a_skipped_broker_row_as_ok(tmp_path):
+def _rbr15_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """icm-probe's sr-v4 pair as it stood while RBR15 sent (Phase B, prereg rev 7 (1)): RBR15's sr-v4 filter is what
+    serves at icm. Since the 2026-12-07 ruling (RBR15-WAIVER-HARM-WATCH: STOP) RBR15 is replay_only everywhere and the
+    shipped accounts serve nothing (`test_the_shipped_accounts_serve_no_filter_since_rbr15_is_replay_only`); the
+    checks below are about other things, so they read the served count on the pair as it stood."""
+    from goldbot.engine import shadow_scoring
+
+    def eligible(accounts: Any, *, sr_v4_bound: bool = False) -> dict[str, frozenset[str]]:
+        return {"icm": frozenset({"RBR15"}) if sr_v4_bound else frozenset(), "vantage": frozenset()}
+    monkeypatch.setattr(shadow_scoring, "gate_eligible_arms", eligible)
+
+
+def test_the_health_check_reads_a_skipped_broker_row_as_ok(tmp_path, monkeypatch):
+    _rbr15_bound(monkeypatch)
     slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
     db = _aux(tmp_path)
     with db.write() as c:
@@ -450,7 +463,8 @@ def test_a_late_first_run_stops_warning_after_a_day_and_the_reason_names_the_nex
     assert "late" not in c.reason
 
 
-def test_an_ok_self_retrain_reason_leads_with_the_next_slot(tmp_path):
+def test_an_ok_self_retrain_reason_leads_with_the_next_slot(tmp_path, monkeypatch):
+    _rbr15_bound(monkeypatch)
     slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
     db = _aux(tmp_path)
     with db.write() as c:
@@ -462,17 +476,36 @@ def test_an_ok_self_retrain_reason_leads_with_the_next_slot(tmp_path):
                   "status_reason, gate_pass, cutoff_ns, activation_ns, n_train, n_features, n_weights, model, oos, "
                   "recorded_ns, status_ns) VALUES ('m1', 'r1', 'icm', 'RBR15', 'sr-v4', 'shadow', 'gate', 1, ?, ?, "
                   "132, 40, 41, '{}', '{}', ?, ?)", (_ns(slot) - 10 * NS, _ns(slot) + 10 * NS, _ns(slot), _ns(slot)))
-    # the served filter: RBR15 enters on icm only through icm-probe, whose sr-v4 gate binds it (Phase B), so its
-    # sr-v4 v0 is what serves there (an sr-v2 filter of RBR15 serves nothing: tests/test_sr_v4_phase_b.py)
+    # the served filter: RBR15 entered on icm only through icm-probe, whose sr-v4 gate bound it (Phase B), so its
+    # sr-v4 v0 is what served there (an sr-v2 filter of RBR15 serves nothing: tests/test_sr_v4_phase_b.py)
     chk = health.check_self_retrain(make_ctx(tmp_path, now=slot + pd.Timedelta(hours=2), settings=_today_settings()))
     assert chk is not None and chk.status == "ok"
     assert chk.reason.startswith("next slot 2026-12-06 15:00 UTC; last run 2026-11-29 15:20 UTC")
 
 
-def test_a_broker_with_fresh_rows_missing_from_the_run_warns_unless_it_is_retired(tmp_path):
+def test_the_shipped_accounts_serve_no_filter_since_rbr15_is_replay_only(tmp_path):
+    """The 2026-12-07 ruling's accepted cost: with RBR15 replay_only on every account no gate-eligible arm sends, so
+    the same healthy run serves nothing at icm and health says so (WARN), never a silent ok."""
+    slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
+    with _aux(tmp_path).write() as c:
+        c.execute("INSERT INTO self_retrain_runs (run_id, broker, spec_version, slot_ns, cutoff_ns, run_ns, status, "
+                  "n_labels, n_with_features, n_features, n_weights, n_arms, n_active, n_shadow, n_demoted, detail) "
+                  "VALUES ('r1', 'icm', 'sr-v2', ?, ?, ?, 'ok', 1000, 900, 40, 41, 1, 1, 0, 0, '{}')",
+                  (_ns(slot), _ns(slot) - 10 * NS, _ns(slot + pd.Timedelta(minutes=20))))
+        c.execute("INSERT INTO self_retrain_models (model_version, run_id, broker, arm_id, spec_version, status, "
+                  "status_reason, gate_pass, cutoff_ns, activation_ns, n_train, n_features, n_weights, model, oos, "
+                  "recorded_ns, status_ns) VALUES ('m1', 'r1', 'icm', 'RBR15', 'sr-v4', 'shadow', 'gate', 1, ?, ?, "
+                  "132, 40, 41, '{}', '{}', ?, ?)", (_ns(slot) - 10 * NS, _ns(slot) + 10 * NS, _ns(slot), _ns(slot)))
+    chk = health.check_self_retrain(make_ctx(tmp_path, now=slot + pd.Timedelta(hours=2), settings=_today_settings()))
+    assert chk is not None and chk.status == "warn"
+    assert "icm: 0 served models" in chk.reason
+
+
+def test_a_broker_with_fresh_rows_missing_from_the_run_warns_unless_it_is_retired(tmp_path, monkeypatch):
     """Quant C1 on 023727d2 (failure isolation): a broker with exploration_obs rows in the newest run's week but no
     row in that run, and not in research.self_retrain.retired_brokers, was dropped silently: WARN. A listed broker
     ("oldco" here; settings.yaml ships the list empty) is quiet."""
+    _rbr15_bound(monkeypatch)
     slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
     s = _today_settings()
     s = s.model_copy(update={"research": s.research.model_copy(update={

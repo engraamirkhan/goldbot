@@ -100,7 +100,9 @@ def test_the_red_box_rule_records_again_under_new_replay_only_ids_with_the_old_b
         assert {k: v for k, v in a.params.items() if k not in ("end_utc", "control", "prereg")} == \
             {k: v for k, v in b.params.items() if k not in ("end_utc", "control", "prereg")}, new
         assert a.params["end_utc"] == "2027-06-30T22:00:00Z", new   # renewed (prereg-amendment-2026-12-01-rbr-end-utc-renewal.md)
-        assert a.retired and a.control_mode == ("broker" if new in COHORT else "replay_only"), new
+        # RBR15 left the cohort's broker mode 2026-12-07 (research-director ruling RBR15-WAIVER-HARM-WATCH: STOP):
+        # replay_only on every account, hash-neutral, labels kept
+        assert a.retired and a.control_mode == ("broker" if new in COHORT - {"RBR15"} else "replay_only"), new
 
 
 def test_replay_only_recording_adds_no_k_row():

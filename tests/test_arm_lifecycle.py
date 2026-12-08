@@ -515,7 +515,11 @@ def test_an_rl_policy_row_is_never_decided(db, monkeypatch):
     section 9 KR1-KR5 only, per (account, variant); the kill-only lifecycle, which the card never pre-registered,
     never reads or retires it, whatever its fills say."""
     arms = {a.id: a for a in load_arms(ROOT / "config" / "exploration_arms.yaml", check_hash=False)}
-    rl = arms["RBR15RL"]
+    shipped = arms["RBR15RL"]
+    # rl-v1 is closed by dependency (prereg-amendment-2026-12-07-rbr15-control-erratum.md section 3): the shipped row is
+    # retired, so the rl_policy rule is proven on the same row as it stood while it ran
+    assert shipped.rl_policy and shipped.retired and not L.decided(shipped)
+    rl = shipped.model_copy(update={"retired_day": None, "retired_rule": ""})
     assert rl.rl_policy and rl.role == "learning" and rl.status == "run" and not rl.retired
     assert not L.decided(rl)
     assert L.decided(rl.model_copy(update={"rl_policy": False}))    # the same row without the flag would be read

@@ -343,7 +343,7 @@
   [
    "costs:of_record",
    "ok",
-   "every broker's cost-of-record cells measured within 30 d (v1, v3)"
+   "newest cost of record per basis measured within 30 d and every consumer charges it (v1 cor-h.1 1 d, v3 cor-h.2 1 d)"
   ],
   [
    "costs:refresh_due",
@@ -972,7 +972,7 @@
   [
    "costs:of_record",
    "ok",
-   "every broker's cost-of-record cells measured within 30 d (v1, v3)"
+   "newest cost of record per basis measured within 30 d and every consumer charges it (v1 cor-h.1 1 d, v3 cor-h.2 1 d)"
   ],
   [
    "costs:refresh_due",

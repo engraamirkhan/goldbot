@@ -1271,6 +1271,12 @@ AUX: tuple[Migration, ...] = (
                PRIMARY KEY (day, broker, arm_id)
            ) STRICT""",
     )),
+    # additive (ADR 0120, quant condition (a) 2026-12-07; goldbot/research/feature_snapshots.py READ_RULE): which minute
+    # read rule built a snapshot row, so a fit filters on a fact rather than a deploy date. NULL on every row written
+    # before the engine read rule (the old rule, write-once); "engine_read-1" from it on. The append-only triggers stay;
+    # a release without the column never names it in its INSERT, so a rollback still writes (NULL)
+    Migration(version=54, name="exploration_feature_snapshots_read_rule", additive=True, statements=(),
+              add_columns=(("exploration_feature_snapshots", "read_rule", "TEXT"),)),
 )
 
 CORE: tuple[Migration, ...] = (

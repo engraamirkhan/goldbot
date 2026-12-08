@@ -5,6 +5,82 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- Cohort shadow end rule enforced, finding COHORT-SHADOW-END (trading-safety MEDIUM; branch fix/cohort-shadow-end-1207).
+  prereg-amendment-2026-11-26-cohort-unlimited.md says "The cohort ends early if that shadow cap is reached 3
+  consecutive weeks", but the engine only journalled `exploration_cohort_week_cap_shadow` and nothing read it.
+  - `exploration_cohort.refresh` on an unlimited demo account reads the shadow weeks from the account's decisions
+    journal once per start (`shadow_weeks`, folder-only read), so a restart keeps the count. It journals each ISO
+    week once. When 3 consecutive weeks are reached, every member stops for good with `exploration_cohort_shadow_end`
+    and records replay-only, as at `until`. Open positions and their exits are untouched.
+  - Fail closed: if the journal is unread (read error, or an engine without `data_root`), cohort sends are refused
+    with `cohort_shadow_unread`. This is journalled once as `exploration_cohort_shadow_unread` until a read
+    succeeds. `rl_reward` classifies the new reason as operational.
+  - Brain on 2026-12-07 (read-only): icm-probe has 0 shadow rows and 0 consecutive weeks at the cap. Worst running
+    weekly loss: GBP 34.19 (w/c 11-23), 31.47 (w/c 11-30), 13.52 (w/c 12-07). Deploying this does not end the
+    cohort.
+- **Cost of record: every published version loads by its pin (finding COST-OF-RECORD-STALE, backlog 294 loader part;
+  data-engineer 2026-12-07).**
+  - `goldbot/research/cost_versions.py` finds every `config/cost_of_record*.yaml` by version (basis v1 or v3, end of
+    its measurement window). Two files with one version, or a `cost_of_record_<version>.yaml` carrying another
+    version, are refused.
+  - `arms.load_costs(path, version=...)` swaps the pinned table in beside the defaults. `run_arm_backtest.py
+    --cost-version` uses it. The defaults and `arm_costs.yaml` are unchanged, so nothing is re-pinned and the
+    sprint3000 content hash holds.
+  - Health `costs:of_record` ages the newest version of each basis (now cor-2026-12-02.1 and cor-2026-11-15.6,
+    measured to 2026-11-27T22:00) and names the older versions still loadable for their pins.
+  - `cost_refresh_check` judges the same newest tables (`cost_refresh.in_force`). A v1 version after
+    cor-2026-10-31.2 is read as its builder built it: initial-stop legs charged once, stale decision-quote rule at
+    `risk.stale_tick_seconds` (quant C3, like for like).
+  - The v3 half's "not computed: ArrowInvalid" is fixed. `load_research_bars` now reads a folder of per-year files
+    year by year: it skips MANIFEST.jsonl and `.sha256`, and handles each year's own ts unit (2025 ms, 2026 us).
+  - No new version is published. Over the later window 2026-11-30..12-04, read on the brain with the cor-2026-12-02.1
+    definitions, no ICM cell exceeds its charge (round trip asia 0.269 vs 0.365, london 0.165 vs 0.294, newyork 0.213
+    vs 0.266, all 0.182 vs 0.233 USD/oz). The 11-23..12-04 WARN measured cor-2026-10-31.2's definition, with stop
+    legs charged twice.
+  - The pre-registered v3 `.7` window closes 2026-12-07T22:00 UTC, when ICM reaches 20 session days with fills. It
+    is buildable once the research bars on the brain reach that time; they end 2026-12-01 23:59.
+- Deploys bounded, staggered and off-session (ADR 0119, CTO red-team 2026-12-07 F4/F8): goldbot-deploy-all is now in
+  the repo (`goldbot/ops/linux/goldbot-deploy-all.sh`; install with `install -m 755 ... ~/bin/goldbot-deploy-all`):
+  every ssh has ConnectTimeout 15 s, keepalive 15 s x 4 and 600 s per host, a timed-out box is judged by its own
+  record, MT5 boxes go canary first and one failure holds the rest. goldbot-deploy on the brain refuses engine
+  restarts Mon-Fri 07:00-10:00 and 12:30-15:30 UTC without `--live-fault "<reason>"` (an approval waits for the
+  window), a bare `--now` is refused, and engines start one at a time (icm-probe first) behind a first-pass gate.
+  `python -m goldbot.ops.deploy_check` prints the per-account rule-4 block 10 min after each deploy. The root-owned
+  goldbot-deploy must be re-installed on every host (RUNBOOK 0.5 "Installing a new goldbot-deploy").
+- MT5 host reclaim fallback (P9): RUNBOOK 0.3f "Bridge host reclaimed"; `scripts/mt5_box_backup.sh` sends each box's
+  Wine prefix and goldbot system files (no credentials) through the brain's append-only restic key
+  (`goldbot.ops.box_backup`); `goldbot.ops.protection_check` (read-only) confirms every open demo position has a
+  broker stop and target.
+- RBR15 control erratum and losers stopped, 2026-12-07 (docs/research/prereg-amendment-2026-12-07-rbr15-control-erratum.md;
+  branch fix/rbr15-control-and-losers-1207; quant, research-director and trading-safety to sign).
+  - `jobs.named_controls` now reads a control's `replay:<id>` as well as `learning:<id>`. RBR15 gets RBRC15 as the card
+    says. Measured with `g3_read --counts` at the 12-06 cutoff: icm RBR15 n_control 0 -> 165, projected 280 at the 12-13
+    run. The other 17 (broker, arm) reads are identical. The map adds RBR15, RBR1H and RBR4H; no existing key changes.
+  - vantage-demo's cohort `until` 2027-01-15 -> 2026-12-06. Its senders' own net R is negative (RBR15 r2 -0.73 R,
+    fills -0.32 R). Its rl-v1 purpose is closed. The members send nothing there and keep recording replay-only.
+  - icm-probe RBR15 and Z3D keep sending. RBR15 is under the research director's waiver (read 12-08) and the sr-v4
+    Phase B gate. Z3D's realised fills are not clearly negative.
+  - RBR15RL retired in the spec (rl-v1 closed by dependency); hash and registrations unchanged.
+- Review fixes on carrier cycle-1207 (quant, code, security and trading-safety reviews of 2026-12-07):
+  - Deploy: rule 4 reads `unconfirmed_orders` by its `count` (it is a dict; every deploy failed `positions` before) and
+    fails closed on a shape it cannot read. On the brain only the canary engine (icm-probe) is gated, restarted with
+    `--no-block` and passed after 2 completed passes within 240 s; the other engines then restart back to back, and
+    the record carries `engine down per engine`. Forward deploys are also held Fri 20:00-22:00 UTC (rollbacks exempt,
+    `--live-fault` overrides). goldbot-deploy-all bounds the brain at 600 s + 4 x 240 s and refuses a host argument
+    that is not an ssh alias. Re-install goldbot-deploy on the brain and `~/bin/goldbot-deploy-all` (ADR 0119 amended).
+  - Costs: health `costs:of_record` and job `cost_refresh_check` judge every table a configured consumer charges
+    (arm_costs.yaml, research.discovery.cost_of_record, research.position, weekly_review) beside the newest; today it
+    WARNs that the defaults still charge cor-2026-10-31.2 and cor-2026-11-15.5 (5 and 26 cells cheaper than the
+    newest). Nothing is re-pinned: that is the research-director and quant's call. `.10` now sorts after `.9`; a v1
+    table built at another stale-quote threshold is skipped, never misread; the bar folder reads `xauusd_1m_*` only.
+  - Feature snapshots (ADR 0120): aux migration 54 adds `exploration_feature_snapshots.read_rule` (`engine_read-1` on
+    new rows, NULL before); a test holds the snapshot read equal to the engine's store read; RC4 and the read-window
+    cut-over are recorded as residuals; 1m/5m candidates without a tail are counted (`tail_missing`), and the tails
+    are kept only with shadow scoring on.
+  - MT5 box backup: plain tar (restic dedups), the brain stores a part only when its bytes and sha256 match the
+    operator's, a Wine `Credential Manager` store or a dash alias is refused, `backup_retention.sh` thins tag
+    `mt5-box` (7 daily, 4 weekly); RUNBOOK 0.3f P1 runs once, then weekly. Snapshots name the accounts: never dump
+    them publicly. `protection_check` reads every enabled account through an observe-only client.
 - MT5 LiveUpdate loop, incident 2026-12-06 (docs/incidents/2026-12-06-mt5-liveupdate-loop.md; branch
   ops/mt5-liveupdate-loop-1206). The broker pushed build 6380. The terminal started its updater and exited 0, and the
   terminal unit's cgroup stop killed the updater. Both ICM terminals restarted 42 times on the old build, and both

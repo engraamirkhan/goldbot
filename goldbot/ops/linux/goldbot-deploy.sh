@@ -10,7 +10,26 @@
 # Owner flags for the manual forms:
 #   --drop-unknown-local-keys  move settings.local.yaml keys the target code does not know aside (dated backup kept
 #                              next to it) instead of refusing; only unknown keys, never an invalid value
-#   --now                      MT5 box: restart the bridges even in market hours (a safety fix only; ADR 0094)
+#   --now                      MT5 box: restart the bridges even in market hours (a safety fix only; ADR 0094);
+#                              needs --live-fault
+#   --live-fault "<reason>"    the live fault this deploy fixes (printable text, at most 120 characters, recorded in
+#                              deploys.jsonl): lets --now restart bridges in market hours and lets the brain restart
+#                              its engines in the London and New York opens (red-team 2026-12-07 F4)
+#
+# Brain engines (red-team 2026-12-07 F4/A3): a forward deploy (manual or the Telegram approval) is refused Mon-Fri
+# 07:00-10:00 and 12:30-15:30 UTC (ENGINE_HOLD) and Fri 20:00-22:00 UTC (ENGINE_HOLD_FRI: an engine broken by a deploy
+# that close to the weekend close holds its positions over the weekend unattended; trading-safety TS1) while any engine
+# unit is enabled, unless --live-fault: a manual one exits 75 with nothing changed; an approval is kept, recorded once
+# as refused, and applied by the timer after the window. A rollback is never held. Only CANARY_ENGINE (icm-probe) is
+# gated (trading-safety TS1 2026-12-07): it is restarted first without blocking (`systemctl restart --no-block`), and
+# within ENGINE_PASS_S of that its loop heartbeat (state/heartbeat_engine-<account>.json, goldbot/ops/watchdog.py
+# LoopWatch) must be started after the restart and count at least GATE_PASSES completed passes (TS4: the first runs on
+# the warm start); then the other units and the other engines come back back to back. No passes in time (or the unit
+# down) rolls the whole deploy back before any other engine runs the new version. The checkout is shared, so every
+# engine still stops together for the switch: the stagger is on the start, which bounds a bad version to the canary
+# and costs the other engines at most the canary's start (never ENGINE_PASS_S per engine). Each engine's downtime is in
+# the record ("engine down per engine: <account> <s> s, ...").
+# A rollback (manual, or after a failed deploy) restarts the engines without waiting for passes: recovery first.
 #
 # MT5 box (audit 2026-11-20, ADR 0094): a forward deploy that changes no bridge file (BRIDGE_FILES_RE, the same string
 # as goldbot/ops/bridge_files.py, pinned by tests/test_bridge_files.py) restarts nothing: it moves the checkout, runs
@@ -119,6 +138,12 @@ BRIDGE_FILES_RE='^(goldbot/__init__\.py|goldbot/(config|base|instruments)\.py|go
 MARKET_FROM_H=7                           # MT5 box: bridge restarts refused Mon-Fri from 07:00 ...
 MARKET_TO_H=21                            # ... to 21:00 UTC (London open to the New York close) unless --now
 DEFERRED_EXIT=75                          # EX_TEMPFAIL: refused for the window, deploy again after it (or --now)
+ENGINE_HOLD="420-600 750-930"             # brain: engine restarts refused Mon-Fri in these UTC minutes of the day
+                                          # (London open 07:00-10:00, New York open 12:30-15:30) unless --live-fault
+ENGINE_HOLD_FRI="1200-1320"               # ... and on Friday 20:00-22:00 UTC, before the weekend close (TS1)
+CANARY_ENGINE=icm-probe                   # brain: restarted first; the least at stake (a probe account)
+ENGINE_PASS_S=240                         # brain: the canary's GATE_PASSES completed passes after its restart, at most
+GATE_PASSES=2                             # TS4: the first pass runs on the warm start; the second on live data
 START_CHECK_S=300                         # the start check's limit (the Wine Python imports everything once)
 KILL_AFTER_S=10                           # security L1: a check still running this long after its TERM is KILLed
 CHECK_TMP=/tmp                            # the target-code checks' temporary copies (made as the service user)
@@ -134,12 +159,15 @@ MODE=approval
 DROP_KEYS=0
 INTERRUPT_JOBS=0
 NOW=0                                     # --now: MT5 bridge restarts allowed in market hours (safety fixes)
+LIVE_FAULT=""                             # --live-fault: the reason, filtered by safe_reason
+PASS_FAIL=""                              # brain: the engine that did not complete a pass after its restart
 WINDOW_FROM=0                             # brain: when the alert window opened (0: no switch started)
 FULL_NOTE=""                              # MT5 box: why a deploy without a bridge file still restarted them
 STARTED=0
 SETTLED=0
 ENGINE_STOPPED=0
 ENGINE_DOWN=0
+ENGINE_DOWN_EACH=""                       # brain: "<account> <s> s, ..." per engine restarted by this deploy
 RESTORE=0                                 # 1 while a rollback restores what ran: only units active before are started
 PRE_KNOWN=0                               # 1 once the units active before the deploy are recorded
 PRE_LIST=()                               # those units, in services order
@@ -209,6 +237,93 @@ market_hours() {  # 0 Mon-Fri MARKET_FROM_H..MARKET_TO_H UTC, from `date +%s` (1
   local now dow hr
   now=$(date +%s); dow=$(( (now / 86400 + 4) % 7 )); hr=$(( now % 86400 / 3600 ))
   [ "$dow" -ge 1 ] && [ "$dow" -le 5 ] && [ "$hr" -ge "$MARKET_FROM_H" ] && [ "$hr" -lt "$MARKET_TO_H" ]
+}
+
+engine_session() {  # 0 Mon-Fri inside an ENGINE_HOLD window, or Friday inside ENGINE_HOLD_FRI (UTC minutes of the
+  # day), from `date +%s`
+  local now dow m w windows
+  now=$(date +%s); dow=$(( (now / 86400 + 4) % 7 )); m=$(( now % 86400 / 60 ))
+  [ "$dow" -ge 1 ] && [ "$dow" -le 5 ] || return 1
+  windows=$ENGINE_HOLD; [ "$dow" != 5 ] || windows="$windows $ENGINE_HOLD_FRI"
+  for w in $windows; do
+    if [ "$m" -ge "${w%-*}" ] && [ "$m" -lt "${w#*-}" ]; then return 0; fi
+  done
+  return 1
+}
+
+safe_reason() {  # $1 the owner's or operator's --live-fault text: printable, no quotes or backslashes (it goes into
+  # the JSON record and the terminal), at most 120 characters
+  printf '%s' "$1" | LC_ALL=C tr -cd 'A-Za-z0-9 ._,:/+-' | cut -c1-120
+}
+
+any_engine_enabled() {
+  local s
+  for s in $(services); do [[ "$s" == goldbot-engine@* ]] && enabled "$s" && return 0; done
+  return 1
+}
+
+engine_session_guard() {  # brain, forward deploys: no engine restart in the London or New York open without a reason
+  [ "$ROLE" = brain ] && [ "$MODE" != rollback ] && [ -z "$LIVE_FAULT" ] || return 0
+  engine_session && any_engine_enabled || return 0
+  local why="engine restarts are held in the London and New York opens (Mon-Fri 07:00-10:00 and 12:30-15:30 UTC) and before the weekend close (Fri 20:00-22:00 UTC)"
+  if [ "$MODE" = approval ]; then
+    # the deploy timer runs every minute: the approval is kept and applied after the window; the hold is recorded
+    # once per target (VAR is root-only), so Telegram tells the owner once
+    if [ "$(cat "$VAR/held" 2> /dev/null)" != "$TARGET" ]; then
+      log refused "$CUR" "$TARGET" "$why; the approval is kept and applied after the window; nothing changed"
+      echo "$TARGET" > "$VAR/held"
+    fi
+    exit 0
+  fi
+  log refused "$CUR" "$TARGET" "$why; deploy again after the window, or with --live-fault <reason> for a live fault; nothing changed"
+  exit "$DEFERRED_EXIT"
+}
+
+canary_first() {  # the units, CANARY_ENGINE's engine first, the others in their order
+  local s c="goldbot-engine@$CANARY_ENGINE.service"
+  for s in "$@"; do [ "$s" != "$c" ] || echo "$s"; done
+  for s in "$@"; do [ "$s" = "$c" ] || echo "$s"; done
+}
+
+PASS_PY=$(cat <<'PY'
+import json, os, stat, sys
+# the engine's loop heartbeat, opened as the service user: no symlink, never blocking on a FIFO, a bounded read
+try:
+    fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        ok = stat.S_ISREG(os.fstat(fd).st_mode)
+        d = json.loads(os.read(fd, 65536)) if ok else {}
+    finally:
+        os.close(fd)
+    ok = ok and float(d["started"]) >= float(sys.argv[2]) - 1 and int(d.get("passes") or 0) >= int(sys.argv[3]) \
+        and d.get("phase") != "starting"
+except Exception:
+    ok = False
+print("yes" if ok else "no")
+PY
+)
+
+unit_down() {  # $1 unit: 0 when it is failed, or inactive with no job queued (a `restart --no-block` still starting
+  # is activating, or inactive with its start job queued: up)
+  case "$(systemctl show -p ActiveState --value "$1" 2> /dev/null)" in
+    active|activating|reloading|deactivating) return 1 ;;
+    inactive) [ -z "$(systemctl show -p Job --value "$1" 2> /dev/null)" ] ;;
+    *) return 0 ;;
+  esac
+}
+
+first_pass() {  # $1 engine unit, $2 epoch taken before its restart, $3 epoch once the restart was issued: 0 once its
+  # loop heartbeat was started at or after $2 and counts GATE_PASSES completed passes; 1 when the unit is down or
+  # ENGINE_PASS_S passed since $3 first. Read by the service user's python3 -I; root reads one word back
+  local a=${1#goldbot-engine@}; a=${a%.service}
+  while :; do
+    ! unit_down "$1" || return 1
+    if [ "$(as_owner python3 -I -c "$PASS_PY" "$ROOT/state/heartbeat_engine-$a.json" "$2" "$GATE_PASSES" 2> /dev/null | head -c 8)" = yes ]; then
+      return 0
+    fi
+    [ $(( $(date +%s) - $3 )) -lt "$ENGINE_PASS_S" ] || return 1
+    sleep "$POLL_S"
+  done
 }
 
 bridge_files_changed() {  # $1 from, $2 to: 0 when a bridge file differs or git cannot tell, 1 when none does
@@ -287,7 +402,8 @@ restore_checkout() {  # $1 why: put the running commit back. When even that fail
 }
 usage() {
   echo "usage: goldbot-deploy [latest | <40-hex commit id> | --rollback <40-hex commit id> | --stage <40-hex commit id>]"
-  echo "                      [--drop-unknown-local-keys] [--interrupt-jobs] [--now]"
+  echo "                      [--drop-unknown-local-keys] [--interrupt-jobs] [--now] [--live-fault <reason>]"
+  echo "--now needs --live-fault <reason> (recorded in deploys.jsonl)"
   exit 2
 }
 
@@ -945,25 +1061,61 @@ switch_to() {  # $1 from, $2 to; returns non-zero on any failure (the caller rol
   # (its timer starts it again).
   want() { enabled "$1" && ! oneshot "$1" && { [ "$RESTORE" != 1 ] || pre_active "$1"; }; }
   restart_one() { systemctl restart "$1" || { echo "$(short "$1") did not start"; failed=1; }; RESTARTED_AT[$1]=$(date +%s); }
+  rest_units() {
+    for s in "${svcs[@]}"; do
+      [[ "$s" == goldbot-supervisor* || "$s" == goldbot-engine@* ]] || ! want "$s" || restart_one "$s"
+    done
+  }
+  # red-team 2026-12-07 F4/A3, trading-safety TS1: a forward deploy on the brain gates the canary only. It is restarted
+  # without blocking (the clock runs from the moment the restart is issued, not from READY), and once it completed
+  # GATE_PASSES passes the other units and then the other engines come back back to back. A rollback (RESTORE, or the
+  # owner's --rollback) restarts every engine back to back without a gate: recovery first.
+  local engines=() gate=0 gated=0 t0 t1
+  if [ "$ROLE" = brain ] && [ "$RESTORE" != 1 ] && [ "$MODE" != rollback ]; then gate=1; fi
   for s in "${svcs[@]}"; do [[ "$s" == goldbot-supervisor* ]] && want "$s" && restart_one "$s"; done
-  for s in "${svcs[@]}"; do
+  for s in $(canary_first "${svcs[@]}"); do
     [[ "$s" == goldbot-engine@* ]] && want "$s" || continue
-    if pre_active "$s"; then restart_one "$s"; else fresh+=("$s"); fi
+    if pre_active "$s"; then engines+=("$s"); else fresh+=("$s"); fi
   done
-  for s in "${svcs[@]}"; do
-    [[ "$s" == goldbot-supervisor* || "$s" == goldbot-engine@* ]] || ! want "$s" || restart_one "$s"
-  done
+  if [ "$gate" = 1 ] && [ "${#engines[@]}" -gt 0 ] && [ "${engines[0]}" = "goldbot-engine@$CANARY_ENGINE.service" ]; then
+    s=${engines[0]}; engines=("${engines[@]:1}")
+    echo "engines: $(short "$s") first, the others back to back after its first passes (at most $ENGINE_PASS_S s)"
+    t0=$(date +%s)
+    systemctl restart --no-block "$s" || { echo "$(short "$s") did not start"; failed=1; }
+    t1=$(date +%s)
+    if ! first_pass "$s" "$t0" "$t1"; then
+      if unit_down "$s"; then
+        PASS_FAIL="$(short "$s") did not stay up after its restart (the engines after it were not started on this version)"
+      else
+        PASS_FAIL="$(short "$s"): no completed pass within $ENGINE_PASS_S s of its restart (the engines after it were not started on this version)"
+      fi
+      echo "$PASS_FAIL"
+      return 1                                        # the caller rolls back and restarts every unit that ran before
+    fi
+    RESTARTED_AT[$s]=$(date +%s)                      # down until its passes: when it trades again
+    gated=1
+  fi
+  # after the canary's passes the inputs come back first (the engines read them); without a canary, the engines
+  # right after the supervisor as before (the trading gap is one restart)
+  [ "$gated" != 1 ] || rest_units
+  for s in "${engines[@]}"; do restart_one "$s"; done
+  [ "$gated" = 1 ] || rest_units
   for s in "${fresh[@]}"; do
     systemctl restart --no-block "$s" || echo "$(short "$s") did not start"
     RESTARTED_AT[$s]=$(date +%s)
   done
   SETTLED=$(date +%s)
   ENGINE_DOWN=0
-  for s in "${svcs[@]}"; do
+  ENGINE_DOWN_EACH=""
+  local d
+  for s in $(canary_first "${svcs[@]}"); do
     [[ "$s" == goldbot-engine@* && -n "${RESTARTED_AT[$s]:-}" ]] && pre_active "$s" || continue
-    [ $((RESTARTED_AT[$s] - ENGINE_STOPPED)) -le "$ENGINE_DOWN" ] || ENGINE_DOWN=$((RESTARTED_AT[$s] - ENGINE_STOPPED))
+    d=$((RESTARTED_AT[$s] - ENGINE_STOPPED))
+    ENGINE_DOWN_EACH="${ENGINE_DOWN_EACH:+$ENGINE_DOWN_EACH, }${s#goldbot-engine@}"
+    ENGINE_DOWN_EACH="${ENGINE_DOWN_EACH%.service} $d s"
+    [ "$d" -le "$ENGINE_DOWN" ] || ENGINE_DOWN=$d
   done
-  echo "engine down for $ENGINE_DOWN s (stopped last, started first after the switch)"
+  echo "engine down for $ENGINE_DOWN s (stopped last, started first after the switch; per engine: ${ENGINE_DOWN_EACH:-none})"
   for s in "${svcs[@]}"; do RESTARTS[$s]=$(systemctl show -p NRestarts --value "$s"); done
   return "$failed"
 }
@@ -1301,6 +1453,7 @@ main() {
       --drop-unknown-local-keys) DROP_KEYS=1 ;;
       --interrupt-jobs) INTERRUPT_JOBS=1 ;;
       --now) NOW=1 ;;
+      --live-fault) [ $# -ge 2 ] || usage; LIVE_FAULT=$(safe_reason "$2"); [ -n "$LIVE_FAULT" ] || usage; shift ;;
       --stage) [ $# -ge 2 ] && [ "$MODE" = approval ] || usage; MODE=stage; TARGET=$2; shift ;;
       --watch) [ $# -eq 1 ] || usage; MODE=watch ;;
       -*) usage ;;
@@ -1308,7 +1461,8 @@ main() {
     esac
     shift
   done
-  if [ "$MODE" = approval ] && { [ "$DROP_KEYS" = 1 ] || [ "$INTERRUPT_JOBS" = 1 ] || [ "$NOW" = 1 ]; }; then usage; fi
+  if [ "$MODE" = approval ] && { [ "$DROP_KEYS" = 1 ] || [ "$INTERRUPT_JOBS" = 1 ] || [ "$NOW" = 1 ] || [ -n "$LIVE_FAULT" ]; }; then usage; fi
+  if [ "$NOW" = 1 ] && [ -z "$LIVE_FAULT" ]; then usage; fi   # red-team 2026-12-07 F4: every --now names its fault
   [ "$MODE" = approval ] || MANUAL=1
   if [ "$MODE" = stage ]; then stage "$TARGET"; exit 0; fi
 
@@ -1366,6 +1520,7 @@ main() {
     [ -n "$MANUAL" ] && { echo "an entry awaits your approval; deploy again after it is decided"; exit 1; }
     exit 0                                            # keep the approval; apply once the entry is decided
   fi
+  engine_session_guard                                # red-team 2026-12-07 F4: exits in the opens without a reason
 
   local aux; aux=$(aux_plan "$TARGET")
   [[ "$aux" != refuse* ]] \
@@ -1403,7 +1558,11 @@ main() {
   fi
   # security I1: the --now note only once the pre-stop check passed (a refusal there restarted nothing)
   if [ "$ROLE" = mt5 ] && [ "$MODE" = deploy ] && [ "$NOW" = 1 ] && market_hours; then
-    FULL_NOTE+="bridges restarted in market hours (--now); "
+    FULL_NOTE+="bridges restarted in market hours (--now, live fault: $LIVE_FAULT); "
+  elif [ "$ROLE" = brain ] && [ -n "$LIVE_FAULT" ] && engine_session; then
+    FULL_NOTE+="engines restarted in the London or New York open (live fault: $LIVE_FAULT); "
+  elif [ -n "$LIVE_FAULT" ]; then
+    FULL_NOTE+="live fault: $LIVE_FAULT; "
   fi
   BASELINE=0
   if [ "$ROLE" = brain ]; then
@@ -1452,9 +1611,9 @@ main() {
     if [ "$MODE" = rollback ]; then
       log rolled_back_manual "$CUR" "$TARGET" "${DROPPED}${note}${worse:+degraded: $worse; }older version restored on the owner's request; all services stable for 90 s"
     elif [ -n "$worse" ] || [[ "$NEW_NOTE" == *"blocked by its bridge"* ]]; then
-      log deployed_degraded "$CUR" "$TARGET" "${DROPPED}${note}deployed (degraded: ${worse:-an engine blocked by its bridge}); all services stable with fresh heartbeats after ${took} s (engine down ${ENGINE_DOWN} s)${MANUAL:+ (manual)}; not rolled back: goldbot run health"
+      log deployed_degraded "$CUR" "$TARGET" "${DROPPED}${note}deployed (degraded: ${worse:-an engine blocked by its bridge}); all services stable with fresh heartbeats after ${took} s (engine down ${ENGINE_DOWN} s; engine down per engine: ${ENGINE_DOWN_EACH:-none})${MANUAL:+ (manual)}; not rolled back: goldbot run health"
     else
-      log deployed "$CUR" "$TARGET" "${DROPPED}${note}all services stable with fresh heartbeats after ${took} s (engine down ${ENGINE_DOWN} s)${MANUAL:+ (manual)}"
+      log deployed "$CUR" "$TARGET" "${DROPPED}${note}all services stable with fresh heartbeats after ${took} s (engine down ${ENGINE_DOWN} s; engine down per engine: ${ENGINE_DOWN_EACH:-none})${MANUAL:+ (manual)}"
     fi
     [ "$MODE" = deploy ] && spawn_watch
     exit 0
@@ -1463,7 +1622,7 @@ main() {
   local back=0
   switch_to "$TARGET" "$CUR" && healthy full || back=1
   ensure_started                                      # whatever happened above: nothing that ran before stays stopped
-  local why="${DROPPED}${NEW_FAIL:+$NEW_FAIL; }${BRIDGE_FAIL:+$BRIDGE_FAIL; }" rec="${RECOVERY:+; $RECOVERY}" silent=""
+  local why="${DROPPED}${PASS_FAIL:+$PASS_FAIL; }${NEW_FAIL:+$NEW_FAIL; }${BRIDGE_FAIL:+$BRIDGE_FAIL; }" rec="${RECOVERY:+; $RECOVERY}" silent=""
   if [ "$back" = 0 ]; then silent=$(after_rollback_bridges); fi
   if [ -n "$silent" ]; then
     log failed "$CUR" "$TARGET" "${why}previous version restored, but ${silent}${rec}"

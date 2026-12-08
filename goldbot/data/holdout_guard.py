@@ -162,6 +162,8 @@ LIVE_EXEMPT: dict[str, str] = {
     "goldbot.ops.perf_report": "performance report on live fills",
     "goldbot.ops.smoke": "smoke test of the live store after a deploy",
     "goldbot.engine.exploration_context": "the engine's live context for exploration entries",
+    "goldbot.engine.exploration_cohort": "shadow_weeks: the account's own decisions journal since the cohort's start "
+                                         "(store.read 'decisions'), live cohort control only; reads no market bars",
     "goldbot.engine.history": "the engine's warm-up from the live store",
     "goldbot.engine.key_zones": "the engine's live key zones",
     "goldbot.engine.replica_context": "the engine's live replica context",

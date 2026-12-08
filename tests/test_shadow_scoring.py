@@ -23,6 +23,7 @@ import pytest
 from goldbot.data.resample import ticks_to_1m
 from goldbot.engine import exploration, long_bars, shadow_scoring
 from goldbot.engine.exploration import Pending
+from goldbot.execution.broker import Tick
 from goldbot.research import feature_snapshots as fs
 from goldbot.research import self_retrain as sr
 from tests.test_exploration_engine import CLOSE, TICKS, _actions, _arm, _at, _engine, _sent
@@ -748,12 +749,42 @@ def test_every_scored_candidates_engine_vector_is_kept_once_and_joins_from_its_s
     assert json.loads(row["features"]) == json.loads(json.dumps(want.features, sort_keys=True))
 
 
+@pytest.mark.parametrize("tf", ["1m", "5m"])
+def test_a_sub_15m_candidates_vector_reads_the_minutes_its_arm_decided_on_not_only_the_built_bars(tmp_path, tf):
+    """Feature parity 2026-12-07 (G7 red-team F7; docs/data/feature-parity-2026-12-07.md): a 1m/5m arm decides on the
+    built bars plus the minutes not built yet (its ticks, the fetched broker bars: `exploration._minutes`), but the
+    scorer read `eng.bars_1m` alone, so the decision bar's last minute was missing from every 1m/5m vector (brain,
+    12-01..12-04: 0 of 20 reconstructed vectors equal; dropping that minute from the nightly read reproduced the
+    engine's vector exactly). The scored vector must be the nightly snapshot's on the minutes complete at the
+    decision, the arm's own."""
+    eng, pb = _engine(tmp_path, [_arm("s", tf=tf, style="scalp", hold_bars=5)])
+    tick = _at(eng, pb, CLOSE)
+    _scoring(eng)
+    _store(tmp_path, "s", _model(0.5, coef=tuple(0.05 * ((i % 7) - 3) for i in range(len(sr.INPUTS)))))
+    minute = CLOSE + pd.Timedelta(minutes=5)              # a 1m and a 5m close; the 5 minutes since CLOSE are unbuilt
+    part = TICKS[(TICKS["ts_utc"] >= CLOSE) & (TICKS["ts_utc"] < minute + pd.Timedelta(seconds=1))]
+    eng.ticks = [Tick(ts_utc=ts, bid=float(b), ask=float(a)) for ts, b, a in zip(part["ts_utc"], part["bid"], part["ask"])]
+    exploration.on_pass(eng, Tick(ts_utc=minute + pd.Timedelta(seconds=2), bid=tick.bid, ask=tick.ask))
+    _drain(eng)
+    [obs] = _obs(tmp_path)
+    assert pd.Timestamp(int(obs["decision_ns"]), tz="UTC") == minute
+    [row] = _scores(tmp_path)
+    want = fs.decision_features(ticks_to_1m(TICKS[TICKS["ts_utc"] < minute]), tf, minute)
+    stale = fs.decision_features(eng.bars_1m, tf, minute)
+    assert want is not None and stale is not None and fs.vector_sha256(want) != fs.vector_sha256(stale)
+    assert row["vector_sha256"] == fs.vector_sha256(want)
+    assert eng.bars_1m["ts_utc"].max() < CLOSE                     # the engine's bars were never written
+
+
 def test_the_engine_calls_the_scorer_only_from_candidate_after_the_record_and_gates_only_before_the_riskgate():
     ex = ast.parse((ROOT / "goldbot" / "engine" / "exploration.py").read_text())
     calls = [(fn.name, n.func.attr, n.lineno) for fn in ast.walk(ex) if isinstance(fn, ast.FunctionDef)
              for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
              and isinstance(n.func.value, ast.Name) and n.func.value.id == "shadow_scoring"]
-    assert sorted((f, a) for f, a, _ in calls) == [("_enter", "gate_waits"), ("_send", "cap_refused"),
+    # `_minutes` hands the scorer the minutes its 1m/5m arms read beyond bars_1m (`note_minutes`: kept, never scored
+    # there; feature parity 2026-12-07)
+    assert sorted((f, a) for f, a, _ in calls) == [("_enter", "gate_waits"), ("_minutes", "note_minutes"),
+                                                   ("_send", "cap_refused"),
                                                    ("_send", "gate"), ("candidate", "submit"), ("on_pass", "mark_pass"),
                                                    ("on_pass", "mark_pass"), ("on_pass_slow", "mark_pass"),
                                                    ("on_pass_slow", "mark_pass"), ("refuse", "cap_refused")]
@@ -1303,3 +1334,49 @@ def test_the_count_only_set_is_read_once_at_start_fails_safe_and_is_per_broker(t
     # the engine service sets it from the accounts it loaded at start (no second read of the file)
     service = (ROOT / "goldbot" / "ops" / "services" / "engine.py").read_text()
     assert "count_only_arms=shadow_scoring.count_only_for(configured.values(), acc.broker)" in service
+
+
+def test_every_sub_15m_timeframe_is_excluded_from_the_gate():
+    """Quant F6 (ADR 0120): the 1m/5m vectors read the decision bar's tail (`note_minutes`), which a sub-15m key can
+    miss; no gate may then decide on them, so every exploration.SUB_15M timeframe is gate-excluded."""
+    assert set(exploration.SUB_15M) <= set(shadow_scoring.GATE_EXCLUDED_TFS)
+
+
+def _tail_ex() -> Any:
+    return SimpleNamespace(minute_tails={}, shadow_scorer=None, db=None, broker="icm")
+
+
+def test_a_sub_15m_candidate_without_its_tail_is_counted_tail_missing(monkeypatch):
+    """Quant F6: a 1m/5m vector built without the decision bar's tail misses its last minute; the count shows it."""
+    ex = _tail_ex()
+    seen: list[Any] = []
+
+    def queue(job: Any, minutes: Any, tail: Any) -> bool:
+        seen.append(tail)
+        return True
+    sc = SimpleNamespace(counts={"tail_missing": 0}, submit=queue)
+    monkeypatch.setattr(shadow_scoring, "scorer", lambda eng, ex: sc)
+    eng: Any = SimpleNamespace(cfg=SimpleNamespace(shadow_score=True), bars_1m=pd.DataFrame())
+    at = pd.Timestamp("2026-12-01 10:05", tz="UTC")
+    pend: Any = SimpleNamespace(side=1)
+    arm: Any = SimpleNamespace(instrument="XAUUSD", tf="5m", arm_id="a")
+    shadow_scoring.submit(eng, ex, arm, pend, "c1", at)
+    assert sc.counts["tail_missing"] == 1 and seen == [None]
+    ex.minute_tails[at] = pd.DataFrame({"ts_utc": [at]})
+    shadow_scoring.submit(eng, ex, arm, pend, "c2", at)
+    slow: Any = SimpleNamespace(instrument="XAUUSD", tf="15m", arm_id="b")
+    shadow_scoring.submit(eng, ex, slow, pend, "c3", pd.Timestamp("2026-12-01 11:00", tz="UTC"))
+    assert sc.counts["tail_missing"] == 1                   # a kept tail, and a 15m key (never has one), not counted
+
+
+def test_note_minutes_keeps_nothing_unless_shadow_scoring_is_on():
+    """Trading-safety TS5: the tails are only for the scorer; an engine with shadow_score off keeps none."""
+    at = pd.Timestamp("2026-12-01 10:05", tz="UTC")
+    frame = pd.DataFrame({"ts_utc": [at - pd.Timedelta(minutes=1)], "visible_at": [at]})
+    ex = _tail_ex()
+    off: Any = SimpleNamespace(cfg=SimpleNamespace(shadow_score=False))
+    on: Any = SimpleNamespace(cfg=SimpleNamespace(shadow_score=True))
+    shadow_scoring.note_minutes(off, ex, at, [frame])
+    assert ex.minute_tails == {}
+    shadow_scoring.note_minutes(on, ex, at, [frame])
+    assert list(ex.minute_tails) == [at]

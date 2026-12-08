@@ -354,9 +354,11 @@ def job_inputs(ctx: Any, db: Database, slot: pd.Timestamp) -> dict[str, Any]:
     if holdout != (G.HOLDOUT_START, G.HOLDOUT_END):
         raise G.HoldoutSealed(f"g3 read: settings holdout {holdout} is not the sealed "
                               f"{G.HOLDOUT_START.date()}..{G.HOLDOUT_END.date()}: refused")
+    # quant C2 (prereg-amendment-2026-12-07-rbr15-control-erratum.md): the job's own count-only pairs, per broker
+    count_only = sr.count_only_arms(ctx.accounts)
     return {"brokers": sorted(seen | {str(a.broker) for a in ctx.accounts}), "held": held, "controls": controls,
             "rules": rules, "capped": capped, "nominal_ok": nominal_ok, "rank3": rank3, "holdout": holdout,
-            "audit": audit_state}
+            "audit": audit_state, "count_only": count_only}
 
 
 def _read_kwargs(inp: Mapping[str, Any]) -> dict[str, Any]:
@@ -493,7 +495,8 @@ def route_b_counts(db: Database, inp: Mapping[str, Any], *, cutoff: pd.Timestamp
         refuse_sealed(db, broker)
         rows, counts = sr.load_rows(db, broker=broker, cutoff=cutoff, spec=_count_spec(), **_read_kwargs(inp))
         arms = sr.read_arms(rows, named_controls=inp["controls"], rules=inp["rules"], cutoff=cutoff,
-                            spec=_count_spec()) if len(rows) else {}
+                            spec=_count_spec(), count_only=inp["count_only"].get(broker, frozenset())) \
+            if len(rows) else {}
         strat = rows[~rows["is_control"].astype(bool)].copy() if len(rows) else rows
         if len(strat):
             strat["arm_id"] = strat["arm_id"].astype(str).map(lambda a: sr.HISTORY_OF.get(a, a))
@@ -624,7 +627,8 @@ def route_b(db: Database, ctx: Any, *, cutoff: pd.Timestamp = READ_CUTOFF) -> di
         pre = pre_run_active(db, broker, run_id=str(run_id), run_ns=int(run_ns))
         rows, counts = sr.load_rows(db, broker=broker, cutoff=cutoff, **_read_kwargs(inp))
         arms = sr.read_arms(rows, named_controls=inp["controls"], rules=inp["rules"], cutoff=cutoff, active=pre,
-                            passes=sr.previous_passes(db, broker, cutoff))
+                            passes=sr.previous_passes(db, broker, cutoff),
+                            count_only=inp["count_only"].get(broker, frozenset()))
         reads.append({"broker": broker, "counts": counts, "arms": arms, "active": pre})
     decisions = sr.decide(reads, serve=True)
     res["reproduced"] = [a for a in res["active"] if (decisions.get((a["broker"], a["arm"])) or {}).get("status")
