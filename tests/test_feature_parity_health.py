@@ -130,3 +130,24 @@ def test_an_unreadable_aux_db_warns_and_never_raises(tmp_path):
 
 def test_the_served_statuses_are_the_scorers():
     assert fp.SERVED == shadow_scoring.SERVED_STATUSES
+
+
+def test_the_row_reports_the_newest_days_share_beside_the_window_so_a_fix_shows_before_the_window_clears(tmp_path):
+    """ENG-FEATURE-PARITY passes on a trading day (docs/data/feature-parity-rc3.md): the 7-day share still counts
+    the days before a fix and keeps the status, while the newest day with joined candidates shows the day's own share."""
+    _model(tmp_path)
+    for i in range(3):
+        _candidate(tmp_path, f"old{i}", _snap(d1_slope_ema20=-0.6), _snap(), at=NOW - pd.Timedelta(days=3, hours=i))
+    for i in range(5):
+        _candidate(tmp_path, f"new{i}", _snap(), _snap(), at=NOW - pd.Timedelta(days=1, hours=i))
+    [row] = _check(tmp_path)
+    assert row.status == "warn" and "5 of 8" in row.reason
+    assert "newest day 2026-12-06: 5 of 5 (100.0%)" in row.reason
+
+
+def test_one_day_of_joins_needs_no_separate_day_figure(tmp_path):
+    _model(tmp_path)
+    for i in range(3):
+        _candidate(tmp_path, f"c{i}", _snap(), _snap())
+    [row] = _check(tmp_path)
+    assert row.status == "ok" and "newest day" not in row.reason
