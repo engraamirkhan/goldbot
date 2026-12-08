@@ -16,8 +16,10 @@ Design rules:
   then. Its time is the later of its nominal close (`visible_at`) and its write time (`available_utc`, stamped by the
   engine's minute writer and the broker-M1 reconcile since 2026-11-13). Feeds are resolved per decision
   (`data.account_bars.minute_versions` / `as_of_minutes`): a minute revised after the decision is read from the next
-  feed that had it then, or not at all. A quarantined minute is read by no snapshot (a removal, never a value from the
-  future). Only the minutes the engine itself can hold are read (`engine_read`, feature parity 2026-12-07,
+  feed that had it then, or not at all. A quarantined version is read by no snapshot (a removal, never a value from the
+  future), and no other feed's copy of its minute either; an honest correction written to the same feed after the
+  quarantine is read from its write time, as the engine holds it (`minute_versions(quarantine="version")`, RC3 of
+  feature parity, docs/data/feature-parity-rc3.md). Only the minutes the engine itself can hold are read (`engine_read`, feature parity 2026-12-07,
   docs/data/feature-parity-2026-12-07.md): the release minutes before the account's live cut-over (its first live
   minute, as the engine's warm start), its live minutes (own key, and the broker's legacy key with no bound, as the
   engine reads them), and a broker-feed copy only of a minute the live feed holds (a live minute revised after the
@@ -100,8 +102,10 @@ QUIET_FROM, QUIET_TO = pd.Timedelta(minutes=45), pd.Timedelta(hours=4, minutes=5
 Row = tuple[str, str, "Snapshot | None", int, int, "str | None"]
 # ADR 0120 (quant condition (a)): the minute read rule a row was built with, stored on every new row
 # (`exploration_feature_snapshots.read_rule`, aux migration 54); NULL on rows written before it. Bump the suffix when
-# `engine_read` changes what a snapshot reads
-READ_RULE = "engine_read-1"
+# `engine_read` changes what a snapshot reads. -2 (RC3, docs/data/feature-parity-rc3.md): the quarantine is
+# version-precise (an honest correction of a quarantined minute is read); -1 rows differ only on icm accounts' context
+# columns (about 1e-3 relative) while the 2026-10-26 span is inside their 90,000-minute window
+READ_RULE = "engine_read-2"
 
 
 class Snapshot(FrozenRecord):
@@ -377,7 +381,7 @@ def snapshot_pending(db: Database, store: Any, *, broker_of: Mapping[str, str], 
         # feature parity 2026-12-07): the vector is the engine's, not the arm read's writer proof (ADR 0091 Q4)
         minutes = minute_versions(store, account_id=account, broker=broker_of[account],
                                   symbol=symbol_of.get(account, GOLD), start=first - pd.Timedelta(days=READ_DAYS),
-                                  end=last, as_of=as_of, legacy_before=None)
+                                  end=last, as_of=as_of, legacy_before=None, quarantine="version")
         if minutes.empty:
             out["no_bars"].append(account)
             _defer(db, account, "no_bars", as_of)

@@ -87,7 +87,7 @@ def test_the_read_rule_column_is_added_additively_and_marks_every_new_row_with_t
                         as_of=START + pd.Timedelta(days=DAYS))
     with db.connection() as conn:
         got = dict(conn.execute("SELECT candidate_id, read_rule FROM exploration_feature_snapshots").fetchall())
-    assert got == {"old": None, "new": fs.READ_RULE} and fs.READ_RULE == "engine_read-1"
+    assert got == {"old": None, "new": fs.READ_RULE} and fs.READ_RULE == "engine_read-2"
     assert list(fs.read_snapshots(db, read_rule=fs.READ_RULE).index) == ["new"]
     assert fs.read_snapshots(db, read_rule="engine_read-0").empty
 
