@@ -25,6 +25,10 @@ findings:
     severity: high
     due: 2026-12-18
     source: audit 2026-11-20 summary 1-2, finance N1-N3 (A1, A2), performance s.1
+    # Evidence 2026-12-08 (research-director, brain ledger read-only, fills opened in 14 d): the book is net negative;
+    # S1A, Z2P, Z3D and F1A go replay_only (branch fix/bleeding-arms-1208); the seven still sending (Z1P, Z5P, Z9D,
+    # Z10D, S1B, GD1P, GD1D) read +0.12 R on n 173 (in-sample: chosen on the same window, not an edge claim). Next: the
+    # 20 d read needs n 300 from the remaining senders (about 12 fills a day): earliest honest read about 2026-12-31.
     check: {fn: mean_net_r, params: {min_mean_r: 0.0, min_n: 300, days: 20, kinds: [exploration, control]}}
 
   - id: A4-CONTROLS
@@ -79,6 +83,11 @@ findings:
     # reaches the cohort's own per-arm cap or > 3 fills a UTC day from 12-01; also void (research-director moves
     # RBR15 to replay_only) if the sr-v4 harm watch still cannot score on 2026-12-08 (RBR15-WAIVER-HARM-WATCH).
     # Detective only: a void waiver fails this finding; the replay_only switch is manual. Never renewed without a new reason.
+    # research-director ruling 2026-12-08 (branch fix/bleeding-arms-1208): S1A (icm-probe -0.36 R n 31, day CI90
+    # -0.63..-0.11: the one arm failing this check), Z2P (-0.19 R n 62, CI wholly < 0), Z3D (-0.07 R n 176, the
+    # largest loss; twin -0.32 R CI wholly < 0) and F1A (own r2 -0.65 R n 52) go replay_only on every account; with
+    # #617 (RBR15 replay_only, vantage cohort ended) no remaining sender fails. Closes when the brain's findings_check
+    # reads pass after the deploy (active_days 2), not before.
     check:
       fn: bleeding_arms
       params:
