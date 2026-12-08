@@ -340,7 +340,8 @@ def test_in_force_judges_the_newest_version_of_each_basis_not_the_pinned_default
 
 def test_in_force_a_window_inside_the_newest_tables_is_skipped_until_a_later_one_exists(tmp_path):
     """A 2026-12-08 slot's window (11-24 .. 12-07) overlaps both newest tables (measured to 11-27T22:00): both halves
-    say so (health: can't check) until the 2026-12-12 slot, whose window (11-30 .. 12-11) is later."""
+    say so (health: ok, naming the first later window; 2026-12-08) until the 2026-12-12 slot, whose window
+    (11-30 .. 12-11) is later."""
     state = tmp_path / "state"
     state.mkdir()
     _seed(state, pd.Timestamp("2026-12-01 09:00", tz="UTC"))
@@ -437,3 +438,43 @@ def test_cost_refresh_check_is_a_daily_job_after_nightly_costs_on_the_run_job_al
     assert sch.at > "00:00" and sch.at < "01:00" and sch.max_late_hours < 1     # never into the discovery window
     assert "cost_refresh_check" in run_job.ALLOWED and "cost_refresh_check" not in run_job.NO_FORCE
     assert np.isclose(CR.REFRESH_SESSION_DAYS, 10)
+
+
+# ---------------------------------------------------------------- a table younger than the window (2026-12-08)
+def test_in_force_a_table_younger_than_the_window_names_its_first_later_window():
+    """A table measured to 2026-11-27T22:00 is first judgeable over 11-30 .. 12-11 (the 2026-12-12 slot); one measured
+    to 2026-11-06T21:57 (cor-2026-11-15.5) over 11-09 .. 11-20, since the window must start at or after its end."""
+    assert CR.first_later_window(pd.Timestamp("2026-11-27 22:00", tz="UTC")) == ("2026-11-30", "2026-12-11")
+    assert CR.first_later_window(pd.Timestamp("2026-11-06 21:57", tz="UTC")) == ("2026-11-09", "2026-11-20")
+    lo = C._day_bounds("2026-11-09", "2026-11-20")[0]
+    assert lo >= pd.Timestamp("2026-11-06 21:57", tz="UTC")
+
+
+def test_in_force_an_overlapping_window_records_when_the_table_is_first_judged(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    _seed(state, pd.Timestamp("2026-12-01 09:00", tz="UTC"))
+    out = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"),
+                 pd.Timestamp("2026-12-08 00:05", tz="UTC"), bars_path=None, stale_quote_s=20.0)
+    for key in ("v1", "v3"):
+        assert out[key]["skipped"] == CR.LATER_WINDOW
+        assert out[key]["first_later_window"] == {"from_day": "2026-11-30", "to_day": "2026-12-11"}, out[key]
+
+
+def test_health_a_table_younger_than_the_window_is_not_a_cant_check(tmp_path):
+    """Health 2026-12-08: the newest tables (measured to 11-27) overlap every window before the 12-12 slot. That is
+    not a failure to check (ADR 0084 point 6 judges a LATER window; costs:of_record ages the table): the line stays ok,
+    names the first later window, and a real skip beside it still says can't check."""
+    young = {"version": "cor-2026-12-02.1", "window": {"from_day": "2026-11-24", "to_day": "2026-12-07"},
+             "skipped": CR.LATER_WINDOW, "first_later_window": {"from_day": "2026-11-30", "to_day": "2026-12-11"}}
+    _record(tmp_path, _result(CR.v3_check(_v3_table(), _icm()), young))
+    c = _check(tmp_path)
+    assert c.status == "ok", c.reason
+    assert "v1 cor-2026-12-02.1: younger than the window, first judged over 2026-11-30..2026-12-11" in c.reason
+    res = _result({"version": "cor-test.1", "skipped": "research 1m bars end 2026-12-01 23:59 UTC"}, young)
+    other = tmp_path / "other"
+    other.mkdir()
+    _record(other, res)
+    c = _check(other)
+    assert c.status == "warn" and "can't check v3 cor-test.1: research 1m bars end" in c.reason, c.reason
+    assert "v1 cor-2026-12-02.1" not in c.reason.split("can't check", 1)[1], c.reason
