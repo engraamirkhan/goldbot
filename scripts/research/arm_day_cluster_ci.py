@@ -50,6 +50,8 @@ import numpy as np
 import pandas as pd
 from scipy import stats as sps
 
+from goldbot.data import holdout_guard
+
 ClusterKey = Literal["utc_date", "ny17_session_day"]
 SEED = 20261209
 DRAWS = 10_000
@@ -60,7 +62,11 @@ COLUMNS = ("account", "arm_id", "family", "opened_utc", "exit_utc", "pnl", "r", 
 
 
 def load(path: Path) -> pd.DataFrame:
-    return pd.read_parquet(path) if path.suffix == ".parquet" else pd.read_csv(path)
+    """The trade export; refused (HoldoutSealed) when any fill opened inside the sealed holdout."""
+    frame = pd.read_parquet(path) if path.suffix == ".parquet" else pd.read_csv(path)
+    if "opened_utc" in frame.columns:
+        holdout_guard.refuse(frame, what=f"arm_day_cluster_ci {path.name}", col="opened_utc")
+    return frame
 
 
 def _bool(s: pd.Series) -> pd.Series:

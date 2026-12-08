@@ -135,3 +135,17 @@ def test_emulate_ruling_1208_differs_from_per_group_mode() -> None:
         rng.integers(0, 5, 5)) for _ in range(M.EMULATE_DRAWS)])
     np.testing.assert_array_equal(draws[("acct-a", "A0")], fresh)
     assert not np.array_equal(draws[("acct-a", "A1")], fresh)
+
+
+def test_an_export_with_a_fill_inside_the_sealed_holdout_is_refused(tmp_path):
+    import pandas as pd
+    import pytest
+
+    from goldbot.data.holdout_guard import HoldoutSealed
+
+    p = tmp_path / "trades.csv"
+    pd.DataFrame({"opened_utc": ["2026-06-01T10:00:00Z"], "pnl": [1.0]}).to_csv(p, index=False)
+    with pytest.raises(HoldoutSealed):
+        M.load(p)
+    pd.DataFrame({"opened_utc": ["2026-11-30T10:00:00Z"], "pnl": [1.0]}).to_csv(p, index=False)
+    assert len(M.load(p)) == 1
