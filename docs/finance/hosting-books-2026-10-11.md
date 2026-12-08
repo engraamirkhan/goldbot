@@ -130,3 +130,13 @@ gated); (3) SRE: stand up up to two E2.1.Micro boxes as quote/data-only bridges 
 features keep flowing to the brain; (4) the order lane stays down until a compliant host exists. Limits, RiskGate and
 the daily loss limit are unchanged in every branch. Cost of C: £0 cash; effect: zero demo trades and zero live
 learning labels from about 2026-12-15 until hosting is restored, which is why the recommendation stays A2 (£20.12 a month).
+
+## 8. Addendum 2026-12-08 (cto, with the sre): the 2026-11-14 baseline change, recorded
+
+Decision in ADR 0121 (`docs/decisions/0121-bridge-burst-baseline.md`), from sysstat history on both hosts. The vantage
+host goes back to BASELINE_1_8 at the Pay As You Go move (weekend, market closed; busiest hour 8.5 % of the OCPU
+against the 12.5 % the 1/8 baseline guarantees). The probe host stays at BASELINE_1_2 with the reason now recorded:
+its demand averages 11-12 % a day and 10 of 46 measured hours ran above 12.5 %, so at 1/8 it would depend on burst
+that the hypervisor withdrew in the 2026-11-12..14 steal outage. Steal today is 1.4-3.8 % on both hosts. Run rate
+after the move: **£26.68 a month** (A2 as recommended was £20.12; A £33.23). No shape changes while the account is on
+the promotion or grace period. `P9-BASELINE-RECORD` closes on this record.
