@@ -947,3 +947,11 @@ findings:
     due: 2026-12-18
     source: research-director ruling 2026-12-07 (stop distance against the quoted spread and the broker stops level)
     check: {fn: manual, params: {}}
+
+  - id: DEPLOY-RULE4-DAILY-BREAK
+    title: Rule 4 no longer false-FAILs gold-only accounts after an evening deploy (decisions gap in the pre-close / daily-break quiet window)
+    owner: sre
+    severity: medium
+    due: 2026-12-12
+    source: 2026-12-08 21:40 UTC box deploy, rule 4 at 21:55 FAILed icm-demo and vantage-demo and advised a brain rollback though the brain was already running; 2026-12-07 (no deploy) shows no decision parts 21:00-23:30 UTC on both
+    check: {fn: manual, params: {done_on: 2026-12-08, evidence: "commit fix: rule 4 waits through the pre-close / daily-break quiet window, branch fix/rule4-daily-break-1209: deploy_check treats a close within 60 min before a close or after a reopen of the account's session table as quiet (PENDING with next expected close and recheck_at), open-market silence still FAILs; deploy-all rechecks at recheck_at or prints the command, and names the box rollback when the brain was already running; tests in test_deploy_check.py and test_goldbot_deploy_all_sh.py"}}

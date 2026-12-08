@@ -713,10 +713,18 @@ and the rest still arrives. It never contains account numbers or emails.
   `install -m 755 goldbot/ops/linux/goldbot-deploy-all.sh ~/bin/goldbot-deploy-all`.
 * **Rule 4 in every deploy log.** About 10 minutes after the brain's record, goldbot-deploy-all runs
   `python -m goldbot.ops.deploy_check --since <deploy start>` on the brain and prints one block per account: bridge,
-  pass, decisions, entry, positions, each ok / wait / fail, and PASS / PENDING / FAIL. PENDING (no 15m decision
-  close since the deploy, or the market closed) is checked once more after the next close. FAIL ends the run with
-  `rule 4: NOT MET` and the rollback command; the operator rolls back (`sudo goldbot-deploy --rollback <previous
-  sha>` on the brain) and checks that trading resumed on that account. Run it by hand any time, on the brain:
+  pass, decisions, entry, positions, each ok / wait / fail, and PASS / PENDING / FAIL. Decisions count only at a
+  15m close where the market is open from an hour before it to an hour after it (settings `deploy_check`): the
+  gold-only engines journal nothing from about an hour before the daily break until after the reopen (2026-12-08: an
+  evening box deploy at 21:40 UTC false-FAILed icm-demo and vantage-demo). A gap there, no close yet, or a closed
+  market is PENDING, with the close decisions are next expected at (after an evening deploy, the first close an hour
+  after the 23:02 UTC winter reopen). The run checks again at that time when it is within 30 min
+  (`GOLDBOT_RULE4_RECHECK_MAX_S`); later, it ends with `rule 4: PENDING until <time> UTC ... Check again then with:
+  ssh ... deploy_check --since <deploy start>`: run that command at that time, nothing is wrong yet. FAIL ends the
+  run with `rule 4: NOT MET` and the rollback command for what the run changed: the brain's (`sudo goldbot-deploy
+  --rollback <previous sha>` on the brain), or, when the brain printed `already running` (a boxes-only deploy), the
+  same command on each MT5 box the run deployed; the brain is then not rolled back. Check that trading resumed on
+  that account. Run it by hand any time, on the brain:
   `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.deploy_check --since $(( $(date +%s) - 900 ))'`.
 * **A deploy's own alerts are held (ADR 0094).** While `state/deploy_window.json` (written by goldbot-deploy on the
   brain, from the switch to 20 min after the record) or `state/deploy_window_manual.json` (opened on the brain with
