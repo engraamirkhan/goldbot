@@ -18,13 +18,20 @@ daily-break quiet window is a wait, with the time decisions are next expected; a
 stays a FAIL". A 15m close is *expected* when the account's session table (the one its engine publishes in
 engine_<account>.json "sessions": the broker's windows, else the static rule on its server_tz, NY+7 DST included) has
 the market open from `deploy_check.reopen_quiet_min` before it to `deploy_check.pre_close_quiet_min` after it
-(settings.yaml). No part since the deploy although an expected close passed (plus CLOSE_GRACE_S) is a FAIL; otherwise
-a wait naming the next expected close, and the block ends with when and how to check again (`recheck_at`, read by
+(settings.yaml; on the week-close day the market counts as closed from the table's friday_cut, when entries stop). No
+part since the deploy although `deploy_check.missed_closes` expected closes passed (each plus CLOSE_GRACE_S) is a FAIL;
+otherwise a wait naming the close it is judged at, and the block ends with when and how to check again (`recheck_at`, read by
 goldbot-deploy-all). A table that cannot be read is the static rule; one that cannot be evaluated makes every close
 expected (fail closed).
 
+Known limit: the engine journals only when it has something to record, so a healthy engine can miss open-market
+closes too (vantage-demo wrote no part for ~20 closes on 2026-12-02 01:45-07:00); a deploy inside such a run is
+FAILed. Only an engine per-close marker removes this (finding DECISIONS-FRESHNESS).
+
 CLI (as the service user on the brain, in /opt/goldbot):
-  python -m goldbot.ops.deploy_check --since <epoch s> [--health report.json] [--state-dir state] [--json]
+  python -m goldbot.ops.deploy_check --since <epoch s> [--health report.json] [--state-dir state] [--json] [--alert]
+`--alert` queues one owner notice (Telegram) for a PENDING or FAIL result: the recheck goldbot-deploy-all schedules on
+the brain (a transient systemd timer) when the check is due too late to wait for.
 """
 from __future__ import annotations
 
@@ -42,6 +49,7 @@ import pandas as pd
 from goldbot.base import FrozenRecord
 from goldbot.config import DeployCheckSettings
 from goldbot.data.calendar import DEFAULT_SESSIONS, SessionTable, session_table_from_cache
+from goldbot.data.timeutil import server_wall
 
 Status = Literal["ok", "wait", "fail"]
 ITEMS = ("bridge", "pass", "decisions", "entry", "positions")
@@ -161,6 +169,10 @@ class _Calendar:
         grid = pd.date_range(pd.Timestamp(self.start, unit="s", tz="UTC"), pd.Timestamp(end, unit="s", tz="UTC"),
                              freq="min")
         self.open = np.asarray(table.is_open(grid), dtype=bool)
+        if not table.always_open:       # entries stop at the week-close day's cut, and so do the decisions (12-04)
+            wall = server_wall(grid, table.server_tz)
+            cut = table.friday_cut.hour * 60 + table.friday_cut.minute
+            self.open &= ~((wall.dayofweek == table.week_close_day) & (wall.hour * 60 + wall.minute >= cut))
         self.closes = np.arange(self.first, end - self.pre + 1, DECISION_PERIOD_S, dtype=np.float64)
 
     def _i(self, ts: float) -> int:
@@ -169,8 +181,15 @@ class _Calendar:
     def expected(self, c: float) -> bool:
         return bool(self.open[self._i(c - self.post):self._i(c + self.pre) + 1].all())
 
-    def next_expected(self) -> float | None:
-        return next((float(c) for c in self.closes if self.expected(float(c))), None)
+    def expected_from(self, after: float, k: int) -> float | None:
+        """The k-th expected close later than `after` (k >= 1); None when not within LOOKAHEAD_S."""
+        seen = 0
+        for c in self.closes:
+            if c > after and self.expected(float(c)):
+                seen += 1
+                if seen == k:
+                    return float(c)
+        return None
 
     def why(self, c: float) -> str:
         """The closure that makes the close `c` quiet, e.g. "the market closes at X and reopens at Y UTC"."""
@@ -200,29 +219,36 @@ def _decisions(data_root: Path | None, engine: dict[str, Any] | None, a: str, si
         return Item(name="decisions", status="ok", detail=f"journalled (newest part {_hhmm(newest)})")
     closed = engine is not None and engine.get("market_closed") is True
     first_close = math.ceil(since / DECISION_PERIOD_S) * DECISION_PERIOD_S
+    n = quiet.missed_closes
     try:
         cal: _Calendar | None = _Calendar(_session_table(engine), quiet, since, now)
     except Exception:                    # noqa: BLE001 - an unusable table: every close is expected (fail closed)
         cal = None
     passed = [float(c) for c in np.arange(first_close, now - CLOSE_GRACE_S + 1, DECISION_PERIOD_S)]
-    missed = next((c for c in passed if cal is None or cal.expected(c)), None)
-    if missed is not None and not closed:
+    missed = [c for c in passed if cal is None or cal.expected(c)]
+    if len(missed) >= n and not closed:
         return Item(name="decisions", status="fail",
-                    detail=f"none journalled since the deploy ({_hhmm(since)}) although the {_when(missed, now)} close "
-                           "passed")
-    nxt = cal.next_expected() if cal is not None else None
-    until = nxt + CLOSE_GRACE_S if nxt is not None else None
-    then = (f"; decisions next expected at the {_when(nxt, now)} close (re-check after {_when(until, now)} UTC)"
-            if nxt is not None and until is not None else "")
+                    detail=f"none journalled since the deploy ({_hhmm(since)}) although {len(missed)} expected closes "
+                           f"passed (the last at {_when(missed[-1], now)}; FAIL from {n})")
+    last = missed[-1] if missed else first_close - DECISION_PERIOD_S
+    judged = (cal.expected_from(last, n - len(missed)) if cal is not None
+              else last + (n - len(missed)) * DECISION_PERIOD_S)
+    until = judged + CLOSE_GRACE_S if judged is not None else None
+    then = (f"; FAIL if still none after the {_when(judged, now)} close, the {n}th expected close since the deploy "
+            f"(re-check after {_when(until, now)} UTC)" if judged is not None and until is not None else "")
     if closed:
         return Item(name="decisions", status="wait", detail=f"none since the deploy: market closed{then}", until=until)
-    if cal is not None and not cal.expected(first_close):
+    if cal is not None and not missed and not cal.expected(first_close):
         return Item(name="decisions", status="wait", until=until,
-                    detail=f"none since the deploy: quiet window ({cal.why(first_close)}; no decisions are expected "
-                           f"{quiet.pre_close_quiet_min} min before a close to {quiet.reopen_quiet_min} min after the "
+                    detail=f"none since the deploy: quiet window ({cal.why(first_close)}; decisions are not expected "
+                           f"{quiet.pre_close_quiet_min} min before a close to {quiet.reopen_quiet_min} min after a "
                            f"reopen){then}")
-    return Item(name="decisions", status="wait", until=first_close + CLOSE_GRACE_S,
-                detail=f"none yet: first decision close after the deploy is {_hhmm(first_close)}")
+    if not passed:
+        return Item(name="decisions", status="wait", until=until,
+                    detail=f"none yet: first decision close after the deploy is {_hhmm(first_close)}{then}")
+    return Item(name="decisions", status="wait", until=until,
+                detail=f"none yet: {len(missed)} of {n} expected closes since the deploy passed without a part (an "
+                       f"engine journals only when it has something to record){then}")
 
 
 def _entry(checks: dict[str, dict[str, Any]], a: str) -> Item:
@@ -304,12 +330,38 @@ def exit_code(results: list[AccountResult]) -> int:
     return 1 if "FAIL" in verdicts or not results else 3 if "PENDING" in verdicts else 0
 
 
+NOTICE_ROLE = "deploy_check"
+
+
+def alert(state_dir: Path, results: list[AccountResult], since: float, now: float) -> bool:
+    """`--alert` (the recheck goldbot-deploy-all schedules on the brain when it is due too late to wait for): one owner
+    notice for a PENDING or FAIL result, through the existing notice path (`limits_job.queue_notice`:
+    state/agent_runs.jsonl, relayed by the Telegram service). Nothing when every account passes. Returns whether one
+    was queued."""
+    bad = [r for r in results if r.verdict != "PASS"] if results else []
+    if results and not bad:
+        return False
+    from goldbot.ops.limits_job import queue_notice
+    lines = [f"Rule 4 after the deploy at {_hhmm(since)} UTC, checked {_hhmm(now)} UTC:"]
+    for r in bad:
+        worst = [i for i in r.items if i.status != "ok"]
+        lines.append(f"{r.account} {r.verdict}: " + "; ".join(f"{i.name} {i.detail}"[:200] for i in worst))
+    if not results:
+        lines.append("no enabled account")
+    if any(r.verdict == "FAIL" for r in bad) or not results:
+        lines.append("Roll back what the deploy changed (RUNBOOK 'Rule 4 in every deploy log').")
+    else:
+        lines.append(f"Check again: python -m goldbot.ops.deploy_check --since {since:.0f}")
+    return queue_notice(state_dir, "\n".join(lines), role=NOTICE_ROLE)
+
+
 def main(argv: list[str]) -> int:  # pragma: no cover - thin CLI over rule4 (tested)
     ap = argparse.ArgumentParser(prog="python -m goldbot.ops.deploy_check")
     ap.add_argument("--since", type=float, required=True, help="the deploy's start, epoch seconds (brain clock)")
     ap.add_argument("--health", help="a `goldbot run health --out` report; default: run the checks now")
     ap.add_argument("--state-dir", default="state")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--alert", action="store_true", help="queue an owner notice (Telegram) unless every account passes")
     args = ap.parse_args(argv)
     from goldbot.ops.health import HealthContext, run_checks
     ctx = HealthContext.from_runtime(args.state_dir)
@@ -327,6 +379,8 @@ def main(argv: list[str]) -> int:  # pragma: no cover - thin CLI over rule4 (tes
                            "items": [i.model_dump() for i in r.items]} for r in results]))
     else:
         print(render(results, args.since, now))
+    if args.alert:
+        alert(Path(args.state_dir), results, args.since, now)
     return exit_code(results)
 
 

@@ -955,3 +955,11 @@ findings:
     due: 2026-12-12
     source: 2026-12-08 21:40 UTC box deploy, rule 4 at 21:55 FAILed icm-demo and vantage-demo and advised a brain rollback though the brain was already running; 2026-12-07 (no deploy) shows no decision parts 21:00-23:30 UTC on both
     check: {fn: manual, params: {done_on: 2026-12-08, evidence: "commit fix: rule 4 waits through the pre-close / daily-break quiet window, branch fix/rule4-daily-break-1209: deploy_check treats a close within 60 min before a close or after a reopen of the account's session table as quiet (PENDING with next expected close and recheck_at), open-market silence still FAILs; deploy-all rechecks at recheck_at or prints the command, and names the box rollback when the brain was already running; tests in test_deploy_check.py and test_goldbot_deploy_all_sh.py"}}
+
+  - id: DECISIONS-FRESHNESS
+    title: Engine writes a per-decision-close marker even with no rows, plus a health check on its freshness (co-owner data-engineer)
+    owner: sre
+    severity: medium
+    due: 2026-12-18
+    source: SRE review 2026-12-08 of the rule-4 quiet-window fix (vantage-demo silent about 5 h on 2026-12-02 with no alert; rule 4 can only infer liveness from decision rows)
+    check: {fn: manual, params: {}}
