@@ -154,7 +154,7 @@ findings:
     severity: medium
     due: 2026-12-09
     source: cfo hosting books 2026-12-05 s.4 / 2026-12-07 s.7 (a monthly cost increase with no recorded decision; the CTO confirms 1/8 is enough under A2, measured against the order-lane steal rule)
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-08, evidence: "ADR 0121 (cto with sre, hosting books s.8): recorded, split by measurement. sar 2026-12-07/08 and /proc/stat since the 11-14 boot, % of the OCPU: vantage busy 3.9-8.5 % hourly (6.6 % since boot), steal 1.4-2.7 %, so it returns to BASELINE_1_8 at the PAYG move (weekend, market closed, deploy rules, post-change steal and PSI check, revert if over 20 %); probe busy 7.9-17.4 % hourly, 10 of 46 hours over the 12.5 % 1/8 guarantee, steal 1.8-3.8 %, so it stays BASELINE_1_2 (burst-dependent at 1/8, the 2026-11-12..14 steal failure mode). No shape changed while on promotion/grace"}}
 
   - id: P9-GRACE-FALLBACK
     title: Bridge-host reclaim fallback ready (bridge data backed up, broker-side stop+target on every open demo position, no-new-entries cut-off armed)
