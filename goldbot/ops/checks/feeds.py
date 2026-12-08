@@ -266,10 +266,16 @@ def _refresh_job(ctx: HealthContext) -> dict[str, Any]:
 
 def _refresh_half(key: str, half: Any) -> tuple[list[str], str | None, str]:
     """(due cells, can't-check reason, ok summary) of one half (v3, v1 or a consumer's "<basis>@<version>") of the
-    job's result."""
+    job's result. A table younger than the window (skipped LATER_WINDOW, with the first window that judges it) is no
+    failure to check (2026-12-08): point 6 judges a LATER window, and costs:of_record ages the table itself."""
+    from goldbot.ops.cost_refresh import LATER_WINDOW
     if not isinstance(half, dict):
         return [], f"{key} result malformed", ""
     version = half.get("version") or "?"
+    nxt = half.get("first_later_window")
+    if half.get("skipped") == LATER_WINDOW and isinstance(nxt, dict):
+        return [], None, (f"{key} {version}: younger than the window, first judged over "
+                          f"{nxt.get('from_day', '?')}..{nxt.get('to_day', '?')}")
     if half.get("skipped"):
         return [], f"{key} {version}: {half['skipped']}", ""
     due = half.get("due")
@@ -302,8 +308,9 @@ def check_cost_refresh_due(ctx: HealthContext) -> Check:
     """ADR 0084 point 6 (quant MED-2 2026-12-02): "any cell whose realised mean over a later 10-session-day window
     exceeds its charge forces `.N+1`". From job cost_refresh_check's last result (goldbot/ops/cost_refresh.py): WARN
     naming the cells due ("icm/all/all"), or "can't check" when there is no run, the run failed, its slot is more than
-    COST_REFRESH_STALE_DAYS old or a half was skipped (no research bars over the window, no aux.db, a window that is
-    not later than the table's); ok when nothing is due. Never FAIL: no entry depends on it."""
+    COST_REFRESH_STALE_DAYS old or a half was skipped (no research bars over the window, no aux.db, an unreadable
+    table); ok when nothing is due. A table younger than the window (its measurement window overlaps it) is not judged
+    yet and reads ok with its first later window (2026-12-08). Never FAIL: no entry depends on it."""
     name = "costs:refresh_due"
     job = _refresh_job(ctx)
     if job.get("last_ok") is False:

@@ -758,11 +758,17 @@ findings:
     title: The cost of record was last measured 2026-10-30; one pinned version per file blocks a refresh
     owner: data-engineer
     severity: medium
-    due: 2026-12-12
+    due: 2026-12-15
     source: health costs:of_record WARN 2026-12-01; config/cost_of_record.yaml holds one version and several
       pre-registrations and tests pin cor-2026-10-31.2, so a rebuild needs multi-version loading (quant-reviewer
-      signs); closes when a newer version is loaded beside the pinned one and the health line is OK
-    check: {fn: manual, params: {}}
+      signs); closes when a newer version is loaded beside the pinned one and the health line is OK.
+      2026-12-08 data-engineer - multi-version loading and the ArrowInvalid fix are on PR 617 (the brain still runs the
+      2026-12-02 code, hence the 39 d / ArrowInvalid lines); the newest tables cor-2026-12-02.1 and .6 are 11 d old and
+      were not due over 11-30..12-04; a table younger than the refresh window is no longer "can't check". What still
+      WARNs is the defaults charging cor-2026-10-31.2 / .5 (quant F1, kept on purpose), cleared only by
+      COST-DEFAULT-REPIN (research-director, quant signs, 12-14; arm_costs.yaml is in the sprint3000 content hash, ADR
+      0084 point 5), so due moves 12-12 -> 12-15 and the check is measured instead of manual
+    check: {fn: health_ok, params: {names: ["costs:of_record", "costs:refresh_due"]}}
 
   - id: TICK-BUDGET-FAIRNESS
     title: tick_record spends its nightly budget on one account's other instruments before later accounts' gold

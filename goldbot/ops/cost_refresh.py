@@ -39,7 +39,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections.abc import Mapping, Sequence
-from datetime import date
+from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -48,6 +48,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from goldbot.data.timeutil import ROLLOVER_UTC_H
 from goldbot.ops.report_days import day_before, day_bounds
 from goldbot.research import cost_of_record as COR
 
@@ -83,6 +84,25 @@ def _session_back(d: date, k: int) -> date:
     """The session day `k` session days before `d` (`d` itself rolled back to a session day first)."""
     out = np.busday_offset(np.datetime64(d), -k, roll="backward", holidays=_holidays(d))
     return date.fromisoformat(str(out))
+
+
+def first_later_window(after: pd.Timestamp) -> tuple[str, str]:
+    """(first day, last day) of the first REFRESH_SESSION_DAYS window a table measured to `after` is judged over: the
+    first session day whose [D-1 22:00, D 22:00) UTC starts at or after `after` (point 6's "later window", quant C5),
+    and the session day REFRESH_SESSION_DAYS - 1 after it. Health names it while the table is younger than the window."""
+    t = pd.Timestamp(after)
+    t = t.tz_localize("UTC") if t.tzinfo is None else t.tz_convert("UTC")
+    d = (t + pd.Timedelta(hours=24 - ROLLOVER_UTC_H) - pd.Timedelta(1)).date() + timedelta(days=1)
+    a = np.busday_offset(np.datetime64(d), 0, roll="forward", holidays=_holidays(d))
+    first = date.fromisoformat(str(a))
+    z = np.busday_offset(np.datetime64(first), REFRESH_SESSION_DAYS - 1, roll="forward", holidays=_holidays(first))
+    return first.isoformat(), str(z)
+
+
+def _too_young(version: str, first: str, z: str, after: pd.Timestamp) -> dict[str, Any]:
+    """The `skipped` half of a table younger than the window (LATER_WINDOW), with the first window that judges it."""
+    return {"version": version, "window": _span(first, z), "skipped": LATER_WINDOW,
+            "first_later_window": _span(*first_later_window(after))}
 
 
 def window_ending(last: date) -> tuple[str, str, pd.Timestamp, pd.Timestamp]:
@@ -170,7 +190,7 @@ def _v3(conn: sqlite3.Connection, table: Mapping[str, Any], hosts: Mapping[str, 
     last = date.fromisoformat(window(slot)[1])
     wins = [window_ending(_session_back(last, k)) for k in range(MAX_SHIFT_SESSION_DAYS + 1)]
     if wins[0][2] < after:
-        return {"version": version, "window": _span(*wins[0][:2]), "skipped": LATER_WINDOW}
+        return _too_young(version, *wins[0][:2], after)
     if not bars_path:
         return {"version": version, "skipped": "no research 1m bars configured (costs.refresh_bars_path or "
                                                "research.discovery.bars_path)"}
@@ -223,7 +243,7 @@ def _v1(conn: sqlite3.Connection, costs: Any, hosts: Mapping[str, str], store: A
     version = str(costs.of_record.version)
     first, z, lo, hi = window(slot)
     if lo < after:
-        return {"version": version, "window": _span(first, z), "skipped": LATER_WINDOW}
+        return _too_young(version, first, z, after)
     if version not in V1_STOP_LEG_VERSIONS:
         if stale_quote_s is None:
             from goldbot.config import load_settings
@@ -337,4 +357,4 @@ def run(accounts: Sequence[Any], state_dir: Path, store: Any, slot: pd.Timestamp
     return out
 
 
-__all__ = ["JOB", "REFRESH_SESSION_DAYS", "in_force", "judged", "run", "table_stale_quote_s", "v1_check", "v1_costs", "v3_check", "window", "window_ending"]
+__all__ = ["JOB", "LATER_WINDOW", "REFRESH_SESSION_DAYS", "first_later_window", "in_force", "judged", "run", "table_stale_quote_s", "v1_check", "v1_costs", "v3_check", "window", "window_ending"]
