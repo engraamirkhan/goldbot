@@ -88,8 +88,9 @@ def test_every_cohort_arm_trades_the_minimum_lot_and_one_trade_never_loses_more_
 
 def test_the_cohort_arms_keep_their_retirement_and_send_through_the_broker_mode() -> None:
     rows = _spec_rows()
-    # RBR15 is replay_only since the research-director ruling of 2026-12-07 (RBR15-WAIVER-HARM-WATCH: STOP)
-    stopped = {"RBR15"}
+    # RBR15 is replay_only since the research-director ruling of 2026-12-07 (RBR15-WAIVER-HARM-WATCH: STOP); S1A, Z2P,
+    # Z3D and F1A since the ruling of 2026-12-08 (PERF-BLEEDING-ARMS)
+    stopped = {"RBR15", "S1A", "Z2P", "Z3D", "F1A"}
     for arm_id in PRENAMED:
         mode = "replay_only" if arm_id in stopped else "broker"
         assert rows[arm_id].retired and rows[arm_id].control_mode == mode, arm_id
