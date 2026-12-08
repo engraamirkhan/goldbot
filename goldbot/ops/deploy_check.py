@@ -12,6 +12,17 @@ Each item is ok, wait or fail. `wait` is not a fault yet: no 15m decision close 
 engine journals on its decision closes), or the market is closed. An account is PASS when every item is ok, PENDING
 when the worst is wait, FAIL otherwise. Exit 0 all PASS, 3 some PENDING (re-check after the next close), 1 any FAIL.
 
+Decisions are evidence only at a close where the engine has something to journal. The rule (2026-12-08, a 21:40 UTC
+box deploy false-FAILed the gold-only accounts at 21:55): "a decisions gap that falls in the account's pre-close /
+daily-break quiet window is a wait, with the time decisions are next expected; a silent engine at an open-market close
+stays a FAIL". A 15m close is *expected* when the account's session table (the one its engine publishes in
+engine_<account>.json "sessions": the broker's windows, else the static rule on its server_tz, NY+7 DST included) has
+the market open from `deploy_check.reopen_quiet_min` before it to `deploy_check.pre_close_quiet_min` after it
+(settings.yaml). No part since the deploy although an expected close passed (plus CLOSE_GRACE_S) is a FAIL; otherwise
+a wait naming the next expected close, and the block ends with when and how to check again (`recheck_at`, read by
+goldbot-deploy-all). A table that cannot be read is the static rule; one that cannot be evaluated makes every close
+expected (fail closed).
+
 CLI (as the service user on the brain, in /opt/goldbot):
   python -m goldbot.ops.deploy_check --since <epoch s> [--health report.json] [--state-dir state] [--json]
 """
@@ -25,13 +36,19 @@ import time
 from pathlib import Path
 from typing import Any, Literal
 
+import numpy as np
+import pandas as pd
+
 from goldbot.base import FrozenRecord
+from goldbot.config import DeployCheckSettings
+from goldbot.data.calendar import DEFAULT_SESSIONS, SessionTable, session_table_from_cache
 
 Status = Literal["ok", "wait", "fail"]
 ITEMS = ("bridge", "pass", "decisions", "entry", "positions")
 LOOP_FRESH_S = 120.0            # LoopWatch beats every 15 s; health's engine_loop FAILs later, this is a 10-min check
 DECISION_PERIOD_S = 900         # the engine's decision_tf (15m): decisions are journalled at its closes
 CLOSE_GRACE_S = 120             # a close's decisions are flushed within this long of it
+LOOKAHEAD_S = 4 * 86_400        # the next expected close is searched this far ahead (a weekend plus a holiday)
 RANK = {"ok": 0, "wait": 1, "fail": 2}
 
 
@@ -39,6 +56,7 @@ class Item(FrozenRecord):
     name: str
     status: Status
     detail: str
+    until: float | None = None      # a wait: when (epoch s) it can be judged again; None when not known
 
 
 class AccountResult(FrozenRecord):
@@ -49,6 +67,14 @@ class AccountResult(FrozenRecord):
     def verdict(self) -> str:
         worst = max((RANK[i.status] for i in self.items), default=2)
         return ("PASS", "PENDING", "FAIL")[worst]
+
+    @property
+    def recheck_at(self) -> float | None:
+        """PENDING: when every waiting item can be judged (the latest `until`); None when PASS / FAIL or not known."""
+        waits = [i.until for i in self.items if i.status == "wait"]
+        if self.verdict != "PENDING" or not waits or any(u is None for u in waits):
+            return None
+        return max(u for u in waits if u is not None)
 
 
 def _read_json(p: Path) -> dict[str, Any] | None:
@@ -61,6 +87,12 @@ def _read_json(p: Path) -> dict[str, Any] | None:
 
 def _hhmm(ts: float) -> str:
     return time.strftime("%H:%M:%S", time.gmtime(ts))
+
+
+def _when(ts: float, now: float) -> str:
+    """HH:MM:SS, with the weekday when `ts` is on another UTC day than `now`."""
+    same = time.gmtime(ts)[:3] == time.gmtime(now)[:3]
+    return _hhmm(ts) if same else time.strftime("%a %H:%M:%S", time.gmtime(ts))
 
 
 def _bridge(checks: dict[str, dict[str, Any]], a: str) -> Item:
@@ -106,20 +138,91 @@ def _newest_part(root: Path) -> float | None:
     return newest
 
 
-def _decisions(data_root: Path | None, engine: dict[str, Any] | None, a: str, since: float, now: float) -> Item:
+def _session_table(engine: dict[str, Any] | None) -> SessionTable:
+    """The session table the engine publishes; the static rule on its server zone when unreadable, else the default."""
+    d = engine.get("sessions") if engine is not None else None
+    if not isinstance(d, dict):
+        return DEFAULT_SESSIONS
+    t = session_table_from_cache(d)
+    if t is not None:
+        return t
+    tz = d.get("server_tz")
+    return DEFAULT_SESSIONS.model_copy(update={"server_tz": tz}) if isinstance(tz, str) and tz else DEFAULT_SESSIONS
+
+
+class _Calendar:
+    """Which 15m closes from the deploy on are expected (module docstring), on one minute grid over the table."""
+
+    def __init__(self, table: SessionTable, quiet: DeployCheckSettings, since: float, now: float) -> None:
+        self.pre, self.post = quiet.pre_close_quiet_min * 60, quiet.reopen_quiet_min * 60
+        self.first = math.ceil(since / DECISION_PERIOD_S) * DECISION_PERIOD_S
+        self.start = self.first - self.post - 60
+        end = max(now, self.first) + LOOKAHEAD_S + self.pre
+        grid = pd.date_range(pd.Timestamp(self.start, unit="s", tz="UTC"), pd.Timestamp(end, unit="s", tz="UTC"),
+                             freq="min")
+        self.open = np.asarray(table.is_open(grid), dtype=bool)
+        self.closes = np.arange(self.first, end - self.pre + 1, DECISION_PERIOD_S, dtype=np.float64)
+
+    def _i(self, ts: float) -> int:
+        return int((ts - self.start) // 60)
+
+    def expected(self, c: float) -> bool:
+        return bool(self.open[self._i(c - self.post):self._i(c + self.pre) + 1].all())
+
+    def next_expected(self) -> float | None:
+        return next((float(c) for c in self.closes if self.expected(float(c))), None)
+
+    def why(self, c: float) -> str:
+        """The closure that makes the close `c` quiet, e.g. "the market closes at X and reopens at Y UTC"."""
+        o = self.open
+        shut = next((k for k in range(self._i(c - self.post), self._i(c + self.pre) + 1) if not o[k]), None)
+        if shut is None:
+            return "outside the session"
+        back = shut
+        while back > 0 and not o[back - 1]:
+            back -= 1
+        again = next((k for k in range(shut, len(o)) if o[k]), None)
+
+        def t(k: int) -> str:
+            return _hhmm(self.start + k * 60)
+        if again is not None and self.start + again * 60 <= c:
+            return f"the market reopened at {t(again)} UTC"
+        closes = f"closes at {t(back)}" if back > 0 else "is closed"
+        return f"the market {closes} and reopens at {t(again)} UTC" if again is not None else f"the market {closes}"
+
+
+def _decisions(data_root: Path | None, engine: dict[str, Any] | None, a: str, since: float, now: float,
+               quiet: DeployCheckSettings) -> Item:
     if data_root is None:
         return Item(name="decisions", status="fail", detail="data_root unknown (settings did not load)")
     newest = _newest_part(data_root / "decisions" / f"source={a}")
     if newest is not None and newest >= since:
         return Item(name="decisions", status="ok", detail=f"journalled (newest part {_hhmm(newest)})")
-    if engine is not None and engine.get("market_closed") is True:
-        return Item(name="decisions", status="wait", detail="none since the deploy: market closed")
+    closed = engine is not None and engine.get("market_closed") is True
     first_close = math.ceil(since / DECISION_PERIOD_S) * DECISION_PERIOD_S
-    if now < first_close + CLOSE_GRACE_S:
-        return Item(name="decisions", status="wait",
-                    detail=f"none yet: first decision close after the deploy is {_hhmm(first_close)}")
-    return Item(name="decisions", status="fail",
-                detail=f"none journalled since the deploy ({_hhmm(since)}) although the {_hhmm(first_close)} close passed")
+    try:
+        cal: _Calendar | None = _Calendar(_session_table(engine), quiet, since, now)
+    except Exception:                    # noqa: BLE001 - an unusable table: every close is expected (fail closed)
+        cal = None
+    passed = [float(c) for c in np.arange(first_close, now - CLOSE_GRACE_S + 1, DECISION_PERIOD_S)]
+    missed = next((c for c in passed if cal is None or cal.expected(c)), None)
+    if missed is not None and not closed:
+        return Item(name="decisions", status="fail",
+                    detail=f"none journalled since the deploy ({_hhmm(since)}) although the {_when(missed, now)} close "
+                           "passed")
+    nxt = cal.next_expected() if cal is not None else None
+    until = nxt + CLOSE_GRACE_S if nxt is not None else None
+    then = (f"; decisions next expected at the {_when(nxt, now)} close (re-check after {_when(until, now)} UTC)"
+            if nxt is not None and until is not None else "")
+    if closed:
+        return Item(name="decisions", status="wait", detail=f"none since the deploy: market closed{then}", until=until)
+    if cal is not None and not cal.expected(first_close):
+        return Item(name="decisions", status="wait", until=until,
+                    detail=f"none since the deploy: quiet window ({cal.why(first_close)}; no decisions are expected "
+                           f"{quiet.pre_close_quiet_min} min before a close to {quiet.reopen_quiet_min} min after the "
+                           f"reopen){then}")
+    return Item(name="decisions", status="wait", until=first_close + CLOSE_GRACE_S,
+                detail=f"none yet: first decision close after the deploy is {_hhmm(first_close)}")
 
 
 def _entry(checks: dict[str, dict[str, Any]], a: str) -> Item:
@@ -163,14 +266,16 @@ def _positions(checks: dict[str, dict[str, Any]], engine: dict[str, Any] | None,
 
 
 def rule4(checks: list[dict[str, Any]], state_dir: Path, data_root: Path | None, accounts: list[str], since: float,
-          now: float) -> list[AccountResult]:
-    """One result per account, items in ITEMS order. Pure over its inputs (files are only read)."""
+          now: float, quiet: DeployCheckSettings | None = None) -> list[AccountResult]:
+    """One result per account, items in ITEMS order. Pure over its inputs (files are only read). `quiet`: the
+    settings' deploy_check margins (defaults when None)."""
+    q = quiet if quiet is not None else DeployCheckSettings()
     by_name = {str(c.get("name")): c for c in checks if isinstance(c, dict)}
     out = []
     for a in accounts:
         engine = _read_json(state_dir / f"engine_{a}.json")
         out.append(AccountResult(account=a, items=(
-            _bridge(by_name, a), _pass(state_dir, a, since, now), _decisions(data_root, engine, a, since, now),
+            _bridge(by_name, a), _pass(state_dir, a, since, now), _decisions(data_root, engine, a, since, now, q),
             _entry(by_name, a), _positions(by_name, engine, a, since))))
     return out
 
@@ -182,6 +287,15 @@ def render(results: list[AccountResult], since: float, now: float) -> str:
         lines.extend(f"    {i.name:<9} {i.status:<4} {i.detail}" for i in r.items)
     if not results:
         lines.append("  no enabled account")
+    pending = [r for r in results if r.verdict == "PENDING"]
+    if pending:
+        cmd = f"python -m goldbot.ops.deploy_check --since {since:.0f}"
+        ats = [r.recheck_at for r in pending]
+        if all(at is not None for at in ats):
+            at = max(a for a in ats if a is not None)
+            lines.append(f"  re-check after {_when(at, now)} UTC (recheck_at={at:.0f}): {cmd}")
+        else:
+            lines.append(f"  re-check after the next 15m close: {cmd}")
     return "\n".join(lines)
 
 
@@ -204,11 +318,13 @@ def main(argv: list[str]) -> int:  # pragma: no cover - thin CLI over rule4 (tes
     else:
         checks = [c.model_dump() for c in run_checks(ctx).checks]
     data_root = Path(ctx.settings.data_root).expanduser() if ctx.settings is not None else None
+    quiet = ctx.settings.deploy_check if ctx.settings is not None else None
     now = time.time()
-    results = rule4(checks, Path(args.state_dir), data_root, [a.account_id for a in ctx.accounts], args.since, now)
+    results = rule4(checks, Path(args.state_dir), data_root, [a.account_id for a in ctx.accounts], args.since, now,
+                    quiet)
     if args.json:
-        print(json.dumps([{"account": r.account, "verdict": r.verdict, "items": [i.model_dump() for i in r.items]}
-                          for r in results]))
+        print(json.dumps([{"account": r.account, "verdict": r.verdict, "recheck_at": r.recheck_at,
+                           "items": [i.model_dump() for i in r.items]} for r in results]))
     else:
         print(render(results, args.since, now))
     return exit_code(results)

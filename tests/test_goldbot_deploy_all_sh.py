@@ -28,13 +28,14 @@ case "$cmd" in
   *"goldbot-deploy "*)
     echo "$host" >> "$T/deployed"
     if [ -f "$T/hang-$host" ]; then exec sleep 1000; fi
-    if [ -f "$T/already" ]; then echo "already running $SHA"; exit 0; fi
+    if [ -f "$T/already" ] || [ -f "$T/already-$host" ]; then echo "already running $SHA"; exit 0; fi
     echo "deployed: all services stable"; exit "$(cat "$T/rc-$host" 2>/dev/null || echo 0)" ;;
   *"rev-parse --short=8 HEAD"*) cat "$T/head-$host" 2>/dev/null || echo 5ef870bf ;;
   *"tail -1 /opt/goldbot/state/deploys.jsonl"*) cat "$T/record-$host" 2>/dev/null ;;
   *deploy_check*)
     n=$(cat "$T/rule4_calls" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$T/rule4_calls"
     echo "rule 4 at 10:10:00 UTC: icm-probe: $(sed -n "${n}p" "$T/rule4_verdicts" 2>/dev/null || echo PASS)"
+    sed -n "${n}p" "$T/rule4_tails" 2>/dev/null
     exit "$(sed -n "${n}p" "$T/rule4_rcs" 2>/dev/null || echo 0)" ;;
 esac
 """
@@ -190,3 +191,56 @@ def test_a_host_argument_that_is_not_an_alias_is_refused_before_any_ssh(tmp_path
     p = _run(tmp_path, "goldbot-mt5-probe2", host)
     assert p.returncode == 2 and "not an ssh alias" in p.stdout, p.stdout + p.stderr
     assert _lines(tmp_path, "ssh.log") == []
+
+
+def _pending_then(tmp: Path, recheck_at: int, second: str = "PASS", second_rc: str = "0") -> None:
+    (tmp / "rule4_verdicts").write_text(f"PENDING\n{second}\n")
+    (tmp / "rule4_rcs").write_text(f"3\n{second_rc}\n")
+    (tmp / "rule4_tails").write_text(f"  re-check after 00:17:00 UTC (recheck_at={recheck_at}): python -m "
+                                     "goldbot.ops.deploy_check --since 1765000800\n")
+
+
+def test_a_pending_check_is_rechecked_at_the_time_deploy_check_names(tmp_path):
+    """2026-12-08: a quiet-window PENDING names when decisions are next expected; the recheck waits for that time."""
+    _pending_then(tmp_path, int(time.time()) - 5)              # already due: no wait
+    p = _run(tmp_path, GOLDBOT_RULE4_RECHECK_S="300")          # the fixed 7-min wait would time this test out
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert int((tmp_path / "rule4_calls").read_text()) == 2
+    assert "rule 4: PASS on every account" in _summary(tmp_path)
+
+
+def test_a_pending_check_due_after_the_wait_limit_prints_the_command_to_run_then(tmp_path):
+    """An evening deploy is due about 2.5 h later (after the reopen): print when and the exact command, do not hold the
+    run for hours and do not recheck before the market can answer."""
+    _pending_then(tmp_path, int(time.time()) + 9000)
+    p = _run(tmp_path)
+    assert p.returncode == 1, p.stdout + p.stderr
+    assert int((tmp_path / "rule4_calls").read_text()) == 1
+    log = _summary(tmp_path)
+    assert "rule 4: PENDING until 00:17:00 UTC" in log, log
+    assert (f"ssh -F {tmp_path}/.ssh/goldbot.conf goldbot-brain \"sudo -u goldbot -H bash -c 'cd /opt/goldbot && "
+            ".venv/bin/python -m goldbot.ops.deploy_check --since 1765000800'\"") in log, log
+    assert "roll back" not in log
+
+
+def test_a_fail_after_a_deploy_that_left_the_brain_running_names_the_box_rollback(tmp_path):
+    """The 2026-12-08 deploy changed the boxes only (brain "already running"): rolling the brain back is wrong advice."""
+    (tmp_path / "already-goldbot-brain").touch()
+    (tmp_path / "rule4_verdicts").write_text("FAIL\n")
+    (tmp_path / "rule4_rcs").write_text("1\n")
+    p = _run(tmp_path)
+    assert p.returncode == 1
+    log = _summary(tmp_path)
+    assert "rule 4: NOT MET" in log and "roll back the brain" not in log, log
+    assert "the brain was not restarted by this deploy" in log
+    for box in ("goldbot-mt5-probe2", "goldbot-mt5-icm2", "goldbot-mt5-vantage"):
+        assert f"ssh -F {tmp_path}/.ssh/goldbot.conf {box} 'sudo goldbot-deploy --rollback <previous sha>'" in log, log
+
+
+def test_a_fail_after_a_brain_deploy_names_the_brain_rollback(tmp_path):
+    (tmp_path / "rule4_verdicts").write_text("FAIL\n")
+    (tmp_path / "rule4_rcs").write_text("1\n")
+    p = _run(tmp_path)
+    assert p.returncode == 1
+    assert "roll back the brain with ssh goldbot-brain 'sudo goldbot-deploy --rollback <previous sha>'" in _summary(
+        tmp_path)

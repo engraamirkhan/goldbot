@@ -18,8 +18,12 @@
 #    and its checkout, never assumed done.
 #  * a host argument is an ssh alias ([a-z0-9-], never starting with "-": security L3), else nothing runs.
 #  * rule 4 (CTO): RULE4_AFTER_S (600 s) after the brain's record, the per-account check
-#    (python -m goldbot.ops.deploy_check) is printed into the deploy log; PENDING is re-checked once after the next
-#    15m close; FAIL is reported with the rollback command (the operator decides; nothing rolls back by itself here).
+#    (python -m goldbot.ops.deploy_check) is printed into the deploy log. PENDING is re-checked once at the time the
+#    check names (recheck_at: the next close decisions are expected at, after the daily break for an evening deploy;
+#    2026-12-08) when that is within RULE4_RECHECK_MAX_S, else after RULE4_RECHECK_S when it names none; a later one
+#    is reported with the exact command to run then. FAIL is reported with the rollback command for what this run
+#    changed: the brain's, or the boxes' when the brain was "already running" (the operator decides; nothing rolls
+#    back by itself here).
 set -u
 usage() { echo "usage: goldbot-deploy-all <sha> [--now] [--live-fault \"<reason>\"] [hosts...]"; exit 2; }
 [ $# -ge 1 ] || usage
@@ -31,7 +35,8 @@ BRAIN_ENGINES=${GOLDBOT_BRAIN_ENGINES:-4}              # engines on the brain, r
 BRAIN_TIMEOUT_S=$((HOST_TIMEOUT_S + BRAIN_ENGINES * ENGINE_PASS_S))
 SHORT_TIMEOUT_S=${GOLDBOT_SHORT_TIMEOUT_S:-60}
 RULE4_AFTER_S=${GOLDBOT_RULE4_AFTER_S:-600}
-RULE4_RECHECK_S=${GOLDBOT_RULE4_RECHECK_S:-420}
+RULE4_RECHECK_S=${GOLDBOT_RULE4_RECHECK_S:-420}           # PENDING without a named time: one recheck this much later
+RULE4_RECHECK_MAX_S=${GOLDBOT_RULE4_RECHECK_MAX_S:-1800}  # wait at most this for a named time; later: print the command
 BRAIN_SETTLE_S=${GOLDBOT_BRAIN_SETTLE_S:-100}          # the brain watcher's 90 s, before reading what runs
 KILL_GRACE_S=5
 SHA=$(git -C "$REPO" rev-parse --verify "$1^{commit}" 2>/dev/null) || { echo "unknown commit $1 (git fetch first)"; exit 2; }
@@ -155,14 +160,32 @@ else
     check="sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.deploy_check --since $since'"
     rssh 300 "$LOG/rule4.log" goldbot-brain "$check"; r4=$?
     if [ $r4 -eq 3 ]; then
-      sleep "$RULE4_RECHECK_S"
-      rssh 300 "$LOG/rule4.log" goldbot-brain "$check"; r4=$?
+      at=$(sed -n 's/.*(recheck_at=\([0-9][0-9]*\)).*/\1/p' "$LOG/rule4.log" | tail -1)
+      if [ -n "$at" ]; then wait_s=$((at - $(date +%s))); [ "$wait_s" -ge 0 ] || wait_s=0; else wait_s=$RULE4_RECHECK_S; fi
+      if [ "$wait_s" -le "$RULE4_RECHECK_MAX_S" ]; then
+        sleep "$wait_s"
+        rssh 300 "$LOG/rule4.log" goldbot-brain "$check"; r4=$?
+      fi
     fi
     tee -a "$LOG/summary.log" < "$LOG/rule4.log"
     case $r4 in
       0) say "rule 4: PASS on every account" ;;
-      3) say "rule 4: PENDING after the recheck (no decision close yet / market closed): check again by hand"; rc=1 ;;
-      *) say "rule 4: NOT MET (exit $r4). CTO rule 4: roll back the brain with ssh goldbot-brain 'sudo goldbot-deploy --rollback <previous sha>' and verify trading resumes"; rc=1 ;;
+      3) when=$(sed -n 's/.*re-check after \(.*\) UTC (recheck_at=.*/\1/p' "$LOG/rule4.log" | tail -1)
+         say "rule 4: PENDING until ${when:-the next 15m close} UTC (no expected decision close yet: quiet window before or after the daily break, or market closed). Check again then with: ssh -F $C goldbot-brain \"$check\""
+         rc=1 ;;
+      *) if grep -q "already running" "$LOG/goldbot-brain.log" 2>/dev/null; then
+           say "rule 4: NOT MET (exit $r4). CTO rule 4: the brain was not restarted by this deploy (already running), so do not roll it back; roll back the box(es) this run deployed (RUNBOOK 'Going back by hand') and verify trading resumes:"
+           for h in $HOSTS; do
+             case "$h" in goldbot-mt5-*)
+               if grep -q '^deployed' "$LOG/$h.log" 2>/dev/null; then
+                 say "  ssh -F $C $h 'sudo goldbot-deploy --rollback <previous sha>'"
+               fi;;
+             esac
+           done
+         else
+           say "rule 4: NOT MET (exit $r4). CTO rule 4: roll back the brain with ssh goldbot-brain 'sudo goldbot-deploy --rollback <previous sha>' and verify trading resumes"
+         fi
+         rc=1 ;;
     esac
   fi
 fi

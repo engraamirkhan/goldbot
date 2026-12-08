@@ -780,6 +780,12 @@ findings:                            # findings register (goldbot/ops/findings.p
   status_issue: 34                   # the program's status issue: at most one findings comment a day
   remind_days: 7                     # an overdue row is announced again after this many days while it stays overdue
   telegram: true                     # plus one Telegram line a day when a critical or high row is new, regressed or overdue
+deploy_check:                        # rule 4 after a deploy (goldbot/ops/deploy_check.py, ADR 0119); reporting only
+  # 2026-12-07 (no deploy): the gold-only engines journal no decision from ~1 h before the daily break (21:59 UTC on
+  # NY+7 in winter) until after the reopen (none 21:00-23:30 UTC). A 15m close this near a close / reopen of the
+  # account's session table is no evidence: a gap there is PENDING with the next expected close, never PASS
+  pre_close_quiet_min: 60            # minutes before the market closes (daily break, Friday close)
+  reopen_quiet_min: 60               # minutes after it reopens
 model_quality:                       # ADR 0106 model quality (goldbot/research/model_quality.py); the serving rule (>= 5 stable seeds, A/B/D beat C, a run manifest per fitted model) is code, these only tighten
   param_shifts: [0.1, 0.2]           # param_shift: net mean > 0 at -20/-10/+10/+20 % of each declared strategy parameter, grid fixed before reading
   baseline_alpha: 0.05               # beats_baseline: paired after-cost difference vs the unit's C-family model on the same learn-window OOF rows, Holm across the unit's A/B/D reads of a cycle, p_holm <= this
