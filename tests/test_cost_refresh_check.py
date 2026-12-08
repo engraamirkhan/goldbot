@@ -478,3 +478,28 @@ def test_health_a_table_younger_than_the_window_is_not_a_cant_check(tmp_path):
     c = _check(other)
     assert c.status == "warn" and "can't check v3 cor-test.1: research 1m bars end" in c.reason, c.reason
     assert "v1 cor-2026-12-02.1" not in c.reason.split("can't check", 1)[1], c.reason
+
+
+def test_health_a_table_dated_after_the_slot_is_cant_check(tmp_path):
+    """Quant 2-A 2026-12-08: "not yet judged" has an upper bound. A table whose first later window starts after the
+    run's slot (the run window's to_day + 1 day) was measured past the slot: its window_utc is wrong, so the line says
+    can't check instead of ok."""
+    future = {"version": "cor-2026-12-02.1", "window": {"from_day": "2026-11-24", "to_day": "2026-12-07"},
+              "skipped": CR.LATER_WINDOW, "first_later_window": {"from_day": "2027-01-04", "to_day": "2027-01-15"}}
+    res = _result(CR.v3_check(_v3_table(), _icm()), future)
+    res["window"] = {"from_day": "2026-11-24", "to_day": "2026-12-07", "session_days": 10}
+    _record(tmp_path, res)
+    c = _check(tmp_path)
+    assert c.status == "warn", c.reason
+    assert "v1 cor-2026-12-02.1: measured_until after the run slot; table window_utc wrong" in c.reason, c.reason
+
+
+def test_health_every_half_younger_than_the_window_reads_not_yet_judged(tmp_path):
+    """Quant 2-B 2026-12-08: when no half was judged (every table younger than the window) the ok line must not say
+    "no cell due": it starts "not yet judged:"."""
+    later = {"from_day": "2026-11-30", "to_day": "2026-12-11"}
+    young = {"version": "cor-2026-12-02.1", "skipped": CR.LATER_WINDOW, "first_later_window": later}
+    _record(tmp_path, _result({"version": "cor-2026-11-15.6", "skipped": CR.LATER_WINDOW,
+                               "first_later_window": later}, young))
+    c = _check(tmp_path)
+    assert c.status == "ok" and c.reason.startswith("not yet judged:"), c.reason

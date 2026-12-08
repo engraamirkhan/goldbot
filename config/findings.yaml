@@ -28,7 +28,10 @@ findings:
     # Evidence 2026-12-08 (research-director, brain ledger read-only, fills opened in 14 d): the book is net negative;
     # S1A, Z2P, Z3D and F1A go replay_only (branch fix/bleeding-arms-1208); the seven still sending (Z1P, Z5P, Z9D,
     # Z10D, S1B, GD1P, GD1D) read +0.12 R on n 173 (in-sample: chosen on the same window, not an edge claim). Next: the
-    # 20 d read needs n 300 from the remaining senders (about 12 fills a day): earliest honest read about 2026-12-31.
+    # 20 d window holds about 250 fills at the keepers' rate, under min_n 300, so this check reads cant_check until the
+    # senders change or the rule is re-registered. Any change to min_n or days is written before the next read, signed
+    # by quant, and the first read counts only fills opened 20 d or more after the deploy (outside the window the
+    # keepers were chosen on).
     check: {fn: mean_net_r, params: {min_mean_r: 0.0, min_n: 300, days: 20, kinds: [exploration, control]}}
 
   - id: A4-CONTROLS
@@ -114,6 +117,19 @@ findings:
     severity: medium
     due: 2026-12-04
     source: audit 2026-11-20 plan 2, finance N10 / P5, research s.6 item 4
+    check: {fn: manual, params: {}}
+
+  - id: COHORT-WEEK-READ-RETIRED-MEMBERS
+    title: The cohort's ISO-week loss read and open-risk sum drop arms moved to replay_only mid-week
+    owner: implementer
+    severity: medium
+    due: 2026-12-15
+    source: trading-safety review 2026-12-08 (carrier-1208, MEDIUM, non-blocking). goldbot/engine/exploration_cohort.py
+      reads the weekly loss and sums open risk over admitted members only, so after a mid-week deploy the fills of arms
+      just moved to replay_only (RBR15 since PR 617; S1A, Z2P, Z3D and F1A now) leave the ISO week read and the shadow
+      cap's "3 consecutive weeks" kill rule can fire late. Passes when the week read and the open-risk sum iterate every
+      arm named in the cohort, not only admitted members, with a test where a member turns replay_only mid-week and its
+      earlier fills still count. Until then the week of 2026-12-07 is read by hand with those five arms' fills added back.
     check: {fn: manual, params: {}}
 
   - id: P6-EXIT-QUOTE
@@ -767,7 +783,8 @@ findings:
       were not due over 11-30..12-04; a table younger than the refresh window is no longer "can't check". What still
       WARNs is the defaults charging cor-2026-10-31.2 / .5 (quant F1, kept on purpose), cleared only by
       COST-DEFAULT-REPIN (research-director, quant signs, 12-14; arm_costs.yaml is in the sprint3000 content hash, ADR
-      0084 point 5), so due moves 12-12 -> 12-15 and the check is measured instead of manual
+      0084 point 5), so due moves 12-12 -> 12-15 (a slip, not a re-plan) and the check is measured instead of manual.
+      It closes only after costs:refresh_due has judged the newest version over its first later window.
     check: {fn: health_ok, params: {names: ["costs:of_record", "costs:refresh_due"]}}
 
   - id: TICK-BUDGET-FAIRNESS
