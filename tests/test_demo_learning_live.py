@@ -388,9 +388,10 @@ def test_n_served_excludes_oos_harmful_and_ineligible_arm_filters(tmp_path):
     _store(tmp_path, "RBR15", _model(0.5), status="shadow", broker="vantage")
     eligible = shadow_scoring.gate_eligible_arms(load_accounts().values())
     bound = shadow_scoring.gate_eligible_arms(load_accounts().values(), sr_v4_bound=True)
-    # Phase B (prereg rev 7 (1)): RBR15 enters on icm-probe only, whose sr-v4 gate binds it, so no sr-v2 filter of
-    # RBR15 serves at icm; the C3 rules are read on it as if it were a generic gate's arm
-    assert "RBR15" in bound["icm"] and "RBR15" not in eligible["icm"]
+    # Phase B (prereg rev 7 (1)): RBR15 entered on icm-probe only, whose sr-v4 gate binds it, so no sr-v2 filter of
+    # RBR15 serves at icm; since the 2026-12-07 ruling (RBR15-WAIVER-HARM-WATCH: STOP) it is replay_only everywhere, so
+    # the bound pair is not eligible either. The C3 rules are read on it as if it were a generic gate's arm
+    assert "RBR15" not in bound.get("icm", frozenset()) and "RBR15" not in eligible["icm"]
     assert not {"Z3D", "GD1D", "GD1P", "F1A"} & (eligible["icm"] | bound["icm"])
     # vantage-demo's cohort sends RBR15, but its vantage pair is count-only (self_retrain.count_only_arms): never gated,
     # so never eligible (prereg-amendment-2026-12-01-vantage-learning-cohort.md section 5)

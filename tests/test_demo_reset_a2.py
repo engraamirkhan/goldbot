@@ -40,6 +40,8 @@ RETIRED_1106 = {f"{f}{tf}" for f in ("BXR", "BXT", "BXF") for tf in ("15", "30",
 RETIRED_1107 = {"S0-XAUJPY"}
 # retired 2026-11-09 (prereg-amendment-2026-11-10-execution-controls.md section 9): its cost cell complete (rule 4)
 RETIRED_1107 |= {"I0-XAUJPY"}
+# retired 2026-12-07 (prereg-amendment-2026-12-07-rbr15-control-erratum.md section 3): rl-v1 closed by dependency, K 0
+RETIRED_1207 = frozenset({"RBR15RL"})
 
 # H-90 amendment 2026-11-13 (prereg-amendment-2026-11-13-h90-cost-budget.md): Z1P, Z2P, Z3D stopped on the cost
 # budget (cost > gross/3) before F started, with their dedicated controls
@@ -89,7 +91,8 @@ def test_nothing_but_the_a2_list_is_retired_and_every_control_and_exempt_arm_sta
                for i in SURVIVOR_KILL_1113)
     assert {i for i, a in spec.items() if a.retired} == \
         set(A2) | owner | RETIRED_1106 | RETIRED_1107 | RETIRED_1113 | gold_only | COST_BUDGET_1113 | SURVIVOR_KILL_1113 \
-        | THINNING_1113 | NO_EVIDENCE_1122 | REPLAY_BORN_RETIRED
+        | THINNING_1113 | NO_EVIDENCE_1122 | REPLAY_BORN_RETIRED | RETIRED_1207
+    assert all(str(spec[i].retired_day) == "2026-12-07" for i in RETIRED_1207)
     # owner priority 2026-11-22 (only arms with evidence place orders): GS1/GS1C and the red-box arms, dated that day
     assert all(str(spec[i].retired_day) == "2026-11-22" for i in NO_EVIDENCE_1122)
     assert all(str(spec[i].retired_day) == "2026-11-13" and "control-thinning" in spec[i].retired_rule

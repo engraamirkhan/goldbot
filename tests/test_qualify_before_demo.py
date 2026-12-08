@@ -98,10 +98,12 @@ RETIRED_1113_SURVIVORS = {"Z10D", "Z9D", "Z5P", "LCZ10D", "LCZ9D", "LCZ5P"}
 RETIRED_1113_THINNING = {"S1A", "S1B"}
 # retired 2026-11-22 (research-director red-box week review 2026-11-20): RB15, no edge, with its dedicated control
 RETIRED_1122_REDBOX = {"RB15", "RBC15"}
+# retired 2026-12-07 (prereg-amendment-2026-12-07-rbr15-control-erratum.md section 3): rl-v1 closed by dependency, K 0
+RETIRED_1207_RL = {"RBR15RL"}
 # retired 2026-11-22 (owner priority: only arms with evidence place orders): no history pass
 RETIRED_1122_NO_EVIDENCE = {"GS1", "GS1C", "RB1H", "RBC1H", "RB4H", "RBC4H"}
 RETIRED = RETIRED_1106 | RETIRED_1107 | RETIRED_1109 | RETIRED_1113 | RETIRED_1114 | RETIRED_1113_COST | RETIRED_1113_SURVIVORS \
-    | RETIRED_1113_THINNING | RETIRED_1122_REDBOX | RETIRED_1122_NO_EVIDENCE
+    | RETIRED_1113_THINNING | RETIRED_1122_REDBOX | RETIRED_1122_NO_EVIDENCE | RETIRED_1207_RL
 
 
 def _row(arm_id: str = "Q1", **extra: Any) -> dict[str, Any]:

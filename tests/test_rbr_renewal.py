@@ -21,7 +21,9 @@ OLD_HASH = {"RBR15": "9881bb8a197f047a", "RBR1H": "ffb5ce616cf45374", "RBR4H": "
             "RBRC15": "cad9abbc5ec75d9e", "RBRC1H": "ac8697399a617af8", "RBRC4H": "8680874ff968cdaa",
             "RBR15RL": "e32ff29e10195788"}
 # the unhashed run policy each row had before the renewal: (status, role, control_mode, forward_only)
-OLD_POLICY = {"RBR15": ("run", "strategy", "broker", True), "RBR1H": ("run", "strategy", "replay_only", True),
+# (RBR15's control_mode is replay_only since the 2026-12-07 research-director ruling RBR15-WAIVER-HARM-WATCH: STOP, a
+# later unhashed policy change: "An earlier stop is a status or control_mode change, never another end_utc edit")
+OLD_POLICY = {"RBR15": ("run", "strategy", "replay_only", True), "RBR1H": ("run", "strategy", "replay_only", True),
               "RBR4H": ("run", "strategy", "replay_only", True), "RBRC15": ("run", "control", "replay_only", True),
               "RBRC1H": ("run", "control", "replay_only", True), "RBRC4H": ("run", "control", "replay_only", True),
               "RBR15RL": ("run", "learning", "broker", True)}
