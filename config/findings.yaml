@@ -824,7 +824,7 @@ findings:
     owner: data-engineer
     severity: high
     due: 2026-12-14
-    source: G7 red-team 2026-12-07 CTO F7 and research-director finding 2; root-cause note by 12-10; passes at >= 99 % of candidates matching every served model's inputs on a trading day that includes an engine restart, with a daily health row
+    source: "G7 red-team 2026-12-07 CTO F7 and research-director finding 2; root-cause notes docs/data/feature-parity-2026-12-07.md and docs/data/feature-parity-rc3.md; health row parity:<model_version> (newest day on current read_rule rows). Pass rule (quant C4, review of RC3 2026-12-08): Passes when, on nightly-written snapshots with read_rule = engine_read-2 only, for 3 consecutive UTC trading days after the deploy, every account with >= 10 joined candidates that day has inputs-match share >= 0.99 and all-columns share >= 0.99 at TOL 1e-6; the 3 days together include, per account, >= 1 engine restart, >= 1 Sunday/Monday open (Asia session) and >= 1 d1 rollover; any miss is attributed (RC4, F5 or new) before the pass is recorded. The 2026-12-08 in-memory 65/65 is root-cause evidence, not pass evidence."
     check: {fn: manual, params: {}}
 
   - id: RBR15-CONTROL-MAP
@@ -913,7 +913,23 @@ findings:
     owner: data-engineer
     severity: medium
     due: 2026-12-12
-    source: quant review 2026-12-07 (RC2 reached about 110 decision-frame columns on vantage; admit a pre-rule row only if recomputing it under engine_read gives the model inputs within 1e-3 relative; boundary is the snapshot write time, filter on read_rule)
+    source: "quant review 2026-12-07 (RC2 reached about 110 decision-frame columns on vantage; admit a pre-rule row only if recomputing it under engine_read gives the model inputs within 1e-3 relative; boundary is the snapshot write time, filter on read_rule). Follow-up F1 (quant review of RC3 2026-12-08, not implemented yet): self_retrain._snapshots admits only read_rule IN ('engine_read-1','engine_read-2'); test: a NULL-rule ok snapshot is not in the training frame"
+    check: {fn: manual, params: {}}
+
+  - id: D1-CONTEXT-SEED
+    title: d1 context seeded from a closed-bar d1 store built from the engine's minute versions (X2 block), guarded by a served-inputs-fit-memory test
+    owner: ml-researcher
+    severity: medium
+    due: 2027-01-08
+    source: "quant review of RC3 2026-12-08 (docs/data/feature-parity-rc3.md): d1_slope_ema20 needs 92 daily bars by registry.COLUMN_LOOKBACKS (ADR 0104 section 4) and the engine holds about 62, so the column depends on the window start on every path; h4 atr_ratio_14_100 and vol_tercile also exceed the about 375 h4 bars held. Keep d1_slope_ema20 in served models until then, K +0; decided by rule, no OOF drop-vs-seed comparison; guard test test_served_context_inputs_fit_the_engine_memory"
+    check: {fn: manual, params: {}}
+
+  - id: ENGINE-QUARANTINE-WARMSTART
+    title: Engine warm start ignores bars_quarantine, so a crash in the middle of move_rows lets a quarantined version be read
+    owner: trading-safety-reviewer
+    severity: medium
+    due: 2026-12-18
+    source: "quant and data-engineer review of RC3 2026-12-08 (docs/data/feature-parity-rc3.md What remains 3): move_rows writes the quarantine copy before it rewrites the table; the snapshot drops a version still in its table, the engine's warm start (engine/history.py) does not read bars_quarantine at all"
     check: {fn: manual, params: {}}
 
   - id: TWIN-PARITY
