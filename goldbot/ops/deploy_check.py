@@ -29,7 +29,8 @@ closes too (vantage-demo wrote no part for ~20 closes on 2026-12-02 01:45-07:00)
 FAILed. Only an engine per-close marker removes this (finding DECISIONS-FRESHNESS).
 
 CLI (as the service user on the brain, in /opt/goldbot):
-  python -m goldbot.ops.deploy_check --since <epoch s> [--health report.json] [--state-dir state] [--json] [--alert]
+  python -m goldbot.ops.deploy_check --since <epoch s> [--health report.json] [--state-dir state] [--json] [--alert
+  [--hint brain|boxes|both] [--box <ssh alias> ...]]
 `--alert` queues one owner notice (Telegram) for a PENDING or FAIL result: the recheck goldbot-deploy-all schedules on
 the brain (a transient systemd timer) when the check is due too late to wait for.
 """
@@ -38,8 +39,10 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -331,13 +334,45 @@ def exit_code(results: list[AccountResult]) -> int:
 
 
 NOTICE_ROLE = "deploy_check"
+HINTS = ("brain", "boxes", "both")
+_ALIAS = re.compile(r"[a-z0-9][a-z0-9-]*")
+_ROLLBACK = "ssh {} 'sudo goldbot-deploy --rollback <previous sha>'"
 
 
-def alert(state_dir: Path, results: list[AccountResult], since: float, now: float) -> bool:
+def rollback_hint(hint: str | None, boxes: Sequence[str] = ()) -> tuple[str | None, tuple[str, ...]]:
+    """goldbot-deploy-all's fixed-token hint of what its run changed (SRE D4): `hint` one of HINTS, else None; the
+    boxes kept only as ssh aliases ([a-z0-9-], not starting with "-"), and only with a hint naming boxes. Nothing
+    else from the command line reaches the owner's message."""
+    h = hint if hint in HINTS else None
+    kept = tuple(b for b in boxes if _ALIAS.fullmatch(b)) if h in ("boxes", "both") else ()
+    return h, kept
+
+
+def _rollback_lines(hint: str | None, boxes: Sequence[str]) -> list[str]:
+    h, kept = rollback_hint(hint, boxes)
+    if h is None:
+        return ["Roll back what the deploy changed (RUNBOOK 'Rule 4 in every deploy log')."]
+    out = []
+    if h == "brain":
+        out.append("Roll back the brain: " + _ROLLBACK.format("goldbot-brain"))
+    elif h == "both":
+        out.append("Not sure which the run changed: roll back the brain (" + _ROLLBACK.format("goldbot-brain")
+                   + ") and/or the boxes:")
+    else:
+        out.append("The brain was not deployed by that run; roll back the boxes it changed:")
+    if h != "brain":
+        out.extend(_ROLLBACK.format(b) for b in kept)
+        if not kept:
+            out.append("no MT5 box was changed by that run")
+    return out
+
+
+def alert(state_dir: Path, results: list[AccountResult], since: float, now: float, *, hint: str | None = None,
+          boxes: Sequence[str] = ()) -> bool:
     """`--alert` (the recheck goldbot-deploy-all schedules on the brain when it is due too late to wait for): one owner
     notice for a PENDING or FAIL result, through the existing notice path (`limits_job.queue_notice`:
-    state/agent_runs.jsonl, relayed by the Telegram service). Nothing when every account passes. Returns whether one
-    was queued."""
+    state/agent_runs.jsonl, relayed by the Telegram service). Nothing when every account passes. A FAIL names the
+    rollback `hint` / `boxes` say (`rollback_hint`), else the generic RUNBOOK line. Returns whether one was queued."""
     bad = [r for r in results if r.verdict != "PASS"] if results else []
     if results and not bad:
         return False
@@ -349,7 +384,7 @@ def alert(state_dir: Path, results: list[AccountResult], since: float, now: floa
     if not results:
         lines.append("no enabled account")
     if any(r.verdict == "FAIL" for r in bad) or not results:
-        lines.append("Roll back what the deploy changed (RUNBOOK 'Rule 4 in every deploy log').")
+        lines.extend(_rollback_lines(hint, boxes))
     else:
         lines.append(f"Check again: python -m goldbot.ops.deploy_check --since {since:.0f}")
     return queue_notice(state_dir, "\n".join(lines), role=NOTICE_ROLE)
@@ -362,6 +397,8 @@ def main(argv: list[str]) -> int:  # pragma: no cover - thin CLI over rule4 (tes
     ap.add_argument("--state-dir", default="state")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--alert", action="store_true", help="queue an owner notice (Telegram) unless every account passes")
+    ap.add_argument("--hint", help="with --alert: what the deploy changed, brain | boxes | both (else ignored)")
+    ap.add_argument("--box", action="append", default=[], help="with --hint boxes|both: a box's ssh alias (repeat)")
     args = ap.parse_args(argv)
     from goldbot.ops.health import HealthContext, run_checks
     ctx = HealthContext.from_runtime(args.state_dir)
@@ -380,7 +417,7 @@ def main(argv: list[str]) -> int:  # pragma: no cover - thin CLI over rule4 (tes
     else:
         print(render(results, args.since, now))
     if args.alert:
-        alert(Path(args.state_dir), results, args.since, now)
+        alert(Path(args.state_dir), results, args.since, now, hint=args.hint, boxes=args.box)
     return exit_code(results)
 
 

@@ -357,3 +357,30 @@ def test_alert_sends_nothing_when_every_account_passes(tmp_path):
     _decision_part(tmp_path, "icm-probe", SINCE + 300)
     assert dc.alert(tmp_path / "state", [_one(tmp_path)], SINCE, NOW) is False
     assert not (tmp_path / "state" / "agent_runs.jsonl").exists()
+
+
+def _fail_rows(tmp: Path, hint: str | None, boxes: tuple[str, ...] = ()) -> str:
+    tmp.mkdir(parents=True, exist_ok=True)
+    r = _evening(tmp, _t("2026-12-09 01:50"))
+    assert dc.alert(tmp / "state", [r], EVENING, _t("2026-12-09 01:50"), hint=hint, boxes=boxes)
+    return json.loads((tmp / "state" / "agent_runs.jsonl").read_text().splitlines()[-1])["detail"]
+
+
+def test_the_alert_names_the_rollback_goldbot_deploy_all_hinted(tmp_path):
+    """SRE D4: the scheduled recheck knows what the run changed only from deploy-all's fixed-token hint."""
+    brain = "ssh goldbot-brain 'sudo goldbot-deploy --rollback <previous sha>'"
+    box = "ssh goldbot-mt5-icm2 'sudo goldbot-deploy --rollback <previous sha>'"
+    text = _fail_rows(tmp_path / "a", "brain")
+    assert brain in text and "goldbot-mt5" not in text, text
+    text = _fail_rows(tmp_path / "b", "boxes", ("goldbot-mt5-icm2",))
+    assert box in text and brain not in text and "not deployed by that run" in text, text
+    text = _fail_rows(tmp_path / "c", "both", ("goldbot-mt5-icm2",))
+    assert box in text and brain in text, text
+
+
+def test_an_unknown_hint_or_a_box_that_is_not_an_alias_is_ignored_and_never_echoed(tmp_path):
+    text = _fail_rows(tmp_path, "rm -rf; brain", ("-oProxyCommand=x", "evil;box", "goldbot-mt5-probe2"))
+    assert "rm -rf" not in text and "ProxyCommand" not in text and "evil" not in text, text
+    assert "goldbot-mt5-probe2" not in text                    # boxes only with a known hint
+    assert "Roll back what the deploy changed" in text, text
+    assert dc.rollback_hint("boxes", ("-x", "a;b", "goldbot-mt5-icm2")) == ("boxes", ("goldbot-mt5-icm2",))

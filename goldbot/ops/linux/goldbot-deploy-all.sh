@@ -28,7 +28,9 @@
 #    whose checkout moved to the target, a timed-out one included) when the brain was held, not in the hosts or
 #    "already running"; both when unsure (the brain timed out or failed, or "already running" while deploy_check saw
 #    engines restarted by the deploy: the approval timer applied the same sha). The operator decides; nothing rolls
-#    back by itself here. Total: RULE4_AFTER_S + up to RULE4_RECHECK_MAX_S + 2 x 300 s for the checks.
+#    back by itself here. Total: RULE4_AFTER_S + up to RULE4_RECHECK_MAX_S + 2 x 300 s for the checks. The scheduled
+#    unit is hardened as goldbot-run-job@ and collected when done; its alert carries `--hint brain|boxes|both` and the
+#    changed boxes' aliases. Exit 3 = PENDING with the recheck scheduled (and nothing else wrong), 1 = any other fault.
 set -u
 usage() { echo "usage: goldbot-deploy-all <sha> [--now] [--live-fault \"<reason>\"] [hosts...]"; exit 2; }
 [ $# -ge 1 ] || usage
@@ -178,6 +180,12 @@ else
     sleep "$RULE4_AFTER_S"
     check="sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.deploy_check --since $since'"
     rssh 300 "$LOG/rule4.log" goldbot-brain "$check"; r4=$?
+    if [ "$brain" = no ] && [ "$brain_why" = "already running" ] && grep -q '(restarted by the deploy)' "$LOG/rule4.log"; then
+      brain="unsure"; brain_why="already running, but engines restarted after the deploy started (the approval timer?)"
+    fi
+    # the rollback hint for a scheduled recheck's alert (SRE D4): fixed tokens and the boxes' validated ssh aliases only
+    case "$brain" in yes) hint="--hint brain" ;; no) hint="--hint boxes" ;; *) hint="--hint both" ;; esac
+    [ "$brain" = yes ] || for h in $changed_boxes; do hint="$hint --box $h"; done
     sched=""
     if [ $r4 -eq 3 ]; then
       at=$(sed -n 's/.*(recheck_at=\([0-9][0-9]*\)).*/\1/p' "$LOG/rule4.log" | tail -1)
@@ -188,7 +196,8 @@ else
       else
         # SRE F1 (2026-12-08): too late to wait for; a one-shot transient timer on the brain (as the run-job unit: user,
         # directory, environment) runs the check at recheck_at on the brain's clock and alerts PENDING / FAIL by Telegram
-        sched="sudo systemd-run --unit=goldbot-rule4-$since --on-calendar=@$at --timer-property=AccuracySec=1s -p User=goldbot -p WorkingDirectory=/opt/goldbot -p 'Environment=PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring GOLDBOT_ALLOW_PLAINTEXT=1' -p Nice=10 -p NoNewPrivileges=true /opt/goldbot/.venv/bin/python -m goldbot.ops.deploy_check --since $since --alert"
+        # hardened as goldbot-run-job@.service (SRE D6); --collect: a failed transient unit does not pile up (D1)
+        sched="sudo systemd-run --unit=goldbot-rule4-$since --on-calendar=@$at --collect --timer-property=AccuracySec=1s -p User=goldbot -p WorkingDirectory=/opt/goldbot -p 'Environment=PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring GOLDBOT_ALLOW_PLAINTEXT=1' -p Nice=10 -p OOMScoreAdjust=500 -p NoNewPrivileges=true -p ProtectSystem=strict -p 'ReadWritePaths=/opt/goldbot/state /opt/goldbot/logs /opt/goldbot/data /opt/goldbot/models /var/lib/goldbot -/opt/goldbot/raw' -p PrivateTmp=true /opt/goldbot/.venv/bin/python -m goldbot.ops.deploy_check --since $since --alert $hint"
         if rssh "$SHORT_TIMEOUT_S" "$LOG/rule4-schedule.log" goldbot-brain "$sched"; then sched="ok"; else sched="failed"; fi
       fi
     fi
@@ -199,15 +208,12 @@ else
          head4="rule 4: PENDING until ${when:-the next 15m close} UTC (no expected decision close yet: quiet window before or after the daily break, or market closed)"
          by_hand="ssh -F $C goldbot-brain \"$check\""
          case "$sched" in
-           ok) say "$head4: scheduled on the brain at that time (unit goldbot-rule4-$since); a PENDING or FAIL result is sent to Telegram. By hand: $by_hand" ;;
-           failed) say "$head4: the recheck was NOT scheduled on the brain ($(tail -1 "$LOG/rule4-schedule.log" 2>/dev/null | cut -c1-120)). Check again then with: $by_hand" ;;
-           *) say "$head4. Check again then with: $by_hand" ;;
-         esac
-         rc=1 ;;
-      *) if [ "$brain" = no ] && [ "$brain_why" = "already running" ] && grep -q '(restarted by the deploy)' "$LOG/rule4.log"; then
-           brain="unsure"; brain_why="already running, but engines restarted after the deploy started (the approval timer?)"
-         fi
-         brain_rb="roll back the brain with ssh goldbot-brain 'sudo goldbot-deploy --rollback <previous sha>'"
+           ok) say "$head4: scheduled on the brain at that time (unit goldbot-rule4-$since); a PENDING or FAIL result is sent to Telegram. The timer is lost if the brain reboots before then; \`systemctl list-timers 'goldbot-rule4-*'\` shows it. By hand: $by_hand"
+               [ $rc -ne 0 ] || rc=3 ;;   # SRE D2: PENDING with the recheck scheduled is its own exit code
+           failed) say "$head4: the recheck was NOT scheduled on the brain ($(tail -1 "$LOG/rule4-schedule.log" 2>/dev/null | cut -c1-120)). Check again then with: $by_hand"; rc=1 ;;
+           *) say "$head4. Check again then with: $by_hand"; rc=1 ;;
+         esac ;;
+      *) brain_rb="roll back the brain with ssh goldbot-brain 'sudo goldbot-deploy --rollback <previous sha>'"
          case "$brain" in
            yes) say "rule 4: NOT MET (exit $r4). CTO rule 4: $brain_rb and verify trading resumes" ;;
            no) say "rule 4: NOT MET (exit $r4). CTO rule 4: the brain was not deployed by this run ($brain_why), so do not roll it back; roll back the box(es) this run changed (RUNBOOK 'Going back by hand') and verify trading resumes:" ;;
@@ -224,4 +230,6 @@ else
     esac
   fi
 fi
+# exit: 0 deployed and rule 4 PASS; 3 rule 4 PENDING with its recheck scheduled on the brain (alerts by Telegram) and
+# nothing else open; 1 anything else (a host failed or timed out, rule 4 FAIL, NOT CHECKED, PENDING not scheduled)
 echo "logs: $LOG"; exit $rc

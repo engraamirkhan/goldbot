@@ -46,7 +46,10 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
     one-shot `systemd-run --on-calendar=@<recheck_at>` timer on the brain as the goldbot user running
     `deploy_check --alert` (PENDING / FAIL to Telegram via the notice path), printing the command if that fails. FAIL
     advice: the brain's rollback only when the brain reported `deployed`; the changed boxes' (timed-out ones
-    included) when it was held, absent or `already running`; both when unsure.
+    included) when it was held, absent or `already running`; both when unsure. The scheduled unit is hardened as
+    goldbot-run-job@ and `--collect`ed; its alert carries `--hint brain|boxes|both` and the changed boxes; the run
+    exits 3 for PENDING with the recheck scheduled (1 for every other fault); ADR 0119 amended (latency 1 -> 5
+    expected closes until DECISIONS-FRESHNESS).
   - After merge: install on the ops VM AND the Mac (`install -m 755 goldbot/ops/linux/goldbot-deploy-all.sh
     ~/bin/goldbot-deploy-all`), compare sha256 with the merged file and record both in the deploy note (RUNBOOK).
     `--on-calendar=@<epoch>` was not run on the brain from here: confirm once with `systemd-analyze calendar @<epoch>`.
