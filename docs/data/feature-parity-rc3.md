@@ -54,7 +54,9 @@ Follows docs/data/feature-parity-2026-12-07.md and ADR 0120. RC1 (scorer tail) a
   62 bars still carries part of its seed: about 0.2 % for EMA20 and about 8 % for EMA50. So any shift of the window
   start moves the d1 columns. h4 and faster columns are converged and do not move. Observed: served 0.114420 against
   snapshot 0.114524 (9e-4 relative). Among the models' inputs, `d1_slope_ema20` is the only d1 column, which is why
-  it is the only input that differs.
+  it is the only input that differs. d1_slope_ema20 needs 92 daily bars by registry.COLUMN_LOOKBACKS (ADR 0104 §4);
+  the engine holds ~62, so the column is window-dependent on every path (engine, snapshot, history replay). Tracked as
+  D1-CONTEXT-SEED.
 - **Ruled out, with evidence.**
   - *A daily-bar boundary, a different resample, or server_tz NY+7 against the UTC day.* The d1 bar is the COMEX
     feature day (`resample_bars` 1d: 13:30 America/New_York, which is 18:30 UTC in winter). Its timezone is explicit
@@ -81,6 +83,20 @@ Follows docs/data/feature-parity-2026-12-07.md and ADR 0120. RC1 (scorer tail) a
   - The default (`"minute"`) is unchanged for every other caller: the arm read (`arm_integrity`), the snapshot audit,
     the sr-v4 harm scorer and `account_bars_1m` labels.
   - `READ_RULE` becomes `engine_read-2`.
+  - Review conditions applied (quant C1, code review LOW): at a quarantined minute only a version in the correction
+    form (available_utc stamped, visible_at >= available_utc) is read, so an unstamped or live-built unnamed version
+    never is. The live table's two keys are two feeds: a quarantine row on the legacy key (source icm) never releases
+    a copy on the account's own key (source icm-probe) that no quarantine row judged. Tests
+    `test_an_unstamped_or_live_built_version_of_a_quarantined_minute_is_read_by_no_snapshot` and
+    `test_a_quarantine_on_the_legacy_live_key_never_releases_an_own_key_copy_no_quarantine_row_judged`.
+- **What the rule admits beyond the minute rule (quant C2, brain, read-only, full store, as of 2026-12-08 22:53 UTC,
+  every configured account, broker feeds, legacy key unbound as the snapshot reads).** Exactly the 561 expected rows,
+  and nothing else. All are on the icm broker's legacy live key (rank 0, `legacy`), span 2026-10-25 22:02 to 10-26
+  07:22 UTC, with visible_at = available_utc = 2026-10-26 15:07:59.451118 UTC. The four icm accounts that read that
+  key (icm-demo, icm-probe, icm-depth, icm-live) each see the same 561 (2,244 account-reads of one set of rows).
+  vantage-demo admits 0; the vantage-247, vantage-live-obs and vantage-live keys hold no minutes. The rule removes no
+  row the minute rule keeps (0 on every account). No new finding. The release feed (rank 3) was left out of the
+  count: the quarantine rows are read for the broker and account sources only, so no rank-3 row can be released.
 - **Leak risk: none added.** A correction counts only from `max(visible_at, available_utc)`, which is its write time.
   It is never earlier, so no decision before 2026-10-26 15:07:59 UTC can read it. Snapshots are write-once:
   `engine_read-1` rows keep their values, and a fit can filter on `read_rule`.
@@ -119,4 +135,4 @@ good day. This is the daily figure the ENG-FEATURE-PARITY pass reads
    crashes between the quarantine copy and the table rewrite, a warm start reads the quarantined version. No
    engine code was changed here.
 4. **`engine_read-1` rows on icm** differ from the engine by about 1e-3 on d1 columns for decisions up to about
-   2026-01-26. SNAPSHOT-PRE-RULE-ROWS (12-12) should apply the same 1e-3 admission test to them.
+   2027-01-26. SNAPSHOT-PRE-RULE-ROWS (12-12) should apply the same 1e-3 admission test to them.

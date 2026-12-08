@@ -205,8 +205,10 @@ def _stamp_ns(df: pd.DataFrame, col: str) -> np.ndarray:
 
 
 def _feed_key(table: str, source: str) -> str:
-    """The feed a stored row belongs to: the live table (either live key) is one feed; any other table per source."""
-    return "live" if table == LIVE_TABLE else f"{table}|{source}"
+    """The feed a stored row belongs to: its table and its source key. The live table's two keys (the account's own
+    and the broker's legacy key) are two feeds, so a quarantine row on one never judges the other's copy (code review
+    of RC3)."""
+    return f"{table}|{source}"
 
 
 def quarantined_versions(store: Any, *, account_id: str, broker: str, symbol: str, start: pd.Timestamp | None,
@@ -255,9 +257,10 @@ def minute_versions(store: Any, *, account_id: str, broker: str, symbol: str, st
     of the one it decided on), the bar columns the features read (META_COLUMNS, NaN where a feed has none) and `rank`.
     `quarantine` "minute" (the default; the arm read and every other caller): a quarantined minute is left out of
     every feed, as in `account_bars_1m`. "version" (the feature snapshot, docs/data/feature-parity-rc3.md): only the
-    quarantined versions are left out (`quarantined_versions`), so an honest correction written to the same feed
-    after the quarantine (visible from its write time, `data/quarantine.py`) is read as the engine holds it; another
-    feed's copy of the minute is still never read (no back-fill of the quarantined spike, quant 2026-10-27).
+    quarantined versions are left out (`quarantined_versions`), so an honest correction written to the same feed (same
+    table and source key) after the quarantine is read as the engine holds it, and only a version in the correction
+    form (`data/quarantine.py`: available_utc stamped, visible_at >= available_utc); another feed's copy of the minute
+    is still never read (no back-fill of the quarantined spike, quant 2026-10-27).
     `as_of_minutes` cuts it at a decision. The live
     feed (rank 0) is `live_rows` (`legacy_before` as in `account_bars_1m`), each row with its `writer` (the engine
     start that wrote it, None without one) and `keyed` (OWN or LEGACY; "" on the other feeds)."""
@@ -288,13 +291,19 @@ def minute_versions(store: Any, *, account_id: str, broker: str, symbol: str, st
         clean = np.array([t not in bad for t in ts_ns.tolist()], dtype=bool)
         if quarantine == "version" and not clean.all():
             # version-precise: at a quarantined minute only this feed's own versions not named by a quarantine row
-            # stay, and only where every quarantine row of the minute came from this feed (else the minute is gone)
-            owned = exact.get(_feed_key(table, source))
-            if owned is not None:
-                vns, ans = _stamp_ns(df, "visible_at"), _stamp_ns(df, "available_utc")
-                clean |= np.array([t in owned and (v, a) not in owned[t]
-                                   for t, v, a in zip(ts_ns.tolist(), vns.tolist(), ans.tolist(), strict=True)],
-                                  dtype=bool)
+            # stay, only where every quarantine row of the minute came from this feed (else the minute is gone), and
+            # only in the correction form of data/quarantine.py: write time stamped and visible_at no earlier than it
+            # (quant C1: an unstamped or live-built unnamed version is never read)
+            if source == "live":
+                legacy = df["keyed"].to_numpy() == LEGACY if "keyed" in df.columns else np.zeros(len(df), dtype=bool)
+                keys = [_feed_key(table, broker if old else account_id) for old in legacy.tolist()]
+            else:
+                keys = [_feed_key(table, source)] * len(df)
+            vns, ans = _stamp_ns(df, "visible_at"), _stamp_ns(df, "available_utc")
+            named = np.array([t in exact.get(k, {}) and (v, a) not in exact[k][t]
+                              for k, t, v, a in zip(keys, ts_ns.tolist(), vns.tolist(), ans.tolist(), strict=True)],
+                             dtype=bool)
+            clean |= named & (ans != _NONE) & (vns >= ans)
         keep = (vis <= cut) & clean
         if not keep.any():
             continue

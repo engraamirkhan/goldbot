@@ -71,7 +71,7 @@ gold candidate.
 The quarantine is version-precise for the snapshot only (`account_bars.minute_versions(quarantine="version")`). A
 quarantined minute loses the stored versions a quarantine row names (minute, `visible_at`, `available_utc`, feed
 `from_table`), and nothing else: an honest correction written to the same feed afterwards is read from its write time,
-as the engine holds it. Another feed's copy is still never read (no back-fill of a quarantined spike), and a row
+as the engine holds it. Only a version in the correction form (available_utc stamped, visible_at >= available_utc) is read at a quarantined minute. The live table's two keys (own, legacy) are two feeds: a quarantine row on one never releases a copy on the other. Another feed's copy is still never read (no back-fill of a quarantined spike), and a row
 without `from_table` still removes the whole minute. Every other caller (arm read, audits, labels) keeps the minute
 rule. Brain, 2026-12-08 15:31-21:55 UTC: 65 of 65 post-deploy score rows match on every column under it, against 29
 of 65 under `engine_read-1` (all 36 misses icm `d1_slope_ema20`). Evidence: docs/data/feature-parity-rc3.md. Quant
