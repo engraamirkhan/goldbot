@@ -164,3 +164,13 @@ def test_the_repositorys_cost_of_record_tables_are_readable_and_v3_is_the_resear
     assert all(p.exists() for p in feeds.COST_OF_RECORD_PATHS.values())
     assert feeds.COST_OF_RECORD_PATHS["v3"] == (ROOT / load_settings().research.discovery.cost_of_record).resolve()
     assert feeds.COST_OF_RECORD_DIR == (ROOT / "config").resolve()
+
+
+def test_a_table_measured_after_now_warns_as_future_dated(tmp_path, monkeypatch):
+    """Quant 2-A 2026-12-08: a table whose measured_until is after now (a wrong window_utc) is no fresh table: WARN."""
+    ctx = make_ctx(tmp_path)
+    _record(tmp_path / "a", (ctx.now + pd.Timedelta(days=27)).isoformat(), version="cor-a.1")
+    _record(tmp_path / "a", _ago(ctx, 5), version="cor-b.5", v3=True)
+    _dir(monkeypatch, tmp_path / "a")
+    c = feeds.check_cost_of_record(ctx)
+    assert c.status == "warn" and "v1 cor-a.1 measured_until" in c.reason and "after now" in c.reason, c.reason

@@ -340,7 +340,8 @@ def test_in_force_judges_the_newest_version_of_each_basis_not_the_pinned_default
 
 def test_in_force_a_window_inside_the_newest_tables_is_skipped_until_a_later_one_exists(tmp_path):
     """A 2026-12-08 slot's window (11-24 .. 12-07) overlaps both newest tables (measured to 11-27T22:00): both halves
-    say so (health: can't check) until the 2026-12-12 slot, whose window (11-30 .. 12-11) is later."""
+    say so (health: ok, naming the first later window; 2026-12-08) until the 2026-12-12 slot, whose window
+    (11-30 .. 12-11) is later."""
     state = tmp_path / "state"
     state.mkdir()
     _seed(state, pd.Timestamp("2026-12-01 09:00", tz="UTC"))
@@ -437,3 +438,68 @@ def test_cost_refresh_check_is_a_daily_job_after_nightly_costs_on_the_run_job_al
     assert sch.at > "00:00" and sch.at < "01:00" and sch.max_late_hours < 1     # never into the discovery window
     assert "cost_refresh_check" in run_job.ALLOWED and "cost_refresh_check" not in run_job.NO_FORCE
     assert np.isclose(CR.REFRESH_SESSION_DAYS, 10)
+
+
+# ---------------------------------------------------------------- a table younger than the window (2026-12-08)
+def test_in_force_a_table_younger_than_the_window_names_its_first_later_window():
+    """A table measured to 2026-11-27T22:00 is first judgeable over 11-30 .. 12-11 (the 2026-12-12 slot); one measured
+    to 2026-11-06T21:57 (cor-2026-11-15.5) over 11-09 .. 11-20, since the window must start at or after its end."""
+    assert CR.first_later_window(pd.Timestamp("2026-11-27 22:00", tz="UTC")) == ("2026-11-30", "2026-12-11")
+    assert CR.first_later_window(pd.Timestamp("2026-11-06 21:57", tz="UTC")) == ("2026-11-09", "2026-11-20")
+    lo = C._day_bounds("2026-11-09", "2026-11-20")[0]
+    assert lo >= pd.Timestamp("2026-11-06 21:57", tz="UTC")
+
+
+def test_in_force_an_overlapping_window_records_when_the_table_is_first_judged(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    _seed(state, pd.Timestamp("2026-12-01 09:00", tz="UTC"))
+    out = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"),
+                 pd.Timestamp("2026-12-08 00:05", tz="UTC"), bars_path=None, stale_quote_s=20.0)
+    for key in ("v1", "v3"):
+        assert out[key]["skipped"] == CR.LATER_WINDOW
+        assert out[key]["first_later_window"] == {"from_day": "2026-11-30", "to_day": "2026-12-11"}, out[key]
+
+
+def test_health_a_table_younger_than_the_window_is_not_a_cant_check(tmp_path):
+    """Health 2026-12-08: the newest tables (measured to 11-27) overlap every window before the 12-12 slot. That is
+    not a failure to check (ADR 0084 point 6 judges a LATER window; costs:of_record ages the table): the line stays ok,
+    names the first later window, and a real skip beside it still says can't check."""
+    young = {"version": "cor-2026-12-02.1", "window": {"from_day": "2026-11-24", "to_day": "2026-12-07"},
+             "skipped": CR.LATER_WINDOW, "first_later_window": {"from_day": "2026-11-30", "to_day": "2026-12-11"}}
+    _record(tmp_path, _result(CR.v3_check(_v3_table(), _icm()), young))
+    c = _check(tmp_path)
+    assert c.status == "ok", c.reason
+    assert "v1 cor-2026-12-02.1: younger than the window, first judged over 2026-11-30..2026-12-11" in c.reason
+    res = _result({"version": "cor-test.1", "skipped": "research 1m bars end 2026-12-01 23:59 UTC"}, young)
+    other = tmp_path / "other"
+    other.mkdir()
+    _record(other, res)
+    c = _check(other)
+    assert c.status == "warn" and "can't check v3 cor-test.1: research 1m bars end" in c.reason, c.reason
+    assert "v1 cor-2026-12-02.1" not in c.reason.split("can't check", 1)[1], c.reason
+
+
+def test_health_a_table_dated_after_the_slot_is_cant_check(tmp_path):
+    """Quant 2-A 2026-12-08: "not yet judged" has an upper bound. A table whose first later window starts after the
+    run's slot (the run window's to_day + 1 day) was measured past the slot: its window_utc is wrong, so the line says
+    can't check instead of ok."""
+    future = {"version": "cor-2026-12-02.1", "window": {"from_day": "2026-11-24", "to_day": "2026-12-07"},
+              "skipped": CR.LATER_WINDOW, "first_later_window": {"from_day": "2027-01-04", "to_day": "2027-01-15"}}
+    res = _result(CR.v3_check(_v3_table(), _icm()), future)
+    res["window"] = {"from_day": "2026-11-24", "to_day": "2026-12-07", "session_days": 10}
+    _record(tmp_path, res)
+    c = _check(tmp_path)
+    assert c.status == "warn", c.reason
+    assert "v1 cor-2026-12-02.1: measured_until after the run slot; table window_utc wrong" in c.reason, c.reason
+
+
+def test_health_every_half_younger_than_the_window_reads_not_yet_judged(tmp_path):
+    """Quant 2-B 2026-12-08: when no half was judged (every table younger than the window) the ok line must not say
+    "no cell due": it starts "not yet judged:"."""
+    later = {"from_day": "2026-11-30", "to_day": "2026-12-11"}
+    young = {"version": "cor-2026-12-02.1", "skipped": CR.LATER_WINDOW, "first_later_window": later}
+    _record(tmp_path, _result({"version": "cor-2026-11-15.6", "skipped": CR.LATER_WINDOW,
+                               "first_later_window": later}, young))
+    c = _check(tmp_path)
+    assert c.status == "ok" and c.reason.startswith("not yet judged:"), c.reason

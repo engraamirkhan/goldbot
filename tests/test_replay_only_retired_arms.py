@@ -47,6 +47,9 @@ REDBOX_REPLAY = {"RBR15": "RB15", "RBR1H": "RB1H", "RBR4H": "RB4H",
 REPLAY_BORN_RETIRED = frozenset(REDBOX_REPLAY)      # the new rows, retired from birth (other tests' pinned sets)
 # ADR 0095 (demo learning cohort, 2026-11-24): these trade again on icm-probe, still retired, back in control_mode broker
 COHORT = frozenset({"RBR15", "Z3D", "Z1P", "Z9D", "Z10D", "S1A", "S1B", "F1A", "Z2P", "Z5P"})
+# research-director ruling 2026-12-08 (PERF-BLEEDING-ARMS): these cohort members left the broker mode, replay_only on
+# every account, hash-neutral, labels kept
+STOPPED_1208 = frozenset({"S1A", "Z2P", "Z3D", "F1A"})
 LEFT_RETIRED = ("GS1", "GS1C", "RB15", "RB1H", "RB4H", "S0-XAGUSD", "LB-US500")
 # replay-only since the red-box week, so they would record again, but their hashed end_utc decides no candidate after
 # the week's end: RBRC* records the random ladder from now on
@@ -81,7 +84,7 @@ def _retired(arm: Arm) -> Arm:
 def test_every_gold_arm_retired_for_lack_of_evidence_since_2026_11_13_records_replay_only_and_stays_retired():
     rows = _rows()
     for a in REVIVED:
-        assert rows[a].control_mode == ("broker" if a in COHORT else "replay_only") and rows[a].retired, a
+        assert rows[a].control_mode == ("broker" if a in COHORT - STOPPED_1208 else "replay_only") and rows[a].retired, a
 
 
 def test_the_arms_left_retired_keep_recording_nothing():
