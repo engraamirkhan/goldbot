@@ -66,3 +66,13 @@ gold candidate.
   account whose cut-over was rebased (vantage-demo), where the snapshot reads the release for a span the engine
   filled from the broker's bars. There is no trivial fix: reading `history_cutover` would make the nightly job
   depend on engine state it does not own today. Parity health (`parity:<model_version>`) shows it if it matters.
+
+## Amendment 2026-12-08: RC3 closed in the snapshot read (`engine_read-2`)
+The quarantine is version-precise for the snapshot only (`account_bars.minute_versions(quarantine="version")`). A
+quarantined minute loses the stored versions a quarantine row names (minute, `visible_at`, `available_utc`, feed
+`from_table`), and nothing else: an honest correction written to the same feed afterwards is read from its write time,
+as the engine holds it. Another feed's copy is still never read (no back-fill of a quarantined spike), and a row
+without `from_table` still removes the whole minute. Every other caller (arm read, audits, labels) keeps the minute
+rule. Brain, 2026-12-08 15:31-21:55 UTC: 65 of 65 post-deploy score rows match on every column under it, against 29
+of 65 under `engine_read-1` (all 36 misses icm `d1_slope_ema20`). Evidence: docs/data/feature-parity-rc3.md. Quant
+sign-off is still required (the rule is a read rule of training data).

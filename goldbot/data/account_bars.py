@@ -193,9 +193,58 @@ LIVE_WRITE_GRACE = pd.Timedelta(minutes=2)   # a minute stored this soon after i
 REFERENCE_FEED = ("bars_1m", "dukascopy")     # the release minutes the engine warm-starts on (engine/history.py)
 
 
+_NONE = np.iinfo(np.int64).min
+
+
+def _stamp_ns(df: pd.DataFrame, col: str) -> np.ndarray:
+    """`col` of `df` in epoch ns (`timeutil.epoch_ns`, any parquet unit), _NONE where missing or absent."""
+    if col not in df.columns:
+        return np.full(len(df), _NONE, dtype=np.int64)
+    v = pd.DatetimeIndex(pd.to_datetime(df[col], utc=True))
+    return np.where(np.asarray(v.isna()), _NONE, epoch_ns(v))
+
+
+def _feed_key(table: str, source: str) -> str:
+    """The feed a stored row belongs to: the live table (either live key) is one feed; any other table per source."""
+    return "live" if table == LIVE_TABLE else f"{table}|{source}"
+
+
+def quarantined_versions(store: Any, *, account_id: str, broker: str, symbol: str, start: pd.Timestamp | None,
+                         end: pd.Timestamp | None) -> tuple[set[int], dict[str, dict[int, set[tuple[int, int]]]]]:
+    """The account's quarantined minutes (bars_quarantine, source = the broker or the account): (every quarantined
+    minute in epoch ns, {feed: {minute: {(visible_at, available_utc) of each quarantined version}}}). A version is the
+    stored row `quarantine.move_rows` moved, named by its minute and its two stamps (_NONE where absent). A minute is
+    listed under a feed only when every quarantine row of it came from that feed (`from_table`, `_feed_key`): a row
+    without `from_table` (origin unknown) or quarantined from two feeds keeps the whole minute out of every feed."""
+    bad: set[int] = set()
+    rows: list[pd.DataFrame] = []
+    for source in dict.fromkeys((broker, account_id)):
+        q = store.read(QUARANTINE, source=source, symbol=symbol, start=start, end=end)
+        if q is not None and not q.empty:
+            rows.append(q.reset_index(drop=True).assign(_src=source))
+    if not rows:
+        return bad, {}
+    q = pd.concat(rows, ignore_index=True)
+    ts = epoch_ns(pd.DatetimeIndex(pd.to_datetime(q["ts_utc"], utc=True)))
+    bad.update(ts.tolist())
+    origin = q["from_table"].astype(object) if "from_table" in q.columns else pd.Series([None] * len(q), dtype=object)
+    feed = [None if not isinstance(t, str) or not t else _feed_key(t, str(s))
+            for t, s in zip(origin.tolist(), q["_src"].tolist(), strict=True)]
+    vis, avail = _stamp_ns(q, "visible_at"), _stamp_ns(q, "available_utc")
+    feeds_of: dict[int, set[str | None]] = {}
+    for t, f in zip(ts.tolist(), feed, strict=True):
+        feeds_of.setdefault(t, set()).add(f)
+    exact: dict[str, dict[int, set[tuple[int, int]]]] = {}
+    for t, f, v, a in zip(ts.tolist(), feed, vis.tolist(), avail.tolist(), strict=True):
+        if f is not None and feeds_of[t] == {f}:
+            exact.setdefault(f, {}).setdefault(t, set()).add((v, a))
+    return bad, exact
+
+
 def minute_versions(store: Any, *, account_id: str, broker: str, symbol: str, start: pd.Timestamp | None,
                     end: pd.Timestamp | None, as_of: pd.Timestamp, reference: str | None = "XAUUSD",
-                    legacy_before: pd.Timestamp | None | Literal["boots"] = "boots") -> pd.DataFrame:
+                    legacy_before: pd.Timestamp | None | Literal["boots"] = "boots",
+                    quarantine: Literal["minute", "version"] = "minute") -> pd.DataFrame:
     """Every stored version of `account_id`'s broker minutes in [start, end) visible by `as_of`, from each feed in
     FEEDS order (`rank` 0, 1, 2), then the release minutes of the `reference` symbol (the engine's release_symbol) the
     engine loads after a restart (rank 3, used only where no broker feed has the minute; None: none). One row per stored row, with `visible_at`: its nominal
@@ -203,16 +252,17 @@ def minute_versions(store: Any, *, account_id: str, broker: str, symbol: str, st
     LIVE_WRITE_GRACE later (a minute back-filled or re-pulled after the fact is known only once written; one the
     engine built live and stored at once was known at its close, as the engine knew it), `written` (a write time is
     stored), `written_at` (that write time, NaT without one), `replaced` (the engine flagged the minute a replacement
-    of the one it decided on), the bar columns the features read (META_COLUMNS, NaN where a feed has none) and `rank`. Quarantined
-    minutes are left out of every feed, as in `account_bars_1m`. `as_of_minutes` cuts it at a decision. The live
+    of the one it decided on), the bar columns the features read (META_COLUMNS, NaN where a feed has none) and `rank`.
+    `quarantine` "minute" (the default; the arm read and every other caller): a quarantined minute is left out of
+    every feed, as in `account_bars_1m`. "version" (the feature snapshot, docs/data/feature-parity-rc3.md): only the
+    quarantined versions are left out (`quarantined_versions`), so an honest correction written to the same feed
+    after the quarantine (visible from its write time, `data/quarantine.py`) is read as the engine holds it; another
+    feed's copy of the minute is still never read (no back-fill of the quarantined spike, quant 2026-10-27).
+    `as_of_minutes` cuts it at a decision. The live
     feed (rank 0) is `live_rows` (`legacy_before` as in `account_bars_1m`), each row with its `writer` (the engine
     start that wrote it, None without one) and `keyed` (OWN or LEGACY; "" on the other feeds)."""
     cut = int(pd.Timestamp(as_of).tz_convert("UTC").value)
-    bad: set[int] = set()
-    for source in dict.fromkeys((broker, account_id)):
-        q = store.read(QUARANTINE, source=source, symbol=symbol, start=start, end=end, columns=["ts_utc"])
-        if q is not None and not q.empty:
-            bad.update(epoch_ns(pd.DatetimeIndex(pd.to_datetime(q["ts_utc"], utc=True))).tolist())
+    bad, exact = quarantined_versions(store, account_id=account_id, broker=broker, symbol=symbol, start=start, end=end)
     feeds = [(t, k if k == "live" else account_id, symbol) for t, k in FEEDS]
     if reference:
         feeds.append((REFERENCE_FEED[0], REFERENCE_FEED[1], reference))
@@ -235,7 +285,17 @@ def minute_versions(store: Any, *, account_id: str, broker: str, symbol: str, st
         else:
             vis = nominal
         ts_ns = epoch_ns(pd.DatetimeIndex(pd.to_datetime(df["ts_utc"], utc=True)))
-        keep = (vis <= cut) & np.array([t not in bad for t in ts_ns.tolist()], dtype=bool)
+        clean = np.array([t not in bad for t in ts_ns.tolist()], dtype=bool)
+        if quarantine == "version" and not clean.all():
+            # version-precise: at a quarantined minute only this feed's own versions not named by a quarantine row
+            # stay, and only where every quarantine row of the minute came from this feed (else the minute is gone)
+            owned = exact.get(_feed_key(table, source))
+            if owned is not None:
+                vns, ans = _stamp_ns(df, "visible_at"), _stamp_ns(df, "available_utc")
+                clean |= np.array([t in owned and (v, a) not in owned[t]
+                                   for t, v, a in zip(ts_ns.tolist(), vns.tolist(), ans.tolist(), strict=True)],
+                                  dtype=bool)
+        keep = (vis <= cut) & clean
         if not keep.any():
             continue
         part = df.loc[keep, ["ts_utc", *PRICE_COLUMNS]].copy()
@@ -360,4 +420,4 @@ def certified_written(versions: pd.DataFrame, seen: pd.DataFrame, at: pd.Timesta
 
 __all__ = ["account_bars_1m", "as_of_minutes", "BOOT_CHECK", "cached_cutover", "certified_written", "CERTIFY_COLUMNS",
            "engine_boots", "EPOCH_RANKS", "FEEDS", "LEGACY", "live_cutover", "live_rows", "META_COLUMNS",
-           "minute_versions", "OWN", "REFERENCE_FEED", "STAMP_EPOCH", "stamp_epoch_violations"]
+           "minute_versions", "quarantined_versions", "OWN", "REFERENCE_FEED", "STAMP_EPOCH", "stamp_epoch_violations"]

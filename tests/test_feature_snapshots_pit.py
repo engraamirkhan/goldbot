@@ -133,6 +133,76 @@ def test_a_quarantined_minute_is_read_by_no_snapshot(tmp_path, minutes):
     assert _same(_stored(db, "c"), fs.decision_features(minutes[minutes["ts_utc"] != LATE], "1h", AT))
 
 
+def test_a_quarantined_version_still_in_its_table_after_a_crash_is_read_by_no_snapshot(tmp_path, minutes):
+    """`quarantine.move_rows` writes the quarantine copy before it rewrites the table, so a crash leaves the row in
+    both: the version-precise rule still drops it (same minute, same visible_at and write time as the copy)."""
+    store = Store(tmp_path / "data")
+    bad = _stamped(_spiked(minutes, LATE))
+    store.append("bars_1m_live", bad, source="icm", symbol="XAUUSD")
+    store.append("bars_quarantine", bad[bad["ts_utc"] == LATE].assign(from_table="bars_1m_live",
+                                                                        quarantine_reason="tz_mislabel"),
+                 source="icm", symbol="XAUUSD")
+    db = Database.open(tmp_path, "aux")
+    _cand(db, "c", AT)
+    fs.snapshot_pending(db, store, as_of=SLOT, **ACC)
+    assert _same(_stored(db, "c"), fs.decision_features(minutes[minutes["ts_utc"] != LATE], "1h", AT))
+
+
+FIXED_AT = LATE + pd.Timedelta(minutes=3)        # the honest correction's write time: after the close, before AT
+
+
+def _corrected_store(tmp_path, minutes: pd.DataFrame) -> Store:
+    """The 2026-10-26 incident on one minute (docs/data/feature-parity-rc3.md): the broker's live key held a wrong copy
+    of LATE (spiked); it was moved to quarantine (`quarantine.move_rows`), and an honest correction was written to the
+    same table with visible_at = available_utc = its write time (never backdated). The terminal's M1 replays the
+    spike."""
+    from goldbot.data import quarantine as qr
+    store = Store(tmp_path / "data")
+    store.append("bars_1m_live", _stamped(_spiked(minutes, LATE)), source="icm", symbol="XAUUSD")
+    qr.move_rows(store, "bars_1m_live", source="icm", symbol="XAUUSD", reason=qr.TZ_MISLABEL,
+                 select=lambda _, r: pd.to_datetime(r["ts_utc"], utc=True) == LATE, now=FIXED_AT, apply=True)
+    fix = minutes[minutes["ts_utc"] == LATE].assign(visible_at=FIXED_AT, available_utc=FIXED_AT)
+    store.append("bars_1m_live", fix, source="icm", symbol="XAUUSD")
+    spike = _spiked(minutes, LATE)
+    store.append("bars_1m_broker", _written(spike[spike["ts_utc"] == LATE]), source="icm-probe", symbol="XAUUSD")
+    return store
+
+
+def test_an_honest_correction_of_a_quarantined_minute_is_read_once_written_as_the_engine_holds_it(tmp_path, minutes):
+    """RC3 of feature parity (docs/data/feature-parity-rc3.md): the quarantine dropped every version of a quarantined
+    minute, the honest correction the engine reads included, so every icm vector's d1/h4 context differed from the
+    engine's (23 of 23 after the 2026-12-08 deploy; 0 with the correction read). The snapshot now drops only the
+    quarantined version: the correction counts from its write time, as the engine holds it."""
+    store = _corrected_store(tmp_path, minutes)
+    db = Database.open(tmp_path, "aux")
+    _cand(db, "c", AT)
+    assert fs.snapshot_pending(db, store, as_of=SLOT, **ACC)["status"] == {"ok": 1}
+    assert _same(_stored(db, "c"), fs.decision_features(minutes, "1h", AT))
+    assert not _same(_stored(db, "c"), fs.decision_features(minutes[minutes["ts_utc"] != LATE], "1h", AT))  # power
+
+
+def test_a_quarantined_minute_is_never_back_filled_from_another_feed_and_the_arm_read_keeps_the_minute_rule(tmp_path,
+                                                                                                          minutes):
+    """Version-precise quarantine is the snapshot's read only (`minute_versions(quarantine="version")`): before the
+    correction is written the minute has no version at all (the terminal's M1 replays the spike: quant 2026-10-27),
+    from its write time the correction's prices; the default (the arm read, research/arm_integrity.py, and every
+    other caller) still leaves the minute out of every feed."""
+    from goldbot.data.account_bars import as_of_minutes, minute_versions
+    store = _corrected_store(tmp_path, minutes)
+    kw: dict[str, Any] = {"account_id": "icm-probe", "broker": "icm", "symbol": "XAUUSD",
+                          "start": LATE - pd.Timedelta(hours=1), "end": LATE + pd.Timedelta(hours=1), "as_of": SLOT,
+                          "legacy_before": None, "reference": None}
+    exact = minute_versions(store, quarantine="version", **kw)
+    before = as_of_minutes(exact, FIXED_AT - pd.Timedelta(seconds=1))
+    assert LATE not in set(before["ts_utc"])
+    after = as_of_minutes(exact, FIXED_AT)
+    got = after[after["ts_utc"] == LATE]
+    want = minutes[minutes["ts_utc"] == LATE]
+    assert len(got) == 1 and got["bid_close"].iloc[0] == want["bid_close"].iloc[0] and got["rank"].iloc[0] == 0
+    default = minute_versions(store, **kw)
+    assert LATE not in set(default["ts_utc"]) and len(default) == len(exact) - 1
+
+
 def test_minutes_without_a_write_time_mark_the_snapshot_pit_nominal(tmp_path, minutes):
     store = Store(tmp_path / "data")
     store.append("bars_1m_live", minutes.drop(columns=["visible_at"]), source="icm", symbol="XAUUSD")
