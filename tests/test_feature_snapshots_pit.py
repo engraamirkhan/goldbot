@@ -151,7 +151,8 @@ def test_a_quarantined_version_still_in_its_table_after_a_crash_is_read_by_no_sn
 FIXED_AT = LATE + pd.Timedelta(minutes=3)        # the honest correction's write time: after the close, before AT
 
 
-def _corrected_store(tmp_path, minutes: pd.DataFrame) -> Store:
+def _corrected_store(tmp_path, minutes: pd.DataFrame, *, fix: dict[str, Any] | None = None,
+                     fix_source: str = "icm") -> Store:
     """The 2026-10-26 incident on one minute (docs/data/feature-parity-rc3.md): the broker's live key held a wrong copy
     of LATE (spiked); it was moved to quarantine (`quarantine.move_rows`), and an honest correction was written to the
     same table with visible_at = available_utc = its write time (never backdated). The terminal's M1 replays the
@@ -161,8 +162,10 @@ def _corrected_store(tmp_path, minutes: pd.DataFrame) -> Store:
     store.append("bars_1m_live", _stamped(_spiked(minutes, LATE)), source="icm", symbol="XAUUSD")
     qr.move_rows(store, "bars_1m_live", source="icm", symbol="XAUUSD", reason=qr.TZ_MISLABEL,
                  select=lambda _, r: pd.to_datetime(r["ts_utc"], utc=True) == LATE, now=FIXED_AT, apply=True)
-    fix = minutes[minutes["ts_utc"] == LATE].assign(visible_at=FIXED_AT, available_utc=FIXED_AT)
-    store.append("bars_1m_live", fix, source="icm", symbol="XAUUSD")
+    row = minutes[minutes["ts_utc"] == LATE].assign(visible_at=FIXED_AT, available_utc=FIXED_AT)
+    for col, value in (fix or {}).items():
+        row = row.drop(columns=[col]) if value is None else row.assign(**{col: value})
+    store.append("bars_1m_live", row, source=fix_source, symbol="XAUUSD")
     spike = _spiked(minutes, LATE)
     store.append("bars_1m_broker", _written(spike[spike["ts_utc"] == LATE]), source="icm-probe", symbol="XAUUSD")
     return store
@@ -201,6 +204,40 @@ def test_a_quarantined_minute_is_never_back_filled_from_another_feed_and_the_arm
     assert len(got) == 1 and got["bid_close"].iloc[0] == want["bid_close"].iloc[0] and got["rank"].iloc[0] == 0
     default = minute_versions(store, **kw)
     assert LATE not in set(default["ts_utc"]) and len(default) == len(exact) - 1
+
+
+def _versions_at(store: Store, *at: pd.Timestamp) -> list[set[pd.Timestamp]]:
+    from goldbot.data.account_bars import as_of_minutes, minute_versions
+    v = minute_versions(store, account_id="icm-probe", broker="icm", symbol="XAUUSD",
+                        start=LATE - pd.Timedelta(hours=1), end=LATE + pd.Timedelta(hours=1), as_of=SLOT,
+                        legacy_before=None, reference=None, quarantine="version")
+    return [set(as_of_minutes(v, t)["ts_utc"]) for t in at]
+
+
+AS_OFS = (LATE + pd.Timedelta(minutes=1), LATE + pd.Timedelta(minutes=2), FIXED_AT, AT, SLOT)
+
+
+@pytest.mark.parametrize("fix", [
+    {"available_utc": None},                                                      # (a) no write stamp
+    {"visible_at": LATE + pd.Timedelta(minutes=1), "available_utc": LATE + pd.Timedelta(minutes=1, seconds=30)},  # (b)
+], ids=["unstamped", "live-built"])
+def test_an_unstamped_or_live_built_version_of_a_quarantined_minute_is_read_by_no_snapshot(tmp_path, minutes, fix):
+    """Quant C1 (review of RC3): at a quarantined minute only a version in the correction form of data/quarantine.py
+    (available_utc stamped, visible_at >= available_utc) is read. A same-feed version no quarantine row names but
+    without a write stamp (a), or stamped as built live at the close (b), is read at no as_of; the honest correction
+    still is."""
+    store = _corrected_store(tmp_path / "bad", minutes, fix=fix)
+    assert all(LATE not in got for got in _versions_at(store, *AS_OFS))
+    honest = _versions_at(_corrected_store(tmp_path / "ok", minutes), FIXED_AT - pd.Timedelta(seconds=1), FIXED_AT)
+    assert LATE not in honest[0] and LATE in honest[1]
+
+
+def test_a_quarantine_on_the_legacy_live_key_never_releases_an_own_key_copy_no_quarantine_row_judged(tmp_path, minutes):
+    """Code review LOW of RC3: the live feed's two keys are two feeds for the quarantine. A correction-form copy on
+    the account's own key (source icm-probe) of a minute quarantined only from the broker's legacy key (source icm)
+    was never judged by any quarantine row, so the minute stays out of every feed."""
+    store = _corrected_store(tmp_path, minutes, fix_source="icm-probe")
+    assert all(LATE not in got for got in _versions_at(store, *AS_OFS))
 
 
 def test_minutes_without_a_write_time_mark_the_snapshot_pit_nominal(tmp_path, minutes):
