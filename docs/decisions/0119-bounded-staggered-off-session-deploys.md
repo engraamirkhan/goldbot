@@ -52,5 +52,18 @@ canary, the opens see no planned restart, and every deploy is verified per accou
   deployed by hand with its reason.
 - `~/bin/goldbot-deploy-all` (and the ops VM's copy) must be re-installed from the repo; until then the old script
   runs and has none of this.
+- Amended 2026-12-08 (rule-4 decisions item; SRE review of the evening-deploy false FAIL, finding
+  DEPLOY-RULE4-DAILY-BREAK): the engines journal a decision only when they have something to record, and the
+  measured per-close journal coverage in open market is 86-89 % on the gold-only accounts (12-01..12-08: icm-demo
+  427/480, vantage-demo 412/480, healthy runs of 4 missed closes), with no part from about an hour before the daily
+  break until 23:30-00:15 UTC after the reopen and none after the Friday cut. So `deploy_check` judges decisions only
+  at expected closes (session table open 90 min before to 60 min after; Friday closed from the friday_cut) and FAILs
+  after 5 of them without a part (`deploy_check.missed_closes`). Detection latency for an engine that is alive but
+  whose decision path is broken moves from 1 to 5 expected closes, about 17 to about 77 min after the deploy (the
+  bridge, pass, entry and positions items still FAIL at the first check). A recheck due later than 30 min is a
+  one-shot timer on the brain (hardened as goldbot-run-job@) that alerts PENDING or FAIL by Telegram with the
+  rollback for what the run changed; goldbot-deploy-all exits 3 for that case. What would change this:
+  DECISIONS-FRESHNESS lands (an engine marker at every decision close, rows or not, with a health check on its
+  freshness); then `missed_closes` goes back to 1-2.
 - What would change this: a measured canary pass time over 120 s (shorten the gate or move the gate to a lighter
   signal), or release directories landing (then the stop is staggered too and the session windows can narrow).

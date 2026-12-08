@@ -43,7 +43,8 @@ def _snap(**features: float | None) -> fs.Snapshot:
 
 
 def _candidate(tmp_path: Path, cid: str, served: fs.Snapshot, trained: fs.Snapshot | None, *,
-               version: str = "sr-v2-icm-1", at: pd.Timestamp = NOW - pd.Timedelta(days=1)) -> None:
+               version: str = "sr-v2-icm-1", at: pd.Timestamp = NOW - pd.Timedelta(days=1),
+               read_rule: str | None = fs.READ_RULE) -> None:
     with exploration.ledger_db(str(tmp_path)).write() as conn:
         ssha = fs.store_vector(conn, served)
         conn.execute("INSERT INTO exploration_model_scores (candidate_id, model_version, model_sha256, spec_version, "
@@ -53,9 +54,9 @@ def _candidate(tmp_path: Path, cid: str, served: fs.Snapshot, trained: fs.Snapsh
         if trained is not None:
             tsha = fs.store_vector(conn, trained)
             conn.execute("INSERT INTO exploration_feature_snapshots (candidate_id, status, vector_sha256, decision_ns, "
-                         "available_utc_max_ns, bars_as_of_ns, pit, nominal_minutes, detail, recorded_ns) "
-                         "VALUES (?, 'ok', ?, ?, ?, ?, 'written', 0, NULL, 0)",
-                         (cid, tsha, int(at.value), int(at.value), int(NOW.value)))
+                         "available_utc_max_ns, bars_as_of_ns, pit, nominal_minutes, detail, recorded_ns, read_rule) "
+                         "VALUES (?, 'ok', ?, ?, ?, ?, 'written', 0, NULL, 0, ?)",
+                         (cid, tsha, int(at.value), int(at.value), int(NOW.value), read_rule))
 
 
 def _check(tmp_path: Path) -> list[Any]:
@@ -130,3 +131,39 @@ def test_an_unreadable_aux_db_warns_and_never_raises(tmp_path):
 
 def test_the_served_statuses_are_the_scorers():
     assert fp.SERVED == shadow_scoring.SERVED_STATUSES
+
+
+def test_the_row_reports_the_newest_days_share_beside_the_window_so_a_fix_shows_before_the_window_clears(tmp_path):
+    """ENG-FEATURE-PARITY passes on a trading day (docs/data/feature-parity-rc3.md): the 7-day share still counts
+    the days before a fix and keeps the status, while the newest day with joined candidates shows the day's own share."""
+    _model(tmp_path)
+    for i in range(3):
+        _candidate(tmp_path, f"old{i}", _snap(d1_slope_ema20=-0.6), _snap(), at=NOW - pd.Timedelta(days=3, hours=i))
+    for i in range(5):
+        _candidate(tmp_path, f"new{i}", _snap(), _snap(), at=NOW - pd.Timedelta(days=1, hours=i))
+    [row] = _check(tmp_path)
+    assert row.status == "warn" and "5 of 8" in row.reason
+    assert f"newest day 2026-12-06 ({fs.READ_RULE} snapshots): 5 of 5 (100.0%)" in row.reason
+
+
+def test_one_day_of_joins_needs_no_separate_day_figure(tmp_path):
+    _model(tmp_path)
+    for i in range(3):
+        _candidate(tmp_path, f"c{i}", _snap(), _snap())
+    [row] = _check(tmp_path)
+    assert row.status == "ok" and "newest day" not in row.reason
+
+
+def test_the_newest_day_counts_only_current_read_rule_rows(tmp_path):
+    """Quant C3 (review of RC3): the newest-day figure is the pass read, so it counts only snapshots built under the
+    current read rule (feature_snapshots.READ_RULE); the 7-day window keeps every row and the status."""
+    _model(tmp_path)
+    _candidate(tmp_path, "early", _snap(), _snap(), at=NOW - pd.Timedelta(days=3))
+    for i in range(2):
+        _candidate(tmp_path, f"r1-{i}", _snap(d1_slope_ema20=-0.6), _snap(), at=NOW - pd.Timedelta(days=1, hours=i),
+                   read_rule="engine_read-1")
+    for i in range(3):
+        _candidate(tmp_path, f"r2-{i}", _snap(), _snap(), at=NOW - pd.Timedelta(days=1, hours=i + 2))
+    [row] = _check(tmp_path)
+    assert row.status == "warn" and "4 of 6" in row.reason
+    assert f"newest day 2026-12-06 ({fs.READ_RULE} snapshots): 3 of 3 (100.0%)" in row.reason

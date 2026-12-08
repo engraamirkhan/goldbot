@@ -154,7 +154,7 @@ findings:
     severity: medium
     due: 2026-12-09
     source: cfo hosting books 2026-12-05 s.4 / 2026-12-07 s.7 (a monthly cost increase with no recorded decision; the CTO confirms 1/8 is enough under A2, measured against the order-lane steal rule)
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-08, evidence: "ADR 0121 (cto with sre, hosting books s.8): recorded, split by measurement. sar 2026-12-07/08 and /proc/stat since the 11-14 boot, % of the OCPU: vantage busy 3.9-8.5 % hourly (6.6 % since boot), steal 1.4-2.7 %, so it returns to BASELINE_1_8 at the PAYG move (weekend, market closed, deploy rules, post-change steal and PSI check, revert if over 20 %); probe busy 7.9-17.4 % hourly, 10 of 46 hours over the 12.5 % 1/8 guarantee, steal 1.8-3.8 %, so it stays BASELINE_1_2 (burst-dependent at 1/8, the 2026-11-12..14 steal failure mode). No shape changed while on promotion/grace"}}
 
   - id: P9-GRACE-FALLBACK
     title: Bridge-host reclaim fallback ready (bridge data backed up, broker-side stop+target on every open demo position, no-new-entries cut-off armed)
@@ -824,7 +824,7 @@ findings:
     owner: data-engineer
     severity: high
     due: 2026-12-14
-    source: G7 red-team 2026-12-07 CTO F7 and research-director finding 2; root-cause note by 12-10; passes at >= 99 % of candidates matching every served model's inputs on a trading day that includes an engine restart, with a daily health row
+    source: "G7 red-team 2026-12-07 CTO F7 and research-director finding 2; root-cause notes docs/data/feature-parity-2026-12-07.md and docs/data/feature-parity-rc3.md; health row parity:<model_version> (newest day on current read_rule rows). Pass rule (quant C4, review of RC3 2026-12-08): Passes when, on nightly-written snapshots with read_rule = engine_read-2 only, for 3 consecutive UTC trading days after the deploy, every account with >= 10 joined candidates that day has inputs-match share >= 0.99 and all-columns share >= 0.99 at TOL 1e-6; the 3 days together include, per account, >= 1 engine restart, >= 1 Sunday/Monday open (Asia session) and >= 1 d1 rollover; any miss is attributed (RC4, F5 or new) before the pass is recorded. The 2026-12-08 in-memory 65/65 is root-cause evidence, not pass evidence."
     check: {fn: manual, params: {}}
 
   - id: RBR15-CONTROL-MAP
@@ -913,7 +913,23 @@ findings:
     owner: data-engineer
     severity: medium
     due: 2026-12-12
-    source: quant review 2026-12-07 (RC2 reached about 110 decision-frame columns on vantage; admit a pre-rule row only if recomputing it under engine_read gives the model inputs within 1e-3 relative; boundary is the snapshot write time, filter on read_rule)
+    source: "quant review 2026-12-07 (RC2 reached about 110 decision-frame columns on vantage; admit a pre-rule row only if recomputing it under engine_read gives the model inputs within 1e-3 relative; boundary is the snapshot write time, filter on read_rule). Follow-up F1 (quant review of RC3 2026-12-08, not implemented yet): self_retrain._snapshots admits only read_rule IN ('engine_read-1','engine_read-2'); test: a NULL-rule ok snapshot is not in the training frame"
+    check: {fn: manual, params: {}}
+
+  - id: D1-CONTEXT-SEED
+    title: d1 context seeded from a closed-bar d1 store built from the engine's minute versions (X2 block), guarded by a served-inputs-fit-memory test
+    owner: ml-researcher
+    severity: medium
+    due: 2027-01-08
+    source: "quant review of RC3 2026-12-08 (docs/data/feature-parity-rc3.md): d1_slope_ema20 needs 92 daily bars by registry.COLUMN_LOOKBACKS (ADR 0104 section 4) and the engine holds about 62, so the column depends on the window start on every path; h4 atr_ratio_14_100 and vol_tercile also exceed the about 375 h4 bars held. Keep d1_slope_ema20 in served models until then, K +0; decided by rule, no OOF drop-vs-seed comparison; guard test test_served_context_inputs_fit_the_engine_memory"
+    check: {fn: manual, params: {}}
+
+  - id: ENGINE-QUARANTINE-WARMSTART
+    title: Engine warm start ignores bars_quarantine, so a crash in the middle of move_rows lets a quarantined version be read
+    owner: trading-safety-reviewer
+    severity: medium
+    due: 2026-12-18
+    source: "quant and data-engineer review of RC3 2026-12-08 (docs/data/feature-parity-rc3.md What remains 3): move_rows writes the quarantine copy before it rewrites the table; the snapshot drops a version still in its table, the engine's warm start (engine/history.py) does not read bars_quarantine at all"
     check: {fn: manual, params: {}}
 
   - id: TWIN-PARITY
@@ -946,4 +962,20 @@ findings:
     severity: low
     due: 2026-12-18
     source: research-director ruling 2026-12-07 (stop distance against the quoted spread and the broker stops level)
+    check: {fn: manual, params: {}}
+
+  - id: DEPLOY-RULE4-DAILY-BREAK
+    title: Rule 4 no longer false-FAILs gold-only accounts after an evening deploy (decisions gap in the pre-close / daily-break quiet window)
+    owner: sre
+    severity: medium
+    due: 2026-12-12
+    source: 2026-12-08 21:40 UTC box deploy, rule 4 at 21:55 FAILed icm-demo and vantage-demo and advised a brain rollback though the brain was already running; 2026-12-07 (no deploy) shows no decision parts 21:00-23:30 UTC on both
+    check: {fn: manual, params: {done_on: 2026-12-08, evidence: "commit fix: rule 4 waits through the pre-close / daily-break quiet window, branch fix/rule4-daily-break-1209: deploy_check treats a close within 60 min before a close or after a reopen of the account's session table as quiet (PENDING with next expected close and recheck_at), open-market silence still FAILs; deploy-all rechecks at recheck_at or prints the command, and names the box rollback when the brain was already running; tests in test_deploy_check.py and test_goldbot_deploy_all_sh.py"}}
+
+  - id: DECISIONS-FRESHNESS
+    title: Engine writes a per-decision-close marker even with no rows, plus a health check on its freshness (co-owner data-engineer)
+    owner: sre
+    severity: medium
+    due: 2026-12-18
+    source: SRE review 2026-12-08 of the rule-4 quiet-window fix (vantage-demo silent about 5 h on 2026-12-02 with no alert; rule 4 can only infer liveness from decision rows)
     check: {fn: manual, params: {}}

@@ -709,14 +709,38 @@ and the rest still arrives. It never contains account numbers or emails.
   its canary's passes). A host argument that is not an ssh alias (one starting with `-` included) stops the run. A host that does not answer in
   time prints `<host> TIMED OUT after N s`; the box's own deploy ignores the hang-up and finishes, so the box is
   then judged by its checkout and its last record (`state/deploys.jsonl`): on the target and `deployed`, the run
-  goes on; anything else holds every later host. Install or update the operator copy from the repo with
-  `install -m 755 goldbot/ops/linux/goldbot-deploy-all.sh ~/bin/goldbot-deploy-all`.
+  goes on; anything else holds every later host. Rule 4 then adds 600 s, plus the recheck (at most 30 min,
+  `GOLDBOT_RULE4_RECHECK_MAX_S`) and up to 2 x 300 s for the two checks over ssh: a run ends at most about 50 min
+  after the brain's record; a later recheck is scheduled on the brain, not waited for. Install or update the
+  operator copy from the repo on BOTH operator machines (the ops VM and the Mac) after every merge that changes it:
+  `install -m 755 goldbot/ops/linux/goldbot-deploy-all.sh ~/bin/goldbot-deploy-all`, then check that
+  `shasum -a 256 ~/bin/goldbot-deploy-all` (the Mac; `sha256sum` on the VM) equals the merged file's
+  (`git show origin/main:goldbot/ops/linux/goldbot-deploy-all.sh | shasum -a 256`), and record both in the deploy note.
 * **Rule 4 in every deploy log.** About 10 minutes after the brain's record, goldbot-deploy-all runs
   `python -m goldbot.ops.deploy_check --since <deploy start>` on the brain and prints one block per account: bridge,
-  pass, decisions, entry, positions, each ok / wait / fail, and PASS / PENDING / FAIL. PENDING (no 15m decision
-  close since the deploy, or the market closed) is checked once more after the next close. FAIL ends the run with
-  `rule 4: NOT MET` and the rollback command; the operator rolls back (`sudo goldbot-deploy --rollback <previous
-  sha>` on the brain) and checks that trading resumed on that account. Run it by hand any time, on the brain:
+  pass, decisions, entry, positions, each ok / wait / fail, and PASS / PENDING / FAIL. Decisions count only at an
+  *expected* 15m close: the market open from 90 min before it to 60 min after it (settings `deploy_check`; on Friday
+  the market counts as closed from the gold friday_cut, 19:30 UTC in winter). The gold-only engines journal nothing
+  from about an hour before the daily break until 23:30-00:15 UTC after the reopen, and miss up to 4 open-market
+  closes in a row when they have nothing to record (SRE 12-01..12-08), so decisions FAIL only after 5 expected closes
+  in a row without a part. A gap there, fewer than 5 such closes, or a closed market is PENDING, with the close it is
+  judged at: after a 21:40 UTC winter deploy, the 5th expected close from 00:45 UTC (01:45, re-check after 01:47).
+  The run checks again at that time when it is within 30 min (`GOLDBOT_RULE4_RECHECK_MAX_S`); later, it schedules
+  the check on the brain as a one-shot timer (`goldbot-rule4-<deploy start>`, as the goldbot user, hardened as
+  goldbot-run-job@, removed when done) that sends a PENDING or FAIL result to Telegram with the rollback for what the
+  run changed, and ends with `rule 4: PENDING until <time> UTC: scheduled on the brain ...` and exit 3. The timer is
+  lost if the brain reboots before then: `systemctl list-timers 'goldbot-rule4-*'` on the brain shows it; if it is
+  gone, run the printed command yourself. If it could not be scheduled: `NOT scheduled ... Check again then with:
+  ssh ... deploy_check --since <deploy start>`, which you run at that time, and exit 1. Exit codes of the run: 0
+  deployed and rule 4 PASS; 3 rule 4 PENDING with the recheck scheduled and nothing else wrong; 1 anything else (a
+  host failed or timed out, rule 4 FAIL or NOT CHECKED, a PENDING not scheduled). Nothing is wrong yet on 3. A long open-market silence (vantage-demo ~20 closes on
+  2026-12-02) still FAILs a deploy that falls in it: a known limit until finding DECISIONS-FRESHNESS lands. FAIL ends
+  the run with `rule 4: NOT MET` and the rollback for what the run changed: the brain's (`sudo goldbot-deploy
+  --rollback <previous sha>` on the brain) only when the brain reported `deployed`; the MT5 boxes' (the same command
+  on each box whose checkout moved to the target, a timed-out one included) when the brain was held, not in the run
+  or `already running`; both when unsure (the brain timed out or failed, or `already running` while engines restarted
+  after the deploy started: the Telegram approval timer applied the same commit). Check that trading resumed on
+  that account. Run it by hand any time, on the brain:
   `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.deploy_check --since $(( $(date +%s) - 900 ))'`.
 * **A deploy's own alerts are held (ADR 0094).** While `state/deploy_window.json` (written by goldbot-deploy on the
   brain, from the switch to 20 min after the record) or `state/deploy_window_manual.json` (opened on the brain with

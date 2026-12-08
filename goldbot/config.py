@@ -1425,6 +1425,23 @@ class FindingsSettings(_Section):
     telegram: bool = True                                   # also one Telegram line a day for critical/high events
 
 
+class DeployCheckSettings(_Section):
+    """The post-deploy rule-4 check (goldbot/ops/deploy_check.py, ADR 0119 item 4). "decisions journalled" proves a
+    live engine only at a 15m close where it has something to journal; a gold-only engine journals nothing from about
+    an hour before the daily break until after the reopen (2026-12-07, no deploy: icm-demo and vantage-demo wrote no
+    decision part 21:00-23:30 UTC, the break being 21:59-23:02 UTC). So a close within `pre_close_quiet_min` before a
+    close of the account's published session table, or within `reopen_quiet_min` after a reopen, is not evidence: a
+    gap there is PENDING with the next expected close, never PASS. Measured margins, not derivable from the engine
+    (no code path stops journalling at a fixed time); widen rather than narrow them, a wider one only waits longer.
+    SRE evidence 12-01..12-08: the first part after a weekday reopen came at 23:30, 23:45 or 00:15:01 (zero slack at
+    60 min), hence 90. Open-market closes are not all journalled either (icm-demo 427/480, runs of 4 missed closes),
+    so a FAIL needs `missed_closes` expected closes in a row without a part: 5, one more than the longest healthy run
+    measured on icm-demo (3 would FAIL that run at its third close). Reporting only."""
+    pre_close_quiet_min: int = Field(60, ge=0, le=240)      # a close this close before the market closes is quiet
+    reopen_quiet_min: int = Field(90, ge=0, le=240)         # a close this soon after a reopen is quiet
+    missed_closes: int = Field(5, ge=1, le=96)              # FAIL only after this many expected closes with no part
+
+
 class TradesViewSettings(_Section):
     """The trades screens' plan figures (docs/design/trades-ux-2026-10-27.md §2.4, item 131; goldbot/api/today_ledger.py).
     Reporting only: nothing here sizes, gates or limits a trade."""
@@ -1754,6 +1771,7 @@ class Settings(_Section):
     weekly_review: WeeklyReviewSettings = Field(default_factory=WeeklyReviewSettings)
     monthly_review: MonthlyReviewSettings = Field(default_factory=MonthlyReviewSettings)
     findings: FindingsSettings = Field(default_factory=FindingsSettings)
+    deploy_check: DeployCheckSettings = Field(default_factory=DeployCheckSettings)
     model_quality: ModelQualitySettings = Field(default_factory=ModelQualitySettings)
     trades_view: TradesViewSettings = Field(default_factory=TradesViewSettings)
 
