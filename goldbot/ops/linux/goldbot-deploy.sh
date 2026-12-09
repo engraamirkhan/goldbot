@@ -486,6 +486,7 @@ ci_unknown() {  # forward deploy, CI unreadable: nothing changes; a Telegram app
 
 ci_backoff() {  # approval mode: true while this target's last unreadable answer is under CI_BACKOFF_S old (ask later)
   [ "$MODE" = approval ] || return 1
+  [ -f "$VAR/ci_unknown" ] || return 1                  # no unknown yet: nothing on stderr every tick
   local t at; read -r t at < "$VAR/ci_unknown" 2> /dev/null || return 1
   [ "$t" = "$TARGET" ] && [[ "$at" =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - at )) -lt "$CI_BACKOFF_S" ]
 }
