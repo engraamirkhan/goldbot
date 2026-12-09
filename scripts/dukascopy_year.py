@@ -187,16 +187,69 @@ def datafeed_url(day: dt.date, side: str, inst: Instrument | None = None) -> str
 # Seconds to wait before each archive request (`--pause`). 0 on Actions (one runner, its own throttling); a local Mac
 # pull of the pre-2010 years runs with a pause so a backfill of thousands of day files stays polite.
 REQUEST_PAUSE_S = 0.0
+# Seconds a single archive request may take (`--timeout`). 2026-12-02: from the brain the datafeed throttled by answering
+# slowly (32 s; one request hung 134 s), so a 30 s limit turned slow answers into lost days; the brain pull passes 90.
+REQUEST_TIMEOUT_S = 30.0
 # `--no-node-fallback`: archive only. A local pull does not download and run dukascopy-node from npm.
 NODE_FALLBACK = True
 
 
-def _http_get(url: str, timeout: int = 30) -> bytes:
-    if REQUEST_PAUSE_S > 0:
-        time.sleep(REQUEST_PAUSE_S)
+# HTTP 429 (throttled) and 503 (busy): wait and ask again, honouring the server's Retry-After (seconds, capped), else
+# this schedule; then the error goes up to the day/week retries as before. Measured 2026-10-26 and 2026-12-02: the
+# datafeed answers a burst from one host with 429; before this a 429 cost the whole week chunk a 10-30 s retry and,
+# on the last attempt, the day (missing_weekdays asked again). Any other HTTP error is not retried here.
+THROTTLE_CODES = frozenset({429, 503})
+THROTTLE_BACKOFF_S = (5.0, 15.0, 45.0, 120.0)
+THROTTLE_MAX_WAIT_S = 300.0
+
+
+def _retry_after(exc: urllib.error.HTTPError) -> float | None:
+    raw = exc.headers.get("Retry-After") if exc.headers is not None else None
+    try:
+        return max(0.0, float(raw)) if raw is not None else None
+    except ValueError:            # an HTTP date: use the schedule
+        return None
+
+
+# A day's m1 bi5 is about 15-40 kB; anything near this cap is not a candle file (security review of afda82e0)
+MAX_BODY_BYTES = 16 * 1024 * 1024
+
+
+class _HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to another https URL; one that leaves https is refused as an HTTP error."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        if not str(newurl).lower().startswith("https://"):
+            raise urllib.error.HTTPError(req.full_url, code, f"redirect to a non-https URL refused: {newurl}",
+                                         headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def install_https_only_opener() -> None:
+    """urlopen through _HttpsOnlyRedirect for the rest of this process (main(); tests patch urlopen itself)."""
+    urllib.request.install_opener(urllib.request.build_opener(_HttpsOnlyRedirect()))
+
+
+def _http_get(url: str, timeout: float | None = None) -> bytes:
+    timeout = REQUEST_TIMEOUT_S if timeout is None else timeout
     req = urllib.request.Request(url, headers={"User-Agent": "goldbot-data/1"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 (fixed https host)
-        return bytes(r.read())
+    for attempt in range(len(THROTTLE_BACKOFF_S) + 1):
+        if REQUEST_PAUSE_S > 0:
+            time.sleep(REQUEST_PAUSE_S)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 (fixed https host)
+                body = bytes(r.read(MAX_BODY_BYTES + 1))
+            if len(body) > MAX_BODY_BYTES:
+                raise OSError(f"{url}: response larger than {MAX_BODY_BYTES} bytes; refused")
+            return body
+        except urllib.error.HTTPError as exc:
+            if exc.code not in THROTTLE_CODES or attempt == len(THROTTLE_BACKOFF_S):
+                raise
+            wait = _retry_after(exc)
+            wait = min(THROTTLE_BACKOFF_S[attempt] if wait is None else wait, THROTTLE_MAX_WAIT_S)
+            print(f"  HTTP {exc.code} from the datafeed; waiting {wait:.0f} s (attempt {attempt + 1})", flush=True)
+            time.sleep(wait)
+    raise AssertionError("unreachable")
 
 
 def _fetch_datafeed(start: dt.date, end: dt.date, side: str, inst: Instrument | None = None) -> tuple[pd.DataFrame | None, str]:
@@ -317,10 +370,11 @@ def download_side(start: dt.date, end: dt.date, side: str, outdir: Path, attempt
 
 
 def missing_weekdays(df: pd.DataFrame, start: dt.date, end: dt.date) -> list[dt.date]:
-    """Weekdays in [start, end) with no bar at all (closures included: a refetch of those is cheap and returns empty)."""
+    """Trading days (Sunday to Friday) in [start, end) with no bar at all (closures included: a refetch of those is cheap
+    and returns empty). Sunday counts: it carries the Asian open, and a throttled Sunday used to be lost for good."""
     have = set(pd.DatetimeIndex(df["ts_utc"]).date)
     days = (start + dt.timedelta(days=i) for i in range((end - start).days))
-    return [d for d in days if d.weekday() < 5 and d not in have]
+    return [d for d in days if d.weekday() != 5 and d not in have]   # Sunday carries the Asian open
 
 
 def month_bars(start: dt.date, end: dt.date, tmp: Path, attempts: int = 2,
@@ -456,11 +510,15 @@ def main() -> int:
     ap.add_argument("--sealed", action="store_true",
                     help="map instruments only: allow months at or after the holdout cut 2025-10-01 (sealed output, "
                          "never a research store; quant R10)")
+    ap.add_argument("--timeout", type=float, default=30.0,
+                    help="seconds one archive request may take (default 30; the brain pull passes 90)")
     ap.add_argument("--no-node-fallback", action="store_true",
                     help="read the bi5 archive only; never fall back to dukascopy-node (npx)")
     args = ap.parse_args()
-    global REQUEST_PAUSE_S, NODE_FALLBACK
+    global REQUEST_PAUSE_S, NODE_FALLBACK, REQUEST_TIMEOUT_S
     REQUEST_PAUSE_S = max(0.0, args.pause)
+    REQUEST_TIMEOUT_S = max(5.0, args.timeout)
+    install_https_only_opener()
     NODE_FALLBACK = not args.no_node_fallback
     try:
         inst = instrument(args.symbol)

@@ -1,8 +1,11 @@
 import datetime as dt
+import email.message
 import importlib.util
 import os
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pandas as pd
@@ -403,10 +406,18 @@ def _day_frame(days: list[dt.date]) -> pd.DataFrame:
     return pd.DataFrame({"ts_utc": ts, "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 1.0})
 
 
-def test_missing_weekdays_lists_only_empty_weekdays():
+def test_missing_weekdays_lists_only_empty_trading_days():
     have = _day_frame([dt.date(2020, 5, 25), dt.date(2020, 5, 29)])
     miss = dy.missing_weekdays(have, dt.date(2020, 5, 25), dt.date(2020, 6, 1))
-    assert miss == [dt.date(2020, 5, 26), dt.date(2020, 5, 27), dt.date(2020, 5, 28)]
+    # Sunday 05-31 carries the Asian open (about 60-120 bars): asked for again too; Saturday 05-30 never trades
+    assert miss == [dt.date(2020, 5, 26), dt.date(2020, 5, 27), dt.date(2020, 5, 28), dt.date(2020, 5, 31)]
+
+
+def test_a_throttled_sunday_is_asked_for_again():
+    """2026-12-02: 9 of 48 Sunday opens were missing from the 2026 file (11-08, 11-15, 11-22 in the backfill), each
+    showing as a Monday 00:00 'spike': missing_weekdays skipped Sundays, so a throttled Sunday was never retried."""
+    have = _day_frame([dt.date(2026, 11, 9), dt.date(2026, 11, 10)])
+    assert dt.date(2026, 11, 8) in dy.missing_weekdays(have, dt.date(2026, 11, 8), dt.date(2026, 11, 11))
 
 
 def test_download_side_refetches_days_a_salvage_pass_silently_dropped(monkeypatch, tmp_path):
@@ -641,7 +652,7 @@ def test_http_get_waits_the_pause_before_each_request(monkeypatch):
         def __exit__(self, *a):
             return False
 
-        def read(self):
+        def read(self, n=-1):
             return b""
 
     monkeypatch.setattr(dy.urllib.request, "urlopen", lambda req, timeout: _Resp())
@@ -698,3 +709,113 @@ def test_map_instruments_join_with_era_bands_and_the_holdout_cut():
     assert not us30.price_ok(16_000.0, dt.date(2024, 1, 1))          # a 2014 level in 2024: wrong era
     assert dy.INSTRUMENTS["xauusd"].era_key is None                   # gold's weekly pipeline is unchanged
     assert {"us30", "btcusd", "usindex", "xaueur", "eurgbp", "eurusd", "de40"} <= set(dy._map_instruments())
+
+
+# --- HTTP 429/503 backoff (ADR 0118): honour Retry-After, back off, then give up -------------
+class _Throttled(urllib.error.HTTPError):
+    def __init__(self, code: int, retry_after: str | None):
+        hdrs = email.message.Message()
+        if retry_after is not None:
+            hdrs["Retry-After"] = retry_after
+        super().__init__("https://datafeed.dukascopy.com/x", code, "throttled", hdrs, None)
+
+
+class _Body:
+    def __init__(self, data: bytes):
+        self.data = data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self, n=-1):
+        return self.data
+
+
+def test_http_get_backs_off_on_429_honouring_retry_after_then_succeeds(monkeypatch):
+    slept: list[float] = []
+    monkeypatch.setattr(dy.time, "sleep", slept.append)
+    monkeypatch.setattr(dy, "REQUEST_PAUSE_S", 0.0)
+    answers: list[object] = [_Throttled(429, "7"), _Throttled(503, None), _Body(b"ok")]
+
+    def urlopen(req, timeout):
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    monkeypatch.setattr(dy.urllib.request, "urlopen", urlopen)
+    assert dy._http_get("https://datafeed.dukascopy.com/x") == b"ok"
+    assert slept[0] == 7.0                            # the server's Retry-After
+    assert slept[1] == dy.THROTTLE_BACKOFF_S[1]       # no header: the schedule
+
+
+def test_http_get_gives_up_after_the_backoff_schedule_and_caps_retry_after(monkeypatch):
+    slept: list[float] = []
+    monkeypatch.setattr(dy.time, "sleep", slept.append)
+    monkeypatch.setattr(dy, "REQUEST_PAUSE_S", 0.0)
+
+    def urlopen(req, timeout):
+        raise _Throttled(429, "86400")
+
+    monkeypatch.setattr(dy.urllib.request, "urlopen", urlopen)
+    with pytest.raises(dy.urllib.error.HTTPError):
+        dy._http_get("https://datafeed.dukascopy.com/x")
+    assert len(slept) == len(dy.THROTTLE_BACKOFF_S)
+    assert max(slept) <= dy.THROTTLE_MAX_WAIT_S
+
+
+def test_http_get_does_not_retry_a_404(monkeypatch):
+    slept: list[float] = []
+    monkeypatch.setattr(dy.time, "sleep", slept.append)
+    monkeypatch.setattr(dy, "REQUEST_PAUSE_S", 0.0)
+    calls: list[int] = []
+
+    def urlopen(req, timeout):
+        calls.append(1)
+        raise _Throttled(404, None)
+
+    monkeypatch.setattr(dy.urllib.request, "urlopen", urlopen)
+    with pytest.raises(dy.urllib.error.HTTPError):
+        dy._http_get("https://datafeed.dukascopy.com/x")
+    assert calls == [1] and slept == []
+
+
+def test_http_get_uses_the_request_timeout_setting(monkeypatch):
+    """2026-12-02: from the brain the datafeed answered slowly (32 s, one request hung 134 s) rather than with 429; a
+    fixed 30 s timeout turned slow answers into lost days. `--timeout` sets it (the brain pull passes 90)."""
+    seen: list[float] = []
+    monkeypatch.setattr(dy, "REQUEST_PAUSE_S", 0.0)
+    monkeypatch.setattr(dy, "REQUEST_TIMEOUT_S", 90.0)
+
+    def urlopen(req, timeout):
+        seen.append(timeout)
+        return _Body(b"x")
+
+    monkeypatch.setattr(dy.urllib.request, "urlopen", urlopen)
+    dy._http_get("https://datafeed.dukascopy.com/x")
+    assert seen == [90.0]
+
+
+# --- security review of afda82e0: bounded reads, https-only redirects ------------------------------------------------
+def test_http_get_refuses_a_body_over_the_cap(monkeypatch):
+    monkeypatch.setattr(dy, "REQUEST_PAUSE_S", 0.0)
+
+    class _Big(_Body):
+        def read(self, n=-1):
+            return b"x" * (dy.MAX_BODY_BYTES + 1 if n < 0 else min(n, dy.MAX_BODY_BYTES + 1))
+
+    monkeypatch.setattr(dy.urllib.request, "urlopen", lambda req, timeout: _Big(b""))
+    with pytest.raises(OSError, match="larger than"):
+        dy._http_get("https://datafeed.dukascopy.com/x")
+
+
+def test_a_redirect_that_leaves_https_is_refused():
+    h = dy._HttpsOnlyRedirect()
+    req = urllib.request.Request("https://datafeed.dukascopy.com/x")
+    with pytest.raises(urllib.error.HTTPError):
+        h.redirect_request(req, None, 302, "Found", {}, "http://evil.example/x")
+    ok = h.redirect_request(req, None, 302, "Found", {}, "https://datafeed.dukascopy.com/y")
+    assert ok is not None and ok.full_url.startswith("https://")

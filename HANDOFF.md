@@ -5,6 +5,14 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- **Research bars stale since 2026-12-01 (finding RESEARCH-BARS-STALE, ADR 0118 amendment 2026-12-09).** The 12-02
+  pull lane (`fix/dukascopy-ops-pull`) was reviewed but never opened as a PR, so no timer ever ran on the brain. This
+  branch carries it, and its backlog items are renumbered 301 and 302. New since then: the free datafeed now answers
+  both the brain and the Mac with an instant HTTP 429 that points to Dukascopy's requester-pays S3 bucket. The pull
+  therefore probes one file first. If the host refuses, it records `throttled`, builds nothing and exits 1, instead of
+  spending 3 h on backoff. Health `bars:dukascopy` WARNs past 8.5 d plus closure days. The fallback, the
+  requester-pays bucket (under $0.10 a month, needs an AWS account), waits on the owner's spend decision. Until then
+  the bars stay at 12-01, and the cost of record `.7` build stays blocked.
 - Bleeding demo arms stop sending (research-director ruling 2026-12-08, PERF-BLEEDING-ARMS / A1-NET-LOSS; ADR 0106
   survival first, the 11-22 evidence rule): S1A, Z2P, Z3D and F1A are `control_mode: replay_only` on every account
   (hash-neutral, 0 K; candidates keep recording taken 0 with r2 labels; RiskGate, stops, exits and caps unchanged).
@@ -274,6 +282,14 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
     catches them.
   - `registry_sync.check_outbox` names its unreadable-release reason `read_error`, so a cant_check is not a job
     failure (health judges the outbox's age).
+- **Dukascopy research bars: the brain now runs the weekly pull itself (2026-12-02, ADR 0118).** The store's bars had
+  ended 2026-11-06 and `research.discovery.bars_path` (`_raw/bars`) 2026-10-18. Cause: the weekly pull was
+  `local_bars.sh weekly`, run by hand on the Mac. Its launchd job was never built, the Mac jobs were retired 11-23, and
+  goldbot-ops does not exist. Fix: `scripts/dukascopy_pull.py` with `goldbot-dukascopy-pull.{service,timer}` (Saturday
+  04:20 UTC on the brain). It reuses `dukascopy_year.py`, which now backs off on HTTP 429/503, and delivers to
+  `_inbox/bars` and `_raw/bars` with sha256 sidecars and `MANIFEST.jsonl`. `load_into_store` now runs quality checks on
+  new minutes (`bars_quarantine`, `dq_events`, an `ingest` info row). Health `bars:dukascopy` WARNs past 8 days.
+  Install the units after the deploy that carries them (RUNBOOK "Weekly Dukascopy pull").
 - 2026-12-02 encoder stability run gate and the `seq1-emb-v3` spec (outcome-free, 0 K; no fit run). seq1-emb-v2
   failed its stability bar (5-seed mean CKA 0.690 against 0.85), so: `goldbot/research/seq1_emb_v3.py` is v2 with 2
   dims per view (N_Z 6), everything else v2's (v2's spec kept for provenance), and holds the frozen bars as module

@@ -875,12 +875,31 @@ findings:
     source: G7 red-team 2026-12-07 CTO U1 (0 of 19 models measured; the 28-day post-activation reference is never reached); passes when >= 1 serving model is measured within 48 h of the 12-13 retrain
     check: {fn: manual, params: {}}
 
+  # 2026-12-09 data-engineer (branch fix/research-bars-stale-1209): the 12-02 pull lane (ADR 0118: brain timer
+  # goldbot-dukascopy-pull, Sat 04:20 UTC; health bars:dukascopy WARN past 8.5 d + closure days; ingest QC to
+  # bars_quarantine/dq_events) was reviewed but never PR'd, so no timer ran; carried here plus a one-file probe that
+  # records `throttled` instead of 3 h of backoff. Blocker now: datafeed.dukascopy.com answers the brain AND the Mac
+  # with an instant HTTP 429 pointing to the requester-pays S3 bucket (ADR 0118 amendment 2026-12-09). Closes when
+  # bars:dukascopy is ok on the brain; the source decision (requester-pays bucket, AWS account) is with the owner via PD.
   - id: RESEARCH-BARS-STALE
     title: Brain research bars end 2026-12-01 (weekly push did not run); delivery moved off the laptop with a health WARN past 7 days
     owner: data-engineer
     severity: medium
     due: 2026-12-11
     source: cost-of-record lane 2026-12-07 (blocks the pre-registered v3 cor-2026-11-15.7 build, the v3 refresh check and discovery's recent window; nothing-on-laptop rule 2026-11-23)
+    check: {fn: manual, params: {}}
+
+  # CFO ruling 2026-12-09 (CTO view folded in): the free datafeed answers 429; approved the requester-pays history bucket
+  # within a small capped one-off and monthly budget with a provider budget alert; read-only keys scoped to that bucket,
+  # brain keyring only, data local and never republished. Owner's only steps: provider sign-up and key entry.
+  # Fallback if no keys by 2026-12-16: the weekly pull keeps probing; quant-reviewer rules on broker M1 bars as a new
+  # pre-registered cost version (ruling due 2026-12-18); until then no arm is promoted on a cost check over the stale window.
+  - id: DUKASCOPY-S3-SOURCE
+    title: Research bars current again through a second Dukascopy route (requester-pays bucket) or the reviewed broker-bar cost version
+    owner: data-engineer
+    severity: high
+    due: 2026-12-16
+    source: RESEARCH-BARS-STALE lane 2026-12-09 (datafeed 429 from brain and Mac), CFO ruling 2026-12-09, ADR 0118 amendment
     check: {fn: manual, params: {}}
 
   - id: PARITY-RC3-QUARANTINE

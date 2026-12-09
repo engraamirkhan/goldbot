@@ -266,3 +266,10 @@ def test_one_refused_order_on_an_engine_never_emails_the_owner(tmp_path):
     blip = Check(name="engine:vantage-demo", status="fail", reason="tick error (BridgeError) 5 s ago")
     assert not health.alerts_at_once(blip)
     assert w.poll(HealthReport(ts=T0, status="fail", checks=[blip])) is None
+
+
+def test_a_stale_research_bars_warning_is_told():
+    """SRE review 12-09 C1: a failed or throttled weekly Dukascopy pull reaches the owner (bars:dukascopy WARN), once
+    per incident through the same hysteresis; an OK line is never an alert."""
+    assert health._alerting("bars:dukascopy", "warn")
+    assert not health._alerting("bars:dukascopy", "ok")
