@@ -1,6 +1,8 @@
 [Unit]
 # Saturday 04:20 UTC: Friday's day file is published after it closes, the discovery window (00:55-04:10) is over, and
-# the pull (minutes; hours at worst under HTTP 429 backoff) finishes before the 06:00 saturday_retrain loads the inbox.
+# the pull (minutes; hours at worst under HTTP 429 backoff) usually finishes before the 06:00 saturday_retrain loads the
+# inbox. In January's first week (two years) or a Persistent catch-up it can end after 06:00: the load then sees the old
+# whole file (atomic replace) and the new bars wait a week, or run `load_into_store` by hand (RUNBOOK).
 # Persistent: a run missed while the brain was down starts at the next boot.
 Description=goldbot weekly Dukascopy 1m pull, Saturday 04:20 UTC
 
