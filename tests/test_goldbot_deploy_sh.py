@@ -2410,3 +2410,41 @@ def test_ci_unknown_keeps_an_approval_and_records_it_once(tmp_path):
     logs = [ln for ln in out if ln.startswith("LOG")]
     assert len(logs) == 1 and "approval is kept" in logs[0] and "GitHub could not confirm CI" in logs[0], out
     assert "DROPPED" not in out and out.count("rc=0") == 2, out
+
+
+def _ci_script(tmp_path: Path, body: str, now: int = 1_000_000) -> list[str]:
+    assert BASH is not None
+    script = (f'source "{SCRIPT}"; set +e; ROLE=brain; MODE=approval; MANUAL=""; CUR={"a" * 40}\n'
+              f'TARGET={"b" * 40}; VAR={tmp_path}; T={tmp_path}\n'
+              f'date() {{ if [ "$1" = +%s ]; then echo {now}; else command date "$@"; fi; }}\n'
+              'log() { echo "LOG $1 $4"; }; drop_approval() { echo DROPPED; }\n' + body)
+    return subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60).stdout.splitlines()
+
+
+def test_a_ci_pass_is_remembered_so_a_held_approval_asks_github_once(tmp_path):
+    """12-09: a held approval re-checked CI every minute for 41 min and hit GitHub's unauthenticated limit (403)."""
+    out = _ci_script(tmp_path, 'ci_passed() { echo x >> "$T/asked"; echo yes; }\n'
+                               'echo "A=$(ci_checked)"; echo "B=$(ci_checked)"; echo "N=$(wc -l < "$T/asked")"\n')
+    assert "A=yes" in out and "B=yes" in out and "N=1" in [ln.replace(" ", "") for ln in out], out
+
+
+def test_a_failed_or_unknown_ci_is_not_remembered(tmp_path):
+    out = _ci_script(tmp_path, 'ci_passed() { echo x >> "$T/asked"; echo unknown; }\n'
+                               'echo "A=$(ci_checked)"; echo "B=$(ci_checked)"; echo "N=$(wc -l < "$T/asked")"\n')
+    assert "A=unknown" in out and "B=unknown" in out and "N=2" in [ln.replace(" ", "") for ln in out], out
+    assert not (tmp_path / "ci_ok").exists()
+
+
+def test_after_an_unreadable_answer_the_approval_timer_backs_off_then_asks_again(tmp_path):
+    (tmp_path / "ci_unknown").write_text(f"{'b' * 40} 1000000\n")
+    soon = _ci_script(tmp_path, 'ci_backoff; echo "rc=$?"\n', now=1_000_000 + 299)
+    later = _ci_script(tmp_path, 'ci_backoff; echo "rc=$?"\n', now=1_000_000 + 300)
+    other = _ci_script(tmp_path, f'TARGET={"c" * 40}; ci_backoff; echo "rc=$?"\n', now=1_000_000 + 10)
+    manual = _ci_script(tmp_path, 'MODE=deploy; ci_backoff; echo "rc=$?"\n', now=1_000_000 + 10)
+    assert "rc=0" in soon and "rc=1" in later and "rc=1" in other and "rc=1" in manual
+
+
+def test_ci_unknown_stamps_the_ask_time_and_logs_once_per_target(tmp_path):
+    out = _ci_script(tmp_path, '(ci_unknown); echo "rc=$?"; (ci_unknown); echo "rc=$?"\n', now=1_234_567)
+    assert len([ln for ln in out if ln.startswith("LOG")]) == 1 and out.count("rc=0") == 2, out
+    assert (tmp_path / "ci_unknown").read_text().split() == ["b" * 40, "1234567"]

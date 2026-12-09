@@ -140,6 +140,9 @@ MARKET_TO_H=21                            # ... to 21:00 UTC (London open to the
 DEFERRED_EXIT=75                          # EX_TEMPFAIL: refused for the window, deploy again after it (or --now)
 CI_TRIES=3                                # GitHub check-runs reads before CI counts as unknown (12-09: one empty
 CI_RETRY_S=5                              # answer dropped an owner approval of a green commit), seconds apart
+CI_BACKOFF_S=300                          # approval timer: after an unreadable answer, ask GitHub again only after
+                                          # this (unauthenticated: 60 calls/h; the 12-09 403 came from a held approval
+                                          # checking CI every minute for 41 min)
 ENGINE_HOLD="420-600 750-930"             # brain: engine restarts refused Mon-Fri in these UTC minutes of the day
                                           # (London open 07:00-10:00, New York open 12:30-15:30) unless --live-fault
 ENGINE_HOLD_FRI="1200-1320"               # ... and on Friday 20:00-22:00 UTC, before the weekend close (TS1)
@@ -467,18 +470,32 @@ print('yes' if all(runs.get(n, {}).get('conclusion') == 'success' for n in ('bac
   echo unknown
 }
 
-ci_unknown() {  # forward deploy, CI unreadable: nothing changes; a Telegram approval is kept (the timer retries it every
-  # minute), recorded once per target like the window hold; a manual deploy exits DEFERRED_EXIT to be run again
+ci_unknown() {  # forward deploy, CI unreadable: nothing changes; a Telegram approval is kept (the timer retries it, at
+  # most every CI_BACKOFF_S: ci_backoff), recorded once per target like the window hold; a manual deploy exits
+  # DEFERRED_EXIT to be run again. $VAR/ci_unknown holds "<target> <epoch s of the last ask>".
   local why="GitHub could not confirm CI on this commit (no readable answer in $CI_TRIES tries); nothing changed"
   if [ "$MODE" = approval ]; then
-    if [ "$(cat "$VAR/ci_unknown" 2> /dev/null)" != "$TARGET" ]; then
-      log refused "$CUR" "$TARGET" "$why; the approval is kept and retried every minute"
-      echo "$TARGET" > "$VAR/ci_unknown"
-    fi
+    local prev; prev=$(cut -d' ' -f1 "$VAR/ci_unknown" 2> /dev/null)
+    [ "$prev" = "$TARGET" ] || log refused "$CUR" "$TARGET" "$why; the approval is kept and retried every few minutes"
+    echo "$TARGET $(date +%s)" > "$VAR/ci_unknown"
     exit 0
   fi
   log refused "$CUR" "$TARGET" "$why; deploy again"
   exit "$DEFERRED_EXIT"
+}
+
+ci_backoff() {  # approval mode: true while this target's last unreadable answer is under CI_BACKOFF_S old (ask later)
+  [ "$MODE" = approval ] || return 1
+  local t at; read -r t at < "$VAR/ci_unknown" 2> /dev/null || return 1
+  [ "$t" = "$TARGET" ] && [[ "$at" =~ ^[0-9]+$ ]] && [ $(( $(date +%s) - at )) -lt "$CI_BACKOFF_S" ]
+}
+
+ci_checked() {  # yes / no / unknown for TARGET; a pass is remembered ($VAR/ci_ok, root-only), so a held approval asks
+  # GitHub once, not every minute
+  if [ "$(cat "$VAR/ci_ok" 2> /dev/null)" = "$TARGET" ]; then echo yes; return; fi
+  local r; r=$(ci_passed "$TARGET")
+  [ "$r" != yes ] || echo "$TARGET" > "$VAR/ci_ok"
+  echo "$r"
 }
 
 ran_here() {  # $1 ran on this box before: the result of a deploy or an owner's rollback, or the version a failed
@@ -1548,7 +1565,8 @@ main() {
   else
     g merge-base --is-ancestor "$CUR" "$TARGET" \
       || refuse "not a fast-forward of the running commit (to go back: goldbot-deploy --rollback <sha>)"
-    case "$(ci_passed "$TARGET")" in
+    ! ci_backoff || exit 0                            # approval kept; GitHub is asked again after the backoff
+    case "$(ci_checked)" in
       yes) ;;
       unknown) ci_unknown ;;
       *) refuse "CI has not passed on this commit" ;;
