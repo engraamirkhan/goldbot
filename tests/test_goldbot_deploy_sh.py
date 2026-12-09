@@ -2336,3 +2336,115 @@ def test_the_friday_hold_ends_at_the_weekend_close(tmp_path):
     box = _three_engine_box(tmp_path, at=FRIDAY_2030 + 5400)          # 22:00 UTC Friday: market closed
     p = box.run(box.c2)
     assert p.returncode == 0 and box.head() == box.c2, p.stdout + p.stderr
+
+
+# ---------------------------------------------------------------- 2026-12-09: an unreadable GitHub answer is not a fail
+# (one empty check-runs body at 08:16 UTC refused, and dropped, an owner approval of a green commit)
+def test_an_unreadable_ci_answer_defers_a_manual_deploy_and_changes_nothing(tmp_path):
+    box = Box(tmp_path, running="c1", aux=4)
+    (box.t / "ci.json").write_text("")                                    # an empty body, as on 12-09
+    p = box.run(box.c2)
+    assert p.returncode == 75, p.stdout + p.stderr
+    rec = box.records()[-1]
+    assert rec["result"] == "refused" and "GitHub could not confirm CI" in rec["detail"], rec
+    assert box.head() == box.c1 and box.actions() == []
+
+
+def test_a_failed_ci_still_refuses_outright(tmp_path):
+    box = Box(tmp_path, running="c1", aux=4)
+    box.ci("failure")
+    p = box.run(box.c2)
+    assert p.returncode == 1 and "CI has not passed" in box.records()[-1]["detail"]
+
+
+def test_a_merge_commit_with_an_unreadable_own_answer_passes_on_its_green_pr_head(tmp_path):
+    box = Box(tmp_path, running="c2", aux=5)
+    head, merge = _pr_merge(box, main_moved=False)
+    (box.t / "ci.json").write_text("not json")
+    (box.t / f"ci-{head}.json").write_text(json.dumps({"check_runs": [{"name": "backend", "conclusion": "success"},
+                                                                      {"name": "frontend", "conclusion": "success"}]}))
+    p = box.run(merge)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert box.records()[-1]["result"] == "deployed" and box.head() == merge
+
+
+def _ci_runs(tmp_path: Path, answers: list[str]) -> tuple[str, int]:
+    """ci_runs_passed with curl answering `answers` in turn ("FAIL" = curl exits 22); (result, curl calls)."""
+    assert BASH is not None
+    for i, a in enumerate(answers):
+        (tmp_path / f"a{i}").write_text(a)
+    script = (f'source "{SCRIPT}"; set +e; T={tmp_path}; echo 0 > "$T/n"\n'
+              'sleep() { :; }\n'
+              'curl() { local n; n=$(cat "$T/n"); echo $((n + 1)) > "$T/n"; [ -f "$T/a$n" ] || return 22\n'
+              '  [ "$(cat "$T/a$n")" != FAIL ] || return 22; cat "$T/a$n"; }\n'
+              f'echo "R=$(ci_runs_passed {"a" * 40})"; echo "N=$(cat "$T/n")"\n')
+    out = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60).stdout.splitlines()
+    res = {ln[:2]: ln[2:] for ln in out if ln[:2] in ("R=", "N=")}
+    return res["R="], int(res["N="])
+
+
+GREEN = json.dumps({"check_runs": [{"name": "backend", "conclusion": "success"},
+                                   {"name": "frontend", "conclusion": "success"}]})
+RED = json.dumps({"check_runs": [{"name": "backend", "conclusion": "failure"},
+                                 {"name": "frontend", "conclusion": "success"}]})
+
+
+@pytest.mark.parametrize(("answers", "want", "calls"), [
+    ([GREEN], "yes", 1),
+    ([RED], "no", 1),
+    (["", "FAIL", GREEN], "yes", 3),                 # retried past an empty body and a network error
+    (["", "{}", "FAIL"], "unknown", 3),              # three unreadable answers: never a pass, never a fail
+    (['{"check_runs": []}'], "no", 1),               # readable, no runs yet: not passed
+])
+def test_ci_runs_passed_retries_unreadable_answers(tmp_path, answers, want, calls):
+    assert _ci_runs(tmp_path, answers) == (want, calls)
+
+
+def test_ci_unknown_keeps_an_approval_and_records_it_once(tmp_path):
+    assert BASH is not None
+    script = (f'source "{SCRIPT}"; set +e; ROLE=brain; MODE=approval; MANUAL=""; CUR={"a" * 40}\n'
+              f'TARGET={"b" * 40}; VAR={tmp_path}\n'
+              'log() { echo "LOG $1 $4"; }; drop_approval() { echo DROPPED; }\n'
+              '(ci_unknown); echo "rc=$?"; (ci_unknown); echo "rc=$?"\n')
+    out = subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60).stdout.splitlines()
+    logs = [ln for ln in out if ln.startswith("LOG")]
+    assert len(logs) == 1 and "approval is kept" in logs[0] and "GitHub could not confirm CI" in logs[0], out
+    assert "DROPPED" not in out and out.count("rc=0") == 2, out
+
+
+def _ci_script(tmp_path: Path, body: str, now: int = 1_000_000) -> list[str]:
+    assert BASH is not None
+    script = (f'source "{SCRIPT}"; set +e; ROLE=brain; MODE=approval; MANUAL=""; CUR={"a" * 40}\n'
+              f'TARGET={"b" * 40}; VAR={tmp_path}; T={tmp_path}\n'
+              f'date() {{ if [ "$1" = +%s ]; then echo {now}; else command date "$@"; fi; }}\n'
+              'log() { echo "LOG $1 $4"; }; drop_approval() { echo DROPPED; }\n' + body)
+    return subprocess.run([BASH, "-c", script], capture_output=True, text=True, timeout=60).stdout.splitlines()
+
+
+def test_a_ci_pass_is_remembered_so_a_held_approval_asks_github_once(tmp_path):
+    """12-09: a held approval re-checked CI every minute for 41 min and hit GitHub's unauthenticated limit (403)."""
+    out = _ci_script(tmp_path, 'ci_passed() { echo x >> "$T/asked"; echo yes; }\n'
+                               'echo "A=$(ci_checked)"; echo "B=$(ci_checked)"; echo "N=$(wc -l < "$T/asked")"\n')
+    assert "A=yes" in out and "B=yes" in out and "N=1" in [ln.replace(" ", "") for ln in out], out
+
+
+def test_a_failed_or_unknown_ci_is_not_remembered(tmp_path):
+    out = _ci_script(tmp_path, 'ci_passed() { echo x >> "$T/asked"; echo unknown; }\n'
+                               'echo "A=$(ci_checked)"; echo "B=$(ci_checked)"; echo "N=$(wc -l < "$T/asked")"\n')
+    assert "A=unknown" in out and "B=unknown" in out and "N=2" in [ln.replace(" ", "") for ln in out], out
+    assert not (tmp_path / "ci_ok").exists()
+
+
+def test_after_an_unreadable_answer_the_approval_timer_backs_off_then_asks_again(tmp_path):
+    (tmp_path / "ci_unknown").write_text(f"{'b' * 40} 1000000\n")
+    soon = _ci_script(tmp_path, 'ci_backoff; echo "rc=$?"\n', now=1_000_000 + 299)
+    later = _ci_script(tmp_path, 'ci_backoff; echo "rc=$?"\n', now=1_000_000 + 300)
+    other = _ci_script(tmp_path, f'TARGET={"c" * 40}; ci_backoff; echo "rc=$?"\n', now=1_000_000 + 10)
+    manual = _ci_script(tmp_path, 'MODE=deploy; ci_backoff; echo "rc=$?"\n', now=1_000_000 + 10)
+    assert "rc=0" in soon and "rc=1" in later and "rc=1" in other and "rc=1" in manual
+
+
+def test_ci_unknown_stamps_the_ask_time_and_logs_once_per_target(tmp_path):
+    out = _ci_script(tmp_path, '(ci_unknown); echo "rc=$?"; (ci_unknown); echo "rc=$?"\n', now=1_234_567)
+    assert len([ln for ln in out if ln.startswith("LOG")]) == 1 and out.count("rc=0") == 2, out
+    assert (tmp_path / "ci_unknown").read_text().split() == ["b" * 40, "1234567"]
