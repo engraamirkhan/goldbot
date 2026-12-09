@@ -138,6 +138,8 @@ BRIDGE_FILES_RE='^(goldbot/__init__\.py|goldbot/(config|base|instruments)\.py|go
 MARKET_FROM_H=7                           # MT5 box: bridge restarts refused Mon-Fri from 07:00 ...
 MARKET_TO_H=21                            # ... to 21:00 UTC (London open to the New York close) unless --now
 DEFERRED_EXIT=75                          # EX_TEMPFAIL: refused for the window, deploy again after it (or --now)
+CI_TRIES=3                                # GitHub check-runs reads before CI counts as unknown (12-09: one empty
+CI_RETRY_S=5                              # answer dropped an owner approval of a green commit), seconds apart
 ENGINE_HOLD="420-600 750-930"             # brain: engine restarts refused Mon-Fri in these UTC minutes of the day
                                           # (London open 07:00-10:00, New York open 12:30-15:30) unless --live-fault
 ENGINE_HOLD_FRI="1200-1320"               # ... and on Friday 20:00-22:00 UTC, before the weekend close (TS1)
@@ -426,24 +428,57 @@ print(sha if re.fullmatch(r"[0-9a-f]{40}", sha) else "")
 PY
 }
 
-ci_passed() {  # yes / no: the latest backend and frontend runs of $1 succeeded, or $1 is a PR merge commit on main
-  # whose tree is byte-identical to its second parent (the PR head) and that head passed (the same code: release.sh
-  # does not run CI a second time on main). Trees are compared by git here, never taken from the network.
+ci_passed() {  # yes / no / unknown: the latest backend and frontend runs of $1 succeeded, or $1 is a PR merge commit on
+  # main whose tree is byte-identical to its second parent (the PR head) and that head passed (the same code: release.sh
+  # does not run CI a second time on main). Trees are compared by git here, never taken from the network. unknown =
+  # GitHub gave no readable answer (never a pass): an approval is kept and retried, see ci_unknown.
   local own; own=$(ci_runs_passed "$1")
   if [ "$own" = yes ]; then echo yes; return; fi
-  local head tree htree
-  head=$(g rev-parse -q --verify "$1^2^{commit}" 2>/dev/null) || { echo no; return; }
-  tree=$(g rev-parse -q --verify "$1^{tree}") && htree=$(g rev-parse -q --verify "$head^{tree}") || { echo no; return; }
-  if is_sha "$head" && [ "$tree" = "$htree" ]; then ci_runs_passed "$head"; else echo no; fi
+  local head tree htree via
+  head=$(g rev-parse -q --verify "$1^2^{commit}" 2>/dev/null) || { echo "$own"; return; }
+  tree=$(g rev-parse -q --verify "$1^{tree}") && htree=$(g rev-parse -q --verify "$head^{tree}") || { echo "$own"; return; }
+  is_sha "$head" && [ "$tree" = "$htree" ] || { echo "$own"; return; }
+  via=$(ci_runs_passed "$head")
+  if [ "$via" = yes ]; then echo yes
+  elif [ "$own" = unknown ] || [ "$via" = unknown ]; then echo unknown
+  else echo no; fi
 }
 
-ci_runs_passed() {  # yes / no: the latest backend and frontend GitHub Actions runs of $1 succeeded
+ci_runs_passed() {  # yes / no / unknown: the latest backend and frontend GitHub Actions runs of $1 succeeded; unknown
+  # when no try of CI_TRIES gets a readable check-runs answer (a network error, an empty or non-JSON body)
   is_sha "$1" || { echo no; return; }
-  curl -fsS -H "Accept: application/vnd.github+json" \
-    "$REPO_API/commits/$1/check-runs?per_page=100&filter=latest&app_id=$ACTIONS_APP_ID" | python3 -I -c "
+  local i out v
+  for ((i = 1; i <= CI_TRIES; i++)); do
+    v=unknown
+    if out=$(curl -fsS --max-time 20 -H "Accept: application/vnd.github+json" \
+        "$REPO_API/commits/$1/check-runs?per_page=100&filter=latest&app_id=$ACTIONS_APP_ID" 2> /dev/null); then
+      v=$(printf '%s' "$out" | python3 -I -c "
 import json, sys
-runs = {r['name']: r for r in json.load(sys.stdin).get('check_runs', [])}
-print('yes' if all(runs.get(n, {}).get('conclusion') == 'success' for n in ('backend', 'frontend')) else 'no')" || echo no
+try:
+    runs = {r['name']: r for r in json.load(sys.stdin)['check_runs']}
+except Exception:
+    print('unknown'); sys.exit(0)
+print('yes' if all(runs.get(n, {}).get('conclusion') == 'success' for n in ('backend', 'frontend')) else 'no')") \
+        || v=unknown
+    fi
+    case "$v" in yes|no) echo "$v"; return ;; esac
+    [ "$i" -ge "$CI_TRIES" ] || sleep "$CI_RETRY_S"
+  done
+  echo unknown
+}
+
+ci_unknown() {  # forward deploy, CI unreadable: nothing changes; a Telegram approval is kept (the timer retries it every
+  # minute), recorded once per target like the window hold; a manual deploy exits DEFERRED_EXIT to be run again
+  local why="GitHub could not confirm CI on this commit (no readable answer in $CI_TRIES tries); nothing changed"
+  if [ "$MODE" = approval ]; then
+    if [ "$(cat "$VAR/ci_unknown" 2> /dev/null)" != "$TARGET" ]; then
+      log refused "$CUR" "$TARGET" "$why; the approval is kept and retried every minute"
+      echo "$TARGET" > "$VAR/ci_unknown"
+    fi
+    exit 0
+  fi
+  log refused "$CUR" "$TARGET" "$why; deploy again"
+  exit "$DEFERRED_EXIT"
 }
 
 ran_here() {  # $1 ran on this box before: the result of a deploy or an owner's rollback, or the version a failed
@@ -1513,7 +1548,11 @@ main() {
   else
     g merge-base --is-ancestor "$CUR" "$TARGET" \
       || refuse "not a fast-forward of the running commit (to go back: goldbot-deploy --rollback <sha>)"
-    [ "$(ci_passed "$TARGET")" = yes ] || refuse "CI has not passed on this commit"
+    case "$(ci_passed "$TARGET")" in
+      yes) ;;
+      unknown) ci_unknown ;;
+      *) refuse "CI has not passed on this commit" ;;
+    esac
   fi
 
   if [ "$ROLE" = brain ] && as_owner sh -c 'ls -- "$1"/*.json' _ "$ROOT/state/approvals/pending" > /dev/null 2>&1; then
