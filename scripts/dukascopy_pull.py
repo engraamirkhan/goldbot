@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import http.client
 import json
 import os
 import subprocess
@@ -122,19 +123,26 @@ def _probe_get(url: str) -> bytes:
 
 def probe_datafeed(today: dt.date, *, get: Callable[[str], bytes] = _probe_get,
                    sleep: Callable[[float], None] = time.sleep) -> str:
-    """"" when the datafeed serves this host, else why not ("HTTP 429 ...", "OSError ..."). A refusal (403/429/503) is
-    asked once more after PROBE_RETRY_WAIT_S; any other HTTP status (404: a closure day) means the host serves."""
+    """"" when the datafeed serves this host, else why not ("HTTP 429 ...", "TimeoutError ..."). A refusal (403/429/
+    503), a redirect (never followed: the build would sit in its 3 h backoff), a network error or timeout (the
+    datafeed throttles by answering slowly) or a broken answer is asked once more after PROBE_RETRY_WAIT_S; any other
+    HTTP status (404: a closure day) means the host serves."""
     url = probe_url(today)
+    why = ""
     for attempt in range(2):
         try:
             get(url)
             return ""
         except urllib.error.HTTPError as exc:
-            if exc.code not in REFUSED_CODES:
+            if 300 <= exc.code < 400:
+                where = exc.headers.get("Location", "?") if exc.headers is not None else "?"
+                why = f"HTTP {exc.code} {exc.reason}, redirected to {where} for {url}"
+            elif exc.code in REFUSED_CODES:
+                why = f"HTTP {exc.code} {exc.reason} for {url}"
+            else:
                 return ""
-            why = f"HTTP {exc.code} {exc.reason} for {url}"
-        except OSError as exc:
-            return f"{type(exc).__name__}: {exc} for {url}"
+        except (OSError, http.client.HTTPException) as exc:
+            why = f"{type(exc).__name__}: {exc} for {url}"
         if attempt == 0:
             sleep(PROBE_RETRY_WAIT_S)
     return why

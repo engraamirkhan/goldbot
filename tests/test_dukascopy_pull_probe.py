@@ -70,11 +70,47 @@ def test_probe_passes_when_the_second_ask_is_answered():
     assert dp.probe_datafeed(dt.date(2026, 12, 9), get=get, sleep=lambda s: None) == ""
 
 
-def test_probe_reports_a_network_error_without_retrying_forever():
+def test_probe_reports_a_network_error_after_one_retry():
+    calls: list[str] = []
+    waits: list[float] = []
+
     def get(url: str) -> bytes:
+        calls.append(url)
         raise OSError("no route to host")
 
-    assert "OSError" in dp.probe_datafeed(dt.date(2026, 12, 9), get=get, sleep=lambda s: None)
+    assert "OSError" in dp.probe_datafeed(dt.date(2026, 12, 9), get=get, sleep=waits.append)
+    assert len(calls) == 2 and waits == [dp.PROBE_RETRY_WAIT_S]
+
+
+def test_a_slow_first_answer_is_asked_again():
+    """The datafeed throttles by answering slowly (code review 12-09 MEDIUM): one timeout gets the second ask."""
+    n = [0]
+
+    def get(url: str) -> bytes:
+        n[0] += 1
+        if n[0] == 1:
+            raise TimeoutError("timed out")
+        return b"ok"
+
+    assert dp.probe_datafeed(dt.date(2026, 12, 9), get=get, sleep=lambda s: None) == ""
+
+
+def test_an_incomplete_read_is_a_refusal_not_a_traceback():
+    import http.client
+
+    def get(url: str) -> bytes:
+        raise http.client.IncompleteRead(b"")
+
+    assert "IncompleteRead" in dp.probe_datafeed(dt.date(2026, 12, 9), get=get, sleep=lambda s: None)
+
+
+def test_a_redirect_is_a_refusal():
+    """security review 12-09 LOW: a 3xx would send the build into its 3 h backoff; the probe names it instead."""
+    def get(url: str) -> bytes:
+        raise urllib.error.HTTPError(url, 302, "Found", {"Location": "https://example.invalid/x"}, None)  # type: ignore[arg-type]
+
+    got = dp.probe_datafeed(dt.date(2026, 12, 9), get=get, sleep=lambda s: None)
+    assert got.startswith("HTTP 302") and "redirected to https://example.invalid/x" in got
 
 
 def test_an_http_404_is_not_a_refusal():
