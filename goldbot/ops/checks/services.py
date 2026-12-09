@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -235,6 +236,24 @@ def check_deploy_read(ctx: HealthContext) -> Check | None:
 
 
 DEPLOY_APPROVAL_STUCK_S = 15 * 60  # goldbot-deploy.timer runs every minute; an approval waits only for a pending entry
+DEPLOY_APPROVAL_KEPT_MAX_S = 4 * 3600  # a kept approval (window hold <= 3 h, CI unreadable) warns up to this, then fails
+
+
+def _kept_approval_reason(state_dir: Path, sha: str) -> str | None:
+    """The detail of goldbot-deploy's last record when it kept the approval of `sha` (an engine-restart window hold,
+    or GitHub CI unreadable: "... the approval is kept ..."), else None. Reads the tail of state/deploys.jsonl."""
+    try:
+        with (state_dir / "deploys.jsonl").open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - 8192))
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+        rec = json.loads(lines[-1]) if lines else None
+    except (OSError, ValueError):
+        return None
+    if not isinstance(rec, dict) or rec.get("result") != "refused" or rec.get("to") != sha:
+        return None
+    detail = str(rec.get("detail", ""))
+    return detail if "approval is kept" in detail else None
 
 
 @register_check("global", block=BLOCK_TAIL, pos=150)
@@ -260,6 +279,14 @@ def check_deploy_approval(ctx: HealthContext) -> Check | None:
         return Check(name="deploy_approval", status="warn",
                      reason=f"an approved deploy has waited {_age(age)} for {len(pending)} pending entry approval(s) "
                             f"({', '.join(pending)}); it is applied once they are decided")
+    try:
+        sha = str(_read_json(f).get("sha", ""))
+    except (ValueError, OSError, AttributeError):
+        sha = ""
+    kept = _kept_approval_reason(ctx.state_dir, sha) if sha else None
+    if kept and age <= DEPLOY_APPROVAL_KEPT_MAX_S:     # 12-09: a window hold or unreadable CI is not a dead timer
+        return Check(name="deploy_approval", status="warn",
+                     reason=f"an approved deploy has waited {_age(age)}, kept by the deploy script: {kept[:200]}")
     return Check(name="deploy_approval", status="fail",
                  reason=f"an approved deploy has not been applied for {_age(age)}: goldbot-deploy.timer is not "
                         "running? `systemctl list-timers goldbot-deploy.timer`; fix: "
