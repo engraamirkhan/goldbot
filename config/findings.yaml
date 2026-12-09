@@ -875,6 +875,12 @@ findings:
     source: G7 red-team 2026-12-07 CTO U1 (0 of 19 models measured; the 28-day post-activation reference is never reached); passes when >= 1 serving model is measured within 48 h of the 12-13 retrain
     check: {fn: manual, params: {}}
 
+  # 2026-12-09 data-engineer (branch fix/research-bars-stale-1209): the 12-02 pull lane (ADR 0118: brain timer
+  # goldbot-dukascopy-pull, Sat 04:20 UTC; health bars:dukascopy WARN past 8.5 d + closure days; ingest QC to
+  # bars_quarantine/dq_events) was reviewed but never PR'd, so no timer ran; carried here plus a one-file probe that
+  # records `throttled` instead of 3 h of backoff. Blocker now: datafeed.dukascopy.com answers the brain AND the Mac
+  # with an instant HTTP 429 pointing to the requester-pays S3 bucket (ADR 0118 amendment 2026-12-09). Closes when
+  # bars:dukascopy is ok on the brain; the source decision (requester-pays bucket, AWS account) is with the owner via PD.
   - id: RESEARCH-BARS-STALE
     title: Brain research bars end 2026-12-01 (weekly push did not run); delivery moved off the laptop with a health WARN past 7 days
     owner: data-engineer

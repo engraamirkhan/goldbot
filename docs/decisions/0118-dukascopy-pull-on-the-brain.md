@@ -70,3 +70,37 @@ reaches the datafeed, and the pull costs a few minutes of one core a week.
   previous inbox file (recorded in the manifest by sha256). Tracked for a follow-up decision. It is not changed here
   because it would also block repairs of imputed days.
 - The 2026 build may re-download holdout months (2025-10..2026-09) when the inbox copy is absent or a month is short (dukascopy_year.py: gold has no era cut). This is storage, not a read: the yearly file holds holdout rows by construction, as data-v1 always did, and every research reader cuts or refuses them (read_bar_files, load_research_bars, load_explore_bars, cut_at_holdout). The pull never passes --refetch-all or --retry-flagged.
+
+## Amendment 2026-12-09: the datafeed refuses the brain too (data-engineer)
+Context. The 12-02 lane above was reviewed (code and security) but never opened as a PR, so the units were never
+installed. The one hand run on 12-02 delivered bars to 2026-12-01 23:59, and nothing ran after it (finding
+RESEARCH-BARS-STALE). On 2026-12-09 `datafeed.dukascopy.com` answered every request from the brain and from the Mac
+within 0.1 s with HTTP 429 and `{"error": "Too Many Requests. For instructions, see:
+https://wiki.dukascopy.com/en/development/data-export/"}`. That page now sends bulk history to the requester-pays
+S3 bucket. `jetta.dukascopy.com` answers HTTP 202 with an empty body, and the bucket refuses anonymous access (403).
+The brain got HTTP 200 on 12-02. So either the brain's address has been throttled since the 12-02 backfill, or the
+free route has closed for scripted clients. The Mac has got the same 429 since 2026-10-26.
+
+Decision.
+1. The pull still ships, as designed above. It now asks for one closed Wednesday's file first (`probe_datafeed`).
+   If the host still refuses after one 60 s wait (403, 429 or 503, or a network error), every due year is recorded as
+   `throttled`. Nothing is built and no file changes. The unit exits 1, so `systemctl --failed` shows it. One request a
+   week is the polite way to find out whether the host has lifted the throttle. Spending 3 h of backoff on a refused
+   host is not.
+2. Health `bars:dukascopy` stays at 8.5 d plus closure days rather than the 7 d in the finding. The Saturday pull
+   and load leave the newest bar about 7 d 8 h old at the peak of a healthy week, so a 7 d threshold would WARN every
+   Saturday morning for nothing.
+3. The fallback that ADR 0048 named is the requester-pays bucket. It needs an AWS account with read-only keys, which
+   is an owner step, and it spends money. That makes it the owner's call. Estimate, with the bucket's file format
+   not yet seen (JSON per the wiki): a year of gold 1m, both sides, is at most a few hundred MB, and a weekly delta is
+   under 10 MB. At $0.09/GB egress plus $0.0004 per 1,000 GETs, that is under $0.10 a month, and a full 2003-2026
+   reload is under $5 once. Recommendation: approve it. The reader that
+   brings the bucket into the same build and delivery path (`dukascopy_year.py` source) is a 2-3 day lane once
+   credentials exist.
+4. Broker M1 (MT5) bars are not swapped in quietly. Cost of record v3 pins "Dukascopy 1m mid" (pre-registered), so a
+   different source needs a new version and the quant-reviewer's ruling.
+
+Consequences. Until the datafeed serves again or the bucket route lands, the research bars stay at 2026-12-01, and
+`bars:dukascopy` WARNs from about 2026-12-10 12:00 UTC. The cost of record `.7` build, the v3 refresh check and
+discovery's recent window stay blocked. Once either source serves, the Saturday run, or a manual `systemctl start`,
+rebuilds December from the inbox copy with no other step.

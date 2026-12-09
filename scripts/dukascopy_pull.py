@@ -37,7 +37,10 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Sequence
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -52,6 +55,15 @@ DEFAULT_TIMEOUT_S = 90.0      # per request: the datafeed throttles the brain by
 # per year: January builds two years, and both with their coverage checks end inside the unit's TimeoutStartSec (3 h)
 BUILD_TIMEOUT_S = 80 * 60
 COVERAGE_TIMEOUT_S = 5 * 60
+# Probe before building (ADR 0118 amendment 2026-12-09): the datafeed answered the brain and the Mac with an instant HTTP
+# 429 and a pointer to the requester-pays bucket. The builder's per-request backoff would spend the unit's 3 h on a
+# refused host and end build_failed; one asked file, one wait, and the run says `throttled` instead.
+PROBE_DATAFEED = "https://datafeed.dukascopy.com/datafeed/XAUUSD"
+PROBE_RETRY_WAIT_S = 60.0
+PROBE_MAX_BYTES = 1 << 20
+REFUSED_CODES = frozenset({403, 429, 503})
+THROTTLED_DETAIL = ("the free datafeed refuses this host; nothing built, the inbox and mirrors keep their files "
+                    "(ADR 0118 amendment 2026-12-09: requester-pays bucket or a new free route)")
 
 
 class Refused(Exception):
@@ -60,7 +72,7 @@ class Refused(Exception):
 
 class Delivery(NamedTuple):
     year: int
-    action: str                 # delivered | unchanged | refused | build_failed | not_ready
+    action: str                 # delivered | unchanged | refused | build_failed | not_ready | throttled
     sha256: str | None = None
     previous_sha256: str | None = None
     rows: int = 0
@@ -72,7 +84,7 @@ class Delivery(NamedTuple):
 
 def run_failed(res: Delivery) -> bool:
     """Whether this year makes the run exit 1 (the unit fails visibly)."""
-    return res.action in ("build_failed", "refused") or res.incomplete
+    return res.action in ("build_failed", "refused", "throttled") or res.incomplete
 
 
 def _early_january(now: pd.Timestamp) -> bool:
@@ -86,6 +98,46 @@ def years_due(today: dt.date) -> list[int]:
 
 def file_name(year: int) -> str:
     return f"{PREFIX}{year}.parquet"
+
+
+def probe_url(today: dt.date) -> str:
+    """The BID file of the newest Wednesday at least 2 days before `today` (closed and published; Dukascopy's month in
+    the path is zero-based)."""
+    day = today - dt.timedelta(days=2)
+    day -= dt.timedelta(days=(day.weekday() - 2) % 7)
+    return f"{PROBE_DATAFEED}/{day.year:04d}/{day.month - 1:02d}/{day.day:02d}/BID_candles_min_1.bi5"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        return None     # a redirect surfaces as an HTTPError: the probe never follows the datafeed elsewhere
+
+
+def _probe_get(url: str) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "goldbot-data/1"})
+    opener = urllib.request.build_opener(_NoRedirect())
+    with opener.open(req, timeout=DEFAULT_TIMEOUT_S) as r:
+        return bytes(r.read(PROBE_MAX_BYTES))
+
+
+def probe_datafeed(today: dt.date, *, get: Callable[[str], bytes] = _probe_get,
+                   sleep: Callable[[float], None] = time.sleep) -> str:
+    """"" when the datafeed serves this host, else why not ("HTTP 429 ...", "OSError ..."). A refusal (403/429/503) is
+    asked once more after PROBE_RETRY_WAIT_S; any other HTTP status (404: a closure day) means the host serves."""
+    url = probe_url(today)
+    for attempt in range(2):
+        try:
+            get(url)
+            return ""
+        except urllib.error.HTTPError as exc:
+            if exc.code not in REFUSED_CODES:
+                return ""
+            why = f"HTTP {exc.code} {exc.reason} for {url}"
+        except OSError as exc:
+            return f"{type(exc).__name__}: {exc} for {url}"
+        if attempt == 0:
+            sleep(PROBE_RETRY_WAIT_S)
+    return why
 
 
 def sha256_of(path: Path) -> str:
@@ -238,6 +290,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--mirror", action="append", default=[],
                     help="also keep this folder's copy of the year in step (the brain: research.discovery.bars_path, "
                          "/opt/goldbot/data/_raw/bars); repeatable")
+    ap.add_argument("--no-probe", action="store_true",
+                    help="skip the one-file datafeed probe before building (a manual backfill that wants the backoff)")
     a = ap.parse_args(argv)
     now = pd.Timestamp.now(tz="UTC")
     try:
@@ -249,6 +303,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     root = Path(a.data_root)
     if not root.is_dir():
         ap.error(f"{root} is not a directory")
+    why = "" if a.no_probe else probe_datafeed(now.date())
+    if why:
+        for y in years:
+            print(json.dumps({"dukascopy_pull": Delivery(y, "throttled", detail=f"{why}; {THROTTLED_DETAIL}")._asdict()}),
+                  flush=True)
+        return 1
     bad = False
     for y in years:
         res = run_year(y, data_root=root, scripts_dir=Path(a.scripts_dir), pause=a.pause, now=now,

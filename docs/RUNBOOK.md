@@ -2352,7 +2352,10 @@ idempotent, and an unchanged file is skipped. The store then loads at the next S
 the goldbot user, run `load_into_store(Store('/opt/goldbot/data'), local_bar_files(store))`
 (`goldbot.data.release`). That is the retrain's own bar step. `run-job saturday_retrain` is refused by design.
 
-`bars:dukascopy` WARN (newest store or `bars_path` bar older than 8 days): read the journal. `action: refused` means
+`bars:dukascopy` WARN (newest store or `bars_path` bar older than 8 days): read the journal. `action: throttled`
+means the one-file probe before the build was refused (HTTP 403/429/503, 2026-12-09: the datafeed answers the brain
+with 429): nothing was built or changed; ADR 0118 amendment 2026-12-09 has the fallback (requester-pays bucket, an
+owner spend decision). `--no-probe` skips the probe for a manual run. `action: refused` means
 the build had fewer bars than the inbox, usually throttling. Start the unit again later. HTTP 429 lines that persist
 across runs mean Dukascopy throttles the brain's IP: the fallback is ADR 0048's paid bucket, an owner decision.
 `build_failed` with `not_ready` in a year's first days is normal. A slow run (an hour or more for one month) with
