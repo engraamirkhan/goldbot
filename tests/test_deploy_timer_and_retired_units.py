@@ -107,6 +107,8 @@ def test_a_kept_approval_past_the_longest_hold_fails_again(tmp_path):
 def test_a_record_for_another_commit_or_a_plain_refusal_does_not_excuse_the_approval(tmp_path):
     _approval(tmp_path, DEPLOY_APPROVAL_STUCK_S + 60)
     _deploy_record(tmp_path, result="refused", to="f" * 40, detail="the approval is kept and applied after the window")
-    assert health.check_deploy_approval(make_ctx(tmp_path)).status == "fail"
+    c = health.check_deploy_approval(make_ctx(tmp_path))
+    assert c is not None and c.status == "fail"
     _deploy_record(tmp_path, result="refused", to="0" * 40, detail="CI has not passed on this commit")
-    assert health.check_deploy_approval(make_ctx(tmp_path)).status == "fail"
+    c = health.check_deploy_approval(make_ctx(tmp_path))
+    assert c is not None and c.status == "fail"
