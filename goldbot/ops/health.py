@@ -169,6 +169,7 @@ from goldbot.ops.checks.feature_parity import check_feature_parity  # G7 F7 trai
 from goldbot.ops.checks.feeds import (
     PNL_BASIS_GROSS_WARN_PCT,
     PNL_BASIS_WINDOW_DAYS,
+    check_bars_dukascopy,
     check_cost_of_record,
     check_cost_refresh_due,
     check_costs,
@@ -377,6 +378,7 @@ __all__ = [
     "check_broker_m1_copy",
     "check_compaction",
     "check_costs",
+    "check_bars_dukascopy",
     "check_cost_of_record",
     "check_cost_refresh_due",
     "check_cpcv_evidence",

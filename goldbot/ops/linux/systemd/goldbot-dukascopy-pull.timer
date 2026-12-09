@@ -1,0 +1,13 @@
+[Unit]
+# Saturday 04:20 UTC: Friday's day file is published after it closes, the discovery window (00:55-04:10) is over, and
+# the pull (minutes; hours at worst under HTTP 429 backoff) finishes before the 06:00 saturday_retrain loads the inbox.
+# Persistent: a run missed while the brain was down starts at the next boot.
+Description=goldbot weekly Dukascopy 1m pull, Saturday 04:20 UTC
+
+[Timer]
+OnCalendar=Sat *-*-* 04:20:00 UTC
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

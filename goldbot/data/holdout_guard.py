@@ -8,7 +8,12 @@ closed-bar seed, dense/augment generators, free 1m pulls, broker backfills) - li
 * A research or judging frame that touches the holdout raises `HoldoutSealed` (`refuse`). A loader whose files hold
   holdout rows by construction (a yearly file, a broker store) drops them before anything reads them (`cut`), and an
   ingest that must keep them stores them apart (`split`).
-* A pull never asks for a holdout minute (`pull_spans`): the span is split around the holdout.
+* A pull of research history or a broker backfill splits its span around the holdout (`pull_spans`). Not every pull
+  does: the Dukascopy gold yearly build (scripts/dukascopy_year.py, gold has no era cut) may re-download holdout months
+  (2025-10..2026-09) when the inbox copy is absent or a month is short, and the weekly brain pull
+  (scripts/dukascopy_pull.py, ADR 0118) delivers that file. That is storage, not a read: the yearly file holds holdout
+  rows by construction, as data-v1 always did, and every research reader cuts or refuses them (`read_bar_files`,
+  `load_research_bars`, `load_explore_bars`, `cut_at_holdout`). The pull never passes --refetch-all or --retry-flagged.
 * The holdout seal is irreversible. Once a minute of it is read, no later read of it is fresh, so the guard runs
   where the data comes in, not where a result goes out.
 * `release.read_bar_files`, the default raw/ loader, cuts the holdout unless a gated holdout read asks for it
@@ -127,6 +132,8 @@ LIVE_EXEMPT: dict[str, str] = {
                           "market bars",
     "goldbot.data.store": "the live store (ticks, bars, broker M1, fills) the engine and bridge write and read; "
                           "research readers of it guard at their own call",
+    "scripts.dukascopy_pull": "ingest: delivers the builder's yearly 1m file into the brain inbox; reads only ts_utc to "
+                              "refuse a shrinking file (ADR 0118), no research output",
     "goldbot.data.compact": "compacts the live store's closed months in place; reads and writes the same rows",
     "goldbot.data.quarantine": "moves live-store rows that failed a data-quality check aside; no research output",
     "goldbot.data.ticks": "the live tick store reader the engine and reconcile use; research reads bars through "

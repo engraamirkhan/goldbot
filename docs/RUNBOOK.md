@@ -2325,6 +2325,45 @@ Afterwards, check the `data coverage <year>` issues: the day-by-day section shou
 days. A day that is still missing after two refetches is a gap in Dukascopy's archive; it stays listed
 on the issue and is not imputed.
 
+### Weekly Dukascopy pull (`goldbot-dukascopy-pull.timer` on the brain; health `bars:dukascopy`; ADR 0118)
+
+The brain pulls the Dukascopy XAUUSD 1m bars itself every Saturday at 04:20 UTC. `scripts/dukascopy_pull.py`
+rebuilds the current year with `scripts/dukascopy_year.py` (complete months kept, archive only, a 1 s pause before each
+request, backoff on HTTP 429/503) and delivers the file into `/opt/goldbot/data/_inbox/bars` and
+`/opt/goldbot/data/_raw/bars` (which `research.discovery.bars_path` reads), each with a `.sha256` sidecar and a
+`MANIFEST.jsonl` line. A build that would shrink a copy is refused, and the old file stays. The 06:00 `saturday_retrain`
+loads the inbox: it runs quality checks on the new minutes, moves error rows to `bars_quarantine` and writes events
+plus an `ingest` row to `dq_events`. The pull touches no service. Nothing for you to do.
+
+Install or update (Claude). Use root's own clone of the deployed commit `<SHA>` (the 40-character commit
+`goldbot-deploy` last recorded in `/var/lib/goldbot-deploy/deploys.jsonl`). Never install from `/opt/goldbot`.
+```
+sudo env S=<SHA> bash -c 'set -e; [[ $S =~ ^[0-9a-f]{40}$ ]]; d=$(mktemp -d /root/goldbot-ops.XXXXXX); trap "rm -rf -- \"$d\"" EXIT; git clone -q --filter=blob:none --no-checkout https://github.com/engraamirkhan/goldbot.git "$d/r"; git -C "$d/r" merge-base --is-ancestor "$S" origin/main; git -C "$d/r" checkout -q --detach "$S"; for u in goldbot-dukascopy-pull.service goldbot-dukascopy-pull.timer; do install -m 644 -o root -g root "$d/r/goldbot/ops/linux/systemd/$u" /etc/systemd/system/; done; systemctl daemon-reload' && sudo systemctl enable --now goldbot-dukascopy-pull.timer
+```
+The unit runs `/opt/goldbot/scripts/dukascopy_pull.py`, so the deployed commit must contain it. Re-run the line when a
+release changes either unit, because the installed units are copies.
+
+Check: `systemctl list-timers goldbot-dukascopy-pull.timer` shows the next Saturday. After a run, `journalctl -u
+goldbot-dukascopy-pull -n 20` ends with one `{"dukascopy_pull": {... "action": "delivered" | "unchanged"}}` line per
+year. `goldbot run health` shows `bars:dukascopy` ok.
+
+Run once now, for a backfill or after a missed Saturday: `sudo systemctl start goldbot-dukascopy-pull`. It is
+idempotent, and an unchanged file is skipped. The store then loads at the next Saturday retrain. To load sooner, as
+the goldbot user, run `load_into_store(Store('/opt/goldbot/data'), local_bar_files(store))`
+(`goldbot.data.release`). That is the retrain's own bar step. `run-job saturday_retrain` is refused by design.
+
+`bars:dukascopy` WARN (newest store or `bars_path` bar older than 8 days): read the journal. `action: refused` means
+the build had fewer bars than the inbox, usually throttling. Start the unit again later. HTTP 429 lines that persist
+across runs mean Dukascopy throttles the brain's IP: the fallback is ADR 0048's paid bucket, an owner decision.
+`build_failed` with `not_ready` in a year's first days is normal. A slow run (an hour or more for one month) with
+HTTP 503 lines is the datafeed throttling. It finishes inside the 3 h limit.
+
+Rollback: `sudo systemctl disable --now goldbot-dukascopy-pull.timer`. Delivered files stay. The previous file's sha256
+is in `MANIFEST.jsonl`, and the Mac's `raw/` keeps the 2026-11-07 copy.
+
+Single copy (pending): set `research.discovery.bars_path: /opt/goldbot/data/_inbox/bars` in `settings.local.yaml` at
+the next deploy (a scheduler restart reads it), then drop `--mirror` from the unit.
+
 ### US calendar: a type refused for mass cancellations
 
 A `data-us-calendar failure` issue whose report says `REFUSED for this run (would cancel more future events than
