@@ -102,8 +102,10 @@ RETIRED_1122_REDBOX = {"RB15", "RBC15"}
 RETIRED_1207_RL = {"RBR15RL"}
 # retired 2026-11-22 (owner priority: only arms with evidence place orders): no history pass
 RETIRED_1122_NO_EVIDENCE = {"GS1", "GS1C", "RB1H", "RBC1H", "RB4H", "RBC4H"}
+# retired 2026-12-09 (prereg-amendment-2026-11-10-execution-controls.md section 4 rule 3): the sample stop's end date
+RETIRED_1209_EXECUTION = {"VEX15", "VEX1H", "IEX1H"}
 RETIRED = RETIRED_1106 | RETIRED_1107 | RETIRED_1109 | RETIRED_1113 | RETIRED_1114 | RETIRED_1113_COST | RETIRED_1113_SURVIVORS \
-    | RETIRED_1113_THINNING | RETIRED_1122_REDBOX | RETIRED_1122_NO_EVIDENCE | RETIRED_1207_RL
+    | RETIRED_1113_THINNING | RETIRED_1122_REDBOX | RETIRED_1122_NO_EVIDENCE | RETIRED_1207_RL | RETIRED_1209_EXECUTION
 
 
 def _row(arm_id: str = "Q1", **extra: Any) -> dict[str, Any]:

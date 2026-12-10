@@ -71,8 +71,9 @@ def test_s0r_and_the_execution_controls_are_replay_only_from_the_2026_11_20_amen
     and broker-traded: GS1C, IEX1H, VEX15, VEX1H"); GS1C stayed broker until GS1's end, and
     tests/test_stop_the_bleeding.py holds the account-wide rule and that dated exception."""
     rows = _spec_rows()
-    for a in ("S0R", "IEX1H", "VEX15", "VEX1H"):
-        assert rows[a].control_mode == "replay_only" and not rows[a].retired, a
+    assert rows["S0R"].control_mode == "replay_only" and not rows["S0R"].retired
+    for a in ("IEX1H", "VEX15", "VEX1H"):          # replay-only to their 2026-12-09 end (execution-controls rule 3)
+        assert rows[a].control_mode == "replay_only" and rows[a].retired_day == "2026-12-09", a
     # owner priority 2026-11-22 (only arms with evidence place orders): GS1 ended that day, so GS1C (still a broker
     # row, frozen) is retired with it and sends nothing
     assert rows["GS1C"].control_mode == "broker" and rows["GS1C"].retired_day == "2026-11-22"
