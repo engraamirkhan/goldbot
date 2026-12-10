@@ -125,6 +125,9 @@ METHODS: dict[str, tuple[str, bool]] = {
     "modify": ("OrderResult", False),
     "close": ("OrderResult", False),
 }
+# The reads an exit needs (a quote, the positions, the exit deals): after a timeout they probe again every
+# TIMEOUT_HOLD_S, never held on their own with a doubling hold (bridge_backoff.py, trading-safety H1 of 2026-12-10)
+EXIT_READS = frozenset({"last_tick", "positions", "account_positions", "deals_since"})
 # The wire protocol's version, reported on GET /health with the served METHODS (BACKLOG 42, gap G6): bump it whenever a
 # method is added, removed or changes its arguments, result or a wire record's fields. tests/test_bridge_compat.py pins
 # (API_VERSION, MIN_COMPATIBLE, protocol_digest()) so any such change without a bump fails CI. MIN_COMPATIBLE is the
@@ -1092,6 +1095,22 @@ def bridge_server_tz(url: str, timeout_s: float = 5.0, get: Callable[..., Any] =
     return tz if isinstance(tz, str) else None
 
 
+def _timed_out(exc: BaseException) -> bool:
+    """A timeout: requests' Timeout (read; connect, also a ConnectionError), or a ConnectionError wrapping urllib3's
+    ReadTimeoutError (requests raises that when the timeout hits while the body is read: models.iter_content)."""
+    if isinstance(exc, requests.Timeout):
+        return True
+    from urllib3.exceptions import ReadTimeoutError
+    seen: BaseException | None = exc
+    for _ in range(5):                       # the exception, its first argument and its context chain
+        if seen is None:
+            break
+        if isinstance(seen, ReadTimeoutError) or (seen.args and isinstance(seen.args[0], ReadTimeoutError)):
+            return True
+        seen = seen.__context__ or seen.__cause__
+    return False
+
+
 class RemoteBroker:
     """The `Broker` protocol over the bridge. Read-only calls retry once; order calls never retry. `observe_only`
     (ADR 0063): every call outside OBSERVE_METHODS raises ObserveOnlyRefused before anything is sent. `backoff`
@@ -1117,7 +1136,7 @@ class RemoteBroker:
         attempts = self.read_attempts if retry else 1
         timeout = self.timeout_s if retry else self.order_timeout_s
         for i in range(attempts):
-            if self.backoff.held_left() > 0.0:
+            if self.backoff.held_left(method, probe_s=timeout) > 0.0:
                 raise BridgeBackingOff(f"{BACKING_OFF_REFUSAL}: bridge {method}: holding off a bridge that did not "
                                        "answer in time, nothing sent")
             if (left := self.backoff.wait_left()) > 0.0:
@@ -1132,8 +1151,8 @@ class RemoteBroker:
                 r = self._post(f"{self.url}/rpc", data=body, timeout=timeout,
                                headers={"Authorization": f"Bearer {self._token}", "Content-Type": "application/json"})
             except requests.RequestException as exc:
-                if isinstance(exc, requests.Timeout):   # read or connect (a ConnectionError too): it cost a full timeout
-                    if self.backoff.timed_out():
+                if _timed_out(exc):                     # read, connect or body: it cost a full timeout
+                    if self.backoff.timed_out(method, escalate=retry and method not in EXIT_READS):
                         log.warning("bridge %s did not answer in %g s (%s): every call fails fast for %g s, then one "
                                     "call probes it", self.name, timeout, type(exc).__name__, TIMEOUT_HOLD_S)
                     # never retried: a second full timeout against a hung bridge, and an order's outcome is unknown
@@ -1145,7 +1164,7 @@ class RemoteBroker:
                 if i + 1 < attempts:
                     continue
                 raise BridgeUnavailable(f"bridge {method}: {type(exc).__name__}") from exc
-            n, timeouts = self.backoff.answered()
+            n, timeouts = self.backoff.answered(method)
             if n or timeouts:
                 log.info("bridge %s answering again after %d refused connections and %d timed out calls", self.name,
                          n, timeouts)

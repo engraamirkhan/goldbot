@@ -10,12 +10,17 @@ there, each read twice. Design rules:
   rate stays bounded; clients that failed together do not come back in step).
 - "A ReadTimeout counts as bridge unavailability" (SRE diagnosis 2026-12-10: on 12-09 icm-probe's bridge hung three
   times for about 4 min; a timeout armed no backoff, so every call of a pass waited out its own 10 s, a read twice, and
-  one pass took 189-211 s with its exits 167-190 s behind the per-book timeouts). Any `requests.Timeout` (read or
-  connect: it cost a full timeout) holds the client for TIMEOUT_HOLD_S (`timed_out`): every call inside the hold
-  raises BridgeBackingOff unsent, so a pass waits out about one timeout, not one per call. After the hold the next call,
-  whatever it is, goes out as the probe; another timeout holds again, any answer clears the hold. A hold is never
-  stretched by a streak: an exit is attempted within TIMEOUT_HOLD_S (plus a probe already in flight) of the bridge
-  answering again.
+  one pass took 189-211 s with its exits 167-190 s behind the per-book timeouts). Any timeout (read, connect, or while
+  the body is read) holds the client for TIMEOUT_HOLD_S (`timed_out`): every call inside the hold raises
+  BridgeBackingOff unsent, so a hung bridge costs a pass about one timeout, not one per call. After the hold ONE call,
+  whatever it is, goes out as the probe (the others stay held until its answer, its timeout or `probe_s`); another
+  timeout holds again, any answer clears the hold.
+- "The same method stays held with doubling backoff" (trading-safety H1 on e2a127c0: a live bridge whose ticks_many
+  alone timed out made the batch, the first call of every pass, the probe every time, and no close went out in 455 s).
+  A read that times out is also held on its own (`METHOD_HOLD_S`, 2 x TIMEOUT_HOLD_S doubling to METHOD_HOLD_MAX_S)
+  until that method answers, so after TIMEOUT_HOLD_S another method probes and the exits run (the batch falls back to
+  one last_tick per symbol). Never for the reads an exit needs (bridge.EXIT_READS) or an order call: those probe again
+  every TIMEOUT_HOLD_S however often they time out, so no exit is pushed back by an escalating hold.
 - One cap for every call, exits included (trading-safety L1, option a): the engine's own close retry decides an
   exit's cadence (a fresh tick and a positions read before the close, CLOSE_RETRY_MIN_S between tries), so an exit
   lands at most about BACKOFF_MAX_S x (1 + JITTER) plus one engine pass after the bridge is back, well inside the
@@ -43,6 +48,8 @@ BACKOFF_MAX_S = 0.5           # the cap for every call: about two attempts a sec
 JITTER = 0.2                  # the window used is drawn uniformly from [x, (1 + JITTER) x] of the nominal step x
 STALE_AFTER_S = 2 * BACKOFF_MAX_S   # a refusal this long after the last one starts a new streak
 TIMEOUT_HOLD_S = 2.0          # after a timeout every call fails fast this long, then one call probes the bridge
+METHOD_HOLD_S = 2 * TIMEOUT_HOLD_S   # a timed-out read's own first hold: past the common one, so another call probes
+METHOD_HOLD_MAX_S = 30.0      # its cap: a read that alone keeps timing out costs one timeout about every 40 s
 _MAX_DOUBLINGS = 16           # 2 ** 16 x 50 ms is far past the cap; keeps the power bounded
 
 
@@ -58,6 +65,8 @@ class BridgeBackoff:
         self._window = 0.0
         self.timeouts = 0                      # timeouts since the bridge last answered (an outage's, for the log)
         self._held_until = 0.0
+        self._probe_until = 0.0                # a post-hold probe is in flight until then (one caller probes)
+        self._method_held: dict[str, tuple[int, float]] = {}   # a read's own timeouts in a row, held until
 
     def wait_left(self) -> float:
         """Seconds until the next attempt may go out (0.0: now)."""
@@ -66,16 +75,34 @@ class BridgeBackoff:
                 return 0.0
             return max(0.0, self._failed_at + self._window - self._clock())
 
-    def held_left(self) -> float:
-        """Seconds the client still holds off after a timeout (0.0: a call may go out)."""
+    def held_left(self, method: str, probe_s: float = 0.0) -> float:
+        """Seconds `method` is still held after a timeout (0.0: it may go out). The first call after the common hold
+        becomes the probe (0.0) and holds every other call until it is answered, times out, or `probe_s` has passed."""
         with self._lock:
-            return max(0.0, self._held_until - self._clock()) if self.timeouts else 0.0
+            now = self._clock()
+            _, until = self._method_held.get(method, (0, 0.0))
+            if now < until:
+                return until - now
+            if not self.timeouts:
+                return 0.0
+            if now < self._held_until:
+                return self._held_until - now
+            if now < self._probe_until:
+                return self._probe_until - now
+            self._probe_until = now + probe_s
+            return 0.0
 
-    def timed_out(self) -> bool:
-        """A call timed out: every call is held for TIMEOUT_HOLD_S from now. True for the outage's first timeout."""
+    def timed_out(self, method: str, *, escalate: bool) -> bool:
+        """`method` timed out: every call is held for TIMEOUT_HOLD_S from now, and with `escalate` this method alone
+        for METHOD_HOLD_S doubling per timeout in a row up to METHOD_HOLD_MAX_S. True for the outage's first timeout."""
         with self._lock:
+            now = self._clock()
             self.timeouts += 1
-            self._held_until = self._clock() + TIMEOUT_HOLD_S
+            self._held_until, self._probe_until = now + TIMEOUT_HOLD_S, 0.0
+            if escalate:
+                streak = self._method_held.get(method, (0, 0.0))[0] + 1
+                step = min(METHOD_HOLD_MAX_S, METHOD_HOLD_S * 2 ** min(streak - 1, _MAX_DOUBLINGS))
+                self._method_held[method] = (streak, now + step)
             return self.timeouts == 1
 
     def refused(self) -> bool:
@@ -88,12 +115,15 @@ class BridgeBackoff:
             self.failures += 1
             nominal = min(BACKOFF_MAX_S, BACKOFF_FIRST_S * 2 ** min(self.failures - 1, _MAX_DOUBLINGS))
             self._window = nominal * (1.0 + JITTER * self._rand())
-            self._failed_at = now
+            self._failed_at, self._probe_until = now, 0.0
             return self.failures == 1
 
-    def answered(self) -> tuple[int, int]:
-        """The bridge answered: reset. Returns how many refusals in a row and timeouts there had been."""
+    def answered(self, method: str) -> tuple[int, int]:
+        """The bridge answered `method`: the backoff, the common hold and that method's own hold end. Returns how many
+        refusals in a row and timeouts there had been."""
         with self._lock:
             out = (self.failures, self.timeouts)
             self.failures = self.timeouts = 0
+            self._probe_until = 0.0
+            self._method_held.pop(method, None)
             return out

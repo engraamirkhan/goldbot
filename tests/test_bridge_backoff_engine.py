@@ -390,3 +390,90 @@ def test_without_an_order_lane_an_exit_behind_our_own_order_lands_within_the_doc
         assert done - release + hold <= order_send.exit_delay_bound_s(hold, order_lane=False), (k, done - release)
         over.append(done - release)
     assert max(over) > order_send.PASS_S, over                 # the bound before the hold was not enough
+
+
+class Starving:
+    """Trading-safety H1 on e2a127c0: the bridge is alive, but its quote batch (ticks_many) alone waits out the client's
+    timeout; every other call goes to the real bridge and answers at once."""
+
+    def __init__(self, clock: Clock) -> None:
+        self.clock = clock
+        self.seen: list[tuple[float, str]] = []
+
+    def __call__(self, url: str, data: str, **kw: Any) -> Any:
+        method = json.loads(data)["method"]
+        self.seen.append((self.clock.t, method))
+        if method == "ticks_many":
+            self.clock.t += kw["timeout"]
+            raise requests.ReadTimeout("Read timed out")
+        return requests.post(url, data=data, **kw)
+
+
+def test_a_due_close_reaches_a_bridge_whose_quote_batch_alone_keeps_timing_out(served, tmp_path) -> None:
+    """The loop's multi-book pass (books.account_pass with a QuoteFeed, so ticks_many is its first call): a time exit
+    decided while the client is held reaches the bridge within TIMEOUT_HOLD_S and two passes. With one shared hold the
+    batch was always the post-hold probe and no close ever went out."""
+    url, pb = served
+    clock = Clock()
+    tunnel = Starving(clock)
+    rb = RemoteBroker(url, TOKEN, post=tunnel, backoff=BridgeBackoff(clock=clock, sleep=clock.sleep))
+    eng, _ = _engine(tmp_path, pb)
+    eng.clock = lambda: T0 + pd.Timedelta(seconds=clock.t)
+    res = eng._execute(_prop(PID), AGENT, 0.1, SL, TP, requested=2400.2)
+    assert res is not None and res.ok and res.position_id is not None
+    pid = res.position_id
+    eng.broker = rb
+    feed = books.QuoteFeed(rb)
+    pb.on_tick(_tick(T0 + pd.Timedelta(seconds=clock.t)))
+    books.account_pass(eng, rb, engine_pass, feed)            # the batch times out: the client is held
+    assert rb.backoff.held_left("last_tick") > 0.0
+    decided = clock.t
+    eng._policy_close(pid, eng.open[pid], "time_exit")         # held: not sent, kept due
+    assert pid in eng._close_due and [p.position_id for p in pb.positions()] == [pid]
+    passes = 0
+    while pb.positions() and clock.t < decided + 120.0:
+        clock.t += LOOP_SLEEP_S
+        pb.on_tick(_tick(T0 + pd.Timedelta(seconds=clock.t)))
+        books.account_pass(eng, rb, engine_pass, feed)
+        passes += 1
+    assert not pb.positions(), [m for _, m in tunnel.seen[-8:]]
+    one_pass = rb.timeout_s + LOOP_SLEEP_S                     # a pass whose batch times out
+    assert clock.t - decided <= TIMEOUT_HOLD_S + 2 * one_pass, (clock.t - decided, passes)
+    assert pid not in eng.open and pid not in eng._close_due
+
+
+def test_a_tick_read_held_after_our_own_late_order_is_excused_for_the_hold_too(tmp_path) -> None:
+    """Trading-safety L2: a read that timed out behind our own order holds the client TIMEOUT_HOLD_S, so a held read
+    (BridgeBackingOff) is excused that much past the late reply's EXCUSE_S; any other failure is not."""
+    import time as _time
+    pb = PaperBroker(equity=10_000)
+    pb.on_tick(_tick(T0))
+    eng, _ = _engine(tmp_path, pb)
+    eng.order_sender = Sender(pb, wait_s=0.05)
+    eng.order_sender.excuse_until = _time.monotonic() - 0.5        # the late reply's EXCUSE_S just ran out
+    held = BridgeBackingOff(f"{BACKING_OFF_REFUSAL}: bridge last_tick: held, nothing sent")
+    assert order_send.excused(eng, held)
+    assert not order_send.excused(eng, BridgeUnavailable("bridge last_tick: ReadTimeout"))
+    eng.order_sender.excuse_until = _time.monotonic() - TIMEOUT_HOLD_S - 0.5
+    assert not order_send.excused(eng, held)
+
+
+def test_a_look_up_skipped_by_the_hold_is_logged_quietly_not_as_an_exception(monkeypatch, caplog) -> None:
+    """Code review LOW (b): a look-up whose bridge read was held (BridgeBackingOff, nothing sent) is retried next pass
+    and logged at DEBUG; any other failure keeps its traceback."""
+    from types import SimpleNamespace
+    calls: list[Exception] = []
+
+    def look(*a: Any, **kw: Any) -> bool:
+        raise calls[-1]
+    monkeypatch.setattr(unconfirmed, "_look", look)
+    eng = SimpleNamespace(_looks=SimpleNamespace(last=None), _last_tick=None, _quote_invalid_since=None,
+                          _orders={"c": SimpleNamespace(status=unconfirmed.AMBIGUOUS)})
+    with caplog.at_level(logging.DEBUG, logger="goldbot.engine"):
+        calls.append(BridgeBackingOff(f"{BACKING_OFF_REFUSAL}: held, nothing sent"))
+        assert unconfirmed.resolve(eng, {}) is False      # type: ignore[arg-type]
+        assert [r.levelno for r in caplog.records if "look-up" in r.getMessage()] == [logging.DEBUG]
+        caplog.clear()
+        calls.append(ValueError("malformed deal row"))
+        unconfirmed.resolve(eng, {})                      # type: ignore[arg-type]
+        assert [r.levelno for r in caplog.records if "look-up" in r.getMessage()] == [logging.ERROR]

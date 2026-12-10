@@ -12,6 +12,7 @@ import json
 import logging
 from typing import Any
 
+import pandas as pd
 import pytest
 import requests
 
@@ -21,6 +22,7 @@ from goldbot.execution.bridge_backoff import (
     BACKOFF_FIRST_S,
     BACKOFF_MAX_S,
     JITTER,
+    METHOD_HOLD_MAX_S,
     TIMEOUT_HOLD_S,
     BridgeBackoff,
 )
@@ -225,7 +227,7 @@ def test_after_the_hold_window_one_call_probes_the_bridge_and_an_answer_clears_t
     assert type(probe.value) is BridgeUnavailable and len(bridge.sent) == 2
     clock.t = 30.0 + TIMEOUT_HOLD_S                     # the bridge is back and the window has passed
     assert rb.last_tick("XAUUSD").bid == 1
-    assert rb.backoff.held_left() == 0.0 and rb.backoff.timeouts == 0
+    assert rb.backoff.held_left("last_tick") == 0.0 and rb.backoff.timeouts == 0
     assert rb.last_tick("XAUUSD").bid == 1 and len(bridge.sent) == 4     # every call goes straight out again
 
 
@@ -236,7 +238,7 @@ def test_a_connect_timeout_holds_like_a_read_timeout() -> None:
     rb = _hanging_client(clock, bridge)
     with pytest.raises(BridgeUnavailable):
         rb.last_tick("XAUUSD")
-    assert len(bridge.sent) == 1 and rb.backoff.held_left() == pytest.approx(TIMEOUT_HOLD_S)
+    assert len(bridge.sent) == 1 and rb.backoff.held_left("last_tick") == pytest.approx(TIMEOUT_HOLD_S)
     with pytest.raises(BridgeBackingOff):
         rb.last_tick("XAUUSD")
 
@@ -282,7 +284,7 @@ def test_a_refused_connection_still_backs_off_for_milliseconds_not_the_timeout_h
     rb = _client(clock, Bridge(clock), 1.0)
     with pytest.raises(BridgeUnavailable):
         rb.last_tick("XAUUSD")
-    assert rb.backoff.held_left() == 0.0 and rb.backoff.timeouts == 0
+    assert rb.backoff.held_left("last_tick") == 0.0 and rb.backoff.timeouts == 0
     assert 0.0 < rb.backoff.wait_left() <= 2 * BACKOFF_FIRST_S * (1 + JITTER) + 1e-9
 
 
@@ -295,3 +297,120 @@ def test_the_wait_doubles_from_fifty_ms_to_a_half_second_cap_never_shorter_than_
             b.refused()
             waits.append(round(b.wait_left(), 6))
         assert waits == [round(min(BACKOFF_MAX_S, BACKOFF_FIRST_S * 2 ** k) * scale, 6) for k in range(8)]
+
+
+class Starved:
+    """Trading-safety H1 on e2a127c0: a live bridge on which one read (`slow`, ticks_many by default) always waits out
+    the client's timeout while every other call answers in a few milliseconds."""
+
+    def __init__(self, clock: Clock, slow: str = "ticks_many") -> None:
+        self.clock, self.slow = clock, slow
+        self.sent: list[tuple[float, str]] = []
+
+    def __call__(self, url: str, data: str, **kw: Any) -> Any:
+        method = json.loads(data)["method"]
+        self.sent.append((self.clock.t, method))
+        if method == self.slow:
+            self.clock.t += kw["timeout"]
+            raise requests.ReadTimeout("Read timed out")
+        self.clock.t += RTT_S
+        resp = requests.Response()
+        resp.status_code = 200
+        resp._content = TICK if method == "last_tick" else b'{"result": null}'
+        return resp
+
+
+def _pass(rb: RemoteBroker) -> None:
+    """A multi-book pass's calls in order: the quote batch first (books.QuoteFeed), then the exits' reads and a close."""
+    for call in (lambda: rb.ticks_many(["XAUUSD"], pd.Timestamp("2026-12-10", tz="UTC")),
+                 lambda: rb.last_tick("XAUUSD"), lambda: rb.positions(), lambda: rb.close(1)):
+        try:
+            call()
+        except BridgeUnavailable:
+            pass
+
+
+def test_a_read_that_alone_keeps_timing_out_is_held_on_its_own_and_the_exits_keep_reaching_the_bridge() -> None:
+    """H1: ticks_many is the first call of every pass, so with one shared hold it was always the probe, timed out and
+    re-armed the hold: no close reached the bridge in 455 s. Now its own hold doubles (2 x TIMEOUT_HOLD_S up to
+    METHOD_HOLD_MAX_S) while any other method probes after TIMEOUT_HOLD_S."""
+    clock = Clock()
+    bridge = Starved(clock)
+    rb = _hanging_client(clock, bridge)       # type: ignore[arg-type]
+    while clock.t < 455.0:
+        _pass(rb)
+        clock.t += 0.25
+    closes = [t for t, m in bridge.sent if m == "close"]
+    assert closes and closes[0] <= rb.timeout_s + TIMEOUT_HOLD_S + 2 * 0.25 + 0.01, closes[:3]
+    gaps = [b - a for a, b in zip(closes, closes[1:])]
+    assert max(gaps) <= rb.timeout_s + TIMEOUT_HOLD_S + 2 * 0.25 + 0.01      # at worst one batch timeout apart
+    batches = [t for t, m in bridge.sent if m == "ticks_many"]
+    assert len(batches) <= 455.0 / METHOD_HOLD_MAX_S + 5                    # its hold doubled to the cap
+    assert [round(b - a - rb.timeout_s) for a, b in zip(batches, batches[1:])][:4] == [4, 8, 16, 30]
+
+
+def test_a_fully_hung_bridge_still_costs_about_one_timeout_per_pass() -> None:
+    clock = Clock()
+    rb = _hanging_client(clock, Hanging(clock))
+    for _ in range(40):
+        start = clock.t
+        _pass(rb)
+        assert clock.t - start <= max(rb.timeout_s, rb.order_timeout_s)
+        clock.t += 0.25
+
+
+@pytest.mark.parametrize("method, call", [
+    ("last_tick", lambda rb: rb.last_tick("XAUUSD")), ("positions", lambda rb: rb.positions()),
+    ("account_positions", lambda rb: rb.account_positions()), ("close", lambda rb: rb.close(1))])
+def test_exit_reads_and_order_calls_are_never_held_longer_than_the_common_hold(method: str, call: Any) -> None:
+    """The reads an exit needs (EXIT_READS) and the order calls probe again every TIMEOUT_HOLD_S however often they time
+    out: an exit is never pushed back by an escalating hold."""
+    clock = Clock()
+    rb = _hanging_client(clock, Starved(clock, slow=method))     # type: ignore[arg-type]
+    for _ in range(6):
+        with pytest.raises(BridgeUnavailable):
+            call(rb)
+        assert rb.backoff.held_left(method) == pytest.approx(TIMEOUT_HOLD_S)
+        clock.t += TIMEOUT_HOLD_S
+
+
+def test_after_the_hold_only_one_caller_probes_until_its_answer_or_its_timeout() -> None:
+    """Code review LOW (a): the first call after the hold goes out; the others stay held while it is in flight."""
+    clock = Clock()
+    b = BridgeBackoff(clock=clock)
+    b.timed_out("last_tick", escalate=False)
+    clock.t += TIMEOUT_HOLD_S
+    assert b.held_left("last_tick", probe_s=10.0) == 0.0          # this caller probes
+    assert b.held_left("positions", probe_s=10.0) == pytest.approx(10.0)
+    clock.t += 3.0
+    assert b.held_left("positions", probe_s=10.0) == pytest.approx(7.0)
+    b.answered("last_tick")
+    assert b.held_left("positions", probe_s=10.0) == 0.0 and b.held_left("close", probe_s=10.0) == 0.0
+    b.timed_out("last_tick", escalate=False)
+    clock.t += TIMEOUT_HOLD_S
+    assert b.held_left("close", probe_s=15.0) == 0.0
+    clock.t += 15.0                                               # the probe never came back: the next one may go
+    assert b.held_left("last_tick", probe_s=10.0) == 0.0
+
+
+@pytest.mark.parametrize("method", ["last_tick", "close"])
+def test_a_timeout_while_reading_the_body_counts_as_a_timeout(method: str) -> None:
+    """Code review L1: requests raises ConnectionError(urllib3 ReadTimeoutError) when the timeout hits while the body is
+    read (models.iter_content). It holds like a ReadTimeout and a read is not retried into a second timeout; an order
+    call stays a plain BridgeUnavailable (its outcome unknown)."""
+    from urllib3.exceptions import ReadTimeoutError
+    clock = Clock()
+    sent: list[str] = []
+
+    def body_timeout(url: str, data: str, **kw: Any) -> Any:
+        sent.append(json.loads(data)["method"])
+        clock.t += kw["timeout"]
+        raise requests.ConnectionError(ReadTimeoutError(None, url, "Read timed out."))  # type: ignore[arg-type]
+
+    rb = RemoteBroker("http://bridge", TOKEN, post=body_timeout, backoff=BridgeBackoff(clock=clock, sleep=clock.sleep))
+    with pytest.raises(BridgeUnavailable) as caught:
+        rb.last_tick("XAUUSD") if method == "last_tick" else rb.close(1)
+    assert type(caught.value) is BridgeUnavailable and sent == [method]
+    assert rb.backoff.timeouts == 1 and rb.backoff.failures == 0
+    with pytest.raises(BridgeBackingOff):
+        rb.positions()

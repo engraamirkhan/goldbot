@@ -37,8 +37,9 @@ Design rules:
 - order_timeout_s stays below AMBIGUOUS_SETTLE_S (Account field bound), so no clean look can call an order `unfilled`
   while its call can still answer.
 - A tick read that fails while our order is in flight (or within EXCUSE_S of its late reply) is not a tick error
-  (`excused`): entries are refused `unconfirmed_order_pending` then anyway, and the no-quote pass still runs. Exits
-  never pass through this module.
+  (`excused`): entries are refused `unconfirmed_order_pending` then anyway, and the no-quote pass still runs. A read
+  the client held back (BridgeBackingOff) is excused TIMEOUT_HOLD_S longer: a read that timed out behind our order
+  holds the client that long (trading-safety L2 of 2026-12-10). Exits never pass through this module.
 
 Exits before entries on a demo account without limits (ADR 0097; trading-safety H1/H2 of 2026-11-25: "no entry send
 while any exit or stop-modify is pending; an entry yields at the next safe point", "an entry duty-cycle ceiling", "an
@@ -435,7 +436,8 @@ def excused(eng: Any, exc: BaseException) -> bool:
     if sender is None or not isinstance(exc, NO_ANSWER):
         return False
     poll(eng)                             # a reply that came in while no tick could be read starts the grace
-    return sender.busy() or time.monotonic() < sender.excuse_until
+    grace = TIMEOUT_HOLD_S if isinstance(exc, BridgeBackingOff) else 0.0
+    return sender.busy() or time.monotonic() < sender.excuse_until + grace
 
 
 def record_fill(eng: Engine, prop: Proposal, agent: Specialist, res: OrderResult, requested: float) -> None:
