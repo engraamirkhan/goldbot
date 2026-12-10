@@ -592,3 +592,29 @@ def test_an_adopted_orphan_of_a_known_agent_gets_its_policy_and_an_unknown_one_n
     unknown = Engine(EngineConfig(account_id="icm-demo", broker_name="icm", state_dir=str(tmp_path / "b")), pb, [], {})
     unknown._reconcile(t0)
     assert unknown.open[pid].agent_id == "orphan" and unknown.open[pid].policy is None
+
+
+def test_a_scale_out_held_back_by_the_bridge_client_is_not_counted_as_a_try(tmp_path, monkeypatch):
+    """Trading-safety delta LOW of f09cf145: a call the bridge client held back unsent (BridgeBackingOff: a timed-out
+    symbol_info is held on its own, up to 30 s) is no try at the broker, so scale_out_retries never drops the planned
+    partial while the client holds; the scale-out runs once the client lets the call out."""
+    from goldbot.execution.bridge import BACKING_OFF_REFUSAL, BridgeBackingOff
+    eng, pb = _engine(tmp_path, BREAKOUT)
+    t0 = pd.Timestamp("2025-03-03 08:00", tz="UTC")
+    pid = _enter(eng, pb, BREAKOUT, t0, 2000.0)
+    orig = pb.symbol_info
+
+    def held(symbol: str) -> Any:
+        raise BridgeBackingOff(f"{BACKING_OFF_REFUSAL}: bridge symbol_info: held, nothing sent")
+    monkeypatch.setattr(pb, "symbol_info", held)
+    for k in range(eng.cfg.scale_out_retries + 3):
+        hit = _hit(t0, k)
+        pb.on_tick(hit)
+        eng._scale_out(hit)
+    tr = eng.open[pid]
+    assert not tr.scaled and tr.scale_tries == 0 and pb.positions()[0].lots == 0.1
+    monkeypatch.setattr(pb, "symbol_info", orig)
+    hit = _hit(t0, 20)
+    pb.on_tick(hit)
+    eng._scale_out(hit)
+    assert tr.scaled and pb.positions()[0].lots == pytest.approx(0.05)

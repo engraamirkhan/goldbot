@@ -276,9 +276,9 @@ def test_a_read_whose_client_gave_up_is_never_run_and_the_close_behind_it_runs_n
     b = shared
     pos = _open(b.terminal, "held")
     box = _order_in_flight(b)
-    impatient = b.client(timeout_s=0.3)
-    impatient.read_attempts = 1
-    for _ in range(3):
+    for _ in range(3):                             # three clients: one client's timeout holds its own later calls
+        impatient = b.client(timeout_s=0.3)
+        impatient.read_attempts = 1
         with pytest.raises(BridgeUnavailable):
             impatient.last_tick("XAUUSD")          # each gives up behind the order: its read must never run
     time.sleep(0.3)

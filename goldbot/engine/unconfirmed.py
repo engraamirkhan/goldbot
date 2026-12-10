@@ -44,6 +44,7 @@ import pandas as pd
 
 from goldbot.engine import cost_probe
 from goldbot.engine.store import OpenTrade, SentOrder
+from goldbot.execution.bridge import BridgeBackingOff
 from goldbot.execution.broker import OrderResult, Position, comment_keys
 from goldbot.execution.not_confirmed import (
     AMBIGUOUS_ALERT_S,
@@ -316,6 +317,8 @@ def resolve(eng: Engine, positions: dict[int, Position], *, quoted: bool = True)
             continue
         try:
             changed = _look(eng, cid, rec, positions, now, fresh=fresh) or changed
+        except BridgeBackingOff:           # held back unsent (bridge_backoff.py), the client warned once: no traceback
+            log.debug("look-up of unconfirmed order %s held by the bridge client; looked up again next pass", cid)
         except Exception:
             log.exception("look-up of unconfirmed order %s failed; looked up again next pass", cid)
     return changed

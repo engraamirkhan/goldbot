@@ -85,6 +85,7 @@ from goldbot.engine.store import (  # noqa: F401  (OpenTrade, PendingClose, Sent
     orders_file,
     risk_file,
 )
+from goldbot.execution.bridge import BridgeBackingOff
 from goldbot.execution.broker import (  # noqa: F401  (DEFINITE_REJECT_RETCODES: re-exported)
     DEFINITE_REJECT_RETCODES,
     MT5_COMMENT_MAX,
@@ -1680,8 +1681,7 @@ class Engine:
             if pid not in live:
                 continue
             try:
-                info = info or self.broker.symbol_info(self.cfg.symbol)
-                if info is None:
+                if (info := info or self.broker.symbol_info(self.cfg.symbol)) is None:
                     raise RuntimeError("no symbol info")
                 step = info.volume_step or 0.01
                 lots = round(float(np.floor(tr.lots * policy.scale_fraction / step + 1e-9)) * step, 8)
@@ -1703,7 +1703,7 @@ class Engine:
                 self.decisions.append({"ts": time.time(), "agent": tr.agent_id, "action": "scale_out", "position": pid,
                                        "lots": lots, "ok": res.ok, "retcode": res.retcode, "price": res.price})
             except Exception as e:                        # one position never stops the loop
-                tr.scale_tries += 1
+                tr.scale_tries += not isinstance(e, BridgeBackingOff)   # held back unsent by the client: no try
                 tr.scaled = tr.scale_tries >= self.cfg.scale_out_retries      # out of retries: the trail still runs
                 log.warning("scale-out failed for position %s (attempt %d): %r", pid, tr.scale_tries, e)
                 self.decisions.append({"ts": time.time(), "agent": tr.agent_id, "action": "scale_out_failed",

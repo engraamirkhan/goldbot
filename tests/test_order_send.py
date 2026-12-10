@@ -237,7 +237,7 @@ def test_with_an_order_in_flight_exits_wait_for_the_serial_mt5_box_within_the_do
 
 def test_the_documented_exit_delay_bound_is_5_s_with_the_order_lane_and_the_order_hold_plus_a_pass_without():
     assert order_send.exit_delay_bound_s(35.0, order_lane=True) == 5.0      # BACKLOG 135 acceptance
-    assert order_send.exit_delay_bound_s(35.0, order_lane=False) == 36.0    # was 55 s on a v6 bridge
+    assert order_send.exit_delay_bound_s(35.0, order_lane=False) == 38.0    # 35 + TIMEOUT_HOLD_S 2 + a pass; was 55 on v6
     assert order_send.READ_TIMEOUT_S == RemoteBroker("http://127.0.0.1:1", "t" * 40).timeout_s
     assert order_send.READ_ATTEMPTS == RemoteBroker("http://127.0.0.1:1", "t" * 40).read_attempts
 

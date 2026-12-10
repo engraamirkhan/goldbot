@@ -25,7 +25,8 @@ Design rules:
   (bridge protocol v7, `order_lane: true`), the entry goes out on a terminal connection of its own and ticks, closes
   and the kill switch keep their per-tick cadence: `exit_delay_bound_s` is EXIT_BOUND_LANE_S (5 s). Without it, the
   v7 bridge runs a close next after the order the terminal is sending, ahead of every queued read, and drops the reads
-  the engine gave up on: the bound is the order's hold (at most the account's order_timeout_s) plus one tick pass.
+  the engine gave up on: the bound is the order's hold (at most the account's order_timeout_s), plus TIMEOUT_HOLD_S (a
+  read that timed out behind the order holds the engine's client, bridge_backoff.py, SRE 2026-12-10), plus one pass.
   A v6 bridge served them in arrival order (the hold plus a whole 2 x 10 s read cycle, about 45-55 s at 35 s); a live
   account refuses entries on it (bridge_compat.CLOSE_PRIORITY_VERSION). Broker-side stops cover every window.
 - One order at a time per account: a send while one is in flight is refused (`OrderInFlight`) before its row is written,
@@ -36,8 +37,9 @@ Design rules:
 - order_timeout_s stays below AMBIGUOUS_SETTLE_S (Account field bound), so no clean look can call an order `unfilled`
   while its call can still answer.
 - A tick read that fails while our order is in flight (or within EXCUSE_S of its late reply) is not a tick error
-  (`excused`): entries are refused `unconfirmed_order_pending` then anyway, and the no-quote pass still runs. Exits
-  never pass through this module.
+  (`excused`): entries are refused `unconfirmed_order_pending` then anyway, and the no-quote pass still runs. A read
+  the client held back (BridgeBackingOff) is excused TIMEOUT_HOLD_S longer: a read that timed out behind our order
+  holds the client that long (trading-safety L2 of 2026-12-10). Exits never pass through this module.
 
 Exits before entries on a demo account without limits (ADR 0097; trading-safety H1/H2 of 2026-11-25: "no entry send
 while any exit or stop-modify is pending; an entry yields at the next safe point", "an entry duty-cycle ceiling", "an
@@ -76,6 +78,7 @@ import numpy as np
 import pandas as pd
 
 from goldbot.execution.bridge import BACKING_OFF_REFUSAL, BridgeBackingOff
+from goldbot.execution.bridge_backoff import TIMEOUT_HOLD_S
 from goldbot.execution.broker import RETCODE_NOT_SENT, OrderIntent, OrderResult
 
 if TYPE_CHECKING:
@@ -274,8 +277,8 @@ def refusal_action(exc: BaseException) -> str:
 
 def exit_delay_bound_s(order_timeout_s: float, *, order_lane: bool) -> float:
     """The worst delay of an engine-side exit while an order is in flight on a v7 bridge (module docstring): with the
-    order lane, EXIT_BOUND_LANE_S; without it, the order's hold plus one tick pass."""
-    return EXIT_BOUND_LANE_S if order_lane else order_timeout_s + PASS_S
+    order lane, EXIT_BOUND_LANE_S; without it, the order's hold plus the client's timeout hold plus one tick pass."""
+    return EXIT_BOUND_LANE_S if order_lane else order_timeout_s + TIMEOUT_HOLD_S + PASS_S
 
 
 def refused(eng: Engine, exc: BaseException, agent_id: str, proposal_id: str) -> bool:
@@ -433,7 +436,8 @@ def excused(eng: Any, exc: BaseException) -> bool:
     if sender is None or not isinstance(exc, NO_ANSWER):
         return False
     poll(eng)                             # a reply that came in while no tick could be read starts the grace
-    return sender.busy() or time.monotonic() < sender.excuse_until
+    grace = TIMEOUT_HOLD_S if isinstance(exc, BridgeBackingOff) else 0.0
+    return sender.busy() or time.monotonic() < sender.excuse_until + grace
 
 
 def record_fill(eng: Engine, prop: Proposal, agent: Specialist, res: OrderResult, requested: float) -> None:
