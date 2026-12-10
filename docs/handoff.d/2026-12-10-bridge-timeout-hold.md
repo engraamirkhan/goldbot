@@ -14,6 +14,9 @@
   - Refused connections keep their 50 ms to 0.5 s backoff.
   - A held tick read after our own late order is excused for 2 s longer. A held unconfirmed-order look-up is logged
     at DEBUG.
+  - Only a call that is actually sent claims the post-hold probe, and the slot is freed when its post returns
+    (trading-safety delta M1: a refusal-window call used to claim it unsent and hold every call, closes included,
+    10-15 s). A scale-out held back by the bridge client is not counted toward `scale_out_retries`.
   - Without an order lane, `order_send.exit_delay_bound_s` becomes hold + 2 s + one pass (35 s order: 38 s, was
     36 s).
   - Stub measurements: a 6-book pass went from 160 s to 10 s. An exit lands within 2 s + one in-flight timeout + one

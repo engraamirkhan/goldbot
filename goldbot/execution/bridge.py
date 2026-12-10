@@ -1136,7 +1136,7 @@ class RemoteBroker:
         attempts = self.read_attempts if retry else 1
         timeout = self.timeout_s if retry else self.order_timeout_s
         for i in range(attempts):
-            if self.backoff.held_left(method, probe_s=timeout) > 0.0:
+            if self.backoff.held_left(method) > 0.0:
                 raise BridgeBackingOff(f"{BACKING_OFF_REFUSAL}: bridge {method}: holding off a bridge that did not "
                                        "answer in time, nothing sent")
             if (left := self.backoff.wait_left()) > 0.0:
@@ -1147,9 +1147,16 @@ class RemoteBroker:
             # timeout_s (v7): the bridge drops a read still queued after it (BACKLOG 135); v6 bridges ignore it
             body = json.dumps({"method": method, "args": [_encode(a) for a in args], "sent_at": time.time(),
                                "timeout_s": timeout})
+            if (probe := self.backoff.claim_probe(timeout)) is False:    # only a call that is sent claims the probe
+                raise BridgeBackingOff(f"{BACKING_OFF_REFUSAL}: bridge {method}: a probe of a bridge that did not "
+                                       "answer in time is in flight, nothing sent")
             try:
-                r = self._post(f"{self.url}/rpc", data=body, timeout=timeout,
-                               headers={"Authorization": f"Bearer {self._token}", "Content-Type": "application/json"})
+                try:
+                    r = self._post(f"{self.url}/rpc", data=body, timeout=timeout,
+                                   headers={"Authorization": f"Bearer {self._token}", "Content-Type": "application/json"})
+                finally:
+                    if probe:                           # back, whatever came back: the outcome is recorded below
+                        self.backoff.release_probe()
             except requests.RequestException as exc:
                 if _timed_out(exc):                     # read, connect or body: it cost a full timeout
                     if self.backoff.timed_out(method, escalate=retry and method not in EXIT_READS):

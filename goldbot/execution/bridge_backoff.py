@@ -12,9 +12,9 @@ there, each read twice. Design rules:
   times for about 4 min; a timeout armed no backoff, so every call of a pass waited out its own 10 s, a read twice, and
   one pass took 189-211 s with its exits 167-190 s behind the per-book timeouts). Any timeout (read, connect, or while
   the body is read) holds the client for TIMEOUT_HOLD_S (`timed_out`): every call inside the hold raises
-  BridgeBackingOff unsent, so a hung bridge costs a pass about one timeout, not one per call. After the hold ONE call,
-  whatever it is, goes out as the probe (the others stay held until its answer, its timeout or `probe_s`); another
-  timeout holds again, any answer clears the hold.
+  BridgeBackingOff unsent, so a hung bridge costs a pass about one timeout, not one per call. After the hold ONE call
+  that is actually sent, whatever it is, is the probe (`claim_probe` right before the post, `release_probe` after it:
+  the others stay held while it is in flight); another timeout holds again, any answer clears the hold.
 - "The same method stays held with doubling backoff" (trading-safety H1 on e2a127c0: a live bridge whose ticks_many
   alone timed out made the batch, the first call of every pass, the probe every time, and no close went out in 455 s).
   A read that times out is also held on its own (`METHOD_HOLD_S`, 2 x TIMEOUT_HOLD_S doubling to METHOD_HOLD_MAX_S)
@@ -75,9 +75,9 @@ class BridgeBackoff:
                 return 0.0
             return max(0.0, self._failed_at + self._window - self._clock())
 
-    def held_left(self, method: str, probe_s: float = 0.0) -> float:
-        """Seconds `method` is still held after a timeout (0.0: it may go out). The first call after the common hold
-        becomes the probe (0.0) and holds every other call until it is answered, times out, or `probe_s` has passed."""
+    def held_left(self, method: str) -> float:
+        """Seconds `method` is still held after a timeout (0.0: it may go out): its own hold, the common hold, or a
+        post-hold probe in flight. Asking claims nothing (trading-safety delta M1 of f09cf145)."""
         with self._lock:
             now = self._clock()
             _, until = self._method_held.get(method, (0, 0.0))
@@ -85,12 +85,27 @@ class BridgeBackoff:
                 return until - now
             if not self.timeouts:
                 return 0.0
-            if now < self._held_until:
-                return self._held_until - now
+            return max(0.0, self._held_until - now, self._probe_until - now)
+
+    def claim_probe(self, probe_s: float) -> bool | None:
+        """Called right before a call is actually sent. None: no outage, nothing to claim. True: this call is the
+        post-hold probe; every other call stays held until `release_probe` (its post returned or raised) or `probe_s`
+        has passed. False: another probe is in flight, this call must not go out. Only a sent call may claim: a slot
+        claimed by a call the refusal window then stopped would hold every call, closes included, for `probe_s`."""
+        with self._lock:
+            if not self.timeouts:
+                return None
+            now = self._clock()
             if now < self._probe_until:
-                return self._probe_until - now
+                return False
             self._probe_until = now + probe_s
-            return 0.0
+            return True
+
+    def release_probe(self) -> None:
+        """The probe's post returned or raised: the slot is free (its outcome is recorded by answered, timed_out or
+        refused)."""
+        with self._lock:
+            self._probe_until = 0.0
 
     def timed_out(self, method: str, *, escalate: bool) -> bool:
         """`method` timed out: every call is held for TIMEOUT_HOLD_S from now, and with `escalate` this method alone

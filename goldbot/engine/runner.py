@@ -85,6 +85,7 @@ from goldbot.engine.store import (  # noqa: F401  (OpenTrade, PendingClose, Sent
     orders_file,
     risk_file,
 )
+from goldbot.execution.bridge import BridgeBackingOff
 from goldbot.execution.broker import (  # noqa: F401  (DEFINITE_REJECT_RETCODES: re-exported)
     DEFINITE_REJECT_RETCODES,
     MT5_COMMENT_MAX,
@@ -1702,6 +1703,8 @@ class Engine:
                 self._log_exit_fill(pid, tr, "scale_out", done, res.price, at=t.ts_utc, quote=t, retcode=res.retcode)
                 self.decisions.append({"ts": time.time(), "agent": tr.agent_id, "action": "scale_out", "position": pid,
                                        "lots": lots, "ok": res.ok, "retcode": res.retcode, "price": res.price})
+            except BridgeBackingOff as e:                 # held back unsent by the bridge client: no try at the broker
+                log.debug("scale-out of position %s held by the bridge client (%s); tried next tick", pid, e)
             except Exception as e:                        # one position never stops the loop
                 tr.scale_tries += 1
                 tr.scaled = tr.scale_tries >= self.cfg.scale_out_retries      # out of retries: the trail still runs

@@ -375,22 +375,73 @@ def test_exit_reads_and_order_calls_are_never_held_longer_than_the_common_hold(m
 
 
 def test_after_the_hold_only_one_caller_probes_until_its_answer_or_its_timeout() -> None:
-    """Code review LOW (a): the first call after the hold goes out; the others stay held while it is in flight."""
+    """Code review LOW (a): the first call after the hold that is actually sent claims the probe; the others stay held
+    while it is in flight, and the slot is freed when its post returns or raises."""
     clock = Clock()
     b = BridgeBackoff(clock=clock)
     b.timed_out("last_tick", escalate=False)
     clock.t += TIMEOUT_HOLD_S
-    assert b.held_left("last_tick", probe_s=10.0) == 0.0          # this caller probes
-    assert b.held_left("positions", probe_s=10.0) == pytest.approx(10.0)
+    assert b.held_left("last_tick") == 0.0                        # nothing claimed by asking
+    assert b.claim_probe(10.0) is True                            # this caller probes
+    assert b.claim_probe(10.0) is False and b.held_left("positions") == pytest.approx(10.0)
     clock.t += 3.0
-    assert b.held_left("positions", probe_s=10.0) == pytest.approx(7.0)
+    assert b.held_left("positions") == pytest.approx(7.0)
+    b.release_probe()                                             # its post returned (answer, refusal or timeout)
+    assert b.held_left("positions") == 0.0 and b.claim_probe(10.0) is True
     b.answered("last_tick")
-    assert b.held_left("positions", probe_s=10.0) == 0.0 and b.held_left("close", probe_s=10.0) == 0.0
-    b.timed_out("last_tick", escalate=False)
-    clock.t += TIMEOUT_HOLD_S
-    assert b.held_left("close", probe_s=15.0) == 0.0
-    clock.t += 15.0                                               # the probe never came back: the next one may go
-    assert b.held_left("last_tick", probe_s=10.0) == 0.0
+    b.release_probe()
+    assert b.claim_probe(10.0) is None                            # no outage: nothing to claim, nothing held
+
+
+class Restarting:
+    """Trading-safety delta M1 of f09cf145: one timeout (the bridge hung), then the bridge restarts and refuses every
+    connection until `up_at`, then answers."""
+
+    def __init__(self, clock: Clock, up_at: float) -> None:
+        self.clock, self.up_at = clock, up_at
+        self.sent: list[tuple[float, str]] = []
+
+    def __call__(self, url: str, data: str, **kw: Any) -> Any:
+        method = json.loads(data)["method"]
+        self.sent.append((self.clock.t, method))
+        if len(self.sent) == 1:
+            self.clock.t += kw["timeout"]
+            raise requests.ReadTimeout("hung")
+        if self.clock.t < self.up_at:
+            self.clock.t += 0.002
+            raise requests.ConnectionError("Connection refused")
+        self.clock.t += 0.05
+        resp = requests.Response()
+        resp.status_code = 200
+        resp._content = TICK if method == "last_tick" else b'{"result": null}'
+        return resp
+
+
+@pytest.mark.parametrize("up_at", [12.3, 22.2, 33.0])
+def test_a_refusal_after_a_timeout_never_leaves_a_probe_claimed_with_nothing_in_flight(up_at: float) -> None:
+    """M1: a call the refusal window stopped before sending claimed the probe slot and nothing ever freed it, so every
+    call, closes included, was held 10-15 s after the bridge came back. Now only a call that is sent claims it: the
+    close lands within one refusal step and one pass of the recovery, and the refusals keep their 0.5 s cadence."""
+    clock = Clock()
+    bridge = Restarting(clock, up_at)
+    rb = RemoteBroker("http://bridge", TOKEN, post=bridge, backoff=BridgeBackoff(
+        clock=clock, sleep=clock.sleep, rand=functools.partial(float, 0.0)))
+    closed = None
+    while closed is None and clock.t < up_at + 60.0:
+        for name, call in (("last_tick", lambda: rb.last_tick("XAUUSD")), ("positions", lambda: rb.positions()),
+                           ("close", lambda: rb.close(1))):
+            try:
+                call()
+                if name == "close":
+                    closed = clock.t
+            except BridgeUnavailable:
+                pass
+        clock.t += 0.25
+    assert closed is not None
+    assert closed - up_at <= BACKOFF_MAX_S * (1 + JITTER) + 0.25 + 0.2, closed - up_at
+    during = [t for t, _ in bridge.sent if rb.timeout_s + TIMEOUT_HOLD_S <= t < up_at]
+    gaps = [b - a for a, b in zip(during, during[1:])]
+    assert during and max(gaps) <= BACKOFF_MAX_S * (1 + JITTER) + 0.25 + 0.01, gaps
 
 
 @pytest.mark.parametrize("method", ["last_tick", "close"])
