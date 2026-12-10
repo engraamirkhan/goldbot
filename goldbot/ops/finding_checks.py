@@ -583,11 +583,21 @@ def reconcile_price_ok(ctx: FindingsContext, p: PriceParams) -> CheckResult:
     """SRE 2026-12-10: a stale-quote finding asks whether the engine's prices are frozen or wrong, not whether minutes
     went missing (icm-probe 12-09: reconcile WARN on 9 of 1377 minutes lost to bridge outages, no price fault, and
     the finding read it as a regression). For each account in the last health report's `reconcile:*` checks, its
-    stored feed reconciliation (state/reconcile_<account>.json) is graded on its price counts alone, by the same
-    lines as the check (`crossfeed.grade` with every coverage count 0): closes outside the broker's minute range,
-    frozen closes while the broker moved, a one-sided close offset. Any over its line fails, as does a `quote_age`
-    check not ok. A coverage gap stays a WARN on reconcile:* itself. No health report, no reconcile check, a report
-    missing, unreadable or older than the check's own limit: cant_check, never a pass."""
+    stored feed reconciliation (state/reconcile_<account>.json) is graded by the check's own lines (`crossfeed.grade`)
+    with only the pure coverage counts set to 0: `missing_engine` (broker minutes with no engine bar), `edge_excluded`
+    (the minutes either side of an engine stop) and `missing_broker_short` (engine minutes outside the span the broker
+    returned, taken out of `missing_broker` as the grade does). The rule (code review 2026-12-10):
+
+      price fault  closes outside the broker's minute range; frozen closes while the broker moved; a one-sided close
+                   offset; engine bars the broker never quoted inside the span it served (`missing_broker` less
+                   `missing_broker_short`); a stalled feed, the engine up and storing no bar for most of its run
+                   (`crossfeed.stalled`: frozen quotes); a `quote_age` check not ok
+      coverage     minutes the engine did not store while it was stopped, minutes lost while it was up under the
+                   stall line (a few-minute bridge outage, icm-probe 12-09) and a short broker return: a WARN on
+                   reconcile:* itself, not here
+
+    Any price fault over its line fails. No health report, no reconcile check, a report missing, unreadable or older
+    than the check's own limit, or no engine minute compared: cant_check, never a pass."""
     from goldbot.base import load_record_json
     from goldbot.data import crossfeed as cf
     from goldbot.ops.checks._base import WATCH_FILE, WatchState
@@ -613,11 +623,16 @@ def reconcile_price_ok(ctx: FindingsContext, p: PriceParams) -> CheckResult:
         if age_h > cf.RECONCILE_MAX_AGE_HOURS:
             unknown.append(f"{acc} last reconciliation {age_h:.0f} h ago")
             continue
-        _, sev = cf.grade(broker_minutes=r.broker_minutes, engine_minutes=r.engine_minutes, matched=r.matched,
-                          edge_excluded=0, close_mismatch=r.close_mismatch, missing_engine=0, missing_broker=0,
-                          stale_minutes=r.stale_minutes, close_bias=r.close_bias,
-                          close_bias_share=r.close_bias_share, tolerance=r.tolerance)
+        unquoted = r.missing_broker - min(max(r.missing_broker_short, 0), r.missing_broker)
+        counts = {k: getattr(r, k) for k in cf._COUNTS} | {"missing_engine": 0, "edge_excluded": 0,
+                                                             "missing_broker": unquoted, "missing_broker_short": 0}
+        _, sev = cf.grade(**counts, close_bias=r.close_bias, close_bias_share=r.close_bias_share,
+                          tolerance=r.tolerance)
         line = f"{acc} mismatch {r.close_mismatch}, stale {r.stale_minutes}"
+        if unquoted > 0:
+            line += f", missing broker {unquoted}"
+        if cf.stalled(r.missing_engine_up, r.up_minutes):
+            line += f", stalled {r.missing_engine_up} of {r.up_minutes} up minutes"
         if cf.biased(r.close_bias, r.close_bias_share, r.tolerance):
             line += f", offset {r.close_bias:+.2f} on {r.close_bias_share:.0%}"
         seen.append(line)

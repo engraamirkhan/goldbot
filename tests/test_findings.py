@@ -317,6 +317,32 @@ def test_frozen_closes_or_a_price_offset_are_price_faults(tmp_path):
     assert got.verdict == "fail" and "offset" in got.reason
 
 
+def test_engine_bars_the_broker_never_quoted_are_a_price_fault(tmp_path):
+    """missing_broker inside the span the broker served: the engine printed prices the broker never had (divergence)."""
+    _statuses(tmp_path, {"reconcile:icm-probe": "fail"})
+    _reconcile(tmp_path, "icm-probe", missing_broker=105)                   # 105 / 1368 = 7.7% > 5%: error
+    got = run("reconcile_price_ok", ctx(tmp_path))
+    assert got.verdict == "fail" and "missing broker 105" in got.reason
+    _reconcile(tmp_path, "icm-probe", missing_broker=105, missing_broker_short=105)   # the broker served less: coverage
+    assert run("reconcile_price_ok", ctx(tmp_path)).verdict == "pass"
+
+
+def test_a_stalled_feed_while_the_engine_was_up_is_a_price_fault(tmp_path):
+    """The engine up (loop heartbeat) and storing no bar for most of its run: frozen quotes, the stale-price fault."""
+    _statuses(tmp_path, {"reconcile:icm-probe": "fail"})
+    _reconcile(tmp_path, "icm-probe", missing_engine=900, missing_engine_up=900, engine_minutes=477, matched=477)
+    got = run("reconcile_price_ok", ctx(tmp_path))
+    assert got.verdict == "fail" and "stalled 900 of 1376" in got.reason
+
+
+def test_minutes_lost_under_the_stall_line_while_the_engine_was_up_stay_coverage(tmp_path):
+    """A few-minute bridge outage with no bars (105 of 1376 up minutes, under the stall line) is a coverage gap: it
+    warns on reconcile:* itself, not on the stale-quote finding."""
+    _statuses(tmp_path, {"reconcile:icm-probe": "warn"})
+    _reconcile(tmp_path, "icm-probe", missing_engine=105, missing_engine_up=105, engine_minutes=1272, matched=1272)
+    assert run("reconcile_price_ok", ctx(tmp_path)).verdict == "pass"
+
+
 def test_a_quote_age_check_not_ok_fails_the_price_check(tmp_path):
     _statuses(tmp_path, {"reconcile:icm-probe": "ok", "quote_age:icm-probe": "warn"})
     _reconcile(tmp_path, "icm-probe", missing_engine=0, missing_engine_up=0)
