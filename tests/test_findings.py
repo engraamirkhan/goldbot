@@ -273,6 +273,97 @@ def test_health_ok_reads_the_last_health_statuses_by_pattern(tmp_path):
     assert run("health_ok", c, names=["quote_age:*"]).verdict == "cant_check"
 
 
+def _reconcile(tmp: Path, account: str, **counts: Any) -> None:
+    """A stored reconcile report: SRE 2026-12-10's icm-probe 12-09 shape (9 of 1377 broker minutes missing while the
+    engine was up, no price fault) unless `counts` say otherwise."""
+    from goldbot.data import crossfeed as cf
+    base: dict[str, Any] = dict(account_id=account, ts_utc=NOW - pd.Timedelta(hours=8),
+                                window_from=NOW - pd.Timedelta(hours=32), window_to=NOW - pd.Timedelta(hours=8),
+                                tolerance=0.02, broker_minutes=1377, engine_minutes=1368, matched=1368,
+                                close_mismatch=0, missing_engine=9, missing_broker=0, max_close_diff=2.10,
+                                divergence=0.0, severity="warning", edge_excluded=6, up_minutes=1376,
+                                missing_engine_up=9, close_lag=360, close_bias_share=0.13)
+    cf.ReconcileReport(**{**base, **counts}).save(tmp)
+
+
+def _statuses(tmp: Path, statuses: dict[str, str]) -> None:
+    (tmp / "health_last.json").write_text(json.dumps({"ts": NOW.isoformat(), "statuses": statuses}))
+
+
+def test_a_coverage_only_reconcile_warning_is_no_stale_quote_fault(tmp_path):
+    """SRE-VANTAGE-STALE asks whether quotes are stale or wrong, not whether minutes went missing: the icm-probe 12-09
+    report (reconcile:icm-probe WARN on coverage alone) passes; the coverage gap stays a WARN on reconcile:* itself."""
+    _statuses(tmp_path, {"reconcile:icm-probe": "warn", "reconcile:icm-demo": "ok", "quote_age:icm-probe": "ok"})
+    _reconcile(tmp_path, "icm-probe")
+    _reconcile(tmp_path, "icm-demo", missing_engine=0, missing_engine_up=0, edge_excluded=0, severity="ok")
+    got = run("reconcile_price_ok", ctx(tmp_path))
+    assert got.verdict == "pass", got
+    assert got.value is not None and "icm-probe mismatch 0, stale 0" in got.value
+
+
+def test_a_close_mismatch_over_its_grade_line_is_a_price_fault(tmp_path):
+    _statuses(tmp_path, {"reconcile:icm-probe": "warn"})
+    _reconcile(tmp_path, "icm-probe", close_mismatch=30)                    # 30 / 1368 = 2.2% > 0.5%
+    got = run("reconcile_price_ok", ctx(tmp_path))
+    assert got.verdict == "fail" and "icm-probe" in got.reason and "mismatch 30" in got.reason
+
+
+def test_frozen_closes_or_a_price_offset_are_price_faults(tmp_path):
+    _statuses(tmp_path, {"reconcile:icm-probe": "fail"})
+    _reconcile(tmp_path, "icm-probe", stale_minutes=120)
+    assert run("reconcile_price_ok", ctx(tmp_path)).verdict == "fail"
+    _reconcile(tmp_path, "icm-probe", close_bias=0.05, close_bias_share=0.9)
+    got = run("reconcile_price_ok", ctx(tmp_path))
+    assert got.verdict == "fail" and "offset" in got.reason
+
+
+def test_engine_bars_the_broker_never_quoted_are_a_price_fault(tmp_path):
+    """missing_broker inside the span the broker served: the engine printed prices the broker never had (divergence)."""
+    _statuses(tmp_path, {"reconcile:icm-probe": "fail"})
+    _reconcile(tmp_path, "icm-probe", missing_broker=105)                   # 105 / 1368 = 7.7% > 5%: error
+    got = run("reconcile_price_ok", ctx(tmp_path))
+    assert got.verdict == "fail" and "missing broker 105" in got.reason
+    _reconcile(tmp_path, "icm-probe", missing_broker=105, missing_broker_short=105)   # the broker served less: coverage
+    assert run("reconcile_price_ok", ctx(tmp_path)).verdict == "pass"
+
+
+def test_a_stalled_feed_while_the_engine_was_up_is_a_price_fault(tmp_path):
+    """The engine up (loop heartbeat) and storing no bar for most of its run: frozen quotes, the stale-price fault."""
+    _statuses(tmp_path, {"reconcile:icm-probe": "fail"})
+    _reconcile(tmp_path, "icm-probe", missing_engine=900, missing_engine_up=900, engine_minutes=477, matched=477)
+    got = run("reconcile_price_ok", ctx(tmp_path))
+    assert got.verdict == "fail" and "stalled 900 of 1376" in got.reason
+
+
+def test_minutes_lost_under_the_stall_line_while_the_engine_was_up_stay_coverage(tmp_path):
+    """A few-minute bridge outage with no bars (105 of 1376 up minutes, under the stall line) is a coverage gap: it
+    warns on reconcile:* itself, not on the stale-quote finding."""
+    _statuses(tmp_path, {"reconcile:icm-probe": "warn"})
+    _reconcile(tmp_path, "icm-probe", missing_engine=105, missing_engine_up=105, engine_minutes=1272, matched=1272)
+    assert run("reconcile_price_ok", ctx(tmp_path)).verdict == "pass"
+
+
+def test_a_quote_age_check_not_ok_fails_the_price_check(tmp_path):
+    _statuses(tmp_path, {"reconcile:icm-probe": "ok", "quote_age:icm-probe": "warn"})
+    _reconcile(tmp_path, "icm-probe", missing_engine=0, missing_engine_up=0)
+    got = run("reconcile_price_ok", ctx(tmp_path))
+    assert got.verdict == "fail" and "quote_age:icm-probe warn" in got.reason
+
+
+def test_a_missing_or_old_reconcile_report_is_never_a_pass(tmp_path):
+    assert run("reconcile_price_ok", ctx(tmp_path)).verdict == "cant_check"          # no health report
+    _statuses(tmp_path, {"reconcile:icm-probe": "ok"})
+    assert run("reconcile_price_ok", ctx(tmp_path)).verdict == "cant_check"          # no reconcile file
+    _reconcile(tmp_path, "icm-probe", ts_utc=NOW - pd.Timedelta(days=5))
+    got = run("reconcile_price_ok", ctx(tmp_path))
+    assert got.verdict == "cant_check" and "h ago" in got.reason
+
+
+def test_the_stale_quote_finding_reads_price_faults_not_coverage():
+    ids = {f.id: f for f in fm.load_register(ROOT / SETTINGS.findings.path).findings}
+    assert ids["SRE-VANTAGE-STALE"].check.fn == "reconcile_price_ok"
+
+
 class Reader:
     def __init__(self, issue: dict[str, Any] | None = None, repo: dict[str, Any] | None = None):
         self._issue, self._repo = issue or {}, repo or {}

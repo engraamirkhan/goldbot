@@ -7,10 +7,15 @@ Telegram through the health alert path (NOTIFY_ON_WARN):
 (a) **no supply**: the account has no exploration arm that may enter today while its market has been open today and
     its day budget is not spent. An arm may not enter when its config refuses it (not `run`, no rule, a spec_rule arm
     off demo, spec-retired, unqualified or hash-refused, a timeframe outside `engine.timeframes_live`, a learning arm
-    with `learning_max_open` 0), when the daily review retired it at its stop (aux.db `exploration_arm_status`), when
+    with `learning_max_open` 0), when its row is `control_mode: replay_only` (it records, never sends), when it is a
+    cohort member outside its cohort's since..until (ADR 0095: the engine admits a member only inside that window and
+    never a replay_only row), when the daily review retired it at its stop (aux.db `exploration_arm_status`), when
     it is a paired control none of whose arms may enter (p = 0), or when it is an unpaired per-instrument control its
     budget stops (`thin_cell_complete`, `thin_controls`). A 1m/5m arm stopped by `scalp_day_cap` is a spent budget,
-    not missing supply: when only those remain, the day counts as spent.
+    not missing supply: when only those remain, the day counts as spent. So is a once-a-day arm (a clock_hold rule, a
+    1d/1w timeframe) that has decided today (a candidate or a fill of this account today): it decides again tomorrow.
+    SRE 2026-12-10: the check warned falsely two days running on two demo accounts that counted replay_only rows,
+    ended cohort members and a once-a-day arm that had already filled as "may enter".
 (b) **silence**: today, the account went SILENCE_MIN minutes of London and New York market time without an exploration
     fill while (a) did not hold. A minute counts only when the engine's own budget (`exploration_budget.daily_refusal`
     with the segment's rolled budget, `day_segment`, `rolled_budget`, and the split `session_budgets` reads over the
@@ -58,16 +63,27 @@ SILENCE_MIN = 240                       # (b): four hours of London/New York mar
 SILENT_SEGMENTS = frozenset({budget.SEGMENTS.index("london"), budget.SEGMENTS.index("newyork")})
 SPENT = frozenset({"daily_entries", "session_entries", "scalp_day_cap", "thin_controls", "thin_cell_complete"})
 NOT_SLOT = "no learning slot"           # refused by `learning_slots`, yet in the engine's active set (the split)
+REPLAY_ONLY = "replay only"             # `control_mode: replay_only`: records, never sends; in the engine's active set
+COHORT_ENDED = "cohort ended"           # ADR 0095: a member past `until` (or the cohort not started yet) may not enter
+COHORT_NOT_STARTED = "cohort not started"
+DECIDED = "decided today"               # a once-a-day arm that decided today: no second decision before tomorrow
+ONCE_A_DAY_TFS = frozenset({"1d", "1w"})
 RUNBOOK = "RUNBOOK 'Entry silence on a demo account'"
 
 
 class ArmSupply(FrozenRecord):
     """One configured arm as the supply needs it: its budget kind, instrument, timeframe and the config's refusal
-    (None: it may enter as far as the config goes)."""
+    (None: it may enter as far as the config goes; for a cohort member, while its cohort runs)."""
     kind: budget.EntryKind
     instrument: str = GOLD
     tf: str = "15m"
     blocked: str | None = None
+    # `control_mode: replay_only` on an otherwise unblocked row: it records every candidate and never sends
+    replay_only: bool = False
+    # a cohort member the config would refuse but for its cohort (ADR 0095): the refusal outside since..until
+    outside_cohort: str | None = None
+    # it decides at most once a UTC day (a clock_hold rule, a 1d/1w timeframe)
+    once_a_day: bool = False
 
     @property
     def fast(self) -> bool:
@@ -103,6 +119,7 @@ class Silence(FrozenRecord):
     run_from: UtcTimestamp | None = None
     run_to: UtcTimestamp | None = None
     split: budget.SplitCounts | None = None   # what the session split was read from (reporting: edge vs control)
+    decided: tuple[str, ...] = ()        # once-a-day arms that decided today (not enterable before tomorrow)
 
     @property
     def no_supply(self) -> bool:
@@ -121,20 +138,31 @@ def supply_for(acc: Account, timeframes_live: Sequence[str]) -> AccountSupply | 
     cfg = config_for(acc)
     if cfg is None or not cfg.enabled:
         return None
-    refused, retired, live = entry_refused(cfg), spec_retired(cfg), set(timeframes_live)
+    from goldbot.research.arm_rules_clock_hold import CLOCK_HOLD_RULES
+    all_refused, all_retired, live = entry_refused(cfg), spec_retired(cfg), set(timeframes_live)
     # ADR 0095: a cohort arm may enter though retired and unqualified (the engine's `exploration_cohort.start`; its
-    # caps are coarser here, so a capped cohort reads as supply and (b) is the backstop: a WARN then is the cap)
-    cohort = frozenset(cfg.cohort.arms) if cfg.cohort is not None else frozenset()
-    retired = retired - cohort
-    refused = {k: v for k, v in refused.items() if k not in cohort}
+    # caps are coarser here, so a capped cohort reads as supply and (b) is the backstop: a WARN then is the cap).
+    # Only while the cohort runs (`evaluate` reads `outside_cohort` outside since..until), and never a replay_only row
+    # ("a replay_only row is structurally unable to send and stays so")
+    cohort = frozenset(a.arm_id for a in cfg.arms if cfg.cohort is not None and a.arm_id in cfg.cohort.arms
+                       and a.spec.control_mode != "replay_only")
+    retired = all_retired - cohort
+    refused = {k: v for k, v in all_refused.items() if k not in cohort}
     ok = {a.arm_id: a for a in cfg.arms if a.spec.status == "run" and a.spec.rule in arm_rules.RULE_FUNCS
           and (a.spec.rule not in SPEC_RULES or acc.mode == "demo")}
+
+    def why(a: Arm, retired: frozenset[str], refused: dict[str, str]) -> str | None:
+        return ("not run" if a.arm_id not in ok else "spec retired" if a.arm_id in retired
+                else "unqualified" if a.arm_id in refused else "timeframe dark" if a.tf not in live
+                else NOT_SLOT if a.spec.role == "learning" and cfg.learning_max_open == 0 else None)
+
     arms: dict[str, ArmSupply] = {}
     for a in cfg.arms:
-        why = ("not run" if a.arm_id not in ok else "spec retired" if a.arm_id in retired
-               else "unqualified" if a.arm_id in refused else "timeframe dark" if a.tf not in live
-               else NOT_SLOT if a.spec.role == "learning" and cfg.learning_max_open == 0 else None)
-        arms[a.arm_id] = ArmSupply(kind=budget.entry_kind(a), instrument=a.instrument, tf=a.tf, blocked=why)
+        blocked = why(a, retired, refused)
+        outside = why(a, all_retired, all_refused) if a.arm_id in cohort and blocked is None else None
+        arms[a.arm_id] = ArmSupply(kind=budget.entry_kind(a), instrument=a.instrument, tf=a.tf, blocked=blocked,
+                                   replay_only=a.spec.control_mode == "replay_only", outside_cohort=outside,
+                                   once_a_day=a.spec.rule in CLOCK_HOLD_RULES or a.tf in ONCE_A_DAY_TFS)
     return AccountSupply(broker=acc.broker, daily=cfg.daily, arms=arms, pairs=budget.pairs(ok), engine_arms=ok,
                          cohort=cfg.cohort)
 
@@ -199,6 +227,7 @@ class _Ledger(FrozenRecord):
     retired: frozenset[str] = frozenset()
     fills: list[tuple[str, int, int]] = Field(default_factory=list)    # (arm, sent ns, signal ns) today, by sent time
     cells: dict[str, int] = Field(default_factory=dict)                # instrument -> fills ever
+    decided: frozenset[str] = frozenset()                              # arms with a candidate decided today
 
 
 def _read(aux: Path, account_id: str, broker: str, day: pd.Timestamp, now: pd.Timestamp) -> tuple[_Ledger, set[str]]:
@@ -214,6 +243,11 @@ def _read(aux: Path, account_id: str, broker: str, day: pd.Timestamp, now: pd.Ti
                 "SELECT arm_id FROM exploration_arm_status WHERE broker = ? AND status = 'retired'", (broker,)))
         fills: list[tuple[str, int, int]] = []
         cells: dict[str, int] = {}
+        decided: frozenset[str] = frozenset()
+        if "exploration_obs" in tables:
+            decided = frozenset(str(a) for (a,) in con.execute(
+                "SELECT DISTINCT arm_id FROM exploration_obs WHERE account_id = ? AND decision_ns >= ? "
+                "AND decision_ns <= ?", (account_id, d0, n1)))
         if "exploration_trades" in tables:
             fills = [(str(a), int(t), int(s)) for a, t, s in con.execute(
                 f"SELECT arm_id, ts_ns, {budget.SIGNAL} FROM exploration_trades WHERE account_id = ? "
@@ -224,7 +258,8 @@ def _read(aux: Path, account_id: str, broker: str, day: pd.Timestamp, now: pd.Ti
                 "AND position_id IS NOT NULL AND ts_ns <= ? GROUP BY 1", (account_id, n1))}
     finally:
         con.close()
-    return _Ledger(retired=retired, fills=fills, cells=cells), tables
+    decided |= {a for a, _t, sig in fills if sig >= d0}
+    return _Ledger(retired=retired, fills=fills, cells=cells, decided=decided), tables
 
 
 def _budgets(s: AccountSupply, aux: Path, account_id: str, day: pd.Timestamp, active: set[str],
@@ -250,8 +285,18 @@ def _thin_refusal(daily: DailyEntries, thin_today: int, cell_fills: int) -> str 
                                 budgets={x: 1 << 30 for x in budget.SEGMENTS}, cell_fills=cell_fills)
 
 
-def _enterable(s: AccountSupply, led: _Ledger, thin_today: int) -> tuple[list[str], dict[str, int], set[str]]:
-    """The arms that may enter, the blocked counts by reason, and the engine's active set (for the split)."""
+def _cohort_out(s: AccountSupply, day: pd.Timestamp) -> str | None:
+    """ADR 0095: None while the account's cohort runs on `day` (since <= day <= until, UTC days), else why not."""
+    if s.cohort is None:
+        return COHORT_ENDED
+    d = day.strftime("%Y-%m-%d")
+    return COHORT_NOT_STARTED if d < s.cohort.since else COHORT_ENDED if d > s.cohort.until else None
+
+
+def _enterable(s: AccountSupply, led: _Ledger, thin_today: int,
+               day: pd.Timestamp) -> tuple[list[str], dict[str, int], set[str], list[str]]:
+    """The arms that may enter, the blocked counts by reason, the engine's active set (for the split) and the
+    once-a-day arms that decided today."""
     blocked: dict[str, int] = {}
 
     def no(why: str) -> None:
@@ -259,7 +304,8 @@ def _enterable(s: AccountSupply, led: _Ledger, thin_today: int) -> tuple[list[st
 
     active: set[str] = set()
     engine_active: set[str] = set()
-    cohort = frozenset(s.cohort.arms) if s.cohort is not None else frozenset()
+    out_why = _cohort_out(s, day)
+    cohort = frozenset(s.cohort.arms) if s.cohort is not None and out_why is None else frozenset()
     for arm_id, a in s.arms.items():
         if arm_id in led.retired and arm_id not in cohort:     # ADR 0095: the cohort's caps replace the stops
             no("retired at its stop")
@@ -267,10 +313,15 @@ def _enterable(s: AccountSupply, led: _Ledger, thin_today: int) -> tuple[list[st
             no(a.blocked)
             if a.blocked == NOT_SLOT:
                 engine_active.add(arm_id)
+        elif a.outside_cohort is not None and out_why is not None:
+            no(out_why)                                        # the engine admits no member outside since..until
+        elif a.replay_only:
+            no(REPLAY_ONLY)                                    # recorded and replayed, never sent
+            engine_active.add(arm_id)
         else:
             active.add(arm_id)
     engine_active |= active
-    out = []
+    out, decided = [], []
     for arm_id in sorted(active):
         a = s.arms[arm_id]
         if a.kind == "control" and arm_id in s.pairs and not set(s.pairs[arm_id]) & active:
@@ -278,9 +329,11 @@ def _enterable(s: AccountSupply, led: _Ledger, thin_today: int) -> tuple[list[st
         elif a.kind == "thin" and s.daily is not None and (why := _thin_refusal(
                 s.daily, thin_today, led.cells.get(a.instrument, 0))) is not None:
             no(why)
+        elif a.once_a_day and arm_id in led.decided:
+            decided.append(arm_id)                             # a spent day for it, not missing supply
         else:
             out.append(arm_id)
-    return out, blocked, engine_active
+    return out, blocked, engine_active, decided
 
 
 def _refusal(s: AccountSupply, combos: set[tuple[budget.EntryKind, bool, str]], n: dict[str, int], segment: int,
@@ -306,7 +359,7 @@ def evaluate(s: AccountSupply, aux: Path, account_id: str, now: pd.Timestamp, se
     d0 = int(day.value)
     today = [(a, t, sig) for a, t, sig in led.fills if sig >= d0]          # the budget's day: by signal close
     thin_today = sum(1 for a, _t, _s in today if (x := s.arms.get(a)) is not None and x.kind == "thin")
-    raw, blocked, engine_active = _enterable(s, led, thin_today)
+    raw, blocked, engine_active, decided = _enterable(s, led, thin_today, day)
     combos = {(s.arms[a].kind, s.arms[a].fast, s.arms[a].instrument if s.arms[a].kind == "thin" else "") for a in raw}
     cap = s.daily.max_per_day if s.daily is not None else None
     budgets, split = (_budgets(s, aux, account_id, day, engine_active, "exploration_obs" in tables) if s.daily
@@ -343,12 +396,13 @@ def evaluate(s: AccountSupply, aux: Path, account_id: str, now: pd.Timestamp, se
                  if s.daily is not None and combos else None)
     fast_spent = bool(raw) and all(s.arms[a].fast for a in raw) and spent_now == "scalp_day_cap"
     enterable = [] if fast_spent else raw
+    decided_spent = not raw and bool(decided)          # only once-a-day arms that decided today remain
     last = pd.Timestamp(led.fills[-1][1], tz="UTC") if led.fills else None
     return Silence(market_today=bool(open_.any()), enterable=tuple(enterable), blocked=blocked, configured=len(s.arms),
                    fills_today=len(today), max_per_day=cap,
-                   day_spent=fast_spent or (cap is not None and len(today) >= cap), fast_spent=fast_spent,
-                   spent_now=spent_now, budgets=budgets, last_fill=last, run_min=best[0], run_from=best[1],
-                   run_to=best[2], split=split)
+                   day_spent=fast_spent or decided_spent or (cap is not None and len(today) >= cap),
+                   fast_spent=fast_spent, spent_now=spent_now, budgets=budgets, last_fill=last, run_min=best[0],
+                   run_from=best[1], run_to=best[2], split=split, decided=tuple(decided))
 
 
 def _hm(ts: pd.Timestamp | None) -> str:
@@ -371,8 +425,12 @@ def describe(v: Silence) -> str:
         return (f"no exploration fill for {v.run_min // 60} h {v.run_min % 60:02d} min of London/New York market time "
                 f"({frm}-{to} UTC) while {len(v.enterable)} arm(s) may enter{tail}; read today's "
                 f"exploration_refused:* by arm ({RUNBOOK})")[:600]
-    state = ("1m/5m day cap spent" if v.fast_spent else "day budget spent" if v.day_spent
-             else "market closed today" if not v.market_today else f"{len(v.enterable)} arm(s) may enter")
+    decided = f"{len(v.decided)} once-a-day arm(s) decided today ({', '.join(v.decided)})"
+    state = ("1m/5m day cap spent" if v.fast_spent else decided if v.day_spent and v.decided and not v.enterable
+             else "day budget spent" if v.day_spent else "market closed today" if not v.market_today
+             else f"{len(v.enterable)} arm(s) may enter")
+    if why and not v.no_supply:              # what cannot enter, beside the state (SRE 2026-12-10)
+        state += f" ({why})"
     return (f"{state}; longest London/NY silence today {v.run_min // 60} h {v.run_min % 60:02d} min{tail}")[:600]
 
 

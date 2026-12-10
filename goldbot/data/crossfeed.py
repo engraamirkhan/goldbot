@@ -571,19 +571,23 @@ def _feed_status(ctx: "HealthContext", account_id: str) -> "tuple[Status, str]":
     if biased(r.close_bias, r.close_bias_share, r.tolerance):
         msg += (f"; median close difference {r.close_bias:+.2f}, {r.close_bias_share:.0%} of minutes off one way: a "
                 "systematic price offset, check the price source")
-    if r.close_lag:
-        msg += (f"; {r.close_lag} closes inside the broker's minute range but off its close (max "
-                f"{r.max_close_diff:.2f}): the engine samples last_tick and misses the minute's last ticks")
-
     if stalled(r.missing_engine_up, r.up_minutes):
         msg += (f"; engine bars missing for {r.missing_engine_up} of {r.up_minutes} broker minutes while the engine was "
                 "up (loop heartbeat): a stalled feed, check the bridge and the terminal")
+    elif r.missing_engine_up:
+        # SRE 2026-12-10 (icm-probe 12-09): three ~4-minute bridge outages with the engine up read as "engine stopped"
+        msg += (f"; {r.missing_engine} of {r.broker_minutes} broker minutes missing while the engine was up (loop "
+                f"heartbeat): a bridge or feed outage, a coverage gap, not a price fault (dq_events "
+                "reconcile_missing_engine has the first; read the engine journal around it)")
     elif r.missing_engine:
         msg += (f"; engine bars missing for {r.missing_engine} of {r.broker_minutes} broker minutes (engine stopped or "
                 "not collecting: a coverage gap, not a price fault)")
     if r.quarantined_minutes:
         msg += (f"; {r.quarantined_minutes} broker minutes in a quarantined span not compared (rows in "
                 "ticks_quarantine/bars_quarantine, span in dq_events)")
+    if r.close_lag:                        # reported after every graded item: it never moves the grade
+        msg += (f"; {r.close_lag} closes inside the broker's minute range but off its close (sampling, not graded; max "
+                f"{r.max_close_diff:.2f}): the engine samples last_tick and misses the minute's last ticks")
     msg += f"; {r.note}" if r.note else ""
     if age_h > RECONCILE_MAX_AGE_HOURS:
         return "warn", f"last reconciliation {age_h:.0f} h ago: {msg}"
