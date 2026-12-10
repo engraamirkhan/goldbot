@@ -2,10 +2,13 @@
 logged 386 refused connections, up to 128 a second, the engine's passes calling straight through). Capped exponential
 backoff with jitter, 50 ms rising to 0.5 s, for every call (trading-safety L1, option a: one cap, no exit special
 case). A call inside a backoff window raises BridgeBackingOff (a BridgeUnavailable) with nothing sent; any answer
-resets it, and a refusal long after the last one starts a new streak (code review L2)."""
+resets it, and a refusal long after the last one starts a new streak (code review L2). A timeout (SRE 2026-12-10: a
+hung bridge cost every call of a pass its own 10 s) is never retried and holds every call for TIMEOUT_HOLD_S, after
+which one call probes the bridge."""
 from __future__ import annotations
 
 import functools
+import json
 import logging
 from typing import Any
 
@@ -13,8 +16,15 @@ import pytest
 import requests
 
 from goldbot.execution import bridge_backoff
-from goldbot.execution.bridge import BridgeBackingOff, BridgeUnavailable, RemoteBroker
-from goldbot.execution.bridge_backoff import BACKOFF_FIRST_S, BACKOFF_MAX_S, JITTER, BridgeBackoff
+from goldbot.execution.bridge import BACKING_OFF_REFUSAL, BridgeBackingOff, BridgeUnavailable, RemoteBroker
+from goldbot.execution.bridge_backoff import (
+    BACKOFF_FIRST_S,
+    BACKOFF_MAX_S,
+    JITTER,
+    TIMEOUT_HOLD_S,
+    BridgeBackoff,
+)
+from goldbot.execution.broker import OrderIntent
 
 TOKEN = "t" * 40
 RTT_S = 0.001                                  # a refused connect through the local tunnel answers in about 1 ms
@@ -156,16 +166,124 @@ def test_a_read_retries_once_after_a_first_refusal_but_orders_and_exits_never_re
         assert len(once.attempts) == 1
 
 
-def test_a_read_timeout_is_not_a_refusal_and_arms_no_backoff() -> None:
+class Hanging:
+    """A bridge that never answers while the clock is before `up_at`: each request waits out the client's full timeout
+    (the clock moves on by it) and raises `exc` (ReadTimeout by default), as icm-probe's bridge did on 2026-12-09."""
+
+    def __init__(self, clock: Clock, up_at: float = float("inf"), exc: type[Exception] = requests.ReadTimeout) -> None:
+        self.clock, self.up_at, self.exc = clock, up_at, exc
+        self.sent: list[tuple[float, str]] = []
+
+    def __call__(self, url: str, data: str, **kw: Any) -> Any:
+        self.sent.append((self.clock.t, json.loads(data)["method"]))
+        if self.clock.t < self.up_at:
+            self.clock.t += kw["timeout"]
+            raise self.exc("Read timed out")
+        self.clock.t += RTT_S
+        resp = requests.Response()
+        resp.status_code = 200
+        resp._content = TICK
+        return resp
+
+
+def _hanging_client(clock: Clock, bridge: Hanging) -> RemoteBroker:
+    return RemoteBroker("http://bridge", TOKEN, post=bridge, backoff=BridgeBackoff(clock=clock, sleep=clock.sleep))
+
+
+def test_a_read_timeout_makes_every_later_call_fail_fast_unsent_for_the_hold_window() -> None:
+    """SRE 2026-12-10: a ReadTimeout armed no backoff, so each of a pass's calls waited out its own 10 s (twice for a
+    read) against a dead bridge and one pass took 190 s. Now the first timeout holds every later call for
+    TIMEOUT_HOLD_S: each raises BridgeBackingOff at once, nothing sent."""
     clock = Clock()
+    bridge = Hanging(clock)
+    rb = _hanging_client(clock, bridge)
+    with pytest.raises(BridgeUnavailable) as first:
+        rb.last_tick("XAUUSD")
+    assert type(first.value) is BridgeUnavailable and "ReadTimeout" in str(first.value)
+    assert len(bridge.sent) == 1                        # a timed-out read is not retried into a second full timeout
+    t = clock.t
+    for call in (lambda: rb.last_tick("XAUUSD"), lambda: rb.account(), lambda: rb.close(1),
+                 lambda: rb.place_order(OrderIntent(client_order_id="c", symbol="XAUUSD", side=1, lots=0.1,
+                                                    sl=2390.0, tp=2410.0, magic=260101))):
+        with pytest.raises(BridgeBackingOff, match=f"^{BACKING_OFF_REFUSAL}: .*nothing sent"):
+            call()
+    assert len(bridge.sent) == 1 and clock.t == t       # no wait, nothing sent
 
-    def slow(url: str, data: str, **kw: Any) -> Any:
-        raise requests.ReadTimeout("slow")
 
-    rb = RemoteBroker("http://bridge", TOKEN, post=slow, backoff=BridgeBackoff(clock=clock, sleep=clock.sleep))
+def test_after_the_hold_window_one_call_probes_the_bridge_and_an_answer_clears_the_hold() -> None:
+    clock = Clock()
+    bridge = Hanging(clock, up_at=30.0)
+    rb = _hanging_client(clock, bridge)
+    with pytest.raises(BridgeUnavailable):
+        rb.last_tick("XAUUSD")                          # times out at t=10
+    clock.t += TIMEOUT_HOLD_S - 0.01
+    with pytest.raises(BridgeBackingOff):
+        rb.last_tick("XAUUSD")
+    clock.t += 0.02
+    with pytest.raises(BridgeUnavailable) as probe:     # the window has passed: one call goes out, and times out again
+        rb.last_tick("XAUUSD")
+    assert type(probe.value) is BridgeUnavailable and len(bridge.sent) == 2
+    clock.t = 30.0 + TIMEOUT_HOLD_S                     # the bridge is back and the window has passed
+    assert rb.last_tick("XAUUSD").bid == 1
+    assert rb.backoff.held_left() == 0.0 and rb.backoff.timeouts == 0
+    assert rb.last_tick("XAUUSD").bid == 1 and len(bridge.sent) == 4     # every call goes straight out again
+
+
+def test_a_connect_timeout_holds_like_a_read_timeout() -> None:
+    """requests.ConnectTimeout is both a ConnectionError and a Timeout: it costs a full timeout, so it holds."""
+    clock = Clock()
+    bridge = Hanging(clock, exc=requests.ConnectTimeout)
+    rb = _hanging_client(clock, bridge)
     with pytest.raises(BridgeUnavailable):
         rb.last_tick("XAUUSD")
-    assert rb.backoff.failures == 0
+    assert len(bridge.sent) == 1 and rb.backoff.held_left() == pytest.approx(TIMEOUT_HOLD_S)
+    with pytest.raises(BridgeBackingOff):
+        rb.last_tick("XAUUSD")
+
+
+@pytest.mark.parametrize("method", ["place_order", "close", "modify"])
+def test_an_order_call_that_times_out_stays_a_plain_bridge_unavailable_and_is_never_resent(method: str) -> None:
+    """Its outcome is unknown (it may have reached the terminal): never BridgeBackingOff (which the entry path reads as
+    a definite "not sent"), never retried; the engine's look-up by client order id settles it (BACKLOG 72)."""
+    clock = Clock()
+    bridge = Hanging(clock)
+    rb = _hanging_client(clock, bridge)
+    args: dict[str, tuple[Any, ...]] = {
+        "place_order": (OrderIntent(client_order_id="c", symbol="XAUUSD", side=1, lots=0.1, sl=2390.0, tp=2410.0,
+                                    magic=260101),),
+        "close": (1,), "modify": (1, 2390.0, None)}
+    with pytest.raises(BridgeUnavailable) as caught:
+        getattr(rb, method)(*args[method])
+    assert type(caught.value) is BridgeUnavailable and not isinstance(caught.value, BridgeBackingOff)
+    assert [m for _, m in bridge.sent] == [method]
+    assert bridge.sent[0] == (0.0, method) and clock.t == rb.order_timeout_s
+
+
+def test_a_timing_out_bridge_is_warned_once_per_outage_and_its_recovery_logged(caplog) -> None:
+    clock = Clock()
+    bridge = Hanging(clock, up_at=60.0)
+    rb = _hanging_client(clock, bridge)
+    with caplog.at_level(logging.INFO, logger="goldbot.bridge"):
+        while clock.t < 60.0:
+            try:
+                rb.last_tick("XAUUSD")
+            except BridgeUnavailable:
+                pass
+            clock.t += 0.25
+        clock.t += TIMEOUT_HOLD_S
+        assert rb.last_tick("XAUUSD").bid == 1
+    warned = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warned) == 1 and "did not answer" in warned[0].getMessage()
+    assert any("answering again" in r.getMessage() and "timed out" in r.getMessage() for r in caplog.records)
+
+
+def test_a_refused_connection_still_backs_off_for_milliseconds_not_the_timeout_hold() -> None:
+    clock = Clock()
+    rb = _client(clock, Bridge(clock), 1.0)
+    with pytest.raises(BridgeUnavailable):
+        rb.last_tick("XAUUSD")
+    assert rb.backoff.held_left() == 0.0 and rb.backoff.timeouts == 0
+    assert 0.0 < rb.backoff.wait_left() <= 2 * BACKOFF_FIRST_S * (1 + JITTER) + 1e-9
 
 
 def test_the_wait_doubles_from_fifty_ms_to_a_half_second_cap_never_shorter_than_the_nominal_step() -> None:

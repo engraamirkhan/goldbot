@@ -52,6 +52,7 @@ from goldbot.engine.instruments_db import (
     terms_from_info,
 )
 from goldbot.engine.store import JsonEngineStore, OrdersSnapshot, RiskSnapshot
+from goldbot.execution.bridge import BridgeBackingOff
 from goldbot.execution.mt5_adapter import TICKS_MANY_MAX
 from goldbot.instruments import GOLD, InstrumentSpec
 
@@ -402,7 +403,10 @@ class QuoteFeed:
             log.info("ticks_many not served: one last_tick per symbol and pass")
             return
         except Exception as exc:              # a failed batch: each symbol's own read this pass
-            log.warning("ticks_many failed (%s): one last_tick per symbol this pass", type(exc).__name__)
+            # a batch the client held back unsent (bridge_backoff.py: it warned once for the outage) is DEBUG: a held
+            # client makes passes fast, and this would repeat about eight times per hold window (SRE 2026-12-10)
+            level = logging.DEBUG if isinstance(exc, BridgeBackingOff) else logging.WARNING
+            log.log(level, "ticks_many failed (%s): one last_tick per symbol this pass", type(exc).__name__)
             self.latest = {}
             return
         newest = {s: max(ticks, key=lambda t: t.ts_utc) for s, ticks in got.items() if ticks}
