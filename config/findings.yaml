@@ -348,7 +348,9 @@ findings:
     severity: high
     due: 2026-11-22
     source: audit 2026-11-20 summary 6, SRE risk 1
-    check: {fn: health_ok, params: {names: ["reconcile:*", "quote_age:*"]}}
+    # SRE 2026-12-10: price faults only (closes outside the broker's range, frozen closes, an offset) and quote_age;
+    # a coverage gap (minutes lost to a bridge outage) stays a WARN on reconcile:* and is not a stale quote
+    check: {fn: reconcile_price_ok, params: {}}
 
   - id: SRE-DEPLOY-HOURS
     title: Deploys restart a bridge only on a bridge change and outside market hours unless a safety fix

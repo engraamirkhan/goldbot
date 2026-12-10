@@ -36,8 +36,9 @@ GEOMETRY = {
 # the planned hashes (research plan 2026-11-09 section 4), frozen in the rows
 HASHES = {"VEX15": "c05155207165e963", "VEX1H": "c0514a7202094915", "IEX15": "0d096cf24fbe20dd",
           "IEX1H": "05c6633e6297a37d"}
-# retired 2026-11-13, its cost cell complete at 38 fills (profitability-2026-11-12.md (a)); the other three run on
-RETIRED = {"IEX15": "2026-11-13"}
+# IEX15 retired 2026-11-13, its cost cell complete at 38 fills (profitability-2026-11-12.md (a)); the other three at
+# their 2026-12-09 end (amendment section 4 rule 3, the sample stop)
+RETIRED = {"IEX15": "2026-11-13", "VEX15": "2026-12-09", "VEX1H": "2026-12-09", "IEX1H": "2026-12-09"}
 
 
 @pytest.fixture(scope="module")
@@ -186,4 +187,4 @@ def test_the_execution_controls_are_retired_by_their_2026_12_09_end():
 
 def test_the_end_date_tripwire_fires_on_2026_12_10_and_not_on_the_end_day():
     assert _unretired_after_end(END) == set()
-    assert _unretired_after_end(END + pd.Timedelta(days=1)) == set(ALL) - set(RETIRED)   # the rows as committed
+    assert _unretired_after_end(END + pd.Timedelta(days=1)) == set()      # every row retired by its end

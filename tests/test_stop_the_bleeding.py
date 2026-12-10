@@ -112,6 +112,11 @@ def test_gs1c_is_retired_with_gs1_before_its_exception_would_lapse(accs):
     assert _unexcused(accs, until) == [] and _unexcused(accs, after) == []
 
 
+# the execution controls end at their sample stop, 2026-12-09 (prereg-amendment-2026-11-10-execution-controls.md
+# section 4 rule 3): never paired, so their retirement leaves no arm without its twin
+ENDED_1209 = frozenset({"VEX15", "VEX1H", "IEX1H"})
+
+
 @pytest.mark.parametrize("arm_id", TURNED)
 def test_each_formerly_broker_traded_control_is_a_replay_twin_not_a_retirement(accs, arm_id):
     """A retirement records no candidates, so it would leave no twin (amendment 2026-11-15, "Why"). A control dedicated
@@ -121,6 +126,9 @@ def test_each_formerly_broker_traded_control_is_a_replay_twin_not_a_retirement(a
     spec = rows[arm_id].spec
     serves = dedicated_control_of(spec)
     assert spec.control_mode == "replay_only"
+    if arm_id in ENDED_1209:                    # an unpaired execution control at its pre-registered end, no twin
+        assert spec.retired_day == "2026-12-09" and not serves, arm_id
+        return
     assert not spec.retired or (serves and all(rows[s].spec.retired for s in serves)), arm_id
 
 

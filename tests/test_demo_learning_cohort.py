@@ -455,13 +455,36 @@ def test_a_stop_the_riskgate_floors_wider_is_judged_again_against_the_cohort_cap
 
 
 # ------------------------------------------------------------------------------------------------ health
-def test_entry_silence_counts_the_cohort_arms_as_supply_though_they_are_retired() -> None:
+def test_entry_silence_counts_the_cohort_arms_as_supply_only_inside_since_until(tmp_path) -> None:
+    """ADR 0095 as the engine starts it: a broker-mode member counts as supply though retired (in the spec and at its
+    stop) while the cohort runs; a replay_only member never sends, so it stays retired; after `until` every member is
+    blocked "cohort ended" (SRE 2026-12-10). Fixed clocks from the cohort's own dates, never the wall clock."""
+    from goldbot.engine.exploration import ledger_db
     from goldbot.ops import entry_silence as es
+    from goldbot.ops.health import DEFAULT_SESSIONS
     probe = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)["icm-probe"]
     s = es.supply_for(probe, ["1m", "5m", "15m", "30m", "1h", "4h"])
     assert s is not None and s.cohort is not None
-    assert {a: s.arms[a].blocked for a in PRENAMED} == {a: None for a in PRENAMED}
+    rows = _spec_rows()
+    broker = {a for a in PRENAMED if rows[a].control_mode == "broker"}
+    assert broker, "no broker-mode cohort member left to check"
+    assert {a: s.arms[a].blocked for a in broker} == {a: None for a in broker}
+    assert {a: s.arms[a].blocked for a in set(PRENAMED) - broker} == {a: "spec retired"
+                                                                        for a in set(PRENAMED) - broker}
     assert s.arms["RBR1H"].blocked == "spec retired"                     # a retired arm outside the cohort
+    stopped = sorted(broker)[0]
+    with ledger_db(str(tmp_path)).write() as conn:                       # retired at its stop by the daily review
+        conn.execute("INSERT INTO exploration_arm_status (broker, arm_id, status, day, rule, recorded_ns) "
+                     "VALUES (?, ?, 'retired', ?, 'test stop', 0)", (s.broker, stopped, s.cohort.since))
+    noon = pd.Timedelta(hours=12)
+    inside = es.evaluate(s, tmp_path / "aux.db", "icm-probe", pd.Timestamp(s.cohort.since, tz="UTC") + noon,
+                         DEFAULT_SESSIONS)
+    assert broker <= set(inside.enterable) and es.COHORT_ENDED not in inside.blocked
+    after = es.evaluate(s, tmp_path / "aux.db", "icm-probe",
+                        pd.Timestamp(s.cohort.until, tz="UTC") + pd.Timedelta(days=1) + noon, DEFAULT_SESSIONS)
+    assert not broker & set(after.enterable)
+    assert after.blocked.get(es.COHORT_ENDED, 0) == len(broker) - 1      # the stopped one reads its stop
+    assert after.blocked.get("retired at its stop", 0) >= 1
 
 
 def test_the_health_detail_shows_the_cohort_week_to_date_pnl_and_the_weekly_hold(tmp_path) -> None:

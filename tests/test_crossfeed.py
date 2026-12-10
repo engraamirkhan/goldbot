@@ -232,6 +232,37 @@ def test_health_reports_sampling_lag_without_failing(tmp_path):
     assert c.status == "ok" and "250 closes inside the broker's minute range" in c.reason
 
 
+def _icm_probe_1209() -> cf.ReconcileReport:
+    """SRE 2026-12-10: icm-probe's 12-09 report. 9 of 1377 broker minutes missing (three bridge outages, the engine up
+    through all three), no price fault, about 360 closes off the broker's close inside its range."""
+    return _report("ok").model_copy(update={"broker_minutes": 1377, "missing_engine": 9, "up_minutes": 1376,
+                                            "missing_engine_up": 9, "edge_excluded": 6, "close_lag": 360,
+                                            "max_close_diff": 2.10, "close_bias_share": 0.13})
+
+
+def test_minutes_missing_while_the_engine_was_up_read_as_a_bridge_or_feed_outage(tmp_path):
+    _icm_probe_1209().save(tmp_path)
+    c = cf.check_reconciliation(_health_ctx(tmp_path), "icm-demo")
+    assert c.status == "warn"                                   # 9/1377 = 0.65% > 0.5%: coverage still warns
+    assert "9 of 1377 broker minutes missing while the engine was up (loop heartbeat): a bridge or feed outage" \
+        in c.reason
+    assert "engine stopped or not collecting" not in c.reason
+
+
+def test_minutes_missing_while_the_engine_was_down_still_read_as_a_stop(tmp_path):
+    _icm_probe_1209().model_copy(update={"missing_engine_up": 0, "up_minutes": 0}).save(tmp_path)
+    c = cf.check_reconciliation(_health_ctx(tmp_path), "icm-demo")
+    assert "engine stopped or not collecting" in c.reason and "while the engine was up" not in c.reason
+
+
+def test_sampling_lag_is_labelled_not_graded_and_listed_after_the_graded_items(tmp_path):
+    _icm_probe_1209().save(tmp_path)
+    r = cf.check_reconciliation(_health_ctx(tmp_path), "icm-demo").reason
+    assert "360 closes inside the broker's minute range but off its close (sampling, not graded" in r
+    assert r.index("broker minutes missing") < r.index("(sampling, not graded")
+    assert r.index("unconfirmed spikes") < r.index("(sampling, not graded")
+
+
 def test_health_grades_a_stored_bias_and_frozen_minutes(tmp_path):
     _report("ok").model_copy(update={"close_bias": 0.05, "close_bias_share": 0.9}).save(tmp_path)
     c = cf.check_reconciliation(_health_ctx(tmp_path), "icm-demo")

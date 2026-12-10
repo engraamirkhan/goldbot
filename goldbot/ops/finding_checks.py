@@ -26,6 +26,8 @@ reported cant_check by the caller (`findings.evaluate`), never a pass.
   file_text                 a regex present in / absent from files of this checkout (a hook, an ADR status, a pin)
   state_field_set           a field of an existing state file is set (the backup's last prune)
   health_ok                 named health checks ok in the last report (fnmatch patterns)
+  reconcile_price_ok        no price fault in any account's last feed reconciliation (frozen or wrong closes, an
+                            offset) and the quote-age checks ok; a coverage gap (missing minutes) is not one
   github_issue_closed       a numbered issue is closed
   github_security           repository security features enabled (secret scanning, push protection, Dependabot)
   manual                    a step with no data trail: closed only by a dated entry with evidence in the register
@@ -570,6 +572,84 @@ def health_ok(ctx: FindingsContext, p: HealthParams) -> CheckResult:
     if bad:
         return CheckResult(verdict="fail", value=_clip(value), reason=f"not ok: {', '.join(bad)}")
     return CheckResult(verdict="pass", value=_clip(value), reason=f"{len(hit)} check(s) ok")
+
+
+class PriceParams(FrozenRecord):
+    quote_age: list[str] = Field(default_factory=lambda: ["quote_age:*"])
+
+
+@register("reconcile_price_ok", PriceParams)
+def reconcile_price_ok(ctx: FindingsContext, p: PriceParams) -> CheckResult:
+    """SRE 2026-12-10: a stale-quote finding asks whether the engine's prices are frozen or wrong, not whether minutes
+    went missing (icm-probe 12-09: reconcile WARN on 9 of 1377 minutes lost to bridge outages, no price fault, and
+    the finding read it as a regression). For each account in the last health report's `reconcile:*` checks, its
+    stored feed reconciliation (state/reconcile_<account>.json) is graded by the check's own lines (`crossfeed.grade`)
+    with only the pure coverage counts set to 0: `missing_engine` (broker minutes with no engine bar), `edge_excluded`
+    (the minutes either side of an engine stop) and `missing_broker_short` (engine minutes outside the span the broker
+    returned, taken out of `missing_broker` as the grade does). The rule (code review 2026-12-10):
+
+      price fault  closes outside the broker's minute range; frozen closes while the broker moved; a one-sided close
+                   offset; engine bars the broker never quoted inside the span it served (`missing_broker` less
+                   `missing_broker_short`); a stalled feed, the engine up and storing no bar for most of its run
+                   (`crossfeed.stalled`: frozen quotes); a `quote_age` check not ok
+      coverage     minutes the engine did not store while it was stopped, minutes lost while it was up under the
+                   stall line (a few-minute bridge outage, icm-probe 12-09) and a short broker return: a WARN on
+                   reconcile:* itself, not here
+
+    Any price fault over its line fails. No health report, no reconcile check, a report missing, unreadable or older
+    than the check's own limit, or no engine minute compared: cant_check, never a pass."""
+    from goldbot.base import load_record_json
+    from goldbot.data import crossfeed as cf
+    from goldbot.data.crossfeed import ReconcileReport
+    from goldbot.ops.checks._base import WATCH_FILE, WatchState
+    try:
+        watch = load_record_json(WatchState, (ctx.state_dir / WATCH_FILE).read_text(encoding="utf-8"),
+                                 source=WATCH_FILE)
+    except (OSError, ValueError) as exc:
+        return CheckResult(verdict="cant_check", reason=f"no readable health report ({type(exc).__name__})")
+    accounts = sorted(n.split(":", 1)[1] for n in watch.statuses if n.startswith("reconcile:"))
+    if not accounts:
+        return CheckResult(verdict="cant_check", reason="no reconcile:* check in the last health report")
+    faults: list[str] = []
+    unknown: list[str] = []
+    seen: list[str] = []
+    for acc in accounts:
+        f = cf.reconcile_file(ctx.state_dir, acc)
+        try:
+            r = load_record_json(ReconcileReport, f.read_text(encoding="utf-8"), source=f.name)
+        except (OSError, ValueError) as exc:
+            unknown.append(f"{acc} report unreadable ({type(exc).__name__})")
+            continue
+        age_h = (ctx.now - r.ts_utc).total_seconds() / 3600
+        if age_h > cf.RECONCILE_MAX_AGE_HOURS:
+            unknown.append(f"{acc} last reconciliation {age_h:.0f} h ago")
+            continue
+        unquoted = r.missing_broker - min(max(r.missing_broker_short, 0), r.missing_broker)
+        counts = {k: getattr(r, k) for k in cf._COUNTS} | {"missing_engine": 0, "edge_excluded": 0,
+                                                             "missing_broker": unquoted, "missing_broker_short": 0}
+        _, sev = cf.grade(**counts, close_bias=r.close_bias, close_bias_share=r.close_bias_share,
+                          tolerance=r.tolerance)
+        line = f"{acc} mismatch {r.close_mismatch}, stale {r.stale_minutes}"
+        if unquoted > 0:
+            line += f", missing broker {unquoted}"
+        if cf.stalled(r.missing_engine_up, r.up_minutes):
+            line += f", stalled {r.missing_engine_up} of {r.up_minutes} up minutes"
+        if cf.biased(r.close_bias, r.close_bias_share, r.tolerance):
+            line += f", offset {r.close_bias:+.2f} on {r.close_bias_share:.0%}"
+        seen.append(line)
+        if not r.engine_minutes:
+            unknown.append(f"{acc} no engine minute compared")
+        elif sev != "ok":
+            faults.append(f"{line} over {r.engine_minutes} engine minutes ({sev})")
+    quotes = {n: s for n, s in watch.statuses.items() if any(fnmatch.fnmatchcase(n, pat) for pat in p.quote_age)}
+    faults += sorted(f"{n} {s}" for n, s in quotes.items() if s != "ok")
+    value = _clip("; ".join(seen + [f"{n} {s}" for n, s in sorted(quotes.items())]))
+    if faults:
+        return CheckResult(verdict="fail", value=value, reason=_clip(f"price fault: {'; '.join(faults)}"))
+    if unknown:
+        return CheckResult(verdict="cant_check", value=value, reason=_clip("; ".join(unknown)))
+    return CheckResult(verdict="pass", value=value,
+                       reason=f"no price fault on {len(accounts)} account(s); {len(quotes)} quote_age check(s) ok")
 
 
 # --------------------------------------------------------------------------------------------- GitHub

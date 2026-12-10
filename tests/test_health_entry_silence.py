@@ -237,9 +237,14 @@ def test_supply_from_the_real_config_blocks_every_spec_retired_arm():
         s = view[acc.account_id]
         assert s.broker == acc.broker and s.daily == cfg.daily
         assert set(s.arms) == {a.arm_id for a in cfg.arms}
-        cohort = set(cfg.cohort.arms) if cfg.cohort is not None else set()     # ADR 0095: supply though retired
+        # ADR 0095: supply though retired, while the cohort runs; never a replay_only row (the engine refuses it)
+        cohort = {a.arm_id for a in cfg.arms if cfg.cohort is not None and a.arm_id in cfg.cohort.arms
+                  and a.spec.control_mode != "replay_only"}
         for arm_id in spec_retired(cfg):
             assert (s.arms[arm_id].blocked is None) == (arm_id in cohort), arm_id
+            assert (s.arms[arm_id].outside_cohort is not None) == (arm_id in cohort and s.arms[arm_id].blocked is None)
+        for a in cfg.arms:
+            assert s.arms[a.arm_id].replay_only == (a.spec.control_mode == "replay_only"), a.arm_id
 
 
 def _engine_arm(arm_id: str, tf: str = "15m", instrument: str | None = None, role: str = "strategy",
@@ -409,3 +414,143 @@ def test_the_check_reason_shows_replay_only_control_candidates_beside_the_edge_o
     v = es.evaluate(s, tmp_path / "aux.db", VANTAGE, at("12:00"), health.DEFAULT_SESSIONS)
     assert v.split == budget.SplitCounts(edge=0, candidates=0, control=5)
     assert "session split from 0 edge of 0; 5 replay-only control" in es.describe(v)
+
+
+# ------------------------------------------------------------------------------------------------ SRE 2026-12-10
+# entry_silence warned falsely on two demo accounts two days running (12-09, 12-10): arms that cannot send were counted
+# as supply. A replay-only row records and never sends; a cohort member may enter only inside since..until; a
+# once-a-day arm that has decided today cannot enter again before tomorrow.
+WED = pd.Timestamp("2026-12-09", tz="UTC")              # a Wednesday, after the vantage-like cohort ended (12-06)
+ICM = "icm-demo"
+
+
+def _spec(arm: exploration.Arm, **update: Any) -> exploration.Arm:
+    return arm.model_copy(update={"spec": arm.spec.model_copy(update=update)})
+
+
+def _cohort(arms: tuple[str, ...], since: str, until: str) -> Any:
+    from goldbot.ops.accounts import LearningCohort
+    return LearningCohort(prereg="docs/research/x.md", arms=arms, since=since, until=until, arm_loss_cap_gbp=15.0,
+                          week_loss_cap_gbp=30.0, max_per_day=12, max_per_hour=3)
+
+
+def _supply_from_config(monkeypatch: pytest.MonkeyPatch, arms: list[exploration.Arm], cohort: Any = None,
+                        broker: str = "vantage") -> AccountSupply:
+    """`supply_for` over an engine config built here (the account's config read is the only thing replaced)."""
+    from types import SimpleNamespace
+
+    from goldbot.engine.exploration import Pot
+    pots = {st: Pot(gbp=40, max_open=5) for st in {a.style for a in arms}}
+    cfg = exploration.ExplorationConfig(enabled=True, arms=tuple(arms), cohort=cohort, pots=pots, learning_max_open=1,
+                                        daily=DailyEntries(max_per_day=40, thin_control_fills=None))
+    monkeypatch.setattr(exploration, "config_for", lambda acc: cfg)
+    s = es.supply_for(SimpleNamespace(mode="demo", broker=broker), ["5m", "15m", "1h"])  # type: ignore[arg-type]
+    assert s is not None
+    return s
+
+
+RETIRED = {"retired_day": "2026-11-13", "retired_rule": "test stop"}
+
+
+def _vantage_like() -> list[exploration.Arm]:
+    """vantage-demo on 2026-12-09: cohort members (retired, broker mode) past the cohort's end, a retired cohort member
+    in replay_only mode, and two gold random controls in replay_only mode. Synthetic ids."""
+    members = [_spec(_engine_arm(a, "5m"), **RETIRED) for a in ("C1", "C2", "C3")]
+    replay_member = _spec(_engine_arm("R15"), **RETIRED, control_mode="replay_only")
+    controls = [_spec(_engine_arm(a, tf, role="control"), control_mode="replay_only")
+                for a, tf in (("VX15", "15m"), ("VX1H", "1h"))]
+    return [*members, replay_member, *controls]
+
+
+def test_a_replay_only_row_never_counts_as_supply(monkeypatch):
+    s = _supply_from_config(monkeypatch, [_spec(_engine_arm("VX15", role="control"), control_mode="replay_only"),
+                                          _engine_arm("G9")])
+    assert s.arms["VX15"].replay_only and not s.arms["G9"].replay_only
+    v = es.evaluate(s, Path("/nonexistent/aux.db"), VANTAGE, at("12:00", WED), health.DEFAULT_SESSIONS)
+    assert v.enterable == ("G9",) and v.blocked == {es.REPLAY_ONLY: 1}
+
+
+def test_a_cohort_member_counts_only_inside_since_until(monkeypatch):
+    s = _supply_from_config(monkeypatch, _vantage_like(), _cohort(("C1", "C2", "C3", "R15"), "2026-12-02",
+                                                                  "2026-12-06"))
+    inside = es.evaluate(s, Path("/nonexistent/aux.db"), VANTAGE, at("12:00", WED - pd.Timedelta(days=5)),
+                         health.DEFAULT_SESSIONS)
+    assert inside.enterable == ("C1", "C2", "C3")       # R15 is replay_only: the engine never admits it to the cohort
+    after = es.evaluate(s, Path("/nonexistent/aux.db"), VANTAGE, at("12:00", WED), health.DEFAULT_SESSIONS)
+    assert after.enterable == () and after.blocked == {es.COHORT_ENDED: 3, "spec retired": 1, es.REPLAY_ONLY: 2}
+    before = es.evaluate(s, Path("/nonexistent/aux.db"), VANTAGE, at("12:00", WED - pd.Timedelta(days=8)),
+                         health.DEFAULT_SESSIONS)
+    assert before.enterable == () and before.blocked[es.COHORT_NOT_STARTED] == 3
+
+
+def test_vantage_like_account_after_its_cohort_ended_reads_no_supply_not_silence(monkeypatch, tmp_path):
+    """12-09 on vantage-demo: every gold row replay_only or a cohort member past `until`. The verdict is (a) no supply,
+    with the reasons counted, never (b) "N arm(s) may enter"."""
+    s = _supply_from_config(monkeypatch, _vantage_like(), _cohort(("C1", "C2", "C3", "R15"), "2026-12-02",
+                                                                  "2026-12-06"))
+    c = check(tmp_path, at("12:04", WED), {VANTAGE: s})
+    assert c is not None and c.status == "warn"
+    assert c.reason.startswith("no exploration arm may enter") and "arm(s) may enter" not in c.reason
+    assert "3 cohort ended" in c.reason and "2 replay only" in c.reason and "no exploration fill" not in c.reason
+
+
+def _gd(arm_id: str, role: str = "learning", **update: Any) -> exploration.Arm:
+    return _spec(_engine_arm(arm_id, "1h", role=role), rule="clock_hold", **update)
+
+
+def _icm_like() -> list[exploration.Arm]:
+    """icm-demo on 2026-12-10: spec-retired gold arms, one once-a-day arm (clock_hold, 1h, 00:00 UTC) and replay-only
+    controls (its matched control and a random one). Synthetic ids."""
+    retired = [_spec(_engine_arm(a), **RETIRED) for a in ("X1", "X2", "X3")]
+    ctl = _gd("D1C", role="control", control_mode="replay_only")
+    ctl = _spec(ctl, params={**ctl.spec.params, "control": "learning:D1"})
+    return [*retired, _gd("D1", role="strategy"), ctl,
+            _spec(_engine_arm("IX1H", "1h", role="control"), control_mode="replay_only")]
+
+
+def _decided(tmp_path: Path, arm: str, account: str, decision: pd.Timestamp, taken: bool = True) -> None:
+    db = exploration.ledger_db(str(tmp_path))
+    ed.record_candidate(db, candidate_id=f"{arm}-{decision.value}", account_id=account, broker="icm", arm_id=arm,
+                        family="clock_hold", style="swing", tf="1h", side=1, decision_utc=decision, stop_dist=48.0,
+                        target_dist=2400.0, max_hold_s=25200, taken=taken)
+
+
+def test_a_once_a_day_arm_that_decided_today_is_not_supply_for_the_rest_of_the_day(monkeypatch, tmp_path):
+    """icm-demo 12-10: D1 filled at 00:00; at 12:04 nothing else can send. The day is spent for it, not silent and
+    not 'no supply' (it decides again tomorrow)."""
+    s = _supply_from_config(monkeypatch, _icm_like(), broker="icm")
+    assert s.arms["D1"].once_a_day and not s.arms["X1"].once_a_day
+    day = WED + pd.Timedelta(days=1)
+    _decided(tmp_path, "D1", ICM, day)
+    fill(tmp_path, "D1", day + pd.Timedelta(seconds=3), account=ICM, signal=day)
+    v = es.evaluate(s, tmp_path / "aux.db", ICM, at("12:04", day), health.DEFAULT_SESSIONS)
+    assert v.enterable == () and v.decided == ("D1",) and not v.no_supply and not v.silent and v.day_spent
+    c = health.check_entry_silence(ctx(tmp_path, at("12:04", day), {ICM: s}), ICM)
+    assert c is not None and c.status == "ok"
+    assert c.reason.startswith("1 once-a-day arm(s) decided today (D1)") and "2 replay only" in c.reason
+
+
+def test_a_once_a_day_arm_decided_but_not_taken_still_counts_as_decided(monkeypatch, tmp_path):
+    s = _supply_from_config(monkeypatch, _icm_like(), broker="icm")
+    day = WED + pd.Timedelta(days=1)
+    _decided(tmp_path, "D1", ICM, day, taken=False)
+    v = es.evaluate(s, tmp_path / "aux.db", ICM, at("12:04", day), health.DEFAULT_SESSIONS)
+    assert v.decided == ("D1",) and v.enterable == ()
+
+
+def test_a_once_a_day_arm_that_has_not_decided_today_still_counts(monkeypatch, tmp_path):
+    """Yesterday's decision does not spend today: before its decision the arm is supply as before."""
+    s = _supply_from_config(monkeypatch, _icm_like(), broker="icm")
+    day = WED + pd.Timedelta(days=1)
+    _decided(tmp_path, "D1", ICM, WED)
+    v = es.evaluate(s, tmp_path / "aux.db", ICM, at("12:04", day), health.DEFAULT_SESSIONS)
+    assert v.enterable == ("D1",) and v.decided == ()
+
+
+def test_another_arm_s_decision_today_does_not_spend_a_once_a_day_arm(monkeypatch, tmp_path):
+    s = _supply_from_config(monkeypatch, _icm_like(), broker="icm")
+    day = WED + pd.Timedelta(days=1)
+    _decided(tmp_path, "D1", "icm-probe", day)                    # the same arm id decided on another account
+    _decided(tmp_path, "X1", ICM, day)
+    v = es.evaluate(s, tmp_path / "aux.db", ICM, at("12:04", day), health.DEFAULT_SESSIONS)
+    assert v.enterable == ("D1",) and v.decided == ()

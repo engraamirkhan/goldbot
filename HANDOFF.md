@@ -29,6 +29,7 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   - Stub measurements: a 6-book pass went from 160 s to 10 s. An exit lands within 2 s + one in-flight timeout + one
     loop sleep after the bridge answers. With only `ticks_many` timing out, a due close reaches the bridge within the
     hold + two passes.
+- 2026-12-10 entry silence and reconcile proof (SRE diagnosis, cycle 12-10): `entry_silence` no longer counts replay-only rows, cohort members outside `since..until`, or a once-a-day arm that already decided today as supply. The 12-09/12-10 WARNs on icm-demo and vantage-demo were false "silent" reads. vantage-demo now reads a true "no supply" (no gold arm can send since the cohort ended 12-06). Reconcile names minutes lost while the engine was up as a bridge/feed outage, and lists close_lag last as sampling (not graded). SRE-VANTAGE-STALE now reads `reconcile_price_ok`: price faults (mismatch, stale, offset, unquoted engine bars, stall) and quote_age, not coverage gaps.
 - **Research bars stale since 2026-12-01 (finding RESEARCH-BARS-STALE, ADR 0118 amendment 2026-12-09).** The 12-02
   pull lane (`fix/dukascopy-ops-pull`) was reviewed but never opened as a PR, so no timer ever ran on the brain. This
   branch carries it, and its backlog items are renumbered 301 and 302. New since then: the free datafeed now answers

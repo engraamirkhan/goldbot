@@ -72,8 +72,11 @@ def test_every_non_gold_arm_running_before_the_ruling_is_retired_under_it_with_i
         assert spec[arm_id].config_hash == arms.arm_hash(spec[arm_id]), arm_id
 
 
-def test_iex1h_a_gold_cost_control_keeps_running_and_iex15_keeps_its_own_retirement(spec) -> None:
-    assert not spec["IEX1H"].retired and spec["IEX1H"].status == "run"
+def test_iex1h_a_gold_cost_control_ran_to_its_own_end_and_iex15_keeps_its_own_retirement(spec) -> None:
+    """IEX1H was kept by this ruling and ran to its pre-registered end (prereg-amendment-2026-11-10-execution-controls.md
+    section 4 rule 3: 2026-12-09), never retired by the gold-only ruling."""
+    assert spec["IEX1H"].retired_day == "2026-12-09" and "rule 3" in spec["IEX1H"].retired_rule
+    assert spec["IEX1H"].status == "run"
     assert spec["IEX15"].retired_day == "2026-11-13"
 
 
@@ -86,8 +89,9 @@ def test_the_gold_arms_and_their_matched_controls_keep_running(spec) -> None:
     # - GS1/GS1C and the red-box arms, retired 2026-11-22 (owner priority: only arms with evidence place orders)
     # rl-v1's RBR15RL (prereg-2026-11-30-rl-v1.md section 7) is retired 2026-12-07: rl-v1 closed by dependency, K 0
     # (prereg-amendment-2026-12-07-rbr15-control-erratum.md section 3)
+    # - VEX15/VEX1H/IEX1H, retired 2026-12-09 at their sample stop (prereg-amendment-2026-11-10-execution-controls.md
+    #   section 4 rule 3)
     assert running == {"S0", "S0R", "Z3V", "Z5V", "WKS0", "WKI0",
-                       "VEX15", "VEX1H", "IEX1H",
                        "GD1D", "GD1P", "GD1CD", "GD1CP"}
     assert str(spec["RBR15RL"].retired_day) == "2026-12-07"
     assert all(spec[i].retired and str(spec[i].retired_day) == "2026-11-22" for i in NO_EVIDENCE_1122)

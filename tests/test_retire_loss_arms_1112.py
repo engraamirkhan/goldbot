@@ -58,10 +58,11 @@ def test_the_unnamed_i0_instrument_controls_were_left_to_the_cost_cell_rule_unti
 
 def test_the_learning_arms_that_took_the_freed_slots_retire_on_their_history_kill(spec) -> None:
     # prereg-amendment-2026-11-13-survivor-reads.md section 2: Z10D, Z9D, Z5P and their controls KILLED on the 2010-17
-    # replay (2026-11-13); IEX1H keeps running
+    # replay (2026-11-13); IEX1H kept running until its own end, 2026-12-09 (prereg-amendment-2026-11-10-execution-
+    # controls.md section 4 rule 3), never retired with them
     for arm_id in ("Z10D", "Z9D", "Z5P", "LCZ9D", "LCZ10D", "LCZ5P"):
         assert spec[arm_id].retired and str(spec[arm_id].retired_day) == "2026-11-13", arm_id
-    assert not spec["IEX1H"].retired and spec["IEX1H"].status == "run"
+    assert spec["IEX1H"].retired_day == "2026-12-09" and spec["IEX1H"].status == "run"
 
 
 def test_the_named_i0_rows_are_refused_and_kept_configured_on_their_accounts(accounts) -> None:
