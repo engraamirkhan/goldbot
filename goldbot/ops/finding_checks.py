@@ -600,6 +600,7 @@ def reconcile_price_ok(ctx: FindingsContext, p: PriceParams) -> CheckResult:
     than the check's own limit, or no engine minute compared: cant_check, never a pass."""
     from goldbot.base import load_record_json
     from goldbot.data import crossfeed as cf
+    from goldbot.data.crossfeed import ReconcileReport
     from goldbot.ops.checks._base import WATCH_FILE, WatchState
     try:
         watch = load_record_json(WatchState, (ctx.state_dir / WATCH_FILE).read_text(encoding="utf-8"),
@@ -615,7 +616,7 @@ def reconcile_price_ok(ctx: FindingsContext, p: PriceParams) -> CheckResult:
     for acc in accounts:
         f = cf.reconcile_file(ctx.state_dir, acc)
         try:
-            r = load_record_json(cf.ReconcileReport, f.read_text(encoding="utf-8"), source=f.name)
+            r = load_record_json(ReconcileReport, f.read_text(encoding="utf-8"), source=f.name)
         except (OSError, ValueError) as exc:
             unknown.append(f"{acc} report unreadable ({type(exc).__name__})")
             continue
