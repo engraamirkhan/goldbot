@@ -2186,13 +2186,19 @@ fill, a re-read of the store or live minutes.
 It covers the demo exploring accounts, not the weekend lane. The reason says which of two conditions holds:
 
 * **"no exploration arm may enter while the market is open"**: every configured arm is refused. The reason counts the
-  arms by why: spec retired, unqualified, retired at its stop, timeframe dark, no learning slot, control without an
-  active arm, `thin_cell_complete` or `thin_controls`. The engines and the RiskGate are fine. The account has no
-  supply left for today. This is incident 2026-11-09: vantage-demo had every gold arm retired and its thin controls
-  spent by 09:10, then 9.5 h with no entry.
+  arms by why: spec retired, unqualified, retired at its stop, timeframe dark, no learning slot, replay only (a
+  `control_mode: replay_only` row records and never sends), cohort ended / cohort not started (a learning-cohort member
+  outside its `since..until`), control without an active arm, `thin_cell_complete` or `thin_controls`. The engines
+  and the RiskGate are fine. The account has no supply left for today. This is incident 2026-11-09: vantage-demo had
+  every gold arm retired and its thin controls spent by 09:10, then 9.5 h with no entry.
 * **"no exploration fill for N h of London/New York market time"**: arms may enter, but none filled for 4 h of
   London/NY market time. A minute counts only when the engine's own budget would still admit an enterable arm: a
   spent segment (rolled forward), day, 1m/5m `scalp_day_cap` or thin share is silence by design. Asia never counts.
+
+An OK line "N once-a-day arm(s) decided today (...)" is a spent day, not missing supply: a once-a-day arm (a
+`clock_hold` rule such as GD1D, a 1d/1w timeframe) that has a candidate or a fill on the account today decides again
+tomorrow (SRE 2026-12-10: replay-only rows, ended cohort members and a decided daily arm were counted as "may enter",
+and the check warned falsely two days running).
 
 Recovery (read-only first, from the brain; the query prints today's candidates by arm and outcome, the blocked reason
 or `taken`):
