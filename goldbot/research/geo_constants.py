@@ -27,6 +27,8 @@ class LoopConstants(FrozenRecord):
     preq_min_days: int = 20            # prequential floors: distinct session days ...
     preq_min_n: int = 200              # ... and decisions, below either the read holds (`prequential:thin`)
     max_shadow_attempts: int = 2       # shadow bootstraps under one K; then "bootstrap NULL (underpowered)"
+    rate_days: int = 20                # rate tripwire: the first this many session days of GEO decisions ...
+    rate_max: float = 22.0             # ... averaging above this many a day hold GEO to G0 until the sim is rerun
     model_p: float = 0.72              # the served split (card section 5): model, template 0, a random template
     control_p: float = 0.20
     random_p: float = 0.08

@@ -3719,6 +3719,12 @@ is skipped until the job's next run. Read the job's `last_result.output_contract
   `suspension_unread` (the latch table cannot be read) is a fault: WARN, then FAIL on the third run; fix the aux.db.
   `weekly_only:<freeze day>` (two reverts in 7 days froze the fine-tune to the weekly refit) is gated ok for 7 days
   after the freeze; past that the weekly refit has not promoted a model, and it WARNs and FAILs as normal.
+- geo-v1 rate tripwire (card section 10a): `geo_label` reports `geo_rate` (mean GEO decisions per session day over the
+  first 20 session days). Above 22 it writes a hold (aux 60 `geo_holds`) and reports `geo:rate_hold` every night;
+  serving sends nothing on GEO rows (`geo_off:rate_hold`), the base arms go on. To lift it, rerun
+  `python scripts/research/geo_kill_sim.py --rate <measured> --log ~/tmp/...` (label-blind, 0 K); only if every cell
+  passes, append the log sha256 to card section 10a and write `geo_store.release(db, rule="rate_tripwire",
+  detail="<log sha256>", now=...)`. A failing rerun keeps the hold: report it to the research director.
 - geo-v1 history rows (SRE review 2026-12-11 MEDIUM 3): `scripts/research/geo_v1_train.py --apply` copies `--rows` to
   `state/geo/history-<sha256>.parquet` (backed up with state/) and books that absolute path and the sha. After a
   restore or on a new brain, check the copy is there (`ls state/geo/`) before the 23:50 fine-tune: `geo_finetune` /

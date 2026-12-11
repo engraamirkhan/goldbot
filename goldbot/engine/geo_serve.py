@@ -134,6 +134,7 @@ class GeoPointer(FrozenRecord):
     verdict: str | None = None
     psi_capped: bool = False
     state: Literal["shadow", "champion"] = "champion"
+    held: bool = False                 # the rate tripwire's hold (card section 10a): GEO rows serve G0, send nothing
 
 
 class GeoDecision(FrozenRecord):
@@ -452,6 +453,8 @@ def _decide(eng: Engine, ex: Exploration, arm: Arm, s: Pending, pid: str) -> Geo
     model, ptr, why = serve.state()
     if model is None or ptr is None:
         return serve.off(why)
+    if ptr.held:                               # the rate tripwire: no decision, nothing sent, the base arm goes on
+        return serve.off("rate_hold")
     try:
         if serve.store.suspended(model.model_sha):
             return serve.off("suspended")

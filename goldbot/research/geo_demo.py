@@ -245,6 +245,22 @@ def label_day(db: Database, bars_for: Callable[[str, str], pd.DataFrame], *, cut
     return out
 
 
+def geo_rate(db: Database, days: int = LOOP.rate_days) -> tuple[int, float] | None:
+    """(days, mean GEO decisions per session day) over the first `days` distinct session days of `geo_decisions` (the
+    rate tripwire, card section 10a); None before there are that many. Days without a decision are not counted, so
+    the mean is the larger one (conservative)."""
+    with db.connection() as conn:
+        ns = np.array([int(v) for (v,) in conn.execute(
+            "SELECT json_extract(body, '$.decision_ns') FROM geo_decisions") if v is not None], dtype=np.int64)
+    if not len(ns):
+        return None
+    day = session_days(ns)
+    first = np.unique(day)[:days]
+    if len(first) < days:
+        return None
+    return days, float(np.isin(day, first).sum() / days)
+
+
 def stale_labels(db: Database) -> int:
     """Rows of a label version other than LABEL_VERSION: excluded from every read (`_labels`, `_labelled_ids`), and
     the label job WARNs `geo:stale_label_version:<n>` while any exist (quant S6 ruling)."""

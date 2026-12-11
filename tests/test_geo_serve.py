@@ -350,6 +350,16 @@ def test_a_shadow_pointer_scores_every_candidate_on_the_model_branch_and_sends_n
     assert [x["arm"] for x in _sent(eng) if x["arm"] == OTHER] == [OTHER]
 
 
+def test_a_held_pointer_sends_nothing_and_writes_no_decision_even_under_pass(tmp_path):
+    """The rate tripwire (card section 10a): while held, GEO rows serve G0 with no sends; the base arm goes on."""
+    store = FakeStore(verdict="PASS")
+    store.pointer = GeoPointer(model_sha=store.model.model_sha, verdict="PASS", held=True)
+    eng, pb = _engine(tmp_path, [_geo_arm(), _learn(OTHER)], _serve(store))
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    assert not _geo_sent(eng) and _refused(eng, GEO) == [geo_serve.OFF + "rate_hold"]
+    assert store.decisions == {} and [x["arm"] for x in _sent(eng) if x["arm"] == OTHER] == [OTHER]
+
+
 def test_a_shadow_pointer_records_the_models_skip_as_a_skip():
     scores = {0: TemplateScore(template=0, mean=0.05, q20=-0.2, q80=0.6),
               1: TemplateScore(template=1, mean=0.10, q20=-0.1, q80=0.6)}

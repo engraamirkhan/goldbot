@@ -38,6 +38,7 @@ from goldbot.research import geo_store as gs
 from goldbot.research import geo_train as GT
 from goldbot.research import geo_v1 as G
 from goldbot.research import windows as WN
+from goldbot.research.geo_constants import LOOP
 
 if TYPE_CHECKING:
     from goldbot.ops.jobs import JobContext
@@ -166,7 +167,14 @@ def geo_label(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     dec = D.decisions(db, D.labelled_frame(db, now=now, brokers=brokers, bases=bases))
     ptr = gs.serving(db)
     kill = D.kill_rule(db, dec, model_sha=None if ptr is None else ptr.model_sha, now=now)
-    out = _standard(failed, rows_in=int(labels["labelled"]), labels=labels, decisions=len(dec), kill=kill)
+    rate = D.geo_rate(db)                     # the rate tripwire (card section 10a): hold once, released by the rerun
+    if rate is not None and rate[1] > LOOP.rate_max and not gs.hold_written(db, gs.RATE_TRIPWIRE):
+        gs.hold(db, rule=gs.RATE_TRIPWIRE, now=now, detail=f"mean {rate[1]:.2f} GEO candidates a session day over "
+                f"the first {rate[0]} > {LOOP.rate_max}: rerun geo_kill_sim.py at this rate")
+    if gs.held(db):
+        failed.append("geo:rate_hold")
+    out = _standard(failed, rows_in=int(labels["labelled"]), labels=labels, decisions=len(dec), kill=kill,
+                    geo_rate=None if rate is None else {"days": rate[0], "mean": rate[1]})
     rows, k = _booked(ctx)
     if ptr is None or k is None:
         return out
