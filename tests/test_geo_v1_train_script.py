@@ -3,6 +3,7 @@ checkout's spec_sha and loop_sha, is a dry run by default, and on --apply books 
 completion row the serving gate and the weekly refit read. The read itself is stubbed; synthetic rows only."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -94,3 +95,21 @@ def test_apply_books_the_read_once_runs_it_and_writes_the_completion_row(tmp_pat
     assert GT.history_gate(regs, ledger, k)[1] == "history read: registry verdict is not continue"
     with pytest.raises(WN.AlreadyRead):                                              # read once
         runner.main([*args, "--apply"], history_read=_stub())
+
+
+def test_apply_books_a_backed_up_sha_named_copy_of_the_rows_by_its_absolute_path(tmp_path: Path) -> None:
+    """SRE review 2026-12-11 MEDIUM 3: --rows may name a scratch file; the booking names the copy kept at
+    <state>/geo/history-<sha256>.parquet (state/ is backed up), absolute, with the sha the nightly loop re-checks."""
+    from goldbot.ops import geo_jobs
+    args, ledger = _setup(tmp_path)
+    src = Path(args[1])
+    sha = hashlib.sha256(src.read_bytes()).hexdigest()
+    assert runner.main([*args, "--apply"], history_read=_stub("PASS")) == 0
+    k = GT.booked(GT.read_registry(tmp_path / "registry.jsonl"), ledger)
+    assert k is not None
+    copy = geo_jobs.durable_rows_path(ledger.parent, sha)
+    assert k.booking["rows"] == str(copy.resolve()) and Path(k.booking["rows"]).is_absolute()
+    assert k.booking["rows_sha256"] == sha and hashlib.sha256(copy.read_bytes()).hexdigest() == sha
+    assert k.booking["source_rows"] == str(src.resolve())
+    src.unlink()
+    assert geo_jobs.history_frame(k, ledger.parent) is not None                     # the scratch file gone: still read

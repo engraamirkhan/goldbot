@@ -43,6 +43,7 @@ log = logging.getLogger("goldbot.geo_jobs")
 LABEL_LOOKBACK = pd.Timedelta(days=35)      # the bars read for unlabelled candidates (older ones wait, counted no_path)
 PROBE_N = 2_000                             # the fixed probe set: a seeded sample of the 2017 history rows
 PROBE_YEAR = 2017
+HISTORY_DIR = "geo"                           # <state>/geo/history-<sha256>.parquet: the booked rows, backed up
 HISTORY_NOT_PASSED = "history_not_passed"   # geo_refit's not_started prefix before the history read passed
 
 
@@ -88,15 +89,38 @@ def family_by_arm(path: Path | None = None) -> dict[str, str]:
     return {a.id: a.family for a in A.load_arms(p, check_hash=False)}
 
 
-def history_frame(k: GT.Booked) -> tuple[pd.DataFrame, pd.DataFrame] | None:
-    """The history rows the history read was booked on (the booking ref's `rows`, its sha256 re-checked) in the loop's
-    shape (decided_ns; family the arm's own, the name its demo rows carry, so the 1:1 history mix stratifies on the same
-    key), and the fixed probe set; None when not recorded, missing or altered."""
+def durable_rows_path(state_dir: Path, sha256: str) -> Path:
+    """Where the history-read runner keeps the booked rows (scripts/research/geo_v1_train.py --apply): named by their
+    sha256 under <state>/geo/, which the nightly backup carries with the rest of state/ (SRE review 2026-12-11 MEDIUM 3:
+    a booking naming a scratch file would stop the loop for good once the file went)."""
+    return Path(state_dir) / HISTORY_DIR / f"history-{sha256}.parquet"
+
+
+def _booked_rows(k: GT.Booked, state_dir: Path | None) -> Path | None:
+    """The booked rows file whose sha256 is the booked one: the booking's `rows`, else the sha-named copy under
+    `state_dir` (`durable_rows_path`); None when neither holds those bytes."""
     path, want = k.booking.get("rows"), k.booking.get("rows_sha256")
-    if not path or not want or not Path(str(path)).exists():
+    if not want:
         return None
-    if hashlib.sha256(Path(str(path)).read_bytes()).hexdigest() != want:
-        log.warning("geo-v1: the history rows at %s are not the booked %s: not read", path, str(want)[:12])
+    cands = [Path(str(path))] if path else []
+    if state_dir is not None:
+        cands.append(durable_rows_path(state_dir, str(want)))
+    for p in cands:
+        if not p.is_file():
+            continue
+        if hashlib.sha256(p.read_bytes()).hexdigest() == want:
+            return p
+        log.warning("geo-v1: the history rows at %s are not the booked %s: not read", p, str(want)[:12])
+    return None
+
+
+def history_frame(k: GT.Booked, state_dir: Path | None = None) -> tuple[pd.DataFrame, pd.DataFrame] | None:
+    """The history rows the history read was booked on (the booking ref's `rows`, else its sha-named copy under
+    `state_dir`; the sha256 re-checked either way) in the loop's shape (decided_ns; family the arm's own, the name its
+    demo rows carry, so the 1:1 history mix stratifies on the same key), and the fixed probe set; None when not
+    recorded, missing or altered."""
+    path = _booked_rows(k, state_dir)
+    if path is None:
         return None
     rows = pd.read_parquet(str(path))
     rows["decision_utc"] = pd.to_datetime(rows["decision_utc"], utc=True)
@@ -163,7 +187,7 @@ def geo_finetune(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     ptr = gs.serving(db)
     if ptr is None:
         return _standard(["no_champion"], warnings=["geo:no_update"])
-    hist = history_frame(k)
+    hist = history_frame(k, _ledger(ctx).parent)
     if hist is None:
         return _standard(["history_rows:missing"])
     try:
@@ -191,7 +215,7 @@ def geo_refit(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     ok, why = GT.history_gate(rows, _ledger(ctx), k)
     if not ok:
         return _standard([f"{HISTORY_NOT_PASSED}:{why}"])   # a gate of the learning contract until the card's G3
-    hist = history_frame(k)
+    hist = history_frame(k, _ledger(ctx).parent)
     if hist is None:
         return _standard(["history_rows:missing"])
     now = _now(ctx)

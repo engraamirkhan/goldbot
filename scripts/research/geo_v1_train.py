@@ -12,7 +12,8 @@ Order, each step refusing before the next:
 3. read_key (`geo_v1.read_key`: spec, spec_sha and the rows' sha). Dry run: prints the shas, the K row, the read_key
    and the rows' counts, and writes nothing;
 4. --apply: books the read in the read-once ledger (family geo-v1, window learn, ref {read_key, rows, rows_sha256}:
-   the nightly loop re-reads exactly these bytes, `geo_jobs.history_frame`), runs the leak suite (binding) and the
+   the nightly loop re-reads exactly these bytes, `geo_jobs.history_frame`; `rows` is the absolute path of their copy
+   at <state>/geo/history-<sha256>.parquet, backed up with state/), runs the leak suite (binding) and the
    walk-forward gate (`geo_v1.history_read`), and writes the completion row (`geo_store.record_history_read_done`,
    verdict and gate_sha). A second completion of the same read_key is refused by the store.
 
@@ -24,6 +25,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import shutil
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -78,10 +81,30 @@ def plan(rows_path: Path, registry: Path, ledger: Path) -> dict[str, Any]:
             "_rows": rows, "_registry": regs}
 
 
+def keep_rows(src: Path, sha256: str, state_dir: Path) -> Path:
+    """Copy the rows to `geo_jobs.durable_rows_path` (<state>/geo/history-<sha256>.parquet, backed up with state/),
+    written to a temporary name and renamed, its sha256 checked; the absolute path the booking names (SRE review
+    2026-12-11 MEDIUM 3). An existing copy with the right bytes is kept as it is."""
+    from goldbot.ops.geo_jobs import durable_rows_path
+    dest = durable_rows_path(state_dir, sha256).resolve()
+    if dest.is_file() and _sha256(dest) == sha256:
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".parquet.tmp")
+    shutil.copyfile(src, tmp)
+    if _sha256(tmp) != sha256:
+        tmp.unlink(missing_ok=True)
+        raise Refused(f"geo-v1: the copy of {src} is not the planned {sha256[:12]} (the file changed): not booked")
+    os.replace(tmp, dest)
+    return dest
+
+
 def apply(p: dict[str, Any], ledger: Path, *, history_read: HistoryRead = G.history_read) -> gs.GeoReadDone:
-    """Step 4 (module docstring): book, read, record."""
-    WN.record_read_once(ledger, G.FAMILY, WN.Window.LEARN, ref={"read_key": p["read_key"], "rows": p["rows"],
-                                                                 "rows_sha256": p["rows_sha256"]})
+    """Step 4 (module docstring): keep the rows, book, read, record."""
+    kept = keep_rows(Path(p["rows"]), p["rows_sha256"], ledger.parent)
+    WN.record_read_once(ledger, G.FAMILY, WN.Window.LEARN, ref={"read_key": p["read_key"], "rows": str(kept),
+                                                                 "rows_sha256": p["rows_sha256"],
+                                                                 "source_rows": str(Path(p["rows"]).resolve())})
     read, leak = history_read(p["_rows"], G.SPEC, k_refs=p["k_refs"], registry_rows=p["_registry"], ledger=ledger,
                               booked_read=p["read_key"])
     gate_sha = hashlib.sha256(read.model_dump_json().encode()).hexdigest()

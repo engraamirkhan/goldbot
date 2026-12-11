@@ -89,6 +89,29 @@ def test_the_history_rows_are_read_only_when_their_bytes_are_the_booked_ones(tmp
     assert geo_jobs.history_frame(_booked(tmp_path, None, None)) is None            # never recorded
 
 
+def test_the_history_rows_fall_back_to_the_backed_up_sha_named_copy_only_when_its_bytes_are_the_booked_ones(
+        tmp_path: Path) -> None:
+    """SRE review 2026-12-11 MEDIUM 3: the runner keeps a copy at state/geo/history-<sha256>.parquet (backed up with
+    state/); the booked path gone (a scratch dir cleaned, a restore onto a new host), the loop reads the copy, its sha
+    re-checked."""
+    from tests.test_geo_train import _history
+    rows = _history().drop(columns=["family", "decided_ns"])
+    src = tmp_path / "scratch" / "hist.parquet"
+    src.parent.mkdir()
+    rows.to_parquet(src)
+    sha = hashlib.sha256(src.read_bytes()).hexdigest()
+    copy = geo_jobs.durable_rows_path(tmp_path, sha)
+    assert copy == tmp_path / "geo" / f"history-{sha}.parquet"
+    copy.parent.mkdir()
+    copy.write_bytes(src.read_bytes())
+    src.unlink()
+    got = geo_jobs.history_frame(_booked(tmp_path, src, sha), tmp_path)
+    assert got is not None and len(got[0]) == len(rows)
+    assert geo_jobs.history_frame(_booked(tmp_path, src, sha)) is None             # no state dir: no fallback
+    copy.write_bytes(copy.read_bytes() + b"x")                                     # the copy altered
+    assert geo_jobs.history_frame(_booked(tmp_path, src, sha), tmp_path) is None
+
+
 def test_the_refit_holds_until_the_history_read_passed(tmp_path: Path) -> None:
     import json
     ctx = _ctx(tmp_path)
