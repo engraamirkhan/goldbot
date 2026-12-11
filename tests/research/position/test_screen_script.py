@@ -61,8 +61,10 @@ def test_a_synthetic_learn_batch_writes_summary_statistics_only(tmp_path: Path, 
     monkeypatch.setitem(sys.modules, "syn_specs", type(sys)("syn_specs"))
     sys.modules["syn_specs"].SPECS = SPECS                          # type: ignore[attr-defined]
     out = tmp_path / "learn.json"
-    assert ps.main(["--raw-dir", str(tmp_path), "--spec", "syn_specs:SPECS", "--window", "LEARN",
-                    "--allow-constant-rate", "--out", str(out)]) == 0
+    # root=tmp_path: a checkout holding raw/daily/fred_DTB3.parquet must not turn the constant rate into DTB3
+    assert ps.main(["--raw-dir", str(tmp_path), "--settings", str(ROOT / "config" / "settings.yaml"),
+                    "--spec", "syn_specs:SPECS", "--window", "LEARN", "--allow-constant-rate", "--out", str(out)],
+                   root=tmp_path) == 0
     got = json.loads(out.read_text())
     assert [r["id"] for r in got["specs"]] == ["SYN-A", "SYN-B"]
     first = got["specs"][0]
