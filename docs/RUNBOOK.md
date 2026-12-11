@@ -2533,7 +2533,7 @@ zero.
 
 Unscheduled since 2026-12-11: rl-v1 closed by dependency 2026-12-05 (docs/research/prereg-2026-11-30-rl-v1.md), so
 rl_shadow, rl_targets and rl_update are out of JOBS (code kept) and `rl_chain` is absent. If one is scheduled again,
-`feedback_loop` FAILs (`learning_jobs`). The rest of this section applies only if a new card reopens the chain.
+health `learning_jobs` FAILs. The rest of this section applies only if a new card reopens the chain.
 
 The chain is rl_shadow 21:05 -> rl_targets 21:10 -> rl_update 21:15 UTC. Each step waits for the previous step's
 mark in aux `rl_job_marks`. A job can finish ok and still leave its step undone. `rl_chain` judges the latest 21:00
@@ -3672,13 +3672,40 @@ alerted: the state it reads is unreadable, which is never a pass. Per writer:
   means the token lost `Contents: Read-only` too: sre re-issues it and stores it on the brain with
   `python -m goldbot.ops.accounts set github-token`.
 - `jobs`: a job's last run errored; the same text is in `job:<name>`.
-- `learning_jobs`: a learning job produced nothing (goldbot/ops/learning_contract.py). WARN names the job, what was
-  zero (`rows 0`, `weights 0`, `published 0`, `not_started <broker>:<reason>`) and since when; FAIL on the third run in
-  a row, on an empty result (`{}`), or when a job of a closed spec (rl-v1) is scheduled. Read the job's
-  `last_result.output_contract` in `state/scheduler.json`. A zero output is not fixed by loosening a gate: name the
-  first missing link (no labels, no features, gate refused everything) and route it to the ml-researcher (findings row
-  LEARNING-JOBS-PRODUCE). A closed spec scheduled again: remove it from `goldbot.ops.jobs.JOBS` (its spec reopens only
-  with a new card).
+
+### Learning jobs (`learning_jobs`, told on Telegram; plan 2026-12-11)
+
+Health check `learning_jobs` (goldbot/ops/checks/loop.py, goldbot/ops/learning_contract.py) judges every learning job
+(nightly_costs' learner, recalibrate, self_retrain) by what its last run produced, not by whether it finished. It is
+its own check, not a line of `feedback_loop`, so a standing FAIL here never hides a later feedback_loop FAIL (health
+alerts only on a change). WARN names the job, what was zero (`rows 0`, `weights 0`, `published 0`,
+`not_started <broker>:<reason>`) and since when (the first run of the streak); FAIL on the third run in a row, on an
+empty result (`{}`) of a job that must always return output, or when a job of a closed spec (rl-v1) is scheduled. Only
+results recorded by a release with the contract (they carry `output_contract`) are judged: a result stored before it
+is skipped until the job's next run. Read the job's `last_result.output_contract` in `state/scheduler.json`.
+- `recalibrate: not_started no champion/challenger` is recalibrate returning `{}`: no model is champion or challenger,
+  so there is nothing to recalibrate. Same root cause as `self_retrain: published 0` (0 served): fix self_retrain, not
+  recalibrate.
+- The known gap until G3 (2027-01-15): `self_retrain: published 0` with `not_started vantage:no labels`, rows and
+  weights not zero (it trained, nothing was promoted to serve), and `recalibrate: not_started no champion/challenger`,
+  `since` unchanged from the first week. self_retrain runs weekly (Sunday 15:00 UTC), so its FAIL lands on the third
+  weekly WARN in a row, about 3 weeks after the first run under the contract; that FAIL is the same known gap, not a
+  new failure. A NEW failure is anything else: `rows 0` or `weights 0` on self_retrain (no labels or features reached
+  it), nightly_costs `rows 0` / `weights 0` on a trading day, `empty result`, a closed spec scheduled, or `since`
+  moving (the job produced in between and stopped again).
+- A nightly_costs run for a UTC day the gold market was closed (weekend or a CME metals holiday, early halts included:
+  24 and 25 Dec) shows `market closed <day> (not counted)` and does not advance the streak, so a quiet Christmas does
+  not FAIL the learner; the third WARN is the third trading day with nothing labelled.
+- Deploy day of the contract: health shows a new `learning_jobs` check, `ok` ("no learning job has a run under the
+  contract yet"); `feedback_loop` loses its learning_jobs line (it can only improve). The first `learning_jobs` WARN
+  reaches Telegram after the first contract run that produced nothing (nightly_costs 23:10, recalibrate Saturday
+  11:30, self_retrain Sunday 15:00 UTC). If a deploy ever reports `deployed_degraded` naming `learning_jobs`
+  (goldbot-deploy.sh: a check worse than before the deploy), it is report only, the deploy stays: read the check. The
+  next 07:05 `loop_check` comments on the `ci-loop` issue with the learning_jobs text, and the 07:15 `findings_check`
+  announces row LEARNING-JOBS-PRODUCE on #34. Both are the same finding; nothing to do beyond the steps here.
+- A zero output is not fixed by loosening a gate: name the first missing link (no labels, no features, gate refused
+  everything) and route it to the ml-researcher (findings row LEARNING-JOBS-PRODUCE). A closed spec scheduled again:
+  remove it from `goldbot.ops.jobs.JOBS` (its spec reopens only with a new card).
 
 ### Findings register (`findings`, issue #34; R175)
 
