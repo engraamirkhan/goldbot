@@ -7,10 +7,15 @@ Owner rules, as built:
   rows for the family; else WARN no update": a family with fewer new rows (closed since the parent's data cutoff, up
   to the held-back block) is left out, and with none left the run is WARN `geo:no_update`.
 * "Weekly full refit": `refit` fits from scratch on history and every demo row, parent = the served model (so a revert
-  restores the previous champion), and serves only with the caller's walk-forward gate PASS (`gate_ok`, S1's gate).
+  restores the previous champion). History weights are scaled so their sum equals the demo weight sum (1:1 by weight).
+  It serves only when the RECORDED history-read verdict is a pass: the evaluator's verdict row on the booked history
+  trial in the research registry (`director.verdict_of`, decision HISTORY_PASS), never a walk-forward run here
+  (quant review 6). Its `reference_bins` come from its demo rows when it has MIN_REF_DEMO of them, else from the
+  REF_HISTORY_YEAR history rows (quant review 3), so a stationary demo sample does not read as drift.
 * "Shrinkage": demo rows are weighted by a 30-day half-life and by n/(n+100) per arm (shrink toward the family), and
   mixed 1:1 by count and weight with a stratified history sample (`training_mix`).
-* "A 20 % L2 move cap": per head, ||child(probe) - parent(probe)|| / ||parent(probe)|| on a fixed probe set; above
+* "A 20 % L2 move cap": per head, ||child(probe) - parent(probe)|| / max(||parent(probe)||, L2_FLOOR_RMS sqrt(n))
+  on a fixed probe set (a 0.10 R RMS floor that never depends on labels, so a parent near 0 R can still move); above
   L2_MOVE_CAP the appended trees' leaves are scaled by cap/move through `set_leaf_output` (boosting is additive, so the
   move is then exactly the cap).
 * Admissible demo rows (quant ruling 2026-12-11): a demo row enters a fit and the coverage figure only if it was
@@ -24,20 +29,29 @@ Owner rules, as built:
   reference bins cannot be checked, so the fine-tune is skipped (fails closed). The weekly refit is the drift remedy
   and is not skipped.
 * "Keep new trees only if they beat the parent on a held-back recent block": the last HOLDBACK_DAYS distinct UTC days
-  of demo decisions are never trained on (rows closing after the block start are purged), and the challenger serves
-  only when its mean net R there beats the parent, no-model (template 0) and the random twin (`promote_or_hold`).
+  of demo decisions are never trained on (rows closing after the block start are purged). Signed card ruling 5: the
+  challenger must be within PARENT_TOL (0.01 R) of the parent there (a strict beat on 5 days of point estimates
+  promotes on noise; the guards below and the auto-revert carry the owner's intent), AND beat no-model and the random
+  template on the card's 20-day prequential score of served decisions (`PrequentialRead`, from S3); without that read
+  the challenger is held (`no_prequential`). Block values come from all-template replay labels (`trainer.value`),
+  never from the served template's fill; fills (`fill_r` of taken rows) are reported apart. The demo frame carries
+  every candidate, untaken and model-skipped ones included (`geo:taken_only` otherwise).
 * "Rollback by dropping appended trees": `rollback_check` re-points serving to the parent (whose trees are the child's
   minus the appended ones; `finetune` refuses any fit that changed the parent's trees or appended more than 50).
   "2 reverts in 7 days -> weekly-only + FAIL": a freeze row stops nightly fine-tunes until a refit is promoted.
 * "Every run returns rows used, weights changed and its score against no-model/twin/parent (0 weights changed ->
   WARN)": `GeoRun`, which also carries lane 2's contract keys (rows_in, weights_changed, published, not_started, oos).
+* `loop_sha` (quant review 7): the sha256 of this file's and geo_store.py's bytes. finetune, refit and rollback_check
+  take the booked K row's loop_sha and refuse to run (FAIL `loop_sha:mismatch`) on any other.
 
 The model itself is S1's (goldbot/research/geo_v1.py), reached through the `GeoTrainer` protocol; S4 wires the adapter
 and the jobs. Demo only: this module trains and points; it sends nothing and imports nothing from engine/risk/execution.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+import hashlib
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any, Literal, Protocol
 
 import lightgbm as lgb
@@ -49,6 +63,7 @@ from goldbot.base import FrozenRecord
 from goldbot.data.timeutil import epoch_ns
 from goldbot.db.connection import Database
 from goldbot.research import geo_store as gs
+from goldbot.research.director import verdict_of
 from goldbot.research.drift import psi, reference_bins
 
 MIN_NEW_ROWS = 30            # owner: >= 30 new closed rows per family, else WARN no update
@@ -62,11 +77,25 @@ ARM_SHRINK_K = 100.0         # arm weight n / (n + k): shrink toward the family
 HOLDBACK_DAYS = 5            # the embargoed last 5 session days, never trained on
 MIN_BLOCK_ROWS = 30          # a held-back block smaller than this cannot promote
 MAX_TREES_ADDED = 50         # <= 50 appended trees per head
+PARENT_TOL = 0.01            # signed card ruling 5: within 0.01 R of the parent on the held-back block
+L2_FLOOR_RMS = 0.10          # quant review 4: the L2 cap's denominator is at least 0.10 R RMS over the probe
+MIN_REF_DEMO = 500           # quant review 3: a refit's reference bins come from its demo rows from 500 on ...
+REF_HISTORY_YEAR = 2017      # ... else from the last learn year of history
+HISTORY_PASS = "continue"    # the evaluator's verdict decision that reads the history gate as PASS (registry)
 REVERT_E = 20.0              # forward e-process against the parent above this reverts
 REVERT_MIN_N = 200           # the rolling delta against no-model is read over the last 200 candidates
 REVERT_DELTA = -0.05         # ... and below this reverts
 REVERTS_TO_FREEZE = 2        # two reverts in 7 days -> weekly-only + FAIL
 _NS_DAY = 86_400_000_000_000
+LOOP_FILES: tuple[Path, ...] = (Path(__file__), Path(gs.__file__))
+
+
+def loop_sha() -> str:
+    """sha256 over the bytes of geo_loop.py then geo_store.py, read now (an edit after import is seen)."""
+    h = hashlib.sha256()
+    for f in LOOP_FILES:
+        h.update(f.read_bytes())
+    return h.hexdigest()
 
 Job = Literal["geo_finetune", "geo_refit", "geo_rollback"]
 Status = Literal["ok", "WARN", "FAIL"]
@@ -121,6 +150,7 @@ class FeatureCounts(FrozenRecord):
     admissible: int = 0
     with_features: int = 0
     coverage: float | None = None
+    untaken: int | None = None        # admissible rows not taken or skipped by the model (None: no such columns)
 
     @computed_field   # type: ignore[prop-decorator]
     @property
@@ -134,12 +164,28 @@ class FeatureCounts(FrozenRecord):
 
 
 class GeoOos(FrozenRecord):
-    """Mean net R per candidate on the held-back block: the model's choice, its parent's (None for a first model),
-    no-model (template 0, always take) and the random twin."""
+    """The held-back block, for the parent check: mean replay-label net R per candidate of the model's choice and of
+    its parent's (None for a first model). fill_n / fill_mean: the served template's fills of the taken rows, reported
+    apart and never compared."""
     n: int
     days: int
     model: float
     parent: float | None
+    fill_n: int = 0
+    fill_mean: float | None = None
+
+    @computed_field   # type: ignore[prop-decorator]
+    @property
+    def vs_parent(self) -> float | None:
+        return None if self.parent is None else self.model - self.parent
+
+
+class PrequentialRead(FrozenRecord):
+    """The card's 20-day prequential score of served decisions (S3), all-template replay labels: mean net R per
+    candidate of the model's choice, no-model (template 0, always take) and the random feasible template."""
+    n: int
+    days: int
+    model: float
     no_model: float
     twin: float
 
@@ -152,11 +198,6 @@ class GeoOos(FrozenRecord):
     @property
     def vs_twin(self) -> float:
         return self.model - self.twin
-
-    @computed_field   # type: ignore[prop-decorator]
-    @property
-    def vs_parent(self) -> float | None:
-        return None if self.parent is None else self.model - self.parent
 
 
 class HarmRead(FrozenRecord):
@@ -182,6 +223,8 @@ class GeoRun(FrozenRecord):
     not_started: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     oos: GeoOos | None = None
+    prequential: PrequentialRead | None = None
+    reference_source: str | None = None
     trees_added: int = 0
     l2_move: float | None = None
     shrink: float | None = None
@@ -198,18 +241,21 @@ def drift_skips(max_psi: float) -> bool:
     return max_psi > PSI_SKIP
 
 
-def promote_or_hold(oos: GeoOos) -> tuple[bool, str]:
-    """Owner: keep new trees "only if they beat the parent on a held-back recent block"; also beat no-model and the
-    random twin there (architecture section 5). Strictly better on each; a block under MIN_BLOCK_ROWS holds."""
+def promote_or_hold(oos: GeoOos, prequential: PrequentialRead | None) -> tuple[bool, str]:
+    """Signed card ruling 5: on the held-back block the challenger is within PARENT_TOL of its parent (a block under
+    MIN_BLOCK_ROWS holds); on the 20-day prequential score of served decisions it beats no-model and the random
+    template, strictly. No prequential read holds (`no_prequential`)."""
     if oos.n < MIN_BLOCK_ROWS:
         return False, f"oos:n={oos.n}<{MIN_BLOCK_ROWS}"
-    if oos.parent is not None and not oos.model > oos.parent:
-        return False, f"oos:not_above_parent({oos.model:.4f}<={oos.parent:.4f})"
-    if not oos.model > oos.no_model:
-        return False, f"oos:not_above_no_model({oos.model:.4f}<={oos.no_model:.4f})"
-    if not oos.model > oos.twin:
-        return False, f"oos:not_above_twin({oos.model:.4f}<={oos.twin:.4f})"
-    return True, "beats parent, no-model and twin on the held-back block"
+    if oos.parent is not None and not oos.model >= oos.parent - PARENT_TOL:
+        return False, f"oos:below_parent({oos.model:.4f}<{oos.parent:.4f}-{PARENT_TOL})"
+    if prequential is None:
+        return False, "no_prequential"
+    if not prequential.model > prequential.no_model:
+        return False, f"prequential:not_above_no_model({prequential.model:.4f}<={prequential.no_model:.4f})"
+    if not prequential.model > prequential.twin:
+        return False, f"prequential:not_above_twin({prequential.model:.4f}<={prequential.twin:.4f})"
+    return True, "within 0.01 R of the parent on the block; beats no-model and twin prequentially"
 
 
 def training_mix(demo: pd.DataFrame, history: pd.DataFrame, *, now: pd.Timestamp, seed: int
@@ -232,10 +278,11 @@ def training_mix(demo: pd.DataFrame, history: pd.DataFrame, *, now: pd.Timestamp
 
 
 def l2_move(parent: str, child: str, X: pd.DataFrame) -> float:
-    """||child(X) - parent(X)|| / ||parent(X)|| on raw scores (inf when the parent predicts 0 and the child moves)."""
+    """||child(X) - parent(X)|| / max(||parent(X)||, L2_FLOOR_RMS sqrt(n)) on raw scores."""
     p = np.asarray(lgb.Booster(model_str=parent).predict(X, raw_score=True), dtype=float)
     c = np.asarray(lgb.Booster(model_str=child).predict(X, raw_score=True), dtype=float)
-    d, base = float(np.linalg.norm(c - p)), float(np.linalg.norm(p))
+    d = float(np.linalg.norm(c - p))
+    base = max(float(np.linalg.norm(p)), L2_FLOOR_RMS * float(np.sqrt(len(p))))
     return d / base if base > 0 else (0.0 if d == 0 else float("inf"))
 
 
@@ -249,6 +296,12 @@ def _report(job: Job, *, warnings: list[str], not_started: list[str], published:
     and nothing was left unstarted; WARN otherwise (owner: "0 weights changed -> WARN")."""
     if weights_changed == 0:
         warnings.append("geo:no_weights_changed")
+    counts = extra.get("features")
+    if isinstance(counts, FeatureCounts) and counts.admissible:
+        if counts.untaken is None:
+            warnings.append("geo:untaken_unknown")
+        elif counts.untaken == 0:
+            warnings.append("geo:taken_only")
     ok = bool(published) and weights_changed > 0 and rows_in > 0 and not not_started and oos is not None
     return GeoRun(job=job, status="ok" if ok else "WARN", warnings=tuple(dict.fromkeys(warnings)),
                   not_started=tuple(not_started), published=published, weights_changed=weights_changed,
@@ -265,12 +318,13 @@ def _block(demo: pd.DataFrame) -> tuple[int, pd.DataFrame]:
 
 def _oos(trainer: GeoTrainer, child: Mapping[str, str], parent: Mapping[str, str] | None, block: pd.DataFrame
          ) -> GeoOos:
+    """Replay-label values only (`trainer.value`); the fills of taken rows are counted and averaged apart."""
+    fills = block["fill_r"].dropna() if "fill_r" in block else pd.Series(dtype=float)
     return GeoOos(n=len(block), days=int(np.unique(block["decided_ns"].to_numpy(dtype=np.int64) // _NS_DAY).size),
                   model=float(np.mean(trainer.value(child, block))) if len(block) else 0.0,
                   parent=None if parent is None else (float(np.mean(trainer.value(parent, block))) if len(block)
                                                       else 0.0),
-                  no_model=float(block["r_g0"].mean()) if len(block) else 0.0,
-                  twin=float(block["r_twin"].mean()) if len(block) else 0.0)
+                  fill_n=len(fills), fill_mean=float(fills.mean()) if len(fills) else None)
 
 
 def coverage(rows: pd.DataFrame, market_columns: tuple[str, ...]) -> float:
@@ -291,8 +345,16 @@ def _admissible(demo: pd.DataFrame, now: pd.Timestamp, market_columns: tuple[str
     seen = _visible(demo, now)
     adm = seen[admissible(seen)]
     full = int(adm[list(market_columns)].notna().all(axis=1).sum())
+    untaken: int | None = None
+    if "taken" in adm or "served_role" in adm:
+        out = pd.Series(False, index=adm.index)
+        if "taken" in adm:
+            out |= ~adm["taken"].astype(bool)
+        if "served_role" in adm:
+            out |= adm["served_role"].eq("skip")
+        untaken = int(out.sum())
     return adm, FeatureCounts(labels=len(seen), admissible=len(adm), with_features=full,
-                              coverage=coverage(adm, market_columns) if len(adm) else None)
+                              coverage=coverage(adm, market_columns) if len(adm) else None, untaken=untaken)
 
 
 def _leaves(b: lgb.Booster, tree: int) -> int:
@@ -348,12 +410,23 @@ def _visible(demo: pd.DataFrame, now: pd.Timestamp) -> pd.DataFrame:
     return demo[demo["closed_ns"].to_numpy(dtype=np.int64) <= _ns(now)]
 
 
+def _loop_refused(job: Job, booked_loop_sha: str) -> GeoRun | None:
+    if booked_loop_sha == loop_sha():
+        return None
+    return GeoRun(job=job, status="FAIL", not_started=("loop_sha:mismatch",), warnings=("geo:loop_sha_mismatch",))
+
+
 def finetune(db: Database, *, demo: pd.DataFrame, history: pd.DataFrame, probe: pd.DataFrame, trainer: GeoTrainer,
-             now: pd.Timestamp, seed: int, code_sha: str) -> GeoRun:
+             now: pd.Timestamp, seed: int, code_sha: str, prequential: PrequentialRead | None,
+             booked_loop_sha: str) -> GeoRun:
     """The nightly fine-tune (S4 schedules it at 23:35 UTC or later, after the 23:10 feature snapshot). demo / history
     rows carry: family, arm_id, decided_ns, closed_ns, read_rule (demo), the trainer's columns and label, r_g0
-    (template 0's net R) and r_twin (the random twin's)."""
+    (template 0's net R) and r_twin (the random twin's), plus taken / served_role / fill_r for the reports. Every
+    candidate is in the frame, untaken and model-skipped ones included. prequential: the 20-day served read (S3)."""
     job: Job = "geo_finetune"
+    refused = _loop_refused(job, booked_loop_sha)
+    if refused is not None:
+        return refused
     warns: list[str] = []
     demo, counts = _admissible(demo, now, trainer.market_columns)
     ptr = gs.serving(db)
@@ -416,22 +489,42 @@ def finetune(db: Database, *, demo: pd.DataFrame, history: pd.DataFrame, probe: 
                      report={"oos": oos.model_dump(mode="json"), "l2_move": move, "shrink": shrink,
                              "reference_bins": champ.report.get("reference_bins")})
     gs.put(db, model, now=now)
-    ok, reason = promote_or_hold(oos)
+    ok, reason = promote_or_hold(oos, prequential)
     if not ok:
         warns += ["geo:held", reason]
-        return _report(job, warnings=warns, not_started=[], oos=oos, challenger_sha=model.model_sha, **run_kw, **base)
+        return _report(job, warnings=warns, not_started=[], oos=oos, prequential=prequential,
+                       challenger_sha=model.model_sha, **run_kw, **base)
     gs.promote(db, model.model_sha, reason=f"finetune: {reason}", now=now)
-    return _report(job, warnings=warns, not_started=[], oos=oos, published=1, weights_changed=changed,
-                   challenger_sha=model.model_sha, **run_kw, **(base | {"served_sha": model.model_sha}))
+    return _report(job, warnings=warns, not_started=[], oos=oos, prequential=prequential, published=1,
+                   weights_changed=changed, challenger_sha=model.model_sha, **run_kw,
+                   **(base | {"served_sha": model.model_sha}))
+
+
+def _reference(trainer: GeoTrainer, train_demo: pd.DataFrame, history: pd.DataFrame
+               ) -> tuple[dict[str, dict[str, Any]], str]:
+    """Quant review 3: the refit's demo rows from MIN_REF_DEMO on, else the REF_HISTORY_YEAR history rows (all
+    history when it has none of that year)."""
+    if len(train_demo) >= MIN_REF_DEMO:
+        return reference_bins(trainer.design(train_demo)), "demo"
+    year = pd.DatetimeIndex(pd.to_datetime(history["decided_ns"], utc=True)).year == REF_HISTORY_YEAR
+    if year.any():
+        return reference_bins(trainer.design(history[year])), f"history:{REF_HISTORY_YEAR}"
+    return reference_bins(trainer.design(history)), "history:all"
 
 
 def refit(db: Database, *, demo: pd.DataFrame, history: pd.DataFrame, probe: pd.DataFrame, trainer: GeoTrainer,
-          now: pd.Timestamp, seed: int, code_sha: str, gate_ok: bool) -> GeoRun:
-    """The weekly full refit (Sun 15:30 UTC): from scratch on all history rows (weight 1) and every demo row closed
-    before the held-back block (half-life and arm shrink). gate_ok: S1's walk-forward gate read PASS. Serves only with
-    gate_ok and a win on the held-back block over the served model, no-model and the twin."""
+          now: pd.Timestamp, seed: int, code_sha: str, registry_rows: Sequence[Mapping[str, Any]],
+          history_trial: Mapping[str, Any], prequential: PrequentialRead | None, booked_loop_sha: str) -> GeoRun:
+    """The weekly full refit (S4 schedules it): from scratch on every history row and every demo row closed before the
+    held-back block (half-life and arm shrink), history weights scaled to the demo weight sum (1:1 by weight). The
+    gate is the RECORDED history-read verdict on `history_trial` in `registry_rows` (decision HISTORY_PASS); this
+    function never runs a walk-forward. Serves only with that pass and `promote_or_hold`."""
     job: Job = "geo_refit"
+    refused = _loop_refused(job, booked_loop_sha)
+    if refused is not None:
+        return refused
     warns: list[str] = []
+    gate_ok = verdict_of([dict(r) for r in registry_rows], dict(history_trial)) == HISTORY_PASS
     ptr = gs.serving(db)
     parent: gs.GeoModel | None = None
     if ptr is not None:
@@ -453,25 +546,27 @@ def refit(db: Database, *, demo: pd.DataFrame, history: pd.DataFrame, probe: pd.
         return _report(job, warnings=["geo:no_update"], not_started=["slot:already_run"], challenger_sha=done, **base)
     _, w_demo, _ = training_mix(train_demo, history.iloc[:0], now=now, seed=seed)
     rows = pd.concat([train_demo, history], ignore_index=True)
-    w = np.concatenate([w_demo, np.ones(len(history))])
+    w_hist = np.full(len(history), w_demo.sum() / len(history) if w_demo.sum() > 0 and len(history) else 1.0)
+    w = np.concatenate([w_demo, w_hist])
     since = -1 if parent is None else parent.data_cutoff_ns
     new_demo = int((train_demo["closed_ns"].to_numpy(dtype=np.int64) > since).sum())
     used = RowsUsed(history=len(history), new_demo=new_demo, demo_total=len(train_demo))
     heads = trainer.fit(rows, w, init=None, params=None, seed=seed)
-    X = trainer.design(rows)
+    ref, ref_source = _reference(trainer, train_demo, history)
     changed = sum(int(sum(_leaves(b, t) for t in range(b.current_iteration())))
                   for b in (lgb.Booster(model_str=s) for s in heads.values()))
     oos = _oos(trainer, heads, None if parent is None else parent.heads(), block)
     model = gs.build(heads=heads, columns=trainer.columns, parent_sha=parent_sha, kind="refit",
                      spec_version=trainer.spec_version, feature_version=trainer.feature_version, data_cutoff_ns=cutoff,
                      rows_sha=gs.rows_sha(rows), seed=seed, code_sha=code_sha,
-                     report={"oos": oos.model_dump(mode="json"), "gate_ok": gate_ok,
-                             "reference_bins": reference_bins(X)})
+                     report={"oos": oos.model_dump(mode="json"), "gate_ok": gate_ok, "reference_bins": ref,
+                             "reference_source": ref_source})
     gs.put(db, model, now=now)
     run_kw: dict[str, Any] = {"rows_in": len(rows), "rows_used": used, "trees_added": max(
         (lgb.Booster(model_str=s).current_iteration() for s in heads.values()), default=0),
-        "challenger_weights_changed": changed, "oos": oos, "challenger_sha": model.model_sha}
-    ok, reason = promote_or_hold(oos)
+        "challenger_weights_changed": changed, "oos": oos, "challenger_sha": model.model_sha,
+        "prequential": prequential, "reference_source": ref_source}
+    ok, reason = promote_or_hold(oos, prequential)
     cov = coverage(block, trainer.market_columns)
     if not gate_ok:
         ok, reason = False, "geo:gate_not_pass"
@@ -484,11 +579,14 @@ def refit(db: Database, *, demo: pd.DataFrame, history: pd.DataFrame, probe: pd.
                    **(base | {"served_sha": model.model_sha}))
 
 
-def rollback_check(db: Database, read: HarmRead, *, now: pd.Timestamp) -> GeoRun:
+def rollback_check(db: Database, read: HarmRead, *, now: pd.Timestamp, booked_loop_sha: str) -> GeoRun:
     """Revert to the parent when the forward e-process against it exceeds REVERT_E, or when the rolling delta against
     no-model over the last REVERT_MIN_N candidates is below REVERT_DELTA. A second revert within 7 days freezes the
     model to the weekly refit and reports FAIL."""
     job: Job = "geo_rollback"
+    refused = _loop_refused(job, booked_loop_sha)
+    if refused is not None:
+        return refused
     ptr = gs.serving(db)
     if ptr is None:
         return GeoRun(job=job, status="WARN", not_started=("no_champion",))
