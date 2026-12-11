@@ -337,6 +337,14 @@ SHARED_RL_ARMS: frozenset[str] = frozenset({"RBR15RL", "RBRC15"})
 COHORT_VANTAGE_ARMS: frozenset[str] = frozenset({"RBR15", "Z3D", "Z5P", "Z9D", "Z10D", "S1A", "S1B"})
 COHORT_SHARED: dict[frozenset[str], frozenset[str]] = {
     frozenset({"icm-probe", "vantage-demo"}): COHORT_VANTAGE_ARMS}
+# learning lane 1 (2026-12-11; twin_report 12-06..12-11: six vantage cohort rows "control not recorded on broker", so
+# no vantage twin and no vantage model): the dedicated learning controls of the cohort arms Z3D, Z5P, Z9D and Z10D,
+# frozen in code, may be registered on this one pair of accounts (two brokers, both demo and probe_only). Each is a
+# spec `role: control, control_mode: replay_only` row (recorded refused, never queued, never sent on any account);
+# `engine.exploration.shared_control_problems` refuses at engine start a listed id whose row is anything else. S0
+# (S1A/S1B's control) sends on icm-probe and is not listed
+SHARED_REPLAY_CONTROLS: dict[frozenset[str], frozenset[str]] = {
+    frozenset({"icm-probe", "vantage-demo"}): frozenset({"LCZ3D", "LCZ5P", "LCZ9D", "LCZ10D"})}
 
 
 class RlPolicy(FrozenRecord):
@@ -1126,6 +1134,15 @@ def cohort_shared(a: Account, b: Account, arm_id: str) -> bool:
                     and x.mode == "demo" and x.probe_only for x in (a, b)))
 
 
+def control_shared(a: Account, b: Account, arm_id: str) -> bool:
+    """Whether `arm_id` may be registered on both accounts as a replay-only control (SHARED_REPLAY_CONTROLS): the pair is
+    listed, on two brokers, the id is in its frozen set and both accounts are demo and probe_only. The spec side (a
+    `role: control, control_mode: replay_only` row) is `engine.exploration.shared_control_problems`'s, at engine start."""
+    allowed = SHARED_REPLAY_CONTROLS.get(frozenset({a.account_id, b.account_id}), frozenset())
+    return (arm_id in allowed and a.broker != b.broker
+            and all(x.mode == "demo" and x.probe_only for x in (a, b)))
+
+
 def cohort_clashes(accounts: Iterable[Account]) -> str | None:
     """ADR 0095 ("real demo orders again on icm-probe only"): why a learning cohort's orders could leave its account,
     None when they cannot: a cohort arm registered on any other account, or named by two accounts' cohorts, except an
@@ -1164,11 +1181,12 @@ def shared_arm_problems(accounts: Iterable[Account]) -> list[str]:
         rl_ok = arm_id in SHARED_RL_ARMS and all(
             a.account_id in variant_accounts and a.mode == "demo" and a.probe_only for a in held)
         cohort_ok = all(cohort_shared(a, b, arm_id) for i, a in enumerate(held) for b in held[i + 1:])
-        if not (rl_ok or cohort_ok):
+        control_ok = all(control_shared(a, b, arm_id) for i, a in enumerate(held) for b in held[i + 1:])
+        if not (rl_ok or cohort_ok or control_ok):
             out.append(f"arm {arm_id} is registered on {', '.join(sorted(a.account_id for a in held))}: one id runs on "
-                       "one account unless it is an rl-v1 row or its replay-only control on variant accounts, or a "
-                       "cohort arm of the frozen icm-probe / vantage-demo pair (ADR 0043 amendment 2026-10-26, "
-                       "prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md)")
+                       "one account unless it is an rl-v1 row or its replay-only control on variant accounts, a "
+                       "cohort arm or a listed replay-only control of the frozen icm-probe / vantage-demo pair (ADR "
+                       "0043 amendment 2026-10-26, prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md)")
     return out
 
 

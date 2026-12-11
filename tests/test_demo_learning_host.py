@@ -61,9 +61,11 @@ VANTAGE_INSTRUMENTS = {f"{p}-{k}" for k in ['GBPJPY', 'EURGBP', 'EURJPY', 'AUDJP
 # both cohorts of the pair {icm-probe, vantage-demo} only (prereg-amendment-2026-12-01-vantage-learning-cohort.md)
 RL_SHARED = frozenset({"RBR15RL", "RBRC15"})
 COHORT_SHARED = frozenset({"RBR15", "Z3D", "Z5P", "Z9D", "Z10D", "S1A", "S1B"})
+LC_SHARED = frozenset({"LCZ3D", "LCZ5P", "LCZ9D", "LCZ10D"})     # learning lane 1, SHARED_REPLAY_CONTROLS
 ALLOWED_SHARED: dict[frozenset[str], frozenset[str]] = {
     RL_SHARED: frozenset({"icm-probe", "icm-demo", "vantage-demo"}),
-    COHORT_SHARED: frozenset({"icm-probe", "vantage-demo"})}
+    COHORT_SHARED: frozenset({"icm-probe", "vantage-demo"}),
+    LC_SHARED: frozenset({"icm-probe", "vantage-demo"})}
 VANTAGE = {"VI0", "VI2A", "VI2B", "VMB15", "VMB30", "VMB1H", "VMS15", "VW0", "VW1A", "VW1B", "VW2",
            "VXRIP1H", "VXRT1H", "VXFK1H", "VXTL1H", "VXTV2", "VXBO1H", "VXBO15", "VXTR1H", "VC1H",   # wave 1
            "KSQ1", "PDC1", "DON4"}                                                                     # wave 2
@@ -147,7 +149,7 @@ def test_no_arm_runs_on_two_enabled_accounts(accs):
         assert allowed and held <= allowed[0], f"{arm} runs on {sorted(held)}"
         if arm in COHORT_SHARED:
             assert all(arm in (accs[a].exploration.cohort.arms if accs[a].exploration.cohort else ()) for a in held)
-    assert {a for a, h in holders.items() if len(h) > 1} == RL_SHARED | COHORT_SHARED
+    assert {a for a, h in holders.items() if len(h) > 1} == RL_SHARED | COHORT_SHARED | LC_SHARED
     assert set(seen) == (SCALP | INTRADAY | SWING | VANTAGE | DEMO_SCALP | VANTAGE_SCALP | WEEKEND_247 | GROWTH
                          | EXECUTION_ICM | EXECUTION_VANTAGE | ICM_INSTRUMENTS | VANTAGE_INSTRUMENTS | MI_ON["icm-probe"] | MI_ON["vantage-demo"]
                          | REDBOX | GD1_DEMO | GD1_PROBE | REPLAY_BORN_RETIRED | {"RBR15RL"})
