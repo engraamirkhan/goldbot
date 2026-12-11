@@ -379,3 +379,63 @@ def test_the_findings_register_tracks_learning_jobs_that_produce_nothing():
     from goldbot.ops import findings as fm
     rows = {f.id: f for f in fm.load_register(ROOT / load_settings().findings.path).findings}
     assert rows["LEARNING-JOBS-PRODUCE"].check.fn == "learning_jobs_produce"
+
+
+# --------------------------------------------------------------------------------------------- gated states (SRE HIGH 1)
+def _nights(job: str, result: dict[str, Any], days: list[str]) -> list[LC.Mark]:
+    """`job` run at 23:50 UTC on each day with `result`, each run's Mark carried to the next (as the scheduler does)."""
+    marks: list[LC.Mark] = []
+    previous: dict[str, Any] | None = None
+    for d in days:
+        at = pd.Timestamp(f"{d} 23:50", tz="UTC")
+        mark = LC.judge(job, result, previous, at, at)
+        assert mark is not None
+        marks.append(mark)
+        previous = {LC.CONTRACT_KEY: mark.model_dump(mode="json")}
+    return marks
+
+
+GEO_UNBOOKED: dict[str, Any] = {"rows_in": 0, "weights_changed": 0, "published": 0, "not_started": ["k_not_booked"]}
+
+
+def test_geo_jobs_before_k_is_booked_read_ok_with_the_gate_shown_until_its_deadline_then_warn_warn_fail():
+    """SRE review 2026-12-11 HIGH 1: before the card's K is booked the geo-v1 fine-tune and refit cannot start; that
+    is the pre-registered state, not a stalled learner, so five pre-booking market nights read ok with the gate named.
+    After the card's booking deadline (k_not_booked: 2026-12-21) the same result counts as normal: WARN, WARN, FAIL
+    (24 and 25 Dec are market-closed for the fine-tune and not counted)."""
+    before = _nights("geo_finetune", GEO_UNBOOKED, ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17",
+                                                    "2026-12-18"])
+    assert [m.status for m in before] == ["ok"] * 5
+    assert all(m.streak == 0 and "not_started k_not_booked" in m.zero
+               and "gated until 2026-12-21" in m.zero for m in before)
+    after = _nights("geo_finetune", GEO_UNBOOKED, ["2026-12-14", "2026-12-22", "2026-12-23", "2026-12-28"])
+    assert [m.status for m in after] == ["ok", "warn", "warn", "fail"]
+    assert after[-1].streak == 3 and after[-1].since == pd.Timestamp("2026-12-22 23:50", tz="UTC")
+
+
+@pytest.mark.parametrize(("job", "reason", "until"), [
+    ("geo_finetune", "no_champion", "2027-01-15"),
+    ("geo_refit", "k_not_booked", "2026-12-21"),
+    ("geo_refit", "history_not_passed:history read: no completion row", "2027-01-15"),
+])
+def test_each_geo_gate_is_ok_up_to_its_card_deadline_and_warns_the_next_market_day(job, reason, until):
+    result = {**GEO_UNBOOKED, "not_started": [reason]}
+    last = pd.Timestamp(f"{until} 15:30", tz="UTC")
+    nxt = last + pd.Timedelta(days=1)
+    while LC.market_closed(nxt.date()):
+        nxt += pd.Timedelta(days=1)
+    on = LC.judge(job, result, None, last, last)
+    after = LC.judge(job, result, None, nxt, nxt)
+    assert on is not None and on.status == "ok" and f"gated until {until}" in on.zero
+    assert after is not None and after.status == "warn"
+
+
+def test_a_gated_reason_beside_an_ungated_one_is_judged_as_normal():
+    m = judge("geo_finetune", {**GEO_UNBOOKED, "not_started": ["no_champion", "history_rows:missing"]})
+    assert m.status == "warn" and not any(z.startswith("gated") for z in m.zero)
+
+
+def test_a_gate_is_registered_only_for_the_geo_fine_tune_and_refit_each_with_its_card_deadline():
+    assert {j for j, spec in LC.LEARNING_JOBS.items() if spec.gated} == {"geo_finetune", "geo_refit"}
+    for spec in LC.LEARNING_JOBS.values():
+        assert set(spec.gated_until) == set(spec.gated)

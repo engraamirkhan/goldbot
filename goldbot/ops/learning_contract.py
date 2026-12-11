@@ -21,6 +21,11 @@ the scheduler recorded each run last_ok true. A learning job is judged by what i
                   exactly when no model is champion or challenger (goldbot.ops.jobs.recalibrate), the root cause
                   self_retrain's "0 served" WARN already names, so its {} reads as not_started "no champion/challenger"
                   (`LearningJob.empty`; SRE review 2026-12-11 HIGH 2).
+  gated           a job whose card pre-registers a waiting state (`LearningJob.gated`: geo-v1's fine-tune and refit
+                  before K is booked, before a champion, before the history read passed) reads ok while its only
+                  not_started reasons are gated, the gate shown ("gated until <day>"). Each gate carries the card's
+                  deadline (`gated_until`); after it the same result is judged as normal, WARN then FAIL (SRE review
+                  2026-12-11 HIGH 1: a pre-registered wait must not FAIL the contract on its third night).
   closed days     a job whose output is the day's trades (`market_days`: nightly_costs' labels) run for a UTC day the
                   gold market was closed (a weekend or a CME metals holiday, early halt included: 24 and 25 Dec) does
                   not count in the streak; its zero is shown with "market closed <day> (not counted)" and the earlier
@@ -88,6 +93,19 @@ class LearningJob(FrozenRecord):
     measure: Measure
     empty: Output | None = None       # what {} means for a job that returns it legitimately; None: {} is FAIL at once
     market_days: bool = False         # its output is the day's trades: a run for a market-closed day is not counted
+    gated: frozenset[str] = frozenset()           # not_started reasons its card pre-registers as waiting, not stalled
+    gated_until: dict[str, date | None] = {}      # gate -> the card's deadline (its last ok UTC day); None: none
+
+    def gate(self, out: Output, day: date) -> str | None:
+        """"gated until <deadline>" when every not_started reason of `out` is one of `gated` (the reason itself or
+        `<gate>:<detail>`) and `day` is past none of their deadlines; None otherwise (judged as normal)."""
+        gates = {r.split(":", 1)[0] for r in out.not_started}
+        if not out.not_started or not gates <= self.gated:
+            return None
+        ends = [d for g in gates if (d := self.gated_until.get(g)) is not None]
+        if any(day > d for d in ends):
+            return None
+        return f"gated until {min(ends):%Y-%m-%d}" if ends else "gated"
 
 
 def _int(v: Any) -> int:
@@ -151,6 +169,12 @@ def _recalibrate(r: Mapping[str, Any]) -> Output:
     return Output(published=len(done))
 
 
+# the geo-v1 gates (goldbot/ops/geo_jobs.py not_started reasons) and the card's deadline of each
+GEO_K_BOOKED_BY = date(2026, 12, 21)
+GEO_G3_BY = date(2027, 1, 15)
+GEO_FINETUNE_GATES: dict[str, date | None] = {"k_not_booked": GEO_K_BOOKED_BY, "no_champion": GEO_G3_BY}
+GEO_REFIT_GATES: dict[str, date | None] = {"k_not_booked": GEO_K_BOOKED_BY, "history_not_passed": GEO_G3_BY}
+
 LEARNING_JOBS: dict[str, LearningJob] = {
     "nightly_costs": LearningJob(spec="exploration-learner", measure=_nightly_learner, market_days=True),
     "recalibrate": LearningJob(spec="recalibration-p9", measure=_recalibrate,
@@ -163,8 +187,11 @@ LEARNING_JOBS: dict[str, LearningJob] = {
     # publishes nothing, so only its rows and not_started are judged; it and the fine-tune follow market days
     "geo_label": LearningJob(spec="geo-v1", market_days=True, measure=lambda r: Output(
         rows=_int(r.get("rows_in")), not_started=_list(r.get("not_started")))),
-    "geo_finetune": LearningJob(spec="geo-v1", measure=standard_output, market_days=True),
-    "geo_refit": LearningJob(spec="geo-v1", measure=standard_output),
+    # card section 8 dates (SRE review 2026-12-11 HIGH 1): K booked by 2026-12-21; G3, a served model, by 2027-01-15
+    "geo_finetune": LearningJob(spec="geo-v1", measure=standard_output, market_days=True,
+                                gated=frozenset(GEO_FINETUNE_GATES), gated_until=dict(GEO_FINETUNE_GATES)),
+    "geo_refit": LearningJob(spec="geo-v1", measure=standard_output,
+                             gated=frozenset(GEO_REFIT_GATES), gated_until=dict(GEO_REFIT_GATES)),
 }
 
 CLOSED_SPECS: dict[str, ClosedSpec] = {
@@ -196,11 +223,14 @@ def judge(job: str, result: Mapping[str, Any] | None, previous: Mapping[str, Any
         return None
     body = {k: v for k, v in (result or {}).items() if k != CONTRACT_KEY}
     empty = not body and spec.empty is None
-    zero = ["empty result"] if empty else (spec.measure(body) if body else spec.empty or Output()).zero()
+    out = None if empty else spec.measure(body) if body else spec.empty or Output()
+    zero = ["empty result"] if out is None else out.zero()
     if not zero:
         return Mark(status="ok", zero=[], streak=0, since=None)
     before = _previous(previous)
     day = (slot if slot is not None else now).tz_convert("UTC").date()
+    if out is not None and (gate := spec.gate(out, day)) is not None:
+        return Mark(status="ok", zero=[*zero, gate], streak=0, since=None)
     if not empty and spec.market_days and market_closed(day):
         zero = [*zero, f"market closed {day:%Y-%m-%d} (not counted)"]
         if before is None or before.status == "ok":

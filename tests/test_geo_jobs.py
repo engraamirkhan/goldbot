@@ -97,3 +97,4 @@ def test_the_refit_holds_until_the_history_read_passed(tmp_path: Path) -> None:
     Path(ctx.trials.path).write_text(json.dumps(row) + "\n")
     out = geo_jobs.geo_refit(ctx, SLOT)
     assert out["published"] == 0 and out["not_started"] and "history read" in out["not_started"][0]
+    assert out["not_started"][0].startswith("history_not_passed:")             # a learning-contract gate
