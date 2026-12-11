@@ -5,6 +5,11 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- `protection_check` (RUNBOOK 0.3f P3) can pass again: it failed `ObserveOnlyRefused` on every account (CFO read
+  2026-12-11), because it read `account_positions` through an observe-only client and ADR 0063 keeps positions out of
+  OBSERVE_METHODS. It now reads through `PositionsOnlyBroker` (goldbot/ops/protection_check.py): one allowed method,
+  `account_positions`; every other bridge method, orders, stop changes and closes included, is refused by the client
+  before the network. OBSERVE_METHODS and the bridge are unchanged (brain-only change; no MT5 box deploy).
 - Z9D stops sending (research-director ruling 2026-12-11, PERF-BLEEDING-ARMS regression; ADR 0106 survival first,
   the 11-22 evidence rule; reverses the 12-08 keep): `control_mode: replay_only` on every account (hash-neutral, 0 K;
   candidates keep recording taken 0 with r2 labels; RiskGate, stops, exits and caps unchanged). icm-probe fills opened
