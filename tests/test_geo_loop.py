@@ -1,0 +1,436 @@
+"""geo-v1 feedback loop (owner requirement 2026-12-11; geo-v1 architecture section 5 "Fine-tune", slice S2).
+
+The model is S1's (goldbot/research/geo_v1.py, written in parallel), so these tests drive the loop with a small
+LightGBM trainer that honours the `GeoTrainer` protocol; the loop's own rules (rows, drift, coverage, append-only,
+L2 cap, promotion, rollback, freeze, report) are what is under test."""
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from typing import Any
+
+import lightgbm as lgb
+import numpy as np
+import pandas as pd
+import pytest
+
+from goldbot.data.timeutil import epoch_ns
+from goldbot.db.connection import Database
+from goldbot.research import geo_loop as gl
+from goldbot.research import geo_store as gs
+from goldbot.research.drift import reference_bins
+
+NOW = pd.Timestamp("2026-12-11 23:40", tz="UTC")       # S4 schedules the fine-tune at >= 23:35 UTC
+DAY = pd.Timedelta(days=1)
+COLS = ("x0", "x1")
+
+
+def _ns(ts: pd.Timestamp) -> int:
+    return int(epoch_ns(pd.DatetimeIndex([ts]))[0])
+
+
+def _trees(model_str: str) -> int:
+    return lgb.Booster(model_str=model_str).current_iteration()
+
+
+class Trainer:
+    """A stand-in for S1's trainer: one LightGBM head ("mean") on x0, x1. `value` scores a model's choice per row;
+    by default it rewards the number of trees, so a fine-tuned child beats its parent unless a test says otherwise."""
+    columns: tuple[str, ...] = COLS
+    market_columns: tuple[str, ...] = COLS
+    spec_version = "geo-v1"
+    feature_version = "f-test"
+
+    def __init__(self, *, lr: float | None = None, rounds: int | None = None, from_scratch: bool = False,
+                 no_trees: bool = False, value: Callable[[Mapping[str, str], pd.DataFrame], np.ndarray] | None = None):
+        self.lr, self.rounds, self.from_scratch, self.no_trees = lr, rounds, from_scratch, no_trees
+        self._value = value
+        self.calls: list[dict[str, Any]] = []
+
+    def design(self, rows: pd.DataFrame) -> pd.DataFrame:
+        return rows[list(COLS)].astype(float)
+
+    def fit(self, rows: pd.DataFrame, weight: np.ndarray, *, init: Mapping[str, str] | None,
+            params: gl.FitParams | None, seed: int) -> dict[str, str]:
+        self.calls.append({"n": len(rows), "init": init is not None, "params": params})
+        if self.no_trees and init is not None:
+            return dict(init)
+        p = params or gl.FitParams(num_boost_round=20, learning_rate=0.1, num_leaves=7, min_data_in_leaf=20)
+        lgb_params = {"objective": "regression", "learning_rate": self.lr or p.learning_rate,
+                      "num_leaves": p.num_leaves, "min_data_in_leaf": min(p.min_data_in_leaf, max(len(rows) // 4, 1)),
+                      "verbose": -1, "seed": seed, "deterministic": True, "num_threads": 1}
+        start = None if (init is None or self.from_scratch) else lgb.Booster(model_str=init["mean"])
+        b = lgb.train(lgb_params, lgb.Dataset(self.design(rows), rows["y"].to_numpy(), weight=weight),
+                      num_boost_round=self.rounds or p.num_boost_round, init_model=start)
+        return {"mean": b.model_to_string()}
+
+    def value(self, heads: Mapping[str, str], rows: pd.DataFrame) -> np.ndarray:
+        if self._value is not None:
+            return self._value(heads, rows)
+        return np.full(len(rows), 0.001 * _trees(heads["mean"]))
+
+
+def _rows(n: int, start: pd.Timestamp, end: pd.Timestamp, *, family: str = "box", arm: str = "A", seed: int = 0,
+          shift: float = 0.0, covered: float = 1.0, read_rule: str | None = "engine_read-1") -> pd.DataFrame:
+    """`covered`: the share of rows with every market column present (the first rows lose theirs)."""
+    rng = np.random.default_rng(seed)
+    t = pd.DatetimeIndex(np.linspace(_ns(start), _ns(end), n).astype("int64"), tz="UTC") if n else pd.DatetimeIndex(
+        [], tz="UTC")
+    x0 = rng.normal(size=n) + shift
+    out = pd.DataFrame({"candidate_id": [f"{family}-{seed}-{i}" for i in range(n)], "family": family, "arm_id": arm,
+                        "decided_ns": epoch_ns(t), "closed_ns": epoch_ns(t) + 3_600_000_000_000,
+                        "read_rule": read_rule, "x0": x0, "x1": rng.normal(size=n),
+                        "y": 0.3 * x0 + rng.normal(scale=0.2, size=n), "r_g0": 0.0, "r_twin": 0.0})
+    missing = int(round((1 - covered) * n))
+    out.loc[:missing - 1, ["x0", "x1"]] = np.nan
+    return out
+
+
+HISTORY = _rows(600, pd.Timestamp("2012-01-02", tz="UTC"), pd.Timestamp("2016-12-30", tz="UTC"), seed=99)
+PROBE = _rows(200, pd.Timestamp("2015-01-02", tz="UTC"), pd.Timestamp("2015-06-30", tz="UTC"), seed=98)
+ROOT_CUTOFF = NOW - 20 * DAY
+
+
+@pytest.fixture
+def db(tmp_path) -> Database:
+    return Database(tmp_path / "aux.db", "aux")
+
+
+def _root(db: Database, trainer: Trainer | None = None, *, served: bool = True) -> gs.GeoModel:
+    t = trainer or Trainer()
+    heads = t.fit(HISTORY, np.ones(len(HISTORY)), init=None, params=None, seed=1)
+    m = gs.build(heads=heads, columns=COLS, parent_sha=None, kind="refit", spec_version="geo-v1",
+                 feature_version="f-test", data_cutoff_ns=_ns(ROOT_CUTOFF), rows_sha=gs.rows_sha(HISTORY), seed=1,
+                 code_sha="c" * 40, report={"reference_bins": reference_bins(t.design(HISTORY))})
+    gs.put(db, m, now=NOW - 20 * DAY)
+    if served:
+        gs.promote(db, m.model_sha, reason="history gate", now=NOW - 20 * DAY)
+    return m
+
+
+def _demo(n_new: int, *, n_block: int = 60, shift: float = 0.0, covered: float = 1.0,
+          family: str = "box", at: pd.Timestamp = NOW, n_old: int = 240) -> pd.DataFrame:
+    """n_old rows closed before the root's cutoff (in the fine-tune window, not new), n_new rows closed between the
+    root's cutoff and the held-back block, n_block rows in the 5 days before `at`."""
+    old = _rows(n_old, ROOT_CUTOFF - 6 * DAY, ROOT_CUTOFF - 2 * DAY, family=family, seed=3)
+    new = _rows(n_new, ROOT_CUTOFF + DAY, at - 8 * DAY, family=family, seed=1, shift=shift, covered=covered)
+    block = _rows(n_block, at - 5 * DAY + pd.Timedelta(hours=1), at - pd.Timedelta(hours=3), family=family, seed=2)
+    return pd.concat([old, new, block], ignore_index=True)
+
+
+def _finetune(db: Database, demo: pd.DataFrame, trainer: Trainer | None = None, *, now: pd.Timestamp = NOW,
+              seed: int = 3) -> gl.GeoRun:
+    return gl.finetune(db, demo=demo, history=HISTORY, probe=PROBE, trainer=trainer or Trainer(), now=now, seed=seed,
+                       code_sha="c" * 40)
+
+
+def _count(db: Database) -> int:
+    with db.connection() as c:
+        return int(c.execute("SELECT COUNT(*) FROM geo_models").fetchone()[0])
+
+
+def test_29_new_rows_skips_with_warn_30_runs(db):
+    _root(db)
+    t29 = Trainer()
+    r29 = _finetune(db, _demo(29), t29)
+    assert r29.status == "WARN" and "geo:no_update" in r29.warnings and t29.calls == []
+    assert r29.published == 0 and r29.weights_changed == 0 and r29.families == {"box": 29}
+    t30 = Trainer()
+    r30 = _finetune(db, _demo(30), t30)
+    assert len(t30.calls) == 1 and t30.calls[0]["init"] and t30.calls[0]["params"] == gl.FINETUNE
+    assert r30.rows_used.new_demo == 30
+
+
+def test_a_family_under_30_new_rows_is_left_out_while_another_runs(db):
+    _root(db)
+    demo = pd.concat([_demo(40), _demo(10, n_block=0, family="channel", n_old=0)], ignore_index=True)
+    run = _finetune(db, demo)
+    assert run.families == {"box": 40, "channel": 10} and run.families_skipped == ("channel",)
+    assert run.rows_used.new_demo == 40
+
+
+def test_psi_0_25_runs_above_skips(db):
+    assert not gl.drift_skips(0.25) and gl.drift_skips(0.2501)
+    _root(db)
+    t = Trainer()
+    run = _finetune(db, _demo(60, shift=4.0, n_old=0), t)
+    assert run.status == "WARN" and "geo:drift" in run.warnings and t.calls == []
+    assert run.max_psi is not None and run.max_psi > 0.25 and any(s.startswith("drift:") for s in run.not_started)
+
+
+def test_a_champion_without_reference_bins_skips_the_fine_tune(db):
+    t = Trainer()
+    heads = Trainer().fit(HISTORY, np.ones(len(HISTORY)), init=None, params=None, seed=1)
+    m = gs.build(heads=heads, columns=COLS, parent_sha=None, kind="refit", spec_version="geo-v1",
+                 feature_version="f-test", data_cutoff_ns=_ns(ROOT_CUTOFF), rows_sha="r", seed=1, code_sha="c",
+                 report={})
+    gs.put(db, m, now=NOW)
+    gs.promote(db, m.model_sha, reason="x", now=NOW - 20 * DAY)
+    run = _finetune(db, _demo(60), t)
+    assert "drift:no_reference" in run.not_started and t.calls == []
+
+
+def test_coverage_0_79_skips_with_warn_0_80_runs(db):
+    _root(db)
+    t = Trainer()
+    run = _finetune(db, _demo(300, covered=0.79, n_old=0), t)
+    assert run.status == "WARN" and "geo:coverage" in run.warnings and t.calls == []
+    assert run.features.coverage == pytest.approx((237 + 60) / 360)       # over every admissible row
+    t80 = Trainer()
+    run80 = _finetune(db, _demo(300, covered=0.80, n_old=0), t80)
+    assert len(t80.calls) == 1 and "geo:coverage" not in run80.warnings
+
+
+def test_coverage_is_the_mean_non_null_share_of_the_market_columns():
+    rows = pd.DataFrame({"x0": [1.0, np.nan, 1.0, np.nan], "x1": [1.0, 1.0, np.nan, np.nan]})
+    assert gl.coverage(rows, COLS) == pytest.approx((1 + 0.5 + 0.5 + 0) / 4)
+
+
+def test_demo_rows_before_nominal_from_or_without_a_pit_snapshot_never_enter_the_fit_or_coverage(db):
+    _root(db)
+    early = _rows(50, gl.NOMINAL_FROM - 3 * DAY, gl.NOMINAL_FROM - pd.Timedelta(hours=2), seed=11, covered=0.0)
+    no_pit = _rows(70, ROOT_CUTOFF + DAY, NOW - 8 * DAY, seed=12, read_rule=None, covered=0.0)
+    old_rule = _rows(30, ROOT_CUTOFF + DAY, NOW - 8 * DAY, seed=13, read_rule="minute_read-0")
+    rule2 = _rows(40, ROOT_CUTOFF + DAY, NOW - 8 * DAY, seed=14, read_rule="engine_read-2")
+    t = Trainer()
+    run = _finetune(db, pd.concat([_demo(60), early, no_pit, old_rule, rule2], ignore_index=True), t)
+    assert run.features.labels == 360 + 50 + 70 + 30 + 40
+    assert run.features.admissible == 360 + 40 and run.features.with_features == 400
+    assert run.features.coverage == pytest.approx(1.0) and "geo:coverage" not in run.warnings
+    assert run.rows_used.new_demo == 100 and t.calls[0]["n"] == 2 * (240 + 100)
+
+
+def test_every_run_states_with_features_over_admissible_and_admissible_over_labels(db):
+    _root(db)
+    demo = pd.concat([_demo(100, covered=0.9), _rows(40, ROOT_CUTOFF + DAY, NOW - 8 * DAY, seed=12, read_rule=None)],
+                     ignore_index=True)
+    run = _finetune(db, demo)
+    f = run.features
+    assert (f.labels, f.admissible, f.with_features) == (440, 400, 390)
+    assert f.with_features_share == pytest.approx(390 / 400) and f.admissible_share == pytest.approx(400 / 440)
+    dumped = run.model_dump()["features"]
+    assert dumped["with_features_share"] == f.with_features_share and dumped["admissible_share"] == f.admissible_share
+    none = _finetune(Database(db.path.with_name("other.db"), "aux"), demo)
+    assert none.not_started == ("no_champion",) and none.features.labels == 440
+
+
+def test_l2_move_capped_at_20_percent(db):
+    root = _root(db)
+    big = Trainer(lr=1.0, rounds=30)
+    run = _finetune(db, _demo(300), big)
+    assert run.l2_move is not None and run.l2_move > gl.L2_MOVE_CAP
+    assert run.shrink is not None and 0 < run.shrink < 1
+    child = gs.load(db, run.challenger_sha or "")
+    X = big.design(PROBE)
+    assert gl.l2_move(root.heads()["mean"], child.heads()["mean"], X) == pytest.approx(gl.L2_MOVE_CAP, rel=1e-6)
+
+
+def test_a_small_move_is_not_shrunk(db):
+    _root(db)
+    run = _finetune(db, _demo(300))
+    assert run.l2_move is not None and run.l2_move <= gl.L2_MOVE_CAP and run.shrink == 1.0
+
+
+def test_challenger_worse_by_more_than_0_01_r_is_not_promoted():
+    base: dict[str, Any] = dict(n=60, days=4, no_model=0.0, twin=0.0)
+    assert not gl.promote_or_hold(gl.GeoOos(model=0.089, parent=0.1, **base))[0]
+    assert not gl.promote_or_hold(gl.GeoOos(model=0.1, parent=0.1, **base))[0]      # owner: must BEAT the parent
+    assert gl.promote_or_hold(gl.GeoOos(model=0.11, parent=0.1, **base))[0]
+
+
+def test_challenger_must_also_beat_no_model_and_the_twin():
+    assert not gl.promote_or_hold(gl.GeoOos(n=60, days=4, model=0.2, parent=0.1, no_model=0.2, twin=0.0))[0]
+    assert not gl.promote_or_hold(gl.GeoOos(n=60, days=4, model=0.2, parent=0.1, no_model=0.0, twin=0.25))[0]
+    assert gl.promote_or_hold(gl.GeoOos(n=60, days=4, model=0.2, parent=None, no_model=0.0, twin=0.0))[0]
+
+
+def test_a_held_back_block_under_30_rows_holds():
+    ok, why = gl.promote_or_hold(gl.GeoOos(n=29, days=4, model=1.0, parent=0.0, no_model=0.0, twin=0.0))
+    assert not ok and "oos:n" in why
+
+
+def test_challenger_that_loses_to_the_parent_on_the_block_is_stored_but_not_served(db):
+    root = _root(db)
+    worse = Trainer(value=lambda heads, rows: np.full(len(rows), -0.001 * _trees(heads["mean"])))
+    run = _finetune(db, _demo(60), worse)
+    assert run.published == 0 and run.weights_changed == 0 and run.status == "WARN" and "geo:held" in run.warnings
+    assert run.challenger_sha is not None and run.challenger_weights_changed > 0
+    p = gs.serving(db)
+    assert p is not None and p.model_sha == root.model_sha
+    assert run.oos is not None and run.oos.parent is not None and run.oos.model < run.oos.parent
+
+
+def test_every_run_reports_rows_used_weights_changed_and_scores_against_no_model_twin_and_parent(db):
+    root = _root(db)
+    run = _finetune(db, _demo(60))
+    assert run.status == "ok" and run.published == 1 and run.weights_changed > 0
+    assert run.rows_used.new_demo == 60 and run.rows_used.demo_total == 300 and run.rows_used.history == 300
+    assert run.rows_in == 600 and 0 < run.trees_added <= gl.FINETUNE.num_boost_round
+    oos = run.oos
+    assert oos is not None and oos.n == 60 and oos.parent is not None
+    assert oos.vs_no_model == pytest.approx(oos.model - oos.no_model)
+    assert oos.vs_twin == pytest.approx(oos.model - oos.twin) and oos.vs_parent == pytest.approx(oos.model - oos.parent)
+    p = gs.serving(db)
+    assert p is not None and p.model_sha == run.served_sha == run.challenger_sha != root.model_sha
+    assert run.champion_sha == root.model_sha
+
+
+def test_the_held_back_block_is_never_trained_on(db):
+    _root(db)
+    t = Trainer()
+    _finetune(db, _demo(60, n_block=80), t)
+    assert t.calls[0]["n"] == 600                     # 300 demo rows before the block + 300 history rows, 1:1
+
+
+def test_zero_weights_changed_reports_warn(db):
+    _root(db)
+    run = _finetune(db, _demo(60), Trainer(no_trees=True))
+    assert run.trees_added == 0 and run.weights_changed == 0 and run.status == "WARN"
+    assert "geo:no_weights_changed" in run.warnings and run.published == 0
+
+
+def test_rerun_of_same_slot_writes_no_second_artifact(db):
+    _root(db)
+    worse = Trainer(value=lambda heads, rows: np.full(len(rows), -0.001 * _trees(heads["mean"])))
+    first = _finetune(db, _demo(60), worse)
+    n = _count(db)
+    again = Trainer()
+    second = _finetune(db, _demo(60), again, now=NOW + pd.Timedelta(minutes=5))
+    assert _count(db) == n and again.calls == [] and "slot:already_run" in second.not_started
+    assert second.challenger_sha == first.challenger_sha and second.status == "WARN"
+
+
+def test_a_fit_that_rewrites_the_parents_trees_is_refused(db):
+    root = _root(db)
+    run = _finetune(db, _demo(60), Trainer(from_scratch=True))
+    assert "finetune:not_append_only" in run.not_started and run.published == 0
+    p = gs.serving(db)
+    assert p is not None and p.model_sha == root.model_sha
+
+
+def test_more_than_50_appended_trees_is_refused(db):
+    _root(db)
+    run = _finetune(db, _demo(60), Trainer(rounds=51))
+    assert "finetune:trees>50" in run.not_started and run.published == 0
+
+
+def test_training_mix_is_demo_history_1_to_1_with_30_day_half_life_and_arm_shrink():
+    demo = pd.concat([_rows(1, NOW - DAY, NOW - DAY, arm="A", seed=1),
+                      _rows(1, NOW - 31 * DAY, NOW - 31 * DAY, arm="A", seed=2),
+                      _rows(100, NOW - DAY, NOW - DAY, arm="B", seed=3)], ignore_index=True)
+    rows, w, used = gl.training_mix(demo, HISTORY, now=NOW, seed=0)
+    assert used.history == len(demo) == used.demo_total
+    d, h = w[:len(demo)], w[len(demo):]
+    assert h.sum() == pytest.approx(d.sum())
+    assert d[1] / d[0] == pytest.approx(0.5)                                     # 30 days older: half the weight
+    a_shrink, b_shrink = 2 / (2 + 100), 100 / (100 + 100)
+    assert d[2] / d[0] == pytest.approx(b_shrink / a_shrink)                     # shrink toward the family, k = 100
+    assert set(rows["family"]) == {"box"}
+
+
+def test_rollback_drops_appended_trees(db):
+    root = _root(db)
+    run = _finetune(db, _demo(60))
+    assert run.published == 1
+    rb = gl.rollback_check(db, gl.HarmRead(n=50, e_vs_parent=21.0, rolling_delta_no_model=None), now=NOW + DAY)
+    assert rb.status == "WARN" and "geo:reverted" in rb.warnings
+    p = gs.serving(db)
+    assert p is not None and p.model_sha == root.model_sha
+    child = lgb.Booster(model_str=gs.load(db, run.challenger_sha or "").heads()["mean"])
+    parent = lgb.Booster(model_str=root.heads()["mean"])
+    X = Trainer().design(PROBE)
+    assert np.allclose(child.predict(X, num_iteration=parent.current_iteration()), parent.predict(X))
+
+
+def test_rolling_delta_below_minus_0_05_after_200_reverts_and_before_200_does_not(db):
+    _root(db)
+    _finetune(db, _demo(60))
+    assert gl.rollback_check(db, gl.HarmRead(n=199, e_vs_parent=1.0, rolling_delta_no_model=-0.2), now=NOW).status == "ok"
+    rb = gl.rollback_check(db, gl.HarmRead(n=200, e_vs_parent=1.0, rolling_delta_no_model=-0.051), now=NOW)
+    assert "geo:reverted" in rb.warnings
+
+
+def test_no_harm_keeps_serving(db):
+    _root(db)
+    run = _finetune(db, _demo(60))
+    rb = gl.rollback_check(db, gl.HarmRead(n=500, e_vs_parent=20.0, rolling_delta_no_model=-0.05), now=NOW)
+    assert rb.status == "ok" and rb.served_sha == run.challenger_sha
+
+
+def test_two_reverts_in_7_days_freeze_and_fail(db):
+    _root(db)
+    harm = gl.HarmRead(n=50, e_vs_parent=25.0, rolling_delta_no_model=None)
+    _finetune(db, _demo(60, at=NOW - 3 * DAY), now=NOW - 3 * DAY, seed=3)
+    first = gl.rollback_check(db, harm, now=NOW - 2 * DAY)
+    assert first.status == "WARN"
+    run = _finetune(db, _demo(60), seed=4)
+    assert run.published == 1
+    second = gl.rollback_check(db, harm, now=NOW + pd.Timedelta(hours=1))
+    assert second.status == "FAIL" and "geo:frozen_weekly_only" in second.warnings
+    p = gs.serving(db)
+    assert p is not None and p.weekly_only
+    t = Trainer()
+    after = _finetune(db, _demo(60), t, now=NOW + DAY, seed=5)
+    assert "weekly_only" in after.not_started and t.calls == []
+
+
+def test_finetune_without_a_served_model_does_not_start(db):
+    _root(db, served=False)
+    run = _finetune(db, _demo(60))
+    assert run.not_started == ("no_champion",) and run.status == "WARN"
+
+
+def test_a_suspended_model_is_not_fine_tuned(db):
+    root = _root(db)
+    gs.suspend(db, root.model_sha, rule="kill_e", detail="e=21", now=NOW)
+    t = Trainer()
+    run = _finetune(db, _demo(60), t)
+    assert "suspended" in run.not_started and t.calls == []
+
+
+def _refit(db: Database, demo: pd.DataFrame, *, gate_ok: bool, trainer: Trainer | None = None,
+           now: pd.Timestamp = NOW) -> gl.GeoRun:
+    return gl.refit(db, demo=demo, history=HISTORY, probe=PROBE, trainer=trainer or Trainer(), now=now, seed=5,
+                    code_sha="c" * 40, gate_ok=gate_ok)
+
+
+def test_weekly_refit_without_a_gate_pass_is_stored_but_not_served(db):
+    root = _root(db)
+    run = _refit(db, _demo(60), gate_ok=False)
+    assert run.published == 0 and "geo:gate_not_pass" in run.warnings
+    p = gs.serving(db)
+    assert p is not None and p.model_sha == root.model_sha
+
+
+def test_weekly_refit_fits_from_scratch_on_history_and_all_demo_and_clears_weekly_only(db):
+    root = _root(db)
+    gs.freeze(db, reason="2 reverts in 7 days", now=NOW)
+    t = Trainer(rounds=40)
+    run = _refit(db, _demo(60), gate_ok=True, trainer=t)
+    assert not t.calls[0]["init"] and t.calls[0]["n"] == len(HISTORY) + 300
+    assert run.status == "ok" and run.published == 1 and run.rows_used.history == len(HISTORY)
+    m = gs.load(db, run.challenger_sha or "")
+    assert m.kind == "refit" and m.parent_sha == root.model_sha and "reference_bins" in m.report
+    p = gs.serving(db)
+    assert p is not None and p.model_sha == m.model_sha and not p.weekly_only
+
+
+def test_a_refit_runs_even_when_features_drift(db):
+    _root(db)
+    t = Trainer(rounds=40)
+    run = _refit(db, _demo(60, shift=4.0), gate_ok=True, trainer=t)
+    assert len(t.calls) == 1 and not any(s.startswith("drift:") for s in run.not_started)
+
+
+def test_a_trade_still_open_at_the_run_is_neither_trained_on_nor_scored(db):
+    _root(db)
+    demo = _demo(60)
+    still_open = _rows(10, NOW - pd.Timedelta(hours=2), NOW - pd.Timedelta(hours=1), seed=7)
+    still_open["closed_ns"] = _ns(NOW + pd.Timedelta(hours=1))
+    run = _finetune(db, pd.concat([demo, still_open], ignore_index=True))
+    assert run.oos is not None and run.oos.n == 60
+
+
+def test_an_empty_demo_set_does_not_start(db):
+    _root(db)
+    run = _finetune(db, _demo(0, n_block=0, n_old=0))
+    assert run.not_started == ("no_demo_rows",) and run.status == "WARN"
