@@ -406,11 +406,52 @@ def test_the_label_read_ignores_a_row_of_another_version(tmp_path: Path):
     assert D._labels(db).empty and "old" not in D._labelled_ids(db) and D.stale_labels(db) == 1
 
 
+def test_a_candidate_with_an_old_version_label_gets_a_current_label_and_is_no_longer_stale(tmp_path: Path):
+    """SRE re-verify S7 N1 (BLOCKER): with the key on candidate_id alone, bumping LABEL_VERSION left every candidate
+    with an old row unlabellable for good (INSERT OR IGNORE hit the key). The key is (candidate_id, label_version)."""
+    db = _db(tmp_path)
+    _cand(db, "c", DAY0)
+    _old_version_row(db, "c")
+    assert D.stale_labels(db) == 1
+    got = D.label_day(db, lambda a, b: _bars(DAY0 - pd.Timedelta(minutes=5), 200), cutoff=CUTOFF, brokers=("icm",))
+    assert got["labelled"] == 1
+    assert "c" in D._labelled_ids(db) and list(D._labels(db)["candidate_id"]) == ["c"]
+    assert D.stale_labels(db) == 0
+
+
+def test_a_written_label_of_either_version_stays_write_once(tmp_path: Path):
+    """The write-once triggers stay: no UPDATE, no DELETE, and one row per (candidate, version)."""
+    import sqlite3
+    db = _db(tmp_path)
+    _old_version_row(db, "c")
+    with pytest.raises(sqlite3.IntegrityError):
+        _old_version_row(db, "c")
+    for sql in ("UPDATE geo_template_labels SET net_g0 = 9", "DELETE FROM geo_template_labels"):
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"), db.write() as conn:
+            conn.execute(sql)
+
+
+def test_stale_counts_window_candidates_without_a_current_label_not_old_rows(tmp_path: Path):
+    """S7 N1: the WARN counts candidates decided inside the label window that have no current-version row; an old row
+    beside a current one, or of a candidate decided before the window (aged out, never relabelled), is not stale."""
+    db = _db(tmp_path)
+    for cid, at in (("in", DAY0), ("done", DAY0), ("aged", DAY0 - pd.Timedelta(days=60))):
+        _cand(db, cid, at)
+        _old_version_row(db, cid)
+    with db.write() as conn:
+        conn.execute("INSERT INTO geo_template_labels (candidate_id, account_id, label_version, net_g0, written_ns) "
+                     "VALUES ('done', 'icm-probe', ?, 0.1, 2)", (D.LABEL_VERSION,))
+    assert D.stale_labels(db, since=DAY0 - pd.Timedelta(days=1)) == 1
+    assert D.stale_labels(db) == 2
+
+
 def test_a_stale_label_version_row_makes_the_label_job_warn_with_the_count(tmp_path, monkeypatch):
     from goldbot.ops import geo_jobs
     from tests.test_geo_jobs import SLOT, _ctx
     ctx = _ctx(tmp_path)
-    _old_version_row(Database.open(tmp_path, "aux"), "old")
+    db = Database.open(tmp_path, "aux")
+    _cand(db, "old", DAY0)                    # inside the job's window, no minutes: it stays unlabelled tonight
+    _old_version_row(db, "old")
     out = geo_jobs.geo_label(ctx, SLOT)
     assert "geo:stale_label_version:1" in out["not_started"]
 

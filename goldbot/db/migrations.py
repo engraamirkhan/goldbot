@@ -1379,15 +1379,18 @@ AUX: tuple[Migration, ...] = (
     # account's own 1m minutes from the r2 entry with the W2 bps costs the history labels carry (one cost rule inside a
     # row, so templates compare on one scale). NULL where a template cannot be built (no decision-time ATR). A label is
     # outcome information about a closed path: never a feature. Append-only and write-once (PRIMARY KEY, no UPDATE, no
-    # DELETE); a new replay rule is a new label_version. A release without it never reads it
+    # DELETE); a new replay rule is a new label_version, written beside the old rows (the key is (candidate_id,
+    # label_version), SRE re-verify S7 N1: keyed on candidate_id alone, a version bump left every candidate with an
+    # old row unlabellable for good); every reader filters on the version. A release without it never reads it
     Migration(version=58, name="geo_template_labels", additive=True, statements=(
         """CREATE TABLE IF NOT EXISTS geo_template_labels (
-               candidate_id TEXT NOT NULL PRIMARY KEY,
+               candidate_id TEXT NOT NULL,
                account_id TEXT NOT NULL,
                label_version TEXT NOT NULL,
                net_g0 REAL NOT NULL,
                net_g1 REAL, net_g2 REAL, net_g3 REAL, net_g4 REAL, net_g5 REAL, net_g6 REAL, net_g7 REAL,
-               written_ns INTEGER NOT NULL
+               written_ns INTEGER NOT NULL,
+               PRIMARY KEY (candidate_id, label_version)
            ) STRICT""",
         *(f"""CREATE TRIGGER IF NOT EXISTS geo_template_labels_no_{op.lower()} BEFORE {op} ON geo_template_labels
               BEGIN SELECT RAISE(ABORT, 'geo_template_labels is append-only'); END"""

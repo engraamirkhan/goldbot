@@ -280,12 +280,21 @@ def shadow_stalled(db: Database, sha: str, *, since_ns: int, now: pd.Timestamp) 
     return not bool((session_days(ns) >= last).any()) if len(ns) else True
 
 
-def stale_labels(db: Database) -> int:
-    """Rows of a label version other than LABEL_VERSION: excluded from every read (`_labels`, `_labelled_ids`), and
-    the label job WARNs `geo:stale_label_version:<n>` while any exist (quant S6 ruling)."""
+def stale_labels(db: Database, *, since: pd.Timestamp | None = None) -> int:
+    """Candidates with a row of another label version and none of LABEL_VERSION, decided at or after `since` (the
+    label job's window; None: any time). Rows of another version are excluded from every read (`_labels`,
+    `_labelled_ids`), and the label job WARNs `geo:stale_label_version:<n>` while any exist (quant S6 ruling). SRE
+    re-verify S7 N1: it counts candidates still waiting for a current label, not old rows, so it goes to 0 once the
+    window is relabelled; a candidate decided before the window has aged out (its minutes are gone) and never counts."""
+    where, params = "", list[str | int]([LABEL_VERSION, LABEL_VERSION])
+    if since is not None:
+        where = " AND t.candidate_id IN (SELECT candidate_id FROM exploration_obs WHERE decision_ns >= ?)"
+        params.append(_ns(since))
     with db.connection() as conn:
-        return int(conn.execute("SELECT COUNT(*) FROM geo_template_labels WHERE label_version != ?",
-                                (LABEL_VERSION,)).fetchone()[0])
+        return int(conn.execute(
+            "SELECT COUNT(DISTINCT t.candidate_id) FROM geo_template_labels t WHERE t.label_version != ? "
+            "AND NOT EXISTS (SELECT 1 FROM geo_template_labels c WHERE c.candidate_id = t.candidate_id "
+            f"AND c.label_version = ?){where}", params).fetchone()[0])
 
 
 # ---------------------------------------------------------------------------------------------- the demo frame

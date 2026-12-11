@@ -175,7 +175,7 @@ def geo_label(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
         log.warning("geo_label: label_day failed (%s); the kill rule and the checks still run", exc)
         labels, failed = {"labelled": 0}, [f"label_day:{type(exc).__name__}: {exc}"]
     failed += [f"label_bars:{a}" for a in sorted(labels.get("errors") or {})]
-    if stale := D.stale_labels(db):           # rows of an old label version: excluded from every read, WARN
+    if stale := D.stale_labels(db, since=start):  # window candidates without a current label: WARN (S7 N1)
         failed.append(f"geo:stale_label_version:{stale}")
     bases = D.geo_bases()
     dec = D.decisions(db, D.labelled_frame(db, now=now, brokers=brokers, bases=bases))
