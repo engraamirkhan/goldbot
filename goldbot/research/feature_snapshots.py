@@ -265,13 +265,27 @@ def _tf_seconds(tf: str) -> int:
 def select_keys(keys: pd.DataFrame, *, quotas: Mapping[str, int] | None, limit: int) -> pd.DataFrame:
     """The night's decision bars: without `quotas` the newest `limit` shared between the accounts (`_fair`); with
     them each timeframe's quota (DEFAULT_TF_QUOTA when unnamed), the slowest timeframe first, each `_fair`, then at
-    most `limit` in that order."""
+    most `limit` in that order. Work-conserving (coverage lane 2026-12-11): the quotas are each timeframe's floor, not
+    its ceiling. Capacity they leave unused goes to the remaining keys of every timeframe with a quota above 0, newest
+    first and `_fair` between the accounts. Brain 2026-12-10: the 600-bar cap was scaled to quotas of 94 for 1m and 126
+    for 15m against about 150 and 180 bars arriving a day, so the night used 363 of 600 bars and a 2,700-candidate
+    backlog never cleared."""
     if quotas is None:
         return _fair(keys, limit)
     parts = [_fair(g, int(quotas.get(str(tf), DEFAULT_TF_QUOTA)))
              for tf, g in sorted(keys.groupby("tf", sort=False), key=lambda t: (-_tf_seconds(str(t[0])), str(t[0])))]
     parts = [p for p in parts if len(p)]          # a timeframe with quota 0 is skipped
-    return pd.concat(parts, ignore_index=True).head(limit) if parts else keys.iloc[0:0]
+    first = pd.concat(parts, ignore_index=True).head(limit) if parts else keys.iloc[0:0]
+    room = limit - len(first)
+    if room <= 0:
+        return first
+    open_tf = keys["tf"].astype(str).map(lambda tf: int(quotas.get(tf, DEFAULT_TF_QUOTA)) > 0).to_numpy(dtype=bool)
+    taken = pd.MultiIndex.from_frame(first[["account_id", "tf", "decision_ns"]]) if len(first) else None
+    left = keys[open_tf]
+    if taken is not None and len(left):
+        left = left[~pd.MultiIndex.from_frame(left[["account_id", "tf", "decision_ns"]]).isin(taken)]
+    spill = _fair(left, room)
+    return pd.concat([first, spill], ignore_index=True) if len(spill) else first
 
 
 def scaled_quotas(quotas: Mapping[str, int], cap: int) -> dict[str, int]:
