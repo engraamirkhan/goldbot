@@ -145,14 +145,22 @@ def label_day(db: Database, bars_for: Callable[[str, str], pd.DataFrame], *, cut
               since: pd.Timestamp | None = None) -> dict[str, Any]:
     """Write the template labels of every r2-labelled gold candidate (resolved by `cutoff`, decided on or after
     NOMINAL_FROM, not quarantined or void) that has none yet. `bars_for(account, broker)`: the account's own 1m
-    minutes. Returns labelled / no_path / no_bars counts per account, and `aged_out`: unlabelled candidates decided
-    before `since` (the caller's bar lookback), left out of the read: their minutes are no longer read, so a path that
-    never completed is not replayed every night for ever (SRE review 2026-12-11 LOW 5)."""
+    minutes. Returns labelled / no_path / no_bars / pending counts per account, and `aged_out`: unlabelled candidates
+    decided before `since` (the caller's bar lookback), left out of the read: their minutes are no longer read, so a
+    path that never completed is not replayed every night for ever (SRE review 2026-12-11 LOW 5).
+
+    A candidate is labelled only when its whole hold is past (code review S6 C1, HIGH): its deadline (decision + send
+    delay + max hold, the last moment any template can still be open) is <= `cutoff` AND the account's minutes reach
+    it (a minute visible at or after the deadline). Otherwise it is `pending`, read again on a later night: a label
+    replayed short of its deadline time-exits the open templates at the last bar and is written once for ever. Aging
+    stays by decision time, not by deadline: an older candidate's first minutes are not in the bars read, so a label
+    after it would start late. The caller's lookback (geo_jobs.LABEL_LOOKBACK, 35 days) is far above any GEO base
+    arm's hold, so every candidate gets nights with its whole path before it ages out."""
     costs = costs or SimCosts.w2()
     done = _labelled_ids(db)
     snaps = _snapshots(db)[["candidate_id", "atr14_pct"]]
     entries = _r2_entry(db)
-    out: dict[str, Any] = {"labelled": 0, "no_path": 0, "no_bars": 0, "aged_out": 0, "accounts": {}}
+    out: dict[str, Any] = {"labelled": 0, "no_path": 0, "no_bars": 0, "pending": 0, "aged_out": 0, "accounts": {}}
     rows: list[tuple[Any, ...]] = []
     for broker in brokers:
         c = read_obs(db, broker=broker, evidence="posterior", instrument=GOLD, replay_version=REPLAY_V2, as_of=cutoff)
@@ -165,7 +173,7 @@ def label_day(db: Database, bars_for: Callable[[str, str], pd.DataFrame], *, cut
             c = c[~old]
         c = c.merge(entries, on="candidate_id", how="inner").merge(snaps, on="candidate_id", how="left")
         for account, part in c.groupby("account_id", sort=True):
-            acct = out["accounts"].setdefault(str(account), {"labelled": 0, "no_path": 0})
+            acct = out["accounts"].setdefault(str(account), {"labelled": 0, "no_path": 0, "pending": 0})
             bars = bars_for(str(account), str(broker))
             if bars.empty:
                 out["no_bars"] += len(part)
@@ -179,6 +187,10 @@ def label_day(db: Database, bars_for: Callable[[str, str], pd.DataFrame], *, cut
                 start = (decision + pd.Timedelta(seconds=float(delay))).floor("min")
                 deadline = (decision + (pd.Timedelta(seconds=float(delay)) if r["tf"] in SEND_CLOCK_TFS
                                         else pd.Timedelta(0)) + pd.Timedelta(seconds=int(r["max_hold_s"] or 0)))
+                if deadline > cutoff or not len(vis_ns) or int(vis_ns[-1]) < _ns(deadline):
+                    acct["pending"] += 1                      # the hold is not over, or its minutes not in: later
+                    out["pending"] += 1
+                    continue
                 d0, entry = float(r["stop_dist"]), float(r["r2_entry"])
                 ep = demo_episode(bars, side=int(r["side"]), entry=entry, d0=d0, start=start, deadline=deadline,
                                   costs=costs, ts_ns=ts_ns, vis_ns=vis_ns)

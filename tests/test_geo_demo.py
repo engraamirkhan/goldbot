@@ -31,11 +31,12 @@ def _db(tmp_path: Path) -> Database:
 
 
 def _cand(db: Database, cid: str, decision: pd.Timestamp, *, arm: str = "Z9D", taken: bool = False,
-          rule: str | None = "engine_read-2", atr: float | None = 0.002, entry: float = 2000.0) -> None:
+          rule: str | None = "engine_read-2", atr: float | None = 0.002, entry: float = 2000.0,
+          hold_s: int = 3600) -> None:
     """A candidate with its r2 label (exit an hour on) and an ok snapshot under `rule` carrying atr14_pct."""
     ex.record_candidate(db, candidate_id=cid, account_id="icm-probe", broker="icm", arm_id=arm, family="scalp",
                         style="scalp", tf="15m", side=1, decision_utc=decision, stop_dist=4.0, target_dist=6.0,
-                        max_hold_s=3600, taken=taken, mu=0.5, branch="random", u=0.9)
+                        max_hold_s=hold_s, taken=taken, mu=0.5, branch="random", u=0.9)
     feats = {"atr14_pct": atr, "rsi14": 50.0}
     sha = f"v-{cid}"
     with db.write() as conn:
@@ -143,10 +144,35 @@ def test_a_candidate_older_than_the_lookback_is_not_re_read_and_is_counted_aged_
         asked.append(a)
         return bars
     got = D.label_day(db, bars_for, cutoff=CUTOFF, brokers=("icm",), since=DAY0 + pd.Timedelta(days=1))
-    assert got["aged_out"] == 1 and got["labelled"] + got["no_path"] == 1
+    assert got["aged_out"] == 1 and got["labelled"] + got["no_path"] + got["pending"] == 1
     assert "stale" not in set(_labels(db).index)
     assert D.label_day(db, bars_for, cutoff=CUTOFF, brokers=("icm",), since=DAY0 + pd.Timedelta(days=3)
                        )["no_path"] == 0                              # nothing left inside the lookback: no replay
+
+
+def test_a_candidate_is_labelled_only_once_its_whole_hold_is_past_and_then_at_the_full_hold_value(tmp_path: Path):
+    """Code review S6 C1 (HIGH): a 24 h hold decided at 20:00 was replayed at 23:35 up to the slot, its open templates
+    time-exited at the last bar and written once for ever (G3 1.041 R against a true 1.846 R). Now: written only when
+    every template's deadline is <= the cutoff and the bars reach it; until then `pending`, read again next night."""
+    db = _db(tmp_path)
+    dec = pd.Timestamp("2026-11-23 20:00", tz="UTC")
+    _cand(db, "c", dec, hold_s=86_400)
+    tonight = dec + pd.Timedelta(hours=3, minutes=35)
+    got = D.label_day(db, lambda a, b: _bars(dec - pd.Timedelta(minutes=5), 215), cutoff=tonight, brokers=("icm",))
+    assert got["labelled"] == 0 and got["pending"] == 1 and _labels(db).empty
+    short = D.label_day(db, lambda a, b: _bars(dec - pd.Timedelta(minutes=5), 600),
+                        cutoff=dec + pd.Timedelta(days=1, hours=3), brokers=("icm",))
+    assert short["labelled"] == 0 and short["pending"] == 1            # past the deadline, bars stop short of it
+    full = _bars(dec - pd.Timedelta(minutes=5), 1700)
+    assert D.label_day(db, lambda a, b: full, cutoff=dec + pd.Timedelta(days=1, hours=3, minutes=35),
+                       brokers=("icm",))["labelled"] == 1
+    b = D._with_visible(full)
+    ep = D.demo_episode(b, side=1, entry=2000.0, d0=4.0, start=dec, deadline=dec + pd.Timedelta(days=1),
+                        costs=SimCosts.w2())
+    assert ep is not None
+    want = D.template_nets(ep, a_d0=0.002 * 2000.0 / 4.0, own_target_d0=6.0 / 4.0, costs=SimCosts.w2())
+    lab = _labels(db).loc["c"]
+    assert [lab[f"net_g{i}"] for i in range(8)] == pytest.approx(want)
 
 
 def test_the_label_job_reads_only_candidates_inside_its_bar_lookback(tmp_path, monkeypatch) -> None:
