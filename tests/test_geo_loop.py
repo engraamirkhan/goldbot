@@ -18,6 +18,7 @@ from goldbot.db.connection import Database
 from goldbot.research import geo_loop as gl
 from goldbot.research import geo_store as gs
 from goldbot.research.drift import reference_bins
+from goldbot.research.registry import VERDICT
 
 NOW = pd.Timestamp("2026-12-11 23:40", tz="UTC")       # S4 schedules the fine-tune at >= 23:35 UTC
 DAY = pd.Timedelta(days=1)
@@ -80,12 +81,15 @@ def _rows(n: int, start: pd.Timestamp, end: pd.Timestamp, *, family: str = "box"
                         "decided_ns": epoch_ns(t), "closed_ns": epoch_ns(t) + 3_600_000_000_000,
                         "read_rule": read_rule, "x0": x0, "x1": rng.normal(size=n),
                         "y": 0.3 * x0 + rng.normal(scale=0.2, size=n), "r_g0": 0.0, "r_twin": 0.0})
+    out["taken"] = np.arange(n) % 3 != 0                       # every third candidate untaken
+    out["served_role"] = np.where(np.arange(n) % 5 == 0, "skip", "model")    # and some skipped by the model
+    out["fill_r"] = np.where(out["taken"], out["y"] - 0.05, np.nan)            # fill of the served template only
     missing = int(round((1 - covered) * n))
     out.loc[:missing - 1, ["x0", "x1"]] = np.nan
     return out
 
 
-HISTORY = _rows(600, pd.Timestamp("2012-01-02", tz="UTC"), pd.Timestamp("2016-12-30", tz="UTC"), seed=99)
+HISTORY = _rows(600, pd.Timestamp("2012-01-02", tz="UTC"), pd.Timestamp("2017-12-29", tz="UTC"), seed=99)
 PROBE = _rows(200, pd.Timestamp("2015-01-02", tz="UTC"), pd.Timestamp("2015-06-30", tz="UTC"), seed=98)
 ROOT_CUTOFF = NOW - 20 * DAY
 
@@ -117,10 +121,19 @@ def _demo(n_new: int, *, n_block: int = 60, shift: float = 0.0, covered: float =
     return pd.concat([old, new, block], ignore_index=True)
 
 
+GOOD_PREQ = gl.PrequentialRead(n=400, days=20, model=0.02, no_model=-0.03, twin=-0.05)
+LOOP_SHA = gl.loop_sha()
+
+
 def _finetune(db: Database, demo: pd.DataFrame, trainer: Trainer | None = None, *, now: pd.Timestamp = NOW,
-              seed: int = 3) -> gl.GeoRun:
-    return gl.finetune(db, demo=demo, history=HISTORY, probe=PROBE, trainer=trainer or Trainer(), now=now, seed=seed,
-                       code_sha="c" * 40)
+              seed: int = 3, prequential: gl.PrequentialRead | None = GOOD_PREQ,
+              history: pd.DataFrame = HISTORY) -> gl.GeoRun:
+    return gl.finetune(db, demo=demo, history=history, probe=PROBE, trainer=trainer or Trainer(), now=now, seed=seed,
+                       code_sha="c" * 40, prequential=prequential, booked_loop_sha=LOOP_SHA)
+
+
+def _rollback(db: Database, read: gl.HarmRead, *, now: pd.Timestamp) -> gl.GeoRun:
+    return gl.rollback_check(db, read, now=now, booked_loop_sha=LOOP_SHA)
 
 
 def _count(db: Database) -> int:
@@ -231,21 +244,64 @@ def test_a_small_move_is_not_shrunk(db):
 
 
 def test_challenger_worse_by_more_than_0_01_r_is_not_promoted():
-    base: dict[str, Any] = dict(n=60, days=4, no_model=0.0, twin=0.0)
-    assert not gl.promote_or_hold(gl.GeoOos(model=0.089, parent=0.1, **base))[0]
-    assert not gl.promote_or_hold(gl.GeoOos(model=0.1, parent=0.1, **base))[0]      # owner: must BEAT the parent
-    assert gl.promote_or_hold(gl.GeoOos(model=0.11, parent=0.1, **base))[0]
+    """Signed card ruling 5: within PARENT_TOL (0.01 R) of the parent on the held-back block promotes."""
+    assert gl.PARENT_TOL == 0.01
+    assert not gl.promote_or_hold(gl.GeoOos(n=60, days=5, model=0.089, parent=0.1), GOOD_PREQ)[0]
+    assert gl.promote_or_hold(gl.GeoOos(n=60, days=5, model=0.0905, parent=0.1), GOOD_PREQ)[0]
+    assert gl.promote_or_hold(gl.GeoOos(n=60, days=5, model=0.1, parent=0.1), GOOD_PREQ)[0]
 
 
-def test_challenger_must_also_beat_no_model_and_the_twin():
-    assert not gl.promote_or_hold(gl.GeoOos(n=60, days=4, model=0.2, parent=0.1, no_model=0.2, twin=0.0))[0]
-    assert not gl.promote_or_hold(gl.GeoOos(n=60, days=4, model=0.2, parent=0.1, no_model=0.0, twin=0.25))[0]
-    assert gl.promote_or_hold(gl.GeoOos(n=60, days=4, model=0.2, parent=None, no_model=0.0, twin=0.0))[0]
+def test_no_model_and_twin_are_judged_on_the_20_day_prequential_score_not_the_block():
+    oos = gl.GeoOos(n=60, days=5, model=0.2, parent=0.1)
+    assert not gl.promote_or_hold(oos, gl.PrequentialRead(n=400, days=20, model=0.0, no_model=0.0, twin=-0.1))[0]
+    assert not gl.promote_or_hold(oos, gl.PrequentialRead(n=400, days=20, model=0.0, no_model=-0.1, twin=0.0))[0]
+    assert gl.promote_or_hold(gl.GeoOos(n=60, days=5, model=0.2, parent=None), GOOD_PREQ)[0]
+
+
+def test_no_prequential_read_holds():
+    ok, why = gl.promote_or_hold(gl.GeoOos(n=60, days=5, model=1.0, parent=0.0), None)
+    assert not ok and why == "no_prequential"
+
+
+def test_a_finetune_without_a_prequential_read_is_held(db):
+    root = _root(db)
+    run = _finetune(db, _demo(60), prequential=None)
+    assert run.published == 0 and "no_prequential" in run.warnings
+    p = gs.serving(db)
+    assert p is not None and p.model_sha == root.model_sha
 
 
 def test_a_held_back_block_under_30_rows_holds():
-    ok, why = gl.promote_or_hold(gl.GeoOos(n=29, days=4, model=1.0, parent=0.0, no_model=0.0, twin=0.0))
+    ok, why = gl.promote_or_hold(gl.GeoOos(n=29, days=4, model=1.0, parent=0.0), GOOD_PREQ)
     assert not ok and "oos:n" in why
+
+
+def test_block_scores_come_from_replay_labels_and_fills_are_reported_apart(db):
+    _root(db)
+    seen: list[pd.DataFrame] = []
+
+    def value(heads: Mapping[str, str], rows: pd.DataFrame) -> np.ndarray:
+        seen.append(rows)
+        return np.full(len(rows), 0.001 * _trees(heads["mean"]))
+
+    demo = _demo(60)
+    run = _finetune(db, demo, Trainer(value=value))
+    block = demo.iloc[-60:]
+    assert run.oos is not None and run.oos.model == pytest.approx(0.001 * 70)          # trainer.value, never fill_r
+    assert run.oos.fill_n == int(block["taken"].sum())
+    assert run.oos.fill_mean == pytest.approx(block.loc[block["taken"], "fill_r"].mean())
+
+
+def test_the_demo_frame_includes_untaken_and_model_skipped_candidates(db):
+    _root(db)
+    demo = _demo(60)
+    assert (~demo["taken"]).any() and (demo["served_role"] == "skip").any()
+    t = Trainer()
+    run = _finetune(db, demo, t)
+    assert t.calls[0]["n"] == 2 * 300 and run.oos is not None and run.oos.n == 60
+    taken_only = _finetune(db, demo[demo["taken"] & (demo["served_role"] != "skip")], Trainer(),
+                           now=NOW + DAY)
+    assert "geo:taken_only" in taken_only.warnings
 
 
 def test_challenger_that_loses_to_the_parent_on_the_block_is_stored_but_not_served(db):
@@ -267,8 +323,9 @@ def test_every_run_reports_rows_used_weights_changed_and_scores_against_no_model
     assert run.rows_in == 600 and 0 < run.trees_added <= gl.FINETUNE.num_boost_round
     oos = run.oos
     assert oos is not None and oos.n == 60 and oos.parent is not None
-    assert oos.vs_no_model == pytest.approx(oos.model - oos.no_model)
-    assert oos.vs_twin == pytest.approx(oos.model - oos.twin) and oos.vs_parent == pytest.approx(oos.model - oos.parent)
+    assert oos.vs_parent == pytest.approx(oos.model - oos.parent)
+    pre = run.prequential
+    assert pre is not None and pre.vs_no_model == pytest.approx(0.05) and pre.vs_twin == pytest.approx(0.07)
     p = gs.serving(db)
     assert p is not None and p.model_sha == run.served_sha == run.challenger_sha != root.model_sha
     assert run.champion_sha == root.model_sha
@@ -331,7 +388,7 @@ def test_rollback_drops_appended_trees(db):
     root = _root(db)
     run = _finetune(db, _demo(60))
     assert run.published == 1
-    rb = gl.rollback_check(db, gl.HarmRead(n=50, e_vs_parent=21.0, rolling_delta_no_model=None), now=NOW + DAY)
+    rb = _rollback(db, gl.HarmRead(n=50, e_vs_parent=21.0, rolling_delta_no_model=None), now=NOW + DAY)
     assert rb.status == "WARN" and "geo:reverted" in rb.warnings
     p = gs.serving(db)
     assert p is not None and p.model_sha == root.model_sha
@@ -344,15 +401,15 @@ def test_rollback_drops_appended_trees(db):
 def test_rolling_delta_below_minus_0_05_after_200_reverts_and_before_200_does_not(db):
     _root(db)
     _finetune(db, _demo(60))
-    assert gl.rollback_check(db, gl.HarmRead(n=199, e_vs_parent=1.0, rolling_delta_no_model=-0.2), now=NOW).status == "ok"
-    rb = gl.rollback_check(db, gl.HarmRead(n=200, e_vs_parent=1.0, rolling_delta_no_model=-0.051), now=NOW)
+    assert _rollback(db, gl.HarmRead(n=199, e_vs_parent=1.0, rolling_delta_no_model=-0.2), now=NOW).status == "ok"
+    rb = _rollback(db, gl.HarmRead(n=200, e_vs_parent=1.0, rolling_delta_no_model=-0.051), now=NOW)
     assert "geo:reverted" in rb.warnings
 
 
 def test_no_harm_keeps_serving(db):
     _root(db)
     run = _finetune(db, _demo(60))
-    rb = gl.rollback_check(db, gl.HarmRead(n=500, e_vs_parent=20.0, rolling_delta_no_model=-0.05), now=NOW)
+    rb = _rollback(db, gl.HarmRead(n=500, e_vs_parent=20.0, rolling_delta_no_model=-0.05), now=NOW)
     assert rb.status == "ok" and rb.served_sha == run.challenger_sha
 
 
@@ -360,11 +417,11 @@ def test_two_reverts_in_7_days_freeze_and_fail(db):
     _root(db)
     harm = gl.HarmRead(n=50, e_vs_parent=25.0, rolling_delta_no_model=None)
     _finetune(db, _demo(60, at=NOW - 3 * DAY), now=NOW - 3 * DAY, seed=3)
-    first = gl.rollback_check(db, harm, now=NOW - 2 * DAY)
+    first = _rollback(db, harm, now=NOW - 2 * DAY)
     assert first.status == "WARN"
     run = _finetune(db, _demo(60), seed=4)
     assert run.published == 1
-    second = gl.rollback_check(db, harm, now=NOW + pd.Timedelta(hours=1))
+    second = _rollback(db, harm, now=NOW + pd.Timedelta(hours=1))
     assert second.status == "FAIL" and "geo:frozen_weekly_only" in second.warnings
     p = gs.serving(db)
     assert p is not None and p.weekly_only
@@ -387,10 +444,22 @@ def test_a_suspended_model_is_not_fine_tuned(db):
     assert "suspended" in run.not_started and t.calls == []
 
 
+HISTORY_TRIAL = {"ts": "2026-12-12T00:00:00Z", "config_hash": "geo-v1-history", "status": "evaluated"}
+
+
+def _registry(decision: str | None) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = [dict(HISTORY_TRIAL)]
+    if decision is not None:
+        rows.append({"status": VERDICT, "decision": decision, "ts": "2026-12-12T01:00:00Z", "config_hash": "v",
+                     "verdict_of": {"ts": HISTORY_TRIAL["ts"], "config_hash": HISTORY_TRIAL["config_hash"]}})
+    return rows
+
+
 def _refit(db: Database, demo: pd.DataFrame, *, gate_ok: bool, trainer: Trainer | None = None,
            now: pd.Timestamp = NOW) -> gl.GeoRun:
     return gl.refit(db, demo=demo, history=HISTORY, probe=PROBE, trainer=trainer or Trainer(), now=now, seed=5,
-                    code_sha="c" * 40, gate_ok=gate_ok)
+                    code_sha="c" * 40, registry_rows=_registry("continue" if gate_ok else "stop"),
+                    history_trial=HISTORY_TRIAL, prequential=GOOD_PREQ, booked_loop_sha=LOOP_SHA)
 
 
 def test_weekly_refit_without_a_gate_pass_is_stored_but_not_served(db):
@@ -434,3 +503,101 @@ def test_an_empty_demo_set_does_not_start(db):
     _root(db)
     run = _finetune(db, _demo(0, n_block=0, n_old=0))
     assert run.not_started == ("no_demo_rows",) and run.status == "WARN"
+
+
+class NoWalkForward(Trainer):
+    def walk_forward(self, *a: Any, **k: Any) -> Any:
+        raise AssertionError("refit must never run the walk-forward")
+
+
+@pytest.mark.parametrize(("decision", "served"), [(None, False), ("inconclusive", False), ("stop", False),
+                                                  ("continue", True)])
+def test_refit_reads_the_recorded_history_verdict_and_never_calls_the_walk_forward(db, decision, served):
+    root = _root(db)
+    run = gl.refit(db, demo=_demo(60), history=HISTORY, probe=PROBE, trainer=NoWalkForward(rounds=40), now=NOW,
+                   seed=5, code_sha="c", registry_rows=_registry(decision), history_trial=HISTORY_TRIAL,
+                   prequential=GOOD_PREQ, booked_loop_sha=LOOP_SHA)
+    assert run.published == int(served) and run.champion_sha == root.model_sha
+    assert ("geo:gate_not_pass" in run.warnings) is not served
+
+
+def test_refit_history_weights_sum_to_the_demo_weights(db):
+    _root(db)
+
+    class Weights(Trainer):
+        w: np.ndarray
+
+        def fit(self, rows: pd.DataFrame, weight: np.ndarray, *, init: Mapping[str, str] | None,
+                params: gl.FitParams | None, seed: int) -> dict[str, str]:
+            self.w = weight
+            return super().fit(rows, weight, init=init, params=params, seed=seed)
+
+    t = Weights(rounds=40)
+    _refit(db, _demo(60), gate_ok=True, trainer=t)
+    n_hist = len(HISTORY)
+    assert t.w[-n_hist:].sum() == pytest.approx(t.w[:-n_hist].sum())
+    assert np.allclose(t.w[-n_hist:], t.w[-1])
+
+
+def test_refit_reference_bins_come_from_its_demo_rows_from_500_on(db):
+    _root(db)
+    run = _refit(db, _demo(600), gate_ok=True, trainer=Trainer(rounds=40))
+    ref = gs.load(db, run.challenger_sha or "").report["reference_bins"]
+    assert ref["x0"]["n"] == 840 and run.reference_source == "demo"
+
+
+def test_refit_reference_bins_fall_back_to_2017_history_under_500_demo_rows(db):
+    _root(db)
+    run = _refit(db, _demo(60), gate_ok=True, trainer=Trainer(rounds=40))
+    ref = gs.load(db, run.challenger_sha or "").report["reference_bins"]
+    n_2017 = int((HISTORY["decided_ns"] >= _ns(pd.Timestamp("2017-01-01", tz="UTC"))).sum())
+    assert 0 < n_2017 < len(HISTORY) and ref["x0"]["n"] == n_2017 and run.reference_source == "history:2017"
+
+
+def test_a_stationary_2026_demo_sample_does_not_trip_psi_after_a_refit(db):
+    shifted = HISTORY.assign(x0=HISTORY["x0"] + 1.5)
+    t = Trainer()
+    heads = t.fit(shifted, np.ones(len(shifted)), init=None, params=None, seed=1)
+    m = gs.build(heads=heads, columns=COLS, parent_sha=None, kind="refit", spec_version="geo-v1",
+                 feature_version="f-test", data_cutoff_ns=_ns(ROOT_CUTOFF), rows_sha="r", seed=1, code_sha="c",
+                 report={"reference_bins": reference_bins(t.design(shifted))})
+    gs.put(db, m, now=NOW - 20 * DAY)
+    gs.promote(db, m.model_sha, reason="history gate", now=NOW - 20 * DAY)
+    assert "geo:drift" in _finetune(db, _demo(600), history=shifted).warnings      # history-built bins: trips
+    gl.refit(db, demo=_demo(600), history=shifted, probe=PROBE, trainer=Trainer(rounds=40), now=NOW, seed=5,
+             code_sha="c", registry_rows=_registry("continue"), history_trial=HISTORY_TRIAL,
+             prequential=GOOD_PREQ, booked_loop_sha=LOOP_SHA)
+    later = _demo(600, at=NOW + 7 * DAY)
+    later = later.assign(x0=np.random.default_rng(5).normal(size=len(later)))
+    run = _finetune(db, later, history=shifted, now=NOW + 7 * DAY)
+    assert run.max_psi is not None and run.max_psi <= gl.PSI_SKIP and "geo:drift" not in run.warnings
+
+
+def test_a_parent_predicting_about_zero_can_still_move():
+    zero = HISTORY.assign(y=0.0)
+    t = Trainer()
+    parent = t.fit(zero, np.ones(len(zero)), init=None, params=None, seed=1)["mean"]
+    child = t.fit(HISTORY, np.ones(len(HISTORY)), init={"mean": parent}, params=gl.FINETUNE, seed=1)["mean"]
+    X = t.design(PROBE)
+    move = gl.l2_move(parent, child, X)
+    assert np.isfinite(move) and move > 0
+    heads, _, added, _, shrink, changed = gl._append_and_cap({"mean": parent}, {"mean": child}, X)
+    assert heads is not None and added > 0 and 0 < shrink <= 1 and changed > 0
+
+
+def test_editing_geo_loop_makes_finetune_refuse(db, tmp_path, monkeypatch):
+    _root(db)
+    copies = []
+    for f in gl.LOOP_FILES:
+        c = tmp_path / f.name
+        c.write_bytes(f.read_bytes())
+        copies.append(c)
+    monkeypatch.setattr(gl, "LOOP_FILES", tuple(copies))
+    assert gl.loop_sha() == LOOP_SHA
+    copies[0].write_bytes(copies[0].read_bytes() + b"# edited\n")
+    t = Trainer()
+    run = _finetune(db, _demo(60), t)
+    assert run.status == "FAIL" and run.not_started == ("loop_sha:mismatch",) and t.calls == []
+    assert _rollback(db, gl.HarmRead(n=1, e_vs_parent=99.0, rolling_delta_no_model=None), now=NOW).status == "FAIL"
+    p = gs.serving(db)
+    assert p is not None and p.action == "promote"                       # the refused rollback re-pointed nothing
