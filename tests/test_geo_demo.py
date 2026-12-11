@@ -413,3 +413,49 @@ def test_a_stale_label_version_row_makes_the_label_job_warn_with_the_count(tmp_p
     _old_version_row(Database.open(tmp_path, "aux"), "old")
     out = geo_jobs.geo_label(ctx, SLOT)
     assert "geo:stale_label_version:1" in out["not_started"]
+
+
+# ---------------------------------------------------------------------------------------------- shadow stall (S2)
+def _decide(db: Database, sha: str, at: pd.Timestamp, cid: str) -> None:
+    body = {"candidate_id": cid, "decision_ns": int(at.value), "model_sha": sha}
+    with db.write() as conn:
+        conn.execute("INSERT INTO geo_decisions (candidate_id, account_id, arm_id, model_sha, role, template, "
+                     "size_scale, propensity, written_ns, body) VALUES (?, 'icm-probe', 'Z9DGEO', ?, 'shadow', 1, "
+                     "1.0, 1.0, 1, ?)", (cid, sha, json.dumps(body)))
+
+
+STALL_NOW = pd.Timestamp("2027-01-08 23:35", tz="UTC")        # a Friday night: the session just closed is Friday's
+
+
+@pytest.mark.parametrize(("shadow_at", "decided", "stalled"), [
+    (pd.Timestamp("2027-01-04 10:00", tz="UTC"), [pd.Timestamp("2027-01-05 10:00", tz="UTC")], True),
+    (pd.Timestamp("2027-01-04 10:00", tz="UTC"), [pd.Timestamp("2027-01-08 10:00", tz="UTC")], False),
+    (pd.Timestamp("2027-01-07 10:00", tz="UTC"), [], False),                 # 2 session days old: fresh
+    (pd.Timestamp("2027-01-05 10:00", tz="UTC"), [], True),                  # 3 session days, never a decision
+], ids=["old_decisions_only", "decided_today", "fresh", "never"])
+def test_a_shadow_three_session_days_old_without_a_decision_in_the_last_session_day_is_stalled(
+        tmp_path, shadow_at, decided, stalled):
+    """SRE re-verify S6 C2: a shadow that stops receiving decisions (serving unwired, rows refused) would wait for a
+    look that never comes; geo_label names it."""
+    db = _db(tmp_path)
+    for i, t in enumerate(decided):
+        _decide(db, "s" * 64, t, f"c{i}")
+    _decide(db, "o" * 64, STALL_NOW - pd.Timedelta(hours=10), "other")        # another sha's decision: not counted
+    assert D.shadow_stalled(db, "s" * 64, since_ns=int(shadow_at.value), now=STALL_NOW) is stalled
+
+
+def test_the_label_job_reports_a_stalled_shadow_ungated(tmp_path, monkeypatch):
+    from goldbot.ops import geo_jobs, learning_contract
+    from goldbot.research import geo_loop as gl
+    from tests.test_geo_jobs import _ctx, _shadow_ptr
+    _shadow_ptr(monkeypatch, tmp_path)                       # the shadow row written at ns 7 (1970): old, no decisions
+
+    class _T:
+        market_columns = ("x0",)
+    monkeypatch.setattr(geo_jobs.gs, "load", lambda db, sha: object())
+    monkeypatch.setattr(geo_jobs.GT.V1Trainer, "from_model", lambda *a, **k: _T())
+    monkeypatch.setattr(gl, "shadow_check", lambda db, r, **k: gl.GeoRun(job="geo_shadow_check", status="ok"))
+    out = geo_jobs.geo_label(_ctx(tmp_path), STALL_NOW)
+    assert "shadow:no_decisions" in out["not_started"]
+    mark = learning_contract.judge("geo_label", out, None, STALL_NOW)
+    assert mark is not None and mark.status == "warn"

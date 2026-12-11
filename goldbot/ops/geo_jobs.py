@@ -198,12 +198,14 @@ def geo_label(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
         except gs.GeoArtifactError as exc:
             out["not_started"] = [*failed, f"shadow_check:{exc}"]
             return out
+        if D.shadow_stalled(db, ptr.model_sha, since_ns=ptr.written_ns, now=now):    # S6 C2: not a gate
+            out["not_started"] = [*out["not_started"], "shadow:no_decisions"]
         read = D.prequential(dec, shas={ptr.model_sha}, since_ns=ptr.written_ns, days=None, now=now,
                              market=t.market_columns)
         look = gl.shadow_check(db, read, now=now, booked_loop_sha=k.loop_sha)
         out["shadow_check"] = look.model_dump(mode="json")
         if look.status == "FAIL":
-            out["not_started"] = [*failed, *(list(look.not_started) or list(look.warnings))]
+            out["not_started"] = [*out["not_started"], *(list(look.not_started) or list(look.warnings))]
         return out
     try:
         champ = gs.load(db, ptr.model_sha)

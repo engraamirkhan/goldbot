@@ -171,7 +171,7 @@ def test_the_labeller_gives_a_shadow_its_look_on_its_own_decisions_after_its_sha
     monkeypatch.setattr(gl, "rollback_check", no_revert)
     out = geo_jobs.geo_label(_ctx(tmp_path), SLOT)
     assert seen["read"] == {"shas": {"s" * 64}, "since_ns": 7, "days": None, "now": SLOT, "market": ("x0",)}
-    assert "look" in seen and out["shadow_check"]["status"] == "ok" and out["not_started"] == []
+    assert "look" in seen and out["shadow_check"]["status"] == "ok" and out["not_started"] == ["shadow:no_decisions"]   # a 1970 shadow with none: stalled
 
 
 def test_the_fine_tune_job_never_touches_a_shadow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -3722,6 +3722,10 @@ is skipped until the job's next run. Read the job's `last_result.output_contract
   `suspension_unread` (the latch table cannot be read) is a fault: WARN, then FAIL on the third run; fix the aux.db.
   `weekly_only:<freeze day>` (two reverts in 7 days froze the fine-tune to the weekly refit) is gated ok for 7 days
   after the freeze; past that the weekly refit has not promoted a model, and it WARNs and FAILs as normal.
+- geo-v1 shadow stall (SRE re-verify S6 C2): `geo_label` reports `shadow:no_decisions` when the SHADOW is 3+ session
+  days old and none of its decisions fell in the last session day. It is not a gate: WARN, then FAIL on the third
+  night. Check that the GEO rows are wired and entering on icm-probe (engine log `geo-v1 serving not wired`,
+  `exploration_refused` for the `<ARM>GEO` rows) before anything else; the look cannot come without decisions.
 - geo-v1 rate tripwire (card section 10a): `geo_label` reports `geo_rate` (mean GEO decisions per session day over the
   first 20 session days). Above 22 it writes a hold (aux 60 `geo_holds`) and reports `geo:rate_hold` every night;
   serving sends nothing on GEO rows (`geo_off:rate_hold`), the base arms go on. To lift it, rerun

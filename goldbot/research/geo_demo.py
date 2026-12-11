@@ -261,6 +261,25 @@ def geo_rate(db: Database, days: int = LOOP.rate_days) -> tuple[int, float] | No
     return days, float(np.isin(day, first).sum() / days)
 
 
+SHADOW_STALL_DAYS = 3        # a shadow this many session days old with no decision in the last session day stalls
+
+
+def shadow_stalled(db: Database, sha: str, *, since_ns: int, now: pd.Timestamp) -> bool:
+    """SRE re-verify S6 C2: the shadow (`sha`, its row written at `since_ns`) is at least SHADOW_STALL_DAYS session days
+    old and none of its decisions (`geo_decisions`, any branch) falls in the last closed session day: it would wait for
+    a look that never comes (serving unwired, its rows refused)."""
+    today = session_days(np.array([_ns(now)], dtype=np.int64))[0]
+    born = session_days(np.array([since_ns], dtype=np.int64))[0]
+    if np.busday_count(born, today) < SHADOW_STALL_DAYS:
+        return False
+    last = np.busday_offset(today, -1, roll="backward")
+    with db.connection() as conn:
+        ns = np.array([int(v) for (v,) in conn.execute(
+            "SELECT json_extract(body, '$.decision_ns') FROM geo_decisions WHERE model_sha = ?", (sha,))
+            if v is not None], dtype=np.int64)
+    return not bool((session_days(ns) >= last).any()) if len(ns) else True
+
+
 def stale_labels(db: Database) -> int:
     """Rows of a label version other than LABEL_VERSION: excluded from every read (`_labels`, `_labelled_ids`), and
     the label job WARNs `geo:stale_label_version:<n>` while any exist (quant S6 ruling)."""
