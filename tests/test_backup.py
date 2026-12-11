@@ -858,3 +858,17 @@ def test_real_restic_round_trip_and_drill(brain, tmp_path):
     root = bk.restore(bk.Restic.from_secrets(secrets.get, host=HOST), tmp_path / "out")
     assert bk.verify_restore(root) == []
     assert _count(root / "state" / "core.db", "t") == 400
+
+
+def test_the_geo_v1_history_rows_copy_is_staged_and_its_half_written_tmp_is_not(brain, tmp_path):
+    """SRE re-verify S6 C3: the booked history rows live at state/geo/history-<sha256>.parquet (geo_jobs
+    `durable_rows_path`) and are restored with state/; the atomic copy's `*.parquet.tmp` never is."""
+    from goldbot.ops import geo_jobs
+    sha = "a" * 64
+    rows = geo_jobs.durable_rows_path(brain.state_dir, sha)
+    _parquet(rows)
+    (rows.parent / (rows.name + ".tmp")).write_bytes(b"PAR1 half written")
+    files = set(bk.build_snapshot(brain, tmp_path / "stage")["files"])
+    assert f"state/geo/history-{sha}.parquet" in files
+    assert not any(f.endswith(".parquet.tmp") for f in files)
+    assert (tmp_path / "stage" / "state" / "geo" / f"history-{sha}.parquet").read_bytes() == rows.read_bytes()
