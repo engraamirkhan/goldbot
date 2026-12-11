@@ -124,7 +124,7 @@ def test_a_fine_tune_on_a_shadow_pointer_does_not_start(db):
 
 def test_a_shadow_has_no_revert(db):
     m = _shadow(db)
-    run = _rollback(db, gl.HarmRead(n=500, e_vs_parent=99.0, rolling_delta_no_model=-1.0), now=NOW)
+    run = _rollback(db, gl.HarmRead(n=500, e_vs_parent=99.0, delta_mean=-1.0, delta_se=0.01), now=NOW)
     p = gs.serving(db)
     assert p is not None and p.state == "shadow" and p.model_sha == m.model_sha
     assert "revert" not in _actions(db) and run.not_started == ("shadow_pointer",)

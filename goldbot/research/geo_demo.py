@@ -59,7 +59,9 @@ from goldbot.research.feature_snapshots import CURRENT_SNAPSHOTS
 from goldbot.research.geo_constants import LOOP
 from goldbot.research.rl_sim import SimCosts
 
-LABEL_VERSION = "geo-demo-w2-1"
+# geo-demo-w2-2 (quant S6 ruling, demo label entry rule): the label enters at the mid open of the entry minute
+# (floor_min(decision + send delay)), as the history labels do, not at the r2 fill price; w2-1 rows are stale
+LABEL_VERSION = "geo-demo-w2-2"
 _NET_SQL = [f"net_g{i}" for i in range(len(GL.TEMPLATES))]
 
 
@@ -68,16 +70,32 @@ def _ns(ts: pd.Timestamp) -> int:
 
 
 # ---------------------------------------------------------------------------------------------- labels
-def demo_episode(bars: pd.DataFrame, *, side: int, entry: float, d0: float, start: pd.Timestamp,
+def entry_mid_open(bars: pd.DataFrame, start: pd.Timestamp, ts_ns: np.ndarray | None = None) -> float | None:
+    """The demo label's entry (quant S6 ruling): the mid open of the bar opening in floor_min(`start`); None when no
+    bar opens in that minute (never a later bar)."""
+    ts = epoch_ns(pd.DatetimeIndex(bars["ts_utc"])) if ts_ns is None else ts_ns
+    want = _ns(pd.Timestamp(start).floor("min"))
+    a = int(np.searchsorted(ts, want, side="left"))
+    if a >= len(ts) or int(ts[a]) != want:
+        return None
+    return float(X._mid(bars.iloc[a:a + 1], "open")[0])
+
+
+def demo_episode(bars: pd.DataFrame, *, side: int, entry: float | None, d0: float, start: pd.Timestamp,
                  deadline: pd.Timestamp, costs: SimCosts, ts_ns: np.ndarray | None = None,
                  vis_ns: np.ndarray | None = None) -> X.Episode | None:
     """`rl_exits.episodes_from_bars`' episode of one demo candidate, without its learn-window refusal: the minutes
-    opening at or after `start` (the r2 entry minute) and closing by `deadline`, mid OHLC in R of d0 from the r2
-    entry, the W2 swap per rollover night. `bars` sorted by ts_utc with visible_at. None without a step.
+    opening at or after `start` (the entry minute) and closing by `deadline`, mid OHLC in R of d0 from `entry` (None:
+    `entry_mid_open`, the label's rule; no bar in that minute gives None), the W2 swap per rollover night. `bars`
+    sorted by ts_utc with visible_at. None without a step.
     `ts_ns` / `vis_ns`: `bars`' ts_utc / visible_at as epoch ns, when the caller converted them once for many
     candidates (SRE review 2026-12-11 MEDIUM 4: a month of minutes per candidate dominated the label job)."""
     ts = epoch_ns(pd.DatetimeIndex(bars["ts_utc"])) if ts_ns is None else ts_ns
     vis = epoch_ns(pd.DatetimeIndex(bars["visible_at"])) if vis_ns is None else vis_ns
+    if entry is None:
+        entry = entry_mid_open(bars, start, ts)
+        if entry is None:
+            return None
     a = int(np.searchsorted(ts, _ns(start), side="left"))
     z = int(np.searchsorted(vis, _ns(deadline), side="right"))
     if z <= a or not (d0 > 0):
@@ -137,7 +155,8 @@ def _r2_entry(db: Database) -> pd.DataFrame:
 
 def _labelled_ids(db: Database) -> set[str]:
     with db.connection() as conn:
-        return {str(c) for (c,) in conn.execute("SELECT candidate_id FROM geo_template_labels")}
+        return {str(c) for (c,) in conn.execute("SELECT candidate_id FROM geo_template_labels WHERE label_version = ?",
+                                                (LABEL_VERSION,))}
 
 
 def label_day(db: Database, bars_for: Callable[[str, str], pd.DataFrame], *, cutoff: pd.Timestamp,
@@ -160,9 +179,10 @@ def label_day(db: Database, bars_for: Callable[[str, str], pd.DataFrame], *, cut
     costs = costs or SimCosts.w2()
     done = _labelled_ids(db)
     snaps = _snapshots(db)[["candidate_id", "atr14_pct"]]
-    entries = _r2_entry(db)
+    entries = _r2_entry(db)                     # reported only (r2_entry_offset_r), never a label input
     out: dict[str, Any] = {"labelled": 0, "no_path": 0, "no_bars": 0, "pending": 0, "aged_out": 0, "accounts": {}}
     rows: list[tuple[Any, ...]] = []
+    offsets: dict[str, list[float]] = {}
     for broker in brokers:
         c = read_obs(db, broker=broker, evidence="posterior", instrument=GOLD, replay_version=REPLAY_V2, as_of=cutoff)
         if c.empty:
@@ -172,7 +192,8 @@ def label_day(db: Database, bars_for: Callable[[str, str], pd.DataFrame], *, cut
             old = c["decision_utc"] < since
             out["aged_out"] += int(old.sum())
             c = c[~old]
-        c = c.merge(entries, on="candidate_id", how="inner").merge(snaps, on="candidate_id", how="left")
+        c = c[c["label_exit_utc"].notna()].merge(entries, on="candidate_id", how="left").merge(
+            snaps, on="candidate_id", how="left")
         for account, part in c.groupby("account_id", sort=True):
             acct = out["accounts"].setdefault(str(account), {"labelled": 0, "no_path": 0, "pending": 0})
             try:
@@ -196,10 +217,12 @@ def label_day(db: Database, bars_for: Callable[[str, str], pd.DataFrame], *, cut
                     acct["pending"] += 1                      # the hold is not over, or its minutes not in: later
                     out["pending"] += 1
                     continue
-                d0, entry = float(r["stop_dist"]), float(r["r2_entry"])
-                ep = demo_episode(bars, side=int(r["side"]), entry=entry, d0=d0, start=start, deadline=deadline,
-                                  costs=costs, ts_ns=ts_ns, vis_ns=vis_ns)
-                if ep is None:
+                d0 = float(r["stop_dist"])
+                entry = entry_mid_open(bars, start, ts_ns)
+                ep = None if entry is None else demo_episode(bars, side=int(r["side"]), entry=entry, d0=d0,
+                                                             start=start, deadline=deadline, costs=costs,
+                                                             ts_ns=ts_ns, vis_ns=vis_ns)
+                if ep is None or entry is None:
                     acct["no_path"] += 1
                     out["no_path"] += 1
                     continue
@@ -209,13 +232,25 @@ def label_day(db: Database, bars_for: Callable[[str, str], pd.DataFrame], *, cut
                 nets = template_nets(ep, a_d0=a_d0, own_target_d0=float(r["target_dist"]) / d0, costs=costs)
                 rows.append((str(r["candidate_id"]), str(account), LABEL_VERSION, *nets, now_ns()))
                 acct["labelled"] += 1
+                r2 = r.get("r2_entry")
+                if r2 is not None and math.isfinite(float(r2)) and d0 > 0:
+                    offsets.setdefault(str(r["arm_id"]), []).append(int(r["side"]) * (float(r2) - entry) / d0)
     if rows:
         with db.write() as conn:
             out["labelled"] = sum(conn.execute(
                 f"INSERT OR IGNORE INTO geo_template_labels (candidate_id, account_id, label_version, "
                 f"{', '.join(_NET_SQL)}, written_ns) VALUES ({', '.join('?' * (4 + len(_NET_SQL)))})", row).rowcount
                 for row in rows)
+    out["r2_entry_offset_r"] = {a: float(np.mean(v)) for a, v in sorted(offsets.items())}   # report, never a label
     return out
+
+
+def stale_labels(db: Database) -> int:
+    """Rows of a label version other than LABEL_VERSION: excluded from every read (`_labels`, `_labelled_ids`), and
+    the label job WARNs `geo:stale_label_version:<n>` while any exist (quant S6 ruling)."""
+    with db.connection() as conn:
+        return int(conn.execute("SELECT COUNT(*) FROM geo_template_labels WHERE label_version != ?",
+                                (LABEL_VERSION,)).fetchone()[0])
 
 
 # ---------------------------------------------------------------------------------------------- the demo frame
@@ -229,7 +264,8 @@ def geo_bases(path: Path | None = None) -> dict[str, str]:
 
 def _labels(db: Database) -> pd.DataFrame:
     with db.connection() as conn:
-        df = pd.read_sql_query(f"SELECT candidate_id, {', '.join(_NET_SQL)} FROM geo_template_labels", conn)
+        df = pd.read_sql_query(f"SELECT candidate_id, {', '.join(_NET_SQL)} FROM geo_template_labels "
+                               "WHERE label_version = ?", conn, params=[LABEL_VERSION])
     return df.rename(columns=dict(zip(_NET_SQL, GL.NET_COLS, strict=True)))
 
 
@@ -353,42 +389,53 @@ def _max_e(d: np.ndarray, threshold: float) -> tuple[bool, float]:
     return bool(got["at"][0, 0] >= 0), float(math.exp(min(float(got["max_log_m"][0]), 700.0)))
 
 
+def session_days(ns: np.ndarray) -> np.ndarray:
+    """The 21:00-UTC session day (`goldbot.data.daily.session_date`) of each epoch-ns time, as datetime64[D]."""
+    if not len(ns):
+        return np.zeros(0, dtype="datetime64[D]")
+    return session_date(pd.to_datetime(np.asarray(ns, dtype=np.int64), utc=True)).to_numpy().astype("datetime64[D]")
+
+
 def kill_rule(db: Database, dec: pd.DataFrame, *, model_sha: str | None, now: pd.Timestamp) -> dict[str, Any]:
     """Card section 8 over every model-branch decision of the procedure, in decision order: the harm e-process
-    against G0 above KILL_E, or the mean delta against G0 below KILL_DELTA once KILL_N are in. A trip latches
-    `geo_suspended` on the served model (or the last decided one). Shadow rows count: a shadow that harms is latched
-    and fails its look."""
+    against G0 above LOOP.kill_e, or kill clause 2 (quant S6 ruling Q1): once LOOP.kill_n are in, the mean delta
+    against G0 below LOOP.kill_delta AND below 0 by LOOP.kill_z day-clustered standard errors (`geo_loop.day_bound`,
+    `bound_trips`). A trip latches `geo_suspended` on the served model (or the last decided one). Shadow rows count: a
+    shadow that harms is latched and fails its look."""
     rows = _model_rows(dec)
     d = rows["d_g0"].to_numpy(dtype=float) if len(rows) else np.zeros(0)
     fired, e = _max_e(d, LOOP.kill_e)
-    mean = float(d.mean()) if len(d) else None
-    delta_trip = len(d) >= LOOP.kill_n and mean is not None and mean < LOOP.kill_delta
+    day = session_days(rows["decision_ns"].to_numpy(dtype=np.int64)) if len(rows) else np.zeros(0)
+    _, mean, se = gl.day_bound(d, day)
+    delta_trip = gl.bound_trips(len(d), mean, se, n_min=LOOP.kill_n)
     sha = model_sha or (str(rows["model_sha"].iloc[-1]) if len(rows) else None)
     tripped: list[str] = []
     if sha is not None and fired:
         gs.suspend(db, sha, rule="e_process", detail=f"harm e-process {e:.2f} > {LOOP.kill_e} over {len(d)}", now=now)
         tripped.append("e_process")
     if sha is not None and delta_trip:
-        gs.suspend(db, sha, rule="delta_500", detail=f"mean delta vs G0 {mean:.4f} < {LOOP.kill_delta} over {len(d)}",
-                   now=now)
-        tripped.append("delta_500")
-    return {"n": len(d), "e": e, "mean_delta_g0": mean, "tripped": tripped}
+        gs.suspend(db, sha, rule="delta_bound", detail=f"mean delta vs G0 {mean:.4f} < {LOOP.kill_delta} and "
+                   f"+ {LOOP.kill_z} x SE_day {se:.4f} < 0 over {len(d)}", now=now)
+        tripped.append("delta_bound")
+    return {"n": len(d), "e": e, "mean_delta_g0": mean, "se_day": se, "tripped": tripped}
 
 
-def harm_read(dec: pd.DataFrame, *, served_sha: str, parent_value: Callable[[pd.DataFrame], np.ndarray] | None
-              ) -> gl.HarmRead:
-    """`geo_loop.rollback_check`'s read on the served model's model-branch decisions: the e-process of its value
-    against its parent's on the same candidates (0 without a parent), and the mean delta against G0 over the last
-    REVERT_MIN_N (None before there are that many)."""
+def harm_read(dec: pd.DataFrame, *, served_sha: str, parent_value: Callable[[pd.DataFrame], np.ndarray] | None,
+              since_ns: int | None = None) -> gl.HarmRead:
+    """`geo_loop.rollback_check`'s read on the served model's own model-branch decisions made after its pointer row
+    (`since_ns`): the e-process of its value against its parent's on the same candidates (0 without a parent), and
+    the cumulative mean delta against G0 with its day-clustered SE (quant S6 ruling Q1; no rolling window)."""
     rows = _model_rows(dec)
     rows = rows[rows["model_sha"] == served_sha] if len(rows) else rows
+    if since_ns is not None and len(rows):
+        rows = rows[rows["decision_ns"].to_numpy(dtype=np.int64) > since_ns]
     n = len(rows)
     e = 0.0
     if n and parent_value is not None:
         _, e = _max_e(rows["v_model"].to_numpy(dtype=float) - parent_value(rows), gl.REVERT_E)
-    tail = rows["d_g0"].to_numpy(dtype=float)[-gl.REVERT_MIN_N:] if n else np.zeros(0)
-    return gl.HarmRead(n=n, e_vs_parent=e, rolling_delta_no_model=float(tail.mean())
-                       if n >= gl.REVERT_MIN_N else None)
+    d = rows["d_g0"].to_numpy(dtype=float) if n else np.zeros(0)
+    _, mean, se = gl.day_bound(d, session_days(rows["decision_ns"].to_numpy(dtype=np.int64)) if n else np.zeros(0))
+    return gl.HarmRead(n=n, e_vs_parent=e, delta_mean=mean, delta_se=se)
 
 
 __all__ = ["LABEL_VERSION", "LOOP", "decisions", "demo_episode", "geo_bases",

@@ -51,6 +51,7 @@ and the jobs. Demo only: this module trains and points; it sends nothing and imp
 from __future__ import annotations
 
 import hashlib
+import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -85,8 +86,7 @@ MIN_REF_DEMO = 500           # quant review 3: a refit's reference bins come fro
 REF_HISTORY_YEAR = 2017      # ... else from the last learn year of history
 HISTORY_PASS = "continue"    # the evaluator's verdict decision that reads the history gate as PASS (registry)
 REVERT_E = LOOP.revert_e     # forward e-process against the parent above this reverts (the kill sim's rung)
-REVERT_MIN_N = 200           # the rolling delta against no-model is read over the last 200 candidates
-REVERT_DELTA = -0.05         # ... and below this reverts
+REVERT_MIN_N = LOOP.revert_min_n   # the day-clustered bound reverts from this many of the champion's own rows
 REVERTS_TO_FREEZE = 2        # two reverts in 7 days -> weekly-only + FAIL
 _NS_DAY = 86_400_000_000_000
 # quant ruling 2026-12-11: the loop constants and the demo reads (labels, prequential, kill rule) are the loop too
@@ -211,12 +211,36 @@ class PrequentialRead(FrozenRecord):
 
 
 class HarmRead(FrozenRecord):
-    """The forward read of the served model (computed by the labelling job from served candidates): n served, the
-    anytime-valid e-process for harm against the parent, and the rolling delta against no-model over the last
-    REVERT_MIN_N candidates (None before there are that many)."""
+    """The forward read of the served model (computed by the labelling job from its own model-branch rows since its
+    pointer row): n, the anytime-valid e-process for harm against the parent, and the cumulative mean delta against
+    no-model with its day-clustered standard error (`day_bound`; None without rows). The rolling 200-row window is
+    gone (quant S6 ruling Q1)."""
     n: int
     e_vs_parent: float
-    rolling_delta_no_model: float | None
+    delta_mean: float | None = None
+    delta_se: float | None = None
+
+
+def day_bound(d: np.ndarray, day: np.ndarray) -> tuple[int, float | None, float | None]:
+    """(n, mean, SE_day) of the per-row deltas `d` with session days `day` (quant S6 ruling Q1): SE_day =
+    sqrt(sum_d (S_d - n_d m)^2) / n, S_d the day's sum and n_d its rows, so a day effect widens it (one row a day is
+    the iid standard error). (0, None, None) without rows."""
+    x = np.asarray(d, dtype=float)
+    n = len(x)
+    if not n:
+        return 0, None, None
+    m = float(x.mean())
+    _, inv = np.unique(np.asarray(day), return_inverse=True)
+    sums = np.bincount(inv, weights=x)
+    counts = np.bincount(inv)
+    return n, m, float(math.sqrt(float(((sums - counts * m) ** 2).sum())) / n)
+
+
+def bound_trips(n: int, mean: float | None, se: float | None, *, n_min: int, c: LoopConstants = LOOP) -> bool:
+    """Kill clause 2 / revert clause 2 (card sections 8 and 10, quant S6 ruling Q1): n >= n_min, mean < kill_delta
+    and mean + kill_z x SE_day < 0, all three."""
+    return (n >= n_min and mean is not None and se is not None and math.isfinite(mean) and math.isfinite(se)
+            and mean < c.kill_delta and mean + c.kill_z * se < 0)
 
 
 class GeoRun(FrozenRecord):
@@ -691,9 +715,9 @@ def shadow_check(db: Database, read: PrequentialRead | None, *, now: pd.Timestam
 
 
 def rollback_check(db: Database, read: HarmRead, *, now: pd.Timestamp, booked_loop_sha: str) -> GeoRun:
-    """Revert to the parent when the forward e-process against it exceeds REVERT_E, or when the rolling delta against
-    no-model over the last REVERT_MIN_N candidates is below REVERT_DELTA. A second revert within 7 days freezes the
-    model to the weekly refit and reports FAIL."""
+    """Revert to the parent when the forward e-process against it exceeds REVERT_E, or when the champion's own rows
+    since its pointer row trip the day-clustered bound (`bound_trips` from REVERT_MIN_N rows; cumulative, the rolling
+    window is gone). A second revert within 7 days freezes the model to the weekly refit and reports FAIL."""
     job: Job = "geo_rollback"
     refused = _loop_refused(job, booked_loop_sha)
     if refused is not None:
@@ -703,11 +727,10 @@ def rollback_check(db: Database, read: HarmRead, *, now: pd.Timestamp, booked_lo
         return GeoRun(job=job, status="WARN", not_started=("no_champion",))
     if ptr.state == "shadow":                   # a shadow has no revert (quant ruling 2026-12-11)
         return GeoRun(job=job, status="ok", not_started=("shadow_pointer",), served_sha=ptr.model_sha)
-    harm = read.e_vs_parent > REVERT_E or (read.n >= REVERT_MIN_N and read.rolling_delta_no_model is not None
-                                           and read.rolling_delta_no_model < REVERT_DELTA)
+    harm = read.e_vs_parent > REVERT_E or bound_trips(read.n, read.delta_mean, read.delta_se, n_min=REVERT_MIN_N)
     if not harm:
         return GeoRun(job=job, status="ok", champion_sha=ptr.model_sha, served_sha=ptr.model_sha)
-    why = f"harm: e={read.e_vs_parent:.2f}, rolling_delta={read.rolling_delta_no_model}, n={read.n}"
+    why = f"harm: e={read.e_vs_parent:.2f}, delta_mean={read.delta_mean}, delta_se={read.delta_se}, n={read.n}"
     to = gs.revert(db, reason=why, now=now)
     warns = ["geo:reverted"] + ([] if to is not None else ["geo:closed_no_parent"])
     frozen = gs.reverts_since(db, now - gs.REVERT_WINDOW) >= REVERTS_TO_FREEZE

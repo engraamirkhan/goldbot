@@ -160,6 +160,8 @@ def geo_label(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
         log.warning("geo_label: label_day failed (%s); the kill rule and the checks still run", exc)
         labels, failed = {"labelled": 0}, [f"label_day:{type(exc).__name__}: {exc}"]
     failed += [f"label_bars:{a}" for a in sorted(labels.get("errors") or {})]
+    if stale := D.stale_labels(db):           # rows of an old label version: excluded from every read, WARN
+        failed.append(f"geo:stale_label_version:{stale}")
     bases = D.geo_bases()
     dec = D.decisions(db, D.labelled_frame(db, now=now, brokers=brokers, bases=bases))
     ptr = gs.serving(db)
@@ -188,7 +190,8 @@ def geo_label(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
             heads = gs.load(db, champ.parent_sha).heads()
             t = GT.V1Trainer.from_model(champ, k_refs=k.k_refs, registry_rows=rows)
             parent_value = lambda r: t.value(heads, r)  # noqa: E731
-        run = gl.rollback_check(db, D.harm_read(dec, served_sha=champ.model_sha, parent_value=parent_value), now=now,
+        harm = D.harm_read(dec, served_sha=champ.model_sha, parent_value=parent_value, since_ns=ptr.written_ns)
+        run = gl.rollback_check(db, harm, now=now,
                                 booked_loop_sha=k.loop_sha)
     except gs.GeoArtifactError as exc:
         out["not_started"] = [*failed, f"rollback:{exc}"]

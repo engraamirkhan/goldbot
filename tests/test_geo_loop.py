@@ -388,7 +388,7 @@ def test_rollback_drops_appended_trees(db):
     root = _root(db)
     run = _finetune(db, _demo(60))
     assert run.published == 1
-    rb = _rollback(db, gl.HarmRead(n=50, e_vs_parent=21.0, rolling_delta_no_model=None), now=NOW + DAY)
+    rb = _rollback(db, gl.HarmRead(n=50, e_vs_parent=21.0, delta_mean=None, delta_se=None), now=NOW + DAY)
     assert rb.status == "WARN" and "geo:reverted" in rb.warnings
     p = gs.serving(db)
     assert p is not None and p.model_sha == root.model_sha
@@ -398,24 +398,25 @@ def test_rollback_drops_appended_trees(db):
     assert np.allclose(child.predict(X, num_iteration=parent.current_iteration()), parent.predict(X))
 
 
-def test_rolling_delta_below_minus_0_05_after_200_reverts_and_before_200_does_not(db):
+def test_the_day_bound_reverts_from_200_rows_and_not_before(db):
     _root(db)
     _finetune(db, _demo(60))
-    assert _rollback(db, gl.HarmRead(n=199, e_vs_parent=1.0, rolling_delta_no_model=-0.2), now=NOW).status == "ok"
-    rb = _rollback(db, gl.HarmRead(n=200, e_vs_parent=1.0, rolling_delta_no_model=-0.051), now=NOW)
+    read = {"e_vs_parent": 1.0, "delta_mean": -0.2, "delta_se": 0.05}
+    assert _rollback(db, gl.HarmRead(n=199, **read), now=NOW).status == "ok"
+    rb = _rollback(db, gl.HarmRead(n=200, **read), now=NOW)
     assert "geo:reverted" in rb.warnings
 
 
 def test_no_harm_keeps_serving(db):
     _root(db)
     run = _finetune(db, _demo(60))
-    rb = _rollback(db, gl.HarmRead(n=500, e_vs_parent=20.0, rolling_delta_no_model=-0.05), now=NOW)
+    rb = _rollback(db, gl.HarmRead(n=500, e_vs_parent=20.0, delta_mean=-0.05, delta_se=0.0), now=NOW)
     assert rb.status == "ok" and rb.served_sha == run.challenger_sha
 
 
 def test_two_reverts_in_7_days_freeze_and_fail(db):
     _root(db)
-    harm = gl.HarmRead(n=50, e_vs_parent=25.0, rolling_delta_no_model=None)
+    harm = gl.HarmRead(n=50, e_vs_parent=25.0, delta_mean=None, delta_se=None)
     _finetune(db, _demo(60, at=NOW - 3 * DAY), now=NOW - 3 * DAY, seed=3)
     first = _rollback(db, harm, now=NOW - 2 * DAY)
     assert first.status == "WARN"
@@ -611,7 +612,7 @@ def test_editing_geo_loop_makes_finetune_refuse(db, tmp_path, monkeypatch):
     t = Trainer()
     run = _finetune(db, _demo(60), t)
     assert run.status == "FAIL" and run.not_started == ("loop_sha:mismatch",) and t.calls == []
-    assert _rollback(db, gl.HarmRead(n=1, e_vs_parent=99.0, rolling_delta_no_model=None), now=NOW).status == "FAIL"
+    assert _rollback(db, gl.HarmRead(n=1, e_vs_parent=99.0, delta_mean=None, delta_se=None), now=NOW).status == "FAIL"
     p = gs.serving(db)
     assert p is not None and p.action == "promote"                       # the refused rollback re-pointed nothing
 
@@ -679,7 +680,7 @@ def test_a_refit_with_no_template_labels_reports_warn_not_an_error(db, tmp_path)
 def test_a_frozen_fine_tune_names_the_freeze_day(db):
     """Code review S6 C5: the pre-registered freeze after two reverts is a wait, dated so the contract can gate it."""
     _root(db)
-    harm = gl.HarmRead(n=50, e_vs_parent=25.0, rolling_delta_no_model=None)
+    harm = gl.HarmRead(n=50, e_vs_parent=25.0, delta_mean=None, delta_se=None)
     _finetune(db, _demo(60, at=NOW - 3 * DAY), now=NOW - 3 * DAY, seed=3)
     _rollback(db, harm, now=NOW - 2 * DAY)
     _finetune(db, _demo(60), seed=4)

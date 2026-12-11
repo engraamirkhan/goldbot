@@ -167,10 +167,10 @@ def test_a_candidate_is_labelled_only_once_its_whole_hold_is_past_and_then_at_th
     assert D.label_day(db, lambda a, b: full, cutoff=dec + pd.Timedelta(days=1, hours=3, minutes=35),
                        brokers=("icm",))["labelled"] == 1
     b = D._with_visible(full)
-    ep = D.demo_episode(b, side=1, entry=2000.0, d0=4.0, start=dec, deadline=dec + pd.Timedelta(days=1),
+    ep = D.demo_episode(b, side=1, entry=None, d0=4.0, start=dec, deadline=dec + pd.Timedelta(days=1),
                         costs=SimCosts.w2())
     assert ep is not None
-    want = D.template_nets(ep, a_d0=0.002 * 2000.0 / 4.0, own_target_d0=6.0 / 4.0, costs=SimCosts.w2())
+    want = D.template_nets(ep, a_d0=0.002 * _entry_mid_open(full, dec) / 4.0, own_target_d0=6.0 / 4.0, costs=SimCosts.w2())
     lab = _labels(db).loc["c"]
     assert [lab[f"net_g{i}"] for i in range(8)] == pytest.approx(want)
 
@@ -255,7 +255,7 @@ def test_a_shadow_pointer_decision_is_valued_at_the_models_own_template_though_i
 def _label(db: Database, cid: str, net: float = 0.1) -> None:
     with db.write() as conn:
         conn.execute("INSERT INTO geo_template_labels (candidate_id, account_id, label_version, net_g0, net_g1, "
-                     "written_ns) VALUES (?, 'icm-probe', 't', ?, ?, 1)", (cid, net, net + 0.1))
+                     "written_ns) VALUES (?, 'icm-probe', ?, ?, ?, 1)", (cid, D.LABEL_VERSION, net, net + 0.1))
 
 
 def test_the_loader_admits_only_rows_decided_from_nominal_from_under_a_current_read_rule(tmp_path: Path) -> None:
@@ -319,18 +319,97 @@ def test_the_kill_rule_latches_a_suspension_on_harm_and_never_on_a_gain(tmp_path
     assert D.kill_rule(db, _dec(600, 0.05), model_sha="m" * 64, now=CUTOFF)["tripped"] == []
     assert gs.suspension_state(db) == "clear"
     got = D.kill_rule(db, _dec(600, -0.2), model_sha="m" * 64, now=CUTOFF)
-    assert set(got["tripped"]) == {"e_process", "delta_500"} and got["e"] > D.LOOP.kill_e
+    assert set(got["tripped"]) == {"e_process", "delta_bound"} and got["e"] > D.LOOP.kill_e
     assert gs.suspension_state(db) == "suspended"
 
 
-def test_the_500_candidate_rule_waits_for_500(tmp_path: Path) -> None:
+def test_the_day_bound_rule_waits_for_500(tmp_path: Path) -> None:
     db = _db(tmp_path)
     small = _dec(499, -0.06).assign(d_g0=np.tile([1.0, -1.12], 250)[:499])
-    assert "delta_500" not in D.kill_rule(db, small, model_sha="m" * 64, now=CUTOFF)["tripped"]
+    assert "delta_bound" not in D.kill_rule(db, small, model_sha="m" * 64, now=CUTOFF)["tripped"]
 
 
 def test_the_harm_read_compares_the_served_model_with_its_parent_on_its_own_candidates() -> None:
     dec = pd.concat([_dec(250, 0.0), _dec(10, -5.0, sha="other")], ignore_index=True)
     r = D.harm_read(dec, served_sha="m" * 64, parent_value=lambda rows: np.full(len(rows), 0.5))
-    assert r.n == 250 and r.e_vs_parent > 20 and r.rolling_delta_no_model == pytest.approx(0.0)
-    assert D.harm_read(dec.iloc[:100], served_sha="m" * 64, parent_value=None).rolling_delta_no_model is None
+    assert r.n == 250 and r.e_vs_parent > 20 and r.delta_mean == pytest.approx(0.0)
+    assert D.harm_read(dec.iloc[:0], served_sha="m" * 64, parent_value=None).delta_mean is None
+
+
+# ---------------------------------------------------------------------------------------------- the entry rule (C1b)
+def _entry_mid_open(bars: pd.DataFrame, minute: pd.Timestamp) -> float:
+    b = D._with_visible(bars)
+    return float(X._mid(b[pd.to_datetime(b["ts_utc"], utc=True) == minute], "open")[0])
+
+
+def test_the_demo_label_enters_at_the_decision_minutes_mid_open_not_the_r2_entry(tmp_path: Path):
+    """Quant S6 ruling (demo label entry rule, geo-demo-w2-2): the r2 entry (mid + half spread here) is not the label's
+    entry; the label replays from the mid open of the entry minute, as the history labels do. The old v1 value differed
+    from it by the half spread in R on G0 (a time exit)."""
+    db = _db(tmp_path)
+    bars = _bars(DAY0 - pd.Timedelta(minutes=5), 200)
+    mid = _entry_mid_open(bars, DAY0)
+    half = 0.15
+    _cand(db, "c", DAY0, entry=mid + half)
+    assert D.label_day(db, lambda a, b: bars, cutoff=CUTOFF, brokers=("icm",))["labelled"] == 1
+    b = D._with_visible(bars)
+    kw: dict[str, Any] = {"side": 1, "d0": 4.0, "start": DAY0, "deadline": DAY0 + pd.Timedelta(hours=1),
+                          "costs": SimCosts.w2()}
+    ep_mid, ep_r2 = D.demo_episode(b, entry=None, **kw), D.demo_episode(b, entry=mid + half, **kw)
+    assert ep_mid is not None and ep_r2 is not None
+    want = D.template_nets(ep_mid, a_d0=0.002 * mid / 4.0, own_target_d0=6.0 / 4.0, costs=SimCosts.w2())
+    old = D.template_nets(ep_r2, a_d0=0.002 * (mid + half) / 4.0, own_target_d0=6.0 / 4.0, costs=SimCosts.w2())
+    lab = _labels(db).loc["c"]
+    assert [lab[f"net_g{i}"] for i in range(8)] == pytest.approx(want)
+    assert lab["label_version"] == "geo-demo-w2-2"
+    assert want[0] is not None and old[0] is not None
+    assert want[0] - old[0] == pytest.approx(half / 4.0, abs=1e-4)          # cost scale moves with the entry
+
+
+def test_a_quarter_hour_close_with_a_send_delay_enters_at_the_decision_minutes_mid_open(tmp_path, monkeypatch):
+    """A 15m close at 08:15:00 sent 3-7 s later: start = floor_min(decision + delay) = 08:15, entry its mid open."""
+    db = _db(tmp_path)
+    monkeypatch.setattr(D.arm_spec, "send_delay_s", lambda *a, **k: 5.0)
+    dec = DAY0 + pd.Timedelta(minutes=15)
+    bars = _bars(DAY0 - pd.Timedelta(minutes=5), 200)
+    _cand(db, "c", dec, entry=9999.0)
+    assert D.label_day(db, lambda a, b: bars, cutoff=CUTOFF, brokers=("icm",))["labelled"] == 1
+    b = D._with_visible(bars)
+    ep = D.demo_episode(b, side=1, entry=_entry_mid_open(bars, dec), d0=4.0, start=dec,
+                        deadline=dec + pd.Timedelta(seconds=5) + pd.Timedelta(hours=1), costs=SimCosts.w2())
+    assert ep is not None
+    mid = _entry_mid_open(bars, dec)
+    want = D.template_nets(ep, a_d0=0.002 * mid / 4.0, own_target_d0=6.0 / 4.0, costs=SimCosts.w2())
+    assert _labels(db).loc["c", "net_g0"] == pytest.approx(want[0])
+
+
+def test_no_bar_in_the_entry_minute_is_no_path_never_a_later_bar(tmp_path: Path):
+    db = _db(tmp_path)
+    bars = _bars(DAY0 - pd.Timedelta(minutes=5), 200)
+    bars = bars[pd.to_datetime(bars["ts_utc"], utc=True) != DAY0]
+    _cand(db, "c", DAY0)
+    got = D.label_day(db, lambda a, b: bars, cutoff=CUTOFF, brokers=("icm",))
+    assert got["labelled"] == 0 and got["no_path"] == 1
+    assert D.demo_episode(D._with_visible(bars), side=1, entry=None, d0=4.0, start=DAY0,
+                          deadline=DAY0 + pd.Timedelta(hours=1), costs=SimCosts.w2()) is None
+
+
+def _old_version_row(db: Database, cid: str) -> None:
+    with db.write() as conn:
+        conn.execute("INSERT INTO geo_template_labels (candidate_id, account_id, label_version, net_g0, net_g1, "
+                     "written_ns) VALUES (?, 'icm-probe', 'geo-demo-w2-1', 0.5, 0.6, 1)", (cid,))
+
+
+def test_the_label_read_ignores_a_row_of_another_version(tmp_path: Path):
+    db = _db(tmp_path)
+    _old_version_row(db, "old")
+    assert D._labels(db).empty and "old" not in D._labelled_ids(db) and D.stale_labels(db) == 1
+
+
+def test_a_stale_label_version_row_makes_the_label_job_warn_with_the_count(tmp_path, monkeypatch):
+    from goldbot.ops import geo_jobs
+    from tests.test_geo_jobs import SLOT, _ctx
+    ctx = _ctx(tmp_path)
+    _old_version_row(Database.open(tmp_path, "aux"), "old")
+    out = geo_jobs.geo_label(ctx, SLOT)
+    assert "geo:stale_label_version:1" in out["not_started"]
