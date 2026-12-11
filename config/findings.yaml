@@ -161,11 +161,44 @@ findings:
     source: cfo hosting books 2026-12-05 s.4 / 2026-12-07 s.7 (a monthly cost increase with no recorded decision; the CTO confirms 1/8 is enough under A2, measured against the order-lane steal rule)
     check: {fn: manual, params: {done_on: 2026-12-08, evidence: "ADR 0121 (cto with sre, hosting books s.8): recorded, split by measurement. sar 2026-12-07/08 and /proc/stat since the 11-14 boot, % of the OCPU: vantage busy 3.9-8.5 % hourly (6.6 % since boot), steal 1.4-2.7 %, so it returns to BASELINE_1_8 at the PAYG move (weekend, market closed, deploy rules, post-change steal and PSI check, revert if over 20 %); probe busy 7.9-17.4 % hourly, 10 of 46 hours over the 12.5 % 1/8 guarantee, steal 1.8-3.8 %, so it stays BASELINE_1_2 (burst-dependent at 1/8, the 2026-11-12..14 steal failure mode). No shape changed while on promotion/grace"}}
 
+  - id: NEWS-WINDOW-DEMO-ENTRIES
+    title: Demo arms do not enter inside the tier-1 news window (ADR 0072 assumed the arms' own rules skip it)
+    owner: research-director
+    severity: high
+    due: 2026-12-15
+    source: scorecard 2026-12-11 gap 1 (33 entries in the window across 9 arms since 2026-11-24; two FOMC fills decided Z9D's PERF-BLEEDING-ARMS verdict); macro-researcher input
+    check: {fn: manual, params: {}}
+
+  - id: GD1-ONE-SIGNAL-TWO-ACCOUNTS
+    title: GD-1 counts one signal once against its pre-registered 40-fill read and kill rule (one signal fills on two accounts)
+    owner: quant-reviewer
+    severity: high
+    due: 2026-12-14
+    source: research-director 2026-12-11 (GD-1 the largest loss still sending, one signal doubled on icm-probe and icm-demo); quant 2026-12-10 question; no change without a prereg amendment
+    check: {fn: manual, params: {}}
+
+  - id: DEPLOY-SLOT-MISSED
+    title: A planned deploy slot that does not run is alerted (Telegram + issue 34) instead of passing silently
+    owner: sre
+    severity: medium
+    due: 2026-12-18
+    source: scorecard 2026-12-11 gap 2 (the 2026-12-10 21:00 UTC box deploy never ran; nothing alerted)
+    check: {fn: manual, params: {}}
+
+  - id: G5-VANTAGE-STOP
+    title: The vantage bridge VM stopped (not deleted) by ADR, after a backup, if the account is upgraded (G5)
+    owner: cto
+    severity: medium
+    due: 2026-12-19
+    source: cfo + cto G5 decision 2026-12-11 (no sendable gold arm on vantage-demo; 0 served models; rl-v1 closed 12-05); ADR superseding ADR 0116 decision 1 by 12-15, stop in the first closed-market window
+    check: {fn: manual, params: {}}
+
   - id: P9-GRACE-FALLBACK
     title: Bridge-host reclaim fallback ready (bridge data backed up, broker-side stop+target on every open demo position, no-new-entries cut-off armed)
     owner: sre
     severity: high
     due: 2026-12-13
+    # cycle 2026-12-11 (cfo read, ~/tmp evidence): 0 of 4 done; P3 protection_check fixed (positions-only client, carrier 2026-12-11); remaining for sre: box backups after 21:00 UTC (scripts/mt5_box_backup.sh), restore check, P3 re-run exit 0, no-new-entries cut-off before the 12-14 reopen only if the tier read 12-14 11:30 UTC still shows no upgrade
     source: cfo 2026-12-07 hosting books s.7 (P9-PROMO-GRACE statement); exits stay automatic and are never gated; RiskGate and limits unchanged
     check: {fn: manual, params: {}}
 
@@ -174,6 +207,7 @@ findings:
     owner: program-director
     severity: high
     due: 2026-12-12
+    # cycle 2026-12-11 tier read: still FREE_TIER promo, no payment method, 0 invoices; reclaim of the 3 paid bridge VMs about 2026-12-15 07:00 UTC; Pay As You Go upgrade is owner-only (console login + card). cfo: upgrade with the vantage VM stopped (G5)
     source: cfo 2026-12-05 hosting books s.5 (promotion expired about 2026-11-15; paid VMs reclaimed after 30 days unless the account is upgraded; owner-only paid-plan decision, queued by the program-director)
     check: {fn: manual, params: {}}
 
@@ -475,7 +509,8 @@ findings:
     title: ATR15 computed from the bars_15m store's bid/ask columns (limits job vol_high and the ADR 0039 volatility regime were always unknown)
     owner: implementer
     severity: high
-    due: 2026-12-12
+    due: 2026-12-18
+    # cycle 2026-12-11: code fixed (PR 613, ATR on the mid of bid/ask); on the brain atr15_stats still reads None because the bars_15m store ends 2026-12-01 (> ATR_MAX_LAG_DAYS 9) - waits on RESEARCH-BARS-STALE / DUKASCOPY-S3-SOURCE; no trading effect today (limits controller inactive, every account probe_only). Closes on a non-None brain read
     source: ADR 0031 replay Run 1 2026-12-05 (limits_job._atr15 needs high/low/close; the store has bid_*/ask_*), branch fix/atr15-store-columns
     check: {fn: manual, params: {}}
 
@@ -674,7 +709,8 @@ findings:
     title: A live host never rolls back to a release without the ADR 0106 real-money limits (a rollback floor for live engines)
     owner: sre
     severity: high
-    due: 2026-12-11
+    due: 2027-01-15
+    # cycle 2026-12-11 (program-director): a prerequisite of any unlock_live; the live pilot is deferred (owner 2026-10-30) and G3 reads 2027-01-15, so due moves to that read; unlock_live stays refused while this row is open
     source: trading-safety review of PR 491 (M3); the auto-rollback watcher can restore an older release that ignores the
       risk file's rm_daily_stop and has no real-money limits; needed before any live account is enabled
     check: {fn: manual, params: {}}
@@ -683,7 +719,8 @@ findings:
     title: Health FAILs (real_money_mismatch) and Telegram alerts when an engine started wound down without the real-money limits
     owner: sre
     severity: high
-    due: 2026-12-11
+    due: 2027-01-15
+    # cycle 2026-12-11 (program-director): a prerequisite of any unlock_live; the live pilot is deferred (owner 2026-10-30) and G3 reads 2027-01-15, so due moves to that read; unlock_live stays refused while this row is open
     source: trading-safety sign-off of PR 491 (64bf4372); due before any unlock_live on icm-live or vantage-live, whichever
       comes first; check in goldbot/ops/checks/engine.py reading the reason the engine writes to its state file
     check: {fn: manual, params: {}}
@@ -730,7 +767,8 @@ findings:
     title: Promotion and the paper gate read ADR 0106 (paired vs live 30-60 days, as-if real-money sizing, Sharpe above 1, beats buy-and-hold, costs under a third)
     owner: implementer
     severity: high
-    due: 2026-12-11
+    due: 2027-01-15
+    # cycle 2026-12-11 (program-director): a prerequisite of any unlock_live; the live pilot is deferred (owner 2026-10-30) and G3 reads 2027-01-15, so due moves to that read; unlock_live stays refused while this row is open
     source: ADR 0106 gap map 2026-11-26 lane 2 (OC2, OC5, GP1-GP3, GO2, GO3); follow-ups - jobs._decide_challengers builds
       the paired and as-if reads (today every challenger waits), lane 1 ADV into `run.py gates`
     check: {fn: manual, params: {}}
