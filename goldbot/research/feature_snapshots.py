@@ -467,16 +467,28 @@ def coverage(db: Database, *, since: pd.Timestamp, instruments: Mapping[str, str
     """GOLD candidates decided since `since`, how many have a snapshot row, how many carry features and how many of
     those are strictly point in time (`pit` written): the review's "snapshot coverage ratio", reported nightly
     (memory verify-learning-outputs: show counts, never schedules)."""
+    from goldbot.research.self_retrain import NOMINAL_FROM
     cut = int(pd.Timestamp(since).tz_convert("UTC").value)
     with db.connection() as conn:
         df = pd.read_sql_query(
-            "SELECT o.arm_id, s.status, s.pit FROM exploration_obs o LEFT JOIN exploration_feature_snapshots s "
-            "ON s.candidate_id = o.candidate_id WHERE o.decision_ns >= ?", conn, params=(cut,))
+            "SELECT o.arm_id, o.decision_ns, s.status, s.pit, r.candidate_id IS NOT NULL AS labelled "
+            "FROM exploration_obs o LEFT JOIN exploration_feature_snapshots s ON s.candidate_id = o.candidate_id "
+            "LEFT JOIN exploration_replay r ON r.candidate_id = o.candidate_id AND r.replay_version = 'r2' "
+            "WHERE o.decision_ns >= ?", conn, params=(cut,))
     df = _gold(df, instruments) if not df.empty else df
     n = len(df)
     ok = int((df["status"] == "ok").sum()) if n else 0
+    # quant on learning lane 1 (2026-12-11): every coverage read states both ratios. Admissible: decided on or after
+    # self_retrain.NOMINAL_FROM (no earlier decision can get a point-in-time snapshot)
+    adm = (df["decision_ns"].astype("int64") >= int(NOMINAL_FROM.value)).to_numpy() if n else np.zeros(0, dtype=bool)
+    lab = df["labelled"].astype(bool).to_numpy() if n else np.zeros(0, dtype=bool)
+    n_adm, ok_adm = int(adm.sum()), int(((df["status"] == "ok").to_numpy() & adm).sum()) if n else 0
     return {"candidates": n, "snapshots": int(df["status"].notna().sum()) if n else 0, "with_features": ok,
-            "written_pit": int((df["pit"] == "written").sum()) if n else 0, "ratio": ok / n if n else None}
+            "written_pit": int((df["pit"] == "written").sum()) if n else 0, "ratio": ok / n if n else None,
+            "admissible": n_adm, "labels": int(lab.sum()),
+            "features_of_admissible": ok_adm / n_adm if n_adm else None,
+            "admissible_of_labels": int((adm & lab).sum()) / int(lab.sum()) if lab.any() else None,
+            "admissible_of_candidates": n_adm / n if n else None}
 
 
 # ---------------------------------------------------------------------------------------------- sanity
