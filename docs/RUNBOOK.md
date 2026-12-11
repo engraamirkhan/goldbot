@@ -2531,6 +2531,10 @@ zero.
 
 ### rl-v1 daily chain (health `rl_chain`, told on Telegram)
 
+Unscheduled since 2026-12-11: rl-v1 closed by dependency 2026-12-05 (docs/research/prereg-2026-11-30-rl-v1.md), so
+rl_shadow, rl_targets and rl_update are out of JOBS (code kept) and `rl_chain` is absent. If one is scheduled again,
+`feedback_loop` FAILs (`learning_jobs`). The rest of this section applies only if a new card reopens the chain.
+
 The chain is rl_shadow 21:05 -> rl_targets 21:10 -> rl_update 21:15 UTC. Each step waits for the previous step's
 mark in aux `rl_job_marks`. A job can finish ok and still leave its step undone. `rl_chain` judges the latest 21:00
 cutoff at least an hour old: from 22:00 UTC, that day's.
@@ -3668,6 +3672,13 @@ alerted: the state it reads is unreadable, which is never a pass. Per writer:
   means the token lost `Contents: Read-only` too: sre re-issues it and stores it on the brain with
   `python -m goldbot.ops.accounts set github-token`.
 - `jobs`: a job's last run errored; the same text is in `job:<name>`.
+- `learning_jobs`: a learning job produced nothing (goldbot/ops/learning_contract.py). WARN names the job, what was
+  zero (`rows 0`, `weights 0`, `published 0`, `not_started <broker>:<reason>`) and since when; FAIL on the third run in
+  a row, on an empty result (`{}`), or when a job of a closed spec (rl-v1) is scheduled. Read the job's
+  `last_result.output_contract` in `state/scheduler.json`. A zero output is not fixed by loosening a gate: name the
+  first missing link (no labels, no features, gate refused everything) and route it to the ml-researcher (findings row
+  LEARNING-JOBS-PRODUCE). A closed spec scheduled again: remove it from `goldbot.ops.jobs.JOBS` (its spec reopens only
+  with a new card).
 
 ### Findings register (`findings`, issue #34; R175)
 

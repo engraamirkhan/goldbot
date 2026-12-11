@@ -2565,7 +2565,8 @@ def monthly_walkforward(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
 
 
 def rl_update(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
-    """Daily at 21:15 UTC (rl-v1 card section 3; research/rl_update.py): shadow decisions, then one posterior per
+    """Not scheduled since 2026-12-11 (rl-v1 closed 2026-12-05, learning_contract.CLOSED_SPECS); was:
+    daily at 21:15 UTC (rl-v1 card section 3; research/rl_update.py): shadow decisions, then one posterior per
     enabled demo probe_only account and variant on the replay targets resolved by 21:00 UTC, each through the
     pre-serve check. Nothing without an aux.db; nothing is published while dp-v1 v0 is not served (reported in
     `not_started`). Learning versions only: 0 K, never evidence; nothing here sends an order."""
@@ -2582,7 +2583,8 @@ def rl_update(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
 
 
 def rl_shadow(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
-    """Daily at 21:05 UTC, the rl-v1 chain's first step (research/rl_update.shadow_step): one row per (event, variant)
+    """Not scheduled since 2026-12-11 (rl-v1 closed 2026-12-05, learning_contract.CLOSED_SPECS); was:
+    daily at 21:05 UTC, the rl-v1 chain's first step (research/rl_update.shadow_step): one row per (event, variant)
     for the events up to the 21:00 cutoff, then the cutoff's shadow mark. Research only: nothing here sends an order."""
     from goldbot.db.connection import db_path
     from goldbot.research import rl_update as R
@@ -2593,7 +2595,8 @@ def rl_shadow(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
 
 
 def rl_targets(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
-    """Daily at 21:10 UTC, the rl-v1 chain's second step (goldbot/ops/rl_targets.py): the replay targets of the days
+    """Not scheduled since 2026-12-11 (rl-v1 closed 2026-12-05, learning_contract.CLOSED_SPECS); was:
+    daily at 21:10 UTC, the rl-v1 chain's second step (goldbot/ops/rl_targets.py): the replay targets of the days
     settled by the 21:00 UTC cutoff, after rl_shadow's mark. Research only: writes policy_replay_targets, never an
     order or a posterior."""
     from goldbot.db.connection import db_path
@@ -2651,9 +2654,9 @@ JOBS: dict[str, Callable[[JobContext, pd.Timestamp], dict[str, Any]]] = {
     "sr_v4_cost_inputs": sr_v4_cost_inputs,       # sr-v4 Phase B: slip rows + DTB3 before the roll (winter slot)
     "sr_v4_cost_inputs_summer": sr_v4_cost_inputs,  # ... the same job in the US-summer hour (one slot skips)
     "sr_v4_harm": sr_v4_harm,                     # prereg rev 9 (9): sr-v4 H-v0 harm watch, suspends the gate on harm
-    "rl_update": rl_update,                       # rl-v1 H-112: daily posteriors + shadow decisions (research/rl_update.py)
-    "rl_shadow": rl_shadow,                       # rl-v1 chain 1: shadow rows + mark (research/rl_update.shadow_step)
-    "rl_targets": rl_targets,                     # rl-v1 chain 2: replay targets after the mark (ops/rl_targets.py)
+    # rl_shadow, rl_targets and rl_update are not scheduled: rl-v1 closed by dependency 2026-12-05
+    # (docs/research/prereg-2026-11-30-rl-v1.md); their code stays, and learning_contract.CLOSED_SPECS fails health
+    # and the unit suite if any of them is added back (plan 2026-12-11 lane 2)
 }
 
 

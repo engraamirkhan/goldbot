@@ -1,0 +1,231 @@
+"""The output contract of every learning job (plan 2026-12-11 "learning-stage replacement" lane 2; ml-proposal
+section 5). Design rule: "a result that publishes 0 / writes 0 rows / changes 0 weights, or has any not_started, is
+WARN; 3 consecutive WARNs or an empty result is FAIL; a job still scheduled after its spec is closed is FAIL".
+
+Why (brain 2026-12-10): rl_update returned {"published": 0, "rows": 0, "not_started": ["icm:dp_v1_unserved", ...]},
+rl_targets left every variant not_activated, rl_shadow wrote 0 rows, and self_retrain served 0 models for weeks, and
+the scheduler recorded each run last_ok true. A learning job is judged by what it produced, never by its completion
+(S5, memory learning-never-silently-off).
+
+  LEARNING_JOBS   the scheduler jobs under the contract, each with its spec and how its result is measured (`Output`:
+                  rows in, weights, published, not_started; None where the job has no such output). A new learning job
+                  (the geo-v1 fine-tune) returns the standard keys `rows_in`, `weights_changed`, `published` and
+                  `not_started` and is registered here with `standard_output`.
+  CLOSED_SPECS    specs closed by a recorded decision. A job of a closed spec in the scheduler is FAIL (`review`) and in
+                  goldbot.ops.jobs.JOBS fails the unit suite (`closed_but_scheduled`), so re-scheduling one never ships
+                  silently. Its code stays; reopening needs a new card and its own spec id.
+  annotate        the scheduler stores each run's `Mark` in the run's result under CONTRACT_KEY: the status, what was
+                  zero, the WARN streak and since when (the first run of the streak). The streak lives in the result
+                  because the scheduler keeps one state row per job.
+  review          what health (`feedback_loop`, its `learning_jobs` line, and the daily loop_check issue) and the
+                  findings register (`learning_jobs_produce`) read from the scheduler's status: one `Finding` per
+                  learning job that ran, and one FAIL per scheduled job of a closed spec.
+
+Read-only apart from the result annotation: no order path, no setting, no model status.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Collection, Mapping
+from datetime import date
+from typing import Any, Literal
+
+import pandas as pd
+
+from goldbot.base import FrozenRecord, UtcTimestamp, load_record
+
+CONTRACT_KEY = "output_contract"
+FAIL_AFTER_WARNS = 3                  # "3 consecutive WARNs ... is FAIL"
+Status = Literal["ok", "warn", "fail"]
+
+
+class Output(FrozenRecord):
+    """What one run of a learning job produced; None: the job has no such output (never judged as zero)."""
+    rows: int | None = None
+    weights: int | None = None
+    published: int | None = None
+    not_started: tuple[str, ...] = ()
+
+    def zero(self) -> list[str]:
+        """What was zero, in a fixed order: the words health and the findings register print."""
+        out = [f"{name} 0" for name, v in (("rows", self.rows), ("weights", self.weights),
+                                           ("published", self.published)) if v == 0]
+        return out + [f"not_started {x}" for x in self.not_started]
+
+
+class Mark(FrozenRecord):
+    """The contract's verdict on one run, stored in its result (CONTRACT_KEY)."""
+    status: Status
+    zero: list[str]
+    streak: int                       # runs in a row with something zero, this one included (0 when ok)
+    since: UtcTimestamp | None        # when the first of them finished
+
+
+class ClosedSpec(FrozenRecord):
+    spec: str
+    closed: date
+    decision: str                     # the document that closed it (path first)
+
+
+Measure = Callable[[Mapping[str, Any]], Output]
+
+
+class LearningJob(FrozenRecord):
+    spec: str
+    measure: Measure
+
+
+def _int(v: Any) -> int:
+    return int(v) if isinstance(v, int | float) and not isinstance(v, bool) else 0
+
+
+def _list(v: Any) -> tuple[str, ...]:
+    return tuple(str(x) for x in v) if isinstance(v, list | tuple) else ()
+
+
+def _map(r: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    v = r.get(key)
+    return v if isinstance(v, Mapping) else {}
+
+
+def standard_output(r: Mapping[str, Any]) -> Output:
+    """The standard keys every new learning job returns (ml-proposal section 5.1)."""
+    return Output(rows=_int(r.get("rows_in")), weights=_int(r.get("weights_changed")),
+                  published=_int(r.get("published")), not_started=_list(r.get("not_started")))
+
+
+def _rl_update(r: Mapping[str, Any]) -> Output:
+    return Output(rows=_int(r.get("rows")), published=_int(r.get("published")), not_started=_list(r.get("not_started")))
+
+
+def _rl_shadow(r: Mapping[str, Any]) -> Output:
+    return Output(rows=_int(r.get("shadow")))
+
+
+def _rl_targets(r: Mapping[str, Any]) -> Output:
+    return Output(rows=sum(_int(v) for v in _map(r, "written").values()),
+                  not_started=_list(r.get("pending")) + _list(r.get("not_activated")))
+
+
+def _self_retrain(r: Mapping[str, Any]) -> Output:
+    """Per broker (research/self_retrain.apply): labels in, weights fitted, active (served) models; a broker skipped
+    for no labels is not_started. A broker whose read failed carries `error` (feedback_loop's jobs line) and counts
+    nothing here."""
+    brokers = _map(r, "brokers")
+    rows = [o for o in brokers.values() if isinstance(o, Mapping) and not o.get("error")]
+    skipped = tuple(f"{b}:{o['skipped']}" for b, o in sorted(brokers.items())
+                    if isinstance(o, Mapping) and o.get("skipped"))
+    if r.get("enabled") is False:
+        skipped += ("self_retrain:switched off",)
+    return Output(rows=sum(_int(o.get("labels")) for o in rows), weights=sum(_int(o.get("weights")) for o in rows),
+                  published=sum(_int(o.get("active")) for o in rows), not_started=skipped)
+
+
+def _nightly_learner(r: Mapping[str, Any]) -> Output:
+    """nightly_costs' exploration learner (the bandit/broker weights): labels written and brokers with weights."""
+    e = _map(r, "exploration")
+    return Output(rows=sum(_int(v) for v in _map(e, "labelled").values()),
+                  weights=sum(1 for o in _map(e, "brokers").values() if isinstance(o, Mapping) and o.get("weights")))
+
+
+def _recalibrate(r: Mapping[str, Any]) -> Output:
+    done = [o for o in r.values() if isinstance(o, Mapping) and o.get("action") == "recalibrated"]
+    return Output(published=len(done))
+
+
+LEARNING_JOBS: dict[str, LearningJob] = {
+    "nightly_costs": LearningJob(spec="exploration-learner", measure=_nightly_learner),
+    "recalibrate": LearningJob(spec="recalibration-p9", measure=_recalibrate),
+    "self_retrain": LearningJob(spec="sr-v2", measure=_self_retrain),
+    "rl_shadow": LearningJob(spec="rl-v1", measure=_rl_shadow),
+    "rl_targets": LearningJob(spec="rl-v1", measure=_rl_targets),
+    "rl_update": LearningJob(spec="rl-v1", measure=_rl_update),
+}
+
+CLOSED_SPECS: dict[str, ClosedSpec] = {
+    "rl-v1": ClosedSpec(spec="rl-v1", closed=date(2026, 12, 5),
+                        decision="docs/research/prereg-2026-11-30-rl-v1.md (closed by dependency, K 0; H-112)"),
+}
+
+
+def _previous(previous: Mapping[str, Any] | None) -> Mark | None:
+    raw = previous.get(CONTRACT_KEY) if isinstance(previous, Mapping) else None
+    try:
+        return load_record(Mark, dict(raw), source=CONTRACT_KEY) if isinstance(raw, Mapping) else None
+    except ValueError:
+        return None
+
+
+def judge(job: str, result: Mapping[str, Any] | None, previous: Mapping[str, Any] | None,
+          now: pd.Timestamp) -> Mark | None:
+    """The contract's verdict on `job`'s run that returned `result` and finished at `now`, after the run whose result
+    was `previous` (its Mark carries the streak). None for a job outside the contract."""
+    spec = LEARNING_JOBS.get(job)
+    if spec is None:
+        return None
+    body = {k: v for k, v in (result or {}).items() if k != CONTRACT_KEY}
+    zero = ["empty result"] if not body else spec.measure(body).zero()
+    if not zero:
+        return Mark(status="ok", zero=[], streak=0, since=None)
+    before = _previous(previous)
+    going = before is not None and before.status != "ok" and before.since is not None
+    streak = before.streak + 1 if going and before is not None else 1
+    since = before.since if going and before is not None else now
+    status: Status = "fail" if not body or streak >= FAIL_AFTER_WARNS else "warn"
+    return Mark(status=status, zero=zero, streak=streak, since=since)
+
+
+def annotate(job: str, result: dict[str, Any] | None, previous: Mapping[str, Any] | None,
+             now: pd.Timestamp) -> dict[str, Any] | None:
+    """`result` with the run's Mark under CONTRACT_KEY (the scheduler's run record); unchanged outside the contract."""
+    mark = judge(job, result, previous, now)
+    if mark is None:
+        return result
+    return {**(result or {}), CONTRACT_KEY: mark.model_dump(mode="json")}
+
+
+def closed_but_scheduled(jobs: Collection[str]) -> list[str]:
+    """The scheduled jobs (names) whose spec is closed."""
+    return sorted(j for j in jobs if j in LEARNING_JOBS and LEARNING_JOBS[j].spec in CLOSED_SPECS)
+
+
+class Finding(FrozenRecord):
+    job: str
+    status: Status
+    reason: str
+
+
+def _reason(job: str, mark: Mark) -> str:
+    if mark.status == "ok":
+        return f"{job}: produced"
+    since = f" since {mark.since:%Y-%m-%d %H:%M} UTC" if mark.since is not None else ""
+    runs = f" ({mark.streak} runs in a row)" if mark.streak > 1 else ""
+    return f"{job}: {', '.join(mark.zero)}{since}{runs}"
+
+
+def review(jobs: Mapping[str, Any]) -> list[Finding]:
+    """Every learning job in the scheduler's status (`jobs`: name -> state) that has a result, by the Mark its run
+    stored (a result from before the contract is judged as a first run, `since` its finish), plus a FAIL for each job
+    of a closed spec. Sorted by job name."""
+    out: list[Finding] = []
+    for name in sorted(jobs):
+        state = jobs[name]
+        if name not in LEARNING_JOBS or not isinstance(state, Mapping):
+            continue
+        spec = LEARNING_JOBS[name].spec
+        if spec in CLOSED_SPECS:
+            c = CLOSED_SPECS[spec]
+            out.append(Finding(job=name, status="fail", reason=(
+                f"{name}: still scheduled though its spec {spec} closed {c.closed:%Y-%m-%d} ({c.decision}); remove it "
+                "from goldbot.ops.jobs.JOBS")))
+            continue
+        result = state.get("last_result")
+        if result is None and not state.get("last_finished"):
+            continue                                  # never ran: job:<name> judges that
+        mark = _previous(result) if isinstance(result, Mapping) else None
+        if mark is None:
+            at = state.get("last_finished")
+            mark = judge(name, result if isinstance(result, Mapping) else None, None,
+                         pd.Timestamp(at) if at else pd.Timestamp.now(tz="UTC"))
+        if mark is not None:
+            out.append(Finding(job=name, status=mark.status, reason=_reason(name, mark)))
+    return out

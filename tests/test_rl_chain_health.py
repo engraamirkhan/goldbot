@@ -198,6 +198,16 @@ def test_absent_before_the_chain_ever_ran(tmp_path, monkeypatch):
     assert _check(tmp_path, monkeypatch) is None
 
 
+def test_absent_once_the_chain_is_unscheduled_although_earlier_marks_and_a_stale_posterior_remain(tmp_path, monkeypatch):
+    """rl-v1 closed 2026-12-05 (prereg-2026-11-30-rl-v1.md) and its three jobs left JOBS on 2026-12-11: the marks of
+    the last nights stay in aux.db, but no step is scheduled, so there is no chain to judge (no daily WARN)."""
+    db = _db(tmp_path)
+    _marks(db, PREV)
+    _posterior(db, "icm-probe", PREV - pd.Timedelta(days=3))
+    _scheduler(tmp_path, backup={"last_started": NOW.isoformat(), "last_ok": True})
+    assert _check(tmp_path, monkeypatch) is None
+
+
 def test_absent_without_an_aux_db(tmp_path, monkeypatch):
     assert _check(tmp_path, monkeypatch) is None
 
@@ -208,11 +218,14 @@ def test_the_check_is_registered_and_tells_the_owner():
     assert health._alerting("rl_chain", "warn")
 
 
-def test_the_judge_window_follows_the_chain():
+def test_the_judge_window_follows_the_chain_and_the_chain_has_no_slot_since_rl_v1_closed():
+    """The chain's slots were 21:05, 21:10 and 21:15 UTC; since 2026-12-11 (rl-v1 closed 2026-12-05) none is
+    scheduled: no scheduler setting, no JOBS entry (learning_contract.CLOSED_SPECS)."""
     assert U.CUTOFF_HOUR == 21 and R.JUDGE_AFTER == pd.Timedelta(hours=1)
-    from goldbot.config import load_settings
-    s = load_settings().scheduler                 # the shipped settings, not only the defaults
-    assert (s.rl_shadow.at, s.rl_targets.at, s.rl_update.at) == ("21:05", "21:10", "21:15")
+    from goldbot.config import SchedulerSettings, load_settings
+    from goldbot.ops.jobs import JOBS
+    load_settings()                               # the shipped settings still load without the three entries
+    assert not R.CHAIN_JOBS & (set(SchedulerSettings.model_fields) | set(JOBS))
 
 
 # ------------------------------------------------- deploy-watch note: never FAIL while DP and RL are off on purpose

@@ -15,6 +15,8 @@ Rules that make it safe to restart at any time:
   supervisor does not read any of it;
 * a job the code no longer registers loses its state row at start (`prune`), so health does not list a retired job
   (ADR 0066: agents_daily, tv_reconcile) forever;
+* a learning job's result carries its output-contract mark (goldbot/ops/learning_contract.py, plan 2026-12-11): a
+  run that produced nothing is recorded ok (it did not error) and its mark says WARN, or FAIL on the third in a row;
 * `run-job` (CTO red-team 2026-11-30 item 2, goldbot/ops/run_job.py) runs one job by name for one slot from another
   process, through the same run record (`_execute`): "a failed retrain is recovered the same day", not 7 days later.
   The two never run one job at once: each run takes the job's flock (state/.job-<lock>.lock; jobs sharing one
@@ -59,6 +61,7 @@ from goldbot.db.bookkeeping import (
     table_empty,
 )
 from goldbot.db.import_state import ImportSpec
+from goldbot.ops import learning_contract
 
 log = logging.getLogger("goldbot.scheduler")
 
@@ -369,7 +372,9 @@ class Scheduler:
         self._save([job.name])
         log.info("running %s for slot %s", job.name, slot)
         try:
-            result = job.fn(slot)
+            # a learning job's result carries its output-contract mark (goldbot/ops/learning_contract.py): "a result
+            # that publishes 0 / writes 0 rows / changes 0 weights, or has any not_started, is WARN"
+            result = learning_contract.annotate(job.name, job.fn(slot), st.last_result, self.clock())
             st.last_ok, st.last_error, st.last_result = True, None, result
         except Exception as exc:   # one job's failure must not take the scheduler down
             st.last_ok, st.failures = False, st.failures + 1
