@@ -106,6 +106,16 @@ Row = tuple[str, str, "Snapshot | None", int, int, "str | None"]
 # version-precise (an honest correction of a quarantined minute is read); -1 rows differ only on icm accounts' context
 # columns (about 1e-3 relative) while the 2026-10-26 span is inside their 90,000-minute window
 READ_RULE = "engine_read-2"
+# The one-off re-snapshot's table (research/resnapshot.py, aux migration 57): a candidate's old-rule row that failed the
+# nominal audit gets one row there under READ_RULE. Every reader takes a candidate's row by this FIXED rule, never by
+# its values, fit or outcome: the re-snapshot row when there is one (always the newer rule: it is written only over a
+# row of an older rule), else the nightly row. A candidate has at most one row in each table, so one row here
+RESNAPSHOTS = "exploration_feature_resnapshots"
+_SNAP_COLS = "candidate_id, status, vector_sha256, decision_ns, available_utc_max_ns, pit, nominal_minutes, read_rule"
+CURRENT_SNAPSHOTS = (f"(SELECT {_SNAP_COLS} FROM {RESNAPSHOTS} UNION ALL "
+                     f"SELECT {', '.join('n.' + c.strip() for c in _SNAP_COLS.split(','))} "
+                     f"FROM exploration_feature_snapshots n WHERE NOT EXISTS "
+                     f"(SELECT 1 FROM {RESNAPSHOTS} r WHERE r.candidate_id = n.candidate_id))")
 
 
 class Snapshot(FrozenRecord):
@@ -442,10 +452,11 @@ def snapshot_pending(db: Database, store: Any, *, broker_of: Mapping[str, str], 
 
 def read_snapshots(db: Database, *, pit: str | None = None, read_rule: str | None = None) -> pd.DataFrame:
     """Every candidate's stored vector (status ok; only `pit` written or nominal rows when given; only rows built with
-    `read_rule`, e.g. READ_RULE, when given: ADR 0120), one column per feature, indexed by candidate id."""
+    `read_rule`, e.g. READ_RULE, when given: ADR 0120), one column per feature, indexed by candidate id. A candidate's
+    row is its CURRENT_SNAPSHOTS row (a re-snapshot over the nightly one)."""
     with db.connection() as conn:
         rows = conn.execute(
-            "SELECT s.candidate_id, v.features FROM exploration_feature_snapshots s "
+            f"SELECT s.candidate_id, v.features FROM {CURRENT_SNAPSHOTS} s "
             "JOIN exploration_feature_vectors v ON v.sha256 = s.vector_sha256 WHERE s.status = 'ok' "
             "AND (? IS NULL OR s.pit = ?) AND (? IS NULL OR s.read_rule = ?)",
             (pit, pit, read_rule, read_rule)).fetchall()
@@ -456,9 +467,9 @@ def read_snapshots(db: Database, *, pit: str | None = None, read_rule: str | Non
 
 
 def snapshot_pit(db: Database, candidate_id: str) -> tuple[str | None, int | None]:
-    """(pit, nominal_minutes) of a candidate's snapshot; (None, None) without one."""
+    """(pit, nominal_minutes) of a candidate's snapshot (its CURRENT_SNAPSHOTS row); (None, None) without one."""
     with db.connection() as conn:
-        r = conn.execute("SELECT pit, nominal_minutes FROM exploration_feature_snapshots WHERE candidate_id = ?",
+        r = conn.execute(f"SELECT pit, nominal_minutes FROM {CURRENT_SNAPSHOTS} s WHERE candidate_id = ?",
                          (candidate_id,)).fetchone()
     return (None, None) if r is None else (r[0], r[1])
 
@@ -472,7 +483,7 @@ def coverage(db: Database, *, since: pd.Timestamp, instruments: Mapping[str, str
     with db.connection() as conn:
         df = pd.read_sql_query(
             "SELECT o.arm_id, o.decision_ns, s.status, s.pit, r.candidate_id IS NOT NULL AS labelled "
-            "FROM exploration_obs o LEFT JOIN exploration_feature_snapshots s ON s.candidate_id = o.candidate_id "
+            f"FROM exploration_obs o LEFT JOIN {CURRENT_SNAPSHOTS} s ON s.candidate_id = o.candidate_id "
             "LEFT JOIN exploration_replay r ON r.candidate_id = o.candidate_id AND r.replay_version = 'r2' "
             "WHERE o.decision_ns >= ?", conn, params=(cut,))
     df = _gold(df, instruments) if not df.empty else df
@@ -520,8 +531,8 @@ def shuffled_label_auc(X: pd.DataFrame, y: np.ndarray, *, seed: int = 0, columns
     return label_auc(X, np.random.default_rng(seed).permutation(np.asarray(y)), columns=columns, seed=seed)
 
 
-__all__ = ["ACCOUNT_RETRY_AFTER", "ENGINE_MINUTES", "FEATURE_WINDOW", "MAX_ATTEMPTS", "READ_RULE", "SNAPSHOT_BUDGET",
-           "TF_QUOTAS",
+__all__ = ["ACCOUNT_RETRY_AFTER", "CURRENT_SNAPSHOTS", "ENGINE_MINUTES", "FEATURE_WINDOW", "MAX_ATTEMPTS", "READ_RULE",
+           "RESNAPSHOTS", "SNAPSHOT_BUDGET", "TF_QUOTAS",
            "engine_read", "live_cutover", "scaled_quotas",
            "Snapshot", "coverage", "decision_features", "label_auc", "read_snapshots", "select_keys",
            "shuffled_label_auc", "snapshot_deadline", "snapshot_pending", "snapshot_pit"]
