@@ -1004,6 +1004,121 @@ def label_candidates_v2(db: Database, bars_1m: pd.DataFrame, cost_of_day: CostOf
                                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", row).rowcount for row in rows)
 
 
+# ---------------------------------------------------------------------------------------------- MFE / MAE (aux 55)
+# learning lane 1 (2026-12-11; geo-v1 auxiliary targets): how far each replay-labelled candidate went in its favour and
+# against it, along its r2 label's own path. Bump the suffix when the path or the convention changes: a row keeps the
+# version it was written with (write-once)
+EXCURSION_VERSION = "r2-path-1"
+
+
+class ReplayExcursion(FrozenRecord):
+    """MFE / MAE of one candidate along the r2 replay path (labels/excursion.py convention: exit-side prices, stop first
+    on the exit minute), gross of costs, R of its stop distance; and the path's entry, exit and barrier, which must
+    match its r2 row before anything is written."""
+    entry_price: float
+    exit_utc: UtcTimestamp
+    barrier: Literal["stop", "target", "time"]
+    mfe_price: float
+    mae_price: float
+    mfe_r: float
+    mae_r: float
+
+
+def replay_excursion(bars_1m: pd.DataFrame, *, side: int, decision_utc: pd.Timestamp, stop_dist: float,
+                     target_dist: float, max_hold_s: int, tf: str, entry_delay_s: float = 0.0) -> ReplayExcursion | None:
+    """The excursion of one candidate along `replay_label_v2`'s path: entry at the paying-side open of the minute
+    holding decision + `entry_delay_s`, the 1m/5m deadline from decision + delay, the exit minute and barrier of the
+    walk without the stop overshoot (the overshoot moves the fill, never the exit minute: `replay_label_v2` asserts it).
+    Every minute from the entry minute through the exit minute folds its exit-side high and low; on the exit minute the
+    stop-first convention (`labels.excursion.exit_bar_extremes`) caps the side the exit price closes; a time exit folds
+    the deadline minute's open only. None when unresolved or without an entry minute."""
+    from goldbot.labels.excursion import Excursion, bar_prices, exit_bar_extremes
+    if not (stop_dist > 0):
+        return None
+    b = bars_1m.sort_values("ts_utc").reset_index(drop=True)
+    t = pd.DatetimeIndex(pd.to_datetime(b["ts_utc"], utc=True)).as_unit("ns")
+    decision = pd.Timestamp(decision_utc)
+    delay = pd.Timedelta(seconds=float(entry_delay_s))
+    deadline = decision + (delay if tf in SEND_CLOCK_TFS else pd.Timedelta(0)) + pd.Timedelta(seconds=int(max_hold_s))
+    sent = (decision + delay).floor("min")
+    k = int(t.searchsorted(sent, side="left"))
+    if k >= len(t) or t[k] != sent or t[k] >= deadline:
+        return None
+    ent, ex = ("ask", "bid") if side > 0 else ("bid", "ask")
+    entry = float(b[f"{ent}_open"].iloc[k])
+    walk = _walk(t, k, deadline, side, entry, stop_dist, target_dist, b[f"{ex}_open"].to_numpy(float),
+                 b[f"{ex}_high"].to_numpy(float), b[f"{ex}_low"].to_numpy(float))
+    if walk is None:
+        return None
+    exit_t, exit_p, barrier = walk
+    track = Excursion.start(entry, t[k])
+    last = int(t.searchsorted(exit_t - pd.Timedelta(minutes=1) if barrier != "time" else exit_t, side="left"))
+    for j in range(k, last + 1):
+        if barrier == "time" and j == last:
+            track.fold(side, exit_p, t[j])                     # out at the deadline minute's open
+            break
+        fav, adv = bar_prices(side, b.iloc[j])
+        if j == last:
+            fav, adv = exit_bar_extremes(side, fav, adv, exit_p, barrier)
+        track.fold(side, adv, t[j], fav, t[j])
+    out = track.summary(side, entry, entry - side * stop_dist)
+    return ReplayExcursion(entry_price=entry, exit_utc=exit_t, barrier=barrier,  # type: ignore[arg-type]
+                           mfe_price=float(out["mfe_price"]), mae_price=float(out["mae_price"]),
+                           mfe_r=float(out["mfe_r"]), mae_r=float(out["mae_r"]))
+
+
+def label_excursions(db: Database, bars_1m: pd.DataFrame, *, broker: str, cutoff: pd.Timestamp,
+                     account_id: str | None = None) -> dict[str, int]:
+    """Write MFE / MAE (aux 55 columns of exploration_obs) once for every unquarantined candidate of `broker` (and
+    `account_id`) with an r2 label resolved by `cutoff` and none yet, taken or skipped, from `bars_1m` (the account's
+    own minutes, as the labeller reads them). The recomputed path must reproduce its r2 row's exit minute, barrier and
+    entry price; otherwise the bars changed since labelling and nothing is written (`mismatch`). `no_path`: the bars do
+    not cover it (older than the labeller's window, or a hole). A label is outcome information about a closed path: it
+    is never a feature, and no reader may join it before `label_exit_ns`."""
+    out = {"written": 0, "mismatch": 0, "no_path": 0}
+    if bars_1m.empty:
+        return out
+    where = ["o.broker = ?", "o.label_mfe_r IS NULL", "o.quarantine IS NULL", "r.label_exit_ns <= ?"]
+    params: list[Any] = [REPLAY_V2, broker, _ns(cutoff)]
+    if account_id is not None:
+        where.append("o.account_id = ?")
+        params.append(account_id)
+    with db.connection() as conn:
+        todo = pd.read_sql_query(
+            "SELECT o.candidate_id, o.arm_id, o.tf, o.side, o.decision_ns, o.stop_dist, o.target_dist, o.max_hold_s, "
+            "r.label_exit_ns, r.barrier, r.entry_price FROM exploration_obs o JOIN exploration_replay r "
+            "ON r.candidate_id = o.candidate_id AND r.replay_version = ? "
+            f"WHERE {' AND '.join(where)} ORDER BY o.decision_ns", conn, params=params)
+    if todo.empty:
+        return out
+    bars = bars_1m[pd.to_datetime(bars_1m["ts_utc"], utc=True) < cutoff]
+    rows: list[tuple[Any, ...]] = []
+    for r in todo.to_dict("records"):
+        decision = pd.Timestamp(int(r["decision_ns"]), tz="UTC")
+        delay = arm_spec.send_delay_s(str(r["arm_id"]), str(r["tf"]), decision)
+        e = replay_excursion(bars, side=int(r["side"]), decision_utc=decision, stop_dist=float(r["stop_dist"]),
+                             target_dist=float(r["target_dist"]), max_hold_s=int(r["max_hold_s"]), tf=str(r["tf"]),
+                             entry_delay_s=delay)
+        if e is None:
+            out["no_path"] += 1
+            continue
+        if (_ns(e.exit_utc) != int(r["label_exit_ns"]) or e.barrier != str(r["barrier"])
+                or not math.isclose(e.entry_price, float(r["entry_price"]), rel_tol=0.0, abs_tol=1e-9)):
+            out["mismatch"] += 1
+            continue
+        rows.append((e.mfe_r, e.mae_r, e.mfe_price, e.mae_price, EXCURSION_VERSION, now_ns(), r["candidate_id"]))
+    if rows:
+        with db.write() as conn:
+            out["written"] = sum(conn.execute(
+                "UPDATE exploration_obs SET label_mfe_r = ?, label_mae_r = ?, label_mfe_price = ?, label_mae_price = ?, "
+                "label_excursion_version = ?, label_excursion_ns = ? WHERE candidate_id = ? AND label_mfe_r IS NULL",
+                row).rowcount for row in rows)
+    if out["mismatch"]:
+        log.warning("excursions: %d %s candidates' paths no longer match their r2 rows (bars revised): not written",
+                    out["mismatch"], broker)
+    return out
+
+
 def void_non_gold_labels(db: Database, *, instruments: Mapping[str, str] | None = None,
                          now: pd.Timestamp | None = None) -> dict[str, int]:
     """Prereg-2026-11-09-eval2.md section 6.5: "241 non-gold paired rows in `exploration_obs` carry a `label_sim_r`
@@ -1726,4 +1841,5 @@ __all__ = ["ALLOCATOR_EQUAL", "ALLOCATOR_THOMPSON", "Allocator", "allocate", "CA
            "REPLAY_V1", "REPLAY_V2", "ReplayCostsV2", "ReplayV2", "fill_replay_pairs", "label_candidates_v2",
            "ledger_legs", "replay_costs_v2", "replay_label_v2", "synthetic_stop_fills", "void_ids",
            "void_non_gold_labels", "CostOfDay", "bar_implied_stop_legs", "cost_model_hash", "daily_costs_v2",
-           "pinned_costs", "replay_frame_v2", "session_start"]
+           "pinned_costs", "replay_frame_v2", "session_start", "EXCURSION_VERSION", "ReplayExcursion",
+           "label_excursions", "replay_excursion"]

@@ -1277,6 +1277,18 @@ AUX: tuple[Migration, ...] = (
     # a release without the column never names it in its INSERT, so a rollback still writes (NULL)
     Migration(version=54, name="exploration_feature_snapshots_read_rule", additive=True, statements=(),
               add_columns=(("exploration_feature_snapshots", "read_rule", "TEXT"),)),
+    # additive (learning lane 1, 2026-12-11; geo-v1 auxiliary targets): the maximum favourable and adverse excursion
+    # of each replay-labelled candidate (taken or skipped), in R of its stop distance and in price, along its r2
+    # label's own path (research/exploration_data.py `label_excursions`, labels/excursion.py's convention), with the
+    # path version and when it was written. Nullable ADD COLUMN only, written once (UPDATE ... WHERE label_mfe_r IS
+    # NULL), like the label columns beside them: safe on the live WAL file, and a release without them never names them
+    # in an INSERT, so a rollback still writes candidates (NULL). `exploration_replay` stays append-only and untouched
+    Migration(version=55, name="exploration_obs_excursion", additive=True, statements=(),
+              add_columns=(("exploration_obs", "label_mfe_r", "REAL"), ("exploration_obs", "label_mae_r", "REAL"),
+                           ("exploration_obs", "label_mfe_price", "REAL"),
+                           ("exploration_obs", "label_mae_price", "REAL"),
+                           ("exploration_obs", "label_excursion_version", "TEXT"),
+                           ("exploration_obs", "label_excursion_ns", "INTEGER"))),
 )
 
 CORE: tuple[Migration, ...] = (

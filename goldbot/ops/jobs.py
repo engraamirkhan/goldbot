@@ -238,6 +238,7 @@ from goldbot.research.exploration_data import (
     entry_bar_missing,
     label_candidates,
     label_candidates_v2,
+    label_excursions,
     learn,
     ledger_legs,
     read_obs,
@@ -619,6 +620,7 @@ def exploration_learn(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     no_entry_bar: dict[str, dict[str, int]] = {"r1": {}, "r2": {}}
     gold_ids = set(read_obs(db, instrument=GOLD)["candidate_id"])     # the only rows r1 replays
     synthetic: dict[str, int] = {}
+    excursions: dict[str, dict[str, Any]] = {}      # MFE / MAE written per account (aux 55)
     costs: dict[str, ReplayCosts] = {}
     of_day: dict[str, CostOfDay] = {}
     tonight: dict[str, ReplayCostsV2] = {}
@@ -686,6 +688,13 @@ def exploration_learn(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                 n2 = label_candidates_v2(db, bars, of_day[broker], broker=broker, cutoff=slot, account_id=account,
                                          symbol=symbol_of.get(account, "XAUUSD"))
                 labelled_v2[account] = labelled_v2.get(account, 0) + n2
+                # MFE / MAE along each r2 label's path (aux 55; learning lane 1), taken and skipped alike; a failure
+                # is the account's own entry, never an r2 error
+                try:
+                    excursions[account] = label_excursions(db, bars, broker=broker, cutoff=slot, account_id=account)
+                except Exception as exc:   # noqa: BLE001 - the labels stand; the excursions wait for the next night
+                    log.exception("excursions failed for %s", account)
+                    excursions[account] = {"error": type(exc).__name__}
                 mine = legs[legs["account_id"] == account] if not legs.empty else legs
                 synthetic[account] = synthetic_stop_fills(mine, bars)       # within tonight's bar window
             except Exception as exc:   # noqa: BLE001 - one account's r2 never stops r1 or another account
@@ -695,7 +704,7 @@ def exploration_learn(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                  "legs": {b: dict(m.fills) for b, m in tonight.items()},
                  "entry_at_quote_share": {b: m.entry_at_quote_share for b, m in tonight.items()},
                  "legs_excluded": {**leg_excluded, "stop_no_bar": stop_no_bar},
-                 "synthetic_stop_fills": synthetic, "error": r2_error}
+                 "synthetic_stop_fills": synthetic, "excursions": excursions, "error": r2_error}
     out: dict[str, Any] = {}
     if voided_ok:
         seen = read_obs(db)["broker"].dropna()
