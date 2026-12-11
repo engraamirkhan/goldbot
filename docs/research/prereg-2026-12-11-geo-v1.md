@@ -298,3 +298,9 @@ Every code change above is inside spec_sha 9d1d1637…30e2 (b9d8be95).
   Method only (the kill e-process).
 - In-house: `prereg-2026-11-29-sr-v4-history-replay-filters.md` (rev 9 harm watch, §0 cost frame);
   `prereg-2026-11-25-multi-tf-learning.md` §0a (H-101); `prereg-amendment-2026-12-02-dp-v1-encoder-v3.md`.
+
+## Signatures
+
+Quant signature (Principal Quantitative Researcher, methodology review), 2026-12-11: SIGNED rev 2 at code b9d8be95, spec_sha 9d1d1637e5b816f7eaa4d3be24b76fba95f3f44ae7725167c4f92e00763e30e2 (recomputed independently); reading rule §5 fixed before any data; K 1 to be booked before any fit; history read 2014-17 once; holdout and confirm sealed.
+
+Note for the evaluator: spec_sha hashes file bytes, so recompute it on the brain checkout and confirm it equals 9d1d1637… before booking K (a line-ending change would refuse the booking, which fails safe).
