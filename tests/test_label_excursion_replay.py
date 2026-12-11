@@ -75,7 +75,7 @@ def test_excursions_are_written_once_for_every_r2_labelled_candidate_taken_or_sk
     assert rep == {"written": 2, "mismatch": 0, "no_path": 0}
     got = _exc(db)
     for cid in ("taken", "skipped"):
-        assert got.loc[cid, "label_mfe_r"] == pytest.approx(1.0) and got.loc[cid, "label_mae_r"] <= 0
+        assert got.loc[cid, "label_mfe_r"] == pytest.approx(1.0) and got["label_mae_r"].astype(float)[cid] <= 0
         assert got.loc[cid, "label_excursion_version"] == ex.EXCURSION_VERSION
     assert got.loc["unlabelled", list(COLS)].isna().all()
     assert ex.label_excursions(db, bars, broker="icm", cutoff=cutoff)["written"] == 0    # write-once
@@ -127,7 +127,7 @@ def test_the_bars_are_sorted_once_per_call_not_once_per_candidate(tmp_path: Path
 
     def spy(self: pd.DataFrame, *a: object, **k: object) -> object:
         calls.append(a[0] if a else k.get("by"))
-        return real(self, *a, **k)  # type: ignore[arg-type]
+        return real(self, *a, **k)  # type: ignore[call-overload]
     monkeypatch.setattr(pd.DataFrame, "sort_values", spy)
     assert ex.label_excursions(db, bars, broker="icm", cutoff=cutoff)["written"] == 4
     assert calls.count("ts_utc") == 1
