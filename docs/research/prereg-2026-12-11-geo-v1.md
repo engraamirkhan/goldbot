@@ -5,27 +5,31 @@ forward outcome exists**. No geo-v1 label has been computed. K is **not** booked
 on the brain after the quant signature (section 9). Inputs: the learning-stage plan of 2026-12-11 (PD + PO decision,
 including the quant pre-registration amendment and the final quant GO on S1 at e751ef0f), the ML researcher's
 proposal §2-§6, the research director's read, and the architect's plan §0-§9. Every number below is the code's, from
-`goldbot/research/geo_v1.py` and `goldbot/research/geo_labels.py` at **e751ef0f** (branch
+`goldbot/research/geo_v1.py` and `goldbot/research/geo_labels.py` at **b9d8be95** (branch
 `feat/geo-v1-s1-research-1211`).
 
-**Status: pre-registered, rev 1, awaiting quant-reviewer signature.** Demo only. Real money is untouched (section 12).
+**Status: pre-registered, rev 2 (quant card rulings 1-6 of 2026-12-11 folded in, section 13), awaiting the
+quant-reviewer signature.** Demo only. Real money is untouched (section 12).
 The holdout 2025-10-01..2026-09-30 is sealed; the confirm window 2018-01..2025-09 and test_old 2006-02..2009 are not
 read or fitted (section 3).
 
-**spec_sha** (the K row carries it; `geo_v1.spec_sha(geo_v1.SPEC)` = sha256 of `GeoSpec.model_dump_json()`):
+**spec_sha** (the K row carries it; `geo_v1.spec_sha(geo_v1.SPEC)` = sha256 of `GeoSpec.model_dump_json()` followed
+by the bytes of `goldbot/research/geo_v1.py` and `goldbot/research/geo_labels.py` (`CODE_FILES`), at code commit
+**b9d8be95**; recomputed for this card on that commit):
 
 ```text
-ab3aa3ad0daa31343d184e8cb3d10153985a509d0cd42c69e68d833a460b4d73
+9d1d1637e5b816f7eaa4d3be24b76fba95f3f44ae7725167c4f92e00763e30e2
 ```
 
-of the dump
+The GeoSpec part of the hash is the dump
 
 ```json
 {"spec_id":"geo-v1","n_market":36,"oof_years":[2014,2015,2016,2017],"n_trees":300,"learning_rate":0.03,"num_leaves":15,"min_data_in_leaf":50,"ft_trees":50,"ft_learning_rate":0.02,"ft_num_leaves":15,"ft_min_data_in_leaf":50,"q_lo":0.2,"q_hi":0.8,"f_min":0.25,"f_max":1.0,"n_min":200,"days_min":20,"coverage_min":0.8,"keep_min":0.1,"n_year_min":60,"seed":20261211,"boot":2000,"mean_block_days":5}
 ```
 
-Any change to a GeoSpec field changes the sha, so `require_k_booked` refuses every fit until a new K row for the new
-sha is booked (a new spec, K +1).
+Any change to a GeoSpec field **or to either module** changes the sha, so `require_k_booked` refuses every fit until a
+new K row for the new sha is booked (a new spec, K +1). The sha is also inside `read_key`, so the booked history read
+binds the same code.
 
 ## 0. Frame: what is already known, and what is new
 
@@ -93,7 +97,7 @@ arm whose own stop is under 1.0 ATR therefore has G0 only, and the model can onl
   learning rate 0.03, 15 leaves, min_data_in_leaf 50, seed 20261211, deterministic, one thread. Bodies are LightGBM
   model strings, never pickles (ADR 0010).
 - **Template:** argmax of the mean head among feasible templates (a tie goes to the lower index, G0 first).
-- **Skip:** when the best feasible q20 is < 0 (max over feasible templates of q20).
+- **Skip:** when **the chosen template's own** q20 is < 0 (`geo_v1.choose`; never another template's q20).
 - **Size:** f = clamp(σ_ref / (q80 − q20) of the chosen template, 0.25, 1); σ_ref = median in-sample q80 − q20 over the
   training rows' feasible actions, frozen at the first fit and inherited by every fine-tune. f only scales down and is a
   no-op at the minimum lot (`min_lot_noop`), which every exploration row uses. It is reported, never counted as a
@@ -102,7 +106,8 @@ arm whose own stop is under 1.0 ATR therefore has G0 only, and the model can onl
   The holdout is refused first; then any row before learn (test_old), any row in [2018-01-01, 2026-10-26), and any
   learn row whose horizon reaches 2018 (`ConfirmSealed`).
 - **Order:** `fit` and the walk-forward refuse unless a registry **trial** row has config
-  `{"spec": "geo-v1", "spec_sha": "ab3aa3ad…4d73"}` (`require_k_booked`).
+  `{"spec": "geo-v1", "spec_sha": "9d1d1637e5b816f7eaa4d3be24b76fba95f3f44ae7725167c4f92e00763e30e2"}`
+  (`require_k_booked`), code commit b9d8be95.
 
 ## 4. History validation (read once)
 
@@ -133,15 +138,16 @@ block 5 days, seed 20261211); **SEs are clustered by day** from the day sums: sq
 
 1. **NOT_READY** unless all hold: n ≥ 200 events; ≥ 20 days; coverage (mean non-null share of the market columns per
    candidate) ≥ 0.80; **every** OOF year 2014, 2015, 2016, 2017 present with ≥ 60 events (a missing year counts 0).
-2. **HARMFUL** when ub95 of Δ1 < 0. Checked before ABSTAIN, so a harmful model is never reported as a skip finding.
+2. **HARMFUL** when ub95 of Δ1 < −BOUND_EPS (= −1e-12, mirroring PASS). Checked before ABSTAIN, so a harmful model is never reported as a skip finding.
 3. **ABSTAIN** when keep share < 0.10. This is a finding that **these arms should be skipped**. It is **not an edge**
    and is never reported as one.
 4. **PASS** when lo95 > BOUND_EPS = 1e-12 on **all three** of Δ1, Δ2 and Δ3, at f = 1. BOUND_EPS clears float
    round-off (an exact-zero Δ3 sums to about 1e-19), not just 0.
 5. **NULL** otherwise.
 
-The f-scaled Δ1 (`delta_vs_g0_sized`) is **descriptive only**. Also reported, descriptive: keep share, per-year event
-counts, the skip-all baseline (0 R), and the leak-suite numbers.
+The f-scaled Δ1 (`delta_vs_g0_sized`) is **descriptive only**. Also reported, descriptive only: `v_model_mean`
+(V_model per event at f = 1) with `lo95_model` / `ub95_model`, its day-block bounds against the skip-all baseline
+(0 R); keep share; per-year event counts; and the leak-suite numbers. None of these decides the verdict.
 
 **P4 expectation (honest prior).** PASS on history about 20 %, mostly through skip (cost avoidance). A demo forward
 gain above +0.05 R is unlikely. The most likely history outcomes are ABSTAIN or NULL. NOT_READY is likely on demo while
@@ -191,17 +197,20 @@ other rows under this K.
   session, next to Z9D's on record (fills −0.28 R vs labels −0.06 R). A forward PASS on sim labels with a failing
   fill read is a **sim-only edge** and is not a PASS.
 - **Power, stated before the read:** at 1,500 candidates the arms hold about 1,080 / 300 / 120. At about 1 R sd per
-  candidate the lower bound clears 0 only for Δ of roughly +0.11 R against G0 and +0.16 R against random. A NULL at
-  that size is recorded "NULL (underpowered)".
+  candidate the lower bound clears 0 only for Δ of roughly +0.11 R against G0 and +0.16 R against random. **Both
+  comparators are kept (quant ruling 6)**, although the random arm has only about 120 rows and is the weaker of the two.
+  A forward NULL is pre-declared as **"NULL (underpowered)"** and never read as evidence of no effect.
 
 ## 8. Kill rule and G3
 
 - **Kill** (computed in `geo_label`, writes `geo_suspended`; GEO rows serve G0 thereafter; K stays booked; the spec
   closes): either the anytime-valid harm e-process against G0 **> 20**, or cumulative Δ against G0 **< −0.05 R after
   500 served candidates**. The e-process is the sr-v4 rev 9 per-row empirical-Bernstein process (clip ±10 R, λ cap
-  1/2). Before GEO rows send, it must pass the sr-v4 rev 9 acceptance sims at 20 (false-alarm CP upper ≤ 0.055 in every
-  cell); if 20 fails them, as it did for sr-v4 at ICC 0.03 @ 22/day, the threshold is the smallest of {25, 30, 40} that
-  passes, recorded here by a 0-K label-blind amendment before the first send.
+  1/2). **Threshold ladder fixed now (quant ruling 4):** 20, then 25, 30, 40. Before the first GEO send, S2's code runs
+  the sr-v4 rev 9 false-alarm simulations (label-blind; false-alarm Clopper-Pearson upper ≤ 0.055 in every cell) and
+  the threshold is the first rung of the ladder that passes, recorded with the sim log hash in a 0-K label-blind
+  note before the first send. 20 failed for sr-v4 at ICC 0.03 @ 22/day, so a higher rung is possible. If no rung
+  passes, GEO rows do not send.
 - **G3, 2027-01-15:** if no geo-v1 model is ACTIVE on demo by then, the learning stage closes under G3 and geo-v1 is not
   re-run, widened or renamed.
 
@@ -211,11 +220,13 @@ other rows under this K.
   any fit (2026Q4 if within `research.trial_budget_quarter` and the quarter's override, else 2027Q1). Not booked by this
   card.
 - **xl-v1 (H-110) is withdrawn**: never signed, nothing built or read; its **K 27 is not booked**.
-- Nightly fine-tunes, weekly refits, promotions and reverts (section 10) are steps of this pre-registered procedure
-  under the same spec_sha and **add no K**. Any change to a GeoSpec field, a template, the decision rule, the reading
-  rule or the loop constants is a new spec and K +1.
+- **K = 1 covers the fixed automatic procedure (quant ruling 3).** The forward read judges the procedure (fit,
+  nightly fine-tune, weekly refit, promotion and revert as written in section 10), **not any one model sha**. Those
+  automatic steps add no K. **Any manual intervention in the loop** (a hand-triggered fit, promotion, revert, pause
+  other than the kill rule, or a changed constant) **costs K +1**. Any change to a GeoSpec field, either module, a
+  template, the decision rule, the reading rule or the loop constants is a new spec and K +1.
 - Order of operations (quant amendment): test_old refusal, missing-year block and arm-stratified Δ3 in code (done at
-  e751ef0f) → quant signature on this card → K booked → read booked → leak suite → OOF read → verdict on this rule.
+  e751ef0f), the card-signing fixes (b9d8be95) → quant signature on this card → K booked → read booked → leak suite → OOF read → verdict on this rule.
 - Dates: history read after K is booked; forward read at max(1,500 candidates, 20 session days) after the first send;
   G3 2027-01-15.
 
@@ -227,7 +238,7 @@ The scheduler runs it; there is no manual step.
 |---|---|---|
 | `geo_label` | 21:05 daily | Every demo trade closed by 21:00 gets net R from the fill, exit reason, MFE/MAE in R; every non-taken candidate gets all-template replay labels. Computes the kill rule. |
 | `geo_finetune` | 21:20 daily | Appends ≤ 50 trees per head (lr 0.02, ≤ 15 leaves, min_data_in_leaf 50) from the champion through `init_model`, on its columns and vocabularies; parent sha recorded. Runs only when ≥ 30 new closed rows for the family; else WARN "no update". |
-| `geo_refit` | Sunday 15:30 | Full refit on history learn rows plus all demo rows; promoted only by the champion/challenger rule below (the history OOF read is never repeated). |
+| `geo_refit` | Sunday 15:30 | Full refit on history **learn rows** (2010-17) plus all demo rows. It **never computes an OOF statistic on the learn rows** (the history read is read once) and is **promoted on forward results only**, by the champion/challenger rule below (quant ruling 2). |
 
 **Learns from:** realised net R of closed demo fills (primary), all-template replay labels of every candidate taken or
 not, MFE/MAE as auxiliary targets, the fill-minus-sim residual as a cost term; exit reason for diagnosis only.
@@ -237,7 +248,9 @@ history keeps a weight floor; arm weight n/(n+100) (shrink toward the family, k 
 probe set ≤ 20 % (above it, new leaves are shrunk); PSI > 0.25 on any model column skips that night's fine-tune (WARN)
 and caps f at 0.5; coverage < 0.80 on the fine-tune window blocks the fine-tune and promotion (WARN `geo:coverage`).
 A challenger serves only if, on an embargoed last-5-session-day block, it is no worse than its parent by more than
-0.01 R **and** beats G0 and the random twin on the rolling 20-day prequential score.
+**0.01 R** **and** beats G0 and the random twin on the rolling 20-day prequential score. The 0.01 R tolerance is
+deliberate (quant ruling 5): a strict beat-the-parent test on 5 days selects on noise; the guards against a worse
+model are the G0 and random-template comparisons on the 20-day score, plus the auto-revert below.
 
 **Rollback:** fine-tune trees are appended, so a revert drops them (re-point to `parent_sha`). Auto-revert when the
 forward e-process against the parent crosses 20 or the 200-candidate rolling Δ against G0 falls below −0.05 R. Two
@@ -260,28 +273,20 @@ None is needed for this card: demo only, no spend, K from the research budget. R
 (`is_demo` and `not real_money()` at check time); any real-money use needs BH at real K on live fills, the confirm
 window once, the sealed holdout untouched and the owner's unlock. Raising the trial budget is the owner's.
 
-## 13. Inconsistencies found while writing this card (for the quant signature; resolved as stated)
+## 13. Inconsistencies found while writing this card, and the rulings (closed 2026-12-11)
 
-1. **HARMFUL bound.** The code reads HARMFUL at `ub95(Δ1) < 0`; the quant's non-blocking recommendation was
-   `< −BOUND_EPS`. The card states the code's rule. Recommended one-line fix before K is booked (it does not change
-   GeoSpec or spec_sha).
-2. **Weekly refit vs read-once.** The ML proposal gates the weekly refit with "the same walk-forward gate as §3", but
-   the history OOF read is read-once (family geo-v1). The card promotes weekly refits by the forward champion/challenger
-   rule only (section 10).
-3. **Refits and K.** The RD read counts every refit as a K trial; the plan books K 1. The card adopts K 1 for the whole
-   frozen procedure (section 9); a spec change is K +1.
-4. **Kill threshold 20.** sr-v4 rev 9 showed c = 20 fails false alarm at day ICC 0.03 @ 22/day. The card keeps 20 and
-   adds the rev 9 sim check before the first send (section 8).
-5. **Promotion rule.** The plan says new trees are kept "only if they beat the parent"; the ML proposal and architect
-   say "no worse than the parent by more than 0.01 R" plus beating G0 and the twin. The card takes the architect's
-   (the S2 test).
-6. **Demo comparators.** The ML proposal's demo PASS is against G0 only; the plan requires G0 and the random twin. The
-   card takes the plan's (both), and states the power cost (section 7).
-7. **Skip rule wording.** The plan says "the 20th percentile of the best template"; the code skips on the best q20
-   over feasible templates, which can take a trade whose chosen (argmax mean) template has q20 < 0. The card states
-   the code's rule.
-8. **Skip-all baseline.** GateRead carries no V_model mean, so the descriptive skip-all comparison (0 R) is not in the
-   read record; the trainer report must add it.
+| # | Inconsistency | Ruling (quant, 2026-12-11) | Where |
+|---|---|---|---|
+| 1 | HARMFUL read at ub95(Δ1) < 0, not mirroring PASS | Code changed (b9d8be95): HARMFUL at ub95(Δ1) < −BOUND_EPS | §5 |
+| 2 | ML proposal gated the weekly refit with the history walk-forward, which is read-once | Ruling 2: weekly refits are promoted on forward results only; a refit fits on learn rows only and never computes an OOF statistic on them | §10 |
+| 3 | RD read counts every refit as a trial; the plan books K 1 | Ruling 3: K = 1 for the fixed automatic procedure; the forward read judges the procedure, not a model sha; any manual intervention in the loop is K +1 | §9 |
+| 4 | Kill threshold 20 failed sr-v4's rev 9 false-alarm sims | Ruling 4: threshold 20 with the ladder 25 / 30 / 40 fixed in advance, settled by false-alarm simulation in S2's code before the first send | §8 |
+| 5 | Plan "beat the parent" vs architect "within 0.01 R" | Ruling 5: keep tolerance 0.01 R; a strict beat-parent test on 5 days selects on noise; guards are G0 and random template on the 20-day score plus auto-revert | §10 |
+| 6 | ML proposal's demo PASS against G0 only; plan needs G0 and random | Ruling 6: both comparators kept; "NULL (underpowered)" pre-declared; low power at about 120 random rows stated | §7 |
+| 7 | Skip on the best q20 over templates, not the chosen template's | Code changed (b9d8be95): skip reads the chosen template's own q20 | §3 |
+| 8 | No V_model mean in GateRead, so the skip-all baseline was not reported | Code changed (b9d8be95): `v_model_mean`, `lo95_model`, `ub95_model` against 0 R, report only | §5 |
+
+Every code change above is inside spec_sha 9d1d1637…30e2 (b9d8be95).
 
 ## References
 
