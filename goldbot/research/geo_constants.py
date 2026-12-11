@@ -7,10 +7,13 @@ One record, one place: the loop (`geo_loop`), the demo reads (`geo_demo`) and se
 apart from geo_loop so the engine's import of the served split pulls in nothing but `goldbot.base` (geo_loop imports
 LightGBM and the director; an import error there must never reach the order path of any engine).
 
-KILL_E and REVERT_E are the first rung of {20, 25, 30, 40} whose false-alarm Clopper-Pearson upper bound is <= 0.055
-in every cell of the first sim. KILL_Z (quant S6 ruling Q1) is the first rung of {3.0, 3.25, 3.5} at which the UNION
-(kill: e-process or the day-clustered bound; revert, champion cells: e against the parent or the bound from 200) passes
-every cell of scripts/research/geo_kill_sim.py (label-blind, 0 K; log sha256 `kill_sim_sha256`).
+KILL_E = REVERT_E and KILL_Z are the first passing pair over KILL_E {20, 25, 30, 40} (outer) x KILL_Z {3.0, 3.25, 3.5}
+(inner) at which the UNION (kill: e-process or the day-clustered bound; revert, champion cells: e against the parent
+or the bound from 200) has a false-alarm Clopper-Pearson upper bound <= 0.055 in every cell of
+scripts/research/geo_kill_sim.py (label-blind, 0 K; log sha256 `kill_sim_sha256`). Quant S7 ruling (the 42/day
+candidate rate): both reads run on the capped harm stream (HARM_CAP rows a session day, the lowest sha256 of the
+candidate id: deterministic and blind to outcomes) and clause 2 also needs BOUND_MIN_DAYS distinct session days; the
+rate tripwire is retired as a hold (`geo_demo.geo_rate` is reported only).
 """
 from __future__ import annotations
 
@@ -27,8 +30,8 @@ class LoopConstants(FrozenRecord):
     preq_min_days: int = 20            # prequential floors: distinct session days ...
     preq_min_n: int = 200              # ... and decisions, below either the read holds (`prequential:thin`)
     max_shadow_attempts: int = 2       # shadow bootstraps under one K; then "bootstrap NULL (underpowered)"
-    rate_days: int = 20                # rate tripwire: the first this many session days of GEO decisions ...
-    rate_max: float = 22.0             # ... averaging above this many a day hold GEO to G0 until the sim is rerun
+    harm_cap: int = 16                 # kill and revert read at most this many model rows a session day (S7 Q)
+    bound_min_days: int = 20           # clause 2 (kill and revert) also needs this many distinct session days
     model_p: float = 0.72              # the served split (card section 5): model, template 0, a random template
     control_p: float = 0.20
     random_p: float = 0.08

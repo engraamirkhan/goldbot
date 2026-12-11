@@ -21,17 +21,23 @@ kill rule"; S2 carry-over "label_day job (needs S1 labels + lane-1 MFE/MAE + S3 
   labels, with the market columns' coverage and the fills shown apart. A SHADOW decision never sends, yet it is valued
   at the model's own choice (the look is about the model, not the fills).
 * `kill_rule`: card section 8, the anytime harm e-process against G0 (sr-v4 rev 9's empirical-Bernstein process,
-  `sr_v4_harm.run_paths`) above LOOP.kill_e, or the cumulative delta against G0 below LOOP.kill_delta after
-  LOOP.kill_n model-branch candidates, shadow rows included: writes `geo_suspended` (serving then sends nothing on GEO
-  rows). LOOP.kill_e is the rung scripts/research/geo_kill_sim.py picked (`geo_constants`, card section 11).
-* `harm_read`: the forward read `geo_loop.rollback_check` takes (e-process of the served model against its parent,
-  the 200-candidate rolling delta against G0).
+  `sr_v4_harm.run_paths`) above LOOP.kill_e, or clause 2 (the cumulative delta against G0 below LOOP.kill_delta and
+  the day-clustered bound, from LOOP.kill_n rows on LOOP.bound_min_days session days), over the procedure's capped
+  harm stream (`_harm_stream`), shadow rows included: writes `geo_suspended` (serving then sends nothing on GEO rows).
+  LOOP.kill_e / kill_z are the pair scripts/research/geo_kill_sim.py picked (`geo_constants`, card section 10a).
+* `harm_read`: the forward read `geo_loop.rollback_check` takes on the served sha's capped harm stream since its
+  pointer row (e-process against its parent, the cumulative delta against G0 with its day-clustered SE and days).
+* `_harm_stream` (quant S7 ruling on the 42/day candidate rate): kill and revert read at most LOOP.harm_cap
+  model-branch rows a session day, those with the lowest sha256(candidate_id): deterministic and blind to outcomes,
+  so the false-alarm rate the sim measured holds at any candidate rate. Prequential reads and the shadow look stay
+  uncapped; `geo_rate` is reported only (the rate tripwire is retired as a hold).
 
 Demo labels are outcome information about closed paths: never a feature, never joined before their exit. Nothing here
 imports the engine or sends anything.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -167,7 +173,9 @@ def label_day(db: Database, bars_for: Callable[[str, str], pd.DataFrame], *, cut
     minutes; an account whose read raises is skipped and named in `errors` (code review S6 C3). Returns labelled /
     no_path / no_bars / pending counts per account, and `aged_out`: unlabelled candidates
     decided before `since` (the caller's bar lookback), left out of the read: their minutes are no longer read, so a
-    path that never completed is not replayed every night for ever (SRE review 2026-12-11 LOW 5).
+    path that never completed is not replayed every night for ever (SRE review 2026-12-11 LOW 5). `attrition` (quant
+    S7 ruling, LOW): per arm and in total, the decisions (every resolved candidate from NOMINAL_FROM, labelled or not)
+    and those lost to a label (aged out, or no path), with the lost share the label job WARNs on.
 
     A candidate is labelled only when its whole hold is past (code review S6 C1, HIGH): its deadline (decision + send
     delay + max hold, the last moment any template can still be open) is <= `cutoff` AND the account's minutes reach
@@ -183,14 +191,23 @@ def label_day(db: Database, bars_for: Callable[[str, str], pd.DataFrame], *, cut
     out: dict[str, Any] = {"labelled": 0, "no_path": 0, "no_bars": 0, "pending": 0, "aged_out": 0, "accounts": {}}
     rows: list[tuple[Any, ...]] = []
     offsets: dict[str, list[float]] = {}
+    arms: dict[str, dict[str, int]] = {}
+
+    def arm(a: Any) -> dict[str, int]:
+        return arms.setdefault(str(a), {"decisions": 0, "aged_out": 0, "no_path": 0})
     for broker in brokers:
         c = read_obs(db, broker=broker, evidence="posterior", instrument=GOLD, replay_version=REPLAY_V2, as_of=cutoff)
         if c.empty:
             continue
-        c = c[(c["decision_utc"] >= gl.NOMINAL_FROM) & ~c["candidate_id"].isin(done)]
+        c = c[c["decision_utc"] >= gl.NOMINAL_FROM]
+        for a, n in c["arm_id"].value_counts().items():
+            arm(a)["decisions"] += int(n)
+        c = c[~c["candidate_id"].isin(done)]
         if since is not None:
             old = c["decision_utc"] < since
             out["aged_out"] += int(old.sum())
+            for a, n in c.loc[old, "arm_id"].value_counts().items():
+                arm(a)["aged_out"] += int(n)
             c = c[~old]
         c = c[c["label_exit_utc"].notna()].merge(entries, on="candidate_id", how="left").merge(
             snaps, on="candidate_id", how="left")
@@ -225,6 +242,7 @@ def label_day(db: Database, bars_for: Callable[[str, str], pd.DataFrame], *, cut
                 if ep is None or entry is None:
                     acct["no_path"] += 1
                     out["no_path"] += 1
+                    arm(r["arm_id"])["no_path"] += 1
                     continue
                 atr = r.get("atr14_pct")
                 a_d0 = float(atr) * entry / d0 if atr is not None and math.isfinite(float(atr)) and atr > 0 \
@@ -242,13 +260,20 @@ def label_day(db: Database, bars_for: Callable[[str, str], pd.DataFrame], *, cut
                 f"{', '.join(_NET_SQL)}, written_ns) VALUES ({', '.join('?' * (4 + len(_NET_SQL)))})", row).rowcount
                 for row in rows)
     out["r2_entry_offset_r"] = {a: float(np.mean(v)) for a, v in sorted(offsets.items())}   # report, never a label
+    decided = sum(v["decisions"] for v in arms.values())
+    lost = sum(v["aged_out"] + v["no_path"] for v in arms.values())
+    out["attrition"] = {"decisions": decided, "lost": lost, "share": lost / decided if decided else 0.0,
+                        "arms": dict(sorted(arms.items()))}
     return out
 
 
-def geo_rate(db: Database, days: int = LOOP.rate_days) -> tuple[int, float] | None:
-    """(days, mean GEO decisions per session day) over the first `days` distinct session days of `geo_decisions` (the
-    rate tripwire, card section 10a); None before there are that many. Days without a decision are not counted, so
-    the mean is the larger one (conservative)."""
+RATE_DAYS = 20               # geo_rate's window: the first this many session days of GEO decisions (report only)
+
+
+def geo_rate(db: Database, days: int = RATE_DAYS) -> tuple[int, float] | None:
+    """(days, mean GEO decisions per session day) over the first `days` distinct session days of `geo_decisions`;
+    None before there are that many. Days without a decision are not counted, so the mean is the larger one. Reported
+    only: the rate tripwire is retired as a hold (quant S7 ruling; the harm stream's cap bounds the reads instead)."""
     with db.connection() as conn:
         ns = np.array([int(v) for (v,) in conn.execute(
             "SELECT json_extract(body, '$.decision_ns') FROM geo_decisions") if v is not None], dtype=np.int64)
@@ -440,18 +465,34 @@ def session_days(ns: np.ndarray) -> np.ndarray:
     return session_date(pd.to_datetime(np.asarray(ns, dtype=np.int64), utc=True)).to_numpy().astype("datetime64[D]")
 
 
+def _harm_stream(rows: pd.DataFrame, cap: int = LOOP.harm_cap) -> pd.DataFrame:
+    """The harm stream (quant S7 ruling): per session day, the `cap` rows with the lowest sha256(candidate_id), in
+    their decision order. Deterministic and blind to outcomes (only the id and the decision time choose), so a day of
+    many candidates weighs no more than `cap` rows in the kill and revert reads; a day with `cap` or fewer is kept
+    whole."""
+    if rows.empty:
+        return rows
+    key = pd.DataFrame({"day": session_days(rows["decision_ns"].to_numpy(dtype=np.int64)),
+                        "h": [hashlib.sha256(str(c).encode()).hexdigest() for c in rows["candidate_id"]]},
+                       index=rows.index).sort_values(["day", "h"], kind="stable")
+    keep = key.index[key.groupby("day").cumcount().to_numpy() < cap]
+    return rows[rows.index.isin(keep)]
+
+
 def kill_rule(db: Database, dec: pd.DataFrame, *, model_sha: str | None, now: pd.Timestamp) -> dict[str, Any]:
-    """Card section 8 over every model-branch decision of the procedure, in decision order: the harm e-process
-    against G0 above LOOP.kill_e, or kill clause 2 (quant S6 ruling Q1): once LOOP.kill_n are in, the mean delta
-    against G0 below LOOP.kill_delta AND below 0 by LOOP.kill_z day-clustered standard errors (`geo_loop.day_bound`,
-    `bound_trips`). A trip latches `geo_suspended` on the served model (or the last decided one). Shadow rows count: a
-    shadow that harms is latched and fails its look."""
-    rows = _model_rows(dec)
+    """Card section 8 over the procedure's capped harm stream (`_harm_stream`: every model-branch decision, at most
+    LOOP.harm_cap a session day), in decision order: the harm e-process against G0 above LOOP.kill_e, or kill clause
+    2 (quant S6 ruling Q1, S7 day floor): once LOOP.kill_n rows on LOOP.bound_min_days session days are in, the mean
+    delta against G0 below LOOP.kill_delta AND below 0 by LOOP.kill_z day-clustered standard errors
+    (`geo_loop.day_bound`, `bound_trips`). A trip latches `geo_suspended` on the served model (or the last decided
+    one). Shadow rows count: a shadow that harms is latched and fails its look."""
+    rows = _harm_stream(_model_rows(dec))
     d = rows["d_g0"].to_numpy(dtype=float) if len(rows) else np.zeros(0)
     fired, e = _max_e(d, LOOP.kill_e)
     day = session_days(rows["decision_ns"].to_numpy(dtype=np.int64)) if len(rows) else np.zeros(0)
     _, mean, se = gl.day_bound(d, day)
-    delta_trip = gl.bound_trips(len(d), mean, se, n_min=LOOP.kill_n)
+    days = len(np.unique(day))
+    delta_trip = gl.bound_trips(len(d), mean, se, n_min=LOOP.kill_n, days=days)
     sha = model_sha or (str(rows["model_sha"].iloc[-1]) if len(rows) else None)
     tripped: list[str] = []
     if sha is not None and fired:
@@ -461,25 +502,28 @@ def kill_rule(db: Database, dec: pd.DataFrame, *, model_sha: str | None, now: pd
         gs.suspend(db, sha, rule="delta_bound", detail=f"mean delta vs G0 {mean:.4f} < {LOOP.kill_delta} and "
                    f"+ {LOOP.kill_z} x SE_day {se:.4f} < 0 over {len(d)}", now=now)
         tripped.append("delta_bound")
-    return {"n": len(d), "e": e, "mean_delta_g0": mean, "se_day": se, "tripped": tripped}
+    return {"n": len(d), "days": days, "e": e, "mean_delta_g0": mean, "se_day": se, "tripped": tripped}
 
 
 def harm_read(dec: pd.DataFrame, *, served_sha: str, parent_value: Callable[[pd.DataFrame], np.ndarray] | None,
               since_ns: int | None = None) -> gl.HarmRead:
     """`geo_loop.rollback_check`'s read on the served model's own model-branch decisions made after its pointer row
-    (`since_ns`): the e-process of its value against its parent's on the same candidates (0 without a parent), and
-    the cumulative mean delta against G0 with its day-clustered SE (quant S6 ruling Q1; no rolling window)."""
+    (`since_ns`), capped (`_harm_stream`, quant S7 ruling): the e-process of its value against its parent's on the
+    same candidates (0 without a parent), and the cumulative mean delta against G0 with its day-clustered SE and its
+    session days (quant S6 ruling Q1; no rolling window)."""
     rows = _model_rows(dec)
     rows = rows[rows["model_sha"] == served_sha] if len(rows) else rows
     if since_ns is not None and len(rows):
         rows = rows[rows["decision_ns"].to_numpy(dtype=np.int64) > since_ns]
+    rows = _harm_stream(rows)
     n = len(rows)
     e = 0.0
     if n and parent_value is not None:
         _, e = _max_e(rows["v_model"].to_numpy(dtype=float) - parent_value(rows), gl.REVERT_E)
     d = rows["d_g0"].to_numpy(dtype=float) if n else np.zeros(0)
-    _, mean, se = gl.day_bound(d, session_days(rows["decision_ns"].to_numpy(dtype=np.int64)) if n else np.zeros(0))
-    return gl.HarmRead(n=n, e_vs_parent=e, delta_mean=mean, delta_se=se)
+    day = session_days(rows["decision_ns"].to_numpy(dtype=np.int64)) if n else np.zeros(0)
+    _, mean, se = gl.day_bound(d, day)
+    return gl.HarmRead(n=n, days=len(np.unique(day)), e_vs_parent=e, delta_mean=mean, delta_se=se)
 
 
 __all__ = ["LABEL_VERSION", "LOOP", "decisions", "demo_episode", "geo_bases",

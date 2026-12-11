@@ -38,7 +38,6 @@ from goldbot.research import geo_store as gs
 from goldbot.research import geo_train as GT
 from goldbot.research import geo_v1 as G
 from goldbot.research import windows as WN
-from goldbot.research.geo_constants import LOOP
 
 if TYPE_CHECKING:
     from goldbot.ops.jobs import JobContext
@@ -46,6 +45,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("goldbot.geo_jobs")
 
 LABEL_LOOKBACK = pd.Timedelta(days=35)      # the bars read for unlabelled candidates (older ones: aged_out, not read)
+LABEL_ATTRITION_MAX = 0.05                  # aged out + no path above this share of the decisions: WARN (quant S7 LOW)
 PROBE_N = 2_000                             # the fixed probe set: a seeded sample of the 2017 history rows
 PROBE_YEAR = 2017
 HISTORY_DIR = "geo"                           # <state>/geo/history-<sha256>.parquet: the booked rows, backed up
@@ -181,12 +181,9 @@ def geo_label(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     dec = D.decisions(db, D.labelled_frame(db, now=now, brokers=brokers, bases=bases))
     ptr = gs.serving(db)
     kill = D.kill_rule(db, dec, model_sha=None if ptr is None else ptr.model_sha, now=now)
-    rate = D.geo_rate(db)                     # the rate tripwire (card section 10a): hold once, released by the rerun
-    if rate is not None and rate[1] > LOOP.rate_max and not gs.hold_written(db, gs.RATE_TRIPWIRE):
-        gs.hold(db, rule=gs.RATE_TRIPWIRE, now=now, detail=f"mean {rate[1]:.2f} GEO candidates a session day over "
-                f"the first {rate[0]} > {LOOP.rate_max}: rerun geo_kill_sim.py at this rate")
-    if gs.held(db):
-        failed.append("geo:rate_hold")
+    if (labels.get("attrition") or {}).get("share", 0.0) > LABEL_ATTRITION_MAX:   # quant S7 ruling (LOW)
+        failed.append("geo:label_attrition")
+    rate = D.geo_rate(db)                     # reported only: the rate tripwire is retired as a hold (quant S7 ruling)
     out = _standard(failed, rows_in=int(labels["labelled"]), labels=labels, decisions=len(dec), kill=kill,
                     geo_rate=None if rate is None else {"days": rate[0], "mean": rate[1]})
     rows, k = _booked(ctx)

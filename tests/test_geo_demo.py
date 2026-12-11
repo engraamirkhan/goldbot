@@ -296,7 +296,9 @@ def test_geo_row_candidates_are_left_out_of_training_and_read_under_their_base_a
 
 def _dec(n: int, d: float, *, start: pd.Timestamp = DAY0, branch: str = "model", sha: str = "m" * 64
          ) -> pd.DataFrame:
-    t = pd.DatetimeIndex([start + pd.Timedelta(minutes=15 * i) for i in range(n)])
+    # 90 minutes apart on weekdays only: at most 16 a session day, so the harm stream's cap keeps every row
+    every = (start + pd.Timedelta(minutes=90 * i) for i in range(4 * n))
+    t = pd.DatetimeIndex([x for x in every if x.dayofweek < 5][:n])
     return pd.DataFrame({"candidate_id": [f"c{i}" for i in range(n)], "branch": branch, "model_sha": sha,
                          "decision_ns": [int(x.value) for x in t], "decided_ns": [int(x.value) for x in t],
                          "read_rule": "engine_read-2", "v_model": d,
@@ -443,6 +445,34 @@ def test_stale_counts_window_candidates_without_a_current_label_not_old_rows(tmp
                      "VALUES ('done', 'icm-probe', ?, 0.1, 2)", (D.LABEL_VERSION,))
     assert D.stale_labels(db, since=DAY0 - pd.Timedelta(days=1)) == 1
     assert D.stale_labels(db) == 2
+
+
+def test_the_labeller_reports_aged_out_and_no_path_per_arm_over_the_decisions(tmp_path: Path):
+    """Quant S7 ruling (LOW): label attrition per arm. Decisions: every resolved gold candidate from NOMINAL_FROM, labelled
+    or not; lost: aged out (decided before the window) plus no path (no bar in the entry minute)."""
+    db = _db(tmp_path)
+    bars = _bars(DAY0 - pd.Timedelta(minutes=5), 200)
+    _cand(db, "ok", DAY0)
+    _cand(db, "nopath", DAY0 + pd.Timedelta(minutes=2), arm="Z5P")
+    _cand(db, "aged", DAY0 - pd.Timedelta(days=3), arm="Z5P")
+    bars = bars[pd.to_datetime(bars["ts_utc"], utc=True) != DAY0 + pd.Timedelta(minutes=2)]
+    got = D.label_day(db, lambda a, b: bars, cutoff=CUTOFF, brokers=("icm",), since=DAY0 - pd.Timedelta(days=1))
+    att = got["attrition"]
+    assert att["arms"] == {"Z5P": {"decisions": 2, "aged_out": 1, "no_path": 1},
+                           "Z9D": {"decisions": 1, "aged_out": 0, "no_path": 0}}
+    assert att["decisions"] == 3 and att["lost"] == 2 and att["share"] == pytest.approx(2 / 3)
+
+
+@pytest.mark.parametrize(("share", "warns"), [(0.06, True), (0.05, False)])
+def test_label_attrition_above_5_percent_makes_the_label_job_warn(tmp_path, monkeypatch, share, warns):
+    from goldbot.ops import geo_jobs
+    from tests.test_geo_jobs import SLOT, _ctx
+    ctx = _ctx(tmp_path)
+    monkeypatch.setattr(D, "label_day", lambda *a, **k: {"labelled": 0, "attrition": {
+        "decisions": 100, "lost": round(share * 100), "share": share, "arms": {}}})
+    out = geo_jobs.geo_label(ctx, SLOT)
+    assert ("geo:label_attrition" in out["not_started"]) is warns
+    assert geo_jobs.LABEL_ATTRITION_MAX == 0.05
 
 
 def test_a_stale_label_version_row_makes_the_label_job_warn_with_the_count(tmp_path, monkeypatch):

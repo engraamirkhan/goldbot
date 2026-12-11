@@ -1,7 +1,7 @@
-"""geo-v1 rate tripwire (quant S6 ruling Q1; card section 10a): "over the first 20 session days of GEO decisions, if
-the mean candidates per session day exceeds 22, GEO serves G0 (no sends) until geo_kill_sim.py is rerun at the
-measured rate, label-blind, and every cell passes". geo_label computes the rate and writes the hold (aux 60
-`geo_holds`); serving then sends nothing on GEO rows while held."""
+"""geo-v1 candidate rate, reported only (quant S7 ruling on the 42/day rate): the rate tripwire is retired as a hold. The
+kill and revert reads cap the harm stream at HARM_CAP rows a session day instead, so a high rate no longer widens their
+false-alarm rate. geo_label still reports `geo_rate` (the mean over the first 20 session days of GEO decisions) and
+writes no hold; aux 60 `geo_holds` stays and nothing writes it, and serving keeps reading it fail-closed (`held`)."""
 from __future__ import annotations
 
 import json
@@ -40,6 +40,12 @@ def _decisions(db: Database, per_day: list[int]) -> None:
             day += pd.Timedelta(days=1)
 
 
+def _hold_row(db: Database) -> None:
+    """A hold row as an older release could have written it (nothing in this release writes one)."""
+    with db.write() as conn:
+        conn.execute("INSERT INTO geo_holds (action, rule, detail, written_ns) VALUES ('hold', 'rate_tripwire', 't', 1)")
+
+
 def test_the_rate_is_the_mean_over_the_first_20_session_days_of_geo_decisions(db):
     _decisions(db, [30] * 20 + [1] * 10)
     assert D.geo_rate(db) == (20, 30.0)
@@ -50,26 +56,22 @@ def test_no_rate_before_20_session_days(db):
     assert D.geo_rate(db) is None
 
 
-@pytest.mark.parametrize(("per_day", "held"), [([23] * 20, True), ([22] * 20, False)])
-def test_the_label_job_writes_the_hold_only_above_22_a_day(tmp_path, monkeypatch, per_day, held):
+def test_the_label_job_reports_a_high_rate_and_writes_no_hold(tmp_path):
     from goldbot.ops import geo_jobs
     from tests.test_geo_jobs import _ctx
     ctx = _ctx(tmp_path)
-    _decisions(Database.open(tmp_path, "aux"), per_day)
+    _decisions(Database.open(tmp_path, "aux"), [100] * 20)
     out = geo_jobs.geo_label(ctx, NOW)
     aux = Database.open(tmp_path, "aux")
-    assert gs.held(aux) is held and out["geo_rate"]["mean"] == pytest.approx(per_day[0])
-    assert ("geo:rate_hold" in out["not_started"]) is held
-    geo_jobs.geo_label(ctx, NOW + pd.Timedelta(days=1))                 # written once
+    assert out["geo_rate"]["mean"] == pytest.approx(100.0) and not gs.held(aux)
+    assert not any("rate_hold" in r for r in out["not_started"])
     with aux.connection() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM geo_holds").fetchone()[0] == int(held)
+        assert conn.execute("SELECT COUNT(*) FROM geo_holds").fetchone()[0] == 0
 
 
-def test_a_release_after_the_rerun_lifts_the_hold_and_the_hold_is_not_rewritten(db):
-    gs.hold(db, rule=gs.RATE_TRIPWIRE, detail="mean 30.0", now=DAY0)
-    assert gs.held(db)
-    gs.release(db, rule=gs.RATE_TRIPWIRE, detail="geo_kill_sim rerun at 30/day, log sha256 " + "a" * 64, now=NOW)
-    assert not gs.held(db) and gs.hold_written(db, gs.RATE_TRIPWIRE)
+def test_the_tripwire_writers_are_gone():
+    assert not any(hasattr(gs, n) for n in ("hold", "release", "hold_written", "RATE_TRIPWIRE"))
+    assert not any(hasattr(D.LOOP, n) for n in ("rate_days", "rate_max"))
 
 
 def test_an_unreadable_hold_table_is_held(db):
@@ -78,11 +80,10 @@ def test_an_unreadable_hold_table_is_held(db):
     assert gs.held(db)
 
 
-def test_the_store_hands_the_hold_to_serving(db):
+def test_the_store_still_hands_a_hold_row_to_serving_fail_closed(db):
     from goldbot.engine import geo_wiring
-    from tests.test_geo_wiring import NOW as WNOW
     from tests.test_geo_wiring import _served
     _served(db)
-    gs.hold(db, rule=gs.RATE_TRIPWIRE, detail="t", now=WNOW)
+    _hold_row(db)
     p = geo_wiring.AuxGeoStore(db, gate=lambda: (True, "t"), psi_capped=lambda: False).serving()
     assert p is not None and p.held

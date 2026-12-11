@@ -366,33 +366,10 @@ def suspend(db: Database, model_sha: str, *, rule: str, detail: str, now: pd.Tim
                      (model_sha, rule, detail, _ns(now)))
 
 
-RATE_TRIPWIRE = "rate_tripwire"
-
-
-def hold(db: Database, *, rule: str, detail: str, now: pd.Timestamp) -> None:
-    """Hold GEO rows to G0, no sends (card section 10a, the rate tripwire), until a `release` of the same rule."""
-    with db.write() as conn:
-        conn.execute("INSERT INTO geo_holds (action, rule, detail, written_ns) VALUES ('hold', ?, ?, ?)",
-                     (rule, detail, _ns(now)))
-
-
-def release(db: Database, *, rule: str, detail: str, now: pd.Timestamp) -> None:
-    """Lift `rule`'s hold: written only by the pre-declared 0-K check (the kill sim rerun at the measured rate, every
-    cell passing; `detail` carries its log sha256)."""
-    with db.write() as conn:
-        conn.execute("INSERT INTO geo_holds (action, rule, detail, written_ns) VALUES ('release', ?, ?, ?)",
-                     (rule, detail, _ns(now)))
-
-
-def hold_written(db: Database, rule: str) -> bool:
-    """Whether `rule` ever held (the tripwire fires once; a released hold is not rewritten by the same window)."""
-    with db.connection() as conn:
-        return conn.execute("SELECT 1 FROM geo_holds WHERE rule = ? AND action = 'hold' LIMIT 1",
-                            (rule,)).fetchone() is not None
-
-
 def held(db: Database) -> bool:
-    """True while any rule's newest row is a hold; an unreadable table is held (fail closed)."""
+    """True while any rule's newest row in aux 60 `geo_holds` is a hold; an unreadable table is held (fail closed).
+    Nothing writes the table since the quant S7 ruling retired the rate tripwire as a hold (the harm stream's cap
+    bounds the reads instead); serving keeps reading it, so it is always empty and never holds."""
     try:
         with db.connection() as conn:
             rows = conn.execute("SELECT rule, action FROM geo_holds ORDER BY seq").fetchall()

@@ -291,14 +291,16 @@ def test_editing_kill_e_in_a_copy_changes_loop_sha(tmp_path, monkeypatch):
     assert gl.loop_sha() == LOOP_SHA
     const = tmp_path / "geo_constants.py"
     text = const.read_text()
-    assert "kill_e: float = 20.0" in text
-    const.write_text(text.replace("kill_e: float = 20.0", "kill_e: float = 25.0"))
+    pinned = f"kill_e: float = {gl.LOOP.kill_e!r}"
+    assert pinned in text
+    const.write_text(text.replace(pinned, f"kill_e: float = {gl.LOOP.kill_e + 5.0!r}"))
     assert gl.loop_sha() != LOOP_SHA
 
 
 def test_the_loop_constants_are_the_rulings_and_the_sim_rung():
     c = gl.LOOP
-    assert (c.kill_e, c.revert_e, c.kill_n, c.kill_delta) == (20.0, 20.0, 500, -0.05)
+    assert c.revert_e == c.kill_e and c.kill_e in (20.0, 25.0, 30.0, 40.0) and c.kill_z in (3.0, 3.25, 3.5)
+    assert (c.kill_n, c.kill_delta, c.revert_min_n, c.harm_cap, c.bound_min_days) == (500, -0.05, 200, 16, 20)
     assert (c.preq_min_days, c.preq_min_n, c.max_shadow_attempts) == (20, 200, 2)
     assert (c.model_p, c.control_p, c.random_p) == (0.72, 0.20, 0.08)
     assert len(c.kill_sim_sha256) == 64

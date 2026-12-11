@@ -211,11 +211,12 @@ class PrequentialRead(FrozenRecord):
 
 
 class HarmRead(FrozenRecord):
-    """The forward read of the served model (computed by the labelling job from its own model-branch rows since its
-    pointer row): n, the anytime-valid e-process for harm against the parent, and the cumulative mean delta against
-    no-model with its day-clustered standard error (`day_bound`; None without rows). The rolling 200-row window is
-    gone (quant S6 ruling Q1)."""
+    """The forward read of the served model (computed by the labelling job from its own capped model-branch rows since
+    its pointer row, `geo_demo._harm_stream`): n and its distinct session days, the anytime-valid e-process for harm
+    against the parent, and the cumulative mean delta against no-model with its day-clustered standard error
+    (`day_bound`; None without rows). The rolling 200-row window is gone (quant S6 ruling Q1)."""
     n: int
+    days: int = 0                      # distinct session days of the n rows (clause 2 needs LOOP.bound_min_days)
     e_vs_parent: float
     delta_mean: float | None = None
     delta_se: float | None = None
@@ -236,11 +237,12 @@ def day_bound(d: np.ndarray, day: np.ndarray) -> tuple[int, float | None, float 
     return n, m, float(math.sqrt(float(((sums - counts * m) ** 2).sum())) / n)
 
 
-def bound_trips(n: int, mean: float | None, se: float | None, *, n_min: int, c: LoopConstants = LOOP) -> bool:
-    """Kill clause 2 / revert clause 2 (card sections 8 and 10, quant S6 ruling Q1): n >= n_min, mean < kill_delta
-    and mean + kill_z x SE_day < 0, all three."""
-    return (n >= n_min and mean is not None and se is not None and math.isfinite(mean) and math.isfinite(se)
-            and mean < c.kill_delta and mean + c.kill_z * se < 0)
+def bound_trips(n: int, mean: float | None, se: float | None, *, n_min: int, days: int,
+                c: LoopConstants = LOOP) -> bool:
+    """Kill clause 2 / revert clause 2 (card sections 8 and 10, quant S6 ruling Q1 and the S7 day floor): n >= n_min,
+    days >= bound_min_days, mean < kill_delta and mean + kill_z x SE_day < 0, all four."""
+    return (n >= n_min and days >= c.bound_min_days and mean is not None and se is not None and math.isfinite(mean)
+            and math.isfinite(se) and mean < c.kill_delta and mean + c.kill_z * se < 0)
 
 
 class GeoRun(FrozenRecord):
@@ -721,8 +723,8 @@ def shadow_check(db: Database, read: PrequentialRead | None, *, now: pd.Timestam
 
 def rollback_check(db: Database, read: HarmRead, *, now: pd.Timestamp, booked_loop_sha: str) -> GeoRun:
     """Revert to the parent when the forward e-process against it exceeds REVERT_E, or when the champion's own rows
-    since its pointer row trip the day-clustered bound (`bound_trips` from REVERT_MIN_N rows; cumulative, the rolling
-    window is gone). A second revert within 7 days freezes the model to the weekly refit and reports FAIL."""
+    since its pointer row trip the day-clustered bound (`bound_trips` from REVERT_MIN_N rows on BOUND_MIN_DAYS session
+    days; cumulative, the rolling window is gone). The read is on the capped harm stream (quant S7 ruling). A second revert within 7 days freezes the model to the weekly refit and reports FAIL."""
     job: Job = "geo_rollback"
     refused = _loop_refused(job, booked_loop_sha)
     if refused is not None:
@@ -732,10 +734,12 @@ def rollback_check(db: Database, read: HarmRead, *, now: pd.Timestamp, booked_lo
         return GeoRun(job=job, status="WARN", not_started=("no_champion",))
     if ptr.state == "shadow":                   # a shadow has no revert (quant ruling 2026-12-11)
         return GeoRun(job=job, status="ok", not_started=("shadow_pointer",), served_sha=ptr.model_sha)
-    harm = read.e_vs_parent > REVERT_E or bound_trips(read.n, read.delta_mean, read.delta_se, n_min=REVERT_MIN_N)
+    harm = read.e_vs_parent > REVERT_E or bound_trips(read.n, read.delta_mean, read.delta_se, n_min=REVERT_MIN_N,
+                                                      days=read.days)
     if not harm:
         return GeoRun(job=job, status="ok", champion_sha=ptr.model_sha, served_sha=ptr.model_sha)
-    why = f"harm: e={read.e_vs_parent:.2f}, delta_mean={read.delta_mean}, delta_se={read.delta_se}, n={read.n}"
+    why = (f"harm: e={read.e_vs_parent:.2f}, delta_mean={read.delta_mean}, delta_se={read.delta_se}, n={read.n}, "
+           f"days={read.days}")
     to = gs.revert(db, reason=why, now=now)
     warns = ["geo:reverted"] + ([] if to is not None else ["geo:closed_no_parent"])
     frozen = gs.reverts_since(db, now - gs.REVERT_WINDOW) >= REVERTS_TO_FREEZE
