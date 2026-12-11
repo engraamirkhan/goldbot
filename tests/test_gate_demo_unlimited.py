@@ -65,9 +65,16 @@ def test_every_account_cap_refuses_an_exploration_entry_without_the_flag(tmp_pat
 
 @pytest.mark.parametrize("state, reason", CAPPED_STATES)
 def test_with_demo_unlimited_no_account_cap_refuses_a_demo_entry(tmp_path, state, reason) -> None:
-    lim = _free(tier2={"enabled": True, "before_min": 5, "after_min": 15})
+    """ADR 0123 (NEWS-WINDOW-DEMO-ENTRIES 2026-12-11): the tier-1 window binds an unlimited account whose
+    `blackout_entries` is true (tests/test_gate_demo_blackout.py), so it is lifted here only with that flag off."""
+    lim = _free(tier2={"enabled": True, "before_min": 5, "after_min": 15}, blackout_entries=False)
     d = _check(_arm(tmp_path), lim, **state)
     assert d.allowed, (reason, d.reasons)
+
+
+def test_with_demo_unlimited_and_blackout_entries_the_tier1_window_still_refuses(tmp_path) -> None:
+    d = _check(_arm(tmp_path), _free(), in_blackout=True, blackout_kind="tier1")
+    assert not d.allowed and d.reasons == ["news_blackout"], d.reasons
 
 
 def test_with_demo_unlimited_the_throttle_heat_and_open_risk_projection_do_not_refuse(tmp_path) -> None:
