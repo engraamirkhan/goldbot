@@ -128,6 +128,7 @@ from goldbot.engine import (
     cost_probe,
     entry_refusals,
     exit_policy,
+    geo_serve,
     long_bars,
     order_send,
     rl_serve,
@@ -258,8 +259,8 @@ class Arm(FrozenRecord):
         switch, pyramid add, stop or exit": a deep_policy arm registered with pyramid adds is refused at load (G3: a
         pyramid moves its units' stops, a second stop-mover on the ticket). rl-v1 card 7 RL_ROW: an `<ARM>RL` row is
         `adds: 0` the same way."""
-        if (self.spec.deep_policy or self.spec.rl_policy) and self.adds > 0:
-            kind = "deep_policy" if self.spec.deep_policy else "rl_policy"
+        if self.spec.policy_row and self.adds > 0:      # geo-v1: a GEO row the same (one mover: geo-v1)
+            kind = "deep_policy" if self.spec.deep_policy else "rl_policy" if self.spec.rl_policy else "geo_policy"
             raise ValueError(f"{self.arm_id}: a {kind} arm never pyramids (dp-v1 G3 / rl-v1 card 7: one stop-mover "
                              "per ticket)")
         return self
@@ -366,7 +367,7 @@ class ExplorationConfig(FrozenRecord):
         for style in self.pots:
             if sum(a.control_share or 0.0 for a in self.arms if a.style == style) > 1 + 1e-9:
                 raise ValueError(f"exploration controls' shares of the {style} pot exceed 1")
-        dp = {a.arm_id for a in self.arms if a.spec.deep_policy or a.spec.rl_policy}
+        dp = {a.arm_id for a in self.arms if a.spec.policy_row}      # geo-v1: a GEO row is never a member either
         if self.cohort is not None and (both := sorted(dp & set(self.cohort.arms))):
             # dp-v1 G7 (TS LOW-5) / rl-v1 7a R7: the learning loss cap is skipped for a cohort member, so a DP or RL arm
             # never is one
@@ -999,6 +1000,7 @@ class Exploration:
         # rl-v1 (goldbot/engine/rl_serve.py): dp-v1's served PCs for the `<ARM>RL` rows (`rl_serve.wire`, from the
         # engine service on an account that serves a variant); None: every RL decision is `rl_gate:stale`
         self.dp_serve: Any = None
+        self.geo: geo_serve.GeoServe | None = None     # geo-v1 (S4 wires it on a geo_policy account); None: GEO rows off
         arm_registry.init(eng, self)
 
     @classmethod
@@ -2299,7 +2301,8 @@ def _enter(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick, limit: i
             keep.append(s)
     ex.queue = keep
     # ADR 0101: a model-gated demo signal also waits (at most GATE_WAIT_S) for its vector, built off the tick
-    due = [s for s in ex.queue if not _waits(ex, s, now) and not shadow_scoring.gate_waits(eng, ex, s, now)]
+    due = [s for s in ex.queue if not _waits(ex, s, now) and not shadow_scoring.gate_waits(eng, ex, s, now)
+           and not geo_serve.waits(eng, ex, s, now)]
     # rl-v1 card 7: a lower sender (DP, RL) waits with its candidate's higher sender, which decides first; base before
     # DP before RL in the sending order (a stable sort: the rotation is kept within each rank)
     waiting = [s for s in ex.queue if s not in due]
@@ -2363,8 +2366,8 @@ def _enter(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick, limit: i
             # a control's admission draw (quant Q1 2026-11-06): its p is the propensity, taken or thinned
             # ADR 0101: a model-gate refusal carries the exploration sample's propensity (ADR 0098 section 3)
             mu = ps.mu if res == "sent" or ps.why == "control_thinned" or \
-                (ps.why or "").startswith((shadow_scoring.GATE_REFUSAL, exit_policy.REJECTED_REFUSAL,
-                                           rl_serve.SKIP, BROKER_REJECTED, *exit_policy.FAMILY_REFUSALS)) else None
+                (ps.why or "").startswith((shadow_scoring.GATE_REFUSAL, rl_serve.SKIP, BROKER_REJECTED,
+                                           *exit_policy.PROPENSITY_REFUSALS)) else None
             candidate(eng, ex, s, now, None if res == "sent" else ps.why, ps.share.get(arm.arm_id), mu=mu)
         if res == "sent":
             sent += 1
@@ -2600,15 +2603,8 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         applied.update(exit_policy.journal(rung))
         if rung is not None and rung.propensity > 0:      # kept 1.0, rejected EXPLORE_P; failed closed stays blocked
             ps.mu = (ps.mu if ps.mu is not None else PI_RANDOM) * rung.propensity
-        if why is not None and ps.mu is not None and s.group_id is None:
-            # quant review 1 (amendment 2026-12-01): refused here, before the family block, its logged propensity is
-            # still its own x P(no higher sender sent) (`higher_refusal` has no side effect; undecided gives 0)
-            try:
-                _, p_none = exit_policy.higher_refusal(ex, arm, exit_policy.candidate_key(eng, arm, s))
-            except Exception as exc:                  # noqa: BLE001 - unknown: propensity 0 (never overstated)
-                log.warning("dp-v1: higher senders of %s unread (%s): propensity 0", pid, type(exc).__name__)
-                p_none = 0.0
-            ps.mu *= p_none
+        if why is not None and ps.mu is not None:     # quant review 1: its own x P(no higher sender sent)
+            ps.mu = exit_policy.joint_mu(eng, ex, arm, s, ps.mu, pid)
         if why is not None or rung is None:
             refuse(why or exit_policy.FALLBACK_REFUSAL + "refuse")
             return "refused"
@@ -2629,14 +2625,8 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
             ps.mu = (ps.mu if ps.mu is not None else PI_RANDOM) * (rl_serve.skip_propensity(eng, ex, pid) or 0.0)
         elif rl_rung is not None:
             ps.mu = (ps.mu if ps.mu is not None else PI_RANDOM) * rl_rung.propensity
-        if why is not None and ps.mu is not None and s.group_id is None:
-            # card 7: a refused lower sender's logged propensity is its own x P(no higher sender sent)
-            try:
-                _, p_none = exit_policy.higher_refusal(ex, arm, exit_policy.candidate_key(eng, arm, s))
-            except Exception as exc:                  # noqa: BLE001 - unknown: propensity 0 (never overstated)
-                log.warning("rl-v1: higher senders of %s unread (%s): propensity 0", pid, type(exc).__name__)
-                p_none = 0.0
-            ps.mu *= p_none
+        if why is not None and ps.mu is not None:     # card 7: its own x P(no higher sender sent)
+            ps.mu = exit_policy.joint_mu(eng, ex, arm, s, ps.mu, pid)
         if why is not None or rl_rung is None:
             refuse(why or rl_serve.STALE)
             return "refused"
@@ -2644,7 +2634,16 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         if sampled:
             eng.decisions.append({"ts": now.isoformat(), "agent": tag, "proposal": pid,
                                   "action": "exploration_rl_sample", **applied})
-    gv = None if arm.spec.deep_policy or arm.spec.rl_policy else shadow_scoring.gate(eng, ex, arm, s, pid)
+    # geo-v1 (engine/geo_serve.py): demo now, the model and its suspension fail closed, the decision written once
+    # before the claim; its bracket replaces the arm's for every check below (never wider); shadow before the PASS
+    geo = geo_serve.decide(eng, ex, ps, arm, s, pid, applied) if arm.spec.geo_policy else None
+    if geo is not None and (geo.refusal is not None or geo.decision is None):
+        refuse(geo.refusal or geo_serve.OFF + "no_decision")
+        return "refused"
+    if geo is not None and geo.decision is not None:
+        s = s.model_copy(update={"stop_usd": geo.decision.stop_usd, "target_usd": geo.decision.target_usd})
+        stop_d, target_d, kept, sampled = s.stop_usd, s.target_usd, geo.kept, geo.explored
+    gv = None if arm.spec.policy_row else shadow_scoring.gate(eng, ex, arm, s, pid)
     if gv is not None and gv.ghat is not None:
         applied.update(ghat=round(gv.ghat, 6), cost_x=None if gv.cost_x is None else round(gv.cost_x, 6))
     if gv is not None and gv.stale is not None:
@@ -2903,16 +2902,23 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
             refuse("dp_stop_above_cap")
             return "refused"
         intent = intent.model_copy(update={"deep_policy": True, "size_scale": rung.size_scale})
+    if geo is not None:
+        # geo-v1 section 1.3: the chosen bracket within the stop cap (no demo exception), `deep_policy` + f
+        geo_intent = geo_serve.intent(eng, intent, geo)
+        if isinstance(geo_intent, str):
+            refuse(geo_intent)
+            return "refused"
+        intent = geo_intent
     at_gate: list[float] = []
     broker_rejected: list[int] = []         # a definite reject's retcode (quant ruling on e20fadcf: never taken)
 
     def record(res: OrderResult, gd: GateDecision, filled: bool, at_stop: float, sent: pd.Timestamp,
                latency_ms: float) -> ExplorationRecord:
         at_gate.append(at_stop)
-        scaled = rung if rung is not None else rl_rung
-        if scaled is not None:   # dp-v1 G1 / rl-v1 7a R3: "The realised f after lot rounding is logged on every order"
-            eng.decisions.append({"ts": now.isoformat(), "agent": tag, "proposal": pid,
-                                  "action": "exploration_dp_size" if rung is not None else "exploration_rl_size",
+        scaled = rung if rung is not None else rl_rung if rl_rung is not None else geo
+        if scaled is not None:   # dp-v1 G1 / rl-v1 7a R3 / geo-v1 reading 4: "The realised f after lot rounding is logged"
+            eng.decisions.append({"ts": now.isoformat(), "agent": tag, "proposal": pid, "action": "exploration_" + (
+                                  "dp" if rung is not None else "rl" if rl_rung is not None else "geo") + "_size",
                                   "size_scale": scaled.size_scale, "realised_f": gd.size_scale,
                                   "note": gd.size_scale_note, "lots": gd.lots})
         rec = ExplorationRecord(
@@ -3196,6 +3202,7 @@ def trail(eng: Engine, close_ts: pd.Timestamp) -> None:
         _trail_runners(eng, ex, complete, close_ts)
     except Exception:
         log.exception("exploration runner trail failed; the server stops stand, retried at the next close")
+    geo_serve.trail(eng, ex, complete, close_ts)      # geo-v1's tighten-only mover (no model read); never raises
     try:
         score_twins(eng, ex, complete, close_ts)
     except Exception:

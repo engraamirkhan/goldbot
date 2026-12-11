@@ -393,6 +393,11 @@ class Account(Record):
     # Refused at load off demo, and unless the account names its server clock (`server_tz`, NY+7 or an IANA zone):
     # the reward's masks read it and never assume a default (quant G2). None on every account until Phase B
     rl_policy: RlPolicy | None = None
+    # geo-v1 (architecture 2026-12-11 reading 6: "Serving accounts. icm only"; section 4 "not demo now" sends nothing):
+    # this DEMO icm account may serve its `<ARM>GEO` rows (goldbot/engine/geo_serve.py). Refused at load off demo or on
+    # another broker; `geo_serve.load` refuses again, and the engine checks demo at every decision and the RiskGate at
+    # every order. Off on every account
+    geo_policy: bool = False
     # PD decision 2026-10-26 (ADR 0043 host cap): the RiskGate's open-position cap for THIS account, replacing
     # risk.max_positions_per_account (2) here only. Accepted on a demo probe_only account only (refused at load
     # otherwise); None = the global value
@@ -573,6 +578,15 @@ class Account(Record):
         predicate at every decision and in the RiskGate). A non-demo account with deep_policy fails at load, loudly."""
         if self.deep_policy and self.mode != "demo":
             raise ValueError("deep_policy is allowed on demo accounts only (dp-v1 section 9): real money never serves it")
+        return self
+
+    @model_validator(mode="after")
+    def _geo_policy_demo_icm_only(self) -> Account:
+        """geo-v1 reading 6 and section 4: `geo_policy` loads on a demo icm account only; real money never serves it."""
+        if self.geo_policy and self.mode != "demo":
+            raise ValueError("geo_policy is allowed on demo accounts only (geo-v1 section 4): real money never serves it")
+        if self.geo_policy and self.broker != "icm":
+            raise ValueError(f"geo_policy serves on icm accounts only (geo-v1 reading 6), not {self.broker}")
         return self
 
     @model_validator(mode="after")
@@ -1021,6 +1035,7 @@ def load_accounts(path: Path | None = None, *, logins: bool = True) -> dict[str,
                                model_gate=bool(a.get("model_gate", False)),
                                deep_policy=bool(a.get("deep_policy", False)),   # dp-v1 G4: refused at load off demo
                                rl_policy=RlPolicy(**a["rl_policy"]) if a.get("rl_policy") else None,
+                               geo_policy=bool(a.get("geo_policy", False)),     # geo-v1: refused at load off demo/icm
                                pilot=PilotRules(**(a.get("pilot") or {})),
                                order_lane=a.get("order_lane", False),    # BACKLOG 135: read by the bridge
                                store_symbol=a.get("store_symbol"), contract_size=a.get("contract_size"),

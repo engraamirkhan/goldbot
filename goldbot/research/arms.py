@@ -1087,12 +1087,22 @@ class Arm(FrozenRecord):
     # growth sizing are the account's (engine/exploration.py `config_for`, `Arm`, `ExplorationConfig`). Run policy,
     # like deep_policy: not in the hash
     rl_policy: bool = False
+    # geo-v1 (architecture 2026-12-11 section 1, slice S3): an `<ARM>GEO` row, the base arm's frozen rule body whose
+    # exit template, skip and size-down geo-v1 decides (goldbot/engine/geo_serve.py), the fourth sender of its family
+    # after base, DP and RL. role: learning (the loss cap counts every fill), `base_arm` named, no runner trail (one
+    # stop-mover per ticket: `geo-v1`), adds 0 (the engine's Arm). Run policy, like deep_policy: not in the hash
+    geo_policy: bool = False
     entry_refused: str = ""
     config_hash: str | None = None
 
     @property
     def retired(self) -> bool:
         return self.retired_day is not None
+
+    @property
+    def policy_row(self) -> bool:
+        """A DP, RL or GEO row: a lower sender deciding on its base arm's candidates, never model-gated by sr-v2."""
+        return self.deep_policy or self.rl_policy or self.geo_policy
 
     @property
     def family(self) -> str:
@@ -1116,9 +1126,9 @@ class Arm(FrozenRecord):
             raise ValueError(f"{self.id}: control_mode replay_only is for gold controls only (the r2 replay is gold's)")
         if self.status == "blocked" and not self.note:
             raise ValueError(f"{self.id}: a blocked arm needs a note saying what unblocks it")
-        if self.deep_policy and self.rl_policy:
-            raise ValueError(f"{self.id}: one row is a DP row or an RL row, never both (rl-v1 card 7: one sender per "
-                             "rank)")
+        if self.deep_policy + self.rl_policy + self.geo_policy > 1:
+            raise ValueError(f"{self.id}: one row is a DP, an RL or a GEO row, never both (rl-v1 card 7: one sender "
+                             "per rank)")
         if self.deep_policy and self.role != "learning":
             raise ValueError(f"{self.id}: a deep_policy arm is role: learning (dp-v1 G7), never {self.role}")
         if self.deep_policy and not self.id.endswith("DP"):
@@ -1128,8 +1138,10 @@ class Arm(FrozenRecord):
                              "after; rl-v1 card 7: never parsed from the id)")
         if self.rl_policy:
             self._rl_row()
-        if self.base_arm is not None and (self.base_arm == self.id or not (self.deep_policy or self.rl_policy)):
-            raise ValueError(f"{self.id}: base_arm {self.base_arm!r} is a DP or RL row's base, another arm's id")
+        if self.geo_policy:
+            self._geo_row()
+        if self.base_arm is not None and (self.base_arm == self.id or not self.policy_row):
+            raise ValueError(f"{self.id}: base_arm {self.base_arm!r} is a DP, RL or GEO row's base, another arm's id")
         if "window_utc" in self.params and "window_local" in self.params:
             raise ValueError(f"{self.id}: an arm has one decision window, window_utc or window_local, not both")
         try:
@@ -1183,6 +1195,18 @@ class Arm(FrozenRecord):
         from goldbot.research.arm_rules_clock_box import is_runner
         if is_runner(self):
             raise ValueError(f"{self.id}: an rl_policy arm has no runner trail (rl-v1 card 7: template 0 only)")
+
+    def _geo_row(self) -> None:
+        """geo-v1 (`geo_policy` field comment): the row-level refusals of an `<ARM>GEO` row."""
+        if not self.id.endswith("GEO"):
+            raise ValueError(f"{self.id}: a geo_policy arm's id is <ARM>GEO (geo-v1 section 1)")
+        if self.role != "learning":
+            raise ValueError(f"{self.id}: a geo_policy arm is role: learning (geo-v1 section 1), never {self.role}")
+        if not self.base_arm:
+            raise ValueError(f"{self.id}: a geo_policy arm names its base_arm (rl-v1 card 7: never parsed from the id)")
+        from goldbot.research.arm_rules_clock_box import is_runner
+        if is_runner(self):
+            raise ValueError(f"{self.id}: a geo_policy arm has no runner trail (one stop-mover per ticket: geo-v1)")
 
 
 RL_LOSS_CAP_GBP = 130.0          # rl-v1 card section 11 RL_ROW: learning.loss_cap_gbp per (account, arm)
