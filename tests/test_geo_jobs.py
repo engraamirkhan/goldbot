@@ -120,8 +120,19 @@ def test_the_refit_holds_until_the_history_read_passed(tmp_path: Path) -> None:
            "config": {"spec": "geo-v1", "spec_sha": "s" * 64, "loop_sha": "l" * 64}}
     Path(ctx.trials.path).write_text(json.dumps(row) + "\n")
     out = geo_jobs.geo_refit(ctx, SLOT)
-    assert out["published"] == 0 and out["not_started"] and "history read" in out["not_started"][0]
-    assert out["not_started"][0].startswith("history_not_passed:")             # a learning-contract gate
+    assert out["published"] == 0
+    assert out["not_started"] == ["history_not_passed:not_booked_in_ledger"]   # a gated wait, by exact name
+
+
+@pytest.mark.parametrize(("why", "reason"), [
+    ("history read: no completion row", "history_not_passed:no_completion_row"),
+    ("history read: no completion row for read_key 'r'", "history_not_passed:no_completion_row"),
+    ("history read: not booked in the read-once ledger", "history_not_passed:not_booked_in_ledger"),
+    ("history read: ledger unreadable (OSError)", "history_not_passed:history read: ledger unreadable (OSError)"),
+    ("history read: verdict FAIL", "history_not_passed:history read: verdict FAIL"),
+])
+def test_the_refit_names_the_two_waits_exactly_and_passes_every_other_reason_through(why, reason):
+    assert geo_jobs.history_reason(why) == reason
 
 
 # ---------------------------------------------------------------------------------------------- the shadow bootstrap

@@ -416,7 +416,8 @@ def test_geo_jobs_before_k_is_booked_read_ok_with_the_gate_shown_until_its_deadl
 @pytest.mark.parametrize(("job", "reason", "until"), [
     ("geo_finetune", "no_champion", "2027-01-15"),
     ("geo_refit", "k_not_booked", "2026-12-21"),
-    ("geo_refit", "history_not_passed:history read: no completion row", "2027-01-15"),
+    ("geo_refit", "history_not_passed:no_completion_row", "2027-01-15"),
+    ("geo_refit", "history_not_passed:not_booked_in_ledger", "2027-01-15"),
     ("geo_finetune", "shadow_pointer", "2027-02-15"),             # quant ruling 2026-12-11: the amended G3
     ("geo_refit", "shadow_pointer", "2027-02-15"),
 ])
@@ -441,3 +442,29 @@ def test_a_gate_is_registered_only_for_the_geo_fine_tune_and_refit_each_with_its
     assert {j for j, spec in LC.LEARNING_JOBS.items() if spec.gated} == {"geo_finetune", "geo_refit"}
     for spec in LC.LEARNING_JOBS.values():
         assert set(spec.gated_until) == set(spec.gated)
+
+
+@pytest.mark.parametrize("reason", [
+    "history_not_passed:history read: ledger unreadable (OSError)",
+    "history_not_passed:history read: completion row unreadable (ValidationError)",
+    "history_not_passed:history read: spec_sha differs from the booked K row",
+    "history_not_passed:history read: verdict FAIL",
+    "history_not_passed:history read: registry verdict is not continue",
+])
+def test_a_history_read_fault_or_a_failed_verdict_is_judged_as_normal_before_g3(reason):
+    """SRE re-verify S6 C1: only the waits (no completion row, not booked in the read-once ledger) are gated; a fault
+    or a FAIL is not a wait, so it warns on 2027-01-10 though G3 is days away. Reasons are matched by exact name."""
+    m = judge("geo_refit", {**GEO_UNBOOKED, "not_started": [reason]}, now=pd.Timestamp("2027-01-10 15:30", tz="UTC"))
+    assert m.status == "warn" and not any(z.startswith("gated") for z in m.zero)
+
+
+def test_no_completion_row_reads_ok_while_gated():
+    m = judge("geo_refit", {**GEO_UNBOOKED, "not_started": ["history_not_passed:no_completion_row"]},
+              now=pd.Timestamp("2027-01-10 15:30", tz="UTC"))
+    assert m.status == "ok" and "gated until 2027-01-15" in m.zero
+
+
+def test_a_gate_name_with_a_detail_appended_is_not_the_gate():
+    m = judge("geo_finetune", {**GEO_UNBOOKED, "not_started": ["no_champion:anything"]},
+              now=pd.Timestamp("2027-01-04 23:50", tz="UTC"))
+    assert m.status == "warn"

@@ -15,7 +15,7 @@ step"; architecture slice S4). goldbot/ops/jobs.py keeps thin wrappers; the bodi
 Every result carries the learning-job contract's standard keys (rows_in, weights_changed, published, not_started;
 goldbot/ops/learning_contract.py). Nothing runs before K is booked with spec_sha AND loop_sha (`geo_train.booked`):
 `not_started: k_not_booked`, a gate the contract reads as ok until the card's booking deadline, then WARN and FAIL
-(`learning_contract.GEO_FINETUNE_GATES` / `GEO_REFIT_GATES`; no_champion, shadow_pointer and history_not_passed until
+(`learning_contract.GEO_FINETUNE_GATES` / `GEO_REFIT_GATES`; no_champion, shadow_pointer and the history waits until
 G3). The loop's own loop_sha
 check FAILs any run whose code is not the booked loop. Demo only; nothing here sends an order.
 """
@@ -50,6 +50,20 @@ PROBE_N = 2_000                             # the fixed probe set: a seeded samp
 PROBE_YEAR = 2017
 HISTORY_DIR = "geo"                           # <state>/geo/history-<sha256>.parquet: the booked rows, backed up
 HISTORY_NOT_PASSED = "history_not_passed"   # geo_refit's not_started prefix before the history read passed
+# the two waits the learning contract gates until G3, by exact name (SRE re-verify S6 C1); every other reason (an
+# unreadable ledger or completion row, another spec_sha, a FAIL verdict, a registry verdict not continue) is a fault or
+# a result, passed through as `history_not_passed:<why>` and judged as normal
+HISTORY_NO_ROW = f"{HISTORY_NOT_PASSED}:no_completion_row"
+HISTORY_NOT_IN_LEDGER = f"{HISTORY_NOT_PASSED}:not_booked_in_ledger"
+
+
+def history_reason(why: str) -> str:
+    """geo_refit's not_started for the history gate's `why` (`geo_train.history_gate`)."""
+    if why.startswith("history read: no completion row"):
+        return HISTORY_NO_ROW
+    if why == "history read: not booked in the read-once ledger":
+        return HISTORY_NOT_IN_LEDGER
+    return f"{HISTORY_NOT_PASSED}:{why}"
 
 
 def _standard(not_started: list[str], **extra: Any) -> dict[str, Any]:
@@ -251,7 +265,7 @@ def geo_refit(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
         return _standard(["k_not_booked"])
     ok, why = GT.history_gate(rows, _ledger(ctx), k)
     if not ok:
-        return _standard([f"{HISTORY_NOT_PASSED}:{why}"])   # a gate of the learning contract until the card's G3
+        return _standard([history_reason(why)])        # the two waits are gates until the card's G3
     hist = history_frame(k, _ledger(ctx).parent)
     if hist is None:
         return _standard(["history_rows:missing"])

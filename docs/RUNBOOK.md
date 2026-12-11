@@ -3708,7 +3708,10 @@ is skipped until the job's next run. Read the job's `last_result.output_contract
   remove it from `goldbot.ops.jobs.JOBS` (its spec reopens only with a new card).
 - geo-v1 gates (`LearningJob.gated`, SRE review 2026-12-11 HIGH 1): `geo_finetune` / `geo_refit` read `ok` with
   `gated until <day>` while their only not_started reasons are the card's waits: `k_not_booked` until 2026-12-21,
-  `no_champion` (fine-tune) and `history_not_passed:<why>` (refit) until G3, 2027-01-15, and `shadow_pointer` (both;
+  `no_champion` (fine-tune) and the history read's two waits `history_not_passed:no_completion_row` /
+  `history_not_passed:not_booked_in_ledger` (refit) until G3, 2027-01-15 (any other `history_not_passed:<why>`, an
+  unreadable ledger, another spec_sha or a FAIL verdict, is a fault or a result and WARNs at once; reasons are matched
+  by exact name), and `shadow_pointer` (both;
   a SHADOW waiting for its one look, card section 10a) until 2027-02-15. The day after a deadline the
   same result WARNs, then FAILs on the third: the card's date was missed, report it to the research director (no
   gate is moved by hand). `bootstrap_null` (two shadows failed under this K) is not a gate: it WARNs, and the

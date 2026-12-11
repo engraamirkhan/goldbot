@@ -99,9 +99,10 @@ class LearningJob(FrozenRecord):
     gated_days: dict[str, int] = {}               # `<gate>:<YYYY-MM-DD>` -> ok for this many days after that day
 
     def gate(self, out: Output, day: date) -> str | None:
-        """"gated until <deadline>" when every not_started reason of `out` is one of `gated` (the reason itself or
-        `<gate>:<detail>`) or a dated wait `<gate>:<YYYY-MM-DD>` of `gated_days` (its deadline: that day + the days),
-        and `day` is past none of their deadlines; None otherwise (judged as normal)."""
+        """"gated until <deadline>" when every not_started reason of `out` is one of `gated`, by exact name (SRE
+        re-verify S6 C1: a gate with a detail appended is not the gate), or a dated wait `<gate>:<YYYY-MM-DD>` of
+        `gated_days` (its deadline: that day + the days), and `day` is past none of their deadlines; None otherwise
+        (judged as normal)."""
         if not out.not_started:
             return None
         ends: list[date] = []
@@ -112,8 +113,8 @@ class LearningJob(FrozenRecord):
                     ends.append(date.fromisoformat(detail) + timedelta(days=self.gated_days[name]))
                 except ValueError:
                     return None
-            elif name in self.gated:
-                if (d := self.gated_until.get(name)) is not None:
+            elif r in self.gated:
+                if (d := self.gated_until.get(r)) is not None:
                     ends.append(d)
             else:
                 return None
@@ -192,7 +193,11 @@ GEO_G3_BY = date(2027, 1, 15)
 GEO_CHAMPION_BY = date(2027, 2, 15)
 GEO_FINETUNE_GATES: dict[str, date | None] = {"k_not_booked": GEO_K_BOOKED_BY, "no_champion": GEO_G3_BY,
                                               "shadow_pointer": GEO_CHAMPION_BY}
-GEO_REFIT_GATES: dict[str, date | None] = {"k_not_booked": GEO_K_BOOKED_BY, "history_not_passed": GEO_G3_BY,
+# the history read's two waits only, by exact name (SRE re-verify S6 C1; goldbot/ops/geo_jobs.py `history_reason`):
+# an unreadable ledger, another spec_sha or a FAIL verdict is not a wait and is judged as normal
+GEO_REFIT_GATES: dict[str, date | None] = {"k_not_booked": GEO_K_BOOKED_BY,
+                                           "history_not_passed:no_completion_row": GEO_G3_BY,
+                                           "history_not_passed:not_booked_in_ledger": GEO_G3_BY,
                                            "shadow_pointer": GEO_CHAMPION_BY}
 # the kill latch (card section 8; code review S6 C4): procedure-wide and terminal for the spec. A deliberate end
 # state, so WARN on every run (it stays visible) and never the three-WARN FAIL loop
