@@ -1387,7 +1387,7 @@ def _reject(rejected: dict[str, str], name: str, path: Path, why: object) -> Non
 def learning_cross_refusals(rows: list[Arm]) -> dict[str, str]:
     """The refusals that need more than one row (ADR 0061 amendment 2026-11-02), by arm id, for rows not refused yet:
     a learning arm whose `learning.control` names no matched control row (`control_match_refusal`, the control not
-    blocked, and not retired unless it is an RL row's replay_only control: it records, never sends); a strategy whose
+    blocked, and not retired unless it is an RL or GEO row's replay_only control: it records, never sends); a strategy whose
     qualification cites a learning arm's K row; and a dedicated control (`dedicated_control_of`) once every learning
     arm it serves is refused, retired or missing ("a control of a refused or killed learning arm is refused with it"; a
     shared pre-registered control keeps its own role)."""
@@ -1407,10 +1407,11 @@ def learning_cross_refusals(rows: list[Arm]) -> dict[str, str]:
         ctl = by_id.get(block.control)
         if ctl is None:
             out[a.id] = f"{LEARNING_RULE}: control {block.control!r} names no row of the spec"
-        elif (ctl.retired and not (a.rl_policy and ctl.role == "control" and ctl.control_mode == "replay_only")) \
-                or ctl.status != "run":
-            # an RL row's replay-only control is retired for sending only: it records every candidate, the matched
-            # null the row is read against (rl-v1 prereg amendment E4: RBRC15 "never reaches `_send`")
+        elif (ctl.retired and not ((a.rl_policy or a.geo_policy) and ctl.role == "control"
+                                   and ctl.control_mode == "replay_only")) or ctl.status != "run":
+            # an RL or GEO row's replay-only control is retired for sending only: it records every candidate, the
+            # matched null the row is read against (rl-v1 prereg amendment E4: RBRC15 "never reaches `_send`"; geo-v1
+            # card section 7: LCZ9D, LCZ10D, LCZ5P, LCZ3D and RBRC15, research-director review 2026-12-11 item 1)
             out[a.id] = f"{LEARNING_RULE}: control {ctl.id} does not run (retired or blocked)"
         elif (why := control_match_refusal(a, ctl)) is not None:
             out[a.id] = f"{LEARNING_RULE}: {why}"

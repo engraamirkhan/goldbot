@@ -7,8 +7,8 @@ qualification, inside bounds of its own:
 * At the engine's start (`start`) its `learning.control` must be configured on THIS account, not refused, and matched
   (`research.arms.control_match_refusal`: same timeframe, stop, target and hold), else the arm is refused from the start
   (`exploration_arm_unqualified`), like an unqualified strategy: configured, so an open position keeps every exit. An RL
-  row's (`rl_policy`) replay-only control, retired for sending, runs for it while the engine records it
-  (`Exploration.recording`; rl-v1 prereg amendment E4: RBRC15 "never reaches `_send`"); one the engine does not record
+  or GEO row's (`rl_policy`, `geo_policy`) replay-only control, retired for sending, runs for it while the engine
+  records it (`Exploration.recording`; rl-v1 prereg amendment E4: RBRC15 "never reaches `_send`"); one it does not record
   (hash-refused, invalid, dark) does not, and neither does a retired control of any other learning arm.
 * Once a minute (`refresh`, beside the cost reads) this host's ledger is read (an rl-v1 `<ARM>RL` row: its own
   account's rows only, `read_accounts`) over the fills sent on or after the block's `since` (its registration day,
@@ -124,9 +124,11 @@ def start(eng: Engine, ex: Exploration) -> None:
         ctl = ex.arms.get(block.control)
         if ctl is None:
             why: str | None = f"control {block.control} is not configured on {eng.cfg.account_id}"
-        elif ctl.arm_id in ex.retired and not (arm.spec.rl_policy and ctl.spec.control_mode == "replay_only"
+        elif ctl.arm_id in ex.retired and not ((arm.spec.rl_policy or arm.spec.geo_policy)
+                                               and ctl.spec.control_mode == "replay_only"
                                                and ctl.arm_id in ex.recording):
-            # an RL row's replay-only control retired for sending still records (`Exploration.recording`): it runs
+            # an RL or GEO row's replay-only control retired for sending still records (`Exploration.recording`):
+            # it runs (geo-v1 card section 7; research-director review 2026-12-11 item 1)
             why = f"control {block.control} may not enter on {eng.cfg.account_id}"
         else:
             why = control_match_refusal(arm.spec, ctl.spec)
