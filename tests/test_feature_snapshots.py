@@ -161,7 +161,10 @@ def test_the_job_is_bounded_newest_first_and_never_redoes_a_candidate(tmp_path, 
     assert fs.snapshot_pending(db, store, max_decisions=10, **kw)["written"] == 0
     cov = fs.coverage(db, since=START)
     assert cov == {"candidates": 5, "snapshots": 4, "with_features": 4, "written_pit": 0,    # no write times stored
-                   "ratio": pytest.approx(0.8)}
+                   "ratio": pytest.approx(0.8),
+                   # both coverage ratios (learning lane 1): every decision here is before NOMINAL_FROM
+                   "admissible": 0, "labels": 0, "features_of_admissible": None, "admissible_of_labels": None,
+                   "admissible_of_candidates": 0.0}
 
 
 def test_an_account_with_no_bars_is_skipped_and_retried_another_night(tmp_path):

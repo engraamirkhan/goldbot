@@ -355,7 +355,10 @@ research:
                                      #   pot that names its £. Rollback: equal
     meta_labeller: false             # H-62 Sunday retrain: retired 2026-11-13 (0 model rows, no candidate trainable)
     feature_snapshots: true          # default-feature vector of every gold candidate, point in time, from stored bars
-    snapshot_max_decisions: 600      #   decision bars a night (newest first; the backlog fills over later nights)
+    snapshot_max_decisions: 2400     #   decision bars a night: the TF_QUOTAS floors, then any timeframe's backlog
+                                     #   newest first (coverage lane 2026-12-11: 600 scaled the 1m/5m/15m quotas below
+                                     #   their ~150-180 bars a day, so 2,700 candidates waited). The 25-min deadline
+                                     #   still bounds the night (0.46 s a bar: about 18 min at 2,400). Rollback: 600
   self_retrain:                      # weekly per-arm meta-label filter (owner 2026-11-24; research/self_retrain.py,
                                      #   docs/research/prereg-2026-11-24-self-retrain.md): replay labels of every
                                      #   candidate (taken or not) + point-in-time snapshots, purged walk-forward, gate vs

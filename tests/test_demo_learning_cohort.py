@@ -202,7 +202,12 @@ def test_vantage_cohort_ships_the_rl_v1_vantage_arms_with_tighter_caps() -> None
     rows = _spec_rows()
     assert {a for a in co.arms if rows[a].role != "learning"} == {"RBR15", "S1A", "S1B"}
     assert all(rows[a].retired for a in co.arms)
-    assert not {f"LC{a}" for a in co.arms} & set(van.exploration.arms)        # no LC* control on vantage (no read)
+    # learning lane 1 (2026-12-11) supersedes "no LC* control on vantage": the cohort arms' replay-only learning
+    # controls are registered, exactly ops.accounts.SHARED_REPLAY_CONTROLS' ids (never sent: tests/
+    # test_vantage_replay_controls.py)
+    shared = frozenset().union(*acc_mod.SHARED_REPLAY_CONTROLS.values())
+    assert {f"LC{a}" for a in co.arms} & set(van.exploration.arms) == shared
+    assert all(rows[a].role == "control" and rows[a].control_mode == "replay_only" for a in shared)
     from goldbot.research.self_retrain import count_only_arms
     assert count_only_arms([a for a in accounts.values() if a.enabled]) == {"vantage": frozenset(ARMS["vantage"])}
 

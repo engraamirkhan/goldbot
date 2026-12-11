@@ -521,7 +521,8 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
         if bad := [i for i in lost if i in invalid or unnamed or not readable]:
             raise ValueError(f"exploration arms {bad} on {acc.account_id} have a bad row and no last good row: "
                              f"refusing to start (dropping them would close their positions as orphans)")
-    if bad_shared := shared_rl_problems(ex.arms, specs):
+    from goldbot.ops.accounts import shared_control_problems
+    if bad_shared := shared_rl_problems(ex.arms, specs) + shared_control_problems(ex.arms, specs):
         raise ValueError(f"{acc.account_id}: {'; '.join(bad_shared)}")
     arms, dropped = [], []
     for arm_id in sorted(ex.arms):

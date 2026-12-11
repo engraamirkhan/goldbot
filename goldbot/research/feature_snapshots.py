@@ -265,13 +265,27 @@ def _tf_seconds(tf: str) -> int:
 def select_keys(keys: pd.DataFrame, *, quotas: Mapping[str, int] | None, limit: int) -> pd.DataFrame:
     """The night's decision bars: without `quotas` the newest `limit` shared between the accounts (`_fair`); with
     them each timeframe's quota (DEFAULT_TF_QUOTA when unnamed), the slowest timeframe first, each `_fair`, then at
-    most `limit` in that order."""
+    most `limit` in that order. Work-conserving (coverage lane 2026-12-11): the quotas are each timeframe's floor, not
+    its ceiling. Capacity they leave unused goes to the remaining keys of every timeframe with a quota above 0, newest
+    first and `_fair` between the accounts. Brain 2026-12-10: the 600-bar cap was scaled to quotas of 94 for 1m and 126
+    for 15m against about 150 and 180 bars arriving a day, so the night used 363 of 600 bars and a 2,700-candidate
+    backlog never cleared."""
     if quotas is None:
         return _fair(keys, limit)
     parts = [_fair(g, int(quotas.get(str(tf), DEFAULT_TF_QUOTA)))
              for tf, g in sorted(keys.groupby("tf", sort=False), key=lambda t: (-_tf_seconds(str(t[0])), str(t[0])))]
     parts = [p for p in parts if len(p)]          # a timeframe with quota 0 is skipped
-    return pd.concat(parts, ignore_index=True).head(limit) if parts else keys.iloc[0:0]
+    first = pd.concat(parts, ignore_index=True).head(limit) if parts else keys.iloc[0:0]
+    room = limit - len(first)
+    if room <= 0:
+        return first
+    open_tf = keys["tf"].astype(str).map(lambda tf: int(quotas.get(tf, DEFAULT_TF_QUOTA)) > 0).to_numpy(dtype=bool)
+    taken = pd.MultiIndex.from_frame(first[["account_id", "tf", "decision_ns"]]) if len(first) else None
+    left = keys[open_tf]
+    if taken is not None and len(left):
+        left = left[~pd.MultiIndex.from_frame(left[["account_id", "tf", "decision_ns"]]).isin(taken)]
+    spill = _fair(left, room)
+    return pd.concat([first, spill], ignore_index=True) if len(spill) else first
 
 
 def scaled_quotas(quotas: Mapping[str, int], cap: int) -> dict[str, int]:
@@ -453,16 +467,28 @@ def coverage(db: Database, *, since: pd.Timestamp, instruments: Mapping[str, str
     """GOLD candidates decided since `since`, how many have a snapshot row, how many carry features and how many of
     those are strictly point in time (`pit` written): the review's "snapshot coverage ratio", reported nightly
     (memory verify-learning-outputs: show counts, never schedules)."""
+    from goldbot.research.self_retrain import NOMINAL_FROM
     cut = int(pd.Timestamp(since).tz_convert("UTC").value)
     with db.connection() as conn:
         df = pd.read_sql_query(
-            "SELECT o.arm_id, s.status, s.pit FROM exploration_obs o LEFT JOIN exploration_feature_snapshots s "
-            "ON s.candidate_id = o.candidate_id WHERE o.decision_ns >= ?", conn, params=(cut,))
+            "SELECT o.arm_id, o.decision_ns, s.status, s.pit, r.candidate_id IS NOT NULL AS labelled "
+            "FROM exploration_obs o LEFT JOIN exploration_feature_snapshots s ON s.candidate_id = o.candidate_id "
+            "LEFT JOIN exploration_replay r ON r.candidate_id = o.candidate_id AND r.replay_version = 'r2' "
+            "WHERE o.decision_ns >= ?", conn, params=(cut,))
     df = _gold(df, instruments) if not df.empty else df
     n = len(df)
     ok = int((df["status"] == "ok").sum()) if n else 0
+    # quant on learning lane 1 (2026-12-11): every coverage read states both ratios. Admissible: decided on or after
+    # self_retrain.NOMINAL_FROM (no earlier decision can get a point-in-time snapshot)
+    adm = (df["decision_ns"].astype("int64") >= int(NOMINAL_FROM.value)).to_numpy() if n else np.zeros(0, dtype=bool)
+    lab = df["labelled"].astype(bool).to_numpy() if n else np.zeros(0, dtype=bool)
+    n_adm, ok_adm = int(adm.sum()), int(((df["status"] == "ok").to_numpy() & adm).sum()) if n else 0
     return {"candidates": n, "snapshots": int(df["status"].notna().sum()) if n else 0, "with_features": ok,
-            "written_pit": int((df["pit"] == "written").sum()) if n else 0, "ratio": ok / n if n else None}
+            "written_pit": int((df["pit"] == "written").sum()) if n else 0, "ratio": ok / n if n else None,
+            "admissible": n_adm, "labels": int(lab.sum()),
+            "features_of_admissible": ok_adm / n_adm if n_adm else None,
+            "admissible_of_labels": int((adm & lab).sum()) / int(lab.sum()) if lab.any() else None,
+            "admissible_of_candidates": n_adm / n if n else None}
 
 
 # ---------------------------------------------------------------------------------------------- sanity

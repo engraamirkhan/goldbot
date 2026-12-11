@@ -35,6 +35,10 @@ The measurement, per (broker, cohort arm):
   BOOT_SEED); and the approximate money per R (`gbp_per_r`, in the account currency named by `gbp_per_r_currency`:
   median loss at the gate's stop of the arm's closed fills on the broker's cohort accounts, sent before the report
   day's end). The unmatched share is over every labelled candidate, settled or not.
+* Replay-only controls (prereg-amendment-2026-12-11-vantage-replay-controls.md): a `control_mode: replay_only`
+  control's row is flagged `control=replay`; its decisive delta is the arm's r2 label against the control's r2 label,
+  and the arm's fill delta against the same twin (`fill_excess_r`) is reported beside it, never decisive. The control
+  accounts are named, and an event recorded under several accounts or brokers counts once.
 * Flags: no control named; "control not recorded on broker" (no control row on that broker); a control with rows but
   no replay label; no arm candidate; unmatched above `arm_lifecycle.MAX_UNMATCHED` (the control's hours or sides do
   not cover the arm's: a GD1-like 00 UTC arm against a 07-13 UTC control reads 100 % unmatched); thinner than the
@@ -80,6 +84,8 @@ BOOT_SEED = 20261205            # fixed: a re-run of the same data gives the sam
 CI_LEVEL = 0.95
 RECENT_DAYS = 7                 # the window of the lifecycle-writes count the job reports
 NOT_RECORDED = "control not recorded on broker"
+REPLAY_FLAG = ("control=replay: a replay_only control (recorded refused, never sent); the decisive delta is arm r2 "
+               "label vs control r2 label, the fill delta is reported only")
 RULE = "twin report (report only, K 0; goldbot/research/twin_report.py)"
 ControlSource = Literal["named", "catalogue", "learning"]
 
@@ -112,6 +118,13 @@ class TwinRow(FrozenRecord):
     gbp_per_r: float | None = None          # median loss at the stop of the arm's closed fills, account currency
     gbp_per_r_currency: str | None = None   # that account currency (None: undeclared or mixed on the cohort accounts)
     n_gbp_per_r: int = 0
+    # prereg-amendment-2026-12-11-vantage-replay-controls.md (quant conditions 2, 4, 5): a `control_mode:
+    # replay_only` control is flagged `control=replay`; the decisive delta stays arm r2 label vs control r2 label
+    # (excess_r, ci_*); the arm's fill-based delta against the same twin is reported beside it and never decides
+    control_replay: bool = False
+    control_accounts: list[str] = []        # the accounts the control's rows came from (keyed by account)
+    fill_excess_r: float | None = None      # mean (arm fill R - its cumulative twin) over matched filled candidates
+    n_fill: int = 0
     flags: list[str] = []
     evidence: Literal[False] = False        # report only: never read for edge, never K
     rule: str = RULE
@@ -190,7 +203,7 @@ def _settled_days(per: pd.DataFrame, arm: Arm, now: pd.Timestamp) -> set[str]:
 
 def read_row(obs: pd.DataFrame, arm: Arm, *, broker: str, control: str | None, source: ControlSource | None,
              since: str | None, day: str, now: pd.Timestamp, money: tuple[float | None, int] = (None, 0),
-             currency: str | None = None) -> TwinRow:
+             currency: str | None = None, replay_control: bool = False) -> TwinRow:
     """One (broker, arm)'s row from the broker's candidates `obs` (module docstring). The cohort's `since` bounds the
     arm's and the control's rows alike (quant F2); only settled days enter the figures (quant F3)."""
     window = obs if since is None else obs[obs["decision_utc"] >= pd.Timestamp(since, tz="UTC")]
@@ -201,14 +214,18 @@ def read_row(obs: pd.DataFrame, arm: Arm, *, broker: str, control: str | None, s
         day=day, broker=broker, arm_id=arm.id, control_arm=control, control_source=source, since=since,
         n_arm=int(fig["n_cands"]), n_unlabelled=int(terms["n_unlabelled"].sum()),
         n_unsettled_days=int((~terms["day"].astype(str).isin(settled)).sum()),
-        gbp_per_r=money[0], gbp_per_r_currency=currency, n_gbp_per_r=money[1])
-    flags: list[str] = []
+        gbp_per_r=money[0], gbp_per_r_currency=currency, n_gbp_per_r=money[1], control_replay=replay_control)
+    flags: list[str] = [REPLAY_FLAG] if replay_control else []
     if not base["n_arm"]:
         flags.append("no replayed arm candidate in the window")
     if control is None:
         flags.append("no control: neither the ARM-SPEC, the catalogue nor a learning block names one")
         return TwinRow(**base, flags=flags)
     rows = window[(window["arm_id"] == control) & (window["session_day"].astype(str) <= day)]
+    if "account_id" in rows:
+        base["control_accounts"] = sorted({str(a) for a in rows["account_id"]})
+    # one row per event whatever account or broker recorded it (quant condition 5): the event key without the broker
+    rows = rows.drop(columns=["broker"], errors="ignore")
     base["n_control_rows"] = len(one_per_event(rows))
     ctrl = one_per_event(rows[rows["label_sim_r"].notna()])
     base["n_control"] = len(ctrl)
@@ -237,6 +254,11 @@ def read_row(obs: pd.DataFrame, arm: Arm, *, broker: str, control: str | None, s
     if len(x) >= 2 and float(np.std(x, ddof=1)) > 0:
         base["day_d"] = round(float(x.mean() / np.std(x, ddof=1)), 4)
     base["ci_lo"], base["ci_hi"] = day_bootstrap(matched)
+    if "label_fill_r" in cands:                 # reported beside the label delta, never decisive
+        fill = pd.to_numeric(cands["label_fill_r"], errors="coerce").to_numpy(dtype=float)
+        has = ok & np.isfinite(fill)
+        if has.any():
+            base.update(fill_excess_r=round(float((fill[has] - twin[has]).mean()), 4), n_fill=int(has.sum()))
     both = np.isfinite(same)
     if both.any():
         sd = pd.Series(r[both] - same[both]).groupby(cands["session_day"].astype(str).to_numpy()[both]).mean()
@@ -279,8 +301,10 @@ def run(db: Database, *, members: Mapping[str, Mapping[str, str | None]], arms: 
             try:
                 money = gbp_per_r(db, arm_id, accounts.get(broker, ()),
                                   pd.Timestamp(since, tz="UTC") if since is not None else None, day=day)
+                ctrl_arm = arms.get(control) if control is not None else None
                 out.append(read_row(frame, arm, broker=broker, control=control, source=source, since=since, day=day,
-                                    now=now, money=money, currency=(currency or {}).get(broker)))
+                                    now=now, money=money, currency=(currency or {}).get(broker),
+                                    replay_control=ctrl_arm is not None and ctrl_arm.control_mode == "replay_only"))
             except Exception as exc:            # noqa: BLE001 - one arm's failure must not hide the others' rows
                 log.exception("twin report: the read of %s on %s raised", arm_id, broker)
                 out.append(TwinRow(day=day, broker=broker, arm_id=arm_id, control_arm=control,

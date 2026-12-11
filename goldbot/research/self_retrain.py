@@ -394,6 +394,31 @@ def unlabelled_complete(db: Database, *, broker: str, cutoff: pd.Timestamp,
     return int((done & ~cands["candidate_id"].astype(str).isin(known).to_numpy()).sum())
 
 
+def coverage_ratios(counts: Mapping[str, Any]) -> dict[str, float | None]:
+    """Both coverage ratios every coverage read states (quant on learning lane 1, 2026-12-11): with_features /
+    admissible (what the snapshots cover of what may be trained on) and admissible / labels (labels decided before
+    NOMINAL_FROM can never get a point-in-time snapshot). None for an empty denominator."""
+    labels, adm, feats = int(counts.get("labels") or 0), int(counts.get("admissible") or 0), \
+        int(counts.get("with_features") or 0)
+    return {"features_of_admissible": feats / adm if adm else None, "admissible_of_labels": adm / labels if labels else None}
+
+
+def _coverage_text(run: Mapping[str, Any]) -> str | None:
+    """'<broker> with_features/admissible F/A (p%), admissible/labels A/L (q%)' from a run row's detail counts; None
+    when the row carries no admissible count (a failed or older row)."""
+    try:
+        c = json.loads(run.get("detail") or "{}").get("counts") or {}
+    except (TypeError, ValueError):
+        return None
+    if "admissible" not in c:
+        return None
+    labels, adm, feats = int(c.get("labels") or 0), int(c["admissible"] or 0), int(c.get("with_features") or 0)
+    r = coverage_ratios(c)
+    pct = lambda v: "n/a" if v is None else f"{v:.0%}"  # noqa: E731
+    return (f"{run.get('broker')} with_features/admissible {feats}/{adm} ({pct(r['features_of_admissible'])}), "
+            f"admissible/labels {adm}/{labels} ({pct(r['admissible_of_labels'])})")
+
+
 def load_rows(db: Database, *, broker: str, cutoff: pd.Timestamp, holdout: tuple[pd.Timestamp, pd.Timestamp] | None,
               held_out: Collection[str] = (), instruments: Mapping[str, str] | None = None,
               nominal_ok: Collection[str] = (), capped: Collection[tuple[str, str]] = (), spec: Spec = SR_V2,
@@ -475,6 +500,7 @@ def load_rows(db: Database, *, broker: str, cutoff: pd.Timestamp, holdout: tuple
               "nominal": int((rows["_pit"] == "nominal").sum()) if len(rows) else 0,
               "controls": int(rows["is_control"].sum()) if len(rows) else 0,
               "nominal_rank3_beyond_24h": n_rank3}
+    counts.update(coverage_ratios(counts))
     tf_rows = rows["tf"].astype(str) if len(rows) else pd.Series(dtype=str)
     by_tf: dict[str, dict[str, int]] = {}
     for tf in sorted(set(tf_all) | set(CELL_TFS)):
@@ -1280,7 +1306,8 @@ def health(runs: Sequence[Mapping[str, Any]], now: pd.Timestamp, *, enabled: boo
     msg = (f"last run {last:%Y-%m-%d %H:%M} UTC: {labels} labels{unknown}, {feats} with features, {arms} arms, {weights} "
            f"weights, {active} active (promoted), {served} serving the demo gate (filters `may_gate` accepts on "
            "gate-eligible arms, engine/shadow_scoring.py; model_watch rolls back a shadow one on harm)"
-           + "".join(f"; {s}" for s in skipped))
+           + "".join(f"; {s}" for s in skipped)
+           + "".join(f"; {t}" for t in (_coverage_text(r) for r in ok) if t))
     if now - last > RUN_MAX_AGE:
         return "warn", f"no self-retrain run for {(now - last).days} d (> {RUN_MAX_AGE.days} d); {msg}"
     if bad:
