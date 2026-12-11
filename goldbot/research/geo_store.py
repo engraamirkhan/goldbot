@@ -417,6 +417,17 @@ def suspension_state(db: Database) -> Literal["clear", "suspended", "unread"]:
     return "clear" if row is None else "suspended"
 
 
+def suspended_since(db: Database) -> int | None:
+    """When the kill latch was first set (the earliest `geo_suspended` row, ns); None when clear or unreadable. The
+    learning contract dates `killed` by it (SRE re-verify S7 N3: WARN for 7 days from the latch, then FAIL)."""
+    try:
+        with db.connection() as conn:
+            row = conn.execute("SELECT MIN(written_ns) FROM geo_suspended").fetchone()
+    except sqlite3.Error:
+        return None
+    return None if row is None or row[0] is None else int(row[0])
+
+
 FAMILY: Literal["geo-v1"] = "geo-v1"
 Verdict = Literal["PASS", "NULL", "ABSTAIN", "HARMFUL", "NOT_READY"]
 

@@ -95,8 +95,31 @@ class LearningJob(FrozenRecord):
     market_days: bool = False         # its output is the day's trades: a run for a market-closed day is not counted
     gated: frozenset[str] = frozenset()           # not_started reasons its card pre-registers as waiting, not stalled
     gated_until: dict[str, date | None] = {}      # gate -> the card's deadline (its last ok UTC day); None: none
-    terminal: frozenset[str] = frozenset()        # not_started reasons that end the spec: WARN every run, never FAIL
+    terminal: dict[str, int] = {}                 # `<end>:<YYYY-MM-DD>` ends the spec: WARN this many days, then FAIL
     gated_days: dict[str, int] = {}               # `<gate>:<YYYY-MM-DD>` -> ok for this many days after that day
+
+    def ended(self, out: Output, day: date) -> tuple[Status, str] | None:
+        """The verdict when every not_started reason of `out` is a terminal end state `<end>:<YYYY-MM-DD>` (SRE
+        re-verify S7 N3): WARN up to that day + `terminal[end]` (the time to record the closure in CLOSED_SPECS, whose
+        FAIL then takes the jobs out of JOBS), FAIL after it, and FAIL at once for an end without a readable day (no
+        deadline can be set). None otherwise (judged as normal)."""
+        if not out.not_started:
+            return None
+        ends: list[date | None] = []
+        for r in out.not_started:
+            name, _, detail = r.partition(":")
+            if name not in self.terminal:
+                return None
+            try:
+                ends.append(date.fromisoformat(detail) + timedelta(days=self.terminal[name]))
+            except ValueError:
+                ends.append(None)
+        if None in ends:
+            return "fail", "terminal: the spec is closed by its kill rule, latch day unreadable; record the closure"
+        by = min(d for d in ends if d is not None)
+        if day <= by:
+            return "warn", f"terminal: the spec is closed by its kill rule; record the closure in CLOSED_SPECS by {by}"
+        return "fail", f"terminal: the spec is closed by its kill rule; closure not recorded in CLOSED_SPECS by {by}"
 
     def gate(self, out: Output, day: date) -> str | None:
         """"gated until <deadline>" when every not_started reason of `out` is one of `gated`, by exact name (SRE
@@ -199,9 +222,11 @@ GEO_REFIT_GATES: dict[str, date | None] = {"k_not_booked": GEO_K_BOOKED_BY,
                                            "history_not_passed:no_completion_row": GEO_G3_BY,
                                            "history_not_passed:not_booked_in_ledger": GEO_G3_BY,
                                            "shadow_pointer": GEO_CHAMPION_BY}
-# the kill latch (card section 8; code review S6 C4): procedure-wide and terminal for the spec. A deliberate end
-# state, so WARN on every run (it stays visible) and never the three-WARN FAIL loop
-GEO_TERMINAL = frozenset({"killed"})
+# the kill latch (card section 8; code review S6 C4): procedure-wide and terminal for the spec. `killed:<latch day>`
+# is a deliberate end state, not a stalled learner: WARN (never the three-WARN loop) for 7 days from the latch, the
+# research-director's time to record the closure in CLOSED_SPECS, then FAIL (SRE re-verify S7 N3); once recorded,
+# the closed-spec FAIL in `review` holds until the jobs leave goldbot.ops.jobs.JOBS
+GEO_TERMINAL: dict[str, int] = {"killed": 7}
 # the pre-registered freeze after two reverts in 7 days (card section 10; code review S6 C5): `weekly_only:<freeze
 # day>` waits for the weekly refit, so it is ok for 7 days after the freeze and judged as normal after that
 GEO_FINETUNE_DATED: dict[str, int] = {"weekly_only": 7}
@@ -264,9 +289,10 @@ def judge(job: str, result: Mapping[str, Any] | None, previous: Mapping[str, Any
     day = (slot if slot is not None else now).tz_convert("UTC").date()
     if out is not None and (gate := spec.gate(out, day)) is not None:
         return Mark(status="ok", zero=[*zero, gate], streak=0, since=None)
-    if out is not None and out.not_started and set(out.not_started) <= spec.terminal:
-        # a deliberate end state (geo-v1's kill latch; code review S6 C4): WARN each run, never a FAIL loop
-        return Mark(status="warn", zero=[*zero, "terminal: the spec is closed by its kill rule"], streak=1, since=now)
+    if out is not None and (end := spec.ended(out, day)) is not None:
+        # a deliberate end state (geo-v1's kill latch; code review S6 C4, SRE re-verify S7 N3): no three-WARN loop,
+        # WARN until the closure's deadline, then FAIL
+        return Mark(status=end[0], zero=[*zero, end[1]], streak=1, since=now)
     if not empty and spec.market_days and market_closed(day):
         zero = [*zero, f"market closed {day:%Y-%m-%d} (not counted)"]
         if before is None or before.status == "ok":

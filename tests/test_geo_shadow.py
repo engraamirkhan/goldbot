@@ -317,7 +317,7 @@ def test_after_the_kill_latch_the_refit_writes_no_shadow_and_reports_killed(db):
     gs.suspend(db, "x" * 64, rule="e_process", detail="t", now=NOW - DAY)
     t = Trainer(rounds=40)
     run = _refit(db, _demo(60), gate_ok=True, trainer=t)
-    assert run.not_started == ("killed",) and t.calls == [] and gs.serving(db) is None and _actions(db) == []
+    assert run.not_started == ("killed:2026-12-10",) and t.calls == [] and gs.serving(db) is None and _actions(db) == []
 
 
 def test_after_the_kill_latch_no_shadow_can_be_written(db):
@@ -330,16 +330,17 @@ def test_after_the_kill_latch_no_shadow_can_be_written(db):
 def test_after_the_kill_latch_the_fine_tune_reports_killed(db):
     _root(db)
     gs.suspend(db, "x" * 64, rule="e_process", detail="t", now=NOW - DAY)
-    assert _finetune(db, _demo(60)).not_started == ("killed",)
+    assert _finetune(db, _demo(60)).not_started == ("killed:2026-12-10",)       # dated by the latch (S7 N3)
 
 
 @pytest.mark.parametrize("job", ["geo_finetune", "geo_refit"])
-def test_killed_is_a_terminal_warn_never_a_fail_loop(job):
+def test_killed_is_a_terminal_warn_never_a_three_warn_fail_loop_inside_its_closure_week(job):
+    """Inside the 7 days from the latch (S7 N3; the FAIL after them is tests/test_learning_contract.py)."""
     from goldbot.ops import learning_contract as LC
     prev = None
     for k in range(6):
         now = pd.Timestamp("2027-03-01 23:55", tz="UTC") + pd.Timedelta(days=k)
-        result = {"rows_in": 0, "weights_changed": 0, "published": 0, "not_started": ["killed"]}
+        result = {"rows_in": 0, "weights_changed": 0, "published": 0, "not_started": ["killed:2027-03-01"]}
         mark = LC.judge(job, result, prev, now)
         assert mark is not None and mark.status == "warn" and any("terminal" in z for z in mark.zero)
         prev = {**result, LC.CONTRACT_KEY: mark.model_dump(mode="json")}

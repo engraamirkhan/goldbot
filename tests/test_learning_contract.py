@@ -468,3 +468,45 @@ def test_a_gate_name_with_a_detail_appended_is_not_the_gate():
     m = judge("geo_finetune", {**GEO_UNBOOKED, "not_started": ["no_champion:anything"]},
               now=pd.Timestamp("2027-01-04 23:50", tz="UTC"))
     assert m.status == "warn"
+
+
+# --------------------------------------------------------------------------------------------- geo-v1 kill latch (S7 N3)
+GEO_KILLED: dict[str, Any] = {"rows_in": 0, "weights_changed": 0, "published": 0, "not_started": ["killed:2027-03-01"]}
+
+
+@pytest.mark.parametrize("job", ["geo_finetune", "geo_refit"])
+def test_killed_warns_for_7_days_from_the_latch_then_fails_until_the_closure_is_recorded(job):
+    """SRE re-verify S7 N3: the kill latch is terminal for the spec, but a WARN for ever would let the closure go
+    unrecorded. `killed:<latch day>` reads WARN up to the latch day + 7 (the RD records the closure in CLOSED_SPECS),
+    then FAIL; no three-WARN streak in between."""
+    marks = _nights(job, GEO_KILLED, ["2027-03-01", "2027-03-02", "2027-03-03", "2027-03-04", "2027-03-08",
+                                      "2027-03-09"])
+    assert [m.status for m in marks] == ["warn"] * 5 + ["fail"]
+    assert all(m.streak == 1 for m in marks[:5])
+    assert any("record the closure in CLOSED_SPECS by 2027-03-08" in z for z in marks[0].zero)
+    assert any("not recorded in CLOSED_SPECS by 2027-03-08" in z for z in marks[-1].zero)
+
+
+def test_a_killed_reason_without_its_latch_day_fails_at_once():
+    """An undatable latch cannot be given a deadline: FAIL, never a WARN for ever."""
+    for reason in ("killed", "killed:not-a-day"):
+        m = judge("geo_finetune", {**GEO_KILLED, "not_started": [reason]},
+                  now=pd.Timestamp("2027-03-01 23:50", tz="UTC"))
+        assert m.status == "fail" and any("terminal" in z for z in m.zero)
+
+
+def test_killed_beside_another_reason_is_judged_as_normal():
+    m = judge("geo_finetune", {**GEO_KILLED, "not_started": ["killed:2027-03-01", "no_demo_rows"]},
+              now=pd.Timestamp("2027-03-01 23:50", tz="UTC"))
+    assert m.status == "warn" and not any("terminal" in z for z in m.zero)
+
+
+def test_once_the_kill_closure_is_recorded_the_geo_jobs_still_scheduled_fail_naming_the_decision(monkeypatch):
+    """After the RD records geo-v1 in CLOSED_SPECS, the existing closed-spec FAIL holds until the jobs leave JOBS."""
+    closed = LC.ClosedSpec(spec="geo-v1", closed=pd.Timestamp("2027-03-05").date(), decision="docs/x.md (killed)")
+    monkeypatch.setitem(LC.CLOSED_SPECS, "geo-v1", closed)
+    found = LC.review({"geo_finetune": {"last_result": GEO_KILLED}, "geo_refit": {"last_result": GEO_KILLED}})
+    assert [(f.job, f.status) for f in found] == [("geo_finetune", "fail"), ("geo_refit", "fail")]
+    assert all("geo-v1 closed 2027-03-05" in f.reason and "remove it" in f.reason for f in found)
+    assert set(LC.closed_but_scheduled(["geo_finetune", "geo_refit", "geo_label"])) == {
+        "geo_finetune", "geo_refit", "geo_label"}

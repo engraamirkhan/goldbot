@@ -463,9 +463,14 @@ def _visible(demo: pd.DataFrame, now: pd.Timestamp) -> pd.DataFrame:
 KILLED = "killed"             # the kill latch is set: terminal for the spec (learning_contract `terminal`)
 
 
-def killed_reason(state: str) -> str:
-    """not_started for a set kill latch (`killed`, terminal) or an unreadable one (`suspension_unread`, a fault)."""
-    return KILLED if state == "suspended" else "suspension_unread"
+def killed_reason(db: Database, state: str) -> str:
+    """not_started for a set kill latch (`killed:<latch day>`, terminal) or an unreadable one (`suspension_unread`, a
+    fault). The latch day dates the closure deadline (SRE re-verify S7 N3: WARN for 7 days, then FAIL); a latch whose
+    day cannot be read stays a bare `killed`, which the contract FAILs at once."""
+    if state != "suspended":
+        return "suspension_unread"
+    since = gs.suspended_since(db)
+    return KILLED if since is None else f"{KILLED}:{pd.Timestamp(since, tz='UTC'):%Y-%m-%d}"
 
 
 def _loop_refused(job: Job, booked_loop_sha: str) -> GeoRun | None:
@@ -500,7 +505,7 @@ def finetune(db: Database, *, demo: pd.DataFrame, history: pd.DataFrame, probe: 
                        champion_sha=ptr.model_sha, served_sha=ptr.model_sha, features=counts)
     susp = gs.suspension_state(db)
     if susp != "clear":
-        return _report(job, warnings=["geo:no_update"], not_started=[killed_reason(susp)],
+        return _report(job, warnings=["geo:no_update"], not_started=[killed_reason(db, susp)],
                        champion_sha=ptr.model_sha, served_sha=ptr.model_sha, features=counts)
     try:
         champ = gs.load(db, ptr.model_sha)
@@ -594,7 +599,7 @@ def refit(db: Database, *, demo: pd.DataFrame, history: pd.DataFrame, probe: pd.
         return refused
     susp = gs.suspension_state(db)
     if susp != "clear":                         # the kill latch closed the spec: no fit, no shadow (C4)
-        return _report(job, warnings=["geo:no_update"], not_started=[killed_reason(susp)])
+        return _report(job, warnings=["geo:no_update"], not_started=[killed_reason(db, susp)])
     warns: list[str] = []
     read_ok, read_why = gs.history_read_passed(read_ledger, read_key=booked_read_key, spec_sha=booked_spec_sha)
     registry_ok = verdict_of([dict(r) for r in registry_rows], dict(history_trial)) == HISTORY_PASS
