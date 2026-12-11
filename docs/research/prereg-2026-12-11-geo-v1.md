@@ -207,8 +207,11 @@ other rows under this K.
 ## 8. Kill rule and G3
 
 - **Kill** (computed in `geo_label`, writes `geo_suspended`; GEO rows serve G0 thereafter; K stays booked; the spec
-  closes): either the anytime-valid harm e-process against G0 **> 20**, or cumulative Δ against G0 **< −0.05 R after
-  500 served candidates**. The e-process is the sr-v4 rev 9 per-row empirical-Bernstein process (clip ±10 R, λ cap
+  closes): either the anytime-valid harm e-process against G0 **> 20**, or **kill clause 2** (quant S6 ruling Q1),
+  read nightly over every model-branch row of the procedure, shadow rows included, in decision order, tripping when
+  all three hold: n ≥ KILL_N = 500, m̄ < KILL_DELTA = −0.05 R, and m̄ + KILL_Z·SE_day < 0, where m̄ is the mean Δ
+  against G0, SE_day = sqrt(Σ_d (S_d − n_d·m̄)²) / n (S_d the sum of Δ on session day d, n_d its rows) and
+  KILL_Z = 3.0 (section 10a). The e-process is the sr-v4 rev 9 per-row empirical-Bernstein process (clip ±10 R, λ cap
   1/2). **Threshold ladder fixed now (quant ruling 4):** 20, then 25, 30, 40. Before the first GEO send, S2's code runs
   the sr-v4 rev 9 false-alarm simulations (label-blind; false-alarm Clopper-Pearson upper ≤ 0.055 in every cell) and
   the threshold is the first rung of the ladder that passes, recorded with the sim log hash in a 0-K label-blind
@@ -218,7 +221,8 @@ other rows under this K.
   re-run, widened or renamed.
 - **G3 amendment (quant, 2026-12-11, the promotion deadlock; section 10a):** read "ACTIVE" as a geo-v1 model in
   SHADOW or CHAMPION by 2027-01-15, and CHAMPION by 2027-02-15. Otherwise the learning stage closes under G3 as above.
-  The simulation was run (section 10a): rung 20 passes every cell, so KILL_E = REVERT_E = 20.
+  The simulation was run (section 10a): rung 20 passes every cell, so KILL_E = REVERT_E = 20; the union sim with
+  kill clause 2 passes at KILL_Z = 3.0.
 
 ## 9. K, budget and dates
 
@@ -265,7 +269,9 @@ deliberate (quant ruling 5): a strict beat-the-parent test on 5 days selects on 
 model are the G0 and random-template comparisons on the 20-day score, plus the auto-revert below.
 
 **Rollback:** fine-tune trees are appended, so a revert drops them (re-point to `parent_sha`). Auto-revert when the
-forward e-process against the parent crosses 20 or the 200-candidate rolling Δ against G0 falls below −0.05 R. Two
+forward e-process against the parent crosses 20 or **revert clause 2** trips (quant S6 ruling Q1; the rolling window
+is deleted): the same form as kill clause 2, over the served champion sha's own model-branch rows since its pointer
+row, cumulative, tripping when n ≥ REVERT_MIN_N = 200, m̄ < −0.05 R and m̄ + KILL_Z·SE_day < 0. Two
 reverts within 7 days freeze the model to the weekly refit and report FAIL.
 
 **Each run reports:** rows used (history, new demo, demo total), trees added, leaf-value L2 change, share of decisions
@@ -338,27 +344,41 @@ A refit challenger's parent is the served champion.
 | KILL_E | 20 |
 | KILL_N | 500 |
 | KILL_DELTA | −0.05 |
+| KILL_Z | 3.0 (S6 union sim) |
 | REVERT_E | 20 |
+| REVERT_MIN_N | 200 |
 | PREQ_MIN_DAYS | 20 |
 | PREQ_MIN_N | 200 |
 | MAX_SHADOW_ATTEMPTS | 2 |
+| Rate tripwire (days / max per session day) | 20 / 22 |
 | Served split (model / template 0 / random) | 0.72 / 0.20 / 0.08 |
 | Kill-sim log sha256 | `kill_sim_sha256` |
 
 geo_serve reads the split from this record.
 
 **loop_sha.** It is now computed over geo_loop.py, geo_store.py, geo_demo.py and geo_constants.py, in that order:
-606677e8b109801befaa957cd70b4212753bd7fbac18ca3bf167db95db2f8bdf (`python -c "from goldbot.research import geo_loop
-as L; print(L.loop_sha())"`). The K row must carry this value. spec_sha is unchanged at 9d1d1637…30e2.
+909c17ed5fdd0ff913c8c7303800f6292d07a307b2aa0bf4cbad0c0f65ede6ee (`python -c "from goldbot.research import geo_loop
+as L; print(L.loop_sha())"`; S6: kill and revert clause 2, the rate tripwire, demo labels geo-demo-w2-2 with the
+entry rule unified, the label deadline rule; it replaces 606677e8…bdf). The K row must carry this value. spec_sha is
+unchanged at 9d1d1637…30e2.
+
+**Demo labels geo-demo-w2-2, entry rule unified** (quant S6 ruling). Labelled only once every template's deadline is
+past and the bars reach it.
 
 **Kill simulation** (`scripts/research/geo_kill_sim.py`; note `geo-v1-kill-sim-2026-12-11.md`; 0 K, label-blind):
 - Grid: rev 9, with shadow rates at 1.0× and champion rates at 0.72×.
 - Horizon: 1,500 model rows.
 - Seed: 20261129, with 10,000 replications per cell.
-- Result: rung 20 passes every cell. The worst CP upper is 0.0308 (shadow, t3, ICC 0.03 at 22 a day).
-- Log sha256: b03917f643493402068b871771b28ee0d6e388bbac8449750228c9abfa652e4e.
-- The second kill clause (−0.05 R after 500) was reported, not gated. It false-alarms 23 % to 41 % under the null.
-  This is open for a quant ruling before the first send (see the note).
+- First run (e-process alone): rung 20 passes every cell. The worst CP upper is 0.0308 (shadow, t3, ICC 0.03 at 22
+  a day). Log sha256: b03917f643493402068b871771b28ee0d6e388bbac8449750228c9abfa652e4e.
+- S6 union run (quant ruling Q1): kill = e-process > 20 OR kill clause 2 at each session-day end, in all 12 cells;
+  revert = e against the parent > 20 (an independent null path) OR revert clause 2 from 200, in the 6 champion cells.
+  KILL_Z ladder {3.0, 3.25, 3.5}: **3.0 passes every cell.** Worst kill union CP upper 0.0333 (shadow, t3, ICC 0.03
+  at 22 a day); worst revert union 0.0487 (champion, t3, ICC 0.03 at 15.84 a day). Log sha256:
+  cf0fb2dd657020e498b1d007e8310fc0272f9edd14e36d7ca7d1d2c45182c721 (`LOOP.kill_sim_sha256`).
+- Rate tripwire: over the first 20 session days of GEO decisions, if the mean candidates per session day exceeds 22,
+  GEO serves G0 (no sends) until geo_kill_sim.py is rerun at the measured rate, label-blind, and every cell passes;
+  the rerun is a pre-declared 0-K check whose log sha is appended here.
 
 Quant signature: pending.
 

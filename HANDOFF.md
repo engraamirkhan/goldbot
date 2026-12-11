@@ -41,6 +41,18 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   - the kill threshold's false-alarm simulation has not been run.
 
   Also fixed: G6 at serving trailed by 1 ATR, where the labels and the card use 1.5 ATR (`geo_templates.TRAIL_R`).
+- geo-v1 S6 fixes (quant S6 ruling, SRE re-verify, code review C1-C5; card section 8, 10, 10a). loop_sha moves once
+  to 909c17ed…e6ee; spec_sha unchanged.
+  - Kill clause 2 and revert clause 2 are a day-clustered bound (n ≥ 500 / 200, m̄ < −0.05 R, m̄ + 3.0·SE_day < 0);
+    the union sim passes KILL_Z = 3.0 in every cell (log cf0fb2dd…c721).
+  - Rate tripwire (aux 60 `geo_holds`): over 22 GEO candidates a session day in the first 20 days, GEO serves G0
+    until a rerun at the measured rate passes. The measured base-arm rate (Q3, a month-old snapshot) is about 42 a
+    day and a rerun there fails every rung: expect the tripwire to matter.
+  - Demo labels geo-demo-w2-2: entry is the mid open of the decision + send-delay minute; labelled only once the whole
+    hold is past; stale-version rows WARN; a bars error is reported per account, not swallowed.
+  - `killed` is terminal (WARN, never FAIL); `weekly_only:<day>` is gated 7 days; only the history read's two waits
+    are gated, by exact name; a stalled shadow reports `shadow:no_decisions`.
+  - record_geo_rows refuses a K row booked on another loop_sha.
 - geo-v1 shadow bootstrap. This fixes the promotion deadlock: a parentless refit never had a prequential read, and the
   fine-tune said no_champion. Sources: the quant ruling of 2026-12-11; card section 10a; aux 59 `geo_shadow`.
 

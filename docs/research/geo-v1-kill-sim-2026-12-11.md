@@ -39,23 +39,54 @@ Log sha256: `b03917f643493402068b871771b28ee0d6e388bbac8449750228c9abfa652e4e`. 
 20 failed for sr-v4 at ICC 0.03 at 22 a day. The difference is the horizon: geo-v1's watch is capped at 1,500 model
 rows, and a shorter watch gives an anytime process fewer chances to cross.
 
-## Reported, not gating: the second kill clause (HIGH, for the quant)
+## The second kill clause, superseded (quant S6 ruling Q1)
 
-The second kill clause is the mean delta against G0 below −0.05 R once 500 rows are in. It was read on the same null
-paths at every row from 500 to the horizon. **It fires on a model that does no harm 23 % to 41 % of the time**:
-- shadow, 23 % to 41 %;
-- champion, 23 % to 39 %.
+The first run read the old second clause (mean delta against G0 below −0.05 R once 500 rows are in) on the same null
+paths: it fired on a harmless model 23 % to 41 % of the time, because at sd about 1.2 R and n = 500 the SE of the mean
+(about 0.054 R) puts −0.05 R within one SE of zero. The ruling replaces it, and the 200-row rolling revert clause, with
+a day-clustered bound: trip when n ≥ n_min, m̄ < −0.05 R and m̄ + KILL_Z·SE_day < 0, SE_day =
+sqrt(Σ_d (S_d − n_d·m̄)²) / n (kill: n_min 500 over all model rows; revert: n_min 200, cumulative over the champion's
+rows since its pointer). The bound is checked at each session-day end, as the nightly job reads it.
 
-The cause is the standard error. At sd about 1.2 R and n = 500, the SE of the mean is about 0.054 R. A threshold of
-−0.05 R is therefore within one SE of zero.
+## S6 union run
 
-The nightly check looks less often than every row, so its rate is somewhat lower, but it is still of this order. The
-clause is the card's (section 8), and this note does not change it. It is raised for a ruling before the first send.
-One candidate fix is a clause on the same e-process.
+`python scripts/research/geo_kill_sim.py --log ~/tmp/learn-1211/geo-kill-sim-10k-v2.txt`; seed 20261129, 10,000
+replications a cell, horizon 1,500 model rows. Kill = e-process > 20 OR the kill bound (all 12 cells); revert = e
+against the parent > 20 on an independent null path OR the revert bound (6 champion cells). Ladder KILL_Z
+{3.0, 3.25, 3.5}, pass rule CP upper ≤ 0.055 in every cell. **KILL_Z = 3.0 passes every cell.**
+
+| cell | rate/day | kill union (z=3.0) | revert union (z=3.0) |
+|---|---|---|---|
+| shadow synthetic none | 5.00 | 0.0042 | |
+| shadow synthetic icc0.075 | 5.00 | 0.0082 | |
+| shadow synthetic icc0.03 | 22.00 | 0.0161 | |
+| shadow t3 none | 5.00 | 0.0105 | |
+| shadow t3 icc0.075 | 5.00 | 0.0162 | |
+| shadow t3 icc0.03 | 22.00 | 0.0333 | |
+| champion synthetic none | 3.60 | 0.0053 | 0.0087 |
+| champion synthetic icc0.075 | 3.60 | 0.0086 | 0.0157 |
+| champion synthetic icc0.03 | 15.84 | 0.0129 | 0.0296 |
+| champion t3 none | 3.60 | 0.0128 | 0.0210 |
+| champion t3 icc0.075 | 3.60 | 0.0140 | 0.0275 |
+| champion t3 icc0.03 | 15.84 | 0.0246 | 0.0487 |
+
+Log sha256 cf0fb2dd657020e498b1d007e8310fc0272f9edd14e36d7ca7d1d2c45182c721 (`LOOP.kill_sim_sha256`).
+
+## Measured base-arm rate (Q3, label-blind) and the rate tripwire
+
+Decision times only, from a local aux.db copy (`exploration_obs`, 2026-10-27..2026-11-13, 14 session days):
+Z3D 25.0, Z10D 6.79, Z9D 5.43 (icm-demo) and Z5P 5.0 (icm-probe) candidates per session day; RBR15 had none in the
+window. If every base candidate became a GEO candidate on one account, the rate would be about 42.2 a day, above the
+grid's 22. An informational rerun at that rate (`--rate 42.2`, ICC 0.03; log sha256
+e0172b4db40630363ab6aefd587ad83b64516bae3df61d4ceb7e8f43d5ba7800) **fails at every rung**: shadow t3 kill 0.0649 /
+0.0639 / 0.0633, champion t3 revert 0.0843 / 0.0716 / 0.0632. This is why the card carries the rate tripwire
+(section 10a): above 22 a day over the first 20 session days GEO serves G0 until a rerun at the measured rate passes.
+The snapshot is a month old and mixes accounts, so it is not the tripwire's number; the tripwire reads the GEO
+decisions themselves.
 
 ## Assumptions
 
-- **Candidate rates.** The rates are the rev 9 envelope, 5 and 22 a day. The measured icm GEO candidate rate has not
-  been measured yet.
+- **Candidate rates.** The grid rates are the rev 9 envelope, 5 and 22 a day; the measured base-arm rate is above
+  (Q3), and the tripwire guards the rest.
 - **Shadow and champion as separate cells.** A shadow followed by a champion under one K runs the kill rule over both
   sets of rows in decision order. Each cell's horizon covers that run.
