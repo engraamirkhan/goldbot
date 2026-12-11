@@ -16,11 +16,12 @@ What it reuses, and what it adds:
   the vol-match acceptance) and the r11 C/F/P tier drop (`sr_v4.drop_tiered`), so geo-v1 trains on exactly the rows
   sr-v4 admitted. Nothing here generates a candidate or a feature.
 - **Labels** are `geo_labels.template_labels` (G0..G7, mfe_r, mae_r, g0_exit) on the learn 1m bars cut at the seal
-  (`history_rows.label_bars`), with `SimCosts.w2()`. The entry is W2's ("entry at the open of the first 1m bar after
-  the decision close, barriers on mid 1m bars", `history_replay`), the mid open of the first 1m bar opening at or after
-  the decision, the bar `rl_exits.episodes_from_bars` starts on. The r2 `entry_price` of the pinned rows is an ask/bid
-  fill after the send delay: replayed on mid bars with RT_BP on top it would charge the half spread twice (0.14-0.24 R
-  a candidate on the 2015 rows). The r2 outcome columns (R2_OUTCOME_COLS) are dropped; `label_exit_utc` stays for the
+  (`history_rows.label_bars`), with `SimCosts.w2()`. The entry is W2's (quant ruling R1, 2026-12-11): the mid
+  open of the 1m bar holding decision_utc + `arms.send_delay_s` (always the decision minute), the row dropped
+  when that minute has no bar (never entered later). The r2 `entry_price` of the pinned rows is an ask/bid fill:
+  replayed on mid bars with RT_BP on top it would charge the half spread twice (0.14-0.24 R a candidate on the
+  2015 rows), so only its per-arm offset is reported (`r2_entry_offset_r`). The r2 outcome columns
+  (R2_OUTCOME_COLS) are dropped; `label_exit_utc` stays for the
   seal checks only.
 - **Windows**: the holdout first (`holdout_guard.refuse`), then `geo_v1.refuse_sealed` (test_old, confirm 2018-01 up
   to the demo start, a learn horizon reaching 2018) and `history_rows.assert_sealed`, in the dry run as well; a row
@@ -63,7 +64,7 @@ PINNED_SHA = "f025cff176c5193d1443bf33c2b90aee3a8058d491843845ae97ae824f1cf5c5" 
 DEFAULT_ROWS = Path.home() / "tmp" / "hr-rows-1130"
 TIERS_FILE = Path("tiers") / "tiers_served_r11-v2.1.csv"       # under the raw dir (sr-v4 card: pinned in source_precedence)
 INSTRUMENT = "XAUUSD"
-ENTRY_RULE = "w2-mid-open: mid open of the first 1m bar opening at or after decision_utc"
+ENTRY_RULE = "w2-mid-open-v2: mid open of the 1m bar holding decision_utc + arms.send_delay_s"
 R2_OUTCOME_COLS: tuple[str, ...] = ("label_sim_r", "label_mid_r", "label_barrier", "exit_price", "entry_charge_usd",
                                     "exit_charge_usd", "swap_usd", "spread_paid_usd", "stop_overshoot_usd")
 LOADER_COLS: tuple[str, ...] = ("broker", "is_control")       # the sr-v4 loader's per-broker tags: not geo-v1's
@@ -134,15 +135,22 @@ def load(inp: Inputs) -> pd.DataFrame:
 
 
 def w2_entry(rows: pd.DataFrame, bars: pd.DataFrame) -> np.ndarray:
-    """Per row, the mid open of the first 1m bar opening at or after its decision (NaN when no bar opens before its
-    horizon end: the row has no step and is not replayed)."""
+    """Per row, the mid open of the 1m bar holding decision_utc + `arms.send_delay_s` (quant ruling R1, corrected
+    2026-12-11: "always the decision minute: delays are 0 or 3-7 s"). NaN when that minute has no bar: the row is
+    dropped and counted, never entered at a later bar."""
+    from goldbot.research.arms import send_delay_s
     b = bars.sort_values("ts_utc", kind="stable").reset_index(drop=True)
     ts = epoch_ns(utc_index(b["ts_utc"]))
     mid_open = (b["open"].to_numpy(dtype=float) if "open" in b.columns
                 else (b["bid_open"].to_numpy(dtype=float) + b["ask_open"].to_numpy(dtype=float)) / 2)
-    i = np.searchsorted(ts, epoch_ns(utc_index(rows["decision_utc"])), side="left")
+    dec = utc_index(rows["decision_utc"])
+    delay = [send_delay_s(str(a), str(t), d) for a, t, d in zip(rows["arm"], rows["tf"], dec, strict=True)]
+    minute = pd.DatetimeIndex([d + pd.Timedelta(seconds=float(s)) for d, s in zip(dec, delay, strict=True)],
+                              tz="UTC").floor("min")
+    want = epoch_ns(minute)
+    i = np.searchsorted(ts, want, side="left")
     ok = i < len(b)
-    ok[ok] &= ts[i[ok]] < epoch_ns(utc_index(rows["horizon_end_utc"]))[ok]
+    ok[ok] &= ts[i[ok]] == want[ok]
     out = np.full(len(rows), np.nan)
     out[ok] = mid_open[i[ok]]
     return out

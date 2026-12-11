@@ -64,6 +64,8 @@ skip action is the take/skip decision, learned jointly with exit geometry.
 | Demo | icm only (icm-probe / icm-demo GEO rows); vantage rows pooled for training only, no GEO rows until its controls are recorded |
 | Owners | strategy-researcher (card); ML researcher (fit, report); implementer (S1-S4); data-engineer (lane 1 coverage, MFE/MAE); evaluator (K, read); quant-reviewer (sign); trading-safety (S3/S4) |
 
+- **Labels, entry.** Entry (clarification, quant 2026-12-11, before any label read; history and demo alike): the mid open of the 1m bar holding decision_utc + `arms.send_delay_s` (always the decision minute: delays are 0 or 3-7 s); barriers on mid 1m bars; `SimCosts.w2()` charged once. The r2 `entry_price` (ask/bid) is not used: replayed on mid with RT_BP it charges the half spread twice (0.14-0.24 R a candidate); per-arm `r2_entry_offset_r` is reported. Demo labels are `geo-demo-w2-2`; earlier label versions are never read. Prequential, kill and revert reads use these labels; fills are reported apart. Rows file sha256 and ENTRY_RULE are carried in the K row config.
+
 ## 2. Templates G0-G7 (frozen; `geo_labels.TEMPLATES`)
 
 All quantities are in R of the arm's own stop distance d0. ATR is the decision vector's ATR14 in price

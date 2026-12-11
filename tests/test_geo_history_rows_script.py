@@ -85,7 +85,8 @@ def _rows(dec: pd.DatetimeIndex, seed: int = 1) -> pd.DataFrame:
                          "label_mid_r": rng.normal(size=n), "label_barrier": "time",
                          "entry_price": ENTRY + 0.3 * side, "exit_price": ENTRY, "entry_charge_usd": 0.03,
                          "exit_charge_usd": 0.0, "swap_usd": 0.0, "spread_paid_usd": 0.0, "stop_overshoot_usd": 0.0,
-                         "dtb3_pct": 0.1, "cost_model_version": HR.COST_MODEL_VERSION,
+                         "dtb3_pct": 0.1, "spread_dec_usd": 0.1 + 0.02 * (np.arange(n) % 5),
+                         "price_dec": ENTRY, "cost_model_version": HR.COST_MODEL_VERSION,
                          "available_utc_max": dec, "memory_from_utc": dec - pd.Timedelta(days=90),
                          "memory_minutes": 90_000})
     for c in sr.FEATURES:
@@ -213,8 +214,8 @@ def test_a_feature_available_after_its_decision_is_refused(tmp_path: Path) -> No
 
 
 def test_the_entry_is_the_w2_mid_open_and_the_r2_outcome_columns_are_dropped(tmp_path: Path) -> None:
-    """W2 bps costs (card section 1): entry at the mid open of the first 1m bar opening at or after the decision, as
-    the W2 replay and rl_exits' episodes read it, so the half spread is not charged twice (once in an ask/bid r2 fill,
+    """W2 bps costs (card section 1): entry at the mid open of the 1m bar holding the decision (+ send delay), as
+    the W2 replay reads it, so the half spread is not charged twice (once in an ask/bid r2 fill,
     again in RT_BP). The r2 outcome columns are not carried: only the G0..G7 labels are outcomes."""
     dec = _decisions()
     bars = _bars(dec)
@@ -223,6 +224,24 @@ def test_the_entry_is_the_w2_mid_open_and_the_r2_outcome_columns_are_dropped(tmp
     mid_open = ((bars["bid_open"] + bars["ask_open"]) / 2).to_numpy()[i]
     assert np.allclose(built["entry_price"].to_numpy(dtype=float), mid_open)
     assert not set(builder.R2_OUTCOME_COLS) & set(built.columns)
+
+
+def test_the_entry_is_the_mid_open_of_the_minute_holding_decision_plus_send_delay_and_never_falls_forward() -> None:
+    """Quant ruling R1 (corrected, 2026-12-11): "the mid open of the 1m bar holding decision_utc + `arms.send_delay_s`
+    (always the decision minute: delays are 0 or 3-7 s)". A 5m arm on a quarter-hour close has a delay of 3-7 s and
+    still enters in the decision minute; a row whose minute has no bar is dropped, never filled at a later bar."""
+    from goldbot.research.arms import send_delay_s
+    dec = pd.DatetimeIndex(["2015-03-03 10:15", "2015-03-04 10:05", "2015-03-05 10:15"], tz="UTC")
+    assert send_delay_s("Z9D", "5m", dec[0]) >= 3.0 and send_delay_s("Z9D", "5m", dec[1]) == 0.0
+    bars = _bars(dec)
+    bars = bars[bars["ts_utc"] != dec[2]].reset_index(drop=True)            # the third decision's minute is missing
+    rows = pd.DataFrame({"arm": "Z9D", "tf": "5m", "decision_utc": dec,
+                         "horizon_end_utc": dec + sr.MAX_SEND_DELAY + pd.Timedelta(seconds=HOLD_S)})
+    got = builder.w2_entry(rows, bars)
+    mid = ((bars["bid_open"] + bars["ask_open"]) / 2).to_numpy()
+    at = {pd.Timestamp(t): float(m) for t, m in zip(bars["ts_utc"], mid, strict=True)}
+    assert got[0] == at[dec[0]] and got[1] == at[dec[1]]
+    assert np.isnan(got[2])                                                   # no fall-forward to the next minute
 
 
 def test_the_builder_is_label_blind_about_the_verdict() -> None:
