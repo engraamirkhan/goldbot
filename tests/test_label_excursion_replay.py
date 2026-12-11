@@ -112,3 +112,22 @@ def test_the_nightly_labeller_writes_excursions_after_r2_and_a_failure_is_never_
     rep = jobs.exploration_learn(_ctx(tmp_path, [_acc("icm-probe", "icm")], bars), T0 + pd.Timedelta(hours=1))
     assert rep["replay_v2"]["excursions"] == {"icm-probe": {"error": "RuntimeError"}}
     assert rep["replay_v2"]["error"] is None and rep["replay_v2"]["labelled"] == {"icm-probe": 1}
+
+
+def test_the_bars_are_sorted_once_per_call_not_once_per_candidate(tmp_path: Path, monkeypatch) -> None:
+    """Code review LOW on lane 1: label_excursions sorts the account's bar frame once; each candidate reads it as is."""
+    db = Database.open(tmp_path, "aux")
+    for k in range(4):
+        _cand(db, f"c{k}", decision=T0 + pd.Timedelta(minutes=k))
+    bars = _m1(T0, [(2000.0, 2000.0, 2000.0), (2000.0, 2003.0, 1999.5)] + [(2000.0, 2000.0, 2000.0)] * 30)
+    cutoff = T0 + pd.Timedelta(minutes=40)
+    ex.label_candidates_v2(db, bars, _fixed(_v2()), broker="icm", cutoff=cutoff)
+    calls: list[object] = []
+    real = pd.DataFrame.sort_values
+
+    def spy(self: pd.DataFrame, *a: object, **k: object) -> object:
+        calls.append(a[0] if a else k.get("by"))
+        return real(self, *a, **k)  # type: ignore[arg-type]
+    monkeypatch.setattr(pd.DataFrame, "sort_values", spy)
+    assert ex.label_excursions(db, bars, broker="icm", cutoff=cutoff)["written"] == 4
+    assert calls.count("ts_utc") == 1

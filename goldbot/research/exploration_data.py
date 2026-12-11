@@ -1025,17 +1025,19 @@ class ReplayExcursion(FrozenRecord):
 
 
 def replay_excursion(bars_1m: pd.DataFrame, *, side: int, decision_utc: pd.Timestamp, stop_dist: float,
-                     target_dist: float, max_hold_s: int, tf: str, entry_delay_s: float = 0.0) -> ReplayExcursion | None:
+                     target_dist: float, max_hold_s: int, tf: str, entry_delay_s: float = 0.0,
+                     presorted: bool = False) -> ReplayExcursion | None:
     """The excursion of one candidate along `replay_label_v2`'s path: entry at the paying-side open of the minute
     holding decision + `entry_delay_s`, the 1m/5m deadline from decision + delay, the exit minute and barrier of the
     walk without the stop overshoot (the overshoot moves the fill, never the exit minute: `replay_label_v2` asserts it).
     Every minute from the entry minute through the exit minute folds its exit-side high and low; on the exit minute the
     stop-first convention (`labels.excursion.exit_bar_extremes`) caps the side the exit price closes; a time exit folds
-    the deadline minute's open only. None when unresolved or without an entry minute."""
+    the deadline minute's open only. None when unresolved or without an entry minute. `presorted`: the caller already
+    sorted `bars_1m` by ts_utc with a fresh index (`label_excursions` does it once per account)."""
     from goldbot.labels.excursion import Excursion, bar_prices, exit_bar_extremes
     if not (stop_dist > 0):
         return None
-    b = bars_1m.sort_values("ts_utc").reset_index(drop=True)
+    b = bars_1m if presorted else bars_1m.sort_values("ts_utc").reset_index(drop=True)
     t = pd.DatetimeIndex(pd.to_datetime(b["ts_utc"], utc=True)).as_unit("ns")
     decision = pd.Timestamp(decision_utc)
     delay = pd.Timedelta(seconds=float(entry_delay_s))
@@ -1091,14 +1093,14 @@ def label_excursions(db: Database, bars_1m: pd.DataFrame, *, broker: str, cutoff
             f"WHERE {' AND '.join(where)} ORDER BY o.decision_ns", conn, params=params)
     if todo.empty:
         return out
-    bars = bars_1m[pd.to_datetime(bars_1m["ts_utc"], utc=True) < cutoff]
+    bars = bars_1m[pd.to_datetime(bars_1m["ts_utc"], utc=True) < cutoff].sort_values("ts_utc").reset_index(drop=True)
     rows: list[tuple[Any, ...]] = []
     for r in todo.to_dict("records"):
         decision = pd.Timestamp(int(r["decision_ns"]), tz="UTC")
         delay = arm_spec.send_delay_s(str(r["arm_id"]), str(r["tf"]), decision)
         e = replay_excursion(bars, side=int(r["side"]), decision_utc=decision, stop_dist=float(r["stop_dist"]),
                              target_dist=float(r["target_dist"]), max_hold_s=int(r["max_hold_s"]), tf=str(r["tf"]),
-                             entry_delay_s=delay)
+                             entry_delay_s=delay, presorted=True)
         if e is None:
             out["no_path"] += 1
             continue
