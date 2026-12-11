@@ -7,6 +7,7 @@ The hard holdout (nothing after 2025-09-30 is read) is independent of `research.
 cuts the bars, and the guard asserts nothing at or after it survived, so a loosened setting cannot widen this run."""
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -556,6 +557,7 @@ MIN_COST_CELL_FILLS = 30
 # Unqualified demo evidence: never a qualification, never in a family ranking
 LEARNING_RULE = "learning class (owner 2026-11-02, ADR 0061 amendment)"
 LEARNING_FAMILY = "learning_class"          # the registry family of a learning arm's K row
+GEO_SPEC = "geo-v1"                         # config.spec of the geo-v1 K row (`geo_v1.SPEC_VERSION`)
 LEARNING_MAX_DAYS = 45
 LEARNING_READ_FILLS = 300
 # a control row dedicated to learning arms names them: params.control "learning:<id>,<id>" (`dedicated_control_of`)
@@ -711,7 +713,8 @@ def learning_refusal(arm: Arm, root: Path | None = None, registry: Path | None =
     """Why a `role: learning` row may not enter, from the row alone (its control is judged against the control's row
     by `load_arms` and by the engine): a valid `learning` block and no qualification block; the prereg doc exists in
     the repo; the k_id is this arm's own K row (`learning_k_id`) and resolves in the registry (fail closed when the
-    registry cannot be read); `until` not past and at most LEARNING_MAX_DAYS away. Never raises."""
+    registry cannot be read); a `geo_policy` row also needs the card's geo-v1 K row in the registry (`_geo_unbooked`);
+    `until` not past and at most LEARNING_MAX_DAYS away. Never raises."""
     root = REPO_ROOT if root is None else root
     registry = REGISTRY_PATH if registry is None else registry
     if arm.qualification is not None:
@@ -727,6 +730,10 @@ def learning_refusal(arm: Arm, root: Path | None = None, registry: Path | None =
     hashes = _registry_hashes(registry)
     if hashes is None or block.k_id not in hashes:
         return f"{LEARNING_RULE}: k_id {block.k_id} does not resolve in the registry"
+    if arm.geo_policy and _geo_unbooked(registry):
+        # a GEO row's k_id names its 0-K NOT_TRIAL serving row (scripts/research/record_geo_rows.py); K is the card's
+        # single geo-v1 trial row, so a serving row written before K is booked resolves nothing (RD review 2026-12-11)
+        return f"{LEARNING_RULE}: no geo-v1 K row (a numbered trial with the card's spec_sha) in the registry"
     try:
         last, first = pd.Timestamp(block.until, tz="UTC"), pd.Timestamp(block.since, tz="UTC")
     except ValueError:
@@ -813,13 +820,14 @@ def _window(text: str) -> tuple[pd.Timestamp, pd.Timestamp] | None:
     return (start, end) if start <= end else None
 
 
+_Parsed = tuple[frozenset[str], frozenset[str], frozenset[str]]
 # (resolved path) -> ((st_ino, st_mtime_ns, st_size), parsed rows): one parse per file version
-_REGISTRY_CACHE: dict[str, tuple[tuple[int, int, int], tuple[frozenset[str], frozenset[str]]]] = {}
+_REGISTRY_CACHE: dict[str, tuple[tuple[int, int, int], _Parsed]] = {}
 
 
-def _registry_rows(path: Path) -> tuple[frozenset[str], frozenset[str]] | None:
-    """(the config hashes of the registry's rows, those of its learning K rows), None when the file is not there or
-    cannot be read (a bad line is skipped: one row never hides the others).
+def _registry_rows(path: Path) -> _Parsed | None:
+    """(the config hashes of the registry's rows, those of its learning K rows, the spec_shas of its geo-v1 K rows),
+    None when the file is not there or cannot be read (a bad line is skipped: one row never hides the others).
 
     Parsed once per file version, keyed by (inode, mtime_ns, size): the health pass stamps ~1,100 arms and each read
     re-parsed the whole JSONL (~45 s of one core per pass, telegram CPU attribution 2026-11-10). An append, rewrite
@@ -841,10 +849,12 @@ def _registry_rows(path: Path) -> tuple[frozenset[str], frozenset[str]] | None:
     return got
 
 
-def _parse_registry_lines(lines: list[str]) -> tuple[frozenset[str], frozenset[str]]:
+def _parse_registry_lines(lines: list[str]) -> _Parsed:
     """`_registry_rows` of the file's lines."""
+    from goldbot.research.registry import is_trial
     out: set[str] = set()
     learning: set[str] = set()
+    geo: set[str] = set()
     for line in lines:
         try:
             row = json.loads(line)
@@ -854,7 +864,11 @@ def _parse_registry_lines(lines: list[str]) -> tuple[frozenset[str], frozenset[s
             out.add(row["config_hash"])
             if row.get("family") == LEARNING_FAMILY:
                 learning.add(row["config_hash"])
-    return frozenset(out), frozenset(learning)
+            cfg = row.get("config")
+            if (isinstance(cfg, dict) and cfg.get("spec") == GEO_SPEC and isinstance(cfg.get("spec_sha"), str)
+                    and is_trial(row) and isinstance(row.get("trial"), int) and not isinstance(row["trial"], bool)):
+                geo.add(cfg["spec_sha"])
+    return frozenset(out), frozenset(learning), frozenset(geo)
 
 
 def _registry_hashes(path: Path) -> frozenset[str] | None:
@@ -867,6 +881,28 @@ def _learning_hashes(path: Path) -> frozenset[str]:
     """The config hashes of the registry's learning K rows (family LEARNING_FAMILY); empty when unreadable."""
     got = _registry_rows(path)
     return frozenset() if got is None else got[1]
+
+
+def _geo_k_shas(path: Path) -> frozenset[str]:
+    """The spec_shas of the registry's geo-v1 K rows (numbered trials, config spec GEO_SPEC); empty when unreadable."""
+    got = _registry_rows(path)
+    return frozenset() if got is None else got[2]
+
+
+def _geo_unbooked(registry: Path) -> bool:
+    """No geo-v1 K row of the card's spec_sha in `registry` (fail closed: unreadable registry or code counts as none)."""
+    try:
+        return _geo_spec_sha() not in _geo_k_shas(registry)
+    except (OSError, ValueError):
+        return True
+
+
+@functools.cache
+def _geo_spec_sha() -> str:
+    """The card's spec_sha (`geo_v1.spec_sha(geo_v1.SPEC)`: the spec and the bytes of geo_v1.py and geo_labels.py),
+    once per process: the code it hashes does not change under a running process."""
+    from goldbot.research import geo_v1
+    return geo_v1.spec_sha(geo_v1.SPEC)
 
 
 def _ref_exists(ref: str, root: Path, registry: frozenset[str] | None) -> bool:

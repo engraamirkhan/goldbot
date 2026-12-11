@@ -29,6 +29,7 @@ from tests.test_exploration_demo_limits import (
     _rules as _rules,  # noqa: F401  (autouse: the test rules, £1 at a stop)
 )
 from tests.test_exploration_engine import CLOSE, _actions, _at, _sent
+from tests.test_geo_rows_enter import k_row as geo_k_row
 
 GEO, BASE, OTHER = "L1GEO", "L1", "L2"
 DRAWS = geo_serve.draws      # the real seeded draws (the engine tests pin the branch)
@@ -100,7 +101,8 @@ def _registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(arms, "_now", lambda: tl.LOAD_DAY)
     reg = tmp_path / "research_registry.jsonl"
     reg.write_text("".join(json.dumps({"config_hash": arms.learning_k_id(i, arms.arm_hash(tl._spec(i)), tl.PREREG),
-                                       "family": arms.LEARNING_FAMILY}) + "\n" for i in (GEO, BASE, OTHER)))
+                                       "family": arms.LEARNING_FAMILY}) + "\n" for i in (GEO, BASE, OTHER))
+                   + json.dumps(geo_k_row()) + "\n")        # a GEO row enters only on the card's K row
     monkeypatch.setattr(arms, "REGISTRY_PATH", reg)
 
 

@@ -63,6 +63,37 @@ def _geo_refusals(registry: Path) -> dict[str, str]:
             if a.geo_policy}
 
 
+# ------------------------------------------------------------------------------------------------ item 2: the K row
+def test_the_five_geo_rows_enter_when_the_k_row_and_their_serving_rows_are_in_the_registry(tmp_path):
+    rows = serving_rows()
+    assert sorted(r["config"]["arm"] for r in rows) == sorted(GEO_ROWS)
+    got = _geo_refusals(_write(tmp_path / "reg.jsonl", [k_row(), *rows]))
+    assert got == dict.fromkeys(GEO_ROWS, "")
+
+
+def test_without_the_k_row_every_geo_row_is_refused_even_though_its_serving_row_resolves(tmp_path):
+    got = _geo_refusals(_write(tmp_path / "reg.jsonl", serving_rows()))
+    assert set(got) == set(GEO_ROWS)
+    assert all("geo-v1 K row" in why for why in got.values()), got
+
+
+@pytest.mark.parametrize("bad", [
+    {"status": R.NOT_TRIAL, "trial": None},                  # a NOT_TRIAL row is no K
+    {"status": R.PREREGISTERED},                             # a pre-registration is no K
+    {"trial": None},                                         # an unnumbered row is no trial
+], ids=["not_trial", "preregistered", "unnumbered"])
+def test_a_k_row_that_is_not_a_numbered_trial_does_not_let_a_geo_row_enter(tmp_path, bad):
+    got = _geo_refusals(_write(tmp_path / "reg.jsonl", [k_row(**bad), *serving_rows()]))
+    assert all(got.values()) and set(got) == set(GEO_ROWS)
+
+
+def test_a_k_row_of_another_spec_sha_does_not_let_a_geo_row_enter(tmp_path):
+    other = k_row()
+    other["config"] = {**other["config"], "spec_sha": "0" * 64}
+    got = _geo_refusals(_write(tmp_path / "reg.jsonl", [other, *serving_rows()]))
+    assert all(got.values())
+
+
 # ------------------------------------------------------------------------------------------------ item 1: the control
 def _cross(geo: str, **ctl: Any) -> str | None:
     """`geo`'s cross refusal with its row cleared of row-level refusals and its control row changed by `ctl`."""
@@ -112,3 +143,7 @@ def test_a_geo_row_is_not_stopped_at_start_by_its_recording_replay_only_control(
 def test_a_geo_row_whose_retired_control_sends_is_stopped_at_start(tmp_path, monkeypatch):
     why, control = _start(tmp_path, monkeypatch, "Z9DGEO", control_mode="broker")
     assert why == f"{arms.LEARNING_RULE}: control {control} may not enter on icm-probe"
+
+
+def test_the_arms_geo_spec_name_is_the_cards():
+    assert arms.GEO_SPEC == geo_v1.SPEC_VERSION
