@@ -429,6 +429,8 @@ def test_two_reverts_in_7_days_freeze_and_fail(db):
     t = Trainer()
     after = _finetune(db, _demo(60), t, now=NOW + DAY, seed=5)
     assert after.not_started[0].startswith("weekly_only:") and t.calls == []
+    # S7 N5: the reason is always dated with the freeze day, never a bare `weekly_only`
+    assert after.not_started[0] == f"weekly_only:{NOW + pd.Timedelta(hours=1):%Y-%m-%d}"
 
 
 def test_finetune_without_a_served_model_does_not_start(db):

@@ -187,6 +187,20 @@ def test_freeze_is_weekly_only_until_a_later_refit_is_promoted(db):
     assert p2 is not None and not p2.weekly_only
 
 
+def test_a_weekly_only_pointer_always_carries_its_freeze_time(db):
+    """SRE re-verify S7 N5: `weekly_only` without `frozen_ns` would give a bare `weekly_only` reason, which the
+    learning contract cannot date (GEO_FINETUNE_DATED) and judges as normal at once. The pointer refuses it."""
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError, match="frozen_ns"):
+        gs.Pointer(model_sha="s" * 64, seq=1, action="promote", weekly_only=True)
+    m = _model()
+    gs.put(db, m, now=NOW)
+    gs.promote(db, m.model_sha, reason="gate", now=NOW)
+    gs.freeze(db, reason="2 reverts in 7 days", now=NOW + pd.Timedelta(minutes=1))
+    p = gs.serving(db)
+    assert p is not None and p.frozen_ns == int((NOW + pd.Timedelta(minutes=1)).value)
+
+
 def test_suspension_state_reads_clear_suspended_and_unread(tmp_path):
     db = Database(tmp_path / "aux.db", "aux")
     assert gs.suspension_state(db) == "clear"

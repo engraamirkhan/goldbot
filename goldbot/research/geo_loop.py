@@ -493,11 +493,11 @@ def finetune(db: Database, *, demo: pd.DataFrame, history: pd.DataFrame, probe: 
     if ptr.state == "shadow":                   # quant ruling 2026-12-11: a shadow is never fine-tuned before its look
         return _report(job, warnings=["geo:no_update"], not_started=["shadow_pointer"], served_sha=ptr.model_sha,
                        features=counts)
-    if ptr.weekly_only:
-        frozen = "" if ptr.frozen_ns is None else f":{pd.Timestamp(ptr.frozen_ns, tz='UTC'):%Y-%m-%d}"
-        return _report(job, warnings=["geo:weekly_only"], not_started=[f"weekly_only{frozen}"],
-                       champion_sha=ptr.model_sha,
-                       served_sha=ptr.model_sha, features=counts)
+    if ptr.weekly_only:                         # always dated: the Pointer refuses weekly_only without frozen_ns
+        assert ptr.frozen_ns is not None
+        return _report(job, warnings=["geo:weekly_only"],
+                       not_started=[f"weekly_only:{pd.Timestamp(ptr.frozen_ns, tz='UTC'):%Y-%m-%d}"],
+                       champion_sha=ptr.model_sha, served_sha=ptr.model_sha, features=counts)
     susp = gs.suspension_state(db)
     if susp != "clear":
         return _report(job, warnings=["geo:no_update"], not_started=[killed_reason(susp)],

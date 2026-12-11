@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pandas as pd
-from pydantic import ValidationError
+from pydantic import ValidationError, model_validator
 
 from goldbot.base import FrozenRecord, load_record, load_record_json
 from goldbot.data.timeutil import epoch_ns
@@ -106,6 +106,14 @@ class Pointer(FrozenRecord):
     state: Literal["shadow", "champion"] = "champion"
     written_ns: int = 0
     frozen_ns: int | None = None       # when weekly_only: the first freeze row since the last refit promote
+
+    @model_validator(mode="after")
+    def _weekly_only_is_dated(self) -> Pointer:
+        """SRE re-verify S7 N5: `weekly_only` always carries its freeze time, so the fine-tune's reason is always
+        `weekly_only:<freeze day>` (the learning contract dates it, GEO_FINETUNE_DATED); never a bare one."""
+        if self.weekly_only and self.frozen_ns is None:
+            raise ValueError("a weekly_only pointer needs frozen_ns (its first freeze row)")
+        return self
 
 
 def body_sha(body: str) -> str:
