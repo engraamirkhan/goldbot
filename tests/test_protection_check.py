@@ -61,18 +61,22 @@ def test_the_check_reads_positions_only():
         assert verb not in src
 
 
-def test_the_check_builds_an_observe_only_bridge_client_so_a_write_is_refused_before_the_network():
+def test_the_check_builds_a_read_only_bridge_client_so_a_write_is_refused_before_the_network():
     """Trading-safety TS2 (2026-12-07): the client protection_check builds can only read; a modify, close or order is
-    refused by the client itself (ADR 0063), whatever the bridge serves."""
+    refused by the client itself, whatever the bridge serves."""
     import pytest
 
     from goldbot.execution.bridge import ObserveOnlyRefused
     b = pc.protection_broker("http://127.0.0.1:9", "token-x", "icm-probe")
-    assert b.observe_only is True
+    sent: list[object] = []
+    b._post = lambda *a, **k: sent.append(a)
     with pytest.raises(ObserveOnlyRefused):
         b.modify(1, 1.0, 2.0)
     with pytest.raises(ObserveOnlyRefused):
         b.close(1)
+    with pytest.raises(ObserveOnlyRefused):
+        b.place_order(None)  # type: ignore[arg-type]
+    assert sent == []
 
 
 def test_every_enabled_account_is_checked_demo_and_real(monkeypatch):
@@ -83,3 +87,46 @@ def test_every_enabled_account_is_checked_demo_and_real(monkeypatch):
     rows = [SimpleNamespace(account_id="icm-probe", mode="demo"), SimpleNamespace(account_id="icm-live", mode="live")]
     monkeypatch.setattr(acc_mod, "enabled_accounts", lambda logins=False: rows)
     assert pc.default_accounts() == ["icm-probe", "icm-live"]
+
+
+class _Answer:
+    status_code = 200
+
+    @staticmethod
+    def json() -> dict:
+        return {"result": [{"__record__": "Position", "data": {
+            "position_id": 7, "symbol": "XAUUSD", "side": 1, "lots": 0.01, "open_price": 2400.0, "sl": 2390.0,
+            "tp": 2420.0, "magic": 260801, "comment": "", "open_time_utc": {"__ts__": "2026-12-11T08:00:00+00:00"},
+            "profit": 0.0}}]}
+
+
+def test_the_check_client_reads_a_trading_bridge_positions_instead_of_refusing_them():
+    """CFO 2026-12-11 (P9-grace-fallback, RUNBOOK 0.3f P3): the check failed ObserveOnlyRefused on every account, because
+    its client was observe-only and ADR 0063 keeps `account_positions` out of OBSERVE_METHODS. The read must be sent."""
+    sent: list[str] = []
+    b = pc.protection_broker("http://127.0.0.1:9", "token-x", "icm-probe")
+
+    def post(url: str, data: str, **_: object) -> _Answer:
+        sent.append(json.loads(data)["method"])
+        return _Answer()
+    b._post = post
+    rows = b.account_positions()
+    assert sent == ["account_positions"]
+    assert pc.assess("icm-probe", rows).verdict == "protected"
+
+
+def test_the_check_client_refuses_every_bridge_method_but_the_positions_read_before_the_network():
+    """Read-only by construction: of every bridge method (orders, stop changes, closes, sizing, history), only
+    `account_positions` can leave the client; anything else is refused before the network, nothing sent."""
+    import pytest
+
+    from goldbot.execution.bridge import METHODS, ObserveOnlyRefused
+    b = pc.protection_broker("http://127.0.0.1:9", "token-x", "icm-probe")
+    sent: list[object] = []
+    b._post = lambda *a, **k: sent.append(a)
+    for method in sorted(set(METHODS) - {"account_positions"}):
+        with pytest.raises(ObserveOnlyRefused):
+            b._call(method)
+    assert sent == []
+    assert pc.PROTECTION_METHODS == frozenset({"account_positions"})
+    assert all(METHODS[m][1] for m in pc.PROTECTION_METHODS)      # every allowed method is a retry-safe read

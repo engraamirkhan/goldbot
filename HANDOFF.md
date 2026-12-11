@@ -5,6 +5,11 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- `protection_check` (RUNBOOK 0.3f P3) can pass again: it failed `ObserveOnlyRefused` on every account (CFO read
+  2026-12-11), because it read `account_positions` through an observe-only client and ADR 0063 keeps positions out of
+  OBSERVE_METHODS. It now reads through `PositionsOnlyBroker` (goldbot/ops/protection_check.py): one allowed method,
+  `account_positions`; every other bridge method, orders, stop changes and closes included, is refused by the client
+  before the network. OBSERVE_METHODS and the bridge are unchanged (brain-only change; no MT5 box deploy).
 - **A hung MT5 bridge now costs an engine pass one timeout, not one per call (SRE diagnosis 2026-12-10).** On 12-09
   the icm-probe bridge hung three times for about 4 min. A ReadTimeout armed no backoff, so every call in a pass
   waited its own 10 s, and reads waited twice. Passes took 189-211 s, and the exits sat 167-190 s behind per-book
