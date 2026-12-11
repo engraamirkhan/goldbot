@@ -256,6 +256,7 @@ def write(rows: pd.DataFrame, out: Path, *, manifest: Mapping[str, Any]) -> str:
     os.replace(tmp, out)
     sha = HR._sha256(out)
     doc = {**manifest, "file": out.name, "sha256": sha, "rows": len(rows), "floors": f, "rows_per_year_arm": counts(rows),
+           "market": list(market_tuple(rows)[0]), "market_sha256": market_tuple(rows)[1],
            "entry_rule": ENTRY_RULE, "costs": "SimCosts.w2()", "templates": [t.name for t in GL.TEMPLATES]}
     out.with_name(out.name + ".json").write_text(json.dumps(doc, indent=1, sort_keys=True, default=str))
     return sha

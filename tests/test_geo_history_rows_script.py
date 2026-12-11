@@ -138,7 +138,7 @@ def test_the_rows_round_trip_into_the_runners_dry_run_and_the_loops_history_fram
     from goldbot.ops import geo_jobs
     rows = _built(tmp_path)
     out = tmp_path / "out" / "geo-history.parquet"
-    sha = builder.write(rows, out, manifest={"test": True})
+    sha = builder.write(rows, out, manifest={"tiers_sha256": "t" * 64})
     assert sha == hashlib.sha256(out.read_bytes()).hexdigest()
     back = pd.read_parquet(out)
     for col in (*GL.NET_COLS, "mfe_r", "mae_r", "g0_exit", "arm", "tf", "side", "decision_utc", "horizon_end_utc",
@@ -151,10 +151,13 @@ def test_the_rows_round_trip_into_the_runners_dry_run_and_the_loops_history_fram
     assert G.feasible(back)[:, 1:5].all()                                  # 1.0 x ATR 1.5 <= d0 2.0
     assert len(G._event_key(back)) == len(back) and len(G._day(back)) == len(back)
 
+    man = json.loads(Path(str(out) + ".json").read_text())
+    assert man["market"] == list(G.market_columns(back)) and man["market_sha256"] == runner.market_sha(back)
     reg = tmp_path / "registry.jsonl"
     reg.write_text(json.dumps({"trial": 950, "ts": "2026-12-12T00:00:00Z", "config_hash": "kk", "status": "booked",
                                "config": {"spec": "geo-v1", "spec_sha": G.spec_sha(G.SPEC),
-                                          "loop_sha": gl.loop_sha()}}) + "\n")
+                                          "loop_sha": gl.loop_sha(),
+                                          **{f: man[f] for f in runner.PROVENANCE[1:]}, "rows_sha256": sha}}) + "\n")
     assert runner.main(["--rows", str(out), "--registry", str(reg)]) == 0
     p = runner.plan(out, reg, tmp_path / WN.READS_LEDGER)
     assert p["rows_sha256"] == sha and p["n_rows"] == len(back)
