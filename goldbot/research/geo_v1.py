@@ -21,7 +21,7 @@ What the plan fixes and where it lives here:
 - **Heads** (§2: "heads mean, q20 and q80 and auxiliary heads mfe and mae"): one booster each, LightGBM model strings
   (never a pickle, ADR 0010); the auxiliary heads are skipped when the rows carry no mfe_r / mae_r (§4).
 - **Decision** (`decide`): among feasible templates, argmax of the mean head (a tie goes to the lower index, G0
-  first); skip when the best feasible q20 is < 0; size f = clamp(sigma_ref / (q80 - q20) of the chosen template,
+  first); skip when the chosen template's own q20 is < 0; size f = clamp(sigma_ref / (q80 - q20) of the chosen template,
   0.25, 1). sigma_ref is the median in-sample q80 - q20 over the training rows' feasible actions, frozen at the first
   fit and inherited by every fine-tune. f only ever scales down (reading 4: a no-op at the minimum lot, reported).
 - **Fine-tune** (§5: "It appends <= 50 trees (lr 0.02, 15 leaves, min_data_in_leaf 50) through `init_model`"): `fit`
@@ -35,7 +35,8 @@ What the plan fixes and where it lives here:
   sums, `rl_exits._day_block_lo`. NOT_READY unless n >= 200 events, >= 20 days, coverage (mean non-null share of the
   market columns) >= 0.80 and every year of oof_years present with >= 60 events; then HARMFUL when ub95(Δ1) < 0, ABSTAIN when keep
   share < 0.10 ("a finding that the arms should be skipped. It is not an edge"), PASS when lo95 of Δ1, Δ2 and Δ3 are
-  all > 0, else NULL. Harm is checked before abstain so a harmful model is never reported as a skip finding.
+  all > BOUND_EPS, else NULL (HARMFUL needs ub95(Δ1) < -BOUND_EPS). V_model and its bounds against 0 R are
+  reported only. Harm is checked before abstain so a harmful model is never reported as a skip finding.
 - **Leak suite** (§5: "shuffled labels give Δ≈0; truncation is invariant; a planted leak is caught"): `leak_suite`,
   binding before any OOF statistic in `history_read`. The legs read `info_delta` (per event, day-clustered SE): the
   shuffle leg needs both Δ3 and the template-choice Δ inside ±4 SE; the planted leg reads the template choice, so it
@@ -138,9 +139,17 @@ def checked(spec: GeoSpec) -> GeoSpec:
 
 
 # ---------------------------------------------------------------------------------------------- K booked first
+# quant card 4: K and the read bind the code that fits and reads, not only the constants
+CODE_FILES: tuple[str, ...] = (str(Path(__file__)), str(Path(GL.__file__)))
+
+
 def spec_sha(spec: GeoSpec) -> str:
-    """sha256 of the (re-validated) spec: what a geo-v1 K row's config carries as `spec_sha`."""
-    return hashlib.sha256(checked(spec).model_dump_json().encode()).hexdigest()
+    """sha256 of the (re-validated) spec's JSON plus the bytes of geo_v1.py and geo_labels.py (CODE_FILES): what a
+    geo-v1 K row's config carries as `spec_sha`, so an edit to either module needs a new K row and a new read id."""
+    h = hashlib.sha256(checked(spec).model_dump_json().encode())
+    for f in CODE_FILES:
+        h.update(Path(f).read_bytes())
+    return h.hexdigest()
 
 
 def require_k_booked(refs: str | None, registry_rows: Sequence[Mapping[str, Any]], spec: GeoSpec) -> dict[str, Any]:
@@ -326,20 +335,27 @@ def fit(rows: pd.DataFrame, spec: GeoSpec = SPEC, *, k_refs: str | None, registr
 
 
 def decide(m: GeoBoosters, rows: pd.DataFrame, spec: GeoSpec = SPEC) -> pd.DataFrame:
-    """Per candidate: the chosen template `tpl`, `skip`, size `f` in [f_min, f_max], and the chosen mean and the best
-    feasible q20 (module docstring)."""
-    spec = checked(spec)
+    """Per candidate: the chosen template `tpl`, `skip`, size `f` in [f_min, f_max], and the chosen mean and q20
+    (`choose`)."""
     P = predict(m, rows)
-    ok = feasible(rows)
-    mean = np.where(ok, P["mean"], -np.inf)
-    q20 = np.where(ok, P["q20"], -np.inf)
-    tpl = np.argmax(mean, axis=1)
-    i = np.arange(len(rows))
-    spread = P["q80"][i, tpl] - P["q20"][i, tpl]
+    return choose(P["mean"], P["q20"], P["q80"], feasible(rows), sigma_ref=m.sigma_ref, spec=spec).set_index(rows.index)
+
+
+def choose(mean: np.ndarray, q20: np.ndarray, q80: np.ndarray, ok: np.ndarray, *, sigma_ref: float,
+           spec: GeoSpec = SPEC) -> pd.DataFrame:
+    """The decision rule on (n, 8) head predictions: the feasible argmax of the mean (ties to the lower index), skipped
+    when THAT template's own q20 is < 0 (quant card 2: never another template's q20), size f = clamp(sigma_ref /
+    (q80 - q20) of the chosen template, f_min, f_max)."""
+    spec = checked(spec)
+    m = np.where(ok, mean, -np.inf)
+    tpl = np.argmax(m, axis=1)
+    i = np.arange(len(m))
+    q_lo = np.asarray(q20)[i, tpl]
+    spread = np.asarray(q80)[i, tpl] - q_lo
     with np.errstate(divide="ignore", invalid="ignore"):
-        f = np.where(spread > 0, m.sigma_ref / spread, spec.f_max)
-    return pd.DataFrame({"tpl": tpl, "skip": q20.max(axis=1) < 0, "f": np.clip(f, spec.f_min, spec.f_max),
-                         "mean": mean[i, tpl], "q20_best": q20.max(axis=1)}, index=rows.index)
+        f = np.where(spread > 0, sigma_ref / spread, spec.f_max)
+    return pd.DataFrame({"tpl": tpl, "skip": q_lo < 0, "f": np.clip(f, spec.f_min, spec.f_max),
+                         "mean": m[i, tpl], "q20_chosen": q_lo})
 
 
 def random_template(rows: pd.DataFrame, ok: np.ndarray, seed: int) -> np.ndarray:
@@ -443,6 +459,9 @@ class GateRead(FrozenRecord):
     lo95_vs_random: float | None
     lo95_vs_perm: float | None
     delta_vs_g0_sized: float        # reported only: the f-scaled value against G0 (never decides the verdict)
+    v_model_mean: float             # reported only (quant card 3): V_model per event at f = 1
+    lo95_model: float | None        # its day-block bounds against the skip-all baseline (0 R)
+    ub95_model: float | None
     not_ready: tuple[str, ...]
     live: Literal[False] = False
 
@@ -485,10 +504,10 @@ def per_event(oof: pd.DataFrame) -> pd.DataFrame:
                           "day": oof["day"].astype(str).to_numpy(),
                           "year": oof["year"].astype(str).to_numpy() if "year" in oof.columns else "",
                           "d1": v - g0, "d2": v - oof["v_random"].to_numpy(dtype=float), "d3": v - e_dec,
-                          "dc": net[i, oof["tpl"].to_numpy(dtype=int)] - e_cho, "d1_sized": sized - g0,
+                          "dc": net[i, oof["tpl"].to_numpy(dtype=int)] - e_cho, "d1_sized": sized - g0, "v": v,
                           "kept": oof["kept"].astype(float).to_numpy(),
                           "covered": oof["covered"].astype(float).to_numpy()})
-    num = ["d1", "d2", "d3", "dc", "d1_sized", "kept", "covered"]
+    num = ["d1", "d2", "d3", "dc", "d1_sized", "v", "kept", "covered"]
     agg: dict[str, str] = {**dict.fromkeys(num, "mean"), "day": "first", "year": "first"}
     return frame.groupby("event_key", sort=True).agg(agg).reset_index()
 
@@ -506,10 +525,11 @@ def gate(oof: pd.DataFrame, spec: GeoSpec = SPEC) -> GateRead:
     # quant ruling: every OOF year must be present with >= n_year_min events (a missing year counts 0)
     per_year = {str(y): int(counts.get(str(y), 0)) for y in spec.oof_years}
     per_year |= {str(y): int(c) for y, c in counts.items() if str(y) not in per_year}
-    daily = ev.groupby("day")[["d1", "d2", "d3"]].sum()
+    daily = ev.groupby("day")[["d1", "d2", "d3", "v"]].sum()
     lo1, ub1 = _bounds(daily["d1"].to_numpy(), spec)
     lo2, _ = _bounds(daily["d2"].to_numpy(), spec)
     lo3, _ = _bounds(daily["d3"].to_numpy(), spec)
+    lo_v, ub_v = _bounds(daily["v"].to_numpy(), spec)
     checks = [(f"n {n} < {spec.n_min}", n < spec.n_min), (f"days {days} < {spec.days_min}", days < spec.days_min),
               (f"coverage {cov:.3f} < {spec.coverage_min}", cov < spec.coverage_min),
               *((f"year {y}: {c} events < {spec.n_year_min}", c < spec.n_year_min) for y, c in per_year.items())]
@@ -517,7 +537,7 @@ def gate(oof: pd.DataFrame, spec: GeoSpec = SPEC) -> GateRead:
     verdict: Verdict
     if why:
         verdict = "NOT_READY"
-    elif ub1 is not None and ub1 < 0:
+    elif ub1 is not None and ub1 < -BOUND_EPS:          # quant card 1: mirrors PASS
         verdict = "HARMFUL"
     elif keep < spec.keep_min:
         verdict = "ABSTAIN"
@@ -531,7 +551,7 @@ def gate(oof: pd.DataFrame, spec: GeoSpec = SPEC) -> GateRead:
     return GateRead(verdict=verdict, n=n, days=days, coverage=cov, keep_share=keep, rows_per_year=per_year,
                     delta_vs_g0=mean("d1"), delta_vs_random=mean("d2"), delta_vs_perm=mean("d3"), lo95_vs_g0=lo1,
                     ub95_vs_g0=ub1, lo95_vs_random=lo2, lo95_vs_perm=lo3, delta_vs_g0_sized=mean("d1_sized"),
-                    not_ready=why)
+                    v_model_mean=mean("v"), lo95_model=lo_v, ub95_model=ub_v, not_ready=why)
 
 
 # ---------------------------------------------------------------------------------------------- leak suite
@@ -622,8 +642,8 @@ def leak_suite(rows: pd.DataFrame, spec: GeoSpec = SPEC, *, k_refs: str | None,
 
 # ---------------------------------------------------------------------------------------------- the read
 def read_key(spec: GeoSpec, rows: pd.DataFrame) -> str:
-    """The id the history read is booked under: sha256 over the spec and the rows' content."""
-    blob = {"spec": checked(spec).model_dump(mode="json"), "rows": rows_sha(rows)}
+    """The id the history read is booked under: sha256 over the spec, `spec_sha` (spec + code) and the rows."""
+    blob = {"spec": checked(spec).model_dump(mode="json"), "spec_sha": spec_sha(spec), "rows": rows_sha(rows)}
     return hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest()
 
 

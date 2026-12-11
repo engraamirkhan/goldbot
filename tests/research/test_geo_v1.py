@@ -222,6 +222,63 @@ def test_skipping_one_losing_arm_earns_no_delta3():
     assert e_dec[0] == one["v_model"].iloc[0] and e_cho[0] == one[GL.NET_COLS].to_numpy()[0, one["tpl"].iloc[0]]
 
 
+def test_harmful_needs_ub95_below_minus_bound_eps():
+    """Quant card 1: HARMFUL mirrors PASS: a ub95 of Δ1 that is negative only by float round-off is not harm."""
+    oof = _oof(400, 25, d1=0.0, d2=0.05)
+    oof["v_g0"] = oof["v_model"] + 1e-15
+    r = G.gate(oof, FAST)
+    assert r.ub95_vs_g0 is not None and -G.BOUND_EPS < r.ub95_vs_g0 < 0
+    assert r.verdict == "NULL"
+    assert G.gate(_oof(400, 25, d1=-0.05, d2=0.05), FAST).verdict == "HARMFUL"
+
+
+def test_skip_reads_the_chosen_templates_q20():
+    """Quant card 2: the chosen template (argmax mean) is skipped on its own q20 < 0, even when another template's
+    q20 is positive."""
+    ok = np.ones((2, 8), dtype=bool)
+    mean = np.full((2, 8), -1.0)
+    mean[:, 1] = 0.3
+    q20 = np.full((2, 8), -0.5)
+    q20[0, 1], q20[0, 2] = -0.1, 0.2          # chosen G1 has q20 < 0, G2 has q20 > 0: skip
+    q20[1, 1] = 0.05                          # chosen G1 has q20 >= 0: keep
+    q80 = q20 + 0.4
+    d = G.choose(mean, q20, q80, ok, sigma_ref=0.4, spec=FAST)
+    assert list(d["tpl"]) == [1, 1] and list(d["skip"]) == [True, False]
+
+
+def test_the_gate_reports_the_model_value_against_skip_all():
+    """Quant card 3: V_model per event at f = 1 with its day-block bounds against 0 R; reported, never the verdict."""
+    oof = _oof(400, 25, d1=0.05, d2=0.05)
+    r = G.gate(oof, FAST)
+    assert r.v_model_mean == pytest.approx(float(oof["v_model"].mean()))
+    assert r.lo95_model is not None and r.ub95_model is not None and r.lo95_model <= r.ub95_model
+    assert r.verdict == "PASS" and (r.lo95_model or 0) < r.v_model_mean * 16 < (r.ub95_model or 0)     # day sums: 16 events a day
+    losing = oof.assign(v_model=oof["v_model"] - 1.0, v_g0=oof["v_g0"] - 1.0, v_random=oof["v_random"] - 1.0)
+    lr = G.gate(losing, FAST)
+    assert (lr.ub95_model or 0) < 0
+    assert (lr.lo95_vs_g0, lr.ub95_vs_g0, lr.lo95_vs_random) == pytest.approx((r.lo95_vs_g0, r.ub95_vs_g0,
+                                                                               r.lo95_vs_random))
+
+
+def test_editing_the_module_changes_spec_sha(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Quant card 4: K and the read bind the spec AND the code: spec_sha covers the bytes of geo_v1.py and
+    geo_labels.py, and read_key carries it."""
+    files: list[Path] = []
+    for src in G.CODE_FILES:
+        dst = tmp_path / Path(src).name
+        dst.write_bytes(Path(src).read_bytes())
+        files.append(dst)
+    monkeypatch.setattr(G, "CODE_FILES", tuple(str(f) for f in files))
+    rows = _rows(10, years=range(2014, 2015))
+    before, key_before = G.spec_sha(FAST), G.read_key(FAST, rows)
+    for f in files:
+        f.write_bytes(f.read_bytes() + b"\n# edited\n")
+        after = G.spec_sha(FAST)
+        assert after != before and G.read_key(FAST, rows) != key_before
+        before, key_before = after, G.read_key(FAST, rows)
+    assert {Path(f).name for f in G.CODE_FILES} == {"geo_v1.py", "geo_labels.py"}
+
+
 # ------------------------------------------------------------------------------------------------ K, fit, leaks
 def test_fit_refused_without_k_booked():
     rows = _rows(60, years=range(2014, 2015))
