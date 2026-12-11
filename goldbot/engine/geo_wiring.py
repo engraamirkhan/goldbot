@@ -4,13 +4,16 @@ and attaches them to the exploration block of a demo icm account that sets `geo_
 
 * `AuxGeoStore` is `geo_serve.GeoStore` on aux.db: the pointer is `geo_store.serving` (None, i.e. nothing served, on
   any read error), its verdict PASS only while `geo_train.history_gate` passes (the same rule the weekly refit reads:
-  the read ledger's PASS completion row for the booked read and the evaluator's continue), psi_capped from the last
-  fine-tune's PSI read (DESIGN "Drift and health": PSI > 0.25 sizes down to 50 %); `load` is `geo_store.load`
+  the read ledger's PASS completion row for the booked read and the evaluator's continue; cached on both files'
+  (inode, mtime, size)), psi_capped from the last fine-tune's PSI read (DESIGN "Drift and health": PSI > 0.25 sizes
+  down to 50 %; an unreadable record counts as capped); `load` is `geo_store.load`
   (sha256 and column cap verified) wrapped as `ServedModel`; `suspended` raises when the latch cannot be read (serving
   fails closed); decisions are written once (INSERT OR IGNORE, the table refuses UPDATE) and the stored row returned.
 * `ServedModel` is `geo_serve.GeoModel` over the artifact: the design is decoded from the sha-covered body
-  (`geo_train.DesignMeta`), one decision vector scored per template with the mean, q20 and q80 heads.
-* `wire` (ops.services.engine, after the engine is built): sets `ex.geo_store` and `ex.geo` (`geo_serve.load`, which
+  (`geo_train.DesignMeta`), one decision vector scored per template with the mean, q20 and q80 heads; a model column
+  missing from the vector raises (`MissingColumns`, counted), never scored as NaN.
+* `wire` (ops.services.engine `wire_geo`, which guards the geo imports too, after the engine is built): sets
+  `ex.geo_store` and `ex.geo` (`geo_serve.load`, which
   refuses real money, a non-icm broker and an account without geo_policy). Never raises: a failure leaves `geo` None
   (GEO rows send nothing, `geo_off:not_loaded`) and keeps `geo_store` when it was built, so the trail of an open GEO
   ticket still runs.
@@ -21,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -43,6 +47,10 @@ log = logging.getLogger("goldbot.geo_wiring")
 FINETUNE_JOB = "geo_finetune"
 
 
+class MissingColumns(ValueError):
+    """The decision vector lacks a column the served model was fitted on: nothing is scored."""
+
+
 class ServedModel:
     """`geo_serve.GeoModel` over a verified artifact (module docstring)."""
 
@@ -57,9 +65,17 @@ class ServedModel:
         if missing:
             raise gs.GeoArtifactError(f"geo model {model.model_sha[:12]}: heads {missing} missing")
         self._boosters = {h: G._booster(heads[h]) for h in G.HEADS}
+        self.missing_columns = 0              # scores refused for a model column missing from the vector
 
     def score(self, features: Mapping[str, Any], *, arm_id: str, tf: str, side: int,
               templates: Sequence[int]) -> list[TemplateScore]:
+        """Every template's heads from one decision vector. A model column the vector does not carry raises
+        MissingColumns, counted in `missing_columns` (geo_serve reports score_failed and sends nothing): it used to be
+        scored as NaN, silently (trading-safety review 2026-12-11 LOW c). A carried None is the feature's own NaN."""
+        gone = [c for c in self.market if c not in features]
+        if gone:
+            self.missing_columns += 1
+            raise MissingColumns(f"geo model {self.model_sha[:12]}: the vector lacks {gone[:5]} ({len(gone)})")
         row = {c: features.get(c) for c in self.market}
         rows = pd.DataFrame([{**row, "side": int(side), "arm": arm_id, "tf": tf}])
         for c in self.market:
@@ -71,15 +87,27 @@ class ServedModel:
 
 
 def last_psi_capped(db: Database) -> bool:
-    """The last geo_finetune run's PSI read crossed PSI_SKIP (scheduler_jobs, aux.db); False when unread."""
+    """The last geo_finetune run's PSI read crossed PSI_SKIP (scheduler_jobs, aux.db). False when the fine-tune never
+    ran or its result carries no PSI read. Fails closed (trading-safety review 2026-12-11 LOW b): a record that cannot
+    be read, is not a JSON object, or whose PSI is not a finite number counts as capped, so a bad record sizes down
+    and can never switch the cap off for every pointer read."""
     try:
         with db.connection() as conn:
             row = conn.execute("SELECT body FROM scheduler_jobs WHERE name = ?", (FINETUNE_JOB,)).fetchone()
-        res = (json.loads(row[0]) or {}).get("last_result") if row else None
-        psi = res.get("max_psi") if isinstance(res, dict) else None
-        return isinstance(psi, (int, float)) and gl.drift_skips(float(psi))
-    except (sqlite3.Error, ValueError, TypeError):
-        return False
+        if row is None:
+            return False
+        body = json.loads(row[0])
+        res = body.get("last_result") if isinstance(body, dict) else None
+        if not isinstance(res, dict):
+            return True
+        psi = res.get("max_psi")
+        if psi is None:
+            return False
+        if isinstance(psi, bool) or not isinstance(psi, (int, float)) or not math.isfinite(psi):
+            return True
+        return bool(gl.drift_skips(float(psi)))
+    except Exception:                         # noqa: BLE001 - unread: capped, never uncapped
+        return True
 
 
 class AuxGeoStore:
@@ -128,12 +156,34 @@ class AuxGeoStore:
         return got
 
 
+FileKey = tuple[int, int, int] | None
+
+
+def _file_key(path: Path) -> FileKey:
+    """(inode, mtime_ns, size) of `path`, None when it is not there: an append, rewrite or atomic replace moves it."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_ino, st.st_mtime_ns, st.st_size
+
+
 def history_gate_reader(registry: Path, ledger: Path) -> Callable[[], tuple[bool, str]]:
-    """The history gate read fresh from the registry and the read-once ledger (the pointer is re-read every
-    geo_serve.RELOAD_S, so a verdict recorded on the brain reaches serving within a minute)."""
+    """The history gate read from the registry and the read-once ledger (the pointer is re-read every
+    geo_serve.RELOAD_S, so a verdict recorded on the brain reaches serving within a minute). The answer is cached on
+    both files' (inode, mtime, size): the read runs on the engine thread at bar close and the registry is ~17 MB, so
+    it is parsed again only when either file moved (trading-safety review 2026-12-11 LOW a)."""
+    cache: dict[str, tuple[tuple[FileKey, FileKey], tuple[bool, str]]] = {}
+
     def gate() -> tuple[bool, str]:
+        key = (_file_key(registry), _file_key(ledger))
+        hit = cache.get("gate")
+        if hit is not None and hit[0] == key:
+            return hit[1]
         rows = GT.read_registry(registry)
-        return GT.history_gate(rows, ledger, GT.booked(rows, ledger))
+        got = GT.history_gate(rows, ledger, GT.booked(rows, ledger))
+        cache["gate"] = (key, got)
+        return got
     return gate
 
 
@@ -155,4 +205,4 @@ def wire(eng: Any, acc: Any, *, state_dir: str | Path, registry: Path, ledger: P
         ex.geo = None
 
 
-__all__ = ["AuxGeoStore", "ServedModel", "history_gate_reader", "last_psi_capped", "wire"]
+__all__ = ["AuxGeoStore", "MissingColumns", "ServedModel", "history_gate_reader", "last_psi_capped", "wire"]

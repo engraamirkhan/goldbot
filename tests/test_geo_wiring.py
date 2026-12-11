@@ -193,3 +193,93 @@ def test_geo_rows_load_only_on_demo_icm_geo_policy_accounts_and_every_engine_sti
         cfg = exploration.config_for(a)                          # raises if a GEO row sits on a wrong account
         if aid == "icm-probe":
             assert cfg is not None and set(GEO_ROWS) <= {x.arm_id for x in cfg.arms}
+
+
+# ---------------------------------------------------------------------------------------------- trading-safety LOWs
+def test_the_history_gate_is_not_re_read_while_the_registry_and_ledger_files_are_unchanged(tmp_path, monkeypatch):
+    """Trading-safety review 2026-12-11 LOW (a): the gate is read at bar close on the engine thread and the registry
+    is ~17 MB; it is re-read only when either file's (mtime, size) moved."""
+    from goldbot.research import geo_train as GT
+    reg, ledger = tmp_path / "r.jsonl", tmp_path / "w.jsonl"
+    reg.write_text(json.dumps({"trial": 1, "config_hash": "k", "status": "booked", "config": {}}) + "\n")
+    reads: list[Path] = []
+    real = GT.read_registry
+
+    def counted(p: Path | str) -> list[dict[str, Any]]:
+        reads.append(Path(p))
+        return real(p)
+    monkeypatch.setattr(GT, "read_registry", counted)
+    gate = geo_wiring.history_gate_reader(reg, ledger)
+    first = gate()
+    assert gate() == first and len(reads) == 1                       # unchanged: answered from the cache
+    with reg.open("a") as f:
+        f.write(json.dumps({"trial": 2, "config_hash": "k2", "status": "booked", "config": {}}) + "\n")
+    gate()
+    assert len(reads) == 2                                           # the registry moved: read again
+    ledger.write_text("{}\n")
+    gate()
+    assert len(reads) == 3                                           # the ledger moved: read again
+
+
+@pytest.mark.parametrize("body", [json.dumps([1, 2]), json.dumps({"last_result": "x"}),
+                                  json.dumps({"last_result": {"max_psi": "high"}})],
+                         ids=["not_an_object", "result_not_an_object", "psi_not_a_number"])
+def test_a_last_fine_tune_record_that_is_not_an_object_counts_as_drift_capped(db: Database, body: str) -> None:
+    """LOW (b): the drift cap fails closed; a bad record sizes down (PSI_F_CAP), never switches the cap off."""
+    with db.write() as conn:
+        conn.execute("INSERT INTO scheduler_jobs (name, body) VALUES (?, ?)", ("geo_finetune", body))
+    assert geo_wiring.last_psi_capped(db) is True
+
+
+def test_an_unreadable_fine_tune_record_counts_as_drift_capped(db: Database) -> None:
+    with db.write() as conn:
+        conn.execute("ALTER TABLE scheduler_jobs RENAME TO gone")
+    assert geo_wiring.last_psi_capped(db) is True
+
+
+def test_a_fine_tune_record_without_a_psi_read_is_not_capped(db: Database) -> None:
+    with db.write() as conn:
+        conn.execute("INSERT INTO scheduler_jobs (name, body) VALUES (?, ?)",
+                     ("geo_finetune", json.dumps({"last_result": {"not_started": ["no_champion"]}})))
+    assert geo_wiring.last_psi_capped(db) is False
+
+
+def test_a_model_column_missing_from_the_vector_raises_and_is_counted(db: Database) -> None:
+    """LOW (c): a missing market column used to become NaN silently; now the score raises (geo_serve reports
+    score_failed and sends nothing) and the miss is counted."""
+    m = _served(db)
+    model = geo_wiring.AuxGeoStore(db, gate=lambda: (True, "t")).load(m.model_sha)
+    vec = {c: 0.1 for c in sr.FEATURES} | {"atr14": 3.0}
+    gone = model.market[0]
+    with pytest.raises(geo_wiring.MissingColumns, match=gone):
+        model.score({k: v for k, v in vec.items() if k != gone}, arm_id="Z9D", tf="5m", side=1, templates=(0,))
+    assert model.missing_columns == 1
+    model.score(vec, arm_id="Z9D", tf="5m", side=1, templates=(0,))
+    assert model.missing_columns == 1
+
+
+def test_wire_never_raises_when_the_aux_db_cannot_open(tmp_path: Path, monkeypatch, caplog) -> None:
+    """LOW (e): a failure inside `wire` leaves geo None and the engine starting."""
+    def boom(*a: Any, **k: Any) -> Any:
+        raise sqlite3.OperationalError("disk I/O error")
+    monkeypatch.setattr(geo_wiring.Database, "open", boom)
+    eng = _eng([_geo_arm()])
+    geo_wiring.wire(eng, _acc(), state_dir=tmp_path, registry=tmp_path / "r.jsonl", ledger=tmp_path / "w.jsonl")
+    assert eng.exploration.geo is None
+    assert "geo-v1 serving not wired" in caplog.text
+
+
+def test_an_import_error_in_the_geo_modules_does_not_stop_an_engine(monkeypatch, caplog) -> None:
+    """LOW (d): the engine service imports geo_wiring inside the guard, so a broken geo module leaves geo off on every
+    engine, real-money ones included, and the start goes on."""
+    import sys
+
+    import goldbot.engine
+    from goldbot.ops.services import engine as svc
+    monkeypatch.setitem(sys.modules, "goldbot.engine.geo_wiring", None)     # the import raises ImportError
+    monkeypatch.delattr(goldbot.engine, "geo_wiring")
+    eng = _eng([_geo_arm()])
+    settings = SimpleNamespace(research=SimpleNamespace(registry="state/research_registry.jsonl"))
+    svc.wire_geo(eng, _acc(), settings)
+    assert eng.exploration.geo is None
+    assert "geo-v1 serving not wired" in caplog.text
