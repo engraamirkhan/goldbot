@@ -236,9 +236,15 @@ The scheduler runs it; there is no manual step.
 
 | Job | Time (UTC) | What it does |
 |---|---|---|
-| `geo_label` | 21:05 daily | Every demo trade closed by 21:00 gets net R from the fill, exit reason, MFE/MAE in R; every non-taken candidate gets all-template replay labels. Computes the kill rule. |
-| `geo_finetune` | 21:20 daily | Appends ≤ 50 trees per head (lr 0.02, ≤ 15 leaves, min_data_in_leaf 50) from the champion through `init_model`, on its columns and vocabularies; parent sha recorded. Runs only when ≥ 30 new closed rows for the family; else WARN "no update". |
+| `geo_label` | 23:35 daily (after the 23:10 feature snapshot and the nightly labeller) | Every demo trade closed by 21:00 gets net R from the fill, exit reason, MFE/MAE in R; every non-taken candidate gets all-template replay labels. Computes the kill rule. |
+| `geo_finetune` | 23:50 daily | Appends ≤ 50 trees per head (lr 0.02, ≤ 15 leaves, min_data_in_leaf 50) from the champion through `init_model`, on its columns and vocabularies; parent sha recorded. Runs only when ≥ 30 new closed rows for the family; else WARN "no update". |
 | `geo_refit` | Sunday 15:30 | Full refit on history **learn rows** (2010-17) plus all demo rows. It **never computes an OOF statistic on the learn rows** (the history read is read once) and is **promoted on forward results only**, by the champion/challenger rule below (quant ruling 2). |
+
+**Admission (quant ruling, 2026-12-11, after signature; no hash change):** demo rows enter fits and coverage only if
+decided on or after 2026-11-15 (NOMINAL_FROM) with a point-in-time snapshot (read_rule engine_read-1/-2); coverage is
+the mean non-null share of the 36 market columns over those admissible rows, and the 0.80 floor applies to them. Every
+read states both with_features/admissible and admissible/labels. Enforced in S2's loader (test), not geo_v1.py. Job
+times moved from 21:05/21:20 to 23:35/23:50 UTC so the fine-tune trains on the same night's snapshots (lane 1).
 
 **Learns from:** realised net R of closed demo fills (primary), all-template replay labels of every candidate taken or
 not, MFE/MAE as auxiliary targets, the fill-minus-sim residual as a cost term; exit reason for diagnosis only.
