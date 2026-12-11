@@ -60,6 +60,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, Protocol
+from weakref import WeakKeyDictionary
 
 import pandas as pd
 
@@ -82,6 +83,11 @@ OFF = "geo_off:"                   # + why: serving failed closed (WARN, counted
 SKIP = exit_policy.GEO_SKIP        # + model sha: the model's skip, not passed through; the candidate keeps P(send)
 SHADOW = "geo_shadow"              # before the history PASS: the decision is written, nothing is sent
 STOP_CAP = "geo_stop_above_cap"    # the chosen stop above `RiskGate.max_stop_distance`: refused, never sent wider
+NOT_LEARNING = "geo_not_learning"  # a GEO row that is not role: learning (refused at load; a backstop)
+IN_COHORT = "geo_in_cohort"        # a GEO row in the learning cohort (refused at load; a backstop)
+# the GEO refusals that are neither `geo_off:` (operational) nor `geo_skip:` (the model's skip): deterministic, so
+# research/rl_reward.py classes them masks (the action did not exist)
+REFUSALS = (SHADOW, STOP_CAP, NOT_LEARNING, IN_COHORT)
 SERVING_BROKERS = frozenset({"icm"})   # reading 6: vantage rows train only, until lane 1 records their controls
 PASS_VERDICT = "PASS"              # the history gate's verdict that lets a GEO row send (research/geo_v1 `GateRead`)
 MODEL_P, CONTROL_P, RANDOM_P = 0.72, 0.20, 0.08    # section 5 served split
@@ -410,14 +416,14 @@ def decide(eng: Engine, ex: Exploration, ps: Any, arm: Arm, s: Pending, pid: str
 def _decide(eng: Engine, ex: Exploration, arm: Arm, s: Pending, pid: str) -> GeoRung:
     serve: GeoServe | None = getattr(ex, "geo", None)
     if (why := permitted(eng, ex)) is not None:
-        return serve.off(why) if serve is not None else _unwired(why)
+        return serve.off(why) if serve is not None else _unwired(ex, arm, why)
     if serve is None:
-        return _unwired("not_loaded")
+        return _unwired(ex, arm, "not_loaded")
     from goldbot.engine import exploration_cohort
     if arm.spec.role != "learning":            # refused at load; again here (a row edited in memory)
-        return GeoRung(refusal="geo_not_learning")
+        return GeoRung(refusal=NOT_LEARNING)
     if arm.arm_id in exploration_cohort.members(ex):
-        return GeoRung(refusal="geo_in_cohort")
+        return GeoRung(refusal=IN_COHORT)
     if s.group_id is not None:                 # a GEO row never pyramids (refused at load): a backstop
         return serve.off("pyramid_add")
     model, ptr, why = serve.state()
@@ -474,10 +480,32 @@ def _decide(eng: Engine, ex: Exploration, arm: Arm, s: Pending, pid: str) -> Geo
     return _rung(d)
 
 
-def _unwired(why: str) -> GeoRung:
-    log.warning("geo-v1 sends nothing (%s%s): no serving object on this engine", why,
-                ": the account is not demo now" if why == "not_demo" else "")
+_WARNED: WeakKeyDictionary[Any, dict[tuple[str, str], float]] = WeakKeyDictionary()
+
+
+def _warn_once(ex: Exploration, key: tuple[str, str], msg: str, *args: Any) -> None:
+    """One WARN per (exploration block, key) per WARN_EVERY_S: a misconfigured row never floods the log."""
+    seen = _WARNED.setdefault(ex, {})
+    now = time.monotonic()
+    if now - seen.get(key, -math.inf) >= WARN_EVERY_S:
+        seen[key] = now
+        log.warning(msg, *args)
+
+
+def _unwired(ex: Exploration, arm: Arm, why: str) -> GeoRung:
+    """No serving object on this engine: nothing sent, a WARN once per arm and reason per WARN_EVERY_S."""
+    _warn_once(ex, (arm.arm_id, why), "geo-v1 sends nothing on %s (%s%s): no serving object on this engine",
+               arm.arm_id, why, ": the account is not demo now" if why == "not_demo" else "")
     return GeoRung(refusal=OFF + why)
+
+
+def check_row(acc: Any, spec: Any) -> None:
+    """At load (`exploration.config_for`, trading-safety LOW-3): an `<ARM>GEO` row is configured only on a demo icm
+    account that sets `geo_policy` (reading 6, section 4). Raises ValueError; any other row passes."""
+    if getattr(spec, "geo_policy", False) and not (acc.mode == "demo" and acc.broker in SERVING_BROKERS
+                                                   and getattr(acc, "geo_policy", False)):
+        raise ValueError(f"{spec.id} on {acc.account_id}: a GEO row loads only on a demo icm account with geo_policy "
+                         f"(mode {acc.mode}, broker {acc.broker})")
 
 
 def _rung(d: GeoDecision) -> GeoRung:
@@ -488,22 +516,24 @@ def _rung(d: GeoDecision) -> GeoRung:
     return GeoRung(decision=d)
 
 
-def intent(eng: Engine, it: Intent, rung: GeoRung) -> Intent | str:
+def intent(eng: Engine, it: Intent, rung: GeoRung) -> tuple[Intent, float] | str:
     """Section 1.3: the chosen bracket within `RiskGate.max_stop_distance` (no demo exception; above it STOP_CAP,
     never sent wider), then the Intent as `deep_policy` (the RiskGate refuses it off demo at check time and re-checks
     its own floored stop) carrying f as `size_scale` (never the multiplier), its lot ceiling the minimum lot. Quant
     condition on S1: "net R is measured in units of the arm's own stop at a fixed lot, so geo serving must NEVER raise
     the lot when a template has a tighter stop than the arm's": the arm's lot is never below the minimum lot, so the
     GEO lot is never above the arm's (a growth row's rooms would otherwise buy more lots at the tighter stop). The
-    RiskGate stays the only path."""
+    RiskGate stays the only path. Returns (the Intent, d_cap) for the order core's `max_stop` (a stop the gate floors
+    past d_cap is refused there too, as on the DP path), or the refusal."""
     d = rung.decision
     if d is None or d.template is None or d.stop_usd is None or d.target_usd is None:
         return OFF + "no_decision"
-    d_cap = eng.gate.max_stop_distance(it, eng.state)
-    if not exit_policy.feasible([exit_policy.Bracket(template=d.template, stop_usd=d.stop_usd,
-                                                     target_usd=d.target_usd)], d_cap):
+    out = it.model_copy(update={"deep_policy": True, "size_scale": d.size_scale, "volume_max": it.volume_min})
+    d_cap = eng.gate.max_stop_distance(out, eng.state)          # on the Intent that is sent
+    if d_cap is None or not exit_policy.feasible([exit_policy.Bracket(template=d.template, stop_usd=d.stop_usd,
+                                                                      target_usd=d.target_usd)], d_cap):
         return STOP_CAP
-    return it.model_copy(update={"deep_policy": True, "size_scale": d.size_scale, "volume_max": it.volume_min})
+    return out, d_cap
 
 
 def journal(rung: GeoRung) -> dict[str, Any]:
@@ -513,7 +543,8 @@ def journal(rung: GeoRung) -> dict[str, Any]:
         return {"geo_p_send": 0.0}
     return {"geo_branch": d.branch, "geo_template": d.template, "geo_keep": d.keep, "geo_explored": d.explored,
             "geo_p_send": d.p_send, "geo_p_action": d.p_action, "size_scale": d.size_scale, "geo_shadow": d.shadow,
-            "geo_model": d.model_sha[:16], "spec_version": SPEC_VERSION}
+            "geo_model": d.model_sha[:16], "spec_version": SPEC_VERSION,
+            **({"stop_usd": round(d.stop_usd, 4)} if d.stop_usd is not None else {})}      # the GEO stop (INFO-5)
 
 
 # ---------------------------------------------------------------------------------------------- the geo-v1 mover
@@ -554,14 +585,18 @@ def _trail(eng: Engine, ex: Exploration, complete: pd.DataFrame, close_ts: pd.Ti
     if not mine or complete.empty:
         return
     serve: GeoServe | None = getattr(ex, "geo", None)
-    if serve is None:
-        log.warning("geo-v1: %d GEO ticket(s) open with no serving object: their broker SL/TP stand", len(mine))
+    # trading-safety LOW-4: the store alone reads the templates, so break-even and the trail run when no serving
+    # object loads (`Exploration.geo_store`, wired with or without one)
+    store: GeoStore | None = serve.store if serve is not None else getattr(ex, "geo_store", None)
+    if store is None:
+        _warn_once(ex, ("*", "trail"), "geo-v1: %d GEO ticket(s) open and no store to read: their broker SL/TP stand",
+                   len(mine))
         return
     ts = pd.to_datetime(complete["ts_utc"], utc=True)
     moves = []
     for pid, tr in mine:
         try:
-            d = serve.store.decision(tr.client_order_id or "")
+            d = store.decision(tr.client_order_id or "")
         except Exception as exc:              # noqa: BLE001 - this ticket's stop stands; retried at the next close
             log.warning("geo-v1: decision of %s unreadable (%s): its stop stands", pid, type(exc).__name__)
             continue
@@ -571,7 +606,10 @@ def _trail(eng: Engine, ex: Exploration, complete: pd.DataFrame, close_ts: pd.Ti
         if tpl.mover == "none":
             continue
         entry, risk = float(tr.open_price), float(d.stop_usd)
+        # bars opening at or after max(decision close, fill): a price before the fill was never the trade's
         since = pd.Timestamp(d.decision_ns, unit="ns", tz="UTC")
+        if tr.opened_utc is not None:
+            since = max(since, pd.Timestamp(tr.opened_utc).tz_convert("UTC"))
         level = stop_level_r(tpl, best_r(complete.loc[(ts >= since).to_numpy()], tr.side, entry, risk))
         if level <= -1.0 + 1e-12:
             continue                                    # not armed: the entry stop stands
@@ -593,5 +631,5 @@ def _trail(eng: Engine, ex: Exploration, complete: pd.DataFrame, close_ts: pd.Ti
 
 __all__ = ["CONTROL_P", "GEO_MOVER", "MODEL_P", "OFF", "PASS_THROUGH", "RANDOM_P", "SHADOW", "SKIP", "STOP_CAP",
            "Choice", "GeoDecision", "GeoModel", "GeoPointer", "GeoRung", "GeoServe", "GeoStore", "TemplateScore",
-           "best_r", "brackets", "choose", "decide", "draws", "intent", "journal", "load", "permitted",
+           "best_r", "brackets", "check_row", "choose", "decide", "draws", "intent", "journal", "load", "permitted",
            "scorer_vector", "trail", "waits"]

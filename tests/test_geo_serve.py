@@ -191,6 +191,57 @@ def test_geo_lot_never_exceeds_arm_lot(tmp_path):
     assert g_fill.lots == pytest.approx(geo.volume_min)          # the minimum lot: never above the arm's own lot
 
 
+def test_the_stop_cap_goes_to_the_order_core_and_the_geo_stop_is_journalled(tmp_path, monkeypatch):
+    """Trading-safety LOW-2: `intent` returns the d_cap it checked and the order core gets it as `max_stop` (a stop the
+    gate floors past it is refused there too), as on the DP path. INFO-5: the journalled `stop_usd` is the GEO stop."""
+    eng, pb = _engine(tmp_path, [_geo_arm()], _serve(FakeStore()))
+    seen: list[Any] = []
+    place = exploration.cost_probe._place
+
+    def spy(e: Any, db: Any, intent: Any, *a: Any, **k: Any) -> Any:
+        if intent.arm_id == GEO:
+            seen.append((e.gate.max_stop_distance(intent, e.state), k.get("max_stop")))
+        return place(e, db, intent, *a, **k)
+
+    monkeypatch.setattr(exploration.cost_probe, "_place", spy)
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    [(d_cap, max_stop)] = seen
+    assert max_stop is not None and max_stop == pytest.approx(d_cap)
+    [row] = _geo_sent(eng)
+    assert row["stop_usd"] == pytest.approx(ATR)
+
+
+def test_a_geo_row_loads_only_on_a_demo_icm_geo_policy_account():
+    """Trading-safety LOW-3: `exploration.config_for` refuses an `<ARM>GEO` row at load unless the account is demo,
+    icm and sets `geo_policy` (`geo_serve.check_row`)."""
+    import inspect
+    base: dict[str, Any] = dict(account_id="x", broker="icm", server="s", login=None, terminal_path="t",
+                                server_tz="UTC", symbol="XAUUSD", magic_base=1, enabled=True, mode="demo")
+    ok = acc_mod.Account(**base, geo_policy=True)
+    spec = _geo_arm().spec
+    geo_serve.check_row(ok, spec)
+    geo_serve.check_row(acc_mod.Account(**base), tl._spec(OTHER))            # not a GEO row: nothing to check
+    for acc in (acc_mod.Account(**base), ok.model_copy(update={"mode": "live"}),
+                ok.model_copy(update={"broker": "vantage"})):
+        with pytest.raises(ValueError, match="GEO row"):
+            geo_serve.check_row(acc, spec)
+    assert "geo_serve.check_row(acc, spec)" in inspect.getsource(exploration.config_for)
+
+
+def test_the_unwired_warn_is_rate_limited_per_arm(tmp_path, caplog):
+    """INFO-5: with no serving object, a GEO row's `geo_off:not_loaded` WARN is logged once per arm per WARN_EVERY_S,
+    never on every signal; every refusal is still journalled."""
+    eng, pb = _engine(tmp_path, [_geo_arm()], None)
+    _at(eng, pb, CLOSE)
+    assert eng.exploration is not None
+    s = exploration.Pending(arm_id=GEO, side=1, bar_ts=CLOSE, stop_usd=5.0, target_usd=10.0, hold_bars=4)
+    with caplog.at_level(logging.WARNING, logger="goldbot.geo_serve"):
+        for i in range(3):
+            r = geo_serve.decide(eng, eng.exploration, _ps(), eng.exploration.arms[GEO], s, f"cid-{i}", {})
+            assert r.refusal == geo_serve.OFF + "not_loaded"
+    assert caplog.text.count("geo-v1 sends nothing") == 1
+
+
 def test_the_geo_order_carries_the_templates_sl_and_tp(tmp_path):
     """SL and TP are attached at entry (section 1.5): the request's stop and target are the chosen template's."""
     eng, pb = _engine(tmp_path, [_geo_arm()], _serve(FakeStore()))
@@ -496,11 +547,35 @@ def test_suspended_model_still_trails_open_ticket(tmp_path, monkeypatch):
     complete = _path(eng, entry, [entry + 0.5, entry + risk + 0.1, entry + 0.2])
     geo_serve.trail(eng, eng.exploration, complete, CLOSE + pd.Timedelta(minutes=3))
     assert moved == [pytest.approx(entry, abs=0.006)]          # the instrument's digits
-    # unloaded entirely: no serving object at all; the broker stops stand, nothing raises
-    eng.exploration.geo = None
+    # no serving object loads (a load refused or not wired): the store-only reader keeps break-even running
+    store = eng.exploration.geo.store
+    eng.exploration.geo, eng.exploration.geo_store = None, store
+    moved.clear()
+    geo_serve.trail(eng, eng.exploration, complete, CLOSE + pd.Timedelta(minutes=3))
+    assert moved == [pytest.approx(entry, abs=0.006)]
+    # nothing to read the template from at all: the broker stops stand, nothing raises
+    eng.exploration.geo_store = None
     moved.clear()
     geo_serve.trail(eng, eng.exploration, complete, CLOSE + pd.Timedelta(minutes=3))
     assert moved == []
+
+
+def test_trail_measures_the_excursion_from_the_fill_not_the_decision_close(tmp_path, monkeypatch):
+    """Trading-safety LOW-4: a high between the decision close and the fill was never the trade's; break-even arms only
+    on bars that open at or after max(decision close, fill)."""
+    eng, pb, pid = _open_geo(tmp_path, 1)
+    tr = eng.open[pid]
+    assert eng.exploration is not None
+    entry = float(tr.open_price)
+    tr.opened_utc = CLOSE + pd.Timedelta(minutes=2)              # filled two minutes after the decision close
+    moved: list[float] = []
+    monkeypatch.setattr(eng, "_tighten_stop", lambda p, t, pos, sl: moved.append(sl))
+    before_fill = _path(eng, entry, [entry + ATR + 0.5, entry + ATR + 0.5, entry + 0.2, entry + 0.3])
+    geo_serve.trail(eng, eng.exploration, before_fill, CLOSE + pd.Timedelta(minutes=4))
+    assert moved == []
+    after_fill = _path(eng, entry, [entry + 0.1, entry + 0.1, entry + 0.2, entry + ATR + 0.1])
+    geo_serve.trail(eng, eng.exploration, after_fill, CLOSE + pd.Timedelta(minutes=4))
+    assert moved == [pytest.approx(entry, abs=0.006)]
 
 
 def test_trail_never_loosens_stop(tmp_path, monkeypatch):

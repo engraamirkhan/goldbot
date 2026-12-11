@@ -533,6 +533,7 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
             dropped.append(arm_id)
             continue
         spec = specs[arm_id]
+        geo_serve.check_row(acc, spec)          # geo-v1: a GEO row loads on a demo icm geo_policy account only
         if spec.rl_policy and (reg.sizing == "growth" or reg.adds):
             # rl-v1 card 7 RL_ROW: "never in `growth_arms`", `adds: 0`; refused at load, loudly (as a DP arm with adds)
             raise ValueError(f"{arm_id} on {acc.account_id}: an rl_policy arm is minimum-lot sizing with no pyramid "
@@ -1001,6 +1002,7 @@ class Exploration:
         # engine service on an account that serves a variant); None: every RL decision is `rl_gate:stale`
         self.dp_serve: Any = None
         self.geo: geo_serve.GeoServe | None = None     # geo-v1 (S4 wires it on a geo_policy account); None: GEO rows off
+        self.geo_store: geo_serve.GeoStore | None = None    # geo-v1's store alone: the mover reads it without `geo`
         arm_registry.init(eng, self)
 
     @classmethod
@@ -2908,7 +2910,7 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         if isinstance(geo_intent, str):
             refuse(geo_intent)
             return "refused"
-        intent = geo_intent
+        intent, d_cap = geo_intent
     at_gate: list[float] = []
     broker_rejected: list[int] = []         # a definite reject's retcode (quant ruling on e20fadcf: never taken)
 
