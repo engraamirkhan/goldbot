@@ -5,6 +5,21 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- `protection_check` (RUNBOOK 0.3f P3) can pass again: it failed `ObserveOnlyRefused` on every account (CFO read
+  2026-12-11), because it read `account_positions` through an observe-only client and ADR 0063 keeps positions out of
+  OBSERVE_METHODS. It now reads through `PositionsOnlyBroker` (goldbot/ops/protection_check.py): one allowed method,
+  `account_positions`; every other bridge method, orders, stop changes and closes included, is refused by the client
+  before the network. OBSERVE_METHODS and the bridge are unchanged (brain-only change; no MT5 box deploy).
+- Z9D stops sending (research-director ruling 2026-12-11, PERF-BLEEDING-ARMS regression; ADR 0106 survival first,
+  the 11-22 evidence rule; reverses the 12-08 keep): `control_mode: replay_only` on every account (hash-neutral, 0 K;
+  candidates keep recording taken 0 with r2 labels; RiskGate, stops, exits and caps unchanged). icm-probe fills opened
+  in 14 d: -0.28 R n 41, day CI90 -0.81..+0.27 (scripts/research/arm_day_cluster_ci.py, the addendum seed);
+  twin +0.19 R CI -0.10..+0.58 (was +0.45, CI +0.09..+0.91 on 12-07); 9 days, few_days (neither interval reliable);
+  fills about 0.22 R under its labels on unmatched windows, about 0.11 R of it the one 12-09 gap fill. Two FOMC-window
+  fills (12-09 18:50, 19:40 UTC) contribute -6.97 R; without them about -0.12 R n 39 - reported, not used (post-hoc,
+  books K, cannot support a rollback; quant C2/C4/C5). Still
+  sending: S1B (-0.18 R n 41, next at the line), Z10D, Z1P, Z5P (cohort) and GD1P/GD1D under GD-1's own kill rule.
+  Rollback only by a new ruling meeting the 12-07 C3 bar.
 - **A hung MT5 bridge now costs an engine pass one timeout, not one per call (SRE diagnosis 2026-12-10).** On 12-09
   the icm-probe bridge hung three times for about 4 min. A ReadTimeout armed no backoff, so every call in a pass
   waited its own 10 s, and reads waited twice. Passes took 189-211 s, and the exits sat 167-190 s behind per-book
