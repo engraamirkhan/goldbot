@@ -57,9 +57,10 @@ def _rows(per_year: int = 220, *, seed: int = 0, signal: float = 0.6, years: ran
 
 
 def _oof(n: int, days: int, *, d1: float, d2: float, keep: float = 0.5, covered: float = 1.0, info: float = 0.1,
-         seed: int = 1, year: int = 2015) -> pd.DataFrame:
-    """An OOF frame: every template feasible, candidate i's template g_i is `info` better than its others (the model
-    chose g_i), V_G0 and V_random sit d1 and d2 below V_model (f = 1)."""
+         seed: int = 1, years: tuple[int, ...] = (2014, 2015, 2016, 2017)) -> pd.DataFrame:
+    """An OOF frame: every template feasible, one arm, candidates dealt round-robin over `years`; candidate i's
+    template g_i is `info` better than its others (the model chose g_i), V_G0 and V_random sit d1 and d2 below V_model
+    (f = 1)."""
     rng = np.random.default_rng(seed)
     a = rng.normal(0.0, 0.05, n)
     g = rng.integers(1, 8, n)
@@ -67,9 +68,8 @@ def _oof(n: int, days: int, *, d1: float, d2: float, keep: float = 0.5, covered:
     net[np.arange(n), g] += info
     kept = np.arange(n) < round(keep * n)
     v_model = np.where(kept, net[np.arange(n), g], 0.0)
-    out = pd.DataFrame({"event_key": [f"e{i}" for i in range(n)], "day": [f"{year}-01-{1 + i % days:02d}"
-                                                                          for i in range(n)],
-                        "year": year, "kept": kept, "covered": (np.arange(n) < round(covered * n)).astype(float),
+    out = pd.DataFrame({"event_key": [f"e{i}" for i in range(n)], "day": [f"day{i % days:03d}" for i in range(n)],
+                        "year": [years[i % len(years)] for i in range(n)], "arm": "Z9D", "kept": kept, "covered": (np.arange(n) < round(covered * n)).astype(float),
                         "tpl": g, "f": 1.0, "feasible_key": "1" * 8, "v_model": v_model, "v_model_sized": v_model,
                         "v_g0": v_model - d1 + rng.normal(0, 0.01, n), "v_random": v_model - d2 + rng.normal(0, 0.01, n)})
     out[GL.NET_COLS] = net
@@ -128,14 +128,17 @@ def test_ub95_below_zero_against_template0_is_harmful():
 
 
 def test_n_199_is_not_ready_200_is():
-    assert G.gate(_oof(199, 20, d1=0.05, d2=0.05), FAST).verdict == "NOT_READY"
-    assert G.gate(_oof(200, 20, d1=0.05, d2=0.05), FAST).verdict == "PASS"
+    """n >= 200 clears the n reason; the per-year floor (60 x 4 years) makes 240 the effective minimum."""
+    r199, r200 = G.gate(_oof(199, 20, d1=0.05, d2=0.05), FAST), G.gate(_oof(200, 20, d1=0.05, d2=0.05), FAST)
+    assert r199.verdict == "NOT_READY" and any(w.startswith("n 199") for w in r199.not_ready)
+    assert not any(w.startswith("n ") for w in r200.not_ready) and r200.verdict == "NOT_READY"
+    assert G.gate(_oof(240, 20, d1=0.05, d2=0.05), FAST).verdict == "PASS"
     assert G.gate(_oof(400, 19, d1=0.05, d2=0.05), FAST).verdict == "NOT_READY"
 
 
 def test_coverage_0_79_blocks_0_80_passes():
-    assert G.gate(_oof(200, 20, d1=0.05, d2=0.05, covered=0.79), FAST).verdict == "NOT_READY"
-    assert G.gate(_oof(200, 20, d1=0.05, d2=0.05, covered=0.80), FAST).verdict == "PASS"
+    assert G.gate(_oof(240, 20, d1=0.05, d2=0.05, covered=0.79), FAST).verdict == "NOT_READY"
+    assert G.gate(_oof(240, 20, d1=0.05, d2=0.05, covered=0.80), FAST).verdict == "PASS"
 
 
 def test_the_gate_counts_one_event_once():
@@ -162,9 +165,8 @@ def test_skip_90pct_random_on_losing_book_is_not_pass():
     tpl = rng.integers(0, 8, n)
     kept = rng.permutation(n) < 100
     v_model = np.where(kept, net[np.arange(n), tpl], 0.0)
-    oof = pd.DataFrame({"event_key": [f"e{i}" for i in range(n)], "day": [f"2015-02-{1 + i % 25:02d}"
-                                                                          for i in range(n)],
-                        "year": 2015, "kept": kept, "covered": 1.0, "tpl": tpl, "f": 1.0, "feasible_key": "1" * 8,
+    oof = pd.DataFrame({"event_key": [f"e{i}" for i in range(n)], "day": [f"day{i % 25:03d}" for i in range(n)],
+                        "year": 2014 + np.arange(n) % 4, "arm": "Z9D", "kept": kept, "covered": 1.0, "tpl": tpl, "f": 1.0, "feasible_key": "1" * 8,
                         "v_model": v_model, "v_model_sized": v_model, "v_g0": net[:, 0],
                         "v_random": net[np.arange(n), rng.integers(0, 8, n)]})
     oof[GL.NET_COLS] = net
@@ -182,12 +184,42 @@ def test_pass_is_decided_at_f_1_and_the_sized_value_is_reported_apart():
 
 
 def test_a_year_with_fewer_than_60_events_is_not_ready():
-    good = _oof(300, 25, d1=0.05, d2=0.05)
-    thin = _oof(59, 20, d1=0.05, d2=0.05, seed=2, year=2014).assign(event_key=lambda d: "t" + d["event_key"])
+    good = _oof(300, 25, d1=0.05, d2=0.05, years=(2015, 2016, 2017))
+    thin = _oof(59, 20, d1=0.05, d2=0.05, seed=2, years=(2014,)).assign(event_key=lambda d: "t" + d["event_key"])
     r = G.gate(pd.concat([good, thin], ignore_index=True), FAST)
-    assert r.verdict == "NOT_READY" and r.rows_per_year == {"2014": 59, "2015": 300}
-    ok = _oof(60, 20, d1=0.05, d2=0.05, seed=2, year=2014).assign(event_key=lambda d: "t" + d["event_key"])
+    assert r.verdict == "NOT_READY" and r.rows_per_year == {"2014": 59, "2015": 100, "2016": 100, "2017": 100}
+    ok = _oof(60, 20, d1=0.05, d2=0.05, seed=2, years=(2014,)).assign(event_key=lambda d: "t" + d["event_key"])
     assert G.gate(pd.concat([good, ok], ignore_index=True), FAST).verdict == "PASS"
+
+
+def test_a_missing_oof_year_is_not_ready():
+    """Quant ruling: every year of spec.oof_years must be present with >= 60 events (effective minimum 240)."""
+    r = G.gate(_oof(600, 25, d1=0.05, d2=0.05, years=(2014, 2015, 2016)), FAST)
+    assert r.verdict == "NOT_READY" and any("2017" in w for w in r.not_ready)
+    assert r.rows_per_year == {"2014": 200, "2015": 200, "2016": 200, "2017": 0}
+
+
+def test_skipping_one_losing_arm_earns_no_delta3():
+    """Quant re-review 3: the permutation is within (arm, feasibility class), so a model that only skips the losing
+    arm (G0 elsewhere) gets Δ3 = 0 and is not PASS, though it beats G0 and the random twin."""
+    rng = np.random.default_rng(11)
+    n = 1200
+    arm = np.where(np.arange(n) % 2 == 0, "LOSE", "OK")
+    net = np.where(arm[:, None] == "LOSE", -0.2, 0.0) + rng.normal(0, 0.05, (n, 8))
+    tpl = np.zeros(n, dtype=int)
+    kept = arm == "OK"
+    v_model = np.where(kept, net[np.arange(n), tpl], 0.0)
+    oof = pd.DataFrame({"event_key": [f"e{i}" for i in range(n)], "day": [f"day{i % 30:03d}" for i in range(n)],
+                        "year": 2014 + (np.arange(n) // 2) % 4, "arm": arm, "kept": kept, "covered": 1.0, "tpl": tpl,
+                        "f": 1.0, "feasible_key": "1" * 8, "v_model": v_model, "v_model_sized": v_model,
+                        "v_g0": net[:, 0], "v_random": net[np.arange(n), rng.integers(0, 8, n)]})
+    oof[GL.NET_COLS] = net
+    r = G.gate(oof, FAST)
+    assert (r.lo95_vs_g0 or 0) > 0 and (r.lo95_vs_random or 0) > 0
+    assert abs(r.delta_vs_perm) < 1e-12 and r.verdict == "NULL"
+    one = oof.iloc[:1]
+    e_dec, e_cho = G.perm_expectation(one)
+    assert e_dec[0] == one["v_model"].iloc[0] and e_cho[0] == one[GL.NET_COLS].to_numpy()[0, one["tpl"].iloc[0]]
 
 
 # ------------------------------------------------------------------------------------------------ K, fit, leaks
@@ -215,6 +247,15 @@ def test_another_specs_k_row_is_refused():
 
 def test_the_walk_forward_and_fold_are_not_public():
     assert not hasattr(G, "walk_forward") and not hasattr(G, "fold")
+
+
+def test_fit_refuses_a_test_old_row():
+    """Quant re-review 1: test_old 2006-02..2009 is a read-once window; a row decided before learn is never fitted."""
+    learn = _rows(60, years=range(2014, 2015))
+    old = learn.iloc[:5].assign(decision_utc=pd.Timestamp("2008-06-03 10:00", tz="UTC"),
+                                horizon_end_utc=pd.Timestamp("2008-06-03 11:01", tz="UTC"))
+    with pytest.raises(Exception, match="before learn|test_old"):
+        G.fit(pd.concat([learn, old], ignore_index=True), FAST, k_refs="901", registry_rows=BOOKED)
 
 
 def test_fit_refuses_the_confirm_window_until_demo_start():

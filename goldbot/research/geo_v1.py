@@ -31,9 +31,9 @@ What the plan fixes and where it lives here:
   2010-17 only (`sr_v4.assert_learn`, a raise).
 - **Gate** (§5, `gate`), decided at f = 1 (the f-scaled value is reported apart): the rows of one event averaged
   (`per_event`), Δ1 = V_model - V_G0, Δ2 = V_model - V_random (a sha-seeded uniform feasible template) and Δ3 = V_model
-  - E_perm (the model's own decisions permuted within the feasibility class, exact expectation; quant HIGH 1); day
+  - E_perm (the model's own decisions permuted within (arm, feasibility class), exact expectation; quant HIGH 1); day
   sums, `rl_exits._day_block_lo`. NOT_READY unless n >= 200 events, >= 20 days, coverage (mean non-null share of the
-  market columns) >= 0.80 and every OOF year present >= 60 events; then HARMFUL when ub95(Δ1) < 0, ABSTAIN when keep
+  market columns) >= 0.80 and every year of oof_years present with >= 60 events; then HARMFUL when ub95(Δ1) < 0, ABSTAIN when keep
   share < 0.10 ("a finding that the arms should be skipped. It is not an edge"), PASS when lo95 of Δ1, Δ2 and Δ3 are
   all > 0, else NULL. Harm is checked before abstain so a harmful model is never reported as a skip finding.
 - **Leak suite** (§5: "shuffled labels give Δ≈0; truncation is invariant; a planted leak is caught"): `leak_suite`,
@@ -85,6 +85,7 @@ AUX_HEADS: dict[str, str] = {"mfe": "mfe_r", "mae": "mae_r"}
 SHUFFLE_SE = 4.0            # the shuffle leg passes when |info Δ| <= 4 SE
 PLANTED_Z = 1.645           # the planted leak is caught when info Δ - 1.645 SE > 0
 PLANTED_COL = "geo_planted_leak"
+BOUND_EPS = 1e-12          # a lower bound must clear float round-off (an exact-zero Δ3 sums to ~1e-19), not just 0
 DEMO_FROM = pd.Timestamp("2026-10-26", tz="UTC")          # demo rows start here (after the holdout)
 Verdict = Literal["PASS", "NULL", "HARMFUL", "ABSTAIN", "NOT_READY"]
 
@@ -259,12 +260,17 @@ def _params(spec: GeoSpec, objective: str, alpha: float | None, fine: bool) -> d
 
 def refuse_sealed(rows: pd.DataFrame) -> None:
     """Quant MED 4: rows are learn 2010-17 (horizon before 2018) or demo from DEMO_FROM; the holdout is refused first,
-    then any row deciding in [2018-01-01, DEMO_FROM) or a learn row whose horizon reaches 2018 (ConfirmSealed)."""
+    then any row deciding before learn (test_old 2006-02..2009 is read once, never fitted), in [2018-01-01, DEMO_FROM)
+    or a learn row whose horizon reaches 2018 (ConfirmSealed)."""
     holdout_guard.refuse(rows, what="geo-v1 rows", col="decision_utc")
     if not len(rows):
         return
     dec = utc_index(rows["decision_utc"])
     end = utc_index(rows["horizon_end_utc"]) if "horizon_end_utc" in rows.columns else dec
+    early = np.asarray(dec < sr_v4.LEARN_FROM)
+    if early.any():
+        raise ConfirmSealed(f"geo-v1: {int(early.sum())} row(s) decided before learn ({sr_v4.LEARN_FROM.date()}; "
+                            "test_old is a read-once window): never fitted")
     bad = np.asarray(((dec >= sr_v4.SEAL) & (dec < DEMO_FROM)) | ((dec < sr_v4.SEAL) & (end >= sr_v4.SEAL)))
     if bad.any():
         raise ConfirmSealed(f"geo-v1: {int(bad.sum())} row(s) in the sealed confirm window [{sr_v4.SEAL.date()}, "
@@ -400,7 +406,8 @@ def _fold(rows: pd.DataFrame, spec: GeoSpec, year: int, *, k_refs: str | None,
                         "covered": coverage_share(test, m.market), "kept": ~skip, "tpl": tpl, "f": f,
                         "v_model": np.where(skip, 0.0, net[i, tpl]),
                         "v_model_sized": np.where(skip, 0.0, f * net[i, tpl]), "v_g0": net[:, 0],
-                        "v_random": net[i, rnd], "feasible_key": feasibility_key(ok), "model_sha": m.sha256})
+                        "v_random": net[i, rnd], "arm": test["arm"].astype(str).to_numpy(),
+                        "feasible_key": feasibility_key(ok), "model_sha": m.sha256})
     out[GL.NET_COLS] = net
     return out
 
@@ -447,11 +454,12 @@ def _bounds(daily: np.ndarray, spec: GeoSpec) -> tuple[float | None, float | Non
 
 
 def perm_expectation(oof: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
-    """Per row, the exact expected value over a uniform permutation of the decisions within its feasibility class:
+    """Per row, the exact expected value over a uniform permutation of the decisions within its (arm, feasibility
+    class) (quant re-review 3: skipping a losing arm earns no Δ3; a one-row class contributes exactly 0):
     (decisions with skip at f = 1, the template choice alone never skipping); E_i = (1/|C|) sum_j kept_j net[i, tpl_j]."""
     net = oof[GL.NET_COLS].to_numpy(dtype=float)
     tpl, kept = oof["tpl"].to_numpy(dtype=int), oof["kept"].to_numpy(dtype=bool)
-    key = oof["feasible_key"].astype(str).to_numpy()
+    key = (oof["arm"].astype(str) + "|" + oof["feasible_key"].astype(str)).to_numpy()
     dec, cho = np.zeros(len(oof)), np.zeros(len(oof))
     for k in np.unique(key):
         idx = np.flatnonzero(key == k)
@@ -494,7 +502,10 @@ def gate(oof: pd.DataFrame, spec: GeoSpec = SPEC) -> GateRead:
     n, days = len(ev), int(ev["day"].nunique())
     cov = float(ev["covered"].mean()) if n else 0.0
     keep = float(ev["kept"].mean()) if n else 0.0
-    per_year = {str(y): int(c) for y, c in ev.groupby("year").size().items()}
+    counts = ev.groupby("year").size()
+    # quant ruling: every OOF year must be present with >= n_year_min events (a missing year counts 0)
+    per_year = {str(y): int(counts.get(str(y), 0)) for y in spec.oof_years}
+    per_year |= {str(y): int(c) for y, c in counts.items() if str(y) not in per_year}
     daily = ev.groupby("day")[["d1", "d2", "d3"]].sum()
     lo1, ub1 = _bounds(daily["d1"].to_numpy(), spec)
     lo2, _ = _bounds(daily["d2"].to_numpy(), spec)
@@ -510,7 +521,7 @@ def gate(oof: pd.DataFrame, spec: GeoSpec = SPEC) -> GateRead:
         verdict = "HARMFUL"
     elif keep < spec.keep_min:
         verdict = "ABSTAIN"
-    elif all(b is not None and b > 0 for b in (lo1, lo2, lo3)):
+    elif all(b is not None and b > BOUND_EPS for b in (lo1, lo2, lo3)):
         verdict = "PASS"
     else:
         verdict = "NULL"
