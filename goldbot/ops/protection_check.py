@@ -131,9 +131,13 @@ class PositionsOnlyBroker(RemoteBroker):
         return super()._call(method, *args)
 
 
-def protection_broker(url: str, token: str, account: str) -> PositionsOnlyBroker:
-    """The bridge client this check reads through: positions-only (TS2), so only PROTECTION_METHODS can be sent."""
-    return PositionsOnlyBroker(url, token, name=f"mt5-remote-{account}-protection", timeout_s=15.0)
+def protection_broker(url: str, token: str, account: str, *, observe_only: bool = False) -> PositionsOnlyBroker:
+    """The bridge client this check reads through: positions-only (TS2), so only PROTECTION_METHODS can be sent.
+    `observe_only` (an ADR 0063 account) stacks the observe-only guard on top: positions are not an observe method,
+    so the read is refused before the network and the account reads UNKNOWN (security review 2026-12-11, LOW 1).
+    ObserveOnlyRefused is reused on purpose (same "nothing was sent" meaning); keep the two allowlists separate."""
+    return PositionsOnlyBroker(url, token, name=f"mt5-remote-{account}-protection", timeout_s=15.0,
+                               observe_only=observe_only)
 
 
 def default_accounts() -> list[str]:
@@ -155,7 +159,9 @@ def main(argv: list[str]) -> int:  # pragma: no cover - thin CLI over check (tes
         endpoint = acc_mod.bridge_endpoint(account)
         if endpoint is None:
             return None
-        return list(protection_broker(endpoint[0], endpoint[1], account).account_positions())
+        acc = acc_mod.load_accounts(logins=False).get(account)
+        observe = acc is None or acc.is_observe_only          # unknown account: the stricter client
+        return list(protection_broker(endpoint[0], endpoint[1], account, observe_only=observe).account_positions())
 
     results = check(ids, read, Path(a.state_dir), time.time())
     print(json.dumps([r.model_dump() for r in results]) if a.json else render(results))

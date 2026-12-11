@@ -130,3 +130,17 @@ def test_the_check_client_refuses_every_bridge_method_but_the_positions_read_bef
     assert sent == []
     assert pc.PROTECTION_METHODS == frozenset({"account_positions"})
     assert all(METHODS[m][1] for m in pc.PROTECTION_METHODS)      # every allowed method is a retry-safe read
+
+
+def test_an_observe_only_account_keeps_the_brain_side_refusal_so_its_positions_read_is_never_sent():
+    """Security review 2026-12-11 (LOW 1): for an ADR 0063 observe-only account the observe guard stacks on the
+    positions-only one, so `account_positions` is refused before the network (the account then reads UNKNOWN)."""
+    import pytest
+
+    from goldbot.execution.bridge import ObserveOnlyRefused
+    b = pc.protection_broker("http://127.0.0.1:9", "token-x", "vantage-observe", observe_only=True)
+    sent: list[object] = []
+    b._post = lambda *a, **k: sent.append(a)
+    with pytest.raises(ObserveOnlyRefused):
+        b.account_positions()
+    assert sent == []
