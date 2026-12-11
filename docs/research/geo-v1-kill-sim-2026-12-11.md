@@ -84,9 +84,73 @@ e0172b4db40630363ab6aefd587ad83b64516bae3df61d4ceb7e8f43d5ba7800) **fails at eve
 The snapshot is a month old and mixes accounts, so it is not the tripwire's number; the tripwire reads the GEO
 decisions themselves.
 
+## S7 v3 run: the capped harm stream (quant S7 ruling on the 42-a-day rate)
+
+**Why.** The S6 rerun at the measured 42.2 a day failed every rung, so the rate tripwire would have held GEO to G0 for
+good. The ruling caps the stream the reads see instead of holding: kill and revert read at most HARM_CAP = 16
+model-branch rows a session day, the ones with the lowest sha256(candidate_id) (`geo_demo._harm_stream`;
+deterministic and blind to outcomes, so on null rows it is exactly min(rows that day, 16)), and clause 2 also needs
+BOUND_MIN_DAYS = 20 distinct session days. Prequential reads and the shadow look stay uncapped. The tripwire is retired
+as a hold (`geo_rate` reported only; aux 60 stays, nothing writes it).
+
+**What was run.** `python scripts/research/geo_kill_sim.py --log ~/tmp/learn-1211/geo-kill-sim-10k-v3.txt`; seed
+20261129, 10,000 replications a cell, horizon 1,500 model rows over 750 session days, the cap and the day floor on
+every path. Raw rates 5 (none, and ICC 0.075), 22 (ICC 0.03), 42.2 (ICC 0.03), 100 (ICC 0.03, and ICC 0.075); shares
+1.0 (shadow) and 0.72 (champion), applied before the cap; sources synthetic and t3: 24 cells, none dropped. Kill = the
+e-process > KILL_E OR the kill bound; revert (champion cells) = e against the parent > REVERT_E = KILL_E on an
+independent null path OR the revert bound. Pre-declared fallback: the first passing pair over KILL_E {20, 25, 30, 40}
+(outer) x KILL_Z {3.0, 3.25, 3.5} (inner); pass rule CP upper ≤ 0.055 in every cell; none passing: GEO never sends
+(SHADOW allowed). Every e threshold reads the same e-process path.
+
+**Result: KILL_E = REVERT_E = 25, KILL_Z = 3.5** (pinned in `goldbot/research/geo_constants.py`). Every rung tried,
+worst CP upper over the 24 cells (the worst cell is champion, t3, ICC 0.075 at 100 a day, revert union, for every
+rung):
+
+| KILL_E \ KILL_Z | 3.0 | 3.25 | 3.5 |
+|---|---|---|---|
+| 20 | 0.0766 fail | 0.0697 fail | 0.0646 fail |
+| 25 | 0.0644 fail | 0.0575 fail | **0.0524 PASS** |
+| 30 | 0.0558 fail | 0.0488 PASS | 0.0437 PASS |
+| 40 | 0.0472 PASS | 0.0401 PASS | 0.0349 PASS |
+
+Cells at the chosen pair (rate after share; the cap applies after it):
+
+| cell | raw rate/day | rate/day | kill union | revert union |
+|---|---|---|---|---|
+| shadow synthetic none | 5 | 5 | 0.0016 |  |
+| shadow synthetic icc0.075 | 5 | 5 | 0.0050 |  |
+| shadow synthetic icc0.03 | 22 | 22 | 0.0059 |  |
+| shadow synthetic icc0.03 | 42.2 | 42.2 | 0.0058 |  |
+| shadow synthetic icc0.03 | 100 | 100 | 0.0077 |  |
+| shadow synthetic icc0.075 | 100 | 100 | 0.0279 |  |
+| shadow t3 none | 5 | 5 | 0.0027 |  |
+| shadow t3 icc0.075 | 5 | 5 | 0.0100 |  |
+| shadow t3 icc0.03 | 22 | 22 | 0.0141 |  |
+| shadow t3 icc0.03 | 42.2 | 42.2 | 0.0132 |  |
+| shadow t3 icc0.03 | 100 | 100 | 0.0121 |  |
+| shadow t3 icc0.075 | 100 | 100 | 0.0441 |  |
+| champion synthetic none | 5 | 3.6 | 0.0012 | 0.0025 |
+| champion synthetic icc0.075 | 5 | 3.6 | 0.0039 | 0.0061 |
+| champion synthetic icc0.03 | 22 | 15.84 | 0.0056 | 0.0089 |
+| champion synthetic icc0.03 | 42.2 | 30.384 | 0.0058 | 0.0097 |
+| champion synthetic icc0.03 | 100 | 72 | 0.0061 | 0.0095 |
+| champion synthetic icc0.075 | 100 | 72 | 0.0245 | 0.0302 |
+| champion t3 none | 5 | 3.6 | 0.0040 | 0.0056 |
+| champion t3 icc0.075 | 5 | 3.6 | 0.0077 | 0.0104 |
+| champion t3 icc0.03 | 22 | 15.84 | 0.0126 | 0.0193 |
+| champion t3 icc0.03 | 42.2 | 30.384 | 0.0155 | 0.0206 |
+| champion t3 icc0.03 | 100 | 72 | 0.0143 | 0.0241 |
+| champion t3 icc0.075 | 100 | 72 | 0.0475 | 0.0524 |
+
+Worst kill union 0.0475, worst revert union 0.0524 (both champion, t3, ICC 0.075 at 100 a day). The 0.0524 is
+0.0026 under the bar: the 100-a-day ICC 0.075 cell is the binding one, and a dependence above ICC 0.075 at that
+rate is outside what this pair was shown to hold. Log sha256
+6a154ecf749739ae56200b8b79270d5c4a5f0a9ff8e9536d0e8831e1adb9e312 (`LOOP.kill_sim_sha256`); a second run gave the same
+hash.
+
 ## Assumptions
 
-- **Candidate rates.** The grid rates are the rev 9 envelope, 5 and 22 a day; the measured base-arm rate is above
-  (Q3), and the tripwire guards the rest.
+- **Candidate rates.** S6: the rev 9 envelope, 5 and 22 a day; the measured base-arm rate was above it (Q3). S7: the
+  grid adds 42.2 and 100 a day, and the cap bounds any higher rate (section below); the tripwire is retired.
 - **Shadow and champion as separate cells.** A shadow followed by a champion under one K runs the kill rule over both
   sets of rows in decision order. Each cell's horizon covers that run.

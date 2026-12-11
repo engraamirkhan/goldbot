@@ -3726,12 +3726,15 @@ is skipped until the job's next run. Read the job's `last_result.output_contract
   days old and none of its decisions fell in the last session day. It is not a gate: WARN, then FAIL on the third
   night. Check that the GEO rows are wired and entering on icm-probe (engine log `geo-v1 serving not wired`,
   `exploration_refused` for the `<ARM>GEO` rows) before anything else; the look cannot come without decisions.
-- geo-v1 rate tripwire (card section 10a): `geo_label` reports `geo_rate` (mean GEO decisions per session day over the
-  first 20 session days). Above 22 it writes a hold (aux 60 `geo_holds`) and reports `geo:rate_hold` every night;
-  serving sends nothing on GEO rows (`geo_off:rate_hold`), the base arms go on. To lift it, rerun
-  `python scripts/research/geo_kill_sim.py --rate <measured> --log ~/tmp/...` (label-blind, 0 K); only if every cell
-  passes, append the log sha256 to card section 10a and write `geo_store.release(db, rule="rate_tripwire",
-  detail="<log sha256>", now=...)`. A failing rerun keeps the hold: report it to the research director.
+- geo-v1 rate tripwire: RETIRED as a hold (quant S7 ruling, card section 10a). The kill and revert reads take at most
+  16 model rows a session day (the lowest sha256 of the candidate id), so a high candidate rate no longer needs a
+  rerun or a release. `geo_label` still reports `geo_rate` (mean GEO decisions per session day over the first 20
+  session days); nothing writes aux 60 `geo_holds`, and there is no owner or operator step. A `geo_off:rate_hold`
+  refusal in the engine log now means a hold row from an older release or an unreadable `geo_holds` (fail closed):
+  check `sqlite3 state/aux.db "SELECT * FROM geo_holds"` and report it to the research director.
+- geo-v1 label attrition (quant S7 ruling, LOW): `geo_label` reports `labels.attrition` (decisions, aged out and no
+  path per arm) and WARNs `geo:label_attrition` when aged out plus no path exceed 5 % of the decisions. Check the
+  account's 1m minutes (`label_bars:<account>` errors, gaps in the entry minutes) before anything else.
 - geo-v1 history rows, the build (`scripts/research/geo_history_rows.py`). It runs on the Mac, which holds the
   pinned sr-v4 rows `~/tmp/hr-rows-1130` and the Dukascopy `raw/`; the brain holds neither. The rows are built
   before K is booked, because the K row's config carries their provenance (card section 1). This build is the one

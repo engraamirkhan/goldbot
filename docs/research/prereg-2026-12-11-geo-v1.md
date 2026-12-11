@@ -207,11 +207,13 @@ other rows under this K.
 ## 8. Kill rule and G3
 
 - **Kill** (computed in `geo_label`, writes `geo_suspended`; GEO rows serve G0 thereafter; K stays booked; the spec
-  closes): either the anytime-valid harm e-process against G0 **> 20**, or **kill clause 2** (quant S6 ruling Q1),
-  read nightly over every model-branch row of the procedure, shadow rows included, in decision order, tripping when
-  all three hold: n ≥ KILL_N = 500, m̄ < KILL_DELTA = −0.05 R, and m̄ + KILL_Z·SE_day < 0, where m̄ is the mean Δ
-  against G0, SE_day = sqrt(Σ_d (S_d − n_d·m̄)²) / n (S_d the sum of Δ on session day d, n_d its rows) and
-  KILL_Z = 3.0 (section 10a). The e-process is the sr-v4 rev 9 per-row empirical-Bernstein process (clip ±10 R, λ cap
+  closes): either the anytime-valid harm e-process against G0 **> KILL_E = 25**, or **kill clause 2** (quant S6
+  ruling Q1, S7 day floor), read nightly over the procedure's **capped harm stream** (quant S7 ruling: every
+  model-branch row, shadow rows included, at most HARM_CAP = 16 a session day, those with the lowest
+  sha256(candidate_id), deterministic and blind to outcomes), in decision order, tripping when all four hold:
+  n ≥ KILL_N = 500, at least BOUND_MIN_DAYS = 20 distinct session days, m̄ < KILL_DELTA = −0.05 R, and
+  m̄ + KILL_Z·SE_day < 0, where m̄ is the mean Δ against G0, SE_day = sqrt(Σ_d (S_d − n_d·m̄)²) / n (S_d the sum of Δ
+  on session day d, n_d its rows) and KILL_Z = 3.5 (section 10a, the S7 fallback pair). The e-process is the sr-v4 rev 9 per-row empirical-Bernstein process (clip ±10 R, λ cap
   1/2). **Threshold ladder fixed now (quant ruling 4):** 20, then 25, 30, 40. Before the first GEO send, S2's code runs
   the sr-v4 rev 9 false-alarm simulations (label-blind; false-alarm Clopper-Pearson upper ≤ 0.055 in every cell) and
   the threshold is the first rung of the ladder that passes, recorded with the sim log hash in a 0-K label-blind
@@ -221,8 +223,9 @@ other rows under this K.
   re-run, widened or renamed.
 - **G3 amendment (quant, 2026-12-11, the promotion deadlock; section 10a):** read "ACTIVE" as a geo-v1 model in
   SHADOW or CHAMPION by 2027-01-15, and CHAMPION by 2027-02-15. Otherwise the learning stage closes under G3 as above.
-  The simulation was run (section 10a): rung 20 passes every cell, so KILL_E = REVERT_E = 20; the union sim with
-  kill clause 2 passes at KILL_Z = 3.0.
+  The simulation was run (section 10a). On the capped stream (S7 v3 run) the first passing pair of the pre-declared
+  fallback is KILL_E = REVERT_E = 25 with KILL_Z = 3.5 (S6 had passed 20 / 3.0 on the uncapped stream at the rev 9
+  rates; the 42-a-day measured rate and the 100-a-day cells are new).
 
 ## 9. K, budget and dates
 
@@ -269,10 +272,12 @@ deliberate (quant ruling 5): a strict beat-the-parent test on 5 days selects on 
 model are the G0 and random-template comparisons on the 20-day score, plus the auto-revert below.
 
 **Rollback:** fine-tune trees are appended, so a revert drops them (re-point to `parent_sha`). Auto-revert when the
-forward e-process against the parent crosses 20 or **revert clause 2** trips (quant S6 ruling Q1; the rolling window
-is deleted): the same form as kill clause 2, over the served champion sha's own model-branch rows since its pointer
-row, cumulative, tripping when n ≥ REVERT_MIN_N = 200, m̄ < −0.05 R and m̄ + KILL_Z·SE_day < 0. Two
-reverts within 7 days freeze the model to the weekly refit and report FAIL.
+forward e-process against the parent crosses REVERT_E = KILL_E = 25 or **revert clause 2** trips (quant S6 ruling Q1;
+the rolling window is deleted): the same form as kill clause 2, over the served champion sha's own model-branch rows
+since its pointer row, capped as the kill stream is (HARM_CAP = 16 a session day, the lowest sha256(candidate_id);
+quant S7 ruling), cumulative, tripping when n ≥ REVERT_MIN_N = 200, at least BOUND_MIN_DAYS = 20 distinct session
+days, m̄ < −0.05 R and m̄ + KILL_Z·SE_day < 0. Two reverts within 7 days freeze the model to the weekly refit and
+report FAIL.
 
 **Each run reports:** rows used (history, new demo, demo total), trees added, leaf-value L2 change, share of decisions
 changed on the probe set, OOS Δ against no-model (G0), the random twin and the parent, champion/challenger and sha.
@@ -341,26 +346,31 @@ A refit challenger's parent is the served champion.
 
 | Constant | Value |
 |---|---|
-| KILL_E | 20 |
+| KILL_E | 25 (S7 fallback pair, v3 sim) |
 | KILL_N | 500 |
 | KILL_DELTA | −0.05 |
-| KILL_Z | 3.0 (S6 union sim) |
-| REVERT_E | 20 |
+| KILL_Z | 3.5 (S7 fallback pair, v3 sim) |
+| REVERT_E | 25 (= KILL_E) |
 | REVERT_MIN_N | 200 |
+| HARM_CAP | 16 model rows a session day, lowest sha256(candidate_id) (kill and revert only) |
+| BOUND_MIN_DAYS | 20 distinct session days (kill and revert clause 2) |
 | PREQ_MIN_DAYS | 20 |
 | PREQ_MIN_N | 200 |
 | MAX_SHADOW_ATTEMPTS | 2 |
-| Rate tripwire (days / max per session day) | 20 / 22 |
 | Served split (model / template 0 / random) | 0.72 / 0.20 / 0.08 |
-| Kill-sim log sha256 | `kill_sim_sha256` |
+| Kill-sim log sha256 | `kill_sim_sha256` (v3) |
+
+Prequential reads and the shadow look stay uncapped. The rate tripwire's constants (20 days / 22 a day) are removed
+(quant S7 ruling); `geo_rate` is reported only.
 
 geo_serve reads the split from this record.
 
 **loop_sha.** It is now computed over geo_loop.py, geo_store.py, geo_demo.py and geo_constants.py, in that order:
-909c17ed5fdd0ff913c8c7303800f6292d07a307b2aa0bf4cbad0c0f65ede6ee (`python -c "from goldbot.research import geo_loop
-as L; print(L.loop_sha())"`; S6: kill and revert clause 2, the rate tripwire, demo labels geo-demo-w2-2 with the
-entry rule unified, the label deadline rule; it replaces 606677e8…bdf). The K row must carry this value. spec_sha is
-unchanged at 9d1d1637…30e2.
+a42b0b0f72c9367f5a39a666b7e7dc68878a9e280e046e8e31fb706429353eda (`python -c "from goldbot.research import geo_loop
+as L; print(L.loop_sha())"`; S7: the capped harm stream and the clause 2 day floor, KILL_E = REVERT_E = 25 and
+KILL_Z = 3.5 from the v3 sim, the rate tripwire retired as a hold, the label attrition WARN, labels keyed on
+(candidate, label version), `weekly_only` always dated, `killed` dated by the latch; it replaces 909c17ed…e6ee, which
+replaced 606677e8…bdf). The K row must carry this value. spec_sha is unchanged at 9d1d1637…30e2.
 
 **Demo labels geo-demo-w2-2, entry rule unified** (quant S6 ruling). Labelled only once every template's deadline is
 past and the bars reach it.
@@ -376,9 +386,27 @@ past and the bars reach it.
   KILL_Z ladder {3.0, 3.25, 3.5}: **3.0 passes every cell.** Worst kill union CP upper 0.0333 (shadow, t3, ICC 0.03
   at 22 a day); worst revert union 0.0487 (champion, t3, ICC 0.03 at 15.84 a day). Log sha256:
   cf0fb2dd657020e498b1d007e8310fc0272f9edd14e36d7ca7d1d2c45182c721 (`LOOP.kill_sim_sha256`).
-- Rate tripwire: over the first 20 session days of GEO decisions, if the mean candidates per session day exceeds 22,
-  GEO serves G0 (no sends) until geo_kill_sim.py is rerun at the measured rate, label-blind, and every cell passes;
-  the rerun is a pre-declared 0-K check whose log sha is appended here.
+- **S7 v3 run on the capped harm stream (quant S7 ruling on the 42-a-day candidate rate; replaces the rate tripwire
+  bullet).** The rate tripwire is retired as a hold: the measured base-arm rate (about 42 a session day) failed
+  every rung of the uncapped sim, and a hold would have stopped GEO for good. Instead kill and revert read at most
+  HARM_CAP = 16 model rows a session day (the lowest sha256(candidate_id): deterministic, blind to outcomes) and
+  clause 2 needs BOUND_MIN_DAYS = 20 distinct session days. `geo_rate` is reported only; aux 60 `geo_holds` stays
+  and nothing writes it. Sim: 10,000 replications a cell, seed 20261129, the cap and the day floor on every path;
+  raw rates 5 (none, and ICC 0.075), 22 (ICC 0.03), 42.2 (ICC 0.03), 100 (ICC 0.03, and ICC 0.075); shares 1.0 and
+  0.72; sources synthetic and t3; 24 cells, none dropped. Pre-declared fallback: the first passing pair over KILL_E
+  {20, 25, 30, 40} (outer) x KILL_Z {3.0, 3.25, 3.5} (inner), REVERT_E = KILL_E. **First passing pair: KILL_E =
+  REVERT_E = 25, KILL_Z = 3.5.** At it the worst kill union CP upper is 0.0475 and the worst revert union 0.0524,
+  both champion, t3, ICC 0.075 at 100 a day (72 a day after the 0.72 share, capped at 16). Log
+  `~/tmp/learn-1211/geo-kill-sim-10k-v3.txt`, sha256
+  6a154ecf749739ae56200b8b79270d5c4a5f0a9ff8e9536d0e8831e1adb9e312 (`LOOP.kill_sim_sha256`). Every rung tried
+  (worst CP upper over all 24 cells; the worst cell is champion, t3, ICC 0.075 at 100 a day for every rung):
+
+  | KILL_E \ KILL_Z | 3.0 | 3.25 | 3.5 |
+  |---|---|---|---|
+  | 20 | 0.0766 fail | 0.0697 fail | 0.0646 fail |
+  | 25 | 0.0644 fail | 0.0575 fail | **0.0524 PASS** |
+  | 30 | 0.0558 fail | 0.0488 PASS | 0.0437 PASS |
+  | 40 | 0.0472 PASS | 0.0401 PASS | 0.0349 PASS |
 
 Quant signature: pending.
 
