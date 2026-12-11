@@ -2,6 +2,7 @@
 sha, a serving pointer that only ever re-points, and a rebuild that reproduces the logged artifact."""
 from __future__ import annotations
 
+import json
 import sqlite3
 
 import lightgbm as lgb
@@ -241,3 +242,18 @@ def test_a_body_a_newer_release_wrote_with_an_extra_field_still_loads(db):
                   (sha, '["x0", "x1", "tpl"]', newer))
     got = gs.load(db, sha)
     assert got.columns == COLS and got.heads() == m.heads()
+
+
+def test_a_completion_row_a_newer_release_wrote_with_an_extra_field_still_reads(tmp_path):
+    ledger = tmp_path / "window_reads.jsonl"
+    ledger.write_text(json.dumps({"family": "geo-v1", "window": "learn", "status": "done", "read_key": "k",
+                                  "spec_sha": "s", "verdict": "PASS", "gate_sha": "g", "written_ns": 1,
+                                  "future_field": {"from": "a newer release"}}) + "\n")
+    assert gs.history_read_passed(ledger, read_key="k", spec_sha="s") == (True, "history read PASS")
+
+
+def test_an_unreadable_ledger_refuses(tmp_path):
+    ledger = tmp_path / "window_reads.jsonl"
+    ledger.write_text("{not json\n{}\n")
+    ok, why = gs.history_read_passed(ledger, read_key="k", spec_sha="s")
+    assert not ok and "unreadable" in why

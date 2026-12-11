@@ -455,11 +455,24 @@ def _registry(decision: str | None) -> list[dict[str, Any]]:
     return rows
 
 
+READ_KEY, SPEC_SHA = "geo-v1:history:2014-17", "s" * 64
+
+
+def _gate(db: Database, verdict: gs.Verdict | None = "PASS", *, read_key: str = READ_KEY,
+          spec_sha: str = SPEC_SHA) -> dict[str, Any]:
+    """The refit's gate inputs: a read ledger beside aux.db with the history read's completion row (none for None)."""
+    ledger = db.path.parent / "window_reads.jsonl"
+    if verdict is not None and not ledger.exists():
+        gs.record_history_read_done(ledger, gs.GeoReadDone(read_key=read_key, spec_sha=spec_sha, verdict=verdict,
+                                                           gate_sha="g" * 64, written_ns=1))
+    return {"read_ledger": ledger, "booked_read_key": READ_KEY, "booked_spec_sha": SPEC_SHA}
+
+
 def _refit(db: Database, demo: pd.DataFrame, *, gate_ok: bool, trainer: Trainer | None = None,
            now: pd.Timestamp = NOW) -> gl.GeoRun:
     return gl.refit(db, demo=demo, history=HISTORY, probe=PROBE, trainer=trainer or Trainer(), now=now, seed=5,
                     code_sha="c" * 40, registry_rows=_registry("continue" if gate_ok else "stop"),
-                    history_trial=HISTORY_TRIAL, prequential=GOOD_PREQ, booked_loop_sha=LOOP_SHA)
+                    history_trial=HISTORY_TRIAL, prequential=GOOD_PREQ, booked_loop_sha=LOOP_SHA, **_gate(db))
 
 
 def test_weekly_refit_without_a_gate_pass_is_stored_but_not_served(db):
@@ -516,7 +529,7 @@ def test_refit_reads_the_recorded_history_verdict_and_never_calls_the_walk_forwa
     root = _root(db)
     run = gl.refit(db, demo=_demo(60), history=HISTORY, probe=PROBE, trainer=NoWalkForward(rounds=40), now=NOW,
                    seed=5, code_sha="c", registry_rows=_registry(decision), history_trial=HISTORY_TRIAL,
-                   prequential=GOOD_PREQ, booked_loop_sha=LOOP_SHA)
+                   prequential=GOOD_PREQ, booked_loop_sha=LOOP_SHA, **_gate(db))
     assert run.published == int(served) and run.champion_sha == root.model_sha
     assert ("geo:gate_not_pass" in run.warnings) is not served
 
@@ -566,7 +579,7 @@ def test_a_stationary_2026_demo_sample_does_not_trip_psi_after_a_refit(db):
     assert "geo:drift" in _finetune(db, _demo(600), history=shifted).warnings      # history-built bins: trips
     gl.refit(db, demo=_demo(600), history=shifted, probe=PROBE, trainer=Trainer(rounds=40), now=NOW, seed=5,
              code_sha="c", registry_rows=_registry("continue"), history_trial=HISTORY_TRIAL,
-             prequential=GOOD_PREQ, booked_loop_sha=LOOP_SHA)
+             prequential=GOOD_PREQ, booked_loop_sha=LOOP_SHA, **_gate(db))
     later = _demo(600, at=NOW + 7 * DAY)
     later = later.assign(x0=np.random.default_rng(5).normal(size=len(later)))
     run = _finetune(db, later, history=shifted, now=NOW + 7 * DAY)
@@ -601,3 +614,41 @@ def test_editing_geo_loop_makes_finetune_refuse(db, tmp_path, monkeypatch):
     assert _rollback(db, gl.HarmRead(n=1, e_vs_parent=99.0, rolling_delta_no_model=None), now=NOW).status == "FAIL"
     p = gs.serving(db)
     assert p is not None and p.action == "promote"                       # the refused rollback re-pointed nothing
+
+
+def _refit_with(db: Database, gate: dict[str, Any]) -> gl.GeoRun:
+    return gl.refit(db, demo=_demo(60), history=HISTORY, probe=PROBE, trainer=Trainer(rounds=40), now=NOW, seed=5,
+                    code_sha="c", registry_rows=_registry("continue"), history_trial=HISTORY_TRIAL,
+                    prequential=GOOD_PREQ, booked_loop_sha=LOOP_SHA, **gate)
+
+
+@pytest.mark.parametrize("verdict", ["ABSTAIN", "NULL", "NOT_READY", "HARMFUL", None])
+def test_refit_never_serves_on_abstain_null_not_ready_or_harmful_even_if_registry_says_continue(db, verdict):
+    root = _root(db)
+    run = _refit_with(db, _gate(db, verdict))
+    assert run.published == 0 and "geo:gate_not_pass" in run.warnings
+    p = gs.serving(db)
+    assert p is not None and p.model_sha == root.model_sha
+
+
+@pytest.mark.parametrize("field", ["read_key", "spec_sha"])
+def test_a_completion_row_with_another_read_key_or_spec_sha_refuses(db, field):
+    _root(db)
+    gate = _gate(db, "PASS", **{field: "other"})
+    ok, why = gs.history_read_passed(gate["read_ledger"], read_key=READ_KEY, spec_sha=SPEC_SHA)
+    assert not ok and ("read_key" in why or "spec_sha" in why)
+    assert _refit_with(db, gate).published == 0
+
+
+def test_a_pass_completion_row_and_a_continue_verdict_serve(db):
+    _root(db)
+    ok, why = gs.history_read_passed(_gate(db, "PASS")["read_ledger"], read_key=READ_KEY, spec_sha=SPEC_SHA)
+    assert ok, why
+    assert _refit_with(db, _gate(db)).published == 1
+
+
+def test_the_history_read_completes_once(db):
+    ledger = _gate(db, "PASS")["read_ledger"]
+    with pytest.raises(ValueError, match="already"):
+        gs.record_history_read_done(ledger, gs.GeoReadDone(read_key=READ_KEY, spec_sha=SPEC_SHA, verdict="NULL",
+                                                           gate_sha="g" * 64, written_ns=2))
