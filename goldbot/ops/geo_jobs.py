@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("goldbot.geo_jobs")
 
-LABEL_LOOKBACK = pd.Timedelta(days=35)      # the bars read for unlabelled candidates (older ones wait, counted no_path)
+LABEL_LOOKBACK = pd.Timedelta(days=35)      # the bars read for unlabelled candidates (older ones: aged_out, not read)
 PROBE_N = 2_000                             # the fixed probe set: a seeded sample of the 2017 history rows
 PROBE_YEAR = 2017
 HISTORY_DIR = "geo"                           # <state>/geo/history-<sha256>.parquet: the booked rows, backed up
@@ -149,7 +149,7 @@ def geo_label(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
         return account_bars_1m(ctx.store, account_id=account, broker=broker, symbol=symbol.get(account, "XAUUSD"),
                                start=start, end=slot, as_of=slot)
     brokers = _brokers(ctx)
-    labels = D.label_day(db, bars_for, cutoff=slot, brokers=brokers)
+    labels = D.label_day(db, bars_for, cutoff=slot, brokers=brokers, since=start)    # older: their minutes are gone
     bases = D.geo_bases()
     dec = D.decisions(db, D.labelled_frame(db, now=now, brokers=brokers, bases=bases))
     ptr = gs.serving(db)

@@ -69,12 +69,15 @@ def _ns(ts: pd.Timestamp) -> int:
 
 # ---------------------------------------------------------------------------------------------- labels
 def demo_episode(bars: pd.DataFrame, *, side: int, entry: float, d0: float, start: pd.Timestamp,
-                 deadline: pd.Timestamp, costs: SimCosts) -> X.Episode | None:
+                 deadline: pd.Timestamp, costs: SimCosts, ts_ns: np.ndarray | None = None,
+                 vis_ns: np.ndarray | None = None) -> X.Episode | None:
     """`rl_exits.episodes_from_bars`' episode of one demo candidate, without its learn-window refusal: the minutes
     opening at or after `start` (the r2 entry minute) and closing by `deadline`, mid OHLC in R of d0 from the r2
-    entry, the W2 swap per rollover night. `bars` sorted by ts_utc with visible_at. None without a step."""
-    ts = epoch_ns(pd.DatetimeIndex(bars["ts_utc"]))
-    vis = epoch_ns(pd.DatetimeIndex(bars["visible_at"]))
+    entry, the W2 swap per rollover night. `bars` sorted by ts_utc with visible_at. None without a step.
+    `ts_ns` / `vis_ns`: `bars`' ts_utc / visible_at as epoch ns, when the caller converted them once for many
+    candidates (SRE review 2026-12-11 MEDIUM 4: a month of minutes per candidate dominated the label job)."""
+    ts = epoch_ns(pd.DatetimeIndex(bars["ts_utc"])) if ts_ns is None else ts_ns
+    vis = epoch_ns(pd.DatetimeIndex(bars["visible_at"])) if vis_ns is None else vis_ns
     a = int(np.searchsorted(ts, _ns(start), side="left"))
     z = int(np.searchsorted(vis, _ns(deadline), side="right"))
     if z <= a or not (d0 > 0):
@@ -138,21 +141,28 @@ def _labelled_ids(db: Database) -> set[str]:
 
 
 def label_day(db: Database, bars_for: Callable[[str, str], pd.DataFrame], *, cutoff: pd.Timestamp,
-              brokers: Sequence[str], costs: SimCosts | None = None) -> dict[str, Any]:
+              brokers: Sequence[str], costs: SimCosts | None = None,
+              since: pd.Timestamp | None = None) -> dict[str, Any]:
     """Write the template labels of every r2-labelled gold candidate (resolved by `cutoff`, decided on or after
     NOMINAL_FROM, not quarantined or void) that has none yet. `bars_for(account, broker)`: the account's own 1m
-    minutes. Returns labelled / no_path / no_bars counts per account."""
+    minutes. Returns labelled / no_path / no_bars counts per account, and `aged_out`: unlabelled candidates decided
+    before `since` (the caller's bar lookback), left out of the read: their minutes are no longer read, so a path that
+    never completed is not replayed every night for ever (SRE review 2026-12-11 LOW 5)."""
     costs = costs or SimCosts.w2()
     done = _labelled_ids(db)
     snaps = _snapshots(db)[["candidate_id", "atr14_pct"]]
     entries = _r2_entry(db)
-    out: dict[str, Any] = {"labelled": 0, "no_path": 0, "no_bars": 0, "accounts": {}}
+    out: dict[str, Any] = {"labelled": 0, "no_path": 0, "no_bars": 0, "aged_out": 0, "accounts": {}}
     rows: list[tuple[Any, ...]] = []
     for broker in brokers:
         c = read_obs(db, broker=broker, evidence="posterior", instrument=GOLD, replay_version=REPLAY_V2, as_of=cutoff)
         if c.empty:
             continue
         c = c[(c["decision_utc"] >= gl.NOMINAL_FROM) & ~c["candidate_id"].isin(done)]
+        if since is not None:
+            old = c["decision_utc"] < since
+            out["aged_out"] += int(old.sum())
+            c = c[~old]
         c = c.merge(entries, on="candidate_id", how="inner").merge(snaps, on="candidate_id", how="left")
         for account, part in c.groupby("account_id", sort=True):
             acct = out["accounts"].setdefault(str(account), {"labelled": 0, "no_path": 0})
@@ -161,6 +171,8 @@ def label_day(db: Database, bars_for: Callable[[str, str], pd.DataFrame], *, cut
                 out["no_bars"] += len(part)
                 continue
             bars = _with_visible(bars)
+            ts_ns = epoch_ns(pd.DatetimeIndex(bars["ts_utc"]))           # once per account, not per candidate
+            vis_ns = epoch_ns(pd.DatetimeIndex(bars["visible_at"]))
             for r in part.to_dict("records"):
                 decision = pd.Timestamp(r["decision_utc"])
                 delay = arm_spec.send_delay_s(str(r["arm_id"]), str(r["tf"]), decision)
@@ -169,7 +181,7 @@ def label_day(db: Database, bars_for: Callable[[str, str], pd.DataFrame], *, cut
                                         else pd.Timedelta(0)) + pd.Timedelta(seconds=int(r["max_hold_s"] or 0)))
                 d0, entry = float(r["stop_dist"]), float(r["r2_entry"])
                 ep = demo_episode(bars, side=int(r["side"]), entry=entry, d0=d0, start=start, deadline=deadline,
-                                  costs=costs)
+                                  costs=costs, ts_ns=ts_ns, vis_ns=vis_ns)
                 if ep is None:
                     acct["no_path"] += 1
                     out["no_path"] += 1

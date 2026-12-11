@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -94,6 +95,71 @@ def test_every_r2_labelled_candidate_taken_or_not_gets_its_template_labels_once(
     assert D.label_day(db, lambda a, b: bars, cutoff=CUTOFF, brokers=("icm",))["labelled"] == 0     # write-once
     with pytest.raises(Exception, match="append-only"), db.write() as conn:
         conn.execute("UPDATE geo_template_labels SET net_g0 = 9 WHERE candidate_id = 'taken'")
+
+
+def test_the_demo_episode_on_hoisted_minute_arrays_is_the_same_episode() -> None:
+    """SRE review 2026-12-11 MEDIUM 4: the caller converts ts_utc / visible_at once per account; the episode is the
+    one built from the frame itself."""
+    from goldbot.data.timeutil import epoch_ns
+    t0 = pd.Timestamp("2026-11-23 08:00", tz="UTC")
+    bars = D._with_visible(_bars(t0, 120))
+    costs = SimCosts.w2()
+    kw: dict[str, Any] = {"side": -1, "entry": 2001.0, "d0": 4.0, "start": t0 + pd.Timedelta(minutes=7),
+                          "deadline": t0 + pd.Timedelta(minutes=70), "costs": costs}
+    own = D.demo_episode(bars, **kw)
+    hoisted = D.demo_episode(bars, **kw, ts_ns=epoch_ns(pd.DatetimeIndex(bars["ts_utc"])),
+                             vis_ns=epoch_ns(pd.DatetimeIndex(bars["visible_at"])))
+    assert own is not None and hoisted is not None
+    for f in ("open_r", "high_r", "low_r", "close_r", "swap_r"):
+        assert np.array_equal(getattr(own, f), getattr(hoisted, f)), f
+
+
+def test_the_labeller_converts_each_accounts_minutes_once_not_once_per_candidate(tmp_path, monkeypatch) -> None:
+    db = _db(tmp_path)
+    for i in range(6):
+        _cand(db, f"c{i}", DAY0 + pd.Timedelta(minutes=5 * i))
+    bars = _bars(DAY0 - pd.Timedelta(minutes=5), 200)
+    calls: list[int] = []
+    real = D.epoch_ns
+
+    def counted(idx: pd.DatetimeIndex) -> np.ndarray:
+        calls.append(len(idx))
+        return real(idx)
+    monkeypatch.setattr(D, "epoch_ns", counted)
+    assert D.label_day(db, lambda a, b: bars, cutoff=CUTOFF, brokers=("icm",))["labelled"] == 6
+    assert sum(1 for n in calls if n == len(bars)) == 2              # ts_utc and visible_at, once for the account
+
+
+def test_a_candidate_older_than_the_lookback_is_not_re_read_and_is_counted_aged_out(tmp_path: Path) -> None:
+    """SRE review 2026-12-11 LOW 5: a candidate whose path never completed (no_path) was replayed every night for
+    ever; one decided before `since` (the job's 35-day bar lookback) is left out of the read, counted `aged_out`."""
+    db = _db(tmp_path)
+    _cand(db, "fresh", DAY0 + pd.Timedelta(days=2))
+    _cand(db, "stale", DAY0)
+    asked: list[str] = []
+    bars = _bars(DAY0 - pd.Timedelta(minutes=5), 200)
+
+    def bars_for(a: str, b: str) -> pd.DataFrame:
+        asked.append(a)
+        return bars
+    got = D.label_day(db, bars_for, cutoff=CUTOFF, brokers=("icm",), since=DAY0 + pd.Timedelta(days=1))
+    assert got["aged_out"] == 1 and got["labelled"] + got["no_path"] == 1
+    assert "stale" not in set(_labels(db).index)
+    assert D.label_day(db, bars_for, cutoff=CUTOFF, brokers=("icm",), since=DAY0 + pd.Timedelta(days=3)
+                       )["no_path"] == 0                              # nothing left inside the lookback: no replay
+
+
+def test_the_label_job_reads_only_candidates_inside_its_bar_lookback(tmp_path, monkeypatch) -> None:
+    from goldbot.ops import geo_jobs
+    from tests.test_geo_jobs import SLOT, _ctx
+    seen: dict[str, object] = {}
+
+    def label_day(db: Database, bars_for: object, **kw: object) -> dict[str, object]:
+        seen.update(kw)
+        return {"labelled": 0, "no_path": 0, "no_bars": 0, "aged_out": 0, "accounts": {}}
+    monkeypatch.setattr(geo_jobs.D, "label_day", label_day)
+    geo_jobs.geo_label(_ctx(tmp_path), SLOT)
+    assert seen["since"] == max(geo_jobs.gl.NOMINAL_FROM, SLOT - geo_jobs.LABEL_LOOKBACK)
 
 
 def _label(db: Database, cid: str, net: float = 0.1) -> None:
