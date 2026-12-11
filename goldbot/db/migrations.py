@@ -1289,6 +1289,9 @@ AUX: tuple[Migration, ...] = (
                            ("exploration_obs", "label_mae_price", "REAL"),
                            ("exploration_obs", "label_excursion_version", "TEXT"),
                            ("exploration_obs", "label_excursion_ns", "INTEGER"))),
+    # PLACEHOLDER, NEVER MERGE: aux 56 belongs to geo-v1 S2 (feat/geo-v1-s2-loop-1211). It only keeps the numbering
+    # gap-free so the re-snapshot's aux 57 can be tested; this commit is dropped when the lanes are integrated
+    Migration(version=56, name="placeholder_geo_s2_drop_on_rebase", additive=True, statements=()),
 )
 
 CORE: tuple[Migration, ...] = (
