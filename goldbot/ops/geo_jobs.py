@@ -153,12 +153,18 @@ def geo_label(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
         return account_bars_1m(ctx.store, account_id=account, broker=broker, symbol=symbol.get(account, "XAUUSD"),
                                start=start, end=slot, as_of=slot)
     brokers = _brokers(ctx)
-    labels = D.label_day(db, bars_for, cutoff=slot, brokers=brokers, since=start)    # older: their minutes are gone
+    failed: list[str] = []
+    try:                                      # code review S6 C3: a labeller error never skips the safety steps
+        labels = D.label_day(db, bars_for, cutoff=slot, brokers=brokers, since=start)  # older: minutes are gone
+    except Exception as exc:                  # noqa: BLE001 - reported; the kill rule, revert and look still run
+        log.warning("geo_label: label_day failed (%s); the kill rule and the checks still run", exc)
+        labels, failed = {"labelled": 0}, [f"label_day:{type(exc).__name__}: {exc}"]
+    failed += [f"label_bars:{a}" for a in sorted(labels.get("errors") or {})]
     bases = D.geo_bases()
     dec = D.decisions(db, D.labelled_frame(db, now=now, brokers=brokers, bases=bases))
     ptr = gs.serving(db)
     kill = D.kill_rule(db, dec, model_sha=None if ptr is None else ptr.model_sha, now=now)
-    out = _standard([], rows_in=int(labels["labelled"]), labels=labels, decisions=len(dec), kill=kill)
+    out = _standard(failed, rows_in=int(labels["labelled"]), labels=labels, decisions=len(dec), kill=kill)
     rows, k = _booked(ctx)
     if ptr is None or k is None:
         return out
@@ -166,14 +172,14 @@ def geo_label(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
         try:
             t = GT.V1Trainer.from_model(gs.load(db, ptr.model_sha), k_refs=k.k_refs, registry_rows=rows)
         except gs.GeoArtifactError as exc:
-            out["not_started"] = [f"shadow_check:{exc}"]
+            out["not_started"] = [*failed, f"shadow_check:{exc}"]
             return out
         read = D.prequential(dec, shas={ptr.model_sha}, since_ns=ptr.written_ns, days=None, now=now,
                              market=t.market_columns)
         look = gl.shadow_check(db, read, now=now, booked_loop_sha=k.loop_sha)
         out["shadow_check"] = look.model_dump(mode="json")
         if look.status == "FAIL":
-            out["not_started"] = list(look.not_started) or list(look.warnings)
+            out["not_started"] = [*failed, *(list(look.not_started) or list(look.warnings))]
         return out
     try:
         champ = gs.load(db, ptr.model_sha)
@@ -185,11 +191,11 @@ def geo_label(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
         run = gl.rollback_check(db, D.harm_read(dec, served_sha=champ.model_sha, parent_value=parent_value), now=now,
                                 booked_loop_sha=k.loop_sha)
     except gs.GeoArtifactError as exc:
-        out["not_started"] = [f"rollback:{exc}"]
+        out["not_started"] = [*failed, f"rollback:{exc}"]
         return out
     out["rollback"] = run.model_dump(mode="json")
     if run.status == "FAIL":
-        out["not_started"] = list(run.not_started) or list(run.warnings)
+        out["not_started"] = [*failed, *(list(run.not_started) or list(run.warnings))]
     return out
 
 

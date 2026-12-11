@@ -32,9 +32,9 @@ def _db(tmp_path: Path) -> Database:
 
 def _cand(db: Database, cid: str, decision: pd.Timestamp, *, arm: str = "Z9D", taken: bool = False,
           rule: str | None = "engine_read-2", atr: float | None = 0.002, entry: float = 2000.0,
-          hold_s: int = 3600) -> None:
+          hold_s: int = 3600, account: str = "icm-probe") -> None:
     """A candidate with its r2 label (exit an hour on) and an ok snapshot under `rule` carrying atr14_pct."""
-    ex.record_candidate(db, candidate_id=cid, account_id="icm-probe", broker="icm", arm_id=arm, family="scalp",
+    ex.record_candidate(db, candidate_id=cid, account_id=account, broker="icm", arm_id=arm, family="scalp",
                         style="scalp", tf="15m", side=1, decision_utc=decision, stop_dist=4.0, target_dist=6.0,
                         max_hold_s=hold_s, taken=taken, mu=0.5, branch="random", u=0.9)
     feats = {"atr14_pct": atr, "rsi14": 50.0}
@@ -173,6 +173,48 @@ def test_a_candidate_is_labelled_only_once_its_whole_hold_is_past_and_then_at_th
     want = D.template_nets(ep, a_d0=0.002 * 2000.0 / 4.0, own_target_d0=6.0 / 4.0, costs=SimCosts.w2())
     lab = _labels(db).loc["c"]
     assert [lab[f"net_g{i}"] for i in range(8)] == pytest.approx(want)
+
+
+def test_one_accounts_unreadable_minutes_do_not_stop_the_other_accounts_labels(tmp_path: Path):
+    """Code review S6 C3: an account whose bar read raises is reported (`errors`) and skipped; the rest are labelled."""
+    db = _db(tmp_path)
+    _cand(db, "ok", DAY0)
+    _cand(db, "broken", DAY0 + pd.Timedelta(minutes=5), account="icm-demo")
+    bars = _bars(DAY0 - pd.Timedelta(minutes=5), 200)
+
+    def bars_for(account: str, broker: str) -> pd.DataFrame:
+        if account == "icm-demo":
+            raise OSError("store unreadable")
+        return bars
+    got = D.label_day(db, bars_for, cutoff=CUTOFF, brokers=("icm",))
+    assert got["labelled"] == 1 and set(_labels(db).index) == {"ok"}
+    assert got["errors"] == {"icm-demo": "OSError: store unreadable"}
+
+
+def test_a_failing_labeller_still_runs_the_kill_rule_and_reports_the_error(tmp_path, monkeypatch) -> None:
+    """Code review S6 C3: an exception in label_day skipped the kill rule, the rollback and the shadow look."""
+    from goldbot.ops import geo_jobs
+    from tests.test_geo_jobs import SLOT, _ctx
+    ran: list[str] = []
+
+    def label_day(*a: object, **k: object) -> dict[str, object]:
+        raise RuntimeError("boom")
+
+    def kill_rule(db: object, dec: object, **k: object) -> dict[str, object]:
+        ran.append("kill")
+        return {"n": 0, "e": 0.0, "mean_delta_g0": None, "tripped": []}
+    monkeypatch.setattr(geo_jobs.D, "label_day", label_day)
+    monkeypatch.setattr(geo_jobs.D, "kill_rule", kill_rule)
+    out = geo_jobs.geo_label(_ctx(tmp_path), SLOT)
+    assert ran == ["kill"] and out["not_started"] == ["label_day:RuntimeError: boom"]
+
+
+def test_an_accounts_bar_error_is_reported_by_the_label_job(tmp_path, monkeypatch) -> None:
+    from goldbot.ops import geo_jobs
+    from tests.test_geo_jobs import SLOT, _ctx
+    monkeypatch.setattr(geo_jobs.D, "label_day", lambda *a, **k: {"labelled": 3, "errors": {"icm-demo": "OSError: x"}})
+    out = geo_jobs.geo_label(_ctx(tmp_path), SLOT)
+    assert out["not_started"] == ["label_bars:icm-demo"] and out["rows_in"] == 3
 
 
 def test_the_label_job_reads_only_candidates_inside_its_bar_lookback(tmp_path, monkeypatch) -> None:

@@ -145,7 +145,8 @@ def label_day(db: Database, bars_for: Callable[[str, str], pd.DataFrame], *, cut
               since: pd.Timestamp | None = None) -> dict[str, Any]:
     """Write the template labels of every r2-labelled gold candidate (resolved by `cutoff`, decided on or after
     NOMINAL_FROM, not quarantined or void) that has none yet. `bars_for(account, broker)`: the account's own 1m
-    minutes. Returns labelled / no_path / no_bars / pending counts per account, and `aged_out`: unlabelled candidates
+    minutes; an account whose read raises is skipped and named in `errors` (code review S6 C3). Returns labelled /
+    no_path / no_bars / pending counts per account, and `aged_out`: unlabelled candidates
     decided before `since` (the caller's bar lookback), left out of the read: their minutes are no longer read, so a
     path that never completed is not replayed every night for ever (SRE review 2026-12-11 LOW 5).
 
@@ -174,7 +175,11 @@ def label_day(db: Database, bars_for: Callable[[str, str], pd.DataFrame], *, cut
         c = c.merge(entries, on="candidate_id", how="inner").merge(snaps, on="candidate_id", how="left")
         for account, part in c.groupby("account_id", sort=True):
             acct = out["accounts"].setdefault(str(account), {"labelled": 0, "no_path": 0, "pending": 0})
-            bars = bars_for(str(account), str(broker))
+            try:
+                bars = bars_for(str(account), str(broker))
+            except Exception as exc:              # noqa: BLE001 - one account's minutes never stop the others
+                out.setdefault("errors", {})[str(account)] = f"{type(exc).__name__}: {exc}"
+                continue
             if bars.empty:
                 out["no_bars"] += len(part)
                 continue
