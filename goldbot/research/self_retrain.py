@@ -68,6 +68,7 @@ from goldbot.research.exploration_data import (
     one_per_event,
     read_obs,
 )
+from goldbot.research.feature_snapshots import CURRENT_SNAPSHOTS
 from goldbot.research.model import check_feature_cap
 
 log = logging.getLogger("goldbot.self_retrain")
@@ -334,12 +335,14 @@ def _tf_counts(tf: pd.Series) -> dict[str, int]:
 
 
 def _snapshots(db: Database, nominal_from: pd.Timestamp | None = NOMINAL_FROM) -> pd.DataFrame:
-    """Every ok snapshot that may be admitted: `pit` written, or nominal decided on/after `nominal_from` (None: any)."""
+    """Every ok snapshot that may be admitted: `pit` written, or nominal decided on/after `nominal_from` (None: any).
+    A candidate's row is its `feature_snapshots.CURRENT_SNAPSHOTS` row: a re-snapshot under the current read rule over
+    the nightly row, by that fixed rule (quant 2026-12-11), never by value or outcome."""
     since = np.iinfo(np.int64).min if nominal_from is None else int(nominal_from.value)
     with db.connection() as conn:
         rows = conn.execute(
             "SELECT s.candidate_id, s.decision_ns, s.available_utc_max_ns, s.pit, v.feature_version, v.features "
-            "FROM exploration_feature_snapshots s JOIN exploration_feature_vectors v ON v.sha256 = s.vector_sha256 "
+            f"FROM {CURRENT_SNAPSHOTS} s JOIN exploration_feature_vectors v ON v.sha256 = s.vector_sha256 "
             "WHERE s.status = 'ok' AND (s.pit = 'written' OR (s.pit = 'nominal' AND s.decision_ns >= ?))",
             (since,)).fetchall()
     head_cols = ["candidate_id", "_snap_decision_ns", "_avail_ns", "_pit", "_feature_version"]
@@ -360,7 +363,7 @@ def _snapshot_tried(db: Database, ids: Collection[str]) -> set[str]:
         for i in range(0, len(todo), 500):
             part = todo[i:i + 500]
             out |= {str(c) for (c,) in conn.execute(
-                f"SELECT candidate_id FROM exploration_feature_snapshots WHERE status != 'ok' AND candidate_id IN "
+                f"SELECT candidate_id FROM {CURRENT_SNAPSHOTS} s WHERE status != 'ok' AND candidate_id IN "
                 f"({', '.join('?' * len(part))})", part)}
     return out
 

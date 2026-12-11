@@ -1292,6 +1292,36 @@ AUX: tuple[Migration, ...] = (
     # PLACEHOLDER, NEVER MERGE: aux 56 belongs to geo-v1 S2 (feat/geo-v1-s2-loop-1211). It only keeps the numbering
     # gap-free so the re-snapshot's aux 57 can be tested; this commit is dropped when the lanes are integrated
     Migration(version=56, name="placeholder_geo_s2_drop_on_rebase", additive=True, statements=()),
+    # additive (learning lane 1 re-snapshot, quant ruling 2026-12-11; goldbot/research/resnapshot.py): a candidate
+    # decided on/after 2026-11-15 whose feature snapshot was written under an older minute read rule (read_rule NULL or
+    # engine_read-1) and fails the nominal audit gets ONE new row here under the current rule (read_rule, computed_at).
+    # Append-only and write-once (PRIMARY KEY, no UPDATE, no DELETE); `exploration_feature_snapshots` is never touched.
+    # Readers prefer this row by a fixed rule (feature_snapshots.CURRENT_SNAPSHOTS). A release without it never reads it
+    Migration(version=57, name="exploration_feature_resnapshots", additive=True, statements=(
+        """CREATE TABLE IF NOT EXISTS exploration_feature_resnapshots (
+               candidate_id TEXT PRIMARY KEY REFERENCES exploration_feature_snapshots(candidate_id),
+               status TEXT NOT NULL CHECK (status IN ('ok', 'insufficient_bars', 'error')),
+               vector_sha256 TEXT REFERENCES exploration_feature_vectors(sha256),
+               decision_ns INTEGER NOT NULL,
+               available_utc_max_ns INTEGER,
+               bars_as_of_ns INTEGER NOT NULL,
+               pit TEXT CHECK (pit IS NULL OR pit IN ('written', 'nominal')),
+               nominal_minutes INTEGER,
+               detail TEXT,
+               read_rule TEXT NOT NULL,
+               replaced_read_rule TEXT,
+               computed_at_ns INTEGER NOT NULL,
+               CHECK ((status = 'ok') = (vector_sha256 IS NOT NULL)),
+               CHECK ((status = 'ok') = (pit IS NOT NULL)),
+               CHECK (available_utc_max_ns IS NULL OR available_utc_max_ns <= decision_ns),
+               CHECK (replaced_read_rule IS NULL OR replaced_read_rule != read_rule),
+               CHECK (computed_at_ns > decision_ns)
+           ) STRICT""",
+        *(f"""CREATE TRIGGER IF NOT EXISTS exploration_feature_resnapshots_no_{op.lower()} BEFORE {op}
+              ON exploration_feature_resnapshots
+              BEGIN SELECT RAISE(ABORT, 'exploration_feature_resnapshots is append-only'); END"""
+          for op in ("UPDATE", "DELETE")),
+    )),
 )
 
 CORE: tuple[Migration, ...] = (
