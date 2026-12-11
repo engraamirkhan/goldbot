@@ -130,7 +130,8 @@ class RiskLimits(Record):
     # test, learn and improve signals"): whether a tier-1 news blackout (`AccountState.in_blackout`) refuses entries;
     # a news shock (or a blackout of unknown kind) refuses whatever this says (trading-safety M2).
     # False only for a demo probe_only account whose accounts.yaml `news_blackout_entries` is false, against its real
-    # terminal (`ops.services.engine.blackout_entries`); True (refused, as before) on every other account
+    # terminal (`ops.services.engine.blackout_entries`); True (refused, as before) on every other account. True binds an
+    # ADR 0097 unlimited account too (NEWS-WINDOW-DEMO-ENTRIES ruling 2026-12-11)
     blackout_entries: bool = True
     # the live pilot (goldbot/risk/pilot.py, ADR 0055): the account's `pilot:` block when enabled, set only by
     # ops.services.engine.engine_limits for that account's real terminal. None (every other account): no change
@@ -1009,9 +1010,14 @@ class RiskGate:
         the loss caps, which read those numbers, are not judged on it. Entries only; exits never call the gate.
 
         ADR 0097: `unlimited` (default: the account's facts, `unlimited()`) leaves every cap out (the drawdown halt, the
-        news and entry windows, the spread cap, max positions, the throttle, the daily and weekly caps and what the
-        projections need) and adds the demo floor's `demo_equity_floor` instead; halts, rollover, the weekend and data
-        and terminal integrity still refuse.
+        news and entry windows except the tier-1 calendar window when `blackout_entries`, the spread cap, max positions,
+        the throttle, the daily and weekly caps and what the projections need) and adds the demo floor's
+        `demo_equity_floor` instead; halts, rollover, the weekend and data and terminal integrity still refuse.
+        NEWS-WINDOW-DEMO-ENTRIES ruling 2026-12-11 (amends ADR 0072 item 4 and ADR 0097): "Restore the tier-1
+        no-new-entry window on every demo account, the unlimited one included. Exits are never gated." The window is the
+        one this gate reads: `blackout_kind` tier1, any tier-1 `calendar_events` row at `risk.blackout` -15/+30 min
+        (ADP and the FOMC press conference included, not only CPI, NFP, FOMC and PCE). A news shock (or
+        a window of unknown kind) keeps its ADR 0097 behaviour: it refuses unless the account is unlimited.
 
         ADR 0106: on real money (`real_money`, default: the account's fact, `real_money()`) the owner's limits follow
         every other reason: `rm_daily_stop` (latched or reached now), `rm_day_start_unknown`, `rm_drawdown_halt`."""
@@ -1031,7 +1037,9 @@ class RiskGate:
             reasons.append("equity_unconfirmed")
         if st.dq_error:
             reasons.append("data_quality_error")
-        if st.in_blackout and (L.blackout_entries or st.blackout_kind != "tier1") and not free:  # M2: a shock refuses
+        tier1 = st.blackout_kind == "tier1"
+        # NEWS-WINDOW-DEMO-ENTRIES: the tier-1 window binds an unlimited account too; M2: a shock refuses, unless free
+        if st.in_blackout and ((tier1 and L.blackout_entries) or (not tier1 and not free)):
             reasons.append("news_blackout")
         reasons += [] if free else self.window_reasons(st)
         if st.in_rollover:
