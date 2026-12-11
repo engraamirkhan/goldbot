@@ -1277,6 +1277,9 @@ AUX: tuple[Migration, ...] = (
     # a release without the column never names it in its INSERT, so a rollback still writes (NULL)
     Migration(version=54, name="exploration_feature_snapshots_read_rule", additive=True, statements=(),
               add_columns=(("exploration_feature_snapshots", "read_rule", "TEXT"),)),
+    # PLACEHOLDER, NEVER MERGE: aux 55 belongs to lane 1 (feat/learn-coverage-1211). It only keeps the numbering gap-free
+    # so geo-v1 S2's aux 56 can be tested; this commit is dropped when S2 rebases onto lane 1
+    Migration(version=55, name="placeholder_learn_coverage_drop_on_rebase", additive=True, statements=()),
 )
 
 CORE: tuple[Migration, ...] = (
