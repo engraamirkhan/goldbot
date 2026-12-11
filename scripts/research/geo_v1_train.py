@@ -9,6 +9,10 @@ Order, each step refusing before the next:
    geo_store.py) of THIS checkout;
 2. K booked: the latest geo-v1 trial row of the registry carries both, equal to this checkout's (`geo_train.booked`),
    else refused ("book K first"); the history rows are learn 2010-17 only (`sr_v4.assert_learn`);
+   and the K row's config carries the rows' provenance (quant 2026-12-11, card section 1: "Rows file sha256 and
+   ENTRY_RULE are carried in the K row config"): `rows_sha256`, `entry_rule`, `tiers_sha256` and `market_sha256`, each
+   equal to the rows' (the builder's manifest `<rows>.json`, scripts/research/geo_history_rows.py, whose sha256 must be
+   the file's; the market tuple's sha recomputed from the rows with `geo_v1.market_columns`), else refused;
 3. read_key (`geo_v1.read_key`: spec, spec_sha and the rows' sha). Dry run: prints the shas, the K row, the read_key
    and the rows' counts, and writes nothing;
 4. --apply: books the read in the read-once ledger (family geo-v1, window learn, ref {read_key, rows, rows_sha256}:
@@ -48,6 +52,7 @@ from goldbot.research import sr_v4  # noqa: E402
 from goldbot.research import windows as WN  # noqa: E402
 
 HistoryRead = Callable[..., tuple[G.GateRead, G.LeakRead]]
+PROVENANCE: tuple[str, ...] = ("rows_sha256", "entry_rule", "tiers_sha256", "market_sha256")   # in the K row config
 
 
 class Refused(RuntimeError):
@@ -56,6 +61,31 @@ class Refused(RuntimeError):
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def market_sha(rows: pd.DataFrame) -> str:
+    """sha256 of the JSON list of the market columns geo_v1 chooses on `rows` (`geo_v1.market_columns`)."""
+    return hashlib.sha256(json.dumps(list(G.market_columns(rows))).encode()).hexdigest()
+
+
+def provenance(rows_path: Path, rows: pd.DataFrame, file_sha: str) -> dict[str, str]:
+    """The rows' PROVENANCE from the builder's manifest `<rows>.json` (its sha256 must be the file's; the market sha
+    must be the rows' own); raises Refused."""
+    man_path = Path(str(rows_path) + ".json")
+    if not man_path.is_file():
+        raise Refused(f"geo-v1: no builder manifest {man_path} beside the rows (scripts/research/geo_history_rows.py "
+                      "writes it): the entry rule and tiers cannot be checked")
+    man = json.loads(man_path.read_text())
+    if man.get("sha256") != file_sha:
+        raise Refused(f"geo-v1: the manifest {man_path.name} describes {str(man.get('sha256'))[:12]}, the rows are "
+                      f"{file_sha[:12]}")
+    got = {"rows_sha256": file_sha, "entry_rule": str(man.get("entry_rule") or ""),
+           "tiers_sha256": str(man.get("tiers_sha256") or ""), "market_sha256": market_sha(rows)}
+    if man.get("market_sha256") != got["market_sha256"]:
+        raise Refused("geo-v1: the manifest's market tuple sha is not the one the rows give (geo_v1.market_columns)")
+    if not got["entry_rule"] or not got["tiers_sha256"]:
+        raise Refused("geo-v1: the manifest carries no entry_rule or tiers_sha256")
+    return got
 
 
 def plan(rows_path: Path, registry: Path, ledger: Path) -> dict[str, Any]:
@@ -75,8 +105,15 @@ def plan(rows_path: Path, registry: Path, ledger: Path) -> dict[str, Any]:
     rows["decision_utc"] = pd.to_datetime(rows["decision_utc"], utc=True)
     holdout_guard.refuse(rows, what="geo-v1 history rows", col="decision_utc")     # the holdout first
     sr_v4.assert_learn(rows)
+    file_sha = _sha256(rows_path)
+    prov = provenance(rows_path, rows, file_sha)
+    cfg = k.trial.get("config") or {}
+    off = {f: v for f, v in prov.items() if cfg.get(f) != v}
+    if off:
+        raise Refused(f"geo-v1: the K row config does not carry these rows' {sorted(off)} (it must: card section 1); "
+                      f"the rows give {json.dumps(off)}")
     return {"spec_sha": spec_sha, "loop_sha": loop_sha, "k_refs": k.k_refs, "read_key": G.read_key(G.SPEC, rows),
-            "rows": str(rows_path), "rows_sha256": _sha256(rows_path), "n_rows": len(rows),
+            "rows": str(rows_path), "rows_sha256": file_sha, "n_rows": len(rows), "provenance": prov,
             "years": {str(y): int(n) for y, n in rows["decision_utc"].dt.year.value_counts().sort_index().items()},
             "_rows": rows, "_registry": regs}
 
@@ -104,7 +141,8 @@ def apply(p: dict[str, Any], ledger: Path, *, history_read: HistoryRead = G.hist
     kept = keep_rows(Path(p["rows"]), p["rows_sha256"], ledger.parent)
     WN.record_read_once(ledger, G.FAMILY, WN.Window.LEARN, ref={"read_key": p["read_key"], "rows": str(kept),
                                                                  "rows_sha256": p["rows_sha256"],
-                                                                 "source_rows": str(Path(p["rows"]).resolve())})
+                                                                 "source_rows": str(Path(p["rows"]).resolve()),
+                                                                 **{f: p["provenance"][f] for f in PROVENANCE[1:]}})
     read, leak = history_read(p["_rows"], G.SPEC, k_refs=p["k_refs"], registry_rows=p["_registry"], ledger=ledger,
                               booked_read=p["read_key"])
     gate_sha = hashlib.sha256(read.model_dump_json().encode()).hexdigest()
