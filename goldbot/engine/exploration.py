@@ -521,6 +521,7 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
         if bad := [i for i in lost if i in invalid or unnamed or not readable]:
             raise ValueError(f"exploration arms {bad} on {acc.account_id} have a bad row and no last good row: "
                              f"refusing to start (dropping them would close their positions as orphans)")
+    from goldbot.ops.accounts import shared_control_problems
     if bad_shared := shared_rl_problems(ex.arms, specs) + shared_control_problems(ex.arms, specs):
         raise ValueError(f"{acc.account_id}: {'; '.join(bad_shared)}")
     arms, dropped = [], []
@@ -575,22 +576,6 @@ def shared_rl_problems(registered: Collection[str], specs: Mapping[str, SpecArm]
         if not (spec.role == "control" and spec.control_mode == "replay_only" and arm_id in named):
             out.append(f"shared rl-v1 id {arm_id} is neither an rl_policy row nor a replay_only control named in one's "
                        "learning.control (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md)")
-    return out
-
-
-def shared_control_problems(registered: Collection[str], specs: Mapping[str, SpecArm]) -> list[str]:
-    """Learning lane 1 (2026-12-11): an `ops.accounts.SHARED_REPLAY_CONTROLS` id registered here must be a spec `role:
-    control, control_mode: replay_only` row (recorded refused, never queued or sent), so the pair rule can never let an
-    order out on a second account. One problem per id; `config_for` raises them at engine start. An id with no spec row
-    is dropped by the load (it can send nothing) and is not judged here."""
-    from goldbot.ops.accounts import SHARED_REPLAY_CONTROLS
-    listed: set[str] = set().union(*SHARED_REPLAY_CONTROLS.values())
-    out = []
-    for arm_id in sorted(set(registered) & listed):
-        spec = specs.get(arm_id)
-        if spec is not None and not (spec.role == "control" and spec.control_mode == "replay_only"):
-            out.append(f"shared replay-only control {arm_id} is not a replay_only control row in the spec "
-                       "(ops.accounts.SHARED_REPLAY_CONTROLS)")
     return out
 
 

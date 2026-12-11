@@ -40,7 +40,7 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Collection, Iterable, Iterator, Literal
+from typing import Any, Callable, Collection, Iterable, Iterator, Literal, Mapping
 
 from pydantic import ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -1141,6 +1141,22 @@ def control_shared(a: Account, b: Account, arm_id: str) -> bool:
     allowed = SHARED_REPLAY_CONTROLS.get(frozenset({a.account_id, b.account_id}), frozenset())
     return (arm_id in allowed and a.broker != b.broker
             and all(x.mode == "demo" and x.probe_only for x in (a, b)))
+
+
+def shared_control_problems(registered: Collection[str], specs: Mapping[str, Any]) -> list[str]:
+    """Learning lane 1 (2026-12-11): a SHARED_REPLAY_CONTROLS id registered on an account must be a spec `role: control,
+    control_mode: replay_only` row (recorded refused, never queued or sent), so the pair rule can never let an order
+    out on a second account. One problem per id; `engine.exploration.config_for` raises them at engine start (kept here
+    beside the frozen set: exploration.py is line-capped). An id with no spec row is dropped by the load (it can send
+    nothing) and is not judged here. `specs`: arm id -> spec row (`research.arms.SpecArm`, read by attribute)."""
+    listed: set[str] = set().union(*SHARED_REPLAY_CONTROLS.values())
+    out = []
+    for arm_id in sorted(set(registered) & listed):
+        spec = specs.get(arm_id)
+        if spec is not None and not (spec.role == "control" and spec.control_mode == "replay_only"):
+            out.append(f"shared replay-only control {arm_id} is not a replay_only control row in the spec "
+                       "(ops.accounts.SHARED_REPLAY_CONTROLS)")
+    return out
 
 
 def cohort_clashes(accounts: Iterable[Account]) -> str | None:

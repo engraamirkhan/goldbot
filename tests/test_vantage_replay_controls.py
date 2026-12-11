@@ -60,3 +60,12 @@ def test_the_engine_refuses_at_start_a_shared_control_whose_spec_row_could_send(
         spec.write_text(text.replace(row, bad))
         with pytest.raises(ValueError, match="LCZ9D"):
             exploration.config_for(acc, spec_path=spec)
+
+
+def test_the_spec_check_lives_in_accounts_and_the_engine_keeps_only_the_call() -> None:
+    """Trading-safety review of lane 1: exploration.py is capped (test_order_path_guard), so the check sits beside
+    SHARED_REPLAY_CONTROLS and the engine only calls it in config_for."""
+    from goldbot.engine import exploration
+    src = Path(exploration.__file__).read_text()
+    assert "def shared_control_problems" not in src and "shared_control_problems(ex.arms, specs)" in src
+    assert callable(acc_mod.shared_control_problems)
