@@ -823,6 +823,7 @@ accounts:
         # budget, slot, RiskGate or order); shared with icm-probe only through ops.accounts.SHARED_REPLAY_CONTROLS,
         # refused at engine start if a row ever stops being replay_only. About 40 replay rows a day (p 0.07 on the 5m
         # window), far inside REPLAY_RETIRED_DAILY_CAP 1000. S1A/S1B's control S0 sends on icm-probe: not shared.
+        # docs/research/prereg-amendment-2026-12-11-vantage-replay-controls.md (RD + quant, 0 K; LCZ3D learning only).
         # Rollback: drop these four lines, restart
         LCZ3D: { style: scalp, max_loss: 6.5, control_share: 0.01 }
         LCZ5P: { style: scalp, max_loss: 6.5, control_share: 0.01 }
