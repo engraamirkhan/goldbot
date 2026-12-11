@@ -266,6 +266,22 @@ reverts within 7 days freeze the model to the weekly refit and report FAIL.
 changed on the probe set, OOS Δ against no-model (G0), the random twin and the parent, champion/challenger and sha.
 Zero weights changed, zero rows or not_started is WARN; three WARNs or an empty result is FAIL (lane 2 contract).
 
+**Loop amendment (quant, 2026-12-11; code 044623d2, loop_sha
+6240e8564fc91ce85687d52dc4248118964c14b8823ee9c95eb2eb278bd751d2 over geo_loop.py and geo_store.py; the K row carries
+loop_sha and every loop job FAILs on a mismatch; any change is K +1; spec_sha unchanged).**
+- Promotion: within PARENT_TOL 0.01 R of the parent on the held-back last-5-day block (rows closing after the block start
+  are purged from training), and strictly above G0 and the random template on the 20-day prequential score of served
+  decisions (S3). Without it, hold (`no_prequential`).
+- All comparisons use all-template replay labels; fills are reported apart (fill_n, fill_mean). The frame includes
+  untaken and model-skipped candidates; otherwise WARN `geo:taken_only`.
+- PSI > 0.25 is computed on the present values of the admissible fit window against reference bins from the refit's
+  demo rows (at least 500), else from 2017 history.
+- L2 move ≤ 20 % of max(‖parent‖, 0.10 R RMS).
+- Fine-tune and refit mix demo:history 1:1 by weight.
+- Refit serves only when the read ledger's completion row for the booked read_key and spec_sha has GateRead verdict PASS
+  (written once by the history-read runner, `geo_store.record_history_read_done`) and the registry verdict is continue.
+  The walk-forward is never re-run.
+
 ## 11. Known failed in this area (do not re-test)
 
 H-101 zoo-v1 (NULL, K 8); sr-v4 entry filters (ABSTAIN/NULL, K 8); a standalone GBM entry meta-label on the 40
