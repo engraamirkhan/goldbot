@@ -110,7 +110,8 @@ def test_an_exit_inside_the_tier1_window_on_an_unlimited_account_is_never_refuse
 
     def no_gate(*a: Any, **k: Any) -> None:
         raise AssertionError("an exit called the entry gate")
-    monkeypatch.setattr(RiskGate, "check", no_gate)
+    for name in ("check", "check_operational", "account_reasons"):           # code review LOW 1: every gate path
+        monkeypatch.setattr(RiskGate, name, no_gate)
     eng._retry_closes(opened + pd.Timedelta(seconds=300))                  # the 1m arm's 5-bar hold, host clock
     assert pid not in eng.open and not pb.positions()
 
