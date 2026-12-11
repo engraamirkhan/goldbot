@@ -1,0 +1,337 @@
+"""geo-v1 demo rows: the nightly labels, the loop's demo frame and the forward reads (architecture 2026-12-11 slice S4;
+card section 10 "geo_label 23:35 daily ... every non-taken candidate gets all-template replay labels. Computes the
+kill rule"; S2 carry-over "label_day job (needs S1 labels + lane-1 MFE/MAE + S3 decisions)").
+
+* `label_day`: every r2-labelled gold candidate decided on or after NOMINAL_FROM gets its net R under each of the eight
+  templates once (aux 58 `geo_template_labels`, write-once), taken or not, replayed on its account's own 1m minutes
+  from the r2 entry price with S1's template table (`geo_labels.dense_template`) and `rl_exits.fixed_template`, at the
+  W2 bps costs the history labels carry, so G0..G7 of a row compare on one scale and demo and history share one cost
+  rule. S1's `template_labels` refuses anything outside learn 2010-17 by design, so the demo episode is built here with
+  the same arithmetic (`demo_episode`, held equal to `rl_exits.episodes_from_bars` by a test).
+* `load_demo`: the loop's demo frame. Admission (card, quant ruling 2026-12-11): a row enters only when decided on or
+  after NOMINAL_FROM with a point-in-time snapshot whose read_rule is engine_read-1/-2, read through
+  `feature_snapshots.CURRENT_SNAPSHOTS` (a re-snapshot row over the nightly one, by the fixed rule). It returns both
+  coverage ratios' counts (labels, admissible). Every candidate is in it, untaken and model-skipped ones included; the
+  `<ARM>GEO` rows' candidates are the same events as their base rows' and are left out of training (their decisions
+  are read by `decisions`); the arm column is the base arm. MFE / MAE are lane 1's (exploration_obs, aux 55).
+* `prequential`: the card's 20-day prequential score of served decisions (S3's `geo_decisions`): on the model branch,
+  the model's own choice (its template when kept, 0 for a skip or a pass-through sample) against no-model (G0) and the
+  random feasible template, all on replay labels.
+* `kill_rule`: card section 8, the anytime harm e-process against G0 (sr-v4 rev 9's empirical-Bernstein process,
+  `sr_v4_harm.run_paths`) above KILL_E, or the cumulative delta against G0 below -0.05 R after 500 model-branch
+  candidates: writes `geo_suspended` (serving then sends nothing on GEO rows). KILL_E is the ladder's first rung (20);
+  the card's false-alarm simulation that may raise it is NOT run here and is a precondition of the first send.
+* `harm_read`: the forward read `geo_loop.rollback_check` takes (e-process of the served model against its parent,
+  the 200-candidate rolling delta against G0).
+
+Demo labels are outcome information about closed paths: never a feature, never joined before their exit. Nothing here
+imports the engine or sends anything.
+"""
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import yaml
+
+from goldbot.data.timeutil import epoch_ns
+from goldbot.db.connection import Database, now_ns
+from goldbot.labels.triple_barrier import rollover_nights
+from goldbot.research import arms as arm_spec
+from goldbot.research import geo_labels as GL
+from goldbot.research import geo_loop as gl
+from goldbot.research import geo_store as gs
+from goldbot.research import geo_v1 as G
+from goldbot.research import rl_exits as X
+from goldbot.research import self_retrain as sr
+from goldbot.research import sr_v4_harm as H
+from goldbot.research.exploration_data import GOLD, REPLAY_V2, SEND_CLOCK_TFS, one_per_event, read_obs
+from goldbot.research.feature_snapshots import CURRENT_SNAPSHOTS
+from goldbot.research.rl_sim import SimCosts
+
+LABEL_VERSION = "geo-demo-w2-1"
+KILL_E = 20.0                  # card section 8: the ladder's first rung (20, 25, 30, 40); sims pending (module doc)
+KILL_N = 500                   # ... or the cumulative delta against G0 below KILL_DELTA after this many candidates
+KILL_DELTA = -0.05
+PREQ_DAYS = 20                 # the card's 20-day prequential score
+_NS_DAY = 86_400_000_000_000
+_NET_SQL = [f"net_g{i}" for i in range(len(GL.TEMPLATES))]
+
+
+def _ns(ts: pd.Timestamp) -> int:
+    return int(epoch_ns(pd.DatetimeIndex([pd.Timestamp(ts)]))[0])
+
+
+# ---------------------------------------------------------------------------------------------- labels
+def demo_episode(bars: pd.DataFrame, *, side: int, entry: float, d0: float, start: pd.Timestamp,
+                 deadline: pd.Timestamp, costs: SimCosts) -> X.Episode | None:
+    """`rl_exits.episodes_from_bars`' episode of one demo candidate, without its learn-window refusal: the minutes
+    opening at or after `start` (the r2 entry minute) and closing by `deadline`, mid OHLC in R of d0 from the r2
+    entry, the W2 swap per rollover night. `bars` sorted by ts_utc with visible_at. None without a step."""
+    ts = epoch_ns(pd.DatetimeIndex(bars["ts_utc"]))
+    vis = epoch_ns(pd.DatetimeIndex(bars["visible_at"]))
+    a = int(np.searchsorted(ts, _ns(start), side="left"))
+    z = int(np.searchsorted(vis, _ns(deadline), side="right"))
+    if z <= a or not (d0 > 0):
+        return None
+    b = bars.iloc[a:z]
+    o, h, lo, c = (X._mid(b, k) for k in ("open", "high", "low", "close"))
+
+    def orient(x: np.ndarray) -> np.ndarray:
+        return side * (x - entry) / d0
+
+    hi_r, lo_r = (orient(h), orient(lo)) if side > 0 else (orient(lo), orient(h))
+    sw = costs.swap
+    nights = rollover_nights(pd.DatetimeIndex(b["ts_utc"]), pd.DatetimeIndex(b["visible_at"]), sw.server_tz,
+                             sw.triple_weekday, sw.seven_night).astype(float)
+    k = 1e-4 * entry / d0
+    n = z - a
+    return X.Episode(open_r=orient(o), high_r=hi_r, low_r=lo_r, close_r=orient(c),
+                     swap_r=costs.swap_r(np.full(n, k), np.full(n, side), nights), k=k,
+                     day=str(pd.Timestamp(start).normalize().date()), decision_utc=pd.Timestamp(start),
+                     end_utc=pd.Timestamp(deadline))
+
+
+def template_nets(ep: X.Episode, *, a_d0: float, own_target_d0: float, costs: SimCosts) -> list[float | None]:
+    """Net R of G0..G7 on one episode (None where a template cannot be built: no ATR)."""
+    out: list[float | None] = []
+    for t in GL.TEMPLATES:
+        tpl = GL.dense_template(t, a_d0, own_target_d0)
+        out.append(None if tpl is None else float(X.fixed_template(ep, tpl, costs=costs)))
+    return out
+
+
+def _with_visible(bars: pd.DataFrame) -> pd.DataFrame:
+    b = bars.sort_values("ts_utc", kind="stable").reset_index(drop=True)
+    if "visible_at" not in b.columns:
+        b = b.assign(visible_at=pd.to_datetime(b["ts_utc"], utc=True) + pd.Timedelta(minutes=1))
+    return b
+
+
+def _snapshots(db: Database) -> pd.DataFrame:
+    """candidate_id, read_rule and the FEATURES of every ok CURRENT_SNAPSHOTS row."""
+    with db.connection() as conn:
+        got = conn.execute(f"SELECT s.candidate_id, s.read_rule, v.features FROM {CURRENT_SNAPSHOTS} s "
+                           "JOIN exploration_feature_vectors v ON v.sha256 = s.vector_sha256 WHERE s.status = 'ok'"
+                           ).fetchall()
+    if not got:
+        return pd.DataFrame(columns=["candidate_id", "read_rule", *sr.FEATURES])
+    vals = pd.DataFrame([json.loads(f) for *_, f in got]).reindex(columns=list(sr.FEATURES)).astype(float)
+    head = pd.DataFrame([g[:2] for g in got], columns=["candidate_id", "read_rule"])
+    return pd.concat([head, vals], axis=1)
+
+
+def _r2_entry(db: Database) -> pd.DataFrame:
+    with db.connection() as conn:
+        return pd.read_sql_query("SELECT candidate_id, entry_price AS r2_entry FROM exploration_replay "
+                                 "WHERE replay_version = ?", conn, params=[REPLAY_V2])
+
+
+def _labelled_ids(db: Database) -> set[str]:
+    with db.connection() as conn:
+        return {str(c) for (c,) in conn.execute("SELECT candidate_id FROM geo_template_labels")}
+
+
+def label_day(db: Database, bars_for: Callable[[str, str], pd.DataFrame], *, cutoff: pd.Timestamp,
+              brokers: Sequence[str], costs: SimCosts | None = None) -> dict[str, Any]:
+    """Write the template labels of every r2-labelled gold candidate (resolved by `cutoff`, decided on or after
+    NOMINAL_FROM, not quarantined or void) that has none yet. `bars_for(account, broker)`: the account's own 1m
+    minutes. Returns labelled / no_path / no_bars counts per account."""
+    costs = costs or SimCosts.w2()
+    done = _labelled_ids(db)
+    snaps = _snapshots(db)[["candidate_id", "atr14_pct"]]
+    entries = _r2_entry(db)
+    out: dict[str, Any] = {"labelled": 0, "no_path": 0, "no_bars": 0, "accounts": {}}
+    rows: list[tuple[Any, ...]] = []
+    for broker in brokers:
+        c = read_obs(db, broker=broker, evidence="posterior", instrument=GOLD, replay_version=REPLAY_V2, as_of=cutoff)
+        if c.empty:
+            continue
+        c = c[(c["decision_utc"] >= gl.NOMINAL_FROM) & ~c["candidate_id"].isin(done)]
+        c = c.merge(entries, on="candidate_id", how="inner").merge(snaps, on="candidate_id", how="left")
+        for account, part in c.groupby("account_id", sort=True):
+            acct = out["accounts"].setdefault(str(account), {"labelled": 0, "no_path": 0})
+            bars = bars_for(str(account), str(broker))
+            if bars.empty:
+                out["no_bars"] += len(part)
+                continue
+            bars = _with_visible(bars)
+            for r in part.to_dict("records"):
+                decision = pd.Timestamp(r["decision_utc"])
+                delay = arm_spec.send_delay_s(str(r["arm_id"]), str(r["tf"]), decision)
+                start = (decision + pd.Timedelta(seconds=float(delay))).floor("min")
+                deadline = (decision + (pd.Timedelta(seconds=float(delay)) if r["tf"] in SEND_CLOCK_TFS
+                                        else pd.Timedelta(0)) + pd.Timedelta(seconds=int(r["max_hold_s"] or 0)))
+                d0, entry = float(r["stop_dist"]), float(r["r2_entry"])
+                ep = demo_episode(bars, side=int(r["side"]), entry=entry, d0=d0, start=start, deadline=deadline,
+                                  costs=costs)
+                if ep is None:
+                    acct["no_path"] += 1
+                    out["no_path"] += 1
+                    continue
+                atr = r.get("atr14_pct")
+                a_d0 = float(atr) * entry / d0 if atr is not None and math.isfinite(float(atr)) and atr > 0 \
+                    else float("nan")
+                nets = template_nets(ep, a_d0=a_d0, own_target_d0=float(r["target_dist"]) / d0, costs=costs)
+                rows.append((str(r["candidate_id"]), str(account), LABEL_VERSION, *nets, now_ns()))
+                acct["labelled"] += 1
+    if rows:
+        with db.write() as conn:
+            out["labelled"] = sum(conn.execute(
+                f"INSERT OR IGNORE INTO geo_template_labels (candidate_id, account_id, label_version, "
+                f"{', '.join(_NET_SQL)}, written_ns) VALUES ({', '.join('?' * (4 + len(_NET_SQL)))})", row).rowcount
+                for row in rows)
+    return out
+
+
+# ---------------------------------------------------------------------------------------------- the demo frame
+def geo_bases(path: Path | None = None) -> dict[str, str]:
+    """`<ARM>GEO` row id -> its base_arm, from the spec rows alone (default config/exploration_arms.yaml)."""
+    p = Path(arm_spec.REPO_ROOT / "config" / "exploration_arms.yaml" if path is None else path)
+    raw = yaml.safe_load(p.read_text()) or {}
+    return {str(r["id"]): str(r["base_arm"]) for r in raw.get("arms", [])
+            if isinstance(r, dict) and r.get("geo_policy") and r.get("base_arm")}
+
+
+def _labels(db: Database) -> pd.DataFrame:
+    with db.connection() as conn:
+        df = pd.read_sql_query(f"SELECT candidate_id, {', '.join(_NET_SQL)} FROM geo_template_labels", conn)
+    return df.rename(columns=dict(zip(_NET_SQL, GL.NET_COLS, strict=True)))
+
+
+def labelled_frame(db: Database, *, now: pd.Timestamp, brokers: Sequence[str],
+                   bases: Mapping[str, str]) -> pd.DataFrame:
+    """Every closed gold candidate with template labels (resolved by `now`), its snapshot (read_rule, FEATURES), lane
+    1's MFE / MAE and the loop's columns. GEO rows included (flag `geo_row`); nothing admitted or deduplicated yet."""
+    parts = [read_obs(db, broker=b, evidence="posterior", instrument=GOLD, replay_version=REPLAY_V2, as_of=now)
+             for b in brokers]
+    obs = pd.concat([p for p in parts if len(p)], ignore_index=True) if any(len(p) for p in parts) else pd.DataFrame()
+    if obs.empty:
+        return pd.DataFrame()
+    df = (obs.drop(columns=[c for c in ("entry_price",) if c in obs.columns])
+          .merge(_labels(db), on="candidate_id", how="inner").merge(_r2_entry(db), on="candidate_id", how="left")
+          .merge(_snapshots(db), on="candidate_id", how="left", suffixes=("_obs", "")))
+    if df.empty:
+        return df
+    df["geo_row"] = df["arm_id"].isin(set(bases))
+    df["arm"] = df["arm_id"].map(lambda a: bases.get(str(a), str(a)))
+    df["entry_price"] = df["r2_entry"]
+    df["decided_ns"] = epoch_ns(pd.DatetimeIndex(df["decision_utc"]))
+    df["closed_ns"] = epoch_ns(pd.DatetimeIndex(df["label_exit_utc"]))
+    df["horizon_end_utc"] = sr.horizon_end(df)
+    for k in ("mfe", "mae"):
+        df[f"{k}_r"] = pd.to_numeric(df[f"label_{k}_r"], errors="coerce") if f"label_{k}_r" in df.columns else np.nan
+    df["fill_r"] = df["label_fill_r"]
+    df["r_g0"] = df[GL.NET_COLS[0]]
+    ok = G.feasible(df)
+    rnd = G.random_template(df, ok, G.SPEC.seed)
+    df["r_twin"] = df[GL.NET_COLS].to_numpy(dtype=float)[np.arange(len(df)), rnd]
+    return df.reset_index(drop=True)
+
+
+def load_demo(db: Database, *, now: pd.Timestamp, brokers: Sequence[str], bases: Mapping[str, str]
+              ) -> tuple[pd.DataFrame, dict[str, int]]:
+    """The loop's demo frame (module docstring): admissible rows only (decided on or after NOMINAL_FROM, read_rule
+    engine_read-1/-2 on the CURRENT_SNAPSHOTS row), GEO rows left out, one row per event; and the counts every read
+    states: labels (closed demo rows with template labels), admissible, geo_rows."""
+    df = labelled_frame(db, now=now, brokers=brokers, bases=bases)
+    if df.empty:
+        return df, {"labels": 0, "admissible": 0, "geo_rows": 0}
+    train = df[~df["geo_row"]]
+    adm = train[gl.admissible(train)]
+    adm = one_per_event(adm).reset_index(drop=True)
+    return adm, {"labels": len(train), "admissible": len(adm), "geo_rows": int(df["geo_row"].sum())}
+
+
+# ---------------------------------------------------------------------------------------------- decisions and reads
+def decisions(db: Database, frame: pd.DataFrame) -> pd.DataFrame:
+    """S3's recorded decisions joined to their candidates' labelled rows (`labelled_frame`), in decision order, with
+    v_model (the model's own choice: its template's net R when kept, 0 for a skip or a pass-through) and d_g0."""
+    with db.connection() as conn:
+        bodies = [json.loads(b) for (b,) in conn.execute("SELECT body FROM geo_decisions")]
+    if not bodies or frame.empty:
+        return pd.DataFrame()
+    dec = pd.DataFrame(bodies).rename(columns={"template": "geo_template"})
+    df = dec.merge(frame, on="candidate_id", how="inner", suffixes=("", "_obs"))
+    if df.empty:
+        return df
+    net = df[GL.NET_COLS].to_numpy(dtype=float)
+    tpl = pd.to_numeric(df["geo_template"], errors="coerce").fillna(0).astype(int).to_numpy()
+    kept = df["keep"].astype(bool) & df["sends"].astype(bool) & ~df["explored"].astype(bool) \
+        & df["geo_template"].notna()
+    df["v_model"] = np.where(kept, net[np.arange(len(df)), tpl], 0.0)
+    df["d_g0"] = df["v_model"] - df[GL.NET_COLS[0]]
+    return df.sort_values(["decision_ns", "candidate_id"], kind="stable").reset_index(drop=True)
+
+
+def _model_rows(dec: pd.DataFrame) -> pd.DataFrame:
+    if dec.empty:
+        return dec
+    return dec[(dec["branch"] == "model") & np.isfinite(dec["d_g0"].to_numpy(dtype=float))]
+
+
+def prequential(dec: pd.DataFrame, *, now: pd.Timestamp, days: int = PREQ_DAYS) -> gl.PrequentialRead | None:
+    """The 20-day prequential read on the model branch's decisions (module docstring); None without any."""
+    rows = _model_rows(dec)
+    if rows.empty:
+        return None
+    rows = rows[rows["decision_ns"].to_numpy(dtype=np.int64) >= _ns(now - pd.Timedelta(days=days))]
+    if rows.empty:
+        return None
+    return gl.PrequentialRead(n=len(rows), days=int(np.unique(rows["decision_ns"].to_numpy(dtype=np.int64)
+                                                              // _NS_DAY).size),
+                              model=float(rows["v_model"].mean()), no_model=float(rows["r_g0"].mean()),
+                              twin=float(rows["r_twin"].mean()))
+
+
+def _max_e(d: np.ndarray, threshold: float) -> tuple[bool, float]:
+    if not len(d):
+        return False, 0.0
+    got = H.run_paths(np.asarray(d, dtype=float)[None, :], fires=(threshold,))
+    return bool(got["at"][0, 0] >= 0), float(math.exp(min(float(got["max_log_m"][0]), 700.0)))
+
+
+def kill_rule(db: Database, dec: pd.DataFrame, *, model_sha: str | None, now: pd.Timestamp) -> dict[str, Any]:
+    """Card section 8 over every model-branch decision of the procedure, in decision order: the harm e-process
+    against G0 above KILL_E, or the mean delta against G0 below KILL_DELTA once KILL_N are in. A trip latches
+    `geo_suspended` on the served model (or the last decided one)."""
+    rows = _model_rows(dec)
+    d = rows["d_g0"].to_numpy(dtype=float) if len(rows) else np.zeros(0)
+    fired, e = _max_e(d, KILL_E)
+    mean = float(d.mean()) if len(d) else None
+    delta_trip = len(d) >= KILL_N and mean is not None and mean < KILL_DELTA
+    sha = model_sha or (str(rows["model_sha"].iloc[-1]) if len(rows) else None)
+    tripped: list[str] = []
+    if sha is not None and fired:
+        gs.suspend(db, sha, rule="e_process", detail=f"harm e-process {e:.2f} > {KILL_E} over {len(d)}", now=now)
+        tripped.append("e_process")
+    if sha is not None and delta_trip:
+        gs.suspend(db, sha, rule="delta_500", detail=f"mean delta vs G0 {mean:.4f} < {KILL_DELTA} over {len(d)}",
+                   now=now)
+        tripped.append("delta_500")
+    return {"n": len(d), "e": e, "mean_delta_g0": mean, "tripped": tripped}
+
+
+def harm_read(dec: pd.DataFrame, *, served_sha: str, parent_value: Callable[[pd.DataFrame], np.ndarray] | None
+              ) -> gl.HarmRead:
+    """`geo_loop.rollback_check`'s read on the served model's model-branch decisions: the e-process of its value
+    against its parent's on the same candidates (0 without a parent), and the mean delta against G0 over the last
+    REVERT_MIN_N (None before there are that many)."""
+    rows = _model_rows(dec)
+    rows = rows[rows["model_sha"] == served_sha] if len(rows) else rows
+    n = len(rows)
+    e = 0.0
+    if n and parent_value is not None:
+        _, e = _max_e(rows["v_model"].to_numpy(dtype=float) - parent_value(rows), gl.REVERT_E)
+    tail = rows["d_g0"].to_numpy(dtype=float)[-gl.REVERT_MIN_N:] if n else np.zeros(0)
+    return gl.HarmRead(n=n, e_vs_parent=e, rolling_delta_no_model=float(tail.mean())
+                       if n >= gl.REVERT_MIN_N else None)
+
+
+__all__ = ["KILL_DELTA", "KILL_E", "KILL_N", "LABEL_VERSION", "PREQ_DAYS", "decisions", "demo_episode", "geo_bases",
+           "harm_read", "kill_rule", "label_day", "labelled_frame", "load_demo", "prequential", "template_nets"]

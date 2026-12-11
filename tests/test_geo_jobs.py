@@ -1,0 +1,99 @@
+"""geo-v1 scheduler jobs (goldbot/ops/geo_jobs.py, slice S4): slots after the 23:10 snapshot and self_retrain's Sunday
+slot, registration as learning jobs with the standard keys, and nothing runs before K is booked with both shas.
+Synthetic state only; no real row is read."""
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from goldbot.config import load_settings
+from goldbot.data.store import Store
+from goldbot.db.connection import Database
+from goldbot.ops import geo_jobs, jobs, learning_contract
+from goldbot.research import geo_train as GT
+from goldbot.research.model_registry import ModelRegistry
+from goldbot.research.population import Population
+from goldbot.research.registry import TrialRegistry
+
+SLOT = pd.Timestamp("2026-12-14 23:50", tz="UTC")
+
+
+def _ctx(tmp_path: Path, *, aux: bool = True) -> jobs.JobContext:
+    if aux:
+        Database.open(tmp_path, "aux")
+    return jobs.JobContext(settings=load_settings(), store=Store(tmp_path / "data"), state_dir=tmp_path,
+                           models=ModelRegistry(tmp_path / "models"), trials=TrialRegistry(tmp_path / "t.jsonl"),
+                           accounts=[], population=Population(tmp_path / "population.json"), clock=lambda: SLOT)
+
+
+def test_the_label_and_fine_tune_run_after_the_23_10_snapshot_and_the_refit_after_sundays_self_retrain() -> None:
+    s = load_settings().scheduler
+    assert (s.geo_label.kind, s.geo_label.at) == ("daily", "23:35")
+    assert (s.geo_finetune.kind, s.geo_finetune.at) == ("daily", "23:50")
+    assert (s.geo_refit.kind, s.geo_refit.at, s.geo_refit.weekday) == ("weekly", "15:30", 6)
+    assert s.nightly_costs.at < s.geo_label.at < s.geo_finetune.at and s.self_retrain.at < s.geo_refit.at
+
+
+@pytest.mark.parametrize("name", ["geo_label", "geo_finetune", "geo_refit"])
+def test_each_geo_job_is_scheduled_and_judged_as_a_learning_job_of_geo_v1(name: str) -> None:
+    assert name in jobs.JOBS
+    job = learning_contract.LEARNING_JOBS[name]
+    assert job.spec == "geo-v1"
+    out = job.measure({"rows_in": 3, "weights_changed": 1, "published": 1, "not_started": ["x"]})
+    assert out.rows == 3 and out.not_started == ("x",)
+
+
+def test_the_labeller_is_judged_on_rows_alone_and_the_daily_jobs_follow_market_days() -> None:
+    lj = learning_contract.LEARNING_JOBS
+    out = lj["geo_label"].measure({"rows_in": 5, "weights_changed": 0, "published": 0, "not_started": []})
+    assert out.weights is None and out.published is None
+    assert lj["geo_label"].market_days and lj["geo_finetune"].market_days and not lj["geo_refit"].market_days
+
+
+@pytest.mark.parametrize("job", [geo_jobs.geo_finetune, geo_jobs.geo_refit])
+def test_nothing_trains_before_k_is_booked_with_both_shas(tmp_path: Path, job) -> None:
+    out = job(_ctx(tmp_path), SLOT)
+    assert out == {"rows_in": 0, "weights_changed": 0, "published": 0, "not_started": ["k_not_booked"]}
+
+
+def test_without_aux_db_every_job_says_so(tmp_path: Path) -> None:
+    for job in (geo_jobs.geo_label, geo_jobs.geo_finetune, geo_jobs.geo_refit):
+        assert job(_ctx(tmp_path, aux=False), SLOT)["not_started"] == ["no_aux_db"]
+
+
+def test_the_labeller_on_an_empty_day_returns_the_standard_keys_and_trips_nothing(tmp_path: Path) -> None:
+    out = geo_jobs.geo_label(_ctx(tmp_path), SLOT)
+    assert out["rows_in"] == 0 and out["not_started"] == [] and out["kill"]["tripped"] == []
+    assert {"rows_in", "weights_changed", "published", "not_started"} <= set(out)
+
+
+def _booked(tmp_path: Path, rows_path: Path | None, sha: str | None) -> GT.Booked:
+    ref = {"read_key": "r" * 64} | ({"rows": str(rows_path), "rows_sha256": sha} if rows_path else {})
+    return GT.Booked(trial={}, k_refs="1", spec_sha="s", loop_sha="l", read_key="r" * 64, booking=ref)
+
+
+def test_the_history_rows_are_read_only_when_their_bytes_are_the_booked_ones(tmp_path: Path) -> None:
+    from tests.test_geo_train import _history
+    rows = _history().drop(columns=["family", "decided_ns"])
+    p = tmp_path / "hist.parquet"
+    rows.to_parquet(p)
+    sha = hashlib.sha256(p.read_bytes()).hexdigest()
+    got = geo_jobs.history_frame(_booked(tmp_path, p, sha))
+    assert got is not None
+    hist, probe = got
+    assert len(hist) == len(rows) and {"family", "decided_ns"} <= set(hist.columns) and 0 < len(probe) <= len(hist)
+    assert geo_jobs.history_frame(_booked(tmp_path, p, "0" * 64)) is None          # altered since the booking
+    assert geo_jobs.history_frame(_booked(tmp_path, None, None)) is None            # never recorded
+
+
+def test_the_refit_holds_until_the_history_read_passed(tmp_path: Path) -> None:
+    import json
+    ctx = _ctx(tmp_path)
+    row = {"trial": 1, "ts": "2026-12-12T00:00:00Z", "config_hash": "kk", "status": "booked",
+           "config": {"spec": "geo-v1", "spec_sha": "s" * 64, "loop_sha": "l" * 64}}
+    Path(ctx.trials.path).write_text(json.dumps(row) + "\n")
+    out = geo_jobs.geo_refit(ctx, SLOT)
+    assert out["published"] == 0 and out["not_started"] and "history read" in out["not_started"][0]

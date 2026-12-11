@@ -91,8 +91,11 @@ def test_the_gold_arms_and_their_matched_controls_keep_running(spec) -> None:
     # (prereg-amendment-2026-12-07-rbr15-control-erratum.md section 3)
     # - VEX15/VEX1H/IEX1H, retired 2026-12-09 at their sample stop (prereg-amendment-2026-11-10-execution-controls.md
     #   section 4 rule 3)
+    # + geo-v1's GEO rows (prereg-2026-12-11-geo-v1.md section 7, slice S4): not retired, refused until their K
+    #   resolves and their control runs; shadow (nothing sent) before the history PASS
     assert running == {"S0", "S0R", "Z3V", "Z5V", "WKS0", "WKI0",
-                       "GD1D", "GD1P", "GD1CD", "GD1CP"}
+                       "GD1D", "GD1P", "GD1CD", "GD1CP",
+                       *{"Z9DGEO", "Z10DGEO", "Z5PGEO", "Z3DGEO", "RBR15GEO"}}
     assert str(spec["RBR15RL"].retired_day) == "2026-12-07"
     assert all(spec[i].retired and str(spec[i].retired_day) == "2026-11-22" for i in NO_EVIDENCE_1122)
     assert all(spec[i].retired and str(spec[i].retired_day) == "2026-11-13" for i in COST_BUDGET_1113)

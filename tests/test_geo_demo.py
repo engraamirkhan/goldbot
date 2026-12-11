@@ -1,0 +1,177 @@
+"""geo-v1 demo rows (goldbot/research/geo_demo.py, slice S4): the nightly all-template labels, the loop's demo frame
+(admission through CURRENT_SNAPSHOTS), the prequential read and the kill rule. Synthetic aux.db rows only."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from goldbot.db.connection import Database
+from goldbot.research import exploration_data as ex
+from goldbot.research import geo_demo as D
+from goldbot.research import geo_labels as GL
+from goldbot.research import geo_store as gs
+from goldbot.research import rl_exits as X
+from goldbot.research import self_retrain as sr
+from goldbot.research.rl_sim import SimCosts
+from tests.test_eval2_replay_v2 import _m1
+
+pytestmark = pytest.mark.usefixtures("unknown_arms_are_gold")
+
+DAY0 = pd.Timestamp("2026-11-23 08:00", tz="UTC")          # a Monday after NOMINAL_FROM
+CUTOFF = pd.Timestamp("2026-11-27 23:35", tz="UTC")
+
+
+def _db(tmp_path: Path) -> Database:
+    return Database.open(tmp_path, "aux")
+
+
+def _cand(db: Database, cid: str, decision: pd.Timestamp, *, arm: str = "Z9D", taken: bool = False,
+          rule: str | None = "engine_read-2", atr: float | None = 0.002, entry: float = 2000.0) -> None:
+    """A candidate with its r2 label (exit an hour on) and an ok snapshot under `rule` carrying atr14_pct."""
+    ex.record_candidate(db, candidate_id=cid, account_id="icm-probe", broker="icm", arm_id=arm, family="scalp",
+                        style="scalp", tf="15m", side=1, decision_utc=decision, stop_dist=4.0, target_dist=6.0,
+                        max_hold_s=3600, taken=taken, mu=0.5, branch="random", u=0.9)
+    feats = {"atr14_pct": atr, "rsi14": 50.0}
+    sha = f"v-{cid}"
+    with db.write() as conn:
+        conn.execute("INSERT INTO exploration_replay (candidate_id, replay_version, label_exit_ns, sim_r, mid_r, "
+                     "barrier, entry_price, exit_price, entry_charge_usd, exit_charge_usd, cost_model_version, "
+                     "cost_effective_ns, labelled_ns) VALUES (?, 'r2', ?, 0.1, 0.1, 'time', ?, ?, 0, 0, 'v', 1, 1)",
+                     (cid, int((decision + pd.Timedelta(hours=1)).value), entry, entry))
+        conn.execute("INSERT INTO exploration_feature_vectors (sha256, feature_version, n_columns, features, "
+                     "recorded_ns) VALUES (?, 'f', 2, ?, 0)", (sha, json.dumps(feats)))
+        conn.execute("INSERT INTO exploration_feature_snapshots (candidate_id, status, vector_sha256, decision_ns, "
+                     "available_utc_max_ns, bars_as_of_ns, pit, nominal_minutes, recorded_ns, read_rule) VALUES "
+                     "(?, 'ok', ?, ?, ?, ?, 'written', 0, 1, ?)",
+                     (cid, sha, int(decision.value), int(decision.value), int(decision.value), rule))
+
+
+def _bars(start: pd.Timestamp, n: int = 240) -> pd.DataFrame:
+    """A slow climb: every template that can be built ends in profit, G0 at its time exit or target."""
+    mids = [(2000.0 + 0.05 * i, 2000.0 + 0.05 * i + 0.3, 2000.0 + 0.05 * i - 0.3) for i in range(n)]
+    return _m1(start, mids)
+
+
+def _labels(db: Database) -> pd.DataFrame:
+    with db.connection() as conn:
+        return pd.read_sql_query("SELECT * FROM geo_template_labels", conn).set_index("candidate_id")
+
+
+def test_the_demo_episode_is_rl_exits_episode_on_the_same_minutes() -> None:
+    """`demo_episode` is `rl_exits.episodes_from_bars` without the learn-window refusal: on a 2015 row both give the
+    same path, swap and cost scale."""
+    t0 = pd.Timestamp("2015-03-02 08:00", tz="UTC")
+    bars = D._with_visible(_bars(t0, 120))
+    costs = SimCosts.w2()
+    entries = pd.DataFrame({"side": [1], "decision_utc": [t0], "entry": [2000.1], "risk_usd": [4.0],
+                            "horizon_end_utc": [t0 + pd.Timedelta(minutes=90)], "usable": [True]})
+    [want] = X.episodes_from_bars(entries, bars, costs=costs)
+    got = D.demo_episode(bars, side=1, entry=2000.1, d0=4.0, start=t0, deadline=t0 + pd.Timedelta(minutes=90),
+                         costs=costs)
+    assert got is not None
+    for f in ("open_r", "high_r", "low_r", "close_r", "swap_r"):
+        assert np.allclose(getattr(got, f), getattr(want, f)), f
+    assert got.k == pytest.approx(want.k)
+
+
+def test_every_r2_labelled_candidate_taken_or_not_gets_its_template_labels_once(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    _cand(db, "taken", DAY0, taken=True)
+    _cand(db, "skipped", DAY0 + pd.Timedelta(minutes=15), atr=None)
+    _cand(db, "old", pd.Timestamp("2026-11-10 08:00", tz="UTC"))          # before NOMINAL_FROM: never labelled
+    bars = _bars(DAY0 - pd.Timedelta(minutes=5), 200)
+    got = D.label_day(db, lambda a, b: bars, cutoff=CUTOFF, brokers=("icm",))
+    assert got["labelled"] == 2 and got["no_path"] == 0
+    lab = _labels(db)
+    assert set(lab.index) == {"taken", "skipped"}
+    assert lab.loc["skipped", "net_g0"] == pytest.approx(lab.loc["taken", "net_g0"], abs=0.2)
+    assert lab.loc[["skipped"], [f"net_g{i}" for i in range(1, 8)]].isna().all(axis=None)     # no ATR: G0 only
+    assert lab.loc[["taken"], [f"net_g{i}" for i in range(1, 8)]].notna().all(axis=None)
+    assert D.label_day(db, lambda a, b: bars, cutoff=CUTOFF, brokers=("icm",))["labelled"] == 0     # write-once
+    with pytest.raises(Exception, match="append-only"), db.write() as conn:
+        conn.execute("UPDATE geo_template_labels SET net_g0 = 9 WHERE candidate_id = 'taken'")
+
+
+def _label(db: Database, cid: str, net: float = 0.1) -> None:
+    with db.write() as conn:
+        conn.execute("INSERT INTO geo_template_labels (candidate_id, account_id, label_version, net_g0, net_g1, "
+                     "written_ns) VALUES (?, 'icm-probe', 't', ?, ?, 1)", (cid, net, net + 0.1))
+
+
+def test_the_loader_admits_only_rows_decided_from_nominal_from_under_a_current_read_rule(tmp_path: Path) -> None:
+    """Card admission rule: decided on/after 2026-11-15 AND the CURRENT_SNAPSHOTS row's read_rule engine_read-1/-2.
+    A NULL-rule row re-snapshotted under engine_read-2 is admitted (the re-snapshot row wins by the fixed rule)."""
+    db = _db(tmp_path)
+    _cand(db, "ok", DAY0)
+    _cand(db, "early", pd.Timestamp("2026-11-12 08:00", tz="UTC"))
+    _cand(db, "norule", DAY0 + pd.Timedelta(hours=1), rule=None)
+    _cand(db, "resnap", DAY0 + pd.Timedelta(hours=2), rule=None)
+    with db.write() as conn:
+        dec = int((DAY0 + pd.Timedelta(hours=2)).value)
+        conn.execute("INSERT INTO exploration_feature_resnapshots (candidate_id, status, vector_sha256, decision_ns, "
+                     "available_utc_max_ns, bars_as_of_ns, pit, nominal_minutes, read_rule, replaced_read_rule, "
+                     "computed_at_ns) VALUES ('resnap', 'ok', 'v-resnap', ?, ?, ?, 'written', 0, 'engine_read-2', NULL, "
+                     "?)", (dec, dec, dec, dec + 1))
+    for c in ("ok", "early", "norule", "resnap"):
+        _label(db, c)
+    frame, counts = D.load_demo(db, now=CUTOFF, brokers=("icm",), bases={})
+    assert counts == {"labels": 4, "admissible": 2, "geo_rows": 0}
+    assert sorted(frame["candidate_id"]) == ["ok", "resnap"]
+    assert {"family", "arm_id", "arm", "decided_ns", "closed_ns", "read_rule", "taken", "fill_r", "mfe_r", "mae_r",
+            "r_g0", "r_twin", "entry_price", "atr14_pct", *GL.NET_COLS, *sr.FEATURES} <= set(frame.columns)
+    assert not frame["taken"].any()                                         # untaken candidates are in the frame
+
+
+def test_geo_row_candidates_are_left_out_of_training_and_read_under_their_base_arm(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    _cand(db, "base", DAY0)
+    _cand(db, "geo", DAY0, arm="Z9DGEO")
+    for c in ("base", "geo"):
+        _label(db, c)
+    frame, counts = D.load_demo(db, now=CUTOFF, brokers=("icm",), bases={"Z9DGEO": "Z9D"})
+    assert frame["candidate_id"].tolist() == ["base"] and counts["geo_rows"] == 1
+    full = D.labelled_frame(db, now=CUTOFF, brokers=("icm",), bases={"Z9DGEO": "Z9D"}).set_index("candidate_id")
+    assert full.loc["geo", "arm"] == "Z9D" and bool(full.loc["geo", "geo_row"])
+
+
+def _dec(n: int, d: float, *, start: pd.Timestamp = DAY0, branch: str = "model", sha: str = "m" * 64
+         ) -> pd.DataFrame:
+    t = pd.DatetimeIndex([start + pd.Timedelta(minutes=15 * i) for i in range(n)])
+    return pd.DataFrame({"candidate_id": [f"c{i}" for i in range(n)], "branch": branch, "model_sha": sha,
+                         "decision_ns": [int(x.value) for x in t], "v_model": d,
+                         "r_g0": 0.0, "r_twin": -0.02, "d_g0": d})
+
+
+def test_the_prequential_read_covers_the_model_branch_of_the_last_20_days() -> None:
+    dec = pd.concat([_dec(50, 0.03), _dec(10, 0.5, branch="control"),
+                     _dec(10, -1.0, start=DAY0 - pd.Timedelta(days=30))], ignore_index=True)
+    p = D.prequential(dec, now=DAY0 + pd.Timedelta(days=2))
+    assert p is not None and p.n == 50 and p.model == pytest.approx(0.03)
+    assert p.vs_no_model == pytest.approx(0.03) and p.vs_twin == pytest.approx(0.05)
+    assert D.prequential(_dec(5, 0.1, branch="random"), now=DAY0) is None
+
+
+def test_the_kill_rule_latches_a_suspension_on_harm_and_never_on_a_gain(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    assert D.kill_rule(db, _dec(600, 0.05), model_sha="m" * 64, now=CUTOFF)["tripped"] == []
+    assert gs.suspension_state(db) == "clear"
+    got = D.kill_rule(db, _dec(600, -0.2), model_sha="m" * 64, now=CUTOFF)
+    assert set(got["tripped"]) == {"e_process", "delta_500"} and got["e"] > D.KILL_E
+    assert gs.suspension_state(db) == "suspended"
+
+
+def test_the_500_candidate_rule_waits_for_500(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    small = _dec(499, -0.06).assign(d_g0=np.tile([1.0, -1.12], 250)[:499])
+    assert "delta_500" not in D.kill_rule(db, small, model_sha="m" * 64, now=CUTOFF)["tripped"]
+
+
+def test_the_harm_read_compares_the_served_model_with_its_parent_on_its_own_candidates() -> None:
+    dec = pd.concat([_dec(250, 0.0), _dec(10, -5.0, sha="other")], ignore_index=True)
+    r = D.harm_read(dec, served_sha="m" * 64, parent_value=lambda rows: np.full(len(rows), 0.5))
+    assert r.n == 250 and r.e_vs_parent > 20 and r.rolling_delta_no_model == pytest.approx(0.0)
+    assert D.harm_read(dec.iloc[:100], served_sha="m" * 64, parent_value=None).rolling_delta_no_model is None

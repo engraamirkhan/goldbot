@@ -318,12 +318,12 @@ def test_real_money_account_refused_at_load():
         geo_serve.load(demo.model_copy(update={"broker": "vantage"}), FakeStore())
 
 
-def test_no_account_and_no_arm_has_geo_policy_on():
-    """This slice is the serving plumbing only: no account and no arm row switches geo-v1 on (S4 adds shadow rows)."""
-    assert not any(a.geo_policy for a in acc_mod.load_accounts().values())
-    rows = arms.load_arms(exploration.SPEC_PATH, check_hash=False) + \
-        arms.load_arms(exploration.SPEC_ARMS_PATH, check_hash=False)
-    assert not any(r.geo_policy for r in rows)
+def test_geo_policy_is_on_for_icm_probe_and_its_five_geo_rows_only():
+    """S3 shipped the plumbing with geo-v1 off everywhere; S4 switches on icm-probe (demo icm) and the five GEO rows
+    of the spec, and no discovered (spec_rule) row."""
+    assert sorted(i for i, a in acc_mod.load_accounts().items() if a.geo_policy) == ["icm-probe"]
+    assert {r.id for r in arms.load_arms(exploration.SPEC_PATH, check_hash=False) if r.geo_policy} == {"Z9DGEO", "Z10DGEO", "Z5PGEO", "Z3DGEO", "RBR15GEO"}
+    assert not any(r.geo_policy for r in arms.load_arms(exploration.SPEC_ARMS_PATH, check_hash=False))
 
 
 # ---------------------------------------------------------------------------------------------- shadow and fail-closed

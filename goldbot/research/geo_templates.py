@@ -19,7 +19,10 @@ from goldbot.research.dense_labels import Template
 
 ATR_COLUMN = "atr14"             # the decision vector's ATR (price units, the arm's timeframe)
 BE_AT_R = 1.0                    # break-even once the best earlier excursion reaches +1 R
-TRAIL_ATR = 1.0                  # the ATR trail's distance behind the best earlier excursion, in ATR
+# signed card amendment (quant LOW 7, 2026-12-11): "Template table with trail at the template's own m·ATR" -- the ATR
+# trail sits one template stop (stop_atr x ATR) behind the best earlier excursion, as geo_labels.dense_template replays
+# it (G2/G4 at 1.0 ATR, G6 at 1.5 ATR); tests/test_geo_template_parity.py holds the two tables equal
+TRAIL_R = 1.0                    # the ATR trail's distance behind the best earlier excursion, in R of the template's stop
 
 Mover = Literal["none", "be", "trail"]
 
@@ -33,8 +36,8 @@ class GeoTemplate(FrozenRecord):
 
     @property
     def trail_r(self) -> float | None:
-        """The trail distance in R of this template's stop (TRAIL_ATR / stop_atr), None without a trail."""
-        return TRAIL_ATR / self.stop_atr if self.mover == "trail" and self.stop_atr else None
+        """The trail distance in R of this template's stop (TRAIL_R: its own m x ATR behind), None without a trail."""
+        return TRAIL_R if self.mover == "trail" and self.stop_atr else None
 
 
 def _grid() -> tuple[GeoTemplate, ...]:
@@ -85,4 +88,4 @@ def as_dense(t: GeoTemplate, arm_target_r: float) -> Template:
                     trail_k=t.trail_r, be_at_r=BE_AT_R if t.mover == "be" else None)
 
 
-__all__ = ["ATR_COLUMN", "BE_AT_R", "TEMPLATES", "TRAIL_ATR", "GeoTemplate", "as_dense", "bracket", "stop_level_r"]
+__all__ = ["ATR_COLUMN", "BE_AT_R", "TEMPLATES", "TRAIL_R", "GeoTemplate", "as_dense", "bracket", "stop_level_r"]

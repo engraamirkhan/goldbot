@@ -146,7 +146,11 @@ none: [S0, S0R, I0, W0, VI0, VW0, VS0, C1H, VC1H, F2C, C30C, XC15, ZCD, ZCV,
        RBR15, RBR1H, RBR4H, RBRC15, RBRC1H, RBRC4H,
        # rl-v1 (prereg-2026-11-30-rl-v1.md section 9): RBR15RL's stop is the card's kill rule KR1/KR2, latched per
        # (account, variant) by goldbot/engine/rl_serve.py, and its learning loss cap; no H-61 unit
-       RBR15RL]
+       RBR15RL,
+       # geo-v1 (prereg-2026-12-11-geo-v1.md section 8): the GEO rows' stop is the card's kill rule (harm e-process
+       # vs G0, or delta < -0.05 R after 500), latched in aux geo_suspended by the geo_label job, and the learning
+       # loss cap; no H-61 unit
+       RBR15GEO, Z3DGEO, Z5PGEO, Z9DGEO, Z10DGEO]
 
 # Z 4 "Cost stop per stratum (independent of R)": at >= min_fills fills, the one-sided 95% upper bound of the
 # stratum's signal-time cost per R (`cost` / `stop_loss` at the send; SE clustered by UTC day) above halve_above

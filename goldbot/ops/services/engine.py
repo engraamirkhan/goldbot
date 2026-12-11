@@ -798,6 +798,12 @@ def _run_engine(account_id: str, watch: "LoopWatch") -> None:
     # rl-v1 (R201 slice A): dp-v1's served PCs on the exploration block of an account that serves a variant; any
     # failure leaves them off, so every RL decision is rl_gate:stale and nothing else changes
     rl_serve.wire(eng, settings.research.models_dir, load_dp_serve)
+    from goldbot.engine import geo_wiring
+    from goldbot.research.windows import READS_LEDGER
+    # geo-v1 (S4, ADR geo-v1 serving topology): geo_serve and its aux store on a demo icm geo_policy account with GEO
+    # rows; any failure leaves geo off, so GEO rows send nothing and every other row is unchanged
+    reg = Path(settings.research.registry)
+    geo_wiring.wire(eng, acc, state_dir=eng.cfg.state_dir, registry=reg, ledger=reg.parent / READS_LEDGER)
     from goldbot.engine import history
     history.record_boot(eng, held=writer.held, at=boot_at)   # the nightly read proves this boot's rows by it
     if shadow_host and eng.store is not None:      # replica agents (box_break_close): carried state, shadow only

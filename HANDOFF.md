@@ -5,6 +5,27 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- geo-v1 S4 wiring (ADR 0122; card docs/research/prereg-2026-12-11-geo-v1.md section 10). New jobs:
+  - `geo_label` (23:35 UTC daily) writes all-template labels of every r2-labelled demo candidate, taken or not
+    (aux 58 `geo_template_labels`, write-once). It then runs the kill rule (e-process vs G0 > 20, or Δ < -0.05 R after
+    500, written to geo_suspended) and the auto-revert.
+  - `geo_finetune` (23:50 UTC daily) and `geo_refit` (Sunday 15:30 UTC) are learning jobs that report the standard
+    keys. They do nothing (`k_not_booked`) until a geo-v1 K row carries both spec_sha and loop_sha. The refit also
+    waits for the history PASS.
+
+  The demo frame admits only rows decided from 2026-11-15 whose CURRENT_SNAPSHOTS read_rule is engine_read-1/-2.
+
+  Serving (`engine/geo_wiring.py`, aux.db store) runs on icm-probe only (`geo_policy: true`), on five GEO rows:
+  Z9DGEO, Z10DGEO, Z5PGEO, Z3DGEO and RBR15GEO. Every decision is shadow until the history PASS. The rows stay
+  entry_refused until each per-row k_id resolves and its control runs; that needs a research-director ruling. The
+  runner `scripts/research/geo_v1_train.py` dry-runs by default; `--apply` makes the one history read.
+
+  Two items are open, both blocking the first send:
+  - no first promotion is possible without a shadow pointer, because refit needs prequential and prequential needs
+    served decisions;
+  - the kill threshold's false-alarm simulation has not been run.
+
+  Also fixed: G6 at serving trailed by 1 ATR, where the labels and the card use 1.5 ATR (`geo_templates.TRAIL_R`).
 - Learning coverage (lane 1 of the 2026-12-11 learning-stage plan, data-engineer). Brain diagnosis of the 12-06 self_retrain run, read-only: of icm's 11,623 labels, 6,958 (60 %) and of vantage's 2,414, 1,145 (47 %) were decided before NOMINAL_FROM (2026-11-15). No strictly point-in-time snapshot can exist for them: minute write stamps began 2026-11-13 and the 11-25 minute-revision audit failed. So coverage is read on admissible rows: icm 3,396 of 4,516 (75 %), vantage 389 of 1,203 (32 %). The gaps had three causes. (1) Throughput: the nightly pass used 363 of its 600 bars, with quotas scaled below the 1m/5m/15m arrival rate, so 2,700 candidates waited (icm no_snapshot 1,035, vantage 171). `feature_snapshots.select_keys` now treats each quota as a floor and gives spare capacity to the backlog, newest first. `snapshot_max_decisions` is 600 -> 2400, still inside the 25-minute deadline. (2) Vantage audit exclusions (643): these are rows written under the pre-`engine_read` rule (read_rule NULL). They read unstamped release minutes in their last day. Every `engine_read-1/-2` row since 12-08 audits clean on all three accounts (brain sample: vantage 157/157, icm-probe 95/95, icm-demo 143/143). They are fixed only by a write-once re-snapshot under the current rule (follow-up, not in this change). (3) Vantage had no controls: aux.db shows no LCZ* row on vantage-demo, and twin_report has flagged 6 vantage rows "control not recorded on broker" every night since 12-06. LCZ3D, LCZ5P, LCZ9D and LCZ10D (spec replay_only: recorded refused, never sent) are now registered on vantage-demo through a frozen `ops.accounts.SHARED_REPLAY_CONTROLS` pair rule. The engine refuses at start any listed id whose row is not a replay-only control. S1A and S1B's control S0 sends orders, so it is not shared. This supersedes the 12-01 cohort amendment's "no LC* control on vantage". It needs research-director and quant sign-off and a trading-safety review before deploy. Separately, MFE/MAE: aux 55 adds six nullable `exploration_obs` columns (ADD COLUMN only, WAL-safe). The nightly labeller writes them once per r2-labelled candidate, taken or skipped, along the r2 path. A path that no longer matches its r2 row is counted and never written. The result is under `replay_v2.excursions`.
 - Learning-job output contract, review round 1 (SRE, trading-safety): `learning_jobs` is its own health check (told
   on Telegram, NOTIFY_ON_WARN) and `feedback_loop` is back to its old writers, so a standing learning-jobs FAIL never

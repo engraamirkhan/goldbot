@@ -125,7 +125,7 @@ def test_icm_probe_ships_the_scalp_arms_with_its_cost_probes_kept_but_switched_o
     # learning-mi-2026-11-02.md and lane L3: the multi-instrument pairs and controls beside the scalp arms
     # rl-v1 (prereg-2026-11-30-rl-v1.md section 7, R201): RBR15RL beside its base RBR15
     assert ex.enabled and set(ex.arms) == SCALP | ICM_INSTRUMENTS | MI_ON["icm-probe"] | REDBOX | GD1_PROBE \
-        | REPLAY_BORN_RETIRED | {"RBR15RL"}
+        | REPLAY_BORN_RETIRED | {"RBR15RL"} | {"Z9DGEO", "Z10DGEO", "Z5PGEO", "Z3DGEO", "RBR15GEO"}   # + geo-v1 S4
     assert set(ex.pots) == {"scalp", "intraday", "swing"}               # swing: GD1P's one slot (2026-11-20)
     assert ex.pots["scalp"].gbp is None and ex.max_open_total == 23      # one slot of 24 kept for the scheduled probe
     assert ex.budget_share * 220 == pytest.approx(168, abs=0.05)
@@ -152,7 +152,8 @@ def test_no_arm_runs_on_two_enabled_accounts(accs):
     assert {a for a, h in holders.items() if len(h) > 1} == RL_SHARED | COHORT_SHARED | LC_SHARED
     assert set(seen) == (SCALP | INTRADAY | SWING | VANTAGE | DEMO_SCALP | VANTAGE_SCALP | WEEKEND_247 | GROWTH
                          | EXECUTION_ICM | EXECUTION_VANTAGE | ICM_INSTRUMENTS | VANTAGE_INSTRUMENTS | MI_ON["icm-probe"] | MI_ON["vantage-demo"]
-                         | REDBOX | GD1_DEMO | GD1_PROBE | REPLAY_BORN_RETIRED | {"RBR15RL"})
+                         | REDBOX | GD1_DEMO | GD1_PROBE | REPLAY_BORN_RETIRED | {"RBR15RL"}
+                         | {"Z9DGEO", "Z10DGEO", "Z5PGEO", "Z3DGEO", "RBR15GEO"})   # geo-v1 S4: icm-probe only
 
 
 def test_each_hosts_exploration_magic_and_order_ids_are_its_own(accs, tmp_path):

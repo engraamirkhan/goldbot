@@ -2616,6 +2616,24 @@ def rl_targets(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     return T.run(Database.open(ctx.state_dir, "aux"), now, accounts=ctx.accounts)
 
 
+def geo_label(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
+    """geo-v1 card section 10, daily at 23:35 UTC (goldbot/ops/geo_jobs.py): template labels, kill rule, auto-revert."""
+    from goldbot.ops import geo_jobs
+    return geo_jobs.geo_label(ctx, slot)
+
+
+def geo_finetune(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
+    """geo-v1 card section 10, daily at 23:50 UTC (goldbot/ops/geo_jobs.py): the served model's nightly fine-tune."""
+    from goldbot.ops import geo_jobs
+    return geo_jobs.geo_finetune(ctx, slot)
+
+
+def geo_refit(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
+    """geo-v1 card section 10, Sunday 15:30 UTC (goldbot/ops/geo_jobs.py): the weekly full refit."""
+    from goldbot.ops import geo_jobs
+    return geo_jobs.geo_refit(ctx, slot)
+
+
 def sr_v4_cost_inputs(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     """sr-v4 Phase B live cost inputs (goldbot/ops/sr_v4_cost_inputs.py): next session day's slip rows + DTB3."""
     from goldbot.ops import sr_v4_cost_inputs as C
@@ -2663,6 +2681,9 @@ JOBS: dict[str, Callable[[JobContext, pd.Timestamp], dict[str, Any]]] = {
     "sr_v4_cost_inputs": sr_v4_cost_inputs,       # sr-v4 Phase B: slip rows + DTB3 before the roll (winter slot)
     "sr_v4_cost_inputs_summer": sr_v4_cost_inputs,  # ... the same job in the US-summer hour (one slot skips)
     "sr_v4_harm": sr_v4_harm,                     # prereg rev 9 (9): sr-v4 H-v0 harm watch, suspends the gate on harm
+    "geo_label": geo_label,                       # geo-v1 card 10: template labels, kill rule, auto-revert (23:35)
+    "geo_finetune": geo_finetune,                 # geo-v1 card 10: nightly fine-tune of the served model (23:50)
+    "geo_refit": geo_refit,                       # geo-v1 card 10: Sunday full refit once the history read passed
     # rl_shadow, rl_targets and rl_update are not scheduled: rl-v1 closed by dependency 2026-12-05
     # (docs/research/prereg-2026-11-30-rl-v1.md); their code stays, and learning_contract.CLOSED_SPECS fails health
     # and the unit suite if any of them is added back (plan 2026-12-11 lane 2)

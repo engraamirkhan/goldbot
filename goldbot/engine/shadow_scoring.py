@@ -545,15 +545,17 @@ class ShadowScorer:
             return key in self.vectors, self.vectors.get(key)
 
     def prewarm(self, arm_id: str, tf: str, decision: pd.Timestamp, minutes: pd.DataFrame,
-                deadline: pd.Timestamp | None = None) -> bool:
+                deadline: pd.Timestamp | None = None, *, geo: bool = False) -> bool:
         """True while the gate must wait for this decision's vector: the models are not loaded yet, or the arm has a
         gating model and its vector is not built. Queues the build once (a job with no candidate id), ordered by
-        `deadline` (the signal's bar close + GATE_WAIT_S; default the decision + GATE_WAIT_S)."""
+        `deadline` (the signal's bar close + GATE_WAIT_S; default the decision + GATE_WAIT_S). `geo`: the GEO vector
+        build lane (geo-v1 S3 carry-over: a GEO row needs its base arm's vector whether or not a filter gates the
+        base, else every decision is `geo_off:no_vector`); the same queue, frame budget and deadline order."""
         key = (tf, int(decision.value))
         with self.lock:
             if key in self.vectors:
                 return False
-            if self.loaded_at is not None and not self.gating(arm_id, self.models.get(arm_id, ())):
+            if not geo and self.loaded_at is not None and not self.gating(arm_id, self.models.get(arm_id, ())):
                 return False
             if key in self.warming:
                 return True
@@ -861,10 +863,11 @@ def arm_gateable(arm: Arm) -> bool:
     timeframe, not a control, replay_only or spec control, not under an open pre-registered read (GATE_EXEMPT)."""
     from goldbot.research.arm_rules_spec import SPEC_CONTROL
     spec = arm.spec
+    # a DP arm's entries are the deep policy's (G5), an RL arm's rl-v1's (card 7), a GEO row's geo-v1's (S3 carry-over:
+    # never gated, never in the gate-eligible count)
     return arm.instrument == GOLD and arm.tf not in GATE_EXCLUDED_TFS and spec.role in GATED_ROLES \
         and arm.control_share is None and spec.control_mode != "replay_only" and spec.rule != SPEC_CONTROL \
-        and arm.arm_id not in GATE_EXEMPT and not spec.deep_policy \
-        and not spec.rl_policy           # a DP arm's entries are the deep policy's (G5), an RL arm's rl-v1's (card 7)
+        and arm.arm_id not in GATE_EXEMPT and not spec.policy_row
 
 
 def gate_eligible_arms(accounts: Any, *, sr_v4_bound: bool = False) -> dict[str, frozenset[str]]:

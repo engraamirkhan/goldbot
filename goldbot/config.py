@@ -392,6 +392,13 @@ class SchedulerSettings(_Section):
     # prereg-2026-11-29 sr-v4 rev 9 item (9) (goldbot/research/sr_v4_harm.py): the H-v0 harm watch after the 23:10 r2
     # labelling, clear of the 01:00-04:05 discovery window
     sr_v4_harm: ScheduleSettings = ScheduleSettings(kind="daily", at="00:20", max_late_hours=20)
+    # geo-v1 feedback loop (card docs/research/prereg-2026-12-11-geo-v1.md section 10; goldbot/ops/geo_jobs.py): the
+    # all-template labels, kill rule and auto-revert after the 23:10 nightly_costs labeller and feature snapshot, the
+    # nightly fine-tune after them (lane 1: the fine-tune trains on the same night's snapshots), the weekly refit after
+    # self_retrain's Sunday 15:00 slot. Learning jobs under goldbot/ops/learning_contract.py
+    geo_label: ScheduleSettings = ScheduleSettings(kind="daily", at="23:35", max_late_hours=8)
+    geo_finetune: ScheduleSettings = ScheduleSettings(kind="daily", at="23:50", max_late_hours=8)
+    geo_refit: ScheduleSettings = ScheduleSettings(kind="weekly", at="15:30", weekday=6, max_late_hours=6)
     # rl_shadow, rl_targets and rl_update (rl-v1, H-112) have no slot: rl-v1 closed by dependency 2026-12-05
     # (docs/research/prereg-2026-11-30-rl-v1.md) and its jobs left the scheduler 2026-12-11 (goldbot/ops/learning_contract.py)
     # ADR 0084 point 6 (quant MED-2 2026-12-02, goldbot/ops/cost_refresh.py): refresh_due over the trailing 10

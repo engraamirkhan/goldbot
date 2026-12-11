@@ -171,6 +171,21 @@
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
   [
+   "job:geo_finetune",
+   "ok",
+   "waiting for its first slot; next 2026-10-07 23:00"
+  ],
+  [
+   "job:geo_label",
+   "ok",
+   "waiting for its first slot; next 2026-10-07 23:00"
+  ],
+  [
+   "job:geo_refit",
+   "ok",
+   "waiting for its first slot; next 2026-10-07 23:00"
+  ],
+  [
    "job:har_days",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
@@ -761,6 +776,21 @@
   ],
   [
    "job:findings_check",
+   "ok",
+   "waiting for its first slot; next 2026-10-07 23:00"
+  ],
+  [
+   "job:geo_finetune",
+   "ok",
+   "waiting for its first slot; next 2026-10-07 23:00"
+  ],
+  [
+   "job:geo_label",
+   "ok",
+   "waiting for its first slot; next 2026-10-07 23:00"
+  ],
+  [
+   "job:geo_refit",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
   ],

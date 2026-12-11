@@ -196,7 +196,9 @@ def test_build_scheduler_registers_every_job(tmp_path):
                    "monthly_walkforward": "2026-11-01T04:30:00+00:00",
                    "sr_v4_cost_inputs": "2026-10-04T21:05:00+00:00",
                    "sr_v4_cost_inputs_summer": "2026-10-04T20:05:00+00:00",
-                   "sr_v4_harm": "2026-10-03T00:20:00+00:00"}
+                   "sr_v4_harm": "2026-10-03T00:20:00+00:00",
+                   "geo_label": "2026-10-02T23:35:00+00:00", "geo_finetune": "2026-10-02T23:50:00+00:00",
+                   "geo_refit": "2026-10-04T15:30:00+00:00"}
 
 
 def test_build_scheduler_drops_the_state_of_a_job_no_longer_in_jobs(tmp_path):

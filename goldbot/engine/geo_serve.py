@@ -388,7 +388,7 @@ def waits(eng: Engine, ex: Exploration, s: Pending, now: pd.Timestamp) -> bool:
             return False
         decision = pd.Timestamp(long_bars.origin(arm.tf, s.bar_ts, s.decision_utc)).tz_convert("UTC")
         return bool(sc.prewarm(exit_policy.base_of(arm), arm.tf, decision, eng.bars_1m,
-                               deadline=s.bar_ts + pd.Timedelta(seconds=shadow_scoring.GATE_WAIT_S)))
+                               deadline=s.bar_ts + pd.Timedelta(seconds=shadow_scoring.GATE_WAIT_S), geo=True))
     except Exception as exc:                  # noqa: BLE001 - never holds an entry on an error
         log.warning("geo-v1: no vector wait for %s (%s)", s.arm_id, type(exc).__name__)
         return False

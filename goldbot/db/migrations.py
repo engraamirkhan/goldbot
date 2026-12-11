@@ -1374,6 +1374,25 @@ AUX: tuple[Migration, ...] = (
               BEGIN SELECT RAISE(ABORT, 'exploration_feature_resnapshots is append-only'); END"""
           for op in ("UPDATE", "DELETE")),
     )),
+    # additive (geo-v1 slice S4, 2026-12-11; goldbot/research/geo_demo.py `label_day`): every r2-labelled demo
+    # candidate's net R under each of geo-v1's eight exit templates (G0 the arm's own bracket), replayed once on its
+    # account's own 1m minutes from the r2 entry with the W2 bps costs the history labels carry (one cost rule inside a
+    # row, so templates compare on one scale). NULL where a template cannot be built (no decision-time ATR). A label is
+    # outcome information about a closed path: never a feature. Append-only and write-once (PRIMARY KEY, no UPDATE, no
+    # DELETE); a new replay rule is a new label_version. A release without it never reads it
+    Migration(version=58, name="geo_template_labels", additive=True, statements=(
+        """CREATE TABLE IF NOT EXISTS geo_template_labels (
+               candidate_id TEXT NOT NULL PRIMARY KEY,
+               account_id TEXT NOT NULL,
+               label_version TEXT NOT NULL,
+               net_g0 REAL NOT NULL,
+               net_g1 REAL, net_g2 REAL, net_g3 REAL, net_g4 REAL, net_g5 REAL, net_g6 REAL, net_g7 REAL,
+               written_ns INTEGER NOT NULL
+           ) STRICT""",
+        *(f"""CREATE TRIGGER IF NOT EXISTS geo_template_labels_no_{op.lower()} BEFORE {op} ON geo_template_labels
+              BEGIN SELECT RAISE(ABORT, 'geo_template_labels is append-only'); END"""
+          for op in ("UPDATE", "DELETE")),
+    )),
 )
 
 CORE: tuple[Migration, ...] = (

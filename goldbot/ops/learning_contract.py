@@ -159,6 +159,12 @@ LEARNING_JOBS: dict[str, LearningJob] = {
     "rl_shadow": LearningJob(spec="rl-v1", measure=_rl_shadow),
     "rl_targets": LearningJob(spec="rl-v1", measure=_rl_targets),
     "rl_update": LearningJob(spec="rl-v1", measure=_rl_update),
+    # geo-v1 (card section 10; goldbot/ops/geo_jobs.py): the standard keys. The labeller changes no weights and
+    # publishes nothing, so only its rows and not_started are judged; it and the fine-tune follow market days
+    "geo_label": LearningJob(spec="geo-v1", market_days=True, measure=lambda r: Output(
+        rows=_int(r.get("rows_in")), not_started=_list(r.get("not_started")))),
+    "geo_finetune": LearningJob(spec="geo-v1", measure=standard_output, market_days=True),
+    "geo_refit": LearningJob(spec="geo-v1", measure=standard_output),
 }
 
 CLOSED_SPECS: dict[str, ClosedSpec] = {

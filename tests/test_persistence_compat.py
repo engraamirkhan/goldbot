@@ -528,8 +528,17 @@ def test_an_older_release_loads_a_file_with_ambiguous_rows(tmp_path):
 def test_every_persisted_record_model_has_a_compat_case():
     """A new persisted model must add a case above (and a default that is safe when missing, AGENT_STANDARDS S12)."""
     from goldbot.engine import dp_serve, sr_v4_inputs
+    from goldbot.engine.geo_serve import GeoDecision
     from goldbot.ops import learning_contract
-    from goldbot.research import arm_lifecycle, arms, geo_store, realised_costs, self_retrain, twin_report
+    from goldbot.research import (
+        arm_lifecycle,
+        arms,
+        geo_store,
+        geo_train,
+        realised_costs,
+        self_retrain,
+        twin_report,
+    )
     from goldbot.research import daily_review as dr
     covered = {ClosedTrade, Proposal, VersionBook, PerfStats, ModelEntry, Member, ResearchPlan,
                BrokerTerms, CostTable, PublishedCostTable, scheduler.JobState, health.WatchState, health.HealthReport,
@@ -608,6 +617,12 @@ def test_every_persisted_record_model_has_a_compat_case():
                # the read ledger's geo-v1 history-read completion row (goldbot/research/geo_store.py):
                # tests/test_geo_store.py::test_a_completion_row_a_newer_release_wrote_with_an_extra_field_still_reads
                geo_store.GeoReadDone,
+               # aux.db geo_decisions body (geo-v1 S4, goldbot/engine/geo_wiring.py): tests/test_geo_wiring.py::
+               # test_a_decision_a_newer_release_wrote_with_an_extra_field_still_reads
+               GeoDecision,
+               # geo_models feature_version (geo-v1 S4, goldbot/research/geo_train.py): tests/test_geo_train.py::
+               # test_a_design_meta_a_newer_release_wrote_with_an_extra_field_still_decodes
+               geo_train.DesignMeta,
                # scheduler last_result `output_contract` (goldbot/ops/learning_contract.py): tests/test_learning_contract.py::
                # test_a_mark_a_newer_release_wrote_with_an_extra_field_still_carries_the_streak
                learning_contract.Mark}

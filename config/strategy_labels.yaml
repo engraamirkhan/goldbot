@@ -220,6 +220,12 @@ arms:
   S1B: {variant: "target 1R"}
   RBR15: {variant: "replay only"}
   RBR15RL: {variant: "learning policy"}    # rl-v1 (prereg-2026-11-30-rl-v1.md section 7): RBR15's rule, rl-v1 decides
+  # geo-v1 (prereg-2026-12-11-geo-v1.md section 7): the base's rule, geo-v1 picks the exit template, skip and size
+  RBR15GEO: {variant: "exit model"}
+  Z3DGEO: {variant: "exit model"}
+  Z5PGEO: {variant: "exit model"}
+  Z9DGEO: {variant: "exit model"}
+  Z10DGEO: {variant: "exit model"}
   RBR1H: {variant: "replay only"}
   RBR4H: {variant: "replay only"}
   RBRC15: {variant: "replay only"}

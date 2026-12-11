@@ -256,6 +256,9 @@ accounts:
     server_tz: NY+7   # measured 2026-10-26 (gap week): UTC+3 = NY+7 (ADR 0005)
     symbol: XAUUSD
     magic_base: 260500
+    # geo-v1 (architecture 2026-12-11 reading 6 "Serving accounts. icm only"; slice S4): this demo account serves its
+    # `<ARM>GEO` rows (goldbot/engine/geo_wiring.py). Shadow until the history PASS. Rollback: false, restart
+    geo_policy: true
     # Multi-instrument demo (plan 2026-11-02; owner: "all listed instruments live on DEMO in one release"): the 19 IC
     # Markets instruments this host trades beside its gold, keys of config/instruments.yaml (their terms, magic block,
     # correlation group and sessions live there). Each instrument's orders carry magics 3_000_000 + index x 10_000 +
@@ -442,6 +445,14 @@ accounts:
         LCZ3D: { style: scalp, max_loss: 6.5, control_share: 0.01 }
         LCZ9D: { style: scalp, max_loss: 6.5, control_share: 0.01 }
         LCZ10D: { style: scalp, max_loss: 6.5, control_share: 0.01 }
+        # geo-v1 (prereg-2026-12-11-geo-v1.md section 7, slice S4): the GEO rows of four strata and RBR15, each its
+        # base's per-trade cap; shadow before the history PASS (decisions logged, nothing sent), entry_refused until
+        # its learning K is booked and its control runs. Rollback: drop these five lines and geo_policy, restart
+        Z9DGEO: { style: scalp, max_loss: 6.5 }
+        Z10DGEO: { style: scalp, max_loss: 6.5 }
+        Z5PGEO: { style: scalp, max_loss: 6.5 }
+        Z3DGEO: { style: scalp, max_loss: 6.5 }
+        RBR15GEO: { style: intraday, max_loss: 15.0 }
         Z8P: { style: scalp, max_loss: 6.5 }
         Z7P: { style: scalp, max_loss: 6.5 }
         Z4P: { style: scalp, max_loss: 6.5 }
