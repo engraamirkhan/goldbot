@@ -1280,6 +1280,61 @@ AUX: tuple[Migration, ...] = (
     # PLACEHOLDER, NEVER MERGE: aux 55 belongs to lane 1 (feat/learn-coverage-1211). It only keeps the numbering gap-free
     # so geo-v1 S2's aux 56 can be tested; this commit is dropped when S2 rebases onto lane 1
     Migration(version=55, name="placeholder_learn_coverage_drop_on_rebase", additive=True, statements=()),
+    # additive (geo-v1 architecture 2026-12-11 section 2, slice S2; goldbot/research/geo_store.py, geo_loop.py). Self-
+    # contained: it names no table or column of any other migration. `geo_models`: one row per geo-v1 artifact; `body`
+    # is JSON holding LightGBM model strings, never a pickle (ADR 0010), and model_sha = sha256(body), which load
+    # re-checks; one artifact per slot (kind, parent, data cutoff), so a re-run of a night's job writes no second one.
+    # `geo_serving`: the serving pointer as a log (promote, revert, freeze, close); a revert re-points to the served
+    # model's parent_sha. `geo_decisions`: the engine's write-once decision per candidate (engine/geo_serve.py, S3), so a
+    # restart replays it. `geo_suspended`: the kill rule's latch (card: e-process > 20 or -0.05 R after 500). All
+    # append-only; a release without them never opens them
+    Migration(version=56, name="geo_v1_store", additive=True, statements=(
+        """CREATE TABLE IF NOT EXISTS geo_models (
+               model_sha TEXT NOT NULL PRIMARY KEY,
+               parent_sha TEXT,
+               kind TEXT NOT NULL CHECK (kind IN ('refit', 'finetune')),
+               spec_version TEXT NOT NULL,
+               feature_version TEXT NOT NULL,
+               columns_json TEXT NOT NULL CHECK (json_valid(columns_json)),
+               data_cutoff_ns INTEGER NOT NULL,
+               rows_sha TEXT NOT NULL,
+               seed INTEGER NOT NULL,
+               code_sha TEXT NOT NULL,
+               body TEXT NOT NULL CHECK (json_valid(body)),
+               report_json TEXT NOT NULL CHECK (json_valid(report_json)),
+               written_ns INTEGER NOT NULL
+           ) STRICT""",
+        "CREATE UNIQUE INDEX IF NOT EXISTS geo_models_slot ON geo_models(kind, COALESCE(parent_sha, ''), data_cutoff_ns)",
+        """CREATE TABLE IF NOT EXISTS geo_serving (
+               seq INTEGER PRIMARY KEY AUTOINCREMENT,
+               model_sha TEXT,
+               action TEXT NOT NULL CHECK (action IN ('promote', 'revert', 'freeze', 'close')),
+               reason TEXT NOT NULL,
+               written_ns INTEGER NOT NULL
+           ) STRICT""",
+        """CREATE TABLE IF NOT EXISTS geo_decisions (
+               candidate_id TEXT NOT NULL PRIMARY KEY,
+               account_id TEXT NOT NULL,
+               arm_id TEXT NOT NULL,
+               model_sha TEXT,
+               role TEXT NOT NULL CHECK (role IN ('model', 'control', 'random', 'pass_through', 'shadow', 'off')),
+               template INTEGER CHECK (template IS NULL OR template BETWEEN 0 AND 7),
+               size_scale REAL CHECK (size_scale IS NULL OR (size_scale >= 0.25 AND size_scale <= 1)),
+               propensity REAL CHECK (propensity IS NULL OR (propensity >= 0 AND propensity <= 1)),
+               written_ns INTEGER NOT NULL,
+               body TEXT NOT NULL CHECK (json_valid(body))
+           ) STRICT""",
+        """CREATE TABLE IF NOT EXISTS geo_suspended (
+               model_sha TEXT NOT NULL,
+               rule TEXT NOT NULL,
+               detail TEXT NOT NULL,
+               written_ns INTEGER NOT NULL,
+               PRIMARY KEY (model_sha, rule)
+           ) STRICT""",
+        *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
+              BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"""
+          for t in ("geo_models", "geo_serving", "geo_decisions", "geo_suspended") for op in ("UPDATE", "DELETE")),
+    )),
 )
 
 CORE: tuple[Migration, ...] = (
