@@ -10,7 +10,8 @@ decision vector"):
   lot that is money, so templates with different stops compare on one scale.
 - ATR in price is the decision vector's `atr14_pct` x the entry price (features.technical: atr14_pct = ATR14 / close).
 - G1..G7: stop = m·ATR, target = r x that stop (R of the template's own stop), break-even once an earlier high reached
-  +1 R of the template's stop, or a trail at TRAIL_ATR·ATR under the best earlier high. The card freezes the table.
+  +1 R of the template's stop, or a trail at the template's own stop multiple (m·ATR) under the best earlier high
+  (quant LOW 7: G2 trails at 1.0 ATR, G6 at 1.5 ATR, so no two templates coincide). The card freezes the table.
 - A template is labelled even when it is infeasible (wider than d0); the mask is applied at training and serving
   (`geo_v1.feasible`), so labels stay facts and the action set is decided in one place.
 
@@ -38,7 +39,6 @@ from goldbot.research import rl_exits as X
 from goldbot.research.dense_labels import Template
 from goldbot.research.rl_sim import SimCosts
 
-TRAIL_ATR = 1.0                     # the trail distance of the "ATR trail" templates, in ATR
 ATR_COL = "atr14_pct"               # ATR14 / close at the decision (the decision vector's ATR)
 ENTRY_COLS: tuple[str, ...] = ("side", "decision_utc", "horizon_end_utc", "label_exit_utc", "entry_price",
                                "stop_dist", "target_dist", ATR_COL, "usable")
@@ -90,7 +90,7 @@ def dense_template(t: GeoTemplate, a_d0: float, own_target_d0: float) -> Templat
         return None
     s = t.stop_atr * a_d0
     return Template(name=t.name, stop_k=s, target_k=None if t.target_r is None else t.target_r * s,
-                    be_at_r=s if t.exit == "be" else None, trail_k=TRAIL_ATR * a_d0 if t.exit == "trail" else None)
+                    be_at_r=s if t.exit == "be" else None, trail_k=s if t.exit == "trail" else None)
 
 
 def g0_excursion(ep: X.Episode, target_d0: float) -> tuple[float, float, str]:

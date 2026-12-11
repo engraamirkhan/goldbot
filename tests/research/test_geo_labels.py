@@ -148,3 +148,12 @@ def test_the_labels_module_imports_nothing_on_the_order_path():
     names |= {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
     assert not any(m.startswith(("goldbot.engine", "goldbot.execution", "goldbot.risk", "goldbot.ops",
                                  "goldbot.api", "goldbot.telegram")) for m in names)
+
+
+def test_the_trail_is_the_templates_own_stop_multiple():
+    """Quant LOW 7: an ATR-trail template trails at its own stop multiple (G2 at 1.0 ATR, G6 at 1.5 ATR)."""
+    by = {t.name: t for t in GL.TEMPLATES}
+    g2, g6 = GL.dense_template(by["G2"], 0.5, 2.0), GL.dense_template(by["G6"], 0.5, 2.0)
+    assert g2 is not None and g6 is not None
+    assert g2.trail_k == pytest.approx(0.5) and g6.trail_k == pytest.approx(0.75)
+    assert g6.stop_k == pytest.approx(0.75) and g6.be_at_r is None

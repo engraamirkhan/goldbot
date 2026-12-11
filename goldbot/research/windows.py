@@ -266,6 +266,8 @@ READ_ONCE_FAMILIES: dict[str, frozenset[Window]] = {
     # sr-v3, prereg-2026-11-26-sr-v3.md (quant H3 on #488): each unit's learn-label read (Stage L) is read once,
     # booked by the trainer before its first label read; one family per unit (= sr_v3.UNITS, pinned by a test)
     **{f"sr-v3:{u}": frozenset({Window.LEARN}) for u in ("1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d+1w")},
+    # geo-v1 (architecture plan 2026-12-11 §5, quant review of S1): the history OOF read 2014-17 is read once
+    "geo-v1": frozenset({Window.LEARN}),
 }
 READS_LEDGER = "window_reads.jsonl"     # beside the research registry (state/), never committed
 

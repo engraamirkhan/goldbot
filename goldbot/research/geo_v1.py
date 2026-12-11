@@ -6,9 +6,12 @@ history and returns frozen records; nothing here imports the engine, the RiskGat
 (S3), the store and the loop (S2) code against `GeoBoosters`, `decide` and `feasible`.
 
 What the plan fixes and where it lives here:
-- **K first** (§5: "K is booked before any fit (`require_k_booked`, family geo-v1)"): `fit` and `walk_forward` refuse
-  unless a named registry trial row has config {"spec": "geo-v1"} (`registry.is_trial`). This module never writes the
-  registry; the evaluator books K 1 on the brain after the quant review.
+- **K first** (§5: "K is booked before any fit (`require_k_booked`, family geo-v1)"): `fit` and the private
+  walk-forward refuse unless a named registry trial row has config {"spec": "geo-v1", "spec_sha": `spec_sha(spec)`}
+  (`registry.is_trial`; quant HIGH 3: one K row books one spec). This module never writes the registry; the evaluator
+  books K 1 on the brain after the quant review.
+- **Windows** (`refuse_sealed`, quant MED 4): fits read learn 2010-17 (horizon before 2018) or demo rows from
+  2026-10-26; the holdout and the confirm window in between are refused.
 - **Columns** (reading 3: "The cap counts the action column: 36 market columns (label-blind, highest coverage of the
   frozen FEATURES), plus side, arm, tf and tpl"): `market_columns` picks by non-null share alone (ties by FEATURES
   order) on the training rows; `design` is one row per candidate x template and calls `model.check_feature_cap`.
@@ -24,19 +27,21 @@ What the plan fixes and where it lives here:
 - **Fine-tune** (§5: "It appends <= 50 trees (lr 0.02, 15 leaves, min_data_in_leaf 50) through `init_model`"): `fit`
   with `init`, on the parent's columns and vocabularies; the parent's sha is recorded.
 - **Validation** (§5: "Folds are expanding years with OOF 2014-17, built with `sr_v4.train_mask`, purged and embargoed
-  by the maximum hold"): `walk_forward`, learn 2010-17 only (`sr_v4.assert_learn`, a raise).
-- **Gate** (§5, `gate`): per candidate, one per event key, Δ1 = V_model - V_G0 and Δ2 = V_model - V_random (a sha-seeded
-  uniform feasible template at f = 1); day sums, `rl_exits._day_block_lo`. Not ready unless n >= 200, >= 20 days and
-  coverage >= 0.80; then HARMFUL when ub95(Δ1) < 0, ABSTAIN when keep share < 0.10 ("a finding that the arms should be
-  skipped. It is not an edge"), PASS when lo95(Δ1) > 0 and lo95(Δ2) > 0, else NULL. Harm is checked before abstain
-  so a harmful model is never reported as a skip finding.
+  by the maximum hold"): `_walk_forward`, private, reached only through `history_read` and `leak_suite`; learn
+  2010-17 only (`sr_v4.assert_learn`, a raise).
+- **Gate** (§5, `gate`), decided at f = 1 (the f-scaled value is reported apart): the rows of one event averaged
+  (`per_event`), Δ1 = V_model - V_G0, Δ2 = V_model - V_random (a sha-seeded uniform feasible template) and Δ3 = V_model
+  - E_perm (the model's own decisions permuted within the feasibility class, exact expectation; quant HIGH 1); day
+  sums, `rl_exits._day_block_lo`. NOT_READY unless n >= 200 events, >= 20 days, coverage (mean non-null share of the
+  market columns) >= 0.80 and every OOF year present >= 60 events; then HARMFUL when ub95(Δ1) < 0, ABSTAIN when keep
+  share < 0.10 ("a finding that the arms should be skipped. It is not an edge"), PASS when lo95 of Δ1, Δ2 and Δ3 are
+  all > 0, else NULL. Harm is checked before abstain so a harmful model is never reported as a skip finding.
 - **Leak suite** (§5: "shuffled labels give Δ≈0; truncation is invariant; a planted leak is caught"): `leak_suite`,
-  binding before any OOF statistic in `history_read`. The shuffle and planted legs read `info_delta`: the model's
-  per-candidate assignment against the same decisions dealt at random among candidates of the same feasibility, so a
-  template's unconditional mean (or skipping a losing arm) cannot pass for information.
+  binding before any OOF statistic in `history_read`. The legs read `info_delta` (per event, day-clustered SE): the
+  shuffle leg needs both Δ3 and the template-choice Δ inside ±4 SE; the planted leg reads the template choice, so it
+  is caught even when the model keeps nothing (quant HIGH 2).
 - **The read** (`history_read`): refused unless its id is `read_key` of this spec and these rows and is booked in the
-  read-once ledger under family geo-v1 (`windows.require_booked_read`); the family's READ_ONCE_FAMILIES registration
-  arrives with the card.
+  read-once ledger under family geo-v1 (`windows.require_booked_read`, family registered in READ_ONCE_FAMILIES).
 
 Market-derived outputs (fits, OOF frames, reads) stay local (ADR 0048).
 """
@@ -80,11 +85,16 @@ AUX_HEADS: dict[str, str] = {"mfe": "mfe_r", "mae": "mae_r"}
 SHUFFLE_SE = 4.0            # the shuffle leg passes when |info Δ| <= 4 SE
 PLANTED_Z = 1.645           # the planted leak is caught when info Δ - 1.645 SE > 0
 PLANTED_COL = "geo_planted_leak"
+DEMO_FROM = pd.Timestamp("2026-10-26", tz="UTC")          # demo rows start here (after the holdout)
 Verdict = Literal["PASS", "NULL", "HARMFUL", "ABSTAIN", "NOT_READY"]
 
 
 class KNotBooked(RuntimeError):
     """A fit asked for without a booked geo-v1 registry trial (§5: K is booked before any fit)."""
+
+
+class ConfirmSealed(sr_v4.LearnWindowBreach):
+    """A row in the confirm window 2018-01-01 up to the demo start (quant MED 4): never fitted."""
 
 
 class LeakSuiteFailed(RuntimeError):
@@ -112,6 +122,7 @@ class GeoSpec(FrozenRecord):
     days_min: int = Field(20, ge=20)
     coverage_min: float = Field(0.80, ge=0.80, le=1.0)
     keep_min: float = Field(0.10, ge=0.10, le=1.0)
+    n_year_min: int = Field(60, ge=60)                          # quant LOW 9: events per OOF year present
     seed: int = 20261211
     boot: int = Field(2_000, ge=100)
     mean_block_days: int = Field(5, ge=1)
@@ -126,18 +137,26 @@ def checked(spec: GeoSpec) -> GeoSpec:
 
 
 # ---------------------------------------------------------------------------------------------- K booked first
-def require_k_booked(refs: str | None, registry_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def spec_sha(spec: GeoSpec) -> str:
+    """sha256 of the (re-validated) spec: what a geo-v1 K row's config carries as `spec_sha`."""
+    return hashlib.sha256(checked(spec).model_dump_json().encode()).hexdigest()
+
+
+def require_k_booked(refs: str | None, registry_rows: Sequence[Mapping[str, Any]], spec: GeoSpec) -> dict[str, Any]:
     """The booked geo-v1 trial row among `refs` (comma-separated trial numbers, config hashes or timestamps): a trial
-    (not a pre-registration) whose config spec is geo-v1. None named: KNotBooked, before any row is read."""
+    (not a pre-registration) whose config is {"spec": "geo-v1", "spec_sha": spec_sha(spec)} (quant HIGH 3: a K row
+    books one spec, never any geo-v1 fit). None named: KNotBooked, before any row is read."""
     if refs is None or not refs.strip():
         raise KNotBooked("geo-v1: a fit needs --k-booked <registry row ref> (K is booked before any fit); none given")
     want = [r.strip() for r in refs.split(",") if r.strip()]
+    want_sha = spec_sha(spec)
     for row in registry_rows:
         cfg = row.get("config") or {}
         named = any(ref in (str(row.get("trial")), str(row.get("config_hash")), str(row.get("ts"))) for ref in want)
-        if named and is_trial(dict(row)) and cfg.get("spec") == SPEC_VERSION:
+        if named and is_trial(dict(row)) and cfg.get("spec") == SPEC_VERSION and cfg.get("spec_sha") == want_sha:
             return dict(row)
-    raise KNotBooked(f"geo-v1: no booked geo-v1 trial row among --k-booked {refs!r}: refused")
+    raise KNotBooked(f"geo-v1: no booked geo-v1 trial row for spec {want_sha[:12]} among --k-booked {refs!r}: "
+                     "refused")
 
 
 # ---------------------------------------------------------------------------------------------- columns and mask
@@ -238,14 +257,28 @@ def _params(spec: GeoSpec, objective: str, alpha: float | None, fine: bool) -> d
     return p
 
 
+def refuse_sealed(rows: pd.DataFrame) -> None:
+    """Quant MED 4: rows are learn 2010-17 (horizon before 2018) or demo from DEMO_FROM; the holdout is refused first,
+    then any row deciding in [2018-01-01, DEMO_FROM) or a learn row whose horizon reaches 2018 (ConfirmSealed)."""
+    holdout_guard.refuse(rows, what="geo-v1 rows", col="decision_utc")
+    if not len(rows):
+        return
+    dec = utc_index(rows["decision_utc"])
+    end = utc_index(rows["horizon_end_utc"]) if "horizon_end_utc" in rows.columns else dec
+    bad = np.asarray(((dec >= sr_v4.SEAL) & (dec < DEMO_FROM)) | ((dec < sr_v4.SEAL) & (end >= sr_v4.SEAL)))
+    if bad.any():
+        raise ConfirmSealed(f"geo-v1: {int(bad.sum())} row(s) in the sealed confirm window [{sr_v4.SEAL.date()}, "
+                            f"{DEMO_FROM.date()}) or reaching it: never fitted")
+
+
 def fit(rows: pd.DataFrame, spec: GeoSpec = SPEC, *, k_refs: str | None, registry_rows: Sequence[Mapping[str, Any]],
         init: GeoBoosters | None = None, market: Sequence[str] | None = None) -> GeoBoosters:
     """Fit every head on `rows` (one row per candidate, NET_COLS labelled), feasible actions only; with `init`, append
-    `ft_trees` trees to each of the parent's heads on the parent's design. Refused without K booked, or on the
-    holdout."""
-    require_k_booked(k_refs, registry_rows)
+    `ft_trees` trees to each of the parent's heads on the parent's design. Refused without K booked for this spec, on
+    the holdout, and on the confirm window up to the demo start (`refuse_sealed`)."""
+    require_k_booked(k_refs, registry_rows, spec)
     spec = checked(spec)
-    holdout_guard.refuse(rows, what="geo-v1 rows", col="decision_utc")
+    refuse_sealed(rows)
     if lgb is None:  # pragma: no cover
         raise RuntimeError("geo-v1 needs lightgbm")
     if init is not None:
@@ -322,10 +355,20 @@ def embargo_days(rows: pd.DataFrame) -> int:
 
 
 def _event_key(rows: pd.DataFrame) -> np.ndarray:
+    """`event_key` when the rows carry one, else decision time and side, with the instrument in front when the rows
+    span more than one (quant MED 6)."""
     if "event_key" in rows.columns:
         return rows["event_key"].astype(str).to_numpy()
     dec = utc_index(rows["decision_utc"])
-    return np.array([f"{t.isoformat()}:{int(s)}" for t, s in zip(dec, rows["side"], strict=True)])
+    key = [f"{t.isoformat()}:{int(s)}" for t, s in zip(dec, rows["side"], strict=True)]
+    if "instrument" in rows.columns and rows["instrument"].nunique() > 1:
+        key = [f"{i}:{k}" for i, k in zip(rows["instrument"].astype(str), key, strict=True)]
+    return np.array(key)
+
+
+def coverage_share(rows: pd.DataFrame, market: Sequence[str]) -> np.ndarray:
+    """Per candidate, the non-null share of the market columns (quant LOW 8)."""
+    return rows[list(market)].notna().mean(axis=1).to_numpy(dtype=float)
 
 
 def _day(rows: pd.DataFrame) -> np.ndarray:
@@ -334,7 +377,7 @@ def _day(rows: pd.DataFrame) -> np.ndarray:
     return np.asarray(session_date(utc_index(rows["decision_utc"])).strftime("%Y-%m-%d"))
 
 
-def fold(rows: pd.DataFrame, spec: GeoSpec, year: int, *, k_refs: str | None,
+def _fold(rows: pd.DataFrame, spec: GeoSpec, year: int, *, k_refs: str | None,
          registry_rows: Sequence[Mapping[str, Any]], embargo: int, extra: Sequence[str] = ()) -> pd.DataFrame:
     """One OOF year: fit on the purged earlier rows, decide on the year's labelled candidates. `extra` columns replace
     the last market columns (the planted-leak leg only)."""
@@ -354,22 +397,24 @@ def fold(rows: pd.DataFrame, spec: GeoSpec, year: int, *, k_refs: str | None,
     rnd = random_template(test, ok, spec.seed)
     out = pd.DataFrame({"candidate_id": test["candidate_id"].astype(str) if "candidate_id" in test.columns else i,
                         "event_key": _event_key(test), "day": _day(test), "year": year,
-                        "covered": test[list(m.market)].notna().any(axis=1).to_numpy(), "kept": ~skip,
-                        "tpl": tpl, "f": f, "v_model": np.where(skip, 0.0, f * net[i, tpl]), "v_g0": net[:, 0],
+                        "covered": coverage_share(test, m.market), "kept": ~skip, "tpl": tpl, "f": f,
+                        "v_model": np.where(skip, 0.0, net[i, tpl]),
+                        "v_model_sized": np.where(skip, 0.0, f * net[i, tpl]), "v_g0": net[:, 0],
                         "v_random": net[i, rnd], "feasible_key": feasibility_key(ok), "model_sha": m.sha256})
     out[GL.NET_COLS] = net
     return out
 
 
-def walk_forward(rows: pd.DataFrame, spec: GeoSpec = SPEC, *, k_refs: str | None,
-                 registry_rows: Sequence[Mapping[str, Any]], extra: Sequence[str] = ()) -> pd.DataFrame:
-    """The OOF frame over `spec.oof_years`, expanding yearly folds purged and embargoed by the longest hold. Refused
-    without K booked and on any row outside learn 2010-17."""
-    require_k_booked(k_refs, registry_rows)
+def _walk_forward(rows: pd.DataFrame, spec: GeoSpec = SPEC, *, k_refs: str | None,
+                  registry_rows: Sequence[Mapping[str, Any]], extra: Sequence[str] = ()) -> pd.DataFrame:
+    """The OOF frame over `spec.oof_years`, expanding yearly folds purged and embargoed by the longest hold. Private:
+    reached only through `history_read` and `leak_suite` (quant HIGH 3). Refused without K booked for this spec and on
+    any row outside learn 2010-17. v_model is at f = 1 (the gate's value); v_model_sized carries f."""
+    require_k_booked(k_refs, registry_rows, spec)
     spec = checked(spec)
     sr_v4.assert_learn(rows)
     emb = embargo_days(rows)
-    parts = [fold(rows, spec, y, k_refs=k_refs, registry_rows=registry_rows, embargo=emb, extra=extra)
+    parts = [_fold(rows, spec, y, k_refs=k_refs, registry_rows=registry_rows, embargo=emb, extra=extra)
              for y in spec.oof_years]
     parts = [p for p in parts if len(p)]
     return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
@@ -378,15 +423,19 @@ def walk_forward(rows: pd.DataFrame, spec: GeoSpec = SPEC, *, k_refs: str | None
 # ---------------------------------------------------------------------------------------------- the gate
 class GateRead(FrozenRecord):
     verdict: Verdict
-    n: int
+    n: int                          # events (the rows of one event averaged)
     days: int
     coverage: float
     keep_share: float
-    delta_vs_g0: float              # per candidate, net R
+    rows_per_year: dict[str, int]
+    delta_vs_g0: float              # per event, net R at f = 1
     delta_vs_random: float
+    delta_vs_perm: float            # Δ3: against the same decisions permuted within the feasibility class
     lo95_vs_g0: float | None        # day-block one-sided 95 % bounds of the mean day sum
     ub95_vs_g0: float | None
     lo95_vs_random: float | None
+    lo95_vs_perm: float | None
+    delta_vs_g0_sized: float        # reported only: the f-scaled value against G0 (never decides the verdict)
     not_ready: tuple[str, ...]
     live: Literal[False] = False
 
@@ -397,21 +446,63 @@ def _bounds(daily: np.ndarray, spec: GeoSpec) -> tuple[float | None, float | Non
     return lo, None if neg is None else -neg
 
 
+def perm_expectation(oof: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """Per row, the exact expected value over a uniform permutation of the decisions within its feasibility class:
+    (decisions with skip at f = 1, the template choice alone never skipping); E_i = (1/|C|) sum_j kept_j net[i, tpl_j]."""
+    net = oof[GL.NET_COLS].to_numpy(dtype=float)
+    tpl, kept = oof["tpl"].to_numpy(dtype=int), oof["kept"].to_numpy(dtype=bool)
+    key = oof["feasible_key"].astype(str).to_numpy()
+    dec, cho = np.zeros(len(oof)), np.zeros(len(oof))
+    for k in np.unique(key):
+        idx = np.flatnonzero(key == k)
+        c_all = np.bincount(tpl[idx], minlength=N_TPL).astype(float)
+        c_kept = np.bincount(tpl[idx][kept[idx]], minlength=N_TPL).astype(float)
+        sub = net[idx]
+        cho[idx] = np.where(c_all > 0, sub, 0.0) @ c_all / len(idx)
+        dec[idx] = np.where(c_kept > 0, sub, 0.0) @ c_kept / len(idx)
+    return dec, cho
+
+
+def per_event(oof: pd.DataFrame) -> pd.DataFrame:
+    """One row per event key (quant MED 6: the rows of one event averaged, never the first kept): d1 = V_model - V_G0,
+    d2 = V_model - V_random, d3 = V_model - E_perm (all at f = 1), dc = the template choice against its permutation
+    expectation, d1_sized, the kept and covered shares, day and year."""
+    i = np.arange(len(oof))
+    e_dec, e_cho = perm_expectation(oof)
+    net = oof[GL.NET_COLS].to_numpy(dtype=float)
+    v = oof["v_model"].to_numpy(dtype=float)
+    sized = oof["v_model_sized"].to_numpy(dtype=float) if "v_model_sized" in oof.columns else v
+    g0 = oof["v_g0"].to_numpy(dtype=float)
+    frame = pd.DataFrame({"event_key": oof["event_key"].astype(str).to_numpy(),
+                          "day": oof["day"].astype(str).to_numpy(),
+                          "year": oof["year"].astype(str).to_numpy() if "year" in oof.columns else "",
+                          "d1": v - g0, "d2": v - oof["v_random"].to_numpy(dtype=float), "d3": v - e_dec,
+                          "dc": net[i, oof["tpl"].to_numpy(dtype=int)] - e_cho, "d1_sized": sized - g0,
+                          "kept": oof["kept"].astype(float).to_numpy(),
+                          "covered": oof["covered"].astype(float).to_numpy()})
+    num = ["d1", "d2", "d3", "dc", "d1_sized", "kept", "covered"]
+    agg: dict[str, str] = {**dict.fromkeys(num, "mean"), "day": "first", "year": "first"}
+    return frame.groupby("event_key", sort=True).agg(agg).reset_index()
+
+
 def gate(oof: pd.DataFrame, spec: GeoSpec = SPEC) -> GateRead:
-    """The §5 verdict on an OOF frame (event_key, day, covered, kept, v_model, v_g0, v_random), one row per event."""
+    """The §5 verdict on an OOF frame, one value per event, decided at f = 1. PASS needs lo95 > 0 against G0, the
+    random twin AND the decisions' own permutation within the feasibility class (quant HIGH 1: skipping a losing
+    book at random beats the first two and not the third)."""
     spec = checked(spec)
-    d = oof.drop_duplicates("event_key", keep="first")
-    n, days = len(d), int(d["day"].nunique())
-    cov = float(d["covered"].astype(bool).mean()) if n else 0.0
-    keep = float(d["kept"].astype(bool).mean()) if n else 0.0
-    d1 = (d["v_model"] - d["v_g0"]).to_numpy(dtype=float)
-    d2 = (d["v_model"] - d["v_random"]).to_numpy(dtype=float)
-    day = d["day"].to_numpy()
-    lo1, ub1 = _bounds(pd.Series(d1).groupby(day).sum().to_numpy(), spec)
-    lo2, _ = _bounds(pd.Series(d2).groupby(day).sum().to_numpy(), spec)
-    why = tuple(w for w, bad in ((f"n {n} < {spec.n_min}", n < spec.n_min),
-                                 (f"days {days} < {spec.days_min}", days < spec.days_min),
-                                 (f"coverage {cov:.3f} < {spec.coverage_min}", cov < spec.coverage_min)) if bad)
+    ev = per_event(oof)
+    n, days = len(ev), int(ev["day"].nunique())
+    cov = float(ev["covered"].mean()) if n else 0.0
+    keep = float(ev["kept"].mean()) if n else 0.0
+    per_year = {str(y): int(c) for y, c in ev.groupby("year").size().items()}
+    daily = ev.groupby("day")[["d1", "d2", "d3"]].sum()
+    lo1, ub1 = _bounds(daily["d1"].to_numpy(), spec)
+    lo2, _ = _bounds(daily["d2"].to_numpy(), spec)
+    lo3, _ = _bounds(daily["d3"].to_numpy(), spec)
+    checks = [(f"n {n} < {spec.n_min}", n < spec.n_min), (f"days {days} < {spec.days_min}", days < spec.days_min),
+              (f"coverage {cov:.3f} < {spec.coverage_min}", cov < spec.coverage_min),
+              *((f"year {y}: {c} events < {spec.n_year_min}", c < spec.n_year_min) for y, c in per_year.items())]
+    why = tuple(w for w, bad in checks if bad)
     verdict: Verdict
     if why:
         verdict = "NOT_READY"
@@ -419,13 +510,17 @@ def gate(oof: pd.DataFrame, spec: GeoSpec = SPEC) -> GateRead:
         verdict = "HARMFUL"
     elif keep < spec.keep_min:
         verdict = "ABSTAIN"
-    elif lo1 is not None and lo2 is not None and lo1 > 0 and lo2 > 0:
+    elif all(b is not None and b > 0 for b in (lo1, lo2, lo3)):
         verdict = "PASS"
     else:
         verdict = "NULL"
-    return GateRead(verdict=verdict, n=n, days=days, coverage=cov, keep_share=keep,
-                    delta_vs_g0=float(d1.mean()) if n else 0.0, delta_vs_random=float(d2.mean()) if n else 0.0,
-                    lo95_vs_g0=lo1, ub95_vs_g0=ub1, lo95_vs_random=lo2, not_ready=why)
+
+    def mean(c: str) -> float:
+        return float(ev[c].mean()) if n else 0.0
+    return GateRead(verdict=verdict, n=n, days=days, coverage=cov, keep_share=keep, rows_per_year=per_year,
+                    delta_vs_g0=mean("d1"), delta_vs_random=mean("d2"), delta_vs_perm=mean("d3"), lo95_vs_g0=lo1,
+                    ub95_vs_g0=ub1, lo95_vs_random=lo2, lo95_vs_perm=lo3, delta_vs_g0_sized=mean("d1_sized"),
+                    not_ready=why)
 
 
 # ---------------------------------------------------------------------------------------------- leak suite
@@ -445,30 +540,21 @@ def shuffled_labels(rows: pd.DataFrame, seed: int) -> pd.DataFrame:
     return out
 
 
-def _mean_se(d: np.ndarray) -> tuple[float, float]:
-    return float(d.mean()), float(d.std(ddof=1) / math.sqrt(len(d))) if len(d) > 1 else 0.0
-
-
-def info_delta(oof: pd.DataFrame, seed: int) -> dict[str, float]:
-    """The information in the per-candidate assignment, net of any unconditional template or skip effect: V_model
-    minus the value of the same (template, size, skip) decisions permuted among candidates of the same feasibility
-    (`mean`, `se`), and the same for the template choice alone at f = 1 and never skipping (`choice_mean`,
-    `choice_se`), which a model that skips everything cannot hide."""
+def info_delta(oof: pd.DataFrame) -> dict[str, float]:
+    """The information in the per-event assignment, net of any unconditional template or skip effect: d3 (decisions
+    against their permutation expectation within the feasibility class) as `mean` / `se`, and dc (the template choice
+    alone, f = 1, never skipping) as `choice_mean` / `choice_se`, which a model that skips everything cannot hide.
+    Means per event; SEs clustered by day from the day sums (quant MED 5): sqrt(days) x sd(day sums) / events."""
     if not len(oof):
-        return {"mean": 0.0, "se": 0.0, "choice_mean": 0.0, "choice_se": 0.0, "n": 0.0}
-    rng = np.random.default_rng(seed)
-    net = oof[GL.NET_COLS].to_numpy(dtype=float)
-    tpl, f, kept = oof["tpl"].to_numpy(), oof["f"].to_numpy(dtype=float), oof["kept"].to_numpy(dtype=bool)
-    perm = np.arange(len(oof))
-    key = oof["feasible_key"].to_numpy()
-    for k in np.unique(key):
-        idx = np.flatnonzero(key == k)
-        perm[idx] = rng.permutation(idx)
-    i = np.arange(len(oof))
-    v_perm = np.where(kept[perm], f[perm] * net[i, tpl[perm]], 0.0)
-    m, se = _mean_se(oof["v_model"].to_numpy(dtype=float) - v_perm)
-    cm, cse = _mean_se(net[i, tpl] - net[i, tpl[perm]])
-    return {"mean": m, "se": se, "choice_mean": cm, "choice_se": cse, "n": float(len(oof))}
+        return {"mean": 0.0, "se": 0.0, "choice_mean": 0.0, "choice_se": 0.0, "n": 0.0, "days": 0.0}
+    ev = per_event(oof)
+    daily = ev.groupby("day")[["d3", "dc"]].sum()
+    n, days = len(ev), len(daily)
+
+    def se(c: str) -> float:
+        return float(math.sqrt(days) * daily[c].std(ddof=1) / n) if days > 1 else 0.0
+    return {"mean": float(ev["d3"].mean()), "se": se("d3"), "choice_mean": float(ev["dc"].mean()),
+            "choice_se": se("dc"), "n": float(n), "days": float(days)}
 
 
 class LeakRead(FrozenRecord):
@@ -478,8 +564,9 @@ class LeakRead(FrozenRecord):
     shuffle_choice_se: float
     shuffle_ok: bool
     truncation_ok: bool
-    planted_delta: float
+    planted_delta: float            # the template-choice info Δ with the planted column (quant HIGH 2)
     planted_se: float
+    planted_keep_share: float
     planted_caught: bool
     live: Literal[False] = False
 
@@ -495,29 +582,31 @@ def shuffle_ok(d: Mapping[str, float]) -> bool:
 
 def leak_suite(rows: pd.DataFrame, spec: GeoSpec = SPEC, *, k_refs: str | None,
                registry_rows: Sequence[Mapping[str, Any]]) -> LeakRead:
-    """The three legs: shuffled labels give both info Δ inside ±4 SE (`shuffle_ok`); each fold's decisions are bit-identical when every
-    row after its year is cut (truncation); a planted column carrying G1 - G0 plus noise of its own size is caught
-    (info Δ lower bound > 0)."""
+    """The three legs: shuffled labels give both info Δ inside ±4 SE (`shuffle_ok`); each fold's decisions are
+    bit-identical when every row after its year is cut (truncation); a planted column carrying G1 - G0 plus noise of its own size is caught
+    (the template-choice info Δ - 1.645 SE > 0: it holds when the model keeps nothing, quant HIGH 2)."""
     spec = checked(spec)
-    shuf = info_delta(walk_forward(shuffled_labels(rows, spec.seed), spec, k_refs=k_refs,
-                                   registry_rows=registry_rows), spec.seed)
+    shuf = info_delta(_walk_forward(shuffled_labels(rows, spec.seed), spec, k_refs=k_refs,
+                                    registry_rows=registry_rows))
     emb = embargo_days(rows)
     dec = utc_index(rows["decision_utc"])
     same = True
     for y in spec.oof_years:
-        full = fold(rows, spec, y, k_refs=k_refs, registry_rows=registry_rows, embargo=emb)
-        cut = fold(rows[np.asarray(dec < sr_v4.year_start(y + 1))], spec, y, k_refs=k_refs,
+        full = _fold(rows, spec, y, k_refs=k_refs, registry_rows=registry_rows, embargo=emb)
+        cut = _fold(rows[np.asarray(dec < sr_v4.year_start(y + 1))], spec, y, k_refs=k_refs,
                    registry_rows=registry_rows, embargo=emb)
         cols = ["tpl", "f", "kept", "v_model"]
         same &= len(full) == len(cut) and (not len(full) or full[cols].equals(cut[cols]))
     diff = (rows[GL.NET_COLS[1]] - rows[GL.NET_COLS[0]]).to_numpy(dtype=float)
     noise = np.random.default_rng(spec.seed).normal(0.0, float(np.nanstd(diff)) or 1.0, len(rows))
-    planted = info_delta(walk_forward(rows.assign(**{PLANTED_COL: diff + noise}), spec, k_refs=k_refs,
-                                      registry_rows=registry_rows, extra=(PLANTED_COL,)), spec.seed)
+    p_oof = _walk_forward(rows.assign(**{PLANTED_COL: diff + noise}), spec, k_refs=k_refs,
+                          registry_rows=registry_rows, extra=(PLANTED_COL,))
+    planted = info_delta(p_oof)
     return LeakRead(shuffle_delta=shuf["mean"], shuffle_se=shuf["se"], shuffle_choice_delta=shuf["choice_mean"],
                     shuffle_choice_se=shuf["choice_se"], shuffle_ok=shuffle_ok(shuf),
-                    truncation_ok=bool(same), planted_delta=planted["mean"], planted_se=planted["se"],
-                    planted_caught=planted["mean"] - PLANTED_Z * planted["se"] > 0)
+                    truncation_ok=bool(same), planted_delta=planted["choice_mean"], planted_se=planted["choice_se"],
+                    planted_keep_share=float(p_oof["kept"].mean()) if len(p_oof) else 0.0,
+                    planted_caught=planted["choice_mean"] - PLANTED_Z * planted["choice_se"] > 0)
 
 
 # ---------------------------------------------------------------------------------------------- the read
@@ -532,7 +621,7 @@ def history_read(rows: pd.DataFrame, spec: GeoSpec = SPEC, *, k_refs: str | None
                  booked_read: str) -> tuple[GateRead, LeakRead]:
     """The history OOF read 2014-17, once: K booked, learn only, the read id equal to `read_key` and booked in the
     ledger under FAMILY, then the leak suite (binding), then the walk-forward and the gate."""
-    require_k_booked(k_refs, registry_rows)
+    require_k_booked(k_refs, registry_rows, spec)
     spec = checked(spec)
     sr_v4.assert_learn(rows)
     key = read_key(spec, rows)
@@ -542,4 +631,4 @@ def history_read(rows: pd.DataFrame, spec: GeoSpec = SPEC, *, k_refs: str | None
     leak = leak_suite(rows, spec, k_refs=k_refs, registry_rows=registry_rows)
     if not leak.passed:
         raise LeakSuiteFailed(f"geo-v1 leak suite failed: {leak.model_dump()}")
-    return gate(walk_forward(rows, spec, k_refs=k_refs, registry_rows=registry_rows), spec), leak
+    return gate(_walk_forward(rows, spec, k_refs=k_refs, registry_rows=registry_rows), spec), leak

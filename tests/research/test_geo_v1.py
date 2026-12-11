@@ -18,13 +18,13 @@ from goldbot.research import windows as WN
 from goldbot.research.registry import PREREGISTERED
 
 ROOT = Path(__file__).resolve().parents[2]
-BOOKED = [{"trial": 901, "ts": "2026-12-11T00:00:00Z", "config_hash": "abc", "status": "booked",
-           "config": {"spec": "geo-v1"}}]
 FAST = G.SPEC.model_copy(update={"n_trees": 40, "boot": 400})
+BOOKED = [{"trial": 901, "ts": "2026-12-11T00:00:00Z", "config_hash": "abc", "status": "booked",
+           "config": {"spec": "geo-v1", "spec_sha": G.spec_sha(FAST)}}]
 
 
 def _rows(per_year: int = 220, *, seed: int = 0, signal: float = 0.6, years: range = range(2010, 2018),
-          atr_d0: float = 0.5) -> pd.DataFrame:
+          atr_d0: float = 0.5, noise: float = 0.05) -> pd.DataFrame:
     """Candidates whose best template depends on one market column (`adx14`): G0 loses a little, the 1.0-ATR targets
     win when adx14 > 0 and the 1.5-ATR ones when adx14 < 0. Low noise, so the q20 head keeps strong signals."""
     rng = np.random.default_rng(seed)
@@ -46,7 +46,7 @@ def _rows(per_year: int = 220, *, seed: int = 0, signal: float = 0.6, years: ran
         f["stop_dist"] = 2.0
         f["target_dist"] = 4.0
         f["atr14_pct"] = atr_d0 * 2.0 / 1500.0
-        eps = rng.normal(0, 0.05, (n, 8))
+        eps = rng.normal(0, noise, (n, 8))
         net = np.empty((n, 8))
         net[:, 0] = -0.04
         for j in range(1, 8):
@@ -56,15 +56,24 @@ def _rows(per_year: int = 220, *, seed: int = 0, signal: float = 0.6, years: ran
     return pd.concat(frames, ignore_index=True)
 
 
-def _oof(n: int, days: int, *, d1: float, d2: float, keep: float = 0.5, covered: float = 1.0,
-         seed: int = 1) -> pd.DataFrame:
+def _oof(n: int, days: int, *, d1: float, d2: float, keep: float = 0.5, covered: float = 1.0, info: float = 0.1,
+         seed: int = 1, year: int = 2015) -> pd.DataFrame:
+    """An OOF frame: every template feasible, candidate i's template g_i is `info` better than its others (the model
+    chose g_i), V_G0 and V_random sit d1 and d2 below V_model (f = 1)."""
     rng = np.random.default_rng(seed)
-    day = np.array([f"2015-01-{1 + i % days:02d}" for i in range(n)])
-    v_model = rng.normal(0.0, 0.05, n)
+    a = rng.normal(0.0, 0.05, n)
+    g = rng.integers(1, 8, n)
+    net = np.repeat(a[:, None], 8, axis=1)
+    net[np.arange(n), g] += info
     kept = np.arange(n) < round(keep * n)
-    return pd.DataFrame({"event_key": [f"e{i}" for i in range(n)], "day": day, "kept": kept,
-                         "covered": np.arange(n) < round(covered * n), "v_model": v_model,
-                         "v_g0": v_model - d1 + rng.normal(0, 0.01, n), "v_random": v_model - d2 + rng.normal(0, 0.01, n)})
+    v_model = np.where(kept, net[np.arange(n), g], 0.0)
+    out = pd.DataFrame({"event_key": [f"e{i}" for i in range(n)], "day": [f"{year}-01-{1 + i % days:02d}"
+                                                                          for i in range(n)],
+                        "year": year, "kept": kept, "covered": (np.arange(n) < round(covered * n)).astype(float),
+                        "tpl": g, "f": 1.0, "feasible_key": "1" * 8, "v_model": v_model, "v_model_sized": v_model,
+                        "v_g0": v_model - d1 + rng.normal(0, 0.01, n), "v_random": v_model - d2 + rng.normal(0, 0.01, n)})
+    out[GL.NET_COLS] = net
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ design and mask
@@ -136,6 +145,51 @@ def test_the_gate_counts_one_event_once():
     assert G.gate(oof.assign(event_key="same"), FAST).verdict == "NOT_READY"
 
 
+def test_rows_of_one_event_are_averaged_not_first_kept():
+    oof = _oof(4, 2, d1=0.0, d2=0.0).assign(event_key=["a", "a", "b", "b"], day=["d1", "d1", "d2", "d2"],
+                                            v_g0=[0.0, 0.0, 0.0, 0.0], v_model=[0.1, 0.3, 0.0, 0.2])
+    ev = G.per_event(oof)
+    assert list(ev["event_key"]) == ["a", "b"]
+    np.testing.assert_allclose(ev["d1"], [0.2, 0.1])
+
+
+def test_skip_90pct_random_on_losing_book_is_not_pass():
+    """Quant HIGH 1: an information-free model that skips 90 % at random on a losing book beats G0 and the random
+    twin by skipping alone; Δ3 against its own decisions permuted within the feasibility class stays at 0."""
+    rng = np.random.default_rng(5)
+    n = 1000
+    net = -0.05 + rng.normal(0, 0.1, (n, 8))
+    tpl = rng.integers(0, 8, n)
+    kept = rng.permutation(n) < 100
+    v_model = np.where(kept, net[np.arange(n), tpl], 0.0)
+    oof = pd.DataFrame({"event_key": [f"e{i}" for i in range(n)], "day": [f"2015-02-{1 + i % 25:02d}"
+                                                                          for i in range(n)],
+                        "year": 2015, "kept": kept, "covered": 1.0, "tpl": tpl, "f": 1.0, "feasible_key": "1" * 8,
+                        "v_model": v_model, "v_model_sized": v_model, "v_g0": net[:, 0],
+                        "v_random": net[np.arange(n), rng.integers(0, 8, n)]})
+    oof[GL.NET_COLS] = net
+    r = G.gate(oof, FAST)
+    assert (r.lo95_vs_g0 or 0) > 0 and (r.lo95_vs_random or 0) > 0 and r.keep_share >= 0.10   # the old PASS
+    assert not (r.lo95_vs_perm or 0) > 0 and r.verdict == "NULL"
+
+
+def test_pass_is_decided_at_f_1_and_the_sized_value_is_reported_apart():
+    oof = _oof(400, 25, d1=0.05, d2=0.05)
+    sized = oof.assign(v_model_sized=oof["v_model"] * 0.25 - 1.0, f=0.25)
+    a, b = G.gate(oof, FAST), G.gate(sized, FAST)
+    assert a.verdict == b.verdict == "PASS" and a.lo95_vs_g0 == b.lo95_vs_g0
+    assert b.delta_vs_g0_sized < a.delta_vs_g0_sized
+
+
+def test_a_year_with_fewer_than_60_events_is_not_ready():
+    good = _oof(300, 25, d1=0.05, d2=0.05)
+    thin = _oof(59, 20, d1=0.05, d2=0.05, seed=2, year=2014).assign(event_key=lambda d: "t" + d["event_key"])
+    r = G.gate(pd.concat([good, thin], ignore_index=True), FAST)
+    assert r.verdict == "NOT_READY" and r.rows_per_year == {"2014": 59, "2015": 300}
+    ok = _oof(60, 20, d1=0.05, d2=0.05, seed=2, year=2014).assign(event_key=lambda d: "t" + d["event_key"])
+    assert G.gate(pd.concat([good, ok], ignore_index=True), FAST).verdict == "PASS"
+
+
 # ------------------------------------------------------------------------------------------------ K, fit, leaks
 def test_fit_refused_without_k_booked():
     rows = _rows(60, years=range(2014, 2015))
@@ -145,7 +199,46 @@ def test_fit_refused_without_k_booked():
         with pytest.raises(G.KNotBooked):
             G.fit(rows, FAST, k_refs=refs, registry_rows=reg)
     with pytest.raises(G.KNotBooked):
-        G.walk_forward(rows, FAST, k_refs=None, registry_rows=BOOKED)
+        G._walk_forward(rows, FAST, k_refs=None, registry_rows=BOOKED)
+
+
+def test_another_specs_k_row_is_refused():
+    """Quant HIGH 3: a geo-v1 K row books one spec (its sha); a fit or read under another spec is refused."""
+    rows = _rows(60, years=range(2014, 2015))
+    other = FAST.model_copy(update={"n_trees": 41})
+    for reg in (BOOKED, [{**BOOKED[0], "config": {"spec": "geo-v1"}}]):
+        with pytest.raises(G.KNotBooked):
+            G.fit(rows, other, k_refs="901", registry_rows=reg)
+        with pytest.raises(G.KNotBooked):
+            G._walk_forward(rows, other, k_refs="901", registry_rows=reg)
+
+
+def test_the_walk_forward_and_fold_are_not_public():
+    assert not hasattr(G, "walk_forward") and not hasattr(G, "fold")
+
+
+def test_fit_refuses_the_confirm_window_until_demo_start():
+    """Quant MED 4: 2018-01-01 up to the demo start 2026-10-26 is never fitted (confirm and holdout)."""
+    learn = _rows(60, years=range(2014, 2015))
+    for y in ("2019-03-04", "2026-10-23"):
+        late = learn.iloc[:5].assign(decision_utc=pd.Timestamp(y + " 10:00", tz="UTC"),
+                                     horizon_end_utc=pd.Timestamp(y + " 11:01", tz="UTC"))
+        with pytest.raises(Exception, match="confirm|holdout"):
+            G.fit(pd.concat([learn, late], ignore_index=True), FAST, k_refs="901", registry_rows=BOOKED)
+    straddle = learn.iloc[:5].assign(decision_utc=pd.Timestamp("2017-12-31 23:30", tz="UTC"),
+                                     horizon_end_utc=pd.Timestamp("2018-01-01 00:31", tz="UTC"))
+    with pytest.raises(Exception, match="confirm"):
+        G.fit(pd.concat([learn, straddle], ignore_index=True), FAST, k_refs="901", registry_rows=BOOKED)
+    demo = learn.assign(decision_utc=pd.Timestamp("2026-10-27 10:00", tz="UTC"),
+                        horizon_end_utc=pd.Timestamp("2026-10-27 11:01", tz="UTC"))
+    G.fit(pd.concat([learn, demo], ignore_index=True), FAST, k_refs="901", registry_rows=BOOKED)
+
+
+def test_coverage_is_the_mean_non_null_share_of_the_market_columns():
+    rows = _rows(4, years=range(2014, 2015))
+    market = G.market_columns(rows)
+    rows.loc[0, list(market[:18])] = np.nan
+    np.testing.assert_allclose(G.coverage_share(rows, market), [0.5, 1.0, 1.0, 1.0])
 
 
 def test_a_fit_is_rebuilt_bit_identical_from_rows_spec_and_seed():
@@ -180,9 +273,9 @@ def test_shuffled_labels_give_delta_near_zero():
     more than the same decisions dealt at random among candidates of the same feasibility (info Δ ≈ 0), while the
     planted signal gives a clearly positive info Δ."""
     rows = _rows(220)
-    real = G.walk_forward(rows, FAST, k_refs="901", registry_rows=BOOKED)
-    shuf = G.walk_forward(G.shuffled_labels(rows, seed=7), FAST, k_refs="901", registry_rows=BOOKED)
-    r, s = G.info_delta(real, seed=3), G.info_delta(shuf, seed=3)
+    real = G._walk_forward(rows, FAST, k_refs="901", registry_rows=BOOKED)
+    shuf = G._walk_forward(G.shuffled_labels(rows, seed=7), FAST, k_refs="901", registry_rows=BOOKED)
+    r, s = G.info_delta(real), G.info_delta(shuf)
     assert r["mean"] - 4 * r["se"] > 0 and r["choice_mean"] - 4 * r["choice_se"] > 0
     assert not G.shuffle_ok(r)
     assert s["choice_se"] > 0                                       # the choice leg is never vacuous
@@ -191,15 +284,15 @@ def test_shuffled_labels_give_delta_near_zero():
 
 def test_a_synthetic_oof_with_signal_passes_the_gate_and_its_shuffle_does_not():
     rows = _rows(220)
-    real = G.gate(G.walk_forward(rows, FAST, k_refs="901", registry_rows=BOOKED), FAST)
+    real = G.gate(G._walk_forward(rows, FAST, k_refs="901", registry_rows=BOOKED), FAST)
     assert real.verdict == "PASS" and real.n >= 200 and real.coverage == 1.0
-    shuf = G.gate(G.walk_forward(G.shuffled_labels(rows, seed=7), FAST, k_refs="901", registry_rows=BOOKED), FAST)
+    shuf = G.gate(G._walk_forward(G.shuffled_labels(rows, seed=7), FAST, k_refs="901", registry_rows=BOOKED), FAST)
     assert shuf.verdict != "PASS"
 
 
 def test_oof_folds_are_2014_to_2017_and_purged():
     rows = _rows(60)
-    oof = G.walk_forward(rows, FAST, k_refs="901", registry_rows=BOOKED)
+    oof = G._walk_forward(rows, FAST, k_refs="901", registry_rows=BOOKED)
     assert sorted(oof["year"].unique()) == [2014, 2015, 2016, 2017]
     assert len(oof) == int((pd.DatetimeIndex(rows["decision_utc"]).year >= 2014).sum())
 
@@ -207,7 +300,7 @@ def test_oof_folds_are_2014_to_2017_and_purged():
 def test_rows_outside_learn_are_refused_before_any_fit():
     late = _rows(30, years=range(2018, 2019))
     with pytest.raises(Exception, match="learn|holdout|2018"):
-        G.walk_forward(pd.concat([_rows(30, years=range(2014, 2015)), late]), FAST, k_refs="901",
+        G._walk_forward(pd.concat([_rows(30, years=range(2014, 2015)), late]), FAST, k_refs="901",
                        registry_rows=BOOKED)
 
 
@@ -228,6 +321,21 @@ def test_the_leak_suite_passes_clean_rows_and_catches_a_planted_leak():
     read = G.leak_suite(_rows(120), FAST, k_refs="901", registry_rows=BOOKED)
     assert read.shuffle_ok and read.truncation_ok and read.planted_caught and read.passed
     assert read.planted_delta > 0
+
+
+def test_the_planted_leak_is_caught_when_the_model_keeps_nothing():
+    """Quant HIGH 2: with realistic noise q20 < 0 almost everywhere (keep ≈ 0); the planted leg reads the template
+    choice, so the leak is still caught and the suite does not fail after the read is booked."""
+    rows = _rows(120, noise=1.0, signal=0.0)
+    oof = G._walk_forward(rows, FAST, k_refs="901", registry_rows=BOOKED)
+    assert oof["kept"].mean() < 0.02
+    read = G.leak_suite(rows, FAST, k_refs="901", registry_rows=BOOKED)
+    assert read.planted_caught and read.planted_keep_share < 0.02 and read.passed
+
+
+def test_geo_v1_has_a_read_once_learn_registration():
+    assert WN.READ_ONCE_FAMILIES["geo-v1"] == frozenset({WN.Window.LEARN})
+    assert G.FAMILY == "geo-v1"
 
 
 def test_a_loosened_spec_is_refused():
