@@ -37,6 +37,7 @@ repository (ADR 0048): `--out` inside it is refused. Nothing here books K or a r
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -117,8 +118,8 @@ def check_out(out: Path) -> None:
 # ---------------------------------------------------------------------------------------------- rows
 def load(inp: Inputs) -> pd.DataFrame:
     """The pinned sr-v4 rows of the eight card arms, parity-masked, vol-match accepted, tier-dropped, sealed, in the
-    geo-v1 shape (`arm`, `usable`), sorted by decision and candidate id. attrs: masked columns per tf, the vol-match
-    refusals and the tier counts."""
+    geo-v1 shape (`arm`, `usable`), sorted by decision and candidate id. attrs: masked columns per tf and their union,
+    the vol-match refusals and the tier counts (in total and per year)."""
     meta = json.loads((inp.rows_dir / "rows_native.json").read_text())
     report = json.loads(inp.parity.read_text())
     V4.check_rows_provenance(meta, HR._sha256(inp.rows_dir / "rows_native.parquet"), report,
@@ -126,12 +127,32 @@ def load(inp: Inputs) -> pd.DataFrame:
     rows = HR.load_history_rows(inp.rows_dir, broker=HR.PARITY_BROKERS[0], parity=inp.parity,
                                 expected_sha={"rows_native": inp.expected_sha}, volmatch=inp.volmatch)
     attrs = {"masked": rows.attrs.get("masked", {}), "volmatch_refused": rows.attrs.get("volmatch_refused", [])}
+    # quant ruling R2 (2026-12-11): "a column failing at any tf is NaN on every history row and so is never chosen"
+    # (the loader masks per tf; the masks of every card timeframe in the rows are unioned here)
+    union = sorted({c for cols in attrs["masked"].values() for c in cols})
+    rows.loc[:, union] = np.nan
     guard(rows)
+    before = _per_year(rows)
     rows, tier_counts = V4.drop_tiered(rows, inp.tiers)
+    after = _per_year(rows)
+    per_year = {y: {"rows": n, "kept": after.get(y, 0), "dropped": n - after.get(y, 0)} for y, n in before.items()}
     rows = (rows.rename(columns={"arm_id": "arm"}).drop(columns=[c for c in LOADER_COLS if c in rows.columns])
             .assign(usable=True).sort_values(["decision_utc", "candidate_id"], kind="stable").reset_index(drop=True))
-    rows.attrs = {"masked": attrs["masked"], "volmatch_refused": attrs["volmatch_refused"], "tiers": tier_counts}
+    rows.attrs = {"masked": attrs["masked"], "masked_union": union, "volmatch_refused": attrs["volmatch_refused"],
+                  "tiers": tier_counts, "tiers_per_year": per_year}
     return rows
+
+
+def _per_year(rows: pd.DataFrame) -> dict[str, int]:
+    years, n = np.unique(np.asarray(pd.DatetimeIndex(utc_index(rows["decision_utc"])).year), return_counts=True)
+    return {str(y): int(k) for y, k in zip(years, n, strict=True)}
+
+
+def market_tuple(rows: pd.DataFrame) -> tuple[tuple[str, ...], str]:
+    """The market columns geo_v1 chooses on these rows (`geo_v1.market_columns`, label-blind) and the sha256 of their
+    JSON list: what the K row config and the read's booking carry."""
+    market = G.market_columns(rows)
+    return market, hashlib.sha256(json.dumps(list(market)).encode()).hexdigest()
 
 
 def w2_entry(rows: pd.DataFrame, bars: pd.DataFrame) -> np.ndarray:
@@ -275,7 +296,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         doc: dict[str, Any] = {"rows_dir": str(rows_dir), "rows_sha256": inp.expected_sha, "tiers_sha256": tiers_sha,
                                "spec_sha": G.spec_sha(G.SPEC), "masked": rows.attrs["masked"],
                                "volmatch_refused": rows.attrs["volmatch_refused"], "tier_drop": rows.attrs["tiers"],
-                               "candidates": len(rows), "rows_per_year_arm": counts(rows), "floors": floors(rows)}
+                               "candidates": len(rows), "rows_per_year_arm": counts(rows), "floors": floors(rows),
+                               "masked_union": rows.attrs["masked_union"], "tier_drop_per_year": rows.attrs["tiers_per_year"],
+                               "market": list(market_tuple(rows)[0]), "market_sha256": market_tuple(rows)[1]}
         if a.out is None:
             print(json.dumps(doc, indent=1, sort_keys=True, default=str))
             print("dry run: counts and floors of the candidate rows, nothing labelled or written (--out builds)")

@@ -95,9 +95,11 @@ def _rows(dec: pd.DatetimeIndex, seed: int = 1) -> pd.DataFrame:
     return rows
 
 
-def _store(tmp: Path, rows: pd.DataFrame | None = None, *, raw: bool = False) -> tuple[Path, str]:
+def _store(tmp: Path, rows: pd.DataFrame | None = None, *, raw: bool = False,
+           fail: dict[str, set[str]] | None = None) -> tuple[Path, str]:
     """The pinned store (rows_native.parquet + manifest, parity and volmatch records) and its sha256. `raw` writes the
-    parquet and manifest by hand (a store that bypassed `write_rows`' seal, to test the builder's own guard)."""
+    parquet and manifest by hand (a store that bypassed `write_rows`' seal, to test the builder's own guard). `fail`:
+    the columns failing parity at both brokers per tf (every other column of every tf of the rows passes)."""
     r = _rows(_decisions()) if rows is None else rows
     d = tmp / "rows"
     if raw:
@@ -110,7 +112,8 @@ def _store(tmp: Path, rows: pd.DataFrame | None = None, *, raw: bool = False) ->
         HR.write_rows(r, d, name="rows_native", meta={"feature_version": FV, "cost_model": HR.COST_MODEL_VERSION + ":t"})
         sha = json.loads((d / "rows_native.json").read_text())["sha256"]
     rep = {"spec": HR.PARITY_SPEC, "feature_version": FV,
-           "brokers": {b: {"5m": {c: {"pass": True, "why": "test"} for c in sr.FEATURES}} for b in HR.PARITY_BROKERS}}
+           "brokers": {b: {tf: {c: {"pass": c not in (fail or {}).get(tf, set()), "why": "test"} for c in sr.FEATURES}
+                           for tf in sorted(r["tf"].astype(str).unique())} for b in HR.PARITY_BROKERS}}
     (d / "parity.json").write_text(json.dumps(rep))
     (d / "volmatch.json").write_text(json.dumps({"arms": {a: {"pass": True} for a in HR.CARD_C}}))
     return d, sha
@@ -242,6 +245,37 @@ def test_the_entry_is_the_mid_open_of_the_minute_holding_decision_plus_send_dela
     at = {pd.Timestamp(t): float(m) for t, m in zip(bars["ts_utc"], mid, strict=True)}
     assert got[0] == at[dec[0]] and got[1] == at[dec[1]]
     assert np.isnan(got[2])                                                   # no fall-forward to the next minute
+
+
+def test_a_column_failing_parity_at_any_card_timeframe_is_nan_on_every_history_row(tmp_path: Path) -> None:
+    """Quant ruling R2 (2026-12-11): the parity masks are unioned across timeframes. A column passing at 1m and failing
+    at 5m is NaN on the 1m rows too, so it is never chosen; no chosen market column is all NaN on any tf."""
+    rows = _rows(_decisions())
+    rows.loc[rows["arm"] == "S1A", ["arm", "tf"]] = ["Z2P", "1m"]
+    d, sha = _store(tmp_path, rows, fail={"5m": {"bars_since_jump", "rsi14"}, "1m": {"adx14"}})
+    got = builder.load(_inputs(d, sha))
+    assert set(got["tf"]) == {"1m", "5m"}
+    for c in ("bars_since_jump", "rsi14", "adx14"):
+        assert got[c].isna().all(), c
+    market = G.market_columns(got)
+    assert not {"bars_since_jump", "rsi14", "adx14"} & set(market)
+    assert got.attrs["masked_union"] == sorted({"bars_since_jump", "rsi14", "adx14", *HR.STRUCTURAL_NAN})
+    for tf, part in got.groupby("tf"):
+        assert part[list(market)].notna().any().all(), tf
+
+
+REAL_ROWS = builder.DEFAULT_ROWS
+
+
+@pytest.mark.skipif(not (REAL_ROWS / "rows_native.parquet").exists(), reason="the pinned sr-v4 rows are local only")
+def test_at_the_pinned_rows_the_union_mask_leaves_27_columns_without_bars_since_jump() -> None:
+    """At rows sha f025cff1 (the card's history rows): 27 market columns; bars_since_jump passes at 1m only."""
+    got = builder.load(builder.Inputs(rows_dir=REAL_ROWS, expected_sha=builder.PINNED_SHA,
+                                      parity=REAL_ROWS / "parity.json", volmatch=REAL_ROWS / "volmatch.json", tiers={}))
+    market = G.market_columns(got)
+    assert len(market) == 27 and "bars_since_jump" not in market
+    for tf, part in got.groupby("tf"):
+        assert part[list(market)].notna().any().all(), tf
 
 
 def test_the_builder_is_label_blind_about_the_verdict() -> None:
