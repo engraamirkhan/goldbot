@@ -3734,18 +3734,18 @@ is skipped until the job's next run. Read the job's `last_result.output_contract
   detail="<log sha256>", now=...)`. A failing rerun keeps the hold: report it to the research director.
 - geo-v1 history rows, the build (`scripts/research/geo_history_rows.py`). It runs on the Mac, which holds the
   pinned sr-v4 rows `~/tmp/hr-rows-1130` and the Dukascopy `raw/`; the brain holds neither. The rows are built
-  before K is booked, because the K row's config carries their provenance (card section 1).
+  before K is booked, because the K row's config carries their provenance (card section 1). This build is the one
+  accepted Mac step of the geo-v1 loop (every other job runs on the brain or the ops VM): market data stays
+  local-only (never published, never on the brain), so the rows are built where `raw/` is and only the rows travel.
   1. Dry run: `python scripts/research/geo_history_rows.py --bars <repo>/raw`. It prints counts per year and arm,
      the tier drop per year, the market tuple and the card's floors, and writes nothing.
   2. Build: add `--out ~/tmp/geo-history/history.parquet`. It prints the sha256 and writes the manifest
      `<out>.json` beside the file.
-  3. Copy both files to the brain and hand them to the goldbot user:
-     `scp -F ~/.ssh/goldbot.conf ~/tmp/geo-history/history.parquet ~/tmp/geo-history/history.parquet.json goldbot-brain:/tmp/`,
-     then on the brain
-     `sudo install -o goldbot -g goldbot -m 0640 /tmp/history.parquet /opt/goldbot/state/geo/staged-history.parquet`
-     and
-     `sudo install -o goldbot -g goldbot -m 0640 /tmp/history.parquet.json /opt/goldbot/state/geo/staged-history.parquet.json`.
-     Check the sha256 there against step 2.
+  3. Copy both files to the brain and hand them to the goldbot user, in one line from the Mac. The copy lands in a
+     fresh `mktemp -d` directory (mode 0700) under the admin user's home, never a shared /tmp (SRE re-verify S7 N2),
+     is installed from there and the directory removed; it prints the installed sha256:
+     `d=$(ssh -o BatchMode=yes -F ~/.ssh/goldbot.conf goldbot-brain 'umask 077; mktemp -d "$HOME/geo-rows.XXXXXX"') && scp -o BatchMode=yes -F ~/.ssh/goldbot.conf ~/tmp/geo-history/history.parquet ~/tmp/geo-history/history.parquet.json "goldbot-brain:$d/" && ssh -o BatchMode=yes -F ~/.ssh/goldbot.conf goldbot-brain "chmod 0700 $d && for f in history.parquet history.parquet.json; do sudo install -o goldbot -g goldbot -m 0640 $d/\$f /opt/goldbot/state/geo/staged-\$f || exit 1; done; rm -rf $d && sha256sum /opt/goldbot/state/geo/staged-history.parquet"`.
+     Check the sha256 it prints against step 2.
   4. The evaluator books K. The K row's config carries spec, spec_sha and loop_sha, plus the manifest's
      `sha256` as `rows_sha256`, `entry_rule`, `tiers_sha256` and `market_sha256`.
   5. On the brain, run the runner's dry run as the goldbot user:

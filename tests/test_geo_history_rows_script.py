@@ -352,3 +352,14 @@ def test_the_dry_run_prints_counts_and_writes_nothing(tmp_path: Path, capsys: py
     assert doc["floors"]["events_per_year"]["2014"] == 64
     assert doc["floors"]["ok"] and "dry run" in out
     assert sorted(p.name for p in tmp_path.rglob("*")) == before
+
+
+def test_the_runbook_copies_the_history_rows_through_a_private_mktemp_directory_never_tmp():
+    """SRE re-verify S7 N2: the rows copy lands in a `mktemp -d` directory (0700) under the admin user's home and is
+    installed from there, in one line; never the brain's shared /tmp. The build is the one accepted Mac step."""
+    text = (Path(__file__).resolve().parents[1] / "docs" / "RUNBOOK.md").read_text()
+    section = text[text.index("- geo-v1 history rows, the build"):text.index("4. The evaluator books K.")]
+    assert "goldbot-brain:/tmp" not in section and " /tmp/history" not in section
+    [line] = [ln for ln in section.splitlines() if "scp " in ln]
+    assert "mktemp -d \"$HOME/" in line and "chmod 0700" in line and "staged-history" in line and "rm -rf" in line
+    assert "one accepted Mac step" in " ".join(section.split()) and "local-only" in section
