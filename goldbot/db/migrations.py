@@ -1419,7 +1419,9 @@ AUX: tuple[Migration, ...] = (
     # additive (geo-v1 rate tripwire, quant S6 ruling Q1; goldbot/research/geo_store.py `hold`): over the first 20
     # session days of GEO decisions a mean above 22 candidates a day holds GEO to G0 (no sends) until the kill sim is
     # rerun at the measured rate and every cell passes; `release` records that rerun (its log sha in `detail`).
-    # A release without this table never reads it, and it never sends on a GEO row before K anyway. Append-only
+    # A release without this table never reads it, and it never sends on a GEO row before K anyway. Append-only.
+    # Quant S7 ruling: the tripwire is retired as a hold and nothing writes this table; serving still reads it
+    # (`geo_store.held`, fail closed), so it stays
     Migration(version=60, name="geo_holds", additive=True, statements=(
         """CREATE TABLE IF NOT EXISTS geo_holds (
                seq INTEGER PRIMARY KEY AUTOINCREMENT,

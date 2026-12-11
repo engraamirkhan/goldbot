@@ -388,7 +388,7 @@ def test_rollback_drops_appended_trees(db):
     root = _root(db)
     run = _finetune(db, _demo(60))
     assert run.published == 1
-    rb = _rollback(db, gl.HarmRead(n=50, e_vs_parent=21.0, delta_mean=None, delta_se=None), now=NOW + DAY)
+    rb = _rollback(db, gl.HarmRead(n=50, e_vs_parent=gl.LOOP.revert_e + 1.0, delta_mean=None, delta_se=None), now=NOW + DAY)
     assert rb.status == "WARN" and "geo:reverted" in rb.warnings
     p = gs.serving(db)
     assert p is not None and p.model_sha == root.model_sha
@@ -410,13 +410,13 @@ def test_the_day_bound_reverts_from_200_rows_and_not_before(db):
 def test_no_harm_keeps_serving(db):
     _root(db)
     run = _finetune(db, _demo(60))
-    rb = _rollback(db, gl.HarmRead(n=500, e_vs_parent=20.0, delta_mean=-0.05, delta_se=0.0), now=NOW)
+    rb = _rollback(db, gl.HarmRead(n=500, e_vs_parent=gl.LOOP.revert_e, delta_mean=-0.05, delta_se=0.0), now=NOW)
     assert rb.status == "ok" and rb.served_sha == run.challenger_sha
 
 
 def test_two_reverts_in_7_days_freeze_and_fail(db):
     _root(db)
-    harm = gl.HarmRead(n=50, e_vs_parent=25.0, delta_mean=None, delta_se=None)
+    harm = gl.HarmRead(n=50, e_vs_parent=gl.LOOP.revert_e + 5.0, delta_mean=None, delta_se=None)
     _finetune(db, _demo(60, at=NOW - 3 * DAY), now=NOW - 3 * DAY, seed=3)
     first = _rollback(db, harm, now=NOW - 2 * DAY)
     assert first.status == "WARN"
@@ -682,7 +682,7 @@ def test_a_refit_with_no_template_labels_reports_warn_not_an_error(db, tmp_path)
 def test_a_frozen_fine_tune_names_the_freeze_day(db):
     """Code review S6 C5: the pre-registered freeze after two reverts is a wait, dated so the contract can gate it."""
     _root(db)
-    harm = gl.HarmRead(n=50, e_vs_parent=25.0, delta_mean=None, delta_se=None)
+    harm = gl.HarmRead(n=50, e_vs_parent=gl.LOOP.revert_e + 5.0, delta_mean=None, delta_se=None)
     _finetune(db, _demo(60, at=NOW - 3 * DAY), now=NOW - 3 * DAY, seed=3)
     _rollback(db, harm, now=NOW - 2 * DAY)
     _finetune(db, _demo(60), seed=4)

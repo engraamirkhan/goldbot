@@ -21,11 +21,11 @@ from goldbot.base import FrozenRecord
 
 
 class LoopConstants(FrozenRecord):
-    kill_e: float = 20.0               # card section 8: harm e-process against G0 above this suspends (sim rung)
+    kill_e: float = 25.0               # card section 8: harm e-process against G0 above this suspends (S7 sim pair)
     kill_n: int = 500                  # ... or, once this many are in, the mean delta against G0 below kill_delta
     kill_delta: float = -0.05          # AND below 0 by kill_z day-clustered standard errors (quant S6 ruling Q1)
-    kill_z: float = 3.0                # the first rung of {3.0, 3.25, 3.5} whose union sim passes every cell
-    revert_e: float = 20.0             # forward e-process against the parent above this reverts (sim rung)
+    kill_z: float = 3.5                # with kill_e, the first pair of the S7 fallback whose union passes every cell
+    revert_e: float = 25.0             # forward e-process against the parent above this reverts (= kill_e)
     revert_min_n: int = 200            # ... or the same day-clustered bound on the champion's own rows from 200
     preq_min_days: int = 20            # prequential floors: distinct session days ...
     preq_min_n: int = 200              # ... and decisions, below either the read holds (`prequential:thin`)
@@ -35,7 +35,7 @@ class LoopConstants(FrozenRecord):
     model_p: float = 0.72              # the served split (card section 5): model, template 0, a random template
     control_p: float = 0.20
     random_p: float = 0.08
-    kill_sim_sha256: str = "cf0fb2dd657020e498b1d007e8310fc0272f9edd14e36d7ca7d1d2c45182c721"   # v2: the union sim
+    kill_sim_sha256: str = "6a154ecf749739ae56200b8b79270d5c4a5f0a9ff8e9536d0e8831e1adb9e312"   # v3: capped, ladder
 
 
 LOOP = LoopConstants()
