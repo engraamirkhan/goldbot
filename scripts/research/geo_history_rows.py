@@ -47,6 +47,8 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -109,9 +111,27 @@ def guard(rows: pd.DataFrame) -> None:
                         "decision: refused")
 
 
+def repo_roots() -> tuple[Path, ...]:
+    """This checkout and, from a git worktree, the main checkout (the parent of `git rev-parse --git-common-dir`; code
+    review LOW H2). Without git, this checkout only."""
+    import subprocess
+    roots = [ROOT.resolve()]
+    try:
+        common = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                capture_output=True, text=True, check=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return tuple(roots)
+    if common:
+        main = Path(common).resolve().parent
+        if main not in roots:
+            roots.append(main)
+    return tuple(roots)
+
+
 def check_out(out: Path) -> None:
-    """Refused inside the repository: market-derived rows are never committed (ADR 0048)."""
-    if Path(out).expanduser().resolve().is_relative_to(ROOT.resolve()):
+    """Refused inside the repository or its main checkout: market-derived rows are never committed (ADR 0048)."""
+    p = Path(out).expanduser().resolve()
+    if any(p.is_relative_to(r) for r in repo_roots()):
         raise Refused(f"--out {out} is inside the repository: write it under ~/tmp or the brain's state/geo/")
 
 
@@ -252,12 +272,15 @@ def write(rows: pd.DataFrame, out: Path, *, manifest: Mapping[str, Any]) -> str:
     rows.attrs = {}
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(out.name + f".tmp{os.getpid()}")
-    rows.to_parquet(tmp, index=False, compression="zstd")
+    # code review LOW H1: no pandas schema metadata (it names the pandas version); the footer's created_by names the
+    # pyarrow version, which no writer option sets, so the manifest records it: same pyarrow, same bytes
+    table = pa.Table.from_pandas(rows, preserve_index=False).replace_schema_metadata(None)
+    pq.write_table(table, tmp, compression="zstd")
     os.replace(tmp, out)
     sha = HR._sha256(out)
     doc = {**manifest, "file": out.name, "sha256": sha, "rows": len(rows), "floors": f, "rows_per_year_arm": counts(rows),
            "market": list(market_tuple(rows)[0]), "market_sha256": market_tuple(rows)[1],
-           "entry_rule": ENTRY_RULE, "costs": "SimCosts.w2()", "templates": [t.name for t in GL.TEMPLATES]}
+           "entry_rule": ENTRY_RULE, "pyarrow": pa.__version__, "costs": "SimCosts.w2()", "templates": [t.name for t in GL.TEMPLATES]}
     out.with_name(out.name + ".json").write_text(json.dumps(doc, indent=1, sort_keys=True, default=str))
     return sha
 

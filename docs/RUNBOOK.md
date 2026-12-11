@@ -3733,7 +3733,8 @@ is skipped until the job's next run. Read the job's `last_result.output_contract
      `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python scripts/research/geo_v1_train.py --rows state/geo/staged-history.parquet'`.
      It refuses unless the K row carries all four values and they match the rows. The evaluator adds `--apply`
      once.
-  The same inputs always give the same bytes, so a rebuild from the same inputs gives the same sha.
+  The same inputs give the same bytes under the same pyarrow version (the manifest records it; the Parquet
+  footer names it), so a rebuild in the same environment gives the same sha.
 - geo-v1 history rows (SRE review 2026-12-11 MEDIUM 3): `scripts/research/geo_v1_train.py --apply` copies `--rows` to
   `state/geo/history-<sha256>.parquet` (backed up with state/) and books that absolute path and the sha. After a
   restore or on a new brain, check the copy is there (`ls state/geo/`) before the 23:50 fine-tune: `geo_finetune` /

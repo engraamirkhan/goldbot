@@ -315,6 +315,31 @@ def test_out_inside_the_repository_is_refused(tmp_path: Path) -> None:
     builder.check_out(tmp_path / "x.parquet")
 
 
+def test_out_under_the_main_checkout_of_a_worktree_is_refused(tmp_path: Path) -> None:
+    """Code review LOW H2: from a git worktree, the main checkout (the parent of `git rev-parse --git-common-dir`) is
+    the repository too."""
+    import subprocess
+    common = subprocess.run(["git", "-C", str(builder.ROOT), "rev-parse", "--path-format=absolute",
+                             "--git-common-dir"], capture_output=True, text=True, check=True).stdout.strip()
+    main_root = Path(common).parent
+    assert main_root in builder.repo_roots()
+    with pytest.raises(builder.Refused):
+        builder.check_out(main_root / "raw" / "geo-history.parquet")
+
+
+def test_the_file_carries_no_pandas_metadata_and_the_manifest_names_the_pyarrow_version(tmp_path: Path) -> None:
+    """Code review LOW H1: the pandas schema metadata (it names the pandas version) is stripped before the write; the
+    footer's created_by names the pyarrow version, which the manifest records (same pyarrow, same bytes)."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    out = tmp_path / "rows.parquet"
+    builder.write(_built(tmp_path / "w"), out, manifest={})
+    assert b"pandas" not in (pq.read_schema(out).metadata or {})
+    assert json.loads((tmp_path / "rows.parquet.json").read_text())["pyarrow"] == pa.__version__
+    back = pd.read_parquet(out)
+    assert str(back["decision_utc"].dt.tz) == "UTC"
+
+
 def test_the_dry_run_prints_counts_and_writes_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     d, sha = _store(tmp_path)
     tiers = tmp_path / "tiers.csv"
