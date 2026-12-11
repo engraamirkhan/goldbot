@@ -87,7 +87,7 @@ NOT_LEARNING = "geo_not_learning"  # a GEO row that is not role: learning (refus
 IN_COHORT = "geo_in_cohort"        # a GEO row in the learning cohort (refused at load; a backstop)
 # the GEO refusals that are neither `geo_off:` (operational) nor `geo_skip:` (the model's skip): deterministic, so
 # research/rl_reward.py classes them masks (the action did not exist)
-REFUSALS = (SHADOW, STOP_CAP, NOT_LEARNING, IN_COHORT)
+GEO_REFUSALS = (SHADOW, STOP_CAP, NOT_LEARNING, IN_COHORT)
 SERVING_BROKERS = frozenset({"icm"})   # reading 6: vantage rows train only, until lane 1 records their controls
 PASS_VERDICT = "PASS"              # the history gate's verdict that lets a GEO row send (research/geo_v1 `GateRead`)
 MODEL_P, CONTROL_P, RANDOM_P = 0.72, 0.20, 0.08    # section 5 served split

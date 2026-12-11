@@ -181,7 +181,7 @@ MASK_REASONS: frozenset[str] = frozenset({
     "min_lot_exceeds_risk", "invalid_volume", "exploration_not_min_lot", "learning_probe_not_min_lot",
     # rl-v1 slice A (engine/rl_serve.py): an RL stop above d_cap (7a R4) and a minimum lot above the section 7c lot
     "rl_stop_above_cap", "lot_cap_7c",
-    # geo-v1 (engine/geo_serve.py REFUSALS): the stop cap, shadow before the history PASS, and the load backstops
+    # geo-v1 (engine/geo_serve.py GEO_REFUSALS): the stop cap, shadow before the history PASS, and the load backstops
     "geo_stop_above_cap", "geo_shadow", "geo_not_learning", "geo_in_cohort",
     # card erratum E6: the broker's minimum stop and target distance and a non-zero box height (engine/entry_refusals.py)
     *GEOMETRY_MASKS,

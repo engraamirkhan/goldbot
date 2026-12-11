@@ -136,7 +136,7 @@ def engine_reasons() -> set[str]:
                 arm_rules_redbox.NO_NEXT_BOX, arm_rules_redbox.REPLAY_ONLY, BROKER_BAR_LATE, long_bars.WEEKEND,
                 shadow_scoring.GATE_REFUSAL + "m-1"}
     # geo-v1 (engine/geo_serve.py `decide` / `intent`): its own refusals and its two prefixes
-    reasons |= {*geo_serve.REFUSALS, geo_serve.OFF + "not_demo", geo_serve.SKIP + "abc"}
+    reasons |= {*geo_serve.GEO_REFUSALS, geo_serve.OFF + "not_demo", geo_serve.SKIP + "abc"}
     # the multi-symbol joins of a gate decision (`cost_probe._place`: ",".join(gd.reasons)) are read token by token
     return {r for r in reasons if r and r not in {",", "exploration:", "cap", "refused", "sent"}}
 
@@ -156,7 +156,7 @@ def test_geo_reasons_are_classified_off_operational_skip_skip_the_rest_masks():
     model's own skip, and the shadow, stop-cap, not-learning and cohort refusals deterministic masks."""
     assert rl_reward.classify(geo_serve.OFF + "no_vector") == "operational"
     assert rl_reward.classify(geo_serve.SKIP + "abc") == "skip"
-    assert {rl_reward.classify(r) for r in geo_serve.REFUSALS} == {"mask"}
+    assert {rl_reward.classify(r) for r in geo_serve.GEO_REFUSALS} == {"mask"}
     assert geo_serve.OFF[:-1] + ": x" in engine_reasons()          # the census sees `geo_serve.OFF + "..."`
 
 

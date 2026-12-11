@@ -293,11 +293,12 @@ def test_an_unstamped_minute_closing_on_or_after_the_stamp_start_is_never_read(t
 
 
 def _geo_artifact(db: Database, kind: str, written_ns: int) -> None:
-    """geo-v1 S2's `geo_models` (aux 56, another branch): only the columns the guard reads."""
+    """geo-v1 S2's `geo_models` (aux 56): a row with every column; the guard reads kind and written_ns."""
     with db.write() as conn:
-        conn.execute("CREATE TABLE IF NOT EXISTS geo_models (model_sha TEXT PRIMARY KEY, kind TEXT NOT NULL, "
-                     "written_ns INTEGER NOT NULL)")
-        conn.execute("INSERT INTO geo_models VALUES (?, ?, ?)", (f"{kind}-{written_ns}", kind, written_ns))
+        conn.execute("INSERT INTO geo_models (model_sha, parent_sha, kind, spec_version, feature_version, columns_json, "
+                     "data_cutoff_ns, rows_sha, seed, code_sha, body, report_json, written_ns) "
+                     "VALUES (?, NULL, ?, 'v1', 'f1', '[]', ?, 'r', 0, 'c', '{}', '{}', ?)",
+                     (f"{kind}-{written_ns}", kind, written_ns, written_ns))
 
 
 @pytest.mark.parametrize("kind", ["finetune", "refit"])
@@ -310,7 +311,7 @@ def test_the_job_refuses_once_a_geo_artifact_was_built_after_its_first_row(tmp_p
     for cid, at in (("a", AT), ("b", DECISIONS[1])):
         _cand(db, cid, at)
         _old_row(db, cid, at)
-    assert _run(db, store, excluded={"a"})["written"] == 1                    # no geo_models table: no artifact
+    assert _run(db, store, excluded={"a"})["written"] == 1                    # no geo_models row: no artifact
     _geo_artifact(db, kind, int((SLOT - pd.Timedelta(hours=1)).value))
     assert rs.scored_reads_after_first_row(db) == []
     _geo_artifact(db, kind, int(SLOT.value))
