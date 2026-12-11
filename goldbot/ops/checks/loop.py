@@ -19,6 +19,11 @@ depends on is stale or failing, so a silent loop is an alert, not a discovery.
                whose last run returned but reports a failure inside its result: a non-empty top-level `error` /
                `errors`, or a `brokers.<broker>.error` (diagnostics 2026-12-02: self_retrain with one broker's read
                failed, and a setup `{"error": ...}`, were recorded ok)
+  learning_jobs  the learning-job output contract (goldbot/ops/learning_contract.py, plan 2026-12-11): "a result that
+               publishes 0 / writes 0 rows / changes 0 weights, or has any not_started, is WARN; 3 consecutive WARNs
+               or an empty result is FAIL; a job still scheduled after its spec is closed is FAIL". Each line names
+               the job, what was zero and since when (brain 2026-12-10: rl_update published 0 with not_started, and
+               self_retrain served 0 models for weeks, all recorded ok). The only writer that can WARN
 
 State that cannot be read is "can't check": a WARN that reaches the owner (NOTIFY_ON_WARN), never a pass. A writer
 not in use yet (no aux.db, a job that never ran) is not judged. Reads only: files and aux.db read-only; no order path.
@@ -56,7 +61,7 @@ OUTBOX_STALE_H = 36.0           # registry rows waiting for the Mac publish
 ERROR_CHARS = 200
 REGISTRY_JOBS_HINT = "tournament, research_director"   # the jobs that sync it (BACKLOG 142 retired the rest)
 
-Verdict = Literal["ok", "fail", "cant_check"]
+Verdict = Literal["ok", "warn", "fail", "cant_check"]
 _LONG_NUMBER = re.compile(r"\d{6,}")
 _HOST = re.compile(r"\b\d{1,3}(\.\d{1,3}){3}\b")
 # security review of d8d1e14a: emails, scheme://host URLs and dotted DNS names read <host> too. A DNS name is two or
@@ -336,6 +341,18 @@ def _errored(jobs: dict[str, Any]) -> LoopItem:
     return LoopItem(writer="jobs", verdict="ok", reason="no job's last run errored")
 
 
+def _learning_jobs(jobs: dict[str, Any]) -> LoopItem:
+    from goldbot.ops.learning_contract import review
+    found = review(jobs)
+    fails = [_clean(f.reason, 300) for f in found if f.status == "fail"]
+    warns = [_clean(f.reason, 300) for f in found if f.status == "warn"]
+    if fails or warns:
+        return LoopItem(writer="learning_jobs", verdict="fail" if fails else "warn",
+                        reason="produced nothing: " + "; ".join(fails + warns))
+    return LoopItem(writer="learning_jobs", verdict="ok",
+                    reason=(", ".join(f.job for f in found) + " produced") if found else "no learning job ran yet")
+
+
 def loop_items(state_dir: Path, now: pd.Timestamp, settings: Settings | None) -> list[LoopItem]:
     """Every writer's verdict, in a fixed order."""
     out = [_weights(state_dir, now), _parity(state_dir, now)]
@@ -353,17 +370,19 @@ def loop_items(state_dir: Path, now: pd.Timestamp, settings: Settings | None) ->
         return out
     jobs: dict[str, Any] = doc.get("jobs") or {}
     out += [_reviews(state_dir, now, jobs, settings), _proposals(state_dir, now), _registry(state_dir, now, jobs),
-            _errored(jobs)]
+            _errored(jobs), _learning_jobs(jobs)]
     return out
 
 
 def summarise(items: list[LoopItem]) -> Check:
     fails = [i for i in items if i.verdict == "fail"]
+    warns = [i for i in items if i.verdict == "warn"]
     cant = [i for i in items if i.verdict == "cant_check"]
-    status: Status = "fail" if fails else "warn" if cant else "ok"
+    status: Status = "fail" if fails else "warn" if cant or warns else "ok"
     if status == "ok":
         return Check(name=NAME, status="ok", reason="; ".join(f"{i.writer}: {i.reason}" for i in items))
-    parts = [f"{i.writer}: {i.reason}" for i in fails] + [f"can't check {i.writer}: {i.reason}" for i in cant]
+    parts = [f"{i.writer}: {i.reason}" for i in fails + warns] + \
+        [f"can't check {i.writer}: {i.reason}" for i in cant]
     return Check(name=NAME, status=status, reason="; ".join(parts))
 
 

@@ -6,8 +6,11 @@ up (the shadow step fills every event with no row, the targets step every settle
 learning, but two in a row leave the served posterior older than rl_posterior.STALE_AFTER (49 h) and the engine
 refuses rl_gate:stale. `job:<name>` sees only a failed or overdue job; this line sees the chain.
 
-  rl_chain   absent while RL is off (no enabled demo probe_only account on an rl-v1 broker, rl_update.eligible) or
-             before the chain ever ran (no mark at an earlier cutoff and no step started since the judged one)
+  rl_chain   absent while RL is off (no enabled demo probe_only account on an rl-v1 broker, rl_update.eligible),
+             before the chain ever ran (no mark at an earlier cutoff and no step started since the judged one), or
+             while no step of the chain is in the scheduler's status: rl-v1 closed by dependency 2026-12-05
+             (docs/research/prereg-2026-11-30-rl-v1.md) and its jobs left JOBS 2026-12-11; a closed spec scheduled
+             again is feedback_loop's FAIL (goldbot/ops/learning_contract.py)
              warn  the first missing link of the judged cutoff, per broker: rl_shadow's mark, rl_targets' mark, or
                    rl_update's report of the cutoff (skipped the broker as targets_pending, or no report at all)
              warn  an eligible account's newest served posterior (preserve_ok) of a variant is older than
@@ -46,6 +49,7 @@ if TYPE_CHECKING:
 NAME = "rl_chain"
 JUDGE_AFTER = pd.Timedelta(hours=1)          # rl_update's slot 21:15 + 45 min
 OFF_BY_DESIGN = ("dp_v1_unserved", "history_prior_missing")
+CHAIN_JOBS = frozenset({"rl_shadow", "rl_targets", "rl_update"})
 
 
 def _ts(v: Any) -> pd.Timestamp | None:
@@ -69,8 +73,8 @@ def judge(con: sqlite3.Connection, now: pd.Timestamp, accounts: Sequence[Any],
     from goldbot.research import rl_update as U
     ok_accounts = [a for a in accounts if U.eligible(a) and a.broker in U.ARMS]
     brokers = sorted({str(a.broker) for a in ok_accounts})
-    if not brokers or not _has(con, "rl_job_marks"):
-        return None
+    if not brokers or not _has(con, "rl_job_marks") or not CHAIN_JOBS & set(jobs):
+        return None                           # RL off, never ran, or unscheduled (rl-v1 closed 2026-12-05)
     cutoff = U.cutoff_of(pd.Timestamp(now) - JUDGE_AFTER)
     c_ns = int(cutoff.value)
     marks = {(str(j), str(b), int(n)) for j, b, n in con.execute(

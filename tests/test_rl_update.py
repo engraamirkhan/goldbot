@@ -355,11 +355,10 @@ def test_rl_preserve_parity_failure_keeps_parent(tmp_path):
 
 
 # ------------------------------------------------------------------------------------------- the schedule
-def test_rl_update_runs_daily_at_2115_utc_on_the_scheduler_and_starts_nothing_without_dp_v1(tmp_path):
-    from goldbot.config import load_settings
+def test_rl_update_is_unscheduled_since_rl_v1_closed_and_starts_nothing_without_dp_v1(tmp_path):
+    """Was daily at 21:15 UTC; rl-v1 closed 2026-12-05, so since 2026-12-11 the job is kept but not in JOBS."""
     from goldbot.ops import jobs
-    sch = load_settings().scheduler.rl_update
-    assert jobs.JOBS["rl_update"] is jobs.rl_update and (sch.kind, sch.at) == ("daily", "21:15")
+    assert "rl_update" not in jobs.JOBS
     ctx: Any = SimpleNamespace(state_dir=tmp_path, clock=lambda: NOW, accounts=ACCOUNTS)
     assert jobs.rl_update(ctx, NOW) == {}                                          # no aux.db: nothing
     _db(tmp_path)
