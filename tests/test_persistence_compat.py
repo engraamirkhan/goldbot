@@ -603,7 +603,10 @@ def test_every_persisted_record_model_has_a_compat_case():
                twin_report.TwinRow,
                # aux.db geo_models body (geo-v1 S2, goldbot/research/geo_store.py): tests/test_geo_store.py::
                # test_a_body_a_newer_release_wrote_with_an_extra_field_still_loads
-               geo_store.GeoBody}
+               geo_store.GeoBody,
+               # the read ledger's geo-v1 history-read completion row (goldbot/research/geo_store.py):
+               # tests/test_geo_store.py::test_a_completion_row_a_newer_release_wrote_with_an_extra_field_still_reads
+               geo_store.GeoReadDone}
     loaded = {f.model for f in _tolerant_finds() if f.model not in GENERIC_MODEL_ARGS.values()}
     assert loaded - {m.__name__ for m in covered} == set()
 

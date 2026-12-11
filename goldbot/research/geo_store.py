@@ -15,6 +15,12 @@
   serves nothing (`serving` returns None; the engine's geo_serve maps load errors to geo_off). An unreadable
   suspension table is `unread`, which the engine treats as suspended.
 
+* History-read completion (quant ruling on 8a7df982): the gate a refit serves on is a completion row in the
+  read-once ledger, {family geo-v1, window learn, status done, read_key, spec_sha, verdict, gate_sha}
+  (`GeoReadDone`). S4's runner writes it once after history_read returns (`record_history_read_done`); S2 only
+  reads it (`history_read_passed`): PASS only when the row's read_key and spec_sha match the booked K row and its
+  verdict is PASS. An unreadable ledger, no row, or any other verdict (NULL, ABSTAIN, HARMFUL, NOT_READY) refuses.
+
 Market-derived bodies stay on the brain (ADR 0048): this module writes to aux.db only. It imports nothing from the
 engine, risk or execution packages and sends nothing.
 """
@@ -24,15 +30,17 @@ import hashlib
 import json
 import logging
 import sqlite3
+from pathlib import Path
 from typing import Any, Literal
 
 import pandas as pd
 from pydantic import ValidationError
 
-from goldbot.base import FrozenRecord, load_record_json
+from goldbot.base import FrozenRecord, load_record, load_record_json
 from goldbot.data.timeutil import epoch_ns
 from goldbot.db.connection import Database
 from goldbot.research.model import check_feature_cap
+from goldbot.research.windows import Window, append_row, locked_ledger, parse_ledger, read_ledger
 
 log = logging.getLogger("goldbot.geo_store")
 
@@ -276,3 +284,58 @@ def suspension_state(db: Database) -> Literal["clear", "suspended", "unread"]:
         log.warning("geo suspension table unreadable (%s): counted as suspended", type(exc).__name__)
         return "unread"
     return "clear" if row is None else "suspended"
+
+
+FAMILY: Literal["geo-v1"] = "geo-v1"
+Verdict = Literal["PASS", "NULL", "ABSTAIN", "HARMFUL", "NOT_READY"]
+
+
+class GeoReadDone(FrozenRecord):
+    """The history read's completion row in the read-once ledger (written once by S4's runner)."""
+    family: Literal["geo-v1"] = FAMILY
+    window: Literal["learn"] = "learn"
+    status: Literal["done"] = "done"
+    read_key: str
+    spec_sha: str
+    verdict: Verdict
+    gate_sha: str
+    written_ns: int
+
+
+def _done_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [r for r in rows if r.get("family") == FAMILY and r.get("window") == Window.LEARN.value
+            and r.get("status") == "done"]
+
+
+def record_history_read_done(ledger: Path | str, row: GeoReadDone) -> None:
+    """Append the completion row under the ledger's lock; a second completion of the same read_key is refused
+    (ValueError): the history read is read once."""
+    p = Path(ledger)
+    with locked_ledger(p) as fd:
+        if any(r.get("read_key") == row.read_key for r in _done_rows(parse_ledger(p.read_text(encoding="utf-8"),
+                                                                                 where=str(p)))):
+            raise ValueError(f"the geo-v1 history read {row.read_key!r} is already complete")
+        append_row(fd, row.model_dump(mode="json"))
+
+
+def history_read_passed(ledger: Path | str, *, read_key: str, spec_sha: str) -> tuple[bool, str]:
+    """(True, reason) only when the ledger's completion row for the booked read_key also carries the booked spec_sha
+    and verdict PASS; (False, why) otherwise, an unreadable ledger included (fail closed)."""
+    try:
+        rows = _done_rows(read_ledger(ledger))
+    except (OSError, ValueError) as exc:
+        return False, f"history read: ledger unreadable ({type(exc).__name__})"
+    if not rows:
+        return False, "history read: no completion row"
+    mine = [r for r in rows if r.get("read_key") == read_key]
+    if not mine:
+        return False, f"history read: no completion row for read_key {read_key!r}"
+    try:
+        done = load_record(GeoReadDone, mine[-1], source="window_reads.jsonl geo-v1 done")
+    except ValidationError as exc:
+        return False, f"history read: completion row unreadable ({type(exc).__name__})"
+    if done.spec_sha != spec_sha:
+        return False, "history read: spec_sha differs from the booked K row"
+    if done.verdict != "PASS":
+        return False, f"history read: verdict {done.verdict}"
+    return True, "history read PASS"

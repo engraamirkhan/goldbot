@@ -8,9 +8,10 @@ Owner rules, as built:
   to the held-back block) is left out, and with none left the run is WARN `geo:no_update`.
 * "Weekly full refit": `refit` fits from scratch on history and every demo row, parent = the served model (so a revert
   restores the previous champion). History weights are scaled so their sum equals the demo weight sum (1:1 by weight).
-  It serves only when the RECORDED history-read verdict is a pass: the evaluator's verdict row on the booked history
-  trial in the research registry (`director.verdict_of`, decision HISTORY_PASS), never a walk-forward run here
-  (quant review 6). Its `reference_bins` come from its demo rows when it has MIN_REF_DEMO of them, else from the
+  It serves only when BOTH recorded history-read facts pass, never a walk-forward run here (quant review 6 and its
+  ruling on 8a7df982): the read ledger's completion row for the booked read_key and spec_sha has verdict PASS
+  (`geo_store.history_read_passed`), AND the evaluator's verdict row on the booked history trial in the research
+  registry is HISTORY_PASS (`director.verdict_of`; "continue" alone is lossy: it can sit on NOT_READY or ABSTAIN). Its `reference_bins` come from its demo rows when it has MIN_REF_DEMO of them, else from the
   REF_HISTORY_YEAR history rows (quant review 3), so a stationary demo sample does not read as drift.
 * "Shrinkage": demo rows are weighted by a 30-day half-life and by n/(n+100) per arm (shrink toward the family), and
   mixed 1:1 by count and weight with a stratified history sample (`training_mix`).
@@ -514,17 +515,24 @@ def _reference(trainer: GeoTrainer, train_demo: pd.DataFrame, history: pd.DataFr
 
 def refit(db: Database, *, demo: pd.DataFrame, history: pd.DataFrame, probe: pd.DataFrame, trainer: GeoTrainer,
           now: pd.Timestamp, seed: int, code_sha: str, registry_rows: Sequence[Mapping[str, Any]],
-          history_trial: Mapping[str, Any], prequential: PrequentialRead | None, booked_loop_sha: str) -> GeoRun:
+          history_trial: Mapping[str, Any], prequential: PrequentialRead | None, booked_loop_sha: str,
+          read_ledger: Path, booked_read_key: str, booked_spec_sha: str) -> GeoRun:
     """The weekly full refit (S4 schedules it): from scratch on every history row and every demo row closed before the
     held-back block (half-life and arm shrink), history weights scaled to the demo weight sum (1:1 by weight). The
-    gate is the RECORDED history-read verdict on `history_trial` in `registry_rows` (decision HISTORY_PASS); this
-    function never runs a walk-forward. Serves only with that pass and `promote_or_hold`."""
+    gate is recorded, never computed here: the completion row in `read_ledger` for (booked_read_key,
+    booked_spec_sha) with verdict PASS, AND the registry verdict on `history_trial` == HISTORY_PASS. Serves only with that pass and `promote_or_hold`."""
     job: Job = "geo_refit"
     refused = _loop_refused(job, booked_loop_sha)
     if refused is not None:
         return refused
     warns: list[str] = []
-    gate_ok = verdict_of([dict(r) for r in registry_rows], dict(history_trial)) == HISTORY_PASS
+    read_ok, read_why = gs.history_read_passed(read_ledger, read_key=booked_read_key, spec_sha=booked_spec_sha)
+    registry_ok = verdict_of([dict(r) for r in registry_rows], dict(history_trial)) == HISTORY_PASS
+    gate_ok = read_ok and registry_ok
+    if not read_ok:
+        warns.append(read_why)
+    if not registry_ok:
+        warns.append("history read: registry verdict is not continue")
     ptr = gs.serving(db)
     parent: gs.GeoModel | None = None
     if ptr is not None:
