@@ -401,9 +401,11 @@ def test_rollback_drops_appended_trees(db):
 def test_the_day_bound_reverts_from_200_rows_and_not_before(db):
     _root(db)
     _finetune(db, _demo(60))
-    read = {"e_vs_parent": 1.0, "delta_mean": -0.2, "delta_se": 0.05, "days": gl.LOOP.bound_min_days}
-    assert _rollback(db, gl.HarmRead(n=199, **read), now=NOW).status == "ok"
-    rb = _rollback(db, gl.HarmRead(n=200, **read), now=NOW)
+    def read(n: int) -> gl.HarmRead:
+        return gl.HarmRead(n=n, days=gl.LOOP.bound_min_days, e_vs_parent=1.0, delta_mean=-0.2, delta_se=0.05)
+
+    assert _rollback(db, read(199), now=NOW).status == "ok"
+    rb = _rollback(db, read(200), now=NOW)
     assert "geo:reverted" in rb.warnings
 
 

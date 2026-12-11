@@ -3746,8 +3746,8 @@ is skipped until the job's next run. Read the job's `last_result.output_contract
      `<out>.json` beside the file.
   3. Copy both files to the brain and hand them to the goldbot user, in one line from the Mac. The copy lands in a
      fresh `mktemp -d` directory (mode 0700) under the admin user's home, never a shared /tmp (SRE re-verify S7 N2),
-     is installed from there and the directory removed; it prints the installed sha256:
-     `d=$(ssh -o BatchMode=yes -F ~/.ssh/goldbot.conf goldbot-brain 'umask 077; mktemp -d "$HOME/geo-rows.XXXXXX"') && scp -o BatchMode=yes -F ~/.ssh/goldbot.conf ~/tmp/geo-history/history.parquet ~/tmp/geo-history/history.parquet.json "goldbot-brain:$d/" && ssh -o BatchMode=yes -F ~/.ssh/goldbot.conf goldbot-brain "chmod 0700 $d && for f in history.parquet history.parquet.json; do sudo install -o goldbot -g goldbot -m 0640 $d/\$f /opt/goldbot/state/geo/staged-\$f || exit 1; done; rm -rf $d && sha256sum /opt/goldbot/state/geo/staged-history.parquet"`.
+     is written as the goldbot user (root never touches a service path) and the directory removed; it prints the installed sha256:
+     `d=$(ssh -o BatchMode=yes -F ~/.ssh/goldbot.conf goldbot-brain 'umask 077; mktemp -d "$HOME/geo-rows.XXXXXX"') && scp -o BatchMode=yes -F ~/.ssh/goldbot.conf ~/tmp/geo-history/history.parquet ~/tmp/geo-history/history.parquet.json "goldbot-brain:$d/" && ssh -o BatchMode=yes -F ~/.ssh/goldbot.conf goldbot-brain "chmod 0700 $d && sudo -u goldbot mkdir -p /opt/goldbot/state/geo && for f in history.parquet history.parquet.json; do cat $d/\$f | sudo -u goldbot tee /opt/goldbot/state/geo/staged-\$f >/dev/null || exit 1; sudo -u goldbot chmod 0640 /opt/goldbot/state/geo/staged-\$f || exit 1; done; rm -rf $d && sudo -u goldbot sha256sum /opt/goldbot/state/geo/staged-history.parquet"`.
      Check the sha256 it prints against step 2.
   4. The evaluator books K. The K row's config carries spec, spec_sha and loop_sha, plus the manifest's
      `sha256` as `rows_sha256`, `entry_rule`, `tiers_sha256` and `market_sha256`.
