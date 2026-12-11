@@ -61,9 +61,11 @@ VANTAGE_INSTRUMENTS = {f"{p}-{k}" for k in ['GBPJPY', 'EURGBP', 'EURJPY', 'AUDJP
 # both cohorts of the pair {icm-probe, vantage-demo} only (prereg-amendment-2026-12-01-vantage-learning-cohort.md)
 RL_SHARED = frozenset({"RBR15RL", "RBRC15"})
 COHORT_SHARED = frozenset({"RBR15", "Z3D", "Z5P", "Z9D", "Z10D", "S1A", "S1B"})
+LC_SHARED = frozenset({"LCZ3D", "LCZ5P", "LCZ9D", "LCZ10D"})     # learning lane 1, SHARED_REPLAY_CONTROLS
 ALLOWED_SHARED: dict[frozenset[str], frozenset[str]] = {
     RL_SHARED: frozenset({"icm-probe", "icm-demo", "vantage-demo"}),
-    COHORT_SHARED: frozenset({"icm-probe", "vantage-demo"})}
+    COHORT_SHARED: frozenset({"icm-probe", "vantage-demo"}),
+    LC_SHARED: frozenset({"icm-probe", "vantage-demo"})}
 VANTAGE = {"VI0", "VI2A", "VI2B", "VMB15", "VMB30", "VMB1H", "VMS15", "VW0", "VW1A", "VW1B", "VW2",
            "VXRIP1H", "VXRT1H", "VXFK1H", "VXTL1H", "VXTV2", "VXBO1H", "VXBO15", "VXTR1H", "VC1H",   # wave 1
            "KSQ1", "PDC1", "DON4"}                                                                     # wave 2
@@ -123,7 +125,7 @@ def test_icm_probe_ships_the_scalp_arms_with_its_cost_probes_kept_but_switched_o
     # learning-mi-2026-11-02.md and lane L3: the multi-instrument pairs and controls beside the scalp arms
     # rl-v1 (prereg-2026-11-30-rl-v1.md section 7, R201): RBR15RL beside its base RBR15
     assert ex.enabled and set(ex.arms) == SCALP | ICM_INSTRUMENTS | MI_ON["icm-probe"] | REDBOX | GD1_PROBE \
-        | REPLAY_BORN_RETIRED | {"RBR15RL"}
+        | REPLAY_BORN_RETIRED | {"RBR15RL"} | {"Z9DGEO", "Z10DGEO", "Z5PGEO", "Z3DGEO", "RBR15GEO"}   # + geo-v1 S4
     assert set(ex.pots) == {"scalp", "intraday", "swing"}               # swing: GD1P's one slot (2026-11-20)
     assert ex.pots["scalp"].gbp is None and ex.max_open_total == 23      # one slot of 24 kept for the scheduled probe
     assert ex.budget_share * 220 == pytest.approx(168, abs=0.05)
@@ -147,10 +149,11 @@ def test_no_arm_runs_on_two_enabled_accounts(accs):
         assert allowed and held <= allowed[0], f"{arm} runs on {sorted(held)}"
         if arm in COHORT_SHARED:
             assert all(arm in (accs[a].exploration.cohort.arms if accs[a].exploration.cohort else ()) for a in held)
-    assert {a for a, h in holders.items() if len(h) > 1} == RL_SHARED | COHORT_SHARED
+    assert {a for a, h in holders.items() if len(h) > 1} == RL_SHARED | COHORT_SHARED | LC_SHARED
     assert set(seen) == (SCALP | INTRADAY | SWING | VANTAGE | DEMO_SCALP | VANTAGE_SCALP | WEEKEND_247 | GROWTH
                          | EXECUTION_ICM | EXECUTION_VANTAGE | ICM_INSTRUMENTS | VANTAGE_INSTRUMENTS | MI_ON["icm-probe"] | MI_ON["vantage-demo"]
-                         | REDBOX | GD1_DEMO | GD1_PROBE | REPLAY_BORN_RETIRED | {"RBR15RL"})
+                         | REDBOX | GD1_DEMO | GD1_PROBE | REPLAY_BORN_RETIRED | {"RBR15RL"}
+                         | {"Z9DGEO", "Z10DGEO", "Z5PGEO", "Z3DGEO", "RBR15GEO"})   # geo-v1 S4: icm-probe only
 
 
 def test_each_hosts_exploration_magic_and_order_ids_are_its_own(accs, tmp_path):

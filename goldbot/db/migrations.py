@@ -1277,6 +1277,163 @@ AUX: tuple[Migration, ...] = (
     # a release without the column never names it in its INSERT, so a rollback still writes (NULL)
     Migration(version=54, name="exploration_feature_snapshots_read_rule", additive=True, statements=(),
               add_columns=(("exploration_feature_snapshots", "read_rule", "TEXT"),)),
+    # additive (learning lane 1, 2026-12-11; geo-v1 auxiliary targets): the maximum favourable and adverse excursion
+    # of each replay-labelled candidate (taken or skipped), in R of its stop distance and in price, along its r2
+    # label's own path (research/exploration_data.py `label_excursions`, labels/excursion.py's convention), with the
+    # path version and when it was written. Nullable ADD COLUMN only, written once (UPDATE ... WHERE label_mfe_r IS
+    # NULL), like the label columns beside them: safe on the live WAL file, and a release without them never names them
+    # in an INSERT, so a rollback still writes candidates (NULL). `exploration_replay` stays append-only and untouched
+    Migration(version=55, name="exploration_obs_excursion", additive=True, statements=(),
+              add_columns=(("exploration_obs", "label_mfe_r", "REAL"), ("exploration_obs", "label_mae_r", "REAL"),
+                           ("exploration_obs", "label_mfe_price", "REAL"),
+                           ("exploration_obs", "label_mae_price", "REAL"),
+                           ("exploration_obs", "label_excursion_version", "TEXT"),
+                           ("exploration_obs", "label_excursion_ns", "INTEGER"))),
+    # additive (geo-v1 architecture 2026-12-11 section 2, slice S2; goldbot/research/geo_store.py, geo_loop.py). Self-
+    # contained: it names no table or column of any other migration. `geo_models`: one row per geo-v1 artifact; `body`
+    # is JSON holding LightGBM model strings, never a pickle (ADR 0010), and model_sha = sha256(body), which load
+    # re-checks; one artifact per slot (kind, parent, data cutoff), so a re-run of a night's job writes no second one.
+    # `geo_serving`: the serving pointer as a log (promote, revert, freeze, close); a revert re-points to the served
+    # model's parent_sha. `geo_decisions`: the engine's write-once decision per candidate (engine/geo_serve.py, S3), so a
+    # restart replays it. `geo_suspended`: the kill rule's latch (card: e-process > 20 or -0.05 R after 500). All
+    # append-only; a release without them never opens them
+    Migration(version=56, name="geo_v1_store", additive=True, statements=(
+        """CREATE TABLE IF NOT EXISTS geo_models (
+               model_sha TEXT NOT NULL PRIMARY KEY,
+               parent_sha TEXT,
+               kind TEXT NOT NULL CHECK (kind IN ('refit', 'finetune')),
+               spec_version TEXT NOT NULL,
+               feature_version TEXT NOT NULL,
+               columns_json TEXT NOT NULL CHECK (json_valid(columns_json)),
+               data_cutoff_ns INTEGER NOT NULL,
+               rows_sha TEXT NOT NULL,
+               seed INTEGER NOT NULL,
+               code_sha TEXT NOT NULL,
+               body TEXT NOT NULL CHECK (json_valid(body)),
+               report_json TEXT NOT NULL CHECK (json_valid(report_json)),
+               written_ns INTEGER NOT NULL
+           ) STRICT""",
+        "CREATE UNIQUE INDEX IF NOT EXISTS geo_models_slot ON geo_models(kind, COALESCE(parent_sha, ''), data_cutoff_ns)",
+        """CREATE TABLE IF NOT EXISTS geo_serving (
+               seq INTEGER PRIMARY KEY AUTOINCREMENT,
+               model_sha TEXT,
+               action TEXT NOT NULL CHECK (action IN ('promote', 'revert', 'freeze', 'close')),
+               reason TEXT NOT NULL,
+               written_ns INTEGER NOT NULL
+           ) STRICT""",
+        """CREATE TABLE IF NOT EXISTS geo_decisions (
+               candidate_id TEXT NOT NULL PRIMARY KEY,
+               account_id TEXT NOT NULL,
+               arm_id TEXT NOT NULL,
+               model_sha TEXT,
+               role TEXT NOT NULL CHECK (role IN ('model', 'control', 'random', 'pass_through', 'shadow', 'off')),
+               template INTEGER CHECK (template IS NULL OR template BETWEEN 0 AND 7),
+               size_scale REAL CHECK (size_scale IS NULL OR (size_scale >= 0.25 AND size_scale <= 1)),
+               propensity REAL CHECK (propensity IS NULL OR (propensity >= 0 AND propensity <= 1)),
+               written_ns INTEGER NOT NULL,
+               body TEXT NOT NULL CHECK (json_valid(body))
+           ) STRICT""",
+        """CREATE TABLE IF NOT EXISTS geo_suspended (
+               model_sha TEXT NOT NULL,
+               rule TEXT NOT NULL,
+               detail TEXT NOT NULL,
+               written_ns INTEGER NOT NULL,
+               PRIMARY KEY (model_sha, rule)
+           ) STRICT""",
+        *(f"""CREATE TRIGGER IF NOT EXISTS {t}_no_{op.lower()} BEFORE {op} ON {t}
+              BEGIN SELECT RAISE(ABORT, '{t} is append-only'); END"""
+          for t in ("geo_models", "geo_serving", "geo_decisions", "geo_suspended") for op in ("UPDATE", "DELETE")),
+    )),
+    # additive (learning lane 1 re-snapshot, quant ruling 2026-12-11; goldbot/research/resnapshot.py): a candidate
+    # decided on/after 2026-11-15 whose feature snapshot was written under an older minute read rule (read_rule NULL or
+    # engine_read-1) and fails the nominal audit gets ONE new row here under the current rule (read_rule, computed_at).
+    # Append-only and write-once (PRIMARY KEY, no UPDATE, no DELETE); `exploration_feature_snapshots` is never touched.
+    # Readers prefer this row by a fixed rule (feature_snapshots.CURRENT_SNAPSHOTS). A release without it never reads it
+    Migration(version=57, name="exploration_feature_resnapshots", additive=True, statements=(
+        """CREATE TABLE IF NOT EXISTS exploration_feature_resnapshots (
+               candidate_id TEXT PRIMARY KEY REFERENCES exploration_feature_snapshots(candidate_id),
+               status TEXT NOT NULL CHECK (status IN ('ok', 'insufficient_bars', 'error')),
+               vector_sha256 TEXT REFERENCES exploration_feature_vectors(sha256),
+               decision_ns INTEGER NOT NULL,
+               available_utc_max_ns INTEGER,
+               bars_as_of_ns INTEGER NOT NULL,
+               pit TEXT CHECK (pit IS NULL OR pit IN ('written', 'nominal')),
+               nominal_minutes INTEGER,
+               detail TEXT,
+               read_rule TEXT NOT NULL,
+               replaced_read_rule TEXT,
+               computed_at_ns INTEGER NOT NULL,
+               CHECK ((status = 'ok') = (vector_sha256 IS NOT NULL)),
+               CHECK ((status = 'ok') = (pit IS NOT NULL)),
+               CHECK (available_utc_max_ns IS NULL OR available_utc_max_ns <= decision_ns),
+               CHECK (replaced_read_rule IS NULL OR replaced_read_rule != read_rule),
+               CHECK (computed_at_ns > decision_ns)
+           ) STRICT""",
+        *(f"""CREATE TRIGGER IF NOT EXISTS exploration_feature_resnapshots_no_{op.lower()} BEFORE {op}
+              ON exploration_feature_resnapshots
+              BEGIN SELECT RAISE(ABORT, 'exploration_feature_resnapshots is append-only'); END"""
+          for op in ("UPDATE", "DELETE")),
+    )),
+    # additive (geo-v1 slice S4, 2026-12-11; goldbot/research/geo_demo.py `label_day`): every r2-labelled demo
+    # candidate's net R under each of geo-v1's eight exit templates (G0 the arm's own bracket), replayed once on its
+    # account's own 1m minutes from the r2 entry with the W2 bps costs the history labels carry (one cost rule inside a
+    # row, so templates compare on one scale). NULL where a template cannot be built (no decision-time ATR). A label is
+    # outcome information about a closed path: never a feature. Append-only and write-once (PRIMARY KEY, no UPDATE, no
+    # DELETE); a new replay rule is a new label_version, written beside the old rows (the key is (candidate_id,
+    # label_version), SRE re-verify S7 N1: keyed on candidate_id alone, a version bump left every candidate with an
+    # old row unlabellable for good); every reader filters on the version. A release without it never reads it
+    Migration(version=58, name="geo_template_labels", additive=True, statements=(
+        """CREATE TABLE IF NOT EXISTS geo_template_labels (
+               candidate_id TEXT NOT NULL,
+               account_id TEXT NOT NULL,
+               label_version TEXT NOT NULL,
+               net_g0 REAL NOT NULL,
+               net_g1 REAL, net_g2 REAL, net_g3 REAL, net_g4 REAL, net_g5 REAL, net_g6 REAL, net_g7 REAL,
+               written_ns INTEGER NOT NULL,
+               PRIMARY KEY (candidate_id, label_version)
+           ) STRICT""",
+        *(f"""CREATE TRIGGER IF NOT EXISTS geo_template_labels_no_{op.lower()} BEFORE {op} ON geo_template_labels
+              BEGIN SELECT RAISE(ABORT, 'geo_template_labels is append-only'); END"""
+          for op in ("UPDATE", "DELETE")),
+    )),
+    # additive (geo-v1 shadow bootstrap, quant ruling 2026-12-11; goldbot/research/geo_store.py `shadow`): the SHADOW
+    # pointer's log, apart from `geo_serving` (whose CHECK names promote, revert, freeze and close only; widening it
+    # would rebuild the table and break a rollback). `shadow` points a model that scores every GEO candidate and sends
+    # nothing; `shadow_failed` closes it at its one fixed look; `k_id` is the K row the attempt counts under (at most
+    # two per K). A release without it never reads it, so a rolled-back engine serves nothing from a shadow row.
+    # Append-only
+    Migration(version=59, name="geo_shadow", additive=True, statements=(
+        """CREATE TABLE IF NOT EXISTS geo_shadow (
+               seq INTEGER PRIMARY KEY AUTOINCREMENT,
+               model_sha TEXT NOT NULL,
+               action TEXT NOT NULL CHECK (action IN ('shadow', 'shadow_failed')),
+               k_id TEXT NOT NULL,
+               reason TEXT NOT NULL,
+               written_ns INTEGER NOT NULL
+           ) STRICT""",
+        "CREATE UNIQUE INDEX IF NOT EXISTS geo_shadow_once ON geo_shadow(model_sha, action)",
+        *(f"""CREATE TRIGGER IF NOT EXISTS geo_shadow_no_{op.lower()} BEFORE {op} ON geo_shadow
+              BEGIN SELECT RAISE(ABORT, 'geo_shadow is append-only'); END"""
+          for op in ("UPDATE", "DELETE")),
+    )),
+    # additive (geo-v1 rate tripwire, quant S6 ruling Q1; goldbot/research/geo_store.py `hold`): over the first 20
+    # session days of GEO decisions a mean above 22 candidates a day holds GEO to G0 (no sends) until the kill sim is
+    # rerun at the measured rate and every cell passes; `release` records that rerun (its log sha in `detail`).
+    # A release without this table never reads it, and it never sends on a GEO row before K anyway. Append-only.
+    # Quant S7 ruling: the tripwire is retired as a hold and nothing writes this table; serving still reads it
+    # (`geo_store.held`, fail closed), so it stays
+    Migration(version=60, name="geo_holds", additive=True, statements=(
+        """CREATE TABLE IF NOT EXISTS geo_holds (
+               seq INTEGER PRIMARY KEY AUTOINCREMENT,
+               action TEXT NOT NULL CHECK (action IN ('hold', 'release')),
+               rule TEXT NOT NULL,
+               detail TEXT NOT NULL,
+               written_ns INTEGER NOT NULL
+           ) STRICT""",
+        *(f"""CREATE TRIGGER IF NOT EXISTS geo_holds_no_{op.lower()} BEFORE {op} ON geo_holds
+              BEGIN SELECT RAISE(ABORT, 'geo_holds is append-only'); END"""
+          for op in ("UPDATE", "DELETE")),
+    )),
 )
 
 CORE: tuple[Migration, ...] = (

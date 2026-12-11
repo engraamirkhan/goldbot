@@ -14,7 +14,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from goldbot.engine import entry_refusals, exit_policy, long_bars, shadow_scoring
+from goldbot.engine import entry_refusals, exit_policy, geo_serve, long_bars, shadow_scoring
 from goldbot.engine.exploration import BROKER_BAR_LATE
 from goldbot.research import arm_rules, arm_rules_redbox, arm_rules_scalp, rl_reward
 from goldbot.research.rl_reward import Penalties
@@ -57,8 +57,9 @@ def _strings(node: ast.AST, consts: dict[str, str]) -> set[str]:
         name = left.attr if isinstance(left, ast.Attribute) else getattr(left, "id", None)
         prefix: object = consts.get(name) if name else (left.value if isinstance(left, ast.Constant) else None)
         if prefix is None and isinstance(left, ast.Attribute):
-            from goldbot.engine import exit_policy
-            prefix = getattr(exit_policy, left.attr, None)
+            from goldbot.engine import exit_policy, geo_serve
+            owner = geo_serve if ast.unparse(left.value) == "geo_serve" else exit_policy
+            prefix = getattr(owner, left.attr, None)
         if isinstance(prefix, str) and prefix.endswith(":"):
             return {prefix[:-1] + ": x"}
     if isinstance(node, ast.Constant):
@@ -134,6 +135,8 @@ def engine_reasons() -> set[str]:
     reasons |= {arm_rules.STOP_LT_FLOOR, arm_rules.STOP_GT_CAP, arm_rules_scalp.SPREAD_WIDE,
                 arm_rules_redbox.NO_NEXT_BOX, arm_rules_redbox.REPLAY_ONLY, BROKER_BAR_LATE, long_bars.WEEKEND,
                 shadow_scoring.GATE_REFUSAL + "m-1"}
+    # geo-v1 (engine/geo_serve.py `decide` / `intent`): its own refusals and its two prefixes
+    reasons |= {*geo_serve.GEO_REFUSALS, geo_serve.OFF + "not_demo", geo_serve.SKIP + "abc"}
     # the multi-symbol joins of a gate decision (`cost_probe._place`: ",".join(gd.reasons)) are read token by token
     return {r for r in reasons if r and r not in {",", "exploration:", "cap", "refused", "sent"}}
 
@@ -146,6 +149,15 @@ def test_the_engine_reason_census_finds_the_known_emitters():
               "probe_loss_above_cap", "native_stop_above_cap", "thin_cell_complete", "weekend"):
         assert r in got, r
     assert len(got) > 120
+
+
+def test_geo_reasons_are_classified_off_operational_skip_skip_the_rest_masks():
+    """geo-v1 (trading-safety on c8686955): `geo_off:*` is operational (fail closed, nothing judged), `geo_skip:*` the
+    model's own skip, and the shadow, stop-cap, not-learning and cohort refusals deterministic masks."""
+    assert rl_reward.classify(geo_serve.OFF + "no_vector") == "operational"
+    assert rl_reward.classify(geo_serve.SKIP + "abc") == "skip"
+    assert {rl_reward.classify(r) for r in geo_serve.GEO_REFUSALS} == {"mask"}
+    assert geo_serve.OFF[:-1] + ": x" in engine_reasons()          # the census sees `geo_serve.OFF + "..."`
 
 
 def test_every_block_reason_the_engine_emits_is_classified():

@@ -70,8 +70,9 @@ def test_per_timeframe_quotas_serve_the_slow_timeframes_first_and_share_each_fai
     rows += [("a", "4h", 5000 + i) for i in range(3)] + [("b", "1h", 6000 + i) for i in range(4)]
     got = fs.select_keys(_keys(rows), quotas={"1m": 10, "1h": 2, "4h": 5}, limit=1000)
     assert list(got["tf"].iloc[:5]) == ["4h", "4h", "4h", "1h", "1h"]
-    one = got[got["tf"] == "1m"]
+    one = got.iloc[:15][got.iloc[:15]["tf"] == "1m"]                         # the quota pass: each tf its floor
     assert len(one) == 10 and (one["account_id"] == "a").sum() == 5
+    assert len(got) == len(rows) and not got.duplicated().any()             # spare capacity serves the rest
     assert set(fs.TF_QUOTAS) == set(sr.CELL_TFS) and len(sr.CELL_TFS) == 9
     assert fs.TF_QUOTAS["1d"] == fs.TF_QUOTAS["1w"] == 0                     # no daily history in the engine memory
     small = fs.scaled_quotas(fs.TF_QUOTAS, 600)
@@ -83,6 +84,22 @@ def test_per_timeframe_quotas_serve_the_slow_timeframes_first_and_share_each_fai
     assert len(night) <= 600 and not night["tf"].isin(["1d", "1w"]).any() and (night["tf"] == "1m").sum() >= 1
     assert fs.scaled_quotas(fs.TF_QUOTAS, 5000) == fs.TF_QUOTAS
     assert len(fs.select_keys(_keys(rows), quotas={"1m": 10, "1h": 2, "4h": 5}, limit=4)) == 4   # the night's cap
+
+
+def test_quotas_are_a_floor_and_spare_capacity_clears_the_backlog_newest_first_never_a_quota_0_timeframe():
+    """Coverage lane 2026-12-11 (brain 12-10: 363 of 600 bars used, 1m/5m/15m backlog 2,700 candidates): the capacity
+    the quotas leave unused goes to the backlog, newest first and fair between the accounts; 1d/1w (quota 0) never."""
+    rows = [("a", "1m", i) for i in range(50)] + [("b", "1m", 100 + i) for i in range(50)]
+    rows += [("a", "15m", 1000 + i) for i in range(5)] + [("a", "1d", 2000 + i) for i in range(5)]
+    got = fs.select_keys(_keys(rows), quotas={"1m": 4, "15m": 10, "1d": 0}, limit=30)
+    assert len(got) == 30 and not got.duplicated().any()
+    assert not (got["tf"] == "1d").any()
+    assert (got["tf"] == "15m").sum() == 5
+    spill = got.iloc[9:]                                                    # after 5 x 15m + 4 x 1m
+    assert set(spill["tf"]) == {"1m"} and abs((spill["account_id"] == "a").sum() - (spill["account_id"] == "b").sum()) <= 1
+    b_spill = spill[spill["account_id"] == "b"]["decision_ns"].tolist()
+    assert b_spill == sorted(b_spill, reverse=True)                         # newest first within an account
+    assert len(fs.select_keys(_keys(rows), quotas={"1m": 4, "15m": 10, "1d": 0}, limit=1000)) == 105
 
 
 def test_two_candidates_on_one_decision_bar_are_snapshotted_once_at_the_earlier_decision(tmp_path):

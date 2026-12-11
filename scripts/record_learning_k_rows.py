@@ -37,8 +37,9 @@ def k_rows(spec: Path = SPEC) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     prereg_of: dict[str, str] = {}
     for a in raw:
-        if a.rl_policy:
-            continue        # rl-v1 (prereg-2026-11-30-rl-v1.md section 10): its K is the card's (K 3, step 4), never here
+        if a.rl_policy or a.geo_policy:
+            continue        # rl-v1 (prereg-2026-11-30-rl-v1.md section 10) and geo-v1 (prereg-2026-12-11-geo-v1.md):
+            #                 their K is the card's, never here
         if a.role != "learning":
             continue
         block = A.Learning.model_validate(a.learning)

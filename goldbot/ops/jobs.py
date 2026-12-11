@@ -238,6 +238,7 @@ from goldbot.research.exploration_data import (
     entry_bar_missing,
     label_candidates,
     label_candidates_v2,
+    label_excursions,
     learn,
     ledger_legs,
     read_obs,
@@ -619,6 +620,7 @@ def exploration_learn(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     no_entry_bar: dict[str, dict[str, int]] = {"r1": {}, "r2": {}}
     gold_ids = set(read_obs(db, instrument=GOLD)["candidate_id"])     # the only rows r1 replays
     synthetic: dict[str, int] = {}
+    excursions: dict[str, dict[str, Any]] = {}      # MFE / MAE written per account (aux 55)
     costs: dict[str, ReplayCosts] = {}
     of_day: dict[str, CostOfDay] = {}
     tonight: dict[str, ReplayCostsV2] = {}
@@ -686,6 +688,13 @@ def exploration_learn(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                 n2 = label_candidates_v2(db, bars, of_day[broker], broker=broker, cutoff=slot, account_id=account,
                                          symbol=symbol_of.get(account, "XAUUSD"))
                 labelled_v2[account] = labelled_v2.get(account, 0) + n2
+                # MFE / MAE along each r2 label's path (aux 55; learning lane 1), taken and skipped alike; a failure
+                # is the account's own entry, never an r2 error
+                try:
+                    excursions[account] = label_excursions(db, bars, broker=broker, cutoff=slot, account_id=account)
+                except Exception as exc:   # noqa: BLE001 - the labels stand; the excursions wait for the next night
+                    log.exception("excursions failed for %s", account)
+                    excursions[account] = {"error": type(exc).__name__}
                 mine = legs[legs["account_id"] == account] if not legs.empty else legs
                 synthetic[account] = synthetic_stop_fills(mine, bars)       # within tonight's bar window
             except Exception as exc:   # noqa: BLE001 - one account's r2 never stops r1 or another account
@@ -695,7 +704,7 @@ def exploration_learn(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                  "legs": {b: dict(m.fills) for b, m in tonight.items()},
                  "entry_at_quote_share": {b: m.entry_at_quote_share for b, m in tonight.items()},
                  "legs_excluded": {**leg_excluded, "stop_no_bar": stop_no_bar},
-                 "synthetic_stop_fills": synthetic, "error": r2_error}
+                 "synthetic_stop_fills": synthetic, "excursions": excursions, "error": r2_error}
     out: dict[str, Any] = {}
     if voided_ok:
         seen = read_obs(db)["broker"].dropna()
@@ -2565,7 +2574,8 @@ def monthly_walkforward(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
 
 
 def rl_update(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
-    """Daily at 21:15 UTC (rl-v1 card section 3; research/rl_update.py): shadow decisions, then one posterior per
+    """Not scheduled since 2026-12-11 (rl-v1 closed 2026-12-05, learning_contract.CLOSED_SPECS); was:
+    daily at 21:15 UTC (rl-v1 card section 3; research/rl_update.py): shadow decisions, then one posterior per
     enabled demo probe_only account and variant on the replay targets resolved by 21:00 UTC, each through the
     pre-serve check. Nothing without an aux.db; nothing is published while dp-v1 v0 is not served (reported in
     `not_started`). Learning versions only: 0 K, never evidence; nothing here sends an order."""
@@ -2582,7 +2592,8 @@ def rl_update(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
 
 
 def rl_shadow(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
-    """Daily at 21:05 UTC, the rl-v1 chain's first step (research/rl_update.shadow_step): one row per (event, variant)
+    """Not scheduled since 2026-12-11 (rl-v1 closed 2026-12-05, learning_contract.CLOSED_SPECS); was:
+    daily at 21:05 UTC, the rl-v1 chain's first step (research/rl_update.shadow_step): one row per (event, variant)
     for the events up to the 21:00 cutoff, then the cutoff's shadow mark. Research only: nothing here sends an order."""
     from goldbot.db.connection import db_path
     from goldbot.research import rl_update as R
@@ -2593,7 +2604,8 @@ def rl_shadow(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
 
 
 def rl_targets(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
-    """Daily at 21:10 UTC, the rl-v1 chain's second step (goldbot/ops/rl_targets.py): the replay targets of the days
+    """Not scheduled since 2026-12-11 (rl-v1 closed 2026-12-05, learning_contract.CLOSED_SPECS); was:
+    daily at 21:10 UTC, the rl-v1 chain's second step (goldbot/ops/rl_targets.py): the replay targets of the days
     settled by the 21:00 UTC cutoff, after rl_shadow's mark. Research only: writes policy_replay_targets, never an
     order or a posterior."""
     from goldbot.db.connection import db_path
@@ -2602,6 +2614,24 @@ def rl_targets(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
         return {}
     now = ctx.clock() if ctx.clock is not None else pd.Timestamp.now(tz="UTC")
     return T.run(Database.open(ctx.state_dir, "aux"), now, accounts=ctx.accounts)
+
+
+def geo_label(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
+    """geo-v1 card section 10, daily at 23:35 UTC (goldbot/ops/geo_jobs.py): template labels, kill rule, auto-revert."""
+    from goldbot.ops import geo_jobs
+    return geo_jobs.geo_label(ctx, slot)
+
+
+def geo_finetune(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
+    """geo-v1 card section 10, daily at 23:50 UTC (goldbot/ops/geo_jobs.py): the served model's nightly fine-tune."""
+    from goldbot.ops import geo_jobs
+    return geo_jobs.geo_finetune(ctx, slot)
+
+
+def geo_refit(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
+    """geo-v1 card section 10, Sunday 15:30 UTC (goldbot/ops/geo_jobs.py): the weekly full refit."""
+    from goldbot.ops import geo_jobs
+    return geo_jobs.geo_refit(ctx, slot)
 
 
 def sr_v4_cost_inputs(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
@@ -2651,9 +2681,12 @@ JOBS: dict[str, Callable[[JobContext, pd.Timestamp], dict[str, Any]]] = {
     "sr_v4_cost_inputs": sr_v4_cost_inputs,       # sr-v4 Phase B: slip rows + DTB3 before the roll (winter slot)
     "sr_v4_cost_inputs_summer": sr_v4_cost_inputs,  # ... the same job in the US-summer hour (one slot skips)
     "sr_v4_harm": sr_v4_harm,                     # prereg rev 9 (9): sr-v4 H-v0 harm watch, suspends the gate on harm
-    "rl_update": rl_update,                       # rl-v1 H-112: daily posteriors + shadow decisions (research/rl_update.py)
-    "rl_shadow": rl_shadow,                       # rl-v1 chain 1: shadow rows + mark (research/rl_update.shadow_step)
-    "rl_targets": rl_targets,                     # rl-v1 chain 2: replay targets after the mark (ops/rl_targets.py)
+    "geo_label": geo_label,                       # geo-v1 card 10: template labels, kill rule, auto-revert (23:35)
+    "geo_finetune": geo_finetune,                 # geo-v1 card 10: nightly fine-tune of the served model (23:50)
+    "geo_refit": geo_refit,                       # geo-v1 card 10: Sunday full refit once the history read passed
+    # rl_shadow, rl_targets and rl_update are not scheduled: rl-v1 closed by dependency 2026-12-05
+    # (docs/research/prereg-2026-11-30-rl-v1.md); their code stays, and learning_contract.CLOSED_SPECS fails health
+    # and the unit suite if any of them is added back (plan 2026-12-11 lane 2)
 }
 
 

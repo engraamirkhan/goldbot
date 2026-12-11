@@ -5,11 +5,116 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- geo-v1 history rows builder `scripts/research/geo_history_rows.py` (card prereg-2026-12-11-geo-v1.md sections 1, 5).
+  It builds the `--rows` parquet that `geo_v1_train.py` books, which was the first missing link of the retraining chain.
+  - Candidates and features come from the pinned sr-v4 rows (`rows_native` f025cff1), read through the sr-v4 loader:
+    pinned sha, parity mask at both brokers, vol-match acceptance and the r11 tier drop. The parity masks are
+    unioned across timeframes (quant R2, card section 1): a column failing at any card tf is NaN on every
+    row, which leaves 27 market columns (`bars_since_jump` passes at 1m only and drops out).
+  - Labels are `geo_labels.template_labels` G0..G7 with `SimCosts.w2()`. The entry is the mid open of the 1m bar
+    holding decision_utc + `arms.send_delay_s`, so always the decision minute (quant ruling R1, card section 1).
+    A row whose minute has no bar is dropped, never entered later. The r2 ask/bid fill is not used: it would
+    charge the half spread twice (0.14-0.24 R a candidate). Only the per-arm `r2_entry_offset_r` is reported.
+  - It refuses the holdout, test_old, confirm and late features, in the dry run as well. `--out` refuses a path
+    inside the repo and refuses rows that miss the card's NOT_READY floors. It never computes a Δ.
+  - Mac dry run, 2026-12-11: 91,513 candidates after the tier drop (60,471 dropped); OOF events 2014 9,826,
+    2015 12,320, 2016 11,974, 2017 15,271; 792 days; coverage 0.9996 on the 27 columns. The
+    floors are met. Nothing was labelled or written.
+- geo-v1 S4 wiring (ADR 0122; card docs/research/prereg-2026-12-11-geo-v1.md section 10). New jobs:
+  - `geo_label` (23:35 UTC daily) writes all-template labels of every r2-labelled demo candidate, taken or not
+    (aux 58 `geo_template_labels`, write-once). It then runs the kill rule (e-process vs G0 > 20, or Δ < -0.05 R after
+    500, written to geo_suspended) and the auto-revert.
+  - `geo_finetune` (23:50 UTC daily) and `geo_refit` (Sunday 15:30 UTC) are learning jobs that report the standard
+    keys. They do nothing (`k_not_booked`) until a geo-v1 K row carries both spec_sha and loop_sha. The refit also
+    waits for the history PASS.
+
+  The demo frame admits only rows decided from 2026-11-15 whose CURRENT_SNAPSHOTS read_rule is engine_read-1/-2.
+
+  Serving (`engine/geo_wiring.py`, aux.db store) runs on icm-probe only (`geo_policy: true`), on five GEO rows:
+  Z9DGEO, Z10DGEO, Z5PGEO, Z3DGEO and RBR15GEO. Every decision is shadow until the history PASS. The rows stay
+  entry_refused until each per-row k_id resolves and its control runs; that needs a research-director ruling. The
+  runner `scripts/research/geo_v1_train.py` dry-runs by default; `--apply` makes the one history read.
+
+  Two items are open, both blocking the first send:
+  - no first promotion is possible without a shadow pointer, because refit needs prequential and prequential needs
+    served decisions;
+  - the kill threshold's false-alarm simulation has not been run.
+
+  Also fixed: G6 at serving trailed by 1 ATR, where the labels and the card use 1.5 ATR (`geo_templates.TRAIL_R`).
+- geo-v1 S6 fixes (quant S6 ruling, SRE re-verify, code review C1-C5; card section 8, 10, 10a). loop_sha moves once
+  to 909c17ed…e6ee; spec_sha unchanged.
+  - Kill clause 2 and revert clause 2 are a day-clustered bound (n ≥ 500 / 200, m̄ < −0.05 R, m̄ + 3.0·SE_day < 0);
+    the union sim passes KILL_Z = 3.0 in every cell (log cf0fb2dd…c721).
+  - Rate tripwire (aux 60 `geo_holds`): over 22 GEO candidates a session day in the first 20 days, GEO serves G0
+    until a rerun at the measured rate passes. The measured base-arm rate (Q3, a month-old snapshot) is about 42 a
+    day and a rerun there fails every rung: expect the tripwire to matter.
+  - Demo labels geo-demo-w2-2: entry is the mid open of the decision + send-delay minute; labelled only once the whole
+    hold is past; stale-version rows WARN; a bars error is reported per account, not swallowed.
+  - `killed` is terminal (WARN, never FAIL); `weekly_only:<day>` is gated 7 days; only the history read's two waits
+    are gated, by exact name; a stalled shadow reports `shadow:no_decisions`.
+  - record_geo_rows refuses a K row booked on another loop_sha.
+- geo-v1 S7 fixes (SRE re-verify N1-N3, N5 and the quant S7 ruling on the 42-a-day candidate rate; card sections 8,
+  10, 10a). loop_sha moves once to a42b0b0f…3eda; spec_sha unchanged at 9d1d1637…30e2.
+  - Labels: aux 58 `geo_template_labels` is keyed on (candidate_id, label_version), so a label-version bump relabels
+    (it left every old-version candidate unlabellable for good). `geo:stale_label_version:<n>` counts window
+    candidates with no current label and goes to 0 once they are relabelled.
+  - `killed:<latch day>` WARNs for 7 days, then FAILs until the research director records the closure in
+    CLOSED_SPECS; `weekly_only` is always dated (the Pointer refuses it without `frozen_ns`).
+  - Kill and revert read a capped harm stream (16 model rows a session day, lowest sha256 of the candidate id) and
+    clause 2 needs 20 session days. The v3 sim (24 cells, 10k reps; log 6a154ecf…e312) passes first at
+    KILL_E = REVERT_E = 25, KILL_Z = 3.5 (worst revert union 0.0524, champion t3 ICC 0.075 at 100 a day).
+  - The rate tripwire is retired as a hold (`geo_rate` reported only; nothing writes aux 60). The release CLI (N4) is
+    dropped. `geo_label` WARNs `geo:label_attrition` when aged-out plus no-path labels exceed 5 % of decisions.
+  - RUNBOOK: the history-rows copy goes through a private `mktemp -d` directory in one line, never /tmp; the rows
+    build is the one accepted Mac step (market data stays local-only).
+- geo-v1 shadow bootstrap. This fixes the promotion deadlock: a parentless refit never had a prequential read, and the
+  fine-tune said no_champion. Sources: the quant ruling of 2026-12-11; card section 10a; aux 59 `geo_shadow`.
+
+  When nothing is served, the first refit that passes the history gate enters SHADOW. A SHADOW:
+  - scores every GEO candidate and sends nothing, even under PASS;
+  - gets one look, at 20 session days and 200 decisions: it is promoted if strictly above G0 and the random template
+    with coverage ≥ 0.80 and no kill latched, and otherwise writes shadow_failed.
+
+  At most two shadows are allowed per K; after that the run reports "bootstrap NULL (underpowered)". Champion
+  challengers now hold below 20 days or 200 rows (`prequential:thin`) and read the champion's lineage only.
+
+  The loop constants are one record, `goldbot/research/geo_constants.py`, and are hashed into loop_sha. loop_sha now
+  covers geo_loop, geo_store, geo_demo and geo_constants, and moved to 606677e8…bdf. The K row must carry the new
+  value.
+
+  The kill sim (`scripts/research/geo_kill_sim.py`, 0 K) gives KILL_E = REVERT_E = 20; log sha256 b03917f6…2e4e.
+  Its second clause (−0.05 R after 500) false-alarms 23 % to 41 % under the null. That is open for a quant ruling.
+
+  The learning contract reads `shadow_pointer` as gated ok until 2027-02-15 (the amended G3).
+- Learning coverage (lane 1 of the 2026-12-11 learning-stage plan, data-engineer). Brain diagnosis of the 12-06 self_retrain run, read-only: of icm's 11,623 labels, 6,958 (60 %) and of vantage's 2,414, 1,145 (47 %) were decided before NOMINAL_FROM (2026-11-15). No strictly point-in-time snapshot can exist for them: minute write stamps began 2026-11-13 and the 11-25 minute-revision audit failed. So coverage is read on admissible rows: icm 3,396 of 4,516 (75 %), vantage 389 of 1,203 (32 %). The gaps had three causes. (1) Throughput: the nightly pass used 363 of its 600 bars, with quotas scaled below the 1m/5m/15m arrival rate, so 2,700 candidates waited (icm no_snapshot 1,035, vantage 171). `feature_snapshots.select_keys` now treats each quota as a floor and gives spare capacity to the backlog, newest first. `snapshot_max_decisions` is 600 -> 2400, still inside the 25-minute deadline. (2) Vantage audit exclusions (643): these are rows written under the pre-`engine_read` rule (read_rule NULL). They read unstamped release minutes in their last day. Every `engine_read-1/-2` row since 12-08 audits clean on all three accounts (brain sample: vantage 157/157, icm-probe 95/95, icm-demo 143/143). They are fixed only by a write-once re-snapshot under the current rule (follow-up, not in this change). (3) Vantage had no controls: aux.db shows no LCZ* row on vantage-demo, and twin_report has flagged 6 vantage rows "control not recorded on broker" every night since 12-06. LCZ3D, LCZ5P, LCZ9D and LCZ10D (spec replay_only: recorded refused, never sent) are now registered on vantage-demo through a frozen `ops.accounts.SHARED_REPLAY_CONTROLS` pair rule. The engine refuses at start any listed id whose row is not a replay-only control. S1A and S1B's control S0 sends orders, so it is not shared. This supersedes the 12-01 cohort amendment's "no LC* control on vantage". It needs research-director and quant sign-off and a trading-safety review before deploy. Separately, MFE/MAE: aux 55 adds six nullable `exploration_obs` columns (ADD COLUMN only, WAL-safe). The nightly labeller writes them once per r2-labelled candidate, taken or skipped, along the r2 path. A path that no longer matches its r2 row is counted and never written. The result is under `replay_v2.excursions`.
+- Learning-job output contract, review round 1 (SRE, trading-safety): `learning_jobs` is its own health check (told
+  on Telegram, NOTIFY_ON_WARN) and `feedback_loop` is back to its old writers, so a standing learning-jobs FAIL never
+  hides a later feedback_loop FAIL; the daily `ci-loop` issue carries both. recalibrate's `{}` (no champion or
+  challenger) is WARN `not_started no champion/challenger`, not an immediate FAIL; only results carrying
+  `output_contract` are judged, so a pre-contract result does not fire on the first pass after deploy. The scheduler
+  calls the job alone in its try and marks the result in a separate one (a NaN count reads 0; a failed mark keeps
+  the run ok). A nightly_costs run for a market-closed UTC day (weekend, CME metals holiday incl. 24-25 Dec) does not
+  advance the streak. RUNBOOK "Learning jobs": known gap until G3 2027-01-15 vs a new failure, self_retrain FAIL on
+  its third weekly WARN, deploy-day alerts.
+- Learning-job output contract (plan 2026-12-11 lane 2, ml-proposal section 5; goldbot/ops/learning_contract.py):
+  "a result that publishes 0 / writes 0 rows / changes 0 weights, or has any not_started, is WARN; 3 consecutive
+  WARNs or an empty result is FAIL; a job still scheduled after its spec is closed is FAIL". Judged jobs:
+  nightly_costs (bandit/broker weights), recalibrate, self_retrain; the geo-v1 fine-tune joins by returning
+  `rows_in`, `weights_changed`, `published`, `not_started` and an entry in LEARNING_JOBS. The scheduler stores each
+  run's mark (status, what was zero, streak, since) in its result under `output_contract`. Surfaced as the
+  `learning_jobs` line of health `feedback_loop` (and the daily `ci-loop` issue) and the findings row
+  LEARNING-JOBS-PRODUCE (`learning_jobs_produce`). Expected after deploy: feedback_loop WARN on self_retrain
+  (published 0) until a model serves, FAIL from its third such run; recalibrate FAILs at once if it still returns `{}`
+  (no champion or challenger).
+- rl_shadow, rl_targets and rl_update are unscheduled (rl-v1 closed by dependency 2026-12-05,
+  docs/research/prereg-2026-11-30-rl-v1.md): out of JOBS and the scheduler settings, code kept. A closed spec back in
+  JOBS fails tests/test_learning_contract.py and health. `rl_chain` is absent while no chain job is scheduled.
 - `protection_check` (RUNBOOK 0.3f P3) can pass again: it failed `ObserveOnlyRefused` on every account (CFO read
   2026-12-11), because it read `account_positions` through an observe-only client and ADR 0063 keeps positions out of
   OBSERVE_METHODS. It now reads through `PositionsOnlyBroker` (goldbot/ops/protection_check.py): one allowed method,
   `account_positions`; every other bridge method, orders, stop changes and closes included, is refused by the client
   before the network. OBSERVE_METHODS and the bridge are unchanged (brain-only change; no MT5 box deploy).
+- Old-rule re-snapshot (learning lane 1 follow-up, data-engineer-staff, quant ruling 2026-12-11). Brain, read-only: 730 nominal snapshots decided on/after 2026-11-15 fail the nominal audit, all `read_rule` NULL (vantage-demo 645, icm-probe 76, icm-demo 9; no `engine_read-1/-2` row fails). Every one read an unstamped release minute in its last day, from a live hole after the cut-over that the old rule filled from the release. `engine_read` never reads such a minute: on the engine view all 645 vantage rows audit clean. aux 57 adds `exploration_feature_resnapshots`: append-only and write-once, with `read_rule`, `computed_at_ns` and the rule each row replaces. The nightly rows are never touched. Readers take a candidate's row by one fixed rule, `feature_snapshots.CURRENT_SNAPSHOTS`: the re-snapshot row if there is one, else the nightly row. These readers use it: self_retrain `_snapshots`/`_snapshot_tried`, `read_snapshots`, `snapshot_pit`, `coverage` and the snapshot audit. The audit checks a current-rule row against the minutes that rule reads. One-off job: `scripts/research/resnapshot_old_rule.py`. By default it is a dry run on a backup copy; `--apply` writes. It must run after the deploy and before the next self-retrain (Sunday 15:00 UTC). It refuses (`ScoredReadBooked`) once an ok self-retrain run is recorded at or after its first row. Projected at today's cutoff: vantage with_features/admissible 960/2,057 (47 %) -> 1,603/2,057 (78 %), icm 71 % -> 72 %. The remaining gap is the no_snapshot backlog (vantage 454), which the lane-1 throughput fix clears. aux 56 on this branch is a DROP-ON-REBASE placeholder for geo S2. Quant review of fc35fd04 added three changes. (1) The re-snapshot reads an unstamped minute only if its nominal close is before 2026-11-13. On the brain this drops 748 engine-view versions per account; all 730 rows still rebuild ok and audit clean, so the projection is unchanged. (2) A geo-v1 finetune or refit artifact (`geo_models.written_ns`) built at or after the first re-snapshot row also closes the job. (3) `drift._sr_rows` reads CURRENT_SNAPSHOTS.
 - Z9D stops sending (research-director ruling 2026-12-11, PERF-BLEEDING-ARMS regression; ADR 0106 survival first,
   the 11-22 evidence rule; reverses the 12-08 keep): `control_mode: replay_only` on every account (hash-neutral, 0 K;
   candidates keep recording taken 0 with r2 labels; RiskGate, stops, exits and caps unchanged). icm-probe fills opened

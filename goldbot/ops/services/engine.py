@@ -549,6 +549,24 @@ def wire_terminal_check(eng: Any, acc: Any, verify: Callable[[Any], str | None] 
         eng.terminal.server = str(getattr(acc, "server", "") or "").strip() or None
 
 
+def wire_geo(eng: Any, acc: Any, settings: Any) -> None:
+    """geo-v1 (S4, ADR geo-v1 serving topology): geo_serve and its aux store on a demo icm geo_policy account with GEO
+    rows (`engine.geo_wiring.wire`). Never raises: the geo imports and the registry path are inside the guard, so a
+    broken geo module or setting leaves geo off (GEO rows send nothing, every other row unchanged) and never stops
+    an engine, real-money ones included (trading-safety review 2026-12-11 LOW d)."""
+    try:
+        from goldbot.engine import geo_wiring
+        from goldbot.research.windows import READS_LEDGER
+        reg = Path(settings.research.registry)
+        geo_wiring.wire(eng, acc, state_dir=eng.cfg.state_dir, registry=reg, ledger=reg.parent / READS_LEDGER)
+    except Exception as exc:                  # noqa: BLE001 - geo off; the engine and every exit go on
+        log.warning("geo-v1 serving not wired on %s (%s): GEO rows send nothing", getattr(acc, "account_id", "?"),
+                    type(exc).__name__)
+        ex = getattr(eng, "exploration", None)
+        if ex is not None:
+            ex.geo = None
+
+
 def approval_ids_problem(account_id: str) -> str | None:
     """Why no approval card could carry this account's proposal ids, or None (trading-safety review LOW-2 of 2c6e805):
     the longest id, from the engine's own `Engine._proposal_id` (it reads only `cfg.account_id`, so it is called on a
@@ -798,6 +816,7 @@ def _run_engine(account_id: str, watch: "LoopWatch") -> None:
     # rl-v1 (R201 slice A): dp-v1's served PCs on the exploration block of an account that serves a variant; any
     # failure leaves them off, so every RL decision is rl_gate:stale and nothing else changes
     rl_serve.wire(eng, settings.research.models_dir, load_dp_serve)
+    wire_geo(eng, acc, settings)
     from goldbot.engine import history
     history.record_boot(eng, held=writer.held, at=boot_at)   # the nightly read proves this boot's rows by it
     if shadow_host and eng.store is not None:      # replica agents (box_break_close): carried state, shadow only

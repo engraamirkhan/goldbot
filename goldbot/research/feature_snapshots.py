@@ -106,6 +106,16 @@ Row = tuple[str, str, "Snapshot | None", int, int, "str | None"]
 # version-precise (an honest correction of a quarantined minute is read); -1 rows differ only on icm accounts' context
 # columns (about 1e-3 relative) while the 2026-10-26 span is inside their 90,000-minute window
 READ_RULE = "engine_read-2"
+# The one-off re-snapshot's table (research/resnapshot.py, aux migration 57): a candidate's old-rule row that failed the
+# nominal audit gets one row there under READ_RULE. Every reader takes a candidate's row by this FIXED rule, never by
+# its values, fit or outcome: the re-snapshot row when there is one (always the newer rule: it is written only over a
+# row of an older rule), else the nightly row. A candidate has at most one row in each table, so one row here
+RESNAPSHOTS = "exploration_feature_resnapshots"
+_SNAP_COLS = "candidate_id, status, vector_sha256, decision_ns, available_utc_max_ns, pit, nominal_minutes, read_rule"
+CURRENT_SNAPSHOTS = (f"(SELECT {_SNAP_COLS} FROM {RESNAPSHOTS} UNION ALL "
+                     f"SELECT {', '.join('n.' + c.strip() for c in _SNAP_COLS.split(','))} "
+                     f"FROM exploration_feature_snapshots n WHERE NOT EXISTS "
+                     f"(SELECT 1 FROM {RESNAPSHOTS} r WHERE r.candidate_id = n.candidate_id))")
 
 
 class Snapshot(FrozenRecord):
@@ -265,13 +275,27 @@ def _tf_seconds(tf: str) -> int:
 def select_keys(keys: pd.DataFrame, *, quotas: Mapping[str, int] | None, limit: int) -> pd.DataFrame:
     """The night's decision bars: without `quotas` the newest `limit` shared between the accounts (`_fair`); with
     them each timeframe's quota (DEFAULT_TF_QUOTA when unnamed), the slowest timeframe first, each `_fair`, then at
-    most `limit` in that order."""
+    most `limit` in that order. Work-conserving (coverage lane 2026-12-11): the quotas are each timeframe's floor, not
+    its ceiling. Capacity they leave unused goes to the remaining keys of every timeframe with a quota above 0, newest
+    first and `_fair` between the accounts. Brain 2026-12-10: the 600-bar cap was scaled to quotas of 94 for 1m and 126
+    for 15m against about 150 and 180 bars arriving a day, so the night used 363 of 600 bars and a 2,700-candidate
+    backlog never cleared."""
     if quotas is None:
         return _fair(keys, limit)
     parts = [_fair(g, int(quotas.get(str(tf), DEFAULT_TF_QUOTA)))
              for tf, g in sorted(keys.groupby("tf", sort=False), key=lambda t: (-_tf_seconds(str(t[0])), str(t[0])))]
     parts = [p for p in parts if len(p)]          # a timeframe with quota 0 is skipped
-    return pd.concat(parts, ignore_index=True).head(limit) if parts else keys.iloc[0:0]
+    first = pd.concat(parts, ignore_index=True).head(limit) if parts else keys.iloc[0:0]
+    room = limit - len(first)
+    if room <= 0:
+        return first
+    open_tf = keys["tf"].astype(str).map(lambda tf: int(quotas.get(tf, DEFAULT_TF_QUOTA)) > 0).to_numpy(dtype=bool)
+    taken = pd.MultiIndex.from_frame(first[["account_id", "tf", "decision_ns"]]) if len(first) else None
+    left = keys[open_tf]
+    if taken is not None and len(left):
+        left = left[~pd.MultiIndex.from_frame(left[["account_id", "tf", "decision_ns"]]).isin(taken)]
+    spill = _fair(left, room)
+    return pd.concat([first, spill], ignore_index=True) if len(spill) else first
 
 
 def scaled_quotas(quotas: Mapping[str, int], cap: int) -> dict[str, int]:
@@ -428,10 +452,11 @@ def snapshot_pending(db: Database, store: Any, *, broker_of: Mapping[str, str], 
 
 def read_snapshots(db: Database, *, pit: str | None = None, read_rule: str | None = None) -> pd.DataFrame:
     """Every candidate's stored vector (status ok; only `pit` written or nominal rows when given; only rows built with
-    `read_rule`, e.g. READ_RULE, when given: ADR 0120), one column per feature, indexed by candidate id."""
+    `read_rule`, e.g. READ_RULE, when given: ADR 0120), one column per feature, indexed by candidate id. A candidate's
+    row is its CURRENT_SNAPSHOTS row (a re-snapshot over the nightly one)."""
     with db.connection() as conn:
         rows = conn.execute(
-            "SELECT s.candidate_id, v.features FROM exploration_feature_snapshots s "
+            f"SELECT s.candidate_id, v.features FROM {CURRENT_SNAPSHOTS} s "
             "JOIN exploration_feature_vectors v ON v.sha256 = s.vector_sha256 WHERE s.status = 'ok' "
             "AND (? IS NULL OR s.pit = ?) AND (? IS NULL OR s.read_rule = ?)",
             (pit, pit, read_rule, read_rule)).fetchall()
@@ -442,9 +467,9 @@ def read_snapshots(db: Database, *, pit: str | None = None, read_rule: str | Non
 
 
 def snapshot_pit(db: Database, candidate_id: str) -> tuple[str | None, int | None]:
-    """(pit, nominal_minutes) of a candidate's snapshot; (None, None) without one."""
+    """(pit, nominal_minutes) of a candidate's snapshot (its CURRENT_SNAPSHOTS row); (None, None) without one."""
     with db.connection() as conn:
-        r = conn.execute("SELECT pit, nominal_minutes FROM exploration_feature_snapshots WHERE candidate_id = ?",
+        r = conn.execute(f"SELECT pit, nominal_minutes FROM {CURRENT_SNAPSHOTS} s WHERE candidate_id = ?",
                          (candidate_id,)).fetchone()
     return (None, None) if r is None else (r[0], r[1])
 
@@ -453,16 +478,28 @@ def coverage(db: Database, *, since: pd.Timestamp, instruments: Mapping[str, str
     """GOLD candidates decided since `since`, how many have a snapshot row, how many carry features and how many of
     those are strictly point in time (`pit` written): the review's "snapshot coverage ratio", reported nightly
     (memory verify-learning-outputs: show counts, never schedules)."""
+    from goldbot.research.self_retrain import NOMINAL_FROM
     cut = int(pd.Timestamp(since).tz_convert("UTC").value)
     with db.connection() as conn:
         df = pd.read_sql_query(
-            "SELECT o.arm_id, s.status, s.pit FROM exploration_obs o LEFT JOIN exploration_feature_snapshots s "
-            "ON s.candidate_id = o.candidate_id WHERE o.decision_ns >= ?", conn, params=(cut,))
+            "SELECT o.arm_id, o.decision_ns, s.status, s.pit, r.candidate_id IS NOT NULL AS labelled "
+            f"FROM exploration_obs o LEFT JOIN {CURRENT_SNAPSHOTS} s ON s.candidate_id = o.candidate_id "
+            "LEFT JOIN exploration_replay r ON r.candidate_id = o.candidate_id AND r.replay_version = 'r2' "
+            "WHERE o.decision_ns >= ?", conn, params=(cut,))
     df = _gold(df, instruments) if not df.empty else df
     n = len(df)
     ok = int((df["status"] == "ok").sum()) if n else 0
+    # quant on learning lane 1 (2026-12-11): every coverage read states both ratios. Admissible: decided on or after
+    # self_retrain.NOMINAL_FROM (no earlier decision can get a point-in-time snapshot)
+    adm = (df["decision_ns"].astype("int64") >= int(NOMINAL_FROM.value)).to_numpy() if n else np.zeros(0, dtype=bool)
+    lab = df["labelled"].astype(bool).to_numpy() if n else np.zeros(0, dtype=bool)
+    n_adm, ok_adm = int(adm.sum()), int(((df["status"] == "ok").to_numpy() & adm).sum()) if n else 0
     return {"candidates": n, "snapshots": int(df["status"].notna().sum()) if n else 0, "with_features": ok,
-            "written_pit": int((df["pit"] == "written").sum()) if n else 0, "ratio": ok / n if n else None}
+            "written_pit": int((df["pit"] == "written").sum()) if n else 0, "ratio": ok / n if n else None,
+            "admissible": n_adm, "labels": int(lab.sum()),
+            "features_of_admissible": ok_adm / n_adm if n_adm else None,
+            "admissible_of_labels": int((adm & lab).sum()) / int(lab.sum()) if lab.any() else None,
+            "admissible_of_candidates": n_adm / n if n else None}
 
 
 # ---------------------------------------------------------------------------------------------- sanity
@@ -494,8 +531,8 @@ def shuffled_label_auc(X: pd.DataFrame, y: np.ndarray, *, seed: int = 0, columns
     return label_auc(X, np.random.default_rng(seed).permutation(np.asarray(y)), columns=columns, seed=seed)
 
 
-__all__ = ["ACCOUNT_RETRY_AFTER", "ENGINE_MINUTES", "FEATURE_WINDOW", "MAX_ATTEMPTS", "READ_RULE", "SNAPSHOT_BUDGET",
-           "TF_QUOTAS",
+__all__ = ["ACCOUNT_RETRY_AFTER", "CURRENT_SNAPSHOTS", "ENGINE_MINUTES", "FEATURE_WINDOW", "MAX_ATTEMPTS", "READ_RULE",
+           "RESNAPSHOTS", "SNAPSHOT_BUDGET", "TF_QUOTAS",
            "engine_read", "live_cutover", "scaled_quotas",
            "Snapshot", "coverage", "decision_features", "label_auc", "read_snapshots", "select_keys",
            "shuffled_label_auc", "snapshot_deadline", "snapshot_pending", "snapshot_pit"]

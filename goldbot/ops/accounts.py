@@ -40,7 +40,7 @@ import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Collection, Iterable, Iterator, Literal
+from typing import Any, Callable, Collection, Iterable, Iterator, Literal, Mapping
 
 from pydantic import ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -337,6 +337,14 @@ SHARED_RL_ARMS: frozenset[str] = frozenset({"RBR15RL", "RBRC15"})
 COHORT_VANTAGE_ARMS: frozenset[str] = frozenset({"RBR15", "Z3D", "Z5P", "Z9D", "Z10D", "S1A", "S1B"})
 COHORT_SHARED: dict[frozenset[str], frozenset[str]] = {
     frozenset({"icm-probe", "vantage-demo"}): COHORT_VANTAGE_ARMS}
+# learning lane 1 (2026-12-11; twin_report 12-06..12-11: six vantage cohort rows "control not recorded on broker", so
+# no vantage twin and no vantage model): the dedicated learning controls of the cohort arms Z3D, Z5P, Z9D and Z10D,
+# frozen in code, may be registered on this one pair of accounts (two brokers, both demo and probe_only). Each is a
+# spec `role: control, control_mode: replay_only` row (recorded refused, never queued, never sent on any account);
+# `engine.exploration.shared_control_problems` refuses at engine start a listed id whose row is anything else. S0
+# (S1A/S1B's control) sends on icm-probe and is not listed
+SHARED_REPLAY_CONTROLS: dict[frozenset[str], frozenset[str]] = {
+    frozenset({"icm-probe", "vantage-demo"}): frozenset({"LCZ3D", "LCZ5P", "LCZ9D", "LCZ10D"})}
 
 
 class RlPolicy(FrozenRecord):
@@ -393,6 +401,11 @@ class Account(Record):
     # Refused at load off demo, and unless the account names its server clock (`server_tz`, NY+7 or an IANA zone):
     # the reward's masks read it and never assume a default (quant G2). None on every account until Phase B
     rl_policy: RlPolicy | None = None
+    # geo-v1 (architecture 2026-12-11 reading 6: "Serving accounts. icm only"; section 4 "not demo now" sends nothing):
+    # this DEMO icm account may serve its `<ARM>GEO` rows (goldbot/engine/geo_serve.py). Refused at load off demo or on
+    # another broker; `geo_serve.load` refuses again, and the engine checks demo at every decision and the RiskGate at
+    # every order. Off on every account
+    geo_policy: bool = False
     # PD decision 2026-10-26 (ADR 0043 host cap): the RiskGate's open-position cap for THIS account, replacing
     # risk.max_positions_per_account (2) here only. Accepted on a demo probe_only account only (refused at load
     # otherwise); None = the global value
@@ -573,6 +586,15 @@ class Account(Record):
         predicate at every decision and in the RiskGate). A non-demo account with deep_policy fails at load, loudly."""
         if self.deep_policy and self.mode != "demo":
             raise ValueError("deep_policy is allowed on demo accounts only (dp-v1 section 9): real money never serves it")
+        return self
+
+    @model_validator(mode="after")
+    def _geo_policy_demo_icm_only(self) -> Account:
+        """geo-v1 reading 6 and section 4: `geo_policy` loads on a demo icm account only; real money never serves it."""
+        if self.geo_policy and self.mode != "demo":
+            raise ValueError("geo_policy is allowed on demo accounts only (geo-v1 section 4): real money never serves it")
+        if self.geo_policy and self.broker != "icm":
+            raise ValueError(f"geo_policy serves on icm accounts only (geo-v1 reading 6), not {self.broker}")
         return self
 
     @model_validator(mode="after")
@@ -1021,6 +1043,7 @@ def load_accounts(path: Path | None = None, *, logins: bool = True) -> dict[str,
                                model_gate=bool(a.get("model_gate", False)),
                                deep_policy=bool(a.get("deep_policy", False)),   # dp-v1 G4: refused at load off demo
                                rl_policy=RlPolicy(**a["rl_policy"]) if a.get("rl_policy") else None,
+                               geo_policy=bool(a.get("geo_policy", False)),     # geo-v1: refused at load off demo/icm
                                pilot=PilotRules(**(a.get("pilot") or {})),
                                order_lane=a.get("order_lane", False),    # BACKLOG 135: read by the bridge
                                store_symbol=a.get("store_symbol"), contract_size=a.get("contract_size"),
@@ -1126,6 +1149,31 @@ def cohort_shared(a: Account, b: Account, arm_id: str) -> bool:
                     and x.mode == "demo" and x.probe_only for x in (a, b)))
 
 
+def control_shared(a: Account, b: Account, arm_id: str) -> bool:
+    """Whether `arm_id` may be registered on both accounts as a replay-only control (SHARED_REPLAY_CONTROLS): the pair is
+    listed, on two brokers, the id is in its frozen set and both accounts are demo and probe_only. The spec side (a
+    `role: control, control_mode: replay_only` row) is `engine.exploration.shared_control_problems`'s, at engine start."""
+    allowed = SHARED_REPLAY_CONTROLS.get(frozenset({a.account_id, b.account_id}), frozenset())
+    return (arm_id in allowed and a.broker != b.broker
+            and all(x.mode == "demo" and x.probe_only for x in (a, b)))
+
+
+def shared_control_problems(registered: Collection[str], specs: Mapping[str, Any]) -> list[str]:
+    """Learning lane 1 (2026-12-11): a SHARED_REPLAY_CONTROLS id registered on an account must be a spec `role: control,
+    control_mode: replay_only` row (recorded refused, never queued or sent), so the pair rule can never let an order
+    out on a second account. One problem per id; `engine.exploration.config_for` raises them at engine start (kept here
+    beside the frozen set: exploration.py is line-capped). An id with no spec row is dropped by the load (it can send
+    nothing) and is not judged here. `specs`: arm id -> spec row (`research.arms.SpecArm`, read by attribute)."""
+    listed: set[str] = set().union(*SHARED_REPLAY_CONTROLS.values())
+    out = []
+    for arm_id in sorted(set(registered) & listed):
+        spec = specs.get(arm_id)
+        if spec is not None and not (spec.role == "control" and spec.control_mode == "replay_only"):
+            out.append(f"shared replay-only control {arm_id} is not a replay_only control row in the spec "
+                       "(ops.accounts.SHARED_REPLAY_CONTROLS)")
+    return out
+
+
 def cohort_clashes(accounts: Iterable[Account]) -> str | None:
     """ADR 0095 ("real demo orders again on icm-probe only"): why a learning cohort's orders could leave its account,
     None when they cannot: a cohort arm registered on any other account, or named by two accounts' cohorts, except an
@@ -1164,11 +1212,12 @@ def shared_arm_problems(accounts: Iterable[Account]) -> list[str]:
         rl_ok = arm_id in SHARED_RL_ARMS and all(
             a.account_id in variant_accounts and a.mode == "demo" and a.probe_only for a in held)
         cohort_ok = all(cohort_shared(a, b, arm_id) for i, a in enumerate(held) for b in held[i + 1:])
-        if not (rl_ok or cohort_ok):
+        control_ok = all(control_shared(a, b, arm_id) for i, a in enumerate(held) for b in held[i + 1:])
+        if not (rl_ok or cohort_ok or control_ok):
             out.append(f"arm {arm_id} is registered on {', '.join(sorted(a.account_id for a in held))}: one id runs on "
-                       "one account unless it is an rl-v1 row or its replay-only control on variant accounts, or a "
-                       "cohort arm of the frozen icm-probe / vantage-demo pair (ADR 0043 amendment 2026-10-26, "
-                       "prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md)")
+                       "one account unless it is an rl-v1 row or its replay-only control on variant accounts, a "
+                       "cohort arm or a listed replay-only control of the frozen icm-probe / vantage-demo pair (ADR "
+                       "0043 amendment 2026-10-26, prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md)")
     return out
 
 

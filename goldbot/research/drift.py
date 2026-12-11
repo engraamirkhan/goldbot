@@ -252,11 +252,15 @@ def scored_model_drift(model_id: str, ref: pd.DataFrame, live: pd.DataFrame,
 
 
 def _sr_rows(con: Any, broker: str, arm_id: str, nominal_from_ns: int, features: tuple[str, ...]) -> pd.DataFrame:
-    """An arm's candidates with an admitted point-in-time snapshot: decision time, side and the model's features."""
+    """An arm's candidates with an admitted point-in-time snapshot: decision time, side and the model's features. Each
+    candidate's CURRENT_SNAPSHOTS row (a re-snapshot under the current read rule over the nightly one; quant review of
+    fc35fd04: these reference bins and PSI decide whether the geo fine-tune is skipped)."""
     import json
+
+    from goldbot.research.feature_snapshots import CURRENT_SNAPSHOTS
     rows = con.execute(
         "SELECT o.decision_ns, o.side, v.features FROM exploration_obs o "
-        "JOIN exploration_feature_snapshots s ON s.candidate_id = o.candidate_id "
+        f"JOIN {CURRENT_SNAPSHOTS} s ON s.candidate_id = o.candidate_id "
         "JOIN exploration_feature_vectors v ON v.sha256 = s.vector_sha256 "
         "WHERE o.broker = ? AND o.arm_id = ? AND s.status = 'ok' "
         "AND (s.pit = 'written' OR (s.pit = 'nominal' AND s.decision_ns >= ?))",
