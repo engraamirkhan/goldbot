@@ -13,13 +13,22 @@ import pytest
 from goldbot.engine import exploration
 from goldbot.research import arms, geo_v1
 from goldbot.research import registry as R
-from tests.test_geo_rows_enter import GEO_ROWS, k_row
+from tests.test_geo_rows_enter import GEO_ROWS
+from tests.test_geo_rows_enter import k_row as _any_k_row
 
 _spec = importlib.util.spec_from_file_location("record_geo_rows", Path(__file__).resolve().parents[1] / "scripts"
                                                / "research" / "record_geo_rows.py")
 assert _spec is not None and _spec.loader is not None
 script = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(script)
+
+
+def k_row(loop: str | None = None) -> dict:
+    """The K row as booked from this checkout: spec_sha and this checkout's loop_sha (or `loop`)."""
+    from goldbot.research import geo_loop
+    row = _any_k_row()
+    cfg = {**row["config"], "loop_sha": geo_loop.loop_sha() if loop is None else loop}
+    return {**row, "config": cfg, "config_hash": R.config_hash(cfg)}
 
 
 def _registry(tmp_path: Path, *rows: dict) -> Path:
@@ -82,3 +91,14 @@ def test_a_k_row_of_another_spec_sha_is_refused(tmp_path):
     other["config"] = {**other["config"], "spec_sha": "0" * 64}
     with pytest.raises(script.Refused):
         script.record(_registry(tmp_path, other), apply=True)
+
+
+def test_a_k_row_booked_with_another_loop_sha_is_refused_and_nothing_is_written(tmp_path):
+    """Quant S6 ruling Q2: the serving rows are written only for a K row whose loop_sha is this checkout's loop."""
+    reg = _registry(tmp_path, k_row(loop="l" * 64))
+    before = reg.read_text()
+    for apply in (False, True):
+        with pytest.raises(script.Refused, match="loop_sha"):
+            script.record(reg, apply=apply)
+    assert reg.read_text() == before
+    assert script.main(["--registry", str(reg), "--apply"]) == 2

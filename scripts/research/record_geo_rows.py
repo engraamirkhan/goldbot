@@ -24,6 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from goldbot.research import arms as A  # noqa: E402
+from goldbot.research import geo_loop  # noqa: E402
 from goldbot.research import geo_train as GT  # noqa: E402
 from goldbot.research import geo_v1 as G  # noqa: E402
 from goldbot.research.registry import NOT_TRIAL, TrialRegistry, config_hash, is_trial  # noqa: E402
@@ -38,14 +39,20 @@ class Refused(RuntimeError):
     """A precondition does not hold; nothing was written."""
 
 
-def k_row(rows: Sequence[dict[str, Any]], spec_sha: str) -> dict[str, Any]:
-    """The latest geo-v1 K row: a numbered trial whose config is spec geo-v1 with `spec_sha`; Refused when none."""
+def k_row(rows: Sequence[dict[str, Any]], spec_sha: str, loop_sha: str | None = None) -> dict[str, Any]:
+    """The latest geo-v1 K row: a numbered trial whose config is spec geo-v1 with `spec_sha`; Refused when none, and
+    when its loop_sha is not `loop_sha` (this checkout's `geo_loop.loop_sha()`; quant S6 ruling Q2: serving rows are
+    never written for a K booked on another loop)."""
     got = [r for r in rows if is_trial(r) and isinstance(r.get("trial"), int) and isinstance(r.get("config"), dict)
            and r["config"].get("spec") == G.SPEC_VERSION and r["config"].get("spec_sha") == spec_sha]
     if not got:
         raise Refused(f"no geo-v1 K row (a numbered trial with spec_sha {spec_sha[:12]}) in the registry: the "
                       "evaluator books K first; nothing written")
-    return got[-1]
+    k = got[-1]
+    if loop_sha is not None and k["config"].get("loop_sha") != loop_sha:
+        raise Refused(f"the geo-v1 K row's loop_sha {str(k['config'].get('loop_sha'))[:12]} is not this checkout's "
+                      f"loop_sha {loop_sha[:12]}: K is booked on another loop; nothing written")
+    return k
 
 
 def serving_rows(spec: Path = SPEC) -> dict[str, dict[str, Any]]:
@@ -66,11 +73,12 @@ def serving_rows(spec: Path = SPEC) -> dict[str, dict[str, Any]]:
 def record(registry: Path, spec: Path = SPEC, *, apply: bool = False) -> list[str]:
     """The arm ids whose serving row is missing (written with `apply`, under the registry lock); Refused without K."""
     spec_sha = G.spec_sha(G.SPEC)
+    loop_sha = geo_loop.loop_sha()
     want = serving_rows(spec)
 
     def missing_of(rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
         have = {r.get("config_hash") for r in rows}
-        return k_row(rows, spec_sha), {arm: cfg for arm, cfg in want.items() if config_hash(cfg) not in have}
+        return k_row(rows, spec_sha, loop_sha), {arm: cfg for arm, cfg in want.items() if config_hash(cfg) not in have}
     if not apply:                                   # a dry run reads, never creates or locks the registry
         return sorted(missing_of(GT.read_registry(registry))[1])
     reg = TrialRegistry(registry)
