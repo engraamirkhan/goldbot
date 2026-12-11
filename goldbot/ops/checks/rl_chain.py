@@ -10,7 +10,7 @@ refuses rl_gate:stale. `job:<name>` sees only a failed or overdue job; this line
              before the chain ever ran (no mark at an earlier cutoff and no step started since the judged one), or
              while no step of the chain is in the scheduler's status: rl-v1 closed by dependency 2026-12-05
              (docs/research/prereg-2026-11-30-rl-v1.md) and its jobs left JOBS 2026-12-11; a closed spec scheduled
-             again is feedback_loop's FAIL (goldbot/ops/learning_contract.py)
+             again is the learning_jobs check's FAIL (goldbot/ops/learning_contract.py)
              warn  the first missing link of the judged cutoff, per broker: rl_shadow's mark, rl_targets' mark, or
                    rl_update's report of the cutoff (skipped the broker as targets_pending, or no report at all)
              warn  an eligible account's newest served posterior (preserve_ok) of a variant is older than

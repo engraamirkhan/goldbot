@@ -438,7 +438,7 @@
   [
    "feedback_loop",
    "ok",
-   "weights: no exploration trades yet; parity: replay parity never fired; reviews: daily_review has not run yet; proposals: no weekly roll-up yet; registry: no sync reported yet (tournament, research_director); jobs: no job's last run errored; learning_jobs: no learning job ran yet"
+   "weights: no exploration trades yet; parity: replay parity never fired; reviews: daily_review has not run yet; proposals: no weekly roll-up yet; registry: no sync reported yet (tournament, research_director); jobs: no job's last run errored"
   ],
   [
    "swap_reconcile",
@@ -469,6 +469,11 @@
    "vantage_cohort_end_due",
    "ok",
    "vantage-demo since 2026-12-02: entries london:entry 0/50, newyork:entry 0/50 (0 in all, n/a at the quote); weekly cap bound in no week"
+  ],
+  [
+   "learning_jobs",
+   "ok",
+   "no learning job has a run under the contract yet"
   ]
  ],
  "healthy_static": [
@@ -1052,7 +1057,7 @@
   [
    "feedback_loop",
    "ok",
-   "weights: no exploration trades yet; parity: replay parity never fired; reviews: daily_review has not run yet; proposals: no weekly roll-up yet; registry: no sync reported yet (tournament, research_director); jobs: no job's last run errored; learning_jobs: no learning job ran yet"
+   "weights: no exploration trades yet; parity: replay parity never fired; reviews: daily_review has not run yet; proposals: no weekly roll-up yet; registry: no sync reported yet (tournament, research_director); jobs: no job's last run errored"
   ],
   [
    "swap_reconcile",
@@ -1083,6 +1088,11 @@
    "vantage_cohort_end_due",
    "ok",
    "vantage-demo since 2026-12-02: entries london:entry 0/50, newyork:entry 0/50 (0 in all, n/a at the quote); weekly cap bound in no week"
+  ],
+  [
+   "learning_jobs",
+   "ok",
+   "no learning job has a run under the contract yet"
   ]
  ],
  "busy_static": [
