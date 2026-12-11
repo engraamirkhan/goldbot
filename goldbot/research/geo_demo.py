@@ -228,20 +228,31 @@ def _labels(db: Database) -> pd.DataFrame:
     return df.rename(columns=dict(zip(_NET_SQL, GL.NET_COLS, strict=True)))
 
 
+# the loop's columns an empty frame still carries (code review S6 C2: an empty geo_template_labels gave a frame
+# without closed_ns, and the fine-tune and the refit raised KeyError instead of reporting WARN)
+FRAME_COLUMNS = ("candidate_id", "account_id", "arm_id", "arm", "family", "tf", "side", "geo_row", "decided_ns", "closed_ns",
+                 "read_rule", "entry_price", "fill_r", "mfe_r", "mae_r", "r_g0", "r_twin", *GL.NET_COLS, *sr.FEATURES)
+
+
+def _empty_frame() -> pd.DataFrame:
+    return pd.DataFrame(columns=list(dict.fromkeys(FRAME_COLUMNS)))
+
+
 def labelled_frame(db: Database, *, now: pd.Timestamp, brokers: Sequence[str],
                    bases: Mapping[str, str]) -> pd.DataFrame:
     """Every closed gold candidate with template labels (resolved by `now`), its snapshot (read_rule, FEATURES), lane
-    1's MFE / MAE and the loop's columns. GEO rows included (flag `geo_row`); nothing admitted or deduplicated yet."""
+    1's MFE / MAE and the loop's columns. GEO rows included (flag `geo_row`); nothing admitted or deduplicated yet.
+    Empty: FRAME_COLUMNS, no rows."""
     parts = [read_obs(db, broker=b, evidence="posterior", instrument=GOLD, replay_version=REPLAY_V2, as_of=now)
              for b in brokers]
     obs = pd.concat([p for p in parts if len(p)], ignore_index=True) if any(len(p) for p in parts) else pd.DataFrame()
     if obs.empty:
-        return pd.DataFrame()
+        return _empty_frame()
     df = (obs.drop(columns=[c for c in ("entry_price",) if c in obs.columns])
           .merge(_labels(db), on="candidate_id", how="inner").merge(_r2_entry(db), on="candidate_id", how="left")
           .merge(_snapshots(db), on="candidate_id", how="left", suffixes=("_obs", "")))
     if df.empty:
-        return df
+        return _empty_frame()
     df["geo_row"] = df["arm_id"].isin(set(bases))
     df["arm"] = df["arm_id"].map(lambda a: bases.get(str(a), str(a)))
     df["entry_price"] = df["r2_entry"]

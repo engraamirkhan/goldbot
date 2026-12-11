@@ -652,3 +652,24 @@ def test_the_history_read_completes_once(db):
     with pytest.raises(ValueError, match="already"):
         gs.record_history_read_done(ledger, gs.GeoReadDone(read_key=READ_KEY, spec_sha=SPEC_SHA, verdict="NULL",
                                                            gate_sha="g" * 64, written_ns=2))
+
+
+# ---------------------------------------------------------------------------------------------- empty labels (C2)
+def _empty_demo(tmp_path) -> pd.DataFrame:
+    """What geo_jobs hands the loop on a night with no template labels yet: `load_demo` on an empty aux.db."""
+    from goldbot.research import geo_demo as D
+    demo, counts = D.load_demo(Database.open(tmp_path / "empty", "aux"), now=NOW, brokers=("icm",), bases={})
+    assert demo.empty and counts["labels"] == 0
+    return demo
+
+
+def test_a_fine_tune_with_no_template_labels_reports_warn_not_an_error(db, tmp_path):
+    """Code review S6 C2: an empty geo_template_labels gave a frame without closed_ns and _admissible raised."""
+    _root(db)
+    run = _finetune(db, _empty_demo(tmp_path))
+    assert run.status == "WARN" and run.published == 0 and run.features.labels == 0
+
+
+def test_a_refit_with_no_template_labels_reports_warn_not_an_error(db, tmp_path):
+    run = _refit(db, _empty_demo(tmp_path), gate_ok=True)
+    assert run.status == "WARN" and run.published == 0 and gs.serving(db) is None

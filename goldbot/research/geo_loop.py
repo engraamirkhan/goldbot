@@ -363,7 +363,11 @@ def admissible(demo: pd.DataFrame) -> pd.Series:
 
 def _admissible(demo: pd.DataFrame, now: pd.Timestamp, market_columns: tuple[str, ...]
                 ) -> tuple[pd.DataFrame, FeatureCounts]:
-    """The closed demo rows known at `now` that may enter a fit, and the run's feature counts."""
+    """The closed demo rows known at `now` that may enter a fit, and the run's feature counts. An empty frame without
+    the loop's columns (no template labels yet) is an empty read, never a KeyError (code review S6 C2)."""
+    if demo.empty:
+        need = ["closed_ns", "decided_ns", "read_rule", *market_columns]
+        demo = demo.reindex(columns=[*demo.columns, *(c for c in need if c not in demo.columns)])
     seen = _visible(demo, now)
     adm = seen[admissible(seen)]
     full = int(adm[list(market_columns)].notna().all(axis=1).sum())
