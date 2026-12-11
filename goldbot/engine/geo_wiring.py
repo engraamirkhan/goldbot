@@ -127,7 +127,7 @@ class AuxGeoStore:
         except Exception:                     # noqa: BLE001 - an unread gate is no PASS: shadow only
             ok = False
         return GeoPointer(model_sha=p.model_sha, verdict=geo_serve.PASS_VERDICT if ok else None,
-                          psi_capped=bool(self.psi_capped()))
+                          psi_capped=bool(self.psi_capped()), state=p.state)    # a shadow never sends (geo_serve)
 
     def load(self, model_sha: str) -> ServedModel:
         return ServedModel(gs.load(self.db, model_sha))

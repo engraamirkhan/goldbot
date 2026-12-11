@@ -26,6 +26,25 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   - the kill threshold's false-alarm simulation has not been run.
 
   Also fixed: G6 at serving trailed by 1 ATR, where the labels and the card use 1.5 ATR (`geo_templates.TRAIL_R`).
+- geo-v1 shadow bootstrap. This fixes the promotion deadlock: a parentless refit never had a prequential read, and the
+  fine-tune said no_champion. Sources: the quant ruling of 2026-12-11; card section 10a; aux 59 `geo_shadow`.
+
+  When nothing is served, the first refit that passes the history gate enters SHADOW. A SHADOW:
+  - scores every GEO candidate and sends nothing, even under PASS;
+  - gets one look, at 20 session days and 200 decisions: it is promoted if strictly above G0 and the random template
+    with coverage ≥ 0.80 and no kill latched, and otherwise writes shadow_failed.
+
+  At most two shadows are allowed per K; after that the run reports "bootstrap NULL (underpowered)". Champion
+  challengers now hold below 20 days or 200 rows (`prequential:thin`) and read the champion's lineage only.
+
+  The loop constants are one record, `goldbot/research/geo_constants.py`, and are hashed into loop_sha. loop_sha now
+  covers geo_loop, geo_store, geo_demo and geo_constants, and moved to 606677e8…bdf. The K row must carry the new
+  value.
+
+  The kill sim (`scripts/research/geo_kill_sim.py`, 0 K) gives KILL_E = REVERT_E = 20; log sha256 b03917f6…2e4e.
+  Its second clause (−0.05 R after 500) false-alarms 23 % to 41 % under the null. That is open for a quant ruling.
+
+  The learning contract reads `shadow_pointer` as gated ok until 2027-02-15 (the amended G3).
 - Learning coverage (lane 1 of the 2026-12-11 learning-stage plan, data-engineer). Brain diagnosis of the 12-06 self_retrain run, read-only: of icm's 11,623 labels, 6,958 (60 %) and of vantage's 2,414, 1,145 (47 %) were decided before NOMINAL_FROM (2026-11-15). No strictly point-in-time snapshot can exist for them: minute write stamps began 2026-11-13 and the 11-25 minute-revision audit failed. So coverage is read on admissible rows: icm 3,396 of 4,516 (75 %), vantage 389 of 1,203 (32 %). The gaps had three causes. (1) Throughput: the nightly pass used 363 of its 600 bars, with quotas scaled below the 1m/5m/15m arrival rate, so 2,700 candidates waited (icm no_snapshot 1,035, vantage 171). `feature_snapshots.select_keys` now treats each quota as a floor and gives spare capacity to the backlog, newest first. `snapshot_max_decisions` is 600 -> 2400, still inside the 25-minute deadline. (2) Vantage audit exclusions (643): these are rows written under the pre-`engine_read` rule (read_rule NULL). They read unstamped release minutes in their last day. Every `engine_read-1/-2` row since 12-08 audits clean on all three accounts (brain sample: vantage 157/157, icm-probe 95/95, icm-demo 143/143). They are fixed only by a write-once re-snapshot under the current rule (follow-up, not in this change). (3) Vantage had no controls: aux.db shows no LCZ* row on vantage-demo, and twin_report has flagged 6 vantage rows "control not recorded on broker" every night since 12-06. LCZ3D, LCZ5P, LCZ9D and LCZ10D (spec replay_only: recorded refused, never sent) are now registered on vantage-demo through a frozen `ops.accounts.SHARED_REPLAY_CONTROLS` pair rule. The engine refuses at start any listed id whose row is not a replay-only control. S1A and S1B's control S0 sends orders, so it is not shared. This supersedes the 12-01 cohort amendment's "no LC* control on vantage". It needs research-director and quant sign-off and a trading-safety review before deploy. Separately, MFE/MAE: aux 55 adds six nullable `exploration_obs` columns (ADD COLUMN only, WAL-safe). The nightly labeller writes them once per r2-labelled candidate, taken or skipped, along the r2 path. A path that no longer matches its r2 row is counted and never written. The result is under `replay_v2.excursions`.
 - Learning-job output contract, review round 1 (SRE, trading-safety): `learning_jobs` is its own health check (told
   on Telegram, NOTIFY_ON_WARN) and `feedback_loop` is back to its old writers, so a standing learning-jobs FAIL never

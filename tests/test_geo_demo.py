@@ -162,6 +162,28 @@ def test_the_label_job_reads_only_candidates_inside_its_bar_lookback(tmp_path, m
     assert seen["since"] == max(geo_jobs.gl.NOMINAL_FROM, SLOT - geo_jobs.LABEL_LOOKBACK)
 
 
+def test_a_shadow_pointer_decision_is_valued_at_the_models_own_template_though_it_sends_nothing(tmp_path: Path):
+    """Shadow bootstrap (quant ruling 2026-12-11): a shadow decision never sends, yet the look reads the model's own
+    choice on replay labels; a pre-PASS champion decision that would not have sent stays valued 0."""
+    from goldbot.engine.geo_serve import GeoDecision
+    db = _db(tmp_path)
+    base: dict[str, Any] = dict(account_id="icm-probe", arm_id="Z9DGEO", base_arm="Z9D", model_sha="s" * 64,
+                                branch="model", template=1, stop_usd=3.0, target_usd=4.5, size_scale=1.0, keep=True,
+                                explored=False, p_send=0.0, p_action=1.0, shadow=True, sends=False,
+                                decision_ns=int(DAY0.value), written_ns=2)
+    for cid, pointer in (("sh", "shadow"), ("ch", "champion")):
+        _cand(db, cid, DAY0 + pd.Timedelta(minutes=5 if cid == "ch" else 0), arm="Z9DGEO")
+        _label(db, cid, net=0.1)
+        d = GeoDecision(candidate_id=cid, pointer=pointer, **base)  # type: ignore[arg-type]
+        with db.write() as conn:
+            conn.execute("INSERT INTO geo_decisions (candidate_id, account_id, arm_id, model_sha, role, template, "
+                         "size_scale, propensity, written_ns, body) VALUES (?, ?, ?, ?, 'shadow', 1, 1.0, 1.0, 2, ?)",
+                         (cid, d.account_id, d.arm_id, d.model_sha, d.model_dump_json()))
+    frame = D.labelled_frame(db, now=CUTOFF, brokers=("icm",), bases={"Z9DGEO": "Z9D"})
+    dec = D.decisions(db, frame).set_index("candidate_id")
+    assert dec.loc["sh", "v_model"] == pytest.approx(0.2) and dec.loc["ch", "v_model"] == 0.0
+
+
 def _label(db: Database, cid: str, net: float = 0.1) -> None:
     with db.write() as conn:
         conn.execute("INSERT INTO geo_template_labels (candidate_id, account_id, label_version, net_g0, net_g1, "
@@ -208,15 +230,18 @@ def _dec(n: int, d: float, *, start: pd.Timestamp = DAY0, branch: str = "model",
          ) -> pd.DataFrame:
     t = pd.DatetimeIndex([start + pd.Timedelta(minutes=15 * i) for i in range(n)])
     return pd.DataFrame({"candidate_id": [f"c{i}" for i in range(n)], "branch": branch, "model_sha": sha,
-                         "decision_ns": [int(x.value) for x in t], "v_model": d,
+                         "decision_ns": [int(x.value) for x in t], "decided_ns": [int(x.value) for x in t],
+                         "read_rule": "engine_read-2", "v_model": d,
                          "r_g0": 0.0, "r_twin": -0.02, "d_g0": d})
 
 
-def test_the_prequential_read_covers_the_model_branch_of_the_last_20_days() -> None:
-    dec = pd.concat([_dec(50, 0.03), _dec(10, 0.5, branch="control"),
+def test_the_prequential_read_covers_the_model_branch_of_the_last_20_distinct_session_days() -> None:
+    days = [DAY0 + pd.Timedelta(days=k) for k in range(28) if (DAY0 + pd.Timedelta(days=k)).dayofweek < 5]
+    assert len(days) == 20
+    dec = pd.concat([*(_dec(3, 0.03, start=d) for d in days), _dec(10, 0.5, branch="control"),
                      _dec(10, -1.0, start=DAY0 - pd.Timedelta(days=30))], ignore_index=True)
-    p = D.prequential(dec, now=DAY0 + pd.Timedelta(days=2))
-    assert p is not None and p.n == 50 and p.model == pytest.approx(0.03)
+    p = D.prequential(dec, now=days[-1] + pd.Timedelta(days=1))
+    assert p is not None and p.n == 60 and p.days == 20 and p.model == pytest.approx(0.03)
     assert p.vs_no_model == pytest.approx(0.03) and p.vs_twin == pytest.approx(0.05)
     assert D.prequential(_dec(5, 0.1, branch="random"), now=DAY0) is None
 
@@ -226,7 +251,7 @@ def test_the_kill_rule_latches_a_suspension_on_harm_and_never_on_a_gain(tmp_path
     assert D.kill_rule(db, _dec(600, 0.05), model_sha="m" * 64, now=CUTOFF)["tripped"] == []
     assert gs.suspension_state(db) == "clear"
     got = D.kill_rule(db, _dec(600, -0.2), model_sha="m" * 64, now=CUTOFF)
-    assert set(got["tripped"]) == {"e_process", "delta_500"} and got["e"] > D.KILL_E
+    assert set(got["tripped"]) == {"e_process", "delta_500"} and got["e"] > D.LOOP.kill_e
     assert gs.suspension_state(db) == "suspended"
 
 

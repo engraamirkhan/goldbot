@@ -66,6 +66,7 @@ from goldbot.db.connection import Database
 from goldbot.research import geo_store as gs
 from goldbot.research.director import verdict_of
 from goldbot.research.drift import psi, reference_bins
+from goldbot.research.geo_constants import LOOP, LoopConstants
 
 MIN_NEW_ROWS = 30            # owner: >= 30 new closed rows per family, else WARN no update
 COVERAGE_MIN = 0.80          # architecture section 4: coverage below 80 % -> no fine-tune, no promotion
@@ -83,22 +84,25 @@ L2_FLOOR_RMS = 0.10          # quant review 4: the L2 cap's denominator is at le
 MIN_REF_DEMO = 500           # quant review 3: a refit's reference bins come from its demo rows from 500 on ...
 REF_HISTORY_YEAR = 2017      # ... else from the last learn year of history
 HISTORY_PASS = "continue"    # the evaluator's verdict decision that reads the history gate as PASS (registry)
-REVERT_E = 20.0              # forward e-process against the parent above this reverts
+REVERT_E = LOOP.revert_e     # forward e-process against the parent above this reverts (the kill sim's rung)
 REVERT_MIN_N = 200           # the rolling delta against no-model is read over the last 200 candidates
 REVERT_DELTA = -0.05         # ... and below this reverts
 REVERTS_TO_FREEZE = 2        # two reverts in 7 days -> weekly-only + FAIL
 _NS_DAY = 86_400_000_000_000
-LOOP_FILES: tuple[Path, ...] = (Path(__file__), Path(gs.__file__))
+# quant ruling 2026-12-11: the loop constants and the demo reads (labels, prequential, kill rule) are the loop too
+LOOP_FILES: tuple[Path, ...] = (Path(__file__), Path(gs.__file__), Path(__file__).with_name("geo_demo.py"),
+                                Path(__file__).with_name("geo_constants.py"))
 
 
 def loop_sha() -> str:
-    """sha256 over the bytes of geo_loop.py then geo_store.py, read now (an edit after import is seen)."""
+    """sha256 over the bytes of LOOP_FILES in order (geo_loop.py, geo_store.py, geo_demo.py, geo_constants.py), read
+    now (an edit after import is seen)."""
     h = hashlib.sha256()
     for f in LOOP_FILES:
         h.update(f.read_bytes())
     return h.hexdigest()
 
-Job = Literal["geo_finetune", "geo_refit", "geo_rollback"]
+Job = Literal["geo_finetune", "geo_refit", "geo_rollback", "geo_shadow_check"]
 Status = Literal["ok", "WARN", "FAIL"]
 
 
@@ -182,13 +186,18 @@ class GeoOos(FrozenRecord):
 
 
 class PrequentialRead(FrozenRecord):
-    """The card's 20-day prequential score of served decisions (S3), all-template replay labels: mean net R per
-    candidate of the model's choice, no-model (template 0, always take) and the random feasible template."""
+    """The card's prequential score of served decisions (S3), all-template replay labels: mean net R per candidate of
+    the model's choice, no-model (template 0, always take) and the random feasible template, over `n` decisions on
+    `days` distinct session days. coverage: the mean non-null share of the model's market columns over those rows
+    (None when not read); fill_n / fill_mean: the taken rows' fills, shown apart and never compared."""
     n: int
     days: int
     model: float
     no_model: float
     twin: float
+    coverage: float | None = None
+    fill_n: int = 0
+    fill_mean: float | None = None
 
     @computed_field   # type: ignore[prop-decorator]
     @property
@@ -242,16 +251,28 @@ def drift_skips(max_psi: float) -> bool:
     return max_psi > PSI_SKIP
 
 
+def thin(read: PrequentialRead, c: LoopConstants = LOOP) -> str | None:
+    """`prequential:thin ...` when the read is under either floor (PREQ_MIN_N decisions, PREQ_MIN_DAYS session days;
+    quant ruling 2026-12-11), else None."""
+    if read.n < c.preq_min_n or read.days < c.preq_min_days:
+        return f"prequential:thin(n={read.n}<{c.preq_min_n} or days={read.days}<{c.preq_min_days})"
+    return None
+
+
 def promote_or_hold(oos: GeoOos, prequential: PrequentialRead | None) -> tuple[bool, str]:
     """Signed card ruling 5: on the held-back block the challenger is within PARENT_TOL of its parent (a block under
-    MIN_BLOCK_ROWS holds); on the 20-day prequential score of served decisions it beats no-model and the random
-    template, strictly. No prequential read holds (`no_prequential`)."""
+    MIN_BLOCK_ROWS holds); on the lineage prequential score of served decisions (the champion's ancestry, the last
+    PREQ_MIN_DAYS distinct session days) it beats no-model and the random template, strictly. No read holds
+    (`no_prequential`); a read under PREQ_MIN_N rows or PREQ_MIN_DAYS days holds (`prequential:thin`, quant ruling
+    2026-12-11)."""
     if oos.n < MIN_BLOCK_ROWS:
         return False, f"oos:n={oos.n}<{MIN_BLOCK_ROWS}"
     if oos.parent is not None and not oos.model >= oos.parent - PARENT_TOL:
         return False, f"oos:below_parent({oos.model:.4f}<{oos.parent:.4f}-{PARENT_TOL})"
     if prequential is None:
         return False, "no_prequential"
+    if (why := thin(prequential)) is not None:
+        return False, why
     if not prequential.model > prequential.no_model:
         return False, f"prequential:not_above_no_model({prequential.model:.4f}<={prequential.no_model:.4f})"
     if not prequential.model > prequential.twin:
@@ -433,6 +454,9 @@ def finetune(db: Database, *, demo: pd.DataFrame, history: pd.DataFrame, probe: 
     ptr = gs.serving(db)
     if ptr is None:
         return _report(job, warnings=["geo:no_update"], not_started=["no_champion"], features=counts)
+    if ptr.state == "shadow":                   # quant ruling 2026-12-11: a shadow is never fine-tuned before its look
+        return _report(job, warnings=["geo:no_update"], not_started=["shadow_pointer"], served_sha=ptr.model_sha,
+                       features=counts)
     if ptr.weekly_only:
         return _report(job, warnings=["geo:weekly_only"], not_started=["weekly_only"], champion_sha=ptr.model_sha,
                        served_sha=ptr.model_sha, features=counts)
@@ -520,7 +544,12 @@ def refit(db: Database, *, demo: pd.DataFrame, history: pd.DataFrame, probe: pd.
     """The weekly full refit (S4 schedules it): from scratch on every history row and every demo row closed before the
     held-back block (half-life and arm shrink), history weights scaled to the demo weight sum (1:1 by weight). The
     gate is recorded, never computed here: the completion row in `read_ledger` for (booked_read_key,
-    booked_spec_sha) with verdict PASS, AND the registry verdict on `history_trial` == HISTORY_PASS. Serves only with that pass and `promote_or_hold`."""
+    booked_spec_sha) with verdict PASS, AND the registry verdict on `history_trial` == HISTORY_PASS. Serves only with that pass and `promote_or_hold`.
+
+    Shadow bootstrap (quant ruling 2026-12-11): with nothing served, a refit that passes the gate, block coverage >=
+    COVERAGE_MIN and block n >= MIN_BLOCK_ROWS enters SHADOW (no parent comparison, never promote); a live shadow is
+    not replaced before its look (`shadow_pointer`, no fit); after MAX_SHADOW_ATTEMPTS under this K the procedure
+    stays EMPTY ("bootstrap NULL (underpowered)", no fit)."""
     job: Job = "geo_refit"
     refused = _loop_refused(job, booked_loop_sha)
     if refused is not None:
@@ -534,6 +563,13 @@ def refit(db: Database, *, demo: pd.DataFrame, history: pd.DataFrame, probe: pd.
     if not registry_ok:
         warns.append("history read: registry verdict is not continue")
     ptr = gs.serving(db)
+    k_id = str(history_trial.get("config_hash") or "")
+    if ptr is not None and ptr.state == "shadow":
+        return _report(job, warnings=[*warns, "geo:no_update"], not_started=["shadow_pointer"],
+                       served_sha=ptr.model_sha)
+    if ptr is None and gs.shadow_attempts(db, k_id) >= LOOP.max_shadow_attempts:
+        return _report(job, warnings=[*warns, "geo:no_update", "bootstrap NULL (underpowered)"],
+                       not_started=["bootstrap_null"])
     parent: gs.GeoModel | None = None
     if ptr is not None:
         try:
@@ -574,7 +610,11 @@ def refit(db: Database, *, demo: pd.DataFrame, history: pd.DataFrame, probe: pd.
         (lgb.Booster(model_str=s).current_iteration() for s in heads.values()), default=0),
         "challenger_weights_changed": changed, "oos": oos, "challenger_sha": model.model_sha,
         "prequential": prequential, "reference_source": ref_source}
-    ok, reason = promote_or_hold(oos, prequential)
+    bootstrap = ptr is None
+    if bootstrap:                               # EMPTY: the shadow's gates only, no parent and no prequential
+        ok, reason = (oos.n >= MIN_BLOCK_ROWS), f"oos:n={oos.n}<{MIN_BLOCK_ROWS}"
+    else:
+        ok, reason = promote_or_hold(oos, prequential)
     cov = coverage(block, trainer.market_columns)
     if not gate_ok:
         ok, reason = False, "geo:gate_not_pass"
@@ -582,9 +622,55 @@ def refit(db: Database, *, demo: pd.DataFrame, history: pd.DataFrame, probe: pd.
         ok, reason = False, f"geo:coverage {cov:.2f}<{COVERAGE_MIN}"
     if not ok:
         return _report(job, warnings=[*warns, "geo:held", reason], not_started=[], **run_kw, **base)
+    if bootstrap:
+        gs.shadow(db, model.model_sha, k_id=k_id, now=now, max_attempts=LOOP.max_shadow_attempts,
+                  reason=f"refit bootstrap: gate PASS, coverage {cov:.2f}, block n={oos.n}")
+        return _report(job, warnings=[*warns, "geo:shadow"], not_started=[], published=1, **run_kw,
+                       **(base | {"served_sha": model.model_sha}))
     gs.promote(db, model.model_sha, reason=f"refit: {reason}", now=now)
     return _report(job, warnings=warns, not_started=[], published=1, weights_changed=changed, **run_kw,
                    **(base | {"served_sha": model.model_sha}))
+
+
+def shadow_check(db: Database, read: PrequentialRead | None, *, now: pd.Timestamp, booked_loop_sha: str) -> GeoRun:
+    """The SHADOW's one fixed look (quant ruling 2026-12-11), run nightly after the kill rule and the rollback check.
+    `read` is the shadow sha's own labelled admissible decisions made after its shadow row. Under either floor
+    (PREQ_MIN_DAYS distinct session days, PREQ_MIN_N rows) nothing happens (`shadow:thin`). On the first night at
+    the floors: promote when the model is strictly above no-model AND strictly above the random template, coverage >=
+    COVERAGE_MIN and no kill is latched; otherwise write shadow_failed. Either way that sha never gets a second look.
+    Reports n, days, the three means and the fills apart (`prequential`)."""
+    job: Job = "geo_shadow_check"
+    refused = _loop_refused(job, booked_loop_sha)
+    if refused is not None:
+        return refused
+    ptr = gs.serving(db)
+    if ptr is None or ptr.state != "shadow":
+        return GeoRun(job=job, status="ok", not_started=("no_shadow",),
+                      served_sha=None if ptr is None else ptr.model_sha)
+    if read is None:
+        return GeoRun(job=job, status="ok", warnings=("shadow:thin(no read)",), served_sha=ptr.model_sha)
+    if (why := thin(read)) is not None:
+        return GeoRun(job=job, status="ok", warnings=(why.replace("prequential:", "shadow:", 1),), prequential=read,
+                      served_sha=ptr.model_sha)
+    fails: list[str] = []
+    if not read.model > read.no_model:
+        fails.append(f"model {read.model:.4f}<=no_model {read.no_model:.4f}")
+    if not read.model > read.twin:
+        fails.append(f"model {read.model:.4f}<=twin {read.twin:.4f}")
+    if read.coverage is None or not read.coverage >= COVERAGE_MIN:
+        fails.append(f"coverage {read.coverage}<{COVERAGE_MIN}")
+    susp = gs.suspension_state(db)
+    if susp != "clear":
+        fails.append(f"kill:{susp}")
+    detail = (f"look: n={read.n}, days={read.days}, model={read.model:.4f}, no_model={read.no_model:.4f}, "
+              f"twin={read.twin:.4f}, coverage={read.coverage}, fills n={read.fill_n} mean={read.fill_mean}")
+    if fails:
+        gs.shadow_failed(db, ptr.model_sha, reason=f"{detail}; failed: {'; '.join(fails)}", now=now)
+        return GeoRun(job=job, status="WARN", warnings=("geo:shadow_failed", *fails), prequential=read,
+                      challenger_sha=ptr.model_sha)
+    gs.promote(db, ptr.model_sha, reason=f"shadow {detail}", now=now)
+    return GeoRun(job=job, status="ok", warnings=("geo:shadow_promoted",), published=1, prequential=read,
+                  champion_sha=ptr.model_sha, challenger_sha=ptr.model_sha, served_sha=ptr.model_sha)
 
 
 def rollback_check(db: Database, read: HarmRead, *, now: pd.Timestamp, booked_loop_sha: str) -> GeoRun:
@@ -598,6 +684,8 @@ def rollback_check(db: Database, read: HarmRead, *, now: pd.Timestamp, booked_lo
     ptr = gs.serving(db)
     if ptr is None:
         return GeoRun(job=job, status="WARN", not_started=("no_champion",))
+    if ptr.state == "shadow":                   # a shadow has no revert (quant ruling 2026-12-11)
+        return GeoRun(job=job, status="ok", not_started=("shadow_pointer",), served_sha=ptr.model_sha)
     harm = read.e_vs_parent > REVERT_E or (read.n >= REVERT_MIN_N and read.rolling_delta_no_model is not None
                                            and read.rolling_delta_no_model < REVERT_DELTA)
     if not harm:

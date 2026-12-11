@@ -329,6 +329,34 @@ def test_geo_policy_is_on_for_icm_probe_and_its_five_geo_rows_only():
 
 
 # ---------------------------------------------------------------------------------------------- shadow and fail-closed
+@pytest.mark.parametrize("u0", [0.10, 0.80, 0.95], ids=["model_draw", "control_draw", "random_draw"])
+def test_a_shadow_pointer_scores_every_candidate_on_the_model_branch_and_sends_nothing_even_under_pass(
+        tmp_path, monkeypatch, u0):
+    """Quant ruling 2026-12-11 (shadow bootstrap): a SHADOW model scores every GEO candidate without the split
+    (branch model, p_action 1, shadow, its model_sha logged), never sends, never sizes and never moves a stop, even
+    when the history gate is PASS; the base arm is untouched."""
+    monkeypatch.setattr(geo_serve, "draws", lambda cid: (u0, 0.5, 0.9))
+    store = FakeStore(verdict="PASS")
+    store.pointer = GeoPointer(model_sha=store.model.model_sha, verdict="PASS", state="shadow")
+    eng, pb = _engine(tmp_path, [_geo_arm(), _learn(OTHER)], _serve(store))
+    gated = _spy_gate(eng)
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    assert not _geo_sent(eng) and _refused(eng, GEO) == [geo_serve.SHADOW]
+    assert not any(i.arm_id == GEO for i in gated)                         # never reached the RiskGate
+    [d] = store.decisions.values()
+    assert (d.branch, d.p_action, d.shadow, d.sends, d.pointer) == ("model", 1.0, True, False, "shadow")
+    assert d.template == 1 and d.keep and not d.explored and d.model_sha == store.model.model_sha
+    assert not any(t.agent_id == exploration.PREFIX + GEO for t in eng.open.values())
+    assert [x["arm"] for x in _sent(eng) if x["arm"] == OTHER] == [OTHER]
+
+
+def test_a_shadow_pointer_records_the_models_skip_as_a_skip():
+    scores = {0: TemplateScore(template=0, mean=0.05, q20=-0.2, q80=0.6),
+              1: TemplateScore(template=1, mean=0.10, q20=-0.1, q80=0.6)}
+    c = geo_serve.shadow_choice(scores, {0: (5.0, 7.5), 1: (4.0, 6.0)}, sigma_ref=1.0)
+    assert (c.branch, c.template, c.keep, c.sends, c.p_action, c.explored) == ("model", None, False, False, 1.0, False)
+
+
 @pytest.mark.parametrize("verdict", [None, "NULL", "ABSTAIN", "HARMFUL"])
 def test_before_history_pass_geo_rows_log_decisions_and_send_nothing(tmp_path, verdict):
     """Reading 5: before the history PASS the GEO row writes its decision (so the shadow read has it) and sends

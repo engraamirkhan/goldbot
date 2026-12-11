@@ -417,6 +417,8 @@ def test_geo_jobs_before_k_is_booked_read_ok_with_the_gate_shown_until_its_deadl
     ("geo_finetune", "no_champion", "2027-01-15"),
     ("geo_refit", "k_not_booked", "2026-12-21"),
     ("geo_refit", "history_not_passed:history read: no completion row", "2027-01-15"),
+    ("geo_finetune", "shadow_pointer", "2027-02-15"),             # quant ruling 2026-12-11: the amended G3
+    ("geo_refit", "shadow_pointer", "2027-02-15"),
 ])
 def test_each_geo_gate_is_ok_up_to_its_card_deadline_and_warns_the_next_market_day(job, reason, until):
     result = {**GEO_UNBOOKED, "not_started": [reason]}

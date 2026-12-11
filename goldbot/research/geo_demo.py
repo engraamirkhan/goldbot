@@ -14,13 +14,16 @@ kill rule"; S2 carry-over "label_day job (needs S1 labels + lane-1 MFE/MAE + S3 
   coverage ratios' counts (labels, admissible). Every candidate is in it, untaken and model-skipped ones included; the
   `<ARM>GEO` rows' candidates are the same events as their base rows' and are left out of training (their decisions
   are read by `decisions`); the arm column is the base arm. MFE / MAE are lane 1's (exploration_obs, aux 55).
-* `prequential`: the card's 20-day prequential score of served decisions (S3's `geo_decisions`): on the model branch,
-  the model's own choice (its template when kept, 0 for a skip or a pass-through sample) against no-model (G0) and the
-  random feasible template, all on replay labels.
+* `prequential`: the card's prequential score of served decisions (S3's `geo_decisions`) on the model branch, over
+  the admissible rows of the given model shas (the champion's lineage, or the shadow sha after its shadow row) on the
+  last PREQ_MIN_DAYS distinct session days (quant ruling 2026-12-11): the model's own choice (its template when kept,
+  0 for a skip or a pass-through sample) against no-model (G0) and the random feasible template, all on replay
+  labels, with the market columns' coverage and the fills shown apart. A SHADOW decision never sends, yet it is valued
+  at the model's own choice (the look is about the model, not the fills).
 * `kill_rule`: card section 8, the anytime harm e-process against G0 (sr-v4 rev 9's empirical-Bernstein process,
-  `sr_v4_harm.run_paths`) above KILL_E, or the cumulative delta against G0 below -0.05 R after 500 model-branch
-  candidates: writes `geo_suspended` (serving then sends nothing on GEO rows). KILL_E is the ladder's first rung (20);
-  the card's false-alarm simulation that may raise it is NOT run here and is a precondition of the first send.
+  `sr_v4_harm.run_paths`) above LOOP.kill_e, or the cumulative delta against G0 below LOOP.kill_delta after
+  LOOP.kill_n model-branch candidates, shadow rows included: writes `geo_suspended` (serving then sends nothing on GEO
+  rows). LOOP.kill_e is the rung scripts/research/geo_kill_sim.py picked (`geo_constants`, card section 11).
 * `harm_read`: the forward read `geo_loop.rollback_check` takes (e-process of the served model against its parent,
   the 200-candidate rolling delta against G0).
 
@@ -31,7 +34,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +42,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from goldbot.data.daily import session_date
 from goldbot.data.timeutil import epoch_ns
 from goldbot.db.connection import Database, now_ns
 from goldbot.labels.triple_barrier import rollover_nights
@@ -52,14 +56,10 @@ from goldbot.research import self_retrain as sr
 from goldbot.research import sr_v4_harm as H
 from goldbot.research.exploration_data import GOLD, REPLAY_V2, SEND_CLOCK_TFS, one_per_event, read_obs
 from goldbot.research.feature_snapshots import CURRENT_SNAPSHOTS
+from goldbot.research.geo_constants import LOOP
 from goldbot.research.rl_sim import SimCosts
 
 LABEL_VERSION = "geo-demo-w2-1"
-KILL_E = 20.0                  # card section 8: the ladder's first rung (20, 25, 30, 40); sims pending (module doc)
-KILL_N = 500                   # ... or the cumulative delta against G0 below KILL_DELTA after this many candidates
-KILL_DELTA = -0.05
-PREQ_DAYS = 20                 # the card's 20-day prequential score
-_NS_DAY = 86_400_000_000_000
 _NET_SQL = [f"net_g{i}" for i in range(len(GL.TEMPLATES))]
 
 
@@ -263,7 +263,8 @@ def load_demo(db: Database, *, now: pd.Timestamp, brokers: Sequence[str], bases:
 # ---------------------------------------------------------------------------------------------- decisions and reads
 def decisions(db: Database, frame: pd.DataFrame) -> pd.DataFrame:
     """S3's recorded decisions joined to their candidates' labelled rows (`labelled_frame`), in decision order, with
-    v_model (the model's own choice: its template's net R when kept, 0 for a skip or a pass-through) and d_g0."""
+    v_model (the model's own choice: its template's net R when kept and sent, or kept under a SHADOW pointer; 0 for a
+    skip or a pass-through) and d_g0."""
     with db.connection() as conn:
         bodies = [json.loads(b) for (b,) in conn.execute("SELECT body FROM geo_decisions")]
     if not bodies or frame.empty:
@@ -274,7 +275,8 @@ def decisions(db: Database, frame: pd.DataFrame) -> pd.DataFrame:
         return df
     net = df[GL.NET_COLS].to_numpy(dtype=float)
     tpl = pd.to_numeric(df["geo_template"], errors="coerce").fillna(0).astype(int).to_numpy()
-    kept = df["keep"].astype(bool) & df["sends"].astype(bool) & ~df["explored"].astype(bool) \
+    shadow_ptr = (df["pointer"] if "pointer" in df.columns else pd.Series("champion", index=df.index)) == "shadow"
+    kept = df["keep"].astype(bool) & (df["sends"].astype(bool) | shadow_ptr) & ~df["explored"].astype(bool) \
         & df["geo_template"].notna()
     df["v_model"] = np.where(kept, net[np.arange(len(df)), tpl], 0.0)
     df["d_g0"] = df["v_model"] - df[GL.NET_COLS[0]]
@@ -287,18 +289,33 @@ def _model_rows(dec: pd.DataFrame) -> pd.DataFrame:
     return dec[(dec["branch"] == "model") & np.isfinite(dec["d_g0"].to_numpy(dtype=float))]
 
 
-def prequential(dec: pd.DataFrame, *, now: pd.Timestamp, days: int = PREQ_DAYS) -> gl.PrequentialRead | None:
-    """The 20-day prequential read on the model branch's decisions (module docstring); None without any."""
+def prequential(dec: pd.DataFrame, *, now: pd.Timestamp, shas: Collection[str] | None = None,
+                since_ns: int | None = None, days: int | None = LOOP.preq_min_days, market: Sequence[str] = ()
+                ) -> gl.PrequentialRead | None:
+    """The prequential read on the model branch's admissible decisions (module docstring), decided by `now`, of the
+    model shas in `shas` (all when None), decided after `since_ns` (the shadow row), on the last `days` distinct
+    session days (all when None); None without any. coverage over `market` (None when not given); fills apart."""
     rows = _model_rows(dec)
     if rows.empty:
         return None
-    rows = rows[rows["decision_ns"].to_numpy(dtype=np.int64) >= _ns(now - pd.Timedelta(days=days))]
+    t = rows["decision_ns"].to_numpy(dtype=np.int64)
+    keep = (t <= _ns(now)) & gl.admissible(rows).to_numpy(dtype=bool)
+    if shas is not None:
+        keep &= rows["model_sha"].isin(set(shas)).to_numpy(dtype=bool)
+    if since_ns is not None:
+        keep &= t > since_ns
+    rows = rows[keep]
     if rows.empty:
         return None
-    return gl.PrequentialRead(n=len(rows), days=int(np.unique(rows["decision_ns"].to_numpy(dtype=np.int64)
-                                                              // _NS_DAY).size),
-                              model=float(rows["v_model"].mean()), no_model=float(rows["r_g0"].mean()),
-                              twin=float(rows["r_twin"].mean()))
+    day = session_date(pd.to_datetime(rows["decision_ns"].to_numpy(dtype=np.int64), utc=True))
+    if days is not None:
+        last = np.unique(day.to_numpy())[-days:]
+        rows, day = rows[np.isin(day.to_numpy(), last)], day[np.isin(day.to_numpy(), last)]
+    cov = gl.coverage(rows, tuple(market)) if market and set(market) <= set(rows.columns) else None
+    fill = pd.to_numeric(rows["fill_r"], errors="coerce").dropna() if "fill_r" in rows.columns else pd.Series([])
+    return gl.PrequentialRead(n=len(rows), days=int(day.nunique()), model=float(rows["v_model"].mean()),
+                              no_model=float(rows["r_g0"].mean()), twin=float(rows["r_twin"].mean()), coverage=cov,
+                              fill_n=len(fill), fill_mean=float(fill.mean()) if len(fill) else None)
 
 
 def _max_e(d: np.ndarray, threshold: float) -> tuple[bool, float]:
@@ -311,19 +328,20 @@ def _max_e(d: np.ndarray, threshold: float) -> tuple[bool, float]:
 def kill_rule(db: Database, dec: pd.DataFrame, *, model_sha: str | None, now: pd.Timestamp) -> dict[str, Any]:
     """Card section 8 over every model-branch decision of the procedure, in decision order: the harm e-process
     against G0 above KILL_E, or the mean delta against G0 below KILL_DELTA once KILL_N are in. A trip latches
-    `geo_suspended` on the served model (or the last decided one)."""
+    `geo_suspended` on the served model (or the last decided one). Shadow rows count: a shadow that harms is latched
+    and fails its look."""
     rows = _model_rows(dec)
     d = rows["d_g0"].to_numpy(dtype=float) if len(rows) else np.zeros(0)
-    fired, e = _max_e(d, KILL_E)
+    fired, e = _max_e(d, LOOP.kill_e)
     mean = float(d.mean()) if len(d) else None
-    delta_trip = len(d) >= KILL_N and mean is not None and mean < KILL_DELTA
+    delta_trip = len(d) >= LOOP.kill_n and mean is not None and mean < LOOP.kill_delta
     sha = model_sha or (str(rows["model_sha"].iloc[-1]) if len(rows) else None)
     tripped: list[str] = []
     if sha is not None and fired:
-        gs.suspend(db, sha, rule="e_process", detail=f"harm e-process {e:.2f} > {KILL_E} over {len(d)}", now=now)
+        gs.suspend(db, sha, rule="e_process", detail=f"harm e-process {e:.2f} > {LOOP.kill_e} over {len(d)}", now=now)
         tripped.append("e_process")
     if sha is not None and delta_trip:
-        gs.suspend(db, sha, rule="delta_500", detail=f"mean delta vs G0 {mean:.4f} < {KILL_DELTA} over {len(d)}",
+        gs.suspend(db, sha, rule="delta_500", detail=f"mean delta vs G0 {mean:.4f} < {LOOP.kill_delta} over {len(d)}",
                    now=now)
         tripped.append("delta_500")
     return {"n": len(d), "e": e, "mean_delta_g0": mean, "tripped": tripped}
@@ -345,5 +363,5 @@ def harm_read(dec: pd.DataFrame, *, served_sha: str, parent_value: Callable[[pd.
                        if n >= gl.REVERT_MIN_N else None)
 
 
-__all__ = ["KILL_DELTA", "KILL_E", "KILL_N", "LABEL_VERSION", "PREQ_DAYS", "decisions", "demo_episode", "geo_bases",
+__all__ = ["LABEL_VERSION", "LOOP", "decisions", "demo_episode", "geo_bases",
            "harm_read", "kill_rule", "label_day", "labelled_frame", "load_demo", "prequential", "template_nets"]

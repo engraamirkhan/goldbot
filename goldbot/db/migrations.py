@@ -1393,6 +1393,26 @@ AUX: tuple[Migration, ...] = (
               BEGIN SELECT RAISE(ABORT, 'geo_template_labels is append-only'); END"""
           for op in ("UPDATE", "DELETE")),
     )),
+    # additive (geo-v1 shadow bootstrap, quant ruling 2026-12-11; goldbot/research/geo_store.py `shadow`): the SHADOW
+    # pointer's log, apart from `geo_serving` (whose CHECK names promote, revert, freeze and close only; widening it
+    # would rebuild the table and break a rollback). `shadow` points a model that scores every GEO candidate and sends
+    # nothing; `shadow_failed` closes it at its one fixed look; `k_id` is the K row the attempt counts under (at most
+    # two per K). A release without it never reads it, so a rolled-back engine serves nothing from a shadow row.
+    # Append-only
+    Migration(version=59, name="geo_shadow", additive=True, statements=(
+        """CREATE TABLE IF NOT EXISTS geo_shadow (
+               seq INTEGER PRIMARY KEY AUTOINCREMENT,
+               model_sha TEXT NOT NULL,
+               action TEXT NOT NULL CHECK (action IN ('shadow', 'shadow_failed')),
+               k_id TEXT NOT NULL,
+               reason TEXT NOT NULL,
+               written_ns INTEGER NOT NULL
+           ) STRICT""",
+        "CREATE UNIQUE INDEX IF NOT EXISTS geo_shadow_once ON geo_shadow(model_sha, action)",
+        *(f"""CREATE TRIGGER IF NOT EXISTS geo_shadow_no_{op.lower()} BEFORE {op} ON geo_shadow
+              BEGIN SELECT RAISE(ABORT, 'geo_shadow is append-only'); END"""
+          for op in ("UPDATE", "DELETE")),
+    )),
 )
 
 CORE: tuple[Migration, ...] = (

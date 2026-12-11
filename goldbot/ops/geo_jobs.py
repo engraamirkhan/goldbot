@@ -3,16 +3,20 @@ step"; architecture slice S4). goldbot/ops/jobs.py keeps thin wrappers; the bodi
 
   geo_label     23:35 UTC daily (after the 23:10 nightly_costs labeller and feature snapshot): every r2-labelled demo
                 candidate's all-template labels (`geo_demo.label_day`), then the kill rule over the served decisions
-                (writes geo_suspended) and the served model's auto-revert (`geo_loop.rollback_check`).
+                (writes geo_suspended), then the champion's auto-revert (`geo_loop.rollback_check`) or the SHADOW's
+                one look (`geo_loop.shadow_check` on the shadow sha's own decisions after its shadow row; quant
+                ruling 2026-12-11).
   geo_finetune  23:50 UTC daily: `geo_loop.finetune` of the served model on the admissible demo frame, the pinned
-                history rows 1:1, the 20-day prequential read of served decisions.
+                history rows 1:1, the lineage prequential read (the champion's ancestry, last 20 session days); a
+                SHADOW is never fine-tuned (`not_started: shadow_pointer`).
   geo_refit     Sunday 15:30 UTC: `geo_loop.refit` from scratch; it runs only once the history read passed (the refit
                 cannot serve without it, so a fit before then is CPU spent on an artifact that is always held).
 
 Every result carries the learning-job contract's standard keys (rows_in, weights_changed, published, not_started;
 goldbot/ops/learning_contract.py). Nothing runs before K is booked with spec_sha AND loop_sha (`geo_train.booked`):
 `not_started: k_not_booked`, a gate the contract reads as ok until the card's booking deadline, then WARN and FAIL
-(`learning_contract.GEO_FINETUNE_GATES` / `GEO_REFIT_GATES`; no_champion and history_not_passed until G3). The loop's own loop_sha
+(`learning_contract.GEO_FINETUNE_GATES` / `GEO_REFIT_GATES`; no_champion, shadow_pointer and history_not_passed until
+G3). The loop's own loop_sha
 check FAILs any run whose code is not the booked loop. Demo only; nothing here sends an order.
 """
 from __future__ import annotations
@@ -158,6 +162,19 @@ def geo_label(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     rows, k = _booked(ctx)
     if ptr is None or k is None:
         return out
+    if ptr.state == "shadow":                 # no revert for a shadow: its one look instead
+        try:
+            t = GT.V1Trainer.from_model(gs.load(db, ptr.model_sha), k_refs=k.k_refs, registry_rows=rows)
+        except gs.GeoArtifactError as exc:
+            out["not_started"] = [f"shadow_check:{exc}"]
+            return out
+        read = D.prequential(dec, shas={ptr.model_sha}, since_ns=ptr.written_ns, days=None, now=now,
+                             market=t.market_columns)
+        look = gl.shadow_check(db, read, now=now, booked_loop_sha=k.loop_sha)
+        out["shadow_check"] = look.model_dump(mode="json")
+        if look.status == "FAIL":
+            out["not_started"] = list(look.not_started) or list(look.warnings)
+        return out
     try:
         champ = gs.load(db, ptr.model_sha)
         parent_value = None
@@ -187,6 +204,8 @@ def geo_finetune(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     ptr = gs.serving(db)
     if ptr is None:
         return _standard(["no_champion"], warnings=["geo:no_update"])
+    if ptr.state == "shadow":                 # a gate of the learning contract until the card's G3
+        return _standard(["shadow_pointer"], warnings=["geo:no_update"])
     hist = history_frame(k, _ledger(ctx).parent)
     if hist is None:
         return _standard(["history_rows:missing"])
@@ -199,8 +218,9 @@ def geo_finetune(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     trainer = GT.V1Trainer.from_model(champ, k_refs=k.k_refs, registry_rows=rows)
     demo, counts = D.load_demo(db, now=now, brokers=_brokers(ctx), bases=bases)
     dec = D.decisions(db, D.labelled_frame(db, now=now, brokers=_brokers(ctx), bases=bases))
+    read = D.prequential(dec, shas=gs.lineage(db, champ.model_sha), now=now, market=trainer.market_columns)
     run = gl.finetune(db, demo=demo, history=hist[0], probe=hist[1], trainer=trainer, now=now, seed=G.SPEC.seed,
-                      code_sha=_code_sha(), prequential=D.prequential(dec, now=now), booked_loop_sha=k.loop_sha)
+                      code_sha=_code_sha(), prequential=read, booked_loop_sha=k.loop_sha)
     return run.model_dump(mode="json") | {"demo_counts": counts}
 
 
@@ -223,9 +243,12 @@ def geo_refit(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     trainer = GT.V1Trainer(market=G.market_columns(hist[0]), k_refs=k.k_refs, registry_rows=rows)
     demo, counts = D.load_demo(db, now=now, brokers=_brokers(ctx), bases=bases)
     dec = D.decisions(db, D.labelled_frame(db, now=now, brokers=_brokers(ctx), bases=bases))
+    ptr = gs.serving(db)                      # a refit challenger's parent is the served champion: its lineage read
+    read = (D.prequential(dec, shas=gs.lineage(db, ptr.model_sha), now=now, market=trainer.market_columns)
+            if ptr is not None and ptr.state == "champion" else None)
     run = gl.refit(db, demo=demo, history=hist[0], probe=hist[1], trainer=trainer, now=now, seed=G.SPEC.seed,
                    code_sha=_code_sha(), registry_rows=rows, history_trial=k.trial,
-                   prequential=D.prequential(dec, now=now), booked_loop_sha=k.loop_sha, read_ledger=_ledger(ctx),
+                   prequential=read, booked_loop_sha=k.loop_sha, read_ledger=_ledger(ctx),
                    booked_read_key=str(k.read_key), booked_spec_sha=k.spec_sha)
     return run.model_dump(mode="json") | {"demo_counts": counts}
 

@@ -213,6 +213,9 @@ other rows under this K.
   passes, GEO rows do not send.
 - **G3, 2027-01-15:** if no geo-v1 model is ACTIVE on demo by then, the learning stage closes under G3 and geo-v1 is not
   re-run, widened or renamed.
+- **G3 amendment (quant, 2026-12-11, the promotion deadlock; section 10a):** read "ACTIVE" as a geo-v1 model in
+  SHADOW or CHAMPION by 2027-01-15, and CHAMPION by 2027-02-15. Otherwise the learning stage closes under G3 as above.
+  The simulation was run (section 10a): rung 20 passes every cell, so KILL_E = REVERT_E = 20.
 
 ## 9. K, budget and dates
 
@@ -281,6 +284,80 @@ loop_sha and every loop job FAILs on a mismatch; any change is K +1; spec_sha un
 - Refit serves only when the read ledger's completion row for the booked read_key and spec_sha has GateRead verdict PASS
   (written once by the history-read runner, `geo_store.record_history_read_done`) and the registry verdict is continue.
   The walk-forward is never re-run.
+
+## 10a. Shadow bootstrap and loop constants (quant ruling 2026-12-11; amends section 10, loop_sha moves)
+
+**The deadlock this fixes.** A refit with no parent had no prequential read, so it held. A fine-tune with no
+champion did not start, so nothing was ever served.
+
+**States.** The pointer log has the actions promote, shadow, shadow_failed, revert, freeze and close.
+- `geo_shadow` (aux 59) holds shadow and shadow_failed.
+- `geo_serving` keeps the rest, because widening its CHECK would rebuild the table and break a rollback.
+- `Pointer.state` is shadow or champion. EMPTY means no pointer.
+
+| From | To | When |
+|---|---|---|
+| EMPTY | SHADOW(sha) | The first refit with no champion that passes: the history read PASS, the registry verdict continue, block coverage ≥ 0.80 and block n ≥ 30. There is no parent comparison and no promote. |
+| SHADOW | CHAMPION | At the one look, if every check passes (below). |
+| SHADOW | EMPTY (`shadow_failed`) | At the one look, if any check fails. There is no second look at that sha. |
+| SHADOW | SHADOW | The fine-tune does not start (`shadow_pointer`). The weekly refit does not replace a shadow before its look. A shadow has no revert. The kill rule counts shadow rows. |
+| EMPTY | EMPTY | After MAX_SHADOW_ATTEMPTS = 2 shadows under one K, the procedure reports "bootstrap NULL (underpowered)". |
+| CHAMPION | EMPTY (`close`) | A revert of a champion with no parent. |
+
+**What a SHADOW does.**
+- It scores every GEO candidate outside the split: branch model, p_action 1, shadow true, with its model_sha logged.
+- It never sends, never sizes and never moves a stop, even under PASS.
+- The look values a shadow decision at the model's own template on replay labels.
+
+**The one look** (`geo_loop.shadow_check`, nightly in geo_label after the kill rule):
+- It reads the shadow sha's own labelled, admissible, model-branch decisions made after its shadow row.
+- It waits until there are at least PREQ_MIN_DAYS = 20 distinct session days and at least PREQ_MIN_N = 200 rows.
+- On the first night at those floors it promotes only if all of these hold:
+  - the model is strictly above no-model (G0);
+  - the model is strictly above the random template;
+  - coverage is at least 0.80;
+  - no kill is latched.
+
+  If any fails, it writes shadow_failed.
+- It reports n, days, the three means and coverage, with the fills (fill_n, fill_mean) shown apart.
+
+**Champion challengers.** The section 10 rule still applies, with two changes:
+- The prequential read is the lineage read. It covers model-branch decisions, shadow rows included, whose model_sha
+  is the champion or one of its ancestors, over the last 20 distinct session days.
+- Fewer than 200 rows or fewer than 20 days holds the challenger (`prequential:thin`).
+
+A refit challenger's parent is the served champion.
+
+**Constants.** `goldbot/research/geo_constants.py` holds one frozen record, `LOOP`:
+
+| Constant | Value |
+|---|---|
+| KILL_E | 20 |
+| KILL_N | 500 |
+| KILL_DELTA | −0.05 |
+| REVERT_E | 20 |
+| PREQ_MIN_DAYS | 20 |
+| PREQ_MIN_N | 200 |
+| MAX_SHADOW_ATTEMPTS | 2 |
+| Served split (model / template 0 / random) | 0.72 / 0.20 / 0.08 |
+| Kill-sim log sha256 | `kill_sim_sha256` |
+
+geo_serve reads the split from this record.
+
+**loop_sha.** It is now computed over geo_loop.py, geo_store.py, geo_demo.py and geo_constants.py, in that order:
+606677e8b109801befaa957cd70b4212753bd7fbac18ca3bf167db95db2f8bdf (`python -c "from goldbot.research import geo_loop
+as L; print(L.loop_sha())"`). The K row must carry this value. spec_sha is unchanged at 9d1d1637…30e2.
+
+**Kill simulation** (`scripts/research/geo_kill_sim.py`; note `geo-v1-kill-sim-2026-12-11.md`; 0 K, label-blind):
+- Grid: rev 9, with shadow rates at 1.0× and champion rates at 0.72×.
+- Horizon: 1,500 model rows.
+- Seed: 20261129, with 10,000 replications per cell.
+- Result: rung 20 passes every cell. The worst CP upper is 0.0308 (shadow, t3, ICC 0.03 at 22 a day).
+- Log sha256: b03917f643493402068b871771b28ee0d6e388bbac8449750228c9abfa652e4e.
+- The second kill clause (−0.05 R after 500) was reported, not gated. It false-alarms 23 % to 41 % under the null.
+  This is open for a quant ruling before the first send (see the note).
+
+Quant signature: pending.
 
 ## 11. Known failed in this area (do not re-test)
 

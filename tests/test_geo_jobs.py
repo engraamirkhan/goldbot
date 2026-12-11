@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import pytest
@@ -121,3 +122,48 @@ def test_the_refit_holds_until_the_history_read_passed(tmp_path: Path) -> None:
     out = geo_jobs.geo_refit(ctx, SLOT)
     assert out["published"] == 0 and out["not_started"] and "history read" in out["not_started"][0]
     assert out["not_started"][0].startswith("history_not_passed:")             # a learning-contract gate
+
+
+# ---------------------------------------------------------------------------------------------- the shadow bootstrap
+def _shadow_ptr(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from goldbot.research import geo_store as gs
+    ptr = gs.Pointer(model_sha="s" * 64, seq=1, action="shadow", weekly_only=False, state="shadow", written_ns=7)
+    monkeypatch.setattr(geo_jobs, "_booked", lambda ctx: ([], _booked(tmp_path, None, None)))
+    monkeypatch.setattr(geo_jobs.gs, "serving", lambda db: ptr)
+
+
+def test_the_labeller_gives_a_shadow_its_look_on_its_own_decisions_after_its_shadow_row_and_no_revert(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Quant ruling 2026-12-11: geo_label runs shadow_check after the kill rule; the read is the shadow sha's own
+    decisions after its shadow row, all of them (no day cap); rollback_check never runs on a shadow."""
+    from goldbot.research import geo_loop as gl
+    _shadow_ptr(monkeypatch, tmp_path)
+    seen: dict[str, Any] = {}
+
+    class _T:
+        market_columns = ("x0",)
+
+    def read(dec: Any, **k: Any) -> None:
+        seen["read"] = k
+
+    def look(db: Any, r: Any, **k: Any) -> gl.GeoRun:
+        seen["look"] = k
+        return gl.GeoRun(job="geo_shadow_check", status="ok")
+
+    def no_revert(*a: Any, **k: Any) -> gl.GeoRun:
+        raise AssertionError("a shadow has no revert")
+
+    monkeypatch.setattr(geo_jobs.gs, "load", lambda db, sha: object())
+    monkeypatch.setattr(geo_jobs.GT.V1Trainer, "from_model", lambda *a, **k: _T())
+    monkeypatch.setattr(geo_jobs.D, "prequential", read)
+    monkeypatch.setattr(gl, "shadow_check", look)
+    monkeypatch.setattr(gl, "rollback_check", no_revert)
+    out = geo_jobs.geo_label(_ctx(tmp_path), SLOT)
+    assert seen["read"] == {"shas": {"s" * 64}, "since_ns": 7, "days": None, "now": SLOT, "market": ("x0",)}
+    assert "look" in seen and out["shadow_check"]["status"] == "ok" and out["not_started"] == []
+
+
+def test_the_fine_tune_job_never_touches_a_shadow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _shadow_ptr(monkeypatch, tmp_path)
+    out = geo_jobs.geo_finetune(_ctx(tmp_path), SLOT)
+    assert out["not_started"] == ["shadow_pointer"] and out["published"] == 0

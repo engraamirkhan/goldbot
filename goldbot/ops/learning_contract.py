@@ -172,8 +172,14 @@ def _recalibrate(r: Mapping[str, Any]) -> Output:
 # the geo-v1 gates (goldbot/ops/geo_jobs.py not_started reasons) and the card's deadline of each
 GEO_K_BOOKED_BY = date(2026, 12, 21)
 GEO_G3_BY = date(2027, 1, 15)
-GEO_FINETUNE_GATES: dict[str, date | None] = {"k_not_booked": GEO_K_BOOKED_BY, "no_champion": GEO_G3_BY}
-GEO_REFIT_GATES: dict[str, date | None] = {"k_not_booked": GEO_K_BOOKED_BY, "history_not_passed": GEO_G3_BY}
+# shadow_pointer (quant ruling 2026-12-11): a SHADOW waits for its one look (>= 20 session days) and neither job
+# touches it until then; the amended G3 wants SHADOW or CHAMPION by GEO_G3_BY and CHAMPION by GEO_CHAMPION_BY, so a
+# shadow is a gate up to the latter (a shadow entered in January cannot have had its look by GEO_G3_BY)
+GEO_CHAMPION_BY = date(2027, 2, 15)
+GEO_FINETUNE_GATES: dict[str, date | None] = {"k_not_booked": GEO_K_BOOKED_BY, "no_champion": GEO_G3_BY,
+                                              "shadow_pointer": GEO_CHAMPION_BY}
+GEO_REFIT_GATES: dict[str, date | None] = {"k_not_booked": GEO_K_BOOKED_BY, "history_not_passed": GEO_G3_BY,
+                                           "shadow_pointer": GEO_CHAMPION_BY}
 
 LEARNING_JOBS: dict[str, LearningJob] = {
     "nightly_costs": LearningJob(spec="exploration-learner", measure=_nightly_learner, market_days=True),

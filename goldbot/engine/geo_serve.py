@@ -37,6 +37,9 @@ Guarantees (each with a named test in tests/test_geo_serve.py):
   mover) and the base arm are unaffected.
 * Before the history PASS (reading 5) every GEO decision is written and journalled and nothing is sent
   (`geo_shadow`).
+* A SHADOW pointer (quant ruling 2026-12-11, the bootstrap) scores every GEO candidate outside the split (branch model,
+  p_action 1, `shadow_choice`), logs its model_sha and sends nothing, sizes nothing and moves no stop, even under the
+  history PASS (`geo_shadow`); only its promotion to CHAMPION lets the split send.
 * Real money never serves it: `load` refuses an account that is not demo, not `geo_policy` or not icm (reading 6),
   `ops.accounts` refuses `geo_policy` at load off demo and off icm, the engine checks demo at every decision and the
   RiskGate refuses a `deep_policy` Intent off demo at check time.
@@ -67,6 +70,7 @@ import pandas as pd
 from goldbot.base import FrozenRecord
 from goldbot.data.timeutil import epoch_ns
 from goldbot.engine import exit_policy
+from goldbot.research.geo_constants import LOOP
 from goldbot.research.geo_templates import ATR_COLUMN, TEMPLATES, bracket, stop_level_r
 from goldbot.risk import sizing
 
@@ -90,7 +94,7 @@ IN_COHORT = "geo_in_cohort"        # a GEO row in the learning cohort (refused a
 GEO_REFUSALS = (SHADOW, STOP_CAP, NOT_LEARNING, IN_COHORT)
 SERVING_BROKERS = frozenset({"icm"})   # reading 6: vantage rows train only, until lane 1 records their controls
 PASS_VERDICT = "PASS"              # the history gate's verdict that lets a GEO row send (research/geo_v1 `GateRead`)
-MODEL_P, CONTROL_P, RANDOM_P = 0.72, 0.20, 0.08    # section 5 served split
+MODEL_P, CONTROL_P, RANDOM_P = LOOP.model_p, LOOP.control_p, LOOP.random_p    # section 5 served split (loop_sha)
 PASS_THROUGH = 0.10                # section 5: "10 % pass-through of model skips"
 F_MIN = sizing.SIZE_SCALE_MIN      # the RiskGate clamps with the same floor
 PSI_F_CAP = 0.5                    # reading 7 / DESIGN "Drift and health": PSI > 0.25 sizes down to 50 %
@@ -123,11 +127,13 @@ class GeoModel(Protocol):
 
 
 class GeoPointer(FrozenRecord):
-    """The serving pointer (S2's `geo_serving`): the model to serve, its history gate verdict (only PASS sends) and
-    whether last night's PSI read crossed 0.25 on a model column (caps f at PSI_F_CAP)."""
+    """The serving pointer (S2's `geo_serving`, or `geo_shadow` for a SHADOW): the model to serve, its history gate
+    verdict (only PASS sends), whether last night's PSI read crossed 0.25 on a model column (caps f at PSI_F_CAP) and
+    its state (a `shadow` never sends)."""
     model_sha: str
     verdict: str | None = None
     psi_capped: bool = False
+    state: Literal["shadow", "champion"] = "champion"
 
 
 class GeoDecision(FrozenRecord):
@@ -152,9 +158,10 @@ class GeoDecision(FrozenRecord):
     mean: float | None = None          # the model's best template's heads
     q20: float | None = None
     q80: float | None = None
-    shadow: bool                       # written before the history PASS: never sent
+    shadow: bool                       # written before the history PASS or under a SHADOW pointer: never sent
     decision_ns: int
     written_ns: int
+    pointer: Literal["champion", "shadow"] = "champion"   # the pointer's state when decided
 
 
 class GeoStore(Protocol):
@@ -271,6 +278,22 @@ def choose(scores: Mapping[int, TemplateScore], feasible: Mapping[int, tuple[flo
     a = sorted(feasible)[min(int(u[1] * n), n - 1)]
     return Choice(branch="random", template=a, sends=True, keep=keep, explored=False, size_scale=flat,
                   p_send=p_send, p_action=p(a), **heads)
+
+
+def shadow_choice(scores: Mapping[int, TemplateScore], feasible: Mapping[int, tuple[float, float]], *,
+                  sigma_ref: float) -> Choice:
+    """A SHADOW pointer's decision (quant ruling 2026-12-11): the model's own action on every candidate, outside the
+    split (branch model, p_action 1, p_send 0): its best feasible template when q20 >= 0, else a skip. It never
+    sends, sizes (size_scale 1.0, unused) or explores; sigma_ref is kept for the call shape only."""
+    del sigma_ref
+    scored = {t: v for t, v in scores.items() if t in feasible}
+    if not scored or 0 not in feasible:
+        raise ValueError("geo-v1: no feasible scored template")
+    best = max(scored, key=lambda t: (scored[t].mean, -t))
+    b = scored[best]
+    keep = b.q20 >= 0.0
+    return Choice(branch="model", template=best if keep else None, sends=False, keep=keep, explored=False,
+                  size_scale=1.0, p_send=0.0, p_action=1.0, mean=b.mean, q20=b.q20, q80=b.q80)
 
 
 # ---------------------------------------------------------------------------------------------- the serving object
@@ -460,8 +483,10 @@ def _decide(eng: Engine, ex: Exploration, arm: Arm, s: Pending, pid: str) -> Geo
         scores = {int(x.template): x for x in got}
         if not all(math.isfinite(v) for x in scores.values() for v in (x.mean, x.q20, x.q80)):
             raise ValueError("a non-finite head")
-        c = choose(scores, feas, draws(pid), sigma_ref=float(model.sigma_ref),
-                   f_cap=PSI_F_CAP if ptr.psi_capped else 1.0)
+        shadow_ptr = ptr.state == "shadow"
+        c = (shadow_choice(scores, feas, sigma_ref=float(model.sigma_ref)) if shadow_ptr else
+             choose(scores, feas, draws(pid), sigma_ref=float(model.sigma_ref),
+                    f_cap=PSI_F_CAP if ptr.psi_capped else 1.0))
     except Exception:                         # noqa: BLE001 - a corrupt model sends nothing
         return serve.off("score_failed")
     from goldbot.db.connection import now_ns
@@ -471,7 +496,8 @@ def _decide(eng: Engine, ex: Exploration, arm: Arm, s: Pending, pid: str) -> Geo
     d = GeoDecision(candidate_id=pid, account_id=serve.account_id, arm_id=arm.arm_id, base_arm=exit_policy.base_of(arm),
                     model_sha=model.model_sha, branch=c.branch, template=c.template, stop_usd=stop, target_usd=target,
                     size_scale=c.size_scale, keep=c.keep, sends=c.sends, explored=c.explored, p_send=c.p_send,
-                    p_action=c.p_action, mean=c.mean, q20=c.q20, q80=c.q80, shadow=ptr.verdict != PASS_VERDICT,
+                    p_action=c.p_action, mean=c.mean, q20=c.q20, q80=c.q80,
+                    shadow=shadow_ptr or ptr.verdict != PASS_VERDICT, pointer="shadow" if shadow_ptr else "champion",
                     decision_ns=int(epoch_ns(close)[0]), written_ns=now_ns())
     try:
         d = serve.store.put_decision(d)
@@ -632,4 +658,4 @@ def _trail(eng: Engine, ex: Exploration, complete: pd.DataFrame, close_ts: pd.Ti
 __all__ = ["CONTROL_P", "GEO_MOVER", "MODEL_P", "OFF", "PASS_THROUGH", "RANDOM_P", "SHADOW", "SKIP", "STOP_CAP",
            "Choice", "GeoDecision", "GeoModel", "GeoPointer", "GeoRung", "GeoServe", "GeoStore", "TemplateScore",
            "best_r", "brackets", "check_row", "choose", "decide", "draws", "intent", "journal", "load", "permitted",
-           "scorer_vector", "trail", "waits"]
+           "scorer_vector", "shadow_choice", "trail", "waits"]

@@ -8,7 +8,10 @@
 * One artifact per slot (kind, parent, data cutoff): a re-run of the same night's fine-tune finds its slot taken and
   writes no second artifact (`slot_artifact`, and a unique index underneath).
 * Serving pointer (`geo_serving`), a log read from the end: the newest promote / revert / close row names what serves
-  (close serves nothing). "Revert means re-pointing to parent_sha" (section 5): a fine-tune's trees are appended to its
+  (close serves nothing). With no champion, the SHADOW bootstrap (quant ruling 2026-12-11, aux migration 59
+  `geo_shadow`): `shadow` points a model that scores every GEO candidate and sends nothing, written only from EMPTY,
+  at most `max_attempts` per K (`shadow_attempts`); it leaves by `promote` (its one look passed), `shadow_failed`
+  (no second look at that sha) or the kill latch, and never by a revert. `Pointer.state` says which. "Revert means re-pointing to parent_sha" (section 5): a fine-tune's trees are appended to its
   parent's, so its parent is exactly the model with those trees dropped. "Two reverts in 7 days freeze the model to the
   weekly refit": a freeze row makes the pointer `weekly_only` until a later weekly refit is promoted.
 * "Serving fails closed" (section 4): no pointer, an unreadable store, or a pointer to an artifact that fails `load`
@@ -93,11 +96,15 @@ class GeoModel(FrozenRecord):
 
 
 class Pointer(FrozenRecord):
-    """What serves: the model sha, the log row that pointed at it, and whether nightly fine-tunes are frozen."""
+    """What serves: the model sha, the log row that pointed at it (its seq and written_ns; `geo_shadow`'s for a
+    shadow), whether nightly fine-tunes are frozen, and its state: `champion` (promoted, may send under the history
+    PASS) or `shadow` (the bootstrap: scores every GEO candidate, sends nothing)."""
     model_sha: str
     seq: int
-    action: Literal["promote", "revert"]
+    action: Literal["promote", "revert", "shadow"]
     weekly_only: bool
+    state: Literal["shadow", "champion"] = "champion"
+    written_ns: int = 0
 
 
 def body_sha(body: str) -> str:
@@ -207,19 +214,35 @@ def promote(db: Database, sha: str, *, reason: str, now: pd.Timestamp) -> None:
     _log_action(db, sha, "promote", reason, now)
 
 
-def _pointer_row(conn: sqlite3.Connection) -> tuple[int, str | None, str] | None:
-    row = conn.execute("SELECT seq, model_sha, action FROM geo_serving WHERE action IN ('promote', 'revert', 'close') "
-                       "ORDER BY seq DESC LIMIT 1").fetchone()
-    return None if row is None else (int(row[0]), row[1], str(row[2]))
+def _pointer_row(conn: sqlite3.Connection) -> tuple[int, str | None, str, int] | None:
+    row = conn.execute("SELECT seq, model_sha, action, written_ns FROM geo_serving "
+                       "WHERE action IN ('promote', 'revert', 'close') ORDER BY seq DESC LIMIT 1").fetchone()
+    return None if row is None else (int(row[0]), row[1], str(row[2]), int(row[3]))
+
+
+def _shadow_row(conn: sqlite3.Connection) -> tuple[int, str, int] | None:
+    """The live SHADOW: the newest `shadow` row whose model never failed its look and was never promoted."""
+    row = conn.execute(
+        "SELECT seq, model_sha, written_ns FROM geo_shadow s WHERE action = 'shadow' AND NOT EXISTS ("
+        "SELECT 1 FROM geo_shadow f WHERE f.action = 'shadow_failed' AND f.model_sha = s.model_sha) AND NOT EXISTS ("
+        "SELECT 1 FROM geo_serving p WHERE p.action = 'promote' AND p.model_sha = s.model_sha) "
+        "ORDER BY seq DESC LIMIT 1").fetchone()
+    return None if row is None else (int(row[0]), str(row[1]), int(row[2]))
 
 
 def serving(db: Database) -> Pointer | None:
-    """The served model's pointer, or None (fail closed): nothing promoted, serving closed, or the store unreadable."""
+    """The pointer, or None (EMPTY, fail closed): a CHAMPION (`geo_serving`'s newest promote or revert row), else the
+    live SHADOW (`geo_shadow`, the bootstrap: only ever written while no champion serves), else nothing (nothing
+    promoted, serving closed, or the store unreadable)."""
     try:
         with db.read() as conn:
             row = _pointer_row(conn)
             if row is None or row[2] == "close" or row[1] is None:
-                return None
+                sh = _shadow_row(conn)
+                if sh is None:
+                    return None
+                return Pointer(model_sha=sh[1], seq=sh[0], action="shadow", weekly_only=False, state="shadow",
+                               written_ns=sh[2])
             last_refit = conn.execute(
                 "SELECT COALESCE(MAX(s.seq), 0) FROM geo_serving s JOIN geo_models m ON m.model_sha = s.model_sha "
                 "WHERE s.action = 'promote' AND m.kind = 'refit'").fetchone()[0]
@@ -229,7 +252,61 @@ def serving(db: Database) -> Pointer | None:
         log.warning("geo serving pointer unreadable (%s): serves nothing", type(exc).__name__)
         return None
     action: Literal["promote", "revert"] = "promote" if row[2] == "promote" else "revert"
-    return Pointer(model_sha=str(row[1]), seq=row[0], action=action, weekly_only=frozen)
+    return Pointer(model_sha=str(row[1]), seq=row[0], action=action, weekly_only=frozen, written_ns=row[3])
+
+
+def shadow_attempts(db: Database, k_id: str) -> int:
+    """SHADOW bootstraps written under the K row `k_id` (the ruling's cap counts them, failed or promoted)."""
+    with db.connection() as conn:
+        return int(conn.execute("SELECT COUNT(*) FROM geo_shadow WHERE action = 'shadow' AND k_id = ?",
+                                (k_id,)).fetchone()[0])
+
+
+def shadow(db: Database, sha: str, *, k_id: str, reason: str, now: pd.Timestamp, max_attempts: int) -> None:
+    """EMPTY -> SHADOW(sha) (quant ruling 2026-12-11): only while nothing serves (no champion ever under this K, or
+    the last one closed with no parent), never a model that had its look, at most `max_attempts` under `k_id`, and
+    only an artifact that loads. Raises GeoArtifactError otherwise; nothing written."""
+    load(db, sha)
+    if serving(db) is not None:
+        raise GeoArtifactError("geo shadow refused: a model is served (a shadow enters only from EMPTY)")
+    with db.connection() as conn:
+        seen = conn.execute("SELECT action FROM geo_shadow WHERE model_sha = ?", (sha,)).fetchall()
+    if seen:
+        raise GeoArtifactError(f"geo shadow refused: {sha[:12]} already had its shadow (failed or looked at)")
+    if shadow_attempts(db, k_id) >= max_attempts:
+        raise GeoArtifactError(f"geo shadow refused: {max_attempts} attempts under K {k_id} (bootstrap NULL)")
+    with db.write() as conn:
+        conn.execute("INSERT INTO geo_shadow (model_sha, action, k_id, reason, written_ns) VALUES (?, 'shadow', ?, ?, "
+                     "?)", (sha, k_id, reason, _ns(now)))
+
+
+def shadow_failed(db: Database, sha: str, *, reason: str, now: pd.Timestamp, k_id: str | None = None) -> None:
+    """SHADOW(sha) -> EMPTY at its one fixed look (no second look at the same sha); `k_id` defaults to the shadow
+    row's. Raises GeoArtifactError when `sha` is not the live shadow."""
+    p = serving(db)
+    if p is None or p.state != "shadow" or p.model_sha != sha:
+        raise GeoArtifactError(f"geo shadow_failed refused: {sha[:12]} is not the live shadow")
+    if k_id is None:
+        with db.connection() as conn:
+            k_id = str(conn.execute("SELECT k_id FROM geo_shadow WHERE seq = ?", (p.seq,)).fetchone()[0])
+    with db.write() as conn:
+        conn.execute("INSERT INTO geo_shadow (model_sha, action, k_id, reason, written_ns) VALUES (?, 'shadow_failed', "
+                     "?, ?, ?)", (sha, k_id, reason, _ns(now)))
+
+
+def lineage(db: Database, sha: str) -> tuple[str, ...]:
+    """`sha` and its parent_sha chain in the store, newest first (the champion's ancestry the lineage prequential read
+    is taken over); stops at a parent the store does not hold or at a repeat."""
+    out: list[str] = []
+    cur: str | None = sha
+    with db.connection() as conn:
+        while cur is not None and cur not in out:
+            row = conn.execute("SELECT parent_sha FROM geo_models WHERE model_sha = ?", (cur,)).fetchone()
+            if row is None:
+                break
+            out.append(cur)
+            cur = row[0]
+    return tuple(out)
 
 
 def revert(db: Database, *, reason: str, now: pd.Timestamp) -> str | None:
@@ -239,6 +316,8 @@ def revert(db: Database, *, reason: str, now: pd.Timestamp) -> str | None:
     p = serving(db)
     if p is None:
         raise GeoArtifactError("nothing is served: no revert")
+    if p.state == "shadow":
+        raise GeoArtifactError("a shadow has no revert (its exits: promotion, shadow_failed or the kill latch)")
     parent = load(db, p.model_sha).parent_sha
     if parent is not None and exists(db, parent):
         _log_action(db, parent, "revert", reason, now)

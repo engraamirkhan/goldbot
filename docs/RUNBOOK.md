@@ -3708,9 +3708,11 @@ is skipped until the job's next run. Read the job's `last_result.output_contract
   remove it from `goldbot.ops.jobs.JOBS` (its spec reopens only with a new card).
 - geo-v1 gates (`LearningJob.gated`, SRE review 2026-12-11 HIGH 1): `geo_finetune` / `geo_refit` read `ok` with
   `gated until <day>` while their only not_started reasons are the card's waits: `k_not_booked` until 2026-12-21,
-  `no_champion` (fine-tune) and `history_not_passed:<why>` (refit) until G3, 2027-01-15. The day after a deadline the
+  `no_champion` (fine-tune) and `history_not_passed:<why>` (refit) until G3, 2027-01-15, and `shadow_pointer` (both;
+  a SHADOW waiting for its one look, card section 10a) until 2027-02-15. The day after a deadline the
   same result WARNs, then FAILs on the third: the card's date was missed, report it to the research director (no
-  gate is moved by hand).
+  gate is moved by hand). `bootstrap_null` (two shadows failed under this K) is not a gate: it WARNs, and the
+  procedure's result is "bootstrap NULL (underpowered)"; report it, never write a third shadow by hand.
 - geo-v1 history rows (SRE review 2026-12-11 MEDIUM 3): `scripts/research/geo_v1_train.py --apply` copies `--rows` to
   `state/geo/history-<sha256>.parquet` (backed up with state/) and books that absolute path and the sha. After a
   restore or on a new brain, check the copy is there (`ls state/geo/`) before the 23:50 fine-tune: `geo_finetune` /

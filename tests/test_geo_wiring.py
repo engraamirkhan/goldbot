@@ -72,6 +72,17 @@ def test_serving_reads_the_pointer_and_sends_only_under_the_history_pass(db: Dat
     assert broken.serving().verdict is None                                           # type: ignore[union-attr]
 
 
+def test_a_shadow_pointer_reaches_serving_as_a_shadow_even_under_the_history_pass(db: Database) -> None:
+    """Quant ruling 2026-12-11: the store's SHADOW is handed to geo_serve as state shadow (geo_serve sends nothing)."""
+    hist = _history()
+    t = _trainer(hist)
+    m = _artifact(db, t, hist, t.fit(hist, np.ones(len(hist)), init=None, params=None, seed=1))
+    gs.shadow(db, m.model_sha, k_id="k", reason="test", now=NOW, max_attempts=2)
+    p = geo_wiring.AuxGeoStore(db, gate=lambda: (True, "t"), psi_capped=lambda: False).serving()
+    assert p is not None and p.model_sha == m.model_sha and p.state == "shadow"
+    assert p.verdict == geo_serve.PASS_VERDICT
+
+
 def test_no_pointer_serves_nothing(db: Database) -> None:
     assert geo_wiring.AuxGeoStore(db, gate=lambda: (True, "t")).serving() is None
 
