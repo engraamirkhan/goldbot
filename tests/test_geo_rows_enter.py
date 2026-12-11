@@ -147,3 +147,13 @@ def test_a_geo_row_whose_retired_control_sends_is_stopped_at_start(tmp_path, mon
 
 def test_the_arms_geo_spec_name_is_the_cards():
     assert arms.GEO_SPEC == geo_v1.SPEC_VERSION
+
+
+def test_an_import_failure_behind_the_k_row_check_refuses_the_geo_rows_and_never_raises(tmp_path, monkeypatch):
+    """Trading-safety LOW (S5 re-verify): `_geo_spec_sha` imports geo_v1 (and through it self_retrain, sr_v4, rl_exits);
+    any failure there must fail closed (GEO rows refused), never escape learning_refusal into the exploration pass."""
+    def boom() -> str:
+        raise ImportError("lightgbm")
+
+    monkeypatch.setattr(arms, "_geo_spec_sha", boom)
+    assert arms._geo_unbooked(tmp_path / "registry.jsonl") is True

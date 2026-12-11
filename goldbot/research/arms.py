@@ -893,7 +893,7 @@ def _geo_unbooked(registry: Path) -> bool:
     """No geo-v1 K row of the card's spec_sha in `registry` (fail closed: unreadable registry or code counts as none)."""
     try:
         return _geo_spec_sha() not in _geo_k_shas(registry)
-    except (OSError, ValueError):
+    except Exception:  # noqa: BLE001 - never raise into learning_refusal: an import or read failure refuses GEO rows only
         return True
 
 
