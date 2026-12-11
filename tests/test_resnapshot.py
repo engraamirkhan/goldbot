@@ -268,3 +268,68 @@ def test_the_audit_reads_a_current_rule_row_as_the_engine_held_its_minutes(tmp_p
     assert cands.loc["new", "read_rule"] == fs.READ_RULE and pd.isna(cands.loc["old", "read_rule"])
     got = sa.audit(db, store, since=SINCE, symbol_of={"icm-probe": "XAUUSD"})
     assert got["clean"] == {"new"} and got["excluded"] == {"old"}
+
+
+# ---------------------------------------------------------------------------------------------- quant review of fc35fd04
+def test_an_unstamped_minute_closing_on_or_after_the_stamp_start_is_never_read(tmp_path, minutes):
+    """Quant 1: a minute without a write time is admissible only when its nominal close is before STAMPS_FROM (every
+    writer stamps after it: an unstamped one there is the old rule's live hole). Here the stamp start is moved before
+    the decision: the unstamped minute after it is left out, the one before it is still read."""
+    stamps_from = AT - pd.Timedelta(hours=1)
+    early = stamps_from - pd.Timedelta(minutes=30)
+    store = Store(tmp_path / "data")
+    live = _written(_spiked(_spiked(minutes, LATE), early))
+    live.loc[live["ts_utc"].isin([LATE, early]), "available_utc"] = pd.NaT
+    store.append("bars_1m_live", live, source="icm", symbol="XAUUSD")
+    db = Database.open(tmp_path, "aux")
+    _cand(db, "c", AT)
+    _old_row(db, "c", AT)
+    _run(db, store, excluded={"c"}, stamps_from=stamps_from)
+    got = _vector(db, _new(db, "c")["vector_sha256"])
+    early_only = _spiked(minutes, early)
+    assert _close(got, fs.decision_features(early_only[early_only["ts_utc"] != LATE], "1h", AT))
+    assert not _close(got, fs.decision_features(_spiked(early_only, LATE), "1h", AT))      # power
+    assert _new(db, "c")["pit"] == "nominal"                     # the early unstamped minute is read
+
+
+def _geo_artifact(db: Database, kind: str, written_ns: int) -> None:
+    """geo-v1 S2's `geo_models` (aux 56, another branch): only the columns the guard reads."""
+    with db.write() as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS geo_models (model_sha TEXT PRIMARY KEY, kind TEXT NOT NULL, "
+                     "written_ns INTEGER NOT NULL)")
+        conn.execute("INSERT INTO geo_models VALUES (?, ?, ?)", (f"{kind}-{written_ns}", kind, written_ns))
+
+
+@pytest.mark.parametrize("kind", ["finetune", "refit"])
+def test_the_job_refuses_once_a_geo_artifact_was_built_after_its_first_row(tmp_path, minutes, kind):
+    """Quant 2: a geo-v1 fine-tune or refit also reads snapshot rows; built at or after the first re-snapshot row, it
+    closes the job. No geo table (a release without aux 56), or an artifact before the first row: the job runs."""
+    store = Store(tmp_path / "data")
+    store.append("bars_1m_live", _written(minutes), source="icm", symbol="XAUUSD")
+    db = Database.open(tmp_path, "aux")
+    for cid, at in (("a", AT), ("b", DECISIONS[1])):
+        _cand(db, cid, at)
+        _old_row(db, cid, at)
+    assert _run(db, store, excluded={"a"})["written"] == 1                    # no geo_models table: no artifact
+    _geo_artifact(db, kind, int((SLOT - pd.Timedelta(hours=1)).value))
+    assert rs.scored_reads_after_first_row(db) == []
+    _geo_artifact(db, kind, int(SLOT.value))
+    with pytest.raises(rs.ScoredReadBooked, match="geo"):
+        _run(db, store, excluded={"a", "b"})
+
+
+def test_the_drift_reference_reads_the_current_rule_row(tmp_path, minutes):
+    """Quant 3: drift's reference bins and PSI (they decide whether the geo fine-tune is skipped) read each candidate's
+    CURRENT_SNAPSHOTS row, the re-snapshot over the nightly one."""
+    from goldbot.research.drift import _sr_rows
+    store = Store(tmp_path / "data")
+    store.append("bars_1m_live", _written(minutes), source="icm", symbol="XAUUSD")
+    db = Database.open(tmp_path, "aux")
+    _cand(db, "c", AT)
+    _old_row(db, "c", AT)
+    _run(db, store, excluded={"c"})
+    new = _vector(db, _new(db, "c")["vector_sha256"])
+    col = next(k for k, v in new.items() if v is not None)
+    with db.connection() as conn:
+        rows = _sr_rows(conn, "icm", "I1", int(SINCE.value), (col, "old"))
+    assert len(rows) == 1 and rows.loc[0, col] == pytest.approx(new[col]) and pd.isna(rows.loc[0, "old"])

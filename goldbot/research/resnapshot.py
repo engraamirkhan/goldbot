@@ -17,9 +17,14 @@ Quant conditions (each held by tests/test_resnapshot.py):
    here updates or deletes an `exploration_feature_snapshots` row.
 4. Readers take a candidate's row by the fixed rule `feature_snapshots.CURRENT_SNAPSHOTS`; the audit reads a
    current-rule row on the minutes that rule reads (`snapshot_audit._engine_view`).
-5. A one-off job that runs before any scored read touches its rows: it refuses (ScoredReadBooked) once an ok
-   self-retrain run (the only reader that fits and judges on snapshot rows) is recorded at or after the first
-   re-snapshot row's computed_at. Before that, a re-run only adds the candidates still missing.
+5. A one-off job that runs before any scored read touches its rows: it refuses (ScoredReadBooked) once a scored read
+   is recorded at or after the first re-snapshot row's computed_at: an ok self-retrain run (it fits and judges on
+   snapshot rows) or a geo-v1 fine-tune or refit artifact (GEO_TABLE; drift's reference bins, which read
+   CURRENT_SNAPSHOTS, decide whether the fine-tune is skipped). Before that, a re-run only adds the candidates still
+   missing.
+Quant review of fc35fd04, rule 1: a minute without a write time is read only when its nominal close is before
+STAMPS_FROM (2026-11-13: every writer stamps after it, so an unstamped minute there is the old rule's live hole);
+`unstamped_cut` drops the others before the frame is built.
 
 Which rows: a gold candidate decided on/after `since` (self_retrain.NOMINAL_FROM) with an ok nightly row whose
 read_rule is NULL or older than READ_RULE, in `excluded` (the old-rule audit's excluded ids, computed by the caller
@@ -51,33 +56,43 @@ from goldbot.research.feature_snapshots import (
     live_cutover,
     store_vector,
 )
+from goldbot.research.snapshot_audit import STAMPS_FROM
 
 log = logging.getLogger("goldbot.resnapshot")
 
 SINCE = pd.Timestamp("2026-11-15", tz="UTC")       # self_retrain.NOMINAL_FROM: an earlier row is never admitted
+# geo-v1 S2's artifact table (feat/geo-v1-s2-loop-1211 goldbot/research/geo_store.py, aux 56), read by name only: this
+# module never imports it, and a store without the table has no artifact
+GEO_TABLE, GEO_TIME, GEO_KINDS = "geo_models", "written_ns", ("finetune", "refit")
 
 
 class ScoredReadBooked(RuntimeError):
-    """An ok self-retrain run is recorded at or after the first re-snapshot row: its rows may have been read by a
-    scored read, so the one-off job is closed (quant condition 5)."""
+    """A scored read (an ok self-retrain run, or a geo-v1 fine-tune or refit) is recorded at or after the first
+    re-snapshot row: it may have read the rows, so the one-off job is closed (quant condition 5)."""
 
 
 def scored_reads_after_first_row(db: Database) -> list[str]:
-    """The ok self-retrain runs recorded at or after the first re-snapshot row's computed_at (run ids, oldest first);
-    [] while the table is empty."""
+    """The scored reads recorded at or after the first re-snapshot row's computed_at, oldest first: "self_retrain:<run
+    id>" per ok self-retrain run, "geo:<kind>:<model_sha>" per geo-v1 fine-tune or refit artifact (GEO_TABLE, when the
+    table exists); [] while the re-snapshot table is empty."""
     with db.connection() as conn:
         first = conn.execute(f"SELECT MIN(computed_at_ns) FROM {RESNAPSHOTS}").fetchone()[0]
         if first is None:
             return []
-        return [str(r) for (r,) in conn.execute(
-            "SELECT run_id FROM self_retrain_runs WHERE status = 'ok' AND run_ns >= ? ORDER BY run_ns", (int(first),))]
+        found = [(int(t), f"self_retrain:{r}") for r, t in conn.execute(
+            "SELECT run_id, run_ns FROM self_retrain_runs WHERE status = 'ok' AND run_ns >= ?", (int(first),))]
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (GEO_TABLE,)).fetchone():
+            found += [(int(t), f"geo:{k}:{m}") for m, k, t in conn.execute(
+                f"SELECT model_sha, kind, {GEO_TIME} FROM {GEO_TABLE} WHERE {GEO_TIME} >= ? AND kind IN "
+                f"({', '.join('?' * len(GEO_KINDS))})", (int(first), *GEO_KINDS))]
+    return [name for _, name in sorted(found)]
 
 
 def guard(db: Database) -> None:
     """Raise ScoredReadBooked when `scored_reads_after_first_row` finds any."""
-    if runs := scored_reads_after_first_row(db):
-        raise ScoredReadBooked(f"{len(runs)} ok self-retrain run(s) at or after the first re-snapshot row "
-                               f"({runs[0]} first): the re-snapshot is closed")
+    if reads := scored_reads_after_first_row(db):
+        raise ScoredReadBooked(f"{len(reads)} scored read(s) at or after the first re-snapshot row ({reads[0]} "
+                               "first): the re-snapshot is closed")
 
 
 def affected(db: Database, excluded: Collection[str], *, since: pd.Timestamp = SINCE) -> pd.DataFrame:
@@ -125,9 +140,20 @@ def _write(db: Database, rows: list[tuple[str, str, Snapshot | None, int, str | 
     return written
 
 
+def unstamped_cut(versions: pd.DataFrame, stamps_from: pd.Timestamp = STAMPS_FROM) -> pd.DataFrame:
+    """`versions` without any unstamped version (`written` false) whose nominal close (ts_utc + 1 minute) is at or
+    after `stamps_from` (quant review of fc35fd04, rule 1)."""
+    if versions.empty:
+        return versions
+    close = pd.to_datetime(versions["ts_utc"], utc=True) + pd.Timedelta(minutes=1)
+    keep = versions["written"].astype(bool).to_numpy() | (close < pd.Timestamp(stamps_from)).to_numpy()
+    return versions[keep].reset_index(drop=True)
+
+
 def resnapshot_old_rule(db: Database, store: Any, *, broker_of: Mapping[str, str], symbol_of: Mapping[str, str],
                         as_of: pd.Timestamp, excluded: Collection[str], since: pd.Timestamp = SINCE,
-                        apply: bool = True, computed_at: pd.Timestamp | None = None) -> dict[str, Any]:
+                        apply: bool = True, computed_at: pd.Timestamp | None = None,
+                        stamps_from: pd.Timestamp = STAMPS_FROM) -> dict[str, Any]:
     """Rebuild the `affected` candidates under READ_RULE from the store's minutes visible by `as_of`, one write-once
     row each (`apply`; a dry run only counts). Refuses first (`guard`). Report: affected {account: {rule: n}}, written,
     decisions, status counts, accounts skipped (unknown or no bars)."""
@@ -155,7 +181,8 @@ def resnapshot_old_rule(db: Database, store: Any, *, broker_of: Mapping[str, str
         if minutes.empty:
             out["skipped"][account] = "no_bars"
             continue
-        cutover = live_cutover(minutes)
+        cutover = live_cutover(minutes)          # as the nightly job; the cut below drops unstamped minutes only
+        minutes = unstamped_cut(minutes, stamps_from)
         ranks, _ = epoch_feeds(store, account, broker_of[account], symbol)
         part = part.assign(_bar=part["decision_ns"].astype("int64") // MINUTE_NS)
         for (tf, _bar), group in part.groupby(["tf", "_bar"], sort=False):
