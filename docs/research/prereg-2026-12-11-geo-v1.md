@@ -408,7 +408,7 @@ past and the bars reach it.
   | 30 | 0.0558 fail | 0.0488 PASS | 0.0437 PASS |
   | 40 | 0.0472 PASS | 0.0401 PASS | 0.0349 PASS |
 
-Quant signature: pending.
+Quant signature (Principal Quantitative Researcher, methodology review), 2026-12-11: SIGNED §10a at code 499118a8, loop_sha a42b0b0f72c9367f5a39a666b7e7dc68878a9e280e046e8e31fb706429353eda, spec_sha 9d1d1637e5b816f7eaa4d3be24b76fba95f3f44ae7725167c4f92e00763e30e2 (both recomputed independently); KILL_E = REVERT_E = 25, KILL_Z = 3.5 (first pass of the pre-declared ladder, E outer {20,25,30,40} x Z inner {3.0,3.25,3.5}), HARM_CAP 16 per session day (lowest sha256(candidate_id)), clause-2 floor 20 session days; kill and revert unions CP upper <= 0.055 in every cell of the capped grid (raw 5-100/day, ICC 0-0.075; worst 0.0524 champion/t3/ICC 0.075 at 100/day; log sha256 6a154ecf749739ae56200b8b79270d5c4a5f0a9ff8e9536d0e8831e1adb9e312, 10k reps, seed 20261129, label-blind, 0 K); rate tripwire retired as a hold; demo labels geo-demo-w2-2 keyed (candidate_id, label_version), entry rule unified with history (mid open at decision + send delay, W2 once); history columns parity-unioned (27); reading rule fixed before any label read; K not yet booked; holdout and confirm sealed.
 
 ## 11. Known failed in this area (do not re-test)
 
