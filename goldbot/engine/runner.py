@@ -491,6 +491,7 @@ class Engine:
         self._resamplers: dict[str, IncrementalResampler] = {}
         self._bars_clean: pd.DataFrame | None = None      # bars_1m as last built by broker_bars.append_bars
         self._blackout_event: dict | None = None
+        self._shock_event: dict | None = None        # the news shock in force, whatever the tier-1 window
         self._price: float | None = None
         self._lot_terms_warned = -LOT_TERMS_WARN_S
         self._ladder: dict = {"ladder_atr": {tf: None for tf in LADDER_TIMEFRAMES}, "lot_terms": None}
@@ -2536,14 +2537,21 @@ class Engine:
     def _blackout(self, now: pd.Timestamp) -> dict | None:
         """The tier-1 event whose blackout window contains `now`, else a recent high-relevance unscheduled news shock.
         The calendar is re-read at most every 5 minutes, the news every minute;
-        no store or no archived calendar means no blackout can be known, which is logged in the engine state."""
+        no store or no archived calendar means no blackout can be known, which is logged in the engine state.
+
+        Trading-safety review of ADR 0123, F1: the shock is read whenever `shock_blackout_min` > 0 and kept apart in
+        `_shock_event`, because every other book's own blackout reads it ("an unscheduled shock still counts",
+        `books.after_refresh`) whatever the USD tier-1 window says. With `blackout_entries` on, the tier-1 event stays
+        this book's event (the stricter refusal on an unlimited account); with it off (ADR 0072 M2) the shock is."""
+        self._shock_event = None
         if self.store is None:
             return None
         self._calendar_events(now)
         hit = blackout_window(self._calendar[1], now, self.cfg.blackout_before_min, self.cfg.blackout_after_min)
-        if (hit is None or not self.gate.limits.blackout_entries) and self.cfg.shock_blackout_min > 0:   # ADR 0072 M2
-            self._news, shock = engine_shock(self._news, self.store, now, self.cfg)   # 1-minute re-read (news.py)
-            hit = shock or hit
+        if self.cfg.shock_blackout_min > 0:
+            self._news, self._shock_event = engine_shock(self._news, self.store, now, self.cfg)  # 1-minute re-read
+            if hit is None or not self.gate.limits.blackout_entries:     # ADR 0072 M2; ADR 0123: tier-1 binds
+                hit = self._shock_event or hit
         self._blackout_event = hit
         return hit
 

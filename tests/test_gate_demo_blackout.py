@@ -129,3 +129,102 @@ def test_replay_of_the_2026_12_09_18_50_utc_entry_before_fomc_is_refused_on_icm_
     assert "news_blackout" in RiskGate(lim).account_reasons(st, at)
     d = RiskGate(lim).check(_arm(tmp_path), st, at)
     assert not d.allowed and "news_blackout" in d.reasons
+
+
+# ------------------------------------------------------------------------------------- F1: shock inside a tier-1 window
+# Trading-safety review of ADR 0123, F1: with `blackout_entries` on, the engine stopped reading the news shock while a
+# USD tier-1 window was in force, so a non-USD book (DE40 here: EUR only) lost its `news_shock` refusal on a capped
+# account and its unlimited-epoch fill its `unlimited_market_state` exclusion. The shock is read whenever
+# `shock_blackout_min` > 0 and kept apart (`_shock_event`); the primary book still reads the stricter tier-1 kind.
+F1_AT = pd.Timestamp("2026-12-09 18:50", tz="UTC")      # a Wednesday, 10 minutes before FOMC
+F1_SHOCK = {"title": "tariff headline", "received_utc": "2026-12-09T18:45:00+00:00", "kind": "news_shock"}
+
+
+def _f1_engine(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *, unlimited: bool, shock: bool = True,
+               tier1: bool = True) -> Any:
+    from types import SimpleNamespace
+
+    from goldbot.engine import books, runner
+    from tests.test_mi_safety_review_310 import MultiPaper, _spec
+    from tests.test_mi_safety_review_310 import _engine as _mi_engine
+    eng = _mi_engine(tmp_path, MultiPaper(equity=10_000), (_spec("DE40", 7),), news_blackout=True)
+    eng.gate.limits = eng.gate.limits.model_copy(update={"demo_unlimited": unlimited, "probe_only": True,
+                                                         "blackout_entries": True})
+    cal = pd.DataFrame({"ts_utc": [pd.Timestamp("2026-12-09 19:00", tz="UTC"),
+                                   pd.Timestamp("2026-12-09 10:00", tz="UTC")],
+                        "tier": [1 if tier1 else 3, 3], "title": ["FOMC", "German ZEW"],
+                        "country": ["USD", "EUR"], "impact": ["high" if tier1 else "low", "low"]})
+    eng.store = SimpleNamespace(read=lambda *a, **k: cal)  # type: ignore[assignment]
+    monkeypatch.setattr(runner, "engine_shock", lambda cache, *a, **k: (cache, dict(F1_SHOCK) if shock else None))
+    for name in ("refresh_terms", "account_exposure"):            # the book's terms and exposure: not this rule
+        monkeypatch.setattr(books, name, lambda *a, **k: None)
+    monkeypatch.setattr(books, "problem", lambda *a, **k: None)
+    return eng
+
+
+def _f1_refresh(eng: Any, book: str | None) -> Any:
+    """The blackout part of `_refresh_account` on `book` (None: gold, the primary), then the multi-book step."""
+    from goldbot.engine import books
+    from goldbot.execution.broker import Tick
+    tick = Tick(ts_utc=F1_AT, bid=100.0, ask=100.5)
+    with books.using(eng, eng.books[book] if book else eng.primary):
+        ev = eng._blackout(F1_AT)
+        eng.state.in_blackout, eng.state.blackout_kind = ev is not None, (ev.get("kind") or "tier1") if ev else None
+        books.after_refresh(eng, tick, F1_AT)
+        return eng.state.model_copy()
+
+
+def test_f1_the_primary_book_is_refused_as_tier1_on_an_unlimited_account_when_a_shock_shares_the_window(
+        tmp_path, monkeypatch) -> None:
+    eng = _f1_engine(tmp_path, monkeypatch, unlimited=True)
+    st = _f1_refresh(eng, None)
+    assert st.in_blackout and st.blackout_kind == "tier1"
+    assert "news_blackout" in eng.gate.account_reasons(st, F1_AT)
+
+
+def test_f1_a_non_usd_book_keeps_its_news_shock_refusal_inside_a_usd_tier1_window_on_a_capped_account(
+        tmp_path, monkeypatch) -> None:
+    eng = _f1_engine(tmp_path, monkeypatch, unlimited=False)
+    _f1_refresh(eng, None)
+    st = _f1_refresh(eng, "DE40")
+    assert st.in_blackout and st.blackout_kind == "news_shock"
+    assert "news_blackout" in eng.gate.account_reasons(st, F1_AT)
+
+
+def test_f1_an_unlimited_epoch_fill_on_a_non_usd_book_in_a_shock_inside_a_tier1_window_is_excluded(
+        tmp_path, monkeypatch) -> None:
+    from goldbot.engine import books, cost_probe
+    from goldbot.research.evidence_exclusions import unlimited_market_state
+    eng = _f1_engine(tmp_path, monkeypatch, unlimited=True)
+    _f1_refresh(eng, None)
+    _f1_refresh(eng, "DE40")
+    with books.using(eng, eng.books["DE40"]):
+        tags = cost_probe.evidence_tags(eng)
+    assert tags["limits_epoch"] == "unlimited" and tags["blackout_kind"] == "news_shock"
+    assert unlimited_market_state(tags)
+
+
+@pytest.mark.parametrize("entries", [True, False])
+def test_f1_without_a_tier1_window_the_shock_is_the_event_on_every_book_as_before(tmp_path, monkeypatch,
+                                                                                   entries: bool) -> None:
+    eng = _f1_engine(tmp_path, monkeypatch, unlimited=False, tier1=False)
+    eng.gate.limits = eng.gate.limits.model_copy(update={"blackout_entries": entries})
+    for book in (None, "DE40"):
+        st = _f1_refresh(eng, book)
+        assert st.in_blackout and st.blackout_kind == "news_shock"
+    assert eng.primary._blackout_event == F1_SHOCK
+
+
+def test_f1_with_no_window_and_no_shock_no_book_is_in_a_blackout(tmp_path, monkeypatch) -> None:
+    eng = _f1_engine(tmp_path, monkeypatch, unlimited=False, tier1=False, shock=False)
+    for book in (None, "DE40"):
+        st = _f1_refresh(eng, book)
+        assert not st.in_blackout and st.blackout_kind is None
+
+
+def test_f1_with_blackout_entries_off_the_shock_still_replaces_the_tier1_event(tmp_path, monkeypatch) -> None:
+    """The lifted account (ADR 0072 M2) keeps its rule: inside the tier-1 window the shock is the event."""
+    eng = _f1_engine(tmp_path, monkeypatch, unlimited=False)
+    eng.gate.limits = eng.gate.limits.model_copy(update={"blackout_entries": False})
+    st = _f1_refresh(eng, None)
+    assert st.in_blackout and st.blackout_kind == "news_shock"

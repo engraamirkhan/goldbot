@@ -1071,3 +1071,24 @@ findings:
     due: 2026-12-18
     source: SRE review 2026-12-08 of the rule-4 quiet-window fix (vantage-demo silent about 5 h on 2026-12-02 with no alert; rule 4 can only infer liveness from decision rows)
     check: {fn: manual, params: {}}
+
+  - id: TIER1-CALENDAR-FAIL-CLOSED
+    title: A missing or stale calendar silently turns the tier-1 news window off on every account
+    owner: trading-safety-reviewer
+    severity: high
+    due: 2026-12-18
+    source: trading-safety review 2026-12-11 of ADR 0123 (NEWS-WINDOW-DEMO-ENTRIES); calendar_unavailable is computed only when tier2 or holidays is on, and a free (ADR 0097 unlimited) account skips it, so an empty or behind calendar archive leaves blackout_window with nothing to hit and every entry passes the window
+    # Fix: with news_blackout on, an empty or stale calendar fails closed as calendar_unavailable, the free account
+    # included; a test with an empty calendar on icm-probe's shipped limits refuses the entry. Exits are never gated.
+    check: {fn: manual, params: {}}
+
+  - id: TIER1-NON-USD-BOOKS
+    title: A USD tier-1 event does not bind DAX, FTSE or the non-USD crosses (instrument_blackout scopes by currency)
+    owner: research-director
+    severity: high
+    due: 2026-12-18
+    source: trading-safety review 2026-12-11 of ADR 0123; instrument_blackout applies the USD tier-1 window only to instruments with USD among their news_currencies, so DE40, UK100, EURGBP, EURJPY and the other non-USD books enter through FOMC, CPI and NFP; ADR 0123 is silent on them
+    # Needs an explicit decision (ruling or ADR 0123 amendment): either the USD tier-1 window binds every book on the
+    # demo accounts, or the currency scope stays with the reason recorded. The news-shock refusal on those books is kept
+    # either way (F1 fix: the shock is read apart from the tier-1 event).
+    check: {fn: manual, params: {}}
