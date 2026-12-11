@@ -427,7 +427,7 @@ def test_two_reverts_in_7_days_freeze_and_fail(db):
     assert p is not None and p.weekly_only
     t = Trainer()
     after = _finetune(db, _demo(60), t, now=NOW + DAY, seed=5)
-    assert "weekly_only" in after.not_started and t.calls == []
+    assert after.not_started[0].startswith("weekly_only:") and t.calls == []
 
 
 def test_finetune_without_a_served_model_does_not_start(db):
@@ -673,3 +673,29 @@ def test_a_fine_tune_with_no_template_labels_reports_warn_not_an_error(db, tmp_p
 def test_a_refit_with_no_template_labels_reports_warn_not_an_error(db, tmp_path):
     run = _refit(db, _empty_demo(tmp_path), gate_ok=True)
     assert run.status == "WARN" and run.published == 0 and gs.serving(db) is None
+
+
+# ---------------------------------------------------------------------------------------------- the freeze gate (C5)
+def test_a_frozen_fine_tune_names_the_freeze_day(db):
+    """Code review S6 C5: the pre-registered freeze after two reverts is a wait, dated so the contract can gate it."""
+    _root(db)
+    harm = gl.HarmRead(n=50, e_vs_parent=25.0, rolling_delta_no_model=None)
+    _finetune(db, _demo(60, at=NOW - 3 * DAY), now=NOW - 3 * DAY, seed=3)
+    _rollback(db, harm, now=NOW - 2 * DAY)
+    _finetune(db, _demo(60), seed=4)
+    _rollback(db, harm, now=NOW + pd.Timedelta(hours=1))
+    p = gs.serving(db)
+    assert p is not None and p.weekly_only and p.frozen_ns == int((NOW + pd.Timedelta(hours=1)).value)
+    after = _finetune(db, _demo(60), Trainer(), now=NOW + DAY, seed=5)
+    assert after.not_started == (f"weekly_only:{(NOW + pd.Timedelta(hours=1)).date():%Y-%m-%d}",)
+
+
+def test_the_freeze_is_gated_for_7_days_then_warns():
+    from datetime import date
+
+    from goldbot.ops import learning_contract as LC
+    job = LC.LEARNING_JOBS["geo_finetune"]
+    out = LC.Output(rows=0, weights=0, published=0, not_started=("weekly_only:2027-03-01",))
+    assert job.gate(out, date(2027, 3, 8)) == "gated until 2027-03-08"
+    assert job.gate(out, date(2027, 3, 9)) is None
+    assert job.gate(LC.Output(not_started=("weekly_only:not-a-day",)), date(2027, 3, 2)) is None

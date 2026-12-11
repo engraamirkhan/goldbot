@@ -44,7 +44,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Collection, Mapping
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Literal
 
 import pandas as pd
@@ -96,14 +96,27 @@ class LearningJob(FrozenRecord):
     gated: frozenset[str] = frozenset()           # not_started reasons its card pre-registers as waiting, not stalled
     gated_until: dict[str, date | None] = {}      # gate -> the card's deadline (its last ok UTC day); None: none
     terminal: frozenset[str] = frozenset()        # not_started reasons that end the spec: WARN every run, never FAIL
+    gated_days: dict[str, int] = {}               # `<gate>:<YYYY-MM-DD>` -> ok for this many days after that day
 
     def gate(self, out: Output, day: date) -> str | None:
         """"gated until <deadline>" when every not_started reason of `out` is one of `gated` (the reason itself or
-        `<gate>:<detail>`) and `day` is past none of their deadlines; None otherwise (judged as normal)."""
-        gates = {r.split(":", 1)[0] for r in out.not_started}
-        if not out.not_started or not gates <= self.gated:
+        `<gate>:<detail>`) or a dated wait `<gate>:<YYYY-MM-DD>` of `gated_days` (its deadline: that day + the days),
+        and `day` is past none of their deadlines; None otherwise (judged as normal)."""
+        if not out.not_started:
             return None
-        ends = [d for g in gates if (d := self.gated_until.get(g)) is not None]
+        ends: list[date] = []
+        for r in out.not_started:
+            name, _, detail = r.partition(":")
+            if name in self.gated_days:         # a dated wait: ok up to its day + gated_days (S6 C5)
+                try:
+                    ends.append(date.fromisoformat(detail) + timedelta(days=self.gated_days[name]))
+                except ValueError:
+                    return None
+            elif name in self.gated:
+                if (d := self.gated_until.get(name)) is not None:
+                    ends.append(d)
+            else:
+                return None
         if any(day > d for d in ends):
             return None
         return f"gated until {min(ends):%Y-%m-%d}" if ends else "gated"
@@ -184,6 +197,9 @@ GEO_REFIT_GATES: dict[str, date | None] = {"k_not_booked": GEO_K_BOOKED_BY, "his
 # the kill latch (card section 8; code review S6 C4): procedure-wide and terminal for the spec. A deliberate end
 # state, so WARN on every run (it stays visible) and never the three-WARN FAIL loop
 GEO_TERMINAL = frozenset({"killed"})
+# the pre-registered freeze after two reverts in 7 days (card section 10; code review S6 C5): `weekly_only:<freeze
+# day>` waits for the weekly refit, so it is ok for 7 days after the freeze and judged as normal after that
+GEO_FINETUNE_DATED: dict[str, int] = {"weekly_only": 7}
 
 LEARNING_JOBS: dict[str, LearningJob] = {
     "nightly_costs": LearningJob(spec="exploration-learner", measure=_nightly_learner, market_days=True),
@@ -200,7 +216,7 @@ LEARNING_JOBS: dict[str, LearningJob] = {
     # card section 8 dates (SRE review 2026-12-11 HIGH 1): K booked by 2026-12-21; G3, a served model, by 2027-01-15
     "geo_finetune": LearningJob(spec="geo-v1", measure=standard_output, market_days=True,
                                 gated=frozenset(GEO_FINETUNE_GATES), gated_until=dict(GEO_FINETUNE_GATES),
-                                terminal=GEO_TERMINAL),
+                                terminal=GEO_TERMINAL, gated_days=dict(GEO_FINETUNE_DATED)),
     "geo_refit": LearningJob(spec="geo-v1", measure=standard_output,
                              gated=frozenset(GEO_REFIT_GATES), gated_until=dict(GEO_REFIT_GATES),
                              terminal=GEO_TERMINAL),

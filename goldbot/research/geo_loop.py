@@ -470,7 +470,9 @@ def finetune(db: Database, *, demo: pd.DataFrame, history: pd.DataFrame, probe: 
         return _report(job, warnings=["geo:no_update"], not_started=["shadow_pointer"], served_sha=ptr.model_sha,
                        features=counts)
     if ptr.weekly_only:
-        return _report(job, warnings=["geo:weekly_only"], not_started=["weekly_only"], champion_sha=ptr.model_sha,
+        frozen = "" if ptr.frozen_ns is None else f":{pd.Timestamp(ptr.frozen_ns, tz='UTC'):%Y-%m-%d}"
+        return _report(job, warnings=["geo:weekly_only"], not_started=[f"weekly_only{frozen}"],
+                       champion_sha=ptr.model_sha,
                        served_sha=ptr.model_sha, features=counts)
     susp = gs.suspension_state(db)
     if susp != "clear":

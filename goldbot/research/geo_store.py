@@ -105,6 +105,7 @@ class Pointer(FrozenRecord):
     weekly_only: bool
     state: Literal["shadow", "champion"] = "champion"
     written_ns: int = 0
+    frozen_ns: int | None = None       # when weekly_only: the first freeze row since the last refit promote
 
 
 def body_sha(body: str) -> str:
@@ -246,13 +247,14 @@ def serving(db: Database) -> Pointer | None:
             last_refit = conn.execute(
                 "SELECT COALESCE(MAX(s.seq), 0) FROM geo_serving s JOIN geo_models m ON m.model_sha = s.model_sha "
                 "WHERE s.action = 'promote' AND m.kind = 'refit'").fetchone()[0]
-            frozen = conn.execute("SELECT 1 FROM geo_serving WHERE action = 'freeze' AND seq > ? LIMIT 1",
-                                  (int(last_refit),)).fetchone() is not None
+            first = conn.execute("SELECT written_ns FROM geo_serving WHERE action = 'freeze' AND seq > ? "
+                                 "ORDER BY seq LIMIT 1", (int(last_refit),)).fetchone()
     except sqlite3.Error as exc:
         log.warning("geo serving pointer unreadable (%s): serves nothing", type(exc).__name__)
         return None
     action: Literal["promote", "revert"] = "promote" if row[2] == "promote" else "revert"
-    return Pointer(model_sha=str(row[1]), seq=row[0], action=action, weekly_only=frozen, written_ns=row[3])
+    return Pointer(model_sha=str(row[1]), seq=row[0], action=action, weekly_only=first is not None,
+                   written_ns=row[3], frozen_ns=None if first is None else int(first[0]))
 
 
 def shadow_attempts(db: Database, k_id: str) -> int:
