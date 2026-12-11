@@ -48,13 +48,32 @@ def _stub(verdict: str = "PASS") -> Any:
     return read
 
 
-def _setup(tmp_path: Path, *, loop: str | None = None, rows: pd.DataFrame | None = None) -> tuple[list[str], Path]:
-    reg = tmp_path / "registry.jsonl"
-    row = {"trial": 950, "ts": "2026-12-12T00:00:00Z", "config_hash": "kk", "status": "booked",
-           "config": {"spec": "geo-v1", "spec_sha": G.spec_sha(G.SPEC), "loop_sha": loop or gl.loop_sha()}}
-    reg.write_text(json.dumps(row) + "\n")
+ENTRY = "w2-mid-open-v2: test"
+TIERS_SHA = "t" * 64
+
+
+def _market_sha(rows: pd.DataFrame) -> str:
+    return hashlib.sha256(json.dumps(list(G.market_columns(rows))).encode()).hexdigest()
+
+
+def _setup(tmp_path: Path, *, loop: str | None = None, rows: pd.DataFrame | None = None,
+           k_over: dict[str, Any] | None = None, manifest: dict[str, Any] | None = None,
+           write_manifest: bool = True) -> tuple[list[str], Path]:
+    """Rows written as the builder writes them (parquet + `<rows>.json` manifest) and a K row whose config carries
+    spec_sha, loop_sha and the rows' sha256, ENTRY_RULE, tiers sha256 and market tuple sha (quant 2026-12-11)."""
     p = tmp_path / "hist.parquet"
-    (_history() if rows is None else rows).drop(columns=["family", "decided_ns"], errors="ignore").to_parquet(p)
+    r = (_history() if rows is None else rows).drop(columns=["family", "decided_ns"], errors="ignore")
+    r.to_parquet(p)
+    sha = hashlib.sha256(p.read_bytes()).hexdigest()
+    man = {"sha256": sha, "entry_rule": ENTRY, "tiers_sha256": TIERS_SHA, "market_sha256": _market_sha(r),
+           **(manifest or {})}
+    if write_manifest:
+        Path(str(p) + ".json").write_text(json.dumps(man))
+    cfg = {"spec": "geo-v1", "spec_sha": G.spec_sha(G.SPEC), "loop_sha": loop or gl.loop_sha(), "rows_sha256": sha,
+           "entry_rule": ENTRY, "tiers_sha256": TIERS_SHA, "market_sha256": _market_sha(r), **(k_over or {})}
+    reg = tmp_path / "registry.jsonl"
+    row = {"trial": 950, "ts": "2026-12-12T00:00:00Z", "config_hash": "kk", "status": "booked", "config": cfg}
+    reg.write_text(json.dumps(row) + "\n")
     return ["--rows", str(p), "--registry", str(reg)], tmp_path / WN.READS_LEDGER
 
 
@@ -113,3 +132,41 @@ def test_apply_books_a_backed_up_sha_named_copy_of_the_rows_by_its_absolute_path
     assert k.booking["source_rows"] == str(src.resolve())
     src.unlink()
     assert geo_jobs.history_frame(k, ledger.parent) is not None                     # the scratch file gone: still read
+
+
+@pytest.mark.parametrize("field", ["rows_sha256", "entry_rule", "tiers_sha256", "market_sha256"])
+def test_the_k_row_must_carry_the_rows_sha_entry_rule_tiers_sha_and_market_sha(tmp_path: Path, field: str) -> None:
+    """Quant 2026-12-11 (card section 1): "Rows file sha256 and ENTRY_RULE are carried in the K row config", with the
+    tiers sha256 and the sha of the market tuple. Missing or different: refused, nothing booked."""
+    args, ledger = _setup(tmp_path, k_over={field: "x" * 64})
+    assert runner.main([*args, "--apply"], history_read=_stub()) == 2
+    cfg = json.loads((tmp_path / "registry.jsonl").read_text())
+    del cfg["config"][field]
+    (tmp_path / "registry.jsonl").write_text(json.dumps(cfg) + "\n")
+    assert runner.main([*args, "--apply"], history_read=_stub()) == 2
+    assert not ledger.exists()
+
+
+def test_rows_without_their_builder_manifest_or_with_another_files_manifest_are_refused(tmp_path: Path) -> None:
+    args, ledger = _setup(tmp_path, write_manifest=False)
+    assert runner.main(args, history_read=_stub()) == 2
+    (tmp_path / "b").mkdir()
+    args, ledger = _setup(tmp_path / "b", manifest={"sha256": "0" * 64})
+    assert runner.main(args, history_read=_stub()) == 2
+    assert not ledger.exists()
+
+
+def test_a_manifest_market_tuple_that_is_not_the_rows_own_is_refused(tmp_path: Path) -> None:
+    """The market tuple sha is recomputed from the rows (`geo_v1.market_columns`), never taken on trust."""
+    args, _ = _setup(tmp_path, manifest={"market_sha256": "m" * 64}, k_over={"market_sha256": "m" * 64})
+    assert runner.main(args, history_read=_stub()) == 2
+
+
+def test_the_booking_carries_the_entry_rule_tiers_sha_and_market_sha(tmp_path: Path) -> None:
+    args, ledger = _setup(tmp_path)
+    assert runner.main([*args, "--apply"], history_read=_stub("PASS")) == 0
+    k = GT.booked(GT.read_registry(tmp_path / "registry.jsonl"), ledger)
+    assert k is not None
+    cfg = k.trial["config"]
+    for f in ("rows_sha256", "entry_rule", "tiers_sha256", "market_sha256"):
+        assert k.booking[f] == cfg[f], f

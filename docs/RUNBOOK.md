@@ -3713,6 +3713,28 @@ is skipped until the job's next run. Read the job's `last_result.output_contract
   same result WARNs, then FAILs on the third: the card's date was missed, report it to the research director (no
   gate is moved by hand). `bootstrap_null` (two shadows failed under this K) is not a gate: it WARNs, and the
   procedure's result is "bootstrap NULL (underpowered)"; report it, never write a third shadow by hand.
+- geo-v1 history rows, the build (`scripts/research/geo_history_rows.py`). It runs on the Mac, which holds the
+  pinned sr-v4 rows `~/tmp/hr-rows-1130` and the Dukascopy `raw/`; the brain holds neither. The rows are built
+  before K is booked, because the K row's config carries their provenance (card section 1).
+  1. Dry run: `python scripts/research/geo_history_rows.py --bars <repo>/raw`. It prints counts per year and arm,
+     the tier drop per year, the market tuple and the card's floors, and writes nothing.
+  2. Build: add `--out ~/tmp/geo-history/history.parquet`. It prints the sha256 and writes the manifest
+     `<out>.json` beside the file.
+  3. Copy both files to the brain and hand them to the goldbot user:
+     `scp -F ~/.ssh/goldbot.conf ~/tmp/geo-history/history.parquet ~/tmp/geo-history/history.parquet.json goldbot-brain:/tmp/`,
+     then on the brain
+     `sudo install -o goldbot -g goldbot -m 0640 /tmp/history.parquet /opt/goldbot/state/geo/staged-history.parquet`
+     and
+     `sudo install -o goldbot -g goldbot -m 0640 /tmp/history.parquet.json /opt/goldbot/state/geo/staged-history.parquet.json`.
+     Check the sha256 there against step 2.
+  4. The evaluator books K. The K row's config carries spec, spec_sha and loop_sha, plus the manifest's
+     `sha256` as `rows_sha256`, `entry_rule`, `tiers_sha256` and `market_sha256`.
+  5. On the brain, run the runner's dry run as the goldbot user:
+     `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python scripts/research/geo_v1_train.py --rows state/geo/staged-history.parquet'`.
+     It refuses unless the K row carries all four values and they match the rows. The evaluator adds `--apply`
+     once.
+  The same inputs give the same bytes under the same pyarrow version (the manifest records it; the Parquet
+  footer names it), so a rebuild in the same environment gives the same sha.
 - geo-v1 history rows (SRE review 2026-12-11 MEDIUM 3): `scripts/research/geo_v1_train.py --apply` copies `--rows` to
   `state/geo/history-<sha256>.parquet` (backed up with state/) and books that absolute path and the sha. After a
   restore or on a new brain, check the copy is there (`ls state/geo/`) before the 23:50 fine-tune: `geo_finetune` /
