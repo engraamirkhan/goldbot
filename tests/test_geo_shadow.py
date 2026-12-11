@@ -309,3 +309,37 @@ def test_the_served_split_is_the_loop_constants():
     from goldbot.engine import geo_serve
     assert (geo_serve.MODEL_P, geo_serve.CONTROL_P, geo_serve.RANDOM_P) == (gl.LOOP.model_p, gl.LOOP.control_p,
                                                                              gl.LOOP.random_p)
+
+
+# ---------------------------------------------------------------------------------------------- the kill latch (C4)
+def test_after_the_kill_latch_the_refit_writes_no_shadow_and_reports_killed(db):
+    """Code review S6 C4 (quant ruling: the kill latch is procedure-wide and terminal for the spec)."""
+    gs.suspend(db, "x" * 64, rule="e_process", detail="t", now=NOW - DAY)
+    t = Trainer(rounds=40)
+    run = _refit(db, _demo(60), gate_ok=True, trainer=t)
+    assert run.not_started == ("killed",) and t.calls == [] and gs.serving(db) is None and _actions(db) == []
+
+
+def test_after_the_kill_latch_no_shadow_can_be_written(db):
+    m = _model(db)
+    gs.suspend(db, m.model_sha, rule="delta_bound", detail="t", now=NOW - DAY)
+    with pytest.raises(gs.GeoArtifactError, match="killed"):
+        gs.shadow(db, m.model_sha, k_id=K_ID, reason="t", now=NOW, max_attempts=gl.LOOP.max_shadow_attempts)
+
+
+def test_after_the_kill_latch_the_fine_tune_reports_killed(db):
+    _root(db)
+    gs.suspend(db, "x" * 64, rule="e_process", detail="t", now=NOW - DAY)
+    assert _finetune(db, _demo(60)).not_started == ("killed",)
+
+
+@pytest.mark.parametrize("job", ["geo_finetune", "geo_refit"])
+def test_killed_is_a_terminal_warn_never_a_fail_loop(job):
+    from goldbot.ops import learning_contract as LC
+    prev = None
+    for k in range(6):
+        now = pd.Timestamp("2027-03-01 23:55", tz="UTC") + pd.Timedelta(days=k)
+        result = {"rows_in": 0, "weights_changed": 0, "published": 0, "not_started": ["killed"]}
+        mark = LC.judge(job, result, prev, now)
+        assert mark is not None and mark.status == "warn" and any("terminal" in z for z in mark.zero)
+        prev = {**result, LC.CONTRACT_KEY: mark.model_dump(mode="json")}

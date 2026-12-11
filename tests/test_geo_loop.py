@@ -441,7 +441,7 @@ def test_a_suspended_model_is_not_fine_tuned(db):
     gs.suspend(db, root.model_sha, rule="kill_e", detail="e=21", now=NOW)
     t = Trainer()
     run = _finetune(db, _demo(60), t)
-    assert "suspended" in run.not_started and t.calls == []
+    assert "killed" in run.not_started and t.calls == []
 
 
 HISTORY_TRIAL = {"ts": "2026-12-12T00:00:00Z", "config_hash": "geo-v1-history", "status": "evaluated"}

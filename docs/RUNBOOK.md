@@ -3713,6 +3713,10 @@ is skipped until the job's next run. Read the job's `last_result.output_contract
   same result WARNs, then FAILs on the third: the card's date was missed, report it to the research director (no
   gate is moved by hand). `bootstrap_null` (two shadows failed under this K) is not a gate: it WARNs, and the
   procedure's result is "bootstrap NULL (underpowered)"; report it, never write a third shadow by hand.
+  `killed` (the kill latch in `geo_suspended`; card section 8) is terminal: the spec is closed, the refit, the
+  fine-tune and any shadow refuse, and both jobs read WARN with "terminal" on every run and never FAIL (a deliberate end
+  state, not a stall). Report the closure to the research director; never clear the latch by hand.
+  `suspension_unread` (the latch table cannot be read) is a fault: WARN, then FAIL on the third run; fix the aux.db.
 - geo-v1 history rows (SRE review 2026-12-11 MEDIUM 3): `scripts/research/geo_v1_train.py --apply` copies `--rows` to
   `state/geo/history-<sha256>.parquet` (backed up with state/) and books that absolute path and the sha. After a
   restore or on a new brain, check the copy is there (`ls state/geo/`) before the 23:50 fine-tune: `geo_finetune` /

@@ -95,6 +95,7 @@ class LearningJob(FrozenRecord):
     market_days: bool = False         # its output is the day's trades: a run for a market-closed day is not counted
     gated: frozenset[str] = frozenset()           # not_started reasons its card pre-registers as waiting, not stalled
     gated_until: dict[str, date | None] = {}      # gate -> the card's deadline (its last ok UTC day); None: none
+    terminal: frozenset[str] = frozenset()        # not_started reasons that end the spec: WARN every run, never FAIL
 
     def gate(self, out: Output, day: date) -> str | None:
         """"gated until <deadline>" when every not_started reason of `out` is one of `gated` (the reason itself or
@@ -180,6 +181,9 @@ GEO_FINETUNE_GATES: dict[str, date | None] = {"k_not_booked": GEO_K_BOOKED_BY, "
                                               "shadow_pointer": GEO_CHAMPION_BY}
 GEO_REFIT_GATES: dict[str, date | None] = {"k_not_booked": GEO_K_BOOKED_BY, "history_not_passed": GEO_G3_BY,
                                            "shadow_pointer": GEO_CHAMPION_BY}
+# the kill latch (card section 8; code review S6 C4): procedure-wide and terminal for the spec. A deliberate end
+# state, so WARN on every run (it stays visible) and never the three-WARN FAIL loop
+GEO_TERMINAL = frozenset({"killed"})
 
 LEARNING_JOBS: dict[str, LearningJob] = {
     "nightly_costs": LearningJob(spec="exploration-learner", measure=_nightly_learner, market_days=True),
@@ -195,9 +199,11 @@ LEARNING_JOBS: dict[str, LearningJob] = {
         rows=_int(r.get("rows_in")), not_started=_list(r.get("not_started")))),
     # card section 8 dates (SRE review 2026-12-11 HIGH 1): K booked by 2026-12-21; G3, a served model, by 2027-01-15
     "geo_finetune": LearningJob(spec="geo-v1", measure=standard_output, market_days=True,
-                                gated=frozenset(GEO_FINETUNE_GATES), gated_until=dict(GEO_FINETUNE_GATES)),
+                                gated=frozenset(GEO_FINETUNE_GATES), gated_until=dict(GEO_FINETUNE_GATES),
+                                terminal=GEO_TERMINAL),
     "geo_refit": LearningJob(spec="geo-v1", measure=standard_output,
-                             gated=frozenset(GEO_REFIT_GATES), gated_until=dict(GEO_REFIT_GATES)),
+                             gated=frozenset(GEO_REFIT_GATES), gated_until=dict(GEO_REFIT_GATES),
+                             terminal=GEO_TERMINAL),
 }
 
 CLOSED_SPECS: dict[str, ClosedSpec] = {
@@ -237,6 +243,9 @@ def judge(job: str, result: Mapping[str, Any] | None, previous: Mapping[str, Any
     day = (slot if slot is not None else now).tz_convert("UTC").date()
     if out is not None and (gate := spec.gate(out, day)) is not None:
         return Mark(status="ok", zero=[*zero, gate], streak=0, since=None)
+    if out is not None and out.not_started and set(out.not_started) <= spec.terminal:
+        # a deliberate end state (geo-v1's kill latch; code review S6 C4): WARN each run, never a FAIL loop
+        return Mark(status="warn", zero=[*zero, "terminal: the spec is closed by its kill rule"], streak=1, since=now)
     if not empty and spec.market_days and market_closed(day):
         zero = [*zero, f"market closed {day:%Y-%m-%d} (not counted)"]
         if before is None or before.status == "ok":

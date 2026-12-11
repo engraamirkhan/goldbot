@@ -265,8 +265,11 @@ def shadow_attempts(db: Database, k_id: str) -> int:
 def shadow(db: Database, sha: str, *, k_id: str, reason: str, now: pd.Timestamp, max_attempts: int) -> None:
     """EMPTY -> SHADOW(sha) (quant ruling 2026-12-11): only while nothing serves (no champion ever under this K, or
     the last one closed with no parent), never a model that had its look, at most `max_attempts` under `k_id`, and
-    only an artifact that loads. Raises GeoArtifactError otherwise; nothing written."""
+    only an artifact that loads, never after the kill latch (procedure-wide and terminal for the spec; code review
+    S6 C4). Raises GeoArtifactError otherwise; nothing written."""
     load(db, sha)
+    if suspension_state(db) != "clear":
+        raise GeoArtifactError("geo shadow refused: killed (the kill latch is set or unread; the spec is closed)")
     if serving(db) is not None:
         raise GeoArtifactError("geo shadow refused: a model is served (a shadow enters only from EMPTY)")
     with db.connection() as conn:

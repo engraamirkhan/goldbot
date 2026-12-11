@@ -436,6 +436,14 @@ def _visible(demo: pd.DataFrame, now: pd.Timestamp) -> pd.DataFrame:
     return demo[demo["closed_ns"].to_numpy(dtype=np.int64) <= _ns(now)]
 
 
+KILLED = "killed"             # the kill latch is set: terminal for the spec (learning_contract `terminal`)
+
+
+def killed_reason(state: str) -> str:
+    """not_started for a set kill latch (`killed`, terminal) or an unreadable one (`suspension_unread`, a fault)."""
+    return KILLED if state == "suspended" else "suspension_unread"
+
+
 def _loop_refused(job: Job, booked_loop_sha: str) -> GeoRun | None:
     if booked_loop_sha == loop_sha():
         return None
@@ -466,8 +474,8 @@ def finetune(db: Database, *, demo: pd.DataFrame, history: pd.DataFrame, probe: 
                        served_sha=ptr.model_sha, features=counts)
     susp = gs.suspension_state(db)
     if susp != "clear":
-        return _report(job, warnings=["geo:no_update"], not_started=[susp], champion_sha=ptr.model_sha,
-                       served_sha=ptr.model_sha, features=counts)
+        return _report(job, warnings=["geo:no_update"], not_started=[killed_reason(susp)],
+                       champion_sha=ptr.model_sha, served_sha=ptr.model_sha, features=counts)
     try:
         champ = gs.load(db, ptr.model_sha)
     except gs.GeoArtifactError as exc:
@@ -558,6 +566,9 @@ def refit(db: Database, *, demo: pd.DataFrame, history: pd.DataFrame, probe: pd.
     refused = _loop_refused(job, booked_loop_sha)
     if refused is not None:
         return refused
+    susp = gs.suspension_state(db)
+    if susp != "clear":                         # the kill latch closed the spec: no fit, no shadow (C4)
+        return _report(job, warnings=["geo:no_update"], not_started=[killed_reason(susp)])
     warns: list[str] = []
     read_ok, read_why = gs.history_read_passed(read_ledger, read_key=booked_read_key, spec_sha=booked_spec_sha)
     registry_ok = verdict_of([dict(r) for r in registry_rows], dict(history_trial)) == HISTORY_PASS
