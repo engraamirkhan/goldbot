@@ -1,0 +1,273 @@
+"""scripts/research/geo_history_rows.py: the builder of the geo-v1 history rows the one history read books
+(docs/research/prereg-2026-12-11-geo-v1.md sections 1, 3, 5). The pinned sr-v4 history rows (the sr-v4 loader: pinned
+sha256, parity mask at both brokers, vol-match acceptance, r11 tier drop) labelled under G0..G7 with W2 bps costs.
+Synthetic store and bars only: no history file is read here."""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from goldbot.data.holdout_guard import HoldoutSealed
+from goldbot.research import geo_labels as GL
+from goldbot.research import geo_loop as gl
+from goldbot.research import geo_train as GT
+from goldbot.research import geo_v1 as G
+from goldbot.research import history_replay as H
+from goldbot.research import history_rows as HR
+from goldbot.research import self_retrain as sr
+from goldbot.research import windows as WN
+
+_spec = importlib.util.spec_from_file_location("geo_history_rows", Path(__file__).resolve().parents[1] / "scripts"
+                                               / "research" / "geo_history_rows.py")
+assert _spec is not None and _spec.loader is not None
+builder = importlib.util.module_from_spec(_spec)
+sys.modules["geo_history_rows"] = builder              # pydantic resolves the Inputs annotations in its module
+_spec.loader.exec_module(builder)
+
+_runner_spec = importlib.util.spec_from_file_location("geo_v1_train", Path(__file__).resolve().parents[1] / "scripts"
+                                                      / "research" / "geo_v1_train.py")
+assert _runner_spec is not None and _runner_spec.loader is not None
+runner = importlib.util.module_from_spec(_runner_spec)
+_runner_spec.loader.exec_module(runner)
+
+FV = "fv-geo-test"
+ENTRY = 1500.0
+HOLD_S = 3600
+ARMS = ("Z9D", "S1A")
+PER_YEAR = {2012: 12, 2013: 12, 2014: 64, 2015: 64, 2016: 64, 2017: 64}
+
+
+def _decisions() -> pd.DatetimeIndex:
+    """Distinct weekday decisions, one a day at 10:05 UTC (distinct event keys), PER_YEAR of them per year."""
+    out: list[pd.Timestamp] = []
+    for year, n in PER_YEAR.items():
+        days = pd.bdate_range(f"{year}-02-02", periods=n, tz="UTC")
+        out.extend(d + pd.Timedelta(hours=10, minutes=5) for d in days)
+    return pd.DatetimeIndex(out)
+
+
+def _bars(dec: pd.DatetimeIndex, seed: int = 0) -> pd.DataFrame:
+    """1m bid/ask bars from 30 minutes before to 2 hours after every decision (a random walk around ENTRY)."""
+    rng = np.random.default_rng(seed)
+    frames = []
+    for d in dec:
+        ts = pd.date_range(d - pd.Timedelta(minutes=30), d + pd.Timedelta(hours=2), freq="1min")
+        c = ENTRY + np.cumsum(rng.normal(0, 0.4, len(ts)))
+        o = np.r_[ENTRY, c[:-1]]
+        hi, lo = np.maximum(o, c) + 0.1, np.minimum(o, c) - 0.1
+        f = pd.DataFrame({"ts_utc": ts, "visible_at": ts + pd.Timedelta(minutes=1)})
+        for k, v in (("open", o), ("high", hi), ("low", lo), ("close", c)):
+            f[f"bid_{k}"], f[f"ask_{k}"] = v - 0.05, v + 0.05
+        frames.append(f)
+    return pd.concat(frames, ignore_index=True).drop_duplicates("ts_utc").sort_values("ts_utc").reset_index(drop=True)
+
+
+def _rows(dec: pd.DatetimeIndex, seed: int = 1) -> pd.DataFrame:
+    """sr-v4 history rows in history_replay_rows' shape (ROW_COLS, the r2 label columns, the engine features)."""
+    rng = np.random.default_rng(seed)
+    n = len(dec)
+    arm = [ARMS[i % len(ARMS)] for i in range(n)]
+    side = rng.choice([-1.0, 1.0], n)
+    rows = pd.DataFrame({"candidate_id": [f"{a}:5m:{d.value}:{int(s)}" for a, d, s in zip(arm, dec, side, strict=True)],
+                         "arm": arm, "tf": "5m", "native": True, "side": side, "decision_utc": dec,
+                         "session_day": H.session_day(dec).astype(str), "stop_dist": 2.0, "target_dist": 3.0,
+                         "max_hold_s": float(HOLD_S), "vol_k": 0.25,
+                         "horizon_end_utc": dec + sr.MAX_SEND_DELAY + pd.Timedelta(seconds=HOLD_S),
+                         "label_exit_utc": dec + pd.Timedelta(minutes=20), "label_sim_r": rng.normal(size=n),
+                         "label_mid_r": rng.normal(size=n), "label_barrier": "time",
+                         "entry_price": ENTRY + 0.3 * side, "exit_price": ENTRY, "entry_charge_usd": 0.03,
+                         "exit_charge_usd": 0.0, "swap_usd": 0.0, "spread_paid_usd": 0.0, "stop_overshoot_usd": 0.0,
+                         "dtb3_pct": 0.1, "cost_model_version": HR.COST_MODEL_VERSION,
+                         "available_utc_max": dec, "memory_from_utc": dec - pd.Timedelta(days=90),
+                         "memory_minutes": 90_000})
+    for c in sr.FEATURES:
+        rows[c] = rng.normal(size=n)
+    rows["atr14_pct"] = 1.5 / ENTRY                                   # ATR 1.5 in price: G1-G4 feasible under d0 2.0
+    return rows
+
+
+def _store(tmp: Path, rows: pd.DataFrame | None = None, *, raw: bool = False) -> tuple[Path, str]:
+    """The pinned store (rows_native.parquet + manifest, parity and volmatch records) and its sha256. `raw` writes the
+    parquet and manifest by hand (a store that bypassed `write_rows`' seal, to test the builder's own guard)."""
+    r = _rows(_decisions()) if rows is None else rows
+    d = tmp / "rows"
+    if raw:
+        d.mkdir(parents=True, exist_ok=True)
+        r.to_parquet(d / "rows_native.parquet", index=False)
+        sha = hashlib.sha256((d / "rows_native.parquet").read_bytes()).hexdigest()
+        (d / "rows_native.json").write_text(json.dumps({"sha256": sha, "feature_version": FV, "replay_version": "r2",
+                                                        "cost_model": HR.COST_MODEL_VERSION + ":test"}))
+    else:
+        HR.write_rows(r, d, name="rows_native", meta={"feature_version": FV, "cost_model": HR.COST_MODEL_VERSION + ":t"})
+        sha = json.loads((d / "rows_native.json").read_text())["sha256"]
+    rep = {"spec": HR.PARITY_SPEC, "feature_version": FV,
+           "brokers": {b: {"5m": {c: {"pass": True, "why": "test"} for c in sr.FEATURES}} for b in HR.PARITY_BROKERS}}
+    (d / "parity.json").write_text(json.dumps(rep))
+    (d / "volmatch.json").write_text(json.dumps({"arms": {a: {"pass": True} for a in HR.CARD_C}}))
+    return d, sha
+
+
+def _inputs(d: Path, sha: str, **over: Any) -> Any:
+    kw: dict[str, Any] = {"rows_dir": d, "expected_sha": sha, "parity": d / "parity.json",
+                          "volmatch": d / "volmatch.json", "tiers": {}}
+    return builder.Inputs(**{**kw, **over})
+
+
+def _built(tmp: Path) -> pd.DataFrame:
+    d, sha = _store(tmp)
+    rows = builder.load(_inputs(d, sha))
+    return builder.label(rows, _bars(_decisions()))
+
+
+def test_the_rows_round_trip_into_the_runners_dry_run_and_the_loops_history_frame(tmp_path: Path) -> None:
+    """The written parquet is what `geo_v1_train.py` plans on (dry run: K row with both shas, learn only) and what the
+    nightly loop re-reads (`geo_jobs.history_frame` on the booking's path and sha), and geo_v1 builds its design,
+    feasibility and the gate's event and day keys from it."""
+    from goldbot.ops import geo_jobs
+    rows = _built(tmp_path)
+    out = tmp_path / "out" / "geo-history.parquet"
+    sha = builder.write(rows, out, manifest={"test": True})
+    assert sha == hashlib.sha256(out.read_bytes()).hexdigest()
+    back = pd.read_parquet(out)
+    for col in (*GL.NET_COLS, "mfe_r", "mae_r", "g0_exit", "arm", "tf", "side", "decision_utc", "horizon_end_utc",
+                "label_exit_utc", "session_day", "candidate_id", "entry_price", "stop_dist", "target_dist",
+                GL.ATR_COL, "usable", *G.market_columns(back)):
+        assert col in back.columns, col
+    assert np.isfinite(back["net_G0"].to_numpy(dtype=float)).all()
+    X = G.design(back, G.market_columns(back))
+    assert len(X) == len(back) * G.N_TPL and len(X.columns) <= 40
+    assert G.feasible(back)[:, 1:5].all()                                  # 1.0 x ATR 1.5 <= d0 2.0
+    assert len(G._event_key(back)) == len(back) and len(G._day(back)) == len(back)
+
+    reg = tmp_path / "registry.jsonl"
+    reg.write_text(json.dumps({"trial": 950, "ts": "2026-12-12T00:00:00Z", "config_hash": "kk", "status": "booked",
+                               "config": {"spec": "geo-v1", "spec_sha": G.spec_sha(G.SPEC),
+                                          "loop_sha": gl.loop_sha()}}) + "\n")
+    assert runner.main(["--rows", str(out), "--registry", str(reg)]) == 0
+    p = runner.plan(out, reg, tmp_path / WN.READS_LEDGER)
+    assert p["rows_sha256"] == sha and p["n_rows"] == len(back)
+    k = GT.Booked(trial={}, k_refs="950", spec_sha="s", loop_sha="l", read_key=p["read_key"],
+                  booking={"rows": str(out), "rows_sha256": sha})
+    got = geo_jobs.history_frame(k)
+    assert got is not None
+    frame, probe = got
+    assert len(frame) == len(back) and {"family", "decided_ns"} <= set(frame.columns) and len(probe)
+
+
+def test_the_output_is_deterministic(tmp_path: Path) -> None:
+    """Built twice from the same inputs, the parquet bytes are the same (the sha the read is booked on)."""
+    a = builder.write(_built(tmp_path / "a"), tmp_path / "a.parquet", manifest={})
+    b = builder.write(_built(tmp_path / "b"), tmp_path / "b.parquet", manifest={})
+    assert a == b
+
+
+@pytest.mark.parametrize("when, error", [("2025-11-04 10:05", HoldoutSealed), ("2019-03-05 10:05", Exception),
+                                         ("2008-03-05 10:05", Exception)])
+def test_a_row_in_the_holdout_confirm_or_test_old_window_is_refused(tmp_path: Path, when: str, error: type) -> None:
+    """The holdout guard first, then the confirm window and test_old (`geo_v1.refuse_sealed`, `assert_sealed`):
+    the store is refused whole, nothing is built."""
+    rows = _rows(_decisions())
+    t = pd.Timestamp(when, tz="UTC")
+    rows.loc[0, ["decision_utc", "available_utc_max"]] = t
+    rows.loc[0, "horizon_end_utc"] = t + sr.MAX_SEND_DELAY + pd.Timedelta(seconds=HOLD_S)
+    rows.loc[0, "label_exit_utc"] = t + pd.Timedelta(minutes=20)
+    d, sha = _store(tmp_path, rows, raw=True)
+    with pytest.raises(error):
+        builder.load(_inputs(d, sha))
+    with pytest.raises(error):
+        builder.guard(rows)
+
+
+def test_the_holdout_is_refused_in_the_dry_run_too(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rows = _rows(_decisions())
+    t = pd.Timestamp("2026-01-06 10:05", tz="UTC")
+    rows.loc[3, ["decision_utc", "available_utc_max"]] = t
+    rows.loc[3, "horizon_end_utc"] = t + sr.MAX_SEND_DELAY + pd.Timedelta(seconds=HOLD_S)
+    d, sha = _store(tmp_path, rows, raw=True)
+    tiers = tmp_path / "tiers.csv"
+    tiers.write_text("key,month,tier\n")
+    assert builder.main(["--rows-dir", str(d), "--expected-sha", sha, "--tiers", str(tiers)]) == 2
+    assert "REFUSED" in capsys.readouterr().err
+
+
+def test_a_feature_available_after_its_decision_is_refused(tmp_path: Path) -> None:
+    """No lookahead: every row's newest feature input (`available_utc_max`, the engine row's asof_join on
+    available_utc) is at or before its decision; one minute later refuses the store."""
+    rows = _rows(_decisions())
+    late = pd.DatetimeIndex(rows["decision_utc"]) + pd.Timedelta(minutes=1)
+    rows["available_utc_max"] = rows["available_utc_max"].where(rows.index != 5, late[5])
+    d, sha = _store(tmp_path, rows)
+    with pytest.raises(builder.LookAhead):
+        builder.load(_inputs(d, sha))
+    built = _built(tmp_path / "ok")
+    assert (pd.to_datetime(built["available_utc_max"], utc=True)
+            <= pd.to_datetime(built["decision_utc"], utc=True)).all()
+
+
+def test_the_entry_is_the_w2_mid_open_and_the_r2_outcome_columns_are_dropped(tmp_path: Path) -> None:
+    """W2 bps costs (card section 1): entry at the mid open of the first 1m bar opening at or after the decision, as
+    the W2 replay and rl_exits' episodes read it, so the half spread is not charged twice (once in an ask/bid r2 fill,
+    again in RT_BP). The r2 outcome columns are not carried: only the G0..G7 labels are outcomes."""
+    dec = _decisions()
+    bars = _bars(dec)
+    built = _built(tmp_path)
+    i = np.searchsorted(bars["ts_utc"].to_numpy(), pd.DatetimeIndex(built["decision_utc"]).to_numpy(), side="left")
+    mid_open = ((bars["bid_open"] + bars["ask_open"]) / 2).to_numpy()[i]
+    assert np.allclose(built["entry_price"].to_numpy(dtype=float), mid_open)
+    assert not set(builder.R2_OUTCOME_COLS) & set(built.columns)
+
+
+def test_the_builder_is_label_blind_about_the_verdict() -> None:
+    """It builds rows only: no Δ, gate, fit, decision or read is called or even named in its code (docstrings
+    aside)."""
+    import ast
+    tree = ast.parse((Path(__file__).resolve().parents[1] / "scripts" / "research" / "geo_history_rows.py").read_text())
+    used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    used |= {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    banned = {"history_read", "leak_suite", "gate", "_walk_forward", "fit", "decide", "choose", "info_delta",
+              "per_event", "perm_expectation", "random_template", "record_read_once", "_day_block_lo"}
+    assert not used & banned
+
+
+def test_the_floors_are_the_cards_not_ready_floors(tmp_path: Path) -> None:
+    """NOT_READY floors on the OOF years (card section 5): n >= 200 events, >= 20 days, coverage >= 0.80, every OOF
+    year 2014-17 with >= 60 events. A year short refuses the write."""
+    built = _built(tmp_path)
+    f = builder.floors(built)
+    assert f["ok"] and f["events_per_year"] == {"2014": 64, "2015": 64, "2016": 64, "2017": 64}
+    short = built[~((pd.DatetimeIndex(built["decision_utc"]).year == 2016)
+                    & (np.arange(len(built)) % 2 == 0))].reset_index(drop=True)
+    f = builder.floors(short)
+    assert not f["ok"] and any("2016" in w for w in f["why"])
+    with pytest.raises(builder.FloorsNotMet):
+        builder.write(short, tmp_path / "short.parquet", manifest={})
+    assert not (tmp_path / "short.parquet").exists()
+
+
+def test_out_inside_the_repository_is_refused(tmp_path: Path) -> None:
+    """Market-derived rows never land in the (public) repo (ADR 0048)."""
+    with pytest.raises(builder.Refused):
+        builder.check_out(builder.ROOT / "state" / "geo" / "x.parquet")
+    builder.check_out(tmp_path / "x.parquet")
+
+
+def test_the_dry_run_prints_counts_and_writes_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    d, sha = _store(tmp_path)
+    tiers = tmp_path / "tiers.csv"
+    tiers.write_text("key,month,tier\n")
+    before = sorted(p.name for p in tmp_path.rglob("*"))
+    assert builder.main(["--rows-dir", str(d), "--expected-sha", sha, "--tiers", str(tiers)]) == 0
+    out = capsys.readouterr().out
+    doc = json.loads(out[:out.rindex("}") + 1])
+    assert doc["rows_per_year_arm"]["2014"] == {"S1A": 32, "Z9D": 32}
+    assert doc["floors"]["events_per_year"]["2014"] == 64
+    assert doc["floors"]["ok"] and "dry run" in out
+    assert sorted(p.name for p in tmp_path.rglob("*")) == before

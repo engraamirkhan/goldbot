@@ -3713,6 +3713,20 @@ is skipped until the job's next run. Read the job's `last_result.output_contract
   same result WARNs, then FAILs on the third: the card's date was missed, report it to the research director (no
   gate is moved by hand). `bootstrap_null` (two shadows failed under this K) is not a gate: it WARNs, and the
   procedure's result is "bootstrap NULL (underpowered)"; report it, never write a third shadow by hand.
+- geo-v1 history rows, the build (`scripts/research/geo_history_rows.py`). It runs on the Mac, which holds the
+  pinned sr-v4 rows `~/tmp/hr-rows-1130` and the Dukascopy `raw/`; the brain holds neither. Run it only after K is
+  booked and the quant has ruled on the W2 entry.
+  1. Dry run: `python scripts/research/geo_history_rows.py --bars <repo>/raw`. It prints counts per year and arm and
+     the card's floors, and writes nothing.
+  2. Build: add `--out ~/tmp/geo-history/history.parquet`. It prints the sha256; the manifest is `<out>.json`.
+  3. Copy the file to the brain and hand it to the goldbot user:
+     `scp -F ~/.ssh/goldbot.conf ~/tmp/geo-history/history.parquet goldbot-brain:/tmp/`, then on the brain
+     `sudo install -o goldbot -g goldbot -m 0640 /tmp/history.parquet /opt/goldbot/state/geo/staged-history.parquet`.
+     Check the sha256 there against step 2.
+  4. On the brain, run the runner's dry run as the goldbot user:
+     `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python scripts/research/geo_v1_train.py --rows state/geo/staged-history.parquet'`.
+     The evaluator adds `--apply` once.
+  The same inputs always give the same bytes, so a rebuild from the same inputs gives the same sha.
 - geo-v1 history rows (SRE review 2026-12-11 MEDIUM 3): `scripts/research/geo_v1_train.py --apply` copies `--rows` to
   `state/geo/history-<sha256>.parquet` (backed up with state/) and books that absolute path and the sha. After a
   restore or on a new brain, check the copy is there (`ls state/geo/`) before the 23:50 fine-tune: `geo_finetune` /

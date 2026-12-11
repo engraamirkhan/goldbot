@@ -1,0 +1,12 @@
+- geo-v1 history rows builder `scripts/research/geo_history_rows.py` (card prereg-2026-12-11-geo-v1.md sections 1, 5).
+  It builds the `--rows` parquet that `geo_v1_train.py` books, which was the first missing link of the retraining chain.
+  - Candidates and features come from the pinned sr-v4 rows (`rows_native` f025cff1), read through the sr-v4 loader:
+    pinned sha, parity mask at both brokers, vol-match acceptance and the r11 tier drop.
+  - Labels are `geo_labels.template_labels` G0..G7 with `SimCosts.w2()`. The entry is W2's mid open of the first 1m
+    bar at or after the decision, not the r2 ask/bid fill: the fill would charge the half spread twice, 0.14-0.24 R
+    a candidate. This needs a quant-reviewer ruling before the read.
+  - It refuses the holdout, test_old, confirm and late features, in the dry run as well. `--out` refuses a path
+    inside the repo and refuses rows that miss the card's NOT_READY floors. It never computes a Δ.
+  - Mac dry run, 2026-12-11: 91,513 candidates after the tier drop (60,471 dropped); OOF events 2014 9,826,
+    2015 12,320, 2016 11,974, 2017 15,271; 792 days; coverage 0.970 on 28 parity-passing market columns. The
+    floors are met. Nothing was labelled or written.
