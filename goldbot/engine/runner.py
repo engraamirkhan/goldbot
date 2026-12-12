@@ -491,6 +491,7 @@ class Engine:
         self._resamplers: dict[str, IncrementalResampler] = {}
         self._bars_clean: pd.DataFrame | None = None      # bars_1m as last built by broker_bars.append_bars
         self._blackout_event: dict | None = None
+        self._shock_event: dict | None = None        # the news shock in force, whatever the tier-1 window
         self._price: float | None = None
         self._lot_terms_warned = -LOT_TERMS_WARN_S
         self._ladder: dict = {"ladder_atr": {tf: None for tf in LADDER_TIMEFRAMES}, "lot_terms": None}
@@ -2534,18 +2535,17 @@ class Engine:
             return []
 
     def _blackout(self, now: pd.Timestamp) -> dict | None:
-        """The tier-1 event whose blackout window contains `now`, else a recent high-relevance unscheduled news shock.
-        The calendar is re-read at most every 5 minutes, the news every minute;
-        no store or no archived calendar means no blackout can be known, which is logged in the engine state."""
+        """Tier-1 event in force, else a news shock (calendar 5 min, news 1 min); shock kept apart (ADR 0123 F1)."""
+        self._shock_event = None
         if self.store is None:
             return None
         self._calendar_events(now)
         hit = blackout_window(self._calendar[1], now, self.cfg.blackout_before_min, self.cfg.blackout_after_min)
-        if (hit is None or not self.gate.limits.blackout_entries) and self.cfg.shock_blackout_min > 0:   # ADR 0072 M2
-            self._news, shock = engine_shock(self._news, self.store, now, self.cfg)   # 1-minute re-read (news.py)
-            hit = shock or hit
-        self._blackout_event = hit
-        return hit
+        if self.cfg.shock_blackout_min > 0:          # ADR 0072 M2: the shock is the event unless tier-1 binds (0123)
+            self._news, self._shock_event = engine_shock(self._news, self.store, now, self.cfg)  # 1-minute re-read
+        tier1 = hit is not None and self.gate.limits.blackout_entries
+        self._blackout_event = hit if tier1 else (self._shock_event or hit)
+        return self._blackout_event
 
     def _calendar_events(self, now: pd.Timestamp) -> pd.DataFrame | None:
         """The archived calendar from a day before `now` to two days after, re-read at most every 5 minutes (needs the

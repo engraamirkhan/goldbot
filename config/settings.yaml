@@ -86,7 +86,7 @@ risk:
   # the stop with a spread of only 0.03-0.12; cost over 0.3 of the stop lost £77.64 on 108 trades).
   max_spread_stop_frac: 0.3
   stale_tick_seconds: 20
-  # Tier-1 news blackout (design): entries refused -15/+30 min around CPI, NFP, FOMC, PCE.
+  # Tier-1 news blackout (design): entries refused -15/+30 min around CPI, NFP (incl. ADP), FOMC (incl. the press conference), PCE.
   # Tier 2 (BACKLOG 18, playbook G-3): entries refused `tier2_blackout` from before_min before to after_min after a
   # tier-2 USD event (PPI, retail sales, ISM, GDP, JOLTS, claims, FOMC minutes, Fed chair; any other high-impact USD
   # event) in the live calendar (the archived Forex Factory feed). Enabled with no calendar archived around now,

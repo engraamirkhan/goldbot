@@ -97,7 +97,9 @@ accounts:
     # notional and net-lot caps and every exit. Rollback: max_positions 18, max_open_total 17, drop the two flags, restart
     max_positions: 24
     demo_weekend_flat: true
-    news_blackout_entries: false
+    # ADR 0123 (NEWS-WINDOW-DEMO-ENTRIES ruling 2026-12-11, amends ADR 0072 item 4): the tier-1 news window refuses
+    # entries again on every demo host (exits never gated). Rollback: false here, on icm-probe and on vantage-demo
+    news_blackout_entries: true
     demo_unlimited: false     # ADR 0097: after a clean 24 h icm-probe canary and the W2-4 EDF dispatch (D22)
     # ADR 0101 demo gate, on from 2026-11-29 (owner 2026-11-25: "models serve and gate on demo as soon as fitted",
     # 10 % explore, auto-rollback on harm): a fitted self-retrain filter of a gold 15m+ strategy or learning arm drops
@@ -325,7 +327,7 @@ accounts:
     # demo-limits ADR 2026-11-02: 18 -> 24, the weekend flat and the news blackout as icm-demo above
     max_positions: 24
     demo_weekend_flat: true
-    news_blackout_entries: false
+    news_blackout_entries: true   # ADR 0123: binds this unlimited account too (RiskGate tier-1 window, ADR 0097 amended)
     demo_unlimited: true      # ADR 0097 canary (owner 2026-11-25 "deploy and switch asap"); abort rules in RUNBOOK
     model_gate: true          # ADR 0101/0111 demo gate (as icm-demo): RBR15 (cohort) is its gate-eligible arm; GD1P exempt
     # dynamic limits (design 2026-10-19 item 4): each probe's loss is its own stop's at 0.01 lot, at most max_loss
@@ -626,7 +628,7 @@ accounts:
     probe_only: true
     max_positions: 24         # PD 2026-10-26 host cap 18; demo-limits ADR 2026-11-02: 24, as icm-demo and icm-probe
     demo_weekend_flat: true   # demo-limits ADR 2026-11-02, as icm-demo
-    news_blackout_entries: false
+    news_blackout_entries: true   # ADR 0123 (NEWS-WINDOW-DEMO-ENTRIES 2026-12-11), as icm-demo
     # ADR 0097: after a clean 24 h icm-probe canary and the W2-4 EDF dispatch (D22). PINNED false while this account
     # names a learning cohort (prereg-amendment-2026-12-01-vantage-learning-cohort.md rule 3: an unlimited account
     # lifts the cohort's caps); `Account._cohort_fenced` refuses true at load and tests/test_demo_learning_cohort.py

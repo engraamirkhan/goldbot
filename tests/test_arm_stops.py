@@ -401,3 +401,19 @@ def test_a_suspended_stratum_is_refused_every_entry_including_the_days_first(tmp
     exploration.on_pass(eng, _at(eng, pb, CLOSE))
     assert not pb.positions()
     assert "exploration_refused:cost_suspended" in [str(d.get("action")) for d in eng.decisions]
+
+
+def test_gd1_counts_per_arm_in_signal_days_and_never_adds_the_two_accounts_fills(tmp_path):
+    """GD1-ONE-SIGNAL-TWO-ACCOUNTS (quant ruling 2026-12-11, prereg-amendment-2026-11-20-gd1-asia-learning.md
+    disclosure "the unit of count"): GD1D and GD1P trade one signal on two accounts and are two units. 39 fills each
+    at 1.5 bp realised cost (78 together) stop neither on the 40-fill cost check; a 40th GD1D fill stops GD1D alone.
+    -0.2 R a fill stays far from H-61's -10 R within 40."""
+    db = _db(tmp_path)
+    _fills(db, "GD1D", 39, host="icm-demo", style="swing", pnl=-0.2, days=39)
+    _fills(db, "GD1P", 39, host="icm-probe", style="swing", pnl=-0.2, days=39)
+    st = _status(tmp_path, ["icm-demo", "icm-probe"])
+    assert st["GD1D"].band != "at_stop" and st["GD1P"].band != "at_stop"
+    _fills(db, "GD1D", 1, host="icm-demo", style="swing", pnl=-0.2, start=START + pd.Timedelta(days=45), tag="40")
+    st = _status(tmp_path, ["icm-demo", "icm-probe"])
+    assert (st["GD1D"].band, st["GD1D"].stop_at) == ("at_stop", 40)
+    assert st["GD1P"].band != "at_stop"

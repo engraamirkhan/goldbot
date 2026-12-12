@@ -178,7 +178,22 @@ findings:
     owner: research-director
     severity: high
     due: 2026-12-15
-    source: scorecard 2026-12-11 gap 1 (33 entries in the window across 9 arms since 2026-11-24; two FOMC fills decided Z9D's PERF-BLEEDING-ARMS verdict); macro-researcher input
+    source: scorecard 2026-12-11 gap 1 (33 entries in the window across 9 arms since 2026-11-24; two FOMC fills decided Z9D's PERF-BLEEDING-ARMS verdict); macro-researcher input; research-director ruling 2026-12-11 option (c), ADR 0123 (news_blackout_entries true on the three demo hosts, the RiskGate tier-1 window binds the ADR 0097 unlimited account; K +0)
+    # Pass check (ruling 2026-12-11 s.4 and quant C4.3; brain ledger and aux.db), all five, across at least one tier-1
+    # event after the deploy; until that event the row reads pending, not pass (the 2026-12-09 18:50 UTC replay test in
+    # tests/test_gate_demo_blackout.py is the pre-event proxy). The window is the gate's (quant C1.4): in_blackout with
+    # blackout_kind tier1, any calendar_events tier-1 row at risk.blackout -15/+30 min (ADP and the FOMC press
+    # conference included):
+    # 1. no window entries: 0 filled exploration, control or cost-probe entries on any demo account with in_blackout
+    #    true and blackout_kind tier1 from the deploy timestamp;
+    # 2. refusals happened: at that event exploration_obs has at least 1 window candidate with blocked_reason
+    #    news_blackout;
+    # 3. labels kept: at least 90 % of the refused window candidates carry label_sim_r;
+    # 4. exits untouched: every position open into the window closed by its own stop, target or hold; 0 gate refusals
+    #    on a close and 0 closes with a refusal or retry exit_reason inside the window;
+    # 5. twin coverage (quant C4.3): after the first tier-1 event, window label coverage >= 90 % per cohort arm and per
+    #    LC* twin, with a gap <= 10 pts between them.
+    # Closed by done_on + evidence (the five reads) once they hold; no findings check fn measures them yet.
     check: {fn: manual, params: {}}
 
   - id: GD1-ONE-SIGNAL-TWO-ACCOUNTS
@@ -1055,6 +1070,27 @@ findings:
     severity: medium
     due: 2026-12-18
     source: SRE review 2026-12-08 of the rule-4 quiet-window fix (vantage-demo silent about 5 h on 2026-12-02 with no alert; rule 4 can only infer liveness from decision rows)
+    check: {fn: manual, params: {}}
+
+  - id: TIER1-CALENDAR-FAIL-CLOSED
+    title: A missing or stale calendar silently turns the tier-1 news window off on every account
+    owner: trading-safety-reviewer
+    severity: high
+    due: 2026-12-18
+    source: trading-safety review 2026-12-11 of ADR 0123 (NEWS-WINDOW-DEMO-ENTRIES); calendar_unavailable is computed only when tier2 or holidays is on, and a free (ADR 0097 unlimited) account skips it, so an empty or behind calendar archive leaves blackout_window with nothing to hit and every entry passes the window
+    # Fix: with news_blackout on, an empty or stale calendar fails closed as calendar_unavailable, the free account
+    # included; a test with an empty calendar on icm-probe's shipped limits refuses the entry. Exits are never gated.
+    check: {fn: manual, params: {}}
+
+  - id: TIER1-NON-USD-BOOKS
+    title: A USD tier-1 event does not bind DAX, FTSE or the non-USD crosses (instrument_blackout scopes by currency)
+    owner: research-director
+    severity: high
+    due: 2026-12-18
+    source: trading-safety review 2026-12-11 of ADR 0123; instrument_blackout applies the USD tier-1 window only to instruments with USD among their news_currencies, so DE40, UK100, EURGBP, EURJPY and the other non-USD books enter through FOMC, CPI and NFP; ADR 0123 is silent on them
+    # Needs an explicit decision (ruling or ADR 0123 amendment): either the USD tier-1 window binds every book on the
+    # demo accounts, or the currency scope stays with the reason recorded. The news-shock refusal on those books is kept
+    # either way (F1 fix: the shock is read apart from the tier-1 event).
     check: {fn: manual, params: {}}
 
   - id: LEARNING-JOBS-PRODUCE

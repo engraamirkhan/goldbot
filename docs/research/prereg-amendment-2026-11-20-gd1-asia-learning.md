@@ -176,3 +176,15 @@ fills for which `unlimited_market_state` is false. Excluded fills are counted an
 Written after GD-1's result (A1 PASS on 2003-09, decayed since 2010) and the pre-arming checks were read, and before
 any forward fill or label. The arm's rule is A1's verbatim; the stop, the control hours and the kill thresholds were
 chosen from the per-trade caps, the deploy plan and the quant's rule, not from any outcome under them.
+
+## Disclosure, 2026-12-11: the unit of count (quant ruling, no rule change)
+
+GD1D and GD1P trade one signal (the 00:00 UTC weekday entry) on two accounts. Section 5 already counts per arm on
+that arm's own admissible fills, one a weekday, so every count in checks 1-3, H-61's -10 R within 40 fills, the
+GBP 800 loss cap and the 300-fill read is a count of signal days on that arm. The two arms' fills are never added
+together to reach 40, 120, 250 or 300, and their R is never summed toward -10 R. A check is due on each arm at that
+arm's own count; a split verdict (one arm stopped, the other running) stands as written. Every report of GD-1 states
+n as signal days per arm, gives each arm's net £ and R beside the family's £ sum, and dates a check from the arm
+with fewer admissible fills. Nothing in sections 1-8 changes: no threshold, count, window, control, K row or reading
+rule. Written 2026-12-11 after 14 signal days had been read (family -£102.83); it changes no decision those
+fills could inform.

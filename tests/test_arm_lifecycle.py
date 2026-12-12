@@ -509,6 +509,26 @@ def test_a_candidate_voided_for_a_stop_inside_the_spread_is_not_counted_as_unlab
     assert list(obs["candidate_id"]) == ["ok"]
 
 
+def test_a_news_blackout_refused_cohort_candidate_stays_in_lifecycle_obs_and_is_labelled(db):
+    """Quant C4.2 on ADR 0123 (NEWS-WINDOW-DEMO-ENTRIES 2026-12-11): a cohort arm's candidate the RiskGate refused in
+    the tier-1 window is recorded taken 0 with `blocked_reason` news_blackout, gets its r2 label like any other, and
+    stays in the evidence-posterior population the lifecycle and the twin report read, beside a taken one."""
+    from goldbot.research import exploration_data as ex
+    from tests.test_eval2_replay_v2 import T0, _fixed, _m1, _v2
+    inst = {"S1B": "XAUUSD"}
+    for cid, taken, why in (("in-window", False, "news_blackout"), ("taken", True, None)):
+        ex.record_candidate(db, candidate_id=cid, account_id="icm-probe", broker="icm", arm_id="S1B", family="vwap",
+                            style="scalp", tf="1m", side=1, decision_utc=T0, stop_dist=2.0, target_dist=2.0,
+                            max_hold_s=600, taken=taken, blocked_reason=why, mu=0.0 if why else 0.5)
+    bars = _m1(T0, [(2000.0, 2000.0, 2000.0), (2000.0, 2003.0, 2000.0)] + [(2000.0, 2000.0, 2000.0)] * 20)
+    assert ex.label_candidates_v2(db, bars, _fixed(_v2()), broker="icm", cutoff=T0 + pd.Timedelta(minutes=30),
+                                  instruments=inst) == 2
+    obs = L.lifecycle_obs(db, "icm", instruments=inst).set_index("candidate_id")
+    assert set(obs.index) == {"in-window", "taken"}
+    assert not bool(obs.loc["in-window", "taken"]) and obs.loc["in-window", "blocked_reason"] == "news_blackout"
+    assert obs["label_sim_r"].notna().all() and obs.loc["in-window", "label_barrier"] == "target"
+
+
 # ------------------------------------------------------------------- rl-v1 rows (quant C1 on the account amendments)
 def test_an_rl_policy_row_is_never_decided(db, monkeypatch):
     """prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md (quant C1 (d)): an `<ARM>RL` row's kills are card

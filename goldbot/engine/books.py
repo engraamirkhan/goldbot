@@ -79,6 +79,7 @@ BOOK_ATTRS: tuple[str, ...] = (
     "_tick_log", "_tick_flush_retry", "ticks_dropped", "decisions", "_journaled", "_exit_fills", "_excursion_errors",
     "_cost_cache", "_sym_cache", "_fx_cache", "_contract", "_contract_tried", "_min_lot_risk", "_open_fx",
     "_price", "_ladder", "_lot_terms_warned", "_last_atr", "_last_terms", "_blackout_event",
+    "_shock_event",
     "open", "sent_ids", "_orders", "_closes", "_records_lost", "_looks", "_unconfirmed", "_position_ids",
     "_close_due", "_close_backoff", "_modify_backoff", "_foreign", "_kill_pending", "_kill_book_failing",
     "_weekend_done", "_read_fails", "_read_fail_at", "_last_reconcile", "_last_state_write",
@@ -1181,7 +1182,7 @@ def after_refresh(eng: Engine, tick: Tick, now: pd.Timestamp) -> None:
             cfg = eng.cfg
             if cfg.news_blackout:
                 ev = eng._calendar[1] if eng.store is not None else None
-                shock = eng._blackout_event is not None and eng._blackout_event.get("kind") == "news_shock"
+                shock = eng._shock_event is not None       # F1 (ADR 0123 review): read apart from the tier-1 event
                 hit = instrument_blackout(ev, tick.ts_utc, spec.news_currencies, cfg.blackout_before_min,
                                           cfg.blackout_after_min, group=spec.correlation_group)
                 # L2 (#307 M5): any hit blocks, `calendar_unavailable` included; a shock is always a shock
