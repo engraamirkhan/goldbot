@@ -145,7 +145,8 @@ BROKER_REJECT_MASK: frozenset[int] = frozenset({10014, 10015, 10016})
 BROKER_REJECT_OPERATIONAL: frozenset[int] = frozenset({10004, 10006, 10018, 10019, 10024, 10031})
 BROKER_NO_FILL = "broker_no_fill"       # an ambiguous send the look-up settled as no trade (engine/unconfirmed.py)
 # rl-v1 slice A (engine/rl_serve.py): `rl_skip:<variant>` is the variant's own Thompson skip
-SKIP_PREFIXES: tuple[str, ...] = ("model_gate:", "dp_fallback:", "dp_rejected:", "rl_skip:")
+# geo-v1 (engine/geo_serve.py): `geo_skip:<model>` is the model's own skip (q20 < 0, not passed through)
+SKIP_PREFIXES: tuple[str, ...] = ("model_gate:", "dp_fallback:", "dp_rejected:", "rl_skip:", "geo_skip:")
 # operational (0, flagged `blocked:<reason>`): the engine could not or would not propose (stale, unsettled, retired,
 # unread state, fail-closed unknowns, the bracket check), the RL gate, the one-order-per-candidate claim (a later
 # sender refused by a claim or an undecided higher sender, an unreadable claim: engine/exit_policy.py) and the family
@@ -160,7 +161,8 @@ OPERATIONAL_REASONS: frozenset[str] = frozenset({
     "candidate_claim_unreadable", "rl_ledger_unread", "deep_policy_off", "deep_policy_not_demo", BROKER_NO_FILL,
     *(f"{BROKER_REJECTED}{c}" for c in BROKER_REJECT_OPERATIONAL)})
 OPERATIONAL_PREFIXES: tuple[str, ...] = ("rl_gate:", "candidate_claimed:", "candidate_higher_undecided:",
-                                         "refusal_error:", "bracket_late:", "bracket_unreadable:", "bracket_mismatch:")
+                                         "refusal_error:", "bracket_late:", "bracket_unreadable:", "bracket_mismatch:",
+                                         "geo_off:")     # geo-v1 failed closed (engine/geo_serve.py): nothing judged
 # mask (no reward, flagged `mask:<reason>` and `arm:<arm>`; card T1): deterministic infeasibility, the action did not
 # exist: a stop above its cap (d_cap), the minimum-lot arithmetic, the sec. 7c lot. Counted by the report per
 # (account, arm), never a penalty
@@ -179,6 +181,8 @@ MASK_REASONS: frozenset[str] = frozenset({
     "min_lot_exceeds_risk", "invalid_volume", "exploration_not_min_lot", "learning_probe_not_min_lot",
     # rl-v1 slice A (engine/rl_serve.py): an RL stop above d_cap (7a R4) and a minimum lot above the section 7c lot
     "rl_stop_above_cap", "lot_cap_7c",
+    # geo-v1 (engine/geo_serve.py GEO_REFUSALS): the stop cap, shadow before the history PASS, and the load backstops
+    "geo_stop_above_cap", "geo_shadow", "geo_not_learning", "geo_in_cohort",
     # card erratum E6: the broker's minimum stop and target distance and a non-zero box height (engine/entry_refusals.py)
     *GEOMETRY_MASKS,
     # quant ruling on e20fadcf: a definite broker reject of the price, the stops or the volume

@@ -22,6 +22,9 @@ reported cant_check by the caller (`findings.evaluate`), never a pass.
   arms_not_trading          a decided retirement or replay-only switch took effect: no fill of the named arms
   failed_but_filled         A6: exploration sends reported failed that the look-up found filled, at most `max_count`
   learner_outputs           the learner trains: rows in each aux.db output table (models, weights)
+  learning_jobs_produce     every learning job's last run produced output under the learning-job output contract
+                            (goldbot/ops/learning_contract.py): no WARN (0 rows / weights / published, not_started)
+                            unless `allow_warn`, no FAIL (empty, 3 WARNs in a row, a closed spec still scheduled)
   file_exists               a document exists in this checkout (a postmortem, a published ledger)
   file_text                 a regex present in / absent from files of this checkout (a hook, an ADR status, a pin)
   state_field_set           a field of an existing state file is set (the backup's last prune)
@@ -521,6 +524,35 @@ def learner_outputs(ctx: FindingsContext, p: LearnerParams) -> CheckResult:
     if short:
         return CheckResult(verdict="fail", value=value, reason=f"under {p.min_rows} row(s): {', '.join(short)}")
     return CheckResult(verdict="pass", value=value, reason="every learner output table has rows")
+
+
+class LearningJobsParams(FrozenRecord):
+    allow_warn: bool = False
+
+
+@register("learning_jobs_produce", LearningJobsParams)
+def learning_jobs_produce(ctx: FindingsContext, p: LearningJobsParams) -> CheckResult:
+    """Plan 2026-12-11 lane 2: "a result that publishes 0 / writes 0 rows / changes 0 weights, or has any not_started,
+    is WARN; 3 consecutive WARNs or an empty result is FAIL; a job still scheduled after its spec is closed is FAIL",
+    read from the scheduler's status (learning_contract.review). The value names each job, what was zero and since
+    when. No scheduler status, or no learning job with a recorded run: cant_check."""
+    from goldbot.ops.checks.loop import _scheduler_doc
+    from goldbot.ops.learning_contract import review
+    try:
+        doc = _scheduler_doc(ctx.state_dir)
+    except (ValueError, OSError) as exc:
+        return CheckResult(verdict="cant_check", reason=f"scheduler status unreadable ({type(exc).__name__})")
+    if doc is None:
+        return CheckResult(verdict="cant_check", reason="no scheduler status on this host")
+    found = review(doc.get("jobs") or {})
+    bad = [f for f in found if f.status == "fail" or (f.status == "warn" and not p.allow_warn)]
+    if bad:
+        return CheckResult(verdict="fail", value=_clip("; ".join(f.reason for f in bad)),
+                           reason=f"{len(bad)} learning job(s) produced nothing: {', '.join(f.job for f in bad)}")
+    if not found:
+        return CheckResult(verdict="cant_check", reason="no learning job has a recorded run yet")
+    return CheckResult(verdict="pass", value=_clip("; ".join(f.reason for f in found)),
+                       reason=f"{len(found)} learning job(s) produced")
 
 
 class FileParams(FrozenRecord):

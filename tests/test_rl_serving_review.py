@@ -907,9 +907,6 @@ def test_rl_every_event_has_one_row_per_variant_including_the_serving_one(tmp_pa
 def test_rl_target_enters_the_first_update_after_its_day_settles(tmp_path, monkeypatch):
     """Quant MEDIUM 5: rl_shadow 21:05 -> rl_targets 21:10 -> rl_update 21:15, chained by markers: a target of a day
     that settled before the cutoff is read by that cutoff's update (written after 21:00 by the targets job)."""
-    from goldbot.config import load_settings
-    sch = load_settings().scheduler
-    assert (sch.rl_shadow.at, sch.rl_targets.at, sch.rl_update.at) == ("21:05", "21:10", "21:15")
     db = tu._db(tmp_path)
     ctx = tu._stream(db, 60, net=-0.1, start=tu.DAY0, variants=())
     at = tu.CUTOFF - pd.Timedelta(hours=30)                  # its day ended at 00:00, settled before the cutoff

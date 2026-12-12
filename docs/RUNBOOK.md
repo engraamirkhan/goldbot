@@ -2531,6 +2531,10 @@ zero.
 
 ### rl-v1 daily chain (health `rl_chain`, told on Telegram)
 
+Unscheduled since 2026-12-11: rl-v1 closed by dependency 2026-12-05 (docs/research/prereg-2026-11-30-rl-v1.md), so
+rl_shadow, rl_targets and rl_update are out of JOBS (code kept) and `rl_chain` is absent. If one is scheduled again,
+health `learning_jobs` FAILs. The rest of this section applies only if a new card reopens the chain.
+
 The chain is rl_shadow 21:05 -> rl_targets 21:10 -> rl_update 21:15 UTC. Each step waits for the previous step's
 mark in aux `rl_job_marks`. A job can finish ok and still leave its step undone. `rl_chain` judges the latest 21:00
 cutoff at least an hour old: from 22:00 UTC, that day's.
@@ -3668,6 +3672,97 @@ alerted: the state it reads is unreadable, which is never a pass. Per writer:
   means the token lost `Contents: Read-only` too: sre re-issues it and stores it on the brain with
   `python -m goldbot.ops.accounts set github-token`.
 - `jobs`: a job's last run errored; the same text is in `job:<name>`.
+
+### Learning jobs (`learning_jobs`, told on Telegram; plan 2026-12-11)
+
+Health check `learning_jobs` (goldbot/ops/checks/loop.py, goldbot/ops/learning_contract.py) judges every learning job
+(nightly_costs' learner, recalibrate, self_retrain) by what its last run produced, not by whether it finished. It is
+its own check, not a line of `feedback_loop`, so a standing FAIL here never hides a later feedback_loop FAIL (health
+alerts only on a change). WARN names the job, what was zero (`rows 0`, `weights 0`, `published 0`,
+`not_started <broker>:<reason>`) and since when (the first run of the streak); FAIL on the third run in a row, on an
+empty result (`{}`) of a job that must always return output, or when a job of a closed spec (rl-v1) is scheduled. Only
+results recorded by a release with the contract (they carry `output_contract`) are judged: a result stored before it
+is skipped until the job's next run. Read the job's `last_result.output_contract` in `state/scheduler.json`.
+- `recalibrate: not_started no champion/challenger` is recalibrate returning `{}`: no model is champion or challenger,
+  so there is nothing to recalibrate. Same root cause as `self_retrain: published 0` (0 served): fix self_retrain, not
+  recalibrate.
+- The known gap until G3 (2027-01-15): `self_retrain: published 0` with `not_started vantage:no labels`, rows and
+  weights not zero (it trained, nothing was promoted to serve), and `recalibrate: not_started no champion/challenger`,
+  `since` unchanged from the first week. self_retrain runs weekly (Sunday 15:00 UTC), so its FAIL lands on the third
+  weekly WARN in a row, about 3 weeks after the first run under the contract; that FAIL is the same known gap, not a
+  new failure. A NEW failure is anything else: `rows 0` or `weights 0` on self_retrain (no labels or features reached
+  it), nightly_costs `rows 0` / `weights 0` on a trading day, `empty result`, a closed spec scheduled, or `since`
+  moving (the job produced in between and stopped again).
+- A nightly_costs run for a UTC day the gold market was closed (weekend or a CME metals holiday, early halts included:
+  24 and 25 Dec) shows `market closed <day> (not counted)` and does not advance the streak, so a quiet Christmas does
+  not FAIL the learner; the third WARN is the third trading day with nothing labelled.
+- Deploy day of the contract: health shows a new `learning_jobs` check, `ok` ("no learning job has a run under the
+  contract yet"); `feedback_loop` loses its learning_jobs line (it can only improve). The first `learning_jobs` WARN
+  reaches Telegram after the first contract run that produced nothing (nightly_costs 23:10, recalibrate Saturday
+  11:30, self_retrain Sunday 15:00 UTC). If a deploy ever reports `deployed_degraded` naming `learning_jobs`
+  (goldbot-deploy.sh: a check worse than before the deploy), it is report only, the deploy stays: read the check. The
+  next 07:05 `loop_check` comments on the `ci-loop` issue with the learning_jobs text, and the 07:15 `findings_check`
+  announces row LEARNING-JOBS-PRODUCE on #34. Both are the same finding; nothing to do beyond the steps here.
+- A zero output is not fixed by loosening a gate: name the first missing link (no labels, no features, gate refused
+  everything) and route it to the ml-researcher (findings row LEARNING-JOBS-PRODUCE). A closed spec scheduled again:
+  remove it from `goldbot.ops.jobs.JOBS` (its spec reopens only with a new card).
+- geo-v1 gates (`LearningJob.gated`, SRE review 2026-12-11 HIGH 1): `geo_finetune` / `geo_refit` read `ok` with
+  `gated until <day>` while their only not_started reasons are the card's waits: `k_not_booked` until 2026-12-21,
+  `no_champion` (fine-tune) and the history read's two waits `history_not_passed:no_completion_row` /
+  `history_not_passed:not_booked_in_ledger` (refit) until G3, 2027-01-15 (any other `history_not_passed:<why>`, an
+  unreadable ledger, another spec_sha or a FAIL verdict, is a fault or a result and WARNs at once; reasons are matched
+  by exact name), and `shadow_pointer` (both;
+  a SHADOW waiting for its one look, card section 10a) until 2027-02-15. The day after a deadline the
+  same result WARNs, then FAILs on the third: the card's date was missed, report it to the research director (no
+  gate is moved by hand). `bootstrap_null` (two shadows failed under this K) is not a gate: it WARNs, and the
+  procedure's result is "bootstrap NULL (underpowered)"; report it, never write a third shadow by hand.
+  `killed` (the kill latch in `geo_suspended`; card section 8) is terminal: the spec is closed, the refit, the
+  fine-tune and any shadow refuse, and both jobs read WARN with "terminal" on every run and never FAIL (a deliberate end
+  state, not a stall). Report the closure to the research director; never clear the latch by hand.
+  `suspension_unread` (the latch table cannot be read) is a fault: WARN, then FAIL on the third run; fix the aux.db.
+  `weekly_only:<freeze day>` (two reverts in 7 days froze the fine-tune to the weekly refit) is gated ok for 7 days
+  after the freeze; past that the weekly refit has not promoted a model, and it WARNs and FAILs as normal.
+- geo-v1 shadow stall (SRE re-verify S6 C2): `geo_label` reports `shadow:no_decisions` when the SHADOW is 3+ session
+  days old and none of its decisions fell in the last session day. It is not a gate: WARN, then FAIL on the third
+  night. Check that the GEO rows are wired and entering on icm-probe (engine log `geo-v1 serving not wired`,
+  `exploration_refused` for the `<ARM>GEO` rows) before anything else; the look cannot come without decisions.
+- geo-v1 rate tripwire: RETIRED as a hold (quant S7 ruling, card section 10a). The kill and revert reads take at most
+  16 model rows a session day (the lowest sha256 of the candidate id), so a high candidate rate no longer needs a
+  rerun or a release. `geo_label` still reports `geo_rate` (mean GEO decisions per session day over the first 20
+  session days); nothing writes aux 60 `geo_holds`, and there is no owner or operator step. A `geo_off:rate_hold`
+  refusal in the engine log now means a hold row from an older release or an unreadable `geo_holds` (fail closed):
+  check `sqlite3 state/aux.db "SELECT * FROM geo_holds"` and report it to the research director.
+- geo-v1 label attrition (quant S7 ruling, LOW): `geo_label` reports `labels.attrition` (decisions, aged out and no
+  path per arm) and WARNs `geo:label_attrition` when aged out plus no path exceed 5 % of the decisions. Check the
+  account's 1m minutes (`label_bars:<account>` errors, gaps in the entry minutes) before anything else.
+- geo-v1 history rows, the build (`scripts/research/geo_history_rows.py`). It runs on the Mac, which holds the
+  pinned sr-v4 rows `~/tmp/hr-rows-1130` and the Dukascopy `raw/`; the brain holds neither. The rows are built
+  before K is booked, because the K row's config carries their provenance (card section 1). This build is the one
+  accepted Mac step of the geo-v1 loop (every other job runs on the brain or the ops VM): market data stays
+  local-only (never published, never on the brain), so the rows are built where `raw/` is and only the rows travel.
+  1. Dry run: `python scripts/research/geo_history_rows.py --bars <repo>/raw`. It prints counts per year and arm,
+     the tier drop per year, the market tuple and the card's floors, and writes nothing.
+  2. Build: add `--out ~/tmp/geo-history/history.parquet`. It prints the sha256 and writes the manifest
+     `<out>.json` beside the file.
+  3. Copy both files to the brain and hand them to the goldbot user, in one line from the Mac. The copy lands in a
+     fresh `mktemp -d` directory (mode 0700) under the admin user's home, never a shared /tmp (SRE re-verify S7 N2),
+     is written as the goldbot user (root never touches a service path) and the directory removed; it prints the installed sha256:
+     `d=$(ssh -o BatchMode=yes -F ~/.ssh/goldbot.conf goldbot-brain 'umask 077; mktemp -d "$HOME/geo-rows.XXXXXX"') && scp -o BatchMode=yes -F ~/.ssh/goldbot.conf ~/tmp/geo-history/history.parquet ~/tmp/geo-history/history.parquet.json "goldbot-brain:$d/" && ssh -o BatchMode=yes -F ~/.ssh/goldbot.conf goldbot-brain "chmod 0700 $d && sudo -u goldbot mkdir -p /opt/goldbot/state/geo && for f in history.parquet history.parquet.json; do cat $d/\$f | sudo -u goldbot tee /opt/goldbot/state/geo/staged-\$f >/dev/null || exit 1; sudo -u goldbot chmod 0640 /opt/goldbot/state/geo/staged-\$f || exit 1; done; rm -rf $d && sudo -u goldbot sha256sum /opt/goldbot/state/geo/staged-history.parquet"`.
+     Check the sha256 it prints against step 2.
+  4. The evaluator books K. The K row's config carries spec, spec_sha and loop_sha, plus the manifest's
+     `sha256` as `rows_sha256`, `entry_rule`, `tiers_sha256` and `market_sha256`.
+  5. On the brain, run the runner's dry run as the goldbot user:
+     `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python scripts/research/geo_v1_train.py --rows state/geo/staged-history.parquet'`.
+     It refuses unless the K row carries all four values and they match the rows. The evaluator adds `--apply`
+     once.
+  The same inputs give the same bytes under the same pyarrow version (the manifest records it; the Parquet
+  footer names it), so a rebuild in the same environment gives the same sha.
+- geo-v1 history rows (SRE review 2026-12-11 MEDIUM 3): `scripts/research/geo_v1_train.py --apply` copies `--rows` to
+  `state/geo/history-<sha256>.parquet` (backed up with state/) and books that absolute path and the sha. After a
+  restore or on a new brain, check the copy is there (`ls state/geo/`) before the 23:50 fine-tune: `geo_finetune` /
+  `geo_refit` with `not_started history_rows:missing` means neither the booked path nor the sha-named copy holds the
+  booked bytes. Restore `state/geo/` from the backup (`goldbot.ops.backup`); never re-run the read (it is read-once)
+  and never copy other rows under that name (the sha is re-checked, so a wrong file is refused, not read).
 
 ### Findings register (`findings`, issue #34; R175)
 

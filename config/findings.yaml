@@ -1092,3 +1092,11 @@ findings:
     # demo accounts, or the currency scope stays with the reason recorded. The news-shock refusal on those books is kept
     # either way (F1 fix: the shock is read apart from the tier-1 event).
     check: {fn: manual, params: {}}
+
+  - id: LEARNING-JOBS-PRODUCE
+    title: Every scheduled learning job produces output (rows, weights, a published model) and no closed spec stays scheduled
+    owner: ml-researcher
+    severity: high
+    due: 2027-01-15
+    source: plan 2026-12-11 learning-stage replacement lane 2 (ml-proposal section 5); brain 2026-12-10 rl_update published 0 with not_started, rl_targets every variant not_activated, rl_shadow 0 rows, self_retrain 0 served models for weeks, each recorded ok; rl-v1 closed 2026-12-05 but its three jobs stayed scheduled until 2026-12-11. Due at G3 (geo-v1 ACTIVE or the stage closes)
+    check: {fn: learning_jobs_produce, params: {}}

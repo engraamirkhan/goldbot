@@ -66,6 +66,7 @@ TEMPLATE_0 = 0                     # the arm's own xt-v1 bracket
 XL_SIGNED_FOR_DP = False
 H80_TRAIL = "h80_trail"            # the H-80 runner trail (`exploration.trail`)
 XL_MOVER = "xl-v1"                 # xl-v1's X2 stop move, once it is signed for DP
+GEO_MOVER = "geo-v1"               # geo-v1's tighten-only template mover (`engine/geo_serve.py` `trail`)
 FALLBACK_REFUSAL = "dp_fallback:"  # blocked_reason prefix of a DP candidate the ladder failed closed on (propensity 0)
 REJECTED_REFUSAL = "dp_rejected:"  # ...and of one E1 rejected and the explore draw did not send (propensity EXPLORE_P)
 
@@ -164,13 +165,16 @@ def recheck(chosen: Bracket, floored_stop: float, d_cap: float | None) -> Litera
 # <ARM>RL rows later by the same field: "A candidate is keyed (account, base_arm, decision close, side). `base_arm` is
 # an explicit field on every <ARM>DP and <ARM>RL row, never parsed from the id; the base row is <ARM> (gated by sr-v4)
 # or <ARM>V4 where one exists. At most one order per candidate per account."
-SENDERS = ("base", "dp", "rl")               # the fixed decision order on one candidate
+SENDERS = ("base", "dp", "rl", "geo")        # the fixed decision order on one candidate (geo-v1 last, section 1)
 CLAIMED = "candidate_claimed:"               # + the claiming arm: a later sender, refused before the RiskGate
 UNDECIDED = "candidate_higher_undecided:"    # + the higher sender whose decision is missing: it counts as sending
 CLAIM_UNREADABLE = "candidate_claim_unreadable"
 FAMILY_ROOM = "family_runaway"               # the family's ONE ARM_RUNAWAY_FRAC room (a `_send` room key)
 FAMILY_NETTING = "family_netting_second_order"
 FAMILY_REFUSALS = (CLAIMED, UNDECIDED)       # refused because of a higher sender: logged with the joint propensity
+GEO_SKIP = "geo_skip:"                       # + model sha: geo-v1's skip, not passed through (`engine/geo_serve.py`)
+# the refusals whose candidate row keeps its logged propensity (the policy's own rejection, or a higher sender's)
+PROPENSITY_REFUSALS = (REJECTED_REFUSAL, GEO_SKIP, *FAMILY_REFUSALS)
 DECIDED_KEEP_S = 2 * 86_400                  # decisions older than this (by decision close) are forgotten
 
 
@@ -201,7 +205,9 @@ def base_of(arm: Arm) -> str:
 
 def rank(arm: Arm) -> int:
     """The arm's place in SENDERS: 0 a base row, 1 a DP row, 2 an RL row (rl-v1 card 7: "(1) the base row ...; (2)
-    `<ARM>DP`; (3) `<ARM>RL`")."""
+    `<ARM>DP`; (3) `<ARM>RL`"), 3 a GEO row (geo-v1 section 1: "rank after base/DP/RL, claim before send")."""
+    if arm.spec.geo_policy:
+        return SENDERS.index("geo")
     if arm.spec.rl_policy:
         return SENDERS.index("rl")
     return SENDERS.index("dp") if arm.spec.deep_policy else SENDERS.index("base")
@@ -234,8 +240,8 @@ def check_families(arms: Sequence[Arm], base_specs: Mapping[str, Any] | None = N
     by_id = {a.arm_id: a for a in arms}
     specs = base_specs or {}
     for a in arms:
-        if (a.spec.deep_policy or a.spec.rl_policy) and not a.spec.base_arm:
-            raise ValueError(f"{a.arm_id}: a deep_policy or rl_policy arm names its base_arm (rl-v1 card 7)")
+        if a.spec.policy_row and not a.spec.base_arm:
+            raise ValueError(f"{a.arm_id}: a deep_policy, rl_policy or geo_policy arm names its base_arm (rl-v1 card 7)")
         if a.spec.base_arm is None:
             continue
         base = by_id.get(a.spec.base_arm)
@@ -257,7 +263,7 @@ def _sole_rl_sender(a: Arm, arms: Sequence[Arm], spec: Any) -> None:
     sender, on a non-control spec row with its exact rule body. Raises ValueError otherwise (a DP row always)."""
     where = f"{a.arm_id}: its base_arm {a.spec.base_arm!r} is not configured on this account"
     if not a.spec.rl_policy:
-        raise ValueError(where + " (a DP row needs its base on the account)")
+        raise ValueError(where + " (a DP or GEO row needs its base on the account)")
     if spec is None:
         raise ValueError(where + " and names no spec row")
     if getattr(spec, "role", None) == "control":
@@ -319,6 +325,20 @@ def higher_refusal(ex: Exploration, arm: Arm, key: CandidateKey) -> tuple[str | 
         if sent:
             return CLAIMED + h.arm_id, max(0.0, 1.0 - sent_p)
     return None, max(0.0, 1.0 - sent_p)
+
+
+def joint_mu(eng: Engine, ex: Exploration, arm: Arm, s: Pending, mu: float, pid: str) -> float:
+    """Quant review 1 (amendment 2026-12-01): a lower sender refused by its own policy, before the family block, logs
+    its own propensity x P(no higher sender sent) (`higher_refusal` has no side effect; undecided gives 0; unreadable
+    gives 0, never overstated). A pyramid add is no family candidate: its own propensity."""
+    if s.group_id is not None:
+        return mu
+    try:
+        _, p_none = higher_refusal(ex, arm, candidate_key(eng, arm, s))
+    except Exception as exc:                  # noqa: BLE001 - unknown: propensity 0 (never overstated)
+        log.warning("%s: higher senders of %s unread (%s): propensity 0", arm.arm_id, pid, type(exc).__name__)
+        return 0.0
+    return mu * p_none
 
 
 def waits_on_higher(ex: Exploration, s: Pending, waiting: Iterable[Pending]) -> bool:
@@ -411,7 +431,10 @@ def stop_mover(arm: Arm) -> str | None:
     DP, and nobody's before (template 0's bracket stands, section 2.4); an H-80 runner's is its trail; any other arm's
     stop is never moved by a policy (the pyramid moves its own group's units, `exploration_pyramid`, never a DP
     arm's: refused at load). An RL ticket has no mover at all (rl-v1 card 7: "`<ARM>RL` tickets have no mover:
-    template 0 only, no H-80 trail, no xl-v1")."""
+    template 0 only, no H-80 trail, no xl-v1"). A GEO ticket's is geo-v1's tighten-only template mover (geo-v1 section
+    1.5: "a new mover `geo-v1` ... which only ratchets"), never the H-80 trail."""
+    if arm.spec.geo_policy:
+        return GEO_MOVER
     if arm.spec.rl_policy:
         return None
     if arm.spec.deep_policy:
@@ -429,9 +452,9 @@ def assert_single_mover(arms: Sequence[Arm]) -> None:
     """G3, over a configuration: no DP arm pyramids (a second mover on its units) and none is an H-80 runner's ticket
     while it is DP (`stop_mover` gives one owner). Raises StopOwnerConflict."""
     for arm in arms:
-        if (arm.spec.deep_policy or arm.spec.rl_policy) and arm.adds > 0:
-            raise StopOwnerConflict(f"{arm.arm_id}: a deep_policy or rl_policy arm with pyramid adds has two "
-                                    "stop-movers")
+        if arm.spec.policy_row and arm.adds > 0:
+            raise StopOwnerConflict(f"{arm.arm_id}: a deep_policy, rl_policy or geo_policy arm with pyramid adds has "
+                                    "two stop-movers")
 
 
 def claim_stop(owners: MutableMapping[int, str], ticket: int, mover: str) -> bool:

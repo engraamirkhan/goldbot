@@ -356,3 +356,39 @@ def test_the_job_is_switched_off_by_its_setting(tmp_path):
         update={"twin_report": s.research.twin_report.model_copy(update={"enabled": False})})})
     ctx = type("Ctx", (), {"settings": off, "state_dir": tmp_path, "accounts": []})()
     assert jobs.twin_report(ctx, NOW) == {"skipped": "research.twin_report.enabled is false"}
+
+
+# ---------------------------------------------------------------- replay-only controls (lane 1, 2026-12-11 amendment)
+def _replay_control(arm_id: str = "S0") -> Arm:
+    return Arm(id=arm_id, rule="random_bracket", timeframe="5m", role="control", control_mode="replay_only",
+               params={"stop_usd": 3.0, "target_r": 1.0, "hold_bars": 12})
+
+
+def test_a_replay_only_control_flags_control_replay_and_the_label_delta_decides_not_the_fills(db):
+    """prereg-amendment-2026-12-11-vantage-replay-controls.md quant conditions 2/4: the decisive delta is arm r2 label
+    vs control r2 label; the fill-based delta is reported alongside and never changes the decisive figures."""
+    obs = _obs(0.3, 0.0)
+    plain = T.run(db, members={"vantage": {"S1A": None}}, arms={"S1A": _retired()}, named={},
+                  catalogue={"S1A": "S0"}, accounts={"vantage": {"vantage-demo"}}, day=DAY, now=NOW,
+                  obs={"vantage": obs})[0]
+    assert not plain.control_replay and "control=replay" not in " ".join(plain.flags)
+    filled = obs.copy()
+    arm_rows = (filled["arm_id"] == "S1A").to_numpy()
+    filled.loc[arm_rows, "taken"] = True
+    filled.loc[arm_rows, "label_fill_r"] = filled.loc[arm_rows, "label_sim_r"] - 0.5      # fills 0.5 R under labels
+    [row] = T.run(db, members={"vantage": {"S1A": None}}, arms={"S1A": _retired(), "S0": _replay_control()},
+                  named={}, catalogue={"S1A": "S0"}, accounts={"vantage": {"vantage-demo"}}, day=DAY, now=NOW,
+                  obs={"vantage": filled})
+    assert row.control_replay and any(f.startswith("control=replay") for f in row.flags)
+    assert (row.excess_r, row.ci_lo, row.ci_hi) == (plain.excess_r, plain.ci_lo, plain.ci_hi)    # labels decide
+    assert row.n_fill == row.n_matched and row.excess_r is not None and row.fill_excess_r is not None
+    assert row.fill_excess_r == pytest.approx(row.excess_r - 0.5, abs=1e-3)                    # reported only
+
+
+def test_control_rows_are_keyed_by_account_and_an_event_on_two_brokers_counts_once(db):
+    """Quant condition 5: the row names the accounts its control rows came from; one event (arm, decision, side)
+    recorded under two brokers' accounts counts once."""
+    obs = _obs().assign(broker="icm")
+    twin = obs[obs["arm_id"] == "S0"].assign(account_id="vantage-demo", broker="vantage")
+    [row] = _report(db, {"icm": pd.concat([obs, twin], ignore_index=True)})
+    assert row.n_control == 160 and row.control_accounts == ["icm-probe", "vantage-demo"]

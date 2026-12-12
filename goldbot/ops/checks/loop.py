@@ -19,13 +19,21 @@ depends on is stale or failing, so a silent loop is an alert, not a discovery.
                whose last run returned but reports a failure inside its result: a non-empty top-level `error` /
                `errors`, or a `brokers.<broker>.error` (diagnostics 2026-12-02: self_retrain with one broker's read
                failed, and a setup `{"error": ...}`, were recorded ok)
-
 State that cannot be read is "can't check": a WARN that reaches the owner (NOTIFY_ON_WARN), never a pass. A writer
 not in use yet (no aux.db, a job that never ran) is not judged. Reads only: files and aux.db read-only; no order path.
 
-The health alert path carries the Check; the daily `loop_check` scheduler job (`run_loop_check`) also opens or comments
-on the GitHub issue labelled `ci-loop` through the daily review's issue path (once a day, text scrubbed of logins and
-hosts; without a token or on a failed post the text goes to state/aux/daily_review/outbox/).
+The learning-job output contract (goldbot/ops/learning_contract.py, plan 2026-12-11) is its own health check,
+`learning_jobs` (LEARNING_NAME): "a result that publishes 0 / writes 0 rows / changes 0 weights, or has any
+not_started, is WARN; 3 consecutive WARNs or an empty result is FAIL; a job still scheduled after its spec is closed is
+FAIL". Its reason names the job, what was zero and since when (brain 2026-12-10: rl_update published 0 with
+not_started, and self_retrain served 0 models for weeks, all recorded ok). It is apart from feedback_loop because
+health alerts only on a change of status: inside feedback_loop a standing learning_jobs FAIL (self_retrain until G3,
+2027-01-15) hid any later weights, parity, registry or proposals FAIL for weeks (SRE review 2026-12-11 HIGH 1).
+
+The health alert path carries both Checks; the daily `loop_check` scheduler job (`run_loop_check`) also opens or
+comments on the GitHub issue labelled `ci-loop` when either is not ok, through the daily review's issue path (once a
+day, text scrubbed of logins and hosts; without a token or on a failed post the text goes to
+state/aux/daily_review/outbox/).
 """
 from __future__ import annotations
 
@@ -47,6 +55,7 @@ if TYPE_CHECKING:
     from goldbot.ops.health import HealthContext
 
 NAME = "feedback_loop"
+LEARNING_NAME = "learning_jobs"
 ISSUE_LABEL = "ci-loop"
 WEIGHTS_STALE_H = 36.0          # weekday hours: one missed nightly learner run plus a working day's slack
 REVIEW_GRACE_H = 12.0           # the daily_review job's max_late_hours: after it the slot is skipped, not late
@@ -336,6 +345,27 @@ def _errored(jobs: dict[str, Any]) -> LoopItem:
     return LoopItem(writer="jobs", verdict="ok", reason="no job's last run errored")
 
 
+def learning_jobs_check(state_dir: Path) -> Check:
+    """The learning-job output contract over the scheduler's status (module docstring). No scheduler status on this
+    host: nothing to judge (feedback_loop reports a scheduler that never started); unreadable: can't check (WARN)."""
+    from goldbot.ops.learning_contract import review
+    try:
+        doc = _scheduler_doc(state_dir)
+    except (ValueError, OSError) as exc:
+        return Check(name=LEARNING_NAME, status="warn",
+                     reason=f"can't check: scheduler status unreadable ({type(exc).__name__})")
+    if doc is None:
+        return Check(name=LEARNING_NAME, status="ok", reason="no scheduler status on this host: no learning job to judge")
+    found = review(doc.get("jobs") or {})
+    fails = [_clean(f.reason, 300) for f in found if f.status == "fail"]
+    warns = [_clean(f.reason, 300) for f in found if f.status == "warn"]
+    if fails or warns:
+        return Check(name=LEARNING_NAME, status="fail" if fails else "warn",
+                     reason="produced nothing: " + "; ".join(fails + warns))
+    oks = "; ".join(_clean(f.reason, 300) for f in found)
+    return Check(name=LEARNING_NAME, status="ok", reason=oks or "no learning job has a run under the contract yet")
+
+
 def loop_items(state_dir: Path, now: pd.Timestamp, settings: Settings | None) -> list[LoopItem]:
     """Every writer's verdict, in a fixed order."""
     out = [_weights(state_dir, now), _parity(state_dir, now)]
@@ -373,10 +403,17 @@ def check_feedback_loop(ctx: HealthContext) -> Check:
     return summarise(loop_items(ctx.state_dir, ctx.now, ctx.settings))
 
 
+@register_check("global", block=BLOCK_TAIL, pos=183)
+def check_learning_jobs(ctx: HealthContext) -> Check:
+    """Plan 2026-12-11: every learning job judged by what it produced (module docstring, learning_contract.py); its
+    own check so a standing FAIL never masks a later feedback_loop FAIL."""
+    return learning_jobs_check(ctx.state_dir)
+
+
 # --------------------------------------------------------------------------------------------- the daily job
 def issue_body(check: Check, now: pd.Timestamp) -> str:
     from goldbot.research.daily_review import scrub
-    lines = [f"Feedback-loop health check `{NAME}` is **{check.status.upper()}** at {now:%Y-%m-%d %H:%M} UTC.", ""]
+    lines = [f"Health check `{check.name}` is **{check.status.upper()}** at {now:%Y-%m-%d %H:%M} UTC.", ""]
     lines += [f"- {_clean(part, 600)}" for part in check.reason.split("; ")]
     lines += ["", "Detection: goldbot/ops/checks/loop.py; recovery steps: docs/RUNBOOK.md \"Feedback loop\"."]
     return scrub("\n".join(lines))
@@ -384,14 +421,19 @@ def issue_body(check: Check, now: pd.Timestamp) -> str:
 
 def run_loop_check(state_dir: Path, now: pd.Timestamp, settings: Settings | None,
                    sink: IssueSink | None) -> dict[str, Any]:
-    """The daily `loop_check` job: run the check and, when it is not ok, open or comment on the `ci-loop` issue once a
-    day (daily_review._post: the posted marker, the outbox without a token or on a failed post). Never raises for a
-    failing loop: the result carries it, and health alerts on the check itself."""
+    """The daily `loop_check` job: run feedback_loop and learning_jobs and, when either is not ok, open or comment on
+    the `ci-loop` issue once a day (daily_review._post: the posted marker, the outbox without a token or on a failed
+    post). `status` is the worse of the two. Never raises for a failing loop: the result carries it, and health
+    alerts on the checks themselves."""
     from goldbot.ops.report_days import report_day
     from goldbot.research.daily_review import _post
-    check = summarise(loop_items(state_dir, now, settings))
-    out: dict[str, Any] = {"status": check.status, "reason": _clean(check.reason, 600)}
-    if check.status != "ok":
-        out["posted"] = _post(state_dir, report_day(now), ISSUE_LABEL, issue_body(check, now), sink,
-                              title=f"Feedback loop {check.status}: {_clean(check.reason, 80)}", label=ISSUE_LABEL)
+    checks = [summarise(loop_items(state_dir, now, settings)), learning_jobs_check(state_dir)]
+    bad = sorted((c for c in checks if c.status != "ok"), key=lambda c: c.status != "fail")
+    worst: Status = bad[0].status if bad else "ok"
+    out: dict[str, Any] = {"status": worst,
+                           "reason": _clean("; ".join(f"{c.name}: {c.reason}" for c in bad or checks), 600)}
+    if bad:
+        head = "Feedback loop" if bad[0].name == NAME else "Learning jobs"
+        out["posted"] = _post(state_dir, report_day(now), ISSUE_LABEL, "\n\n".join(issue_body(c, now) for c in bad),
+                              sink, title=f"{head} {worst}: {_clean(bad[0].reason, 80)}", label=ISSUE_LABEL)
     return out

@@ -246,9 +246,10 @@ scheduler:
   sr_v4_cost_inputs: { kind: daily, at: "21:05", weekdays: [0, 1, 2, 3, 6], max_late_hours: 0.9 }   # sr-v4 Phase B (goldbot/ops/sr_v4_cost_inputs.py): next session day's sr_v4_live_slip rows + DTB3, written in the hour before the 17:00 New York roll (winter 21:00-22:00 UTC; outside it the slot skips); Sun-Thu; health cost_feed_stale
   sr_v4_cost_inputs_summer: { kind: daily, at: "20:05", weekdays: [0, 1, 2, 3, 6], max_late_hours: 0.9 }   # ... the same job in the US-summer hour (20:00-21:00 UTC); one of the two slots skips every day
   sr_v4_harm:       { kind: daily,   at: "00:20", max_late_hours: 20 }   # prereg sr-v4 rev 9 (9) (goldbot/research/sr_v4_harm.py): H-v0 harm watch of (icm-probe, RBR15) after the 23:10 r2 labelling; one step per candidate, M >= 25 -> sr_v4_gate_suspended (never a demotion); trailing 20-day rate > 22/day -> harm_watch_out_of_envelope + health sr_v4_harm WARN
-  rl_shadow:        { kind: daily,   at: "21:05", max_late_hours: 20 }   # rl-v1 daily chain step 1 (research/rl_update.shadow_step): one row per (event, variant), the serving variant's included; marks the cutoff for rl_targets
-  rl_targets:       { kind: daily,   at: "21:10", max_late_hours: 20 }   # rl-v1 daily chain step 2 (goldbot/ops/rl_targets.py): replay targets (rl_reward.score_replay) of days settled by the 21:00 UTC cutoff, only after rl_shadow's mark and from each variant's activation; the only goldbot importer of rl_reward (pinned)
-  rl_update:        { kind: daily,   at: "21:15", max_late_hours: 20 }   # rl-v1 H-112 (goldbot/research/rl_update.py): daily on the replay targets resolved by 21:00 UTC: shadow decisions, one posterior per (demo probe_only account, variant) in aux.db rl_posteriors, pre-serve check (take share > 0.30 keeps the parent); publishes nothing while dp-v1 v0 is not served
+  geo_label:        { kind: daily,   at: "23:35", max_late_hours: 8 }   # geo-v1 card section 10 (goldbot/ops/geo_jobs.py): every r2-labelled demo candidate's G0..G7 template labels (aux 58), then the kill rule (geo_suspended) and the served model's auto-revert; after the 23:10 nightly_costs labeller and feature snapshot
+  geo_finetune:     { kind: daily,   at: "23:50", max_late_hours: 8 }   # geo-v1 card section 10: nightly fine-tune of the served model (<= 50 trees, >= 30 new rows per family) on the admissible demo frame + the booked history rows 1:1; nothing runs before K is booked with spec_sha and loop_sha
+  geo_refit:        { kind: weekly,  at: "15:30", weekday: 6, max_late_hours: 6 }   # geo-v1 card section 10: Sunday full refit, only once the history read passed (read ledger PASS row + evaluator continue); after self_retrain's 15:00 slot
+  # rl_shadow, rl_targets, rl_update: no slot since 2026-12-11 (rl-v1 closed by dependency 2026-12-05, docs/research/prereg-2026-11-30-rl-v1.md; goldbot/ops/learning_contract.py fails health if one is scheduled again)
   cost_refresh_check: { kind: daily, at: "00:05", weekdays: [1, 2, 3, 4, 5], max_late_hours: 0.75 }   # ADR 0084 point 6 (goldbot/ops/cost_refresh.py): cost_of_record.refresh_due over the trailing 10 session days vs the v3 table in force, and v1's broker x session cells vs what a screen charges for them (ArmCosts.charged_round_trip_usd, trusted overshoot); cells under 30 fills / 5 days are thin, never due; after each weekday nightly_costs, read-only, result in the job record only (health costs:refresh_due, WARN-only); never caught up into the 01:00 discovery window
 
 agents:
@@ -355,7 +356,10 @@ research:
                                      #   pot that names its £. Rollback: equal
     meta_labeller: false             # H-62 Sunday retrain: retired 2026-11-13 (0 model rows, no candidate trainable)
     feature_snapshots: true          # default-feature vector of every gold candidate, point in time, from stored bars
-    snapshot_max_decisions: 600      #   decision bars a night (newest first; the backlog fills over later nights)
+    snapshot_max_decisions: 2400     #   decision bars a night: the TF_QUOTAS floors, then any timeframe's backlog
+                                     #   newest first (coverage lane 2026-12-11: 600 scaled the 1m/5m/15m quotas below
+                                     #   their ~150-180 bars a day, so 2,700 candidates waited). The 25-min deadline
+                                     #   still bounds the night (0.46 s a bar: about 18 min at 2,400). Rollback: 600
   self_retrain:                      # weekly per-arm meta-label filter (owner 2026-11-24; research/self_retrain.py,
                                      #   docs/research/prereg-2026-11-24-self-retrain.md): replay labels of every
                                      #   candidate (taken or not) + point-in-time snapshots, purged walk-forward, gate vs

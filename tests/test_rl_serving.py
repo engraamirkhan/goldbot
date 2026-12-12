@@ -601,13 +601,9 @@ def test_rl_targets_runs_in_the_daily_chain_and_settles_only_to_the_cutoff(tmp_p
     """Slice B risks 1-2, quant HIGH 3 / M5: rl_shadow 21:05 -> rl_targets 21:10 -> rl_update 21:15; the target job
     passes the last 21:00 UTC cutoff as `now` (no day the cutoff had not settled gets a target) and the variant's
     activation as `decided_from`; only eligible accounts' brokers, every activated variant."""
-    from goldbot.config import load_settings
     from goldbot.ops import rl_targets
     from goldbot.research import rl_reward
     from goldbot.research import rl_update as U
-    sch = load_settings().scheduler
-    times = [pd.Timedelta(x.at + ":00") for x in (sch.rl_shadow, sch.rl_targets, sch.rl_update)]
-    assert times == sorted(times) and len(set(times)) == 3
     calls: list[tuple[str, str, pd.Timestamp, pd.Timestamp]] = []
 
     def score(db: Any, *, broker: str, variant_id: str, now: pd.Timestamp, arms: Any, decided_from: Any) -> int:

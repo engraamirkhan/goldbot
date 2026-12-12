@@ -52,6 +52,7 @@ ARM_SPEC_IDS |= {"GD1D", "GD1P", "GD1CD", "GD1CP"}
 # the red-box rule recorded replay-only (prereg-amendment-2026-11-24-replay-only-retired-arms.md)
 ARM_SPEC_IDS |= {"RBR15", "RBR1H", "RBR4H", "RBRC15", "RBRC1H", "RBRC4H"}
 ARM_SPEC_IDS |= {"RBR15RL"}            # rl-v1 R201 slice A: the RL row of RBR15 (prereg-2026-11-30-rl-v1.md section 7)
+ARM_SPEC_IDS |= {"Z9DGEO", "Z10DGEO", "Z5PGEO", "Z3DGEO", "RBR15GEO"}   # geo-v1 S4: the GEO rows (prereg-2026-12-11-geo-v1.md section 7)
 
 
 def test_time_structure_arms_are_forward_only_and_never_run_on_history() -> None:

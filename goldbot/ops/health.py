@@ -191,7 +191,7 @@ from goldbot.ops.checks.findings import check_findings  # owner 2026-11-20 findi
 from goldbot.ops.checks.host import PROC_STAT, StealSampler, check_cpu_steal, check_needrestart
 from goldbot.ops.checks.learning import check_learning_liveness, check_model_influence  # S5 (registers them)
 from goldbot.ops.checks.long_history import check_long_history  # BACKLOG 251 (registers it)
-from goldbot.ops.checks.loop import check_feedback_loop
+from goldbot.ops.checks.loop import check_feedback_loop, check_learning_jobs
 from goldbot.ops.checks.mt5_terminal import check_mt5_terminal  # incident 2026-12-06 (registers it)
 from goldbot.ops.checks.operations import (
     check_accounts,
@@ -387,6 +387,7 @@ __all__ = [
     "check_deadman",
     "check_cpu_steal",
     "check_feedback_loop",
+    "check_learning_jobs",
     "check_findings",
     "check_discovery_last_run",
     "check_deploy_approval",
@@ -762,6 +763,7 @@ NOTIFY_ON_WARN = ("daily_cap:", "weekly_cap:", "order_failed:", "backup_age", "b
                   "throttle:", "entry_windows:", "open_risk:", "schema_skew:", "kill_switch:",
                   "history_gap:", "long_history:", "entry_silence:", "deploy_read", "news_blackout_cap",
                   "feedback_loop",   # R140: a loop writer whose state cannot be read ("can't check") is told, not passed
+                  "learning_jobs",   # plan 2026-12-11: a learning job that produced nothing (its own check, SRE HIGH 1)
                   "cpu_steal", "needrestart",   # outage 2026-11-12..14: a CPU-starved host, a missing needrestart rule
                   "swap_reconcile",  # BACKLOG 175: a weekend crypto hold's broker swap off the seven-night projection
                   "discovered_arm_reads",   # F7 (reviews of 611d5adb): a discovered arm unverified 2 nights running

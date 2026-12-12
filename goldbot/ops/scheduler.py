@@ -15,6 +15,9 @@ Rules that make it safe to restart at any time:
   supervisor does not read any of it;
 * a job the code no longer registers loses its state row at start (`prune`), so health does not list a retired job
   (ADR 0066: agents_daily, tv_reconcile) forever;
+* a learning job's result carries its output-contract mark (goldbot/ops/learning_contract.py, plan 2026-12-11): a
+  run that produced nothing is recorded ok (it did not error) and its mark says WARN, or FAIL on the third in a row.
+  The mark is bookkeeping: an error while judging keeps the plain result and the run ok (trading-safety review LOW 3);
 * `run-job` (CTO red-team 2026-11-30 item 2, goldbot/ops/run_job.py) runs one job by name for one slot from another
   process, through the same run record (`_execute`): "a failed retrain is recovered the same day", not 7 days later.
   The two never run one job at once: each run takes the job's flock (state/.job-<lock>.lock; jobs sharing one
@@ -59,6 +62,7 @@ from goldbot.db.bookkeeping import (
     table_empty,
 )
 from goldbot.db.import_state import ImportSpec
+from goldbot.ops import learning_contract
 
 log = logging.getLogger("goldbot.scheduler")
 
@@ -365,6 +369,7 @@ class Scheduler:
 
     def _execute(self, job: Job, slot: pd.Timestamp, st: JobState) -> None:
         """One run of `job` for `slot` and its record: the service's and run-job's one path."""
+        previous = st.last_result
         st.last_slot, st.last_started = slot, self.clock()
         self._save([job.name])
         log.info("running %s for slot %s", job.name, slot)
@@ -375,6 +380,14 @@ class Scheduler:
             st.last_ok, st.failures = False, st.failures + 1
             st.last_error = f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=5)}"[-4000:]
             log.exception("job %s failed", job.name)
+        else:
+            # a learning job's result carries its output-contract mark (goldbot/ops/learning_contract.py): "a result
+            # that publishes 0 / writes 0 rows / changes 0 weights, or has any not_started, is WARN"; judged apart
+            # from the run, so a mark that cannot be made never records a successful run as failed
+            try:
+                st.last_result = learning_contract.annotate(job.name, result, previous, self.clock(), slot)
+            except Exception:   # noqa: BLE001 - the plain result stands; health reads the job without a mark
+                log.exception("job %s: output-contract mark not recorded", job.name)
         st.runs += 1
         st.last_finished = self.clock()
         self._save([job.name])

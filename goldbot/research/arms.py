@@ -7,6 +7,7 @@ The hard holdout (nothing after 2025-09-30 is read) is independent of `research.
 cuts the bars, and the guard asserts nothing at or after it survived, so a loosened setting cannot widen this run."""
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -556,6 +557,7 @@ MIN_COST_CELL_FILLS = 30
 # Unqualified demo evidence: never a qualification, never in a family ranking
 LEARNING_RULE = "learning class (owner 2026-11-02, ADR 0061 amendment)"
 LEARNING_FAMILY = "learning_class"          # the registry family of a learning arm's K row
+GEO_SPEC = "geo-v1"                         # config.spec of the geo-v1 K row (`geo_v1.SPEC_VERSION`)
 LEARNING_MAX_DAYS = 45
 LEARNING_READ_FILLS = 300
 # a control row dedicated to learning arms names them: params.control "learning:<id>,<id>" (`dedicated_control_of`)
@@ -711,7 +713,8 @@ def learning_refusal(arm: Arm, root: Path | None = None, registry: Path | None =
     """Why a `role: learning` row may not enter, from the row alone (its control is judged against the control's row
     by `load_arms` and by the engine): a valid `learning` block and no qualification block; the prereg doc exists in
     the repo; the k_id is this arm's own K row (`learning_k_id`) and resolves in the registry (fail closed when the
-    registry cannot be read); `until` not past and at most LEARNING_MAX_DAYS away. Never raises."""
+    registry cannot be read); a `geo_policy` row also needs the card's geo-v1 K row in the registry (`_geo_unbooked`);
+    `until` not past and at most LEARNING_MAX_DAYS away. Never raises."""
     root = REPO_ROOT if root is None else root
     registry = REGISTRY_PATH if registry is None else registry
     if arm.qualification is not None:
@@ -727,6 +730,10 @@ def learning_refusal(arm: Arm, root: Path | None = None, registry: Path | None =
     hashes = _registry_hashes(registry)
     if hashes is None or block.k_id not in hashes:
         return f"{LEARNING_RULE}: k_id {block.k_id} does not resolve in the registry"
+    if arm.geo_policy and _geo_unbooked(registry):
+        # a GEO row's k_id names its 0-K NOT_TRIAL serving row (scripts/research/record_geo_rows.py); K is the card's
+        # single geo-v1 trial row, so a serving row written before K is booked resolves nothing (RD review 2026-12-11)
+        return f"{LEARNING_RULE}: no geo-v1 K row (a numbered trial with the card's spec_sha) in the registry"
     try:
         last, first = pd.Timestamp(block.until, tz="UTC"), pd.Timestamp(block.since, tz="UTC")
     except ValueError:
@@ -813,13 +820,14 @@ def _window(text: str) -> tuple[pd.Timestamp, pd.Timestamp] | None:
     return (start, end) if start <= end else None
 
 
+_Parsed = tuple[frozenset[str], frozenset[str], frozenset[str]]
 # (resolved path) -> ((st_ino, st_mtime_ns, st_size), parsed rows): one parse per file version
-_REGISTRY_CACHE: dict[str, tuple[tuple[int, int, int], tuple[frozenset[str], frozenset[str]]]] = {}
+_REGISTRY_CACHE: dict[str, tuple[tuple[int, int, int], _Parsed]] = {}
 
 
-def _registry_rows(path: Path) -> tuple[frozenset[str], frozenset[str]] | None:
-    """(the config hashes of the registry's rows, those of its learning K rows), None when the file is not there or
-    cannot be read (a bad line is skipped: one row never hides the others).
+def _registry_rows(path: Path) -> _Parsed | None:
+    """(the config hashes of the registry's rows, those of its learning K rows, the spec_shas of its geo-v1 K rows),
+    None when the file is not there or cannot be read (a bad line is skipped: one row never hides the others).
 
     Parsed once per file version, keyed by (inode, mtime_ns, size): the health pass stamps ~1,100 arms and each read
     re-parsed the whole JSONL (~45 s of one core per pass, telegram CPU attribution 2026-11-10). An append, rewrite
@@ -841,10 +849,12 @@ def _registry_rows(path: Path) -> tuple[frozenset[str], frozenset[str]] | None:
     return got
 
 
-def _parse_registry_lines(lines: list[str]) -> tuple[frozenset[str], frozenset[str]]:
+def _parse_registry_lines(lines: list[str]) -> _Parsed:
     """`_registry_rows` of the file's lines."""
+    from goldbot.research.registry import is_trial
     out: set[str] = set()
     learning: set[str] = set()
+    geo: set[str] = set()
     for line in lines:
         try:
             row = json.loads(line)
@@ -854,7 +864,11 @@ def _parse_registry_lines(lines: list[str]) -> tuple[frozenset[str], frozenset[s
             out.add(row["config_hash"])
             if row.get("family") == LEARNING_FAMILY:
                 learning.add(row["config_hash"])
-    return frozenset(out), frozenset(learning)
+            cfg = row.get("config")
+            if (isinstance(cfg, dict) and cfg.get("spec") == GEO_SPEC and isinstance(cfg.get("spec_sha"), str)
+                    and is_trial(row) and isinstance(row.get("trial"), int) and not isinstance(row["trial"], bool)):
+                geo.add(cfg["spec_sha"])
+    return frozenset(out), frozenset(learning), frozenset(geo)
 
 
 def _registry_hashes(path: Path) -> frozenset[str] | None:
@@ -867,6 +881,28 @@ def _learning_hashes(path: Path) -> frozenset[str]:
     """The config hashes of the registry's learning K rows (family LEARNING_FAMILY); empty when unreadable."""
     got = _registry_rows(path)
     return frozenset() if got is None else got[1]
+
+
+def _geo_k_shas(path: Path) -> frozenset[str]:
+    """The spec_shas of the registry's geo-v1 K rows (numbered trials, config spec GEO_SPEC); empty when unreadable."""
+    got = _registry_rows(path)
+    return frozenset() if got is None else got[2]
+
+
+def _geo_unbooked(registry: Path) -> bool:
+    """No geo-v1 K row of the card's spec_sha in `registry` (fail closed: unreadable registry or code counts as none)."""
+    try:
+        return _geo_spec_sha() not in _geo_k_shas(registry)
+    except Exception:  # noqa: BLE001 - never raise into learning_refusal: an import or read failure refuses GEO rows only
+        return True
+
+
+@functools.cache
+def _geo_spec_sha() -> str:
+    """The card's spec_sha (`geo_v1.spec_sha(geo_v1.SPEC)`: the spec and the bytes of geo_v1.py and geo_labels.py),
+    once per process: the code it hashes does not change under a running process."""
+    from goldbot.research import geo_v1
+    return geo_v1.spec_sha(geo_v1.SPEC)
 
 
 def _ref_exists(ref: str, root: Path, registry: frozenset[str] | None) -> bool:
@@ -1087,12 +1123,22 @@ class Arm(FrozenRecord):
     # growth sizing are the account's (engine/exploration.py `config_for`, `Arm`, `ExplorationConfig`). Run policy,
     # like deep_policy: not in the hash
     rl_policy: bool = False
+    # geo-v1 (architecture 2026-12-11 section 1, slice S3): an `<ARM>GEO` row, the base arm's frozen rule body whose
+    # exit template, skip and size-down geo-v1 decides (goldbot/engine/geo_serve.py), the fourth sender of its family
+    # after base, DP and RL. role: learning (the loss cap counts every fill), `base_arm` named, no runner trail (one
+    # stop-mover per ticket: `geo-v1`), adds 0 (the engine's Arm). Run policy, like deep_policy: not in the hash
+    geo_policy: bool = False
     entry_refused: str = ""
     config_hash: str | None = None
 
     @property
     def retired(self) -> bool:
         return self.retired_day is not None
+
+    @property
+    def policy_row(self) -> bool:
+        """A DP, RL or GEO row: a lower sender deciding on its base arm's candidates, never model-gated by sr-v2."""
+        return self.deep_policy or self.rl_policy or self.geo_policy
 
     @property
     def family(self) -> str:
@@ -1116,9 +1162,9 @@ class Arm(FrozenRecord):
             raise ValueError(f"{self.id}: control_mode replay_only is for gold controls only (the r2 replay is gold's)")
         if self.status == "blocked" and not self.note:
             raise ValueError(f"{self.id}: a blocked arm needs a note saying what unblocks it")
-        if self.deep_policy and self.rl_policy:
-            raise ValueError(f"{self.id}: one row is a DP row or an RL row, never both (rl-v1 card 7: one sender per "
-                             "rank)")
+        if self.deep_policy + self.rl_policy + self.geo_policy > 1:
+            raise ValueError(f"{self.id}: one row is a DP, an RL or a GEO row, never both (rl-v1 card 7: one sender "
+                             "per rank)")
         if self.deep_policy and self.role != "learning":
             raise ValueError(f"{self.id}: a deep_policy arm is role: learning (dp-v1 G7), never {self.role}")
         if self.deep_policy and not self.id.endswith("DP"):
@@ -1128,8 +1174,10 @@ class Arm(FrozenRecord):
                              "after; rl-v1 card 7: never parsed from the id)")
         if self.rl_policy:
             self._rl_row()
-        if self.base_arm is not None and (self.base_arm == self.id or not (self.deep_policy or self.rl_policy)):
-            raise ValueError(f"{self.id}: base_arm {self.base_arm!r} is a DP or RL row's base, another arm's id")
+        if self.geo_policy:
+            self._geo_row()
+        if self.base_arm is not None and (self.base_arm == self.id or not self.policy_row):
+            raise ValueError(f"{self.id}: base_arm {self.base_arm!r} is a DP, RL or GEO row's base, another arm's id")
         if "window_utc" in self.params and "window_local" in self.params:
             raise ValueError(f"{self.id}: an arm has one decision window, window_utc or window_local, not both")
         try:
@@ -1183,6 +1231,18 @@ class Arm(FrozenRecord):
         from goldbot.research.arm_rules_clock_box import is_runner
         if is_runner(self):
             raise ValueError(f"{self.id}: an rl_policy arm has no runner trail (rl-v1 card 7: template 0 only)")
+
+    def _geo_row(self) -> None:
+        """geo-v1 (`geo_policy` field comment): the row-level refusals of an `<ARM>GEO` row."""
+        if not self.id.endswith("GEO"):
+            raise ValueError(f"{self.id}: a geo_policy arm's id is <ARM>GEO (geo-v1 section 1)")
+        if self.role != "learning":
+            raise ValueError(f"{self.id}: a geo_policy arm is role: learning (geo-v1 section 1), never {self.role}")
+        if not self.base_arm:
+            raise ValueError(f"{self.id}: a geo_policy arm names its base_arm (rl-v1 card 7: never parsed from the id)")
+        from goldbot.research.arm_rules_clock_box import is_runner
+        if is_runner(self):
+            raise ValueError(f"{self.id}: a geo_policy arm has no runner trail (one stop-mover per ticket: geo-v1)")
 
 
 RL_LOSS_CAP_GBP = 130.0          # rl-v1 card section 11 RL_ROW: learning.loss_cap_gbp per (account, arm)
@@ -1363,7 +1423,7 @@ def _reject(rejected: dict[str, str], name: str, path: Path, why: object) -> Non
 def learning_cross_refusals(rows: list[Arm]) -> dict[str, str]:
     """The refusals that need more than one row (ADR 0061 amendment 2026-11-02), by arm id, for rows not refused yet:
     a learning arm whose `learning.control` names no matched control row (`control_match_refusal`, the control not
-    blocked, and not retired unless it is an RL row's replay_only control: it records, never sends); a strategy whose
+    blocked, and not retired unless it is an RL or GEO row's replay_only control: it records, never sends); a strategy whose
     qualification cites a learning arm's K row; and a dedicated control (`dedicated_control_of`) once every learning
     arm it serves is refused, retired or missing ("a control of a refused or killed learning arm is refused with it"; a
     shared pre-registered control keeps its own role)."""
@@ -1383,10 +1443,11 @@ def learning_cross_refusals(rows: list[Arm]) -> dict[str, str]:
         ctl = by_id.get(block.control)
         if ctl is None:
             out[a.id] = f"{LEARNING_RULE}: control {block.control!r} names no row of the spec"
-        elif (ctl.retired and not (a.rl_policy and ctl.role == "control" and ctl.control_mode == "replay_only")) \
-                or ctl.status != "run":
-            # an RL row's replay-only control is retired for sending only: it records every candidate, the matched
-            # null the row is read against (rl-v1 prereg amendment E4: RBRC15 "never reaches `_send`")
+        elif (ctl.retired and not ((a.rl_policy or a.geo_policy) and ctl.role == "control"
+                                   and ctl.control_mode == "replay_only")) or ctl.status != "run":
+            # an RL or GEO row's replay-only control is retired for sending only: it records every candidate, the
+            # matched null the row is read against (rl-v1 prereg amendment E4: RBRC15 "never reaches `_send`"; geo-v1
+            # card section 7: LCZ9D, LCZ10D, LCZ5P, LCZ3D and RBRC15, research-director review 2026-12-11 item 1)
             out[a.id] = f"{LEARNING_RULE}: control {ctl.id} does not run (retired or blocked)"
         elif (why := control_match_refusal(a, ctl)) is not None:
             out[a.id] = f"{LEARNING_RULE}: {why}"
