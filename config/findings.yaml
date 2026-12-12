@@ -225,6 +225,7 @@ findings:
     owner: sre
     severity: high
     due: 2026-12-13
+    # cycle 2026-12-12: P1 done - wine parts stored for all 3 boxes via scripts/mt5_box_backup_staged.sh (icm2 13:30, probe2 14:15, vantage 15:08 UTC; system parts 2026-12-11); P2 restore check pass (terminal64.exe in each dump: 1/1/2); P3 protection_check exit 0 (0 open positions). Left: no-new-entries cut-off only if the 12-14 11:30 UTC tier read shows no upgrade; P4 credential second copy (owner password manager, yes/no in ops notes)
     # cycle 2026-12-11 (cfo read, ~/tmp evidence): 0 of 4 done; P3 protection_check fixed (positions-only client, carrier 2026-12-11); remaining for sre: box backups after 21:00 UTC (scripts/mt5_box_backup.sh), restore check, P3 re-run exit 0, no-new-entries cut-off before the 12-14 reopen only if the tier read 12-14 11:30 UTC still shows no upgrade
     source: cfo 2026-12-07 hosting books s.7 (P9-PROMO-GRACE statement); exits stay automatic and are never gated; RiskGate and limits unchanged
     check: {fn: manual, params: {}}
