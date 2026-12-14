@@ -139,6 +139,11 @@ findings:
       cap's "3 consecutive weeks" kill rule can fire late. Passes when the week read and the open-risk sum iterate every
       arm named in the cohort, not only admitted members, with a test where a member turns replay_only mid-week and its
       earlier fills still count. Until then the week of 2026-12-07 is read by hand with those five arms' fills added back.
+      Fixed 2026-12-14 in carrier/cycle-1214b (exploration_cohort.named; the read, the pending charges, the
+      open-position trigger and the open-risk sums of send_refusal and rooms iterate every arm the cohort names, admitted
+      or not; tests test_a_member_turned_replay_only_mid_week_keeps_its_earlier_fills_in_the_week_read and
+      test_an_open_position_of_a_named_arm_no_longer_admitted_counts_in_the_cohort_open_risk in
+      tests/test_demo_learning_cohort.py); closes once deployed.
     check: {fn: manual, params: {}}
 
   - id: P6-EXIT-QUOTE
@@ -683,8 +688,9 @@ findings:
     source: owner 2026-11-22 (weekly loss mostly from live-order random controls; no arm beat its random twin); spec
       retires GS1, GS1C and the red-box arms, WKS0/WKI0 replay-only (tests/test_evidence_only_orders.py)
     # 2026-12-14 research-director ruling: Z5P and Z10D (icm-probe cohort, learning.until not binding, demo_unlimited)
-    # breached this rule; both replay_only on every account from that release. S1B and Z1P: EVIDENCE-ONLY-S1B-Z1P
-    check: {fn: arms_not_trading, params: {arms: [GS1, GS1C, RB15, RBC15, RB1H, RBC1H, RB4H, RBC4H, VEX15, VEX1H, IEX1H, WKS0, WKI0, S0, S0R, Z5P, Z10D], days: 2}}
+    # breached this rule; both replay_only on every account from that release. S1B and Z1P the same (ruling 2026-12-14,
+    # EVIDENCE-ONLY-S1B-Z1P): replay_only on every account from that release
+    check: {fn: arms_not_trading, params: {arms: [GS1, GS1C, RB15, RBC15, RB1H, RBC1H, RB4H, RBC4H, VEX15, VEX1H, IEX1H, WKS0, WKI0, S0, S0R, Z5P, Z10D, S1B, Z1P], days: 2}}
 
   - id: EVIDENCE-RB-HISTORY
     title: History replay of the red-box rule on 1h and 4h read against its random ladder before any return to demo
@@ -824,7 +830,12 @@ findings:
     owner: implementer
     severity: medium
     due: 2026-12-14
-    source: trading-safety ruling on FAMILY-ONE-ORDER 2026-12-07 - families are defined only by base_arm, so an unlinked twin would send on the same candidate with its own runaway room; none configured today; fix exit_policy.check_unlinked_twins called from check_families with a load-refusal test; must land before any *V4/*DP row or rl_policy is configured
+    source: trading-safety ruling on FAMILY-ONE-ORDER 2026-12-07 - families are defined only by base_arm, so an unlinked twin would send on the same candidate with its own runaway room; none configured today; fix exit_policy.check_unlinked_twins called from check_families with a load-refusal test; must land before any *V4/*DP row or rl_policy is configured.
+      Fixed 2026-12-14 in carrier/cycle-1214b (exit_policy.check_unlinked_twins from check_families; two
+      control_mode broker rows on one account with one rule body and different base_of are refused at load; replay_only
+      rows never count; tests test_two_sending_rows_with_one_rule_body_and_no_base_arm_link_are_refused_at_load and
+      test_no_configured_account_has_an_unlinked_twin in tests/test_candidate_claim.py; the real config has none, only
+      the linked RBR15/RBR15RL family shares a body); closes once deployed.
     check: {fn: manual, params: {}}
 
   # ---------------------------------------------------------------- cycle 2026-12-01 (autonomous)
@@ -1114,7 +1125,7 @@ findings:
     source: research-director ruling 2026-12-14 unasked gap 3; S1B -0.185 R n 39 and Z1P n 39 still send through the icm-probe cohort with twin CIs straddling 0, the position Z5P and Z10D were in when they went replay_only on 2026-12-14; demo_unlimited is on, so no cohort cap binds them, and learning.until does not bind a cohort member (the cohort runs to 2027-01-15)
     # Closed by a dated ruling per arm (replay_only, or keep with the evidence that meets EVIDENCE-ONLY-ORDERS) and, for
     # a replay_only ruling, the config change in the same PR
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-14, evidence: "research-director ruling 2026-12-14: S1B and Z1P replay_only on every account (config/exploration_arms.yaml, hash-neutral, 0 K, labels kept). Twin read (aux twin_report day 2026-12-13, icm, since 2026-11-24, r2 labels vs replay control): S1B excess +0.11 R, day CI -0.11..+0.34 (51 matched, 13 d); Z1P +0.16 R, CI -0.34..+0.53 (50 matched, 11 d, unmatched 22%), fill excess -0.06 R. Closed fills re-derived from the exploration ledger since 11-24: S1B icm-probe -0.244 R/fill net, n 52, GBP -47.06, day CI90 -0.44..-0.03 (wholly < 0), vantage-demo -0.218 R n 10; Z1P icm-probe +0.026 R/fill net, n 51, GBP +2.99, day CI90 -0.23..+0.30. Neither shows edge over random; S1B loses. The icm-probe cohort now has no sending member"}}
 
   - id: SRE-WEEKEND-BRIDGE-STALL
     title: A closed-market terminal stall (broker weekend maintenance) no longer fires the engine deadman as a FAIL

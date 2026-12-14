@@ -90,8 +90,9 @@ def test_the_cohort_arms_keep_their_retirement_and_send_through_the_broker_mode(
     rows = _spec_rows()
     # RBR15 is replay_only since the research-director ruling of 2026-12-07 (RBR15-WAIVER-HARM-WATCH: STOP); S1A, Z2P,
     # Z3D and F1A since the ruling of 2026-12-08 (PERF-BLEEDING-ARMS); Z9D since the ruling of 2026-12-11 (same finding);
-    # Z5P and Z10D since the ruling of 2026-12-14 (geo-v1 ABSTAIN, survival first ADR 0106)
-    stopped = {"RBR15", "S1A", "Z2P", "Z3D", "F1A", "Z9D", "Z5P", "Z10D"}
+    # Z5P and Z10D since the ruling of 2026-12-14 (geo-v1 ABSTAIN, survival first ADR 0106); S1B and Z1P since the
+    # ruling of 2026-12-14 (EVIDENCE-ONLY-S1B-Z1P): every cohort member is replay_only, none sends
+    stopped = {"RBR15", "S1A", "Z2P", "Z3D", "F1A", "Z9D", "Z5P", "Z10D", "S1B", "Z1P"}
     for arm_id in PRENAMED:
         mode = "replay_only" if arm_id in stopped else "broker"
         assert rows[arm_id].retired and rows[arm_id].control_mode == mode, arm_id
@@ -237,7 +238,9 @@ def _rules(monkeypatch: pytest.MonkeyPatch) -> None:
 def _arm(arm_id: str, *, retired: bool = True, role: str = "strategy", control_mode: str = "broker",
          control_share: float | None = None, max_open: int = 5) -> Arm:
     spec = SpecArm(id=arm_id, rule=LONG, timeframe="15m", max_open=max_open,
-                   params={"stop_usd": 5.0, "target_r": 2.0, "hold_bars": 4},
+                   # `fixture_id` (unread by the rule) keeps each arm's rule body its own: two broker rows with one
+                   # body and no base_arm link are refused at load (FAMILY-UNLINKED-TWIN, exit_policy)
+                   params={"stop_usd": 5.0, "target_r": 2.0, "hold_bars": 4, "fixture_id": arm_id},
                    qualification=QUALIFIED if role == "strategy" and not retired else None)
     upd: dict[str, Any] = {"role": role, "control_mode": control_mode}
     if retired:
@@ -460,18 +463,62 @@ def test_a_stop_the_riskgate_floors_wider_is_judged_again_against_the_cohort_cap
     assert exploration_cohort.rooms(ex, "Q", 0.5, {}) == {}
 
 
+def test_a_member_turned_replay_only_mid_week_keeps_its_earlier_fills_in_the_week_read(tmp_path) -> None:
+    """COHORT-WEEK-READ-RETIRED-MEMBERS (trading-safety 2026-12-08): "the week read and the open-risk sum iterate every
+    arm named in the cohort, not only admitted members". Z1P sent as a member on Monday, a deploy moved it to
+    replay_only on Tuesday (it no longer joins at the start); its Monday loss still counts toward this ISO week."""
+    _fill(tmp_path, "m", "Z1P", -25.0, pd.Timestamp("2025-03-03 10:00", tz="UTC"))   # Monday, sent as a member
+    _fill(tmp_path, "n", "Z2P", -24.0, pd.Timestamp("2025-03-03 11:00", tz="UTC"))
+    eng, pb = _engine(tmp_path, [_arm("Z1P", control_mode="replay_only"), _arm("Z2P")],
+                      _cohort_cfg(("Z1P", "Z2P"), arm_loss_cap_gbp=30.0))
+    ex = eng.exploration
+    assert ex is not None and ex.cohort == {"Z2P"}
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))                  # 25 + 24 + 0 open + 2 >= 50: held
+    assert ex.cohort_week_loss == pytest.approx(49.0)
+    assert _arms_sent(eng) == [] and _refusals(eng, "Z2P") == ["cohort_week_cap"]
+
+
+def test_an_open_position_of_a_named_arm_no_longer_admitted_counts_in_the_cohort_open_risk(tmp_path) -> None:
+    """COHORT-WEEK-READ-RETIRED-MEMBERS: the weekly cap's open-risk sum (`send_refusal`, `rooms`) covers every arm
+    named in the cohort, so a former member's position still open at its stop is not left out."""
+    eng, pb = _engine(tmp_path, [_arm("Z1P", control_mode="replay_only"), _arm("Z2P")],
+                      _cohort_cfg(("Z1P", "Z2P"), arm_loss_cap_gbp=30.0))
+    ex = eng.exploration
+    assert ex is not None and ex.cohort == {"Z2P"}
+    exploration_cohort.refresh(eng, ex, CLOSE)
+    ex.cohort_week_loss = 44.0
+    held = {"Z1P": 5.0, "Z2P": 0.0}                                  # 44 + 5 open + 2 >= 50
+    entries = {"cohort_day": 0, "cohort_hour": 0}
+    assert exploration_cohort.send_refusal(ex, "Z2P", 2.0, held, entries) == "cohort_week_cap"
+    assert exploration_cohort.rooms(ex, "Z2P", 0.5, held)["cohort_week_cap"] == pytest.approx(50.0 - 44.0 - 5.0 - 0.5)
+    assert exploration_cohort.send_refusal(ex, "Z2P", 2.0, {"Z1P": None, "Z2P": 0.0}, entries) == "open_risk_unknown"
+
+
 # ------------------------------------------------------------------------------------------------ health
-def test_entry_silence_counts_the_cohort_arms_as_supply_only_inside_since_until(tmp_path) -> None:
+def test_entry_silence_counts_the_cohort_arms_as_supply_only_inside_since_until(tmp_path, monkeypatch) -> None:
     """ADR 0095 as the engine starts it: a broker-mode member counts as supply though retired (in the spec and at its
     stop) while the cohort runs; a replay_only member never sends, so it stays retired; after `until` every member is
-    blocked "cohort ended" (SRE 2026-12-10). Fixed clocks from the cohort's own dates, never the wall clock."""
+    blocked "cohort ended" (SRE 2026-12-10). Fixed clocks from the cohort's own dates, never the wall clock.
+    Since the ruling of 2026-12-14 (EVIDENCE-ONLY-S1B-Z1P) no shipped member is broker-mode, so every one reads "spec
+    retired"; the broker-mode path is read on a copy of the spec with S1B in its pre-ruling broker mode (hash-neutral)."""
+    import functools
+
+    from goldbot.engine import exploration as exploration_mod
     from goldbot.engine.exploration import ledger_db
     from goldbot.ops import entry_silence as es
     from goldbot.ops.health import DEFAULT_SESSIONS
     probe = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)["icm-probe"]
+    shipped = es.supply_for(probe, ["1m", "5m", "15m", "30m", "1h", "4h"])
+    assert shipped is not None and shipped.cohort is not None
+    assert {a: shipped.arms[a].blocked for a in PRENAMED} == dict.fromkeys(PRENAMED, "spec retired")
+    text = (ROOT / "config" / "exploration_arms.yaml").read_text()
+    line = next(x for x in text.splitlines() if x.startswith("  - { id: S1B,"))
+    spec = tmp_path / "exploration_arms.yaml"
+    spec.write_text(text.replace(line, line.replace("control_mode: replay_only", "control_mode: broker")))
+    monkeypatch.setattr(exploration_mod, "config_for", functools.partial(exploration_mod.config_for, spec_path=spec))
     s = es.supply_for(probe, ["1m", "5m", "15m", "30m", "1h", "4h"])
     assert s is not None and s.cohort is not None
-    rows = _spec_rows()
+    rows = {a.id: a for a in arms_mod.load_arms(spec)}
     broker = {a for a in PRENAMED if rows[a].control_mode == "broker"}
     assert broker, "no broker-mode cohort member left to check"
     assert {a: s.arms[a].blocked for a in broker} == {a: None for a in broker}

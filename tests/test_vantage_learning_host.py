@@ -276,9 +276,9 @@ def test_the_shipped_vantage_cohort_is_evaluated_on_its_start_day_and_recorded_a
     seven = set(V_COHORT)
     # RBR15 is replay_only on every account since the research-director ruling of 2026-12-07
     # (RBR15-WAIVER-HARM-WATCH: STOP), S1A and Z3D since the ruling of 2026-12-08, Z9D since the ruling of
-    # 2026-12-11 (PERF-BLEEDING-ARMS) and Z5P and Z10D since the ruling of 2026-12-14 (geo-v1 ABSTAIN): they still
-    # record, taken 0, but are never sending cohort members.
-    stopped = {"RBR15", "S1A", "Z3D", "Z9D", "Z5P", "Z10D"}
+    # 2026-12-11 (PERF-BLEEDING-ARMS), Z5P and Z10D since the ruling of 2026-12-14 (geo-v1 ABSTAIN) and S1B since the
+    # ruling of 2026-12-14 (EVIDENCE-ONLY-S1B-Z1P): they still record, taken 0, but are never sending cohort members.
+    stopped = {"RBR15", "S1A", "Z3D", "Z9D", "Z5P", "Z10D", "S1B"}
     senders = seven - stopped
     recorded: dict[str, dict[str, tuple[int, str | None]]] = {}
     for account_id in ("icm-probe", "vantage-demo"):
@@ -303,7 +303,7 @@ def test_the_shipped_vantage_cohort_is_evaluated_on_its_start_day_and_recorded_a
     assert all(taken == 1 for a, (taken, _) in recorded["icm-probe"].items() if a not in stopped), recorded["icm-probe"]
     for a in stopped:
         recorded["vantage-demo"].pop(a)
-    assert recorded["vantage-demo"] == {"S1B": (1, None)}
+    assert recorded["vantage-demo"] == {}
     van = _shipped_engine(tmp_path / "again", "vantage-demo").exploration
     assert van is not None and "RBR15RL" in van.retired and "k_id" in van.unqualified["RBR15RL"]
 
@@ -316,7 +316,8 @@ def test_after_the_vantage_cohort_ends_its_members_send_nothing_there_but_keep_r
     sent. RBR15 is replay_only on every account since the 2026-12-07 ruling (RBR15-WAIVER-HARM-WATCH: STOP), so
     icm-probe records it taken 0 too. S1A and Z3D are replay_only on every account since the 2026-12-08 ruling
     (PERF-BLEEDING-ARMS), Z9D since the 2026-12-11 ruling (same finding) and Z5P and Z10D since the 2026-12-14 ruling
-    (geo-v1 ABSTAIN), so icm-probe records them taken 0 as well, while S1B there still sends."""
+    (geo-v1 ABSTAIN) and S1B since the 2026-12-14 ruling (EVIDENCE-ONLY-S1B-Z1P), so icm-probe records them taken 0
+    as well: no member sends."""
     from goldbot.engine import cost_probe, exploration_cohort
     from goldbot.research import arm_rules
     for rule in COHORT_RULES:
@@ -343,7 +344,7 @@ def test_after_the_vantage_cohort_ends_its_members_send_nothing_there_but_keep_r
     assert recorded["icm-probe"]["RBR15"] == 0
     assert recorded["icm-probe"]["S1A"] == 0 and recorded["icm-probe"]["Z3D"] == 0 and recorded["icm-probe"]["Z9D"] == 0
     assert recorded["icm-probe"]["Z5P"] == 0 and recorded["icm-probe"]["Z10D"] == 0      # ruling 2026-12-14
-    assert recorded["icm-probe"]["S1B"] == 1
+    assert recorded["icm-probe"]["S1B"] == 0      # ruling 2026-12-14 (EVIDENCE-ONLY-S1B-Z1P)
 
 
 def test_a_vantage_spread_profile_is_built_from_vantages_own_recorded_ticks_only(tmp_path):
