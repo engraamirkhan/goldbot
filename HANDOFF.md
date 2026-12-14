@@ -5,6 +5,20 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- geo-v1 is closed (2026-12-12; prereg-2026-12-11-geo-v1.md section 5 "Continue / stop": ABSTAIN -> no serving, the
+  spec closes with K booked). History read 8ef570a0ee5e (K row 3472): ABSTAIN, keep share 0.0; n 49,391, 792 days,
+  OOF 2014-17; G0 loses 0.341 R/event net (day-block 95 % about 0.32-0.36 R/event), the random template -0.379; leak
+  legs pass, the shuffle's Δ3 half vacuous at keep 0. `learning_contract.CLOSED_SPECS` records it; `geo_label`,
+  `geo_finetune` and `geo_refit` left `goldbot.ops.jobs.JOBS` and the scheduler settings (code, aux tables, labels and
+  the booked history rows stay for audit; they stay in `LEARNING_JOBS`, so scheduling one again fails the unit suite
+  and health). The five GEO rows (Z9DGEO Z10DGEO Z5PGEO Z3DGEO RBR15GEO) are retired (retired_day 2026-12-12) and off
+  icm-probe, whose `geo_policy` is false ("skip these arms" handed to the arm lifecycle). Research-director ruling
+  2026-12-14 (survival first, ADR 0106): Z5P and Z10D `control_mode: replay_only` on every account; hash-neutral
+  (`arm_hash` covers id, rule, timeframe, params, max_open only; pinned in tests/test_replay_only_retired_arms.py),
+  0 K, labels kept. Still sending in the cohort: S1B, Z1P and GD1P/GD1D under GD-1's own kill rule.
+  `scripts/research/geo_v1_train.py` now prints each bound's unit (lo95/ub95 are R/day, the deltas R/event) and
+  `shuffle_delta3_vacuous` on the leak legs; `goldbot/research/geo_v1.py` is unchanged (it is inside spec_sha).
+  Follow-ups: BACKLOG 304 (per-arm x year G0 split), 305 (the next outcome-retraining learner), 306 (registry display).
 - geo-v1 history rows builder `scripts/research/geo_history_rows.py` (card prereg-2026-12-11-geo-v1.md sections 1, 5).
   It builds the `--rows` parquet that `geo_v1_train.py` books, which was the first missing link of the retraining chain.
   - Candidates and features come from the pinned sr-v4 rows (`rows_native` f025cff1), read through the sr-v4 loader:

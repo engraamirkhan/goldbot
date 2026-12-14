@@ -30,19 +30,18 @@ def _ctx(tmp_path: Path, *, aux: bool = True) -> jobs.JobContext:
                            accounts=[], population=Population(tmp_path / "population.json"), clock=lambda: SLOT)
 
 
-def test_the_label_and_fine_tune_run_after_the_23_10_snapshot_and_the_refit_after_sundays_self_retrain() -> None:
+def test_no_geo_job_has_a_scheduler_slot_since_the_spec_closed() -> None:
+    """geo-v1 closed 2026-12-12 on its history read ABSTAIN (prereg section 5): the three jobs left the scheduler
+    settings and JOBS; their code, aux tables and labels stay for audit."""
     s = load_settings().scheduler
-    assert (s.geo_label.kind, s.geo_label.at) == ("daily", "23:35")
-    assert (s.geo_finetune.kind, s.geo_finetune.at) == ("daily", "23:50")
-    assert (s.geo_refit.kind, s.geo_refit.at, s.geo_refit.weekday) == ("weekly", "15:30", 6)
-    assert s.nightly_costs.at < s.geo_label.at < s.geo_finetune.at and s.self_retrain.at < s.geo_refit.at
+    assert not {"geo_label", "geo_finetune", "geo_refit"} & set(type(s).model_fields)
+    assert not {"geo_label", "geo_finetune", "geo_refit"} & set(jobs.JOBS)
 
 
 @pytest.mark.parametrize("name", ["geo_label", "geo_finetune", "geo_refit"])
-def test_each_geo_job_is_scheduled_and_judged_as_a_learning_job_of_geo_v1(name: str) -> None:
-    assert name in jobs.JOBS
+def test_each_geo_job_stays_judged_as_a_learning_job_of_geo_v1_so_a_reschedule_fails(name: str) -> None:
     job = learning_contract.LEARNING_JOBS[name]
-    assert job.spec == "geo-v1"
+    assert job.spec == "geo-v1" and learning_contract.closed_but_scheduled([name]) == [name]
     out = job.measure({"rows_in": 3, "weights_changed": 1, "published": 1, "not_started": ["x"]})
     assert out.rows == 3 and out.not_started == ("x",)
 

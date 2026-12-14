@@ -170,3 +170,21 @@ def test_the_booking_carries_the_entry_rule_tiers_sha_and_market_sha(tmp_path: P
     cfg = k.trial["config"]
     for f in ("rows_sha256", "entry_rule", "tiers_sha256", "market_sha256"):
         assert k.booking[f] == cfg[f], f
+
+
+# ---------------------------------------------------------------------------------------------- the printed read
+def test_the_printed_read_labels_the_day_block_bounds_as_r_per_day_not_per_event():
+    """Evaluator 2026-12-12: lo95/ub95 are bounds of the mean day sum (R/day), the deltas are per event (R/event);
+    the printout says so beside the numbers so a day-sum bound is never read as a per-event one."""
+    out = runner.report({"keep_share": 0.2, "delta_vs_g0": -0.341, "lo95_vs_g0": -1.9, "ub95_vs_g0": -1.2}, {})
+    assert out["units"]["lo95_vs_g0"] == out["units"]["ub95_vs_g0"] == runner.R_PER_DAY
+    assert out["units"]["delta_vs_g0"] == runner.R_PER_EVENT
+    assert out["gate"]["lo95_vs_g0"] == -1.9                                  # the numbers themselves unchanged
+
+
+@pytest.mark.parametrize(("delta", "se", "vacuous"), [(0.0, 0.0, True), (0.0, 0.01, False), (0.002, 0.0, False)])
+def test_the_shuffle_delta3_half_is_reported_vacuous_when_nothing_was_kept(delta: float, se: float, vacuous: bool):
+    """A shuffled walk-forward that keeps nothing gives Δ3 = 0 with SE 0 on every event: its pass inside ±4 SE tests
+    nothing, so the printout says `shuffle_delta3_vacuous` instead of a silent pass."""
+    out = runner.report({"keep_share": 0.0}, {"shuffle_delta": delta, "shuffle_se": se, "shuffle_ok": True})
+    assert out["leak"]["shuffle_delta3_vacuous"] is vacuous and out["leak"]["shuffle_ok"] is True

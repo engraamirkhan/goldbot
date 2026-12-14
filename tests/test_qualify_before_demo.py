@@ -80,8 +80,8 @@ GD1_CONTROLS = {k: {a[:3] + "C" + a[3:] for a in v} for k, v in GD1.items()}
 # rl-v1 (prereg-2026-11-30-rl-v1.md section 7, R201): RBR15RL on each variant account
 # (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md), refused until its K row is booked
 RL_ROWS = {"icm-demo": {"RBR15RL"}, "icm-probe": {"RBR15RL"}, "vantage-demo": {"RBR15RL"}, "vantage-247": set()}
-# geo-v1 (prereg-2026-12-11-geo-v1.md section 7, slice S4): the GEO rows on icm-probe, refused until each row's K
-# resolves and its control runs
+# geo-v1 (prereg-2026-12-11-geo-v1.md section 7, slice S4): the GEO spec rows (role learning), registered on icm-probe
+# until geo-v1 closed 2026-12-12 on its history read ABSTAIN; retired since and off every account
 GEO_ROWS = {"icm-demo": set(), "icm-probe": {"Z9DGEO", "Z10DGEO", "Z5PGEO", "Z3DGEO", "RBR15GEO"}, "vantage-demo": set(), "vantage-247": set()}
 NO_REGISTRY = Path("/nonexistent/research_registry.jsonl")
 # retired 2026-11-06 (spec rows; prereg-amendment-2026-11-06-control-thinning.md, a5-signoff-2026-11-06.md): neither
@@ -405,7 +405,7 @@ def test_the_runtime_qualification_view_matches_the_engine_per_account(_no_regis
         assert set(running) == RUNNING[account_id] - RETIRED
         assert set(refused) == (NEWLY_REFUSED[account_id] | LEARNING_CONTROLS[account_id] | MI_PAIRS[account_id]
                                 | REDBOX[account_id] | REDBOX_CONTROLS[account_id] | GD1[account_id]
-                                | GD1_CONTROLS[account_id] | RL_ROWS[account_id] | GEO_ROWS[account_id]) - RETIRED
+                                | GD1_CONTROLS[account_id] | RL_ROWS[account_id]) - RETIRED   # GEO rows: off icm-probe
 
 
 # ------------------------------------------------------------------------------------------------ the cost read's end

@@ -53,6 +53,14 @@ from goldbot.research import windows as WN  # noqa: E402
 
 HistoryRead = Callable[..., tuple[G.GateRead, G.LeakRead]]
 PROVENANCE: tuple[str, ...] = ("rows_sha256", "entry_rule", "tiers_sha256", "market_sha256")   # in the K row config
+# the units of the printed read (evaluator 2026-12-12): `geo_v1.GateRead` keeps the deltas per event and the bounds on
+# the mean day sum, so a bound printed bare beside a delta reads as per event when it is per day
+R_PER_EVENT = "R/event (mean over events, net, f = 1)"
+R_PER_DAY = "R/day (one-sided 95 % day-block bound of the mean day sum; not per event)"
+UNITS: dict[str, str] = {**{k: R_PER_EVENT for k in ("delta_vs_g0", "delta_vs_random", "delta_vs_perm",
+                                                      "delta_vs_g0_sized", "v_model_mean")},
+                         **{k: R_PER_DAY for k in ("lo95_vs_g0", "ub95_vs_g0", "lo95_vs_random", "lo95_vs_perm",
+                                                   "lo95_model", "ub95_model")}}
 
 
 class Refused(RuntimeError):
@@ -136,6 +144,17 @@ def keep_rows(src: Path, sha256: str, state_dir: Path) -> Path:
     return dest
 
 
+def report(gate: dict[str, Any], leak: dict[str, Any]) -> dict[str, Any]:
+    """The printed read: the gate and the leak suite as recorded, each bound's unit beside it (UNITS), and
+    `shuffle_delta3_vacuous` on the leak legs. A shuffled walk-forward that keeps nothing gives Δ3 = 0 with SE 0 on
+    every event, so its pass inside ±4 SE tests nothing; the flag says so instead of a silent pass. Printing only:
+    the gate_sha and the leak verdict are computed from the records, never from this (geo_v1.py, inside spec_sha,
+    is not edited for it)."""
+    vacuous = leak.get("shuffle_delta") == 0.0 and leak.get("shuffle_se") == 0.0
+    return {"gate": gate, "units": {k: u for k, u in UNITS.items() if k in gate},
+            "leak": {**leak, "shuffle_delta3_vacuous": vacuous}}
+
+
 def apply(p: dict[str, Any], ledger: Path, *, history_read: HistoryRead = G.history_read) -> gs.GeoReadDone:
     """Step 4 (module docstring): keep the rows, book, read, record."""
     kept = keep_rows(Path(p["rows"]), p["rows_sha256"], ledger.parent)
@@ -149,7 +168,7 @@ def apply(p: dict[str, Any], ledger: Path, *, history_read: HistoryRead = G.hist
     done = gs.GeoReadDone(read_key=p["read_key"], spec_sha=p["spec_sha"], verdict=read.verdict, gate_sha=gate_sha,
                           written_ns=now_ns())
     gs.record_history_read_done(ledger, done)
-    print(json.dumps({"gate": read.model_dump(mode="json"), "leak": leak.model_dump(mode="json")}, indent=1))
+    print(json.dumps(report(read.model_dump(mode="json"), leak.model_dump(mode="json")), indent=1))
     return done
 
 

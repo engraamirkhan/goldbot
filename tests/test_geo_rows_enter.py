@@ -121,13 +121,34 @@ def test_a_geo_row_whose_retired_control_is_blocked_is_still_refused():
 
 
 # ------------------------------------------------------------------------------------------------ item 1: engine start
+def _pre_closure_config() -> Any:
+    """icm-probe's registration as it stood while geo-v1 ran (geo_policy on, the five GEO rows registered, none
+    retired). geo-v1 closed 2026-12-12 on its history read ABSTAIN (prereg section 5): the shipped account no longer
+    registers the rows and the rows are retired (unhashed), which would hold them at start before their control is
+    looked at; the replay-only control rule stays the engine's for any GEO row, so it is proven on the pre-closure
+    registration (as tests/test_learning_replay_only_control.py `_probe_config` does for rl-v1's row)."""
+    from goldbot.ops import accounts as acc_mod
+    from goldbot.ops.accounts import ExplorationArm
+    from tests.test_learning_replay_only_control import _changed
+    acc = acc_mod.load_accounts(logins=False)["icm-probe"]
+    assert acc.exploration is not None
+    caps = {g: ExplorationArm(style="intraday" if g == "RBR15GEO" else "scalp",
+                              max_loss=15.0 if g == "RBR15GEO" else 6.5) for g in GEO_ROWS}
+    ex = acc.exploration.model_copy(update={"arms": {**acc.exploration.arms, **caps}})
+    cfg = exploration.config_for(acc.model_copy(update={"geo_policy": True, "exploration": ex}))
+    assert cfg is not None
+    for g in GEO_ROWS:
+        cfg = _changed(cfg, g, retired_day=None, retired_rule="")
+    return cfg
+
+
 def _start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, geo: str, **ctl: Any) -> tuple[str | None, str]:
-    """icm-probe started on the shipped spec (registry: the K row and the serving rows) with `geo`'s control changed
-    by `ctl` after the load: (geo's start refusal, its control id)."""
-    from tests.test_learning_replay_only_control import _changed, _shipped_config
+    """icm-probe started on the shipped spec (registry: the K row and the serving rows) in its pre-closure
+    registration with `geo`'s control changed by `ctl` after the load: (geo's start refusal, its control id)."""
+    from tests.test_learning_replay_only_control import _changed
     from tests.test_learning_replay_only_control import _start as start
     monkeypatch.setattr(arms, "REGISTRY_PATH", _write(tmp_path / "reg.jsonl", [k_row(), *serving_rows()]))
-    cfg = _shipped_config()
+    cfg = _pre_closure_config()
     control = next(a.spec.learning["control"] for a in cfg.arms if a.arm_id == geo)
     ex = start(tmp_path, _changed(cfg, control, **ctl) if ctl else cfg).exploration
     assert ex is not None and control in ex.retired

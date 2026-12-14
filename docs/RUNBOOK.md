@@ -3706,6 +3706,11 @@ is skipped until the job's next run. Read the job's `last_result.output_contract
 - A zero output is not fixed by loosening a gate: name the first missing link (no labels, no features, gate refused
   everything) and route it to the ml-researcher (findings row LEARNING-JOBS-PRODUCE). A closed spec scheduled again:
   remove it from `goldbot.ops.jobs.JOBS` (its spec reopens only with a new card).
+- geo-v1 is CLOSED (2026-12-12, history read 8ef570a0ee5e ABSTAIN; prereg section 5, `CLOSED_SPECS["geo-v1"]`):
+  `geo_label`, `geo_finetune` and `geo_refit` are not scheduled, no account has `geo_policy` and the GEO rows are
+  retired. The geo-v1 bullets below describe the jobs while they ran and apply only if a new card reopens them. A
+  `learning_jobs` FAIL naming a geo job means it was scheduled again: remove it from `goldbot.ops.jobs.JOBS`. Keep
+  `state/geo/` and the aux geo tables (audit; backed up with state/).
 - geo-v1 gates (`LearningJob.gated`, SRE review 2026-12-11 HIGH 1): `geo_finetune` / `geo_refit` read `ok` with
   `gated until <day>` while their only not_started reasons are the card's waits: `k_not_booked` until 2026-12-21,
   `no_champion` (fine-tune) and the history read's two waits `history_not_passed:no_completion_row` /
