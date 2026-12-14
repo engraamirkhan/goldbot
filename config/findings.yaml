@@ -202,7 +202,7 @@ findings:
     severity: high
     due: 2026-12-14
     source: research-director 2026-12-11 (GD-1 the largest loss still sending, one signal doubled on icm-probe and icm-demo); quant 2026-12-10 question; no change without a prereg amendment
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-14, evidence: "research-director ruling 2026-12-14 section 2, counts restated by quant C3 (brain aux.db exploration_trades read 2026-12-14, through the 12-14 00:00 entry): config/arm_stops.yaml counts each arm alone, GD1D: {arms: [GD1D]} and GD1P: {arms: [GD1P]}, so no count or R is summed across the two accounts (tests/test_arm_stops.py test_gd1_counts_per_arm_in_signal_days_and_never_adds_the_two_accounts_fills); the 2026-12-11 disclosure (unit of count) is the reading rule. n = admissible signal days per arm (fills with unlimited_market_state false; ADR 0097 §7(b)): GD1D 15/15, GD1P 14/15 (1 excluded: unlimited epoch with spread_too_wide), excluded counted; H-61 R recomputed on admissible fills: GD1D -1.94 R, GD1P -1.25 R (-2.00 R on all 15) vs -10 within 40; loss cap on every fill (15 per arm), not reached; 40-fill cost check and 120-fill mean check not due; no check fires, GD-1 stays as written"}}
 
   - id: DEPLOY-SLOT-MISSED
     title: A planned deploy slot that does not run is alerted (Telegram + issue 34) instead of passing silently
@@ -225,6 +225,7 @@ findings:
     owner: sre
     severity: high
     due: 2026-12-13
+    # cycle 2026-12-14: tier read 07:40 UTC still FREE_TIER promo, no payment method, 4 VMs running -> no-new-entries cut-off armed on the brain (one-shot timer gb-p9-cutoff-arm 2026-12-14 23:30 UTC sets the owner halt via channel sre-cycle; exits untouched; ADR 0124 bounds the ops lift: own halt only, demo only, never a rearm_id). Lift when the plan shows upgraded, or after 12-15 12:00 UTC if the boxes are kept; if reclaimed keep it, RUNBOOK 0.3f. Left: verify armed after 23:30; P4 credential second copy
     # cycle 2026-12-12: P1 done - wine parts stored for all 3 boxes via scripts/mt5_box_backup_staged.sh (icm2 13:30, probe2 14:15, vantage 15:08 UTC; system parts 2026-12-11); P2 restore check pass (terminal64.exe in each dump: 1/1/2); P3 protection_check exit 0 (0 open positions). Left: no-new-entries cut-off only if the 12-14 11:30 UTC tier read shows no upgrade; P4 credential second copy (owner password manager, yes/no in ops notes)
     # cycle 2026-12-11 (cfo read, ~/tmp evidence): 0 of 4 done; P3 protection_check fixed (positions-only client, carrier 2026-12-11); remaining for sre: box backups after 21:00 UTC (scripts/mt5_box_backup.sh), restore check, P3 re-run exit 0, no-new-entries cut-off before the 12-14 reopen only if the tier read 12-14 11:30 UTC still shows no upgrade
     source: cfo 2026-12-07 hosting books s.7 (P9-PROMO-GRACE statement); exits stay automatic and are never gated; RiskGate and limits unchanged
@@ -235,6 +236,7 @@ findings:
     owner: program-director
     severity: high
     due: 2026-12-12
+    # cycle 2026-12-14 tier read 07:40 UTC: FREE_TIER, upgrade PROMO, intent-to-pay false, no payment method, no upgrade time; 3 paid bridge VMs + brain RUNNING. Fallback cut-off armed (P9-GRACE-FALLBACK)
     # cycle 2026-12-11 tier read: still FREE_TIER promo, no payment method, 0 invoices; reclaim of the 3 paid bridge VMs about 2026-12-15 07:00 UTC; Pay As You Go upgrade is owner-only (console login + card). cfo: upgrade with the vantage VM stopped (G5)
     source: cfo 2026-12-05 hosting books s.5 (promotion expired about 2026-11-15; paid VMs reclaimed after 30 days unless the account is upgraded; owner-only paid-plan decision, queued by the program-director)
     check: {fn: manual, params: {}}
@@ -680,7 +682,9 @@ findings:
     due: 2026-11-24
     source: owner 2026-11-22 (weekly loss mostly from live-order random controls; no arm beat its random twin); spec
       retires GS1, GS1C and the red-box arms, WKS0/WKI0 replay-only (tests/test_evidence_only_orders.py)
-    check: {fn: arms_not_trading, params: {arms: [GS1, GS1C, RB15, RBC15, RB1H, RBC1H, RB4H, RBC4H, VEX15, VEX1H, IEX1H, WKS0, WKI0, S0, S0R], days: 2}}
+    # 2026-12-14 research-director ruling: Z5P and Z10D (icm-probe cohort, learning.until not binding, demo_unlimited)
+    # breached this rule; both replay_only on every account from that release. S1B and Z1P: EVIDENCE-ONLY-S1B-Z1P
+    check: {fn: arms_not_trading, params: {arms: [GS1, GS1C, RB15, RBC15, RB1H, RBC1H, RB4H, RBC4H, VEX15, VEX1H, IEX1H, WKS0, WKI0, S0, S0R, Z5P, Z10D], days: 2}}
 
   - id: EVIDENCE-RB-HISTORY
     title: History replay of the red-box rule on 1h and 4h read against its random ladder before any return to demo
@@ -1101,6 +1105,16 @@ findings:
     due: 2027-01-15
     source: plan 2026-12-11 learning-stage replacement lane 2 (ml-proposal section 5); brain 2026-12-10 rl_update published 0 with not_started, rl_targets every variant not_activated, rl_shadow 0 rows, self_retrain 0 served models for weeks, each recorded ok; rl-v1 closed 2026-12-05 but its three jobs stayed scheduled until 2026-12-11. Due at G3 (geo-v1 ACTIVE or the stage closes)
     check: {fn: learning_jobs_produce, params: {}}
+
+  - id: EVIDENCE-ONLY-S1B-Z1P
+    title: The EVIDENCE-ONLY-ORDERS test applied to the cohort senders S1B and Z1P (keep sending only with evidence)
+    owner: research-director
+    severity: high
+    due: 2026-12-16
+    source: research-director ruling 2026-12-14 unasked gap 3; S1B -0.185 R n 39 and Z1P n 39 still send through the icm-probe cohort with twin CIs straddling 0, the position Z5P and Z10D were in when they went replay_only on 2026-12-14; demo_unlimited is on, so no cohort cap binds them, and learning.until does not bind a cohort member (the cohort runs to 2027-01-15)
+    # Closed by a dated ruling per arm (replay_only, or keep with the evidence that meets EVIDENCE-ONLY-ORDERS) and, for
+    # a replay_only ruling, the config change in the same PR
+    check: {fn: manual, params: {}}
 
   - id: SRE-WEEKEND-BRIDGE-STALL
     title: A closed-market terminal stall (broker weekend maintenance) no longer fires the engine deadman as a FAIL

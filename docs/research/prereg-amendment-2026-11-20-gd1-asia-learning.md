@@ -171,6 +171,8 @@ From the ADR 0097 flip, GD1P's kill checks 1-3, the learning-class loss cap read
 fills for which `unlimited_market_state` is false. Excluded fills are counted and reported. The arm-versus-control read
 (replay labels) is unchanged.
 
+Erratum 2026-12-14 (quant): the £800 loss cap counts every closed fill (ADR 0097 §7(b), quant R1); only counts and R/bp statistics exclude unlimited_market_state fills.
+
 ## Bias statement
 
 Written after GD-1's result (A1 PASS on 2003-09, decayed since 2010) and the pre-arming checks were read, and before
