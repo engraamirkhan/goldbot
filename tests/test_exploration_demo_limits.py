@@ -14,6 +14,7 @@ not bound to test, learn and improve signals"; ADR 0061 amendment 2026-11-02, th
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -55,8 +56,13 @@ def _registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _spec(arm_id: str, *, side: int = 1, control: str = "C1", until: str = UNTIL, loss_cap: float = 100.0,
-          role: str = "learning", serves: str | None = None, max_open: int = 5, since: str = SINCE) -> SpecArm:
-    params: dict[str, Any] = {"stop_usd": 5.0, "target_r": 2.0, "hold_bars": 4}
+          role: str = "learning", serves: str | None = None, max_open: int = 5, since: str = SINCE,
+          body: str | None = None) -> SpecArm:
+    # `fixture_id` (unread by the test rules) gives each arm its own rule body, shared by its family's DP/RL/GEO rows
+    # (the id less that suffix) or named by `body`: two broker rows with one body and no base_arm link are refused at
+    # load (FAMILY-UNLINKED-TWIN, `exit_policy.check_unlinked_twins`)
+    params: dict[str, Any] = {"stop_usd": 5.0, "target_r": 2.0, "hold_bars": 4,
+                              "fixture_id": body or re.sub(r"(DP|RL|GEO)$", "", arm_id)}
     if role == "control":                   # a random control names what it controls (a dedicated one: its arms)
         params["control"] = arms.LEARNING_CONTROL_PREFIX + serves if serves is not None else "null"
     base = SpecArm(id=arm_id, rule=LONG if side > 0 else SHORT, timeframe="15m", params=params, max_open=max_open)

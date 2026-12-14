@@ -68,8 +68,11 @@ def _rules(monkeypatch: pytest.MonkeyPatch) -> None:
 def _arm(arm_id: str, tf: str = "15m", *, side: int = 1, style: str = "intraday", max_open: int = 5,
          hold_bars: int = 4, stop_usd: float = 5.0, target_r: float = 2.0, control_share: float | None = None,
          status: Literal["run", "blocked"] = "run") -> Arm:
+    # `fixture_id` (unread by the test rules) gives each arm its own rule body: two broker rows with one body and no
+    # base_arm link are refused at load (FAMILY-UNLINKED-TWIN, `exit_policy.check_unlinked_twins`)
     spec = SpecArm(id=arm_id, rule=LONG if side > 0 else SHORT, timeframe=tf, max_open=max_open,  # type: ignore[arg-type]
-                   params={"stop_usd": stop_usd, "target_r": target_r, "hold_bars": hold_bars}, status=status,
+                   params={"stop_usd": stop_usd, "target_r": target_r, "hold_bars": hold_bars, "fixture_id": arm_id},
+                   status=status,
                    note="test" if status != "run" else "", qualification=QUALIFIED)
     return Arm(spec=spec, style=style, control_share=control_share)
 

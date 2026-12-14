@@ -36,14 +36,14 @@ def _registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The learning arms' K rows in a registry of the test's own (overrides test_dp_serving_guarantees' fixture)."""
     monkeypatch.setattr(arms, "_now", lambda: tl.LOAD_DAY)
     reg = tmp_path / "research_registry.jsonl"
-    reg.write_text("".join(json.dumps({"config_hash": arms.learning_k_id(i, arms.arm_hash(tl._spec(i)), tl.PREREG),
-                                       "family": arms.LEARNING_FAMILY}) + "\n"
-                           for i in (BASE, DP, OTHER_BASE, "L1V4", "L1RL")))
+    specs = [tl._spec(i) for i in (BASE, DP, OTHER_BASE, "L1V4", "L1RL")] + [tl._spec(DP, body=OTHER_BASE)]
+    reg.write_text("".join(json.dumps({"config_hash": arms.learning_k_id(s.id, arms.arm_hash(s), tl.PREREG),
+                                       "family": arms.LEARNING_FAMILY}) + "\n" for s in specs))
     monkeypatch.setattr(arms, "REGISTRY_PATH", reg)
 
 
 def _dp(base: str = BASE, arm_id: str = DP) -> Arm:
-    arm = _learn(arm_id)
+    arm = _learn(arm_id, body=base)                         # its base's rule body (check_families)
     return arm.model_copy(update={"spec": arm.spec.model_copy(update={"deep_policy": True, "base_arm": base})})
 
 
@@ -474,6 +474,36 @@ def test_two_dp_rows_on_one_base_are_refused_at_load():
     """Trading-safety M3: one sender per rank in a family (base, DP, RL), or the fixed order is ambiguous."""
     with pytest.raises(ValidationError, match="rank"):
         _config(_learn(BASE), _dp(), _dp(arm_id="L2DP"))
+
+
+def test_two_sending_rows_with_one_rule_body_and_no_base_arm_link_are_refused_at_load():
+    """FAMILY-UNLINKED-TWIN (trading-safety ruling on FAMILY-ONE-ORDER 2026-12-07): families are defined only by
+    `base_arm`, so a V4 or copy row with the base's rule body and no link is its own family and would send on the same
+    candidate with its own runaway room. Load refuses it; linked, replay_only or a different body loads."""
+    twin = _learn("L1V4", body=BASE)                        # L1's body byte for byte, no base_arm
+    with pytest.raises(ValidationError, match="unlinked twin"):
+        _config(_learn(BASE), twin)
+    with pytest.raises(ValueError, match="unlinked twin"):
+        exit_policy.check_unlinked_twins([_learn(BASE), twin])
+    # a replay_only twin never sends; a linked DP row is one family; another side is another rule body
+    quiet = twin.model_copy(update={"spec": twin.spec.model_copy(update={"control_mode": "replay_only"})})
+    assert len(_config(_learn(BASE), quiet).arms) == 2
+    assert len(_config(_learn(BASE), _dp()).arms) == 2
+    assert len(_config(_learn(BASE), _learn("L1S", side=-1, body=BASE)).arms) == 2
+
+
+def test_no_configured_account_has_an_unlinked_twin():
+    """FAMILY-UNLINKED-TWIN: the real config/accounts.yaml with config/exploration_arms.yaml loads on every account with
+    exploration (the load runs `check_unlinked_twins`); checked again directly over each account's arms."""
+    from goldbot.ops import accounts as acc_mod
+    loaded = 0
+    for acc in acc_mod.load_accounts(logins=False).values():
+        cfg = exploration.config_for(acc)
+        if cfg is None:
+            continue
+        exit_policy.check_unlinked_twins(cfg.arms)
+        loaded += 1
+    assert loaded >= 3
 
 
 # ---------------------------------------------------------------------------------------------- exits
