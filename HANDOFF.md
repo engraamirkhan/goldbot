@@ -7,7 +7,7 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
 ## Where things are (as of 2026-10-05)
 - geo-v1 is closed (2026-12-12; prereg-2026-12-11-geo-v1.md section 5 "Continue / stop": ABSTAIN -> no serving, the
   spec closes with K booked). History read 8ef570a0ee5e (K row 3472): ABSTAIN, keep share 0.0; n 49,391, 792 days,
-  OOF 2014-17; G0 loses 0.341 R/event net (day-block 95 % about 0.32-0.36 R/event), the random template -0.379; leak
+  OOF 2014-17; G0 loses 0.341 R/event net (one-sided 95 % day-block bounds 20.23 / 22.29 R/day, about 0.32 / 0.36 R/event at 62.4 events/day), the random template -0.379; leak
   legs pass, the shuffle's Δ3 half vacuous at keep 0. `learning_contract.CLOSED_SPECS` records it; `geo_label`,
   `geo_finetune` and `geo_refit` left `goldbot.ops.jobs.JOBS` and the scheduler settings (code, aux tables, labels and
   the booked history rows stay for audit; they stay in `LEARNING_JOBS`, so scheduling one again fails the unit suite

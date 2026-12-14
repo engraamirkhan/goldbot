@@ -150,6 +150,8 @@ def report(gate: dict[str, Any], leak: dict[str, Any]) -> dict[str, Any]:
     every event, so its pass inside ±4 SE tests nothing; the flag says so instead of a silent pass. Printing only:
     the gate_sha and the leak verdict are computed from the records, never from this (geo_v1.py, inside spec_sha,
     is not edited for it)."""
+    # Exact 0.0 is right: identical skip-all decisions give Δ3 and its SE exactly 0. The flag covers only the Δ3
+    # half; the template-choice half (shuffle_choice_*) is a real test and is not covered by it.
     vacuous = leak.get("shuffle_delta") == 0.0 and leak.get("shuffle_se") == 0.0
     return {"gate": gate, "units": {k: u for k, u in UNITS.items() if k in gate},
             "leak": {**leak, "shuffle_delta3_vacuous": vacuous}}
