@@ -454,3 +454,6 @@ Every code change above is inside spec_sha 9d1d1637…30e2 (b9d8be95).
 Quant signature (Principal Quantitative Researcher, methodology review), 2026-12-11: SIGNED rev 2 at code b9d8be95, spec_sha 9d1d1637e5b816f7eaa4d3be24b76fba95f3f44ae7725167c4f92e00763e30e2 (recomputed independently); reading rule §5 fixed before any data; K 1 to be booked before any fit; history read 2014-17 once; holdout and confirm sealed.
 
 Note for the evaluator: spec_sha hashes file bytes, so recompute it on the brain checkout and confirm it equals 9d1d1637… before booking K (a line-ending change would refuse the booking, which fails safe).
+
+## Closure (2026-12-12; recorded 2026-12-14)
+History read (§4, once, OOF 2014-17, read_key 8ef570a0ee5e): ABSTAIN under §5 rule 3 (keep share 0.0 < 0.10; HARMFUL checked first: ub95 Δ1 > 0). Δ1 = +0.341 R/event (V_model 0, G0 −0.341 R/event net, history-replay costs, pooled over Z9D/Z10D/Z5P/Z3D/RBR15, n 49,391 events, 792 days); one-sided day-block bounds of the mean day sum 20.23..22.29 R/day (≈ +0.32..+0.36 R/event). Leak legs pass; the shuffle Δ3 leg is vacuous at keep 0. Not an edge. K booked: registry trial row 3472 (geo-v1 K = 1); verdict row 3474 'stop' (evaluator, 2026-12-14 07:36 UTC). No serving; jobs unscheduled; GEO rows retired 2026-12-12; reopening needs a new card and spec id (K +1).
