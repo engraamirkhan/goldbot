@@ -256,6 +256,22 @@ def check_families(arms: Sequence[Arm], base_specs: Mapping[str, Any] | None = N
         ranks = [rank(a) for a in members(by_id, base_id)]
         if len(ranks) != len(set(ranks)):
             raise ValueError(f"family {base_id}: two senders of one rank {sorted(ranks)} (one base, DP, RL each)")
+    check_unlinked_twins(arms)
+
+
+def check_unlinked_twins(arms: Sequence[Arm]) -> None:
+    """FAMILY-UNLINKED-TWIN (trading-safety ruling on FAMILY-ONE-ORDER 2026-12-07): "families are defined only by
+    base_arm, so an unlinked twin would send on the same candidate with its own runaway room". Two sending rows
+    (`control_mode: broker`; a replay_only row never sends) on one account with one rule body (rule, timeframe,
+    params) are one family, linked by `base_arm`, or the load is refused: a V4 or copy row without the link is its own
+    family. A retired row counts (a learning cohort can send it again). Raises ValueError."""
+    senders = [a for a in arms if a.spec.control_mode == "broker"]
+    for i, a in enumerate(senders):
+        for b in senders[i + 1:]:
+            if base_of(a) != base_of(b) and \
+                    (a.spec.rule, a.spec.timeframe, a.spec.params) == (b.spec.rule, b.spec.timeframe, b.spec.params):
+                raise ValueError(f"{a.arm_id} and {b.arm_id}: one rule body (rule, timeframe, params) with no base_arm "
+                                 "link, an unlinked twin would send on the same candidate (FAMILY-UNLINKED-TWIN)")
 
 
 def _sole_rl_sender(a: Arm, arms: Sequence[Arm], spec: Any) -> None:

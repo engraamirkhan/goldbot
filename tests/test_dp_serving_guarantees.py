@@ -183,8 +183,9 @@ def _registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The learning arms' K rows (the DP arm, its V4 twin and a plain learning arm) in a registry of the test's own."""
     monkeypatch.setattr(arms, "_now", lambda: tl.LOAD_DAY)
     reg = tmp_path / "research_registry.jsonl"
-    reg.write_text("".join(json.dumps({"config_hash": arms.learning_k_id(i, arms.arm_hash(tl._spec(i)), tl.PREREG),
-                                       "family": arms.LEARNING_FAMILY}) + "\n" for i in (DP, V4, OTHER)))
+    specs = (tl._spec(DP, body=V4), tl._spec(V4), tl._spec(OTHER))     # the DP row carries its V4 base's rule body
+    reg.write_text("".join(json.dumps({"config_hash": arms.learning_k_id(s.id, arms.arm_hash(s), tl.PREREG),
+                                       "family": arms.LEARNING_FAMILY}) + "\n" for s in specs))
     monkeypatch.setattr(arms, "REGISTRY_PATH", reg)
 
 
@@ -195,7 +196,7 @@ def _learn(arm_id: str, **kw: Any) -> Arm:
 
 def _dp_arm(arm_id: str = DP, base: str = V4, **kw: Any) -> Arm:
     """A DP row; its explicit `base_arm` (rl-v1 card 7) is the V4 row, configured only where a test adds it."""
-    arm = _learn(arm_id, **kw)
+    arm = _learn(arm_id, **{"body": base, **kw})          # its base's rule body (check_families)
     return arm.model_copy(update={"spec": arm.spec.model_copy(update={"deep_policy": True, "base_arm": base})})
 
 

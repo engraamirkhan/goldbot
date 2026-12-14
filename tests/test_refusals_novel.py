@@ -30,7 +30,8 @@ MON_CLOSE = pd.Timestamp("2025-03-03 22:00", tz="UTC")      # the close that ope
 
 def _spec(arm_id: str, *, role: str = "learning", instrument: str | None = None,
           control: str | None = None, learning_control: str | None = None) -> Arm:
-    params: dict[str, Any] = {"stop_usd": 5.0, "target_r": 2.0, "hold_bars": 4}
+    # `fixture_id` (unread by the test rule): each arm its own rule body (FAMILY-UNLINKED-TWIN refuses unlinked twins)
+    params: dict[str, Any] = {"stop_usd": 5.0, "target_r": 2.0, "hold_bars": 4, "fixture_id": arm_id}
     if instrument is not None:
         params["instrument"] = instrument
     if control is not None:
@@ -370,7 +371,7 @@ def test_vantage_cohort_learning_members_are_refused_by_n1a_and_still_recorded(t
 
     def member(arm_id: str, role: str) -> Arm:
         spec = SpecArm(id=arm_id, rule=LONG, timeframe="15m", max_open=5,
-                       params={"stop_usd": 5.0, "target_r": 2.0, "hold_bars": 4})
+                       params={"stop_usd": 5.0, "target_r": 2.0, "hold_bars": 4, "fixture_id": arm_id})
         return Arm(spec=spec.model_copy(update={"role": role, "retired_day": "2025-02-20",
                                                 "retired_rule": "test: retired, a cohort member"}), style="intraday")
 

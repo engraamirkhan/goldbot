@@ -22,8 +22,9 @@ is a control or not at the minimum lot). In the engine:
   (quant C1): a member that is stopped, or a named arm refused only by the date window, records replay-only as it did
   before the cohort, so the self-retrain's candidate rows never stop.
 * Once a minute, again whenever a member's position leaves the book and whenever the unrecorded closes change
-  (`refresh`), this account's ledger is read (`read`): each member's net P&L over the fills sent since `since`, and the
-  cohort's net P&L over the fills sent since `since` and closed since this ISO week's Monday 00:00 UTC (by exit,
+  (`refresh`), this account's ledger is read (`read`) over every arm the cohort names, admitted or not (`named`: a
+  member moved to replay_only mid-week keeps its fills in the week): each one's net P&L over the fills sent since
+  `since`, and the cohort's net P&L over the fills sent since `since` and closed since this ISO week's Monday 00:00 UTC (by exit,
   trading-safety L2). A close without a readable P&L counts as a loss at its stop plus its round trip, never as 0; a
   close whose record is not written yet (`exploration.pending_charges`, shared with `realised`) counts the same way
   until it lands (trading-safety M1), and a given-up close of unknown arm fails the read closed. A member whose loss
@@ -41,7 +42,7 @@ is a control or not at the minimum lot). In the engine:
   closed); at most `max_open_per_arm` open per member (`cohort_max_open`); at most `max_per_day` / `max_per_hour`
   cohort fills (`cohort_daily_entries`, `cohort_hourly_entries`; trading-safety M2: the account's hour stays open for
   GD1P); the member's loss + its open risk at its stops + the new trade's loss and round trip must stay below its cap
-  (`cohort_loss_cap`), and the week's loss + every member's open risk + the new trade's below the weekly cap
+  (`cohort_loss_cap`), and the week's loss + every named arm's open risk + the new trade's below the weekly cap
   (`cohort_week_cap`); both again on the loss at the RiskGate's stop (`rooms`).
 * Only the daily review's evidence stops are waived for a member (`evidence_stop`); any other aux.db retirement (the
   arm lifecycle's, a future writer's) is honoured (trading-safety L3).
@@ -89,6 +90,17 @@ SHADOW_COLUMNS: dict[str, str | None] = {"ts_utc": None, "action": "VARCHAR", "d
 def members(ex: Any) -> frozenset[str]:
     """The arms admitted to the cohort at the start (empty for an engine without one, or a stand-in state)."""
     return getattr(ex, "cohort", frozenset())
+
+
+def named(ex: Any) -> frozenset[str]:
+    """Every arm the account's cohort names (accounts.yaml `exploration.cohort.arms`), admitted at this start or not,
+    with the admitted members. COHORT-WEEK-READ-RETIRED-MEMBERS (trading-safety 2026-12-08): "the week read and the
+    open-risk sum iterate every arm named in the cohort, not only admitted members", so the fills and open positions of
+    a member moved to replay_only mid-week (it no longer joins at the next start) still count toward the ISO week and
+    the shadow cap's "3 consecutive weeks" rule never fires late. Only the ledger of this account is read."""
+    cfg = getattr(ex, "cfg", None)
+    cohort = getattr(cfg, "cohort", None)
+    return members(ex) | (frozenset(cohort.arms) if cohort is not None else frozenset())
 
 
 def week_start(now: pd.Timestamp) -> pd.Timestamp:
@@ -294,7 +306,7 @@ def refresh(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
     # once a minute, and again as soon as a member's position leaves the book (its close is then read before the
     # member's next entry, not up to a minute later: a 5m arm can stop out and signal again on one bar close)
     from goldbot.engine.exploration import pending_charges, unrecorded
-    tags = {"explore:" + a for a in members(ex)}
+    tags = {"explore:" + a for a in named(ex)}
     pending = unrecorded(eng)
     key = (now.floor("min"), tuple(sorted(pid for pid, t in eng.open.items() if t.agent_id in tags)),
            tuple(sorted(pending)))
@@ -309,8 +321,8 @@ def refresh(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
                 # trading-safety M1: a given-up close whose arm is unknown could be a member's: fail closed until the
                 # record is repaired (RUNBOOK, the lost-record repair)
                 raise LookupError(f"{len(bare)} given-up close(s) of unknown arm")
-            got = read(conn, cohort, members(ex), now, eng.gate.limits.exploration_arms, [eng.cfg.account_id],
-                       [c for c in charges if c.arm_id in members(ex)])
+            got = read(conn, cohort, named(ex), now, eng.gate.limits.exploration_arms, [eng.cfg.account_id],
+                       [c for c in charges if c.arm_id in named(ex)])
     except Exception as exc:
         ex.cohort_ok = False
         log.warning("learning cohort's ledger unreadable (%s): cohort entries refused", type(exc).__name__)
@@ -371,7 +383,7 @@ def send_refusal(ex: Exploration, arm_id: str, new_loss: float, held: Mapping[st
     if entries.get("cohort_hour", 0) >= cohort.max_per_hour:
         return "cohort_hourly_entries"
     open_arm = held.get(arm_id, 0.0)
-    open_all = [held.get(a, 0.0) for a in members(ex)]
+    open_all = [held.get(a, 0.0) for a in named(ex)]
     if open_arm is None or any(v is None for v in open_all):
         return "open_risk_unknown"
     if lost + open_arm + new_loss >= cohort.arm_loss_cap_gbp - 1e-9:
@@ -388,7 +400,7 @@ def rooms(ex: Exploration, arm_id: str, cost: float, held: Mapping[str, float | 
     cohort = ex.cfg.cohort if arm_id in members(ex) else None
     if cohort is None or arm_id not in members(ex):
         return {}
-    open_all = sum(held.get(a, 0.0) or 0.0 for a in members(ex))
+    open_all = sum(held.get(a, 0.0) or 0.0 for a in named(ex))
     return {"cohort_loss_cap": cohort.arm_loss_cap_gbp - ex.cohort_loss.get(arm_id, 0.0) - (held.get(arm_id) or 0.0)
             - cost,
             "cohort_week_cap": cohort.week_loss_cap_gbp - (ex.cohort_week_loss or 0.0) - open_all - cost}
