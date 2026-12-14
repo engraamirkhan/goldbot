@@ -221,6 +221,7 @@ arms:
   RBR15: {variant: "replay only"}
   RBR15RL: {variant: "learning policy"}    # rl-v1 (prereg-2026-11-30-rl-v1.md section 7): RBR15's rule, rl-v1 decides
   # geo-v1 (prereg-2026-12-11-geo-v1.md section 7): the base's rule, geo-v1 picks the exit template, skip and size
+  # CLOSED 2026-12-12 (history read ABSTAIN, prereg section 5): rows retired; labels kept for past records
   RBR15GEO: {variant: "exit model"}
   Z3DGEO: {variant: "exit model"}
   Z5PGEO: {variant: "exit model"}

@@ -254,11 +254,21 @@ def test_rl_v1_is_closed_with_its_recorded_decision_and_its_jobs_belong_to_it():
     assert {j for j, s in LC.LEARNING_JOBS.items() if s.spec == "rl-v1"} == {"rl_shadow", "rl_targets", "rl_update"}
 
 
+def test_geo_v1_is_closed_on_its_history_read_abstain_with_the_read_and_k_row_named():
+    """prereg-2026-12-11-geo-v1.md section 5 "Continue / stop": ABSTAIN -> no serving, the spec closes with K booked.
+    The read of 2026-12-12 (read_key 8ef570a0ee5e, K row 3472) returned ABSTAIN (keep share 0.0)."""
+    spec = LC.CLOSED_SPECS["geo-v1"]
+    assert str(spec.closed) == "2026-12-12"
+    assert (Path(__file__).resolve().parents[1] / spec.decision.split()[0]).exists()
+    assert all(s in spec.decision for s in ("prereg-2026-12-11-geo-v1.md", "ABSTAIN", "8ef570a0ee5e", "3472"))
+    assert {j for j, s in LC.LEARNING_JOBS.items() if s.spec == "geo-v1"} == {"geo_label", "geo_finetune", "geo_refit"}
+
+
 def test_no_scheduled_job_belongs_to_a_closed_spec():
-    """The schedule-time guard: re-adding rl_shadow, rl_targets or rl_update to JOBS fails here before it ships."""
+    """The schedule-time guard: re-adding a job of rl-v1 or geo-v1 to JOBS fails here before it ships."""
     from goldbot.ops.jobs import JOBS
     assert LC.closed_but_scheduled(JOBS) == []
-    assert not {"rl_shadow", "rl_targets", "rl_update"} & set(JOBS)
+    assert not {"rl_shadow", "rl_targets", "rl_update", "geo_label", "geo_finetune", "geo_refit"} & set(JOBS)
 
 
 def test_a_job_of_a_closed_spec_still_in_the_scheduler_is_a_fail_naming_the_decision():

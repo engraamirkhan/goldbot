@@ -185,7 +185,8 @@ def test_the_geo_rows_are_their_bases_rule_bodies_with_their_own_hash_and_learni
     spec = {a.id: a for a in arms.load_arms(arms.REPO_ROOT / "config" / "exploration_arms.yaml")}
     for gid, base in GEO_ROWS.items():
         g, b = spec[gid], spec[base]
-        assert g.geo_policy and g.base_arm == base and g.role == "learning" and not g.retired
+        assert g.geo_policy and g.base_arm == base and g.role == "learning"
+        assert g.retired and str(g.retired_day) == "2026-12-12"           # geo-v1 history read ABSTAIN (section 5)
         assert (g.rule, g.timeframe, g.params, g.max_open) == (b.rule, b.timeframe, b.params, b.max_open)
         assert g.config_hash == arms.arm_hash(g)
         assert g.learning is not None and g.learning["k_id"] == arms.learning_k_id(
@@ -193,17 +194,18 @@ def test_the_geo_rows_are_their_bases_rule_bodies_with_their_own_hash_and_learni
     assert "Z2PGEO" not in spec                                  # no new 1m arm (ruling 2026-11-13)
 
 
-def test_geo_rows_load_only_on_demo_icm_geo_policy_accounts_and_every_engine_still_starts() -> None:
+def test_no_account_loads_a_geo_row_after_the_close_and_every_engine_still_starts() -> None:
+    """geo-v1 closed 2026-12-12 on its history read ABSTAIN (prereg section 5): geo_policy is off and no account
+    registers a GEO row; a GEO row anywhere must still sit on a demo icm geo_policy account."""
     from goldbot.ops import accounts as acc_mod
     accs = acc_mod.load_accounts(logins=False)
-    assert sorted(aid for aid, a in accs.items() if a.geo_policy) == ["icm-probe"]
+    assert not any(a.geo_policy for a in accs.values())
     for aid, a in accs.items():
         on = set(GEO_ROWS) & set(a.exploration.arms) if a.exploration is not None else set()
         if on:
             assert a.mode == "demo" and a.broker == "icm" and a.geo_policy, aid
         cfg = exploration.config_for(a)                          # raises if a GEO row sits on a wrong account
-        if aid == "icm-probe":
-            assert cfg is not None and set(GEO_ROWS) <= {x.arm_id for x in cfg.arms}
+        assert not on and not (cfg is not None and set(GEO_ROWS) & {x.arm_id for x in cfg.arms}), aid
 
 
 # ---------------------------------------------------------------------------------------------- trading-safety LOWs

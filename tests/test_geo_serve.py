@@ -320,10 +320,11 @@ def test_real_money_account_refused_at_load():
         geo_serve.load(demo.model_copy(update={"broker": "vantage"}), FakeStore())
 
 
-def test_geo_policy_is_on_for_icm_probe_and_its_five_geo_rows_only():
-    """S3 shipped the plumbing with geo-v1 off everywhere; S4 switches on icm-probe (demo icm) and the five GEO rows
-    of the spec, and no discovered (spec_rule) row."""
-    assert sorted(i for i, a in acc_mod.load_accounts().items() if a.geo_policy) == ["icm-probe"]
+def test_geo_policy_is_off_on_every_account_since_the_close_and_only_the_five_retired_geo_rows_carry_it():
+    """S3 shipped the plumbing with geo-v1 off everywhere; S4 switched on icm-probe and the five GEO rows. geo-v1
+    closed 2026-12-12 on its history read ABSTAIN (prereg section 5, no serving): no account serves it, the five rows
+    stay in the spec (retired) and no discovered (spec_rule) row carries it."""
+    assert not any(a.geo_policy for a in acc_mod.load_accounts().values())
     assert {r.id for r in arms.load_arms(exploration.SPEC_PATH, check_hash=False) if r.geo_policy} == {"Z9DGEO", "Z10DGEO", "Z5PGEO", "Z3DGEO", "RBR15GEO"}
     assert not any(r.geo_policy for r in arms.load_arms(exploration.SPEC_ARMS_PATH, check_hash=False))
 

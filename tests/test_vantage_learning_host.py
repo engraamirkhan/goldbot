@@ -275,9 +275,10 @@ def test_the_shipped_vantage_cohort_is_evaluated_on_its_start_day_and_recorded_a
     monkeypatch.setattr(exploration_cohort, "_today", lambda eng: pd.Timestamp(since.since, tz="UTC"))
     seven = set(V_COHORT)
     # RBR15 is replay_only on every account since the research-director ruling of 2026-12-07
-    # (RBR15-WAIVER-HARM-WATCH: STOP), S1A and Z3D since the ruling of 2026-12-08 and Z9D since the ruling of
-    # 2026-12-11 (PERF-BLEEDING-ARMS): they still record, taken 0, but are never sending cohort members.
-    stopped = {"RBR15", "S1A", "Z3D", "Z9D"}
+    # (RBR15-WAIVER-HARM-WATCH: STOP), S1A and Z3D since the ruling of 2026-12-08, Z9D since the ruling of
+    # 2026-12-11 (PERF-BLEEDING-ARMS) and Z5P and Z10D since the ruling of 2026-12-14 (geo-v1 ABSTAIN): they still
+    # record, taken 0, but are never sending cohort members.
+    stopped = {"RBR15", "S1A", "Z3D", "Z9D", "Z5P", "Z10D"}
     senders = seven - stopped
     recorded: dict[str, dict[str, tuple[int, str | None]]] = {}
     for account_id in ("icm-probe", "vantage-demo"):
@@ -300,12 +301,9 @@ def test_the_shipped_vantage_cohort_is_evaluated_on_its_start_day_and_recorded_a
     for a in stopped:
         assert recorded["icm-probe"][a][0] == recorded["vantage-demo"][a][0] == 0, a
     assert all(taken == 1 for a, (taken, _) in recorded["icm-probe"].items() if a not in stopped), recorded["icm-probe"]
-    from goldbot.engine import refusals_novel
     for a in stopped:
         recorded["vantage-demo"].pop(a)
-    assert recorded["vantage-demo"] == {"S1B": (1, None),
-                                        **dict.fromkeys(("Z5P", "Z10D"),
-                                                        (0, refusals_novel.LEARNING_ICM_ONLY))}
+    assert recorded["vantage-demo"] == {"S1B": (1, None)}
     van = _shipped_engine(tmp_path / "again", "vantage-demo").exploration
     assert van is not None and "RBR15RL" in van.retired and "k_id" in van.unqualified["RBR15RL"]
 
@@ -317,8 +315,8 @@ def test_after_the_vantage_cohort_ends_its_members_send_nothing_there_but_keep_r
     it did before the cohort" (exploration_cohort), so every member's vantage rows continue, taken 0, and nothing is
     sent. RBR15 is replay_only on every account since the 2026-12-07 ruling (RBR15-WAIVER-HARM-WATCH: STOP), so
     icm-probe records it taken 0 too. S1A and Z3D are replay_only on every account since the 2026-12-08 ruling
-    (PERF-BLEEDING-ARMS), and Z9D since the 2026-12-11 ruling (same finding), so icm-probe records them taken 0 as
-    well, while S1B there still sends."""
+    (PERF-BLEEDING-ARMS), Z9D since the 2026-12-11 ruling (same finding) and Z5P and Z10D since the 2026-12-14 ruling
+    (geo-v1 ABSTAIN), so icm-probe records them taken 0 as well, while S1B there still sends."""
     from goldbot.engine import cost_probe, exploration_cohort
     from goldbot.research import arm_rules
     for rule in COHORT_RULES:
@@ -344,6 +342,7 @@ def test_after_the_vantage_cohort_ends_its_members_send_nothing_there_but_keep_r
     assert set(recorded["vantage-demo"]) == seven and not any(recorded["vantage-demo"].values())
     assert recorded["icm-probe"]["RBR15"] == 0
     assert recorded["icm-probe"]["S1A"] == 0 and recorded["icm-probe"]["Z3D"] == 0 and recorded["icm-probe"]["Z9D"] == 0
+    assert recorded["icm-probe"]["Z5P"] == 0 and recorded["icm-probe"]["Z10D"] == 0      # ruling 2026-12-14
     assert recorded["icm-probe"]["S1B"] == 1
 
 

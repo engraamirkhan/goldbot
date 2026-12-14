@@ -255,6 +255,11 @@ LEARNING_JOBS: dict[str, LearningJob] = {
 CLOSED_SPECS: dict[str, ClosedSpec] = {
     "rl-v1": ClosedSpec(spec="rl-v1", closed=date(2026, 12, 5),
                         decision="docs/research/prereg-2026-11-30-rl-v1.md (closed by dependency, K 0; H-112)"),
+    # prereg section 5 "Continue / stop": ABSTAIN -> no serving; the spec closes with K booked. Its jobs left JOBS and
+    # the scheduler settings 2026-12-14; the code, aux tables and labels stay for audit
+    "geo-v1": ClosedSpec(spec="geo-v1", closed=date(2026, 12, 12),
+                         decision="docs/research/prereg-2026-12-11-geo-v1.md (section 5: history read ABSTAIN, keep "
+                                  "share 0.0, read_key 8ef570a0ee5e; K booked, row 3472)"),
 }
 
 

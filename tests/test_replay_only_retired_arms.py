@@ -52,6 +52,12 @@ COHORT = frozenset({"RBR15", "Z3D", "Z1P", "Z9D", "Z10D", "S1A", "S1B", "F1A", "
 STOPPED_1208 = frozenset({"S1A", "Z2P", "Z3D", "F1A"})
 # research-director ruling 2026-12-11 (PERF-BLEEDING-ARMS): Z9D left the broker mode the same way
 STOPPED_1211 = frozenset({"Z9D"})
+# research-director ruling 2026-12-14 (geo-v1 ABSTAIN, survival first ADR 0106): Z5P and Z10D the same way
+STOPPED_1214 = frozenset({"Z5P", "Z10D"})
+# geo-v1 closed 2026-12-12 on its history read ABSTAIN (prereg-2026-12-11-geo-v1.md section 5): its five GEO rows are
+# retired and off icm-probe; each frozen hash as it was before the closure (retirement and control_mode are run policy)
+GEO_ROWS = {"Z9DGEO": "3cb67178d2a7d5be", "Z10DGEO": None, "Z5PGEO": None, "Z3DGEO": None, "RBR15GEO": None}
+HASHES_BEFORE_1214 = {"Z5P": "481cd9063dbfe62a", "Z10D": "d2a57d1d6a02b9af"}
 LEFT_RETIRED = ("GS1", "GS1C", "RB15", "RB1H", "RB4H", "S0-XAGUSD", "LB-US500")
 # replay-only since the red-box week, so they would record again, but their hashed end_utc decides no candidate after
 # the week's end: RBRC* records the random ladder from now on
@@ -86,7 +92,26 @@ def _retired(arm: Arm) -> Arm:
 def test_every_gold_arm_retired_for_lack_of_evidence_since_2026_11_13_records_replay_only_and_stays_retired():
     rows = _rows()
     for a in REVIVED:
-        assert rows[a].control_mode == ("broker" if a in COHORT - STOPPED_1208 - STOPPED_1211 else "replay_only") and rows[a].retired, a
+        assert rows[a].control_mode == ("broker" if a in COHORT - STOPPED_1208 - STOPPED_1211 - STOPPED_1214 else "replay_only") and rows[a].retired, a
+
+
+def test_z5p_and_z10d_leave_the_broker_mode_hash_neutral_after_the_geo_v1_abstain():
+    """Research-director ruling 2026-12-14: replay_only on every account, the frozen hash unchanged (0 K, labels kept)."""
+    rows = _rows()
+    for a, h in HASHES_BEFORE_1214.items():
+        assert rows[a].control_mode == "replay_only" and rows[a].retired, a
+        assert rows[a].config_hash == h == arms_mod.arm_hash(rows[a]), a
+
+
+def test_the_geo_rows_are_retired_on_the_abstain_and_no_account_runs_them():
+    """prereg-2026-12-11-geo-v1.md section 5: ABSTAIN -> no serving; "skip these arms" goes to the arm lifecycle."""
+    rows, reg = _rows(), _registered()
+    for a, h in GEO_ROWS.items():
+        assert rows[a].retired_day == "2026-12-12" and "ABSTAIN" in (rows[a].retired_rule or ""), a
+        assert rows[a].config_hash == arms_mod.arm_hash(rows[a]) and (h is None or rows[a].config_hash == h), a
+        assert a not in reg, a
+    accounts = yaml.safe_load((ROOT / "config" / "accounts.yaml").read_text())["accounts"]
+    assert not any(acc.get("geo_policy") for acc in accounts.values())
 
 
 def test_the_arms_left_retired_keep_recording_nothing():
