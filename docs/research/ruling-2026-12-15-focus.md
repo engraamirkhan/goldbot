@@ -9,7 +9,7 @@ it light weight and focused", where "it" is box-learn-v1 (card `docs/research/pr
 branch research/box-learn-v1, H-114, under quant review). Plan of record: CTO focus removal plan 2026-12-15 (read-only,
 main 3161fd5e), waves W0-W5.
 
-quant co-sign: pending
+quant co-sign: quant-reviewer 2026-12-15 — directive retirement only (no kill verdict, no edge claim); K unchanged (0 added, rows kept, #3440 kept); GD-1 stopped partial sample (n 30/32, fill vs replay-sim) is not evidence and is not pooled; box-learn dependencies preserved.
 
 ## 1. Money first (rule 1)
 
@@ -19,7 +19,7 @@ quant co-sign: pending
 | Week to date (Mon 14 Dec to Tue 11:40 UTC) | -£38.26 on 17 fills; GD-1 -£43.13 of it (113 %); every other arm +£4.87 | scorecard 2026-12-15, row "Week to date" |
 | Arms beating their matched random twin | **0** after BH (q 0.05) of 11 measurable rows | scorecard 2026-12-15, row "Arms beating their random twin" |
 | GD-1 since 24 Nov (the only sending arms) | -£145.96 on 30 fills, 15 signal days per arm; day-level t -0.64 | scorecard 2026-12-15, row "GD-1 since its start" |
-| **GD-1 vs its twin, re-derived here** | arm **-0.131 R** a fill (n 30: GD1D -0.129, GD1P -0.133); replay twin **-0.181 R** (n 32: GD1CD -0.207, GD1CP -0.154); excess +0.05 R on 15 signal days, not separable from 0 | re-derived by the research-director from `exploration_obs` on the brain (aux.db, read-only, 2026-12-15 ~16:30 UTC): `label_fill_r` for the arms, `label_sim_r` for the replay controls |
+| **GD-1 vs its twin, re-derived here** | arm **-0.131 R** a fill (n 30: GD1D -0.129, GD1P -0.133); replay twin **-0.181 R** (n 32: GD1CD -0.207, GD1CP -0.154); excess +0.05 R on 15 signal days, not separable from 0; fill vs replay-sim, not like-for-like; descriptive only, no inference | re-derived by the research-director from `exploration_obs` on the brain (aux.db, read-only, 2026-12-15 ~16:30 UTC): `label_fill_r` for the arms, `label_sim_r` for the replay controls |
 | GD-1 cost per trade | round trip about $0.46/oz (icm-demo/icm-probe, all three sessions) = about 0.01 R on a $48 stop | `nightly_costs` last result 2026-12-14 23:10 slot (brain scheduler_jobs) |
 
 Reading: the loss is not a cost leak (cost is about 0.01 R a fill on GD-1; commission was 2.7 % of the week's loss). It
@@ -41,13 +41,13 @@ the CTO read, 16:16 UTC).
 
 | Arm | Row | Role, account | Evidence for retirement |
 |---|---|---|---|
-| GD1D | `config/exploration_arms.yaml:436`; `config/accounts.yaml:242` | learning, icm-demo | 15 fills, -0.129 R a fill, -£71.94 (scorecard 2026-12-15); excess over GD1CD not separable from 0 (section 1). Retired by the owner focus directive **before** its pre-registered sample (`until` 2027-01-04; 40-signal-day check about 2027-01-15): this is not a kill-rule verdict, GD-1 is recorded as neither passed nor failed |
+| GD1D | `config/exploration_arms.yaml:436`; `config/accounts.yaml:242` | learning, icm-demo | 15 fills, -0.129 R a fill, -£71.94 (scorecard 2026-12-15); excess over GD1CD not separable from 0 (section 1). Retired by the owner focus directive **before** its pre-registered sample (`until` 2027-01-04; 40-signal-day check about 2027-01-15): this is not a kill-rule verdict, GD-1 is recorded as neither passed nor failed. No kill check had fallen due (15 of 40 fills per arm, amendment section 5; the kill rule is in bp). These 30 fills and 32 replay labels are a stopped partial sample. They are never cited as GD-1 evidence either way and never pooled into a later read; any reopening uses a new card, a fresh sample and its own K |
 | GD1P | `config/exploration_arms.yaml:438`; `config/accounts.yaml:561` | learning, icm-probe | 15 fills, -0.133 R a fill, -£74.02; same signal as GD1D on a second account (GD1-ONE-SIGNAL-TWO-ACCOUNTS); same note as GD1D |
 | GD1CD | `config/exploration_arms.yaml:437`; `config/accounts.yaml:243` | replay-only control of GD1D | controls a retired arm (`params.control "learning:GD1D"` stops with it) |
 | GD1CP | `config/exploration_arms.yaml:439`; `config/accounts.yaml:562` | replay-only control of GD1P | controls a retired arm |
 | S0 | `config/exploration_arms.yaml:38`; `config/accounts.yaml:414` | replay-only 1m random control, icm-probe | every 1m/5m $3 strategy arm it controls is retired or replay_only (ruling 2026-11-13 item 2; S1B/Z1P/Z5P/Z10D replay_only 12-14); last broker fill 2026-11-13 08:50 UTC (491 fills, all closed). It controls nothing that sends |
 | S0R | `config/exploration_arms.yaml:39`; `config/accounts.yaml:415` | replay-only 1m random control, icm-probe | as S0; last broker fill 2026-11-19 10:35 UTC (221 fills, all closed) |
-| Z3V | `config/exploration_arms.yaml:183`; comment `config/accounts.yaml:752` | strategy, Vantage, stage V2 | registered on no account until vantage-swing is live (H-81 3.2), which the focus removes; 0 rows in `exploration_obs`. Its icm sibling Z3D reads -0.23 R vs twin (CI -0.35..-0.10, n 359; scorecard 2026-12-15) |
+| Z3V | `config/exploration_arms.yaml:183`; comment `config/accounts.yaml:752` | strategy, Vantage, stage V2 | registered on no account until vantage-swing is live (H-81 3.2), which the focus removes; 0 rows in `exploration_obs`. Its icm sibling Z3D (sibling context, not Z3V's own read) reads -0.23 R vs twin (CI -0.35..-0.10, n 359; scorecard 2026-12-15) |
 | Z5V | `config/exploration_arms.yaml:184`; comment `config/accounts.yaml:752` | strategy, Vantage, stage V2 | as Z3V; 0 rows in `exploration_obs`; sibling Z5P +0.02 R (CI -0.33..+0.40), replay_only since 12-14 |
 | WKS0 | `config/exploration_arms.yaml:204`; `config/accounts.yaml:908` | weekend random control | XAUUSD247 lane `enabled: false` since 2026-10-31 (`config/accounts.yaml:873-877`, ADR 0063); 0 rows in `exploration_obs` |
 | WKI0 | `config/exploration_arms.yaml:205`; `config/accounts.yaml:909` | weekend random control | as WKS0 |
