@@ -1,5 +1,7 @@
 # 0106: Aims, objectives and goals of record (owner 2026-11-26)
 
+**Superseded in part by [ADR 0125](0125-focus-box-learn-no-spend.md) (focus of record, owner 2026-12-15):** aim 3, families A-G as a portfolio, the breadth objectives and decision 7's monthly schedule are replaced by the single box-learn-v1 aim; risk goals, promotion rules, benchmarks, holdout and survival ordering stand.
+
 Status: accepted (owner, 2026-11-26)
 
 ## Context

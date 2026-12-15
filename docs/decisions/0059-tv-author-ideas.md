@@ -1,5 +1,7 @@
 # 0059: TradingView author ideas as a point-in-time data source
 
+**Superseded in part by [ADR 0125](0125-focus-box-learn-no-spend.md) (focus of record, owner 2026-12-15):** TradingView author ideas have no consumer; service off in W1, code removed in W2.
+
 Status: proposed (data-engineer, 2026-10-28)
 
 ## Context
