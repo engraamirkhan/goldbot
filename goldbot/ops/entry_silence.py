@@ -57,7 +57,7 @@ from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import pandas as pd
 from pydantic import Field
@@ -221,7 +221,7 @@ def registry_readable() -> bool:
     return _registry_hashes(REGISTRY_PATH) is not None
 
 
-def focus_state(s: AccountSupply, now: pd.Timestamp) -> tuple[str, str] | None:
+def focus_state(s: AccountSupply, now: pd.Timestamp) -> tuple[Literal["ok", "warn"], str] | None:
     """(status, reason) when every configured arm of the account is off by a recorded decision (OFF_BY_DECISION, or
     an unblocked replay_only row) on a day from FOCUS.since: ok up to FOCUS.review_by, WARN after it. None otherwise
     (judged by `evaluate`, as before)."""
