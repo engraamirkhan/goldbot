@@ -1,5 +1,7 @@
 # 0042: Demo limits after the top-up, deposits, and a small-account live policy
 
+**Superseded in part by [ADR 0125](0125-focus-box-learn-no-spend.md) (focus of record, owner 2026-12-15):** live sizing at 0.5 % is replaced by one adjustable per-account lot setting, default 0.01; raising it for real money is the owner's decision (ADR 0125 section 4a).
+
 Status: decided (CFO, 2026-10-25) for part 1 (demo limits and deposits), under the owner's delegation of demo limit
 decisions to the expert panel (2026-10-18: "experts decide, report"). Part 2 (small-account live) is a **policy and a
 recommendation**: every item in it that touches sizing, a risk limit, a broker account or going live is OWNER-ONLY and

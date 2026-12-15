@@ -10,7 +10,8 @@ pass and the owner's unlock. One research line (box-learn-v1), no added spend un
 everything the line and the money rails do not use is being removed (waves W1-W5, by 2027-01-15).
 
 **Status (2026-12-15).** No strategy is profitable yet; demo only. History labels are due 2026-12-21, the history
-verdict 2026-12-23, demo take-all trades from 2027-01-04. Dates and risks: [docs/ROADMAP.md](docs/ROADMAP.md).
+verdict 2026-12-23, demo take-all trades from 2026-12-21 (target). Every XAUUSD trade
+uses one adjustable per-account lot setting, default 0.01; models never size trades. Dates and risks: [docs/ROADMAP.md](docs/ROADMAP.md).
 Research runs on a Mac; execution runs beside MT5 terminals on Oracle VMs, under a RiskGate no model can override.
 Real-money entries need the owner's one-tap confirmation; everything after entry is automatic.
 

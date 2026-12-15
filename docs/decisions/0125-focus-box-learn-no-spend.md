@@ -20,6 +20,10 @@ On 2026-12-15 the owner set the focus of the program. His decisions, verbatim:
 8. "you can leave the sl and not set and then learn which sl to use, but you can take almost all trades and close
    this way".
 9. "and remove all other stuff, that is not going to be used".
+10. "the system will use 0.01 per xauusd trade per account"; then "can be adjustable but later"; then "in fact should
+    be adjustable but default should be 0.01 at a given time".
+11. Every break traded as soon as possible, to start collecting demo data (relayed by the coordinator, 2026-12-15):
+    the demo take-all arms do not wait for the January restart round.
 
 Still standing from earlier directives: "the system should retrain and fine tune weights based on the output"; real
 money only through the live unlock and the typed phrase; the RiskGate is the only path to an order; survival first,
@@ -62,7 +66,13 @@ cost bar admits it.
   RiskGate); the objectives "collect order book, news and fundamentals", "keep delisted assets, adjust for splits",
   "test LLM components after their cutoff" and "one strategy module per horizon, capital by live performance and
   correlation"; decision 7's monthly walk-forward schedule (replaced by the card's weekly refit and nightly
-  fine-tune, which is more frequent).
+  fine-tune, which is more frequent); and all sizing by equity or R: decision 2's "risk per trade ≤ 1 % of equity" and
+  the objective "size positions as a percentage of equity, scaled by volatility" (replaced by the lot setting of
+  section 4a). 0106's daily loss limit, drawdown halt and order-size cap stay in force as limits.
+- **Sizing by equity, R, Kelly or a model** in **ADR 0004** (timeframes opened by balance through risk-based sizing),
+  **ADR 0031** (adaptive risk per trade), **ADR 0039** (dynamic per-strategy risk), **ADR 0042** (live at 0.5 %
+  sizing) and **ADR 0098** (fractional-Kelly sizing): replaced by the lot setting of section 4a. Their loss limits
+  and refusals stand.
 - **ADR 0029** (continuous research loop across all styles), **ADR 0058** (autonomous strategy discovery),
   **ADR 0087** (machine-registered demo arms), **ADR 0090** (discovery nightly on the brain): one research line only.
 - **ADR 0074** (multi-instrument engine symbol books): gold only.
@@ -97,17 +107,21 @@ docs together with its code:
 | W1 | Turn off: 14 scheduler jobs, the TradingView ideas service, four dead health checks; arms marked retired; an `entry_status` state "no armed strategy (focus 12-15)" so silence is not a page | brain only, no MT5 restart |
 | W2 | Delete research-only code with its tests and docs: sprint3000, catalogue, eval2, position research, autodisc, discovery, generator, director, population, weekly review and inbox, twin report, model zoo, TradingView (ideas, author scores, webhook unless the card uses it), sr-v3, the RL and dp/seq1 research parts, kog_weekly, the in-app LLM staff agents, and any other module with no consumer outside the engine and the bridge set | brain only |
 | W3 | Engine: HAR refusal and its jobs, sr-v4 inputs, weekend lane, exploration pyramid, red-box week, arm-registry hot-load, non-box arm rules and non-box specialists, the allocator; retired rows load with no rule (exits stay) | brain only, trading-safety review and PRC |
-| W4 | Bridge set (the only MT5 restart round): settings research and TradingView blocks, unused config fields, non-gold instruments and arm lists, RL/DP serving, unused run.py commands, multi-instrument dashboard pages, swap reconcile; box-learn-v1 serve wiring and its demo take-all arms ship here | one MT5 box at a time, outside market hours |
+| DR | December restart round, for data: register the box-learn-v1 take-all arms in `config/accounts.yaml` (15m, 1h, 4h on each demo account), ship the new `box_level_break` rule (wide disaster stop, time exit) and the per-account lot setting (section 4a). Nothing else rides it | once the rule passes trading-safety review: after 21:00 UTC on a weekday or Sat 2026-12-19 / Sun 12-20; one MT5 box at a time, icm-probe first |
+| W4 | Bridge set (second MT5 restart round): settings research and TradingView blocks, unused config fields, non-gold instruments and arm lists, RL/DP serving, unused run.py commands, multi-instrument dashboard pages, swap reconcile; the box-learn-v1 serve wiring ships here | one MT5 box at a time, outside market hours |
 | W5 | Docs and register: RUNBOOK and guides cut to what exists, register and backlog rows closed by a reviewed edit of their check (never deleted), merged worktrees pruned | none |
 
 A subsystem the CTO plan does not name goes to the earliest wave whose file boundary allows it (W2 for brain-only
 code, W3 for engine code, W4 for the bridge set). Retired arm rows, K rows, registry rows, labels and audit tables are
 records, not code: they are kept.
 
-**Trade-off recorded.** The demo take-all arms wait for W4 (first session Mon 2027-01-04) instead of an extra bridge
-restart round in December. History gives tens of thousands of labelled candidates; three weeks of demo would add a
-few hundred, so one restart round (less deploy risk, ADR 0094) costs little evidence. Stage A on history and Stage B
-do not wait for any wave.
+**Trade-off recorded (owner direction 2026-12-15).** Two MT5 restart rounds instead of one: the December round DR
+registers the take-all arms and the `box_level_break` rule, and W4 in January does the remaining bridge-set removals.
+The cost is a second bridge restart on every box (ADR 0094 risk: a bridge that does not come back within 60 s). DR
+limits that cost by carrying nothing but the arms, the rule and the lot setting, running outside market hours, one
+box at a time, icm-probe first, with rollback timed. The gain is demo fills from about 2026-12-21 instead of
+2027-01-04, about two weeks sooner, on the same rule the history labels use, so the fill-vs-label gap is measured
+before any model serves. Stage A on history and Stage B do not wait for either round.
 
 ### 4. Objectives
 **Data (Stage A).**
@@ -116,8 +130,9 @@ do not wait for any wave.
   1m path to the next box, so the stop is learned, not set.
 - Charge realised costs of record by session (the card's cost multipliers), and report cost in R per timeframe,
   label-blind, before any fit (Stage 0).
-- On demo, after W4, run take-all arms on 15m, 1h and 4h. Their orders carry only a wide disaster stop and a time
-  exit. The RiskGate is unchanged: the disaster stop is the planned risk it sizes against, and exits are never gated.
+- On demo, from the December round DR, run take-all arms on 15m, 1h and 4h. Their orders carry only a wide
+  disaster stop and a time exit, at the account's lot setting (section 4a). The RiskGate is unchanged in every
+  refusal and exits are never gated.
 - The data-engineer owns sufficiency: a short pool is a data problem with a route, not a conclusion.
 
 **Learning (Stage B).**
@@ -139,6 +154,24 @@ do not wait for any wave.
   `unlock_live` with the typed phrase. Real-money entries keep the owner's one-click confirmation; exits stay
   automatic. The real-money risk goals of ADR 0106 decision 2 apply unchanged.
 
+### 4a. Sizing: one lot setting per account, default 0.01
+- The lot of every XAUUSD trade is **one adjustable per-account setting, default 0.01**. At any given time every trade
+  on that account uses that one setting, demo and any later real money alike. There is no sizing by % of equity, by
+  R, by volatility, by Kelly or by any model: **models never size trades.**
+- The setting can be changed at any time within the RiskGate limits. On demo the team changes it and reports it.
+  **Raising it on a real-money account is the owner's decision.**
+- The RiskGate stops computing a size and keeps every refusal: daily loss limit, drawdown halt and kill switch,
+  margin floor, order-size cap, spread, blackouts and stale data. A trade the gate would refuse at the set lot is
+  refused, never resized down. ADR 0106's daily loss limit and drawdown halt stay as limits.
+- R is still the research unit (the card's labels, reads and PASS rule are in own-stop R and ATR). Money reads are
+  in £ at the lot actually traded.
+- Honest consequence for real money from £20: one 0.01 lot of gold is about 1 oz, so a single trade to a wide
+  disaster stop can lose more than the 2 % daily limit of a small account. The limit then stops the next entry; it
+  cannot cap that one trade. The real-money card must state the worst single-trade loss at the set lot and the
+  account balance it needs.
+- The setting ships in round DR (config in the bridge set) with trading-safety review; the code that sizes by risk
+  goes in W3 (engine) and W4 (bridge set), with its docs.
+
 ### 5. Measurable goals with dates
 Dates are targets the program director re-plans the day one slips; a verdict date is never moved to wait for a
 better number. Each goal has one accountable role.
@@ -154,11 +187,12 @@ better number. Each goal has one accountable role.
 | F7 | **Stage B verdict** (PASS, NULL, ABSTAIN, HARMFUL or NOT_READY, per the card) and the combination table, written | evaluator | Wed 2026-12-23 |
 | F8 | After a learn PASS only: test_old and confirm read once each | evaluator | Tue 2026-12-29 |
 | F9 | W3 deployed (engine) | cto (trading-safety-reviewer signs) | Wed 2026-12-30 |
-| F10 | **Demo take-all arms live on 15m, 1h and 4h** and the box-learn serve wiring shipped (dark unless F8 passed), in the single W4 restart round | sre | restart Sat 2027-01-02 to Sun 01-03; first session Mon 2027-01-04 |
+| F10 | **Demo take-all arms live on 15m, 1h and 4h** at the 0.01 default, in the December round DR | sre (trading-safety-reviewer signs the rule first) | **Mon 2026-12-21** (target, conditional on the review; restart after 21:00 UTC on a weekday or Sat 12-19 / Sun 12-20) |
+| F10b | W4 deployed: remaining bridge-set removals and the box-learn serve wiring (dark unless F8 passed) | sre | restart Sat 2027-01-02 to Sun 01-03 |
 | F11 | **W5 complete**: everything unused is removed; docs, RUNBOOK and register match the code; footprint measured (services, jobs, LOC, RAM) against the CTO plan's targets | cto | **Fri 2027-01-15** |
 | F12 | Stage C shadow look passes (≥ 20 session days and ≥ 200 rows, above C_best and C_rand) and the champion serves on demo | research-director | earliest Mon 2027-02-01 |
 | F13 | Futility: no champion on demo by this date closes the card | research-director | 2027-03-31 |
-| F14 | **Demo forward pass**: the champion meets 0106's goals for at least 60 trading days and 3 calendar months on demo, judged as if sized under the real-money limits, above C_best, the random control and buy-and-hold after costs | evaluator | earliest Mon 2027-05-03 |
+| F14 | **Demo forward pass**: the champion meets 0106's goals for at least 60 trading days and 3 calendar months on demo at the account's lot setting and within 0106's daily loss and drawdown limits, above C_best, the random control and buy-and-hold after costs | evaluator | earliest Mon 2027-05-03 |
 | F15 | Real-money card offered to the owner (section 4, Live) | program-director | only after F14; no date promised |
 
 **Condition for any spend.** No added spend (hosts, data, paid plans, compute) until a strategy is proven, which here
@@ -179,10 +213,10 @@ W4 and released if box-learn-v1 does not need them.
 ## Consequences
 - Every card, job, page and report is judged against section 1. A proposal outside it is declined without a review
   round; it can come back only as an amendment to this ADR by the owner.
-- ADR 0106's risk goals (decision 2), benchmarks (4), sealed holdout (5), promotion and real-money rules (6), rebuild
+- ADR 0106's risk goals (decision 2, except risk per trade, replaced by the lot setting of section 4a), benchmarks (4), sealed holdout (5), promotion and real-money rules (6), rebuild
   rule (7, schedule aside) and the survival > consistency > return ordering stand unchanged. Nothing loosens.
-- The 2027-01-15 kill/continue test of 0106 (G3) is read on the same day as W5 (F11), against this focus: F5, F7 and
-  F10 met, or a written reason and a new date.
+- The 2027-01-15 kill/continue test of 0106 (G3) is read on the same day as W5 (F11), against this focus: F5, F7,
+  F10 and F10b met, or a written reason and a new date.
 - K: the W0 retirements are K-neutral; box-learn-v1 books 3 registry trials and +42 K_eff under its card. The Q4
   budget and the retired-family exploration cap apply as the card states; a budget raise stays an owner decision.
 - The honest prior is low: the card puts P(learn PASS) at about 8 % and P(PASS through test_old and confirm) at

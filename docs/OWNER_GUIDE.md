@@ -9,9 +9,12 @@ indicators (MFI and others) on 15m, 1h and 4h, and which indicator combinations 
 [ROADMAP](ROADMAP.md).
 - **One research line, box-learn-v1.** It takes every break+close in 20+ years of gold history with no stop set, so
   it can learn which stop to use, then reads the verdict under a rule fixed in advance.
-- **Demo next.** From the first session of 2027-01-04, demo accounts take every break+close on 15m, 1h and 4h
+- **Demo next.** From about 2026-12-21 (after a safety review), demo accounts take every break+close on 15m, 1h and 4h
   automatically, with only a wide safety stop and a time exit. If the history read passes, the learned model takes
   over on demo and retrains itself nightly and weekly from its own results.
+- **Lot size: 0.01 per gold trade, per account.** Each account has one lot setting, default 0.01, and every trade
+  on it uses that setting; the models never choose a size. The team may change it on demo within the safety limits;
+  raising it on a real-money account is your decision. Daily loss limit and drawdown halt still apply.
 - **Nothing to pay, nothing to do.** No added cost until a strategy is proven. Claude runs every deploy and read.
 - **Everything else is being removed** (waves W1-W5, done by 2027-01-15): other strategies, instruments, research
   lines, feeds and pages. Screens and sections marked "removed in W<n>" disappear with their wave.
@@ -222,13 +225,13 @@ read and about 3 % through both confirmation windows. A "no" is a real answer an
 |---|---|
 | History labels done (every break+close, 15m/1h/4h) | 2026-12-21 |
 | History verdict and combination table | 2026-12-23 |
-| Demo take-all trades on 15m, 1h, 4h | from 2027-01-04 |
+| Demo take-all trades on 15m, 1h, 4h | from about 2026-12-21 (after the safety review) |
 | Removal finished, system light and focused | 2027-01-15 |
 | Learned model serving on demo (only after a pass) | earliest 2027-02-01; closed if not by 2027-03-31 |
 | Demo forward pass (3 months) | earliest 2027-05-03 |
 | First real money, tiny size | only after that pass, a real-money card and your unlock; **may not happen** |
 
-*Section below is the October 2026 view; ADR 0106 and ADR 0125 replace its goal. The limits stand.* **Account, loss limit and goal ([ADR 0004](decisions/0004-starting-account-and-daily-target.md)):** your IC Markets demo is £1,000 GBP, and goldbot reads the balance from the broker. You never lose more than £50 in a day. The tighter design caps apply first (about £15–£20 at £1,000: two losing trades stop new entries for the day), and exits are never blocked. The goal is £50 or more on good days and less on poor ones. As a monthly *average* it is realistic at about £21k–£53k. At £1,000 only 15-minute strategies can trade, at the smallest size (about £8 of risk). That needs two fixes first: a currency bug in sizing and the small-account rule. 1h opens at about £1,650, 4h at £3,300 and daily at £7,900. Progress is reported monthly: average £/day, % return, best days and drawdown.
+*Section below is the October 2026 view; ADR 0106 and ADR 0125 replace its goal, and the lot setting (default 0.01) replaces its balance-based sizing and timeframe milestones. The limits stand.* **Account, loss limit and goal ([ADR 0004](decisions/0004-starting-account-and-daily-target.md)):** your IC Markets demo is £1,000 GBP, and goldbot reads the balance from the broker. You never lose more than £50 in a day. The tighter design caps apply first (about £15–£20 at £1,000: two losing trades stop new entries for the day), and exits are never blocked. The goal is £50 or more on good days and less on poor ones. As a monthly *average* it is realistic at about £21k–£53k. At £1,000 only 15-minute strategies can trade, at the smallest size (about £8 of risk). That needs two fixes first: a currency bug in sizing and the small-account rule. 1h opens at about £1,650, 4h at £3,300 and daily at £7,900. Progress is reported monthly: average £/day, % return, best days and drawdown.
 
 ## 6. Never do
 - Paste passwords, tokens, MT5 logins, IPs or recovery codes into chat, GitHub or a repo file. **The repo is public.**
