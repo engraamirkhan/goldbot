@@ -6,7 +6,8 @@ levels to enter and exit based on indicators"; "for multiple time frames"; "and 
 are profitable". Standing: no added spend; "retrain and fine tune weights based on the output".
 
 Written **before any box-learn-v1 candidate count, label, fit or statistic exists**. Nothing is run, read or booked by
-this card. **Status: draft rev 1, awaiting quant-reviewer** (open questions §13). Demo only; real money never.
+this card. **Status: rev 2, quant-reviewer SIGN WITH CHANGES on rev 1 (2c115191); findings 1-8 applied here (§14).** Findings
+1, 7 and 8 bind before any label is computed. Demo only; real money never.
 Holdout 2025-10-01..2026-09-30 sealed. test_old and confirm are read once each, after a learn PASS (§6).
 
 ## 0. Evidence and honest prior
@@ -30,8 +31,13 @@ elements are: (i) the levels are learned (pullback limit entries, wider ATR stop
 moves cost in R, the stated cause of ML-M2's failure; (ii) the MFI, trend and box gates become features, not filters;
 (iii) multi-timeframe box and MFI context (15m to 1w), which no earlier screen used; (iv) the 1h to 1w variants, where
 cost in R is 2 to 10 times smaller. All four are still **bar-derived**, so this is **not** a new information source
-in R-20's sense. **It is a re-test of the R-15/R-20 family under the owner's directive.** The quant-reviewer rules on
-the exception (§13 Q1), and K is charged in full (§9).
+in R-20's sense. **It is a re-test of the R-15/R-20 family under the owner's directive** (retired_id R-15/R-20), and K
+is charged in full (§9).
+
+**Directive exception to R-20 (condition not met; RD and quant 2026-12-15, owner rule 11-26). Falsifiable claim: cost
+in R drops at higher T or with wider stops while the gross edge per ATR survives. Stage 0 reports C_all gross per ATR
+by T, label-blind. If the verdict is NULL, ABSTAIN or HARMFUL, every bar-derived box model on 5m-1w is closed with no
+further directive exception.**
 
 **Prior.** P(learn PASS) about 8 %. P(PASS through test_old and confirm) about 3 %. Most likely outcome: ABSTAIN or
 NULL at 15m/1h, with too few events at 1d/1w for a read. The per-timeframe cost table (§1 Stage 0) is informative
@@ -43,13 +49,17 @@ whatever the verdict. P(at least one combination rule confirmed, §8) about 10-1
   This is `decide_with_stop` with `force_mfi=True`, with no trend gate, no golden-zone gate and no stop-fit skip.
   Both sides. Boxes are `smc_replica` / `ReplicaParams()` boxes in force at t (prefix-invariant,
   `tests/test_box_break_close.py`). One candidate per (T, bar, side). Candidates on different T overlap in time:
-  the event key is (T, decision_utc, side), and SEs are day-clustered across timeframes.
+  the event key is (T, decision_utc, side), and SEs are clustered on ISO week across timeframes and sides (§6).
 - **Timeframes:** 15m, 1h, 2h, 4h, 1d, 1w. **5m** enters only if Stage 0 shows median decision-time cost ≤ 0.10 R at
   the S1 stop (expected: no; about 0.12 R at today's ATR).
   Hold (bars): 5m 96, 15m 96, 1h 48, 2h 36, 4h 24, 1d 10, 1w 6.
 - **Stage 0 (label-blind, K 0, read before the fit):** candidates per T × year × side, feature coverage, and the
   **median decision-time cost in R per T × stop template**. This is the table the owner reads to see where costs stop
-  killing the edge. It reads no outcome.
+  killing the edge. It reads no outcome. Also label-blind: the share of templates masked by the minimum-lot rule (§2),
+  per T.
+- **Stage 0, the R-20 exception's test quantity:** C_all **gross** mean per candidate in ATR_T units, per T, computed
+  inside the Stage 0 job without exposing net R, the model or any template other than C_all. It is reported, not
+  gated. Its purpose is to show whether a gross edge per ATR exists at higher T for the cost drop to act on.
 
 ## 2. Action space: a finite menu of level templates (frozen)
 
@@ -67,22 +77,38 @@ skip**.
   - A limit must sit on the favourable side of c_t and beyond the stop.
   - X2 and X3 need ≥ 1 R of room.
   - S0 must lie within [0.25, 3] ATR.
-  - Any template with decision-time cost > 0.25 R is infeasible.
+  - Any template with decision-time cost > 0.25 R is infeasible. This is a label-free mask, not a hurdle on the value.
+  - **Minimum lot (quant finding 2):** a template is infeasible when the minimum lot (0.01 = 1 oz) at its stop
+    distance risks more than `MIN_LOT_TOLERANCE` (1.2, `goldbot/risk/sizing.py:30`) × `risk_per_trade` (0.005,
+    `config/settings.yaml:70`) × £1,000. The check uses `research/min_lot.py`'s arithmetic, with the stop distance in
+    bps × a reference price and GBPUSD frozen at signing. This masks most 4h S2 and nearly every 1d/1w template at
+    today's prices. Those labels are reported descriptively. The account, not the cost, binds there.
 - **The MFI-conditioned retest** the owner named is not a separate template. MFI is a feature, so the model learns
   when E1 pays given MFI. A conditional entry would make labels depend on a rule the model is meant to learn.
 - **Swing stops** are left out to keep K small; S0 is the structural option.
 - **Labels, 1m mid bars, every feasible template, no look-ahead:**
-  - A limit fills when a 1m mid low (long) or high (short) after decision + send delay reaches the limit L. The fill
-    price is L, plus the full round-trip cost. Gaps never improve the fill.
+  - A limit fills only when the **ask (long) or bid (short)** reaches L on a 1m bar strictly after decision + send
+    delay: mid low ≤ L − h (long) or mid high ≥ L + h (short), with h = the frozen half spread. The fill is at L. Net R
+    is computed on mid prices, entry mid L − h (long) or L + h (short), with the round trip charged once. Gaps never
+    improve the fill.
   - No fill within its life means label 0 R and no cost.
   - Stop levels for bar j use bars before j only. A bar touching both stop and target counts as the stop. A fill bar
     that also touches the stop counts as a stop.
   - The time exit is the close of the last bar.
-  - These are the conventions of `rl_exits.fixed_template` and `geo_labels`. Every R value comes from MFE/MAE in ATR.
-- **Costs (realised or higher, never the under-charge):** W2 bps round trip × the session factor
-  max(1, realised/charged) frozen at signing (New York 2.5, London 1.65 (all-session), Asia 1.25; scorecard
-  2026-12-15:75), plus W2 swap per rollover night. The swap matters at 1d/1w: 10 nights × $0.60/oz against a $88
-  ATR is about 0.07 R. Stress: 1.5× cost.
+  - These are the conventions of `rl_exits.fixed_template` and `geo_labels`. **Every label comes from the 1m path
+    itself, never from MFE/MAE summaries** (quant finding 8a). MFE/MAE are auxiliary targets only.
+  - X2 and X3 target levels come from boxes in force at decision_utc on **closed** bars of T and of the next rung.
+  - Labels are clipped at ±10 R before the Huber loss (and in every read, as in geo-v1's e-process).
+- **Costs (realised or higher, never the under-charge):**
+  - Round trip: W2 bps × the session factor. Each factor is the **maximum** of max(1, realised/charged) on the
+    scorecard (New York 2.5, London 1.65 (all-session), Asia 1.25; scorecard 2026-12-15:75) **and** the
+    COST-DEFAULT-REPIN factor, if that repin is published before the first label.
+  - The factors are **frozen into the label hash** and never revised after the first label.
+  - Swap is charged per actual rollover crossed, with Wednesday's charged ×3. It matters at 1d/1w: 10 nights ×
+    $0.60/oz against an $88 ATR is about 0.07 R.
+  - Spread, slippage and commission sit in the label only. There is no second cost hurdle in the decision rule
+    (take iff predicted net > 0).
+  - Stress: 1.5× cost.
 
 ## 3. Feature pool, point in time, selection to ≤ 40
 
@@ -151,14 +177,19 @@ are absent. Every higher-timeframe value comes from that timeframe's last **clos
   - **Truncation leg:** a fold's decisions are bit-identical when every row after its year is cut.
   - **Higher-timeframe leg:** shifting every higher-rung `available_utc` one bar later changes no decision made
     before that time.
-  - **Fill leg:** a 1m bar at or before decision + delay never fills a limit.
+  - **Fill leg:** a 1m bar at or before decision + delay never fills a limit. A bar whose ask (bid) does not reach L
+    never fills, even when its mid does.
+  - **Per-event prefix-truncation leg (quant finding 8b):** for a seeded sample of 500 events per T, cut every 1m bar
+    after decision_utc and rebuild. Features, the higher-rung boxes and the X2/X3 target levels must be
+    bit-identical to the full-history build.
   - Upstream PIT tests cited as in geo-v1 (card :177-184).
 
 ## 6. Reading rule (fixed before any data)
 
-Per candidate, at f = 1. V_model = the net R of the chosen template, or 0 if skipped. Events are averaged per key, SEs
-are day-clustered, and bounds are one-sided day-block stationary bootstrap (2,000 draws, mean block 5 days, seed
-20261215) at **97.5 %** (Bonferroni over the two models).
+Per candidate, at f = 1. V_model = the net R of the chosen template, or 0 if skipped. Events are averaged per key.
+**SEs are clustered on ISO week** (both sides together), and bounds are one-sided stationary bootstrap over ISO weeks
+(2,000 draws, **mean block 20 sessions**, seed 20261215) at **97.5 %** (Bonferroni over the two models). The
+day-cluster bound is also computed, and **the wider of the two is the one used** (quant finding 6).
 
 **Controls:**
 - **C_best:** take every candidate at the single best fixed template, chosen on the fold's own training rows.
@@ -176,7 +207,8 @@ are day-clustered, and bounds are one-sided day-block stationary bootstrap (2,00
 2. **HARMFUL**: keep share ≥ 0.05 and ub(kept net mean) < 0. The model's own trades lose, so it is never served.
 3. **ABSTAIN**: keep share < 0.05. The finding is "skip box breaks at these costs". It is **not an edge**.
 4. **PASS**: every condition holds.
-   - P1: lo(kept net mean per kept trade) > 0. Absolute money, the geo-v1 lesson.
+   - P1: lo(kept net mean per kept trade) > 0, in own-stop R. Absolute money, the geo-v1 lesson.
+   - P1b: kept net mean in ATR_T units > 0 (point estimate). This guards against own-R favouring wide stops.
    - P2: lo(Δ vs C_best) > 0, lo(Δ vs C_rand) > 0 and lo(Δ vs C_perm) > 0.
    - P3: kept n ≥ 300, and kept net > 0 in ≥ 3 of the 4 OOF years.
    - P4: kept net mean at 1.5× cost > 0 (point estimate).
@@ -187,12 +219,19 @@ are day-clustered, and bounds are one-sided day-block stationary bootstrap (2,00
 
 **Read per timeframe** (descriptive, never a verdict): n, keep share, kept net, cost in R, and the templates chosen.
 
-**After a learn PASS, the winner only:**
-- **test_old** 2006-02..2009-12, read once, binding: kept net > 0 and Δ vs C_rand > 0, one-sided p ≤ 0.10.
-- **confirm** 2018-01..2025-09, read once: kept net > 0 (point estimate). This window is CONFIRM-SEEN (H-80 R2), so
-  it can veto but not prove.
+**DSR (reported, quant finding 8e):** the deflated Sharpe of the kept book, computed at the registry's K_eff at read
+time. **No 1,500-event, 60-event or DSR gate is claimed by this card.** Those promotion gates stay unmet until a
+separate promotion card.
 
-Both reads go through the read-once ledger (`windows.READ_ONCE_FAMILIES`, family `box_learn_v1`).
+**After a learn PASS, the winner only:**
+- **test_old** 2006-02..2009-12, read once, binding. It needs one-sided p ≤ 0.05 on kept net > 0 **and** on Δ vs
+  C_rand > 0, with ISO-week clustering. **Kept n ≥ 150 is required; below it the verdict is NOT_READY**, nothing is
+  served, and no second look is allowed.
+- **confirm** 2018-01..2025-09, read once, as a veto. It needs kept net > 0, Δ vs C_rand > 0 (point estimates), and
+  kept net > 0 over 2021-22. This window is CONFIRM-SEEN (H-80 R2), so it can veto but not prove.
+
+**Read-once ledger keys** (`windows.READ_ONCE_FAMILIES`): `box_learn_v1/model` and `box_learn_v1/rules` are separate.
+The model's test_old read comes first; the rules' test_old read follows it.
 
 **Power, stated now.** With a per-trade SD of about 1.2 R, lo > 0 for a kept edge of +0.10 R needs about 800 kept
 trades at 97.5 %. At +0.05 R it needs about 3,200. Below that, a NULL is reported as "NULL (underpowered)". 1d/1w
@@ -207,25 +246,26 @@ add few events. Stage 0 states whether the pool can reach 800 kept.
 | ABSTAIN | owner-facing finding "box breaks do not pay at realised costs on any learned level set"; R-15 extends to 5m-1w; no box model card without a non-bar information source |
 | NULL / HARMFUL | the same retirement; HARMFUL names the timeframes that lost |
 | NOT_READY | a data-engineer problem (rows or coverage), not a model verdict; no refit under this K |
-| NN UNSTABLE | the LightGBM verdict stands alone; any NN retry is a new spec (K +1) |
+| NN UNSTABLE | the LightGBM verdict stands alone; the combination rules (§8) are derived from LightGBM only; any NN retry is a new spec (K +1) |
+| NULL, ABSTAIN or HARMFUL (any) | the R-20 exception closes: every bar-derived box model on 5m-1w is closed with no further directive exception (§0) |
 
 ## 8. Indicator-combination read (owner: "which combination of indicators are profitable")
 
 - **Discovery, learn only, inside each training fold:**
   - SHAP interaction values for LightGBM (`shap` TreeExplainer; a free dependency).
   - Pairwise Friedman H-statistics for the NN, on 2,000 sampled training rows.
-  - A depth-≤ 3 surrogate tree fitted to the NN's chosen (template or skip) on the training rows. Its thresholds are
-    snapped to the fold's training deciles.
+  - A depth-≤ 3 surrogate tree fitted to the NN's chosen (template or skip) on the training rows (LightGBM's if the NN
+    is UNSTABLE). Its thresholds are snapped to the fold's training deciles.
   - A rule is (≤ 3 conditions, T, template). Example: "k1 MFI turned up from ≤ 20 AND k2 trend with side AND box
     height 1-2 ATR → E1, S0, X3".
 - **Cap, declared now: at most 40 rules.** Only rules that appear in ≥ 2 of the 4 folds and in ≥ 3 of the 5 seeds
   survive. They are ranked by training-row net R, and the cap applies to that ranking.
 - **Confirmation:** each rule is scored once on test_old 2006-02..2009-12, net of §2 costs, per T, against a
   **random take at the rule's matched rate** (same T, same template, seeded). BH-FDR is applied at q 0.10 across the
-  ≤ 40 rules. Survivors are scored once on confirm 2018-01..2025-09, again with BH-FDR q 0.10, and need day-block lo95
-  of net > 0 and of Δ vs random > 0.
-- **Labels:** only rules confirmed in both windows are reported as **profitable**. Everything else is labelled
-  **descriptive, not an edge**.
+  ≤ 40 rules. Survivors are scored once on confirm 2018-01..2025-09, again with BH-FDR q 0.10, and need ISO-week lo95
+  of net > 0 and of Δ vs random > 0 (the wider bound, §6).
+- **Labels:** a rule that passes both windows is labelled **"confirmed (confirm-seen)"**, never just "profitable",
+  because the confirm window is seen for this family. Everything else is labelled **descriptive, not an edge**.
 - **This read runs whatever the model verdict is.** A rule is a learned filter plus geometry, so a confirmed rule
   becomes a candidate arm with its own card. It is never served from this card.
 - **Owner table:** rule, T, template, n, net R, day-block lo95, Δ vs random, stability (folds, seeds), and status
@@ -244,9 +284,19 @@ add few events. Stage 0 states whether the pool can reach 800 kept.
 
 - **Pooling choice:** one pooled model per learner, no per-T verdict, so the six timeframes are not six trials. A
   per-T PASS claim would have been K 12 for the two learners; it is not made.
-- **Budget:** 2026Q4 is fully used (`hypotheses.md:309`, 55 of 55). All 3 trials are booked in **2027Q1** by the
-  evaluator after `check_budget`, before any fit. Raising a quarter's budget is an owner decision (`config.py:1117`);
-  it is not assumed.
+- **Budget:** 3 trials booked by the evaluator after `check_budget` in the quarter of execution (2026Q4 under ADR 0073
+  if the canonical count allows, else 2027Q1 under ADR 0099). 2026Q4 runs under the owner override of 3,500
+  (`config/settings.yaml:279`, `docs/decisions/0073-owner-trial-budget-2026q4.md`), with about 3,437 used as of the
+  mirror to 11-30 (`prereg-amendment-2026-12-02-dp-v1-encoder-v3.md:280`). Raising a quarter's budget is an owner
+  decision; it is not assumed.
+- **retired_id R-15/R-20.** Every registry row of this card carries it.
+- **Retired-family exploration cap: note for RD and quant (2026-12-15).** This card exceeds RETIRED_EXPLORATION = 1
+  (`goldbot/research/director.py:143`). 2026Q4's shared slot is used, and 2027Q1's belongs to H-53. It runs only as
+  the owner-directive exception in §0. **Running it under the new family name `box_learn_v1` must not bypass that
+  cap.** The registry rows carry retired_id R-15/R-20, so `registry.py`'s retired-exploration check (`:969-973`)
+  counts them, and the evaluator records the over-cap booking against this note.
+  - RD: pending
+  - quant: pending
 - **Compute (Mac CPU, 0 spend):**
 
   | Step | Estimate |
@@ -295,11 +345,40 @@ COT and GLD as features are excluded (R-19, R-20).
 ## 12. Owner-only decisions (flagged, none assumed)
 
 - Real-money use needs a new card, BH at real K on live fills and the owner's unlock.
-- A 2027Q1 budget raise, if the evaluator's `check_budget` refuses.
+- A budget raise for the quarter of execution, if the evaluator's `check_budget` refuses. Raising RETIRED_EXPLORATION
+  itself, if RD and quant do not sign the §9 note.
 - **Engine pending-order support:** limit entries are emulated as market-at-touch. Native limits are an architect
   decision, not the owner's.
 
-## 13. Open questions for quant-reviewer
+## 13. Reuse set (CTO removal plan)
+
+| Piece | Reuse or new |
+|---|---|
+| Spec id, family | **new**: `box-learn-v1`, family `box_learn_v1` (ledger keys `/model`, `/rules`); its own spec_sha over a `BoxLearnSpec` dump + module bytes, as geo-v1 |
+| Candidates | reuse `goldbot/specialists/box_break_close.py` `decide_with_stop(force_mfi=True)`, `goldbot/features/smc_replica.py` boxes; new thin `research/box_learn_candidates.py` for the gate-free event and 2h/1d/1w holds |
+| Features | reuse `self_retrain.FEATURES` (37), `features/mfi_signals.py` (6), `smc_replica` columns; new `research/box_learn_features.py` for groups A, B, C, C' and the rung ladder. The full 88-pool names are frozen in the spec; the 37 selected names are written to every artifact |
+| Rows builder | reuse `goldbot/research/history_rows.py` (`assert_sealed`, parity C5, `engine_rows`) and `scripts/research/geo_history_rows.py` as the template; new `scripts/research/box_learn_rows.py` |
+| Labeller | reuse `rl_exits.fixed_template` replay conventions and `geo_labels` cost plumbing; **new** `research/box_learn_labels.py` (limit fills on ask/bid, X2/X3 levels, rollover swap) |
+| Models | new `research/box_learn_nn.py` (torch fit, `.npz` export, numpy forward) and `research/box_learn_v1.py` (gate, controls, bounds, leak suite; reuses `rl_exits._day_block_lo` generalised to ISO-week blocks) |
+| Loop | reuse `geo_loop` / `geo_store` / `geo_constants` **patterns** (shadow, champion, revert, kill sims); new `research/box_learn_loop.py` and its store tables. `goldbot/ops/geo_jobs.py` is hard-wired to closed geo-v1 and is **not** reused |
+| Jobs | **new** `goldbot/ops/box_learn_jobs.py`: `box_learn_label` (daily, after the nightly labeller), `box_learn_finetune` (daily), `box_learn_refit` (Sunday), `box_learn_rules` (Sunday combination table) |
+| Serve path | new `engine/box_learn_serve.py` on the geo_serve pattern (fail closed, RiskGate only, tighten-only mover, market at touch for E1-E3) |
+| Refit bar source | **broker bars** (`engine/broker_bars.py`) for demo rows; Dukascopy history is pinned in the booked rows file. The Dukascopy pull is failing on 503s, so no refit depends on a fresh pull |
+
+## 14. Quant findings applied (rev 2)
+
+| # | Finding | Applied |
+|---|---|---|
+| 1 HIGH | R-20 exception verbatim; note on the R-20 row | §0, §1 Stage 0, §7; `hypotheses.md` R-20 row |
+| 2 MED | minimum-lot mask; P1 in own R + P1b in ATR; clip ±10 R | §2, §6 |
+| 3 LOW | 1 trial with K_eff +40; separate ledger keys, model test_old first; rules from LightGBM if the NN is UNSTABLE | §6, §7, §8 |
+| 4 MED | test_old p ≤ 0.05 on both, kept n ≥ 150; confirm veto incl. 2021-22; "confirmed (confirm-seen)" | §6, §8 |
+| 5 MED | cost factors max(current, repin), frozen in the label hash; swap per rollover, Wednesday ×3; no second hurdle | §2 |
+| 6 MED | ISO-week clustering, mean block 20 sessions, the wider bound used | §1, §6, §8 |
+| 7 HIGH | budget text; retired_id; over-cap note with RD and quant lines pending | §9, §12 |
+| 8 HIGH | labels from the 1m path only; per-event prefix truncation; ask/bid limit fills; DSR reported, no gate claimed | §2, §5, §6 |
+
+## 15. Questions answered by the quant review (rev 1 §13, kept for the record)
 
 1. **R-20 exception:** is the owner directive enough to reopen box meta-labelling without a non-bar source, given
    ML-M2's stated cause (cost) is what the level menu attacks?
