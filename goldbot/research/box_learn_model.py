@@ -397,7 +397,8 @@ def load_window(stage_dir: Path, tfs: Sequence[str], features: Mapping[str, pd.D
     tab = pq.read_table(stage_dir / "labels.parquet",
                         columns=["event_id", "entry", "stop", "exit", "status", "stop_dist", "cost_usd", "net_usd",
                                  "net_atr", "net_r"],
-                        filters=[("entry", "in", list(BL.SERVABLE_ENTRIES)), ("stop", "in", list(BL.SERVABLE_STOPS))])
+                        filters=[("entry", "in", list(BL.SERVABLE_ENTRIES)), ("stop", "in", list(BL.SERVABLE_STOPS)),
+                                 ("event_id", "in", list(ids))])
     lab = tab.to_pandas()
     row = ids.get_indexer(lab["event_id"])
     lab = lab[row >= 0]
@@ -504,10 +505,25 @@ def _spearman_abs(x: pd.DataFrame) -> pd.DataFrame:
         return x.corr(method="spearman", min_periods=30).abs()
 
 
+def _stab_gain(args: tuple[str, np.ndarray, dict[str, Any], int, int]) -> np.ndarray:
+    """One stability-selection draw (in a spawned worker): the LightGBM gain of every pool column on `rows`."""
+    d, rows, spec_d, seed, threads = args
+    a = {k: np.load(Path(d) / f"{k}.npy", mmap_mode="r") for k in ("x", "side", "tf", "mask", "y")}
+    spec = ModelSpec(**spec_d)
+    bst = _lgb_fit(np.asarray(a["x"][rows]), np.asarray(a["side"][rows]), np.asarray(a["tf"][rows]),
+                   np.asarray(a["mask"][rows]), np.asarray(a["y"][rows]), spec, spec.stab_rounds, seed, threads,
+                   list(BF.POOL))
+    return np.asarray(bst.feature_importance(importance_type="gain"), dtype=float)[:len(BF.POOL)]
+
+
 def stability_select(inputs: Inputs, out: OutcomeView, spec: ModelSpec, seed: int, threads: int = 8) -> Selection:
     """Section B1 on training rows only: `stab_draws` ISO-week-blocked half-subsamples; a column reaching the
     LightGBM-gain top `n_select` in >= 60 % of them is kept, the rest filled by frequency; of a pair with |rho| > 0.9
-    (pairwise complete) the less frequent one goes."""
+    (pairwise complete) the less frequent one goes. Draws run in parallel spawned workers (one thread each; the draws
+    are fixed in the parent, so the result does not depend on the worker count)."""
+    import tempfile
+    from concurrent.futures import ProcessPoolExecutor
+    from multiprocessing import get_context
     pool = list(BF.POOL)
     x = inputs.X[pool].to_numpy(np.float64)
     side = inputs.events["side"].to_numpy(float)
@@ -517,12 +533,18 @@ def stability_select(inputs: Inputs, out: OutcomeView, spec: ModelSpec, seed: in
     rng = np.random.default_rng(seed)
     hits = np.zeros(len(pool))
     usable = np.asarray(np.isfinite(x).any(0))
-    for _ in range(spec.stab_draws):
-        pick = rng.choice(uw, size=max(1, len(uw) // 2), replace=False)
-        rows = np.flatnonzero(np.isin(weeks, pick))
-        bst = _lgb_fit(x[rows], side[rows], tf[rows], inputs.mask[rows], out.atr[rows], spec, spec.stab_rounds,
-                       seed, threads, pool)
-        gain = np.asarray(bst.feature_importance(importance_type="gain"))[:len(pool)]
+    draws = [np.flatnonzero(np.isin(weeks, rng.choice(uw, size=max(1, len(uw) // 2), replace=False)))
+             for _ in range(spec.stab_draws)]
+    with tempfile.TemporaryDirectory(prefix="box-learn-stab-") as d:
+        for k, v in (("x", x), ("side", side), ("tf", tf), ("mask", inputs.mask), ("y", out.atr)):
+            np.save(Path(d) / f"{k}.npy", v)
+        jobs = [(d, rows, spec.model_dump(), seed, 1) for rows in draws]
+        if threads > 1 and len(jobs) > 1:
+            with ProcessPoolExecutor(max_workers=min(threads, len(jobs)), mp_context=get_context("spawn")) as ex:
+                gains = list(ex.map(_stab_gain, jobs))
+        else:
+            gains = [_stab_gain(j) for j in jobs]
+    for gain in gains:
         gain = np.where(usable, gain, -1.0)
         top = np.argsort(-gain, kind="stable")[:spec.n_select]
         hits[top[gain[top] > 0]] += 1
@@ -542,6 +564,24 @@ def stability_select(inputs: Inputs, out: OutcomeView, spec: ModelSpec, seed: in
         if len(kept) == spec.n_select:
             break
     return Selection(names=tuple(kept), freq={pool[i]: float(freq[i]) for i in range(len(pool)) if freq[i] > 0})
+
+
+_SELECTIONS: dict[str, Selection] = {}
+
+
+def _selection(itr: Inputs, otr: OutcomeView, spec: ModelSpec, seed: int, threads: int) -> Selection:
+    """`stability_select`, memoised on the exact training rows (event ids, features, mask, labels), the spec and
+    the seed: both learners, the planted leg and the truncation leg see the same training rows of a fold and so the
+    same selection; any change of rows or labels (the shuffle leg) selects afresh."""
+    h = hashlib.sha256(spec.model_dump_json().encode())
+    h.update(str(seed).encode())
+    h.update("\n".join(itr.events["event_id"].astype(str)).encode())
+    for a in (itr.X.to_numpy(np.float64), itr.mask, otr.atr):
+        h.update(np.ascontiguousarray(a).tobytes())
+    key = h.hexdigest()
+    if key not in _SELECTIONS:
+        _SELECTIONS[key] = stability_select(itr, otr, spec, seed=seed, threads=threads)
+    return _SELECTIONS[key]
 
 
 # ------------------------------------------------------------------------------------------------ walk-forward
@@ -609,7 +649,7 @@ def _fold(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, learner: str, yea
         raise RuntimeError(f"fold {year}: a test row is in its own training rows")
     itr = inputs.take(tr)
     otr = outcomes.take(tr)
-    sel = stability_select(itr, otr, spec, seed=spec.boot_seed + year, threads=threads)
+    sel = _selection(itr, otr, spec, spec.boot_seed + year, threads)
     names = list(sel.names)
     model_inputs(names, learner)
     x_all = inputs.X[names].copy()
@@ -1267,8 +1307,9 @@ def history_read(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, *, registr
     gv = gbm_values_of(gbm, inputs, outcomes)
     n_cells = score(nn, inputs, outcomes, spec, seed_read=sg, gbm_values=gv, k_eff=keff)
     winners = {tf: winner(n_cells.get(tf), g_cells.get(tf)) for tf in tfs}
-    pooled = {ln: {"v_model": float(np.mean([c.v_model for c in cs.values()])) if cs else 0.0}
-              for ln, cs in (("lightgbm", g_cells), ("nn", n_cells))}
+    pooled = {ln: {"n": float(sum(c.n for c in cs.values())),
+                   "v_model": float(sum(c.v_model * c.n for c in cs.values()) / max(1, sum(c.n for c in cs.values())))}
+              for ln, cs in (("lightgbm", g_cells), ("nn", n_cells))}     # 15m+1h+4h, per candidate: decides nothing
     return (HistoryRead(read_key=key, leak=leak, seed_gate=sg, cells={"lightgbm": g_cells, "nn": n_cells},
                         pooled=pooled, winners=winners, selected={"lightgbm": gbm.selected, "nn": nn.selected},
                         k_eff=keff), gbm, nn)
