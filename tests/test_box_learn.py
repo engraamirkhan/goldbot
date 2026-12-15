@@ -15,10 +15,10 @@ from goldbot.labels.triple_barrier import rollover_nights
 from goldbot.research import box_learn_candidates as BC
 from goldbot.research import box_learn_labels as BL
 
-SPEC = BL.LabelSpec(half_spread_bp=10.0, hold_bars={"15m": 4, "1h": 48, "4h": 24})   # h = $0.10 at L = 100
+SPEC = BL.LabelSpec(hold_bars={"15m": 4, "1h": 48, "4h": 24}, gbpusd=1.25, gbpusd_source="test")
 DEC = pd.Timestamp("2012-03-05 10:00", tz="UTC")                  # a Monday, London session
 L = 100.0
-H = SPEC.half_spread_bp * 1e-4 * L
+H = BL.half_spread(SPEC, L, "london")                       # the fill minutes below are London
 TICK = SPEC.tick
 
 
@@ -210,12 +210,83 @@ def test_a_hold_across_the_wednesday_rollover_pays_three_nights():
 def test_the_cost_factors_are_in_the_label_hash():
     other = SPEC.model_copy(update={"session_factor": {"newyork": 2.6, "london": 1.65, "asia": 1.25}})
     assert other.label_hash() != SPEC.label_hash()
-    assert BL.LabelSpec(half_spread_bp=10.0, hold_bars=dict(SPEC.hold_bars)).label_hash() == SPEC.label_hash()
+    assert BL.LabelSpec(hold_bars=dict(SPEC.hold_bars), gbpusd=1.25, gbpusd_source="test").label_hash() == \
+        SPEC.label_hash()
+    assert SPEC.model_copy(update={"gbpusd": 1.26}).label_hash() != SPEC.label_hash()
+    assert SPEC.model_copy(update={"gbpusd_source": "x"}).label_hash() != SPEC.label_hash()
 
 
-def test_the_half_spread_has_no_default():
-    with pytest.raises(ValueError):
-        BL.LabelSpec()  # type: ignore[call-arg]
+# ------------------------------------------------------------------------------------------- quant 2026-12-15 changes
+def test_h_is_half_the_quoted_spread_of_the_w2_round_trip_at_the_fill_minutes_session_factor():
+    assert BL.W2_SPREAD_BP == pytest.approx(0.575 * 0.12 / 0.23)               # $0.12 of the $0.23 at $4,000
+    assert BL.LabelSpec().spread_bp == BL.W2_SPREAD_BP
+    for sess, f in (("london", 1.65), ("newyork", 2.5), ("asia", 1.25)):
+        assert BL.half_spread(SPEC, 2000.0, sess) == pytest.approx(0.5 * 0.30 * f * 1e-4 * 2000.0)
+
+
+def test_a_new_york_fill_minute_needs_the_new_york_half_spread():
+    b = _minutes("2012-03-05 12:00", 400)
+    dec = pd.Timestamp("2012-03-05 13:30", tz="UTC")
+    h_ny = BL.half_spread(SPEC, L, "newyork")
+    _set(b, "2012-03-05 13:35", lo=L - BL.half_spread(SPEC, L, "london") - TICK)   # through at London h, not NY h
+    _set(b, "2012-03-05 13:40", lo=L - h_ny - TICK)
+    entries, _ = _label(b, _cand(decision_utc=dec))
+    e1 = _entry(entries, "E1")
+    assert e1["entry_utc"] == pd.Timestamp("2012-03-05 13:40", tz="UTC")
+    assert e1["entry_mid"] == pytest.approx(L - h_ny)
+
+
+def test_the_round_trip_is_half_at_the_entry_sessions_factor_and_half_at_the_exits():
+    b = _minutes("2012-03-05 11:00", 400)
+    spec = SPEC.model_copy(update={"hold_bars": {"15m": 8}})
+    _, labels = _label(b, _cand(decision_utc=pd.Timestamp("2012-03-05 12:00", tz="UTC")), spec=spec)
+    t = _lab(labels, "E0", "S_none", "X_next")                  # London entry, time exit in the 13:59 minute (NY)
+    assert t["exit_reason"] == "time"
+    assert t["cost_usd"] == pytest.approx(0.575 * 1e-4 * 101.0 * (0.5 * 1.65 + 0.5 * 2.5))
+
+
+def test_key_zone_exits_target_the_zones_near_edge():
+    b = _minutes("2012-03-05 09:00", 400)
+    _, labels = _label(b, _cand())                              # long at 101: resistance zone 104.9-105.1, pct 85
+    assert _lab(labels, "E0", "S_atr1", "X_kz")["target_px"] == 104.9
+    assert _lab(labels, "E0", "S_atr1", "X_kz80")["target_px"] == 104.9
+    _, sl = _label(_minutes("2012-03-05 09:00", 400, px=99.0),
+                   _cand(side=-1, level=L, box_top=102.0, box_bottom=L, close=99.0, box_tops=[102.0, 96.0],
+                         box_bots=[L, 94.0], kz_price=[95.0, 100.5], kz_lo=[94.9, 100.4], kz_hi=[95.1, 100.6],
+                         kz_role=[-1, 1], kz_strength_pct=[90.0, 10.0]))
+    assert _lab(sl, "E0", "S_atr1", "X_kz")["target_px"] == 95.1
+
+
+def test_the_atr_label_is_unclipped_while_r_is_clipped_at_ten():
+    b = _minutes("2012-03-05 09:00", 400)
+    _set(b, "2012-03-05 10:30", h=140.0)                       # a +39 move: X_2R on S_atr1 caps it, X_htf (110) not
+    _, labels = _label(b, _cand(atr_t=1.0))
+    r = _lab(labels, "E0", "S_atr1", "X_htf")
+    assert r["net_r"] == pytest.approx(min(10.0, r["net_usd"] / 1.0))
+    assert r["net_atr"] == pytest.approx(r["net_usd"] / 1.0) and r["net_atr"] < 10.0
+    b2 = _minutes("2012-03-05 09:00", 400)
+    _set(b2, "2012-03-05 10:30", h=140.0)
+    _, l2 = _label(b2, _cand(atr_t=1.0, htf_tops=[130.0], htf_bots=[128.0]))
+    r2 = _lab(l2, "E0", "S_atr1", "X_htf")
+    assert r2["net_r"] == 10.0 and r2["net_atr"] > 10.0        # the model lane trains on net_atr (Huber 1 ATR_T)
+
+
+def test_feasibility_at_the_fixed_lot_uses_the_frozen_gbpusd_and_both_limit_sets():
+    b = _minutes("2012-03-05 09:00", 400)
+    big = _cand(atr_t=40.0, d_t_dist=120.0, level=2000.0, box_top=2000.0, box_bottom=1990.0, close=2001.0,
+                box_tops=[2000.0, 2100.0], box_bots=[1990.0, 2090.0])
+    _, labels = _label(_minutes("2012-03-05 09:00", 400, px=2001.0), big)
+    rows = labels[(labels["entry"] == "E0") & (labels["exit"] == "X_next")].set_index("stop")
+    # risk at 0.01 lot = stop distance x 1 oz; GBP at 1.25; 15m max_loss 25, icm-probe day 220, the 1k account 50
+    for s in ("S_box", "S_atr1", "S_atr2", "S_D"):
+        gbp = rows.loc[s, "stop_dist"] * 1.0 / 1.25
+        assert rows.loc[s, "risk_usd_lot"] == pytest.approx(rows.loc[s, "stop_dist"])
+        assert bool(rows.loc[s, "feasible_demo"]) == (gbp <= 25.0)
+        assert bool(rows.loc[s, "feasible_1k"]) == (gbp <= 25.0 and gbp <= 50.0)
+    assert not bool(rows.loc["S_atr1", "feasible_demo"]) and bool(rows.loc["S_box", "feasible_demo"])   # $40 = GBP 32 > 25; $15 fits
+    _, l0 = _label(b, _cand(), spec=SPEC.model_copy(update={"gbpusd": None}))
+    assert l0["feasible_demo"].isna().all()                                     # no frozen GBPUSD: no mask
+    assert BL.GBPUSD_2026_12_14 is None or BL.GBPUSD_2026_12_14 > 0
 
 
 # ------------------------------------------------------------------------------------------- D_T rule (B2)
@@ -274,6 +345,8 @@ def test_every_decision_time_column_and_level_is_bit_identical_when_minutes_afte
             assert BL.stop_levels(row, entry, SPEC) == pytest.approx(BL.stop_levels(t, entry, SPEC), nan_ok=True)
             assert BL.exit_levels(row, entry, SPEC) == pytest.approx(BL.exit_levels(t, entry, SPEC), nan_ok=True)
         assert BL.ek_level(row, SPEC)[1] == BL.ek_level(t, SPEC)[1]
+    swings = [BL.stop_levels(r, r["level"], SPEC)["S_swing"] for _, r in pick.iterrows()]
+    assert np.isfinite(swings).any()                           # the S_swing leg is not vacuous
     assert late["kz_price"].map(len).gt(0).all()               # the zone leg is not vacuous
     if tf == "15m":
         assert late["htf_tops"].map(len).gt(0).any()           # nor the higher-rung leg
@@ -318,3 +391,10 @@ def test_the_build_runs_on_fit_windows_only(window, lo, hi):
         sa.span(window, lo, hi)
     assert sa.span("learn", "2012-03-01", "2012-04-01")[2] == pd.Timestamp("2018-01-01", tz="UTC")
     assert sa.span("learn_old", "2004-03-01", "2004-04-01")[2] == pd.Timestamp("2006-01-01", tz="UTC")
+
+
+def test_warm_up_events_before_the_fit_window_never_reach_the_rows():
+    sa = _stage_a()
+    c = pd.DataFrame({"decision_utc": pd.to_datetime(["2009-12-31 20:00", "2010-01-04 10:00"], utc=True)})
+    kept = sa.fit_events(c, "learn")
+    assert kept["decision_utc"].min() >= pd.Timestamp("2010-01-01", tz="UTC") and len(kept) == 1
