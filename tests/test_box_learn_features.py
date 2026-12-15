@@ -9,6 +9,7 @@ import pytest
 
 from goldbot.data.resample import mid, resample_bars, ticks_to_1m
 from goldbot.data.synthetic import synthetic_ticks
+from goldbot.data.timeutil import epoch_ns
 from goldbot.features import key_levels as kl
 from goldbot.features import smc_replica as smc
 from goldbot.features.technical import atr
@@ -31,9 +32,10 @@ def standin_candidates(minutes: pd.DataFrame, tf: str, n: int) -> pd.DataFrame:
     bars = mid(resample_bars(minutes, tf))
     trace: list[tuple[np.ndarray, np.ndarray]] = []
     p = smc.DEFAULT_PARAMS
-    smc.sr_channel_breaks(*(bars[k].to_numpy(float) for k in ("open", "high", "low", "close")), p.sr_pivot_len,
-                          p.sr_width_pct, p.sr_max_channels, p.sr_lookback, p.sr_range_window, trace)
-    ev = rb.events(bars["open"].to_numpy(float), bars["close"].to_numpy(float), atr(bars, 14).to_numpy(float), trace, 96)
+    o, h, lo, c = (bars[k].to_numpy(float) for k in ("open", "high", "low", "close"))
+    smc.sr_channel_breaks(o, h, lo, c, p.sr_pivot_len, p.sr_width_pct, p.sr_max_channels, p.sr_lookback,
+                          p.sr_range_window, trace)
+    ev = rb.events(o, c, atr(bars, 14).to_numpy(float), trace, 96)
     ev = ev.tail(n).reset_index(drop=True)
     dec = pd.DatetimeIndex(pd.to_datetime(bars["visible_at"], utc=True))[ev["idx"].to_numpy(int)]
     return pd.DataFrame({"decision_utc": dec,
@@ -96,8 +98,11 @@ def test_build_returns_the_97_columns_per_candidate_in_candidate_order(built: pd
     assert built.index.equals(cands.index)
     assert (built.dtypes == np.float64).all()
     # break geometry is defined on every candidate (a finite ATR is part of the event)
-    for c in ("box_height_atr", "break_depth_h", "struct_stop_atr", "n_boxes_crossed", "box_touches"):
+    for c in ("box_height_atr", "struct_stop_atr", "n_boxes_crossed", "box_touches", "box_age_bars"):
         assert np.isfinite(built[c]).all(), c
+    # a one-pivot channel has zero height: break depth in box heights is then undefined (NaN), never infinite
+    flat = built["box_height_atr"] == 0
+    assert np.isfinite(built.loc[~flat, "break_depth_h"]).all() and built.loc[flat, "break_depth_h"].isna().all()
     assert (built["struct_stop_atr"] > 0).all() and (built["n_boxes_crossed"] >= 1).all()
 
 
@@ -169,10 +174,16 @@ def test_a_corrected_minute_delays_its_higher_rung_bar(cands: pd.DataFrame, minu
     np.testing.assert_array_equal(a[_k1_cols()].to_numpy(), b[_k1_cols()].to_numpy())
 
 
-def test_prefix_truncation_per_candidate_is_bit_identical(cands: pd.DataFrame, built: pd.DataFrame,
-                                                          minutes: pd.DataFrame, calendar: pd.DataFrame):
+@pytest.mark.parametrize("mature_days", [kl.MATURE_DAYS, 30])
+def test_prefix_truncation_per_candidate_is_bit_identical(cands: pd.DataFrame, minutes: pd.DataFrame,
+                                                          calendar: pd.DataFrame, mature_days: int,
+                                                          monkeypatch: pytest.MonkeyPatch):
     """§B4 per-event prefix truncation: every minute after decision_utc cut, the candidate's 97 values are the same
-    bits."""
+    bits (with the key-zone book counted mature after 30 days too, so group F's values are compared, not NaNs)."""
+    monkeypatch.setattr(F, "KZ_MATURE_DAYS", mature_days)
+    built = F.build_features(cands, minutes, calendar=calendar)
+    if mature_days == 30:
+        assert np.isfinite(built[list(F.GROUPS["F"])].to_numpy()).sum() >= 5 * len(cands)
     vis = pd.to_datetime(minutes["visible_at"], utc=True)
     for i in (0, 3, len(cands) - 1):
         row = cands.iloc[[i]]
@@ -191,11 +202,12 @@ def test_side_signed_columns_flip_with_the_side(built: pd.DataFrame, cands: pd.D
 
 
 def test_the_event_flag_is_a_scheduled_tier1_event_within_two_hours_known_at_decision():
-    dec = pd.DatetimeIndex(pd.to_datetime(["2024-02-01 11:00", "2024-02-01 12:00", "2024-02-01 15:31",
-                                           "2024-02-05 12:00", "2023-12-01 12:00"], utc=True))
+    dec = pd.DatetimeIndex([pd.Timestamp(x, tz="UTC") for x in ("2024-02-01 11:00", "2024-02-01 12:00",
+                                                                 "2024-02-01 15:31", "2024-02-05 12:00",
+                                                                 "2023-12-01 12:00")])
     cal = pd.DataFrame({"event_id": ["a", "b"], "tier": [1, 1], "status": ["scheduled", "scheduled"],
-                        "event_utc": pd.to_datetime(["2024-02-01 13:30", "2024-02-05 13:00"], utc=True),
-                        "available_utc": pd.to_datetime(["2024-01-01", "2024-02-05 12:30"], utc=True)})
+                        "event_utc": [pd.Timestamp("2024-02-01 13:30", tz="UTC"), pd.Timestamp("2024-02-05 13:00", tz="UTC")],
+                        "available_utc": [pd.Timestamp("2024-01-01", tz="UTC"), pd.Timestamp("2024-02-05 12:30", tz="UTC")]})
     out = F.event_flag(dec, cal)
     # 11:00 is 2.5 h before; 12:00 within; 15:31 past +2 h; 02-05 12:00 not yet known; 2023 before coverage
     np.testing.assert_array_equal(out, [0.0, 1.0, 0.0, 0.0, np.nan])
@@ -211,7 +223,9 @@ def test_key_zone_group_reads_the_book_at_decision_re_signed_to_the_side(cands: 
     monkeypatch.setattr(F, "KZ_MATURE_DAYS", 30)
     out = F.build_features(cands, minutes, calendar=calendar)
     dec = pd.DatetimeIndex(pd.to_datetime(cands["decision_utc"], utc=True))
-    fr = kl.key_level_frame(minutes, at=dec)
+    order = np.argsort(epoch_ns(dec), kind="stable")
+    fr = kl.key_level_frame(minutes, at=dec[order])                  # `at` must increase
+    fr = fr.set_axis(order).sort_index()
     side = cands["side"].to_numpy()
     long = side > 0
     np.testing.assert_allclose(out["kz_with_dist_atr"], np.where(long, fr["sup_dist_atr"], fr["res_dist_atr"]))
@@ -221,5 +235,6 @@ def test_key_zone_group_reads_the_book_at_decision_re_signed_to_the_side(cands: 
     assert set(np.unique(out["kz_edge_confluence"])) <= {0.0, 1.0}
     assert (out["kz_ahead_tf_rank"].between(0, len(kl.LEVEL_TFS))).all()
     assert (out["kz_ahead_touches"] >= 0).all()
+    assert np.isfinite(out["kz_with_dist_atr"]).all() and np.isfinite(out["kz_edge_confluence"]).all()
     ok = np.isfinite(out["room_next_box_atr"]) & np.isfinite(out["kz_against_dist_atr"])
     assert np.isfinite(out.loc[ok, "kz_room_minus_box_atr"]).all()
