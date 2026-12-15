@@ -294,3 +294,27 @@ def test_the_holdout_is_refused(bars_1m):
     b["ts_utc"] = pd.to_datetime(b["ts_utc"], utc=True) + pd.Timedelta(days=270)
     with pytest.raises(Exception, match="(?i)holdout"):
         BC.build_candidates(b, "1h")
+
+
+# ------------------------------------------------------------------------------------------- the build's windows
+def _stage_a() -> Any:
+    import importlib.util
+    from pathlib import Path
+    p = Path(__file__).resolve().parents[1] / "scripts" / "research" / "box_learn_stage_a.py"
+    spec = importlib.util.spec_from_file_location("box_learn_stage_a", p)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize(("window", "lo", "hi"), [("test_old", "2007-01-01", "2007-02-01"),
+                                                  ("confirm", "2019-01-01", "2019-02-01"),
+                                                  ("holdout", "2025-11-01", "2025-12-01"),
+                                                  ("learn", "2017-12-01", "2018-01-02")])
+def test_the_build_runs_on_fit_windows_only(window, lo, hi):
+    sa = _stage_a()
+    with pytest.raises(sa.Refused):
+        sa.span(window, lo, hi)
+    assert sa.span("learn", "2012-03-01", "2012-04-01")[2] == pd.Timestamp("2018-01-01", tz="UTC")
+    assert sa.span("learn_old", "2004-03-01", "2004-04-01")[2] == pd.Timestamp("2006-01-01", tz="UTC")
