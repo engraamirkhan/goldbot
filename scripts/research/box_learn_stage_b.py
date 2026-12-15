@@ -172,13 +172,15 @@ def smoke(a: argparse.Namespace) -> int:
     rng = np.random.default_rng(1)
     shuf = out.permuted(rng.permutation(out.n))
     t0 = time.perf_counter()
-    BM.stability_select(inp.take(np.flatnonzero(BM.train_mask(inp.events, 2017, ms.embargo_days))),
-                        shuf.take(np.flatnonzero(BM.train_mask(inp.events, 2017, ms.embargo_days))), ms, seed=1,
-                        threads=a.threads)
-    tick("stability_selection_one_fold_s", t0)
+    if not a.skip_main:
+        BM.stability_select(inp.take(np.flatnonzero(BM.train_mask(inp.events, 2017, ms.embargo_days))),
+                            shuf.take(np.flatnonzero(BM.train_mask(inp.events, 2017, ms.embargo_days))), ms,
+                            seed=1, threads=a.threads)
+        tick("stability_selection_one_fold_s", t0)
     t0 = time.perf_counter()
-    gbm = BM.walk_forward(inp, out, ms, "lightgbm", threads=a.threads, keep_train=True, log=log)
-    tick("lightgbm_walk_forward_s", t0)
+    years = (max(ms.oof_years),) if a.skip_main else None      # --skip-main: one LightGBM fold (shap timing only)
+    gbm = BM.walk_forward(inp, out, ms, "lightgbm", years=years, threads=a.threads, keep_train=True, log=log)
+    tick("lightgbm_walk_forward_s" if not a.skip_main else "lightgbm_one_fold_s", t0)
     t0 = time.perf_counter()
     nn = BM.walk_forward(inp, out, ms, "nn", threads=a.threads, keep_train=True, log=log)
     tick("nn_walk_forward_5_seeds_s", t0)
@@ -285,6 +287,7 @@ def main(argv: list[str] | None = None) -> int:
         if name == "smoke":
             s.add_argument("--tfs", default="4h")
             s.add_argument("--stub-features", action="store_true")
+            s.add_argument("--skip-main", action="store_true", help="one LightGBM fold only (main steps timed already)")
         else:
             s.add_argument("--registry", type=Path, required=True)
             s.add_argument("--ledger", type=Path, required=True)

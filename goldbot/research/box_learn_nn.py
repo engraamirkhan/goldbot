@@ -135,16 +135,20 @@ class Fitted(NamedTuple):
     n_in: int
     epochs: int
 
-    def predict(self, x: np.ndarray, spec: Any = None) -> np.ndarray:
-        """Numpy inference (eval mode: no dropout; exact erf GELU as torch's default)."""
+    def predict(self, x: np.ndarray, spec: Any = None, *, fast: bool = False) -> np.ndarray:
+        """Numpy inference (eval mode: no dropout; exact erf GELU as torch's default). `fast`: float32 and the tanh
+        GELU approximation, for the descriptive Friedman H only (never a decision)."""
         w = self.state
+        dt = np.float32 if fast else np.float64
 
         def lin(h: np.ndarray, k: str) -> np.ndarray:
-            return np.asarray(h @ w[f"{k}.weight"].T + w[f"{k}.bias"], dtype=np.float64)
+            return np.asarray(h @ w[f"{k}.weight"].T.astype(dt) + w[f"{k}.bias"].astype(dt), dtype=dt)
 
         def gelu(h: np.ndarray) -> np.ndarray:
-            return np.asarray(0.5 * h * (1.0 + erf(h / np.sqrt(2.0))), dtype=np.float64)
-        x = np.asarray(x, dtype=np.float64)
+            if fast:
+                return np.asarray(0.5 * h * (1.0 + np.tanh(0.7978846 * (h + 0.044715 * h ** 3))), dtype=dt)
+            return np.asarray(0.5 * h * (1.0 + erf(h / np.sqrt(2.0))), dtype=dt)
+        x = np.asarray(x, dtype=dt)
         h = gelu(lin(gelu(lin(x, "trunk.0")), "trunk.3"))
         return lin(h, "a")[:, _E] + lin(h, "b")[:, _S] + lin(h, "c")[:, _X] + lin(h, "d")
 

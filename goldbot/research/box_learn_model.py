@@ -1460,7 +1460,7 @@ def interaction_report(dec: Decisions, inputs: Inputs, spec: ModelSpec, threads:
 
     def f(z: np.ndarray) -> np.ndarray:
         d = NN.design(z[:, :len(names)], z[:, len(names)], z[:, len(names) + 1], sc)
-        return np.mean([ft.predict(d, spec).max(1) for ft in fits], axis=0)
+        return np.mean([ft.predict(d, spec, fast=True).max(1) for ft in fits], axis=0)
     full = np.column_stack([xa, side, tf])
     h = friedman_h(f, full, list(range(min(spec.h_top, len(names)))))
     return {"friedman_h": {f"{names[j]}*{names[k]}": v for (j, k), v in h.items()}}
