@@ -1,0 +1,225 @@
+"""box-learn-v1 Stage A feature pool (docs/research/prereg-2026-12-15-box-learn-v1.md §B1, frozen at 4e7a3261): the 97
+columns, the multi-TF rung ladder joined asof on `available_utc`, group F key zones, and the leak legs of §B4 that
+the features own (higher-rung `available_utc` shift, per-event prefix truncation). Synthetic bars only."""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from goldbot.data.resample import mid, resample_bars, ticks_to_1m
+from goldbot.data.synthetic import synthetic_ticks
+from goldbot.features import key_levels as kl
+from goldbot.features import smc_replica as smc
+from goldbot.features.technical import atr
+from goldbot.research import arm_rules_redbox as rb
+from goldbot.research import box_learn_features as F
+from goldbot.research import history_rows as HR
+from goldbot.research import self_retrain as sr
+
+
+@pytest.fixture(scope="module")
+def minutes() -> pd.DataFrame:
+    b = ticks_to_1m(synthetic_ticks("2024-01-08", "2024-03-30", ticks_per_minute=1, seed=11))
+    b["available_utc"] = pd.to_datetime(b["visible_at"], utc=True)
+    return b
+
+
+def standin_candidates(minutes: pd.DataFrame, tf: str, n: int) -> pd.DataFrame:
+    """The card's event (`redbox_break`'s break and close on the own-T replica boxes), a stand-in for the labels
+    lane's candidate list: decision_utc, side, tf, level (the broken edge), box_top, box_bottom."""
+    bars = mid(resample_bars(minutes, tf))
+    trace: list[tuple[np.ndarray, np.ndarray]] = []
+    p = smc.DEFAULT_PARAMS
+    smc.sr_channel_breaks(*(bars[k].to_numpy(float) for k in ("open", "high", "low", "close")), p.sr_pivot_len,
+                          p.sr_width_pct, p.sr_max_channels, p.sr_lookback, p.sr_range_window, trace)
+    ev = rb.events(bars["open"].to_numpy(float), bars["close"].to_numpy(float), atr(bars, 14).to_numpy(float), trace, 96)
+    ev = ev.tail(n).reset_index(drop=True)
+    dec = pd.DatetimeIndex(pd.to_datetime(bars["visible_at"], utc=True))[ev["idx"].to_numpy(int)]
+    return pd.DataFrame({"decision_utc": dec,
+                         "side": ev["side"].astype(int), "tf": tf,
+                         "level": np.where(ev["side"] > 0, ev["box_top"], ev["box_bottom"]),
+                         "box_top": ev["box_top"], "box_bottom": ev["box_bottom"]})
+
+
+@pytest.fixture(scope="module")
+def calendar(minutes: pd.DataFrame) -> pd.DataFrame:
+    t0 = pd.Timestamp("2024-01-10 13:30", tz="UTC")
+    return pd.DataFrame({"event_id": ["nfp:a", "cpi:b", "t2:c"], "tier": [1, 1, 2], "status": ["scheduled"] * 3,
+                         "event_utc": [t0, pd.Timestamp("2024-03-12 12:30", tz="UTC"), t0],
+                         "available_utc": [t0 - pd.Timedelta(days=7)] * 3})
+
+
+@pytest.fixture(scope="module")
+def cands(minutes: pd.DataFrame) -> pd.DataFrame:
+    return pd.concat([standin_candidates(minutes, "15m", 6), standin_candidates(minutes, "1h", 3)],
+                     ignore_index=True)
+
+
+@pytest.fixture(scope="module")
+def built(cands: pd.DataFrame, minutes: pd.DataFrame, calendar: pd.DataFrame) -> pd.DataFrame:
+    return F.build_features(cands, minutes, calendar=calendar)
+
+
+# ------------------------------------------------------------------------------------------------ the pool
+def test_the_pool_is_the_cards_97_columns_in_its_eight_groups():
+    assert len(F.POOL) == 97 and len(set(F.POOL)) == 97
+    assert [len(g) for g in F.GROUPS.values()] == [10, 13, 12, 12, 3, 37, 1, 9]
+    assert list(F.GROUPS) == ["A", "B", "B'", "C", "C'", "D", "E", "F"]
+    assert F.POOL == tuple(c for g in F.GROUPS.values() for c in g)
+    # D: the 37 market columns of the sr-v2 rows (self_retrain.FEATURES less the structural-NaN pair)
+    assert F.GROUPS["D"] == tuple(c for c in sr.FEATURES if c not in HR.STRUCTURAL_NAN)
+
+
+def test_a_model_input_set_is_at_most_40_columns_of_the_pool_plus_side_tf_and_template():
+    F.assert_model_inputs([*F.POOL[:37], "side", "tf", "template_id"])           # LightGBM: 37 + 3 = 40
+    F.assert_model_inputs([*F.POOL[:37], "side", "tf"])                          # NN: 39
+    with pytest.raises(ValueError, match="40"):
+        F.assert_model_inputs([*F.POOL[:38], "side", "tf", "template_id"])
+    with pytest.raises(ValueError, match="not in the box-learn-v1 pool"):
+        F.assert_model_inputs(["side", "cot_z52"])
+    with pytest.raises(ValueError, match="twice"):
+        F.assert_model_inputs(["side", "side"])
+
+
+def test_the_rung_ladder_is_own_rung_and_the_next_three_up_with_4h_ending_in_a_constant():
+    assert F.ladder("15m") == ("15m", "1h", "4h", "1d")
+    assert F.ladder("1h") == ("1h", "4h", "1d", "1w")
+    assert F.ladder("4h") == ("4h", "1d", "1w", None)
+    for tf in ("5m", "2h", "1d", "1w"):
+        with pytest.raises(ValueError, match="primary"):
+            F.ladder(tf)
+
+
+def test_build_returns_the_97_columns_per_candidate_in_candidate_order(built: pd.DataFrame, cands: pd.DataFrame):
+    assert list(built.columns) == list(F.POOL)
+    assert built.index.equals(cands.index)
+    assert (built.dtypes == np.float64).all()
+    # break geometry is defined on every candidate (a finite ATR is part of the event)
+    for c in ("box_height_atr", "break_depth_h", "struct_stop_atr", "n_boxes_crossed", "box_touches"):
+        assert np.isfinite(built[c]).all(), c
+    assert (built["struct_stop_atr"] > 0).all() and (built["n_boxes_crossed"] >= 1).all()
+
+
+def test_a_4h_candidates_missing_fourth_rung_is_the_constant(minutes: pd.DataFrame, calendar: pd.DataFrame):
+    c4 = standin_candidates(minutes, "4h", 50)
+    if c4.empty:
+        pytest.skip("no 4h break in the synthetic window")
+    out = F.build_features(c4.tail(1), minutes, calendar=calendar)
+    k3 = [c for c in F.POOL if c.endswith("_k3")]
+    assert len(k3) == 6
+    assert (out[k3] == F.MISSING_RUNG).all().all()
+
+
+def test_a_row_that_is_not_a_break_and_close_is_refused(cands: pd.DataFrame, minutes: pd.DataFrame,
+                                                         calendar: pd.DataFrame):
+    bad = cands.head(1).assign(side=-cands["side"].iloc[0])
+    with pytest.raises(ValueError, match="not a break and close"):
+        F.build_features(bad, minutes, calendar=calendar)
+    off = cands.head(1).assign(decision_utc=cands["decision_utc"].iloc[0] + pd.Timedelta(minutes=1))
+    with pytest.raises(ValueError, match="bar close"):
+        F.build_features(off, minutes, calendar=calendar)
+
+
+# ------------------------------------------------------------------------------------------------ leak legs (§B4)
+def _k1_cols() -> list[str]:
+    return [c for c in F.POOL if c.endswith("_k1")]
+
+
+def test_a_higher_rung_bar_made_available_later_is_not_seen_earlier(cands: pd.DataFrame, minutes: pd.DataFrame,
+                                                                     calendar: pd.DataFrame):
+    """§B4 'higher-rung available_utc shifted one bar': the k1 rung's last closed bar is moved past the decision;
+    the k1 columns must then be the previous bar's, exactly as if that bar did not exist yet."""
+    one = cands[cands["tf"] == "15m"].head(1)
+    dec = pd.Timestamp(one["decision_utc"].iloc[0])
+    rungs = F.rung_frames(minutes, ("15m", "1h", "4h", "1d"))
+    base = F.build_features(one, minutes, calendar=calendar, rungs=rungs)
+    h1 = rungs["1h"]
+    avail = pd.to_datetime(h1.bars["available_utc"], utc=True)
+    p = int(np.flatnonzero(np.asarray(avail <= dec))[-1])
+    shifted_bars = h1.bars.copy()
+    shifted_bars.loc[p, "available_utc"] = dec + pd.Timedelta(hours=1)
+    shifted = F.build_features(one, minutes, calendar=calendar,
+                               rungs={**rungs, "1h": h1._replace(bars=shifted_bars)})
+    # what the k1 rung gives when its last bar is the previous one: the rung built on minutes up to bar p's open
+    cut = minutes[pd.to_datetime(minutes["ts_utc"], utc=True) < pd.Timestamp(h1.bars["ts_utc"].iloc[p])]
+    prev = F.build_features(one, minutes, calendar=calendar, rungs={**rungs, "1h": F.rung_frame(cut, "1h")})
+    k1 = _k1_cols()
+    assert not np.array_equal(base[k1].to_numpy(), shifted[k1].to_numpy(), equal_nan=True)
+    np.testing.assert_array_equal(shifted[k1].to_numpy(), prev[k1].to_numpy())
+    assert shifted["mfi_k1"].iloc[0] == pytest.approx(h1.mfi[p - 1], nan_ok=True)
+
+
+def test_a_corrected_minute_delays_its_higher_rung_bar(cands: pd.DataFrame, minutes: pd.DataFrame,
+                                                       calendar: pd.DataFrame):
+    """The same leg end to end: a minute of the k1 bar written after the decision (visible_at later) makes the whole
+    1h bar unavailable at the decision, so the k1 columns fall back to the previous 1h bar."""
+    one = cands[cands["tf"] == "15m"].head(1)
+    dec = pd.Timestamp(one["decision_utc"].iloc[0])
+    ts = pd.to_datetime(minutes["ts_utc"], utc=True)
+    h1_open = dec.floor("1h") - pd.Timedelta(hours=1)               # the k1 bar: the last 1h bar closed at dec
+    late = minutes.copy()
+    j = int(np.flatnonzero(np.asarray((ts >= h1_open) & (ts < h1_open + pd.Timedelta(hours=1))))[0])
+    late.loc[j, "visible_at"] = dec + pd.Timedelta(minutes=5)
+    late.loc[j, "available_utc"] = dec + pd.Timedelta(minutes=5)
+    a = F.build_features(one, late, calendar=calendar)
+    cut = minutes[ts < h1_open]
+    rungs = F.rung_frames(minutes, ("15m", "1h", "4h", "1d"))
+    b = F.build_features(one, minutes, calendar=calendar, rungs={**rungs, "1h": F.rung_frame(cut, "1h")})
+    np.testing.assert_array_equal(a[_k1_cols()].to_numpy(), b[_k1_cols()].to_numpy())
+
+
+def test_prefix_truncation_per_candidate_is_bit_identical(cands: pd.DataFrame, built: pd.DataFrame,
+                                                          minutes: pd.DataFrame, calendar: pd.DataFrame):
+    """§B4 per-event prefix truncation: every minute after decision_utc cut, the candidate's 97 values are the same
+    bits."""
+    vis = pd.to_datetime(minutes["visible_at"], utc=True)
+    for i in (0, 3, len(cands) - 1):
+        row = cands.iloc[[i]]
+        dec = pd.Timestamp(row["decision_utc"].iloc[0])
+        cut = minutes[np.asarray(vis <= dec)].reset_index(drop=True)
+        again = F.build_features(row, cut, calendar=calendar)
+        assert again.to_numpy().tobytes() == built.iloc[[i]].to_numpy().tobytes(), i
+
+
+# ------------------------------------------------------------------------------------------------ groups
+def test_side_signed_columns_flip_with_the_side(built: pd.DataFrame, cands: pd.DataFrame):
+    trend = built["trend_swing_s_k0"].to_numpy()
+    assert set(np.unique(trend[np.isfinite(trend)])) <= {-1.0, 0.0, 1.0}
+    assert set(np.unique(built["trend_not_against"])) <= {0.0, 1.0}
+    assert ((built["trend_not_against"] == 1) == (built["trend_swing_s_k0"] >= 0)).all()
+
+
+def test_the_event_flag_is_a_scheduled_tier1_event_within_two_hours_known_at_decision():
+    dec = pd.DatetimeIndex(pd.to_datetime(["2024-02-01 11:00", "2024-02-01 12:00", "2024-02-01 15:31",
+                                           "2024-02-05 12:00", "2023-12-01 12:00"], utc=True))
+    cal = pd.DataFrame({"event_id": ["a", "b"], "tier": [1, 1], "status": ["scheduled", "scheduled"],
+                        "event_utc": pd.to_datetime(["2024-02-01 13:30", "2024-02-05 13:00"], utc=True),
+                        "available_utc": pd.to_datetime(["2024-01-01", "2024-02-05 12:30"], utc=True)})
+    out = F.event_flag(dec, cal)
+    # 11:00 is 2.5 h before; 12:00 within; 15:31 past +2 h; 02-05 12:00 not yet known; 2023 before coverage
+    np.testing.assert_array_equal(out, [0.0, 1.0, 0.0, 0.0, np.nan])
+
+
+def test_key_zone_group_is_missing_until_the_book_is_mature(built: pd.DataFrame):
+    assert built[list(F.GROUPS["F"])].isna().all().all()          # 12 weeks of history < MATURE_DAYS 540
+
+
+def test_key_zone_group_reads_the_book_at_decision_re_signed_to_the_side(cands: pd.DataFrame, minutes: pd.DataFrame,
+                                                                         calendar: pd.DataFrame,
+                                                                         monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(F, "KZ_MATURE_DAYS", 30)
+    out = F.build_features(cands, minutes, calendar=calendar)
+    dec = pd.DatetimeIndex(pd.to_datetime(cands["decision_utc"], utc=True))
+    fr = kl.key_level_frame(minutes, at=dec)
+    side = cands["side"].to_numpy()
+    long = side > 0
+    np.testing.assert_allclose(out["kz_with_dist_atr"], np.where(long, fr["sup_dist_atr"], fr["res_dist_atr"]))
+    np.testing.assert_allclose(out["kz_against_dist_atr"], np.where(long, fr["res_dist_atr"], fr["sup_dist_atr"]))
+    np.testing.assert_allclose(out["kz_with_strength_pct"],
+                               np.where(long, fr["sup_strength_pct"], fr["res_strength_pct"]))
+    assert set(np.unique(out["kz_edge_confluence"])) <= {0.0, 1.0}
+    assert (out["kz_ahead_tf_rank"].between(0, len(kl.LEVEL_TFS))).all()
+    assert (out["kz_ahead_touches"] >= 0).all()
+    ok = np.isfinite(out["room_next_box_atr"]) & np.isfinite(out["kz_against_dist_atr"])
+    assert np.isfinite(out.loc[ok, "kz_room_minus_box_atr"]).all()
