@@ -660,3 +660,32 @@ made before any label exists; they change no menu, gate, control, floor or K.
    - Module: `goldbot/research/box_learn_features.py`, object `POOL`.
    - sha: *to be supplied by the feature lane* (the commit that merges it, with the sha256 of the file bytes).
    - The first label refuses to run until this line carries both.
+
+### Rev 5a label errata (2026-12-15, quant-ruled, label-blind, K-neutral)
+
+10. **Half spread and tick.** "h = half the quoted-spread component of the W2 cost of record, frozen in the label hash and scaled by the session factor of the fill minute. The tick is 0.01. Slippage stays in the round trip."
+11. **Secondary timeframes.** "5m, 2h, 1d and 1w give candidates and context only. They have no labels. 1w gives 0 candidates (its boxes need 313 weekly bars), stated as a fact."
+12. **Session costs.** "Half the round trip is charged at the entry session's factor and half at the exit session's factor. h follows item 1."
+    - "Item 1" here means item 10 above, the half-spread rule.
+13. **Hold, purge and embargo.**
+    - The hold is counted from the fill bar.
+    - Purge = entry window + hold.
+    - The 5-day embargo covers the longest case: a 16 h entry window (4 × 4h) plus the 96 h 4h hold.
+14. **Levels.**
+    - X_kz and X_kz80 target the zone's near edge.
+    - S_swing pivots are confirmed on closed bars before the decision; the per-event prefix test covers them.
+    - A missing level is NA, and the template is infeasible.
+    - A target touched on the fill bar is ignored.
+15. **Loss.** "The level-value head is trained on unclipped ATR_T labels with Huber δ = 1.0 ATR_T."
+    - This replaces the body's "masked Huber (δ 2 R) on the clipped labels" (§B3).
+    - The ±10 R clip stays for the reads and the e-process only.
+16. **test_old boundary.**
+    - 2008-09 bars are allowed as warm-up state.
+    - "test_old events whose label horizon crosses 2010-01-01 are dropped."
+17. **GBPUSD.** "GBPUSD = the broker's GBPUSD daily close of 2026-12-14, the last before signing. Its value and source are written into the spec hash."
+18. **Candidate volume (amends item 8): the reconciliation binds before the freeze.**
+    - The labels lane measured 2012 at 15m 7,816 (about 30 a day), 1h 1,939 and 4h 499. That puts the fit windows at
+      about 110k events, against the card's estimate of about 33k (§9).
+    - The freeze of the label spec waits on the reconciliation against `arm_rules_redbox.events`.
+    - If the counts match, the card's volume figures and its compute estimate (§9) are an estimate error only, and the
+      floors, DSR, embargo and gates are unchanged.
