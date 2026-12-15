@@ -658,8 +658,11 @@ made before any label exists; they change no menu, gate, control, floor or K.
    - Any other outcome returns to the quant before the first label.
 9. **Pool frozen definition: to be pinned before the first label.**
    - Module: `goldbot/research/box_learn_features.py`, object `POOL`.
-   - sha: *to be supplied by the feature lane* (the commit that merges it, with the sha256 of the file bytes).
-   - The first label refuses to run until this line carries both.
+   - **Pinned 2026-12-15:** `goldbot/research/box_learn_features.py` object `POOL`, commit **31347226** (branch
+     `research/box-learn-features`), file sha256
+     **e44f3187904023833c9be844d63335be505e1e4c07dae64b999c7086bf9483ab**. Re-verified with
+     `git show 31347226:goldbot/research/box_learn_features.py | shasum -a 256`.
+   - The first label refuses to run unless the file it imports hashes to this value.
 
 ### Rev 5a label errata (2026-12-15, quant-ruled, label-blind, K-neutral)
 
@@ -689,3 +692,20 @@ made before any label exists; they change no menu, gate, control, floor or K.
     - The freeze of the label spec waits on the reconciliation against `arm_rules_redbox.events`.
     - If the counts match, the card's volume figures and its compute estimate (§9) are an estimate error only, and the
       floors, DSR, embargo and gates are unchanged.
+19. **Item 18 reconciled (2026-12-15).**
+    - **Finding.** The feature lane's March 2012 count matches `arm_rules_redbox.events` exactly: 836 = 637 at 15m,
+      159 at 1h and 40 at 4h. This is an estimate error in the card, not a candidate bug.
+    - **Why the RBR arm path shows 278 / 115 / 40.** It adds filters that the card's event does not have: it drops
+      structural stops under $1 (329 at 15m), events with no next box (26) and the common filters.
+    - **Unchanged:** the floors, DSR, embargo and gates.
+    - **The card's figures, restated (they replace §A4's expected volume, §9's compute and §B5's power note; the
+      frozen body is not edited):**
+      - **Volume.** 2012: 15m 7,816 (about 30 a day), 1h 1,939 (about 7.5), 4h 499 (about 2). The fit windows
+        (2003-05 + 2010-17) hold about 110k events, not about 33k. Demo fills are still bounded by max_open, the retest
+        and the loss caps. Every candidate is replay-labelled.
+      - **Compute.** About 5-7 h of Mac wall time for the history build, labels for 180 templates, stability selection,
+        25 NN fits and SHAP. Zero spend.
+      - **Power.** At a bound of 1 − 0.05/6 with a per-trade SD of about 1.2, a +0.10 kept edge needs about 1,000
+        filled kept trades. The OOF years 2014-17 hold about 30k (15m), 7.5k (1h) and 2k (4h) candidates. All three
+        clear the 400-candidate and 60-per-year floors. 4h reaches 1,000 kept only at a keep-times-fill share of
+        about 0.5 or more, so a 4h NULL is still read as "NULL (underpowered)" when it falls short.
