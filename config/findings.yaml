@@ -1176,11 +1176,19 @@ findings:
     check: {fn: manual, params: {}}
 
   - id: REGISTRY-MISSING-HEALTH
-    title: Health warns when learning rows are configured but the research registry file is missing
+    title: Health warns when a running learning or evidence-bearing arm is refused or demoted at load (registry missing, renumbered or unreadable, evidence doc gone)
     owner: sre
-    severity: low
-    due: 2026-12-29
-    source: "trading-safety review of carrier/cycle-1215 2026-12-15: learning_refusal and the evidence check fail closed when state/research_registry.jsonl is absent, so GD1D/GD1P would be refused (k_id unresolved, evidence demoted) with no alert beyond the start journal. Pass: health WARN on a host where a configured learning row exists and the registry file is missing or unreadable"
+    severity: medium
+    due: 2026-12-22
+    source: "trading-safety review of carrier/cycle-1215 2026-12-15: learning_refusal and the evidence check fail closed when state/research_registry.jsonl is absent, so GD1D/GD1P would be refused (k_id unresolved, evidence demoted) with no alert beyond the start journal. Widened the same day by trading-safety re-verify gap 1 + quant re-verify gap 2 (a registry_sync renumber would demote GD-1, the only sending arm, silently; cf. the learner that was off a week unnoticed) -> medium, due before the next registry change. Pass: health WARN (and Telegram) on a host where a configured learning or evidence-bearing row is demoted or refused at load for any registry/evidence reason, or the registry file is missing or unreadable; test for each cause"
+    check: {fn: manual, params: {}}
+
+  - id: EVIDENCE-REF-BY-HASH
+    title: An evidence reference resolves on (trial number, config_hash), not the trial number alone
+    owner: implementer
+    severity: medium
+    due: 2026-12-22
+    source: "quant re-verify of carrier/cycle-1215 2026-12-15: trial numbers are not unique (#3440 is on three registry rows: xmom prereg, its withdrawal, GD-1; a merge renumbers rows). Today 0 numbers have more than one standing trial, so GD1D/GD1P resolve to the right row; a renumber fails closed (GD-1 demoted), a collision with another standing trial fails open at load (CI doc check still holds). Due 12-22 or before any new evidence row, whichever is first. Pass: EVIDENCE_REF also captures `config_hash <hex>`; evidence_reference_refusal resolves (trial, config_hash) against a standing trial row (hash match if numbers drift; registry identity is (ts, config_hash), registry.row_ref); GD1D/GD1P cite config_hash ba781a2bfb66; CI test asserts the hash appears in the cited doc or its registry row; collision test (two standing #N rows, only the hash match resolves). Also: a withdrawal written by the registry's own withdraw function resolves the trial as withdrawn (trading-safety gap 2)"
     check: {fn: manual, params: {}}
 
   - id: SRE-WEEKEND-BRIDGE-STALL

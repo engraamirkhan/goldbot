@@ -895,8 +895,9 @@ def _registry_trials(path: Path) -> frozenset[int] | None:
 
 
 # EVIDENCE-ONLY-ORDERS reference (quant C1 2026-12-15): what a pass is and where it is recorded. The first document
-# in parentheses is the record (`evidence_reference`); text after it (a learning-class caveat) is allowed
-EVIDENCE_REF = re.compile(r"^(history|confirm) pass: registry trial #(\d+), .+? \((docs/research/[^ )]+\.md)[^)]*\)")
+# in parentheses is the record (`evidence_reference`); text after it (a learning-class caveat) is allowed. No `..` in
+# the path: the record stays under docs/research (security LOW 2026-12-15)
+EVIDENCE_REF = re.compile(r"^(history|confirm) pass: registry trial #(\d+), .+? \((docs/research/(?:(?!\.\.)[^ )])+\.md)[^)]*\)")
 
 
 def evidence_reference(text: str) -> tuple[str, int, str] | None:

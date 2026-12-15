@@ -415,3 +415,14 @@ class _AnyKey(set[Any]):
 
     def __contains__(self, item: object) -> bool:
         return True
+
+
+def test_an_evidence_reference_whose_document_leaves_docs_research_is_not_a_pass_reference() -> None:
+    """Security LOW 2026-12-15: `docs/research/../../README.md` resolves inside the repo, so the document check alone
+    would accept any .md file; the reference must name a document under docs/research."""
+    good = "history pass: registry trial #3440, A1 (docs/research/prereg-2026-11-20-gold-daily.md Result)"
+    assert arms_mod.evidence_reference(good) == ("history", 3440, "docs/research/prereg-2026-11-20-gold-daily.md")
+    for bad in ("history pass: registry trial #3440, A1 (docs/research/../../README.md Result)",
+                "history pass: registry trial #3440, A1 (docs/research/x/../../../HANDOFF.md)"):
+        assert arms_mod.evidence_reference(bad) is None
+        assert "not a pass reference" in (arms_mod.evidence_reference_refusal(bad) or "")
