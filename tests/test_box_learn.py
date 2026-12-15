@@ -286,7 +286,7 @@ def test_candidates_are_box_body_closes_through_the_broken_edge(bars_1m):
     assert (long_["prev_close"] <= long_["level"]).all() and (long_["close"] > long_["level"]).all()
     assert (short["prev_close"] >= short["level"]).all() and (short["close"] < short["level"]).all()
     assert (c["lot"] == 0.01).all() and c["event_id"].is_unique
-    assert (c["d_t_dist"] == pytest.approx(2.5 * c["atr_t"]))
+    assert np.allclose(c["d_t_dist"], 2.5 * c["atr_t"])
 
 
 def test_the_holdout_is_refused(bars_1m):
