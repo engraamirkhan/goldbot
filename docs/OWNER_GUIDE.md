@@ -2,12 +2,36 @@
 
 For Aamir. Each step links to its [RUNBOOK](RUNBOOK.md) section.
 
-## 1. What goldbot does for you
-- Watches gold (XAUUSD) and **proposes** an entry when a tested strategy fires.
-- You tap **Approve** within 90 s; nothing opens without it.
-- Stops, targets and exits are **automatic** and never wait for you.
-- Researches and evolves strategies inside safety rails it cannot loosen.
+## 1. What goldbot does for you (focus of record, 2026-12-15)
+Your decisions of 2026-12-15 ([ADR 0125](decisions/0125-focus-box-learn-no-spend.md)) set one aim: **find out
+whether your box break+close method pays after costs when the system learns the entry, stop and exit levels from
+indicators (MFI and others) on 15m, 1h and 4h, and which indicator combinations are profitable.** Dates:
+[ROADMAP](ROADMAP.md).
+- **One research line, box-learn-v1.** It takes every break+close in 20+ years of gold history with no stop set, so
+  it can learn which stop to use, then reads the verdict under a rule fixed in advance.
+- **Demo next.** From the first session of 2027-01-04, demo accounts take every break+close on 15m, 1h and 4h
+  automatically, with only a wide safety stop and a time exit. If the history read passes, the learned model takes
+  over on demo and retrains itself nightly and weekly from its own results.
+- **Nothing to pay, nothing to do.** No added cost until a strategy is proven. Claude runs every deploy and read.
+- **Everything else is being removed** (waves W1-W5, done by 2027-01-15): other strategies, instruments, research
+  lines, feeds and pages. Screens and sections marked "removed in W<n>" disappear with their wave.
+- **Real money later, only by you.** Only after a 3-month demo pass: you confirm each real-money entry with one tap
+  (90 s); stops and exits are automatic and never wait for you.
 - If anything breaks, **Telegram tells you** within about 6 minutes.
+
+### Reading the box-learn reports
+- **Verdict** (one word, on #34 and in the morning digest the day it is read): **PASS** (the learned levels beat
+  every control after costs, then test_old and confirm are read once each), **NULL** (no proof either way),
+  **ABSTAIN** (the model skips almost every break: "box breaks do not pay at these costs"), **HARMFUL** (its trades
+  lose; never served), **NOT_READY** (too little data: a data fix, not a verdict). Only PASS leads to demo serving.
+- **Per-timeframe table:** for 15m, 1h and 4h, how many breaks, the share the model would take, net R per trade
+  after costs, and cost in R. It describes; it does not decide.
+- **Combination table** ("which indicators work together"): each row is a rule of up to 3 indicator conditions, a
+  timeframe and an entry/stop/exit choice, with trades, net R, the low end of its range, the gain over a random
+  take, and how stable it was across folds and seeds. **"confirmed (confirm-seen)"** means it passed two separate
+  out-of-sample windows; **"descriptive, not an edge"** means it is a pattern only. Never trade a descriptive row.
+- **Demo week** (from 2027-01): net £ and R per timeframe, the model against its controls, the gap between demo
+  fills and history labels, and the combination table recomputed from demo trades.
 
 ## 2. Setup checklist (about 2-3 hours, in order; the first deploy: [deploy/first-deploy.md](deploy/first-deploy.md))
 "Terminal (vm)": Mac Terminal after `ssh ubuntu@<vm public ip>`. Keep `<values>` private.
@@ -117,21 +141,17 @@ without typing the password. Free with Gmail:
 | `order_failed` | Broker refused after retries | Nothing, unless repeated |
 | `drift` | Model drifted; entries halted | After review: `goldbot run drift-review --clear "<note>"` |
 | `stop_rule` | Edge appears gone | Consider `/halt`; ask Claude for options |
-| `model_watch` | A new model's first trades: either a tripwire alarm (badly broken model, the previous one is restored) or `cannot_alarm` (too few trades to judge yet) | Nothing; slow decay is caught by the quarterly `drift` check |
+| `model_watch` (removed in W1, focus 2026-12-15) | A new model's first trades: either a tripwire alarm (badly broken model, the previous one is restored) or `cannot_alarm` (too few trades to judge yet) | Nothing; slow decay is caught by the quarterly `drift` check |
 
 ## 4. Decisions waiting for you
-Batch 1 by 2026-10-31, batch 2 by 2026-12-15 ([queue](ROADMAP.md#5-owner-decision-queue), [rulings A-D](research/preregistration-2027Q1.md#needs-the-owner-before-freezing)).
+**None.** The only owner decision ahead is the real-money unlock, not before the demo forward pass (earliest
+2027-05-03; [queue](ROADMAP.md#5-owner-decision-queue)). The earlier batches (event floor, trial budget, paid
+calendar, other instruments, discovery) are closed by the focus of 2026-12-15.
 
-| Decision | Recommendation |
+The safety windows below are built and off. On demo the team decides them; for real money they stay yours.
+
+| Setting | Recommendation |
 |---|---|
-| Event floor, daily signals (A) | **150 rule-only events: can retire, cannot promote; under 150 = inconclusive** (replaces ROADMAP's 400) |
-| 150-paper-trade gate vs slow strategies (~29 trades/year) | Rule now on a variant: 12 months and >= 60 trades, same expectancy test |
-| Demo cost-probe orders | **Yes**: 0.01 lot, demo, through RiskGate |
-| PROPOSED `gates:` values | Approve as written |
-| Charge discovery K_eff to every later trial | **Yes**: can only make results look worse, never better |
-| Trial budget (B) | Keep 20 a quarter |
-| Paid calendar feed (C) | Not for Q1 |
-| Other instruments (D) | Defer until the slow-TSMOM verdict |
 | Per-agent throttle thresholds (BACKLOG 21, built, off) | Turn on at 3 full losses / 4 bars cooldown / 3 entries a day. The caps are **per decision, per account** (each account counts its own; checked at every entry). After the cooldown the count stays: one more full loss blocks again, until a real shadow win (target or >= 0.25R) of the live model |
 | Open-risk heat cap (BACKLOG 19, built, off) | Turn on at 2% of equity and 2 positions per side. Inert at £1,000 (the combined-notional cap already allows only one 0.01 lot); it matters once two positions fit |
 | Open risk in the daily projection (BACKLOG 35, built, off) | **Yes**, with the £50 limit: two open trades can then never carry the day past it |
@@ -167,6 +187,8 @@ lose. A trade without a stop (for example one you opened by hand) blocks new ent
 per position whether or not these are on.
 
 ## 4a. Share your own trading record (private)
+*Removed in W4 (focus 2026-12-15): box-learn-v1 does not use it, and the team no longer asks for your trades.*
+
 The research team turns how you trade by hand into hypotheses it can test. Your MT5 report holds your account
 number and name, so it **never goes into the repo or GitHub**: it stays in a private folder on your Mac.
 
@@ -192,17 +214,21 @@ trial. The tool refuses to read from or write into any git folder, and a commit 
 tool's own outputs. **Do not paste amounts into the repo** (or GitHub issues).
 
 ## 5. What is honest to expect
-**No strategy is profitable yet.** Dates are earliest-possible.
+**No strategy is profitable yet.** Demo is about -£1,185 since the start, and your method was slightly positive
+before costs but lost after them on 15m. The research team's own estimate of a pass is about 8 % for the history
+read and about 3 % through both confirmation windows. A "no" is a real answer and you get it the day it is read.
 
 | Milestone | When |
 |---|---|
-| Running on Oracle demo | ~2026-11-14 - 12-12, after your setup |
-| Q1 trial verdicts (may all be negative) | 2027-01-04 - 02-28 |
-| A strategy passes the gates | earliest 2027-03; **may not happen** |
-| First real money, tiny size | earliest 2027-10, realistically **2028**, only if gates pass |
-| Full size | earliest 2028-10 |
+| History labels done (every break+close, 15m/1h/4h) | 2026-12-21 |
+| History verdict and combination table | 2026-12-23 |
+| Demo take-all trades on 15m, 1h, 4h | from 2027-01-04 |
+| Removal finished, system light and focused | 2027-01-15 |
+| Learned model serving on demo (only after a pass) | earliest 2027-02-01; closed if not by 2027-03-31 |
+| Demo forward pass (3 months) | earliest 2027-05-03 |
+| First real money, tiny size | only after that pass, a real-money card and your unlock; **may not happen** |
 
-**Account, loss limit and goal ([ADR 0004](decisions/0004-starting-account-and-daily-target.md)):** your IC Markets demo is £1,000 GBP, and goldbot reads the balance from the broker. You never lose more than £50 in a day. The tighter design caps apply first (about £15–£20 at £1,000: two losing trades stop new entries for the day), and exits are never blocked. The goal is £50 or more on good days and less on poor ones. As a monthly *average* it is realistic at about £21k–£53k. At £1,000 only 15-minute strategies can trade, at the smallest size (about £8 of risk). That needs two fixes first: a currency bug in sizing and the small-account rule. 1h opens at about £1,650, 4h at £3,300 and daily at £7,900. Progress is reported monthly: average £/day, % return, best days and drawdown.
+*Section below is the October 2026 view; ADR 0106 and ADR 0125 replace its goal. The limits stand.* **Account, loss limit and goal ([ADR 0004](decisions/0004-starting-account-and-daily-target.md)):** your IC Markets demo is £1,000 GBP, and goldbot reads the balance from the broker. You never lose more than £50 in a day. The tighter design caps apply first (about £15–£20 at £1,000: two losing trades stop new entries for the day), and exits are never blocked. The goal is £50 or more on good days and less on poor ones. As a monthly *average* it is realistic at about £21k–£53k. At £1,000 only 15-minute strategies can trade, at the smallest size (about £8 of risk). That needs two fixes first: a currency bug in sizing and the small-account rule. 1h opens at about £1,650, 4h at £3,300 and daily at £7,900. Progress is reported monthly: average £/day, % return, best days and drawdown.
 
 ## 6. Never do
 - Paste passwords, tokens, MT5 logins, IPs or recovery codes into chat, GitHub or a repo file. **The repo is public.**

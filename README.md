@@ -2,9 +2,19 @@
 
 **Owner? Start with the one-page [owner guide](docs/OWNER_GUIDE.md).**
 
-Phase 0 codebase for the design in *Gold Trading System — Design*. Research runs on a Mac; live execution
-runs on a Windows VPS beside MT5 terminals (IC Markets, Vantage). Aamir confirms entries on Telegram;
-everything after entry is automatic under a RiskGate no model can override.
+**Purpose (focus of record, 2026-12-15, [ADR 0125](docs/decisions/0125-focus-box-learn-no-spend.md)).** Find out
+whether trading every gold (XAUUSD) box break+close pays after realised costs when the entry, stop and exit levels
+are learned from point-in-time indicators (MFI and others) on 15m, 1h and 4h, and which indicator combinations are
+profitable; serve a winner on demo with nightly and weekly retraining; offer real money only after a demo forward
+pass and the owner's unlock. One research line (box-learn-v1), no added spend until a strategy is proven, and
+everything the line and the money rails do not use is being removed (waves W1-W5, by 2027-01-15).
+
+**Status (2026-12-15).** No strategy is profitable yet; demo only. History labels are due 2026-12-21, the history
+verdict 2026-12-23, demo take-all trades from 2027-01-04. Dates and risks: [docs/ROADMAP.md](docs/ROADMAP.md).
+Research runs on a Mac; execution runs beside MT5 terminals on Oracle VMs, under a RiskGate no model can override.
+Real-money entries need the owner's one-tap confirmation; everything after entry is automatic.
+
+The tables below describe the Phase 0 build; parts of it are removed in W2-W4 (focus 2026-12-15).
 
 ## What is here (Phase 0 definition of done)
 
@@ -20,14 +30,15 @@ everything after entry is automatic under a RiskGate no model can override.
 | Multi-timeframe merge without lookahead | `goldbot/features/mtf.py` | done, tested |
 | Spread-adjusted triple-barrier labels + uniqueness weights | `goldbot/labels/` | done, tested |
 | Specialist interface with agent identity (parent, generation, clone/mutate) | `goldbot/specialists/base.py` | done, tested |
-| Session-open specialist (first to build) | `goldbot/specialists/session_open.py` | done, tested |
+| Session-open specialist (first to build) | `goldbot/specialists/session_open.py` | removed in W3 (focus 2026-12-15) |
 | Purged/embargoed walk-forward (15m 24/3/3, 1h 36/6/6), LightGBM meta-labeller, isotonic calibration, deflated Sharpe, trial registry | `goldbot/research/` | done, dry-run green |
 | RiskGate (caps, staged drawdown, blackout, spread, stale data, EV floor, FCA 1:20 margin) + Supervisor | `goldbot/risk/` | done, tested |
 | Broker protocol, paper broker (pessimistic fills), MT5 adapter (Windows), account classifier | `goldbot/execution/` | done; MT5 adapter untested off-Windows |
-| TradingView webhook receiver (IP allow-list, secret, content-hash dedup, intrabar flag, latency) | `goldbot/webhook/app.py` | done, tested |
+| TradingView webhook receiver (IP allow-list, secret, content-hash dedup, intrabar flag, latency) | `goldbot/webhook/app.py` | removed in W2, its config fields in W4 (focus 2026-12-15) |
 
 Built since Phase 0 (see `HANDOFF.md` for status): allocator, Telegram bot, dashboard (`web/`), live engine loop,
-scheduler, news collector, staff agents, population tournament. Not yet built: TradingView ideas collector.
+scheduler, news collector. Staff agents, the population tournament and the TradingView collectors are removed in W2
+(focus 2026-12-15).
 Operating the VPS: `docs/RUNBOOK.md`.
 
 ## Quick start (Mac)

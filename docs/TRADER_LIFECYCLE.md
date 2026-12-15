@@ -1,5 +1,7 @@
 # goldbot against a top gold trader's lifecycle
 
+**Superseded in part (focus of record, owner 2026-12-15, [ADR 0125](decisions/0125-focus-box-learn-no-spend.md)).** This October 2026 review is kept as a dated record. The aim is now one line, box-learn-v1: every gold box break+close, with entry, stop and exit levels and indicator combinations learned on 15m, 1h and 4h, served on demo with nightly and weekly retraining after a pass; real money only after a demo forward pass and the owner's unlock. Six-family idea generation, the allocator and the non-box specialists are removed in W3; the population, tournament, cloning, staff LLM agents and bounded spawning (section 3) are removed in W2; the prioritised roadmap (section 4) is replaced by [docs/ROADMAP.md](ROADMAP.md). The lifecycle stages that stay (sizing, execution, trade management, exits, capital and drawdown management, operational resilience) are the money rails, unchanged.
+
 2026-10-10 · architect review · sources: `docs/DESIGN.md`, `HANDOFF.md`, `docs/TRACEABILITY.md` (row ids below),
 `goldbot/agents/`, `goldbot/research/{population,director}.py`, `goldbot/ops/jobs.py`, `goldbot/engine/runner.py`.
 
