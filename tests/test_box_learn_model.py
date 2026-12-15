@@ -370,6 +370,10 @@ def test_evaluator_read_refuses_unless_invoked_with_the_read_key(tmp_path: Path)
     with pytest.raises(BM.EvaluatorRefused):
         BM.evaluator_read("test_old", read_key="k1", **{**kw, "family": "box_learn_v1/other"})
     assert not calls
+    with pytest.raises(WN.ReadOutOfOrder):                       # no learn read / PASS in the ledger yet
+        BM.evaluator_read("test_old", read_key="k1", **kw)
+    WN.record_read_once(ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": "learn-k"})
+    WN.record_learn_pass(ledger, BM.FAMILY_MODEL, read_key="learn-k", cells={"4h": "lightgbm"})
     assert BM.evaluator_read("test_old", read_key="k1", **kw) == 1
     with pytest.raises(WN.AlreadyRead):
         BM.evaluator_read("test_old", read_key="k1", **kw)

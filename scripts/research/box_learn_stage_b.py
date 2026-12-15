@@ -21,6 +21,7 @@ Outputs stay under ~/tmp (market-derived rows never enter the repository, ADR 00
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import functools
 import json
 import subprocess
@@ -93,6 +94,7 @@ def load(stage_a: Path, tfs: list[str], spec: BL.LabelSpec, stub: bool, *, c5_re
                    "label_hash": json.loads((d / "manifest.json").read_text())["label_hash"]}
         parts.append((inp, out))
     inp, out = BM.concat(parts)
+    inp = dataclasses.replace(inp, excluded=tuple(failed))          # quant pre-read fix 1: C5 columns never selected
     hashes = {v["label_hash"] for v in info.values()}
     if len(hashes) != 1:
         raise SystemExit(f"REFUSED: the windows carry different label hashes {sorted(hashes)}")
@@ -274,10 +276,21 @@ def read(a: argparse.Namespace) -> int:
     merged.sort(key=lambda r: -(r.train_net_r if r.train_net_r is not None else -np.inf))
     rules = BM.RuleRead(source=f"nn:{sorted(stable)} lightgbm:{sorted(set(tfs) - stable)}",
                         rules=tuple(merged[:ms.rule_cap]))
-    aids = {**BM.interaction_report(gbm, inp, ms, a.threads), **BM.interaction_report(nn, inp, ms, a.threads)}
-    rules = rules.model_copy(update={"shap_main": aids.get("shap_main", {}), "friedman_h": aids.get("friedman_h", {})})
+    aids = BM.interaction_report(gbm, inp, ms, a.threads)          # shap TreeExplainer, 2,000 training rows (B7)
+    rules = rules.model_copy(update={"shap_main": aids.get("shap_main", {}),
+                                     "shap_interaction": aids.get("shap_interaction", {})})
     (a.out / "rules_read.json").write_text(rules.model_dump_json(indent=2))
+    winners = {tf: w for tf, w in hr.winners.items() if w}
+    if winners:                                                    # test_old opens only after a learn PASS (B6)
+        WN.record_learn_pass(a.ledger, BM.FAMILY_MODEL, read_key=key, cells=winners)
+        WN.record_learn_pass(a.ledger, BM.FAMILY_RULES, read_key=rkey, cells=winners)
     log(f"wrote {a.out}/history_read.json and rules_read.json")
+    # after the read, not part of it: Friedman H (NN, 2,000 rows), descriptive only
+    try:
+        h = BM.interaction_report(nn, inp, ms, a.threads)
+        (a.out / "friedman_h.json").write_text(json.dumps(h, indent=2, default=str))
+    except Exception as exc:                                       # never touches the read's outputs
+        log(f"Friedman H (descriptive) failed: {exc!r}")
     return 0
 
 

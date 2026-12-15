@@ -273,7 +273,17 @@ READ_ONCE_FAMILIES: dict[str, frozenset[Window]] = {
     "box_learn_v1/model": frozenset({Window.LEARN, Window.TEST_OLD, Window.CONFIRM}),
     "box_learn_v1/rules": frozenset({Window.LEARN, Window.TEST_OLD, Window.CONFIRM}),
 }
+# family -> the order its read-once windows open in (quant pre-read fix 5, box-learn-v1 section B6): test_old only
+# after a learn PASS is in the ledger (`record_learn_pass`), confirm only after test_old was read
+READ_ORDER: dict[str, tuple[Window, ...]] = {
+    "box_learn_v1/model": (Window.LEARN, Window.TEST_OLD, Window.CONFIRM),
+    "box_learn_v1/rules": (Window.LEARN, Window.TEST_OLD, Window.CONFIRM),
+}
 READS_LEDGER = "window_reads.jsonl"     # beside the research registry (state/), never committed
+
+
+class ReadOutOfOrder(PermissionError):
+    """A read-once window asked for before the windows its family's READ_ORDER puts first."""
 
 
 class LedgerCorrupt(ValueError):
@@ -376,7 +386,39 @@ def reads_of(ledger: Path | str, family: str) -> set[Window]:
 
 def _rows_of(ledger: Path, family: str, window: Window) -> list[dict[str, Any]]:
     rows = read_ledger(ledger)
-    return [r for r in rows if r.get("family") == family and r.get("window") == window.value]
+    return [r for r in rows if r.get("family") == family and r.get("window") == window.value
+            and r.get("status") != LEARN_PASS]
+
+
+LEARN_PASS = "learn_pass"
+
+
+def _check_order(ledger: Path, family: str, w: Window) -> None:
+    order = READ_ORDER.get(family)
+    if not order or w not in order or order.index(w) == 0:
+        return
+    rows = [r for r in read_ledger(ledger) if r.get("family") == family]
+    if w is Window.TEST_OLD:
+        if not any(r.get("window") == Window.LEARN.value and r.get("status") == LEARN_PASS for r in rows):
+            raise ReadOutOfOrder(f"{family!r}: test_old opens only after a learn PASS is recorded in the ledger")
+    for prev in order[:order.index(w)]:
+        if not any(r.get("window") == prev.value and r.get("status") != LEARN_PASS for r in rows):
+            raise ReadOutOfOrder(f"{family!r}: {w.value} opens only after {prev.value} was read")
+
+
+def record_learn_pass(ledger: Path | str, family: str, *, read_key: str, cells: Mapping[str, Any]) -> None:
+    """Record that `family`'s booked learn read (ref read_key) gave a PASS in `cells`: the precondition of its
+    test_old read (READ_ORDER). Refused without that learn read in the ledger or without a PASS cell."""
+    if not cells:
+        raise ValueError("a learn PASS needs at least one PASS cell")
+    p = Path(ledger)
+    with locked_ledger(p) as fd:
+        rows = [r for r in read_ledger(p) if r.get("family") == family and r.get("window") == Window.LEARN.value]
+        if not any((r.get("ref") or {}).get("read_key") == read_key and r.get("status") != LEARN_PASS for r in rows):
+            raise ReadNotBooked(f"{family!r}: no booked learn read {read_key!r} to record a PASS against")
+        append_row(fd, {"family": family, "window": Window.LEARN.value, "status": LEARN_PASS, "key": read_key,
+                        "ts": pd.Timestamp.now(tz="UTC").isoformat(), "ref": {"read_key": read_key,
+                                                                               "cells": dict(cells)}})
 
 
 def record_read_once(ledger: Path | str, family: str, window: Window | str, *, ref: Mapping[str, Any],
@@ -393,6 +435,7 @@ def record_read_once(ledger: Path | str, family: str, window: Window | str, *, r
         raise ValueError(f"{family!r} has no read-once registration for {w.value} (windows.READ_ONCE_FAMILIES)")
     p = Path(ledger)
     with locked_ledger(p) as fd:            # read, check and append under one exclusive lock (LOW-A, LOW-B)
+        _check_order(p, family, w)
         prior = _rows_of(p, family, w)
         status = "started"
         if prior:

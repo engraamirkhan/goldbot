@@ -85,6 +85,7 @@ FAMILY_MODEL = "box_learn_v1/model"
 FAMILY_RULES = "box_learn_v1/rules"
 CARD = "docs/research/prereg-2026-12-15-box-learn-v1.md"
 CARD_SHA256 = "02581f0ed46aac9033883a8f591873c3b2fc0c490b6f852349164ca9b881f758"     # the card at 767aabfe
+CARD_ERRATA = "45c77e76"                     # errata rev 5b (C5 mask, infeasible stops excluded, tsmom structural)
 POOL_SHA256 = "e44f3187904023833c9be844d63335be505e1e4c07dae64b999c7086bf9483ab"     # errata 9, POOL at 31347226
 PRIMARY_TFS: tuple[str, ...] = ("15m", "1h", "4h")
 TF_CODE = {"15m": 0, "1h": 1, "4h": 2}
@@ -210,6 +211,7 @@ class Inputs:
     events: pd.DataFrame
     X: pd.DataFrame
     mask: np.ndarray
+    excluded: tuple[str, ...] = ()          # C5-masked group-D columns: out of the pool before selection
 
     def __post_init__(self) -> None:
         if not (len(self.events) == len(self.X) == len(self.mask)):
@@ -219,7 +221,7 @@ class Inputs:
 
     def take(self, idx: np.ndarray) -> Inputs:
         return Inputs(events=self.events.iloc[idx].reset_index(drop=True), X=self.X.iloc[idx].reset_index(drop=True),
-                      mask=self.mask[idx])
+                      mask=self.mask[idx], excluded=self.excluded)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -456,7 +458,8 @@ def concat(parts: Sequence[tuple[Inputs, Outcomes]]) -> tuple[Inputs, Outcomes]:
     m = np.concatenate([p[0].mask for p in parts])
     arrays = {k: np.concatenate([p[1]._a[k] for p in parts]) for k in FIELDS}
     order = np.argsort(epoch_ns(utc_index(ev["decision_utc"])), kind="stable")
-    inp = Inputs(events=ev, X=x, mask=m).take(order)
+    exc = tuple(dict.fromkeys(c for p in parts for c in p[0].excluded))
+    inp = Inputs(events=ev, X=x, mask=m, excluded=exc).take(order)
     return inp, Outcomes(**{k: v[order] for k, v in arrays.items()})
 
 
@@ -543,15 +546,14 @@ def _spearman_abs(x: pd.DataFrame) -> pd.DataFrame:
         return x.corr(method="spearman", min_periods=30).abs()
 
 
-def _stab_gain(args: tuple[str, np.ndarray, dict[str, Any], int, int]) -> np.ndarray:
+def _stab_gain(args: tuple[str, np.ndarray, dict[str, Any], int, int, list[str]]) -> np.ndarray:
     """One stability-selection draw (in a spawned worker): the LightGBM gain of every pool column on `rows`."""
-    d, rows, spec_d, seed, threads = args
+    d, rows, spec_d, seed, threads, pool = args
     a = {k: np.load(Path(d) / f"{k}.npy", mmap_mode="r") for k in ("x", "side", "tf", "mask", "y")}
     spec = ModelSpec(**spec_d)
     bst = _lgb_fit(np.asarray(a["x"][rows]), np.asarray(a["side"][rows]), np.asarray(a["tf"][rows]),
-                   np.asarray(a["mask"][rows]), np.asarray(a["y"][rows]), spec, spec.stab_rounds, seed, threads,
-                   list(BF.POOL))
-    return np.asarray(bst.feature_importance(importance_type="gain"), dtype=float)[:len(BF.POOL)]
+                   np.asarray(a["mask"][rows]), np.asarray(a["y"][rows]), spec, spec.stab_rounds, seed, threads, pool)
+    return np.asarray(bst.feature_importance(importance_type="gain"), dtype=float)[:len(pool)]
 
 
 def stability_select(inputs: Inputs, out: OutcomeView, spec: ModelSpec, seed: int, threads: int = 8) -> Selection:
@@ -562,7 +564,7 @@ def stability_select(inputs: Inputs, out: OutcomeView, spec: ModelSpec, seed: in
     import tempfile
     from concurrent.futures import ProcessPoolExecutor
     from multiprocessing import get_context
-    pool = list(BF.POOL)
+    pool = [c for c in BF.POOL if c not in set(inputs.excluded)]      # quant pre-read fix 1: C5 columns out first
     x = inputs.X[pool].to_numpy(np.float64)
     side = inputs.events["side"].to_numpy(float)
     tf = inputs.events["tf"].map(TF_CODE).to_numpy(float)
@@ -575,7 +577,7 @@ def stability_select(inputs: Inputs, out: OutcomeView, spec: ModelSpec, seed: in
     with tempfile.TemporaryDirectory(prefix="box-learn-stab-") as d:
         for k, v in (("x", x), ("side", side), ("tf", tf), ("mask", inputs.mask), ("y", out.atr)):
             np.save(Path(d) / f"{k}.npy", v)
-        jobs = [(d, rows, spec.model_dump(), seed, 1) for rows in draws]
+        jobs = [(d, rows, spec.model_dump(), seed, 1, pool) for rows in draws]
         if threads > 1 and len(jobs) > 1:
             with ProcessPoolExecutor(max_workers=min(threads, len(jobs)), mp_context=get_context("spawn")) as ex:
                 gains = list(ex.map(_stab_gain, jobs))
@@ -612,6 +614,7 @@ def _selection(itr: Inputs, otr: OutcomeView, spec: ModelSpec, seed: int, thread
     h = hashlib.sha256(spec.model_dump_json().encode())
     h.update(str(seed).encode())
     h.update("\n".join(itr.events["event_id"].astype(str)).encode())
+    h.update(",".join(itr.excluded).encode())
     for a in (itr.X.to_numpy(np.float64), itr.mask, otr.atr):
         h.update(np.ascontiguousarray(a).tobytes())
     key = h.hexdigest()
@@ -655,23 +658,20 @@ def choose(pred: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, 
 
 
 def _c_best_values(inputs: Inputs, out: OutcomeView) -> dict[str, np.ndarray]:
-    """Per T, each template's mean training ATR_T over the rows where it is feasible (quant ruling 2: a template is
-    left out of a row where it is infeasible, never scored there as a loss or a zero); NaN where it never is."""
+    """Per T, each fixed template's per-candidate policy value on training rows (section B5; quant pre-read fix 2):
+    its known ATR_T summed over the rows where it is feasible, divided by every row of the T, the quantity `_val`
+    scores out of sample (a fixed control that cannot trade on a row scores a no-trade, 0)."""
     res: dict[str, np.ndarray] = {}
-    val = np.nan_to_num(out.atr, nan=0.0)
+    val = np.where(inputs.mask & np.isfinite(out.atr), np.nan_to_num(out.atr, nan=0.0), 0.0)
     for tf in inputs.events["tf"].unique():
         sel = (inputs.events["tf"] == tf).to_numpy()
-        m = inputs.mask[sel]
-        n = m.sum(0)
-        with np.errstate(all="ignore"):
-            res[str(tf)] = np.where(n > 0, (val[sel] * m).sum(0) / n, np.nan)
+        res[str(tf)] = val[sel].sum(0) / max(1, int(sel.sum()))
     return res
 
 
 def _c_best(inputs: Inputs, out: OutcomeView) -> dict[str, int]:
-    """C_best per T on training rows: the fixed template with the best mean over the rows where it exists."""
-    return {tf: int(np.nanargmax(v)) if np.isfinite(v).any() else -1
-            for tf, v in _c_best_values(inputs, out).items()}
+    """C_best per T on training rows: the fixed template with the best per-candidate policy value."""
+    return {tf: int(np.argmax(v)) for tf, v in _c_best_values(inputs, out).items()}
 
 
 def _coverage(x_te: pd.DataFrame, x_tr: pd.DataFrame, tf_te: np.ndarray, tf_tr: np.ndarray,
@@ -1315,7 +1315,7 @@ def read_key(inputs: Inputs, spec: ModelSpec, *, family: str, window: str, label
     label hash, the family and the window."""
     ev = hashlib.sha256("\n".join(inputs.events["event_id"].astype(str)).encode()).hexdigest()
     blob = {"spec": spec.model_dump(mode="json"), "code": code_sha(), "events": ev, "label_hash": label_hash,
-            "family": family, "window": window}
+            "family": family, "window": window, "c5_excluded": list(inputs.excluded)}
     return hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest()
 
 
@@ -1328,6 +1328,8 @@ class HistoryRead(FrozenRecord):
     winners: dict[str, str | None]
     selected: dict[str, dict[int, tuple[str, ...]]]
     k_eff: int
+    card_errata: str = CARD_ERRATA
+    c5_excluded: tuple[str, ...] = ()
     live: Literal[False] = False
 
 
@@ -1362,7 +1364,7 @@ def history_read(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, *, registr
               for ln, cs in (("lightgbm", g_cells), ("nn", n_cells))}     # 15m+1h+4h, per candidate: decides nothing
     return (HistoryRead(read_key=key, leak=leak, seed_gate=sg, cells={"lightgbm": g_cells, "nn": n_cells},
                         pooled=pooled, winners=winners, selected={"lightgbm": gbm.selected, "nn": nn.selected},
-                        k_eff=keff), gbm, nn)
+                        k_eff=keff, c5_excluded=inputs.excluded), gbm, nn)
 
 
 # ------------------------------------------------------------------------------------------------ rules (B7)
@@ -1380,7 +1382,7 @@ class RuleRead(FrozenRecord):
     source: str
     rules: tuple[Rule, ...]
     shap_main: dict[str, float] = Field(default_factory=dict)
-    friedman_h: dict[str, float] = Field(default_factory=dict)
+    shap_interaction: dict[str, float] = Field(default_factory=dict)
     live: Literal[False] = False
 
 
@@ -1463,10 +1465,17 @@ def discover_rules(dec: Decisions, inputs: Inputs, outcomes: Outcomes, spec: Mod
     return RuleRead(source=dec.learner, rules=tuple(rules[:spec.rule_cap]))
 
 
-def friedman_h(f: Callable[[np.ndarray], np.ndarray], x: np.ndarray, cols: Sequence[int],
-               chunk: int = 200) -> dict[tuple[int, int], float]:
-    """Friedman and Popescu (2008) pairwise H^2 for every pair of `cols` on rows `x` (partial dependences at the
-    rows' own values, averaged over all rows as background; computed in chunks)."""
+def feasible_max(v: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Per row, the best predicted value over that row's feasible templates (none feasible: 0, a skip)."""
+    w = np.where(mask, v, -np.inf).max(1)
+    return np.where(np.isfinite(w), w, 0.0)
+
+
+def friedman_h(f: Callable[[np.ndarray, np.ndarray], np.ndarray], x: np.ndarray, cols: Sequence[int], *,
+               masks: np.ndarray, chunk: int = 200) -> dict[tuple[int, int], float]:
+    """Friedman and Popescu (2008) pairwise H^2 for every pair of `cols` on rows `x`: partial dependences at the
+    rows' own values, averaged over all rows as background; each evaluation keeps its background row's feasibility
+    mask (`f(z, mask)`). Descriptive, run after the read (section B7)."""
     n = len(x)
 
     def pd_of(cc: Sequence[int]) -> np.ndarray:
@@ -1476,7 +1485,7 @@ def friedman_h(f: Callable[[np.ndarray], np.ndarray], x: np.ndarray, cols: Seque
             blk = x[a:a + chunk]
             z = np.tile(x, (len(blk), 1))
             z[:, cc] = np.repeat(blk[:, cc], n, axis=0)
-            vals[a:a + len(blk)] = f(z).reshape(len(blk), n).mean(1)
+            vals[a:a + len(blk)] = f(z, np.tile(masks, (len(blk), 1))).reshape(len(blk), n).mean(1)
         return vals - vals.mean()
     one = {j: pd_of([j]) for j in cols}
     out: dict[tuple[int, int], float] = {}
@@ -1488,32 +1497,49 @@ def friedman_h(f: Callable[[np.ndarray], np.ndarray], x: np.ndarray, cols: Seque
     return out
 
 
-def interaction_report(dec: Decisions, inputs: Inputs, spec: ModelSpec, threads: int = 8) -> dict[str, dict[str, float]]:
-    """Section B7 discovery aids on the last fold's training rows (reported, decide nothing): LightGBM's TreeSHAP main
-    effects (mean |contribution|, `pred_contrib`) or, for the NN, Friedman's H^2 over the `h_top` most frequently
-    selected columns on `h_rows` sampled rows, f = the seed-mean best predicted value."""
+def _sample_rows(inputs: Inputs, year: int, spec: ModelSpec) -> np.ndarray:
+    tr = np.flatnonzero(train_mask(inputs.events, year, spec.embargo_days))
+    rng = np.random.default_rng(spec.boot_seed)
+    return np.sort(rng.choice(tr, size=min(spec.h_rows, len(tr)), replace=False))
+
+
+def interaction_report(dec: Decisions, inputs: Inputs, spec: ModelSpec, threads: int = 8) -> dict[str, Any]:
+    """Section B7 discovery aids on the last fold's training rows (`h_rows` = 2,000 sampled; reported, decide
+    nothing). LightGBM: `shap` TreeExplainer interaction values on those rows (one seeded feasible template per row),
+    the mean |value| per column pair, and the main effects. NN: Friedman's H^2 over the `h_top` most frequently
+    selected columns, f = the seed-mean best predicted value over each row's feasible templates (run after the
+    read, not part of it)."""
     if not dec.models:
         return {}
     year = max(dec.models)
     names = list(dec.selected[year])
-    tr = np.flatnonzero(train_mask(inputs.events, year, spec.embargo_days))
-    rng = np.random.default_rng(spec.boot_seed)
-    rows = np.sort(rng.choice(tr, size=min(spec.h_rows, len(tr)), replace=False))
+    rows = _sample_rows(inputs, year, spec)
     xa = inputs.X.iloc[rows][names].to_numpy(np.float64)
     side = inputs.events["side"].to_numpy(float)[rows]
     tf = inputs.events["tf"].map(TF_CODE).to_numpy(float)[rows]
+    mask = inputs.mask[rows]
     if dec.learner == "lightgbm":
-        feats, _, _, _ = _stack(xa, side, tf, inputs.mask[rows])
-        contrib = np.asarray(dec.models[year].predict(feats, pred_contrib=True, num_threads=threads))
-        return {"shap_main": {n: float(np.abs(contrib[:, i]).mean()) for i, n in enumerate(names)}}
+        import shap
+        rng = np.random.default_rng(spec.boot_seed)
+        keep = mask.any(1)
+        tpl = np.array([rng.choice(np.flatnonzero(m)) if m.any() else 0 for m in mask])
+        feats = np.column_stack([xa, side, tf, tpl])[keep].astype(np.float64)
+        iv = np.asarray(shap.TreeExplainer(dec.models[year]).shap_interaction_values(feats))
+        cols = [*names, "side", "tf", "template_id"]
+        mabs = np.abs(iv).mean(0)
+        pairs = {f"{cols[i]}*{cols[j]}": float(mabs[i, j] * 2) for i in range(len(cols))
+                 for j in range(i + 1, len(cols))}
+        top = dict(sorted(pairs.items(), key=lambda kv: -kv[1])[:40])
+        return {"shap_rows": int(keep.sum()), "shap_interaction": top,
+                "shap_main": {c: float(mabs[i, i]) for i, c in enumerate(cols)}}
     sc, fits = dec.models[year]
 
-    def f(z: np.ndarray) -> np.ndarray:
+    def f(z: np.ndarray, mz: np.ndarray) -> np.ndarray:
         d = NN.design(z[:, :len(names)], z[:, len(names)], z[:, len(names) + 1], sc)
-        return np.mean([ft.predict(d, spec, fast=True).max(1) for ft in fits], axis=0)
+        return np.mean([feasible_max(ft.predict(d, spec, fast=True), mz) for ft in fits], axis=0)
     full = np.column_stack([xa, side, tf])
-    h = friedman_h(f, full, list(range(min(spec.h_top, len(names)))))
-    return {"friedman_h": {f"{names[j]}*{names[k]}": v for (j, k), v in h.items()}}
+    h = friedman_h(f, full, list(range(min(spec.h_top, len(names)))), masks=mask)
+    return {"h_rows": int(len(rows)), "friedman_h": {f"{names[j]}*{names[k]}": v for (j, k), v in h.items()}}
 
 
 def rules_read(dec: Decisions, inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, *, ledger: Path | str,
