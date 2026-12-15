@@ -163,15 +163,19 @@ def _learning(arm: Arm) -> Learning | None:
         return None
 
 
-def twin_means(cands: pd.DataFrame, ctrl: pd.DataFrame) -> np.ndarray:
+def twin_means(cands: pd.DataFrame, ctrl: pd.DataFrame, *, by_hour: bool = True) -> np.ndarray:
     """Each candidate's matched replay twin: the mean r2 label of the control's candidates in its (UTC hour, side) cell
-    decided on or before its session day (NaN: no control label there yet)."""
+    decided on or before its session day (NaN: no control label there yet). `by_hour` False matches on side only: a
+    window control drawn at other hours by design (twin_report.WINDOW_TWIN_PREREGS); every lifecycle read keeps it."""
     out = np.full(len(cands), np.nan)
     if ctrl.empty or cands.empty:
         return out
-    c = pd.DataFrame({"h": ctrl["decision_utc"].dt.hour.to_numpy(), "s": ctrl["side"].astype(int).to_numpy(),
+
+    def hour(frame: pd.DataFrame) -> np.ndarray:
+        return frame["decision_utc"].dt.hour.to_numpy() if by_hour else np.zeros(len(frame), dtype=int)
+    c = pd.DataFrame({"h": hour(ctrl), "s": ctrl["side"].astype(int).to_numpy(),
                       "d": ctrl["session_day"].astype(str).to_numpy(), "r": ctrl["label_sim_r"].to_numpy(dtype=float)})
-    hours, sides = cands["decision_utc"].dt.hour.to_numpy(), cands["side"].astype(int).to_numpy()
+    hours, sides = hour(cands), cands["side"].astype(int).to_numpy()
     days = cands["session_day"].astype(str).to_numpy()
     for (h, side), g in c.groupby(["h", "s"]):
         per = g.groupby("d")["r"].agg(["sum", "count"]).sort_index()

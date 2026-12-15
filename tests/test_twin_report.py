@@ -338,10 +338,10 @@ def test_the_job_reads_every_cohort_arm_per_broker_with_its_control_and_counts_r
     out = jobs.twin_report(ctx, NOW)
     cohorts = {a.broker: set(a.exploration.cohort.arms) for a in accounts
                if a.exploration.cohort is not None and a.mode == "demo" and a.probe_only and a.exploration.enabled}
-    assert cohorts and {b: set(m) for b, m in seen["members"].items()} == cohorts
+    # the running learning arms (GD1D, GD1P) join too: tested below
+    assert cohorts and {b: set(m) - {"GD1D", "GD1P"} for b, m in seen["members"].items()} == cohorts
     assert seen["day"] == "2026-12-04"
-    declared = {b: {a.currency for a in accounts if a.broker == b and a.exploration.cohort is not None
-                    and a.mode == "demo" and a.probe_only and a.exploration.enabled} for b in cohorts}
+    declared = {b: {a.currency for a in accounts if a.account_id in seen["accounts"][b]} for b in cohorts}
     assert seen["currency"] == {b: next(iter(c)) if len(c) == 1 else None for b, c in declared.items()}
     assert seen["catalogue"]["S1A"] == "S0" and seen["catalogue"]["RBR15"] == "RBRC15"
     assert seen["named"]["Z1P"] == "LCZ1P"
@@ -392,3 +392,128 @@ def test_control_rows_are_keyed_by_account_and_an_event_on_two_brokers_counts_on
     twin = obs[obs["arm_id"] == "S0"].assign(account_id="vantage-demo", broker="vantage")
     [row] = _report(db, {"icm": pd.concat([obs, twin], ignore_index=True)})
     assert row.n_control == 160 and row.control_accounts == ["icm-probe", "vantage-demo"]
+
+
+# ---------------------------------------------------------------- GD-1: the only sending arm (scorecard 2026-12-15)
+GD1_PREREG = "docs/research/prereg-amendment-2026-11-20-gd1-asia-learning.md"
+
+
+def _gd1(arm_id: str = "GD1D", control: str = "GD1CD") -> Arm:
+    """GD1D/GD1P as config/exploration_arms.yaml registers them: a running learning arm, 1h, 00:00 UTC long."""
+    return Arm(id=arm_id, rule="clock_hold", timeframe="1h", role="learning",
+               params={"entry_utc": "00:00", "weekdays": [0, 1, 2, 3, 4], "side": 1, "stop_usd": 48.0,
+                       "target_r": 50.0, "hold_bars": 7},
+               learning={"prereg": GD1_PREREG, "k_id": "1fc498509f07", "control": control, "loss_cap_gbp": 800.0,
+                         "until": "2027-01-04", "since": "2026-11-22"})
+
+
+def _gd1_control(arm_id: str = "GD1CD", arm: str = "GD1D") -> Arm:
+    return Arm(id=arm_id, rule="clock_hold_control", timeframe="1h", role="control", control_mode="replay_only",
+               params={"entry_hours_utc": [7, 8, 9, 10, 11, 12, 13], "weekdays": [0, 1, 2, 3, 4], "side": 1,
+                       "stop_usd": 48.0, "target_r": 50.0, "hold_bars": 7, "control": f"learning:{arm}"})
+
+
+def _gd1_obs(arm_r: float = 0.3, ctrl_r: float = 0.0, *, days: int = 12, ctrl_days: int | None = None,
+             arm: str = "GD1D", control: str = "GD1CD", account: str = "icm-demo") -> pd.DataFrame:
+    """One long candidate a day per arm (12 days: 2026-11-23..12-04, inside GD-1's learning `since`): the arm at 00
+    UTC, its control at one hour of 07-13 UTC (never the arm's)."""
+    rng = np.random.default_rng(11)
+    rows = _rows(arm, arm_r, days=days, per_day=1, hours=(0,), rng=rng, account=account)
+    rows += _rows(control, ctrl_r, days=ctrl_days or days, per_day=1, hours=(9,), rng=rng, account=account)
+    return pd.DataFrame(rows)
+
+
+def _gd1_report(db: Database, obs: pd.DataFrame, *, named: dict[str, str] | None = None) -> T.TwinRow:
+    [row] = T.run(db, members={"icm": {"GD1D": "2026-11-22"}}, arms={"GD1D": _gd1(), "GD1CD": _gd1_control()},
+                  named=named if named is not None else {"GD1D": "GD1CD"}, catalogue={},
+                  accounts={"icm": {"icm-demo"}}, day=DAY, now=NOW, obs={"icm": obs})
+    return row
+
+
+def test_gd1_reads_its_excess_over_its_western_window_control_by_side_not_by_utc_hour(db):
+    """prereg-amendment-2026-11-20-gd1-asia-learning.md section 4: "Arm minus control is the Asia window's excess over
+    the same 7 hours of the western day"; the (UTC hour, side) cell never meets (00 vs 07-13), so GD-1's twin is the
+    control's r2 labels on the same side, point in time, the table's own day-clustered CI."""
+    row = _gd1_report(db, _gd1_obs(0.3, 0.0))
+    assert (row.arm_id, row.control_arm, row.control_source) == ("GD1D", "GD1CD", "named")
+    assert row.unmatched_share == 0.0 and row.n_matched == 11 and row.n_days == 11
+    assert row.excess_r is not None and abs(row.excess_r - 0.3) < 0.6
+    assert row.ci_lo is not None and row.ci_hi is not None and row.ci_lo <= row.excess_r <= row.ci_hi
+    assert row.excess_same_day_r is not None and row.n_same_days == 11
+    assert not any(f.startswith("unmatched") for f in row.flags), row.flags
+
+
+def test_the_gd1_row_is_labelled_report_only_and_names_its_prereg_and_the_kill_rule_that_decides(db):
+    row = _gd1_report(db, _gd1_obs())
+    assert row.evidence is False and row.window_twin
+    [flag] = [f for f in row.flags if f.startswith("window twin")]
+    assert "prereg-amendment-2026-11-20-gd1-asia-learning.md" in flag and "decides nothing" in flag
+    assert "section 5" in flag                         # the arm's own kill rule decides, never this row
+    assert "net of the modelled costs" in flag and "never broker fills" in flag    # cost basis stated (r2 sim_r)
+
+
+def test_gd1_never_reports_a_fill_delta_because_its_prereg_never_compares_fills_with_the_control(db):
+    """Prereg section 6: "It never compares the arm's fills with the control: the fills are the HAR-selected days"."""
+    obs = _gd1_obs()
+    arm_rows = (obs["arm_id"] == "GD1D").to_numpy()
+    obs.loc[arm_rows, "taken"] = True
+    obs.loc[arm_rows, "label_fill_r"] = obs.loc[arm_rows, "label_sim_r"] - 0.5
+    row = _gd1_report(db, obs)
+    assert row.control_replay and row.fill_excess_r is None and row.n_fill == 0
+    assert any("fill delta not reported" in f for f in row.flags), row.flags
+
+
+def test_gd1_days_before_its_control_has_any_label_are_unmatched_and_flagged_as_such(db):
+    """GD1CD recorded its first replay control on 2026-12-15 (scorecard): an arm day before the control's first label
+    has no point-in-time twin; the flag says so rather than blaming the hour cells."""
+    row = _gd1_report(db, _gd1_obs(ctrl_days=4))
+    assert row.unmatched_share == pytest.approx(8 / 12) and row.n_matched == 3
+    [flag] = [f for f in row.flags if f.startswith("unmatched")]
+    assert "no control label on or before" in flag and "hour" not in flag
+
+
+def test_a_learning_arm_with_another_prereg_keeps_the_hour_and_side_cell(db):
+    """Only GD-1's prereg defines a window twin; every other arm keeps the lifecycle's (UTC hour, side) matching."""
+    other = _gd1().model_copy(update={"learning": {**(_gd1().learning or {}),
+                                                   "prereg": "docs/research/learning-2026-11-02.md"}})
+    [row] = T.run(db, members={"icm": {"GD1D": None}}, arms={"GD1D": other}, named={"GD1D": "GD1CD"}, catalogue={},
+                  accounts={"icm": {"icm-demo"}}, day=DAY, now=NOW, obs={"icm": _gd1_obs()})
+    assert not row.window_twin and row.unmatched_share == 1.0 and row.excess_r is None
+
+
+def test_the_spec_rows_of_gd1d_and_gd1p_read_as_window_twins_against_their_own_named_controls():
+    from goldbot.engine import exploration as X
+    from goldbot.ops.jobs import named_controls
+    from goldbot.research.arms import load_arms
+    arms = {a.id: a for a in load_arms(X.SPEC_PATH, check_hash=False)}
+    named = named_controls()
+    for arm_id, control in (("GD1D", "GD1CD"), ("GD1P", "GD1CP")):
+        assert T.control_for(arms[arm_id], named, {}) == (control, "named")
+        assert T.window_twin(arms[arm_id]) and arms[control].control_mode == "replay_only"
+
+
+def test_the_job_adds_every_running_learning_arm_registered_on_a_demo_probe_account_with_or_without_a_cohort(
+        tmp_path, monkeypatch):
+    """Scorecard 2026-12-15: GD-1 is the only arm that can send, and twin_report had no row for it (members were the
+    cohorts' arms only; icm-demo has no cohort, GD1P is not in icm-probe's). Each GD-1 arm is now a member of its
+    broker from its learning `since`, and its account's fills feed gbp_per_r; the cohort members are unchanged."""
+    from goldbot.config import load_settings
+    from goldbot.data.store import Store
+    from goldbot.ops import jobs
+    from goldbot.ops.accounts import load_accounts
+    seen: dict[str, Any] = {}
+
+    def run(db: Any, **kw: Any) -> list[T.TwinRow]:
+        seen.update(kw)
+        return []
+    monkeypatch.setattr(T, "run", run)
+    accounts = list(load_accounts(ROOT / "config" / "accounts.yaml", logins=False).values())
+    ctx = type("Ctx", (), {"settings": load_settings(), "state_dir": tmp_path, "store": Store(tmp_path / "data"),
+                           "accounts": accounts})()
+    jobs.twin_report(ctx, NOW)
+    assert seen["members"]["icm"]["GD1D"] == "2026-11-22" and seen["members"]["icm"]["GD1P"] == "2026-11-22"
+    assert {"icm-demo", "icm-probe"} <= set(seen["accounts"]["icm"])
+    learning = {k for m in seen["members"].values() for k in m
+                if (a := seen["arms"].get(k)) is not None and a.role == "learning" and not a.retired}
+    assert learning == {"GD1D", "GD1P"}                # retired learning arms enter only through a cohort
+    assert "GD1CD" not in seen["members"]["icm"] and "GD1CP" not in seen["members"]["icm"]

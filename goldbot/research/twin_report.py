@@ -39,6 +39,14 @@ The measurement, per (broker, cohort arm):
   control's row is flagged `control=replay`; its decisive delta is the arm's r2 label against the control's r2 label,
   and the arm's fill delta against the same twin (`fill_excess_r`) is reported beside it, never decisive. The control
   accounts are named, and an event recorded under several accounts or brokers counts once.
+* Window twins (GD-1, scorecard 2026-12-15: the only arm that can send had no row): a running learning arm on a demo
+  probe_only account is a member from its learning `since`, cohort or not. An arm whose learning prereg is in
+  WINDOW_TWIN_PREREGS is matched on side only, never on UTC hour: GD-1's prereg (prereg-amendment-2026-11-20-gd1-asia-
+  learning.md) draws its control "at one seeded hour a weekday drawn from 07:00..13:00 UTC", so "a clock arm's hour
+  (00) never meets its control's (07-13)", and section 6 defines the read as "the arm's r2 replay labels over every
+  candidate, taken or refused ... against the control's r2 replay labels over its candidates". The twin, the same-day
+  twin, the day terms and the CI are otherwise the table's own. "It never compares the arm's fills with the control",
+  so such a row reports no fill delta. The row decides nothing: the arm's section 5 kill rule decides.
 * Flags: no control named; "control not recorded on broker" (no control row on that broker); a control with rows but
   no replay label; no arm candidate; unmatched above `arm_lifecycle.MAX_UNMATCHED` (the control's hours or sides do
   not cover the arm's: a GD1-like 00 UTC arm against a 07-13 UTC control reads 100 % unmatched); thinner than the
@@ -87,6 +95,15 @@ NOT_RECORDED = "control not recorded on broker"
 REPLAY_FLAG = ("control=replay: a replay_only control (recorded refused, never sent); the decisive delta is arm r2 "
                "label vs control r2 label, the fill delta is reported only")
 RULE = "twin report (report only, K 0; goldbot/research/twin_report.py)"
+# learning preregs whose control is drawn at other UTC hours by design: the twin cell is the side only (docstring)
+WINDOW_TWIN_PREREGS = frozenset({"prereg-amendment-2026-11-20-gd1-asia-learning"})
+WINDOW_FLAG = ("window twin (prereg-amendment-2026-11-20-gd1-asia-learning.md sections 4, 6): arm r2 label vs control "
+               "r2 label matched on side only, never the (UTC hour, side) cell, the Asia window's excess over the "
+               "western day's 7 hours; both sides r2 replay labels net of the modelled costs (bid/ask spread, "
+               "measured leg charges, commission, swap), never broker fills; descriptive, decides nothing (the "
+               "arm's section 5 kill rule decides; not the G3 read)")
+WINDOW_NO_FILL = ("fill delta not reported: the window twin's prereg never compares the arm's fills (HAR-selected days) "
+                  "with the control (section 6)")
 ControlSource = Literal["named", "catalogue", "learning"]
 
 
@@ -125,6 +142,7 @@ class TwinRow(FrozenRecord):
     control_accounts: list[str] = []        # the accounts the control's rows came from (keyed by account)
     fill_excess_r: float | None = None      # mean (arm fill R - its cumulative twin) over matched filled candidates
     n_fill: int = 0
+    window_twin: bool = False               # matched on side only (WINDOW_TWIN_PREREGS); never a fill delta
     flags: list[str] = []
     evidence: Literal[False] = False        # report only: never read for edge, never K
     rule: str = RULE
@@ -142,6 +160,14 @@ def control_for(arm: Arm, named: Mapping[str, str],
     if block is not None and block.control:
         return block.control, "learning"
     return None, None
+
+
+def window_twin(arm: Arm) -> bool:
+    """Whether `arm`'s learning prereg is in WINDOW_TWIN_PREREGS: its twin is matched on side only (module docstring)."""
+    block = _learning(arm)
+    if block is None:
+        return False
+    return block.prereg.split("#", 1)[0].rsplit("/", 1)[-1].removesuffix(".md") in WINDOW_TWIN_PREREGS
 
 
 def day_bootstrap(terms: pd.DataFrame) -> tuple[float | None, float | None]:
@@ -175,17 +201,20 @@ def gbp_per_r(db: Database, arm_id: str, accounts: Collection[str],
     return (round(float(np.median(losses)), 2) if losses else None), len(losses)
 
 
-def same_day_means(cands: pd.DataFrame, ctrl: pd.DataFrame) -> np.ndarray:
+def same_day_means(cands: pd.DataFrame, ctrl: pd.DataFrame, *, by_hour: bool = True) -> np.ndarray:
     """Each candidate's same-day twin: the mean r2 label of the control's candidates in its (UTC hour, side) cell on
-    its own session day (NaN: none there)."""
+    its own session day (NaN: none there). `by_hour` False: the side only (a window twin)."""
     out = np.full(len(cands), np.nan)
     if ctrl.empty or cands.empty:
         return out
     key = ["h", "s", "d"]
-    c = pd.DataFrame({"h": ctrl["decision_utc"].dt.hour.to_numpy(), "s": ctrl["side"].astype(int).to_numpy(),
+
+    def hour(frame: pd.DataFrame) -> np.ndarray:
+        return frame["decision_utc"].dt.hour.to_numpy() if by_hour else np.zeros(len(frame), dtype=int)
+    c = pd.DataFrame({"h": hour(ctrl), "s": ctrl["side"].astype(int).to_numpy(),
                       "d": ctrl["session_day"].astype(str).to_numpy(), "r": ctrl["label_sim_r"].to_numpy(dtype=float)})
     cell = c.groupby(key)["r"].mean().rename("t").reset_index()
-    a = pd.DataFrame({"h": cands["decision_utc"].dt.hour.to_numpy(), "s": cands["side"].astype(int).to_numpy(),
+    a = pd.DataFrame({"h": hour(cands), "s": cands["side"].astype(int).to_numpy(),
                       "d": cands["session_day"].astype(str).to_numpy()})
     return a.merge(cell, on=key, how="left")["t"].to_numpy(dtype=float)
 
@@ -205,7 +234,8 @@ def read_row(obs: pd.DataFrame, arm: Arm, *, broker: str, control: str | None, s
              since: str | None, day: str, now: pd.Timestamp, money: tuple[float | None, int] = (None, 0),
              currency: str | None = None, replay_control: bool = False) -> TwinRow:
     """One (broker, arm)'s row from the broker's candidates `obs` (module docstring). The cohort's `since` bounds the
-    arm's and the control's rows alike (quant F2); only settled days enter the figures (quant F3)."""
+    arm's and the control's rows alike (quant F2); only settled days enter the figures (quant F3). A window twin
+    (`window_twin`) is matched on side only and reports no fill delta."""
     window = obs if since is None else obs[obs["decision_utc"] >= pd.Timestamp(since, tz="UTC")]
     # an arm with no control still gets its day table (unlabelled and unsettled counts): "" names no arm, no twin
     terms, fig = day_terms(window, arm, control=control if control is not None else "", day=day)
@@ -215,7 +245,11 @@ def read_row(obs: pd.DataFrame, arm: Arm, *, broker: str, control: str | None, s
         n_arm=int(fig["n_cands"]), n_unlabelled=int(terms["n_unlabelled"].sum()),
         n_unsettled_days=int((~terms["day"].astype(str).isin(settled)).sum()),
         gbp_per_r=money[0], gbp_per_r_currency=currency, n_gbp_per_r=money[1], control_replay=replay_control)
+    windowed = window_twin(arm)
+    base["window_twin"] = windowed
     flags: list[str] = [REPLAY_FLAG] if replay_control else []
+    if windowed:
+        flags.append(WINDOW_FLAG)
     if not base["n_arm"]:
         flags.append("no replayed arm candidate in the window")
     if control is None:
@@ -233,16 +267,21 @@ def read_row(obs: pd.DataFrame, arm: Arm, *, broker: str, control: str | None, s
         return TwinRow(**base, flags=[*flags, NOT_RECORDED])
     if not base["n_control"]:
         return TwinRow(**base, flags=[*flags, "control has no replay label on broker"])
-    unmatched = fig.get("unmatched_share")
-    base["unmatched_share"] = unmatched
     # the settled matched candidates, the same set day_terms' terms are built from
     a = window[(window["arm_id"] == arm.id) & (window["session_day"].astype(str) <= day)]
     block = _learning(arm)
     if block is not None:
         a = a[a["decision_utc"] >= pd.Timestamp(block.since, tz="UTC")]
+    unmatched = fig.get("unmatched_share")
+    if windowed:                                # day_terms matched by (UTC hour, side); over every labelled one
+        labelled = a[a["label_sim_r"].notna()]
+        unmatched = (float(1 - np.isfinite(twin_means(labelled, ctrl, by_hour=False)).mean())
+                     if len(labelled) else None)
+    base["unmatched_share"] = unmatched
     cands = a[a["label_sim_r"].notna() & a["session_day"].astype(str).isin(settled)].reset_index(drop=True)
     r = cands["label_sim_r"].to_numpy(dtype=float)
-    twin, same = twin_means(cands, ctrl), same_day_means(cands, ctrl)
+    twin = twin_means(cands, ctrl, by_hour=not windowed)
+    same = same_day_means(cands, ctrl, by_hour=not windowed)
     ok = np.isfinite(twin)
     per = pd.DataFrame({"day": cands["session_day"].astype(str).to_numpy()[ok], "term": r[ok] - twin[ok]})
     matched = per.groupby("day", sort=True)["term"].agg(term="mean", n="count").reset_index()
@@ -254,7 +293,9 @@ def read_row(obs: pd.DataFrame, arm: Arm, *, broker: str, control: str | None, s
     if len(x) >= 2 and float(np.std(x, ddof=1)) > 0:
         base["day_d"] = round(float(x.mean() / np.std(x, ddof=1)), 4)
     base["ci_lo"], base["ci_hi"] = day_bootstrap(matched)
-    if "label_fill_r" in cands:                 # reported beside the label delta, never decisive
+    if windowed:
+        flags.append(WINDOW_NO_FILL)
+    elif "label_fill_r" in cands:               # reported beside the label delta, never decisive
         fill = pd.to_numeric(cands["label_fill_r"], errors="coerce").to_numpy(dtype=float)
         has = ok & np.isfinite(fill)
         if has.any():
@@ -263,7 +304,10 @@ def read_row(obs: pd.DataFrame, arm: Arm, *, broker: str, control: str | None, s
     if both.any():
         sd = pd.Series(r[both] - same[both]).groupby(cands["session_day"].astype(str).to_numpy()[both]).mean()
         base.update(excess_same_day_r=round(float(sd.mean()), 4), n_same_days=len(sd))
-    if unmatched is not None and unmatched > MAX_UNMATCHED:
+    if unmatched is not None and unmatched > MAX_UNMATCHED and windowed:
+        flags.append(f"unmatched {unmatched:.0%} > {MAX_UNMATCHED:.0%}: no control label on or before the candidate's "
+                     "session day (point in time)")
+    elif unmatched is not None and unmatched > MAX_UNMATCHED:
         flags.append(f"unmatched {unmatched:.0%} > {MAX_UNMATCHED:.0%}: the control's (UTC hour, side) cells do not "
                      "cover the arm's")
     if base["n_arm"] and (base["n_matched"] < MIN_N or base["n_days"] < MIN_DAYS):
@@ -351,6 +395,6 @@ def summary(rows: list[TwinRow]) -> dict[str, Any]:
             "with_excess": sum(r.excess_r is not None for r in rows), "flags_by_kind": kinds, "evidence": False}
 
 
-__all__ = ["BOOT_DRAWS", "BOOT_SEED", "CI_LEVEL", "NOT_RECORDED", "TwinRow", "control_for", "day_bootstrap",
-           "gbp_per_r", "read_row", "recent_lifecycle_writes", "record", "rows_of", "run", "same_day_means",
-           "summary"]
+__all__ = ["BOOT_DRAWS", "BOOT_SEED", "CI_LEVEL", "NOT_RECORDED", "WINDOW_TWIN_PREREGS", "TwinRow", "control_for",
+           "day_bootstrap", "gbp_per_r", "read_row", "recent_lifecycle_writes", "record", "rows_of", "run",
+           "same_day_means", "summary", "window_twin"]
