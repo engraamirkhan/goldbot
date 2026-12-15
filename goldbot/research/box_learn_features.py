@@ -10,9 +10,22 @@ the start of the series (Dukascopy history from 2003: group F's maturity is coun
 candidates' index.
 
 Rung ladder: each candidate on T reads its own rung (k0) and the next three up {15m, 1h, 4h, 1d, 1w} (15m: 15m/1h/4h/
-1d; 1h: 1h/4h/1d/1w; 4h: 4h/1d/1w, then MISSING_RUNG). A rung's value is that rung's last CLOSED bar at the decision:
+1d; 1h: 1h/4h/1d/1w; 4h: 4h/1d/1w, then a missing rung). A missing rung's columns are NaN (quant ruling 2,
+2026-12-15): LightGBM takes NaN natively; the NN imputes the training-fold mean in the model lane, tf being the missing
+flag; |rho| in stability selection is computed on rows where both columns are non-missing. A rung's value is that rung's last CLOSED bar at the decision:
 its bars (resampled from the minutes, `available_utc` = the bar's `visible_at`, a corrected minute carries it later)
 are joined with `asof_join` on `available_utc`. k0 is bar t itself (its close is the decision).
+
+Minutes as known at the decision (quant ruling 7): a minute whose `visible_at` / `available_utc` is later than its
+natural close (a correction or a late write) exists for a decision only from then on. Decisions are grouped by the
+revisions known to them and each group is built on its own view (`_views`): the minutes without the later revisions,
+the latest known version of each minute kept. History without revisions is one view (no cost).
+
+C5 parity (card L264, quant ruling 4): `pool_parity` runs `history_rows.parity_stats` on the pool's D columns per
+(broker, primary T) from Dukascopy and broker feature rows on the same decisions; `parity_failures` lists every
+column that fails at ANY cell (a missing cell fails every column) and `mask_parity` sets those columns NaN at every T.
+`tsmom_score` at 4h is structurally NaN (the engine's 90,000-minute memory < its 480-bar horizon) and is not judged
+there, but it fails if either feed has a value.
 
 Columns (names frozen in POOL). Interpretations of the card's short names are marked [i] (rev 1-2 text where it has
 one); they are the principal's to confirm before the names and definitions go into the spec hash.
@@ -38,7 +51,7 @@ one); they are the principal's to confirm before the names and definitions go in
   [i] atr_ratio = ATR14 / ATR100 of that rung (the repo's `atr_ratio_14_100`).
 * C'. golden_zone (close strictly between the 50 % and 61.8 % retracement of the last 50 bars), trend_not_against
   (swing trend != -side), roster_rule (`box_break_close.decide` takes the side at t): 1.0 / 0.0.
-* D. [i] The 37 market columns of the sr-v2 history rows: `self_retrain.FEATURES` less `history_rows.STRUCTURAL_NAN`
+* D. (quant ruling 1: accepted) The 37 market columns of the sr-v2 history rows: `self_retrain.FEATURES` less `history_rows.STRUCTURAL_NAN`
   (FEATURES has 39; the card's 37 are the 37 of `history_rows.INPUTS_38`), built exactly as the engine serves them
   (`history_rows.engine_rows`), the self_retrain SIGNED columns centred and signed by side (`self_retrain.design`).
 * E. tier1_event_2h: a scheduled tier-1 calendar-v1 event within +-2 h of the decision, as known at the decision
@@ -61,7 +74,7 @@ decision is cut. Market data never enters the repo: callers read it from the loc
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -86,7 +99,6 @@ CARD_SHA = "4e7a32611b26ca7b575e5abe8dffd93b03d615b4"
 RUNGS: tuple[str, ...] = ("15m", "1h", "4h", "1d", "1w")
 PRIMARY_TFS: tuple[str, ...] = ("15m", "1h", "4h")
 N_RUNGS = 4
-MISSING_RUNG = 0.0                 # rev 1: "missing rungs above 1w are imputed with a constant; tf tells the model"
 P = smc.DEFAULT_PARAMS
 ATR_N, ATR_SLOW = 14, 100
 EVENT_WINDOW = pd.Timedelta(hours=2)
@@ -216,11 +228,7 @@ def _rung_values(r: RungFrame | None, p: int, side: int, close: float, out: dict
     """B and C at rung k (and B' at k0, k1) from bar position p of rung r."""
     names = [f"{n}_k{k}" for n in ("mfi", "mfi_turn", "mfi_minmax5", "trend_swing_s", "box_pos_atr", "atr_ratio")]
     sig_names = [f"{n}_k{k}" for n in MFI_SIGNALS] if k <= 1 else []
-    if r is None:
-        for n in (*names, *sig_names):
-            out[n] = MISSING_RUNG
-        return
-    if p < 0:
+    if r is None or p < 0:                       # a missing rung (4h's k3) or no closed bar yet: NaN
         for n in (*names, *sig_names):
             out[n] = np.nan
         return
@@ -408,16 +416,52 @@ def _minutes(minutes: pd.DataFrame) -> pd.DataFrame:
     return m
 
 
+def _effective_ns(m: pd.DataFrame) -> np.ndarray:
+    vis = epoch_ns(utc_index(m["visible_at"]))
+    return np.maximum(vis, epoch_ns(utc_index(m["available_utc"])))
+
+
+def _views(m: pd.DataFrame, dec: pd.DatetimeIndex) -> list[tuple[np.ndarray, pd.DataFrame]]:
+    """(candidate rows, minutes as known to them): one view per number of revisions known at the decisions."""
+    eff = _effective_ns(m)
+    late = eff > epoch_ns(utc_index(m["ts_utc"])) + 60 * 10**9
+    if not late.any():
+        return [(np.arange(len(dec)), m)]
+    rev = np.unique(eff[late])
+    known = np.searchsorted(rev, epoch_ns(dec), side="right")
+    out = []
+    for k in np.unique(known):
+        keep = ~late | (eff <= (rev[k - 1] if k > 0 else np.iinfo(np.int64).min))
+        v = m[keep].assign(_eff=eff[keep]).sort_values(["ts_utc", "_eff"], kind="stable")
+        v = v.drop_duplicates("ts_utc", keep="last").drop(columns="_eff").reset_index(drop=True)
+        out.append((np.flatnonzero(known == k), v))
+    return out
+
+
 def build_features(candidates: pd.DataFrame, minutes: pd.DataFrame, *, calendar: pd.DataFrame,
                    rungs: Mapping[str, RungFrame] | None = None) -> pd.DataFrame:
-    """The POOL columns per candidate (module docstring). `rungs` (from `rung_frames` on the same minutes) skips
-    their rebuild; a missing rung is built here."""
+    """The POOL columns per candidate (module docstring), each from the minutes as known at its decision. `rungs`
+    (from `rung_frames` on the same minutes) skips their rebuild; refused when the minutes hold revisions."""
     need = {"decision_utc", "side", "tf"} - set(candidates.columns)
     if need:
         raise ValueError(f"candidates lack {sorted(need)}")
     m = _minutes(minutes)
     dec = pd.DatetimeIndex(pd.to_datetime(candidates["decision_utc"], utc=True))
     holdout_guard.refuse(pd.Series(dec), what="box-learn-v1 candidates")
+    views = _views(m, dec)
+    if len(views) == 1 and views[0][1] is m:
+        return _build(candidates, m, dec, calendar, rungs)
+    if rungs:
+        raise ValueError("prebuilt rungs cannot be used: the minutes hold revised minutes (built per view instead)")
+    out = pd.DataFrame(np.nan, index=candidates.index, columns=list(POOL))
+    for rows, view in views:
+        part = _build(candidates.iloc[rows], view, dec[rows], calendar, None)
+        out.iloc[rows] = part.to_numpy()
+    return out.astype(np.float64)
+
+
+def _build(candidates: pd.DataFrame, m: pd.DataFrame, dec: pd.DatetimeIndex, calendar: pd.DataFrame,
+           rungs: Mapping[str, RungFrame] | None) -> pd.DataFrame:
     side = candidates["side"].astype(int).to_numpy()
     if not np.isin(side, (-1, 1)).all():
         raise ValueError("side must be +1 or -1")
@@ -483,6 +527,56 @@ def _market(m: pd.DataFrame, dec: pd.DatetimeIndex, tfs: np.ndarray, side: np.nd
     return out
 
 
-__all__ = ["CARD", "CARD_SHA", "GROUPS", "MISSING_RUNG", "MODEL_EXTRAS", "POOL", "PRIMARY_TFS", "RUNGS", "RungFrame",
-           "ZoneBook", "assert_model_inputs", "build_features", "event_flag", "ladder", "rung_frame", "rung_frames",
-           "zone_books"]
+# ------------------------------------------------------------------------------------------------ C5 parity
+PARITY_STRUCTURAL: dict[str, tuple[str, ...]] = {"4h": ("tsmom_score",)}
+Feeds = Mapping[str, Mapping[str, tuple[pd.DataFrame, pd.DataFrame]]]
+
+
+def pool_parity(feeds: Feeds, columns: tuple[str, ...] = GROUPS["D"]) -> dict[str, Any]:
+    """C5 on the pool's columns: `feeds[broker][tf]` = (Dukascopy rows, broker rows), each with decision_utc and the
+    columns, on the same decisions (features only, never an outcome). Per (broker in history_rows.PARITY_BROKERS,
+    primary T): `history_rows.parity_stats`; a structural column (PARITY_STRUCTURAL) is not judged (pass None) when
+    NaN on both feeds and fails when either holds a value; a missing cell fails every column (fail closed)."""
+    brokers: dict[str, dict[str, dict[str, dict[str, object]]]] = {}
+    for broker in HR.PARITY_BROKERS:
+        brokers[broker] = {}
+        for tf in PRIMARY_TFS:
+            pair = feeds.get(broker, {}).get(tf)
+            if pair is None:
+                brokers[broker][tf] = {c: {"pass": False, "why": "no feed rows"} for c in columns}
+                continue
+            duk, brk = pair
+            structural = [c for c in PARITY_STRUCTURAL.get(tf, ()) if c in columns]
+            cell: dict[str, dict[str, object]] = dict(
+                HR.parity_stats(duk, brk, [c for c in columns if c not in structural]))
+            for c in structural:
+                vals = np.concatenate([f[c].to_numpy(dtype=float) if c in f else np.empty(0) for f in (duk, brk)])
+                cell[c] = ({"pass": None, "why": f"structural NaN at {tf}"} if not np.isfinite(vals).any()
+                           else {"pass": False, "why": f"structural at {tf} but a feed holds values"})
+            brokers[broker][tf] = cell
+    return {"spec": HR.PARITY_SPEC, "card_sha": CARD_SHA, "columns": list(columns), "brokers": brokers}
+
+
+def parity_failures(report: Mapping[str, Any]) -> tuple[str, ...]:
+    """Columns that failed at any (broker, T) of the report, in pool order (card L264: NaN everywhere)."""
+    cols = list(report["columns"])
+    cells = report["brokers"]
+    bad: set[str] = set()
+    for broker in HR.PARITY_BROKERS:
+        for tf in PRIMARY_TFS:
+            cell = cells.get(broker, {}).get(tf, {})
+            bad |= {c for c in cols if cell.get(c, {}).get("pass", False) is False}
+    return tuple(c for c in POOL if c in bad)
+
+
+def mask_parity(features: pd.DataFrame, failed: Iterable[str]) -> pd.DataFrame:
+    """`features` with every failed column NaN at every T (no per-T masking)."""
+    out = features.copy()
+    for c in failed:
+        out[c] = np.nan
+    return out
+
+
+__all__ = ["CARD", "CARD_SHA", "GROUPS", "MODEL_EXTRAS", "PARITY_STRUCTURAL", "POOL", "PRIMARY_TFS", "RUNGS",
+           "RungFrame", "ZoneBook", "assert_model_inputs", "build_features", "event_flag", "ladder", "mask_parity",
+           "parity_failures", "pool_parity", "rung_frame", "rung_frames", "zone_books"]
