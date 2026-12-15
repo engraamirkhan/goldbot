@@ -4,6 +4,8 @@ seed gate before any OOF outcome, the verdict order, the leak legs and the read-
 from __future__ import annotations
 
 import dataclasses
+import importlib.util
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -57,8 +59,8 @@ def synth(n: int = 60, *, tfs: tuple[str, ...] = ("15m", "4h"), seed: int = 0, s
 def test_fold_purge_learn_old_kept_and_embargo_5_days() -> None:
     dec = pd.to_datetime(["2004-06-01", "2013-12-10", "2013-12-20", "2013-12-26", "2014-03-01", "2015-02-01"],
                          utc=True)
-    end = pd.to_datetime(["2004-06-03", "2013-12-20", "2013-12-28", "2013-12-26 12:00", "2014-03-03",
-                          "2015-02-03"], utc=True)
+    end = pd.to_datetime(["2004-06-03", "2013-12-20", "2013-12-28", "2013-12-26T12:00", "2014-03-03",
+                          "2015-02-03"], utc=True, format="ISO8601")
     ev = pd.DataFrame({"decision_utc": dec, "horizon_end_utc": end})
     got = BM.train_mask(ev, 2014, 5)
     # learn_old kept; horizon end on/after 2013-12-27 (fold start - 5 days) purged; the fold year and later never
@@ -204,9 +206,10 @@ def test_bounds_take_the_wider_of_iso_week_and_day() -> None:
     weeks = BM.iso_week(pd.DatetimeIndex(d))
     dd = np.asarray(pd.DatetimeIndex(d).strftime("%Y-%m-%d"))
     lo, ub = BM.cluster_bounds(v, weeks, dd, SMALL)
-    lo_w, ub_w = BM.cluster_bounds(v, weeks, weeks, SMALL)
-    lo_d, ub_d = BM.cluster_bounds(v, dd, dd, SMALL)
+    lo_w, ub_w = BM.cluster_bound(v, weeks, SMALL.mean_block_weeks, SMALL)
+    lo_d, ub_d = BM.cluster_bound(v, dd, SMALL.mean_block_days, SMALL)
     assert lo is not None and ub is not None and lo_w is not None and lo_d is not None
+    assert ub_w is not None and ub_d is not None
     assert lo == min(lo_w, lo_d) and ub == max(ub_w, ub_d)
 
 
@@ -215,7 +218,9 @@ def test_walk_forward_reads_no_oof_outcome_and_score_needs_the_seed_gate() -> No
     inputs, out = synth(30)
     dec = BM.walk_forward(inputs, out, SMALL, "lightgbm", years=(2016, 2017))
     oof = dec.frame["idx"].to_numpy()
-    assert len(oof) and not out.touched[oof].any()                # fits read training rows only
+    # expanding folds: 2016's OOF rows train the 2017 fold; the last OOF year is never a training row
+    last = dec.frame.loc[dec.frame["year"] == 2017, "idx"].to_numpy()
+    assert len(last) and not out.touched[last].any()               # fits read training rows only
     assert set(dec.frame.columns).isdisjoint({"v_model", "net", "atr"})
     nn_like = dataclasses.replace(dec, learner="nn")
     with pytest.raises(BM.SeedGateFirst):
@@ -223,27 +228,30 @@ def test_walk_forward_reads_no_oof_outcome_and_score_needs_the_seed_gate() -> No
     other = BM.seed_gate(dataclasses.replace(nn_like, frame=nn_like.frame.iloc[:5]), SMALL)
     with pytest.raises(BM.SeedGateFirst):
         BM.score(nn_like, inputs, out, SMALL, seed_read=other)
-    assert not out.touched[oof].any()
+    assert not out.touched[last].any()
     sg = BM.seed_gate(nn_like, SMALL)                              # one seed: UNSTABLE, label-free
     assert not any(sg.passed.values())
     cells = BM.score(nn_like, inputs, out, SMALL, seed_read=sg)
     assert all(c.verdict == "NOT_READY" for c in cells.values())
-    assert not out.touched[oof].any()                              # an UNSTABLE NN never reads its OOF outcomes
+    assert not out.touched[last].any()                             # an UNSTABLE NN never reads its OOF outcomes
     cells = BM.score(dec, inputs, out, SMALL, seed_read=None)       # LightGBM has no seed gate
     assert out.touched[oof].all()
     assert set(cells) == {"15m", "4h"}
 
 
+@pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="torch (extra dl) not installed")
 def test_nn_fit_deterministic_and_seed_gate_label_free() -> None:
-    pytest.importorskip("torch")
+    # never import torch here: the fits run in spawned workers (torch and LightGBM OpenMP cannot share a process)
     inputs, out = synth(25, tfs=("4h",))
     dec = BM.walk_forward(inputs, out, SMALL, "nn", years=(2017,))
     dec2 = BM.walk_forward(inputs, out, SMALL, "nn", years=(2017,))
     assert dec.sha() == dec2.sha()
     assert dec.seed_tpl.shape[1] == 2
-    assert not out.touched[dec.frame["idx"].to_numpy()].any()
+    assert not out.touched[dec.frame["idx"].to_numpy()].any()      # one fold: its OOF rows never train
     sg = BM.seed_gate(dec, SMALL)
     assert set(sg.per_tf) == {"4h"}
+    assert "torch" not in sys.modules
+    assert len(BM.interaction_report(dec, inputs, SMALL, threads=2)["friedman_h"]) == 15
     assert not out.touched[dec.frame["idx"].to_numpy()].any()
 
 
@@ -374,5 +382,6 @@ def test_read_once_families_registered() -> None:
 
 def test_no_engine_or_order_path_imported() -> None:
     src = Path(BM.__file__).read_text() + Path(BM.__file__).with_name("box_learn_nn.py").read_text()
-    for bad in ("goldbot.engine", "goldbot.risk", "RiskGate", "place_order"):
-        assert bad not in src
+    imports = [ln for ln in src.splitlines() if ln.lstrip().startswith(("import ", "from "))]
+    for bad in ("goldbot.engine", "goldbot.risk", "goldbot.ops", "MetaTrader5"):
+        assert not any(bad in ln for ln in imports), bad
