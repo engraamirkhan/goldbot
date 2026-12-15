@@ -2262,7 +2262,8 @@ def twin_report(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     if X.SPEC_ARMS_PATH.exists():
         arms.update({a.id: a for a in load_arms(X.SPEC_ARMS_PATH, check_hash=False) if a.id not in arms})
     members: dict[str, dict[str, str | None]] = {}
-    accounts: dict[str, set[str]] = {}
+    # broker -> arm -> the accounts whose cohort or learning set names it: gbp_per_r reads their fills only (quant RF3)
+    accounts: dict[str, dict[str, set[str]]] = {}
     currencies: dict[str, set[str | None]] = {}
     for a in ctx.accounts:
         if not (a.exploration.enabled and a.mode == "demo" and a.probe_only):
@@ -2274,13 +2275,13 @@ def twin_report(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                     and (block := _learning(arm)) is not None}
         if cohort is None and not learning:
             continue
-        accounts.setdefault(a.broker, set()).add(a.account_id)
         currencies.setdefault(a.broker, set()).add(a.currency)
         m = members.setdefault(a.broker, {})
         joins = [(i, cohort.since) for i in cohort.arms] if cohort is not None else []
         joins += learning.items()
         for arm_id, since in joins:               # the earliest window naming it on the broker opens it
             m[arm_id] = min(m.get(arm_id) or since, since)
+            accounts.setdefault(a.broker, {}).setdefault(arm_id, set()).add(a.account_id)
     aux = Database.open(ctx.state_dir, "aux")
     recent = T.recent_lifecycle_writes(aux, slot)
     if not members:

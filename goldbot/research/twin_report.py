@@ -18,7 +18,9 @@ The measurement, per (broker, cohort arm):
   the control's rows too (quant F2): a control label from before the cohort is no twin of it.
 * The twin: "the mean r2 replay label of the matched control's candidates ... in the same (UTC hour, side) cell,
   decided on or before the candidate's session day (point in time), each event once" (`arm_lifecycle.twin_means`,
-  `exploration_data.one_per_event`). Replay against replay: no fill cost enters either side.
+  `exploration_data.one_per_event`). Replay against replay: both sides are r2 `sim_r`, net of the modelled costs
+  (bid/ask, session leg charges, stop overshoot, commission, swap); no broker fill enters either side; the gross is
+  `mid_r`.
 * The control: the arm's named random control in the ARM-SPEC (`ops.jobs.named_controls`), else the strategy
   catalogue's pairing (`api.strategy_labels`), else its learning block's `control`.
 * The same-day twin (quant F2, the G3-style statistic): the mean r2 label of the control's candidates in the same
@@ -33,8 +35,8 @@ The measurement, per (broker, cohort arm):
   F4); `day_d` (mean / sd of the day terms against the cumulative twin: a standardised day mean, not a paired-day
   statistic); a day-clustered percentile bootstrap CI of `excess_r` (BOOT_DRAWS whole-day resamples, seeded
   BOOT_SEED); and the approximate money per R (`gbp_per_r`, in the account currency named by `gbp_per_r_currency`:
-  median loss at the gate's stop of the arm's closed fills on the broker's cohort accounts, sent before the report
-  day's end). The unmatched share is over every labelled candidate, settled or not.
+  median loss at the gate's stop of the arm's closed fills, sent before the report day's end, on the broker's accounts
+  whose cohort or learning set names the arm (quant RF3 2026-12-15: never another account's fills of the same id)). The unmatched share is over every labelled candidate, settled or not.
 * Replay-only controls (prereg-amendment-2026-12-11-vantage-replay-controls.md): a `control_mode: replay_only`
   control's row is flagged `control=replay`; its decisive delta is the arm's r2 label against the control's r2 label,
   and the arm's fill delta against the same twin (`fill_excess_r`) is reported beside it, never decisive. The control
@@ -44,9 +46,14 @@ The measurement, per (broker, cohort arm):
   WINDOW_TWIN_PREREGS is matched on side only, never on UTC hour: GD-1's prereg (prereg-amendment-2026-11-20-gd1-asia-
   learning.md) draws its control "at one seeded hour a weekday drawn from 07:00..13:00 UTC", so "a clock arm's hour
   (00) never meets its control's (07-13)", and section 6 defines the read as "the arm's r2 replay labels over every
-  candidate, taken or refused ... against the control's r2 replay labels over its candidates". The twin, the same-day
-  twin, the day terms and the CI are otherwise the table's own. "It never compares the arm's fills with the control",
-  so such a row reports no fill delta. The row decides nothing: the arm's section 5 kill rule decides.
+  candidate, taken or refused ... against the control's r2 replay labels over its candidates". Its day term is the
+  same-day pair (quant RF1 2026-12-15): the arm's day minus the control's labels on the SAME session day, so the
+  control's day-to-day variance is in every term and in the CI; a day with no control label that session day is
+  unmatched. `excess_r`, `excess_day_mean_r`, `day_d`, `arm_mean_r`, `twin_mean_r` (the same-day control mean) and
+  the CI are read from those pairs. A window control is not a random twin (quant RF2): the excess is Asia vs
+  western-day drift, never edge over random, and is never pooled with the random-twin rows; GD1D and GD1P trade one
+  signal and are never pooled either. "It never compares the arm's fills with the control", so such a row reports no
+  fill delta. The row decides nothing: the arm's section 5 kill rule decides.
 * Flags: no control named; "control not recorded on broker" (no control row on that broker); a control with rows but
   no replay label; no arm candidate; unmatched above `arm_lifecycle.MAX_UNMATCHED` (the control's hours or sides do
   not cover the arm's: a GD1-like 00 UTC arm against a 07-13 UTC control reads 100 % unmatched); thinner than the
@@ -100,8 +107,11 @@ WINDOW_TWIN_PREREGS = frozenset({"prereg-amendment-2026-11-20-gd1-asia-learning"
 WINDOW_FLAG = ("window twin (prereg-amendment-2026-11-20-gd1-asia-learning.md sections 4, 6): arm r2 label vs control "
                "r2 label matched on side only, never the (UTC hour, side) cell, the Asia window's excess over the "
                "western day's 7 hours; both sides r2 replay labels net of the modelled costs (bid/ask spread, "
-               "measured leg charges, commission, swap), never broker fills; descriptive, decides nothing (the "
-               "arm's section 5 kill rule decides; not the G3 read)")
+               "measured leg charges, commission, swap), never broker fills; same-day pair: arm day minus the "
+               "control's same session day; descriptive, decides nothing (the arm's section 5 kill rule decides; not "
+               "the G3 read); a window control, not a random twin: the excess is Asia vs western-day drift, never edge "
+               "over random; read arm_mean_r for whether the arm pays; never pooled with the random-twin rows in any "
+               "adjustment; GD1D and GD1P trade one signal and are never pooled (quant 2026-12-11).")
 WINDOW_NO_FILL = ("fill delta not reported: the window twin's prereg never compares the arm's fills (HAR-selected days) "
                   "with the control (section 6)")
 ControlSource = Literal["named", "catalogue", "learning"]
@@ -186,8 +196,9 @@ def day_bootstrap(terms: pd.DataFrame) -> tuple[float | None, float | None]:
 
 def gbp_per_r(db: Database, arm_id: str, accounts: Collection[str],
               since: pd.Timestamp | None, *, day: str) -> tuple[float | None, int]:
-    """(the median loss at the gate's stop, account currency, of the arm's closed filled trades on `accounts` sent
-    before report day `day` ends; their number): the arm's 1 R in money, approximately (lots and stops vary per
+    """(the median loss at the gate's stop, account currency, of the arm's closed filled trades on `accounts` (the
+    broker's accounts whose cohort or learning set names the arm: `run`) sent before report day `day` ends; their
+    number): the arm's 1 R in money, approximately (lots and stops vary per
     trade). The upper bound keeps a re-run of an old day on that day's fills."""
     from goldbot.engine.exploration import LEDGER, _ns
     from goldbot.ops.report_days import day_bounds
@@ -275,13 +286,14 @@ def read_row(obs: pd.DataFrame, arm: Arm, *, broker: str, control: str | None, s
     unmatched = fig.get("unmatched_share")
     if windowed:                                # day_terms matched by (UTC hour, side); over every labelled one
         labelled = a[a["label_sim_r"].notna()]
-        unmatched = (float(1 - np.isfinite(twin_means(labelled, ctrl, by_hour=False)).mean())
+        unmatched = (float(1 - np.isfinite(same_day_means(labelled, ctrl, by_hour=False)).mean())
                      if len(labelled) else None)
     base["unmatched_share"] = unmatched
     cands = a[a["label_sim_r"].notna() & a["session_day"].astype(str).isin(settled)].reset_index(drop=True)
     r = cands["label_sim_r"].to_numpy(dtype=float)
-    twin = twin_means(cands, ctrl, by_hour=not windowed)
     same = same_day_means(cands, ctrl, by_hour=not windowed)
+    # quant RF1: a window twin's pair is the control's same session day; every other row keeps the cumulative twin
+    twin = same if windowed else twin_means(cands, ctrl)
     ok = np.isfinite(twin)
     per = pd.DataFrame({"day": cands["session_day"].astype(str).to_numpy()[ok], "term": r[ok] - twin[ok]})
     matched = per.groupby("day", sort=True)["term"].agg(term="mean", n="count").reset_index()
@@ -305,8 +317,8 @@ def read_row(obs: pd.DataFrame, arm: Arm, *, broker: str, control: str | None, s
         sd = pd.Series(r[both] - same[both]).groupby(cands["session_day"].astype(str).to_numpy()[both]).mean()
         base.update(excess_same_day_r=round(float(sd.mean()), 4), n_same_days=len(sd))
     if unmatched is not None and unmatched > MAX_UNMATCHED and windowed:
-        flags.append(f"unmatched {unmatched:.0%} > {MAX_UNMATCHED:.0%}: no control label on or before the candidate's "
-                     "session day (point in time)")
+        flags.append(f"unmatched {unmatched:.0%} > {MAX_UNMATCHED:.0%}: no control label on the candidate's session "
+                     "day")
     elif unmatched is not None and unmatched > MAX_UNMATCHED:
         flags.append(f"unmatched {unmatched:.0%} > {MAX_UNMATCHED:.0%}: the control's (UTC hour, side) cells do not "
                      "cover the arm's")
@@ -317,11 +329,13 @@ def read_row(obs: pd.DataFrame, arm: Arm, *, broker: str, control: str | None, s
 
 
 def run(db: Database, *, members: Mapping[str, Mapping[str, str | None]], arms: Mapping[str, Arm],
-        named: Mapping[str, str], catalogue: Mapping[str, str], accounts: Mapping[str, Collection[str]], day: str,
+        named: Mapping[str, str], catalogue: Mapping[str, str],
+        accounts: Mapping[str, Mapping[str, Collection[str]]], day: str,
         now: pd.Timestamp, obs: Mapping[str, pd.DataFrame] | None = None,
         currency: Mapping[str, str | None] | None = None) -> list[TwinRow]:
     """Every cohort arm of every broker (`members`: broker -> arm id -> the cohort's `since`), read and written to
-    aux.db `twin_report`. `obs`: the brokers' candidates (default `arm_lifecycle.lifecycle_obs`); `currency`: broker ->
+    aux.db `twin_report`. `accounts`: broker -> arm id -> the accounts whose cohort or learning set names the arm (the
+    fills `gbp_per_r` reads, quant RF3). `obs`: the brokers' candidates (default `arm_lifecycle.lifecycle_obs`); `currency`: broker ->
     the cohort accounts' account currency. A read that raises (a broker's candidates, or one arm) is a flagged row per
     arm it covers, with the exception named; the others are still read."""
     out: list[TwinRow] = []
@@ -343,7 +357,7 @@ def run(db: Database, *, members: Mapping[str, Mapping[str, str | None]], arms: 
                 continue
             control, source = control_for(arm, named, catalogue)
             try:
-                money = gbp_per_r(db, arm_id, accounts.get(broker, ()),
+                money = gbp_per_r(db, arm_id, accounts.get(broker, {}).get(arm_id, ()),
                                   pd.Timestamp(since, tz="UTC") if since is not None else None, day=day)
                 ctrl_arm = arms.get(control) if control is not None else None
                 out.append(read_row(frame, arm, broker=broker, control=control, source=source, since=since, day=day,
