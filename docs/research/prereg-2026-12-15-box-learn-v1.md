@@ -678,7 +678,7 @@ made before any label exists; they change no menu, gate, control, floor or K.
     - A target touched on the fill bar is ignored.
 15. **Loss.** "The level-value head is trained on unclipped ATR_T labels with Huber δ = 1.0 ATR_T."
     - This replaces the body's "masked Huber (δ 2 R) on the clipped labels" (§B3).
-    - The ±10 R clip stays for the reads and the e-process only.
+    - Scope (quant, confirmed): "The level head trains on unclipped ATR_T labels with Huber δ = 1.0 ATR_T (Huber bounds outlier influence), so the rev-2 finding 2 clip no longer applies to the level head; the ±10 R clip applies only to own-R quantities (P1, own-R reporting, the kill e-process), and every ATR_T read (P1b, P2, the argmax) uses unclipped ATR_T."
 16. **test_old boundary.**
     - 2008-09 bars are allowed as warm-up state.
     - "test_old events whose label horizon crosses 2010-01-01 are dropped."
