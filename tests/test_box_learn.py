@@ -286,7 +286,22 @@ def test_feasibility_at_the_fixed_lot_uses_the_frozen_gbpusd_and_both_limit_sets
     assert not bool(rows.loc["S_atr1", "feasible_demo"]) and bool(rows.loc["S_box", "feasible_demo"])   # $40 = GBP 32 > 25; $15 fits
     _, l0 = _label(b, _cand(), spec=SPEC.model_copy(update={"gbpusd": None}))
     assert l0["feasible_demo"].isna().all()                                     # no frozen GBPUSD: no mask
-    assert BL.GBPUSD_2026_12_14 is None or BL.GBPUSD_2026_12_14 > 0
+    assert BL.GBPUSD_2026_12_14 == 1.284845 and BL.LabelSpec().gbpusd == 1.284845
+    assert "2026-12-14 21:58 UTC" in BL.LabelSpec().gbpusd_source
+
+
+def test_s_swing_pivots_are_confirmed_strictly_before_the_break_bar(bars_1m):
+    """The decision bar is the break bar: its own close cannot confirm a pivot the same decision uses."""
+    from goldbot.features import smc_replica as smc
+    c = BC.build_candidates(bars_1m, "1h")
+    bars = BC.decision_bars(bars_1m, "1h")
+    ph, pl = smc.pivot_points(bars["high"].to_numpy(float), bars["low"].to_numpy(float), BC.SWING_LEN)
+    vis = pd.DatetimeIndex(pd.to_datetime(bars["visible_at"], utc=True))
+    for _, r in c.iterrows():
+        t = int(vis.get_loc(r["decision_utc"]))
+        for piv, col in ((ph, "swing_hi"), (pl, "swing_lo")):
+            seg = piv[max(0, t - 1 - BC.SWING_LOOKBACK):t][::-1]
+            assert r[col] == [float(x) for x in seg[np.isfinite(seg)]]
 
 
 # ------------------------------------------------------------------------------------------- D_T rule (B2)
