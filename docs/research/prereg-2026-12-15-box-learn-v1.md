@@ -709,3 +709,22 @@ made before any label exists; they change no menu, gate, control, floor or K.
         filled kept trades. The OOF years 2014-17 hold about 30k (15m), 7.5k (1h) and 2k (4h) candidates. All three
         clear the 400-candidate and 60-per-year floors. 4h reaches 1,000 kept only at a keep-times-fill share of
         about 0.5 or more, so a 4h NULL is still read as "NULL (underpowered)" when it falls short.
+
+## Card errata rev 5b (2026-12-15, quant-ruled, label-blind, K-neutral)
+
+20. **C5 outcome: all 37 group D columns are NaN at every T.** D is masked because 4h parity was untestable at
+    n < 30, not because disagreement was shown. The ruling:
+    - **No row floor waiver.** `history_rows.parity_stats` fails closed at the n floor ("anything not shown to agree
+      fails"). Body line 266 applies a failure at any T to every T, and erratum 4 judges per T.
+    - **No warm-up from the holdout.** Warming up from holdout bars is refused (lines 27 and 92). The 2008-09
+      allowance covers test_old only.
+    - **The sources.** The ruled feeds are one continuous source per broker: icm-demo and vantage-demo, from the Mac
+      broker_m1 captures of 2026-10-01 to 2026-11-25. They are not stitched together.
+    - **What the models get.** Their inputs are chosen from the remaining 60 pool columns: groups A, B, C, E, F and
+      the rest. The ≤40 cap and fold-internal selection are unchanged.
+    - **Putting D back.** Restoring D needs a new card revision under §9's K rules, once broker history is long
+      enough.
+21. **Infeasible stops.** Where S_box or S_bh is infeasible on a row (box height 0, which is 50-57% of events and
+    stated with the verdict), the stop is left out for that row. It is never chosen there and never scored as a loss
+    or as zero.
+22. **`tsmom_score` at 4h is structural NaN.** It stays a pooled column; no column is dropped for its NaN share.
