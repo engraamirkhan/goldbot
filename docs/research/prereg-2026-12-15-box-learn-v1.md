@@ -620,3 +620,43 @@ C_rand and C_perm. The combination-rule cap stays at 40. Is that honest, or shou
   - rev 5: frozen.
 - RD (§9 over-cap note): signed with conditions at 8716ef94 (§9).
 - quant (§9 over-cap note): signed 2026-12-15 (§9).
+
+## Card errata rev 5a (2026-12-15, quant-ruled, label-blind, K-neutral)
+
+Errata only. The frozen body (rev 5, `4e7a32611b26ca7b575e5abe8dffd93b03d615b4`) is unchanged. These rulings were
+made before any label exists; they change no menu, gate, control, floor or K.
+
+1. **Group D.** "Group D = `self_retrain.FEATURES` less `history_rows.STRUCTURAL_NAN` (d1_atr_ratio_14_100, d1_rv_ratio): the 37 columns of `history_rows.INPUTS_38`, signed as `self_retrain.design`, names listed in POOL."
+   - Count note (checked 2026-12-15): `len(self_retrain.FEATURES)` is 39 and `len(history_rows.INPUTS_38)` is 38
+     (37 features + side).
+   - So the body's "the 37 frozen `self_retrain.FEATURES`" (§B1) means 39 less the 2 structural-NaN columns.
+   - The pool stays at 97.
+2. **Missing rungs.** "A missing rung is NaN. LightGBM uses native NaN handling. The NN imputes the training-fold mean, and tf is the missing flag (missingness is fully determined by tf). |ρ| is computed on rows where both columns are non-missing."
+   - This replaces the body's "imputed with a constant" (§B1).
+3. **Group E.** "Group E is NaN before 2010. The test_old read binds on the model as fitted, with E missing. This is stated next to the verdict."
+4. **Parity.** "C5 is run on the box-learn pool per T. Structural NaN is not a parity failure."
+   - The body's parity rule stands: a D column failing at any T is NaN everywhere.
+5. **Zero-height boxes.** "break_depth_h is NaN when the box height is 0. S_box and S_bh are infeasible on those rows."
+6. **Serving.** "Serving computes k0 from minutes as known at decision_utc."
+   - A **planted-correction test** must land before Stage C. A minute revised after decision_utc (a broker M1 correction
+     planted in the store) must leave the served k0 features and the decision bit-identical to those computed from
+     the minutes as known at decision_utc.
+7. **Accepted feature readings** (as implemented in `goldbot/research/box_learn_features.py` at 9814a35a, branch
+   `research/box-learn-features`):
+   - body_frac signed by side;
+   - box_age and box_touches over closed bars to t;
+   - room_opp excludes the broken box;
+   - mfi_turn unsigned;
+   - mfi_minmax5: min for a long, max for a short;
+   - box_pos: one signed column;
+   - atr_ratio = ATR14 / ATR100;
+   - group F: the with/against mapping and the confluence rule as in that file.
+8. **Candidate volume.**
+   - The feature lane measured about 836 candidates a month (March 2012) against the card's estimate (§A4, §9).
+   - This is pending reconciliation against `arm_rules_redbox.events`. If it matches, the gap is an estimate error
+     only, and the floors, DSR, embargo and gates are unchanged.
+   - Any other outcome returns to the quant before the first label.
+9. **Pool frozen definition: to be pinned before the first label.**
+   - Module: `goldbot/research/box_learn_features.py`, object `POOL`.
+   - sha: *to be supplied by the feature lane* (the commit that merges it, with the sha256 of the file bytes).
+   - The first label refuses to run until this line carries both.
