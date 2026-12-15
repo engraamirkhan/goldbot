@@ -204,6 +204,10 @@ from goldbot.ops.checks.operations import (
     check_settings,
 )
 from goldbot.ops.checks.pit_stamp_epoch import check_pit_stamp_epoch  # BACKLOG 289 ruling (c) (registers it)
+from goldbot.ops.checks.reclaim import (  # P9-RECLAIM-EXPECTED (registers it)
+    check_reclaimed,
+    reclaimed_accounts,
+)
 from goldbot.ops.checks.registry import blocks as check_blocks
 from goldbot.ops.checks.registry import resolve
 from goldbot.ops.checks.risk import (
@@ -411,6 +415,7 @@ __all__ = [
     "check_long_history",
     "check_pit_stamp_epoch",
     "check_rl_chain",
+    "check_reclaimed",
     "check_checkout_drift",
     "check_checkout_drift_mt5",
     "check_mt5_terminal",
@@ -694,13 +699,17 @@ def _guarded(name: str, fn: Callable[[], "Check | list[Check] | None"]) -> list[
 def run_checks(ctx: HealthContext, *, static_only: bool = False) -> HealthReport:
     """All checks in a fixed order: the registry's (goldbot/ops/checks/registry.py). `static_only`: settings, accounts,
     secrets and disk (no service needs to run). Each check is guarded (`_guarded`): one that raises is a FAIL of its
-    own, never a missing report."""
+    own, never a missing report. An account read as reclaimed (P9-RECLAIM-EXPECTED, goldbot/ops/checks/reclaim.py)
+    has no per-account checks: its one line is `reclaimed:<account>`."""
     g = _guarded
     checks: list[Check] = []
+    gone = frozenset() if static_only else reclaimed_accounts(ctx)
     for scope, specs in check_blocks(static_only=static_only):
         specs = [s for s in specs if s.when is None or s.when(ctx)]
         if scope == "account":
             for a in ctx.accounts:
+                if a.account_id in gone:
+                    continue
                 for s in specs:
                     checks += g(f"{s.guard}:{a.account_id}",
                                 partial(resolve(s.fn), ctx, a if s.pass_account else a.account_id))
@@ -746,6 +755,7 @@ NOTIFY_ON_WARN = ("daily_cap:", "weekly_cap:", "order_failed:", "backup_age", "b
                   "throttle:", "entry_windows:", "open_risk:", "schema_skew:", "kill_switch:",
                   "history_gap:", "long_history:", "entry_silence:", "deploy_read", "news_blackout_cap",
                   "arm_load:",  # REGISTRY-MISSING-HEALTH: a running arm demoted or refused at load (12-15)
+                  "reclaimed:",  # P9-RECLAIM-EXPECTED: a reclaimed box's positions unproven, or its marker contradicted
                   "feedback_loop",   # R140: a loop writer whose state cannot be read ("can't check") is told, not passed
                   "learning_jobs",   # plan 2026-12-11: a learning job that produced nothing (its own check, SRE HIGH 1)
                   "cpu_steal", "needrestart",   # outage 2026-11-12..14: a CPU-starved host, a missing needrestart rule

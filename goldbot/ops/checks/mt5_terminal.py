@@ -167,7 +167,11 @@ def check_mt5_terminal(ctx: HealthContext) -> list[Check] | None:
     out: list[Check] = []
     seen: set[str] = set()
     now_s = ctx.now.timestamp() if ctx.now is not None else None
+    from goldbot.ops.checks.reclaim import reclaimed_boxes
+    gone = reclaimed_boxes(ctx)          # P9-RECLAIM-EXPECTED: a reclaimed box has no report
     for alias in D.drift_aliases(D.DRIFT_SSH_CONFIG):
+        if (m := D.DRIFT_ALIAS.match(alias)) is not None and m.group(1) in gone:
+            continue
         raw = D.box_report(alias)
         if raw is None:
             continue

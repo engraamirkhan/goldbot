@@ -16,6 +16,7 @@
   findings.py    the findings register (R175): a critical/high finding past due and not closed (registered through
                  goldbot/ops/health.py's import, as discovery.py and compaction.py are)
   operations.py  ops and backups: settings, accounts, disk, deploys, backups, retention, restore drill, agent spend
+  reclaim.py     a provider-reclaimed MT5 box: reclaimed:<account> instead of its per-account checks (P9-RECLAIM-EXPECTED)
 
 Adding a check: write it in its area module with `@register_check(scope, block=..., pos=...)` (registry.py explains
 the order) and put a threshold it alone uses next to it; the shared table in _base.py is for thresholds several checks
@@ -33,6 +34,7 @@ from goldbot.ops.checks import (  # noqa: F401 - registers the checks
     learning,
     loop,
     operations,
+    reclaim,
     risk,
     services,
 )
