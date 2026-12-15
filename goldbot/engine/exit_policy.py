@@ -38,10 +38,11 @@ kill switch, pyramid add, stop or exit. Exits are never gated.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 import sqlite3
-from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, MutableMapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -223,7 +224,8 @@ def in_family(ex: Exploration, arm: Arm) -> bool:
     return len(members(ex.arms, base_of(arm))) > 1
 
 
-def check_families(arms: Sequence[Arm], base_specs: Mapping[str, Any] | None = None) -> None:
+def check_families(arms: Sequence[Arm], base_specs: Mapping[str, Any] | None = None,
+                   cohort: Collection[str] = ()) -> None:
     """At load (`ExplorationConfig`): every DP row names a `base_arm` (a row edited in memory skips the row's own
     validator), never itself and never another lower sender (the base row is <ARM> or <ARM>V4). Trading-safety M3
     (signing the claim code, 2026-11-30): the base row is configured on the account, the DP row's frozen rule body
@@ -236,7 +238,8 @@ def check_families(arms: Sequence[Arm], base_specs: Mapping[str, Any] | None = N
     config/exploration_arms.yaml alone, never from another account's configuration: (1) base_arm names a spec row that
     is not role: control, and the RL row's (rule, timeframe, params) equal that spec row's byte for byte; (2) no row on
     the account has arm_id == base_arm and no other row names the same base_arm." `base_specs` is that spec mapping
-    (base arm id -> its spec row), from `exploration.config_for`."""
+    (base arm id -> its spec row), from `exploration.config_for`; `cohort` the account's learning cohort members
+    (`check_unlinked_twins`)."""
     by_id = {a.arm_id: a for a in arms}
     specs = base_specs or {}
     for a in arms:
@@ -256,22 +259,51 @@ def check_families(arms: Sequence[Arm], base_specs: Mapping[str, Any] | None = N
         ranks = [rank(a) for a in members(by_id, base_id)]
         if len(ranks) != len(set(ranks)):
             raise ValueError(f"family {base_id}: two senders of one rank {sorted(ranks)} (one base, DP, RL each)")
-    check_unlinked_twins(arms)
+    check_unlinked_twins(arms, cohort)
 
 
-def check_unlinked_twins(arms: Sequence[Arm]) -> None:
+TWIN_RULE = "FAMILY-UNLINKED-TWIN"
+# params that point at prose, never at what the rule does: a copy row that differs only in them has the same rule body
+BODY_PROSE = frozenset({"prereg", "note"})
+
+
+def rule_body(spec: Any) -> tuple[str, str, str]:
+    """The row's rule body as FAMILY-UNLINKED-TWIN compares it (TWIN-LOAD-DEMOTE, code review LOW 1 2026-12-14:
+    "params compared after normalising (drop prereg/note, fill instrument default)"): rule, timeframe and the params
+    without the BODY_PROSE pointers, `instrument` filled with its default (`instruments.arm_instrument`), as canonical
+    JSON."""
+    from goldbot.instruments import arm_instrument
+    params = {k: v for k, v in spec.params.items() if k not in BODY_PROSE}
+    params["instrument"] = arm_instrument(spec.params)
+    return str(spec.rule), str(spec.timeframe), json.dumps(params, sort_keys=True, default=str)
+
+
+def sends(arm: Arm, cohort: Collection[str] = ()) -> bool:
+    """Whether the row can send an order from this load: `control_mode: broker` (a replay_only row never sends) and no
+    load refusal on the row (`entry_refused`: unqualified, hash-refused, kept invalid, demoted), except on a member of
+    the account's learning cohort, whose start lifts an unqualified refusal (`exploration_cohort.start`). A retired row
+    counts: a cohort can send it again."""
+    return arm.spec.control_mode == "broker" and (not arm.spec.entry_refused or arm.arm_id in cohort)
+
+
+def unlinked_twins(arms: Sequence[Arm], sending: Callable[[Arm], bool]) -> list[tuple[Arm, Arm]]:
+    """Each pair of `sending` rows with one `rule_body` in different families (`base_of`): FAMILY-UNLINKED-TWIN."""
+    senders = [a for a in arms if sending(a)]
+    return [(a, b) for i, a in enumerate(senders) for b in senders[i + 1:]
+            if base_of(a) != base_of(b) and rule_body(a.spec) == rule_body(b.spec)]
+
+
+def check_unlinked_twins(arms: Sequence[Arm], cohort: Collection[str] = ()) -> None:
     """FAMILY-UNLINKED-TWIN (trading-safety ruling on FAMILY-ONE-ORDER 2026-12-07): "families are defined only by
     base_arm, so an unlinked twin would send on the same candidate with its own runaway room". Two sending rows
-    (`control_mode: broker`; a replay_only row never sends) on one account with one rule body (rule, timeframe,
-    params) are one family, linked by `base_arm`, or the load is refused: a V4 or copy row without the link is its own
-    family. A retired row counts (a learning cohort can send it again). Raises ValueError."""
-    senders = [a for a in arms if a.spec.control_mode == "broker"]
-    for i, a in enumerate(senders):
-        for b in senders[i + 1:]:
-            if base_of(a) != base_of(b) and \
-                    (a.spec.rule, a.spec.timeframe, a.spec.params) == (b.spec.rule, b.spec.timeframe, b.spec.params):
-                raise ValueError(f"{a.arm_id} and {b.arm_id}: one rule body (rule, timeframe, params) with no base_arm "
-                                 "link, an unlinked twin would send on the same candidate (FAMILY-UNLINKED-TWIN)")
+    (`sends`) on one account with one rule body (`rule_body`) are one family, linked by `base_arm`: a V4 or copy row
+    without the link is its own family. Raises ValueError: the block built in code (tests, CI) is refused. The engine's
+    loader never gets here with a twin: TWIN-LOAD-DEMOTE (trading-safety M1 2026-12-14), `exploration.config_for`
+    demotes both rows to entry_refused first, so the engine and its exits keep running."""
+    if pairs := unlinked_twins(arms, lambda a: sends(a, cohort)):
+        a, b = pairs[0]
+        raise ValueError(f"{a.arm_id} and {b.arm_id}: one rule body (rule, timeframe, params) with no base_arm link, an "
+                         f"unlinked twin would send on the same candidate ({TWIN_RULE})")
 
 
 def _sole_rl_sender(a: Arm, arms: Sequence[Arm], spec: Any) -> None:

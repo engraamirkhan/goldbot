@@ -132,6 +132,10 @@ def refusal(eng: Engine, ex: Exploration, arm: Arm, cohort: LearningCohort, toda
     cfg = ex.cfg
     if eng.cfg.mode != "demo" or not eng.cfg.probe_only:
         return "not a demo probe_only account"
+    if why := cfg.demoted.get(arm.arm_id):
+        # EVIDENCE-AT-LOAD (Z5P, Z10D, S1B and Z1P sent as members with no pass): the cohort lifts a retirement and an
+        # unqualified refusal, never a load demotion
+        return f"demoted at load ({why})"
     if not arm.spec.retired:
         return "its frozen row is not retired (the cohort is for retired arms)"
     if arm.instrument != GOLD:

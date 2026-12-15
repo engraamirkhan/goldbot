@@ -1128,6 +1128,11 @@ class Arm(FrozenRecord):
     # after base, DP and RL. role: learning (the loss cap counts every fill), `base_arm` named, no runner trail (one
     # stop-mover per ticket: `geo-v1`), adds 0 (the engine's Arm). Run policy, like deep_policy: not in the hash
     geo_policy: bool = False
+    # EVIDENCE-ONLY-ORDERS (owner 2026-11-22: "No broker fill from any arm without a history or confirm pass, nor from
+    # any random control"), enforced at load by EVIDENCE-AT-LOAD (`engine.exploration.evidence_refusal`): a row that
+    # may send and has no `qualification` names its evidence here, a history/confirm pass id (registry trial) or a
+    # dated evidence ruling, with the document it is recorded in. Run policy, like the role: not in the hash
+    evidence: str = ""
     entry_refused: str = ""
     config_hash: str | None = None
 

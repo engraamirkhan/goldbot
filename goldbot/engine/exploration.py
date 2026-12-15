@@ -232,6 +232,9 @@ CUT_EXIT = "weekend_close_loser"    # the Friday cut's loser close (`Engine._wee
 WEEKEND_ENTRY_BUFFER_S = 900
 # the evidence class a record carries (the arm's role at send; a strategy arm sends only when it qualified)
 EVIDENCE_CLASS = {"strategy": "qualified"}
+# EVIDENCE-AT-LOAD: the rule a sending row without an evidence reference is demoted under (`evidence_refusal`)
+EVIDENCE_RULE = "EVIDENCE-ONLY-ORDERS"
+DEMOTED_ACTION = "exploration_arm_demoted"   # journalled at start for each row demoted at load (`demote_at_load`)
 
 
 def stale_s(tf: str) -> float:
@@ -354,6 +357,10 @@ class ExplorationConfig(FrozenRecord):
     # rl-v1 M3 amended (trading-safety 2026-12-01): the spec rows of the base arms an `<ARM>RL` row names that are not
     # configured on this account (`config_for`), so `exit_policy.check_families` can admit it as the sole sender
     base_specs: dict[str, SpecArm] = Field(default_factory=dict)
+    # TWIN-LOAD-DEMOTE / EVIDENCE-AT-LOAD (`demote_at_load`): the rows the loader kept configured with their entries
+    # refused because they could have sent and must not (an unlinked twin, no evidence reference) -> why; journalled
+    # at the engine's start (DEMOTED_ACTION); never a learning cohort member (`exploration_cohort.refusal`)
+    demoted: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _consistent(self) -> ExplorationConfig:
@@ -373,7 +380,8 @@ class ExplorationConfig(FrozenRecord):
             # never is one
             raise ValueError(f"deep_policy / rl_policy arms {both} are never learning cohort members (dp-v1 G7, "
                              "rl-v1 7a R7)")
-        exit_policy.check_families(self.arms, self.base_specs)    # rl-v1 card 7 (M3 amended for RL rows)
+        exit_policy.check_families(self.arms, self.base_specs,    # rl-v1 card 7 (M3 amended for RL rows)
+                                   self.cohort.arms if self.cohort is not None else ())
         exit_policy.assert_single_mover(self.arms)  # trading-safety L2: one stop-mover per ticket, over the block
         return self
 
@@ -441,6 +449,46 @@ def entry_refused(cfg: ExplorationConfig) -> dict[str, str]:
         if why:
             out[a.arm_id] = why
     return out
+
+
+def evidence_refusal(spec: SpecArm) -> str | None:
+    """EVIDENCE-ONLY-ORDERS (owner 2026-11-22): "No broker fill from any arm without a history or confirm pass, nor
+    from any random control". Why a row that may send has no evidence reference, None when it has one: a
+    `qualification` record (a screen and a confirm, judged by `qualification_refusal`) or the row's `evidence` (a
+    history/confirm pass id or a dated evidence ruling). A replay_only row sends nothing and needs none."""
+    if spec.control_mode != "broker" or spec.qualification is not None or spec.evidence.strip():
+        return None
+    return (f"{EVIDENCE_RULE}: control_mode broker with no evidence reference (no qualification record, no history or "
+            "confirm pass id, no dated evidence ruling); demoted at load, exits run (EVIDENCE-AT-LOAD)")
+
+
+def demote_at_load(arms: list[Arm], cohort: Collection[str] = ()) -> tuple[list[Arm], dict[str, str]]:
+    """TWIN-LOAD-DEMOTE and EVIDENCE-AT-LOAD (trading-safety and quant reviews 2026-12-14): a row that could send from
+    this load (`exit_policy.sends`; a retired row only as a member of the account's learning `cohort`, its one way
+    back) and must not is kept configured with its entries refused (stamped `entry_refused`, as a hash-refused row
+    is), never a load error: "a twin reaching the host outside CI ... stops the engine and engine-run exits (time
+    barrier, weekend flat, trail, orphan stops)". First every such row without an evidence reference
+    (`evidence_refusal`), then both rows of each unlinked twin still sending (`exit_policy.unlinked_twins`). Returns
+    the arms and the demoted ids -> why. Exits, the RiskGate and replay_only rows are untouched."""
+    def may_send(a: Arm) -> bool:
+        return exit_policy.sends(a, cohort) and (not a.spec.retired or a.arm_id in cohort)
+
+    why: dict[str, str] = {}
+    for a in arms:
+        if may_send(a) and (refusal := evidence_refusal(a.spec)):
+            why[a.arm_id] = refusal
+    stamped = [_stamped(a, why[a.arm_id]) if a.arm_id in why else a for a in arms]
+    for a, b in exit_policy.unlinked_twins(stamped, lambda x: exit_policy.sends(x, cohort) and x.arm_id not in why):
+        for x, other in ((a, b), (b, a)):
+            why.setdefault(x.arm_id, f"{exit_policy.TWIN_RULE}: one rule body with {other.arm_id} and no base_arm link; "
+                                     "both demoted at load, exits run (TWIN-LOAD-DEMOTE)")
+    for arm_id, reason in sorted(why.items()):
+        log.error("exploration arm %s demoted at load: %s", arm_id, reason)
+    return [_stamped(a, why[a.arm_id]) if a.arm_id in why else a for a in arms], why
+
+
+def _stamped(arm: Arm, why: str) -> Arm:
+    return arm.model_copy(update={"spec": arm.spec.model_copy(update={"entry_refused": why})})
 
 
 def qualification_by_account(accounts: list[Account]) -> dict[str, tuple[list[str], list[str]]]:
@@ -546,6 +594,7 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
                                                             f"(registered on {acc.account_id})"})
         arms.append(Arm(spec=spec, style=reg.style, control_share=reg.control_share, adds=reg.adds,
                         unit_lots=reg.unit_lots))
+    arms, demoted = demote_at_load(arms, ex.cohort.arms if ex.cohort is not None else ())
     running = {a.arm_id for a in arms}
     dropped += [i for i in invalid if i not in running and i not in dropped]
     # rl-v1 M3 amended: the spec rows of RL rows' bases not configured here (judged from this account and the spec only)
@@ -557,7 +606,7 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
                              arms=tuple(arms), dropped=tuple(dropped), pot_budgets=ex.pot_budgets,
                              learning_max_open=ex.learning_max_open, daily=ex.daily, cohort=ex.cohort,
                              hash_refused=tuple(i for i in hash_refused if i in running),
-                             invalid=invalid, base_specs=base_specs)
+                             invalid=invalid, base_specs=base_specs, demoted=demoted)
 
 
 def shared_rl_problems(registered: Collection[str], specs: Mapping[str, SpecArm]) -> list[str]:
@@ -883,7 +932,12 @@ class Exploration:
             # BACKLOG 117: kept from its last good row, entries refused, every exit managed (`arm_snapshot`)
             eng.decisions.append({"ts": time.time(), "agent": PREFIX + a, "action": "exploration_arm_invalid",
                                   "arm": a, "rule": self.unqualified.get(a, cfg.invalid[a])})
-        for a in sorted(set(self.unqualified) - self.retired - set(cfg.hash_refused) - set(cfg.invalid)):
+        for a in sorted(set(cfg.demoted) & set(self.arms)):
+            # TWIN-LOAD-DEMOTE / EVIDENCE-AT-LOAD: could have sent and must not; entries refused, every exit managed
+            eng.decisions.append({"ts": time.time(), "agent": PREFIX + a, "action": DEMOTED_ACTION, "arm": a,
+                                  "rule": self.unqualified.get(a, cfg.demoted[a])})
+        for a in sorted(set(self.unqualified) - self.retired - set(cfg.hash_refused) - set(cfg.invalid)
+                        - set(cfg.demoted)):
             log.warning("exploration arm %s refused: %s", a, self.unqualified[a])
             eng.decisions.append({"ts": time.time(), "agent": PREFIX + a, "action": "exploration_arm_unqualified",
                                   "arm": a, "rule": self.unqualified[a]})
