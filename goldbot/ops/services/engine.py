@@ -776,6 +776,7 @@ def _run_engine(account_id: str, watch: "LoopWatch") -> None:
                               cost_probe_hours_utc=acc.cost_probe.hours_utc,
                               # None unless enabled (plan 2026-10-25); gold's book runs gold's arms only
                               exploration_config=exploration.book_config(explore_cfg, GOLD),
+                              lot=acc.lot,                  # ADR 0125 4a: the account's lot setting
                               shadow_max_open=settings.shadow.max_open_per_agent,
                               # WS-4: 1d/1w exploration arms ship dark; their warm-up (engine/long_bars.py)
                               timeframes_live=tuple(settings.engine.timeframes_live),

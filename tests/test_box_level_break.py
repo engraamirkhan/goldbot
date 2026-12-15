@@ -1,0 +1,407 @@
+"""box-learn-v1 demo take-all arms (docs/research/prereg-2026-12-15-box-learn-v1.md section A4; ADR 0125 sections 3
+and 4a, round DR): the `box_level_break` rule, its replay-only random-ladder twin `box_level_control`, the `bxl`
+bracket (a wide disaster stop D_T = k x ATR14 of the arm's timeframe, the next box as target, a time exit), the
+level-touch entry (`engine/level_touch.py`: armed at the broken edge for `entry_ttl_bars`, sent at the close of the
+first 1m bar whose ask (long) / bid (short) went at least one tick through it) and the per-account lot setting."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import pytest
+import yaml
+
+from goldbot.data.resample import resample_bars, ticks_to_1m
+from goldbot.data.synthetic import synthetic_ticks
+from goldbot.engine import exploration, level_touch
+from goldbot.execution.broker import Tick
+from goldbot.ops import accounts as acc_mod
+from goldbot.research import arm_rules as R
+from goldbot.research import arm_rules_box_level as B
+from goldbot.research import arm_rules_redbox as X
+from goldbot.research import arms as A
+from tests.test_exploration_engine import CLOSE, _at, _engine, _sent
+
+NO = np.zeros(0, dtype=np.int64)
+ROOT = Path(__file__).resolve().parents[1]
+HOLD = {"15m": 96, "1h": 48, "4h": 24}
+TFS: tuple[A.Timeframe, ...] = ("15m", "1h", "4h")
+END = "2027-02-02T22:00:00Z"
+ARMS = {"BXL15": "15m", "BXL1H": "1h", "BXL4H": "4h"}
+TWINS = {"BXL15": "BXLC15", "BXL1H": "BXLC1H", "BXL4H": "BXLC4H"}
+TICK = 0.01
+
+
+def _params(tf: str, **kw: Any) -> dict[str, Any]:
+    return {"per_trade_bracket": "bxl", "entry_mode": "level_touch", "entry_ttl_bars": 4,
+            "disaster_atr": B.DISASTER_ATR[tf], "target": "next_box", "hold_bars": HOLD[tf], "min_stop_usd": 1.0,
+            "end_utc": END, **kw}
+
+
+def _arm(tf: A.Timeframe = "15m", rule: str = "box_level_break", arm_id: str = "BXX", **kw: Any) -> A.Arm:
+    return A.Arm(id=arm_id, rule=rule, timeframe=tf, params=_params(tf, **kw))
+
+
+def _ladders(n: int, tops: list[float], bots: list[float]) -> list[tuple[np.ndarray, np.ndarray]]:
+    return [(np.array(tops, float), np.array(bots, float))] * n
+
+
+@pytest.fixture(scope="module")
+def b1() -> pd.DataFrame:
+    return ticks_to_1m(synthetic_ticks("2023-08-01", "2023-12-20", ticks_per_minute=1, seed=7))
+
+
+def _ctx(b1: pd.DataFrame, tf: str) -> R.RuleContext:
+    return R.RuleContext(bars=resample_bars(b1, tf).reset_index(drop=True), b1=b1.reset_index(drop=True),
+                         blackout_lo=NO, blackout_hi=NO)
+
+
+# ------------------------------------------------------------------------------------------------ the rule
+def test_a_body_close_through_a_box_top_arms_a_long_at_that_top_with_the_next_box_edge_beyond_it_as_target() -> None:
+    c = np.array([99.0, 101.0])
+    got = B.events(c, np.array([np.nan, 2.0]), _ladders(2, [100.0, 112.0], [97.0, 109.0]), 96, 3.0)
+    [row] = got.to_dict("records")
+    assert row["side"] == 1 and row["level"] == 100.0                  # the broken edge, not the close
+    assert row["target_level"] == 109.0                                # the next box's near edge beyond the level
+    assert row["risk_usd"] == pytest.approx(3.0 * 2.0)                 # D_T = k x ATR14, nothing structural
+    assert row["target_r"] * row["risk_usd"] == pytest.approx(109.0 - 100.0)
+    assert row["max_bars"] == 95 and row["atr"] == 2.0
+
+
+def test_a_short_arms_at_the_broken_bottom_and_targets_the_nearest_edge_below_it() -> None:
+    c = np.array([101.0, 99.0])
+    got = B.events(c, np.array([1.0, 1.0]), _ladders(2, [102.0, 95.0], [100.0, 90.0]), 48, 2.5)
+    [row] = got.to_dict("records")
+    assert row["side"] == -1 and row["level"] == 100.0 and row["target_level"] == 95.0
+    assert row["risk_usd"] == pytest.approx(2.5)
+
+
+def test_a_break_with_no_box_beyond_the_level_is_armed_with_the_hold_as_its_only_exit() -> None:
+    """Card A1: "If there is no next box, the event is recorded NO_NEXT_BOX and only the hold applies"; never skipped
+    (take every break)."""
+    c = np.array([99.0, 101.0])
+    [row] = B.events(c, np.array([1.0, 1.0]), _ladders(2, [100.0], [97.0]), 96, 3.0).to_dict("records")
+    assert row["skip"] is None and np.isnan(row["target_level"]) and row["target_r"] == X.NO_TARGET_R
+
+
+@pytest.mark.parametrize(("tf", "k"), [("15m", 3.0), ("1h", 2.5), ("4h", 2.0)])
+def test_the_disaster_stop_is_the_cards_multiple_of_atr14_on_the_arms_own_timeframe(b1, tf, k) -> None:
+    from goldbot.features.technical import atr
+    ctx = _ctx(b1, tf)
+    got = R.RULE_FUNCS["box_level_break"](_arm(tf), ctx)
+    assert len(got) > 0, "the fixture must give breaks, else the test is vacuous"
+    a = atr(ctx.mid, 14).to_numpy(float)
+    assert B.DISASTER_ATR[tf] == k
+    np.testing.assert_allclose(got["risk_usd"].to_numpy(float), k * a[got["idx"].to_numpy(int)])
+    assert (got["max_bars"] == HOLD[tf] - 1).all()
+    assert {"level", "target_level", "atr", "mfi", "trend_swing", "box_height"} <= set(got.columns)
+
+
+@pytest.mark.parametrize("tf", TFS)
+@pytest.mark.parametrize("rule", ["box_level_break", "box_level_control"])
+def test_appending_bars_never_changes_a_past_candidate(b1, tf, rule) -> None:
+    """Prefix truncation: a decision on the close of bar t reads bars <= t only."""
+    arm = _arm(tf, rule=rule, arm_id="BXLCX" if rule == "box_level_control" else "BXX")
+    full = R.RULE_FUNCS[rule](arm, _ctx(b1, tf))
+    cut = b1[b1["ts_utc"] < pd.Timestamp("2023-11-22", tz="UTC")]
+    head = R.RULE_FUNCS[rule](arm, _ctx(cut, tf))
+    assert len(head) > 0
+    cols = ["idx", "side", "risk_usd", "target_r", "level", "target_level"]
+    pd.testing.assert_frame_equal(full[full["idx"] < len(resample_bars(cut, tf)) - 1][cols].reset_index(drop=True),
+                                  head[head["idx"] < len(resample_bars(cut, tf)) - 1][cols].reset_index(drop=True))
+
+
+def test_no_candidate_is_decided_at_or_after_the_rows_end(b1) -> None:
+    ctx = _ctx(b1, "1h")
+    got = R.RULE_FUNCS["box_level_break"](_arm("1h", end_utc="2023-10-01T00:00:00Z"), ctx)
+    assert len(got) and (ctx.close_ts[got["idx"].to_numpy(int)] < pd.Timestamp("2023-10-01", tz="UTC")).all()
+
+
+def test_the_twin_runs_the_same_construction_on_the_seeded_random_ladder(b1) -> None:
+    ctx = _ctx(b1, "15m")
+    arm, twin = R.RULE_FUNCS["box_level_break"](_arm("15m"), ctx), \
+        R.RULE_FUNCS["box_level_control"](_arm("15m", rule="box_level_control", arm_id="BXLCX"), ctx)
+    assert len(twin) > 0 and not arm[["idx", "level"]].equals(twin[["idx", "level"]])
+    assert twin["skip"].isna().all()                  # armed like the arm; the engine records it, never sends it
+
+
+@pytest.mark.parametrize("bad", [{"disaster_atr": 2.0}, {"hold_bars": 48}, {"max_stop_usd": 40.0},
+                                 {"entry_mode": "market"}, {"entry_ttl_bars": 0}, {"per_trade_bracket": "redbox"}])
+def test_a_row_off_the_cards_bracket_is_refused_at_load(bad) -> None:
+    with pytest.raises(ValueError):
+        _arm("15m", **bad)
+
+
+def test_a_row_on_a_timeframe_the_card_does_not_run_is_refused_at_load() -> None:
+    with pytest.raises(ValueError):
+        A.Arm(id="BXX", rule="box_level_break", timeframe="5m", params=_params("15m"))
+
+
+# ------------------------------------------------------------------------------------------------ the fill rule
+def _bar(start: pd.Timestamp, **px: float) -> dict[str, Any]:
+    mid = px.pop("mid")
+    row = {"ts_utc": start, "visible_at": start + pd.Timedelta(minutes=1), "tick_count": 10.0,
+           "spread_mean": 0.2, "spread_max": 0.2}
+    for side, off in (("bid", -0.1), ("ask", 0.1)):
+        for k in ("open", "high", "low", "close"):
+            row[f"{side}_{k}"] = mid + off
+    row.update(px)
+    return row
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_a_bare_touch_of_the_level_is_no_fill_and_one_tick_through_it_is(side) -> None:
+    lv = 100.0
+    k = "ask_low" if side > 0 else "bid_high"
+    at = pd.Timestamp("2025-03-04 20:00", tz="UTC")
+    assert not level_touch.touched(_bar(at, mid=lv + side * 2, **{k: lv}), side, lv, TICK)
+    assert not level_touch.touched(_bar(at, mid=lv + side * 2, **{k: lv - side * 0.005}), side, lv, TICK)
+    assert level_touch.touched(_bar(at, mid=lv + side * 2, **{k: lv - side * TICK}), side, lv, TICK)
+    assert level_touch.touched(_bar(at, mid=lv + side * 2, **{k: lv - side * 3.0}), side, lv, TICK)
+
+
+# ------------------------------------------------------------------------------------------------ in the engine
+def _boxes_at_last_close(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The last bar's close breaks a box (level half-way between the last two closes) and a second box lies $4 beyond
+    the close in the trade direction; ATR14 is $1."""
+    def boxes(bars: pd.DataFrame) -> list[tuple[np.ndarray, np.ndarray]]:
+        c = bars["close"].to_numpy(float)
+        mid = (c[-2] + c[-1]) / 2.0
+        if c[-1] >= c[-2]:
+            tops, bots = np.array([mid, c[-1] + 5.0]), np.array([mid - 2.0, c[-1] + 4.0])
+        else:
+            tops, bots = np.array([mid + 2.0, c[-1] - 4.0]), np.array([mid, c[-1] - 5.0])
+        return [(tops, bots)] * len(bars)
+    monkeypatch.setattr(X, "_boxes", boxes)
+    # a $1 ATR14 (the synthetic ticks' is about $12): D_T 15m = $3, inside the test account's risk per trade
+    monkeypatch.setattr(B, "atr", lambda bars, n: pd.Series(1.0, index=bars.index))
+
+
+def _engine_arm(arm_id: str, rule: str = "box_level_break", **kw: Any) -> exploration.Arm:
+    spec = A.Arm(id=arm_id, rule=rule, timeframe="15m", params=_params("15m", **kw), max_open=2,
+                 role="control" if rule == "box_level_control" else "strategy",
+                 control_mode="replay_only" if rule == "box_level_control" else "broker")
+    return exploration.Arm(spec=spec, style="intraday", control_share=0.01 if rule == "box_level_control" else None)
+
+
+def _armed(eng: Any) -> dict[str, Any]:
+    [row] = [d for d in eng.decisions if d.get("action") == level_touch.ARMED]
+    return row
+
+
+def _minute(eng: Any, pb: Any, start: pd.Timestamp, *, mid: float, touch: dict[str, float] | None = None,
+            quote: tuple[float, float] | None = None) -> Tick:
+    """One more complete 1m bar opening at `start`, then a pass 2 s after it closes (at `quote`, else its close)."""
+    px: dict[str, float] = {"mid": mid, **(touch or {})}
+    row = pd.DataFrame([_bar(start, **px)])
+    eng.bars_1m = pd.concat([eng.bars_1m, row.astype(eng.bars_1m.dtypes.to_dict())], ignore_index=True)
+    bid, ask = quote if quote is not None else (mid - 0.1, mid + 0.1)
+    tick = Tick(ts_utc=start + pd.Timedelta(minutes=1, seconds=2), bid=bid, ask=ask)
+    pb.on_tick(tick)
+    eng._last_tick = tick
+    eng._refresh_account(tick)
+    exploration.on_pass(eng, tick)
+    return tick
+
+
+def _obs(eng: Any, cols: str) -> list[tuple[Any, ...]]:
+    with eng.exploration.db.connection() as conn:
+        return [tuple(r) for r in conn.execute(f"SELECT {cols} FROM exploration_obs").fetchall()]
+
+
+def _through(side: int, level: float) -> dict[str, float]:
+    return {"ask_low": level - TICK} if side > 0 else {"bid_high": level + TICK}
+
+
+def _spy(eng: Any) -> list[Any]:
+    seen: list[Any] = []
+    check = eng.gate.check
+
+    def spy(intent: Any, *a: Any, **kw: Any) -> Any:
+        gd = check(intent, *a, **kw)
+        seen.append((intent, gd))
+        return gd
+
+    eng.gate.check = spy
+    return seen
+
+
+def test_a_break_is_armed_at_its_level_and_sent_only_once_a_1m_bar_trades_one_tick_through_it(tmp_path,
+                                                                                               monkeypatch) -> None:
+    _boxes_at_last_close(monkeypatch)
+    eng, pb = _engine(tmp_path, [_engine_arm("BXL15")], caps={"BXL15": 100.0})
+    seen = _spy(eng)
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    armed = _armed(eng)
+    side, lv, tgt = armed["side"], armed["level"], armed["target_level"]
+    assert not _sent(eng) and not seen                                       # the close itself sends nothing
+    assert armed["snapshot_ref"].startswith("box-learn-v1:15m:") and armed["features"]["mfi"] is not None
+    # a bare touch of the level (ask = L for a long, bid = L for a short): no fill
+    bare = {"ask_low": lv} if side > 0 else {"bid_high": lv}
+    _minute(eng, pb, CLOSE, mid=lv + side * 0.5, touch=bare)
+    assert not _sent(eng) and not seen
+    # one tick through: a market order at the close of that 1m bar, through the RiskGate
+    tick = _minute(eng, pb, CLOSE + pd.Timedelta(minutes=1), mid=lv + side * 0.2, touch=_through(side, lv))
+    [order] = _sent(eng)
+    assert order["action"] == "exploration:executed:auto", eng.decisions
+    [(intent, gd)] = seen
+    assert intent.purpose == "exploration" and intent.arm_id == "BXL15" and gd.allowed
+    assert intent.volume_max == intent.volume_min == 0.01                     # the account's lot setting, 0.01
+    [tr] = eng.open.values()
+    price = tick.ask if side > 0 else tick.bid
+    assert tr.tp == pytest.approx(tgt, abs=0.011)                             # the next box's edge, as a price
+    assert tr.sl == pytest.approx(price - side * armed["stop_usd"], abs=0.011)    # D_T from the fill
+    assert armed["stop_usd"] == pytest.approx(3.0 * armed["atr"])
+    assert tr.max_bars == 96                                                  # the time exit: 96 bars of 15m
+    [rec] = exploration.trades(str(tmp_path), "icm-probe")
+    assert rec.decision_utc == CLOSE and rec.signal_utc == CLOSE + pd.Timedelta(minutes=2)
+
+
+def test_the_candidate_row_keys_on_the_break_and_carries_the_level_and_snapshot_reference(tmp_path,
+                                                                                         monkeypatch) -> None:
+    _boxes_at_last_close(monkeypatch)
+    eng, pb = _engine(tmp_path, [_engine_arm("BXL15")], caps={"BXL15": 100.0})
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    armed = _armed(eng)
+    _minute(eng, pb, CLOSE, mid=armed["level"], touch=_through(armed["side"], armed["level"]))
+    [(decision_ns, ref, taken)] = _obs(eng, "decision_ns, snapshot_ref, taken")
+    assert decision_ns == int(CLOSE.value) and taken == 1
+    assert ref == armed["snapshot_ref"] and f"level={armed['level']:.3f}" in ref
+
+
+def test_no_touch_within_the_entry_ttl_records_the_break_no_retest_and_sends_nothing(tmp_path, monkeypatch) -> None:
+    _boxes_at_last_close(monkeypatch)
+    eng, pb = _engine(tmp_path, [_engine_arm("BXL15")], caps={"BXL15": 100.0})
+    seen = _spy(eng)
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    armed = _armed(eng)
+    away = armed["level"] + armed["side"] * 3.0
+    _minute(eng, pb, CLOSE + pd.Timedelta(minutes=59), mid=away)               # the TTL's last minute: no touch
+    assert not seen and not _sent(eng)
+    [skip] = [d for d in eng.decisions if d.get("action") == "exploration_skipped:" + level_touch.NO_RETEST]
+    assert skip["arm"] == "BXL15" and not eng.exploration.level_watch           # type: ignore[union-attr]
+    # a touch after the TTL ends sends nothing either
+    _minute(eng, pb, CLOSE + pd.Timedelta(minutes=60), mid=armed["level"], touch=_through(armed["side"], armed["level"]))
+    assert not seen and not _sent(eng)
+
+
+def test_a_touch_whose_quote_is_already_past_the_target_is_refused_not_sent(tmp_path, monkeypatch) -> None:
+    _boxes_at_last_close(monkeypatch)
+    eng, pb = _engine(tmp_path, [_engine_arm("BXL15")], caps={"BXL15": 100.0})
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    armed = _armed(eng)
+    side, lv, tgt = armed["side"], armed["level"], armed["target_level"]
+    past = tgt + side * 1.0
+    _minute(eng, pb, CLOSE, mid=lv, quote=(past - 0.1, past + 0.1), touch=_through(side, lv))
+    assert not _sent(eng)
+    assert [d for d in eng.decisions if d.get("action") == "exploration_refused:" + level_touch.TARGET_PASSED]
+
+
+def test_the_account_lot_setting_is_the_lot_asked_for_and_a_gate_refusal_at_it_is_never_resized(tmp_path,
+                                                                                                monkeypatch) -> None:
+    """ADR 0125 4a: "A trade the gate would refuse at the set lot is refused, never resized down"."""
+    _boxes_at_last_close(monkeypatch)
+    eng, pb = _engine(tmp_path, [_engine_arm("BXL15")], caps={"BXL15": 100.0})
+    eng.cfg = eng.cfg.model_copy(update={"lot": 0.02})
+    seen = _spy(eng)
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    armed = _armed(eng)
+    _minute(eng, pb, CLOSE, mid=armed["level"], touch=_through(armed["side"], armed["level"]))
+    [(intent, gd)] = seen
+    assert intent.volume_max == pytest.approx(0.02) and not gd.allowed
+    assert "exploration_not_min_lot" in gd.reasons                           # the RiskGate's own fence refuses
+    assert not pb.positions() and not eng.open
+
+
+def test_a_disaster_stop_over_the_arms_per_trade_max_loss_is_refused_even_on_an_unlimited_demo(tmp_path,
+                                                                                               monkeypatch) -> None:
+    """Card A4: the RiskGate "refuses when D_T x lot exceeds the arm's max_loss"; on an ADR 0097 unlimited demo the
+    minimum-lot arms lose their per-trade cap, the bxl rows keep it (never resized)."""
+    _boxes_at_last_close(monkeypatch)
+    eng, pb = _engine(tmp_path, [_engine_arm("BXL15")], caps={"BXL15": 0.5})
+    monkeypatch.setattr(eng.gate, "unlimited", lambda *a, **k: True)
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    armed = _armed(eng)
+    _minute(eng, pb, CLOSE, mid=armed["level"], touch=_through(armed["side"], armed["level"]))
+    assert not pb.positions() and not _sent(eng)
+    assert [d for d in eng.decisions if d.get("action") == "exploration_refused:arm_cap"], eng.decisions
+
+
+def test_the_replay_only_twin_is_armed_and_recorded_at_its_touch_and_never_reaches_the_gate(tmp_path,
+                                                                                            monkeypatch) -> None:
+    _boxes_at_last_close(monkeypatch)
+    monkeypatch.setattr(X, "random_ladder", lambda arm_id, tops, bots: (tops, bots))    # the arm's own geometry
+    eng, pb = _engine(tmp_path, [_engine_arm("BXLC15", "box_level_control", control="replay:BXL15")])
+    calls: list[Any] = []
+    monkeypatch.setattr(eng.gate, "check", lambda *a, **k: calls.append(a))
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    armed = _armed(eng)
+    _minute(eng, pb, CLOSE, mid=armed["level"], touch=_through(armed["side"], armed["level"]))
+    assert not calls and not _sent(eng) and not pb.positions()
+    assert [d for d in eng.decisions if d.get("action") == "exploration_refused:replay_only"]
+    [(taken, reason)] = _obs(eng, "taken, blocked_reason")
+    assert taken == 0 and reason == "replay_only"
+
+
+# ------------------------------------------------------------------------------------------------ the config
+def _rows() -> dict[str, dict[str, Any]]:
+    raw = yaml.safe_load((ROOT / "config" / "exploration_arms.yaml").read_text())
+    return {r["id"]: r for r in raw["arms"]}
+
+
+def test_the_bxl_rows_hash_to_their_frozen_config_hash_and_name_their_own_k_row() -> None:
+    rows = _rows()
+    for arm_id, tf in {**ARMS, **{TWINS[a]: t for a, t in ARMS.items()}}.items():
+        arm = A.Arm(**rows[arm_id])
+        assert arm.timeframe == tf and arm.config_hash == A.arm_hash(arm), arm_id
+    for arm_id in ARMS:
+        arm = A.Arm(**rows[arm_id])
+        assert arm.learning["k_id"] == A.learning_k_id(arm_id, A.arm_hash(arm), arm.learning["prereg"])
+
+
+def test_the_arm_hash_is_stable_under_run_policy_and_moves_with_the_bracket() -> None:
+    row = _rows()["BXL4H"]
+    arm = A.Arm(**row)
+    same = A.Arm(**{**row, "note": "edited prose", "learning": {**row["learning"], "since": "2026-12-21"}})
+    assert A.arm_hash(same) == A.arm_hash(arm) == "%s" % row["config_hash"]
+    moved = A.Arm(**{**row, "params": {**row["params"], "entry_ttl_bars": 5}})
+    assert A.arm_hash(moved) != A.arm_hash(arm)
+
+
+def test_the_three_learning_arms_and_their_twins_carry_the_cards_caps_window_and_bracket() -> None:
+    rows = _rows()
+    for arm_id, tf in ARMS.items():
+        r, twin = rows[arm_id], rows[TWINS[arm_id]]
+        assert r["role"] == "learning" and r["rule"] == "box_level_break"
+        assert r.get("control_mode", "broker") == "broker" and not r.get("evidence")     # pending K booking
+        assert r["max_open"] == {"15m": 2, "1h": 2, "4h": 1}[tf]
+        block = r["learning"]
+        assert block["control"] == TWINS[arm_id] and block["loss_cap_gbp"] == 150.0
+        assert pd.Timestamp(block["until"]) - pd.Timestamp(block["since"]) == pd.Timedelta(days=45)
+        assert r["params"] == _params(tf, end_utc=r["params"]["end_utc"], prereg=r["params"]["prereg"])
+        assert twin["role"] == "control" and twin["control_mode"] == "replay_only"
+        assert twin["rule"] == "box_level_control" and twin["params"]["control"] == f"learning:{arm_id}"
+        assert A.control_match_refusal(A.Arm(**r), A.Arm(**twin)) is None
+
+
+def test_the_arms_are_registered_on_icm_probe_not_icm_demo_at_the_cards_per_trade_max_loss() -> None:
+    accs = acc_mod.load_accounts(logins=False)
+    probe, demo = accs["icm-probe"], accs["icm-demo"]
+    for arm_id, cap in {"BXL15": 25.0, "BXL1H": 40.0, "BXL4H": 65.0}.items():
+        assert probe.exploration.arms[arm_id].max_loss == cap
+        assert TWINS[arm_id] in probe.exploration.arms
+        assert arm_id not in demo.exploration.arms and TWINS[arm_id] not in demo.exploration.arms
+    # card A4: BXL4H's D_T (about $73 at 0.01 lot, about GBP 58) fits its cap; the gate caps the widest stop at it
+    assert probe.exploration.arms["BXL4H"].max_loss >= 58.0
+    assert probe.lot == 0.01
+
+
+def test_the_lot_setting_defaults_to_0_01_and_is_refused_off_the_0_01_step_or_not_positive() -> None:
+    assert acc_mod.Account.model_fields["lot"].default == 0.01
+    base = acc_mod.load_accounts(logins=False)["icm-probe"]
+    assert base.model_copy(update={"lot": 0.03}).lot == 0.03
+    for bad in (0.0, -0.01, 0.015):
+        with pytest.raises(ValueError):
+            acc_mod.Account.model_validate({**base.model_dump(), "lot": bad})

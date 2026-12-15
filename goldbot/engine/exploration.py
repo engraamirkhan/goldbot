@@ -129,6 +129,7 @@ from goldbot.engine import (
     entry_refusals,
     exit_policy,
     geo_serve,
+    level_touch,
     long_bars,
     order_send,
     rl_serve,
@@ -180,6 +181,7 @@ from goldbot.engine.exploration_load import (  # noqa: E402,F401
     evidence_refusal,
     shared_rl_problems,
 )
+from goldbot.engine.exploration_signal import Pending  # noqa: E402,F401  (moved out under the line cap)
 
 PREFIX = "explore:"                 # an exploration trade's tag (open trade, order row, journal): never an agent id
 COMMENT = "ex"                      # its client order id, and so its MT5 comment, starts with this
@@ -781,26 +783,6 @@ def ledger_db(state_dir: str) -> Database:
 
 
 # ------------------------------------------------------------------------------------------------ the engine's state
-class Pending(FrozenRecord):
-    """A candidate waiting to be sent: the rule's side, stop and target (USD/oz) and hold (bars of its timeframe)."""
-    arm_id: str
-    side: int
-    bar_ts: UtcTimestamp                    # the signal bar's close (visible_at)
-    stop_usd: float
-    target_usd: float
-    hold_bars: int
-    struct_r: float | None = None           # BXR: the STRUCT target (R) its virtual BXT twin takes
-    decision_utc: UtcTimestamp | None = None    # XC15 shifted past an open KA15: the rule's own decision close
-    shifted: bool = False
-    # a pyramid add (`exploration_pyramid`): its group (the first unit's client order id) and its level k (1..3);
-    # `bar_ts` is the pass that saw the level reached, its id is the group's (`pending_id`)
-    group_id: str | None = None
-    add_no: int = 0
-    # a box rule's broken box height (the red-box rule's `box_height`), judged by `entry_refusals.degenerate_box`
-    # (loss attribution 2026-12-01: a zero-height box sent a $0.02 target); None for a rule without boxes
-    box_height: float | None = None
-
-
 class _ArmAgent:
     """What `Engine._execute` and `_adopt` read of an agent, for an arm: its tag (own magic), family, timeframe and a
     time barrier. A 15m+ candidate's barrier is its hold (base bars = hold_bars x tf / decision tf); a 1m/5m arm's is
@@ -838,6 +820,8 @@ class Exploration:
         self.by_key = {a.key: a for a in ok}
         self.db = ledger_db(eng.cfg.state_dir)
         self.queue: deque[Pending] = deque()
+        self.level_watch: list[level_touch.Watch] = []      # box-learn-v1 A4: broken edges armed (`level_touch`)
+        self.level_minute: pd.Timestamp | None = None
         self.last_arm: str | None = None
         self.last_bar: dict[str, pd.Timestamp] = {}
         self.last_close = eng._closed_through
@@ -1064,7 +1048,7 @@ def pending_id(eng: Engine, arm: Arm, s: Pending) -> str:
     if s.group_id is not None:
         from goldbot.engine.exploration_pyramid import add_id
         return add_id(eng, arm, s.group_id, s.add_no)
-    return order_id(eng, arm, long_bars.origin(arm.tf, s.bar_ts, s.decision_utc))
+    return order_id(eng, arm, level_touch.origin(arm.tf, s))
 
 
 def _open(eng: Engine) -> list[int]:
@@ -1161,6 +1145,8 @@ def _signal(eng: Engine, ex: Exploration, arm: Arm, bars: pd.DataFrame, b1: pd.D
         now_rows = c["idx"] == len(bars) - 1
         skipped = pd.concat([skipped, c[now_rows].assign(reason=BROKER_BAR_LATE)], ignore_index=True)
         c = c[~now_rows]
+    if level_touch.is_level_rule(arm):        # box-learn-v1 A4: armed at the broken edge, queued on its 1m touch
+        c = level_touch.arm(eng, ex, arm, c, len(bars) - 1, through)
     for p in _pending(arm, c[c["idx"] == len(bars) - 1], through):
         # a member the demo learning cohort stopped records replay-only again (ADR 0095, `exploration_cohort.refresh`)
         if arm.spec.control_mode == "replay_only" or (arm.arm_id in ex.retired and arm.arm_id in ex.recording):
@@ -1604,6 +1590,7 @@ def _slow(eng: Engine, ex: Exploration, tick: Tick, at: pd.Timestamp, sent: int)
         if ct is not None and (ex.last_close is None or ct > ex.last_close) and \
                 books.timed(eng, "exploration:step", step, eng, ct):
             ex.last_close = ct                      # a deferred close (clock ahead) is tried again next pass
+        books.timed(eng, "exploration:level", level_touch.minute, eng, ex, eng._now(tick))   # box-learn-v1 A4
         paused = eng._auto_paused
         if paused is not None and (paused[0] == at or (split is not None and paused != split.paused)):
             sent = PER_PASS
@@ -2436,7 +2423,7 @@ def candidate(eng: Engine, ex: Exploration, s: Pending, now: pd.Timestamp, block
     branch = policy(ex, arm.style, now)
     u = draw(cid)
     taken = blocked is None
-    decision = long_bars.origin(arm.tf, s.bar_ts, s.decision_utc)
+    decision = level_touch.origin(arm.tf, s)
     _note_family(eng, ex, arm, s, mu if mu is not None else PI_RANDOM if taken else 0.0, sent=taken)
     try:
         record_candidate(ex.db, candidate_id=cid, account_id=eng.cfg.account_id, broker=ex.broker, arm_id=arm.arm_id,
@@ -2447,7 +2434,7 @@ def candidate(eng: Engine, ex: Exploration, s: Pending, now: pd.Timestamp, block
                          mu=mu if mu is not None else PI_RANDOM if taken else 0.0, pi_rand_arm=PI_RANDOM,
                          arm_share=share if share is not None else shares(ex, now).get(arm.arm_id),
                          arm_rule_version=rule_version(arm.spec.rule),      # BACKLOG 105
-                         boot_id=eng.cfg.boot_id)              # the deciding start (ADR 0091)
+                         boot_id=eng.cfg.boot_id, snapshot_ref=s.snapshot_ref)    # ADR 0091; box-learn-v1
     except Exception as exc:
         log.warning("exploration candidate %s not recorded (%s)", cid, type(exc).__name__)
         return
@@ -2511,6 +2498,7 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
     tag, side, pot = arm.tag, s.side, ex.cfg.pots[arm.style]
     pid = pending_id(eng, arm, s)
     price = tick.ask if side > 0 else tick.bid
+    s, level_why = level_touch.priced(s, price)     # box-learn-v1 A4: the next box's edge priced at this quote
     # BACKLOG 254: a 1d/1w hold runs to the history run's exit from its decision close (`long_bars.hold_s`)
     stop_d, target_d, hold_s = s.stop_usd, s.target_usd, long_bars.hold_s(arm.tf, s.hold_bars, s.bar_ts,
                                                                           s.decision_utc, now)
@@ -2553,6 +2541,9 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         return "refused"
     if pid in eng.sent_ids:
         ps.why = "duplicate"
+        return "refused"
+    if level_why is not None:
+        refuse(level_why)
         return "refused"
     if arm.tf in long_bars.LONG_TFS and s.decision_utc is not None and hold_s <= 0:
         # trading-safety review 2026-11-14: a 1d/1w send at or after its history exit would be closed by the time
@@ -2716,7 +2707,7 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         refuse("cost_suspended")
         return "refused"
     terms = eng._sizing_terms(side, price, stop_d, cycle=s.bar_ts)
-    lot = terms.get("volume_min")
+    lot = terms.get("volume_min") if s.level is None else level_touch.lot(eng, terms)    # ADR 0125 4a: the set lot
     if ps.cap == -1 and not free:
         ps.cap = global_cap(eng, ex, price, terms)
     if ps.cap is None and not free:
@@ -2828,6 +2819,8 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         # loss and round trip stay within ARM_RUNAWAY_FRAC of the closed-balance high-water mark
         rooms = {"arm_runaway": ARM_RUNAWAY_FRAC * eng.state.balance_closed_hwm - ps.lost.get(arm.arm_id, 0.0)
                  - held_arm - cost}
+    if s.level is not None:         # box-learn-v1 A4: D_T x lot within the arm's max_loss, on an unlimited demo too
+        rooms["arm_cap"] = arm_cap - cost
     if exit_policy.in_family(ex, arm):
         # rl-v1 card 7 (dp-v1 G3, TS MEDIUM-3): base, DP and RL together within ONE arm's runaway room (realised loss
         # today + open risk at the stops of every member + this trade), on every account: ADR 0097 `free` skips the
