@@ -14,7 +14,7 @@ Principal ML researcher, 2026-12-15. Owner directives of 2026-12-15, in his word
 
 Standing directives: no added spend, and "retrain and fine tune weights based on the output".
 
-**Status: rev 3.**
+**Status: rev 4** (rev 3 quant SIGN WITH CHANGES, findings 1-9 applied in rev 4; RD signed at 8716ef94).
 - Rev 1 (2c115191) received quant-reviewer SIGN WITH CHANGES. Findings 1-8 were applied in rev 2 (62ba7680) and are
   kept here (§13).
 - Rev 3 restructures the card into the owner's sequence: Stage A (data), Stage B (learn), Stage C (run). It adds the
@@ -43,6 +43,21 @@ traded under this card** (Stage C). The holdout 2025-10-01..2026-09-30 stays sea
 in R drops at higher T or with wider stops while the gross edge per ATR survives. Stage 0 reports C_all gross per ATR
 by T, label-blind. If the verdict is NULL, ABSTAIN or HARMFUL, every bar-derived box model on 5m-1w is closed with no
 further directive exception.**
+
+**No PASS on any primary T, NOT_READY included, closes the exception.** Stage 0's gross-per-ATR report is
+descriptive; it decides nothing.
+
+**Sizing (owner's decision, 2026-12-15; his words: "the system will use 0.01 per xauusd trade per account"; "can be
+adjustable but later"; "in fact should be adjustable but default should be 0.01 at a given time").**
+- Every XAUUSD trade uses the account's lot setting: **one config value per account, default 0.01 lot (about 1 oz)**.
+- At any given time, every trade on an account uses that account's current setting. There is no per-trade,
+  R-based, equity-based or adaptive sizing. No adaptive sizing is built in v1.
+- **The model never sets the lot.** Changing the setting is an operator or owner config action within RiskGate
+  limits. A change for box-learn-v1's served rows is the owner's decision, made after the demo forward pass.
+- **The lot in effect is recorded on every candidate and every fill.** Labels are kept in $/oz, ATR_T and R, so a lot
+  change never changes a label. Money figures are reported as net $ per trade at 0.01 lot ($/oz × 1 oz) and at the
+  lot in effect.
+- Real money uses the same setting and stays behind the owner's unlock.
 
 This card re-tests the R-15/R-20 family (retired_id R-15/R-20). Every input is bar-derived, so it is not a new
 information source in R-20's sense. What is new:
@@ -76,13 +91,26 @@ information source in R-20's sense. What is new:
   once each, after a learn PASS (§B6). The holdout is refused.
 - **Entry at the level.**
   - The base entry is **E1**: a limit at the broken box edge (the retest). It lives for 4 bars of T.
-  - It fills only when the **ask (long) or bid (short)** reaches L on a 1m bar strictly after decision + send delay,
-    that is when mid low ≤ L − h (long) or mid high ≥ L + h (short), with h the frozen half spread.
-  - The fill is at L. Gaps never improve the fill.
+  - It fills only when the **ask (long) or bid (short)** trades **at least 1 tick through** L on a 1m bar strictly
+    after decision + send delay: mid low ≤ L − h − tick (long) or mid high ≥ L + h + tick (short), with h the frozen
+    half spread.
+  - The fill is at L. Gaps never improve the fill. This limit label (E1) is the level's own value, and it is
+    **descriptive**.
+  - **E1m, the servable and matching label:** a market order at the **close of the first 1m bar whose ask/bid touches
+    L**, plus the send delay. This is what the demo engine does (§A4 item 1). The gap E1m − E1 is reported per T.
   - The candle closing through the edge means the price is already past L at decision, so a market order would not
     be "at the level". If there is no retest, the event is recorded NO_RETEST, labelled 0 R and charged no cost.
   - **E0** (the market at decision + send delay, the geo-v1 entry rule) is labelled on every event as the
-    counterfactual, so the retest rate and its selection effect are measured. R-RS (`hypotheses.md:289`) showed
+    counterfactual, so the retest rate and its selection effect are measured.
+  - **EK (owner 2026-12-15: "key levels are also good area of entry and exit"):** a limit at the **nearest key zone in
+    the trade direction's pullback side**: the nearest support zone below the close for a long, resistance above for a
+    short.
+    - It uses the zone's price from `goldbot/features/key_levels.py`, the book in force at decision, joined asof
+      `available_utc`.
+    - The zone must lie within 2 ATR_T of the close, else EK is infeasible.
+    - Same fill rule (ask/bid at least 1 tick through) and same 4-bar life. The EK limit label is descriptive;
+      **EKm** (market at the close of the touching 1m bar + send delay) is the servable label.
+  - R-RS (`hypotheses.md:289`) showed
     limit fills select adversely.
 - **Base exit:** the **next box edge** beyond the entry in the trade direction, with the broken box excluded (the
   `redbox_break` `next_edge` rule), or a **time exit** at T's maximum hold: **15m 96 bars (24 h), 1h 48 (48 h), 4h 24
@@ -110,13 +138,17 @@ information source in R-20's sense. What is new:
   - Swap is charged per actual rollover crossed, with Wednesday ×3.
   - Spread, slippage and commission sit in the label only; there is no second hurdle.
   - Stress test: 1.5× cost.
-- **Minimum-lot masks (label-free).** A template's stop risk at 0.01 lot (1 oz) is computed with the gate's
-  arithmetic (`RiskGate.max_stop_distance`, `goldbot/risk/gate.py:847-870`, frozen at signing).
-  - The £1,000 mask is the quant finding 2 rule (1.2 × 0.5 %, hard 1 %). The widest stop is about **£10 ≈ $12.7/oz**:
-    15m 1.6 ATR, 1h 0.7 ATR, 4h 0.35 ATR.
-  - The icm-probe demo mask uses the same arithmetic on that account's equity and `min_lot_risk_cap` 0.01
-    (`config/accounts.yaml`, icm-probe `risk_overrides`).
-  - Both masks are reported per T. **Which mask binds the verdict is §14 Q-A.**
+- **Feasibility at the fixed lot (label-free; replaces the minimum-lot masks after the owner's sizing decision).**
+  - Every template trades the account's lot, default 0.01. Its risk is the stop distance in $/oz × lot × 100 oz,
+    which is **the stop distance in $ at 0.01 lot**.
+  - A template is feasible when that risk, converted at the GBPUSD frozen at signing, is ≤ the arm's frozen per-trade
+    `max_loss` (the gate's cap, `goldbot/risk/gate.py:864-866`) **and** ≤ the account's daily loss limit
+    (`daily_loss_limit_abs`, frozen at signing).
+  - No equity-percentage rule applies, so the £1,000 1 %-of-equity mask (rev 2-3) is withdrawn.
+  - **Reported per template and T:** the $ risk at 0.01 lot, and the share of events feasible under (a) the demo
+    accounts' frozen limits (**binding for this card's verdict**) and (b) a £1,000 account with a £50 daily loss
+    limit (binding for any real-money card). For (b), BXL4H's D_T of about $73 ≈ £58 exceeds the £50 day on its own,
+    so 4h disaster-stop trades would be infeasible on a £1,000 real account at 0.01 lot.
 
 ### A3. Stage A descriptive reads (learn 2010-17 only; K 0; menu, features and reading rule frozen before them)
 
@@ -127,7 +159,7 @@ Per T (primary and secondary):
 - **MAE distribution** (q10/25/50/75/90/99, in ATR_T and in box heights), ordered on the path;
 - median decision-time cost in R per stop;
 - **C_all gross mean per ATR_T** (the R-20 test quantity);
-- share of events masked under each minimum-lot mask.
+- share of events feasible under each limit set (a) and (b), and the $ risk at 0.01 lot per stop.
 
 These describe; they select nothing. Any change to the menu, features or rule after they are seen is a new spec
 (K +1).
@@ -141,11 +173,20 @@ RBR1H / RBR4H) has the same event, no filters, the next-box target and the roste
 |---|---|---|
 | 1 | Entry at the level. It enters at the next open, a market order (`arm_rules_redbox.py` header). | `entry_mode: level_touch`: the engine has no pending orders, so a market order is sent at the first 1m touch of L by the ask/bid rule, within `entry_ttl_bars` 4. The label uses the same rule. |
 | 2 | A no-tight-stop bracket. `per_trade_bracket: redbox` puts the stop just beyond the broken box. | `per_trade_bracket: bxl`: disaster stop D_T (below) + next-box target + hold. |
-| 3 | The full indicator snapshot. The rule records 11 review FEATURES. | The nightly snapshot of the 88-column pool (§B1) per candidate, `available_utc`-stamped, every rung. |
+| 3 | The full indicator snapshot. The rule records 11 review FEATURES. | The nightly snapshot of the 97-column pool (§B1) per candidate, `available_utc`-stamped, every rung. |
 | 4 | Path labels. r2 replays one bracket. | `box_learn_label`: every menu template from the stored 1m path, from broker M1 bars (`engine/broker_bars.py`). |
 
-**Arms** (new ids; none exist in `config/exploration_arms.yaml`). Each arm runs on icm-probe after the W1 arm
-retirement. Each has `role: learning`, its own K row and a dedicated replay-only random-ladder control (the
+**Arms** (new ids; none exist in `config/exploration_arms.yaml`). The arms run after the W1 arm retirement, on two
+demo accounts, each at that account's lot setting (default 0.01):
+- **icm-probe (primary).**
+- **vantage-demo**, which has no enterable arm today. It adds a second broker's fills, which is new information for
+  the fill-vs-label gap. It depends on the CTO's G5-VANTAGE-STOP ruling (due 12-19).
+- **Not icm-demo.** It is the same broker as icm-probe, so its fills would be duplicates; icm rows are de-duplicated
+  across accounts (`hypotheses.md:684`).
+- **Per account:** each account carries the three arms and their replay twins, recorded on that account's broker
+  bars. Evidence is keyed (broker, arm) and never pooled across brokers.
+- **K:** the learning K row is the arm's config hash, the same on both accounts. K therefore stays at 6 rows for the
+  arms; quant to confirm, §14 Q-F. Each has `role: learning`, its own K row and a dedicated replay-only random-ladder control (the
 `redbox_control` mechanism). The control mode is replay_only, which is allowed on 15m/1h/4h and refused on 1d/1w
 (`arms.py:1217`).
 
@@ -164,19 +205,27 @@ retirement. Each has `role: learning`, its own K row and a dedicated replay-only
   - `prereg`: this card
 - **Disaster stop.** D_T is set at k × ATR14 of T at decision. Its only job is account survival; it is not a trading
   stop.
-  - RiskGate stays the only order path and is not loosened. It sizes the 0.01 lot and refuses when D_T exceeds
-    `max_stop_distance`. The arm records such a refusal as DISASTER_TOO_WIDE and still labels it by replay.
+  - RiskGate stays the only order path and is not loosened. It sends the account's lot setting (default 0.01) and
+    refuses when D_T × lot exceeds the arm's `max_loss` or would breach the daily loss limit. The arm records such a
+    refusal as DISASTER_TOO_WIDE or DAY_LIMIT and still labels it by replay.
+  - **Engine change (implementer + trading-safety review):** a per-account XAUUSD lot setting, default 0.01, used in
+    place of equity-based sizing on these rows. RiskGate's loss limits are unchanged.
   - The disaster stop satisfies the engine's stop-at-send requirement. With the stop set, open risk is known, so
     `open_risk_unknown` never fires.
-- **Does it fit the £1,000 account? No, at 1h and 4h. This is stated plainly.**
-  - At 0.01 lot, 1 % of £1,000 is about $12.7/oz. D_T is $24 / $44 / $73.
-  - The arms therefore run only on the icm-probe demo. They need equity of at least about £1.9k (15m), £3.5k (1h) and
-    £5.8k (4h) for the gate to accept D_T.
-  - The daily loss limit (`daily_loss_limit_abs`, icm-probe 220) still caps the day.
-  - A £1,000 real-money account could not run no-stop 1h/4h trades at the minimum lot. That is a sizing fact, and any
-    change to it is the owner's decision.
+- **Frozen into the spec hash at signing (quant finding 6, adapted to the owner's sizing decision):**
+  - per account: the lot setting (0.01), `daily_loss_limit_abs`, and equity and `min_lot_risk_cap` (recorded; no
+    longer used by the mask);
+  - GBPUSD for the £ conversion;
+  - each arm's per-trade `max_loss`: **BXL15 £25, BXL1H £40, BXL4H £65**. `gate.py:864-866` caps the widest stop
+    at max_loss, so BXL4H's must be ≥ about £58 (D_T $73).
+
+  Feasibility (§A2) is computed from these frozen values, never from live equity.
+- **Risk at 0.01 lot.** D_T × 1 oz is about **$24 / $44 / $73 (£19 / £35 / £58) a trade**. Under the fixed lot, the
+  only limits are the per-trade `max_loss` above and the account's daily loss limit (icm-probe 220).
+  - On a £1,000 real account with a £50 day: one BXL15 or BXL1H disaster loss fits. **One BXL4H disaster loss (about
+    £58) does not**, so BXL4H would be refused there. This is stated plainly. Any change is the owner's.
 - **Caps and kill (learning class, `learning-2026-11-02.md`):**
-  - minimum lot, one unit, no adds;
+  - the account's lot setting (default 0.01), one unit, no adds;
   - at most 6 learning positions open on the account;
   - `loss_cap_gbp` 150 per arm (≤ 20 × the per-trade disaster risk);
   - end at since + 45 days;
@@ -187,12 +236,12 @@ retirement. Each has `role: learning`, its own K row and a dedicated replay-only
 - **Expected volume (estimates; Stage A counts them):** 15m about 4-6 candidates a day, 1h about 1-1.5, 4h about 0.3.
   Fills are fewer because of the retest and max_open. Every candidate is still replay-labelled, so **the data is "every
   signal"** even when the fills are not.
-- **Expected demo P&L: negative**, roughly the cost per trade (about £0.3-1 at 1 oz), with variance up to the loss
-  caps. They are data arms, and their fills are never promotion evidence.
+- **Expected demo P&L: negative**, roughly the cost per trade (about £0.3-1 a trade at 0.01 lot), with variance up
+  to the loss caps. They are data arms, and their fills are never promotion evidence.
 
 ## Stage B: learn which trades pay and why
 
-### B1. Feature pool (88 columns, point in time, multi-TF) and selection to ≤ 40
+### B1. Feature pool (97 columns, point in time, multi-TF) and selection to ≤ 40
 
 Each candidate on T gets features from its own rung and the next three rungs up the ladder {15m, 1h, 4h, 1d, 1w}
 (15m: 15m/1h/4h/1d; 1h: 1h/4h/1d/1w; 4h: 4h/1d/1w, then a constant). Columns are named k0..k3. Every higher-rung
@@ -207,7 +256,10 @@ value comes from that rung's last **closed** bar, joined with `asof_join` on `av
 | C'. Roster gates as flags | golden zone, trend not against, roster full rule (3) | `box_break_close.py:63-85` |
 | D. Market base | the 37 frozen `self_retrain.FEATURES` | `goldbot/research/self_retrain.py:80-96` |
 | E. Event | tier-1 calendar within ±2 h (1) | `calendar-v1` |
+| F. Key zones (multi-TF by construction: 15m-1w swings, previous day/week/month high-low, $50/$100) | `key_levels.FEATURE_COLUMNS` re-signed to the side (distance in ATR and strength_pct of the nearest zone with and against the trade) (4); of the nearest zone ahead: TF span (top rank), touches (2); box edge within 0.25 ATR(1d) of a zone (confluence flag) (1); room to the next zone minus room to the next box, in ATR (1); the break candle crossed a zone with strength_pct ≥ 80 (1) (9) | `goldbot/features/key_levels.py:22,53-73`; asof `available_utc` |
 
+- **Key-zone maturity:** zones are complete only after `MATURE_DAYS` 540 of history (`key_levels.py:68`), and
+  strength_pct after 20 days, so group F is NaN before 2004-07. Learn_old rows before then train with F missing.
 - **Exclusions:** COT and GLD (R-19, R-20).
 - **Parity:** a column that fails Dukascopy-vs-broker parity at any T is NaN everywhere (`history_rows` C5).
 - **Stability selection, inside each training fold only.** Draw 50 ISO-week-blocked half-subsamples. Keep a column
@@ -219,14 +271,19 @@ value comes from that rung's last **closed** bar, joined with `asof_join` on `av
 
 | Axis | Options |
 |---|---|
-| Entry | E1 limit at the broken edge (base); E0 market at decision |
-| Stop | S_box (broken box far side ± 0.1 ATR); S_swing (last confirmed swing pivot of T beyond the entry ± 0.1 ATR, closed bars only); S_atr k ∈ {1, 1.5, 2, 3}; S_bh k ∈ {1, 1.5} box heights beyond the broken edge; S_D (the disaster stop D_T). Also S_none (no stop), history-only and descriptive, never served |
-| Exit | X_next (next box of T, base); X_htf (next box of the next rung up); X_2R (2 × the stop distance); X_run (break-even at +1 R, then trail one stop distance) |
+| Entry | E1m market at the touch of the broken edge (base; the matching label for E1, §A1); EKm market at the touch of the nearest pullback key zone (§A1); E0 market at decision. The E1 and EK limit labels are descriptive only |
+| Stop | S_box (broken box far side ± 0.1 ATR); S_swing (last confirmed swing pivot of T beyond the entry ± 0.1 ATR, closed bars only); S_atr k ∈ {1, 1.5, 2, 3}; S_bh k ∈ {1, 1.5} box heights beyond the broken edge; S_kz (beyond the nearest key zone behind the entry: that zone's far edge ± 0.1 ATR); S_D (the disaster stop D_T). Also S_none (no stop), history-only and descriptive, never served |
+| Exit | X_next (next box of T, base); X_htf (next box of the next rung up); X_kz (nearest opposing key zone beyond the entry); X_kz80 (first zone in the trade direction with strength_pct ≥ 80, pre-registered X = 80; infeasible while strength_pct is None); X_2R (2 × the stop distance); X_run (break-even at +1 R, then trail one stop distance) |
 
-- **72 servable templates** (2 entries × 9 stops × 4 exits) plus skip.
+- **180 servable templates** (3 entries × 10 stops × 6 exits) plus skip. This is up from 72 in rev 3 because of the
+  key-zone options. The size is stated for K in §9 and §14 Q-G.
 - **Feasibility** (label-free, masked): a stop must lie beyond the entry; X_next and X_htf need ≥ 1 R of room;
-  decision-time cost must be ≤ 0.25 R; the binding minimum-lot mask (§A2) applies.
-- R is the template's own stop distance from the fill (quant finding 2; P1 in own R).
+  decision-time cost must be ≤ 0.25 R; the binding feasibility at the fixed lot (§A2, limit set a) applies.
+  - **Any template whose stop lies beyond D_T is infeasible for serving** (masked in training, decision and
+    comparison).
+  - The demo replay-vs-fill comparison replays the served template with D_T in force.
+- **Unit: ATR_T.** The level-value head predicts net in ATR_T units, and the template argmax is taken in ATR_T. Own R
+  (the template's stop distance from the fill) is reported next to it.
 
 ### B3. Models
 
@@ -238,7 +295,7 @@ value comes from that rung's last **closed** bar, joined with `asof_join` on `av
     - **fill head** P(retest).
     - auxiliary **MAE/MFE** in ATR.
   - Adam lr 1e-3, batch 256, early stopping on a purged inner last-year block.
-  - Decision: argmax over the feasible templates; take iff the predicted net R is > 0.
+  - Decision: argmax over the feasible templates **in ATR_T units**; take iff the predicted net is > 0.
   - Serving: the mean of 5 seeds, exported as `.npz`, numpy inference.
 - **LightGBM control:** geo-v1's form (300 trees, lr 0.03, 15 leaves, min_data_in_leaf 50) with the same decision
   rule. The NN must match it (P5).
@@ -255,7 +312,7 @@ value comes from that rung's last **closed** bar, joined with `asof_join` on `av
 - **Folds:** expanding yearly OOF folds 2014, 2015, 2016, 2017, read once.
   - Training uses 2003-05 + 2010 up to the fold year, with label horizons before 2018 (`assert_sealed`).
   - Purge any training row whose entry window + hold crosses the fold start.
-  - Embargo: 4 days (the 4h hold).
+  - Embargo: 5 days (the 4h hold of 4 days plus 1).
 - **Leak suite, binding before any OOF statistic:**
   - shuffle leg (labels permuted within T × feasibility; ±4 SE);
   - planted leg;
@@ -263,8 +320,9 @@ value comes from that rung's last **closed** bar, joined with `asof_join` on `av
   - higher-rung `available_utc` shifted one bar;
   - fill leg: no fill at or before decision + delay, and none when the mid reaches L but the ask/bid does not;
   - **per-event prefix truncation:** for 500 seeded events per T, cut every 1m bar after decision_utc; features,
-    higher-rung boxes, S_swing and the X_next / X_htf levels must be bit-identical;
-  - upstream PIT tests as in geo-v1 (card :177-184).
+    higher-rung boxes, **key-zone levels**, S_swing, S_kz and the X_next / X_htf / X_kz / X_kz80 levels must be
+    bit-identical;
+  - upstream PIT tests as in geo-v1 (card :177-184), plus `tests/test_key_levels.py` (zone prefix stability).
 
 ### B5. Reading rule (fixed before any data)
 
@@ -287,10 +345,13 @@ seed 20261215. The day-cluster bound is also computed, and **the wider of the tw
 2. **HARMFUL**: keep share ≥ 0.05 and ub(kept net) < 0.
 3. **ABSTAIN**: keep share < 0.05. This means "skip these breaks at this T"; it is not an edge.
 4. **PASS**: every condition holds.
-   - P1: lo(kept net per kept trade, own R) > 0.
-   - P1b: kept net in ATR_T > 0 (point estimate).
+   - P1: lo(kept net per **filled** kept trade, own R) > 0.
+   - P1b: **lo(kept net per filled kept trade, in ATR_T) > 0** (now a lower bound; quant finding 3).
    - P2: lo(Δ vs C_best), lo(Δ vs C_rand) and lo(Δ vs C_perm) are all > 0.
-   - P3: kept n ≥ 150, and kept net > 0 in ≥ 3 of the 4 OOF years.
+   - P3: **filled** kept n ≥ 150, and filled kept net > 0 in ≥ 3 of the 4 OOF years.
+
+   Kept n, P1, P3 and the DSR use filled trades only. The per-candidate value (no-fill = 0) is reported alongside
+   them. P2 stays per candidate.
    - P4: kept net at 1.5× cost > 0.
    - P5: NN − C_gbm ≥ −0.02 R per candidate.
 
@@ -298,8 +359,9 @@ seed 20261215. The day-cluster bound is also computed, and **the wider of the tw
 5. **NULL** otherwise.
 
 **Also reported:**
-- per T: n, keep share, the chosen entry/stop/exit mix (which stop the model learned), kept net, and cost in R;
-- DSR at the registry's K_eff. **No 1,500-event, 60-event or DSR promotion gate is claimed.**
+- per T: n, keep share, the chosen entry/stop/exit mix (which stop the model learned), kept net in ATR_T, own R and
+  **net $ per trade at 0.01 lot** (the money figure), and cost in R;
+- DSR at the registry's K_eff, on filled kept trades. **No 1,500-event, 60-event or DSR promotion gate is claimed.**
 
 **Power, stated now.** With a per-trade SD of about 1.2 R at a bound of 1 − 0.05/6, a +0.10 R kept edge needs about
 1,000 kept trades. 15m can reach that; 1h is borderline; **4h is expected NOT_READY or "NULL (underpowered)"**
@@ -342,6 +404,8 @@ seed 20261215. The day-cluster bound is also computed, and **the wider of the tw
   - Fail closed, RiskGate only, stops only ratchet, exits never gated.
   - The machinery is geo-v1 §10/§10a, but with its own jobs.
 - **Learning loop:**
+  - **Fine-tune and refit rows are `box_learn_label` path labels on every candidate, taken or not. Fills are used
+    only for the fill-vs-label gap.**
   - a **nightly fine-tune** of the heads only (trunk frozen; ≥ 30 new closed rows; ≤ 20 epochs at lr 1e-4;
     demo:history 1:1 with a 30-day half-life; L2 move ≤ 20 %; PSI > 0.25 skips the night);
   - a **weekly refit** (Sunday, 5 seeds, frozen column set), promoted on the forward prequential read only;
@@ -353,8 +417,8 @@ seed 20261215. The day-cluster bound is also computed, and **the wider of the tw
   - **Futility:** no CHAMPION by 2027-03-31 closes the card.
 - **"Then run live" with real money stays an owner decision.** It needs a demo forward PASS on fills first, then a
   separate real-money card at real K, the sealed holdout untouched, and **the owner's `unlock_live` and typed phrase**.
-  At £1,000 and the minimum lot, the no-stop 1h/4h geometry does not fit the risk limits (§A4), so real money would
-  also need an owner sizing decision.
+  It uses the same per-account lot setting (default 0.01). On a £1,000 account with a £50 day, BXL4H's disaster stop
+  does not fit (§A4).
 
 ## 9. K, budget, spend and compute
 
@@ -368,26 +432,29 @@ seed 20261215. The day-cluster bound is also computed, and **the wider of the tw
 | **Total** | **13** | **+52** |
 
 - **Budget:**
-  - The trials are booked by the evaluator after `check_budget` in the quarter of execution: 2026Q4 under ADR 0073
-    if the canonical count allows, else 2027Q1 under ADR 0099.
+  - **All 13 rows are booked in 2026Q4 by 2026-12-31** under ADR 0073, by the evaluator after `check_budget` (RD
+    condition 1: 60 of 3,500 left at 12-15, 47 after). A row not booked by then needs a new RD ruling.
   - 2026Q4 runs under the owner override of 3,500 (`config/settings.yaml:279`), with about 3,437 used as of the mirror
     to 11-30 (`prereg-amendment-2026-12-02-dp-v1-encoder-v3.md:280`).
   - The demo arm K rows are booked before their first fill.
 - **retired_id R-15/R-20** goes on every row.
 - **Retired-family exploration cap: note for RD and quant (2026-12-15).** This card exceeds RETIRED_EXPLORATION = 1
   (`goldbot/research/director.py:143`): 2026Q4's slot is used, and 2027Q1's belongs to H-53. It runs only as the
-  owner-directive exception in §0. Running it under the new family name `box_learn_v1` must not bypass that cap: the
-  rows carry retired_id R-15/R-20, so the check in `registry.py:969-973` counts them, and the evaluator records the
-  over-cap booking against this note.
+  owner-directive exception in §0. Running it under the new family name `box_learn_v1` must not bypass that cap.
+  - **Correction (RD condition 2):** the guard does **not** read retired_id. `retired_quarter_trials`
+    (`director.py:402`) matches the family name only, so `box_learn_v1` rows would pass it silently.
+  - Therefore the evaluator books each row against a pending pre-registration of its exact config, with retired_id
+    R-15/R-20 and this note on the row.
+  - The 13 rows are reported as **over-cap retired trials** in the Friday report.
   - RD: research-director 2026-12-15 — SIGNED WITH CONDITIONS. Budget re-derived from the brain's registry of record (state/research_registry.jsonl, 7,024 rows, read-only, `quarter_trials` at 2026-12-15): 2026Q4 used 3,440 of 3,500, 60 left; the 13 rows fit (47 left after). 2026Q4 retired-family trials already 40 (pre-registered routes), so the Q4 slot is long spent and booking in Q4 does not touch 2027Q1: H-53 keeps its 2027Q1 slot, and no change to RETIRED_EXPLORATION is needed; this is a one-off, reasoned exception (owner directive 2026-12-15, owner rule 11-26), not a cap amendment. Conditions: (1) all 13 rows book in 2026Q4, by 2026-12-31; 2027Q1 cannot take them (20 - 8 reserved = 12 open, E-5 pre-registered-only), so any row not booked by then needs a new RD ruling; (2) correction: the guard does NOT read retired_id; `retired_quarter_trials` (director.py:402) matches the family name only, so `box_learn_v1` rows would bypass the cap silently. The evaluator books each row with a pending pre-registration of its exact config and records retired_id R-15/R-20 and this note on it, and the 13 are reported as over-cap retired trials in the Friday report; (3) the §0 closure clause binds: NULL/ABSTAIN/HARMFUL closes every bar-derived box model, no re-run.
-  - quant: pending
+  - quant (§9 over-cap note), 2026-12-15: accepted as a one-time owner-directive exception to RETIRED_EXPLORATION = 1 for box-learn-v1 only. Rows carry retired_id R-15/R-20 and are counted by registry.py:969-973 (no bypass). The constant is not raised. The exception closes by §10, NOT_READY included. No further bar-derived box-family exception.
 - **Compute (Mac CPU, 0 spend; primary 15m/1h/4h plus context rungs):**
 
   | Step | Estimate |
   |---|---|
   | Replica and features | about 1 h |
   | Candidates: about 1,750 a year × about 19 years ≈ 33k | — |
-  | Path labels for 72 templates + S_none (running-extreme first-hit, numba trail) | 30-45 min |
+  | Path labels for 180 templates + S_none (running-extreme first-hit, numba trail) | 30-45 min |
   | Stability selection (4 folds × 50 fits, 8 workers) | 20-30 min |
   | NN fits (25) | about 15 min |
   | SHAP / H | about 20 min |
@@ -401,8 +468,8 @@ seed 20261215. The day-cluster bound is also computed, and **the wider of the tw
 |---|---|
 | PASS for a T (learn + test_old + confirm) | Stage C serving for that T on demo; real money is owner-only |
 | PASS on learn, fail later | NULL for that T; recorded as overfit to 2010-17 |
-| NULL / ABSTAIN / HARMFUL on all three T | the R-20 exception closes: every bar-derived box model on 5m-1w is closed, with no further directive exception. The BXL arms stop at their end date and are not renewed |
-| NOT_READY | a data problem (data-engineer), not a verdict; no refit under this K |
+| No PASS on any primary T (NULL, ABSTAIN, HARMFUL or NOT_READY, in any mix) | **No PASS on any primary T, NOT_READY included, closes the exception.** Every bar-derived box model on 5m-1w is closed, with no further directive exception. The BXL arms stop at their end date and are not renewed |
+| NOT_READY on a T (another T passed) | a data problem (data-engineer) for that T, not a verdict; no refit under this K |
 | NN UNSTABLE | LightGBM is read alone; the rules come from LightGBM; an NN retry is a new spec (K +1) |
 
 ## 11. Known failed (not re-tested)
@@ -422,8 +489,9 @@ COT and GLD are excluded.
 ## 12. Owner-only decisions (flagged, none assumed)
 
 - Real money: a demo forward PASS, a real-money card, `unlock_live` and the typed phrase.
-- Any sizing or account change that would let no-stop 1h/4h trades fit £1,000 at the minimum lot.
-- A budget raise for the quarter of execution, if `check_budget` refuses.
+- Changing the per-account lot setting (default 0.01) for box-learn-v1's served rows: the owner decides, after the
+  demo forward pass. Any per-trade or adaptive sizing needs a new card.
+- A budget raise, if `check_budget` refuses any of the 13 rows in 2026Q4.
 - Raising RETIRED_EXPLORATION, if RD and quant do not sign the §9 note.
 - Native pending orders in the engine are an architect decision, not the owner's.
 
@@ -433,7 +501,8 @@ COT and GLD are excluded.
 |---|---|
 | Spec id | new `box-learn-v1`, family `box_learn_v1` (keys `/model`, `/rules`); its own spec_sha over a `BoxLearnSpec` dump + module bytes |
 | Candidates | reuse `arm_rules_redbox.events` / `next_edge`, `smc_replica`; new `research/box_learn_candidates.py` (E1 entry, NO_RETEST) |
-| Features | reuse `self_retrain.FEATURES`, `mfi_signals`, `smc_replica` columns; new `research/box_learn_features.py` (groups A-C', rung ladder). The 88 pool names are frozen in the spec; the 37 selected names go into every artifact |
+| Key levels | **KEEP** `goldbot/features/key_levels.py` (zones, strength_pct, role; PIT) and **KEEP** `goldbot/engine/key_zones.py` (live publisher). The removal waves must keep both; box-learn-v1 is now a consumer (entry EK, stop S_kz, exits X_kz/X_kz80, group F) |
+| Features | reuse `self_retrain.FEATURES`, `mfi_signals`, `smc_replica` columns, `key_levels`; new `research/box_learn_features.py` (groups A-C', F, rung ladder). The 97 pool names are frozen in the spec; the 37 selected names go into every artifact |
 | Rows | reuse `history_rows.py` (`assert_sealed`, parity C5) and `scripts/research/geo_history_rows.py` as the template; new `scripts/research/box_learn_rows.py` |
 | Labeller | reuse the `rl_exits.fixed_template` conventions; new `research/box_learn_labels.py` (path index, stop menu, ask/bid fills, rollover swap) |
 | Models | new `research/box_learn_nn.py`, `research/box_learn_v1.py` (gate, controls, ISO-week bounds, leak suite) |
@@ -454,7 +523,19 @@ COT and GLD are excluded.
 | 7 HIGH | budget text, retired_id, over-cap note (RD/quant pending) | §9 |
 | 8 HIGH | path-only labels; per-event prefix truncation; ask/bid fills; DSR reported, no gate claimed | §A1, §A2, §B4, §B5 |
 
-## 14. New in rev 3, for the quant-reviewer (before any label)
+## 14. Rev 3 questions and the quant rulings (2026-12-15)
+
+**Rulings:**
+- **Q-A accepted** on condition of finding 6: the verdict binds on the frozen demo mask; the £1,000 mask is reported
+  per cell and binds any real-money card. **Superseded in rev 4 by the owner's sizing decision:** the masks become
+  feasibility at the fixed lot (per-arm `max_loss` and daily loss limit, §A2), with (a) demo binding and (b) £1,000
+  reported. Quant to re-verify (Q-F).
+- **Q-B and Q-C accepted.**
+- **Q-D accepted**, with finding 7.
+- **Q-E accepted at K 0**, provided §B1, §B2 and §B5 are frozen by commit sha before A3 runs, and A3 reads only
+  2010-17.
+
+**The rev 3 questions, as asked:**
 
 - **Q-A, which minimum-lot mask binds:**
   - The £1,000 mask (finding 2) leaves at most 0.35 ATR at 4h, so nearly every 4h template and most 1h ones are
@@ -469,6 +550,32 @@ COT and GLD are excluded.
 - **Q-E, the A3 descriptive reads:** next-box hit rate and MAE on learn 2010-17 are read before the fit, at K 0, on
   condition that the menu and rule stay frozen.
 
+**New in rev 4, for the quant (Q-G):** the menu grows from 72 to 180 templates. The model K stays at 6 cells: the
+template choice is learned in-fold and judged out of fold against C_best (chosen from all 180 on training rows),
+C_rand and C_perm. The combination-rule cap stays at 40. Is that honest, or should the menu size enter K_eff?
+
+**New in rev 4, for the quant (Q-F):**
+- Does the owner's fixed per-account lot correctly replace the minimum-lot masks with per-trade `max_loss` plus the
+  daily loss limit?
+- Does running the same arm ids on vantage-demo add no K (one config hash), with evidence keyed (broker, arm)?
+
+## 15. Rev 4 change list (quant rev 3 findings)
+
+| # | Finding | Applied |
+|---|---|---|
+| 1 HIGH | no PASS on any primary T, NOT_READY included, closes the exception | §0, §10 |
+| 2 HIGH | fine-tune and refit rows are path labels on every candidate; fills only for the gap | Stage C |
+| 3 MED | argmax in ATR_T; P1b a lower bound; own R reported | §B2, §B3, §B5 |
+| 4 MED | 1 tick through L; E1m touch-market label; E1m − E1 gap | §A1, §B2 |
+| 5 MED | stop beyond D_T infeasible for serving; replay-vs-fill with D_T | §B2 |
+| 6 MED | equity, min_lot_risk_cap, max_loss frozen in the spec hash; BXL4H £65 ≥ £58 | §A2, §A4 |
+| 7 LOW | kept n, P1, P3, DSR on fills; per-candidate value alongside | §B5 |
+| 8 LOW | embargo 5 days | §B4 |
+| 9 LOW | Stage 0 descriptive, decides nothing | §0 |
+| Owner key levels | entry EK/EKm, stop S_kz, exits X_kz and X_kz80 (X = 80); group F (9 columns, pool 97); maturity rule; prefix leg covers zone levels; key_levels.py and key_zones.py KEEP; menu 180 | §A1, §B1, §B2, §B4, §9, §12a, §14 Q-G |
+| Owner sizing | per-account lot setting, default 0.01, no adaptive sizing; lot recorded on every candidate and fill; labels in $/oz, ATR and R; feasibility = max_loss + daily limit; net $ at 0.01 lot reported; arms on icm-probe and vantage-demo | §0, §A2, §A4, §B5, Stage C, §12, §14 |
+| RD 2 | guard matches the family name only; evaluator books against a pending prereg; over-cap report; all 13 in 2026Q4 by 12-31 | §9 |
+
 ## References
 
 - In-house: the cards and reads cited inline.
@@ -478,6 +585,9 @@ COT and GLD are excluded.
 
 ## Signatures
 
-- quant-reviewer: rev 1 SIGN WITH CHANGES (findings 1-8, applied in rev 2 and kept); rev 3: pending
-- RD (§9 over-cap note): pending
-- quant (§9 over-cap note): pending
+- quant-reviewer:
+  - rev 1: SIGN WITH CHANGES (findings 1-8, applied in rev 2 and kept);
+  - rev 3: SIGN WITH CHANGES (findings 1-9, applied in rev 4);
+  - rev 4: pending re-verification.
+- RD (§9 over-cap note): signed with conditions at 8716ef94 (§9).
+- quant (§9 over-cap note): signed 2026-12-15 (§9).
