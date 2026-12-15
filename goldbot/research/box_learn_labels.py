@@ -74,12 +74,12 @@ assert len(TEMPLATES) == 180                                    # section B2: 3 
 # quoted spread is 0.12 / 0.23 of RT_BP = 0.30 bp and h = 0.15 bp x the session factor of the fill minute.
 W2_RT_USD, W2_SPREAD_USD = 0.23, 0.12
 W2_SPREAD_BP = _W2_RT_BP * W2_SPREAD_USD / W2_RT_USD     # 0.30 bp
-# GBPUSD for the GBP feasibility masks (item 8): the broker's GBPUSD daily close of 2026-12-14. TODO(box-learn-v1):
-# not available locally (raw/broker_m1 holds XAUUSD only, to 2026-11-25; raw/daily/gbpusd.parquet is Dukascopy, to
-# 2025-09-30). Set it, with its source, from the broker's D1 bar before the first official label; until then the
-# masks are left empty (None), never guessed.
-GBPUSD_2026_12_14: float | None = None
-GBPUSD_SOURCE = "TODO: broker (icm) GBPUSD D1 close 2026-12-14, not in the local store"
+# GBPUSD for the GBP feasibility masks (quant sign-off 2026-12-15, item 8): the broker's GBPUSD close of 2026-12-14,
+# read on the brain from icm-probe's live 1m bars (bid_close 1.28480, ask_close 1.28489); cross-checked against that
+# day's icm-probe fills, fx_acct_per_usd 0.7766-0.7782 (about 1.285).
+GBPUSD_2026_12_14: float | None = 1.284845
+GBPUSD_SOURCE = ("icm-probe bars_1m_live GBPUSD, 2026-12-14 21:58 UTC bar, mid of bid/ask close "
+                 "(last bar before the 17:00 NY roll)")
 MAX_LOSS_GBP = {"15m": 25.0, "1h": 40.0, "4h": 65.0}       # section A4: BXL15 / BXL1H / BXL4H per-trade max_loss
 DAY_LIMIT_DEMO_GBP = 220.0                                  # icm-probe daily_loss_limit_abs (config/accounts.yaml)
 DAY_LIMIT_1K_GBP = 50.0                                     # section A2 (b): a GBP 1,000 account with a GBP 50 day

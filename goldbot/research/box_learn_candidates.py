@@ -8,8 +8,8 @@
 * Timeframes: primary 15m / 1h / 4h; secondary 5m / 2h / 1d / 1w (history only, descriptive, not modelled).
 * decision_utc = the decision bar's close (`visible_at`). Everything on a candidate is decision-time state, read from
   bars closed by then: the broken level L, the boxes in force at t (for X_next beyond any entry), the next rung's boxes
-  of its last CLOSED bar (X_htf; joined with `asof_join` on `available_utc` = that bar's close), the confirmed swing
-  pivots of T (S_swing), ATR14 of T, and the key-zone book in force (`zone_books`: every zone's price, edges, role,
+  of its last CLOSED bar (X_htf; joined with `asof_join` on `available_utc` = that bar's close), the swing pivots of T
+  confirmed before the break bar (S_swing), ATR14 of T, and the key-zone book in force (`zone_books`: every zone's price, edges, role,
   strength and strength_pct, the book `goldbot.features.key_levels` builds, evaluated once over the full history at
   each decision). Cutting every 1m bar after decision_utc leaves every column bit-identical (tested).
 * `lot` = 0.01: the account lot setting in effect (owner, 2026-12-15; card section 0), recorded on every candidate.
@@ -158,8 +158,9 @@ def _swings(bars: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _recent(piv: np.ndarray, t: int) -> list[float]:
-    """Pivot values confirmed at bars t - SWING_LOOKBACK .. t, newest first."""
-    seg = piv[max(0, t - SWING_LOOKBACK):t + 1][::-1]
+    """Pivot values confirmed at bars t - 1 - SWING_LOOKBACK .. t - 1, newest first: the decision bar t is the break
+    bar, so its own close never confirms a pivot that decision uses (quant sign-off 2026-12-15, item 6)."""
+    seg = piv[max(0, t - 1 - SWING_LOOKBACK):t][::-1]
     return [float(x) for x in seg[np.isfinite(seg)]]
 
 
