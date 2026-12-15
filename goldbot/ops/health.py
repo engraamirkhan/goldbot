@@ -160,7 +160,7 @@ from goldbot.ops.checks.engine import (
     check_tick_errors,
     check_weekend_247,
 )
-from goldbot.ops.checks.entries import check_entry_silence
+from goldbot.ops.checks.entries import check_arm_load, check_entry_silence
 from goldbot.ops.checks.family_claims import (
     check_family_claims,  # one candidate, one order: lower senders refused undecided (registers it)
 )
@@ -393,6 +393,7 @@ __all__ = [
     "check_engine",
     "check_engine_loop",
     "check_entry_silence",
+    "check_arm_load",
     "check_entry_status",
     "check_symbols",
     "check_quote_age",
@@ -744,6 +745,7 @@ MAX_ALERT = 3900                   # Telegram's limit is 4096 characters
 NOTIFY_ON_WARN = ("daily_cap:", "weekly_cap:", "order_failed:", "backup_age", "backup_prune", "object_storage", "tick_errors:",
                   "throttle:", "entry_windows:", "open_risk:", "schema_skew:", "kill_switch:",
                   "history_gap:", "long_history:", "entry_silence:", "deploy_read", "news_blackout_cap",
+                  "arm_load:",  # REGISTRY-MISSING-HEALTH: a running arm demoted or refused at load (12-15)
                   "feedback_loop",   # R140: a loop writer whose state cannot be read ("can't check") is told, not passed
                   "learning_jobs",   # plan 2026-12-11: a learning job that produced nothing (its own check, SRE HIGH 1)
                   "cpu_steal", "needrestart",   # outage 2026-11-12..14: a CPU-starved host, a missing needrestart rule

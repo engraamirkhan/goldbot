@@ -31,6 +31,18 @@ and the cost cells only grow within a day, the thin share resets at 00:00 UTC, a
 far today, which a later fill does not shorten. A condition that persists into the next day stays one warning (no
 daily repeat); it clears at the latest when the day starts with supply again or the market is closed all day.
 
+**Focus (owner directive 2026-12-15, box-learn-v1 only).** Inside FOCUS (since..review_by) an account whose every
+configured arm is off by a recorded decision (spec retired, not run, or a replay_only row that sends nothing) reads ok,
+"no armed strategy (focus ...)": entries are silent by decision, not by fault. Scoped so it cannot hide a real
+silence: one arm that may enter, or one refused for any other reason (unqualified or demoted at load, timeframe dark, no
+learning slot), and the account is judged as above; before `since` nothing changes; after `review_by` the same state
+WARNs until box-learn-v1 is armed or a new date is recorded here (never silent for good).
+
+**Load faults (REGISTRY-MISSING-HEALTH, trading-safety 2026-12-15).** `arm_load:<account>` WARNs, told on Telegram,
+when a row that would run (status run, not retired, or a cohort member) is demoted at load (`cfg.demoted`: no evidence
+reference, an unlinked twin) or refused for a registry or evidence reason (`load_fault`: a k_id that does not resolve,
+a prereg doc gone), or when the research registry cannot be read (every learning row then fails closed).
+
 Where the supply is coarser than the engine (window_0207 at the current minute, the paired controls' propensity table,
 learning loss caps, owner-experiment expiry, the hour budget) it counts an arm as enterable, so (a) errs towards
 silence and (b) is the backstop. Reporting only: nothing here changes an order, a cap or an arm. aux.db is opened
@@ -42,6 +54,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -69,6 +82,20 @@ COHORT_NOT_STARTED = "cohort not started"
 DECIDED = "decided today"               # a once-a-day arm that decided today: no second decision before tomorrow
 ONCE_A_DAY_TFS = frozenset({"1d", "1w"})
 RUNBOOK = "RUNBOOK 'Entry silence on a demo account'"
+OFF_BY_DECISION = frozenset({"spec retired", "not run"})   # a recorded decision, not a fault (the focus state)
+
+
+class Focus(FrozenRecord):
+    """A window in which an account with no armed strategy is closed for a reason, not silent (module docstring)."""
+    since: date
+    review_by: date
+    what: str
+
+
+# owner focus directive 2026-12-15 (box-learn-v1 only; CTO removal plan W1): review_by is the latest day box-learn-v1
+# should serve on demo; move it only with a recorded reason
+FOCUS = Focus(since=date(2026, 12, 15), review_by=date(2027, 1, 15),
+              what="box-learn-v1 only, not serving yet")
 
 
 class ArmSupply(FrozenRecord):
@@ -100,6 +127,10 @@ class AccountSupply(FrozenRecord):
     engine_arms: dict[str, Arm] = Field(default_factory=dict)
     # ADR 0095: the account's demo learning cohort; its arms count as supply though retired (`supply_for`)
     cohort: LearningCohort | None = None
+    # REGISTRY-MISSING-HEALTH: rows that would run, demoted or refused at load for a registry or evidence reason -> why
+    load_refused: dict[str, str] = Field(default_factory=dict)
+    would_run: int = 0                   # rows that would run (status run, not retired, or a cohort member)
+    registry_readable: bool = True       # the research registry the learning and evidence checks resolve against
 
 
 class Silence(FrozenRecord):
@@ -156,6 +187,9 @@ def supply_for(acc: Account, timeframes_live: Sequence[str]) -> AccountSupply | 
                 else "unqualified" if a.arm_id in refused else "timeframe dark" if a.tf not in live
                 else NOT_SLOT if a.spec.role == "learning" and cfg.learning_max_open == 0 else None)
 
+    running = [a.arm_id for a in cfg.arms if a.arm_id in ok and (a.arm_id not in all_retired or a.arm_id in cohort)]
+    load_refused = {k: all_refused[k] for k in running
+                    if k in all_refused and (k in cfg.demoted or load_fault(all_refused[k]))}
     arms: dict[str, ArmSupply] = {}
     for a in cfg.arms:
         blocked = why(a, retired, refused)
@@ -164,7 +198,44 @@ def supply_for(acc: Account, timeframes_live: Sequence[str]) -> AccountSupply | 
                                    replay_only=a.spec.control_mode == "replay_only", outside_cohort=outside,
                                    once_a_day=a.spec.rule in CLOCK_HOLD_RULES or a.tf in ONCE_A_DAY_TFS)
     return AccountSupply(broker=acc.broker, daily=cfg.daily, arms=arms, pairs=budget.pairs(ok), engine_arms=ok,
-                         cohort=cfg.cohort)
+                         cohort=cfg.cohort, load_refused=load_refused, would_run=len(running),
+                         registry_readable=registry_readable())
+
+
+def load_fault(why: str) -> bool:
+    """A load refusal that is a registry or evidence fault (REGISTRY-MISSING-HEALTH), not a run that ended or has not
+    started, nor a hash or qualification refusal (those have their own lines)."""
+    from goldbot.engine.exit_policy import TWIN_RULE
+    from goldbot.engine.exploration_load import EVIDENCE_RULE
+    from goldbot.research.arms import LEARNING_RULE
+    if why.startswith((EVIDENCE_RULE, TWIN_RULE)):
+        return True
+    if not why.startswith(LEARNING_RULE):
+        return False
+    return not any(k in why for k in (" ended after ", " starts on ", "takes no "))
+
+
+def registry_readable() -> bool:
+    """The research registry can be read (`research.arms`' own reader); every learning row fails closed without it."""
+    from goldbot.research.arms import REGISTRY_PATH, _registry_hashes
+    return _registry_hashes(REGISTRY_PATH) is not None
+
+
+def focus_state(s: AccountSupply, now: pd.Timestamp) -> tuple[str, str] | None:
+    """(status, reason) when every configured arm of the account is off by a recorded decision (OFF_BY_DECISION, or
+    an unblocked replay_only row) on a day from FOCUS.since: ok up to FOCUS.review_by, WARN after it. None otherwise
+    (judged by `evaluate`, as before)."""
+    day = pd.Timestamp(now).tz_convert("UTC").date()
+    if day < FOCUS.since or not all(a.blocked in OFF_BY_DECISION or (a.blocked is None and a.replay_only)
+                                    for a in s.arms.values()):
+        return None
+    off = sum(a.blocked is not None for a in s.arms.values())
+    head = (f"no armed strategy (focus {FOCUS.since:%Y-%m-%d}: {FOCUS.what}): {len(s.arms)} arm(s) configured, {off} "
+            f"retired or not run, {len(s.arms) - off} replay only")
+    if day > FOCUS.review_by:
+        return "warn", (f"{head}; the focus review date {FOCUS.review_by:%Y-%m-%d} passed: arm box-learn-v1 on demo or "
+                        f"record a new date (FOCUS, goldbot/ops/entry_silence.py) ({RUNBOOK})")
+    return "ok", f"{head}; entries are silent by decision until box-learn-v1 serves (review by {FOCUS.review_by:%Y-%m-%d})"
 
 
 def supply_by_account(accounts: list[Account], timeframes_live: Sequence[str]) -> dict[str, AccountSupply]:
@@ -461,5 +532,6 @@ def cohort_line(s: AccountSupply, aux: Path, now: pd.Timestamp) -> str | None:
             f"cap over {fills} closes, {state}; arms at their {co.arm_loss_cap_gbp:g} cap: {', '.join(capped) or 'none'}")
 
 
-__all__ = ["NOT_SLOT", "RUNBOOK", "SILENCE_MIN", "SILENT_SEGMENTS", "SPENT", "VIEW_TTL_S", "AccountSupply", "ArmSupply",
-           "Silence", "cached_supply", "cohort_line", "describe", "evaluate", "supply_by_account", "supply_for"]
+__all__ = ["FOCUS", "NOT_SLOT", "OFF_BY_DECISION", "RUNBOOK", "SILENCE_MIN", "SILENT_SEGMENTS", "SPENT", "VIEW_TTL_S",
+           "AccountSupply", "ArmSupply", "Focus", "Silence", "cached_supply", "cohort_line", "describe", "evaluate",
+           "focus_state", "load_fault", "registry_readable", "supply_by_account", "supply_for"]
