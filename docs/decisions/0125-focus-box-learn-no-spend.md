@@ -210,6 +210,24 @@ surviving bridges keep running, broker-side stops on any open position are prove
 backups only on free capacity. No paid replacement is bought. Existing paid hosts are reviewed by the CFO and CTO at
 W4 and released if box-learn-v1 does not need them.
 
+### 7. Take-all data arms and the evidence rule (amendment, 2026-12-15)
+The owner's instruction of 2026-12-15 ("just trade every break and close ... form sufficient data, learn which trades
+were profitable and why") requires demo arms that trade before any history pass exists. The evidence rule
+(EVIDENCE-ONLY-ORDERS, owner 11-22) still applies to every other arm. A Stage A build is descriptive and is never
+booked as a pass.
+
+Only the six arms BXL15, BXL1H, BXL4H, BXLC15, BXLC1H and BXLC4H are exempt. They are named in a frozen in-code
+list (`EVIDENCE_EXEMPT_DATA_ARMS`). The exemption holds only while a row carries all of: role `learning`, a k_id
+booked by the evaluator, a linked replay-only twin, `loss_cap_gbp`, `until`, `max_loss`, and accounts that are demo
+and probe_only. A row that is missing any one of these is demoted at load, as before.
+
+The arms are bounded by three rules:
+- each trade's broker stop is held to the card's per-trade max_loss;
+- an arm is retired automatically at its £150 loss cap, or after 3 disaster-stop exits in 5 session days;
+- the evaluator reads the fill-minus-replay gap daily until it is automated (by 2027-01-02).
+
+The exemption never extends to real money.
+
 ## Consequences
 - Every card, job, page and report is judged against section 1. A proposal outside it is declined without a review
   round; it can come back only as an amendment to this ADR by the owner.
