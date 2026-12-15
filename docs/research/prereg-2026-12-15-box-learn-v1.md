@@ -379,7 +379,7 @@ seed 20261215. The day-cluster bound is also computed, and **the wider of the tw
   owner-directive exception in §0. Running it under the new family name `box_learn_v1` must not bypass that cap: the
   rows carry retired_id R-15/R-20, so the check in `registry.py:969-973` counts them, and the evaluator records the
   over-cap booking against this note.
-  - RD: pending
+  - RD: research-director 2026-12-15 — SIGNED WITH CONDITIONS. Budget re-derived from the brain's registry of record (state/research_registry.jsonl, 7,024 rows, read-only, `quarter_trials` at 2026-12-15): 2026Q4 used 3,440 of 3,500, 60 left; the 13 rows fit (47 left after). 2026Q4 retired-family trials already 40 (pre-registered routes), so the Q4 slot is long spent and booking in Q4 does not touch 2027Q1: H-53 keeps its 2027Q1 slot, and no change to RETIRED_EXPLORATION is needed; this is a one-off, reasoned exception (owner directive 2026-12-15, owner rule 11-26), not a cap amendment. Conditions: (1) all 13 rows book in 2026Q4, by 2026-12-31; 2027Q1 cannot take them (20 - 8 reserved = 12 open, E-5 pre-registered-only), so any row not booked by then needs a new RD ruling; (2) correction: the guard does NOT read retired_id; `retired_quarter_trials` (director.py:402) matches the family name only, so `box_learn_v1` rows would bypass the cap silently. The evaluator books each row with a pending pre-registration of its exact config and records retired_id R-15/R-20 and this note on it, and the 13 are reported as over-cap retired trials in the Friday report; (3) the §0 closure clause binds: NULL/ABSTAIN/HARMFUL closes every bar-derived box model, no re-run.
   - quant: pending
 - **Compute (Mac CPU, 0 spend; primary 15m/1h/4h plus context rungs):**
 
