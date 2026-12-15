@@ -1,0 +1,428 @@
+"""Load-time demotion (findings TWIN-LOAD-DEMOTE and EVIDENCE-AT-LOAD, trading-safety + quant reviews 2026-12-14).
+
+A row that could send an order but must not, found while the engine loads its exploration block
+(`exploration.config_for`), is demoted: kept configured with its entries refused (`entry_refused`), named in
+`ExplorationConfig.demoted` and journalled `exploration_arm_demoted` at the start. It never stops the engine, so the
+engine-run exits (time barrier, weekend flat, trail, orphan stops) keep running on its open positions. Two cases:
+
+* FAMILY-UNLINKED-TWIN: two sending rows with one rule body (rule, timeframe, params after normalising) and no
+  `base_arm` link: both are demoted. A row that can never send (entry_refused, hash_refused, invalid, replay_only) is
+  not a sender. Code that builds the block by hand (tests, CI) still raises.
+* EVIDENCE-ONLY-ORDERS: a sending row with no evidence reference (a `qualification` record, or the row's `evidence`:
+  a history/confirm pass naming its registry trial and the document recording it, quant C1-C2 2026-12-15) is
+  demoted; so is one whose reference does not resolve (no such trial, withdrawn, registry unreadable, no document).
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pandas as pd
+import pytest
+import yaml
+
+from goldbot.data.resample import ticks_to_1m
+from goldbot.engine import exit_policy, exploration, exploration_cohort
+from goldbot.engine.exploration import Arm, ExplorationConfig, Pot
+from goldbot.execution.broker import Tick
+from goldbot.ops import accounts as acc_mod
+from goldbot.research import arms as arms_mod
+from goldbot.research.arms import Arm as SpecArm
+from goldbot.research.arms import arm_hash, load_arms
+from tests.test_exploration_engine import (
+    CLOSE,
+    LONG,
+    TICKS,
+    _arm,
+    _at,
+    _engine,
+    _explore,
+    _probe_account,
+    _sent,
+)
+from tests.test_exploration_engine import (
+    _rules as _rules,  # noqa: F401  (autouse: the test arms' fixed rules)
+)
+
+REPO = Path(__file__).parents[1]
+SPEC = REPO / "config" / "exploration_arms.yaml"
+SPEC_ARMS = REPO / "config" / "spec_arms.yaml"
+
+
+def _row(spec: SpecArm) -> dict[str, Any]:
+    spec = spec.model_copy(update={"config_hash": arm_hash(spec)})
+    return spec.model_dump(mode="json", exclude={"entry_refused"}, exclude_defaults=True)
+
+
+def _write(path: Path, specs: list[SpecArm]) -> Path:
+    path.write_text(yaml.safe_dump({"arms": [_row(s) for s in specs]}, sort_keys=False))
+    return path
+
+
+def _twin_of(spec: SpecArm, arm_id: str, **params: Any) -> SpecArm:
+    """`spec`'s rule body under another id, with `params` added (a prereg pointer, an explicit instrument)."""
+    return spec.model_copy(update={"id": arm_id, "params": {**spec.params, **params}})
+
+
+def _acct(*ids: str, cohort: acc_mod.LearningCohort | None = None) -> acc_mod.Account:
+    return _probe_account(exploration=_explore(
+        arms={i: acc_mod.ExplorationArm(max_loss=6.5, style="scalp") for i in ids},
+        pots={"scalp": acc_mod.ExplorationPot(gbp=10, max_open=8)}, **({"cohort": cohort} if cohort else {})))
+
+
+def _demoted_actions(decisions: list[dict[str, Any]]) -> dict[str, str]:
+    return {d["arm"]: d["rule"] for d in decisions if d.get("action") == exploration.DEMOTED_ACTION}
+
+
+# ---------------------------------------------------------------------------------------------- TWIN-LOAD-DEMOTE
+def test_an_unlinked_twin_at_load_demotes_both_rows_journals_them_and_the_open_position_still_closes_at_its_hold(
+        tmp_path):
+    """Trading-safety M1 (2026-12-14): a twin reaching the host outside CI (a hand edit of the spec on a host with a
+    state dir) no longer stops the engine. Both rows load with their entries refused and are journalled; the open
+    position of the arm that traded is adopted and closed by its own hold."""
+    arm = _arm("s", tf="5m", style="scalp", hold_bars=5)
+    snap, spec_path, none = tmp_path / "state", tmp_path / "arms.yaml", tmp_path / "none.yaml"
+    eng, pb = _engine(tmp_path, [arm])
+    tick = _at(eng, pb, CLOSE)
+    first = CLOSE + pd.Timedelta(minutes=5)                               # the 5m minute pass after the close
+    eng.bars_1m = ticks_to_1m(TICKS[TICKS["ts_utc"] < first])
+    exploration.on_pass(eng, Tick(ts_utc=first + pd.Timedelta(seconds=2), bid=tick.bid, ask=tick.ask))
+    [pid] = list(eng.open)
+    # a twin of `s` (its rule body with a prereg pointer: normalised away) arrives with the next deploy
+    twin = _twin_of(arm.spec, "t", prereg="prereg-twin.md#rows")
+    cfg = exploration.config_for(_acct("s", "t"), spec_path=_write(spec_path, [arm.spec, twin]),
+                                 spec_arms_path=none, state_dir=snap)
+    assert cfg is not None and [a.arm_id for a in cfg.arms] == ["s", "t"] and cfg.dropped == ()
+    assert set(cfg.demoted) == {"s", "t"} and all(exit_policy.TWIN_RULE in w for w in cfg.demoted.values())
+    assert set(exploration.entry_refused(cfg)) >= {"s", "t"}
+    eng2, _ = _engine(tmp_path, list(cfg.arms), pb=pb, qualify=False)
+    before = len(eng2.decisions)
+    eng2.exploration = exploration.Exploration(eng2, eng2.exploration.cfg.model_copy(  # type: ignore[union-attr]
+        update={"demoted": cfg.demoted}))
+    started = eng2.decisions[before:]
+    assert set(_demoted_actions(started)) == {"s", "t"}                     # journalled once each, as demoted only
+    assert not [d for d in started if d.get("action") in ("exploration_arm_dropped", "exploration_arm_unqualified")]
+    eng2.open.clear()
+    eng2._reconcile(tick.ts_utc)                                          # the loop turns: reconciliation runs
+    assert eng2.open[pid].agent_id == "explore:s"                         # adopted under its arm, never an orphan
+    nxt = first + pd.Timedelta(minutes=5)
+    eng2.bars_1m = ticks_to_1m(TICKS[TICKS["ts_utc"] < nxt])
+    eng2._last_tick = Tick(ts_utc=nxt + pd.Timedelta(seconds=2), bid=tick.bid, ask=tick.ask)
+    exploration.on_pass(eng2, eng2._last_tick)
+    assert not _sent(eng2)                                                # both demoted: no new order
+    opened = eng2.open[pid].opened_utc
+    assert opened is not None
+    eng2._retry_closes(opened + pd.Timedelta(minutes=25))                 # its own hold (5 bars of 5m) still closes it
+    assert pid not in eng2.open and not pb.positions()
+
+
+def test_twin_rule_bodies_are_compared_after_dropping_prereg_and_note_and_filling_the_instrument_default():
+    """TWIN-LOAD-DEMOTE: a prereg or note pointer in params, or `instrument: XAUUSD` written out, does not make a
+    second rule body; another instrument, stop or timeframe does."""
+    base = _arm("a").spec
+    body = exit_policy.rule_body
+    assert body(base) == body(_twin_of(base, "b", prereg="x.md#1"))
+    assert body(base) == body(_twin_of(base, "b", note="copied for vantage"))
+    assert body(base) == body(_twin_of(base, "b", instrument="XAUUSD"))
+    assert body(base) != body(_twin_of(base, "b", instrument="EURUSD"))
+    assert body(base) != body(_twin_of(base, "b", stop_usd=6.0))
+    assert body(base) != body(base.model_copy(update={"id": "b", "timeframe": "1h"}))
+    twins = [Arm(spec=base, style="intraday"), Arm(spec=_twin_of(base, "b", prereg="x.md#1"), style="intraday")]
+    with pytest.raises(ValueError, match="unlinked twin"):
+        exit_policy.check_unlinked_twins(twins)
+
+
+def test_rows_that_can_never_send_are_not_twin_senders_and_load_without_a_demotion(tmp_path):
+    """A twin that is entry_refused (unqualified, hash-refused, kept invalid) or replay_only sends nothing: the block
+    loads as it is (built by hand or by the loader), nothing demoted."""
+    base = _arm("a")
+    refused = Arm(spec=_twin_of(base.spec, "b").model_copy(update={"entry_refused": "unqualified: test"}),
+                  style="intraday")
+    pots = {"intraday": Pot(gbp=48, max_open=5)}
+    assert len(ExplorationConfig(enabled=True, pots=pots, arms=(base, refused)).arms) == 2
+    unqualified = _twin_of(base.spec, "b").model_copy(update={"qualification": None})
+    cfg = exploration.config_for(_acct("a", "b"), spec_path=_write(tmp_path / "arms.yaml", [base.spec, unqualified]),
+                                 spec_arms_path=tmp_path / "none.yaml", state_dir=tmp_path / "state")
+    assert cfg is not None and cfg.demoted == {} and "a" not in exploration.entry_refused(cfg)
+
+
+def test_a_cohort_member_counts_as_a_sender_even_when_its_row_is_entry_refused():
+    """exploration_cohort.start lifts an unqualified refusal for its members, so an entry_refused member can send."""
+    base = _arm("a")
+    member = Arm(spec=_twin_of(base.spec, "b").model_copy(update={"entry_refused": "unqualified: test"}),
+                 style="intraday")
+    assert not exit_policy.unlinked_twins([base, member], lambda a: exit_policy.sends(a))
+    assert exit_policy.unlinked_twins([base, member], lambda a: exit_policy.sends(a, {"b"}))
+
+
+# ---------------------------------------------------------------------------------------------- EVIDENCE-AT-LOAD
+PASS_DOC = "docs/research/prereg-2026-11-20-gold-daily.md"
+GOOD = f"history pass: registry trial #7, test PASS 2026-11-20 ({PASS_DOC} Result)"
+
+
+def _registry(path: Path, *rows: dict[str, Any]) -> Path:
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return path
+
+
+@pytest.fixture
+def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A registry where trial #7 is a numbered trial, #8 a pre-registration withdrawn by #9: REGISTRY_PATH points at
+    it, so the load resolves evidence references against it."""
+    reg = _registry(tmp_path / "research_registry.jsonl",
+                    {"trial": 7, "ts": "2026-11-20T00:00:00", "config_hash": "a" * 12, "family": "f",
+                     "status": "evaluated"},
+                    {"trial": 8, "ts": "2026-11-20T00:01:00", "config_hash": "b" * 12, "family": "f",
+                     "status": "preregistered"},
+                    {"trial": 9, "ts": "2026-11-20T00:02:00", "config_hash": "b" * 12, "family": "f",
+                     "status": "withdrawn", "withdraws": {"ts": "2026-11-20T00:01:00", "config_hash": "b" * 12}})
+    monkeypatch.setattr(arms_mod, "REGISTRY_PATH", reg)
+    return reg
+
+
+def _control(arm_id: str, **update: Any) -> SpecArm:
+    return SpecArm.model_validate({"id": arm_id, "rule": LONG, "timeframe": "15m", "role": "control",
+                                   "params": {"stop_usd": 5.0, "target_r": 2.0, "hold_bars": 4, "fixture_id": arm_id},
+                                   **update})
+
+
+def test_a_broker_row_that_may_send_without_an_evidence_reference_is_demoted_at_load_and_journalled(tmp_path,
+                                                                                                   registry):
+    """EVIDENCE-AT-LOAD: a random control in control_mode broker (exempt from qualification, so nothing else stops it)
+    with no evidence reference is demoted; one citing a resolving history pass, a qualified strategy, a replay_only
+    control and a retired row outside any cohort are not."""
+    rows = [_control("c0"), _control("c1", evidence=GOOD),
+            _control("c2", control_mode="replay_only"),
+            _control("c3", retired_day="2026-11-01", retired_rule="test retirement"), _arm("q").spec]
+    cfg = exploration.config_for(_acct("c0", "c1", "c2", "c3", "q"), spec_path=_write(tmp_path / "arms.yaml", rows),
+                                 spec_arms_path=tmp_path / "none.yaml", state_dir=tmp_path / "state")
+    assert cfg is not None and set(cfg.demoted) == {"c0"}
+    assert cfg.demoted["c0"].startswith(exploration.EVIDENCE_RULE)
+    assert exploration.entry_refused(cfg)["c0"] == cfg.demoted["c0"]
+    assert {a.arm_id for a in cfg.arms} == {"c0", "c1", "c2", "c3", "q"}           # kept configured: exits run
+    eng, _ = _engine(tmp_path, list(cfg.arms), qualify=False)
+    before = len(eng.decisions)
+    eng.exploration = exploration.Exploration(eng, eng.exploration.cfg.model_copy(  # type: ignore[union-attr]
+        update={"demoted": cfg.demoted}))
+    assert _demoted_actions(eng.decisions[before:]) == {"c0": cfg.demoted["c0"]}
+    assert "c0" in eng.exploration.retired                                         # no new entry
+
+
+def test_a_demoted_row_named_in_the_learning_cohort_is_refused_by_the_cohort():
+    """The breach the finding records (Z5P, Z10D, S1B, Z1P sent as cohort members with no pass): the cohort lifts a
+    retirement and an unqualified refusal, never a load demotion."""
+    spec = _control("m", retired_day="2026-11-01", retired_rule="test").model_copy(update={"role": "learning"})
+    arm = Arm(spec=spec, style="scalp")
+    cfg = SimpleNamespace(hash_refused=(), invalid={}, demoted={"m": f"{exploration.EVIDENCE_RULE}: no evidence"})
+    eng = SimpleNamespace(cfg=SimpleNamespace(mode="demo", probe_only=True, timeframes_live=("15m",)))
+    why = exploration_cohort.refusal(eng, SimpleNamespace(cfg=cfg), arm, None, pd.Timestamp("2026-12-15", tz="UTC"))  # type: ignore[arg-type]
+    assert why is not None and "demoted at load" in why
+
+
+def test_a_retired_broker_row_named_in_the_account_cohort_needs_evidence(tmp_path):
+    """A retired row sends again only through the account's learning cohort, so there it is a sender and is judged."""
+    rows = [_control(i, role="strategy", retired_day="2026-11-01", retired_rule="test retirement") for i in "mn"]
+    cfg = exploration.config_for(_acct("m", "n", cohort=_cohort("m")), spec_path=_write(tmp_path / "arms.yaml", rows),
+                                 spec_arms_path=tmp_path / "none.yaml", state_dir=tmp_path / "state")
+    assert cfg is not None and set(cfg.demoted) == {"m"}
+
+
+def test_an_evidence_reference_names_a_pass_its_registry_trial_and_the_first_document_it_cites():
+    """Quant C1 (2026-12-15): `(history|confirm) pass: registry trial #N, <what> (docs/research/<doc>.md ...)`; text
+    after the first document (a learning-class caveat citing another doc) is allowed, the first doc is the record."""
+    gd = ("history pass: registry trial #3440, GD-1 A1 PASS 2026-11-20 on 2003-09 "
+          "(docs/research/prereg-2026-11-20-gold-daily.md Result); learning class only, never qualification "
+          "(prereg-amendment-2026-11-20-gd1-asia-learning.md §1: 5/7 years fail intraday DQ; not distinguishable "
+          "from drift since 2010)")
+    assert arms_mod.evidence_reference(gd) == ("history", 3440, "docs/research/prereg-2026-11-20-gold-daily.md")
+    assert arms_mod.evidence_reference("confirm pass: registry trial #12, x (docs/research/a.md)") == (
+        "confirm", 12, "docs/research/a.md")
+    for bad in ("ruling 2026-12-14 docs/research/x.md", "history pass: trial 3440 (docs/research/x.md)",
+                "history pass: registry trial #3440, x (x.md)", "registry trial #1, x (docs/research/x.md)", ""):
+        assert arms_mod.evidence_reference(bad) is None, bad
+
+
+@pytest.mark.parametrize("evidence", [
+    "ruling 2026-12-14 docs/research/prereg-2026-11-20-gold-daily.md",           # quant C2: a ruling is not a pass
+    f"history pass: registry trial #6, test PASS ({PASS_DOC})",                  # no such trial
+    f"history pass: registry trial #8, test PASS ({PASS_DOC})",                  # a withdrawn pre-registration
+    "history pass: registry trial #7, test PASS (docs/research/no-such-doc.md)",  # the document is not in the repo
+])
+def test_an_evidence_reference_that_does_not_resolve_is_demoted_at_load_never_raised(tmp_path, registry, evidence):
+    """Quant C1-C2: a hand edit on a host that cites a dated ruling, an unknown or withdrawn trial or a missing document
+    demotes the row (entries refused, exits run); the engine still starts."""
+    cfg = exploration.config_for(_acct("c"), spec_path=_write(tmp_path / "arms.yaml", [_control("c", evidence=evidence)]),
+                                 spec_arms_path=tmp_path / "none.yaml", state_dir=tmp_path / "state")
+    assert cfg is not None and set(cfg.demoted) == {"c"}
+    assert cfg.demoted["c"].startswith(exploration.EVIDENCE_RULE) and "EVIDENCE-AT-LOAD" in cfg.demoted["c"]
+
+
+def test_an_evidence_reference_is_demoted_when_the_registry_cannot_be_read(tmp_path, monkeypatch):
+    """Fail closed, as the learning K-row check: no registry, no resolved pass."""
+    monkeypatch.setattr(arms_mod, "REGISTRY_PATH", tmp_path / "missing.jsonl")
+    cfg = exploration.config_for(_acct("c"), spec_path=_write(tmp_path / "arms.yaml", [_control("c", evidence=GOOD)]),
+                                 spec_arms_path=tmp_path / "none.yaml", state_dir=tmp_path / "state")
+    assert cfg is not None and "cannot be read" in cfg.demoted["c"]
+
+
+# ------------------------------------------------------------------------- code-review M1: demoted cohort members
+def _cohort(*ids: str) -> acc_mod.LearningCohort:
+    return acc_mod.LearningCohort(prereg="docs/research/prereg-amendment-2026-11-24-demo-learning-cohort.md",
+                                  arms=ids, since="2026-12-01", until="2026-12-31", arm_loss_cap_gbp=15.0,
+                                  week_loss_cap_gbp=50.0, max_per_day=10, max_per_hour=2)
+
+
+def test_two_retired_cohort_twins_with_evidence_are_both_demoted_and_the_block_still_loads(tmp_path, registry):
+    """Code-review M1 (2026-12-15): both rows of an unlinked twin in the account's cohort are senders (the cohort lifts
+    their retirement); both are demoted, and the block's own twin check no longer counts a demoted member as a sender,
+    so config_for returns (the engine and its exits start) instead of raising FAMILY-UNLINKED-TWIN."""
+    m = _control("m", role="strategy", retired_day="2026-11-01", retired_rule="r", evidence=GOOD)
+    cfg = exploration.config_for(_acct("m", "n", cohort=_cohort("m", "n")),
+                                 spec_path=_write(tmp_path / "arms.yaml", [m, _twin_of(m, "n")]),
+                                 spec_arms_path=tmp_path / "none.yaml", state_dir=tmp_path / "state")
+    assert cfg is not None and set(cfg.demoted) == {"m", "n"}
+    assert all(exit_policy.TWIN_RULE in w for w in cfg.demoted.values())
+    assert {a.arm_id for a in cfg.arms} == {"m", "n"}                                # kept configured: exits run
+
+
+def test_a_cohort_member_demoted_for_no_evidence_leaves_its_evidenced_twin_sending_and_the_block_loads(
+        tmp_path, registry):
+    """Code-review M1 case 2: the member without evidence is demoted first, so it can no longer send and is no twin of
+    the evidenced sender, which keeps sending (one sender of the rule body is what FAMILY-UNLINKED-TWIN asks)."""
+    m = _control("m", role="strategy", retired_day="2026-11-01", retired_rule="r")
+    n = _control("n", evidence=GOOD).model_copy(update={"params": dict(m.params), "rule": m.rule})
+    cfg = exploration.config_for(_acct("m", "n", cohort=_cohort("m")),
+                                 spec_path=_write(tmp_path / "arms.yaml", [m, n]),
+                                 spec_arms_path=tmp_path / "none.yaml", state_dir=tmp_path / "state")
+    assert cfg is not None and set(cfg.demoted) == {"m"}
+    assert cfg.demoted["m"].startswith(exploration.EVIDENCE_RULE)
+    assert "n" not in exploration.entry_refused(cfg)
+
+
+def test_two_cohort_member_twins_without_evidence_are_both_demoted_and_the_block_loads(tmp_path, registry):
+    """Trading-safety probe test_two_cohort_member_twins (2026-12-15): both members lack evidence, both are demoted
+    under EVIDENCE-ONLY-ORDERS, and the block's twin check counts neither (it used to raise FAMILY-UNLINKED-TWIN)."""
+    m = _control("m", role="strategy", retired_day="2026-11-01", retired_rule="r")
+    cfg = exploration.config_for(_acct("m", "n", cohort=_cohort("m", "n")),
+                                 spec_path=_write(tmp_path / "arms.yaml", [m, _twin_of(m, "n")]),
+                                 spec_arms_path=tmp_path / "none.yaml", state_dir=tmp_path / "state")
+    assert cfg is not None and set(cfg.demoted) == {"m", "n"}
+    assert all(w.startswith(exploration.EVIDENCE_RULE) for w in cfg.demoted.values())
+
+
+def test_a_member_without_evidence_and_its_twin_citing_only_a_ruling_are_both_demoted_and_the_block_loads(
+        tmp_path, registry):
+    """Trading-safety probe test_probe2 (2026-12-15): a cohort member with no evidence and a sending twin whose
+    evidence is a dated ruling (no pass, quant C2): both demoted for evidence, the load returns."""
+    p = {"stop_usd": 5.0, "target_r": 2.0, "hold_bars": 4, "fixture_id": "m"}
+    m = SpecArm.model_validate({"id": "m", "rule": LONG, "timeframe": "15m", "role": "control", "params": p,
+                                "retired_day": "2026-11-01", "retired_rule": "r"})
+    n = SpecArm.model_validate({"id": "n", "rule": LONG, "timeframe": "15m", "role": "control", "params": p,
+                                "evidence": "ruling 2026-12-14 docs/x.md"})
+    cfg = exploration.config_for(_acct("m", "n", cohort=_cohort("m")), spec_path=_write(tmp_path / "a.yaml", [m, n]),
+                                 spec_arms_path=tmp_path / "none.yaml", state_dir=tmp_path / "state")
+    assert cfg is not None and set(cfg.demoted) == {"m", "n"}
+    assert all(w.startswith(exploration.EVIDENCE_RULE) for w in cfg.demoted.values())
+
+
+def test_the_block_built_by_hand_still_refuses_a_cohort_twin_that_was_not_demoted():
+    """CI stays strict: the subtraction is of demoted members only."""
+    base = _arm("a")
+    member = Arm(spec=_twin_of(base.spec, "b").model_copy(update={"entry_refused": "unqualified: test"}),
+                 style="intraday")
+    pots = {"intraday": Pot(gbp=48, max_open=5)}
+    with pytest.raises(ValueError, match="unlinked twin"):
+        ExplorationConfig(enabled=True, pots=pots, arms=(base, member), cohort=_cohort("b"))
+    demoted = {"b": "demoted: test"}
+    assert ExplorationConfig(enabled=True, pots=pots, arms=(base, member), cohort=_cohort("b"), demoted=demoted).arms
+
+
+# ---------------------------------------------------------------------------------------------- the real config
+def _spec_rows() -> list[SpecArm]:
+    rows = list(load_arms(SPEC))
+    if SPEC_ARMS.exists():
+        rows += exploration._load_spec_arm_rows(SPEC_ARMS, live_class=False)[0]
+    return rows
+
+
+def _any_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As on the hosts: every learning K row and every cited trial resolves in the registry (absent here)."""
+    monkeypatch.setattr(arms_mod, "_registry_hashes", lambda *a, **k: _AnyKey())
+    monkeypatch.setattr(arms_mod, "_registry_trials", lambda *a, **k: _AnyKey())
+
+
+def test_every_real_broker_row_that_can_send_carries_an_evidence_reference(monkeypatch):
+    """EVIDENCE-ONLY-ORDERS on config/exploration_arms.yaml: every control_mode broker row that is not retired (a
+    retired row sends only as a cohort member, judged below) and that the loader does not refuse (as on the hosts:
+    every learning K row resolves) has a qualification record or an `evidence` reference. No random control sends
+    without one (controls are exempt from qualification)."""
+    _any_registry(monkeypatch)
+    senders = [a for a in _spec_rows() if a.control_mode == "broker" and not a.retired and not a.entry_refused]
+    bare = sorted(a.id for a in senders if exploration.evidence_refusal(a))
+    assert not bare, f"broker rows with no evidence reference: {bare}"
+    assert {a.id for a in senders if a.evidence} >= {"GD1D", "GD1P"}
+
+
+def test_every_evidence_reference_resolves_to_a_pass_in_its_document():
+    """Quant C1 (2026-12-15), CI side (strict, unlike the load, which demotes): every row's non-empty `evidence` is a
+    well-formed pass reference, and the document it cites records that trial (`registry trial #N`) and a PASS verdict
+    by its rule (a line `Verdict by the rule: ... PASS`)."""
+    cited = [a for a in _spec_rows() if a.evidence]
+    assert cited
+    for a in cited:
+        ref = arms_mod.evidence_reference(a.evidence)
+        assert ref is not None, (a.id, a.evidence)
+        _, trial, doc = ref
+        text = (REPO / doc).read_text()
+        assert f"registry trial #{trial}" in text, (a.id, doc, trial)
+        assert re.search(r"^.*Verdict by the rule: .*PASS", text, re.M), (a.id, doc)
+
+
+def test_every_real_cohort_member_in_broker_mode_carries_an_evidence_reference():
+    by_id = {a.id: a for a in _spec_rows()}
+    for acc in acc_mod.load_accounts(logins=False).values():
+        cohort = acc.exploration.cohort
+        for arm_id in (cohort.arms if cohort is not None else ()):
+            spec = by_id.get(arm_id)
+            assert spec is None or spec.control_mode != "broker" or not exploration.evidence_refusal(spec), \
+                (acc.account_id, arm_id)
+
+
+def test_loading_the_real_config_demotes_nothing_on_any_account(monkeypatch):
+    """As on the hosts, where every learning row's K row resolves in the registry (here it is absent, which would stamp
+    GD1D/GD1P entry_refused and hide them from the check): nothing that sends today is demoted, and no two broker rows
+    on an account are unlinked twins even counting every broker row as a sender (CI stays strict)."""
+    _any_registry(monkeypatch)
+    loaded = 0
+    for acc in acc_mod.load_accounts(logins=False).values():
+        cfg = exploration.config_for(acc)
+        if cfg is None:
+            continue
+        loaded += 1
+        assert cfg.demoted == {}, (acc.account_id, cfg.demoted)
+        broker = exit_policy.unlinked_twins(cfg.arms, lambda a: a.spec.control_mode == "broker")
+        assert not broker, (acc.account_id, [(a.arm_id, b.arm_id) for a, b in broker])
+    assert loaded >= 3
+    gd = exploration.config_for(acc_mod.load_accounts(logins=False)["icm-probe"])
+    assert gd is not None and "GD1P" not in exploration.entry_refused(gd)          # the registry stub took effect
+
+
+class _AnyKey(set[Any]):
+    """A registry that resolves every k_id and every trial number."""
+
+    def __contains__(self, item: object) -> bool:
+        return True
+
+
+def test_an_evidence_reference_whose_document_leaves_docs_research_is_not_a_pass_reference() -> None:
+    """Security LOW 2026-12-15: `docs/research/../../README.md` resolves inside the repo, so the document check alone
+    would accept any .md file; the reference must name a document under docs/research."""
+    good = "history pass: registry trial #3440, A1 (docs/research/prereg-2026-11-20-gold-daily.md Result)"
+    assert arms_mod.evidence_reference(good) == ("history", 3440, "docs/research/prereg-2026-11-20-gold-daily.md")
+    for bad in ("history pass: registry trial #3440, A1 (docs/research/../../README.md Result)",
+                "history pass: registry trial #3440, A1 (docs/research/x/../../../HANDOFF.md)"):
+        assert arms_mod.evidence_reference(bad) is None
+        assert "not a pass reference" in (arms_mod.evidence_reference_refusal(bad) or "")

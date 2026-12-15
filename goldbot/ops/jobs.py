@@ -2245,9 +2245,11 @@ def twin_report(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     """Autonomous cycle 2026-12-05 (research/twin_report.py): "REPORT ONLY, K 0: it never decides, retires, freezes or
     sizes anything". Per broker, every arm of the demo probe_only accounts' learning cohorts (ADR 0095; spec-retired, so
     arm_lifecycle never reads them) against its random control (the ARM-SPEC's named control, else the strategy
-    catalogue's pairing, else its learning block's), for the day before `slot` -> aux.db twin_report. The result also
-    counts the arm_lifecycle_terms and arm_lifecycle_reads rows written in the last 7 days (the scorecard's check that
-    the decided path still produces anything). Never a real-money account."""
+    catalogue's pairing, else its learning block's), for the day before `slot` -> aux.db twin_report. Every running
+    learning arm registered on such an account is a member too, from its learning `since`, cohort or not (scorecard
+    2026-12-15: GD-1, the only arm that can send, had no row). The result also counts the arm_lifecycle_terms and
+    arm_lifecycle_reads rows written in the last 7 days (the scorecard's check that the decided path still produces
+    anything). Never a real-money account."""
     from goldbot.api.strategy_labels import load_catalog
     from goldbot.engine import exploration as X
     from goldbot.ops.report_days import day_before
@@ -2255,25 +2257,35 @@ def twin_report(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     from goldbot.research.arms import Arm, load_arms
     if not ctx.settings.research.twin_report.enabled:
         return {"skipped": "research.twin_report.enabled is false"}
-    members: dict[str, dict[str, str | None]] = {}
-    accounts: dict[str, set[str]] = {}
-    currencies: dict[str, set[str | None]] = {}
-    for a in ctx.accounts:
-        cohort = a.exploration.cohort
-        if cohort is None or not (a.exploration.enabled and a.mode == "demo" and a.probe_only):
-            continue
-        accounts.setdefault(a.broker, set()).add(a.account_id)
-        currencies.setdefault(a.broker, set()).add(a.currency)
-        m = members.setdefault(a.broker, {})
-        for arm_id in cohort.arms:                # the earliest cohort naming it on the broker opens its window
-            m[arm_id] = min(m.get(arm_id) or cohort.since, cohort.since)
-    aux = Database.open(ctx.state_dir, "aux")
-    recent = T.recent_lifecycle_writes(aux, slot)
-    if not members:
-        return {"skipped": "no demo probe_only account has a learning cohort", **recent}
+    from goldbot.research.arm_lifecycle import _learning, decided
     arms: dict[str, Arm] = {a.id: a for a in load_arms(X.SPEC_PATH, check_hash=False)}
     if X.SPEC_ARMS_PATH.exists():
         arms.update({a.id: a for a in load_arms(X.SPEC_ARMS_PATH, check_hash=False) if a.id not in arms})
+    members: dict[str, dict[str, str | None]] = {}
+    # broker -> arm -> the accounts whose cohort or learning set names it: gbp_per_r reads their fills only (quant RF3)
+    accounts: dict[str, dict[str, set[str]]] = {}
+    currencies: dict[str, set[str | None]] = {}
+    for a in ctx.accounts:
+        if not (a.exploration.enabled and a.mode == "demo" and a.probe_only):
+            continue
+        cohort = a.exploration.cohort
+        # a running learning arm registered here (GD-1: its prereg's arm-vs-control read), from its learning since
+        learning = {arm_id: block.since for arm_id in a.exploration.arms
+                    if (arm := arms.get(arm_id)) is not None and arm.role == "learning" and decided(arm)
+                    and (block := _learning(arm)) is not None}
+        if cohort is None and not learning:
+            continue
+        currencies.setdefault(a.broker, set()).add(a.currency)
+        m = members.setdefault(a.broker, {})
+        joins = [(i, cohort.since) for i in cohort.arms] if cohort is not None else []
+        joins += learning.items()
+        for arm_id, since in joins:               # the earliest window naming it on the broker opens it
+            m[arm_id] = min(m.get(arm_id) or since, since)
+            accounts.setdefault(a.broker, {}).setdefault(arm_id, set()).add(a.account_id)
+    aux = Database.open(ctx.state_dir, "aux")
+    recent = T.recent_lifecycle_writes(aux, slot)
+    if not members:
+        return {"skipped": "no demo probe_only account has a learning cohort or a running learning arm", **recent}
     catalogue = {k: v.control_arm for k, v in load_catalog().arms.items() if v.control_arm}
     # gbp_per_r's account currency: the one every cohort account of the broker declares, else None (undeclared/mixed)
     currency = {b: next(iter(c)) if len(c) == 1 else None for b, c in currencies.items()}

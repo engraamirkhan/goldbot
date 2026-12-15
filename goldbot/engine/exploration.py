@@ -108,7 +108,7 @@ import math
 import re
 import time
 from collections import deque
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
@@ -172,6 +172,14 @@ if TYPE_CHECKING:
     from goldbot.specialists.base import Specialist
 
 log = logging.getLogger(__name__)
+# moved out under the line cap (test_order_path_guard): the load-time demotion and the shared rl-v1 check
+from goldbot.engine.exploration_load import (  # noqa: E402,F401
+    DEMOTED_ACTION,
+    EVIDENCE_RULE,
+    demote_at_load,
+    evidence_refusal,
+    shared_rl_problems,
+)
 
 PREFIX = "explore:"                 # an exploration trade's tag (open trade, order row, journal): never an agent id
 COMMENT = "ex"                      # its client order id, and so its MT5 comment, starts with this
@@ -354,6 +362,10 @@ class ExplorationConfig(FrozenRecord):
     # rl-v1 M3 amended (trading-safety 2026-12-01): the spec rows of the base arms an `<ARM>RL` row names that are not
     # configured on this account (`config_for`), so `exit_policy.check_families` can admit it as the sole sender
     base_specs: dict[str, SpecArm] = Field(default_factory=dict)
+    # TWIN-LOAD-DEMOTE / EVIDENCE-AT-LOAD (`demote_at_load`): the rows the loader kept configured with their entries
+    # refused because they could have sent and must not (an unlinked twin, no evidence reference) -> why; journalled
+    # at the engine's start (DEMOTED_ACTION); never a learning cohort member (`exploration_cohort.refusal`)
+    demoted: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _consistent(self) -> ExplorationConfig:
@@ -373,7 +385,10 @@ class ExplorationConfig(FrozenRecord):
             # never is one
             raise ValueError(f"deep_policy / rl_policy arms {both} are never learning cohort members (dp-v1 G7, "
                              "rl-v1 7a R7)")
-        exit_policy.check_families(self.arms, self.base_specs)    # rl-v1 card 7 (M3 amended for RL rows)
+        # code-review M1 (2026-12-15): a member demoted at load (`demote_at_load`) is refused by the cohort
+        # (`exploration_cohort.refusal`), so it sends nothing and is no twin sender here
+        exit_policy.check_families(self.arms, self.base_specs,    # rl-v1 card 7 (M3 amended for RL rows)
+                                   set(self.cohort.arms if self.cohort is not None else ()) - set(self.demoted))
         exit_policy.assert_single_mover(self.arms)  # trading-safety L2: one stop-mover per ticket, over the block
         return self
 
@@ -546,6 +561,7 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
                                                             f"(registered on {acc.account_id})"})
         arms.append(Arm(spec=spec, style=reg.style, control_share=reg.control_share, adds=reg.adds,
                         unit_lots=reg.unit_lots))
+    arms, demoted = demote_at_load(arms, ex.cohort.arms if ex.cohort is not None else ())
     running = {a.arm_id for a in arms}
     dropped += [i for i in invalid if i not in running and i not in dropped]
     # rl-v1 M3 amended: the spec rows of RL rows' bases not configured here (judged from this account and the spec only)
@@ -557,28 +573,7 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
                              arms=tuple(arms), dropped=tuple(dropped), pot_budgets=ex.pot_budgets,
                              learning_max_open=ex.learning_max_open, daily=ex.daily, cohort=ex.cohort,
                              hash_refused=tuple(i for i in hash_refused if i in running),
-                             invalid=invalid, base_specs=base_specs)
-
-
-def shared_rl_problems(registered: Collection[str], specs: Mapping[str, SpecArm]) -> list[str]:
-    """prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md section 3 condition 1 (trading-safety R3): a
-    `SHARED_RL_ARMS` id (the ids `ops.accounts.shared_arm_problems` lets onto several variant accounts) registered here
-    must be an `rl_policy: true` row, or a `control_mode: replay_only` control named in such a row's
-    `learning.control`; else the in-code table would let a broker control or a plain arm run on several accounts.
-    One problem per id; `config_for` raises them at engine start. An id with no spec row is dropped by the load (it
-    can send nothing) and is not judged here."""
-    from goldbot.ops.accounts import SHARED_RL_ARMS
-    named = {str((s.learning or {}).get("control")) for s in specs.values()
-             if s.rl_policy and isinstance(s.learning, dict)}
-    out = []
-    for arm_id in sorted(set(registered) & SHARED_RL_ARMS):
-        spec = specs.get(arm_id)
-        if spec is None or spec.rl_policy:
-            continue
-        if not (spec.role == "control" and spec.control_mode == "replay_only" and arm_id in named):
-            out.append(f"shared rl-v1 id {arm_id} is neither an rl_policy row nor a replay_only control named in one's "
-                       "learning.control (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md)")
-    return out
+                             invalid=invalid, base_specs=base_specs, demoted=demoted)
 
 
 HASH_RULE = "arm hash mismatch"         # an ARM-SPEC row edited after it was frozen: entries refused (`_hash_checked`)
@@ -883,7 +878,12 @@ class Exploration:
             # BACKLOG 117: kept from its last good row, entries refused, every exit managed (`arm_snapshot`)
             eng.decisions.append({"ts": time.time(), "agent": PREFIX + a, "action": "exploration_arm_invalid",
                                   "arm": a, "rule": self.unqualified.get(a, cfg.invalid[a])})
-        for a in sorted(set(self.unqualified) - self.retired - set(cfg.hash_refused) - set(cfg.invalid)):
+        for a in sorted(set(cfg.demoted) & set(self.arms)):
+            # TWIN-LOAD-DEMOTE / EVIDENCE-AT-LOAD: could have sent and must not; entries refused, every exit managed
+            eng.decisions.append({"ts": time.time(), "agent": PREFIX + a, "action": DEMOTED_ACTION, "arm": a,
+                                  "rule": self.unqualified.get(a, cfg.demoted[a])})
+        for a in sorted(set(self.unqualified) - self.retired - set(cfg.hash_refused) - set(cfg.invalid)
+                        - set(cfg.demoted)):
             log.warning("exploration arm %s refused: %s", a, self.unqualified[a])
             eng.decisions.append({"ts": time.time(), "agent": PREFIX + a, "action": "exploration_arm_unqualified",
                                   "arm": a, "rule": self.unqualified[a]})

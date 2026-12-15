@@ -5,6 +5,26 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- GD-1 in the twin report (R208, report only, K 0; scorecard 2026-12-15): aux.db `twin_report` had no row for GD1D/GD1P, the only arms that can send. Two causes: the job's members were the learning cohorts' arms only (icm-demo has no cohort, GD1P is not in icm-probe's), and the table's (UTC hour, side) cell can never match a 00 UTC arm with its 07-13 UTC control (100 % unmatched by design). Now every running learning arm registered on a demo probe_only account is a member of its broker from its learning `since`, and an arm whose learning prereg is in `twin_report.WINDOW_TWIN_PREREGS` (only prereg-amendment-2026-11-20-gd1-asia-learning.md) is matched on side only, as its section 6 read defines (arm r2 labels over every candidate vs control r2 labels); same cumulative/same-day twin, day terms and seeded day-clustered CI as every other row. Such a row has `window_twin: true`, a flag naming the prereg and "decides nothing" (the section 5 kill rule decides; not the G3 read), and no fill delta (section 6: never compare the arm's HAR-selected fills with the control). Both sides are r2 replay labels (`sim_r`) net of the modelled costs (bid/ask spread, measured leg charges, commission, swap), never broker fills. Arm days before the control's first r2 label have no point-in-time twin and show up in a flag of their own. `arm_lifecycle.twin_means` gains `by_hour` (default True: every lifecycle read is unchanged). Quant review fixes 2026-12-15 (RF1-RF4): a window-twin row's day term is now the same-day pair (arm day minus the control's labels on the SAME session day; unmatched = no control label that session day), so `excess_r`, `excess_day_mean_r`, `day_d`, `arm_mean_r`, `twin_mean_r` (same-day control mean) and the CI carry the control's day variance; the flag adds that a window control is not a random twin (Asia vs western-day drift, never edge over random; read `arm_mean_r`; never pooled with random-twin rows; GD1D and GD1P never pooled). `gbp_per_r` reads fills only from the broker's accounts whose cohort or learning set names the arm (`run(accounts=)` is now broker -> arm -> accounts). Random-twin rows are unchanged (cumulative twin; joint bootstrap is TWIN-CI-JOINT-BOOTSTRAP).
+- Load-time demotion (findings TWIN-LOAD-DEMOTE, EVIDENCE-AT-LOAD; both stay open until trading-safety GO): the
+  engine's exploration load (`exploration.config_for` -> `demote_at_load`) keeps a row that could send and must not
+  configured with its entries refused, journalled `exploration_arm_demoted` at start, instead of stopping the
+  account's engine. Two cases: both rows of an unlinked twin (rule body compared after dropping params prereg/note
+  and filling the instrument default, `exit_policy.rule_body`), and a broker row that may send (not retired, or a
+  member of the account's learning cohort) with no evidence reference (a `qualification` record or the new
+  run-policy field `evidence`, outside the hash). The learning cohort refuses a demoted member. Rows that can never
+  send (entry_refused, replay_only) are not twin senders. In-code blocks (tests/CI) still raise; the real-config
+  tests in tests/test_load_demotion.py fail CI if any account would be demoted. GD1D/GD1P carry
+  `evidence` (registry trial #3440, GD-1 A1 PASS, learning class only). Review fixes 2026-12-15: a demoted cohort
+  member no longer counts as a twin sender in the block's own check, so demoting a cohort twin no longer raises at
+  load (code-review M1); `evidence` must read `(history|confirm) pass: registry trial #N, ... (docs/research/<doc>.md
+  ...)` (`arms.EVIDENCE_REF`; a dated ruling is not a pass, quant C1-C2), and at load the doc must exist and trial #N
+  be a standing (non-withdrawn) trial of `state/research_registry.jsonl`, else the row is demoted (fail closed when
+  the registry is unreadable). Deliberately not a pydantic validator: a raise would drop the row and, with no last
+  good row, stop the engine; CI holds the real rows to the pattern and to a PASS line in the cited doc. Autodisc
+  registration refuses a row the load would demote (trading-safety L2). Trading-safety ruling 2026-12-15: `twin_of`
+  is not a family link; a same-account `twin_of` pair is demoted (TWIN-LOAD-DEMOTE). Hot-loaded learning rows still
+  skip the evidence check (HOTLOAD-LEARNING-EVIDENCE, open).
 - geo-v1 is closed (2026-12-12; prereg-2026-12-11-geo-v1.md section 5 "Continue / stop": ABSTAIN -> no serving, the
   spec closes with K booked). History read 8ef570a0ee5e (K row 3472): ABSTAIN, keep share 0.0; n 49,391, 792 days,
   OOF 2014-17; G0 loses 0.341 R/event net (one-sided 95 % day-block bounds 20.23 / 22.29 R/day, about 0.32 / 0.36 R/event at 62.4 events/day), the random template -0.379; leak

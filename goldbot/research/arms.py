@@ -820,14 +820,14 @@ def _window(text: str) -> tuple[pd.Timestamp, pd.Timestamp] | None:
     return (start, end) if start <= end else None
 
 
-_Parsed = tuple[frozenset[str], frozenset[str], frozenset[str]]
+_Parsed = tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[int]]
 # (resolved path) -> ((st_ino, st_mtime_ns, st_size), parsed rows): one parse per file version
 _REGISTRY_CACHE: dict[str, tuple[tuple[int, int, int], _Parsed]] = {}
 
 
 def _registry_rows(path: Path) -> _Parsed | None:
-    """(the config hashes of the registry's rows, those of its learning K rows, the spec_shas of its geo-v1 K rows),
-    None when the file is not there or cannot be read (a bad line is skipped: one row never hides the others).
+    """(the config hashes of the registry's rows, those of its learning K rows, the spec_shas of its geo-v1 K rows,
+    the numbers of its trials no withdrawal names), None when the file is not there or cannot be read (a bad line is skipped: one row never hides the others).
 
     Parsed once per file version, keyed by (inode, mtime_ns, size): the health pass stamps ~1,100 arms and each read
     re-parsed the whole JSONL (~45 s of one core per pass, telegram CPU attribution 2026-11-10). An append, rewrite
@@ -851,16 +851,24 @@ def _registry_rows(path: Path) -> _Parsed | None:
 
 def _parse_registry_lines(lines: list[str]) -> _Parsed:
     """`_registry_rows` of the file's lines."""
-    from goldbot.research.registry import is_trial
+    from goldbot.research.registry import WITHDRAWN, is_trial
     out: set[str] = set()
     learning: set[str] = set()
     geo: set[str] = set()
+    trials: list[tuple[int, Any, Any]] = []
+    withdrawn: set[tuple[Any, Any]] = set()
     for line in lines:
         try:
             row = json.loads(line)
         except ValueError:
             continue
-        if isinstance(row, dict) and isinstance(row.get("config_hash"), str):
+        if not isinstance(row, dict):
+            continue
+        if row.get("status") == WITHDRAWN and isinstance(w := row.get("withdraws"), dict):
+            withdrawn.add((w.get("ts"), w.get("config_hash")))
+        if is_trial(row) and isinstance(row.get("trial"), int) and not isinstance(row["trial"], bool):
+            trials.append((row["trial"], row.get("ts"), row.get("config_hash")))
+        if isinstance(row.get("config_hash"), str):
             out.add(row["config_hash"])
             if row.get("family") == LEARNING_FAMILY:
                 learning.add(row["config_hash"])
@@ -868,13 +876,57 @@ def _parse_registry_lines(lines: list[str]) -> _Parsed:
             if (isinstance(cfg, dict) and cfg.get("spec") == GEO_SPEC and isinstance(cfg.get("spec_sha"), str)
                     and is_trial(row) and isinstance(row.get("trial"), int) and not isinstance(row["trial"], bool)):
                 geo.add(cfg["spec_sha"])
-    return frozenset(out), frozenset(learning), frozenset(geo)
+    return (frozenset(out), frozenset(learning), frozenset(geo),
+            frozenset(n for n, ts, h in trials if (ts, h) not in withdrawn))
 
 
 def _registry_hashes(path: Path) -> frozenset[str] | None:
     """The config hashes of the registry's rows, None when the file is not there or cannot be read."""
     got = _registry_rows(path)
     return None if got is None else got[0]
+
+
+def _registry_trials(path: Path) -> frozenset[int] | None:
+    """The numbers of the registry's trials (`registry.is_trial`: a look at the data) that no withdrawal names, None
+    when the file is not there or cannot be read. A number may appear on several rows (a merge renumbers rows): one
+    standing trial of that number resolves it."""
+    got = _registry_rows(path)
+    return None if got is None else got[3]
+
+
+# EVIDENCE-ONLY-ORDERS reference (quant C1 2026-12-15): what a pass is and where it is recorded. The first document
+# in parentheses is the record (`evidence_reference`); text after it (a learning-class caveat) is allowed. No `..` in
+# the path: the record stays under docs/research (security LOW 2026-12-15)
+EVIDENCE_REF = re.compile(r"^(history|confirm) pass: registry trial #(\d+), .+? \((docs/research/(?:(?!\.\.)[^ )])+\.md)[^)]*\)")
+
+
+def evidence_reference(text: str) -> tuple[str, int, str] | None:
+    """(history|confirm, the registry trial number, the document recording the pass) of an `Arm.evidence` string, None
+    when it is not a pass reference (a dated ruling is not one: quant C2 2026-12-15)."""
+    m = EVIDENCE_REF.match(text.strip())
+    return None if m is None else (m.group(1), int(m.group(2)), m.group(3))
+
+
+def evidence_reference_refusal(text: str, root: Path | None = None, registry: Path | None = None) -> str | None:
+    """Why an `Arm.evidence` string is no evidence of a pass, None when it is: a `evidence_reference`, its document in
+    the repo at `root` and its trial a standing trial of the registry (`_registry_trials`; fail closed when the registry
+    cannot be read, as `learning_refusal`'s K-row check). `root` and `registry` default to this checkout and
+    REGISTRY_PATH, read at the call. Never raises."""
+    root = REPO_ROOT if root is None else root
+    registry = REGISTRY_PATH if registry is None else registry
+    ref = evidence_reference(text)
+    if ref is None:
+        return (f"evidence {text[:80]!r} is not a pass reference ('history|confirm pass: registry trial #N, ... "
+                "(docs/research/<doc>.md ...)'; a ruling is not a pass)")
+    _, trial, doc = ref
+    if not _ref_exists(doc, root, None):
+        return f"evidence document {doc} is not in the repo"
+    trials = _registry_trials(registry)
+    if trials is None:
+        return f"the registry cannot be read to resolve evidence trial #{trial} (fail closed)"
+    if trial not in trials:
+        return f"evidence trial #{trial} is not a standing trial of the registry (missing or withdrawn)"
+    return None
 
 
 def _learning_hashes(path: Path) -> frozenset[str]:
@@ -1128,6 +1180,13 @@ class Arm(FrozenRecord):
     # after base, DP and RL. role: learning (the loss cap counts every fill), `base_arm` named, no runner trail (one
     # stop-mover per ticket: `geo-v1`), adds 0 (the engine's Arm). Run policy, like deep_policy: not in the hash
     geo_policy: bool = False
+    # EVIDENCE-ONLY-ORDERS (owner 2026-11-22: "No broker fill from any arm without a history or confirm pass, nor from
+    # any random control"), enforced at load by EVIDENCE-AT-LOAD (`engine.exploration.evidence_refusal`): a row that
+    # may send and has no `qualification` names its history or confirm pass here, by registry trial and the document
+    # recording it (EVIDENCE_REF, `evidence_reference_refusal`; quant C1-C2 2026-12-15). Not a pydantic validator: a
+    # bad string hand-edited on a host demotes the row at load (exits run) rather than failing the row, which with no
+    # last good row would stop the engine; CI holds the real rows to the pattern. Run policy: not in the hash
+    evidence: str = ""
     entry_refused: str = ""
     config_hash: str | None = None
 

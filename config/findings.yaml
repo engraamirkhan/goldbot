@@ -1125,22 +1125,70 @@ findings:
     source: research-director ruling 2026-12-14 unasked gap 3; S1B -0.185 R n 39 and Z1P n 39 still send through the icm-probe cohort with twin CIs straddling 0, the position Z5P and Z10D were in when they went replay_only on 2026-12-14; demo_unlimited is on, so no cohort cap binds them, and learning.until does not bind a cohort member (the cohort runs to 2027-01-15)
     # Closed by a dated ruling per arm (replay_only, or keep with the evidence that meets EVIDENCE-ONLY-ORDERS) and, for
     # a replay_only ruling, the config change in the same PR
-    check: {fn: manual, params: {done_on: 2026-12-14, evidence: "research-director ruling 2026-12-14: S1B and Z1P replay_only on every account (config/exploration_arms.yaml, hash-neutral, 0 K, labels kept). Ground: both breached EVIDENCE-ONLY-ORDERS since 2026-11-24 (no history or confirm pass); the reads below are descriptive. Twin read (aux twin_report day 2026-12-13, icm, since 2026-11-24, r2 label R spread-in before commission/slippage/swap, vs replay control): S1B excess +0.11 R, day-block CI90 -0.11..+0.34 (control S0: cost per R not matched, excess biased up ~0.03-0.05 R) (51 matched, 13 d); Z1P +0.16 R, day-block CI90 -0.34..+0.53 (50 matched, 11 d, unmatched 22%, excess on matched labels only), fill excess -0.06 R. Closed fills re-derived from the exploration ledger since 11-24: S1B icm-probe -0.244 R/fill net, n 52, GBP -47.06, day CI90 -0.44..-0.03 (wholly < 0), vantage-demo -0.218 R net n 10 (no CI: n 10); Z1P icm-probe +0.026 R/fill net, n 51, GBP +2.99, day CI90 -0.23..+0.30. Neither shows edge over random; S1B loses. Fills are ledger net (spread, commission, swap). The icm-probe cohort now has no sending member"}}
+    check: {fn: manual, params: {done_on: 2026-12-14, evidence: "research-director ruling 2026-12-14: S1B and Z1P replay_only on every account (config/exploration_arms.yaml, hash-neutral, 0 K, labels kept). Ground: both breached EVIDENCE-ONLY-ORDERS since 2026-11-24 (no history or confirm pass); the reads below are descriptive. Twin read (aux twin_report day 2026-12-13, icm, since 2026-11-24, r2 label R spread-in before commission/slippage/swap, vs replay control): S1B excess +0.11 R, day-block CI90 -0.11..+0.34 (control S0: cost per R not matched, excess biased up ~0.03-0.05 R) (51 matched, 13 d); Z1P +0.16 R, day-block CI90 -0.34..+0.53 (50 matched, 11 d, unmatched 22%, excess on matched labels only), fill excess -0.06 R. Closed fills re-derived from the exploration ledger since 11-24: S1B icm-probe -0.244 R/fill net, n 52, GBP -47.06, day CI90 -0.44..-0.03 (wholly < 0), vantage-demo -0.218 R net n 10 (no CI: n 10); Z1P icm-probe +0.026 R/fill net, n 51, GBP +2.99, day CI90 -0.23..+0.30. Neither shows edge over random; S1B loses. Fills are ledger net (spread, commission, swap). The icm-probe cohort now has no sending member. Config change in #640 (17f6bc09), zero S1B/Z1P fills since 2026-12-14 21:12 UTC verified 12-15 11:40"}}
 
   - id: TWIN-LOAD-DEMOTE
     title: An unlinked twin at load demotes both rows to entry_refused (exits keep running) instead of stopping the account's engine
     owner: implementer
     severity: medium
     due: 2026-12-28
-    source: "trading-safety review of carrier/cycle-1214b 2026-12-14 M1 + code-review LOW 1: check_unlinked_twins raises in ExplorationConfig, and services/engine.py config_for is unguarded, so a twin reaching the host outside CI (hand edit, aux row restored via state_dir) stops the engine and engine-run exits (time barrier, weekend flat, trail, orphan stops). Rows that can never send (entry_refused, hash_refused, invalid) must not count as senders; params compared after normalising (drop prereg/note, fill instrument default) or on a rule-body hash; VS1B twin_of S1B: decide whether twin_of is a family link (FAMILY-ONE-ORDER ADR) before the Vantage cost gate unblocks VS*. Pass: test loads with state_dir and an open position, twins demoted and journalled, exits run; normalised-params test; ruling on twin_of recorded. Must land before any *V4/*DP/rl_policy row is configured"
-    check: {fn: manual, params: {}}
+    source: "trading-safety review of carrier/cycle-1214b 2026-12-14 M1 + code-review LOW 1: check_unlinked_twins raises in ExplorationConfig, and services/engine.py config_for is unguarded, so a twin reaching the host outside CI (hand edit, aux row restored via state_dir) stops the engine and engine-run exits (time barrier, weekend flat, trail, orphan stops). Rows that can never send (entry_refused, hash_refused, invalid) must not count as senders; params compared after normalising (drop prereg/note, fill instrument default) or on a rule-body hash; VS1B twin_of S1B: decide whether twin_of is a family link (FAMILY-ONE-ORDER ADR) before the Vantage cost gate unblocks VS*. Pass: test loads with state_dir and an open position, twins demoted and journalled, exits run; normalised-params test; ruling on twin_of recorded. Must land before any *V4/*DP/rl_policy row is configured. Progress 2026-12-15 (carrier/cycle-1215): demote at load built and tested (tests/test_load_demotion.py: state_dir + open position, normalised params); demoted cohort members no longer count as twin senders in the block's own check (code-review / trading-safety M1). Trading-safety ruling 2026-12-15 on twin_of: twin_of is not a family link (it marks a copy for another broker); FAMILY-UNLINKED-TWIN is judged per account; a twin_of pair on one account is an unlinked twin and both rows are demoted; a shared family on one account needs base_arm. Open: trading-safety GO on the review fixes"
+    check: {fn: manual, params: {done_on: 2026-12-15, evidence: "carrier/cycle-1215 (41f81383, cb61e257, 63397c76): an unlinked twin or a no-evidence sender is demoted to entry_refused at load and journalled (exploration_arm_demoted), the engine keeps running and exits run (tests/test_load_demotion.py: state_dir + open position closes at its hold; normalised-params rule_body test; demoted cohort members are not senders; CI-built twins still raise); autodisc registration refuses a row the load would demote. twin_of ruling (trading-safety 2026-12-15): twin_of is not a family link; same-account twin_of pair is demoted; a shared family on one account needs base_arm. trading-safety re-verify GO 2026-12-15"}}
 
   - id: EVIDENCE-AT-LOAD
     title: A broker-mode exploration row without a recorded history or confirm pass reference is refused at load (evidence rule enforced, not only reported)
     owner: implementer
     severity: high
     due: 2026-12-21
-    source: "quant + trading-safety reviews 2026-12-14 (carrier/cycle-1214b): Z5P, Z10D, S1B and Z1P sent orders for ~3 weeks after EVIDENCE-ONLY-ORDERS took effect because arms_not_trading is a hand-kept after-the-fact list. Pass: load-time check (demote to entry_refused, journalled, exits run; see TWIN-LOAD-DEMOTE) for any control_mode broker row lacking an evidence reference (history/confirm pass id or a dated evidence ruling), test on the real config, trading-safety GO. Also: finance-auditor books the breach losses (S1B icm-probe GBP -47.06, S1B vantage, Z1P) as a rule-compliance cost; evaluator records in writing before 2027-01-15 that the G3 read of the icm-probe cohort is decided on replay data (no sending member since 2026-12-14)"
+    source: "quant + trading-safety reviews 2026-12-14 (carrier/cycle-1214b): Z5P, Z10D, S1B and Z1P sent orders for ~3 weeks after EVIDENCE-ONLY-ORDERS took effect because arms_not_trading is a hand-kept after-the-fact list. Pass: load-time check (demote to entry_refused, journalled, exits run; see TWIN-LOAD-DEMOTE) for any control_mode broker row lacking an evidence reference (a history/confirm pass naming its registry trial and the document recording it; quant C2 2026-12-15: a dated ruling is not a pass), test on the real config, trading-safety GO. Also: finance-auditor books the breach losses (S1B icm-probe GBP -47.06, S1B vantage, Z1P) as a rule-compliance cost; evaluator records in writing before 2027-01-15 that the G3 read of the icm-probe cohort is decided on replay data (no sending member since 2026-12-14). Progress 2026-12-15 (carrier/cycle-1215): load-time demotion built with the `evidence` row field (GD1D/GD1P cite trial #3440) and real-config tests; trading-safety GO for merge 2026-12-15 (L1 met by the registry and document resolution at load, L2 by autodisc registration refusing a row the load would demote); open: the finance-auditor booking, the evaluator note, and HOTLOAD-LEARNING-EVIDENCE (closing this row waits on it: hot-loaded learning rows bypass the check)"
+    check: {fn: manual, params: {}}
+
+  - id: GD1-CONTROL-NOT-RECORDING
+    title: GD-1's replay controls GD1CD and GD1CP recorded no candidate for three weeks while the arms traded (prereg section 4)
+    owner: data-engineer
+    severity: high
+    due: 2026-12-22
+    source: "quant review of carrier/cycle-1215 2026-12-15 (RF1, scorecard 2026-12-15 gap 1): GD1CD/GD1CP recorded no replay candidate 2026-11-22..12-14 (first on 12-15) while GD1D/GD1P sent every weekday; prereg-amendment-2026-11-20-gd1-asia-learning.md section 4 requires the control to run beside the arm, so about 16 signal days per arm have no paired control for good. Pass: the cause found and recorded; health WARNs when a learning arm has candidates on a day and its control none; a research-director ruling on whether a disclosed backfill of the missing control days is allowed (a backfill is never silent and never counts as point-in-time)"
+    check: {fn: manual, params: {}}
+
+  - id: TWIN-CI-JOINT-BOOTSTRAP
+    title: The twin report's CI resamples the arm's days with the cumulative twin held fixed, which understates it; pre-register a joint arm and control day bootstrap
+    owner: quant-reviewer
+    severity: medium
+    due: 2026-12-18
+    source: "quant review of carrier/cycle-1215 2026-12-15 (RF1): twin_report.day_bootstrap resamples whole arm days against a cumulative twin taken as fixed, so the control's sampling variance is missing from every random-twin row's CI (the GD-1 window row now uses the same-day pair, which carries it). Pass: a pre-registered joint arm + control day bootstrap (method, draws, seed) recorded before TWIN-PARITY is read, and the report prints it; report only, K 0"
+    check: {fn: manual, params: {}}
+
+  - id: HOTLOAD-LEARNING-EVIDENCE
+    title: Hot-loaded learning rows (arm registry) can send without an evidence reference
+    owner: implementer
+    severity: high
+    due: 2026-12-21
+    source: "trading-safety review of carrier/cycle-1215 2026-12-15 M2: goldbot/engine/arm_registry.py `refusal` and `_add` never call exploration.evidence_refusal, and ROW_KEYS rejects an `evidence` key, so a hot-loaded role: learning row can send with no history or confirm pass (EVIDENCE-ONLY-ORDERS). Pass: evidence_refusal applied in arm_registry.refusal for learning rows (fail closed), or a dated quant ruling naming the learning K row as the evidence for hot-loaded learning rows; plus an sre count of hot-loaded learning rows per host. EVIDENCE-AT-LOAD closes only after this row"
+    check: {fn: manual, params: {}}
+
+  - id: CONFIG-FAULT-STOPS-ENGINE
+    title: Config faults other than twins and missing evidence still stop the engine and its exits at load
+    owner: implementer
+    severity: medium
+    due: 2027-01-08
+    source: "trading-safety review of carrier/cycle-1215 2026-12-15: goldbot/ops/services/engine.py calls exploration.config_for unguarded; shared_rl_problems, an rl_policy or learning row registered with growth sizing or adds, and a bad row with no last good row still raise there, which stops the engine and engine-run exits (time barrier, weekend flat, trail, orphan stops). Pass: each demotes (entries refused, journalled, exits run) where a last good row exists, or a dated trading-safety ruling that fail-loud is intended for that case"
+    check: {fn: manual, params: {}}
+
+  - id: REGISTRY-MISSING-HEALTH
+    title: Health warns when a running learning or evidence-bearing arm is refused or demoted at load (registry missing, renumbered or unreadable, evidence doc gone)
+    owner: sre
+    severity: medium
+    due: 2026-12-22
+    source: "trading-safety review of carrier/cycle-1215 2026-12-15: learning_refusal and the evidence check fail closed when state/research_registry.jsonl is absent, so GD1D/GD1P would be refused (k_id unresolved, evidence demoted) with no alert beyond the start journal. Widened the same day by trading-safety re-verify gap 1 + quant re-verify gap 2 (a registry_sync renumber would demote GD-1, the only sending arm, silently; cf. the learner that was off a week unnoticed) -> medium, due before the next registry change. Pass: health WARN (and Telegram) on a host where a configured learning or evidence-bearing row is demoted or refused at load for any registry/evidence reason, or the registry file is missing or unreadable; test for each cause"
+    check: {fn: manual, params: {}}
+
+  - id: EVIDENCE-REF-BY-HASH
+    title: An evidence reference resolves on (trial number, config_hash), not the trial number alone
+    owner: implementer
+    severity: medium
+    due: 2026-12-22
+    source: "quant re-verify of carrier/cycle-1215 2026-12-15: trial numbers are not unique (#3440 is on three registry rows: xmom prereg, its withdrawal, GD-1; a merge renumbers rows). Today 0 numbers have more than one standing trial, so GD1D/GD1P resolve to the right row; a renumber fails closed (GD-1 demoted), a collision with another standing trial fails open at load (CI doc check still holds). Due 12-22 or before any new evidence row, whichever is first. Pass: EVIDENCE_REF also captures `config_hash <hex>`; evidence_reference_refusal resolves (trial, config_hash) against a standing trial row (hash match if numbers drift; registry identity is (ts, config_hash), registry.row_ref); GD1D/GD1P cite config_hash ba781a2bfb66; CI test asserts the hash appears in the cited doc or its registry row; collision test (two standing #N rows, only the hash match resolves). Also: a withdrawal written by the registry's own withdraw function resolves the trial as withdrawn (trading-safety gap 2)"
     check: {fn: manual, params: {}}
 
   - id: SRE-WEEKEND-BRIDGE-STALL
