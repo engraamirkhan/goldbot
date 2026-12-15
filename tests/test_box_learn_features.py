@@ -106,14 +106,16 @@ def test_build_returns_the_97_columns_per_candidate_in_candidate_order(built: pd
     assert (built["struct_stop_atr"] > 0).all() and (built["n_boxes_crossed"] >= 1).all()
 
 
-def test_a_4h_candidates_missing_fourth_rung_is_the_constant(minutes: pd.DataFrame, calendar: pd.DataFrame):
+def test_a_4h_candidates_missing_fourth_rung_is_nan(minutes: pd.DataFrame, calendar: pd.DataFrame):
+    """Quant ruling 2: a missing rung is NaN (LightGBM native; the NN imputes the training-fold mean, tf flags it)."""
     c4 = standin_candidates(minutes, "4h", 50)
     if c4.empty:
         pytest.skip("no 4h break in the synthetic window")
     out = F.build_features(c4.tail(1), minutes, calendar=calendar)
     k3 = [c for c in F.POOL if c.endswith("_k3")]
     assert len(k3) == 6
-    assert (out[k3] == F.MISSING_RUNG).all().all()
+    assert out[k3].isna().all().all()
+    assert not hasattr(F, "MISSING_RUNG")
 
 
 def test_a_row_that_is_not_a_break_and_close_is_refused(cands: pd.DataFrame, minutes: pd.DataFrame,
@@ -155,23 +157,110 @@ def test_a_higher_rung_bar_made_available_later_is_not_seen_earlier(cands: pd.Da
     assert shifted["mfi_k1"].iloc[0] == pytest.approx(h1.mfi[p - 1], nan_ok=True)
 
 
-def test_a_corrected_minute_delays_its_higher_rung_bar(cands: pd.DataFrame, minutes: pd.DataFrame,
-                                                       calendar: pd.DataFrame):
-    """The same leg end to end: a minute of the k1 bar written after the decision (visible_at later) makes the whole
-    1h bar unavailable at the decision, so the k1 columns fall back to the previous 1h bar."""
+def _planted(minutes: pd.DataFrame, dec: pd.Timestamp, *, duplicate: bool) -> pd.DataFrame:
+    """A corrected minute inside the decision's history (in the own 15m bar before t and the k1 1h bar), written 5 min
+    after the decision: a revised copy of an existing minute (`duplicate`) or a minute that only arrives then."""
+    ts = pd.to_datetime(minutes["ts_utc"], utc=True)
+    h1_open = dec.floor("1h") - pd.Timedelta(hours=1)                # the k1 bar: the last 1h bar closed at dec
+    j = int(np.flatnonzero(np.asarray((ts >= h1_open) & (ts < h1_open + pd.Timedelta(hours=1))))[-1])
+    row = minutes.iloc[[j]].copy()
+    for c in ("bid_high", "ask_high"):
+        row[c] = row[c] + 25.0                                       # a correction big enough to move every rung
+    for c in ("bid_close", "ask_close"):
+        row[c] = row[c] + 20.0
+    row["visible_at"] = row["available_utc"] = dec + pd.Timedelta(minutes=5)
+    rest = minutes if duplicate else minutes.drop(index=minutes.index[j])
+    return pd.concat([rest, row], ignore_index=True)
+
+
+@pytest.mark.parametrize("duplicate", [True, False])
+def test_a_minute_corrected_after_the_decision_never_changes_its_features(cands: pd.DataFrame, minutes: pd.DataFrame,
+                                                                          calendar: pd.DataFrame, duplicate: bool):
+    """Quant ruling 7: features are computed from the minutes as known at decision_utc (serving's view). A revision
+    written after the decision changes nothing; a minute that only arrives after it is absent at the decision."""
     one = cands[cands["tf"] == "15m"].head(1)
     dec = pd.Timestamp(one["decision_utc"].iloc[0])
-    ts = pd.to_datetime(minutes["ts_utc"], utc=True)
-    h1_open = dec.floor("1h") - pd.Timedelta(hours=1)               # the k1 bar: the last 1h bar closed at dec
-    late = minutes.copy()
-    j = int(np.flatnonzero(np.asarray((ts >= h1_open) & (ts < h1_open + pd.Timedelta(hours=1))))[0])
-    late.loc[j, "visible_at"] = dec + pd.Timedelta(minutes=5)
-    late.loc[j, "available_utc"] = dec + pd.Timedelta(minutes=5)
-    a = F.build_features(one, late, calendar=calendar)
-    cut = minutes[ts < h1_open]
-    rungs = F.rung_frames(minutes, ("15m", "1h", "4h", "1d"))
-    b = F.build_features(one, minutes, calendar=calendar, rungs={**rungs, "1h": F.rung_frame(cut, "1h")})
-    np.testing.assert_array_equal(a[_k1_cols()].to_numpy(), b[_k1_cols()].to_numpy())
+    planted = _planted(minutes, dec, duplicate=duplicate)
+    got = F.build_features(one, planted, calendar=calendar)
+    if duplicate:
+        want = F.build_features(one, minutes, calendar=calendar)
+    else:
+        known = planted[pd.to_datetime(planted["visible_at"], utc=True) <= dec]
+        want = F.build_features(one, known, calendar=calendar)
+    assert got.to_numpy().tobytes() == want.to_numpy().tobytes()
+
+
+def test_a_decision_after_the_correction_reads_the_corrected_minute(cands: pd.DataFrame, minutes: pd.DataFrame,
+                                                                    calendar: pd.DataFrame):
+    """The other side of ruling 7: a later decision sees the revision (its rung bars carry the corrected values)."""
+    c15 = cands[cands["tf"] == "15m"]
+    first, later = c15.head(1), c15.tail(1)
+    dec = pd.Timestamp(first["decision_utc"].iloc[0])
+    planted = _planted(minutes, dec, duplicate=True)
+    both = pd.concat([first, later])
+    got = F.build_features(both, planted, calendar=calendar)
+    plain = F.build_features(both, minutes, calendar=calendar)
+    assert got.iloc[[0]].to_numpy().tobytes() == plain.iloc[[0]].to_numpy().tobytes()
+    revised = planted.sort_values("visible_at", kind="stable").drop_duplicates("ts_utc", keep="last")
+    want = F.build_features(later, revised.sort_values("ts_utc").reset_index(drop=True), calendar=calendar)
+    np.testing.assert_array_equal(got.iloc[[1]].to_numpy(), want.to_numpy())
+
+
+def test_prebuilt_rungs_are_refused_when_the_minutes_hold_revisions(cands: pd.DataFrame, minutes: pd.DataFrame,
+                                                                    calendar: pd.DataFrame):
+    one = cands[cands["tf"] == "15m"].head(1)
+    planted = _planted(minutes, pd.Timestamp(one["decision_utc"].iloc[0]), duplicate=True)
+    with pytest.raises(ValueError, match="revised"):
+        F.build_features(one, planted, calendar=calendar, rungs=F.rung_frames(minutes, ("15m",)))
+
+
+# ------------------------------------------------------------------------------------------------ C5 parity (card L264)
+def _feed(dec: pd.DatetimeIndex, rng: np.random.Generator, noise: float) -> pd.DataFrame:
+    base = np.random.default_rng(0).normal(size=(len(dec), len(F.GROUPS["D"])))
+    df = pd.DataFrame(base + noise * rng.normal(size=base.shape), columns=list(F.GROUPS["D"]))
+    return df.assign(decision_utc=dec)
+
+
+def _feeds(bad: dict[tuple[str, str], str] | None = None, *, drop: tuple[str, str] | None = None,
+           tsmom_4h: str = "nan") -> dict[str, dict[str, tuple[pd.DataFrame, pd.DataFrame]]]:
+    rng = np.random.default_rng(1)
+    dec = pd.date_range("2026-10-01", periods=60, freq="1h", tz="UTC")
+    out: dict[str, dict[str, tuple[pd.DataFrame, pd.DataFrame]]] = {}
+    for broker in HR.PARITY_BROKERS:
+        out[broker] = {}
+        for tf in F.PRIMARY_TFS:
+            if (broker, tf) == drop:
+                continue
+            duk, brk = _feed(dec, rng, 0.0), _feed(dec, rng, 0.01)
+            col = (bad or {}).get((broker, tf))
+            if col:
+                brk[col] = rng.normal(size=len(dec))                   # unrelated on the broker feed
+            if tf == "4h" and tsmom_4h == "nan":
+                duk["tsmom_score"] = brk["tsmom_score"] = np.nan        # structural: the engine's 4h memory
+            elif tf == "4h" and tsmom_4h == "one_feed":
+                duk["tsmom_score"] = np.nan
+            out[broker][tf] = (duk, brk)
+    return out
+
+
+def test_pool_parity_passes_agreeing_feeds_with_tsmom_structural_at_4h():
+    rep = F.pool_parity(_feeds())
+    assert F.parity_failures(rep) == ()
+    assert rep["brokers"]["icm"]["4h"]["tsmom_score"]["pass"] is None      # structural, not judged, not a failure
+
+
+def test_a_column_failing_parity_at_one_tf_and_broker_is_nan_everywhere(built: pd.DataFrame):
+    rep = F.pool_parity(_feeds({("vantage", "1h"): "rsi14"}))
+    assert F.parity_failures(rep) == ("rsi14",)
+    masked = F.mask_parity(built, F.parity_failures(rep))
+    assert masked["rsi14"].isna().all()                                    # every T, not only 1h
+    keep = [c for c in F.POOL if c != "rsi14"]
+    np.testing.assert_array_equal(masked[keep].to_numpy(), built[keep].to_numpy())
+
+
+def test_parity_fails_closed_on_a_missing_cell_or_a_structural_column_with_values():
+    assert set(F.parity_failures(F.pool_parity(_feeds(drop=("icm", "15m"))))) == set(F.GROUPS["D"])
+    assert F.parity_failures(F.pool_parity(_feeds(tsmom_4h="one_feed"))) == ("tsmom_score",)
 
 
 @pytest.mark.parametrize("mature_days", [kl.MATURE_DAYS, 30])
