@@ -14,7 +14,8 @@ Principal ML researcher, 2026-12-15. Owner directives of 2026-12-15, in his word
 
 Standing directives: no added spend, and "retrain and fine tune weights based on the output".
 
-**Status: rev 4** (rev 3 quant SIGN WITH CHANGES, findings 1-9 applied in rev 4; RD signed at 8716ef94).
+**Status: rev 5, FROZEN** (rev 4 quant SIGN WITH CHANGES, findings 1-8 applied in rev 5; RD signed at 8716ef94).
+Frozen card sha: `FROZEN_SHA_PLACEHOLDER`. Any change after this commit is a new revision under §9's K rules.
 - Rev 1 (2c115191) received quant-reviewer SIGN WITH CHANGES. Findings 1-8 were applied in rev 2 (62ba7680) and are
   kept here (§13).
 - Rev 3 restructures the card into the owner's sequence: Stage A (data), Stage B (learn), Stage C (run). It adds the
@@ -184,7 +185,8 @@ demo accounts, each at that account's lot setting (default 0.01):
 - **Not icm-demo.** It is the same broker as icm-probe, so its fills would be duplicates; icm rows are de-duplicated
   across accounts (`hypotheses.md:684`).
 - **Per account:** each account carries the three arms and their replay twins, recorded on that account's broker
-  bars. Evidence is keyed (broker, arm) and never pooled across brokers.
+  bars. Evidence is keyed (broker, arm). **icm-probe is binding, declared in advance**; vantage-demo and the pooled
+  read are reported only (§9).
 - **K:** the learning K row is the arm's config hash, the same on both accounts. K therefore stays at 6 rows for the
   arms; quant to confirm, §14 Q-F. Each has `role: learning`, its own K row and a dedicated replay-only random-ladder control (the
 `redbox_control` mechanism). The control mode is replay_only, which is allowed on 15m/1h/4h and refused on 1d/1w
@@ -323,10 +325,14 @@ value comes from that rung's last **closed** bar, joined with `asof_join` on `av
     higher-rung boxes, **key-zone levels**, S_swing, S_kz and the X_next / X_htf / X_kz / X_kz80 levels must be
     bit-identical;
   - upstream PIT tests as in geo-v1 (card :177-184), plus `tests/test_key_levels.py` (zone prefix stability).
+  - **Key-zone prefix-truncation test, written failing first (quant rev 4 finding 5).** `tests/test_key_levels.py`
+    has no per-decision test. For seeded decisions, truncate the bar history at decision_utc and rebuild the zone
+    book. Every zone's price, edges, role, strength and strength_pct at decision must be bit-identical to the
+    full-history book's. The test lands, failing, before the labeller is written.
 
 ### B5. Reading rule (fixed before any data)
 
-Per candidate, at f = 1. V_model = the chosen template's net R, or 0 if skipped. Events are averaged per key.
+Per candidate, at f = 1. V_model = the chosen template's **net in ATR_T**, or 0 if skipped. Every Δ is in ATR_T. Events are averaged per key.
 **Clustering is by ISO week** (both sides), with a stationary bootstrap of 2,000 draws, a mean block of 20 sessions and
 seed 20261215. The day-cluster bound is also computed, and **the wider of the two is used**.
 
@@ -335,8 +341,9 @@ seed 20261215. The day-cluster bound is also computed, and **the wider of the tw
 
 **Controls:**
 - **C_best:** the best fixed template chosen on the training rows.
-- **C_all:** E1 / S_D / X_next, the owner's take-all rule; reported.
-- **C_rand:** random take at the model's keep share per T × year, with a uniform feasible template.
+- **C_all:** E1m / S_D / X_next, the owner's take-all rule; reported.
+- **C_rand:** random take at the model's keep share per T × year. C_rand draws the template from the model's own OOF
+  chosen-template distribution per T × year.
 - **C_perm:** the model's decisions permuted within T × side × feasibility class.
 - **C_gbm.**
 
@@ -345,7 +352,7 @@ seed 20261215. The day-cluster bound is also computed, and **the wider of the tw
 2. **HARMFUL**: keep share ≥ 0.05 and ub(kept net) < 0.
 3. **ABSTAIN**: keep share < 0.05. This means "skip these breaks at this T"; it is not an edge.
 4. **PASS**: every condition holds.
-   - P1: lo(kept net per **filled** kept trade, own R) > 0.
+   - P1: lo(kept net per **filled** kept trade, own R) > 0. It stays a gate (quant ruling, rev 4).
    - P1b: **lo(kept net per filled kept trade, in ATR_T) > 0** (now a lower bound; quant finding 3).
    - P2: lo(Δ vs C_best), lo(Δ vs C_rand) and lo(Δ vs C_perm) are all > 0.
    - P3: **filled** kept n ≥ 150, and filled kept net > 0 in ≥ 3 of the 4 OOF years.
@@ -353,7 +360,7 @@ seed 20261215. The day-cluster bound is also computed, and **the wider of the tw
    Kept n, P1, P3 and the DSR use filled trades only. The per-candidate value (no-fill = 0) is reported alongside
    them. P2 stays per candidate.
    - P4: kept net at 1.5× cost > 0.
-   - P5: NN − C_gbm ≥ −0.02 R per candidate.
+   - P5: NN − C_gbm ≥ −0.02 ATR_T per candidate.
 
    If the NN fails only P5 and LightGBM passes P1-P4, LightGBM is the winner for that T.
 5. **NULL** otherwise.
@@ -438,6 +445,13 @@ seed 20261215. The day-cluster bound is also computed, and **the wider of the tw
     to 11-30 (`prereg-amendment-2026-12-02-dp-v1-encoder-v3.md:280`).
   - The demo arm K rows are booked before their first fill.
 - **retired_id R-15/R-20** goes on every row.
+- **Menu (quant Q-G ruling):** K stays at 6 model cells. The 180-template menu is frozen; any menu change after a
+  label is K +1.
+- **Lot and brokers (quant Q-F ruling):**
+  - The per-account lot replaces the masks. A lot change on served rows is a new spec (K +1).
+  - The same arm ids on vantage-demo add 0 K because there is one config hash per arm and **icm-probe is declared
+    binding in advance**. vantage-demo and the pooled read are reported only.
+  - **Reading whichever broker passed is best-of-N and costs +1 K per broker.**
 - **Retired-family exploration cap: note for RD and quant (2026-12-15).** This card exceeds RETIRED_EXPLORATION = 1
   (`goldbot/research/director.py:143`): 2026Q4's slot is used, and 2027Q1's belongs to H-53. It runs only as the
   owner-directive exception in §0. Running it under the new family name `box_learn_v1` must not bypass that cap.
@@ -446,8 +460,9 @@ seed 20261215. The day-cluster bound is also computed, and **the wider of the tw
   - Therefore the evaluator books each row against a pending pre-registration of its exact config, with retired_id
     R-15/R-20 and this note on the row.
   - The 13 rows are reported as **over-cap retired trials** in the Friday report.
-  - RD: research-director 2026-12-15 — SIGNED WITH CONDITIONS. Budget re-derived from the brain's registry of record (state/research_registry.jsonl, 7,024 rows, read-only, `quarter_trials` at 2026-12-15): 2026Q4 used 3,440 of 3,500, 60 left; the 13 rows fit (47 left after). 2026Q4 retired-family trials already 40 (pre-registered routes), so the Q4 slot is long spent and booking in Q4 does not touch 2027Q1: H-53 keeps its 2027Q1 slot, and no change to RETIRED_EXPLORATION is needed; this is a one-off, reasoned exception (owner directive 2026-12-15, owner rule 11-26), not a cap amendment. Conditions: (1) all 13 rows book in 2026Q4, by 2026-12-31; 2027Q1 cannot take them (20 - 8 reserved = 12 open, E-5 pre-registered-only), so any row not booked by then needs a new RD ruling; (2) correction: the guard does NOT read retired_id; `retired_quarter_trials` (director.py:402) matches the family name only, so `box_learn_v1` rows would bypass the cap silently. The evaluator books each row with a pending pre-registration of its exact config and records retired_id R-15/R-20 and this note on it, and the 13 are reported as over-cap retired trials in the Friday report; (3) the §0 closure clause binds: NULL/ABSTAIN/HARMFUL closes every bar-derived box model, no re-run.
-  - quant (§9 over-cap note), 2026-12-15: accepted as a one-time owner-directive exception to RETIRED_EXPLORATION = 1 for box-learn-v1 only. Rows carry retired_id R-15/R-20 and are counted by registry.py:969-973 (no bypass). The constant is not raised. The exception closes by §10, NOT_READY included. No further bar-derived box-family exception.
+  - RD: research-director 2026-12-15 — SIGNED WITH CONDITIONS. Budget re-derived from the brain's registry of record (state/research_registry.jsonl, 7,024 rows, read-only, `quarter_trials` at 2026-12-15): 2026Q4 used 3,440 of 3,500, 60 left; the 13 rows fit (47 left after). 2026Q4 retired-family trials already 40 (pre-registered routes), so the Q4 slot is long spent and booking in Q4 does not touch 2027Q1: H-53 keeps its 2027Q1 slot, and no change to RETIRED_EXPLORATION is needed; this is a one-off, reasoned exception (owner directive 2026-12-15, owner rule 11-26), not a cap amendment. Conditions: (1) all 13 rows book in 2026Q4, by 2026-12-31; 2027Q1 cannot take them (20 - 8 reserved = 12 open, E-5 pre-registered-only), so any row not booked by then needs a new RD ruling; (2) correction: the guard does NOT read retired_id; `retired_quarter_trials` (director.py:402) matches the family name only, so `box_learn_v1` rows would bypass the cap silently. The evaluator books each row with a pending pre-registration of its exact config and records retired_id R-15/R-20 and this note on it, and the 13 are reported as over-cap retired trials in the Friday report; (3) the §0 closure clause binds: NULL/ABSTAIN/HARMFUL closes every bar-derived box model, no re-run (NOT_READY included, §10).
+  - quant (§9 over-cap note), 2026-12-15: accepted as a one-time owner-directive exception to RETIRED_EXPLORATION = 1 for box-learn-v1 only. The code guard does not see these rows (director.py:402 matches the family name, not retired_id). They are booked by the evaluator against a pending pre-registration of their exact config, carry retired_id R-15/R-20, and are reported as over-cap retired trials. The constant is not raised. The exception closes by §10, NOT_READY included. No further bar-derived box-family exception.
+  - Follow-up: backlog item "retired-family guard reads retired_id" (`docs/backlog.d/`).
 - **Compute (Mac CPU, 0 spend; primary 15m/1h/4h plus context rungs):**
 
   | Step | Estimate |
@@ -559,6 +574,19 @@ C_rand and C_perm. The combination-rule cap stays at 40. Is that honest, or shou
   daily loss limit?
 - Does running the same arm ids on vantage-demo add no K (one config hash), with evidence keyed (broker, arm)?
 
+## 16. Rev 5 change list (quant rev 4 findings; freeze)
+
+| # | Finding | Applied |
+|---|---|---|
+| 1 | V_model and every Δ in ATR_T; P5 margin −0.02 ATR_T; P1 (own R) stays a gate | §B5 |
+| 2 | §9 quant signature replaced verbatim; backlog item "retired-family guard reads retired_id" | §9; `docs/backlog.d/` |
+| 3 | "(NOT_READY included, §10)" appended to RD condition 3 | §9 |
+| 4 | C_rand template from the model's OOF chosen-template distribution per T × year | §B5 |
+| 5 | failing-first key-zone prefix-truncation test | §B4 |
+| 6 | C_all = E1m / S_D / X_next | §B5 |
+| 7 | Q-G: K 6 model cells; menu frozen; menu change after a label K +1 | §9 |
+| 8 | Q-F: the lot replaces the masks; lot change on served rows K +1; icm-probe binding, pool reported; best-of-N broker +1 K per broker | §9, §A4 |
+
 ## 15. Rev 4 change list (quant rev 3 findings)
 
 | # | Finding | Applied |
@@ -588,6 +616,7 @@ C_rand and C_perm. The combination-rule cap stays at 40. Is that honest, or shou
 - quant-reviewer:
   - rev 1: SIGN WITH CHANGES (findings 1-8, applied in rev 2 and kept);
   - rev 3: SIGN WITH CHANGES (findings 1-9, applied in rev 4);
-  - rev 4: pending re-verification.
+  - rev 4: SIGN WITH CHANGES (findings 1-8, applied in rev 5);
+  - rev 5: frozen.
 - RD (§9 over-cap note): signed with conditions at 8716ef94 (§9).
 - quant (§9 over-cap note): signed 2026-12-15 (§9).
