@@ -17,6 +17,7 @@ from goldbot.ops import accounts as acc_mod
 from goldbot.research import arm_rules, arms
 from tests.test_evidence_only_orders import NO_EVIDENCE_1122
 from tests.test_exploration_engine import CLOSE, LOSS, SHORT, _arm, _at, _engine, _rule
+from tests.test_focus_1215 import FOCUS_ARMS
 from tests.test_retire_loss_arms_1112 import RETIRED_1113  # the six arms and five named I0 rows
 
 # research-director ruling 2026-11-13 (gold-only demo): every non-gold row, retired 2026-11-14
@@ -46,6 +47,8 @@ RETIRED_1207 = frozenset({"RBR15RL"})
 RETIRED_1209 = frozenset({"VEX15", "VEX1H", "IEX1H"})
 # geo-v1 closed 2026-12-12 on its history read ABSTAIN (prereg-2026-12-11-geo-v1.md section 5): its five GEO rows
 RETIRED_1212 = frozenset({"Z9DGEO", "Z10DGEO", "Z5PGEO", "Z3DGEO", "RBR15GEO"})
+# focus ruling 2026-12-15 (docs/research/ruling-2026-12-15-focus.md section 2): the last ten running rows
+RETIRED_1215 = frozenset(FOCUS_ARMS)
 
 # H-90 amendment 2026-11-13 (prereg-amendment-2026-11-13-h90-cost-budget.md): Z1P, Z2P, Z3D stopped on the cost
 # budget (cost > gross/3) before F started, with their dedicated controls
@@ -95,15 +98,17 @@ def test_nothing_but_the_a2_list_is_retired_and_every_control_and_exempt_arm_sta
                for i in SURVIVOR_KILL_1113)
     assert {i for i, a in spec.items() if a.retired} == \
         set(A2) | owner | RETIRED_1106 | RETIRED_1107 | RETIRED_1113 | gold_only | COST_BUDGET_1113 | SURVIVOR_KILL_1113 \
-        | THINNING_1113 | NO_EVIDENCE_1122 | REPLAY_BORN_RETIRED | RETIRED_1207 | RETIRED_1209 | RETIRED_1212
+        | THINNING_1113 | NO_EVIDENCE_1122 | REPLAY_BORN_RETIRED | RETIRED_1207 | RETIRED_1209 | RETIRED_1212 \
+        | RETIRED_1215
     assert all(str(spec[i].retired_day) == "2026-12-07" for i in RETIRED_1207)
     assert all(str(spec[i].retired_day) == "2026-12-09" for i in RETIRED_1209)
     assert all(str(spec[i].retired_day) == "2026-12-12" for i in RETIRED_1212)
+    assert all(str(spec[i].retired_day) == "2026-12-15" for i in RETIRED_1215)
     # owner priority 2026-11-22 (only arms with evidence place orders): GS1/GS1C and the red-box arms, dated that day
     assert all(str(spec[i].retired_day) == "2026-11-22" for i in NO_EVIDENCE_1122)
     assert all(str(spec[i].retired_day) == "2026-11-13" and "control-thinning" in spec[i].retired_rule
                for i in THINNING_1113)
-    for arm_id in {*EXEMPT} - RETIRED_1106 - RETIRED_1113 - COST_BUDGET_1113 - SURVIVOR_KILL_1113:
+    for arm_id in {*EXEMPT} - RETIRED_1106 - RETIRED_1113 - COST_BUDGET_1113 - SURVIVOR_KILL_1113 - RETIRED_1215:
         assert not spec[arm_id].retired and spec[arm_id].status == "run", arm_id
 
 
@@ -131,7 +136,7 @@ def test_every_retired_arm_on_every_account_is_refused_by_the_engines_arm_select
         for arm_id in registered & set(A2):
             # blocked rows were never selected; every other retired arm is selected only to keep managing its exits
             assert arm_id in refused or arm_id in cfg.dropped, (acc.account_id, arm_id)
-        assert not refused & (set(EXEMPT) - RETIRED_1106 - RETIRED_1113)
+        assert not refused & (set(EXEMPT) - RETIRED_1106 - RETIRED_1113 - RETIRED_1215)
         assert refused <= running
 
 
@@ -165,6 +170,8 @@ def test_every_pot_keeps_its_caps_and_sums_inside_the_budget_and_keeps_an_active
             # a pot whose last arms the owner priority of 2026-11-22 retired (only arms with evidence place orders;
             # icm-demo growth: GS1/GS1C) is empty on purpose: its caps stay, nothing in it can enter
             emptied = emptied or any(i in NO_EVIDENCE_1122 for i in mine)
+            # the focus ruling 2026-12-15 retired every running row: no pot keeps an arm that may enter
+            emptied = emptied or any(i in RETIRED_1215 for i in mine)
             assert waits or emptied or any(not spec[i].retired and spec[i].status == "run" for i in mine), \
                 (acc.account_id, style)
 

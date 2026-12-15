@@ -23,9 +23,9 @@ def env_var(name: str) -> str | None:
     return os.environ.get(name)
 
 
-def test_the_job_is_registered_with_a_daily_slot_clear_of_the_other_nightly_jobs():
+def test_the_job_keeps_a_daily_slot_clear_of_the_other_nightly_jobs_and_the_focus_ruling_unscheduled_it():
     s = load_settings()
-    assert JOBS["discovery_nightly"] is discovery_nightly
+    assert "discovery_nightly" not in JOBS  # focus ruling 2026-12-15; slot kept to W4
     cfg = s.scheduler.discovery_nightly
     assert cfg.kind == "daily" and cfg.max_late_hours <= 2
     schedule_of(cfg)

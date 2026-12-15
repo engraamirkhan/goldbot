@@ -282,10 +282,10 @@ def test_job_writes_in_its_window_and_reruns_idempotently(tmp_path: Path, monkey
     assert "outside" in C.job(ctx, IN_WINDOW)["slip"]
 
 
-def test_job_is_registered_with_both_slots() -> None:
+def test_job_is_unscheduled_by_the_focus_ruling_and_keeps_both_slots() -> None:
     from goldbot.config import load_settings
     from goldbot.ops.jobs import JOBS
-    assert {"sr_v4_cost_inputs", "sr_v4_cost_inputs_summer"} <= set(JOBS)
+    assert not {"sr_v4_cost_inputs", "sr_v4_cost_inputs_summer"} & set(JOBS)  # focus ruling 2026-12-15; slot kept to W4
     s = load_settings().scheduler
     assert (s.sr_v4_cost_inputs.at, s.sr_v4_cost_inputs_summer.at) == ("21:05", "20:05")
 

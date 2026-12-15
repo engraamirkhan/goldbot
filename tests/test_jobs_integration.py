@@ -170,33 +170,21 @@ def test_build_scheduler_registers_every_job(tmp_path):
     ctx = _ctx(tmp_path / "data", tmp_path)
     sch = build_scheduler(ctx, clock=lambda: pd.Timestamp("2026-10-02 12:00", tz="UTC"))
     nxt = {k: v["next_slot"] for k, v in sch.status()["jobs"].items()}
+    # the focus ruling 2026-12-15 (docs/research/ruling-2026-12-15-focus.md) took 14 jobs out of JOBS; their slots
+    # stay in settings.yaml until the bridge-set wave and are never scheduled
     assert nxt == {"nightly_costs": "2026-10-02T23:10:00+00:00", "cost_refresh_check": "2026-10-03T00:05:00+00:00",
-                   "saturday_retrain": "2026-10-03T06:00:00+00:00",
-                   "tournament": "2026-10-03T12:00:00+00:00", "research_director": "2026-10-03T12:30:00+00:00",
-                   "model_watch": "2026-10-02T23:30:00+00:00",
-                   "calendar_archive": "2026-10-03T06:10:00+00:00",
-                   "recalibrate": "2026-10-03T11:30:00+00:00", "drift_watch": "2026-10-02T23:40:00+00:00",
-                   "feed_reconcile": "2026-10-02T23:20:00+00:00", "broker_m1_copy": "2026-10-02T23:55:00+00:00",
-                   "broker_ledger": "2026-10-02T23:25:00+00:00",
+                   "saturday_retrain": "2026-10-03T06:00:00+00:00", "calendar_archive": "2026-10-03T06:10:00+00:00",
+                   "drift_watch": "2026-10-02T23:40:00+00:00", "feed_reconcile": "2026-10-02T23:20:00+00:00",
+                   "broker_m1_copy": "2026-10-02T23:55:00+00:00", "broker_ledger": "2026-10-02T23:25:00+00:00",
                    "backup": "2026-10-02T22:15:00+00:00", "restore_drill": "2026-10-04T10:00:00+00:00",
-                   "attribution": "2026-10-02T23:50:00+00:00", "tick_record": "2026-10-02T21:10:00+00:00",
-                   "tick_record_winter": "2026-10-02T22:10:00+00:00",
-                   "calendar_archive_sunday": "2026-10-04T18:00:00+00:00",
-                   "limits_job": "2026-10-02T23:05:00+00:00", "daily_review": "2026-10-03T06:15:00+00:00",
-                   "loop_check": "2026-10-03T07:05:00+00:00", "registry_outbox": "2026-10-03T10:20:00+00:00",
-                   "findings_check": "2026-10-03T07:15:00+00:00",
-                   "tva_scores": "2026-10-02T23:35:00+00:00",
+                   "tick_record": "2026-10-02T21:10:00+00:00", "tick_record_winter": "2026-10-02T22:10:00+00:00",
+                   "calendar_archive_sunday": "2026-10-04T18:00:00+00:00", "limits_job": "2026-10-02T23:05:00+00:00",
+                   "daily_review": "2026-10-03T06:15:00+00:00", "loop_check": "2026-10-03T07:05:00+00:00",
+                   "registry_outbox": "2026-10-03T10:20:00+00:00", "findings_check": "2026-10-03T07:15:00+00:00",
                    "har_days": "2026-10-02T22:05:00+00:00", "har_days_retry": "2026-10-02T22:35:00+00:00",
-                   "journal_compact": "2026-10-03T03:40:00+00:00", "weekly_review": "2026-10-03T13:00:00+00:00",
-                   "monthly_review": "2026-10-03T06:30:00+00:00", "swap_reconcile": "2026-10-02T23:45:00+00:00",
-                   "news_coverage": "2026-10-03T06:05:00+00:00", "long_history_refresh": "2026-10-02T21:40:00+00:00",
-                   "arm_lifecycle": "2026-10-03T06:25:00+00:00", "twin_report": "2026-10-03T06:40:00+00:00",
-                   "discovery_nightly": "2026-10-03T01:00:00+00:00",
-                   "self_retrain": "2026-10-04T15:00:00+00:00",
-                   "monthly_walkforward": "2026-11-01T04:30:00+00:00",
-                   "sr_v4_cost_inputs": "2026-10-04T21:05:00+00:00",
-                   "sr_v4_cost_inputs_summer": "2026-10-04T20:05:00+00:00",
-                   "sr_v4_harm": "2026-10-03T00:20:00+00:00"}
+                   "journal_compact": "2026-10-03T03:40:00+00:00", "monthly_review": "2026-10-03T06:30:00+00:00",
+                   "swap_reconcile": "2026-10-02T23:45:00+00:00", "news_coverage": "2026-10-03T06:05:00+00:00",
+                   "long_history_refresh": "2026-10-02T21:40:00+00:00", "arm_lifecycle": "2026-10-03T06:25:00+00:00"}
 
 
 def test_build_scheduler_drops_the_state_of_a_job_no_longer_in_jobs(tmp_path):

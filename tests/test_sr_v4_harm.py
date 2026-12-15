@@ -134,7 +134,7 @@ def test_health_warns_while_out_of_envelope_and_the_job_is_scheduled(tmp_path):
     H.run(db, today="2027-12-31")
     c = check_sr_v4_harm(ctx)
     assert c is not None and c.status == "warn" and "out of the simulated envelope" in c.reason
-    assert "sr_v4_harm" in jobs.JOBS
+    assert "sr_v4_harm" not in jobs.JOBS  # focus ruling 2026-12-15; slot kept to W4
     sch = load_settings().scheduler.sr_v4_harm
     assert (sch.kind, sch.at, sch.max_late_hours) == ("daily", "00:20", 20)
 

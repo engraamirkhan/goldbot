@@ -244,14 +244,23 @@ def test_correction_counts_a_prior_k_eff_zero_discovery_row(tmp_path: Path) -> N
     assert TrialRegistry(reg).n_trials_effective == 24
 
 
-def test_a_refusal_is_logged_once_per_process_at_info_then_at_debug(caplog: pytest.LogCaptureFixture) -> None:
-    """Every health run calls load_arms; the ~22 'refuses new demo entries' lines were repeated each time."""
+def test_a_refusal_is_logged_once_per_process_at_info_then_at_debug(caplog: pytest.LogCaptureFixture,
+                                                                      tmp_path: Path) -> None:
+    """Every health run calls load_arms; the ~22 'refuses new demo entries' lines were repeated each time. Read on the
+    spec as it stood before the focus ruling retired its last running rows on 2026-12-15 (a retired row is never
+    refused, so the shipped spec has none left to log)."""
+    import yaml
+    rows = [{k: v for k, v in r.items() if r.get("retired_day") != "2026-12-15" or k not in ("retired_day",
+                                                                                            "retired_rule")}
+            for r in yaml.safe_load(ARMS.read_text())["arms"]]
+    spec = tmp_path / "exploration_arms.yaml"
+    spec.write_text(yaml.safe_dump({"arms": rows}))
     arms._REFUSAL_LOGGED.clear()
     with caplog.at_level("DEBUG", logger=arms.log.name):
-        first = arms.load_arms(ARMS)
+        first = arms.load_arms(spec)
         n_info = sum(r.levelname == "INFO" and "refuses new demo entries" in r.message for r in caplog.records)
         caplog.clear()
-        second = arms.load_arms(ARMS)
+        second = arms.load_arms(spec)
     assert n_info > 0, "the first load reports each refusal"
     assert not [r for r in caplog.records if r.levelname == "INFO" and "refuses new demo entries" in r.message]
     assert [r for r in caplog.records if r.levelname == "DEBUG" and "refuses new demo entries" in r.message]

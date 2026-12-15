@@ -434,7 +434,7 @@ def test_the_monthly_walkforward_row_runs_on_the_first_of_the_month_at_a_fixed_u
     from goldbot.ops.jobs import JOBS
     s = load_settings().scheduler.monthly_walkforward
     assert s.kind == "monthly" and s.day == 1 and s.weekday is None and s.at == "04:30"
-    assert "monthly_walkforward" in JOBS
+    assert "monthly_walkforward" not in JOBS  # focus ruling 2026-12-15; slot kept to W4
 
 
 def _trainer_ok(*, window_end: pd.Timestamp, manifests_root: Path, repo: Path) -> list[rm.RunManifest]:

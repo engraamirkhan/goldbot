@@ -362,10 +362,10 @@ def test_the_digest_leaves_the_section_out_when_no_review_was_recorded(tmp_path)
 
 
 # ------------------------------------------------------------------------------------------------ wiring
-def test_the_weekly_review_job_runs_on_saturday_after_the_research_director():
+def test_the_weekly_review_slot_is_on_saturday_after_the_research_director_and_unscheduled_by_the_focus_ruling():
     from goldbot.ops.jobs import JOBS
     s, d = S.scheduler.weekly_review, S.scheduler.research_director
-    assert "weekly_review" in JOBS and s.kind == "weekly" and s.weekday == d.weekday == 5 and s.at > d.at
+    assert "weekly_review" not in JOBS and s.kind == "weekly" and s.weekday == d.weekday == 5 and s.at > d.at
 
 
 def test_review_actions_never_import_the_ranking():
