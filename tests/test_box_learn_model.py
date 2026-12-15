@@ -425,12 +425,13 @@ def test_ruling2_infeasible_template_never_selected_nor_scored() -> None:
     rows = fr["idx"].to_numpy(int)
     chosen = fr["tpl"].to_numpy(int)
     assert not any(zero[r] and t in bad for r, t in zip(rows, chosen, strict=True))
-    # C_best is chosen on the rows where each template exists, never scoring an infeasible row as 0
+    # C_best is the per-candidate policy value (section B5; quant pre-read fix 2): known values summed over the rows
+    # where the template is feasible, divided by every row of the T (a fixed control that cannot trade scores 0)
     tr = np.flatnonzero(BM.train_mask(inputs.events, 2017, 5))
     v = BM._c_best_values(inputs.take(tr), out2.take(tr))
     j = bad[0]
     feas = mask[tr, j]
-    assert np.isclose(v["4h"][j], np.nanmean(np.nan_to_num(atr[tr, j], nan=0.0)[feas]))
+    assert np.isclose(v["4h"][j], np.where(feas, np.nan_to_num(atr[tr, j], nan=0.0), 0.0).sum() / len(tr))
     # the permutation control averages only the permuted decisions that exist for the row
     frame = pd.DataFrame({"tpl": [bad[0], BM.C_ALL], "kept": [True, True]})
     m = np.ones((2, BM.N_TPL), bool)
@@ -459,3 +460,89 @@ def test_ruling3_c5_mask_required_for_the_official_fit(tmp_path: Path) -> None:
     f = pd.DataFrame(np.ones((3, len(BF.POOL))), columns=list(BF.POOL))
     g = BM.apply_c5(f, d)
     assert g[d].isna().all().all() and g.drop(columns=d).notna().all().all()
+
+
+# ------------------------------------------------------------------------------------------------ quant pre-read review
+def test_fix1_c5_columns_never_selected() -> None:
+    inputs, out = synth(60, tfs=("15m", "4h"))
+    d = list(BF.GROUPS["D"])
+    x = inputs.X.copy()
+    sig = x[d[0]].to_numpy()
+    atr = out._a["atr"].copy()
+    atr += 2.0 * sig[:, None]                                   # a D column carries all the signal
+    out = BM.Outcomes(**{**out._a, "atr": atr})
+    # the D columns keep their values here: only the exclusion (not NaN) may keep them out
+    inputs = BM.Inputs(events=inputs.events, X=x, mask=inputs.mask, excluded=tuple(d))
+    tr = np.flatnonzero(BM.train_mask(inputs.events, 2015, 5))
+    sel = BM.stability_select(inputs.take(tr), out.take(tr), SMALL, seed=1, threads=1)
+    assert not set(sel.names) & set(d)
+    assert not set(sel.ranked) & set(d)
+    dec = BM.walk_forward(inputs, out, SMALL, "lightgbm", years=(2015,))
+    assert not set(dec.selected[2015]) & set(d)
+
+
+def test_fix2_c_best_sparse_template_cannot_win_by_noise() -> None:
+    n = 200
+    ev = BM.event_table(pd.DataFrame({"event_id": [f"e{i}" for i in range(n)], "tf": "1h", "side": 1,
+                                      "decision_utc": pd.date_range("2011-01-03", periods=n, freq="D", tz="UTC"),
+                                      "horizon_end_utc": pd.date_range("2011-01-04", periods=n, freq="D", tz="UTC")}))
+    mask = np.zeros((n, BM.N_TPL), bool)
+    atr = np.zeros((n, BM.N_TPL))
+    mask[:, 10] = True
+    atr[:, 10] = 0.1                                            # feasible everywhere, +0.1 each
+    mask[:2, 20] = True
+    atr[:2, 20] = 5.0                                           # feasible on two rows only, lucky
+    atr[2:, 20] = np.nan
+    z = np.zeros((n, BM.N_TPL), bool)
+    out = BM.Outcomes(atr=atr, r=atr, usd=atr, stress_atr=atr, stress_r=atr, cost_r=atr, filled=mask,
+                      fill_y=np.zeros((n, 2), bool), fill_known=z[:, :2], aux=np.zeros((n, 6)), aux_known=z[:, :6])
+    inp = BM.Inputs(events=ev, X=pd.DataFrame(np.zeros((n, len(BF.POOL))), columns=list(BF.POOL)), mask=mask)
+    assert BM._c_best(inp, out.take(np.arange(n)))["1h"] == 10
+
+
+def test_fix3_shap_interactions_on_2000_training_rows() -> None:
+    pytest.importorskip("shap")
+    inputs, out = synth(40, signal=1.0)
+    dec = BM.walk_forward(inputs, out, SMALL, "lightgbm", years=(2017,))
+    rep = BM.interaction_report(dec, inputs, SMALL, threads=1)
+    assert rep["shap_rows"] == min(SMALL.h_rows, int(BM.train_mask(inputs.events, 2017, 5).sum()))
+    assert rep["shap_interaction"] and all(np.isfinite(v) for v in rep["shap_interaction"].values())
+
+
+def test_fix4_friedman_h_uses_each_rows_feasible_templates() -> None:
+    x = np.array([[0.0], [1.0], [2.0]])
+    m = np.zeros((3, 3), bool)
+    m[:, 0] = True
+
+    def f(z: np.ndarray, mz: np.ndarray) -> np.ndarray:
+        v = np.column_stack([z[:, 0], np.full(len(z), 100.0), np.full(len(z), 100.0)])
+        return BM.feasible_max(v, mz)
+    assert np.allclose(f(x, m), [0.0, 1.0, 2.0])                 # 100 on infeasible templates never counts
+    h = BM.friedman_h(f, np.column_stack([x[:, 0], x[:, 0] ** 2]), [0, 1], masks=m, chunk=2)
+    assert set(h) == {(0, 1)}
+
+
+def test_fix5_read_order_learn_pass_then_test_old_then_confirm(tmp_path: Path) -> None:
+    led = tmp_path / "window_reads.jsonl"
+    for fam in (BM.FAMILY_MODEL, BM.FAMILY_RULES):
+        assert WN.READ_ORDER[fam] == (WN.Window.LEARN, WN.Window.TEST_OLD, WN.Window.CONFIRM)
+        with pytest.raises(WN.ReadOutOfOrder):
+            WN.record_read_once(led, fam, "confirm", ref={"read_key": "k"})
+        with pytest.raises(WN.ReadOutOfOrder):
+            WN.record_read_once(led, fam, "test_old", ref={"read_key": "k"})      # no learn read
+        WN.record_read_once(led, fam, "learn", ref={"read_key": "k"})
+        with pytest.raises(WN.ReadOutOfOrder):
+            WN.record_read_once(led, fam, "test_old", ref={"read_key": "k"})      # learn read, no PASS
+        WN.record_learn_pass(led, fam, read_key="k", cells={"4h": "lightgbm"})
+        with pytest.raises(WN.ReadOutOfOrder):
+            WN.record_read_once(led, fam, "confirm", ref={"read_key": "k"})       # test_old first
+        WN.record_read_once(led, fam, "test_old", ref={"read_key": "k"})
+        WN.record_read_once(led, fam, "confirm", ref={"read_key": "k"})
+        with pytest.raises(WN.AlreadyRead):
+            WN.record_read_once(led, fam, "test_old", ref={"read_key": "k"})
+
+
+def test_fix6_history_read_records_the_errata_commit() -> None:
+    assert BM.CARD_ERRATA == "45c77e76"
+    assert BM.HistoryRead.model_fields["card_errata"].default == "45c77e76"
+    assert BM.CARD_SHA256 == "02581f0ed46aac9033883a8f591873c3b2fc0c490b6f852349164ca9b881f758"
