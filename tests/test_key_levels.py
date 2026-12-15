@@ -271,3 +271,21 @@ def test_key_zones_at_a_decision_are_bit_identical_when_history_is_cut_at_the_de
         part = kl.key_level_frame(head, at=pd.DatetimeIndex([t]))
         pd.testing.assert_frame_equal(part, row,
                                       check_exact=True)
+
+
+def test_the_full_history_book_of_every_zone_at_a_decision_equals_the_book_rebuilt_on_the_cut_history(bars_1m):
+    """box-learn-v1 §B4, the every-zone leg: `box_learn_candidates.zone_books` evaluates the book once over the FULL
+    history at each decision; cutting the history at the decision and rebuilding (`zones_asof` on the cut bars) must
+    give every zone's price, edges, role, strength and strength_pct bit-identically."""
+    from goldbot.research.box_learn_candidates import ROLE_CODE, zone_books
+    times = sorted(_decisions(bars_1m, n=4, seed=20261215))
+    books = zone_books(bars_1m, pd.DatetimeIndex(times))
+    for t, bk in zip(times, books, strict=True):
+        head = bars_1m[_vis(bars_1m) <= t].reset_index(drop=True)
+        cut = kl.zones_asof(head, t)
+        assert bk is not None and cut.zones
+        got = [(p, lo, hi, r, s, None if np.isnan(q) else q, f) for p, lo, hi, r, s, q, f in
+               zip(bk.price, bk.lo, bk.hi, bk.role, bk.strength, bk.strength_pct, bk.flipped, strict=True)]
+        want = [(z.price, z.lo, z.hi, ROLE_CODE[z.role], z.strength, z.strength_pct, z.flipped) for z in cut.zones]
+        assert got == want
+        assert (bk.close, bk.atr_1d, bk.pct_ready) == (cut.price, cut.atr_1d, cut.pct_ready)
