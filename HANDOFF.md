@@ -21,8 +21,10 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   ...)` (`arms.EVIDENCE_REF`; a dated ruling is not a pass, quant C1-C2), and at load the doc must exist and trial #N
   be a standing (non-withdrawn) trial of `state/research_registry.jsonl`, else the row is demoted (fail closed when
   the registry is unreadable). Deliberately not a pydantic validator: a raise would drop the row and, with no last
-  good row, stop the engine; CI holds the real rows to the pattern and to a PASS line in the cited doc. Open: the
-  VS1B `twin_of` family-link ruling (not in this change).
+  good row, stop the engine; CI holds the real rows to the pattern and to a PASS line in the cited doc. Autodisc
+  registration refuses a row the load would demote (trading-safety L2). Trading-safety ruling 2026-12-15: `twin_of`
+  is not a family link; a same-account `twin_of` pair is demoted (TWIN-LOAD-DEMOTE). Hot-loaded learning rows still
+  skip the evidence check (HOTLOAD-LEARNING-EVIDENCE, open).
 - geo-v1 is closed (2026-12-12; prereg-2026-12-11-geo-v1.md section 5 "Continue / stop": ABSTAIN -> no serving, the
   spec closes with K booked). History read 8ef570a0ee5e (K row 3472): ABSTAIN, keep share 0.0; n 49,391, 792 days,
   OOF 2014-17; G0 loses 0.341 R/event net (one-sided 95 % day-block bounds 20.23 / 22.29 R/day, about 0.32 / 0.36 R/event at 62.4 events/day), the random template -0.379; leak

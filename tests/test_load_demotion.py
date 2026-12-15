@@ -302,6 +302,32 @@ def test_a_cohort_member_demoted_for_no_evidence_leaves_its_evidenced_twin_sendi
     assert "n" not in exploration.entry_refused(cfg)
 
 
+def test_two_cohort_member_twins_without_evidence_are_both_demoted_and_the_block_loads(tmp_path, registry):
+    """Trading-safety probe test_two_cohort_member_twins (2026-12-15): both members lack evidence, both are demoted
+    under EVIDENCE-ONLY-ORDERS, and the block's twin check counts neither (it used to raise FAMILY-UNLINKED-TWIN)."""
+    m = _control("m", role="strategy", retired_day="2026-11-01", retired_rule="r")
+    cfg = exploration.config_for(_acct("m", "n", cohort=_cohort("m", "n")),
+                                 spec_path=_write(tmp_path / "arms.yaml", [m, _twin_of(m, "n")]),
+                                 spec_arms_path=tmp_path / "none.yaml", state_dir=tmp_path / "state")
+    assert cfg is not None and set(cfg.demoted) == {"m", "n"}
+    assert all(w.startswith(exploration.EVIDENCE_RULE) for w in cfg.demoted.values())
+
+
+def test_a_member_without_evidence_and_its_twin_citing_only_a_ruling_are_both_demoted_and_the_block_loads(
+        tmp_path, registry):
+    """Trading-safety probe test_probe2 (2026-12-15): a cohort member with no evidence and a sending twin whose
+    evidence is a dated ruling (no pass, quant C2): both demoted for evidence, the load returns."""
+    p = {"stop_usd": 5.0, "target_r": 2.0, "hold_bars": 4, "fixture_id": "m"}
+    m = SpecArm.model_validate({"id": "m", "rule": LONG, "timeframe": "15m", "role": "control", "params": p,
+                                "retired_day": "2026-11-01", "retired_rule": "r"})
+    n = SpecArm.model_validate({"id": "n", "rule": LONG, "timeframe": "15m", "role": "control", "params": p,
+                                "evidence": "ruling 2026-12-14 docs/x.md"})
+    cfg = exploration.config_for(_acct("m", "n", cohort=_cohort("m")), spec_path=_write(tmp_path / "a.yaml", [m, n]),
+                                 spec_arms_path=tmp_path / "none.yaml", state_dir=tmp_path / "state")
+    assert cfg is not None and set(cfg.demoted) == {"m", "n"}
+    assert all(w.startswith(exploration.EVIDENCE_RULE) for w in cfg.demoted.values())
+
+
 def test_the_block_built_by_hand_still_refuses_a_cohort_twin_that_was_not_demoted():
     """CI stays strict: the subtraction is of demoted members only."""
     base = _arm("a")

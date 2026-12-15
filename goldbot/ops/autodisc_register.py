@@ -411,7 +411,8 @@ def plan(spec_hash: str, account_id: str, prereg: str, *, ledger_path: Path = LE
 
 
 def _validate(spec_text: str, accounts_text: str, account_id: str, arm_id: str, spec_path: Path) -> None:
-    """The edited files as the engine would read them: the account loads, and its exploration block runs the arm."""
+    """The edited files as the engine would read them: the account loads, and its exploration block runs the arm (not
+    demoted at load: `exploration.demote_at_load`)."""
     with tempfile.TemporaryDirectory() as d:
         sp, ap = Path(d) / "spec_arms.yaml", Path(d) / "accounts.yaml"
         sp.write_text(spec_text)
@@ -421,6 +422,10 @@ def _validate(spec_text: str, accounts_text: str, account_id: str, arm_id: str, 
             cfg = X.config_for(acc, spec_path, sp)
         except ValueError as exc:
             raise RegistrationRefused(f"the registered config does not load: {exc}") from exc
+    if cfg is not None and arm_id in cfg.demoted:
+        # trading-safety L2 (2026-12-15): the load demotes instead of raising, so a row it keeps with its entries
+        # refused (no evidence, an unlinked twin) would never send: never a registration
+        raise RegistrationRefused(f"{arm_id} would be demoted at load on {account_id}: {cfg.demoted[arm_id]}")
     if cfg is None or arm_id not in {a.arm_id for a in cfg.arms} or arm_id not in A.exploration_arm_caps(acc):
         raise RegistrationRefused(f"{arm_id} would not run on {account_id} (dropped by the engine's config)")
 

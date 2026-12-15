@@ -430,3 +430,15 @@ def test_to_db_after_a_crash_between_the_journal_and_the_registry_row_completes_
     assert len(R.journal(env["ledger_path"])) == 1 and len(arm_registry.read_rows(Database.open(str(state), "aux"))) == 1
     with pytest.raises(R.RegistrationRefused, match="registered on"):
         _to_db(env, state)
+
+
+def test_a_registration_the_engine_would_demote_at_load_is_refused(monkeypatch):
+    """Trading-safety L2 (2026-12-15): since load demotes instead of raising, a row the engine would keep configured
+    with its entries refused (`ExplorationConfig.demoted`: no evidence, an unlinked twin) must not count as registered:
+    it would never send. The registration is refused, naming the demotion."""
+    from types import SimpleNamespace
+    fake = SimpleNamespace(arms=(SimpleNamespace(arm_id="Q1"),), demoted={"Q1": "EVIDENCE-ONLY-ORDERS: no evidence"})
+    monkeypatch.setattr(R.X, "config_for", lambda *a, **k: fake)
+    with pytest.raises(R.RegistrationRefused, match="demoted at load"):
+        R._validate("arms: []\n", (ROOT / "config" / "accounts.yaml").read_text(), "icm-demo", "Q1",
+                    ROOT / "config" / "exploration_arms.yaml")
