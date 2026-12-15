@@ -268,6 +268,10 @@ READ_ONCE_FAMILIES: dict[str, frozenset[Window]] = {
     **{f"sr-v3:{u}": frozenset({Window.LEARN}) for u in ("1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d+1w")},
     # geo-v1 (architecture plan 2026-12-11 §5, quant review of S1): the history OOF read 2014-17 is read once
     "geo-v1": frozenset({Window.LEARN}),
+    # box-learn-v1, prereg-2026-12-15-box-learn-v1.md sections B4-B7: the learn OOF read 2014-17, then (winner cells
+    # only, by the evaluator) test_old and confirm, each once; the model and the combination rules on separate keys
+    "box_learn_v1/model": frozenset({Window.LEARN, Window.TEST_OLD, Window.CONFIRM}),
+    "box_learn_v1/rules": frozenset({Window.LEARN, Window.TEST_OLD, Window.CONFIRM}),
 }
 READS_LEDGER = "window_reads.jsonl"     # beside the research registry (state/), never committed
 
