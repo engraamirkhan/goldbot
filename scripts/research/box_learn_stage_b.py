@@ -111,26 +111,29 @@ def fill_leg(stage_a: Path, tfs: list[str], spec: BL.LabelSpec) -> dict[str, Any
 
 
 def prefix_leg(stage_a: Path, tfs: list[str], n: int, seed: int, bars_dir: Path) -> dict[str, Any]:
-    """Per-event prefix truncation of the decision-time levels (boxes, htf boxes, swings, key zones, D_T) and, where
-    the features file exists, the POOL features: rebuilt from minutes cut at each decision, bit-identical."""
+    """Per-event prefix truncation (section B4: `n` seeded events per T over both fit windows) of the decision-time
+    levels (boxes, htf boxes, swings, key zones, D_T): rebuilt from the minutes cut at each decision, bit-identical.
+    The POOL features' own prefix leg is tests/test_box_learn_features.py (run in `upstream`)."""
     res: dict[str, Any] = {}
     rng = np.random.default_rng(seed)
-    for w in WINDOWS:
-        d = stage_a / w
-        lo, hi = WN.bounds(w)
-        bars = None
-        for tf in tfs:
-            c = pd.read_parquet(d / f"candidates_{tf}.parquet").set_index("event_id")
-            pick = c.index[np.sort(rng.choice(len(c), size=min(n, len(c)), replace=False))]
-            if bars is None:
-                first = max(2003, (lo - pd.Timedelta(days=WARMUP_DAYS)).year)
-                b = read_bar_files(bars_dir, first, (hi - pd.Timedelta(1, "ns")).year)
-                ts, bv = utc_index(b["ts_utc"]), utc_index(b["visible_at"])
-                keep = (ts >= lo - pd.Timedelta(days=WARMUP_DAYS)) & (bv <= hi)      # never a bar past the window
-                bars = b.loc[np.asarray(keep)].reset_index(drop=True)
+    for tf in tfs:
+        sizes = {w: len(pd.read_parquet(stage_a / w / f"candidates_{tf}.parquet", columns=["event_id"]))
+                 for w in WINDOWS}
+        pick_all = np.sort(rng.choice(sum(sizes.values()), size=min(n, sum(sizes.values())), replace=False))
+        off = 0
+        for w in WINDOWS:
+            mine = pick_all[(pick_all >= off) & (pick_all < off + sizes[w])] - off
+            off += sizes[w]
+            if not len(mine):
+                continue
+            lo, hi = WN.bounds(w)
+            b = read_bar_files(bars_dir, max(2003, (lo - pd.Timedelta(days=WARMUP_DAYS)).year),
+                               (hi - pd.Timedelta(1, "ns")).year)
+            ts, bv = utc_index(b["ts_utc"]), utc_index(b["visible_at"])
+            bars = b.loc[np.asarray((ts >= lo - pd.Timedelta(days=WARMUP_DAYS)) & (bv <= hi))].reset_index(drop=True)
+            c = pd.read_parquet(stage_a / w / f"candidates_{tf}.parquet").set_index("event_id")
+            full = c.iloc[mine][[k for k in LEVEL_COLS if k in c.columns]]
             vis = utc_index(bars["visible_at"])
-            full = c.loc[pick, [k for k in LEVEL_COLS if k in c.columns]]
-
             res[f"{w}/{tf}"] = BM.prefix_leg(full, functools.partial(_rebuild, c, tf, vis, bars, list(full.columns)))
     return {"ok": all(v["ok"] for v in res.values()), **res}
 
@@ -182,9 +185,10 @@ def smoke(a: argparse.Namespace) -> int:
     t0 = time.perf_counter()
     BM.seed_gate(nn, ms)                                       # computed, not printed (label-free)
     tick("seed_gate_s", t0)
-    oof = np.concatenate([gbm.frame["idx"].to_numpy(int), nn.frame["idx"].to_numpy(int)])
-    if out.touched[oof].any():
-        raise SystemExit("REFUSED: a walk-forward touched an OOF outcome")
+    # expanding folds: 2014-16 OOF rows train later folds; the last OOF year must never have been read
+    last = np.concatenate([d.frame.loc[d.frame["year"] == max(ms.oof_years), "idx"].to_numpy(int) for d in (gbm, nn)])
+    if out.touched[last].any():
+        raise SystemExit("REFUSED: a walk-forward touched an OOF outcome of the last fold")
     t0 = time.perf_counter()
     gv = BM.gbm_values_of(gbm, inp, shuf)
     BM.score(gbm, inp, shuf, ms, seed_read=None, k_eff=7000)
@@ -251,10 +255,16 @@ def read(a: argparse.Namespace) -> int:
                                   log=log)
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "history_read.json").write_text(hr.model_dump_json(indent=2))
-    src = nn if any(hr.seed_gate.passed.values()) else gbm
     rkey = BM.read_key(inp, ms, family=BM.FAMILY_RULES, window="learn", label_hash=info["label_hash"])
     WN.record_read_once(a.ledger, BM.FAMILY_RULES, "learn", ref={"read_key": rkey}, resume_key=rkey)
-    rules = BM.rules_read(src, inp, out, ms, ledger=a.ledger, booked_read=rkey, label_hash=info["label_hash"])
+    # per T: the NN's actions where its seed gate passed, LightGBM's where the NN is UNSTABLE (section B3)
+    stable = {tf for tf, ok in hr.seed_gate.passed.items() if ok}
+    r_nn = BM.rules_read(nn, inp, out, ms, ledger=a.ledger, booked_read=rkey, label_hash=info["label_hash"])
+    r_gb = BM.discover_rules(gbm, inp, out, ms)
+    merged = [r for r in r_nn.rules if r.tf in stable] + [r for r in r_gb.rules if r.tf not in stable]
+    merged.sort(key=lambda r: -(r.train_net_r if r.train_net_r is not None else -np.inf))
+    rules = BM.RuleRead(source=f"nn:{sorted(stable)} lightgbm:{sorted(set(tfs) - stable)}",
+                        rules=tuple(merged[:ms.rule_cap]))
     aids = {**BM.interaction_report(gbm, inp, ms, a.threads), **BM.interaction_report(nn, inp, ms, a.threads)}
     rules = rules.model_copy(update={"shap_main": aids.get("shap_main", {}), "friedman_h": aids.get("friedman_h", {})})
     (a.out / "rules_read.json").write_text(rules.model_dump_json(indent=2))
