@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -385,3 +386,71 @@ def test_no_engine_or_order_path_imported() -> None:
     imports = [ln for ln in src.splitlines() if ln.lstrip().startswith(("import ", "from "))]
     for bad in ("goldbot.engine", "goldbot.risk", "goldbot.ops", "MetaTrader5"):
         assert not any(bad in ln for ln in imports), bad
+
+
+# ------------------------------------------------------------------------------------------------ quant rulings 2026-12-15
+def test_ruling1_no_nan_share_filter_and_pooled_inputs() -> None:
+    inputs, out = synth(60, tfs=("15m", "4h"), signal=1.5)
+    x = inputs.X.copy()
+    four = (inputs.events["tf"] == "4h").to_numpy()
+    x.loc[four, BF.POOL[0]] = np.nan                          # the signal column: structurally NaN on 4h
+    sparse = BF.POOL[1]
+    x[sparse] = np.where(np.random.default_rng(1).random(len(x)) < 0.9, np.nan, x[sparse])   # 90 % NaN
+    inputs = dataclasses.replace(inputs, X=x)
+    tr = np.flatnonzero(BM.train_mask(inputs.events, 2014, 5))
+    sel = BM.stability_select(inputs.take(tr), out.take(tr), SMALL, seed=1, threads=1)
+    assert BF.POOL[0] in sel.names                              # selected on its 15m rows: no NaN-share drop
+    # an all-NaN column is never dropped up front: it is ranked by frequency like every other
+    x2 = inputs.X.copy()
+    x2[BF.POOL[2]] = np.nan
+    sel2 = BM.stability_select(dataclasses.replace(inputs, X=x2).take(tr), out.take(tr),
+                               SMALL.model_copy(update={"n_select": 37}), seed=1, threads=1)
+    assert len(sel2.freq) and BF.POOL[2] not in sel2.freq or sel2.freq.get(BF.POOL[2], 0.0) == 0.0
+    assert BM.stability_selection_candidates(len(BF.POOL)) == len(BF.POOL)
+    # one pooled model over T, tf an input (section B1: 37 + side + tf)
+    assert "tf" in BM.model_inputs(list(BF.POOL[:37]), "nn")
+
+
+def test_ruling2_infeasible_template_never_selected_nor_scored() -> None:
+    inputs, out = synth(40, tfs=("4h",))
+    bad = [i for i, t in enumerate(BM.TEMPLATES) if t[1] in ("S_box", "S_bh1", "S_bh1.5")]
+    zero = np.arange(len(inputs.mask)) % 2 == 0                # box height 0 on half the events
+    mask = inputs.mask.copy()
+    mask[np.ix_(zero, bad)] = False
+    atr = out._a["atr"].copy()
+    atr[np.ix_(zero, bad)] = 50.0                              # huge (unservable) labels where infeasible
+    out2 = BM.Outcomes(**{**out._a, "atr": atr})
+    inputs = dataclasses.replace(inputs, mask=mask)
+    dec = BM.walk_forward(inputs, out2, SMALL, "lightgbm", years=(2016, 2017))
+    fr = dec.frame
+    rows = fr["idx"].to_numpy(int)
+    chosen = fr["tpl"].to_numpy(int)
+    assert not any(zero[r] and t in bad for r, t in zip(rows, chosen, strict=True))
+    # C_best is chosen on the rows where each template exists, never scoring an infeasible row as 0
+    tr = np.flatnonzero(BM.train_mask(inputs.events, 2017, 5))
+    v = BM._c_best_values(inputs.take(tr), out2.take(tr))
+    j = bad[0]
+    feas = mask[tr, j]
+    assert np.isclose(v["4h"][j], np.nanmean(np.nan_to_num(atr[tr, j], nan=0.0)[feas]))
+    # the permutation control averages only the permuted decisions that exist for the row
+    frame = pd.DataFrame({"tpl": [bad[0], 0], "kept": [True, True]})
+    m = np.ones((2, BM.N_TPL), bool)
+    m[1, bad[0]] = False
+    o = out2.take(np.array([0, 1]))
+    e_dec, _ = BM.perm_expectation(frame, o, m, np.array(["c", "c"]))
+    assert np.isclose(e_dec[1], np.nan_to_num(o.atr[1, 0], nan=0.0))   # the infeasible decision is left out
+
+
+def test_ruling3_c5_mask_required_for_the_official_fit(tmp_path: Path) -> None:
+    with pytest.raises(BM.C5Missing):
+        BM.c5_failed(tmp_path / "c5-result.json", required=True)
+    assert BM.c5_failed(tmp_path / "c5-result.json", required=False) == ()
+    (tmp_path / "c5-result.json").write_text('{"failed": ["d1_ret_1", "not_a_column"]}')
+    with pytest.raises(ValueError):
+        BM.c5_failed(tmp_path / "c5-result.json", required=True)
+    d = [c for c in BF.GROUPS["D"]][:2]
+    (tmp_path / "c5-result.json").write_text(json.dumps({"failed": d}))
+    assert BM.c5_failed(tmp_path / "c5-result.json", required=True) == tuple(d)
+    f = pd.DataFrame(np.ones((3, len(BF.POOL))), columns=list(BF.POOL))
+    g = BM.apply_c5(f, d)
+    assert g[d].isna().all().all() and g.drop(columns=d).notna().all().all()
