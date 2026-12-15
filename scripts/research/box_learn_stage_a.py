@@ -2,7 +2,7 @@
 bars (docs/research/prereg-2026-12-15-box-learn-v1.md, frozen at 4e7a3261, sections A1-A2).
 
     uv run python scripts/research/box_learn_stage_a.py --window learn --from 2012-03-01 --to 2012-04-01 \
-        --half-spread-bp <h> --out ~/tmp/box-learn/2012-03
+        --out ~/tmp/box-learn/2012-03
 
 Writes, under --out (outside the repository; market-derived rows never enter it, ADR 0048):
 - rows_1m.parquet: the 1m rows file (ts_utc, visible_at, mid OHLC) the path index points into; its sha256 is in the
@@ -70,6 +70,14 @@ def span(window: str, lo: str, hi: str) -> tuple[pd.Timestamp, pd.Timestamp, pd.
     return a, b, w_hi
 
 
+def fit_events(cands: pd.DataFrame, window: str) -> pd.DataFrame:
+    """Only events decided inside the fit window reach the rows: warm-up bars from an earlier window (learn reads
+    2008-09 test_old bars as state, quant 2026-12-15 item 7) never give a labelled event, whatever its horizon."""
+    lo, hi = WN.bounds(window)
+    dec = utc_index(cands["decision_utc"])
+    return cands[(dec >= lo) & (dec < hi)].reset_index(drop=True)
+
+
 def load_bars(bars_dir: Path, lo: pd.Timestamp, hi: pd.Timestamp, cut: pd.Timestamp) -> pd.DataFrame:
     first = (lo - pd.Timedelta(days=WARMUP_DAYS)).year
     last = min(hi + pd.Timedelta(days=TAIL_DAYS), cut).year
@@ -100,8 +108,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--window", required=True, choices=FIT_WINDOWS)
     ap.add_argument("--from", dest="lo", required=True)
     ap.add_argument("--to", dest="hi", required=True)
-    ap.add_argument("--half-spread-bp", type=float, required=True,
-                    help="h, the frozen half spread in bp of the level (the card names it but gives no value)")
     ap.add_argument("--tfs", default=",".join(BC.TIMEFRAMES))
     ap.add_argument("--bars-dir", type=Path, default=DEFAULT_BARS)
     ap.add_argument("--out", type=Path, required=True)
@@ -116,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
     if unknown:
         raise Refused(f"unknown timeframes {unknown}")
     lo, hi, cut = span(a.window, a.lo, a.hi)
-    spec = BL.LabelSpec(half_spread_bp=a.half_spread_bp)
+    spec = BL.LabelSpec()
     out.mkdir(parents=True, exist_ok=True)
     timing: dict[str, float] = {}
     t0 = time.perf_counter()
@@ -137,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
     t2 = time.perf_counter()
     jobs = []
     for tf in (t for t in tfs if t in BC.PRIMARY_TFS):
-        c = cands[tf]
+        c = fit_events(cands[tf], a.window)
         n = max(1, min(a.chunks, len(c)))
         for k in range(n):
             part = c.iloc[k * len(c) // n:(k + 1) * len(c) // n]
@@ -161,7 +167,8 @@ def main(argv: list[str] | None = None) -> int:
         "bars_dir": str(a.bars_dir), "label_spec": spec.model_dump(mode="json"), "label_hash": spec.label_hash(),
         "rows_1m_sha256": _sha256(rows_path), "n_rows_1m": int(len(bars)),
         "n_candidates": {tf: int(len(c)) for tf, c in cands.items()},
-        "n_entries": int(len(entries)), "n_labels": int(len(labels)), "timing_s": timing}
+        "gbpusd": spec.gbpusd, "gbpusd_source": spec.gbpusd_source,
+        "official": spec.gbpusd is not None, "n_entries": int(len(entries)), "n_labels": int(len(labels)), "timing_s": timing}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True))
     print(json.dumps({"out": str(out), "n_candidates": manifest["n_candidates"], "n_labels": manifest["n_labels"],
                       "timing_s": {k: round(v, 1) for k, v in timing.items()}}, indent=2))

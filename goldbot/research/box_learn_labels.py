@@ -5,8 +5,8 @@ Entries (section A1; times on 1m bars stamped at their open, `visible_at` = clos
 0 s for 15m+):
 - E1 (descriptive): a limit at the broken edge L, alive for ENTRY_TTL_BARS bars of T. It fills on the first 1m bar
   opening at or after decision + delay and closing by the close of T bar t + 4 whose ask (long) / bid (short) trades
-  at least one tick through L: mid low <= L - h - tick (long), mid high >= L + h + tick (short), h the frozen half
-  spread. Fill at L (a gap never improves it): entry mid L - h (long), L + h (short). The fill bar counts for the stop
+  at least one tick through L: mid low <= L - h - tick (long), mid high >= L + h + tick (short), h = half W2's quoted
+  spread (W2_SPREAD_BP) x the session factor of that minute. Fill at L (a gap never improves it): entry mid L - h (long), L + h (short). The fill bar counts for the stop
   (a fill bar touching the stop is a stop) but not for the target (its high may predate the fill).
 - E1m (servable): a market order at the close of that first touching bar (+ delay): entry = its mid close; the path
   starts on the next bar.
@@ -22,17 +22,18 @@ newest confirmed T pivot beyond the entry -/+ 0.1 ATR, from the pivots the decis
 S_D (D_T = k x ATR14, section A4), S_none (no stop; descriptive, never served). Exits: X_next (the nearest T box edge
 strictly beyond the entry, the broken box excluded, boxes at decision; none = NO_NEXT_BOX: the hold alone), X_htf (the
 next rung's nearest edge beyond the entry), X_kz (the nearest opposing zone beyond the entry: a resistance-role zone
-above a long's entry, support below a short's; its price), X_kz80 (the first zone beyond the entry with strength_pct
->= 80; none while strength_pct is None), X_2R (2 x the stop distance), X_run (break-even at +1 R, then trail one stop
+above a long's entry, support below a short's; its near edge), X_kz80 (the first zone beyond the entry with strength_pct
+>= 80, its near edge; none while strength_pct is None), X_2R (2 x the stop distance), X_run (break-even at +1 R, then trail one stop
 distance under the best high of the bars before). Every template also has the time exit: the close of the T bar
 HOLD_BARS - 1 bars after the T bar holding the entry (the hold counts from the fill), at the last 1m close by then.
 
 Replay (section A2): mid prices; a bar touching stop and target is a stop; a gapped stop fills at the bar's open (never
 better than the stop); a target fills at the target; a trail level for bar j uses bars before j only. Costs, round
-trip charged once: RT_BP x the session factor of the entry's session (frozen, in the label hash) + OVERSHOOT_BP on a
+trip charged once: RT_BP x (half the entry minute's session factor + half the exit minute's; frozen, in the label hash) + OVERSHOOT_BP on a
 stop exit, both in bp of the entry mid, + swap per rollover night actually crossed (Wednesday x 3; the research
 rate on the trade's own notional, never credited). Labels in $/oz (net_usd), ATR_T (net_atr) and own R (net_r, the
-template's stop distance, clipped at +/- CLIP_R; NaN for S_none). Feasibility flags are label-free and stored next
+template's stop distance, clipped at +/- CLIP_R; NaN for S_none). net_atr is NOT clipped: the model lane's level head
+trains on it with Huber delta 1.0 ATR_T. X_kz / X_kz80 target the zone's near edge (lo for a long, hi for a short). Feasibility flags are label-free and stored next
 to the label (beyond_dt: the stop lies beyond D_T, infeasible for serving; target_r: room in R), never applied here.
 
 The 1m rows file is the record: every (event, entry) carries [path_start, path_end), its rows in that file, so any
@@ -55,6 +56,7 @@ from goldbot.labels.triple_barrier import SwapSpec, _server_days
 from goldbot.research import arms as A
 from goldbot.research import box_learn_candidates as BC
 from goldbot.research.arm_rules_redbox import next_edge
+from goldbot.research.history_replay import RT_BP as _W2_RT_BP
 
 ENTRIES = ("E1", "E1m", "EK", "EKm", "E0")
 SERVABLE_ENTRIES = ("E1m", "EKm", "E0")
@@ -66,6 +68,21 @@ EXITS = ("X_next", "X_htf", "X_kz", "X_kz80", "X_2R", "X_run")
 TEMPLATES = tuple((e, s, x) for e in SERVABLE_ENTRIES for s in SERVABLE_STOPS for x in EXITS)
 assert len(TEMPLATES) == 180                                    # section B2: 3 x 10 x 6
 
+# h (quant sign-off 2026-12-15, item 1): half the quoted-spread component of the W2 cost of record. W2's $0.23 round
+# trip at $4,000 (RT_BP 0.575 bp) is p90 spread both legs $0.12 + slippage upper CI $0.05 + commission $0.06
+# (docs/research/cost-model-1m-2026-10-25.md line 20; docs/research/prereg-2026-11-24-rb-history.md section 5), so the
+# quoted spread is 0.12 / 0.23 of RT_BP = 0.30 bp and h = 0.15 bp x the session factor of the fill minute.
+W2_RT_USD, W2_SPREAD_USD = 0.23, 0.12
+W2_SPREAD_BP = _W2_RT_BP * W2_SPREAD_USD / W2_RT_USD     # 0.30 bp
+# GBPUSD for the GBP feasibility masks (item 8): the broker's GBPUSD daily close of 2026-12-14. TODO(box-learn-v1):
+# not available locally (raw/broker_m1 holds XAUUSD only, to 2026-11-25; raw/daily/gbpusd.parquet is Dukascopy, to
+# 2025-09-30). Set it, with its source, from the broker's D1 bar before the first official label; until then the
+# masks are left empty (None), never guessed.
+GBPUSD_2026_12_14: float | None = None
+GBPUSD_SOURCE = "TODO: broker (icm) GBPUSD D1 close 2026-12-14, not in the local store"
+MAX_LOSS_GBP = {"15m": 25.0, "1h": 40.0, "4h": 65.0}       # section A4: BXL15 / BXL1H / BXL4H per-trade max_loss
+DAY_LIMIT_DEMO_GBP = 220.0                                  # icm-probe daily_loss_limit_abs (config/accounts.yaml)
+DAY_LIMIT_1K_GBP = 50.0                                     # section A2 (b): a GBP 1,000 account with a GBP 50 day
 DT_EPS = 1e-9                                                  # $/oz: float slack of the D_T comparison
 # entry statuses
 FILLED, NO_RETEST, NO_BAR, TRUNCATED, EK_NONE, EK_FAR = "FILLED", "NO_RETEST", "NO_BAR", "TRUNCATED", "EK_NONE", "EK_FAR"
@@ -81,7 +98,15 @@ class LabelSpec(FrozenRecord):
     """Every constant a label depends on; `label_hash` covers all of them (the cost factors are frozen into it)."""
     spec_id: str = "box-learn-v1-labels"
     card_sha: str = BC.CARD_SHA
-    half_spread_bp: float = Field(gt=0)          # h, the frozen half spread (bp of the level); no default: see report
+    spread_bp: float = Field(W2_SPREAD_BP, gt=0)  # W2's quoted spread (bp); h = spread_bp / 2 x session factor
+    spread_source: str = "W2 $0.12 p90 spread both legs of the $0.23 round trip (cost-model-1m-2026-10-25.md)"
+    gbpusd: float | None = Field(GBPUSD_2026_12_14, gt=0)
+    gbpusd_source: str = GBPUSD_SOURCE
+    lot: float = BC.LOT
+    contract_oz: float = 100.0
+    max_loss_gbp: dict[str, float] = Field(default_factory=lambda: dict(MAX_LOSS_GBP))
+    day_limit_demo_gbp: float = DAY_LIMIT_DEMO_GBP
+    day_limit_1k_gbp: float = DAY_LIMIT_1K_GBP
     tick: float = Field(0.01, gt=0)              # XAUUSD: 2 digits (config/instruments.yaml)
     rt_bp: float = 0.575                         # W2 round trip (history_replay.RT_BP)
     overshoot_bp: float = 1.75                   # W2 stop-exit overshoot (history_replay.OVERSHOOT_BP)
@@ -103,8 +128,13 @@ class LabelSpec(FrozenRecord):
         return hashlib.sha256(json.dumps(self.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
 
 
-def half_spread(spec: LabelSpec, level: float) -> float:
-    return spec.half_spread_bp * 1e-4 * level
+def factor(spec: LabelSpec, session: str) -> float:
+    return float(spec.session_factor[session])
+
+
+def half_spread(spec: LabelSpec, level: float, session: str) -> float:
+    """h at `level` for a fill minute in `session`: half W2's quoted spread x the session's cost factor."""
+    return 0.5 * spec.spread_bp * factor(spec, session) * 1e-4 * level
 
 
 # ------------------------------------------------------------------------------------------------ levels
@@ -160,13 +190,14 @@ def exit_levels(row: Any, entry: float, spec: LabelSpec) -> dict[str, float]:
     out = {"X_next": next_edge(tops, bots, entry, side, int(row["broken_k"]))}
     ht, hb = _arr(row, "htf_tops"), _arr(row, "htf_bots")
     out["X_htf"] = next_edge(ht, hb, entry, side, -1) if len(ht) else float("nan")
-    p, role, pct = _arr(row, "kz_price"), _arr(row, "kz_role"), _arr(row, "kz_strength_pct")
-    ahead = p > entry if side > 0 else p < entry
+    role, pct = _arr(row, "kz_role"), _arr(row, "kz_strength_pct")
+    near = _arr(row, "kz_lo") if side > 0 else _arr(row, "kz_hi")        # the edge a move reaches first
+    ahead = near > entry if side > 0 else near < entry
     opp = ahead & (role == (1 if side > 0 else -1))
-    out["X_kz"] = float((p[opp].min() if side > 0 else p[opp].max())) if opp.any() else float("nan")
+    out["X_kz"] = float((near[opp].min() if side > 0 else near[opp].max())) if opp.any() else float("nan")
     with np.errstate(invalid="ignore"):
         strong = ahead & np.isfinite(pct) & (pct >= spec.kz80_pct)
-    out["X_kz80"] = float((p[strong].min() if side > 0 else p[strong].max())) if strong.any() else float("nan")
+    out["X_kz80"] = float((near[strong].min() if side > 0 else near[strong].max())) if strong.any() else float("nan")
     return out
 
 
@@ -218,11 +249,14 @@ def nights(m: Minutes, entry_day: Any, exit_rows: np.ndarray, swap: SwapSpec) ->
     return (np.busday_count(d0, d1, weekmask="1111100") + 2 * np.busday_count(d0, d1, weekmask="".join(mask))).astype(int)
 
 
-def touches(m: Minutes, a: int, z: int, side: int, level: float, h: float, tick: float) -> int:
-    """The first row in [a, z) whose ask (long) / bid (short) trades at least one tick through `level`; -1 for none."""
+def touches(m: Minutes, a: int, z: int, side: int, level: float, spec: LabelSpec) -> int:
+    """The first row in [a, z) whose ask (long) / bid (short) trades at least one tick through `level`, h at each
+    minute's own session factor; -1 for none."""
     if z <= a:
         return -1
-    hit = m.lo[a:z] <= level - h - tick if side > 0 else m.h[a:z] >= level + h + tick
+    f = np.array([factor(spec, x) for x in m.sess_ts[a:z]])
+    h = 0.5 * spec.spread_bp * f * 1e-4 * level
+    hit = m.lo[a:z] <= level - h - spec.tick if side > 0 else m.h[a:z] >= level + h + spec.tick
     j = int(np.argmax(hit))
     return a + j if hit[j] else -1
 
@@ -275,7 +309,7 @@ def walk(m: Minutes, a: int, z: int, side: int, entry: float, stop: float, targe
 ENTRY_COLS = ("event_id", "tf", "entry", "status", "level_px", "fill_row", "entry_utc", "entry_mid", "session",
               "path_start", "path_end", "exit_deadline_utc", "mfe_usd", "mae_usd")
 LABEL_COLS = ("event_id", "entry", "stop", "exit", "status", "servable", "stop_px", "stop_dist", "target_px",
-              "target_r", "beyond_dt", "no_target", "exit_row", "exit_reason", "nights", "gross_usd", "cost_usd",
+              "target_r", "beyond_dt", "risk_usd_lot", "feasible_demo", "feasible_1k", "no_target", "exit_row", "exit_reason", "nights", "gross_usd", "cost_usd",
               "swap_usd", "net_usd", "net_atr", "net_r")
 
 
@@ -317,19 +351,19 @@ def _entry(m: Minutes, tb: TBars, row: Any, name: str, spec: LabelSpec, cut_ns: 
                 out["status"] = st
                 return out
         out["level_px"] = lvl
-        h = half_spread(spec, lvl)
         a = int(np.searchsorted(m.ts, dec_ns + delay_ns, side="left"))      # opens at or after decision + delay
         ttl = t + spec.entry_ttl_bars
         ttl_ns = int(tb.vis_ns[ttl]) if ttl < len(tb.vis_ns) else None
         z_ns = cut_ns if ttl_ns is None else min(ttl_ns, cut_ns)
         z = int(np.searchsorted(m.vis, z_ns, side="right"))                 # closes by the TTL end (and the cut)
-        j = touches(m, a, z, side, lvl, h, spec.tick)
+        j = touches(m, a, z, side, lvl, spec)
         if j < 0:
             complete = ttl_ns is not None and ttl_ns <= cut_ns and len(m.vis) and int(m.vis[-1]) >= ttl_ns
             out["status"] = NO_RETEST if complete else TRUNCATED
             return out
         if name in ("E1", "EK"):
-            out.update(fill_row=j, entry_ns=int(m.ts[j]), entry_mid=lvl - side * h, path_start=j, target_from=1,
+            out.update(fill_row=j, entry_ns=int(m.ts[j]), entry_mid=lvl - side * half_spread(spec, lvl, str(m.sess_ts[j])),
+                       path_start=j, target_from=1,
                        entry_day=m.sday_ts[j], session=str(m.sess_ts[j]))
         else:
             if j + 1 >= len(m.ts):
@@ -403,7 +437,8 @@ def _template_rows(m: Minutes, row: Any, name: str, en: dict[str, Any], spec: La
             for x in EXITS:
                 out.append({**base, "stop": s, "exit": x, "status": st, "servable": _servable(name, s),
                             "stop_px": nan, "stop_dist": nan, "target_px": nan, "target_r": nan,
-                            "beyond_dt": None, "no_target": None, "exit_row": -1, "exit_reason": "", "nights": 0,
+                            "beyond_dt": None, "risk_usd_lot": nan, "feasible_demo": None, "feasible_1k": None,
+                            "no_target": None, "exit_row": -1, "exit_reason": "", "nights": 0,
                             "gross_usd": zero, "cost_usd": zero, "swap_usd": zero, "net_usd": zero,
                             "net_atr": zero, "net_r": zero})
         return out
@@ -411,8 +446,7 @@ def _template_rows(m: Minutes, row: Any, name: str, en: dict[str, Any], spec: La
     target_from = int(en["target_from"])
     stops = stop_levels(row, e, spec)
     exits = exit_levels(row, e, spec)
-    factor = float(spec.session_factor.get(en["session"], max(spec.session_factor.values())))
-    rt_usd = spec.rt_bp * factor * 1e-4 * e
+    f_in = factor(spec, en["session"])
     ov_usd = spec.overshoot_bp * 1e-4 * e
     swap_rate = float(np.abs(spec.swap.usd_per_oz_at(np.array([side]), e))[0])
     for s in STOPS:
@@ -447,10 +481,12 @@ def _template_rows(m: Minutes, row: Any, name: str, en: dict[str, Any], spec: La
             n_nights = int(nights(m, en["entry_day"], np.array([w.pos]), spec.swap)[0])
             gross = side * (w.price - e)
             sw = n_nights * swap_rate
+            f_out = factor(spec, str(m.sess_ts[w.pos]))                 # the exit minute's session
+            rt_usd = spec.rt_bp * 1e-4 * e * (0.5 * f_in + 0.5 * f_out)
             cost = rt_usd + (ov_usd if w.reason == "stop" else 0.0) + sw
             net = gross - cost
             r.update(status=OK, target_px=tp, target_r=(side * (tp - e) / d) if np.isfinite(tp) and d > 0 else nan,
-                     beyond_dt=beyond_dt(s, d, d_t), no_target=no_target,
+                     beyond_dt=beyond_dt(s, d, d_t), **_masks(spec, str(row["tf"]), s, d), no_target=no_target,
                      exit_row=w.pos, exit_reason=w.reason, nights=n_nights, gross_usd=gross, cost_usd=cost,
                      swap_usd=sw, net_usd=net, net_atr=net / a_t,
                      net_r=float(np.clip(net / d, -spec.clip_r, spec.clip_r)) if s != "S_none" else nan)
@@ -466,13 +502,28 @@ def beyond_dt(stop: str, d: float, d_t: float) -> bool:
     return not (np.isfinite(d) and np.isfinite(d_t) and d <= d_t + DT_EPS)
 
 
+def _masks(spec: LabelSpec, tf: str, stop: str, d: float) -> dict[str, Any]:
+    """Section A2 feasibility at the fixed lot (label-free): the stop's risk at the lot, in $, and in GBP at the frozen
+    GBPUSD against (a) the arm's max_loss and icm-probe's day (binding) and (b) the arm's max_loss and a GBP 1,000
+    account's GBP 50 day (reported). None without a stop or without a frozen GBPUSD."""
+    if stop == "S_none" or not np.isfinite(d):
+        return {"risk_usd_lot": float("nan"), "feasible_demo": None, "feasible_1k": None}
+    usd = d * spec.lot * spec.contract_oz
+    if spec.gbpusd is None:
+        return {"risk_usd_lot": usd, "feasible_demo": None, "feasible_1k": None}
+    gbp, cap = usd / spec.gbpusd, spec.max_loss_gbp[tf]
+    return {"risk_usd_lot": usd, "feasible_demo": bool(gbp <= min(cap, spec.day_limit_demo_gbp)),
+            "feasible_1k": bool(gbp <= min(cap, spec.day_limit_1k_gbp))}
+
+
 def _servable(entry: str, stop: str) -> bool:
     return entry in SERVABLE_ENTRIES and stop in SERVABLE_STOPS
 
 
 def _na(r: dict[str, Any], status: str) -> dict[str, Any]:
     nan = float("nan")
-    r.update(status=status, target_px=nan, target_r=nan, beyond_dt=None, no_target=None, exit_row=-1,
+    r.update(status=status, target_px=nan, target_r=nan, beyond_dt=None, risk_usd_lot=nan, feasible_demo=None,
+             feasible_1k=None, no_target=None, exit_row=-1,
              exit_reason="", nights=0, gross_usd=nan, cost_usd=nan, swap_usd=nan, net_usd=nan, net_atr=nan,
              net_r=nan)
     return r
