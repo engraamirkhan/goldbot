@@ -205,10 +205,11 @@ def smoke(a: argparse.Namespace) -> int:
     t0 = time.perf_counter()
     BM.discover_rules(gbm, inp, shuf, ms)
     tick("rules_surrogate_s", t0)
-    t0 = time.perf_counter()
-    BM.interaction_report(gbm, inp, ms, a.threads)
-    BM.interaction_report(nn, inp, ms, a.threads)
-    tick("shap_and_friedman_h_s", t0)
+    if not a.skip_h:
+        t0 = time.perf_counter()
+        BM.interaction_report(gbm, inp, ms, a.threads)
+        BM.interaction_report(nn, inp, ms, a.threads)
+        tick("shap_and_friedman_h_s", t0)
     t0 = time.perf_counter()
     BM.shuffle_leg(inp, out, ms, "lightgbm", threads=a.threads)
     tick("leak_shuffle_lightgbm_s", t0)
@@ -294,6 +295,7 @@ def main(argv: list[str] | None = None) -> int:
             s.add_argument("--tfs", default="4h")
             s.add_argument("--stub-features", action="store_true")
             s.add_argument("--skip-main", action="store_true", help="one LightGBM fold only (main steps timed already)")
+            s.add_argument("--skip-h", action="store_true", help="skip the Friedman H timing")
         else:
             s.add_argument("--registry", type=Path, required=True)
             s.add_argument("--ledger", type=Path, required=True)
