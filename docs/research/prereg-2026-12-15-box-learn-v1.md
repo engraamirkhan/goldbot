@@ -15,7 +15,7 @@ Principal ML researcher, 2026-12-15. Owner directives of 2026-12-15, in his word
 Standing directives: no added spend, and "retrain and fine tune weights based on the output".
 
 **Status: rev 5, FROZEN** (rev 4 quant SIGN WITH CHANGES, findings 1-8 applied in rev 5; RD signed at 8716ef94).
-Frozen card sha: `FROZEN_SHA_PLACEHOLDER`. Any change after this commit is a new revision under §9's K rules.
+Frozen card sha: `4e7a32611b26ca7b575e5abe8dffd93b03d615b4` (the rev 5 freeze commit; this header line is the only change after it). Any other change is a new revision under §9's K rules.
 - Rev 1 (2c115191) received quant-reviewer SIGN WITH CHANGES. Findings 1-8 were applied in rev 2 (62ba7680) and are
   kept here (§13).
 - Rev 3 restructures the card into the owner's sequence: Stage A (data), Stage B (learn), Stage C (run). It adds the
