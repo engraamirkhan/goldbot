@@ -56,7 +56,6 @@ from goldbot.config import DEFAULT_SETTINGS, ROOT, Settings, TelegramSettings, s
 from goldbot.data.calendar import DEFAULT_SESSIONS, SessionTable
 from goldbot.data.crossfeed import check_reconciliation
 from goldbot.data.ticks import check_tick_record
-from goldbot.data.tv_ideas import check_tv_ideas
 from goldbot.ops.checks._base import (
     _RANK,
     BACKUP_FAIL_H,
@@ -181,7 +180,6 @@ from goldbot.ops.checks.feeds import (
     check_feature_versions,
     check_growth_test,
     check_model_serving,
-    check_model_watch,
     check_news,
     check_news_blackout_cap,
     check_pnl_basis,
@@ -230,7 +228,6 @@ from goldbot.ops.checks.risk import (
 )
 from goldbot.ops.checks.rl_chain import check_rl_chain  # rl-v1 daily chain marks (registers it)
 from goldbot.ops.checks.rl_gap import check_rl_gap  # rl-v1 fill-gap watch, R201 Phase B (registers it)
-from goldbot.ops.checks.self_retrain import check_self_retrain  # owner 2026-11-24 (registers it)
 from goldbot.ops.checks.services import (
     SKEW_CLICK_SOURCE,
     SKEW_REASON_CHARS,
@@ -249,19 +246,11 @@ from goldbot.ops.checks.services import (
     check_schema_skew,
     check_service_schema_skew,
 )
-from goldbot.ops.checks.sr_v4_gate import (
-    check_sr_v4_gate,  # sr-v4 Phase B gate fail-closed causes (registers it)
-    check_sr_v4_gate_rates,  # BACKLOG 288: its rate rules on a notifying line (registers it)
-)
-from goldbot.ops.checks.sr_v4_harm import (
-    check_sr_v4_harm,  # sr-v4 rev 9 (9) harm watch envelope (registers it)
-)
 from goldbot.ops.checks.vantage_cohort import (
     check_vantage_cohort_end_due,  # vantage cohort rule 7, counts only (registers it)
 )
 from goldbot.ops.limits_job import check_limits_controller, check_limits_coverage
 from goldbot.ops.observe import check_observe
-from goldbot.ops.sr_v4_cost_inputs import check_cost_feed_stale  # sr-v4 Phase B cost inputs (registers it)
 from goldbot.ops.swap_reconcile import check_swap_reconcile
 
 # the public surface: every name this module exposed before the checks moved to goldbot/ops/checks/ (callers and
@@ -420,11 +409,6 @@ __all__ = [
     "check_limits_coverage",
     "check_long_history",
     "check_pit_stamp_epoch",
-    "check_self_retrain",
-    "check_cost_feed_stale",
-    "check_sr_v4_harm",
-    "check_sr_v4_gate",
-    "check_sr_v4_gate_rates",
     "check_rl_chain",
     "check_checkout_drift",
     "check_checkout_drift_mt5",
@@ -443,7 +427,6 @@ __all__ = [
     "check_exit_latency",
     "check_loss_caps",
     "check_model_serving",
-    "check_model_watch",
     "check_monthly_review",
     "check_news",
     "check_news_blackout_cap",
@@ -468,7 +451,6 @@ __all__ = [
     "check_throttle",
     "check_tick_errors",
     "check_tick_record",
-    "check_tv_ideas",
     "check_observe",
     "exit_code",
     "heartbeat_path",
@@ -771,7 +753,6 @@ NOTIFY_ON_WARN = ("daily_cap:", "weekly_cap:", "order_failed:", "backup_age", "b
                   "duplicate_engine:",   # ADR 0091 S1: a second engine refused, told once
                   "duplicate_engine_1h:",   # ... and again once the refusals have run an hour
                   "quote_age:",  # incident 2026-11-18/19: a traded symbol's quote stale in its open session
-                  "sr_v4_gate_rates:",  # BACKLOG 288: the sr-v4 gate's late/dropped/fail-open/write/stale rates
                   "rl_chain",  # rl-v1: a chain step left its mark pending (the day's fit skipped) or a posterior > 49 h
                   "bars:dukascopy",  # SRE review 12-09 C1: research bars stale past 8.5 d (a failed or throttled pull)
                   "checkout_drift")  # incident 2026-12-01: brain and checkout_drift:mt5:<box>; tracked changes or a moved HEAD

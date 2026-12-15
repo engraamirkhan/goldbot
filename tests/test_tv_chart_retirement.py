@@ -32,7 +32,8 @@ def test_a_retired_tradingview_chart_module_is_gone(module):
 
 def test_the_authors_ideas_collector_stays():
     ideas = importlib.import_module("goldbot.data.tv_ideas")
-    assert callable(ideas.main) and callable(ideas.check_tv_ideas)
+    assert callable(ideas.main)
+    assert not hasattr(ideas, "check_tv_ideas")           # its health line went with the focus directive 2026-12-15
 
 
 @pytest.mark.parametrize("spec", ["exploration_arms.yaml", "spec_arms.yaml"])

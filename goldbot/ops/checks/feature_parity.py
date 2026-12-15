@@ -1,7 +1,8 @@
 """Health `parity:<model_version>`: train/serve feature parity of every served self-retrain model (G7 red-team
 2026-12-07, CTO F7 / research-director finding 2; docs/data/feature-parity-2026-12-07.md).
 
-A served model (aux.db `self_retrain_models`, status active or shadow) is trained on the nightly point-in-time
+A served model (aux.db `self_retrain_models`, status active or shadow, of a spec not in
+`learning_contract.CLOSED_SPECS`: the focus directive 2026-12-15 closes sr-v2 and sr-v4) is trained on the nightly point-in-time
 snapshots (research/feature_snapshots.py, `exploration_feature_snapshots`) and scores the engine's own decision-time
 vector (engine/shadow_scoring.py, `exploration_model_scores.vector_sha256`). Both vectors are kept in
 `exploration_feature_vectors`, so parity is a join: over the last WINDOW_D days, of the model's scored candidates that
@@ -85,9 +86,11 @@ def model_inputs(model_json: str | None) -> list[str] | None:
 def parity(con: sqlite3.Connection, *, since: pd.Timestamp, until: pd.Timestamp) -> list[dict[str, Any]]:
     """Per served model (newest first): joined candidates, how many match on its inputs and on every column, and the
     columns differing most often."""
+    from goldbot.ops.checks.learning import open_spec_sql
+    open_sql, closed = open_spec_sql()        # a closed spec's model has no parity line (focus 2026-12-15)
     models = con.execute(
-        f"SELECT model_version, model FROM self_retrain_models WHERE status IN ({','.join('?' * len(SERVED))}) "
-        "ORDER BY recorded_ns DESC, model_version", SERVED).fetchall()
+        f"SELECT model_version, model FROM self_retrain_models WHERE status IN ({','.join('?' * len(SERVED))})"
+        f"{open_sql} ORDER BY recorded_ns DESC, model_version", (*SERVED, *closed)).fetchall()
     from goldbot.research.feature_snapshots import READ_RULE
     lo, hi = int(since.value), int(until.value)
     vectors: dict[str, dict[str, Any] | None] = {}

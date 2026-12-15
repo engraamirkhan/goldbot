@@ -221,11 +221,10 @@ def test_the_watch_closes_at_the_twelfth_trade_and_is_capped_at_eight_weeks(tmp_
     assert model_watch(ctx2, promoted + pd.Timedelta(days=58)) == {}
 
 
-def test_a_watch_too_short_to_alarm_reports_cannot_alarm_and_warns_in_health(tmp_path):
+def test_a_watch_too_short_to_alarm_reports_cannot_alarm(tmp_path):
+    """(Its health line went with the focus directive 2026-12-15; the job still records `cannot_alarm`.)"""
     import json
 
-    from goldbot.ops.health import check_model_watch
-    from tests.test_health import make_ctx
     ctx = _watch_ctx(tmp_path)
     t = pd.Timestamp("2026-09-01", tz="UTC")
     _, b = _promote_pair(ctx, t, trades_per_week=0.5)                # 4 trades even at the 8-week cap
@@ -237,13 +236,6 @@ def test_a_watch_too_short_to_alarm_reports_cannot_alarm_and_warns_in_health(tmp
     assert ctx.models.champion("agent-x").version == b               # type: ignore[union-attr]
     saved = json.loads((tmp_path / "model_watch.json").read_text())
     assert saved["agents"]["agent-x"]["action"] == "cannot_alarm"
-    check = check_model_watch(make_ctx(tmp_path))
-    assert check.status == "warn" and "agent-x" in check.reason and "cannot alarm" in check.reason
-    # a watch that can alarm is not a warning
-    (tmp_path / "model_watch.json").write_text(json.dumps({"ts": "2026-10-07T00:00:00+00:00",
-                                                           "agents": {"agent-x": {"action": "ok"}}}))
-    assert check_model_watch(make_ctx(tmp_path)).status == "ok"
-    assert check_model_watch(make_ctx(tmp_path / "none")).status == "ok"
 
 
 # ---------------------------------------------------------------------------------------------- counterfactual (P9)
