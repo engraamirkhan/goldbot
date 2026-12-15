@@ -153,6 +153,7 @@ from goldbot.research.arms import (
     STOP_EXIT_READS,
     arm_hash,
     dedicated_control_of,
+    evidence_reference_refusal,
     load_arms,
     owner_experiment_refusal,
     owner_experiment_until,
@@ -380,8 +381,10 @@ class ExplorationConfig(FrozenRecord):
             # never is one
             raise ValueError(f"deep_policy / rl_policy arms {both} are never learning cohort members (dp-v1 G7, "
                              "rl-v1 7a R7)")
+        # code-review M1 (2026-12-15): a member demoted at load (`demote_at_load`) is refused by the cohort
+        # (`exploration_cohort.refusal`), so it sends nothing and is no twin sender here
         exit_policy.check_families(self.arms, self.base_specs,    # rl-v1 card 7 (M3 amended for RL rows)
-                                   self.cohort.arms if self.cohort is not None else ())
+                                   set(self.cohort.arms if self.cohort is not None else ()) - set(self.demoted))
         exit_policy.assert_single_mover(self.arms)  # trading-safety L2: one stop-mover per ticket, over the block
         return self
 
@@ -453,13 +456,19 @@ def entry_refused(cfg: ExplorationConfig) -> dict[str, str]:
 
 def evidence_refusal(spec: SpecArm) -> str | None:
     """EVIDENCE-ONLY-ORDERS (owner 2026-11-22): "No broker fill from any arm without a history or confirm pass, nor
-    from any random control". Why a row that may send has no evidence reference, None when it has one: a
-    `qualification` record (a screen and a confirm, judged by `qualification_refusal`) or the row's `evidence` (a
-    history/confirm pass id or a dated evidence ruling). A replay_only row sends nothing and needs none."""
-    if spec.control_mode != "broker" or spec.qualification is not None or spec.evidence.strip():
+    from any random control". Why a row that may send has no evidence of a pass, None when it has one: a
+    `qualification` record (a screen and a confirm, judged by `qualification_refusal`) or the row's `evidence`, a
+    history/confirm pass naming its registry trial and the document recording it, resolved against the registry and
+    the repo (`research.arms.evidence_reference_refusal`, quant C1-C2 2026-12-15). A replay_only row sends nothing and
+    needs none."""
+    if spec.control_mode != "broker" or spec.qualification is not None:
         return None
-    return (f"{EVIDENCE_RULE}: control_mode broker with no evidence reference (no qualification record, no history or "
-            "confirm pass id, no dated evidence ruling); demoted at load, exits run (EVIDENCE-AT-LOAD)")
+    if not spec.evidence.strip():
+        return (f"{EVIDENCE_RULE}: control_mode broker with no evidence reference (no qualification record, no history "
+                "or confirm pass); demoted at load, exits run (EVIDENCE-AT-LOAD)")
+    if why := evidence_reference_refusal(spec.evidence):
+        return f"{EVIDENCE_RULE}: {why}; demoted at load, exits run (EVIDENCE-AT-LOAD)"
+    return None
 
 
 def demote_at_load(arms: list[Arm], cohort: Collection[str] = ()) -> tuple[list[Arm], dict[str, str]]:
