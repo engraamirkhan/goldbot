@@ -5,6 +5,16 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- Load-time demotion (findings TWIN-LOAD-DEMOTE, EVIDENCE-AT-LOAD; both stay open until trading-safety GO): the
+  engine's exploration load (`exploration.config_for` -> `demote_at_load`) keeps a row that could send and must not
+  configured with its entries refused, journalled `exploration_arm_demoted` at start, instead of stopping the
+  account's engine. Two cases: both rows of an unlinked twin (rule body compared after dropping params prereg/note
+  and filling the instrument default, `exit_policy.rule_body`), and a broker row that may send (not retired, or a
+  member of the account's learning cohort) with no evidence reference (a `qualification` record or the new
+  run-policy field `evidence`, outside the hash). The learning cohort refuses a demoted member. Rows that can never
+  send (entry_refused, replay_only) are not twin senders. In-code blocks (tests/CI) still raise; the real-config
+  tests in tests/test_load_demotion.py fail CI if any account would be demoted. GD1D/GD1P carry
+  `evidence` (registry trial #3440, GD-1 A1 PASS). Open: the VS1B `twin_of` family-link ruling (not in this change).
 - geo-v1 is closed (2026-12-12; prereg-2026-12-11-geo-v1.md section 5 "Continue / stop": ABSTAIN -> no serving, the
   spec closes with K booked). History read 8ef570a0ee5e (K row 3472): ABSTAIN, keep share 0.0; n 49,391, 792 days,
   OOF 2014-17; G0 loses 0.341 R/event net (one-sided 95 % day-block bounds 20.23 / 22.29 R/day, about 0.32 / 0.36 R/event at 62.4 events/day), the random template -0.379; leak
