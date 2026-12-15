@@ -75,14 +75,18 @@ def features_for(win_dir: Path, tf: str, cands: pd.DataFrame, stub: bool) -> tup
     return f, True
 
 
-def load(stage_a: Path, tfs: list[str], spec: BL.LabelSpec, stub: bool) -> tuple[BM.Inputs, BM.Outcomes, dict[str, Any]]:
-    parts, info = [], {}
+def load(stage_a: Path, tfs: list[str], spec: BL.LabelSpec, stub: bool, *, c5_required: bool
+         ) -> tuple[BM.Inputs, BM.Outcomes, dict[str, Any]]:
+    failed = BM.c5_failed(BM.C5_RESULT, required=c5_required)      # quant ruling 3: D columns failing C5 NaN at every T
+    parts: list[tuple[BM.Inputs, BM.Outcomes]] = []
+    info: dict[str, Any] = {}
     for w in WINDOWS:
         d = stage_a / w
         feats, stubbed = {}, False
         for tf in tfs:
             c = pd.read_parquet(d / f"candidates_{tf}.parquet", columns=["event_id"])
-            feats[tf], s = features_for(d, tf, c, stub)
+            f, s = features_for(d, tf, c, stub)
+            feats[tf] = BM.apply_c5(f, failed)
             stubbed |= s
         inp, out, i = BM.load_window(d, tfs, feats, spec)
         info[w] = {**i, "features_stub": stubbed,
@@ -93,6 +97,8 @@ def load(stage_a: Path, tfs: list[str], spec: BL.LabelSpec, stub: bool) -> tuple
     if len(hashes) != 1:
         raise SystemExit(f"REFUSED: the windows carry different label hashes {sorted(hashes)}")
     info["label_hash"] = hashes.pop()
+    info["c5_failed"] = list(failed)
+    info["read_hash"] = f"{info['label_hash']}|c5:{','.join(failed)}"      # the C5 list is part of what is read
     return inp, out, info
 
 
@@ -165,7 +171,7 @@ def smoke(a: argparse.Namespace) -> int:
         timing[name] = round(time.perf_counter() - t0, 1)
         log(f"{name}: {timing[name]} s")
     t0 = time.perf_counter()
-    inp, out, info = load(a.stage_a, tfs, spec, a.stub_features)
+    inp, out, info = load(a.stage_a, tfs, spec, a.stub_features, c5_required=False)
     tick("load_and_mask_s", t0)
     BM.assert_fit_windows(inp.events)
     # timing only: real labels are never scored here; the scoring path runs on a shuffled copy
@@ -241,7 +247,7 @@ def read(a: argparse.Namespace) -> int:
     BM.require_k_booked(rows, ("all",), ("rules",))          # the combination read's K row
     from goldbot.research.registry import n_trials_effective
     k_eff = n_trials_effective(rows)
-    inp, out, info = load(a.stage_a, tfs, spec, False)
+    inp, out, info = load(a.stage_a, tfs, spec, False, c5_required=True)      # refused without the C5 result
     if any(v.get("features_stub") for v in info.values() if isinstance(v, dict)):
         raise SystemExit("REFUSED: a features file is missing; the read never runs on a stub")
     data = BM.DataLegs(fill_ok=False, prefix_ok=False, upstream_ok=False)
@@ -250,18 +256,18 @@ def read(a: argparse.Namespace) -> int:
     u = upstream()
     data = BM.DataLegs(fill_ok=f["ok"], prefix_ok=p["ok"], upstream_ok=u["ok"],
                        detail={"fill": f, "prefix": p, "upstream": u})
-    key = BM.read_key(inp, ms, family=BM.FAMILY_MODEL, window="learn", label_hash=info["label_hash"])
+    key = BM.read_key(inp, ms, family=BM.FAMILY_MODEL, window="learn", label_hash=info["read_hash"])
     WN.record_read_once(a.ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": key}, resume_key=key)
     hr, gbm, nn = BM.history_read(inp, out, ms, registry_rows=rows, ledger=a.ledger, booked_read=key,
-                                  label_hash=info["label_hash"], k_eff=k_eff, data_legs=data, threads=a.threads,
+                                  label_hash=info["read_hash"], k_eff=k_eff, data_legs=data, threads=a.threads,
                                   log=log)
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "history_read.json").write_text(hr.model_dump_json(indent=2))
-    rkey = BM.read_key(inp, ms, family=BM.FAMILY_RULES, window="learn", label_hash=info["label_hash"])
+    rkey = BM.read_key(inp, ms, family=BM.FAMILY_RULES, window="learn", label_hash=info["read_hash"])
     WN.record_read_once(a.ledger, BM.FAMILY_RULES, "learn", ref={"read_key": rkey}, resume_key=rkey)
     # per T: the NN's actions where its seed gate passed, LightGBM's where the NN is UNSTABLE (section B3)
     stable = {tf for tf, ok in hr.seed_gate.passed.items() if ok}
-    r_nn = BM.rules_read(nn, inp, out, ms, ledger=a.ledger, booked_read=rkey, label_hash=info["label_hash"])
+    r_nn = BM.rules_read(nn, inp, out, ms, ledger=a.ledger, booked_read=rkey, label_hash=info["read_hash"])
     r_gb = BM.discover_rules(gbm, inp, out, ms)
     merged = [r for r in r_nn.rules if r.tf in stable] + [r for r in r_gb.rules if r.tf not in stable]
     merged.sort(key=lambda r: -(r.train_net_r if r.train_net_r is not None else -np.inf))

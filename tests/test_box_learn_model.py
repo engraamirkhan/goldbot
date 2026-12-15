@@ -405,8 +405,7 @@ def test_ruling1_no_nan_share_filter_and_pooled_inputs() -> None:
     x2[BF.POOL[2]] = np.nan
     sel2 = BM.stability_select(dataclasses.replace(inputs, X=x2).take(tr), out.take(tr),
                                SMALL.model_copy(update={"n_select": 37}), seed=1, threads=1)
-    assert len(sel2.freq) and BF.POOL[2] not in sel2.freq or sel2.freq.get(BF.POOL[2], 0.0) == 0.0
-    assert BM.stability_selection_candidates(len(BF.POOL)) == len(BF.POOL)
+    assert BF.POOL[2] in sel2.ranked and len(sel2.ranked) == len(BF.POOL)
     # one pooled model over T, tf an input (section B1: 37 + side + tf)
     assert "tf" in BM.model_inputs(list(BF.POOL[:37]), "nn")
 
@@ -433,12 +432,12 @@ def test_ruling2_infeasible_template_never_selected_nor_scored() -> None:
     feas = mask[tr, j]
     assert np.isclose(v["4h"][j], np.nanmean(np.nan_to_num(atr[tr, j], nan=0.0)[feas]))
     # the permutation control averages only the permuted decisions that exist for the row
-    frame = pd.DataFrame({"tpl": [bad[0], 0], "kept": [True, True]})
+    frame = pd.DataFrame({"tpl": [bad[0], BM.C_ALL], "kept": [True, True]})
     m = np.ones((2, BM.N_TPL), bool)
     m[1, bad[0]] = False
     o = out2.take(np.array([0, 1]))
     e_dec, _ = BM.perm_expectation(frame, o, m, np.array(["c", "c"]))
-    assert np.isclose(e_dec[1], np.nan_to_num(o.atr[1, 0], nan=0.0))   # the infeasible decision is left out
+    assert np.isclose(e_dec[1], np.nan_to_num(o.atr[1, BM.C_ALL], nan=0.0))   # the infeasible decision left out
 
 
 def test_ruling3_c5_mask_required_for_the_official_fit(tmp_path: Path) -> None:
@@ -451,6 +450,12 @@ def test_ruling3_c5_mask_required_for_the_official_fit(tmp_path: Path) -> None:
     d = [c for c in BF.GROUPS["D"]][:2]
     (tmp_path / "c5-result.json").write_text(json.dumps({"failed": d}))
     assert BM.c5_failed(tmp_path / "c5-result.json", required=True) == tuple(d)
+    allD = list(BF.GROUPS["D"])
+    (tmp_path / "c5-result.json").write_text(json.dumps({"masked_D_columns": allD, "pool_sha256": BM.POOL_SHA256}))
+    assert set(BM.c5_failed(tmp_path / "c5-result.json", required=True)) == set(allD)
+    (tmp_path / "c5-result.json").write_text(json.dumps({"masked_D_columns": allD, "pool_sha256": "x"}))
+    with pytest.raises(ValueError):
+        BM.c5_failed(tmp_path / "c5-result.json", required=True)
     f = pd.DataFrame(np.ones((3, len(BF.POOL))), columns=list(BF.POOL))
     g = BM.apply_c5(f, d)
     assert g[d].isna().all().all() and g.drop(columns=d).notna().all().all()

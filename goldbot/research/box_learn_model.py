@@ -460,6 +460,43 @@ def concat(parts: Sequence[tuple[Inputs, Outcomes]]) -> tuple[Inputs, Outcomes]:
     return inp, Outcomes(**{k: v[order] for k, v in arrays.items()})
 
 
+# ------------------------------------------------------------------------------------------------ C5 mask
+class C5Missing(FileNotFoundError):
+    """The official fit needs the binding C5 parity result (quant ruling 3)."""
+
+
+C5_RESULT = Path.home() / "tmp" / "box-learn" / "parity" / "c5-result.json"
+
+
+def c5_failed(path: Path | str = C5_RESULT, *, required: bool) -> tuple[str, ...]:
+    """The group-D columns failing C5 (quant ruling 3; card L264: NaN at every T), from the binding rerun's result:
+    `{"failed": [...]}` or a `box_learn_features.pool_parity` report. Absent: C5Missing when `required` (the
+    official fit), else none (the smoke only). A listed name outside group D is refused."""
+    p = Path(path)
+    if not p.exists():
+        if required:
+            raise C5Missing(f"box-learn-v1: no C5 result at {p}; the official fit is refused until it exists")
+        return ()
+    rep = json.loads(p.read_text())
+    if "pool_sha256" in rep and rep["pool_sha256"] != POOL_SHA256:
+        raise ValueError(f"C5 result is for pool {str(rep['pool_sha256'])[:12]}, not {POOL_SHA256[:12]}")
+    if "masked_D_columns" in rep:                       # the binding rerun's format (errata rev 5b item 20)
+        failed = tuple(rep["masked_D_columns"])
+    elif "failed" in rep:
+        failed = tuple(rep["failed"])
+    else:
+        failed = BF.parity_failures(rep)
+    bad = [c for c in failed if c not in BF.GROUPS["D"]]
+    if bad:
+        raise ValueError(f"C5 result lists columns outside group D: {bad}")
+    return tuple(c for c in BF.POOL if c in failed)
+
+
+def apply_c5(features: pd.DataFrame, failed: Sequence[str]) -> pd.DataFrame:
+    """The failing columns NaN at every T (`box_learn_features.mask_parity`)."""
+    return BF.mask_parity(features, failed)
+
+
 # ------------------------------------------------------------------------------------------------ selection
 def model_inputs(names: Sequence[str], learner: str) -> tuple[str, ...]:
     """The model's input names (section B1): NN 37 + side + tf = 39; LightGBM + template_id = 40. Refused above 40
@@ -473,6 +510,7 @@ def model_inputs(names: Sequence[str], learner: str) -> tuple[str, ...]:
 class Selection(FrozenRecord):
     names: tuple[str, ...]
     freq: dict[str, float]
+    ranked: tuple[str, ...] = ()           # every pool column, by selection frequency (none dropped up front)
 
 
 def _stack(x: np.ndarray, side: np.ndarray, tf: np.ndarray, mask: np.ndarray, y: np.ndarray | None = None
@@ -532,7 +570,6 @@ def stability_select(inputs: Inputs, out: OutcomeView, spec: ModelSpec, seed: in
     uw = np.unique(weeks)
     rng = np.random.default_rng(seed)
     hits = np.zeros(len(pool))
-    usable = np.asarray(np.isfinite(x).any(0))
     draws = [np.flatnonzero(np.isin(weeks, rng.choice(uw, size=max(1, len(uw) // 2), replace=False)))
              for _ in range(spec.stab_draws)]
     with tempfile.TemporaryDirectory(prefix="box-learn-stab-") as d:
@@ -544,13 +581,11 @@ def stability_select(inputs: Inputs, out: OutcomeView, spec: ModelSpec, seed: in
                 gains = list(ex.map(_stab_gain, jobs))
         else:
             gains = [_stab_gain(j) for j in jobs]
-    for gain in gains:
-        gain = np.where(usable, gain, -1.0)
+    for gain in gains:                       # quant ruling 1: no column is dropped for its NaN share
         top = np.argsort(-gain, kind="stable")[:spec.n_select]
         hits[top[gain[top] > 0]] += 1
     freq = hits / spec.stab_draws
     order = sorted(range(len(pool)), key=lambda i: (-freq[i], i))
-    order = [i for i in order if usable[i]]
     names_o = [pool[i] for i in order]
     rho = _spearman_abs(inputs.X[names_o]).to_numpy(float)
     pos = {n: j for j, n in enumerate(names_o)}
@@ -563,7 +598,8 @@ def stability_select(inputs: Inputs, out: OutcomeView, spec: ModelSpec, seed: in
         kept.append(n)
         if len(kept) == spec.n_select:
             break
-    return Selection(names=tuple(kept), freq={pool[i]: float(freq[i]) for i in range(len(pool)) if freq[i] > 0})
+    return Selection(names=tuple(kept), freq={pool[i]: float(freq[i]) for i in range(len(pool)) if freq[i] > 0},
+                     ranked=tuple(pool[i] for i in order))
 
 
 _SELECTIONS: dict[str, Selection] = {}
@@ -618,14 +654,24 @@ def choose(pred: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray, 
     return tpl, best, np.where(none, False, best > 0)
 
 
-def _c_best(inputs: Inputs, out: OutcomeView) -> dict[str, int]:
-    """C_best per T on training rows: the fixed template with the highest training total (non-feasible = skip 0)."""
-    res: dict[str, int] = {}
-    val = np.where(inputs.mask, np.nan_to_num(out.atr, nan=0.0), 0.0)
+def _c_best_values(inputs: Inputs, out: OutcomeView) -> dict[str, np.ndarray]:
+    """Per T, each template's mean training ATR_T over the rows where it is feasible (quant ruling 2: a template is
+    left out of a row where it is infeasible, never scored there as a loss or a zero); NaN where it never is."""
+    res: dict[str, np.ndarray] = {}
+    val = np.nan_to_num(out.atr, nan=0.0)
     for tf in inputs.events["tf"].unique():
         sel = (inputs.events["tf"] == tf).to_numpy()
-        res[str(tf)] = int(np.argmax(val[sel].sum(0)))
+        m = inputs.mask[sel]
+        n = m.sum(0)
+        with np.errstate(all="ignore"):
+            res[str(tf)] = np.where(n > 0, (val[sel] * m).sum(0) / n, np.nan)
     return res
+
+
+def _c_best(inputs: Inputs, out: OutcomeView) -> dict[str, int]:
+    """C_best per T on training rows: the fixed template with the best mean over the rows where it exists."""
+    return {tf: int(np.nanargmax(v)) if np.isfinite(v).any() else -1
+            for tf, v in _c_best_values(inputs, out).items()}
 
 
 def _coverage(x_te: pd.DataFrame, x_tr: pd.DataFrame, tf_te: np.ndarray, tf_tr: np.ndarray,
@@ -831,18 +877,22 @@ def _val(out: OutcomeView, mask: np.ndarray, tpl: np.ndarray) -> np.ndarray:
 def perm_expectation(frame: pd.DataFrame, out: OutcomeView, mask: np.ndarray, cls: np.ndarray
                      ) -> tuple[np.ndarray, np.ndarray]:
     """C_perm (exact): per row, E over a uniform permutation of the decisions within its class of the row's value
-    under them; (decisions with skip, the choice alone never skipping)."""
+    under them, over the permuted decisions that exist for the row (quant ruling 2: an infeasible template is left
+    out, never scored); (decisions with skip, the choice alone never skipping). None exists: 0 (no trade)."""
     tp = frame["tpl"].to_numpy(int)
     kept = frame["kept"].to_numpy(bool)
-    val = np.where(mask, np.nan_to_num(out.atr, nan=0.0), 0.0)
+    val = np.nan_to_num(out.atr, nan=0.0)
     dec, cho = np.zeros(len(frame)), np.zeros(len(frame))
     for c in np.unique(cls):
         idx = np.flatnonzero(cls == c)
         ok = tp[idx] >= 0
         c_all = np.bincount(tp[idx][ok], minlength=N_TPL).astype(float)
         c_kept = np.bincount(tp[idx][ok & kept[idx]], minlength=N_TPL).astype(float)
-        dec[idx] = val[idx] @ c_kept / len(idx)
-        cho[idx] = val[idx] @ c_all / len(idx)
+        m = mask[idx].astype(float)
+        den = m @ c_all
+        with np.errstate(all="ignore"):
+            dec[idx] = np.where(den > 0, (val[idx] * m) @ c_kept / den, 0.0)
+            cho[idx] = np.where(den > 0, (val[idx] * m) @ c_all / den, 0.0)
     return dec, cho
 
 
