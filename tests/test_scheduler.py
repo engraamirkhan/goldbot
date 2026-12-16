@@ -183,11 +183,15 @@ def test_a_retired_job_is_pruned_from_the_saved_state_and_the_status_document(tm
 RETIRED_PHASE2 = ("gap_watch", "monthly_research", "cpcv_quarterly", "autodisc_nightly")
 
 
-def test_every_configured_job_has_a_registered_job_function_and_no_retired_one_is_registered():
+def test_every_configured_job_but_the_focus_unscheduled_ones_has_a_registered_job_function_and_no_retired_one_is_registered():
+    """Focus ruling 2026-12-15: its jobs left JOBS while their slots stay in settings.yaml until the bridge-set wave
+    (W4); build_scheduler schedules JOBS only (tests/test_focus_1215.py)."""
     from goldbot.config import DEFAULT_SETTINGS, Settings, load_yaml
     from goldbot.ops.jobs import JOBS
+    from tests.test_focus_1215 import FOCUS_W1_JOBS
     configured = set(load_yaml(DEFAULT_SETTINGS)["scheduler"])
-    assert configured == set(JOBS) == set(Settings.model_fields["scheduler"].annotation.model_fields)  # type: ignore[union-attr]
+    assert configured == set(Settings.model_fields["scheduler"].annotation.model_fields)  # type: ignore[union-attr]
+    assert set(JOBS) == configured - FOCUS_W1_JOBS
     for name in RETIRED_PHASE2:
         assert name not in configured and name not in JOBS
 

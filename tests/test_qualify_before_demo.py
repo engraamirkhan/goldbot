@@ -21,6 +21,7 @@ from goldbot.ops import accounts as acc_mod
 from goldbot.ops import health
 from goldbot.research import arm_rules, arms
 from tests.test_exploration_engine import CLOSE, LOSS, QUALIFIED, SHORT, _arm, _at, _engine, _rule
+from tests.test_focus_1215 import FOCUS_ARMS
 from tests.test_gold_only_demo_1113 import RETIRED_1114  # every non-gold row (gold-only ruling)
 from tests.test_learning_mi import MI_ARMS, MI_CONTROLS  # the multi-instrument learning pairs
 from tests.test_retire_loss_arms_1112 import RETIRED_1113  # the six arms and five named I0 rows
@@ -107,8 +108,11 @@ RETIRED_1207_RL = {"RBR15RL"}
 RETIRED_1122_NO_EVIDENCE = {"GS1", "GS1C", "RB1H", "RBC1H", "RB4H", "RBC4H"}
 # retired 2026-12-09 (prereg-amendment-2026-11-10-execution-controls.md section 4 rule 3): the sample stop's end date
 RETIRED_1209_EXECUTION = {"VEX15", "VEX1H", "IEX1H"}
+# retired 2026-12-15 (docs/research/ruling-2026-12-15-focus.md section 2): the last ten running rows, box-learn-v1 only
+RETIRED_1215_FOCUS = set(FOCUS_ARMS)
 RETIRED = RETIRED_1106 | RETIRED_1107 | RETIRED_1109 | RETIRED_1113 | RETIRED_1114 | RETIRED_1113_COST | RETIRED_1113_SURVIVORS \
-    | RETIRED_1113_THINNING | RETIRED_1122_REDBOX | RETIRED_1122_NO_EVIDENCE | RETIRED_1207_RL | RETIRED_1209_EXECUTION
+    | RETIRED_1113_THINNING | RETIRED_1122_REDBOX | RETIRED_1122_NO_EVIDENCE | RETIRED_1207_RL | RETIRED_1209_EXECUTION \
+    | RETIRED_1215_FOCUS
 
 
 def _row(arm_id: str = "Q1", **extra: Any) -> dict[str, Any]:
@@ -292,7 +296,7 @@ def test_every_account_runs_only_its_exempt_arms_and_keeps_every_refused_arm_con
             <= configured
         learning = LEARNING[acc.account_id] | LEARNING_CONTROLS[acc.account_id]
         assert all(refused[i].startswith(RULE) for i in NEWLY_REFUSED[acc.account_id] - learning - RETIRED)
-        assert all(refused[i].startswith(arms.LEARNING_RULE) for i in learning)
+        assert all(refused[i].startswith(arms.LEARNING_RULE) for i in learning - RETIRED)
 
 
 def test_with_their_k_rows_the_learning_arms_and_their_dedicated_controls_run_too(tmp_path, monkeypatch) -> None:

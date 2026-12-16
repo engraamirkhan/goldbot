@@ -67,9 +67,13 @@ def _engine(tmp_path: Path, bars: dict[int, pd.DataFrame]) -> tuple[Engine, _Ter
     # Amendment 2026-11-20 made every gold control on the account replay_only, S0R (the session's sender) included;
     # this test pins the pass's paths, not the account's control modes, so S0R is broker-traded here to keep an entry
     # going through the RiskGate and the terminal (tests/test_stop_the_bleeding.py pins the modes)
+    # The focus ruling retired S0 and S0R on 2026-12-15 (docs/research/ruling-2026-12-15-focus.md); the pass's paths
+    # are pinned on them as they ran before it (a retirement is not hashed)
+    live = {"retired_day": None, "retired_rule": ""}
     cfg = cfg.model_copy(update={"daily": None, "arms": [
-        a.model_copy(update={"spec": a.spec.model_copy(update={"control_mode": "broker"})}) if a.arm_id == "S0R" else a
-        for a in cfg.arms]})
+        a.model_copy(update={"spec": a.spec.model_copy(update={"control_mode": "broker", **live})})
+        if a.arm_id == "S0R" else a.model_copy(update={"spec": a.spec.model_copy(update=live)})
+        if a.arm_id == "S0" else a for a in cfg.arms]})
     reg = load_instruments()
     specs = tuple(BookSpec(key=k, symbol=k, store_symbol=reg.get(k).store_symbol, magic_block=reg.get(k).magic_block,
                            digits=2, point=0.01, contract_size=reg.get(k).contract_size,

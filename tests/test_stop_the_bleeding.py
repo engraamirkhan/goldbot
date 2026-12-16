@@ -129,6 +129,8 @@ def test_each_formerly_broker_traded_control_is_a_replay_twin_not_a_retirement(a
     if arm_id in ENDED_1209:                    # an unpaired execution control at its pre-registered end, no twin
         assert spec.retired_day == "2026-12-09" and not serves, arm_id
         return
+    if spec.retired_day == "2026-12-15":        # the focus ruling retired every running row (ruling-2026-12-15-focus.md)
+        return
     assert not spec.retired or (serves and all(rows[s].spec.retired for s in serves)), arm_id
 
 

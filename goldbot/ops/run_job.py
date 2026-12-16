@@ -12,7 +12,7 @@ stands (RiskGate, holdout, gates, its market-quiet windows). Exit 0 when the job
   (the service loads population.json once and saves it whole, so a run-job change is silently undone or revives a
   retired agent; trading-safety H1, code MEDIUM), the calibrator refit and drift_watch (halts and size-downs the
   live book reads);
-* --force-rerun of NO_FORCE (self_retrain, discovery_nightly, monthly_walkforward): a second look at a slot that
+* --force-rerun of NO_FORCE (the K-counted jobs; none scheduled since the focus ruling 2026-12-15): a second look at a slot that
   succeeded is an extra trial with no K row (trading-safety M2); a failed or missed slot of theirs runs;
 * root, or a user who does not own state/aux.db (the service's files must stay the service user's; SRE 1, TS M1);
 * a directory that is not the service's: no state/aux.db, no scheduler heartbeat row, no scheduler_jobs row for the
@@ -44,20 +44,19 @@ log = logging.getLogger("goldbot.run_job")
 
 ALLOWED = frozenset({
     "feed_reconcile", "broker_ledger", "tick_record", "tick_record_winter", "broker_m1_copy", "limits_job",
-    "model_watch", "arm_lifecycle", "har_days", "har_days_retry", "self_retrain", "nightly_costs", "daily_review",
-    "weekly_review", "findings_check", "loop_check", "registry_outbox", "backup", "discovery_nightly",
-    "monthly_walkforward", "cost_refresh_check", "twin_report",
+    "arm_lifecycle", "har_days", "har_days_retry", "nightly_costs", "daily_review", "findings_check", "loop_check",
+    "registry_outbox", "backup", "cost_refresh_check",
 })
+# focus ruling 2026-12-15 (docs/research/ruling-2026-12-15-focus.md): model_watch, self_retrain, weekly_review,
+# discovery_nightly, monthly_walkforward, twin_report, tournament, research_director and recalibrate left JOBS, so
+# they left these lists too (run-job refuses them as unknown)
 _POPULATION = ("the scheduler service loads state/population.json once and saves it whole, so a change run-job "
                "makes is silently undone or revives a retired agent; it runs only in the service")
 REFUSED: dict[str, str] = {
-    "tournament": _POPULATION,
     "saturday_retrain": _POPULATION,
-    "research_director": _POPULATION,
-    "recalibrate": "it refits the calibrators the live book reads; only at its scheduled slot",
     "drift_watch": "its report drives halts and size-downs the engines read; only at its scheduled slot",
 }
-NO_FORCE = frozenset({"self_retrain", "discovery_nightly", "monthly_walkforward"})
+NO_FORCE: frozenset[str] = frozenset()       # none scheduled since 2026-12-15; box-learn-v1's refit joins with its card
 QUIET_FROM, QUIET_TO = "00:55", "04:10"      # the discovery window (settings.yaml discovery_nightly) + margin
 NICE = 10
 

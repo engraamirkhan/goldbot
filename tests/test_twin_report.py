@@ -496,11 +496,26 @@ def test_the_spec_rows_of_gd1d_and_gd1p_read_as_window_twins_against_their_own_n
         assert T.window_twin(arms[arm_id]) and arms[control].control_mode == "replay_only"
 
 
+def _spec_before_focus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The job reads the spec as it stood before the focus ruling retired GD-1 on 2026-12-15 (the job left the
+    scheduler that day; docs/research/ruling-2026-12-15-focus.md): only the two unhashed retirement keys go."""
+    import yaml
+
+    from goldbot.engine import exploration as X
+    rows = [{k: v for k, v in r.items() if r.get("retired_day") != "2026-12-15" or k not in ("retired_day",
+                                                                                            "retired_rule")}
+            for r in yaml.safe_load(X.SPEC_PATH.read_text())["arms"]]
+    path = tmp_path / "exploration_arms.yaml"
+    path.write_text(yaml.safe_dump({"arms": rows}))
+    monkeypatch.setattr(X, "SPEC_PATH", path)
+
+
 def test_the_job_adds_every_running_learning_arm_registered_on_a_demo_probe_account_with_or_without_a_cohort(
         tmp_path, monkeypatch):
     """Scorecard 2026-12-15: GD-1 is the only arm that can send, and twin_report had no row for it (members were the
     cohorts' arms only; icm-demo has no cohort, GD1P is not in icm-probe's). Each GD-1 arm is now a member of its
     broker from its learning `since`, and its account's fills feed gbp_per_r; the cohort members are unchanged."""
+    _spec_before_focus(tmp_path, monkeypatch)
     from goldbot.config import load_settings
     from goldbot.data.store import Store
     from goldbot.ops import jobs
@@ -590,6 +605,7 @@ def test_gbp_per_r_counts_only_the_fills_of_accounts_whose_cohort_or_learning_se
 def test_the_job_names_per_broker_and_arm_only_the_accounts_whose_cohort_or_learning_set_names_the_arm(
         tmp_path, monkeypatch):
     """Quant RF3, the job side: icm-probe's cohort arms read money from icm-probe only, GD1D from icm-demo only."""
+    _spec_before_focus(tmp_path, monkeypatch)
     from goldbot.config import load_settings
     from goldbot.data.store import Store
     from goldbot.ops import jobs

@@ -26,13 +26,19 @@ RL_TARGETS_1210: dict[str, Any] = {"cutoff": "2026-12-10T21:00:00+00:00", "writt
                                    "not_activated": ["icm:A", "icm:B", "icm:C", "vantage:A", "vantage:B", "vantage:C"],
                                    "geometry_unlogged": {}}
 RL_SHADOW_1210: dict[str, Any] = {"cutoff": "2026-12-10T21:00:00+00:00", "shadow": 0, "marked": ["icm", "vantage"]}
-SELF_RETRAIN_0_SERVED: dict[str, Any] = {
-    "brokers": {"icm": {"run_id": "r1", "broker": "icm", "labels": 9289, "with_features": 4100, "features": 12,
-                        "weights": 156, "arms_trained": 12, "active": 0, "demoted": 0, "shadow": 12},
-                "vantage": {"run_id": "r2", "broker": "vantage", "labels": 0, "with_features": 0, "features": 12,
-                            "weights": 0, "arms_trained": 0, "active": 0, "demoted": 0, "shadow": 0,
-                            "skipped": "no labels"}},
-    "cutoff": "2026-12-04T21:00:00+00:00", "n_judged": 12, "health": "WARN: 0 served"}
+# the focus ruling 2026-12-15 (docs/research/ruling-2026-12-15-focus.md section 3) took nightly_learner' learner,
+# recalibrate and weekly_learner out of the contract and every other learning job's spec is closed, so the contract's
+# mechanics are shown on two stand-in learners of an open spec with the standard keys: a weekly one and a nightly
+# one whose output is the day's trades (market_days)
+WEEKLY_0_PUBLISHED: dict[str, Any] = {"rows_in": 9289, "weights_changed": 156, "published": 0, "not_started": []}
+PRODUCED: dict[str, Any] = {"rows_in": 40, "weights_changed": 12, "published": 1, "not_started": []}
+STAND_INS = {"weekly_learner": LC.LearningJob(spec="stand-in", measure=LC.standard_output),
+             "nightly_learner": LC.LearningJob(spec="stand-in", measure=LC.standard_output, market_days=True)}
+
+
+@pytest.fixture(autouse=True)
+def _stand_in_learners(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(LC, "LEARNING_JOBS", {**LC.LEARNING_JOBS, **STAND_INS})
 
 
 def judge(job: str, result: dict[str, Any] | None, previous: dict[str, Any] | None = None,
@@ -59,43 +65,6 @@ def test_rl_targets_of_12_10_with_every_variant_not_activated_is_a_warn():
 def test_rl_shadow_of_12_10_with_no_shadow_row_is_a_warn():
     m = judge("rl_shadow", RL_SHADOW_1210)
     assert m.status == "warn" and m.zero == ["rows 0"]
-
-
-def test_self_retrain_serving_no_model_is_a_warn_even_though_it_trained_weights():
-    m = judge("self_retrain", SELF_RETRAIN_0_SERVED)
-    assert m.status == "warn" and "published 0" in m.zero and "weights 0" not in m.zero
-    assert "not_started vantage:no labels" in m.zero
-
-
-def test_self_retrain_with_a_served_model_and_weights_is_ok():
-    result = json.loads(json.dumps(SELF_RETRAIN_0_SERVED))
-    result["brokers"]["icm"]["active"] = 2
-    del result["brokers"]["vantage"]
-    m = judge("self_retrain", result)
-    assert m.status == "ok" and m.zero == [] and m.streak == 0 and m.since is None
-
-
-def test_the_nightly_bandit_learner_is_judged_by_its_labels_and_weights():
-    ok = {"ticks": 1, "exploration": {"labelled": {"icm-demo": 40}, "brokers": {"icm": {"weights": {"Z1P": 0.5}}}}}
-    assert judge("nightly_costs", ok).status == "ok"
-    none = {"ticks": 1, "exploration": {"labelled": {"icm-demo": 0}, "brokers": {"icm": {"weights": None}}}}
-    m = judge("nightly_costs", none)
-    assert m.status == "warn" and m.zero == ["rows 0", "weights 0"]
-
-
-def test_recalibrate_that_recalibrated_no_model_is_a_warn():
-    m = judge("recalibrate", {"v1": {"action": "skipped", "n": 3, "reason": "fewer than 30"}})
-    assert m.status == "warn" and "published 0" in m.zero
-    assert judge("recalibrate", {"v1": {"action": "recalibrated", "n": 40}}).status == "ok"
-
-
-def test_recalibrate_returning_nothing_means_no_champion_or_challenger_and_is_a_warn_not_a_fail():
-    """SRE review HIGH 2: recalibrate returns {} only when no model is champion or challenger (jobs.recalibrate), the
-    same root cause as self_retrain serving 0."""
-    empties: tuple[dict[str, Any] | None, ...] = ({}, None)
-    for result in empties:
-        m = judge("recalibrate", result)
-        assert m.status == "warn" and m.zero == ["not_started no champion/challenger"] and m.streak == 1
 
 
 @pytest.mark.parametrize("result", [{}, None])
@@ -138,15 +107,15 @@ def test_a_run_that_produced_output_ends_the_streak():
 def test_the_scheduler_records_the_contract_mark_in_a_learning_jobs_result(tmp_path):
     clock_now = [pd.Timestamp("2026-12-06 14:00", tz="UTC")]
     sch = Scheduler(tmp_path / "s.json", clock=lambda: clock_now[0])
-    sch.add("self_retrain", Schedule(kind="weekly", at="15:00", weekday=6), lambda slot: dict(SELF_RETRAIN_0_SERVED))
+    sch.add("weekly_learner", Schedule(kind="weekly", at="15:00", weekday=6), lambda slot: dict(WEEKLY_0_PUBLISHED))
     sch.add("backup", Schedule(kind="weekly", at="15:00", weekday=6), lambda slot: {"ok": 1})
     for week in range(3):
         clock_now[0] = pd.Timestamp("2026-12-06 15:01", tz="UTC") + pd.Timedelta(weeks=week)
-        assert sorted(sch.run_pending()) == ["backup", "self_retrain"]
-    mark = LC.Mark.model_validate((sch.state["self_retrain"].last_result or {})[LC.CONTRACT_KEY])
+        assert sorted(sch.run_pending()) == ["backup", "weekly_learner"]
+    mark = LC.Mark.model_validate((sch.state["weekly_learner"].last_result or {})[LC.CONTRACT_KEY])
     assert mark.status == "fail" and mark.streak == 3
     assert mark.since == pd.Timestamp("2026-12-06 15:01", tz="UTC")
-    assert sch.state["self_retrain"].last_ok is True               # the run itself did not error
+    assert sch.state["weekly_learner"].last_ok is True               # the run itself did not error
     assert sch.state["backup"].last_result == {"ok": 1}            # not a learning job: untouched
 
 
@@ -163,16 +132,16 @@ def test_a_failing_annotation_never_turns_a_successful_run_into_a_failed_one(tmp
         raise ValueError("cannot convert float NaN to integer")
     monkeypatch.setattr(LC, "annotate", boom)
     sch = _weekly_scheduler(tmp_path, lambda slot: {"brokers": {}})
-    assert sch.run_pending() == ["self_retrain"]
-    st = sch.state["self_retrain"]
+    assert sch.run_pending() == ["weekly_learner"]
+    st = sch.state["weekly_learner"]
     assert st.last_ok is True and st.last_error is None and st.last_result == {"brokers": {}}
 
 
 def _weekly_scheduler(tmp: Path, fn: Any) -> Scheduler:
-    """self_retrain added before its Sunday 15:00 slot, the clock then moved past it."""
+    """weekly_learner added before its Sunday 15:00 slot, the clock then moved past it."""
     clock_now = [pd.Timestamp("2026-12-06 14:00", tz="UTC")]
     sch = Scheduler(tmp / "s.json", clock=lambda: clock_now[0])
-    sch.add("self_retrain", Schedule(kind="weekly", at="15:00", weekday=6), fn)
+    sch.add("weekly_learner", Schedule(kind="weekly", at="15:00", weekday=6), fn)
     clock_now[0] = pd.Timestamp("2026-12-06 15:01", tz="UTC")
     return sch
 
@@ -181,18 +150,17 @@ def test_a_job_that_raises_is_still_recorded_as_failed(tmp_path):
     def fails(slot: pd.Timestamp) -> dict[str, Any]:
         raise RuntimeError("no aux.db")
     sch = _weekly_scheduler(tmp_path, fails)
-    assert sch.run_pending() == ["self_retrain"]
-    assert sch.state["self_retrain"].last_ok is False and "no aux.db" in (sch.state["self_retrain"].last_error or "")
+    assert sch.run_pending() == ["weekly_learner"]
+    assert sch.state["weekly_learner"].last_ok is False and "no aux.db" in (sch.state["weekly_learner"].last_error or "")
 
 
 # --------------------------------------------------------------------------------------------- market-closed days
-NIGHTLY_ZERO: dict[str, Any] = {"ticks": 1, "exploration": {"labelled": {"icm-demo": 0},
-                                                            "brokers": {"icm": {"weights": None}}}}
+NIGHTLY_ZERO: dict[str, Any] = {"rows_in": 0, "weights_changed": 0, "published": 1, "not_started": []}
 
 
 def _nightly_run(previous: dict[str, Any] | None, day: str) -> dict[str, Any]:
     slot = pd.Timestamp(f"{day} 23:10", tz="UTC")
-    out = LC.annotate("nightly_costs", dict(NIGHTLY_ZERO), previous, slot + pd.Timedelta(minutes=4), slot=slot)
+    out = LC.annotate("nightly_learner", dict(NIGHTLY_ZERO), previous, slot + pd.Timedelta(minutes=4), slot=slot)
     assert out is not None
     return out
 
@@ -202,7 +170,7 @@ def _mark(r: dict[str, Any]) -> LC.Mark:
 
 
 def test_a_quiet_christmas_does_not_push_the_nightly_learner_to_fail():
-    """SRE review LOW 5: nightly_costs labels 0 on a day the market was closed (24-25 Dec 2026: CME metals early halt
+    """SRE review LOW 5: nightly_learner labels 0 on a day the market was closed (24-25 Dec 2026: CME metals early halt
     and full closure); such a run is not counted in the streak, so the third WARN is the third trading day."""
     r = _nightly_run(None, "2026-12-23")                       # Wednesday: a trading day with nothing labelled
     r = _nightly_run(r, "2026-12-24")                          # Christmas Eve, early halt
@@ -225,15 +193,15 @@ def test_three_quiet_trading_days_still_fail_the_nightly_learner():
 
 
 def test_a_closed_day_run_after_a_producing_run_stays_ok_and_says_why():
-    produced = {"exploration": {"labelled": {"icm-demo": 4}, "brokers": {"icm": {"weights": {"A": 1}}}}}
-    ok = LC.annotate("nightly_costs", produced, None, pd.Timestamp("2026-12-24 01:00", tz="UTC"))
+    produced = dict(PRODUCED)
+    ok = LC.annotate("nightly_learner", produced, None, pd.Timestamp("2026-12-24 01:00", tz="UTC"))
     r = _nightly_run(ok, "2026-12-25")
     assert _mark(r).status == "ok" and _mark(r).streak == 0
-    assert LC.review({"nightly_costs": _ran(r)})[0].reason.startswith("nightly_costs: rows 0, weights 0, market closed")
+    assert LC.review({"nightly_learner": _ran(r)})[0].reason.startswith("nightly_learner: rows 0, weights 0, market closed")
 
 
 def test_the_market_closed_rule_counts_only_jobs_whose_output_is_the_days_trades():
-    m = judge("self_retrain", SELF_RETRAIN_0_SERVED, now=pd.Timestamp("2026-12-25 15:01", tz="UTC"))
+    m = judge("weekly_learner", WEEKLY_0_PUBLISHED, now=pd.Timestamp("2026-12-25 15:01", tz="UTC"))
     assert m.status == "warn" and not any("market closed" in z for z in m.zero)
 
 
@@ -296,27 +264,27 @@ def _learning(tmp: Path) -> Any:
 
 
 def test_learning_jobs_warns_naming_the_job_what_was_zero_and_since_when(tmp_path):
-    _doc(tmp_path, self_retrain=_marked("self_retrain", SELF_RETRAIN_0_SERVED))
+    _doc(tmp_path, weekly_learner=_marked("weekly_learner", WEEKLY_0_PUBLISHED))
     check = _learning(tmp_path)
     assert check.name == "learning_jobs" and check.status == "warn"
-    assert "self_retrain" in check.reason and "published 0" in check.reason
+    assert "weekly_learner" in check.reason and "published 0" in check.reason
     assert "since 2026-12-10 21:20" in check.reason
 
 
 def test_learning_jobs_fails_on_the_third_warn_in_a_row(tmp_path):
     r = None
     for d in range(3):
-        r = LC.annotate("self_retrain", dict(SELF_RETRAIN_0_SERVED), r, T + pd.Timedelta(weeks=d))
+        r = LC.annotate("weekly_learner", dict(WEEKLY_0_PUBLISHED), r, T + pd.Timedelta(weeks=d))
     assert r is not None
-    _doc(tmp_path, self_retrain=_ran(r))
+    _doc(tmp_path, weekly_learner=_ran(r))
     check = _learning(tmp_path)
     assert check.status == "fail" and "3 runs in a row" in check.reason
 
 
 def test_learning_jobs_reads_ok_when_every_learning_job_produced(tmp_path):
-    _doc(tmp_path, recalibrate=_marked("recalibrate", {"v1": {"action": "recalibrated", "n": 40}}))
+    _doc(tmp_path, weekly_learner=_marked("weekly_learner", PRODUCED))
     check = _learning(tmp_path)
-    assert check.status == "ok" and "recalibrate" in check.reason
+    assert check.status == "ok" and "weekly_learner" in check.reason
 
 
 def test_learning_jobs_is_ok_without_a_scheduler_on_the_host_and_warns_when_its_status_is_unreadable(tmp_path):
@@ -330,7 +298,7 @@ def test_learning_jobs_is_its_own_health_check_and_feedback_loop_keeps_its_old_m
     """SRE review HIGH 1: folded into feedback_loop, a standing learning_jobs FAIL hid any later weights, parity,
     registry or proposals FAIL for weeks (health alerts only on a status change)."""
     from goldbot.ops import health
-    _doc(tmp_path, self_retrain=_marked("self_retrain", SELF_RETRAIN_0_SERVED))
+    _doc(tmp_path, weekly_learner=_marked("weekly_learner", WEEKLY_0_PUBLISHED))
     writers = [i.writer for i in loop.loop_items(tmp_path, NOW, None)]
     assert "learning_jobs" not in writers
     assert "learning_jobs" not in loop.summarise(loop.loop_items(tmp_path, NOW, None)).reason
@@ -342,10 +310,10 @@ def test_a_standing_learning_jobs_fail_does_not_mask_a_later_feedback_loop_fail(
     from goldbot.ops.checks._base import Check
     before = health.HealthReport(ts=NOW, status="fail", checks=[
         Check(name="feedback_loop", status="ok", reason="fine"),
-        Check(name="learning_jobs", status="fail", reason="self_retrain: published 0 (3 runs in a row)")])
+        Check(name="learning_jobs", status="fail", reason="weekly_learner: published 0 (3 runs in a row)")])
     after = health.HealthReport(ts=NOW, status="fail", checks=[
         Check(name="feedback_loop", status="fail", reason="weights: bandit weights older than 36 weekday h"),
-        Check(name="learning_jobs", status="fail", reason="self_retrain: published 0 (4 runs in a row)")])
+        Check(name="learning_jobs", status="fail", reason="weekly_learner: published 0 (4 runs in a row)")])
     new, _ = health._changes({c.name: c.status for c in before.checks}, after)
     assert [c.name for c in new] == ["feedback_loop"]
 
@@ -356,19 +324,19 @@ def test_a_learning_jobs_warning_is_told_to_the_owner():
 
 
 def test_the_daily_loop_check_issue_names_a_learning_job_that_produced_nothing(tmp_path):
-    _doc(tmp_path, self_retrain=_marked("self_retrain", SELF_RETRAIN_0_SERVED))
+    _doc(tmp_path, weekly_learner=_marked("weekly_learner", WEEKLY_0_PUBLISHED))
     out = loop.run_loop_check(tmp_path, NOW, None, None)
-    assert out["status"] in ("warn", "fail") and "self_retrain" in out["reason"]
+    assert out["status"] in ("warn", "fail") and "weekly_learner" in out["reason"]
 
 
 def test_a_result_recorded_before_the_contract_is_not_judged_but_a_closed_spec_still_fails(tmp_path):
     """SRE review HIGH 2: the stored pre-contract last_result would fire on the first health pass after deploy. Only
     results that carry the contract's mark are judged; a job of a closed spec in the scheduler fails regardless."""
-    assert LC.review({"recalibrate": _ran({}), "self_retrain": _ran(SELF_RETRAIN_0_SERVED)}) == []
-    _doc(tmp_path, rl_shadow=_ran(RL_SHADOW_1210), recalibrate=_ran({}))
+    assert LC.review({"nightly_learner": _ran({}), "weekly_learner": _ran(WEEKLY_0_PUBLISHED)}) == []
+    _doc(tmp_path, rl_shadow=_ran(RL_SHADOW_1210), nightly_learner=_ran({}))
     check = _learning(tmp_path)
     assert check.status == "fail" and "rl-v1 closed 2026-12-05" in check.reason
-    assert "recalibrate" not in check.reason
+    assert "nightly_learner" not in check.reason
 
 
 def test_findings_check_fails_naming_the_job_and_passes_when_every_learning_job_produced(tmp_path):
@@ -377,7 +345,7 @@ def test_findings_check_fails_naming_the_job_and_passes_when_every_learning_job_
     _doc(tmp_path, rl_update=_ran(RL_UPDATE_1210))
     res = run("learning_jobs_produce", ctx(tmp_path))
     assert res.verdict == "fail" and "rl_update" in (res.value or "") and "rl-v1" in (res.value or "")
-    _doc(tmp_path, recalibrate=_marked("recalibrate", {"v1": {"action": "recalibrated", "n": 40}}))
+    _doc(tmp_path, weekly_learner=_marked("weekly_learner", PRODUCED))
     assert run("learning_jobs_produce", ctx(tmp_path)).verdict == "pass"
     (tmp_path / "scheduler.json").unlink()
     assert run("learning_jobs_produce", ctx(tmp_path)).verdict == "cant_check"
