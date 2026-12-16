@@ -1,5 +1,7 @@
 # 0031: Adaptive risk limits
 
+**Superseded in part by [ADR 0125](0125-focus-box-learn-no-spend.md) (focus of record, owner 2026-12-15):** adaptive risk per trade no longer sizes trades; the lot is one adjustable per-account setting, default 0.01 (ADR 0125 section 4a); the limits stand as refusals.
+
 Status: accepted (CTO, 2026-12-05; the controller and its wiring are implemented as written on main 1c9bab4e; the
 pre-registered replay ran once on no evidence (Run 1, vacuous); the validation is still open, finding ADR0031-REPLAY; see "Status change 2026-12-05" at the
 end). History: was proposed (implementer, 2026-10-18; rules frozen before any replay; Amendment A1 from the quant

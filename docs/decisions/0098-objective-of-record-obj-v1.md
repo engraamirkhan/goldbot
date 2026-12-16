@@ -1,5 +1,7 @@
 # 0098: Objective of record obj-v1: one money measure for every model
 
+**Superseded in part by [ADR 0125](0125-focus-box-learn-no-spend.md) (focus of record, owner 2026-12-15):** fractional-Kelly sizing is replaced by one adjustable per-account lot setting, default 0.01; models never size trades (ADR 0125 section 4a).
+
 Status: proposed (research-director, 2026-11-25). The quant-reviewer signs the 10 R clip and withdraws its 3 R cap
 (review of 2026-11-25); it owns gates and amends its own R14 by D1-D3 below; the trading-safety-reviewer confirms the execution and sizing rows touch no RiskGate rule. Research and
 demo only. Real money, sizing and live unlock stay owner-only.

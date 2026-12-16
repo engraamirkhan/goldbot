@@ -1,5 +1,7 @@
 # 0095: Demo learning cohort: retired arms send capped demo orders
 
+**Superseded in part by [ADR 0125](0125-focus-box-learn-no-spend.md) (focus of record, owner 2026-12-15):** the demo learning cohort ends; the only demo arms are box-learn-v1's.
+
 Status: accepted (2026-11-24, at merge of #440; trading-safety GO WITH CHANGES M1-M2, L1-L4 and quant SIGN WITH CHANGES C1-C4, all applied in review round 1)
 
 ## Context

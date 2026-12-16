@@ -1,5 +1,7 @@
 # 0090: Discovery nightly on the brain: power-first, budgeted, niced
 
+**Superseded in part by [ADR 0125](0125-focus-box-learn-no-spend.md) (focus of record, owner 2026-12-15):** discovery nightly stops (job off in W1, code removed in W2).
+
 Status: Accepted (quant GO 2026-11-18, conditions a-e; SRE GO 2026-11-18, conditions f-k); enable not before
 2026-11-22 22:00 UTC. Amends ADR 0058 section 5 ("the brain runs only the interpreter and the forward read") for this
 job only; respects ADR 0083 and ADR 0085.

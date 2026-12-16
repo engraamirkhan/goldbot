@@ -1,5 +1,7 @@
 # 0116: Keep vantage-demo as the third learning account (supersedes ADR 0115 decisions 1 and 3)
 
+**Superseded in part by [ADR 0125](0125-focus-box-learn-no-spend.md) (focus of record, owner 2026-12-15):** no paid host is kept or replaced for learning volume; paid hosts are reviewed at W4.
+
 Status: accepted (PD + quant ruling, 2026-11-30; owner direction 2026-11-30)
 
 ## Context

@@ -1,5 +1,7 @@
 # 0074: One engine per account, one SymbolBook per instrument
 
+**Superseded in part by [ADR 0125](0125-focus-box-learn-no-spend.md) (focus of record, owner 2026-12-15):** gold only; non-gold instruments and symbol books are removed in W4.
+
 Status: proposed (implementer, lane L3, 2026-11-02; trading-safety review required before merge)
 
 ## Context
