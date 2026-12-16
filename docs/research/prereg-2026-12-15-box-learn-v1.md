@@ -709,3 +709,67 @@ made before any label exists; they change no menu, gate, control, floor or K.
         filled kept trades. The OOF years 2014-17 hold about 30k (15m), 7.5k (1h) and 2k (4h) candidates. All three
         clear the 400-candidate and 60-per-year floors. 4h reaches 1,000 kept only at a keep-times-fill share of
         about 0.5 or more, so a 4h NULL is still read as "NULL (underpowered)" when it falls short.
+
+## Card errata rev 5b (2026-12-15, quant-ruled, label-blind, K-neutral)
+
+20. **C5 outcome: all 37 group D columns are NaN at every T.** D is masked because 4h parity was untestable at
+    n < 30, not because disagreement was shown. The ruling:
+    - **No row floor waiver.** `history_rows.parity_stats` fails closed at the n floor ("anything not shown to agree
+      fails"). Body line 266 applies a failure at any T to every T, and erratum 4 judges per T.
+    - **No warm-up from the holdout.** Warming up from holdout bars is refused (lines 27 and 92). The 2008-09
+      allowance covers test_old only.
+    - **The sources.** The ruled feeds are one continuous source per broker: icm-demo and vantage-demo, from the Mac
+      broker_m1 captures of 2026-10-01 to 2026-11-25. They are not stitched together.
+    - **What the models get.** Their inputs are chosen from the remaining 60 pool columns: groups A, B, C, E, F and
+      the rest. The ≤40 cap and fold-internal selection are unchanged.
+    - **Putting D back.** Restoring D needs a new card revision under §9's K rules, once broker history is long
+      enough.
+21. **Infeasible stops.** Where S_box or S_bh is infeasible on a row (box height 0, which is 50-57% of events and
+    stated with the verdict), the stop is left out for that row. It is never chosen there and never scored as a loss
+    or as zero.
+22. **`tsmom_score` at 4h is structural NaN.** It stays a pooled column; no column is dropped for its NaN share.
+
+## Card errata rev 5c (2026-12-16, outcome-blind: no BXL/BXLC fill or twin row exists; K-neutral)
+
+The first demo read of the take-all arms (§A4). The body and `learning-2026-11-02.md` §Stops already fix the read at
+300 admissible fills, the end at since + 45 days, the dedicated control, the net-R comparison "on the same risk day x
+session x side" and the kills. This erratum adds what they leave open. It changes no arm, cap, kill, gate or K.
+
+23. **Metric, per T, icm-probe binding (vantage-demo and pooled reported only):**
+    - **£ net**: broker-reconciled GBP P&L of admissible fills at the account lot (0.01), per fill and in total, with
+      its 95 % interval; and net R in own R (R = D_T at decision);
+    - censored fills counted apart, never in the mean; an unreadable fill counts as a loss at D_T plus its round trip.
+24. **Comparison with the twin (BXL<T> vs BXLC<T>), three contrasts, each with its 95 % interval:**
+    - **Edge (primary):** the arm's own replay label minus the twin's replay label, matched on risk day x session x
+      side, in R and £ at 0.01 lot. Like is compared with like (replay vs replay, one cost function).
+    - **£ vs twin (reported):** arm broker £ net minus twin replay £ net per matched cell.
+    - **Execution:** arm fill minus its own replay label (the §A4 kill quantity).
+    - **Interval:** arm and twin resampled **jointly by day** (one draw takes both legs of a day), 2,000 draws, seed
+      20261215; the ISO-week bound is also computed and **the wider is used** (as §B5).
+25. **Read date and n.** The read is due at the earlier of 300 admissible fills and the arm's `until` (since + 45
+    days; 2027-02-04 if since is 2026-12-21). Interim reads (the daily gap, ADR 0125 §7) are descriptive and decide
+    only the existing kills. A T with < 30 admissible fills at the due date is reported "NOT_READY".
+26. **MDE, stated before the first fill.** No icm-probe box-break fills are available read-only in local data (local
+    aux.db snapshots end before RB15/RBR15 traded), so the read uses an **assumed** per-trade sd of 1.2 R (§B5,
+    erratum 19) and a day sd of 1.25 R (2026-12-16 scorecard, GD-1 twin). MDE (two-sided 0.05, power 0.80) =
+    2.80 x sd / sqrt(n), sd of the paired contrast = sqrt(2) x 1.2 = 1.70 R:
+
+    | n admissible fills | arm net vs 0 | arm vs twin | £ vs twin at 15m / 1h / 4h (R = £19 / £35 / £58) |
+    |---|---|---|---|
+    | 30 | 0.61 R | 0.87 R | £16 / £30 / £50 |
+    | 100 | 0.34 R | 0.48 R | £9 / £17 / £28 |
+    | 300 | 0.19 R | 0.27 R | £5.2 / £9.6 / £16 |
+
+    The day-cluster MDE at 32 trading days is about 0.62 R; the wider applies. The read **recomputes the MDE with the
+    realised sd** and states both. A +0.10 R edge needs about 2,260 matched fills, so every edge contrast here is
+    expected **"NULL (underpowered)"**; that is never read as no edge, and a positive point estimate is never edge
+    evidence (fills are never promotion evidence, §A4).
+27. **Cost of record, pinned.** Arm £ is broker-realised (no model). Every replay leg (arm label, twin) is costed by
+    the label spec's frozen cost (§A2, erratum 10: W2 cost of record x session factor, Asia 1.25 / London 1.65 /
+    New York 2.5, or COST-DEFAULT-REPIN's if published before the first label). The read names that label hash and
+    its cor version id with sha256; the latest at this erratum is `cor-2026-12-02.1`
+    (`config/cost_of_record_cor-2026-12-02.1.yaml`, sha256
+    63a13157090185674ae3eece6fb6bb9460ee5ed511ff0007a8ac3b7e3cc02c19). A version published after the first BXL fill
+    is reported as a sensitivity only, with the 1.5x stress; it never decides the read.
+28. **Kills: unchanged** (§A4 and ADR 0125 §7): £150 loss cap; 3 disaster-stop exits in 5 session days; fill-minus-
+    replay mean below -0.3 R over >= 50 fills; the control stops recording. The read adds none.
