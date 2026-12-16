@@ -38,7 +38,10 @@ FOCUS_W1_JOBS = frozenset({
     "recalibrate", "model_watch", "self_retrain", "sr_v4_cost_inputs", "sr_v4_cost_inputs_summer", "sr_v4_harm",
     "monthly_walkforward", "tva_scores",
 })
-FOCUS_CLOSED_SPECS = ("sr-v2", "sr-v4", "exploration-learner", "recalibration-p9", "monthly-walkforward")
+# quant F4 (review 2026-12-16): each closed spec states its K as the rl-v1 / geo-v1 entries do
+FOCUS_CLOSED_SPECS = {"sr-v2": "K stands as booked: sr-v2 per-run rows", "sr-v4": "K stands as booked: K 9",
+                      "exploration-learner": "K stands as booked: K 0", "recalibration-p9": "K stands as booked: K 0",
+                      "monthly-walkforward": "K stands as booked: K 0"}
 # the frozen hashes before the retirement: a retirement is not hashed, so they never change
 FOCUS_ARMS = {
     "Z3V": "0603dbfa44d3f6dc", "Z5V": "76294b5cefe4dd08", "GD1D": "6a483a247bc99d08", "GD1P": "f54e3e01f27e2655",
@@ -79,9 +82,9 @@ def test_a_focus_job_slot_left_in_settings_is_skipped_and_its_saved_row_pruned(t
 
 # ------------------------------------------------------------------------------------------------ 2. specs
 def test_the_focus_specs_are_closed_by_the_ruling_and_none_of_their_jobs_is_scheduled():
-    for spec in FOCUS_CLOSED_SPECS:
+    for spec, k in FOCUS_CLOSED_SPECS.items():
         c = lc.CLOSED_SPECS[spec]
-        assert c.closed.isoformat() == DAY and c.decision == DECISION, spec
+        assert c.closed.isoformat() == DAY and c.decision == f"{DECISION} ({k})", spec
     assert lc.closed_but_scheduled(JOBS) == []
 
 

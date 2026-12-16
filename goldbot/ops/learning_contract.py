@@ -238,9 +238,11 @@ CLOSED_SPECS: dict[str, ClosedSpec] = {
     # owner focus directive 2026-12-15, "remove anything else from the system to make it light weight and focused" on
     # box-learn-v1: the ruling closes five specs and their jobs left JOBS the same day (self_retrain and model_watch,
     # sr_v4_cost_inputs x2 and sr_v4_harm, recalibrate, monthly_walkforward; nightly_costs stays) and their learners
-    # left LEARNING_JOBS. Code, aux tables and labels stay until waves 2-3
-    **{spec: ClosedSpec(spec=spec, closed=date(2026, 12, 15), decision=FOCUS_RULING)
-       for spec in ("sr-v2", "sr-v4", "exploration-learner", "recalibration-p9", "monthly-walkforward")},
+    # left LEARNING_JOBS. Code, aux tables and labels stay until waves 2-3. Each states its K as rl-v1 and geo-v1 do
+    # (quant F4, review 2026-12-16): closing a spec never un-books a trial
+    **{spec: ClosedSpec(spec=spec, closed=date(2026, 12, 15), decision=f"{FOCUS_RULING} (K stands as booked: {k})")
+       for spec, k in (("sr-v2", "sr-v2 per-run rows"), ("sr-v4", "K 9"), ("exploration-learner", "K 0"),
+                       ("recalibration-p9", "K 0"), ("monthly-walkforward", "K 0"))},
 }
 
 
