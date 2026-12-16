@@ -953,8 +953,12 @@ def _gating(tmp_path: Path) -> dict[str, pd.Timestamp]:
         con.close()
 
 
-def test_the_bound_sr_v4_filter_is_covered_by_its_guard_and_uncovered_without_it(tmp_path):
+def test_the_bound_sr_v4_filter_is_covered_by_its_guard_and_uncovered_without_it(tmp_path, monkeypatch):
+    from goldbot.ops import learning_contract
     from goldbot.ops.checks import learning
+    # the focus ruling 2026-12-15 closed sr-v2 and sr-v4 (nothing gates); this pins the guard machinery with them open
+    monkeypatch.setattr(learning_contract, "CLOSED_SPECS", {k: v for k, v in learning_contract.CLOSED_SPECS.items()
+                                                            if k not in ("sr-v2", "sr-v4")})
     v2 = _store(tmp_path, "a", _model(0.5, tau=0.5), status="shadow")
     v4 = _store(tmp_path, BOUND, _model(0.5, tau=sr_v4.SERVE_TAU), spec="sr-v4")
     other = _store(tmp_path, "Z3D", _model(0.5, tau=sr_v4.SERVE_TAU), spec="sr-v4")

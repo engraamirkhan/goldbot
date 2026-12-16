@@ -363,7 +363,9 @@ def test_every_real_broker_row_that_can_send_carries_an_evidence_reference(monke
     senders = [a for a in _spec_rows() if a.control_mode == "broker" and not a.retired and not a.entry_refused]
     bare = sorted(a.id for a in senders if exploration.evidence_refusal(a))
     assert not bare, f"broker rows with no evidence reference: {bare}"
-    assert {a.id for a in senders if a.evidence} >= {"GD1D", "GD1P"}
+    # the focus ruling 2026-12-15 retired GD-1, the last evidence-backed senders: no spec row sends until
+    # box-learn-v1's own (docs/research/ruling-2026-12-15-focus.md section 2)
+    assert not senders and {a.id for a in _spec_rows() if a.evidence} >= {"GD1D", "GD1P"}
 
 
 def test_every_evidence_reference_resolves_to_a_pass_in_its_document():
@@ -407,7 +409,8 @@ def test_loading_the_real_config_demotes_nothing_on_any_account(monkeypatch):
         assert not broker, (acc.account_id, [(a.arm_id, b.arm_id) for a, b in broker])
     assert loaded >= 3
     gd = exploration.config_for(acc_mod.load_accounts(logins=False)["icm-probe"])
-    assert gd is not None and "GD1P" not in exploration.entry_refused(gd)          # the registry stub took effect
+    # GD1P is spec-retired since the focus ruling 2026-12-15 and still configured, so its exits keep running
+    assert gd is not None and "GD1P" in {a.arm_id for a in gd.arms} and "GD1P" in exploration.spec_retired(gd)
 
 
 class _AnyKey(set[Any]):

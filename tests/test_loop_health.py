@@ -182,7 +182,9 @@ def test_weekly_review_missing_fails(tmp_path):
     assert c.status == "fail" and "weekly-2026-11-08" in c.reason
 
 
-def test_weekly_proposals_unread_fail_until_consumed(tmp_path):
+def test_weekly_proposals_unread_fail_until_consumed_while_their_reader_is_scheduled(tmp_path, monkeypatch):
+    from goldbot.ops import jobs
+    monkeypatch.setitem(jobs.JOBS, loop.PROPOSALS_READER, lambda ctx, slot: {})
     _healthy(tmp_path)
     week = WeeklyRollup(week_ending="2026-11-01", generated_utc=NOW - pd.Timedelta("9D"),
                         proposals=[VariantProposal(title="t", rationale="r")])

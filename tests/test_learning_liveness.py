@@ -15,13 +15,22 @@ import pytest
 from goldbot.db.connection import Database
 from goldbot.ops import health
 from goldbot.ops.checks import learning
-from goldbot.ops.checks import self_retrain as sr_check
 from goldbot.research import drift
 from tests.test_health import SETTINGS, engine, make_ctx, write
 
 TODAY = pd.Timestamp("2026-11-25 07:45", tz="UTC")      # the brain as measured on 11-25
 NS = 1_000_000_000
 
+
+
+@pytest.fixture(autouse=True)
+def _sr_v2_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The seeded self-retrain model m1 is sr-v2, closed by the focus ruling 2026-12-15 (a closed spec's model is
+    watched by nobody); these tests read the drift-watch machinery, so they run with sr-v2 reopened. The closed case
+    is pinned in tests/test_health_focus_1215.py and test_feature_parity_health.py."""
+    from goldbot.ops import learning_contract
+    monkeypatch.setattr(learning_contract, "CLOSED_SPECS",
+                        {k: v for k, v in learning_contract.CLOSED_SPECS.items() if k != "sr-v2"})
 
 def _ns(ts: pd.Timestamp) -> int:
     return int(ts.value)
@@ -82,15 +91,14 @@ def test_todays_brain_gives_one_check_per_learner_and_watcher_and_warns_on_each_
     assert "0 rows" in by["learning:cost_cells"].reason
     assert "watches 0 of 1 self-retrain model" in by["watch:drift_watch"].reason and "m1" in \
         by["watch:drift_watch"].reason
-    # SRE review H1: computed-not-applied is model_influence's to report; retired learners read ok with their reason;
-    # model_watch is the rollback of every filter that may gate demo entries (ADR 0111): it must cover m1 (sr-v2)
-    assert by["learning:exploration_weights"].status == "ok"
-    assert "computed, not applied" in by["learning:exploration_weights"].reason
+    # SRE review H1: retired learners read ok with their reason. Focus directive 2026-12-15: self_retrain (sr-v2) and
+    # the exploration weights are retired, and model_watch is no watcher any more (its job left JOBS)
     assert by["learning:meta_labeller"].status == "ok" and "retired 2026-11-13" in by["learning:meta_labeller"].reason
     assert by["learning:arm_priors"].status == "ok" and "never wired" in by["learning:arm_priors"].reason
-    assert by["watch:model_watch"].status == "warn" and "model_watch is blind" in by["watch:model_watch"].reason
+    for name in ("learning:self_retrain", "learning:exploration_weights"):
+        assert by[name].status == "ok" and "retired 2026-12-15" in by[name].reason, by[name].reason
+    assert "watch:model_watch" not in by
     assert "learning:long_tf_decisions" not in by and "learning:swap_reconcile" not in by
-    assert by["learning:self_retrain"].status == "ok"
 
 
 def _one_running_discovered_arm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -300,239 +308,6 @@ def test_influence_is_ok_with_no_candidates_in_the_window(tmp_path):
     _seed_today(tmp_path)          # one candidate five days ago, none in the last 24 h
     c = health.check_model_influence(make_ctx(tmp_path, now=TODAY, settings=_today_settings()))
     assert c.status == "ok" and "no candidates" in c.reason
-
-
-# ---------------------------------------------------------------------------------------------- self-retrain
-def test_self_retrain_warns_on_a_late_run_low_label_use_a_broker_with_no_rows_and_nothing_active(tmp_path):
-    _seed_today(tmp_path)
-    c = health.check_self_retrain(make_ctx(tmp_path, now=TODAY, settings=_today_settings()))
-    assert c is not None and c.status == "warn"
-    assert c.reason.startswith("next slot 2026-11-29 15:00 UTC; run of 2026-11-24: ")
-    assert "40.9 h late" in c.reason
-    assert "8.7 % of labels" in c.reason
-    assert "vantage: 0 labels" in c.reason
-    assert "0 active" in c.reason
-
-
-def test_self_retrain_extra_rules_stay_quiet_on_a_clean_run():
-    slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
-    run = {"broker": "icm", "status": "ok", "slot_ns": _ns(slot), "run_ns": _ns(slot + pd.Timedelta(minutes=20)),
-           "n_labels": 1000, "n_with_features": 900, "n_active": 1}
-    assert sr_check.extra_warnings([run], max_late_h=6.0, now=slot + pd.Timedelta(hours=1)) == []
-
-
-def test_label_use_is_judged_on_the_labels_the_spec_can_admit_and_the_raw_share_is_still_reported():
-    """Coverage 2026-11-29: rows decided before the spec's NOMINAL_FROM can never carry a point-in-time snapshot (signed
-    prereg; the 11-25 audit failed), so they are reported, not counted as a plumbing loss. A run recorded before the
-    split (no `admissible` in its detail) is judged on all its labels, as before."""
-    slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
-    base = {"broker": "icm", "status": "ok", "slot_ns": _ns(slot), "run_ns": _ns(slot + pd.Timedelta(minutes=20)),
-            "n_labels": 9289, "n_with_features": 1800, "n_active": 1}
-    now = slot + pd.Timedelta(hours=1)
-    ok = base | {"detail": json.dumps({"counts": {"admissible": 2000, "pre_nominal_from": 7000}})}
-    assert sr_check.extra_warnings([ok], max_late_h=6.0, now=now) == []
-    use = sr_check.label_use([ok])
-    assert "1800 of 2000 admissible labels (90.0 %)" in use and "7000 decided before" in use
-    assert "1800 of 9289 labels (19.4 %)" in use
-    low = base | {"detail": json.dumps({"counts": {"admissible": 4000, "pre_nominal_from": 5000}})}
-    got = sr_check.extra_warnings([low], max_late_h=6.0, now=now)
-    assert any("1800 of 4000 admissible labels (45.0 %" in w for w in got)
-    old = base | {"detail": "{}"}
-    assert any("1800 of 9289 labels" in w for w in sr_check.extra_warnings([old], max_late_h=6.0, now=now))
-
-
-def _sr_run(broker: str, labels: int, used: int, **counts: int) -> dict[str, Any]:
-    slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
-    return {"broker": broker, "status": "ok", "slot_ns": _ns(slot), "run_ns": _ns(slot + pd.Timedelta(minutes=20)),
-            "n_labels": labels, "n_with_features": used, "n_active": 1, "detail": json.dumps({"counts": counts})}
-
-
-NOW_SR = pd.Timestamp("2026-11-29 16:00", tz="UTC")
-
-
-def test_a_run_with_labels_but_none_admissible_warns():
-    """Quant C1 on #533: labels > 0 and 0 admissible is never silent."""
-    run = _sr_run("icm", 500, 0, admissible=0, pre_nominal_from=500)
-    got = sr_check.extra_warnings([run], max_late_h=6.0, now=NOW_SR)
-    assert "icm: 0 admissible labels of 500 (all decided before the spec's point-in-time floor)" in got
-
-
-def test_label_use_is_judged_per_broker_so_one_broker_never_masks_another():
-    """Quant C2 on #533: icm at 90 % of its admissible labels, vantage at 10 %: vantage WARNs, icm does not."""
-    icm = _sr_run("icm", 8000, 1800, admissible=2000, pre_nominal_from=6000)
-    van = _sr_run("vantage", 1500, 50, admissible=500, pre_nominal_from=1000)
-    got = sr_check.extra_warnings([icm, van], max_late_h=6.0, now=NOW_SR)
-    assert any(w.startswith("vantage: trained on 50 of 500 admissible labels (10.0 %") for w in got)
-    assert not any(w.startswith("icm: trained on") for w in got)
-
-
-def test_label_use_reports_strategy_rows_apart_from_controls():
-    """Quant C6 on #533: strategy rows are what the per-arm filter trains on."""
-    run = _sr_run("icm", 8000, 1800, admissible=2000, pre_nominal_from=6000, strategy_admissible=300,
-                  strategy_with_features=274)
-    assert "strategy rows 274 of 300 admissible (91.3 %)" in sr_check.label_use([run])
-
-
-def test_a_broker_skipped_for_no_labels_raises_no_zero_label_or_zero_served_warning():
-    """Brain 2026-11-29: a broker with no labels (dark, no fills) is a skip, not a failure: no "0 labels" or "0 served
-    models" WARN for it, and the reason names the skip. Another broker's 0 labels still WARNs."""
-    icm = _sr_run("icm", 8000, 1800, admissible=2000, pre_nominal_from=6000)
-    van = _sr_run("vantage", 0, 0) | {"status": "skipped", "n_active": 0, "n_served": 0}
-    assert sr_check.extra_warnings([icm, van], max_late_h=6.0, now=NOW_SR) == []
-    assert "vantage: skipped (no labels)" in sr_check.label_use([icm, van])
-    dark_ok = _sr_run("vantage", 0, 0) | {"n_active": 0, "n_served": 0}     # an `ok` row with 0 labels still WARNs
-    assert "vantage: 0 labels" in sr_check.extra_warnings([icm, dark_ok], max_late_h=6.0, now=NOW_SR)
-
-
-def test_a_failed_broker_row_is_never_reported_as_zero_labels():
-    """Diagnostics 2026-12-02: an error row (counts unknown, `latest_runs` reads them None) already reads "run
-    failed" in health's reason; it never adds "N: 0 labels" or a "trained on 0 of 0" label use. Another broker's
-    real 0 labels still WARNs."""
-    icm = _sr_run("icm", 8000, 1800, admissible=2000, pre_nominal_from=6000)
-    for status in ("error", "labels_missing"):
-        bad = _sr_run("vantage", 0, 0) | {"status": status, "n_labels": None, "n_with_features": None,
-                                          "n_active": 0, "n_served": 0}
-        got = sr_check.extra_warnings([icm, bad], max_late_h=6.0, now=NOW_SR)
-        assert not any("0 labels" in w for w in got), got
-        use = sr_check.label_use([icm, bad])
-        assert f"vantage: run failed ({status})" in use and "vantage: trained" not in use
-    dark_ok = _sr_run("vantage", 0, 0) | {"n_active": 0, "n_served": 0}
-    assert "vantage: 0 labels" in sr_check.extra_warnings([icm, dark_ok], max_late_h=6.0, now=NOW_SR)
-
-
-def test_label_use_reports_label_coverage_of_horizon_complete_candidates_without_a_threshold():
-    """Quant review of df017896 (optional): labels / (labels + horizon-complete unlabelled), reported only."""
-    run = _sr_run("icm", 900, 850, admissible=900, pre_nominal_from=0, unlabelled_complete=100) | {
-        "detail": json.dumps({"counts": {"admissible": 900, "pre_nominal_from": 0, "label_coverage": 0.9}})}
-    assert "label coverage 90.0 %" in sr_check.label_use([run])
-    assert sr_check.extra_warnings([run], max_late_h=6.0, now=NOW_SR) == []
-
-
-def _rbr15_bound(monkeypatch: pytest.MonkeyPatch) -> None:
-    """icm-probe's sr-v4 pair as it stood while RBR15 sent (Phase B, prereg rev 7 (1)): RBR15's sr-v4 filter is what
-    serves at icm. Since the 2026-12-07 ruling (RBR15-WAIVER-HARM-WATCH: STOP) RBR15 is replay_only everywhere and the
-    shipped accounts serve nothing (`test_the_shipped_accounts_serve_no_filter_since_rbr15_is_replay_only`); the
-    checks below are about other things, so they read the served count on the pair as it stood."""
-    from goldbot.engine import shadow_scoring
-
-    def eligible(accounts: Any, *, sr_v4_bound: bool = False) -> dict[str, frozenset[str]]:
-        return {"icm": frozenset({"RBR15"}) if sr_v4_bound else frozenset(), "vantage": frozenset()}
-    monkeypatch.setattr(shadow_scoring, "gate_eligible_arms", eligible)
-
-
-def test_the_health_check_reads_a_skipped_broker_row_as_ok(tmp_path, monkeypatch):
-    _rbr15_bound(monkeypatch)
-    slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
-    db = _aux(tmp_path)
-    with db.write() as c:
-        for run_id, broker, n, detail in (("r1", "icm", 1000, "{}"),
-                                          ("r2", "vantage", 0, json.dumps({"skip": "no labels"}))):
-            c.execute("INSERT INTO self_retrain_runs (run_id, broker, spec_version, slot_ns, cutoff_ns, run_ns, "
-                      "status, n_labels, n_with_features, n_features, n_weights, n_arms, n_active, n_shadow, "
-                      "n_demoted, detail) VALUES (?, ?, 'sr-v2', ?, ?, ?, 'ok', ?, ?, 40, 41, 1, 1, 0, 0, ?)",
-                      (run_id, broker, _ns(slot), _ns(slot) - 10 * NS, _ns(slot + pd.Timedelta(minutes=20)), n,
-                       int(n * 0.9), detail))
-        c.execute("INSERT INTO self_retrain_models (model_version, run_id, broker, arm_id, spec_version, status, "
-                  "status_reason, gate_pass, cutoff_ns, activation_ns, n_train, n_features, n_weights, model, oos, "
-                  "recorded_ns, status_ns) VALUES ('m1', 'r1', 'icm', 'RBR15', 'sr-v4', 'shadow', 'gate', 1, ?, ?, "
-                  "132, 40, 41, '{}', '{}', ?, ?)", (_ns(slot) - 10 * NS, _ns(slot) + 10 * NS, _ns(slot), _ns(slot)))
-    chk = health.check_self_retrain(make_ctx(tmp_path, now=slot + pd.Timedelta(hours=2), settings=_today_settings()))
-    assert chk is not None and chk.status == "ok", chk
-    assert "failed" not in chk.reason and "vantage skipped (no labels)" in chk.reason
-
-
-def test_the_warn_reason_also_carries_the_raw_share_and_the_pre_floor_count(tmp_path):
-    """Quant C3 on #533 (ADR 0112 decision 2): every reason prints the raw share and the pre-floor count, WARN too."""
-    _seed_today(tmp_path)
-    with _aux(tmp_path).write() as conn:
-        conn.execute("UPDATE self_retrain_runs SET detail = ? WHERE broker = 'icm'",
-                     (json.dumps({"counts": {"admissible": 2000, "pre_nominal_from": 7000}}),))
-    chk = health.check_self_retrain(make_ctx(tmp_path, now=TODAY, settings=_today_settings()))
-    assert chk is not None and chk.status == "warn"
-    assert "decided before" in chk.reason and "812 of 9289 labels (8.7 %)" in chk.reason
-
-
-def test_a_late_first_run_stops_warning_after_a_day_and_the_reason_names_the_next_slot(tmp_path):
-    # SRE 11-27: the 11-24 run (slot 11-22, run_if_never_run) read "40.9 h late" every day, and the 4 h cycle report
-    # took it for "self_retrain stopped"; the next slot is Sun 11-29 15:00 UTC
-    _seed_today(tmp_path)
-    now = pd.Timestamp("2026-11-27 09:00", tz="UTC")
-    c = health.check_self_retrain(make_ctx(tmp_path, now=now, settings=_today_settings()))
-    assert c is not None
-    assert c.reason.startswith("next slot 2026-11-29 15:00 UTC; ")
-    assert "late" not in c.reason
-
-
-def test_an_ok_self_retrain_reason_leads_with_the_next_slot(tmp_path, monkeypatch):
-    _rbr15_bound(monkeypatch)
-    slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
-    db = _aux(tmp_path)
-    with db.write() as c:
-        c.execute("INSERT INTO self_retrain_runs (run_id, broker, spec_version, slot_ns, cutoff_ns, run_ns, status, "
-                  "n_labels, n_with_features, n_features, n_weights, n_arms, n_active, n_shadow, n_demoted, detail) "
-                  "VALUES ('r1', 'icm', 'sr-v2', ?, ?, ?, 'ok', 1000, 900, 40, 41, 1, 1, 0, 0, '{}')",
-                  (_ns(slot), _ns(slot) - 10 * NS, _ns(slot + pd.Timedelta(minutes=20))))
-        c.execute("INSERT INTO self_retrain_models (model_version, run_id, broker, arm_id, spec_version, status, "
-                  "status_reason, gate_pass, cutoff_ns, activation_ns, n_train, n_features, n_weights, model, oos, "
-                  "recorded_ns, status_ns) VALUES ('m1', 'r1', 'icm', 'RBR15', 'sr-v4', 'shadow', 'gate', 1, ?, ?, "
-                  "132, 40, 41, '{}', '{}', ?, ?)", (_ns(slot) - 10 * NS, _ns(slot) + 10 * NS, _ns(slot), _ns(slot)))
-    # the served filter: RBR15 entered on icm only through icm-probe, whose sr-v4 gate bound it (Phase B), so its
-    # sr-v4 v0 is what served there (an sr-v2 filter of RBR15 serves nothing: tests/test_sr_v4_phase_b.py)
-    chk = health.check_self_retrain(make_ctx(tmp_path, now=slot + pd.Timedelta(hours=2), settings=_today_settings()))
-    assert chk is not None and chk.status == "ok"
-    assert chk.reason.startswith("next slot 2026-12-06 15:00 UTC; last run 2026-11-29 15:20 UTC")
-
-
-def test_the_shipped_accounts_serve_no_filter_since_rbr15_is_replay_only(tmp_path):
-    """The 2026-12-07 ruling's accepted cost: with RBR15 replay_only on every account no gate-eligible arm sends, so
-    the same healthy run serves nothing at icm and health says so (WARN), never a silent ok."""
-    slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
-    with _aux(tmp_path).write() as c:
-        c.execute("INSERT INTO self_retrain_runs (run_id, broker, spec_version, slot_ns, cutoff_ns, run_ns, status, "
-                  "n_labels, n_with_features, n_features, n_weights, n_arms, n_active, n_shadow, n_demoted, detail) "
-                  "VALUES ('r1', 'icm', 'sr-v2', ?, ?, ?, 'ok', 1000, 900, 40, 41, 1, 1, 0, 0, '{}')",
-                  (_ns(slot), _ns(slot) - 10 * NS, _ns(slot + pd.Timedelta(minutes=20))))
-        c.execute("INSERT INTO self_retrain_models (model_version, run_id, broker, arm_id, spec_version, status, "
-                  "status_reason, gate_pass, cutoff_ns, activation_ns, n_train, n_features, n_weights, model, oos, "
-                  "recorded_ns, status_ns) VALUES ('m1', 'r1', 'icm', 'RBR15', 'sr-v4', 'shadow', 'gate', 1, ?, ?, "
-                  "132, 40, 41, '{}', '{}', ?, ?)", (_ns(slot) - 10 * NS, _ns(slot) + 10 * NS, _ns(slot), _ns(slot)))
-    chk = health.check_self_retrain(make_ctx(tmp_path, now=slot + pd.Timedelta(hours=2), settings=_today_settings()))
-    assert chk is not None and chk.status == "warn"
-    assert "icm: 0 served models" in chk.reason
-
-
-def test_a_broker_with_fresh_rows_missing_from_the_run_warns_unless_it_is_retired(tmp_path, monkeypatch):
-    """Quant C1 on 023727d2 (failure isolation): a broker with exploration_obs rows in the newest run's week but no
-    row in that run, and not in research.self_retrain.retired_brokers, was dropped silently: WARN. A listed broker
-    ("oldco" here; settings.yaml ships the list empty) is quiet."""
-    _rbr15_bound(monkeypatch)
-    slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
-    s = _today_settings()
-    s = s.model_copy(update={"research": s.research.model_copy(update={
-        "self_retrain": s.research.self_retrain.model_copy(update={"retired_brokers": ["oldco"]})})})
-    db = _aux(tmp_path)
-    with db.write() as c:
-        c.execute("INSERT INTO self_retrain_runs (run_id, broker, spec_version, slot_ns, cutoff_ns, run_ns, status, "
-                  "n_labels, n_with_features, n_features, n_weights, n_arms, n_active, n_shadow, n_demoted, detail) "
-                  "VALUES ('r1', 'icm', 'sr-v2', ?, ?, ?, 'ok', 1000, 900, 40, 41, 1, 1, 0, 0, '{}')",
-                  (_ns(slot), _ns(slot) - 10 * NS, _ns(slot + pd.Timedelta(minutes=20))))
-        c.execute("INSERT INTO self_retrain_models (model_version, run_id, broker, arm_id, spec_version, status, "
-                  "status_reason, gate_pass, cutoff_ns, activation_ns, n_train, n_features, n_weights, model, oos, "
-                  "recorded_ns, status_ns) VALUES ('m1', 'r1', 'icm', 'RBR15', 'sr-v4', 'shadow', 'gate', 1, ?, ?, "
-                  "132, 40, 41, '{}', '{}', ?, ?)", (_ns(slot) - 10 * NS, _ns(slot) + 10 * NS, _ns(slot), _ns(slot)))
-        for cid, account, broker in (("o1", "oldco-demo", "oldco"), ("p1", "pepper-demo", "pepper")):
-            c.execute("INSERT INTO exploration_obs (candidate_id, account_id, arm_id, family, style, tf, side, "
-                      "is_control, decision_ns, session_day, taken, recorded_ns, broker) VALUES (?, ?, 'A', 'f', "
-                      "'scalp', '15m', 1, 0, ?, '2026-11-26', 0, ?, ?)",
-                      (cid, account, _ns(slot - pd.Timedelta(days=3)), _ns(slot - pd.Timedelta(days=3)), broker))
-    chk = health.check_self_retrain(make_ctx(tmp_path, now=slot + pd.Timedelta(hours=2), settings=s))
-    assert chk is not None and chk.status == "warn"
-    assert "pepper: rows in exploration_obs this week but no run row" in chk.reason
-    assert "oldco" not in chk.reason
-    with db.write() as c:
-        c.execute("DELETE FROM exploration_obs WHERE broker = 'pepper'")
-    chk = health.check_self_retrain(make_ctx(tmp_path, now=slot + pd.Timedelta(hours=2), settings=s))
-    assert chk is not None and chk.status == "ok"
 
 
 # ---------------------------------------------------------------------------------------------- stop coverage
@@ -756,37 +531,47 @@ def _judged(name: str, read: learning.LearnerRead, now: pd.Timestamp, settings: 
     return next(c for c in out if c.name == f"learning:{name}")
 
 
-def test_the_nightly_weights_written_friday_23_10_read_ok_on_monday_morning():
-    """The weights are nightly_costs' output (Mon-Fri 23:10): Monday 06:00 is before its next slot, not "2.1 d"."""
-    spec = next(x for x in learning.LEARNERS if x.name == "exploration_weights")
-    assert spec.job == "nightly_costs"
+# the schedule rules on two learners of the shapes the focus directive 2026-12-15 retired (exploration_weights on the
+# Mon-Fri nightly_costs slot, self_retrain weekly): the rules stay for any learner of the same shape
+_NIGHTLY = learning.Learner(name="nightly_out", table="t_nightly", ts_col="run_ns", job="nightly_costs",
+                            why="a Mon-Fri 23:10 learner")
+_WEEKLY = learning.Learner(name="weekly_out", table="t_weekly", ts_col="run_ns", job="saturday_retrain",
+                           why="a weekly learner (Saturday 06:00, 30 h late)")
+
+
+@pytest.fixture
+def shaped(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(learning, "LEARNERS", (*learning.LEARNERS, _NIGHTLY, _WEEKLY))
+
+
+def test_the_nightly_weights_written_friday_23_10_read_ok_on_monday_morning(shaped):
+    """A Mon-Fri 23:10 learner (nightly_costs): Monday 06:00 is before its next slot, not "2.1 d"."""
     friday = pd.Timestamp("2026-12-04 23:10", tz="UTC")
-    read = learning.LearnerRead(name="exploration_weights", rows=40, last=friday)
+    read = learning.LearnerRead(name="nightly_out", rows=40, last=friday)
     for now in ("2026-12-07 01:45", "2026-12-07 06:00", "2026-12-07 23:30", "2026-12-08 07:05"):
-        got = _judged("exploration_weights", read, pd.Timestamp(now, tz="UTC"))
+        got = _judged("nightly_out", read, pd.Timestamp(now, tz="UTC"))
         assert got.status == "ok", (now, got.reason)
-    late = _judged("exploration_weights", read, pd.Timestamp("2026-12-08 07:20", tz="UTC"))   # Monday 23:10 + 8 h
+    late = _judged("nightly_out", read, pd.Timestamp("2026-12-08 07:20", tz="UTC"))   # Monday 23:10 + 8 h
     assert late.status == "warn" and "Mon 23:10" in late.reason
 
 
-def test_a_weekday_learner_that_missed_friday_never_fails_over_the_weekend_only_after_its_next_slot_is_missed():
+def test_a_weekday_learner_that_missed_friday_never_fails_over_the_weekend_only_after_its_next_slot_is_missed(
+        shaped):
     thursday = pd.Timestamp("2026-12-03 23:10", tz="UTC")       # Friday's run wrote nothing: due Sat 07:10
-    read = learning.LearnerRead(name="exploration_weights", rows=40, last=thursday)
-    assert _judged("exploration_weights", read, pd.Timestamp("2026-12-05 08:00", tz="UTC")).status == "warn"
-    assert _judged("exploration_weights", read, pd.Timestamp("2026-12-07 08:00", tz="UTC")).status == "warn"
-    assert _judged("exploration_weights", read, pd.Timestamp("2026-12-08 07:20", tz="UTC")).status == "fail"
+    read = learning.LearnerRead(name="nightly_out", rows=40, last=thursday)
+    assert _judged("nightly_out", read, pd.Timestamp("2026-12-05 08:00", tz="UTC")).status == "warn"
+    assert _judged("nightly_out", read, pd.Timestamp("2026-12-07 08:00", tz="UTC")).status == "warn"
+    assert _judged("nightly_out", read, pd.Timestamp("2026-12-08 07:20", tz="UTC")).status == "fail"
 
 
-def test_a_weekly_learner_with_no_output_fails_48_hours_after_it_was_due_not_a_week_later():
+def test_a_weekly_learner_with_no_output_fails_48_hours_after_it_was_due_not_a_week_later(shaped):
     """SRE 5 (review of b7fa1c8a): the "next slot missed too" rule is for weekday-limited jobs only; a weekly job
     FAILs FAIL_AFTER_H after its owed slot + slack, as before."""
-    on = SETTINGS.model_copy(update={"research": SETTINGS.research.model_copy(update={
-        "self_retrain": SETTINGS.research.self_retrain.model_copy(update={"enabled": True})})})
-    read = learning.LearnerRead(name="self_retrain", rows=3, last=pd.Timestamp("2026-12-06 15:40", tz="UTC"))
-    due = pd.Timestamp("2026-12-13 21:00", tz="UTC")                # Sunday 15:00 + 6 h
-    assert _judged("self_retrain", read, due + pd.Timedelta(hours=1), on).status == "warn"
-    assert _judged("self_retrain", read, due + pd.Timedelta(hours=47), on).status == "warn"
-    assert _judged("self_retrain", read, due + pd.Timedelta(hours=48, minutes=1), on).status == "fail"
+    read = learning.LearnerRead(name="weekly_out", rows=3, last=pd.Timestamp("2026-12-05 06:40", tz="UTC"))
+    due = pd.Timestamp("2026-12-13 12:00", tz="UTC")                # Saturday 06:00 + 30 h
+    assert _judged("weekly_out", read, due + pd.Timedelta(hours=1)).status == "warn"
+    assert _judged("weekly_out", read, due + pd.Timedelta(hours=47)).status == "warn"
+    assert _judged("weekly_out", read, due + pd.Timedelta(hours=48, minutes=1)).status == "fail"
 
 
 def test_an_every_day_learner_keeps_its_24_hour_cadence():

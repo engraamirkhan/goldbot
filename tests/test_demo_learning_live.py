@@ -11,7 +11,6 @@ model_watch watching 0). What these pin:
 from __future__ import annotations
 
 import json
-import math
 from pathlib import Path
 from typing import Any
 
@@ -338,42 +337,6 @@ def test_model_watch_records_the_self_retrain_filters_it_watches(tmp_path):
 
 
 # ---------------------------------------------------------------------------------------------- health
-def test_health_requires_model_watch_to_cover_every_gating_filter(tmp_path):
-    from goldbot.ops.checks import learning
-    now = pd.Timestamp("2026-11-30 08:00", tz="UTC")
-    models = {"m1": now - pd.Timedelta(days=1)}
-    blind = learning.WatcherReport(name="model_watch", subjects=frozenset(), ts=now)
-    seen = learning.WatcherReport(name="model_watch", subjects=frozenset({"m1"}), ts=now)
-    assert "model_watch" in learning.MUST_COVER_SR
-    got = learning.judge_watcher(blind, must_cover=models, now=now)
-    assert got.status == "warn" and "model_watch is blind" in got.reason
-    assert learning.judge_watcher(seen, must_cover=models, now=now).status == "ok"
-
-
-def test_model_watch_coverage_grace_starts_at_the_gate_change_not_at_the_learning_checks(tmp_path, monkeypatch):
-    """Code review MEDIUM: filters activated before the gate went on must not FAIL watch:model_watch between deploy
-    and the first 23:30 model_watch run: its 48 h run from max(activation, the deploy of the gate change)."""
-    from goldbot.ops.checks import learning
-    monkeypatch.setattr(learning, "_contains_change", lambda to, repo, commit=None: commit is not None and to == "new")
-    deployed = learning.GATE_FROM + pd.Timedelta(hours=3)
-    (tmp_path / "deploys.jsonl").write_text(
-        json.dumps({"ts": (learning.GATE_FROM - pd.Timedelta(days=2)).isoformat(), "result": "deployed", "to": "old"})
-        + "\n" + json.dumps({"ts": deployed.isoformat(), "result": "deployed", "to": "new"}) + "\n")
-    assert learning.gate_grace_start(tmp_path) == deployed
-    assert learning.gate_grace_start(tmp_path / "nowhere") == learning.GATE_FROM
-    old = {"m1": pd.Timestamp("2026-11-22 22:00", tz="UTC")}
-    blind = learning.WatcherReport(name="model_watch", subjects=frozenset(), ts=deployed)
-
-    def judged(now: pd.Timestamp) -> str:
-        from tests.test_health import SETTINGS
-        got = learning.judge_all({}, settings=SETTINGS, now=now, watchers=[blind], models=old, gating=old,
-                                 gate_grace=deployed)
-        return next(c.status for c in got if c.name == "watch:model_watch")
-    assert judged(deployed + pd.Timedelta(hours=1)) == "warn"
-    assert judged(deployed + pd.Timedelta(hours=47)) == "warn"
-    assert judged(deployed + pd.Timedelta(hours=49)) == "fail"
-
-
 def test_n_served_excludes_oos_harmful_and_ineligible_arm_filters(tmp_path):
     """Quant C3: a served filter is one `gating_models` accepts on a gate-eligible arm of a model_gate account, per
     broker; an OOS-harmful, unparsable, non-gating-spec or ineligible-arm filter serves nothing."""
@@ -404,19 +367,6 @@ def test_n_served_excludes_oos_harmful_and_ineligible_arm_filters(tmp_path):
     assert real == {"icm": 0, "vantage": 0}
 
 
-def test_the_self_retrain_health_warns_per_broker_with_no_served_filter():
-    from goldbot.ops.checks import self_retrain as sr_check
-    slot = pd.Timestamp("2026-11-29 15:00", tz="UTC")
-    run = {"broker": "icm", "status": "ok", "slot_ns": int(slot.value), "run_ns": int(slot.value) + 60 * NS,
-           "n_labels": 1000, "n_with_features": 900, "n_weights": 41, "n_arms": 1, "n_active": 0, "n_served": 1}
-    status, reason = sr.health([run], slot + pd.Timedelta(hours=1), enabled=True)
-    assert status == "ok" and "1 serving the demo gate" in reason and "nothing trades" not in reason
-    van = run | {"broker": "vantage", "n_served": 0}
-    got = sr_check.extra_warnings([run, van], max_late_h=6.0, now=slot + pd.Timedelta(hours=1))
-    assert [w for w in got if "served" in w] == ["vantage: 0 served models: nothing it learnt reaches a decision"]
-    assert math.isfinite(sr.DEMOTE_EDGE_R)
-
-
 def test_the_engine_service_masks_model_gate_off_demo():
     """Trading-safety LOW 3: the second of the three layers, tested directly on an account that bypassed the
     validator."""
@@ -431,41 +381,17 @@ def test_the_engine_service_masks_model_gate_off_demo():
 
 
 # ---------------------------------------------------------------------------------------------- code review re-check
-def test_an_active_gating_filter_keeps_watch_model_watch_ok_past_48_hours(tmp_path):
-    """M1: model_watch LISTS an active filter (weekly step 4 judges it, never the daily watch), so the coverage health
-    needs holds 48 h and more after its promotion."""
-    import sqlite3
-
-    from goldbot.ops.checks import learning
-    v = _store(tmp_path, "a", _model(0.5, tau=0.5), status="active")
-    _served(tmp_path, v, _harm(sr.MIN_FORWARD))
-    out = _watch(tmp_path)
-    assert out[v]["action"] == "weekly_rule" and _status(tmp_path, v)[0] == "active"
-    con = sqlite3.connect(tmp_path / "aux.db")
-    try:
-        cover = learning.gating_sr_models(con)
-    finally:
-        con.close()
-    assert v in cover
-    now = max(cover[v], learning.GATE_FROM) + pd.Timedelta(hours=72)
-    rep = learning.WatcherReport(name="model_watch", subjects=frozenset(out), ts=now - pd.Timedelta(hours=8))
-    assert learning.judge_watcher(rep, must_cover=cover, now=now, grace=learning.GATE_FROM).status == "ok"
-
-
 def test_a_filter_that_keeps_too_little_to_judge_is_rolled_back_and_health_says_so(tmp_path):
     """LOW 3: fewer than MIN_FORWARD_KEPT kept of >= 60 bars over >= 5 days: it drops most of its arm's entries and
-    can never be judged, so it goes (`keeps too little to judge`), and model_watch's health line names why."""
-    from goldbot.ops.checks.feeds import check_model_watch
+    can never be judged, so it goes (`keeps too little to judge`). (model_watch's health line went with the focus
+    directive 2026-12-15.)"""
     from goldbot.ops.jobs import model_watch
-    from tests.test_health import make_ctx
     from tests.test_shadow import _watch_ctx
     v = _store(tmp_path, "a", _model(0.5, tau=0.5), status="shadow")
     _served(tmp_path, v, [(0.9, 0.5)] * 10 + [(0.1, 0.0)] * (sr.MIN_FORWARD - 10))
     model_watch(_watch_ctx(tmp_path), pd.Timestamp("2026-12-20 23:30", tz="UTC"))
     status, reason = _status(tmp_path, v)
     assert status == "demoted" and "keeps too little to judge" in reason
-    got = check_model_watch(make_ctx(tmp_path))
-    assert got.status == "warn" and "keeps too little to judge" in got.reason
 
 
 # ---------------------------------------------------------------------------------------------- stops can only stop (M2)

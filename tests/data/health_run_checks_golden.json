@@ -346,11 +346,6 @@
    "no drift report yet (no champion, or drift_watch not run)"
   ],
   [
-   "model_watch",
-   "ok",
-   "no champion watch report yet"
-  ],
-  [
    "model_serving",
    "ok",
    "no model registry yet"
@@ -384,11 +379,6 @@
    "restore_drill",
    "ok",
    "last drill 3.0 d ago verified 9 files"
-  ],
-  [
-   "tv_ideas",
-   "ok",
-   "no TradingView ideas poll yet"
   ],
   [
    "news",
@@ -446,11 +436,6 @@
    "no weekend hold of a seven-night book closed in the last 14 days (job swap_reconcile)"
   ],
   [
-   "sr_v4_gate",
-   "ok",
-   "icm-probe/RBR15: no decision yet"
-  ],
-  [
    "family_claims",
    "ok",
    "no lower-sender candidate in 7 days"
@@ -459,11 +444,6 @@
    "cpcv_evidence",
    "ok",
    "no trial registry"
-  ],
-  [
-   "sr_v4_gate_rates:icm-probe",
-   "ok",
-   "icm-probe/RBR15: no decision yet"
   ],
   [
    "vantage_cohort_end_due",
@@ -965,11 +945,6 @@
    "halted agents: trend-0"
   ],
   [
-   "model_watch",
-   "ok",
-   "no champion watch report yet"
-  ],
-  [
    "model_serving",
    "ok",
    "no model registry yet"
@@ -1003,11 +978,6 @@
    "restore_drill",
    "ok",
    "last drill 3.0 d ago verified 9 files"
-  ],
-  [
-   "tv_ideas",
-   "ok",
-   "no TradingView ideas poll yet"
   ],
   [
    "news",
@@ -1065,11 +1035,6 @@
    "no weekend hold of a seven-night book closed in the last 14 days (job swap_reconcile)"
   ],
   [
-   "sr_v4_gate",
-   "ok",
-   "icm-probe/RBR15: no decision yet"
-  ],
-  [
    "family_claims",
    "ok",
    "no lower-sender candidate in 7 days"
@@ -1078,11 +1043,6 @@
    "cpcv_evidence",
    "ok",
    "no trial registry"
-  ],
-  [
-   "sr_v4_gate_rates:icm-probe",
-   "ok",
-   "icm-probe/RBR15: no decision yet"
   ],
   [
    "vantage_cohort_end_due",

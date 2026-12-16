@@ -105,9 +105,11 @@ def test_every_control_of_the_cohort_and_of_gd1_stays_replay_only() -> None:
 
 
 def test_gd1_is_not_in_the_cohort_and_keeps_its_learning_block_and_registrations() -> None:
+    """Retired by the focus ruling 2026-12-15 (docs/research/ruling-2026-12-15-focus.md), outside the cohort, so its
+    retirement stands; its registrations stay until the bridge-set wave so an open position keeps every exit."""
     rows, accounts = _spec_rows(), _accounts()
     for arm_id, acc in (("GD1D", "icm-demo"), ("GD1P", "icm-probe")):
-        assert arm_id not in PRENAMED and rows[arm_id].role == "learning" and not rows[arm_id].retired
+        assert arm_id not in PRENAMED and rows[arm_id].role == "learning" and rows[arm_id].retired_day == "2026-12-15"
         assert accounts[acc]["exploration"]["arms"][arm_id] == {"style": "swing", "max_loss": 40.0}
 
 

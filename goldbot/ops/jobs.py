@@ -998,7 +998,15 @@ def _backtest_stats(entry: ModelEntry) -> PerfStats | None:
     return load_record(PerfStats, entry.backtest, source="models/registry.json:backtest") if entry.backtest else None
 
 
+# Trading-safety LOW-4 (review 2026-12-16): a new champion is only safe with its CUSUM rollback (model_watch) running;
+# the focus ruling 2026-12-15 unscheduled model_watch, so a challenger passing every gate waits as a challenger
+PROMOTION_WATCH = "model_watch"
+PROMOTION_SKIPPED = "no model_watch scheduled (focus 2026-12-15)"
+
+
 def _decide_challengers(ctx: JobContext, agent_id: str, slot: pd.Timestamp) -> list[dict[str, Any]]:
+    """Each challenger of the agent: promoted when every gate passes and model_watch is scheduled (else
+    `promotion_skipped`), retired when final and failed, expired after CHALLENGER_MAX_WEEKS, else waiting."""
     out: list[dict[str, Any]] = []
     champion = ctx.models.champion(agent_id)
     champ_shadow = shadow_stats(ctx, champion) if champion else None
@@ -1012,6 +1020,13 @@ def _decide_challengers(ctx: JobContext, agent_id: str, slot: pd.Timestamp) -> l
             if refused is not None:      # PR #494 safety MEDIUM-3: never promote what the engine will not load
                 log.error("challenger %s passed the gates but the serving rule refuses it: %s", ch.version, refused)
                 out.append({"version": ch.version, "action": "promotion_refused", "refused": refused})
+                continue
+            if d.promote and PROMOTION_WATCH not in JOBS:
+                if slot - ch.created_utc > pd.Timedelta(weeks=CHALLENGER_MAX_WEEKS):   # skipped still expires
+                    ctx.models.retire(ch.version, f"no decision after {CHALLENGER_MAX_WEEKS} weeks in shadow")
+                    out.append({"version": ch.version, "action": "expired"})
+                else:
+                    out.append({"version": ch.version, "action": "promotion_skipped", "reason": PROMOTION_SKIPPED})
                 continue
             if d.promote:
                 ctx.models.promote(ch.version, now=slot, note="all promotion gates passed")
@@ -2659,19 +2674,14 @@ JOBS: dict[str, Callable[[JobContext, pd.Timestamp], dict[str, Any]]] = {
     "nightly_costs": nightly_costs,
     "cost_refresh_check": cost_refresh_check,     # ADR 0084 point 6: refresh_due over 10 session days (read-only)
     "saturday_retrain": saturday_retrain,
-    "model_watch": model_watch,
-    "tournament": tournament,
-    "research_director": research_director,
     "calendar_archive": calendar_archive,
     "calendar_archive_sunday": calendar_archive,  # the new Forex Factory week before the weekly open (review M2)
-    "recalibrate": recalibrate,
     "drift_watch": drift_watch,
     "feed_reconcile": feed_reconcile,             # D12 daily reconciliation against the broker's M1
     "broker_m1_copy": broker_m1_copy,             # ADR 0105 (ii): reference broker M1 -> raw/broker_m1 (read-only)
     "broker_ledger": broker_ledger,               # GAP-07/08: balance snapshot, positions and balance vs the broker
     "backup": backup,                             # encrypted off-host backup (ops/backup.py)
     "restore_drill": restore_drill,               # weekly restore + verification of the latest backup
-    "attribution": attribution,                   # BACKLOG 12: daily attribution for the staff agents (reporting only)
     "tick_record": tick_record,                   # BACKLOG 79: broker ticks per server day for research (H-A)
     "tick_record_winter": tick_record,            # ... the same job in the winter daily break (one slot skips)
     "limits_job": _limits_job,                    # ADR 0031: adaptive limits for the next risk day (ops/limits_job.py)
@@ -2679,23 +2689,20 @@ JOBS: dict[str, Callable[[JobContext, pd.Timestamp], dict[str, Any]]] = {
     "loop_check": loop_check,                     # R140 feedback-loop check -> `ci-loop` issue (ops/checks/loop.py)
     "findings_check": findings_check,             # owner 2026-11-20 findings register -> issue #34 (ops/findings.py)
     "registry_outbox": registry_outbox,           # clear the registry outbox once the release holds it (incident 11-18)
-    "tva_scores": tva_scores,                     # TradingView author ideas shadow score (research/tv_ideas.py)
     "har_days": har_days,                         # N-3 HAR low-range forecast the engine's refusals read
     "har_days_retry": har_days,                   # ... the same job at 22:35 when 22:05 failed (the first row is kept)
     "journal_compact": journal_compact,           # BACKLOG 170: closed months of the decisions journal -> one part each
-    "weekly_review": weekly_review,               # ranked weekly action list the next director run consumes
     "arm_lifecycle": arm_lifecycle,               # build 2: per demo arm kill-only read, RETIRE or HOLD
-    "twin_report": twin_report,                   # cycle 12-05: report-only cohort arm vs random twin table (K 0)
     "monthly_review": monthly_review,             # R142: the month's review -> aux.db, Telegram, a review-monthly issue
     "swap_reconcile": swap_reconcile,             # BACKLOG 175: weekend crypto holds' broker swap vs the projection
     "long_history_refresh": long_history_refresh,  # BACKLOG 251: the 1d/1w warm-up file kept current (ops/long_history.py)
     "news_coverage": news_coverage,               # BACKLOG 212: news collector coverage readout + outage dq_events
-    "discovery_nightly": discovery_nightly,       # ADR 0090: bounded, power-gated G2 discovery in a niced child
-    "self_retrain": self_retrain,                 # owner 2026-11-24: Sunday per-arm meta-label filter retrain + gate
-    "monthly_walkforward": monthly_walkforward,   # ADR 0106: monthly walk-forward refit of record, manifests, no promotion
-    "sr_v4_cost_inputs": sr_v4_cost_inputs,       # sr-v4 Phase B: slip rows + DTB3 before the roll (winter slot)
-    "sr_v4_cost_inputs_summer": sr_v4_cost_inputs,  # ... the same job in the US-summer hour (one slot skips)
-    "sr_v4_harm": sr_v4_harm,                     # prereg rev 9 (9): sr-v4 H-v0 harm watch, suspends the gate on harm
+    # Owner focus directive 2026-12-15, "remove anything else from the system to make it light weight and focused"
+    # on box-learn-v1 (docs/research/ruling-2026-12-15-focus.md; CTO removal plan wave 1): tournament,
+    # research_director, weekly_review, discovery_nightly, twin_report, attribution, recalibrate, model_watch,
+    # self_retrain, sr_v4_cost_inputs (+ _summer), sr_v4_harm, monthly_walkforward and tva_scores are not scheduled.
+    # Their settings.yaml slots stay until the bridge-set wave (build_scheduler walks JOBS only and prunes the rest);
+    # their code goes in wave 2. CLOSED_SPECS fails health and the unit suite if a closed spec's job comes back
     # geo_label, geo_finetune and geo_refit are not scheduled: geo-v1 closed 2026-12-12 on its history read ABSTAIN
     # (docs/research/prereg-2026-12-11-geo-v1.md section 5); code, aux tables and labels kept for audit
     # rl_shadow, rl_targets and rl_update are not scheduled: rl-v1 closed by dependency 2026-12-05

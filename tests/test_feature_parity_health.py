@@ -24,6 +24,16 @@ def _no_cache() -> None:
     fp._CACHE.clear()
 
 
+@pytest.fixture(autouse=True)
+def _sr_v2_open(request, monkeypatch) -> None:
+    """These tests read the parity machinery on an sr-v2 model; the focus ruling 2026-12-15 closed sr-v2, so they
+    run with it reopened (the closed case is pinned by test_a_closed_specs_model_has_no_parity_line)."""
+    if request.node.name != "test_a_closed_specs_model_has_no_parity_line":
+        from goldbot.ops import learning_contract
+        monkeypatch.setattr(learning_contract, "CLOSED_SPECS",
+                            {k: v for k, v in learning_contract.CLOSED_SPECS.items() if k != "sr-v2"})
+
+
 def _model(tmp_path: Path, version: str = "sr-v2-icm-1", status: str = "shadow", inputs: list[str] | None = None,
            recorded_ns: int = 0) -> str:
     body = json.dumps({"inputs": inputs if inputs is not None else INPUTS, "coef": [0.0, 0.0, 0.0]})
@@ -167,3 +177,13 @@ def test_the_newest_day_counts_only_current_read_rule_rows(tmp_path):
     [row] = _check(tmp_path)
     assert row.status == "warn" and "4 of 6" in row.reason
     assert f"newest day 2026-12-06 ({fs.READ_RULE} snapshots): 3 of 3 (100.0%)" in row.reason
+
+
+def test_a_closed_specs_model_has_no_parity_line(tmp_path):
+    """Focus ruling 2026-12-15: sr-v2 is closed, so its model is watched by nobody and has no parity line."""
+    from goldbot.ops import learning_contract
+    assert "sr-v2" in learning_contract.CLOSED_SPECS
+    _model(tmp_path)
+    for i in range(5):
+        _candidate(tmp_path, f"c{i}", _snap(), _snap())
+    assert [r for r in _check(tmp_path) if r.name.startswith("parity:sr-v2")] == []

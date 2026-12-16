@@ -1,5 +1,7 @@
 # 0058: Autonomous strategy discovery under a counted search ledger
 
+**Superseded in part by [ADR 0125](0125-focus-box-learn-no-spend.md) (focus of record, owner 2026-12-15):** autonomous discovery stops; its code is removed in W2.
+
 Status: proposed (research-director, 2026-10-28; CTO consulted on compute placement). Design:
 `docs/research/autonomous-discovery-2026-10-28.md`. Quant review is owed before phase 1's evaluator merges.
 

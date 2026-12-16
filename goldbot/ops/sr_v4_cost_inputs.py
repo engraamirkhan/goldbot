@@ -33,9 +33,8 @@ written value is never overwritten and a re-run inserts nothing; times are epoch
       transaction inserts the gate's `sr_v4_ceiling_baseline` row (`<arm>.json` keep_share_2017_v0, bit for bit, the
       same fit_record_sha256; prereg rev 7 (7)) under the same rules.
 
-Health `cost_feed_stale` (FAIL = RED): once the slip table exists, FAIL when a trading session day has started and a
-gated broker (`gated_brokers`; none: ok) has no "<session>:per_leg" row for it (a described broker without one: WARN), or the newest DTB3 public by now is dated more than 7 days before
-that session day's start (or none is). No order path; reads aux.db read-only.
+`feed_status` judges the inputs (a gated broker without its "<session>:per_leg" row, a DTB3 older than 7 days). Its
+health line `cost_feed_stale` was removed under the focus directive 2026-12-15 (sr-v4 closed; the module goes in W2).
 """
 from __future__ import annotations
 
@@ -58,12 +57,9 @@ import pandas as pd
 from goldbot.data import holdout_guard
 from goldbot.data.timeutil import epoch_ns
 from goldbot.db.sr_v4_tables import COST_DDL, SCHEMA, SLIP_SPEC
-from goldbot.ops.checks._base import Check
-from goldbot.ops.checks.registry import BLOCK_TAIL, register_check
 
 if TYPE_CHECKING:
     from goldbot.db.connection import Database
-    from goldbot.ops.health import HealthContext
     from goldbot.ops.jobs import JobContext
 
 log = logging.getLogger(__name__)
@@ -497,43 +493,6 @@ def feed_status(conn: sqlite3.Connection, now: pd.Timestamp, *, brokers: Sequenc
     return "ok", f"slip rows for {day or 'no trading day'}; DTB3 {dt[0] if dt else '-'} ({dt[1] if dt else '-'} %)"
 
 
-def _health_brokers(ctx: HealthContext) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    from goldbot.ops.accounts import load_accounts
-    assert ctx.settings is not None
-    v4 = ctx.settings.research.self_retrain_v4
-    return slip_brokers(v4.gated_accounts, v4.slip_accounts, load_accounts(logins=False).values())
-
-
-def _brain(ctx: HealthContext) -> bool:
-    from goldbot.db.connection import db_path
-    return ctx.settings is not None and db_path(ctx.state_dir, "aux").exists()
-
-
-@register_check("global", block=BLOCK_TAIL, pos=169, when=_brain)
-def check_cost_feed_stale(ctx: HealthContext) -> Check | None:
-    """FAIL when the sr-v4 Phase B cost inputs are missing or stale (module docstring)."""
-    from goldbot.db.connection import db_path
-    try:
-        con = sqlite3.connect(f"file:{db_path(ctx.state_dir, 'aux')}?mode=ro", uri=True, timeout=5)
-        try:
-            if not _has_table(con, SLIP_TABLE):
-                return None
-            try:
-                brokers, described = _health_brokers(ctx)
-            except Exception as exc:   # noqa: BLE001 - which brokers are due is unknown: the gate's inputs are unproven
-                return Check(name="cost_feed_stale", status="fail",
-                             reason=f"can't read the sr-v4 gated accounts: {type(exc).__name__}")
-            res = feed_status(con, ctx.now, brokers=brokers, described=described)
-        finally:
-            con.close()
-    except sqlite3.Error as exc:
-        return Check(name="cost_feed_stale", status="fail", reason=f"can't read the sr-v4 cost inputs: "
-                                                                    f"{type(exc).__name__}")
-    if res is None:
-        return None
-    return Check(name="cost_feed_stale", status=res[0], reason=res[1])  # type: ignore[arg-type]
-
-
 # ---------------------------------------------------------------------------------------------- CLI
 def main(argv: list[str] | None = None) -> int:
     """`register-serving`: one-off, on the brain, after the v0 rows are registered:
@@ -567,6 +526,6 @@ if __name__ == "__main__":
 
 
 __all__ = ["DDL", "DTB3_COLUMNS", "DTB3_TABLE", "PER_LEG", "Refused", "SERVING_COLUMNS", "SERVING_TABLE",
-           "SLIP_COLUMNS", "SLIP_TABLE", "check_cost_feed_stale", "current_trading_day", "dtb3_rows", "ensure_tables",
+           "SLIP_COLUMNS", "SLIP_TABLE", "current_trading_day", "dtb3_rows", "ensure_tables",
            "feed_status", "fit_cost_priors_sha", "fit_rows", "gated_brokers", "in_write_window", "job", "main", "next_session_day", "per_leg_rows",
            "register_serving_params", "serving_rows", "session_start", "slip_brokers", "slip_rows", "write_rows"]

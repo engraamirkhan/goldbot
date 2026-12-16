@@ -17,10 +17,9 @@ the scheduler recorded each run last_ok true. A learning job is judged by what i
   annotate        the scheduler stores each run's `Mark` in the run's result under CONTRACT_KEY: the status, what was
                   zero, the WARN streak and since when (the first run of the streak). The streak lives in the result
                   because the scheduler keeps one state row per job.
-  empty results   "an empty result is FAIL" holds for a job whose code always returns output. recalibrate returns {}
-                  exactly when no model is champion or challenger (goldbot.ops.jobs.recalibrate), the root cause
-                  self_retrain's "0 served" WARN already names, so its {} reads as not_started "no champion/challenger"
-                  (`LearningJob.empty`; SRE review 2026-12-11 HIGH 2).
+  empty results   "an empty result is FAIL" holds for a job whose code always returns output; a job whose {} is
+                  legitimate names what it means (`LearningJob.empty`; SRE review 2026-12-11 HIGH 2: recalibrate's,
+                  until the focus ruling 2026-12-15 took it out of the contract).
   gated           a job whose card pre-registers a waiting state (`LearningJob.gated`: geo-v1's fine-tune and refit
                   before K is booked, before a champion, before the history read passed) reads ok while its only
                   not_started reasons are gated, the gate shown ("gated until <day>"). Each gate carries the card's
@@ -181,32 +180,6 @@ def _rl_targets(r: Mapping[str, Any]) -> Output:
                   not_started=_list(r.get("pending")) + _list(r.get("not_activated")))
 
 
-def _self_retrain(r: Mapping[str, Any]) -> Output:
-    """Per broker (research/self_retrain.apply): labels in, weights fitted, active (served) models; a broker skipped
-    for no labels is not_started. A broker whose read failed carries `error` (feedback_loop's jobs line) and counts
-    nothing here."""
-    brokers = _map(r, "brokers")
-    rows = [o for o in brokers.values() if isinstance(o, Mapping) and not o.get("error")]
-    skipped = tuple(f"{b}:{o['skipped']}" for b, o in sorted(brokers.items())
-                    if isinstance(o, Mapping) and o.get("skipped"))
-    if r.get("enabled") is False:
-        skipped += ("self_retrain:switched off",)
-    return Output(rows=sum(_int(o.get("labels")) for o in rows), weights=sum(_int(o.get("weights")) for o in rows),
-                  published=sum(_int(o.get("active")) for o in rows), not_started=skipped)
-
-
-def _nightly_learner(r: Mapping[str, Any]) -> Output:
-    """nightly_costs' exploration learner (the bandit/broker weights): labels written and brokers with weights."""
-    e = _map(r, "exploration")
-    return Output(rows=sum(_int(v) for v in _map(e, "labelled").values()),
-                  weights=sum(1 for o in _map(e, "brokers").values() if isinstance(o, Mapping) and o.get("weights")))
-
-
-def _recalibrate(r: Mapping[str, Any]) -> Output:
-    done = [o for o in r.values() if isinstance(o, Mapping) and o.get("action") == "recalibrated"]
-    return Output(published=len(done))
-
-
 # the geo-v1 gates (goldbot/ops/geo_jobs.py not_started reasons) and the card's deadline of each
 GEO_K_BOOKED_BY = date(2026, 12, 21)
 GEO_G3_BY = date(2027, 1, 15)
@@ -232,10 +205,10 @@ GEO_TERMINAL: dict[str, int] = {"killed": 7}
 GEO_FINETUNE_DATED: dict[str, int] = {"weekly_only": 7}
 
 LEARNING_JOBS: dict[str, LearningJob] = {
-    "nightly_costs": LearningJob(spec="exploration-learner", measure=_nightly_learner, market_days=True),
-    "recalibrate": LearningJob(spec="recalibration-p9", measure=_recalibrate,
-                               empty=Output(not_started=("no champion/challenger",))),
-    "self_retrain": LearningJob(spec="sr-v2", measure=_self_retrain),
+    # nightly_costs stays scheduled (costs of record) but its exploration learner left the contract with the focus
+    # ruling (docs/research/ruling-2026-12-15-focus.md section 3: "with every arm retired the learner gets 0 labels and
+    # would FAIL after 3 zero-label days"; only its LEARNING_JOBS entry goes). recalibrate and self_retrain left with
+    # their jobs; tests/test_focus_1215.py fails the unit suite if any focus job returns to JOBS
     "rl_shadow": LearningJob(spec="rl-v1", measure=_rl_shadow),
     "rl_targets": LearningJob(spec="rl-v1", measure=_rl_targets),
     "rl_update": LearningJob(spec="rl-v1", measure=_rl_update),
@@ -252,6 +225,8 @@ LEARNING_JOBS: dict[str, LearningJob] = {
                              terminal=GEO_TERMINAL),
 }
 
+FOCUS_RULING = "docs/research/ruling-2026-12-15-focus.md §3"
+
 CLOSED_SPECS: dict[str, ClosedSpec] = {
     "rl-v1": ClosedSpec(spec="rl-v1", closed=date(2026, 12, 5),
                         decision="docs/research/prereg-2026-11-30-rl-v1.md (closed by dependency, K 0; H-112)"),
@@ -260,6 +235,14 @@ CLOSED_SPECS: dict[str, ClosedSpec] = {
     "geo-v1": ClosedSpec(spec="geo-v1", closed=date(2026, 12, 12),
                          decision="docs/research/prereg-2026-12-11-geo-v1.md (section 5: history read ABSTAIN, keep "
                                   "share 0.0, read_key 8ef570a0ee5e; K booked, row 3472)"),
+    # owner focus directive 2026-12-15, "remove anything else from the system to make it light weight and focused" on
+    # box-learn-v1: the ruling closes five specs and their jobs left JOBS the same day (self_retrain and model_watch,
+    # sr_v4_cost_inputs x2 and sr_v4_harm, recalibrate, monthly_walkforward; nightly_costs stays) and their learners
+    # left LEARNING_JOBS. Code, aux tables and labels stay until waves 2-3. Each states its K as rl-v1 and geo-v1 do
+    # (quant F4, review 2026-12-16): closing a spec never un-books a trial
+    **{spec: ClosedSpec(spec=spec, closed=date(2026, 12, 15), decision=f"{FOCUS_RULING} (K stands as booked: {k})")
+       for spec, k in (("sr-v2", "sr-v2 per-run rows"), ("sr-v4", "K 9"), ("exploration-learner", "K 0"),
+                       ("recalibration-p9", "K 0"), ("monthly-walkforward", "K 0"))},
 }
 
 

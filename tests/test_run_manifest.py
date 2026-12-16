@@ -434,7 +434,7 @@ def test_the_monthly_walkforward_row_runs_on_the_first_of_the_month_at_a_fixed_u
     from goldbot.ops.jobs import JOBS
     s = load_settings().scheduler.monthly_walkforward
     assert s.kind == "monthly" and s.day == 1 and s.weekday is None and s.at == "04:30"
-    assert "monthly_walkforward" in JOBS
+    assert "monthly_walkforward" not in JOBS  # focus ruling 2026-12-15; slot kept to W4
 
 
 def _trainer_ok(*, window_end: pd.Timestamp, manifests_root: Path, repo: Path) -> list[rm.RunManifest]:
@@ -624,8 +624,6 @@ def test_monthly_trainers_are_refused_until_they_run_in_a_bounded_child() -> Non
 
 def test_a_cusum_alarm_never_restores_a_previous_model_that_would_not_serve(tmp_path: Path,
                                                                              monkeypatch: pytest.MonkeyPatch) -> None:
-    from goldbot.ops.checks.feeds import check_model_watch
-    from goldbot.ops.health import HealthContext
     from goldbot.ops.jobs import model_watch
     from tests.test_shadow import _promote_pair, _shadow_rets, _watch_ctx
     ctx = _watch_ctx(tmp_path)
@@ -639,8 +637,7 @@ def test_a_cusum_alarm_never_restores_a_previous_model_that_would_not_serve(tmp_
     assert out["agent-x"]["action"] == "restore_refused"
     assert ctx.models.champion("agent-x") is None
     assert ctx.models.get(b).status == "retired" and ctx.models.get(a).status == "previous"
-    hc = HealthContext(state_dir=tmp_path, now=promoted + pd.Timedelta(days=6), get_secret=lambda k: None)
-    assert check_model_watch(hc).status == "fail"
+    # (model_watch's health line went with the focus directive 2026-12-15; the job's refusal above is the guard)
 
 
 # ---------------------------------------------------------------------------------------------- PR #494 safety LOW-4

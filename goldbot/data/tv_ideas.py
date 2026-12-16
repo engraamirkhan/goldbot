@@ -64,7 +64,6 @@ from goldbot.db.migrations import migrate
 
 if TYPE_CHECKING:
     from goldbot.config import TvIdeasSettings
-    from goldbot.ops.checks._base import Check
 
 log = logging.getLogger("goldbot.tv_ideas")
 
@@ -913,40 +912,6 @@ def summary(path: str | Path) -> dict[str, Any]:
     return out
 
 
-# ------------------------------------------------------------------------------------------------- health
-def check_tv_ideas(ctx: Any) -> Check:
-    """tv_ideas: WARN when no successful poll for `stale_hours` on a weekday (UTC), or the file is unreadable. OK
-    before the first poll (not set up) and at weekends. Never FAIL: the ideas never gate trading or exits."""
-    from goldbot.ops.checks._base import Check
-    name = "tv_ideas"
-    settings = getattr(ctx, "settings", None)
-    stale_h = float(settings.tv_ideas.stale_hours) if settings is not None and hasattr(settings, "tv_ideas") else 2.0
-    path = Path(ctx.state_dir) / DB_FILE
-    if not path.exists():
-        return Check(name=name, status="ok", reason="no TradingView ideas poll yet")
-    try:
-        conn = connect(path, "tv_ideas")
-        try:
-            has = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'tv_ideas_runs'").fetchone()
-            polls = conn.execute("SELECT COUNT(*) FROM tv_ideas_runs WHERE kind = 'poll'").fetchone()[0] if has else 0
-            last = conn.execute("SELECT MAX(finished_utc) FROM tv_ideas_runs WHERE kind = 'poll' AND ok = 1"
-                                ).fetchone()[0] if has else None
-        finally:
-            conn.close()
-    except (sqlite3.Error, OSError, RuntimeError) as exc:
-        return Check(name=name, status="warn", reason=f"tv_ideas.db unreadable: {type(exc).__name__}")
-    if not polls:
-        return Check(name=name, status="ok", reason="no TradingView ideas poll yet (back catalogue only)")
-    now = _ts(ctx.now)
-    weekday = now.weekday() < 5
-    if last is None:
-        return Check(name=name, status="warn" if weekday else "ok", reason="no successful TradingView ideas poll")
-    age_h = (now - _ts(last)).total_seconds() / 3600
-    if age_h > stale_h and weekday:
-        return Check(name=name, status="warn", reason=f"last successful TradingView ideas poll {age_h:.1f} h ago")
-    return Check(name=name, status="ok", reason=f"last successful TradingView ideas poll {age_h:.1f} h ago")
-
-
 # ------------------------------------------------------------------------------------------------- CLI
 def _client_from(cfg: TvIdeasSettings, *, min_interval_s: float, budget: int) -> IdeasClient:
     from goldbot.data.tv_http import LiveNetwork
@@ -1026,5 +991,5 @@ if __name__ == "__main__":
     sys.exit(main())
 
 
-__all__ = ["Idea", "IdeaUpdate", "IdeasClient", "IdeasDb", "Levels", "RunReport", "backfill", "check_tv_ideas",
+__all__ = ["Idea", "IdeaUpdate", "IdeasClient", "IdeasDb", "Levels", "RunReport", "backfill",
            "follow", "idea_from_detail", "ideas_frame", "parse_levels", "poll_once", "summary", "updates_frame"]

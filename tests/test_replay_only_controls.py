@@ -61,9 +61,11 @@ def test_replay_only_is_refused_on_a_non_gold_control():
                         "target_r": 1.0, "hold_bars": 30})
 
 
-def test_s0_is_replay_only_and_not_retired_so_it_keeps_recording_its_twin():
+def test_s0_stayed_replay_only_until_the_focus_ruling_retired_it():
+    """It recorded its twin replay-only from 2026-11-20 until the focus ruling (docs/research/ruling-2026-12-15-focus.md
+    section 2: every 1m/5m arm it controlled was retired or replay_only) retired it on 2026-12-15."""
     rows = _spec_rows()
-    assert rows["S0"].control_mode == "replay_only" and not rows["S0"].retired
+    assert rows["S0"].control_mode == "replay_only" and rows["S0"].retired_day == "2026-12-15"
 
 
 def test_s0r_and_the_execution_controls_are_replay_only_from_the_2026_11_20_amendment():
@@ -71,7 +73,7 @@ def test_s0r_and_the_execution_controls_are_replay_only_from_the_2026_11_20_amen
     and broker-traded: GS1C, IEX1H, VEX15, VEX1H"); GS1C stayed broker until GS1's end, and
     tests/test_stop_the_bleeding.py holds the account-wide rule and that dated exception."""
     rows = _spec_rows()
-    assert rows["S0R"].control_mode == "replay_only" and not rows["S0R"].retired
+    assert rows["S0R"].control_mode == "replay_only" and rows["S0R"].retired_day == "2026-12-15"   # focus ruling
     for a in ("IEX1H", "VEX15", "VEX1H"):          # replay-only to their 2026-12-09 end (execution-controls rule 3)
         assert rows[a].control_mode == "replay_only" and rows[a].retired_day == "2026-12-09", a
     # owner priority 2026-11-22 (only arms with evidence place orders): GS1 ended that day, so GS1C (still a broker
