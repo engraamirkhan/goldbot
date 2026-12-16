@@ -142,6 +142,7 @@ def prefix_leg(stage_a: Path, tfs: list[str], n: int, seed: int, bars_dir: Path)
             c = pd.read_parquet(stage_a / w / f"candidates_{tf}.parquet").set_index("event_id")
             full = c.iloc[mine][[k for k in LEVEL_COLS if k in c.columns]]
             vis = utc_index(bars["visible_at"])
+            log(f"prefix leg {w}/{tf}: {len(mine)} events")
             res[f"{w}/{tf}"] = BM.prefix_leg(full, functools.partial(_rebuild, c, tf, vis, bars, list(full.columns)))
     return {"ok": all(v["ok"] for v in res.values()), **res}
 
@@ -250,13 +251,18 @@ def read(a: argparse.Namespace) -> int:
     BM.require_k_booked(rows, ("all",), ("rules",))          # the combination read's K row
     from goldbot.research.registry import n_trials_effective
     k_eff = n_trials_effective(rows)
+    log("read: loading the pooled fit windows")
     inp, out, info = load(a.stage_a, tfs, spec, False, c5_required=True)      # refused without the C5 result
     if any(v.get("features_stub") for v in info.values() if isinstance(v, dict)):
         raise SystemExit("REFUSED: a features file is missing; the read never runs on a stub")
     data = BM.DataLegs(fill_ok=False, prefix_ok=False, upstream_ok=False)
+    log("read: fill leg")
     f = fill_leg(a.stage_a, tfs, spec)
+    log(f"read: prefix leg ({a.prefix_n} events per T)")
     p = prefix_leg(a.stage_a, tfs, a.prefix_n, ms.boot_seed, a.bars_dir)
+    log("read: upstream PIT tests")
     u = upstream()
+    log("read: booking the read key")
     data = BM.DataLegs(fill_ok=f["ok"], prefix_ok=p["ok"], upstream_ok=u["ok"],
                        detail={"fill": f, "prefix": p, "upstream": u})
     key = BM.read_key(inp, ms, family=BM.FAMILY_MODEL, window="learn", label_hash=info["read_hash"])
@@ -313,6 +319,8 @@ def main(argv: list[str] | None = None) -> int:
             s.add_argument("--registry", type=Path, required=True)
             s.add_argument("--ledger", type=Path, required=True)
     a = ap.parse_args(argv)
+    sys.stdout.reconfigure(line_buffering=True)          # type: ignore[union-attr]  # progress visible under `> log`
+    sys.stderr.reconfigure(line_buffering=True)          # type: ignore[union-attr]
     a.out = a.out.expanduser().resolve()
     if ROOT in a.out.parents or a.out == ROOT:
         raise SystemExit("REFUSED: --out inside the repository (ADR 0048)")
