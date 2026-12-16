@@ -1181,7 +1181,7 @@ findings:
     severity: medium
     due: 2026-12-22
     source: "trading-safety review of carrier/cycle-1215 2026-12-15: learning_refusal and the evidence check fail closed when state/research_registry.jsonl is absent, so GD1D/GD1P would be refused (k_id unresolved, evidence demoted) with no alert beyond the start journal. Widened the same day by trading-safety re-verify gap 1 + quant re-verify gap 2 (a registry_sync renumber would demote GD-1, the only sending arm, silently; cf. the learner that was off a week unnoticed) -> medium, due before the next registry change. Pass: health WARN (and Telegram) on a host where a configured learning or evidence-bearing row is demoted or refused at load for any registry/evidence reason, or the registry file is missing or unreadable; test for each cause"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-16, evidence: "PR #644 (5fe9c169, focus W1 health) deployed to the brain 2026-12-16 18:02-18:15 UTC, rule 4 PASS every account: health arm_load:<account> WARNs and tells on a running row demoted or refused at load for a registry or evidence reason, and on an unreadable research registry (tests/test_entry_focus_1215.py: demoted-at-load, unreadable registry, loader-own demotion and learning refusal); brain read 18:16 UTC arm_load ok on icm-demo, icm-probe, vantage-demo (0 running rows)"}}
 
   - id: EVIDENCE-REF-BY-HASH
     title: An evidence reference resolves on (trial number, config_hash), not the trial number alone
