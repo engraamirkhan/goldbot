@@ -120,45 +120,6 @@ def test_envelope_breach_writes_one_row_and_never_suspends(tmp_path):
     assert not out["fired"] and not out["suspended"]
 
 
-def test_health_warns_while_out_of_envelope_and_the_job_is_scheduled(tmp_path):
-    from types import SimpleNamespace
-
-    from goldbot.config import load_settings
-    from goldbot.ops import jobs
-    from goldbot.ops.checks.sr_v4_harm import check_sr_v4_harm
-    ctx: Any = SimpleNamespace(state_dir=tmp_path, now=pd.Timestamp("2026-12-04 12:00", tz="UTC"))
-    db = _db(tmp_path)
-    assert check_sr_v4_harm(ctx) is None                  # the watch has never run
-    for d in _days(3):
-        _cands(db, d, [(False, -1.0)] * 25)
-    H.run(db, today="2027-12-31")
-    c = check_sr_v4_harm(ctx)
-    assert c is not None and c.status == "warn" and "out of the simulated envelope" in c.reason
-    assert "sr_v4_harm" not in jobs.JOBS  # focus ruling 2026-12-15; slot kept to W4
-    sch = load_settings().scheduler.sr_v4_harm
-    assert (sch.kind, sch.at, sch.max_late_hours) == ("daily", "00:20", 20)
-
-
-@pytest.mark.parametrize(("no_vector_per_day", "warns"), [(2, False), (3, True)], ids=["10pct-ok", "15pct-warns"])
-def test_health_warns_above_10pct_no_vector_over_20_days(tmp_path, no_vector_per_day, warns):
-    """20 days of 20 candidates each: 2 no-vector a day is exactly 10 % (ok), 3 a day is 15 % (WARN). The day record
-    keeps n_no_vector; the share is over the trailing 20 entered days."""
-    from types import SimpleNamespace
-
-    from goldbot.ops.checks.sr_v4_harm import check_sr_v4_harm
-    db = _db(tmp_path)
-    for d in _days(25):
-        _cands(db, d, [(False, -1.0)] * (20 - no_vector_per_day) + [(None, -1.0)] * no_vector_per_day)
-    out = H.run(db, today="2027-12-31")                   # no offline scorer: no-vector rows stay counted
-    assert out["n_no_vector"] == 25 * no_vector_per_day
-    with db.connection() as conn:
-        assert {r[0] for r in conn.execute("SELECT n_no_vector FROM sr_v4_harm_days")} == {no_vector_per_day}
-    ctx: Any = SimpleNamespace(state_dir=tmp_path, now=pd.Timestamp("2027-12-31 12:00", tz="UTC"))
-    c = check_sr_v4_harm(ctx)
-    assert c is not None and (c.status == "warn") is warns
-    assert ("unscored (no-vector + no-cost + unresolved-timeout) share" in c.reason) is warns
-
-
 def test_a_new_breach_episode_writes_a_new_row(tmp_path):
     db = _db(tmp_path)
     days = _days(45)
@@ -472,47 +433,6 @@ def test_the_timeout_runs_from_the_horizon_not_the_decision():
     assert H.session_days_between("2026-12-04", "2026-12-08") == 1          # Fri -> Tue: Monday only
 
 
-def _check(tmp_path, now: str):
-    from types import SimpleNamespace
-
-    from goldbot.ops.checks.sr_v4_harm import check_sr_v4_harm
-    ctx: Any = SimpleNamespace(state_dir=tmp_path, now=pd.Timestamp(now, tz="UTC"))
-    return check_sr_v4_harm(ctx)
-
-
-def test_health_warns_when_the_oldest_waiting_day_is_more_than_two_session_days_behind(tmp_path):
-    db = _db(tmp_path)
-    d1, d2 = _days(2)
-    _cands(db, d1, [(False, None)])
-    _cands(db, d2, [(False, -1.0)])
-    H.run(db, today="2026-12-03")
-    ok = _check(tmp_path, "2026-12-03 12:00")                # waiting 12-01, 2 session days behind
-    assert ok is not None and ok.status == "ok"
-    late = _check(tmp_path, "2026-12-04 12:00")              # 3 behind
-    assert late is not None and late.status == "warn" and "still waiting to enter" in late.reason
-
-
-def test_health_warns_when_no_day_has_entered_two_session_days_after_activation(tmp_path):
-    db = _db(tmp_path)                                       # v0 active from 2026-12-01, no candidate yet
-    H.run(db, today="2026-12-02")
-    ok = _check(tmp_path, "2026-12-02 12:00")
-    assert ok is not None and ok.status == "ok" and "no day entered" in ok.reason
-    late = _check(tmp_path, "2026-12-04 12:00")
-    assert late is not None and late.status == "warn" and "entered no day" in late.reason
-
-
-def test_health_reports_the_four_shares_and_warns_above_10pct_stale(tmp_path):
-    db = _db(tmp_path)
-    for d in _days(20):
-        _cands(db, d, [(False, -1.0)] * 8)
-        _decided(db, d, 0, outcome="stale", ghat=0.5, cost=0.1, net=-1.0)
-        _decided(db, d, 1, outcome="stale", ghat=0.5, cost=0.1, net=-1.0)
-    H.run(db, today="2027-12-31")
-    c = _check(tmp_path, "2027-12-31 12:00")
-    assert c is not None and c.status == "warn" and "fail-closed (stale) share 40/200 = 20.0%" in c.reason
-    assert "stale 40/200 = 20.0%, recomputed 0/200 = 0.0%, no cost 0/200 = 0.0%, no vector 0/200 = 0.0%" in c.reason
-
-
 def _job_ctx(tmp_path):
     from types import SimpleNamespace
     return SimpleNamespace(state_dir=tmp_path, clock=lambda: pd.Timestamp("2027-12-31 00:20", tz="UTC"), accounts=[],
@@ -599,36 +519,6 @@ def test_a_cost_model_refusal_is_no_cost_never_stepped_on_its_recorded_numbers(t
     assert (out["n_stale"], out["n_no_cost"], out["n_no_vector"], out["n_recomputed"]) == (1, 1, 0, 0)
     [row] = H.read_rows(db, account="icm-probe", arm="RBR15", model_version=V0, activation_ns=int(ACT.value))
     assert row.missing == "cost" and row.keep is None
-
-
-@pytest.mark.parametrize(("timeouts", "warns"), [(8, False), (10, True)], ids=["2pct-ok", "2.5pct-warns"])
-def test_health_reports_the_timeout_share_and_warns_above_2pct_over_20_days(tmp_path, timeouts, warns):
-    """Code review r2 L1 / quant r2 F5: 20 days of 20 candidates, `timeouts` of them never labelled (voided
-    unresolved_timeout): the reason shows the timeout share; above 2 % it WARNs (the labeller is failing)."""
-    db = _db(tmp_path)
-    for i, d in enumerate(_days(20)):
-        k = 1 if i < timeouts else 0
-        _cands(db, d, [(False, -1.0)] * (20 - k) + [(False, None)] * k)
-    out = H.run(db, today="2027-12-31")
-    assert out["n_timeout"] == timeouts
-    c = _check(tmp_path, "2027-12-31 12:00")
-    assert c is not None and (c.status == "warn") is warns
-    assert f"timeout {timeouts}/400 = {timeouts / 400:.1%}" in c.reason
-    assert (f"unresolved-timeout share {timeouts}/400" in c.reason) is warns
-
-
-def test_timeouts_count_toward_the_10pct_unscored_share(tmp_path):
-    """Code review r2 L1: a timed-out row is not stepped either, so it thins the watch like a missing vector: 2
-    no-vector a day (10 %, ok alone) plus 2 timeouts (0.5 %, ok alone) is 10.5 % unscored: WARN."""
-    db = _db(tmp_path)
-    for i, d in enumerate(_days(20)):
-        k = 1 if i < 2 else 0
-        _cands(db, d, [(False, -1.0)] * (18 - k) + [(None, -1.0)] * 2 + [(False, None)] * k)
-    H.run(db, today="2027-12-31")
-    c = _check(tmp_path, "2027-12-31 12:00")
-    assert c is not None and c.status == "warn"
-    assert "unscored (no-vector + no-cost + unresolved-timeout) share 42/400 = 10.5%" in c.reason
-    assert "unresolved-timeout share 2/400" not in c.reason
 
 
 # ---------------------------------------------------------------------------------------------- quant F2 (12-01)
@@ -850,9 +740,9 @@ def test_rerecord_gives_exactly_the_state_the_current_reader_would_have_produced
 
 
 def test_after_a_rerecord_every_reader_sees_the_day_once_with_its_new_row(tmp_path, _identity_design):
-    """The view hides the superseded row and shows its re-record once (load_state, the envelope window, health);
-    the old row stays in sr_v4_harm_days and the audit row keeps the reason, the old row and the time."""
-    from goldbot.ops.checks import sr_v4_harm as C
+    """The view hides the superseded row and shows its re-record once (load_state, the envelope window); the old row
+    stays in sr_v4_harm_days and the audit row keeps the reason, the old row and the time. (Its health line went with
+    the focus directive 2026-12-15.)"""
     db = _db(tmp_path)
     [d1] = _days(1)
     _engine_scored_day(db, d1, SCORES, NETS)
@@ -870,15 +760,6 @@ def test_after_a_rerecord_every_reader_sees_the_day_once_with_its_new_row(tmp_pa
         for t in ("sr_v4_harm_supersede", "sr_v4_harm_days_rerecorded"):
             with pytest.raises(Exception, match="append-only"):
                 conn.execute(f"DELETE FROM {t}")
-    from goldbot.db.connection import db_path
-    con = __import__("sqlite3").connect(str(db_path(tmp_path, "aux")))
-    try:
-        waits = C.waits_of(con, pd.Timestamp("2027-12-31 12:00", tz="UTC"))
-    finally:
-        con.close()
-    assert next(iter(waits.values())).entered_any
-    c = _check(tmp_path, "2027-12-31 12:00")
-    assert c is not None and f": 3 rows to {d1}" in c.reason and "recomputed 3/3 = 100.0%" in c.reason, c.reason
 
 
 def test_rerecord_refuses_a_day_that_is_not_the_latest(tmp_path, _identity_design):
@@ -1000,25 +881,6 @@ def test_the_rerecord_cli_refuses_and_writes_nothing_when_the_job_lock_cannot_be
         assert conn.execute("SELECT COUNT(*) FROM sr_v4_harm_days_rerecorded").fetchone()[0] == 0
 
 
-def test_health_fails_when_an_audit_row_has_no_rerecorded_row(tmp_path, _identity_design):
-    """Quant F2.R1: the view hides a recorded day only through a supersede row; one whose re-recorded row is missing
-    would hide the day silently, so health FAILs naming it. A complete re-record stays ok/warn."""
-    db = _db(tmp_path)
-    [d1] = _days(1)
-    _engine_scored_day(db, d1, SCORES, NETS)
-    _old_reader_run(db, today="2027-12-31")
-    _rerecord(db, d1)
-    c = _check(tmp_path, "2027-12-31 12:00")
-    assert c is not None and c.status != "fail"
-    with db.write() as conn:
-        conn.execute("DROP TRIGGER sr_v4_harm_days_rerecorded_no_delete")
-        conn.execute("DELETE FROM sr_v4_harm_days_rerecorded")
-    assert H.day_rows(db, "icm-probe", "RBR15", V0) == []                 # the day is hidden
-    c = _check(tmp_path, "2027-12-31 12:00")
-    assert c is not None and c.status == "fail"
-    assert f"icm-probe/RBR15/{V0} {d1}" in c.reason and "no re-recorded row" in c.reason
-
-
 # ---------------------------------------------------------------------------------------------- SRE F1 / F2 (12-01)
 @pytest.mark.parametrize("case", ["no_flock", "root", "not_owner"])
 def test_the_rerecord_cli_refuses_as_root_as_a_non_owner_and_without_the_lock_and_writes_nothing(
@@ -1059,21 +921,3 @@ def test_the_rerecord_cli_refuses_as_root_as_a_non_owner_and_without_the_lock_an
 def _day(conn, day: str, t: int, n: int) -> None:
     H._insert_day(conn, H.DAYS_TABLE, ("icm-probe", "RBR15", V0, day, t, n, n, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
                                        0, 0, 0, 0, 0, 0, float(n), 0, 0, 1))
-
-
-def test_health_warns_when_the_current_chain_forks(tmp_path):
-    """SRE F2: each current row's t - n must equal the previous current row's t (0 for the first) for the same
-    (account, arm, model); a fork (a rollback below the re-record spanning a 00:20 run) WARNs naming the day."""
-    db = _db(tmp_path)
-    d1, d2, d3 = _days(3)
-    H.ensure_tables(db)
-    with db.write() as conn:
-        _day(conn, d1, 3, 3)
-        _day(conn, d2, 5, 2)
-    c = _check(tmp_path, "2027-12-31 12:00")
-    assert c is not None and "chain" not in c.reason
-    with db.write() as conn:
-        _day(conn, d3, 4, 2)                                            # entered from t = 2, not 5: forked
-    c = _check(tmp_path, "2027-12-31 12:00")
-    assert c is not None and c.status == "warn"
-    assert f"icm-probe/RBR15/{V0} {d3}: t - n = 2 != previous t 5" in c.reason, c.reason

@@ -40,13 +40,11 @@ switch failing on any one of them):
   learning:<name>  a RETIRED learner (name, date, reason) reads ok with its retirement: deleted from judgement with a
                    reason, as the plan asks ("each dead table revived or deleted with a reason").
   watch:<name>     a watcher by the subjects it must cover: drift_watch every self-retrain model in shadow or active
-                   (WATCH_STATUSES), compared by model id with drift.json (`agents` and `self_retrain`); a missing one
-                   WARNs, then FAILs after FAIL_AFTER_H from the later of its activation and the grace start.
-                   model_watch is the champions' CUSUM and, since 2026-11-29, the rollback of every self-retrain
-                   filter that may gate demo entries (a spec in engine/shadow_scoring.GATE_SPECS; owner 2026-11-25
-                   "auto-rollback on harm"; research/self_retrain.watch_served): it must cover each of them by id
-                   (model_watch.json `self_retrain`), else WARN then FAIL as above. A report older than two cadences
-                   WARNs. A model drift_watch lists but computed no PSI for (`psi: {}`, no score PSI: too few live
+                   (WATCH_STATUSES) of a spec not closed (`learning_contract.CLOSED_SPECS`), compared by model id with
+                   drift.json (`agents` and `self_retrain`); a missing one WARNs, then FAILs after FAIL_AFTER_H from
+                   the later of its activation and the grace start. model_watch (the gating filters' rollback) left
+                   with its job under the focus directive 2026-12-15 (sr-v2 and sr-v4 closed). A report older than two
+                   cadences WARNs. A model drift_watch lists but computed no PSI for (`psi: {}`, no score PSI: too few live
                    rows) WARNs "blind: PSI not computed for <model>" with the report's reason, never FAILs (CTO
                    red-team 2026-11-30: listed is not watched).
   model_influence  the share of the last INFLUENCE_WINDOW_H of exploration candidates a model scored (meta_p,
@@ -134,14 +132,6 @@ class Retired(FrozenRecord):
 
 
 LEARNERS: tuple[Learner, ...] = (
-    Learner(name="self_retrain", table="self_retrain_runs", ts_col="run_ns", where="n_with_features > 0",
-            job="self_retrain", switch="research.self_retrain.enabled",
-            why="weekly per-arm meta-label filter (sr-v2): a run that trained on rows with features"),
-    # nightly_costs writes them (jobs.exploration_learn, run_ns = its slot), Mon-Fri 23:10: daily_review never did
-    # (CTO red-team 2026-11-30: judged as daily_review's every-day cadence, it read "no output 2.1 d" every Monday)
-    Learner(name="exploration_weights", table="exploration_broker_weights", ts_col="run_ns", job="nightly_costs",
-            applied=("research.exploration.allocator", "thompson"),
-            why="nightly Thompson weights per arm (H-61)"),
     Learner(name="har_days", table="har_days", ts_col="available_ns", where="status = 'ok'", job="har_days",
             switch="research.har_abstention.enabled",
             why="N-3 HAR range forecast (fit rows; `off` rows are not output)"),
@@ -161,16 +151,23 @@ RETIRED: tuple[Retired, ...] = (
             reason="H-62 retired (0 model rows, no candidate trainable); replaced by self_retrain"),
     Retired(name="arm_priors", table="exploration_priors", date="2026-11-25",
             reason="H-60 history priors never wired (exploration_data.write_prior has no caller)"),
+    # owner focus directive 2026-12-15 (box-learn-v1 only; CTO removal plan W1): sr-v2 closed, its job left JOBS
+    Retired(name="self_retrain", table="self_retrain_runs", date="2026-12-15",
+            reason="focus 2026-12-15: sr-v2 closed and the self_retrain job unscheduled (box-learn-v1 only)"),
+    # nightly_costs still runs (costs of record); its Thompson weights have no armed exploration arm to weigh
+    Retired(name="exploration_weights", table="exploration_broker_weights", date="2026-12-15",
+            reason="focus 2026-12-15: no armed exploration arm to weigh (the ten arms retired, rows kept); "
+                   "box-learn-v1 brings its own learner"),
 )
 
 WATCHERS: tuple[tuple[str, str, str], ...] = (
     ("drift_watch", "drift.json", "drift_watch"),           # (name, state file, scheduler job)
-    ("model_watch", "model_watch.json", "model_watch"),
 )
-# the watchers that must cover self-retrain shadow/active models: drift_watch every one, model_watch the ones a spec in
-# shadow_scoring.GATE_SPECS lets gate demo entries (`gating_sr_models`)
-MUST_COVER_SR = frozenset({"drift_watch", "model_watch"})
-GATING_WATCHERS = frozenset({"model_watch"})
+# the watchers that must cover self-retrain shadow/active models of an open spec: drift_watch every one. model_watch
+# (the gating filters' rollback, `gating_sr_models`) left with its job under the focus directive 2026-12-15: no
+# filter may gate entries once sr-v2 and sr-v4 are closed; a new gating spec brings its watcher back here
+MUST_COVER_SR = frozenset({"drift_watch"})
+GATING_WATCHERS: frozenset[str] = frozenset()
 
 
 class LearnerRead(FrozenRecord):
@@ -341,13 +338,24 @@ def fill_read(con: sqlite3.Connection, state_dir: Path, hosts: Mapping[str, str]
     return FillRead(min_fills=min_fills, cells=tuple(cells))
 
 
+def open_spec_sql() -> tuple[str, tuple[str, ...]]:
+    """(" AND spec_version NOT IN (...)", its parameters): a self-retrain model of a spec closed by a recorded decision
+    (`learning_contract.CLOSED_SPECS`) is watched by nobody and has no parity line (focus directive 2026-12-15: its
+    rows stay for audit, its jobs left JOBS). Empty when nothing is closed."""
+    from goldbot.ops import learning_contract
+    closed = tuple(sorted(learning_contract.CLOSED_SPECS))
+    return (f" AND spec_version NOT IN ({', '.join('?' for _ in closed)})", closed) if closed else ("", ())
+
+
 def sr_models(con: sqlite3.Connection) -> dict[str, pd.Timestamp]:
-    """{model_version: activation} of the self-retrain models in WATCH_STATUSES (drift_watch must cover each)."""
+    """{model_version: activation} of the self-retrain models of an open spec in WATCH_STATUSES (drift_watch must
+    cover each)."""
     if not _has_table(con, "self_retrain_models"):
         return {}
     q = ", ".join("?" for _ in WATCH_STATUSES)
-    rows = con.execute(f"SELECT model_version, activation_ns FROM self_retrain_models WHERE status IN ({q})",
-                       WATCH_STATUSES).fetchall()
+    open_sql, closed = open_spec_sql()
+    rows = con.execute(f"SELECT model_version, activation_ns FROM self_retrain_models WHERE status IN ({q})"
+                       f"{open_sql}", (*WATCH_STATUSES, *closed)).fetchall()
     return {str(v): pd.Timestamp(int(a), unit="ns", tz="UTC") for v, a in rows}
 
 
@@ -363,12 +371,13 @@ def gating_sr_models(con: sqlite3.Connection) -> dict[str, pd.Timestamp]:
     if not _has_table(con, "self_retrain_models") or not GATE_SPECS:
         return {}
     q = ", ".join("?" for _ in WATCH_STATUSES)
-    specs = sorted(GATE_SPECS - {SR_V4})
+    from goldbot.ops import learning_contract
+    specs = sorted(GATE_SPECS - {SR_V4} - set(learning_contract.CLOSED_SPECS))
     s = ", ".join("?" for _ in specs)
     rows = con.execute(f"SELECT model_version, activation_ns FROM self_retrain_models WHERE status IN ({q}) "
                        f"AND spec_version IN ({s})", (*WATCH_STATUSES, *specs)).fetchall() if specs else []
     bound = sorted({arm for _, arm in SR_V4_GATED})
-    if SR_V4 in GATE_SPECS and bound and not guard_ready(con):
+    if SR_V4 in GATE_SPECS and SR_V4 not in learning_contract.CLOSED_SPECS and bound and not guard_ready(con):
         a = ", ".join("?" for _ in bound)
         rows += con.execute(f"SELECT model_version, activation_ns FROM self_retrain_models WHERE status IN ({q}) "
                             f"AND spec_version = ? AND arm_id IN ({a})", (*WATCH_STATUSES, SR_V4, *bound)).fetchall()

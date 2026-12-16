@@ -357,11 +357,15 @@ def check_checkout_drift_mt5(ctx: HealthContext) -> list[Check] | None:
     """Each MT5 box's checkout drift, from its forced-command report (block comment above)."""
     if not drift_installed(ctx):
         return None
+    from goldbot.ops.checks.reclaim import reclaimed_boxes
     out: list[Check] = []
     now = _monotonic()
+    gone = reclaimed_boxes(ctx)          # P9-RECLAIM-EXPECTED: a reclaimed box has no report to fetch
     for alias in drift_aliases(DRIFT_SSH_CONFIG):
         m = DRIFT_ALIAS.match(alias)
         assert m is not None
+        if m.group(1) in gone:
+            continue
         hit = _MT5_CACHE.get(alias)
         if hit is not None and now - hit[0] < REFRESH_S:
             out.append(hit[1])

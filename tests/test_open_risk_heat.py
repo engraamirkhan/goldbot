@@ -184,6 +184,20 @@ def test_the_engine_publishes_each_positions_remaining_stop_risk_and_the_side_co
     assert e["limits"]["project_open_risk"] is False
 
 
+def test_the_engine_publishes_each_positions_broker_target_beside_its_stop(tmp_path):
+    """P9-RECLAIM-EXPECTED: the brain's last proof that a lost box's positions close at the broker is the engine's
+    last published rows, so they carry the target (`tp`) as well as the stop. Reporting only."""
+    eng, pb, _ = _engine(tmp_path)
+    a = _open(pb, 1, 2_390.0, "a")
+    pb._positions[a].tp = 2_420.0
+    b = _open(pb, -1, 2_410.2, "b")
+    pb._positions[b].tp = None
+    eng._refresh_account(_tick(WED))
+    eng._write_state()
+    rows = {p["position_id"]: (p["sl"], p["tp"]) for p in _published(tmp_path)["open_risk_positions"]}
+    assert rows == {a: (2_390.0, 2_420.0), b: (2_410.2, None)}
+
+
 def test_a_position_without_a_stop_makes_the_open_risk_unknown_and_refuses_when_on(tmp_path):
     eng, pb, _ = _engine(tmp_path)
     _open(pb, 1, 2_390.0, "a")

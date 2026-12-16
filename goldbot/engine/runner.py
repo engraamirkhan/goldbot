@@ -1070,7 +1070,7 @@ class Engine:
                     fx = self._open_risk_fx(p.side, px, p.side * (px - p.sl), tick.ts_utc)
                 risk = open_risk.remaining_stop_risk(side=p.side, lots=p.lots, sl=p.sl, bid=tick.bid, ask=tick.ask,
                                                      contract=self._contract_size() or math.nan, fx=fx)
-            rows.append({"position_id": p.position_id, "side": p.side, "lots": p.lots, "sl": p.sl,
+            rows.append({"position_id": p.position_id, "side": p.side, "lots": p.lots, "sl": p.sl, "tp": p.tp,
                          "risk": round(risk, 2) if risk is not None else None})
             total = None if total is None or risk is None else total + risk
         st.open_risk, self._open_risk_rows = total, rows
