@@ -17,7 +17,7 @@ from goldbot.ops import accounts as acc_mod
 from goldbot.research import arm_rules, arms
 from tests.test_evidence_only_orders import NO_EVIDENCE_1122
 from tests.test_exploration_engine import CLOSE, LOSS, SHORT, _arm, _at, _engine, _rule
-from tests.test_focus_1215 import FOCUS_ARMS
+from tests.test_focus_1215 import BXL_ROWS, FOCUS_ARMS
 from tests.test_retire_loss_arms_1112 import RETIRED_1113  # the six arms and five named I0 rows
 
 # research-director ruling 2026-11-13 (gold-only demo): every non-gold row, retired 2026-11-14
@@ -157,7 +157,12 @@ def test_every_pot_keeps_its_caps_and_sums_inside_the_budget_and_keeps_an_active
         if ex.pot_budgets:              # demo-limits ADR 0072: a pot without pot budgets is slots only
             assert sum(p.gbp or 0.0 for p in ex.pots.values()) <= ex.budget_share * acc.daily_loss_limit_abs + 1e-9
         assert all(a.max_loss <= {"scalp": 6.5, "intraday": 30.0, "swing": 40.0, "growth": 24.0}[str(a.style)]
-                   for a in ex.arms.values())
+                   for i, a in ex.arms.items() if i not in BXL_ROWS)
+        # box-learn-v1 A4 "Caps and kill": the card's frozen per-trade caps (wide enough for D_T at 0.01 lot), above
+        # the intraday ceiling on demo only (ADR 0072 demo limits); never on a real-money account
+        assert all(ex.arms[i].max_loss == {"BXL15": 25.0, "BXLC15": 25.0, "BXL1H": 40.0, "BXLC1H": 40.0,
+                                           "BXL4H": 65.0, "BXLC4H": 65.0}[i] and acc.mode == "demo"
+                   for i in BXL_ROWS & set(ex.arms))
         for style in ex.pots:
             mine = [i for i, a in ex.arms.items() if a.style == style]
             assert sum(ex.arms[i].control_share or 0.0 for i in mine) <= 1

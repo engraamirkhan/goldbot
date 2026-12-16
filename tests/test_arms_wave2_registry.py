@@ -50,6 +50,7 @@ FORWARD_ONLY |= {"GD1D", "GD1P", "GD1CD", "GD1CP"}     # GD-1 A1 on demo (prereg
 FORWARD_ONLY |= {"RBR15", "RBR1H", "RBR4H", "RBRC15", "RBRC1H", "RBRC4H"}   # replay-only red-box (amendment 2026-11-24)
 FORWARD_ONLY |= {"RBR15RL"}             # rl-v1 (prereg-2026-11-30-rl-v1.md section 7): RBR15's rule body, forward only
 FORWARD_ONLY |= {"RBR15GEO"}            # geo-v1 (prereg-2026-12-11-geo-v1.md section 7); the Z*GEO rows are H-81 rules
+FORWARD_ONLY |= {"BXL15", "BXL1H", "BXL4H", "BXLC15", "BXLC1H", "BXLC4H"}   # box-learn-v1 A4 demo take-all
 # account -> arm id -> (style, max_loss, control_share)
 HOSTS: dict[str, dict[str, tuple[str, float, float | None]]] = {
     "icm-probe": {"KA15": ("scalp", 6.5, None), "XC15": ("scalp", 6.5, 0.10),

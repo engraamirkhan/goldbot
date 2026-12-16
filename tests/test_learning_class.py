@@ -48,6 +48,8 @@ GD1 = {"GD1D": "GD1CD", "GD1P": "GD1CP"}
 RL_ARMS = {"RBR15RL"}
 # geo-v1 (prereg-2026-12-11-geo-v1.md section 7, slice S4): the GEO rows, learning rows whose K is the card's, as RL
 GEO_ARMS = {"Z9DGEO", "Z10DGEO", "Z5PGEO", "Z3DGEO", "RBR15GEO"}
+# box-learn-v1 A4 (prereg-2026-12-15-box-learn-v1.md): the take-all arms, each with its replay-only random-ladder twin
+BXL = {"BXL15": "BXLC15", "BXL1H": "BXLC1H", "BXL4H": "BXLC4H"}
 # ADR 0095 (demo learning cohort, 2026-11-24): these icm-demo learning arms moved to icm-probe's cohort with their
 # dedicated replay-only controls
 COHORT_MOVED = {"Z3D": "icm-probe", "Z9D": "icm-probe", "Z10D": "icm-probe"}
@@ -243,8 +245,10 @@ def test_the_k_row_script_writes_each_row_once_inside_the_quarters_budget(tmp_pa
     mod = _k_script()
     reg = tmp_path / "research_registry.jsonl"
     want = mod.k_rows(SPEC)
-    # 15 gold arms and their 15 controls, the multi-instrument pairs (learning-mi-2026-11-02.md), the red-box week
-    assert len(want) == 2 * sum(len(v) for v in LEARNING.values()) + len(MI_ARMS | MI_CONTROLS) + 2 * len(REDBOX | GD1)
+    # 15 gold arms and their 15 controls, the multi-instrument pairs (learning-mi-2026-11-02.md), the red-box week,
+    # GD-1 A1 and box-learn-v1 A4's pairs
+    assert len(want) == 2 * sum(len(v) for v in LEARNING.values()) + len(MI_ARMS | MI_CONTROLS) \
+        + 2 * len(REDBOX | GD1 | BXL)
     assert mod.record(reg, SPEC, dry_run=True) and not TrialRegistry(reg)._rows()
     monkeypatch.setattr(TrialRegistry, "check_budget", lambda self, n, cap, now=None: "2026Q4")
     written = mod.record(reg, SPEC)
@@ -283,7 +287,7 @@ def test_the_spec_registers_every_fixed_bracket_arm_the_gate_refused_as_a_learni
     spec = {a.id: a for a in arms.load_arms(SPEC)}
     wanted = {a for per in LEARNING.values() for a in per}
     assert {i for i, a in spec.items() if a.role == "learning"} == wanted | MI_ARMS | set(REDBOX) | set(GD1) | RL_ARMS \
-        | GEO_ARMS
+        | GEO_ARMS | set(BXL)
     for per in LEARNING.values():
         for arm_id, control in per.items():
             a = spec[arm_id]
@@ -340,7 +344,7 @@ def test_every_learning_arm_is_registered_on_its_account_with_its_control_and_no
 # ------------------------------------------------------------------------------------------------ reports
 def test_the_spec_names_its_learning_arms_for_the_reports() -> None:
     assert arms.learning_arm_ids(SPEC) == frozenset(a for per in LEARNING.values() for a in per) | MI_ARMS | set(REDBOX) \
-        | set(GD1) | RL_ARMS | GEO_ARMS
+        | set(GD1) | RL_ARMS | GEO_ARMS | set(BXL)
 
 
 def test_the_perf_report_shows_learning_arms_in_their_own_section_never_in_the_family_rankings(

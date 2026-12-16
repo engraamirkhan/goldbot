@@ -49,6 +49,12 @@ FOCUS_ARMS = {
     "WKS0": "643477cb6642a804", "WKI0": "e0f7bd18d11d3947",
 }
 
+# the box-learn-v1 demo take-all rows (prereg-2026-12-15-box-learn-v1.md A4): the learning arms on icm-probe only and
+# their replay-only random-ladder twins; the arm pins of other tests add exactly these
+BXL_TWINS = {"BXL15": "BXLC15", "BXL1H": "BXLC1H", "BXL4H": "BXLC4H"}
+BXL_ARMS = frozenset(BXL_TWINS)
+BXL_ROWS = BXL_ARMS | frozenset(BXL_TWINS.values())
+
 
 # ------------------------------------------------------------------------------------------------ 1. jobs
 def test_the_fourteen_focus_jobs_are_no_longer_scheduled():
