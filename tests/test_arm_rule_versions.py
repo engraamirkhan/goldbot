@@ -21,6 +21,8 @@ from tests.test_daily_review import HOSTS, LONDON, _db, _run
 PINS: dict[str, dict[int, str]] = {
     "absorb_fade": {1: "35735e11e6f59b3d"},
     "box_break_close": {1: "bf18a06b94315673"},
+    "box_level_break": {1: "cd9cb76b46f3890a"},          # box-learn-v1 A4 (prereg-2026-12-15-box-learn-v1.md)
+    "box_level_control": {1: "c625347620d6aca0"},
     "box_next": {1: "7a807dde912f17da"},
     "clock_anchor": {1: "af3b5efa66282f15"},
     "clock_hold": {1: "97243f12cbe25548"},

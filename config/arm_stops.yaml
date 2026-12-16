@@ -144,6 +144,12 @@ none: [S0, S0R, I0, W0, VI0, VW0, VS0, C1H, VC1H, F2C, C30C, XC15, ZCD, ZCV,
        # amendment 2026-11-24 (prereg-amendment-2026-11-24-replay-only-retired-arms.md): replay-only from birth,
        # retired, never traded, so no stop applies
        RBR15, RBR1H, RBR4H, RBRC15, RBRC1H, RBRC4H,
+       # box-learn-v1 demo take-all (prereg-2026-12-15-box-learn-v1.md A4 "Caps and kill"): no R stop registered. Each
+       # arm stops at its learning block's GBP 150 loss cap, its 300-fill read or learning.until (the engine,
+       # engine/exploration_learning.py); the card's other kill rules (3 disaster-stop exits in 5 session days, a
+       # fill-minus-replay gap below -0.3 R over >= 50 fills, the twin not recording) are read by the daily review /
+       # evaluator. The BXLC* replay-only twins send nothing and stop with their arm
+       BXL15, BXL1H, BXL4H, BXLC15, BXLC1H, BXLC4H,
        # rl-v1 (prereg-2026-11-30-rl-v1.md section 9): RBR15RL's stop is the card's kill rule KR1/KR2, latched per
        # (account, variant) by goldbot/engine/rl_serve.py, and its learning loss cap; no H-61 unit
        RBR15RL,

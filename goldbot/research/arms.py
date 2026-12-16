@@ -65,7 +65,10 @@ RULES = ("random_bracket", "session_vwap_fade", "opening_range_break", "sweep_ab
          "spec_control",
          # GD-1 A1 on demo (prereg-amendment-2026-11-20-gd1-asia-learning.md): GD1D/GD1P and their replay-only
          # controls GD1CD/GD1CP (goldbot.research.arm_rules_clock_hold)
-         "clock_hold", "clock_hold_control")
+         "clock_hold", "clock_hold_control",
+         # box-learn-v1 demo take-all (prereg-2026-12-15-box-learn-v1.md A4, ADR 0125 round DR): BXL* and their
+         # replay-only random-ladder twins BXLC* (goldbot.research.arm_rules_box_level)
+         "box_level_break", "box_level_control")
 SPEC_RULES = (SPEC_RULE, "spec_control")    # the rules `load_arms(live_class=True)` refuses (ADR 0058)
 
 # Research-director ruling 2026-11-13 (docs/research/ruling-2026-11-13-gold-only.md; live fills n 5,333: non-gold
@@ -566,7 +569,9 @@ LEARNING_CONTROL_PREFIX = "learning:"
 BRACKET_KEYS = ("stop_usd", "stop_atr", "target_r", "hold_bars")
 # or, per candidate, the same bracket construction (`_per_trade_refusal`): its name and the params both must share
 PER_TRADE_KEY = "per_trade_bracket"
-PER_TRADE_SAME = ("hold_bars", "min_stop_usd", "max_stop_usd", "end_utc")
+# box-learn-v1 A4: a bxl twin also copies the level-touch entry and the disaster multiple (absent on red-box rows)
+PER_TRADE_SAME = ("hold_bars", "min_stop_usd", "max_stop_usd", "end_utc", "entry_mode", "entry_ttl_bars",
+                  "disaster_atr", "target")
 REGISTRY_PREFIX = "registry:"
 _REGISTRY_REF = re.compile(r"^registry:([A-Za-z0-9][A-Za-z0-9:_.#/-]{0,127})(?:@([0-9a-f]{40}))?$")
 _WINDOW = re.compile(r"^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$")
@@ -1264,6 +1269,9 @@ class Arm(FrozenRecord):
             if self.rule in ("clock_hold", "clock_hold_control"):
                 from goldbot.research.arm_rules_clock_hold import check as check_clock_hold
                 check_clock_hold(self)
+            if self.rule in ("box_level_break", "box_level_control"):
+                from goldbot.research.arm_rules_box_level import check as check_box_level
+                check_box_level(self)
             if self.rule == SPEC_RULE:
                 # ADR 0058 phase 4: a spec the engine cannot run exactly as its research read is refused at load
                 from goldbot.research.arm_rules_spec import check as check_spec

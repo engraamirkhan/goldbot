@@ -213,6 +213,7 @@ class EngineConfig(shadow_scoring.ModelScoringConfig):     # shadow_score, model
     cost_probe_scheduled: ScheduledProbe = Field(default_factory=ScheduledProbe)   # prereg M1 arm (cost_probe.scheduled_step)
     cost_probe_hours_utc: tuple[str, str] | None = None     # accounts CostProbe.hours_utc (amendment 2026-11-07, 4)
     exploration_config: exploration.ExplorationConfig | None = None   # plan 2026-10-25: demo probe_only arms (ADR 0043)
+    lot: float = Field(0.01, gt=0)      # ADR 0125 4a: accounts.yaml `lot`, asked for by the box-learn-v1 rows
     shadow_max_open: int = Field(3, ge=1)               # settings shadow.max_open_per_agent (ruling 2026-10-19)
     symbol: str = "XAUUSD"
     release_symbol: str = "XAUUSD"   # the release bars' store symbol (canonical; orders use `symbol`; services.engine)

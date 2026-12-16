@@ -943,7 +943,10 @@ def test_the_two_hosts_ship_the_adr_0043_budget_with_exploration_on():
     assert {a.max_loss for a in probe.arms.values() if a.style == "scalp"} == {6.5}
     # LB/LBC; I0-<key>; £30 the red-box week's arms (prereg-amendment-2026-11-15-redbox-week.md: the intraday ceiling)
     # ADR 0095: RBR15, a cohort arm, at the cohort's GBP 15 per-arm cap
-    assert {a.max_loss for a in probe.arms.values() if a.style == "intraday"} == {8.0, 15.0, 17.0, 30.0}
+    # box-learn-v1 A4 (prereg-2026-12-15-box-learn-v1.md, frozen in its spec hash): BXL15 GBP 25, BXL1H 40, BXL4H 65,
+    # above the GBP 30 intraday ceiling by the card's design (D_T at 0.01 lot: about GBP 19 / 35 / 58)
+    assert {a.max_loss for a in probe.arms.values() if a.style == "intraday"} == {8.0, 15.0, 17.0, 25.0, 30.0, 40.0,
+                                                                                  65.0}
     # £30: wave-1 1h arms (and RBRC15, replay-only); £15: RBR15RL, rl-v1 variant B's row
     # (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md)
     assert {a.max_loss for a in demo.arms.values() if a.style == "intraday"} == {15.0, 17.0, 30.0}

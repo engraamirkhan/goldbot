@@ -503,6 +503,11 @@ RULE_FUNCS: dict[str, Callable[[Arm, RuleContext], pd.DataFrame]] = {
     "clock_hold_control":
         lambda arm, ctx: __import__("goldbot.research.arm_rules_clock_hold", fromlist=["x"]).clock_hold_control(arm,
                                                                                                              ctx),
+    # box-learn-v1 demo take-all 2026-12-15: BXL* and their replay-only random-ladder twins BXLC* (`arm_rules_box_level`)
+    "box_level_break":
+        lambda arm, ctx: __import__("goldbot.research.arm_rules_box_level", fromlist=["x"]).box_level_break(arm, ctx),
+    "box_level_control":
+        lambda arm, ctx: __import__("goldbot.research.arm_rules_box_level", fromlist=["x"]).box_level_control(arm, ctx),
 }
 
 
@@ -545,11 +550,12 @@ def lookback_bars(arm: Arm, default: int) -> int:
         from goldbot.research.arm_rules_specialist import warmup_bars
         return max(default, warmup_bars(arm))
     from goldbot.research.arm_rules_bands import LOOKBACK_BARS as BANDS
+    from goldbot.research.arm_rules_box_level import LOOKBACK_BARS as BOX_LEVEL
     from goldbot.research.arm_rules_clock_box import LOOKBACK_BARS as CLOCK
     from goldbot.research.arm_rules_redbox import LOOKBACK_BARS as REDBOX
     from goldbot.research.arm_rules_scalp import LOOKBACK_BARS as SCALP
     return max(default, BANDS.get(arm.rule, 0), CLOCK.get(arm.rule, 0), SCALP.get(arm.rule, 0),
-               REDBOX.get(arm.rule, 0))
+               REDBOX.get(arm.rule, 0), BOX_LEVEL.get(arm.rule, 0))
 
 
 def follows_friday_cut(arm: Arm) -> bool:

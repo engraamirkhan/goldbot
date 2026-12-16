@@ -347,6 +347,9 @@ SHARED_REPLAY_CONTROLS: dict[frozenset[str], frozenset[str]] = {
     frozenset({"icm-probe", "vantage-demo"}): frozenset({"LCZ3D", "LCZ5P", "LCZ9D", "LCZ10D"})}
 
 
+LOT_STEP = 0.01      # ADR 0125 4a: the lot setting's step (gold's broker step on every account)
+
+
 class RlPolicy(FrozenRecord):
     """An account's rl-v1 policy (prereg-2026-11-30-rl-v1.md section 4): the one variant it serves."""
     variant: Literal["A", "B", "C"]
@@ -475,9 +478,22 @@ class Account(Record):
     # magic_block*100 + offset"); gold keeps `magic_base`. Adding an instrument is a YAML change: list it here
     instruments: tuple[str, ...] = ()
     instrument_magic_index: int | None = Field(None, ge=0, lt=100)
+    # ADR 0125 section 4a (owner 2026-12-15): "The lot of every XAUUSD trade is one adjustable per-account setting,
+    # default 0.01 ... models never size trades". The lot the engine asks the RiskGate for on the box-learn-v1 rows
+    # (`engine/level_touch.lot`); the gate refuses what it would not send at it, never resized down. A whole number of
+    # 0.01 steps. Raising it on a real-money account is the owner's decision
+    lot: float = Field(0.01, gt=0)
 
     # backstop for records built outside load_accounts: validation errors never carry the input (names, logins)
     model_config = ConfigDict(hide_input_in_errors=True)      # merged with Record's config by pydantic
+
+    @field_validator("lot")
+    @classmethod
+    def _lot_on_step(cls, v: float) -> float:
+        """ADR 0125 4a: the lot setting is a whole number of gold's 0.01 lot steps."""
+        if abs(v / LOT_STEP - round(v / LOT_STEP)) > 1e-6:
+            raise ValueError(f"lot {v} is not a whole number of {LOT_STEP} lot steps (ADR 0125 section 4a)")
+        return v
 
     @field_validator("account_id")
     @classmethod
@@ -1054,7 +1070,8 @@ def load_accounts(path: Path | None = None, *, logins: bool = True) -> dict[str,
                                kind=a.get("kind", "trading"),
                                observe_symbols=tuple(a.get("observe_symbols") or ()),
                                instruments=tuple(a.get("instruments") or ()),
-                               instrument_magic_index=a.get("instrument_magic_index"))
+                               instrument_magic_index=a.get("instrument_magic_index"),
+                               lot=a.get("lot", 0.01))     # ADR 0125 4a: the account's lot setting
         except ValidationError as exc:
             if a.get("kind") != "observe_only":
                 raise
