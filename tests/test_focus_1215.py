@@ -128,3 +128,44 @@ def test_unread_weekly_proposals_read_ok_while_no_reader_is_scheduled(tmp_path):
     assert "weekly_review" not in JOBS
     item = {i.writer: i for i in loop.loop_items(tmp_path, now, None)}["proposals"]
     assert item.verdict == "ok" and item.reason == "no reader scheduled (focus 2026-12-15)", item
+
+
+# ------------------------------------------------------------------------------------------------ 5. promotion
+def _challenger_passing_gates(tmp_path: Path, monkeypatch, *, promote: bool):
+    from types import SimpleNamespace
+
+    from goldbot.ops import jobs
+    from goldbot.research.model_registry import ModelRegistry
+    from goldbot.research.promotion import GateCheck, PromotionDecision
+    reg = ModelRegistry(tmp_path / "models")
+    now = pd.Timestamp("2026-12-19 06:00", tz="UTC")
+    e = reg.ensure_rule_challenger(family="box_break", agent_id="bb", now=now)
+    assert e is not None
+    monkeypatch.setattr(jobs, "_backtest_stats", lambda entry: object())
+    monkeypatch.setattr(jobs, "shadow_stats", lambda ctx, entry: SimpleNamespace(n_trades=60, n_clusters=60))
+    monkeypatch.setattr(jobs, "evaluate_promotion", lambda bt, sh, champ: PromotionDecision(
+        promote=promote, ready=True, checks=[GateCheck(name="sharpe", passed=promote, detail="")]))
+    out = jobs._decide_challengers(SimpleNamespace(models=reg, state_dir=tmp_path), "bb", now)  # type: ignore[arg-type]
+    return reg, e, out
+
+
+def test_saturday_retrain_never_promotes_while_model_watch_is_unscheduled(tmp_path, monkeypatch):
+    """Trading-safety LOW-4 (review 2026-12-16): model_watch (the CUSUM rollback of a new champion) left JOBS, so a
+    challenger passing every gate is recorded, not promoted; it stays a challenger and no champion appears."""
+    assert "model_watch" not in JOBS
+    reg, e, out = _challenger_passing_gates(tmp_path, monkeypatch, promote=True)
+    assert out == [{"version": e.version, "action": "promotion_skipped",
+                    "reason": "no model_watch scheduled (focus 2026-12-15)"}]
+    assert reg.get(e.version).status == "challenger" and reg.champion("bb") is None
+
+
+def test_saturday_retrain_still_retires_a_challenger_that_fails_its_gates(tmp_path, monkeypatch):
+    reg, e, out = _challenger_passing_gates(tmp_path, monkeypatch, promote=False)
+    assert out[0]["action"] == "retired" and reg.get(e.version).status == "retired"
+
+
+def test_saturday_retrain_promotes_again_once_model_watch_is_scheduled(tmp_path, monkeypatch):
+    from goldbot.ops import jobs
+    monkeypatch.setitem(jobs.JOBS, "model_watch", lambda ctx, slot: {})
+    reg, e, out = _challenger_passing_gates(tmp_path, monkeypatch, promote=True)
+    assert out[0]["action"] == "promoted" and reg.champion("bb").version == e.version

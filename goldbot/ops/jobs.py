@@ -998,7 +998,15 @@ def _backtest_stats(entry: ModelEntry) -> PerfStats | None:
     return load_record(PerfStats, entry.backtest, source="models/registry.json:backtest") if entry.backtest else None
 
 
+# Trading-safety LOW-4 (review 2026-12-16): a new champion is only safe with its CUSUM rollback (model_watch) running;
+# the focus ruling 2026-12-15 unscheduled model_watch, so a challenger passing every gate waits as a challenger
+PROMOTION_WATCH = "model_watch"
+PROMOTION_SKIPPED = "no model_watch scheduled (focus 2026-12-15)"
+
+
 def _decide_challengers(ctx: JobContext, agent_id: str, slot: pd.Timestamp) -> list[dict[str, Any]]:
+    """Each challenger of the agent: promoted when every gate passes and model_watch is scheduled (else
+    `promotion_skipped`), retired when final and failed, expired after CHALLENGER_MAX_WEEKS, else waiting."""
     out: list[dict[str, Any]] = []
     champion = ctx.models.champion(agent_id)
     champ_shadow = shadow_stats(ctx, champion) if champion else None
@@ -1012,6 +1020,9 @@ def _decide_challengers(ctx: JobContext, agent_id: str, slot: pd.Timestamp) -> l
             if refused is not None:      # PR #494 safety MEDIUM-3: never promote what the engine will not load
                 log.error("challenger %s passed the gates but the serving rule refuses it: %s", ch.version, refused)
                 out.append({"version": ch.version, "action": "promotion_refused", "refused": refused})
+                continue
+            if d.promote and PROMOTION_WATCH not in JOBS:
+                out.append({"version": ch.version, "action": "promotion_skipped", "reason": PROMOTION_SKIPPED})
                 continue
             if d.promote:
                 ctx.models.promote(ch.version, now=slot, note="all promotion gates passed")
