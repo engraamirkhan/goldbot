@@ -40,6 +40,7 @@ from goldbot.ops.checks.registry import (
     register_check,
     resolve,
 )
+from goldbot.ops.retired_jobs import REMOVE_BY, RETIRED_JOBS, RULING
 from goldbot.telegram.approvals import window_over
 
 # The first line of a failed job's error shown in health and alerts: long enough for a fix command and its RUNBOOK
@@ -96,6 +97,13 @@ def check_scheduler(ctx: HealthContext) -> list[Check]:
     for name in sorted(set(expected) | set(jobs)):
         cname = f"job:{name}"
         j = jobs.get(name)
+        if j is None and name in RETIRED_JOBS:      # focus 2026-12-15: slot kept in settings until W4
+            overdue = ctx.now.date() > REMOVE_BY
+            out.append(Check(name=cname, status="warn" if overdue else "ok",
+                             reason=f"retired ({RULING}: {RETIRED_JOBS[name]}); its settings slot "
+                                    f"{'is still there after' if overdue else 'stays until'} W4 removes it by "
+                                    f"{REMOVE_BY:%Y-%m-%d}"))
+            continue
         if j is None:
             out.append(Check(name=cname, status="warn", reason="configured but not registered yet (scheduler not restarted?)"))
             continue
