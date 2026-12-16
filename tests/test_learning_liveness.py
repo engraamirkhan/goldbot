@@ -22,6 +22,16 @@ TODAY = pd.Timestamp("2026-11-25 07:45", tz="UTC")      # the brain as measured 
 NS = 1_000_000_000
 
 
+
+@pytest.fixture(autouse=True)
+def _sr_v2_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The seeded self-retrain model m1 is sr-v2, closed by the focus ruling 2026-12-15 (a closed spec's model is
+    watched by nobody); these tests read the drift-watch machinery, so they run with sr-v2 reopened. The closed case
+    is pinned in tests/test_health_focus_1215.py and test_feature_parity_health.py."""
+    from goldbot.ops import learning_contract
+    monkeypatch.setattr(learning_contract, "CLOSED_SPECS",
+                        {k: v for k, v in learning_contract.CLOSED_SPECS.items() if k != "sr-v2"})
+
 def _ns(ts: pd.Timestamp) -> int:
     return int(ts.value)
 

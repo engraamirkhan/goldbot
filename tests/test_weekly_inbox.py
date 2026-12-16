@@ -45,7 +45,9 @@ def test_unread_lists_roll_ups_with_proposals_not_yet_consumed(tmp_path):
     assert bad == ["weekly-2026-10-18.json"]
 
 
-def test_mark_records_the_decision_once_and_the_loop_check_then_passes(tmp_path):
+def test_mark_records_the_decision_once_and_the_loop_check_then_passes(tmp_path, monkeypatch):
+    from goldbot.ops import jobs
+    monkeypatch.setitem(jobs.JOBS, loop.PROPOSALS_READER, lambda ctx, slot: {})   # a reader scheduled (focus: none)
     name = _rollup(tmp_path, "2026-11-01", 2)
     write(tmp_path / "scheduler.json", {"ts": NOW.isoformat(), "jobs": {}})
     assert loop._proposals(tmp_path, NOW).verdict == "fail"
