@@ -198,6 +198,23 @@ def test_the_engine_publishes_each_positions_broker_target_beside_its_stop(tmp_p
     assert rows == {a: (2_390.0, 2_420.0), b: (2_410.2, None)}
 
 
+def test_the_account_wide_rows_of_a_multi_book_engine_carry_each_positions_target_too():
+    """A multi-book engine overwrites the runner's rows with `account_open_risk`'s (engine/books.py): a position on
+    the second book's symbol must keep its broker target beside its stop, as the runner's rows do."""
+    from goldbot.execution.broker import Position
+    from goldbot.risk.open_risk import SymbolQuote, account_open_risk
+    now = WED
+    quotes = {"XAUUSD": SymbolQuote(bid=2400.0, ask=2400.2, contract=100.0, fx=1.0, group="gold"),
+              "EURUSD": SymbolQuote(bid=1.0800, ask=1.0801, contract=100_000.0, fx=1.0, group="fx")}
+    held = [Position(position_id=1, symbol="XAUUSD", side=1, lots=0.1, open_price=2400.0, sl=2390.0, tp=2420.0,
+                     magic=0, comment="", open_time_utc=now, profit=0.0),
+            Position(position_id=2, symbol="EURUSD", side=-1, lots=0.1, open_price=1.08, sl=1.0850, tp=1.0700,
+                     magic=0, comment="", open_time_utc=now, profit=0.0)]
+    _, rows = account_open_risk(held, quotes)
+    assert {r["position_id"]: (r["symbol"], r["sl"], r["tp"]) for r in rows} == \
+        {1: ("XAUUSD", 2390.0, 2420.0), 2: ("EURUSD", 1.0850, 1.0700)}
+
+
 def test_a_position_without_a_stop_makes_the_open_risk_unknown_and_refuses_when_on(tmp_path):
     eng, pb, _ = _engine(tmp_path)
     _open(pb, 1, 2_390.0, "a")
