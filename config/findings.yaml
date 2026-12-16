@@ -1149,7 +1149,7 @@ findings:
     severity: high
     due: 2026-12-22
     source: "quant review of carrier/cycle-1215 2026-12-15 (RF1, scorecard 2026-12-15 gap 1): GD1CD/GD1CP recorded no replay candidate 2026-11-22..12-14 (first on 12-15) while GD1D/GD1P sent every weekday; prereg-amendment-2026-11-20-gd1-asia-learning.md section 4 requires the control to run beside the arm, so about 16 signal days per arm have no paired control for good. Pass: the cause found and recorded; health WARNs when a learning arm has candidates on a day and its control none; a research-director ruling on whether a disclosed backfill of the missing control days is allowed (a backfill is never silent and never counts as point-in-time)"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-16, evidence: "false premise, closed by the 2026-12-16 scorecard read (brain aux.db, read-only, 04:29-04:31 UTC): GD1CD and GD1CP each have 17 rows in exploration_obs from 2026-11-23 to 2026-12-15, rowids interleaved in time order with other live rows (recorded live, not backfilled); twin_report day 2026-12-14 (rewritten 12-15 16:19 after #641) pairs 14 of 14 days for GD1D/GD1CD and GD1P/GD1CP. The 12-15 card read the wrong table. No cause to find, no backfill ruling needed (docs/process/scorecards/2026-12-16.md)"}}
 
   - id: TWIN-CI-JOINT-BOOTSTRAP
     title: The twin report's CI resamples the arm's days with the cumulative twin held fixed, which understates it; pre-register a joint arm and control day bootstrap
