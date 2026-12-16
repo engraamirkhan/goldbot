@@ -32,11 +32,11 @@ then consistency, then return (ADR 0106).
 **Where the program stands (2026-12-15).** No strategy is profitable. Demo cumulative net is about -£1,185
 (scorecard 2026-12-15, demo accounts only), and 0 of the running arms beat their matched random twin after BH. geo-v1
 read ABSTAIN on 12-12 and is closed. rl-v1 closed on 12-05 when its encoder failed the stability gate. 0 self-retrain
-models are served. The owner's own method, box break+close + MFI (H-50/R-15), was gross +0.030 R but net -0.297 R a
-trade on 15m: costs, not direction, killed it. Breadth (families A-G, about 25 instruments, every style, hundreds of
-arms, autonomous discovery) used thousands of trials and produced no survivor. The line that is left is the owner's
-method with learned levels and stops. It has a small gross edge, and the open question is whether learned entry,
-stop and exit levels and indicator filters can carry that edge past costs.
+models are served. The owner's own method, box break+close + MFI (H-50/R-15), read gross +0.030 R a trade (t 1.61,
+not significant at K ≥ 108) and net -0.297 R a trade on 15m: no gross edge is established. Breadth (families A-G,
+about 25 instruments, every style, hundreds of arms, autonomous discovery) used thousands of trials and produced no
+survivor. The line that is left is the owner's method with learned levels and stops, and the open question is whether
+learned entry, stop and exit levels and indicator filters create a gross edge that survives costs.
 
 Inputs: the box-learn-v1 card `docs/research/prereg-2026-12-15-box-learn-v1.md` (H-114, branch research/box-learn-v1,
 quant SIGN WITH CHANGES, being revised); the research-director W0 ruling `docs/research/ruling-2026-12-15-focus.md`
@@ -66,9 +66,10 @@ cost bar admits it.
   RiskGate); the objectives "collect order book, news and fundamentals", "keep delisted assets, adjust for splits",
   "test LLM components after their cutoff" and "one strategy module per horizon, capital by live performance and
   correlation"; decision 7's monthly walk-forward schedule (replaced by the card's weekly refit and nightly
-  fine-tune, which is more frequent); and all sizing by equity or R: decision 2's "risk per trade ≤ 1 % of equity" and
-  the objective "size positions as a percentage of equity, scaled by volatility" (replaced by the lot setting of
-  section 4a). 0106's daily loss limit, drawdown halt and order-size cap stay in force as limits.
+  fine-tune, which is more frequent); and all sizing by equity or R: the objective "size positions as a percentage of
+  equity, scaled by volatility" and the use of decision 2's "risk per trade ≤ 1 % of equity" as a sizing input
+  (replaced by the lot setting of section 4a). That 1 % stays in force as the per-trade cap, now a refusal (section
+  4a), with 0106's daily loss limit, drawdown halt and order-size cap.
 - **Sizing by equity, R, Kelly or a model** in **ADR 0004** (timeframes opened by balance through risk-based sizing),
   **ADR 0031** (adaptive risk per trade), **ADR 0039** (dynamic per-strategy risk), **ADR 0042** (live at 0.5 %
   sizing) and **ADR 0098** (fractional-Kelly sizing): replaced by the lot setting of section 4a. Their loss limits
@@ -121,7 +122,8 @@ The cost is a second bridge restart on every box (ADR 0094 risk: a bridge that d
 limits that cost by carrying nothing but the arms, the rule and the lot setting, running outside market hours, one
 box at a time, icm-probe first, with rollback timed. The gain is demo fills from about 2026-12-21 instead of
 2027-01-04, about two weeks sooner, on the same rule the history labels use, so the fill-vs-label gap is measured
-before any model serves. Stage A on history and Stage B do not wait for either round.
+before any model serves. The replay label used for the daily fill-minus-replay gap applies the demo order's disaster
+stop, time exit and lot; the no-stop learning label is a separate column and is never differenced with fills. Stage A on history and Stage B do not wait for either round.
 
 ### 4. Objectives
 **Data (Stage A).**
@@ -142,6 +144,8 @@ before any model serves. Stage A on history and Stage B do not wait for either r
   BH-FDR, labelled "confirmed (confirm-seen)" or "descriptive, not an edge". This read runs whatever the model
   verdict.
 - The PASS rule, controls, K (3 registry trials, +42 K_eff) and read-once ledger are the card's; none is changed here.
+  The six BXL demo rows (section 7) book six learning-class K rows in addition to the card's 3 registry trials, within
+  the quarter's budget.
 
 **Demo (Stage C), only after a learn PASS and both reads.**
 - Shadow bootstrap, then champion serving on demo, fail closed, the RiskGate the only path to an order.
@@ -160,17 +164,21 @@ before any model serves. Stage A on history and Stage B do not wait for either r
   R, by volatility, by Kelly or by any model: **models never size trades.**
 - The setting can be changed at any time within the RiskGate limits. On demo the team changes it and reports it.
   **Raising it on a real-money account is the owner's decision.**
-- The RiskGate stops computing a size and keeps every refusal: daily loss limit, drawdown halt and kill switch,
-  margin floor, order-size cap, spread, blackouts and stale data. A trade the gate would refuse at the set lot is
-  refused, never resized down. ADR 0106's daily loss limit and drawdown halt stay as limits.
+- The RiskGate stops computing a size and keeps every refusal: the per-trade risk cap, daily loss limit, drawdown
+  halt and kill switch, margin floor, order-size cap, spread, blackouts and stale data. A trade the gate would refuse
+  at the set lot is refused, never resized down. ADR 0106's daily loss limit and drawdown halt stay as limits.
+- **The per-trade cap stays a refusal.** A trade whose loss at the set lot to its stop exceeds the per-trade cap (1 %
+  of equity on real money, ADR 0106 decision 2) is refused, never resized. On demo nothing changes (`demo_unlimited`,
+  ADR 0097). Changing the real-money cap is the owner's decision; this ADR does not change it.
 - R is still the research unit (the card's labels, reads and PASS rule are in own-stop R and ATR). Money reads are
   in £ at the lot actually traded.
-- Honest consequence for real money from £20: one 0.01 lot of gold is about 1 oz, so a single trade to a wide
-  disaster stop can lose more than the 2 % daily limit of a small account. The limit then stops the next entry; it
-  cannot cap that one trade. The real-money card must state the worst single-trade loss at the set lot and the
-  account balance it needs.
+- Honest consequence for real money from £20: one 0.01 lot of gold is about 1 oz, so on a small account the cap
+  refuses most box trades at the set lot (a $20 stop needs equity of about £1,600 to fit under 1 %). That is the
+  intended result, not a fault to work around. The real-money card must state, at the set lot, the stop distances
+  it trades, the worst single-trade loss and the account balance at which the cap admits them; residual loss beyond
+  the stop (gaps, slippage) is reported, never used to resize.
 - The setting ships in round DR (config in the bridge set) with trading-safety review; the code that sizes by risk
-  goes in W3 (engine) and W4 (bridge set), with its docs.
+  goes in W3 (engine) and W4 (bridge set), with its docs; the per-trade cap check stays, as a refusal.
 
 ### 5. Measurable goals with dates
 Dates are targets the program director re-plans the day one slips; a verdict date is never moved to wait for a
@@ -231,11 +239,19 @@ The exemption never extends to real money.
 ## Consequences
 - Every card, job, page and report is judged against section 1. A proposal outside it is declined without a review
   round; it can come back only as an amendment to this ADR by the owner.
-- ADR 0106's risk goals (decision 2, except risk per trade, replaced by the lot setting of section 4a), benchmarks (4), sealed holdout (5), promotion and real-money rules (6), rebuild
-  rule (7, schedule aside) and the survival > consistency > return ordering stand unchanged. Nothing loosens.
-- The 2027-01-15 kill/continue test of 0106 (G3) is read on the same day as W5 (F11), against this focus: F5, F7,
-  F10 and F10b met, or a written reason and a new date.
-- K: the W0 retirements are K-neutral; box-learn-v1 books 3 registry trials and +42 K_eff under its card. The Q4
+- ADR 0106's risk goals (decision 2, including the 1 % per-trade cap, kept as a refusal under section 4a; only sizing
+  by risk is replaced by the lot setting), benchmarks (4), sealed holdout (5), promotion and real-money rules (6),
+  rebuild rule (7, schedule aside) and the survival > consistency > return ordering stand unchanged. No risk limit
+  loosens.
+- G3 (`docs/research/prereg-2026-11-26-g3-read.md`) is read on 2027-01-15 as signed. Route A closed empty (K 0).
+  Route B's 2027-01-03 and 2027-01-10 sr-v2 runs were removed by the 2026-12-15 focus ruling, so by G3-D (missed runs
+  give MAINTENANCE, no extension) the verdict is **MAINTENANCE**, posted on #34 that day with this reason. The
+  owner's 2026-12-15 focus directive is recorded on #34 as the G3-F override under which box-learn-v1 runs; the
+  published verdict stays MAINTENANCE.
+- The 2027-01-15 check of F5, F7, F10 and F10b (met, or a written reason and a new date) is a program milestone
+  review on the day of W5 (F11). It is not G3 and does not change G3's verdict.
+- K: the W0 retirements are K-neutral; box-learn-v1 books 3 registry trials and +42 K_eff under its card, plus six
+  learning-class K rows for the BXL demo rows (section 7). The Q4
   budget and the retired-family exploration cap apply as the card states; a budget raise stays an owner decision.
 - The honest prior is low: the card puts P(learn PASS) at about 8 % and P(PASS through test_old and confirm) at
   about 3 %. An ABSTAIN or NULL is a result: the finding "box breaks do not pay at realised costs on any learned

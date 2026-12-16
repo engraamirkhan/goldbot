@@ -2,7 +2,11 @@
 
 Status: **signed by the research-director 2026-12-15; in force on the W1 deploy** (CTO removal plan wave W0, docs only,
 no deploy). Kill-only: nothing here adds a route to continue, graduate or promote an arm. No owner-only decision is
-taken (sizing, risk limits, spend and going live are unchanged; no added spend).
+taken (sizing, risk limits, spend and going live are unchanged; no added spend). Amended 2026-12-16 by the
+research-director on the quant-reviewer's findings F1, F2 and F5 (G3 forfeit stated, cohort read kept, GD-1 reads
+lost listed) and the audit SHA and unasked gaps (section 7); no ruling is loosened.
+
+Code SHA for audit re-derivation of sr-v2 run rows and GD-1 labels: main 3161fd5e (before W2 deletes the readers).
 
 Decision source: owner directive 2026-12-15, "yes lets focus on it, and remove anything else from the system to make
 it light weight and focused", where "it" is box-learn-v1 (card `docs/research/prereg-2026-12-15-box-learn-v1.md`,
@@ -41,7 +45,7 @@ the CTO read, 16:16 UTC).
 
 | Arm | Row | Role, account | Evidence for retirement |
 |---|---|---|---|
-| GD1D | `config/exploration_arms.yaml:436`; `config/accounts.yaml:242` | learning, icm-demo | 15 fills, -0.129 R a fill, -£71.94 (scorecard 2026-12-15); excess over GD1CD not separable from 0 (section 1). Retired by the owner focus directive **before** its pre-registered sample (`until` 2027-01-04; 40-signal-day check about 2027-01-15): this is not a kill-rule verdict, GD-1 is recorded as neither passed nor failed. No kill check had fallen due (15 of 40 fills per arm, amendment section 5; the kill rule is in bp). These 30 fills and 32 replay labels are a stopped partial sample. They are never cited as GD-1 evidence either way and never pooled into a later read; any reopening uses a new card, a fresh sample and its own K |
+| GD1D | `config/exploration_arms.yaml:436`; `config/accounts.yaml:242` | learning, icm-demo | 15 fills, -0.129 R a fill, -£71.94 (scorecard 2026-12-15); context only, not evidence. Retired by the owner focus directive **before** its pre-registered sample (`until` 2027-01-04; 40-signal-day check about 2027-01-15): this is not a kill-rule verdict, GD-1 is recorded as neither passed nor failed. No kill check had fallen due (15 of 40 fills per arm, amendment section 5; the kill rule is in bp). These 30 fills and 32 replay labels are a stopped partial sample. They are never cited as GD-1 evidence either way and never pooled into a later read; any reopening uses a new card, a fresh sample and its own K. Reads lost by stopping it: the 40-fill cost check; the 120- and 250-fill loss and continue checks; the 300-fill learning read; the replay-vs-replay arm/control read; the 2027-02-16 read named in the G3 card (`prereg-2026-11-26-g3-read.md` G3-A "Known now"); and G3-F exit route 2 (a GD-1 promotion card) |
 | GD1P | `config/exploration_arms.yaml:438`; `config/accounts.yaml:561` | learning, icm-probe | 15 fills, -0.133 R a fill, -£74.02; same signal as GD1D on a second account (GD1-ONE-SIGNAL-TWO-ACCOUNTS); same note as GD1D |
 | GD1CD | `config/exploration_arms.yaml:437`; `config/accounts.yaml:243` | replay-only control of GD1D | controls a retired arm (`params.control "learning:GD1D"` stops with it) |
 | GD1CP | `config/exploration_arms.yaml:439`; `config/accounts.yaml:562` | replay-only control of GD1P | controls a retired arm |
@@ -51,6 +55,7 @@ the CTO read, 16:16 UTC).
 | Z5V | `config/exploration_arms.yaml:184`; comment `config/accounts.yaml:752` | strategy, Vantage, stage V2 | as Z3V; 0 rows in `exploration_obs`; sibling Z5P +0.02 R (CI -0.33..+0.40), replay_only since 12-14 |
 | WKS0 | `config/exploration_arms.yaml:204`; `config/accounts.yaml:908` | weekend random control | XAUUSD247 lane `enabled: false` since 2026-10-31 (`config/accounts.yaml:873-877`, ADR 0063); 0 rows in `exploration_obs` |
 | WKI0 | `config/exploration_arms.yaml:205`; `config/accounts.yaml:909` | weekend random control | as WKS0 |
+| Demo learning cohort (ADR 0095; not an arm row, listed so its read is not lost) | `docs/research/prereg-amendment-2026-11-24-demo-learning-cohort.md` | cohort fills on icm-probe; fills ended 2026-12-14 (its arms replay_only) | The research director runs the cohort's pre-registered read ("Kill and continue test": cost per fill, slippage per leg, stop overshoot, mean(label_fill_r - label_sim_r), cells session x order type x timeframe with >= 30 fills) on the frozen fills by **2027-01-08**. Decision: end. Posted on #34. K 0. The measured fill-vs-label gap feeds box-learn-v1 Stage 0 |
 
 After W1 no arm sends a demo entry. That silence is deliberate: W1 adds the `entry_status` state "no armed strategy
 (focus 12-15, until box-learn serve date)" so health reads it as closed for a reason, not a WARN or page.
@@ -63,7 +68,7 @@ aux tables and labels stay for audit until W2/W3 remove the code.
 
 | Spec | Jobs (W1 removes) | Decision source | Evidence |
 |---|---|---|---|
-| sr-v2 | `self_retrain`, `model_watch` | this ruling + `docs/research/prereg-2026-11-24-self-retrain.md`, `docs/research/prereg-2026-11-30-sr-v2-1.md` | every sr-v2 model shadow or demoted (CTO plan section 1); no served model, no twin pass |
+| sr-v2 | `self_retrain`, `model_watch` | this ruling + `docs/research/prereg-2026-11-24-self-retrain.md`, `docs/research/prereg-2026-11-30-sr-v2-1.md` | every sr-v2 model shadow or demoted (CTO plan section 1); no served model, no twin pass. Forfeits G3 route B (prior ~3 %); G3 reads MAINTENANCE by G3-D |
 | sr-v4 | `sr_v4_cost_inputs` x2, `sr_v4_harm` | this ruling + `docs/research/prereg-2026-11-29-sr-v4-history-replay-filters.md`, `docs/research/prereg-amendment-2026-11-29-sr-v4-confirm-untestable.md` | `sr_v4_harm` watches RBR15 on icm-probe, an arm already off; last result 2026-12-15 00:20 slot `fired: false`, `out_of_envelope: true` |
 | exploration-learner | `nightly_costs` learner output only | this ruling | with every arm retired the learner gets 0 labels and would FAIL after 3 zero-label days. **The `nightly_costs` job stays** (costs of record: round trip, swap, commission); only its `LEARNING_JOBS` entry (`learning_contract.py:235`) goes |
 | recalibration-p9 | `recalibrate` | this ruling | last result 2026-12-12: every g0 champion `skipped`, "fewer than 50 recorded outcomes in 182 days" (n 13-39); the g0 agents are not traded |
@@ -115,6 +120,13 @@ Rows are closed by a reviewed edit of their check (W5), never deleted.
 
 One stale book row: `exploration_trades` icm-probe I0-XBRUSD, `closed=0` since 2026-11-04, no broker position (day
 41). It must be reconciled before W4 drops the non-gold registrations.
+
+## 7. Unasked gaps (recorded so the box-learn card closes them)
+
+- Training rows are never forward evidence: the F12 shadow look and the F14 forward pass (ADR 0125) use only
+  candidates decided after the champion's fit cutoff.
+- Swap is charged per rollover on the 1h and 4h next-box labels (a label held across 22:00 UTC pays each night it
+  crosses), not only on the fills.
 
 ---
 K: unchanged by this ruling (0 trials added; retired rows keep their K rows).
