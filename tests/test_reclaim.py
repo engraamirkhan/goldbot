@@ -98,7 +98,7 @@ def test_open_positions_with_a_broker_stop_and_target_are_proven_protected(tmp_p
     healthy_state(tmp_path)
     _lost_engine(tmp_path, [{"position_id": 7, "sl": 2600.0, "tp": 2700.0}, {"position_id": 8, "sl": 2590.0, "tp": 2710.0}])
     reclaim.mark(tmp_path, B, "provider-terminated", now=NOW)
-    c = health.check_reclaimed(_ctx(tmp_path, down={B}))[0]
+    c = (health.check_reclaimed(_ctx(tmp_path, down={B})) or [])[0]
     assert c.status == "ok" and "2 open position(s), each with a broker stop and target" in c.reason
 
 
@@ -111,7 +111,7 @@ def test_an_unproven_position_warns_and_is_told(tmp_path, rows, why):
     healthy_state(tmp_path)
     _lost_engine(tmp_path, rows)
     reclaim.mark(tmp_path, B, "provider-terminated", now=NOW)
-    c = health.check_reclaimed(_ctx(tmp_path, down={B}))[0]
+    c = (health.check_reclaimed(_ctx(tmp_path, down={B})) or [])[0]
     assert c.status == "warn" and why in c.reason and "MT5" in c.reason
     assert health._alerting(c.name, c.status) and not health.alerts_at_once(c)
 
@@ -120,7 +120,7 @@ def test_a_real_money_account_with_an_unproven_position_fails(tmp_path):
     healthy_state(tmp_path)
     _lost_engine(tmp_path, [{"position_id": 7, "sl": 2600.0}])
     reclaim.mark(tmp_path, B, "provider-terminated", now=NOW)
-    c = health.check_reclaimed(_ctx(tmp_path, down={B}, live=True))[0]
+    c = (health.check_reclaimed(_ctx(tmp_path, down={B}, live=True)) or [])[0]
     assert c.status == "fail"
 
 
@@ -128,7 +128,7 @@ def test_an_engine_still_running_on_a_reclaimed_account_warns_until_stopped(tmp_
     healthy_state(tmp_path)
     _lost_engine(tmp_path, [], age_s=30)
     reclaim.mark(tmp_path, B, "provider-terminated", now=NOW)
-    c = health.check_reclaimed(_ctx(tmp_path, down={B}))[0]
+    c = (health.check_reclaimed(_ctx(tmp_path, down={B})) or [])[0]
     assert c.status == "warn" and f"goldbot-engine@{B}" in c.reason
 
 
@@ -148,7 +148,8 @@ def test_an_unmarked_bridge_outage_still_pages(tmp_path):
     ctx = _ctx(tmp_path, down={B})
     health.check_bridge(ctx, B)
     later = _ctx(tmp_path, down={B}, now=NOW + pd.Timedelta(minutes=6))
-    assert health.check_bridge(later, B).status == "fail"
+    got = health.check_bridge(later, B)
+    assert got is not None and got.status == "fail"
     assert health.check_reclaimed(later) is None
 
 
@@ -161,7 +162,7 @@ def test_a_reclaim_forgets_the_bridge_outage_so_the_rebuilt_bridge_starts_clean(
     health.run_checks(_ctx(tmp_path, down={B}, now=NOW + pd.Timedelta(minutes=11)))
     reclaim.clear(tmp_path, B)
     back = health.check_bridge(_ctx(tmp_path, down=set(), now=NOW + pd.Timedelta(hours=2)), B)
-    assert back.status == "ok"
+    assert back is not None and back.status == "ok"
 
 
 def test_a_torn_marker_file_judges_every_account_as_usual(tmp_path):
