@@ -4,19 +4,21 @@ An account is RECLAIMED when both hold: the operator recorded it (`python -m gol
 read-only provider query of RUNBOOK 0.3f; goldbot/ops/reclaim.py says why the brain cannot detect it itself) and its
 bridge does not answer /health (no bridge URL or no probe counts as not answering). Then:
 
-* run_checks skips every per-account check of that account (bridge, terminal, engine, entry_status, loop, caps, ...):
-  with its box gone they could only FAIL, and the account's state is this one line instead. Its outage record in
-  health_outages.db is dropped, so a rebuilt bridge starts clean instead of paging "answers again".
+* On a demo account run_checks skips every per-account check of that account (bridge, terminal, engine, entry_status,
+  loop, caps, ...): with its box gone they could only FAIL, and the account's state is this one line instead. Its
+  outage record in health_outages.db is dropped, so a rebuilt bridge starts clean instead of paging "answers again".
+* A real-money account is never hidden by a marker (security S1 / trading-safety LOW-3, review 2026-12-16): its line
+  is a FAIL marked CRITICAL whatever the broker-side protection ("real money with no bridge: time/weekend exits and
+  the kill switch cannot act"), its per-account checks, box lines and outage record stay as they are.
 * The line judges what still protects the money: the stop and target that rest with the broker, read from the
   engine's last published rows (`open_risk_positions`, which carry `sl` and `tp`). OK when there is no open position
   or every one has both; WARN (told on Telegram, NOTIFY_ON_WARN "reclaimed:") when one lacks either, the rows are
-  incomplete or the engine state cannot be read; on a real-money account that WARN is a FAIL marked CRITICAL. It also
-  WARNs while the account's engine still writes its state (the per-account entry halt is that engine's unit stopped
+  incomplete or the engine state cannot be read. It also WARNs while the account's engine still writes its state (the per-account entry halt is that engine's unit stopped
   and disabled, RUNBOOK 0.3f step 2). Never a FAIL on a demo account: nothing on the brain can act on it.
 * Entries on that account cannot be sent (no bridge) and its engine is stopped; every other account's engine, bridge,
   RiskGate and exits are untouched (the supervisor keeps the lost account's last exposure in the combined caps, the
   strict direction).
-* The box's `checkout_drift:mt5:<box>` and `mt5_terminal` lines are skipped when the record names the box.
+* The box's `checkout_drift:mt5:<box>` and `mt5_terminal` lines are skipped when the record names the box (demo).
 
 A marked account whose bridge answers again WARNs "marked reclaimed but the bridge answers" and is judged as usual:
 a marker can never hide a live box. An unreadable record is no record (every account judged as usual, the FAIL
@@ -72,7 +74,8 @@ def _forget_outage(ctx: HealthContext, account_id: str) -> None:
 
 
 def _read(ctx: HealthContext) -> tuple[dict[str, Reclaim], frozenset[str]]:
-    """(the records of enabled accounts, the ones whose bridge does not answer), once per health run."""
+    """(the records of enabled accounts, the ones whose bridge does not answer), once per health run. A real-money
+    account's outage record is kept: its bridge check is still judged (module docstring)."""
     hit = ctx.memo.get("reclaim")
     if hit is not None:
         got: tuple[dict[str, Reclaim], frozenset[str]] = hit
@@ -86,28 +89,34 @@ def _read(ctx: HealthContext) -> tuple[dict[str, Reclaim], frozenset[str]]:
     ids = {a.account_id for a in ctx.accounts}
     marks = {k: v for k, v in marks.items() if k in ids}
     down = frozenset(k for k in marks if _unreachable(ctx, k))
-    for k in down:
+    for k in down - _live(ctx):
         _forget_outage(ctx, k)
     ctx.memo["reclaim"] = (marks, down)
     return marks, down
 
 
+def _live(ctx: HealthContext) -> frozenset[str]:
+    return frozenset(a.account_id for a in ctx.accounts if a.live)
+
+
 def reclaimed_accounts(ctx: HealthContext) -> frozenset[str]:
-    """The accounts health reads as reclaimed (module docstring); never raises."""
+    """The demo accounts health reads as reclaimed, whose per-account checks are skipped (module docstring); a
+    real-money account is never in it. Never raises."""
     try:
-        return _read(ctx)[1]
+        return _read(ctx)[1] - _live(ctx)
     except Exception:                          # noqa: BLE001 - never stops the report: judged as usual instead
         log.exception("reclaim state not read: every account judged as usual")
         return frozenset()
 
 
 def reclaimed_boxes(ctx: HealthContext) -> frozenset[str]:
-    """The box names of reclaimed accounts whose record names one."""
+    """The box names of reclaimed demo accounts whose record names one."""
     try:
         marks, down = _read(ctx)
+        live = _live(ctx)
     except Exception:                          # noqa: BLE001 - as reclaimed_accounts
         return frozenset()
-    return frozenset(r.box for k, r in marks.items() if k in down and r.box)
+    return frozenset(r.box for k, r in marks.items() if k in down and k not in live and r.box)
 
 
 def _set(v: Any) -> bool:
@@ -161,9 +170,9 @@ def _line(ctx: HealthContext, ref: AccountRef | None, r: Reclaim, down: bool) ->
         status = "warn"
         parts.append(f"its engine still writes its state: stop it, `sudo systemctl disable --now "
                      f"goldbot-engine@{r.account} goldbot-bridge-tunnel@{r.account}` ({RUNBOOK} step 2)")
-    live = ref is not None and ref.live
-    if live and not proven:
+    if ref is not None and ref.live:
         status = "fail"
+        parts.insert(0, "real money with no bridge: time/weekend exits and the kill switch cannot act")
     reason = (f"{head}: no bridge, so no entries and no position management by goldbot on this account; other "
               f"accounts unaffected. {'; '.join(parts)}. Rebuild from the stored wine backup only once a strategy is "
               f"proven ({RUNBOOK})")

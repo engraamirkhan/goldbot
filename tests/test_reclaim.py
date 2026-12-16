@@ -15,6 +15,7 @@ import pytest
 
 from goldbot.ops import health, reclaim
 from goldbot.ops.checks import checkout_drift
+from goldbot.ops.checks import reclaim as reclaim_check
 from goldbot.ops.health import AccountRef
 from tests.test_health import NOW, ago, healthy_state, make_ctx, write
 
@@ -122,6 +123,29 @@ def test_a_real_money_account_with_an_unproven_position_fails(tmp_path):
     reclaim.mark(tmp_path, B, "provider-terminated", now=NOW)
     c = (health.check_reclaimed(_ctx(tmp_path, down={B}, live=True)) or [])[0]
     assert c.status == "fail"
+
+
+def test_a_real_money_account_with_proven_protection_still_fails_critical(tmp_path):
+    """Security S1 / trading-safety LOW-3 (review 2026-12-16): on real money no bridge means the time and weekend
+    exits and the kill switch cannot act, so a broker stop and target are not enough to read OK."""
+    healthy_state(tmp_path)
+    _lost_engine(tmp_path, [{"position_id": 7, "sl": 2600.0, "tp": 2700.0}])
+    reclaim.mark(tmp_path, B, "provider-terminated", now=NOW)
+    c = (health.check_reclaimed(_ctx(tmp_path, down={B}, live=True)) or [])[0]
+    assert c.status == "fail" and c.reason.startswith("CRITICAL: ")
+    assert "real money with no bridge: time/weekend exits and the kill switch cannot act" in c.reason
+
+
+def test_a_reclaimed_real_money_account_keeps_its_per_account_checks(tmp_path):
+    """A marker never hides a real-money account: its bridge, engine and other per-account rows are still judged,
+    and its bridge outage record is kept so the outage keeps paging."""
+    healthy_state(tmp_path)
+    _lost_engine(tmp_path, [])
+    reclaim.mark(tmp_path, B, "provider-terminated", box="probe2", now=NOW)
+    ctx = _ctx(tmp_path, down={B}, live=True)
+    assert reclaim_check.reclaimed_accounts(ctx) == frozenset() and reclaim_check.reclaimed_boxes(ctx) == frozenset()
+    names = {c.name for c in _rows(health.run_checks(ctx), B)}
+    assert {f"reclaimed:{B}", f"bridge:{B}", f"engine:{B}"} <= names, names
 
 
 def test_an_engine_still_running_on_a_reclaimed_account_warns_until_stopped(tmp_path):
