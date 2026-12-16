@@ -1,0 +1,81 @@
+# Ruling 2026-12-16: EVIDENCE-ONLY-ORDERS for the box-learn-v1 take-all data arms (BXL15, BXL1H, BXL4H)
+
+Research-director ruling. It applies ADR 0125 section 7 (amendment 2026-12-15). It does not widen that section, and in
+one place (the controls) it narrows it. The card is `prereg-2026-12-15-box-learn-v1.md` section A4. Findings register
+rows: EVIDENCE-ONLY-ORDERS (critical), EVIDENCE-AT-LOAD, HOTLOAD-LEARNING-EVIDENCE and EVIDENCE-REF-BY-HASH.
+
+## 1. Question
+
+May learning-class take-all data arms send demo orders when their evidence is the frozen card plus a booked learning K
+row, even though no history or confirm pass exists? If yes, what must the rows carry so that the load accepts them,
+while every other path still refuses?
+
+## 2. Ruling
+
+**Yes, for BXL15, BXL1H and BXL4H only, on icm-probe only. A booked K row is never written as a pass.**
+
+1. **No counterfeit pass.** A learning K row is a numbered registry trial (for example GD1D's K row is trial #3449).
+   A string such as `history pass: registry trial #<K row>, ... (docs/research/prereg-2026-12-15-box-learn-v1.md)`
+   would therefore get through today's load check (`evidence_reference_refusal` only resolves the trial number). It
+   would still be a false record: the K row records that the arm was looked at, not that it passed. The CI check
+   (`test_every_evidence_reference_resolves_to_a_pass_in_its_document`) would also fail, because the card holds no
+   `Verdict by the rule: ... PASS` line. No such line may be added to the card. The `history|confirm pass:` form stays
+   reserved for real passes.
+2. **A separate, non-pass evidence form.** BXL rows carry the data-arm string in section 3. It is designed so that
+   `EVIDENCE_REF` never matches it, and nothing reads it as qualification, ranking or promotion evidence. Fills carry
+   evidence class `learning`, as now.
+3. **Exemption in code, not by string alone.** The load accepts a BXL row without a pass only when **every** one of
+   the following holds. If any one fails, the row is demoted at load (entries refused, journalled, exits run), as today:
+   - the id is in the frozen in-code map `EVIDENCE_EXEMPT_DATA_ARMS` = {BXL15: df05891978ed, BXL1H: 7173f6afb039,
+     BXL4H: 24847d07a488}, and the row's `learning.k_id` equals the frozen value. Any change to a param changes the
+     arm hash, then the k_id, and so voids the exemption;
+   - `role: learning`, no `qualification` block, not retired, and `learning_refusal` returns None. That means the
+     k_id resolves to a `learning_class` K row in the registry (fail closed when the registry is unreadable), and the
+     date is inside `since`..`until`;
+   - the evidence string matches the section 3 pattern, and the k_id inside it equals `learning.k_id`;
+   - the row's `learning.control` is configured on the same account with `control_mode: replay_only` and
+     `params.control == "learning:<arm id>"`;
+   - `learning.loss_cap_gbp` > 0 (150), and the account registration carries `max_loss` (25 / 40 / 65);
+   - the account is `mode: demo` and `probe_only`, and the load is not `live_class`;
+   - the row is loaded from `config/exploration_arms.yaml`. It never comes in through the arm registry hot-load,
+     autodisc registration or the learning cohort (a retired BXL row brought back by a cohort stays demoted).
+4. **The controls are not exempt.** ADR 0125 section 7 names six arms. BXLC15, BXLC1H and BXLC4H are replay_only and
+   need no exemption. If one were switched to `control_mode: broker`, it would be a random control sending orders,
+   which is the exact case EVIDENCE-ONLY-ORDERS forbids. It must therefore demote. The in-code map lists the three arms
+   only.
+5. **Never real money.** The exemption is checked against the account. On any non-demo or non-probe account the row
+   demotes. No real-money path reads `EVIDENCE_EXEMPT_DATA_ARMS`.
+6. **Account scope now.** icm-probe only. vantage-demo waits for the CTO's G5-VANTAGE-STOP ruling (due 12-19) and an
+   amendment to this ruling. icm-demo never gets these rows (card A4: duplicate fills).
+7. **Kill rules bind from the first fill.** These are the £150 loss cap per arm (automated), the per-trade max_loss
+   that binds D_T (automated), and the card's 3 disaster-stop exits in 5 session days. Until that last rule is
+   automated, the evaluator reads it daily and from the start pairs the fill-minus-replay gap against the BXLC* twin.
+   On any day the evaluator does not read, the research director demotes the arms the next morning. If a BXLC* twin
+   records no candidate on a day its arm traded, the arm is switched off that day (same reason as the GD-1 control
+   finding).
+8. **What this costs and what it is for.** This is a data purchase, not an edge claim. No gross edge is asserted, so
+   the cost-aware card rule (2 × cost) does not apply. The worst case is bounded at £450 of demo money (3 × £150).
+   The value is the fill-vs-label gap and the labels for Stage B. The fills are never promotion evidence, never
+   ranked, and never cited as a pass.
+
+## 3. The evidence string (exact, one per row)
+
+```
+BXL15: data arm: learning K row df05891978ed, no history or confirm pass, never qualification (docs/research/prereg-2026-12-15-box-learn-v1.md#a4; ADR 0125 section 7; docs/research/ruling-2026-12-16-bxl-evidence.md)
+BXL1H: data arm: learning K row 7173f6afb039, no history or confirm pass, never qualification (docs/research/prereg-2026-12-15-box-learn-v1.md#a4; ADR 0125 section 7; docs/research/ruling-2026-12-16-bxl-evidence.md)
+BXL4H: data arm: learning K row 24847d07a488, no history or confirm pass, never qualification (docs/research/prereg-2026-12-15-box-learn-v1.md#a4; ADR 0125 section 7; docs/research/ruling-2026-12-16-bxl-evidence.md)
+```
+
+The pattern the loader holds the string to is:
+`^data arm: learning K row ([0-9a-f]{12}), no history or confirm pass, never qualification \((docs/research/prereg-2026-12-15-box-learn-v1\.md)#a4;`
+
+`evidence` is not in `arm_hash`, so adding the string changes neither `config_hash` nor `k_id` (re-derived 2026-12-16
+with `arms.arm_hash` and `arms.learning_k_id` on the carrier rows: 71e5311b42f3bb9e -> df05891978ed,
+0092989dfb1cbe93 -> 7173f6afb039, 37afda2fc6a61099 -> 24847d07a488, each equal to the row).
+
+## 4. What is still open before the first order (since 2026-12-19)
+
+- The evaluator books the three learning K rows in the host registry. Until then `learning_refusal` refuses the rows.
+- The load exemption code and its tests are merged, with a trading-safety GO and a quant GO.
+- HOTLOAD-LEARNING-EVIDENCE stays open, because this ruling does not name the K row as evidence for hot-loaded rows.
+  The arm registry must refuse any `EVIDENCE_EXEMPT_DATA_ARMS` id and any learning row with no pass.
