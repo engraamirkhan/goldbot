@@ -111,3 +111,20 @@ def test_no_learning_cohort_names_a_focus_arm():
         cohort = acc.exploration.cohort if acc.exploration is not None else None
         if cohort is not None:
             assert not set(FOCUS_ARMS) & set(cohort.arms), name
+
+
+# ------------------------------------------------------------------------------------------------ 4. feedback loop
+def test_unread_weekly_proposals_read_ok_while_no_reader_is_scheduled(tmp_path):
+    """daily_review still writes Monday roll-ups with proposals, but their reader (weekly_review) left JOBS: the
+    feedback loop must not FAIL "unread past 8 d" for a consumer the focus ruling switched off."""
+    from goldbot.ops.checks import loop
+    from goldbot.research.daily_review import VariantProposal, WeeklyRollup, weekly_path
+    now = pd.Timestamp("2026-12-23 14:00", tz="UTC")
+    week = WeeklyRollup(week_ending="2026-12-13", generated_utc=now - pd.Timedelta("9D"),
+                        proposals=[VariantProposal(title="t", rationale="r")])
+    path = weekly_path(tmp_path, "2026-12-13")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(week.model_dump_json(), encoding="utf-8")
+    assert "weekly_review" not in JOBS
+    item = {i.writer: i for i in loop.loop_items(tmp_path, now, None)}["proposals"]
+    assert item.verdict == "ok" and item.reason == "no reader scheduled (focus 2026-12-15)", item
