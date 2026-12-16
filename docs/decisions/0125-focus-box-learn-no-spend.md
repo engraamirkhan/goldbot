@@ -248,6 +248,8 @@ The exemption never extends to real money.
   give MAINTENANCE, no extension) the verdict is **MAINTENANCE**, posted on #34 that day with this reason. The
   owner's 2026-12-15 focus directive is recorded on #34 as the G3-F override under which box-learn-v1 runs; the
   published verdict stays MAINTENANCE.
+- A box-learn-v1 PASS does not by itself end G3 MAINTENANCE: it continues under the recorded owner override, and
+  ends maintenance only if the quant-reviewer signs it as a G3-F(3) new-mechanism card before its read.
 - The 2027-01-15 check of F5, F7, F10 and F10b (met, or a written reason and a new date) is a program milestone
   review on the day of W5 (F11). It is not G3 and does not change G3's verdict.
 - K: the W0 retirements are K-neutral; box-learn-v1 books 3 registry trials and +42 K_eff under its card, plus six
