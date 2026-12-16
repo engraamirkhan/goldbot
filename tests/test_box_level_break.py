@@ -405,3 +405,18 @@ def test_the_lot_setting_defaults_to_0_01_and_is_refused_off_the_0_01_step_or_no
     for bad in (0.0, -0.01, 0.015):
         with pytest.raises(ValueError):
             acc_mod.Account.model_validate({**base.model_dump(), "lot": bad})
+
+
+@pytest.mark.parametrize("key, value", [("disaster_atr", 9.0), ("entry_ttl_bars", 5), ("entry_mode", "market"),
+                                        ("target", "fixed")])
+def test_a_twin_off_its_arms_level_touch_entry_disaster_multiple_or_target_is_no_match(key: str, value: Any) -> None:
+    row = _rows()
+    arm, twin = A.Arm(**row["BXL1H"]), row["BXLC1H"]
+    off = A.Arm.model_construct(**{**twin, "params": {**twin["params"], key: value}})
+    assert A.control_match_refusal(arm, off) == f"control BXLC1H {key} does not match BXL1H's per-trade bracket"
+
+
+def test_the_bxl_entry_keys_never_widen_the_spec_rule_learning_params() -> None:
+    from goldbot.research import arm_rules_spec as S
+    assert not set(A.PER_TRADE_BXL_SAME) & S.LEARNING_KEYS
+    assert S.LEARNING_KEYS == {"per_trade_bracket", "hold_bars", "min_stop_usd", "max_stop_usd", "end_utc"}

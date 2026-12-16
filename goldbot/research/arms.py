@@ -569,9 +569,11 @@ LEARNING_CONTROL_PREFIX = "learning:"
 BRACKET_KEYS = ("stop_usd", "stop_atr", "target_r", "hold_bars")
 # or, per candidate, the same bracket construction (`_per_trade_refusal`): its name and the params both must share
 PER_TRADE_KEY = "per_trade_bracket"
-# box-learn-v1 A4: a bxl twin also copies the level-touch entry and the disaster multiple (absent on red-box rows)
-PER_TRADE_SAME = ("hold_bars", "min_stop_usd", "max_stop_usd", "end_utc", "entry_mode", "entry_ttl_bars",
-                  "disaster_atr", "target")
+PER_TRADE_SAME = ("hold_bars", "min_stop_usd", "max_stop_usd", "end_utc")
+# box-learn-v1 A4: a bxl twin also copies the level-touch entry, the disaster multiple and the target construction.
+# Matched on every per-trade pair (absent on both = equal), but kept out of PER_TRADE_SAME: that tuple is also the
+# spec_rule learning params allow-list (`arm_rules_spec.LEARNING_KEYS`), which these keys must not widen
+PER_TRADE_BXL_SAME = ("entry_mode", "entry_ttl_bars", "disaster_atr", "target")
 REGISTRY_PREFIX = "registry:"
 _REGISTRY_REF = re.compile(r"^registry:([A-Za-z0-9][A-Za-z0-9:_.#/-]{0,127})(?:@([0-9a-f]{40}))?$")
 _WINDOW = re.compile(r"^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$")
@@ -702,12 +704,13 @@ def _per_trade_refusal(arm: Arm, control: Arm) -> str | None:
     """The per-trade bracket match (the KBL card's C10 ruling, adopted by prereg-amendment-2026-11-15-redbox-week.md
     rule 3): "the twin copies the arm's ... stop distance, target distance, hold" per candidate, so arm and control
     match when both name the same `per_trade_bracket` construction, the same timeframe and the same PER_TRADE_SAME
-    params (hold, stop band, end); the construction itself is one shared function (`arm_rules_redbox.events`)."""
+    params (hold, stop band, end) plus, on a bxl pair, PER_TRADE_BXL_SAME (entry, disaster multiple, target); the
+    construction itself is one shared function (`arm_rules_redbox.events`)."""
     if control.role != "control":
         return f"control {control.id} is not a control row (role {control.role})"
     if control.timeframe != arm.timeframe:
         return f"control {control.id} timeframe {control.timeframe} is not {arm.timeframe}"
-    for key in (PER_TRADE_KEY, *PER_TRADE_SAME):
+    for key in (PER_TRADE_KEY, *PER_TRADE_SAME, *PER_TRADE_BXL_SAME):
         if arm.params.get(key) != control.params.get(key):
             return f"control {control.id} {key} does not match {arm.id}'s per-trade bracket"
     return None
