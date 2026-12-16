@@ -134,7 +134,7 @@ def test_unread_weekly_proposals_read_ok_while_no_reader_is_scheduled(tmp_path):
 
 
 # ------------------------------------------------------------------------------------------------ 5. promotion
-def _challenger_passing_gates(tmp_path: Path, monkeypatch, *, promote: bool):
+def _challenger_passing_gates(tmp_path: Path, monkeypatch, *, promote: bool, age_weeks: int = 0):
     from types import SimpleNamespace
 
     from goldbot.ops import jobs
@@ -148,7 +148,8 @@ def _challenger_passing_gates(tmp_path: Path, monkeypatch, *, promote: bool):
     monkeypatch.setattr(jobs, "shadow_stats", lambda ctx, entry: SimpleNamespace(n_trades=60, n_clusters=60))
     monkeypatch.setattr(jobs, "evaluate_promotion", lambda bt, sh, champ: PromotionDecision(
         promote=promote, ready=True, checks=[GateCheck(name="sharpe", passed=promote, detail="")]))
-    out = jobs._decide_challengers(SimpleNamespace(models=reg, state_dir=tmp_path), "bb", now)  # type: ignore[arg-type]
+    at = now + pd.Timedelta(weeks=age_weeks)
+    out = jobs._decide_challengers(SimpleNamespace(models=reg, state_dir=tmp_path), "bb", at)  # type: ignore[arg-type]
     return reg, e, out
 
 
@@ -160,6 +161,13 @@ def test_saturday_retrain_never_promotes_while_model_watch_is_unscheduled(tmp_pa
     assert out == [{"version": e.version, "action": "promotion_skipped",
                     "reason": "no model_watch scheduled (focus 2026-12-15)"}]
     assert reg.get(e.version).status == "challenger" and reg.champion("bb") is None
+
+
+def test_a_skipped_challenger_still_expires_after_its_shadow_weeks(tmp_path, monkeypatch):
+    """Code review LOW (2026-12-16): a promotion_skipped challenger is not shadowed for ever."""
+    from goldbot.ops.jobs import CHALLENGER_MAX_WEEKS
+    reg, e, out = _challenger_passing_gates(tmp_path, monkeypatch, promote=True, age_weeks=CHALLENGER_MAX_WEEKS + 1)
+    assert out == [{"version": e.version, "action": "expired"}] and reg.get(e.version).status == "retired"
 
 
 def test_saturday_retrain_still_retires_a_challenger_that_fails_its_gates(tmp_path, monkeypatch):

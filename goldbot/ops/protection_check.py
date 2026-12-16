@@ -8,8 +8,8 @@ brain's tunnel, with a positions-only client (`PositionsOnlyBroker`): every brid
 refused by the client itself before the network, whatever the bridge serves. Not ADR 0063's observe-only client: that
 allowlist deliberately leaves positions out (security review of PR 236), so the check could never pass (CFO
 2026-12-11, ObserveOnlyRefused on every account); this one is narrower still, one read and nothing else. When the bridge does not answer (the box is gone) it falls back to the
-engine's last published rows (state/engine_<account>.json `open_risk_positions`), which carry the stop but not the
-target, and says how old they are: that answer is UNKNOWN, never "protected".
+engine's last published rows (state/engine_<account>.json `open_risk_positions`), which carry the stop and (since
+2026-12-16) the target, and says how old they are: that answer is UNKNOWN, never "protected".
 
 Exit 0: every position on every account has both; 1: a position lacks one (the RUNBOOK says what to do); 2: an
 account could not be read live (no endpoint, no answer). Never changes anything.

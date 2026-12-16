@@ -1022,7 +1022,11 @@ def _decide_challengers(ctx: JobContext, agent_id: str, slot: pd.Timestamp) -> l
                 out.append({"version": ch.version, "action": "promotion_refused", "refused": refused})
                 continue
             if d.promote and PROMOTION_WATCH not in JOBS:
-                out.append({"version": ch.version, "action": "promotion_skipped", "reason": PROMOTION_SKIPPED})
+                if slot - ch.created_utc > pd.Timedelta(weeks=CHALLENGER_MAX_WEEKS):   # skipped still expires
+                    ctx.models.retire(ch.version, f"no decision after {CHALLENGER_MAX_WEEKS} weeks in shadow")
+                    out.append({"version": ch.version, "action": "expired"})
+                else:
+                    out.append({"version": ch.version, "action": "promotion_skipped", "reason": PROMOTION_SKIPPED})
                 continue
             if d.promote:
                 ctx.models.promote(ch.version, now=slot, note="all promotion gates passed")
