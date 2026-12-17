@@ -11,13 +11,15 @@ import pandas as pd
 import pytest
 from pydantic import ValidationError
 
-from goldbot.engine import level_lot
+from goldbot.engine import exploration, level_lot
 from goldbot.ops import accounts as acc_mod
+from goldbot.ops import entry_silence as es
 from goldbot.ops import health
 from goldbot.ops.entry_silence import AccountSupply, ArmSupply
 from goldbot.ops.health import HealthContext
 from tests.test_box_level_break import _engine_arm
 from tests.test_exploration_engine import _engine
+from tests.test_load_demotion import _bxl_cfg
 
 ACC = "icm-probe"
 NOW = pd.Timestamp("2026-12-16 10:30", tz="UTC")
@@ -124,9 +126,16 @@ def test_health_is_quiet_on_a_match_with_no_sending_level_arm_or_with_unknown_te
     assert _arm_load(tmp_path, lot, volume_min).status == "ok"
 
 
-def test_the_supply_view_carries_the_lot_of_an_account_with_running_level_arms_only() -> None:
-    from goldbot.ops import entry_silence as es
-    accs = acc_mod.load_accounts(logins=False)
-    probe, demo = es.supply_for(accs[ACC], ["15m", "1h", "4h"]), es.supply_for(accs["icm-demo"], ["15m", "1h", "4h"])
-    assert probe is not None and probe.level_lot == accs[ACC].lot
-    assert demo is None or demo.level_lot is None
+@pytest.mark.parametrize("sending", [True, False])
+def test_the_supply_view_carries_the_lot_of_an_account_with_sending_level_arms_only(monkeypatch: pytest.MonkeyPatch,
+                                                                                    sending: bool) -> None:
+    """Shipped, the box-learn arms are replay_only (quant M1, 2026-12-17): no order is sized, so no lot is judged."""
+    accs, tfs = acc_mod.load_accounts(logins=False), ["15m", "1h", "4h"]
+    if sending:
+        cfg = _bxl_cfg(accs[ACC])
+        monkeypatch.setattr(exploration, "config_for", lambda acc: cfg)
+    probe = es.supply_for(accs[ACC], tfs)
+    assert probe is not None and probe.level_lot == (accs[ACC].lot if sending else None)
+    if not sending:
+        demo = es.supply_for(accs["icm-demo"], tfs)
+        assert demo is None or demo.level_lot is None
