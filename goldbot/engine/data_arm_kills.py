@@ -10,7 +10,9 @@ entry), for each learning row of the `box_level_break` rule:
 * TWIN_SILENT: over N consecutive session days, all over, the arm recorded M breaks or more and its
   `learning.control` twin none (TWIN_WINDOWS, per timeframe: M 5 and N 2 on each): the arm buys data nobody can compare. Every armed break ends in one
   `exploration_obs` row (sent, refused, NO_RETEST, TARGET_PASSED, or lost on a restart: `level_touch`), so both legs
-  are counted there. A window whose twin still has a level armed waits until that level ends.
+  are counted there. A window whose twin still has a level armed waits until that level ends, and after a start the
+  twin is not judged until the levels lost with the last process are read and recorded (`level_touch.recover`): until
+  then nobody knows what it had armed. The other kill and the loss cap never wait on that read.
 
 Both are latches: judged over every window since the block's `since`, from aux.db alone, so a restart finds the same
 verdict and a quiet week never lifts it. Lifting one takes a reviewed config change (a later `since`, which also starts
@@ -102,6 +104,11 @@ def verdict(eng: Engine, ex: Exploration, conn: Any, arm: Arm, since: pd.Timesta
     if (days := stop_cluster(exits)) is not None:
         return DISASTER_STOP, (f"{DISASTER_STOPS} disaster-stop exits within {STOP_SESSIONS} session days "
                                f"({', '.join(days)})"), {"days": list(days), "stops": len(exits)}
+    return _twin_silent(eng, ex, conn, arm, lo, now) if ex.level_reads.recovered else None
+
+
+def _twin_silent(eng: Engine, ex: Exploration, conn: Any, arm: Arm, lo: int, now: pd.Timestamp) -> Verdict | None:
+    """TWIN_SILENT for `arm` from `lo` (ns), or None: the one place that says what "its twin is not recording" means."""
     twin = str(arm.spec.learning["control"]) if arm.spec.learning else ""
     breaks = {str(d): (int(a), int(t)) for d, a, t in conn.execute(
         "SELECT session_day, SUM(arm_id = ?), SUM(arm_id = ?) FROM exploration_obs WHERE account_id = ? "

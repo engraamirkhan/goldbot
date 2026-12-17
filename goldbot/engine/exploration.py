@@ -1581,8 +1581,8 @@ def _slow(eng: Engine, ex: Exploration, tick: Tick, at: pd.Timestamp, sent: int)
     now = eng._now(tick)
     try:
         books.timed(eng, "exploration:reads", arm_registry.refresh, eng, ex, now)
+        books.timed(eng, "exploration:level", level_touch.recover, eng, ex, now)     # before the twin is judged silent
         books.timed(eng, "exploration:learning", exploration_learning.refresh, eng, ex, now)
-        books.timed(eng, "exploration:level", level_touch.recover, eng, ex, now)
         ct = eng._closed_through
         if ct is not None and (ex.last_close is None or ct > ex.last_close) and \
                 books.timed(eng, "exploration:step", step, eng, ct):

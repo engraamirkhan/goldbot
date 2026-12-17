@@ -10,9 +10,10 @@ import pandas as pd
 import pytest
 import yaml
 
+from goldbot.data.store import Store
 from goldbot.db import Database
 from goldbot.engine import data_arm_kills as K
-from goldbot.engine import exploration, level_touch
+from goldbot.engine import exploration, exploration_learning, level_touch
 from goldbot.engine.exploration import ExplorationRecord
 from goldbot.research import arms as A
 from goldbot.research.exploration_data import record_candidate
@@ -204,3 +205,69 @@ def test_one_timeframes_twin_window_changes_that_timeframe_alone(tmp_path, monke
     monkeypatch.setitem(K.TWIN_WINDOWS, "1h", K.TwinWindow(breaks=99, sessions=9))
     [kill] = _actions(_pass(tmp_path, monkeypatch), K.TWIN_SILENT)
     assert kill["arm"] == "BXL15" and kill["breaks"] == 6
+
+
+# ------------------------------------------------------------------------------------------------ after a restart
+def _twin_level_journalled(state: Path) -> Store:
+    """The arm's five breaks over two closed days; the twin's only level of them still armed when the engine stopped."""
+    _break(state, "BXL15", "2025-02-28", 2)
+    _break(state, "BXL15", "2025-03-03", 3)
+    at, store = pd.Timestamp("2025-03-03 21:30", tz="UTC"), Store(state / "store")
+    detail = {"arm": "BXLC15", "tf": "15m", "candidate": "twin-1", "side": 1, "level": 2400.0, "target_level": 2410.0,
+              "stop_usd": 3.0, "hold_bars": 96, "expires": (at + pd.Timedelta(hours=1)).isoformat(),
+              "snapshot_ref": "x"}
+    store.append("decisions", pd.DataFrame([{
+        "ts_utc": at, "account_id": "icm-probe", "agent_id": "explore:BXLC15", "action": level_touch.ARMED, "p": None,
+        "mult": None, "proposal_id": None, "detail": json.dumps(detail)}]), source="icm-probe", symbol="XAUUSD",
+        dedupe=False)
+    return store
+
+
+def _boot(state: Path, store: Store, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
+    _boxes_at_last_close(monkeypatch)
+    eng, pb = _engine(state, _arms(), caps={"BXL15": 100.0, "BXLC15": 100.0})
+    eng.store = store
+    return eng, pb
+
+
+def test_a_restart_records_the_twins_lost_level_before_the_twin_is_judged_silent(tmp_path, monkeypatch) -> None:
+    eng, pb = _boot(tmp_path, _twin_level_journalled(tmp_path), monkeypatch)
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    assert eng.exploration.level_reads.recovered and not _actions(eng, K.TWIN_SILENT)
+    assert "BXL15" not in eng.exploration.retired
+
+
+def test_a_learning_read_before_the_lost_levels_are_read_leaves_the_twin_unjudged(tmp_path, monkeypatch) -> None:
+    """The 1m/5m part of a pass can read the kills before the 15m+ part looks the lost levels up."""
+    eng, pb = _boot(tmp_path, _twin_level_journalled(tmp_path), monkeypatch)
+    tick = _at(eng, pb, CLOSE)
+    exploration_learning.refresh(eng, eng.exploration, tick.ts_utc)
+    assert not _actions(eng, K.TWIN_SILENT) and "BXL15" not in eng.exploration.retired
+
+
+def test_a_twin_with_no_lost_level_is_still_judged_silent_on_the_first_pass_after_a_restart(tmp_path,
+                                                                                             monkeypatch) -> None:
+    _break(tmp_path, "BXL15", "2025-02-28", 2)
+    _break(tmp_path, "BXL15", "2025-03-03", 3)
+    eng, pb = _boot(tmp_path, Store(tmp_path / "store"), monkeypatch)
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    assert [d["arm"] for d in _actions(eng, K.TWIN_SILENT)] == ["BXL15"]
+
+
+@pytest.mark.parametrize("kill", [K.DISASTER_STOP, exploration_learning.LOSS_CAP])
+def test_the_other_kills_work_while_the_lost_levels_stay_unreadable(tmp_path, monkeypatch, kill) -> None:
+    store = _twin_level_journalled(tmp_path)
+    if kill == K.DISASTER_STOP:
+        for i, day in enumerate(DAYS):
+            _close(tmp_path, f"s{i}", day)
+    else:
+        for i in range(160):
+            _close(tmp_path, f"x{i}", "2025-03-03", "target")                     # 160 x -1.0 against a cap of 150
+
+    def broken(*a: Any) -> None:
+        raise OSError("journal")
+    monkeypatch.setattr(level_touch, "_lost", broken)
+    eng, pb = _boot(tmp_path, store, monkeypatch)
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    assert not eng.exploration.level_reads.recovered and not _actions(eng, K.TWIN_SILENT)
+    assert [d["arm"] for d in _actions(eng, kill)] == ["BXL15"] and not _sent(eng)
