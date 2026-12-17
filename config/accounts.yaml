@@ -569,7 +569,10 @@ accounts:
         # wide enough for D_T at 0.01 lot (about GBP 19 / 35 / 58 today) and bound on this unlimited demo too
         # (engine/level_touch.py); GBP 150 loss cap each in the spec. The BXLC* twins are replay-only: every touch
         # recorded, none ever sent (share and cap never used). Not on icm-demo: same broker, its fills would duplicate
-        # these. Rollback: drop these six lines, restart
+        # these. The three BXL* arms start replay_only in the spec too (quant M1, 2026-12-17): nothing here sends until a
+        # later reviewed change. Rollback while a BXL position is open: never drop the lines first. A position whose arm
+        # is gone is an orphan and is closed at market. Retire the row in the spec (retired_day), wait until the arm is
+        # flat, then drop its line, restart. With no position open: drop these six lines, restart
         BXL15: { style: intraday, max_loss: 25.0 }
         BXLC15: { style: intraday, max_loss: 25.0, control_share: 0.01 }
         BXL1H: { style: intraday, max_loss: 40.0 }

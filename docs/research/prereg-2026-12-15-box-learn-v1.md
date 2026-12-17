@@ -777,12 +777,17 @@ session x side" and the kills. This erratum adds what they leave open. It change
 ## Card errata rev 5d (2026-12-17, outcome-blind and label-blind: no BXL/BXLC row exists; K-neutral)
 
 Quant review of the DR carrier, F1, F4, F6, F7 and F9. It fixes the population, dates, label rule and reporting of the
-first demo read before the first row. It changes no arm, cap, kill, gate, K or hash.
+first demo read before the first row. It changes no arm, cap, kill, gate, K or hash. Amended in place 2026-12-17 after
+the quant re-review (M3: items 29, 31, 40 and 41), still before any row. Numbers 34-39 are used by erratum 5e on the
+branch research/box-learn-model, so the two new items are 40 and 41.
 
 29. **Population of the edge contrast (item 24).** All **touched** candidates of both legs, whether taken or refused by
-    a cap, `max_open`, the per-trade `max_loss` or a filter common to both legs. The twin never reaches the send step, so
-    its touches are never filtered there; comparing the arm's fills with all twin touches would be a filtered sample
-    against an unfiltered one.
+    a cap, `max_open`, the per-trade `max_loss` or any other entry refusal (02:00-07:00 UTC, HAR, news, calendar,
+    spread, gate). The twin passes none of these: it never reaches the send step, so its touches are never filtered
+    there, and comparing the arm's fills with all twin touches would be a filtered sample against an unfiltered one. The
+    02:00-07:00 window alone covers 18% / 17% / 14% of breaks (15m / 1h / 4h). State each refusal's share per T. Those
+    windows stay judged at the break's close, as pre-registered. Judging at the touch would change 0.9% / 1.9% / 8.7% of
+    cases (15m / 1h / 4h).
     - **Primary: the per-break mean.** Every armed break counts once: a touched one at its replay label, one with no
       retest (`no_retest`) at 0 R, and one whose quote was already at or past the next box (`target_passed`) at 0 R.
       A level armed when the engine stopped (`lost_on_restart`) has an unknown outcome: it is kept, quarantined, never
@@ -797,8 +802,11 @@ first demo read before the first row. It changes no arm, cap, kill, gate, K or h
     replayed from the open of the minute after its touch bar's close. The hold counts from that touch, the target is the
     next box's edge as a price, and `no_retest` and `target_passed` are 0 R at no cost. Any change to the entry, the hold
     or these two rules is a new label rule name, never a rewrite. The read names this rule beside item 27's label hash
-    and cost version. Item 27's cost pin stands: an r2 row stores its entry and exit prices, so the read can cost the
-    same path with the pinned model.
+    and cost version. Binding net R = mid_r - [0.575 bp x P x (f_entry + f_exit)/2 + 1.75 bp x P if the barrier is stop +
+    paid swap per rollover] / stop_dist. P is the r2 entry price, f the session factor of the entry and exit minute, and
+    0 for a no-entry row. Constants are label hash
+    cc164fad3cbfa8d3569233c361f6b091a0fc46cd1866712a3a694eec4745e39c. r2's own cost, cor-2026-12-02.1 and 1.5x stress are
+    sensitivities.
 32. **`snapshot_ref`.** The nightly snapshot of the 97-column pool (§A4 table, row 3) is **deferred**. `snapshot_ref` is
     a key (the T, the break's close, the level, the target and D_T), not a stored snapshot. Stage B rebuilds every feature
     as-of `available_utc` <= `decision_utc`. A truncation test on that rebuild (appending later bars changes no past row)
@@ -808,3 +816,9 @@ first demo read before the first row. It changes no arm, cap, kill, gate, K or h
       these refusals leave volatile days out of the fills;
     - ARMED breaks with no outcome (`lost_on_restart` rows, and any with no row at all), per leg and T.
       Above 2 % is investigated before the read is used.
+
+40. **Stage A and `target_passed`.** Stage A X_next re-picks the next edge from the entry, so it has no target_passed.
+    Shares are 0.8 / 0.2 / 0.1% of filled E1m (2010-17). Any history-vs-demo comparison states this. The labels are not
+    rebuilt. A fill whose replay is target_passed is left out of the Execution mean and counted.
+41. **Lifecycle retirement.** The arm_lifecycle 'worse than twin' retirement is an existing kill-only rule and applies;
+    it is not this read.

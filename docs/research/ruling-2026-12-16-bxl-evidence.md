@@ -84,12 +84,13 @@ with `arms.arm_hash` and `arms.learning_k_id` on the carrier rows: 71e5311b42f3b
 
 ## 4. What is still open before the first order (since 2026-12-19)
 
-- The evaluator books the three learning K rows in the host registry. Until then `learning_refusal` refuses the rows.
+- The evaluator books all six learning K rows (the three arms and their three controls) in the host registry. Until
+  then `learning_refusal` refuses the rows. The budget check must pass; the budget is not raised for them.
 - The load exemption code and its tests are merged, with a trading-safety GO and a quant GO.
 - HOTLOAD-LEARNING-EVIDENCE stays open, because this ruling does not name the K row as evidence for hot-loaded rows.
   The arm registry must refuse any `EVIDENCE_EXEMPT_DATA_ARMS` id and any learning row with no pass.
 
-## 5. Owner waiver
+## 5. Authority for demo orders
 
 The quant review of 2026-12-16 asked for the owner's own words before any order is sent under this ruling, because the
 evidence rule of 2026-11-22 is the owner's ("No broker fill from any arm without a history or confirm pass, nor from any
@@ -104,10 +105,11 @@ random control"). His words of 2026-12-15, verbatim, as recorded in the card's h
 Card rev 3 put this into its section A4 as demo take-all arms per timeframe: learning class, minimum lot, a loss cap,
 kill rules and a dedicated control.
 
-**How it is read.** The program takes these words as the owner's waiver of the 2026-11-22 evidence rule for BXL15, BXL1H
-and BXL4H only: he asked for every such break to be traded in order to form the data, so no pass can exist first. The
-quotes do not name the 2026-11-22 rule, so this is the program's reading of them. It covers no other arm, no random
-control, no other account and no real money, and the owner can withdraw it at any time.
+**How it is read.** This is a rule change by the experts, for demo only, under the owner's delegation of 2026-11-26
+("modify the rules based on expert agent advice rather than blocking it or wait for me"). His words of 2026-12-15 are its
+reason; they do not name the 2026-11-22 rule. It covers BXL15, BXL1H and BXL4H on icm-probe only, no control and no real
+money. It is posted on #34 and he can withdraw it at any time. The rows start replay_only; orders need a later reviewed
+change.
 
 **Conditions.** All of them are hard preconditions of the first order:
 
@@ -115,10 +117,11 @@ control, no other account and no real money, and the owner can withdraw it at an
    (`exploration_data.LEVEL_LABEL_RULE`, card erratum 31).
 2. **F2:** a zero-height broken box is sent on its touch, not refused `degenerate_box`; `target_below_min` still guards.
 3. **F5:** the disaster-stop kill and the twin-not-recording kill are automated.
-4. The three learning K rows are booked in the host registry.
+4. All six learning K rows (three arms, three controls) are booked in the host registry.
 5. **The fills stay out of every promotion path, in code.** `tests/test_bxl_never_promotes.py` holds this: a BXL fill
    is never qualification evidence, never moves the nightly shares, never enters a style model's training rows, never
    becomes a promotion in the lifecycle read, and never reaches the closed trades, the agent population or the phase
    gate.
+6. O1 to O4 of the quant re-review of 2026-12-17 (findings register row BXL-ORDERS-PRECONDITIONS) are met.
 
 If any condition fails, the rows record or stay refused; they do not send.

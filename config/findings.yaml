@@ -189,8 +189,9 @@ findings:
     source: scorecard 2026-12-11 gap 1 (33 entries in the window across 9 arms since 2026-11-24; two FOMC fills decided Z9D's PERF-BLEEDING-ARMS verdict); macro-researcher input; research-director ruling 2026-12-11 option (c), ADR 0123 (news_blackout_entries true on the three demo hosts, the RiskGate tier-1 window binds the ADR 0097 unlimited account; K +0).
       Re-dated 2026-12-17 from 2026-12-15 to 2027-01-15 (program-director) - no arm sends since the 2026-12-16 focus
       deploy and the brain calendar (read 2026-12-17) shows no tier-1 event between that ADR's deploy and 12-18, so
-      all five reads are still pending, none failed. The first readable events are those after the box-learn arms send
-      (January payrolls and CPI)
+      all five reads are still pending, none failed. The first readable event is the first tier-1 event of any kind
+      (PCE, ADP, NFP, CPI, FOMC) after the first BXL order. While the arms are replay_only, checks 1 and 2 cannot be
+      tested and the row stays pending, never pass
     # Pass check (ruling 2026-12-11 s.4 and quant C4.3; brain ledger and aux.db), all five, across at least one tier-1
     # event after the deploy; until that event the row reads pending, not pass (the 2026-12-09 18:50 UTC replay test in
     # tests/test_gate_demo_blackout.py is the pre-event proxy). The window is the gate's (quant C1.4): in_blackout with
@@ -800,7 +801,8 @@ findings:
       (model_quality.seed_stability, ADR 0109); closes when IF-1 and IF-2 record their verdicts through run_manifest.
       Re-dated 2026-12-17 from 2026-12-15 to 2026-12-30 (program-director) - IF-1 and IF-2 are retired with their
       lines (ruling-2026-12-15-focus.md section 4). It now closes on the box-learn-v1 five-seed gate verdict recorded
-      with the Stage B read (verdict due 12-23)
+      with the Stage B read (verdict due 12-23), or an ABSTAIN/leak-suite stop recorded, in which case it moves with
+      the Stage B rerun
     check: {fn: manual, params: {}}
 
   - id: GM3-PARAM-SHIFT
@@ -812,7 +814,8 @@ findings:
       (model_quality.param_shift, grid fixed before reading); closes when the trainers' reports carry the read.
       Re-dated 2026-12-17 from 2026-12-15 to 2027-01-29 (program-director) - the trainers it waited for are retired
       (ruling-2026-12-15-focus.md section 4) and nothing can be promoted before the box-learn-v1 shadow look (ADR 0125
-      F12, earliest 2027-02-01). Due before that date
+      F12, earliest 2027-02-01). Due before that date. The list of declared box-learn-v1 parameters and the fixed
+      -20/-10/+10/+20% grid is committed before the Stage B verdict is read (by 2026-12-22)
     check: {fn: manual, params: {}}
 
   - id: GM7-REBUILD-FROM-LOGS
@@ -825,7 +828,8 @@ findings:
       identical through the script.
       Re-dated 2026-12-17 from 2026-12-15 to 2026-12-30 (program-director) - the sr-v3 and seq artifacts it waited for
       are retired (ruling-2026-12-15-focus.md section 4). The rebuild rule stands (ADR 0125 Consequences), so it now
-      closes when the first box-learn-v1 Stage B artifact rebuilds identical, one week after the 12-23 verdict date
+      closes when the first box-learn-v1 Stage B artifact rebuilds identical, one week after the 12-23 verdict date;
+      also required if Stage B abstains - the fitted artifact is rebuilt either way
     check: {fn: manual, params: {}}
 
   - id: GO1-MONTHLY-WALKFORWARD
@@ -1197,7 +1201,7 @@ findings:
     owner: implementer
     severity: high
     due: 2026-12-30
-    source: "quant + trading-safety reviews 2026-12-14 (carrier/cycle-1214b): Z5P, Z10D, S1B and Z1P sent orders for ~3 weeks after EVIDENCE-ONLY-ORDERS took effect because arms_not_trading is a hand-kept after-the-fact list. Pass: load-time check (demote to entry_refused, journalled, exits run; see TWIN-LOAD-DEMOTE) for any control_mode broker row lacking an evidence reference (a history/confirm pass naming its registry trial and the document recording it; quant C2 2026-12-15: a dated ruling is not a pass), test on the real config, trading-safety GO. Also: finance-auditor books the breach losses (S1B icm-probe GBP -47.06, S1B vantage, Z1P) as a rule-compliance cost; evaluator records in writing before 2027-01-15 that the G3 read of the icm-probe cohort is decided on replay data (no sending member since 2026-12-14). Progress 2026-12-15 (carrier/cycle-1215): load-time demotion built with the `evidence` row field (GD1D/GD1P cite trial #3440) and real-config tests; trading-safety GO for merge 2026-12-15 (L1 met by the registry and document resolution at load, L2 by autodisc registration refusing a row the load would demote); open: the finance-auditor booking, the evaluator note, and HOTLOAD-LEARNING-EVIDENCE (closing this row waits on it: hot-loaded learning rows bypass the check). Re-dated 2026-12-17 from 2026-12-21 to 2026-12-30 (program-director) - it closes only after HOTLOAD-LEARNING-EVIDENCE, now dated W3. The load check itself is live (PR 641). The finance booking and the evaluator note are not blocked and stay due 2026-12-21"
+    source: "quant + trading-safety reviews 2026-12-14 (carrier/cycle-1214b): Z5P, Z10D, S1B and Z1P sent orders for ~3 weeks after EVIDENCE-ONLY-ORDERS took effect because arms_not_trading is a hand-kept after-the-fact list. Pass: load-time check (demote to entry_refused, journalled, exits run; see TWIN-LOAD-DEMOTE) for any control_mode broker row lacking an evidence reference (a history/confirm pass naming its registry trial and the document recording it; quant C2 2026-12-15: a dated ruling is not a pass), test on the real config, trading-safety GO. Also: finance-auditor books the breach losses (S1B icm-probe GBP -47.06, S1B vantage, Z1P) as a rule-compliance cost; evaluator records in writing before 2027-01-15 that the G3 read of the icm-probe cohort is decided on replay data (no sending member since 2026-12-14). Progress 2026-12-15 (carrier/cycle-1215): load-time demotion built with the `evidence` row field (GD1D/GD1P cite trial #3440) and real-config tests; trading-safety GO for merge 2026-12-15 (L1 met by the registry and document resolution at load, L2 by autodisc registration refusing a row the load would demote); open: the finance-auditor booking, the evaluator note, and HOTLOAD-LEARNING-EVIDENCE (closing this row waits on it: hot-loaded learning rows bypass the check). Re-dated 2026-12-17 from 2026-12-21 to 2026-12-30 (program-director) - it closes only after HOTLOAD-LEARNING-EVIDENCE, now dated W3. The load check itself is live (PR 641). The finance booking and the evaluator note are not blocked and stay due 2026-12-21. Exemption 2026-12-17: the load check lets three rows through without a pass, BXL15, BXL1H and BXL4H, on icm-probe only, under docs/research/ruling-2026-12-16-bxl-evidence.md (arm id, K id and account pinned in code); every other row is still refused without a pass, and the three start replay_only, so none sends under the exemption yet"
     check: {fn: manual, params: {}}
 
   - id: GD1-CONTROL-NOT-RECORDING
@@ -1221,7 +1225,7 @@ findings:
     owner: implementer
     severity: high
     due: 2026-12-30
-    source: "trading-safety review of carrier/cycle-1215 2026-12-15 M2: goldbot/engine/arm_registry.py `refusal` and `_add` never call exploration.evidence_refusal, and ROW_KEYS rejects an `evidence` key, so a hot-loaded role: learning row can send with no history or confirm pass (EVIDENCE-ONLY-ORDERS). Pass: evidence_refusal applied in arm_registry.refusal for learning rows (fail closed), or a dated quant ruling naming the learning K row as the evidence for hot-loaded learning rows; plus an sre count of hot-loaded learning rows per host. EVIDENCE-AT-LOAD closes only after this row. Re-dated 2026-12-17 from 2026-12-21 to 2026-12-30 (program-director) - ruling-2026-12-15-focus.md section 5 re-dates it to W3 (ADR 0125 F9), where the hot-load is removed, with a guard test that no hot-load path exists. The brain arm_registry holds 0 rows (backup count 2026-12-16). Until then no row may be hot-loaded"
+    source: "trading-safety review of carrier/cycle-1215 2026-12-15 M2: goldbot/engine/arm_registry.py `refusal` and `_add` never call exploration.evidence_refusal, and ROW_KEYS rejects an `evidence` key, so a hot-loaded role: learning row can send with no history or confirm pass (EVIDENCE-ONLY-ORDERS). Pass: evidence_refusal applied in arm_registry.refusal for learning rows (fail closed), or a dated quant ruling naming the learning K row as the evidence for hot-loaded learning rows; plus an sre count of hot-loaded learning rows per host. EVIDENCE-AT-LOAD closes only after this row. Re-dated 2026-12-17 from 2026-12-21 to 2026-12-30 (program-director) - ruling-2026-12-15-focus.md section 5 re-dates it to W3 (ADR 0125 F9), where the hot-load is removed, with a guard test that no hot-load path exists. The brain arm_registry holds 0 rows (backup count 2026-12-16). Until then no row may be hot-loaded. Progress 2026-12-17 (carrier/focus-dr-1216): arm_registry.refusal now refuses a hot-loaded learning row with no pass and every exempt data-arm id; only the sre count of hot-loaded learning rows per host and the W3 removal of the hot-load with its guard test remain"
     check: {fn: manual, params: {}}
 
   - id: CONFIG-FAULT-STOPS-ENGINE
@@ -1271,4 +1275,28 @@ findings:
     severity: high
     due: 2026-12-19
     source: "scorecard 2026-12-17 (bad news 1, gap 1): the read stopped 2026-12-16 08:54 UTC, LeakSuiteFailed, prefix leg false in all six window x timeframe cells, fill and upstream legs ok; nothing was fitted or scored, and the read ledger holds a started row with no done row. Cause under verification, not proven: the prefix rebuild drops bars that end in a tickless minute. Pass, all three: (1) a dated quant ruling, written before the rerun, that resuming is the same single read (or what K it costs) and that the fix changes the rebuild only, no label, feature or rule; (2) the prefix leg passes on 500 events per timeframe in every cell; (3) the read completes and its ledger row reads done with a verdict, whatever the verdict is. If the leg still fails after the fix it is a real leak: the read stays stopped and this row stays open. The silence is part of the finding: a failed official read is posted on issue 34 the same day. At risk: the 2026-12-23 verdict (ADR 0125 F7)"
+    check: {fn: manual, params: {}}
+
+  - id: BXL-FILL-REPLAY-KILL-READER
+    title: The box-learn data arms' fill-minus-replay kill has no scheduled reader
+    owner: evaluator
+    severity: high
+    due: 2026-12-31
+    source: "trading-safety review of carrier/focus-dr-1216 2026-12-17: the card's kill rule (prereg-2026-12-15-box-learn-v1.md section A4; mean fill minus replay below -0.3 R over 50 or more fills, broken execution and not edge) is left to a daily read that no scheduled check performs; the other two kills are automated in goldbot/engine/data_arm_kills.py. Pass: a named scheduled check reads it for each BXL arm before that arm's fill 50. No order is sent while the arms are replay_only"
+    check: {fn: manual, params: {}}
+
+  - id: BXL-ORDERS-PRECONDITIONS
+    title: The box-learn data arms send no order until the quant preconditions O1 to O4 are met
+    owner: implementer
+    severity: high
+    due: 2026-12-24
+    source: "quant re-review of carrier/focus-dr-1216 2026-12-17 (first order NO-GO): the disaster-stop kill is expected to end BXL15 within days by its bracket's geometry, and today that stop also ends the recording of the arm and its twin. Pass, all four: (O1) a disaster-stop, loss-cap or 300-fill stop ends orders only, and the arm and its twin keep recording replay-only to end_utc and across a restart (test_a_disaster_stop_ends_orders_and_both_legs_keep_recording_across_a_restart); (O2) at least 5 session days of replay rows on both legs, r2 labels present under touch-anchor-1, and lost or no-outcome ARMED rows at or below 2%; (O3) a named daily reader of fill minus replay until it is automated (ADR 0125, by 2027-01-02; see BXL-FILL-REPLAY-KILL-READER); (O4) a reviewed commit flips control_mode to broker and states in advance that BXL15 is expected to reach fewer than 50 fills"
+    check: {fn: manual, params: {}}
+
+  - id: TWIN-PARTIAL-RECORDING
+    title: A control twin that records only part of its breaks is not noticed and biases the contrast
+    owner: data-engineer
+    severity: medium
+    due: 2026-12-31
+    source: "quant re-review of carrier/focus-dr-1216 2026-12-17 (unasked gap 2): the twin-not-recording kill fires only when the twin records nothing, so a twin that writes half its rows never trips it. Pass: a daily health WARN when a BXLC twin's breaks fall below 0.5x its arm's over 10 sessions (expected ratio 0.89 to 0.98), with a test"
     check: {fn: manual, params: {}}
