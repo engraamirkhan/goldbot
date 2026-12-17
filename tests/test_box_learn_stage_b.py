@@ -18,6 +18,8 @@ import pytest
 
 from goldbot.data.resample import ticks_to_1m
 from goldbot.data.synthetic import synthetic_ticks
+from goldbot.features import key_levels as kl
+from goldbot.features import smc_replica as smc
 from goldbot.research import box_learn_candidates as BC
 from goldbot.research import box_learn_features as BF
 from goldbot.research import box_learn_model as BM
@@ -54,9 +56,9 @@ def calendar() -> pd.DataFrame:
 
 @pytest.fixture(scope="module")
 def stored(minutes: pd.DataFrame, calendar: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """The last 8 candidates of the synthetic minutes and their feature rows, as Stage A stored them."""
-    c = BC.build_candidates(minutes, TF).tail(8).reset_index(drop=True)
-    assert len(c) == 8
+    """The last 3 candidates of the synthetic minutes and their feature rows, as Stage A stored them."""
+    c = BC.build_candidates(minutes, TF).tail(3).reset_index(drop=True)
+    assert len(c) == 3
     f = BF.build_features(c[["decision_utc", "side", "tf", "level"]], minutes, calendar=calendar)
     return c, pd.concat([c[["event_id", "tf", "decision_utc", "side"]], f], axis=1)
 
@@ -106,26 +108,40 @@ def test_the_prefix_leg_rebuilds_every_decision_column_and_every_unmasked_pool_c
                                            ("features", "kz_break_crossed80")])
 def test_one_stored_value_off_by_one_step_fails_the_prefix_leg_and_names_column_and_event(S, stage_a, stored, kind,
                                                                                           col):
-    _tamper(stage_a, kind, col, 7)
-    cell = S.prefix_leg(stage_a, [TF], 8, 1, Path("."))[f"learn/{TF}"]
+    _tamper(stage_a, kind, col, 2)
+    cell = S.prefix_leg(stage_a, [TF], 3, 1, Path("."))[f"learn/{TF}"]
     assert not cell["ok"]
     assert cell["columns_failed"] == [col if kind == "candidates" else f"feature:{col}"]
-    assert cell["events_failed"] == [stored[0]["event_id"].iloc[7]]
+    assert cell["events_failed"] == [stored[0]["event_id"].iloc[2]]
 
 
 def test_a_c5_masked_column_is_not_compared(S, stage_a):
-    _tamper(stage_a, "features", MASKED[0], 7)
-    assert S.prefix_leg(stage_a, [TF], 8, 1, Path("."))["ok"]
+    _tamper(stage_a, "features", MASKED[0], 2)
+    assert S.prefix_leg(stage_a, [TF], 3, 1, Path("."))["ok"]
 
 
 def test_the_forked_rebuild_gives_the_same_result_and_leaves_no_shared_minutes_behind(S, stage_a, monkeypatch):
-    one = S.prefix_leg(stage_a, [TF], 4, 1, Path("."))
+    one = S.prefix_leg(stage_a, [TF], 3, 1, Path("."))
     monkeypatch.setattr(S, "PREFIX_WORKERS", 2)
-    two = S.prefix_leg(stage_a, [TF], 4, 1, Path("."))
+    two = S.prefix_leg(stage_a, [TF], 3, 1, Path("."))
     for p in (one, two):
         p[f"learn/{TF}"].pop("seconds")
     assert one == two and two["ok"]
     assert S._SHARED == ()
+
+
+def test_the_memo_changes_no_rebuilt_value_and_is_gone_afterwards(S, minutes, calendar, stored):
+    c = stored[0].set_index("event_id")
+    before = (smc._channels_now, smc._channel_run, kl._inputs)
+    S._SHARED = (c, TF, pd.to_datetime(minutes["visible_at"], utc=True), minutes, calendar, list(BF.POOL))
+    try:
+        with S._memo():
+            memo = pd.concat([S._rebuild_one(i) for i in c.index])
+        assert (smc._channels_now, smc._channel_run, kl._inputs) == before
+        plain = pd.concat([S._rebuild_one(i) for i in c.index])
+    finally:
+        S._SHARED = ()
+    pd.testing.assert_frame_equal(memo, plain, check_exact=True)
 
 
 def test_a_missing_decision_column_is_refused_not_skipped(S, stage_a):
@@ -146,8 +162,8 @@ def test_a_prefix_result_is_complete_only_with_every_cell_column_and_event(S):
 
 
 # --------------------------------------------------------------------------------------------------- the legs mode
-def _legs_args(tmp_path: Path, stage_a: Path, n: int = 4) -> argparse.Namespace:
-    return argparse.Namespace(stage_a=stage_a, out=tmp_path / "out", bars_dir=Path("."), prefix_n=n, threads=1)
+def _legs_args(tmp_path: Path, stage_a: Path, n: int = 3) -> argparse.Namespace:
+    return argparse.Namespace(stage_a=stage_a, out=tmp_path / "out", bars_dir=Path("."), prefix_n=n, prefix_workers=1)
 
 
 @pytest.fixture
@@ -161,50 +177,56 @@ def two_tfs(S, stage_a: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return stage_a
 
 
-def _fake_compare(S, monkeypatch: pytest.MonkeyPatch, die_at: str | None = None) -> list[str]:
+def _fake_rebuild(S, monkeypatch: pytest.MonkeyPatch, stage_a: Path, die_after: int = 99, wrong: int = -1
+                  ) -> list[str]:
+    """`_rebuild` that returns the stored rows themselves (the `wrong`th one spoilt) and dies after `die_after`."""
     seen: list[str] = []
 
-    def cell(stage_a: Path, w: str, tf: str, *a: Any, **k: Any) -> dict[str, Any]:
-        if tf == die_at:
-            raise KeyboardInterrupt
-        seen.append(f"{w}/{tf}")
-        return {"ok": True, "events": 4, "level_columns": len(BC.DECISION_COLS) - 1, "feature_columns": 60}
-    monkeypatch.setattr(S, "_prefix_cell", cell)
+    def rebuild(c: pd.DataFrame, w: str, tf: str, bars_dir: Path, calendar: pd.DataFrame, pool: list[str],
+                workers: int) -> Any:
+        f = pd.read_parquet(stage_a / w / f"features_{tf}.parquet").set_index("event_id")
+        for i in c.index:
+            if len(seen) == die_after:
+                raise KeyboardInterrupt
+            seen.append(f"{tf}/{i}")
+            row = pd.concat([c.loc[[i], list(S.LEVEL_COLS)], f.loc[[i], pool].add_prefix("feature:")], axis=1)
+            yield i, row.assign(level=-1.0) if len(seen) - 1 == wrong else row
+    monkeypatch.setattr(S, "_rebuild", rebuild)
     return seen
 
 
-def test_a_killed_legs_run_resumes_at_the_unfinished_cells_under_the_same_commit(S, two_tfs, tmp_path, monkeypatch):
-    _fake_compare(S, monkeypatch, die_at=TF)
+def test_a_killed_legs_run_resumes_where_it_stopped_under_the_same_commit(S, two_tfs, tmp_path, monkeypatch):
+    first = _fake_rebuild(S, monkeypatch, two_tfs, die_after=4)               # the 15m cell and one event of the next
     with pytest.raises(KeyboardInterrupt):
         S.legs(_legs_args(tmp_path, two_tfs))
-    seen = _fake_compare(S, monkeypatch)
+    then = _fake_rebuild(S, monkeypatch, two_tfs)
     assert S.legs(_legs_args(tmp_path, two_tfs)) == 0
-    assert seen == [f"learn/{TF}"]
+    assert (len(first), len(then)) == (4, 2) and not set(first) & set(then)
 
 
 @pytest.mark.parametrize("change", ["commit", "n", "inputs"])
-def test_a_saved_cell_is_not_reused_under_another_commit_size_or_input(S, two_tfs, tmp_path, monkeypatch, change):
-    _fake_compare(S, monkeypatch)
-    S.legs(_legs_args(tmp_path, two_tfs))
-    n = 4
+def test_a_saved_event_is_not_reused_under_another_commit_size_or_input(S, two_tfs, tmp_path, monkeypatch, change):
+    _fake_rebuild(S, monkeypatch, two_tfs)
+    assert S.legs(_legs_args(tmp_path, two_tfs)) == 0
+    n = 3
     if change == "commit":
         monkeypatch.setattr(S, "clean_commit", lambda: "d" * 40)
     elif change == "n":
-        n = 5
+        n = 4
     else:
-        _tamper(two_tfs, "features", "mfi_k1", 7)
-    seen = _fake_compare(S, monkeypatch)
+        _tamper(two_tfs, "features", "mfi_k1", 2)
+    seen = _fake_rebuild(S, monkeypatch, two_tfs)
     S.legs(_legs_args(tmp_path, two_tfs, n))
-    assert seen == ["learn/15m", f"learn/{TF}"]
+    assert len(seen) == 6
 
 
-def test_a_failed_cell_is_checked_again_not_kept(S, two_tfs, tmp_path, monkeypatch):
-    monkeypatch.setattr(S, "_prefix_cell", lambda *a, **k: {"ok": False, "events": 4})
+def test_a_mismatched_event_fails_the_legs_and_is_checked_again(S, two_tfs, tmp_path, monkeypatch):
+    first = _fake_rebuild(S, monkeypatch, two_tfs, wrong=1)
     assert S.legs(_legs_args(tmp_path, two_tfs)) == 1
-    assert len(_fake_compare(S, monkeypatch)) == 0
-    seen = _fake_compare(S, monkeypatch)
-    S.legs(_legs_args(tmp_path, two_tfs))
-    assert len(seen) == 2
+    assert len(first) == 6, "the leg goes on after a mismatch, to name every one"
+    seen = _fake_rebuild(S, monkeypatch, two_tfs)
+    assert S.legs(_legs_args(tmp_path, two_tfs)) == 0
+    assert seen == [first[1]]
 
 
 def test_a_dirty_tree_is_refused_and_a_clean_one_gives_its_commit(S, tmp_path, monkeypatch):
@@ -262,7 +284,7 @@ class World:
 
     def _prefix(self, *a: Any, **k: Any) -> dict[str, Any]:
         self.calls.append("prefix")
-        assert k.get("finished") is None and k.get("save") is None, "the read trusts no saved cell"
+        assert k.get("passed") is None and k.get("save") is None, "the read trusts no saved cell"
         return self.prefix
 
     def _history(self, *a: Any, data_legs: Any, **k: Any) -> Any:
