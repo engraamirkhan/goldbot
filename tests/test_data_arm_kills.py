@@ -37,9 +37,11 @@ def _booked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _arms(since: str = "2025-02-05") -> list[exploration.Arm]:
-    """BXL15 and its twin as config/exploration_arms.yaml carries them, their window moved to the tests' March."""
+    """BXL15 and its twin as config/exploration_arms.yaml carries them, their window moved to the tests' March and the
+    arm sending (`control_mode: broker`): the kills are about its orders."""
     rows = {r["id"]: r for r in yaml.safe_load(SPEC.read_text())["arms"] if r["id"] in ("BXL15", "BXLC15")}
-    arm = {**rows["BXL15"], "learning": {**rows["BXL15"]["learning"], "since": since, "until": "2025-03-20"}}
+    arm = {**rows["BXL15"], "learning": {**rows["BXL15"]["learning"], "since": since, "until": "2025-03-20"},
+           "control_mode": "broker"}
     return [exploration.Arm(spec=A.Arm(**arm), style="intraday"),
             exploration.Arm(spec=A.Arm(**rows["BXLC15"]), style="intraday", control_share=0.1)]
 

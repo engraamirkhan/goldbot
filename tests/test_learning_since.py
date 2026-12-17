@@ -19,6 +19,7 @@ from goldbot.ops import accounts as acc_mod
 from goldbot.ops.services.engine import engine_limits
 from goldbot.research import arm_rules_redbox as X
 from goldbot.research import arms as A
+from goldbot.risk.gate import RiskGate
 from tests.test_box_level_break import _boxes_at_last_close, _minute, _through
 from tests.test_data_arm_kills import DAYS, _close
 from tests.test_exploration_demo_limits import _engine
@@ -31,6 +32,7 @@ EVE = SINCE - pd.Timedelta(minutes=15)                     # Monday's 23:45 clos
 UNTIL = str((SINCE + 45 * DAY).date())                     # the longest run: the real rows' 2026-12-19..2027-02-02
 PAIR = {"BXL15", "BXLC15"}
 STARTED = exploration_learning.STARTED
+DOC = "docs/research/prereg-2026-12-15-box-learn-v1.md"
 
 
 @pytest.fixture(autouse=True)
@@ -58,11 +60,13 @@ def _probe(**kw: Any) -> acc_mod.Account:
 
 def _config(tmp_path: Path, acc: acc_mod.Account | None = None, **edits: dict[str, Any]
             ) -> exploration.ExplorationConfig:
-    """icm-probe's block with the real BXL15 pair, its run moved to `SINCE`..45 days; `edits`: row updates by id."""
+    """icm-probe's block with the real BXL15 pair, its run moved to `SINCE`..45 days and the arm
+    sending (`control_mode: broker`); `edits`: row updates by id."""
     rows = [r for r in yaml.safe_load(SPEC.read_text())["arms"] if r["id"] in PAIR]
     for r in rows:
         if r["id"] == "BXL15":
             r["learning"] = {**r["learning"], "since": str(SINCE.date()), "until": UNTIL}
+            r["control_mode"] = "broker"
         r.update(edits.get(r["id"], {}))
     path = tmp_path / "arms.yaml"
     path.write_text(yaml.safe_dump({"arms": rows}, sort_keys=False))
@@ -323,3 +327,48 @@ def test_a_failure_while_starting_arms_starts_none_and_the_kills_and_loss_caps_a
     assert ex.retired >= PAIR and not _actions(eng, STARTED)
     assert [d["arm"] for d in _actions(eng, data_arm_kills.DISASTER_STOP)] == ["BXLOLD"]
     assert len(_actions(eng, exploration_learning.START_FAILED)) == 1
+
+
+# ------------------------------------------------------------------------------------------------ recording only
+def _both_legs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cfg: exploration.ExplorationConfig,
+               closes: tuple[pd.Timestamp, ...]) -> tuple[Any, list[tuple[Any, ...]]]:
+    """The since day's `closes` passed and each level armed on the last one touched: the engine, its candidate rows."""
+    _boxes_at_last_close(monkeypatch)
+    monkeypatch.setattr(X, "random_ladder", lambda arm_id, tops, bots: (tops, bots))    # the arm's own geometry
+    eng, pb = _start(tmp_path, cfg)
+    for close in closes:
+        _pass(eng, pb, monkeypatch, close)
+    armed = [d for d in eng.decisions if d.get("action") == level_touch.ARMED]
+    if armed:
+        _minute(eng, pb, closes[-1], mid=armed[-1]["level"], touch=_through(armed[-1]["side"], armed[-1]["level"]))
+    with eng.exploration.db.connection() as conn:
+        return eng, sorted(tuple(r) for r in conn.execute("SELECT arm_id, taken, blocked_reason FROM exploration_obs"))
+
+
+def test_replay_only_bxl_and_its_twin_both_record_and_send_nothing_once_k_is_booked(tmp_path, monkeypatch) -> None:
+    """Quant re-review 2026-12-17 M1: the shipped rows record both legs; booking the K rows starts no order."""
+    cfg = _config(tmp_path, BXL15={"control_mode": _shipped_mode("BXL15")})
+    calls: list[Any] = []
+    monkeypatch.setattr(RiskGate, "check", lambda *a, **k: calls.append(a))
+    eng, rows = _both_legs(tmp_path, monkeypatch, cfg, (CLOSE,))
+    assert rows == [("BXL15", 0, "replay_only"), ("BXLC15", 0, "replay_only")], eng.decisions
+    assert not calls and not _sent(eng) and not eng.open
+    shipped = {r["id"]: r for r in yaml.safe_load(SPEC.read_text())["arms"] if str(r["id"]).startswith("BXL")}
+    assert len(shipped) == 6 and {r["control_mode"] for r in shipped.values()} == {"replay_only"}
+    for a, k in A.EVIDENCE_EXEMPT_DATA_ARMS.items():                                 # the switch moves no hash, no K id
+        arm = A.Arm(**shipped[a])
+        assert A.arm_hash(arm) == arm.config_hash and A.learning_k_id(a, arm.config_hash, DOC) == k
+
+
+def _shipped_mode(arm_id: str) -> str:
+    [row] = [r for r in yaml.safe_load(SPEC.read_text())["arms"] if r["id"] == arm_id]
+    return str(row["control_mode"])
+
+
+def test_a_replay_only_arm_refused_at_load_records_nothing_without_its_twin(tmp_path, monkeypatch) -> None:
+    """Its K row booked days late: an arm recording alone from `since` would read as a silent twin and be stopped for
+    good at the first start after the booking."""
+    _registry(tmp_path, monkeypatch, "0" * 12)
+    cfg = _config(tmp_path, BXL15={"control_mode": "replay_only"})
+    eng, rows = _both_legs(tmp_path, monkeypatch, cfg, (CLOSE,))
+    assert eng.exploration.retired >= PAIR and rows == []

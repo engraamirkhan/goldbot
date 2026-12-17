@@ -896,13 +896,14 @@ class Exploration:
         # nothing at all); not a row edited after it was frozen, a bad row kept from its last good one, nor a dark tf.
         # Never a 1d/1w arm (long_bars stamps its decision after its close; code review LOW-3), and never a dedicated
         # control without a retirement of its own: it stops with its learning arm at a runtime stop
-        # (`exploration_learning._stop` puts it in `retired`), so its twin rows end with the arm's (quant C2)
+        # (`exploration_learning._stop` puts it in `retired`), so its twin rows end with the arm's (quant C2);
+        # nor a level-touch arm: refused or stopped, it records no break its twin does not (one leg is no contrast)
         self.recording: frozenset[str] = frozenset(
             a for a, arm in self.arms.items()
             if (arm.spec.control_mode == "replay_only" or (cfg.cohort is not None and a in cfg.cohort.arms))
             and arm.tf in live
             and arm.tf not in LONG_TFS and a not in cfg.hash_refused and a not in cfg.invalid
-            and not (dedicated_control_of(arm.spec) and not arm.spec.retired))
+            and not ((dedicated_control_of(arm.spec) or level_touch.is_level_rule(arm)) and not arm.spec.retired))
         for a in sorted(self.recording & self.retired):
             eng.decisions.append({"ts": time.time(), "agent": PREFIX + a, "action": "exploration_arm_replay_only",
                                   "arm": a, "rule": REPLAY_RULE})

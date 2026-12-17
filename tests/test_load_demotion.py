@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -358,14 +359,16 @@ def test_every_real_broker_row_that_can_send_carries_an_evidence_reference(monke
     """EVIDENCE-ONLY-ORDERS on config/exploration_arms.yaml: every control_mode broker row that is not retired (a
     retired row sends only as a cohort member, judged below) and that the loader does not refuse (as on the hosts:
     every learning K row resolves) has a qualification record or an `evidence` reference. No random control sends
-    without one (controls are exempt from qualification). Ruling 2026-12-16: exactly the three exempt data arms send
-    without a pass, and only judged on their account load (with none they are refused)."""
+    without one (controls are exempt from qualification). Ruling 2026-12-16: only the three exempt data arms may send
+    without a pass, and only judged on their account load (with none they are refused). Which of them send follows
+    their control_mode in the file (quant M1: they start replay_only, so none does)."""
     _any_registry(monkeypatch)
     _in_window(monkeypatch)
     senders = [a for a in _spec_rows() if a.control_mode == "broker" and not a.retired and not a.entry_refused]
     bare = sorted(a.id for a in senders if exploration.evidence_refusal(a))
-    assert bare == ["BXL15", "BXL1H", "BXL4H"], f"broker rows with no evidence reference: {bare}"
-    assert {a.id for a in senders} == set(arms_mod.EVIDENCE_EXEMPT_DATA_ARMS)
+    exempt = {a.id for a in _spec_rows() if a.id in arms_mod.EVIDENCE_EXEMPT_DATA_ARMS and a.control_mode == "broker"}
+    assert bare == sorted(exempt), f"broker rows with no evidence reference: {bare}"
+    assert {a.id for a in senders} == exempt
 
 
 def test_every_evidence_reference_resolves_to_a_pass_in_its_document():
@@ -451,7 +454,7 @@ def _in_window(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _bxl_registry(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, family: str = arms_mod.LEARNING_FAMILY) -> Path:
-    """The host registry once the evaluator has booked the three learning K rows (ruling section 4)."""
+    """The host registry once the evaluator has booked the arms' learning K rows (ruling section 4)."""
     reg = tmp_path / "research_registry.jsonl"
     reg.write_text("".join(json.dumps({"trial": 4000 + i, "config_hash": k, "family": family, "status": "learning"})
                            + "\n" for i, k in enumerate(arms_mod.EVIDENCE_EXEMPT_DATA_ARMS.values())))
@@ -464,15 +467,22 @@ def _bxl_probe() -> acc_mod.Account:
     return acc_mod.load_accounts(logins=False)["icm-probe"]
 
 
-def _bxl_cfg(acc: acc_mod.Account, spec: Path = SPEC) -> exploration.ExplorationConfig:
+def _bxl_cfg(acc: acc_mod.Account, spec: Path | None = None) -> exploration.ExplorationConfig:
+    """`acc`'s block on `spec`, default the real ARM-SPEC with the data arms sending (`_bxl_rows`)."""
+    if spec is None:
+        with tempfile.TemporaryDirectory() as d:
+            return _bxl_cfg(acc, _bxl_spec(Path(d), _bxl_rows()))
     cfg = exploration.config_for(acc, spec_path=spec, spec_arms_path=REPO / "nonexistent.yaml")
     assert cfg is not None
     return cfg
 
 
 def _bxl_rows(**edits: dict[str, Any]) -> list[dict[str, Any]]:
-    """The real ARM-SPEC rows, each id in `edits` updated (the config_hash re-derived only by `_bxl_spec`)."""
-    rows = yaml.safe_load(SPEC.read_text())["arms"]
+    """The real ARM-SPEC rows with the three data arms switched to `control_mode: broker` (the exemption is about their
+    orders; they ship replay_only, quant M1 2026-12-17), each id in `edits` updated (the config_hash re-derived only by
+    `_bxl_spec`)."""
+    rows = [{**r, "control_mode": "broker"} if r["id"] in arms_mod.EVIDENCE_EXEMPT_DATA_ARMS else r
+            for r in yaml.safe_load(SPEC.read_text())["arms"]]
     return [{**r, **edits[r["id"]]} if r["id"] in edits else r for r in rows]
 
 
@@ -485,16 +495,9 @@ def _bxl_spec(tmp_path: Path, rows: list[dict[str, Any]], *, rehash: bool = True
     return path
 
 
-def _broker_spec(tmp_path: Path, **edits: dict[str, Any]) -> Path:
-    """The ARM-SPEC with the three data arms switched to `control_mode: broker` (what the exemption is about), edited."""
-    send: dict[str, Any] = {"control_mode": "broker"}
-    return _bxl_spec(tmp_path, _bxl_rows(**{**edits, **{a: {**send, **edits.get(a, {})}
-                                                         for a in arms_mod.EVIDENCE_EXEMPT_DATA_ARMS}}))
-
-
 def test_the_three_data_arms_load_sending_on_icm_probe_once_their_k_rows_are_booked(monkeypatch, tmp_path):
-    """Ruling 2026-12-16 section 2.3: every condition holds on icm-probe from config/exploration_arms.yaml, so the BXL
-    rows are not demoted and may enter; their replay-only twins send nothing either way."""
+    """Ruling 2026-12-16 section 2.3: every condition holds on icm-probe, so the BXL rows, once switched to broker,
+    are not demoted and may enter; their replay-only twins send nothing either way."""
     _bxl_registry(monkeypatch, tmp_path)
     cfg = _bxl_cfg(_bxl_probe())
     by = {a.arm_id: a for a in cfg.arms}
@@ -552,10 +555,10 @@ def test_a_data_arm_on_any_demo_account_but_icm_probe_is_demoted(monkeypatch, tm
     here = _bxl_probe()
     acc = acc_mod.load_accounts(logins=False)[account].model_copy(
         update={"probe_only": True, "mode": "demo", "exploration": here.exploration})
-    cfg = _bxl_cfg(acc, _broker_spec(tmp_path))
+    cfg = _bxl_cfg(acc)
     assert set(arms_mod.EVIDENCE_EXEMPT_DATA_ARMS) <= set(cfg.demoted)
     assert all("icm-probe only" in cfg.demoted[a] for a in arms_mod.EVIDENCE_EXEMPT_DATA_ARMS)
-    assert not set(arms_mod.EVIDENCE_EXEMPT_DATA_ARMS) & set(_bxl_cfg(here, _broker_spec(tmp_path)).demoted)
+    assert not set(arms_mod.EVIDENCE_EXEMPT_DATA_ARMS) & set(_bxl_cfg(here).demoted)
 
 
 def test_a_data_arm_whose_k_id_is_not_the_frozen_one_is_demoted(monkeypatch, tmp_path):

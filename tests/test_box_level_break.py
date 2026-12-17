@@ -376,7 +376,7 @@ def test_the_three_learning_arms_and_their_twins_carry_the_cards_caps_window_and
     for arm_id, tf in ARMS.items():
         r, twin = rows[arm_id], rows[TWINS[arm_id]]
         assert r["role"] == "learning" and r["rule"] == "box_level_break"
-        assert r.get("control_mode", "broker") == "broker"
+        assert r["control_mode"] == "replay_only"       # quant re-review 2026-12-17 M1: orders are a later change
         assert r["evidence"] == (f"data arm: learning K row {r['learning']['k_id']}, no history or confirm pass, never "
                                  "qualification (docs/research/prereg-2026-12-15-box-learn-v1.md#a4; ADR 0125 section "
                                  "7; docs/research/ruling-2026-12-16-bxl-evidence.md)")       # ruling 2026-12-16 s3
