@@ -1434,6 +1434,18 @@ AUX: tuple[Migration, ...] = (
               BEGIN SELECT RAISE(ABORT, 'geo_holds is append-only'); END"""
           for op in ("UPDATE", "DELETE")),
     )),
+    # additive (box-learn-v1, quant F1 2026-12-17; goldbot/engine/level_touch.py, research/exploration_data.py): a
+    # level-touch candidate is decided at its break's close and entered at its touch, so its replay needs its own start.
+    # `exploration_obs.entry_ref_ns`: the close of the 1m bar that touched the level (a break never retested: the end of
+    # its entry TTL); `target_price`: the next box's edge as a price (NULL: hold only). `label_rule` (both tables): the
+    # rule a level-touch label was written under. `exploration_replay.no_entry`: why a row is 0 R with no trade
+    # (no_retest, target_passed); its `barrier` then reads 'time', because that column's CHECK cannot be widened without a
+    # rebuild. All nullable ADD COLUMN: every older row and every other arm's row stays NULL and replays from its decision
+    # as before, and a release without them never names them in an INSERT, so a rollback still writes candidates
+    Migration(version=61, name="exploration_level_anchor", additive=True, statements=(),
+              add_columns=(("exploration_obs", "entry_ref_ns", "INTEGER"), ("exploration_obs", "target_price", "REAL"),
+                           ("exploration_obs", "label_rule", "TEXT"), ("exploration_replay", "no_entry", "TEXT"),
+                           ("exploration_replay", "label_rule", "TEXT"))),
 )
 
 CORE: tuple[Migration, ...] = (

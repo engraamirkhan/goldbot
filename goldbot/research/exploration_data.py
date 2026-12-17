@@ -31,6 +31,10 @@ that learns takes the broker as a required argument, so no caller can pool by om
                       prior; never a credit), the stop's overshoot in its fill price, and the 1m/5m time limit from
                       decision + send delay. `void_non_gold_labels` voids every non-gold r1 label (replayed on gold
                       bars before 2026-11-04); `read_obs` names the version it reads and never returns a void label.
+* level-touch rows    (box-learn-v1, quant F1 2026-12-17; the rows with `entry_ref_utc`): decided at the break's close,
+                      entered at the touch. r1, r2 and the excursions all start at the minute after the touch bar's close
+                      and hold from there, the target is the next box's edge as a price (`target_price`), and a break
+                      with no entry (NO_ENTRY) is 0 R at no cost under its own barrier. LEVEL_LABEL_RULE names the rule.
 * `training_table`    a style's admissible rows (label resolved by `as_of`, not quarantined, no holdout row) with the
                       style's frozen v1 columns from the snapshot; rows without a snapshot (history and tests only) are
                       as-of joined (`asof_join`, available_utc <= decision: spec rule B). The row invariant
@@ -154,14 +158,25 @@ ReplayVersion = Literal["r1", "r2"]
 REPLAY_V1: ReplayVersion = "r1"
 REPLAY_V2: ReplayVersion = "r2"
 REPLAY_VERSIONS: tuple[ReplayVersion, ...] = (REPLAY_V1, REPLAY_V2)
+# the rule a level-touch candidate's r1 and r2 labels are written under (`label_rule`; NULL on every other row, whose
+# replay is unchanged). The replay version stays r1/r2, so every reader still finds the rows: bump this when the level-
+# touch entry, hold or no-entry rule changes
+LEVEL_LABEL_RULE = "touch-anchor-1"
+# card box-learn-v1 A1: "If there is no retest, the event is recorded NO_RETEST, labelled 0 R and charged no cost"; a
+# touch whose quote is at or past the next box's edge has nothing to target and is the same (quant F1, F10). The
+# engine's blocked reasons (`engine.level_touch.NO_RETEST`, `TARGET_PASSED`), and the barrier such a label reads as
+NO_ENTRY: frozenset[str] = frozenset({"no_retest", "target_passed"})
+# a level armed when the engine stopped (`engine.level_touch` records it at the next start): whether it touched is
+# unknown and the recorded time is the restart's, so the row is kept, quarantined, and never labelled
+OUTCOME_UNKNOWN = "lost_on_restart"
 # read_obs's label column -> the column holding it in each version's table
 _LABEL_SQL: dict[str, dict[str, str]] = {
     REPLAY_V1: {"label_sim_r": "label_sim_r", "label_mid_r": "label_mid_r", "label_exit_ns": "label_exit_ns",
                 "label_barrier": "label_barrier", "cost_model_version": "cost_model_version",
-                "cost_effective_ns": "cost_effective_ns"},
+                "cost_effective_ns": "cost_effective_ns", "label_rule": "label_rule"},
     REPLAY_V2: {"label_sim_r": "sim_r", "label_mid_r": "mid_r", "label_exit_ns": "label_exit_ns",
-                "label_barrier": "barrier", "cost_model_version": "cost_model_version",
-                "cost_effective_ns": "cost_effective_ns"},
+                "label_barrier": "COALESCE(r.no_entry, r.barrier)", "cost_model_version": "cost_model_version",
+                "cost_effective_ns": "cost_effective_ns", "label_rule": "label_rule"},
 }
 # replay v2: "1m/5m deadline = decision + delay + max_hold" (the engine holds 1m/5m from the fill on its own clock)
 SEND_CLOCK_TFS: frozenset[str] = frozenset({"1m", "5m"})
@@ -242,13 +257,13 @@ _CANDIDATE_COLS = ("candidate_id", "account_id", "broker", "arm_id", "arm_config
                    "is_control", "decision_ns", "session_day", "stop_dist", "target_dist", "max_hold_s", "taken",
                    "blocked_reason", "branch", "u", "mu", "tau_arm", "pi_rand_arm", "arm_share", "meta_p", "model_version",
                    "bandit_version", "feature_version", "feature_list_id", "features", "available_utc_max_ns",
-                   "snapshot_ref", "quarantine", "recorded_ns", "arm_rule_version", "boot_id")
+                   "snapshot_ref", "quarantine", "recorded_ns", "arm_rule_version", "boot_id", "entry_ref_ns", "target_price")
 
 
 def _candidate_problems(*, style: str, tf: str, side: int, stop_dist: float, target_dist: float, max_hold_s: int,
                         taken: bool, branch: str | None, mu: float | None, u: float | None,
                         features: Mapping[str, Any] | None, feature_list_id: str | None, avail_max: int | None,
-                        decision: int) -> list[str]:
+                        decision: int, entry_ref: int | None = None) -> list[str]:
     out = []
     if style not in CANDIDATE_STYLES:
         out.append(f"style {style!r} not one of {CANDIDATE_STYLES}")
@@ -279,6 +294,8 @@ def _candidate_problems(*, style: str, tf: str, side: int, stop_dist: float, tar
             out.append("snapshot without available_utc_max")
     if avail_max is not None and avail_max > decision:
         out.append("available_utc_max after decision_utc (row invariant)")
+    if entry_ref is not None and entry_ref < decision:
+        out.append("entry_ref_utc before decision_utc (an entry cannot precede its signal)")
     return out
 
 
@@ -292,7 +309,8 @@ def record_candidate(db: Database, *, candidate_id: str, account_id: str, broker
                      bandit_version: str | None = None, feature_version: str | None = None,
                      feature_list_id: str | None = None, features: Mapping[str, float | None] | None = None,
                      available_utc_max: pd.Timestamp | None = None, snapshot_ref: str | None = None,
-                     arm_rule_version: int | None = None, boot_id: str | None = None) -> bool:
+                     arm_rule_version: int | None = None, boot_id: str | None = None,
+                     entry_ref_utc: pd.Timestamp | None = None, target_price: float | None = None) -> bool:
     """One exploration candidate at its decision (taken or not; a blocked one with mu 0 and its reason). True when
     written, False when `candidate_id` exists (the first record stands). `decision_utc` is the decision bar's close,
     the as-of point of every feature; `broker` is the recording account's broker (accounts.yaml `broker`: the key
@@ -300,23 +318,28 @@ def record_candidate(db: Database, *, candidate_id: str, account_id: str, broker
     `max_hold_s` its time limit. `features` is the snapshot as computed at the decision (the style's frozen list),
     `available_utc_max` the latest availability among its columns. `arm_rule_version`: the rule-code version in force
     at the decision (research/arm_rule_versions.py, BACKLOG 105). `boot_id`: the deciding engine start's id
-    (EngineConfig.boot_id; the nightly arm read proves what that start held, research/arm_integrity). Invalid input is
-    written quarantined."""
+    (EngineConfig.boot_id; the nightly arm read proves what that start held, research/arm_integrity). `entry_ref_utc`:
+    a level-touch candidate's replay start, the close of the bar that touched its level (None: the decision), and
+    `target_price` its target as a price. Invalid input is written quarantined, and so is a level lost on a restart
+    (OUTCOME_UNKNOWN)."""
     if not (candidate_id and account_id and broker and arm_id and family):
         raise ValueError("candidate_id, account_id, broker, arm_id and family are required")
     d = _ns(decision_utc)
     am = _ns(available_utc_max) if available_utc_max is not None else None
+    ref = _ns(entry_ref_utc) if entry_ref_utc is not None else None
     bad = _candidate_problems(style=style, tf=tf, side=int(side), stop_dist=float(stop_dist),
                               target_dist=float(target_dist), max_hold_s=int(max_hold_s), taken=bool(taken),
                               branch=branch, mu=mu, u=u, features=features, feature_list_id=feature_list_id,
-                              avail_max=am, decision=d)
+                              avail_max=am, decision=d, entry_ref=ref)
+    if ref is not None and blocked_reason == OUTCOME_UNKNOWN:
+        bad.append(f"{OUTCOME_UNKNOWN}: the touch is unknown, no label")
     feats = None if features is None else json.dumps({k: _finite(v) for k, v in features.items()})
     row = (candidate_id, account_id, broker, arm_id, arm_config_hash, family, style, tf, int(side),
            int(bool(is_control)), d, session_day(_ts(d)), _finite(stop_dist), _finite(target_dist), int(max_hold_s), int(bool(taken)),
            blocked_reason, branch, _finite(u), _finite(mu), _finite(tau_arm), _finite(pi_rand_arm), _finite(arm_share),
            _finite(meta_p),
            model_version, bandit_version, feature_version, feature_list_id, feats, am, snapshot_ref,
-           "; ".join(bad) or None, now_ns(), arm_rule_version, boot_id)
+           "; ".join(bad) or None, now_ns(), arm_rule_version, boot_id, ref, _finite(target_price))
     with db.write() as conn:
         cur = conn.execute(f"INSERT OR IGNORE INTO exploration_obs ({', '.join(_CANDIDATE_COLS)}) "
                            f"VALUES ({', '.join('?' * len(_CANDIDATE_COLS))})", row)
@@ -416,7 +439,7 @@ def read_obs(db: Database, *, broker: str | None = None, style: str | None = Non
         where.append(f"void.candidate_id IS NULL AND {lbl}.{_LABEL_SQL[replay_version]['label_sim_r']} IS NOT NULL "
                      f"AND {lbl}.label_exit_ns <= ?")
         params.append(_ns(as_of))
-    sel = ", ".join(f"r.{src} AS _r2_{dst}" for dst, src in _LABEL_SQL[REPLAY_V2].items())
+    sel = ", ".join(f"{src if '(' in src else 'r.' + src} AS _r2_{dst}" for dst, src in _LABEL_SQL[REPLAY_V2].items())
     with db.connection() as conn:
         df = pd.read_sql_query(
             f"SELECT o.*, void.candidate_id IS NOT NULL AS _void, {sel} FROM exploration_obs o "
@@ -438,11 +461,12 @@ def read_obs(db: Database, *, broker: str | None = None, style: str | None = Non
         inst = arm_spec.arm_instruments() if instruments is None else instruments
         df = df[df["arm_id"].map(lambda a: inst.get(str(a))) == instrument].reset_index(drop=True)
     for c, name in (("decision_ns", "decision_utc"), ("entry_ns", "entry_utc"), ("exit_ns", "exit_utc"),
-                    ("label_exit_ns", "label_exit_utc"), ("available_utc_max_ns", "available_utc_max")):
+                    ("label_exit_ns", "label_exit_utc"), ("available_utc_max_ns", "available_utc_max"),
+                    ("entry_ref_ns", "entry_ref_utc")):
         df[name] = pd.to_datetime(pd.to_numeric(df.pop(c), errors="coerce"), unit="ns", utc=True)
     for c in ("taken", "is_control"):
         df[c] = df[c].astype(bool)
-    for c in ("label_sim_r", "label_mid_r", "label_fill_r", "stop_dist", "target_dist", "mu", "meta_p"):
+    for c in ("label_sim_r", "label_mid_r", "label_fill_r", "stop_dist", "target_dist", "mu", "meta_p", "target_price"):
         df[c] = pd.to_numeric(df[c], errors="coerce").astype(float)
     return df
 
@@ -495,6 +519,30 @@ class Replay(FrozenRecord):
     barrier: str
 
 
+def replay_start(row: Mapping[Any, Any]) -> pd.Timestamp:
+    """Where a candidate's replay starts and its hold counts from: a level-touch row's `entry_ref_utc` (the close of
+    its touch bar), else its decision (every other row, unchanged)."""
+    ref = row.get("entry_ref_utc")
+    return pd.Timestamp(row["decision_utc"] if ref is None or pd.isna(ref) else ref)
+
+
+def no_entry_reason(row: Mapping[Any, Any]) -> str | None:
+    """NO_ENTRY's reason when a level-touch candidate never became a trade, else None. Judged only on a row that
+    carries `entry_ref_utc`, so no other arm's blocked reason is ever read as one."""
+    ref, why = row.get("entry_ref_utc"), row.get("blocked_reason")
+    return str(why) if why in NO_ENTRY and ref is not None and not pd.isna(ref) else None
+
+
+def _target_price(row: Mapping[Any, Any]) -> float | None:
+    v = row.get("target_price")
+    return None if v is None or pd.isna(v) else float(v)
+
+
+def _target_dist(side: int, entry: float, target_dist: float, target_price: float | None) -> float:
+    """The target's distance from `entry`: to `target_price` when the target is a price, else `target_dist`."""
+    return target_dist if target_price is None else side * (target_price - entry)
+
+
 def _walk(t: pd.DatetimeIndex, k: int, deadline: pd.Timestamp, side: int, entry: float, stop_d: float,
           target_d: float, ex_open: np.ndarray, ex_high: np.ndarray, ex_low: np.ndarray,
           stop_overshoot: float = 0.0) -> tuple[pd.Timestamp, float, str] | None:
@@ -523,10 +571,11 @@ def _walk(t: pd.DatetimeIndex, k: int, deadline: pd.Timestamp, side: int, entry:
 
 def replay_label(bars_1m: pd.DataFrame, *, side: int, decision_utc: pd.Timestamp, stop_dist: float,
                  target_dist: float, max_hold_s: int, costs: ReplayCosts,
-                 entry_delay_s: float = 0.0) -> Replay | None:
+                 entry_delay_s: float = 0.0, target_price: float | None = None) -> Replay | None:
     """Net and gross R of one candidate on 1m bid/ask bars (stamped at their open). See the module docstring. The
     entry is the open of the minute holding decision + `entry_delay_s` (the order's send delay, `arms.send_delay_s`;
-    under a minute: the first minute after the decision)."""
+    under a minute: the first minute after the decision). `target_price`: the target as a price (a level-touch row);
+    an entry already at or past it is no trade (`target_passed`, 0 R)."""
     b = bars_1m.sort_values("ts_utc").reset_index(drop=True)
     t = pd.DatetimeIndex(pd.to_datetime(b["ts_utc"], utc=True)).as_unit("ns")
     deadline = pd.Timestamp(decision_utc) + pd.Timedelta(seconds=int(max_hold_s))
@@ -536,6 +585,9 @@ def replay_label(bars_1m: pd.DataFrame, *, side: int, decision_utc: pd.Timestamp
         return None
     ent, ex = ("ask", "bid") if side > 0 else ("bid", "ask")
     entry = float(b[f"{ent}_open"].iloc[k])
+    target_dist = _target_dist(side, entry, target_dist, target_price)
+    if target_price is not None and not target_dist > 0:
+        return Replay(exit_utc=sent, sim_r=0.0, mid_r=0.0, barrier="target_passed")
     net = _walk(t, k, deadline, side, entry, stop_dist, target_dist, b[f"{ex}_open"].to_numpy(float),
                 b[f"{ex}_high"].to_numpy(float), b[f"{ex}_low"].to_numpy(float))
     mids = {c: ((b[f"bid_{c}"] + b[f"ask_{c}"]) / 2).to_numpy(float) for c in ("open", "high", "low")}
@@ -626,21 +678,23 @@ def label_candidates(db: Database, bars_1m: pd.DataFrame, costs: ReplayCosts, *,
         obs = obs[obs["account_id"] == account_id]
     rows = []
     for r in obs.to_dict("records"):
-        delay = arm_spec.send_delay_s(str(r["arm_id"]), str(r["tf"]), pd.Timestamp(r["decision_utc"]))
-        rep = replay_label(bars, side=int(r["side"]), decision_utc=r["decision_utc"], stop_dist=float(r["stop_dist"]),
+        start, why = replay_start(r), no_entry_reason(r)
+        delay = arm_spec.send_delay_s(str(r["arm_id"]), str(r["tf"]), start)
+        rep = Replay(exit_utc=start, sim_r=0.0, mid_r=0.0, barrier=why) if why is not None else \
+            replay_label(bars, side=int(r["side"]), decision_utc=start, stop_dist=float(r["stop_dist"]),
                            target_dist=float(r["target_dist"]), max_hold_s=int(r["max_hold_s"]), costs=costs,
-                           entry_delay_s=delay)
+                           entry_delay_s=delay, target_price=_target_price(r))
         if rep is None or rep.exit_utc > cutoff:
             continue                                        # unresolved: stays NULL, never censored
         rows.append((_ns(rep.exit_utc), rep.sim_r, rep.mid_r, rep.barrier, costs.version, _ns(costs.effective_utc),
-                     now_ns(), r["candidate_id"]))
+                     now_ns(), _label_rule(r), r["candidate_id"]))
     done = 0
     if rows:
         with db.write() as conn:
             for row in rows:
                 done += conn.execute(
                     "UPDATE exploration_obs SET label_exit_ns = ?, label_sim_r = ?, label_mid_r = ?, label_barrier = ?, "
-                    "cost_model_version = ?, cost_effective_ns = ?, labelled_ns = ? "
+                    "cost_model_version = ?, cost_effective_ns = ?, labelled_ns = ?, label_rule = ? "
                     "WHERE candidate_id = ? AND label_sim_r IS NULL", row).rowcount
     return done
 
@@ -692,7 +746,7 @@ class ReplayV2(FrozenRecord):
     exit_utc: UtcTimestamp
     sim_r: float
     mid_r: float
-    barrier: Literal["stop", "target", "time"]
+    barrier: Literal["stop", "target", "time", "no_retest", "target_passed"]
     entry_price: float                  # the replay's entry (ask for a long, bid for a short), before any charge
     exit_price: float                   # a stop's includes the overshoot
     entry_charge_usd: float
@@ -705,14 +759,27 @@ def session_start(day: str) -> pd.Timestamp:
     return pd.Timestamp(eve.tz_localize(NEW_YORK).tz_convert("UTC"))
 
 
+def _label_rule(row: Mapping[Any, Any]) -> str | None:
+    """LEVEL_LABEL_RULE for a level-touch row, None for every other (its replay is unchanged)."""
+    ref = row.get("entry_ref_utc")
+    return None if ref is None or pd.isna(ref) else LEVEL_LABEL_RULE
+
+
+def _no_trade(at: pd.Timestamp, why: str) -> ReplayV2:
+    """The r2 label of a level-touch candidate that never traded: 0 R and no charge at `at`; prices 0 (there was no
+    trade to price)."""
+    return ReplayV2(exit_utc=at, sim_r=0.0, mid_r=0.0, barrier=why,  # type: ignore[arg-type]
+                    entry_price=0.0, exit_price=0.0, entry_charge_usd=0.0, exit_charge_usd=0.0)
+
+
 def replay_label_v2(bars_1m: pd.DataFrame, *, side: int, decision_utc: pd.Timestamp, stop_dist: float,
                     target_dist: float, max_hold_s: int, tf: str, costs: ReplayCostsV2, entry_delay_s: float = 0.0,
-                    sessions: SessionTable = DEFAULT_SESSIONS) -> ReplayV2 | None:
+                    sessions: SessionTable = DEFAULT_SESSIONS, target_price: float | None = None) -> ReplayV2 | None:
     """r2 label of one candidate on 1m bid/ask bars: r1's path (entry at the open of the minute holding decision +
     `entry_delay_s`, barriers minute by minute, the stop first), with a 1m/5m time limit from decision + delay, the
     measured entry leg of the entry minute's session, the stop's overshoot in its fill price, and the target or time
     leg of the exit minute's session. The gross `mid_r` is r1's (no cost). None when unresolved, and when the bars
-    have no entry minute (never a later minute's open)."""
+    have no entry minute (never a later minute's open). `target_price` as r1."""
     b = bars_1m.sort_values("ts_utc").reset_index(drop=True)
     t = pd.DatetimeIndex(pd.to_datetime(b["ts_utc"], utc=True)).as_unit("ns")
     decision = pd.Timestamp(decision_utc)
@@ -724,6 +791,9 @@ def replay_label_v2(bars_1m: pd.DataFrame, *, side: int, decision_utc: pd.Timest
         return None
     ent, ex = ("ask", "bid") if side > 0 else ("bid", "ask")
     entry = float(b[f"{ent}_open"].iloc[k])
+    target_dist = _target_dist(side, entry, target_dist, target_price)
+    if target_price is not None and not target_dist > 0:
+        return _no_trade(sent, "target_passed")
     path = (b[f"{ex}_open"].to_numpy(float), b[f"{ex}_high"].to_numpy(float), b[f"{ex}_low"].to_numpy(float))
     net = _walk(t, k, deadline, side, entry, stop_dist, target_dist, *path)
     mids = {c: ((b[f"bid_{c}"] + b[f"ask_{c}"]) / 2).to_numpy(float) for c in ("open", "high", "low")}
@@ -911,15 +981,18 @@ def pinned_costs(costs: ReplayCostsV2, costs_hash: str) -> CostOfDay:
 
 _REPLAY_ROW_COLS = ("candidate_id", "arm_id", "tf", "side", "decision_utc", "session_day", "stop_dist", "target_dist",
                     "max_hold_s")
+# a level-touch row's columns (migration 61): a caller's frame without them replays from the decision as before
+_LEVEL_ROW_COLS = ("entry_ref_utc", "target_price", "blocked_reason")
 
 
 def replay_frame_v2(bars_1m: pd.DataFrame, rows: pd.DataFrame, cost_of_day: CostOfDay, *,
                     cutoff: pd.Timestamp) -> pd.DataFrame:
     """r2 labels of `rows` (read_obs columns) on the bars before `cutoff`, each with the model of its session day
     (`cost_of_day`), whose fills must all precede that day's start (point in time; ValueError otherwise). A
-    candidate decided before the first bar, or whose label does not resolve by `cutoff`, gets no row."""
+    candidate whose replay starts before the first bar, or whose label does not resolve by `cutoff`, gets no row. A
+    level-touch row starts at its touch (`replay_start`); one that never traded is 0 R (`no_entry_reason`)."""
     cols = ["candidate_id", "label_exit_ns", "sim_r", "mid_r", "barrier", "entry_price", "exit_price",
-            "entry_charge_usd", "exit_charge_usd", "cost_model_version", "cost_effective_ns"]
+            "entry_charge_usd", "exit_charge_usd", "cost_model_version", "cost_effective_ns", "label_rule"]
     holdout_guard.refuse_labels(rows, what="forward replay rows")     # S1, N1: no label reads a holdout bar
     bars = bars_1m[pd.to_datetime(bars_1m["ts_utc"], utc=True) < cutoff] if not bars_1m.empty else bars_1m
     if not bars.empty:                                 # a broker store holds holdout minutes; no row reads them
@@ -928,30 +1001,31 @@ def replay_frame_v2(bars_1m: pd.DataFrame, rows: pd.DataFrame, cost_of_day: Cost
         return pd.DataFrame(columns=cols)
     first = pd.Timestamp(pd.to_datetime(bars["ts_utc"], utc=True).min())
     out = []
-    for r in rows[list(_REPLAY_ROW_COLS)].to_dict("records"):
-        decision = pd.Timestamp(r["decision_utc"])
-        if decision < first:
+    for r in rows[[*_REPLAY_ROW_COLS, *(c for c in _LEVEL_ROW_COLS if c in rows)]].to_dict("records"):
+        begin, why = replay_start(r), no_entry_reason(r)
+        if begin < first and why is None:
             continue                                        # its entry minute is not in these bars
         start = session_start(str(r["session_day"]))
         costs = cost_of_day(start)
         if not costs.effective_utc < start:
             raise ValueError(f"r2 cost model {costs.version} effective at {costs.effective_utc}, not before the "
                              f"session day of {r['candidate_id']} ({start}): labels must be point in time")
-        delay = arm_spec.send_delay_s(str(r["arm_id"]), str(r["tf"]), decision)
-        rep = replay_label_v2(bars, side=int(r["side"]), decision_utc=decision, stop_dist=float(r["stop_dist"]),
-                              target_dist=float(r["target_dist"]), max_hold_s=int(r["max_hold_s"]), tf=str(r["tf"]),
-                              costs=costs, entry_delay_s=delay)
+        delay = arm_spec.send_delay_s(str(r["arm_id"]), str(r["tf"]), begin)
+        rep = _no_trade(begin, why) if why is not None else \
+            replay_label_v2(bars, side=int(r["side"]), decision_utc=begin, stop_dist=float(r["stop_dist"]),
+                            target_dist=float(r["target_dist"]), max_hold_s=int(r["max_hold_s"]), tf=str(r["tf"]),
+                            costs=costs, entry_delay_s=delay, target_price=_target_price(r))
         if rep is None or rep.exit_utc > cutoff:
             continue                                        # unresolved: no row, never censored
         out.append((r["candidate_id"], _ns(rep.exit_utc), rep.sim_r, rep.mid_r, rep.barrier, rep.entry_price,
                     rep.exit_price, rep.entry_charge_usd, rep.exit_charge_usd, costs.version,
-                    _ns(costs.effective_utc)))
+                    _ns(costs.effective_utc), _label_rule(r)))
     return pd.DataFrame(out, columns=cols)
 
 
 def entry_bar_missing(bars_1m: pd.DataFrame, rows: pd.DataFrame) -> int:
-    """How many of `rows` (read_obs columns) decided inside the bars' span have no bar at their entry minute (decision
-    + the arm's send delay, floored): unresolved by r1 and r2 alike, never entered at a later minute's open (quant
+    """How many of `rows` (read_obs columns) decided inside the bars' span have no bar at their entry minute (decision,
+    or a level-touch row's touch, + the arm's send delay, floored; a break that never traded needs none): unresolved by r1 and r2 alike, never entered at a later minute's open (quant
     re-check N4: reported nightly)."""
     if bars_1m.empty or rows.empty:
         return 0
@@ -959,8 +1033,10 @@ def entry_bar_missing(bars_1m: pd.DataFrame, rows: pd.DataFrame) -> int:
     have = set(t)
     lo, hi = t.min(), t.max()
     n = 0
-    for r in rows[["arm_id", "tf", "decision_utc"]].to_dict("records"):
-        decision = pd.Timestamp(r["decision_utc"])
+    for r in rows[["arm_id", "tf", "decision_utc", *(c for c in _LEVEL_ROW_COLS if c in rows)]].to_dict("records"):
+        if no_entry_reason(r) is not None:
+            continue
+        decision = replay_start(r)
         sent = (decision + pd.Timedelta(seconds=arm_spec.send_delay_s(str(r["arm_id"]), str(r["tf"]), decision))
                 ).floor("min")
         n += int(lo <= decision and sent <= hi and sent not in have)
@@ -993,15 +1069,19 @@ def label_candidates_v2(db: Database, bars_1m: pd.DataFrame, cost_of_day: CostOf
     f = replay_frame_v2(bars_1m, obs, cost_of_day, cutoff=cutoff)
     if f.empty:
         return 0
+    # the table's CHECK names the three trade barriers only, so a row that never traded is 'time' there with its reason in
+    # `no_entry`; `read_obs` reads the reason back as the barrier (migration 61)
     rows = [(r["candidate_id"], REPLAY_V2, int(r["label_exit_ns"]), float(r["sim_r"]), float(r["mid_r"]),
-             str(r["barrier"]), float(r["entry_price"]), float(r["exit_price"]), float(r["entry_charge_usd"]),
-             float(r["exit_charge_usd"]), str(r["cost_model_version"]), int(r["cost_effective_ns"]), now_ns())
+             "time" if r["barrier"] in NO_ENTRY else str(r["barrier"]), float(r["entry_price"]), float(r["exit_price"]), float(r["entry_charge_usd"]),
+             float(r["exit_charge_usd"]), str(r["cost_model_version"]), int(r["cost_effective_ns"]), now_ns(),
+             str(r["barrier"]) if r["barrier"] in NO_ENTRY else None,
+             None if pd.isna(r["label_rule"]) else str(r["label_rule"]))
             for r in f.to_dict("records")]
     with db.write() as conn:
         return sum(conn.execute("INSERT OR IGNORE INTO exploration_replay (candidate_id, replay_version, label_exit_ns, "
                                 "sim_r, mid_r, barrier, entry_price, exit_price, entry_charge_usd, exit_charge_usd, "
-                                "cost_model_version, cost_effective_ns, labelled_ns) "
-                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", row).rowcount for row in rows)
+                                "cost_model_version, cost_effective_ns, labelled_ns, no_entry, label_rule) "
+                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", row).rowcount for row in rows)
 
 
 # ---------------------------------------------------------------------------------------------- MFE / MAE (aux 55)
@@ -1026,7 +1106,7 @@ class ReplayExcursion(FrozenRecord):
 
 def replay_excursion(bars_1m: pd.DataFrame, *, side: int, decision_utc: pd.Timestamp, stop_dist: float,
                      target_dist: float, max_hold_s: int, tf: str, entry_delay_s: float = 0.0,
-                     presorted: bool = False) -> ReplayExcursion | None:
+                     presorted: bool = False, target_price: float | None = None) -> ReplayExcursion | None:
     """The excursion of one candidate along `replay_label_v2`'s path: entry at the paying-side open of the minute
     holding decision + `entry_delay_s`, the 1m/5m deadline from decision + delay, the exit minute and barrier of the
     walk without the stop overshoot (the overshoot moves the fill, never the exit minute: `replay_label_v2` asserts it).
@@ -1048,6 +1128,7 @@ def replay_excursion(bars_1m: pd.DataFrame, *, side: int, decision_utc: pd.Times
         return None
     ent, ex = ("ask", "bid") if side > 0 else ("bid", "ask")
     entry = float(b[f"{ent}_open"].iloc[k])
+    target_dist = _target_dist(side, entry, target_dist, target_price)
     walk = _walk(t, k, deadline, side, entry, stop_dist, target_dist, b[f"{ex}_open"].to_numpy(float),
                  b[f"{ex}_high"].to_numpy(float), b[f"{ex}_low"].to_numpy(float))
     if walk is None:
@@ -1076,11 +1157,13 @@ def label_excursions(db: Database, bars_1m: pd.DataFrame, *, broker: str, cutoff
     own minutes, as the labeller reads them). The recomputed path must reproduce its r2 row's exit minute, barrier and
     entry price; otherwise the bars changed since labelling and nothing is written (`mismatch`). `no_path`: the bars do
     not cover it (older than the labeller's window, or a hole). A label is outcome information about a closed path: it
-    is never a feature, and no reader may join it before `label_exit_ns`."""
+    is never a feature, and no reader may join it before `label_exit_ns`. A level-touch row that never traded
+    (`no_entry`) has no path and stays NULL."""
     out = {"written": 0, "mismatch": 0, "no_path": 0}
     if bars_1m.empty:
         return out
-    where = ["o.broker = ?", "o.label_mfe_r IS NULL", "o.quarantine IS NULL", "r.label_exit_ns <= ?"]
+    where = ["o.broker = ?", "o.label_mfe_r IS NULL", "o.quarantine IS NULL", "r.no_entry IS NULL",
+             "r.label_exit_ns <= ?"]
     params: list[Any] = [REPLAY_V2, broker, _ns(cutoff)]
     if account_id is not None:
         where.append("o.account_id = ?")
@@ -1088,7 +1171,7 @@ def label_excursions(db: Database, bars_1m: pd.DataFrame, *, broker: str, cutoff
     with db.connection() as conn:
         todo = pd.read_sql_query(
             "SELECT o.candidate_id, o.arm_id, o.tf, o.side, o.decision_ns, o.stop_dist, o.target_dist, o.max_hold_s, "
-            "r.label_exit_ns, r.barrier, r.entry_price FROM exploration_obs o JOIN exploration_replay r "
+            "o.entry_ref_ns, o.target_price, r.label_exit_ns, r.barrier, r.entry_price FROM exploration_obs o JOIN exploration_replay r "
             "ON r.candidate_id = o.candidate_id AND r.replay_version = ? "
             f"WHERE {' AND '.join(where)} ORDER BY o.decision_ns", conn, params=params)
     if todo.empty:
@@ -1096,11 +1179,12 @@ def label_excursions(db: Database, bars_1m: pd.DataFrame, *, broker: str, cutoff
     bars = bars_1m[pd.to_datetime(bars_1m["ts_utc"], utc=True) < cutoff].sort_values("ts_utc").reset_index(drop=True)
     rows: list[tuple[Any, ...]] = []
     for r in todo.to_dict("records"):
-        decision = pd.Timestamp(int(r["decision_ns"]), tz="UTC")
+        ref = r["entry_ref_ns"]                             # a level-touch row's path starts at its touch, as its label's
+        decision = _ts(r["decision_ns"] if ref is None or pd.isna(ref) else ref)
         delay = arm_spec.send_delay_s(str(r["arm_id"]), str(r["tf"]), decision)
         e = replay_excursion(bars, side=int(r["side"]), decision_utc=decision, stop_dist=float(r["stop_dist"]),
                              target_dist=float(r["target_dist"]), max_hold_s=int(r["max_hold_s"]), tf=str(r["tf"]),
-                             entry_delay_s=delay, presorted=True)
+                             entry_delay_s=delay, presorted=True, target_price=_target_price(r))
         if e is None:
             out["no_path"] += 1
             continue
@@ -1843,5 +1927,5 @@ __all__ = ["ALLOCATOR_EQUAL", "ALLOCATOR_THOMPSON", "Allocator", "allocate", "CA
            "REPLAY_V1", "REPLAY_V2", "ReplayCostsV2", "ReplayV2", "fill_replay_pairs", "label_candidates_v2",
            "ledger_legs", "replay_costs_v2", "replay_label_v2", "synthetic_stop_fills", "void_ids",
            "void_non_gold_labels", "CostOfDay", "bar_implied_stop_legs", "cost_model_hash", "daily_costs_v2",
-           "pinned_costs", "replay_frame_v2", "session_start", "EXCURSION_VERSION", "ReplayExcursion",
+           "pinned_costs", "replay_frame_v2", "replay_start", "no_entry_reason", "LEVEL_LABEL_RULE", "NO_ENTRY", "session_start", "EXCURSION_VERSION", "ReplayExcursion",
            "label_excursions", "replay_excursion"]

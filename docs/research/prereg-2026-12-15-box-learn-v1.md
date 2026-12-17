@@ -773,3 +773,38 @@ session x side" and the kills. This erratum adds what they leave open. It change
     is reported as a sensitivity only, with the 1.5x stress; it never decides the read.
 28. **Kills: unchanged** (§A4 and ADR 0125 §7): £150 loss cap; 3 disaster-stop exits in 5 session days; fill-minus-
     replay mean below -0.3 R over >= 50 fills; the control stops recording. The read adds none.
+
+## Card errata rev 5d (2026-12-17, outcome-blind and label-blind: no BXL/BXLC row exists; K-neutral)
+
+Quant review of the DR carrier, F1, F4, F6, F7 and F9. It fixes the population, dates, label rule and reporting of the
+first demo read before the first row. It changes no arm, cap, kill, gate, K or hash.
+
+29. **Population of the edge contrast (item 24).** All **touched** candidates of both legs, whether taken or refused by
+    a cap, `max_open`, the per-trade `max_loss` or a filter common to both legs. The twin never reaches the send step, so
+    its touches are never filtered there; comparing the arm's fills with all twin touches would be a filtered sample
+    against an unfiltered one.
+    - **Primary: the per-break mean.** Every armed break counts once: a touched one at its replay label, one with no
+      retest (`no_retest`) at 0 R, and one whose quote was already at or past the next box (`target_passed`) at 0 R.
+      A level armed when the engine stopped (`lost_on_restart`) has an unknown outcome: it is kept, quarantined, never
+      labelled and in neither mean.
+    - **Secondary: the per-fill mean**, over touched candidates that became a trade in the replay. The `no_retest` and
+      `target_passed` counts are stated per leg and T beside both means.
+30. **Dates (replaces item 25's "2027-02-04 if since is 2026-12-21").** The end is the hashed `end_utc`,
+    2027-02-02T22:00Z, whatever the start. `since` is the day of the first recorded row. A window shorter than 45 days is
+    accepted; `end_utc` is never moved to restore it, because that would change the hash and need a new K row.
+31. **Label rule.** The demo rows carry the label rule **`touch-anchor-1`** (`label_rule`, aux migration 61;
+    `exploration_data.LEVEL_LABEL_RULE`) on both replays, r1 and r2. A candidate is decided at its break's close and
+    replayed from the open of the minute after its touch bar's close. The hold counts from that touch, the target is the
+    next box's edge as a price, and `no_retest` and `target_passed` are 0 R at no cost. Any change to the entry, the hold
+    or these two rules is a new label rule name, never a rewrite. The read names this rule beside item 27's label hash
+    and cost version. Item 27's cost pin stands: an r2 row stores its entry and exit prices, so the read can cost the
+    same path with the pinned model.
+32. **`snapshot_ref`.** The nightly snapshot of the 97-column pool (§A4 table, row 3) is **deferred**. `snapshot_ref` is
+    a key (the T, the break's close, the level, the target and D_T), not a stored snapshot. Stage B rebuilds every feature
+    as-of `available_utc` <= `decision_utc`. A truncation test on that rebuild (appending later bars changes no past row)
+    must pass **before Stage B reads any demo row**.
+33. **Reported with every read, interim ones included:**
+    - the DISASTER_TOO_WIDE share per T (the engine's `arm_cap` refusal: D_T x lot above the arm's `max_loss`), because
+      these refusals leave volatile days out of the fills;
+    - ARMED breaks with no outcome (`lost_on_restart` rows, and any with no row at all), per leg and T.
+      Above 2 % is investigated before the read is used.
