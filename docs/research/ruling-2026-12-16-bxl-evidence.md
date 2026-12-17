@@ -53,6 +53,11 @@ while every other path still refuses?
    On any day the evaluator does not read, the research director demotes the arms the next morning. If a BXLC* twin
    records no candidate on a day its arm traded, the arm is switched off that day (same reason as the GD-1 control
    finding).
+   *Implementation (2026-12-17, before the first order; quant F5, trading-safety M2).* Both rules are automated in
+   `goldbot/engine/data_arm_kills.py` as latches recomputed from aux.db, so a restart keeps them: (a) 3 disaster-stop
+   exits within 5 session days; (b) twin not recording, read as M = 5 or more breaks recorded by the arm over N = 2
+   session days, both over, with no row of its BXLC* twin. Rule (b) replaces the one-day wording above, which a
+   single quiet day of a random ladder would trip. The fill-minus-replay gap stays the evaluator's daily read.
 8. **What this costs and what it is for.** This is a data purchase, not an edge claim. No gross edge is asserted, so
    the cost-aware card rule (2 × cost) does not apply. The worst case is bounded at £450 of demo money (3 × £150).
    The value is the fill-vs-label gap and the labels for Stage B. The fills are never promotion evidence, never

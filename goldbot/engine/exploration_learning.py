@@ -19,7 +19,8 @@ qualification, inside bounds of its own:
   stops + the new trade's loss would reach the cap (`learning_loss_cap`, trading-safety L1). The arm retires on whichever comes
   first: LEARNING_READ_FILLS (300) admissible fills (`exploration_arm_learning_read_due`: its read is due), a loss of
   `loss_cap_gbp` or more (`exploration_arm_learning_loss_cap`), or a day past `until`
-  (`exploration_arm_learning_expired`). A control dedicated to learning arms (`research.arms.dedicated_control_of`)
+  (`exploration_arm_learning_expired`); a box-learn-v1 data arm also at the kill rules of `data_arm_kills` (3
+  disaster-stop exits in 5 session days, its twin not recording). A control dedicated to learning arms (`research.arms.dedicated_control_of`)
   retires with them once none of the arms it serves here may enter (an arm whose cost stop suspended it may not:
   trading-safety L2). The verdict is recomputed from the ledger on every
   read, so it holds across a restart.
@@ -208,11 +209,13 @@ def refresh(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
         _stop(eng, ex, _controls(ex, set()), now)
         return
     caps = eng.gate.limits.exploration_arms
+    from goldbot.engine import data_arm_kills
     try:
         with ex.db.connection() as conn:
             reads = {a: read(conn, a, caps.get(a, max(caps.values(), default=0.0)), since_of(ex.arms[a]),
                              read_accounts(eng, ex.arms[a]))
                      for a in due}
+            kills = {a: data_arm_kills.verdict(eng, ex, conn, ex.arms[a], since_of(ex.arms[a]), now) for a in due}
     except Exception as exc:
         ex.learning_ok = False
         log.warning("learning arms' ledger unreadable (%s): learning entries refused", type(exc).__name__)
@@ -239,5 +242,7 @@ def refresh(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
             stops[a] = (LOSS_CAP, f"{LEARNING_RULE}: learning_loss_cap {block.loss_cap_gbp:g} reached", detail)
         elif today > pd.Timestamp(block.until, tz="UTC"):
             stops[a] = (EXPIRED, f"{LEARNING_RULE}: learning_expired after {block.until}", detail)
+        elif (kill := kills[a]) is not None:
+            stops[a] = (kill[0], f"{LEARNING_RULE}: {kill[1]}", {**detail, **kill[2]})
     stops |= _controls(ex, set(stops))
     _stop(eng, ex, stops, now)
