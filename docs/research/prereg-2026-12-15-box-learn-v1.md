@@ -620,3 +620,156 @@ C_rand and C_perm. The combination-rule cap stays at 40. Is that honest, or shou
   - rev 5: frozen.
 - RD (§9 over-cap note): signed with conditions at 8716ef94 (§9).
 - quant (§9 over-cap note): signed 2026-12-15 (§9).
+
+## Card errata rev 5a (2026-12-15, quant-ruled, label-blind, K-neutral)
+
+Errata only. The frozen body (rev 5, `4e7a32611b26ca7b575e5abe8dffd93b03d615b4`) is unchanged. These rulings were
+made before any label exists; they change no menu, gate, control, floor or K.
+
+1. **Group D.** "Group D = `self_retrain.FEATURES` less `history_rows.STRUCTURAL_NAN` (d1_atr_ratio_14_100, d1_rv_ratio): the 37 columns of `history_rows.INPUTS_38`, signed as `self_retrain.design`, names listed in POOL."
+   - Count note (checked 2026-12-15): `len(self_retrain.FEATURES)` is 39 and `len(history_rows.INPUTS_38)` is 38
+     (37 features + side).
+   - So the body's "the 37 frozen `self_retrain.FEATURES`" (§B1) means 39 less the 2 structural-NaN columns.
+   - The pool stays at 97.
+2. **Missing rungs.** "A missing rung is NaN. LightGBM uses native NaN handling. The NN imputes the training-fold mean, and tf is the missing flag (missingness is fully determined by tf). |ρ| is computed on rows where both columns are non-missing."
+   - This replaces the body's "imputed with a constant" (§B1).
+3. **Group E.** "Group E is NaN before 2010. The test_old read binds on the model as fitted, with E missing. This is stated next to the verdict."
+4. **Parity.** "C5 is run on the box-learn pool per T. Structural NaN is not a parity failure."
+   - The body's parity rule stands: a D column failing at any T is NaN everywhere.
+5. **Zero-height boxes.** "break_depth_h is NaN when the box height is 0. S_box and S_bh are infeasible on those rows."
+6. **Serving.** "Serving computes k0 from minutes as known at decision_utc."
+   - A **planted-correction test** must land before Stage C. A minute revised after decision_utc (a broker M1 correction
+     planted in the store) must leave the served k0 features and the decision bit-identical to those computed from
+     the minutes as known at decision_utc.
+7. **Accepted feature readings** (as implemented in `goldbot/research/box_learn_features.py` at 9814a35a, branch
+   `research/box-learn-features`):
+   - body_frac signed by side;
+   - box_age and box_touches over closed bars to t;
+   - room_opp excludes the broken box;
+   - mfi_turn unsigned;
+   - mfi_minmax5: min for a long, max for a short;
+   - box_pos: one signed column;
+   - atr_ratio = ATR14 / ATR100;
+   - group F: the with/against mapping and the confluence rule as in that file.
+8. **Candidate volume.**
+   - The feature lane measured about 836 candidates a month (March 2012) against the card's estimate (§A4, §9).
+   - This is pending reconciliation against `arm_rules_redbox.events`. If it matches, the gap is an estimate error
+     only, and the floors, DSR, embargo and gates are unchanged.
+   - Any other outcome returns to the quant before the first label.
+9. **Pool frozen definition: to be pinned before the first label.**
+   - Module: `goldbot/research/box_learn_features.py`, object `POOL`.
+   - **Pinned 2026-12-15:** `goldbot/research/box_learn_features.py` object `POOL`, commit **31347226** (branch
+     `research/box-learn-features`), file sha256
+     **e44f3187904023833c9be844d63335be505e1e4c07dae64b999c7086bf9483ab**. Re-verified with
+     `git show 31347226:goldbot/research/box_learn_features.py | shasum -a 256`.
+   - The first label refuses to run unless the file it imports hashes to this value.
+
+### Rev 5a label errata (2026-12-15, quant-ruled, label-blind, K-neutral)
+
+10. **Half spread and tick.** "h = half the quoted-spread component of the W2 cost of record, frozen in the label hash and scaled by the session factor of the fill minute. The tick is 0.01. Slippage stays in the round trip."
+11. **Secondary timeframes.** "5m, 2h, 1d and 1w give candidates and context only. They have no labels. 1w gives 0 candidates (its boxes need 313 weekly bars), stated as a fact."
+12. **Session costs.** "Half the round trip is charged at the entry session's factor and half at the exit session's factor. h follows item 1."
+    - "Item 1" here means item 10 above, the half-spread rule.
+13. **Hold, purge and embargo.**
+    - The hold is counted from the fill bar.
+    - Purge = entry window + hold.
+    - The 5-day embargo covers the longest case: a 16 h entry window (4 × 4h) plus the 96 h 4h hold.
+14. **Levels.**
+    - X_kz and X_kz80 target the zone's near edge.
+    - S_swing pivots are confirmed on closed bars before the decision; the per-event prefix test covers them.
+    - A missing level is NA, and the template is infeasible.
+    - A target touched on the fill bar is ignored.
+15. **Loss.** "The level-value head is trained on unclipped ATR_T labels with Huber δ = 1.0 ATR_T."
+    - This replaces the body's "masked Huber (δ 2 R) on the clipped labels" (§B3).
+    - Scope (quant, confirmed): "The level head trains on unclipped ATR_T labels with Huber δ = 1.0 ATR_T (Huber bounds outlier influence), so the rev-2 finding 2 clip no longer applies to the level head; the ±10 R clip applies only to own-R quantities (P1, own-R reporting, the kill e-process), and every ATR_T read (P1b, P2, the argmax) uses unclipped ATR_T."
+16. **test_old boundary.**
+    - 2008-09 bars are allowed as warm-up state.
+    - "test_old events whose label horizon crosses 2010-01-01 are dropped."
+17. **GBPUSD.** "GBPUSD = the broker's GBPUSD daily close of 2026-12-14, the last before signing. Its value and source are written into the spec hash."
+18. **Candidate volume (amends item 8): the reconciliation binds before the freeze.**
+    - The labels lane measured 2012 at 15m 7,816 (about 30 a day), 1h 1,939 and 4h 499. That puts the fit windows at
+      about 110k events, against the card's estimate of about 33k (§9).
+    - The freeze of the label spec waits on the reconciliation against `arm_rules_redbox.events`.
+    - If the counts match, the card's volume figures and its compute estimate (§9) are an estimate error only, and the
+      floors, DSR, embargo and gates are unchanged.
+19. **Item 18 reconciled (2026-12-15).**
+    - **Finding.** The feature lane's March 2012 count matches `arm_rules_redbox.events` exactly: 836 = 637 at 15m,
+      159 at 1h and 40 at 4h. This is an estimate error in the card, not a candidate bug.
+    - **Why the RBR arm path shows 278 / 115 / 40.** It adds filters that the card's event does not have: it drops
+      structural stops under $1 (329 at 15m), events with no next box (26) and the common filters.
+    - **Unchanged:** the floors, DSR, embargo and gates.
+    - **The card's figures, restated (they replace §A4's expected volume, §9's compute and §B5's power note; the
+      frozen body is not edited):**
+      - **Volume.** 2012: 15m 7,816 (about 30 a day), 1h 1,939 (about 7.5), 4h 499 (about 2). The fit windows
+        (2003-05 + 2010-17) hold about 110k events, not about 33k. Demo fills are still bounded by max_open, the retest
+        and the loss caps. Every candidate is replay-labelled.
+      - **Compute.** About 5-7 h of Mac wall time for the history build, labels for 180 templates, stability selection,
+        25 NN fits and SHAP. Zero spend.
+      - **Power.** At a bound of 1 − 0.05/6 with a per-trade SD of about 1.2, a +0.10 kept edge needs about 1,000
+        filled kept trades. The OOF years 2014-17 hold about 30k (15m), 7.5k (1h) and 2k (4h) candidates. All three
+        clear the 400-candidate and 60-per-year floors. 4h reaches 1,000 kept only at a keep-times-fill share of
+        about 0.5 or more, so a 4h NULL is still read as "NULL (underpowered)" when it falls short.
+
+## Card errata rev 5b (2026-12-15, quant-ruled, label-blind, K-neutral)
+
+20. **C5 outcome: all 37 group D columns are NaN at every T.** D is masked because 4h parity was untestable at
+    n < 30, not because disagreement was shown. The ruling:
+    - **No row floor waiver.** `history_rows.parity_stats` fails closed at the n floor ("anything not shown to agree
+      fails"). Body line 266 applies a failure at any T to every T, and erratum 4 judges per T.
+    - **No warm-up from the holdout.** Warming up from holdout bars is refused (lines 27 and 92). The 2008-09
+      allowance covers test_old only.
+    - **The sources.** The ruled feeds are one continuous source per broker: icm-demo and vantage-demo, from the Mac
+      broker_m1 captures of 2026-10-01 to 2026-11-25. They are not stitched together.
+    - **What the models get.** Their inputs are chosen from the remaining 60 pool columns: groups A, B, C, E, F and
+      the rest. The ≤40 cap and fold-internal selection are unchanged.
+    - **Putting D back.** Restoring D needs a new card revision under §9's K rules, once broker history is long
+      enough.
+21. **Infeasible stops.** Where S_box or S_bh is infeasible on a row (box height 0, which is 50-57% of events and
+    stated with the verdict), the stop is left out for that row. It is never chosen there and never scored as a loss
+    or as zero.
+22. **`tsmom_score` at 4h is structural NaN.** It stays a pooled column; no column is dropped for its NaN share.
+
+## Card errata rev 5c (2026-12-16, outcome-blind: no BXL/BXLC fill or twin row exists; K-neutral)
+
+The first demo read of the take-all arms (§A4). The body and `learning-2026-11-02.md` §Stops already fix the read at
+300 admissible fills, the end at since + 45 days, the dedicated control, the net-R comparison "on the same risk day x
+session x side" and the kills. This erratum adds what they leave open. It changes no arm, cap, kill, gate or K.
+
+23. **Metric, per T, icm-probe binding (vantage-demo and pooled reported only):**
+    - **£ net**: broker-reconciled GBP P&L of admissible fills at the account lot (0.01), per fill and in total, with
+      its 95 % interval; and net R in own R (R = D_T at decision);
+    - censored fills counted apart, never in the mean; an unreadable fill counts as a loss at D_T plus its round trip.
+24. **Comparison with the twin (BXL<T> vs BXLC<T>), three contrasts, each with its 95 % interval:**
+    - **Edge (primary):** the arm's own replay label minus the twin's replay label, matched on risk day x session x
+      side, in R and £ at 0.01 lot. Like is compared with like (replay vs replay, one cost function).
+    - **£ vs twin (reported):** arm broker £ net minus twin replay £ net per matched cell.
+    - **Execution:** arm fill minus its own replay label (the §A4 kill quantity).
+    - **Interval:** arm and twin resampled **jointly by day** (one draw takes both legs of a day), 2,000 draws, seed
+      20261215; the ISO-week bound is also computed and **the wider is used** (as §B5).
+25. **Read date and n.** The read is due at the earlier of 300 admissible fills and the arm's `until` (since + 45
+    days; 2027-02-04 if since is 2026-12-21). Interim reads (the daily gap, ADR 0125 §7) are descriptive and decide
+    only the existing kills. A T with < 30 admissible fills at the due date is reported "NOT_READY".
+26. **MDE, stated before the first fill.** No icm-probe box-break fills are available read-only in local data (local
+    aux.db snapshots end before RB15/RBR15 traded), so the read uses an **assumed** per-trade sd of 1.2 R (§B5,
+    erratum 19) and a day sd of 1.25 R (2026-12-16 scorecard, GD-1 twin). MDE (two-sided 0.05, power 0.80) =
+    2.80 x sd / sqrt(n), sd of the paired contrast = sqrt(2) x 1.2 = 1.70 R:
+
+    | n admissible fills | arm net vs 0 | arm vs twin | £ vs twin at 15m / 1h / 4h (R = £19 / £35 / £58) |
+    |---|---|---|---|
+    | 30 | 0.61 R | 0.87 R | £16 / £30 / £50 |
+    | 100 | 0.34 R | 0.48 R | £9 / £17 / £28 |
+    | 300 | 0.19 R | 0.27 R | £5.2 / £9.6 / £16 |
+
+    The day-cluster MDE at 32 trading days is about 0.62 R; the wider applies. The read **recomputes the MDE with the
+    realised sd** and states both. A +0.10 R edge needs about 2,260 matched fills, so every edge contrast here is
+    expected **"NULL (underpowered)"**; that is never read as no edge, and a positive point estimate is never edge
+    evidence (fills are never promotion evidence, §A4).
+27. **Cost of record, pinned.** Arm £ is broker-realised (no model). Every replay leg (arm label, twin) is costed by
+    the label spec's frozen cost (§A2, erratum 10: W2 cost of record x session factor, Asia 1.25 / London 1.65 /
+    New York 2.5, or COST-DEFAULT-REPIN's if published before the first label). The read names that label hash and
+    its cor version id with sha256; the latest at this erratum is `cor-2026-12-02.1`
+    (`config/cost_of_record_cor-2026-12-02.1.yaml`, sha256
+    63a13157090185674ae3eece6fb6bb9460ee5ed511ff0007a8ac3b7e3cc02c19). A version published after the first BXL fill
+    is reported as a sensitivity only, with the 1.5x stress; it never decides the read.
+28. **Kills: unchanged** (§A4 and ADR 0125 §7): £150 loss cap; 3 disaster-stop exits in 5 session days; fill-minus-
+    replay mean below -0.3 R over >= 50 fills; the control stops recording. The read adds none.
