@@ -2213,8 +2213,8 @@ It covers the demo exploring accounts, not the weekend lane. The reason says whi
   spent segment (rolled forward), day, 1m/5m `scalp_day_cap` or thin share is silence by design. Asia never counts.
 
 **Focus (owner directive 2026-12-15, box-learn-v1 only).** From 2026-12-15 an account whose every configured arm is
-off by a recorded decision (spec retired, not run, a replay_only row, or a learning row waiting for its K booking up
-to its `since` day) reads OK "no armed strategy (focus
+off by a recorded decision (spec retired, not run, a replay_only row, or a learning row waiting for its K booking or
+for its `since` day) reads OK "no armed strategy (focus
 2026-12-15: ...)": silent by decision, not a fault. One arm that may enter, or one refused for any other reason
 (unqualified, demoted at load, timeframe dark, no learning slot), and the account is judged by the two conditions
 above. After the review date (`FOCUS.review_by` in goldbot/ops/entry_silence.py, 2027-01-15) the same state WARNs:
@@ -2541,6 +2541,8 @@ closed). A learning run that ended (`until` past) is not a fault and is not list
 * **"waiting for their learning K booking"** (ok line): the row's own K row is not in the registry yet, so it and its
   twin send nothing, by decision. The evaluator books the K rows on the registry host; the engine reads them at its
   next start. From the day after the row's `since` the same refusal WARNs.
+* **"starting on their first day"** (ok line): the rows are booked and wait only for their `since` day; the engine starts
+  them at 00:00 UTC on it without a restart (`exploration_arm_learning_started`).
 * **"the account's lot ... is not the broker's minimum lot"** (WARN; the engine also logs ERROR and journals
   `exploration_lot_refused` at start): the RiskGate refuses every level-touch entry of that account, exits run. Set
   `lot` in config/accounts.yaml to the broker's minimum (0.01 on gold) in a reviewed PR, then restart that engine in a

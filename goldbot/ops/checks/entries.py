@@ -95,7 +95,7 @@ def check_arm_load(ctx: HealthContext, account_id: str) -> Check | None:
     would hide it), or when the research registry cannot be read (every learning row then fails closed), or when the
     account's lot setting is not the broker's minimum lot while level-touch rows run at it (ADR 0125 4a: the RiskGate
     refuses each of their entries). A row that only waits for its K booking is named, not warned, through its `since` day
-    (`AccountSupply.waits_for_k`). OK with the count otherwise; None for an account that does not explore. Reporting
+    (`AccountSupply.waits_for_k`), and so is one that only waits for that day (`waits_for_day`). OK with the count otherwise; None for an account that does not explore. Reporting
     only: the loader's own rule, read through the same cached supply view as entry_silence
     (goldbot/ops/entry_silence.py)."""
     view = _view(ctx)
@@ -105,10 +105,11 @@ def check_arm_load(ctx: HealthContext, account_id: str) -> Check | None:
     s = view.get(account_id)
     if s is None:
         return None
-    from goldbot.ops.entry_silence import AccountSupply
+    from goldbot.ops.entry_silence import AccountSupply, starts_on
     assert isinstance(s, AccountSupply)
     parts: list[str] = []
     waiting = {a: s.pending_k[a] for a in sorted(s.load_refused) if s.waits_for_k(a, ctx.now)}
+    due = [a for a in sorted(s.not_started) if s.waits_for_day(a, ctx.now)]
     refused = {a: why for a, why in s.load_refused.items() if a not in waiting}
     if refused:
         parts.append(f"{len(refused)} of {s.would_run} running row(s) demoted or refused at load, entries "
@@ -120,7 +121,8 @@ def check_arm_load(ctx: HealthContext, account_id: str) -> Check | None:
         parts.append(lots)
     status: Status = "warn" if parts else "ok"
     if not parts:
-        parts.append(f"{s.would_run} running row(s), none demoted or refused at load" if not waiting else
+        parts.append(f"{s.would_run} running row(s), none demoted or refused at load"
+                     + (f"; {len(due)} {starts_on(s, due)}" if due else "") if not waiting else
                      f"{s.would_run} running row(s), {len(waiting)} waiting for their learning K booking, entries refused "
                      f"until then, a fault after {max(waiting.values())}: {', '.join(waiting)}")
     return Check(name=name, status=status, reason=("; ".join(parts) + ("; RUNBOOK 'Arm demoted at load'" if

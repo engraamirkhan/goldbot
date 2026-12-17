@@ -6,9 +6,11 @@
   reason WARNs, and the warning is told on Telegram.
 * A learning row waiting for its K row to be booked (and its dedicated twin) is off by decision through its `since` day,
   not a fault: both checks read ok with the reason. From the next day the same refusal WARNs again.
+* So is a row refused only because its `since` day has not come (the engine starts it on that day by itself).
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -191,3 +193,46 @@ def test_any_other_load_refusal_of_a_learning_row_is_not_a_pending_booking(monke
     from goldbot.research.arms import LEARNING_RULE
     s = _config(monkeypatch, f"{LEARNING_RULE}: {reason}")
     assert not s.pending_k and "BXL15" in s.load_refused
+
+
+# ------------------------------------------------------------------------------------------------ waiting for the day
+def _not_started(refused: tuple[str, ...] = ("BXL15", "BXLC15"), **arms: ArmSupply) -> AccountSupply:
+    off = {a: ArmSupply(kind="edge", blocked="unqualified") for a in refused}
+    return AccountSupply(broker="icm", arms={**_all_off(), **off, **arms}, would_run=len(off),
+                         not_started=dict.fromkeys(refused, SINCE))
+
+
+def test_rows_waiting_only_for_their_first_day_read_ok_on_both_checks_with_the_day(tmp_path):
+    silence, load = _both(tmp_path, IN_FOCUS, _not_started())
+    assert silence.status == "ok" and silence.reason.startswith("no armed strategy (focus")
+    assert load.status == "ok"
+    for c in (silence, load):
+        assert "BXL15" in c.reason and "start" in c.reason and SINCE in c.reason
+
+
+def test_a_row_waiting_for_its_day_never_hides_an_arm_refused_for_a_fault(tmp_path):
+    s = _not_started(GD1D=ArmSupply(kind="edge", blocked="unqualified"))
+    assert _both(tmp_path, IN_FOCUS, s)[0].status == "warn"
+
+
+def test_the_supply_reads_the_real_rows_booked_before_their_day_as_waiting_not_as_a_load_fault(tmp_path, monkeypatch):
+    """The 45-day run is refused as "more than 45 days away" until `since`: a date, not a fault."""
+    s = _real_supply(tmp_path, monkeypatch, "2026-12-18 14:00")
+    bxl = {"BXL15", "BXL1H", "BXL4H", "BXLC15", "BXLC1H", "BXLC4H"}
+    assert set(s.not_started) == bxl and set(s.not_started.values()) == {SINCE}
+    assert not bxl & set(s.load_refused) and not s.pending_k
+    assert es.focus_state(s, pd.Timestamp("2026-12-18 14:00", tz="UTC"))[0] == "ok"           # type: ignore[index]
+
+
+def _real_supply(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, now: str) -> AccountSupply:
+    from goldbot.config import load_settings
+    from goldbot.ops import accounts as acc_mod
+    from goldbot.research import arms as A
+    reg = tmp_path / "research_registry.jsonl"
+    reg.write_text("".join(json.dumps({"config_hash": k, "family": A.LEARNING_FAMILY}) + "\n"
+                           for k in A.EVIDENCE_EXEMPT_DATA_ARMS.values()))
+    monkeypatch.setattr(A, "REGISTRY_PATH", reg)
+    monkeypatch.setattr(A, "_now", lambda: pd.Timestamp(now, tz="UTC"))
+    s = es.supply_for(acc_mod.load_accounts(logins=False)[ACC], load_settings().engine.timeframes_live)
+    assert s is not None
+    return s

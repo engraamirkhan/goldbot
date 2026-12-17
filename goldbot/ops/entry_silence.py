@@ -50,6 +50,9 @@ K row is not booked yet, and a twin dedicated to such rows, are off by decision 
 state holds and arm_load reads ok, each naming them. From the next day, or while the registry itself cannot be read, the
 same refusal is a fault again. No other refusal is read this way.
 
+**Waiting for the first day** (`AccountSupply.not_started`, the loader's own `cfg.not_started`). A learning row refused
+only because its `since` day has not come, and its twin, are off by decision too: the engine starts them on that day.
+
 Where the supply is coarser than the engine (window_0207 at the current minute, the paired controls' propensity table,
 learning loss caps, owner-experiment expiry, the hour budget) it counts an arm as enterable, so (a) errs towards
 silence and (b) is the backstop. Reporting only: nothing here changes an order, a cap or an arm. aux.db is opened
@@ -141,12 +144,20 @@ class AccountSupply(FrozenRecord):
     would_run: int = 0                   # rows that would run (status run, not retired, or a cohort member)
     registry_readable: bool = True       # the research registry the learning and evidence checks resolve against
     pending_k: dict[str, str] = Field(default_factory=dict)   # rows waiting for their K booking (and twins) -> `since`
+    not_started: dict[str, str] = Field(default_factory=dict)   # rows waiting only for their `since` day -> it
     level_lot: float | None = None       # the account's lot setting when level-touch rows run at it (ADR 0125 4a)
 
     def waits_for_k(self, arm_id: str, now: pd.Timestamp) -> bool:
         """The row is refused only because its K row is not booked yet, and its first day is not over."""
-        since = self.pending_k.get(arm_id)
-        return since is not None and f"{pd.Timestamp(now).tz_convert('UTC'):%Y-%m-%d}" <= since
+        return _through(self.pending_k.get(arm_id), now)
+
+    def waits_for_day(self, arm_id: str, now: pd.Timestamp) -> bool:
+        """The row is refused only because its first day has not come (the view is cached: VIEW_TTL_S into that day)."""
+        return _through(self.not_started.get(arm_id), now)
+
+
+def _through(since: str | None, now: pd.Timestamp) -> bool:
+    return since is not None and f"{pd.Timestamp(now).tz_convert('UTC'):%Y-%m-%d}" <= since
 
 
 class Silence(FrozenRecord):
@@ -205,7 +216,7 @@ def supply_for(acc: Account, timeframes_live: Sequence[str]) -> AccountSupply | 
 
     running = [a.arm_id for a in cfg.arms if a.arm_id in ok and (a.arm_id not in all_retired or a.arm_id in cohort)]
     load_refused = {k: all_refused[k] for k in running
-                    if k in all_refused and (k in cfg.demoted or load_fault(all_refused[k]))}
+                    if k in all_refused and k not in cfg.not_started and (k in cfg.demoted or load_fault(all_refused[k]))}
     arms: dict[str, ArmSupply] = {}
     for a in cfg.arms:
         blocked = why(a, retired, refused)
@@ -217,7 +228,7 @@ def supply_for(acc: Account, timeframes_live: Sequence[str]) -> AccountSupply | 
                          cohort=cfg.cohort, load_refused=load_refused, would_run=len(running),
                          registry_readable=(readable := registry_readable()),
                          pending_k=_pending_k([a for a in cfg.arms if a.arm_id in running], all_refused) if readable
-                         else {}, level_lot=acc.lot if _level_senders(cfg.arms, running) else None)
+                         else {}, not_started=cfg.not_started, level_lot=acc.lot if _level_senders(cfg.arms, running) else None)
 
 
 def _level_senders(arms: Sequence[Arm], running: Sequence[str]) -> bool:
@@ -260,21 +271,29 @@ def registry_readable() -> bool:
 
 def focus_state(s: AccountSupply, now: pd.Timestamp) -> tuple[Literal["ok", "warn"], str] | None:
     """(status, reason) when every configured arm of the account is off by a recorded decision (OFF_BY_DECISION, an
-    unblocked replay_only row, or a row waiting for its K booking: `AccountSupply.waits_for_k`) on a day from
-    FOCUS.since: ok up to FOCUS.review_by, WARN after it. None otherwise (judged by `evaluate`, as before)."""
+    unblocked replay_only row, or a row waiting for its K booking or its first day: `AccountSupply.waits_for_k`,
+    `waits_for_day`) on a day from FOCUS.since: ok up to FOCUS.review_by, WARN after it. None otherwise (judged by
+    `evaluate`, as before)."""
     day = pd.Timestamp(now).tz_convert("UTC").date()
     waiting = sorted(k for k, a in s.arms.items() if a.blocked == "unqualified" and s.waits_for_k(k, now))
+    due = sorted(k for k, a in s.arms.items() if a.blocked == "unqualified" and s.waits_for_day(k, now))
     if day < FOCUS.since or not all(a.blocked in OFF_BY_DECISION or (a.blocked is None and a.replay_only)
-                                    or k in waiting for k, a in s.arms.items()):
+                                    or k in waiting or k in due for k, a in s.arms.items()):
         return None
-    off = sum(a.blocked is not None for a in s.arms.values()) - len(waiting)
+    off = sum(a.blocked is not None for a in s.arms.values()) - len(waiting) - len(due)
     head = (f"no armed strategy (focus {FOCUS.since:%Y-%m-%d}: {FOCUS.what}): {len(s.arms)} arm(s) configured, {off} "
-            f"retired or not run, {len(s.arms) - off - len(waiting)} replay only"
-            + (f", {len(waiting)} waiting for their learning K booking ({', '.join(waiting)})" if waiting else ""))
+            f"retired or not run, {len(s.arms) - off - len(waiting) - len(due)} replay only"
+            + (f", {len(waiting)} waiting for their learning K booking ({', '.join(waiting)})" if waiting else "")
+            + (f", {len(due)} {starts_on(s, due)}" if due else ""))
     if day > FOCUS.review_by:
         return "warn", (f"{head}; the focus review date {FOCUS.review_by:%Y-%m-%d} passed: arm box-learn-v1 on demo or "
                         f"record a new date (FOCUS, goldbot/ops/entry_silence.py) ({RUNBOOK})")
     return "ok", f"{head}; entries are silent by decision until box-learn-v1 serves (review by {FOCUS.review_by:%Y-%m-%d})"
+
+
+def starts_on(s: AccountSupply, due: Sequence[str]) -> str:
+    days = sorted({s.not_started[a] for a in due})
+    return f"starting on their first day, {', '.join(days)} ({', '.join(due)})"
 
 
 def supply_by_account(accounts: list[Account], timeframes_live: Sequence[str]) -> dict[str, AccountSupply]:
