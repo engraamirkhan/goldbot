@@ -485,6 +485,13 @@ def _bxl_spec(tmp_path: Path, rows: list[dict[str, Any]], *, rehash: bool = True
     return path
 
 
+def _broker_spec(tmp_path: Path, **edits: dict[str, Any]) -> Path:
+    """The ARM-SPEC with the three data arms switched to `control_mode: broker` (what the exemption is about), edited."""
+    send: dict[str, Any] = {"control_mode": "broker"}
+    return _bxl_spec(tmp_path, _bxl_rows(**{**edits, **{a: {**send, **edits.get(a, {})}
+                                                         for a in arms_mod.EVIDENCE_EXEMPT_DATA_ARMS}}))
+
+
 def test_the_three_data_arms_load_sending_on_icm_probe_once_their_k_rows_are_booked(monkeypatch, tmp_path):
     """Ruling 2026-12-16 section 2.3: every condition holds on icm-probe from config/exploration_arms.yaml, so the BXL
     rows are not demoted and may enter; their replay-only twins send nothing either way."""
@@ -528,12 +535,27 @@ def test_a_data_arm_on_an_account_that_is_not_a_demo_probe_is_demoted(monkeypatc
     for arm_id in arms_mod.EVIDENCE_EXEMPT_DATA_ARMS:
         why = arms_mod.data_arm_refusal(
             SpecArm(**{k: v for k, v in _bxl_rows()[[r["id"] for r in _bxl_rows()].index(arm_id)].items()}),
-            demo=acc.mode == "demo", probe_only=acc.probe_only, live_class=acc.mode != "demo",
+            account_id="icm-probe", demo=acc.mode == "demo", probe_only=acc.probe_only, live_class=acc.mode != "demo",
             max_loss=acc.exploration.arms[arm_id].max_loss, control=None, source="spec")
         assert why is not None and "demo probe_only account only" in why
     if acc.mode == "demo":
         cfg = _bxl_cfg(acc)
         assert set(arms_mod.EVIDENCE_EXEMPT_DATA_ARMS) <= set(cfg.demoted)
+
+
+@pytest.mark.parametrize("account", ["icm-demo", "vantage-demo"])
+def test_a_data_arm_on_any_demo_account_but_icm_probe_is_demoted(monkeypatch, tmp_path, account):
+    """Section 2.6, "icm-probe only", pinned in code (trading-safety M2 2026-12-17): the same rows registered on another
+    demo probe account are refused there, whatever its mode and flags say."""
+    _bxl_registry(monkeypatch, tmp_path)
+    assert arms_mod.EVIDENCE_EXEMPT_ACCOUNTS == frozenset({"icm-probe"})
+    here = _bxl_probe()
+    acc = acc_mod.load_accounts(logins=False)[account].model_copy(
+        update={"probe_only": True, "mode": "demo", "exploration": here.exploration})
+    cfg = _bxl_cfg(acc, _broker_spec(tmp_path))
+    assert set(arms_mod.EVIDENCE_EXEMPT_DATA_ARMS) <= set(cfg.demoted)
+    assert all("icm-probe only" in cfg.demoted[a] for a in arms_mod.EVIDENCE_EXEMPT_DATA_ARMS)
+    assert not set(arms_mod.EVIDENCE_EXEMPT_DATA_ARMS) & set(_bxl_cfg(here, _broker_spec(tmp_path)).demoted)
 
 
 def test_a_data_arm_whose_k_id_is_not_the_frozen_one_is_demoted(monkeypatch, tmp_path):
@@ -581,7 +603,7 @@ def test_a_data_arm_without_a_per_trade_max_loss_or_loss_cap_is_refused(monkeypa
     _bxl_registry(monkeypatch, tmp_path)
     rows = {x["id"]: x for x in _bxl_rows()}
     arm, twin = SpecArm(**rows["BXL1H"]), SpecArm(**rows["BXLC1H"])
-    kw: dict[str, Any] = {"demo": True, "probe_only": True, "live_class": False, "control": twin, "source": "spec"}
+    kw: dict[str, Any] = {"account_id": "icm-probe", "demo": True, "probe_only": True, "live_class": False, "control": twin, "source": "spec"}
     assert arms_mod.data_arm_refusal(arm, max_loss=40.0, **kw) is None
     assert "max_loss" in (arms_mod.data_arm_refusal(arm, max_loss=None, **kw) or "")
 
@@ -592,7 +614,7 @@ def test_a_data_arm_that_comes_in_by_any_other_path_is_refused(monkeypatch, tmp_
     (a retired BXL row brought back by a cohort stays demoted)"."""
     _bxl_registry(monkeypatch, tmp_path)
     rows = {x["id"]: x for x in _bxl_rows()}
-    why = arms_mod.data_arm_refusal(SpecArm(**rows["BXL15"]), demo=True, probe_only=True, live_class=False,
+    why = arms_mod.data_arm_refusal(SpecArm(**rows["BXL15"]), account_id="icm-probe", demo=True, probe_only=True, live_class=False,
                                     max_loss=25.0, control=SpecArm(**rows["BXLC15"]), source=source)
     assert why is not None and f"loaded through {source}" in why
 
@@ -633,11 +655,11 @@ def test_a_seventh_id_with_the_same_construction_and_string_is_never_exempt(monk
     _bxl_registry(monkeypatch, tmp_path)
     rows = {x["id"]: x for x in _bxl_rows()}
     seventh = SpecArm(**{**rows["BXL15"], "id": "BXL30"})
-    load = exploration.DataArmLoad(demo=True, probe_only=True, live_class=False, max_loss=25.0,
+    load = exploration.DataArmLoad(account_id="icm-probe", demo=True, probe_only=True, live_class=False, max_loss=25.0,
                                    control=SpecArm(**rows["BXLC15"]), source="spec")
     assert "no evidence reference" not in (exploration.evidence_refusal(seventh, load) or "x")
     assert "not a pass reference" in (exploration.evidence_refusal(seventh, load) or "")
-    assert "not an exempt data arm" in (arms_mod.data_arm_refusal(seventh, demo=True, probe_only=True,
+    assert "not an exempt data arm" in (arms_mod.data_arm_refusal(seventh, account_id="icm-probe", demo=True, probe_only=True,
                                                                    live_class=False, max_loss=25.0,
                                                                    control=load.control, source="spec") or "")
     assert exploration.evidence_refusal(SpecArm(**rows["BXL15"])) is not None      # no account load: fail closed

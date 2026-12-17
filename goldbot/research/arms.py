@@ -943,6 +943,7 @@ def evidence_reference_refusal(text: str, root: Path | None = None, registry: Pa
 # param moves the arm hash, then the k_id, and so voids the exemption. The BXLC* twins are not exempt (section 2.4).
 # No real-money path reads this map (section 2.5): `data_arm_refusal` refuses every non-demo, non-probe account
 EVIDENCE_EXEMPT_DATA_ARMS: dict[str, str] = {"BXL15": "df05891978ed", "BXL1H": "7173f6afb039", "BXL4H": "24847d07a488"}
+EVIDENCE_EXEMPT_ACCOUNTS = frozenset({"icm-probe"})     # section 2.6; another account needs an amendment
 DATA_ARM_PREREG = "docs/research/prereg-2026-12-15-box-learn-v1.md"
 # section 3: the non-pass evidence form. EVIDENCE_REF never matches it; nothing reads it as qualification, ranking or
 # promotion evidence
@@ -952,8 +953,8 @@ DATA_ARM_RULE = "data-arm exemption (ruling 2026-12-16)"
 DataArmSource = Literal["spec", "discovered", "cohort", "hot_load"]
 
 
-def data_arm_refusal(arm: Arm, *, demo: bool, probe_only: bool, live_class: bool, max_loss: float | None,
-                     control: Arm | None, source: DataArmSource, root: Path | None = None,
+def data_arm_refusal(arm: Arm, *, account_id: str, demo: bool, probe_only: bool, live_class: bool,
+                     max_loss: float | None, control: Arm | None, source: DataArmSource, root: Path | None = None,
                      registry: Path | None = None, now: pd.Timestamp | None = None) -> str | None:
     """Ruling 2026-12-16 section 2.3: None when the load may accept `arm` without a pass, else why not. "The load
     accepts a BXL row without a pass only when **every** one of the following holds. If any one fails, the row is
@@ -961,14 +962,16 @@ def data_arm_refusal(arm: Arm, *, demo: bool, probe_only: bool, live_class: bool
     `learning.k_id`; `role: learning`, no `qualification`, not retired and `learning_refusal` None (the k_id a
     learning K row of the registry, fail closed; the date inside since..until); the evidence string of section 3 naming
     that k_id; `learning.control` configured on the same account (`control`) with `control_mode: replay_only` and
-    `params.control == "learning:<arm id>"`; `learning.loss_cap_gbp` > 0 and the registration's `max_loss`; a `mode:
-    demo`, `probe_only` account, never a `live_class` load; loaded from config/exploration_arms.yaml (`source` "spec"),
+    `params.control == "learning:<arm id>"`; `learning.loss_cap_gbp` > 0 and the registration's `max_loss`; an
+    EVIDENCE_EXEMPT_ACCOUNTS account that is `mode: demo` and `probe_only`, never a `live_class` load; loaded from config/exploration_arms.yaml (`source` "spec"),
     never through the arm registry hot-load, autodisc registration or the learning cohort. Never raises."""
     frozen = EVIDENCE_EXEMPT_DATA_ARMS.get(arm.id)
     if frozen is None:
         return f"{DATA_ARM_RULE}: {arm.id} is not an exempt data arm"
     if live_class or not demo or not probe_only:
         return f"{DATA_ARM_RULE}: {arm.id} is exempt on a demo probe_only account only (never real money)"
+    if account_id not in EVIDENCE_EXEMPT_ACCOUNTS:
+        return f"{DATA_ARM_RULE}: {arm.id} is exempt on {', '.join(sorted(EVIDENCE_EXEMPT_ACCOUNTS))} only, not {account_id}"
     if source != "spec":
         return f"{DATA_ARM_RULE}: {arm.id} loaded through {source}, not config/exploration_arms.yaml"
     if arm.role != "learning" or arm.qualification is not None or arm.retired:

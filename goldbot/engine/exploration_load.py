@@ -54,9 +54,10 @@ def _hash_checked(rows: list[SpecArm]) -> tuple[dict[str, SpecArm], list[str]]:
 
 class DataArmLoad(FrozenRecord):
     """Where a row is being loaded, for the data-arm exemption (ruling 2026-12-16 section 2.3,
-    `research.arms.data_arm_refusal`): the account's mode and probe flag, whether the load is live class, the row's
+    `research.arms.data_arm_refusal`): the account's id, mode and probe flag, whether the load is live class, the row's
     registered per-trade `max_loss`, its `learning.control` row as configured on the same account (None when it is
     not), the path it came in by and the day it is judged on (None: today)."""
+    account_id: str
     demo: bool
     probe_only: bool
     live_class: bool
@@ -84,8 +85,8 @@ def evidence_refusal(spec: SpecArm, load: DataArmLoad | None = None) -> str | No
         if load is None:
             why = "a data arm is judged on its account load only (fail closed)"
         else:
-            why = data_arm_refusal(spec, demo=load.demo, probe_only=load.probe_only, live_class=load.live_class,
-                                   max_loss=load.max_loss, control=load.control, source=load.source, now=load.now)
+            why = data_arm_refusal(spec, account_id=load.account_id, demo=load.demo, probe_only=load.probe_only,
+                                   live_class=load.live_class, max_loss=load.max_loss, control=load.control, source=load.source, now=load.now)
         return None if why is None else f"{EVIDENCE_RULE}: {why}; demoted at load, exits run (EVIDENCE-AT-LOAD)"
     if not spec.evidence.strip():
         return (f"{EVIDENCE_RULE}: control_mode broker with no evidence reference (no qualification record, no history "
@@ -108,8 +109,8 @@ def data_arm_load(arm: Arm, arms: list[Arm], cohort: Collection[str], account: A
     reg = account.exploration.arms.get(arm.arm_id)
     source: DataArmSource = ("cohort" if arm.arm_id in cohort
                              else "spec" if arm.arm_id in from_spec else "discovered")
-    return DataArmLoad(demo=account.mode == "demo", probe_only=account.probe_only, live_class=account.mode != "demo",
-                       max_loss=None if reg is None else reg.max_loss, control=control, source=source,
+    return DataArmLoad(account_id=account.account_id, demo=account.mode == "demo", probe_only=account.probe_only,
+                       live_class=account.mode != "demo", max_loss=None if reg is None else reg.max_loss, control=control, source=source,
                        now=now)
 
 
