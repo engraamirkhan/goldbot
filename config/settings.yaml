@@ -87,6 +87,8 @@ risk:
   max_spread_stop_frac: 0.3
   stale_tick_seconds: 20
   # Tier-1 news blackout (design): entries refused -15/+30 min around CPI, NFP (incl. ADP), FOMC (incl. the press conference), PCE.
+  # With no calendar to judge that window by (missing, unreadable, its newest fetch over 7 days old, or ending within
+  # 24 h), entries are refused `calendar_unavailable` on every account, the ADR 0097 demo included. Exits never read it.
   # Tier 2 (BACKLOG 18, playbook G-3): entries refused `tier2_blackout` from before_min before to after_min after a
   # tier-2 USD event (PPI, retail sales, ISM, GDP, JOLTS, claims, FOMC minutes, Fed chair; any other high-impact USD
   # event) in the live calendar (the archived Forex Factory feed). Enabled with no calendar archived around now,

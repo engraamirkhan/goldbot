@@ -1142,6 +1142,10 @@ findings:
     source: trading-safety review 2026-12-11 of ADR 0123 (NEWS-WINDOW-DEMO-ENTRIES); calendar_unavailable is computed only when tier2 or holidays is on, and a free (ADR 0097 unlimited) account skips it, so an empty or behind calendar archive leaves blackout_window with nothing to hit and every entry passes the window
     # Fix: with news_blackout on, an empty or stale calendar fails closed as calendar_unavailable, the free account
     # included; a test with an empty calendar on icm-probe's shipped limits refuses the entry. Exits are never gated.
+    # 2026-12-17, fixed in code (round DR, tests/test_tier1_calendar_fail_closed.py): with news_blackout on and the
+    # entry blackout enabled, an empty, unreadable or stale calendar (risk.windows.calendar_gap) refuses every entry
+    # as calendar_unavailable, the free account included; health entry_windows FAILs on it. The live calendar, read
+    # the same day, passes the rule. Open until the deploy read: the engines run it and entry_windows is ok.
     check: {fn: manual, params: {}}
 
   - id: TIER1-NON-USD-BOOKS

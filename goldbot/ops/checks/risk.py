@@ -417,7 +417,7 @@ def check_entry_windows(ctx: HealthContext, account_id: str) -> list[Check]:
     when that happens (review M1), from the engine's `windows` block. Checks, only for enabled windows:
     `entry_windows:<account>:calendar` FAILs once the calendar has been unavailable over 30 min with the market open
     (ok while the market is closed or for shorter spells, which the Sunday fetch and the 5-minute re-read clear);
-    `entry_windows:<account>:calendar_age` (tier 2) warns when the newest Forex Factory fetch is over 36 h old;
+    `entry_windows:<account>:calendar_age` (tier 1 and 2) warns when the newest Forex Factory fetch is over 36 h old;
     `entry_windows:<account>:holiday_list` warns when the holiday list ends within 90 days. Warnings reach Telegram
     (NOTIFY_ON_WARN). Nothing while every window is off or the engine has not published the block."""
     f = ctx.state_dir / f"engine_{account_id}.json"
@@ -432,7 +432,7 @@ def check_entry_windows(ctx: HealthContext, account_id: str) -> list[Check]:
         return []
     out = []
     pre = f"entry_windows:{account_id}"
-    if on.get("tier2") or on.get("holidays"):
+    if on.get("tier1") or on.get("tier2") or on.get("holidays"):
         since = pd.Timestamp(w["calendar_unavailable_since"]) if w.get("calendar_unavailable_since") else None
         if not w.get("calendar_unavailable") or since is None:
             out.append(Check(name=f"{pre}:calendar", status="ok", reason=f"{account_id}: calendar known"))
@@ -445,7 +445,8 @@ def check_entry_windows(ctx: HealthContext, account_id: str) -> list[Check]:
                              reason=f"{account_id}: calendar_unavailable since {since:%Y-%m-%d %H:%M} UTC ({why}): "
                                     "entries refused, exits unaffected"
                                     + ("" if bad else " (market closed or under 30 min)")))
-    if on.get("tier2"):
+    # a closed market sends no tick, so the engine re-reads nothing over a weekend: the age is judged while it is open
+    if on.get("tier2") or (on.get("tier1") and _market_open_throughout(ctx, WINDOWS_UNAVAILABLE_FAIL.total_seconds())):
         rec = pd.Timestamp(w["calendar_received_utc"]) if w.get("calendar_received_utc") else None
         if rec is None or ctx.now - rec > WINDOWS_FETCH_WARN:
             out.append(Check(name=f"{pre}:calendar_age", status="warn",

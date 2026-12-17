@@ -35,7 +35,6 @@ from goldbot.data.calendar import (
     session_table_cache,
 )
 from goldbot.data.econ_calendar import blackout_window
-from goldbot.data.news import engine_shock
 from goldbot.data.quality import DQEvent, bar_errors, stale_feed
 from goldbot.data.resample import IncrementalResampler, mid, resample_bars
 from goldbot.data.store import Store
@@ -366,6 +365,7 @@ class Engine:
         # reopen window is unknown; the archive's latest event and newest fetch, for the state file and health
         self._unavailable_since: pd.Timestamp | None = None
         self._unavailable_why: str | None = None
+        self._tier1_fault: str | None = None           # why no calendar can judge the tier-1 window (`blackout.current`)
         self._reopen_fault = False
         self._calendar_seen: tuple[pd.Timestamp | None, pd.Timestamp | None] = (None, None)
         # when each window the gate refuses on ends (tier2_until, reopen_until, holiday), for the owner's displays
@@ -2536,17 +2536,8 @@ class Engine:
             return []
 
     def _blackout(self, now: pd.Timestamp) -> dict | None:
-        """Tier-1 event in force, else a news shock (calendar 5 min, news 1 min); shock kept apart (ADR 0123 F1)."""
-        self._shock_event = None
-        if self.store is None:
-            return None
-        self._calendar_events(now)
-        hit = blackout_window(self._calendar[1], now, self.cfg.blackout_before_min, self.cfg.blackout_after_min)
-        if self.cfg.shock_blackout_min > 0:          # ADR 0072 M2: the shock is the event unless tier-1 binds (0123)
-            self._news, self._shock_event = engine_shock(self._news, self.store, now, self.cfg)  # 1-minute re-read
-        tier1 = hit is not None and self.gate.limits.blackout_entries
-        self._blackout_event = hit if tier1 else (self._shock_event or hit)
-        return self._blackout_event
+        """Tier-1 event in force, else a news shock, and whether the calendar can judge it (`blackout.current`)."""
+        return blackout.current(self, now)
 
     def _calendar_events(self, now: pd.Timestamp) -> pd.DataFrame | None:
         """The archived calendar from a day before `now` to two days after, re-read at most every 5 minutes (needs the
@@ -2557,6 +2548,7 @@ class Engine:
         if self._calendar[0] is None or now - self._calendar[0] > pd.Timedelta(minutes=5):
             ev = self.store.read("calendar_events", start=now - pd.Timedelta(days=1), end=now + pd.Timedelta(days=2))
             self._calendar = (now, ev if not ev.empty else pd.DataFrame(columns=["ts_utc", "tier", "title"]))
+            self._calendar_seen = blackout.calendar_seen(ev, self._calendar_seen)
         return None if self._calendar[1].empty else self._calendar[1]
 
     def _holiday_list(self) -> HolidayList | None:
@@ -2586,6 +2578,8 @@ class Engine:
         except Exception as exc:
             tier2, reopen, thin = False, True, False
             why = reopen_fault = f"window computation failed ({type(exc).__name__}: {exc})"
+        st.tier1_calendar_unavailable = self._tier1_fault is not None       # binds every account (`RiskGate`)
+        why = why or self._tier1_fault
         if why is not None and self._unavailable_since is None:
             self._unavailable_since = now
             log.warning("entry windows: calendar_unavailable (%s); entries refused until it clears, exits unaffected",
@@ -2616,9 +2610,6 @@ class Engine:
             except Exception as exc:
                 why = f"calendar unreadable ({type(exc).__name__}: {exc})"
             if ev is not None:
-                self._calendar_seen = (pd.Timestamp(pd.to_datetime(ev["ts_utc"], utc=True).max()),
-                                       pd.Timestamp(pd.to_datetime(ev["received_utc"], utc=True).max())
-                                       if "received_utc" in ev.columns else None)
                 hit = blackout_window(ev, tick_ts, L.tier2.before_min, L.tier2.after_min, tier=2)
                 tier2 = hit is not None
                 if hit is not None:
@@ -2671,7 +2662,8 @@ class Engine:
             return None if x is None or pd.isna(x) else pd.Timestamp(x).isoformat()
         ends = self._window_ends
         holiday = ends.get("holiday")
-        return {"enabled": {"tier2": L.tier2.enabled, "reopen": L.reopen.enabled, "holidays": L.holidays.enabled},
+        return {"enabled": {"tier1": self.cfg.news_blackout and L.blackout_entries, "tier2": L.tier2.enabled,
+                            "reopen": L.reopen.enabled, "holidays": L.holidays.enabled},
                 "tier2_blackout": st.tier2_blackout, "reopen_window": st.reopen_window,
                 "holiday_thin": st.holiday_thin, "calendar_unavailable": st.calendar_unavailable,
                 "calendar_unavailable_since": iso(self._unavailable_since),
