@@ -7,8 +7,8 @@ entry), for each learning row of the `box_level_break` rule:
 
 * DISASTER_STOP: DISASTER_STOPS (3) exits by the arm's own stop within STOP_SESSIONS (5) consecutive session days. The
   bxl bracket has no stop but the disaster stop D_T, so every stop exit of the ledger is one.
-* TWIN_SILENT: over TWIN_SESSIONS (2) consecutive session days, both over, the arm recorded TWIN_BREAKS (5) breaks or
-  more and its `learning.control` twin none: the arm buys data nobody can compare. Every armed break ends in one
+* TWIN_SILENT: over N consecutive session days, all over, the arm recorded M breaks or more and its
+  `learning.control` twin none (TWIN_WINDOWS, per timeframe: M 5 and N 2 on each): the arm buys data nobody can compare. Every armed break ends in one
   `exploration_obs` row (sent, refused, NO_RETEST, TARGET_PASSED, or lost on a restart: `level_touch`), so both legs
   are counted there. A window whose twin still has a level armed waits until that level ends.
 
@@ -18,7 +18,7 @@ the arm's other reads anew). The arm then retires like at its loss cap (`explora
 twin stops with it, every open position keeps every exit."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -33,7 +33,17 @@ RULE = "box_level_break"
 DISASTER_STOP = "exploration_arm_disaster_stops"
 TWIN_SILENT = "exploration_arm_twin_not_recording"
 DISASTER_STOPS, STOP_SESSIONS = 3, 5
-TWIN_BREAKS, TWIN_SESSIONS = 5, 2
+
+
+class TwinWindow(NamedTuple):
+    """The twin rule of one timeframe: `breaks` (M) of the arm or more in `sessions` (N) session days, none of its twin."""
+    breaks: int
+    sessions: int
+
+
+# a change of these is a change of the kill rule: quant signs it before the next read (a timeframe not here raises, so
+# the learning entries are refused, never judged on another timeframe's window)
+TWIN_WINDOWS = {"15m": TwinWindow(5, 2), "1h": TwinWindow(5, 2), "4h": TwinWindow(5, 2)}
 CLOSED_DAYS = ("12-25", "01-01")        # spot gold does not trade: no session day (a half day is one)
 
 Verdict = tuple[str, str, dict[str, Any]]       # (journal action, why, detail)
@@ -61,16 +71,16 @@ def stop_cluster(days: list[str]) -> tuple[str, ...] | None:
     return None
 
 
-def silent_window(breaks: dict[str, tuple[int, int]], today: str, waiting: frozenset[str] = frozenset()
-                  ) -> tuple[str, str, int] | None:
-    """(first day, last day, the arm's breaks) of the first TWIN_SESSIONS session days, all before `today`, with
-    TWIN_BREAKS breaks of the arm or more and none of its twin; `breaks`: session day -> (the arm's, the twin's).
+def silent_window(breaks: dict[str, tuple[int, int]], today: str, rule: TwinWindow,
+                  waiting: frozenset[str] = frozenset()) -> tuple[str, str, int] | None:
+    """(first day, last day, the arm's breaks) of the first `rule.sessions` session days, all before `today`, with
+    `rule.breaks` breaks of the arm or more and none of its twin; `breaks`: session day -> (the arm's, the twin's).
     `waiting`: the days the twin has a level still armed from."""
     for first in sorted(breaks):
-        last = str(np.busday_offset(first, TWIN_SESSIONS - 1, roll="forward", holidays=_closed([first])))
+        last = str(np.busday_offset(first, rule.sessions - 1, roll="forward", holidays=_closed([first])))
         window = {d: n for d, n in breaks.items() if first <= d <= last}
         arm = sum(n for n, _ in window.values())
-        if last < today and arm >= TWIN_BREAKS and not any(n for _, n in window.values()) \
+        if last < today and arm >= rule.breaks and not any(n for _, n in window.values()) \
                 and not any(first <= d <= last for d in waiting):
             return first, last, arm
     return None
@@ -98,7 +108,7 @@ def verdict(eng: Engine, ex: Exploration, conn: Any, arm: Arm, since: pd.Timesta
         "AND arm_id IN (?, ?) AND decision_ns >= ? GROUP BY session_day",
         (arm.arm_id, twin, eng.cfg.account_id, arm.arm_id, twin, lo))}
     waiting = frozenset(str(session_day(w.decision_utc)) for w in ex.level_watch if w.arm_id == twin)
-    if (hit := silent_window(breaks, str(session_day(now)), waiting)) is not None:
+    if (hit := silent_window(breaks, str(session_day(now)), TWIN_WINDOWS[arm.tf], waiting)) is not None:
         first, last, n = hit
         return TWIN_SILENT, (f"its twin {twin} recorded no candidate from {first} to {last} while the arm recorded {n} "
                              "breaks"), {"twin": twin, "from": first, "to": last, "breaks": n}

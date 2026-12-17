@@ -170,12 +170,13 @@ def test_another_accounts_twin_rows_do_not_count_as_this_accounts_twin_recording
 
 
 def test_a_silent_window_waits_for_a_level_the_twin_still_has_armed_from_it() -> None:
+    W = K.TwinWindow(breaks=5, sessions=2)
     breaks = {"2025-02-27": (5, 0)}
-    assert K.silent_window(breaks, "2025-03-04") == ("2025-02-27", "2025-02-28", 5)
-    assert K.silent_window(breaks, "2025-03-04", frozenset({"2025-02-28"})) is None
-    assert K.silent_window(breaks, "2025-03-04", frozenset({"2025-03-03"})) is not None
-    assert K.silent_window(breaks, "2025-02-28") is None                          # its second day is not over
-    assert K.silent_window({"2025-02-28": (5, 0)}, "2025-03-03") is None          # Friday, then Monday
+    assert K.silent_window(breaks, "2025-03-04", W) == ("2025-02-27", "2025-02-28", 5)
+    assert K.silent_window(breaks, "2025-03-04", W, frozenset({"2025-02-28"})) is None
+    assert K.silent_window(breaks, "2025-03-04", W, frozenset({"2025-03-03"})) is not None
+    assert K.silent_window(breaks, "2025-02-28", W) is None                       # its second day is not over
+    assert K.silent_window({"2025-02-28": (5, 0)}, "2025-03-03", W) is None       # Friday, then Monday
 
 
 def test_an_unreadable_ledger_refuses_the_data_arms_entries(tmp_path, monkeypatch) -> None:
@@ -184,3 +185,22 @@ def test_an_unreadable_ledger_refuses_the_data_arms_entries(tmp_path, monkeypatc
     monkeypatch.setattr(K, "verdict", broken)
     eng = _pass(tmp_path, monkeypatch)
     assert not _sent(eng) and _actions(eng, "exploration_learning_unread")
+
+
+def test_the_twin_rule_is_set_per_timeframe_and_ships_five_breaks_over_two_session_days_on_each() -> None:
+    assert K.TWIN_WINDOWS == dict.fromkeys(("15m", "1h", "4h"), K.TwinWindow(breaks=5, sessions=2))
+    rows = [r for r in yaml.safe_load(SPEC.read_text())["arms"] if r["rule"] == K.RULE]
+    assert rows and {r["timeframe"] for r in rows} <= set(K.TWIN_WINDOWS)
+
+
+def test_one_timeframes_twin_window_changes_that_timeframe_alone(tmp_path, monkeypatch) -> None:
+    """Two silent days with six breaks in all: a 15m arm under a window of 3 session days and 7 breaks keeps running, the
+    shipped window retires it; the 1h window is not read for it."""
+    for day in ("2025-02-27", "2025-02-28", "2025-03-03"):
+        _break(tmp_path, "BXL15", day, 3 if day != "2025-03-03" else 0)
+    monkeypatch.setitem(K.TWIN_WINDOWS, "15m", K.TwinWindow(breaks=7, sessions=3))
+    assert not _actions(_pass(tmp_path, monkeypatch), K.TWIN_SILENT)
+    monkeypatch.setitem(K.TWIN_WINDOWS, "15m", K.TwinWindow(breaks=5, sessions=2))
+    monkeypatch.setitem(K.TWIN_WINDOWS, "1h", K.TwinWindow(breaks=99, sessions=9))
+    [kill] = _actions(_pass(tmp_path, monkeypatch), K.TWIN_SILENT)
+    assert kill["arm"] == "BXL15" and kill["breaks"] == 6
