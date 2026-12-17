@@ -199,8 +199,11 @@ def test_an_unreadable_ledger_refuses_the_data_arms_entries(tmp_path, monkeypatc
     assert not _sent(eng) and _actions(eng, "exploration_learning_unread")
 
 
-def test_the_twin_rule_is_set_per_timeframe_and_ships_five_breaks_over_two_session_days_on_each() -> None:
-    assert K.TWIN_WINDOWS == dict.fromkeys(("15m", "1h", "4h"), K.TwinWindow(breaks=5, sessions=2))
+def test_the_twin_rule_is_set_per_timeframe_5_over_2_at_15m_5_over_5_at_1h_and_6_over_6_at_4h() -> None:
+    """Quant re-review 2026-12-17: at 4h a working random ladder has no break on 24-27% of days, so 5 over 2 would stop
+    28% of healthy twins within 30 sessions; 6 over 6 stops 1.3%."""
+    assert K.TWIN_WINDOWS == {"15m": K.TwinWindow(breaks=5, sessions=2), "1h": K.TwinWindow(breaks=5, sessions=5),
+                              "4h": K.TwinWindow(breaks=6, sessions=6)}
     rows = [r for r in yaml.safe_load(SPEC.read_text())["arms"] if r["rule"] == K.RULE]
     assert rows and {r["timeframe"] for r in rows} <= set(K.TWIN_WINDOWS)
 

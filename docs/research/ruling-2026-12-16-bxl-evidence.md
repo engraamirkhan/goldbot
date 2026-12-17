@@ -55,9 +55,13 @@ while every other path still refuses?
    finding).
    *Implementation (2026-12-17, before the first order; quant F5, trading-safety M2).* Both rules are automated in
    `goldbot/engine/data_arm_kills.py` as latches recomputed from aux.db, so a restart keeps them: (a) 3 disaster-stop
-   exits within 5 session days; (b) twin not recording, read as M = 5 or more breaks recorded by the arm over N = 2
-   session days, both over, with no row of its BXLC* twin. Rule (b) replaces the one-day wording above, which a
-   single quiet day of a random ladder would trip. The fill-minus-replay gap stays the evaluator's daily read.
+   exits within 5 session days; (b) twin not recording, read as M breaks or more recorded by the arm over N session
+   days, all over, with no row of its BXLC* twin. M / N is 5 / 2 at 15m, 5 / 5 at 1h and 6 / 6 at 4h (quant re-review
+   2026-12-17: at 4h a working ladder has no break on 24-27% of days, and 5 / 2 would stop 28% of healthy twins within
+   30 sessions, 6 / 6 stops 1.3%). Rule (b) replaces the one-day wording above, which a single quiet day of a random
+   ladder would trip. After a restart the twin is judged only once the levels lost with the last process are recorded.
+   The loss cap is £150, read once a minute, so about one trade more. The fill-minus-replay gap stays the evaluator's
+   daily read.
 8. **What this costs and what it is for.** This is a data purchase, not an edge claim. No gross edge is asserted, so
    the cost-aware card rule (2 × cost) does not apply. The worst case is bounded at £450 of demo money (3 × £150).
    The value is the fill-vs-label gap and the labels for Stage B. The fills are never promotion evidence, never

@@ -148,8 +148,8 @@ none: [S0, S0R, I0, W0, VI0, VW0, VS0, C1H, VC1H, F2C, C30C, XC15, ZCD, ZCV,
        # arm stops at its learning block's GBP 150 loss cap, its 300-fill read or learning.until (the engine,
        # engine/exploration_learning.py), and at two latches recomputed from aux.db every minute, so a restart keeps
        # them (engine/data_arm_kills.py; trading-safety M2, quant F5): 3 disaster-stop exits in 5 session days, and
-       # the twin not recording: M = 5 or more breaks of the arm over N = 2 session days (both over) with no row of
-       # its BXLC* twin. The card's last kill rule (a fill-minus-replay gap below -0.3 R over >= 50 fills) is read by
+       # the twin not recording: M breaks or more of the arm over N session days (all over) with no row of its BXLC*
+       # twin, M / N = 5 / 2 at 15m, 5 / 5 at 1h, 6 / 6 at 4h (data_arm_kills.TWIN_WINDOWS). The card's last kill rule (a fill-minus-replay gap below -0.3 R over >= 50 fills) is read by
        # the daily review / evaluator. The BXLC* replay-only twins send nothing and stop with their arm
        BXL15, BXL1H, BXL4H, BXLC15, BXLC1H, BXLC4H,
        # rl-v1 (prereg-2026-11-30-rl-v1.md section 9): RBR15RL's stop is the card's kill rule KR1/KR2, latched per

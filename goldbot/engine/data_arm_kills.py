@@ -9,8 +9,10 @@ entry), for each learning row of the `box_level_break` rule:
   bxl bracket has no stop but the disaster stop D_T, so every stop exit of the ledger is one. So
   is a `broker_close` whose P&L is not readable: the broker closed it and nobody can say it was not the stop.
 * TWIN_SILENT: over N consecutive session days, all over, the arm recorded M breaks or more and its
-  `learning.control` twin none (TWIN_WINDOWS, per timeframe: M 5 and N 2 on each): the arm buys data nobody can compare. Every armed break ends in one
-  `exploration_obs` row (sent, refused, NO_RETEST, TARGET_PASSED, or lost on a restart: `level_touch`), so both legs
+  `learning.control` twin none (TWIN_WINDOWS: M 5 over N 2 at 15m, 5 over 5 at 1h, 6 over 6 at 4h; a healthy random
+  ladder has no break on about a quarter of 4h days, so a short window there would stop working twins; quant re-review
+  2026-12-17): the arm buys data nobody can compare. Every armed break ends in one `exploration_obs` row (sent,
+  refused, NO_RETEST, TARGET_PASSED, or lost on a restart: `level_touch`), so both legs
   are counted there. A window whose twin still has a level armed waits until that level ends, and after a start the
   twin is not judged until the levels lost with the last process are read and recorded (`level_touch.recover`): until
   then nobody knows what it had armed. The other kill and the loss cap never wait on that read.
@@ -46,7 +48,7 @@ class TwinWindow(NamedTuple):
 
 # a change of these is a change of the kill rule: quant signs it before the next read (a timeframe not here raises, so
 # the learning entries are refused, never judged on another timeframe's window)
-TWIN_WINDOWS = {"15m": TwinWindow(5, 2), "1h": TwinWindow(5, 2), "4h": TwinWindow(5, 2)}
+TWIN_WINDOWS = {"15m": TwinWindow(5, 2), "1h": TwinWindow(5, 5), "4h": TwinWindow(6, 6)}
 CLOSED_DAYS = ("12-25", "01-01")        # spot gold does not trade: no session day (a half day is one)
 
 Verdict = tuple[str, str, dict[str, Any]]       # (journal action, why, detail)
