@@ -79,6 +79,12 @@ def origin(tf: str, s: Pending) -> pd.Timestamp:
     return long_bars.origin(tf, s.bar_ts, s.decision_utc)
 
 
+def replay_anchor(s: Pending) -> dict[str, Any]:
+    """`record_candidate`'s replay start and target price for a level-touch signal (its touch bar's close, or the end of
+    its entry window; the next box's edge): the label enters there, not at the break's close. Nothing for any other."""
+    return {} if s.level is None else {"entry_ref_utc": s.bar_ts, "target_price": s.target_level}
+
+
 def touched(bar: Any, side: int, level: float, tick: float) -> bool:
     """The fill rule on one closed 1m bar (a mapping or a row): long when its ask low is at most `level` - `tick`, short
     when its bid high is at least `level` + `tick` (1e-9 absorbs float noise). A bare touch of the level is no fill."""

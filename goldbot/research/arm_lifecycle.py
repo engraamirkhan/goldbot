@@ -277,6 +277,9 @@ def day_terms(obs: pd.DataFrame, arm: Arm, *, control: str | None, day: str) -> 
                           "unlabelled": a["label_sim_r"].isna().to_numpy(),
                           "hold_s": pd.to_numeric(a["max_hold_s"], errors="coerce").to_numpy(dtype=float)
                           if "max_hold_s" in a else np.nan})
+    if "entry_ref_utc" in a:        # a level-touch row holds from its touch: its label settles that much later
+        wait = pd.to_datetime(a["entry_ref_utc"], utc=True) - pd.to_datetime(a["decision_utc"], utc=True)
+        every["hold_s"] += wait.dt.total_seconds().fillna(0.0).to_numpy(dtype=float)
     per = every.groupby("day", sort=True).agg(n_all=("unlabelled", "size"), n_unlabelled=("unlabelled", "sum"),
                                               hold_s=("hold_s", "max")).reset_index()
     # quant C1 (b): a control on two accounts of the broker is one candidate per account; each event counts once
