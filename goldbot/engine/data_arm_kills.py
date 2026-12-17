@@ -6,7 +6,8 @@ Read once a minute by `exploration_learning.refresh`, inside its ledger read (a 
 entry), for each learning row of the `box_level_break` rule:
 
 * DISASTER_STOP: DISASTER_STOPS (3) exits by the arm's own stop within STOP_SESSIONS (5) consecutive session days. The
-  bxl bracket has no stop but the disaster stop D_T, so every stop exit of the ledger is one.
+  bxl bracket has no stop but the disaster stop D_T, so every stop exit of the ledger is one. So
+  is a `broker_close` whose P&L is not readable: the broker closed it and nobody can say it was not the stop.
 * TWIN_SILENT: over N consecutive session days, all over, the arm recorded M breaks or more and its
   `learning.control` twin none (TWIN_WINDOWS, per timeframe: M 5 and N 2 on each): the arm buys data nobody can compare. Every armed break ends in one
   `exploration_obs` row (sent, refused, NO_RETEST, TARGET_PASSED, or lost on a restart: `level_touch`), so both legs
@@ -99,7 +100,8 @@ def verdict(eng: Engine, ex: Exploration, conn: Any, arm: Arm, since: pd.Timesta
     marks = ",".join("?" * len(STOP_EXIT_REASONS))
     exits = [str(session_day(pd.Timestamp(int(ns), unit="ns", tz="UTC"))) for (ns,) in conn.execute(
         "SELECT exit_ns FROM exploration_trades WHERE arm_id = ? AND closed = 1 AND ts_ns >= ? AND exit_ns IS NOT NULL "
-        f"AND json_valid(body) AND json_extract(body, '$.exit_reason') IN ({marks}) ORDER BY exit_ns",
+        f"AND json_valid(body) AND (json_extract(body, '$.exit_reason') IN ({marks}) OR (json_extract(body, "
+        "'$.exit_reason') = 'broker_close' AND json_extract(body, '$.pnl') IS NULL)) ORDER BY exit_ns",
         (arm.arm_id, lo, *sorted(STOP_EXIT_REASONS)))]
     if (days := stop_cluster(exits)) is not None:
         return DISASTER_STOP, (f"{DISASTER_STOPS} disaster-stop exits within {STOP_SESSIONS} session days "

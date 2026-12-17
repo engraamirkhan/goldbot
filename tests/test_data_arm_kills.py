@@ -44,13 +44,14 @@ def _arms(since: str = "2025-02-05") -> list[exploration.Arm]:
             exploration.Arm(spec=A.Arm(**rows["BXLC15"]), style="intraday", control_share=0.1)]
 
 
-def _close(state: Path, cid: str, day: str, reason: str = "stop", *, arm_id: str = "BXL15") -> None:
+def _close(state: Path, cid: str, day: str, reason: str = "stop", *, arm_id: str = "BXL15",
+           pnl: float | None = -1.0) -> None:
     sent = pd.Timestamp(f"{day} 10:00", tz="UTC")
     rec = ExplorationRecord(
         client_order_id=cid, account_id="icm-probe", arm_id=arm_id, family="x", tf="15m", side=1, lots=0.01,
         signal_utc=sent, sent_utc=sent, atr_usd=5.0, stop_usd=5.0, target_usd=10.0, hold_s=3600, fill_price=2400.0,
         stop_loss=2.0, cost=0.5, exit_utc=sent + pd.Timedelta(minutes=30), exit_price=2399.0, exit_reason=reason,
-        pnl=-1.0, censored=False)
+        pnl=pnl, censored=False)
     with Database.open(state, "aux").write() as conn:
         exploration.LEDGER.upsert(conn, rec)
 
@@ -100,6 +101,14 @@ def test_fewer_or_wider_spread_stops_leave_the_arm_entering(tmp_path, monkeypatc
     eng = _pass(tmp_path, monkeypatch)
     assert [d["arm"] for d in _sent(eng)] == ["BXL15"], eng.decisions
     assert not _actions(eng, K.DISASTER_STOP)
+
+
+@pytest.mark.parametrize(("pnl", "killed"), [(None, True), (-1.0, False)], ids=["pnl_unread", "pnl_read"])
+def test_a_broker_close_without_a_readable_pnl_counts_as_a_disaster_stop(tmp_path, monkeypatch, pnl, killed) -> None:
+    """Trading-safety L2 2026-12-17: nobody can say the stop did not close it."""
+    for i, day in enumerate(DAYS):
+        _close(tmp_path, f"s{i}", day, "broker_close" if i == 1 else "stop", pnl=pnl if i == 1 else -1.0)
+    assert bool(_actions(_pass(tmp_path, monkeypatch), K.DISASTER_STOP)) is killed
 
 
 def test_the_disaster_stop_latch_holds_across_a_restart_after_its_window_has_passed(tmp_path, monkeypatch) -> None:
@@ -271,3 +280,13 @@ def test_the_other_kills_work_while_the_lost_levels_stay_unreadable(tmp_path, mo
     exploration.on_pass(eng, _at(eng, pb, CLOSE))
     assert not eng.exploration.level_reads.recovered and not _actions(eng, K.TWIN_SILENT)
     assert [d["arm"] for d in _actions(eng, kill)] == ["BXL15"] and not _sent(eng)
+
+
+def test_a_level_whose_order_was_sent_before_the_restart_is_not_recorded_lost(tmp_path, monkeypatch) -> None:
+    """Trading-safety L4 2026-12-17: an order the ledger does not hold yet (unconfirmed) is still an order."""
+    eng, pb = _boot(tmp_path, _twin_level_journalled(tmp_path), monkeypatch)
+    tick = _at(eng, pb, CLOSE)
+    eng.sent_ids.add("twin-1")
+    assert level_touch._lost(eng, {"BXL15", "BXLC15"}, tick.ts_utc) == []
+    eng.sent_ids.discard("twin-1")
+    assert [w.arm_id for w in level_touch._lost(eng, {"BXL15", "BXLC15"}, tick.ts_utc)] == ["BXLC15"]

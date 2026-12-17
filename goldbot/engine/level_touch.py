@@ -190,7 +190,7 @@ def _lost(eng: Engine, arms: set[str], now: pd.Timestamp) -> list[Watch]:
     with eng.exploration.db.connection() as conn:
         for a, at, x in rows:
             cid = x.get("candidate")
-            if a != ARMED or x.get("arm") not in arms or cid in own or (x["arm"], at) in dropped or conn.execute(
+            if a != ARMED or x.get("arm") not in arms or cid in own or cid in eng.sent_ids or (x["arm"], at) in dropped or conn.execute(
                     "SELECT 1 FROM exploration_obs WHERE candidate_id = ? UNION ALL "
                     "SELECT 1 FROM exploration_trades WHERE client_order_id = ?", (cid, cid)).fetchone():
                 continue
