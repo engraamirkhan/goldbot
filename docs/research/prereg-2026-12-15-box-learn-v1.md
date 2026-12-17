@@ -795,4 +795,4 @@ session x side" and the kills. This erratum adds what they leave open. It change
     history cannot tell them apart. No row is dropped. The read reports, per T, the share of OOF candidates with no
     minute at the close and with >= 15 minutes missing; this is descriptive and decides nothing.
 39. **Unchanged:** menu, folds, controls, gates, floors, reading rule (§B5), K. The read's artifact still names errata
-    45c77e76, because that constant is inside the hashed code. Harness commit: 042e5020.
+    45c77e76, because that constant is inside the hashed code. Harness commit: 0ee55345.
