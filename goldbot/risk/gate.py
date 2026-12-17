@@ -243,6 +243,8 @@ class AccountState(Record):
     reopen_window: bool = False       # just after the daily reopen or the weekly open (risk.reopen)
     holiday_thin: bool = False        # a thin-liquidity server date of the holiday list (risk.holidays)
     calendar_unavailable: bool = False  # an enabled calendar window has no calendar to judge by (fail closed)
+    # TIER1-CALENDAR-FAIL-CLOSED: no calendar can judge the tier-1 news window (engine/blackout.py `current`)
+    tier1_calendar_unavailable: bool = False
     bridge_incompatible: bool = False  # the MT5 bridge lacks a method, protocol or zone this brain needs (BACKLOG 42)
     # trading-safety review 2026-11-09 R1: the terminal is no longer on this engine's account
     # (`accounts.verify_terminal_account` on an account read after start); entries are refused `terminal_account_changed`
@@ -1017,7 +1019,9 @@ class RiskGate:
         no-new-entry window on every demo account, the unlimited one included. Exits are never gated." The window is the
         one this gate reads: `blackout_kind` tier1, any tier-1 `calendar_events` row at `risk.blackout` -15/+30 min
         (ADP and the FOMC press conference included, not only CPI, NFP, FOMC and PCE). A news shock (or
-        a window of unknown kind) keeps its ADR 0097 behaviour: it refuses unless the account is unlimited.
+        a window of unknown kind) keeps its ADR 0097 behaviour: it refuses unless the account is unlimited. With no
+        calendar to judge that window by (`tier1_calendar_unavailable`: missing, unreadable or stale), the same accounts
+        are refused `calendar_unavailable` (TIER1-CALENDAR-FAIL-CLOSED).
 
         ADR 0106: on real money (`real_money`, default: the account's fact, `real_money()`) the owner's limits follow
         every other reason: `rm_daily_stop` (latched or reached now), `rm_day_start_unknown`, `rm_drawdown_halt`."""
@@ -1041,7 +1045,11 @@ class RiskGate:
         # NEWS-WINDOW-DEMO-ENTRIES: the tier-1 window binds an unlimited account too; M2: a shock refuses, unless free
         if st.in_blackout and ((tier1 and L.blackout_entries) or (not tier1 and not free)):
             reasons.append("news_blackout")
-        reasons += [] if free else self.window_reasons(st)
+        windows = [] if free else self.window_reasons(st)
+        # TIER1-CALENDAR-FAIL-CLOSED: an unjudgeable tier-1 window refuses wherever the window itself would, free or not
+        if st.tier1_calendar_unavailable and L.blackout_entries and "calendar_unavailable" not in windows:
+            windows.append("calendar_unavailable")
+        reasons += windows
         if st.in_rollover:
             reasons.append("rollover")
         if st.weekend:

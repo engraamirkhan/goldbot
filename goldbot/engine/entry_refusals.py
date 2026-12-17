@@ -146,7 +146,8 @@ def f1_pit(eng: Engine, arm: Arm, s: Pending) -> bool:
 
 def degenerate_box(eng: Engine, arm: Arm, s: Pending) -> bool:
     """Loss attribution 2026-12-01: a box rule's signal whose broken box has no height (top == bottom, or a height
-    that is negative or not a number) is refused; a rule without boxes (`box_height` None) is not judged."""
+    that is negative or not a number) is refused; a rule without boxes, or a level-touch
+    signal, whose bracket reads no height (`level_touch._signal`), carries None and is not judged."""
     h = s.box_height
     return h is not None and not h > 0
 

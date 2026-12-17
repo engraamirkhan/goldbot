@@ -2213,7 +2213,8 @@ It covers the demo exploring accounts, not the weekend lane. The reason says whi
   spent segment (rolled forward), day, 1m/5m `scalp_day_cap` or thin share is silence by design. Asia never counts.
 
 **Focus (owner directive 2026-12-15, box-learn-v1 only).** From 2026-12-15 an account whose every configured arm is
-off by a recorded decision (spec retired, not run, or a replay_only row) reads OK "no armed strategy (focus
+off by a recorded decision (spec retired, not run, a replay_only row, or a learning row waiting for its K booking or
+for its `since` day) reads OK "no armed strategy (focus
 2026-12-15: ...)": silent by decision, not a fault. One arm that may enter, or one refused for any other reason
 (unqualified, demoted at load, timeframe dark, no learning slot), and the account is judged by the two conditions
 above. After the review date (`FOCUS.review_by` in goldbot/ops/entry_silence.py, 2027-01-15) the same state WARNs:
@@ -2536,6 +2537,19 @@ unlinked twin (`demote_at_load`), or a learning row whose K row does not resolve
 prereg doc is gone. Only the start journal said so. `arm_load:<account>` WARNs when a row that would run is refused
 for one of those reasons, or when `state/research_registry.jsonl` cannot be read (every learning row then fails
 closed). A learning run that ended (`until` past) is not a fault and is not listed.
+
+* **"waiting for their learning K booking"** (ok line): the row's own K row is not in the registry yet, so it and its
+  twin send nothing, by decision. The evaluator books the K rows on the registry host; the engine reads them at its
+  next start. From the day after the row's `since` the same refusal WARNs.
+* **"starting on their first day"** (ok line): the rows are booked and wait only for their `since` day; the engine starts
+  them at 00:00 UTC on it without a restart (`exploration_arm_learning_started`).
+* **"the running engine refuses N row(s) that a start now would run"** (WARN): the engine read the registry and the rows
+  at its start and they were fixed since (the usual case: the K rows booked after the start). Restart that account's
+  engine once in a closed market. The line names each arm with the engine's own reason (`arms_refused` in its state).
+* **"the account's lot ... is not the broker's minimum lot"** (WARN; the engine also logs ERROR and journals
+  `exploration_lot_refused` at start): the RiskGate refuses every level-touch entry of that account, exits run. Set
+  `lot` in config/accounts.yaml to the broker's minimum (0.01 on gold) in a reviewed PR, then restart that engine in a
+  closed market. `exploration_lot_unchecked` in the start journal means the broker's terms were not readable then.
 
 What to do: read the reason (it names the row and the rule). A registry renumber or a missing registry: restore the
 registry from the last backup (0.6) or re-run registry_sync, then restart that account's engine once in a closed
@@ -3239,7 +3253,7 @@ dashboard's Entry status and Telegram `/status` name them. Entries only: exits n
 | `reopen_window` | Just after the daily reopen (`after_daily_reopen_min`) or the weekly open (`after_monday_open_min`), read from the broker session table. Also raised when the session table cannot be read (fail closed). | By itself at the end of the window. |
 | `holiday_thin` | Today's broker server date is on the holiday list (`config/holidays_cme_metals.yaml`). | By itself at server midnight of the first unlisted day. |
 | `tier2_blackout` | Within `before_min` / `after_min` of a second-tier US release in the live calendar. | By itself `after_min` after the release. |
-| `calendar_unavailable` | An enabled calendar window has nothing to judge by: the economic calendar's newest fetch is older than 7 days or does not cover the next 24 h, or the holiday list is missing, unreadable or does not cover today. | When the calendar fetch runs again (Feeds tab; `calendar_unavailable_reason` in the engine state says which), or when a holiday list with a new `version` covering today is deployed. Health (`check_entry_windows`) warns 90 days before the list runs out. |
+| `calendar_unavailable` | An enabled calendar window (the tier-1 news window included, on every account) has nothing to judge by: the economic calendar's newest fetch is older than 7 days or does not cover the next 24 h, or the holiday list is missing, unreadable or does not cover today. | When the calendar fetch runs again (Feeds tab; `calendar_unavailable_reason` in the engine state says which), or when a holiday list with a new `version` covering today is deployed. Health (`check_entry_windows`) warns 90 days before the list runs out. |
 
 ### Bridge compatibility
 

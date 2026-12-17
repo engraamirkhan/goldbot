@@ -21,7 +21,7 @@ from goldbot.ops import accounts as acc_mod
 from goldbot.ops import health
 from goldbot.research import arm_rules, arms
 from tests.test_exploration_engine import CLOSE, LOSS, QUALIFIED, SHORT, _arm, _at, _engine, _rule
-from tests.test_focus_1215 import FOCUS_ARMS
+from tests.test_focus_1215 import BXL_ARMS, BXL_TWINS, FOCUS_ARMS
 from tests.test_gold_only_demo_1113 import RETIRED_1114  # every non-gold row (gold-only ruling)
 from tests.test_learning_mi import MI_ARMS, MI_CONTROLS  # the multi-instrument learning pairs
 from tests.test_retire_loss_arms_1112 import RETIRED_1113  # the six arms and five named I0 rows
@@ -84,6 +84,10 @@ RL_ROWS = {"icm-demo": {"RBR15RL"}, "icm-probe": {"RBR15RL"}, "vantage-demo": {"
 # geo-v1 (prereg-2026-12-11-geo-v1.md section 7, slice S4): the GEO spec rows (role learning), registered on icm-probe
 # until geo-v1 closed 2026-12-12 on its history read ABSTAIN; retired since and off every account
 GEO_ROWS = {"icm-demo": set(), "icm-probe": {"Z9DGEO", "Z10DGEO", "Z5PGEO", "Z3DGEO", "RBR15GEO"}, "vantage-demo": set(), "vantage-247": set()}
+# box-learn-v1 A4 (prereg-2026-12-15-box-learn-v1.md): the take-all learning arms and their replay-only twins on
+# icm-probe only, refused until their K rows are booked like every learning pair
+BXL = {"icm-demo": set(), "icm-probe": set(BXL_ARMS), "vantage-demo": set(), "vantage-247": set()}
+BXL_CONTROLS = {k: {BXL_TWINS[a] for a in v} for k, v in BXL.items()}
 NO_REGISTRY = Path("/nonexistent/research_registry.jsonl")
 # retired 2026-11-06 (spec rows; prereg-amendment-2026-11-06-control-thinning.md, a5-signoff-2026-11-06.md): neither
 # running nor in the qualification view's refused list (a retirement is its own refusal); still configured
@@ -262,7 +266,7 @@ def test_f1as_forward_graduation_rule_is_withdrawn_with_a_dated_note_and_its_sto
 
 def test_every_exempt_arm_carries_its_role_and_every_other_arm_is_a_strategy_refused_today(spec) -> None:
     dedicated = set().union(*LEARNING_CONTROLS.values()) | MI_CONTROLS | set().union(*REDBOX_CONTROLS.values()) \
-        | set().union(*GD1_CONTROLS.values())
+        | set().union(*GD1_CONTROLS.values()) | set().union(*BXL_CONTROLS.values())
     from tests.test_replay_only_retired_arms import REPLAY_BORN_RETIRED
     replay_controls = {i for i in REPLAY_BORN_RETIRED if i.startswith("RBRC")}      # retired, never sent
     assert {i for i, a in spec.items() if a.role == "control"} == set(CONTROLS) | dedicated | replay_controls
@@ -270,7 +274,7 @@ def test_every_exempt_arm_carries_its_role_and_every_other_arm_is_a_strategy_ref
     assert {i for i, a in spec.items() if a.role == "owner_experiment"} == OWNER_EXPERIMENTS
     assert {i for i, a in spec.items() if a.role == "learning"} == set().union(*LEARNING.values()) | MI_ARMS \
         | set().union(*REDBOX.values()) | set().union(*GD1.values()) | set().union(*RL_ROWS.values()) \
-        | set().union(*GEO_ROWS.values())
+        | set().union(*GEO_ROWS.values()) | set().union(*BXL.values())
     for arm_id, a in spec.items():
         if a.role == "owner_experiment":
             assert (a.entry_refused == "") == (pd.Timestamp.now(tz="UTC").normalize() <= OWNER_UNTIL), arm_id
@@ -409,7 +413,8 @@ def test_the_runtime_qualification_view_matches_the_engine_per_account(_no_regis
         assert set(running) == RUNNING[account_id] - RETIRED
         assert set(refused) == (NEWLY_REFUSED[account_id] | LEARNING_CONTROLS[account_id] | MI_PAIRS[account_id]
                                 | REDBOX[account_id] | REDBOX_CONTROLS[account_id] | GD1[account_id]
-                                | GD1_CONTROLS[account_id] | RL_ROWS[account_id]) - RETIRED   # GEO rows: off icm-probe
+                                | GD1_CONTROLS[account_id] | RL_ROWS[account_id] | BXL[account_id]
+                                | BXL_CONTROLS[account_id]) - RETIRED   # GEO rows: off icm-probe
 
 
 # ------------------------------------------------------------------------------------------------ the cost read's end

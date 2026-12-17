@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -358,21 +359,24 @@ def test_every_real_broker_row_that_can_send_carries_an_evidence_reference(monke
     """EVIDENCE-ONLY-ORDERS on config/exploration_arms.yaml: every control_mode broker row that is not retired (a
     retired row sends only as a cohort member, judged below) and that the loader does not refuse (as on the hosts:
     every learning K row resolves) has a qualification record or an `evidence` reference. No random control sends
-    without one (controls are exempt from qualification)."""
+    without one (controls are exempt from qualification). Ruling 2026-12-16: only the three exempt data arms may send
+    without a pass, and only judged on their account load (with none they are refused). Which of them send follows
+    their control_mode in the file (quant M1: they start replay_only, so none does)."""
     _any_registry(monkeypatch)
+    _in_window(monkeypatch)
     senders = [a for a in _spec_rows() if a.control_mode == "broker" and not a.retired and not a.entry_refused]
     bare = sorted(a.id for a in senders if exploration.evidence_refusal(a))
-    assert not bare, f"broker rows with no evidence reference: {bare}"
-    # the focus ruling 2026-12-15 retired GD-1, the last evidence-backed senders: no spec row sends until
-    # box-learn-v1's own (docs/research/ruling-2026-12-15-focus.md section 2)
-    assert not senders and {a.id for a in _spec_rows() if a.evidence} >= {"GD1D", "GD1P"}
+    exempt = {a.id for a in _spec_rows() if a.id in arms_mod.EVIDENCE_EXEMPT_DATA_ARMS and a.control_mode == "broker"}
+    assert bare == sorted(exempt), f"broker rows with no evidence reference: {bare}"
+    assert {a.id for a in senders} == exempt
 
 
 def test_every_evidence_reference_resolves_to_a_pass_in_its_document():
     """Quant C1 (2026-12-15), CI side (strict, unlike the load, which demotes): every row's non-empty `evidence` is a
     well-formed pass reference, and the document it cites records that trial (`registry trial #N`) and a PASS verdict
-    by its rule (a line `Verdict by the rule: ... PASS`)."""
-    cited = [a for a in _spec_rows() if a.evidence]
+    by its rule (a line `Verdict by the rule: ... PASS`). The data-arm strings of ruling 2026-12-16 are no pass
+    reference and are held to their own pattern below."""
+    cited = [a for a in _spec_rows() if a.evidence and not arms_mod.DATA_ARM_REF.match(a.evidence)]
     assert cited
     for a in cited:
         ref = arms_mod.evidence_reference(a.evidence)
@@ -381,6 +385,18 @@ def test_every_evidence_reference_resolves_to_a_pass_in_its_document():
         text = (REPO / doc).read_text()
         assert f"registry trial #{trial}" in text, (a.id, doc, trial)
         assert re.search(r"^.*Verdict by the rule: .*PASS", text, re.M), (a.id, doc)
+
+
+def test_a_data_arm_string_is_never_a_pass_reference_and_only_the_exempt_rows_carry_one():
+    """Ruling 2026-12-16 section 2.2: the data-arm string "is designed so that `EVIDENCE_REF` never matches it"; it
+    names the row's own k_id; only the three exempt rows carry it (the BXLC* twins carry none)."""
+    data = {a.id: a for a in _spec_rows() if arms_mod.DATA_ARM_REF.match(a.evidence)}
+    assert set(data) == set(arms_mod.EVIDENCE_EXEMPT_DATA_ARMS)
+    for arm_id, a in data.items():
+        assert arms_mod.EVIDENCE_REF.match(a.evidence) is None and arms_mod.evidence_reference(a.evidence) is None
+        assert "not a pass reference" in (arms_mod.evidence_reference_refusal(a.evidence) or "")
+        m = arms_mod.DATA_ARM_REF.match(a.evidence)
+        assert m is not None and m.group(1) == a.learning["k_id"] == arms_mod.EVIDENCE_EXEMPT_DATA_ARMS[arm_id]
 
 
 def test_every_real_cohort_member_in_broker_mode_carries_an_evidence_reference():
@@ -429,3 +445,224 @@ def test_an_evidence_reference_whose_document_leaves_docs_research_is_not_a_pass
                 "history pass: registry trial #3440, A1 (docs/research/x/../../../HANDOFF.md)"):
         assert arms_mod.evidence_reference(bad) is None
         assert "not a pass reference" in (arms_mod.evidence_reference_refusal(bad) or "")
+
+
+# ---------------------------------------------------------------------------------------------- data arms (ruling 2026-12-16)
+def _in_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A day inside the BXL rows' learning since..until (2026-12-19..2027-02-02)."""
+    monkeypatch.setattr(arms_mod, "_now", lambda: pd.Timestamp("2026-12-21 12:00", tz="UTC"))
+
+
+def _bxl_registry(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, family: str = arms_mod.LEARNING_FAMILY) -> Path:
+    """The host registry once the evaluator has booked the arms' learning K rows (ruling section 4)."""
+    reg = tmp_path / "research_registry.jsonl"
+    reg.write_text("".join(json.dumps({"trial": 4000 + i, "config_hash": k, "family": family, "status": "learning"})
+                           + "\n" for i, k in enumerate(arms_mod.EVIDENCE_EXEMPT_DATA_ARMS.values())))
+    monkeypatch.setattr(arms_mod, "REGISTRY_PATH", reg)
+    _in_window(monkeypatch)
+    return reg
+
+
+def _bxl_probe() -> acc_mod.Account:
+    return acc_mod.load_accounts(logins=False)["icm-probe"]
+
+
+def _bxl_cfg(acc: acc_mod.Account, spec: Path | None = None) -> exploration.ExplorationConfig:
+    """`acc`'s block on `spec`, default the real ARM-SPEC with the data arms sending (`_bxl_rows`)."""
+    if spec is None:
+        with tempfile.TemporaryDirectory() as d:
+            return _bxl_cfg(acc, _bxl_spec(Path(d), _bxl_rows()))
+    cfg = exploration.config_for(acc, spec_path=spec, spec_arms_path=REPO / "nonexistent.yaml")
+    assert cfg is not None
+    return cfg
+
+
+def _bxl_rows(**edits: dict[str, Any]) -> list[dict[str, Any]]:
+    """The real ARM-SPEC rows with the three data arms switched to `control_mode: broker` (the exemption is about their
+    orders; they ship replay_only, quant M1 2026-12-17), each id in `edits` updated (the config_hash re-derived only by
+    `_bxl_spec`)."""
+    rows = [{**r, "control_mode": "broker"} if r["id"] in arms_mod.EVIDENCE_EXEMPT_DATA_ARMS else r
+            for r in yaml.safe_load(SPEC.read_text())["arms"]]
+    return [{**r, **edits[r["id"]]} if r["id"] in edits else r for r in rows]
+
+
+def _bxl_spec(tmp_path: Path, rows: list[dict[str, Any]], *, rehash: bool = True) -> Path:
+    if rehash:
+        rows = [{**r, "config_hash": arm_hash(SpecArm(**{k: v for k, v in r.items() if k != "config_hash"}))}
+                for r in rows]
+    path = tmp_path / "exploration_arms.yaml"
+    path.write_text(yaml.safe_dump({"arms": rows}, sort_keys=False))
+    return path
+
+
+def test_the_three_data_arms_load_sending_on_icm_probe_once_their_k_rows_are_booked(monkeypatch, tmp_path):
+    """Ruling 2026-12-16 section 2.3: every condition holds on icm-probe, so the BXL rows, once switched to broker,
+    are not demoted and may enter; their replay-only twins send nothing either way."""
+    _bxl_registry(monkeypatch, tmp_path)
+    cfg = _bxl_cfg(_bxl_probe())
+    by = {a.arm_id: a for a in cfg.arms}
+    assert not set(cfg.demoted) & {"BXL15", "BXL1H", "BXL4H", "BXLC15", "BXLC1H", "BXLC4H"}, cfg.demoted
+    for arm_id in arms_mod.EVIDENCE_EXEMPT_DATA_ARMS:
+        assert by[arm_id].spec.entry_refused == "" and by[arm_id].spec.control_mode == "broker"
+
+
+def test_the_data_arms_enter_nothing_until_their_k_rows_are_booked(monkeypatch, tmp_path):
+    _in_window(monkeypatch)
+    monkeypatch.setattr(arms_mod, "REGISTRY_PATH", tmp_path / "absent.jsonl")         # unreadable: fail closed
+    by = {a.arm_id: a for a in _bxl_cfg(_bxl_probe()).arms}
+    assert all("does not resolve" in by[i].spec.entry_refused for i in arms_mod.EVIDENCE_EXEMPT_DATA_ARMS)
+
+
+def test_a_k_row_that_is_not_a_learning_class_row_does_not_exempt(monkeypatch, tmp_path):
+    """Section 2.3: the k_id "resolves to a `learning_class` K row in the registry"."""
+    _bxl_registry(monkeypatch, tmp_path, family="box_level_break")
+    assert set(arms_mod.EVIDENCE_EXEMPT_DATA_ARMS) <= set(_bxl_cfg(_bxl_probe()).demoted)
+
+
+def test_a_twin_switched_to_broker_mode_demotes_the_twin_and_its_arm(monkeypatch, tmp_path):
+    """Section 2.4: "If one were switched to `control_mode: broker`, it would be a random control sending orders ...
+    It must therefore demote." Its arm loses its replay-only twin and demotes too."""
+    _bxl_registry(monkeypatch, tmp_path)
+    spec = _bxl_spec(tmp_path, _bxl_rows(BXLC1H={"control_mode": "broker"}))
+    cfg = _bxl_cfg(_bxl_probe(), spec)
+    assert {"BXLC1H", "BXL1H"} <= set(cfg.demoted) and "replay_only" in cfg.demoted["BXL1H"]
+    assert "BXL15" not in cfg.demoted and "BXL4H" not in cfg.demoted
+
+
+@pytest.mark.parametrize("change", [{"probe_only": False}, {"mode": "live"}], ids=["not_probe", "not_demo"])
+def test_a_data_arm_on_an_account_that_is_not_a_demo_probe_is_demoted(monkeypatch, tmp_path, change):
+    """Sections 2.3 and 2.5: "the account is `mode: demo` and `probe_only`, and the load is not `live_class`"; on any
+    non-demo or non-probe account the row demotes (never real money)."""
+    _bxl_registry(monkeypatch, tmp_path)
+    acc = _bxl_probe().model_copy(update=change)
+    for arm_id in arms_mod.EVIDENCE_EXEMPT_DATA_ARMS:
+        why = arms_mod.data_arm_refusal(
+            SpecArm(**{k: v for k, v in _bxl_rows()[[r["id"] for r in _bxl_rows()].index(arm_id)].items()}),
+            account_id="icm-probe", demo=acc.mode == "demo", probe_only=acc.probe_only, live_class=acc.mode != "demo",
+            max_loss=acc.exploration.arms[arm_id].max_loss, control=None, source="spec")
+        assert why is not None and "demo probe_only account only" in why
+    if acc.mode == "demo":
+        cfg = _bxl_cfg(acc)
+        assert set(arms_mod.EVIDENCE_EXEMPT_DATA_ARMS) <= set(cfg.demoted)
+
+
+@pytest.mark.parametrize("account", ["icm-demo", "vantage-demo"])
+def test_a_data_arm_on_any_demo_account_but_icm_probe_is_demoted(monkeypatch, tmp_path, account):
+    """Section 2.6, "icm-probe only", pinned in code (trading-safety M2 2026-12-17): the same rows registered on another
+    demo probe account are refused there, whatever its mode and flags say."""
+    _bxl_registry(monkeypatch, tmp_path)
+    assert arms_mod.EVIDENCE_EXEMPT_ACCOUNTS == frozenset({"icm-probe"})
+    here = _bxl_probe()
+    acc = acc_mod.load_accounts(logins=False)[account].model_copy(
+        update={"probe_only": True, "mode": "demo", "exploration": here.exploration})
+    cfg = _bxl_cfg(acc)
+    assert set(arms_mod.EVIDENCE_EXEMPT_DATA_ARMS) <= set(cfg.demoted)
+    assert all("icm-probe only" in cfg.demoted[a] for a in arms_mod.EVIDENCE_EXEMPT_DATA_ARMS)
+    assert not set(arms_mod.EVIDENCE_EXEMPT_DATA_ARMS) & set(_bxl_cfg(here).demoted)
+
+
+def test_a_data_arm_whose_k_id_is_not_the_frozen_one_is_demoted(monkeypatch, tmp_path):
+    """Section 2.3: "Any change to a param changes the arm hash, then the k_id, and so voids the exemption"."""
+    _bxl_registry(monkeypatch, tmp_path)
+    rows = _bxl_rows()
+    r = next(x for x in rows if x["id"] == "BXL15")
+    moved = {**r["params"], "entry_ttl_bars": 5}
+    hashed = arm_hash(SpecArm(**{**{k: v for k, v in r.items() if k != "config_hash"}, "params": moved}))
+    k_id = arms_mod.learning_k_id("BXL15", hashed, r["learning"]["prereg"])
+    ev = r["evidence"].replace("df05891978ed", k_id)
+    twin = next(x for x in rows if x["id"] == "BXLC15")
+    reg = arms_mod.REGISTRY_PATH                      # the moved row's own K row booked too: only the map refuses it
+    reg.write_text(reg.read_text() + json.dumps({"trial": 4999, "config_hash": k_id,
+                                                 "family": arms_mod.LEARNING_FAMILY, "status": "learning"}) + "\n")
+    spec = _bxl_spec(tmp_path, _bxl_rows(BXL15={"params": moved, "learning": {**r["learning"], "k_id": k_id},
+                                                "evidence": ev},
+                                         BXLC15={"params": {**twin["params"], "entry_ttl_bars": 5}}))
+    cfg = _bxl_cfg(_bxl_probe(), spec)
+    assert "BXL15" in cfg.demoted and "not the frozen df05891978ed" in cfg.demoted["BXL15"]
+
+
+def test_a_data_arm_whose_evidence_names_another_k_row_or_is_missing_is_demoted(monkeypatch, tmp_path):
+    _bxl_registry(monkeypatch, tmp_path)
+    r = {x["id"]: x for x in _bxl_rows()}
+    spec = _bxl_spec(tmp_path, _bxl_rows(BXL15={"evidence": r["BXL15"]["evidence"].replace("df05891978ed",
+                                                                                            "7173f6afb039")},
+                                         BXL4H={"evidence": ""}))
+    cfg = _bxl_cfg(_bxl_probe(), spec)
+    assert {"BXL15", "BXL4H"} <= set(cfg.demoted) and "BXL1H" not in cfg.demoted
+    assert "data-arm string" in cfg.demoted["BXL15"]
+
+
+def test_a_data_arm_whose_twin_is_not_configured_on_the_account_is_demoted(monkeypatch, tmp_path):
+    _bxl_registry(monkeypatch, tmp_path)
+    acc = _bxl_probe()
+    arms = {k: v for k, v in acc.exploration.arms.items() if k != "BXLC4H"}
+    acc = acc.model_copy(update={"exploration": acc.exploration.model_copy(update={"arms": arms})})
+    cfg = _bxl_cfg(acc)
+    assert "BXL4H" in cfg.demoted and "replay_only control" in cfg.demoted["BXL4H"]
+    assert "BXL15" not in cfg.demoted
+
+
+def test_a_data_arm_without_a_per_trade_max_loss_or_loss_cap_is_refused(monkeypatch, tmp_path):
+    _bxl_registry(monkeypatch, tmp_path)
+    rows = {x["id"]: x for x in _bxl_rows()}
+    arm, twin = SpecArm(**rows["BXL1H"]), SpecArm(**rows["BXLC1H"])
+    kw: dict[str, Any] = {"account_id": "icm-probe", "demo": True, "probe_only": True, "live_class": False, "control": twin, "source": "spec"}
+    assert arms_mod.data_arm_refusal(arm, max_loss=40.0, **kw) is None
+    assert "max_loss" in (arms_mod.data_arm_refusal(arm, max_loss=None, **kw) or "")
+
+
+@pytest.mark.parametrize("source", ["cohort", "discovered", "hot_load"])
+def test_a_data_arm_that_comes_in_by_any_other_path_is_refused(monkeypatch, tmp_path, source):
+    """Section 2.3: "It never comes in through the arm registry hot-load, autodisc registration or the learning cohort
+    (a retired BXL row brought back by a cohort stays demoted)"."""
+    _bxl_registry(monkeypatch, tmp_path)
+    rows = {x["id"]: x for x in _bxl_rows()}
+    why = arms_mod.data_arm_refusal(SpecArm(**rows["BXL15"]), account_id="icm-probe", demo=True, probe_only=True, live_class=False,
+                                    max_loss=25.0, control=SpecArm(**rows["BXLC15"]), source=source)
+    assert why is not None and f"loaded through {source}" in why
+
+
+@pytest.mark.parametrize("retired", [True, False], ids=["retired", "running"])
+def test_a_data_arm_a_cohort_names_stays_demoted(monkeypatch, tmp_path, retired):
+    """Retired and brought back, or still running: in a cohort the cohort's caps, not the learning block's, bind it."""
+    _bxl_registry(monkeypatch, tmp_path)
+    edit = {"retired_day": "2026-12-20", "retired_rule": "test"} if retired else {}
+    spec = _bxl_spec(tmp_path, _bxl_rows(BXL1H=edit))
+    acc = _bxl_probe()
+    assert acc.exploration.cohort is not None
+    cohort = acc.exploration.cohort.model_copy(update={"arms": ("BXL1H",), "since": "2026-12-20",
+                                                       "until": "2027-01-30"})
+    acc = acc.model_copy(update={"exploration": acc.exploration.model_copy(update={"cohort": cohort})})
+    cfg = _bxl_cfg(acc, spec)
+    assert "BXL1H" in cfg.demoted and "through cohort" in cfg.demoted["BXL1H"]
+
+
+def test_the_arm_registry_refuses_a_data_arm_id_and_any_learning_row_with_no_pass():
+    """Section 4 (HOTLOAD-LEARNING-EVIDENCE): "The arm registry must refuse any `EVIDENCE_EXEMPT_DATA_ARMS` id and
+    any learning row with no pass"."""
+    from goldbot.engine import arm_registry as AR
+    for arm_id in arms_mod.EVIDENCE_EXEMPT_DATA_ARMS:
+        r = AR.RegistryRow(seq=1, account_id="icm-probe", arm_id=arm_id, row="{}", style="intraday", max_loss=25.0,
+                           source="test", recorded_ns=0, prev_digest="", digest="")
+        nothing: Any = SimpleNamespace()                  # refused by its id alone, before the engine is read
+        arm, why = AR.refusal(nothing, nothing, r)
+        assert arm is None and "data arm" in str(why)
+    rows = {x["id"]: x for x in _bxl_rows()}
+    learning = SpecArm(**{**rows["BXL15"], "id": "DX1"})
+    assert (AR.learning_evidence_refusal(learning) or "").startswith(AR.HOTLOAD_EVIDENCE)
+    assert AR.learning_evidence_refusal(SpecArm(**rows["BXLC15"])) is None        # a replay-only control: none
+
+
+def test_a_seventh_id_with_the_same_construction_and_string_is_never_exempt(monkeypatch, tmp_path):
+    """Only the frozen in-code map exempts: a new id with a BXL row's body and data-arm string demotes."""
+    _bxl_registry(monkeypatch, tmp_path)
+    rows = {x["id"]: x for x in _bxl_rows()}
+    seventh = SpecArm(**{**rows["BXL15"], "id": "BXL30"})
+    load = exploration.DataArmLoad(account_id="icm-probe", demo=True, probe_only=True, live_class=False, max_loss=25.0,
+                                   control=SpecArm(**rows["BXLC15"]), source="spec")
+    assert "no evidence reference" not in (exploration.evidence_refusal(seventh, load) or "x")
+    assert "not a pass reference" in (exploration.evidence_refusal(seventh, load) or "")
+    assert "not an exempt data arm" in (arms_mod.data_arm_refusal(seventh, account_id="icm-probe", demo=True, probe_only=True,
+                                                                   live_class=False, max_loss=25.0,
+                                                                   control=load.control, source="spec") or "")
+    assert exploration.evidence_refusal(SpecArm(**rows["BXL15"])) is not None      # no account load: fail closed

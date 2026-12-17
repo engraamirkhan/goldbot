@@ -339,7 +339,8 @@ def test_the_job_reads_every_cohort_arm_per_broker_with_its_control_and_counts_r
     cohorts = {a.broker: set(a.exploration.cohort.arms) for a in accounts
                if a.exploration.cohort is not None and a.mode == "demo" and a.probe_only and a.exploration.enabled}
     # the running learning arms (GD1D, GD1P) join too: tested below
-    assert cohorts and {b: set(m) - {"GD1D", "GD1P"} for b, m in seen["members"].items()} == cohorts
+    assert cohorts and {b: set(m) - {"GD1D", "GD1P", "BXL15", "BXL1H", "BXL4H"}
+                        for b, m in seen["members"].items()} == cohorts
     assert seen["day"] == "2026-12-04"
     declared = {b: {a.currency for a in accounts if any(a.account_id in on for on in seen["accounts"][b].values())}
                 for b in cohorts}
@@ -534,7 +535,10 @@ def test_the_job_adds_every_running_learning_arm_registered_on_a_demo_probe_acco
     assert seen["accounts"]["icm"]["GD1D"] == {"icm-demo"} and seen["accounts"]["icm"]["GD1P"] == {"icm-probe"}
     learning = {k for m in seen["members"].values() for k in m
                 if (a := seen["arms"].get(k)) is not None and a.role == "learning" and not a.retired}
-    assert learning == {"GD1D", "GD1P"}                # retired learning arms enter only through a cohort
+    # box-learn-v1 A4: the BXL take-all arms on icm-probe join from their learning `since`, their twins never
+    assert seen["members"]["icm"]["BXL15"] == "2026-12-19" and seen["accounts"]["icm"]["BXL1H"] == {"icm-probe"}
+    assert not {"BXLC15", "BXLC1H", "BXLC4H"} & set(seen["members"]["icm"])
+    assert learning == {"GD1D", "GD1P", "BXL15", "BXL1H", "BXL4H"}   # retired learning arms enter only via a cohort
     assert "GD1CD" not in seen["members"]["icm"] and "GD1CP" not in seen["members"]["icm"]
 
 

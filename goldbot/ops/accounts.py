@@ -347,6 +347,11 @@ SHARED_REPLAY_CONTROLS: dict[frozenset[str], frozenset[str]] = {
     frozenset({"icm-probe", "vantage-demo"}): frozenset({"LCZ3D", "LCZ5P", "LCZ9D", "LCZ10D"})}
 
 
+LOT_STEP = 0.01      # ADR 0125 4a: the lot setting's step (gold's broker step on every account)
+LOT_MAX = 0.10       # the most an account's lot setting may say: a typo never becomes a size (security review 2026-12-16)
+LOT_OFF_DEMO = 0.01  # ADR 0125 4a: an account that is not demo trades the default lot; raising it is the owner's decision
+
+
 class RlPolicy(FrozenRecord):
     """An account's rl-v1 policy (prereg-2026-11-30-rl-v1.md section 4): the one variant it serves."""
     variant: Literal["A", "B", "C"]
@@ -475,9 +480,25 @@ class Account(Record):
     # magic_block*100 + offset"); gold keeps `magic_base`. Adding an instrument is a YAML change: list it here
     instruments: tuple[str, ...] = ()
     instrument_magic_index: int | None = Field(None, ge=0, lt=100)
+    # ADR 0125 section 4a (owner 2026-12-15): "The lot of every XAUUSD trade is one adjustable per-account setting,
+    # default 0.01 ... models never size trades". The lot the engine asks the RiskGate for on the box-learn-v1 rows
+    # (`engine/level_touch.lot`); the gate refuses what it would not send at it, never resized down. A whole number of
+    # 0.01 steps, at most LOT_MAX, a plain number (never `true` or a quoted string). Raising it on a real-money account
+    # is the owner's decision: any other lot there is refused at load (`_lot_off_demo`)
+    lot: float = Field(0.01, gt=0, le=LOT_MAX, strict=True, allow_inf_nan=False)
 
     # backstop for records built outside load_accounts: validation errors never carry the input (names, logins)
     model_config = ConfigDict(hide_input_in_errors=True)      # merged with Record's config by pydantic
+
+    @field_validator("lot")
+    @classmethod
+    def _lot_on_step(cls, v: float) -> float:
+        """ADR 0125 4a: the lot setting is a whole number (at least one) of gold's 0.01 lot steps, kept as that step
+        exactly, so float noise in the file never reaches an order's volume."""
+        n = round(v / LOT_STEP)
+        if n < 1 or abs(v / LOT_STEP - n) > 1e-6:
+            raise ValueError(f"lot {v} is not a whole number of {LOT_STEP} lot steps (ADR 0125 section 4a)")
+        return round(n * LOT_STEP, 2)
 
     @field_validator("account_id")
     @classmethod
@@ -556,6 +577,14 @@ class Account(Record):
         cap = self.daily_loss_limit_abs
         if self.cost_probe.enabled and cap is not None and self.cost_probe.max_loss > self.cost_probe.budget_share * cap:
             raise ValueError("cost_probe.max_loss must fit inside budget_share x daily_loss_limit_abs (ADR 0037)")
+        return self
+
+    @model_validator(mode="after")
+    def _lot_off_demo(self) -> Account:
+        """ADR 0125 4a: "Raising it on a real-money account is the owner's decision": one edit of the file never does."""
+        if self.mode != "demo" and self.lot != LOT_OFF_DEMO:
+            raise ValueError(f"lot {self.lot} on an account that is not demo: a real-money lot other than {LOT_OFF_DEMO} "
+                             "is the owner's decision (ADR 0125 section 4a)")
         return self
 
     @model_validator(mode="after")
@@ -1054,7 +1083,8 @@ def load_accounts(path: Path | None = None, *, logins: bool = True) -> dict[str,
                                kind=a.get("kind", "trading"),
                                observe_symbols=tuple(a.get("observe_symbols") or ()),
                                instruments=tuple(a.get("instruments") or ()),
-                               instrument_magic_index=a.get("instrument_magic_index"))
+                               instrument_magic_index=a.get("instrument_magic_index"),
+                               lot=a.get("lot", 0.01))     # ADR 0125 4a: the account's lot setting
         except ValidationError as exc:
             if a.get("kind") != "observe_only":
                 raise

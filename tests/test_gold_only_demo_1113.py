@@ -25,6 +25,7 @@ from goldbot.ops import accounts as acc_mod
 from goldbot.research import arms
 from tests.test_evidence_only_orders import NO_EVIDENCE_1122
 from tests.test_exploration_engine import _engine, _explore, _probe_account
+from tests.test_focus_1215 import BXL_ROWS
 
 SPEC = Path(__file__).resolve().parents[1] / "config" / "exploration_arms.yaml"
 DAY = "2026-11-14"
@@ -95,7 +96,8 @@ def test_the_gold_arms_and_their_matched_controls_keep_running(spec) -> None:
     #   returned ABSTAIN (section 5, no serving)
     # - the last ten running rows (S0, S0R, Z3V, Z5V, WKS0, WKI0 and GD-1's four), retired 2026-12-15 by the focus
     #   ruling (docs/research/ruling-2026-12-15-focus.md section 2: box-learn-v1 only)
-    assert running == set()
+    # + box-learn-v1 A4's take-all arms and their replay-only twins (prereg-2026-12-15-box-learn-v1.md), the focus
+    assert running == BXL_ROWS
     assert all(spec[i].retired_day == "2026-12-15" for i in ("S0", "S0R", "Z3V", "Z5V", "WKS0", "WKI0",
                                                              "GD1D", "GD1P", "GD1CD", "GD1CP"))
     assert all(str(spec[i].retired_day) == "2026-12-12" for i in ("Z9DGEO", "Z10DGEO", "Z5PGEO", "Z3DGEO", "RBR15GEO"))

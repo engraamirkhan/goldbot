@@ -76,6 +76,7 @@ if TYPE_CHECKING:
     from goldbot.engine.exploration import Arm, Exploration, Pending
     from goldbot.engine.runner import Engine
     from goldbot.research.arm_rules_spec import Bracket
+    from goldbot.research.arms import Arm as SpecArm
     from goldbot.risk import RiskLimits
 
 log = logging.getLogger(__name__)
@@ -259,9 +260,15 @@ def ceiling(eng: Engine, ex: Exploration, style: str) -> float | None:
 
 
 def refusal(eng: Engine, ex: Exploration, r: RegistryRow) -> tuple[Arm | None, str | None]:
-    """(the engine arm, None) for a row that may run here, else (None, why). Never raises."""
+    """(the engine arm, None) for a row that may run here, else (None, why). Never raises.
+
+    Ruling 2026-12-16 (docs/research/ruling-2026-12-16-bxl-evidence.md section 4, HOTLOAD-LEARNING-EVIDENCE): "The
+    arm registry must refuse any `EVIDENCE_EXEMPT_DATA_ARMS` id and any learning row with no pass" (a hot-loaded row
+    carries no `evidence`, so no learning row loads here until that finding is ruled)."""
     from goldbot.engine.exploration import Arm, spec_arm_row
-    from goldbot.research.arms import SPEC_RULE
+    from goldbot.research.arms import EVIDENCE_EXEMPT_DATA_ARMS, SPEC_RULE
+    if r.arm_id in EVIDENCE_EXEMPT_DATA_ARMS:
+        return None, f"{r.arm_id} is a data arm: it loads from config/exploration_arms.yaml only (ruling 2026-12-16)"
     try:
         row = json.loads(r.row)
     except ValueError:
@@ -294,6 +301,8 @@ def refusal(eng: Engine, ex: Exploration, r: RegistryRow) -> tuple[Arm | None, s
         spec = spec_arm_row(row)
     except ValueError as exc:
         return None, f"invalid row: {str(exc).splitlines()[0][:200]}"
+    if (why := learning_evidence_refusal(spec)) is not None:
+        return None, why
     arm = Arm(spec=spec, style=r.style, control_share=CONTROL_SHARE if role == "control" else None)
     if arm.instrument != GOLD:
         return None, "hot-loaded arms run on gold's book only"
@@ -311,6 +320,18 @@ def refusal(eng: Engine, ex: Exploration, r: RegistryRow) -> tuple[Arm | None, s
     if not 0 < r.max_loss <= top + 1e-9:
         return None, f"max_loss {r.max_loss:g} is outside the {r.style} caps (0, {top:g}]"
     return arm, None
+
+
+HOTLOAD_EVIDENCE = "HOTLOAD-LEARNING-EVIDENCE"
+
+
+def learning_evidence_refusal(spec: SpecArm) -> str | None:
+    """Ruling 2026-12-16 section 4: a hot-loaded learning row with no pass is refused (`exploration.evidence_refusal`
+    with no account load: a row from this registry is never a data arm). None for any other role."""
+    from goldbot.engine.exploration import evidence_refusal
+    if spec.role != "learning" or (why := evidence_refusal(spec)) is None:
+        return None
+    return f"{HOTLOAD_EVIDENCE}: {why}"
 
 
 def _learning_refusal(row: dict[str, Any], params: dict[str, Any], r: RegistryRow) -> str | None:

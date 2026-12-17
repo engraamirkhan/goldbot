@@ -61,7 +61,7 @@ def _replay(db: Database, cid: str, sim_r: float, *, at: pd.Timestamp = TUE + pd
     ns = int(at.value)
     with db.write() as conn:
         conn.execute("INSERT INTO exploration_replay VALUES (?, 'r2', ?, ?, ?, ?, 2900.0, ?, 0.1, 0.1, "
-                     "'r2-test', ?, ?)", (cid, ns, sim_r, sim_r + 0.1, barrier, exit_price, ns - 10**12, ns))
+                     "'r2-test', ?, ?, NULL, NULL)", (cid, ns, sim_r, sim_r + 0.1, barrier, exit_price, ns - 10**12, ns))
 
 
 def _trade(db: Database, cid: str, *, side: int = 1, fill: float | None = 2900.0, exit_px: float | None = 2893.0,

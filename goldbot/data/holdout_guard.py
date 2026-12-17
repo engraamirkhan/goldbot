@@ -173,6 +173,8 @@ LIVE_EXEMPT: dict[str, str] = {
                                          "(store.read 'decisions'), live cohort control only; reads no market bars",
     "goldbot.engine.history": "the engine's warm-up from the live store",
     "goldbot.engine.key_zones": "the engine's live key zones",
+    "goldbot.engine.level_touch": "levels armed before a restart: the account's own decisions journal of the last 7 "
+                                  "days (store.read 'decisions'); reads no market bars",
     "goldbot.engine.replica_context": "the engine's live replica context",
     "goldbot.engine.runner": "the engine loop's live bars",
     "scripts.crossfeed_check": "operator check of the live store's feeds",

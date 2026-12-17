@@ -365,3 +365,13 @@ def _no_backfill_pause(monkeypatch: pytest.MonkeyPatch) -> None:
     pacing (tests/test_m1_backfill.py pins the real value)."""
     from goldbot.data import crossfeed
     monkeypatch.setattr(crossfeed, "BACKFILL_PAUSE_S", 0.0)
+
+
+@pytest.fixture
+def hot_learning_evidence_lifted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ruling 2026-12-16 section 4 (HOTLOAD-LEARNING-EVIDENCE): the arm registry refuses every hot-loaded learning row
+    with no pass, so no discovered learning arm loads today. The tests of the discovered-arm machinery (brackets,
+    lifecycle inputs, writer proof, integrity) still exercise it for the day the finding is ruled: they run with that
+    one refusal lifted, as the W1 tests run with closed specs reopened. tests/test_load_demotion.py pins the refusal."""
+    from goldbot.engine import arm_registry
+    monkeypatch.setattr(arm_registry, "learning_evidence_refusal", lambda spec: None)

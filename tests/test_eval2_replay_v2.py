@@ -581,7 +581,8 @@ def test_fill_replay_pairs_report_the_fills_exit_kind_and_the_paired_rows_on_unk
                            instruments=inst)
     _label_v1(db, "ghost", 0.1)
     with db.write() as conn:
-        conn.execute("INSERT INTO exploration_replay VALUES ('ghost', 'r2', ?, 0.1, 0.1, 'stop', 1, 1, 0, 0, 'v', 1, 1)",
+        conn.execute("INSERT INTO exploration_replay VALUES ('ghost', 'r2', ?, 0.1, 0.1, 'stop', 1, 1, 0, 0, 'v', 1, 1, "
+                     "NULL, NULL)",
                      (int(T0.value) + 60 * 10**9,))
     for cid in ("a", "ghost"):
         ex.record_fill(db, candidate_id=cid, entry_utc=T0, exit_utc=T0 + pd.Timedelta(minutes=2),

@@ -144,7 +144,7 @@ def _f1_engine(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *, unlimited: boo
                tier1: bool = True) -> Any:
     from types import SimpleNamespace
 
-    from goldbot.engine import books, runner
+    from goldbot.engine import blackout, books
     from tests.test_mi_safety_review_310 import MultiPaper, _spec
     from tests.test_mi_safety_review_310 import _engine as _mi_engine
     eng = _mi_engine(tmp_path, MultiPaper(equity=10_000), (_spec("DE40", 7),), news_blackout=True)
@@ -155,7 +155,7 @@ def _f1_engine(tmp_path: Any, monkeypatch: pytest.MonkeyPatch, *, unlimited: boo
                         "tier": [1 if tier1 else 3, 3], "title": ["FOMC", "German ZEW"],
                         "country": ["USD", "EUR"], "impact": ["high" if tier1 else "low", "low"]})
     eng.store = SimpleNamespace(read=lambda *a, **k: cal)  # type: ignore[assignment]
-    monkeypatch.setattr(runner, "engine_shock", lambda cache, *a, **k: (cache, dict(F1_SHOCK) if shock else None))
+    monkeypatch.setattr(blackout, "engine_shock", lambda cache, *a, **k: (cache, dict(F1_SHOCK) if shock else None))
     for name in ("refresh_terms", "account_exposure"):            # the book's terms and exposure: not this rule
         monkeypatch.setattr(books, name, lambda *a, **k: None)
     monkeypatch.setattr(books, "problem", lambda *a, **k: None)
