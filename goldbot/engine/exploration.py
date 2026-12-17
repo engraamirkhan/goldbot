@@ -177,6 +177,7 @@ log = logging.getLogger(__name__)
 from goldbot.engine.exploration_load import (  # noqa: E402,F401
     DEMOTED_ACTION,
     EVIDENCE_RULE,
+    DataArmLoad,
     demote_at_load,
     evidence_refusal,
     shared_rl_problems,
@@ -508,6 +509,7 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
     readable = True
     try:
         specs, hash_refused = _hash_checked(load_arms(spec_path, check_hash=False, rejected=invalid))
+        from_spec = set(specs)              # the ARM-SPEC rows (ruling 2026-12-16: a data arm's only way in)
     except (yaml.YAMLError, OSError, AttributeError, TypeError) as exc:
         if last is None:
             raise ValueError(f"ARM-SPEC {spec_path} is unreadable ({type(exc).__name__}) and there is no last good "
@@ -515,6 +517,7 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
         log.error("ARM-SPEC %s is unreadable (%s): every arm kept from the last good snapshot, all entries refused",
                   spec_path, exc)
         specs, hash_refused, readable = {}, [], False
+        from_spec = set()
     rejected: list[str] = []
     if spec_arms_path.exists():
         found, rejected = _load_spec_arm_rows(spec_arms_path, live_class=acc.mode != "demo")
@@ -563,7 +566,9 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
                                                             f"(registered on {acc.account_id})"})
         arms.append(Arm(spec=spec, style=reg.style, control_share=reg.control_share, adds=reg.adds,
                         unit_lots=reg.unit_lots))
-    arms, demoted = demote_at_load(arms, ex.cohort.arms if ex.cohort is not None else ())
+    # ruling 2026-12-16: an exempt data arm is judged on this account and only as a config/exploration_arms.yaml row
+    arms, demoted = demote_at_load(arms, ex.cohort.arms if ex.cohort is not None else (), account=acc,
+                                   from_spec=frozenset(from_spec))
     running = {a.arm_id for a in arms}
     dropped += [i for i in invalid if i not in running and i not in dropped]
     # rl-v1 M3 amended: the spec rows of RL rows' bases not configured here (judged from this account and the spec only)

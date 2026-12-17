@@ -37,6 +37,9 @@ from tests.test_exploration_engine import (
     _rules as _rules,  # noqa: F401  (autouse: the test arms' fixed rules)
 )
 
+# ruling 2026-12-16 section 4: the discovered-arm machinery runs with the hot-load evidence refusal lifted
+pytestmark = pytest.mark.usefixtures("hot_learning_evidence_lifted")
+
 ROOT = Path(__file__).resolve().parents[1]
 NOW = pd.Timestamp("2026-11-23 12:00", tz="UTC")           # after the amendment's effective time (2026-11-22 22:00)
 T2R = ExitTemplate(stop="atr_1.0", target="2R")

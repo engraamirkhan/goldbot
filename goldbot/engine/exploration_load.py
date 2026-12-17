@@ -7,12 +7,19 @@ import logging
 from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING
 
+from goldbot.base import FrozenRecord
 from goldbot.engine import exit_policy
+from goldbot.research.arms import (
+    EVIDENCE_EXEMPT_DATA_ARMS,
+    DataArmSource,
+    data_arm_refusal,
+    evidence_reference_refusal,
+)
 from goldbot.research.arms import Arm as SpecArm
-from goldbot.research.arms import evidence_reference_refusal
 
 if TYPE_CHECKING:
     from goldbot.engine.exploration import Arm
+    from goldbot.ops.accounts import Account
 
 log = logging.getLogger("goldbot.engine.exploration")   # the engine's logger, as before the move
 
@@ -21,37 +28,82 @@ EVIDENCE_RULE = "EVIDENCE-ONLY-ORDERS"
 DEMOTED_ACTION = "exploration_arm_demoted"   # journalled at start for each row demoted at load (`demote_at_load`)
 
 
-def evidence_refusal(spec: SpecArm) -> str | None:
+class DataArmLoad(FrozenRecord):
+    """Where a row is being loaded, for the data-arm exemption (ruling 2026-12-16 section 2.3,
+    `research.arms.data_arm_refusal`): the account's mode and probe flag, whether the load is live class, the row's
+    registered per-trade `max_loss`, its `learning.control` row as configured on the same account (None when it is
+    not) and the path it came in by."""
+    demo: bool
+    probe_only: bool
+    live_class: bool
+    max_loss: float | None
+    control: SpecArm | None
+    source: DataArmSource
+
+
+def evidence_refusal(spec: SpecArm, load: DataArmLoad | None = None) -> str | None:
     """EVIDENCE-ONLY-ORDERS (owner 2026-11-22): "No broker fill from any arm without a history or confirm pass, nor
     from any random control". Why a row that may send has no evidence of a pass, None when it has one: a
     `qualification` record (a screen and a confirm, judged by `qualification_refusal`) or the row's `evidence`, a
     history/confirm pass naming its registry trial and the document recording it, resolved against the registry and
     the repo (`research.arms.evidence_reference_refusal`, quant C1-C2 2026-12-15). A replay_only row sends nothing and
-    needs none."""
+    needs none.
+
+    Ruling 2026-12-16 (docs/research/ruling-2026-12-16-bxl-evidence.md): an EVIDENCE_EXEMPT_DATA_ARMS id is judged
+    by `data_arm_refusal` alone, on the account `load` it comes in by ("Exemption in code, not by string alone");
+    without a `load` it is refused (fail closed). Every other row is judged as before."""
     if spec.control_mode != "broker" or spec.qualification is not None:
         return None
+    if spec.id in EVIDENCE_EXEMPT_DATA_ARMS:
+        why: str | None
+        if load is None:
+            why = "a data arm is judged on its account load only (fail closed)"
+        else:
+            why = data_arm_refusal(spec, demo=load.demo, probe_only=load.probe_only, live_class=load.live_class,
+                                   max_loss=load.max_loss, control=load.control, source=load.source)
+        return None if why is None else f"{EVIDENCE_RULE}: {why}; demoted at load, exits run (EVIDENCE-AT-LOAD)"
     if not spec.evidence.strip():
         return (f"{EVIDENCE_RULE}: control_mode broker with no evidence reference (no qualification record, no history "
                 "or confirm pass); demoted at load, exits run (EVIDENCE-AT-LOAD)")
-    if why := evidence_reference_refusal(spec.evidence):
-        return f"{EVIDENCE_RULE}: {why}; demoted at load, exits run (EVIDENCE-AT-LOAD)"
+    if bad := evidence_reference_refusal(spec.evidence):
+        return f"{EVIDENCE_RULE}: {bad}; demoted at load, exits run (EVIDENCE-AT-LOAD)"
     return None
 
 
-def demote_at_load(arms: list[Arm], cohort: Collection[str] = ()) -> tuple[list[Arm], dict[str, str]]:
+def data_arm_load(arm: Arm, arms: list[Arm], cohort: Collection[str], account: Account | None,
+                  from_spec: Collection[str]) -> DataArmLoad | None:
+    """The `DataArmLoad` of an EVIDENCE_EXEMPT_DATA_ARMS row on `account` (None for any other row or with no account):
+    the source is "cohort" for any member of the account's learning cohort (whose caps would replace the learning
+    block's, `exploration_learning.group`), "spec" for a row of config/exploration_arms.yaml (`from_spec`), else
+    "discovered"."""
+    if account is None or arm.arm_id not in EVIDENCE_EXEMPT_DATA_ARMS:
+        return None
+    ctl_id = (arm.spec.learning or {}).get("control")
+    control = next((a.spec for a in arms if a.arm_id == ctl_id), None)
+    reg = account.exploration.arms.get(arm.arm_id)
+    source: DataArmSource = ("cohort" if arm.arm_id in cohort
+                             else "spec" if arm.arm_id in from_spec else "discovered")
+    return DataArmLoad(demo=account.mode == "demo", probe_only=account.probe_only, live_class=account.mode != "demo",
+                       max_loss=None if reg is None else reg.max_loss, control=control, source=source)
+
+
+def demote_at_load(arms: list[Arm], cohort: Collection[str] = (), *, account: Account | None = None,
+                   from_spec: Collection[str] = ()) -> tuple[list[Arm], dict[str, str]]:
     """TWIN-LOAD-DEMOTE and EVIDENCE-AT-LOAD (trading-safety and quant reviews 2026-12-14): a row that could send from
     this load (`exit_policy.sends`; a retired row only as a member of the account's learning `cohort`, its one way
     back) and must not is kept configured with its entries refused (stamped `entry_refused`, as a hash-refused row
     is), never a load error: "a twin reaching the host outside CI ... stops the engine and engine-run exits (time
     barrier, weekend flat, trail, orphan stops)". First every such row without an evidence reference
     (`evidence_refusal`), then both rows of each unlinked twin still sending (`exit_policy.unlinked_twins`). Returns
-    the arms and the demoted ids -> why. Exits, the RiskGate and replay_only rows are untouched."""
+    the arms and the demoted ids -> why. Exits, the RiskGate and replay_only rows are untouched. `account` and
+    `from_spec` (the ids loaded from config/exploration_arms.yaml) are what an exempt data arm is judged on
+    (`data_arm_load`, ruling 2026-12-16); without them such a row is demoted."""
     def may_send(a: Arm) -> bool:
         return exit_policy.sends(a, cohort) and (not a.spec.retired or a.arm_id in cohort)
 
     why: dict[str, str] = {}
     for a in arms:
-        if may_send(a) and (refusal := evidence_refusal(a.spec)):
+        if may_send(a) and (refusal := evidence_refusal(a.spec, data_arm_load(a, arms, cohort, account, from_spec))):
             why[a.arm_id] = refusal
     stamped = [_stamped(a, why[a.arm_id]) if a.arm_id in why else a for a in arms]
     for a, b in exit_policy.unlinked_twins(stamped, lambda x: exit_policy.sends(x, cohort) and x.arm_id not in why):

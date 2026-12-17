@@ -34,6 +34,9 @@ from tests.test_exploration_engine import (
     _rules as _rules,  # noqa: F401  (autouse: the test arms' fixed rules)
 )
 
+# ruling 2026-12-16 section 4: the discovered-arm machinery runs with the hot-load evidence refusal lifted
+pytestmark = pytest.mark.usefixtures("hot_learning_evidence_lifted")
+
 __all__ = ["env"]                       # the registration fixture, shared with test_discovered_arm_registration
 
 HOST = {"icm-probe": ("icm", "XAUUSD")}

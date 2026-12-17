@@ -375,7 +375,11 @@ def test_the_three_learning_arms_and_their_twins_carry_the_cards_caps_window_and
     for arm_id, tf in ARMS.items():
         r, twin = rows[arm_id], rows[TWINS[arm_id]]
         assert r["role"] == "learning" and r["rule"] == "box_level_break"
-        assert r.get("control_mode", "broker") == "broker" and not r.get("evidence")     # pending K booking
+        assert r.get("control_mode", "broker") == "broker"
+        assert r["evidence"] == (f"data arm: learning K row {r['learning']['k_id']}, no history or confirm pass, never "
+                                 "qualification (docs/research/prereg-2026-12-15-box-learn-v1.md#a4; ADR 0125 section "
+                                 "7; docs/research/ruling-2026-12-16-bxl-evidence.md)")       # ruling 2026-12-16 s3
+        assert "evidence" not in twin                                       # the twins are not exempt
         assert r["max_open"] == {"15m": 2, "1h": 2, "4h": 1}[tf]
         block = r["learning"]
         assert block["control"] == TWINS[arm_id] and block["loss_cap_gbp"] == 150.0

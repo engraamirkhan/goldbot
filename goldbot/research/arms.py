@@ -937,6 +937,64 @@ def evidence_reference_refusal(text: str, root: Path | None = None, registry: Pa
     return None
 
 
+# Research-director ruling 2026-12-16 (docs/research/ruling-2026-12-16-bxl-evidence.md, ADR 0125 section 7): the
+# box-learn-v1 take-all data arms may send demo orders without a history or confirm pass, "for BXL15, BXL1H and BXL4H
+# only, on icm-probe only. A booked K row is never written as a pass." Frozen id -> learning k_id: any change to a
+# param moves the arm hash, then the k_id, and so voids the exemption. The BXLC* twins are not exempt (section 2.4).
+# No real-money path reads this map (section 2.5): `data_arm_refusal` refuses every non-demo, non-probe account
+EVIDENCE_EXEMPT_DATA_ARMS: dict[str, str] = {"BXL15": "df05891978ed", "BXL1H": "7173f6afb039", "BXL4H": "24847d07a488"}
+DATA_ARM_PREREG = "docs/research/prereg-2026-12-15-box-learn-v1.md"
+# section 3: the non-pass evidence form. EVIDENCE_REF never matches it; nothing reads it as qualification, ranking or
+# promotion evidence
+DATA_ARM_REF = re.compile(r"^data arm: learning K row ([0-9a-f]{12}), no history or confirm pass, never "
+                          r"qualification \((docs/research/prereg-2026-12-15-box-learn-v1\.md)#a4;")
+DATA_ARM_RULE = "data-arm exemption (ruling 2026-12-16)"
+DataArmSource = Literal["spec", "discovered", "cohort", "hot_load"]
+
+
+def data_arm_refusal(arm: Arm, *, demo: bool, probe_only: bool, live_class: bool, max_loss: float | None,
+                     control: Arm | None, source: DataArmSource, root: Path | None = None,
+                     registry: Path | None = None, now: pd.Timestamp | None = None) -> str | None:
+    """Ruling 2026-12-16 section 2.3: None when the load may accept `arm` without a pass, else why not. "The load
+    accepts a BXL row without a pass only when **every** one of the following holds. If any one fails, the row is
+    demoted at load (entries refused, journalled, exits run)": the id in EVIDENCE_EXEMPT_DATA_ARMS with its frozen
+    `learning.k_id`; `role: learning`, no `qualification`, not retired and `learning_refusal` None (the k_id a
+    learning K row of the registry, fail closed; the date inside since..until); the evidence string of section 3 naming
+    that k_id; `learning.control` configured on the same account (`control`) with `control_mode: replay_only` and
+    `params.control == "learning:<arm id>"`; `learning.loss_cap_gbp` > 0 and the registration's `max_loss`; a `mode:
+    demo`, `probe_only` account, never a `live_class` load; loaded from config/exploration_arms.yaml (`source` "spec"),
+    never through the arm registry hot-load, autodisc registration or the learning cohort. Never raises."""
+    frozen = EVIDENCE_EXEMPT_DATA_ARMS.get(arm.id)
+    if frozen is None:
+        return f"{DATA_ARM_RULE}: {arm.id} is not an exempt data arm"
+    if live_class or not demo or not probe_only:
+        return f"{DATA_ARM_RULE}: {arm.id} is exempt on a demo probe_only account only (never real money)"
+    if source != "spec":
+        return f"{DATA_ARM_RULE}: {arm.id} loaded through {source}, not config/exploration_arms.yaml"
+    if arm.role != "learning" or arm.qualification is not None or arm.retired:
+        return f"{DATA_ARM_RULE}: {arm.id} must be a running learning row with no qualification block"
+    try:
+        block = Learning.model_validate(arm.learning)
+    except ValidationError:
+        return f"{DATA_ARM_RULE}: {arm.id}'s learning block is malformed"
+    if block.k_id != frozen:
+        return f"{DATA_ARM_RULE}: {arm.id}'s k_id {block.k_id} is not the frozen {frozen} (a param changed)"
+    if (why := learning_refusal(arm, root, registry, now)) is not None:
+        return f"{DATA_ARM_RULE}: {why}"
+    if block.k_id not in _learning_hashes(REGISTRY_PATH if registry is None else registry):
+        return f"{DATA_ARM_RULE}: k_id {block.k_id} is not a {LEARNING_FAMILY} K row of the registry (fail closed)"
+    m = DATA_ARM_REF.match(arm.evidence.strip())
+    if m is None or m.group(1) != block.k_id:
+        return f"{DATA_ARM_RULE}: {arm.id}'s evidence is not the ruling's data-arm string for K row {block.k_id}"
+    if (control is None or control.id != block.control or control.control_mode != "replay_only"
+            or control.params.get("control") != f"{LEARNING_CONTROL_PREFIX}{arm.id}"):
+        return (f"{DATA_ARM_RULE}: {arm.id}'s twin {block.control} is not configured on this account as its "
+                "replay_only control")
+    if not block.loss_cap_gbp > 0 or max_loss is None or not max_loss > 0:
+        return f"{DATA_ARM_RULE}: {arm.id} needs its loss cap and the account's per-trade max_loss"
+    return None
+
+
 def _learning_hashes(path: Path) -> frozenset[str]:
     """The config hashes of the registry's learning K rows (family LEARNING_FAMILY); empty when unreadable."""
     got = _registry_rows(path)

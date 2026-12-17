@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import pytest
 
 from goldbot.data import crossfeed
 from goldbot.data import quarantine as qr
@@ -39,6 +40,9 @@ from tests.test_arm_integrity import _held, _late_detail, _m1, _sorted, _version
 from tests.test_discovered_arm_registration import env
 from tests.test_exploration_engine import CLOSE
 from tests.test_exploration_engine import _rules as _rules  # noqa: F401  (autouse)
+
+# ruling 2026-12-16 section 4: the discovered-arm machinery runs with the hot-load evidence refusal lifted
+pytestmark = pytest.mark.usefixtures("hot_learning_evidence_lifted")
 
 __all__ = ["env"]
 
