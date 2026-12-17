@@ -22,8 +22,12 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
     not the broker's minimum says so at start (`exploration_lot_refused`) and in `arm_load:<account>`.
   - **Health.** A row that only waits for its K booking, and its twin, read as off by decision through the row's `since`
     day (2026-12-19), then WARN.
+  - **Calendar.** With the tier-1 news window on, an empty, unreadable or stale calendar refuses every entry as
+    `calendar_unavailable`, the unlimited demo included; exits never read it.
   - **Still open.** The evaluator has to book the three K rows in the registry on its host; until then no BXL order is
-    sent. The K row and the date are read at load, so the exploring engine has to start on or after `since` with the rows booked.
+    sent. The K row
+    is read at load, so the rows must be booked before the engine start that loads them. A row refused only for its date
+    starts on its `since` day at 00:00 UTC without a restart (`exploration_arm_learning_started`).
     The entry-refusal windows are judged at the break's close, not at the touch (flagged to quant).
 - box-learn-v1 demo take-all engine pieces (R210; prereg-2026-12-15-box-learn-v1.md A4, ADR 0125 round DR), branch
   `focus/dr-box-level-break-1215`, not deployed. New rule `box_level_break` (and its replay-only random-ladder twin
