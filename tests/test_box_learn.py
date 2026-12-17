@@ -367,6 +367,25 @@ def test_every_decision_time_column_and_level_is_bit_identical_when_minutes_afte
         assert late["htf_tops"].map(len).gt(0).any()           # nor the higher-rung leg
 
 
+def test_a_break_bar_whose_last_minute_had_no_tick_is_rebuilt_when_the_decision_clock_is_given(bars_1m):
+    """The B4 rebuild of 2026-12-16 lost every event whose bar ended in a tickless minute: no minute is visible at
+    the close itself, so the cut history alone cannot say the bar is over. `as_of` (the decision clock) does."""
+    row = BC.build_candidates(bars_1m, "1h").iloc[-1]
+    dec = row["decision_utc"]
+    vis = pd.to_datetime(bars_1m["visible_at"], utc=True)
+    quiet = bars_1m[vis != dec].reset_index(drop=True)                        # the bar's last minute never traded
+    full = BC.build_candidates(quiet, "1h", dec, dec + pd.Timedelta(1, "ns"))
+    assert len(full) == 1, "the fixture must still break without its last minute"
+    head = quiet[pd.to_datetime(quiet["visible_at"], utc=True) <= dec].reset_index(drop=True)
+    assert BC.build_candidates(head, "1h", dec, dec + pd.Timedelta(1, "ns")).empty        # no clock: unknown
+    cut = BC.build_candidates(head, "1h", dec, dec + pd.Timedelta(1, "ns"), as_of=dec)
+    assert list(cut["event_id"]) == list(full["event_id"])
+    for col in BC.DECISION_COLS:
+        assert _same(full[col].iloc[0], cut[col].iloc[0]), col
+    early = BC.build_candidates(head, "1h", dec, None, as_of=dec - pd.Timedelta(1, "ns"))
+    assert early.empty                                                        # the clock never completes a bar early
+
+
 def test_candidates_are_box_body_closes_through_the_broken_edge(bars_1m):
     c = BC.build_candidates(bars_1m, "1h")
     long_, short = c[c["side"] > 0], c[c["side"] < 0]

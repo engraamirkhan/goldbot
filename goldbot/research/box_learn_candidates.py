@@ -187,10 +187,12 @@ def _htf_ladders(bars_1m: pd.DataFrame, htf: str, decisions: pd.DatetimeIndex
 
 
 def build_candidates(bars_1m: pd.DataFrame, tf: str, lo: pd.Timestamp | None = None,
-                     hi: pd.Timestamp | None = None) -> pd.DataFrame:
+                     hi: pd.Timestamp | None = None, *, as_of: pd.Timestamp | None = None) -> pd.DataFrame:
     """Every box body-close break on T decided in [lo, hi) (default: every bar), with its decision-time state
     (DECISION_COLS; module docstring). `bars_1m`: BAR_COLUMNS 1m bars in time order, warm-up included (the boxes need
-    `smc_replica.context_bars()` bars of T, the key zones key_levels.MATURE_DAYS of history)."""
+    `smc_replica.context_bars()` bars of T, the key zones key_levels.MATURE_DAYS of history). A bar counts as complete
+    once a minute is visible at its close, or at `as_of`: the clock of a caller that holds every minute visible by
+    then (a bar whose last minute had no tick is over by the clock, never by the minutes)."""
     if tf not in TIMEFRAMES:
         raise ValueError(f"box-learn-v1 candidates run on {TIMEFRAMES}, not {tf}")
     holdout_guard.refuse(bars_1m["ts_utc"], what="box_learn candidates")
@@ -206,7 +208,8 @@ def build_candidates(bars_1m: pd.DataFrame, tf: str, lo: pd.Timestamp | None = N
     vis = utc_index(bars["visible_at"])
     idx = ev["idx"].to_numpy(int)
     dec = vis[idx]
-    keep = np.asarray(dec <= utc_index(bars_1m["visible_at"]).max())                      # the decision bar is complete in the input
+    known = utc_index(bars_1m["visible_at"]).max()
+    keep = np.asarray(dec <= (known if as_of is None else max(known, as_of)))             # the decision bar is complete
     if lo is not None:
         keep &= np.asarray(dec >= lo)
     if hi is not None:

@@ -24,6 +24,7 @@ import argparse
 import dataclasses
 import functools
 import json
+import multiprocessing as mp
 import subprocess
 import sys
 import time
@@ -51,6 +52,7 @@ STAGE_A = Path.home() / "tmp" / "box-learn" / "stage-a"
 OUT = Path.home() / "tmp" / "box-learn" / "stage-b"
 BARS = Path.home() / "myproject" / "goldbot" / "raw"
 WINDOWS = ("learn_old", "learn")
+PREFIX_WORKERS = 8
 WARMUP_DAYS = 560                                   # = box_learn_stage_a.WARMUP_DAYS
 UPSTREAM = ("tests/test_box_learn.py", "tests/test_box_learn_features.py", "tests/test_key_levels.py")
 LEVEL_COLS = ("level", "box_top", "box_bottom", "box_height", "box_tops", "box_bots", "atr_t", "d_t_dist", "next_box",
@@ -149,12 +151,32 @@ def prefix_leg(stage_a: Path, tfs: list[str], n: int, seed: int, bars_dir: Path)
 
 def _rebuild(c: pd.DataFrame, tf: str, vis: pd.DatetimeIndex, bars: pd.DataFrame, cols: list[str],
              ids: Sequence[Any]) -> pd.DataFrame:
-    """The candidates of `ids` rebuilt from the minutes visible by each decision (every later minute cut)."""
+    """The candidates of `ids` rebuilt from the minutes visible by each decision (every later minute cut), one forked
+    worker per share of the ids (about 10 s an event)."""
+    ids, k = list(ids), min(PREFIX_WORKERS, len(ids))
+    if k <= 1:
+        return _rebuild_some(c, tf, vis, bars, cols, ids)
+    global _SHARED
+    _SHARED = (c, tf, vis, bars, cols)                             # inherited by the fork, never pickled
+    with mp.get_context("fork").Pool(k) as pool:
+        return pd.concat(pool.map(_rebuild_share, [ids[j::k] for j in range(k)]))
+
+
+_SHARED: tuple[Any, ...] = ()
+
+
+def _rebuild_share(ids: list[Any]) -> pd.DataFrame:
+    c, tf, vis, bars, cols = _SHARED
+    return _rebuild_some(c, tf, vis, bars, cols, ids)
+
+
+def _rebuild_some(c: pd.DataFrame, tf: str, vis: pd.DatetimeIndex, bars: pd.DataFrame, cols: list[str],
+                  ids: Sequence[Any]) -> pd.DataFrame:
     rows = []
     for i in ids:
         dec = pd.Timestamp(c.loc[i, "decision_utc"])
         cut = bars.loc[np.asarray(vis <= dec)]
-        got = BC.build_candidates(cut, tf, dec, dec + pd.Timedelta(1, "ns")).set_index("event_id")
+        got = BC.build_candidates(cut, tf, dec, dec + pd.Timedelta(1, "ns"), as_of=dec).set_index("event_id")
         rows.append(got.reindex([i]))
     return pd.concat(rows)[cols]
 
@@ -243,6 +265,13 @@ def smoke(a: argparse.Namespace) -> int:
     return 0
 
 
+def legs(a: argparse.Namespace) -> int:
+    """The prefix leg alone, at the read's own seed and size: no label, no booking."""
+    p = prefix_leg(a.stage_a, list(BM.PRIMARY_TFS), a.prefix_n, BM.FROZEN.boot_seed, a.bars_dir)
+    print(json.dumps(p, indent=2, default=str))
+    return 0 if p["ok"] else 1
+
+
 def read(a: argparse.Namespace) -> int:
     tfs = list(BM.PRIMARY_TFS)
     spec, ms = BL.LabelSpec(), BM.FROZEN
@@ -262,9 +291,11 @@ def read(a: argparse.Namespace) -> int:
     p = prefix_leg(a.stage_a, tfs, a.prefix_n, ms.boot_seed, a.bars_dir)
     log("read: upstream PIT tests")
     u = upstream()
-    log("read: booking the read key")
     data = BM.DataLegs(fill_ok=f["ok"], prefix_ok=p["ok"], upstream_ok=u["ok"],
                        detail={"fill": f, "prefix": p, "upstream": u})
+    if not (data.fill_ok and data.prefix_ok and data.upstream_ok):      # nothing booked: the look is not spent
+        raise SystemExit(f"REFUSED before booking: a data leg failed: {data.model_dump()}")
+    log("read: booking the read key")
     key = BM.read_key(inp, ms, family=BM.FAMILY_MODEL, window="learn", label_hash=info["read_hash"])
     WN.record_read_once(a.ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": key}, resume_key=key)
     hr, gbm, nn = BM.history_read(inp, out, ms, registry_rows=rows, ledger=a.ledger, booked_read=key,
@@ -303,7 +334,7 @@ def read(a: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="mode", required=True)
-    for name in ("smoke", "read"):
+    for name in ("smoke", "legs", "read"):
         s = sub.add_parser(name)
         s.add_argument("--stage-a", type=Path, default=STAGE_A)
         s.add_argument("--out", type=Path, default=OUT)
@@ -315,7 +346,7 @@ def main(argv: list[str] | None = None) -> int:
             s.add_argument("--stub-features", action="store_true")
             s.add_argument("--skip-main", action="store_true", help="one LightGBM fold only (main steps timed already)")
             s.add_argument("--skip-h", action="store_true", help="skip the Friedman H timing")
-        else:
+        elif name == "read":
             s.add_argument("--registry", type=Path, required=True)
             s.add_argument("--ledger", type=Path, required=True)
     a = ap.parse_args(argv)
@@ -324,7 +355,7 @@ def main(argv: list[str] | None = None) -> int:
     a.out = a.out.expanduser().resolve()
     if ROOT in a.out.parents or a.out == ROOT:
         raise SystemExit("REFUSED: --out inside the repository (ADR 0048)")
-    return smoke(a) if a.mode == "smoke" else read(a)
+    return {"smoke": smoke, "legs": legs, "read": read}[a.mode](a)
 
 
 if __name__ == "__main__":
