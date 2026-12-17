@@ -173,13 +173,16 @@ if TYPE_CHECKING:
     from goldbot.specialists.base import Specialist
 
 log = logging.getLogger(__name__)
-# moved out under the line cap (test_order_path_guard): the load-time demotion and the shared rl-v1 check
+# moved out under the line cap (test_order_path_guard): the hash check, the load-time demotion, the shared rl-v1 check
 from goldbot.engine.exploration_load import (  # noqa: E402,F401
     DEMOTED_ACTION,
     EVIDENCE_RULE,
+    HASH_RULE,
     DataArmLoad,
+    _hash_checked,
     demote_at_load,
     evidence_refusal,
+    not_started,
     shared_rl_problems,
 )
 from goldbot.engine.exploration_signal import Pending  # noqa: E402,F401  (moved out under the line cap)
@@ -369,6 +372,9 @@ class ExplorationConfig(FrozenRecord):
     # refused because they could have sent and must not (an unlinked twin, no evidence reference) -> why; journalled
     # at the engine's start (DEMOTED_ACTION); never a learning cohort member (`exploration_cohort.refusal`)
     demoted: dict[str, str] = Field(default_factory=dict)
+    # ENG-LEARNING-SINCE (`exploration_load.not_started`): the rows refused only because their `since` day has not
+    # come, and their dedicated controls -> that day; read again on it (`exploration_learning.refresh`)
+    not_started: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _consistent(self) -> ExplorationConfig:
@@ -479,7 +485,7 @@ def qualification_by_account(accounts: list[Account]) -> dict[str, tuple[list[st
 
 
 def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path = SPEC_ARMS_PATH,
-               state_dir: str | Path | None = None) -> ExplorationConfig | None:
+               state_dir: str | Path | None = None, *, now: pd.Timestamp | None = None) -> ExplorationConfig | None:
     """The engine's exploration block for `acc` (integration ruling 2026-10-25): None unless its `exploration` is
     enabled. Rules come from the frozen, hash-checked spec (`research.arms.load_arms`) and the discovered arms
     (`spec_arms_path`, ADR 0058: "Demo arms are data rows run by one reviewed interpreter (`spec_rule`), loaded only on
@@ -500,7 +506,8 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
     (`INVALID_RULE`), and an unreadable ARM-SPEC keeps every remembered arm with all entries refused; each is
     journalled at the start (`invalid`). A registered arm whose row is bad with no last good row, or an unreadable
     ARM-SPEC with a registered arm not remembered, raises: the engine refuses to start (fail loud), never closing a
-    position for a config defect. Without `state_dir` (health and the tools, which place no order) a bad row's arm is dropped."""
+    position for a config defect. Without `state_dir` (health and the tools, which place no order) a bad row's arm is dropped. `now`
+    judges the rows' dates on a later day (`not_started`)."""
     ex = acc.exploration
     if not ex.enabled:
         return None
@@ -508,7 +515,7 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
     last = arm_snapshot.recall(state_dir) if state_dir is not None else None
     readable = True
     try:
-        specs, hash_refused = _hash_checked(load_arms(spec_path, check_hash=False, rejected=invalid))
+        specs, hash_refused = _hash_checked(load_arms(spec_path, check_hash=False, rejected=invalid, now=now))
         from_spec = set(specs)              # the ARM-SPEC rows (ruling 2026-12-16: a data arm's only way in)
     except (yaml.YAMLError, OSError, AttributeError, TypeError) as exc:
         if last is None:
@@ -568,7 +575,7 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
                         unit_lots=reg.unit_lots))
     # ruling 2026-12-16: an exempt data arm is judged on this account and only as a config/exploration_arms.yaml row
     arms, demoted = demote_at_load(arms, ex.cohort.arms if ex.cohort is not None else (), account=acc,
-                                   from_spec=frozenset(from_spec))
+                                   from_spec=frozenset(from_spec), now=now)
     running = {a.arm_id for a in arms}
     dropped += [i for i in invalid if i not in running and i not in dropped]
     # rl-v1 M3 amended: the spec rows of RL rows' bases not configured here (judged from this account and the spec only)
@@ -580,26 +587,9 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
                              arms=tuple(arms), dropped=tuple(dropped), pot_budgets=ex.pot_budgets,
                              learning_max_open=ex.learning_max_open, daily=ex.daily, cohort=ex.cohort,
                              hash_refused=tuple(i for i in hash_refused if i in running),
-                             invalid=invalid, base_specs=base_specs, demoted=demoted)
-
-
-HASH_RULE = "arm hash mismatch"         # an ARM-SPEC row edited after it was frozen: entries refused (`_hash_checked`)
-
-
-def _hash_checked(rows: list[SpecArm]) -> tuple[dict[str, SpecArm], list[str]]:
-    """The ARM-SPEC rows by id, each row whose `config_hash` is not its own (`research.arms.arm_hash`) stamped
-    `entry_refused` (HASH_RULE) and named in the second result; logged as an error, never raised."""
-    out: dict[str, SpecArm] = {}
-    bad: list[str] = []
-    for a in rows:
-        if a.config_hash != (want := arm_hash(a)):
-            log.error("exploration arm %s: config_hash %r does not match the arm (expected %r); entries refused",
-                      a.id, a.config_hash, want)
-            a = a.model_copy(update={"entry_refused": f"{HASH_RULE}: config_hash {a.config_hash!r} != {want!r} "
-                                                      f"(an arm is frozen; amend it under a new id)"})
-            bad.append(a.id)
-        out[a.id] = a
-    return out, bad
+                             invalid=invalid, base_specs=base_specs, demoted=demoted,
+                             not_started={} if now is not None else not_started(
+                                 arms, lambda day: config_for(acc, spec_path, spec_arms_path, now=day)))
 
 
 def instrument_ok(spec: SpecArm) -> bool:

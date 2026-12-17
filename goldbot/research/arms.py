@@ -1168,9 +1168,9 @@ def _ref_hash(ref: str) -> str | None:
 
 
 def stamp_qualification(arm: Arm, root: Path | None = None, registry: Path | None = None, *,
-                        live_class: bool = False) -> Arm:
+                        live_class: bool = False, now: pd.Timestamp | None = None) -> Arm:
     """`arm` with `entry_refused` set from `qualification_refusal` (a value written on the row is overwritten)."""
-    return arm.model_copy(update={"entry_refused": qualification_refusal(arm, root, registry,
+    return arm.model_copy(update={"entry_refused": qualification_refusal(arm, root, registry, now,
                                                                          live_class=live_class) or ""})
 
 
@@ -1424,8 +1424,9 @@ def arm_hash(arm: Arm) -> str:
 
 
 def load_arms(path: Path, *, check_hash: bool = True, live_class: bool = False, root: Path | None = None,
-              registry: Path | None = None, rejected: dict[str, str] | None = None) -> list[Arm]:
-    """The arms of `path`. With `check_hash` every arm must carry a `config_hash` equal to its own: an arm edited after
+              registry: Path | None = None, rejected: dict[str, str] | None = None,
+              now: pd.Timestamp | None = None) -> list[Arm]:
+    """The arms of `path`, judged at `now` (default: the clock; a later day for `exploration_load.not_started`). With `check_hash` every arm must carry a `config_hash` equal to its own: an arm edited after
     it was frozen is refused (ARM-SPEC: an edit needs a written amendment and a new arm id; exception for the seven
     RBR* replay-only rows: docs/research/prereg-amendment-2026-12-01-rbr-end-utc-renewal.md renewed end_utc in place). With `live_class` (the
     arms are loaded for an account that is not demo) a `spec_rule` arm is refused: ADR 0058 "Demo arms are data rows
@@ -1453,12 +1454,14 @@ def load_arms(path: Path, *, check_hash: bool = True, live_class: bool = False, 
     raw = safe_load_cached(path) or {}          # parsed once per file version (goldbot/config.py)
     rows = list(raw.get("arms") or [])
     if rejected is None:
-        out = [stamp_qualification(Arm.model_validate(a), root, registry, live_class=live_class) for a in rows]
+        out = [stamp_qualification(Arm.model_validate(a), root, registry, live_class=live_class, now=now)
+               for a in rows]
     else:
         out = []
         for i, row in enumerate(rows):
             try:
-                out.append(stamp_qualification(Arm.model_validate(row), root, registry, live_class=live_class))
+                out.append(stamp_qualification(Arm.model_validate(row), root, registry, live_class=live_class,
+                                               now=now))
             except ValueError as exc:                    # pydantic's ValidationError is a ValueError
                 _reject(rejected, _row_name(row, i), path, exc)
         ids = [a.id for a in out]

@@ -728,6 +728,10 @@ findings:
     source: cycle 2026-11-22 (GD-1 would have missed its run without a restart; since moved a day early as the stopgap)
     # Cycle 2026-12-17, date kept (overdue): still true on main (exploration.py latches the load refusal in `retired`).
     # It now matters for box-learn: arms loaded before their since day stay refused until the next engine restart.
+    # 2026-12-17, fixed in code (round DR, tests/test_learning_since.py): the load names the rows refused only because
+    # their day has not come (exploration_load.not_started) and exploration_learning starts them, with their twin, on
+    # that UTC day; any other refusal, retirement or kill stands. Open until the deploy read: the box-learn arms loaded
+    # before their since day journal exploration_arm_learning_started on it with no restart.
     check: {fn: manual, params: {}}
 
   - id: LEDGER-MISSING-CLOSE
