@@ -74,7 +74,6 @@ class Watch(FrozenRecord):
     target_level: float | None
     stop_usd: float
     hold_bars: int
-    box_height: float | None
     snapshot_ref: str
     read_to: UtcTimestamp | None = None
 
@@ -126,8 +125,7 @@ def arm(eng: Engine, ex: Exploration, arm: Arm, rows: pd.DataFrame, last: int, t
         ref = (f"{SNAPSHOT}:{arm.tf}:{through.isoformat()}|level={level:.3f}|"
                f"target={'none' if target is None else f'{target:.3f}'}|dt={d:.3f}")
         w = Watch(arm_id=arm.arm_id, side=int(r["side"]), decision_utc=through, expires_utc=through + ttl,
-                  level=level, target_level=target, stop_usd=d, hold_bars=int(r["max_bars"]) + 1,
-                  box_height=_num(r.get("box_height")), snapshot_ref=ref)
+                  level=level, target_level=target, stop_usd=d, hold_bars=int(r["max_bars"]) + 1, snapshot_ref=ref)
         ex.level_watch.append(w)
         eng.decisions.append({"ts": through.isoformat(), "agent": arm.tag, "action": ARMED, "arm": arm.arm_id,
                               "tf": arm.tf, "candidate": order_id(eng, arm, through), "side": w.side, "level": level,
@@ -192,7 +190,7 @@ def _lost(eng: Engine, arms: set[str], now: pd.Timestamp) -> list[Watch]:
                 continue
             out[cid] = Watch(arm_id=x["arm"], side=x["side"], decision_utc=at, expires_utc=pd.Timestamp(x["expires"]),
                              level=x["level"], target_level=x["target_level"], stop_usd=x["stop_usd"],
-                             hold_bars=x["hold_bars"], box_height=_num(x["features"].get("box_height")), snapshot_ref=x["snapshot_ref"])
+                             hold_bars=x["hold_bars"], snapshot_ref=x["snapshot_ref"])
     return list(out.values())
 
 
@@ -270,10 +268,13 @@ def _judge(eng: Engine, ex: Exploration, w: Watch, frame: pd.DataFrame, through:
 
 
 def _signal(w: Watch, at: pd.Timestamp, ref: float) -> Pending:
-    """The watch as a signal at `at`, its target distance from `ref` (NO_TARGET_R x D_T with no next box)."""
+    """The watch as a signal at `at`, its target distance from `ref` (NO_TARGET_R x D_T with no next box). Its
+    `box_height` is None, so `entry_refusals.degenerate_box` does not judge it (quant F2: half of these breaks are of a
+    zero-height box; its twin is never filtered, and the bracket reads no box height: the stop is D_T and the target the
+    next box, which `target_below_min` still guards). The height stays in the ARMED row's features."""
     target = NO_TARGET_R * w.stop_usd if w.target_level is None else w.side * (w.target_level - ref)
     return Pending(arm_id=w.arm_id, side=w.side, bar_ts=at, stop_usd=w.stop_usd, target_usd=target,
-                   hold_bars=w.hold_bars, decision_utc=w.decision_utc, box_height=w.box_height, level=w.level,
+                   hold_bars=w.hold_bars, decision_utc=w.decision_utc, level=w.level,
                    target_level=w.target_level, snapshot_ref=w.snapshot_ref)
 
 

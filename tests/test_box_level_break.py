@@ -549,3 +549,25 @@ def test_a_judged_minute_is_never_read_again_for_its_watch(tmp_path, monkeypatch
     for k in range(3):
         _minute(eng, pb, CLOSE + pd.Timedelta(minutes=k), mid=lv + side * 3.0)
     assert seen == [CLOSE + pd.Timedelta(minutes=k) for k in range(3)]
+
+
+def test_a_zero_height_broken_box_is_sent_on_its_touch_not_refused_degenerate_box(tmp_path, monkeypatch) -> None:
+    """Quant F2: a zero-height box is half of the breaks, and the replay-only twin is never filtered."""
+    _boxes_at_last_close(monkeypatch)
+    boxes = X._boxes
+
+    def flat(bars: pd.DataFrame) -> list[tuple[np.ndarray, np.ndarray]]:
+        out = []
+        for tops, bots in boxes(bars):
+            up = float(bars["close"].iloc[-1]) >= float(bars["close"].iloc[-2])
+            edge = tops[0] if up else bots[0]
+            out.append((np.array([edge, tops[1]]), np.array([edge, bots[1]])))
+        return out
+    monkeypatch.setattr(X, "_boxes", flat)
+    eng, pb = _engine(tmp_path, [_engine_arm("BXL15")], caps={"BXL15": 100.0})
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    armed = _armed(eng)
+    assert armed["features"]["box_height"] == 0.0                               # the height stays in the journal
+    _minute(eng, pb, CLOSE, mid=armed["level"], touch=_through(armed["side"], armed["level"]))
+    assert len(_sent(eng)) == 1, eng.decisions
+    assert not [d for d in eng.decisions if "degenerate_box" in str(d.get("action"))]
