@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from typing import TYPE_CHECKING
 
-from goldbot.ops.checks._base import Check, Status
+from goldbot.ops.checks._base import Check, Status, _read_json
 from goldbot.ops.checks.registry import BLOCK_ACCOUNT, register_check
 
 if TYPE_CHECKING:
@@ -72,14 +72,32 @@ def _view(ctx: HealthContext) -> dict[str, object] | Exception:
     return view
 
 
+def _lot_mismatch(ctx: HealthContext, account_id: str, lot: float | None) -> str | None:
+    """Why the account's lot setting sends nothing, from the minimum lot its engine last read (`lot_terms` in
+    engine_<account>.json); None on a match, with no level-touch row running, or while the terms are unknown."""
+    from goldbot.engine.level_lot import mismatch
+    if lot is None:
+        return None
+    try:
+        terms = _read_json(ctx.state_dir / f"engine_{account_id}.json").get("lot_terms") or {}
+        volume_min = float(terms["volume_min"])
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None                                    # the engine check owns an unreadable state file
+    return (f"the account's lot {lot:g} is not the broker's minimum lot {volume_min:g}: the RiskGate refuses every "
+            "level-touch entry (config/accounts.yaml `lot`)") if mismatch(lot, volume_min) else None
+
+
 @register_check("account", block=BLOCK_ACCOUNT, pos=66, when=lambda ctx: ctx.entry_supply is not None)
 def check_arm_load(ctx: HealthContext, account_id: str) -> Check | None:
     """arm_load:<account> (REGISTRY-MISSING-HEALTH, trading-safety review 2026-12-15): WARN, told on Telegram, when a
     row that would run on this exploring demo account is demoted at load or refused for a registry or evidence reason
     (the loader keeps it configured, entries refused, exits run: nothing pages otherwise; the start journal alone
-    would hide it), or when the research registry cannot be read (every learning row then fails closed). OK with the
-    count otherwise; None for an account that does not explore. Reporting only: the loader's own rule, read through
-    the same cached supply view as entry_silence (goldbot/ops/entry_silence.py)."""
+    would hide it), or when the research registry cannot be read (every learning row then fails closed), or when the
+    account's lot setting is not the broker's minimum lot while level-touch rows run at it (ADR 0125 4a: the RiskGate
+    refuses each of their entries). A row that only waits for its K booking is named, not warned, through its `since` day
+    (`AccountSupply.waits_for_k`). OK with the count otherwise; None for an account that does not explore. Reporting
+    only: the loader's own rule, read through the same cached supply view as entry_silence
+    (goldbot/ops/entry_silence.py)."""
     view = _view(ctx)
     name = f"arm_load:{account_id}"
     if isinstance(view, Exception):
@@ -90,14 +108,20 @@ def check_arm_load(ctx: HealthContext, account_id: str) -> Check | None:
     from goldbot.ops.entry_silence import AccountSupply
     assert isinstance(s, AccountSupply)
     parts: list[str] = []
-    if s.load_refused:
-        parts.append(f"{len(s.load_refused)} of {s.would_run} running row(s) demoted or refused at load, entries "
-                     "refused, exits run: " + "; ".join(f"{a}: {why[:160]}" for a, why in sorted(s.load_refused.items())))
+    waiting = {a: s.pending_k[a] for a in sorted(s.load_refused) if s.waits_for_k(a, ctx.now)}
+    refused = {a: why for a, why in s.load_refused.items() if a not in waiting}
+    if refused:
+        parts.append(f"{len(refused)} of {s.would_run} running row(s) demoted or refused at load, entries "
+                     "refused, exits run: " + "; ".join(f"{a}: {why[:160]}" for a, why in sorted(refused.items())))
     if not s.registry_readable:
         parts.append("the research registry (state/research_registry.jsonl) is missing or unreadable: every learning "
                      "row fails closed at load")
+    if (lots := _lot_mismatch(ctx, account_id, s.level_lot)) is not None:
+        parts.append(lots)
     status: Status = "warn" if parts else "ok"
     if not parts:
-        parts.append(f"{s.would_run} running row(s), none demoted or refused at load")
+        parts.append(f"{s.would_run} running row(s), none demoted or refused at load" if not waiting else
+                     f"{s.would_run} running row(s), {len(waiting)} waiting for their learning K booking, entries refused "
+                     f"until then, a fault after {max(waiting.values())}: {', '.join(waiting)}")
     return Check(name=name, status=status, reason=("; ".join(parts) + ("; RUNBOOK 'Arm demoted at load'" if
                                                                        status == "warn" else ""))[:700])

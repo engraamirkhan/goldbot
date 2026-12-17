@@ -41,7 +41,14 @@ WARNs until box-learn-v1 is armed or a new date is recorded here (never silent f
 **Load faults (REGISTRY-MISSING-HEALTH, trading-safety 2026-12-15).** `arm_load:<account>` WARNs, told on Telegram,
 when a row that would run (status run, not retired, or a cohort member) is demoted at load (`cfg.demoted`: no evidence
 reference, an unlinked twin) or refused for a registry or evidence reason (`load_fault`: a k_id that does not resolve,
-a prereg doc gone), or when the research registry cannot be read (every learning row then fails closed).
+a prereg doc gone), or when the research registry cannot be read (every learning row then fails closed), or when the
+account's lot setting is not the broker's minimum lot while level-touch rows run (`level_lot`: the RiskGate then refuses
+each of their entries).
+
+**K booking pending** (`AccountSupply.pending_k`; DR carrier 2026-12-17). A learning row whose only refusal is that its
+K row is not booked yet, and a twin dedicated to such rows, are off by decision through the row's `since` day: the focus
+state holds and arm_load reads ok, each naming them. From the next day, or while the registry itself cannot be read, the
+same refusal is a fault again. No other refusal is read this way.
 
 Where the supply is coarser than the engine (window_0207 at the current minute, the paired controls' propensity table,
 learning loss caps, owner-experiment expiry, the hour budget) it counts an arm as enterable, so (a) errs towards
@@ -50,6 +57,7 @@ read-only, never migrated.
 """
 from __future__ import annotations
 
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -83,6 +91,7 @@ DECIDED = "decided today"               # a once-a-day arm that decided today: n
 ONCE_A_DAY_TFS = frozenset({"1d", "1w"})
 RUNBOOK = "RUNBOOK 'Entry silence on a demo account'"
 OFF_BY_DECISION = frozenset({"spec retired", "not run"})   # a recorded decision, not a fault (the focus state)
+UNBOOKED_K = re.compile(r"\bk_id [0-9a-f]{12} does not resolve in the registry\b")     # `research.arms.learning_refusal`'s
 
 
 class Focus(FrozenRecord):
@@ -131,6 +140,13 @@ class AccountSupply(FrozenRecord):
     load_refused: dict[str, str] = Field(default_factory=dict)
     would_run: int = 0                   # rows that would run (status run, not retired, or a cohort member)
     registry_readable: bool = True       # the research registry the learning and evidence checks resolve against
+    pending_k: dict[str, str] = Field(default_factory=dict)   # rows waiting for their K booking (and twins) -> `since`
+    level_lot: float | None = None       # the account's lot setting when level-touch rows run at it (ADR 0125 4a)
+
+    def waits_for_k(self, arm_id: str, now: pd.Timestamp) -> bool:
+        """The row is refused only because its K row is not booked yet, and its first day is not over."""
+        since = self.pending_k.get(arm_id)
+        return since is not None and f"{pd.Timestamp(now).tz_convert('UTC'):%Y-%m-%d}" <= since
 
 
 class Silence(FrozenRecord):
@@ -199,7 +215,28 @@ def supply_for(acc: Account, timeframes_live: Sequence[str]) -> AccountSupply | 
                                    once_a_day=a.spec.rule in CLOCK_HOLD_RULES or a.tf in ONCE_A_DAY_TFS)
     return AccountSupply(broker=acc.broker, daily=cfg.daily, arms=arms, pairs=budget.pairs(ok), engine_arms=ok,
                          cohort=cfg.cohort, load_refused=load_refused, would_run=len(running),
-                         registry_readable=registry_readable())
+                         registry_readable=(readable := registry_readable()),
+                         pending_k=_pending_k([a for a in cfg.arms if a.arm_id in running], all_refused) if readable
+                         else {}, level_lot=acc.lot if _level_senders(cfg.arms, running) else None)
+
+
+def _level_senders(arms: Sequence[Arm], running: Sequence[str]) -> bool:
+    """A running level-touch row sends at the account's lot (not replay-only; a learning row is never growth-sized:
+    `exploration.config_for` refuses that at load)."""
+    from goldbot.engine.level_touch import is_level_rule
+    return any(is_level_rule(a) and a.arm_id in running and a.spec.control_mode == "broker"
+               for a in arms)
+
+
+def _pending_k(running: Sequence[Arm], refused: dict[str, str]) -> dict[str, str]:
+    """Each learning row refused because its own K row is not booked (UNBOOKED_K), and each control dedicated to such
+    rows only -> the row's `since` (a control: its rows' earliest)."""
+    from goldbot.research.arms import dedicated_control_of
+    out = {a.arm_id: str((a.spec.learning or {}).get("since")) for a in running
+           if a.spec.role == "learning" and UNBOOKED_K.search(refused.get(a.arm_id, ""))}
+    twins = {a.arm_id: min(out[s] for s in serves) for a in running
+             if a.arm_id in refused and (serves := dedicated_control_of(a.spec)) and all(s in out for s in serves)}
+    return out | twins
 
 
 def load_fault(why: str) -> bool:
@@ -222,16 +259,18 @@ def registry_readable() -> bool:
 
 
 def focus_state(s: AccountSupply, now: pd.Timestamp) -> tuple[Literal["ok", "warn"], str] | None:
-    """(status, reason) when every configured arm of the account is off by a recorded decision (OFF_BY_DECISION, or
-    an unblocked replay_only row) on a day from FOCUS.since: ok up to FOCUS.review_by, WARN after it. None otherwise
-    (judged by `evaluate`, as before)."""
+    """(status, reason) when every configured arm of the account is off by a recorded decision (OFF_BY_DECISION, an
+    unblocked replay_only row, or a row waiting for its K booking: `AccountSupply.waits_for_k`) on a day from
+    FOCUS.since: ok up to FOCUS.review_by, WARN after it. None otherwise (judged by `evaluate`, as before)."""
     day = pd.Timestamp(now).tz_convert("UTC").date()
+    waiting = sorted(k for k, a in s.arms.items() if a.blocked == "unqualified" and s.waits_for_k(k, now))
     if day < FOCUS.since or not all(a.blocked in OFF_BY_DECISION or (a.blocked is None and a.replay_only)
-                                    for a in s.arms.values()):
+                                    or k in waiting for k, a in s.arms.items()):
         return None
-    off = sum(a.blocked is not None for a in s.arms.values())
+    off = sum(a.blocked is not None for a in s.arms.values()) - len(waiting)
     head = (f"no armed strategy (focus {FOCUS.since:%Y-%m-%d}: {FOCUS.what}): {len(s.arms)} arm(s) configured, {off} "
-            f"retired or not run, {len(s.arms) - off} replay only")
+            f"retired or not run, {len(s.arms) - off - len(waiting)} replay only"
+            + (f", {len(waiting)} waiting for their learning K booking ({', '.join(waiting)})" if waiting else ""))
     if day > FOCUS.review_by:
         return "warn", (f"{head}; the focus review date {FOCUS.review_by:%Y-%m-%d} passed: arm box-learn-v1 on demo or "
                         f"record a new date (FOCUS, goldbot/ops/entry_silence.py) ({RUNBOOK})")

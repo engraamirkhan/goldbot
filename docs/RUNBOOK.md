@@ -2213,7 +2213,8 @@ It covers the demo exploring accounts, not the weekend lane. The reason says whi
   spent segment (rolled forward), day, 1m/5m `scalp_day_cap` or thin share is silence by design. Asia never counts.
 
 **Focus (owner directive 2026-12-15, box-learn-v1 only).** From 2026-12-15 an account whose every configured arm is
-off by a recorded decision (spec retired, not run, or a replay_only row) reads OK "no armed strategy (focus
+off by a recorded decision (spec retired, not run, a replay_only row, or a learning row waiting for its K booking up
+to its `since` day) reads OK "no armed strategy (focus
 2026-12-15: ...)": silent by decision, not a fault. One arm that may enter, or one refused for any other reason
 (unqualified, demoted at load, timeframe dark, no learning slot), and the account is judged by the two conditions
 above. After the review date (`FOCUS.review_by` in goldbot/ops/entry_silence.py, 2027-01-15) the same state WARNs:
@@ -2536,6 +2537,14 @@ unlinked twin (`demote_at_load`), or a learning row whose K row does not resolve
 prereg doc is gone. Only the start journal said so. `arm_load:<account>` WARNs when a row that would run is refused
 for one of those reasons, or when `state/research_registry.jsonl` cannot be read (every learning row then fails
 closed). A learning run that ended (`until` past) is not a fault and is not listed.
+
+* **"waiting for their learning K booking"** (ok line): the row's own K row is not in the registry yet, so it and its
+  twin send nothing, by decision. The evaluator books the K rows on the registry host; the engine reads them at its
+  next start. From the day after the row's `since` the same refusal WARNs.
+* **"the account's lot ... is not the broker's minimum lot"** (WARN; the engine also logs ERROR and journals
+  `exploration_lot_refused` at start): the RiskGate refuses every level-touch entry of that account, exits run. Set
+  `lot` in config/accounts.yaml to the broker's minimum (0.01 on gold) in a reviewed PR, then restart that engine in a
+  closed market. `exploration_lot_unchecked` in the start journal means the broker's terms were not readable then.
 
 What to do: read the reason (it names the row and the rule). A registry renumber or a missing registry: restore the
 registry from the last backup (0.6) or re-run registry_sync, then restart that account's engine once in a closed

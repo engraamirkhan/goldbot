@@ -999,8 +999,9 @@ class Exploration:
             raise ValueError("exploration runs on demo probe_only accounts only (plan 2026-10-25)")
         eng.decisions.append({"ts": time.time(), "agent": None, "action": "exploration_room_floor",
                               "losses": ARM_ROOM_LOSSES, "share_cap": SHARE_CAP})
-        from goldbot.engine import exploration_pyramid
+        from goldbot.engine import exploration_pyramid, level_lot
         ex = cls(eng, cfg)
+        level_lot.check_start(eng, ex)      # ADR 0125 4a: a lot the gate would refuse every BXL entry at is said once here
         start_minute(eng, ex)
         exploration_pyramid.journal_start(eng, ex)
         return ex

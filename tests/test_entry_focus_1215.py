@@ -4,6 +4,8 @@
   recorded decision; anything else (an arm refused for a fault, a date outside the window) is judged as before.
 * arm_load:<account> (REGISTRY-MISSING-HEALTH): a running arm demoted or refused at load for a registry or evidence
   reason WARNs, and the warning is told on Telegram.
+* A learning row waiting for its K row to be booked (and its dedicated twin) is off by decision through its `since` day,
+  not a fault: both checks read ok with the reason. From the next day the same refusal WARNs again.
 """
 from __future__ import annotations
 
@@ -108,3 +110,84 @@ def test_load_refusals_come_from_the_loaders_own_demotion_and_learning_refusal()
     assert not es.load_fault(f"{LEARNING_RULE}: the learning run of A ended after 2026-12-01")
     assert not es.load_fault(f"{LEARNING_RULE}: the learning run of A starts on 2027-01-01, not yet")
     assert not es.load_fault("arm hash mismatch: config_hash 'x' != 'y'")
+
+
+# ------------------------------------------------------------------------------------------------ K booking pending
+SINCE = "2026-12-19"
+
+
+def _bxl_view(refused: dict[str, str], pending: dict[str, str], registry_ok: bool = True) -> AccountSupply:
+    arms = {**_all_off(), **{a: ArmSupply(kind="edge", blocked="unqualified") for a in refused}}
+    return AccountSupply(broker="icm", arms=arms, load_refused=refused, pending_k=pending, would_run=len(refused),
+                         registry_readable=registry_ok)
+
+
+PENDING = {"BXL15": "EVIDENCE-ONLY-ORDERS: k_id df05891978ed does not resolve in the registry; demoted at load, exits run",
+           "BXLC15": "ADR 0061 learning: the dedicated control of BXL15 stops with them"}
+
+
+def _both(tmp_path: Path, now: pd.Timestamp, s: AccountSupply) -> tuple[health.Check, health.Check]:
+    c = _ctx(tmp_path, now, {ACC: s})
+    silence, load = health.check_entry_silence(c, ACC), health.check_arm_load(c, ACC)
+    assert silence is not None and load is not None
+    return silence, load
+
+
+def test_rows_waiting_for_their_k_booking_keep_the_focus_state_and_read_ok_with_the_reason(tmp_path):
+    silence, load = _both(tmp_path, IN_FOCUS, _bxl_view(PENDING, dict.fromkeys(PENDING, SINCE)))
+    assert silence.status == "ok" and silence.reason.startswith("no armed strategy (focus") and "K booking" in silence.reason
+    assert load.status == "ok" and "BXL15" in load.reason and "K booking" in load.reason and SINCE in load.reason
+
+
+def test_a_k_row_still_missing_after_the_rows_first_day_warns_on_both_checks(tmp_path):
+    late = pd.Timestamp("2026-12-21 10:30", tz="UTC")                        # the Monday after `since`
+    silence, load = _both(tmp_path, late, _bxl_view(PENDING, dict.fromkeys(PENDING, SINCE)))
+    assert silence.status == "warn" and load.status == "warn" and "does not resolve" in load.reason
+
+
+def test_a_pending_k_row_never_hides_another_fault_or_an_unreadable_registry(tmp_path):
+    other = {**PENDING, "GD1D": "EVIDENCE-ONLY-ORDERS: trial #3440 not in the registry; demoted at load, exits run"}
+    silence, load = _both(tmp_path, IN_FOCUS, _bxl_view(other, dict.fromkeys(PENDING, SINCE)))
+    assert silence.status == "warn" and load.status == "warn" and "GD1D" in load.reason
+    _, load = _both(tmp_path, IN_FOCUS, _bxl_view(PENDING, {}, registry_ok=False))
+    assert load.status == "warn" and "research registry" in load.reason
+
+
+def _config(monkeypatch, reason: str, registry_ok: bool = True) -> AccountSupply:
+    """`supply_for` over the real BXL15 row and its twin, refused as the loader refuses them."""
+    from types import SimpleNamespace
+
+    from goldbot.engine import exploration
+    from goldbot.engine.exploration import Pot
+    from goldbot.research.arms import LEARNING_RULE, Arm
+    from tests.test_box_level_break import _rows
+    rows = _rows()
+    why = {"BXL15": reason, "BXLC15": f"{LEARNING_RULE}: the dedicated control of BXL15 stops with them"}
+    arms = tuple(exploration.Arm(spec=Arm(**rows[a]).model_copy(update={"entry_refused": w}), style="intraday",
+                                 control_share=0.01 if a == "BXLC15" else None) for a, w in why.items())
+    cfg = exploration.ExplorationConfig(enabled=True, arms=arms, pots={"intraday": Pot(gbp=40, max_open=5)},
+                                        learning_max_open=1)
+    monkeypatch.setattr(exploration, "config_for", lambda acc: cfg)
+    monkeypatch.setattr(es, "registry_readable", lambda: registry_ok)
+    s = es.supply_for(SimpleNamespace(mode="demo", broker="icm", lot=0.01), ["15m"])  # type: ignore[arg-type]
+    assert s is not None
+    return s
+
+
+def test_the_supply_names_a_learning_row_refused_only_for_its_unbooked_k_row_and_its_twin(monkeypatch):
+    from goldbot.research.arms import LEARNING_RULE
+    unbooked = "k_id df05891978ed does not resolve in the registry"
+    for reason in (f"{LEARNING_RULE}: {unbooked}",
+                   f"EVIDENCE-ONLY-ORDERS: data-arm exemption: {LEARNING_RULE}: {unbooked}; demoted at load, exits run"):
+        s = _config(monkeypatch, reason)
+        assert set(s.pending_k) == {"BXL15", "BXLC15"} and set(s.pending_k.values()) == {SINCE}
+    assert not _config(monkeypatch, f"{LEARNING_RULE}: {unbooked}", registry_ok=False).pending_k
+
+
+@pytest.mark.parametrize("reason", [
+    "k_id df05891978ed is not BXL15's own K row", "the prereg doc 'docs/x.md' does not exist",
+    "k_id df05891978ed is not a learning_class K row of the registry (fail closed)"])
+def test_any_other_load_refusal_of_a_learning_row_is_not_a_pending_booking(monkeypatch, reason):
+    from goldbot.research.arms import LEARNING_RULE
+    s = _config(monkeypatch, f"{LEARNING_RULE}: {reason}")
+    assert not s.pending_k and "BXL15" in s.load_refused
