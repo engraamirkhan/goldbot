@@ -118,6 +118,45 @@ def test_an_entry_already_past_the_box_edge_is_target_passed_not_a_trade(tmp_pat
     assert got["label_barrier"] == "target_passed" and got["label_sim_r"] == 0.0
 
 
+@pytest.mark.parametrize("rule", [None, "touch-anchor-0"])
+def test_a_level_row_labelled_under_another_rule_reads_unlabelled(tmp_path: Path, monkeypatch: Any, rule: str | None) -> None:
+    """Quant R1 (2026-12-17): labels are written once, so a rollback release (no rule name: the entry at the break's
+    close again, +0.05 to +0.2 R on fill minus replay) or a later rule would leave two label rules under one replay
+    version. Only touch-anchor-1 is read on a row with a touch anchor; every other row reads as before."""
+    db = Database.open(tmp_path, "aux")
+    bars, cutoff = _path(), T0 + pd.Timedelta(hours=1)
+    _cand(db, "level")
+    with monkeypatch.context() as other_release:
+        other_release.setattr(ex, "LEVEL_LABEL_RULE", rule)
+        assert ex.label_candidates(db, bars, COSTS, cutoff=cutoff) == 1 and len(_r2(db, bars)) == 1
+    _cand(db, "kept")
+    _cand(db, "plain", ref=None, price=None)
+    ex.label_candidates(db, bars, COSTS, cutoff=cutoff)
+    assert len(_r2(db, bars)) == 3
+    labels = ["label_sim_r", "label_mid_r", "label_barrier", "label_exit_utc", "cost_model_version"]
+    for version in ex.REPLAY_VERSIONS:
+        got = ex.read_obs(db, replay_version=version).set_index("candidate_id")
+        assert len(got) == 3 and got.loc["level", labels].isna().all()
+        assert got.loc[["kept", "plain"], "label_sim_r"].notna().all()
+        assert set(ex.read_obs(db, replay_version=version, as_of=cutoff)["candidate_id"]) == {"kept", "plain"}
+
+
+def test_a_fill_whose_replay_never_entered_has_no_entry_leg_gap(tmp_path: Path) -> None:
+    """Quant R1: a row that never traded in the replay stores entry price 0, which read as an entry leg of about -180 R
+    against a real fill at 15m."""
+    db = Database.open(tmp_path, "aux")
+    _cand(db, "past", price=2000.4)                             # target_passed in the replay, filled at the broker
+    _cand(db, "both")
+    bars = _path()
+    assert set(_r2(db, bars)["no_entry"].dropna()) == {"target_passed"}
+    for cid in ("past", "both"):
+        assert ex.record_fill(db, candidate_id=cid, entry_utc=TOUCH, exit_utc=TOUCH + MIN, entry_price=2000.6,
+                              exit_price=2001.6, cost_per_oz=0.07, censored=False)
+    p = ex.fill_replay_pairs(db, broker="icm").set_index("candidate_id")
+    assert pd.isna(p.loc["past", "entry_fill_minus_replay_r"]) and p.loc["past", "label_barrier"] == "target_passed"
+    assert abs(p.loc["both", "entry_fill_minus_replay_r"]) < 0.2
+
+
 def test_a_row_without_a_touch_anchor_replays_from_its_decision_as_before_even_when_blocked_under_a_level_reason(
         tmp_path: Path) -> None:
     db = Database.open(tmp_path, "aux")

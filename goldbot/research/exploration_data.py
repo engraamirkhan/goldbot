@@ -415,7 +415,9 @@ def read_obs(db: Database, *, broker: str | None = None, style: str | None = Non
     `replay_version` (EVAL-2 method section 5: "the learner and the evaluator name the version they read"): the label
     columns (label_sim_r, label_mid_r, label_exit_utc, label_barrier, cost_model_version, cost_effective_ns) are that
     version's: r1 the row's own, r2 the `exploration_replay` side table's. A label declared void for its version
-    (`exploration_label_void`, e.g. every non-gold r1 label) is NULL for EVERY reader, filtered by instrument or not."""
+    (`exploration_label_void`, e.g. every non-gold r1 label) is NULL for EVERY reader, filtered by instrument or not.
+    So is the label of a level-touch row (`entry_ref_ns`) written under any rule but LEVEL_LABEL_RULE (quant R1,
+    2026-12-17: labels are written once, so a rollback release or a later rule would mix two rules in one version)."""
     if replay_version not in REPLAY_VERSIONS:
         raise ValueError(f"replay_version {replay_version!r} not one of {REPLAY_VERSIONS}")
     where: list[str] = ["1 = 1"]
@@ -437,8 +439,8 @@ def read_obs(db: Database, *, broker: str | None = None, style: str | None = Non
     lbl = "o" if replay_version == REPLAY_V1 else "r"
     if as_of is not None:
         where.append(f"void.candidate_id IS NULL AND {lbl}.{_LABEL_SQL[replay_version]['label_sim_r']} IS NOT NULL "
-                     f"AND {lbl}.label_exit_ns <= ?")
-        params.append(_ns(as_of))
+                     f"AND {lbl}.label_exit_ns <= ? AND (o.entry_ref_ns IS NULL OR {lbl}.label_rule = ?)")
+        params += [_ns(as_of), LEVEL_LABEL_RULE]
     sel = ", ".join(f"{src if '(' in src else 'r.' + src} AS _r2_{dst}" for dst, src in _LABEL_SQL[REPLAY_V2].items())
     with db.connection() as conn:
         df = pd.read_sql_query(
@@ -452,7 +454,8 @@ def read_obs(db: Database, *, broker: str | None = None, style: str | None = Non
     if replay_version == REPLAY_V2:
         for c in _LABEL_SQL[REPLAY_V2]:
             df[c] = df[f"_r2_{c}"]
-    void = df.pop("_void").astype(bool)
+    other_rule = df["entry_ref_ns"].notna() & df["label_rule"].ne(LEVEL_LABEL_RULE)
+    void = df.pop("_void").astype(bool) | other_rule
     df = df.drop(columns=r2)
     df.loc[void, list(_LABEL_SQL[REPLAY_V2])] = None
     if held_out:
@@ -1254,7 +1257,8 @@ def fill_replay_pairs(db: Database, *, broker: str, replay_version: ReplayVersio
     """S5's paired rows (method section 6: "fill vs replay v2 ..., per broker and timeframe band, gold only"): every
     gold candidate of `broker` with both a fill label and a `replay_version` label, not void for the cost cells.
     `fill_r` = label_fill_r, `replay_r` = the version's label; `entry_fill_minus_replay_r` = the entry leg alone, in R,
-    + = the fill better than the replay's charged entry (r2 only: r1 stored no entry price); `exit_kind` = the fill's
+    + = the fill better than the replay's charged entry (r2 only: r1 stored no entry price; NaN when the replay never
+    entered, `no_entry`, its stored price is 0); `exit_kind` = the fill's
     own exit (stop/target/time, else other), for the bias by exit kind (quant C10); `exit_utc`, `exit_reason` (raw)
     and `label_barrier` for the replay-parity monitor (research/replay_parity.py). `attrs["unknown_arm_labels"]`:
     the broker's paired rows left out because the spec names no instrument for their arm. One row per candidate."""
@@ -1272,7 +1276,7 @@ def fill_replay_pairs(db: Database, *, broker: str, replay_version: ReplayVersio
         with db.connection() as conn:
             if replay_version == REPLAY_V2:
                 entry = pd.read_sql_query("SELECT candidate_id, entry_price AS entry_price_replay, entry_charge_usd "
-                                          "FROM exploration_replay WHERE replay_version = ?", conn,
+                                          "FROM exploration_replay WHERE replay_version = ? AND no_entry IS NULL", conn,
                                           params=(replay_version,))
             reasons = {str(c): str(x) for c, x in conn.execute(
                 "SELECT client_order_id, json_extract(body, '$.exit_reason') FROM exploration_trades "
