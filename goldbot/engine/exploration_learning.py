@@ -65,6 +65,7 @@ LOSS_CAP = "exploration_arm_learning_loss_cap"
 EXPIRED = "exploration_arm_learning_expired"
 UNREAD = "exploration_learning_unread"
 STARTED = "exploration_arm_learning_started"
+START_FAILED = "exploration_learning_start_failed"
 
 
 def _block(arm: Any) -> Learning | None:
@@ -224,16 +225,16 @@ def _start_waiting(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
                                   "arm": a, "rule": rule})
     if not start:
         return
-    for a in sorted(start):
+    ex.cfg = ex.cfg.model_copy(update={"arms": tuple(fresh[a.arm_id] if a.arm_id in start else a for a in ex.cfg.arms)})
+    for a in start:
         ex.arms[a] = ex.by_key[fresh[a].key] = fresh[a]
         ex.unqualified.pop(a, None)
+    ex.retired, ex.dormant = ex.retired - start, ex.dormant - start
+    ex.start_refused = ex.start_refused - start
+    for a in sorted(start):
         log.warning("exploration arm %s starts its learning run on %s: entries open", a, ex.cfg.not_started[a])
         eng.decisions.append({"ts": now.isoformat(), "agent": PREFIX + a, "action": STARTED, "arm": a,
                               "since": ex.cfg.not_started[a]})
-    ex.cfg = ex.cfg.model_copy(update={"arms": tuple(ex.arms[a.arm_id] if a.arm_id in start else a
-                                                     for a in ex.cfg.arms)})
-    ex.retired, ex.dormant = ex.retired - start, ex.dormant - start
-    ex.start_refused = ex.start_refused - start
 
 
 class LearningRead(NamedTuple):
@@ -298,7 +299,13 @@ def refresh(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
     if ex.learning_read_at == minute:
         return
     ex.learning_read_at = minute
-    _start_waiting(eng, ex, now)
+    try:
+        _start_waiting(eng, ex, now)
+    except Exception as exc:    # noqa: BLE001 - nothing starts; the loss caps and kills below are read all the same
+        log.exception("learning arms due to start could not be judged; still refused, tried again next minute")
+        if not any(d.get("action") == START_FAILED for d in eng.decisions):
+            eng.decisions.append({"ts": now.isoformat(), "agent": None, "action": START_FAILED,
+                                  "error": type(exc).__name__})
     from goldbot.engine.exploration_cohort import members
     due = sorted(a for a in ex.arms if ex.arms[a].spec.role == "learning" and a not in ex.retired
                  and a not in members(ex))                       # ADR 0095: a cohort member is read by the cohort

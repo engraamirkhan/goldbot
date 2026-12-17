@@ -301,3 +301,25 @@ def test_an_arm_loaded_before_its_k_row_is_booked_is_published_with_the_reason_i
 def test_an_arm_refused_again_on_its_day_is_published_with_that_reason(tmp_path, monkeypatch) -> None:
     eng = _still_refused(tmp_path, monkeypatch, _config(tmp_path), timeframes_live=("1h",))
     assert "timeframes_live" in _published(eng)["BXL15"]
+
+
+def test_a_failure_while_starting_arms_starts_none_and_the_kills_and_loss_caps_are_still_read(tmp_path,
+                                                                                                monkeypatch) -> None:
+    """Trading-safety L1 2026-12-17."""
+    eng, _ = _start(tmp_path, _config(tmp_path))
+    ex = eng.exploration
+    running = ex.arms["BXL15"].model_copy(update={"spec": ex.arms["BXL15"].spec.model_copy(
+        update={"id": "BXLOLD", "entry_refused": ""})})                              # a learning arm already running
+    ex.arms["BXLOLD"] = running
+    monkeypatch.setattr(data_arm_kills, "verdict",
+                        lambda e, x, c, arm, *a: (data_arm_kills.DISASTER_STOP, "3 stops", {}))
+
+    def broken(*a: Any, **k: Any) -> None:
+        raise RuntimeError("registry")
+    monkeypatch.setattr(exploration_learning, "qualification_refusal", broken)
+    _clock(monkeypatch, SINCE)
+    for k in range(2):
+        exploration_learning.refresh(eng, ex, SINCE + pd.Timedelta(minutes=k))
+    assert ex.retired >= PAIR and not _actions(eng, STARTED)
+    assert [d["arm"] for d in _actions(eng, data_arm_kills.DISASTER_STOP)] == ["BXLOLD"]
+    assert len(_actions(eng, exploration_learning.START_FAILED)) == 1
