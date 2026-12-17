@@ -5,6 +5,26 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- box-learn-v1 demo arms (BXL15, BXL1H, BXL4H and their replay-only twins), fixes of the DR carrier reviews 2026-12-16:
+  - **Labels.** A level-touch candidate is replayed from its touch, not its break's close (r1, r2 and the excursions;
+    aux migration 61, additive), exits at the next box's edge, and holds from the touch. `no_retest` and
+    `target_passed` are 0 R at no cost. Label rule `touch-anchor-1` (card erratum 31); a row with no anchor replays as
+    before. A level lost on a restart is kept but never labelled.
+  - **Evidence.** The three data arms load without a pass only under the frozen exemption of
+    docs/research/ruling-2026-12-16-bxl-evidence.md (arm id, K id, demo probe account, replay-only twin, loss cap).
+    Section 5 records the owner's words it rests on. `tests/test_bxl_never_promotes.py` holds that their fills never
+    qualify or promote anything.
+  - **Kills.** An arm retires after 3 disaster-stop exits in 5 session days, or when its twin stops recording. Both are
+    latches read from aux.db, so a restart keeps them.
+  - **Level watches.** Levels armed at a restart are recorded `lost_on_restart` and a failed touch `level_error`; each
+    watch has its own minute cursor; a zero-height broken box is sent, not refused `degenerate_box`.
+  - **Account lot.** `lot` is a plain number in 0.01 steps, at most 0.10, and 0.01 only off demo. An engine whose lot is
+    not the broker's minimum says so at start (`exploration_lot_refused`) and in `arm_load:<account>`.
+  - **Health.** A row that only waits for its K booking, and its twin, read as off by decision through the row's `since`
+    day (2026-12-19), then WARN.
+  - **Still open.** The evaluator has to book the three K rows in the registry on its host; until then no BXL order is
+    sent. The K row and the date are read at load, so the exploring engine has to start on or after `since` with the rows booked.
+    The entry-refusal windows are judged at the break's close, not at the touch (flagged to quant).
 - box-learn-v1 demo take-all engine pieces (R210; prereg-2026-12-15-box-learn-v1.md A4, ADR 0125 round DR), branch
   `focus/dr-box-level-break-1215`, not deployed. New rule `box_level_break` (and its replay-only random-ladder twin
   `box_level_control`, `goldbot/research/arm_rules_box_level.py`): redbox_break's body-close event, armed at the
