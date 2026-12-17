@@ -785,6 +785,8 @@ first demo read before the first row. It changes no arm, cap, kill, gate, K or h
     against an unfiltered one.
     - **Primary: the per-break mean.** Every armed break counts once: a touched one at its replay label, one with no
       retest (`no_retest`) at 0 R, and one whose quote was already at or past the next box (`target_passed`) at 0 R.
+      A level armed when the engine stopped (`lost_on_restart`) has an unknown outcome: it is kept, quarantined, never
+      labelled and in neither mean.
     - **Secondary: the per-fill mean**, over touched candidates that became a trade in the replay. The `no_retest` and
       `target_passed` counts are stated per leg and T beside both means.
 30. **Dates (replaces item 25's "2027-02-04 if since is 2026-12-21").** The end is the hashed `end_utc`,
@@ -804,5 +806,5 @@ first demo read before the first row. It changes no arm, cap, kill, gate, K or h
 33. **Reported with every read, interim ones included:**
     - the DISASTER_TOO_WIDE share per T (the engine's `arm_cap` refusal: D_T x lot above the arm's `max_loss`), because
       these refusals leave volatile days out of the fills;
-    - ARMED breaks with no terminal row (touched, `no_retest`, dropped or lost on a restart), per leg and T.
+    - ARMED breaks with no outcome (`lost_on_restart` rows, and any with no row at all), per leg and T.
       Above 2 % is investigated before the read is used.

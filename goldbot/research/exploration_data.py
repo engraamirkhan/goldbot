@@ -166,6 +166,9 @@ LEVEL_LABEL_RULE = "touch-anchor-1"
 # touch whose quote is at or past the next box's edge has nothing to target and is the same (quant F1, F10). The
 # engine's blocked reasons (`engine.level_touch.NO_RETEST`, `TARGET_PASSED`), and the barrier such a label reads as
 NO_ENTRY: frozenset[str] = frozenset({"no_retest", "target_passed"})
+# a level armed when the engine stopped (`engine.level_touch` records it at the next start): whether it touched is
+# unknown and the recorded time is the restart's, so the row is kept, quarantined, and never labelled
+OUTCOME_UNKNOWN = "lost_on_restart"
 # read_obs's label column -> the column holding it in each version's table
 _LABEL_SQL: dict[str, dict[str, str]] = {
     REPLAY_V1: {"label_sim_r": "label_sim_r", "label_mid_r": "label_mid_r", "label_exit_ns": "label_exit_ns",
@@ -317,7 +320,8 @@ def record_candidate(db: Database, *, candidate_id: str, account_id: str, broker
     at the decision (research/arm_rule_versions.py, BACKLOG 105). `boot_id`: the deciding engine start's id
     (EngineConfig.boot_id; the nightly arm read proves what that start held, research/arm_integrity). `entry_ref_utc`:
     a level-touch candidate's replay start, the close of the bar that touched its level (None: the decision), and
-    `target_price` its target as a price. Invalid input is written quarantined."""
+    `target_price` its target as a price. Invalid input is written quarantined, and so is a level lost on a restart
+    (OUTCOME_UNKNOWN)."""
     if not (candidate_id and account_id and broker and arm_id and family):
         raise ValueError("candidate_id, account_id, broker, arm_id and family are required")
     d = _ns(decision_utc)
@@ -327,6 +331,8 @@ def record_candidate(db: Database, *, candidate_id: str, account_id: str, broker
                               target_dist=float(target_dist), max_hold_s=int(max_hold_s), taken=bool(taken),
                               branch=branch, mu=mu, u=u, features=features, feature_list_id=feature_list_id,
                               avail_max=am, decision=d, entry_ref=ref)
+    if ref is not None and blocked_reason == OUTCOME_UNKNOWN:
+        bad.append(f"{OUTCOME_UNKNOWN}: the touch is unknown, no label")
     feats = None if features is None else json.dumps({k: _finite(v) for k, v in features.items()})
     row = (candidate_id, account_id, broker, arm_id, arm_config_hash, family, style, tf, int(side),
            int(bool(is_control)), d, session_day(_ts(d)), _finite(stop_dist), _finite(target_dist), int(max_hold_s), int(bool(taken)),

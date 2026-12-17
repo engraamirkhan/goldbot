@@ -239,3 +239,16 @@ def test_migration_61_only_adds_nullable_columns_and_a_rollback_still_writes_can
         assert migrate(conn, "aux", migrations=AUX[:60]) == []      # the older code accepts the newer file
         assert conn.execute("SELECT COUNT(*), COUNT(entry_ref_ns), COUNT(target_price), COUNT(label_rule) "
                             "FROM exploration_obs").fetchone() == (2, 0, 0, 0)
+
+
+def test_a_level_lost_on_a_restart_is_kept_but_never_gets_a_label(tmp_path: Path) -> None:
+    """Its touch was never seen (the engine was down), so a replay from the restart would be an invented trade."""
+    db = Database.open(tmp_path, "aux")
+    _cand(db, "lost", blocked="lost_on_restart")
+    _cand(db, "failed", blocked="level_error")                   # its touch was seen: labelled from it like any refusal
+    bars = _path()
+    assert ex.label_candidates(db, bars, COSTS, cutoff=T0 + pd.Timedelta(hours=1)) == 1
+    assert list(_r2(db, bars).index) == ["failed"]
+    assert list(ex.read_obs(db)["candidate_id"]) == ["failed"]
+    kept = ex.read_obs(db, include_quarantined=True).set_index("candidate_id").loc["lost"]
+    assert "lost_on_restart" in kept["quarantine"] and kept["blocked_reason"] == "lost_on_restart"
