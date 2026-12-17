@@ -251,7 +251,10 @@ def _rebuild(c: pd.DataFrame, w: str, tf: str, bars_dir: Path, calendar: pd.Data
     bars = b.loc[np.asarray((ts >= lo - pd.Timedelta(days=WARMUP_DAYS)) & (bv <= hi))].reset_index(drop=True)
     del b, ts, bv
     ids, k = list(c.index), min(workers, len(c))
-    _SHARED = (c, tf, utc_index(bars["visible_at"]), bars, calendar, pool)      # inherited by the fork, not pickled
+    vis = epoch_ns(utc_index(bars["visible_at"]))
+    if (np.diff(vis) < 0).any():
+        raise SystemExit("REFUSED: the minutes are not in the order they became visible")
+    _SHARED = (c, tf, vis, bars, calendar, pool)                   # inherited by the fork, not pickled
     del bars
     try:
         with _memo():                                              # the workers fork with it in place
@@ -273,7 +276,7 @@ def _content(*args: Any) -> bytes:
     for a in args:
         if isinstance(a, np.ndarray):
             h.update(f"{a.dtype}{a.shape}".encode())
-            h.update(np.ascontiguousarray(a).tobytes())
+            h.update(np.ascontiguousarray(a).data)
         else:
             h.update(repr(a).encode())
     return h.digest()
@@ -330,7 +333,7 @@ def _memo() -> Iterator[None]:
 def _rebuild_one(i: str) -> pd.DataFrame:
     c, tf, vis, bars, calendar, pool = _SHARED
     dec = pd.Timestamp(c.loc[i, "decision_utc"])
-    cut = bars.loc[np.asarray(vis <= dec)].reset_index(drop=True)
+    cut = bars.iloc[:int(np.searchsorted(vis, dec.value, side="right"))]         # in visible order: a slice, no copy
     known = calendar[np.asarray(utc_index(calendar["available_utc"]) <= dec)]
     try:
         lev = BC.build_candidates(cut, tf, dec, dec + pd.Timedelta(1, "ns"), as_of=dec).set_index("event_id")

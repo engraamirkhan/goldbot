@@ -18,6 +18,7 @@ import pytest
 
 from goldbot.data.resample import ticks_to_1m
 from goldbot.data.synthetic import synthetic_ticks
+from goldbot.data.timeutil import epoch_ns, utc_index
 from goldbot.features import key_levels as kl
 from goldbot.features import smc_replica as smc
 from goldbot.research import box_learn_candidates as BC
@@ -133,7 +134,7 @@ def test_the_forked_rebuild_gives_the_same_result_and_leaves_no_shared_minutes_b
 def test_the_memo_changes_no_rebuilt_value_and_is_gone_afterwards(S, minutes, calendar, stored):
     c = stored[0].set_index("event_id")
     before = (smc._channels_now, smc._channel_run, kl._inputs)
-    S._SHARED = (c, TF, pd.to_datetime(minutes["visible_at"], utc=True), minutes, calendar, list(BF.POOL))
+    S._SHARED = (c, TF, epoch_ns(utc_index(minutes["visible_at"])), minutes, calendar, list(BF.POOL))
     try:
         with S._memo():
             memo = pd.concat([S._rebuild_one(i) for i in c.index])
