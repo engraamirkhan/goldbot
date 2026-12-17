@@ -2543,6 +2543,9 @@ closed). A learning run that ended (`until` past) is not a fault and is not list
   next start. From the day after the row's `since` the same refusal WARNs.
 * **"starting on their first day"** (ok line): the rows are booked and wait only for their `since` day; the engine starts
   them at 00:00 UTC on it without a restart (`exploration_arm_learning_started`).
+* **"the running engine refuses N row(s) that a start now would run"** (WARN): the engine read the registry and the rows
+  at its start and they were fixed since (the usual case: the K rows booked after the start). Restart that account's
+  engine once in a closed market. The line names each arm with the engine's own reason (`arms_refused` in its state).
 * **"the account's lot ... is not the broker's minimum lot"** (WARN; the engine also logs ERROR and journals
   `exploration_lot_refused` at start): the RiskGate refuses every level-touch entry of that account, exits run. Set
   `lot` in config/accounts.yaml to the broker's minimum (0.01 on gold) in a reviewed PR, then restart that engine in a

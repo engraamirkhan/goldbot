@@ -7,11 +7,14 @@
 * A learning row waiting for its K row to be booked (and its dedicated twin) is off by decision through its `since` day,
   not a fault: both checks read ok with the reason. From the next day the same refusal WARNs again.
 * So is a row refused only because its `since` day has not come (the engine starts it on that day by itself).
+* arm_load also reads what the RUNNING engine refuses (`arms_refused` in its state file): an arm it loaded refused and
+  a start now would run, or start on its day, WARNs until that engine is restarted.
 """
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import pytest
@@ -236,3 +239,35 @@ def _real_supply(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, now: str) -> A
     s = es.supply_for(acc_mod.load_accounts(logins=False)[ACC], load_settings().engine.timeframes_live)
     assert s is not None
     return s
+
+
+# ------------------------------------------------------------------------------------------------ the running engine
+UNBOOKED = "ADR 0061 learning: k_id df05891978ed does not resolve in the registry"
+
+
+def _state(tmp_path: Path, **state: Any) -> None:
+    (tmp_path / f"engine_{ACC}.json").write_text(json.dumps(state))
+
+
+@pytest.mark.parametrize("now", ["2026-12-18 14:00", "2026-12-21 14:00"])
+def test_an_arm_the_engine_loaded_refused_before_its_k_row_was_booked_warns_until_a_restart(tmp_path, monkeypatch, now):
+    """The registry reads fine now, so the config alone says the arm runs (or starts on its day): the engine does not."""
+    s = _real_supply(tmp_path, monkeypatch, now)
+    c = _ctx(tmp_path, pd.Timestamp(now, tz="UTC"), {ACC: s})
+    _state(tmp_path, arms_refused={"BXL15": UNBOOKED, "BXLC15": "stops with them", "Z3V": "retired long ago"})
+    load = health.check_arm_load(c, ACC)
+    assert load is not None and load.status == "warn" and health._alerting(load.name, load.status)
+    assert "BXL15" in load.reason and "does not resolve" in load.reason and "restart" in load.reason
+    assert "Z3V" not in load.reason                                   # refused by the config too: nothing differs
+    _state(tmp_path, arms_refused={})                                 # the engine restarted
+    load = health.check_arm_load(c, ACC)
+    assert load is not None and load.status == "ok"
+
+
+@pytest.mark.parametrize("state", [None, {}, {"arms_refused": None}, {"arms_refused": ["x"]}])
+def test_an_engine_that_publishes_no_refusals_is_not_compared(tmp_path, monkeypatch, state):
+    s = _real_supply(tmp_path, monkeypatch, "2026-12-21 14:00")
+    if state is not None:
+        _state(tmp_path, **state)
+    load = health.check_arm_load(_ctx(tmp_path, pd.Timestamp("2026-12-21 14:00", tz="UTC"), {ACC: s}), ACC)
+    assert load is not None and load.status == "ok"

@@ -950,6 +950,7 @@ class Exploration:
         self.learning_read_at: pd.Timestamp | None = None
         self.learning_warned = False
         self.learning_loss: dict[str, float] = {}      # arm -> realised loss since registration, from the last read
+        self.start_refused: frozenset[str] = frozenset()    # refused since the start, whatever the reason (`published`)
         exploration_learning.start(eng, self)
         # owner directive 2026-11-18, build 3 (`arm_registry`): the hot-loaded discovered arms. Their caps join the
         # gate's (`arm_registry.overlay`); no hot-loaded arm enters until a full validated load (`registry_ok`), and

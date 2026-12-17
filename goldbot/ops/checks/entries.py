@@ -9,6 +9,7 @@ from goldbot.ops.checks._base import Check, Status, _read_json
 from goldbot.ops.checks.registry import BLOCK_ACCOUNT, register_check
 
 if TYPE_CHECKING:
+    from goldbot.ops.entry_silence import AccountSupply
     from goldbot.ops.health import HealthContext
 
 
@@ -87,6 +88,21 @@ def _lot_mismatch(ctx: HealthContext, account_id: str, lot: float | None) -> str
             "level-touch entry (config/accounts.yaml `lot`)") if mismatch(lot, volume_min) else None
 
 
+def _engine_refuses(ctx: HealthContext, account_id: str, s: AccountSupply) -> dict[str, str]:
+    """The arms the running engine has refused since its start (`arms_refused` in its state file,
+    `exploration_learning.published`) that a start now would run, or start on their day -> its reason. The engine reads
+    the registry and the rows once, at its start, so a K row booked later changes nothing until a restart. Empty while
+    the file is unreadable (the engine check owns that) or from a release that does not publish them."""
+    try:
+        got = _read_json(ctx.state_dir / f"engine_{account_id}.json").get("arms_refused")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    if not isinstance(got, dict):
+        return {}
+    return {a: str(why) for a, why in sorted(got.items()) if (arm := s.arms.get(a)) is not None
+            and arm.outside_cohort is None and (arm.blocked is None or a in s.not_started)}
+
+
 @register_check("account", block=BLOCK_ACCOUNT, pos=66, when=lambda ctx: ctx.entry_supply is not None)
 def check_arm_load(ctx: HealthContext, account_id: str) -> Check | None:
     """arm_load:<account> (REGISTRY-MISSING-HEALTH, trading-safety review 2026-12-15): WARN, told on Telegram, when a
@@ -95,7 +111,8 @@ def check_arm_load(ctx: HealthContext, account_id: str) -> Check | None:
     would hide it), or when the research registry cannot be read (every learning row then fails closed), or when the
     account's lot setting is not the broker's minimum lot while level-touch rows run at it (ADR 0125 4a: the RiskGate
     refuses each of their entries). A row that only waits for its K booking is named, not warned, through its `since` day
-    (`AccountSupply.waits_for_k`), and so is one that only waits for that day (`waits_for_day`). OK with the count otherwise; None for an account that does not explore. Reporting
+    (`AccountSupply.waits_for_k`), and so is one that only waits for that day (`waits_for_day`). WARN too when the
+    running engine still refuses a row that a start now would run (`_engine_refuses`). OK with the count otherwise; None for an account that does not explore. Reporting
     only: the loader's own rule, read through the same cached supply view as entry_silence
     (goldbot/ops/entry_silence.py)."""
     view = _view(ctx)
@@ -114,6 +131,10 @@ def check_arm_load(ctx: HealthContext, account_id: str) -> Check | None:
     if refused:
         parts.append(f"{len(refused)} of {s.would_run} running row(s) demoted or refused at load, entries "
                      "refused, exits run: " + "; ".join(f"{a}: {why[:160]}" for a, why in sorted(refused.items())))
+    if late := _engine_refuses(ctx, account_id, s):
+        parts.append(f"the running engine refuses {len(late)} row(s) that a start now would run, restart "
+                     f"goldbot-engine@{account_id} in a closed market: "
+                     + "; ".join(f"{a}: {why[:160]}" for a, why in late.items()))
     if not s.registry_readable:
         parts.append("the research registry (state/research_registry.jsonl) is missing or unreadable: every learning "
                      "row fails closed at load")

@@ -270,3 +270,34 @@ def test_the_real_rows_loaded_the_day_before_wait_for_their_day_on_icm_probe(tmp
     from goldbot.config import load_settings
     caps = engine_limits(load_settings(), acc).exploration_arms
     assert set(cfg.not_started) - {"BXLC15", "BXLC1H", "BXLC4H"} <= set(caps)          # their caps are in the gate already
+
+
+# ------------------------------------------------------------------------------------------------ what it publishes
+def _published(eng: Any) -> dict[str, str]:
+    out: dict[str, str] = exploration_learning.published(eng)["arms_refused"]
+    return out
+
+
+def test_the_engine_publishes_the_arms_it_loaded_refused_but_not_one_that_starts_by_itself(tmp_path,
+                                                                                             monkeypatch) -> None:
+    eng, pb = _start(tmp_path, _config(tmp_path))
+    assert _published(eng) == {}                                                  # only waiting for the day
+    _pass(eng, pb, monkeypatch, CLOSE)
+    exploration_learning._stop(eng, eng.exploration, {"BXL15": (exploration_learning.LOSS_CAP, "cap", {})}, CLOSE)
+    assert "BXL15" in eng.exploration.retired and _published(eng) == {}           # a stop since is no load refusal
+
+
+def test_an_arm_loaded_before_its_k_row_is_booked_is_published_with_the_reason_in_the_state_file(tmp_path,
+                                                                                                   monkeypatch) -> None:
+    _registry(tmp_path, monkeypatch, "0" * 12)
+    eng, _ = _start(tmp_path, _config(tmp_path))
+    _registry(tmp_path, monkeypatch, *A.EVIDENCE_EXEMPT_DATA_ARMS.values())
+    got = _published(eng)
+    assert set(got) == PAIR and "does not resolve" in got["BXL15"]
+    eng._write_state()
+    assert json.loads((tmp_path / "engine_icm-probe.json").read_text())["arms_refused"] == got
+
+
+def test_an_arm_refused_again_on_its_day_is_published_with_that_reason(tmp_path, monkeypatch) -> None:
+    eng = _still_refused(tmp_path, monkeypatch, _config(tmp_path), timeframes_live=("1h",))
+    assert "timeframes_live" in _published(eng)["BXL15"]

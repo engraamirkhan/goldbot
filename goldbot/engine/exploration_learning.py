@@ -132,6 +132,26 @@ def start(eng: Engine, ex: Exploration) -> None:
             stops[a] = ("exploration_arm_unqualified", f"{LEARNING_RULE}: {why}", {})
     stops |= _controls(ex, set(stops))
     _stop(eng, ex, stops, None)
+    ex.start_refused = frozenset(ex.unqualified)
+
+
+def published(eng: Engine) -> dict[str, Any]:
+    """For the engine state file: `arms_refused`, the arms of every book this process has refused since its start -> why
+    (health `arm_load` compares them with what a start now would load: the registry is read at the start only). Not an
+    arm retired in the spec, one only waiting for its `since` day (it starts by itself), nor one stopped since the
+    start (its read, its loss cap, a kill). Reporting only. Never raises: a failure publishes null."""
+    try:
+        out: dict[str, str] = {}
+        blocks: list[Any] = [b.__dict__.get("exploration") for b in eng.books.values()]
+        for ex in (x for x in blocks if x is not None):
+            for a in getattr(ex, "start_refused", ()):
+                spec, why = ex.arms[a].spec, ex.unqualified.get(a)
+                if why and not spec.retired and not (a in ex.cfg.not_started and why == spec.entry_refused):
+                    out[a] = why[:200]
+        return {"arms_refused": dict(sorted(out.items()))}
+    except Exception:       # noqa: BLE001 - reporting only: never stops the state, risk or orders write
+        log.exception("refused arms not published")
+        return {"arms_refused": None}
 
 
 def _control_refusal(eng: Engine, ex: Exploration, arm: Any, block: Learning, retired: Collection[str]) -> str | None:
@@ -213,6 +233,7 @@ def _start_waiting(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
     ex.cfg = ex.cfg.model_copy(update={"arms": tuple(ex.arms[a.arm_id] if a.arm_id in start else a
                                                      for a in ex.cfg.arms)})
     ex.retired, ex.dormant = ex.retired - start, ex.dormant - start
+    ex.start_refused = ex.start_refused - start
 
 
 class LearningRead(NamedTuple):

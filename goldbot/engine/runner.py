@@ -54,6 +54,7 @@ from goldbot.engine import (
     downtime,
     exit_quote,
     exploration,
+    exploration_learning,
     frames,
     history,
     key_zones,
@@ -2990,9 +2991,8 @@ class Engine:
             "tick_error": st.tick_error, "tick_error_detail": self._tick_error_detail, "tick_error_since": self._tick_error_since.isoformat() if self._tick_error_since is not None else None,
             # host clock; None while quotes are valid (health FAILs after QUOTE_INVALID_FAIL_S of invalid quotes)
             "quote_invalid_since": self._quote_invalid_since.isoformat() if self._quote_invalid_since is not None else None,
-            "tick_errors_total": self.tick_errors_total, "ticks_dropped": self.ticks_dropped,
+            "tick_errors_total": self.tick_errors_total, "ticks_dropped": self.ticks_dropped, "sessions": session_table_cache(self.sessions),
             "last_tick_error_at": self._last_tick_error_at.isoformat() if self._last_tick_error_at is not None else None,
-            "sessions": session_table_cache(self.sessions),
             # BACKLOG 21: per-agent loss-streak and entry-rate throttle (settings; per agent when on), on the tick clock
             "windows": self._windows_state(),        # BACKLOG 17/18 entry windows (health: check_entry_windows)
             "throttle": self._throttle_state(self._last_tick.ts_utc if self._last_tick is not None else self.clock()),
@@ -3001,7 +3001,7 @@ class Engine:
             # ADR 0010: state from a newer release read by this process, bounded (health: check_schema_skew)
             "schema_skew": schema_skew_summary().model_dump(mode="json"), **history.published(self), **broker_bars.published(self),
             **key_zones.published(self),     # the dashboard's key zones: display only, never read for an order
-            **books.published(self), **shadow_scoring.published(self),  # books, arm registry (R7); ADR 0101
+            **books.published(self), **shadow_scoring.published(self), **exploration_learning.published(self),  # R7; ADR 0101; refused arms
         }
         # one `currency` key: the broker's deposit currency the gate sized with, read once (BACKLOG 28); the account
         # view's copy (None until the first refresh) must not blank it for the supervisor's currency check
