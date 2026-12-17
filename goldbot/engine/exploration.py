@@ -589,7 +589,7 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
                              hash_refused=tuple(i for i in hash_refused if i in running),
                              invalid=invalid, base_specs=base_specs, demoted=demoted,
                              not_started={} if now is not None else not_started(
-                                 arms, lambda day: config_for(acc, spec_path, spec_arms_path, now=day)))
+                                 arms, lambda day: config_for(acc, spec_path=spec_path, spec_arms_path=spec_arms_path, now=day)))
 
 
 def instrument_ok(spec: SpecArm) -> bool:
