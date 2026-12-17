@@ -826,7 +826,7 @@ class Exploration:
         self.db = ledger_db(eng.cfg.state_dir)
         self.queue: deque[Pending] = deque()
         self.level_watch: list[level_touch.Watch] = []      # box-learn-v1 A4: broken edges armed (`level_touch`)
-        self.level_minute: pd.Timestamp | None = None
+        self.level_reads = level_touch.Reads()
         self.last_arm: str | None = None
         self.last_bar: dict[str, pd.Timestamp] = {}
         self.last_close = eng._closed_through
@@ -1591,6 +1591,7 @@ def _slow(eng: Engine, ex: Exploration, tick: Tick, at: pd.Timestamp, sent: int)
     try:
         books.timed(eng, "exploration:reads", arm_registry.refresh, eng, ex, now)
         books.timed(eng, "exploration:learning", exploration_learning.refresh, eng, ex, now)
+        books.timed(eng, "exploration:level", level_touch.recover, eng, ex, now)
         ct = eng._closed_through
         if ct is not None and (ex.last_close is None or ct > ex.last_close) and \
                 books.timed(eng, "exploration:step", step, eng, ct):

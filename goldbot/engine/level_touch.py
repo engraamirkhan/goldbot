@@ -20,16 +20,21 @@ through L"; ADR 0125 round DR).
   quote already at or past it is refused TARGET_PASSED. `lot`: the account's lot setting (`EngineConfig.lot`, ADR 0125
   4a), the lot the RiskGate is asked for; the gate refuses what it would not send at that lot, never resized down.
 
-Entries only: nothing here touches an open position, a stop, a target or an exit. The watches live in memory: a
-restart loses the armed levels of that moment (no order, no record), the open positions keep every exit."""
+* `recover`: the watches and the queue live in memory, so a restart loses the levels armed at that moment. The first
+  pass after a start reads the ARMED rows of the last RECOVER_DAYS from the decisions journal and records each one with
+  no candidate row and no order as blocked LOST_ON_RESTART (mu 0), so every armed break has its one row (trading-safety
+  L1). It may have touched while the engine was down, so it is never sent and its outcome is unknown: no label reads it.
+
+Entries only: nothing here touches an open position, a stop, a target or an exit."""
 from __future__ import annotations
 
+import json
 import logging
 from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
-from goldbot.base import FrozenRecord, UtcTimestamp
+from goldbot.base import FrozenRecord, Record, UtcTimestamp
 from goldbot.config import tf_seconds
 from goldbot.data.resample import ticks_to_1m
 from goldbot.engine import long_bars
@@ -48,13 +53,19 @@ TOUCHED = "exploration_level_touched"
 DROPPED = "exploration_level_dropped"
 NO_RETEST = "no_retest"             # card A1: "If there is no retest, the event is recorded NO_RETEST"
 TARGET_PASSED = "target_passed"     # the touch's quote is at or beyond the next box's edge: nothing to target
+LEVEL_ERROR = "level_error"         # the touch was seen and could not be turned into a signal: never retried, never sent
+LOST_ON_RESTART = "lost_on_restart"     # armed (or touched and queued) when the engine stopped: unknown outcome
+UNRECOVERED = "exploration_level_unrecovered"       # the journal could not be read for `recover` (tried again)
+RECOVER_DAYS = 7
+JOURNAL_COLUMNS: dict[str, str | None] = {"ts_utc": None, "action": "VARCHAR", "detail": "VARCHAR"}
 SNAPSHOT = "box-learn-v1"           # the snapshot_ref prefix: the card's nightly indicator snapshot key
 MINUTE = pd.Timedelta(minutes=1)
 
 
 class Watch(FrozenRecord):
     """A broken edge armed for a level-touch entry: the break's side, close (`decision_utc`) and edge `level`, the
-    next box's edge (None: hold only), the disaster stop D_T in USD/oz, the hold (bars) and the end of its TTL."""
+    next box's edge (None: hold only), the disaster stop D_T in USD/oz, the hold (bars) and the end of its TTL.
+    `read_to`: the end of the last minute judged for it (None: none yet)."""
     arm_id: str
     side: int
     decision_utc: UtcTimestamp
@@ -65,6 +76,15 @@ class Watch(FrozenRecord):
     hold_bars: int
     box_height: float | None
     snapshot_ref: str
+    read_to: UtcTimestamp | None = None
+
+
+class Reads(Record):
+    """What this process has read for the level rules: the last minute judged (`minute`), and whether the levels armed
+    before the start were looked up (`recover`) and the minute it was last tried."""
+    minute: UtcTimestamp | None = None
+    recovered: bool = False
+    tried: UtcTimestamp | None = None
 
 
 def is_level_rule(arm: Arm) -> bool:
@@ -99,6 +119,7 @@ def arm(eng: Engine, ex: Exploration, arm: Arm, rows: pd.DataFrame, last: int, t
     """Arm a Watch for each of `rows` decided on the bar `last` closing at `through` (module docstring); returns the
     frame with no row, so `_signal` queues nothing for the rule."""
     from goldbot.engine.exploration import order_id
+    armed = False
     ttl = pd.Timedelta(seconds=int(arm.spec.params["entry_ttl_bars"]) * tf_seconds(arm.tf))
     for r in rows[rows["idx"] == last].to_dict("records"):
         level, target, d = float(r["level"]), _num(r.get("target_level")), float(r["risk_usd"])
@@ -111,11 +132,68 @@ def arm(eng: Engine, ex: Exploration, arm: Arm, rows: pd.DataFrame, last: int, t
         eng.decisions.append({"ts": through.isoformat(), "agent": arm.tag, "action": ARMED, "arm": arm.arm_id,
                               "tf": arm.tf, "candidate": order_id(eng, arm, through), "side": w.side, "level": level,
                               "target_level": target, "stop_usd": round(d, 4), "atr": _num(r.get("atr")),
-                              "expires": w.expires_utc.isoformat(), "snapshot_ref": ref,
+                              "hold_bars": w.hold_bars, "expires": w.expires_utc.isoformat(), "snapshot_ref": ref,
                               "features": {f: _num(r.get(f)) if f not in ("mfi_confirms", "golden_zone",
                                                                            "close_in_box") else bool(r.get(f))
                                            for f in (*FEATURES, *COLUMNS) if f in r}})
+        armed = True
+    if armed:
+        try:
+            eng.flush_journal()         # else written at the next bar close only: a restart before it loses the row
+        except Exception as exc:        # noqa: BLE001 - the rows stay buffered; the close step writes or raises
+            log.warning("level arming of %s not flushed to the journal (%s)", arm.arm_id, type(exc).__name__)
     return rows.iloc[:0]
+
+
+def recover(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
+    """Once per start (module docstring): the journalled ARMED levels this engine lost are recorded blocked
+    LOST_ON_RESTART. Not one it dropped (its arm was stopped), nor one this process armed. Never raises: an unreadable
+    journal is journalled once and read again the next minute."""
+    if ex.level_reads.recovered or ex.level_reads.tried == now.floor("min"):
+        return
+    ex.level_reads.tried = now.floor("min")
+    arms = {a for a, arm_ in ex.arms.items() if is_level_rule(arm_)}
+    if not arms or eng.store is None:
+        ex.level_reads.recovered = True
+        return
+    try:
+        lost = _lost(eng, arms, now)
+    except Exception as exc:            # noqa: BLE001 - data only: no order or exit waits on it
+        log.warning("levels armed before the start not read (%s)", type(exc).__name__)
+        if not any(d.get("action") == UNRECOVERED for d in eng.decisions):
+            eng.decisions.append({"ts": now.isoformat(), "agent": None, "action": UNRECOVERED,
+                                  "error": type(exc).__name__})
+        return
+    ex.level_reads.recovered = True
+    from goldbot.engine.exploration import _skipped
+    for w in lost:
+        _skipped(eng, ex, ex.arms[w.arm_id], _signal(w, min(now, w.expires_utc), w.level), LOST_ON_RESTART)
+
+
+def _lost(eng: Engine, arms: set[str], now: pd.Timestamp) -> list[Watch]:
+    """The journalled ARMED levels of `arms` with no candidate row, no order and no DROPPED row, oldest first."""
+    from goldbot.engine.books import store_symbol
+    assert eng.store is not None and eng.exploration is not None
+    d = eng.store.read("decisions", source=eng.cfg.account_id, symbol=store_symbol(eng),
+                       start=now - pd.Timedelta(days=RECOVER_DAYS), columns=JOURNAL_COLUMNS, folder_only=True)
+    if d.empty:
+        return []
+    rows = [(str(a), pd.Timestamp(t), json.loads(x or "{}")) for t, a, x in
+            zip(d["ts_utc"], d["action"], d["detail"], strict=True) if a in (ARMED, DROPPED)]
+    own = {x.get("candidate") for x in eng.decisions if x.get("action") == ARMED}
+    dropped = {(x.get("arm"), pd.Timestamp(x["decision"])) for a, _, x in rows if a == DROPPED}
+    out = {}
+    with eng.exploration.db.connection() as conn:
+        for a, at, x in rows:
+            cid = x.get("candidate")
+            if a != ARMED or x.get("arm") not in arms or cid in own or (x["arm"], at) in dropped or conn.execute(
+                    "SELECT 1 FROM exploration_obs WHERE candidate_id = ? UNION ALL "
+                    "SELECT 1 FROM exploration_trades WHERE client_order_id = ?", (cid, cid)).fetchone():
+                continue
+            out[cid] = Watch(arm_id=x["arm"], side=x["side"], decision_utc=at, expires_utc=pd.Timestamp(x["expires"]),
+                             level=x["level"], target_level=x["target_level"], stop_usd=x["stop_usd"],
+                             hold_bars=x["hold_bars"], box_height=_num(x["features"].get("box_height")), snapshot_ref=x["snapshot_ref"])
+    return list(out.values())
 
 
 def _frame(eng: Engine, start: pd.Timestamp, through: pd.Timestamp) -> pd.DataFrame:
@@ -139,47 +217,56 @@ def _frame(eng: Engine, start: pd.Timestamp, through: pd.Timestamp) -> pd.DataFr
 
 
 def minute(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
-    """The armed levels against the minutes completed since the last read (module docstring). Never raises for one
-    watch: a failure is logged and that watch kept for the next minute."""
+    """The armed levels against the minutes completed since each was last judged (module docstring; a cursor per watch,
+    quant F8: a level armed after the pass had read past its decision still has its earlier minutes judged). Never
+    raises for one watch: a failure is logged and that watch kept, its cursor unmoved, for the next minute."""
     from goldbot.engine import broker_bars
     from goldbot.engine.exploration import GRACE_S
     if not ex.level_watch:
         return
     through = (now - pd.Timedelta(seconds=GRACE_S)).floor("min")
-    if ex.level_minute is not None and through <= ex.level_minute:
+    if ex.level_reads.minute is not None and through <= ex.level_reads.minute:
         return
     if broker_bars.awaiting(eng, through - MINUTE, now):
         return                                  # the minute's broker bar is on its way: a later pass reads it
-    since, ex.level_minute = ex.level_minute, through
+    ex.level_reads.minute = through
     frame = _frame(eng, min(w.decision_utc for w in ex.level_watch), through)
-    if since is not None and not frame.empty:
-        frame = frame[pd.DatetimeIndex(frame["visible_at"]) > since]
     for w in list(ex.level_watch):
+        new = frame if w.read_to is None or frame.empty else frame[pd.DatetimeIndex(frame["visible_at"]) > w.read_to]
         try:
-            _judge(eng, ex, w, frame, through)
+            if not _judge(eng, ex, w, new, through):
+                ex.level_watch[ex.level_watch.index(w)] = w.model_copy(update={"read_to": through})
         except Exception as exc:                # noqa: BLE001 - one watch never stops the others or the pass
             log.warning("level watch of %s at %s not judged (%s)", w.arm_id, w.decision_utc, type(exc).__name__)
 
 
-def _judge(eng: Engine, ex: Exploration, w: Watch, frame: pd.DataFrame, through: pd.Timestamp) -> None:
+def _judge(eng: Engine, ex: Exploration, w: Watch, frame: pd.DataFrame, through: pd.Timestamp) -> bool:
+    """Whether `w` ended on the minutes of `frame`: dropped, touched or past its TTL (removed from the watches)."""
     from goldbot.engine.exploration import _skipped, silent
     a = ex.arms.get(w.arm_id)
     if a is None or w.arm_id in ex.deregistered or silent(ex, w.arm_id):
         ex.level_watch.remove(w)
         eng.decisions.append({"ts": through.isoformat(), "agent": None, "action": DROPPED, "arm": w.arm_id,
                               "decision": w.decision_utc.isoformat()})
-        return
+        return True
     if not frame.empty:
         ts = pd.DatetimeIndex(frame["ts_utc"])
         mine = frame[(ts >= w.decision_utc) & (ts < w.expires_utc)]
         for bar in mine.to_dict("records"):
             if touched(bar, w.side, w.level, eng.gate.limits.point):
+                try:
+                    _fire(eng, ex, a, w, bar)
+                except Exception as exc:        # noqa: BLE001 - trading-safety L2: a failed touch keeps its row
+                    log.warning("touch of %s's level at %s failed (%s): recorded %s", w.arm_id, w.decision_utc,
+                                type(exc).__name__, LEVEL_ERROR)
+                    _skipped(eng, ex, a, _signal(w, pd.Timestamp(bar["visible_at"]), w.level), LEVEL_ERROR)
                 ex.level_watch.remove(w)
-                _fire(eng, ex, a, w, bar)
-                return
+                return True
     if through >= w.expires_utc:
-        ex.level_watch.remove(w)
         _skipped(eng, ex, a, _signal(w, w.expires_utc, w.level), NO_RETEST)
+        ex.level_watch.remove(w)
+        return True
+    return False
 
 
 def _signal(w: Watch, at: pd.Timestamp, ref: float) -> Pending:

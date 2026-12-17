@@ -14,6 +14,7 @@ import pytest
 import yaml
 
 from goldbot.data.resample import resample_bars, ticks_to_1m
+from goldbot.data.store import Store
 from goldbot.data.synthetic import synthetic_ticks
 from goldbot.engine import exploration, level_touch
 from goldbot.execution.broker import Tick
@@ -424,3 +425,127 @@ def test_the_bxl_entry_keys_never_widen_the_spec_rule_learning_params() -> None:
     from goldbot.research import arm_rules_spec as S
     assert not set(A.PER_TRADE_BXL_SAME) & S.LEARNING_KEYS
     assert S.LEARNING_KEYS == {"per_trade_bracket", "hold_bars", "min_stop_usd", "max_stop_usd", "end_utc"}
+
+
+# ------------------------------------------------------------------------------------------------ a watch never vanishes
+def _restart(tmp_path: Path, old: Any, close: pd.Timestamp) -> tuple[Any, Any]:
+    """A fresh engine on the same state and journal (a killed process: nothing flushed at the end)."""
+    eng, pb = _engine(tmp_path, [_engine_arm("BXL15")], caps={"BXL15": 100.0})
+    eng.store = old.store
+    exploration.on_pass(eng, _at(eng, pb, close))
+    return eng, pb
+
+
+def _journalled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
+    _boxes_at_last_close(monkeypatch)
+    eng, pb = _engine(tmp_path, [_engine_arm("BXL15")], caps={"BXL15": 100.0})
+    eng.store = Store(tmp_path / "store")
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    return eng, pb
+
+
+def test_a_level_armed_when_the_engine_restarts_is_recorded_lost_on_restart_and_never_sent(tmp_path,
+                                                                                         monkeypatch) -> None:
+    """Trading-safety L1: the watches live in memory; the break keeps its candidate row, blocked, mu 0."""
+    eng, _ = _journalled(tmp_path, monkeypatch)
+    armed = _armed(eng)
+    assert not _obs(eng, "taken")
+    later = CLOSE + pd.Timedelta(minutes=15)
+    eng2, pb2 = _restart(tmp_path, eng, later)
+    rows = _obs(eng2, "candidate_id, decision_ns, taken, blocked_reason, mu, snapshot_ref, stop_dist, side, max_hold_s")
+    assert rows == [(armed["candidate"], int(CLOSE.value), 0, level_touch.LOST_ON_RESTART, 0.0, armed["snapshot_ref"],
+                     3.0, armed["side"], 96 * 900)]
+    assert not [w for w in eng2.exploration.level_watch if w.decision_utc == CLOSE]      # the lost one is not watched
+    # a third start finds it recorded: one row, not journalled twice
+    eng3, _ = _restart(tmp_path, eng2, later + pd.Timedelta(minutes=15))
+    lost = "exploration_skipped:" + level_touch.LOST_ON_RESTART
+    assert armed["candidate"] not in [d["proposal"] for d in eng3.decisions if d.get("action") == lost]
+    assert len([r for r in _obs(eng3, "candidate_id") if r == (armed["candidate"],)]) == 1
+
+
+def test_a_break_already_sent_or_dropped_before_a_restart_is_not_recorded_lost(tmp_path, monkeypatch) -> None:
+    eng, pb = _journalled(tmp_path, monkeypatch)
+    armed = _armed(eng)
+    _minute(eng, pb, CLOSE, mid=armed["level"], touch=_through(armed["side"], armed["level"]))
+    assert len(_sent(eng)) == 1
+    with eng.exploration.db.write() as conn:                        # the order's own candidate row was never written
+        conn.execute("DELETE FROM exploration_obs")
+    eng.decisions.append({"ts": CLOSE.isoformat(), "agent": None, "action": level_touch.ARMED, "arm": "BXL15",
+                          "candidate": "dropped-1"})
+    eng.decisions.append({"ts": CLOSE.isoformat(), "agent": None, "action": level_touch.DROPPED, "arm": "BXL15",
+                          "decision": CLOSE.isoformat()})
+    eng.flush_journal()
+    eng2, _ = _restart(tmp_path, eng, CLOSE + pd.Timedelta(minutes=15))
+    assert eng2.exploration.level_reads.recovered
+    assert not _obs(eng2, "candidate_id")
+
+
+def test_an_unreadable_journal_at_the_start_is_journalled_once_read_again_and_stops_nothing(tmp_path,
+                                                                                           monkeypatch) -> None:
+    eng, _ = _journalled(tmp_path, monkeypatch)
+    read = Store.read
+    monkeypatch.setattr(Store, "read", lambda *a, **k: (_ for _ in ()).throw(OSError("disk")))
+    eng2, pb2 = _restart(tmp_path, eng, CLOSE + pd.Timedelta(minutes=15))
+    armed = _armed(eng2)                                             # the new close is armed all the same
+    _minute(eng2, pb2, CLOSE + pd.Timedelta(minutes=15), mid=armed["level"] + armed["side"] * 3.0)
+    assert len([d for d in eng2.decisions if d.get("action") == level_touch.UNRECOVERED]) == 1
+    assert not eng2.exploration.level_reads.recovered and not _obs(eng2, "taken")
+    monkeypatch.setattr(Store, "read", read)
+    _minute(eng2, pb2, CLOSE + pd.Timedelta(minutes=16), mid=armed["level"] + armed["side"] * 3.0)
+    assert _obs(eng2, "decision_ns, blocked_reason") == [(int(CLOSE.value), level_touch.LOST_ON_RESTART)]
+    assert [w.decision_utc for w in eng2.exploration.level_watch] == [CLOSE + pd.Timedelta(minutes=15)]
+
+
+def test_a_touch_that_fails_to_become_a_signal_is_recorded_level_error_and_never_sent(tmp_path, monkeypatch) -> None:
+    """Trading-safety L2: "If `_fire` raises after its watch is removed, the break vanishes with only a log warning"."""
+    _boxes_at_last_close(monkeypatch)
+    eng: Any
+    eng, pb = _engine(tmp_path, [_engine_arm("BXL15")], caps={"BXL15": 100.0})
+    seen = _spy(eng)
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    armed = _armed(eng)
+
+    def broken(*a: Any, **k: Any) -> None:
+        raise RuntimeError("touch")
+    monkeypatch.setattr(level_touch, "_fire", broken)
+    _minute(eng, pb, CLOSE, mid=armed["level"], touch=_through(armed["side"], armed["level"]))
+    assert _obs(eng, "taken, blocked_reason, decision_ns") == [(0, level_touch.LEVEL_ERROR, int(CLOSE.value))]
+    assert not seen and not _sent(eng) and not eng.exploration.level_watch
+
+
+def test_a_watch_armed_after_the_minute_cursor_still_judges_its_earlier_minutes(tmp_path, monkeypatch) -> None:
+    """Quant F8: one global cursor skipped the minutes between a late-armed watch's decision and that cursor."""
+    _boxes_at_last_close(monkeypatch)
+    eng, pb = _engine(tmp_path, [_engine_arm("BXL15")], caps={"BXL15": 100.0})
+    ex: Any = eng.exploration
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    armed = _armed(eng)
+    [late] = ex.level_watch
+    side, lv = armed["side"], armed["level"]
+    # another break keeps the cursor moving while this one is not armed yet (a deferred close step)
+    other = late.model_copy(update={"level": lv - side * 50.0, "snapshot_ref": "other"})
+    ex.level_watch[:] = [other]
+    _minute(eng, pb, CLOSE, mid=lv + side * 0.2, touch=_through(side, lv))
+    assert not _sent(eng) and ex.level_watch[0].read_to == CLOSE + pd.Timedelta(minutes=1)
+    ex.level_watch.append(late)
+    _minute(eng, pb, CLOSE + pd.Timedelta(minutes=1), mid=lv + side * 0.5)                    # no touch in this one
+    touched = [d for d in eng.decisions if d.get("action") == level_touch.TOUCHED]
+    assert [d["ts"] for d in touched] == [(CLOSE + pd.Timedelta(minutes=1)).isoformat()]
+    assert [w.snapshot_ref for w in ex.level_watch] == ["other"]
+
+
+def test_a_judged_minute_is_never_read_again_for_its_watch(tmp_path, monkeypatch) -> None:
+    _boxes_at_last_close(monkeypatch)
+    eng, pb = _engine(tmp_path, [_engine_arm("BXL15")], caps={"BXL15": 100.0})
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    lv, side = _armed(eng)["level"], _armed(eng)["side"]
+    seen: list[pd.Timestamp] = []
+    real = level_touch.touched
+
+    def spy(bar: Any, *a: Any) -> bool:
+        seen.append(bar["ts_utc"])
+        return real(bar, *a)
+    monkeypatch.setattr(level_touch, "touched", spy)
+    for k in range(3):
+        _minute(eng, pb, CLOSE + pd.Timedelta(minutes=k), mid=lv + side * 3.0)
+    assert seen == [CLOSE + pd.Timedelta(minutes=k) for k in range(3)]
