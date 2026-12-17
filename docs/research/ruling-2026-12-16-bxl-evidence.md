@@ -79,3 +79,37 @@ with `arms.arm_hash` and `arms.learning_k_id` on the carrier rows: 71e5311b42f3b
 - The load exemption code and its tests are merged, with a trading-safety GO and a quant GO.
 - HOTLOAD-LEARNING-EVIDENCE stays open, because this ruling does not name the K row as evidence for hot-loaded rows.
   The arm registry must refuse any `EVIDENCE_EXEMPT_DATA_ARMS` id and any learning row with no pass.
+
+## 5. Owner waiver
+
+The quant review of 2026-12-16 asked for the owner's own words before any order is sent under this ruling, because the
+evidence rule of 2026-11-22 is the owner's ("No broker fill from any arm without a history or confirm pass, nor from any
+random control"). His words of 2026-12-15, verbatim, as recorded in the card's header since rev 3 (bfca62f3):
+
+> "just trade every break and close from level to enter to the next box, and then form sufficient data, learn which
+> trades were profitable and why, multiple indicators could be used to test various models, backtested and then run live"
+
+> "you can leave the sl and not set and then learn which sl to use, but you can take almost all trades and close this
+> way"
+
+Card rev 3 put this into its section A4 as demo take-all arms per timeframe: learning class, minimum lot, a loss cap,
+kill rules and a dedicated control.
+
+**How it is read.** The program takes these words as the owner's waiver of the 2026-11-22 evidence rule for BXL15, BXL1H
+and BXL4H only: he asked for every such break to be traded in order to form the data, so no pass can exist first. The
+quotes do not name the 2026-11-22 rule, so this is the program's reading of them. It covers no other arm, no random
+control, no other account and no real money, and the owner can withdraw it at any time.
+
+**Conditions.** All of them are hard preconditions of the first order:
+
+1. **F1:** a level-touch candidate is replayed from its touch, and a break that never traded is 0 R at no cost
+   (`exploration_data.LEVEL_LABEL_RULE`, card erratum 31).
+2. **F2:** a zero-height broken box is sent on its touch, not refused `degenerate_box`; `target_below_min` still guards.
+3. **F5:** the disaster-stop kill and the twin-not-recording kill are automated.
+4. The three learning K rows are booked in the host registry.
+5. **The fills stay out of every promotion path, in code.** `tests/test_bxl_never_promotes.py` holds this: a BXL fill
+   is never qualification evidence, never moves the nightly shares, never enters a style model's training rows, never
+   becomes a promotion in the lifecycle read, and never reaches the closed trades, the agent population or the phase
+   gate.
+
+If any condition fails, the rows record or stay refused; they do not send.
