@@ -14,12 +14,14 @@ entry), for each learning row of the `box_level_break` rule:
   is a `broker_close` whose P&L is not readable: the broker closed it and nobody can say it was not the stop.
 * FILL_BELOW_REPLAY (card section A4: "a mean fill-minus-replay gap below -0.3 R over >= 50 fills (broken execution,
   not edge)"; BXL-FILL-REPLAY-KILL-READER): per arm and per broker (card A4, "Evidence is keyed (broker, arm)"; this
-  host's broker, `Exploration.broker`), each closed fill's `label_fill_r` minus its r2 replay label (`sim_r`, the S5 /
-  replay-parity gap, `exploration_data.fill_replay_pairs`), in exit order; the kill fires at the first n >=
-  GAP_MIN_FILLS (50) whose running mean is below GAP_KILL_R (-0.3). A fill whose replay never entered (`no_entry`:
-  target_passed, card erratum 40) is left out and counted; a fill not yet labelled waits for its label; a label void,
-  quarantined or written under another rule than touch-anchor-1 never counts (`read_obs`'s rules). With no fill (the
-  rows are replay_only today) it can never fire.
+  host's broker, `Exploration.broker`), each closed fill's fill R minus the binding net R of its r2 replay (card item
+  31, `research.box_learn_net.binding_net_r`; quant review of 6d74b1b0 item 1), in exit order; the kill fires at the
+  first n >= GAP_MIN_FILLS (50) whose running mean is below GAP_KILL_R (-0.3). A fill whose P&L is not readable is
+  -1 R less its round trip over its stop (card item 23, as the loss cap reads it) and counts; a censored fill (no
+  fill label) and one whose replay never entered (`no_entry`: target_passed, card erratum 40) are left out and
+  counted; a fill not yet labelled, or whose label is void or under another rule than touch-anchor-1, waits; a
+  cost-cell evidence exclusion still counts (quant 2B). With no fill (the rows are replay_only today) it can never
+  fire.
 * TWIN_SILENT: over N consecutive session days, all over, the arm recorded M breaks or more and its
   `learning.control` twin none (TWIN_WINDOWS: M 5 over N 2 at 15m, 5 over 5 at 1h, 6 over 6 at 4h; a healthy random
   ladder has no break on about a quarter of 4h days, so a short window there would stop working twins; quant re-review
@@ -35,18 +37,22 @@ the arm's other reads anew). The arm then retires like at its loss cap (`explora
 twin stops with it, every open position keeps every exit.
 
 Orders only (O1: "a disaster-stop, loss-cap or 300-fill stop ends orders only, and the arm and its twin keep recording
-replay-only to end_utc and across a restart"): every runtime stop of either leg (these kills, the loss cap, the 300
-fills, the daily review's retirement that stops the twin with it) puts BOTH legs in `Exploration.recording`
-(`recording_after_stop`, called by `exploration_learning._stop`), journalled REPLAY_ONLY once each. Retired, so
-`_send` refuses them before anything; recording, so `exploration.silent` is False and each break is still armed and
-recorded blocked `replay_only` at its touch (`level_touch._fire` -> `exploration._replay`, entry_ref_ns from the
-touch), never queued. Recording ends with the rule itself: no candidate is decided at or after the row's `end_utc`
-(`arm_rules_box_level`). After a restart the stop is judged again from aux.db at the first read, so both legs record
-again from then on (until that read succeeds the learning entries are refused, `learning_unread`, and each leg's
-breaks still get their row)."""
+replay-only to end_utc and across a restart"): a runtime stop of either leg puts BOTH legs in `Exploration.recording`
+(`recording_after_stop`, called by `exploration_learning._stop`), journalled REPLAY_ONLY once each. Only the
+allow-listed runtime stops do (`exploration_learning.RECORDING_STOPS`: these four kills, the loss cap, the 300 fills;
+and a retirement by the daily review, `reviewed`; code review MEDIUM of 6d74b1b0): never a spec retirement, a
+control that does not match, an invalid learning block, nor the row's expiry. A spec retirement of either leg ends
+both legs' recording and the contrast window (ruling 2026-12-16 section 2 item 7). Retired, so `_send` refuses them
+first (`arm_retired`); recording, so `exploration.silent` is False and each break is still armed and recorded blocked
+`replay_only` at its touch (`level_touch._fire` -> `exploration._replay`, entry_ref_ns from the touch), never queued,
+and never held by the refused arms' daily replay cap (`exploration._replay_room`). Recording ends with the rule
+itself: no candidate is decided at or after the row's `end_utc` (`arm_rules_box_level`). After a restart the stop is
+judged again from aux.db at the first ledger read and both legs record from then on; before that read succeeds a
+broker-mode data arm's breaks are refused `learning_unread` (one row each, blocked with that reason, not
+`replay_only`), and its replay-only twin records as it always does."""
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
@@ -57,6 +63,7 @@ from goldbot.research.exploration_data import LEVEL_LABEL_RULE, REPLAY_V2, sessi
 if TYPE_CHECKING:
     from goldbot.engine.exploration import Arm, Exploration
     from goldbot.engine.runner import Engine
+    from goldbot.labels.triple_barrier import SwapSpec
 
 RULE = "box_level_break"
 DISASTER_STOP = "exploration_arm_disaster_stops"
@@ -120,24 +127,63 @@ def gap_breach(gaps: Sequence[float]) -> tuple[int, float] | None:
     return None
 
 
-def fill_gaps(conn: Any, arm_id: str, broker: str, lo: int) -> tuple[list[float], int]:
-    """(fill minus replay of each labelled closed fill of `arm_id` on `broker` decided at or after `lo` (ns), in exit
-    order; the fills left out because their replay never entered). The r2 label as `read_obs` reads it: not void, not
-    quarantined, and a level-touch row's only under LEVEL_LABEL_RULE."""
+class GapRead(NamedTuple):
+    """FILL_BELOW_REPLAY's read of one arm: the fill-minus-replay gaps (R) in exit order, and the closed fills left out
+    of them by kind (none of these is ever a gap) and the unreadable ones counted in them."""
+    gaps: list[float]
+    no_entry: int           # the replay never entered (target_passed, no_retest): out, counted (card erratum 40)
+    censored: int           # cut short before either barrier, no fill label (quant 2B): out, counted
+    unreadable: int         # P&L or fill label not readable: in, at -1 R - round trip / stop (card item 23)
+    pending: int            # no r2 label yet, or a label no reader takes (void, another label rule): waits
+
+
+def fill_gaps(conn: Any, arm_id: str, broker: str, lo: int, swap: Callable[[], SwapSpec | None]) -> GapRead:
+    """The FILL_BELOW_REPLAY read (module docstring) of `arm_id`'s closed fills on `broker` decided at or after `lo`
+    (ns), from the ledger: fill R (`label_fill_r`; unreadable: -1 - cost / stop_loss) minus the binding net R of its r2
+    replay (`box_learn_net.binding_net_r`, card item 31; quant review of 6d74b1b0 item 1). A quarantined candidate is
+    left out (its times are not the trade's); a cost-cell evidence exclusion is not (it voids cost evidence only).
+    `swap` is called once, at the first labelled fill."""
+    from goldbot.research.box_learn_net import ReplayLeg, binding_net_r
     gaps: list[float] = []
-    no_entry = 0
-    for gap, none in conn.execute(
-            "SELECT o.label_fill_r - r.sim_r, r.no_entry FROM exploration_obs o JOIN exploration_replay r "
-            "ON r.candidate_id = o.candidate_id AND r.replay_version = ? LEFT JOIN exploration_label_void v "
-            "ON v.candidate_id = o.candidate_id AND v.replay_version = r.replay_version WHERE o.arm_id = ? "
-            "AND o.broker = ? AND o.decision_ns >= ? AND o.label_fill_r IS NOT NULL AND o.quarantine IS NULL "
-            "AND v.candidate_id IS NULL AND (o.entry_ref_ns IS NULL OR r.label_rule = ?) "
-            "ORDER BY o.exit_ns, o.candidate_id", (REPLAY_V2, arm_id, broker, lo, LEVEL_LABEL_RULE)):
-        if none is not None:
+    no_entry = censored = unreadable = pending = 0
+    spec: tuple[SwapSpec | None] | None = None
+    for (pnl, cut, cost, stop_loss, side, stop_dist, fill_r, ref_ns, decision_ns, mid_r, price, barrier, none, exit_ns,
+         rule, void) in conn.execute(
+            "SELECT json_extract(t.body, '$.pnl'), json_extract(t.body, '$.censored'), json_extract(t.body, '$.cost'), "
+            "json_extract(t.body, '$.stop_loss'), o.side, o.stop_dist, o.label_fill_r, o.entry_ref_ns, o.decision_ns, "
+            "r.mid_r, r.entry_price, r.barrier, r.no_entry, r.label_exit_ns, r.label_rule, v.candidate_id "
+            "FROM exploration_trades t JOIN exploration_obs o ON o.candidate_id = t.client_order_id "
+            "LEFT JOIN exploration_replay r ON r.candidate_id = o.candidate_id AND r.replay_version = ? "
+            "LEFT JOIN exploration_label_void v ON v.candidate_id = o.candidate_id AND v.replay_version = ? "
+            "WHERE t.arm_id = ? AND t.closed = 1 AND json_valid(t.body) AND json_extract(t.body, '$.fill_price') "
+            "IS NOT NULL AND o.broker = ? AND o.decision_ns >= ? AND o.quarantine IS NULL "
+            "ORDER BY t.exit_ns, t.client_order_id", (REPLAY_V2, REPLAY_V2, arm_id, broker, lo)):
+        if cut:
+            censored += 1
+        elif mid_r is None or void is not None or (ref_ns is not None and rule != LEVEL_LABEL_RULE):
+            pending += 1
+        elif none is not None:
             no_entry += 1
         else:
-            gaps.append(float(gap))
-    return gaps, no_entry
+            if spec is None:
+                spec = (swap(),)
+            replay = binding_net_r(ReplayLeg(
+                side=int(side), stop_dist=float(stop_dist), mid_r=float(mid_r), entry_price=float(price),
+                barrier=str(barrier), entry_utc=pd.Timestamp(int(ref_ns if ref_ns is not None else decision_ns),
+                                                             unit="ns", tz="UTC"),
+                exit_utc=pd.Timestamp(int(exit_ns), unit="ns", tz="UTC")), spec[0])
+            if pnl is None or fill_r is None:
+                unreadable += 1
+                fill_r = -1.0 - (float(cost or 0.0) / float(stop_loss) if stop_loss else 0.0)
+            gaps.append(float(fill_r) - replay)
+    return GapRead(gaps, no_entry, censored, unreadable, pending)
+
+
+def reviewed(conn: Any, ex: Exploration) -> frozenset[str]:
+    """The arms of this host's broker the daily review retired (aux.db `exploration_arm_status`, as
+    `exploration.refresh_retired` reads it) that are retired here now: a runtime stop whose pair records on (O1)."""
+    return frozenset(str(a) for (a,) in conn.execute(
+        "SELECT arm_id FROM exploration_arm_status WHERE broker = ? AND status = 'retired'", (ex.broker,))) & ex.retired
 
 
 def _closed(days: list[str]) -> list[str]:
@@ -192,12 +238,14 @@ def verdict(eng: Engine, ex: Exploration, conn: Any, arm: Arm, since: pd.Timesta
     if (days := stop_cluster(exits)) is not None:
         return DISASTER_STOP, (f"{DISASTER_STOPS} disaster-stop exits within {STOP_SESSIONS} session days "
                                f"({', '.join(days)})"), {"days": list(days), "stops": len(exits)}
-    gaps, no_entry = fill_gaps(conn, arm.arm_id, ex.broker, lo)
-    if (hit := gap_breach(gaps)) is not None:
+    from goldbot.engine.rl_serve import _swap_spec
+    got = fill_gaps(conn, arm.arm_id, ex.broker, lo, lambda: _swap_spec(eng))
+    if (hit := gap_breach(got.gaps)) is not None:
         n, mean = hit
         return FILL_BELOW_REPLAY, (f"mean fill minus replay {mean:+.3f} R over its first {n} fills on {ex.broker}, "
                                    f"below {GAP_KILL_R} R (broken execution)"), \
-            {"fills": n, "mean_gap_r": round(mean, 4), "broker": ex.broker, "replay_no_entry": no_entry}
+            {"fills": n, "mean_gap_r": round(mean, 4), "broker": ex.broker, "replay_no_entry": got.no_entry,
+             "censored": got.censored, "unreadable": got.unreadable, "pending": got.pending}
     return _twin_silent(eng, ex, conn, arm, lo, now) if ex.level_reads.recovered else None
 
 

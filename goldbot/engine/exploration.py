@@ -897,13 +897,13 @@ class Exploration:
         # Never a 1d/1w arm (long_bars stamps its decision after its close; code review LOW-3), and never a dedicated
         # control without a retirement of its own: it stops with its learning arm at a runtime stop
         # (`exploration_learning._stop` puts it in `retired`), so its twin rows end with the arm's (quant C2); nor a
-        # level-touch arm at the start; a box-learn pair's runtime stop adds both legs (`data_arm_kills`, O1)
+        # level-touch arm, spec-retired or not: only a box-learn pair's runtime stop adds both (`data_arm_kills`, O1)
         self.recording: frozenset[str] = frozenset(
             a for a, arm in self.arms.items()
             if (arm.spec.control_mode == "replay_only" or (cfg.cohort is not None and a in cfg.cohort.arms))
             and arm.tf in live
             and arm.tf not in LONG_TFS and a not in cfg.hash_refused and a not in cfg.invalid
-            and not ((dedicated_control_of(arm.spec) or level_touch.is_level_rule(arm)) and not arm.spec.retired))
+            and not (level_touch.is_level_rule(arm) or (dedicated_control_of(arm.spec) and not arm.spec.retired)))
         for a in sorted(self.recording & self.retired):
             eng.decisions.append({"ts": time.time(), "agent": PREFIX + a, "action": "exploration_arm_replay_only",
                                   "arm": a, "rule": REPLAY_RULE})
@@ -1197,8 +1197,8 @@ def _replay_room(eng: Engine, ex: Exploration, arm: Arm, at: pd.Timestamp) -> bo
     at most REPLAY_RETIRED_DAILY_CAP a UTC day per book (amendment 2026-11-24; the first record over it is journalled
     `exploration_replay_cap` at `at`, the rest dropped quietly; that day is void for every reader of these rows). The
     day is the engine clock's (trading-safety L1): bar closes of mixed timeframes interleave either side of midnight."""
-    if arm.arm_id not in ex.retired or arm.arm_id not in ex.recording:
-        return True
+    if arm.arm_id not in ex.retired or arm.arm_id not in ex.recording or level_touch.is_level_rule(arm):
+        return True                     # a level arm records here only as a stopped box-learn pair (O1, TS LOW 2)
     day = _utc_day(eng)
     n = ex.replay_day[1] + 1 if ex.replay_day[0] == day else 1
     ex.replay_day = (day, n)
@@ -2527,6 +2527,9 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         # amendment 2026-11-15: recorded and labelled, never sent (`_enter` records them first; this is the guard).
         # First of all checks, so nothing below (the budget, the gate, `_intent`, the order core) ever sees it
         refuse("replay_only")
+        return "refused"
+    if arm.arm_id in ex.retired:            # trading-safety LOW 1 (O1): a retired arm, recording or not, never further
+        refuse("arm_retired")               # (a learning cohort member leaves `retired`: `exploration_cohort`)
         return "refused"
     from goldbot.engine import arm_registry
     if (why := arm_registry.entry_refusal(eng, ex, arm.arm_id, s, now)) is not None:

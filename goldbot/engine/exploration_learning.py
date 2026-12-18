@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import pandas as pd
 from pydantic import ValidationError
 
+from goldbot.engine import data_arm_kills
 from goldbot.research.arms import (
     LEARNING_READ_FILLS,
     LEARNING_RULE,
@@ -67,6 +68,9 @@ EXPIRED = "exploration_arm_learning_expired"
 UNREAD = "exploration_learning_unread"
 STARTED = "exploration_arm_learning_started"
 START_FAILED = "exploration_learning_start_failed"
+# O1 (`data_arm_kills`): the runtime stops after which a box-learn pair records on; the row's expiry (EXPIRED) is not one
+RECORDING_STOPS = frozenset({READ_DUE, LOSS_CAP, data_arm_kills.DISASTER_STOP, data_arm_kills.FILL_BELOW_REPLAY,
+                             data_arm_kills.TWIN_SILENT, data_arm_kills.TWIN_RETIRED})
 
 
 def _block(arm: Any) -> Learning | None:
@@ -85,11 +89,14 @@ def group(ex: Exploration) -> frozenset[str]:
                      and (arm.spec.role == "learning" or dedicated_control_of(arm.spec)))
 
 
-def _stop(eng: Engine, ex: Exploration, stops: dict[str, tuple[str, str, dict[str, Any]]], now: Any) -> None:
+def _stop(eng: Engine, ex: Exploration, stops: dict[str, tuple[str, str, dict[str, Any]]], now: Any,
+          reviewed: Collection[str] = ()) -> None:
     """Retire `stops` (arm -> (journal action, rule, detail)): no new entry, configured (every exit kept), journalled
-    once each, their waiting signals recorded blocked `arm_retired`. A box-learn data arm or its twin stops its orders
-    only: both legs record replay-only on (`data_arm_kills.recording_after_stop`, BXL-ORDERS-PRECONDITIONS O1)."""
-    from goldbot.engine import data_arm_kills
+    once each, their waiting signals recorded blocked `arm_retired`. A box-learn data arm or its twin stopped by a
+    runtime stop (an action in RECORDING_STOPS, or one of `reviewed`: retired by the daily review) stops its orders
+    only: both legs record replay-only on (`data_arm_kills.recording_after_stop`, BXL-ORDERS-PRECONDITIONS O1). Any
+    other stop (a spec retirement, a control that does not match, an invalid block, the row's expiry) records nothing
+    (code review MEDIUM of 6d74b1b0)."""
     from goldbot.engine.exploration import PREFIX
     from goldbot.engine.exploration import _block as block_signals
     if not stops:
@@ -100,7 +107,8 @@ def _stop(eng: Engine, ex: Exploration, stops: dict[str, tuple[str, str, dict[st
         ex.unqualified[a] = rule
         log.warning("exploration arm %s refused: %s", a, rule)
         eng.decisions.append({"ts": ts, "agent": PREFIX + a, "action": action, "arm": a, "rule": rule, **detail})
-    keep = (data_arm_kills.recording_after_stop(eng, ex, set(stops)) & ex.retired) - ex.recording   # never one that may send
+    runtime = {a for a, (action, _, _) in stops.items() if action in RECORDING_STOPS} | set(reviewed)
+    keep = (data_arm_kills.recording_after_stop(eng, ex, runtime) & ex.retired) - ex.recording  # never one that may send
     for a in sorted(keep):
         eng.decisions.append({"ts": ts, "agent": PREFIX + a, "action": data_arm_kills.REPLAY_ONLY, "arm": a})
     ex.recording = ex.recording | keep
@@ -237,6 +245,7 @@ def _start_waiting(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
         ex.arms[a] = ex.by_key[fresh[a].key] = fresh[a]
         ex.unqualified.pop(a, None)
     ex.retired, ex.dormant = ex.retired - start, ex.dormant - start
+    ex.recording = ex.recording - start         # trading-safety LOW 1: a leg that may send never records replay-only
     ex.start_refused = ex.start_refused - start
     for a in sorted(start):
         log.warning("exploration arm %s starts its learning run on %s: entries open", a, ex.cfg.not_started[a])
@@ -318,16 +327,17 @@ def refresh(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
                  and a not in members(ex))                       # ADR 0095: a cohort member is read by the cohort
     if not due:
         ex.learning_ok = True
-        _stop(eng, ex, _controls(ex, set()), now)
+        if ctl := _controls(ex, set()):
+            _stop(eng, ex, ctl, now, _reviewed(ex))
         return
     caps = eng.gate.limits.exploration_arms
-    from goldbot.engine import data_arm_kills
     try:
         with ex.db.connection() as conn:
             reads = {a: read(conn, a, caps.get(a, max(caps.values(), default=0.0)), since_of(ex.arms[a]),
                              read_accounts(eng, ex.arms[a]))
                      for a in due}
             kills = {a: data_arm_kills.verdict(eng, ex, conn, ex.arms[a], since_of(ex.arms[a]), now) for a in due}
+            reviewed = data_arm_kills.reviewed(conn, ex)
     except Exception as exc:
         ex.learning_ok = False
         log.warning("learning arms' ledger unreadable (%s): learning entries refused", type(exc).__name__)
@@ -357,4 +367,15 @@ def refresh(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
         elif (kill := kills[a]) is not None:
             stops[a] = (kill[0], f"{LEARNING_RULE}: {kill[1]}", {**detail, **kill[2]})
     stops |= _controls(ex, set(stops))
-    _stop(eng, ex, stops, now)
+    _stop(eng, ex, stops, now, reviewed)
+
+
+def _reviewed(ex: Exploration) -> frozenset[str]:
+    """`data_arm_kills.reviewed` on a connection of its own; unreadable: none (the pair stops all the same and records
+    nothing until a read names the retirement; logged)."""
+    try:
+        with ex.db.connection() as conn:
+            return data_arm_kills.reviewed(conn, ex)
+    except Exception as exc:    # noqa: BLE001 - recording only: no entry, order or exit waits on it
+        log.warning("retired arms unreadable for the replay-only pairs (%s)", type(exc).__name__)
+        return frozenset()

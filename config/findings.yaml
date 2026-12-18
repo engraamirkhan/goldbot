@@ -1279,9 +1279,10 @@ findings:
 
   # Built 2026-12-18 (fix/bxl-o1-o3-1218, not yet deployed): the kill is automated beside the other two,
   # goldbot/engine/data_arm_kills.py FILL_BELOW_REPLAY (journal `exploration_arm_fill_below_replay`), read once a
-  # minute inside the learning ledger read for each BXL arm, per arm and per broker (this host's): label_fill_r minus
-  # the r2 replay label of each closed fill in exit order, firing at the first n >= 50 whose running mean is below
-  # -0.3 R (a replay that never entered is left out and counted); a latch; it stops orders only (O1). With 0 fills it
+  # minute inside the learning ledger read for each BXL arm, per arm and per broker (this host's): each closed fill's
+  # fill R (unreadable: -1 R less round trip) minus the binding net R of its r2 replay (card item 31,
+  # research/box_learn_net.py) in exit order, firing at the first n >= 50 whose running mean is below -0.3 R (censored
+  # and no-entry fills left out and counted); a latch; it stops orders only (O1). With 0 fills it
   # cannot fire (test_the_fill_minus_replay_kill_never_fires_while_the_arm_is_replay_only). Stays open until the
   # deploy read shows the reader running on icm-probe.
   - id: BXL-FILL-REPLAY-KILL-READER

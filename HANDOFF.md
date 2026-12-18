@@ -6,19 +6,25 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
 
 ## Where things are (as of 2026-10-05)
 - box-learn-v1 data arms, orders-only stops and the third kill (findings BXL-ORDERS-PRECONDITIONS O1 and
-  BXL-FILL-REPLAY-KILL-READER / O3; both stay open until the post-deploy read). (O1) A runtime stop of a BXL arm
-  (disaster-stop kill, loss cap, 300 fills, any kill) or of its BXLC twin now ends ORDERS only:
-  `exploration_learning._stop` adds both legs to `Exploration.recording` (`data_arm_kills.recording_after_stop`,
-  journalled `exploration_arm_stopped_replay_only`), so each break is still armed and recorded blocked `replay_only`
-  with entry_ref_ns from the touch, never queued, until the rule's own `end_utc`. Only legs already retired are added
-  (never one that may send). After a restart the stop is judged again from aux.db at the first ledger read. (Quant
-  LOW) A retired twin stops its arm (`exploration_arm_twin_retired`); the ruling (section 2 item 7) carries the
-  rollback note "retire arm AND twin together". (O3) `data_arm_kills` FILL_BELOW_REPLAY
-  (`exploration_arm_fill_below_replay`): per arm and per broker, label_fill_r minus the r2 replay label of each
-  closed fill (exit order; not void, not quarantined, touch-anchor-1 only; a replay that never entered is left out
-  and counted), fires at the first n >= 50 whose running mean is below -0.3 R; a latch; it cannot fire with 0 fills.
-  Tests: tests/test_data_arm_orders_only_stop.py; tests/test_learning_since.py now expects the stopped arm to arm and
-  record its break. exploration.py stays at 3,490 lines.
+  BXL-FILL-REPLAY-KILL-READER / O3; both stay open until the post-deploy read). (O1) An allow-listed runtime stop of a
+  BXL arm or its BXLC twin (`exploration_learning.RECORDING_STOPS`: disaster stops, fill below replay, twin silent,
+  twin retired, loss cap, 300 fills; or a daily-review retirement read from `exploration_arm_status`) ends ORDERS
+  only: `exploration_learning._stop` adds both legs to `Exploration.recording` (`data_arm_kills.recording_after_stop`,
+  both legs or neither, only legs already retired; journalled `exploration_arm_stopped_replay_only`), so each break is
+  still armed and recorded blocked `replay_only` with entry_ref_ns from the touch, never queued, until the rule's own
+  `end_utc`, exempt from the refused arms' daily replay cap. A spec retirement, a control mismatch, an invalid block
+  or the row's expiry record nothing; level-touch arms are never in `recording` at the start. After a restart the
+  stop is judged again from aux.db at the first ledger read. `_send` refuses a retired arm (`arm_retired`) right after
+  `replay_only`, before anything else; a started arm leaves `recording`. (Quant LOW) A retired twin stops its arm
+  (`exploration_arm_twin_retired`); the ruling (section 2 item 7) carries "retire arm AND twin together", the
+  contrast-population and replay-cap reporting rules. (O3) `data_arm_kills` FILL_BELOW_REPLAY
+  (`exploration_arm_fill_below_replay`): per arm and per broker, from the ledger, each closed fill's fill R (an
+  unreadable P&L at -1 R less round trip / stop) minus the binding net R of its r2 replay (card item 31, new
+  `goldbot/research/box_learn_net.binding_net_r`, the history replay's bp constants imported, session factors 1.25 /
+  1.65 / 2.5, paid swap per rollover), in exit order; fires at the first n >= 50 whose running mean is below -0.3 R; a
+  latch; censored and no-entry fills are left out and counted; cost-cell exclusions still count; it cannot fire with
+  0 fills. Tests: tests/test_data_arm_orders_only_stop.py; tests/test_learning_since.py expects the stopped arm to arm
+  and record its break. exploration.py is at 3,493 lines.
 - box-learn-v1 demo arms (BXL15, BXL1H, BXL4H and their replay-only twins), fixes of the DR carrier reviews 2026-12-16:
   - **Labels.** A level-touch candidate is replayed from its touch, not its break's close (r1, r2 and the excursions;
     aux migration 61, additive), exits at the next box's edge, and holds from the touch. `no_retest` and
