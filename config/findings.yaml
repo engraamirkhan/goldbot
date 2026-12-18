@@ -1321,6 +1321,14 @@ findings:
     # (~7.5 h at --threads 2). No second free OCI host exists (A1 allowance fully used by the brain).
     check: {fn: manual, params: {}}
 
+  # Built 2026-12-18 (fix/bxl-o1-o3-1218, not yet deployed): the kill is automated beside the other two,
+  # goldbot/engine/data_arm_kills.py FILL_BELOW_REPLAY (journal `exploration_arm_fill_below_replay`), read once a
+  # minute inside the learning ledger read for each BXL arm, per arm and per broker (this host's): each closed fill's
+  # fill R (unreadable: -1 R less round trip) minus the binding net R of its r2 replay (card item 31,
+  # research/box_learn_net.py) in exit order, firing at the first n >= 50 whose running mean is below -0.3 R (censored
+  # and no-entry fills left out and counted); a latch; it stops orders only (O1). With 0 fills it
+  # cannot fire (test_the_fill_minus_replay_kill_never_fires_while_the_arm_is_replay_only). Stays open until the
+  # deploy read shows the reader running on icm-probe.
   - id: BXL-FILL-REPLAY-KILL-READER
     title: The box-learn data arms' fill-minus-replay kill has no scheduled reader
     owner: evaluator
@@ -1329,6 +1337,13 @@ findings:
     source: "trading-safety review of carrier/focus-dr-1216 2026-12-17: the card's kill rule (prereg-2026-12-15-box-learn-v1.md section A4; mean fill minus replay below -0.3 R over 50 or more fills, broken execution and not edge) is left to a daily read that no scheduled check performs; the other two kills are automated in goldbot/engine/data_arm_kills.py. Pass: a named scheduled check reads it for each BXL arm before that arm's fill 50. No order is sent while the arms are replay_only"
     check: {fn: manual, params: {}}
 
+  # O1 and O3 built 2026-12-18 (fix/bxl-o1-o3-1218, not yet deployed): a runtime stop of a BXL arm or its twin
+  # (the kills, the loss cap, the 300 fills) puts both legs in Exploration.recording (data_arm_kills.
+  # recording_after_stop from exploration_learning._stop): no order, both legs recorded blocked replay_only from the
+  # touch to end_utc, and again after a restart from the first ledger read
+  # (test_a_disaster_stop_ends_orders_and_both_legs_keep_recording_across_a_restart). A retired twin stops its arm
+  # (quant LOW, both directions tested). O3: see BXL-FILL-REPLAY-KILL-READER. O2 and O4 remain; the row stays open
+  # until the deploy read.
   - id: BXL-ORDERS-PRECONDITIONS
     title: The box-learn data arms send no order until the quant preconditions O1 to O4 are met
     owner: implementer

@@ -62,6 +62,26 @@ while every other path still refuses?
    ladder would trip. After a restart the twin is judged only once the levels lost with the last process are recorded.
    The loss cap is £150, read once a minute, so about one trade more. The fill-minus-replay gap stays the evaluator's
    daily read.
+   *Implementation (2026-12-18, still before the first order; quant re-review O1 and O3).* (c) The fill-minus-replay
+   kill is automated beside the other two (`data_arm_kills` FILL_BELOW_REPLAY): per arm and per broker, each closed
+   fill's fill R minus the binding net R of its r2 replay (card item 31, `research/box_learn_net.binding_net_r`, the
+   one function the read calls too), in exit order, fires at the first n >= 50 whose running mean is below -0.3 R. A
+   fill whose P&L is not readable counts at -1 R less its round trip over its stop (card item 23); a censored fill and
+   one whose replay never entered are left out and counted; a cost-cell exclusion still counts; each leg is clipped at
+   ±10 R (card A2). It is a latch like (a)
+   and (b), and with no fill it cannot fire. (d) A runtime stop (the three kills, the twin retired, the loss cap, the
+   300 fills, or a retirement by the daily review of either leg) ends ORDERS only: the arm and its twin both keep
+   recording replay-only, blocked `replay_only` from the touch, to the row's `end_utc`, and after a restart from the
+   first ledger read. The row's expiry, a control that does not match and an invalid block record nothing. The edge
+   contrast population (item 29) runs from since to the read cut, which is the 300th admissible fill or end_utc, never
+   the time of a kill. Arm rows after `exploration_arm_stopped_replay_only` are a refusal class 'stopped' with its
+   share stated per T. A cut-at-stop version is reported as a sensitivity only. Every UTC day with
+   `exploration_replay_cap` on the book is void for both legs together. The count of such days is reported per T (card
+   item 33). A stopped pair's own rows are exempt from that cap. (e) A retired twin stops its arm's orders.
+   **Rollback: retire arm AND twin together** (both rows' `retired_day` and `retired_rule` in one reviewed commit). The
+   engine already stops both legs' orders whichever goes first; the rows must say so too. A spec retirement of either
+   leg (rollback: retire arm AND twin together) ends both legs' recording and the contrast window at the retirement;
+   rows after it do not exist.
 8. **What this costs and what it is for.** This is a data purchase, not an edge claim. No gross edge is asserted, so
    the cost-aware card rule (2 × cost) does not apply. The worst case is bounded at £450 of demo money (3 × £150).
    The value is the fill-vs-label gap and the labels for Stage B. The fills are never promotion evidence, never

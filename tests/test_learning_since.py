@@ -117,6 +117,9 @@ def test_an_arm_loaded_the_day_before_its_since_enters_on_the_day_without_a_rest
     assert not PAIR & ex.retired and not PAIR & set(ex.unqualified)
     assert all(not ex.arms[a].spec.entry_refused for a in PAIR)
     assert not exploration.entry_refused(ex.cfg)
+    # trading-safety LOW 1 (review of 6d74b1b0): a started arm leaves `recording` with `retired`
+    assert ex.recording <= ex.retired | {a for a, arm in ex.arms.items() if arm.spec.control_mode == "replay_only"}
+    assert "BXL15" not in ex.recording
 
 
 def test_the_arm_starts_at_midnight_utc_not_a_minute_before(tmp_path, monkeypatch) -> None:
@@ -224,8 +227,10 @@ def test_a_loss_cap_reached_in_the_ledger_stops_the_arm_in_the_pass_that_starts_
 def _still_refused_after_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kill: str) -> None:
     _boxes_at_last_close(monkeypatch)
     eng, pb = _start(tmp_path, _config(tmp_path))
-    assert _next_day(eng, pb, monkeypatch) == [] and not _sent(eng)
+    # BXL-ORDERS-PRECONDITIONS O1: stopped for orders, its rule still records the break replay-only, never sent
+    assert _next_day(eng, pb, monkeypatch) == ["BXL15"] and not _sent(eng)
     assert [d["arm"] for d in _actions(eng, kill)] == ["BXL15"] and eng.exploration.retired >= PAIR
+    assert eng.exploration.recording >= PAIR
     _pass(eng, pb, monkeypatch, CLOSE + pd.Timedelta(minutes=15))                 # and never starts again
     assert eng.exploration.retired >= PAIR and len(_actions(eng, STARTED)) == 2
 
