@@ -19,8 +19,9 @@ qualification, inside bounds of its own:
   stops + the new trade's loss would reach the cap (`learning_loss_cap`, trading-safety L1). The arm retires on whichever comes
   first: LEARNING_READ_FILLS (300) admissible fills (`exploration_arm_learning_read_due`: its read is due), a loss of
   `loss_cap_gbp` or more (`exploration_arm_learning_loss_cap`), or a day past `until`
-  (`exploration_arm_learning_expired`); a box-learn-v1 data arm also at the kill rules of `data_arm_kills` (3
-  disaster-stop exits in 5 session days, its twin not recording). A control dedicated to learning arms (`research.arms.dedicated_control_of`)
+  (`exploration_arm_learning_expired`); a box-learn-v1 data arm also at the kill rules of `data_arm_kills` (its twin
+  retired, 3 disaster-stop exits in 5 session days, fill minus replay below -0.3 R over 50 fills, its twin not
+  recording), and its stop ends its and its twin's orders only: both legs record replay-only on (O1). A control dedicated to learning arms (`research.arms.dedicated_control_of`)
   retires with them once none of the arms it serves here may enter (an arm whose cost stop suspended it may not:
   trading-safety L2). The verdict is recomputed from the ledger on every
   read, so it holds across a restart.
@@ -86,7 +87,9 @@ def group(ex: Exploration) -> frozenset[str]:
 
 def _stop(eng: Engine, ex: Exploration, stops: dict[str, tuple[str, str, dict[str, Any]]], now: Any) -> None:
     """Retire `stops` (arm -> (journal action, rule, detail)): no new entry, configured (every exit kept), journalled
-    once each, their waiting signals recorded blocked `arm_retired`."""
+    once each, their waiting signals recorded blocked `arm_retired`. A box-learn data arm or its twin stops its orders
+    only: both legs record replay-only on (`data_arm_kills.recording_after_stop`, BXL-ORDERS-PRECONDITIONS O1)."""
+    from goldbot.engine import data_arm_kills
     from goldbot.engine.exploration import PREFIX
     from goldbot.engine.exploration import _block as block_signals
     if not stops:
@@ -97,6 +100,10 @@ def _stop(eng: Engine, ex: Exploration, stops: dict[str, tuple[str, str, dict[st
         ex.unqualified[a] = rule
         log.warning("exploration arm %s refused: %s", a, rule)
         eng.decisions.append({"ts": ts, "agent": PREFIX + a, "action": action, "arm": a, "rule": rule, **detail})
+    keep = (data_arm_kills.recording_after_stop(eng, ex, set(stops)) & ex.retired) - ex.recording   # never one that may send
+    for a in sorted(keep):
+        eng.decisions.append({"ts": ts, "agent": PREFIX + a, "action": data_arm_kills.REPLAY_ONLY, "arm": a})
+    ex.recording = ex.recording | keep
     if isinstance(now, pd.Timestamp):
         block_signals(eng, ex, [s for s in ex.queue if s.arm_id in ex.retired], now, "arm_retired")
 

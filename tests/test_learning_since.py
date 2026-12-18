@@ -224,8 +224,10 @@ def test_a_loss_cap_reached_in_the_ledger_stops_the_arm_in_the_pass_that_starts_
 def _still_refused_after_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kill: str) -> None:
     _boxes_at_last_close(monkeypatch)
     eng, pb = _start(tmp_path, _config(tmp_path))
-    assert _next_day(eng, pb, monkeypatch) == [] and not _sent(eng)
+    # BXL-ORDERS-PRECONDITIONS O1: stopped for orders, its rule still records the break replay-only, never sent
+    assert _next_day(eng, pb, monkeypatch) == ["BXL15"] and not _sent(eng)
     assert [d["arm"] for d in _actions(eng, kill)] == ["BXL15"] and eng.exploration.retired >= PAIR
+    assert eng.exploration.recording >= PAIR
     _pass(eng, pb, monkeypatch, CLOSE + pd.Timedelta(minutes=15))                 # and never starts again
     assert eng.exploration.retired >= PAIR and len(_actions(eng, STARTED)) == 2
 

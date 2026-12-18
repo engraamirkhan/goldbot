@@ -62,6 +62,15 @@ while every other path still refuses?
    ladder would trip. After a restart the twin is judged only once the levels lost with the last process are recorded.
    The loss cap is £150, read once a minute, so about one trade more. The fill-minus-replay gap stays the evaluator's
    daily read.
+   *Implementation (2026-12-18, still before the first order; quant re-review O1 and O3).* (c) The fill-minus-replay
+   kill is automated beside the other two (`data_arm_kills` FILL_BELOW_REPLAY): per arm and per broker, each closed
+   fill's fill label minus its r2 replay label, in exit order, fires at the first n >= 50 whose running mean is below
+   -0.3 R (a fill whose replay never entered is left out and counted). It is a latch like (a) and (b), and with no fill
+   it cannot fire. (d) Every runtime stop (the three kills, the loss cap, the 300 fills, a retirement of either leg)
+   ends ORDERS only: the arm and its twin both keep recording replay-only, blocked `replay_only` from the touch, to
+   the row's `end_utc`, and after a restart from the first ledger read. (e) A retired twin stops its arm's orders.
+   **Rollback: retire arm AND twin together** (both rows' `retired_day` and `retired_rule` in one reviewed commit). The
+   engine already stops both legs' orders whichever goes first; the rows must say so too.
 8. **What this costs and what it is for.** This is a data purchase, not an edge claim. No gross edge is asserted, so
    the cost-aware card rule (2 × cost) does not apply. The worst case is bounded at £450 of demo money (3 × £150).
    The value is the fill-vs-label gap and the labels for Stage B. The fills are never promotion evidence, never

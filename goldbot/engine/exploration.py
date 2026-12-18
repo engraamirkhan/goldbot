@@ -896,8 +896,8 @@ class Exploration:
         # nothing at all); not a row edited after it was frozen, a bad row kept from its last good one, nor a dark tf.
         # Never a 1d/1w arm (long_bars stamps its decision after its close; code review LOW-3), and never a dedicated
         # control without a retirement of its own: it stops with its learning arm at a runtime stop
-        # (`exploration_learning._stop` puts it in `retired`), so its twin rows end with the arm's (quant C2);
-        # nor a level-touch arm: refused or stopped, it records no break its twin does not (one leg is no contrast)
+        # (`exploration_learning._stop` puts it in `retired`), so its twin rows end with the arm's (quant C2); nor a
+        # level-touch arm at the start; a box-learn pair's runtime stop adds both legs (`data_arm_kills`, O1)
         self.recording: frozenset[str] = frozenset(
             a for a, arm in self.arms.items()
             if (arm.spec.control_mode == "replay_only" or (cfg.cohort is not None and a in cfg.cohort.arms))
