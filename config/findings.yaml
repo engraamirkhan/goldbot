@@ -23,8 +23,12 @@ findings:
     title: The demo book loses net of costs; no class shows a positive net edge out of sample
     owner: research-director
     severity: high
-    due: 2026-12-18
+    due: 2027-01-15
     source: audit 2026-11-20 summary 1-2, finance N1-N3 (A1, A2), performance s.1
+    # Re-dated 2026-12-18 from 2026-12-18 (program-director + research-director): since the focus ruling (ADR 0125
+    # section 2) no arm sends on any account, so the 20 d window holds no fill and the check cannot read before the
+    # box-learn arms trade; 2027-01-15 is the pre-registered G3 kill/continue read, where this row is judged with it.
+    # Check unchanged.
     # Evidence 2026-12-08 (research-director, brain ledger read-only, fills opened in 14 d): the book is net negative;
     # S1A, Z2P, Z3D and F1A go replay_only (branch fix/bleeding-arms-1208); the seven still sending (Z1P, Z5P, Z9D,
     # Z10D, S1B, GD1P, GD1D) read +0.12 R on n 173 (in-sample: chosen on the same window, not an edge claim). Next: the
@@ -397,7 +401,9 @@ findings:
     source: audit 2026-11-20 summary 3, plan 4, research s.3; learning plan L4 (meta-labeller on the first positive-gross base signal)
     # Cycle 2026-12-17: the exploration-learner spec is closed (ruling-2026-12-15-focus.md section 3); retiring this row also
     # needs tests/test_findings.py, which pins its check, so it stays measured until that reviewed edit.
-    check: {fn: learner_outputs, params: {tables: [exploration_models, exploration_weights], min_rows: 1}}
+    # Cycle 2026-12-18: retired by that edit (program-director + ml-researcher). The learner of record is box-learn-v1
+    # (ADR 0125 section 2); its read is tracked by BOXLEARN-READ-FAILED and judged by G3 on 2027-01-15.
+    check: {fn: manual, params: {done_on: 2026-12-18, evidence: "retired, not passed: the exploration learner spec is closed (docs/research/ruling-2026-12-15-focus.md section 3, ADR 0125 section 2); no exploration_models/exploration_weights writer runs by decision. The learner that replaces it is box-learn-v1 (card docs/research/prereg-2026-12-15-box-learn-v1.md), tracked by BOXLEARN-READ-FAILED and the G3 test of 2027-01-15"}}
 
   - id: L1-POOLED-LEARNER
     title: One pre-registered pooled ML test on replay and fill labels (learning plan L1)
@@ -577,7 +583,10 @@ findings:
     title: Order-lane drill run on one demo Wine MT5 box and recorded (two terminal clients, close under 5 s with an entry in flight, memory, rollback)
     owner: sre
     severity: high
-    due: 2026-12-19
+    due: 2027-01-15
+    # Re-dated 2026-12-18 from 2026-12-19 (program-director + cto): the drill gates the live pilot only (Amendment 1);
+    # the pilot cannot start before box-learn-v1 serves (ADR 0125) and every unlock_live prerequisite row is dated
+    # 2027-01-15 (UNLOCK-LIVE-PREREQ-GATE). No demo order rides the lane meanwhile. Check unchanged.
     source: CTO ADR status review 2026-12-05 (ADR 0056 accepted with this gap); no enabled account runs the lane, so the under-5 s close bound is in force nowhere and the live pilot stays blocked (Amendment 1); RUNBOOK "Turn the lane on" on the least-at-stake demo box outside an active session, target-VM numbers and the order_lane false rollback time in the record
     check: {fn: file_exists, params: {pattern: "docs/deploy/order-lane-drill-*.md"}}
 
@@ -1154,7 +1163,7 @@ findings:
     # entry blackout enabled, an empty, unreadable or stale calendar (risk.windows.calendar_gap) refuses every entry
     # as calendar_unavailable, the free account included; health entry_windows FAILs on it. The live calendar, read
     # the same day, passes the rule. Open until the deploy read: the engines run it and entry_windows is ok.
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-18, evidence: "deploy read: brain on c96e22fd (#648, deployed all hosts 2026-12-18 01:45 UTC) runs tests/test_tier1_calendar_fail_closed.py's rule; brain health 2026-12-18 12:58 UTC: entry_windows calendar ok and calendar_age ok (fetched 2026-12-18 06:10 UTC) on icm-demo, icm-probe and vantage-demo, 0 FAIL"}}
 
   - id: TIER1-NON-USD-BOOKS
     title: A USD tier-1 event does not bind DAX, FTSE or the non-USD crosses (instrument_blackout scopes by currency)
