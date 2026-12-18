@@ -57,7 +57,8 @@ def test_the_shipped_register_seeds_the_audit_headline_findings():
     assert ids["A4-CONTROLS"].check.fn == "controls_to_signal_ratio"
     assert ids["A4-VOLUME"].check.fn == "manual"  # superseded 2026-11-24 by the evidence-only priority (11-22)
     assert ids["A4-VOLUME"].check.params["done_on"] is not None
-    assert ids["RES-LEARNER"].check.fn == "learner_outputs"
+    assert ids["RES-LEARNER"].check.fn == "manual"  # retired 2026-12-18: learner spec closed (ADR 0125), box-learn-v1 replaces it
+    assert ids["RES-LEARNER"].check.params["done_on"] is not None
     assert ids["SEC-1"].check.fn == "github_security"
     assert ids["ENG-BRIDGE-BIND"].severity == "critical"
     assert {"LOOP-392", "P10-OCT-REVIEW"} <= set(ids)
