@@ -25,6 +25,8 @@ findings:
     severity: high
     due: 2026-12-18
     source: audit 2026-11-20 summary 1-2, finance N1-N3 (A1, A2), performance s.1
+    # 2026-12-18 read (scorecard 2026-12-18): a true fail, -0.134 R on n 524 over 20 d (fills to the 2026-12-14 cut). Not
+    # re-dated: no arm sends since ADR 0125, so it stays failing until the window holds the box-learn arms' fills; judged at G3.
     # Evidence 2026-12-08 (research-director, brain ledger read-only, fills opened in 14 d): the book is net negative;
     # S1A, Z2P, Z3D and F1A go replay_only (branch fix/bleeding-arms-1208); the seven still sending (Z1P, Z5P, Z9D,
     # Z10D, S1B, GD1P, GD1D) read +0.12 R on n 173 (in-sample: chosen on the same window, not an edge claim). Next: the
@@ -397,7 +399,9 @@ findings:
     source: audit 2026-11-20 summary 3, plan 4, research s.3; learning plan L4 (meta-labeller on the first positive-gross base signal)
     # Cycle 2026-12-17: the exploration-learner spec is closed (ruling-2026-12-15-focus.md section 3); retiring this row also
     # needs tests/test_findings.py, which pins its check, so it stays measured until that reviewed edit.
-    check: {fn: learner_outputs, params: {tables: [exploration_models, exploration_weights], min_rows: 1}}
+    # Cycle 2026-12-18: retired by that edit (program-director + ml-researcher). The learner of record is box-learn-v1
+    # (ADR 0125 section 2); its read is tracked by BOXLEARN-READ-FAILED and judged by G3 on 2027-01-15.
+    check: {fn: manual, params: {done_on: 2026-12-18, evidence: "retired, not passed: the exploration learner spec is closed (docs/research/ruling-2026-12-15-focus.md section 3, ADR 0125 section 2); no exploration_models/exploration_weights writer runs by decision. The learner that replaces it is box-learn-v1 (card docs/research/prereg-2026-12-15-box-learn-v1.md), tracked by BOXLEARN-READ-FAILED and the G3 test of 2027-01-15"}}
 
   - id: L1-POOLED-LEARNER
     title: One pre-registered pooled ML test on replay and fill labels (learning plan L1)
@@ -560,9 +564,14 @@ findings:
     title: ATR15 computed from the bars_15m store's bid/ask columns (limits job vol_high and the ADR 0039 volatility regime were always unknown)
     owner: implementer
     severity: high
-    due: 2026-12-18
+    due: 2026-12-30
     # cycle 2026-12-11: code fixed (PR 613, ATR on the mid of bid/ask); on the brain atr15_stats still reads None because the bars_15m store ends 2026-12-01 (> ATR_MAX_LAG_DAYS 9) - waits on RESEARCH-BARS-STALE / DUKASCOPY-S3-SOURCE; no trading effect today (limits controller inactive, every account probe_only). Closes on a non-None brain read
     source: ADR 0031 replay Run 1 2026-12-05 (limits_job._atr15 needs high/low/close; the store has bid_*/ask_*), branch fix/atr15-store-columns
+    # 2026-12-18 quant ruling A3: no longer waits on Dukascopy. Closes either way in W3: limits_job's ATR15 re-pointed to the
+    # account's own broker minutes (mid of bid/ask per PR 613, spread <= 0 minutes left out) or the ATR15/minimum-lot path deleted
+    # with ADR 0031 parked (ADR0031-REPLAY option b). Implementer and trading-safety choose. No trading effect today.
+    # Pass: a brain limits_job record after the W3 deploy shows atr15 non-None computed from the broker feed, or a
+    # merged W3 commit removes the ATR15 read from limits_job and ADR 0031 reads Status: parked
     check: {fn: manual, params: {}}
 
   - id: CLOSED-TRADES-ABSENT
@@ -577,7 +586,10 @@ findings:
     title: Order-lane drill run on one demo Wine MT5 box and recorded (two terminal clients, close under 5 s with an entry in flight, memory, rollback)
     owner: sre
     severity: high
-    due: 2026-12-19
+    due: 2027-01-15
+    # Re-dated 2026-12-18 from 2026-12-19 (program-director + cto): the drill gates the live pilot only (Amendment 1);
+    # the pilot cannot start before box-learn-v1 serves (ADR 0125) and every unlock_live prerequisite row is dated
+    # 2027-01-15 (UNLOCK-LIVE-PREREQ-GATE). No demo order rides the lane meanwhile. Check unchanged.
     source: CTO ADR status review 2026-12-05 (ADR 0056 accepted with this gap); no enabled account runs the lane, so the under-5 s close bound is in force nowhere and the live pilot stays blocked (Amendment 1); RUNBOOK "Turn the lane on" on the least-at-stake demo box outside an active session, target-VM numbers and the order_lane false rollback time in the record
     check: {fn: file_exists, params: {pattern: "docs/deploy/order-lane-drill-*.md"}}
 
@@ -902,7 +914,7 @@ findings:
     title: The cost of record was last measured 2026-10-30; one pinned version per file blocks a refresh
     owner: data-engineer
     severity: medium
-    due: 2026-12-15
+    due: 2027-02-05
     source: health costs:of_record WARN 2026-12-01; config/cost_of_record.yaml holds one version and several
       pre-registrations and tests pin cor-2026-10-31.2, so a rebuild needs multi-version loading (quant-reviewer
       signs); closes when a newer version is loaded beside the pinned one and the health line is OK.
@@ -913,6 +925,10 @@ findings:
       COST-DEFAULT-REPIN (research-director, quant signs, 12-14; arm_costs.yaml is in the sprint3000 content hash, ADR
       0084 point 5), so due moves 12-12 -> 12-15 (a slip, not a re-plan) and the check is measured instead of manual.
       It closes only after costs:refresh_due has judged the newest version over its first later window.
+    # 2026-12-18 quant ruling A1: blocked by fills, not bars. A v2 refresh needs >= 30 fills / 5 session days in a cell and no arm
+    # has sent since the P9 cut (2026-12-14); BXL orders start only after BXL-ORDERS-PRECONDITIONS O4. The v3 half has no consumer
+    # after W2. Pins stay: box-learn binds cor-2026-12-02.1 and label hash cc164fad (erratum 27, 31); a newer version is a
+    # sensitivity only. Date = O4 plus about five weeks of 15m/1h fills; re-plan on the O4 date.
     check: {fn: health_ok, params: {names: ["costs:of_record", "costs:refresh_due"]}}
 
   - id: TICK-BUDGET-FAIRNESS
@@ -1023,7 +1039,7 @@ findings:
     due: 2026-12-16
     # cycle 2026-12-11 (quant minor): the brain bars_15m store still ends 2026-12-01 (Dukascopy throttled 429/503); same date as DUKASCOPY-S3-SOURCE, which feeds it; ATR15-STORE-COLUMNS waits on both
     source: cost-of-record lane 2026-12-07 (blocks the pre-registered v3 cor-2026-11-15.7 build, the v3 refresh check and discovery's recent window; nothing-on-laptop rule 2026-11-23)
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-18, evidence: "superseded by the re-scoped DUKASCOPY-S3-SOURCE (docs/research/ruling-2026-12-18-bars-and-twin-parity.md Ruling A): under ADR 0125 no kept consumer needs research bars after 2026-12-01 before 2027-01-15; the v3 build and discovery's recent window named in the source are deleted in W2. The brain bars still end 2026-12-01; that fact is tracked there"}}
 
   # CFO ruling 2026-12-09 (CTO view folded in): the free datafeed answers 429; approved the requester-pays history bucket
   # within a small capped one-off and monthly budget with a provider budget alert; read-only keys scoped to that bucket,
@@ -1031,13 +1047,23 @@ findings:
   # Fallback if no keys by 2026-12-16: the weekly pull keeps probing; quant-reviewer rules on broker M1 bars as a new
   # pre-registered cost version (ruling due 2026-12-18); until then no arm is promoted on a cost check over the stale window.
   - id: DUKASCOPY-S3-SOURCE
-    title: Research bars current again through a second Dukascopy route (requester-pays bucket) or the reviewed broker-bar cost version
+    title: Every kept consumer of post-2026-12-01 Dukascopy bars is removed, re-pointed to the broker feed or shown not to need them (quant ruling 2026-12-18)
     owner: data-engineer
-    severity: high
-    due: 2026-12-16
-    source: RESEARCH-BARS-STALE lane 2026-12-09 (datafeed 429 from brain and Mac), CFO ruling 2026-12-09, ADR 0118 amendment
+    severity: medium
+    due: 2026-12-30
+    source: RESEARCH-BARS-STALE lane 2026-12-09 (datafeed 429 from brain and Mac), CFO ruling 2026-12-09, ADR 0118 amendment; re-scoped by docs/research/ruling-2026-12-18-bars-and-twin-parity.md (Ruling A)
     # Cycle 2026-12-17, date kept (overdue): the requester-pays route is closed by the owner's no-added-spend decision
     # (ADR 0125 section 5). Left: the broker-bar cost version, quant ruling due 2026-12-18. Brain bars end 2026-12-01.
+    # 2026-12-18 quant ruling A: requester-pays closed by ADR 0125 section 5 (no spend); box-learn Stage A/B (windows end 2025-09),
+    # BXL decision bars and r1/r2 labels (account broker minutes, jobs.py:643-652) and the pinned cost cor-2026-12-02.1 need no
+    # Dukascopy bar after 2026-12-01. Re-scoped, not re-dated to wait for bars; the free weekly probe stays. Broker-M1 cost
+    # version admissible only under B1-B9 of the ruling and built only when a consumer and >= 30 fills / 5 session days exist
+    # (not before February 2027). Due = W3 deploy (ADR 0125 F9).
+    # Pass: all four, brain read after W3: (1) no kept job or health check judges a fill_to_research_bar (v3) table
+    # (cost_refresh_check's v3 half deleted with its W2 consumers or reporting not applicable); (2) limits_job reads
+    # no store bars_15m (ATR15-STORE-COLUMNS closed either way); (3) bars:dukascopy is OK or reads the weekly probe
+    # result citing this ruling, and no other health line WARNs on Dukascopy age; (4) no broker-bar cost version
+    # exists, or every one carries basis fill_to_broker_bar with the B4-B6 evidence and a quant signature
     check: {fn: manual, params: {}}
 
   - id: PARITY-RC3-QUARANTINE
@@ -1093,13 +1119,27 @@ findings:
     check: {fn: manual, params: {}}
 
   - id: TWIN-PARITY
-    title: Random twins read net positive after costs; label path, geometry, ladder-redraw, truncation and null-spread checks (P1-P5) before twin_report decides anything
+    title: The BXL vs BXLC contrast passes parity (code checks T1-T3, O2-window checks D0-D3) before it or the worse-than-twin kill is read
     owner: quant-reviewer
     severity: high
-    due: 2026-12-18
-    source: evaluator and quant 2026-12-07 (icm RBRC15 +0.21 R, LCZ3D +0.32 R, vantage RBRC15 +0.42 R; stop-size gap explains about 0.01 R); history null 2010-2024 only
+    due: 2026-12-29
+    source: evaluator and quant 2026-12-07 (icm RBRC15 +0.21 R, LCZ3D +0.32 R, vantage RBRC15 +0.42 R; stop-size gap explains about 0.01 R; cause never found, those rows are never evidence); re-scoped by docs/research/ruling-2026-12-18-bars-and-twin-parity.md (Ruling B), recorded before the first BXL row
     # Cycle 2026-12-17: twin_report is gone, but the box-learn arms are read against random twins on the same label path, so
     # P1-P5 still decide whether that contrast can be trusted. Not moot.
+    # 2026-12-18 quant ruling B: P2 stop geometry answered by design (R = D_T = k x ATR14 on both legs); P1, P3, P4, P5 answered in
+    # part (touch-anchor-1 on both legs, prefix truncation tested, binding cost on mid_r). Still binding: T1 null calibration
+    # through the real path, T2 shared stop/label rule/cost, T3 live-window parity for box_level_break and box_level_control
+    # (implementer, due 2026-12-23), and the outcome-blind O2-window report D0-D3 (quant, 2026-12-29). On a failure the rows keep
+    # recording, O4 does not flip, and neither the edge contrast nor the arm_lifecycle worse-than-twin kill is read until a
+    # quant-signed erratum fixes the cause.
+    # Pass: T1 tests/test_bxl_twin_null.py::test_the_arm_and_its_twin_label_to_zero_gross_on_a_driftless_walk, T2
+    # tests/test_bxl_twin_null.py::test_the_twin_shares_the_arms_stop_label_rule_and_cost and T3 tests/test_box_level_
+    # break.py::test_live_on_its_lookback_window_gives_the_history_candidate_for_the_arm_and_the_twin green on main;
+    # and the O2-window report (icm-probe, first 5 session days) with D0 touch-anchor-1 and one cost hash on 100% of
+    # labelled rows and no-outcome ARMED rows <= 2% per leg, D1 15m median D_T twin/arm in [0.95, 1.05], median target
+    # R twin/arm in [0.80, 1.25], NO_NEXT_BOX gap <= 10 pp, D2 15m twin/arm break ratio in [0.75, 1.25] with the
+    # redraw share stated, D3 spread <= 0 or null touch and entry minutes <= 1% per leg and feed with a leg gap <= 0.5
+    # pp; no label value of either leg printed
     check: {fn: manual, params: {}}
 
   - id: COHORT-SHADOW-FOLLOWUPS
@@ -1154,7 +1194,7 @@ findings:
     # entry blackout enabled, an empty, unreadable or stale calendar (risk.windows.calendar_gap) refuses every entry
     # as calendar_unavailable, the free account included; health entry_windows FAILs on it. The live calendar, read
     # the same day, passes the rule. Open until the deploy read: the engines run it and entry_windows is ok.
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-18, evidence: "deploy read: brain on c96e22fd (#648, deployed all hosts 2026-12-18 01:45 UTC) runs tests/test_tier1_calendar_fail_closed.py's rule; brain health 2026-12-18 12:58 UTC: entry_windows calendar ok and calendar_age ok (fetched 2026-12-18 06:10 UTC) on icm-demo, icm-probe and vantage-demo, 0 FAIL"}}
 
   - id: TIER1-NON-USD-BOOKS
     title: A USD tier-1 event does not bind DAX, FTSE or the non-USD crosses (instrument_blackout scopes by currency)
@@ -1273,8 +1313,12 @@ findings:
     title: The official box-learn-v1 Stage B read stopped at its leak suite on 2026-12-16 and went unreported for 27 h
     owner: ml-researcher
     severity: high
-    due: 2026-12-19
+    due: 2026-12-21
     source: "scorecard 2026-12-17 (bad news 1, gap 1): the read stopped 2026-12-16 08:54 UTC, LeakSuiteFailed, prefix leg false in all six window x timeframe cells, fill and upstream legs ok; nothing was fitted or scored, and the read ledger holds a started row with no done row. Cause under verification, not proven: the prefix rebuild drops bars that end in a tickless minute. Pass, all three: (1) a dated quant ruling, written before the rerun, that resuming is the same single read (or what K it costs) and that the fix changes the rebuild only, no label, feature or rule; (2) the prefix leg passes on 500 events per timeframe in every cell; (3) the read completes and its ledger row reads done with a verdict, whatever the verdict is. If the leg still fails after the fix it is a real leak: the read stays stopped and this row stays open. The silence is part of the finding: a failed official read is posted on issue 34 the same day. At risk: the 2026-12-23 verdict (ADR 0125 F7)"
+    # Re-dated 2026-12-18 from 2026-12-19 (program-director + cto, ~/tmp/cycle-1218/cto-stageb-compute.md): the earlier pooled
+    # rehearsal ran at Background QoS on efficiency cores and memory-starved (footprint 11.7 GB), so its time is not an ETA. Plan:
+    # one-shot Interactive-QoS LaunchAgent on AC only, rehearsal 5b first, resumable prefix legs, then the booked read once
+    # (~7.5 h at --threads 2). No second free OCI host exists (A1 allowance fully used by the brain).
     check: {fn: manual, params: {}}
 
   - id: BXL-FILL-REPLAY-KILL-READER
@@ -1289,8 +1333,10 @@ findings:
     title: The box-learn data arms send no order until the quant preconditions O1 to O4 are met
     owner: implementer
     severity: high
-    due: 2026-12-24
+    due: 2026-12-30
     source: "quant re-review of carrier/focus-dr-1216 2026-12-17 (first order NO-GO): the disaster-stop kill is expected to end BXL15 within days by its bracket's geometry, and today that stop also ends the recording of the arm and its twin. Pass, all four: (O1) a disaster-stop, loss-cap or 300-fill stop ends orders only, and the arm and its twin keep recording replay-only to end_utc and across a restart (test_a_disaster_stop_ends_orders_and_both_legs_keep_recording_across_a_restart); (O2) at least 5 session days of replay rows on both legs, r2 labels present under touch-anchor-1, and lost or no-outcome ARMED rows at or below 2%; (O3) a named daily reader of fill minus replay until it is automated (ADR 0125, by 2027-01-02; see BXL-FILL-REPLAY-KILL-READER); (O4) a reviewed commit flips control_mode to broker and states in advance that BXL15 is expected to reach fewer than 50 fills"
+    # Re-dated 2026-12-18 from 2026-12-24 (program-director, quant ruling 2026-12-18 gap 2): O2 needs 5 session days of replay
+    # rows from the 2026-12-20 open; 12-24 is short and 12-25 closed, so O2 cannot be met before 2026-12-28 22:00 UTC.
     check: {fn: manual, params: {}}
 
   - id: TWIN-PARTIAL-RECORDING
