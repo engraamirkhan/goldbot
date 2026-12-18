@@ -67,7 +67,8 @@ while every other path still refuses?
    fill's fill R minus the binding net R of its r2 replay (card item 31, `research/box_learn_net.binding_net_r`, the
    one function the read calls too), in exit order, fires at the first n >= 50 whose running mean is below -0.3 R. A
    fill whose P&L is not readable counts at -1 R less its round trip over its stop (card item 23); a censored fill and
-   one whose replay never entered are left out and counted; a cost-cell exclusion still counts. It is a latch like (a)
+   one whose replay never entered are left out and counted; a cost-cell exclusion still counts; each leg is clipped at
+   ±10 R (card A2). It is a latch like (a)
    and (b), and with no fill it cannot fire. (d) A runtime stop (the three kills, the twin retired, the loss cap, the
    300 fills, or a retirement by the daily review of either leg) ends ORDERS only: the arm and its twin both keep
    recording replay-only, blocked `replay_only` from the touch, to the row's `end_utc`, and after a restart from the

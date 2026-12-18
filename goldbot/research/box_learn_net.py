@@ -10,7 +10,8 @@ constants are the history replay's (`history_replay.RT_BP`, `OVERSHOOT_BP`), imp
 factors are the card's section A2 values ("New York 2.5, London 1.65 (all-session), Asia 1.25"), frozen in that
 hash, on the engine's session labels (`data.calendar.DEFAULT_SESSIONS`: the thin hours around the daily break read
 as Asia). Swap: the paid side of the given spec per rollover crossed (`labels.triple_barrier.rollover_nights`, the
-triple day included); None charges none. Reads nothing, writes nothing."""
+triple day included); None charges none. The result is clipped at +-CLIP_R (card A2, erratum 15: "Labels are clipped
+at +-10 R"; quant re-review of 490f0721). Reads nothing, writes nothing."""
 from __future__ import annotations
 
 import numpy as np
@@ -22,12 +23,18 @@ from goldbot.data.calendar import DEFAULT_SESSIONS
 from goldbot.labels.triple_barrier import SwapSpec, rollover_nights
 from goldbot.research.history_replay import OVERSHOOT_BP, RT_BP
 
-__all__ = ["LABEL_HASH", "OVERSHOOT_BP", "RT_BP", "SESSION_FACTOR", "ReplayLeg", "binding_net_r"]
+__all__ = ["CLIP_R", "LABEL_HASH", "OVERSHOOT_BP", "RT_BP", "SESSION_FACTOR", "ReplayLeg", "binding_net_r", "clip_r"]
 
 LABEL_HASH = "cc164fad3cbfa8d3569233c361f6b091a0fc46cd1866712a3a694eec4745e39c"
 # card A2, frozen in LABEL_HASH and never revised: a change is a new label hash, signed by quant
 SESSION_FACTOR: dict[str, float] = {"asia": 1.25, "london": 1.65, "newyork": 2.5}
 BP = 1e-4
+CLIP_R = 10.0           # card A2: every label leg is clipped at +-10 R
+
+
+def clip_r(r: float) -> float:
+    """`r` clipped at +-CLIP_R (card A2)."""
+    return max(-CLIP_R, min(CLIP_R, r))
 
 
 class ReplayLeg(FrozenRecord):
@@ -49,7 +56,7 @@ def _factor(ts: pd.Timestamp) -> float:
 
 
 def binding_net_r(row: ReplayLeg, swap: SwapSpec | None) -> float:
-    """The binding net R of `row` (module docstring): 0 for a no-entry row."""
+    """The binding net R of `row` (module docstring), clipped at +-CLIP_R: 0 for a no-entry row."""
     if row.no_entry is not None:
         return 0.0
     p = row.entry_price
@@ -60,4 +67,4 @@ def binding_net_r(row: ReplayLeg, swap: SwapSpec | None) -> float:
         nights = int(rollover_nights(pd.DatetimeIndex([row.entry_utc]), pd.DatetimeIndex([row.exit_utc]),
                                      swap.server_tz, swap.triple_weekday, swap.seven_night)[0])
         cost += max(0.0, -float(swap.usd_per_oz(np.array([row.side]))[0])) * nights
-    return row.mid_r - cost / row.stop_dist
+    return clip_r(row.mid_r - cost / row.stop_dist)

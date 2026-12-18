@@ -20,7 +20,9 @@ entry), for each learning row of the `box_level_break` rule:
   -1 R less its round trip over its stop (card item 23, as the loss cap reads it) and counts; a censored fill (no
   fill label) and one whose replay never entered (`no_entry`: target_passed, card erratum 40) are left out and
   counted; a fill not yet labelled, or whose label is void or under another rule than touch-anchor-1, waits; a
-  cost-cell evidence exclusion still counts (quant 2B). With no fill (the rows are replay_only today) it can never
+  cost-cell evidence exclusion still counts (quant 2B). Each leg is clipped at +-10 R (card A2); a replay charged no
+  swap because the engine's swap is unknown is flagged `swap_unknown` in the kill's detail; a ledger row that cannot
+  be read waits, logged once and counted `bad_rows`, and never fails the read of the other rows or arms. With no fill (the rows are replay_only today) it can never
   fire.
 * TWIN_SILENT: over N consecutive session days, all over, the arm recorded M breaks or more and its
   `learning.control` twin none (TWIN_WINDOWS: M 5 over N 2 at 15m, 5 over 5 at 1h, 6 over 6 at 4h; a healthy random
@@ -52,6 +54,7 @@ broker-mode data arm's breaks are refused `learning_unread` (one row each, block
 `replay_only`), and its replay-only twin records as it always does."""
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Collection, Sequence
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -64,6 +67,9 @@ if TYPE_CHECKING:
     from goldbot.engine.exploration import Arm, Exploration
     from goldbot.engine.runner import Engine
     from goldbot.labels.triple_barrier import SwapSpec
+
+log = logging.getLogger(__name__)
+_BAD_LOGGED: set[str] = set()       # the unreadable ledger rows already logged by this process (each once)
 
 RULE = "box_level_break"
 DISASTER_STOP = "exploration_arm_disaster_stops"
@@ -135,21 +141,25 @@ class GapRead(NamedTuple):
     censored: int           # cut short before either barrier, no fill label (quant 2B): out, counted
     unreadable: int         # P&L or fill label not readable: in, at -1 R - round trip / stop (card item 23)
     pending: int            # no r2 label yet, or a label no reader takes (void, another label rule): waits
+    swap_unknown: bool      # the engine's swap was unknown: the replay legs were charged no swap (quant, 490f0721)
+    bad_rows: int           # a row that cannot be read (stop 0 or NULL, NULL side or exit): pending, logged once
 
 
 def fill_gaps(conn: Any, arm_id: str, broker: str, lo: int, swap: Callable[[], SwapSpec | None]) -> GapRead:
     """The FILL_BELOW_REPLAY read (module docstring) of `arm_id`'s closed fills on `broker` decided at or after `lo`
-    (ns), from the ledger: fill R (`label_fill_r`; unreadable: -1 - cost / stop_loss) minus the binding net R of its r2
+    (ns), from the ledger: fill R (`label_fill_r`; unreadable: -1 - cost / stop_loss), clipped at +-10 R like the
+    replay leg (card A2), minus the binding net R of its r2
     replay (`box_learn_net.binding_net_r`, card item 31; quant review of 6d74b1b0 item 1). A quarantined candidate is
     left out (its times are not the trade's); a cost-cell evidence exclusion is not (it voids cost evidence only).
     `swap` is called once, at the first labelled fill."""
-    from goldbot.research.box_learn_net import ReplayLeg, binding_net_r
+    from goldbot.research.box_learn_net import ReplayLeg, binding_net_r, clip_r
     gaps: list[float] = []
-    no_entry = censored = unreadable = pending = 0
+    no_entry = censored = unreadable = pending = bad = 0
     spec: tuple[SwapSpec | None] | None = None
-    for (pnl, cut, cost, stop_loss, side, stop_dist, fill_r, ref_ns, decision_ns, mid_r, price, barrier, none, exit_ns,
-         rule, void) in conn.execute(
-            "SELECT json_extract(t.body, '$.pnl'), json_extract(t.body, '$.censored'), json_extract(t.body, '$.cost'), "
+    for (cid, pnl, cut, cost, stop_loss, side, stop_dist, fill_r, ref_ns, decision_ns, mid_r, price, barrier, none,
+         exit_ns, rule, void) in conn.execute(
+            "SELECT t.client_order_id, json_extract(t.body, '$.pnl'), json_extract(t.body, '$.censored'), "
+            "json_extract(t.body, '$.cost'), "
             "json_extract(t.body, '$.stop_loss'), o.side, o.stop_dist, o.label_fill_r, o.entry_ref_ns, o.decision_ns, "
             "r.mid_r, r.entry_price, r.barrier, r.no_entry, r.label_exit_ns, r.label_rule, v.candidate_id "
             "FROM exploration_trades t JOIN exploration_obs o ON o.candidate_id = t.client_order_id "
@@ -167,16 +177,23 @@ def fill_gaps(conn: Any, arm_id: str, broker: str, lo: int, swap: Callable[[], S
         else:
             if spec is None:
                 spec = (swap(),)
-            replay = binding_net_r(ReplayLeg(
-                side=int(side), stop_dist=float(stop_dist), mid_r=float(mid_r), entry_price=float(price),
-                barrier=str(barrier), entry_utc=pd.Timestamp(int(ref_ns if ref_ns is not None else decision_ns),
-                                                             unit="ns", tz="UTC"),
-                exit_utc=pd.Timestamp(int(exit_ns), unit="ns", tz="UTC")), spec[0])
-            if pnl is None or fill_r is None:
-                unreadable += 1
-                fill_r = -1.0 - (float(cost or 0.0) / float(stop_loss) if stop_loss else 0.0)
-            gaps.append(float(fill_r) - replay)
-    return GapRead(gaps, no_entry, censored, unreadable, pending)
+            try:        # code re-review of 490f0721: one bad row never fails the read of every learning arm
+                replay = binding_net_r(ReplayLeg(
+                    side=int(side), stop_dist=float(stop_dist), mid_r=float(mid_r), entry_price=float(price),
+                    barrier=str(barrier), entry_utc=pd.Timestamp(int(ref_ns if ref_ns is not None else decision_ns),
+                                                                 unit="ns", tz="UTC"),
+                    exit_utc=pd.Timestamp(int(exit_ns), unit="ns", tz="UTC")), spec[0])
+                if pnl is None or fill_r is None:
+                    fill_r = -1.0 - (float(cost or 0.0) / float(stop_loss) if stop_loss else 0.0)
+                    unreadable += 1
+                gaps.append(clip_r(float(fill_r)) - replay)         # each leg clipped at +-10 R (card A2)
+            except (TypeError, ValueError, ArithmeticError) as exc:     # ValidationError is a ValueError
+                pending, bad = pending + 1, bad + 1
+                if str(cid) not in _BAD_LOGGED:
+                    _BAD_LOGGED.add(str(cid))
+                    log.warning("fill-minus-replay: ledger row %s of %s unreadable (%s): pending", cid, arm_id,
+                                type(exc).__name__)
+    return GapRead(gaps, no_entry, censored, unreadable, pending, spec is not None and spec[0] is None, bad)
 
 
 def reviewed(conn: Any, ex: Exploration) -> frozenset[str]:
@@ -245,7 +262,8 @@ def verdict(eng: Engine, ex: Exploration, conn: Any, arm: Arm, since: pd.Timesta
         return FILL_BELOW_REPLAY, (f"mean fill minus replay {mean:+.3f} R over its first {n} fills on {ex.broker}, "
                                    f"below {GAP_KILL_R} R (broken execution)"), \
             {"fills": n, "mean_gap_r": round(mean, 4), "broker": ex.broker, "replay_no_entry": got.no_entry,
-             "censored": got.censored, "unreadable": got.unreadable, "pending": got.pending}
+             "censored": got.censored, "unreadable": got.unreadable, "pending": got.pending, "swap_unknown": got.swap_unknown,
+             "bad_rows": got.bad_rows}
     return _twin_silent(eng, ex, conn, arm, lo, now) if ex.level_reads.recovered else None
 
 

@@ -345,3 +345,56 @@ def test_the_fill_minus_replay_kill_never_fires_while_the_arm_is_replay_only(tmp
     eng = _pass(tmp_path, monkeypatch, arms)
     assert not _actions(eng, K.FILL_BELOW_REPLAY) and not _sent(eng)
     assert {a for a, rows in _replayed(eng).items() if rows} == PAIR
+
+
+def test_each_leg_is_clipped_at_ten_r_so_one_wild_fill_does_not_fire_the_kill(tmp_path, monkeypatch) -> None:
+    """Card A2 (erratum 15): labels are clipped at +-10 R. 49 zero gaps and one -25 R fill: mean -0.2 R clipped, not
+    the -0.5 R unclipped."""
+    assert BN.CLIP_R == 10.0
+    assert BN.binding_net_r(_leg(mid_r=30.0), None) == 10.0 and BN.binding_net_r(_leg(mid_r=-30.0), None) == -10.0
+    _fills(tmp_path, [0.0] * 49 + [-25.0])
+    assert not _actions(_pass(tmp_path, monkeypatch), K.FILL_BELOW_REPLAY)
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_replay_leg_charged_no_swap_because_the_swap_is_unknown_is_flagged(tmp_path, monkeypatch, known) -> None:
+    from goldbot.engine import rl_serve
+    from goldbot.labels.triple_barrier import SwapSpec
+    monkeypatch.setattr(rl_serve, "_swap_spec", lambda eng: SwapSpec.shipped() if known else None)
+    _fills(tmp_path, [-1.0] * 50)
+    [kill] = _actions(_pass(tmp_path, monkeypatch), K.FILL_BELOW_REPLAY)
+    assert kill["swap_unknown"] is (not known)
+
+
+def test_a_review_retirement_whose_read_fails_once_is_recorded_at_the_next_read(tmp_path, monkeypatch) -> None:
+    """Code re-review of 490f0721: a transient aux.db error never leaves the pair stopped without recording until a
+    restart; the stop of the replay-only twin waits for the next minute's read."""
+    _retired_by_review(tmp_path, "BXL15")
+    calls: list[int] = []
+    real = K.reviewed
+
+    def flaky(conn: Any, ex: Any) -> frozenset[str]:
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("aux.db")
+        return real(conn, ex)
+    monkeypatch.setattr(K, "reviewed", flaky)
+    from tests.test_exploration_engine import CLOSE
+    eng = _pass(tmp_path, monkeypatch)                     # the first read fails: the twin's stop waits
+    ex = eng.exploration
+    assert calls == [1] and "BXLC15" not in ex.retired and not PAIR & ex.recording, eng.decisions
+    exploration_learning.refresh(eng, ex, CLOSE + pd.Timedelta(minutes=5))      # the next minute reads again
+    assert len(calls) == 2 and PAIR <= ex.retired and PAIR <= ex.recording and not _sent(eng), eng.decisions
+
+
+def test_one_bad_ledger_row_is_counted_and_never_refuses_the_learning_entries(tmp_path, monkeypatch) -> None:
+    """Code re-review of 490f0721: a row that cannot be read (a stop distance of 0) is pending and counted as
+    `bad_rows`; the read goes on, so no arm's learning entries are refused for it."""
+    _fills(tmp_path, [-1.0] * 51)
+    with Database.open(tmp_path, "aux").write() as conn:
+        conn.execute("UPDATE exploration_obs SET stop_dist = 0 WHERE candidate_id = "
+                     "(SELECT MIN(candidate_id) FROM exploration_obs WHERE candidate_id LIKE 'fill:%')")
+    eng = _pass(tmp_path, monkeypatch)
+    [kill] = _actions(eng, K.FILL_BELOW_REPLAY)
+    assert kill["fills"] == 50 and kill["bad_rows"] == 1 and kill["pending"] == 1
+    assert eng.exploration.learning_ok and not _actions(eng, exploration_learning.UNREAD)

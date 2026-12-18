@@ -328,7 +328,10 @@ def refresh(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
     if not due:
         ex.learning_ok = True
         if ctl := _controls(ex, set()):
-            _stop(eng, ex, ctl, now, _reviewed(ex))
+            if (reviewed := _reviewed(ex)) is None:     # a data pair's replay-only twin waits for the next read
+                ctl = {a: v for a, v in ctl.items() if ex.arms[a].spec.control_mode != "replay_only"
+                       or not data_arm_kills.recording_after_stop(eng, ex, {a})}
+            _stop(eng, ex, ctl, now, reviewed or ())
         return
     caps = eng.gate.limits.exploration_arms
     try:
@@ -370,12 +373,15 @@ def refresh(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
     _stop(eng, ex, stops, now, reviewed)
 
 
-def _reviewed(ex: Exploration) -> frozenset[str]:
-    """`data_arm_kills.reviewed` on a connection of its own; unreadable: none (the pair stops all the same and records
-    nothing until a read names the retirement; logged)."""
+def _reviewed(ex: Exploration) -> frozenset[str] | None:
+    """`data_arm_kills.reviewed` on a connection of its own, or None when aux.db cannot be read (logged). The caller
+    then leaves the stop of a box-learn pair's replay-only twin (it sends nothing either way) to the next minute's
+    refresh, which reads again: a transient error never leaves the pair stopped without recording until a restart
+    (code re-review of 490f0721). Every other stop goes ahead at once."""
     try:
         with ex.db.connection() as conn:
             return data_arm_kills.reviewed(conn, ex)
     except Exception as exc:    # noqa: BLE001 - recording only: no entry, order or exit waits on it
-        log.warning("retired arms unreadable for the replay-only pairs (%s)", type(exc).__name__)
-        return frozenset()
+        log.warning("retired arms unreadable for the replay-only pairs (%s); read again next minute",
+                    type(exc).__name__)
+        return None
