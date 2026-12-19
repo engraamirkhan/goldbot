@@ -59,3 +59,25 @@ def test_every_box_learn_row_is_still_registered_with_its_frozen_cap(accounts):
     reg = accounts["icm-probe"].exploration.arms
     assert {a: reg[a].max_loss for a in sorted(BOX_LEARN)} == {
         "BXL15": 25.0, "BXL1H": 40.0, "BXL4H": 65.0, "BXLC15": 25.0, "BXLC1H": 40.0, "BXLC4H": 65.0}
+
+
+def test_every_account_in_the_file_registers_only_what_the_focus_allows(accounts):
+    """Quant F1 / code-review LOW (2026-12-19): the check above skips disabled and exploration-off accounts, so a
+    future account (a live one included) could carry a non-focus registration unnoticed. Every account in the live
+    file is pinned here: the six BXL rows on icm-probe; vantage-247 keeps only its weekend-lane random controls and
+    stays disabled (the lane's code stays tested until W2-W4 deletes it); every other account registers nothing."""
+    pinned = {**EXPECTED, "vantage-247": frozenset({"WKS0", "WKI0"})}
+    assert {a.account_id: frozenset(a.exploration.arms) for a in accounts.values()} == {
+        a: pinned.get(a, frozenset()) for a in accounts}
+    assert not accounts["vantage-247"].enabled
+
+
+def test_no_account_turns_on_a_retired_learning_policy():
+    """geo-v1 and rl-v1 are closed (ruling-2026-12-15-focus.md): no account in the live file sets geo_policy or
+    rl_policy (quant F1: the retargeted guards now read the frozen fixture)."""
+    import yaml
+
+    from goldbot.ops.accounts import ACCOUNTS_FILE
+    raw = yaml.safe_load(ACCOUNTS_FILE.read_text())["accounts"]
+    rows = raw.items() if isinstance(raw, dict) else ((r.get("account_id"), r) for r in raw)
+    assert {k: (r.get("geo_policy"), r.get("rl_policy")) for k, r in rows if r.get("geo_policy") or r.get("rl_policy")} == {}
