@@ -28,6 +28,10 @@ from goldbot.research.pipeline import DEFAULT_FEATURE_NAMES
 from goldbot.risk import RiskLimits
 from goldbot.specialists.trend import TrendSpecialist
 
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
+
 START = pd.Timestamp("2025-03-05 10:13:30", tz="UTC")     # a Wednesday; two 15m closes follow
 KEYS = ("XAGUSD", "US500")
 
@@ -59,7 +63,7 @@ def history_1m() -> dict[int, pd.DataFrame]:
 def _engine(tmp_path: Path, bars: dict[int, pd.DataFrame]) -> tuple[Engine, _Terminal]:
     """icm-probe's own exploration arms on gold and two of its instruments; gold also has an agent (its frames'
     features are read), the other books have none."""
-    acc = load_accounts(logins=False)["icm-probe"]
+    acc = load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["icm-probe"]
     cfg = exploration.config_for(acc)
     assert cfg is not None
     # the pass's paths, not the account's daily entry budget (tests/test_exploration_daily_budget.py): without it the

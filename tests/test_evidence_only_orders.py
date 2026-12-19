@@ -79,11 +79,13 @@ def test_after_the_focus_ruling_no_spec_row_can_reach_the_broker(tmp_path) -> No
 
 
 def test_the_rl_rows_that_may_reach_the_broker_are_registered_on_demo_probe_only_accounts_alone() -> None:
-    """rl-v1 card 7a R1: real money never serves an RL row; it is registered only where rl_policy may be set."""
+    """rl-v1 card 7a R1: real money never serves an RL row; it is registered only where rl_policy may be set. Since
+    the focus of 2026-12-19 (rl-v1 closed, ADR 0125) it is registered nowhere."""
     from goldbot.ops import accounts as acc_mod
     accs = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)
     hosts = {n for n, a in accs.items() for arm in RL_ROWS if arm in a.exploration.arms}
-    assert hosts and all(accs[n].mode == "demo" and accs[n].probe_only for n in hosts), hosts
+    assert all(accs[n].mode == "demo" and accs[n].probe_only for n in hosts), hosts
+    assert hosts == set()
 
 
 def test_a_sunday_deploy_loads_gd1_unrefused_so_the_monday_open_is_taken(tmp_path) -> None:
@@ -119,15 +121,10 @@ def test_no_enabled_account_sends_cost_probes() -> None:
     assert on == []
 
 
-def test_the_only_retired_arms_that_may_reach_the_broker_are_the_two_demo_cohorts_and_only_there() -> None:
-    """ADR 0095: the cohort is the one named exception: icm-probe's ten, and vantage-demo's own cohort of rl-v1's seven
-    vantage arms (prereg-amendment-2026-12-01-vantage-learning-cohort.md), each on a demo probe_only account; no other
-    account has one."""
+def test_no_retired_arm_may_reach_the_broker_through_a_cohort_since_the_focus() -> None:
+    """ADR 0095: the cohort was the one named exception (icm-probe's ten, vantage-demo's seven), each on a demo
+    probe_only account. Both left config/accounts.yaml with the focus de-registration of 2026-12-19 (ADR 0125): no
+    account names one, so no retired arm can reach the broker that way."""
     from goldbot.ops import accounts as acc_mod
-    from goldbot.research.rl_update import ARMS
-    from goldbot.research.self_retrain import PRENAMED
     accs = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)
-    cohorts = {n: a.exploration.cohort for n, a in accs.items() if a.exploration.cohort is not None}
-    assert list(cohorts) == ["icm-probe", "vantage-demo"] and set(cohorts["icm-probe"].arms) == set(PRENAMED)
-    assert set(cohorts["vantage-demo"].arms) == set(ARMS["vantage"]) <= set(PRENAMED)
-    assert all(accs[n].mode == "demo" and accs[n].probe_only for n in cohorts)
+    assert {n for n, a in accs.items() if a.exploration.cohort is not None} == set()

@@ -26,6 +26,10 @@ from goldbot.ops import accounts as acc_mod
 from goldbot.ops.services.engine import engine_limits
 from goldbot.research import arms
 from goldbot.telegram.approvals import ApprovalCenter
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_exploration_engine import CLOSE, _Terminal
 
 RL, CTL = "RBR15RL", "RBRC15"
@@ -47,7 +51,7 @@ def _registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _shipped_config() -> ExplorationConfig:
-    cfg = exploration.config_for(acc_mod.load_accounts(logins=False)["icm-probe"])
+    cfg = exploration.config_for(acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["icm-probe"])
     assert cfg is not None
     return cfg
 
@@ -68,7 +72,7 @@ def _changed(cfg: ExplorationConfig, arm_id: str, **change: Any) -> ExplorationC
 
 
 def _start(tmp_path: Path, cfg: ExplorationConfig, **eng_kw: Any) -> Engine:
-    acc = acc_mod.load_accounts(logins=False)["icm-probe"]
+    acc = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["icm-probe"]
     return Engine(EngineConfig(account_id=acc.account_id, broker_name=acc.broker, mode=acc.mode,
                                approval_mode=acc.approval_mode, declared_class="raw", state_dir=str(tmp_path),
                                owner_user_id=111, probe_only=acc.probe_only, magic_base=acc.magic_base,

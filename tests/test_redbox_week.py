@@ -21,6 +21,10 @@ from goldbot.ops import accounts as acc_mod
 from goldbot.research import arm_rules as R
 from goldbot.research import arm_rules_redbox as X
 from goldbot.research import arms as A
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_exploration_engine import CLOSE, _at, _engine, _sent
 
 NO = np.zeros(0, dtype=np.int64)
@@ -254,7 +258,7 @@ def test_the_family_is_three_learning_arms_each_with_its_replay_only_control_one
 
 
 def test_the_arms_are_registered_on_icm_probe_only_at_a_per_trade_cap_that_holds_the_stop_band() -> None:
-    accounts = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)
+    accounts = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     on = {k: [a for a in (acc.exploration.arms if acc.exploration else {}) if a in _rows()]
           for k, acc in accounts.items()}
     assert sorted(on["icm-probe"]) == sorted(_rows()) and not any(v for k, v in on.items() if k != "icm-probe")
@@ -361,7 +365,7 @@ def test_rb1h_rb4h_and_their_controls_retire_at_the_weeks_end_without_a_history_
 
 
 def test_the_engine_on_icm_probe_takes_no_new_rb15_or_rbc15_entry_and_keeps_both_configured_for_their_exits() -> None:
-    probe = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)["icm-probe"]
+    probe = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["icm-probe"]
     cfg = exploration.config_for(probe)
     assert cfg is not None
     configured = {a.arm_id for a in cfg.arms}

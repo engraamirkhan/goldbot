@@ -18,6 +18,10 @@ from goldbot.engine import exploration
 from goldbot.ops import accounts as acc_mod
 from goldbot.research import arms
 
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
+
 SPEC = Path(__file__).resolve().parents[1] / "config" / "exploration_arms.yaml"
 RULE = "profitability-2026-11-12 (a): net-negative control or cost read with no live counterpart"
 DAY = "2026-11-13"
@@ -35,7 +39,7 @@ def spec() -> dict[str, arms.Arm]:
 
 @pytest.fixture(scope="module")
 def accounts() -> dict[str, acc_mod.Account]:
-    return acc_mod.load_accounts(logins=False)
+    return acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
 
 
 def test_the_named_loss_arms_are_retired_on_2026_11_13_under_the_ruling_with_id_and_hash_unchanged(spec) -> None:

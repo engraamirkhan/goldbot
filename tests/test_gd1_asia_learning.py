@@ -27,6 +27,10 @@ from goldbot.research import arm_stops
 from goldbot.research import arms as A
 from goldbot.research import exploration_data as ed
 from goldbot.telegram import labs
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_daily_review import HOSTS, _run
 from tests.test_exploration_engine import _at, _engine, _sent
 from tests.test_exploration_engine import (
@@ -197,7 +201,7 @@ def test_the_spec_has_two_learning_arms_each_with_its_own_replay_only_control(tm
 
 
 def test_each_arm_and_its_control_are_registered_on_their_own_demo_probe_only_account_only_at_the_swing_cap() -> None:
-    accounts = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)
+    accounts = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     for arm_id, (control_id, host) in ARMS.items():
         on = {k for k, acc in accounts.items() if acc.exploration and {arm_id, control_id} & set(acc.exploration.arms)}
         assert on == {host}

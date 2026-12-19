@@ -18,6 +18,10 @@ from goldbot.research import arm_lifecycle as L
 from goldbot.research import twin_report as T
 from goldbot.research.arms import Arm
 
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
+
 ROOT = Path(__file__).resolve().parents[1]
 DAY = "2026-12-04"
 NOW = pd.Timestamp("2026-12-05 06:40", tz="UTC")
@@ -327,7 +331,7 @@ def test_the_job_reads_every_cohort_arm_per_broker_with_its_control_and_counts_r
         seen.update(kw)
         return [T.TwinRow(day=kw["day"], broker="icm", arm_id="S1A", flags=["control not recorded on broker"])]
     monkeypatch.setattr(T, "run", run)
-    accounts = list(load_accounts(ROOT / "config" / "accounts.yaml", logins=False).values())
+    accounts = list(load_accounts(PRE_FOCUS_ACCOUNTS, logins=False).values())
     ctx = type("Ctx", (), {"settings": load_settings(), "state_dir": tmp_path, "store": Store(tmp_path / "data"),
                            "accounts": accounts})()
     aux = Database.open(str(tmp_path), "aux")
@@ -527,7 +531,7 @@ def test_the_job_adds_every_running_learning_arm_registered_on_a_demo_probe_acco
         seen.update(kw)
         return []
     monkeypatch.setattr(T, "run", run)
-    accounts = list(load_accounts(ROOT / "config" / "accounts.yaml", logins=False).values())
+    accounts = list(load_accounts(PRE_FOCUS_ACCOUNTS, logins=False).values())
     ctx = type("Ctx", (), {"settings": load_settings(), "state_dir": tmp_path, "store": Store(tmp_path / "data"),
                            "accounts": accounts})()
     jobs.twin_report(ctx, NOW)
@@ -620,7 +624,7 @@ def test_the_job_names_per_broker_and_arm_only_the_accounts_whose_cohort_or_lear
         seen.update(kw)
         return []
     monkeypatch.setattr(T, "run", run)
-    accounts = list(load_accounts(ROOT / "config" / "accounts.yaml", logins=False).values())
+    accounts = list(load_accounts(PRE_FOCUS_ACCOUNTS, logins=False).values())
     ctx = type("Ctx", (), {"settings": load_settings(), "state_dir": tmp_path, "store": Store(tmp_path / "data"),
                            "accounts": accounts})()
     jobs.twin_report(ctx, NOW)

@@ -33,6 +33,7 @@ from goldbot.ops import accounts as acc_mod
 from goldbot.research import arms as arms_mod
 from goldbot.research.arms import Arm as SpecArm
 from goldbot.research.arms import arm_hash, load_arms
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS  # config/accounts.yaml before the 2026-12-19 focus
 from tests.test_exploration_engine import (
     CLOSE,
     LONG,
@@ -424,9 +425,10 @@ def test_loading_the_real_config_demotes_nothing_on_any_account(monkeypatch):
         broker = exit_policy.unlinked_twins(cfg.arms, lambda a: a.spec.control_mode == "broker")
         assert not broker, (acc.account_id, [(a.arm_id, b.arm_id) for a, b in broker])
     assert loaded >= 3
-    gd = exploration.config_for(acc_mod.load_accounts(logins=False)["icm-probe"])
-    # GD1P is spec-retired since the focus ruling 2026-12-15 and still configured, so its exits keep running
-    assert gd is not None and "GD1P" in {a.arm_id for a in gd.arms} and "GD1P" in exploration.spec_retired(gd)
+    probe = exploration.config_for(acc_mod.load_accounts(logins=False)["icm-probe"])
+    # focus 2026-12-19: GD1P (spec-retired 2026-12-15) left the file once flat; box-learn-v1's six rows load
+    assert probe is not None and "GD1P" not in {a.arm_id for a in probe.arms}
+    assert {a.arm_id for a in probe.arms} == {"BXL15", "BXLC15", "BXL1H", "BXLC1H", "BXL4H", "BXLC4H"}
 
 
 class _AnyKey(set[Any]):
@@ -628,7 +630,8 @@ def test_a_data_arm_a_cohort_names_stays_demoted(monkeypatch, tmp_path, retired)
     _bxl_registry(monkeypatch, tmp_path)
     edit = {"retired_day": "2026-12-20", "retired_rule": "test"} if retired else {}
     spec = _bxl_spec(tmp_path, _bxl_rows(BXL1H=edit))
-    acc = _bxl_probe()
+    # the last icm-probe with a cohort block (tests/pre_focus.py); the live file names none since 2026-12-19
+    acc = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["icm-probe"]
     assert acc.exploration.cohort is not None
     cohort = acc.exploration.cohort.model_copy(update={"arms": ("BXL1H",), "since": "2026-12-20",
                                                        "until": "2027-01-30"})

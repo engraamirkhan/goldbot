@@ -21,6 +21,10 @@ from goldbot.ops.limits_job import adaptive_enabled
 from goldbot.ops.services.engine import engine_limits
 from goldbot.risk.supervisor import Supervisor
 from goldbot.telegram.approvals import ApprovalCenter
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_exploration_engine import CLOSE, _arm, _at, _explore, _sent, _Terminal
 from tests.test_focus_1215 import BXL_ROWS  # box-learn-v1 A4 take-all rows, icm-probe only
 from tests.test_learning_mi import MI_ON  # the multi-instrument learning pairs (learning-mi-2026-11-02.md)
@@ -81,7 +85,7 @@ def _account(**kw: Any) -> acc_mod.Account:
 
 @pytest.fixture(scope="module")
 def accs() -> dict[str, acc_mod.Account]:
-    return acc_mod.load_accounts(logins=False)
+    return acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
 
 
 # ------------------------------------------------------------------------------------------------ the validator

@@ -32,6 +32,10 @@ from goldbot.ops.services import engine as svc
 from goldbot.research.arms import load_arms
 from goldbot.risk.gate import RiskGate
 
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
+
 SPEC = ROOT / "config" / "exploration_arms.yaml"
 
 OWNER_25 = frozenset({"EURUSD", "GBPUSD", "USDJPY", "GBPJPY", "XAUUSD", "XAGUSD", "XTIUSD", "US30", "USTEC", "UK100",
@@ -42,7 +46,7 @@ REMOVED_BLOCKS = {"XPTUSD": 2, "XAUAUD": 4, "JP225": 9, "XBRUSD": 18, "XNGUSD": 
                   "COPPER": 22, "WHEAT": 23, "SOYBEAN": 24, "SUGAR": 25, "COFFEE": 26}
 NEW = ("GBPJPY", "EURGBP", "EURJPY", "AUDJPY", "EURAUD", "GBPAUD", "BTCUSD", "XAUJPY", "USINDEX", "US30")
 REG = load_instruments()
-ACCOUNTS = accounts.load_accounts()
+ACCOUNTS = accounts.load_accounts(PRE_FOCUS_ACCOUNTS)
 T0 = pd.Timestamp("2025-03-05 10:00", tz="UTC")            # a Wednesday
 
 

@@ -15,6 +15,10 @@ import pytest
 from goldbot.engine import cost_probe, exploration
 from goldbot.ops import accounts as acc_mod
 from goldbot.research import arm_rules, arms
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_evidence_only_orders import NO_EVIDENCE_1122
 from tests.test_exploration_engine import CLOSE, LOSS, SHORT, _arm, _at, _engine, _rule
 from tests.test_focus_1215 import BXL_ROWS, FOCUS_ARMS
@@ -67,7 +71,7 @@ def spec() -> dict[str, arms.Arm]:
 
 @pytest.fixture(scope="module")
 def accounts() -> dict[str, acc_mod.Account]:
-    return acc_mod.load_accounts(logins=False)
+    return acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
 
 
 def test_the_a2_list_is_the_evaluators_sixty_seven_ids_without_a_duplicate() -> None:

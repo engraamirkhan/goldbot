@@ -217,7 +217,8 @@ def test_a_disabled_exploration_block_never_opens_an_arm_even_on_a_live_account(
 def test_the_shipped_registry_runs_exploration_on_the_three_demo_probe_only_hosts_only(tmp_path):
     """Switched on 2026-10-25 (PD decision) on icm-probe, on icm-demo as the second learning host (ADR 0043
     amendment, PD 2026-10-26) and on vantage-demo as the third (broker amendment, PD 2026-10-26); every other account
-    registers no arm."""
+    registers no arm. Focus 2026-12-19 (ADR 0125): icm-demo and vantage-demo keep the block on with no arm registered
+    (the RiskGate admits none there); icm-probe's are the six box-learn-v1 rows."""
     cfg = tmp_path / "accounts.yaml"
     cfg.write_text(acc_mod.ACCOUNTS_FILE.read_text())
     accs = acc_mod.load_accounts(cfg, logins=False)
@@ -226,6 +227,6 @@ def test_the_shipped_registry_runs_exploration_on_the_three_demo_probe_only_host
         acc = accs[host]
         assert acc.exploration.enabled and acc.probe_only and acc.mode == "demo"
         caps = acc_mod.exploration_arm_caps(acc)
-        assert caps and set(caps) == set(acc.exploration.arms)
+        assert set(caps) == set(acc.exploration.arms) and (bool(caps) is (host in ("icm-probe", "vantage-247")))
         assert "exploration" in yaml.safe_load(cfg.read_text())["accounts"][host]
     assert all(acc_mod.exploration_arm_caps(a) == {} for k, a in accs.items() if k not in hosts)

@@ -22,6 +22,10 @@ from goldbot.execution.paper import PaperBroker
 from goldbot.ops import accounts as acc_mod
 from goldbot.research import arm_rules
 from goldbot.research.growth_ledger import fold_groups
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_exploration_engine import CLOSE, LONG, SHORT, _arm, _at, _engine, _rule
 
 
@@ -334,7 +338,7 @@ def test_pyramid_adds_register_only_on_a_growth_sized_arm() -> None:
 
 def test_icm_demo_registers_three_adds_on_gs1_and_on_its_control() -> None:
     import yaml
-    raw = yaml.safe_load((Path(__file__).resolve().parents[1] / "config" / "accounts.yaml").read_text())
+    raw = yaml.safe_load(PRE_FOCUS_ACCOUNTS.read_text())
     arms = raw["accounts"]["icm-demo"]["exploration"]["arms"]
     assert arms["GS1"]["adds"] == arms["GS1C"]["adds"] == 3
 
@@ -503,7 +507,7 @@ def test_unit_lots_registers_on_a_growth_sized_arm_and_icm_demo_sets_a_hundredth
     with pytest.raises(ValueError, match="unit_lots"):
         acc_mod.ExplorationArm(style="growth", max_loss=24.0, unit_lots=0.01)
     assert acc_mod.ExplorationArm(style="growth", max_loss=24.0, sizing="growth", unit_lots=0.01).unit_lots == 0.01
-    raw = yaml.safe_load((Path(__file__).resolve().parents[1] / "config" / "accounts.yaml").read_text())
+    raw = yaml.safe_load(PRE_FOCUS_ACCOUNTS.read_text())
     arms = raw["accounts"]["icm-demo"]["exploration"]["arms"]
     assert arms["GS1"]["unit_lots"] == arms["GS1C"]["unit_lots"] == 0.01
 

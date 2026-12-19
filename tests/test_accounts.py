@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from goldbot.ops import accounts as acc_mod
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS  # config/accounts.yaml before the 2026-12-19 focus
 
 
 @pytest.fixture
@@ -461,7 +462,7 @@ def test_a_shared_rl_id_must_be_an_rl_row_or_its_replay_only_control_at_engine_s
     in-code table can never let a broker control or a plain arm onto several accounts)."""
     from goldbot.engine import exploration
     from goldbot.research import arms as arms_mod
-    acc = acc_mod.load_accounts(logins=False)["icm-probe"]
+    acc = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["icm-probe"]   # before the 2026-12-19 focus
     assert {"RBR15RL", "RBRC15"} <= set(acc.exploration.arms)
     assert exploration.config_for(acc) is not None                         # the shipped spec passes
     text = (arms_mod.REPO_ROOT / "config" / "exploration_arms.yaml").read_text()

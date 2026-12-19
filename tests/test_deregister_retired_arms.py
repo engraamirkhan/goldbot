@@ -17,6 +17,7 @@ from goldbot.engine import exploration, exploration_deregister
 from goldbot.engine.exploration import Arm
 from goldbot.execution.broker import Tick
 from goldbot.ops import accounts as acc_mod
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS  # config/accounts.yaml before the 2026-12-19 focus
 from tests.test_exploration_engine import CLOSE, TICKS, _arm, _at, _engine
 from tests.test_exploration_engine import (
     _rules as _rules,  # noqa: F401  (autouse: the test arms' fixed rules)
@@ -129,7 +130,8 @@ def test_a_deregistered_arm_takes_no_bar_work_at_its_bar_close(tmp_path, monkeyp
 
 def test_the_r133_retired_arms_are_the_ones_dropped_once_flat_and_no_runnable_arm_is():
     found: dict[str, set[str]] = {}
-    for acc in acc_mod.load_accounts(logins=False).values():
+    # the R133 rows left config/accounts.yaml with the focus de-registration of 2026-12-19: read the record before it
+    for acc in acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False).values():
         cfg = exploration.config_for(acc)
         if cfg is None:
             continue

@@ -55,6 +55,8 @@ __all__ = ["LABELS_PATH", "READS_PATH", "READ_AT", "SHADOW_LABEL", "ArmInfo", "A
 CONFIG = Path(__file__).parents[2] / "config"
 LABELS_PATH = CONFIG / "strategy_labels.yaml"
 READS_PATH = CONFIG / "arm_reads.yaml"
+# focus 2026-12-19 (ADR 0125): the registrations of the arms config/accounts.yaml no longer lists, as they ran (a record)
+RAN_PATH = CONFIG / "arm_registrations_pre_focus_1219.yaml"
 SHADOW_LABEL = "Shadow (paper)"
 CONTROL_RULES = frozenset({"random_bracket"})       # labs.CONTROL_RULES: the random-entry null
 READ_AT = 300                                       # prereg H-61 (labs.READ_AT): "read once, at its 300th admissible trade"
@@ -203,7 +205,9 @@ def account_label(account: str | None) -> str:
 def _registrations() -> tuple[set[str], dict[str, str], dict[str, tuple[str, ...]], dict[str, frozenset[str]]]:
     """(arms registered as controls on any account, arm -> its sleeve, arm -> the accounts registering it, arm -> the
     accounts that register it only as the vantage side of the frozen cross-broker cohort pair, never paired from) from
-    config/accounts.yaml; empty when unreadable."""
+    config/accounts.yaml; empty when unreadable. An arm the focus de-registered on 2026-12-19 (ADR 0125) is read as it
+    ran from RAN_PATH (`_ran`): its past trades keep their sleeve, control and pair, never a Vantage arm against an ICM
+    control."""
     try:
         from goldbot.ops.accounts import COHORT_SHARED, load_accounts
         accounts = load_accounts(logins=False)
@@ -225,8 +229,32 @@ def _registrations() -> tuple[set[str], dict[str, str], dict[str, tuple[str, ...
             if (acc.broker != "icm" and co is not None and arm_id in co.arms
                     and any(name in pair and arm_id in ids for pair, ids in COHORT_SHARED.items())):
                 cohort_side.setdefault(arm_id, set()).add(name)
+    live = set(where)
+    for name, broker, arm_id, style, control, cohort in _ran():
+        if arm_id in live:
+            continue                     # registered today: the live file decides
+        if control:
+            controls.add(arm_id)
+        styles.setdefault(arm_id, style)
+        where.setdefault(arm_id, []).append(name)
+        if (broker != "icm" and arm_id in cohort
+                and any(name in pair and arm_id in ids for pair, ids in COHORT_SHARED.items())):
+            cohort_side.setdefault(arm_id, set()).add(name)
     return (controls, styles, {a: tuple(sorted(v)) for a, v in where.items()},
             {a: frozenset(v) for a, v in cohort_side.items()})
+
+
+def _ran(path: Path | None = None) -> list[tuple[str, str, str, str, bool, frozenset[str]]]:
+    """(account, broker, arm, sleeve, registered as a control, the account's cohort arms) per row of the record of the
+    registrations before the focus de-registration (RAN_PATH); empty when unreadable (logged: labels only)."""
+    try:
+        raw = safe_load_cached(path or RAN_PATH) or {}
+        return [(str(name), str(acc["broker"]), str(arm_id), str(reg["style"]), bool(reg.get("control", False)),
+                 frozenset(acc.get("cohort") or ()))
+                for name, acc in raw.items() for arm_id, reg in (acc.get("arms") or {}).items()]
+    except Exception as exc:             # noqa: BLE001 - labels only: the live registrations still label
+        log.warning("strategy labels: %s unreadable (%s)", (path or RAN_PATH).name, type(exc).__name__)
+        return []
 
 
 def _reads_file(path: Path) -> tuple[ReadsFile, bool]:

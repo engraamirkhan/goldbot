@@ -26,6 +26,10 @@ from goldbot.ops import accounts as acc_mod
 from goldbot.research import arm_rules as R
 from goldbot.research import arm_rules_scalp as Z
 from goldbot.research import arms as A
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_learning_mi import MI_ON  # the multi-instrument learning pairs (learning-mi-2026-11-02.md)
 
 NO = np.zeros(0, dtype=np.int64)
@@ -501,7 +505,7 @@ def spec() -> dict[str, A.Arm]:
 
 @pytest.fixture(scope="module")
 def accounts() -> dict[str, acc_mod.Account]:
-    return acc_mod.load_accounts(logins=False)
+    return acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
 
 
 def test_the_shipped_spec_freezes_the_27_h81_ids_with_the_prereg_brackets(spec) -> None:
@@ -555,9 +559,9 @@ def test_every_registered_h81_arm_is_a_scalp_arm_on_a_host_with_a_scalp_pot(acco
 
 
 def test_live_accounts_stay_disabled_and_every_login_is_null() -> None:
-    accs = acc_mod.load_accounts(logins=False)
+    accs = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     assert all(not a.enabled for a in accs.values() if a.mode == "live")
-    raw = (SPEC.parent / "accounts.yaml").read_text()
+    raw = PRE_FOCUS_ACCOUNTS.read_text()
     assert all(line.split("login:")[1].split("#")[0].strip() == "null"
                for line in raw.splitlines() if line.strip().startswith("login:"))
 

@@ -32,6 +32,10 @@ from goldbot.research.autodisc import handoff
 from goldbot.research.autodisc.gen_combine import family_spec
 from goldbot.research.autodisc.ledger import SearchLedger
 from goldbot.research.autodisc.spec import ExitTemplate, Leaf, canonical_json, spec_hash
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_exploration_engine import CLOSE, _arm, _at, _engine
 from tests.test_exploration_engine import (
     _rules as _rules,  # noqa: F401  (autouse: the test arms' fixed rules)
@@ -65,7 +69,7 @@ class Research(SimpleNamespace):
 
 @pytest.fixture
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    shutil.copy(ROOT / "config" / "accounts.yaml", tmp_path / "accounts.yaml")
+    shutil.copy(PRE_FOCUS_ACCOUNTS, tmp_path / "accounts.yaml")
     shutil.copy(ROOT / "config" / "spec_arms.yaml", tmp_path / "spec_arms.yaml")
     subprocess.run(["git", "init", "-q", "-b", "feature/autodisc-arm", str(tmp_path)], check=True)
     ledger = SearchLedger(tmp_path / "discovery.db", mode="real")

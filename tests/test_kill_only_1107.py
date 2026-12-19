@@ -15,6 +15,10 @@ from goldbot.engine import cost_probe, exploration
 from goldbot.execution.broker import Tick
 from goldbot.ops import accounts as acc_mod
 from goldbot.research.arms import GOLD_ONLY_RULE, arm_hash, load_arms
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_exploration_engine import (
     CLOSE,
     TICKS,
@@ -111,7 +115,7 @@ def _slots(acc: acc_mod.Account, day: pd.Timestamp) -> list[pd.Timestamp]:
 def test_the_deployed_probe_accounts_send_probes_only_in_0700_2100_utc_vantage_one_an_hour():
     """Amendment 10.5: no scheduled or mirror probe outside [07:00, 21:00) UTC on vantage-demo and icm-probe; one per
     60 min inside it on vantage-demo (icm-probe keeps the CFO's 120: fewer probes only, never more)."""
-    accs = acc_mod.load_accounts(logins=False)
+    accs = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     vd, ip = accs["vantage-demo"].cost_probe, accs["icm-probe"].cost_probe
     assert vd.hours_utc == ip.hours_utc == HOURS
     assert vd.scheduled.every_min == 60 and ip.scheduled.every_min == 120
@@ -134,7 +138,7 @@ def test_s0_xaujpy_is_retired_in_the_spec_with_its_id_hash_and_k_unchanged():
 
 
 def test_s0_xaujpy_stays_configured_on_vantage_demo_so_its_open_positions_keep_their_exits():
-    acc = acc_mod.load_accounts(logins=False)["vantage-demo"]
+    acc = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["vantage-demo"]
     cfg = exploration.config_for(acc)
     assert cfg is not None
     book = exploration.book_config(cfg, "XAUJPY")

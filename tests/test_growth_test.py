@@ -22,6 +22,10 @@ from goldbot.research import arm_rules_growth as G
 from goldbot.research import arms
 from goldbot.research import growth_ledger as L
 from goldbot.risk.gate import AccountState, Intent, RiskGate, RiskLimits
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_count_owed_events import _bars_1m
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -194,14 +198,14 @@ def test_growth_arm_ids_reach_the_gate_only_on_a_demo_probe_only_account() -> No
 
 
 def test_icm_demo_registers_gs1_and_gs1c_at_the_same_size_on_their_own_pot() -> None:
-    raw = yaml.safe_load((ROOT / "config" / "accounts.yaml").read_text())["accounts"]["icm-demo"]["exploration"]
+    raw = yaml.safe_load(PRE_FOCUS_ACCOUNTS.read_text())["accounts"]["icm-demo"]["exploration"]
     gs1, gs1c = raw["arms"]["GS1"], raw["arms"]["GS1C"]
     assert gs1["sizing"] == gs1c["sizing"] == "growth"
     assert gs1["max_loss"] == gs1c["max_loss"] and gs1["style"] == gs1c["style"] == "growth"
     others = {k for k, v in raw["arms"].items() if v.get("sizing") == "growth"}
     assert others == {"GS1", "GS1C"}
     for acc_id in ("icm-probe", "vantage-demo"):
-        accs = yaml.safe_load((ROOT / "config" / "accounts.yaml").read_text())["accounts"]
+        accs = yaml.safe_load(PRE_FOCUS_ACCOUNTS.read_text())["accounts"]
         assert not any(v.get("sizing") == "growth" for v in accs[acc_id].get("exploration", {}).get("arms", {}).values())
 
 
