@@ -1,6 +1,7 @@
 """scripts/profile_arm_rules.py (lane L7): the host's arm list, the sampled closes and one timed close."""
 from __future__ import annotations
 
+import functools
 import importlib.util
 import sys
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 
 from goldbot.data.resample import ticks_to_1m
 from goldbot.data.synthetic import synthetic_ticks
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,6 +23,10 @@ def prof():
     mod = importlib.util.module_from_spec(spec)
     sys.modules["profile_arm_rules"] = mod
     spec.loader.exec_module(mod)
+    # the profiler's host arm lists: the pre-focus registrations (tests/pre_focus.py); the live file registers only
+    # the six box-learn rows since 2026-12-19, and this tool goes with the arms' code in W2-W4
+    mod.host_cases = functools.partial(mod.host_cases, accounts_file=PRE_FOCUS_ACCOUNTS)
+    mod.minute_cases = functools.partial(mod.minute_cases, accounts_file=PRE_FOCUS_ACCOUNTS)
     return mod
 
 
