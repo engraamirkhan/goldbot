@@ -25,8 +25,8 @@ def prof():
     spec.loader.exec_module(mod)
     # the profiler's host arm lists: the pre-focus registrations (tests/pre_focus.py); the live file registers only
     # the six box-learn rows since 2026-12-19, and this tool goes with the arms' code in W2-W4
-    mod.host_cases = functools.partial(mod.host_cases, accounts_file=PRE_FOCUS_ACCOUNTS)
-    mod.minute_cases = functools.partial(mod.minute_cases, accounts_file=PRE_FOCUS_ACCOUNTS)
+    for name in ("host_cases", "minute_cases"):
+        setattr(mod, name, functools.partial(getattr(mod, name), accounts_file=PRE_FOCUS_ACCOUNTS))
     return mod
 
 
