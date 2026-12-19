@@ -17,6 +17,10 @@ from goldbot.engine import entry_refusals, exploration, refusals_novel
 from goldbot.engine.exploration import Arm, Pending
 from goldbot.research import har_abstention as har
 from goldbot.research.arms import Arm as SpecArm
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_entry_refusals import _obs, _spy_gate
 from tests.test_exploration_engine import LONG, _actions, _arm, _at, _engine, _sent
 from tests.test_exploration_engine import (
@@ -260,7 +264,7 @@ def test_no_active_gold_learning_arm_or_learning_control_is_registered_on_a_non_
     the vantage cohort's members are retired rows, skipped as before."""
     import yaml
     rows = {r["id"]: r for r in yaml.safe_load((ROOT / "config" / "exploration_arms.yaml").read_text())["arms"]}
-    accounts = yaml.safe_load((ROOT / "config" / "accounts.yaml").read_text())["accounts"]
+    accounts = yaml.safe_load(PRE_FOCUS_ACCOUNTS.read_text())["accounts"]
     bad = []
     for name, acc in accounts.items():
         if (acc or {}).get("broker") == "icm":
@@ -358,7 +362,7 @@ def test_vantage_cohort_learning_members_are_refused_by_n1a_and_still_recorded(t
     from goldbot.risk import RiskLimits
     from goldbot.telegram.approvals import ApprovalCenter
     from tests.test_exploration_engine import CLOSE, _Terminal
-    acc = acc_mod.load_accounts(logins=False)["vantage-demo"]
+    acc = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["vantage-demo"]
     cfg = exploration.config_for(acc)
     assert cfg is not None
     by = {a.arm_id: a for a in cfg.arms}

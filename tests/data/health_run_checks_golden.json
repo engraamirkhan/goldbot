@@ -446,11 +446,6 @@
    "no trial registry"
   ],
   [
-   "vantage_cohort_end_due",
-   "ok",
-   "vantage-demo since 2026-12-02: entries london:entry 0/50, newyork:entry 0/50 (0 in all, n/a at the quote); weekly cap bound in no week"
-  ],
-  [
    "learning_jobs",
    "ok",
    "no learning job has a run under the contract yet"
@@ -1043,11 +1038,6 @@
    "cpcv_evidence",
    "ok",
    "no trial registry"
-  ],
-  [
-   "vantage_cohort_end_due",
-   "ok",
-   "vantage-demo since 2026-12-02: entries london:entry 0/50, newyork:entry 0/50 (0 in all, n/a at the quote); weekly cap bound in no week"
   ],
   [
    "learning_jobs",

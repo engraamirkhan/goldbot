@@ -28,6 +28,7 @@ from goldbot.risk import RiskLimits
 from goldbot.risk.gate import Stage
 from goldbot.specialists.session_open import SessionOpenSpecialist
 from goldbot.telegram.approvals import ApprovalCenter
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS  # config/accounts.yaml before the 2026-12-19 focus
 
 TICKS = synthetic_ticks("2025-03-03", "2025-03-08", ticks_per_minute=1, seed=5)
 CLOSE = pd.Timestamp("2025-03-04 20:00", tz="UTC")        # a Tuesday 15m close in market hours
@@ -937,9 +938,14 @@ def test_the_two_hosts_ship_the_adr_0043_budget_with_exploration_on():
     # prereg-amendment-2026-11-20-gd1-asia-learning.md: a swing pot of one slot for GD1P at the £40 swing cap
     assert {k: (v.gbp, v.max_open) for k, v in probe.pots.items()} == {"scalp": (None, 19), "intraday": (None, 12),
                                                                         "swing": (None, 1)}
-    assert {a.max_loss for a in probe.arms.values() if a.style == "swing"} == {40.0}
     assert {k: (v.gbp, v.max_open) for k, v in demo.pots.items()} == {"scalp": (None, 11), "intraday": (None, 10),
                                                                        "swing": (None, 3), "growth": (80, 2)}
+    # focus 2026-12-19: only box-learn-v1's six rows stay on icm-probe (tests/test_focus_registered_arms.py); the per-arm
+    # caps below are those of the arms registered before it (tests/pre_focus.py), kept until W3 removes their rules
+    assert {a.max_loss for a in probe.arms.values()} == {25.0, 40.0, 65.0} and not demo.arms
+    accs = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
+    probe, demo = accs["icm-probe"].exploration, accs["icm-demo"].exploration
+    assert {a.max_loss for a in probe.arms.values() if a.style == "swing"} == {40.0}
     assert {a.max_loss for a in probe.arms.values() if a.style == "scalp"} == {6.5}
     # LB/LBC; I0-<key>; £30 the red-box week's arms (prereg-amendment-2026-11-15-redbox-week.md: the intraday ceiling)
     # ADR 0095: RBR15, a cohort arm, at the cohort's GBP 15 per-arm cap

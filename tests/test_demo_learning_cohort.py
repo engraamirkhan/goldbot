@@ -40,6 +40,10 @@ from goldbot.research.arms import Arm as SpecArm
 from goldbot.research.self_retrain import PRENAMED
 from goldbot.risk import RiskLimits
 from goldbot.telegram.approvals import ApprovalCenter
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_exploration_engine import CLOSE, LONG, LOSS, QUALIFIED, _actions, _at, _rule, _sent, _Terminal
 
 ROOT = Path(__file__).parents[1]
@@ -48,7 +52,7 @@ CONTROLS = ("LCZ1P", "LCZ2P", "LCZ5P", "LCZ3D", "LCZ9D", "LCZ10D", "F1C", "RBRC1
 
 
 def _accounts() -> dict[str, Any]:
-    return yaml.safe_load((ROOT / "config" / "accounts.yaml").read_text())["accounts"]
+    return yaml.safe_load(PRE_FOCUS_ACCOUNTS.read_text())["accounts"]
 
 
 def _spec_rows() -> dict[str, SpecArm]:
@@ -71,7 +75,7 @@ def test_the_cohort_is_exactly_the_ten_arms_the_self_retrain_judges_and_lives_on
 
 
 def test_the_cohort_caps_are_15_per_arm_50_a_week_one_open_each_until_2027_01_15() -> None:
-    co = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)["icm-probe"].exploration.cohort
+    co = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["icm-probe"].exploration.cohort
     assert co is not None
     assert (co.arm_loss_cap_gbp, co.week_loss_cap_gbp, co.max_open_per_arm) == (15.0, 50.0, 1)
     assert (co.since, co.until) == ("2026-11-24", "2027-01-15")
@@ -79,7 +83,7 @@ def test_the_cohort_caps_are_15_per_arm_50_a_week_one_open_each_until_2027_01_15
 
 
 def test_every_cohort_arm_trades_the_minimum_lot_and_one_trade_never_loses_more_than_its_cap() -> None:
-    acc = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)["icm-probe"]
+    acc = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["icm-probe"]
     for arm_id in PRENAMED:
         reg = acc.exploration.arms[arm_id]
         assert reg.sizing == "min_lot" and reg.adds == 0 and reg.unit_lots is None, arm_id
@@ -114,7 +118,7 @@ def test_gd1_is_not_in_the_cohort_and_keeps_its_learning_block_and_registrations
 
 
 def test_no_live_account_names_a_cohort_and_a_cohort_off_a_demo_probe_only_account_is_refused() -> None:
-    accounts = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)
+    accounts = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     assert all(a.exploration.cohort is None for a in accounts.values() if a.mode != "demo")
     probe = accounts["icm-probe"]
     with pytest.raises(ValueError):
@@ -134,7 +138,7 @@ def _cohort(**kw: Any) -> dict[str, Any]:
     ({"cohort": {"arms": ["NOPE"]}}, "not registered"),
 ])
 def test_a_cohort_arm_that_is_a_control_unregistered_or_above_the_arm_cap_is_refused_at_load(change, why) -> None:
-    probe = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)["icm-probe"]
+    probe = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["icm-probe"]
     ex = probe.exploration.model_dump()
     ex["arms"]["Z1P"] = change.get("exploration_arm", ex["arms"]["Z1P"])
     ex["cohort"] = _cohort(**change.get("cohort", {}))
@@ -150,7 +154,7 @@ def test_a_cohort_runs_at_most_60_days_and_its_arm_cap_is_within_its_weekly_cap(
 
 
 def test_a_cohort_arm_registered_on_a_second_account_of_the_same_broker_is_refused() -> None:
-    accounts = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)
+    accounts = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     assert acc_mod.cohort_clashes(accounts.values()) is None
     demo = accounts["icm-demo"]
     ex = demo.exploration.model_dump()
@@ -162,7 +166,7 @@ def test_a_cohort_arm_registered_on_a_second_account_of_the_same_broker_is_refus
 
 def _vantage_with(*, cohort: bool) -> acc_mod.Account:
     """The shipped vantage-demo, with or without its cohort (its arms registered either way)."""
-    van = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)["vantage-demo"]
+    van = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["vantage-demo"]
     ex = van.exploration.model_dump()
     if not cohort:
         ex["cohort"] = None
@@ -173,7 +177,7 @@ def test_a_cohort_arm_on_another_broker_needs_that_accounts_own_cohort() -> None
     """prereg-amendment-2026-12-01-vantage-learning-cohort.md section 5: vantage-demo registering RBR15 without a
     cohort of its own is a clash (its orders would be bound by no cohort); with its own cohort naming RBR15 there is
     none. Only the frozen pair and the seven ids pass."""
-    probe = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)["icm-probe"]
+    probe = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["icm-probe"]
     clash = acc_mod.cohort_clashes([probe, _vantage_with(cohort=False)])
     assert clash is not None and "RBR15" in clash and "vantage-demo" in clash
     assert acc_mod.cohort_clashes([probe, _vantage_with(cohort=True)]) is None
@@ -187,7 +191,7 @@ def test_vantage_cohort_ships_the_rl_v1_vantage_arms_with_tighter_caps() -> None
     an hour, each at most icm-probe's; until at most 2027-01-15; the members keep icm-probe's per-trade caps at the
     minimum lot, no control; only RBR15, S1A and S1B are not role learning (rule 4: the others are N-1a refused)."""
     from goldbot.research.rl_update import ARMS
-    accounts = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)
+    accounts = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     van, probe = accounts["vantage-demo"], accounts["icm-probe"]
     co, ico = van.exploration.cohort, probe.exploration.cohort
     assert co is not None and ico is not None
@@ -219,7 +223,7 @@ def test_vantage_cohort_ships_the_rl_v1_vantage_arms_with_tighter_caps() -> None
 def test_an_account_naming_a_cohort_on_vantage_is_not_demo_unlimited() -> None:
     """Rule 3 (config pin): an unlimited account lifts the cohort's caps (ADR 0097), so every non-icm account with a
     cohort is demo_unlimited false; `Account._cohort_fenced` refuses it at load too."""
-    accounts = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)
+    accounts = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     named = [a for a in accounts.values() if a.exploration.cohort is not None and a.broker != "icm"]
     assert [a.account_id for a in named] == ["vantage-demo"]
     assert all(a.demo_unlimited is False for a in named)
@@ -509,7 +513,7 @@ def test_entry_silence_counts_the_cohort_arms_as_supply_only_inside_since_until(
     from goldbot.engine.exploration import ledger_db
     from goldbot.ops import entry_silence as es
     from goldbot.ops.health import DEFAULT_SESSIONS
-    probe = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)["icm-probe"]
+    probe = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["icm-probe"]
     shipped = es.supply_for(probe, ["1m", "5m", "15m", "30m", "1h", "4h"])
     assert shipped is not None and shipped.cohort is not None
     assert {a: shipped.arms[a].blocked for a in PRENAMED} == dict.fromkeys(PRENAMED, "spec retired")
@@ -559,7 +563,7 @@ def test_the_health_detail_shows_the_cohort_week_to_date_pnl_and_the_weekly_hold
 def test_every_self_retrain_arm_is_replay_only_or_named_in_a_cohort_on_an_account_that_registers_it() -> None:
     """Quant C1: the self-retrain's candidate rows never stop, whatever the cohort does."""
     rows = _spec_rows()
-    accounts = acc_mod.load_accounts(ROOT / "config" / "accounts.yaml", logins=False)
+    accounts = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     for arm_id in PRENAMED:
         named = [n for n, a in accounts.items() if a.exploration.cohort is not None
                  and arm_id in a.exploration.cohort.arms and arm_id in a.exploration.arms]

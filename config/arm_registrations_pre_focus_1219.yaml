@@ -1,0 +1,256 @@
+# Exploration arm registrations as they ran before the focus de-registration of 2026-12-19 (owner directive
+# 2026-12-15, ADR 0125; ruling docs/research/ruling-2026-12-15-focus.md). A RECORD, never loaded by an engine or the
+# RiskGate: goldbot/api/strategy_labels.py reads it only for an arm config/accounts.yaml no longer registers, so the
+# board keeps labelling and pairing such an arm's past trades as they ran (its sleeve, its control share, its
+# accounts: a Vantage arm is never paired with an ICM control). `control: true` = registered with a control_share;
+# `cohort` = the arms of the account's learning cohort (the cross-broker pair's vantage side is never paired from).
+# Generated from main e3d30777 config/accounts.yaml; never edited by hand. Goes with the strategy board's
+# retired-arm rows (W5).
+icm-demo:
+  broker: icm
+  arms:
+    I0: { style: intraday, control: true }
+    I2A: { style: intraday }
+    I2B: { style: intraday }
+    MB15: { style: intraday }
+    MB30: { style: intraday }
+    MB1H: { style: intraday }
+    MSA15: { style: intraday }
+    G1A: { style: intraday }
+    G1C: { style: intraday, control: true }
+    XBB15: { style: intraday }
+    XTV1: { style: intraday }
+    XEQ15: { style: intraday }
+    XSO15: { style: intraday }
+    XIMNY: { style: intraday }
+    XIMLN: { style: intraday }
+    XAD1H: { style: intraday }
+    XMR15: { style: intraday }
+    XMR1H: { style: intraday }
+    C1H: { style: intraday, control: true }
+    F2A: { style: intraday }
+    F2C: { style: intraday, control: true }
+    OBR15: { style: intraday }
+    BXR15: { style: intraday }
+    BXR30: { style: intraday }
+    BXR1H: { style: intraday }
+    W0: { style: swing, control: true }
+    W1A: { style: swing }
+    W1B: { style: swing }
+    W2: { style: swing }
+    WFRI: { style: swing }
+    PDC4: { style: swing }
+    C30A: { style: swing }
+    C30C: { style: swing, control: true }
+    BXR4H: { style: swing }
+    Z4D: { style: scalp }
+    Z6D: { style: scalp }
+    Z7D: { style: scalp }
+    ZCD: { style: scalp, control: true }
+    LCZ4D: { style: scalp, control: true }
+    LCZ6D: { style: scalp, control: true }
+    LCZ7D: { style: scalp, control: true }
+    GS1: { style: growth }
+    GS1C: { style: growth, control: true }
+    IEX15: { style: intraday, control: true }
+    IEX1H: { style: intraday, control: true }
+    GD1D: { style: swing }
+    GD1CD: { style: swing, control: true }
+    RBR15RL: { style: intraday }
+    RBRC15: { style: intraday, control: true }
+icm-probe:
+  broker: icm
+  cohort: [RBR15, Z3D, Z1P, Z9D, Z10D, S1A, S1B, F1A, Z2P, Z5P]
+  arms:
+    S0: { style: scalp, control: true }
+    S0R: { style: scalp, control: true }
+    S1A: { style: scalp }
+    S1B: { style: scalp }
+    S2A: { style: scalp }
+    S2B: { style: scalp }
+    S3A: { style: scalp }
+    S3B: { style: scalp }
+    S4: { style: scalp }
+    S5A: { style: scalp }
+    S5B: { style: scalp }
+    F1A: { style: scalp }
+    F1C: { style: scalp, control: true }
+    KA15: { style: scalp }
+    XC15: { style: scalp, control: true }
+    Z1P: { style: scalp }
+    Z2P: { style: scalp }
+    Z5P: { style: scalp }
+    Z3D: { style: scalp }
+    Z9D: { style: scalp }
+    Z10D: { style: scalp }
+    LCZ3D: { style: scalp, control: true }
+    LCZ9D: { style: scalp, control: true }
+    LCZ10D: { style: scalp, control: true }
+    Z8P: { style: scalp }
+    Z7P: { style: scalp }
+    Z4P: { style: scalp }
+    LCS5A: { style: scalp, control: true }
+    LCS5B: { style: scalp, control: true }
+    LCZ1P: { style: scalp, control: true }
+    LCZ2P: { style: scalp, control: true }
+    LCZ4P: { style: scalp, control: true }
+    LCZ5P: { style: scalp, control: true }
+    LCZ7P: { style: scalp, control: true }
+    S0-XAGUSD: { style: scalp, control: true }
+    I0-XAGUSD: { style: intraday, control: true }
+    S0-XAUEUR: { style: scalp, control: true }
+    I0-XAUEUR: { style: intraday, control: true }
+    S0-US500: { style: scalp, control: true }
+    I0-US500: { style: intraday, control: true }
+    S0-USTEC: { style: scalp, control: true }
+    I0-USTEC: { style: intraday, control: true }
+    S0-DE40: { style: scalp, control: true }
+    I0-DE40: { style: intraday, control: true }
+    S0-UK100: { style: scalp, control: true }
+    I0-UK100: { style: intraday, control: true }
+    S0-EURUSD: { style: scalp, control: true }
+    I0-EURUSD: { style: intraday, control: true }
+    S0-USDJPY: { style: scalp, control: true }
+    I0-USDJPY: { style: intraday, control: true }
+    S0-GBPUSD: { style: scalp, control: true }
+    I0-GBPUSD: { style: intraday, control: true }
+    S0-AUDUSD: { style: scalp, control: true }
+    I0-AUDUSD: { style: intraday, control: true }
+    S0-USDCAD: { style: scalp, control: true }
+    I0-USDCAD: { style: intraday, control: true }
+    S0-USDCHF: { style: scalp, control: true }
+    I0-USDCHF: { style: intraday, control: true }
+    S0-NZDUSD: { style: scalp, control: true }
+    I0-NZDUSD: { style: intraday, control: true }
+    S0-XTIUSD: { style: scalp, control: true }
+    I0-XTIUSD: { style: intraday, control: true }
+    LB-US500: { style: intraday }
+    LBC-US500: { style: intraday, control: true }
+    LB-DE40: { style: intraday }
+    LBC-DE40: { style: intraday, control: true }
+    LB-XTIUSD: { style: intraday }
+    LBC-XTIUSD: { style: intraday, control: true }
+    LB-EURUSD: { style: intraday }
+    LBC-EURUSD: { style: intraday, control: true }
+    LB-USDJPY: { style: intraday }
+    LBC-USDJPY: { style: intraday, control: true }
+    LB-XAGUSD: { style: intraday }
+    LBC-XAGUSD: { style: intraday, control: true }
+    LB-USTEC: { style: intraday }
+    LBC-USTEC: { style: intraday, control: true }
+    LB-GBPUSD: { style: intraday }
+    LBC-GBPUSD: { style: intraday, control: true }
+    LB-UK100: { style: intraday }
+    LBC-UK100: { style: intraday, control: true }
+    LB-AUDUSD: { style: intraday }
+    LBC-AUDUSD: { style: intraday, control: true }
+    LB-USDCAD: { style: intraday }
+    LBC-USDCAD: { style: intraday, control: true }
+    LB-USDCHF: { style: intraday }
+    LBC-USDCHF: { style: intraday, control: true }
+    LB-NZDUSD: { style: intraday }
+    LBC-NZDUSD: { style: intraday, control: true }
+    LB-XAUEUR: { style: intraday }
+    LBC-XAUEUR: { style: intraday, control: true }
+    RB15: { style: intraday }
+    RBC15: { style: intraday, control: true }
+    RB1H: { style: intraday }
+    RBC1H: { style: intraday, control: true }
+    RB4H: { style: intraday }
+    RBC4H: { style: intraday, control: true }
+    RBR15: { style: intraday }
+    RBR15RL: { style: intraday }
+    RBRC15: { style: intraday, control: true }
+    RBR1H: { style: intraday }
+    RBRC1H: { style: intraday, control: true }
+    RBR4H: { style: intraday }
+    RBRC4H: { style: intraday, control: true }
+    GD1P: { style: swing }
+    GD1CP: { style: swing, control: true }
+vantage-demo:
+  broker: vantage
+  cohort: [RBR15, Z3D, Z5P, Z9D, Z10D, S1A, S1B]
+  arms:
+    VI0: { style: intraday, control: true }
+    VI2A: { style: intraday }
+    VI2B: { style: intraday }
+    VMB15: { style: intraday }
+    VMB30: { style: intraday }
+    VMB1H: { style: intraday }
+    VMS15: { style: intraday }
+    VXRIP1H: { style: intraday }
+    VXRT1H: { style: intraday }
+    VXFK1H: { style: intraday }
+    VXTL1H: { style: intraday }
+    VXTV2: { style: intraday }
+    VXBO1H: { style: intraday }
+    VXBO15: { style: intraday }
+    VXTR1H: { style: intraday }
+    VC1H: { style: intraday, control: true }
+    VEX15: { style: intraday, control: true }
+    VEX1H: { style: intraday, control: true }
+    KSQ1: { style: intraday }
+    PDC1: { style: intraday }
+    VW0: { style: swing, control: true }
+    VW1A: { style: swing }
+    VW1B: { style: swing }
+    VW2: { style: swing }
+    DON4: { style: swing }
+    Z6V: { style: scalp }
+    Z7V: { style: scalp }
+    ZCV: { style: scalp, control: true }
+    LCZ6V: { style: scalp, control: true }
+    LCZ7V: { style: scalp, control: true }
+    S0-GBPJPY: { style: scalp, control: true }
+    I0-GBPJPY: { style: intraday, control: true }
+    S0-EURGBP: { style: scalp, control: true }
+    I0-EURGBP: { style: intraday, control: true }
+    S0-EURJPY: { style: scalp, control: true }
+    I0-EURJPY: { style: intraday, control: true }
+    S0-AUDJPY: { style: scalp, control: true }
+    I0-AUDJPY: { style: intraday, control: true }
+    S0-EURAUD: { style: scalp, control: true }
+    I0-EURAUD: { style: intraday, control: true }
+    S0-GBPAUD: { style: scalp, control: true }
+    I0-GBPAUD: { style: intraday, control: true }
+    S0-BTCUSD: { style: scalp, control: true }
+    I0-BTCUSD: { style: intraday, control: true }
+    S0-XAUJPY: { style: scalp, control: true }
+    I0-XAUJPY: { style: intraday, control: true }
+    S0-USINDEX: { style: scalp, control: true }
+    I0-USINDEX: { style: intraday, control: true }
+    S0-US30: { style: scalp, control: true }
+    I0-US30: { style: intraday, control: true }
+    LB-GBPJPY: { style: intraday }
+    LBC-GBPJPY: { style: intraday, control: true }
+    LB-EURGBP: { style: intraday }
+    LBC-EURGBP: { style: intraday, control: true }
+    LB-EURJPY: { style: intraday }
+    LBC-EURJPY: { style: intraday, control: true }
+    LB-AUDJPY: { style: intraday }
+    LBC-AUDJPY: { style: intraday, control: true }
+    LB-EURAUD: { style: intraday }
+    LBC-EURAUD: { style: intraday, control: true }
+    LB-GBPAUD: { style: intraday }
+    LBC-GBPAUD: { style: intraday, control: true }
+    LB-BTCUSD: { style: intraday }
+    LBC-BTCUSD: { style: intraday, control: true }
+    LB-XAUJPY: { style: intraday }
+    LBC-XAUJPY: { style: intraday, control: true }
+    LB-USINDEX: { style: intraday }
+    LBC-USINDEX: { style: intraday, control: true }
+    LB-US30: { style: intraday }
+    LBC-US30: { style: intraday, control: true }
+    RBR15: { style: intraday }
+    Z3D: { style: scalp }
+    Z5P: { style: scalp }
+    Z9D: { style: scalp }
+    Z10D: { style: scalp }
+    S1A: { style: scalp }
+    S1B: { style: scalp }
+    RBR15RL: { style: intraday }
+    RBRC15: { style: intraday, control: true }
+    LCZ3D: { style: scalp, control: true }
+    LCZ5P: { style: scalp, control: true }
+    LCZ9D: { style: scalp, control: true }
+    LCZ10D: { style: scalp, control: true }

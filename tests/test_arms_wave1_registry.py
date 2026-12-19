@@ -13,6 +13,10 @@ from goldbot.ops import accounts as acc_mod
 from goldbot.research import arms
 from goldbot.research.arm_rules_specialist import build_specialist
 
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
+
 SPEC = Path(__file__).resolve().parents[1] / "config" / "exploration_arms.yaml"
 ICM = {"XBB15": "box_break", "XTV1": "smc_structure", "XEQ15": "eq_liquidity_run", "XSO15": "session_open",
        "XIMNY": "intraday_momentum", "XIMLN": "intraday_momentum", "XAD1H": "asia_drift", "XMR15": "mean_reversion",
@@ -31,7 +35,7 @@ def spec() -> dict[str, arms.Arm]:
 
 @pytest.fixture(scope="module")
 def accounts() -> dict[str, acc_mod.Account]:
-    return acc_mod.load_accounts(logins=False)
+    return acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
 
 
 def test_wave_one_adds_nineteen_hash_frozen_arm_ids(spec) -> None:
@@ -92,5 +96,5 @@ def test_the_intraday_pot_is_the_cfos_and_no_other_limit_moves(accounts, account
 
 def test_live_accounts_stay_disabled_and_no_login_is_written(accounts) -> None:
     assert not accounts["icm-live"].enabled and not accounts["vantage-live"].enabled
-    raw = (SPEC.parent / "accounts.yaml").read_text()
+    raw = PRE_FOCUS_ACCOUNTS.read_text()
     assert all(line.split("#")[0].strip() == "login: null" for line in raw.splitlines() if "login:" in line.split("#")[0])

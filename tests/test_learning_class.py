@@ -24,6 +24,10 @@ import yaml
 from goldbot.engine import exploration
 from goldbot.ops import accounts as acc_mod
 from goldbot.research import arms
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_exploration_engine import QUALIFIED
 from tests.test_learning_mi import MI_ARMS, MI_CONTROLS
 
@@ -215,7 +219,7 @@ def test_a_qualification_citing_a_learning_k_row_is_refused(tmp_path) -> None:
 
 # ------------------------------------------------------------------------------------------------ the account
 def _account(arm_id: str, **reg: Any) -> acc_mod.Account:
-    acc = acc_mod.load_accounts(logins=False)["icm-probe"]
+    acc = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["icm-probe"]
     arms_ = {**acc.exploration.arms, arm_id: acc.exploration.arms[arm_id].model_copy(update=reg)}
     return acc.model_copy(update={"exploration": acc.exploration.model_copy(update={"arms": arms_})})
 
@@ -304,7 +308,7 @@ def test_the_spec_registers_every_fixed_bracket_arm_the_gate_refused_as_a_learni
 
 def test_each_learning_loss_cap_is_twenty_times_its_arms_per_trade_cap() -> None:
     spec = {a.id: a for a in arms.load_arms(SPEC)}
-    accounts = acc_mod.load_accounts(logins=False)
+    accounts = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     for acc_id, per in LEARNING.items():
         for arm_id in per:
             cap = accounts[COHORT_MOVED.get(arm_id, acc_id)].exploration.arms[arm_id].max_loss
@@ -332,7 +336,7 @@ def test_without_its_k_rows_every_learning_arm_and_dedicated_control_is_refused_
 
 
 def test_every_learning_arm_is_registered_on_its_account_with_its_control_and_no_growth_or_adds() -> None:
-    accounts = acc_mod.load_accounts(logins=False)
+    accounts = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     for acc_id, per in LEARNING.items():
         for arm_id, control in per.items():
             own = accounts[COHORT_MOVED.get(arm_id, acc_id)].exploration.arms

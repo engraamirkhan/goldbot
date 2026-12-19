@@ -143,11 +143,14 @@ def test_the_health_line_warns_only_when_an_end_condition_holds_and_is_absent_wi
         con.close()
 
 
-def test_the_shipped_vantage_cohort_is_counted_by_the_health_line():
-    """The shipped config names vantage-demo's cohort, so the line reports it (no rows yet: ok, zero counts)."""
+def test_the_health_line_is_absent_since_the_focus_removed_the_shipped_vantage_cohort():
+    """Focus 2026-12-19 (ADR 0125): the shipped config names no cohort, so the line reports nothing (no WARN, no FAIL).
+    With the config as it was before (tests/pre_focus.py) it reported vantage-demo's (no rows yet: ok, zero counts)."""
     from goldbot.ops.accounts import load_accounts
-    accs = [a for a in load_accounts(logins=False).values() if a.enabled]
+    from tests.pre_focus import PRE_FOCUS_ACCOUNTS
     con = sqlite3.connect(":memory:")
     con.execute("CREATE TABLE exploration_trades (client_order_id TEXT, account_id TEXT, ts_ns INTEGER, body TEXT)")
+    assert vc.judge(con, [a for a in load_accounts(logins=False).values() if a.enabled], NOW) is None
+    accs = [a for a in load_accounts(PRE_FOCUS_ACCOUNTS, logins=False).values() if a.enabled]
     got = vc.judge(con, accs, NOW)
     assert got is not None and got.status == "ok" and got.reason.startswith("vantage-demo since 2026-12-02")

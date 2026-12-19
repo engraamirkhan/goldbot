@@ -24,6 +24,10 @@ from goldbot.research import arms
 from goldbot.research import rl_posterior as P
 from goldbot.risk.gate import Intent, RiskGate, RiskLimits
 from tests import test_exploration_demo_limits as tl
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_dp_serving_guarantees import _dp_engine, _intent, _learn, _refused, _state
 from tests.test_exploration_demo_limits import (
     _rules as _rules,  # noqa: F401  (autouse: the test rules, £1 at a stop)
@@ -583,7 +587,7 @@ def test_every_rl_refusal_has_owner_text_and_a_reward_class():
 def test_no_account_serves_rl_yet_and_rbr15rl_is_rbr15_body_on_icm_probe():
     """Reading 1: rl_policy stays null on every account (Phase B is its own config PR); RBR15RL is RBR15's rule body
     byte for byte under its own id and hash, registered on icm-probe beside its base."""
-    accs = acc_mod.load_accounts(logins=False)
+    accs = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     assert not any(a.rl_policy for a in accs.values())
     rows = {r.id: r for r in arms.load_arms(exploration.SPEC_PATH, check_hash=True)}
     rl, base = rows["RBR15RL"], rows["RBR15"]

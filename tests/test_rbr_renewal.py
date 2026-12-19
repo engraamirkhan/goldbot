@@ -15,6 +15,10 @@ from goldbot.engine import arm_snapshot, exit_policy, exploration
 from goldbot.ops import accounts as acc_mod
 from goldbot.research import arms
 
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
+
 OLD_END, NEW_END = "2026-12-31T22:00:00Z", "2027-06-30T22:00:00Z"
 # each row's frozen hash on origin/main before the renewal (the amendment's registry check names these seven)
 OLD_HASH = {"RBR15": "9881bb8a197f047a", "RBR1H": "ffb5ce616cf45374", "RBR4H": "5545f66c7894ee01",
@@ -63,7 +67,7 @@ def test_rbr_renewal_changes_only_end_utc(tmp_path: Path) -> None:
     # RBR15RL's body is still RBR15's byte for byte, and the family loads on icm-probe (check_families at load)
     base = rows["RBR15"]
     assert (rl.rule, rl.timeframe, rl.params, rl.max_open) == (base.rule, base.timeframe, base.params, base.max_open)
-    accs = acc_mod.load_accounts(logins=False)
+    accs = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     cfg = exploration.config_for(accs["icm-probe"])
     assert cfg is not None and {"RBR15", "RBR15RL"} <= {a.arm_id for a in cfg.arms}
     exit_policy.check_families(cfg.arms, cfg.base_specs)

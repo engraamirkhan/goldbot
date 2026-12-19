@@ -24,6 +24,10 @@ from goldbot.engine import exploration
 from goldbot.research import arms, geo_v1
 from goldbot.research import registry as R
 
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
+
 GEO_ROWS = ("Z9DGEO", "Z10DGEO", "Z5PGEO", "Z3DGEO", "RBR15GEO")
 PREREG = "docs/research/prereg-2026-12-11-geo-v1.md"
 DAY = pd.Timestamp("2026-12-15", tz="UTC")          # inside the GEO rows' learning run (since 12-14, until 01-15)
@@ -130,7 +134,7 @@ def _pre_closure_config() -> Any:
     from goldbot.ops import accounts as acc_mod
     from goldbot.ops.accounts import ExplorationArm
     from tests.test_learning_replay_only_control import _changed
-    acc = acc_mod.load_accounts(logins=False)["icm-probe"]
+    acc = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["icm-probe"]
     assert acc.exploration is not None
     caps = {g: ExplorationArm(style="intraday" if g == "RBR15GEO" else "scalp",
                               max_loss=15.0 if g == "RBR15GEO" else 6.5) for g in GEO_ROWS}

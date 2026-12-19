@@ -24,6 +24,10 @@ from goldbot.research.autodisc.gen_combine import family_spec
 from goldbot.research.autodisc.ledger import LedgerError, SearchLedger
 from goldbot.research.autodisc.spec import ExitTemplate, Leaf, StrategySpec, spec_hash
 
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
+
 ROOT = Path(__file__).resolve().parents[1]
 NOW = pd.Timestamp("2026-10-29 12:00", tz="UTC")
 T2R = ExitTemplate(stop="atr_1.0", target="2R")
@@ -37,7 +41,7 @@ def spec(i: int = 0) -> StrategySpec:
 
 @pytest.fixture
 def env(tmp_path: Path) -> dict[str, Any]:
-    shutil.copy(ROOT / "config" / "accounts.yaml", tmp_path / "accounts.yaml")
+    shutil.copy(PRE_FOCUS_ACCOUNTS, tmp_path / "accounts.yaml")
     shutil.copy(ROOT / "config" / "spec_arms.yaml", tmp_path / "spec_arms.yaml")
     (tmp_path / "prereg.md").write_text("# forward read\n## d1\nthe reading rule\n")
     subprocess.run(["git", "init", "-q", "-b", "feature/autodisc-arm", str(tmp_path)], check=True)
@@ -73,7 +77,7 @@ def test_a_survivor_is_journalled_with_its_ledger_k_and_honesty_results_then_run
     cfg = X.config_for(acc, X.SPEC_PATH, env["spec_arms_path"])
     assert cfg is not None and reg.arm_id in {a.arm_id for a in cfg.arms}
     # the rest of the account is byte for byte what it was, plus one line
-    before = (ROOT / "config" / "accounts.yaml").read_text().splitlines()
+    before = PRE_FOCUS_ACCOUNTS.read_text().splitlines()
     after = env["accounts_path"].read_text().splitlines()
     assert len(after) == len(before) + 1 and [x for x in after if x not in before] == [
         f"        {reg.arm_id}: {{ style: intraday, max_loss: {reg.max_loss:g} }}  # ADR 0058 spec_rule, spec "
@@ -440,5 +444,5 @@ def test_a_registration_the_engine_would_demote_at_load_is_refused(monkeypatch):
     fake = SimpleNamespace(arms=(SimpleNamespace(arm_id="Q1"),), demoted={"Q1": "EVIDENCE-ONLY-ORDERS: no evidence"})
     monkeypatch.setattr(R.X, "config_for", lambda *a, **k: fake)
     with pytest.raises(R.RegistrationRefused, match="demoted at load"):
-        R._validate("arms: []\n", (ROOT / "config" / "accounts.yaml").read_text(), "icm-demo", "Q1",
+        R._validate("arms: []\n", PRE_FOCUS_ACCOUNTS.read_text(), "icm-demo", "Q1",
                     ROOT / "config" / "exploration_arms.yaml")

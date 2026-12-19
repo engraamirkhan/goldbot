@@ -22,6 +22,10 @@ from goldbot.research import rl_posterior as P
 from goldbot.research import rl_update as U
 from goldbot.research.rl_log import RlDecision, event_key, record_decision
 from tests import test_exploration_demo_limits as tl
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_candidate_claim import REJECTED, _gate_for
 from tests.test_dp_serving_guarantees import _learn, _obs_mu, _refused
 from tests.test_exploration_demo_limits import (
@@ -474,7 +478,7 @@ def test_rbr15rl_is_registered_on_each_variant_account_with_rl_policy_null():
     are on icm-demo, icm-probe and vantage-demo (each variant's account), with rl_policy null on every account (Phase
     B is its own config PR). icm-demo has no RBR15, so RBR15RL is its sole sender; on icm-probe and vantage-demo the
     base is present (the cohort) and the family is whole."""
-    accs = acc_mod.load_accounts(logins=False)
+    accs = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     assert all(a.rl_policy is None for a in accs.values())
     on = ["icm-demo", "icm-probe", "vantage-demo"]
     assert sorted(aid for aid, a in accs.items() if "RBR15RL" in a.exploration.arms) == on
@@ -493,7 +497,7 @@ def test_rbr15rl_is_retired_since_rl_v1_closed_by_dependency_so_it_neither_sends
     row = {a.id: a for a in arms.load_arms(arms.REPO_ROOT / "config" / "exploration_arms.yaml")}["RBR15RL"]
     assert (row.retired_day, row.control_mode, arms.arm_hash(row)) == ("2026-12-07", "broker", row.config_hash)
     assert "rl-v1 closed by dependency" in str(row.retired_rule)
-    accs = acc_mod.load_accounts(logins=False)
+    accs = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     for aid in ("icm-demo", "icm-probe", "vantage-demo"):
         cfg = exploration.config_for(accs[aid])
         assert cfg is not None
