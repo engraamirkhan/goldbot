@@ -842,3 +842,26 @@ It changes no arm, cap, kill, gate, K or hash.
       is a kill, not this read.
     - (d) Before the read is booked, the Stage B read checks that the effective spec equals (a)/(b) field by field. It
       refuses on any difference. Any change is a new label hash and a quant signature, never a rewrite.
+
+Items 43 and 44 were added the same day after the quant-reviewer signed item 42 (quant ruling 2026-12-21, outcome-blind:
+the official read ledger holds one `started` row for key 6fc9a51d and no `done`). Item 42 (d) is implemented only in
+`scripts/research/box_learn_stage_b.py` before `record_read_once` (never in a CODE_FILES file, which would change the
+read key): `LabelSpec().label_hash()` equals both Stage A manifests' label hash and the literal cc164fad, and
+`LabelSpec().swap` equals (a) field by field, or the read refuses; failing-first test in `tests/test_box_learn_stage_b.py`.
+
+43. **Swap-fragile check (report-only, decides nothing).** Known bias of (a): it is price-scaled only, so longs in
+    2010-17 are charged about twice the real carry (conservative, up to about 0.1 R on 4h held to the time exit) and
+    shorts are charged 0 (anti-conservative, about 0.005 R a night, up to about 0.03 R on 4h). Before the read is
+    booked, the evaluator fixes this check: for every PASS cell it recomputes the kept-set mean with shorts paying
+    -20 USD/lot at ref 3900, using `nights` from labels.parquet. A PASS that fails it is labelled "swap-fragile" in the
+    report. The verdict, K and the pass rule are unchanged.
+44. **Prefix-leg evidence from the legs ledger (G0 `--legs-from`).** The prefix-leg evidence of item 36 may come from
+    the legs ledger of commit 06f43e1b under L1-L7 of the quant ruling of 2026-12-21; read key, K, §B5 and §10
+    unchanged. In short: the diff from 06f43e1b touches only the Stage B script, its test and docs, CODE_FILES are
+    byte-identical and the read recomputes key 6fc9a51d (L1); the ledger's commit is an ancestor of the read commit and
+    the prefix functions are AST-identical at both (L2); the ledger's run matches commit, n 500 and seed 20261215, and
+    its inputs hash is recomputed, else the read refuses before booking with no fallback (L3); missing events are
+    computed at the read and completeness is judged under the read-time C5 mask (L4); the hashes of the C5 result, every
+    bars file, the calendar and legs-passed.json go into the booking ref (L5); the fill leg and upstream PIT tests
+    still run inside the read (L6); no legs process runs at the read (L7). It applies only once the quant re-signs the
+    built change as harness-only before the booking (tests first, L8); otherwise the remaining legs rerun in full.
