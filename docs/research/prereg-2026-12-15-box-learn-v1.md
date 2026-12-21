@@ -822,3 +822,23 @@ branch research/box-learn-model, so the two new items are 40 and 41.
     rebuilt. A fill whose replay is target_passed is left out of the Execution mean and counted.
 41. **Lifecycle retirement.** The arm_lifecycle 'worse than twin' retirement is an existing kill-only rule and applies;
     it is not this read.
+
+## Card errata rev 5f (2026-12-21, research-director, quant condition of 2026-12-18; outcome-blind: 0 BXL/BXLC rows labelled, no Stage B outcome computed; K-neutral)
+
+Numbers 34-39 are used by erratum 5e on the branch research/box-learn-model and 40-41 by 5d above, so this item is 42.
+It changes no arm, cap, kill, gate, K or hash.
+
+42. **The SwapSpec of record, pinned beside label hash cc164fad.** §A2's "swap per actual rollover crossed, with
+    Wednesday x3" and item 31's "paid swap per rollover" are charged with these values, written here by value. They are
+    never read from a settings default at run time:
+    - (a) **History labels (Stage A/B, `box_learn_labels`):** `SwapSpec(long_usd_per_lot=-60.0, short_usd_per_lot=0.0,
+      triple_weekday=2, server_tz="Europe/Athens", contract_oz=100.0, ref_price_usd=3900.0, seven_night=False)`, equal
+      to `SwapSpec.research_shipped()` at main 6e7ff729 and harness 0ee55345. The rate scales with the trade's own price.
+    - (b) **Demo replay legs, arm and twin alike (item 24 Edge and £-vs-twin, `box_learn_net.binding_net_r`):** the same
+      values with `ref_price_usd=None` (fixed dollars, priced today), equal to `SwapSpec.shipped()`. One spec serves both
+      legs. `None` (no swap) is never binding. The broker-measured rate in force at decision_utc is reported as a
+      sensitivity. If its paid side exceeds (b) on either side, the stricter of the two decides any PASS.
+    - (c) The engine's fill-minus-replay kill (`data_arm_kills`) keeps the engine's spec, flagged `swap_unknown`. That
+      is a kill, not this read.
+    - (d) Before the read is booked, the Stage B read checks that the effective spec equals (a)/(b) field by field. It
+      refuses on any difference. Any change is a new label hash and a quant signature, never a rewrite.
