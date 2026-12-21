@@ -8,6 +8,8 @@ import json
 import pickle
 import subprocess
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -205,20 +207,56 @@ def test_a_killed_legs_run_resumes_where_it_stopped_under_the_same_commit(S, two
     assert (len(first), len(then)) == (4, 2) and not set(first) & set(then)
 
 
+def _change_run(S, two_tfs: Path, monkeypatch: pytest.MonkeyPatch, change: str) -> int:
+    if change == "commit":
+        monkeypatch.setattr(S, "clean_commit", lambda: "d" * 40)
+    elif change == "inputs":
+        _tamper(two_tfs, "features", "mfi_k1", 2)
+    return 4 if change == "n" else 3
+
+
+@pytest.mark.parametrize("change", ["commit", "n", "inputs"])
+def test_a_legs_ledger_of_another_commit_size_or_input_is_never_overwritten(S, two_tfs, tmp_path, monkeypatch, change):
+    _fake_rebuild(S, monkeypatch, two_tfs)
+    assert S.legs(_legs_args(tmp_path, two_tfs)) == 0
+    ledger = tmp_path / "out" / "legs-passed.json"
+    before = ledger.read_bytes()
+    n = _change_run(S, two_tfs, monkeypatch, change)
+    seen = _fake_rebuild(S, monkeypatch, two_tfs)
+    with pytest.raises(SystemExit, match="REFUSED: .*legs-passed.json holds .* another run"):
+        S.legs(_legs_args(tmp_path, two_tfs, n))
+    assert ledger.read_bytes() == before and seen == []
+
+
 @pytest.mark.parametrize("change", ["commit", "n", "inputs"])
 def test_a_saved_event_is_not_reused_under_another_commit_size_or_input(S, two_tfs, tmp_path, monkeypatch, change):
     _fake_rebuild(S, monkeypatch, two_tfs)
     assert S.legs(_legs_args(tmp_path, two_tfs)) == 0
-    n = 3
-    if change == "commit":
-        monkeypatch.setattr(S, "clean_commit", lambda: "d" * 40)
-    elif change == "n":
-        n = 4
-    else:
-        _tamper(two_tfs, "features", "mfi_k1", 2)
+    n = _change_run(S, two_tfs, monkeypatch, change)
     seen = _fake_rebuild(S, monkeypatch, two_tfs)
-    S.legs(_legs_args(tmp_path, two_tfs, n))
+    args = _legs_args(tmp_path, two_tfs, n)
+    args.out = tmp_path / "fresh"                                     # a new ledger: the old one is never reused
+    S.legs(args)
     assert len(seen) == 6
+
+
+def test_a_legs_ledger_of_another_run_with_nothing_passed_is_replaced(S, two_tfs, tmp_path, monkeypatch):
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "legs-passed.json").write_text(json.dumps({"run": {"commit": "d" * 40}, "passed": {}}))
+    _fake_rebuild(S, monkeypatch, two_tfs)
+    assert S.legs(_legs_args(tmp_path, two_tfs)) == 0
+    assert json.loads((tmp_path / "out" / "legs-passed.json").read_text())["run"]["commit"] == "c" * 40
+
+
+def test_a_partial_legs_ledger_given_to_the_prefix_leg_computes_only_the_remainder(S, two_tfs, tmp_path, monkeypatch):
+    _fake_rebuild(S, monkeypatch, two_tfs, die_after=4)
+    with pytest.raises(KeyboardInterrupt):
+        S.legs(_legs_args(tmp_path, two_tfs))
+    passed = json.loads((tmp_path / "out" / "legs-passed.json").read_text())["passed"]
+    seen = _fake_rebuild(S, monkeypatch, two_tfs)
+    p = S.prefix_leg(two_tfs, ["15m", TF], 3, BM.FROZEN.boot_seed, Path("."), passed=passed)
+    assert len(seen) == 2 and p["ok"]
+    assert S.prefix_complete(p, ["15m", TF], 3, MASKED)
 
 
 def test_a_mismatched_event_fails_the_legs_and_is_checked_again(S, two_tfs, tmp_path, monkeypatch):
@@ -272,7 +310,8 @@ class World:
         mp.setattr(BM, "require_k_booked", lambda *a, **k: [])
         mp.setattr("goldbot.research.registry.n_trials_effective", lambda rows: 10)
         mp.setattr(S, "clean_commit", lambda: "c" * 40)
-        mp.setattr(S, "load", lambda *a, **k: (inp, object(), {"read_hash": "h"}))
+        self.info: dict[str, Any] = {"read_hash": "h", **{w: {"label_hash": S.LABEL_HASH} for w in S.WINDOWS}}
+        mp.setattr(S, "load", lambda *a, **k: (inp, object(), self.info))
         mp.setattr(S, "fill_leg", lambda *a, **k: {"ok": True})
         mp.setattr(S, "prefix_leg", self._prefix)
         mp.setattr(S, "upstream", lambda: {"ok": True})
@@ -285,7 +324,8 @@ class World:
 
     def _prefix(self, *a: Any, **k: Any) -> dict[str, Any]:
         self.calls.append("prefix")
-        assert k.get("passed") is None and k.get("save") is None, "the read trusts no saved cell"
+        assert k.get("save") is None, "the read never writes a legs ledger"
+        self.passed = k.get("passed")
         return self.prefix
 
     def _history(self, *a: Any, data_legs: Any, **k: Any) -> Any:
@@ -422,6 +462,239 @@ def test_final_minutes_counts_oof_candidates_without_a_minute_at_the_close(S, tm
                        "decision_utc": [close - pd.Timedelta(hours=4), close, close - pd.Timedelta(hours=3), close]})
     got = S.final_minutes(tmp_path, ev)
     assert got == {"4h": {"n": 3, "no_minute_at_close": pytest.approx(2 / 3), "gap_15m_or_more": pytest.approx(1 / 3)}}
+
+
+def test_without_legs_from_the_read_trusts_no_saved_cell_and_books_the_same_ref(world):
+    key = f"key-{BM.FAMILY_MODEL}"
+    WN.record_read_once(world.ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": key}, resume_key=key)
+    assert world.read() == 0
+    assert world.passed is None
+    assert set(world.rows()[1]["ref"]) == {"read_key", "git_commit", "inputs_sha256"}
+
+
+# --------------------------------------------------------------- condition (d): the signed label spec (erratum 42)
+def test_the_runtime_label_spec_is_the_signed_one(S):
+    spec = S.BL.LabelSpec()
+    S.require_label_spec(spec, {w: {"label_hash": S.LABEL_HASH} for w in S.WINDOWS})
+    assert spec.label_hash() == S.LABEL_HASH and spec.swap.model_dump() == S.SWAP_42A
+
+
+def test_the_signed_swap_is_erratum_42a_long_minus_60_short_0_triple_wednesday_athens_100_oz_at_3900(S):
+    assert S.SWAP_42A == {"long_usd_per_lot": -60.0, "short_usd_per_lot": 0.0, "triple_weekday": 2,
+                          "server_tz": "Europe/Athens", "contract_oz": 100.0, "ref_price_usd": 3900.0,
+                          "seven_night": False}
+    assert S.LABEL_HASH.startswith("cc164fad") and len(S.LABEL_HASH) == 64
+
+
+def test_a_runtime_label_hash_other_than_the_signed_one_is_refused_before_anything_runs(S, world, monkeypatch):
+    monkeypatch.setattr(S.BL.LabelSpec, "label_hash", lambda self: "e" * 64)
+    with pytest.raises(SystemExit, match="label hash"):
+        world.read()
+    assert world.rows() == [] and world.calls == []
+
+
+def test_a_manifest_label_hash_other_than_the_signed_one_is_refused_before_anything_runs(world):
+    world.info["learn_old"] = {"label_hash": "e" * 64}
+    with pytest.raises(SystemExit, match="label hash"):
+        world.read()
+    assert world.rows() == [] and world.calls == []
+
+
+def test_a_swap_spec_other_than_erratum_42a_is_refused_even_under_the_signed_hash(S, world, monkeypatch):
+    from goldbot.labels.triple_barrier import SwapSpec
+    other = S.BL.LabelSpec(swap=SwapSpec(**{**S.SWAP_42A, "short_usd_per_lot": -20.0}))
+    monkeypatch.setattr(S.BL, "LabelSpec", lambda: SimpleNamespace(label_hash=lambda: S.LABEL_HASH, swap=other.swap))
+    with pytest.raises(SystemExit, match="swap"):
+        world.read()
+    assert world.rows() == [] and world.calls == []
+
+
+# ------------------------------------------------------------- --legs-from: the legs ledger as prefix-leg evidence
+def _git(repo: Path, *a: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def repo(S, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str]:
+    """A git repository holding this harness at one commit (the legs run's)."""
+    r = tmp_path / "repo"
+    (r / "scripts" / "research").mkdir(parents=True)
+    (r / S.HARNESS).write_text((ROOT / S.HARNESS).read_text())
+    _git(r, "init", "-q")
+    _git(r, "add", ".")
+    _git(r, "commit", "-qm", "legs")
+    monkeypatch.setattr(S, "ROOT", r)
+    return r, _git(r, "rev-parse", "HEAD")
+
+
+def _commit(repo: Path, path: str, edit: Callable[[str], str]) -> str:
+    p = repo / path
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(edit(p.read_text() if p.exists() else ""))
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "read")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def test_a_later_commit_that_changes_only_other_harness_code_tests_and_docs_keeps_the_prefix_evidence(S, repo):
+    r, legs = repo
+    _commit(r, S.HARNESS, lambda s: s.replace("The prefix leg alone", "The prefix leg on its own"))
+    _commit(r, "tests/test_box_learn_stage_b.py", lambda s: s + "x = 1\n")
+    now = _commit(r, "docs/research/card.md", lambda s: s + "erratum 43\n")
+    S.require_prefix_code(legs, now)
+
+
+@pytest.mark.parametrize(("name", "old", "new"), [
+    ("_rebuild_one", 'side="right"))]', 'side="left"))]'),
+    ("prefix_complete", "return bool(p[\"ok\"])", "return True"),
+    ("WARMUP_DAYS", "WARMUP_DAYS = 560", "WARMUP_DAYS = 561"),
+    ("_memo", "if len(runs) > 4:", "if len(runs) > 5:"),
+])
+def test_a_changed_prefix_function_body_refuses_the_legs_ledger(S, repo, name, old, new):
+    r, legs = repo
+    assert old in (r / S.HARNESS).read_text()
+    now = _commit(r, S.HARNESS, lambda s: s.replace(old, new, 1))
+    with pytest.raises(SystemExit, match=f"REFUSED: .*{name}"):
+        S.require_prefix_code(legs, now)
+
+
+def test_a_changed_module_outside_the_harness_refuses_the_legs_ledger(S, repo):
+    r, legs = repo
+    now = _commit(r, "goldbot/research/box_learn_candidates.py", lambda s: s + "x = 1\n")
+    with pytest.raises(SystemExit, match="box_learn_candidates"):
+        S.require_prefix_code(legs, now)
+
+
+def test_a_legs_commit_that_is_not_an_ancestor_of_the_read_commit_is_refused(S, repo):
+    r, legs = repo
+    _git(r, "checkout", "-qb", "side")
+    side = _commit(r, "docs/a.md", lambda s: "side\n")
+    _git(r, "checkout", "-q", "-")
+    now = _commit(r, "docs/b.md", lambda s: "main\n")
+    with pytest.raises(SystemExit, match="ancestor"):
+        S.require_prefix_code(side, now)
+    with pytest.raises(SystemExit, match="ancestor"):
+        S.require_prefix_code("f" * 40, now)
+
+
+class LegsWorld:
+    """`world` with --legs-from: a legs ledger of the read's own run, bars and calendar older than its commit."""
+
+    def __init__(self, S: ModuleType, world: World, tmp: Path, mp: pytest.MonkeyPatch) -> None:
+        self.S, self.world = S, world
+        self.bars = tmp / "bars"
+        (self.bars / "calendar").mkdir(parents=True)
+        for y in (2003, 2012, 2017, 2025):
+            (self.bars / f"xauusd_1m_dukascopy_{y}.parquet").write_text(f"bars{y}")
+        (self.bars / "calendar" / "us_calendar.parquet").write_text("calendar")
+        self.code_checked: list[tuple[str, str]] = []
+        self.born = time.time() + 3600                               # the legs commit: after every input above
+        self.running: list[str] = []
+        mp.setattr(S, "require_prefix_code", self._code)
+        mp.setattr(S, "commit_time", lambda c: self.born)
+        mp.setattr(S, "legs_running", lambda: self.running)
+        self.path = tmp / "legs" / "legs-passed.json"
+        self.path.parent.mkdir()
+        self.passed = {"learn/4h": ["a"], "learn_old/1h": ["b", "c"]}
+        self.write()
+
+    def _code(self, old: str, new: str) -> None:
+        """`require_prefix_code` on a history where only "c" * 40 is the read commit's ancestor (tested above)."""
+        self.code_checked.append((old, new))
+        if old != "c" * 40:
+            raise SystemExit(f"REFUSED: the legs commit {old} is not an ancestor of the read commit {new}")
+
+    def write(self, **run: Any) -> None:
+        r = {**self.S.legs_run(self.world.stage_a, list(BM.PRIMARY_TFS), 500, "c" * 40), **run}
+        self.path.write_text(json.dumps({"run": r, "passed": self.passed}))
+
+    def read(self, *extra: str) -> int:
+        return self.world.read("--legs-from", str(self.path), "--bars-dir", str(self.bars), *extra)
+
+
+@pytest.fixture
+def legs_world(S, world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LegsWorld:
+    return LegsWorld(S, world, tmp_path, monkeypatch)
+
+
+def test_legs_from_gives_the_prefix_leg_the_ledger_and_books_every_hash_it_rests_on(S, legs_world):
+    w = legs_world.world
+    assert legs_world.read() == 0
+    assert w.passed == legs_world.passed and legs_world.code_checked[0] == ("c" * 40, "c" * 40)
+    ref = w.rows()[0]["ref"]
+    lf = ref["legs_from"]
+    assert lf["ledger_sha256"] == S.sha256(legs_world.path) and lf["run_commit"] == "c" * 40
+    assert lf["c5-result"] == ref["inputs_sha256"]["c5-result"]
+    assert set(lf["bars_sha256"]) == {f"xauusd_1m_dukascopy_{y}.parquet" for y in (2003, 2012, 2017)}  # never 2025
+    assert set(lf["calendar_sha256"]) == {"us_calendar.parquet"}
+    rules = next(r for r in w.rows() if r["family"] == BM.FAMILY_RULES)
+    assert rules["ref"]["legs_from"] == lf
+
+
+@pytest.mark.parametrize(("run", "match"), [({"commit": "d" * 40}, "commit"), ({"n": 499}, "n"),
+                                            ({"seed": 1}, "seed"), ({"inputs_sha256": {}}, "inputs_sha256")])
+def test_a_legs_ledger_of_another_commit_size_seed_or_input_is_refused_before_anything_runs(legs_world, run, match):
+    legs_world.write(**run)
+    with pytest.raises(SystemExit, match=f"REFUSED: .*{match}"):
+        legs_world.read()
+    assert legs_world.world.rows() == [] and legs_world.world.calls == []
+
+
+def test_a_stage_a_input_changed_since_the_legs_run_is_refused(legs_world):
+    (legs_world.world.stage_a / "learn" / "features_4h.parquet").write_text("changed")
+    with pytest.raises(SystemExit, match="inputs_sha256"):
+        legs_world.read()
+    assert legs_world.world.rows() == []
+
+
+def test_legs_from_needs_the_read_size_of_500(legs_world):
+    legs_world.write(n=501)
+    with pytest.raises(SystemExit, match="500"):
+        legs_world.read("--prefix-n", "501")
+    assert legs_world.world.calls == []
+
+
+@pytest.mark.parametrize("what", ["c5", "bars", "calendar"])
+def test_an_input_newer_than_the_legs_commit_is_refused(S, legs_world, what):
+    p = {"c5": Path(BM.C5_RESULT), "bars": legs_world.bars / "xauusd_1m_dukascopy_2012.parquet",
+         "calendar": legs_world.bars / "calendar" / "us_calendar.parquet"}[what]
+    legs_world.born = p.stat().st_mtime - 1
+    with pytest.raises(SystemExit, match=f"REFUSED: .*{p.name}"):
+        legs_world.read()
+    assert legs_world.world.rows() == [] and legs_world.world.calls == []
+
+
+def test_a_running_legs_process_refuses_the_read(legs_world):
+    legs_world.running = ["123 python scripts/research/box_learn_stage_b.py legs --out x"]
+    with pytest.raises(SystemExit, match="legs process"):
+        legs_world.read()
+    assert legs_world.world.rows() == [] and legs_world.world.calls == []
+
+
+@pytest.mark.parametrize("what", ["ledger", "bars", "running"])
+def test_a_ledger_bars_or_legs_process_that_changes_during_the_data_legs_is_refused_before_booking(S, legs_world,
+                                                                                                    monkeypatch, what):
+    def upstream() -> dict[str, Any]:
+        if what == "ledger":
+            legs_world.passed = {**legs_world.passed, "learn/1h": ["z"]}
+            legs_world.write()
+        elif what == "bars":
+            (legs_world.bars / "xauusd_1m_dukascopy_2012.parquet").write_text("changed")
+        else:
+            legs_world.running = ["123 python scripts/research/box_learn_stage_b.py legs"]
+        return {"ok": True}
+    monkeypatch.setattr(S, "upstream", upstream)
+    with pytest.raises(SystemExit, match="REFUSED"):
+        legs_world.read()
+    assert legs_world.world.rows() == []
+
+
+def test_legs_running_finds_a_legs_process_and_not_a_read_with_legs_from(S, monkeypatch):
+    ps = ("1 python scripts/research/box_learn_stage_b.py read --legs-from x/legs-passed.json\n"
+          "2 .venv/bin/python scripts/research/box_learn_stage_b.py legs --out y\n3 python other.py legs\n")
+    monkeypatch.setattr(S.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=ps, returncode=0))
+    assert S.legs_running() == ["2 .venv/bin/python scripts/research/box_learn_stage_b.py legs --out y"]
 
 
 # ------------------------------------------------------------------------------------------------- the rehearsal mode

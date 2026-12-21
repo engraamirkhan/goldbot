@@ -10,7 +10,7 @@
         --ledger ~/tmp/cycle/rehearsal/ledger.jsonl --out ~/tmp/cycle/rehearsal
     # the booked read, ONCE (K trials 3474-3480 on the registry of record; books box_learn_v1/model and /rules)
     uv run python scripts/research/box_learn_stage_b.py read --registry state/research_registry.jsonl \
-        --ledger state/window_reads.jsonl
+        --ledger state/window_reads.jsonl [--legs-from ~/tmp/cycle/legs/legs-passed.json]
 
 `smoke` times every step of the read on one T: loading and the decision mask, the leak legs (shuffle on shuffled
 labels, planted on shuffled labels, truncation), the data legs (fill leg, a few prefix-truncation events, the upstream
@@ -20,15 +20,22 @@ stands in (timing only) and the output says so.
 
 `read` is the booked learn read (card errata rev 5e): refused on a dirty tree, on a verdict already written, on a
 ledger that cannot take the booking, below 500 prefix events per T and on any failed data leg, all before the read key
-is booked. The ledger row carries the commit and the sha256 of every input. Then the model leak legs (binding), the
-walk-forward, the seed gate, the per-cell verdicts, the learn PASS and the fitted decisions on disk, and only then the
-combination read under its own key. It runs its own data legs: cells saved by `legs` are never trusted.
+is booked; so is a runtime label spec other than the signed one (condition (d), erratum item 42). The ledger row
+carries the commit and the sha256 of every input. Then the model leak legs (binding), the walk-forward, the seed gate,
+the per-cell verdicts, the learn PASS and the fitted decisions on disk, and only then the combination read under its
+own key. It runs its own fill leg and upstream PIT tests every time. "The prefix-leg evidence of item 36 may come from
+the legs ledger of commit 06f43e1b under L1-L7; read key, K, §B5 and §10 unchanged" (quant ruling 2026-12-21, errata
+43/44): with `--legs-from` the events that ledger passed are not rebuilt again, the rest are, and the read refuses
+unless the ledger's commit is an ancestor whose prefix code is the same, its run key (commit, size 500, seed, input
+sha256s) is the read's, no `legs` process runs and no C5, bar or calendar file is newer than that commit; the sha256 of
+the ledger, the C5 result, the bars and the calendar go into the booking. Without it the read rebuilds every event.
 test_old and confirm are never read here (`box_learn_model.evaluator_read` is the evaluator's, never called).
 Outputs stay under ~/tmp (market-derived rows never enter the repository, ADR 0048).
 """
 from __future__ import annotations
 
 import argparse
+import ast
 import collections
 import contextlib
 import dataclasses
@@ -75,17 +82,28 @@ UPSTREAM = ("tests/test_box_learn.py", "tests/test_box_learn_features.py", "test
 LEVEL_COLS = tuple(c for c in BC.DECISION_COLS if c != "event_id")       # event_id is the key the rows are matched on
 FEATURE_KEYS = ["decision_utc", "side", "tf", "level"]                    # what the Stage A feature build passed
 PERMUTED = "REHEARSAL-PERMUTED|"                    # in every rehearsal's label hash: its key is never the read's
+HARNESS = "scripts/research/box_learn_stage_b.py"
+# quant ruling 2026-12-21, condition (d) of erratum item 42: the label spec the Stage A labels were built under
+# (manifests learn_old and learn) and its swap, item 42 (a); config.py is not in box_learn_model.CODE_FILES, so the read
+# key alone would not see a runtime spec that drifted from them
+LABEL_HASH = "cc164fad3cbfa8d3569233c361f6b091a0fc46cd1866712a3a694eec4745e39c"
+SWAP_42A = {"long_usd_per_lot": -60.0, "short_usd_per_lot": 0.0, "triple_weekday": 2, "server_tz": "Europe/Athens",
+            "contract_oz": 100.0, "ref_price_usd": 3900.0, "seven_night": False}
+# L1: what may differ between the legs ledger's commit and the read's (docs/ covers the card errata and fragments)
+LEGS_FROM_PATHS = (HARNESS, "tests/test_box_learn_stage_b.py", "HANDOFF.md")
 
 
 def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
+def git(*a: str) -> str:
+    return subprocess.run(["git", "-C", str(ROOT), *a], check=True, capture_output=True, text=True).stdout.strip()
+
+
 def clean_commit() -> str:
     """The commit of this tree. Refused when anything differs from it, untracked files included: a run is evidence
     for a commit only when that commit is what ran."""
-    def git(*a: str) -> str:
-        return subprocess.run(["git", "-C", str(ROOT), *a], check=True, capture_output=True, text=True).stdout.strip()
     dirty = git("status", "--porcelain")
     if dirty:
         raise SystemExit(f"REFUSED: the tree is dirty, commit first:\n{dirty}")
@@ -427,17 +445,27 @@ def smoke(a: argparse.Namespace) -> int:
     return 0
 
 
+def legs_run(stage_a: Path, tfs: Sequence[str], n: int, commit: str) -> dict[str, Any]:
+    """The run key of a legs ledger: the events it saved are evidence only under this commit, size, seed and inputs."""
+    return {"commit": commit, "n": n, "seed": BM.FROZEN.boot_seed,
+            "inputs_sha256": {f"{w}/{k}_{tf}": sha256(stage_a / w / f"{k}_{tf}.parquet")
+                              for w in WINDOWS for k in ("candidates", "features") for tf in tfs}}
+
+
 def legs(a: argparse.Namespace) -> int:
     """The prefix leg alone, at the read's own seed and size: no label, no booking. Each event found identical is
-    saved per cell, so a killed run resumes where it stopped under the same commit, size and input files. Evidence
-    that the read can be launched; the read itself runs its own legs and never opens this file."""
+    saved per cell, so a killed run resumes where it stopped under the same commit, size and input files. A ledger of
+    another run that holds passed events is refused, never reset (quant ruling 2026-12-21, gap 1: it may be the read's
+    `--legs-from` evidence); move it aside or pass another --out."""
     tfs = list(BM.PRIMARY_TFS)
-    run = {"commit": clean_commit(), "n": a.prefix_n, "seed": BM.FROZEN.boot_seed,
-           "inputs_sha256": {f"{w}/{k}_{tf}": sha256(a.stage_a / w / f"{k}_{tf}.parquet")
-                             for w in WINDOWS for k in ("candidates", "features") for tf in tfs}}
+    run = legs_run(a.stage_a, tfs, a.prefix_n, clean_commit())
     a.out.mkdir(parents=True, exist_ok=True)
     path = a.out / "legs-passed.json"
     old = json.loads(path.read_text()) if path.exists() else {}
+    if old.get("run") != run and any(old.get("passed") or {}):
+        held = {k: (old.get("run") or {}).get(k) for k in ("commit", "n", "seed")}
+        raise SystemExit(f"REFUSED: {path} holds passed events of another run {held} (input sha256s compared too); "
+                         f"it is not overwritten: move it aside or pass another --out")
     passed: dict[str, list[str]] = old["passed"] if old.get("run") == run else {}
 
     def save(cell: str, ids: list[str]) -> None:
@@ -447,6 +475,112 @@ def legs(a: argparse.Namespace) -> int:
                    workers=a.prefix_workers)
     print(json.dumps({"commit": run["commit"], **p}, indent=2, default=str))
     return 0 if p["ok"] else 1
+
+
+def require_label_spec(spec: BL.LabelSpec, info: Mapping[str, Any]) -> None:
+    """Condition (d) of erratum item 42 (quant ruling 2026-12-21): "refuse unless BL.LabelSpec().label_hash() == both
+    manifests' label_hash == literal cc164fad... and BL.LabelSpec().swap.model_dump() == the literal (a) values"."""
+    got = {"runtime": spec.label_hash(), **{w: info[w]["label_hash"] for w in WINDOWS}}
+    if set(got.values()) != {LABEL_HASH}:
+        raise SystemExit(f"REFUSED: label hash {got} is not the signed {LABEL_HASH} (erratum 42, condition (d))")
+    if spec.swap.model_dump() != SWAP_42A:
+        raise SystemExit(f"REFUSED: the runtime swap {spec.swap.model_dump()} is not erratum 42 (a) {SWAP_42A}")
+
+
+def prefix_code(src: str) -> dict[str, str]:
+    """The AST of every top-level function, assignment and import the prefix leg reaches from `prefix_leg` and
+    `prefix_complete` (by name, transitively), keyed by name. Line numbers and comments are not part of it."""
+    tree = ast.parse(src)
+    defs: dict[str, str] = {}
+    refs: dict[str, set[str]] = {}
+    for node in tree.body:
+        names: list[str] = []
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names = [node.name]
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = [t.id for t in targets if isinstance(t, ast.Name)]
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for al in node.names:
+                name = al.asname or al.name.split(".")[0]
+                defs[name] = f"{getattr(node, 'module', None)}:{al.name}:{al.asname}"
+                refs[name] = set()
+            continue
+        for name in names:
+            defs[name] = ast.dump(node)
+            refs[name] = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+    todo, seen = ["prefix_leg", "prefix_complete"], set()
+    while todo:
+        name = todo.pop()
+        if name in seen or name not in defs:
+            continue
+        seen.add(name)
+        todo.extend(refs[name])
+    return {k: defs[k] for k in sorted(seen)}
+
+
+def require_prefix_code(run_commit: str, commit: str) -> None:
+    """L1 and L2 of the quant ruling 2026-12-21: the legs ledger's commit is an ancestor of the read's; between them
+    only this harness, its test and docs changed; and the prefix leg's code in this harness is the same AST at both."""
+    ok = subprocess.run(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", run_commit, commit],
+                        capture_output=True).returncode == 0
+    if not ok:
+        raise SystemExit(f"REFUSED: the legs commit {run_commit} is not an ancestor of the read commit {commit}")
+    changed = [f for f in git("diff", "--name-only", run_commit, commit).splitlines()
+               if f not in LEGS_FROM_PATHS and not f.startswith("docs/")]
+    if changed:
+        raise SystemExit(f"REFUSED: since the legs commit {run_commit} files beyond the harness changed: {changed}")
+    old, new = (prefix_code(git("show", f"{c}:{HARNESS}")) for c in (run_commit, commit))
+    differ = sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k))
+    if differ:
+        raise SystemExit(f"REFUSED: the prefix leg's code changed since the legs commit {run_commit}: {differ}")
+
+
+def commit_time(commit: str) -> float:
+    return float(git("show", "-s", "--format=%ct", commit))
+
+
+def legs_running() -> list[str]:
+    """L7: every `box_learn_stage_b.py legs` process on this machine (a running one still writes its ledger)."""
+    ps = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, check=True).stdout
+    return [x.strip() for x in ps.splitlines() if "box_learn_stage_b.py" in x and "legs" in x.split()]
+
+
+def legs_from(a: argparse.Namespace, commit: str, tfs: Sequence[str]) -> tuple[dict[str, list[str]], dict[str, Any]]:
+    """The legs ledger `a.legs_from` as the read's prefix-leg evidence (quant ruling 2026-12-21, L2-L7): its passed
+    events and what is booked about it. Refused on any mismatch, never a fallback."""
+    if running := legs_running():
+        raise SystemExit(f"REFUSED: a legs process is running (its ledger still changes): {running}")
+    if a.prefix_n != PREFIX_MIN:
+        raise SystemExit(f"REFUSED: --legs-from is evidence at the read's size {PREFIX_MIN} only, not {a.prefix_n}")
+    path = a.legs_from.expanduser().resolve()
+    led = json.loads(path.read_text())
+    run, passed = led.get("run") or {}, led.get("passed")
+    if not isinstance(passed, dict) or not all(
+            isinstance(v, list) and all(isinstance(i, str) for i in v) for v in passed.values()):
+        raise SystemExit(f"REFUSED: {path} holds no per-cell list of passed events")
+    require_prefix_code(str(run.get("commit")), commit)                              # L1, L2
+    want = legs_run(a.stage_a, tfs, PREFIX_MIN, str(run.get("commit")))            # L3, inputs hashed now
+    if run != want:
+        raise SystemExit(f"REFUSED: the legs ledger's run differs from the read's in "
+                         f"{sorted(k for k in want.keys() | run.keys() if run.get(k) != want.get(k))}")
+    lo = min(max(2003, (WN.bounds(w)[0] - pd.Timedelta(days=WARMUP_DAYS)).year) for w in WINDOWS)
+    hi = max((WN.bounds(w)[1] - pd.Timedelta(1, "ns")).year for w in WINDOWS)
+    bars = [f for f in sorted(a.bars_dir.glob("xauusd_1m_dukascopy_*.parquet"))         # what _rebuild reads
+            if lo <= int(f.stem.rsplit("_", 1)[1]) <= hi]
+    cal = a.bars_dir / "calendar"
+    cals = [cal] if cal.is_file() else sorted(cal.glob("*.parquet"))
+    c5 = Path(BM.C5_RESULT)
+    if not bars or not cals:
+        raise SystemExit(f"REFUSED: no bar or calendar files for {lo}-{hi} under {a.bars_dir}")
+    born = commit_time(run["commit"])                    # before the legs run's first write: L5, conservatively
+    late = [f.name for f in (c5, *bars, *cals) if f.stat().st_mtime >= born]
+    if late:
+        raise SystemExit(f"REFUSED: written after the legs commit {run['commit']}: {late}")
+    return passed, {"run_commit": run["commit"], "ledger_sha256": sha256(path),          # L5
+                    "events_in_ledger": sum(len(v) for v in passed.values()), "c5-result": sha256(c5),
+                    "bars_sha256": {f.name: sha256(f) for f in bars},
+                    "calendar_sha256": {f.name: sha256(f) for f in cals}}
 
 
 def input_shas(stage_a: Path, tfs: Sequence[str], registry: Path) -> dict[str, str]:
@@ -545,8 +679,10 @@ def _read(a: argparse.Namespace, tfs: list[str], *, rehearsal: bool) -> int:
     BM.require_k_booked(rows, ("all",), ("rules",))          # the combination read's K row
     from goldbot.research.registry import n_trials_effective
     k_eff = n_trials_effective(rows)
+    legs = legs_from(a, commit, tfs) if a.legs_from else None
     log(f"read: commit {commit}, loading the fit windows {tfs}")
     inp, out, info = load(a.stage_a, tfs, spec, False, c5_required=True)      # refused without the C5 result
+    require_label_spec(spec, info)
     if any(v.get("features_stub") for v in info.values() if isinstance(v, dict)):
         raise SystemExit("REFUSED: a features file is missing; the read never runs on a stub")
     read_hash = info["read_hash"]
@@ -562,7 +698,8 @@ def _read(a: argparse.Namespace, tfs: list[str], *, rehearsal: bool) -> int:
     log("read: fill leg")
     f = fill_leg(a.stage_a, tfs, spec)
     log(f"read: prefix leg ({a.prefix_n} events per T)")
-    p = prefix_leg(a.stage_a, tfs, a.prefix_n, ms.boot_seed, a.bars_dir, workers=a.prefix_workers)
+    p = prefix_leg(a.stage_a, tfs, a.prefix_n, ms.boot_seed, a.bars_dir, passed=legs[0] if legs else None,
+                   workers=a.prefix_workers)
     log("read: upstream PIT tests")
     u = upstream()
     data = BM.DataLegs(fill_ok=f["ok"], prefix_ok=prefix_complete(p, tfs, a.prefix_n, inp.excluded),
@@ -574,8 +711,12 @@ def _read(a: argparse.Namespace, tfs: list[str], *, rehearsal: bool) -> int:
     if (clean_commit(), input_shas(a.stage_a, tfs, a.registry)) != (commit, shas) or key != BM.read_key(
             inp, ms, family=BM.FAMILY_MODEL, window="learn", label_hash=read_hash):
         raise SystemExit("REFUSED before booking: the commit, the code or an input changed during the data legs")
+    if legs and legs_from(a, commit, tfs) != legs:                     # L7: the ledger, bars and calendar too
+        raise SystemExit("REFUSED before booking: the legs ledger or an input changed during the data legs")
     log("read: booking the read key")
-    evidence = {"git_commit": commit, "inputs_sha256": shas}
+    evidence: dict[str, Any] = {"git_commit": commit, "inputs_sha256": shas}
+    if legs:
+        evidence["legs_from"] = legs[1]
     WN.record_read_once(a.ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": key, **evidence}, resume_key=key)
     hr, gbm, nn = BM.history_read(inp, out, ms, registry_rows=rows, ledger=a.ledger, booked_read=key,
                                   label_hash=read_hash, k_eff=k_eff, data_legs=data, threads=a.threads, log=log)
@@ -641,6 +782,10 @@ def main(argv: list[str] | None = None) -> int:
         if name in ("rehearse", "read"):
             s.add_argument("--registry", type=Path, required=True)
             s.add_argument("--ledger", type=Path, required=True)
+            s.set_defaults(legs_from=None)
+        if name == "read":
+            s.add_argument("--legs-from", type=Path, help="a legs-passed.json: its passed events are the prefix "
+                           "leg's evidence under the quant ruling 2026-12-21 (L1-L7); the rest are rebuilt")
         if name != "smoke":
             s.add_argument("--prefix-workers", type=int, default=PREFIX_WORKERS, help="about 1.2 GB each")
     a = ap.parse_args(argv)
