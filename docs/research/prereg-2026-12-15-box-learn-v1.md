@@ -822,3 +822,46 @@ branch research/box-learn-model, so the two new items are 40 and 41.
     rebuilt. A fill whose replay is target_passed is left out of the Execution mean and counted.
 41. **Lifecycle retirement.** The arm_lifecycle 'worse than twin' retirement is an existing kill-only rule and applies;
     it is not this read.
+
+## Card errata rev 5f (2026-12-21, research-director, quant condition of 2026-12-18; outcome-blind: 0 BXL/BXLC rows labelled, no Stage B outcome computed; K-neutral)
+
+Numbers 34-39 are used by erratum 5e on the branch research/box-learn-model and 40-41 by 5d above, so this item is 42.
+It changes no arm, cap, kill, gate, K or hash.
+
+42. **The SwapSpec of record, pinned beside label hash cc164fad.** §A2's "swap per actual rollover crossed, with
+    Wednesday x3" and item 31's "paid swap per rollover" are charged with these values, written here by value. They are
+    never read from a settings default at run time:
+    - (a) **History labels (Stage A/B, `box_learn_labels`):** `SwapSpec(long_usd_per_lot=-60.0, short_usd_per_lot=0.0,
+      triple_weekday=2, server_tz="Europe/Athens", contract_oz=100.0, ref_price_usd=3900.0, seven_night=False)`, equal
+      to `SwapSpec.research_shipped()` at main 6e7ff729 and harness 0ee55345. The rate scales with the trade's own price.
+    - (b) **Demo replay legs, arm and twin alike (item 24 Edge and £-vs-twin, `box_learn_net.binding_net_r`):** the same
+      values with `ref_price_usd=None` (fixed dollars, priced today), equal to `SwapSpec.shipped()`. One spec serves both
+      legs. `None` (no swap) is never binding. The broker-measured rate in force at decision_utc is reported as a
+      sensitivity. If its paid side exceeds (b) on either side, the stricter of the two decides any PASS.
+    - (c) The engine's fill-minus-replay kill (`data_arm_kills`) keeps the engine's spec, flagged `swap_unknown`. That
+      is a kill, not this read.
+    - (d) Before the read is booked, the Stage B read checks that the effective spec equals (a)/(b) field by field. It
+      refuses on any difference. Any change is a new label hash and a quant signature, never a rewrite.
+
+Items 43 and 44 were added the same day after the quant-reviewer signed item 42 (quant ruling 2026-12-21, outcome-blind:
+the official read ledger holds one `started` row for key 6fc9a51d and no `done`). Item 42 (d) is implemented only in
+`scripts/research/box_learn_stage_b.py` before `record_read_once` (never in a CODE_FILES file, which would change the
+read key): `LabelSpec().label_hash()` equals both Stage A manifests' label hash and the literal cc164fad, and
+`LabelSpec().swap` equals (a) field by field, or the read refuses; failing-first test in `tests/test_box_learn_stage_b.py`.
+
+43. **Swap-fragile check (report-only, decides nothing).** Known bias of (a): it is price-scaled only, so longs in
+    2010-17 are charged about twice the real carry (conservative, up to about 0.1 R on 4h held to the time exit) and
+    shorts are charged 0 (anti-conservative, about 0.005 R a night, up to about 0.03 R on 4h). Before the read is
+    booked, the evaluator fixes this check: for every PASS cell it recomputes the kept-set mean with shorts paying
+    -20 USD/lot at ref 3900, using `nights` from labels.parquet. A PASS that fails it is labelled "swap-fragile" in the
+    report. The verdict, K and the pass rule are unchanged.
+44. **Prefix-leg evidence from the legs ledger (G0 `--legs-from`).** The prefix-leg evidence of item 36 may come from
+    the legs ledger of commit 06f43e1b under L1-L7 of the quant ruling of 2026-12-21; read key, K, §B5 and §10
+    unchanged. In short: the diff from 06f43e1b touches only the Stage B script, its test and docs, CODE_FILES are
+    byte-identical and the read recomputes key 6fc9a51d (L1); the ledger's commit is an ancestor of the read commit and
+    the prefix functions are AST-identical at both (L2); the ledger's run matches commit, n 500 and seed 20261215, and
+    its inputs hash is recomputed, else the read refuses before booking with no fallback (L3); missing events are
+    computed at the read and completeness is judged under the read-time C5 mask (L4); the hashes of the C5 result, every
+    bars file, the calendar and legs-passed.json go into the booking ref (L5); the fill leg and upstream PIT tests
+    still run inside the read (L6); no legs process runs at the read (L7). It applies only once the quant re-signs the
+    built change as harness-only before the booking (tests first, L8); otherwise the remaining legs rerun in full.
