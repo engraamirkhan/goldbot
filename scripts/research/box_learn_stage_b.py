@@ -522,11 +522,13 @@ def prefix_code(src: str) -> dict[str, str]:
 def require_prefix_code(run_commit: str, commit: str) -> None:
     """L1 and L2 of the quant ruling 2026-12-21: the legs ledger's commit is an ancestor of the read's; between them
     only this harness, its test and docs changed; and the prefix leg's code in this harness is the same AST at both."""
+    if not (isinstance(run_commit, str) and len(run_commit) == 40 and all(c in "0123456789abcdef" for c in run_commit)):
+        raise SystemExit(f"REFUSED: the legs ledger's commit {run_commit!r} is not a full 40-hex sha")
     ok = subprocess.run(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", run_commit, commit],
                         capture_output=True).returncode == 0
     if not ok:
         raise SystemExit(f"REFUSED: the legs commit {run_commit} is not an ancestor of the read commit {commit}")
-    changed = [f for f in git("diff", "--name-only", run_commit, commit).splitlines()
+    changed = [f for f in git("-c", "diff.renames=false", "diff", "--no-renames", "--name-only", run_commit, commit).splitlines()
                if f not in LEGS_FROM_PATHS and not f.startswith("docs/")]
     if changed:
         raise SystemExit(f"REFUSED: since the legs commit {run_commit} files beyond the harness changed: {changed}")

@@ -578,6 +578,25 @@ def test_a_legs_commit_that_is_not_an_ancestor_of_the_read_commit_is_refused(S, 
         S.require_prefix_code("f" * 40, now)
 
 
+def test_a_module_moved_into_docs_is_seen_as_a_change_outside_the_harness(S, repo):
+    r, legs = repo
+    base = _commit(r, "goldbot/research/m.py", lambda s: "x = 1\n")
+    (r / "docs").mkdir(exist_ok=True)
+    _git(r, "-c", "diff.renames=true", "mv", "goldbot/research/m.py", "docs/m.md")
+    _git(r, "commit", "-qm", "move")
+    now = _git(r, "rev-parse", "HEAD")
+    with pytest.raises(SystemExit, match="goldbot/research/m.py"):
+        S.require_prefix_code(base, now)
+
+
+@pytest.mark.parametrize("ref", ["HEAD", "abc1234"])
+def test_a_legs_ledger_commit_that_is_not_a_full_sha_is_refused(S, repo, ref):
+    r, legs = repo
+    now = _commit(r, "docs/c.md", lambda s: "x\n")
+    with pytest.raises(SystemExit, match="full 40-hex sha"):
+        S.require_prefix_code(ref, now)
+
+
 class LegsWorld:
     """`world` with --legs-from: a legs ledger of the read's own run, bars and calendar older than its commit."""
 
