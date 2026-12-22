@@ -49,6 +49,23 @@ def test_a_reclaimed_real_money_account_is_never_skipped(tmp_path: Path, job: An
         job(ctx, NOW)
 
 
+def test_a_marked_account_whose_bridge_answers_is_read_as_usual(tmp_path: Path) -> None:
+    from tests.test_broker_ledger import FakeBroker
+    reclaim.mark(tmp_path, ACC.account_id, "provider-stopped", now=NOW)
+    out = broker_ledger(_tick_ctx(tmp_path, lambda acc: FakeBroker(1000.0, [])), NOW)
+    assert "skipped" not in out[ACC.account_id] and out[ACC.account_id]["status"] == "ok"
+
+
+def test_a_reclaimed_account_beside_a_live_box_leaves_the_other_one_read(tmp_path: Path) -> None:
+    from tests.test_broker_ledger import FakeBroker
+    other = ACC.model_copy(update={"account_id": "icm-probe"})
+    reclaim.mark(tmp_path, ACC.account_id, "provider-stopped", now=NOW)
+    ctx = _tick_ctx(tmp_path, lambda acc: _boom(acc) if acc.account_id == ACC.account_id else FakeBroker(1000.0, []))
+    ctx.accounts = [ACC, other]
+    out = broker_ledger(ctx, NOW)
+    assert "reclaimed" in out[ACC.account_id]["skipped"] and out["icm-probe"]["status"] == "ok"
+
+
 def test_a_torn_marker_file_skips_nothing(tmp_path: Path) -> None:
     (tmp_path / reclaim.RECLAIM_FILE).write_bytes(b"not a database")
     with pytest.raises(RuntimeError, match="icm-demo: ConnectionError"):

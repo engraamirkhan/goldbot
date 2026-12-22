@@ -1833,11 +1833,12 @@ RECLAIMED_SKIP = ("reclaimed (P9-RECLAIM-EXPECTED, goldbot/ops/reclaim.py): its 
 
 def _reclaimed(ctx: JobContext) -> frozenset[str]:
     """The demo accounts the operator recorded as reclaimed (`python -m goldbot.ops.reclaim mark`): the read-only bridge
-    jobs (feed_reconcile, broker_ledger, tick_record) report them skipped instead of failing every run against a box
-    that no longer exists (incident 2026-12-22: 5 health FAILs a day after the 12-21 reclaim, none actionable). A
-    real-money account is never in it (its failure stays loud, security S1 of the reclaim review). A record on a box
-    that answers again is still visible: health WARNs "marked reclaimed but the bridge answers". An unreadable record
-    is no record (every account judged as usual, the FAIL direction). Never raises."""
+    jobs (feed_reconcile, broker_ledger, tick_record) still try the bridge and report its failure on such an account
+    as skipped instead of failing every run against a box that no longer exists (incident 2026-12-22: 5 health FAILs a
+    day after the 12-21 reclaim, none actionable). Health's rule, marked AND not answering: a box that answers again is
+    read as usual even if the record was never cleared (review L1 of e41696fa). A real-money account is never in it
+    (its failure stays loud, security S1 of the reclaim review). An unreadable record is no record (every account
+    judged as usual, the FAIL direction). Never raises."""
     from goldbot.ops import reclaim
     try:
         marks = reclaim.marked(ctx.state_dir)
@@ -1857,9 +1858,6 @@ def feed_reconcile(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     failed: list[str] = []
     gone = _reclaimed(ctx)
     for acc in ctx.accounts:
-        if acc.account_id in gone:
-            out[acc.account_id] = {"skipped": RECLAIMED_SKIP}
-            continue
         broker = None
         try:                                  # one unreachable terminal does not stop the other account's check
             broker = ctx.broker_for(acc)
@@ -1869,7 +1867,10 @@ def feed_reconcile(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
             rep = reconcile_account(ctx.store, broker, acc.account_id, acc.symbol, slot, state_dir=ctx.state_dir)
             out[acc.account_id] = rep.model_dump(mode="json", exclude={"account_id"})
         except Exception as exc:
-            failed.append(f"{acc.account_id}: {type(exc).__name__}: {exc}")
+            if acc.account_id in gone:        # marked AND not answering: the reclaimed state, not a failure (P9)
+                out[acc.account_id] = {"skipped": f"{RECLAIMED_SKIP} ({type(exc).__name__})"}
+            else:
+                failed.append(f"{acc.account_id}: {type(exc).__name__}: {exc}")
         finally:
             if broker is not None and hasattr(broker, "shutdown"):
                 broker.shutdown()
@@ -1893,9 +1894,6 @@ def broker_ledger(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     failed: list[str] = []
     gone = _reclaimed(ctx)
     for acc in ctx.accounts:
-        if acc.account_id in gone:
-            out[acc.account_id] = {"skipped": RECLAIMED_SKIP}
-            continue
         broker = None
         try:                                  # one unreachable terminal does not stop the other account's ledger
             broker = ctx.broker_for(acc)
@@ -1904,7 +1902,10 @@ def broker_ledger(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                 continue
             out[acc.account_id] = run_ledger(db, broker, acc, ctx.state_dir, slot, ctx.settings.ledger).summary()
         except Exception as exc:
-            failed.append(f"{acc.account_id}: {type(exc).__name__}: {exc}")
+            if acc.account_id in gone:        # marked AND not answering: the reclaimed state, not a failure (P9)
+                out[acc.account_id] = {"skipped": f"{RECLAIMED_SKIP} ({type(exc).__name__})"}
+            else:
+                failed.append(f"{acc.account_id}: {type(exc).__name__}: {exc}")
         finally:
             if broker is not None and hasattr(broker, "shutdown"):
                 broker.shutdown()
@@ -1945,9 +1946,7 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     out: dict[str, Any] = {}
     failed: list[str] = []
     gone = _reclaimed(ctx)
-    for acc_id in sorted(gone):
-        out[acc_id] = {"skipped": RECLAIMED_SKIP}
-    order = [a for a in _most_behind_first(ctx.state_dir, ctx.accounts) if a.account_id not in gone]
+    order = _most_behind_first(ctx.state_dir, ctx.accounts)
     paged = [a.account_id for a in order if getattr(a, "sessions", "broker") != "always_open"]
     for acc in order:
         if clock() >= deadline:
@@ -1991,7 +1990,10 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
                 out[key] = res
                 timeouts = timeouts + 1 if res.get("page_timeout") else 0
         except Exception as exc:
-            failed.append(f"{acc.account_id}: {type(exc).__name__}: {exc}")
+            if acc.account_id in gone:        # marked AND not answering: the reclaimed state, not a failure (P9)
+                out[acc.account_id] = {"skipped": f"{RECLAIMED_SKIP} ({type(exc).__name__})"}
+            else:
+                failed.append(f"{acc.account_id}: {type(exc).__name__}: {exc}")
         finally:
             if broker is not None and hasattr(broker, "shutdown"):
                 broker.shutdown()
@@ -2016,7 +2018,10 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
             res["second_pass"] = True
             out[acc.account_id] = res
         except Exception as exc:
-            failed.append(f"{acc.account_id} (second pass): {type(exc).__name__}: {exc}")
+            if acc.account_id in gone:
+                out[acc.account_id] = {"skipped": f"{RECLAIMED_SKIP} ({type(exc).__name__})"}
+            else:
+                failed.append(f"{acc.account_id} (second pass): {type(exc).__name__}: {exc}")
         finally:
             if broker is not None and hasattr(broker, "shutdown"):
                 broker.shutdown()

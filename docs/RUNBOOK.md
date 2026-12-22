@@ -458,7 +458,12 @@ reads the account as reclaimed only while that record exists AND the bridge does
    every one with a broker stop AND target (`sl`, `tp` in `open_risk_positions`); it WARNs, told once on Telegram,
    when one lacks either (set it in the broker's web or mobile terminal, or on demo accept and record it), when the
    rows are incomplete, or while the engine still writes its state (do the `systemctl` above). On a real-money
-   account an unproven position FAILs, CRITICAL. A record whose bridge answers again WARNs and the account is
+   account an unproven position FAILs, CRITICAL. The scheduler's bridge jobs (feed_reconcile, broker_ledger,
+   tick_record, tick_record_winter) still try the bridge and report a marked demo account `skipped: reclaimed` when
+   it does not answer (incident 2026-12-22; the disabled tunnel refuses at once, so no timeout is spent), and
+   `learning:broker_m1_capture` WARNs while the reference account is reclaimed. A `job:<name>` FAIL from a run before
+   the mark clears at the job's next slot, or now: `sudo systemctl start goldbot-run-job@<name>`, one job at a time.
+   Any new job that reads a bridge uses `goldbot.ops.jobs._reclaimed` the same way. A record whose bridge answers again WARNs and the account is
    judged as usual: after a rebuild (B5 passed, engine enabled) clear it:
    `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.reclaim clear <account>'`.
 3. Postmortem file `docs/incidents/<date>-<account>-host-reclaimed.md` from the template; minutes lost per account
