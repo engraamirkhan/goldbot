@@ -29,6 +29,7 @@ rebuilt, and a rebuild waits for a proven strategy (RUNBOOK 0.3f, no-spend rule)
 | 11:03-11:08 | instance states read STOPPED; START refused: rate-limited, then "disabled" |
 | 11:10 | RUNBOOK 0.3f step 1 (protection_check: 0 open) and step 2 (`reclaim mark`, engine and tunnel disabled) |
 | 11:11 | health 0 FAIL, three `reclaimed:` WARN lines |
+| 12-22 (cfo read) | all three instances now read TERMINATED (boot volumes remain); a start can no longer be tried, any rebuild is a new instance (hosting books s.9) |
 
 ## Root cause
 The provider trial that paid for the three boxes ended; the account was not upgraded (owner decision, 2026-12-15,
