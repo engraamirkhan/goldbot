@@ -1826,6 +1826,27 @@ def broker_m1_copy(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     return out
 
 
+# ---------------------------------------------------------------------------------------------- reclaimed boxes (P9)
+RECLAIMED_SKIP = ("reclaimed (P9-RECLAIM-EXPECTED, goldbot/ops/reclaim.py): its MT5 box is gone, nothing to read until "
+                  "the box is rebuilt and the record cleared")
+
+
+def _reclaimed(ctx: JobContext) -> frozenset[str]:
+    """The demo accounts the operator recorded as reclaimed (`python -m goldbot.ops.reclaim mark`): the read-only bridge
+    jobs (feed_reconcile, broker_ledger, tick_record) report them skipped instead of failing every run against a box
+    that no longer exists (incident 2026-12-22: 5 health FAILs a day after the 12-21 reclaim, none actionable). A
+    real-money account is never in it (its failure stays loud, security S1 of the reclaim review). A record on a box
+    that answers again is still visible: health WARNs "marked reclaimed but the bridge answers". An unreadable record
+    is no record (every account judged as usual, the FAIL direction). Never raises."""
+    from goldbot.ops import reclaim
+    try:
+        marks = reclaim.marked(ctx.state_dir)
+    except Exception:                          # noqa: BLE001 - a torn record skips nothing
+        log.warning("reclaim record unreadable: every account's bridge is read as usual")
+        return frozenset()
+    return frozenset(a.account_id for a in ctx.accounts if a.account_id in marks and a.mode != "live")
+
+
 def feed_reconcile(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     """Daily (design: Data architecture, D12/D20): per enabled account, the engine's tick-built 1m bars against the
     broker's own M1 over the last day (goldbot/data/crossfeed.py) -> dq_events, bars_1m_broker, state/reconcile_<acc>.json."""
@@ -1834,7 +1855,11 @@ def feed_reconcile(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
         return {"skipped": "no broker connection configured for the scheduler"}
     out: dict[str, Any] = {}
     failed: list[str] = []
+    gone = _reclaimed(ctx)
     for acc in ctx.accounts:
+        if acc.account_id in gone:
+            out[acc.account_id] = {"skipped": RECLAIMED_SKIP}
+            continue
         broker = None
         try:                                  # one unreachable terminal does not stop the other account's check
             broker = ctx.broker_for(acc)
@@ -1866,7 +1891,11 @@ def broker_ledger(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     db = Database.open(ctx.state_dir, "aux")
     out: dict[str, Any] = {}
     failed: list[str] = []
+    gone = _reclaimed(ctx)
     for acc in ctx.accounts:
+        if acc.account_id in gone:
+            out[acc.account_id] = {"skipped": RECLAIMED_SKIP}
+            continue
         broker = None
         try:                                  # one unreachable terminal does not stop the other account's ledger
             broker = ctx.broker_for(acc)
@@ -1915,7 +1944,10 @@ def tick_record(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     spent = f"job budget of {cfg.job_budget_s:.0f} s spent: pulled by a later run"
     out: dict[str, Any] = {}
     failed: list[str] = []
-    order = _most_behind_first(ctx.state_dir, ctx.accounts)
+    gone = _reclaimed(ctx)
+    for acc_id in sorted(gone):
+        out[acc_id] = {"skipped": RECLAIMED_SKIP}
+    order = [a for a in _most_behind_first(ctx.state_dir, ctx.accounts) if a.account_id not in gone]
     paged = [a.account_id for a in order if getattr(a, "sessions", "broker") != "always_open"]
     for acc in order:
         if clock() >= deadline:
