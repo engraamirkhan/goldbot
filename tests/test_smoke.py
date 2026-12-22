@@ -396,6 +396,22 @@ def test_smoke_state_sets_every_account_state_field(w):
     assert RiskGate().account_reasons(st, T0) == []
 
 
+def test_smoke_judges_a_fetch_after_a_stale_tick_but_before_the_wall_clock_as_known(w):
+    """TIER1-CALENDAR-WEEKEND-CLOCK: the tick is a day and a half old (Friday's close seen on Sunday), the calendar
+    was fetched two hours ago; that fetch is not in the future, so neither calendar flag is raised."""
+    w.limits = RiskLimits(tier2=Tier2Blackout(enabled=True))
+    w.broker.tick_lag_s = 36 * 3600.0
+    st = _state(w)
+    assert not st.tier1_calendar_unavailable and not st.calendar_unavailable
+
+
+def test_smoke_still_refuses_a_calendar_fetched_after_the_wall_clock(w):
+    w.limits = RiskLimits(tier2=Tier2Blackout(enabled=True))
+    w.events = w.events.assign(received_utc=T0 + pd.Timedelta(hours=1))
+    st = _state(w)
+    assert st.tier1_calendar_unavailable and st.calendar_unavailable
+
+
 def _set_risk(**kw: Any) -> Callable[[SimpleNamespace], None]:
     def f(w: SimpleNamespace) -> None:
         path = w.state / "risk_icm-demo.json"

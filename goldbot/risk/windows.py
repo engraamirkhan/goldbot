@@ -76,17 +76,24 @@ def ff_week_end(ts: pd.Timestamp) -> pd.Timestamp:
     return pd.Timestamp(sunday).tz_localize(FF_TZ).tz_convert("UTC")
 
 
-def calendar_gap(events: pd.DataFrame | None, now: pd.Timestamp) -> str | None:
+def calendar_gap(events: pd.DataFrame | None, now: pd.Timestamp, now_wall: pd.Timestamp | None = None) -> str | None:
     """Why the archived calendar cannot judge entries at `now` (`calendar_unavailable`), or None when it can: no
     events around now, no fetch time, a newest fetch older than CALENDAR_MAX_AGE (or stamped in the future), or an
-    archive that does not cover through now + CALENDAR_LOOKAHEAD."""
+    archive that does not cover through now + CALENDAR_LOOKAHEAD.
+
+    `now` is the tick clock; `now_wall` the host's wall clock where the caller runs on it (the live engine, the smoke).
+    TIER1-CALENDAR-WEEKEND-CLOCK: "a fetch stamped after the tick clock but NOT after the wall clock is not in the
+    future" (Friday's last tick, the Saturday 06:10 fetch). The fetch's age and its future check use the later of the
+    two clocks, so a wall clock only ever makes the rule stricter on age; coverage stays on the tick clock, the instant
+    the windows are judged at. Without `now_wall` (replays, backtests) a fetch after the tick is future data."""
     if events is None or events.empty:
         return "no events archived around now"
     if "received_utc" not in events.columns:
         return "archive rows carry no fetch time"
     received = pd.Timestamp(pd.to_datetime(events["received_utc"], utc=True).max())
-    if pd.isna(received) or received > now or now - received > CALENDAR_MAX_AGE:
-        return f"newest fetch {received} is not within {CALENDAR_MAX_AGE} before now"
+    ref = now if now_wall is None else max(now, now_wall)
+    if pd.isna(received) or received > ref or ref - received > CALENDAR_MAX_AGE:
+        return f"newest fetch {received} is not within {CALENDAR_MAX_AGE} before now ({ref.isoformat()})"
     covered = ff_week_end(pd.Timestamp(pd.to_datetime(events["ts_utc"], utc=True).max()))
     if covered < now + CALENDAR_LOOKAHEAD:
         return f"archive covers only until {covered.isoformat()}"

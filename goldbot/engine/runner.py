@@ -1967,7 +1967,7 @@ class Engine:
             st.combined_size_down = bool(sup.get("size_down", False))
             st.owner_halt = self.center.bus.control().halted if self.center.bus is not None else False
         if self.cfg.news_blackout:
-            ev = self._blackout(tick.ts_utc)
+            ev = self._blackout(tick.ts_utc, now)
             st.in_blackout, st.blackout_kind = ev is not None, (ev.get("kind") or "tier1") if ev else None
         self._entry_windows(tick.ts_utc, now, sessions)
         # design (Account classifier): a broker account trades by its measured class; Unknown (incl. not classified
@@ -2536,9 +2536,9 @@ class Engine:
         except Exception:
             return []
 
-    def _blackout(self, now: pd.Timestamp) -> dict | None:
+    def _blackout(self, now: pd.Timestamp, now_wall: pd.Timestamp | None = None) -> dict | None:
         """Tier-1 event in force, else a news shock, and whether the calendar can judge it (`blackout.current`)."""
-        return blackout.current(self, now)
+        return blackout.current(self, now, now_wall)
 
     def _calendar_events(self, now: pd.Timestamp) -> pd.DataFrame | None:
         """The archived calendar from a day before `now` to two days after, re-read at most every 5 minutes (needs the
@@ -2616,7 +2616,7 @@ class Engine:
                 if hit is not None:
                     self._window_end("tier2_until",
                                      lambda: pd.Timestamp(hit["ts_utc"]) + pd.Timedelta(minutes=L.tier2.after_min))
-            why = why or calendar_gap(ev, tick_ts)
+            why = why or calendar_gap(ev, tick_ts, now)      # TIER1-CALENDAR-WEEKEND-CLOCK: now is the wall clock live
         if L.reopen.enabled:
             try:
                 reopen = reopen_window(sessions, now, L.reopen)

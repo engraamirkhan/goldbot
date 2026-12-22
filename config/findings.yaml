@@ -271,11 +271,10 @@ findings:
     owner: cfo
     severity: medium
     due: 2026-12-23
-    # 2026-12-21 re-dated from 2027-01-08 to 2026-12-23 (cfo ruling 2026-12-21 s.1 (moved earlier)): closes on one
-    # read-only read after the reclaim: no invoice, plan unchanged, the December cost report stops rating the three
-    # boxes from 2026-12-21; an invoice keeps it open and goes to the PD the same day
+    # 2026-12-21 re-dated from 2027-01-08 to 2026-12-23 (cfo ruling 2026-12-21 s.1 (moved earlier)); closed 2026-12-22
+    # on that read (hosting books s.9)
     source: cfo 2026-12-05 hosting books s.6, amended 2026-12-07 s.7 (credit draw-down settles from the cost report's rated credit draw + zero invoice list; console read is a cross-check only; grace-period usage settles on the first invoice after an upgrade)
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-22, evidence: "cfo read-only provider read 2026-12-22 (hosting books s.9): invoice list 0; plan FREE_TIER, upgrade state PROMO, no upgrade time, 0 payment options; the Usage API rates nil for December (October and November drawn from the promotion credit, nothing rated since); the three E5 MT5 instances are TERMINATED, usage ends 12-21 about 08:48 UTC. Cash nil = invoiced nil. Unbilled grace usage (notional, figures in hosting books s.9) can only be billed after an upgrade, which is owner-only and declined 2026-12-15; checking for it is a precondition of the paid-host rebuild condition (cfo ruling 2026-12-21 s.2)"}}
 
   - id: FIN-NOV-RECONCILE
     title: November monthly check reconciles icm-demo and vantage-demo (net difference unexplained) and the November ledger is committed
@@ -337,7 +336,9 @@ findings:
     due: 2026-12-23
     # 2026-12-21 re-dated from 2026-11-24 to 2026-12-23 (cfo ruling 2026-12-21 s.1): actionable now, no box: one
     # comment on the issue gives each unreconciled demo flag an owner or 'unresolvable, boxes reclaimed', then closes
-    # it
+    # it. 2026-12-22 finance-auditor: #394 closed with a per-flag table; post-fix tie_out re-run read-only explains
+    # icm-demo -138.91 (residual 0.00) and icm-probe +148.76 (residual 0.00; the failed 25 Oct tie-out is its move to
+    # its own login); vantage-demo residual +2.74 (0.03%, n 294) accepted as immaterial, no per-deal history kept
     source: audit 2026-11-20 summary 5, finance N12 / P10, team review (unowned since 2026-11-14)
     check: {fn: github_issue_closed, params: {number: 394}}
 
@@ -1169,9 +1170,17 @@ findings:
     title: Default cost tables of research consumers moved to the newest cost of record, and past survivors re-read at it before any demo promotion
     owner: research-director
     severity: medium
-    due: 2026-12-23
+    due: 2027-01-15
     # 2026-12-21 (research-director ruling 2026-12-21 s.3), due kept 2026-12-23: the 're-read past survivors' half is
     # vacuous (0 survivors); the pin half keeps 2026-12-23, and moves to 2027-01-15 if W2 slips
+    # 2026-12-22 research-director: W2 (ADR 0125 F6, due 12-22) has not merged; sprint3000 ENGINE_FILES still hash
+    # arm_costs.yaml + cost_of_record.yaml, so the pre-registered slip clause applies (12-23 -> 2027-01-15). Narrowed:
+    # research.discovery, research.position and weekly_review consumers are deleted by W2, not repinned; the v3
+    # fill_to_bar half has no reader after W2 (quant 12-18 A1). box-learn binds its bps in label hash cc164fad and
+    # reads no cost table: unaffected. Repin lands IN the W2 PR, quant signs. Pass: on main after W2,
+    # cost_versions.consumers(config/) lists only arm_costs.yaml entries; cost_of_record resolves to cor-2026-12-02.1
+    # (or the newest v1) and fill_to_bar_cost to cor-2026-11-15.6 (or the newest v3, or removed); brain health
+    # costs:of_record shows no "consumer ... superseded" line
     source: quant review 2026-12-07 F1 (defaults charge cor-2026-10-31.2 / .5 while .6 and 12-02.1 exist; about 0.02-0.08 R a trade optimistic); quant signs; autodisc bps re-pin uses the gold price of the new table's window; health WARNs until done.
       Re-dated 2026-12-17 from 2026-12-14 to 2026-12-23 (program-director) - the old pin is held by the sprint3000
       content hash, which wave W2 deletes (ADR 0125 F6, 12-22), so the repin lands the day after. No arm is promoted

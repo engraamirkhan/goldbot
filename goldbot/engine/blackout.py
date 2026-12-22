@@ -36,17 +36,20 @@ from goldbot.risk.windows import calendar_gap
 log = logging.getLogger("goldbot.engine")
 
 
-def current(eng: Any, now: pd.Timestamp) -> dict | None:
+def current(eng: Any, now: pd.Timestamp, now_wall: pd.Timestamp | None = None) -> dict | None:
     """The blackout event in force at `now` (calendar re-read every 5 min, news every minute): the tier-1 event when it
     binds, else the news shock, else a tier-1 event that does not bind; the shock is kept apart (`_shock_event`, ADR
-    0123 F1). Sets `_tier1_fault`, why the tier-1 window cannot be judged (None: it can, or it does not bind here)."""
+    0123 F1). Sets `_tier1_fault`, why the tier-1 window cannot be judged (None: it can, or it does not bind here).
+    `now_wall` is the engine's clock (`Engine._now`: the host clock live, tick time in replays); the calendar's
+    freshness is judged on it too, so the Saturday fetch is not "in the future" of Friday's last tick
+    (TIER1-CALENDAR-WEEKEND-CLOCK, `calendar_gap`)."""
     eng._shock_event = None
     binds = eng.gate.limits.blackout_entries
     if eng.store is None:
         eng._tier1_fault = "no data store" if binds else None
         return None
     try:
-        why = calendar_gap(eng._calendar_events(now), now)
+        why = calendar_gap(eng._calendar_events(now), now, now_wall)
     except Exception as exc:        # noqa: BLE001 - entries refused; raising here would also stop the pass
         why = f"calendar unreadable ({type(exc).__name__}: {exc})"
     eng._tier1_fault = why if binds else None
