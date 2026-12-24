@@ -41,7 +41,7 @@ from goldbot.research import windows as WN  # noqa: E402
 
 FIT_WINDOWS = ("learn_old", "learn")
 WARMUP_DAYS = 560          # key zones mature after 540 days (key_levels.MATURE_DAYS); 1d boxes need 313 bars
-TAIL_DAYS = 14             # minutes after the span for the 4-bar entry life and the longest hold (4h: 24 bars)
+TAIL_DAYS = 35             # minutes after the span for the 4-bar entry life and the longest hold (1d: 10 bars)
 DEFAULT_BARS = Path.home() / "myproject" / "goldbot" / "raw"
 DEFAULT_OUT = Path.home() / "tmp" / "box-learn"
 

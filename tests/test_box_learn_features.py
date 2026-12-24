@@ -84,11 +84,12 @@ def test_a_model_input_set_is_at_most_40_columns_of_the_pool_plus_side_tf_and_te
         F.assert_model_inputs(["side", "side"])
 
 
-def test_the_rung_ladder_is_own_rung_and_the_next_three_up_with_4h_ending_in_a_constant():
+def test_the_rung_ladder_is_own_rung_and_the_next_three_up_with_4h_and_1d_ending_in_constants():
     assert F.ladder("15m") == ("15m", "1h", "4h", "1d")
     assert F.ladder("1h") == ("1h", "4h", "1d", "1w")
     assert F.ladder("4h") == ("4h", "1d", "1w", None)
-    for tf in ("5m", "2h", "1d", "1w"):
+    assert F.ladder("1d") == ("1d", "1w", None, None)
+    for tf in ("5m", "2h", "1w"):
         with pytest.raises(ValueError, match="primary"):
             F.ladder(tf)
 

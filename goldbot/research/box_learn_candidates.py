@@ -36,12 +36,12 @@ from goldbot.research import arm_rules_redbox as RB
 SPEC_ID = "box-learn-v1"
 CARD = "docs/research/prereg-2026-12-15-box-learn-v1.md"
 CARD_SHA = "4e7a32611b26ca7b575e5abe8dffd93b03d615b4"
-PRIMARY_TFS = ("15m", "1h", "4h")
-SECONDARY_TFS = ("5m", "2h", "1d", "1w")
+PRIMARY_TFS = ("15m", "1h", "4h", "1d")             # round 2 (owner 2026-12-24): 1d is a trained timeframe
+SECONDARY_TFS = ("5m", "2h", "1w")
 TIMEFRAMES = PRIMARY_TFS + SECONDARY_TFS
 LADDER = ("15m", "1h", "4h", "1d", "1w")            # section B1: the rung ladder (k0..k3)
-HOLD_BARS = {"15m": 96, "1h": 48, "4h": 24}         # section A1 (= box_break_close.HOLD_BARS)
-DISASTER_ATR = {"15m": 3.0, "1h": 2.5, "4h": 2.0}   # section A4: D_T = k x ATR14(T) at decision
+HOLD_BARS = {"15m": 96, "1h": 48, "4h": 24, "1d": 10}   # section A1; 1d: round 2, two trading weeks
+DISASTER_ATR = {"15m": 3.0, "1h": 2.5, "4h": 2.0, "1d": 2.0}   # section A4: D_T = k x ATR14(T); 1d as 4h
 LOT = 0.01                                          # section 0: the account lot setting in effect (default)
 ATR_N = 14
 SWING_LEN = smc.DEFAULT_PARAMS.sr_pivot_len         # the replica's own pivots (the boxes' pivots)

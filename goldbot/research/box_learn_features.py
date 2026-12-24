@@ -89,6 +89,7 @@ from goldbot.features.mfi_signals import COLUMNS as MFI_SIGNALS
 from goldbot.features.mfi_signals import mfi_signals
 from goldbot.features.technical import atr
 from goldbot.research import arm_rules_redbox as rb
+from goldbot.research import feature_snapshots as fsnap
 from goldbot.research import history_rows as HR
 from goldbot.research import self_retrain as sr
 from goldbot.research.model import check_feature_cap
@@ -97,8 +98,11 @@ from goldbot.specialists import box_break_close as bbc
 CARD = "docs/research/prereg-2026-12-15-box-learn-v1.md"
 CARD_SHA = "4e7a32611b26ca7b575e5abe8dffd93b03d615b4"
 RUNGS: tuple[str, ...] = ("15m", "1h", "4h", "1d", "1w")
-PRIMARY_TFS: tuple[str, ...] = ("15m", "1h", "4h")
+PRIMARY_TFS: tuple[str, ...] = ("15m", "1h", "4h", "1d")
 N_RUNGS = 4
+# Group D memory. The engine holds 90,000 minutes, about 65 daily bars, under its MIN_BARS of 120: a 1d row would always
+# be empty. 1d reads about 300 trading days instead; serving 1d live needs the same memory (round 2, 2026-12-24).
+MARKET_MEMORY = {"1d": 414_000}
 P = smc.DEFAULT_PARAMS
 ATR_N, ATR_SLOW = 14, 100
 EVENT_WINDOW = pd.Timedelta(hours=2)
@@ -517,7 +521,8 @@ def _market(m: pd.DataFrame, dec: pd.DatetimeIndex, tfs: np.ndarray, side: np.nd
     out = pd.DataFrame(np.nan, index=range(len(dec)), columns=list(GROUPS["D"]))
     for tf in dict.fromkeys(tfs):
         sel = np.flatnonzero(tfs == tf)
-        rows = HR.engine_rows(m, str(tf), dec[sel]).set_index("decision_utc")
+        rows = HR.engine_rows(m, str(tf), dec[sel],
+                              memory_minutes=MARKET_MEMORY.get(str(tf), fsnap.ENGINE_MINUTES)).set_index("decision_utc")
         got = rows.reindex(dec[sel])
         for col in GROUPS["D"]:
             v = got[col].to_numpy(dtype=float)

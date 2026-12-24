@@ -87,8 +87,8 @@ CARD = "docs/research/prereg-2026-12-15-box-learn-v1.md"
 CARD_SHA256 = "02581f0ed46aac9033883a8f591873c3b2fc0c490b6f852349164ca9b881f758"     # the card at 767aabfe
 CARD_ERRATA = "45c77e76"                     # errata rev 5b (C5 mask, infeasible stops excluded, tsmom structural)
 POOL_SHA256 = "e44f3187904023833c9be844d63335be505e1e4c07dae64b999c7086bf9483ab"     # errata 9, POOL at 31347226
-PRIMARY_TFS: tuple[str, ...] = ("15m", "1h", "4h")
-TF_CODE = {"15m": 0, "1h": 1, "4h": 2}
+PRIMARY_TFS: tuple[str, ...] = ("15m", "1h", "4h", "1d")
+TF_CODE = {"15m": 0, "1h": 1, "4h": 2, "1d": 3}
 LEARNERS: tuple[str, ...] = ("nn", "lightgbm")
 TEMPLATES: tuple[tuple[str, str, str], ...] = BL.TEMPLATES
 N_TPL = len(TEMPLATES)
@@ -359,7 +359,9 @@ def feas_class(inputs: Inputs, *, with_side: bool = True) -> np.ndarray:
 
 # ------------------------------------------------------------------------------------------------ loading
 def _tf_minutes(tf: str) -> int:
-    return {"15m": 15, "1h": 60, "4h": 240}[tf]
+    """Minutes per bar for the fallback label horizon; 1d counts calendar time (5 bars a week), so a purge based on it
+    never ends before the hold does."""
+    return {"15m": 15, "1h": 60, "4h": 240, "1d": 2016}[tf]
 
 
 def load_window(stage_dir: Path, tfs: Sequence[str], features: Mapping[str, pd.DataFrame], spec: BL.LabelSpec,

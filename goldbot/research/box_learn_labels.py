@@ -80,7 +80,9 @@ W2_SPREAD_BP = _W2_RT_BP * W2_SPREAD_USD / W2_RT_USD     # 0.30 bp
 GBPUSD_2026_12_14: float | None = 1.284845
 GBPUSD_SOURCE = ("icm-probe bars_1m_live GBPUSD, 2026-12-14 21:58 UTC bar, mid of bid/ask close "
                  "(last bar before the 17:00 NY roll)")
-MAX_LOSS_GBP = {"15m": 25.0, "1h": 40.0, "4h": 65.0}       # section A4: BXL15 / BXL1H / BXL4H per-trade max_loss
+# section A4: BXL15 / BXL1H / BXL4H per-trade max_loss; 1d (round 2) is a research feasibility cap, not an arm limit:
+# 2 x ATR(1d) $87.63 at 0.01 lot is about GBP 136, below the demo day limit
+MAX_LOSS_GBP = {"15m": 25.0, "1h": 40.0, "4h": 65.0, "1d": 150.0}
 DAY_LIMIT_DEMO_GBP = 220.0                                  # icm-probe daily_loss_limit_abs (config/accounts.yaml)
 DAY_LIMIT_1K_GBP = 50.0                                     # section A2 (b): a GBP 1,000 account with a GBP 50 day
 DT_EPS = 1e-9                                                  # $/oz: float slack of the D_T comparison
