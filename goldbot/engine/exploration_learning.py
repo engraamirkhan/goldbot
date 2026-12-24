@@ -51,6 +51,7 @@ from goldbot.research.arms import (
     LEARNING_READ_FILLS,
     LEARNING_RULE,
     Learning,
+    RegistryUnread,
     control_match_refusal,
     dedicated_control_of,
     qualification_refusal,
@@ -203,8 +204,9 @@ def _start_waiting(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
     What the start skipped for a row refused already is judged here: its row (`qualification_refusal`: the K row, the
     dates), its timeframe live, a retirement the daily review recorded (`exploration_arm_status`), its control
     (`_control_refusal`). Another refusal is journalled once and judged again each minute; an unreadable aux.db starts
-    nothing. Entries only."""
-    from goldbot.engine.exploration import PREFIX
+    nothing, nor does a registry that changed and is not read yet (`exploration.note_registry`; judged again the next
+    minute, RegistryUnread). Entries only."""
+    from goldbot.engine.exploration import PREFIX, note_registry
     from goldbot.engine.exploration_load import cleared
     waiting = _waiting(ex, now.tz_convert("UTC").strftime("%Y-%m-%d"))
     if not waiting:
@@ -233,10 +235,16 @@ def _start_waiting(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
         return next((w for x in own if (w := refusal(x)) is not None), None) or \
             _control_refusal(eng, ex, fresh[a], block, ex.retired - waiting)
 
+    due = {a: _block(fresh[a]) for a in sorted(waiting) if fresh[a].spec.role == "learning"}
+    try:
+        refusals = {a: pair_refusal(a, block) for a, block in due.items()}
+    except RegistryUnread:
+        note_registry(eng, ex, now, unread=True)
+        return
+    note_registry(eng, ex, now, unread=False)
     start: set[str] = set()
-    for a in sorted(x for x in waiting if fresh[x].spec.role == "learning"):
-        block = _block(fresh[a])
-        if (why := pair_refusal(a, block)) is None and block is not None:
+    for a, block in due.items():
+        if (why := refusals[a]) is None and block is not None:
             start |= {a, block.control} & waiting
         elif why is not None and ex.unqualified.get(a) != (rule := f"{why} (read on its start day)"):
             ex.unqualified[a] = rule

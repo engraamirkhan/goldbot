@@ -152,12 +152,14 @@ from goldbot.research.arms import (
     SPEC_RULES,
     STOP_EXIT_READ_DONE,
     STOP_EXIT_READS,
+    RegistryUnread,
     arm_hash,
     dedicated_control_of,
     load_arms,
     owner_experiment_refusal,
     owner_experiment_until,
     qualification_refusal,
+    registry_from_memory,
     ruling_1113_refusal,
     stamp_qualification,
 )
@@ -949,6 +951,7 @@ class Exploration:
         from goldbot.engine import exploration_learning
         self.learning_group: frozenset[str] = exploration_learning.group(self)
         self.learning_ok = False
+        self.registry_unread = False                    # the research registry changed and is being read (`note_registry`)
         self.learning_read_at: pd.Timestamp | None = None
         self.learning_warned = False
         self.learning_loss: dict[str, float] = {}      # arm -> realised loss since registration, from the last read
@@ -1488,6 +1491,7 @@ class SplitPass:
         self.quote, self.paused = quote, paused
 
 
+@registry_from_memory()
 def on_pass(eng: Engine, tick: Tick) -> None:
     """Every engine pass with a quote, after its exits and its bar close: queue the arms' new signals and send. Never
     raises (an error is journalled `exploration_error`; the pass and every exit go on).
@@ -1498,7 +1502,12 @@ def on_pass(eng: Engine, tick: Tick) -> None:
     stale limit) never waits for the 2-5 s close step. In a multi-book pass (`SPLIT` set) the 15m+ part is left owed
     (`Exploration.slow_owed`) and `books.account_pass` runs it (`on_pass_slow`) once every book's 1m/5m part ran.
     Only the order changes: every refusal, gate call and journal row is the one the single step made, and a book's
-    two sends together take at most PER_PASS orders."""
+    two sends together take at most PER_PASS orders.
+
+    Neither part parses or waits for the research registry (`research.arms.registry_from_memory`, trading-safety C-1
+    2026-12-24): one that changed since it was last parsed is read by a background thread, and until then no entry
+    goes out and no learning arm starts (`note_registry`). A row appended while the engine runs so counts from the
+    first pass after that read, about a second; a row refused at load still needs a restart."""
     ex = eng.exploration
     if ex is None:
         return
@@ -1517,6 +1526,7 @@ def on_pass(eng: Engine, tick: Tick) -> None:
         shadow_scoring.mark_pass(ex, False)
 
 
+@registry_from_memory()
 def on_pass_slow(eng: Engine) -> None:
     """The active book's owed 15m+ part (`on_pass`), on the tick its 1m/5m part read this pass; none owed, nothing.
     Never raises."""
@@ -1612,6 +1622,15 @@ def _failed(eng: Engine, exc: BaseException) -> None:
     log.error("exploration pass failed; no exploration entry this pass", exc_info=exc)
     eng.decisions.append({"ts": time.time(), "agent": None, "action": "exploration_error",
                           "error": type(exc).__name__})
+
+
+def note_registry(eng: Engine, ex: Exploration, now: pd.Timestamp, unread: bool) -> None:
+    """The research registry changed under the running engine and is not read yet (`unread`), or a pass judged on it
+    again: the refusal is journalled once per change, not once per pass."""
+    if unread and not ex.registry_unread:
+        log.warning("research registry changed; no exploration entry until it is read again")
+        eng.decisions.append({"ts": now.isoformat(), "agent": None, "action": "exploration_refused:registry_unread"})
+    ex.registry_unread = unread
 
 
 def _pyramid(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick) -> None:
@@ -2220,6 +2239,11 @@ class _Pass:
         self.pairs: dict[str, tuple[str, ...]] = {}
         self.active: frozenset[str] = frozenset()
         from goldbot.engine.exploration_cohort import members
+        # the arms with a signal waiting that a start now would refuse (their K row gone from the registry, a date
+        # past): judged again before every send, a load verdict alone never opens one (trading-safety C-1 2026-12-24)
+        self.unqualified: dict[str, str] = {
+            a: why for a in sorted({s.arm_id for s in ex.queue} - ex.retired - members(ex))
+            if (why := _refused_now(ex, ex.arms[a])) is not None}
         if ex.cfg.daily is not None or members(ex):        # ADR 0095: the cohort's own day and hour read them too
             self.entries = budget.entries_today(eng, ex, self.since, now, self.arms)
         if ex.cfg.daily is not None:
@@ -2244,6 +2268,19 @@ class _Pass:
         if arm.spec.role == "learning":
             self.count[LEARNING_SLOT] = self.count.get(LEARNING_SLOT, 0) + 1
         self.count["host"] += 1
+
+
+def _refused_now(ex: Exploration, arm: Arm) -> str | None:
+    """Why a start now would refuse `arm`: its own row (`qualification_refusal`), or, for a control dedicated to learning
+    arms, every one of them ("a control of a refused or killed learning arm is refused with it")."""
+    from goldbot.engine.exploration_cohort import members
+    if (why := qualification_refusal(arm.spec)) is not None:
+        return why
+    serves = dedicated_control_of(arm.spec)
+    if not serves or any(s in ex.arms and s not in ex.retired and (
+            s in members(ex) or qualification_refusal(ex.arms[s].spec) is None) for s in serves):
+        return None
+    return f"{LEARNING_RULE}: the dedicated control of {', '.join(serves)} stops with them"
 
 
 def _enter(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick, limit: int = PER_PASS) -> int:
@@ -2295,6 +2332,10 @@ def _enter(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick, limit: i
     try:
         with books.phase(eng, "exploration:budget"):
             ps = _Pass(eng, ex, now)
+        note_registry(eng, ex, now, unread=False)
+    except RegistryUnread:
+        note_registry(eng, ex, now, unread=True)        # the signals wait for it, within their staleness limit
+        return 0
     except StopRulesUnreadable as exc:
         log.warning("exploration stop rules unreadable (%s): no exploration entry", exc)
         eng.decisions.append({"ts": now.isoformat(), "agent": None,
@@ -2514,6 +2555,10 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         return "refused"
     if arm.arm_id in ex.retired:            # trading-safety LOW 1 (O1): a retired arm, recording or not, never further
         refuse("arm_retired")               # (a learning cohort member leaves `retired`: `exploration_cohort`)
+        return "refused"
+    if (unqualified := ps.unqualified.get(arm.arm_id)) is not None:
+        applied["rule"] = unqualified
+        refuse("arm_unqualified")
         return "refused"
     if arm.arm_id in STOP_EXIT_READS and not ex.stop_exits_read:
         # its thinning exemption rests on its stop-exit count: unread, no entry (fail closed)

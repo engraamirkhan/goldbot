@@ -2557,6 +2557,10 @@ closed). A learning run that ended (`until` past) is not a fault and is not list
   `exploration_lot_refused` at start): the RiskGate refuses every level-touch entry of that account, exits run. Set
   `lot` in config/accounts.yaml to the broker's minimum (0.01 on gold) in a reviewed PR, then restart that engine in a
   closed market. `exploration_lot_unchecked` in the start journal means the broker's terms were not readable then.
+* **`exploration_refused:registry_unread`** (journal row, no health line): the registry file changed while the engine runs.
+  Entries wait for a background read of it, about a second; exits run. Nothing to do. If no exploration entry follows for
+  minutes, the file cannot be read: restore it as below. A row that then refuses an arm is journalled
+  `exploration_refused:arm_unqualified` with the rule.
 
 What to do: read the reason (it names the row and the rule). A registry renumber or a missing registry: restore the
 registry from the last backup (0.6) or re-run registry_sync, then restart that account's engine once in a closed

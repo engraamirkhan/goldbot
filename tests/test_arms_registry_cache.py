@@ -46,7 +46,21 @@ def test_an_appended_row_is_seen_at_once_and_parsed_again(tmp_path: Path, counte
         f.write(_row("c" * 12, arms.LEARNING_FAMILY))
     assert arms._registry_hashes(reg) == frozenset({"a" * 12, "c" * 12})
     assert arms._learning_hashes(reg) == frozenset({"c" * 12})
-    assert len(counted) == 1 + 2                     # first read, then the re-read of both lines; then cached
+    assert len(counted) == 1 + 1                     # the first line, then the appended one alone; then cached
+
+
+def test_a_changed_line_and_a_line_taken_out_are_seen_though_only_new_lines_are_parsed(tmp_path: Path,
+                                                                                       counted: list[str]):
+    reg = tmp_path / "research_registry.jsonl"
+    reg.write_text(_row("a" * 12) + _row("b" * 12, arms.LEARNING_FAMILY) + _row("c" * 12))
+    assert arms._learning_hashes(reg) == frozenset({"b" * 12})
+    reg.write_text(_row("c" * 12) + _row("b" * 12))                     # reordered, one gone, one of another family
+    assert arms._registry_hashes(reg) == frozenset({"b" * 12, "c" * 12})
+    assert arms._learning_hashes(reg) == frozenset() and len(counted) == 3 + 1
+    reg.write_text(_row("c" * 12) + "{torn\n" + _row("b" * 12))
+    assert arms._registry_damage(reg) == 2
+    reg.write_text(_row("c" * 12) + _row("b" * 12) + "\n")
+    assert arms._registry_damage(reg) is None
 
 
 def test_a_rewrite_of_the_same_size_and_mtime_is_still_seen_when_the_file_is_replaced(tmp_path: Path):

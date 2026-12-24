@@ -12,9 +12,13 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Collection
+import threading
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import time
 from pathlib import Path
+from time import monotonic as _monotonic
 from time import sleep as _sleep
 from typing import Any, Literal, NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -724,7 +728,7 @@ def learning_refusal(arm: Arm, root: Path | None = None, registry: Path | None =
     by `load_arms` and by the engine): a valid `learning` block and no qualification block; the prereg doc exists in
     the repo; the k_id is this arm's own K row (`learning_k_id`) and resolves in the registry (fail closed when the
     registry cannot be read); a `geo_policy` row also needs the card's geo-v1 K row in the registry (`_geo_unbooked`);
-    `until` not past and at most LEARNING_MAX_DAYS away. Never raises."""
+    `until` not past and at most LEARNING_MAX_DAYS away. Raises as `qualification_refusal` does."""
     root = REPO_ROOT if root is None else root
     registry = REGISTRY_PATH if registry is None else registry
     if arm.qualification is not None:
@@ -794,10 +798,70 @@ def _records_pass(results: Any) -> bool:
     return results.get("passed") is True or (isinstance(gates, dict) and gates.get("passed") is True)
 
 
+class _Facts(NamedTuple):
+    """What one line of the registry records (`_line_facts`): whether it is damaged, the row it withdraws, its trial
+    (standing until `_parse_registry_lines` says otherwise) and the pre-registration that ran it, its config hash,
+    whether that is a learning K row's, and its geo-v1 spec_sha."""
+    damaged: bool = False
+    withdraws: tuple[str, str] | None = None
+    trial: RegistryTrial | None = None
+    link: tuple[str, str] | None = None
+    config_hash: str | None = None
+    learning: bool = False
+    geo: str | None = None
+
+
 _Parsed = tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[RegistryTrial], int | None]
 TORN_REREADS, TORN_WAIT_S = 4, 0.05         # `_registry_rows`: re-reads of a last line still being appended
 # (resolved path) -> ((st_ino, st_mtime_ns, st_size), parsed rows): one parse per file version
-_REGISTRY_CACHE: dict[str, tuple[tuple[int, int, int], _Parsed]] = {}
+_Version = tuple[int, int, int]
+_REGISTRY_CACHE: dict[str, tuple[_Version, _Parsed]] = {}
+# (resolved path) -> what each line of the last parse records, by the line itself
+_REGISTRY_FACTS: dict[str, dict[str, _Facts]] = {}
+REREAD_AGAIN_S = 60.0       # a background read that failed is tried again on the same file version after this
+
+
+class RegistryUnread(RuntimeError):
+    """Inside `registry_from_memory`: the registry on disk is not the one last parsed, so nothing can be judged on it
+    yet. A background read of it is running."""
+
+
+class _Reread(NamedTuple):
+    thread: threading.Thread
+    version: _Version
+    at: float
+
+
+_REREADS: dict[str, _Reread] = {}
+_REREAD_LOCK = threading.Lock()
+_from_memory: ContextVar[bool] = ContextVar("registry_from_memory", default=False)
+
+
+@contextmanager
+def registry_from_memory() -> Iterator[None]:
+    """The block (a trading pass; also a decorator) never parses or waits for the registry (trading-safety C-1,
+    2026-12-24: 0.55 s a parse, 6.2 s for a torn file, on the tick thread). While the file is the version last parsed,
+    every check here answers from memory; a file that changed raises RegistryUnread and is read by a background thread
+    (`_reread`), so the next block has it. Never the last good parse of an older version: what changed may refuse. A
+    file that is gone answers as ever (None: everything that needs it is refused). Holds for this thread only."""
+    token = _from_memory.set(True)
+    try:
+        yield
+    finally:
+        _from_memory.reset(token)
+
+
+def _reread(path: Path, key: str, version: _Version) -> None:
+    """Read the registry on a background thread, one at a time per file; a version whose read failed again only after
+    REREAD_AGAIN_S."""
+    with _REREAD_LOCK:
+        last = _REREADS.get(key)
+        if last is not None and (last.thread.is_alive() or (last.version == version
+                                                            and _monotonic() - last.at < REREAD_AGAIN_S)):
+            return
+        thread = threading.Thread(target=_registry_rows, args=(path,), name="registry-read", daemon=True)
+        _REREADS[key] = _Reread(thread, version, _monotonic())
+        thread.start()
 
 
 def _registry_rows(path: Path) -> _Parsed | None:
@@ -806,86 +870,118 @@ def _registry_rows(path: Path) -> _Parsed | None:
     bad line is skipped: one row never hides the others; no evidence reference resolves over one, `_registry_damage`).
 
     `TrialRegistry._append` writes a row longer than its buffer in pieces, so a reader can meet a last line with no
-    newline that is not whole yet: it is read again, TORN_REREADS times at most; one that stays torn is a bad line.
+    newline that is not whole yet: it is looked at again, TORN_REREADS times at most, and read again when the file
+    moved; one that stays torn is a bad line. The file is parsed once, when that is settled.
 
     Parsed once per file version, keyed by (inode, mtime_ns, size): the health pass stamps ~1,100 arms and each read
     re-parsed the whole JSONL (~45 s of one core per pass, telegram CPU attribution 2026-11-10). An append, rewrite
-    or atomic replace changes the key, so a changed registry is read again before it is answered from."""
+    or atomic replace changes the key, so a changed registry is read again before it is answered from: here, or inside
+    `registry_from_memory` by a background thread (RegistryUnread meanwhile).
+    Only lines not read before are parsed (`_parse_registry_lines`): the background read shares the interpreter with
+    the engine's tick, so an append takes a few hundredths of a second of it, not a whole parse."""
     try:
         if not path.is_file():
             return None
         key = str(path.resolve())
-        st = path.stat()
-        version = (st.st_ino, st.st_mtime_ns, st.st_size)
+        version = _file_version(path)
         hit = _REGISTRY_CACHE.get(key)
         if hit is not None and hit[0] == version:
             return hit[1]
-        got = _parse_registry_lines(lines := path.read_text().split("\n"))
-        for _ in range(TORN_REREADS):
-            if got[4] != len(lines):            # the last line, unterminated: a whole file ends in an empty one
-                break
-            _sleep(TORN_WAIT_S)
-            st = path.stat()
-            version = (st.st_ino, st.st_mtime_ns, st.st_size)
-            got = _parse_registry_lines(lines := path.read_text().split("\n"))
     except (OSError, ValueError):
         return None
+    if _from_memory.get():
+        _reread(path, key, version)
+        raise RegistryUnread(f"{path.name} changed since it was last read; being read again")
+    try:
+        lines = path.read_text().split("\n")
+        for _ in range(TORN_REREADS):
+            if not _torn(lines[-1]):
+                break
+            _sleep(TORN_WAIT_S)
+            if (moved := _file_version(path)) != version:
+                version, lines = moved, path.read_text().split("\n")
+        got, facts = _parse_registry_lines(lines, _REGISTRY_FACTS.get(key, {}))
+    except (OSError, ValueError):
+        return None
+    _REGISTRY_FACTS[key] = facts
     _REGISTRY_CACHE[key] = (version, got)
     return got
 
 
-def _parse_registry_lines(lines: list[str]) -> _Parsed:
-    """`_registry_rows` of the file's lines. A trial does not stand when a withdrawal names it, or names the
-    pre-registration it ran: `TrialRegistry.withdraw` only ever names a pre-registration, so its row alone never named
+def _file_version(path: Path) -> _Version:
+    st = path.stat()
+    return st.st_ino, st.st_mtime_ns, st.st_size
+
+
+def _torn(last: str) -> bool:
+    """Whether the file's last line, the one after its last newline (a whole file ends in an empty one), is no row."""
+    if not last.strip():
+        return False
+    try:
+        return not isinstance(json.loads(last), dict)
+    except (ValueError, RecursionError):
+        return True
+
+
+def _row_ref(r: Any) -> tuple[str, str] | None:
+    got = (r.get("ts"), r.get("config_hash")) if isinstance(r, dict) else (None, None)
+    return (got[0], got[1]) if isinstance(got[0], str) and isinstance(got[1], str) else None
+
+
+def _line_facts(line: str) -> _Facts:
+    """What a non-blank line of the registry records."""
+    from goldbot.research.registry import WITHDRAWN, is_trial
+    try:
+        row = json.loads(line)
+    except (ValueError, RecursionError):
+        row = None
+    if not isinstance(row, dict):
+        return _Facts(damaged=True)
+    withdraws = _row_ref(row.get("withdraws")) if row.get("status") == WITHDRAWN else None
+    # a withdrawal that does not say which row: it withdraws something, and what is unknown: as an unreadable line
+    damaged = row.get("status") == WITHDRAWN and withdraws is None
+    numbered = is_trial(row) and isinstance(row.get("trial"), int) and not isinstance(row["trial"], bool)
+    trial, link = None, None
+    if numbered and (me := _row_ref(row)) is not None:
+        results = row.get("results")
+        verdict = str(results["verdict"])[:40] if isinstance(results, dict) and "verdict" in results else "absent"
+        link = _row_ref(row.get("preregistration"))
+        trial = RegistryTrial(number=row["trial"], ts=me[0], config_hash=me[1], standing=True,
+                              family=str(row.get("family")), status=str(row.get("status")),
+                              passed=_records_pass(results), verdict=verdict)
+    if not isinstance(row.get("config_hash"), str):
+        return _Facts(damaged, withdraws, trial, link)
+    cfg = row.get("config")
+    geo = (cfg["spec_sha"] if numbered and isinstance(cfg, dict) and cfg.get("spec") == GEO_SPEC
+           and isinstance(cfg.get("spec_sha"), str) else None)
+    return _Facts(damaged, withdraws, trial, link, row["config_hash"], row.get("family") == LEARNING_FAMILY, geo)
+
+
+def _parse_registry_lines(lines: list[str], known: dict[str, _Facts]) -> tuple[_Parsed, dict[str, _Facts]]:
+    """`_registry_rows` of the file's lines, and what each of them records: a line in `known` (the last parse's) is not
+    parsed again. A trial does not stand when a withdrawal names it, or names the pre-registration it ran: `TrialRegistry.withdraw` only ever names a pre-registration, so its row alone never named
     a trial (trading-safety gap 2, 2026-12-15). A trial linked to no pre-registration does not stand either when a
     withdrawn pre-registration has its config: nothing shows it is another run (fail closed)."""
-    from goldbot.research.registry import WITHDRAWN, is_trial
-    out: set[str] = set()
-    learning: set[str] = set()
-    geo: set[str] = set()
-    trials: list[tuple[dict[str, Any], tuple[str, str], tuple[str, str] | None]] = []
-    withdrawn: set[tuple[str, str]] = set()
+    facts: dict[str, _Facts] = {}
+    rows: list[_Facts] = []
     damaged: int | None = None
-
-    def ref(r: Any) -> tuple[str, str] | None:
-        got = (r.get("ts"), r.get("config_hash")) if isinstance(r, dict) else (None, None)
-        return (got[0], got[1]) if isinstance(got[0], str) and isinstance(got[1], str) else None
     for i, line in enumerate(lines, 1):
         if not line.strip():
             continue
-        try:
-            row = json.loads(line)
-        except (ValueError, RecursionError):
-            row = None
-        if not isinstance(row, dict):
+        f = facts[line] = known.get(line) or _line_facts(line)
+        rows.append(f)
+        if f.damaged:
             damaged = damaged or i
-            continue
-        if row.get("status") == WITHDRAWN:
-            if (w := ref(row.get("withdraws"))) is None:
-                damaged = damaged or i          # it withdraws something, and what is unknown: as an unreadable line
-            else:
-                withdrawn.add(w)
-        if is_trial(row) and isinstance(row.get("trial"), int) and not isinstance(row["trial"], bool) \
-                and (me := ref(row)) is not None:
-            trials.append((row, me, ref(row.get("preregistration"))))
-        if isinstance(row.get("config_hash"), str):
-            out.add(row["config_hash"])
-            if row.get("family") == LEARNING_FAMILY:
-                learning.add(row["config_hash"])
-            cfg = row.get("config")
-            if (isinstance(cfg, dict) and cfg.get("spec") == GEO_SPEC and isinstance(cfg.get("spec_sha"), str)
-                    and is_trial(row) and isinstance(row.get("trial"), int) and not isinstance(row["trial"], bool)):
-                geo.add(cfg["spec_sha"])
+    withdrawn = {f.withdraws for f in rows if f.withdraws is not None}
+    trials = [(f.trial, (f.trial.ts, f.trial.config_hash), f.link) for f in rows if f.trial is not None]
     hashes = {h for _, h in withdrawn - {me for _, me, _ in trials}}      # of withdrawn pre-registrations
 
-    def trial(row: dict[str, Any], me: tuple[str, str], link: tuple[str, str] | None) -> RegistryTrial:
-        results = row.get("results")
-        verdict = str(results["verdict"])[:40] if isinstance(results, dict) and "verdict" in results else "absent"
-        return RegistryTrial(
-            number=row["trial"], ts=me[0], config_hash=me[1],
-            standing=me not in withdrawn and (me[1] not in hashes if link is None else link not in withdrawn),
-            family=str(row.get("family")), status=str(row.get("status")), passed=_records_pass(results), verdict=verdict)
-    return frozenset(out), frozenset(learning), frozenset(geo), frozenset(trial(*t) for t in trials), damaged
+    def judged(t: RegistryTrial, me: tuple[str, str], link: tuple[str, str] | None) -> RegistryTrial:
+        stands = me not in withdrawn and (me[1] not in hashes if link is None else link not in withdrawn)
+        return t if stands else t._replace(standing=False)
+    return (frozenset(f.config_hash for f in rows if f.config_hash is not None),
+            frozenset(f.config_hash for f in rows if f.config_hash is not None and f.learning),
+            frozenset(f.geo for f in rows if f.geo is not None), frozenset(judged(*t) for t in trials), damaged), facts
 
 
 def _registry_hashes(path: Path) -> frozenset[str] | None:
@@ -1050,6 +1146,8 @@ def _geo_unbooked(registry: Path) -> bool:
     """No geo-v1 K row of the card's spec_sha in `registry` (fail closed: unreadable registry or code counts as none)."""
     try:
         return _geo_spec_sha() not in _geo_k_shas(registry)
+    except RegistryUnread:
+        raise
     except Exception:  # noqa: BLE001 - never raise into learning_refusal: an import or read failure refuses GEO rows only
         return True
 
@@ -1135,7 +1233,8 @@ def qualification_refusal(arm: Arm, root: Path | None = None, registry: Path | N
     measured costs (`_cost_refusal`), a screen window that ends before the confirm window starts, a confirm window that
     ends before the holdout (2025-10-01), and two distinct references that exist, neither a learning K row
     (unqualified demo evidence never qualifies). `role` learning: `learning_refusal` (ADR 0061 amendment
-    2026-11-02). Never raises: a malformed record is a refusal (one bad row never stops the engine). `root` and
+    2026-11-02). Never raises: a malformed record is a refusal (one bad row never stops the engine); only inside
+    `registry_from_memory` (a trading pass) a registry not read yet is RegistryUnread, no verdict. `root` and
     `registry` default to this checkout and REGISTRY_PATH, read at the call."""
     root = REPO_ROOT if root is None else root
     registry = REGISTRY_PATH if registry is None else registry
