@@ -106,7 +106,7 @@ SCORING_CODE = {MODEL: {"score", "score_round", "_win_rates", "_dsr", "_mix", "C
                 HARNESS: {"rescore", "_report", "_rules"}}
 SIGNED = "Signed: quant-reviewer"
 # L1: what may differ between the legs ledger's commit and the read's (docs/ covers the card errata and fragments)
-LEGS_FROM_PATHS = (HARNESS, "tests/test_box_learn_stage_b.py", "HANDOFF.md")
+LEGS_FROM_PATHS = (HARNESS, "tests/test_box_learn_stage_b.py")
 
 
 def cells_of(tfs: Sequence[str]) -> list[tuple[str, str]]:
