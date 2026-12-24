@@ -1570,7 +1570,7 @@ findings:
     owner: implementer
     severity: high
     due: 2027-01-08
-    source: "trading-safety review 2026-12-24 (on main before it): exploration.exits wraps its whole loop in one try, so one position that raises on every pass makes the later ones miss their hold, time and orphan exits; broker stops still stand. No position is open and no engine runs since the reclaim, so nothing is exposed today. Widened 2026-12-24 (trading-safety H-1, high, on main since 8219cba7): after about 1,054 refusals in a row the close-retry wait overflowed and raised, which skipped the later closes and could skip the kill switch in the same tick; reproduced in a probe. Built 2026-12-24 for both. Pass: a try per position in every exit loop, a retry wait that never raises, a test with two positions where the first raises and the second still closes, trading-safety GO, before any engine starts again"
+    source: "trading-safety review 2026-12-24 (on main before it): exploration.exits wraps its whole loop in one try, so one position that raises on every pass makes the later ones miss their hold, time and orphan exits; broker stops still stand. No position is open and no engine runs since the reclaim, so nothing is exposed today. Widened 2026-12-24 (trading-safety H-1, high, on main since 8219cba7): after about 1,054 refusals in a row the close-retry wait overflowed and raised, which skipped the later closes and could skip the kill switch in the same tick; reproduced in a probe. Built 2026-12-24 for both. Pass: a try per position in every exit loop, a retry wait that never raises, a test with two positions where the first raises and the second still closes, trading-safety GO, before any engine starts again. Progress 2026-12-24: exploration.exits (10a59edb), the close retries, stop check, kill switch and by-ticket closes (8c517903) try each position on its own; the retry wait is clamped and never raises. Trading-safety re-verified: 0 raises at 1,053+ refusals and gone looks, the later close sent at 0.25, 1 and 2 s passes. Open: cost_probe.hold_exits (which must also note a tick error), downtime.time_barrier and age, weekend_lane.flatten and weekday_rule, the held-close time exits (broker_bars), the no-quote Friday flatten, below_floor.hard_flats and _manage_policies still let one raising position stop the later ones; close with a two-position test over every loop and a structure test that refuses a bare loop"
     check: {fn: manual, params: {}}
 
   - id: LEDGER-EXPLORATION-CHECK
@@ -1601,6 +1601,22 @@ findings:
     title: A close held over a market closure is retried at the open, not up to 15 minutes later
     owner: implementer
     severity: high
+    due: 2027-01-08
+    source: "implementer and trading-safety 2026-12-24: the market-closed wait is not cleared when the market reopens; the worst wait measured after a reopening was 870 s, at any closure, and the engine stop check and the kill switch wait through it too. Pass: the wait (not the due close) is cleared when the session opens or on the first fresh tick after a closure, with a drill from the Friday cut to the Sunday open in which every exit goes out within 5 s, trading-safety GO. Binding condition: before any engine starts again, whatever the due date"
+    check: {fn: manual, params: {}}
+
+  - id: CLOSE-RETRY-PER-BOOK
+    title: Refused-close counts are kept per book, so the backoff starts in an engine with several books
+    owner: implementer
+    severity: medium
     due: 2027-01-15
-    source: "implementer 2026-12-24 (close-retry lane, unasked gaps 1 and 2; from the code, not reproduced): the market-closed backoff is not reset when the market reopens, so a due close can wait up to 15 minutes. In an engine with several books the refusal counts are shared and pruned by whichever book is active, so the backoff may never start. Pass: the wait resets at the open and the counts are kept per book, with a weekend test and a two-book test, trading-safety GO, before any engine starts again"
+    source: "trading-safety 2026-12-24: with two books alternating the count never passed 1, so a refused close is retried every second. Safe for exits, but it loads the broker. Pass: _close_fails and _gone_looks are per book, with a two-book test"
+    check: {fn: manual, params: {}}
+
+  - id: STUCK-CLOSE-ALERT-TEXT
+    title: The stuck-close alert keeps its reason, respects holidays and says what to do
+    owner: sre
+    severity: medium
+    due: 2027-01-08
+    source: "reviews of b5cdf36e, 2026-12-24 (security, code, trading-safety, all low): the full position ticket makes the alert log withhold the reason; an exchange holiday or early close counts as open market; a position already gone at the broker is told to be closed by hand; another symbol's close is judged on the wrong session table; a failed publish reads as nothing stuck. Pass: each has a test, before any engine starts again"
     check: {fn: manual, params: {}}
