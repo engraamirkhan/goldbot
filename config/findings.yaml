@@ -1620,3 +1620,11 @@ findings:
     due: 2027-01-08
     source: "reviews of b5cdf36e, 2026-12-24 (security, code, trading-safety, all low): the full position ticket makes the alert log withhold the reason; an exchange holiday or early close counts as open market; a position already gone at the broker is told to be closed by hand; another symbol's close is judged on the wrong session table; a failed publish reads as nothing stuck. Pass: each has a test, before any engine starts again"
     check: {fn: manual, params: {}}
+
+  - id: DEPENDENCY-UPDATES-STALE
+    title: The open dependency update PRs are merged or closed with a reason, and none waits longer than 7 days
+    owner: release-manager
+    severity: high
+    due: 2026-12-28
+    source: "cycle 2026-12-24: update PRs opened since 2026-11-29 were never merged and no finding tracked them (see private notes). Pass: every open update PR is merged with CI green or closed with a dated reason, web and Python; an update with no fixed version has a written reading from the security-reviewer; the daily findings check counts update PRs older than 7 days"
+    check: {fn: manual, params: {}}
