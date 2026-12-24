@@ -34,12 +34,16 @@ through L"; ADR 0125 round DR).
   pass after a start reads the ARMED rows of the last RECOVER_DAYS from the decisions journal and records each one with
   no candidate row and no order as blocked LOST_ON_RESTART (mu 0), so every armed break has its one row (trading-safety
   L1). It may have touched while the engine was down, so it is never sent and its outcome is unknown: no label reads it.
+  An ARMED or DROPPED row that cannot be read is skipped and counted, journalled ROWS_UNREAD, and the recovery completes
+  (trading-safety L-4); no outcome is made up for it: a level that an unreadable DROPPED row may be about (its arm, or any
+  arm when the row names none, armed no later than the drop) is counted there too and not recorded LOST_ON_RESTART.
 
 Entries only: nothing here touches an open position, a stop, a target or an exit."""
 from __future__ import annotations
 
 import json
 import logging
+import math
 from typing import TYPE_CHECKING, Any
 
 import pandas as pd
@@ -72,6 +76,7 @@ TARGET_PASSED = "target_passed"     # the touch's quote is at or beyond the next
 LEVEL_ERROR = "level_error"         # the touch was seen and could not be turned into a signal: never retried, never sent
 LOST_ON_RESTART = "lost_on_restart"     # armed (or touched and queued) when the engine stopped: unknown outcome
 UNRECOVERED = "exploration_level_unrecovered"       # the journal could not be read for `recover` (tried again)
+ROWS_UNREAD = "exploration_level_rows_unread"       # `recover` skipped journal rows it could not read (counts)
 RECOVER_DAYS = 7
 JOURNAL_COLUMNS: dict[str, str | None] = {"ts_utc": None, "action": "VARCHAR", "detail": "VARCHAR"}
 SNAPSHOT = "box-learn-v1"           # the snapshot_ref prefix: the card's nightly indicator snapshot key
@@ -243,7 +248,7 @@ def recover(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
         ex.level_reads.recovered = True
         return
     try:
-        lost = _lost(eng, arms, now)
+        lost, bad, held_back = _lost(eng, arms, now)
     except Exception as exc:            # noqa: BLE001 - data only: no order or exit waits on it
         log.warning("levels armed before the start not read (%s)", type(exc).__name__)
         if not any(d.get("action") == UNRECOVERED for d in eng.decisions):
@@ -251,39 +256,107 @@ def recover(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
                                   "error": type(exc).__name__})
         return
     ex.level_reads.recovered = True
+    if bad:
+        log.warning("%d journal row(s) of armed or dropped levels could not be read: skipped; %d level(s) they may be "
+                    "about not recorded", bad, held_back)
+        eng.decisions.append({"ts": now.isoformat(), "agent": None, "action": ROWS_UNREAD, "rows": bad,
+                              "levels_held_back": held_back})
     from goldbot.engine.exploration import _skipped
     for w in lost:
         _skipped(eng, ex, ex.arms[w.arm_id], _signal(w, min(now, w.expires_utc), w.level), LOST_ON_RESTART)
 
 
-def _lost(eng: Engine, arms: set[str], now: pd.Timestamp) -> list[Watch]:
-    """The journalled ARMED levels of `arms` with no candidate row, no order and no DROPPED row, oldest first."""
+BAD_ROW = (KeyError, TypeError, ValueError, OverflowError)      # pydantic's ValidationError is a ValueError
+
+
+def _lost(eng: Engine, arms: set[str], now: pd.Timestamp) -> tuple[list[Watch], int, int]:
+    """The journalled ARMED levels of `arms` with no candidate row, no order and no DROPPED row, oldest first; how many
+    ARMED or DROPPED rows could not be read; and how many levels an unreadable DROPPED row may be about (left out)."""
     from goldbot.engine.books import store_symbol
     assert eng.store is not None and eng.exploration is not None
     d = eng.store.read("decisions", source=eng.cfg.account_id, symbol=store_symbol(eng),
                        start=now - pd.Timedelta(days=RECOVER_DAYS), columns=JOURNAL_COLUMNS, folder_only=True)
     if d.empty:
-        return []
+        return [], 0, 0
     try:
         _resume(eng.exploration.level_reads, d, arms)
     except Exception as exc:            # noqa: BLE001 - reporting only: the lost levels below are recorded all the same
         log.warning("streaks of refused windows not read back (%s)", type(exc).__name__)
-    rows = [(str(a), pd.Timestamp(t), json.loads(x or "{}")) for t, a, x in
+    rows = [(str(a), pd.Timestamp(t), raw) for t, a, raw in
             zip(d["ts_utc"], d["action"], d["detail"], strict=True) if a in (ARMED, DROPPED)]
+    dropped, unclear, bad = _drops([(at, raw) for a, at, raw in rows if a == DROPPED])
     own = {x.get("candidate") for x in eng.decisions if x.get("action") == ARMED}
-    dropped = {(x.get("arm"), pd.Timestamp(x["decision"])) for a, _, x in rows if a == DROPPED}
-    out = {}
+    out: dict[str, Watch] = {}
+    held_back: set[str] = set()
     with eng.exploration.db.connection() as conn:
-        for a, at, x in rows:
-            cid = x.get("candidate")
-            if a != ARMED or x.get("arm") not in arms or cid in own or cid in eng.sent_ids or (x["arm"], at) in dropped or conn.execute(
+        for at, raw in ((at, raw) for a, at, raw in rows if a == ARMED):
+            try:
+                x = _detail(raw)
+                arm_id = _text(x, "arm")
+                if arm_id not in arms:
+                    continue
+                cid = _text(x, "candidate")
+            except BAD_ROW:
+                bad += 1
+                continue
+            if cid in own or cid in eng.sent_ids or (arm_id, at) in dropped or conn.execute(
                     "SELECT 1 FROM exploration_obs WHERE candidate_id = ? UNION ALL "
                     "SELECT 1 FROM exploration_trades WHERE client_order_id = ?", (cid, cid)).fetchone():
                 continue
-            out[cid] = Watch(arm_id=x["arm"], side=x["side"], decision_utc=at, expires_utc=pd.Timestamp(x["expires"]),
-                             level=x["level"], target_level=x["target_level"], stop_usd=x["stop_usd"],
-                             hold_bars=x["hold_bars"], snapshot_ref=x["snapshot_ref"])
-    return list(out.values())
+            try:
+                w = _watch(arm_id, at, x)
+            except BAD_ROW:
+                bad += 1
+                continue
+            if any(name in (None, arm_id) and not at > when for name, when in unclear):
+                held_back.add(cid)
+            else:
+                out[cid] = w
+    return list(out.values()), bad, len(held_back)
+
+
+def _detail(raw: Any) -> dict[str, Any]:
+    x = json.loads(raw)
+    if not isinstance(x, dict):
+        raise TypeError(f"a journal detail is a mapping, not {type(x).__name__}")
+    return x
+
+
+def _text(x: dict[str, Any], key: str) -> str:
+    if not isinstance(v := x[key], str) or not v:
+        raise TypeError(f"{key} is no name")
+    return v
+
+
+def _drops(rows: list[tuple[pd.Timestamp, Any]]) -> tuple[set[tuple[str, pd.Timestamp]],
+                                                          list[tuple[str | None, pd.Timestamp]], int]:
+    """The dropped levels (arm, decision close); the rows that do not say which level, as (arm or None, when it was
+    dropped); and how many those are."""
+    dropped: set[tuple[str, pd.Timestamp]] = set()
+    unclear: list[tuple[str | None, pd.Timestamp]] = []
+    for at, raw in rows:
+        name: str | None = None
+        try:
+            x = _detail(raw)
+            name = _text(x, "arm")
+            decision = pd.Timestamp(_text(x, "decision"))
+            if pd.isna(decision) or decision.tzinfo is None:
+                raise ValueError("no UTC decision close")
+            dropped.add((name, decision))
+        except BAD_ROW:
+            unclear.append((name, at))
+    return dropped, unclear, len(unclear)
+
+
+def _watch(arm_id: str, at: pd.Timestamp, x: dict[str, Any]) -> Watch:
+    """The level of an ARMED row as `arm` built it; raises on one that no break could have armed."""
+    w = Watch(arm_id=arm_id, side=x["side"], decision_utc=at, expires_utc=pd.Timestamp(x["expires"]), level=x["level"],
+              target_level=x["target_level"], stop_usd=x["stop_usd"], hold_bars=x["hold_bars"],
+              snapshot_ref=x["snapshot_ref"])
+    prices = [w.level, w.stop_usd, *([] if w.target_level is None else [w.target_level])]
+    if w.side not in (1, -1) or pd.isna(w.expires_utc) or not all(map(math.isfinite, prices)) or not w.stop_usd > 0:
+        raise ValueError("no level a break arms")
+    return w
 
 
 def _resume(reads: Reads, d: pd.DataFrame, arms: set[str]) -> None:
