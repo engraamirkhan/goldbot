@@ -1,5 +1,5 @@
-"""Entry supply and silence of the demo exploring accounts: entry_silence:<account> and arm_load:<account>
-(goldbot/ops/entry_silence.py)."""
+"""Entry supply and silence of the demo exploring accounts: entry_silence:<account>, arm_load:<account>
+(goldbot/ops/entry_silence.py) and level_window:<account> (the box-level arms' refused windows)."""
 from __future__ import annotations
 
 import sqlite3
@@ -106,20 +106,29 @@ def _engine_refuses(ctx: HealthContext, account_id: str, s: AccountSupply) -> di
 WINDOW_REFUSED_WARN_S = 24 * 3600    # this much of an arm's closes refused in a row (24 h of bars, so no weekend counts)
 
 
-def _refused_windows(ctx: HealthContext, account_id: str) -> list[str]:
+def _refused_windows(ctx: HealthContext, account_id: str) -> list[str] | None:
     """The box-level arms the running engine has refused every close of for WINDOW_REFUSED_WARN_S of closes in a row
     (`level_window_refused` in its state file, `level_touch.published`; finding BXL-LIVE-BOX-WINDOW): each refusal is
-    journalled, a run of them told nobody. Empty while no engine writes the file: `engine:<account>` owns that."""
+    journalled, a run of them told nobody. An arm's row that cannot be read is left out, never the others. Empty while
+    no engine writes the file: `engine:<account>` owns that. None when the running engine did not publish them."""
     from goldbot.config import tf_seconds
     try:
         e = _read_json(ctx.state_dir / f"engine_{account_id}.json")
         if abs(_epoch(ctx.now) - float(e["ts"])) > ENGINE_FAIL_S:
             return []
-        return [f"{a}: {r['closes']} {r['tf']} closes since {str(r['since'])[:16]} ({r['reason']})"
-                for a, r in sorted((e.get("level_window_refused") or {}).items())
-                if int(r["closes"]) * tf_seconds(r["tf"]) >= WINDOW_REFUSED_WARN_S]
+        rows = e["level_window_refused"]
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return []
+    if not isinstance(rows, dict):
+        return None
+    out: list[str] = []
+    for a, r in sorted(rows.items()):
+        try:
+            if int(r["closes"]) * tf_seconds(r["tf"]) >= WINDOW_REFUSED_WARN_S:
+                out.append(f"{a}: {r['closes']} {r['tf']} closes since {str(r['since'])[:16]} ({r['reason']})")
+        except (ValueError, TypeError, KeyError):
+            continue
+    return out
 
 
 @register_check("account", block=BLOCK_ACCOUNT, pos=66, when=lambda ctx: ctx.entry_supply is not None)
@@ -131,8 +140,7 @@ def check_arm_load(ctx: HealthContext, account_id: str) -> Check | None:
     account's lot setting is not the broker's minimum lot while level-touch rows run at it (ADR 0125 4a: the RiskGate
     refuses each of their entries). A row that only waits for its K booking is named, not warned, through its `since` day
     (`AccountSupply.waits_for_k`), and so is one that only waits for that day (`waits_for_day`). WARN too when the
-    running engine still refuses a row that a start now would run (`_engine_refuses`), or has refused every close of a
-    box-level arm for 24 hours of closes (`_refused_windows`). OK with the count otherwise; None for an account that does not explore. Reporting
+    running engine still refuses a row that a start now would run (`_engine_refuses`). OK with the count otherwise; None for an account that does not explore. Reporting
     only: the loader's own rule, read through the same cached supply view as entry_silence
     (goldbot/ops/entry_silence.py)."""
     view = _view(ctx)
@@ -160,9 +168,6 @@ def check_arm_load(ctx: HealthContext, account_id: str) -> Check | None:
                      "row fails closed at load")
     if (lots := _lot_mismatch(ctx, account_id, s.level_lot)) is not None:
         parts.append(lots)
-    if stuck := _refused_windows(ctx, account_id):
-        parts.append(f"{len(stuck)} level arm(s) with every close refused for 24 h, nothing decided or recorded: "
-                     + "; ".join(stuck))
     status: Status = "warn" if parts else "ok"
     if not parts:
         parts.append(f"{s.would_run} running row(s), none demoted or refused at load"
@@ -171,3 +176,24 @@ def check_arm_load(ctx: HealthContext, account_id: str) -> Check | None:
                      f"until then, a fault after {max(waiting.values())}: {', '.join(waiting)}")
     return Check(name=name, status=status, reason=("; ".join(parts) + ("; RUNBOOK 'Arm demoted at load'" if
                                                                        status == "warn" else ""))[:700])
+
+
+@register_check("account", block=BLOCK_ACCOUNT, pos=67, when=lambda ctx: ctx.entry_supply is not None)
+def check_level_window(ctx: HealthContext, account_id: str) -> Check | None:
+    """level_window:<account>: WARN, told on Telegram (NOTIFY_ON_WARN), when the running engine has refused every close
+    of a box-level arm for 24 hours of closes (`_refused_windows`): it decides and records nothing for that arm. A check
+    of its own (code review 2026-12-24): the owner is told when a check turns WARN, so inside `arm_load` a streak that
+    began while another load fault stood was never sent. OK otherwise; None for an account that does not explore.
+    Reporting only."""
+    view = _view(ctx)
+    if not isinstance(view, Exception) and view.get(account_id) is None:
+        return None
+    name = f"level_window:{account_id}"
+    stuck = _refused_windows(ctx, account_id)
+    if stuck is None:
+        return Check(name=name, status="ok", reason="not judged: the engine could not publish its refused windows")
+    if not stuck:
+        return Check(name=name, status="ok", reason="no box-level arm with every close refused for 24 h")
+    return Check(name=name, status="warn", reason=(
+        f"{len(stuck)} level arm(s) with every close refused for 24 h, nothing decided or recorded: "
+        + "; ".join(stuck))[:660] + "; RUNBOOK 'Level windows refused'")
