@@ -225,7 +225,7 @@ def test_the_engines_minute_memory_holds_the_whole_lookback_on_every_timeframe()
     for tf in TFS:
         for rule in B.BOX_LEVEL_RULES:
             got = exploration.lookback(_arm(tf, rule=rule))
-            assert got == B.LOOKBACK_BARS[rule] and got * MINUTES[tf] <= exploration.LOOKBACK_MAX_1M
+            assert got == B.LOOKBACK_BARS[rule] == 375 and got * MINUTES[tf] <= exploration.LOOKBACK_MAX_1M
 
 
 @pytest.mark.parametrize("tf", TFS)
