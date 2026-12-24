@@ -348,7 +348,24 @@ class World:
 
 @pytest.fixture
 def world(S, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
-    return World(S, tmp_path, monkeypatch)
+    w = World(S, tmp_path, monkeypatch)
+    w.real_preflight = S.preflight
+    monkeypatch.setattr(S, "preflight", lambda: None)               # the environment check has its own test
+    return w
+
+
+def test_a_read_whose_environment_cannot_fit_the_nn_is_refused_before_anything_is_booked(S, world, monkeypatch):
+    """2026-12-24: torch was missing, the first NN fit died after the one resume had been booked."""
+    from goldbot.research import box_learn_nn as NN
+
+    def broken(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("ModuleNotFoundError: No module named 'torch'")
+    monkeypatch.setattr(S, "preflight", world.real_preflight)
+    monkeypatch.setattr(NN, "fit_many", broken)
+    monkeypatch.setitem(sys.modules, "shap", ModuleType("shap"))
+    with pytest.raises(SystemExit, match="preflight failed.*torch"):
+        world.read()
+    assert world.rows() == [] and world.calls == []
 
 
 def test_the_read_refuses_fewer_than_500_prefix_events_per_t(world):

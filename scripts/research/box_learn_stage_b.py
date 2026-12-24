@@ -2,14 +2,14 @@
 767aabfe; sections B1-B5, B7). Mac CPU, zero spend; reads the Stage A outputs under ~/tmp/box-learn/stage-a.
 
     # timing smoke (no OOF statistic is computed or printed; real labels are scored only after a shuffle)
-    uv run python scripts/research/box_learn_stage_b.py smoke --tfs 4h
+    uv run --extra dl python scripts/research/box_learn_stage_b.py smoke --tfs 4h
     # the per-event prefix leg alone (no label, nothing booked); a killed run resumes where it stopped
-    uv run python scripts/research/box_learn_stage_b.py legs --out ~/tmp/cycle/legs
+    uv run --extra dl python scripts/research/box_learn_stage_b.py legs --out ~/tmp/cycle/legs
     # the read path on PERMUTED labels, scratch ledger and outputs; --fold YEAR: one walk-forward fold, timed
-    uv run python scripts/research/box_learn_stage_b.py rehearse --tfs 4h --registry <copy> \
+    uv run --extra dl python scripts/research/box_learn_stage_b.py rehearse --tfs 4h --registry <copy> \
         --ledger ~/tmp/cycle/rehearsal/ledger.jsonl --out ~/tmp/cycle/rehearsal
     # the booked read, ONCE (K trials 3474-3480 on the registry of record; books box_learn_v1/model and /rules)
-    uv run python scripts/research/box_learn_stage_b.py read --registry state/research_registry.jsonl \
+    uv run --extra dl python scripts/research/box_learn_stage_b.py read --registry state/research_registry.jsonl \
         --ledger state/window_reads.jsonl [--legs-from ~/tmp/cycle/legs/legs-passed.json]
 
 `smoke` times every step of the read on one T: loading and the decision mask, the leak legs (shuffle on shuffled
@@ -668,10 +668,36 @@ def _rehearse_fold(a: argparse.Namespace, tfs: list[str]) -> int:
     return 0
 
 
+def preflight() -> None:
+    """Every learner fits once on made-up data, through the same interpreter and worker processes as the read. Runs
+    before anything is loaded or booked: on 2026-12-24 an environment without torch died after the one resume was
+    booked. Refused on any failure; no market row is read."""
+    try:
+        import lightgbm as lgb
+        import shap  # noqa: F401  (the B7 report)
+
+        from goldbot.research import box_learn_nn as NN
+        rng = np.random.default_rng(0)
+        n, k = 64, BM.N_TPL
+        x = rng.normal(size=(n, 39)).astype(np.float32)
+        lgb.train({"verbosity": -1, "num_threads": 1}, lgb.Dataset(x, rng.normal(size=n)), 2)
+        b = NN.Batch(x=x, y=rng.normal(size=(n, k)).astype(np.float32), m=np.ones((n, k), bool),
+                     fill_y=np.ones((n, 2), np.float32), fill_k=np.ones((n, 2), bool),
+                     aux=np.ones((n, 6), np.float32), aux_k=np.ones((n, 6), bool))
+        got = NN.fit_many(b, None, BM.FROZEN.model_copy(update={"nn_max_epochs": 1}), (0,), threads=1)
+        if len(got) != 1 or not all(np.isfinite(v).all() for v in got[0].state.values()):
+            raise RuntimeError("the NN fit returned no finite weights")
+    except Exception as exc:
+        raise SystemExit(f"REFUSED: preflight failed, nothing was loaded or booked: {exc!r}\n"
+                         "run it with `uv run --extra dl`") from exc
+    log("preflight: LightGBM, shap and the NN worker run in this environment")
+
+
 def _read(a: argparse.Namespace, tfs: list[str], *, rehearsal: bool) -> int:
     verdict = a.out / "history_read.json"
     if verdict.exists():
         raise SystemExit(f"REFUSED: {verdict} exists, the read has its verdict")
+    preflight()
     commit = clean_commit()
     a.out.mkdir(parents=True, exist_ok=True)
     spec, ms = BL.LabelSpec(), BM.FROZEN
