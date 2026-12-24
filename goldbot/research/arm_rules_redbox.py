@@ -5,8 +5,10 @@ amendment 2026-11-02) with a replay-only control per arm. One function per rule,
 
 * Red boxes: the owner's box indicator as we rebuilt it, the replica's support/resistance channels
   (`smc_replica.sr_channel_breaks`, the owner's chart settings `DEFAULT_PARAMS`) on the arm's OWN timeframe, the boxes
-  in force at bar t as the `box_break_close` roster reads them (`trace[t]`). The channel state at t depends on the last
-  `smc_replica.context_bars()` bars only, so LOOKBACK_BARS decision bars give live the history run's boxes.
+  in force at bar t as the `box_break_close` roster reads them (`trace[t]`). The channels are recomputed
+  only on a bar that confirms a pivot, so LOOKBACK_BARS (329) decision bars do not always give live the history run's
+  boxes: 18 or more bars after the last pivot they may be stale or missing (BXL-LIVE-BOX-WINDOW; the box-level rules
+  read more and refuse, `arm_rules_box_level.window_refusal`). These rules are retired; do the same before a revival.
 * `redbox_break` (RB15/RB1H/RB4H), the amendment's rule 1, verbatim: "a candle BODY CLOSES through a live replica box
   (close above the box top = long, below the bottom = short), enter at next open, target = the next box beyond in that
   direction, stop just beyond the broken box". Long when close[t-1] <= top < close[t] (short mirrored on the bottom);

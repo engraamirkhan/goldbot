@@ -2558,6 +2558,12 @@ closed). A learning run that ended (`until` past) is not a fault and is not list
   `lot` in config/accounts.yaml to the broker's minimum (0.01 on gold) in a reviewed PR, then restart that engine in a
   closed market. `exploration_lot_unchecked` in the start journal means the broker's terms were not readable then.
 
+* **"level arm(s) with every close refused for 24 h"** (WARN): the engine cannot trust the boxes in that arm's window,
+  so it decides and records nothing for it. `history_gap`: minutes are missing inside the window (375 bars: about 4
+  trading days on 15m, 16 on 1h, 65 on 4h); the background fill heals it when the broker has the minutes, see
+  `history_gap:<account>`. `no_pivot_in_window` / `last_pivot_too_early`: the engine holds too few bars, as after a start on
+  a short store (4h needs about 312 bars, 54 trading days); it clears as the history fills. Exits are not affected.
+
 What to do: read the reason (it names the row and the rule). A registry renumber or a missing registry: restore the
 registry from the last backup (0.6) or re-run registry_sync, then restart that account's engine once in a closed
 market; an evidence reference: the research owner fixes the row (`evidence`, `k_id`) in a reviewed PR. Recovered when

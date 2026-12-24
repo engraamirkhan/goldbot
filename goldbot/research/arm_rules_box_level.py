@@ -19,6 +19,11 @@ used by history and live (`arm_rules.RULE_FUNCS`); a decision on the close of ba
 * End: no candidate decided at or after `params.end_utc` (the row's since + 45 days).
 * `box_level_control` (BXLC*): the same construction on `arm_rules_redbox.random_ladder` (seeded on its own id), armed
   and touched the same way; the engine records each touch REPLAY_ONLY and never sends it (`control_mode: replay_only`).
+* Live window (finding BXL-LIVE-BOX-WINDOW, docs/research/ruling-2026-12-24-box-learn-rounds.md section 8: "widen the
+  margin and refuse a decision when no pivot was confirmed since the window filled"): the channels are recomputed only
+  on a bar that confirms a pivot, so a trailing window has the history's boxes from the first pivot confirmed with
+  CHANNEL_BARS bars up to it, and stale boxes or none before. Live reads LOOKBACK_BARS bars, and the engine refuses and
+  journals the decision when `window_refusal` gives a reason. The rules themselves are never told: history is unchanged.
 """
 from __future__ import annotations
 
@@ -40,8 +45,17 @@ ENTRY_MODE = "level_touch"          # params.entry_mode: armed at the broken edg
 TARGET = "next_box"
 # card A4 "Disaster stop D_T": k x ATR14 of T at decision (15m 3.0, 1h 2.5, 4h 2.0)
 DISASTER_ATR = {"15m": 3.0, "1h": 2.5, "4h": 2.0}
-# decision bars live hands the rule: the channel state's whole memory (smc_replica.context_bars) and margin, as red-box
-LOOKBACK_BARS = dict.fromkeys(BOX_LEVEL_RULES, smc.context_bars() + 17)
+# whole bars up to and including the last pivot's confirming bar P that the channels in force are a function of
+# (`smc_replica._channel_run`): the highs and lows of P - sr_lookback .. P, the pivots confirmed on those bars, each read
+# from 2 x sr_pivot_len bars before its own, and the range of the last sr_range_window bars. 311 with the chart's settings
+_P = smc.DEFAULT_PARAMS
+CHANNEL_BARS = max(_P.sr_lookback + 2 * _P.sr_pivot_len + 1, _P.sr_range_window)
+# decision bars live hands the rule: CHANNEL_BARS and 64 more, so the last pivot may be 63 bars old (the first bar may be
+# a part bar and does not count). The longest stretch without a pivot in 2010-2017 is 46 bars on 15m, 38 on 1h and 43 on
+# 4h (12-24 measurement). Not more: 375 bars of 4h are the engine's whole 1m memory (`exploration.LOOKBACK_MAX_1M`)
+LOOKBACK_BARS = dict.fromkeys(BOX_LEVEL_RULES, CHANNEL_BARS + 64)
+NO_PIVOT = "no_pivot_in_window"             # `window_refusal`: no pivot is confirmed in the window, so it has no boxes
+PIVOT_TOO_EARLY = "last_pivot_too_early"    # the last one is, before the window holds the bars its channels read
 COLUMNS = ("level", "target_level", "atr")
 
 
@@ -70,6 +84,18 @@ def check(arm: Arm) -> None:
         raise ValueError(f"{arm.rule} needs params.end_utc, an ISO UTC instant") from exc
     if end.tzinfo is None:
         raise ValueError(f"{arm.rule} params.end_utc must carry its zone (UTC)")
+
+
+def window_refusal(mid: pd.DataFrame) -> str | None:
+    """Why the boxes in force on the last bar of a live window (mid open/high/low/close, a tail of the series) may not be
+    the history's, or None when they are: exact when the window holds the CHANNEL_BARS whole bars up to the last
+    confirmed pivot, for nothing else enters the channel state and no later bar changes it. The window's first bar is
+    not counted: the engine cuts its window in minutes, so that bar may be built from part of its own."""
+    ph, pl = smc.pivot_points(mid["high"].to_numpy(float), mid["low"].to_numpy(float), _P.sr_pivot_len)
+    at = np.flatnonzero(np.isfinite(ph) | np.isfinite(pl))
+    if not len(at):
+        return NO_PIVOT
+    return None if at[-1] >= CHANNEL_BARS else PIVOT_TOO_EARLY
 
 
 def events(c: np.ndarray, a: np.ndarray, ladders: list[tuple[np.ndarray, np.ndarray]], hold_bars: int,
