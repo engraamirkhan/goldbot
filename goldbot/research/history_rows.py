@@ -175,11 +175,10 @@ def _effective_ns(m: pd.DataFrame) -> np.ndarray:
     return vis
 
 
-def engine_row(seen: pd.DataFrame, tf: str, at: pd.Timestamp,
-               memory_minutes: int = fsnap.ENGINE_MINUTES) -> dict[str, Any] | None:
+def engine_row(seen: pd.DataFrame, tf: str, at: pd.Timestamp) -> dict[str, Any] | None:
     """`feature_snapshots.decision_features` on minutes already restricted to those available at `at`, for the
     sr-v2 columns only. None with fewer than MIN_BARS decision bars (the engine builds no frame)."""
-    complete = seen.tail(memory_minutes).reset_index(drop=True)
+    complete = seen.tail(fsnap.ENGINE_MINUTES).reset_index(drop=True)
     if complete.empty:
         return None
     dec = resample_bars(complete, tf)
@@ -201,11 +200,9 @@ def engine_row(seen: pd.DataFrame, tf: str, at: pd.Timestamp,
     return out
 
 
-def engine_rows(minutes: pd.DataFrame, tf: str, decisions: pd.DatetimeIndex, *,
-                memory_minutes: int = fsnap.ENGINE_MINUTES) -> pd.DataFrame:
+def engine_rows(minutes: pd.DataFrame, tf: str, decisions: pd.DatetimeIndex) -> pd.DataFrame:
     """The engine's sr-v2 row at each distinct decision: minutes counted from max(visible_at, available_utc) (a
-    revised minute from its write time), the last `memory_minutes` of them (default: the engine's ENGINE_MINUTES).
-    One row per decision, in time order."""
+    revised minute from its write time), the last ENGINE_MINUTES of them. One row per decision, in time order."""
     dec = pd.DatetimeIndex(pd.to_datetime(pd.Series(decisions), utc=True)).unique().sort_values()
     cols = ["decision_utc", "available_utc_max", "memory_from_utc", "memory_minutes", *sr.FEATURES]
     if not len(dec):
@@ -219,11 +216,11 @@ def engine_rows(minutes: pd.DataFrame, tf: str, decisions: pd.DatetimeIndex, *,
             seen = m.iloc[:int(np.searchsorted(eff, at_ns, side="right"))]
         else:
             seen = m[eff <= at_ns]
-        r = engine_row(seen, tf, at, memory_minutes) or {}
+        r = engine_row(seen, tf, at) or {}
         if r and pd.Timestamp(r["available_utc_max"]) > at:
             raise ValueError(f"look-ahead: a feature bar available at {r['available_utc_max']} > {at}")
         rows.append({"decision_utc": at, **{c: r.get(c) for c in cols[1:]},
-                     "memory_minutes": min(len(seen), memory_minutes)})
+                     "memory_minutes": min(len(seen), fsnap.ENGINE_MINUTES)})
     out = pd.DataFrame(rows, columns=cols)
     out["memory_minutes"] = out["memory_minutes"].astype(np.int64)
     for c in sr.FEATURES:

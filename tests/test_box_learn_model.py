@@ -564,23 +564,3 @@ def test_every_trained_timeframe_has_every_per_timeframe_constant_and_a_horizon_
     assert BL.MAX_LOSS_GBP["1d"] <= BL.DAY_LIMIT_DEMO_GBP
     # ten daily bars span two weekends: the fallback horizon counts calendar days, 14 for 10 bars
     assert BC.HOLD_BARS["1d"] * BM._tf_minutes("1d") == 14 * 24 * 60
-
-
-def test_a_daily_market_row_gets_more_memory_than_the_engine_holds_and_the_others_do_not():
-    from goldbot.research import box_learn_features as BF
-    from goldbot.research import feature_snapshots as fsnap
-    from goldbot.research import history_rows as HR
-    ts = pd.date_range("2012-01-02", periods=200 * 24 * 60, freq="min", tz="UTC")
-    px = 1600 + 20 * np.sin(np.arange(len(ts)) / 9000.0)
-    m = pd.DataFrame({"ts_utc": ts, "visible_at": ts + pd.Timedelta(minutes=1)})
-    for side in ("bid", "ask"):
-        for f, d in (("open", 0.0), ("high", 0.3), ("low", -0.3), ("close", 0.1)):
-            m[f"{side}_{f}"] = px + d + (0.2 if side == "ask" else 0.0)
-    m["tick_count"], m["spread_mean"], m["spread_max"] = 10.0, 0.2, 0.3
-    m["dq_flag"], m["source"] = "", "test"
-    at = pd.DatetimeIndex([ts[-1] + pd.Timedelta(minutes=1)])
-    short = HR.engine_rows(m, "1d", at)
-    full = HR.engine_rows(m, "1d", at, memory_minutes=BF.MARKET_MEMORY["1d"])
-    cols = list(BF.GROUPS["D"])
-    assert short[cols].isna().all().all() and full[cols].notna().any().any()
-    assert set(BF.MARKET_MEMORY) == {"1d"} and BF.MARKET_MEMORY["1d"] > fsnap.ENGINE_MINUTES

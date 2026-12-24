@@ -38,7 +38,7 @@ from goldbot.data.timeutil import epoch_ns, utc_index  # noqa: E402
 from goldbot.research import box_learn_features as F  # noqa: E402
 from goldbot.research import windows as WN  # noqa: E402
 
-POOL_SHA = "8c466b29e5e10be3dcebfab23588dd7501bb41069ef38a77c9ed6e31630eedb3"     # round 2: 1d added, other rows unchanged
+POOL_SHA = "fdd37208441ce8a837e2b14339d1334bf54098fa98201910c530f94644f4ca8a"     # round 2: 1d added, other rows unchanged
 FEATURES_FILE = ROOT / "goldbot" / "research" / "box_learn_features.py"
 FIT_WINDOWS = ("learn_old", "learn")
 KEYS = ("event_id", "tf", "decision_utc", "side")
