@@ -294,6 +294,7 @@ class World:
         self.stage_a, self.synth = tmp / "stage-a", tmp / "synth"
         self.calls: list[str] = []
         self.scored = 0
+        self.real_preflight: Callable[[], None] = S.preflight
         self.die = ""                                            # where `history_read` dies: "fit" or "score"
         for root, tfs in ((self.stage_a, BM.PRIMARY_TFS), (self.synth, tuple(S.BS.SHIFTS_H))):
             for w in S.WINDOWS:
@@ -381,7 +382,6 @@ class FakeFit:
 @pytest.fixture
 def world(S, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     w = World(S, tmp_path, monkeypatch)
-    w.real_preflight = S.preflight
     monkeypatch.setattr(S, "preflight", lambda: None)               # the environment check has its own test
     return w
 

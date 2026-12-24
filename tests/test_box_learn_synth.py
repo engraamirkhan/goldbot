@@ -37,12 +37,12 @@ def test_shifted_bars_are_real_minutes_on_a_moved_clock(minutes: pd.DataFrame, t
     b, real = BC.decision_bars(minutes, tf, shift), BC.decision_bars(minutes, tf)
     opens = utc_index(b["ts_utc"])
     if tf == "4h":
-        assert set(opens.hour % 4) == {shift} and not opens.minute.any()
+        assert set(opens.hour % 4) == {shift} and set(opens.minute) == {0}
     assert not set(utc_index(b["visible_at"])) & set(utc_index(real["visible_at"]))
     m = mid(minutes)
-    ts = utc_index(m["ts_utc"])
+    ts = pd.Series(utc_index(m["ts_utc"]))
     for r in b.iloc[[3, len(b) // 2, len(b) - 2]].itertuples():
-        w = m[(ts >= r.ts_utc) & (ts < r.visible_at)]
+        w = m[(ts >= pd.Timestamp(str(r.ts_utc))) & (ts < pd.Timestamp(str(r.visible_at)))]
         assert (r.open, r.close) == (w["open"].iloc[0], w["close"].iloc[-1])
         assert r.tick_count == w["tick_count"].sum()
     pd.testing.assert_frame_equal(BC.decision_bars(minutes, tf, 0), mid(resample_bars(minutes, tf)).reset_index(drop=True))

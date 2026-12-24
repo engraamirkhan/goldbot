@@ -361,6 +361,7 @@ def test_walk_forward_reads_no_oof_outcome_and_score_needs_the_seed_gate() -> No
 @pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="torch (extra dl) not installed")
 def test_nn_fit_deterministic_and_seed_gate_label_free() -> None:
     # never import torch here: the fits run in spawned workers (torch and LightGBM OpenMP cannot share a process)
+    had_torch = "torch" in sys.modules
     inputs, out = synth(25, tfs=("4h",))
     dec = BM.walk_forward(inputs, out, SMALL, "nn", years=(2017,))
     dec2 = BM.walk_forward(inputs, out, SMALL, "nn", years=(2017,))
@@ -369,7 +370,7 @@ def test_nn_fit_deterministic_and_seed_gate_label_free() -> None:
     assert not out.touched[dec.frame["idx"].to_numpy()].any()      # one fold: its OOF rows never train
     sg = BM.seed_gate(dec, SMALL)
     assert set(sg.per_tf) == {"4h"}
-    assert "torch" not in sys.modules
+    assert ("torch" in sys.modules) == had_torch                   # another test of this process may have loaded it
     assert len(BM.interaction_report(dec, inputs, SMALL, threads=2)["friedman_h"]) == 15
     assert not out.touched[dec.frame["idx"].to_numpy()].any()
 
@@ -482,8 +483,14 @@ def test_the_decisions_are_saved_then_the_look_is_spent_then_they_are_scored(tmp
     WN.record_read_once(ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": key}, resume_key=key, round_no=2)
     order: list[str] = []
     real_score, real_spend = BM.score, WN.record_scoring
-    monkeypatch.setattr(BM, "score", lambda *a, **k: (order.append("score"), real_score(*a, **k))[1])
-    monkeypatch.setattr(WN, "record_scoring", lambda *a, **k: (order.append("spend"), real_spend(*a, **k))[1])
+
+    def note(name: str, then: Any) -> Any:
+        def call(*a: Any, **k: Any) -> Any:
+            order.append(name)
+            return then(*a, **k)
+        return call
+    monkeypatch.setattr(BM, "score", note("score", real_score))
+    monkeypatch.setattr(WN, "record_scoring", note("spend", real_spend))
     kw: dict[str, Any] = dict(registry_rows=K_ROWS, ledger=ledger, booked_read=key, label_hash="x", k_eff=7000,
                               data_legs=LEGS_OK, threads=2)
 
@@ -493,7 +500,7 @@ def test_the_decisions_are_saved_then_the_look_is_spent_then_they_are_scored(tmp
         BM.history_read(inputs, out, small, save=full, **kw)
     assert order == [] and [r["status"] for r in WN.read_ledger(ledger)] == ["started"]
     WN.record_read_once(ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": key}, resume_key=key, round_no=2)
-    hr, fits = BM.history_read(inputs, out, small, save=lambda leak, f: (order.append("save"), "f" * 64)[1], **kw)
+    hr, fits = BM.history_read(inputs, out, small, save=note("save", lambda leak, f: "f" * 64), **kw)
     assert order[:2] == ["save", "spend"] and order[2:] == ["score"] * 4
     row = WN.read_ledger(ledger)[-1]
     assert (row["status"], row["round"], row["ref"]["saved_sha256"]) == ("scoring", 2, "f" * 64)

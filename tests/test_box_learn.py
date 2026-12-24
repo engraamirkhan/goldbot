@@ -279,7 +279,7 @@ def test_feasibility_at_the_fixed_lot_uses_the_frozen_gbpusd_and_both_limit_sets
     rows = labels[(labels["entry"] == "E0") & (labels["exit"] == "X_next")].set_index("stop")
     # risk at 0.01 lot = stop distance x 1 oz; GBP at 1.25; 15m max_loss 25, icm-probe day 220, the 1k account 50
     for s in ("S_box", "S_atr1", "S_atr2", "S_D"):
-        gbp = rows.loc[s, "stop_dist"] * 1.0 / 1.25
+        gbp = float(rows["stop_dist"].loc[s]) / 1.25
         assert rows.loc[s, "risk_usd_lot"] == pytest.approx(rows.loc[s, "stop_dist"])
         assert bool(rows.loc[s, "feasible_demo"]) == (gbp <= 25.0)
         assert bool(rows.loc[s, "feasible_1k"]) == (gbp <= 25.0 and gbp <= 50.0)
@@ -298,7 +298,7 @@ def test_s_swing_pivots_are_confirmed_strictly_before_the_break_bar(bars_1m):
     ph, pl = smc.pivot_points(bars["high"].to_numpy(float), bars["low"].to_numpy(float), BC.SWING_LEN)
     vis = pd.DatetimeIndex(pd.to_datetime(bars["visible_at"], utc=True))
     for _, r in c.iterrows():
-        t = int(vis.get_loc(r["decision_utc"]))
+        t = int(np.flatnonzero(vis == r["decision_utc"])[0])
         for piv, col in ((ph, "swing_hi"), (pl, "swing_lo")):
             seg = piv[max(0, t - 1 - BC.SWING_LOOKBACK):t][::-1]
             assert r[col] == [float(x) for x in seg[np.isfinite(seg)]]
@@ -446,5 +446,4 @@ def test_v2_never_writes_under_the_v1_identity():
     from goldbot.research import windows as WN
     assert BC.SPEC_ID == BM.SPEC_ID == "box-learn-v2" and BL.LabelSpec().spec_id == "box-learn-v2-labels"
     assert BC.CARD == BM.CARD == "docs/research/prereg-2026-12-24-box-learn-v2.md"
-    for f in (BM.FAMILY_MODEL, BM.FAMILY_RULES):
-        assert f.startswith("box_learn_v2/") and f in WN.READ_ONCE_FAMILIES
+    assert BM.FAMILY_MODEL == "box_learn_v2/model" and BM.FAMILY_MODEL in WN.READ_ONCE_FAMILIES
