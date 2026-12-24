@@ -717,6 +717,17 @@ def test_a_changed_decisions_file_is_never_rescored(world):
         world.rescore()
 
 
+def test_a_row_whose_horizon_reaches_2018_is_dropped_and_an_unknown_horizon_is_not(S):
+    ends = [pd.Timestamp(t) for t in ("2017-12-31 23:59", "2018-01-01 00:00", "2018-01-07 08:54", "NaT")]
+    ev = pd.DataFrame({"event_id": list("abcd"), "horizon_end_utc": pd.to_datetime(ends, utc=True)})
+    inp = S.BM.Inputs(events=ev, X=pd.DataFrame({"f": np.arange(4.0)}), mask=np.ones((4, S.BM.N_TPL), bool))
+    out = S.BM.Outcomes(**{k: np.arange(4.0) for k in S.BM.FIELDS})
+    got, o, n = S.inside_seal(inp, out)
+    assert n == 2 and list(got.events["event_id"]) == ["a", "d"]                 # d: `assert_fit_windows` refuses it
+    assert list(got.X["f"]) == [0.0, 3.0] and list(o._a["atr"]) == [0.0, 3.0] and len(got.mask) == 2
+    assert S.inside_seal(got, o)[2] == 0
+
+
 def test_the_read_records_no_nomination(world):
     assert world.read() == 0
     assert not [r for r in world.rows() if r["status"] == WN.LEARN_PASS]

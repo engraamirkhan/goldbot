@@ -146,6 +146,17 @@ def write_atomic(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
+def inside_seal(inp: BM.Inputs, out: BM.Outcomes) -> tuple[BM.Inputs, BM.Outcomes, int]:
+    """Without the rows whose label horizon reaches 2018-01-01 (v1 card B4: horizons before 2018), and how many they
+    were. The horizon is decision-time arithmetic and the entry's deadline, never a result. `BM.assert_fit_windows`
+    still refuses any that is left, and an unknown horizon is left for it."""
+    late = np.asarray(utc_index(inp.events["horizon_end_utc"]) >= BM.SEAL)
+    if not late.any():
+        return inp, out, 0
+    keep = np.flatnonzero(~late)
+    return inp.take(keep), out.with_rows(keep), int(late.sum())
+
+
 def load(stage_a: Path, synth: Path, tfs: list[str], spec: BL.LabelSpec, *, c5_required: bool
          ) -> tuple[BM.Inputs, BM.Outcomes, dict[str, Any]]:
     """The real rows of every window and the synthetic rows beside them (`synthetic` = True on the events)."""
@@ -164,6 +175,7 @@ def load(stage_a: Path, synth: Path, tfs: list[str], spec: BL.LabelSpec, *, c5_r
             feats = {tf: BM.mask_at(BM.apply_c5(pd.read_parquet(d / f"features_{tf}.parquet"), failed), tf)
                      for tf in mine}
             inp, out, i = BM.load_window(d, mine, feats, spec)
+            inp, out, i["dropped_past_seal"] = inside_seal(inp, out)
             inp.events["synthetic"] = fake
             info[f"synth/{w}" if fake else w] = {**i, "label_hash": man["label_hash"]}
             parts.append((inp, out))
@@ -174,6 +186,7 @@ def load(stage_a: Path, synth: Path, tfs: list[str], spec: BL.LabelSpec, *, c5_r
         raise SystemExit(f"REFUSED: the windows carry different label hashes {sorted(hashes)}")
     info["label_hash"] = hashes.pop()
     info["c5_failed"] = list(failed)
+    BM.assert_fit_windows(inp.events)                               # refused here, not after the data legs
     info["read_hash"] = f"{info['label_hash']}|c5:{','.join(failed)}"      # the C5 list is part of what is read
     return inp, out, info
 
