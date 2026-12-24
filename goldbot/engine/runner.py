@@ -52,6 +52,7 @@ from goldbot.engine import (
     cost_probe,
     cost_record,
     downtime,
+    exit_guard,
     exit_quote,
     exploration,
     exploration_learning,
@@ -686,11 +687,12 @@ class Engine:
         if hasattr(self.broker, "on_tick"):
             self._guard(lambda: self.broker.on_tick(t))   # type: ignore[attr-defined]  # paper broker fills
         # exits first: nothing that writes files or reads the account may stand between a quote and the stop check
-        self._stop_check(t)
-        self._retry_closes(t.ts_utc)       # closes decided earlier that have not succeeded: every tick until done
+        # H-1: each exit step on its own, so one that raises is a tick error and never skips the kill switch or the rest
+        self._guard(lambda: self._stop_check(t))
+        self._guard(lambda: self._retry_closes(t.ts_utc))   # closes decided earlier that have not succeeded: until done
         if self._kill_pending and self.state.stage == Stage.HALTED:
-            self._kill_switch(everything=False)   # until its book is flat (the whole account while _kill_everything)
-        self._scale_out(t)
+            self._guard(lambda: self._kill_switch(everything=False))   # until its book (or whole account) is flat
+        self._guard(lambda: self._scale_out(t))
         self._track_excursions(t)          # reporting only, after every exit; never raises
         if not repeat:
             self._guard(lambda: self._log_tick(t))      # a full disk is a tick error, never a skipped exit
@@ -1545,7 +1547,7 @@ class Engine:
         if res.retcode in MARKET_CLOSED_RETCODES or (res.retcode == NO_QUOTES_RETCODE
                                                      and due_extra["symbol"] != self.cfg.symbol):
             fails = self._close_backoff.get(pid, (0, now))[0]
-            wait = min(self.cfg.reconcile_every_s * 2 ** fails, self.cfg.modify_backoff_max_s)
+            wait = close_retry.backoff_s(self.cfg.reconcile_every_s, fails, self.cfg.modify_backoff_max_s)
             self._close_backoff[pid] = (fails + 1, now + pd.Timedelta(seconds=wait))
             close_retry.market_closed(self, pid)
         else:
@@ -1604,62 +1606,12 @@ class Engine:
         return last is not None and 0 <= (now - last).total_seconds() < CLOSE_RETRY_MIN_S
 
     def _retry_closes(self, now: pd.Timestamp) -> None:
-        """Every tick: re-send each close the engine decided that has not succeeded (kill switch, weekend loser, time
-        exit, hard flat, trail, blackout, engine stop), unless it is backing off after a market-closed refusal or was
-        tried less than CLOSE_RETRY_MIN_S ago (`_retry_wait`). The book is the kill switch's (`_read_kill_book`): while
-        it closes the whole account, `account_positions()`, so a due close of another symbol is re-sent too. A position
-        a book that would list it no longer lists is never sent its close again (`close_retry.gone`: recorded from its
-        exit deal, else kept for `_sweep_closed`); a close of another symbol missing from the fallback book (the
-        engine's symbol only) stays due (BACKLOG 62, trading-safety C3). An unreadable book skips this tick."""
-        cost_probe.hold_exits(self, now)       # the scheduled probes' 30 s close, every pass, never gated; never raises
-        exploration.exits(self, now)           # the 1m/5m arms' holds on the host clock, likewise
-        due = [pid for pid in self._close_due if not self._retry_wait(pid, now)]
-        if not due:
-            return
-        if terminal_account.changed(self):     # R1: by ticket, exits never gated
-            return terminal_account.retry_closes(self, due, now)
-        read = self._read_kill_book("closes are retried next tick")
-        if read is None:
-            return
-        positions, complete = read
-        live = {p.position_id for p in positions}
-        for pid in due:
-            action, extra, _ = self._close_due[pid]
-            if pid not in live:
-                # the fallback is complete for the engine's symbol (every due close names its symbol, `_try_close`), so
-                # only another symbol's close, or one that names none, waits for an account read
-                if complete or extra.get("symbol") == self.cfg.symbol:
-                    close_retry.gone(self, pid, action, now)   # recorded from its exit deal, never sent again
-                continue
-            self._try_close(pid, action, now, **extra)
-        self._save_orders()
+        """Every tick: the closes decided and not yet succeeded (engine/close_retry.py `retry_closes`)."""
+        close_retry.retry_closes(self, now)
 
     def _stop_check(self, t: Tick) -> None:
-        """Every tick: a trade whose exit-side price is at or through the stop this engine set (`tr.sl`) while the
-        broker's stop is looser or missing (a trail or weekend `modify` that was rejected, a stop lost at the broker)
-        is closed at market, so the engine's stop and the broker's cannot diverge for the rest of a bar. Where the
-        broker's stop is in place the server executes it. Automatic: never gated; a failing close is retried every
-        tick (`_try_close`), backed off only when the broker says the market is closed (the broker's own stop stays in
-        place meanwhile). A positions() read that fails skips this tick; the next tick retries."""
-        now = t.ts_utc
-        through = [(pid, tr) for pid, tr in self.open.items()
-                   if tr.sl is not None and tr.side * ((t.bid if tr.side > 0 else t.ask) - tr.sl) <= 0
-                   and not self._retry_wait(pid, now)]
-        if not through:
-            return
-        if terminal_account.changed(self):     # R1: by ticket, exits never gated
-            return terminal_account.stop_closes(self, through, now)
-        positions = self._read_positions("the engine stop check is retried next tick")
-        if positions is None:
-            return
-        live = {p.position_id: p for p in positions}
-        for pid, tr in through:
-            pos = live.get(pid)
-            if pos is None or (pos.sl is not None and tr.sl is not None and tr.side * (tr.sl - pos.sl) <= 1e-9):
-                continue                                  # gone, or the broker's stop is at least as tight
-            self._try_close(pid, "engine_stop_close", now, sl=tr.sl, broker_sl=pos.sl)
-        self._close_backoff = {k: v for k, v in self._close_backoff.items() if k in self.open or k in self._close_due}
-        self._save_orders()
+        """Every tick: a trade through this engine's stop, the broker's looser (engine/close_retry.py `stop_check`)."""
+        close_retry.stop_check(self, t)
 
     def _scale_out(self, t: Tick) -> None:
         """Scale-out on the tick that reaches the level (the labels fill it at the level): close `scale_fraction` of
@@ -1787,7 +1739,7 @@ class Engine:
                     # trading-safety LOW-b: no answer, nothing the broker said: the next reconcile pass, never doubled
                     self._modify_backoff[p.position_id] = (fails, now + pd.Timedelta(seconds=self.cfg.reconcile_every_s))
                 elif now is not None:
-                    wait = min(self.cfg.reconcile_every_s * 2 ** fails, self.cfg.modify_backoff_max_s)
+                    wait = close_retry.backoff_s(self.cfg.reconcile_every_s, fails, self.cfg.modify_backoff_max_s)
                     self._modify_backoff[p.position_id] = (fails + 1, now + pd.Timedelta(seconds=wait))
                 self.decisions.append({"ts": time.time(), "action": "reinstate_stops", "position": p.position_id, "sl": sl,
                                        "tp": tp, "ok": res.ok, "retcode": res.retcode})
@@ -2134,11 +2086,13 @@ class Engine:
             book, complete = read
             scope = [p for p in book if whole or self._own(p.magic)]
             closed: set[int] = set()
-            for p in scope:
-                # a close already due is re-sent by _retry_closes (with its market-closed backoff), not twice per tick
-                if p.position_id not in self._close_due and self._try_close(
-                        p.position_id, "kill_switch_close", None, symbol=p.symbol, magic=p.magic, lots=p.lots).ok:
+
+            def close(p: Position) -> None:
+                if self._try_close(p.position_id, "kill_switch_close", None, symbol=p.symbol, magic=p.magic, lots=p.lots).ok:
                     closed.add(p.position_id)
+            # a close already due is re-sent by _retry_closes (with its market-closed backoff), not twice per tick
+            exit_guard.each(self, "kill switch close",
+                            {p.position_id: p for p in scope if p.position_id not in self._close_due}, close)
             flat = complete and not scope          # seen flat: a complete read with nothing left to close (C2)
             self._kill_pending = not flat
             # the engine's symbol, any magic, as `_refresh_account` counts it (C7); other symbols are not its exposure

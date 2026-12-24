@@ -51,6 +51,7 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 
 from goldbot.base import Record, UtcTimestamp
+from goldbot.engine.exit_guard import each
 from goldbot.telegram.entry_text import account_name
 
 if TYPE_CHECKING:
@@ -143,9 +144,10 @@ def retry_closes(eng: Engine, due: list[int], now: pd.Timestamp) -> None:
     ticket (another login on the same server refuses it, 10013, and it stays due) and none is dropped as gone; on
     another server nothing is sent (`by_ticket`)."""
     if by_ticket(eng):
-        for pid in due:
+        def retry(pid: int) -> None:
             action, extra, _ = eng._close_due[pid]
             eng._try_close(pid, action, now, **extra)
+        each(eng, "close retry", {pid: pid for pid in due}, retry)
         eng._save_orders()
 
 
@@ -153,9 +155,8 @@ def stop_closes(eng: Engine, through: list[tuple[int, Any]], now: pd.Timestamp) 
     """`_stop_check` while flagged: the broker's stop cannot be read, so a trade through this engine's stop is closed by
     its ticket (a false positive closes it, as its stop would); never on another server (`by_ticket`)."""
     if by_ticket(eng):
-        for pid, tr in through:
-            if pid not in eng._close_due:
-                eng._try_close(pid, "engine_stop_close", now, sl=tr.sl, broker_sl=None)
+        each(eng, "engine stop close", {pid: (pid, tr) for pid, tr in through if pid not in eng._close_due},
+             lambda x: eng._try_close(x[0], "engine_stop_close", now, sl=x[1].sl, broker_sl=None))
         eng._save_orders()
 
 
@@ -163,9 +164,8 @@ def kill_closes(eng: Engine) -> None:
     """The kill switch while flagged: no book can be read, so the tickets this engine knows are closed by ticket, never
     another account's, never on another server (`by_ticket`). Not flat: it runs again once the terminal is back."""
     if changed(eng) and by_ticket(eng):
-        for pid, tr in list(eng.open.items()):
-            if pid not in eng._close_due:
-                eng._try_close(pid, "kill_switch_close", None, symbol=eng.cfg.symbol, lots=tr.lots)
+        each(eng, "kill switch close", {pid: (pid, tr) for pid, tr in eng.open.items() if pid not in eng._close_due},
+             lambda x: eng._try_close(x[0], "kill_switch_close", None, symbol=eng.cfg.symbol, lots=x[1].lots))
 
 
 def no_quote_check(eng: Engine, now: pd.Timestamp) -> None:
