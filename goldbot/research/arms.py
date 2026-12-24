@@ -770,11 +770,27 @@ def _window(text: str) -> tuple[pd.Timestamp, pd.Timestamp] | None:
 
 class RegistryTrial(NamedTuple):
     """One trial row of the registry: its number (not unique, a merge renumbers rows), its identity (ts, config_hash:
-    `registry.row_ref`) and whether it stands (no withdrawal takes it back, `_parse_registry_lines`)."""
+    `registry.row_ref`), whether it stands (no withdrawal takes it back, `_parse_registry_lines`) and what it records:
+    its family, status, verdict ("absent" without one) and whether its results say it passed (`_records_pass`)."""
     number: int
     ts: str
     config_hash: str
     standing: bool
+    family: str
+    status: str
+    passed: bool
+    verdict: str
+
+
+def _records_pass(results: Any) -> bool:
+    """Whether a registry row's `results` record a pass: a `verdict`, when there is one, decides alone ("MEMBER-ONLY"
+    is none, whatever `passed` says); without one `passed`, or the gates' `passed`, is True. Malformed is no pass."""
+    if not isinstance(results, dict):
+        return False
+    if "verdict" in results:
+        return str(results["verdict"]).strip().lower() == "pass"
+    gates = results.get("gates")
+    return results.get("passed") is True or (isinstance(gates, dict) and gates.get("passed") is True)
 
 
 _Parsed = tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[RegistryTrial]]
@@ -815,7 +831,7 @@ def _parse_registry_lines(lines: list[str]) -> _Parsed:
     out: set[str] = set()
     learning: set[str] = set()
     geo: set[str] = set()
-    trials: list[tuple[int, tuple[str, str], tuple[str, str] | None]] = []
+    trials: list[tuple[dict[str, Any], tuple[str, str], tuple[str, str] | None]] = []
     withdrawn: set[tuple[str, str]] = set()
 
     def ref(r: Any) -> tuple[str, str] | None:
@@ -832,7 +848,7 @@ def _parse_registry_lines(lines: list[str]) -> _Parsed:
             withdrawn.add(w)
         if is_trial(row) and isinstance(row.get("trial"), int) and not isinstance(row["trial"], bool) \
                 and (me := ref(row)) is not None:
-            trials.append((row["trial"], me, ref(row.get("preregistration"))))
+            trials.append((row, me, ref(row.get("preregistration"))))
         if isinstance(row.get("config_hash"), str):
             out.add(row["config_hash"])
             if row.get("family") == LEARNING_FAMILY:
@@ -842,10 +858,15 @@ def _parse_registry_lines(lines: list[str]) -> _Parsed:
                     and is_trial(row) and isinstance(row.get("trial"), int) and not isinstance(row["trial"], bool)):
                 geo.add(cfg["spec_sha"])
     hashes = {h for _, h in withdrawn - {me for _, me, _ in trials}}      # of withdrawn pre-registrations
-    return (frozenset(out), frozenset(learning), frozenset(geo), frozenset(
-        RegistryTrial(number=n, ts=me[0], config_hash=me[1],
-                      standing=me not in withdrawn and (me[1] not in hashes if link is None else link not in withdrawn))
-        for n, me, link in trials))
+
+    def trial(row: dict[str, Any], me: tuple[str, str], link: tuple[str, str] | None) -> RegistryTrial:
+        results = row.get("results")
+        verdict = str(results["verdict"])[:40] if isinstance(results, dict) and "verdict" in results else "absent"
+        return RegistryTrial(
+            number=row["trial"], ts=me[0], config_hash=me[1],
+            standing=me not in withdrawn and (me[1] not in hashes if link is None else link not in withdrawn),
+            family=str(row.get("family")), status=str(row.get("status")), passed=_records_pass(results), verdict=verdict)
+    return frozenset(out), frozenset(learning), frozenset(geo), frozenset(trial(*t) for t in trials)
 
 
 def _registry_hashes(path: Path) -> frozenset[str] | None:
@@ -868,6 +889,12 @@ def _registry_trials(path: Path) -> frozenset[RegistryTrial] | None:
 EVIDENCE_REF = re.compile(r"^(history|confirm) pass: registry trial #(\d+), config_hash ([0-9a-f]{12}), .+? \((docs/research/(?:(?!\.\.)[^ )])+\.md)[^)]*\)")
 
 
+# the status of a trial each kind of pass may cite (quant review 2026-12-24): an allow-list, so a learning, booked or
+# discovery row, or a status added later, is no evidence until it is named here
+EVIDENCE_STATUSES: dict[str, frozenset[str]] = {"history": frozenset({"evaluated", "screened"}),
+                                                "confirm": frozenset({"evaluated"})}
+
+
 def evidence_reference(text: str) -> tuple[str, int, str, str] | None:
     """(history|confirm, the registry trial number, its config_hash, the document recording the pass) of an
     `Arm.evidence` string, None when it is not a pass reference (a dated ruling is not one: quant C2 2026-12-15; nor is
@@ -878,29 +905,30 @@ def evidence_reference(text: str) -> tuple[str, int, str, str] | None:
 
 def evidence_reference_refusal(text: str, root: Path | None = None, registry: Path | None = None) -> str | None:
     """Why an `Arm.evidence` string is no evidence of a pass, None when it is: a `evidence_reference`, its document in
-    the repo at `root` and its trial a standing trial of the registry (`_trial_refusal`; fail closed when the registry
-    cannot be read, as `learning_refusal`'s K-row check). `root` and `registry` default to this checkout and
-    REGISTRY_PATH, read at the call. Never raises."""
+    the repo at `root` and its trial a standing trial of the registry that records a pass (`_trial_refusal`; fail
+    closed when the registry cannot be read, as `learning_refusal`'s K-row check). `root` and `registry` default to
+    this checkout and REGISTRY_PATH, read at the call. Never raises."""
     root = REPO_ROOT if root is None else root
     registry = REGISTRY_PATH if registry is None else registry
     ref = evidence_reference(text)
     if ref is None:
         return (f"evidence {text[:80]!r} is not a pass reference ('history|confirm pass: registry trial #N, "
                 "config_hash <12 hex>, ... (docs/research/<doc>.md ...)'; a ruling is not a pass)")
-    _, trial, config_hash, doc = ref
+    kind, trial, config_hash, doc = ref
     if not _ref_exists(doc, root, None):
         return f"evidence document {doc} is not in the repo"
     trials = _registry_trials(registry)
     if trials is None:
         return f"the registry cannot be read to resolve evidence trial #{trial} (fail closed)"
-    return _trial_refusal(trials, trial, config_hash)
+    return _trial_refusal(trials, kind, trial, config_hash)
 
 
-def _trial_refusal(trials: Collection[RegistryTrial], number: int, config_hash: str) -> str | None:
-    """EVIDENCE-REF-BY-HASH: why (trial number, config_hash) names no standing trial, None when it does. "Trial numbers
-    are not unique ...; registry identity is (ts, config_hash)": a trial of another config never answers for the
-    number. The row with both is the one cited; when the number has drifted (a merge renumbers rows) the hash alone
-    resolves it, if it names one trial only."""
+def _trial_refusal(trials: Collection[RegistryTrial], kind: str, number: int, config_hash: str) -> str | None:
+    """EVIDENCE-REF-BY-HASH: why (trial number, config_hash) names no standing trial that records a `kind` (history or
+    confirm) pass, None when it does. "Trial numbers are not unique ...; registry identity is (ts, config_hash)": a
+    trial of another config never answers for the number. The row with both is the one cited; when the number has
+    drifted (a merge renumbers rows) the hash alone resolves it, if it names one trial only. Every row cited must record the pass (quant review 2026-12-24): not a
+    learning K row, a status of EVIDENCE_STATUSES and results that say so."""
     of_hash = [t for t in trials if t.config_hash == config_hash]
     cited = [t for t in of_hash if t.number == number] or of_hash
     name = f"evidence trial #{number}, config_hash {config_hash},"
@@ -910,6 +938,9 @@ def _trial_refusal(trials: Collection[RegistryTrial], number: int, config_hash: 
         return f"{name} is ambiguous: no row has both and the hash is on {len({t.ts for t in cited})} trials (fail closed)"
     if not all(t.standing for t in cited):
         return f"{name} is withdrawn"
+    for t in cited:
+        if t.family == LEARNING_FAMILY or t.status not in EVIDENCE_STATUSES[kind] or not t.passed:
+            return f"{name} is no recorded pass (family {t.family}, status {t.status}, verdict {t.verdict})"
     return None
 
 

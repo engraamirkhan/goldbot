@@ -163,6 +163,7 @@ def test_a_cohort_member_counts_as_a_sender_even_when_its_row_is_entry_refused()
 # ---------------------------------------------------------------------------------------------- EVIDENCE-AT-LOAD
 PASS_DOC = "docs/research/prereg-2026-11-20-gold-daily.md"
 A12, B12 = "a" * 12, "b" * 12
+PASSED = {"verdict": "PASS"}                       # a trial's results as the evaluator books a pass
 GOOD = f"history pass: registry trial #7, config_hash {A12}, test PASS 2026-11-20 ({PASS_DOC} Result)"
 
 
@@ -177,7 +178,7 @@ def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     it, so the load resolves evidence references against it."""
     reg = _registry(tmp_path / "research_registry.jsonl",
                     {"trial": 7, "ts": "2026-11-20T00:00:00", "config_hash": "a" * 12, "family": "f",
-                     "status": "evaluated"},
+                     "status": "evaluated", "results": PASSED},
                     {"trial": 8, "ts": "2026-11-20T00:01:00", "config_hash": "b" * 12, "family": "f",
                      "status": "preregistered"},
                     {"trial": 9, "ts": "2026-11-20T00:02:00", "config_hash": "b" * 12, "family": "f",
@@ -274,15 +275,68 @@ def test_an_evidence_reference_that_does_not_resolve_is_demoted_at_load_never_ra
 
 
 def _trial(number: int, h: str, ts: str, **extra: Any) -> dict[str, Any]:
-    return {"trial": number, "ts": ts, "config_hash": h, "family": "f", "status": "evaluated", **extra}
+    return {"trial": number, "ts": ts, "config_hash": h, "family": "f", "status": "evaluated",
+            "results": PASSED, **extra}
 
 
-def _cite(number: int, h: str) -> str:
-    return f"history pass: registry trial #{number}, config_hash {h}, test PASS ({PASS_DOC} Result)"
+def _cite(number: int, h: str, kind: str = "history") -> str:
+    return f"{kind} pass: registry trial #{number}, config_hash {h}, test PASS ({PASS_DOC} Result)"
 
 
-def _refusal(reg: Path, number: int, h: str) -> str | None:
-    return arms_mod.evidence_reference_refusal(_cite(number, h), registry=reg)
+def _refusal(reg: Path, number: int, h: str, kind: str = "history") -> str | None:
+    return arms_mod.evidence_reference_refusal(_cite(number, h, kind), registry=reg)
+
+
+@pytest.mark.parametrize("kind, row, said", [
+    ("history", {"family": arms_mod.LEARNING_FAMILY}, "family learning_class, status evaluated, verdict PASS"),
+    ("history", {"status": "learning"}, "family f, status learning, verdict PASS"),
+    ("history", {"status": "booked"}, "family f, status booked, verdict PASS"),
+    ("history", {"status": "discovery"}, "family f, status discovery, verdict PASS"),
+    ("history", {"status": None}, "family f, status None, verdict PASS"),
+    ("history", {"results": {"verdict": "FAIL"}}, "family f, status evaluated, verdict FAIL"),
+    ("history", {"results": {"verdict": "FAIL", "passed": True, "gates": {"passed": True}}}, "verdict FAIL"),
+    ("history", {"results": {"verdict": "MEMBER-ONLY", "passed": True}}, "verdict MEMBER-ONLY"),
+    ("history", {"results": {"verdict": None, "passed": True}}, "verdict None"),
+    ("history", {"results": {"sharpe": 2.0}}, "verdict absent"),
+    ("history", {"results": {"passed": False, "gates": {"passed": False}}}, "verdict absent"),
+    ("history", {"results": {"passed": "true", "gates": {"passed": 1}}}, "verdict absent"),
+    ("history", {"results": None}, "verdict absent"),
+    ("confirm", {"status": "screened"}, "family f, status screened, verdict PASS"),
+])
+def test_a_cited_trial_that_records_no_pass_is_refused(tmp_path, kind, row, said):
+    """Quant review of baa19171: a learning, booked, discovery or failed trial resolved as a "history pass". The cited
+    row itself records the pass: its verdict alone when it has one, else `passed` or the gates' `passed`."""
+    why = _refusal(_registry(tmp_path / "r.jsonl", _trial(12, A12, "2026-11-20T00:00:00", **row)), 12, A12, kind)
+    assert why is not None and why.startswith(f"evidence trial #12, config_hash {A12}, is no recorded pass (")
+    assert said in why
+
+
+@pytest.mark.parametrize("results", [[], "PASS", 1, True, {"verdict": ["PASS"]}, {"verdict": {"v": "PASS"}},
+                                     {"verdict": True}, {"gates": "passed"}, {"gates": [True]}, {"passed": ["x"]}])
+def test_a_cited_trial_whose_results_are_malformed_is_refused_and_never_raises(tmp_path, results):
+    reg = _registry(tmp_path / "r.jsonl", _trial(12, A12, "2026-11-20T00:00:00", results=results))
+    assert "is no recorded pass" in str(_refusal(reg, 12, A12))
+
+
+@pytest.mark.parametrize("kind, row", [
+    ("history", {"results": {"verdict": " Pass "}}),
+    ("history", {"results": {"verdict": "PASS", "passed": False}}),                  # the verdict decides alone
+    ("history", {"results": {"passed": True}}),
+    ("history", {"results": {"gates": {"passed": True}}}),
+    ("history", {"status": "screened"}),
+    ("confirm", {}),
+])
+def test_a_cited_trial_that_records_its_pass_resolves(tmp_path, kind, row):
+    reg = _registry(tmp_path / "r.jsonl", _trial(12, A12, "2026-11-20T00:00:00", **row))
+    assert _refusal(reg, 12, A12, kind) is None
+
+
+def test_every_row_the_reference_resolves_to_must_record_the_pass(tmp_path):
+    """Two rows with the cited number and hash, or one trial a merge wrote twice: one that failed refuses both."""
+    a, b = _trial(12, A12, "2026-11-20T00:00:00"), _trial(12, A12, "2026-11-21T00:00:00", results={"verdict": "FAIL"})
+    assert "is no recorded pass" in str(_refusal(_registry(tmp_path / "r.jsonl", a, b), 12, A12))
+    twice = _registry(tmp_path / "s.jsonl", a, {**a, "trial": 13, "results": {"verdict": "FAIL"}})
+    assert _refusal(twice, 12, A12) is None and "is no recorded pass" in str(_refusal(twice, 9, A12))
 
 
 def test_two_standing_trials_on_one_number_only_the_one_whose_hash_is_cited_resolves(tmp_path):
@@ -330,18 +384,18 @@ def test_a_withdrawal_written_by_the_registry_itself_leaves_its_trial_withdrawn(
     config: dict[str, Any] = {"x": 1}
     kw: dict[str, Any] = {"agent_id": "t", "family": "f", "feature_version": "v", "rationale": "r"}
     if run == "before":
-        ran = reg.record(config=config, results={}, **kw)
+        ran = reg.record(config=config, results=PASSED, **kw)
         assert _refusal(reg.path, ran["trial"], ran["config_hash"]) is None
     pre = reg.preregister(config=config, reading_rule="rule", **kw)
     gone = reg.withdraw(pre, "never run")
     if run in ("linked", "unlinked"):
-        ran = reg.record(config=config, results={}, preregistration=pre if run == "linked" else None, **kw)
+        ran = reg.record(config=config, results=PASSED, preregistration=pre if run == "linked" else None, **kw)
     if run == "never":
         ran = pre
     assert gone["config_hash"] == ran["config_hash"]
     why = _refusal(reg.path, ran["trial"], ran["config_hash"])
     assert why is not None and ("no trial of the registry" if run == "never" else "withdrawn") in why
-    other = reg.record(config={"x": 2}, results={}, **kw)
+    other = reg.record(config={"x": 2}, results=PASSED, **kw)
     assert _refusal(reg.path, other["trial"], other["config_hash"]) is None
 
 
@@ -352,7 +406,7 @@ def test_a_trial_of_a_config_registered_again_after_a_withdrawal_stands(tmp_path
     kw: dict[str, Any] = {"agent_id": "t", "family": "f", "config": {"x": 1}, "feature_version": "v", "rationale": "r"}
     reg.withdraw(reg.preregister(reading_rule="rule", **kw), "wrong rule")
     again = reg.preregister(reading_rule="right rule", **kw)
-    ran = reg.record(results={}, preregistration=again, **kw)
+    ran = reg.record(results=PASSED, preregistration=again, **kw)
     assert _refusal(reg.path, ran["trial"], ran["config_hash"]) is None
 
 
@@ -454,7 +508,8 @@ def _spec_rows() -> list[SpecArm]:
 def _cited_trials() -> frozenset[arms_mod.RegistryTrial]:
     """Every trial an ARM-SPEC row cites, standing."""
     refs = [r for a in _spec_rows() if (r := arms_mod.evidence_reference(a.evidence)) is not None]
-    return frozenset(arms_mod.RegistryTrial(number=n, ts="t", config_hash=h, standing=True) for _, n, h, _ in refs)
+    return frozenset(arms_mod.RegistryTrial(number=n, ts="t", config_hash=h, standing=True, family="f",
+                                             status="evaluated", passed=True, verdict="PASS") for _, n, h, _ in refs)
 
 
 def _any_registry(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -479,6 +534,23 @@ def test_every_real_broker_row_that_can_send_carries_an_evidence_reference(monke
     assert {a.id for a in senders} == exempt
 
 
+# a verdict line of a pass; a negation anywhere before the PASS ("did not PASS", "no family PASS", "NON-PASS") is none
+DOC_PASS = re.compile(r"^.*Verdict by the rule: (?:(?!(?i:\b(?:not|no|non|cannot|never)\b|n['\u2019]t\b)).)*\bPASS\b", re.M)
+
+
+@pytest.mark.parametrize("line, is_pass", [
+    ("**Verdict by the rule: family PASS on A1.** B1/B2 fail", True), ("Verdict by the rule: PASS", True),
+    ("Verdict by the rule: PASS on A1, not on B1", True),
+    ("Verdict by the rule: A1 did not PASS", False), ("Verdict by the rule: did NOT PASS", False),
+    ("Verdict by the rule: no family PASS", False), ("Verdict by the rule: NON-PASS", False),
+    ("Verdict by the rule: not a PASS", False), ("Verdict by the rule: didn't PASS", False),
+    ("Verdict by the rule: FAIL\nPASS", False),
+])
+def test_a_verdict_line_that_negates_the_pass_is_not_read_as_one(line, is_pass):
+    """Quant F3: the pattern `Verdict by the rule: .*PASS` also matched "did not PASS"."""
+    assert bool(DOC_PASS.search(line)) is is_pass
+
+
 def test_every_evidence_reference_resolves_to_a_pass_in_its_document():
     """Quant C1 (2026-12-15), CI side (strict, unlike the load, which demotes): every row's non-empty `evidence` is a
     well-formed pass reference, and the document it cites records that trial (`registry trial #N`), its `config_hash`
@@ -496,7 +568,7 @@ def test_every_evidence_reference_resolves_to_a_pass_in_its_document():
         in_registry = {t.config_hash for t in arms_mod._registry_trials(arms_mod.REGISTRY_PATH) or ()
                        if t.number == trial}
         assert re.search(rf"\bconfig_hash `?{h}\b", text) or h in in_registry, (a.id, doc, h)
-        assert re.search(r"^.*Verdict by the rule: .*PASS", text, re.M), (a.id, doc)
+        assert DOC_PASS.search(text), (a.id, doc)
 
 
 def test_the_gd1_rows_cite_their_trial_by_number_and_hash():
