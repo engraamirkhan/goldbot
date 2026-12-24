@@ -60,8 +60,7 @@ Limits of the tie-out:
 - The evidence check runs when the engine loads its arms (PR 641, deployed 2026-12-15). An arm that could send without a
   recorded pass has its entries refused, and the refusal is journalled. Exits keep running.
 - Three box-learn arms are exempt, on icm-probe only (`docs/research/ruling-2026-12-16-bxl-evidence.md`).
-- Learning arms added while the engine runs now get the same check. The remaining work is tracked in
-  HOTLOAD-LEARNING-EVIDENCE.
+- No arm can be added while the engine runs: the hot-load is removed (HOTLOAD-LEARNING-EVIDENCE).
 
 ## Still open
 

@@ -1,6 +1,6 @@
 # 2026-11-15: a manual engine restart during the deploy watch rolled a good release back
 
-Status: open (the RUNBOOK still tells the operator to restart straight after a deploy, see Prevention)
+Status: open (the deploy record does not yet say whether a person or systemd restarted a service, see Prevention)
 Severity: S3 (a deploy undone for about 3 minutes on a Sunday, market closed; no trading impact)
 Author: sre, written 2026-12-24 (finding SRE-PM-1115-ROLLBACK; the 24 h rule was missed by five weeks). Reviewed by: not
 yet reviewed.
@@ -52,8 +52,8 @@ needed.
 | The rule was not written down after this event, and **it happened again on 11-20**: `systemctl restart goldbot-engine@*` at 11:15:06 rolled back `45738db6` [J][D] | - | - | recorded here |
 | The deploy wrapper states the rule and waits 100 s before it goes on | runbook + code | goldbot/ops/linux/goldbot-deploy-all.sh (`BRAIN_SETTLE_S`) | shipped (`fd416a92`) |
 | "Never restart the engine inside the deploy watcher's 90 s window" in the DP serving steps | runbook | docs/RUNBOOK.md | shipped (`2614d758`), in that section only |
-| **The learning-class steps say it too:** write the records before the deploy, or wait 100 s after it before the restart | runbook | docs/RUNBOOK.md, "Demo learning limits and the learning class" | open: still unchanged on 2026-12-24, no finding yet (sre) |
-| The deploy record says whether systemd restarted the service or a person did | code + test | `watch_run`, goldbot/ops/linux/goldbot-deploy.sh | open, no finding yet (sre). Keep rolling back in both cases |
+| **The learning-class steps say it too:** write the records before the deploy, or wait 100 s after it before the restart | runbook | docs/RUNBOOK.md, "Demo learning limits and the learning class" | shipped 2026-12-24 (`f8ac9098`) |
+| The deploy record says whether systemd restarted the service or a person did | code + test | `watch_run`, goldbot/ops/linux/goldbot-deploy.sh | open (SRE-REBUILD-ALERT-GAPS). Keep rolling back in both cases |
 
 There has been no such rollback in the deploy record since 11-20.
 
