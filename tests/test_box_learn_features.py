@@ -328,3 +328,14 @@ def test_key_zone_group_reads_the_book_at_decision_re_signed_to_the_side(cands: 
     assert np.isfinite(out["kz_with_dist_atr"]).all() and np.isfinite(out["kz_edge_confluence"]).all()
     ok = np.isfinite(out["room_next_box_atr"]) & np.isfinite(out["kz_against_dist_atr"])
     assert np.isfinite(out.loc[ok, "kz_room_minus_box_atr"]).all()
+
+
+def test_group_d_is_masked_at_1d_even_when_the_memory_would_fill_it(monkeypatch):
+    dec = pd.DatetimeIndex(["2012-03-01 22:00", "2012-03-02 22:00"], tz="UTC")
+
+    def rows(_m, _tf, d):
+        return pd.DataFrame({"decision_utc": d, **{c: 1.0 for c in F.GROUPS["D"]}})
+    monkeypatch.setattr(F.HR, "engine_rows", rows)
+    side = np.array([1, -1])
+    assert F._market(pd.DataFrame(), dec, np.array(["1d", "1d"]), side).isna().all().all()
+    assert F._market(pd.DataFrame(), dec, np.array(["4h", "4h"]), side).notna().all().all()

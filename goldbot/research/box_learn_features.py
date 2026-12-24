@@ -99,6 +99,9 @@ CARD_SHA = "4e7a32611b26ca7b575e5abe8dffd93b03d615b4"
 RUNGS: tuple[str, ...] = ("15m", "1h", "4h", "1d", "1w")
 PRIMARY_TFS: tuple[str, ...] = ("15m", "1h", "4h", "1d")
 N_RUNGS = 4
+# Quant ruling 2026-12-24 section 7: no group D at 1d. Masked here, not left to the engine's memory: the thin 2003-05
+# minutes stretch it past MIN_BARS daily bars, so the group would hold values in learn_old only and mark the era.
+NO_MARKET: tuple[str, ...] = ("1d",)
 P = smc.DEFAULT_PARAMS
 ATR_N, ATR_SLOW = 14, 100
 EVENT_WINDOW = pd.Timedelta(hours=2)
@@ -516,6 +519,8 @@ def _market(m: pd.DataFrame, dec: pd.DatetimeIndex, tfs: np.ndarray, side: np.nd
     signed by side as `self_retrain.design` does."""
     out = pd.DataFrame(np.nan, index=range(len(dec)), columns=list(GROUPS["D"]))
     for tf in dict.fromkeys(tfs):
+        if tf in NO_MARKET:
+            continue
         sel = np.flatnonzero(tfs == tf)
         rows = HR.engine_rows(m, str(tf), dec[sel]).set_index("decision_utc")
         got = rows.reindex(dec[sel])
