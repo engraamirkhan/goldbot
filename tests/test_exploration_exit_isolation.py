@@ -1,6 +1,6 @@
 """EXITS-PER-POSITION-TRY (trading-safety review 2026-12-24): one exploration position whose exit check raises on every
 pass never keeps a later one from its hold, time or orphan exit. The failure is journalled once per position until it
-changes or clears, and the position is judged again on every pass."""
+changes or clears, at most once in EXIT_FAILED_EVERY_S, and the position is judged again on every pass."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -21,6 +21,7 @@ from tests.test_exploration_engine import (  # noqa: F401 - `_rules` is the fixt
 
 LATER = CLOSE + pd.Timedelta(hours=2)
 FAILED = exploration.EXIT_FAILED
+EVERY = pd.Timedelta(seconds=300)       # EXIT_FAILED_EVERY_S
 
 
 @pytest.fixture
@@ -77,11 +78,12 @@ def test_a_failing_exit_check_is_journalled_once_until_it_changes_or_clears_and_
     assert asked.count("a") == 5 and len(_actions(eng, FAILED)) == 1
     error["e"] = KeyError("another fault")
     for i in range(5):
-        exploration.exits(eng, LATER + pd.Timedelta(seconds=10 + i))
+        exploration.exits(eng, LATER + EVERY + pd.Timedelta(seconds=i))
     assert [d["error"] for d in _actions(eng, FAILED)] == ["ValueError", "KeyError"]
     error["e"] = None                                                       # the check works again: it is due, it closes
-    exploration.exits(eng, LATER + pd.Timedelta(seconds=20))
-    assert pids["a"] not in eng.open and pids["b"] in eng.open and not eng._exit_faults
+    exploration.exits(eng, LATER + EVERY + pd.Timedelta(seconds=20))
+    assert pids["a"] not in eng.open and pids["b"] in eng.open
+    assert [error for error, _ in eng._exit_faults.values()] == [None]
 
 
 def test_a_failure_that_cleared_and_came_back_is_journalled_again(held, monkeypatch) -> None:
@@ -93,11 +95,57 @@ def test_a_failure_that_cleared_and_came_back_is_journalled_again(held, monkeypa
             raise ValueError
         return False
     monkeypatch.setattr(exploration, "_week_due", week_due)
-    for state in (True, False, True):
+    for n, state in enumerate((True, False, True)):
         fail[0] = state
         for i in range(3):
-            exploration.exits(eng, LATER + pd.Timedelta(seconds=i))
+            exploration.exits(eng, LATER + n * EVERY + pd.Timedelta(seconds=i))
     assert len(_actions(eng, FAILED)) == 2
+
+
+@pytest.mark.parametrize("alternates", ["with a clean check", "between two errors"])
+def test_a_failure_that_changes_on_every_pass_is_journalled_at_most_once_per_interval_and_retried_every_pass(
+        held, monkeypatch, alternates) -> None:
+    """Trading-safety L-3: a check failing every other pass wrote a journal row every other pass."""
+    eng, _, pids = held
+    asked = []
+
+    def week_due(eng: Any, arm: Any, tr: Any, at: Any) -> bool:
+        if arm.arm_id == "a":
+            asked.append(at)
+            if len(asked) % 2:
+                raise ValueError
+            if alternates == "between two errors":
+                raise KeyError
+        return False
+    monkeypatch.setattr(exploration, "_week_due", week_due)
+    for i in range(1_200):                                                  # 20 minutes of 1 s passes
+        exploration.exits(eng, LATER + pd.Timedelta(seconds=i))
+    rows = _actions(eng, FAILED)
+    assert len(asked) == 1_200 and 3 <= len(rows) <= 4 and {r["position"] for r in rows} == {pids["a"]}
+    at = [pd.Timestamp(r["ts"]) for r in rows]
+    assert all(b - a >= EVERY for a, b in zip(at, at[1:], strict=False))
+
+
+def test_a_fault_that_changed_inside_the_interval_is_journalled_when_it_ends(held, monkeypatch) -> None:
+    eng, _, _ = held
+    error: dict[str, Exception | None] = {"e": ValueError()}
+    _due(monkeypatch, "a", error, good_due=False)
+    exploration.exits(eng, LATER)
+    error["e"] = KeyError()
+    exploration.exits(eng, LATER + EVERY / 2)
+    assert [d["error"] for d in _actions(eng, FAILED)] == ["ValueError"]
+    exploration.exits(eng, LATER + EVERY)
+    assert [d["error"] for d in _actions(eng, FAILED)] == ["ValueError", "KeyError"]
+
+
+def test_the_interval_of_one_position_never_hides_the_failure_of_another(held, monkeypatch) -> None:
+    eng, _, pids = held
+
+    def week_due(*a: Any) -> bool:
+        raise ValueError
+    monkeypatch.setattr(exploration, "_week_due", week_due)
+    exploration.exits(eng, LATER)
+    assert {r["position"] for r in _actions(eng, FAILED)} == set(pids.values())
 
 
 def test_the_note_of_a_failing_position_goes_with_the_position(held, monkeypatch) -> None:

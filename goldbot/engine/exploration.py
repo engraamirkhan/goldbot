@@ -194,6 +194,7 @@ COMMENT = "ex"                      # its client order id, and so its MT5 commen
 HOLD_EXIT = "exploration_hold"      # a 1m/5m arm's hold, on the host clock
 ORPHAN_EXIT = "exploration_orphan"  # a position whose arm is not configured: no rule to hold it to, closed at once
 EXIT_FAILED = "exploration_exit_failed"     # one position's exit check or close raised (`exits`)
+EXIT_FAILED_EVERY_S = 300.0     # the least time between two EXIT_FAILED rows of one position, whatever the fault does
 PER_PASS = 4                        # orders a pass at most (plan: "<= 4 entries per pass")
 CAP_SHARE = 0.9                     # the global cap's share of the notional and margin caps
 NOTIONAL_X = 6.0                    # notional cap: 6 x equity
@@ -3097,7 +3098,7 @@ def exits(eng: Engine, now: pd.Timestamp) -> None:
         ex = eng.exploration
         at = eng.clock() if eng.cfg.live_clock else now
         held = list(eng.open.items())
-        eng._exit_faults = {pid: why for pid, why in eng._exit_faults.items() if pid in eng.open}
+        eng._exit_faults = {pid: f for pid, f in eng._exit_faults.items() if pid in eng.open}
     except Exception:
         log.exception("exploration exits failed; retried next pass")
         return
@@ -3107,7 +3108,8 @@ def exits(eng: Engine, now: pd.Timestamp) -> None:
                 continue
             if (why := _exit_due(eng, ex, tr, at)) is not None:
                 eng._try_close(pid, why, now)
-            eng._exit_faults.pop(pid, None)
+            if pid in eng._exit_faults:         # cleared; the time of its last row stands (EXIT_FAILED_EVERY_S)
+                eng._exit_faults[pid] = (None, eng._exit_faults[pid][1])
         except Exception as exc:        # noqa: BLE001 - one position never stops the exits of the others
             _exit_failed(eng, pid, tr, now, exc)
 
@@ -3131,11 +3133,14 @@ def _exit_due(eng: Engine, ex: Exploration | None, tr: OpenTrade, at: pd.Timesta
 
 def _exit_failed(eng: Engine, pid: int, tr: OpenTrade, now: pd.Timestamp, exc: Exception) -> None:
     """The exit check or close of position `pid` raised: logged and journalled when it starts or its error type changes
-    (`Engine._exit_faults`), never on every pass. The position stays open, so the next pass judges it again."""
+    (`Engine._exit_faults`), never on every pass and never twice within EXIT_FAILED_EVERY_S (trading-safety L-3: a fault
+    that comes and goes, or changes type, on every pass); one still standing at the end of the interval is told then. The
+    position stays open, so the next pass judges it again."""
     error = type(exc).__name__
-    if eng._exit_faults.get(pid) == error:
+    told = eng._exit_faults.get(pid)
+    if told is not None and (told[0] == error or 0 <= (now - told[1]).total_seconds() < EXIT_FAILED_EVERY_S):
         return
-    eng._exit_faults[pid] = error
+    eng._exit_faults[pid] = (error, now)
     log.error("exploration exit of position %s failed; judged again every pass", pid, exc_info=exc)
     eng.decisions.append({"ts": now.isoformat(), "agent": tr.agent_id, "action": EXIT_FAILED, "position": pid,
                           "arm": str(tr.agent_id).removeprefix(PREFIX), "error": error})
