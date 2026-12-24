@@ -640,22 +640,6 @@ def test_a_data_arm_a_cohort_names_stays_demoted(monkeypatch, tmp_path, retired)
     assert "BXL1H" in cfg.demoted and "through cohort" in cfg.demoted["BXL1H"]
 
 
-def test_the_arm_registry_refuses_a_data_arm_id_and_any_learning_row_with_no_pass():
-    """Section 4 (HOTLOAD-LEARNING-EVIDENCE): "The arm registry must refuse any `EVIDENCE_EXEMPT_DATA_ARMS` id and
-    any learning row with no pass"."""
-    from goldbot.engine import arm_registry as AR
-    for arm_id in arms_mod.EVIDENCE_EXEMPT_DATA_ARMS:
-        r = AR.RegistryRow(seq=1, account_id="icm-probe", arm_id=arm_id, row="{}", style="intraday", max_loss=25.0,
-                           source="test", recorded_ns=0, prev_digest="", digest="")
-        nothing: Any = SimpleNamespace()                  # refused by its id alone, before the engine is read
-        arm, why = AR.refusal(nothing, nothing, r)
-        assert arm is None and "data arm" in str(why)
-    rows = {x["id"]: x for x in _bxl_rows()}
-    learning = SpecArm(**{**rows["BXL15"], "id": "DX1"})
-    assert (AR.learning_evidence_refusal(learning) or "").startswith(AR.HOTLOAD_EVIDENCE)
-    assert AR.learning_evidence_refusal(SpecArm(**rows["BXLC15"])) is None        # a replay-only control: none
-
-
 def test_a_seventh_id_with_the_same_construction_and_string_is_never_exempt(monkeypatch, tmp_path):
     """Only the frozen in-code map exempts: a new id with a BXL row's body and data-arm string demotes."""
     _bxl_registry(monkeypatch, tmp_path)

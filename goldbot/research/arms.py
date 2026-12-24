@@ -756,67 +756,6 @@ def learning_refusal(arm: Arm, root: Path | None = None, registry: Path | None =
     return None
 
 
-LEARNING_CONTROL_KIND = "learning_control"   # config.kind of a discovered arm's control NOT_TRIAL registry row
-# (resolved path) -> ((st_ino, st_mtime_ns, st_size), arm id -> its control's NOT_TRIAL config): one parse per version
-_CONTROL_CACHE: dict[str, tuple[tuple[int, int, int], dict[str, dict[str, Any]]]] = {}
-
-
-def frozen_controls(path: Path) -> dict[str, dict[str, Any]] | None:
-    """Arm id -> the config of its control's first NOT_TRIAL row (`registry.NOT_TRIAL`, config.kind
-    LEARNING_CONTROL_KIND: the arm, its `k_id`, the control id and `control_hash`, the control's frozen `arm_hash`);
-    None when the registry is not there or cannot be read. Parsed once per file version, as `_registry_rows`."""
-    from goldbot.research.registry import NOT_TRIAL
-    try:
-        if not path.is_file():
-            return None
-        key, st = str(path.resolve()), path.stat()
-        version = (st.st_ino, st.st_mtime_ns, st.st_size)
-        hit = _CONTROL_CACHE.get(key)
-        if hit is not None and hit[0] == version:
-            return hit[1]
-        lines = path.read_text().splitlines()
-    except (OSError, ValueError):
-        return None
-    out: dict[str, dict[str, Any]] = {}
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        cfg = row.get("config") if isinstance(row, dict) and row.get("status") == NOT_TRIAL else None
-        if isinstance(cfg, dict) and cfg.get("kind") == LEARNING_CONTROL_KIND and isinstance(cfg.get("arm"), str):
-            out.setdefault(cfg["arm"], cfg)                 # the first row is the registration's: it stands
-    _CONTROL_CACHE[key] = (version, out)
-    return out
-
-
-def control_freeze_refusal(arm: Arm, control: Arm, registry: Path | None = None) -> str | None:
-    """Why `control` is not the control frozen when `arm` was registered (prereg-amendment-2026-11-18-discovered-arms.md
-    section 2.2: "The control's parameters are frozen at registration: its seed, its signal rate, `per_trade_bracket`
-    and `PER_TRADE_SAME`. They are recorded in the `NOT_TRIAL` row by hash. Any change to the control's parameters
-    after registration voids the arm"), None when it is: the arm's NOT_TRIAL control row (`frozen_controls`) names
-    this control, the arm's own `k_id` and the control's `arm_hash` (which covers every param: the seed is the served
-    arm id in `params.control`). Fail closed when the registry cannot be read. Never raises."""
-    registry = REGISTRY_PATH if registry is None else registry
-    got = frozen_controls(registry)
-    if got is None:
-        return f"{LEARNING_RULE}: the registry cannot be read for {arm.id}'s frozen control (fail closed)"
-    rec = got.get(arm.id)
-    if rec is None:
-        return f"{LEARNING_RULE}: no NOT_TRIAL row records {arm.id}'s control"
-    try:
-        k_id = Learning.model_validate(arm.learning).k_id
-    except ValidationError:
-        return f"{LEARNING_RULE}: learning block invalid"
-    if rec.get("k_id") != k_id or rec.get("control") != control.id:
-        return f"{LEARNING_RULE}: the NOT_TRIAL row of {arm.id} names k_id {rec.get('k_id')} and control " \
-               f"{rec.get('control')}, not {k_id} and {control.id}"
-    if rec.get("control_hash") != arm_hash(control):
-        return (f"{LEARNING_RULE}: control {control.id} changed after registration (frozen {rec.get('control_hash')}, "
-                f"now {arm_hash(control)}): {arm.id} is void, its K row stays counted")
-    return None
-
-
 def _window(text: str) -> tuple[pd.Timestamp, pd.Timestamp] | None:
     m = _WINDOW.match(text)
     if m is None:

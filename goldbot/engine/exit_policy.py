@@ -521,8 +521,8 @@ def permitted(eng: Engine) -> str | None:
     `deep_policy_off`; any demo fact failing is `deep_policy_not_demo`, logged at WARN."""
     if not eng.cfg.deep_policy:
         return "deep_policy_off"
-    from goldbot.engine import arm_registry
-    if eng.cfg.mode != "demo" or not arm_registry.demo_now(eng) or eng.gate.real_money(st=eng.state):
+    from goldbot.engine import cost_probe
+    if eng.cfg.mode != "demo" or not cost_probe.demo_now(eng) or eng.gate.real_money(st=eng.state):
         log.warning("deep_policy refused on %s: the account is not demo now (dp-v1 G4); DP sends nothing",
                     eng.cfg.account_id)
         return "deep_policy_not_demo"

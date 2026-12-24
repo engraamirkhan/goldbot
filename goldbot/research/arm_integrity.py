@@ -108,12 +108,12 @@ from goldbot.research.exploration_data import session_day
 
 log = logging.getLogger(__name__)
 
-# the engine's journal actions (engine.arm_registry BRACKET_VOID, CONTROL_CHANGED, CAPABLE, CAPABILITY; tests hold
-# them equal: research never imports the engine at module level)
+# the engine's journal actions for a discovered learning arm. Their writer was the hot-load, removed in ADR 0125 W3:
+# no engine since writes one, so such an arm reads unverified (HOLD, never evidence) until a loader journals them again
 BRACKET_VOID_ACTION = "arm_registry_bracket_void"
 CONTROL_CHANGED_ACTION = "arm_registry_control_changed"
 CAPABLE_ACTION = "arm_registry_capable"
-LOADED_ACTION = "exploration_arm_hot_loaded"   # engine.arm_registry.LOADED: one row per load of a hot-loaded arm
+LOADED_ACTION = "exploration_arm_hot_loaded"   # one row per load of the arm
 CAPABILITY = 1                  # the void-journalling contract a marker proves; a lower one proves nothing
 JOURNAL_ACTIONS = (BRACKET_VOID_ACTION, CONTROL_CHANGED_ACTION)
 JOURNAL_COLS = ("ts_utc", "account_id", "agent_id", "action", "detail")
@@ -589,18 +589,26 @@ class AccountMinutes:
         return seen
 
     def bracket(self, arm: Arm, at: pd.Timestamp, boot: str | None = None) -> Bracket | str:
-        from goldbot.engine.arm_registry import decision_bracket
         held = self.held(arm, at, boot)
         if isinstance(held, str):
             return held
         return decision_bracket(held, arm, pd.Timestamp(at)) or NO_BAR
 
 
+def decision_bracket(bars_1m: pd.DataFrame, spec: Any, decision: pd.Timestamp) -> Bracket | None:
+    """THE recompute: `arm_rules_spec.bracket` on the arm's own decision bars from the 1m bars closed at `decision`
+    (`exploration.arm_bars`: the arm's lookback, so Wilder ATR starts where the engine's rule read starts; another
+    window gives another ATR and a false void). None when no bar has closed by then."""
+    from goldbot.engine.exploration import arm_bars
+    from goldbot.research.arm_rules_spec import bracket, spec_of
+    complete = bars_1m[bars_1m["visible_at"] <= decision] if not bars_1m.empty else bars_1m
+    got = arm_bars(complete, spec, decision) if not complete.empty else None
+    return None if got is None else bracket(spec_of(spec), got[0], decision)
+
+
 def engine_recompute(minutes: Mapping[str, pd.DataFrame | AccountMinutes | str]) -> Recompute:
     """The recompute per candidate account: its `AccountMinutes` (a frame with `rank` is read as stored versions),
-    the engine's plain 1m bars (`engine.arm_registry.decision_bracket` on them), or the account's void cause."""
-    from goldbot.engine.arm_registry import decision_bracket
-
+    the engine's plain 1m bars (`decision_bracket` on them), or the account's void cause."""
     def recompute(arm: Arm, row: Mapping[str, Any]) -> Bracket | str:
         m = minutes.get(str(row.get("account_id")))
         at = pd.Timestamp(row["decision_utc"])

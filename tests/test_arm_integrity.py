@@ -21,12 +21,12 @@ from goldbot.data import crossfeed
 from goldbot.data.store import Store
 from goldbot.data.timeutil import epoch_ns
 from goldbot.db import Database
-from goldbot.engine import arm_registry as AR
 from goldbot.engine import broker_bars, exploration, history
 from goldbot.research import arm_integrity as I
 from goldbot.research import arm_lifecycle as L
 from goldbot.research import arm_rules_spec as S
 from goldbot.research.exploration_data import session_day
+from tests.discovered_pair import engine_with, env, ex_of
 from tests.test_arm_lifecycle import (
     DAY,
     GOOD,
@@ -40,16 +40,12 @@ from tests.test_arm_lifecycle import (
     _journal,
     _obs,
 )
-from tests.test_discovered_arm_registration import _engine_with, _ex, env, register, registry_rows
 from tests.test_exploration_engine import CLOSE, _at
 from tests.test_exploration_engine import (
     _rules as _rules,  # noqa: F401  (autouse: the test arms' fixed rules)
 )
 
-# ruling 2026-12-16 section 4: the discovered-arm machinery runs with the hot-load evidence refusal lifted
-pytestmark = pytest.mark.usefixtures("hot_learning_evidence_lifted")
-
-__all__ = ["env"]                       # the registration fixture, shared with test_discovered_arm_registration
+__all__ = ["env"]                       # the learning pair's fixture (tests/discovered_pair.py)
 
 
 @pytest.fixture(autouse=True)
@@ -149,25 +145,6 @@ def test_every_load_of_the_arm_since_its_registration_needs_its_own_capability_m
     assert _dread(db, obs, hosts={"icm-probe": old}).unverified
 
 
-def test_the_engine_writes_the_load_and_its_marker_at_the_same_time(env, tmp_path):
-    eng, pb, p = _engine_with(env, tmp_path)
-    exploration.on_pass(eng, _at(eng, pb, CLOSE))
-    load = [d for d in eng.decisions if d.get("action") == AR.LOADED and d.get("arm") == p.reg.arm_id]
-    mark = [d for d in eng.decisions if d.get("action") == AR.CAPABLE and d.get("arm") == p.reg.arm_id]
-    assert len(load) == len(mark) == 1 and load[0]["ts"] == mark[0]["ts"] and AR.LOADED == I.LOADED_ACTION
-
-
-def test_the_engine_journals_its_capability_when_it_loads_a_discovered_learning_arm(env, tmp_path):
-    eng, pb, p = _engine_with(env, tmp_path)
-    exploration.on_pass(eng, _at(eng, pb, CLOSE))
-    marks = [d for d in eng.decisions if d.get("action") == AR.CAPABLE]
-    assert [m["arm"] for m in marks] == [p.reg.arm_id]                      # the arm, not its replay-only control
-    assert marks[0]["capability"] == AR.CAPABILITY == I.CAPABILITY
-    assert set(marks[0]["actions"]) == {AR.BRACKET_VOID, AR.CONTROL_CHANGED}
-    assert (AR.CAPABLE, AR.BRACKET_VOID, AR.CONTROL_CHANGED) == \
-        (I.CAPABLE_ACTION, I.BRACKET_VOID_ACTION, I.CONTROL_CHANGED_ACTION)
-
-
 # ---------------------------------------------------------------- F4 / F5 / F6: isolation, never a silent drop
 def test_an_account_with_unreadable_minutes_holds_the_arm_as_unverified_never_dropped_silently(db):
     obs = _clean()
@@ -210,7 +187,7 @@ def test_a_read_that_raises_holds_only_that_arm_unverified_and_the_other_arms_ar
 def test_a_void_row_whose_detail_does_not_parse_counts_as_on_a_taken_candidate(db):
     obs = _clean()
     bad = pd.DataFrame([{"ts_utc": pd.Timestamp("2026-11-10", tz="UTC"), "account_id": "icm-probe",
-                         "agent_id": "explore:D1", "action": AR.BRACKET_VOID, "detail": "{not json"}])
+                         "agent_id": "explore:D1", "action": I.BRACKET_VOID_ACTION, "detail": "{not json"}])
     got = I.integrity(None, obs, _disc(), broker="icm", journal=bad, recompute=lambda arm, row: GOOD,
                       accounts={"icm-probe"}, since=pd.Timestamp("2026-10-01", tz="UTC"))
     assert got.on_taken and got.engine_void and got.n_refused == 1
@@ -287,10 +264,10 @@ def _versions(minutes: pd.DataFrame, rank: int = 0, **cols: Any) -> pd.DataFrame
 
 
 def _held(env: dict[str, Any], tmp_path: Path) -> tuple[Any, Any, S.Bracket]:
-    eng, pb, p = _engine_with(env, tmp_path)
+    eng, pb, p = engine_with(env, tmp_path)
     exploration.on_pass(eng, _at(eng, pb, CLOSE))
-    arm = _ex(eng).arms[p.reg.arm_id]
-    engine = AR.decision_bracket(eng.bars_1m, arm.spec, CLOSE)
+    arm = ex_of(eng).arms[p.arm_id]
+    engine = I.decision_bracket(eng.bars_1m, arm.spec, CLOSE)
     assert engine is not None
     return eng, arm.spec, engine
 
@@ -308,27 +285,6 @@ def test_a_window_the_store_cannot_prove_leaves_the_arm_unverified_never_silent(
     r = _dread(db, _clean(), recompute=lambda arm, row: I.WINDOW_UNPROVABLE)
     assert I.WINDOW_UNPROVABLE in I.UNVERIFYING
     assert r.unverified and r.decision == "HOLD" and I.WINDOW_UNPROVABLE in r.reason
-
-
-def test_registration_refuses_a_1d_or_1w_spec(env):
-    """Q2: discovered learning arms run on 1h/4h only (2.4 (d)), so no 1d/1w arm ever reaches the night (a 1w spec
-    cannot even be written: `StrategySpec.timeframe` has no 1w)."""
-    from goldbot.ops import autodisc_register as R
-    from goldbot.research.autodisc.gen_combine import family_spec
-    from goldbot.research.autodisc.ledger import SearchLedger
-    from goldbot.research.autodisc.spec import spec_hash
-    from tests.test_discovered_arm_registration import GOOD as EXPLORE
-    from tests.test_discovered_arm_registration import T2R
-    assert set(S.LEARNING_TFS) == {"1h", "4h"}
-    ledger = SearchLedger(env["ledger_path"], mode="real")
-    for tf in ("1d",):
-        sp = family_spec("box_break_close", tf, None, T2R)
-        ledger.log_spec(sp, "G1", "1")
-        ledger.record_result(spec_hash(sp), EXPLORE)
-        ledger.log_spec(sp, "G1", "1", null=True)
-        ledger.record_result(spec_hash(sp), {"null_fitness": [0.5, 1.1, None, 0.9]}, null=True)
-        with pytest.raises(R.RegistrationRefused, match=r"2\.4 \(d\)"):
-            R.register_learning_to_db(spec_hash(sp), "icm-demo", **env)
 
 
 def _m1(minutes: pd.DataFrame, **cols: Any) -> pd.DataFrame:
@@ -398,7 +354,7 @@ def test_release_minutes_after_the_cutover_in_the_window_void_the_candidate(env,
     before = live.loc[: cut - 1].assign(rank=3)                            # release only before the first live minute
     v2 = _sorted(before, live.loc[cut:], _m1(eng.bars_1m))
     held = I.AccountMinutes(v2).held(arm, CLOSE)
-    assert isinstance(held, pd.DataFrame) and AR.decision_bracket(held, arm, CLOSE) == engine
+    assert isinstance(held, pd.DataFrame) and I.decision_bracket(held, arm, CLOSE) == engine
 
 
 def test_a_release_minute_where_the_brokers_m1_shows_no_bar_after_the_cutover_is_not_held_and_the_read_verifies(
@@ -420,7 +376,7 @@ def test_a_release_minute_where_the_brokers_m1_shows_no_bar_after_the_cutover_is
     engine_held = I.AccountMinutes(_sorted(live.loc[: cut - 1].assign(rank=3),
                                            live.loc[cut:].drop(index=[quiet]), m1)).held(arm, CLOSE)
     assert isinstance(engine_held, pd.DataFrame)
-    assert AR.decision_bracket(held, arm, CLOSE) == AR.decision_bracket(engine_held, arm, CLOSE)
+    assert I.decision_bracket(held, arm, CLOSE) == I.decision_bracket(engine_held, arm, CLOSE)
 
 
 def test_a_gap_after_the_cutover_the_brokers_m1_has_a_bar_for_voids_even_without_a_release_minute(env, tmp_path):
@@ -482,12 +438,12 @@ def test_the_engines_saved_rebased_cutover_cuts_the_release_minutes_off_where_th
     cut = live.index[len(live) // 2]
     v = _sorted(live.loc[: cut - 1].assign(rank=3), live.loc[cut:], _m1(eng.bars_1m))
     held = I.AccountMinutes(v).held(arm, CLOSE)
-    assert isinstance(held, pd.DataFrame) and AR.decision_bracket(held, arm, CLOSE) == engine
+    assert isinstance(held, pd.DataFrame) and I.decision_bracket(held, arm, CLOSE) == engine
     saved = int(pd.Timestamp(live.loc[cut - 50, "ts_utc"]).value)
     assert I.AccountMinutes(v, saved_cutover=saved).held(arm, CLOSE) == I.GAP_AFTER_CUTOVER
     later = int(pd.Timestamp(live.loc[cut + 50, "ts_utc"]).value)          # a later saved one changes nothing
     held = I.AccountMinutes(v, saved_cutover=later).held(arm, CLOSE)
-    assert isinstance(held, pd.DataFrame) and AR.decision_bracket(held, arm, CLOSE) == engine
+    assert isinstance(held, pd.DataFrame) and I.decision_bracket(held, arm, CLOSE) == engine
 
 
 def test_the_saved_cutover_is_read_from_the_engines_aux_db_and_an_unreadable_one_leaves_the_arm_unverified(
@@ -526,7 +482,7 @@ def test_overlapping_replacement_events_are_accounted_for_together_by_the_sum_of
     three = live.copy()
     three.loc[[a, b, b + 1], "replaced"] = True
     held = I.AccountMinutes(_sorted(three, _m1(eng.bars_1m)), replaced=events).held(arm, CLOSE)
-    assert isinstance(held, pd.DataFrame) and AR.decision_bracket(held, arm, CLOSE) == engine
+    assert isinstance(held, pd.DataFrame) and I.decision_bracket(held, arm, CLOSE) == engine
 
 
 def test_a_weekend_the_brokers_m1_is_silent_across_is_observed_and_release_minutes_there_are_no_gap():
@@ -564,7 +520,7 @@ def test_the_brokers_m1_never_fills_a_minute_the_engine_never_held(env, tmp_path
     m1 = _m1(eng.bars_1m)
     m1.loc[gone, "bid_high"] = m1.loc[gone, "bid_high"] + 30.0
     held = I.AccountMinutes(_sorted(live, m1)).held(arm, CLOSE)
-    assert isinstance(held, pd.DataFrame) and AR.decision_bracket(held, arm, CLOSE) == engine
+    assert isinstance(held, pd.DataFrame) and I.decision_bracket(held, arm, CLOSE) == engine
     assert I.AccountMinutes(_sorted(live.drop(index=[gone]), m1)).held(arm, CLOSE) == I.GAP_AFTER_CUTOVER
 
 
@@ -581,7 +537,7 @@ def test_a_minute_flagged_replaced_and_written_after_the_decision_voids_the_cand
     early = live.copy()
     early.loc[i, "replaced"], early.loc[i, "written_at"] = True, CLOSE - pd.Timedelta(seconds=30)
     held = I.AccountMinutes(_sorted(early, _m1(eng.bars_1m))).held(arm, CLOSE)
-    assert isinstance(held, pd.DataFrame) and AR.decision_bracket(held, arm, CLOSE) == engine
+    assert isinstance(held, pd.DataFrame) and I.decision_bracket(held, arm, CLOSE) == engine
 
 
 def test_the_engine_stores_a_replaced_minute_with_its_flag(tmp_path):
@@ -698,7 +654,7 @@ def test_a_retirement_is_never_reinstated_by_a_later_clean_read(db, monkeypatch)
     monkeypatch.setattr(L, "read_obs", lambda *a, **k: obs)
     kw: dict[str, Any] = dict(hosts={"icm-probe": "icm"}, controls={}, caps={}, now=SETTLED, parity=PASS_1H,
                               recompute=lambda arm, row: GOOD, hosts_read=_covered(obs))
-    j = _journal((AR.CONTROL_CHANGED, "D1", pd.Timestamp("2026-11-08", tz="UTC"), {}))
+    j = _journal((I.CONTROL_CHANGED_ACTION, "D1", pd.Timestamp("2026-11-08", tz="UTC"), {}))
     [r] = L.run(db, arms=[_disc()], day=DAY, journal=j, **kw)
     assert r.decision == "RETIRE"
     [again] = L.run(db, arms=[_disc()], day="2026-11-18", journal=_journal(), **kw)
@@ -708,22 +664,6 @@ def test_a_retirement_is_never_reinstated_by_a_later_clean_read(db, monkeypatch)
                             "AND status = 'retired'").fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM exploration_arm_status WHERE arm_id = 'D1' "
                             "AND status != 'retired'").fetchone()[0] == 0
-
-
-def test_a_retired_spec_hash_never_registers_again_and_writes_no_k_row(env):
-    from goldbot.ops import autodisc_register as R
-    from goldbot.research.autodisc.spec import spec_hash
-    from tests.test_discovered_arm_registration import spec
-    first = register(env)
-    with Database.open(str(env["state_dir"]), "aux").write() as conn:
-        conn.execute("INSERT INTO exploration_arm_status (broker, arm_id, status, day, rule, recorded_ns) "
-                     "VALUES ('icm', ?, 'retired', '2026-11-24', 'arm lifecycle: kill rule', 0)", (first.reg.arm_id,))
-    k_before = len(registry_rows(env))
-    with pytest.raises(R.RegistrationRefused, match="never again"):
-        R.register_learning_to_db(spec_hash(spec(0)), "icm-demo", **env)
-    assert len(registry_rows(env)) == k_before                              # no K row for a refused re-registration
-    other = register(env, 1)                                                # another spec: a new registration
-    assert other.k_id != first.k_id and len(registry_rows(env)) == k_before + 2   # its K row and its NOT_TRIAL row
 
 
 # ---------------------------------------------------------------- quant review of 0d8543ae (L1) and the SRE simulation
@@ -741,12 +681,12 @@ def test_a_live_minute_written_after_the_decision_that_the_recompute_did_not_use
     assert I.AccountMinutes(_sorted(late, m1)).held(arm, CLOSE) == I.LATE_MINUTE
     assert I.LATE_MINUTE not in I.REFUSAL_CAUSES and I.LATE_MINUTE not in I.UNVERIFYING
     held = I.AccountMinutes(_sorted(live, m1)).held(arm, CLOSE)         # written on time: the window is provable
-    assert isinstance(held, pd.DataFrame) and AR.decision_bracket(held, arm, CLOSE) == engine
+    assert isinstance(held, pd.DataFrame) and I.decision_bracket(held, arm, CLOSE) == engine
     # a late copy of a minute that also has a version visible at the decision changes nothing the recompute used
     again = pd.concat([live, live.loc[[i]].assign(written_at=CLOSE + pd.Timedelta(minutes=10),
                                                    visible_at=CLOSE + pd.Timedelta(minutes=10))])
     held = I.AccountMinutes(_sorted(again, m1)).held(arm, CLOSE)
-    assert isinstance(held, pd.DataFrame) and AR.decision_bracket(held, arm, CLOSE) == engine
+    assert isinstance(held, pd.DataFrame) and I.decision_bracket(held, arm, CLOSE) == engine
 
 
 def test_broker_m1_bars_in_the_engines_daily_break_are_never_a_gap():
@@ -794,7 +734,7 @@ def test_a_late_minute_never_replaced_voids_the_window_on_the_shared_live_key(en
     assert I.AccountMinutes(v, sharers=shared, late=late).held(arm, CLOSE) == I.SAMPLED_MINUTE
     assert I.SAMPLED_MINUTE not in I.REFUSAL_CAUSES and I.SAMPLED_MINUTE not in I.UNVERIFYING
     held = I.AccountMinutes(v, sharers=shared, late=late, replaced=[(ns, 1)]).held(arm, CLOSE)
-    assert isinstance(held, pd.DataFrame) and AR.decision_bracket(held, arm, CLOSE) == engine
+    assert isinstance(held, pd.DataFrame) and I.decision_bracket(held, arm, CLOSE) == engine
     # a replacement event for a minute more than GIVE_UP before the late one accounts for nothing
     early = ns - int((broker_bars.GIVE_UP + pd.Timedelta(minutes=1)).value)
     assert I.AccountMinutes(v, sharers=shared, late=late, replaced=[(early, 30)]).held(arm, CLOSE) == I.SAMPLED_MINUTE
