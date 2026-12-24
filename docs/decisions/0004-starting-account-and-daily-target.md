@@ -1,5 +1,7 @@
 # 0004 Starting account £1,000, a £50 daily loss limit, and the £50-a-day north star
 
+**Superseded in part by [ADR 0125](0125-focus-box-learn-no-spend.md) (focus of record, owner 2026-12-15):** timeframes opened by balance through risk-based sizing are replaced by one adjustable per-account lot setting, default 0.01 (ADR 0125 section 4a); the loss limits stand.
+
 2026-10-10 · program director, with the product-owner and performance-analyst views · decision delegated by the
 owner.
 

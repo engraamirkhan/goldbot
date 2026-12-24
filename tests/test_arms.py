@@ -53,6 +53,8 @@ ARM_SPEC_IDS |= {"GD1D", "GD1P", "GD1CD", "GD1CP"}
 ARM_SPEC_IDS |= {"RBR15", "RBR1H", "RBR4H", "RBRC15", "RBRC1H", "RBRC4H"}
 ARM_SPEC_IDS |= {"RBR15RL"}            # rl-v1 R201 slice A: the RL row of RBR15 (prereg-2026-11-30-rl-v1.md section 7)
 ARM_SPEC_IDS |= {"Z9DGEO", "Z10DGEO", "Z5PGEO", "Z3DGEO", "RBR15GEO"}   # geo-v1 S4: the GEO rows (prereg-2026-12-11-geo-v1.md section 7)
+# box-learn-v1 demo take-all (prereg-2026-12-15-box-learn-v1.md section A4): 3 learning arms, 3 replay-only twins
+ARM_SPEC_IDS |= {"BXL15", "BXL1H", "BXL4H", "BXLC15", "BXLC1H", "BXLC4H"}
 
 
 def test_time_structure_arms_are_forward_only_and_never_run_on_history() -> None:
@@ -244,14 +246,23 @@ def test_correction_counts_a_prior_k_eff_zero_discovery_row(tmp_path: Path) -> N
     assert TrialRegistry(reg).n_trials_effective == 24
 
 
-def test_a_refusal_is_logged_once_per_process_at_info_then_at_debug(caplog: pytest.LogCaptureFixture) -> None:
-    """Every health run calls load_arms; the ~22 'refuses new demo entries' lines were repeated each time."""
+def test_a_refusal_is_logged_once_per_process_at_info_then_at_debug(caplog: pytest.LogCaptureFixture,
+                                                                      tmp_path: Path) -> None:
+    """Every health run calls load_arms; the ~22 'refuses new demo entries' lines were repeated each time. Read on the
+    spec as it stood before the focus ruling retired its last running rows on 2026-12-15 (a retired row is never
+    refused, so the shipped spec has none left to log)."""
+    import yaml
+    rows = [{k: v for k, v in r.items() if r.get("retired_day") != "2026-12-15" or k not in ("retired_day",
+                                                                                            "retired_rule")}
+            for r in yaml.safe_load(ARMS.read_text())["arms"]]
+    spec = tmp_path / "exploration_arms.yaml"
+    spec.write_text(yaml.safe_dump({"arms": rows}))
     arms._REFUSAL_LOGGED.clear()
     with caplog.at_level("DEBUG", logger=arms.log.name):
-        first = arms.load_arms(ARMS)
+        first = arms.load_arms(spec)
         n_info = sum(r.levelname == "INFO" and "refuses new demo entries" in r.message for r in caplog.records)
         caplog.clear()
-        second = arms.load_arms(ARMS)
+        second = arms.load_arms(spec)
     assert n_info > 0, "the first load reports each refusal"
     assert not [r for r in caplog.records if r.levelname == "INFO" and "refuses new demo entries" in r.message]
     assert [r for r in caplog.records if r.levelname == "DEBUG" and "refuses new demo entries" in r.message]

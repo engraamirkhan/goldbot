@@ -138,6 +138,7 @@ STATE_SOURCES: dict[str, str] = {
     "reopen_window": "risk/windows.py on the session table, when enabled; an unusable table is inside the window",
     "holiday_thin": "risk/windows.py holiday list, when enabled",
     "calendar_unavailable": "risk/windows.py calendar_gap and the holiday list, when enabled",
+    "tier1_calendar_unavailable": "risk/windows.py calendar_gap, when the tier-1 window binds (blackout_entries)",
     "bridge_incompatible": "bridge_compat.check_bridge verdict: anything but ok",
     "terminal_account_changed": "False: the smoke stops first unless verify_terminal_account passed on its account read",
     "open_risk": "account_positions() remaining stop risk (risk/open_risk.py); unknown when it cannot be priced",
@@ -423,7 +424,7 @@ def _windows(limits: RiskLimits, sessions: SessionTable, events: pd.DataFrame, t
     tier2 = reopen = thin = unavailable = False
     if limits.tier2.enabled:
         tier2 = blackout_window(events, tick_ts, limits.tier2.before_min, limits.tier2.after_min, tier=2) is not None
-        unavailable = calendar_gap(events, tick_ts) is not None
+        unavailable = calendar_gap(events, tick_ts, now) is not None
     if limits.reopen.enabled:
         try:
             reopen = reopen_window(sessions, now, limits.reopen)
@@ -460,6 +461,7 @@ def smoke_state(broker: Any, bus: ApprovalBus, acc: Account, state_dir: Path, *,
     from goldbot.data.econ_calendar import blackout_window
     from goldbot.data.news import shock_window
     from goldbot.ops import server_clock
+    from goldbot.risk.windows import calendar_gap
     risk = _risk_file(state_dir, acc.account_id)
     try:
         positions = list(broker.account_positions())
@@ -518,6 +520,7 @@ def smoke_state(broker: Any, bus: ApprovalBus, acc: Account, state_dir: Path, *,
         unconfirmed_order=_unconfirmed_order(state_dir, acc.account_id), pilot=None, broker_leverage=None,
         group_notional=None, other_group_notional=None, exposure_unknown=False, rm_daily_stop=risk["rm_daily_stop"],
         rm_day_reads=0, terminal_trade_mode=getattr(info, "trade_mode", None),
+        tier1_calendar_unavailable=cfg.limits.blackout_entries and calendar_gap(events, tick_ts, now) is not None,
         **_windows(cfg.limits, sessions, events, tick_ts, now),
         **_open_book(positions, sym, tick, fx, acc.symbol))
     new_day(st, now, risk["last_reset"])        # in memory only (S5)

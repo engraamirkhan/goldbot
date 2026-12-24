@@ -56,7 +56,6 @@ from goldbot.config import DEFAULT_SETTINGS, ROOT, Settings, TelegramSettings, s
 from goldbot.data.calendar import DEFAULT_SESSIONS, SessionTable
 from goldbot.data.crossfeed import check_reconciliation
 from goldbot.data.ticks import check_tick_record
-from goldbot.data.tv_ideas import check_tv_ideas
 from goldbot.ops.checks._base import (
     _RANK,
     BACKUP_FAIL_H,
@@ -161,7 +160,7 @@ from goldbot.ops.checks.engine import (
     check_tick_errors,
     check_weekend_247,
 )
-from goldbot.ops.checks.entries import check_entry_silence
+from goldbot.ops.checks.entries import check_arm_load, check_entry_silence
 from goldbot.ops.checks.family_claims import (
     check_family_claims,  # one candidate, one order: lower senders refused undecided (registers it)
 )
@@ -181,7 +180,6 @@ from goldbot.ops.checks.feeds import (
     check_feature_versions,
     check_growth_test,
     check_model_serving,
-    check_model_watch,
     check_news,
     check_news_blackout_cap,
     check_pnl_basis,
@@ -206,6 +204,10 @@ from goldbot.ops.checks.operations import (
     check_settings,
 )
 from goldbot.ops.checks.pit_stamp_epoch import check_pit_stamp_epoch  # BACKLOG 289 ruling (c) (registers it)
+from goldbot.ops.checks.reclaim import (  # P9-RECLAIM-EXPECTED (registers it)
+    check_reclaimed,
+    reclaimed_accounts,
+)
 from goldbot.ops.checks.registry import blocks as check_blocks
 from goldbot.ops.checks.registry import resolve
 from goldbot.ops.checks.risk import (
@@ -230,7 +232,6 @@ from goldbot.ops.checks.risk import (
 )
 from goldbot.ops.checks.rl_chain import check_rl_chain  # rl-v1 daily chain marks (registers it)
 from goldbot.ops.checks.rl_gap import check_rl_gap  # rl-v1 fill-gap watch, R201 Phase B (registers it)
-from goldbot.ops.checks.self_retrain import check_self_retrain  # owner 2026-11-24 (registers it)
 from goldbot.ops.checks.services import (
     SKEW_CLICK_SOURCE,
     SKEW_REASON_CHARS,
@@ -249,19 +250,11 @@ from goldbot.ops.checks.services import (
     check_schema_skew,
     check_service_schema_skew,
 )
-from goldbot.ops.checks.sr_v4_gate import (
-    check_sr_v4_gate,  # sr-v4 Phase B gate fail-closed causes (registers it)
-    check_sr_v4_gate_rates,  # BACKLOG 288: its rate rules on a notifying line (registers it)
-)
-from goldbot.ops.checks.sr_v4_harm import (
-    check_sr_v4_harm,  # sr-v4 rev 9 (9) harm watch envelope (registers it)
-)
 from goldbot.ops.checks.vantage_cohort import (
     check_vantage_cohort_end_due,  # vantage cohort rule 7, counts only (registers it)
 )
 from goldbot.ops.limits_job import check_limits_controller, check_limits_coverage
 from goldbot.ops.observe import check_observe
-from goldbot.ops.sr_v4_cost_inputs import check_cost_feed_stale  # sr-v4 Phase B cost inputs (registers it)
 from goldbot.ops.swap_reconcile import check_swap_reconcile
 
 # the public surface: every name this module exposed before the checks moved to goldbot/ops/checks/ (callers and
@@ -404,6 +397,7 @@ __all__ = [
     "check_engine",
     "check_engine_loop",
     "check_entry_silence",
+    "check_arm_load",
     "check_entry_status",
     "check_symbols",
     "check_quote_age",
@@ -420,12 +414,8 @@ __all__ = [
     "check_limits_coverage",
     "check_long_history",
     "check_pit_stamp_epoch",
-    "check_self_retrain",
-    "check_cost_feed_stale",
-    "check_sr_v4_harm",
-    "check_sr_v4_gate",
-    "check_sr_v4_gate_rates",
     "check_rl_chain",
+    "check_reclaimed",
     "check_checkout_drift",
     "check_checkout_drift_mt5",
     "check_mt5_terminal",
@@ -443,7 +433,6 @@ __all__ = [
     "check_exit_latency",
     "check_loss_caps",
     "check_model_serving",
-    "check_model_watch",
     "check_monthly_review",
     "check_news",
     "check_news_blackout_cap",
@@ -468,7 +457,6 @@ __all__ = [
     "check_throttle",
     "check_tick_errors",
     "check_tick_record",
-    "check_tv_ideas",
     "check_observe",
     "exit_code",
     "heartbeat_path",
@@ -711,13 +699,17 @@ def _guarded(name: str, fn: Callable[[], "Check | list[Check] | None"]) -> list[
 def run_checks(ctx: HealthContext, *, static_only: bool = False) -> HealthReport:
     """All checks in a fixed order: the registry's (goldbot/ops/checks/registry.py). `static_only`: settings, accounts,
     secrets and disk (no service needs to run). Each check is guarded (`_guarded`): one that raises is a FAIL of its
-    own, never a missing report."""
+    own, never a missing report. An account read as reclaimed (P9-RECLAIM-EXPECTED, goldbot/ops/checks/reclaim.py)
+    has no per-account checks: its one line is `reclaimed:<account>`."""
     g = _guarded
     checks: list[Check] = []
+    gone = frozenset() if static_only else reclaimed_accounts(ctx)
     for scope, specs in check_blocks(static_only=static_only):
         specs = [s for s in specs if s.when is None or s.when(ctx)]
         if scope == "account":
             for a in ctx.accounts:
+                if a.account_id in gone:
+                    continue
                 for s in specs:
                     checks += g(f"{s.guard}:{a.account_id}",
                                 partial(resolve(s.fn), ctx, a if s.pass_account else a.account_id))
@@ -762,6 +754,8 @@ MAX_ALERT = 3900                   # Telegram's limit is 4096 characters
 NOTIFY_ON_WARN = ("daily_cap:", "weekly_cap:", "order_failed:", "backup_age", "backup_prune", "object_storage", "tick_errors:",
                   "throttle:", "entry_windows:", "open_risk:", "schema_skew:", "kill_switch:",
                   "history_gap:", "long_history:", "entry_silence:", "deploy_read", "news_blackout_cap",
+                  "arm_load:",  # REGISTRY-MISSING-HEALTH: a running arm demoted or refused at load (12-15)
+                  "reclaimed:",  # P9-RECLAIM-EXPECTED: a reclaimed box's positions unproven, or its marker contradicted
                   "feedback_loop",   # R140: a loop writer whose state cannot be read ("can't check") is told, not passed
                   "learning_jobs",   # plan 2026-12-11: a learning job that produced nothing (its own check, SRE HIGH 1)
                   "cpu_steal", "needrestart",   # outage 2026-11-12..14: a CPU-starved host, a missing needrestart rule
@@ -771,7 +765,6 @@ NOTIFY_ON_WARN = ("daily_cap:", "weekly_cap:", "order_failed:", "backup_age", "b
                   "duplicate_engine:",   # ADR 0091 S1: a second engine refused, told once
                   "duplicate_engine_1h:",   # ... and again once the refusals have run an hour
                   "quote_age:",  # incident 2026-11-18/19: a traded symbol's quote stale in its open session
-                  "sr_v4_gate_rates:",  # BACKLOG 288: the sr-v4 gate's late/dropped/fail-open/write/stale rates
                   "rl_chain",  # rl-v1: a chain step left its mark pending (the day's fit skipped) or a posterior > 49 h
                   "bars:dukascopy",  # SRE review 12-09 C1: research bars stale past 8.5 d (a failed or throttled pull)
                   "checkout_drift")  # incident 2026-12-01: brain and checkout_drift:mt5:<box>; tracked changes or a moved HEAD

@@ -140,3 +140,25 @@ its demand averages 11-12 % a day and 10 of 46 measured hours ran above 12.5 %, 
 that the hypervisor withdrew in the 2026-11-12..14 steal outage. Steal today is 1.4-3.8 % on both hosts. Run rate
 after the move: **£26.68 a month** (A2 as recommended was £20.12; A £33.23). No shape changes while the account is on
 the promotion or grace period. `P9-BASELINE-RECORD` closes on this record.
+
+## 9. Addendum 2026-12-22 (cfo): settled after the reclaim
+
+Read-only provider read 2026-12-22 (Usage API, OSP Gateway, Compute and Block Volume lists; raw pulls kept outside the repo).
+
+| Item | Result |
+|---|---|
+| Invoices | **0** |
+| Plan | `FREE_TIER`, upgrade state `PROMO`, never upgraded, no payment method |
+| Rated cost | Oct £0.83 + Nov £4.47 = £5.30, all drawn from the promotion credit (s.1 had £5.31; rounding). **December: £0.00** |
+| MT5 boxes | All three E5 instances **TERMINATED** (provider reclaim 2026-12-21, usage ends about 08:48 UTC). Their boot volumes remain (194 GB in total with the brain's, inside the 200 GB Always Free limit, £0) |
+| Brain | A1 Always Free, running, £0 |
+| Unbilled grace usage | About **£40.0 notional** (15-30 Nov £17.76; 1 Dec-21 Dec about £22.25 at 1/2 baseline, list prices s.1). Not cash, never invoiced; it can only be billed after an upgrade |
+
+**Ruling: `P9-HOSTING-SETTLE` closes 2026-12-22.** Cash £0.00 = invoiced £0.00; nothing remains that can be invoiced
+without an upgrade. Hosting run rate is now £0.00 cash and £0.00 notional. The s.6 table is superseded: no console
+read, no first invoice, no December invoice booking. The December ledger books hosting at £0.00 cash and about £22.25
+notional (grace, unbilled).
+**What would reopen it:** any invoice appearing, or any upgrade. Before any paid host is started under the rebuild
+condition (cfo ruling 2026-12-21 s.2), re-read the invoice list and the cost report, and add any grace usage the
+upgrade bills (at most about £40.0) to that decision's cost. A rebuild reuses one existing box boot volume or deletes
+one first; it never adds a volume (194 of 200 GB free block storage in use).

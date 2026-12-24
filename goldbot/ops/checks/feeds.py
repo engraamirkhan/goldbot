@@ -10,7 +10,6 @@ import yaml
 from goldbot.config import DiscoverySettings
 from goldbot.data.crossfeed import check_reconciliation
 from goldbot.data.ticks import check_tick_record
-from goldbot.data.tv_ideas import check_tv_ideas
 from goldbot.ops.checks._base import (
     COSTS_FAIL_DAYS,
     COSTS_PUBLISHED_WARN_DAYS,
@@ -434,45 +433,6 @@ def check_drift(ctx: HealthContext) -> Check:
     return Check(name="drift", status=cast(Status, status), reason="; ".join(parts) or "no drift")
 
 
-@register_check("global", block=BLOCK_TAIL, pos=30)
-def check_model_watch(ctx: HealthContext) -> Check:
-    """state/model_watch.json (daily model_watch): a new champion whose watch has too few trades for any CUSUM alarm
-    at the 5% rate (`cannot_alarm`) warns, so a silent "no alarm" is never mistaken for a healthy watch; an alarm whose
-    previous model would not serve (`restore_refused`) fails. The self-retrain filters of the demo gate
-    (`self_retrain`): one rolled back on forward harm warns for the day of its report (the rollback worked, and is
-    news); a watch that failed (`error`) warns."""
-    f = ctx.state_dir / "model_watch.json"          # goldbot.ops.jobs.MODEL_WATCH_FILE
-    if not f.exists():
-        return Check(name="model_watch", status="ok", reason="no champion watch report yet")
-    try:
-        raw = _read_json(f) or {}
-        agents = raw.get("agents") or {}
-        filters = raw.get("self_retrain") or {}
-    except (ValueError, OSError, AttributeError) as exc:
-        return Check(name="model_watch", status="warn", reason=f"model_watch.json unreadable: {exc}"[:300])
-    refused = sorted(a for a, v in agents.items() if isinstance(v, dict) and v.get("action") == "restore_refused")
-    if refused:      # #494 L1: an alarmed champion was retired and its previous model would not serve
-        return Check(name="model_watch", status="fail",
-                     reason=f"CUSUM alarm with no servable previous model for {', '.join(refused)}: the champion was "
-                            "retired and the agent trades no model until a servable one is promoted")
-    blind = sorted(a for a, v in agents.items() if isinstance(v, dict) and v.get("action") == "cannot_alarm")
-    if blind:
-        return Check(name="model_watch", status="warn",
-                     reason=f"champion watch cannot alarm (too few trades) for {', '.join(blind)}: relies on "
-                            "drift_watch and the drawdown halt")
-    if "error" in filters:
-        return Check(name="model_watch", status="warn",
-                     reason=f"self-retrain filters not watched: {filters['error']}"[:300])
-    rolled = sorted(v for v, r in filters.items() if isinstance(r, dict) and r.get("action") == "demoted")
-    if rolled:      # each with why: forward harm, or keeps too little to judge (code review LOW 3 on #536)
-        whys = "; ".join(f"{v}: {str(filters[v].get('reason') or 'forward harm').removeprefix('model_watch: ')}"
-                         for v in rolled)
-        return Check(name="model_watch", status="warn",
-                     reason=(f"demo gate filter(s) rolled back, their arms back on the pre-model rule: {whys}")[:600])
-    return Check(name="model_watch", status="ok",
-                 reason=f"{len(agents)} champion(s), {len(filters)} self-retrain filter(s) watched")
-
-
 @register_check("global", block=BLOCK_TAIL, pos=35)
 def check_model_serving(ctx: HealthContext) -> Check:
     """Champions and challengers the serving rule refuses (ADR 0109; PR #494 safety LOW-4: a refusal was only
@@ -622,8 +582,6 @@ def check_news(ctx: HealthContext) -> Check:
 register_check("account", block=BLOCK_RECONCILIATION, pos=10)(check_reconciliation)
 # BACKLOG 79: the broker tick record lives with the record (goldbot/data/ticks.py); WARN only, research data
 register_check("account", block=BLOCK_RECONCILIATION, pos=20)(check_tick_record)
-# the followed TradingView authors' ideas (goldbot/data/tv_ideas.py): WARN when no poll succeeded for 2 h on a weekday
-register_check("global", block=BLOCK_TAIL, pos=86)(check_tv_ideas)
 # ADR 0063: the observe-only live account's collector ("observe only, never trades"); WARN only
 register_check("global", block=BLOCK_TAIL, pos=99, when=lambda ctx: bool(ctx.observe_lanes))(check_observe)
 

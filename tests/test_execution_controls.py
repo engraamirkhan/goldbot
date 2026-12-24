@@ -19,6 +19,10 @@ from goldbot.engine.exploration import SPEC_PATH, Arm
 from goldbot.ops import accounts as acc_mod
 from goldbot.research import arm_stops
 from goldbot.research.arms import arm_hash, load_arms
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_arm_stops import _db, _fills
 from tests.test_refusals_novel import TUE, _eng, _sig
 
@@ -43,7 +47,7 @@ RETIRED = {"IEX15": "2026-11-13", "VEX15": "2026-12-09", "VEX1H": "2026-12-09", 
 
 @pytest.fixture(scope="module")
 def accs() -> dict[str, acc_mod.Account]:
-    return acc_mod.load_accounts(logins=False)
+    return acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
 
 
 def _running(acc: acc_mod.Account) -> dict[str, Arm]:

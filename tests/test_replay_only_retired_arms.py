@@ -27,6 +27,10 @@ from goldbot.research import arm_rules
 from goldbot.research import arms as arms_mod
 from goldbot.research import exploration_data as ed
 from goldbot.research.arms import Arm as SpecArm
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_exploration_daily_budget import START, _engine
 from tests.test_exploration_engine import (
     _actions,
@@ -72,7 +76,7 @@ def _rows() -> dict[str, SpecArm]:
 
 
 def _registered() -> dict[str, list[str]]:
-    accounts = yaml.safe_load((ROOT / "config" / "accounts.yaml").read_text())["accounts"]
+    accounts = yaml.safe_load(PRE_FOCUS_ACCOUNTS.read_text())["accounts"]
     out: dict[str, list[str]] = {}
     for acc_id, acc in accounts.items():
         for arm_id in ((acc.get("exploration") or {}).get("arms") or {}):
@@ -121,7 +125,7 @@ def test_the_geo_rows_are_retired_on_the_abstain_and_no_account_runs_them():
         assert rows[a].retired_day == "2026-12-12" and "ABSTAIN" in (rows[a].retired_rule or ""), a
         assert rows[a].config_hash == arms_mod.arm_hash(rows[a]) and (h is None or rows[a].config_hash == h), a
         assert a not in reg, a
-    accounts = yaml.safe_load((ROOT / "config" / "accounts.yaml").read_text())["accounts"]
+    accounts = yaml.safe_load(PRE_FOCUS_ACCOUNTS.read_text())["accounts"]
     assert not any(acc.get("geo_policy") for acc in accounts.values())
 
 
@@ -156,7 +160,7 @@ def test_replay_only_recording_adds_no_k_row():
 
 def test_every_recording_arm_is_registered_on_a_demo_account_and_its_rule_runs():
     rows, reg = _rows(), _registered()
-    accounts = yaml.safe_load((ROOT / "config" / "accounts.yaml").read_text())["accounts"]
+    accounts = yaml.safe_load(PRE_FOCUS_ACCOUNTS.read_text())["accounts"]
     for a in (*REVIVED, *REDBOX_REPLAY):
         assert rows[a].rule in arm_rules.RULE_FUNCS, a
         assert reg.get(a) and all(accounts[acc]["mode"] == "demo" for acc in reg[a]), a

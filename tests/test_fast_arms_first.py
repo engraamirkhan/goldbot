@@ -22,7 +22,7 @@ from typing import Any
 import pandas as pd
 import pytest
 
-from goldbot.engine import Engine, EngineConfig, books, exploration, exploration_learning
+from goldbot.engine import Engine, EngineConfig, books, exploration, exploration_learning, level_touch
 from goldbot.engine.books import BookSpec
 from goldbot.engine.exploration import GRACE_S, Pending, stale_s
 from goldbot.execution.broker import Tick
@@ -60,11 +60,14 @@ class _World:
 
 
 def _ex(sym: str) -> Any:
-    arm = SimpleNamespace(tf="1m", arm_id=f"S0-{sym}", family="random", spec=SimpleNamespace(role="control"))
-    big = SimpleNamespace(tf="15m", arm_id=f"B-{sym}", family="box", spec=SimpleNamespace(role="strategy"))
+    arm = SimpleNamespace(tf="1m", arm_id=f"S0-{sym}", family="random",
+                          spec=SimpleNamespace(role="control", rule="random_bracket"))
+    big = SimpleNamespace(tf="15m", arm_id=f"B-{sym}", family="box",
+                          spec=SimpleNamespace(role="strategy", rule="box_break"))
     return SimpleNamespace(arms={arm.arm_id: arm, big.arm_id: big}, queue=deque(), dormant=frozenset(), deregistered=frozenset(),
                            last_minute=CLOSE - pd.Timedelta(minutes=1), last_close=CLOSE - pd.Timedelta(minutes=15),
-                           retired_ok=True, learning_group=frozenset(), retired=frozenset(), slow_owed=None)
+                           retired_ok=True, learning_group=frozenset(), retired=frozenset(), slow_owed=None,
+                           level_watch=[], level_reads=level_touch.Reads())
 
 
 def _world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, start_s: float) -> tuple[Engine, _World]:
@@ -258,7 +261,7 @@ def test_the_learning_read_comes_before_the_1m_send_when_a_1m_arm_waits_on_it(tm
     eng, w = _world(tmp_path, monkeypatch, start_s=1.6)
     order: list[str] = []
     ex = eng.books["SYM01"].__dict__["exploration"]
-    ex.arms["L-SYM01"] = SimpleNamespace(tf=tf, arm_id="L-SYM01", family="box", spec=SimpleNamespace(role="learning"))
+    ex.arms["L-SYM01"] = SimpleNamespace(tf=tf, arm_id="L-SYM01", family="box", spec=SimpleNamespace(role="learning", rule="random_bracket"))
     ex.learning_group = frozenset({"L-SYM01"})
     real_minutes, real_step = exploration._minutes, exploration.step
 
@@ -345,7 +348,7 @@ def test_a_queued_15m_learning_signal_is_refused_by_a_learning_read_that_retires
     ex = eng.books["SYM01"].__dict__["exploration"]
     ex.last_minute = CLOSE
     ex.arms["L-SYM01"] = SimpleNamespace(tf="15m", arm_id="L-SYM01", family="box",
-                                         spec=SimpleNamespace(role="learning"))
+                                         spec=SimpleNamespace(role="learning", rule="random_bracket"))
     ex.learning_group = frozenset({"L-SYM01"})
     ex.queue.append(_queued_15m("SYM01", "L-SYM01"))
     refused: list[tuple[str, str]] = []

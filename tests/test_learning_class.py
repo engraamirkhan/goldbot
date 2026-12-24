@@ -24,6 +24,10 @@ import yaml
 from goldbot.engine import exploration
 from goldbot.ops import accounts as acc_mod
 from goldbot.research import arms
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_exploration_engine import QUALIFIED
 from tests.test_learning_mi import MI_ARMS, MI_CONTROLS
 
@@ -48,6 +52,8 @@ GD1 = {"GD1D": "GD1CD", "GD1P": "GD1CP"}
 RL_ARMS = {"RBR15RL"}
 # geo-v1 (prereg-2026-12-11-geo-v1.md section 7, slice S4): the GEO rows, learning rows whose K is the card's, as RL
 GEO_ARMS = {"Z9DGEO", "Z10DGEO", "Z5PGEO", "Z3DGEO", "RBR15GEO"}
+# box-learn-v1 A4 (prereg-2026-12-15-box-learn-v1.md): the take-all arms, each with its replay-only random-ladder twin
+BXL = {"BXL15": "BXLC15", "BXL1H": "BXLC1H", "BXL4H": "BXLC4H"}
 # ADR 0095 (demo learning cohort, 2026-11-24): these icm-demo learning arms moved to icm-probe's cohort with their
 # dedicated replay-only controls
 COHORT_MOVED = {"Z3D": "icm-probe", "Z9D": "icm-probe", "Z10D": "icm-probe"}
@@ -213,7 +219,7 @@ def test_a_qualification_citing_a_learning_k_row_is_refused(tmp_path) -> None:
 
 # ------------------------------------------------------------------------------------------------ the account
 def _account(arm_id: str, **reg: Any) -> acc_mod.Account:
-    acc = acc_mod.load_accounts(logins=False)["icm-probe"]
+    acc = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["icm-probe"]
     arms_ = {**acc.exploration.arms, arm_id: acc.exploration.arms[arm_id].model_copy(update=reg)}
     return acc.model_copy(update={"exploration": acc.exploration.model_copy(update={"arms": arms_})})
 
@@ -243,8 +249,10 @@ def test_the_k_row_script_writes_each_row_once_inside_the_quarters_budget(tmp_pa
     mod = _k_script()
     reg = tmp_path / "research_registry.jsonl"
     want = mod.k_rows(SPEC)
-    # 15 gold arms and their 15 controls, the multi-instrument pairs (learning-mi-2026-11-02.md), the red-box week
-    assert len(want) == 2 * sum(len(v) for v in LEARNING.values()) + len(MI_ARMS | MI_CONTROLS) + 2 * len(REDBOX | GD1)
+    # 15 gold arms and their 15 controls, the multi-instrument pairs (learning-mi-2026-11-02.md), the red-box week,
+    # GD-1 A1 and box-learn-v1 A4's pairs
+    assert len(want) == 2 * sum(len(v) for v in LEARNING.values()) + len(MI_ARMS | MI_CONTROLS) \
+        + 2 * len(REDBOX | GD1 | BXL)
     assert mod.record(reg, SPEC, dry_run=True) and not TrialRegistry(reg)._rows()
     monkeypatch.setattr(TrialRegistry, "check_budget", lambda self, n, cap, now=None: "2026Q4")
     written = mod.record(reg, SPEC)
@@ -283,7 +291,7 @@ def test_the_spec_registers_every_fixed_bracket_arm_the_gate_refused_as_a_learni
     spec = {a.id: a for a in arms.load_arms(SPEC)}
     wanted = {a for per in LEARNING.values() for a in per}
     assert {i for i, a in spec.items() if a.role == "learning"} == wanted | MI_ARMS | set(REDBOX) | set(GD1) | RL_ARMS \
-        | GEO_ARMS
+        | GEO_ARMS | set(BXL)
     for per in LEARNING.values():
         for arm_id, control in per.items():
             a = spec[arm_id]
@@ -300,7 +308,7 @@ def test_the_spec_registers_every_fixed_bracket_arm_the_gate_refused_as_a_learni
 
 def test_each_learning_loss_cap_is_twenty_times_its_arms_per_trade_cap() -> None:
     spec = {a.id: a for a in arms.load_arms(SPEC)}
-    accounts = acc_mod.load_accounts(logins=False)
+    accounts = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     for acc_id, per in LEARNING.items():
         for arm_id in per:
             cap = accounts[COHORT_MOVED.get(arm_id, acc_id)].exploration.arms[arm_id].max_loss
@@ -328,7 +336,7 @@ def test_without_its_k_rows_every_learning_arm_and_dedicated_control_is_refused_
 
 
 def test_every_learning_arm_is_registered_on_its_account_with_its_control_and_no_growth_or_adds() -> None:
-    accounts = acc_mod.load_accounts(logins=False)
+    accounts = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     for acc_id, per in LEARNING.items():
         for arm_id, control in per.items():
             own = accounts[COHORT_MOVED.get(arm_id, acc_id)].exploration.arms
@@ -340,7 +348,7 @@ def test_every_learning_arm_is_registered_on_its_account_with_its_control_and_no
 # ------------------------------------------------------------------------------------------------ reports
 def test_the_spec_names_its_learning_arms_for_the_reports() -> None:
     assert arms.learning_arm_ids(SPEC) == frozenset(a for per in LEARNING.values() for a in per) | MI_ARMS | set(REDBOX) \
-        | set(GD1) | RL_ARMS | GEO_ARMS
+        | set(GD1) | RL_ARMS | GEO_ARMS | set(BXL)
 
 
 def test_the_perf_report_shows_learning_arms_in_their_own_section_never_in_the_family_rankings(

@@ -43,10 +43,12 @@ def _no_market() -> Iterator[None]:
         BF.NO_MARKET = old
 
 
-def candidates(minutes: pd.DataFrame, tf: str, shift_h: int, lo: pd.Timestamp, hi: pd.Timestamp) -> pd.DataFrame:
-    """The breaks of the shifted T bars decided in [lo, hi), with `shift_h` beside the decision columns."""
+def candidates(minutes: pd.DataFrame, tf: str, shift_h: int, lo: pd.Timestamp, hi: pd.Timestamp, *,
+               as_of: pd.Timestamp | None = None) -> pd.DataFrame:
+    """The breaks of the shifted T bars decided in [lo, hi), with `shift_h` beside the decision columns. `as_of`:
+    `box_learn_candidates.build_candidates`'s clock."""
     _check(tf, shift_h)
-    return BC.build_candidates(minutes, tf, lo, hi, shift_h=shift_h).assign(shift_h=shift_h)
+    return BC.build_candidates(minutes, tf, lo, hi, as_of=as_of, shift_h=shift_h).assign(shift_h=shift_h)
 
 
 def labels(cands: pd.DataFrame, rows_1m: pd.DataFrame, minutes: pd.DataFrame, spec: BL.LabelSpec, cut: pd.Timestamp,

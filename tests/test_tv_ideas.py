@@ -293,23 +293,6 @@ def _ctx(tmp_path: Path, now: pd.Timestamp) -> Any:
     return SimpleNamespace(state_dir=tmp_path, now=now, settings=None)
 
 
-def test_health_ok_before_first_poll_warn_when_stale_on_a_weekday_only(tmp_path: Path):
-    assert ti.check_tv_ideas(_ctx(tmp_path, T0)).status == "ok"
-    db = _db(tmp_path)
-    ti.poll_once(_cfg(), db, _client(FakeIdeasApi([])), now=lambda: T0)
-    c = ti.check_tv_ideas(_ctx(tmp_path, T0 + pd.Timedelta(minutes=30)))
-    assert c.name == "tv_ideas" and c.status == "ok"
-    c = ti.check_tv_ideas(_ctx(tmp_path, T0 + pd.Timedelta(hours=3)))           # Tuesday
-    assert c.status == "warn" and "3" in c.reason
-    sat = pd.Timestamp("2026-10-31 12:00", tz="UTC")
-    assert ti.check_tv_ideas(_ctx(tmp_path, sat)).status == "ok"
-
-
-def test_health_warns_on_an_unreadable_file(tmp_path: Path):
-    (tmp_path / "tv_ideas.db").write_bytes(b"not sqlite" * 100)
-    assert ti.check_tv_ideas(_ctx(tmp_path, T0)).status == "warn"
-
-
 # ------------------------------------------------------------------------------------------------ summary
 def test_summary_counts_shares(tmp_path: Path):
     db = _db(tmp_path)

@@ -318,12 +318,12 @@ def test_m2_a_lifted_blackout_enters_through_tier1_only_and_stamps_its_kind(tmp_
 def test_m2_a_news_shock_inside_a_lifted_tier1_window_is_the_event(tmp_path, monkeypatch) -> None:
     from types import SimpleNamespace
 
-    from goldbot.engine import runner
+    from goldbot.engine import blackout
     eng, _ = _engine(tmp_path, [], blackout_entries=False)
     eng.store = SimpleNamespace(  # type: ignore[assignment]
         read=lambda *a, **k: pd.DataFrame({"ts_utc": [CLOSE], "tier": [1], "title": ["NFP"]}))
-    monkeypatch.setattr(runner, "blackout_window", lambda *a, **k: {"title": "NFP", "ts_utc": CLOSE.isoformat()})
-    monkeypatch.setattr(runner, "engine_shock", lambda cache, *a, **k: (cache, {"title": "x", "received_utc": "y", "kind": "news_shock"}))
+    monkeypatch.setattr(blackout, "blackout_window", lambda *a, **k: {"title": "NFP", "ts_utc": CLOSE.isoformat()})
+    monkeypatch.setattr(blackout, "engine_shock", lambda cache, *a, **k: (cache, {"title": "x", "received_utc": "y", "kind": "news_shock"}))
     assert eng._blackout(CLOSE) == {"title": "x", "received_utc": "y", "kind": "news_shock"}
     eng.gate.limits = eng.gate.limits.model_copy(update={"blackout_entries": True})     # every other account
     eng._news = (None, pd.DataFrame())

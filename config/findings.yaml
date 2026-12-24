@@ -23,8 +23,13 @@ findings:
     title: The demo book loses net of costs; no class shows a positive net edge out of sample
     owner: research-director
     severity: high
-    due: 2026-12-18
+    due: 2027-01-15
+    # 2026-12-21 re-dated from 2026-12-18 to 2027-01-15 (research-director ruling 2026-12-21 s.3): it is the G3
+    # question itself; no order is possible after the reclaim, so the check reads cant_check, never pass; the G3 read
+    # closes or keeps it
     source: audit 2026-11-20 summary 1-2, finance N1-N3 (A1, A2), performance s.1
+    # 2026-12-18 read (scorecard 2026-12-18): a true fail, -0.134 R on n 524 over 20 d (fills to the 2026-12-14 cut). Not
+    # re-dated: no arm sends since ADR 0125, so it stays failing until the window holds the box-learn arms' fills; judged at G3.
     # Evidence 2026-12-08 (research-director, brain ledger read-only, fills opened in 14 d): the book is net negative;
     # S1A, Z2P, Z3D and F1A go replay_only (branch fix/bleeding-arms-1208); the seven still sending (Z1P, Z5P, Z9D,
     # Z10D, S1B, GD1P, GD1D) read +0.12 R on n 173 (in-sample: chosen on the same window, not an edge claim). Next: the
@@ -125,7 +130,7 @@ findings:
     severity: medium
     due: 2026-12-04
     source: audit 2026-11-20 plan 2, finance N10 / P5, research s.6 item 4
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "recalibrated by ADR 0092 (e9524c66 and 23463ce7, 2026-11-20), which names P5: the engine charges the realised-fill record ecr-2026-11-20.2. Brain ledger read 2026-12-17, gold fills since 2026-11-21: that version is on all 632; icm-probe mean charge 0.26 an oz against 0.17 realised before stop-exit slip (n 576), so the 2.8x over-charge is gone. The opposite error (a research cost of record below realised overshoot) is COST-OF-RECORD-STALE, still open"}}
 
   - id: COHORT-WEEK-READ-RETIRED-MEMBERS
     title: The cohort's ISO-week loss read and open-risk sum drop arms moved to replay_only mid-week
@@ -144,14 +149,17 @@ findings:
       or not; tests test_a_member_turned_replay_only_mid_week_keeps_its_earlier_fills_in_the_week_read and
       test_an_open_position_of_a_named_arm_no_longer_admitted_counts_in_the_cohort_open_risk in
       tests/test_demo_learning_cohort.py); closes once deployed.
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "fixed in 17f6bc09 (PR 640), deployed on every host 2026-12-14 21:01-21:24 UTC; exploration_cohort.named is on the brain checkout (read 2026-12-17, 2ae05914); tests test_a_member_turned_replay_only_mid_week_keeps_its_earlier_fills_in_the_week_read and test_an_open_position_of_a_named_arm_no_longer_admitted_counts_in_the_cohort_open_risk. This was the stated pass (closes once deployed)"}}
 
   - id: P6-EXIT-QUOTE
     title: Exit bid/ask recorded on at least 95 percent of exploration exits
     owner: program-director
     severity: medium
-    due: 2026-11-27
-    source: audit 2026-11-20 finance N10 / P6 (0 of 811 exits since 9 Nov); replace with a measured check once the field exists
+    due: 2027-01-15
+    source: audit 2026-11-20 finance N10 / P6 (0 of 811 exits since 9 Nov); replace with a measured check once the field exists.
+      Re-dated 2026-12-17 from 2026-11-27 to 2027-01-15 (program-director) - the field is live since 2026-11-20 (ADR
+      0092). Brain read 2026-12-17, gold and non-gold exits with a quote are 419 of 444 (94.4 percent) for entries
+      since 12-01, so it narrowly fails. No arm sends, so the next read is the first 100 box-learn exits
     check: {fn: manual, params: {}}
 
   - id: P9-HOSTING-BOOKS
@@ -182,8 +190,13 @@ findings:
     title: Demo arms do not enter inside the tier-1 news window (ADR 0072 assumed the arms' own rules skip it)
     owner: research-director
     severity: high
-    due: 2026-12-15
-    source: scorecard 2026-12-11 gap 1 (33 entries in the window across 9 arms since 2026-11-24; two FOMC fills decided Z9D's PERF-BLEEDING-ARMS verdict); macro-researcher input; research-director ruling 2026-12-11 option (c), ADR 0123 (news_blackout_entries true on the three demo hosts, the RiskGate tier-1 window binds the ADR 0097 unlimited account; K +0)
+    due: 2027-01-15
+    source: scorecard 2026-12-11 gap 1 (33 entries in the window across 9 arms since 2026-11-24; two FOMC fills decided Z9D's PERF-BLEEDING-ARMS verdict); macro-researcher input; research-director ruling 2026-12-11 option (c), ADR 0123 (news_blackout_entries true on the three demo hosts, the RiskGate tier-1 window binds the ADR 0097 unlimited account; K +0).
+      Re-dated 2026-12-17 from 2026-12-15 to 2027-01-15 (program-director) - no arm sends since the 2026-12-16 focus
+      deploy and the brain calendar (read 2026-12-17) shows no tier-1 event between that ADR's deploy and 12-18, so
+      all five reads are still pending, none failed. The first readable event is the first tier-1 event of any kind
+      (PCE, ADP, NFP, CPI, FOMC) after the first BXL order. While the arms are replay_only, checks 1 and 2 cannot be
+      tested and the row stays pending, never pass
     # Pass check (ruling 2026-12-11 s.4 and quant C4.3; brain ledger and aux.db), all five, across at least one tier-1
     # event after the deploy; until that event the row reads pending, not pass (the 2026-12-09 18:50 UTC replay test in
     # tests/test_gate_demo_blackout.py is the pre-event proxy). The window is the gate's (quant C1.4): in_blackout with
@@ -213,7 +226,9 @@ findings:
     title: A planned deploy slot that does not run is alerted (Telegram + issue 34) instead of passing silently
     owner: sre
     severity: medium
-    due: 2026-12-18
+    due: 2027-01-05
+    # 2026-12-21 re-dated from 2026-12-18 to 2027-01-05 (owner re-dated in triage 2026-12-21): brain/ops-VM side,
+    # actionable without a box
     source: scorecard 2026-12-11 gap 2 (the 2026-12-10 21:00 UTC box deploy never ran; nothing alerted)
     check: {fn: manual, params: {}}
 
@@ -221,9 +236,14 @@ findings:
     title: The vantage bridge VM stopped (not deleted) by ADR, after a backup, if the account is upgraded (G5)
     owner: cto
     severity: medium
-    due: 2026-12-19
-    source: cfo + cto G5 decision 2026-12-11 (no sendable gold arm on vantage-demo; 0 served models; rl-v1 closed 12-05); ADR superseding ADR 0116 decision 1 by 12-15, stop in the first closed-market window
-    check: {fn: manual, params: {}}
+    due: 2027-01-03
+    source: cfo + cto G5 decision 2026-12-11 (no sendable gold arm on vantage-demo; 0 served models; rl-v1 closed 12-05); ADR superseding ADR 0116 decision 1 by 12-15, stop in the first closed-market window.
+      Re-dated 2026-12-17 from 2026-12-19 to 2027-01-03 (program-director) - its condition is void, the owner declined
+      the upgrade (ADR 0125 section 6), but the host question is not. The same section has the CFO and CTO review paid
+      hosts at W4 and release what box-learn-v1 does not need. It closes on that recorded decision
+    # 2026-12-21 closed as superseded (cfo + cto rulings 2026-12-21): the provider stopped and disabled the box, so the
+    # W4 paid-host review is answered (every paid host is released) and no backup step remains.
+    check: {fn: manual, params: {done_on: 2026-12-21, evidence: "superseded: the provider stopped and disabled the vantage box on 2026-12-21 (docs/incidents/2026-12-21-all-mt5-hosts-reclaimed.md); the 2026-12-12 wine backup of that box is verified (its dump lists terminal64.exe); cfo + cto rulings 2026-12-21 record the ADR 0125 section 6 paid-host review as answered, every paid host released; a rebuild follows only the cfo standing condition (a box-learn Stage B PASS or a G3 continue)"}}
 
   - id: P9-GRACE-FALLBACK
     title: Bridge-host reclaim fallback ready (bridge data backed up, broker-side stop+target on every open demo position, no-new-entries cut-off armed)
@@ -234,7 +254,7 @@ findings:
     # cycle 2026-12-12: P1 done - wine parts stored for all 3 boxes via scripts/mt5_box_backup_staged.sh (icm2 13:30, probe2 14:15, vantage 15:08 UTC; system parts 2026-12-11); P2 restore check pass (terminal64.exe in each dump: 1/1/2); P3 protection_check exit 0 (0 open positions). Left: no-new-entries cut-off only if the 12-14 11:30 UTC tier read shows no upgrade; P4 credential second copy (owner password manager, yes/no in ops notes)
     # cycle 2026-12-11 (cfo read, ~/tmp evidence): 0 of 4 done; P3 protection_check fixed (positions-only client, carrier 2026-12-11); remaining for sre: box backups after 21:00 UTC (scripts/mt5_box_backup.sh), restore check, P3 re-run exit 0, no-new-entries cut-off before the 12-14 reopen only if the tier read 12-14 11:30 UTC still shows no upgrade
     source: cfo 2026-12-07 hosting books s.7 (P9-PROMO-GRACE statement); exits stay automatic and are never gated; RiskGate and limits unchanged
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "folded into P9-RECLAIM-EXPECTED by docs/research/ruling-2026-12-15-focus.md section 5. Done: P1 box backups stored for all three boxes (box_backup_last.json ok, 2026-12-12), P2 restore listing, P3 protection_check exit 0, cut-off armed 2026-12-14 23:30 and lifted 2026-12-15 12:02 UTC with the boxes running. Carried to P9-RECLAIM-EXPECTED, with no record that they are done: P4 second copy of the credentials, backups repeated weekly"}}
 
   - id: P9-PROMO-GRACE
     title: Paid bridge hosts survive the end of the provider's post-promotion grace period (owner decision on the plan)
@@ -244,21 +264,26 @@ findings:
     # cycle 2026-12-14 tier read 07:40 UTC: FREE_TIER, upgrade PROMO, intent-to-pay false, no payment method, no upgrade time; 3 paid bridge VMs + brain RUNNING. Fallback cut-off armed (P9-GRACE-FALLBACK)
     # cycle 2026-12-11 tier read: still FREE_TIER promo, no payment method, 0 invoices; reclaim of the 3 paid bridge VMs about 2026-12-15 07:00 UTC; Pay As You Go upgrade is owner-only (console login + card). cfo: upgrade with the vantage VM stopped (G5)
     source: cfo 2026-12-05 hosting books s.5 (promotion expired about 2026-11-15; paid VMs reclaimed after 30 days unless the account is upgraded; owner-only paid-plan decision, queued by the program-director)
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "superseded, decision taken: the owner declined the paid plan on 2026-12-15 (ADR 0125 Context 1, without proven strategies i am not adding further costs). docs/research/ruling-2026-12-15-focus.md section 5: Close, replaced by P9-RECLAIM-EXPECTED. ADR 0125 section 6: the MT5 VMs may be reclaimed by the provider, that is accepted. Not a claim that the hosts survive"}}
 
   - id: P9-HOSTING-SETTLE
     title: Hosting settled against the provider's promotion-credit statement and first invoice
     owner: cfo
     severity: medium
-    due: 2027-01-08
+    due: 2026-12-23
+    # 2026-12-21 re-dated from 2027-01-08 to 2026-12-23 (cfo ruling 2026-12-21 s.1 (moved earlier)); closed 2026-12-22
+    # on that read (hosting books s.9)
     source: cfo 2026-12-05 hosting books s.6, amended 2026-12-07 s.7 (credit draw-down settles from the cost report's rated credit draw + zero invoice list; console read is a cross-check only; grace-period usage settles on the first invoice after an upgrade)
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-22, evidence: "cfo read-only provider read 2026-12-22 (hosting books s.9): invoice list 0; plan FREE_TIER, upgrade state PROMO, no upgrade time, 0 payment options; the Usage API rates nil for December (October and November drawn from the promotion credit, nothing rated since); the three E5 MT5 instances are TERMINATED, usage ends 12-21 about 08:48 UTC. Cash nil = invoiced nil. Unbilled grace usage (notional, figures in hosting books s.9) can only be billed after an upgrade, which is owner-only and declined 2026-12-15; checking for it is a precondition of the paid-host rebuild condition (cfo ruling 2026-12-21 s.2)"}}
 
   - id: FIN-NOV-RECONCILE
     title: November monthly check reconciles icm-demo and vantage-demo (net difference unexplained) and the November ledger is committed
     owner: finance-auditor
     severity: medium
-    due: 2026-12-10
+    due: 2026-12-31
+    # 2026-12-21 re-dated from 2026-12-10 to 2026-12-31 (cfo ruling 2026-12-21 s.1): the bridges are gone, so broker
+    # deals cannot be pulled again; reconcile from the deal history the brain holds, or close as unreconcilable (demo,
+    # no money effect) with the residual percent stated; the November ledger is due with it
     source: scorecard 2026-12-06 (brain monthly check marks two demo accounts not reconciled)
     check: {fn: manual, params: {}}
 
@@ -266,7 +291,10 @@ findings:
     title: No account leaves probe_only until ADR 0031 Run 2 (ATR15 live, --data-root) is recorded; night one opens min-lot exploration
     owner: trading-safety-reviewer
     severity: medium
-    due: 2026-12-19
+    due: 2027-01-15
+    # 2026-12-21 re-dated from 2026-12-19 to 2027-01-15 (owner re-dated in triage 2026-12-21): no box; gated by the
+    # rebuild condition (cfo-ruling 2026-12-21); no account exists that could leave probe_only, and ADR 0031 is parked
+    # (2026-12-21)
     source: trading-safety review of carrier/cycle-1206 finding 1 (ATR15 mid fix makes the A1 min-lot cap reachable)
     check: {fn: manual, params: {}}
 
@@ -274,7 +302,11 @@ findings:
     title: Daily learning-ops review uses a zero plan on market-closed days (12-05 review called a closed Saturday an opportunity day, 0 of 364)
     owner: performance-analyst
     severity: low
-    due: 2026-12-19
+    due: 2027-01-05
+    # 2026-12-21 re-dated from 2026-12-19 to 2027-01-05 (owner re-dated in triage 2026-12-21): a review rule,
+    # actionable without a box
+    # 2026-12-24: built (carrier/cycle-1224): a closed-market day, or a day every account was marked reclaimed throughout,
+    # has plan 0 and the report says no trading possible (tests/test_daily_review.py). Closes on the first deployed run.
     source: scorecard 2026-12-06
     check: {fn: manual, params: {}}
 
@@ -282,7 +314,9 @@ findings:
     title: Forward r2 reads void or stratify entries the live gate refuses spread_over_stop, as the history replay does (both compare the same candidate sets)
     owner: data-engineer
     severity: medium
-    due: 2026-12-19
+    due: 2027-01-08
+    # 2026-12-21 re-dated from 2026-12-19 to 2027-01-08 (owner re-dated in triage 2026-12-21): code and a test in the
+    # forward labeller, actionable without a box
     source: quant review of carrier/cycle-1206 C3c
     check: {fn: manual, params: {}}
 
@@ -290,15 +324,23 @@ findings:
     title: twin_report residual LOWs closed (control-hold settle, money per R closed as of the day, void-day rule, session-day since) and limits_coverage warn scope
     owner: implementer
     severity: low
-    due: 2026-12-19
-    source: quant and code re-reviews of carrier/cycle-1206 (PR 613); limits_coverage broad warn reverted, it made every non-adaptive fixture warn
+    due: 2026-12-30
+    source: quant and code re-reviews of carrier/cycle-1206 (PR 613); limits_coverage broad warn reverted, it made every non-adaptive fixture warn.
+      Re-dated 2026-12-17 from 2026-12-19 to 2026-12-30 (program-director) - the twin_report items are moot (job
+      removed, ruling-2026-12-15-focus.md section 4). Only the limits_coverage warn scope is left, still a standing
+      WARN on 2026-12-17, dated with the W3 engine wave
     check: {fn: manual, params: {}}
 
   - id: P10-OCT-REVIEW
     title: October monthly review rebuilt with the #394 fix and its flags closed
     owner: finance-auditor
     severity: medium
-    due: 2026-11-24
+    due: 2026-12-23
+    # 2026-12-21 re-dated from 2026-11-24 to 2026-12-23 (cfo ruling 2026-12-21 s.1): actionable now, no box: one
+    # comment on the issue gives each unreconciled demo flag an owner or 'unresolvable, boxes reclaimed', then closes
+    # it. 2026-12-22 finance-auditor: #394 closed with a per-flag table; post-fix tie_out re-run read-only explains
+    # icm-demo -138.91 (residual 0.00) and icm-probe +148.76 (residual 0.00; the failed 25 Oct tie-out is its move to
+    # its own login); vantage-demo residual +2.74 (0.03%, n 294) accepted as immaterial, no per-deal history kept
     source: audit 2026-11-20 summary 5, finance N12 / P10, team review (unowned since 2026-11-14)
     check: {fn: github_issue_closed, params: {number: 394}}
 
@@ -306,7 +348,10 @@ findings:
     title: October ledger and finance audit committed to main
     owner: finance-auditor
     severity: low
-    due: 2026-11-27
+    due: 2026-12-31
+    # 2026-12-21 re-dated from 2026-11-27 to 2026-12-31 (cfo ruling 2026-12-21 s.1): the file_exists check is a false
+    # pass on a clone that holds the files under .git/info/exclude while main does not; screen and commit a scrubbed
+    # copy, or close as local by design and correct the check
     source: audit 2026-11-20 finance N12, security info (untracked docs/finance files)
     check: {fn: file_exists, params: {pattern: "docs/finance/ledger-2026-10.md"}}
 
@@ -332,7 +377,7 @@ findings:
     severity: medium
     due: 2026-11-27
     source: audit 2026-11-20 finance N8 / R7, performance leak 3
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "decided: docs/handoff.d/2026-11-27-vantage-role.md (PR 505, research-director) reviews arm mix and measured broker cost and keeps the account replay-only. Arms did go there later (ADR 0116, December cohort); ADR 0125 section 2 supersedes ADR 0116 and docs/research/ruling-2026-12-15-focus.md section 2 retires them, so none may send. Keeping the host is G5-VANTAGE-STOP"}}
 
   - id: PERF-NONGOLD-LABELS
     title: Non-gold replay labels with absolute R over 5 repaired or voided
@@ -340,7 +385,7 @@ findings:
     severity: low
     due: 2026-12-04
     source: audit 2026-11-20 performance s.3 (1,283 S0 labels)
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "voided. Brain aux.db read 2026-12-17: every non-gold candidate replayed on gold bars is in exploration_label_void (2,107 rows, decided 2026-11-10 23:10 UTC, reason non-gold candidate replayed on gold bars); non-gold labels with absolute R over 5 that are not voided: 0"}}
 
   - id: PERF-ATTRIBUTION-BLIND
     title: The daily attribution job reads the exploration and control trades actually placed
@@ -348,7 +393,7 @@ findings:
     severity: medium
     due: 2026-12-04
     source: audit 2026-11-20 performance s.10 (attribution reports 0 champion-path trades)
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "moot: the attribution job is stopped by docs/research/ruling-2026-12-15-focus.md section 4 and is out of JOBS since PR 644 (brain scheduler_jobs read 2026-12-17). It was never fixed: the last report (2026-12-15) is not evidence. Money is read from the broker ledger"}}
 
   # ---------------------------------------------------------------- research and learning (research audit, L1-L4)
   - id: RES-POOLED-TEST
@@ -373,7 +418,7 @@ findings:
     severity: medium
     due: 2026-11-27
     source: audit 2026-11-20 research s.5 item 1
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "moot: discovery_nightly and the discovery lines are stopped (docs/research/ruling-2026-12-15-focus.md section 4), so nothing in discovery can read 2018-25. The concern carries to box-learn-v1, which ADR 0125 section 4 limits to one confirm read labelled confirmed (confirm-seen), never a clean confirm"}}
 
   - id: RES-LEARNER
     title: The learner trains on its labels (models and weights written), or is retired by a reviewed edit of this row
@@ -381,7 +426,11 @@ findings:
     severity: high
     due: 2026-12-18
     source: audit 2026-11-20 summary 3, plan 4, research s.3; learning plan L4 (meta-labeller on the first positive-gross base signal)
-    check: {fn: learner_outputs, params: {tables: [exploration_models, exploration_weights], min_rows: 1}}
+    # Cycle 2026-12-17: the exploration-learner spec is closed (ruling-2026-12-15-focus.md section 3); retiring this row also
+    # needs tests/test_findings.py, which pins its check, so it stays measured until that reviewed edit.
+    # Cycle 2026-12-18: retired by that edit (program-director + ml-researcher). The learner of record is box-learn-v1
+    # (ADR 0125 section 2); its read is tracked by BOXLEARN-READ-FAILED and judged by G3 on 2027-01-15.
+    check: {fn: manual, params: {done_on: 2026-12-18, evidence: "retired, not passed: the exploration learner spec is closed (docs/research/ruling-2026-12-15-focus.md section 3, ADR 0125 section 2); no exploration_models/exploration_weights writer runs by decision. The learner that replaces it is box-learn-v1 (card docs/research/prereg-2026-12-15-box-learn-v1.md), tracked by BOXLEARN-READ-FAILED and the G3 test of 2027-01-15"}}
 
   - id: L1-POOLED-LEARNER
     title: One pre-registered pooled ML test on replay and fill labels (learning plan L1)
@@ -405,7 +454,7 @@ findings:
     severity: low
     due: 2026-12-31
     source: learning plan 2026-11-20 L3 (conditional; allocator stays equal until then)
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "moot: the exploration-learner spec is closed (docs/research/ruling-2026-12-15-focus.md section 3) and ADR 0125 section 3 wave W3 deletes the allocator. Its condition (two arms beating their control out of sample) was never met: 0 survivors"}}
 
   # ---------------------------------------------------------------- reliability (SRE, engineering)
   - id: ENG-BRIDGE-BIND
@@ -416,11 +465,21 @@ findings:
     source: audit 2026-11-20 summary 7, engineering debt 1 (the 2026-11-04 failure mode)
     check: {fn: manual, params: {done_on: 2026-11-24, evidence: "Fixed in 1830bec4 (PR 421): the bridge listen bind retries EADDRINUSE with doubling backoff 0.5-5 s for up to 30 s, then exits 77 naming the port; tests/test_bridge_bind.py holds the port (5 tests); deployed to every host since 2026-11-23 02:25 UTC (2baf9528)"}}
 
+  - id: BRIDGE-BIND-10013
+    title: The bridge's bind retry covers the error recorded on 2026-11-04 (10013), proven with the port held under Wine
+    owner: sre
+    severity: high
+    due: 2027-01-15
+    source: "postmortem docs/incidents/2026-11-04-bridge-port-bind.md (2026-12-24): ENG-BRIDGE-BIND closed on a test of address in use (98, 48, 10048), but the outage recorded WinError 10013, which was raised at once. Code and test added 2026-12-24. Pass: on a rebuilt MT5 box, before it trades, the port is held under Wine, the error code is recorded and the new bridge binds once the port is released, with restart to first answer measured against 60 s. No box exists until a strategy is proven, so this row gates the rebuild; re-date it with that reason if none exists by the due date"
+    check: {fn: manual, params: {}}
+
   - id: SRE-VANTAGE-STALE
     title: Nightly stale gold quote fix (#412) proven by the reconcile and quote-age checks on every account
     owner: sre
     severity: high
-    due: 2026-11-22
+    due: 2027-01-15
+    # 2026-12-21 re-dated from 2026-11-22 to 2027-01-15 (cto ruling 2026-12-21 s.3): no box; gated by the rebuild
+    # condition (cfo-ruling 2026-12-21); reconcile_price_ok cannot run with no vantage box
     source: audit 2026-11-20 summary 6, SRE risk 1
     # SRE 2026-12-10: price faults only (closes outside the broker's range, frozen closes, an offset) and quote_age;
     # a coverage gap (minutes lost to a bridge outage) stays a WARN on reconcile:* and is not a stale quote
@@ -440,13 +499,15 @@ findings:
     severity: medium
     due: 2026-12-04
     source: audit 2026-11-20 summary 8, SRE risk 3
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "both halves shipped and measured. Deploy window: goldbot/ops/deploy_window.py (b0a32c0c, 2026-11-20) holds new tick_errors and bridge_compat alerts; brain health_alerts read 2026-12-17: 41 brain deploy records since 2026-12-01, 0 new alerts of either class from 10 min before to 30 min after any of them. broker_bar_late: checks/engine.py late_minutes (67a2fa46, 2026-11-25) reads up to 3 late minutes as an info note; health 2026-12-17 12:01 UTC shows no engine WARN for it. Not covered: the nightly feed_reconcile overdue page (2026-12-14, 12-15 and 12-16 about 23:40 UTC), which no deploy causes"}}
 
   - id: SRE-BRAIN-MEMORY
     title: Brain swap file and memory limits on the scheduler, OOM priority on the engines
     owner: sre
     severity: medium
-    due: 2026-12-04
+    due: 2027-01-05
+    # 2026-12-21 re-dated from 2026-12-04 to 2027-01-05 (owner re-dated in triage 2026-12-21): brain-side, actionable
+    # without a box
     source: audit 2026-11-20 SRE risk 5
     check: {fn: manual, params: {}}
 
@@ -454,7 +515,9 @@ findings:
     title: Postmortem of the vantage nightly stale quote (2026-11-09 to 11-18)
     owner: sre
     severity: medium
-    due: 2026-11-27
+    due: 2026-12-31
+    # 2026-12-21 re-dated from 2026-11-27 to 2026-12-31 (owner re-dated in triage 2026-12-21): written from the brain
+    # journals (cto ruling 2026-12-21 s.3); the box logs are gone, the note records that limit
     source: audit 2026-11-20 summary 5, SRE risk 6, engineering debt 2
     check: {fn: file_exists, params: {pattern: "docs/incidents/2026-11-*vantage*quote*.md"}}
 
@@ -462,7 +525,9 @@ findings:
     title: Postmortem of the 2026-11-14 probe bridge crash loop and latched terminal login
     owner: sre
     severity: medium
-    due: 2026-11-27
+    due: 2026-12-31
+    # 2026-12-21 re-dated from 2026-11-27 to 2026-12-31 (owner re-dated in triage 2026-12-21): written from the brain
+    # journals (cto ruling 2026-12-21 s.3); the box logs are gone, the note records that limit
     source: audit 2026-11-20 SRE risk 6
     check: {fn: file_exists, params: {pattern: "docs/incidents/2026-11-14-*probe*.md"}}
 
@@ -470,7 +535,9 @@ findings:
     title: Postmortem of the 2026-11-14 vantage bridge failure that spilled into the Sunday open
     owner: sre
     severity: medium
-    due: 2026-11-27
+    due: 2026-12-31
+    # 2026-12-21 re-dated from 2026-11-27 to 2026-12-31 (owner re-dated in triage 2026-12-21): written from the brain
+    # journals (cto ruling 2026-12-21 s.3); the box logs are gone, the note records that limit
     source: audit 2026-11-20 SRE risk 6
     check: {fn: file_exists, params: {pattern: "docs/incidents/2026-11-14-*vantage*.md"}}
 
@@ -478,7 +545,9 @@ findings:
     title: Postmortem of the 2026-11-15 automatic rollback
     owner: sre
     severity: low
-    due: 2026-11-27
+    due: 2026-12-31
+    # 2026-12-21 re-dated from 2026-11-27 to 2026-12-31 (owner re-dated in triage 2026-12-21): written from the brain
+    # journals (cto ruling 2026-12-21 s.3); the box logs are gone, the note records that limit
     source: audit 2026-11-20 SRE risk 6
     check: {fn: file_exists, params: {pattern: "docs/incidents/2026-11-15-*rollback*.md"}}
 
@@ -486,7 +555,9 @@ findings:
     title: Postmortem of the 2026-11-04 bridge port-bind outage
     owner: cto
     severity: medium
-    due: 2026-11-27
+    due: 2026-12-28
+    # 2026-12-21 re-dated from 2026-11-27 to 2026-12-28 (cto ruling 2026-12-21 s.3): actionable without a box, from
+    # the brain journals and the 1830bec4 fix; the box logs are gone, record that limit
     source: audit 2026-11-20 engineering debt 2
     check: {fn: file_exists, params: {pattern: "docs/incidents/2026-11-04-*bridge*.md"}}
 
@@ -494,7 +565,10 @@ findings:
     title: Backup retention has run at least once (before the 45-day prune warning)
     owner: sre
     severity: medium
-    due: 2026-11-30
+    due: 2027-01-05
+    # 2026-12-21 re-dated from 2026-11-30 to 2027-01-05 (owner re-dated in triage 2026-12-21): actionable on the ops
+    # VM; never add an age-based flag for the mt5-box tag, the 2026-12-12 snapshots are final (cfo ruling 2026-12-21
+    # s.3)
     source: audit 2026-11-20 SRE risk 7
     check: {fn: state_field_set, params: {file: backup_last.json, field: last_prune_ts}}
 
@@ -518,7 +592,9 @@ findings:
     title: Every opened alert gets a recovered row (four checks stuck open in the alert log)
     owner: sre
     severity: low
-    due: 2026-12-04
+    due: 2027-01-05
+    # 2026-12-21 re-dated from 2026-12-04 to 2027-01-05 (owner re-dated in triage 2026-12-21): brain-side, actionable
+    # without a box
     source: audit 2026-11-20 SRE health and alerts
     check: {fn: manual, params: {}}
 
@@ -526,7 +602,9 @@ findings:
     title: No risk-bearing ADR on an order path still Proposed (0016, 0031, 0032, 0052, 0056, 0075)
     owner: cto
     severity: high
-    due: 2026-12-04
+    due: 2026-12-28
+    # 2026-12-21 re-dated from 2026-12-04 to 2026-12-28 (cto ruling 2026-12-21 s.3): park or decide each listed ADR
+    # (ADR 0031 parked 2026-12-21)
     source: audit 2026-11-20 engineering debt 4
     check: {fn: file_text, params: {patterns: ["docs/decisions/0016-*.md", "docs/decisions/0031-*.md", "docs/decisions/0032-*.md", "docs/decisions/0052-*.md", "docs/decisions/0056-*.md", "docs/decisions/0075-*.md"], regex: "(?im)^status: proposed", expect: absent}}
 
@@ -537,6 +615,8 @@ findings:
     owner: research-director
     severity: medium
     due: 2026-12-19
+    # 2026-12-21 (research-director ruling 2026-12-21 s.3), due kept 2026-12-19: closes by its option (b): ADR 0031
+    # carries the Status: parked line (2026-12-21)
     source: CTO ADR status review 2026-12-05; replay Run 1 (2026-12-05) passed P1-P3 but was vacuous (0 demo and 0 shadow trades in evidence, floors only, ATR15 None from the bars_15m column bug, finding ATR15-STORE-COLUMNS) and replayed non-adaptive accounts (all probe_only, adaptive_enabled false since 2026-10-26). Closes on either (a) a dated replay whose evidence held >=60 demo or shadow trades on at least one account, with at least one loosen-eligible day and one tighten/floor-trigger day, the ATR15 inputs non-null, P1-P3 plus P4 (power) pre-registered in the ADR before the run, and quant-reviewer sign-off; any change to what counts as evidence (e.g. aux.db exploration_trades) is an ADR amendment recorded before that replay; or (b) the ADR status set to parked with the condition that un-parks it (an account with probe_only false and adaptive_enabled true). Quant recommends (b) now, (a) when an account leaves probe_only (CTO/PD call)
     check: {fn: file_text, params: {patterns: ["docs/decisions/0031-*.md"], regex: "(Replay evidence: (demo|shadow) trades ([6-9][0-9]|[1-9][0-9]{2,}), loosen-eligible days [1-9][0-9]*, tighten days [1-9][0-9]*, ATR15 non-null days [1-9][0-9]*)|(^Status: parked)", expect: present}}
 
@@ -544,16 +624,25 @@ findings:
     title: ATR15 computed from the bars_15m store's bid/ask columns (limits job vol_high and the ADR 0039 volatility regime were always unknown)
     owner: implementer
     severity: high
-    due: 2026-12-18
+    due: 2026-12-30
+    # 2026-12-21 (cto ruling 2026-12-21 s.3), due kept 2026-12-30: option b taken: ADR 0031 is parked (2026-12-21);
+    # the pass is the merged commit that removes the ATR15 read from limits_job
     # cycle 2026-12-11: code fixed (PR 613, ATR on the mid of bid/ask); on the brain atr15_stats still reads None because the bars_15m store ends 2026-12-01 (> ATR_MAX_LAG_DAYS 9) - waits on RESEARCH-BARS-STALE / DUKASCOPY-S3-SOURCE; no trading effect today (limits controller inactive, every account probe_only). Closes on a non-None brain read
     source: ADR 0031 replay Run 1 2026-12-05 (limits_job._atr15 needs high/low/close; the store has bid_*/ask_*), branch fix/atr15-store-columns
+    # 2026-12-18 quant ruling A3: no longer waits on Dukascopy. Closes either way in W3: limits_job's ATR15 re-pointed to the
+    # account's own broker minutes (mid of bid/ask per PR 613, spread <= 0 minutes left out) or the ATR15/minimum-lot path deleted
+    # with ADR 0031 parked (ADR0031-REPLAY option b). Implementer and trading-safety choose. No trading effect today.
+    # Pass: a brain limits_job record after the W3 deploy shows atr15 non-None computed from the broker feed, or a
+    # merged W3 commit removes the ATR15 read from limits_job and ADR 0031 reads Status: parked
     check: {fn: manual, params: {}}
 
   - id: CLOSED-TRADES-ABSENT
     title: Missing closed-trade evidence raises a dq_event instead of silently feeding the controller and reports an empty record
     owner: implementer
     severity: medium
-    due: 2026-12-19
+    due: 2027-01-08
+    # 2026-12-21 re-dated from 2026-12-19 to 2027-01-08 (owner re-dated in triage 2026-12-21): code and a unit test
+    # (load_closed_trades still returns no error with no file), actionable without a box
     source: quant-reviewer 2026-12-05 on ADR 0031 Run 1 (goldbot/ops/gates_phase.py load_closed_trades returns [] with no error when no closed_trades file exists; demo P&L lives in aux.db exploration_trades); also check ledger/perf/digest consumers of load_closed_trades
     check: {fn: manual, params: {}}
 
@@ -561,7 +650,10 @@ findings:
     title: Order-lane drill run on one demo Wine MT5 box and recorded (two terminal clients, close under 5 s with an entry in flight, memory, rollback)
     owner: sre
     severity: high
-    due: 2026-12-19
+    due: 2027-01-15
+    # Re-dated 2026-12-18 from 2026-12-19 (program-director + cto): the drill gates the live pilot only (Amendment 1);
+    # the pilot cannot start before box-learn-v1 serves (ADR 0125) and every unlock_live prerequisite row is dated
+    # 2027-01-15 (UNLOCK-LIVE-PREREQ-GATE). No demo order rides the lane meanwhile. Check unchanged.
     source: CTO ADR status review 2026-12-05 (ADR 0056 accepted with this gap); no enabled account runs the lane, so the under-5 s close bound is in force nowhere and the live pilot stays blocked (Amendment 1); RUNBOOK "Turn the lane on" on the least-at-stake demo box outside an active session, target-VM numbers and the order_lane false rollback time in the record
     check: {fn: file_exists, params: {pattern: "docs/deploy/order-lane-drill-*.md"}}
 
@@ -585,15 +677,19 @@ findings:
     title: Default test run under 10 minutes; the five flakiest tests fixed (0 reruns in 5 runs)
     owner: test-engineer
     severity: medium
-    due: 2026-12-04
-    source: audit 2026-11-20 engineering debts 6-7
+    due: 2026-12-29
+    source: audit 2026-11-20 engineering debts 6-7.
+      Re-dated 2026-12-17 from 2026-12-04 to 2026-12-29 (program-director) - wave W2 (ADR 0125 F6, 12-22) deletes
+      about 90 test files, so the suite is re-measured on what remains, not tuned now
     check: {fn: manual, params: {}}
 
   - id: ENG-RUNTIME-DEPS
     title: Runtime dependencies with known advisories bumped (certifi, opentelemetry-api)
     owner: release-manager
     severity: medium
-    due: 2026-11-27
+    due: 2026-12-31
+    # 2026-12-21 re-dated from 2026-11-27 to 2026-12-31 (owner re-dated in triage 2026-12-21): actionable without a
+    # box: uv.lock still pins one flagged version (opentelemetry-api)
     source: audit 2026-11-20 engineering s.2 dependencies
     check: {fn: file_text, params: {patterns: ["uv.lock"], regex: "^name = \"certifi\"\\nversion = \"2026\\.7\\.22\"|^name = \"opentelemetry-api\"\\nversion = \"1\\.45\\.1\"", expect: absent}}
 
@@ -601,8 +697,10 @@ findings:
     title: Merged worktrees pruned and unmerged branches triaged
     owner: release-manager
     severity: low
-    due: 2026-12-04
-    source: audit 2026-11-20 engineering debt 8
+    due: 2027-01-15
+    source: audit 2026-11-20 engineering debt 8.
+      Re-dated 2026-12-17 from 2026-12-04 to 2027-01-15 (program-director) - pruning merged worktrees is wave W5 of
+      the focus removal (ADR 0125 section 3, F11)
     check: {fn: manual, params: {}}
 
   # ---------------------------------------------------------------- security (private: open weaknesses are never
@@ -629,7 +727,9 @@ findings:
     title: Account setting from the 2026-11-20 security audit (see private notes)
     owner: security-reviewer
     severity: medium
-    due: 2026-11-27
+    due: 2027-01-08
+    # 2026-12-21 re-dated from 2026-11-27 to 2027-01-08 (owner re-dated in triage 2026-12-21): actionable from the
+    # private notes as far as known here; the security-reviewer re-dates to 2027-01-15 with reason if it needs a box
     source: private security audit notes 2026-11-20, item 3
     private: true
     check: {fn: manual, params: {}}
@@ -647,7 +747,9 @@ findings:
     title: Credential storage item from the 2026-11-20 security audit (see private notes)
     owner: security-reviewer
     severity: medium
-    due: 2026-12-04
+    due: 2027-01-08
+    # 2026-12-21 re-dated from 2026-12-04 to 2027-01-08 (owner re-dated in triage 2026-12-21): actionable from the
+    # private notes as far as known here; the security-reviewer re-dates to 2027-01-15 with reason if it needs a box
     source: private security audit notes 2026-11-20, item 5
     private: true
     check: {fn: manual, params: {}}
@@ -656,7 +758,9 @@ findings:
     title: Host hardening items from the 2026-11-20 security audit (see private notes)
     owner: sre
     severity: low
-    due: 2026-12-11
+    due: 2027-01-08
+    # 2026-12-21 re-dated from 2026-12-11 to 2027-01-08 (owner re-dated in triage 2026-12-21): brain-side items are
+    # actionable without a box (cto ruling 2026-12-21 s.3); box items wait for a rebuild
     source: private security audit notes 2026-11-20, items 6-10
     private: true
     check: {fn: manual, params: {}}
@@ -665,7 +769,9 @@ findings:
     title: Dashboard exposure item from the 2026-11-20 security and SRE audits (see private notes)
     owner: sre
     severity: medium
-    due: 2026-11-30
+    due: 2027-01-08
+    # 2026-12-21 re-dated from 2026-11-30 to 2027-01-08 (owner re-dated in triage 2026-12-21): brain-side, actionable
+    # without a box (cto ruling 2026-12-21 s.3)
     source: private security audit notes 2026-11-20, item 11
     private: true
     check: {fn: manual, params: {}}
@@ -705,17 +811,30 @@ findings:
     title: A learning arm loaded before its start day is refused for the engine's whole run (never re-read at the day)
     owner: implementer
     severity: medium
-    due: 2026-12-04
+    due: 2027-01-15
+    # 2026-12-21 re-dated from 2026-12-04 to 2027-01-15 (owner re-dated in triage 2026-12-21): no box; gated by the
+    # rebuild condition (cfo-ruling 2026-12-21); the code and tests/test_learning_since.py are on main, the pass is a
+    # learning arm starting at the day change on a running engine
     source: cycle 2026-11-22 (GD-1 would have missed its run without a restart; since moved a day early as the stopgap)
+    # Cycle 2026-12-17, date kept (overdue): still true on main (exploration.py latches the load refusal in `retired`).
+    # It now matters for box-learn: arms loaded before their since day stay refused until the next engine restart.
+    # 2026-12-17, fixed in code (round DR, tests/test_learning_since.py): the load names the rows refused only because
+    # their day has not come (exploration_load.not_started) and exploration_learning starts them, with their twin, on
+    # that UTC day; any other refusal, retirement or kill stands. Open until the deploy read: the box-learn arms loaded
+    # before their since day journal exploration_arm_learning_started on it with no restart.
     check: {fn: manual, params: {}}
 
   - id: LEDGER-MISSING-CLOSE
     title: Every broker-filled trade has its close recorded; daily broker tie-out tolerance tightened to pennies
     owner: program-director
     severity: low
-    due: 2026-12-04
+    due: 2027-01-15
+    # 2026-12-21 re-dated from 2026-12-04 to 2027-01-15 (owner re-dated in triage 2026-12-21): no box; gated by the
+    # rebuild condition (cfo-ruling 2026-12-21); the broker tie-out needs a bridge to read deals
     source: finance reconciliation 2026-11-22 (one icm-probe Brent short of 2026-11-04 filled with no recorded close; a
       small residual absorbed by the daily check's tolerance); also relabel the October cost probes executed on icm-demo
+    # Cycle 2026-12-17, date kept (overdue): the Brent row is still open in the brain ledger with no broker position (day
+    # 43). ruling-2026-12-15-focus.md section 6 needs it reconciled before W4.
     check: {fn: manual, params: {}}
 
   - id: SRE-BROKER-M1-EROFS
@@ -768,28 +887,44 @@ findings:
     title: Every served fitted model is stable across at least 5 seeds (all seeds on the pooled edge's side)
     owner: ml-researcher
     severity: medium
-    due: 2026-12-15
+    due: 2026-12-31
+    # 2026-12-21 re-dated from 2026-12-30 to 2026-12-31 (ml-researcher, research-director ruling 2026-12-21): the
+    # five-seed verdict is read with the Stage B read, whose booking deadline is now 2026-12-31
     source: ADR 0106 goal "results stable across at least 5 random seeds", gap map 2026-11-26 GM2/OT5; rule in code
-      (model_quality.seed_stability, ADR 0109); closes when IF-1 and IF-2 record their verdicts through run_manifest
+      (model_quality.seed_stability, ADR 0109); closes when IF-1 and IF-2 record their verdicts through run_manifest.
+      Re-dated 2026-12-17 from 2026-12-15 to 2026-12-30 (program-director) - IF-1 and IF-2 are retired with their
+      lines (ruling-2026-12-15-focus.md section 4). It now closes on the box-learn-v1 five-seed gate verdict recorded
+      with the Stage B read (verdict due 12-23), or an ABSTAIN/leak-suite stop recorded, in which case it moves with
+      the Stage B rerun
     check: {fn: manual, params: {}}
 
   - id: GM3-PARAM-SHIFT
     title: Every promoted strategy stays net positive at -20/-10/+10/+20 % of each declared parameter
     owner: quant-reviewer
     severity: medium
-    due: 2026-12-15
+    due: 2027-01-29
     source: ADR 0106 goal "strategy stays profitable when parameters are shifted slightly", gap map GM3; read in code
-      (model_quality.param_shift, grid fixed before reading); closes when the trainers' reports carry the read
+      (model_quality.param_shift, grid fixed before reading); closes when the trainers' reports carry the read.
+      Re-dated 2026-12-17 from 2026-12-15 to 2027-01-29 (program-director) - the trainers it waited for are retired
+      (ruling-2026-12-15-focus.md section 4) and nothing can be promoted before the box-learn-v1 shadow look (ADR 0125
+      F12, earliest 2027-02-01). Due before that date. The list of declared box-learn-v1 parameters and the fixed
+      -20/-10/+10/+20% grid is committed before the Stage B verdict is read (by 2026-12-22)
     check: {fn: manual, params: {}}
 
   - id: GM7-REBUILD-FROM-LOGS
     title: Any past model can be rebuilt byte-identical from its run manifest
     owner: ml-researcher
     severity: high
-    due: 2026-12-15
+    due: 2027-01-07
+    # 2026-12-21 re-dated from 2026-12-30 to 2027-01-07 (ml-researcher, research-director ruling 2026-12-21): one week
+    # after the Stage B verdict, which moves with the 2026-12-31 booking deadline
     source: ADR 0106 decision 7 and goal "any past model can be rebuilt exactly from logs", gap map GM7/OT7/OT4;
       run_manifest + scripts/research/rebuild_model.py (ADR 0109); closes when the first sr-v3 and seq artifacts rebuild
-      identical through the script
+      identical through the script.
+      Re-dated 2026-12-17 from 2026-12-15 to 2026-12-30 (program-director) - the sr-v3 and seq artifacts it waited for
+      are retired (ruling-2026-12-15-focus.md section 4). The rebuild rule stands (ADR 0125 Consequences), so it now
+      closes when the first box-learn-v1 Stage B artifact rebuilds identical, one week after the 12-23 verdict date;
+      also required if Stage B abstains - the fitted artifact is rebuilt either way
     check: {fn: manual, params: {}}
 
   - id: GO1-MONTHLY-WALKFORWARD
@@ -799,7 +934,7 @@ findings:
     due: 2027-01-03
     source: ADR 0106 decision 7 and goal "retraining on a fixed schedule, every change reversible", gap map GO1/OT2/A5;
       job monthly_walkforward + rollback-model (ADR 0109); closes on the first 1st-of-month run that records manifests
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "superseded: the monthly-walkforward spec is closed (docs/research/ruling-2026-12-15-focus.md section 3, last result trained 0) and ADR 0125 section 2 replaces the ADR 0106 decision 7 monthly schedule with the card's weekly refit and nightly fine-tune. Rebuild and reversibility stay required and are tracked by GM7-REBUILD-FROM-LOGS"}}
 
   - id: ADR0106-PROMOTION
     title: Promotion and the paper gate read ADR 0106 (paired vs live 30-60 days, as-if real-money sizing, Sharpe above 1, beats buy-and-hold, costs under a third)
@@ -836,7 +971,7 @@ findings:
       rows never count; tests test_two_sending_rows_with_one_rule_body_and_no_base_arm_link_are_refused_at_load and
       test_no_configured_account_has_an_unlinked_twin in tests/test_candidate_claim.py; the real config has none, only
       the linked RBR15/RBR15RL family shares a body); closes once deployed.
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "fixed in 17f6bc09 (PR 640), deployed on every host 2026-12-14 21:01-21:24 UTC; exit_policy.check_unlinked_twins is on the brain checkout (read 2026-12-17, 2ae05914); tests test_two_sending_rows_with_one_rule_body_and_no_base_arm_link_are_refused_at_load and test_no_configured_account_has_an_unlinked_twin; since PR 641 a twin is demoted at load instead of stopping the engine (TWIN-LOAD-DEMOTE). This was the stated pass (closes once deployed)"}}
 
   # ---------------------------------------------------------------- cycle 2026-12-01 (autonomous)
   - id: SRV4-VECTOR-IN-TIME
@@ -856,13 +991,13 @@ findings:
     due: 2026-12-10
     source: implementer report on SRV4-VECTOR-IN-TIME (2026-12-01); the same timing failure made sr-v2 fail open on
       icm-demo unseen; closes when a health check WARNs on fail-opens above 5 percent of gated candidates per day
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "moot: the sr-v2 spec is closed (docs/research/ruling-2026-12-15-focus.md section 3, every sr-v2 model shadow or demoted, no served model). Brain read 2026-12-17: self_retrain_models 21 shadow, 1 demoted, 0 active, so nothing gates and no arm sends. box-learn-v1 serving must fail closed (ADR 0125 section 4, Stage C); a fail-open count for it would be a new row"}}
 
   - id: COST-OF-RECORD-STALE
     title: The cost of record was last measured 2026-10-30; one pinned version per file blocks a refresh
     owner: data-engineer
     severity: medium
-    due: 2026-12-15
+    due: 2027-02-05
     source: health costs:of_record WARN 2026-12-01; config/cost_of_record.yaml holds one version and several
       pre-registrations and tests pin cor-2026-10-31.2, so a rebuild needs multi-version loading (quant-reviewer
       signs); closes when a newer version is loaded beside the pinned one and the health line is OK.
@@ -873,6 +1008,10 @@ findings:
       COST-DEFAULT-REPIN (research-director, quant signs, 12-14; arm_costs.yaml is in the sprint3000 content hash, ADR
       0084 point 5), so due moves 12-12 -> 12-15 (a slip, not a re-plan) and the check is measured instead of manual.
       It closes only after costs:refresh_due has judged the newest version over its first later window.
+    # 2026-12-18 quant ruling A1: blocked by fills, not bars. A v2 refresh needs >= 30 fills / 5 session days in a cell and no arm
+    # has sent since the P9 cut (2026-12-14); BXL orders start only after BXL-ORDERS-PRECONDITIONS O4. The v3 half has no consumer
+    # after W2. Pins stay: box-learn binds cor-2026-12-02.1 and label hash cc164fad (erratum 27, 31); a newer version is a
+    # sensitivity only. Date = O4 plus about five weeks of 15m/1h fills; re-plan on the O4 date.
     check: {fn: health_ok, params: {names: ["costs:of_record", "costs:refresh_due"]}}
 
   - id: TICK-BUDGET-FAIRNESS
@@ -882,13 +1021,15 @@ findings:
     due: 2026-12-10
     source: sre 2026-12-01 (vantage ticks stalled 11-26 to 11-30 on weekend runs); fix in goldbot/ops/jobs.py
       tick_record - gold for every account first, then other instruments; one pull per broker feed
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "the starvation is fixed by 90c6dd47 and eaca0513 (2026-12-01): furthest-behind account first, each account capped at its share of the run budget, a second pass for deferred gold. Brain read 2026-12-17: gold tick files of every weekday 2026-11-20..12-16 are present on all three demo accounts (0 missing; partial days are never written), each of the last 10 within 7 min of the 22:10 UTC run, across the weekends of 12-05 and 12-12. The one-pull-per-broker-feed idea in the source was not built; it saves budget, it is not the finding"}}
 
   - id: BACKUP-RETENTION-OPS-VM
     title: Backup retention has never run (Mac lacks restic and the retention keys); move it to the ops VM
     owner: sre
     severity: medium
-    due: 2026-12-15
+    due: 2027-01-05
+    # 2026-12-21 re-dated from 2026-12-15 to 2027-01-05 (owner re-dated in triage 2026-12-21): actionable on the ops
+    # VM; tag the 2026-12-12 mt5-box snapshots final and keep them (cfo ruling 2026-12-21 s.3)
     source: health backup_prune WARN 2026-12-01; nothing-on-laptop rule (2026-11-23) conflicts with RUNBOOK 0.6;
       storage growth reaches the warn level about mid-February; closes when health backup_prune is OK
     check: {fn: manual, params: {}}
@@ -911,8 +1052,12 @@ findings:
     title: Engine-scored model inputs match the training snapshots (0 of 374 candidates matched in the 7 days to 2026-12-07)
     owner: data-engineer
     severity: high
-    due: 2026-12-23
+    due: 2027-01-15
     source: "G7 red-team 2026-12-07 CTO F7 and research-director finding 2; root-cause notes docs/data/feature-parity-2026-12-07.md and docs/data/feature-parity-rc3.md; health row parity:<model_version> (newest day on current read_rule rows). Pass rule (quant C4, review of RC3 2026-12-08): Passes when, on nightly-written snapshots with read_rule = engine_read-2 only, for 3 consecutive UTC trading days after the deploy, every account with >= 10 joined candidates that day has inputs-match share >= 0.99 and all-columns share >= 0.99 at TOL 1e-6; the 3 days together include, per account, >= 1 engine restart, >= 1 Sunday/Monday open (Asia session) and >= 1 d1 rollover; any miss is attributed (RC4, F5 or new) before the pass is recorded. The 2026-12-08 in-memory 65/65 is root-cause evidence, not pass evidence. SUPERSEDED 2026-12-14 (quant re-scope, recorded before the 12-12 snapshot is read at 23:10 UTC): Pass rule (quant C4, re-scoped 2026-12-14 before the 12-12 snapshot was read): on nightly snapshots with read_rule = engine_read-2 (model-scored replay-only candidates included when they are scored on the engine path and snapshotted), per broker feed (icm, vantage): 3 qualifying UTC trading days (each >= 10 joined) within 7 consecutive trading days after the deploy. A day with < 10 joined neither qualifies nor breaks the run, but its candidates and misses count in the pooled share and in coverage. Pooled inputs-match share and all-columns share >= 0.99 at TOL 1e-6 on >= 100 joined (below 100 this means 0 misses; report the 95% upper bound 3/n). Per account that sends or scores: 0 misses on cost-derived columns, and >= 1 engine restart, >= 1 Sunday/Monday open and >= 1 d1 rollover in the window. Every miss is attributed (RC4, F5 or new) from the per-candidate column diff; a new attribution voids the window. A broker without the volume fails; it does not pass vacuously. Read 2026-12-14 (health captures, ~/tmp/cycle-1214b/parity-read.md): NOT YET; vantage 12-09..12-11 100%, icm misses 12-09..12-11 (12-11 S1A/S1B/Z5P on cost columns em_atr_cost/em_yz_*_cost/spread_atr, provisional new cause; Z3D/Z2P unattributed); attribution needs one read-only aux.db read as the service user."
+    # Cycle 2026-12-17: the scored sr models are retired, so quant must re-state the pass for box-learn serving vectors.
+    # 2026-12-22 re-dated from 2026-12-23 to the G3 read 2027-01-15 (data-engineer + program-director): no engine scores
+    # any model since the 12-15 focus ruling and no box exists since the 12-21 reclaim, so no snapshot can be joined;
+    # it is measured again only once a box-learn serving vector is scored on a rebuilt box
     check: {fn: manual, params: {}}
 
   - id: RBR15-CONTROL-MAP
@@ -927,8 +1072,13 @@ findings:
     title: Deploys are bounded and staggered (ssh timeouts, one engine at a time, session guard, per-account 10-minute check in the log)
     owner: sre
     severity: medium
-    due: 2026-12-10
-    source: G7 red-team 2026-12-07 CTO F4/F8 (12-06 deploy hung 25 min on one host; engines stop in the same second, 9 of 13 in session); passes 12-08..12-14 with no two engine stops within 60 s and no deploy run over 15 min
+    due: 2027-01-15
+    # 2026-12-21 re-dated from 2026-12-31 to 2027-01-15 (cto ruling 2026-12-21 s.3): no box; gated by the rebuild
+    # condition (cfo-ruling 2026-12-21); the per-account 10-minute check is read at the first engine re-enable
+    source: G7 red-team 2026-12-07 CTO F4/F8 (12-06 deploy hung 25 min on one host; engines stop in the same second, 9 of 13 in session); passes 12-08..12-14 with no two engine stops within 60 s and no deploy run over 15 min.
+      Re-dated 2026-12-17 from 2026-12-10 to 2026-12-31 (program-director) - bounded ssh, canary start and the rule-4
+      block shipped (ADR 0119), but engines still stop in the same second, which ADR 0119 says needs its option (c).
+      Dated with that work, ENG-RELEASE-DIRS
     check: {fn: manual, params: {}}
 
   - id: G3-PRECALL
@@ -945,7 +1095,7 @@ findings:
     severity: medium
     due: 2026-12-11
     source: G7 red-team 2026-12-07 research-director action 1 (both files unchanged since 2026-11-18)
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "superseded by docs/research/ruling-2026-12-15-focus.md section 4: box-learn-v1 is the single live research line (1 of at most 5), everything else stops, and a closed line reopens only with a new card and its count in K. K is kept, not released (ruling, K unchanged). research-plan.md and live-candidates.md were not re-dated; they go with the docs waves of ADR 0125"}}
 
   - id: RETRAIN-GATE-CALIBRATION
     title: Self-retrain promotion gate calibrated with negative and positive label controls; a power line in every run record before the 12-13 read
@@ -953,14 +1103,17 @@ findings:
     severity: medium
     due: 2026-12-12
     source: G7 red-team 2026-12-07 ml-researcher action 1 (the 2026-11-30 power line did not land; 12-25 day clusters may over-reject); K 0
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "moot: sr-v2 and its self_retrain job are closed (docs/research/ruling-2026-12-15-focus.md section 3), so there is no promotion gate left to calibrate; no model was promoted by it. The box-learn-v1 card carries its own seed gate, permutation control and leak suite"}}
 
   - id: DRIFT-TRAIN-REFERENCE
     title: drift_watch compares served inputs against the training-window distribution stored at fit, so a weekly-replaced model is measured from day one
     owner: ml-researcher
     severity: medium
-    due: 2026-12-15
-    source: G7 red-team 2026-12-07 CTO U1 (0 of 19 models measured; the 28-day post-activation reference is never reached); passes when >= 1 serving model is measured within 48 h of the 12-13 retrain
+    due: 2027-01-29
+    source: G7 red-team 2026-12-07 CTO U1 (0 of 19 models measured; the 28-day post-activation reference is never reached); passes when >= 1 serving model is measured within 48 h of the 12-13 retrain.
+      Re-dated 2026-12-17 from 2026-12-15 to 2027-01-29 (program-director) - the 12-13 read missed (brain drift.json
+      2026-12-16, 0 live rows and reference none) and no model serves now. The ruling keeps drift_watch, to be
+      repointed to box-learn, so it is due before a champion can serve (ADR 0125 F12, earliest 2027-02-01)
     check: {fn: manual, params: {}}
 
   # 2026-12-09 data-engineer (branch fix/research-bars-stale-1209): the 12-02 pull lane (ADR 0118: brain timer
@@ -976,7 +1129,7 @@ findings:
     due: 2026-12-16
     # cycle 2026-12-11 (quant minor): the brain bars_15m store still ends 2026-12-01 (Dukascopy throttled 429/503); same date as DUKASCOPY-S3-SOURCE, which feeds it; ATR15-STORE-COLUMNS waits on both
     source: cost-of-record lane 2026-12-07 (blocks the pre-registered v3 cor-2026-11-15.7 build, the v3 refresh check and discovery's recent window; nothing-on-laptop rule 2026-11-23)
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-18, evidence: "superseded by the re-scoped DUKASCOPY-S3-SOURCE (docs/research/ruling-2026-12-18-bars-and-twin-parity.md Ruling A): under ADR 0125 no kept consumer needs research bars after 2026-12-01 before 2027-01-15; the v3 build and discovery's recent window named in the source are deleted in W2. The brain bars still end 2026-12-01; that fact is tracked there"}}
 
   # CFO ruling 2026-12-09 (CTO view folded in): the free datafeed answers 429; approved the requester-pays history bucket
   # within a small capped one-off and monthly budget with a provider budget alert; read-only keys scoped to that bucket,
@@ -984,18 +1137,33 @@ findings:
   # Fallback if no keys by 2026-12-16: the weekly pull keeps probing; quant-reviewer rules on broker M1 bars as a new
   # pre-registered cost version (ruling due 2026-12-18); until then no arm is promoted on a cost check over the stale window.
   - id: DUKASCOPY-S3-SOURCE
-    title: Research bars current again through a second Dukascopy route (requester-pays bucket) or the reviewed broker-bar cost version
+    title: Every kept consumer of post-2026-12-01 Dukascopy bars is removed, re-pointed to the broker feed or shown not to need them (quant ruling 2026-12-18)
     owner: data-engineer
-    severity: high
-    due: 2026-12-16
-    source: RESEARCH-BARS-STALE lane 2026-12-09 (datafeed 429 from brain and Mac), CFO ruling 2026-12-09, ADR 0118 amendment
+    severity: medium
+    due: 2026-12-30
+    source: RESEARCH-BARS-STALE lane 2026-12-09 (datafeed 429 from brain and Mac), CFO ruling 2026-12-09, ADR 0118 amendment; re-scoped by docs/research/ruling-2026-12-18-bars-and-twin-parity.md (Ruling A)
+    # Cycle 2026-12-17, date kept (overdue): the requester-pays route is closed by the owner's no-added-spend decision
+    # (ADR 0125 section 5). Left: the broker-bar cost version, quant ruling due 2026-12-18. Brain bars end 2026-12-01.
+    # 2026-12-18 quant ruling A: requester-pays closed by ADR 0125 section 5 (no spend); box-learn Stage A/B (windows end 2025-09),
+    # BXL decision bars and r1/r2 labels (account broker minutes, jobs.py:643-652) and the pinned cost cor-2026-12-02.1 need no
+    # Dukascopy bar after 2026-12-01. Re-scoped, not re-dated to wait for bars; the free weekly probe stays. Broker-M1 cost
+    # version admissible only under B1-B9 of the ruling and built only when a consumer and >= 30 fills / 5 session days exist
+    # (not before February 2027). Due = W3 deploy (ADR 0125 F9).
+    # Pass: all four, brain read after W3: (1) no kept job or health check judges a fill_to_research_bar (v3) table
+    # (cost_refresh_check's v3 half deleted with its W2 consumers or reporting not applicable); (2) limits_job reads
+    # no store bars_15m (ATR15-STORE-COLUMNS closed either way); (3) bars:dukascopy is OK or reads the weekly probe
+    # result citing this ruling, and no other health line WARNs on Dukascopy age; (4) no broker-bar cost version
+    # exists, or every one carries basis fill_to_broker_bar with the B4-B6 evidence and a quant signature
     check: {fn: manual, params: {}}
 
   - id: PARITY-RC3-QUARANTINE
     title: Quarantine removes only the minute version it names; an honest later copy stays readable from its write time (icm snapshots drop corrected minutes)
     owner: data-engineer
     severity: medium
-    due: 2026-12-11
+    due: 2027-01-15
+    # 2026-12-21 re-dated from 2026-12-11 to 2027-01-15 (owner re-dated in triage 2026-12-21): no box; gated by the
+    # rebuild condition (cfo-ruling 2026-12-21); the pass is a brain re-check of icm-probe 15m engine snapshots, and
+    # no engine runs
     source: ENG-FEATURE-PARITY root cause 2026-12-07 (docs/data/feature-parity-2026-12-07.md RC3); the engine reads quarantined minutes at warm start, trading-safety to check the other face; passes when the brain re-check shows icm-probe 15m at 0 columns differing
     check: {fn: manual, params: {}}
 
@@ -1006,14 +1174,27 @@ findings:
     severity: medium
     due: 2026-12-18
     source: quant review 2026-12-07 (scorer tail RC1 skewed forward scores; keeps and demotions both re-read, never demotions only; windows restart at the deploy or use the re-scored history, never mixed)
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "moot: model_watch and sr-v2 are closed and unscheduled (docs/research/ruling-2026-12-15-focus.md section 3) and no arm sends (docs/research/ruling-2026-12-15-focus.md section 2), so no keep or demotion it made is in force. The re-read was not done; its past verdicts must not be cited as evidence"}}
 
   - id: COST-DEFAULT-REPIN
     title: Default cost tables of research consumers moved to the newest cost of record, and past survivors re-read at it before any demo promotion
     owner: research-director
     severity: medium
-    due: 2026-12-14
-    source: quant review 2026-12-07 F1 (defaults charge cor-2026-10-31.2 / .5 while .6 and 12-02.1 exist; about 0.02-0.08 R a trade optimistic); quant signs; autodisc bps re-pin uses the gold price of the new table's window; health WARNs until done
+    due: 2027-01-15
+    # 2026-12-21 (research-director ruling 2026-12-21 s.3), due kept 2026-12-23: the 're-read past survivors' half is
+    # vacuous (0 survivors); the pin half keeps 2026-12-23, and moves to 2027-01-15 if W2 slips
+    # 2026-12-22 research-director: W2 (ADR 0125 F6, due 12-22) has not merged; sprint3000 ENGINE_FILES still hash
+    # arm_costs.yaml + cost_of_record.yaml, so the pre-registered slip clause applies (12-23 -> 2027-01-15). Narrowed:
+    # research.discovery, research.position and weekly_review consumers are deleted by W2, not repinned; the v3
+    # fill_to_bar half has no reader after W2 (quant 12-18 A1). box-learn binds its bps in label hash cc164fad and
+    # reads no cost table: unaffected. Repin lands IN the W2 PR, quant signs. Pass: on main after W2,
+    # cost_versions.consumers(config/) lists only arm_costs.yaml entries; cost_of_record resolves to cor-2026-12-02.1
+    # (or the newest v1) and fill_to_bar_cost to cor-2026-11-15.6 (or the newest v3, or removed); brain health
+    # costs:of_record shows no "consumer ... superseded" line
+    source: quant review 2026-12-07 F1 (defaults charge cor-2026-10-31.2 / .5 while .6 and 12-02.1 exist; about 0.02-0.08 R a trade optimistic); quant signs; autodisc bps re-pin uses the gold price of the new table's window; health WARNs until done.
+      Re-dated 2026-12-17 from 2026-12-14 to 2026-12-23 (program-director) - the old pin is held by the sprint3000
+      content hash, which wave W2 deletes (ADR 0125 F6, 12-22), so the repin lands the day after. No arm is promoted
+      before then
     check: {fn: manual, params: {}}
 
   - id: SNAPSHOT-PRE-RULE-ROWS
@@ -1022,7 +1203,7 @@ findings:
     severity: medium
     due: 2026-12-12
     source: "quant review 2026-12-07 (RC2 reached about 110 decision-frame columns on vantage; admit a pre-rule row only if recomputing it under engine_read gives the model inputs within 1e-3 relative; boundary is the snapshot write time, filter on read_rule). Follow-up F1 (quant review of RC3 2026-12-08, not implemented yet): self_retrain._snapshots admits only read_rule IN ('engine_read-1','engine_read-2'); test: a NULL-rule ok snapshot is not in the training frame"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "moot: the row protects self-retrain fits, and sr-v2 with its self_retrain job is closed (docs/research/ruling-2026-12-15-focus.md section 3). box-learn-v1 fits on history labels; its demo rows start after engine_read-2 (every snapshot since 2026-12-09 carries it, brain read 2026-12-17). The pre-rule rows stay unfiltered in the store, so any later fit on demo snapshots must filter read_rule"}}
 
   - id: D1-CONTEXT-SEED
     title: d1 context seeded from a closed-bar d1 store built from the engine's minute versions (X2 block), guarded by a served-inputs-fit-memory test
@@ -1036,16 +1217,54 @@ findings:
     title: Engine warm start ignores bars_quarantine, so a crash in the middle of move_rows lets a quarantined version be read
     owner: trading-safety-reviewer
     severity: medium
-    due: 2026-12-18
+    due: 2027-01-08
+    # 2026-12-21 re-dated from 2026-12-18 to 2027-01-08 (owner re-dated in triage 2026-12-21): code and a crash test
+    # of the warm start, actionable without a box
     source: "quant and data-engineer review of RC3 2026-12-08 (docs/data/feature-parity-rc3.md What remains 3): move_rows writes the quarantine copy before it rewrites the table; the snapshot drops a version still in its table, the engine's warm start (engine/history.py) does not read bars_quarantine at all"
     check: {fn: manual, params: {}}
 
+  - id: BOXLEARN-V2-PREFLIGHT
+    title: The box-learn-v2 read passes a full preflight in its own environment before anything is booked
+    owner: ml-researcher
+    severity: high
+    due: 2027-01-15
+    # Binding date: before the round 2 booking, whichever is first
+    source: "docs/research/ruling-2026-12-24-box-learn-rounds.md sections 1.5 and 9. Pass: section 1.5 items 1-4 are built test-first. One full permuted-label run through `history_read` exits 0 in the exact environment and commit of the read, with the lock hash recorded. A test shows that a missing torch refuses before booking."
+    check: {fn: manual, params: {}}
+
+  - id: BXL-LIVE-BOX-WINDOW
+    title: The live box window (329 bars) can hold stale or no boxes where history has them
+    owner: implementer
+    severity: high
+    due: 2027-01-08
+    source: "docs/research/ruling-2026-12-24-box-learn-rounds.md sections 8 and 9 (synthetic bars; the rate on real prices is not measured). Blocks any BXL order and Stage C serving. The live lookback (329 bars) can hold stale or no boxes where history has them. Pass: T3 is green for both rules on 15m/1h/4h with at least 200 candidates each, and a decision without a pivot confirmed in the window is refused and journalled."
+    check: {fn: manual, params: {}}
+
   - id: TWIN-PARITY
-    title: Random twins read net positive after costs; label path, geometry, ladder-redraw, truncation and null-spread checks (P1-P5) before twin_report decides anything
+    title: The BXL vs BXLC contrast passes parity (code checks T1-T3, O2-window checks D0-D3) before it or the worse-than-twin kill is read
     owner: quant-reviewer
     severity: high
-    due: 2026-12-18
-    source: evaluator and quant 2026-12-07 (icm RBRC15 +0.21 R, LCZ3D +0.32 R, vantage RBRC15 +0.42 R; stop-size gap explains about 0.01 R); history null 2010-2024 only
+    due: 2027-01-15
+    # 2026-12-24 quant: open. T1 and T2 are not written. T3 fails on main (BXL-LIVE-BOX-WINDOW). T1-T3 are due
+    # 2027-01-08 and need no box. D0-D3 need 5 replay sessions on a rebuilt box: re-date with the rebuild decision and
+    # never waive. The bands are unchanged.
+    source: evaluator and quant 2026-12-07 (icm RBRC15 +0.21 R, LCZ3D +0.32 R, vantage RBRC15 +0.42 R; stop-size gap explains about 0.01 R; cause never found, those rows are never evidence); re-scoped by docs/research/ruling-2026-12-18-bars-and-twin-parity.md (Ruling B), recorded before the first BXL row
+    # Cycle 2026-12-17: twin_report is gone, but the box-learn arms are read against random twins on the same label path, so
+    # P1-P5 still decide whether that contrast can be trusted. Not moot.
+    # 2026-12-18 quant ruling B: P2 stop geometry answered by design (R = D_T = k x ATR14 on both legs); P1, P3, P4, P5 answered in
+    # part (touch-anchor-1 on both legs, prefix truncation tested, binding cost on mid_r). Still binding: T1 null calibration
+    # through the real path, T2 shared stop/label rule/cost, T3 live-window parity for box_level_break and box_level_control
+    # (implementer, due 2026-12-23), and the outcome-blind O2-window report D0-D3 (quant, 2026-12-29). On a failure the rows keep
+    # recording, O4 does not flip, and neither the edge contrast nor the arm_lifecycle worse-than-twin kill is read until a
+    # quant-signed erratum fixes the cause.
+    # Pass: T1 tests/test_bxl_twin_null.py::test_the_arm_and_its_twin_label_to_zero_gross_on_a_driftless_walk, T2
+    # tests/test_bxl_twin_null.py::test_the_twin_shares_the_arms_stop_label_rule_and_cost and T3 tests/test_box_level_
+    # break.py::test_live_on_its_lookback_window_gives_the_history_candidate_for_the_arm_and_the_twin green on main;
+    # and the O2-window report (icm-probe, first 5 session days) with D0 touch-anchor-1 and one cost hash on 100% of
+    # labelled rows and no-outcome ARMED rows <= 2% per leg, D1 15m median D_T twin/arm in [0.95, 1.05], median target
+    # R twin/arm in [0.80, 1.25], NO_NEXT_BOX gap <= 10 pp, D2 15m twin/arm break ratio in [0.75, 1.25] with the
+    # redraw share stated, D3 spread <= 0 or null touch and entry minutes <= 1% per leg and feed with a leg gap <= 0.5
+    # pp; no label value of either leg printed
     check: {fn: manual, params: {}}
 
   - id: COHORT-SHADOW-FOLLOWUPS
@@ -1054,13 +1273,15 @@ findings:
     severity: low
     due: 2026-12-18
     source: trading-safety review 2026-12-07 of the cohort shadow-end fix (three LOWs; under-counting only, demo only)
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "moot: ADR 0095 (demo learning cohort) is superseded by ADR 0125 section 2 (the only demo arms are box-learn-v1's); the cohort's fills ended 2026-12-14 (docs/research/ruling-2026-12-15-focus.md section 2) and it has no sending member. The three hardenings were not built; a new cohort would need them"}}
 
   - id: ENG-RELEASE-DIRS
     title: Immutable per-release directories on the brain so engines stop one at a time, not in the same second
     owner: sre
     severity: medium
-    due: 2026-12-31
+    due: 2027-01-15
+    # 2026-12-21 re-dated from 2026-12-31 to 2027-01-15 (cto ruling 2026-12-21 s.3): no box; gated by the rebuild
+    # condition (cfo-ruling 2026-12-21); matters only with more than one engine running
     source: ADR 0119 option (c); trading-safety review 2026-12-07 (engine-side exits wait while every engine is down)
     check: {fn: manual, params: {}}
 
@@ -1068,7 +1289,10 @@ findings:
     title: Cause of the vantage RBR15 send FAILED_EXEC retcode 10016 (invalid stops) on 2026-12-07 found before any vantage arm sends again
     owner: microstructure-researcher
     severity: low
-    due: 2026-12-18
+    due: 2027-01-15
+    # 2026-12-21 re-dated from 2026-12-18 to 2027-01-15 (owner re-dated in triage 2026-12-21): no box; gated by the
+    # rebuild condition (cfo-ruling 2026-12-21); the provider disabled the vantage box (incident 2026-12-21), so no
+    # vantage arm can send
     source: research-director ruling 2026-12-07 (stop distance against the quoted spread and the broker stops level)
     check: {fn: manual, params: {}}
 
@@ -1084,7 +1308,9 @@ findings:
     title: Engine writes a per-decision-close marker even with no rows, plus a health check on its freshness (co-owner data-engineer)
     owner: sre
     severity: medium
-    due: 2026-12-18
+    due: 2027-01-15
+    # 2026-12-21 re-dated from 2026-12-18 to 2027-01-15 (cto ruling 2026-12-21 s.3): no box; gated by the rebuild
+    # condition (cfo-ruling 2026-12-21); needs a running engine
     source: SRE review 2026-12-08 of the rule-4 quiet-window fix (vantage-demo silent about 5 h on 2026-12-02 with no alert; rule 4 can only infer liveness from decision rows)
     check: {fn: manual, params: {}}
 
@@ -1096,14 +1322,21 @@ findings:
     source: trading-safety review 2026-12-11 of ADR 0123 (NEWS-WINDOW-DEMO-ENTRIES); calendar_unavailable is computed only when tier2 or holidays is on, and a free (ADR 0097 unlimited) account skips it, so an empty or behind calendar archive leaves blackout_window with nothing to hit and every entry passes the window
     # Fix: with news_blackout on, an empty or stale calendar fails closed as calendar_unavailable, the free account
     # included; a test with an empty calendar on icm-probe's shipped limits refuses the entry. Exits are never gated.
-    check: {fn: manual, params: {}}
+    # 2026-12-17, fixed in code (round DR, tests/test_tier1_calendar_fail_closed.py): with news_blackout on and the
+    # entry blackout enabled, an empty, unreadable or stale calendar (risk.windows.calendar_gap) refuses every entry
+    # as calendar_unavailable, the free account included; health entry_windows FAILs on it. The live calendar, read
+    # the same day, passes the rule. Open until the deploy read: the engines run it and entry_windows is ok.
+    check: {fn: manual, params: {done_on: 2026-12-18, evidence: "deploy read: brain on c96e22fd (#648, deployed all hosts 2026-12-18 01:45 UTC) runs tests/test_tier1_calendar_fail_closed.py's rule; brain health 2026-12-18 12:58 UTC: entry_windows calendar ok and calendar_age ok (fetched 2026-12-18 06:10 UTC) on icm-demo, icm-probe and vantage-demo, 0 FAIL"}}
 
   - id: TIER1-NON-USD-BOOKS
     title: A USD tier-1 event does not bind DAX, FTSE or the non-USD crosses (instrument_blackout scopes by currency)
     owner: research-director
     severity: high
-    due: 2026-12-18
-    source: trading-safety review 2026-12-11 of ADR 0123; instrument_blackout applies the USD tier-1 window only to instruments with USD among their news_currencies, so DE40, UK100, EURGBP, EURJPY and the other non-USD books enter through FOMC, CPI and NFP; ADR 0123 is silent on them
+    due: 2027-01-03
+    source: trading-safety review 2026-12-11 of ADR 0123; instrument_blackout applies the USD tier-1 window only to instruments with USD among their news_currencies, so DE40, UK100, EURGBP, EURJPY and the other non-USD books enter through FOMC, CPI and NFP; ADR 0123 is silent on them.
+      Re-dated 2026-12-17 from 2026-12-18 to 2027-01-03 (program-director) - ADR 0125 section 2 makes the system gold
+      only and no non-gold arm can send, so the books are removed in W4 (F10b), not re-scoped. It closes when no
+      non-gold book is configured on any account. Not closed now because the registrations still exist
     # Needs an explicit decision (ruling or ADR 0123 amendment): either the USD tier-1 window binds every book on the
     # demo accounts, or the currency scope stays with the reason recorded. The news-shock refusal on those books is kept
     # either way (F1 fix: the shock is read apart from the tier-1 event).
@@ -1139,8 +1372,8 @@ findings:
     title: A broker-mode exploration row without a recorded history or confirm pass reference is refused at load (evidence rule enforced, not only reported)
     owner: implementer
     severity: high
-    due: 2026-12-21
-    source: "quant + trading-safety reviews 2026-12-14 (carrier/cycle-1214b): Z5P, Z10D, S1B and Z1P sent orders for ~3 weeks after EVIDENCE-ONLY-ORDERS took effect because arms_not_trading is a hand-kept after-the-fact list. Pass: load-time check (demote to entry_refused, journalled, exits run; see TWIN-LOAD-DEMOTE) for any control_mode broker row lacking an evidence reference (a history/confirm pass naming its registry trial and the document recording it; quant C2 2026-12-15: a dated ruling is not a pass), test on the real config, trading-safety GO. Also: finance-auditor books the breach losses (S1B icm-probe GBP -47.06, S1B vantage, Z1P) as a rule-compliance cost; evaluator records in writing before 2027-01-15 that the G3 read of the icm-probe cohort is decided on replay data (no sending member since 2026-12-14). Progress 2026-12-15 (carrier/cycle-1215): load-time demotion built with the `evidence` row field (GD1D/GD1P cite trial #3440) and real-config tests; trading-safety GO for merge 2026-12-15 (L1 met by the registry and document resolution at load, L2 by autodisc registration refusing a row the load would demote); open: the finance-auditor booking, the evaluator note, and HOTLOAD-LEARNING-EVIDENCE (closing this row waits on it: hot-loaded learning rows bypass the check)"
+    due: 2026-12-30
+    source: "quant + trading-safety reviews 2026-12-14 (carrier/cycle-1214b): Z5P, Z10D, S1B and Z1P sent orders for ~3 weeks after EVIDENCE-ONLY-ORDERS took effect because arms_not_trading is a hand-kept after-the-fact list. Pass: load-time check (demote to entry_refused, journalled, exits run; see TWIN-LOAD-DEMOTE) for any control_mode broker row lacking an evidence reference (a history/confirm pass naming its registry trial and the document recording it; quant C2 2026-12-15: a dated ruling is not a pass), test on the real config, trading-safety GO. Also: finance-auditor books the breach losses (S1B icm-probe GBP -47.06, S1B vantage, Z1P) as a rule-compliance cost; evaluator records in writing before 2027-01-15 that the G3 read of the icm-probe cohort is decided on replay data (no sending member since 2026-12-14). Progress 2026-12-15 (carrier/cycle-1215): load-time demotion built with the `evidence` row field (GD1D/GD1P cite trial #3440) and real-config tests; trading-safety GO for merge 2026-12-15 (L1 met by the registry and document resolution at load, L2 by autodisc registration refusing a row the load would demote); open: the finance-auditor booking, the evaluator note, and HOTLOAD-LEARNING-EVIDENCE (closing this row waits on it: hot-loaded learning rows bypass the check). Re-dated 2026-12-17 from 2026-12-21 to 2026-12-30 (program-director) - it closes only after HOTLOAD-LEARNING-EVIDENCE, now dated W3. The load check itself is live (PR 641). The finance booking and the evaluator note are not blocked and stay due 2026-12-21. Exemption 2026-12-17: the load check lets three rows through without a pass, BXL15, BXL1H and BXL4H, on icm-probe only, under docs/research/ruling-2026-12-16-bxl-evidence.md (arm id, K id and account pinned in code); every other row is still refused without a pass, and the three start replay_only, so none sends under the exemption yet"
     check: {fn: manual, params: {}}
 
   - id: GD1-CONTROL-NOT-RECORDING
@@ -1149,7 +1382,7 @@ findings:
     severity: high
     due: 2026-12-22
     source: "quant review of carrier/cycle-1215 2026-12-15 (RF1, scorecard 2026-12-15 gap 1): GD1CD/GD1CP recorded no replay candidate 2026-11-22..12-14 (first on 12-15) while GD1D/GD1P sent every weekday; prereg-amendment-2026-11-20-gd1-asia-learning.md section 4 requires the control to run beside the arm, so about 16 signal days per arm have no paired control for good. Pass: the cause found and recorded; health WARNs when a learning arm has candidates on a day and its control none; a research-director ruling on whether a disclosed backfill of the missing control days is allowed (a backfill is never silent and never counts as point-in-time)"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-16, evidence: "false premise, closed by the 2026-12-16 scorecard read (brain aux.db, read-only, 04:29-04:31 UTC): GD1CD and GD1CP each have 17 rows in exploration_obs from 2026-11-23 to 2026-12-15, rowids interleaved in time order with other live rows (recorded live, not backfilled); twin_report day 2026-12-14 (rewritten 12-15 16:19 after #641) pairs 14 of 14 days for GD1D/GD1CD and GD1P/GD1CP. The 12-15 card read the wrong table. No cause to find, no backfill ruling needed (docs/process/scorecards/2026-12-16.md)"}}
 
   - id: TWIN-CI-JOINT-BOOTSTRAP
     title: The twin report's CI resamples the arm's days with the cumulative twin held fixed, which understates it; pre-register a joint arm and control day bootstrap
@@ -1157,14 +1390,14 @@ findings:
     severity: medium
     due: 2026-12-18
     source: "quant review of carrier/cycle-1215 2026-12-15 (RF1): twin_report.day_bootstrap resamples whole arm days against a cumulative twin taken as fixed, so the control's sampling variance is missing from every random-twin row's CI (the GD-1 window row now uses the same-day pair, which carries it). Pass: a pre-registered joint arm + control day bootstrap (method, draws, seed) recorded before TWIN-PARITY is read, and the report prints it; report only, K 0"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-17, evidence: "moot per docs/research/ruling-2026-12-15-focus.md section 5 (close as moot with W1/W2, twin_report removed): twin_report is out of JOBS since PR 644 (brain scheduler_jobs read 2026-12-17). Its stated condition is met: the box-learn-v1 card erratum 5c item 24 (3d52b6d0, 2026-12-16) pre-registers arm and twin resampled jointly by day, 2,000 draws, fixed seed. Past twin_report CIs stay understated and are never a pass"}}
 
   - id: HOTLOAD-LEARNING-EVIDENCE
     title: Hot-loaded learning rows (arm registry) can send without an evidence reference
     owner: implementer
     severity: high
-    due: 2026-12-21
-    source: "trading-safety review of carrier/cycle-1215 2026-12-15 M2: goldbot/engine/arm_registry.py `refusal` and `_add` never call exploration.evidence_refusal, and ROW_KEYS rejects an `evidence` key, so a hot-loaded role: learning row can send with no history or confirm pass (EVIDENCE-ONLY-ORDERS). Pass: evidence_refusal applied in arm_registry.refusal for learning rows (fail closed), or a dated quant ruling naming the learning K row as the evidence for hot-loaded learning rows; plus an sre count of hot-loaded learning rows per host. EVIDENCE-AT-LOAD closes only after this row"
+    due: 2026-12-30
+    source: "trading-safety review of carrier/cycle-1215 2026-12-15 M2: goldbot/engine/arm_registry.py `refusal` and `_add` never call exploration.evidence_refusal, and ROW_KEYS rejects an `evidence` key, so a hot-loaded role: learning row can send with no history or confirm pass (EVIDENCE-ONLY-ORDERS). Pass: evidence_refusal applied in arm_registry.refusal for learning rows (fail closed), or a dated quant ruling naming the learning K row as the evidence for hot-loaded learning rows; plus an sre count of hot-loaded learning rows per host. EVIDENCE-AT-LOAD closes only after this row. Re-dated 2026-12-17 from 2026-12-21 to 2026-12-30 (program-director) - ruling-2026-12-15-focus.md section 5 re-dates it to W3 (ADR 0125 F9), where the hot-load is removed, with a guard test that no hot-load path exists. The brain arm_registry holds 0 rows (backup count 2026-12-16). Until then no row may be hot-loaded. Progress 2026-12-17 (carrier/focus-dr-1216): arm_registry.refusal now refuses a hot-loaded learning row with no pass and every exempt data-arm id; only the sre count of hot-loaded learning rows per host and the W3 removal of the hot-load with its guard test remain"
     check: {fn: manual, params: {}}
 
   - id: CONFIG-FAULT-STOPS-ENGINE
@@ -1181,20 +1414,120 @@ findings:
     severity: medium
     due: 2026-12-22
     source: "trading-safety review of carrier/cycle-1215 2026-12-15: learning_refusal and the evidence check fail closed when state/research_registry.jsonl is absent, so GD1D/GD1P would be refused (k_id unresolved, evidence demoted) with no alert beyond the start journal. Widened the same day by trading-safety re-verify gap 1 + quant re-verify gap 2 (a registry_sync renumber would demote GD-1, the only sending arm, silently; cf. the learner that was off a week unnoticed) -> medium, due before the next registry change. Pass: health WARN (and Telegram) on a host where a configured learning or evidence-bearing row is demoted or refused at load for any registry/evidence reason, or the registry file is missing or unreadable; test for each cause"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-16, evidence: "PR #644 (5fe9c169, focus W1 health) deployed to the brain 2026-12-16 18:02-18:15 UTC, rule 4 PASS every account: health arm_load:<account> WARNs and tells on a running row demoted or refused at load for a registry or evidence reason, and on an unreadable research registry (tests/test_entry_focus_1215.py: demoted-at-load, unreadable registry, loader-own demotion and learning refusal); brain read 18:16 UTC arm_load ok on icm-demo, icm-probe, vantage-demo (0 running rows)"}}
 
   - id: EVIDENCE-REF-BY-HASH
     title: An evidence reference resolves on (trial number, config_hash), not the trial number alone
     owner: implementer
     severity: medium
-    due: 2026-12-22
-    source: "quant re-verify of carrier/cycle-1215 2026-12-15: trial numbers are not unique (#3440 is on three registry rows: xmom prereg, its withdrawal, GD-1; a merge renumbers rows). Today 0 numbers have more than one standing trial, so GD1D/GD1P resolve to the right row; a renumber fails closed (GD-1 demoted), a collision with another standing trial fails open at load (CI doc check still holds). Due 12-22 or before any new evidence row, whichever is first. Pass: EVIDENCE_REF also captures `config_hash <hex>`; evidence_reference_refusal resolves (trial, config_hash) against a standing trial row (hash match if numbers drift; registry identity is (ts, config_hash), registry.row_ref); GD1D/GD1P cite config_hash ba781a2bfb66; CI test asserts the hash appears in the cited doc or its registry row; collision test (two standing #N rows, only the hash match resolves). Also: a withdrawal written by the registry's own withdraw function resolves the trial as withdrawn (trading-safety gap 2)"
+    due: 2026-12-30
+    source: "quant re-verify of carrier/cycle-1215 2026-12-15: trial numbers are not unique (#3440 is on three registry rows: xmom prereg, its withdrawal, GD-1; a merge renumbers rows). Today 0 numbers have more than one standing trial, so GD1D/GD1P resolve to the right row; a renumber fails closed (GD-1 demoted), a collision with another standing trial fails open at load (CI doc check still holds). Due 12-22 or before any new evidence row, whichever is first. Pass: EVIDENCE_REF also captures `config_hash <hex>`; evidence_reference_refusal resolves (trial, config_hash) against a standing trial row (hash match if numbers drift; registry identity is (ts, config_hash), registry.row_ref); GD1D/GD1P cite config_hash ba781a2bfb66; CI test asserts the hash appears in the cited doc or its registry row; collision test (two standing #N rows, only the hash match resolves). Also: a withdrawal written by the registry's own withdraw function resolves the trial as withdrawn (trading-safety gap 2). Re-dated 2026-12-17 from 2026-12-22 to 2026-12-30 (program-director) - ruling-2026-12-15-focus.md section 5 keeps it for the W3 loader (ADR 0125 F9). GD-1, the only rows citing a trial number, is retired. No new history or confirm evidence row before it lands"
     check: {fn: manual, params: {}}
 
   - id: SRE-WEEKEND-BRIDGE-STALL
     title: A closed-market terminal stall (broker weekend maintenance) no longer fires the engine deadman as a FAIL
     owner: sre
     severity: low
-    due: 2026-12-26
+    due: 2027-01-15
+    # 2026-12-21 re-dated from 2026-12-26 to 2027-01-15 (cto ruling 2026-12-21 s.3): no box; gated by the rebuild
+    # condition (cfo-ruling 2026-12-21); re-scoped to the PRC of any rebuilt box
     source: scorecard 2026-12-12 gap 3; probe box terminal held ticks_many 25-45 s 09:58-10:03 UTC Sat 12-12 (8 failed ticks, recovered 10:29, deadman FAIL 10:03-10:24); same Saturday pattern 12-05 (342), none 11-28. No entry blocked, exits unaffected. Pass check = a Saturday with a terminal stall shows the deadman as WARN (market closed) not FAIL, or a ruling that the FAIL stays with its reason
+    check: {fn: manual, params: {}}
+
+  # ---------------------------------------------------------------- cycle 2026-12-17 (register pass after the focus ruling)
+  - id: P9-RECLAIM-EXPECTED
+    title: A reclaimed MT5 box is a handled state - entries halt on that account, exits and stops hold, recovery is proven
+    owner: sre
+    severity: high
+    source: "docs/research/ruling-2026-12-15-focus.md section 5 (ordered 2026-12-15, missing from this file until 2026-12-17) and ADR 0125 section 6; replaces P9-PROMO-GRACE and takes over what P9-GRACE-FALLBACK left. A reclaim is expected and is not a failure of this row. Already live: the reclaimed:<account> health state and its marker (PR 644, tests/test_reclaim.py, RUNBOOK 0.3f), box backups of 2026-12-12. Due before the box-learn arms first send. Pass, all five, on a real reclaim or a rehearsal on one demo box with the market closed, recorded in docs/incidents or the deploy note: (1) within 15 min of the bridge going silent health reads reclaimed:<account> with no FAIL and no page after the mark, and that account sends no entry; (2) rule 4 passes on every surviving account and their exits keep running; (3) protection_check shows a broker stop and target on every open position; (4) each box's wine backup is at most 8 days old and its dump lists terminal64.exe, and a second copy of each account's credentials is confirmed yes or no; (5) clearing the mark brings the account back to a rule 4 pass, with the minutes taken recorded. No paid replacement: a lost box is rebuilt only on free capacity and only after a strategy is proven. REAL RECLAIM 2026-12-21 (docs/incidents/2026-12-21-all-mt5-hosts-reclaimed.md): all three boxes stopped and disabled 08:46-08:48 UTC. Measured: (1) FAIL - marked 142 min after the bridges went silent (no automated mark; the brain cannot tell a reclaim from a crash), no entry sent (no arm could order); (2) moot - no surviving account; (3) pass - 0 open positions at the engines' last state; (4) partial - every wine dump lists terminal64.exe but the newest is 9 days old, credentials second copy unknown; (5) open - waits for a rebuild. Re-dated 2026-12-21 from 2026-12-20 to the G3 read 2027-01-15 (sre + program-director): items 1 and 5 can only be measured once a box exists again, and a box is rebuilt only after a proven strategy. GAP 2026-12-22 (sre): RUNBOOK 0.3f disabled engines and tunnels but the scheduler's bridge jobs (broker_ledger, feed_reconcile, tick_record) kept paging the gone boxes from 12-21 22:10 and health read 5 FAIL; fixed in carrier/cycle-1222 (jobs skip marked demo accounts, the broker M1 guard WARNs on a reclaimed reference account, tests/test_reclaim_jobs.py), so item (1) now also covers the nightly jobs"
+    due: 2027-01-15
+    check: {fn: manual, params: {}}
+
+  - id: BOXLEARN-READ-FAILED
+    title: The official box-learn-v1 Stage B read stopped at its leak suite on 2026-12-16 and went unreported for 27 h
+    owner: ml-researcher
+    severity: high
+    due: 2026-12-28
+    # 2026-12-21 re-dated from 2026-12-21 to 2026-12-28 (ml-researcher; research-director ruling 2026-12-21 s.1 and
+    # quant ruling 2026-12-21 gap 2): legs ETA about 13 h plus the read about 7.5 h, so the resume is booked by 2026-12-28,
+    # inside the hard 2026-12-31 kill deadline (BOXLEARN-BOOK-BY-1231); quant confirmed the resume is the same single read.
+    # 2026-12-24: resumed (ledger row 2026-12-24T07:18:10Z, same key 6fc9a51d..., commit ddf67c59); the prefix leg passed on
+    # 500 events per timeframe with no mismatch, so pass item (2) is met. The run then crashed at about 07:49 UTC in the
+    # leak suite's first NN fit: ModuleNotFoundError torch, the read ran in a venv without the `dl` extra (an execution
+    # failure by the launching session). No verdict, decisions or rules file exists. The one permitted resume is spent, so
+    # item (3) cannot be met under this key; the disposition is the quant ruling of 2026-12-24.
+    source: "scorecard 2026-12-17 (bad news 1, gap 1): the read stopped 2026-12-16 08:54 UTC, LeakSuiteFailed, prefix leg false in all six window x timeframe cells, fill and upstream legs ok; nothing was fitted or scored, and the read ledger holds a started row with no done row. Cause under verification, not proven: the prefix rebuild drops bars that end in a tickless minute. Pass, all three: (1) a dated quant ruling, written before the rerun, that resuming is the same single read (or what K it costs) and that the fix changes the rebuild only, no label, feature or rule; (2) the prefix leg passes on 500 events per timeframe in every cell; (3) the read completes and its ledger row reads done with a verdict, whatever the verdict is. If the leg still fails after the fix it is a real leak: the read stays stopped and this row stays open. The silence is part of the finding: a failed official read is posted on issue 34 the same day. At risk: the 2026-12-23 verdict (ADR 0125 F7)"
+    # Re-dated 2026-12-18 from 2026-12-19 (program-director + cto, ~/tmp/cycle-1218/cto-stageb-compute.md): the earlier pooled
+    # rehearsal ran at Background QoS on efficiency cores and memory-starved (footprint 11.7 GB), so its time is not an ETA. Plan:
+    # one-shot Interactive-QoS LaunchAgent on AC only, rehearsal 5b first, resumable prefix legs, then the booked read once
+    # (~7.5 h at --threads 2). No second free OCI host exists (A1 allowance fully used by the brain).
+    check: {fn: manual, params: {done_on: 2026-12-24, evidence: "Not passed: pass item (3) was not met. The resume booked 2026-12-24 07:18 UTC (key 6fc9a51d) stopped in the shuffle leg because torch was missing from the read environment. No fit or statistic on unpermuted labels was computed. Verdict of record: NOT_READY on 15m, 1h and 4h, execution failure, not read (card erratum 45, ruling-2026-12-24-box-learn-rounds.md section 1). No third execution. The learners are re-tested only as counted configurations of box-learn-v2. Prevention is tracked in BOXLEARN-V2-PREFLIGHT."}}
+
+  - id: BOXLEARN-BOOK-BY-1231
+    title: The box-learn-v1 Stage B resume is booked by 2026-12-31, or the line closes under the card's kill rule
+    owner: ml-researcher
+    severity: high
+    due: 2026-12-31
+    # 2026-12-24: booked (ledger status resumed, 07:18 UTC, same key), then crashed at about 07:49 UTC with no verdict (see
+    # BOXLEARN-READ-FAILED). Not closed on the booking: a booked run that cannot finish is not what this row is for.
+    # The kill clause ("any non-PASS closes every bar-derived box model") is under review: the owner directed on 2026-12-24
+    # that training on history continues in further rounds. The dated ruling decides what replaces it.
+    source: research-director ruling 2026-12-21 (section 1 and gap 1; card section 9 condition 1, section 10). Passes
+      when the read ledger holds a booked Stage B read run (one read, same key, interactive AC session at normal QoS,
+      never a launchd cycle), or when the line is recorded closed under the card's kill rule (no booking by
+      2026-12-31, or any non-PASS closes every bar-derived box model on 5m-1w). The G0 --legs-from change counts only
+      if the quant re-signs it as harness-only before the booking; otherwise the remaining legs rerun in full. Booking target
+      2026-12-28 (legs ETA ~13 h + read ~7.5 h, quant 12-21); 2026-12-31 is the hard deadline
+    check: {fn: manual, params: {done_on: 2026-12-24, evidence: "The booking condition was met: the single resume was booked 2026-12-24 07:18 UTC, before the deadline. The read did not complete, so v1 closes NOT_READY under erratum 37. The clause 'any non-PASS closes every bar-derived box model on 5m-1w' is superseded from 2026-12-24 by the owner directive and ruling-2026-12-24-box-learn-rounds.md. It is replaced by that ruling's cap: at most 3 rounds, one nomination, end 2027-03-31."}}
+
+  # Built 2026-12-18 (fix/bxl-o1-o3-1218, not yet deployed): the kill is automated beside the other two,
+  # goldbot/engine/data_arm_kills.py FILL_BELOW_REPLAY (journal `exploration_arm_fill_below_replay`), read once a
+  # minute inside the learning ledger read for each BXL arm, per arm and per broker (this host's): each closed fill's
+  # fill R (unreadable: -1 R less round trip) minus the binding net R of its r2 replay (card item 31,
+  # research/box_learn_net.py) in exit order, firing at the first n >= 50 whose running mean is below -0.3 R (censored
+  # and no-entry fills left out and counted); a latch; it stops orders only (O1). With 0 fills it
+  # cannot fire (test_the_fill_minus_replay_kill_never_fires_while_the_arm_is_replay_only).
+  # Closed 2026-12-18 on the deploy read (below).
+  - id: BXL-FILL-REPLAY-KILL-READER
+    title: The box-learn data arms' fill-minus-replay kill has no scheduled reader
+    owner: evaluator
+    severity: high
+    due: 2026-12-31
+    source: "trading-safety review of carrier/focus-dr-1216 2026-12-17: the card's kill rule (prereg-2026-12-15-box-learn-v1.md section A4; mean fill minus replay below -0.3 R over 50 or more fills, broken execution and not edge) is left to a daily read that no scheduled check performs; the other two kills are automated in goldbot/engine/data_arm_kills.py. Pass: a named scheduled check reads it for each BXL arm before that arm's fill 50. No order is sent while the arms are replay_only"
+    check: {fn: manual, params: {done_on: 2026-12-18, evidence: "deploy read 2026-12-18 21:30 UTC: brain on d6a05306 (#651, deployed 15:31 UTC); goldbot/engine/data_arm_kills.py FILL_BELOW_REPLAY present and listed in exploration_learning.RECORDING_STOPS, read every minute inside the learning ledger read of each BXL arm by goldbot-engine@icm-probe (active); health 0 FAIL. The arms are replay_only, 0 fills, so it cannot fire before fill 50"}}
+
+  # O1 and O3 built 2026-12-18 (fix/bxl-o1-o3-1218, not yet deployed): a runtime stop of a BXL arm or its twin
+  # (the kills, the loss cap, the 300 fills) puts both legs in Exploration.recording (data_arm_kills.
+  # recording_after_stop from exploration_learning._stop): no order, both legs recorded blocked replay_only from the
+  # touch to end_utc, and again after a restart from the first ledger read
+  # (test_a_disaster_stop_ends_orders_and_both_legs_keep_recording_across_a_restart). A retired twin stops its arm
+  # (quant LOW, both directions tested). O3: see BXL-FILL-REPLAY-KILL-READER (closed). Deploy read 2026-12-18 21:30
+  # UTC: O1 and O3 code on the brain (d6a05306, #651), engines active, 0 FAIL. O2 (5 session days of replay rows from
+  # the 2026-12-20 open) and O4 remain; the row stays open.
+  - id: BXL-ORDERS-PRECONDITIONS
+    title: The box-learn data arms send no order until the quant preconditions O1 to O4 are met
+    owner: implementer
+    severity: high
+    due: 2027-01-15
+    # 2026-12-21 re-dated from 2026-12-30 to 2027-01-15 (cto ruling 2026-12-21 s.3): no box; gated by the rebuild
+    # condition (cfo-ruling 2026-12-21); O2 needs five replay sessions on a PRC-passing box
+    source: "quant re-review of carrier/focus-dr-1216 2026-12-17 (first order NO-GO): the disaster-stop kill is expected to end BXL15 within days by its bracket's geometry, and today that stop also ends the recording of the arm and its twin. Pass, all four: (O1) a disaster-stop, loss-cap or 300-fill stop ends orders only, and the arm and its twin keep recording replay-only to end_utc and across a restart (test_a_disaster_stop_ends_orders_and_both_legs_keep_recording_across_a_restart); (O2) at least 5 session days of replay rows on both legs, r2 labels present under touch-anchor-1, and lost or no-outcome ARMED rows at or below 2%; (O3) a named daily reader of fill minus replay until it is automated (ADR 0125, by 2027-01-02; see BXL-FILL-REPLAY-KILL-READER); (O4) a reviewed commit flips control_mode to broker and states in advance that BXL15 is expected to reach fewer than 50 fills"
+    # Re-dated 2026-12-18 from 2026-12-24 (program-director, quant ruling 2026-12-18 gap 2): O2 needs 5 session days of replay
+    # rows from the 2026-12-20 open; 12-24 is short and 12-25 closed, so O2 cannot be met before 2026-12-28 22:00 UTC.
+    check: {fn: manual, params: {}}
+
+  - id: TIER1-CALENDAR-WEEKEND-CLOCK
+    title: After a weekend engine restart the tier-1 calendar reads as stamped in the future and health FAILs until the open
+    owner: trading-safety-reviewer
+    severity: medium
+    due: 2026-12-24
+    source: "cycle 2026-12-19 deploy of 68ec5ece (Sat 13:02 UTC): entry_status FAIL on all three accounts, 'calendar_unavailable ... newest fetch 2026-12-19 06:10 is not within 7 days before now'. The engine passes the last tick time (Friday's close) as now (engine/runner.py:2619, engine/blackout.py:49 -> risk/windows.calendar_gap), so a Saturday fetch is later than now. Fails closed (entries only, market closed, exits unaffected) and clears once Sunday ticks pass the Sunday 18:00 fetch, but a health FAIL all weekend after any weekend restart pages the owner and teaches alert fatigue. Pass: a fetch stamped after the tick clock but not after the wall clock is not 'in the future'; test with a Saturday fetch and a Friday-close tick clock; brain health 0 FAIL after a weekend restart"
+    check: {fn: manual, params: {done_on: 2026-12-23, evidence: "fix 4370b57b (PR 661, merged bee53487) deployed: brain checkout at bee53487, risk/windows.py sha256 identical to main. tests/test_tier1_calendar_weekend_clock.py (8) + tests/test_smoke.py: 113 passed. Brain replay on the real calendar archive with the deployed calendar_gap, tick clock Fri 2026-12-18 22:00 UTC, newest fetch Sat 2026-12-19 06:10: tick clock only (old call) -> 'not within 7 days' (the 12-19 incident); wall clock fetch+1 h, Sat 13:02 (the incident's deploy time) and Sun 12:00 -> None (calendar usable); still fails closed with a wall clock 1 min before the fetch and 8 days after it. The live weekend-restart leg can't run while every engine is disabled (provider reclaim 12-21); it moved to RUNBOOK 0.3f rebuild step B5"}}
+
+  - id: TWIN-PARTIAL-RECORDING
+    title: A control twin that records only part of its breaks is not noticed and biases the contrast
+    owner: data-engineer
+    severity: medium
+    due: 2026-12-31
+    source: "quant re-review of carrier/focus-dr-1216 2026-12-17 (unasked gap 2): the twin-not-recording kill fires only when the twin records nothing, so a twin that writes half its rows never trips it. Pass: a daily health WARN when a BXLC twin's breaks fall below 0.5x its arm's over 10 sessions (expected ratio 0.89 to 0.98), with a test"
     check: {fn: manual, params: {}}

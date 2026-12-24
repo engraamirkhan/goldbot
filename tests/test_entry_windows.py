@@ -405,7 +405,7 @@ def test_engine_publishes_the_windows_block_and_logs_once_per_transition(tmp_pat
     _at(eng, pb, t0)
     eng._write_state()
     w = json.loads((tmp_path / "engine_icm-demo.json").read_text())["windows"]
-    assert w["enabled"] == {"tier2": True, "reopen": False, "holidays": True}
+    assert w["enabled"] == {"tier1": False, "tier2": True, "reopen": False, "holidays": True}     # no news blackout
     assert w["tier2_blackout"] is True and w["reopen_window"] is False and w["holiday_thin"] is False
     assert w["calendar_unavailable"] is False and w["calendar_unavailable_since"] is None
     assert w["holiday_version"] == "cme-metals-v2" and w["holiday_valid_through"] == "2028-12-31"

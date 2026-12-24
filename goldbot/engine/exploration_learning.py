@@ -19,10 +19,16 @@ qualification, inside bounds of its own:
   stops + the new trade's loss would reach the cap (`learning_loss_cap`, trading-safety L1). The arm retires on whichever comes
   first: LEARNING_READ_FILLS (300) admissible fills (`exploration_arm_learning_read_due`: its read is due), a loss of
   `loss_cap_gbp` or more (`exploration_arm_learning_loss_cap`), or a day past `until`
-  (`exploration_arm_learning_expired`). A control dedicated to learning arms (`research.arms.dedicated_control_of`)
+  (`exploration_arm_learning_expired`); a box-learn-v1 data arm also at the kill rules of `data_arm_kills` (its twin
+  retired, 3 disaster-stop exits in 5 session days, fill minus replay below -0.3 R over 50 fills, its twin not
+  recording), and its stop ends its and its twin's orders only: both legs record replay-only on (O1). A control dedicated to learning arms (`research.arms.dedicated_control_of`)
   retires with them once none of the arms it serves here may enter (an arm whose cost stop suspended it may not:
   trading-safety L2). The verdict is recomputed from the ledger on every
   read, so it holds across a restart.
+* `since` (ENG-LEARNING-SINCE): a row the load refused only because its day had not come (`exploration_load.not_started`)
+  is read again on that day (`_start_waiting`, first in `refresh`) and starts with its dedicated control, journalled
+  `exploration_arm_learning_started`; the same pass then reads its fills, its loss cap and its kill rules before any
+  entry. No other refusal, retirement or kill is ever lifted: each is judged again first, as a restart would.
 * Fail closed: until a read has succeeded in this process, and while reads fail, the learning arms and their dedicated
   controls send nothing (`exploration_refused:learning_unread`, `exploration.Exploration.learning_ok`); a failing
   read is journalled once (`exploration_learning_unread`) until one succeeds. Every other arm is unaffected.
@@ -40,12 +46,14 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import pandas as pd
 from pydantic import ValidationError
 
+from goldbot.engine import data_arm_kills
 from goldbot.research.arms import (
     LEARNING_READ_FILLS,
     LEARNING_RULE,
     Learning,
     control_match_refusal,
     dedicated_control_of,
+    qualification_refusal,
 )
 
 if TYPE_CHECKING:
@@ -58,6 +66,11 @@ READ_DUE = "exploration_arm_learning_read_due"
 LOSS_CAP = "exploration_arm_learning_loss_cap"
 EXPIRED = "exploration_arm_learning_expired"
 UNREAD = "exploration_learning_unread"
+STARTED = "exploration_arm_learning_started"
+START_FAILED = "exploration_learning_start_failed"
+# O1 (`data_arm_kills`): the runtime stops after which a box-learn pair records on; the row's expiry (EXPIRED) is not one
+RECORDING_STOPS = frozenset({READ_DUE, LOSS_CAP, data_arm_kills.DISASTER_STOP, data_arm_kills.FILL_BELOW_REPLAY,
+                             data_arm_kills.TWIN_SILENT, data_arm_kills.TWIN_RETIRED})
 
 
 def _block(arm: Any) -> Learning | None:
@@ -76,9 +89,14 @@ def group(ex: Exploration) -> frozenset[str]:
                      and (arm.spec.role == "learning" or dedicated_control_of(arm.spec)))
 
 
-def _stop(eng: Engine, ex: Exploration, stops: dict[str, tuple[str, str, dict[str, Any]]], now: Any) -> None:
+def _stop(eng: Engine, ex: Exploration, stops: dict[str, tuple[str, str, dict[str, Any]]], now: Any,
+          reviewed: Collection[str] = ()) -> None:
     """Retire `stops` (arm -> (journal action, rule, detail)): no new entry, configured (every exit kept), journalled
-    once each, their waiting signals recorded blocked `arm_retired`."""
+    once each, their waiting signals recorded blocked `arm_retired`. A box-learn data arm or its twin stopped by a
+    runtime stop (an action in RECORDING_STOPS, or one of `reviewed`: retired by the daily review) stops its orders
+    only: both legs record replay-only on (`data_arm_kills.recording_after_stop`, BXL-ORDERS-PRECONDITIONS O1). Any
+    other stop (a spec retirement, a control that does not match, an invalid block, the row's expiry) records nothing
+    (code review MEDIUM of 6d74b1b0)."""
     from goldbot.engine.exploration import PREFIX
     from goldbot.engine.exploration import _block as block_signals
     if not stops:
@@ -89,6 +107,11 @@ def _stop(eng: Engine, ex: Exploration, stops: dict[str, tuple[str, str, dict[st
         ex.unqualified[a] = rule
         log.warning("exploration arm %s refused: %s", a, rule)
         eng.decisions.append({"ts": ts, "agent": PREFIX + a, "action": action, "arm": a, "rule": rule, **detail})
+    runtime = {a for a, (action, _, _) in stops.items() if action in RECORDING_STOPS} | set(reviewed)
+    keep = (data_arm_kills.recording_after_stop(eng, ex, runtime) & ex.retired) - ex.recording  # never one that may send
+    for a in sorted(keep):
+        eng.decisions.append({"ts": ts, "agent": PREFIX + a, "action": data_arm_kills.REPLAY_ONLY, "arm": a})
+    ex.recording = ex.recording | keep
     if isinstance(now, pd.Timestamp):
         block_signals(eng, ex, [s for s in ex.queue if s.arm_id in ex.retired], now, "arm_retired")
 
@@ -121,21 +144,113 @@ def start(eng: Engine, ex: Exploration) -> None:
         if block is None:                     # refused at load already (entry_refused); kept here as a backstop
             stops[a] = ("exploration_arm_unqualified", f"{LEARNING_RULE}: learning block invalid", {})
             continue
-        ctl = ex.arms.get(block.control)
-        if ctl is None:
-            why: str | None = f"control {block.control} is not configured on {eng.cfg.account_id}"
-        elif ctl.arm_id in ex.retired and not ((arm.spec.rl_policy or arm.spec.geo_policy)
-                                               and ctl.spec.control_mode == "replay_only"
-                                               and ctl.arm_id in ex.recording):
-            # an RL or GEO row's replay-only control retired for sending still records (`Exploration.recording`):
-            # it runs (geo-v1 card section 7; research-director review 2026-12-11 item 1)
-            why = f"control {block.control} may not enter on {eng.cfg.account_id}"
-        else:
-            why = control_match_refusal(arm.spec, ctl.spec)
-        if why is not None:
+        if (why := _control_refusal(eng, ex, arm, block, ex.retired)) is not None:
             stops[a] = ("exploration_arm_unqualified", f"{LEARNING_RULE}: {why}", {})
     stops |= _controls(ex, set(stops))
     _stop(eng, ex, stops, None)
+    ex.start_refused = frozenset(ex.unqualified)
+
+
+def published(eng: Engine) -> dict[str, Any]:
+    """For the engine state file: `arms_refused`, the arms of every book this process has refused since its start -> why
+    (health `arm_load` compares them with what a start now would load: the registry is read at the start only). Not an
+    arm retired in the spec, one only waiting for its `since` day (it starts by itself), nor one stopped since the
+    start (its read, its loss cap, a kill). Reporting only. Never raises: a failure publishes null."""
+    try:
+        out: dict[str, str] = {}
+        blocks: list[Any] = [b.__dict__.get("exploration") for b in eng.books.values()]
+        for ex in (x for x in blocks if x is not None):
+            for a in getattr(ex, "start_refused", ()):
+                spec, why = ex.arms[a].spec, ex.unqualified.get(a)
+                if why and not spec.retired and not (a in ex.cfg.not_started and why == spec.entry_refused):
+                    out[a] = why[:200]
+        return {"arms_refused": dict(sorted(out.items()))}
+    except Exception:       # noqa: BLE001 - reporting only: never stops the state, risk or orders write
+        log.exception("refused arms not published")
+        return {"arms_refused": None}
+
+
+def _control_refusal(eng: Engine, ex: Exploration, arm: Any, block: Learning, retired: Collection[str]) -> str | None:
+    """Why `arm`'s control does not run beside it on this account, `retired` being the arms that may not enter."""
+    ctl = ex.arms.get(block.control)
+    if ctl is None:
+        return f"control {block.control} is not configured on {eng.cfg.account_id}"
+    if ctl.arm_id in retired and not ((arm.spec.rl_policy or arm.spec.geo_policy)
+                                      and ctl.spec.control_mode == "replay_only" and ctl.arm_id in ex.recording):
+        # an RL or GEO row's replay-only control retired for sending still records (`Exploration.recording`):
+        # it runs (geo-v1 card section 7; research-director review 2026-12-11 item 1)
+        return f"control {block.control} may not enter on {eng.cfg.account_id}"
+    return control_match_refusal(arm.spec, ctl.spec)
+
+
+def _waiting(ex: Exploration, today: str) -> set[str]:
+    """The arms and controls still refused by the load's stamp alone whose `since` day has come. A started arm carries
+    no stamp, so one retired later is never here again."""
+    from goldbot.engine.exploration_cohort import members
+    days: dict[str, str] = getattr(ex.cfg, "not_started", {})
+    return {a for a, day in days.items() if day <= today and a in ex.arms and a in ex.retired
+            and ex.arms[a].spec.entry_refused and a not in members(ex) and a not in ex.deregistered}
+
+
+def _start_waiting(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
+    """ENG-LEARNING-SINCE, "re-read only that refusal at the day change": each row waiting for its `since` day
+    (`_waiting`) starts with its dedicated control, both or neither, unless anything else refuses either of them now.
+    What the start skipped for a row refused already is judged here: its row (`qualification_refusal`: the K row, the
+    dates), its timeframe live, a retirement the daily review recorded (`exploration_arm_status`), its control
+    (`_control_refusal`). Another refusal is journalled once and judged again each minute; an unreadable aux.db starts
+    nothing. Entries only."""
+    from goldbot.engine.exploration import PREFIX
+    from goldbot.engine.exploration_load import cleared
+    waiting = _waiting(ex, now.tz_convert("UTC").strftime("%Y-%m-%d"))
+    if not waiting:
+        return
+    try:
+        with ex.db.connection() as conn:
+            ended = {str(a): str(r) for a, r in conn.execute(
+                "SELECT arm_id, rule FROM exploration_arm_status WHERE broker = ? AND status = 'retired'", (ex.broker,))}
+    except Exception as exc:
+        log.warning("learning arms due to start: retired arms unreadable (%s); refused until they read",
+                    type(exc).__name__)
+        return
+    fresh = {a: cleared(ex.arms[a]) for a in waiting}
+
+    def refusal(a: str) -> str | None:
+        if a in ended:
+            return f"retired by the daily review ({ended[a]})"
+        if fresh[a].tf not in eng.cfg.timeframes_live:
+            return f"its timeframe {fresh[a].tf} is not in engine.timeframes_live"
+        return qualification_refusal(fresh[a].spec, now=now)
+
+    def pair_refusal(a: str, block: Learning | None) -> str | None:
+        if block is None:
+            return f"{LEARNING_RULE}: learning block invalid"
+        own = [a, *([block.control] if block.control in waiting else [])]
+        return next((w for x in own if (w := refusal(x)) is not None), None) or \
+            _control_refusal(eng, ex, fresh[a], block, ex.retired - waiting)
+
+    start: set[str] = set()
+    for a in sorted(x for x in waiting if fresh[x].spec.role == "learning"):
+        block = _block(fresh[a])
+        if (why := pair_refusal(a, block)) is None and block is not None:
+            start |= {a, block.control} & waiting
+        elif why is not None and ex.unqualified.get(a) != (rule := f"{why} (read on its start day)"):
+            ex.unqualified[a] = rule
+            log.warning("exploration arm %s refused: %s", a, rule)
+            eng.decisions.append({"ts": now.isoformat(), "agent": PREFIX + a, "action": "exploration_arm_unqualified",
+                                  "arm": a, "rule": rule})
+    if not start:
+        return
+    ex.cfg = ex.cfg.model_copy(update={"arms": tuple(fresh[a.arm_id] if a.arm_id in start else a for a in ex.cfg.arms)})
+    for a in start:
+        ex.arms[a] = ex.by_key[fresh[a].key] = fresh[a]
+        ex.unqualified.pop(a, None)
+    ex.retired, ex.dormant = ex.retired - start, ex.dormant - start
+    ex.recording = ex.recording - start         # trading-safety LOW 1: a leg that may send never records replay-only
+    ex.start_refused = ex.start_refused - start
+    for a in sorted(start):
+        log.warning("exploration arm %s starts its learning run on %s: entries open", a, ex.cfg.not_started[a])
+        eng.decisions.append({"ts": now.isoformat(), "agent": PREFIX + a, "action": STARTED, "arm": a,
+                              "since": ex.cfg.not_started[a]})
 
 
 class LearningRead(NamedTuple):
@@ -193,19 +308,30 @@ def read_accounts(eng: Engine, arm: Any) -> tuple[str, ...] | None:
 
 
 def refresh(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
-    """Once a minute: read every learning arm not retired and retire it at its read, its loss cap or its end; its
+    """Once a minute: start the arms whose `since` day has come (`_start_waiting`), read every learning arm not retired and retire it at its read, its loss cap or its end; its
     dedicated control with it. A failed read keeps `learning_ok` False (their entries refused) and is journalled once
     until a read succeeds."""
     minute = now.floor("min")
     if ex.learning_read_at == minute:
         return
     ex.learning_read_at = minute
+    try:
+        _start_waiting(eng, ex, now)
+    except Exception as exc:    # noqa: BLE001 - nothing starts; the loss caps and kills below are read all the same
+        log.exception("learning arms due to start could not be judged; still refused, tried again next minute")
+        if not any(d.get("action") == START_FAILED for d in eng.decisions):
+            eng.decisions.append({"ts": now.isoformat(), "agent": None, "action": START_FAILED,
+                                  "error": type(exc).__name__})
     from goldbot.engine.exploration_cohort import members
     due = sorted(a for a in ex.arms if ex.arms[a].spec.role == "learning" and a not in ex.retired
                  and a not in members(ex))                       # ADR 0095: a cohort member is read by the cohort
     if not due:
         ex.learning_ok = True
-        _stop(eng, ex, _controls(ex, set()), now)
+        if ctl := _controls(ex, set()):
+            if (reviewed := _reviewed(ex)) is None:     # a data pair's replay-only twin waits for the next read
+                ctl = {a: v for a, v in ctl.items() if ex.arms[a].spec.control_mode != "replay_only"
+                       or not data_arm_kills.recording_after_stop(eng, ex, {a})}
+            _stop(eng, ex, ctl, now, reviewed or ())
         return
     caps = eng.gate.limits.exploration_arms
     try:
@@ -213,6 +339,8 @@ def refresh(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
             reads = {a: read(conn, a, caps.get(a, max(caps.values(), default=0.0)), since_of(ex.arms[a]),
                              read_accounts(eng, ex.arms[a]))
                      for a in due}
+            kills = {a: data_arm_kills.verdict(eng, ex, conn, ex.arms[a], since_of(ex.arms[a]), now) for a in due}
+            reviewed = data_arm_kills.reviewed(conn, ex)
     except Exception as exc:
         ex.learning_ok = False
         log.warning("learning arms' ledger unreadable (%s): learning entries refused", type(exc).__name__)
@@ -239,5 +367,21 @@ def refresh(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
             stops[a] = (LOSS_CAP, f"{LEARNING_RULE}: learning_loss_cap {block.loss_cap_gbp:g} reached", detail)
         elif today > pd.Timestamp(block.until, tz="UTC"):
             stops[a] = (EXPIRED, f"{LEARNING_RULE}: learning_expired after {block.until}", detail)
+        elif (kill := kills[a]) is not None:
+            stops[a] = (kill[0], f"{LEARNING_RULE}: {kill[1]}", {**detail, **kill[2]})
     stops |= _controls(ex, set(stops))
-    _stop(eng, ex, stops, now)
+    _stop(eng, ex, stops, now, reviewed)
+
+
+def _reviewed(ex: Exploration) -> frozenset[str] | None:
+    """`data_arm_kills.reviewed` on a connection of its own, or None when aux.db cannot be read (logged). The caller
+    then leaves the stop of a box-learn pair's replay-only twin (it sends nothing either way) to the next minute's
+    refresh, which reads again: a transient error never leaves the pair stopped without recording until a restart
+    (code re-review of 490f0721). Every other stop goes ahead at once."""
+    try:
+        with ex.db.connection() as conn:
+            return data_arm_kills.reviewed(conn, ex)
+    except Exception as exc:    # noqa: BLE001 - recording only: no entry, order or exit waits on it
+        log.warning("retired arms unreadable for the replay-only pairs (%s); read again next minute",
+                    type(exc).__name__)
+        return None

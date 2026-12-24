@@ -35,7 +35,6 @@ from goldbot.data.calendar import (
     session_table_cache,
 )
 from goldbot.data.econ_calendar import blackout_window
-from goldbot.data.news import engine_shock
 from goldbot.data.quality import DQEvent, bar_errors, stale_feed
 from goldbot.data.resample import IncrementalResampler, mid, resample_bars
 from goldbot.data.store import Store
@@ -55,6 +54,7 @@ from goldbot.engine import (
     downtime,
     exit_quote,
     exploration,
+    exploration_learning,
     frames,
     history,
     key_zones,
@@ -213,6 +213,7 @@ class EngineConfig(shadow_scoring.ModelScoringConfig):     # shadow_score, model
     cost_probe_scheduled: ScheduledProbe = Field(default_factory=ScheduledProbe)   # prereg M1 arm (cost_probe.scheduled_step)
     cost_probe_hours_utc: tuple[str, str] | None = None     # accounts CostProbe.hours_utc (amendment 2026-11-07, 4)
     exploration_config: exploration.ExplorationConfig | None = None   # plan 2026-10-25: demo probe_only arms (ADR 0043)
+    lot: float = Field(0.01, gt=0)      # ADR 0125 4a: accounts.yaml `lot`, asked for by the box-learn-v1 rows
     shadow_max_open: int = Field(3, ge=1)               # settings shadow.max_open_per_agent (ruling 2026-10-19)
     symbol: str = "XAUUSD"
     release_symbol: str = "XAUUSD"   # the release bars' store symbol (canonical; orders use `symbol`; services.engine)
@@ -365,6 +366,7 @@ class Engine:
         # reopen window is unknown; the archive's latest event and newest fetch, for the state file and health
         self._unavailable_since: pd.Timestamp | None = None
         self._unavailable_why: str | None = None
+        self._tier1_fault: str | None = None           # why no calendar can judge the tier-1 window (`blackout.current`)
         self._reopen_fault = False
         self._calendar_seen: tuple[pd.Timestamp | None, pd.Timestamp | None] = (None, None)
         # when each window the gate refuses on ends (tier2_until, reopen_until, holiday), for the owner's displays
@@ -1070,7 +1072,7 @@ class Engine:
                     fx = self._open_risk_fx(p.side, px, p.side * (px - p.sl), tick.ts_utc)
                 risk = open_risk.remaining_stop_risk(side=p.side, lots=p.lots, sl=p.sl, bid=tick.bid, ask=tick.ask,
                                                      contract=self._contract_size() or math.nan, fx=fx)
-            rows.append({"position_id": p.position_id, "side": p.side, "lots": p.lots, "sl": p.sl,
+            rows.append({"position_id": p.position_id, "side": p.side, "lots": p.lots, "sl": p.sl, "tp": p.tp,
                          "risk": round(risk, 2) if risk is not None else None})
             total = None if total is None or risk is None else total + risk
         st.open_risk, self._open_risk_rows = total, rows
@@ -1965,7 +1967,7 @@ class Engine:
             st.combined_size_down = bool(sup.get("size_down", False))
             st.owner_halt = self.center.bus.control().halted if self.center.bus is not None else False
         if self.cfg.news_blackout:
-            ev = self._blackout(tick.ts_utc)
+            ev = self._blackout(tick.ts_utc, now)
             st.in_blackout, st.blackout_kind = ev is not None, (ev.get("kind") or "tier1") if ev else None
         self._entry_windows(tick.ts_utc, now, sessions)
         # design (Account classifier): a broker account trades by its measured class; Unknown (incl. not classified
@@ -2534,18 +2536,9 @@ class Engine:
         except Exception:
             return []
 
-    def _blackout(self, now: pd.Timestamp) -> dict | None:
-        """Tier-1 event in force, else a news shock (calendar 5 min, news 1 min); shock kept apart (ADR 0123 F1)."""
-        self._shock_event = None
-        if self.store is None:
-            return None
-        self._calendar_events(now)
-        hit = blackout_window(self._calendar[1], now, self.cfg.blackout_before_min, self.cfg.blackout_after_min)
-        if self.cfg.shock_blackout_min > 0:          # ADR 0072 M2: the shock is the event unless tier-1 binds (0123)
-            self._news, self._shock_event = engine_shock(self._news, self.store, now, self.cfg)  # 1-minute re-read
-        tier1 = hit is not None and self.gate.limits.blackout_entries
-        self._blackout_event = hit if tier1 else (self._shock_event or hit)
-        return self._blackout_event
+    def _blackout(self, now: pd.Timestamp, now_wall: pd.Timestamp | None = None) -> dict | None:
+        """Tier-1 event in force, else a news shock, and whether the calendar can judge it (`blackout.current`)."""
+        return blackout.current(self, now, now_wall)
 
     def _calendar_events(self, now: pd.Timestamp) -> pd.DataFrame | None:
         """The archived calendar from a day before `now` to two days after, re-read at most every 5 minutes (needs the
@@ -2556,6 +2549,7 @@ class Engine:
         if self._calendar[0] is None or now - self._calendar[0] > pd.Timedelta(minutes=5):
             ev = self.store.read("calendar_events", start=now - pd.Timedelta(days=1), end=now + pd.Timedelta(days=2))
             self._calendar = (now, ev if not ev.empty else pd.DataFrame(columns=["ts_utc", "tier", "title"]))
+            self._calendar_seen = blackout.calendar_seen(ev, self._calendar_seen)
         return None if self._calendar[1].empty else self._calendar[1]
 
     def _holiday_list(self) -> HolidayList | None:
@@ -2585,6 +2579,8 @@ class Engine:
         except Exception as exc:
             tier2, reopen, thin = False, True, False
             why = reopen_fault = f"window computation failed ({type(exc).__name__}: {exc})"
+        st.tier1_calendar_unavailable = self._tier1_fault is not None       # binds every account (`RiskGate`)
+        why = why or self._tier1_fault
         if why is not None and self._unavailable_since is None:
             self._unavailable_since = now
             log.warning("entry windows: calendar_unavailable (%s); entries refused until it clears, exits unaffected",
@@ -2615,15 +2611,12 @@ class Engine:
             except Exception as exc:
                 why = f"calendar unreadable ({type(exc).__name__}: {exc})"
             if ev is not None:
-                self._calendar_seen = (pd.Timestamp(pd.to_datetime(ev["ts_utc"], utc=True).max()),
-                                       pd.Timestamp(pd.to_datetime(ev["received_utc"], utc=True).max())
-                                       if "received_utc" in ev.columns else None)
                 hit = blackout_window(ev, tick_ts, L.tier2.before_min, L.tier2.after_min, tier=2)
                 tier2 = hit is not None
                 if hit is not None:
                     self._window_end("tier2_until",
                                      lambda: pd.Timestamp(hit["ts_utc"]) + pd.Timedelta(minutes=L.tier2.after_min))
-            why = why or calendar_gap(ev, tick_ts)
+            why = why or calendar_gap(ev, tick_ts, now)      # TIER1-CALENDAR-WEEKEND-CLOCK: now is the wall clock live
         if L.reopen.enabled:
             try:
                 reopen = reopen_window(sessions, now, L.reopen)
@@ -2670,7 +2663,8 @@ class Engine:
             return None if x is None or pd.isna(x) else pd.Timestamp(x).isoformat()
         ends = self._window_ends
         holiday = ends.get("holiday")
-        return {"enabled": {"tier2": L.tier2.enabled, "reopen": L.reopen.enabled, "holidays": L.holidays.enabled},
+        return {"enabled": {"tier1": self.cfg.news_blackout and L.blackout_entries, "tier2": L.tier2.enabled,
+                            "reopen": L.reopen.enabled, "holidays": L.holidays.enabled},
                 "tier2_blackout": st.tier2_blackout, "reopen_window": st.reopen_window,
                 "holiday_thin": st.holiday_thin, "calendar_unavailable": st.calendar_unavailable,
                 "calendar_unavailable_since": iso(self._unavailable_since),
@@ -2997,9 +2991,8 @@ class Engine:
             "tick_error": st.tick_error, "tick_error_detail": self._tick_error_detail, "tick_error_since": self._tick_error_since.isoformat() if self._tick_error_since is not None else None,
             # host clock; None while quotes are valid (health FAILs after QUOTE_INVALID_FAIL_S of invalid quotes)
             "quote_invalid_since": self._quote_invalid_since.isoformat() if self._quote_invalid_since is not None else None,
-            "tick_errors_total": self.tick_errors_total, "ticks_dropped": self.ticks_dropped,
+            "tick_errors_total": self.tick_errors_total, "ticks_dropped": self.ticks_dropped, "sessions": session_table_cache(self.sessions),
             "last_tick_error_at": self._last_tick_error_at.isoformat() if self._last_tick_error_at is not None else None,
-            "sessions": session_table_cache(self.sessions),
             # BACKLOG 21: per-agent loss-streak and entry-rate throttle (settings; per agent when on), on the tick clock
             "windows": self._windows_state(),        # BACKLOG 17/18 entry windows (health: check_entry_windows)
             "throttle": self._throttle_state(self._last_tick.ts_utc if self._last_tick is not None else self.clock()),
@@ -3008,7 +3001,7 @@ class Engine:
             # ADR 0010: state from a newer release read by this process, bounded (health: check_schema_skew)
             "schema_skew": schema_skew_summary().model_dump(mode="json"), **history.published(self), **broker_bars.published(self),
             **key_zones.published(self),     # the dashboard's key zones: display only, never read for an order
-            **books.published(self), **shadow_scoring.published(self),  # books, arm registry (R7); ADR 0101
+            **books.published(self), **shadow_scoring.published(self), **exploration_learning.published(self),  # R7; ADR 0101; refused arms
         }
         # one `currency` key: the broker's deposit currency the gate sized with, read once (BACKLOG 28); the account
         # view's copy (None until the first refresh) must not blank it for the supervisor's currency check

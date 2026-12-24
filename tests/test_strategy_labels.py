@@ -53,6 +53,8 @@ def test_arms_sharing_a_family_and_timeframe_on_one_account_have_distinct_varian
 
 
 def test_controls_are_the_random_rules_and_the_arms_registered_with_a_control_share():
+    """Also every spec row of role control, registered or not: since the focus de-registration of 2026-12-19 no account
+    registers I0, W0, VI0, VW0, F1C, G1C or C1H, and their trades must still read as a control's, never a strategy's."""
     cat = load_catalog()
     for arm in ("S0", "S0R", "I0", "W0", "VI0", "VW0", "F1C", "G1C", "C1H"):
         assert cat.arms[arm].is_control, arm
@@ -131,10 +133,26 @@ def test_the_session_day_minimum_of_a_read_comes_from_the_arm_reads_file_and_def
     cat = load_catalog()
     assert {cat.arms[a].read_days for a in ("Z4D", "Z4P", "Z7D", "Z7V", "Z7P", "Z6D", "Z1P", "S1A", "VI2A")} == {20}
     assert cat.arms["XBB15"].read_days == 0 and cat.arms["WFRI"].read_days == 0     # W1 / WFRI register none
-    assert str(cat.arms["Z4D"].retired_day) == "2026-11-06" and cat.arms["Z3V"].retired_day is None  # A5
+    assert str(cat.arms["Z4D"].retired_day) == "2026-11-06"                                           # A5
+    assert str(cat.arms["Z3V"].retired_day) == "2026-12-15"                                           # focus ruling
     mixed = tmp_path / "reads.yaml"
     raw = yaml.safe_load(READS_PATH.read_text())
     raw["min_session_days"]["Z6V"] = 10                                             # a unit's arms disagree
     mixed.write_text(yaml.safe_dump(raw))
     bad = load_catalog(reads_path=mixed)
     assert bad.arms["Z6D"].unit == "Z6D" and not bad.reads_ok                    # fail closed: no unit read
+
+
+def test_an_arm_the_focus_de_registered_keeps_the_sleeve_control_accounts_and_pair_it_ran_with(monkeypatch):
+    """Focus 2026-12-19 (ADR 0125): config/accounts.yaml lost every arm but box-learn-v1's six. The board still labels
+    and pairs their past trades as they ran (config/arm_registrations_pre_focus_1219.yaml): never a Vantage arm against
+    an ICM control, never a control read as a strategy."""
+    from goldbot.ops import accounts as acc_mod
+    from tests.pre_focus import PRE_FOCUS_ACCOUNTS
+    live = load_catalog()
+    monkeypatch.setattr(acc_mod, "ACCOUNTS_FILE", PRE_FOCUS_ACCOUNTS)
+    ran = load_catalog()
+
+    def view(cat):
+        return {k: (a.is_control, a.style, a.accounts, a.control_arm) for k, a in cat.arms.items()}
+    assert view(live) == view(ran)

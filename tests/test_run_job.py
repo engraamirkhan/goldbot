@@ -17,6 +17,9 @@ from goldbot.ops.scheduler import RunJobRefused, Schedule, Scheduler, job_lock_p
 
 REPO = Path(__file__).resolve().parents[1]
 SUNDAY =Schedule(kind="weekly", at="15:00", weekday=6, max_late_hours=6)    # self_retrain's schedule
+# the job the CLI tests run (a row-writing stand-in under its name): self_retrain left JOBS with the focus ruling
+# 2026-12-15 (docs/research/ruling-2026-12-15-focus.md), so the CLI refuses it as unknown; daily_review is kept
+STAND_IN = "daily_review"
 
 
 def ts(s: str) -> pd.Timestamp:
@@ -154,7 +157,7 @@ def test_a_failing_re_run_is_recorded_as_a_failure(tmp_path):
 MONDAY = ts("2026-11-30 09:00")
 
 
-def _cli(tmp_path: Path, name: str = "self_retrain") -> tuple[Clock, Callable[[], list[str]], Callable[[], Scheduler]]:
+def _cli(tmp_path: Path, name: str = STAND_IN) -> tuple[Clock, Callable[[], list[str]], Callable[[], Scheduler]]:
     """The service's failed Sunday run of `name`, and the CLI's scheduler factory with a row-writing stand-in."""
     clock = Clock("2026-11-29 12:00")
     _failed_sunday(tmp_path, clock, name)
@@ -186,9 +189,11 @@ def test_the_cli_prints_the_record_and_exits_0_on_success_1_on_a_failure_and_2_o
 
 # ------------------------------------------------------------------------------- review round 1 (PD decisions 1-8)
 @pytest.mark.parametrize(("name", "why"), [
-    ("tournament", "population.json"), ("saturday_retrain", "population.json"),
-    ("research_director", "population.json"), ("recalibrate", "calibrat"), ("drift_watch", "halt"),
+    ("saturday_retrain", "population.json"), ("drift_watch", "halt"),
     ("restore_drill", "not on the run-job allowlist"),
+    # focus ruling 2026-12-15: no longer in JOBS, so unknown (no allowlist or refusal entry left behind)
+    ("tournament", "unknown job"), ("research_director", "unknown job"), ("recalibrate", "unknown job"),
+    ("self_retrain", "unknown job"),
 ])
 def test_a_job_off_the_allowlist_exits_2_naming_the_reason(tmp_path, capsys, name, why):
     """TS H1/M2, code MEDIUM: the service loads population.json once and saves it whole, so a run-job change to it is
@@ -203,13 +208,21 @@ def test_every_registered_job_is_either_allowed_or_refused_with_a_reason():
     from goldbot.ops.jobs import JOBS
     assert run_job.ALLOWED <= set(JOBS) and set(run_job.REFUSED) <= set(JOBS)
     assert not run_job.ALLOWED & set(run_job.REFUSED)
-    assert {"tournament", "saturday_retrain", "research_director", "recalibrate", "drift_watch"} <= set(run_job.REFUSED)
+    assert {"saturday_retrain", "drift_watch"} <= set(run_job.REFUSED)
     assert run_job.NO_FORCE <= run_job.ALLOWED
 
 
-@pytest.mark.parametrize("name", ["self_retrain", "discovery_nightly", "monthly_walkforward"])
-def test_a_forced_re_run_of_a_k_counted_job_is_refused_only_a_failed_or_missed_slot_runs(tmp_path, capsys, name):
+def test_no_k_counted_job_is_scheduled_after_the_focus_ruling():
+    """self_retrain, discovery_nightly and monthly_walkforward left JOBS 2026-12-15; box-learn-v1's refit joins
+    NO_FORCE with its card."""
+    assert run_job.NO_FORCE == frozenset()
+
+
+def test_a_forced_re_run_of_a_k_counted_job_is_refused_only_a_failed_or_missed_slot_runs(tmp_path, capsys,
+                                                                                         monkeypatch):
     """TS M2: a second look at a succeeded slot of these is an extra trial with no K row."""
+    name = STAND_IN
+    monkeypatch.setattr(run_job, "NO_FORCE", frozenset({name}))
     _, rows, factory = _cli(tmp_path, name)
     assert _main(tmp_path, [name, "--force-rerun"], factory) == 2
     assert "--force-rerun is refused" in capsys.readouterr().err and rows() == []
@@ -219,7 +232,7 @@ def test_a_forced_re_run_of_a_k_counted_job_is_refused_only_a_failed_or_missed_s
 def test_run_job_refuses_root(tmp_path, capsys, monkeypatch):
     _, rows, factory = _cli(tmp_path)
     monkeypatch.setattr(run_job.os, "geteuid", lambda: 0)
-    assert _main(tmp_path, ["self_retrain"], factory) == 2
+    assert _main(tmp_path, [STAND_IN], factory) == 2
     assert "never as root" in capsys.readouterr().err and rows() == []
 
 
@@ -227,7 +240,7 @@ def test_run_job_refuses_a_user_who_does_not_own_aux_db(tmp_path, capsys, monkey
     _, rows, factory = _cli(tmp_path)
     uid = os.getuid()
     monkeypatch.setattr(run_job.os, "geteuid", lambda: uid + 1)
-    assert _main(tmp_path, ["self_retrain"], factory) == 2
+    assert _main(tmp_path, [STAND_IN], factory) == 2
     assert "owner of" in capsys.readouterr().err and rows() == []
 
 
@@ -236,15 +249,15 @@ def test_run_job_refuses_a_directory_that_is_not_the_service_s(tmp_path, capsys)
     _, rows, factory = _cli(tmp_path)
     empty = tmp_path / "elsewhere"
     empty.mkdir()
-    assert run_job.main(["self_retrain"], scheduler=factory, state_dir=empty, clock=lambda: MONDAY) == 2
+    assert run_job.main([STAND_IN], scheduler=factory, state_dir=empty, clock=lambda: MONDAY) == 2
     assert "no aux.db" in capsys.readouterr().err and not list(empty.iterdir())
     with sqlite3.connect(tmp_path / "aux.db") as c:
-        c.execute("DELETE FROM scheduler_jobs WHERE name = 'self_retrain'")
-    assert _main(tmp_path, ["self_retrain"], factory) == 2
+        c.execute("DELETE FROM scheduler_jobs WHERE name = ?", (STAND_IN,))
+    assert _main(tmp_path, [STAND_IN], factory) == 2
     assert "no scheduler_jobs row" in capsys.readouterr().err
     with sqlite3.connect(tmp_path / "aux.db") as c:
         c.execute("DELETE FROM scheduler_heartbeat")
-    assert _main(tmp_path, ["self_retrain"], factory) == 2
+    assert _main(tmp_path, [STAND_IN], factory) == 2
     assert "no scheduler heartbeat" in capsys.readouterr().err and rows() == []
 
 
@@ -262,13 +275,13 @@ def test_run_job_refuses_while_another_job_holds_its_lock_even_with_concurrent(t
     _, rows, factory = _cli(tmp_path)
     fd = _hold(job_lock_path(tmp_path, "backup"))
     try:
-        assert _main(tmp_path, ["self_retrain"], factory) == 2
+        assert _main(tmp_path, [STAND_IN], factory) == 2
         assert "backup is running" in capsys.readouterr().err
-        assert _main(tmp_path, ["self_retrain", "--concurrent"], factory) == 2
+        assert _main(tmp_path, [STAND_IN, "--concurrent"], factory) == 2
         assert "backup is running" in capsys.readouterr().err and rows() == []
     finally:
         os.close(fd)
-    assert _main(tmp_path, ["self_retrain"], factory) == 0 and len(rows()) == 1
+    assert _main(tmp_path, [STAND_IN], factory) == 0 and len(rows()) == 1
 
 
 def test_a_stale_mid_run_record_left_by_a_crashed_scheduler_does_not_block_run_job(tmp_path, capsys):
@@ -281,7 +294,7 @@ def test_a_stale_mid_run_record_left_by_a_crashed_scheduler_does_not_block_run_j
     st.last_started, st.last_finished = MONDAY - pd.Timedelta(days=3), MONDAY - pd.Timedelta(days=4)
     svc._save(["backup"])
     job_lock_path(tmp_path, "backup").touch()                  # its lock file stays; the kernel released the lock
-    assert _main(tmp_path, ["self_retrain"], factory) == 0 and len(rows()) == 1
+    assert _main(tmp_path, [STAND_IN], factory) == 0 and len(rows()) == 1
 
 
 def test_with_self_retrain_held_the_service_runs_limits_job_and_defers_drift_watch_without_a_record(tmp_path, caplog):
@@ -340,9 +353,9 @@ def test_data_capture_limits_and_backup_jobs_never_wait_for_another_job():
 @pytest.mark.parametrize("at", ["2026-11-30 00:55", "2026-11-30 02:30", "2026-11-30 04:09"])
 def test_run_job_refuses_the_discovery_window_unless_concurrent(tmp_path, capsys, at):
     _, rows, factory = _cli(tmp_path)
-    assert _main(tmp_path, ["self_retrain"], factory, now=ts(at)) == 2
+    assert _main(tmp_path, [STAND_IN], factory, now=ts(at)) == 2
     assert "00:55-04:10 UTC" in capsys.readouterr().err and rows() == []
-    assert _main(tmp_path, ["self_retrain", "--concurrent"], factory, now=ts(at)) == 0
+    assert _main(tmp_path, [STAND_IN, "--concurrent"], factory, now=ts(at)) == 0
 
 
 def test_run_job_never_prunes_the_state_of_jobs_it_does_not_register(tmp_path, monkeypatch):
@@ -427,5 +440,5 @@ def test_run_job_lowers_its_own_priority_to_nice_10(tmp_path, monkeypatch):
         return 0 if inc == 0 else inc
     monkeypatch.setattr(run_job.os, "nice", nice)
     _, _, factory = _cli(tmp_path)
-    assert _main(tmp_path, ["self_retrain"], factory) == 0
+    assert _main(tmp_path, [STAND_IN], factory) == 0
     assert seen == [0, 10]

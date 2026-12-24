@@ -439,6 +439,7 @@ LEGS_OK = BM.DataLegs(fill_ok=True, prefix_ok=True, upstream_ok=True)
 def test_round_2_books_17_rows_and_every_one_is_needed() -> None:
     assert len(BM.k_cells()) == 17 and BM.k_cells()[-1] == "rules"
     assert len(BM.require_k_booked(K_ROWS)) == 17
+    assert [r["config"].get("k_eff") for r in K_ROWS] == [None] * 16 + [40]
     for rows in ([], K_ROWS[1:], K_ROWS[:-1]):
         with pytest.raises(BM.KNotBooked):
             BM.require_k_booked(rows)
@@ -464,6 +465,11 @@ def test_history_read_refuses_without_a_booked_read(tmp_path: Path) -> None:
     with pytest.raises(WN.ReadNotBooked):
         BM.history_read(inputs, out, BM.FROZEN, **kw)
     WN.record_read_once(ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": key}, resume_key=key, round_no=2)
+    other = BM.read_key(inputs, BM.FROZEN, family=BM.FAMILY_MODEL, window="learn", label_hash="x",
+                        evidence={"inputs": {"a": "1"}})
+    assert other != key                                                # rebuilt files are another read
+    with pytest.raises(WN.ReadNotBooked):
+        BM.history_read(inputs, out, BM.FROZEN, **{**kw, "evidence": {"inputs": {"a": "1"}}})
     with pytest.raises(BM.LeakSuiteFailed):                            # data legs bind before any fit
         BM.history_read(inputs, out, BM.FROZEN, **{**kw, "data_legs": LEGS_OK.model_copy(update={"fill_ok": False})})
     assert not out.touched.any()
@@ -538,16 +544,27 @@ def test_test_old_starts_on_2008_02_01_and_takes_no_1d_row() -> None:
         BM.assert_final_window(_final(), "confirm")
 
 
+NOM = BM.Nominee(config="C0", learner="lightgbm", tfs=("4h",), mean_v=0.1)
+
+
+def _veto_rows(net: float = 1.0, tf: str = "4h") -> pd.DataFrame:
+    """The nominee's two confirm rows, one of them inside 2021-22."""
+    return pd.DataFrame({"tf": tf, "decision_utc": pd.to_datetime(["2019-03-04", "2021-05-03"], utc=True),
+                         "v": [1.0, net], "v_rand": [0.0, 0.0]})
+
+
+def _conf(tf: str = "4h") -> pd.DataFrame:
+    return pd.concat([_final(tf, "2019-03-04", "2019-03-08"), _final(tf, "2021-05-03", "2021-05-07")], ignore_index=True)
+
+
 def test_evaluator_read_refuses_unless_invoked_with_the_read_key(tmp_path: Path) -> None:
     ledger = tmp_path / "window_reads.jsonl"
     calls: list[int] = []
 
-    def run() -> int:
+    def run() -> pd.DataFrame:
         calls.append(1)
-        return 1
-    nom = BM.Nominee(config="C0", learner="lightgbm", tfs=("4h",), mean_v=0.1)
-    conf = _final(dec="2019-03-04", end="2019-03-08")
-    kw: dict[str, Any] = dict(events=_final(), expected_key="k1", ledger=ledger, nomination=nom, run=run)
+        return _veto_rows()
+    kw: dict[str, Any] = dict(events=_final(), expected_key="k1", ledger=ledger, nomination=NOM, run=run)
     for bad in (dict(read_key=None), dict(read_key=""), dict(read_key="k2")):
         with pytest.raises(BM.EvaluatorRefused):
             BM.evaluator_read("test_old", **{**kw, **bad})
@@ -562,15 +579,42 @@ def test_evaluator_read_refuses_unless_invoked_with_the_read_key(tmp_path: Path)
     assert not calls and not ledger.exists()
     with pytest.raises(WN.ReadOutOfOrder):                       # no learn read / nomination in the ledger yet
         BM.evaluator_read("test_old", read_key="k1", **kw)
-    _scored_round(ledger, 2, "learn-k")
-    WN.record_learn_pass(ledger, BM.FAMILY_MODEL, read_key="learn-k", cells={"4h": "lightgbm"})
+    _nominated(ledger)
     with pytest.raises(WN.ReadOutOfOrder):                       # the confirm veto comes first
         BM.evaluator_read("test_old", read_key="k1", **kw)
-    assert BM.evaluator_read("confirm", read_key="k1", **{**kw, "events": conf}) == 1
-    assert BM.evaluator_read("test_old", read_key="k1", **kw) == 1
+    assert len(BM.evaluator_read("confirm", read_key="k1", **{**kw, "events": _conf()})) == 2
+    assert WN.read_ledger(ledger)[-1]["status"] == WN.VETO_PASSED
+    BM.evaluator_read("test_old", read_key="k1", **kw)
     with pytest.raises(WN.AlreadyRead):
         BM.evaluator_read("test_old", read_key="k1", **kw)
     assert calls == [1, 1]
+
+
+def test_a_failed_veto_ends_the_line_and_no_other_nominee_is_ever_read(tmp_path: Path) -> None:
+    """Quant review 2026-12-24, defect 1: confirm was read for one candidate, test_old then opened for another."""
+    ledger = tmp_path / "window_reads.jsonl"
+    _nominated(ledger)
+    other = BM.Nominee(config="C1", learner="nn", tfs=("1h",), mean_v=0.2)
+    kw: dict[str, Any] = dict(read_key="k1", expected_key="k1", ledger=ledger)
+    with pytest.raises(BM.EvaluatorRefused, match="not the line's nominee"):
+        BM.evaluator_read("confirm", events=_conf("1h"), nomination=other, run=lambda: _veto_rows(tf="1h"), **kw)
+    BM.evaluator_read("confirm", events=_conf(), nomination=NOM, run=lambda: _veto_rows(net=-0.5), **kw)   # 2021 < 0
+    assert WN.read_ledger(ledger)[-1]["status"] == WN.VETO_FAILED
+    for nom, tf in ((NOM, "4h"), (other, "1h")):
+        with pytest.raises((WN.ReadOutOfOrder, BM.EvaluatorRefused)):
+            BM.evaluator_read("test_old", events=_final(tf=tf), nomination=nom, run=lambda: None, **kw)
+    with pytest.raises(WN.AlreadyRead):                                                   # no second try at the veto
+        BM.evaluator_read("confirm", events=_conf(), nomination=NOM, run=_veto_rows, **kw)
+    with pytest.raises(WN.AlreadyRead):
+        WN.record_veto(ledger, BM.FAMILY_MODEL, key="k1", passed={"4h": True})
+
+
+def test_the_veto_needs_net_the_random_control_and_2021_22_on_every_nominated_timeframe() -> None:
+    good = _veto_rows()
+    assert BM.confirm_veto(good, ("4h",)) == {"4h": True}
+    assert BM.confirm_veto(good, ("4h", "1h")) == {"4h": True, "1h": False}                # no row: no pass
+    for bad in (good.assign(v=-1.0), good.assign(v_rand=2.0), good.assign(v=[5.0, -1.0]), good.iloc[:1]):
+        assert BM.confirm_veto(bad, ("4h",)) == {"4h": False}
 
 
 def test_the_final_test_is_holm_over_every_nominated_timeframe() -> None:
@@ -732,6 +776,40 @@ def _scored_round(led: Path, n: int, key: str) -> None:
     WN.record_scoring(led, BM.FAMILY_MODEL, key=key, round_no=n, ref={"read_key": key})
 
 
+def _nominated(led: Path, key: str = "learn-k") -> None:
+    held = NOM.model_dump(mode="json")
+    _scored_round(led, 2, key)
+    WN.record_verdict(led, BM.FAMILY_MODEL, key=key, round_no=2, ref={"nominee": held})
+    WN.record_learn_pass(led, BM.FAMILY_MODEL, read_key=key, cells={"4h": "lightgbm"}, nominee=held)
+
+
+def test_a_repair_before_the_look_restarts_the_round_and_a_failed_leak_leg_closes_the_key(tmp_path: Path) -> None:
+    led, fam = tmp_path / "window_reads.jsonl", BM.FAMILY_MODEL
+
+    def start(key: str) -> None:
+        WN.record_read_once(led, fam, "learn", ref={"read_key": key}, resume_key=key, round_no=2)
+    start("a")
+    WN.record_leak_failed(led, fam, key="a", round_no=2, ref={"shuffle": {"C0/nn": False}})
+    with pytest.raises(WN.AlreadyRead, match="NOT_READY"):
+        start("a")
+    with pytest.raises(WN.AlreadyRead, match="another key"):
+        start("b")
+    WN.record_superseded(led, fam, key="a", round_no=2, ref={"by": "b"})
+    with pytest.raises(WN.AlreadyRead, match="superseded"):
+        start("a")
+    start("b")
+    start("b")
+    assert [r["status"] for r in WN.read_ledger(led)][-2:] == ["started", "resumed"]
+    with pytest.raises(WN.AlreadyRead, match="after the look"):
+        WN.record_verdict(led, fam, key="b", round_no=2, ref={})
+    WN.record_scoring(led, fam, key="b", round_no=2, ref={"read_key": "b"})
+    with pytest.raises(WN.AlreadyRead, match="before the look"):                            # never after the look
+        WN.record_superseded(led, fam, key="b", round_no=2, ref={"by": "c"})
+    WN.record_verdict(led, fam, key="b", round_no=2, ref={})
+    with pytest.raises(WN.AlreadyRead, match="has its verdict"):
+        WN.record_verdict(led, fam, key="b", round_no=2, ref={})
+
+
 def test_read_order_nomination_then_the_confirm_veto_then_test_old(tmp_path: Path) -> None:
     led, fam = tmp_path / "window_reads.jsonl", BM.FAMILY_MODEL
     assert WN.READ_ORDER[fam] == (WN.Window.LEARN, WN.Window.CONFIRM, WN.Window.TEST_OLD)
@@ -743,18 +821,27 @@ def test_read_order_nomination_then_the_confirm_veto_then_test_old(tmp_path: Pat
             final(w)
     WN.record_read_once(led, fam, "learn", ref={"read_key": "k"}, resume_key="k", round_no=2)
     with pytest.raises(WN.ReadNotBooked, match="never scored"):
-        WN.record_learn_pass(led, fam, read_key="k", cells={"4h": "lightgbm"})
+        WN.record_learn_pass(led, fam, read_key="k", cells={"4h": "lightgbm"}, nominee={"a": 1})
     WN.record_scoring(led, fam, key="k", round_no=2, ref={"read_key": "k"})
     with pytest.raises(WN.ReadOutOfOrder):                                    # scored, not nominated
         final("confirm")
-    WN.record_learn_pass(led, fam, read_key="k", cells={"4h": "lightgbm"})
+    with pytest.raises(WN.ReadNotBooked, match="verdict"):                    # scored, no verdict written
+        WN.record_learn_pass(led, fam, read_key="k", cells={"4h": "lightgbm"}, nominee={"a": 1})
+    WN.record_verdict(led, fam, key="k", round_no=2, ref={"nominee": {"a": 1}})
+    for wrong in (None, {"a": 2}):                                            # not the round's own candidate
+        with pytest.raises(WN.ReadNotBooked, match="verdict"):
+            WN.record_learn_pass(led, fam, read_key="k", cells={"4h": "lightgbm"}, nominee=wrong)
+    WN.record_learn_pass(led, fam, read_key="k", cells={"4h": "lightgbm"}, nominee={"a": 1})
     with pytest.raises(WN.AlreadyRead, match="nominee"):                      # one nomination for the whole line
-        WN.record_learn_pass(led, fam, read_key="k", cells={"1h": "nn"})
+        WN.record_learn_pass(led, fam, read_key="k", cells={"1h": "nn"}, nominee={"a": 1})
     with pytest.raises(WN.AlreadyRead, match="no further round"):
         WN.record_read_once(led, fam, "learn", ref={"read_key": "k3"}, resume_key="k3", round_no=3)
     with pytest.raises(WN.ReadOutOfOrder):                                    # the confirm veto first
         final("test_old")
     final("confirm")
+    with pytest.raises(WN.ReadOutOfOrder, match="veto"):                      # read, but no passed veto
+        final("test_old")
+    WN.record_veto(led, fam, key="k", passed={"4h": True})
     final("test_old")
     for w in ("confirm", "test_old"):
         with pytest.raises(WN.AlreadyRead):
@@ -785,6 +872,14 @@ def test_a_round_is_spent_by_its_scoring_row_not_by_its_start(tmp_path: Path) ->
     _scored_round(led, 3, "k3")
     with pytest.raises(ValueError):                                           # a v1 family has no rounds
         WN.record_read_once(led, "box_learn_v1/model", "learn", ref={}, resume_key="k", round_no=2)
+
+
+def test_the_era_marker_is_masked_at_1d_alone_and_every_leaf_holds_20_events() -> None:
+    f = pd.DataFrame({"tier1_event_2h": [1.0, 0.0], "mfi_k1": [1.0, 2.0]})
+    assert BM.mask_at(f, "1d")["tier1_event_2h"].isna().all() and BM.mask_at(f, "1d")["mfi_k1"].notna().all()
+    assert BM.mask_at(f, "4h").equals(f) and f["tier1_event_2h"].notna().all()
+    assert set(BM.MASKED_AT["1d"]) <= set(BF.POOL) - set(BF.GROUPS["D"])
+    assert BM.FROZEN.lgb_min_leaf == 20 * BM.N_TPL == 3600
 
 
 def test_the_pool_pin_is_the_feature_module_as_committed() -> None:

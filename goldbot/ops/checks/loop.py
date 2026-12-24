@@ -7,7 +7,9 @@ depends on is stale or failing, so a silent loop is an alert, not a discovery.
   reviews      state/aux/daily_review/<day>.json for the daily_review job's latest due slot, and the Monday run's
                weekly-<sunday>.json
   proposals    a weekly roll-up with variant proposals that no consumer marked read (daily_review.mark_weekly_consumed)
-               within PROPOSALS_UNREAD_DAYS of being written
+               within PROPOSALS_UNREAD_DAYS of being written. Read ok while its reader (PROPOSALS_READER) is not in
+               goldbot.ops.jobs.JOBS: the focus ruling 2026-12-15 unscheduled weekly_review, but daily_review still
+               writes Monday roll-ups, so the check would FAIL from 8 d on for a consumer switched off by decision
   registry     the latest trial-registry sync a job reported (`registry_sync` in its result) failed, or rows waited in
                state/registry_outbox/ longer than OUTBOX_STALE_H for the Mac publish (scripts/registry_publish.sh).
                Incident 2026-11-13: the brain token is read-only by decision (2026-11-01), the outbox is published by
@@ -61,6 +63,7 @@ WEIGHTS_STALE_H = 36.0          # weekday hours: one missed nightly learner run 
 REVIEW_GRACE_H = 12.0           # the daily_review job's max_late_hours: after it the slot is skipped, not late
 PROPOSALS_UNREAD_DAYS = 8.0     # the research director runs Saturday; a Monday roll-up unread a week later is lost
 PROPOSALS_LOOKBACK_DAYS = 35.0  # older roll-ups are moot: their proposals are judged stale with them
+PROPOSALS_READER = "weekly_review"   # the job that marks roll-ups read; unscheduled by the focus ruling 2026-12-15
 OUTBOX_STALE_H = 36.0           # registry rows waiting for the Mac publish
 ERROR_CHARS = 200
 REGISTRY_JOBS_HINT = "tournament, research_director"   # the jobs that sync it (BACKLOG 142 retired the rest)
@@ -214,6 +217,9 @@ def _proposals(state_dir: Path, now: pd.Timestamp) -> LoopItem:
     files = sorted(root.glob("weekly-*.json")) if root.is_dir() else []
     if not files:
         return LoopItem(writer="proposals", verdict="ok", reason="no weekly roll-up yet")
+    from goldbot.ops.jobs import JOBS  # lazy: the job table is heavy and only needed past this point
+    if PROPOSALS_READER not in JOBS:
+        return LoopItem(writer="proposals", verdict="ok", reason="no reader scheduled (focus 2026-12-15)")
     try:
         read = weekly_consumed(state_dir)
     except (ValueError, OSError) as exc:

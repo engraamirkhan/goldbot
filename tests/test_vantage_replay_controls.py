@@ -11,6 +11,10 @@ from pathlib import Path
 import pytest
 
 from goldbot.ops import accounts as acc_mod
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_accounts import explorer
 
 FOUR = ("LCZ3D", "LCZ5P", "LCZ9D", "LCZ10D")
@@ -18,7 +22,7 @@ FOUR = ("LCZ3D", "LCZ5P", "LCZ9D", "LCZ10D")
 
 def test_the_four_replay_only_controls_are_frozen_and_registered_on_vantage_demo_and_icm_probe() -> None:
     assert acc_mod.SHARED_REPLAY_CONTROLS == {frozenset({"icm-probe", "vantage-demo"}): frozenset(FOUR)}
-    accs = acc_mod.load_accounts(logins=False)
+    accs = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     for account in ("vantage-demo", "icm-probe"):
         assert set(FOUR) <= set(accs[account].exploration.arms), account
     assert acc_mod.shared_arm_problems(accs.values()) == []
@@ -49,7 +53,7 @@ def test_a_shared_control_is_refused_off_the_pair_off_probe_only_or_for_an_unlis
 def test_the_engine_refuses_at_start_a_shared_control_whose_spec_row_could_send(tmp_path: Path) -> None:
     from goldbot.engine import exploration
     from goldbot.research import arms as arms_mod
-    acc = acc_mod.load_accounts(logins=False)["vantage-demo"]
+    acc = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["vantage-demo"]
     cfg = exploration.config_for(acc)
     assert cfg is not None and set(FOUR) <= {a.arm_id for a in cfg.arms}
     text = (arms_mod.REPO_ROOT / "config" / "exploration_arms.yaml").read_text()

@@ -15,6 +15,10 @@ import pytest
 from goldbot.instruments import registry
 from goldbot.ops import accounts as acc_mod
 from goldbot.research import arm_rules, arms
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_learning_mi import (  # the multi-instrument learning pairs (learning-mi-2026-11-02.md)
     MI_ARMS,
     MI_CONTROLS,
@@ -50,6 +54,7 @@ FORWARD_ONLY |= {"GD1D", "GD1P", "GD1CD", "GD1CP"}     # GD-1 A1 on demo (prereg
 FORWARD_ONLY |= {"RBR15", "RBR1H", "RBR4H", "RBRC15", "RBRC1H", "RBRC4H"}   # replay-only red-box (amendment 2026-11-24)
 FORWARD_ONLY |= {"RBR15RL"}             # rl-v1 (prereg-2026-11-30-rl-v1.md section 7): RBR15's rule body, forward only
 FORWARD_ONLY |= {"RBR15GEO"}            # geo-v1 (prereg-2026-12-11-geo-v1.md section 7); the Z*GEO rows are H-81 rules
+FORWARD_ONLY |= {"BXL15", "BXL1H", "BXL4H", "BXLC15", "BXLC1H", "BXLC4H"}   # box-learn-v1 A4 demo take-all
 # account -> arm id -> (style, max_loss, control_share)
 HOSTS: dict[str, dict[str, tuple[str, float, float | None]]] = {
     "icm-probe": {"KA15": ("scalp", 6.5, None), "XC15": ("scalp", 6.5, 0.10),
@@ -75,7 +80,7 @@ def spec() -> dict[str, arms.Arm]:
 
 @pytest.fixture(scope="module")
 def accounts() -> dict[str, acc_mod.Account]:
-    return acc_mod.load_accounts(logins=False)
+    return acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
 
 
 def test_every_wave_two_arm_is_frozen_under_the_rule_that_implements_it(spec) -> None:
@@ -186,5 +191,5 @@ def test_wave_two_order_id_keys_never_collide(spec) -> None:
 
 def test_live_accounts_stay_disabled_and_no_login_is_written(accounts) -> None:
     assert not accounts["icm-live"].enabled and not accounts["vantage-live"].enabled
-    raw = (SPEC.parent / "accounts.yaml").read_text()
+    raw = PRE_FOCUS_ACCOUNTS.read_text()
     assert all(line.split("#")[0].strip() == "login: null" for line in raw.splitlines() if "login:" in line.split("#")[0])

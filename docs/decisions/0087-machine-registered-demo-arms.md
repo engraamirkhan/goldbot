@@ -1,5 +1,7 @@
 # 0087: Machine-registered demo arms: no weekly cap, no PR per arm (amends 0045)
 
+**Superseded in part by [ADR 0125](0125-focus-box-learn-no-spend.md) (focus of record, owner 2026-12-15):** machine-registered demo arms stop; the only demo arms are box-learn-v1's.
+
 Status: Proposed (research-director, 2026-11-18). Needs quant-reviewer and trading-safety-reviewer sign-off.
 Amends ADR 0045 for **machine-registered demo arms only**. Takes effect only after the red-box week ends
 (2026-11-22 22:00 UTC) and after it is implemented through the normal lane. Nothing here touches the red-box week.

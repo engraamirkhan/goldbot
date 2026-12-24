@@ -401,6 +401,10 @@ def _rows_of(ledger: Path, family: str, window: Window) -> list[dict[str, Any]]:
 
 LEARN_PASS = "learn_pass"
 SCORING = "scoring"
+VERDICT = "verdict"                     # a round's one written verdict
+SUPERSEDED = "superseded"               # a start given up before its look, under a signed note
+LEAK_FAILED = "leak_failed"             # a failed leak leg: the round is NOT_READY under that key
+VETO_PASSED, VETO_FAILED = "veto_passed", "veto_failed"
 
 
 def _check_order(ledger: Path, family: str, w: Window) -> None:
@@ -415,11 +419,37 @@ def _check_order(ledger: Path, family: str, w: Window) -> None:
     for prev in order[:order.index(w)]:
         if not any(r.get("window") == prev.value and r.get("status") != LEARN_PASS for r in rows):
             raise ReadOutOfOrder(f"{family!r}: {w.value} opens only after {prev.value} was read")
+    if w is Window.TEST_OLD and family in LEARN_ROUNDS and not any(r.get("status") == VETO_PASSED for r in rows):
+        raise ReadOutOfOrder(f"{family!r}: test_old opens only after the confirm veto passed")
 
 
-def record_learn_pass(ledger: Path | str, family: str, *, read_key: str, cells: Mapping[str, Any]) -> None:
+def nominee_of(ledger: Path | str, family: str) -> dict[str, Any] | None:
+    """The line's one nominee as its `learn_pass` row holds it."""
+    got = [r["ref"].get("nominee") for r in read_ledger(ledger) if r.get("family") == family
+           and r.get("status") == LEARN_PASS]
+    return got[0] if got else None
+
+
+def record_veto(ledger: Path | str, family: str, *, key: str, passed: Mapping[str, bool]) -> None:
+    """The confirm veto's result, once, per nominated T: any T that fails ends the line (ruling 2026-12-24 section 4,
+    points 4 and 5)."""
+    p = Path(ledger)
+    with locked_ledger(p) as fd:
+        rows = _rows_of(p, family, Window.CONFIRM)
+        if not passed or not any((r.get("ref") or {}).get("read_key") == key for r in rows):
+            raise ReadNotBooked(f"{family!r}: no confirm read {key!r} to record a veto for")
+        if any(r.get("status") in (VETO_PASSED, VETO_FAILED) for r in rows):
+            raise AlreadyRead(f"{family!r} has its veto result")
+        append_row(fd, {"family": family, "window": Window.CONFIRM.value, "key": key,
+                        "status": VETO_PASSED if all(passed.values()) else VETO_FAILED,
+                        "ts": pd.Timestamp.now(tz="UTC").isoformat(), "ref": {"read_key": key, "passed": dict(passed)}})
+
+
+def record_learn_pass(ledger: Path | str, family: str, *, read_key: str, cells: Mapping[str, Any],
+                      nominee: Mapping[str, Any] | None = None) -> None:
     """Record that `family`'s booked learn read (ref read_key) gave a PASS in `cells`: the precondition of its
-    test_old read (READ_ORDER). Refused without that learn read in the ledger or without a PASS cell."""
+    test_old read (READ_ORDER). Refused without that learn read in the ledger or without a PASS cell. A family in
+    LEARN_ROUNDS nominates once, exactly the `nominee` its round's verdict row holds."""
     if not cells:
         raise ValueError("a learn PASS needs at least one PASS cell")
     p = Path(ledger)
@@ -432,9 +462,15 @@ def record_learn_pass(ledger: Path | str, family: str, *, read_key: str, cells: 
                 raise AlreadyRead(f"{family!r} has its one nominee already")
             if not any(r.get("status") == SCORING and r.get("key") == read_key for r in rows):
                 raise ReadNotBooked(f"{family!r}: read {read_key!r} was never scored")
+            held = [(r.get("ref") or {}).get("nominee") for r in rows
+                    if r.get("status") == VERDICT and r.get("key") == read_key]
+            if nominee is None or held != [dict(nominee)]:
+                raise ReadNotBooked(f"{family!r}: {nominee!r} is not the candidate of the verdict of {read_key!r}")
         append_row(fd, {"family": family, "window": Window.LEARN.value, "status": LEARN_PASS, "key": read_key,
                         "ts": pd.Timestamp.now(tz="UTC").isoformat(), "ref": {"read_key": read_key,
-                                                                               "cells": dict(cells)}})
+                                                                               "cells": dict(cells),
+                                                                               **({} if nominee is None else
+                                                                                  {"nominee": dict(nominee)})}})
 
 
 def _check_round(ledger: Path, family: str, round_no: int, key: str | None) -> None:
@@ -446,7 +482,12 @@ def _check_round(ledger: Path, family: str, round_no: int, key: str | None) -> N
     mine = [r for r in rows if r.get("round") == round_no]
     if any(r.get("status") == SCORING for r in mine):
         raise AlreadyRead(f"{family!r} round {round_no} was scored: only a re-score of its saved decisions is left")
-    if any(r.get("key") != key for r in mine):
+    gone = {r.get("key") for r in mine if r.get("status") == SUPERSEDED}
+    if key in gone:
+        raise AlreadyRead(f"{family!r} round {round_no}: this key was superseded")
+    if any(r.get("key") == key and r.get("status") == LEAK_FAILED for r in mine):
+        raise AlreadyRead(f"{family!r} round {round_no} is NOT_READY: a leak leg failed; the quant rules on it")
+    if any(r.get("key") != key and r.get("key") not in gone for r in mine):
         raise AlreadyRead(f"{family!r} round {round_no} was started under another key")
     scored = {r.get("round") for r in rows if r.get("status") == SCORING}
     if missing := [n for n in LEARN_ROUNDS[family] if n < round_no and n not in scored]:
@@ -456,6 +497,38 @@ def _check_round(ledger: Path, family: str, round_no: int, key: str | None) -> N
 def check_round(ledger: Path | str, family: str, round_no: int, key: str) -> None:
     """Refuse, without writing, a round `record_read_once` would refuse to start under `key`."""
     _check_round(Path(ledger), family, round_no, key)
+
+
+def _mark(ledger: Path | str, family: str, status: str, *, key: str, round_no: int, ref: Mapping[str, Any],
+          after_look: bool) -> None:
+    """One `status` row of a round started under `key`, on the right side of its look, once."""
+    p = Path(ledger)
+    with locked_ledger(p) as fd:
+        mine = [r for r in _rows_of(p, family, Window.LEARN) if r.get("round") == round_no]
+        if not any(r.get("key") == key for r in mine):
+            raise ReadNotBooked(f"{family!r} round {round_no} was never started under {key!r}")
+        if any(r.get("status") == SCORING for r in mine) != after_look:
+            raise AlreadyRead(f"{family!r} round {round_no}: {status} belongs {'after' if after_look else 'before'} "
+                              "the look")
+        if any(r.get("status") == status and (after_look or r.get("key") == key) for r in mine):
+            raise AlreadyRead(f"{family!r} round {round_no} has its {status} row")
+        append_row(fd, {"family": family, "window": Window.LEARN.value, "status": status, "key": key,
+                        "ts": pd.Timestamp.now(tz="UTC").isoformat(), "ref": dict(ref), "round": round_no})
+
+
+def record_superseded(ledger: Path | str, family: str, *, key: str, round_no: int, ref: Mapping[str, Any]) -> None:
+    """Give up a round's start before its look, so a repaired one can start under a new key (`ref`: the signed note)."""
+    _mark(ledger, family, SUPERSEDED, key=key, round_no=round_no, ref=ref, after_look=False)
+
+
+def record_leak_failed(ledger: Path | str, family: str, *, key: str, round_no: int, ref: Mapping[str, Any]) -> None:
+    """A failed leak leg: NOT_READY under this key, no look spent."""
+    _mark(ledger, family, LEAK_FAILED, key=key, round_no=round_no, ref=ref, after_look=False)
+
+
+def record_verdict(ledger: Path | str, family: str, *, key: str, round_no: int, ref: Mapping[str, Any]) -> None:
+    """A round's one verdict (`ref`: the file's sha256 and the round's candidate)."""
+    _mark(ledger, family, VERDICT, key=key, round_no=round_no, ref=ref, after_look=True)
 
 
 def record_scoring(ledger: Path | str, family: str, *, key: str, round_no: int, ref: Mapping[str, Any]) -> None:
@@ -497,7 +570,7 @@ def record_read_once(ledger: Path | str, family: str, window: Window | str, *, r
         status = "started"
         if rounds is not None:
             _check_round(p, family, int(round_no or 0), resume_key)
-            status = "resumed" if any(r.get("round") == round_no for r in prior) else "started"
+            status = "resumed" if any(r.get("round") == round_no and r.get("key") == resume_key for r in prior) else "started"
         elif prior:
             resumable = (len(prior) == 1 and resume_key is not None and prior[0].get("key") == resume_key)
             if not resumable:

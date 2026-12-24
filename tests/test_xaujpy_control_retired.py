@@ -10,6 +10,10 @@ from goldbot.engine.exploration import SPEC_PATH
 from goldbot.ops import accounts as acc_mod
 from goldbot.research.arms import arm_hash, load_arms
 
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
+
 ARM = "I0-XAUJPY"
 
 
@@ -21,7 +25,7 @@ def test_i0_xaujpy_is_retired_on_2026_11_09_under_the_control_thinning_rule_with
 
 
 def test_i0_xaujpy_cannot_enter_on_any_account_that_registers_it():
-    accs = acc_mod.load_accounts(logins=False)
+    accs = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     hosts = [acc for acc in accs.values() if ARM in acc.exploration.arms]
     assert hosts, "no account registers I0-XAUJPY: the retirement check would prove nothing"
     for acc in hosts:

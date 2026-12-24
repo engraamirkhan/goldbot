@@ -5,20 +5,25 @@ box_learn_features_build.py and box_learn_synth_build.py under ~/tmp/box-learn/v
     # the per-event prefix leg alone (no label, nothing booked); a killed run resumes where it stopped
     uv run --extra dl python scripts/research/box_learn_stage_b.py legs --out ~/tmp/box-learn/v2/legs
     # the whole read path on PERMUTED labels, scratch ledger and outputs; --fold YEAR: one walk-forward fold, timed
-    uv run --extra dl python scripts/research/box_learn_stage_b.py rehearse --registry <copy> \
-        --ledger ~/tmp/box-learn/v2/rehearsal/ledger.jsonl --out ~/tmp/box-learn/v2/rehearsal
+    uv run --extra dl python scripts/research/box_learn_stage_b.py rehearse --registry <copy> \\
+        --ledger ~/tmp/box-learn/v2/rehearsal/<name>/ledger.jsonl --out ~/tmp/box-learn/v2/rehearsal/<name>
     # the round's read (its K rows booked by the evaluator on the registry of record)
-    uv run --extra dl python scripts/research/box_learn_stage_b.py read --registry <registry> --ledger <ledger> \
-        [--legs-from ~/tmp/box-learn/v2/legs/legs-passed.json]
+    uv run --extra dl python scripts/research/box_learn_stage_b.py read --registry <registry> --ledger <ledger> \\
+        --rehearsal ~/tmp/box-learn/v2/rehearsal/<name>/rehearsal.json [--legs-from ~/tmp/box-learn/v2/legs/legs-passed.json]
     # after a crash in the scoring: the same statistics from the saved decisions, nothing refitted
     uv run --extra dl python scripts/research/box_learn_stage_b.py rescore --registry <registry> --ledger <ledger>
 
-`read` is refused on a dirty tree, on a verdict already written, on a ledger whose round cannot take the booking, below
-500 prefix events per T, on a label spec other than the signed one and on any failed data leg, all before the read key
-is started; so is an environment that cannot fit either learner (`preflight`). The ledger row carries the commit, the
-lock file's sha256 and the sha256 of every input. Then the model leak legs (binding, booleans only) and the fits. The
-decisions are saved, the `scoring` row spends the look, and only then is anything scored. A crash before that row may
-be rerun under the identical key; after it only `rescore` is left (ruling section 1.5).
+`read` is refused on a dirty tree, on a draft card, on a verdict already written, on any ledger but the one of record
+(`LEDGER`, with the v1 rows), without a completed rehearsal of the same commit, lock file and inputs, below 500 real and
+100 synthetic prefix events per T, on a label spec other than the signed one and on any failed data leg, all before the
+round is started; so is an environment that cannot fit either learner (`preflight`). The key covers the commit and the
+sha256 of every input. Then the model leak legs (booleans only; a failed one closes the key as NOT_READY) and the fits.
+The decisions are saved, the `scoring` row spends the look, only then is anything scored, and the `verdict` row closes
+the round. A crash before the look may be rerun under the identical key; a repair of the code before the look starts a
+new key with `--quant-note`, a committed file signed by the quant. After the look only `rescore` is left, once, on
+unchanged inputs; a repair then may touch the scoring code alone, never the rules it is read by (quant review
+2026-12-24). A crash after the verdict row leaves `rescore` the combination table only.
+A rehearsal runs on labels moved between events and of random sign, and writes no outcome statistic.
 `--legs-from`: the prefix leg's evidence may come from a `legs` ledger (quant ruling 2026-12-21, L1-L7): the events it
 passed are not rebuilt again, the rest are, and the read refuses unless the ledger's commit is an ancestor whose prefix
 code is the same, its run key (commit, size 500, seed, input sha256s) is the read's, no `legs` process runs and no C5,
@@ -74,9 +79,11 @@ BARS = Path.home() / "myproject" / "goldbot" / "raw"
 WINDOWS = ("learn_old", "learn")
 WINDOW_TFS = {"learn_old": BM.LEARN_OLD_TFS, "learn": BM.PRIMARY_TFS}         # v2 ruling section 3
 PREFIX_WORKERS = 6
+SYNTH_MIN = 100                                     # quant review 2026-12-24, change 8: synthetic events per T
 PREFIX_MIN = 500                                    # errata rev 5e item 36: seeded events per T in the binding read
 WARMUP_DAYS = 560                                   # = box_learn_stage_a.WARMUP_DAYS
-UPSTREAM = ("tests/test_box_learn.py", "tests/test_box_learn_features.py", "tests/test_key_levels.py")
+UPSTREAM = ("tests/test_box_learn.py", "tests/test_box_learn_features.py", "tests/test_key_levels.py",
+            "tests/test_box_learn_synth.py")
 LEVEL_COLS = tuple(c for c in BC.DECISION_COLS if c != "event_id")       # event_id is the key the rows are matched on
 FEATURE_KEYS = ["decision_utc", "side", "tf", "level"]                    # what the Stage A feature build passed
 PERMUTED = "REHEARSAL-PERMUTED|"                    # in every rehearsal's label hash: its key is never the read's
@@ -87,6 +94,17 @@ HARNESS = "scripts/research/box_learn_stage_b.py"
 LABEL_HASH = "79fa51af0aadbc8bed88918f058df0e7063f63f0121768194bc1630cfad664d7"
 SWAP_V2 = {"long_usd_per_lot": -60.0, "short_usd_per_lot": -20.0, "triple_weekday": 2, "server_tz": "Europe/Athens",
             "contract_oz": 100.0, "ref_price_usd": 3900.0, "seven_night": False}
+# the ledger of record: this file, beginning with the rows it held when v1 closed (their sha256)
+LEDGER = Path.home() / "tmp" / "box-learn" / "stage-b" / "official" / "window_reads.jsonl"
+LEDGER_HEAD = (4, "92d93a4b6b9c6a477ea6a03886a7646edabe1d0520da5df9bcec4f62087e8ff5")
+MODEL = "goldbot/research/box_learn_model.py"
+# after the look a repair may touch these definitions alone: never `verdict`, `keep_test`, `nominee`, a constant or a fit
+SCORING_CODE = {MODEL: {"score", "score_round", "policy_value", "_val", "_win_rates", "_dsr", "_mix", "c_rand_draw",
+                        "perm_expectation", "cluster_bound", "cluster_bounds", "CellStats", "HistoryRead",
+                        "combination_table", "discover_rules", "_leaf_rules", "_match", "_snap", "Rule", "RuleRead",
+                        "interaction_report", "friedman_h", "_sample_rows"},
+                HARNESS: {"rescore", "_report", "_rules"}}
+SIGNED = "Signed: quant-reviewer"
 # L1: what may differ between the legs ledger's commit and the read's (docs/ covers the card errata and fragments)
 LEGS_FROM_PATHS = (HARNESS, "tests/test_box_learn_stage_b.py", "HANDOFF.md")
 
@@ -143,7 +161,8 @@ def load(stage_a: Path, synth: Path, tfs: list[str], spec: BL.LabelSpec, *, c5_r
             man = json.loads((d / "manifest.json").read_text())
             if bool(man.get("synthetic")) != fake or man["window"] != w:
                 raise SystemExit(f"REFUSED: {d} is not the {'synthetic' if fake else 'real'} build of {w}")
-            feats = {tf: BM.apply_c5(pd.read_parquet(d / f"features_{tf}.parquet"), failed) for tf in mine}
+            feats = {tf: BM.mask_at(BM.apply_c5(pd.read_parquet(d / f"features_{tf}.parquet"), failed), tf)
+                     for tf in mine}
             inp, out, i = BM.load_window(d, mine, feats, spec)
             inp.events["synthetic"] = fake
             info[f"synth/{w}" if fake else w] = {**i, "label_hash": man["label_hash"]}
@@ -159,10 +178,10 @@ def load(stage_a: Path, synth: Path, tfs: list[str], spec: BL.LabelSpec, *, c5_r
     return inp, out, info
 
 
-def fill_leg(stage_a: Path, tfs: list[str], spec: BL.LabelSpec) -> dict[str, Any]:
+def fill_leg(stage_a: Path, synth: Path, tfs: list[str], spec: BL.LabelSpec) -> dict[str, Any]:
     res = {}
-    for w in WINDOWS:
-        d, mine = stage_a / w, [t for v, t in cells_of(tfs) if v == w]
+    for tag, root, w in [*(("", stage_a, w) for w in WINDOWS), *(("synth/", synth, w) for w in WINDOWS)]:
+        d, mine = root / w, [t for v, t in cells_of(tfs) if v == w and (not tag or t in BS.SHIFTS_H)]
         if not mine:
             continue
         cands = pd.concat([pd.read_parquet(d / f"candidates_{tf}.parquet",
@@ -170,48 +189,56 @@ def fill_leg(stage_a: Path, tfs: list[str], spec: BL.LabelSpec) -> dict[str, Any
         ent = pd.read_parquet(d / "entries.parquet")
         ent = ent[ent["tf"].isin(mine)]
         rows = pd.read_parquet(d / "rows_1m.parquet")
-        res[w] = BM.fill_leg(cands, ent, rows, spec,
+        res[tag + w] = BM.fill_leg(cands, ent, rows, spec,
                              delay_s=lambda tf, dec: A.send_delay_s(f"BXL{tf}", tf, dec))
     return {"ok": all(r["ok"] for r in res.values()), **res}
 
 
 def prefix_leg(stage_a: Path, tfs: Sequence[str], n: int, seed: int, bars_dir: Path, *,
                passed: Mapping[str, list[str]] | None = None,
-               save: Callable[[str, list[str]], None] | None = None, workers: int | None = None) -> dict[str, Any]:
+               save: Callable[[str, list[str]], None] | None = None, workers: int | None = None,
+               synth: Path | None = None, n_synth: int = 0) -> dict[str, Any]:
     """Per-event prefix truncation (section B4, errata rev 5e item 36): `n` seeded events per T over both fit windows,
     every decision-time candidate column and every POOL column C5 does not mask rebuilt from the minutes (and calendar
     rows) known at each decision, bit-identical. `passed`: per cell (window/T), the events an earlier run found
-    identical, not checked again; `save` gets that list after each event."""
+    identical, not checked again; `save` gets that list after each event. `synth`: also `n_synth` seeded synthetic
+    events per T, rebuilt on their shifted clock (cells synth/window/T)."""
     masked = BM.c5_failed(BM.C5_RESULT, required=False)            # no C5 result: nothing is masked, all compared
     calendar = read_us_calendar_files(bars_dir / "calendar")
     res: dict[str, Any] = {}
     rng = np.random.default_rng(seed)
-    for tf in tfs:
-        sizes = {w: len(pd.read_parquet(stage_a / w / f"candidates_{tf}.parquet", columns=["event_id"]))
+    rng_synth = np.random.default_rng(seed + 1)                     # its own draw: the real picks do not move
+    for tag, root, tf in [*(("", stage_a, tf) for tf in tfs),
+                          *(("synth/", synth, tf) for tf in tfs if synth and n_synth and tf in BS.SHIFTS_H)]:
+        assert root is not None
+        size, draw = (n_synth, rng_synth) if tag else (n, rng)
+        sizes = {w: len(pd.read_parquet(root / w / f"candidates_{tf}.parquet", columns=["event_id"]))
                  for w, t in cells_of([tf]) for _ in [t]}
-        pick_all = np.sort(rng.choice(sum(sizes.values()), size=min(n, sum(sizes.values())), replace=False))
+        pick_all = np.sort(draw.choice(sum(sizes.values()), size=min(size, sum(sizes.values())), replace=False))
         off = 0
         for w in sizes:
             mine = pick_all[(pick_all >= off) & (pick_all < off + sizes[w])] - off
             off += sizes[w]
-            cell = f"{w}/{tf}"
+            cell = f"{tag}{w}/{tf}"
             if len(mine):
                 done = list((passed or {}).get(cell, []))
                 log(f"prefix leg {cell}: {len(mine)} events, {len(done)} of them passed in an earlier run")
-                res[cell] = _prefix_cell(stage_a, w, tf, mine, bars_dir, calendar, masked, done,
+                res[cell] = _prefix_cell(root, w, tf, mine, bars_dir, calendar, masked, done,
                                          functools.partial(save, cell) if save else None, workers or PREFIX_WORKERS)
                 log(f"prefix leg {cell}: {res[cell]}")
     return {"ok": all(v["ok"] for v in res.values()), **res}
 
 
-def prefix_complete(p: Mapping[str, Any], tfs: Sequence[str], n: int, masked: Sequence[str]) -> bool:
-    """Every window x T cell passed, over every decision column and unmasked POOL column, `n` events per T."""
+def prefix_complete(p: Mapping[str, Any], tfs: Sequence[str], n: int, masked: Sequence[str], n_synth: int = 0) -> bool:
+    """Every window x T cell passed, over every decision column and unmasked POOL column, `n` events per T and
+    `n_synth` synthetic ones per T that has them."""
     want = (len(LEVEL_COLS), len(BF.POOL) - len(masked))
-    for tf in tfs:
-        cells = [p.get(f"{w}/{t}") for w, t in cells_of([tf])]
+    for tag, tf, size in [*(("", tf, n) for tf in tfs),
+                          *(("synth/", tf, n_synth) for tf in tfs if n_synth and tf in BS.SHIFTS_H)]:
+        cells = [p.get(f"{tag}{w}/{t}") for w, t in cells_of([tf])]
         if not all(c and c["ok"] and (c["level_columns"], c["feature_columns"]) == want for c in cells):
             return False
-        if sum(c["events"] for c in cells if c) != n:
+        if sum(c["events"] for c in cells if c) != size:
             return False
     return bool(p["ok"])
 
@@ -347,9 +374,15 @@ def _rebuild_one(i: str) -> pd.DataFrame:
     dec = pd.Timestamp(c.loc[i, "decision_utc"])
     cut = bars.iloc[:int(np.searchsorted(vis, dec.value, side="right"))]         # in visible order: a slice, no copy
     known = calendar[np.asarray(utc_index(calendar["available_utc"]) <= dec)]
+    end = dec + pd.Timedelta(1, "ns")
     try:
-        lev = BC.build_candidates(cut, tf, dec, dec + pd.Timedelta(1, "ns"), as_of=dec).set_index("event_id")
-        f = BF.build_features(c.loc[[i], FEATURE_KEYS], cut, calendar=known)
+        if "shift_h" in c.columns:                                 # a synthetic row: T's bars on its own clock
+            h = int(c.loc[i, "shift_h"])
+            lev = BS.candidates(cut, tf, h, dec, end, as_of=dec).set_index("event_id")
+            f = BS.features(c.loc[[i], FEATURE_KEYS], cut, known, tf, h)
+        else:
+            lev = BC.build_candidates(cut, tf, dec, end, as_of=dec).set_index("event_id")
+            f = BF.build_features(c.loc[[i], FEATURE_KEYS], cut, calendar=known)
     except Exception as exc:
         raise RuntimeError(f"prefix leg: the {tf} event {i} ({dec}) did not rebuild: {exc!r}") from exc
     return pd.concat([lev.reindex([i])[list(LEVEL_COLS)], f[pool].add_prefix("feature:")], axis=1)
@@ -361,11 +394,12 @@ def upstream() -> dict[str, Any]:
     return {"ok": p.returncode == 0, "tail": p.stdout.strip().splitlines()[-1:] if p.stdout else []}
 
 
-def legs_run(stage_a: Path, tfs: Sequence[str], n: int, commit: str) -> dict[str, Any]:
+def legs_run(stage_a: Path, tfs: Sequence[str], n: int, commit: str, synth: Path, n_synth: int) -> dict[str, Any]:
     """The run key of a legs ledger: the events it saved are evidence only under this commit, size, seed and inputs."""
-    return {"commit": commit, "n": n, "seed": BM.FROZEN.boot_seed,
-            "inputs_sha256": {f"{w}/{k}_{tf}": sha256(stage_a / w / f"{k}_{tf}.parquet")
-                              for w, tf in cells_of(tfs) for k in ("candidates", "features")}}
+    return {"commit": commit, "n": n, "n_synth": n_synth, "seed": BM.FROZEN.boot_seed,
+            "inputs_sha256": {f"{tag}{w}/{k}_{tf}": sha256(root / w / f"{k}_{tf}.parquet")
+                              for tag, root in (("", stage_a), ("synth/", synth)) for w, tf in cells_of(tfs)
+                              if not tag or (n_synth and tf in BS.SHIFTS_H) for k in ("candidates", "features")}}
 
 
 def legs(a: argparse.Namespace) -> int:
@@ -374,7 +408,7 @@ def legs(a: argparse.Namespace) -> int:
     another run that holds passed events is refused, never reset (quant ruling 2026-12-21, gap 1: it may be the read's
     `--legs-from` evidence); move it aside or pass another --out."""
     tfs = list(BM.PRIMARY_TFS)
-    run = legs_run(a.stage_a, tfs, a.prefix_n, clean_commit())
+    run = legs_run(a.stage_a, tfs, a.prefix_n, clean_commit(), a.synth, a.prefix_synth_n)
     a.out.mkdir(parents=True, exist_ok=True)
     path = a.out / "legs-passed.json"
     old = json.loads(path.read_text()) if path.exists() else {}
@@ -388,7 +422,7 @@ def legs(a: argparse.Namespace) -> int:
         passed[cell] = ids
         write_atomic(path, json.dumps({"run": run, "passed": passed}).encode())
     p = prefix_leg(a.stage_a, tfs, a.prefix_n, BM.FROZEN.boot_seed, a.bars_dir, passed=dict(passed), save=save,
-                   workers=a.prefix_workers)
+                   workers=a.prefix_workers, synth=a.synth, n_synth=a.prefix_synth_n)
     print(json.dumps({"commit": run["commit"], **p}, indent=2, default=str))
     return 0 if p["ok"] else 1
 
@@ -403,13 +437,12 @@ def require_label_spec(spec: BL.LabelSpec, info: Mapping[str, Any]) -> None:
         raise SystemExit(f"REFUSED: the runtime swap {spec.swap.model_dump()} is not the card's {SWAP_V2}")
 
 
-def prefix_code(src: str) -> dict[str, str]:
-    """The AST of every top-level function, assignment and import the prefix leg reaches from `prefix_leg` and
-    `prefix_complete` (by name, transitively), keyed by name. Line numbers and comments are not part of it."""
-    tree = ast.parse(src)
+def definitions(src: str) -> tuple[dict[str, str], dict[str, set[str]]]:
+    """The AST of every top-level definition by name (any other statement under its own text), and the names each uses.
+    Line numbers and comments are not part of it."""
     defs: dict[str, str] = {}
     refs: dict[str, set[str]] = {}
-    for node in tree.body:
+    for node in ast.parse(src).body:
         names: list[str] = []
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             names = [node.name]
@@ -422,9 +455,17 @@ def prefix_code(src: str) -> dict[str, str]:
                 defs[name] = f"{getattr(node, 'module', None)}:{al.name}:{al.asname}"
                 refs[name] = set()
             continue
-        for name in names:
-            defs[name] = ast.dump(node)
-            refs[name] = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+        dump = ast.dump(node)
+        is_doc = isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+        for name in names or ([] if is_doc else [f"<{dump[:300]}>"]):
+            defs[name] = defs.get(name, "") + dump                 # defined twice: both count
+            refs[name] = refs.get(name, set()) | {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+    return defs, refs
+
+
+def prefix_code(src: str) -> dict[str, str]:
+    """`definitions` the prefix leg reaches from `prefix_leg` and `prefix_complete` (by name, transitively)."""
+    defs, refs = definitions(src)
     todo, seen = ["prefix_leg", "prefix_complete"], set()
     while todo:
         name = todo.pop()
@@ -433,6 +474,58 @@ def prefix_code(src: str) -> dict[str, str]:
         seen.add(name)
         todo.extend(refs[name])
     return {k: defs[k] for k in sorted(seen)}
+
+
+def signed_note(path: Path | None, commit: str) -> dict[str, str]:
+    """A note of the quant's: a file under docs/research of the read's own commit that carries SIGNED on a line."""
+    if path is None:
+        raise SystemExit("REFUSED: this needs --quant-note, a committed file signed by the quant")
+    p = path.expanduser().resolve()
+    if ROOT / "docs" / "research" not in p.parents:
+        raise SystemExit(f"REFUSED: the note {p} is not under docs/research")
+    rel = str(p.relative_to(ROOT))
+    got = subprocess.run(["git", "-C", str(ROOT), "show", f"{commit}:{rel}"], capture_output=True)
+    if got.returncode or got.stdout != p.read_bytes():
+        raise SystemExit(f"REFUSED: the note {rel} is not committed")
+    if not any(x.startswith(SIGNED) for x in got.stdout.decode().splitlines()):
+        raise SystemExit(f"REFUSED: the note {rel} carries no line '{SIGNED} ...'")
+    return {"path": rel, "sha256": hashlib.sha256(got.stdout).hexdigest()}
+
+
+def require_scoring_repair(booked: str, commit: str) -> None:
+    """After the look: `commit` descends from the booked one and between them only docs, tests and the definitions of
+    SCORING_CODE changed."""
+    if subprocess.run(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", booked, commit],
+                      capture_output=True).returncode:
+        raise SystemExit(f"REFUSED: the booked commit {booked} is not an ancestor of {commit}")
+    changed = git("-c", "diff.renames=false", "diff", "--no-renames", "--name-only", booked, commit).splitlines()
+    if other := [f for f in changed if f not in SCORING_CODE and not f.startswith(("docs/", "tests/"))]:
+        raise SystemExit(f"REFUSED: files beyond the scoring code changed since the look: {other}")
+    for f, allowed in SCORING_CODE.items():
+        old, new = (definitions(git("show", f"{c}:{f}"))[0] for c in (booked, commit))
+        if bad := sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k) and k not in allowed):
+            raise SystemExit(f"REFUSED: {f} changed since the look beyond its scoring code: {bad}")
+
+
+def require_ledger(path: Path) -> None:
+    """The ledger of record and no other: a copy or a new file would give the round a second look."""
+    n, want = LEDGER_HEAD
+    if path.expanduser().resolve() != LEDGER.resolve():
+        raise SystemExit(f"REFUSED: {path} is not the ledger of record {LEDGER}")
+    head = b"".join(LEDGER.read_bytes().splitlines(keepends=True)[:n]) if LEDGER.exists() else b""
+    if hashlib.sha256(head).hexdigest() != want:
+        raise SystemExit(f"REFUSED: {LEDGER} does not begin with the {n} rows it held when v1 closed")
+
+
+def require_rehearsal(path: Path | None, commit: str, inputs: Mapping[str, str]) -> dict[str, str]:
+    """A completed rehearsal of the whole path at this commit, lock file and input files."""
+    if path is None or not path.expanduser().exists():
+        raise SystemExit("REFUSED: the read needs --rehearsal, the rehearsal.json of a completed rehearsal")
+    p = path.expanduser()
+    got = json.loads(p.read_text())
+    if got.get("completed") is not True or got.get("commit") != commit or got.get("inputs_sha256") != dict(inputs):
+        raise SystemExit(f"REFUSED: {p} is not a completed rehearsal of commit {commit} on these inputs")
+    return {"rehearsal_sha256": sha256(p)}
 
 
 def require_prefix_code(run_commit: str, commit: str) -> None:
@@ -469,8 +562,9 @@ def legs_from(a: argparse.Namespace, commit: str, tfs: Sequence[str]) -> tuple[d
     events and what is booked about it. Refused on any mismatch, never a fallback."""
     if running := legs_running():
         raise SystemExit(f"REFUSED: a legs process is running (its ledger still changes): {running}")
-    if a.prefix_n != PREFIX_MIN:
-        raise SystemExit(f"REFUSED: --legs-from is evidence at the read's size {PREFIX_MIN} only, not {a.prefix_n}")
+    if (a.prefix_n, a.prefix_synth_n) != (PREFIX_MIN, SYNTH_MIN):
+        raise SystemExit(f"REFUSED: --legs-from is evidence at the read's size {PREFIX_MIN} and {SYNTH_MIN} only, not "
+                         f"{a.prefix_n} and {a.prefix_synth_n}")
     path = a.legs_from.expanduser().resolve()
     led = json.loads(path.read_text())
     run, passed = led.get("run") or {}, led.get("passed")
@@ -478,7 +572,7 @@ def legs_from(a: argparse.Namespace, commit: str, tfs: Sequence[str]) -> tuple[d
             isinstance(v, list) and all(isinstance(i, str) for i in v) for v in passed.values()):
         raise SystemExit(f"REFUSED: {path} holds no per-cell list of passed events")
     require_prefix_code(str(run.get("commit")), commit)                              # L1, L2
-    want = legs_run(a.stage_a, tfs, PREFIX_MIN, str(run.get("commit")))            # L3, inputs hashed now
+    want = legs_run(a.stage_a, tfs, PREFIX_MIN, str(run.get("commit")), a.synth, SYNTH_MIN)            # L3, inputs hashed now
     if run != want:
         raise SystemExit(f"REFUSED: the legs ledger's run differs from the read's in "
                          f"{sorted(k for k in want.keys() | run.keys() if run.get(k) != want.get(k))}")
@@ -526,20 +620,25 @@ def final_minutes(stage_a: Path, events: pd.DataFrame) -> dict[str, dict[str, fl
 
 
 def permuted_labels(inp: BM.Inputs, out: BM.Outcomes) -> BM.Outcomes:
-    """Whole label rows permuted within T x feasibility class (as `box_learn_model.shuffle_leg`, another seed): every
-    count of rows a fit sees is the read's, no label belongs to its event."""
+    """Whole label rows permuted within T x feasibility class (as `box_learn_model.shuffle_leg`, another seed), then each
+    event's net fields given a random sign: every count of rows a fit sees is the read's, no label belongs to its event
+    and no class keeps its real average (quant review 2026-12-24, change 2)."""
     cls = np.char.add(BM.feas_class(inp, with_side=False), np.where(BM.real_rows(inp.events), "|r", "|s"))
     rng = np.random.default_rng(1217)
     perm = np.arange(out.n)
     for c in np.unique(cls):
         idx = np.flatnonzero(cls == c)
         perm[idx] = rng.permutation(idx)
-    return out.permuted(perm)
+    got = out.permuted(perm)
+    sign = rng.choice([-1.0, 1.0], size=out.n)[:, None]
+    return BM.Outcomes(**{**got._a, **{k: got._a[k] * sign for k in ("atr", "r", "usd", "stress_atr", "stress_r")}})
 
 
 def read(a: argparse.Namespace) -> int:
     if a.prefix_n < PREFIX_MIN:
         raise SystemExit(f"REFUSED: --prefix-n {a.prefix_n}: the read needs at least {PREFIX_MIN} events per T")
+    if a.prefix_synth_n < SYNTH_MIN:
+        raise SystemExit(f"REFUSED: --prefix-synth-n {a.prefix_synth_n}: the read needs at least {SYNTH_MIN} per T")
     return _read(a, list(BM.PRIMARY_TFS), rehearsal=False)
 
 
@@ -614,19 +713,26 @@ def preflight() -> None:
 class _Setup:
     """What `read`, `rehearse` and `rescore` share: the refusals before any look, the rows and the read key."""
 
-    def __init__(self, a: argparse.Namespace, tfs: list[str], *, rehearsal: bool) -> None:
-        self.verdict, self.saved = a.out / "history_read.json", a.out / "decisions.pkl"
-        if self.verdict.exists():
+    def __init__(self, a: argparse.Namespace, tfs: list[str], *, mode: str) -> None:
+        self.rehearsal = mode == "rehearse"
+        self.verdict = a.out / ("rehearsal.json" if self.rehearsal else "history_read.json")
+        self.saved, self.rules = a.out / "decisions.pkl", a.out / "rules_read.json"
+        if mode != "rescore" and self.verdict.exists():
             raise SystemExit(f"REFUSED: {self.verdict} exists, the read has its verdict")
+        if not self.rehearsal:
+            if BM.CARD_SHA256 == "DRAFT":
+                raise SystemExit("REFUSED: the card is a draft")
+            require_ledger(a.ledger)
         preflight()
         self.commit = clean_commit()
         a.out.mkdir(parents=True, exist_ok=True)
         self.ms = BM.FROZEN
-        if not rehearsal and BM.CARD_SHA256 == "DRAFT":
-            raise SystemExit("REFUSED: the card is a draft")
         self.shas = input_shas(a.stage_a, a.synth, tfs, a.registry)
+        # what the key covers: the registry may grow between a crash and its rerun
+        self.inputs = {k: v for k, v in self.shas.items() if k != "registry"}
+        self.rehearsed = require_rehearsal(a.rehearsal, self.commit, self.inputs) if mode == "read" else {}
         self.rows = [json.loads(x) for x in Path(a.registry).read_text().splitlines() if x.strip()]
-        if rehearsal:                                            # stand-ins: a rehearsal runs before K is booked
+        if self.rehearsal:                                       # stand-ins: a rehearsal runs before K is booked
             self.rows += [{"trial": -1, "status": "booked", **BM.k_row(c)} for c in BM.k_cells()]
         BM.require_k_booked(self.rows)
         from goldbot.research.registry import n_trials_effective
@@ -637,29 +743,51 @@ class _Setup:
         self.inp, self.out, info = load(a.stage_a, a.synth, tfs, spec, c5_required=True)
         require_label_spec(spec, info)
         self.read_hash = info["read_hash"]
-        if rehearsal:
+        if self.rehearsal:
             self.out, self.read_hash = permuted_labels(self.inp, self.out), PERMUTED + self.read_hash
+        self.evidence = {"commit": self.commit, "inputs": self.inputs}
         self.key = self.key_now()
         log(f"key {self.key}")
 
     def key_now(self) -> str:
-        return BM.read_key(self.inp, self.ms, family=BM.FAMILY_MODEL, window="learn", label_hash=self.read_hash)
+        return BM.read_key(self.inp, self.ms, family=BM.FAMILY_MODEL, window="learn", label_hash=self.read_hash,
+                           evidence=self.evidence)
 
     def parts(self) -> dict[str, Any]:
-        return BM.read_parts(self.inp, self.ms, family=BM.FAMILY_MODEL, window="learn", label_hash=self.read_hash)
+        return BM.read_parts(self.inp, self.ms, family=BM.FAMILY_MODEL, window="learn", label_hash=self.read_hash,
+                             evidence=self.evidence)
+
+
+def _round_rows(a: argparse.Namespace, x: _Setup, status: str | None = None) -> list[dict[str, Any]]:
+    return [r for r in WN.read_ledger(a.ledger) if r.get("family") == BM.FAMILY_MODEL and r.get("round") == x.ms.round_no
+            and (status is None or r.get("status") == status)]
+
+
+def _supersede(a: argparse.Namespace, x: _Setup) -> None:
+    """Before the look, a repaired start takes the place of the live one: the quant's signed note, no K."""
+    rows = _round_rows(a, x)
+    gone = {r["key"] for r in rows if r["status"] == WN.SUPERSEDED}
+    live = list(dict.fromkeys(r["key"] for r in rows if r["key"] not in gone and r["key"] != x.key))
+    if live and a.quant_note is not None:
+        note = signed_note(a.quant_note, x.commit)
+        for k in live:
+            WN.record_superseded(a.ledger, BM.FAMILY_MODEL, key=k, round_no=x.ms.round_no,
+                                 ref={"by": x.key, "git_commit": x.commit, "quant_note": note})
 
 
 def _read(a: argparse.Namespace, tfs: list[str], *, rehearsal: bool) -> int:
-    x = _Setup(a, tfs, rehearsal=rehearsal)
+    t0 = time.perf_counter()
+    x = _Setup(a, tfs, mode="rehearse" if rehearsal else "read")
+    _supersede(a, x)
     WN.check_round(a.ledger, BM.FAMILY_MODEL, x.ms.round_no, x.key)        # refused here, not after hours of legs
     log("read: fill leg")
-    f = fill_leg(a.stage_a, tfs, BL.LabelSpec())
-    log(f"read: prefix leg ({a.prefix_n} events per T)")
+    f = fill_leg(a.stage_a, a.synth, tfs, BL.LabelSpec())
+    log(f"read: prefix leg ({a.prefix_n} events per T, {a.prefix_synth_n} synthetic)")
     p = prefix_leg(a.stage_a, tfs, a.prefix_n, x.ms.boot_seed, a.bars_dir, passed=x.legs[0] if x.legs else None,
-                   workers=a.prefix_workers)
+                   workers=a.prefix_workers, synth=a.synth, n_synth=a.prefix_synth_n)
     log("read: upstream PIT tests")
     u = upstream()
-    data = BM.DataLegs(fill_ok=f["ok"], prefix_ok=prefix_complete(p, tfs, a.prefix_n, x.inp.excluded),
+    data = BM.DataLegs(fill_ok=f["ok"], prefix_ok=prefix_complete(p, tfs, a.prefix_n, x.inp.excluded, a.prefix_synth_n),
                        upstream_ok=u["ok"], detail={"fill": f, "prefix": p, "upstream": u,
                                                     "final_minutes": final_minutes(a.stage_a, x.inp.events)})
     detail = data.model_dump_json()                                  # it must serialise, before anything is booked
@@ -670,7 +798,7 @@ def _read(a: argparse.Namespace, tfs: list[str], *, rehearsal: bool) -> int:
     if x.legs and legs_from(a, x.commit, tfs) != x.legs:               # L7: the ledger, bars and calendar too
         raise SystemExit("REFUSED before booking: the legs ledger or an input changed during the data legs")
     log("read: starting the round under the read key")
-    evidence: dict[str, Any] = {"git_commit": x.commit, "inputs_sha256": x.shas}
+    evidence: dict[str, Any] = {"git_commit": x.commit, "inputs_sha256": x.shas, **x.rehearsed}
     if x.legs:
         evidence["legs_from"] = x.legs[1]
     WN.record_read_once(a.ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": x.key, **evidence}, resume_key=x.key,
@@ -678,56 +806,104 @@ def _read(a: argparse.Namespace, tfs: list[str], *, rehearsal: bool) -> int:
 
     def save(leak: BM.LeakRead, fits: BM.Fits) -> str:
         """Before the look is spent; any failure stops the read there (ruling section 1.5, point 2)."""
-        blob = pickle.dumps({"key": x.key, "parts": x.parts(), "leak": leak, "fits": fits})
+        blob = pickle.dumps({"key": x.key, "parts": x.parts(), "k_eff": x.k_eff, "leak": leak, "fits": fits})
         write_atomic(x.saved, blob)
         if {k: d.sha() for k, d in pickle.loads(x.saved.read_bytes())["fits"].items()} != {
                 k: d.sha() for k, d in fits.items()}:
             raise RuntimeError("the saved decisions do not read back")
         return hashlib.sha256(blob).hexdigest()
-    hr, fits = BM.history_read(x.inp, x.out, x.ms, registry_rows=x.rows, ledger=a.ledger, booked_read=x.key,
-                               label_hash=x.read_hash, k_eff=x.k_eff, data_legs=data, save=save, threads=a.threads, log=log)
-    return _report(a, x, hr, fits)
+    try:
+        hr, fits = BM.history_read(x.inp, x.out, x.ms, registry_rows=x.rows, ledger=a.ledger, booked_read=x.key,
+                                   label_hash=x.read_hash, k_eff=x.k_eff, data_legs=data, save=save, evidence=x.evidence,
+                                   threads=a.threads, log=log)
+    except BM.LeakSuiteFailed as exc:
+        leak = exc.args[1]
+        legs = {"shuffle": leak.shuffle, "planted": leak.planted, "truncation": leak.truncation}
+        WN.record_leak_failed(a.ledger, BM.FAMILY_MODEL, key=x.key, round_no=x.ms.round_no, ref=legs)
+        raise SystemExit(f"NOT_READY: a leak leg failed, no look spent, it goes to the quant: {legs}") from exc
+    if rehearsal:
+        return _rehearsed(a, x, hr, fits, time.perf_counter() - t0)
+    return _report(a, x, hr, fits, {})
+
+
+def _rehearsed(a: argparse.Namespace, x: _Setup, hr: BM.HistoryRead, fits: BM.Fits, seconds: float) -> int:
+    """The rest of the path in a rehearsal: a re-score from the file is the same verdict, every report is built and
+    serialised. Any failure is fatal here. Writes that it completed, no statistic; the decisions are deleted."""
+    kept = pickle.loads(x.saved.read_bytes())
+    text = hr.model_dump_json(indent=2)
+    if BM.score_round(kept["fits"], kept["leak"], x.inp, x.out, x.ms, key=x.key, k_eff=kept["k_eff"]
+                      ).model_dump_json(indent=2) != text:
+        raise SystemExit("REFUSED: the re-score of the saved decisions is not the read's own")
+    WN.record_verdict(a.ledger, BM.FAMILY_MODEL, key=x.key, round_no=x.ms.round_no, ref={"rehearsal": True})
+    BM.combination_table(BM.HistoryRead.model_validate_json(text), fits, x.inp, x.out, x.ms).model_dump_json()
+    for k in ("C0/lightgbm", "C0/nn"):
+        json.dumps(BM.interaction_report(fits[k], x.inp, x.ms, a.threads), default=str)
+    x.saved.unlink()
+    write_atomic(x.verdict, json.dumps({"completed": True, "commit": x.commit, "inputs_sha256": x.inputs, "key": x.key,
+                                        "prefix_n": a.prefix_n, "prefix_synth_n": a.prefix_synth_n,
+                                        "threads": a.threads, "seconds": round(seconds)}, indent=2).encode())
+    log(f"rehearsal completed: {x.verdict}")
+    return 0
 
 
 def rescore(a: argparse.Namespace) -> int:
-    """The scoring of a round whose look was spent and whose verdict was never written, from its saved decisions. When
-    the crash was a fault in the scoring code its repair changes the read key: then every other part of the key must be
-    the booked one and `--quant-note` must say who approved the change; it is written beside the verdict."""
-    x = _Setup(a, list(BM.PRIMARY_TFS), rehearsal=False)
-    row = [r for r in WN.read_ledger(a.ledger) if r.get("family") == BM.FAMILY_MODEL and r.get("status") == WN.SCORING
-           and r.get("round") == x.ms.round_no]
+    """The scoring of a round whose look was spent and whose verdict was never recorded, from its saved decisions; or,
+    once it was, the combination table a crash left unwritten. The inputs must be the booked ones. Another commit needs
+    `--quant-note` and may differ in the scoring code only (`require_scoring_repair`)."""
+    x = _Setup(a, list(BM.PRIMARY_TFS), mode="rescore")
+    row = _round_rows(a, x, WN.SCORING)
     if len(row) != 1:
         raise SystemExit(f"REFUSED: the ledger holds no scoring row of round {x.ms.round_no}")
+    done = _round_rows(a, x, WN.VERDICT)
+    if done and x.rules.exists():
+        raise SystemExit(f"REFUSED: round {x.ms.round_no} has its verdict")
     if not x.saved.exists() or sha256(x.saved) != row[0]["ref"]["saved_sha256"]:
         raise SystemExit(f"REFUSED: {x.saved} is not the file the scoring row names")
     kept, booked = pickle.loads(x.saved.read_bytes()), row[0]["key"]
     if kept["key"] != booked:
         raise SystemExit("REFUSED: the saved decisions belong to another key")
+    ref: dict[str, Any] = {}
     if x.key != booked:
-        now = x.parts()
-        moved = sorted(k for k in now if now[k] != kept["parts"][k])
-        if moved != ["code"] or not a.quant_note:
-            raise SystemExit(f"REFUSED: {moved} changed since the look was spent; only a repair of the code, approved in "
-                             "--quant-note, may be re-scored")
-        write_atomic(a.out / "rescore-note.json", json.dumps(
-            {"booked_key": booked, "rescore_key": x.key, "commit": x.commit, "quant_note": a.quant_note}).encode())
-    return _report(a, x, BM.score_round(kept["fits"], kept["leak"], x.inp, x.out, x.ms, key=booked, k_eff=x.k_eff),
-                   kept["fits"])
+        now, then = x.parts(), kept["parts"]
+        moved = sorted(k for k in now if k != "evidence" and now[k] != then[k])
+        if now["evidence"]["inputs"] != then["evidence"]["inputs"]:
+            moved.append("inputs")
+        if set(moved) - {"code"}:
+            raise SystemExit(f"REFUSED: {moved} changed since the look was spent; only the scoring code may")
+        ref = {"rescore_key": x.key, "rescore_commit": x.commit, "quant_note": signed_note(a.quant_note, x.commit)}
+        require_scoring_repair(then["evidence"]["commit"], x.commit)
+    if done:
+        if not x.verdict.exists() or sha256(x.verdict) != done[0]["ref"]["verdict_sha256"]:
+            raise SystemExit(f"REFUSED: {x.verdict} is not the verdict the ledger names")
+        return _rules(a, x, BM.HistoryRead.model_validate_json(x.verdict.read_text()), kept["fits"])
+    hr = BM.score_round(kept["fits"], kept["leak"], x.inp, x.out, x.ms, key=booked, k_eff=kept["k_eff"])
+    if x.verdict.exists() and x.verdict.read_text() != hr.model_dump_json(indent=2):
+        raise SystemExit(f"REFUSED: {x.verdict} was written and the re-score differs from it: to the quant")
+    return _report(a, x, hr, kept["fits"], ref, key=booked)
 
 
-def _report(a: argparse.Namespace, x: _Setup, hr: BM.HistoryRead, fits: BM.Fits) -> int:
-    write_atomic(x.verdict, hr.model_dump_json(indent=2).encode())
+def _report(a: argparse.Namespace, x: _Setup, hr: BM.HistoryRead, fits: BM.Fits, ref: Mapping[str, Any], *,
+            key: str | None = None) -> int:
+    """The verdict on disk, then in the ledger (one per round), then the descriptive table."""
+    data = hr.model_dump_json(indent=2).encode()
+    write_atomic(x.verdict, data)
+    WN.record_verdict(a.ledger, BM.FAMILY_MODEL, key=key or x.key, round_no=x.ms.round_no, ref={
+        "read_key": key or x.key, "verdict_sha256": hashlib.sha256(data).hexdigest(),
+        "nominee": hr.nominee.model_dump(mode="json") if hr.nominee else None, **ref})
     log(f"verdict in {x.verdict}")
+    return _rules(a, x, hr, fits)
+
+
+def _rules(a: argparse.Namespace, x: _Setup, hr: BM.HistoryRead, fits: BM.Fits) -> int:
     rules = BM.combination_table(hr, fits, x.inp, x.out, x.ms)
-    lgbm = fits["C0/lightgbm"]
     try:
-        aids = BM.interaction_report(lgbm, x.inp, x.ms, a.threads)      # shap TreeExplainer, 2,000 training rows (B7)
+        aids = BM.interaction_report(fits["C0/lightgbm"], x.inp, x.ms, a.threads)       # shap, 2,000 training rows (B7)
         rules = rules.model_copy(update={"shap_main": aids.get("shap_main", {}),
                                          "shap_interaction": aids.get("shap_interaction", {})})
     except Exception as exc:                                       # descriptive: never costs the rules
         log(f"SHAP (descriptive) failed: {exc!r}")
-    write_atomic(a.out / "rules_read.json", rules.model_dump_json(indent=2).encode())
-    log(f"wrote {a.out}/rules_read.json")
+    write_atomic(x.rules, rules.model_dump_json(indent=2).encode())
+    log(f"wrote {x.rules}")
     try:                                                           # Friedman H (NN, 2,000 rows), descriptive only
         h = BM.interaction_report(fits["C0/nn"], x.inp, x.ms, a.threads)
         write_atomic(a.out / "friedman_h.json", json.dumps(h, indent=2, default=str).encode())
@@ -750,15 +926,18 @@ def main(argv: list[str] | None = None) -> int:
                        help="2 on a 16 GB Mac: one stability-selection worker holds about 3.5 GB")
         s.add_argument("--prefix-n", type=int, default=24 if name == "rehearse" else PREFIX_MIN)
         s.add_argument("--prefix-workers", type=int, default=PREFIX_WORKERS, help="about 1.2 GB each")
-        s.set_defaults(legs_from=None)
+        s.add_argument("--prefix-synth-n", type=int, default=24 if name == "rehearse" else SYNTH_MIN)
+        s.set_defaults(legs_from=None, rehearsal=None, quant_note=None)
         if name == "rehearse":
             s.add_argument("--fold", type=int, help="time one walk-forward fold of this year instead of the read path")
         if name != "legs":
             s.add_argument("--registry", type=Path, required=True)
             s.add_argument("--ledger", type=Path, required=True)
-        if name == "rescore":
-            s.add_argument("--quant-note", help="who approved a repair of the scoring code, and what it was")
+        if name in ("read", "rescore"):
+            s.add_argument("--quant-note", type=Path, help="a committed note under docs/research, signed by the quant, on "
+                           "a repair of the code")
         if name == "read":
+            s.add_argument("--rehearsal", type=Path, help="the rehearsal.json of the completed rehearsal")
             s.add_argument("--legs-from", type=Path, help="a legs-passed.json: its passed events are the prefix "
                            "leg's evidence under the quant ruling 2026-12-21 (L1-L7); the rest are rebuilt")
     a = ap.parse_args(argv)

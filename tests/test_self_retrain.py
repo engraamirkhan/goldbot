@@ -589,11 +589,11 @@ def test_health_warns_when_off_missed_failed_or_empty_and_reports_counts_when_ok
     assert status == "ok" and "900 labels" in reason and "82 weights" in reason and "1 active" in reason
 
 
-def test_the_job_is_scheduled_on_sunday_and_registered():
+def test_the_job_slot_is_on_sunday_and_the_focus_ruling_unscheduled_it():
     from goldbot.config import load_settings
     from goldbot.ops.jobs import JOBS
     s = load_settings()
-    assert "self_retrain" in JOBS
+    assert "self_retrain" not in JOBS  # focus ruling 2026-12-15; slot kept to W4
     assert s.scheduler.self_retrain.kind == "weekly" and s.scheduler.self_retrain.weekday == 6
     assert s.research.self_retrain.enabled and s.research.self_retrain.serve
 

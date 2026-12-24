@@ -1,5 +1,7 @@
 # 0029: Continuous research loop budget (owner directive 2026-10-18)
 
+**Superseded in part by [ADR 0125](0125-focus-box-learn-no-spend.md) (focus of record, owner 2026-12-15):** one research line only (box-learn-v1); the all-styles continuous loop stops.
+
 Status: accepted (owner directive 2026-10-18, recorded by the program director)
 
 ## Context

@@ -161,94 +161,14 @@ accounts:
       # pot_budgets), so the GS1/GS1C owner-experiment day of the ADR 0061 amendment 2026-11-01 is unchanged
       pots: { scalp: { max_open: 11 }, intraday: { max_open: 10 }, swing: { max_open: 3 },
               growth: { gbp: 80, max_open: 2 } }
-      arms:
-        I0: { style: intraday, max_loss: 17.0, control_share: 0.30 }
-        I2A: { style: intraday, max_loss: 17.0 }
-        I2B: { style: intraday, max_loss: 17.0 }
-        MB15: { style: intraday, max_loss: 17.0 }
-        MB30: { style: intraday, max_loss: 17.0 }
-        MB1H: { style: intraday, max_loss: 17.0 }
-        MSA15: { style: intraday, max_loss: 17.0 }
-        # time-structure arms (prereg-2026-10-26-time-structure.md; override 69 -> 74 approved 2026-10-26): blocked in
-        # the frozen spec until engine lane E2 lands level_break, so the engine drops them (logged) until then
-        G1A: { style: intraday, max_loss: 17.0 }
-        G1C: { style: intraday, max_loss: 17.0, control_share: 0.05 }
-        # wave 1 (arms expansion 2026-10-26): specialist arms; XTV1 is blocked in the spec (dropped, logged)
-        XBB15: { style: intraday, max_loss: 17.0 }
-        XTV1: { style: intraday, max_loss: 17.0 }
-        XEQ15: { style: intraday, max_loss: 17.0 }
-        XSO15: { style: intraday, max_loss: 17.0 }
-        XIMNY: { style: intraday, max_loss: 17.0 }
-        XIMLN: { style: intraday, max_loss: 17.0 }
-        XAD1H: { style: intraday, max_loss: 30.0 }
-        XMR15: { style: intraday, max_loss: 17.0 }
-        XMR1H: { style: intraday, max_loss: 30.0 }
-        C1H: { style: intraday, max_loss: 30.0, control_share: 0.25 }
-        # wave 2 (arms-2026-10-25.md 8.5, 8.13): F-2 and its state-matched control, the order-block retest
-        F2A: { style: intraday, max_loss: 17.0 }
-        F2C: { style: intraday, max_loss: 17.0, control_share: 0.05 }
-        OBR15: { style: intraday, max_loss: 17.0 }
-        # H-80 box family (prereg-exits-adaptive-2026-10-26.md): BXR only, the real-order runner; BXT/BXF are virtual
-        # exits on BXR's fills (engine lane E3), never registered as orders
-        BXR15: { style: intraday, max_loss: 17.0 }
-        BXR30: { style: intraday, max_loss: 17.0 }
-        BXR1H: { style: intraday, max_loss: 30.0 }
-        W0: { style: swing, max_loss: 40.0, control_share: 0.33 }
-        W1A: { style: swing, max_loss: 40.0 }
-        W1B: { style: swing, max_loss: 40.0 }
-        W2: { style: swing, max_loss: 40.0 }
-        WFRI: { style: swing, max_loss: 40.0 }   # time-structure H-72 (forward-only), blocked until engine lane E1
-        # wave 2 (arms-2026-10-25.md 8.4, 8.6, 8.9): PDC 4h, the 30-day-low touch and its control; BXR's 4h stratum
-        PDC4: { style: swing, max_loss: 40.0 }
-        C30A: { style: swing, max_loss: 40.0 }
-        C30C: { style: swing, max_loss: 40.0, control_share: 0.05 }
-        BXR4H: { style: swing, max_loss: 40.0 }
-        # H-81 scalp volume (prereg-2026-10-27-scalp-volume.md section 1): icm-demo's strata at ICM's fixed stops ($3.00
-        # 1m = £2.26, $4.50 5m = £3.38) and their random control ZCD (a fixed share, never allocated by results: its
-        # ~15 of the ~128 scalp fills a day, section 3.2). Z3D, Z9D and Z10D moved to icm-probe's demo learning cohort
-        # on 2026-11-24 (ADR 0095: the cohort's orders go to icm-probe only), with their replay-only dedicated controls
-        # LCZ3D/LCZ9D/LCZ10D (an arm and its twin on one host: the board pairs them by account). Rollback: move the six
-        # lines back with the cohort's removal, restart both engines
-        Z4D: { style: scalp, max_loss: 6.5 }
-        Z6D: { style: scalp, max_loss: 6.5 }
-        Z7D: { style: scalp, max_loss: 6.5 }
-        ZCD: { style: scalp, max_loss: 6.5, control_share: 0.12 }
-        # learning class 2026-11-02 (docs/research/learning-2026-11-02.md; quant ruling 2026-11-02 (2)/(3)): each
-        # learning arm's own dedicated random control (its timeframe, bracket and window W); ZCD stays H-81's
-        LCZ4D: { style: scalp, max_loss: 6.5, control_share: 0.05 }
-        LCZ6D: { style: scalp, max_loss: 6.5, control_share: 0.05 }
-        LCZ7D: { style: scalp, max_loss: 6.5, control_share: 0.05 }
-        # growth sprint 2026-11-01: GS1 (owner experiment to 2026-11-27) and its random-entry control at the same size.
-        # `adds: 3` (section 3, ADR 0065): a unit at each +1 R of the first unit's entry, every earlier stop moved to the
-        # newest add's so the group never loses more than one unit; the pair adds alike. Each add is gate-checked; the
-        # pot's max_open counts groups, its Â£80 and the 0.10 net lots count every unit. No profit target: a group exits
-        # together at its stop or its end (quant Q3). `unit_lots: 0.01` (quant Q2 2026-11-01): 4 units x 2 legs = 0.08
-        # net lots, inside ADR 0043 X3's 0.10, so neither leg's adds depend on the other's side. Rollback: drop `adds`
-        # and `unit_lots`, restart (open groups keep every exit)
-        GS1: { style: growth, max_loss: 24.0, sizing: growth, adds: 3, unit_lots: 0.01 }
-        GS1C: { style: growth, max_loss: 24.0, control_share: 0.30, sizing: growth, adds: 3, unit_lots: 0.01 }
-        # execution/cost calibration controls (prereg-amendment-2026-11-10-execution-controls.md): unpaired gold random
-        # brackets, admitted at propensity 1.0 inside the unchanged daily budget (70); never read for edge. Share 0.04
-        # (amendment 7: the intraday pot is slots only; the controls' shares stay <= 1). Rollback: drop these lines
-        # once their open positions are flat (retire by retired_day first), restart
-        IEX15: { style: intraday, max_loss: 17.0, control_share: 0.04 }
-        IEX1H: { style: intraday, max_loss: 30.0, control_share: 0.04 }
-        # GD-1 A1 (docs/research/prereg-amendment-2026-11-20-gd1-asia-learning.md): long 00:00 -> 07:00 UTC each weekday,
-        # learning class, 0.01 lot, one open; GBP 40 a trade, the ADR 0043 swing cap: the $48 stop at 0.01 lot is about
-        # GBP 36 at 0.752 GBP per USD (GBP 38.4 at 0.80) plus a ~GBP 0.3 round trip; GBP 800 loss cap in the spec (20 x
-        # the cap). GD1CD is replay-only: every candidate is recorded refused, none is ever sent (its share and cap are
-        # never used). Rollback: retire GD1D by retired_day first (an open position keeps every exit), drop these two
-        # lines once it is flat, restart
-        GD1D: { style: swing, max_loss: 40.0 }
-        GD1CD: { style: swing, max_loss: 40.0, control_share: 0.01 }
-        # rl-v1 variant B's row and its replay-only control (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md
-        # section 6): RBR15 is not registered here (cohort rule 1), so RBR15RL is the sole sender (M3 amendment). It
-        # sends nothing until this account's rl_policy names B (null now: Phase B is its own config PR, under every
-        # R201 gate) and its K row is booked. Per-trade cap as on icm-probe; the learning cap (130) binds in the engine.
-        # RBRC15 is replay_only: recorded refused, never sent (share and cap never used). One id on several variant
-        # accounts only through `ops.accounts.shared_arm_problems`. Rollback: drop these two lines, restart
-        RBR15RL: { style: intraday, max_loss: 15.0 }
-        RBRC15: { style: intraday, max_loss: 30.0, control_share: 0.01 }
+      # Focus 2026-12-19 (owner directive 2026-12-15 "remove anything else from the system"; ADR 0125; ruling
+      # docs/research/ruling-2026-12-15-focus.md; scorecard 2026-12-18 gap 3): every arm here was spec-retired
+      # 2026-12-15 or earlier; all 49 (IEX15, IEX1H, RBRC15, ZCD, GD1CD, ... still wrote replay rows) are
+      # de-registered, so this account neither records nor sends. box-learn-v1 is not here (same broker as icm-probe:
+      # its fills would duplicate). Pots and the daily budget stay as inert settings until the bridge-set wave W4.
+      # Rollback (only with a new card): restore the arm lines from `git show e3d30777:config/accounts.yaml`, restart;
+      # a position whose arm is gone is closed at market as an orphan, so de-register only with the account flat
+      arms: {}
   icm-probe:
     broker: icm
     mode: demo
@@ -276,6 +196,10 @@ accounts:
     instruments: [XAGUSD, XAUEUR, US500, USTEC, DE40, UK100, EURUSD, USDJPY, GBPUSD, AUDUSD, USDCAD, USDCHF, NZDUSD,
                   XTIUSD]
     instrument_magic_index: 5
+    # ADR 0125 section 4a (owner 2026-12-15): the lot of every XAUUSD trade on this account, one setting, default 0.01
+    # ("models never size trades"). Asked for by the box-learn-v1 rows (engine/level_touch.py); the RiskGate refuses
+    # what it would not send at it, never resized down. Changed on demo by the team and reported
+    lot: 0.01
     # ADR 0037 amendment 4 (owner 2026-10-19: "a dedicated demo account for learning probes", GBP; directors' ruling:
     # "probes must never consume the real trades' allowance"). Off until its credentials and terminal exist; enable it
     # together with the switch-over steps on icm-demo above.
@@ -330,7 +254,7 @@ accounts:
     demo_weekend_flat: true
     news_blackout_entries: true   # ADR 0123: binds this unlimited account too (RiskGate tier-1 window, ADR 0097 amended)
     demo_unlimited: true      # ADR 0097 canary (owner 2026-11-25 "deploy and switch asap"); abort rules in RUNBOOK
-    model_gate: true          # ADR 0101/0111 demo gate (as icm-demo): RBR15 (cohort) is its gate-eligible arm; GD1P exempt
+    model_gate: true          # ADR 0101/0111 demo gate (as icm-demo); no gate-eligible arm since the 2026-12-19 focus
     # dynamic limits (design 2026-10-19 item 4): each probe's loss is its own stop's at 0.01 lot, at most max_loss
     # and budget_share x the day's limit / max_open; the probe count is budget_share x the day's limit / the median
     # loss at the stop of the last 20 probes, 1 to max_open. max_loss and max_open are the ceilings and the fallback
@@ -363,32 +287,11 @@ accounts:
       # research lead 2026-11-02 (learning-mi-2026-11-02.md section 5): 6 -> 14 learning positions open at once, for the
       # 19 multi-instrument pairs beside the 7 gold learning arms; slot count only. Rollback: 6, restart
       learning_max_open: 14
-      # Demo learning cohort (ADR 0095; docs/research/prereg-amendment-2026-11-24-demo-learning-cohort.md; owner
-      # 2026-11-24 "it is quite concerning that it is not trading at all", PD + research director + CFO): the ten
-      # retired arms the self-retrain judges send real demo orders again, here only, at 0.01 lot, while their controls
-      # stay replay_only. They stay retired for promotion and learning weights. Caps of their own, on top of every cap
-      # this account has (the RiskGate, the £220 day, the weekly limit, the daily entry budget, slots: none loosened):
-      # one open per arm; an arm stops for good at a £15 net loss since `since`; the ten together are held to next
-      # Monday 00:00 UTC at a £50 net loss in the ISO week. Each check counts realised loss + open risk at the stops +
-      # the new trade. At most 30 cohort fills a day and 4 an hour (the account keeps its other 4 an hour for GD1P).
-      # Exits are never gated. Rollback: drop `cohort`, set the ten rows back to control_mode: replay_only, restart
-      # NOTE (ADR 0097, prereg-amendment-2026-11-26-cohort-unlimited.md): while this account has demo_unlimited: true
-      # the caps above do NOT apply: the engine skips the cohort's one-open-per-arm, per-arm loss, weekly loss (shadow
-      # evaluated only) and fills-a-day/hour checks. The frozen spec's own arm max_open, the RiskGate's stops and
-      # stop cap and every exit still apply (no loss cap of any kind binds a cohort arm here). Set demo_unlimited: false to bring the caps back.
-      # prereg-amendment-2026-12-01-vantage-learning-cohort.md: seven of the ten (RBR15, Z3D, Z5P, Z9D, Z10D, S1A, S1B,
-      # rl-v1's vantage arms) are also in vantage-demo's own, tighter cohort; each account's orders are bound by its
-      # own cohort (ops.accounts.COHORT_SHARED, the frozen pair). Nothing here changes
-      cohort:
-        prereg: docs/research/prereg-amendment-2026-11-24-demo-learning-cohort.md
-        arms: [RBR15, Z3D, Z1P, Z9D, Z10D, S1A, S1B, F1A, Z2P, Z5P]
-        since: "2026-11-24"
-        until: "2027-01-15"
-        arm_loss_cap_gbp: 15.0
-        week_loss_cap_gbp: 50.0
-        max_open_per_arm: 1
-        max_per_day: 30
-        max_per_hour: 4
+      # The demo learning cohort (ADR 0095; prereg-amendment-2026-11-24-demo-learning-cohort.md) sent its last fill
+      # 2026-12-14 (its arms replay_only) and is removed with the focus de-registration of 2026-12-19: its members
+      # kept recording replay rows (`Exploration.recording`). The research director's cohort read (by 2027-01-08,
+      # ruling 2026-12-15) runs on the frozen fills in exploration_trades and needs no new row. Rollback (only with
+      # a new card): the `cohort` block and its arm lines from `git show e3d30777:config/accounts.yaml`, restart
       # Daily entry budget (owner decision 2026-10-30: demo 150-250 fills a day in total; PD 2026-11-06, measured
       # 830-860 a day on 2026-11-04..06, 69% random controls): icm-probe 85 (scalp, instrument pairs).
       # At most `max_per_day` exploration fills a day on this account (every book, by signal close), `max_per_hour`
@@ -409,157 +312,29 @@ accounts:
       # every pot here; max_open_total 23, max_positions 24, the per-trade cap and the GBP 220 day still bind).
       # Rollback: drop `swing` with the GD1P/GD1CP lines below once GD1P is flat, restart
       pots: { scalp: { max_open: 19 }, intraday: { max_open: 12 }, swing: { max_open: 1 } }   # 19 + mirrors 3 + scheduled 1 inside 24 (max_open_total 23 binds)
-      # multi-instrument demo (lane L3): the intraday pot also holds the instruments' I0-<key> controls
       arms:
-        S0: { style: scalp, max_loss: 6.5, control_share: 0.25 }
-        S0R: { style: scalp, max_loss: 6.5, control_share: 0.05 }
-        S1A: { style: scalp, max_loss: 6.5 }
-        S1B: { style: scalp, max_loss: 6.5 }
-        S2A: { style: scalp, max_loss: 6.5 }
-        S2B: { style: scalp, max_loss: 6.5 }
-        S3A: { style: scalp, max_loss: 6.5 }
-        S3B: { style: scalp, max_loss: 6.5 }
-        S4: { style: scalp, max_loss: 6.5 }
-        S5A: { style: scalp, max_loss: 6.5 }
-        S5B: { style: scalp, max_loss: 6.5 }
-        # time-structure arms (prereg-2026-10-26-time-structure.md; override 69 -> 74 approved 2026-10-26): blocked in
-        # the frozen spec until engine lane E1 lands, so the engine drops them (logged) and nothing is sent until then
-        F1A: { style: scalp, max_loss: 6.5 }
-        F1C: { style: scalp, max_loss: 6.5, control_share: 0.05 }
-        # wave 2 (arms-2026-10-25.md 8.8, 8.9, 8.13): clock anchors, forward-only, and their random-side control at
-        # KA15's decision closes (0.10 of the pot: about KA15's 2 a day; XC15 blocked until engine lane E3)
-        KA15: { style: scalp, max_loss: 6.5 }
-        XC15: { style: scalp, max_loss: 6.5, control_share: 0.10 }
-        # H-81 scalp volume (prereg-2026-10-27-scalp-volume.md section 1 and amendment (a)): icm-probe's strata of
-        # Z1/Z2/Z5/Z8 and Z7P/Z4P at ICM's fixed stops ($3.00 1m = £2.26, $4.50 5m = £3.38, inside the £6.50 scalp
-        # cap); their control is the borrowed S0 (fills inside W that pass the spread gate only, amendment (b) 2).
-        # In the re-split £168 / 14 scalp pot (sections 3.4, 7.1; ADR 0049 D1; ADR 0057). Rollback: drop these six
-        # lines, restart.
-        Z1P: { style: scalp, max_loss: 6.5 }
-        Z2P: { style: scalp, max_loss: 6.5 }
-        Z5P: { style: scalp, max_loss: 6.5 }
-        # demo learning cohort (ADR 0095): icm-demo's three H-81 strata of the ten, moved here (the cohort's orders go to
-        # icm-probe only); one arm id per host. Their dedicated controls came with them: replay-only, never sent, so the
-        # share is 0.01 (never used; 0.05 each would take the scalp pot's control shares past 1, as GD1CP). Rollback:
-        # move the six lines back to icm-demo (controls at 0.05) with the cohort's removal, restart
-        Z3D: { style: scalp, max_loss: 6.5 }
-        Z9D: { style: scalp, max_loss: 6.5 }
-        Z10D: { style: scalp, max_loss: 6.5 }
-        LCZ3D: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        LCZ9D: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        LCZ10D: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        # geo-v1's five GEO rows (Z9DGEO Z10DGEO Z5PGEO Z3DGEO RBR15GEO) left this list 2026-12-14: the spec closed
-        # 2026-12-12 on its history read ABSTAIN (prereg-2026-12-11-geo-v1.md section 5, no serving)
-        Z8P: { style: scalp, max_loss: 6.5 }
-        Z7P: { style: scalp, max_loss: 6.5 }
-        Z4P: { style: scalp, max_loss: 6.5 }
-        # learning class 2026-11-02 (docs/research/learning-2026-11-02.md; quant ruling 2026-11-02 (2)/(3)): one
-        # dedicated random control per learning arm (its timeframe, bracket and window); each stops with its arm
-        LCS5A: { style: scalp, max_loss: 6.5, control_share: 0.05 }
-        LCS5B: { style: scalp, max_loss: 6.5, control_share: 0.05 }
-        LCZ1P: { style: scalp, max_loss: 6.5, control_share: 0.05 }
-        LCZ2P: { style: scalp, max_loss: 6.5, control_share: 0.05 }
-        LCZ4P: { style: scalp, max_loss: 6.5, control_share: 0.05 }
-        LCZ5P: { style: scalp, max_loss: 6.5, control_share: 0.05 }
-        LCZ7P: { style: scalp, max_loss: 6.5, control_share: 0.05 }
-        # multi-instrument demo (plan 2026-11-02, lane L3): each listed instrument's random controls S0-<key>
-        # (1m, 2 ATR stop) and I0-<key> (15m, 1.5 ATR), never pooled with XAUUSD; no entry until the symbol
-        # check confirms the instrument's terms (verify: false). Rollback: drop these lines, restart
-        S0-XAGUSD: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-XAGUSD: { style: intraday, max_loss: 17.0, control_share: 0.02 }
-        S0-XAUEUR: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-XAUEUR: { style: intraday, max_loss: 17.0, control_share: 0.02 }
-        S0-US500: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-US500: { style: intraday, max_loss: 17.0, control_share: 0.02 }
-        S0-USTEC: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-USTEC: { style: intraday, max_loss: 17.0, control_share: 0.02 }
-        S0-DE40: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-DE40: { style: intraday, max_loss: 17.0, control_share: 0.02 }
-        S0-UK100: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-UK100: { style: intraday, max_loss: 17.0, control_share: 0.02 }
-        S0-EURUSD: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-EURUSD: { style: intraday, max_loss: 17.0, control_share: 0.02 }
-        S0-USDJPY: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-USDJPY: { style: intraday, max_loss: 17.0, control_share: 0.02 }
-        S0-GBPUSD: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-GBPUSD: { style: intraday, max_loss: 17.0, control_share: 0.02 }
-        S0-AUDUSD: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-AUDUSD: { style: intraday, max_loss: 17.0, control_share: 0.02 }
-        S0-USDCAD: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-USDCAD: { style: intraday, max_loss: 17.0, control_share: 0.02 }
-        S0-USDCHF: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-USDCHF: { style: intraday, max_loss: 17.0, control_share: 0.02 }
-        S0-NZDUSD: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-NZDUSD: { style: intraday, max_loss: 17.0, control_share: 0.02 }
-        S0-XTIUSD: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-XTIUSD: { style: intraday, max_loss: 17.0, control_share: 0.02 }
-        # multi-instrument learning pairs (docs/research/learning-mi-2026-11-02.md section 5): all 19 of this host's instruments;
-        # each LB-<key> with its dedicated control LBC-<key>, minimum lot, £8 a trade (loss cap 20 x 8 = £160).
-        # Run on their own instrument's book (lane L3), entries refused while its terms are unverified.
-        # Rollback: drop these lines, restart. Owner decision 2026-11-04: 14 pairs, the 5 removed ones' rows are gone
-        LB-US500: { style: intraday, max_loss: 8.0 }
-        LBC-US500: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-DE40: { style: intraday, max_loss: 8.0 }
-        LBC-DE40: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-XTIUSD: { style: intraday, max_loss: 8.0 }
-        LBC-XTIUSD: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-EURUSD: { style: intraday, max_loss: 8.0 }
-        LBC-EURUSD: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-USDJPY: { style: intraday, max_loss: 8.0 }
-        LBC-USDJPY: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-XAGUSD: { style: intraday, max_loss: 8.0 }
-        LBC-XAGUSD: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-USTEC: { style: intraday, max_loss: 8.0 }
-        LBC-USTEC: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-GBPUSD: { style: intraday, max_loss: 8.0 }
-        LBC-GBPUSD: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-UK100: { style: intraday, max_loss: 8.0 }
-        LBC-UK100: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-AUDUSD: { style: intraday, max_loss: 8.0 }
-        LBC-AUDUSD: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-USDCAD: { style: intraday, max_loss: 8.0 }
-        LBC-USDCAD: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-USDCHF: { style: intraday, max_loss: 8.0 }
-        LBC-USDCHF: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-NZDUSD: { style: intraday, max_loss: 8.0 }
-        LBC-NZDUSD: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-XAUEUR: { style: intraday, max_loss: 8.0 }
-        LBC-XAUEUR: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        # the red-box week (owner directive 2026-11-15; docs/research/prereg-amendment-2026-11-15-redbox-week.md):
-        # every own-timeframe red box break and close on 15m/1h/4h, learning class, 0.01 lot, one open per arm; £30 a
-        # trade, the intraday ceiling (ADR 0043): the $40 stop band at 0.01 lot is ~£30.1, so a stop at the very top
-        # of the band (loss + round trip above £30) is refused by the cap and recorded; £100 loss cap each in the spec (£300 the
-        # week). The RBC* controls are replay-only: every candidate is recorded skipped, none is ever sent (their
-        # share and cap are never used). Ends 2026-11-22 22:00 UTC by the rule; rollback: drop these six lines, restart
-        RB15: { style: intraday, max_loss: 30.0 }
-        RBC15: { style: intraday, max_loss: 30.0, control_share: 0.01 }
-        RB1H: { style: intraday, max_loss: 30.0 }
-        RBC1H: { style: intraday, max_loss: 30.0, control_share: 0.01 }
-        RB4H: { style: intraday, max_loss: 30.0 }
-        RBC4H: { style: intraday, max_loss: 30.0, control_share: 0.01 }
-        # amendment 2026-11-24 (prereg-amendment-2026-11-24-replay-only-retired-arms.md): the red-box rule recorded
-        # again, replay-only and retired from birth, so no entry is ever sent (cap and share never used). Rollback:
-        # drop these six lines, restart. RBR15 is in the demo learning cohort since 2026-11-24 (ADR 0095): its per-trade
-        # cap is the cohort's £15 per-arm cap (was £30), so one trade never loses more than the arm may in all; a stop
-        # wider than about $19 at 0.01 lot is refused and recorded. Rollback: max_loss 30.0 with the cohort's removal
-        RBR15: { style: intraday, max_loss: 15.0 }
-        # rl-v1 (prereg-2026-11-30-rl-v1.md section 7, R201 slice A): RBR15's RL row (variant A here at Phase B); it
-        # sends nothing until this account's rl_policy names a variant (null now: Phase B is its own config PR) and
-        # its K row is booked. Per-trade cap as RBR15's; the learning cap (130) binds in the engine. Also on icm-demo
-        # (variant B) and vantage-demo (variant C), with RBRC15 beside it on each
-        # (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md, prereg-amendment-2026-12-01-n1a-rl-variant-c.md;
-        # `ops.accounts.shared_arm_problems`). Rollback: drop these lines, restart
-        RBR15RL: { style: intraday, max_loss: 15.0 }
-        RBRC15: { style: intraday, max_loss: 30.0, control_share: 0.01 }
-        RBR1H: { style: intraday, max_loss: 30.0 }
-        RBRC1H: { style: intraday, max_loss: 30.0, control_share: 0.01 }
-        RBR4H: { style: intraday, max_loss: 30.0 }
-        RBRC4H: { style: intraday, max_loss: 30.0, control_share: 0.01 }
-        # GD-1 A1 (prereg-amendment-2026-11-20-gd1-asia-learning.md): icm-probe's own arm and replay-only control, as
-        # GD1D/GD1CD on icm-demo (one arm id per host); £40 a trade, the ADR 0043 swing cap. Rollback: retire GD1P by
-        # retired_day first, drop these two lines and the swing pot once it is flat, restart
-        GD1P: { style: swing, max_loss: 40.0 }
-        GD1CP: { style: swing, max_loss: 40.0, control_share: 0.01 }
+        # Focus 2026-12-19 (owner directive 2026-12-15 "remove anything else from the system"; ADR 0125; ruling
+        # docs/research/ruling-2026-12-15-focus.md; scorecard 2026-12-18 gap 3): every arm here was spec-retired
+        # 2026-12-15 or earlier; 105 non-box arms (S0, S0R, RBR*, Z*, LCZ*, GD1P/GD1CP, the multi-instrument S0/I0/
+        # LB/LBC rows, ...) are de-registered so none writes a replay row; only the six box-learn-v1 rows below stay.
+        # The instrument books stay listed (W4 removes them): with no arm they enter nothing and keep every exit.
+        # Rollback (only with a new card): restore the lines from `git show e3d30777:config/accounts.yaml`, restart;
+        # a position whose arm is gone is closed at market as an orphan, so de-register only with the account flat
+        # box-learn-v1 demo take-all (prereg-2026-12-15-box-learn-v1.md section A4; ADR 0125 round DR): learning class,
+        # the account's lot (`lot` below), max_open 2/2/1 in the spec. Per-trade max_loss = the card's frozen values,
+        # wide enough for D_T at 0.01 lot (about GBP 19 / 35 / 58 today) and bound on this unlimited demo too
+        # (engine/level_touch.py); GBP 150 loss cap each in the spec. The BXLC* twins are replay-only: every touch
+        # recorded, none ever sent (share and cap never used). Not on icm-demo: same broker, its fills would duplicate
+        # these. The three BXL* arms start replay_only in the spec too (quant M1, 2026-12-17): nothing here sends until a
+        # later reviewed change. Rollback while a BXL position is open: never drop the lines first. A position whose arm
+        # is gone is an orphan and is closed at market. Retire the row in the spec (retired_day), wait until the arm is
+        # flat, then drop its line, restart. With no position open: drop these six lines, restart
+        BXL15: { style: intraday, max_loss: 25.0 }
+        BXLC15: { style: intraday, max_loss: 25.0, control_share: 0.01 }
+        BXL1H: { style: intraday, max_loss: 40.0 }
+        BXLC1H: { style: intraday, max_loss: 40.0, control_share: 0.01 }
+        BXL4H: { style: intraday, max_loss: 65.0 }
+        BXLC4H: { style: intraday, max_loss: 65.0, control_share: 0.01 }
   vantage-demo:
     broker: vantage
     mode: demo
@@ -624,13 +399,12 @@ accounts:
     max_positions: 24         # PD 2026-10-26 host cap 18; demo-limits ADR 2026-11-02: 24, as icm-demo and icm-probe
     demo_weekend_flat: true   # demo-limits ADR 2026-11-02, as icm-demo
     news_blackout_entries: true   # ADR 0123 (NEWS-WINDOW-DEMO-ENTRIES 2026-12-11), as icm-demo
-    # ADR 0097: after a clean 24 h icm-probe canary and the W2-4 EDF dispatch (D22). PINNED false while this account
-    # names a learning cohort (prereg-amendment-2026-12-01-vantage-learning-cohort.md rule 3: an unlimited account
-    # lifts the cohort's caps); `Account._cohort_fenced` refuses true at load and tests/test_demo_learning_cohort.py
-    # pins it
+    # ADR 0097: after a clean 24 h icm-probe canary and the W2-4 EDF dispatch (D22). Kept false: it was pinned while
+    # this account named a learning cohort (vantage-learning-cohort amendment rule 3); the cohort is gone since the
+    # 2026-12-19 focus, and lifting a limit is its own reviewed change, not part of a removal
     demo_unlimited: false
-    # ADR 0101 demo gate from 2026-11-29 (as icm-demo); idle until a vantage filter is fitted. The cohort's vantage
-    # pairs are never gated: sr-v2 counts them only (self_retrain.count_only_arms, shadow_scoring.gate)
+    # ADR 0101 demo gate from 2026-11-29 (as icm-demo); idle until a vantage filter is fitted (no arm is registered
+    # here since the 2026-12-19 focus)
     model_gate: true
     dynamic_limits: true      # probes' loss and count from their own stops and the budget; the values above are ceilings
     # live issue 2026-10-27 (SRE: Vantage fills 2.6-5.3 s p95, up to 31 s): an entry order waits this long for the
@@ -673,39 +447,10 @@ accounts:
       # only; exits are never gated. The three accounts' budgets + daily_review.probe_plan stay <= 250
       # (tests/test_exploration_daily_budget.py). Rollback: drop the line, restart
       daily: { max_per_day: 40, max_per_hour: 4, controls_per_edge: 1.0, thin_control_share: 0.25, thin_control_fills: 30, scalp_day_cap: 30 }
-      # Demo learning cohort on vantage-demo (ADR 0095 mechanism; docs/research/prereg-amendment-2026-12-01-vantage-
-      # learning-cohort.md, signed 2026-12-01; K 0): rl-v1's seven vantage arms (rl_update.ARMS["vantage"], the same
-      # spec ids and config_hash as on icm-probe, nothing re-cut) record vantage candidates for rl-v1 section 7b and
-      # make vantage gold fills for R201's slip gate. Paid execution measurement, never evidence: they stay retired,
-      # fills are `learning_cohort` (not_evidence), keyed vantage, never pooled with icm. Only RBR15, S1A and S1B send:
-      # Z3D, Z5P, Z9D and Z10D are `role: learning`, so N-1a (`learning_icm_only`) refuses them here by design (rule 4);
-      # as members they still record, refused and shadowed. Their LC* controls are not registered here (no read).
-      # Caps of its own, tighter than icm-probe's (rule 2): an arm stops for good at a £15 net loss since `since`; the
-      # seven are held to next Monday 00:00 UTC at a £30 net loss in the ISO week; one open per arm; 12 cohort fills a
-      # day and 3 an hour (the account keeps 1 of its 4 an hour). Every account cap still binds: the RiskGate, the £200
-      # day, weekly 0.06, the daily budget (40 / 4), the slots, order_timeout_s 35. demo_unlimited stays false (rule 3).
-      # Ends (rule 7, tighten only): both r2 entry cells (london:entry, newyork:entry) reach 50 cohort entries since
-      # `since`, or 50 cohort entries show >= 95 % filled within $0.005 of the quote, or the weekly cap binds two ISO
-      # weeks running: the research director then sets `until` to that day (health line vantage_cohort_end_due counts
-      # it). Rule 8: it also ends with the vantage instance if rl-v1 section 7b fails at 2026-12-31 (ADR 0116). RBR15's
-      # end_utc is 2027-06-30T22:00Z (prereg-amendment-2026-12-01-rbr-end-utc-renewal.md), after this cohort's
-      # `until`. Exits are never gated. Rollback: drop `cohort` and the seven arm lines below, restart
-      # Ended 2026-12-06 (prereg-amendment-2026-12-07-rbr15-control-erratum.md section 2; rule 7, tighten only): every
-      # vantage sender's own net R since `since` is negative (RBR15 r2 -0.73 R n 78, fills -0.32 R n 22; S1A and S1B
-      # negative on n 5-8), and rl-v1, whose section 7b and R201 slip gate were the cohort's purpose, is closed by
-      # dependency (K 0). Past `until` the members send nothing here and keep recording replay-only (taken 0, r2
-      # labelled; `exploration_cohort`: a named arm refused by the date window records as before), so the twin report
-      # and sr-v2's count-only vantage pairs keep their rows. Rollback: until back to "2027-01-15", restart
-      cohort:
-        prereg: docs/research/prereg-amendment-2026-12-01-vantage-learning-cohort.md
-        arms: [RBR15, Z3D, Z5P, Z9D, Z10D, S1A, S1B]
-        since: "2026-12-02"
-        until: "2026-12-06"
-        arm_loss_cap_gbp: 15.0
-        week_loss_cap_gbp: 30.0
-        max_open_per_arm: 1
-        max_per_day: 12
-        max_per_hour: 3
+      # The vantage learning cohort (prereg-amendment-2026-12-01-vantage-learning-cohort.md) ended 2026-12-06 and is
+      # removed with the focus de-registration of 2026-12-19: a member kept recording replay rows past `until`
+      # (`Exploration.recording`). Its frozen fills stay in exploration_trades. Rollback (only with a new card): the
+      # `cohort` block and its seven arm lines from `git show e3d30777:config/accounts.yaml`, restart
       # ADR 0049 D1a (CFO 2026-10-27, H-81 3.4 V1): a scalp pot carved inside the unchanged £180 budget for the
       # H-81 scalp strata, so they are retired on the scalp stop (-30 R in 300), never the intraday one; intraday 98 / 9 -> 40 / 4, swing 82 / 2 -> 40 / 1.
       # budget_share, max_open_total 17 and max_positions 18 unchanged. Until option A (one shared host budget) lands.
@@ -716,127 +461,14 @@ accounts:
       # modelled London refusal share falls from ~28% to ~4%. Slot count only, max_open_total 23 and max_positions 24
       # still bind. Rollback: 10, restart
       pots: { scalp: { max_open: 11 }, intraday: { max_open: 14 }, swing: { max_open: 2 } }
-      arms:
-        VI0: { style: intraday, max_loss: 17.0, control_share: 0.30 }
-        VI2A: { style: intraday, max_loss: 17.0 }
-        VI2B: { style: intraday, max_loss: 17.0 }
-        VMB15: { style: intraday, max_loss: 17.0 }
-        VMB30: { style: intraday, max_loss: 17.0 }
-        VMB1H: { style: intraday, max_loss: 17.0 }
-        VMS15: { style: intraday, max_loss: 17.0 }
-        # wave 1 (arms expansion 2026-10-26): specialist arms; VXTV2 is blocked in the spec (dropped, logged)
-        VXRIP1H: { style: intraday, max_loss: 30.0 }
-        VXRT1H: { style: intraday, max_loss: 30.0 }
-        VXFK1H: { style: intraday, max_loss: 30.0 }
-        VXTL1H: { style: intraday, max_loss: 30.0 }
-        VXTV2: { style: intraday, max_loss: 17.0 }
-        VXBO1H: { style: intraday, max_loss: 30.0 }
-        VXBO15: { style: intraday, max_loss: 17.0 }
-        VXTR1H: { style: intraday, max_loss: 30.0 }
-        VC1H: { style: intraday, max_loss: 30.0, control_share: 0.25 }
-        # execution/cost calibration controls (prereg-amendment-2026-11-10-execution-controls.md): unpaired gold random
-        # brackets, admitted at propensity 1.0 inside the unchanged daily budget (40); never read for edge. Share 0.04
-        # (amendment 7: the intraday pot is slots only and its controls' shares are at 0.90). Rollback: drop these
-        # lines once their open positions are flat (retire by retired_day first), restart
-        VEX15: { style: intraday, max_loss: 17.0, control_share: 0.04 }
-        VEX1H: { style: intraday, max_loss: 30.0, control_share: 0.04 }
-        # wave 2 (arms-2026-10-25.md 8.2, 8.6): squeeze release and PDC break, 1h
-        KSQ1: { style: intraday, max_loss: 30.0 }
-        PDC1: { style: intraday, max_loss: 30.0 }
-        VW0: { style: swing, max_loss: 40.0, control_share: 0.33 }
-        VW1A: { style: swing, max_loss: 40.0 }
-        VW1B: { style: swing, max_loss: 40.0 }
-        VW2: { style: swing, max_loss: 40.0 }
-        DON4: { style: swing, max_loss: 40.0 }   # wave 2 (8.3): Donchian-55 break-close 4h
-        # H-81 stage V1 (section 3.2): Vantage's strata at the $7.00 bar (£5.26) and ZCV (~12 of ~58 scalp fills a
-        # day); Z3V/Z5V wait for V2 (vantage-swing live) and the VS S-twins stay blocked on Vantage's cost gate
-        Z6V: { style: scalp, max_loss: 6.5 }
-        Z7V: { style: scalp, max_loss: 6.5 }
-        ZCV: { style: scalp, max_loss: 6.5, control_share: 0.20 }
-        # learning class 2026-11-02 (quant ruling 2026-11-02 (2)/(3)): Z6V's and Z7V's own dedicated random controls;
-        # ZCV stays H-81's
-        LCZ6V: { style: scalp, max_loss: 6.5, control_share: 0.05 }
-        LCZ7V: { style: scalp, max_loss: 6.5, control_share: 0.05 }
-        # multi-instrument demo (plan 2026-11-02, lane L3): each listed instrument's random controls S0-<key>
-        # (1m, 2 ATR stop) and I0-<key> (15m, 1.5 ATR), never pooled with XAUUSD; no entry until the symbol
-        # check confirms the instrument's terms (verify: false). Rollback: drop these lines, restart
-        # Owner decision 2026-11-04: the 7 Vantage instruments' rows are gone (retired in the spec) and the 10 new
-        # instruments' S0/I0 and LB/LBC rows are here, the set icm-probe's instruments run. I0 0.03 -> 0.015 each so the
-        # intraday controls keep the pot's old 0.90 (VI0 0.30 + VC1H 0.25 + 10 x 0.015 + 10 x 0.02); S0 0.01 each.
-        # Slots, budget and every cap unchanged. Rollback: drop these lines, restore the 7, restart
-        S0-GBPJPY: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-GBPJPY: { style: intraday, max_loss: 17.0, control_share: 0.015 }
-        S0-EURGBP: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-EURGBP: { style: intraday, max_loss: 17.0, control_share: 0.015 }
-        S0-EURJPY: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-EURJPY: { style: intraday, max_loss: 17.0, control_share: 0.015 }
-        S0-AUDJPY: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-AUDJPY: { style: intraday, max_loss: 17.0, control_share: 0.015 }
-        S0-EURAUD: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-EURAUD: { style: intraday, max_loss: 17.0, control_share: 0.015 }
-        S0-GBPAUD: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-GBPAUD: { style: intraday, max_loss: 17.0, control_share: 0.015 }
-        S0-BTCUSD: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-BTCUSD: { style: intraday, max_loss: 17.0, control_share: 0.015 }
-        S0-XAUJPY: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-XAUJPY: { style: intraday, max_loss: 17.0, control_share: 0.015 }
-        S0-USINDEX: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-USINDEX: { style: intraday, max_loss: 17.0, control_share: 0.015 }
-        S0-US30: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        I0-US30: { style: intraday, max_loss: 17.0, control_share: 0.015 }
-        # multi-instrument learning pairs (docs/research/learning-mi-2026-11-02.md section 5, amendment 2026-11-04 in
-        # section 11): the 10 instruments of this host; each LB-<key> with its dedicated control LBC-<key>, minimum
-        # lot, £8 a trade (loss cap 20 x 8 = £160). Refused until their K rows are recorded on the brain
-        # (scripts/record_learning_k_rows.py, `--budget` first). Rollback: drop these lines, restart
-        LB-GBPJPY: { style: intraday, max_loss: 8.0 }
-        LBC-GBPJPY: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-EURGBP: { style: intraday, max_loss: 8.0 }
-        LBC-EURGBP: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-EURJPY: { style: intraday, max_loss: 8.0 }
-        LBC-EURJPY: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-AUDJPY: { style: intraday, max_loss: 8.0 }
-        LBC-AUDJPY: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-EURAUD: { style: intraday, max_loss: 8.0 }
-        LBC-EURAUD: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-GBPAUD: { style: intraday, max_loss: 8.0 }
-        LBC-GBPAUD: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-BTCUSD: { style: intraday, max_loss: 8.0 }
-        LBC-BTCUSD: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-XAUJPY: { style: intraday, max_loss: 8.0 }
-        LBC-XAUJPY: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-USINDEX: { style: intraday, max_loss: 8.0 }
-        LBC-USINDEX: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        LB-US30: { style: intraday, max_loss: 8.0 }
-        LBC-US30: { style: intraday, max_loss: 8.0, control_share: 0.02 }
-        # the vantage learning cohort's seven (prereg-amendment-2026-12-01-vantage-learning-cohort.md rule 1): the same
-        # per-trade caps as on icm-probe, minimum lot, no control. One id on two accounts only as members of both
-        # cohorts of the frozen icm-probe / vantage-demo pair (ops.accounts.COHORT_SHARED). Rollback: drop with `cohort`
-        RBR15: { style: intraday, max_loss: 15.0 }
-        Z3D: { style: scalp, max_loss: 6.5 }
-        Z5P: { style: scalp, max_loss: 6.5 }
-        Z9D: { style: scalp, max_loss: 6.5 }
-        Z10D: { style: scalp, max_loss: 6.5 }
-        S1A: { style: scalp, max_loss: 6.5 }
-        S1B: { style: scalp, max_loss: 6.5 }
-        # rl-v1 variant C's row and its replay-only control (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md
-        # section 6, prereg-amendment-2026-12-01-n1a-rl-variant-c.md: N-1a lets the RL row through here only). With
-        # RBR15 in the cohort the family is whole: base first, then RL, one order per candidate (M3 amendment). It
-        # sends nothing until rl_policy names C (null now; Phase B is its own config PR under every R201 gate) and its
-        # K row is booked. RBRC15 is replay_only and stays refused by N-1a. Rollback: drop these two lines, restart
-        RBR15RL: { style: intraday, max_loss: 15.0 }
-        RBRC15: { style: intraday, max_loss: 30.0, control_share: 0.01 }
-        # learning lane 1 (2026-12-11): the cohort arms' own learning controls, so vantage records its twin rows
-        # (twin_report read "control not recorded on broker" on six vantage rows 12-06..12-11, and no vantage model
-        # can be trained without them). Spec control_mode replay_only: recorded refused, never queued or sent (no
-        # budget, slot, RiskGate or order); shared with icm-probe only through ops.accounts.SHARED_REPLAY_CONTROLS,
-        # refused at engine start if a row ever stops being replay_only. About 40 replay rows a day (p 0.07 on the 5m
-        # window), far inside REPLAY_RETIRED_DAILY_CAP 1000. S1A/S1B's control S0 sends on icm-probe: not shared.
-        # docs/research/prereg-amendment-2026-12-11-vantage-replay-controls.md (RD + quant, 0 K; LCZ3D learning only).
-        # Rollback: drop these four lines, restart
-        LCZ3D: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        LCZ5P: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        LCZ9D: { style: scalp, max_loss: 6.5, control_share: 0.01 }
-        LCZ10D: { style: scalp, max_loss: 6.5, control_share: 0.01 }
+      # Focus 2026-12-19 (owner directive 2026-12-15 "remove anything else from the system"; ADR 0125; ruling
+      # docs/research/ruling-2026-12-15-focus.md; scorecard 2026-12-18 gap 3): every arm here was spec-retired
+      # 2026-12-15 or earlier and only wrote replay rows; all 83 are de-registered (VEX15, RBR15, Z3D, RBRC15, LCZ*
+      # ... were still recording), so this account neither records nor sends. Pots and the daily budget stay as
+      # inert settings until the bridge-set wave W4. Rollback (only with a new card): restore the arm lines from
+      # `git show e3d30777:config/accounts.yaml` and restart; a position whose arm is gone is closed at market as an
+      # orphan, so de-register only with the account flat (tests/test_focus_registered_arms.py pins the set)
+      arms: {}
   icm-depth:
     broker: icm
     mode: demo

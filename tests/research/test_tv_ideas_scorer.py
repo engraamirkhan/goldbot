@@ -337,11 +337,13 @@ def test_the_summary_reports_progress_toward_the_forward_read_and_no_skill_stati
     assert not any("r_side" in k or "mean" in k for a in s.values() for k in a)
 
 
-def test_tva_scores_is_a_scheduled_job_after_the_nightly_bars():
+def test_tva_scores_slot_stays_after_the_nightly_bars_and_the_focus_ruling_unscheduled_it():
+    """The TradingView ideas feed has no consumer (docs/research/ruling-2026-12-15-focus.md section 4): its job left
+    JOBS on 2026-12-15; the slot stays until the bridge-set wave."""
     from goldbot.config import load_settings
-    from goldbot.ops.jobs import JOBS, tva_scores
+    from goldbot.ops.jobs import JOBS
     s = load_settings()
-    assert JOBS["tva_scores"] is tva_scores
+    assert "tva_scores" not in JOBS
     sch = s.scheduler.tva_scores
     assert sch.kind == "daily" and sch.at > s.scheduler.feed_reconcile.at and sch.at > s.scheduler.nightly_costs.at
 

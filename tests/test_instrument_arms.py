@@ -13,6 +13,10 @@ from goldbot.instruments import GOLD, arm_instrument, registry
 from goldbot.ops import accounts as acc_mod
 from goldbot.research.arms import REPO_ROOT, load_arms
 
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
+
 ARMS = REPO_ROOT / "config" / "exploration_arms.yaml"
 
 
@@ -27,7 +31,7 @@ def _per_instrument() -> dict[str, list]:
 
 
 def test_every_listed_instrument_has_its_own_s0_and_i0_control() -> None:
-    accs = acc_mod.load_accounts(logins=False)
+    accs = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     listed = {k for a in accs.values() for k in a.instruments}
     arms = _per_instrument()
     # owner decision 2026-11-04: 24 listed; the 12 removed instruments keep their (retired) rows. 2026-11-30 (ADR
@@ -65,7 +69,7 @@ def test_each_instrument_control_is_registered_on_exactly_the_account_that_lists
     """Lane L3 registers S0-<key> / I0-<key> on the account listing <key>, nowhere else. 2026-11-30 (ADR 0116): an
     instrument taken off vantage-demo keeps its registration there only while every row is retired (no book: they
     never run)."""
-    accs = acc_mod.load_accounts(logins=False)
+    accs = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
     for key, rows in _per_instrument().items():
         owners = [a for a in accs.values() if key in a.instruments]
         hosts = [a.account_id for a in accs.values() if {r.id for r in rows} & set(a.exploration.arms)]

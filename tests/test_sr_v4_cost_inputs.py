@@ -282,10 +282,10 @@ def test_job_writes_in_its_window_and_reruns_idempotently(tmp_path: Path, monkey
     assert "outside" in C.job(ctx, IN_WINDOW)["slip"]
 
 
-def test_job_is_registered_with_both_slots() -> None:
+def test_job_is_unscheduled_by_the_focus_ruling_and_keeps_both_slots() -> None:
     from goldbot.config import load_settings
     from goldbot.ops.jobs import JOBS
-    assert {"sr_v4_cost_inputs", "sr_v4_cost_inputs_summer"} <= set(JOBS)
+    assert not {"sr_v4_cost_inputs", "sr_v4_cost_inputs_summer"} & set(JOBS)  # focus ruling 2026-12-15; slot kept to W4
     s = load_settings().scheduler
     assert (s.sr_v4_cost_inputs.at, s.sr_v4_cost_inputs_summer.at) == ("21:05", "20:05")
 
@@ -312,26 +312,6 @@ def test_health_vantage_absent_is_ok_icm_missing_is_red(tmp_path: Path) -> None:
     with db2.connection() as conn:
         st = C.feed_status(conn, pd.Timestamp("2026-11-30 22:30", tz="UTC"), brokers=("icm",))
     assert st is not None and st[0] == "fail" and "no icm slip row" in st[1]
-
-
-def test_health_check_reads_the_gated_brokers_from_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from goldbot.config import load_settings
-    from goldbot.ops import accounts as ACC
-    db = _db(tmp_path)
-    C.write_rows(db, C.SLIP_TABLE, C.SLIP_COLUMNS, [r for r in _slip()[0] if r[0] == "icm"])
-    _dtb3(db, "2026-11-27")
-    monkeypatch.setattr(ACC, "load_accounts", lambda *a, **k: {a.account_id: a for a in ACCOUNTS})
-    ctx: Any = SimpleNamespace(state_dir=tmp_path, now=pd.Timestamp("2026-11-30 22:30", tz="UTC"),
-                               settings=load_settings())
-    assert ctx.settings.research.self_retrain_v4.gated_accounts == ("icm-probe",)
-    chk = C.check_cost_feed_stale(ctx)
-    # vantage-demo is described (slip_accounts): its missing row warns, never RED (data 2026-12-01)
-    assert chk is not None and chk.status == "warn" and "vantage" in chk.reason
-    monkeypatch.setattr(ACC, "load_accounts", lambda *a, **k: {"icm-probe": SimpleNamespace(
-        account_id="icm-probe", broker="icm", enabled=True)})
-    ctx.now = pd.Timestamp("2026-12-01 22:30", tz="UTC")                       # Wednesday: no icm row
-    chk = C.check_cost_feed_stale(ctx)
-    assert chk is not None and chk.status == "fail"
 
 
 # ---------------------------------------------------------------------------------------------- ceiling baseline

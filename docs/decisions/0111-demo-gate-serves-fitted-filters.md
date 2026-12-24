@@ -1,5 +1,7 @@
 # 0111: Fitted self-retrain filters gate demo entries; Thompson allocator on demo
 
+**Superseded in part by [ADR 0125](0125-focus-box-learn-no-spend.md) (focus of record, owner 2026-12-15):** sr-v2 is closed; box-learn-v1's own gate replaces the self-retrain filters.
+
 Status: proposed (principal engineer, 2026-11-29; trading-safety signed; amended after the quant and code reviews of
 #536 the same day)
 

@@ -413,8 +413,10 @@ on `<old>` prints 0 before R13.
 
 ### 0.3f Bridge host reclaimed (an MT5 box lost; red-team 2026-12-07 F10)
 The paid MT5 boxes can be stopped or terminated by the provider when the paid plan lapses (boot volume included).
-The owner's decision on the paid plan is pending; this section is the plan for the day it happens, and the steps
-before it that make it a one-hour job. Names: `<alias>` is the box's SSH alias in `~/.ssh/goldbot.conf`,
+The owner declined the paid plan on 2026-12-15 (focus directive: box-learn-v1 only, no added spend), so a reclaim is
+EXPECTED, not an incident to fight: the lost account reads `reclaimed:<account>` in health (no FAIL, no page), its
+entries stop, every other account keeps trading and exiting. **Rebuild a box from the stored wine backup only once a
+strategy is proven** (box-learn-v1 passing its pre-registered read), never to restore volume. Names: `<alias>` is the box's SSH alias in `~/.ssh/goldbot.conf`,
 `<account>` the account id. No address, OCID, login, password or token goes into the repo, a commit or a chat.
 
 **What still protects the money.** Only what rests with the broker: each position's stop and target. Without its
@@ -434,27 +436,47 @@ upload of every box takes under 10 minutes).**
 5 s and finds nothing); `terminal:<account>` and `engine:<account>` follow; the rule-4 block of any deploy shows the
 account FAIL on `bridge` and `positions`. The provider also emails the owner. Confirm it is a reclaim, not a crash:
 `ssh -F ~/.ssh/goldbot.conf -o ConnectTimeout=15 <alias> true` fails, and the read-only OCI query (owner's CLI
-profile, Claude may run it) shows the instance STOPPED or TERMINATED.
+profile, Claude may run it) shows the instance STOPPED or TERMINATED. The brain holds no provider credentials, so
+it cannot tell a reclaim from a crash by itself: the operator records the conclusion (step 2 below), and health
+reads the account as reclaimed only while that record exists AND the bridge does not answer
+(goldbot/ops/checks/reclaim.py).
 
 **First 15 minutes.**
 1. `protection_check` on the brain (P3). For the lost account it cannot ask the broker and falls back to the engine's
    last state: `UNKNOWN - bridge did not answer ...; engine state N min old lists K open, J with a stop; targets
    unknown`. Every listed position must have a stop. A position without one: on demo, accept and record it in the
    incident (it closes at the broker's stop-out at worst); on a real-money account the owner sets it in the MT5 app.
-2. Stop the lost account's engine and tunnel so they stop paging and retrying (open positions keep their broker
-   stops; the supervisor keeps counting the account's last exposure from `state/engine_<account>.json`, leave it):
-   `sudo systemctl disable --now goldbot-engine@<account> goldbot-bridge-tunnel@<account>`.
+2. Record the reclaim and stop the lost account's engine and tunnel (this is the per-account entry halt: the
+   engine unit of that account only; RiskGate, limits and every other account untouched; open positions keep their
+   broker stop and target; the supervisor keeps counting the account's last exposure from
+   `state/engine_<account>.json`, leave it). On the brain, `<cause>` one of `provider-terminated`,
+   `provider-stopped`, `provider-reclaimed`, `<box>` the box's short alias name (never an address):
+   `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.reclaim mark <account> --cause <cause> --box <box>'`
+   then `sudo systemctl disable --now goldbot-engine@<account> goldbot-bridge-tunnel@<account>`.
+   Health then shows one line, `reclaimed:<account>`, instead of the account's checks (and drops the box's
+   `checkout_drift:mt5:` and `mt5_terminal` lines). It is OK when the engine's last rows show no open position or
+   every one with a broker stop AND target (`sl`, `tp` in `open_risk_positions`); it WARNs, told once on Telegram,
+   when one lacks either (set it in the broker's web or mobile terminal, or on demo accept and record it), when the
+   rows are incomplete, or while the engine still writes its state (do the `systemctl` above). On a real-money
+   account an unproven position FAILs, CRITICAL. The scheduler's bridge jobs (feed_reconcile, broker_ledger,
+   tick_record, tick_record_winter) still try the bridge and report a marked demo account `skipped: reclaimed` when
+   it does not answer (incident 2026-12-22; the disabled tunnel refuses at once, so no timeout is spent), and
+   `learning:broker_m1_capture` WARNs while the reference account is reclaimed. A `job:<name>` FAIL from a run before
+   the mark clears at the job's next slot, or now: `sudo systemctl start goldbot-run-job@<name>`, one job at a time.
+   Any new job that reads a bridge uses `goldbot.ops.jobs._reclaimed` the same way. A record whose bridge answers again WARNs and the account is
+   judged as usual: after a rebuild (B5 passed, engine enabled) clear it:
+   `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.reclaim clear <account>'`.
 3. Postmortem file `docs/incidents/<date>-<account>-host-reclaimed.md` from the template; minutes lost per account
    count from the first `bridge:` FAIL.
 
-**Rebuild (SLO: trading again within 1 hour of the decision to rebuild).**
+**Rebuild (only once a strategy is proven; SLO: trading again within 1 hour of the decision to rebuild).**
 | Step | What |
 |---|---|
 | B1 | A host: the owner launches one (paid shapes need his approval with the monthly figure; the Always Free E2.1.Micro costs nothing but carries one terminal only and starved the bridge before: incident 2026-11-02). One-line script, no OCIDs printed. |
 | B2 | Bootstrap as 0.3b B4 at the commit the old box ran (its last deploy log in `~/tmp/deploy-*/<alias>.log`, else the brain's commit). |
 | B3 | Restore the Wine prefix when the fresh install lacks what the backup has (the broker server list, chart settings, a LiveUpdate already applied): with the terminal and bridge units stopped on the new box, `ssh -F ~/.ssh/goldbot.conf goldbot-brain "sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.box_backup dump --box <old-alias> --part wine'" \| ssh -F ~/.ssh/goldbot.conf <new-alias> 'sudo -u mt5 -H tar -xf - -C /home/mt5'`. The `system` part is a reference only: root-owned files come from root's own clone (B2), never from a backup; diff the unit drop-ins (`mt5-instance.sh` ports) against it. |
 | B4 | Secrets, through the operator machine and never to disk or screen: the account's login and password (P4) and the bridge token the brain already holds (`mt5-bridge-token-<account>`), as 0.3e R5. Then 0.3e R6 (first login) to R11 (tunnel env with the new private IP, preflight, engine start). |
-| B5 | Rule 4 for the account (`deploy_check`, 0.5) and P3 `protection_check` exit 0. Record the times in the incident. |
+| B5 | Rule 4 for the account (`deploy_check`, 0.5) and P3 `protection_check` exit 0. Record the times in the incident. Then, the first weekend after the rebuild (or now if it is a weekend): restart the account's engine between Friday close and Sunday open and confirm health `entry_status:<account>` shows no `calendar_unavailable ... newest fetch` FAIL (TIER1-CALENDAR-WEEKEND-CLOCK live leg). |
 
 **Failure modes.** No backup for the box (P1 never ran or failed): fresh bootstrap only, the broker server list is
 added over VNC (0.3), about 30 minutes more. Backup older than the box's last LiveUpdate: the terminal updates itself
@@ -1527,7 +1549,7 @@ On the brain (no secret needed; the release with `tv-ideas` deployed and healthy
    `sudo env S=<SHA> U=goldbot-tv-ideas bash -c 'set -e; [ ${#S} = 40 ]; d=$(mktemp -d /root/goldbot-ops.XXXXXX); trap "rm -rf -- $d" EXIT; git clone -q --filter=blob:none --no-checkout https://github.com/engraamirkhan/goldbot.git $d/r; git -C $d/r merge-base --is-ancestor $S origin/main; git -C $d/r checkout -q --detach $S; install -m 644 -o root -g root $d/r/goldbot/ops/linux/systemd/$U.service /etc/systemd/system/; systemctl daemon-reload' && sudo systemctl enable --now goldbot-tv-ideas`
    Repeat this line when a release changes `goldbot-tv-ideas.service` (the installed unit is a copy).
 3. Check: `systemctl is-active goldbot-tv-ideas` = active; `journalctl -u goldbot-tv-ideas -n 5` shows
-   `tv-ideas poll: ok`; `goldbot run health` shows `tv_ideas` ok.
+   `tv-ideas poll: ok`.
 4. Rollback: `sudo systemctl disable --now goldbot-tv-ideas`. The file stays, and polling resumes where it stopped.
 
 On the Mac (research copy, one-time, resumable):
@@ -1540,8 +1562,8 @@ Point in time: join on `available_utc` only. Live rows are available when we fir
 `backfilled=1` are available at TradingView's time + 900 s (the author's claim). `edited` ideas have later
 versions or updates, each with its own time.
 
-Health `tv_ideas` WARNs when no poll succeeded for 2 h on a weekday (UTC). It never FAILs, and it never blocks
-trading. A TradingView block or a change to the endpoint shows as failed polls in `journalctl`. The service backs
+The `tv_ideas` health line was removed under the focus directive 2026-12-15 (no consumer; the service is disabled
+on the brain, its code goes in W2). A TradingView block or a change to the endpoint shows as failed polls in `journalctl`. The service backs
 off (5 min doubling to 6 h, never faster than the 12-minute poll).
 
 ### 2.8 Telegram bot with @BotFather
@@ -2195,6 +2217,14 @@ It covers the demo exploring accounts, not the weekend lane. The reason says whi
   London/NY market time. A minute counts only when the engine's own budget would still admit an enterable arm: a
   spent segment (rolled forward), day, 1m/5m `scalp_day_cap` or thin share is silence by design. Asia never counts.
 
+**Focus (owner directive 2026-12-15, box-learn-v1 only).** From 2026-12-15 an account whose every configured arm is
+off by a recorded decision (spec retired, not run, a replay_only row, or a learning row waiting for its K booking or
+for its `since` day) reads OK "no armed strategy (focus
+2026-12-15: ...)": silent by decision, not a fault. One arm that may enter, or one refused for any other reason
+(unqualified, demoted at load, timeframe dark, no learning slot), and the account is judged by the two conditions
+above. After the review date (`FOCUS.review_by` in goldbot/ops/entry_silence.py, 2027-01-15) the same state WARNs:
+arm box-learn-v1 on demo, or record a new date there with its reason.
+
 An OK line "N once-a-day arm(s) decided today (...)" is a spent day, not missing supply: a once-a-day arm (a
 `clock_hold` rule such as GD1D, a 1d/1w timeframe) that has a candidate or a fill on the account today decides again
 tomorrow (SRE 2026-12-10: replay-only rows, ended cohort members and a decided daily arm were counted as "may enter",
@@ -2504,30 +2534,33 @@ policy. It needs data-engineer and quant sign-off before anything is removed. Th
 goldbot/ops/checks/aux_growth.py with the new measurement. The `disk` check FAILs, and pages, near a full volume
 whatever this line says.
 
-### sr-v4 gate rates (health `sr_v4_gate_rates:<account>`, told on Telegram)
+### Arm demoted at load (health `arm_load:<account>`, told on Telegram)
 
-The sr-v4 gate fails closed, so its faults show as refused entries, not as errors. `sr_v4_gate_rates:<account>` WARNs,
-and the owner is told, when one of these holds:
-* today's (UTC) late or dropped vector builds, generic fail-opens or failed score writes are above 5 % of today's gate
-  decisions (or score writes);
-* stale refusals are above half of yesterday's (the last trading day's) decisions for a bound arm;
-* the engine's scoring worker is not alive;
-* the engine could not build its `shadow_scoring` block.
+REGISTRY-MISSING-HEALTH (trading-safety review 2026-12-15). The engine's loader keeps a row that must not send
+configured with its entries refused (exits run) instead of failing: a sending row with no evidence reference, an
+unlinked twin (`demote_at_load`), or a learning row whose K row does not resolve in the research registry or whose
+prereg doc is gone. Only the start journal said so. `arm_load:<account>` WARNs when a row that would run is refused
+for one of those reasons, or when `state/research_registry.jsonl` cannot be read (every learning row then fails
+closed). A learning run that ended (`until` past) is not a fault and is not listed.
 
-Each rate waits for 20 in its denominator, so the first decisions of a UTC day do not flap. Slow states (a suspension,
-`model_gate` off, no live decision) stay on `sr_v4_gate`, which is not paged.
+* **"waiting for their learning K booking"** (ok line): the row's own K row is not in the registry yet, so it and its
+  twin send nothing, by decision. The evaluator books the K rows on the registry host; the engine reads them at its
+  next start. From the day after the row's `since` the same refusal WARNs.
+* **"starting on their first day"** (ok line): the rows are booked and wait only for their `since` day; the engine starts
+  them at 00:00 UTC on it without a restart (`exploration_arm_learning_started`).
+* **"the running engine refuses N row(s) that a start now would run"** (WARN): the engine read the registry and the rows
+  at its start and they were fixed since (the usual case: the K rows booked after the start). Restart that account's
+  engine once in a closed market. The line names each arm with the engine's own reason (`arms_refused` in its state).
+* **"the account's lot ... is not the broker's minimum lot"** (WARN; the engine also logs ERROR and journals
+  `exploration_lot_refused` at start): the RiskGate refuses every level-touch entry of that account, exits run. Set
+  `lot` in config/accounts.yaml to the broker's minimum (0.01 on gold) in a reviewed PR, then restart that engine in a
+  closed market. `exploration_lot_unchecked` in the start journal means the broker's terms were not readable then.
 
-What to do:
-* worker not alive or block unreadable: read the engine log (`journalctl -u goldbot-engine@<account>`) for the
-  scoring worker's exception and restart that engine once.
-* high late or dropped builds: check host load (`cpu_steal`, `host`) and the engine loop's lag. The worker is slower
-  than the decision deadline.
-* failed writes: check aux.db (`disk`, `aux_growth`, `job:backup` locks). The score rows and the vector share one
-  transaction, so the harm watch's third ĝ source is lost too. Tell the quant reviewer.
-* high stale share: check `sr_v4_gate` for missing serving params or a stale cost model (run register-serving).
-
-Each recovery is checked by the line going back to ok. On the next UTC day the engine-side counts start again from
-zero.
+What to do: read the reason (it names the row and the rule). A registry renumber or a missing registry: restore the
+registry from the last backup (0.6) or re-run registry_sync, then restart that account's engine once in a closed
+market; an evidence reference: the research owner fixes the row (`evidence`, `k_id`) in a reviewed PR. Recovered when
+the line is back to ok after the engine's next start. (The sr-v4 gate lines that stood here were removed under the
+focus directive 2026-12-15: sr-v4 closed.)
 
 ### rl-v1 daily chain (health `rl_chain`, told on Telegram)
 
@@ -3225,7 +3258,7 @@ dashboard's Entry status and Telegram `/status` name them. Entries only: exits n
 | `reopen_window` | Just after the daily reopen (`after_daily_reopen_min`) or the weekly open (`after_monday_open_min`), read from the broker session table. Also raised when the session table cannot be read (fail closed). | By itself at the end of the window. |
 | `holiday_thin` | Today's broker server date is on the holiday list (`config/holidays_cme_metals.yaml`). | By itself at server midnight of the first unlisted day. |
 | `tier2_blackout` | Within `before_min` / `after_min` of a second-tier US release in the live calendar. | By itself `after_min` after the release. |
-| `calendar_unavailable` | An enabled calendar window has nothing to judge by: the economic calendar's newest fetch is older than 7 days or does not cover the next 24 h, or the holiday list is missing, unreadable or does not cover today. | When the calendar fetch runs again (Feeds tab; `calendar_unavailable_reason` in the engine state says which), or when a holiday list with a new `version` covering today is deployed. Health (`check_entry_windows`) warns 90 days before the list runs out. |
+| `calendar_unavailable` | An enabled calendar window (the tier-1 news window included, on every account) has nothing to judge by: the economic calendar's newest fetch is older than 7 days or does not cover the next 24 h, or the holiday list is missing, unreadable or does not cover today. | When the calendar fetch runs again (Feeds tab; `calendar_unavailable_reason` in the engine state says which), or when a holiday list with a new `version` covering today is deployed. Health (`check_entry_windows`) warns 90 days before the list runs out. |
 
 ### Bridge compatibility
 

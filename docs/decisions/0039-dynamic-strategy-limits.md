@@ -1,5 +1,7 @@
 # 0039: Dynamic per-strategy limits
 
+**Superseded in part by [ADR 0125](0125-focus-box-learn-no-spend.md) (focus of record, owner 2026-12-15):** per-strategy risk sizing is replaced by one adjustable per-account lot setting, default 0.01 (ADR 0125 section 4a).
+
 Status: proposed (implementer, 2026-10-19; lane A of docs/design/dynamic-limits-2026-10-19.md)
 
 ## Context

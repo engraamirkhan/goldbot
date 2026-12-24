@@ -149,7 +149,7 @@ class ModelSpec(FrozenRecord):
     lgb_rounds: int = 300
     lgb_lr: float = 0.03
     lgb_leaves: int = 15
-    lgb_min_leaf: int = 50
+    lgb_min_leaf: int = 3600                    # v2: 20 events x 180 templates (quant review 2026-12-24)
     nn_hidden: int = 64
     nn_dropout: float = 0.2
     nn_wd: float = 1e-3
@@ -544,6 +544,16 @@ def c5_failed(path: Path | str = C5_RESULT, *, required: bool) -> tuple[str, ...
 def apply_c5(features: pd.DataFrame, failed: Sequence[str]) -> pd.DataFrame:
     """The failing columns NaN at every T (`box_learn_features.mask_parity`)."""
     return BF.mask_parity(features, failed)
+
+
+# quant review 2026-12-24, question 1: also NaN at one T. tier1_event_2h is missing on every 2003-05 row and on almost no
+# 2010-17 row, a marker of the era (at 4h it stays, disclosed in the card)
+MASKED_AT: dict[str, tuple[str, ...]] = {"1d": ("tier1_event_2h",)}
+
+
+def mask_at(features: pd.DataFrame, tf: str) -> pd.DataFrame:
+    """The columns masked at T alone, NaN."""
+    return features.assign(**{c: np.nan for c in MASKED_AT.get(tf, ())})
 
 
 # ------------------------------------------------------------------------------------------------ selection
@@ -1408,7 +1418,8 @@ def k_cells(spec: ModelSpec = FROZEN) -> tuple[str, ...]:
 def k_row(cell: str, spec: ModelSpec = FROZEN) -> dict[str, Any]:
     """What `require_k_booked` looks for in a booked row (the evaluator adds the rest)."""
     return {"family": FAMILY, "config": {"spec": SPEC_ID, "round": spec.round_no, "cell": cell,
-                                         "card_sha256": CARD_SHA256, "pool": {"sha256": POOL_SHA256}}}
+                                         "card_sha256": CARD_SHA256, "pool": {"sha256": POOL_SHA256},
+                                         **({"k_eff": spec.rule_cap} if cell == "rules" else {})}}
 
 
 def require_k_booked(registry_rows: Sequence[Mapping[str, Any]], spec: ModelSpec = FROZEN) -> list[dict[str, Any]]:
@@ -1436,17 +1447,20 @@ def code_sha() -> str:
     return h.hexdigest()
 
 
-def read_parts(inputs: Inputs, spec: ModelSpec, *, family: str, window: str, label_hash: str) -> dict[str, Any]:
+def read_parts(inputs: Inputs, spec: ModelSpec, *, family: str, window: str, label_hash: str,
+               evidence: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """What a read is booked under: the spec, the code (`CODE_FILES`), the events and the label hash, the family and
-    the window."""
+    the window, and the caller's `evidence`: the commit and the sha256 of every input file."""
     ev = hashlib.sha256("\n".join(inputs.events["event_id"].astype(str)).encode()).hexdigest()
     return {"spec": spec.model_dump(mode="json"), "code": code_sha(), "events": ev, "label_hash": label_hash,
-            "family": family, "window": window, "c5_excluded": list(inputs.excluded)}
+            "family": family, "window": window, "c5_excluded": list(inputs.excluded),
+            "evidence": dict(evidence or {})}
 
 
-def read_key(inputs: Inputs, spec: ModelSpec, *, family: str, window: str, label_hash: str) -> str:
+def read_key(inputs: Inputs, spec: ModelSpec, *, family: str, window: str, label_hash: str,
+             evidence: Mapping[str, Any] | None = None) -> str:
     """The sha256 of `read_parts`."""
-    blob = read_parts(inputs, spec, family=family, window=window, label_hash=label_hash)
+    blob = read_parts(inputs, spec, family=family, window=window, label_hash=label_hash, evidence=evidence)
     return hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest()
 
 
@@ -1469,7 +1483,8 @@ Fits = dict[str, Decisions]                          # config/learner -> its out
 
 def history_read(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, *, registry_rows: Sequence[Mapping[str, Any]],
                  ledger: Path | str, booked_read: str, label_hash: str, k_eff: int, data_legs: DataLegs,
-                 save: Callable[[LeakRead, Fits], str], threads: int = 8, log: Callable[[str], None] | None = None
+                 save: Callable[[LeakRead, Fits], str], evidence: Mapping[str, Any] | None = None, threads: int = 8,
+                 log: Callable[[str], None] | None = None
                  ) -> tuple[HistoryRead, Fits]:
     """A round's learn read, once (module docstring order). `save` persists the leak read and the decisions and returns
     their sha256; it runs before any out-of-fold statistic and a failure is fatal. Then the `scoring` row spends the
@@ -1478,13 +1493,13 @@ def history_read(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, *, registr
     if spec != FROZEN:
         raise SpecNotFrozen("box-learn-v2: the read runs the card's frozen spec only")
     assert_fit_windows(inputs.events)
-    key = read_key(inputs, spec, family=FAMILY_MODEL, window="learn", label_hash=label_hash)
+    key = read_key(inputs, spec, family=FAMILY_MODEL, window="learn", label_hash=label_hash, evidence=evidence)
     if booked_read != key:
         raise WN.ReadNotBooked(f"box-learn-v2: booked read {booked_read[:12]} is not this read's key {key[:12]}")
     WN.require_booked_read(ledger, FAMILY_MODEL, key)
     leak = leak_suite(inputs, outcomes, spec, data_legs, threads=threads, log=log)
     if not leak.passed:
-        raise LeakSuiteFailed(f"box-learn-v2 leak suite failed: {leak.model_dump()}")
+        raise LeakSuiteFailed(f"box-learn-v2 leak suite failed: {leak.model_dump()}", leak)
     fits = {f"{c}/{ln}": walk_forward(inputs, outcomes, spec, ln, threads=threads, keep_train=True, log=log,
                                       synthetic=c != "C0") for c in spec.configs for ln in ("lightgbm", "nn")}
     saved = save(leak, fits)
@@ -1698,7 +1713,7 @@ def combination_table(hr: HistoryRead, fits: Fits, inputs: Inputs, outcomes: Out
     rg = discover_rules(fits[f"{cfg['lightgbm']}/lightgbm"], inputs, outcomes, spec)
     rules = [r for r in rn.rules if r.tf in stable] + [r for r in rg.rules if r.tf not in stable]
     rules.sort(key=lambda r: -(r.train_net_r if r.train_net_r is not None else -np.inf))
-    return RuleRead(source=f"{cfg['nn']}/nn:{sorted(stable)} {cfg['lightgbm']}/lightgbm:rest",
+    return RuleRead(source=f"in-sample, training rows; {cfg['nn']}/nn:{sorted(stable)} {cfg['lightgbm']}/lightgbm:rest",
                     rules=tuple(rules[:spec.rule_cap]))
 
 
@@ -1714,23 +1729,46 @@ def assert_final_window(events: pd.DataFrame, window: str) -> None:
         raise WindowRefused(f"a {window} row outside [{lo.date()}, {hi.date()}), or its horizon unknown or past the end")
 
 
+def confirm_veto(rows: pd.DataFrame, tfs: Sequence[str]) -> dict[str, bool]:
+    """The 2018-25 veto per nominated T (ruling 2026-12-24 section 4, point 4), on one row per candidate: `v` the net in
+    ATR under the nominee (a skip 0) and `v_rand` under C_rand. Net > 0, better than C_rand, net > 0 over 2021-22."""
+    out = {}
+    for tf in tfs:
+        g = rows[rows["tf"].astype(str) == tf]
+        v, rand = g["v"].to_numpy(float), g["v_rand"].to_numpy(float)
+        mid = np.isin(utc_index(g["decision_utc"]).year, (2021, 2022))
+        out[tf] = bool(len(v) and mid.any() and v.mean() > 0 and (v - rand).mean() > 0 and v[mid].mean() > 0)
+    return out
+
+
 def evaluator_read(window: str, *, events: pd.DataFrame, read_key: str | None, expected_key: str, ledger: Path | str,
                    nomination: Nominee | None, run: Callable[[], Any]) -> Any:
     """The evaluator's entry point for the nominee's confirm veto and then its one test_old read. Refuses unless
-    explicitly invoked with the read key equal to `expected_key`, for the nominee's T, on rows inside the window
-    (`assert_final_window`); then books the read once (`windows.record_read_once`, which also checks the order and the
-    nomination) and only then calls `run`. Never called by this module or by scripts/research/box_learn_stage_b.py."""
+    explicitly invoked with the read key equal to `expected_key`, for the very nominee of the ledger's `learn_pass` row
+    and its T, on rows inside the window (`assert_final_window`); then books the read once (`windows.record_read_once`,
+    which also checks the order and that the veto passed) and only then calls `run`. On confirm `run` returns one row
+    per event of `events` (`confirm_veto`), and the veto's result is written to the ledger: a T that fails ends the line. Never called by this module or by scripts/research/box_learn_stage_b.py."""
     if window not in FINAL_SPANS:
         raise EvaluatorRefused(f"evaluator_read is for test_old / confirm only, not {window!r}")
     if not read_key or read_key != expected_key:
         raise EvaluatorRefused("evaluator_read refused: invoke it explicitly with this read's key")
     if nomination is None or not nomination.tfs:
         raise EvaluatorRefused("no nominee: test_old and confirm stay sealed")
-    if not set(events["tf"].astype(str)) <= set(nomination.tfs):
-        raise EvaluatorRefused(f"rows of a T that was not nominated {nomination.tfs}")
+    if set(events["tf"].astype(str)) != set(nomination.tfs):
+        raise EvaluatorRefused(f"the rows are not those of the nominated T {nomination.tfs}: a T was not nominated or is "
+                               "missing")
     assert_final_window(events, window)
-    WN.record_read_once(ledger, FAMILY_MODEL, window, ref={"read_key": read_key, "nominee": nomination.model_dump()})
-    return run()
+    held, asked = WN.nominee_of(ledger, FAMILY_MODEL), nomination.model_dump(mode="json")
+    if held is not None and held != asked:
+        raise EvaluatorRefused(f"{asked} is not the line's nominee {held}")
+    WN.record_read_once(ledger, FAMILY_MODEL, window, ref={"read_key": read_key, "nominee": asked})
+    got = run()
+    if window == "confirm":
+        want, have = (f["tf"].astype(str).value_counts().to_dict() for f in (events, got))
+        if want != have:
+            raise EvaluatorRefused(f"the confirm rows {have} are not the events {want}")
+        WN.record_veto(ledger, FAMILY_MODEL, key=read_key, passed=confirm_veto(got, nomination.tfs))
+    return got
 
 
 def test_old_p(v_kept: np.ndarray, v_rand: np.ndarray, weeks: np.ndarray, spec: ModelSpec = FROZEN) -> float:

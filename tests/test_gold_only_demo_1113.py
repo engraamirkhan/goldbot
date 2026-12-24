@@ -23,8 +23,13 @@ import yaml
 from goldbot.engine import exploration
 from goldbot.ops import accounts as acc_mod
 from goldbot.research import arms
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_evidence_only_orders import NO_EVIDENCE_1122
 from tests.test_exploration_engine import _engine, _explore, _probe_account
+from tests.test_focus_1215 import BXL_ROWS
 
 SPEC = Path(__file__).resolve().parents[1] / "config" / "exploration_arms.yaml"
 DAY = "2026-11-14"
@@ -48,7 +53,7 @@ def instruments() -> dict[str, str]:
 
 @pytest.fixture(scope="module")
 def accounts() -> dict[str, acc_mod.Account]:
-    return acc_mod.load_accounts(logins=False)
+    return acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
 
 
 def _ruled(a: arms.Arm) -> bool:
@@ -93,8 +98,12 @@ def test_the_gold_arms_and_their_matched_controls_keep_running(spec) -> None:
     #   section 4 rule 3)
     # - geo-v1's GEO rows (prereg-2026-12-11-geo-v1.md section 7, slice S4), retired 2026-12-12: the history read
     #   returned ABSTAIN (section 5, no serving)
-    assert running == {"S0", "S0R", "Z3V", "Z5V", "WKS0", "WKI0",
-                       "GD1D", "GD1P", "GD1CD", "GD1CP"}
+    # - the last ten running rows (S0, S0R, Z3V, Z5V, WKS0, WKI0 and GD-1's four), retired 2026-12-15 by the focus
+    #   ruling (docs/research/ruling-2026-12-15-focus.md section 2: box-learn-v1 only)
+    # + box-learn-v1 A4's take-all arms and their replay-only twins (prereg-2026-12-15-box-learn-v1.md), the focus
+    assert running == BXL_ROWS
+    assert all(spec[i].retired_day == "2026-12-15" for i in ("S0", "S0R", "Z3V", "Z5V", "WKS0", "WKI0",
+                                                             "GD1D", "GD1P", "GD1CD", "GD1CP"))
     assert all(str(spec[i].retired_day) == "2026-12-12" for i in ("Z9DGEO", "Z10DGEO", "Z5PGEO", "Z3DGEO", "RBR15GEO"))
     assert str(spec["RBR15RL"].retired_day) == "2026-12-07"
     assert all(spec[i].retired and str(spec[i].retired_day) == "2026-11-22" for i in NO_EVIDENCE_1122)
@@ -141,7 +150,8 @@ def test_a_new_arm_on_5m_or_slower_still_loads(tmp_path, spec) -> None:
 def test_every_1m_arm_already_in_the_spec_keeps_loading_and_the_running_ones_keep_running(spec) -> None:
     one = {i for i, a in spec.items() if a.timeframe == "1m"}
     assert one <= arms.ONE_MINUTE_ALLOWED
-    assert {i for i in one if not spec[i].retired} == {"S0", "S0R", "WKS0"}      # Z1P/Z2P/LCZ1P/LCZ2P: COST_BUDGET_1113
+    assert {i for i in one if not spec[i].retired} == set()      # Z1P/Z2P/LCZ1P/LCZ2P: COST_BUDGET_1113
+    assert all(spec[i].retired_day == "2026-12-15" for i in ("S0", "S0R", "WKS0"))   # the focus ruling
 
 
 def test_an_allowed_1m_id_loads_from_any_spec_file(tmp_path, spec) -> None:
@@ -190,8 +200,12 @@ def test_a_rule_naming_a_longer_id_that_starts_with_a2_is_not_an_a2_retirement(t
 
 # ------------------------------------------------------------------------------------------------ the engine path
 def _stray_spec(tmp_path: Path, spec: dict[str, arms.Arm]) -> Path:
-    """The real S0 and S0R, plus a stray new 1m row and a 1h row retired under A2 after the ruling."""
-    return _write(tmp_path, spec["S0"], spec["S0R"], _row(spec, "S0R", "S0NEW"),
+    """The real S0 and S0R as they ran before the focus ruling retired them on 2026-12-15 (not hashed), plus a stray
+    new 1m row and a 1h row retired under A2 after the ruling."""
+    def live(a: arms.Arm) -> arms.Arm:
+        return a.model_copy(update={"retired_day": None, "retired_rule": ""})
+    return _write(tmp_path, live(spec["S0"]), live(spec["S0R"]), _row(spec, "S0R", "S0NEW", retired_day=None,
+                                                                    retired_rule=""),
                   _row(spec, "MB1H", "MBX1H", retired_day="2026-11-14", retired_rule="A2 readability, 2026-11-13"))
 
 

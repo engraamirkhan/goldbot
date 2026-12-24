@@ -3,6 +3,7 @@
 **Status: DRAFT, not frozen, not signed. No K booked and no fit run.** Successor of `box-learn-v1`, closed NOT_READY
 on 2026-12-24 (execution failure, not read). Binding ruling: `ruling-2026-12-24-box-learn-rounds.md` ("the ruling").
 Where this card is silent the v1 card and errata 1-44 apply; where they differ from the ruling, the ruling wins.
+The quant review of 2026-12-24 (SIGN WITH CHANGES, 10 changes) is built in; section 11 lists its rulings.
 
 ## 1. Owner's directive (2026-12-24)
 - "keep traiing the models on historical data until the models are optimized for winning trades"
@@ -12,6 +13,8 @@ Where this card is silent the v1 card and errata 1-44 apply; where they differ f
 
 Read as: maximise net profit after costs per candidate, in ATR of T, a skipped break counting 0. Win rate is reported
 beside its break-even rate and is never the objective.
+
+Recorded in `config/owner_decisions/2026-12-24-box-learn-rounds.md`.
 
 ## 2. Prior and disclosures
 - Prior of passing through confirm: about 3 % (v1 card). More rounds improve the candidate, not that prior by much.
@@ -39,12 +42,21 @@ and 14 days for 1d. Learn results are development scores, never a PASS.
   2003-05, whose thin minutes stretch past 120 daily bars: a marker of the era, found while building.
 - C5 masks all 37 group D columns at every T (v1 erratum 20), so the models see at most the other 60 columns.
 - **C5 at 1d for the other groups cannot be tested:** the broker captures hold about 40 daily bars, a daily box needs about
-  300. The parity check has only ever covered group D, at any T. Section 11, question 1.
+  300. The parity check has only ever covered group D, at any T. They stay in for research; **no model is served at any T
+  until groups A, B, B', C, C', E and F pass parity there.**
+- **At 1d 38 columns are masked:** the 37 of group D and `tier1_event_2h`, missing on every 2003-05 row and on almost no
+  2010-17 row, a marker of the era like group D. At 4h it stays, with the same pattern.
+- `room_htf_box_atr` and `box_pos_atr_k1` are missing on every 2003-05 1d row and on about half the later ones. They stay.
+- **1d bars include short Saturday bars:** 44 of the 748 breaks of 2010-17 are decided on a Saturday. A hold of 10 bars is
+  therefore a little under two trading weeks.
 - Real breaks, 2003-05 + 2010-17: 15m 86,450, 1h 19,398, 4h 5,076, 1d 921. Under section 3, 15m and 1h train on 62,747
   and 14,459.
 
 ## 5. Models and configurations of round 2
-- Learners: the v1 NN and LightGBM, one shared model over the four T, v1 hyperparameters.
+- Learners: the v1 NN and LightGBM, one shared model over the four T, v1 hyperparameters but one: LightGBM's
+  `min_data_in_leaf` is **3,600** cells instead of 50, in selection too. An event has at most 180 cells, so a leaf holds at
+  least 20 events. With equal weight per T one 1d event of fold 2012 weighs as much as about 46 of 15m, and 50 cells
+  would let it own a leaf. No extra K: nothing has been scored. If the planted leg fails in rehearsal the quant rules.
 - **Equal total loss weight per T in every fit** (selection, NN, LightGBM, NN early stopping). The unit is the loss cell, a
   feasible and labelled template of a row; real cells weigh the same within a T; the mean weight is 1. Fixed here, not
   tuned: 15m would otherwise carry about 77 % of the weight.
@@ -65,6 +77,10 @@ and 14 days for 1d. Learn results are development scores, never a PASS.
   2010-17 (`assert_fit_windows`). (4) Selection never sees them and the inner split purges by horizon, so no variant
   straddles either. (5, 6) Scaler, selection, C_best, early stopping, coverage, scoring, controls and bootstraps take
   real rows only; selection refuses a synthetic row. (7) The shift is not in the pool. Each has a test.
+- **Point in time on real data:** 100 seeded synthetic breaks per T are rebuilt from the minutes known at their decision,
+  bit-identical, as the 500 real ones are; the fill check covers them too.
+- **Overlap, never a sample size:** 91 % of real 4h and 94 % of real 1d breaks of 2010-17 have a same-side synthetic break
+  within one bar. Purge, embargo and real-only scoring cover it; early stopping may run slightly long.
 - **Keep test, per learner:** C1 stays only if on 4h the paired difference in net ATR per candidate is > 0, > 0 in at least
   4 of 6 years, its one-sided 80 % lower bound is > 0, and neither 15m nor 1h is worse by more than 0.02 ATR. An NN whose
   seed gate fails on 15m, 1h or 4h in either configuration has no keep test and stays C0.
@@ -84,6 +100,9 @@ As the ruling's section 4, in code (`verdict`, `nominee`, `final_test`, `windows
 - The bounds at 0.05 / (every cell of the line scored so far; 16 after round 2) are reported beside every score.
 - **One nomination for the whole line,** one learner and configuration with its qualifying T among 15m/1h/4h: the highest
   mean per-candidate net in ATR across them. The ledger refuses a second one, and any round after it.
+- The ledger holds the nominee, and only the candidate of its round's verdict can be nominated. The final reads refuse any
+  other. The veto is computed in code (net > 0, better than C_rand, net > 0 over 2021-22, on every nominated T) and its
+  result is a ledger row; test_old stays shut unless it passed.
 - Final reads: the 2018-25 veto, then test_old once at p <= 0.05 (the larger p of net and of the difference to C_rand), Holm
   across the nominated T. Rows before 2008-02-01, at 1d or outside the nominated T are refused in code before booking.
 
@@ -102,29 +121,34 @@ Trained and reported alone. No verdict, no nomination, no sealed read, never poo
 "underpowered", never "no edge".
 
 ## 10. Execution rules
-Before the round starts, in the exact worktree, environment and commit of the read: the whole read path runs on permuted
-labels, every T, both learners and both configurations, to exit 0 (`rehearse`), on mains power, with a measured time
-estimate. The booking carries the commit and the sha256 of the lock file and of every input.
+**The key** covers the commit, the spec, the code and the sha256 of the lock file and of every input file. The registry is
+hashed in the booking but not in the key, because it may grow.
+**One ledger of record,** fixed by path and by the rows it held when v1 closed. A copy or a new file is refused.
+
+**Rehearsal first,** enforced: `read` needs a completed rehearsal of the same commit, lock file and inputs. It runs the whole
+path, every T, both learners and configurations, to exit 0. Its labels are moved between events within T and
+feasibility class, then each event's net gets a random sign: moving alone would leave the real averages visible. It
+writes that it completed and how long it took, no statistic.
+
 1. The round is started under its key. A crash from here to step 3 may be rerun under the identical key.
-2. Leak legs (booleans only) and fits.
+   A repair of the code before the look starts a new key: a `superseded` row and a committed note signed by the quant, 0 K.
+2. Leak legs (booleans only) and fits. **A failed leak leg is NOT_READY:** it closes the key, no look is spent, and it goes
+   to the quant.
 3. The decisions are saved and read back; a failure stops the read. Then the `scoring` ledger row spends the look.
-4. Scoring. After a crash here only `rescore` is left: the same decisions, checked by sha256. If the crash was a fault in
-   the scoring code, its repair needs the quant's note; every other part of the key must be unchanged.
+4. Scoring, the verdict file, and one `verdict` row per round.
+5. After a crash in step 4 only `rescore` is left: the same decisions, checked by sha256, on inputs identical to the booked
+   ones. A repair may touch the scoring code alone; the reading rules (`verdict`, `keep_test`, `nominee`) and every constant
+   are compared and must be unchanged. It needs a committed note, signed by the quant, stating what the crash showed; its
+   sha256 goes in the ledger. After a crash behind the verdict row only the combination table is written.
 
-## 11. Open before the freeze
-**Built and tested:** folds, weights, embargo, generator, ledger rounds, saved decisions, qualification, keep test,
-nomination, Holm, the test_old lower bound.
+## 11. Quant rulings of 2026-12-24 on the draft
+1. **C5 at 1d:** the other groups stay unmasked, `tier1_event_2h` is masked at 1d (section 4). Amends the ruling.
+2. **Leaf size:** 3,600 cells (section 5).
+3. **Keep test per learner:** yes.
+4. **"Kept net > 0"** is the point estimate, with its lower bound printed beside it.
+5. **Combination table:** the retained configuration of each learner, labelled "in-sample, training rows", `k_eff` 40.
 
-**For the quant to rule on:**
-1. **C5 at 1d.** Read literally ("a column untestable at 1d is masked at 1d only") every own-bar column at 1d would be
-   masked and 1d would train on almost nothing. Proposed: leave groups A, B, C and F unmasked at 1d, because C5 protects
-   serving and 1d is report-only; a 1d model is never served before parity is shown.
-2. **Leaf size.** v1's LightGBM `min_data_in_leaf` 50 counts cells, and one event has up to 180. With equal weight per T one
-   1d event weighs many times a 15m event and can fill a leaf alone. Keep v1's 50 or fix a floor in events now?
-3. **The keep test per learner,** as in section 6, or one decision for both?
-4. **"Kept net > 0"** is read as the point estimate, with lower bounds only on the three controls, as the ruling is worded.
-5. **The combination table** describes the retained configuration of each learner, on training rows only.
-
-**Mechanical, after the ruling:** freeze the card; put its commit in the label spec and rebuild the labels (about 6 minutes;
-features do not change); pin the card and label hashes; prefix leg on 500 events per T; the full rehearsal; K on a fresh
-registry copy, booked by the evaluator.
+**Before the freeze:** the quant re-checks the 10 changes.
+**After it:** the card's commit goes in the label spec and the labels are rebuilt (about 6 minutes; features do not change); the
+card and label hashes are pinned; prefix leg on 500 real and 100 synthetic breaks per T; the full rehearsal; the budget
+recounted on a fresh registry copy; the evaluator books K.

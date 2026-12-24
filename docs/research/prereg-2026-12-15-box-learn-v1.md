@@ -797,6 +797,55 @@ session x side" and the kills. This erratum adds what they leave open. It change
 39. **Unchanged:** menu, folds, controls, gates, floors, reading rule (§B5), K. The read's artifact still names errata
     45c77e76, because that constant is inside the hashed code. Harness commit: 0ee55345.
 
+## Card errata rev 5d (2026-12-17, outcome-blind and label-blind: no BXL/BXLC row exists; K-neutral)
+
+Quant review of the DR carrier, F1, F4, F6, F7 and F9. It fixes the population, dates, label rule and reporting of the
+first demo read before the first row. It changes no arm, cap, kill, gate, K or hash. Amended in place 2026-12-17 after
+the quant re-review (M3: items 29, 31, 40 and 41), still before any row. Numbers 34-39 are used by erratum 5e on the
+branch research/box-learn-model, so the two new items are 40 and 41.
+
+29. **Population of the edge contrast (item 24).** All **touched** candidates of both legs, whether taken or refused by
+    a cap, `max_open`, the per-trade `max_loss` or any other entry refusal (02:00-07:00 UTC, HAR, news, calendar,
+    spread, gate). The twin passes none of these: it never reaches the send step, so its touches are never filtered
+    there, and comparing the arm's fills with all twin touches would be a filtered sample against an unfiltered one. The
+    02:00-07:00 window alone covers 18% / 17% / 14% of breaks (15m / 1h / 4h). State each refusal's share per T. Those
+    windows stay judged at the break's close, as pre-registered. Judging at the touch would change 0.9% / 1.9% / 8.7% of
+    cases (15m / 1h / 4h).
+    - **Primary: the per-break mean.** Every armed break counts once: a touched one at its replay label, one with no
+      retest (`no_retest`) at 0 R, and one whose quote was already at or past the next box (`target_passed`) at 0 R.
+      A level armed when the engine stopped (`lost_on_restart`) has an unknown outcome: it is kept, quarantined, never
+      labelled and in neither mean.
+    - **Secondary: the per-fill mean**, over touched candidates that became a trade in the replay. The `no_retest` and
+      `target_passed` counts are stated per leg and T beside both means.
+30. **Dates (replaces item 25's "2027-02-04 if since is 2026-12-21").** The end is the hashed `end_utc`,
+    2027-02-02T22:00Z, whatever the start. `since` is the day of the first recorded row. A window shorter than 45 days is
+    accepted; `end_utc` is never moved to restore it, because that would change the hash and need a new K row.
+31. **Label rule.** The demo rows carry the label rule **`touch-anchor-1`** (`label_rule`, aux migration 61;
+    `exploration_data.LEVEL_LABEL_RULE`) on both replays, r1 and r2. A candidate is decided at its break's close and
+    replayed from the open of the minute after its touch bar's close. The hold counts from that touch, the target is the
+    next box's edge as a price, and `no_retest` and `target_passed` are 0 R at no cost. Any change to the entry, the hold
+    or these two rules is a new label rule name, never a rewrite. The read names this rule beside item 27's label hash
+    and cost version. Binding net R = mid_r - [0.575 bp x P x (f_entry + f_exit)/2 + 1.75 bp x P if the barrier is stop +
+    paid swap per rollover] / stop_dist. P is the r2 entry price, f the session factor of the entry and exit minute, and
+    0 for a no-entry row. Constants are label hash
+    cc164fad3cbfa8d3569233c361f6b091a0fc46cd1866712a3a694eec4745e39c. r2's own cost, cor-2026-12-02.1 and 1.5x stress are
+    sensitivities.
+32. **`snapshot_ref`.** The nightly snapshot of the 97-column pool (§A4 table, row 3) is **deferred**. `snapshot_ref` is
+    a key (the T, the break's close, the level, the target and D_T), not a stored snapshot. Stage B rebuilds every feature
+    as-of `available_utc` <= `decision_utc`. A truncation test on that rebuild (appending later bars changes no past row)
+    must pass **before Stage B reads any demo row**.
+33. **Reported with every read, interim ones included:**
+    - the DISASTER_TOO_WIDE share per T (the engine's `arm_cap` refusal: D_T x lot above the arm's `max_loss`), because
+      these refusals leave volatile days out of the fills;
+    - ARMED breaks with no outcome (`lost_on_restart` rows, and any with no row at all), per leg and T.
+      Above 2 % is investigated before the read is used.
+
+40. **Stage A and `target_passed`.** Stage A X_next re-picks the next edge from the entry, so it has no target_passed.
+    Shares are 0.8 / 0.2 / 0.1% of filled E1m (2010-17). Any history-vs-demo comparison states this. The labels are not
+    rebuilt. A fill whose replay is target_passed is left out of the Execution mean and counted.
+41. **Lifecycle retirement.** The arm_lifecycle 'worse than twin' retirement is an existing kill-only rule and applies;
+    it is not this read.
+
 ## Card errata rev 5f (2026-12-21, research-director, quant condition of 2026-12-18; outcome-blind: 0 BXL/BXLC rows labelled, no Stage B outcome computed; K-neutral)
 
 Numbers 34-39 are used by erratum 5e on the branch research/box-learn-model and 40-41 by 5d above, so this item is 42.
@@ -839,3 +888,11 @@ read key): `LabelSpec().label_hash()` equals both Stage A manifests' label hash 
     bars file, the calendar and legs-passed.json go into the booking ref (L5); the fill leg and upstream PIT tests
     still run inside the read (L6); no legs process runs at the read (L7). It applies only once the quant re-signs the
     built change as harness-only before the booking (tests first, L8); otherwise the remaining legs rerun in full.
+
+45. **Stage B stopped before any read (2026-12-24, quant-ruled, outcome-blind).** The resume booked 2026-12-24 07:18
+    UTC under key 6fc9a51d stopped in the shuffle leg (torch missing from the environment) before any fit or statistic
+    on unpermuted labels. By item 37 the verdict is **NOT_READY for 15m, 1h and 4h: execution failure, not read**.
+    There is no further run under this card, for `/model` or `/rules`. Trials 3474-3480 stay counted. test_old and
+    confirm were not opened. The closure in §0, §9 and §10 ("closes every bar-derived box model, no further directive
+    exception") is superseded, from this date forward only, by the owner's directive of 2026-12-24 and
+    `ruling-2026-12-24-box-learn-rounds.md`. Continuation is only under the new card box-learn-v2 with its own K.

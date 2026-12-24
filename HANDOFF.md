@@ -5,6 +5,164 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- Reclaim rulings 2026-12-21 (cto, research-director, cfo, quant; incident
+  docs/incidents/2026-12-21-all-mt5-hosts-reclaimed.md). Decision (PD + CTO + CFO): no MT5 box rebuild now; a free
+  one-account rebuild happens only under the CFO standing condition (a box-learn-v1 Stage B PASS or a G3 "continue",
+  and the next gate needs forward demo execution). G3 on 2027-01-15 reads MAINTENANCE as ADR 0125 records; the quant
+  declined the G3-F(3) new-mechanism signature, so a Stage B PASS is a history candidate only. ADR 0031 is parked
+  (ADR0031-REPLAY option b). box-learn-v1 card errata rev 5f: item 42 pins the SwapSpec of record beside label hash
+  cc164fad (quant-signed; check (d) lives only in the Stage B script before `record_read_once`), item 43 a
+  report-only "swap-fragile" check, item 44 the `--legs-from` prefix evidence under the quant's L1-L7. Register:
+  rows that cannot pass without a box re-dated to 2027-01-15 with that reason; actionable rows (postmortems from
+  brain journals, backups on the ops VM, SEC items, code findings) re-dated to 2026-12-23..2027-01-08; G5-VANTAGE-STOP
+  closed as superseded; new BOXLEARN-BOOK-BY-1231 (booking target 2026-12-28, hard deadline 2026-12-31; any non-PASS
+  or no booking closes the line per the card's section 10).
+- Focus de-registration (owner 2026-12-15 "remove anything else from the system"; ADR 0125; ruling
+  docs/research/ruling-2026-12-15-focus.md; scorecard 2026-12-18 gap 3): config/accounts.yaml registers only
+  box-learn-v1's six rows (BXL15/1H/4H, BXLC15/1H/4H) on icm-probe; icm-demo (49 arms) and vantage-demo (83) keep
+  `exploration.enabled` with `arms: {}`; icm-probe lost 105 non-box arms; both learning cohorts are gone. Replay
+  rows came from `Exploration.recording` (replay_only rows and cohort members keep their rule running even when
+  retired: about 860 rows a day), so no other arm writes `exploration_obs` or sends from the next engine start. No
+  engine, RiskGate, exit or kill-switch code changed; pots and daily budgets stay as inert settings until W4. This
+  pulls the ruling's "registrations stay until W4" forward. accounts.yaml is a bridge-set file: it ships with a
+  bridge restart (round DR, one MT5 box at a time). Restart precondition: 0 open exploration positions for the removed
+  ids on all three accounts, because a position whose arm is gone is closed at market as an orphan. Rollback: the arm
+  lines and `cohort` blocks from `git show e3d30777:config/accounts.yaml`, then restart. The strategy board labels and pairs
+  the de-registered arms' past trades as they ran, from the record config/arm_registrations_pre_focus_1219.yaml
+  (goldbot/api/strategy_labels.py `_ran`; without it 34 arms re-paired, Vantage arms against ICM controls). Tests that
+  covered cohort, rl-row, learning-pair, instrument and autodisc mechanisms now read the frozen
+  tests/fixtures/accounts_pre_focus_1219.yaml (tests/pre_focus.py) until W2/W3 delete them along with their code.
+  tests/test_focus_registered_arms.py pins the new set.
+- box-learn-v1 data arms, orders-only stops and the third kill (findings BXL-ORDERS-PRECONDITIONS O1 and
+  BXL-FILL-REPLAY-KILL-READER / O3; both stay open until the post-deploy read). (O1) An allow-listed runtime stop of a
+  BXL arm or its BXLC twin (`exploration_learning.RECORDING_STOPS`: disaster stops, fill below replay, twin silent,
+  twin retired, loss cap, 300 fills; or a daily-review retirement read from `exploration_arm_status`) ends ORDERS
+  only: `exploration_learning._stop` adds both legs to `Exploration.recording` (`data_arm_kills.recording_after_stop`,
+  both legs or neither, only legs already retired; journalled `exploration_arm_stopped_replay_only`), so each break is
+  still armed and recorded blocked `replay_only` with entry_ref_ns from the touch, never queued, until the rule's own
+  `end_utc`, exempt from the refused arms' daily replay cap. A spec retirement, a control mismatch, an invalid block
+  or the row's expiry record nothing; level-touch arms are never in `recording` at the start. After a restart the
+  stop is judged again from aux.db at the first ledger read. `_send` refuses a retired arm (`arm_retired`) right after
+  `replay_only`, before anything else; a started arm leaves `recording`. (Quant LOW) A retired twin stops its arm
+  (`exploration_arm_twin_retired`); the ruling (section 2 item 7) carries "retire arm AND twin together", the
+  contrast-population and replay-cap reporting rules. (O3) `data_arm_kills` FILL_BELOW_REPLAY
+  (`exploration_arm_fill_below_replay`): per arm and per broker, from the ledger, each closed fill's fill R (an
+  unreadable P&L at -1 R less round trip / stop) minus the binding net R of its r2 replay (card item 31, new
+  `goldbot/research/box_learn_net.binding_net_r`, the history replay's bp constants imported, session factors 1.25 /
+  1.65 / 2.5, paid swap per rollover), in exit order; fires at the first n >= 50 whose running mean is below -0.3 R; a
+  latch; each leg clipped at +-10 R (card A2); censored and no-entry fills are left out and counted; cost-cell
+  exclusions still count; an unknown swap is flagged `swap_unknown`; an unreadable ledger row waits as `bad_rows`
+  without failing the read; a failed daily-review read defers the twin's stop to the next minute; it cannot fire with
+  0 fills. Tests: tests/test_data_arm_orders_only_stop.py; tests/test_learning_since.py expects the stopped arm to arm
+  and record its break. exploration.py is at 3,493 lines.
+- box-learn-v1 demo arms (BXL15, BXL1H, BXL4H and their replay-only twins), fixes of the DR carrier reviews 2026-12-16:
+  - **Labels.** A level-touch candidate is replayed from its touch, not its break's close (r1, r2 and the excursions;
+    aux migration 61, additive), exits at the next box's edge, and holds from the touch. `no_retest` and
+    `target_passed` are 0 R at no cost. Label rule `touch-anchor-1` (card erratum 31); a row with no anchor replays as
+    before. A level lost on a restart is kept but never labelled.
+  - **Evidence.** The three data arms load without a pass only under the frozen exemption of
+    docs/research/ruling-2026-12-16-bxl-evidence.md (arm id, K id, demo probe account, replay-only twin, loss cap).
+    The account is pinned to icm-probe in code, and a hot-loaded row never gets the exemption. Section 5 records the
+    authority for demo orders. `tests/test_bxl_never_promotes.py` holds that their fills never
+    qualify or promote anything.
+  - **Start replay_only (quant M1).** BXL15, BXL1H and BXL4H record and send nothing; booking their K rows starts the
+    recording, never orders. Orders need a later reviewed change and the findings row BXL-ORDERS-PRECONDITIONS. An arm
+    that is refused or stopped records nothing, like its twin, so neither leg runs alone.
+  - **Kills.** An arm retires after 3 disaster-stop exits in 5 session days (a broker close with no readable P&L counts
+    as one), or when its twin records nothing over 5 / 5 / 6 or more breaks of the arm in 2 / 5 / 6 session days (15m /
+    1h / 4h). Both are latches read from aux.db, so a restart keeps them. After a restart the twin is judged only once the
+    levels lost with the last process are recorded.
+  - **Labels under another rule.** A level row whose label was not written under `touch-anchor-1` (a rollback release)
+    reads unlabelled, and a fill whose replay never entered has no entry-leg gap (quant R1).
+  - **Level watches.** Levels armed at a restart are recorded `lost_on_restart` and a failed touch `level_error`; each
+    watch has its own minute cursor; a zero-height broken box is sent, not refused `degenerate_box`.
+  - **Account lot.** `lot` is a plain number in 0.01 steps, at most 0.10, and 0.01 only off demo. An engine whose lot is
+    not the broker's minimum says so at start (`exploration_lot_refused`) and in `arm_load:<account>`.
+  - **Health.** A row that only waits for its K booking, and its twin, read as off by decision through the row's `since`
+    day (2026-12-19), then WARN. `arm_load` also warns while the running engine still refuses a row that a start now
+    would run (the K row was booked after its start): restart that engine. The engine state file carries `arms_refused`.
+  - **Calendar.** With the tier-1 news window on, an empty, unreadable or stale calendar refuses every entry as
+    `calendar_unavailable`, the unlimited demo included; exits never read it.
+  - **Still open.** The evaluator has to book all six K rows (three arms, three controls) in the registry on its host;
+    until then the rows load refused and record nothing. The budget check must pass, not be raised. The K row is read at
+    load, so the rows must be booked before the engine start that loads them. A row refused only for its date
+    starts on its `since` day at 00:00 UTC without a restart (`exploration_arm_learning_started`).
+    The entry-refusal windows stay judged at the break's close, as pre-registered (card erratum 29).
+- box-learn-v1 demo take-all engine pieces (R210; prereg-2026-12-15-box-learn-v1.md A4, ADR 0125 round DR), branch
+  `focus/dr-box-level-break-1215`, not deployed. New rule `box_level_break` (and its replay-only random-ladder twin
+  `box_level_control`, `goldbot/research/arm_rules_box_level.py`): redbox_break's body-close event, armed at the
+  broken edge; the engine (`goldbot/engine/level_touch.py`) watches each armed level for `entry_ttl_bars` (4) bars of
+  T and queues a market order at the close of the first 1m bar whose ask (long) / bid (short) went one tick through
+  it; untouched breaks are recorded `no_retest`, a quote already past the target `target_passed`. Bracket `bxl`:
+  disaster stop D_T = 3.0/2.5/2.0 x ATR14 (15m/1h/4h), the next box's edge as a price target, the 96/48/24-bar time
+  exit. The arm's per-trade max_loss binds D_T on an unlimited demo too. Per-account `lot` (accounts.yaml, default
+  0.01, ADR 0125 4a) is the lot asked for; above the broker's minimum the RiskGate's exploration fence refuses
+  (`exploration_not_min_lot`), never resized: sending a fixed lot above the minimum needs the gate change planned for
+  W3. Rows BXL15/BXL1H/BXL4H (learning, max_open 2/2/1, max_loss 25/40/65, loss cap 150, since 2026-12-19, until
+  2027-02-02) + BXLC* twins on icm-probe only. They load refused until (1) the card merges into docs/research, (2)
+  the evaluator books the three learning K rows (k_id in the rows) and (3) EVIDENCE-ONLY-ORDERS is ruled for
+  take-all data arms (no history/confirm pass exists; without a ruling the load demotes them). Known gaps: armed
+  levels live in memory (a restart drops them, no order, no record); the card's other kill rules (3 disaster
+  stops in 5 session days, the fill-minus-replay gap, the twin not recording) are not automated; `Pending` moved to
+  `engine/exploration_signal.py` (exploration.py line cap).
+- Focus of record 2026-12-15 (owner): ADR 0125 `docs/decisions/0125-focus-box-learn-no-spend.md` amends ADR 0106.
+  One research line, box-learn-v1: every gold box break+close, entry/stop/exit levels and indicator combinations
+  learned from point-in-time indicators (MFI and others) on 15m, 1h and 4h; history labelled with no stop (the stop
+  is learned from the 1m path); demo take-all orders with only a wide disaster stop and a time exit through the
+  unchanged RiskGate; nightly fine-tune and weekly refit after a PASS; real money only after a 3-month demo forward
+  pass, a real-money card and the owner's unlock. Sizing: every XAUUSD trade uses one adjustable per-account lot
+  setting, default 0.01; models never size trades; raising it for real money is the owner's (ADR 0125 section 4a;
+  sizing notes added to ADRs 0004, 0031, 0039, 0042, 0098). No added spend until a strategy is proven; the MT5 VMs may be
+  reclaimed (accepted, no paid replacement). Everything box-learn-v1 and the money rails do not use is deleted in
+  waves W1-W5 (BACKLOG 307), done by Fri 2027-01-15. Goals F1-F15 with dates in ADR 0125 section 5 and
+  docs/ROADMAP.md (rewritten): Stage A labels 12-21, Stage B verdict 12-23, demo take-all arms 2026-12-21 (December restart round DR, after
+  trading-safety review of the `box_level_break` rule; W4 stays a second round on 2027-01-02/03), champion
+  earliest 02-01, futility 03-31, forward pass earliest 05-03. "Superseded in part by ADR 0125" added to ADRs 0106,
+  0029, 0049, 0058, 0059, 0074, 0087, 0090, 0095, 0111 and 0116. DESIGN, OWNER_GUIDE, README and TRADER_LIFECYCLE
+  carry the focus and "removed in W<n> (focus 2026-12-15)" marks; their text goes with each wave.
+- Focus wave 1, code side (owner 2026-12-15 "remove anything else from the system to make it light weight and
+  focused" on box-learn-v1; docs/research/ruling-2026-12-15-focus.md, CTO removal plan W1): 14 jobs left
+  `goldbot.ops.jobs.JOBS` (tournament, research_director, weekly_review, discovery_nightly, twin_report, attribution,
+  recalibrate, model_watch, self_retrain, sr_v4_cost_inputs + _summer, sr_v4_harm, monthly_walkforward, tva_scores);
+  their settings.yaml slots stay until W4 (bridge set), `build_scheduler` walks JOBS only and prunes the old rows.
+  `CLOSED_SPECS` closes sr-v2, sr-v4, exploration-learner, recalibration-p9 and monthly-walkforward (2026-12-15)
+  and nightly_costs (still scheduled), recalibrate and self_retrain left `LEARNING_JOBS`. The ten running arms (S0, S0R, Z3V, Z5V, WKS0,
+  WKI0, GD1D, GD1CD, GD1P, GD1CP) retired on 2026-12-15, hashes pinned; no arm sends until box-learn-v1's own.
+  run-job's allow/refuse lists dropped the removed jobs; NO_FORCE is empty until box-learn's refit. Code stays (W2).
+  tests/test_focus_1215.py.
+- **Focus W1, health and ops (owner directive 2026-12-15: box-learn-v1 only, no added spend).**
+  - Health checks removed: `tv_ideas`, `cost_feed_stale`, `sr_v4_gate`, `sr_v4_gate_rates`, `sr_v4_harm`,
+    `self_retrain`, `model_watch`. Learners `self_retrain` and `exploration_weights` are retired with a reason, and
+    `model_watch` is no longer a watcher. A self-retrain model of a spec in `learning_contract.CLOSED_SPECS` is no
+    longer a drift_watch subject and has no `parity:` line.
+  - `entry_silence:<account>` reads OK "no armed strategy (focus 2026-12-15 ...)" when every arm is off by a
+    recorded decision. It applies from 2026-12-15 only. An arm that may enter, or one refused for a fault, is judged
+    as before. After `FOCUS.review_by` (2027-01-15) the state WARNs.
+  - New `arm_load:<account>` (REGISTRY-MISSING-HEALTH, told on WARN): a running row demoted or refused at load for
+    a registry or evidence reason, or an unreadable research registry.
+  - New `reclaimed:<account>` (P9-RECLAIM-EXPECTED). An operator marker (`python -m goldbot.ops.reclaim mark`)
+    plus a bridge that does not answer replaces the account's checks with one line. It is OK when the engine's last
+    rows show every position with a broker stop and target, and WARNs (told) otherwise. On real money it FAILs,
+    CRITICAL. The engine now publishes `tp` beside `sl` in `open_risk_positions` (reporting only). RUNBOOK 0.3f
+    says to rebuild from the wine backup only once a strategy is proven.
+  - **PRC note for trading-safety (entry halt on a reclaimed account).** The halt is the existing per-account
+    mechanism: that account's engine unit is stopped and disabled (RUNBOOK 0.3f step 2). With no bridge it cannot
+    send anyway. The RiskGate, limits, approvals and every other engine are untouched. The supervisor keeps the lost
+    account's last exposure in the combined caps (the strict direction), and its stale file does not halt the book
+    (`Supervisor.evaluate` halts on unreadable files, not stale ones). Health only reports; nothing in it gates an
+    order. A marker on a bridge that answers WARNs and the account is judged as usual, so a marker cannot hide a
+    live box. The one engine change, `tp` added to the published rows, is read by health only.
+  - **Deploy note (brain only, no bridge-set file touched; owner-approved W1 window).** Run as the operator. No
+    root file operation touches /opt/goldbot. systemctl acts on units only, and every file step runs as the service
+    user.
+    1. `sudo systemctl disable --now goldbot-tv-ideas`
+    2. `systemctl is-enabled goldbot-tv-ideas; systemctl is-active goldbot-tv-ideas` (expect `disabled`, `inactive`)
+    3. Deploy with `~/bin/goldbot-deploy-all` (plan order: icm-probe first). Never restart a unit by hand inside
+       the deploy's 90 s watch. The deploy rolls back automatically when health is worse than its baseline.
+    4. `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.run health' | grep -E 'entry_silence|arm_load|reclaimed|learning:|watch:'`
+       (expect focus OK lines and no tv_ideas, sr_v4, self_retrain or model_watch line)
+    5. Only if a box is reclaimed: RUNBOOK 0.3f step 2 (`goldbot.ops.reclaim mark` as the service user, then
+       `sudo systemctl disable --now goldbot-engine@<account> goldbot-bridge-tunnel@<account>`).
 - GD-1 in the twin report (R208, report only, K 0; scorecard 2026-12-15): aux.db `twin_report` had no row for GD1D/GD1P, the only arms that can send. Two causes: the job's members were the learning cohorts' arms only (icm-demo has no cohort, GD1P is not in icm-probe's), and the table's (UTC hour, side) cell can never match a 00 UTC arm with its 07-13 UTC control (100 % unmatched by design). Now every running learning arm registered on a demo probe_only account is a member of its broker from its learning `since`, and an arm whose learning prereg is in `twin_report.WINDOW_TWIN_PREREGS` (only prereg-amendment-2026-11-20-gd1-asia-learning.md) is matched on side only, as its section 6 read defines (arm r2 labels over every candidate vs control r2 labels); same cumulative/same-day twin, day terms and seeded day-clustered CI as every other row. Such a row has `window_twin: true`, a flag naming the prereg and "decides nothing" (the section 5 kill rule decides; not the G3 read), and no fill delta (section 6: never compare the arm's HAR-selected fills with the control). Both sides are r2 replay labels (`sim_r`) net of the modelled costs (bid/ask spread, measured leg charges, commission, swap), never broker fills. Arm days before the control's first r2 label have no point-in-time twin and show up in a flag of their own. `arm_lifecycle.twin_means` gains `by_hour` (default True: every lifecycle read is unchanged). Quant review fixes 2026-12-15 (RF1-RF4): a window-twin row's day term is now the same-day pair (arm day minus the control's labels on the SAME session day; unmatched = no control label that session day), so `excess_r`, `excess_day_mean_r`, `day_d`, `arm_mean_r`, `twin_mean_r` (same-day control mean) and the CI carry the control's day variance; the flag adds that a window control is not a random twin (Asia vs western-day drift, never edge over random; read `arm_mean_r`; never pooled with random-twin rows; GD1D and GD1P never pooled). `gbp_per_r` reads fills only from the broker's accounts whose cohort or learning set names the arm (`run(accounts=)` is now broker -> arm -> accounts). Random-twin rows are unchanged (cumulative twin; joint bootstrap is TWIN-CI-JOINT-BOOTSTRAP).
 - Load-time demotion (findings TWIN-LOAD-DEMOTE, EVIDENCE-AT-LOAD; both stay open until trading-safety GO): the
   engine's exploration load (`exploration.config_for` -> `demote_at_load`) keeps a row that could send and must not

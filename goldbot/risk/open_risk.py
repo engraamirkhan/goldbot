@@ -47,6 +47,8 @@ class _Position(Protocol):
     def lots(self) -> float: ...
     @property
     def sl(self) -> float | None: ...
+    @property
+    def tp(self) -> float | None: ...
 
 
 def account_open_risk(positions: Iterable[_Position],
@@ -54,7 +56,9 @@ def account_open_risk(positions: Iterable[_Position],
     """(what every open position of the account can still lose down to its stop, account currency; one row per
     position). Each position is valued on its own symbol's quote (`remaining_stop_risk`); one without a quote, a stop
     or a usable conversion makes the total None (unknown: RiskGate refuses while the heat cap or the projection is
-    on). No positions: 0."""
+    on). No positions: 0. Each row carries the broker target (`tp`) beside the stop, as the runner's rows do: a
+    multi-book engine publishes these rows instead (P9-RECLAIM-EXPECTED: the brain's last proof that a lost box's
+    positions close at the broker). Reporting only."""
     total: float | None = 0.0
     rows: list[dict[str, Any]] = []
     for p in positions:
@@ -62,7 +66,7 @@ def account_open_risk(positions: Iterable[_Position],
         risk = None if q is None else remaining_stop_risk(side=p.side, lots=p.lots, sl=p.sl, bid=q.bid, ask=q.ask,
                                                           contract=q.contract, fx=q.fx)
         rows.append({"position_id": p.position_id, "symbol": p.symbol, "side": p.side, "lots": p.lots, "sl": p.sl,
-                     "risk": round(risk, 2) if risk is not None else None})
+                     "tp": p.tp, "risk": round(risk, 2) if risk is not None else None})
         total = None if total is None or risk is None else total + risk
     return total, rows
 

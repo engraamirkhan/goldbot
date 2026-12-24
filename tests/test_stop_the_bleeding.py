@@ -21,6 +21,10 @@ from goldbot.engine.entry_refusals import ASIA_5M, WINDOW_0207
 from goldbot.engine.exploration import Arm
 from goldbot.ops import accounts as acc_mod
 from goldbot.research.arms import dedicated_control_of, owner_experiment_until
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_entry_refusals import TUE, _at_utc, _cfg_engine, _obs, _sig, _spec_arm, _spy_gate
 from tests.test_exploration_engine import _actions, _arm, _at, _engine, _sent
 from tests.test_exploration_engine import (
@@ -41,7 +45,7 @@ RELEASE_DAY = "2026-11-20"
 
 @pytest.fixture(scope="module")
 def accs() -> dict[str, acc_mod.Account]:
-    return acc_mod.load_accounts(logins=False)
+    return acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
 
 
 def _arms(acc: acc_mod.Account) -> list[Arm]:
@@ -128,6 +132,8 @@ def test_each_formerly_broker_traded_control_is_a_replay_twin_not_a_retirement(a
     assert spec.control_mode == "replay_only"
     if arm_id in ENDED_1209:                    # an unpaired execution control at its pre-registered end, no twin
         assert spec.retired_day == "2026-12-09" and not serves, arm_id
+        return
+    if spec.retired_day == "2026-12-15":        # the focus ruling retired every running row (ruling-2026-12-15-focus.md)
         return
     assert not spec.retired or (serves and all(rows[s].spec.retired for s in serves)), arm_id
 

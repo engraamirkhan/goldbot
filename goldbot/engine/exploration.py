@@ -129,6 +129,7 @@ from goldbot.engine import (
     entry_refusals,
     exit_policy,
     geo_serve,
+    level_touch,
     long_bars,
     order_send,
     rl_serve,
@@ -172,14 +173,19 @@ if TYPE_CHECKING:
     from goldbot.specialists.base import Specialist
 
 log = logging.getLogger(__name__)
-# moved out under the line cap (test_order_path_guard): the load-time demotion and the shared rl-v1 check
+# moved out under the line cap (test_order_path_guard): the hash check, the load-time demotion, the shared rl-v1 check
 from goldbot.engine.exploration_load import (  # noqa: E402,F401
     DEMOTED_ACTION,
     EVIDENCE_RULE,
+    HASH_RULE,
+    DataArmLoad,
+    _hash_checked,
     demote_at_load,
     evidence_refusal,
+    not_started,
     shared_rl_problems,
 )
+from goldbot.engine.exploration_signal import Pending  # noqa: E402,F401  (moved out under the line cap)
 
 PREFIX = "explore:"                 # an exploration trade's tag (open trade, order row, journal): never an agent id
 COMMENT = "ex"                      # its client order id, and so its MT5 comment, starts with this
@@ -366,6 +372,9 @@ class ExplorationConfig(FrozenRecord):
     # refused because they could have sent and must not (an unlinked twin, no evidence reference) -> why; journalled
     # at the engine's start (DEMOTED_ACTION); never a learning cohort member (`exploration_cohort.refusal`)
     demoted: dict[str, str] = Field(default_factory=dict)
+    # ENG-LEARNING-SINCE (`exploration_load.not_started`): the rows refused only because their `since` day has not
+    # come, and their dedicated controls -> that day; read again on it (`exploration_learning.refresh`)
+    not_started: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _consistent(self) -> ExplorationConfig:
@@ -476,7 +485,7 @@ def qualification_by_account(accounts: list[Account]) -> dict[str, tuple[list[st
 
 
 def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path = SPEC_ARMS_PATH,
-               state_dir: str | Path | None = None) -> ExplorationConfig | None:
+               state_dir: str | Path | None = None, *, now: pd.Timestamp | None = None) -> ExplorationConfig | None:
     """The engine's exploration block for `acc` (integration ruling 2026-10-25): None unless its `exploration` is
     enabled. Rules come from the frozen, hash-checked spec (`research.arms.load_arms`) and the discovered arms
     (`spec_arms_path`, ADR 0058: "Demo arms are data rows run by one reviewed interpreter (`spec_rule`), loaded only on
@@ -497,7 +506,8 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
     (`INVALID_RULE`), and an unreadable ARM-SPEC keeps every remembered arm with all entries refused; each is
     journalled at the start (`invalid`). A registered arm whose row is bad with no last good row, or an unreadable
     ARM-SPEC with a registered arm not remembered, raises: the engine refuses to start (fail loud), never closing a
-    position for a config defect. Without `state_dir` (health and the tools, which place no order) a bad row's arm is dropped."""
+    position for a config defect. Without `state_dir` (health and the tools, which place no order) a bad row's arm is dropped. `now`
+    judges the rows' dates on a later day (`not_started`)."""
     ex = acc.exploration
     if not ex.enabled:
         return None
@@ -505,7 +515,8 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
     last = arm_snapshot.recall(state_dir) if state_dir is not None else None
     readable = True
     try:
-        specs, hash_refused = _hash_checked(load_arms(spec_path, check_hash=False, rejected=invalid))
+        specs, hash_refused = _hash_checked(load_arms(spec_path, check_hash=False, rejected=invalid, now=now))
+        from_spec = set(specs)              # the ARM-SPEC rows (ruling 2026-12-16: a data arm's only way in)
     except (yaml.YAMLError, OSError, AttributeError, TypeError) as exc:
         if last is None:
             raise ValueError(f"ARM-SPEC {spec_path} is unreadable ({type(exc).__name__}) and there is no last good "
@@ -513,6 +524,7 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
         log.error("ARM-SPEC %s is unreadable (%s): every arm kept from the last good snapshot, all entries refused",
                   spec_path, exc)
         specs, hash_refused, readable = {}, [], False
+        from_spec = set()
     rejected: list[str] = []
     if spec_arms_path.exists():
         found, rejected = _load_spec_arm_rows(spec_arms_path, live_class=acc.mode != "demo")
@@ -561,7 +573,9 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
                                                             f"(registered on {acc.account_id})"})
         arms.append(Arm(spec=spec, style=reg.style, control_share=reg.control_share, adds=reg.adds,
                         unit_lots=reg.unit_lots))
-    arms, demoted = demote_at_load(arms, ex.cohort.arms if ex.cohort is not None else ())
+    # ruling 2026-12-16: an exempt data arm is judged on this account and only as a config/exploration_arms.yaml row
+    arms, demoted = demote_at_load(arms, ex.cohort.arms if ex.cohort is not None else (), account=acc,
+                                   from_spec=frozenset(from_spec), now=now)
     running = {a.arm_id for a in arms}
     dropped += [i for i in invalid if i not in running and i not in dropped]
     # rl-v1 M3 amended: the spec rows of RL rows' bases not configured here (judged from this account and the spec only)
@@ -573,26 +587,9 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
                              arms=tuple(arms), dropped=tuple(dropped), pot_budgets=ex.pot_budgets,
                              learning_max_open=ex.learning_max_open, daily=ex.daily, cohort=ex.cohort,
                              hash_refused=tuple(i for i in hash_refused if i in running),
-                             invalid=invalid, base_specs=base_specs, demoted=demoted)
-
-
-HASH_RULE = "arm hash mismatch"         # an ARM-SPEC row edited after it was frozen: entries refused (`_hash_checked`)
-
-
-def _hash_checked(rows: list[SpecArm]) -> tuple[dict[str, SpecArm], list[str]]:
-    """The ARM-SPEC rows by id, each row whose `config_hash` is not its own (`research.arms.arm_hash`) stamped
-    `entry_refused` (HASH_RULE) and named in the second result; logged as an error, never raised."""
-    out: dict[str, SpecArm] = {}
-    bad: list[str] = []
-    for a in rows:
-        if a.config_hash != (want := arm_hash(a)):
-            log.error("exploration arm %s: config_hash %r does not match the arm (expected %r); entries refused",
-                      a.id, a.config_hash, want)
-            a = a.model_copy(update={"entry_refused": f"{HASH_RULE}: config_hash {a.config_hash!r} != {want!r} "
-                                                      f"(an arm is frozen; amend it under a new id)"})
-            bad.append(a.id)
-        out[a.id] = a
-    return out, bad
+                             invalid=invalid, base_specs=base_specs, demoted=demoted,
+                             not_started={} if now is not None else not_started(
+                                 arms, lambda day: config_for(acc, spec_path=spec_path, spec_arms_path=spec_arms_path, now=day)))
 
 
 def instrument_ok(spec: SpecArm) -> bool:
@@ -781,26 +778,6 @@ def ledger_db(state_dir: str) -> Database:
 
 
 # ------------------------------------------------------------------------------------------------ the engine's state
-class Pending(FrozenRecord):
-    """A candidate waiting to be sent: the rule's side, stop and target (USD/oz) and hold (bars of its timeframe)."""
-    arm_id: str
-    side: int
-    bar_ts: UtcTimestamp                    # the signal bar's close (visible_at)
-    stop_usd: float
-    target_usd: float
-    hold_bars: int
-    struct_r: float | None = None           # BXR: the STRUCT target (R) its virtual BXT twin takes
-    decision_utc: UtcTimestamp | None = None    # XC15 shifted past an open KA15: the rule's own decision close
-    shifted: bool = False
-    # a pyramid add (`exploration_pyramid`): its group (the first unit's client order id) and its level k (1..3);
-    # `bar_ts` is the pass that saw the level reached, its id is the group's (`pending_id`)
-    group_id: str | None = None
-    add_no: int = 0
-    # a box rule's broken box height (the red-box rule's `box_height`), judged by `entry_refusals.degenerate_box`
-    # (loss attribution 2026-12-01: a zero-height box sent a $0.02 target); None for a rule without boxes
-    box_height: float | None = None
-
-
 class _ArmAgent:
     """What `Engine._execute` and `_adopt` read of an agent, for an arm: its tag (own magic), family, timeframe and a
     time barrier. A 15m+ candidate's barrier is its hold (base bars = hold_bars x tf / decision tf); a 1m/5m arm's is
@@ -838,6 +815,8 @@ class Exploration:
         self.by_key = {a.key: a for a in ok}
         self.db = ledger_db(eng.cfg.state_dir)
         self.queue: deque[Pending] = deque()
+        self.level_watch: list[level_touch.Watch] = []      # box-learn-v1 A4: broken edges armed (`level_touch`)
+        self.level_reads = level_touch.Reads()
         self.last_arm: str | None = None
         self.last_bar: dict[str, pd.Timestamp] = {}
         self.last_close = eng._closed_through
@@ -917,13 +896,14 @@ class Exploration:
         # nothing at all); not a row edited after it was frozen, a bad row kept from its last good one, nor a dark tf.
         # Never a 1d/1w arm (long_bars stamps its decision after its close; code review LOW-3), and never a dedicated
         # control without a retirement of its own: it stops with its learning arm at a runtime stop
-        # (`exploration_learning._stop` puts it in `retired`), so its twin rows end with the arm's (quant C2)
+        # (`exploration_learning._stop` puts it in `retired`), so its twin rows end with the arm's (quant C2); nor a
+        # level-touch arm, spec-retired or not: only a box-learn pair's runtime stop adds both (`data_arm_kills`, O1)
         self.recording: frozenset[str] = frozenset(
             a for a, arm in self.arms.items()
             if (arm.spec.control_mode == "replay_only" or (cfg.cohort is not None and a in cfg.cohort.arms))
             and arm.tf in live
             and arm.tf not in LONG_TFS and a not in cfg.hash_refused and a not in cfg.invalid
-            and not (dedicated_control_of(arm.spec) and not arm.spec.retired))
+            and not (level_touch.is_level_rule(arm) or (dedicated_control_of(arm.spec) and not arm.spec.retired)))
         for a in sorted(self.recording & self.retired):
             eng.decisions.append({"ts": time.time(), "agent": PREFIX + a, "action": "exploration_arm_replay_only",
                                   "arm": a, "rule": REPLAY_RULE})
@@ -971,6 +951,7 @@ class Exploration:
         self.learning_read_at: pd.Timestamp | None = None
         self.learning_warned = False
         self.learning_loss: dict[str, float] = {}      # arm -> realised loss since registration, from the last read
+        self.start_refused: frozenset[str] = frozenset()    # refused since the start, whatever the reason (`published`)
         exploration_learning.start(eng, self)
         # owner directive 2026-11-18, build 3 (`arm_registry`): the hot-loaded discovered arms. Their caps join the
         # gate's (`arm_registry.overlay`); no hot-loaded arm enters until a full validated load (`registry_ok`), and
@@ -1015,8 +996,9 @@ class Exploration:
             raise ValueError("exploration runs on demo probe_only accounts only (plan 2026-10-25)")
         eng.decisions.append({"ts": time.time(), "agent": None, "action": "exploration_room_floor",
                               "losses": ARM_ROOM_LOSSES, "share_cap": SHARE_CAP})
-        from goldbot.engine import exploration_pyramid
+        from goldbot.engine import exploration_pyramid, level_lot
         ex = cls(eng, cfg)
+        level_lot.check_start(eng, ex)      # ADR 0125 4a: a lot the gate would refuse every BXL entry at is said once here
         start_minute(eng, ex)
         exploration_pyramid.journal_start(eng, ex)
         return ex
@@ -1064,7 +1046,7 @@ def pending_id(eng: Engine, arm: Arm, s: Pending) -> str:
     if s.group_id is not None:
         from goldbot.engine.exploration_pyramid import add_id
         return add_id(eng, arm, s.group_id, s.add_no)
-    return order_id(eng, arm, long_bars.origin(arm.tf, s.bar_ts, s.decision_utc))
+    return order_id(eng, arm, level_touch.origin(arm.tf, s))
 
 
 def _open(eng: Engine) -> list[int]:
@@ -1161,6 +1143,8 @@ def _signal(eng: Engine, ex: Exploration, arm: Arm, bars: pd.DataFrame, b1: pd.D
         now_rows = c["idx"] == len(bars) - 1
         skipped = pd.concat([skipped, c[now_rows].assign(reason=BROKER_BAR_LATE)], ignore_index=True)
         c = c[~now_rows]
+    if level_touch.is_level_rule(arm):        # box-learn-v1 A4: armed at the broken edge, queued on its 1m touch
+        c = level_touch.arm(eng, ex, arm, c, len(bars) - 1, through)
     for p in _pending(arm, c[c["idx"] == len(bars) - 1], through):
         # a member the demo learning cohort stopped records replay-only again (ADR 0095, `exploration_cohort.refresh`)
         if arm.spec.control_mode == "replay_only" or (arm.arm_id in ex.retired and arm.arm_id in ex.recording):
@@ -1213,8 +1197,8 @@ def _replay_room(eng: Engine, ex: Exploration, arm: Arm, at: pd.Timestamp) -> bo
     at most REPLAY_RETIRED_DAILY_CAP a UTC day per book (amendment 2026-11-24; the first record over it is journalled
     `exploration_replay_cap` at `at`, the rest dropped quietly; that day is void for every reader of these rows). The
     day is the engine clock's (trading-safety L1): bar closes of mixed timeframes interleave either side of midnight."""
-    if arm.arm_id not in ex.retired or arm.arm_id not in ex.recording:
-        return True
+    if arm.arm_id not in ex.retired or arm.arm_id not in ex.recording or level_touch.is_level_rule(arm):
+        return True                     # a level arm records here only as a stopped box-learn pair (O1, TS LOW 2)
     day = _utc_day(eng)
     n = ex.replay_day[1] + 1 if ex.replay_day[0] == day else 1
     ex.replay_day = (day, n)
@@ -1599,11 +1583,13 @@ def _slow(eng: Engine, ex: Exploration, tick: Tick, at: pd.Timestamp, sent: int)
     now = eng._now(tick)
     try:
         books.timed(eng, "exploration:reads", arm_registry.refresh, eng, ex, now)
+        books.timed(eng, "exploration:level", level_touch.recover, eng, ex, now)     # before the twin is judged silent
         books.timed(eng, "exploration:learning", exploration_learning.refresh, eng, ex, now)
         ct = eng._closed_through
         if ct is not None and (ex.last_close is None or ct > ex.last_close) and \
                 books.timed(eng, "exploration:step", step, eng, ct):
             ex.last_close = ct                      # a deferred close (clock ahead) is tried again next pass
+        books.timed(eng, "exploration:level", level_touch.minute, eng, ex, eng._now(tick))   # box-learn-v1 A4
         paused = eng._auto_paused
         if paused is not None and (paused[0] == at or (split is not None and paused != split.paused)):
             sent = PER_PASS
@@ -2436,7 +2422,7 @@ def candidate(eng: Engine, ex: Exploration, s: Pending, now: pd.Timestamp, block
     branch = policy(ex, arm.style, now)
     u = draw(cid)
     taken = blocked is None
-    decision = long_bars.origin(arm.tf, s.bar_ts, s.decision_utc)
+    decision = level_touch.origin(arm.tf, s)
     _note_family(eng, ex, arm, s, mu if mu is not None else PI_RANDOM if taken else 0.0, sent=taken)
     try:
         record_candidate(ex.db, candidate_id=cid, account_id=eng.cfg.account_id, broker=ex.broker, arm_id=arm.arm_id,
@@ -2447,7 +2433,7 @@ def candidate(eng: Engine, ex: Exploration, s: Pending, now: pd.Timestamp, block
                          mu=mu if mu is not None else PI_RANDOM if taken else 0.0, pi_rand_arm=PI_RANDOM,
                          arm_share=share if share is not None else shares(ex, now).get(arm.arm_id),
                          arm_rule_version=rule_version(arm.spec.rule),      # BACKLOG 105
-                         boot_id=eng.cfg.boot_id)              # the deciding start (ADR 0091)
+                         boot_id=eng.cfg.boot_id, snapshot_ref=s.snapshot_ref, **level_touch.replay_anchor(s))    # ADR 0091
     except Exception as exc:
         log.warning("exploration candidate %s not recorded (%s)", cid, type(exc).__name__)
         return
@@ -2511,6 +2497,7 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
     tag, side, pot = arm.tag, s.side, ex.cfg.pots[arm.style]
     pid = pending_id(eng, arm, s)
     price = tick.ask if side > 0 else tick.bid
+    s, level_why = level_touch.priced(s, price)     # box-learn-v1 A4: the next box's edge priced at this quote
     # BACKLOG 254: a 1d/1w hold runs to the history run's exit from its decision close (`long_bars.hold_s`)
     stop_d, target_d, hold_s = s.stop_usd, s.target_usd, long_bars.hold_s(arm.tf, s.hold_bars, s.bar_ts,
                                                                           s.decision_utc, now)
@@ -2541,6 +2528,9 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         # First of all checks, so nothing below (the budget, the gate, `_intent`, the order core) ever sees it
         refuse("replay_only")
         return "refused"
+    if arm.arm_id in ex.retired:            # trading-safety LOW 1 (O1): a retired arm, recording or not, never further
+        refuse("arm_retired")               # (a learning cohort member leaves `retired`: `exploration_cohort`)
+        return "refused"
     from goldbot.engine import arm_registry
     if (why := arm_registry.entry_refusal(eng, ex, arm.arm_id, s, now)) is not None:
         # trading-safety 2026-11-18: a hot-loaded arm enters only while its registry verifies and the account is demo
@@ -2553,6 +2543,9 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         return "refused"
     if pid in eng.sent_ids:
         ps.why = "duplicate"
+        return "refused"
+    if level_why is not None:
+        refuse(level_why)
         return "refused"
     if arm.tf in long_bars.LONG_TFS and s.decision_utc is not None and hold_s <= 0:
         # trading-safety review 2026-11-14: a 1d/1w send at or after its history exit would be closed by the time
@@ -2716,7 +2709,7 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         refuse("cost_suspended")
         return "refused"
     terms = eng._sizing_terms(side, price, stop_d, cycle=s.bar_ts)
-    lot = terms.get("volume_min")
+    lot = terms.get("volume_min") if s.level is None else level_touch.lot(eng, terms)    # ADR 0125 4a: the set lot
     if ps.cap == -1 and not free:
         ps.cap = global_cap(eng, ex, price, terms)
     if ps.cap is None and not free:
@@ -2828,6 +2821,8 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         # loss and round trip stay within ARM_RUNAWAY_FRAC of the closed-balance high-water mark
         rooms = {"arm_runaway": ARM_RUNAWAY_FRAC * eng.state.balance_closed_hwm - ps.lost.get(arm.arm_id, 0.0)
                  - held_arm - cost}
+    if s.level is not None:         # box-learn-v1 A4: D_T x lot within the arm's max_loss, on an unlimited demo too
+        rooms["arm_cap"] = arm_cap - cost
     if exit_policy.in_family(ex, arm):
         # rl-v1 card 7 (dp-v1 G3, TS MEDIUM-3): base, DP and RL together within ONE arm's runaway room (realised loss
         # today + open risk at the stops of every member + this trade), on every account: ADR 0097 `free` skips the

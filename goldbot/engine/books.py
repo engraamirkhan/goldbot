@@ -91,7 +91,7 @@ BOOK_ATTRS: tuple[str, ...] = (
 SYMBOL_STATE: tuple[str, ...] = (
     "last_tick_age_s", "spread_points", "tick_ahead_s", "in_blackout", "blackout_kind", "dq_error", "stale_bars",
     "data_recovering", "weekend", "market_closed", "clock_mismatch", "tier2_blackout", "reopen_window",
-    "holiday_thin", "calendar_unavailable",
+    "holiday_thin", "calendar_unavailable", "tier1_calendar_unavailable",
 )
 # a book that has not refreshed yet: stale and closed, so the gate refuses its entries until its first refresh
 FRESH_SYMBOL_STATE: dict[str, Any] = {"last_tick_age_s": math.inf, "spread_points": math.inf, "tick_ahead_s": 0.0,
@@ -99,7 +99,8 @@ FRESH_SYMBOL_STATE: dict[str, Any] = {"last_tick_age_s": math.inf, "spread_point
                                       "stale_bars": True,
                                       "data_recovering": False, "weekend": False, "market_closed": True,
                                       "clock_mismatch": False, "tier2_blackout": False, "reopen_window": False,
-                                      "holiday_thin": False, "calendar_unavailable": False}
+                                      "holiday_thin": False, "calendar_unavailable": False,
+                                      "tier1_calendar_unavailable": False}
 UNVERIFIED = "instrument_unverified"   # a BookSpec.blocked reason: registry terms not confirmed (ops.services.engine)
 # a BookSpec.blocked reason (trading-safety review of #310, M3): an instrument the account no longer lists while it
 # holds positions in its magic range; the book runs their exits and takes no entry (ops.services.engine)

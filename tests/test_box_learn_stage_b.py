@@ -147,6 +147,22 @@ def test_the_memo_changes_no_rebuilt_value_and_is_gone_afterwards(S, minutes, ca
     pd.testing.assert_frame_equal(memo, plain, check_exact=True)
 
 
+def test_a_synthetic_row_is_rebuilt_on_its_own_clock_from_the_minutes_known_at_its_decision(S, monkeypatch, calendar):
+    """Quant review 2026-12-24, defect 7: the prefix leg covers the synthetic rows, on their shifted bars."""
+    m = ticks_to_1m(synthetic_ticks("2012-01-09", "2012-05-30", ticks_per_minute=1, seed=11))
+    lo, hi = pd.Timestamp("2012-01-01", tz="UTC"), pd.Timestamp("2012-06-01", tz="UTC")
+    c = S.BS.candidates(m, "4h", 2, lo, hi).tail(2).set_index("event_id")
+    assert len(c) == 2
+    f = S.BS.features(c[S.FEATURE_KEYS], m, calendar, "4h", 2)
+    pool = [k for k in BF.POOL if k not in MASKED]
+    full = pd.concat([c[list(S.LEVEL_COLS)], f[pool].set_axis(c.index).add_prefix("feature:")], axis=1)
+    monkeypatch.setattr(S, "_SHARED", (c, "4h", epoch_ns(utc_index(m["visible_at"])), m, calendar, pool))
+    assert BM.prefix_leg(full, lambda ids: pd.concat([S._rebuild_one(i) for i in ids]))["ok"]
+    monkeypatch.setattr(S, "_SHARED", (c.assign(shift_h=1), "4h", epoch_ns(utc_index(m["visible_at"])), m, calendar, pool))
+    with pytest.raises(RuntimeError, match="is not a 4h bar close"):                       # another clock
+        S._rebuild_one(c.index[0])
+
+
 def test_a_missing_decision_column_is_refused_not_skipped(S, stage_a):
     p = stage_a / "learn" / f"candidates_{TF}.parquet"
     pd.read_parquet(p).drop(columns="kz_tfs").to_parquet(p)
@@ -162,13 +178,18 @@ def test_a_prefix_result_is_complete_only_with_every_cell_column_and_event(S):
     assert not S.prefix_complete(good, ["4h", "1d"], 501, MASKED)                         # an event short
     # 15m and 1h have no learn_old rows: their 500 come from learn alone
     assert S.prefix_complete({"ok": True, "learn/1h": {**cell, "events": 500}}, ["1h"], 500, MASKED)
+    assert not S.prefix_complete(good, ["4h", "1d"], 500, MASKED, 100)                    # no synthetic event checked
+    both = {**good, **{f"synth/{w}/{tf}": {**cell, "events": 50} for w in S.WINDOWS for tf in ("4h", "1d")}}
+    assert S.prefix_complete(both, ["4h", "1d"], 500, MASKED, 100)
+    assert not S.prefix_complete({**both, "synth/learn/1d": {**cell, "events": 49}}, ["4h", "1d"], 500, MASKED, 100)
     for k, v in (("feature_columns", 0), ("level_columns", 18), ("ok", False)):
         assert not S.prefix_complete({**good, "learn/4h": {**cell, k: v}}, ["4h", "1d"], 500, MASKED), k
 
 
 # --------------------------------------------------------------------------------------------------- the legs mode
 def _legs_args(tmp_path: Path, stage_a: Path, n: int = 3) -> argparse.Namespace:
-    return argparse.Namespace(stage_a=stage_a, out=tmp_path / "out", bars_dir=Path("."), prefix_n=n, prefix_workers=1)
+    return argparse.Namespace(stage_a=stage_a, out=tmp_path / "out", bars_dir=Path("."), prefix_n=n, prefix_workers=1,
+                              synth=tmp_path / "synth", prefix_synth_n=0)
 
 
 @pytest.fixture
@@ -311,26 +332,48 @@ class World:
         inp = SimpleNamespace(events=ev, excluded=MASKED)
         cell = {"ok": True, "level_columns": len(BC.DECISION_COLS) - 1, "feature_columns": 60}
         self.prefix: dict[str, Any] = {"ok": True, **{f"{w}/{tf}": {**cell, "events": 250 if tf in ("4h", "1d") else 500}
-                                                      for w, tf in S.cells_of(BM.PRIMARY_TFS)}}
+                                                      for w, tf in S.cells_of(BM.PRIMARY_TFS)},
+                                       **{f"synth/{w}/{tf}": {**cell, "events": 50} for w, tf in S.cells_of(("4h", "1d"))}}
         mp.setattr(BM, "C5_RESULT", c5)
         mp.setattr(BM, "CARD_SHA256", "f" * 64)
         mp.setattr(BM, "require_k_booked", lambda *a, **k: [])
         mp.setattr("goldbot.research.registry.n_trials_effective", lambda rows: 10)
-        mp.setattr(S, "clean_commit", lambda: "c" * 40)
+        mp.setattr(S, "clean_commit", lambda: self.commit)
         self.info: dict[str, Any] = {"read_hash": "h", **{w: {"label_hash": S.LABEL_HASH} for w in (
             *S.WINDOWS, *(f"synth/{w}" for w in S.WINDOWS))}}
         self.parts = {"code": "v", "events": "e"}
+        self.commit = "c" * 40
+        self.ledger.write_text('{"family": "v1"}\n')
+        mp.setattr(S, "LEDGER", self.ledger)
+        mp.setattr(S, "LEDGER_HEAD", (1, S.sha256(self.ledger)))
+        self.repair: list[tuple[str, str]] = []
+        self.note = tmp / "note.md"
+        self.note.write_text("a repair\nSigned: quant-reviewer, 2027-01-01\n")
+        mp.setattr(S, "require_scoring_repair", lambda old, new: self.repair.append((old, new)))
+        mp.setattr(S, "signed_note", self._note)
+        self.rehearsed = tmp / "rehearsal.json"
         mp.setattr(S, "load", lambda *a, **k: (inp, object(), self.info))
         mp.setattr(S, "fill_leg", lambda *a, **k: {"ok": True})
         mp.setattr(S, "prefix_leg", self._prefix)
         mp.setattr(S, "upstream", lambda: {"ok": True})
         mp.setattr(S, "final_minutes", lambda *a, **k: {"4h": {"n": 1}})
-        mp.setattr(BM, "read_parts", lambda *a, **k: dict(self.parts))
-        mp.setattr(BM, "read_key", lambda i, m, *, family, window, label_hash: "key-" + "".join(self.parts.values()))
+        mp.setattr(BM, "read_parts", lambda *a, evidence, **k: {**self.parts, "evidence": evidence})
+        mp.setattr(BM, "read_key", lambda *a, evidence, **k: self.key(evidence))
         mp.setattr(BM, "history_read", self._history)
         mp.setattr(BM, "score_round", self._score)
         mp.setattr(BM, "combination_table", lambda *a, **k: BM.RuleRead(source="t", rules=()))
         mp.setattr(BM, "interaction_report", lambda *a, **k: {"shap_main": {"side": 1.0}})
+
+    def key(self, evidence: Any = None) -> str:
+        inputs = self.S.input_shas(self.stage_a, self.synth, BM.PRIMARY_TFS, self.registry)
+        inputs.pop("registry")
+        ev = evidence or {"commit": self.commit, "inputs": inputs}
+        return "key-" + self.S.hashlib.sha256(json.dumps([self.parts, ev], sort_keys=True).encode()).hexdigest()
+
+    def _note(self, path: Path | None, commit: str) -> dict[str, str]:
+        if path is None:
+            raise SystemExit("REFUSED: this needs --quant-note")
+        return {"path": path.name, "sha256": self.S.sha256(path)}
 
     def _prefix(self, *a: Any, **k: Any) -> dict[str, Any]:
         self.calls.append("prefix")
@@ -344,6 +387,8 @@ class World:
         self.data_legs = data_legs
         if self.die == "fit":
             raise RuntimeError("fit")
+        if self.die == "leak":
+            raise BM.LeakSuiteFailed("failed", SimpleNamespace(shuffle={"C0/nn": False}, planted={}, truncation={}))
         fits = {k: FakeFit(k) for k in ("C0/nn", "C0/lightgbm")}
         sha = save({"leak": True}, fits)
         WN.record_scoring(ledger, BM.FAMILY_MODEL, key=booked_read, round_no=2, ref={"saved_sha256": sha})
@@ -354,21 +399,44 @@ class World:
     def _score(self, fits: Any, *a: Any, **k: Any) -> Any:
         self.scored += 1
         self.score_key = k.get("key")
-        text = json.dumps({"read": sorted(fits)})
-        return SimpleNamespace(model_dump_json=lambda indent: text)
+        return FakeRead(json.dumps({"read": sorted(fits)}))
 
     def _run(self, mode: str, *extra: str) -> int:
         return int(self.S.main([mode, "--registry", str(self.registry), "--ledger", str(self.ledger), "--out",
                                 str(self.out), "--stage-a", str(self.stage_a), "--synth", str(self.synth), *extra]))
 
+    commit: str
+
+    def rehearse(self) -> None:
+        """A completed rehearsal of the present commit and inputs."""
+        inputs = self.S.input_shas(self.stage_a, self.synth, BM.PRIMARY_TFS, self.registry)
+        inputs.pop("registry")
+        self.rehearsed.write_text(json.dumps({"completed": True, "commit": self.commit, "inputs_sha256": inputs}))
+
     def read(self, *extra: str) -> int:
-        return self._run("read", *extra)
+        self.rehearse()
+        return self._run("read", "--rehearsal", str(self.rehearsed), *extra)
 
     def rescore(self, *extra: str) -> int:
         return self._run("rescore", *extra)
 
     def rows(self) -> list[dict[str, Any]]:
-        return WN.read_ledger(self.ledger)
+        return [r for r in WN.read_ledger(self.ledger) if r["family"] != "v1"]
+
+
+class FakeRead:
+    """A HistoryRead of one text."""
+    nominee = None
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def model_dump_json(self, indent: int | None = None) -> str:
+        return self.text
+
+    @classmethod
+    def model_validate_json(cls, text: str) -> FakeRead:
+        return cls(text)
 
 
 class FakeFit:
@@ -383,6 +451,7 @@ class FakeFit:
 def world(S, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     w = World(S, tmp_path, monkeypatch)
     monkeypatch.setattr(S, "preflight", lambda: None)               # the environment check has its own test
+    monkeypatch.setattr(BM, "HistoryRead", FakeRead)
     return w
 
 
@@ -404,6 +473,40 @@ def test_the_read_refuses_fewer_than_500_prefix_events_per_t(world):
     with pytest.raises(SystemExit, match="500"):
         world.read("--prefix-n", "499")
     assert world.rows() == [] and world.calls == []
+
+
+def test_the_read_refuses_fewer_than_100_synthetic_prefix_events_per_t(world):
+    with pytest.raises(SystemExit, match="100"):
+        world.read("--prefix-synth-n", "99")
+    assert world.rows() == [] and world.calls == []
+
+
+def test_the_read_needs_a_completed_rehearsal_of_this_commit_and_these_inputs(world):
+    """Quant review 2026-12-24, defect 6: nothing enforced the rehearsal, which is how v1 died."""
+    with pytest.raises(SystemExit, match="needs --rehearsal"):
+        world._run("read")
+    world.rehearse()
+    good = json.loads(world.rehearsed.read_text())
+    for bad in ({"completed": False}, {"commit": "d" * 40}, {"inputs_sha256": {**good["inputs_sha256"], "uv.lock": "0"}}):
+        world.rehearsed.write_text(json.dumps({**good, **bad}))
+        with pytest.raises(SystemExit, match="not a completed rehearsal"):
+            world._run("read", "--rehearsal", str(world.rehearsed))
+    assert world.rows() == [] and world.calls == []
+
+
+def test_only_the_ledger_of_record_is_read_or_rescored(S, world, tmp_path):
+    """Quant review 2026-12-24, defect 4: a new ledger file gave the round a second look."""
+    record, copy = world.ledger, tmp_path / "copy.jsonl"
+    copy.write_bytes(record.read_bytes())
+    world.ledger = copy
+    for go in (world.read, world.rescore):
+        with pytest.raises(SystemExit, match="not the ledger of record"):
+            go()
+    world.ledger = record
+    record.write_text('{"family": "other"}\n')
+    with pytest.raises(SystemExit, match="does not begin"):
+        world.read()
+    assert world.calls == []
 
 
 def test_the_read_refuses_when_its_verdict_is_already_on_disk(world):
@@ -436,7 +539,7 @@ def test_an_input_or_commit_that_changes_during_the_legs_is_refused_before_booki
         if what == "input":
             (world.stage_a / "learn" / "labels.parquet").write_text("changed")
         else:
-            monkeypatch.setattr(S, "clean_commit", lambda: "d" * 40)
+            world.commit = "d" * 40
         return {"ok": True}
     monkeypatch.setattr(S, "upstream", upstream)
     with pytest.raises(SystemExit, match="changed during the data legs"):
@@ -463,11 +566,13 @@ def test_a_ledger_that_cannot_take_the_booking_is_refused_before_the_data_legs(w
 
 
 def test_the_booking_carries_the_sha256_of_every_input_and_the_commit_and_resumes_on_the_key_alone(world):
-    _start(world, "key-ve")
+    key = world.key()
+    _start(world, key)
+    world.registry.write_text("\n")                                  # the registry may grow: it is not in the key
     assert world.read() == 0
     row = world.rows()[1]
-    assert (row["status"], row["key"], row["ref"]["read_key"], row["ref"]["git_commit"]) == ("resumed", "key-ve",
-                                                                                         "key-ve", "c" * 40)
+    assert (row["status"], row["key"], row["ref"]["read_key"], row["ref"]["git_commit"]) == ("resumed", key, key, "c" * 40)
+    assert row["ref"]["rehearsal_sha256"]
     sha = row["ref"]["inputs_sha256"]
     want = {"registry", "c5-result", "uv.lock"}
     for tag, tfs in (("", BM.PRIMARY_TFS), ("synth/", ("4h", "1d"))):
@@ -486,7 +591,42 @@ def test_a_crash_before_the_look_is_rerun_under_the_same_key_as_often_as_needed(
     assert [r["status"] for r in world.rows()] == ["started", "resumed"] and not (world.out / "decisions.pkl").exists()
     world.die = ""
     assert world.read() == 0
-    assert [r["status"] for r in world.rows()] == ["started", "resumed", "resumed", WN.SCORING]
+    assert [r["status"] for r in world.rows()] == ["started", "resumed", "resumed", WN.SCORING, WN.VERDICT]
+
+
+def test_a_rebuilt_input_file_is_another_read(world):
+    """Quant review 2026-12-24, defect 3: the same events with rebuilt labels passed as the same read."""
+    world.die = "fit"
+    with pytest.raises(RuntimeError):
+        world.read()
+    (world.stage_a / "learn" / "labels.parquet").write_text("rebuilt")
+    with pytest.raises(WN.AlreadyRead, match="another key"):
+        world.read()
+
+
+def test_a_repair_before_the_look_takes_the_round_over_with_a_signed_note(world):
+    world.die = "fit"
+    with pytest.raises(RuntimeError):
+        world.read()
+    old = world.key()
+    world.die, world.commit, world.parts["code"] = "", "d" * 40, "w"
+    with pytest.raises(WN.AlreadyRead, match="another key"):
+        world.read()
+    assert world.read("--quant-note", str(world.note)) == 0
+    rows = world.rows()
+    assert [r["status"] for r in rows] == ["started", WN.SUPERSEDED, "started", WN.SCORING, WN.VERDICT]
+    assert rows[1]["key"] == old and rows[1]["ref"]["by"] == world.key() == rows[2]["key"]
+    assert rows[1]["ref"]["quant_note"]["sha256"] == world.S.sha256(world.note)
+
+
+def test_a_failed_leak_leg_is_not_ready_and_is_not_simply_run_again(world):
+    world.die = "leak"
+    with pytest.raises(SystemExit, match="NOT_READY"):
+        world.read()
+    world.die = ""
+    with pytest.raises(WN.AlreadyRead, match="NOT_READY"):
+        world.read()
+    assert [r["status"] for r in world.rows()] == ["started", WN.LEAK_FAILED] and world.scored == 0
 
 
 def test_decisions_that_cannot_be_saved_stop_the_read_before_the_look_is_spent(S, world, monkeypatch):
@@ -498,38 +638,70 @@ def test_decisions_that_cannot_be_saved_stop_the_read_before_the_look_is_spent(S
     assert [r["status"] for r in world.rows()] == ["started"] and world.scored == 0
 
 
-def test_after_the_look_only_a_rescore_of_the_saved_decisions_is_left(world):
-    with pytest.raises(SystemExit, match="no scoring row"):
-        world.rescore()
+def _die_scoring(world: World) -> str:
     world.die = "score"
     with pytest.raises(RuntimeError, match="score"):
         world.read()
     world.die = ""
+    return world.key()
+
+
+def test_after_the_look_only_a_rescore_of_the_saved_decisions_is_left(world, tmp_path):
+    with pytest.raises(SystemExit, match="no scoring row"):
+        world.rescore()
+    key = _die_scoring(world)
     with pytest.raises(WN.AlreadyRead, match="scored"):
         world.read()
     assert world.calls.count("history") == 1
+    saved = (world.out / "decisions.pkl").read_bytes()
     assert world.rescore() == 0
-    assert json.loads((world.out / "history_read.json").read_text()) == {"read": ["C0/lightgbm", "C0/nn"]}
-    assert world.score_key == "key-ve" and not (world.out / "rescore-note.json").exists()
+    text = (world.out / "history_read.json").read_text()
+    assert json.loads(text) == {"read": ["C0/lightgbm", "C0/nn"]} and world.score_key == key
+    row = world.rows()[-1]
+    assert row["status"] == WN.VERDICT and row["ref"]["verdict_sha256"] == world.S.sha256(world.out / "history_read.json")
     with pytest.raises(SystemExit, match="has its verdict"):
         world.rescore()
+    scored = world.scored
+    world.out = tmp_path / "elsewhere"                                # a copied file gives no second verdict
+    world.out.mkdir()
+    (world.out / "decisions.pkl").write_bytes(saved)
+    with pytest.raises(SystemExit, match="not the verdict the ledger names"):
+        world.rescore()
+    assert world.scored == scored
 
 
-def test_a_repaired_scoring_code_needs_a_quant_note_and_nothing_else_may_have_moved(world):
-    world.die = "score"
-    with pytest.raises(RuntimeError):
+def test_a_crash_after_the_verdict_leaves_the_combination_table_to_be_written_and_nothing_scored(world, monkeypatch):
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("table")
+    good = BM.combination_table
+    monkeypatch.setattr(BM, "combination_table", boom)
+    with pytest.raises(RuntimeError, match="table"):
         world.read()
-    world.parts["code"] = "w"
+    monkeypatch.setattr(BM, "combination_table", good)
+    before = (world.out / "history_read.json").read_bytes()
+    assert world.rescore() == 0 and world.scored == 1
+    assert (world.out / "history_read.json").read_bytes() == before and (world.out / "rules_read.json").exists()
+    assert [r["status"] for r in world.rows()] == ["started", WN.SCORING, WN.VERDICT]
+
+
+def test_a_repaired_scoring_code_needs_a_signed_note_and_unchanged_inputs(world):
+    key = _die_scoring(world)
+    world.commit, world.parts["code"] = "d" * 40, "w"
     with pytest.raises(SystemExit, match="quant-note"):
         world.rescore()
     world.parts["events"] = "f"
     with pytest.raises(SystemExit, match="'code', 'events'"):
-        world.rescore("--quant-note", "n")
+        world.rescore("--quant-note", str(world.note))
     world.parts["events"] = "e"
-    assert world.rescore("--quant-note", "quant 2027-01-01: division by zero in x") == 0
-    note = json.loads((world.out / "rescore-note.json").read_text())
-    assert (note["booked_key"], note["rescore_key"]) == ("key-ve", "key-we") and "division" in note["quant_note"]
-    assert world.score_key == "key-ve"
+    f = world.stage_a / "learn" / "labels.parquet"
+    f.write_text("rebuilt")
+    with pytest.raises(SystemExit, match="'inputs'"):
+        world.rescore("--quant-note", str(world.note))
+    f.write_text("stage-alearnlabels")
+    assert world.rescore("--quant-note", str(world.note)) == 0
+    row = world.rows()[-1]
+    assert row["key"] == key == world.score_key and world.repair == [("c" * 40, "d" * 40)]
+    assert (row["ref"]["rescore_commit"], row["ref"]["quant_note"]["path"]) == ("d" * 40, "note.md")
 
 
 def test_a_changed_decisions_file_is_never_rescored(world):
@@ -576,7 +748,7 @@ def test_final_minutes_counts_oof_candidates_without_a_minute_at_the_close(S, tm
 def test_without_legs_from_the_read_trusts_no_saved_cell(world):
     assert world.read() == 0
     assert world.passed is None
-    assert set(world.rows()[0]["ref"]) == {"read_key", "git_commit", "inputs_sha256"}
+    assert set(world.rows()[0]["ref"]) == {"read_key", "git_commit", "inputs_sha256", "rehearsal_sha256"}
 
 
 # --------------------------------------------------------------- the signed label spec (v2 card section 4)
@@ -704,6 +876,70 @@ def test_a_legs_ledger_commit_that_is_not_a_full_sha_is_refused(S, repo, ref):
         S.require_prefix_code(ref, now)
 
 
+MODEL_SRC = "def score():\n    return 1\n\n\ndef verdict():\n    return 1\n\n\nALPHA = 0.05\n"
+
+
+@pytest.fixture
+def scored(S, repo) -> tuple[Path, str]:
+    r, _ = repo
+    return r, _commit(r, S.MODEL, lambda s: MODEL_SRC)
+
+
+@pytest.mark.parametrize(("old", "new", "bad"), [
+    ("def score():\n    return 1", "def score():\n    return 2", None),
+    ("def verdict():\n    return 1", "def verdict():\n    return 2", "verdict"),
+    ("ALPHA = 0.05", "ALPHA = 0.10", "ALPHA"),
+    ("ALPHA = 0.05", "ALPHA = 0.05\nverdict = score", "verdict"),
+    ("ALPHA = 0.05", "ALPHA = 0.05\nscore.x = 1", "score"),
+])
+def test_after_the_look_a_repair_touches_the_scoring_code_alone(S, scored, old, new, bad):
+    r, look = scored
+    assert old in MODEL_SRC
+    now = _commit(r, S.MODEL, lambda s: s.replace(old, new))
+    if bad is None:
+        S.require_scoring_repair(look, now)
+    else:
+        with pytest.raises(SystemExit, match=f"REFUSED: .*{bad}"):
+            S.require_scoring_repair(look, now)
+
+
+def test_after_the_look_no_other_module_or_fit_code_of_the_harness_may_change(S, scored):
+    r, look = scored
+    docs = _commit(r, "docs/research/note.md", lambda s: "x\n")
+    S.require_scoring_repair(look, docs)
+    harness = _commit(r, S.HARNESS, lambda s: s.replace("PREFIX_MIN = 500", "PREFIX_MIN = 5"))
+    with pytest.raises(SystemExit, match="PREFIX_MIN"):
+        S.require_scoring_repair(look, harness)
+    other = _commit(r, "goldbot/research/box_learn_labels.py", lambda s: "x = 1\n")
+    with pytest.raises(SystemExit, match="box_learn_labels"):
+        S.require_scoring_repair(harness, other)
+    with pytest.raises(SystemExit, match="ancestor"):
+        S.require_scoring_repair(other, look)
+
+
+def test_every_scoring_definition_exists_and_the_reading_rules_are_not_among_them(S):
+    for f, names in S.SCORING_CODE.items():
+        assert names <= set(S.definitions((ROOT / f).read_text())[0]), f
+    assert not S.SCORING_CODE[S.MODEL] & {"verdict", "keep_test", "nominee", "ModelSpec", "FROZEN", "walk_forward", "_fold",
+                                          "seed_gate", "history_read"}
+
+
+def test_a_quant_note_is_a_committed_signed_file_under_docs_research(S, repo):
+    r, _ = repo
+    p = r / "docs" / "research" / "n.md"
+    now = _commit(r, "docs/research/n.md", lambda s: "ZeroDivisionError in score\nSigned: quant-reviewer, 2027-01-01\n")
+    assert S.signed_note(p, now) == {"path": "docs/research/n.md", "sha256": S.sha256(p)}
+    p.write_text(p.read_text() + "more\n")
+    with pytest.raises(SystemExit, match="not committed"):
+        S.signed_note(p, now)
+    now = _commit(r, "docs/research/u.md", lambda s: "no signature\n")
+    with pytest.raises(SystemExit, match="carries no line"):
+        S.signed_note(r / "docs" / "research" / "u.md", now)
+    for bad in (None, r / "n.md"):
+        with pytest.raises(SystemExit, match="REFUSED"):
+            S.signed_note(bad, now)
+
+
 class LegsWorld:
     """`world` with --legs-from: a legs ledger of the read's own run, bars and calendar older than its commit."""
 
@@ -732,7 +968,7 @@ class LegsWorld:
             raise SystemExit(f"REFUSED: the legs commit {old} is not an ancestor of the read commit {new}")
 
     def write(self, **run: Any) -> None:
-        r = {**self.S.legs_run(self.world.stage_a, list(BM.PRIMARY_TFS), 500, "c" * 40), **run}
+        r = {**self.S.legs_run(self.world.stage_a, list(BM.PRIMARY_TFS), 500, "c" * 40, self.world.synth, 100), **run}
         self.path.write_text(json.dumps({"run": r, "passed": self.passed}))
 
     def read(self, *extra: str) -> int:
@@ -756,7 +992,7 @@ def test_legs_from_gives_the_prefix_leg_the_ledger_and_books_every_hash_it_rests
     assert set(lf["calendar_sha256"]) == {"us_calendar.parquet"}
 
 
-@pytest.mark.parametrize(("run", "match"), [({"commit": "d" * 40}, "commit"), ({"n": 499}, "n"),
+@pytest.mark.parametrize(("run", "match"), [({"commit": "d" * 40}, "commit"), ({"n": 499}, "n"), ({"n_synth": 99}, "n_synth"),
                                             ({"seed": 1}, "seed"), ({"inputs_sha256": {}}, "inputs_sha256")])
 def test_a_legs_ledger_of_another_commit_size_seed_or_input_is_refused_before_anything_runs(legs_world, run, match):
     legs_world.write(**run)
@@ -837,11 +1073,11 @@ def test_the_rehearsal_permutes_the_labels_takes_every_t_and_never_carries_the_r
     out = tmp_path / "rehearsal"
     for k, v in world.prefix.items():
         if isinstance(v, dict):
-            v["events"] = 12 if k.endswith(("4h", "1d")) else 24
+            v["events"] = 12 if k.endswith(("4h", "1d")) else 24                    # synthetic: 24 per T too
     monkeypatch.setattr(BM, "CARD_SHA256", "DRAFT")                       # it runs before the card is frozen
     monkeypatch.setattr(BM, "require_k_booked", REAL_K_BOOKED)            # on stand-in K rows
     monkeypatch.setattr(S, "permuted_labels", lambda inp, o: "permuted")
-    monkeypatch.setattr(BM, "read_key", lambda i, m, *, family, window, label_hash: f"{family}|{label_hash}")
+    monkeypatch.setattr(BM, "read_key", lambda *a, family, label_hash, **k: f"{family}|{label_hash}")
     used: dict[str, Any] = {}
     inner = BM.history_read
 
@@ -852,8 +1088,13 @@ def test_the_rehearsal_permutes_the_labels_takes_every_t_and_never_carries_the_r
     assert S.main(["rehearse", "--registry", str(world.registry), "--ledger", str(out / "ledger.jsonl"), "--out",
                    str(out), "--stage-a", str(world.stage_a), "--synth", str(world.synth), "--prefix-n", "24"]) == 0
     assert used == {"out": "permuted", "label_hash": "REHEARSAL-PERMUTED|h"}
-    assert [r["status"] for r in WN.read_ledger(out / "ledger.jsonl")] == ["started", WN.SCORING]
+    assert [r["status"] for r in WN.read_ledger(out / "ledger.jsonl")] == ["started", WN.SCORING, WN.VERDICT]
     assert world.rows() == []
+    # what it leaves behind says that it completed and holds no statistic
+    assert sorted(p.name for p in out.iterdir()) == ["ledger.jsonl", "rehearsal.json"]
+    assert set(json.loads((out / "rehearsal.json").read_text())) == {
+        "completed", "commit", "inputs_sha256", "key", "prefix_n", "prefix_synth_n", "threads", "seconds"}
+    assert "read" not in WN.read_ledger(out / "ledger.jsonl")[-1]["ref"]
 
 
 def test_permuted_labels_stay_inside_t_and_feasibility_class_and_move(S):
@@ -867,7 +1108,13 @@ def test_permuted_labels_stay_inside_t_and_feasibility_class_and_move(S):
     ident = np.repeat(np.arange(n, dtype=float)[:, None], BM.N_TPL, 1)
     out = BM.Outcomes(**{f: ident if f not in ("fill_y", "fill_known", "aux", "aux_known") else rng.random((n, 2))
                          for f in BM.FIELDS})
-    got = S.permuted_labels(inp, out)._a["atr"][:, 0].astype(int)
+    net = S.permuted_labels(inp, out)._a
+    sign = np.where(net["atr"][:, 0] < 0, -1, 1)
+    assert 0.2 < (sign < 0).mean() < 0.8                               # no class keeps its real average
+    for f in ("r", "usd", "stress_atr", "stress_r"):
+        assert np.array_equal(net[f], net["atr"]), f                     # one sign per event, on every net field
+    assert (net["cost_r"] >= 0).all()
+    got = np.abs(net["atr"][:, 0]).astype(int)
     cls = BM.feas_class(inp, with_side=False)
     assert sorted(got) == list(range(n)) and (got != np.arange(n)).mean() > 0.5
     assert (cls[got] == cls).all()

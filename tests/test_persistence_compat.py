@@ -708,6 +708,9 @@ STRICT_OR_NOT_PERSISTED: dict[tuple[str, str, str], str] = {
     ("goldbot/research/arms.py", "learning_refusal", "Learning"):
         "strict: an arm row's checked-in learning block (ADR 0061 amendment 2026-11-02); a malformed block must refuse "
         "the arm's demo entries (caught, never raised), never be read loosely as a learning arm",
+    ("goldbot/research/arms.py", "data_arm_refusal", "Learning"):
+        "strict: the same checked-in learning block of an exempt data arm (ruling 2026-12-16); a malformed block "
+        "refuses the exemption (caught, never raised), so the row is demoted at load",
     ("goldbot/research/arms.py", "learning_cross_refusals", "Learning"):
         "strict: the same checked-in learning block, read across rows (its control, its k_id); a bad block is skipped "
         "there because learning_refusal has refused its arm already",

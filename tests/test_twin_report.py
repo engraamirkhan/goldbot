@@ -18,6 +18,10 @@ from goldbot.research import arm_lifecycle as L
 from goldbot.research import twin_report as T
 from goldbot.research.arms import Arm
 
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
+
 ROOT = Path(__file__).resolve().parents[1]
 DAY = "2026-12-04"
 NOW = pd.Timestamp("2026-12-05 06:40", tz="UTC")
@@ -327,7 +331,7 @@ def test_the_job_reads_every_cohort_arm_per_broker_with_its_control_and_counts_r
         seen.update(kw)
         return [T.TwinRow(day=kw["day"], broker="icm", arm_id="S1A", flags=["control not recorded on broker"])]
     monkeypatch.setattr(T, "run", run)
-    accounts = list(load_accounts(ROOT / "config" / "accounts.yaml", logins=False).values())
+    accounts = list(load_accounts(PRE_FOCUS_ACCOUNTS, logins=False).values())
     ctx = type("Ctx", (), {"settings": load_settings(), "state_dir": tmp_path, "store": Store(tmp_path / "data"),
                            "accounts": accounts})()
     aux = Database.open(str(tmp_path), "aux")
@@ -339,7 +343,8 @@ def test_the_job_reads_every_cohort_arm_per_broker_with_its_control_and_counts_r
     cohorts = {a.broker: set(a.exploration.cohort.arms) for a in accounts
                if a.exploration.cohort is not None and a.mode == "demo" and a.probe_only and a.exploration.enabled}
     # the running learning arms (GD1D, GD1P) join too: tested below
-    assert cohorts and {b: set(m) - {"GD1D", "GD1P"} for b, m in seen["members"].items()} == cohorts
+    assert cohorts and {b: set(m) - {"GD1D", "GD1P", "BXL15", "BXL1H", "BXL4H"}
+                        for b, m in seen["members"].items()} == cohorts
     assert seen["day"] == "2026-12-04"
     declared = {b: {a.currency for a in accounts if any(a.account_id in on for on in seen["accounts"][b].values())}
                 for b in cohorts}
@@ -496,11 +501,26 @@ def test_the_spec_rows_of_gd1d_and_gd1p_read_as_window_twins_against_their_own_n
         assert T.window_twin(arms[arm_id]) and arms[control].control_mode == "replay_only"
 
 
+def _spec_before_focus(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The job reads the spec as it stood before the focus ruling retired GD-1 on 2026-12-15 (the job left the
+    scheduler that day; docs/research/ruling-2026-12-15-focus.md): only the two unhashed retirement keys go."""
+    import yaml
+
+    from goldbot.engine import exploration as X
+    rows = [{k: v for k, v in r.items() if r.get("retired_day") != "2026-12-15" or k not in ("retired_day",
+                                                                                            "retired_rule")}
+            for r in yaml.safe_load(X.SPEC_PATH.read_text())["arms"]]
+    path = tmp_path / "exploration_arms.yaml"
+    path.write_text(yaml.safe_dump({"arms": rows}))
+    monkeypatch.setattr(X, "SPEC_PATH", path)
+
+
 def test_the_job_adds_every_running_learning_arm_registered_on_a_demo_probe_account_with_or_without_a_cohort(
         tmp_path, monkeypatch):
     """Scorecard 2026-12-15: GD-1 is the only arm that can send, and twin_report had no row for it (members were the
     cohorts' arms only; icm-demo has no cohort, GD1P is not in icm-probe's). Each GD-1 arm is now a member of its
     broker from its learning `since`, and its account's fills feed gbp_per_r; the cohort members are unchanged."""
+    _spec_before_focus(tmp_path, monkeypatch)
     from goldbot.config import load_settings
     from goldbot.data.store import Store
     from goldbot.ops import jobs
@@ -511,7 +531,7 @@ def test_the_job_adds_every_running_learning_arm_registered_on_a_demo_probe_acco
         seen.update(kw)
         return []
     monkeypatch.setattr(T, "run", run)
-    accounts = list(load_accounts(ROOT / "config" / "accounts.yaml", logins=False).values())
+    accounts = list(load_accounts(PRE_FOCUS_ACCOUNTS, logins=False).values())
     ctx = type("Ctx", (), {"settings": load_settings(), "state_dir": tmp_path, "store": Store(tmp_path / "data"),
                            "accounts": accounts})()
     jobs.twin_report(ctx, NOW)
@@ -519,7 +539,10 @@ def test_the_job_adds_every_running_learning_arm_registered_on_a_demo_probe_acco
     assert seen["accounts"]["icm"]["GD1D"] == {"icm-demo"} and seen["accounts"]["icm"]["GD1P"] == {"icm-probe"}
     learning = {k for m in seen["members"].values() for k in m
                 if (a := seen["arms"].get(k)) is not None and a.role == "learning" and not a.retired}
-    assert learning == {"GD1D", "GD1P"}                # retired learning arms enter only through a cohort
+    # box-learn-v1 A4: the BXL take-all arms on icm-probe join from their learning `since`, their twins never
+    assert seen["members"]["icm"]["BXL15"] == "2026-12-19" and seen["accounts"]["icm"]["BXL1H"] == {"icm-probe"}
+    assert not {"BXLC15", "BXLC1H", "BXLC4H"} & set(seen["members"]["icm"])
+    assert learning == {"GD1D", "GD1P", "BXL15", "BXL1H", "BXL4H"}   # retired learning arms enter only via a cohort
     assert "GD1CD" not in seen["members"]["icm"] and "GD1CP" not in seen["members"]["icm"]
 
 
@@ -590,6 +613,7 @@ def test_gbp_per_r_counts_only_the_fills_of_accounts_whose_cohort_or_learning_se
 def test_the_job_names_per_broker_and_arm_only_the_accounts_whose_cohort_or_learning_set_names_the_arm(
         tmp_path, monkeypatch):
     """Quant RF3, the job side: icm-probe's cohort arms read money from icm-probe only, GD1D from icm-demo only."""
+    _spec_before_focus(tmp_path, monkeypatch)
     from goldbot.config import load_settings
     from goldbot.data.store import Store
     from goldbot.ops import jobs
@@ -600,7 +624,7 @@ def test_the_job_names_per_broker_and_arm_only_the_accounts_whose_cohort_or_lear
         seen.update(kw)
         return []
     monkeypatch.setattr(T, "run", run)
-    accounts = list(load_accounts(ROOT / "config" / "accounts.yaml", logins=False).values())
+    accounts = list(load_accounts(PRE_FOCUS_ACCOUNTS, logins=False).values())
     ctx = type("Ctx", (), {"settings": load_settings(), "state_dir": tmp_path, "store": Store(tmp_path / "data"),
                            "accounts": accounts})()
     jobs.twin_report(ctx, NOW)

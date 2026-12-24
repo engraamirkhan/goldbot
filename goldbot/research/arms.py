@@ -65,7 +65,10 @@ RULES = ("random_bracket", "session_vwap_fade", "opening_range_break", "sweep_ab
          "spec_control",
          # GD-1 A1 on demo (prereg-amendment-2026-11-20-gd1-asia-learning.md): GD1D/GD1P and their replay-only
          # controls GD1CD/GD1CP (goldbot.research.arm_rules_clock_hold)
-         "clock_hold", "clock_hold_control")
+         "clock_hold", "clock_hold_control",
+         # box-learn-v1 demo take-all (prereg-2026-12-15-box-learn-v1.md A4, ADR 0125 round DR): BXL* and their
+         # replay-only random-ladder twins BXLC* (goldbot.research.arm_rules_box_level)
+         "box_level_break", "box_level_control")
 SPEC_RULES = (SPEC_RULE, "spec_control")    # the rules `load_arms(live_class=True)` refuses (ADR 0058)
 
 # Research-director ruling 2026-11-13 (docs/research/ruling-2026-11-13-gold-only.md; live fills n 5,333: non-gold
@@ -567,6 +570,10 @@ BRACKET_KEYS = ("stop_usd", "stop_atr", "target_r", "hold_bars")
 # or, per candidate, the same bracket construction (`_per_trade_refusal`): its name and the params both must share
 PER_TRADE_KEY = "per_trade_bracket"
 PER_TRADE_SAME = ("hold_bars", "min_stop_usd", "max_stop_usd", "end_utc")
+# box-learn-v1 A4: a bxl twin also copies the level-touch entry, the disaster multiple and the target construction.
+# Matched on every per-trade pair (absent on both = equal), but kept out of PER_TRADE_SAME: that tuple is also the
+# spec_rule learning params allow-list (`arm_rules_spec.LEARNING_KEYS`), which these keys must not widen
+PER_TRADE_BXL_SAME = ("entry_mode", "entry_ttl_bars", "disaster_atr", "target")
 REGISTRY_PREFIX = "registry:"
 _REGISTRY_REF = re.compile(r"^registry:([A-Za-z0-9][A-Za-z0-9:_.#/-]{0,127})(?:@([0-9a-f]{40}))?$")
 _WINDOW = re.compile(r"^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$")
@@ -697,12 +704,13 @@ def _per_trade_refusal(arm: Arm, control: Arm) -> str | None:
     """The per-trade bracket match (the KBL card's C10 ruling, adopted by prereg-amendment-2026-11-15-redbox-week.md
     rule 3): "the twin copies the arm's ... stop distance, target distance, hold" per candidate, so arm and control
     match when both name the same `per_trade_bracket` construction, the same timeframe and the same PER_TRADE_SAME
-    params (hold, stop band, end); the construction itself is one shared function (`arm_rules_redbox.events`)."""
+    params (hold, stop band, end) plus, on a bxl pair, PER_TRADE_BXL_SAME (entry, disaster multiple, target); the
+    construction itself is one shared function (`arm_rules_redbox.events`)."""
     if control.role != "control":
         return f"control {control.id} is not a control row (role {control.role})"
     if control.timeframe != arm.timeframe:
         return f"control {control.id} timeframe {control.timeframe} is not {arm.timeframe}"
-    for key in (PER_TRADE_KEY, *PER_TRADE_SAME):
+    for key in (PER_TRADE_KEY, *PER_TRADE_SAME, *PER_TRADE_BXL_SAME):
         if arm.params.get(key) != control.params.get(key):
             return f"control {control.id} {key} does not match {arm.id}'s per-trade bracket"
     return None
@@ -929,6 +937,67 @@ def evidence_reference_refusal(text: str, root: Path | None = None, registry: Pa
     return None
 
 
+# Research-director ruling 2026-12-16 (docs/research/ruling-2026-12-16-bxl-evidence.md, ADR 0125 section 7): the
+# box-learn-v1 take-all data arms may send demo orders without a history or confirm pass, "for BXL15, BXL1H and BXL4H
+# only, on icm-probe only. A booked K row is never written as a pass." Frozen id -> learning k_id: any change to a
+# param moves the arm hash, then the k_id, and so voids the exemption. The BXLC* twins are not exempt (section 2.4).
+# No real-money path reads this map (section 2.5): `data_arm_refusal` refuses every non-demo, non-probe account
+EVIDENCE_EXEMPT_DATA_ARMS: dict[str, str] = {"BXL15": "df05891978ed", "BXL1H": "7173f6afb039", "BXL4H": "24847d07a488"}
+EVIDENCE_EXEMPT_ACCOUNTS = frozenset({"icm-probe"})     # section 2.6; another account needs an amendment
+DATA_ARM_PREREG = "docs/research/prereg-2026-12-15-box-learn-v1.md"
+# section 3: the non-pass evidence form. EVIDENCE_REF never matches it; nothing reads it as qualification, ranking or
+# promotion evidence
+DATA_ARM_REF = re.compile(r"^data arm: learning K row ([0-9a-f]{12}), no history or confirm pass, never "
+                          r"qualification \((docs/research/prereg-2026-12-15-box-learn-v1\.md)#a4;")
+DATA_ARM_RULE = "data-arm exemption (ruling 2026-12-16)"
+DataArmSource = Literal["spec", "discovered", "cohort", "hot_load"]
+
+
+def data_arm_refusal(arm: Arm, *, account_id: str, demo: bool, probe_only: bool, live_class: bool,
+                     max_loss: float | None, control: Arm | None, source: DataArmSource, root: Path | None = None,
+                     registry: Path | None = None, now: pd.Timestamp | None = None) -> str | None:
+    """Ruling 2026-12-16 section 2.3: None when the load may accept `arm` without a pass, else why not. "The load
+    accepts a BXL row without a pass only when **every** one of the following holds. If any one fails, the row is
+    demoted at load (entries refused, journalled, exits run)": the id in EVIDENCE_EXEMPT_DATA_ARMS with its frozen
+    `learning.k_id`; `role: learning`, no `qualification`, not retired and `learning_refusal` None (the k_id a
+    learning K row of the registry, fail closed; the date inside since..until); the evidence string of section 3 naming
+    that k_id; `learning.control` configured on the same account (`control`) with `control_mode: replay_only` and
+    `params.control == "learning:<arm id>"`; `learning.loss_cap_gbp` > 0 and the registration's `max_loss`; an
+    EVIDENCE_EXEMPT_ACCOUNTS account that is `mode: demo` and `probe_only`, never a `live_class` load; loaded from config/exploration_arms.yaml (`source` "spec"),
+    never through the arm registry hot-load, autodisc registration or the learning cohort. Never raises."""
+    frozen = EVIDENCE_EXEMPT_DATA_ARMS.get(arm.id)
+    if frozen is None:
+        return f"{DATA_ARM_RULE}: {arm.id} is not an exempt data arm"
+    if live_class or not demo or not probe_only:
+        return f"{DATA_ARM_RULE}: {arm.id} is exempt on a demo probe_only account only (never real money)"
+    if account_id not in EVIDENCE_EXEMPT_ACCOUNTS:
+        return f"{DATA_ARM_RULE}: {arm.id} is exempt on {', '.join(sorted(EVIDENCE_EXEMPT_ACCOUNTS))} only, not {account_id}"
+    if source != "spec":
+        return f"{DATA_ARM_RULE}: {arm.id} loaded through {source}, not config/exploration_arms.yaml"
+    if arm.role != "learning" or arm.qualification is not None or arm.retired:
+        return f"{DATA_ARM_RULE}: {arm.id} must be a running learning row with no qualification block"
+    try:
+        block = Learning.model_validate(arm.learning)
+    except ValidationError:
+        return f"{DATA_ARM_RULE}: {arm.id}'s learning block is malformed"
+    if block.k_id != frozen:
+        return f"{DATA_ARM_RULE}: {arm.id}'s k_id {block.k_id} is not the frozen {frozen} (a param changed)"
+    if (why := learning_refusal(arm, root, registry, now)) is not None:
+        return f"{DATA_ARM_RULE}: {why}"
+    if block.k_id not in _learning_hashes(REGISTRY_PATH if registry is None else registry):
+        return f"{DATA_ARM_RULE}: k_id {block.k_id} is not a {LEARNING_FAMILY} K row of the registry (fail closed)"
+    m = DATA_ARM_REF.match(arm.evidence.strip())
+    if m is None or m.group(1) != block.k_id:
+        return f"{DATA_ARM_RULE}: {arm.id}'s evidence is not the ruling's data-arm string for K row {block.k_id}"
+    if (control is None or control.id != block.control or control.control_mode != "replay_only"
+            or control.params.get("control") != f"{LEARNING_CONTROL_PREFIX}{arm.id}"):
+        return (f"{DATA_ARM_RULE}: {arm.id}'s twin {block.control} is not configured on this account as its "
+                "replay_only control")
+    if not block.loss_cap_gbp > 0 or max_loss is None or not max_loss > 0:
+        return f"{DATA_ARM_RULE}: {arm.id} needs its loss cap and the account's per-trade max_loss"
+    return None
+
+
 def _learning_hashes(path: Path) -> frozenset[str]:
     """The config hashes of the registry's learning K rows (family LEARNING_FAMILY); empty when unreadable."""
     got = _registry_rows(path)
@@ -1102,9 +1171,9 @@ def _ref_hash(ref: str) -> str | None:
 
 
 def stamp_qualification(arm: Arm, root: Path | None = None, registry: Path | None = None, *,
-                        live_class: bool = False) -> Arm:
+                        live_class: bool = False, now: pd.Timestamp | None = None) -> Arm:
     """`arm` with `entry_refused` set from `qualification_refusal` (a value written on the row is overwritten)."""
-    return arm.model_copy(update={"entry_refused": qualification_refusal(arm, root, registry,
+    return arm.model_copy(update={"entry_refused": qualification_refusal(arm, root, registry, now,
                                                                          live_class=live_class) or ""})
 
 
@@ -1264,6 +1333,9 @@ class Arm(FrozenRecord):
             if self.rule in ("clock_hold", "clock_hold_control"):
                 from goldbot.research.arm_rules_clock_hold import check as check_clock_hold
                 check_clock_hold(self)
+            if self.rule in ("box_level_break", "box_level_control"):
+                from goldbot.research.arm_rules_box_level import check as check_box_level
+                check_box_level(self)
             if self.rule == SPEC_RULE:
                 # ADR 0058 phase 4: a spec the engine cannot run exactly as its research read is refused at load
                 from goldbot.research.arm_rules_spec import check as check_spec
@@ -1355,8 +1427,9 @@ def arm_hash(arm: Arm) -> str:
 
 
 def load_arms(path: Path, *, check_hash: bool = True, live_class: bool = False, root: Path | None = None,
-              registry: Path | None = None, rejected: dict[str, str] | None = None) -> list[Arm]:
-    """The arms of `path`. With `check_hash` every arm must carry a `config_hash` equal to its own: an arm edited after
+              registry: Path | None = None, rejected: dict[str, str] | None = None,
+              now: pd.Timestamp | None = None) -> list[Arm]:
+    """The arms of `path`, judged at `now` (default: the clock; a later day for `exploration_load.not_started`). With `check_hash` every arm must carry a `config_hash` equal to its own: an arm edited after
     it was frozen is refused (ARM-SPEC: an edit needs a written amendment and a new arm id; exception for the seven
     RBR* replay-only rows: docs/research/prereg-amendment-2026-12-01-rbr-end-utc-renewal.md renewed end_utc in place). With `live_class` (the
     arms are loaded for an account that is not demo) a `spec_rule` arm is refused: ADR 0058 "Demo arms are data rows
@@ -1384,12 +1457,14 @@ def load_arms(path: Path, *, check_hash: bool = True, live_class: bool = False, 
     raw = safe_load_cached(path) or {}          # parsed once per file version (goldbot/config.py)
     rows = list(raw.get("arms") or [])
     if rejected is None:
-        out = [stamp_qualification(Arm.model_validate(a), root, registry, live_class=live_class) for a in rows]
+        out = [stamp_qualification(Arm.model_validate(a), root, registry, live_class=live_class, now=now)
+               for a in rows]
     else:
         out = []
         for i, row in enumerate(rows):
             try:
-                out.append(stamp_qualification(Arm.model_validate(row), root, registry, live_class=live_class))
+                out.append(stamp_qualification(Arm.model_validate(row), root, registry, live_class=live_class,
+                                               now=now))
             except ValueError as exc:                    # pydantic's ValidationError is a ValueError
                 _reject(rejected, _row_name(row, i), path, exc)
         ids = [a.id for a in out]

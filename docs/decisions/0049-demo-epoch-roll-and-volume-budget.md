@@ -1,5 +1,7 @@
 # 0049: Demo epoch roll, top-ups and the 200-per-account exploration budget
 
+**Superseded in part by [ADR 0125](0125-focus-box-learn-no-spend.md) (focus of record, owner 2026-12-15):** the 200-per-account exploration volume budget ends; the only demo arms are box-learn-v1's.
+
 Status: proposed (CFO, 2026-10-27). It is decided under the owner's delegation of demo sizing and limit decisions to
 the experts (2026-10-18), once trading-safety has reviewed it (blocking: items T1-T4 below).
 

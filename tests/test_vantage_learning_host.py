@@ -23,6 +23,10 @@ from goldbot.research import arms
 from goldbot.research import exploration_data as ex
 from goldbot.research.exploration_data import PRIOR_BROKERS
 from goldbot.telegram.approvals import ApprovalCenter
+
+# config/accounts.yaml before the 2026-12-19 focus de-registration (tests/pre_focus.py): the arms these tests
+# read left the live file; the record keeps their mechanisms covered until removal waves W2/W3 delete them
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_exploration_engine import CLOSE, _arm, _at, _sent, _Terminal
 from tests.test_learning_mi import MI_ON  # the multi-instrument learning pairs (learning-mi-2026-11-02.md)
 
@@ -56,7 +60,7 @@ V_RL = {"RBR15RL": 15.0, "RBRC15": 30.0}
 
 @pytest.fixture(scope="module")
 def vantage() -> acc_mod.Account:
-    return acc_mod.load_accounts(logins=False)["vantage-demo"]
+    return acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["vantage-demo"]
 
 
 # ------------------------------------------------------------------------------------------------ the registry entry
@@ -242,7 +246,7 @@ def _shipped_engine(tmp_path: Path, account_id: str) -> Engine:
     """The account's gold book as goldbot.ops.services.engine builds it from the shipped config/accounts.yaml and
     config/exploration_arms.yaml (exploration.book_config, engine_limits, settings engine.timeframes_live)."""
     settings = load_settings()
-    acc = acc_mod.load_accounts(logins=False)[account_id]
+    acc = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)[account_id]
     cfg = exploration.config_for(acc)
     assert cfg is not None
     from goldbot.data.store import Store
@@ -270,7 +274,7 @@ def test_the_shipped_vantage_cohort_is_evaluated_on_its_start_day_and_recorded_a
     for rule in COHORT_RULES:
         monkeypatch.setitem(arm_rules.RULE_FUNCS, rule, _always_long)
     monkeypatch.setattr(cost_probe, "stop_loss", lambda *a, **k: 1.0)
-    since = acc_mod.load_accounts(logins=False)["vantage-demo"].exploration.cohort
+    since = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["vantage-demo"].exploration.cohort
     assert since is not None and since.since == "2026-12-02"
     monkeypatch.setattr(exploration_cohort, "_today", lambda eng: pd.Timestamp(since.since, tz="UTC"))
     seven = set(V_COHORT)
@@ -323,7 +327,7 @@ def test_after_the_vantage_cohort_ends_its_members_send_nothing_there_but_keep_r
     for rule in COHORT_RULES:
         monkeypatch.setitem(arm_rules.RULE_FUNCS, rule, _always_long)
     monkeypatch.setattr(cost_probe, "stop_loss", lambda *a, **k: 1.0)
-    cohort = acc_mod.load_accounts(logins=False)["vantage-demo"].exploration.cohort
+    cohort = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["vantage-demo"].exploration.cohort
     assert cohort is not None and cohort.until == "2026-12-06"
     monkeypatch.setattr(exploration_cohort, "_today", lambda eng: pd.Timestamp("2026-12-08", tz="UTC"))
     seven = set(V_COHORT)
