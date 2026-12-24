@@ -1531,3 +1531,19 @@ findings:
     due: 2026-12-31
     source: "quant re-review of carrier/focus-dr-1216 2026-12-17 (unasked gap 2): the twin-not-recording kill fires only when the twin records nothing, so a twin that writes half its rows never trips it. Pass: a daily health WARN when a BXLC twin's breaks fall below 0.5x its arm's over 10 sessions (expected ratio 0.89 to 0.98), with a test"
     check: {fn: manual, params: {}}
+
+  - id: SRE-REPEAT-ALERTS
+    title: An alert that repeats on three days opens a finding instead of only another message
+    owner: sre
+    severity: medium
+    due: 2027-01-22
+    source: "docs/incidents/2026-11-04-vantage-nightly-stale-quote.md: the stale quote was alerted on nine nights and nobody acted until 2026-11-19. Pass: a daily brain read of health_alerts lists every check that opened on 3 or more of the last 7 days in the findings_check post, with a test on the November rows"
+    check: {fn: manual, params: {}}
+
+  - id: SRE-REBUILD-ALERT-GAPS
+    title: Before a rebuilt MT5 box trades, its login reasons reach the brain, resize is scripted and each instrument's session is checked
+    owner: sre
+    severity: medium
+    due: 2027-01-15
+    source: "postmortems 2026-11-04 (stale quote), 2026-11-14 (probe login, vantage resize) and 2026-11-15 (rollback). Pass, on the rebuilt box before its first entry: the terminal's login-failure reason and bridge restart count are readable on the brain; the resize or reboot runs from a tested repo script; adding an instrument checks its session against the quote read; the deploy record says whether a person or systemd restarted a service. Gated by the rebuild like BRIDGE-BIND-10013; re-date with that reason if no box exists by the due date"
+    check: {fn: manual, params: {}}

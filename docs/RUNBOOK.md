@@ -1853,7 +1853,9 @@ reconciliation run without asking. **Exits are never gated by approval or by a h
     `sudo -n -u goldbot /opt/goldbot/.venv/bin/python scripts/record_learning_k_rows.py --registry /opt/goldbot/state/research_registry.jsonl`.
     Run it with `--dry-run` first: it lists the 30 rows. It is idempotent. If the budget is short it raises and writes
     nothing: the learning arms then stay refused (fail closed), and the budget is the owner's decision.
-  - **Restart** the three engines.
+  - **Restart** the three engines, but only after the deploy watcher has finished (`deploys.jsonl` shows the deploy's
+    final line, at least 90 s after the switch). A manual restart inside that window reads as a crash and rolls the
+    release back (docs/incidents/2026-11-15-manual-restart-rollback.md).
   - **Check:**
     - each engine file shows `max_positions` 24;
     - no `exploration_arm_unqualified` row names a learning arm;
