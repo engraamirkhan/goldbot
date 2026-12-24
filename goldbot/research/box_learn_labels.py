@@ -323,8 +323,8 @@ class TBars(NamedTuple):
     vis_ns: np.ndarray
 
 
-def tbars(bars_1m: pd.DataFrame, tf: str) -> TBars:
-    b = BC.decision_bars(bars_1m, tf)
+def tbars(bars_1m: pd.DataFrame, tf: str, shift_h: int = 0) -> TBars:
+    b = BC.decision_bars(bars_1m, tf, shift_h)
     return TBars(open_ns=epoch_ns(utc_index(b["ts_utc"])), vis_ns=epoch_ns(utc_index(b["visible_at"])))
 
 
@@ -391,16 +391,16 @@ def _entry(m: Minutes, tb: TBars, row: Any, name: str, spec: LabelSpec, cut_ns: 
 
 
 def label_candidates(cands: pd.DataFrame, rows_1m: pd.DataFrame, bars_1m: pd.DataFrame, spec: LabelSpec,
-                     cut: pd.Timestamp) -> tuple[pd.DataFrame, pd.DataFrame]:
+                     cut: pd.Timestamp, *, shift_h: int = 0) -> tuple[pd.DataFrame, pd.DataFrame]:
     """(entries, labels) of every candidate (module docstring). `rows_1m` = `rows_file(bars_1m)`, the record the path
     index points into; `bars_1m` gives T's bars (TTL and hold clocks); `cut`: no label reads a minute closing after
-    it (the window's end: a path that needs one is TRUNCATED, never labelled)."""
+    it (the window's end: a path that needs one is TRUNCATED, never labelled). `shift_h`: the candidates' bar origin (synthetic rows)."""
     bad = sorted(set(cands["tf"]) - set(spec.hold_bars))
     if bad:
         raise ValueError(f"no hold / disaster stop frozen for {bad} (card section A1 freezes 15m / 1h / 4h only)")
     m = minutes(rows_1m, spec.swap)
     cut_ns = int(epoch_ns(pd.DatetimeIndex([pd.Timestamp(cut)]))[0])
-    tbs = {tf: tbars(bars_1m, tf) for tf in sorted(set(cands["tf"]))}
+    tbs = {tf: tbars(bars_1m, tf, shift_h) for tf in sorted(set(cands["tf"]))}
     e_rows: list[dict[str, Any]] = []
     l_rows: list[dict[str, Any]] = []
     for _, row in cands.iterrows():

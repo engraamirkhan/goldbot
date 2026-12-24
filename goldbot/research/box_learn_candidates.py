@@ -57,8 +57,9 @@ def htf_of(tf: str) -> str | None:
     return LADDER[i + 1] if i + 1 < len(LADDER) else None
 
 
-def event_id(tf: str, decision_ns: int, side: int) -> str:
-    return hashlib.sha256(f"{SPEC_ID}|{tf}|{decision_ns}|{side}".encode()).hexdigest()[:16]
+def event_id(tf: str, decision_ns: int, side: int, shift_h: int = 0) -> str:
+    tail = f"|+{shift_h}h" if shift_h else ""             # a synthetic event never carries a real event's id
+    return hashlib.sha256(f"{SPEC_ID}|{tf}|{decision_ns}|{side}{tail}".encode()).hexdigest()[:16]
 
 
 # ------------------------------------------------------------------------------------------------ key-zone books
@@ -146,9 +147,19 @@ DECISION_COLS: tuple[str, ...] = (
     *ZONE_COLS, "kz_as_of_utc", "kz_close", "kz_atr_1d", "kz_pct_ready", "kz_history_days", "kz_mature", "lot")
 
 
-def decision_bars(bars_1m: pd.DataFrame, tf: str) -> pd.DataFrame:
-    """Mid bars of T from 1m (`resample_bars`, tick_count kept for the money flow), with `visible_at` = the close."""
-    return mid(resample_bars(bars_1m, tf)).reset_index(drop=True)
+def moved(frame: pd.DataFrame, hours: int) -> pd.DataFrame:
+    """`frame` with ts_utc and visible_at moved by `hours`, nothing else touched."""
+    d = pd.Timedelta(hours=hours)
+    return frame.assign(ts_utc=utc_index(frame["ts_utc"]) + d, visible_at=utc_index(frame["visible_at"]) + d)
+
+
+def decision_bars(bars_1m: pd.DataFrame, tf: str, shift_h: int = 0) -> pd.DataFrame:
+    """Mid bars of T from 1m (`resample_bars`, tick_count kept for the money flow), with `visible_at` = the close.
+    `shift_h` (synthetic rows only, v2 card section 6): the bar origins moved that many hours later. The clock is moved
+    back before the resample and forward after it, so every price is a real one and no DST edge is met."""
+    if not shift_h:
+        return mid(resample_bars(bars_1m, tf)).reset_index(drop=True)
+    return moved(mid(resample_bars(moved(bars_1m, -shift_h), tf)).reset_index(drop=True), shift_h)
 
 
 def _swings(bars: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
@@ -187,16 +198,18 @@ def _htf_ladders(bars_1m: pd.DataFrame, htf: str, decisions: pd.DatetimeIndex
 
 
 def build_candidates(bars_1m: pd.DataFrame, tf: str, lo: pd.Timestamp | None = None,
-                     hi: pd.Timestamp | None = None, *, as_of: pd.Timestamp | None = None) -> pd.DataFrame:
+                     hi: pd.Timestamp | None = None, *, as_of: pd.Timestamp | None = None,
+                     shift_h: int = 0) -> pd.DataFrame:
     """Every box body-close break on T decided in [lo, hi) (default: every bar), with its decision-time state
     (DECISION_COLS; module docstring). `bars_1m`: BAR_COLUMNS 1m bars in time order, warm-up included (the boxes need
     `smc_replica.context_bars()` bars of T, the key zones key_levels.MATURE_DAYS of history). A bar counts as complete
     once a minute is visible at its close, or at `as_of`: the clock of a caller that holds every minute visible by
-    then (a bar whose last minute had no tick is over by the clock, never by the minutes)."""
+    then (a bar whose last minute had no tick is over by the clock, never by the minutes). `shift_h`: T's own bars
+    start that many hours later (`decision_bars`); the next rung keeps its real bars."""
     if tf not in TIMEFRAMES:
         raise ValueError(f"box-learn-v1 candidates run on {TIMEFRAMES}, not {tf}")
     holdout_guard.refuse(bars_1m["ts_utc"], what="box_learn candidates")
-    bars = decision_bars(bars_1m, tf)
+    bars = decision_bars(bars_1m, tf, shift_h)
     if len(bars) < 2:
         return pd.DataFrame(columns=list(DECISION_COLS))
     trace = RB._boxes(bars)
@@ -235,7 +248,7 @@ def build_candidates(bars_1m: pd.DataFrame, tf: str, lo: pd.Timestamp | None = N
         crossed = ((c[t - 1] <= tops) & (c[t] > tops)) if s > 0 else ((c[t - 1] >= bots) & (c[t] < bots))
         bk = books[n]
         r = rows
-        r["event_id"].append(event_id(tf, int(dec_ns[n]), s))
+        r["event_id"].append(event_id(tf, int(dec_ns[n]), s, shift_h))
         r["tf"].append(tf)
         r["decision_utc"].append(dec[n])
         r["side"].append(s)
