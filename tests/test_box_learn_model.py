@@ -244,36 +244,77 @@ def test_c_rand_draws_from_the_models_own_chosen_distribution_per_t_year() -> No
 
 # ------------------------------------------------------------------------------------------------ the gate
 def _stats(**kw: Any) -> BM.CellStats:
-    base: dict[str, Any] = dict(learner="lightgbm", tf="15m", n=5000, rows_per_year={"2014": 1200, "2015": 1200,
-                                "2016": 1300, "2017": 1300}, coverage=0.95, keep_share=0.3, filled_kept_n=1200,
-                                kept_atr=0.1, lo_kept_atr=0.02, ub_kept_atr=0.2, kept_r=0.12, lo_kept_r=0.03,
-                                d_best=0.02, lo_d_best=0.01, d_rand=0.03, lo_d_rand=0.01, d_perm=0.02, lo_d_perm=0.005,
-                                years_pos=4, stress_atr=0.05, nn_minus_gbm=None, seed_ok=True)
+    base: dict[str, Any] = dict(learner="lightgbm", tf="15m", n=5000, rows_per_year={str(y): 800 for y in
+                                BM.FROZEN.oof_years}, coverage=0.95, keep_share=0.3, filled_kept_n=1200, kept_atr=0.1,
+                                lo_kept_atr=0.02, ub90_kept_atr=0.2, kept_r=0.12, lo_kept_r=0.03, d_best=0.02,
+                                lo_d_best=0.01, d_rand=0.03, lo_d_rand=0.01, d_perm=0.02, lo_d_perm=0.005,
+                                years_pos=4, stress_atr=0.05, seed_ok=True, v_model=0.03)
     base.update(kw)
     return BM.CellStats(**base)
 
 
-def test_gate_order() -> None:
-    assert BM.verdict(_stats()).verdict == "PASS"
-    # NOT_READY first: too few candidates beats a HARMFUL bound
-    assert BM.verdict(_stats(n=100, ub_kept_atr=-0.1)).verdict == "NOT_READY"
-    assert BM.verdict(_stats(rows_per_year={"2014": 59, "2015": 2000, "2016": 2000, "2017": 2000})).verdict == "NOT_READY"
-    assert BM.verdict(_stats(coverage=0.79)).verdict == "NOT_READY"
-    assert BM.verdict(_stats(learner="nn", seed_ok=False, nn_minus_gbm=0.0)).verdict == "NOT_READY"
-    # HARMFUL before ABSTAIN and PASS
-    assert BM.verdict(_stats(ub_kept_atr=-0.01, lo_kept_atr=-0.2, kept_atr=-0.1)).verdict == "HARMFUL"
-    assert BM.verdict(_stats(keep_share=0.04, ub_kept_atr=-0.01)).verdict == "ABSTAIN"
-    assert BM.verdict(_stats(keep_share=0.04)).verdict == "ABSTAIN"
-    # PASS needs every condition
-    for bad in (dict(lo_kept_r=-0.01), dict(lo_kept_atr=-0.01), dict(lo_d_best=-0.01), dict(lo_d_rand=-0.01),
-                dict(lo_d_perm=-0.01), dict(filled_kept_n=149), dict(years_pos=2), dict(stress_atr=-0.01)):
-        assert BM.verdict(_stats(**bad)).verdict == "NULL", bad
-    nn = _stats(learner="nn", nn_minus_gbm=-0.021)
-    assert BM.verdict(nn).verdict == "NULL"
-    assert BM.verdict(_stats(learner="nn", nn_minus_gbm=-0.02)).verdict == "PASS"
-    # the NN fails only P5 and LightGBM passes P1-P4: LightGBM wins the cell
-    assert BM.winner(BM.verdict(nn), BM.verdict(_stats())) == "lightgbm"
-    assert BM.winner(BM.verdict(_stats(learner="nn", nn_minus_gbm=0.0)), BM.verdict(_stats())) == "nn"
+def test_a_cell_qualifies_on_every_condition_of_the_ruling_and_is_never_a_pass() -> None:
+    assert BM.verdict(_stats()).verdict == "QUALIFIES"
+    for nr in (dict(n=100), dict(coverage=0.79), dict(learner="nn", seed_ok=False),
+               dict(rows_per_year={"2012": 59, "2013": 2000})):
+        assert BM.verdict(_stats(**nr)).verdict == "NOT_READY", nr
+    for bad, why in ((dict(kept_r=-0.01), "net"), (dict(kept_atr=0.0), "net"), (dict(lo_d_best=-0.01), "controls"),
+                     (dict(lo_d_rand=None), "controls"), (dict(lo_d_perm=0.0), "controls"),
+                     (dict(filled_kept_n=149), "trades"), (dict(years_pos=3), "years"),
+                     (dict(stress_atr=-0.01), "stress")):
+        got = BM.verdict(_stats(**bad))
+        assert (got.verdict, got.failed) == ("NOT_QUALIFIED", (why,)), bad
+    assert BM.verdict(_stats(tf="1d")).verdict == "REPORT_ONLY"
+    assert "PASS" not in BM.Verdict.__args__                                     # type: ignore[attr-defined]
+
+
+def _keep(kept: bool) -> BM.KeepTest:
+    return BM.KeepTest(kept=kept, diff_4h=0.01, lo80_4h=0.001, years_pos=5, other={})
+
+
+def test_the_nominee_is_the_best_mean_over_its_qualifying_timeframes_and_c1_needs_its_keep_test() -> None:
+    def cell(tf: str, v: float, **kw: Any) -> BM.CellStats:
+        return BM.verdict(_stats(tf=tf, v_model=v, **kw))
+    cells = {"C0/lightgbm": {"15m": cell("15m", 0.02), "4h": cell("4h", 0.04), "1d": cell("1d", 9.0)},
+             "C1/lightgbm": {"4h": cell("4h", 0.05)},
+             "C0/nn": {"4h": cell("4h", 0.9, years_pos=1)}}
+    n = BM.nominee(cells, {"lightgbm": _keep(False), "nn": None})
+    assert n is not None and (n.config, n.learner, n.tfs) == ("C0", "lightgbm", ("15m", "4h"))   # never 1d
+    assert n.mean_v == pytest.approx(0.03)
+    n = BM.nominee(cells, {"lightgbm": _keep(True), "nn": None})
+    assert n is not None and (n.config, n.tfs) == ("C1", ("4h",))
+    assert BM.nominee({"C0/nn": cells["C0/nn"]}, {}) is None
+
+
+def test_the_keep_test_pairs_the_same_events_and_needs_every_condition() -> None:
+    inputs, out = synth(80, tfs=("15m", "1h", "4h", "1d"))
+    yes = np.ones((len(inputs.events), BM.N_TPL), bool)
+    inputs = dataclasses.replace(inputs, mask=yes)
+    a = out._a["atr"].copy()
+    a[:, 1] = a[:, 0] + 0.05                                              # template 1 is better by 0.05 everywhere
+    out = BM.Outcomes(**{**out._a, "atr": a})
+    ev = inputs.events
+    idx = np.flatnonzero(ev["year"].isin(BM.FROZEN.oof_years).to_numpy())
+    base = pd.DataFrame({"idx": idx, "tf": ev["tf"].to_numpy()[idx], "year": ev["year"].to_numpy()[idx], "kept": True})
+
+    def dec(tpl: Any) -> BM.Decisions:
+        z = np.zeros((len(idx), 1))
+        return BM.Decisions("lightgbm", base.assign(tpl=tpl), z.astype(int), z, z.astype(bool), {}, {})
+    k = BM.keep_test(dec(0), dec(1), inputs, out, SMALL)
+    assert k.kept and k.diff_4h == pytest.approx(0.05) and k.years_pos == 6 and set(k.other) == {"15m", "1h", "1d"}
+    assert not BM.keep_test(dec(1), dec(0), inputs, out, SMALL).kept
+    # better on 4h, 0.05 worse on 1h: not kept; worse on 1d only: 1d decides nothing
+    tf = base["tf"].to_numpy()
+    assert not BM.keep_test(dec(np.where(tf == "1h", 1, 0)), dec(np.where(tf == "1h", 0, 1)), inputs, out, SMALL).kept
+    assert BM.keep_test(dec(np.where(tf == "1d", 1, 0)), dec(np.where(tf == "1d", 0, 1)), inputs, out, SMALL).kept
+    with pytest.raises(ValueError, match="same out-of-fold events"):
+        BM.keep_test(dec(0), dataclasses.replace(dec(1), frame=base.assign(tpl=1).iloc[1:]), inputs, out, SMALL)
+
+
+def test_win_rate_stands_beside_the_break_even_rate() -> None:
+    assert BM._win_rates(np.array([])) == (None, None)
+    wr, be = BM._win_rates(np.array([0.25] * 80 + [-1.0] * 20))             # wins 80 %, nets exactly 0
+    assert wr == pytest.approx(0.8) and be == pytest.approx(0.8)
 
 
 def test_bounds_take_the_wider_of_iso_week_and_day() -> None:
@@ -390,44 +431,104 @@ def test_rules_depth_3_and_cap_40() -> None:
 
 
 # ------------------------------------------------------------------------------------------------ K and read once
-def _registry(cells: tuple[str, ...]) -> list[dict[str, Any]]:
-    return [{"trial": 3474 + i, "status": "booked", "family": BM.FAMILY,
-             "config": {"spec": BM.SPEC_ID, "cell": c, "card_sha256": BM.CARD_SHA256,
-                        "pool": {"sha256": BM.POOL_SHA256}}} for i, c in enumerate(cells)]
+K_ROWS = [{"trial": 9000 + i, "status": "booked", **BM.k_row(c)} for i, c in enumerate(BM.k_cells())]
+LEGS_OK = BM.DataLegs(fill_ok=True, prefix_ok=True, upstream_ok=True)
 
 
-def test_k_must_be_booked() -> None:
+def test_round_2_books_17_rows_and_every_one_is_needed() -> None:
+    assert len(BM.k_cells()) == 17 and BM.k_cells()[-1] == "rules"
+    assert len(BM.require_k_booked(K_ROWS)) == 17
+    for rows in ([], K_ROWS[1:], K_ROWS[:-1]):
+        with pytest.raises(BM.KNotBooked):
+            BM.require_k_booked(rows)
+    other = [{**r, "config": {**r["config"], "round": 3}} for r in K_ROWS]
     with pytest.raises(BM.KNotBooked):
-        BM.require_k_booked([], ("15m",))
-    with pytest.raises(BM.KNotBooked):
-        BM.require_k_booked(_registry(("nn/15m",)), ("15m",))           # LightGBM's cell is not booked
-    assert len(BM.require_k_booked(_registry(("nn/15m", "lightgbm/15m")), ("15m",))) == 2
+        BM.require_k_booked(other)
+
+
+def _no_save(*_a: Any) -> str:
+    raise AssertionError("nothing to save")
 
 
 def test_history_read_refuses_without_a_booked_read(tmp_path: Path) -> None:
     inputs, out = synth(5, tfs=("4h",))
     ledger = tmp_path / "window_reads.jsonl"
-    reg = _registry(("nn/4h", "lightgbm/4h", "rules"))
     key = BM.read_key(inputs, BM.FROZEN, family=BM.FAMILY_MODEL, window="learn", label_hash="x")
+    kw: dict[str, Any] = dict(registry_rows=K_ROWS, ledger=ledger, booked_read=key, label_hash="x", k_eff=7000,
+                              data_legs=LEGS_OK, save=_no_save)
     with pytest.raises(BM.KNotBooked):
-        BM.history_read(inputs, out, BM.FROZEN, registry_rows=[], ledger=ledger, booked_read=key, label_hash="x",
-                        k_eff=7000, data_legs=BM.DataLegs(fill_ok=True, prefix_ok=True, upstream_ok=True))
+        BM.history_read(inputs, out, BM.FROZEN, **{**kw, "registry_rows": []})
     with pytest.raises(BM.SpecNotFrozen):
-        BM.history_read(inputs, out, SMALL, registry_rows=reg, ledger=ledger, booked_read=key, label_hash="x",
-                        k_eff=7000, data_legs=BM.DataLegs(fill_ok=True, prefix_ok=True, upstream_ok=True))
+        BM.history_read(inputs, out, SMALL, **kw)
     with pytest.raises(WN.ReadNotBooked):
-        BM.history_read(inputs, out, BM.FROZEN, registry_rows=reg, ledger=ledger, booked_read=key, label_hash="x",
-                        k_eff=7000, data_legs=BM.DataLegs(fill_ok=True, prefix_ok=True, upstream_ok=True))
-    assert not out.touched.any()
-    WN.record_read_once(ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": key})
-    with pytest.raises(WN.AlreadyRead):
-        WN.record_read_once(ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": key})
-    with pytest.raises(WN.ReadNotBooked):                              # the model key never opens the rules read
-        WN.require_booked_read(ledger, BM.FAMILY_RULES, key)
+        BM.history_read(inputs, out, BM.FROZEN, **kw)
+    WN.record_read_once(ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": key}, resume_key=key, round_no=2)
     with pytest.raises(BM.LeakSuiteFailed):                            # data legs bind before any fit
-        BM.history_read(inputs, out, BM.FROZEN, registry_rows=reg, ledger=ledger, booked_read=key, label_hash="x",
-                        k_eff=7000, data_legs=BM.DataLegs(fill_ok=False, prefix_ok=True, upstream_ok=True))
+        BM.history_read(inputs, out, BM.FROZEN, **{**kw, "data_legs": LEGS_OK.model_copy(update={"fill_ok": False})})
     assert not out.touched.any()
+
+
+@pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="torch (extra dl) not installed")
+def test_the_decisions_are_saved_then_the_look_is_spent_then_they_are_scored(tmp_path: Path, monkeypatch) -> None:
+    """Ruling 2026-12-24 section 1.5, on the whole read path with a small spec: every T, both learners and
+    configurations; a failed save spends nothing and may be rerun; a re-score from the saved decisions is identical."""
+    small = SMALL.model_copy(update={"oof_years": (2016, 2017), "stab_draws": 2, "seeds": (0, 1), "nn_max_epochs": 2})
+    monkeypatch.setattr(BM, "FROZEN", small)
+    for leg, got in (("shuffle_leg", {"ok": True}), ("planted_leg", {"caught": True}), ("truncation_leg", True)):
+        monkeypatch.setattr(BM, leg, lambda *a, _g=got, **k: _g)                    # they have their own tests
+    inputs, out = _with_synthetic(*synth(20, tfs=BM.PRIMARY_TFS, signal=1.0))
+    ledger = tmp_path / "ledger.jsonl"
+    key = BM.read_key(inputs, small, family=BM.FAMILY_MODEL, window="learn", label_hash="x")
+    WN.record_read_once(ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": key}, resume_key=key, round_no=2)
+    order: list[str] = []
+    real_score, real_spend = BM.score, WN.record_scoring
+    monkeypatch.setattr(BM, "score", lambda *a, **k: (order.append("score"), real_score(*a, **k))[1])
+    monkeypatch.setattr(WN, "record_scoring", lambda *a, **k: (order.append("spend"), real_spend(*a, **k))[1])
+    kw: dict[str, Any] = dict(registry_rows=K_ROWS, ledger=ledger, booked_read=key, label_hash="x", k_eff=7000,
+                              data_legs=LEGS_OK, threads=2)
+
+    def full(*_a: Any) -> str:
+        raise OSError("disk full")
+    with pytest.raises(OSError, match="disk full"):
+        BM.history_read(inputs, out, small, save=full, **kw)
+    assert order == [] and [r["status"] for r in WN.read_ledger(ledger)] == ["started"]
+    WN.record_read_once(ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": key}, resume_key=key, round_no=2)
+    hr, fits = BM.history_read(inputs, out, small, save=lambda leak, f: (order.append("save"), "f" * 64)[1], **kw)
+    assert order[:2] == ["save", "spend"] and order[2:] == ["score"] * 4
+    row = WN.read_ledger(ledger)[-1]
+    assert (row["status"], row["round"], row["ref"]["saved_sha256"]) == ("scoring", 2, "f" * 64)
+    assert set(row["ref"]["decisions"]) == set(hr.cells) == {f"{c}/{ln}" for c in ("C0", "C1") for ln in BM.LEARNERS}
+    assert all(set(c) == set(BM.PRIMARY_TFS) for c in hr.cells.values())
+    assert set(hr.cells["C0/lightgbm"]["4h"].lo_bonferroni) == {"kept_atr", "kept_r", "d_best", "d_rand", "d_perm"}
+    assert hr.keep["lightgbm"] is not None
+    with pytest.raises(WN.AlreadyRead):
+        WN.record_read_once(ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": key}, resume_key=key, round_no=2)
+    again = BM.score_round(fits, hr.leak, inputs, out, small, key=key, k_eff=7000)
+    assert again.model_dump_json() == hr.model_dump_json()
+    assert "mean" not in json.dumps(hr.leak.model_dump()["planted"])
+    assert BM.combination_table(hr, fits, inputs, out, small).source
+
+
+def test_a_leak_read_holds_booleans_only() -> None:
+    for k in ("shuffle", "planted", "truncation"):
+        assert BM.LeakRead.model_fields[k].annotation == dict[str, bool]
+    assert not BM.LeakRead(data=LEGS_OK, shuffle={}, planted={}, truncation={}).passed
+
+
+def _final(tf: str = "4h", dec: str = "2008-03-03", end: str = "2008-03-08") -> pd.DataFrame:
+    return pd.DataFrame({"tf": [tf], "decision_utc": pd.to_datetime([dec], utc=True),
+                         "horizon_end_utc": pd.to_datetime([end], utc=True)})
+
+
+def test_test_old_starts_on_2008_02_01_and_takes_no_1d_row() -> None:
+    BM.assert_final_window(_final(), "test_old")
+    BM.assert_final_window(_final(dec="2008-02-01"), "test_old")
+    for bad in (_final(dec="2008-01-31"), _final(dec="2006-03-01"), _final(tf="1d"),
+                _final(dec="2009-12-30", end="2010-01-02"), _final().iloc[:0], _final().assign(synthetic=True)):
+        with pytest.raises(BM.WindowRefused):
+            BM.assert_final_window(bad, "test_old")
+    with pytest.raises(BM.WindowRefused):
+        BM.assert_final_window(_final(), "confirm")
 
 
 def test_evaluator_read_refuses_unless_invoked_with_the_read_key(tmp_path: Path) -> None:
@@ -437,34 +538,45 @@ def test_evaluator_read_refuses_unless_invoked_with_the_read_key(tmp_path: Path)
     def run() -> int:
         calls.append(1)
         return 1
-    kw: dict[str, Any] = dict(family=BM.FAMILY_MODEL, expected_key="k1", ledger=ledger, learn_pass={"4h": "lightgbm"},
-                              run=run)
+    nom = BM.Nominee(config="C0", learner="lightgbm", tfs=("4h",), mean_v=0.1)
+    conf = _final(dec="2019-03-04", end="2019-03-08")
+    kw: dict[str, Any] = dict(events=_final(), expected_key="k1", ledger=ledger, nomination=nom, run=run)
     for bad in (dict(read_key=None), dict(read_key=""), dict(read_key="k2")):
         with pytest.raises(BM.EvaluatorRefused):
             BM.evaluator_read("test_old", **{**kw, **bad})
     with pytest.raises(BM.EvaluatorRefused):
         BM.evaluator_read("learn", read_key="k1", **kw)
     with pytest.raises(BM.EvaluatorRefused):
-        BM.evaluator_read("test_old", read_key="k1", **{**kw, "learn_pass": {}})
-    with pytest.raises(BM.EvaluatorRefused):
-        BM.evaluator_read("test_old", read_key="k1", **{**kw, "family": "box_learn_v1/other"})
-    assert not calls
-    with pytest.raises(WN.ReadOutOfOrder):                       # no learn read / PASS in the ledger yet
+        BM.evaluator_read("test_old", read_key="k1", **{**kw, "nomination": None})
+    with pytest.raises(BM.EvaluatorRefused, match="not nominated"):
+        BM.evaluator_read("test_old", read_key="k1", **{**kw, "events": _final(tf="1h")})
+    with pytest.raises(BM.WindowRefused):                        # nothing is booked for rows outside the window
+        BM.evaluator_read("test_old", read_key="k1", **{**kw, "events": _final(dec="2007-03-01")})
+    assert not calls and not ledger.exists()
+    with pytest.raises(WN.ReadOutOfOrder):                       # no learn read / nomination in the ledger yet
         BM.evaluator_read("test_old", read_key="k1", **kw)
-    WN.record_read_once(ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": "learn-k"})
+    _scored_round(ledger, 2, "learn-k")
     WN.record_learn_pass(ledger, BM.FAMILY_MODEL, read_key="learn-k", cells={"4h": "lightgbm"})
     with pytest.raises(WN.ReadOutOfOrder):                       # the confirm veto comes first
         BM.evaluator_read("test_old", read_key="k1", **kw)
-    assert BM.evaluator_read("confirm", read_key="k1", **kw) == 1
+    assert BM.evaluator_read("confirm", read_key="k1", **{**kw, "events": conf}) == 1
     assert BM.evaluator_read("test_old", read_key="k1", **kw) == 1
     with pytest.raises(WN.AlreadyRead):
         BM.evaluator_read("test_old", read_key="k1", **kw)
     assert calls == [1, 1]
 
 
-def test_read_once_families_registered() -> None:
-    for fam in (BM.FAMILY_MODEL, BM.FAMILY_RULES):
-        assert WN.READ_ONCE_FAMILIES[fam] == frozenset({WN.Window.LEARN, WN.Window.TEST_OLD, WN.Window.CONFIRM})
+def test_the_final_test_is_holm_over_every_nominated_timeframe() -> None:
+    n = {"15m": 900, "1h": 400, "4h": 200}
+    assert BM.final_test({"15m": 0.016, "1h": 0.024, "4h": 0.05}, n) == {"15m": "PASS", "1h": "PASS", "4h": "PASS"}
+    assert BM.final_test({"15m": 0.02, "1h": 0.001, "4h": 0.03}, n) == {"1h": "PASS", "15m": "PASS", "4h": "PASS"}
+    assert BM.final_test({"15m": 0.03, "1h": 0.02, "4h": 0.02}, n) == {t: "FAIL" for t in n}
+    # too few trades: NOT_READY, and it still counts in the correction
+    got = BM.final_test({"1h": 0.03, "4h": 0.001}, {"1h": 400, "4h": 149})
+    assert got == {"4h": "NOT_READY", "1h": "FAIL"}
+    wk = np.repeat(np.arange(80), 5)
+    v = np.random.default_rng(0).normal(0.5, 1.0, 400)
+    assert BM.test_old_p(v, np.zeros(400), wk, SMALL) <= 0.05 < BM.test_old_p(v, v, wk, SMALL)
 
 
 def test_no_engine_or_order_path_imported() -> None:
@@ -538,7 +650,7 @@ def test_ruling3_c5_mask_required_for_the_official_fit(tmp_path: Path) -> None:
     (tmp_path / "c5-result.json").write_text(json.dumps({"failed": d}))
     assert BM.c5_failed(tmp_path / "c5-result.json", required=True) == tuple(d)
     allD = list(BF.GROUPS["D"])
-    (tmp_path / "c5-result.json").write_text(json.dumps({"masked_D_columns": allD, "pool_sha256": BM.POOL_SHA256}))
+    (tmp_path / "c5-result.json").write_text(json.dumps({"masked_D_columns": allD, "pool_sha256": BM.C5_POOL_SHA256}))
     assert set(BM.c5_failed(tmp_path / "c5-result.json", required=True)) == set(allD)
     (tmp_path / "c5-result.json").write_text(json.dumps({"masked_D_columns": allD, "pool_sha256": "x"}))
     with pytest.raises(ValueError):
@@ -608,30 +720,69 @@ def test_fix4_friedman_h_uses_each_rows_feasible_templates() -> None:
     assert set(h) == {(0, 1)}
 
 
-def test_read_order_learn_pass_then_the_confirm_veto_then_test_old(tmp_path: Path) -> None:
-    led = tmp_path / "window_reads.jsonl"
-    for fam in (BM.FAMILY_MODEL, BM.FAMILY_RULES):
-        assert WN.READ_ORDER[fam] == (WN.Window.LEARN, WN.Window.CONFIRM, WN.Window.TEST_OLD)
-        with pytest.raises(WN.ReadOutOfOrder):
-            WN.record_read_once(led, fam, "confirm", ref={"read_key": "k"})
-        with pytest.raises(WN.ReadOutOfOrder):
-            WN.record_read_once(led, fam, "test_old", ref={"read_key": "k"})      # no learn read
-        WN.record_read_once(led, fam, "learn", ref={"read_key": "k"})
-        with pytest.raises(WN.ReadOutOfOrder):
-            WN.record_read_once(led, fam, "confirm", ref={"read_key": "k"})       # learn read, no PASS
+def _scored_round(led: Path, n: int, key: str) -> None:
+    WN.record_read_once(led, BM.FAMILY_MODEL, "learn", ref={"read_key": key}, resume_key=key, round_no=n)
+    WN.record_scoring(led, BM.FAMILY_MODEL, key=key, round_no=n, ref={"read_key": key})
+
+
+def test_read_order_nomination_then_the_confirm_veto_then_test_old(tmp_path: Path) -> None:
+    led, fam = tmp_path / "window_reads.jsonl", BM.FAMILY_MODEL
+    assert WN.READ_ORDER[fam] == (WN.Window.LEARN, WN.Window.CONFIRM, WN.Window.TEST_OLD)
+
+    def final(w: str) -> None:
+        WN.record_read_once(led, fam, w, ref={"read_key": "k"})
+    for w in ("confirm", "test_old"):
+        with pytest.raises(WN.ReadOutOfOrder):                                # no learn read
+            final(w)
+    WN.record_read_once(led, fam, "learn", ref={"read_key": "k"}, resume_key="k", round_no=2)
+    with pytest.raises(WN.ReadNotBooked, match="never scored"):
         WN.record_learn_pass(led, fam, read_key="k", cells={"4h": "lightgbm"})
-        with pytest.raises(WN.ReadOutOfOrder):
-            WN.record_read_once(led, fam, "test_old", ref={"read_key": "k"})      # the confirm veto first
-        WN.record_read_once(led, fam, "confirm", ref={"read_key": "k"})
-        WN.record_read_once(led, fam, "test_old", ref={"read_key": "k"})
+    WN.record_scoring(led, fam, key="k", round_no=2, ref={"read_key": "k"})
+    with pytest.raises(WN.ReadOutOfOrder):                                    # scored, not nominated
+        final("confirm")
+    WN.record_learn_pass(led, fam, read_key="k", cells={"4h": "lightgbm"})
+    with pytest.raises(WN.AlreadyRead, match="nominee"):                      # one nomination for the whole line
+        WN.record_learn_pass(led, fam, read_key="k", cells={"1h": "nn"})
+    with pytest.raises(WN.AlreadyRead, match="no further round"):
+        WN.record_read_once(led, fam, "learn", ref={"read_key": "k3"}, resume_key="k3", round_no=3)
+    with pytest.raises(WN.ReadOutOfOrder):                                    # the confirm veto first
+        final("test_old")
+    final("confirm")
+    final("test_old")
+    for w in ("confirm", "test_old"):
         with pytest.raises(WN.AlreadyRead):
-            WN.record_read_once(led, fam, "test_old", ref={"read_key": "k"})
+            final(w)
 
 
-def test_fix6_history_read_records_the_errata_commit() -> None:
-    assert BM.CARD_ERRATA == "45c77e76"
-    assert BM.HistoryRead.model_fields["card_errata"].default == "45c77e76"
-    assert BM.CARD_SHA256 == "02581f0ed46aac9033883a8f591873c3b2fc0c490b6f852349164ca9b881f758"
+def test_a_round_is_spent_by_its_scoring_row_not_by_its_start(tmp_path: Path) -> None:
+    led, fam = tmp_path / "window_reads.jsonl", BM.FAMILY_MODEL
+
+    def start(n: int | None, key: str | None = "k") -> None:
+        WN.record_read_once(led, fam, "learn", ref={"read_key": key}, resume_key=key, round_no=n)
+    for n, key in ((None, "k"), (1, "k"), (5, "k"), (2, None)):
+        with pytest.raises(ValueError):
+            start(n, key)
+    with pytest.raises(WN.ReadOutOfOrder):                                    # round 3 before round 2
+        start(3)
+    with pytest.raises(WN.ReadNotBooked):
+        WN.record_scoring(led, fam, key="k", round_no=2, ref={})
+    for _ in range(3):                                                        # crashes before the scoring row
+        start(2)
+    with pytest.raises(WN.AlreadyRead, match="another key"):
+        start(2, "other")
+    WN.record_scoring(led, fam, key="k", round_no=2, ref={"read_key": "k"})
+    for again in (lambda: start(2), lambda: WN.record_scoring(led, fam, key="k", round_no=2, ref={})):
+        with pytest.raises(WN.AlreadyRead, match="scored"):
+            again()
+    assert [r["status"] for r in WN.read_ledger(led)] == ["started", "resumed", "resumed", "scoring"]
+    _scored_round(led, 3, "k3")
+    with pytest.raises(ValueError):                                           # a v1 family has no rounds
+        WN.record_read_once(led, "box_learn_v1/model", "learn", ref={}, resume_key="k", round_no=2)
+
+
+def test_the_pool_pin_is_the_feature_module_as_committed() -> None:
+    import hashlib
+    assert hashlib.sha256(Path(BF.__file__).read_bytes()).hexdigest() == BM.POOL_SHA256
 
 
 def test_every_trained_timeframe_has_every_per_timeframe_constant_and_a_horizon_no_shorter_than_its_hold():

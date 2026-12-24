@@ -1,11 +1,10 @@
-"""box-learn-v1 Stage B runner (scripts/research/box_learn_stage_b.py): what has to hold before the single resume of
-the learn read (quant ruling 2026-12-17; card errata rev 5e, items 34-39). Synthetic data only; no model is fitted."""
+"""box-learn-v2 Stage B runner (scripts/research/box_learn_stage_b.py): what has to hold before a round's look is spent
+(quant ruling 2026-12-24 section 1.5; v1 card errata rev 5e, items 34-39). Synthetic data only; no model is fitted."""
 from __future__ import annotations
 
 import argparse
 import importlib.util
 import json
-import pickle
 import subprocess
 import sys
 import time
@@ -31,6 +30,7 @@ from goldbot.research import windows as WN
 ROOT = Path(__file__).resolve().parents[1]
 TF = "1h"
 MASKED = BF.GROUPS["D"]
+REAL_K_BOOKED = BM.require_k_booked
 
 
 @pytest.fixture(scope="module")
@@ -156,12 +156,14 @@ def test_a_missing_decision_column_is_refused_not_skipped(S, stage_a):
 
 def test_a_prefix_result_is_complete_only_with_every_cell_column_and_event(S):
     cell = {"ok": True, "events": 250, "level_columns": len(BC.DECISION_COLS) - 1, "feature_columns": 60}
-    good = {"ok": True, **{f"{w}/{tf}": dict(cell) for w in S.WINDOWS for tf in ("15m", "1h")}}
-    assert S.prefix_complete(good, ["15m", "1h"], 500, MASKED)
-    assert not S.prefix_complete(good, ["15m", "1h", "4h"], 500, MASKED)                  # a T never checked
-    assert not S.prefix_complete(good, ["15m", "1h"], 501, MASKED)                        # an event short
+    good = {"ok": True, **{f"{w}/{tf}": dict(cell) for w in S.WINDOWS for tf in ("4h", "1d")}}
+    assert S.prefix_complete(good, ["4h", "1d"], 500, MASKED)
+    assert not S.prefix_complete(good, ["15m", "4h", "1d"], 500, MASKED)                  # a T never checked
+    assert not S.prefix_complete(good, ["4h", "1d"], 501, MASKED)                         # an event short
+    # 15m and 1h have no learn_old rows: their 500 come from learn alone
+    assert S.prefix_complete({"ok": True, "learn/1h": {**cell, "events": 500}}, ["1h"], 500, MASKED)
     for k, v in (("feature_columns", 0), ("level_columns", 18), ("ok", False)):
-        assert not S.prefix_complete({**good, "learn/1h": {**cell, k: v}}, ["15m", "1h"], 500, MASKED), k
+        assert not S.prefix_complete({**good, "learn/4h": {**cell, k: v}}, ["4h", "1d"], 500, MASKED), k
 
 
 # --------------------------------------------------------------------------------------------------- the legs mode
@@ -289,37 +291,44 @@ class World:
 
     def __init__(self, S: ModuleType, tmp: Path, mp: pytest.MonkeyPatch) -> None:
         self.S, self.out, self.ledger = S, tmp / "out", tmp / "ledger.jsonl"
-        self.stage_a = tmp / "stage-a"
+        self.stage_a, self.synth = tmp / "stage-a", tmp / "synth"
         self.calls: list[str] = []
-        self.winners: dict[str, str | None] = {"4h": "nn", "1h": None}
-        for w in S.WINDOWS:
-            (self.stage_a / w).mkdir(parents=True)
-            for k in ("entries", "labels", "rows_1m", *(f"{a}_{t}" for a in ("candidates", "features")
-                                                        for t in BM.PRIMARY_TFS)):
-                (self.stage_a / w / f"{k}.parquet").write_text(f"{w}{k}")
-            (self.stage_a / w / "manifest.json").write_text("{}")
+        self.scored = 0
+        self.die = ""                                            # where `history_read` dies: "fit" or "score"
+        for root, tfs in ((self.stage_a, BM.PRIMARY_TFS), (self.synth, tuple(S.BS.SHIFTS_H))):
+            for w in S.WINDOWS:
+                (root / w).mkdir(parents=True)
+                for k in ("entries", "labels", "rows_1m", *(f"{a}_{t}" for v, t in S.cells_of(tfs) if v == w
+                                                            for a in ("candidates", "features"))):
+                    (root / w / f"{k}.parquet").write_text(f"{root.name}{w}{k}")
+                (root / w / "manifest.json").write_text("{}")
         self.registry = tmp / "registry.jsonl"
         self.registry.write_text("")
         c5 = tmp / "c5.json"
         c5.write_text("{}")
         ev = pd.DataFrame({"event_id": ["a", "b"], "tf": ["4h", "1h"]})
         inp = SimpleNamespace(events=ev, excluded=MASKED)
-        cell = {"ok": True, "events": 250, "level_columns": len(BC.DECISION_COLS) - 1, "feature_columns": 60}
-        self.prefix: dict[str, Any] = {"ok": True, **{f"{w}/{tf}": cell for w in S.WINDOWS for tf in BM.PRIMARY_TFS}}
+        cell = {"ok": True, "level_columns": len(BC.DECISION_COLS) - 1, "feature_columns": 60}
+        self.prefix: dict[str, Any] = {"ok": True, **{f"{w}/{tf}": {**cell, "events": 250 if tf in ("4h", "1d") else 500}
+                                                      for w, tf in S.cells_of(BM.PRIMARY_TFS)}}
         mp.setattr(BM, "C5_RESULT", c5)
+        mp.setattr(BM, "CARD_SHA256", "f" * 64)
         mp.setattr(BM, "require_k_booked", lambda *a, **k: [])
         mp.setattr("goldbot.research.registry.n_trials_effective", lambda rows: 10)
         mp.setattr(S, "clean_commit", lambda: "c" * 40)
-        self.info: dict[str, Any] = {"read_hash": "h", **{w: {"label_hash": S.LABEL_HASH} for w in S.WINDOWS}}
+        self.info: dict[str, Any] = {"read_hash": "h", **{w: {"label_hash": S.LABEL_HASH} for w in (
+            *S.WINDOWS, *(f"synth/{w}" for w in S.WINDOWS))}}
+        self.parts = {"code": "v", "events": "e"}
         mp.setattr(S, "load", lambda *a, **k: (inp, object(), self.info))
         mp.setattr(S, "fill_leg", lambda *a, **k: {"ok": True})
         mp.setattr(S, "prefix_leg", self._prefix)
         mp.setattr(S, "upstream", lambda: {"ok": True})
         mp.setattr(S, "final_minutes", lambda *a, **k: {"4h": {"n": 1}})
-        mp.setattr(BM, "read_key", lambda i, m, *, family, window, label_hash: f"key-{family}")
+        mp.setattr(BM, "read_parts", lambda *a, **k: dict(self.parts))
+        mp.setattr(BM, "read_key", lambda i, m, *, family, window, label_hash: "key-" + "".join(self.parts.values()))
         mp.setattr(BM, "history_read", self._history)
-        mp.setattr(BM, "rules_read", self._rules)
-        mp.setattr(BM, "discover_rules", self._rules)
+        mp.setattr(BM, "score_round", self._score)
+        mp.setattr(BM, "combination_table", lambda *a, **k: BM.RuleRead(source="t", rules=()))
         mp.setattr(BM, "interaction_report", lambda *a, **k: {"shap_main": {"side": 1.0}})
 
     def _prefix(self, *a: Any, **k: Any) -> dict[str, Any]:
@@ -328,22 +337,45 @@ class World:
         self.passed = k.get("passed")
         return self.prefix
 
-    def _history(self, *a: Any, data_legs: Any, **k: Any) -> Any:
+    def _history(self, *a: Any, data_legs: Any, save: Any, ledger: Any, booked_read: str, **k: Any) -> Any:
+        """`history_read`'s order: fits, save, the scoring row, the scores."""
         self.calls.append("history")
         self.data_legs = data_legs
-        hr = SimpleNamespace(model_dump_json=lambda indent: '{"read": 1}', winners=self.winners,
-                             seed_gate=SimpleNamespace(passed={"4h": True}))
-        return hr, {"learner": "lightgbm"}, {"learner": "nn"}
+        if self.die == "fit":
+            raise RuntimeError("fit")
+        fits = {k: FakeFit(k) for k in ("C0/nn", "C0/lightgbm")}
+        sha = save({"leak": True}, fits)
+        WN.record_scoring(ledger, BM.FAMILY_MODEL, key=booked_read, round_no=2, ref={"saved_sha256": sha})
+        if self.die == "score":
+            raise RuntimeError("score")
+        return self._score(fits), fits
 
-    def _rules(self, *a: Any, **k: Any) -> Any:
-        return BM.RuleRead(source="t", rules=())
+    def _score(self, fits: Any, *a: Any, **k: Any) -> Any:
+        self.scored += 1
+        self.score_key = k.get("key")
+        text = json.dumps({"read": sorted(fits)})
+        return SimpleNamespace(model_dump_json=lambda indent: text)
+
+    def _run(self, mode: str, *extra: str) -> int:
+        return int(self.S.main([mode, "--registry", str(self.registry), "--ledger", str(self.ledger), "--out",
+                                str(self.out), "--stage-a", str(self.stage_a), "--synth", str(self.synth), *extra]))
 
     def read(self, *extra: str) -> int:
-        return int(self.S.main(["read", "--registry", str(self.registry), "--ledger", str(self.ledger), "--out",
-                                str(self.out), "--stage-a", str(self.stage_a), *extra]))
+        return self._run("read", *extra)
+
+    def rescore(self, *extra: str) -> int:
+        return self._run("rescore", *extra)
 
     def rows(self) -> list[dict[str, Any]]:
         return WN.read_ledger(self.ledger)
+
+
+class FakeFit:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def sha(self) -> str:
+        return self.name
 
 
 @pytest.fixture
@@ -412,55 +444,115 @@ def test_an_input_or_commit_that_changes_during_the_legs_is_refused_before_booki
     assert world.rows() == []
 
 
+def _start(world: World, key: str) -> None:
+    WN.record_read_once(world.ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": key}, resume_key=key, round_no=2)
+
+
+def test_a_draft_card_is_never_read(world, monkeypatch):
+    monkeypatch.setattr(BM, "CARD_SHA256", "DRAFT")
+    with pytest.raises(SystemExit, match="draft"):
+        world.read()
+    assert world.rows() == [] and world.calls == []
+
+
 def test_a_ledger_that_cannot_take_the_booking_is_refused_before_the_data_legs(world):
-    WN.record_read_once(world.ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": "other"}, resume_key="other")
-    with pytest.raises(SystemExit, match="other"):
+    _start(world, "other")
+    with pytest.raises(WN.AlreadyRead, match="another key"):
         world.read()
     assert len(world.rows()) == 1 and world.calls == []
 
 
 def test_the_booking_carries_the_sha256_of_every_input_and_the_commit_and_resumes_on_the_key_alone(world):
-    key = f"key-{BM.FAMILY_MODEL}"
-    WN.record_read_once(world.ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": key}, resume_key=key)
+    _start(world, "key-ve")
     assert world.read() == 0
     row = world.rows()[1]
-    assert (row["status"], row["key"], row["ref"]["read_key"], row["ref"]["git_commit"]) == ("resumed", key, key,
-                                                                                         "c" * 40)
+    assert (row["status"], row["key"], row["ref"]["read_key"], row["ref"]["git_commit"]) == ("resumed", "key-ve",
+                                                                                         "key-ve", "c" * 40)
     sha = row["ref"]["inputs_sha256"]
-    want = {f"{w}/{k}.parquet" for w in world.S.WINDOWS for k in (
-        "entries", "labels", "rows_1m", *(f"{a}_{t}" for a in ("candidates", "features") for t in BM.PRIMARY_TFS))}
-    want |= {f"{w}/manifest.json" for w in world.S.WINDOWS} | {"registry", "c5-result"}
+    want = {"registry", "c5-result", "uv.lock"}
+    for tag, tfs in (("", BM.PRIMARY_TFS), ("synth/", ("4h", "1d"))):
+        want |= {f"{tag}{w}/{k}" for w in world.S.WINDOWS for k in (
+            "manifest.json", "entries.parquet", "labels.parquet", "rows_1m.parquet")}
+        want |= {f"{tag}{w}/{a}_{t}.parquet" for w, t in world.S.cells_of(tfs) for a in ("candidates", "features")}
     assert set(sha) == want and all(len(v) == 64 for v in sha.values())
-    rules = next(r for r in world.rows() if r["family"] == BM.FAMILY_RULES)
-    assert rules["ref"]["inputs_sha256"] == sha
+    assert "learn_old/features_15m.parquet" not in sha
 
 
-def test_a_crash_in_the_rules_step_loses_neither_verdict_decisions_nor_learn_pass(world, monkeypatch):
-    def boom(*a: Any, **k: Any) -> Any:
-        raise RuntimeError("rules")
-    monkeypatch.setattr(BM, "rules_read", boom)
-    with pytest.raises(RuntimeError, match="rules"):
+def test_a_crash_before_the_look_is_rerun_under_the_same_key_as_often_as_needed(world):
+    world.die = "fit"
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="fit"):
+            world.read()
+    assert [r["status"] for r in world.rows()] == ["started", "resumed"] and not (world.out / "decisions.pkl").exists()
+    world.die = ""
+    assert world.read() == 0
+    assert [r["status"] for r in world.rows()] == ["started", "resumed", "resumed", WN.SCORING]
+
+
+def test_decisions_that_cannot_be_saved_stop_the_read_before_the_look_is_spent(S, world, monkeypatch):
+    def full(path: Path, data: bytes) -> None:
+        raise OSError("disk full")
+    monkeypatch.setattr(S, "write_atomic", full)
+    with pytest.raises(OSError, match="disk full"):
         world.read()
-    assert json.loads((world.out / "history_read.json").read_text()) == {"read": 1}
-    with open(world.out / "decisions.pkl", "rb") as fh:
-        assert pickle.load(fh) == {"lightgbm": {"learner": "lightgbm"}, "nn": {"learner": "nn"}}
-    won = [r for r in world.rows() if r["status"] == WN.LEARN_PASS]
-    assert [(r["family"], r["ref"]["cells"]) for r in won] == [(BM.FAMILY_MODEL, {"4h": "nn"})]
+    assert [r["status"] for r in world.rows()] == ["started"] and world.scored == 0
 
 
-def test_without_a_winner_no_learn_pass_is_recorded(world):
-    world.winners = {"4h": None}
+def test_after_the_look_only_a_rescore_of_the_saved_decisions_is_left(world):
+    with pytest.raises(SystemExit, match="no scoring row"):
+        world.rescore()
+    world.die = "score"
+    with pytest.raises(RuntimeError, match="score"):
+        world.read()
+    world.die = ""
+    with pytest.raises(WN.AlreadyRead, match="scored"):
+        world.read()
+    assert world.calls.count("history") == 1
+    assert world.rescore() == 0
+    assert json.loads((world.out / "history_read.json").read_text()) == {"read": ["C0/lightgbm", "C0/nn"]}
+    assert world.score_key == "key-ve" and not (world.out / "rescore-note.json").exists()
+    with pytest.raises(SystemExit, match="has its verdict"):
+        world.rescore()
+
+
+def test_a_repaired_scoring_code_needs_a_quant_note_and_nothing_else_may_have_moved(world):
+    world.die = "score"
+    with pytest.raises(RuntimeError):
+        world.read()
+    world.parts["code"] = "w"
+    with pytest.raises(SystemExit, match="quant-note"):
+        world.rescore()
+    world.parts["events"] = "f"
+    with pytest.raises(SystemExit, match="'code', 'events'"):
+        world.rescore("--quant-note", "n")
+    world.parts["events"] = "e"
+    assert world.rescore("--quant-note", "quant 2027-01-01: division by zero in x") == 0
+    note = json.loads((world.out / "rescore-note.json").read_text())
+    assert (note["booked_key"], note["rescore_key"]) == ("key-ve", "key-we") and "division" in note["quant_note"]
+    assert world.score_key == "key-ve"
+
+
+def test_a_changed_decisions_file_is_never_rescored(world):
+    world.die = "score"
+    with pytest.raises(RuntimeError):
+        world.read()
+    f = world.out / "decisions.pkl"
+    f.write_bytes(f.read_bytes() + b"x")
+    with pytest.raises(SystemExit, match="not the file"):
+        world.rescore()
+
+
+def test_the_read_records_no_nomination(world):
     assert world.read() == 0
     assert not [r for r in world.rows() if r["status"] == WN.LEARN_PASS]
 
 
-def test_a_shap_failure_still_writes_the_rules_and_their_learn_pass(world, monkeypatch):
+def test_a_shap_failure_still_writes_the_combination_table(world, monkeypatch):
     def boom(*a: Any, **k: Any) -> Any:
         raise RuntimeError("shap")
     monkeypatch.setattr(BM, "interaction_report", boom)
     assert world.read() == 0
-    assert json.loads((world.out / "rules_read.json").read_text())["source"].startswith("nn:")
-    assert [r["family"] for r in world.rows() if r["status"] == WN.LEARN_PASS] == [BM.FAMILY_MODEL, BM.FAMILY_RULES]
+    assert json.loads((world.out / "rules_read.json").read_text())["source"] == "t"
 
 
 def test_the_read_reports_the_missing_final_minutes_inside_the_leak_detail(world):
@@ -475,32 +567,29 @@ def test_final_minutes_counts_oof_candidates_without_a_minute_at_the_close(S, tm
     vis = pd.to_datetime([close - pd.Timedelta(hours=8), close - pd.Timedelta(hours=4),
                           close - pd.Timedelta(minutes=1)], utc=True)
     pd.DataFrame({"visible_at": vis}).to_parquet(d / "rows_1m.parquet")
-    ev = pd.DataFrame({"tf": "4h", "year": [2014, 2014, 2014, 2013],
+    ev = pd.DataFrame({"tf": "4h", "year": [2014, 2014, 2014, 2011],
                        "decision_utc": [close - pd.Timedelta(hours=4), close, close - pd.Timedelta(hours=3), close]})
     got = S.final_minutes(tmp_path, ev)
     assert got == {"4h": {"n": 3, "no_minute_at_close": pytest.approx(2 / 3), "gap_15m_or_more": pytest.approx(1 / 3)}}
 
 
-def test_without_legs_from_the_read_trusts_no_saved_cell_and_books_the_same_ref(world):
-    key = f"key-{BM.FAMILY_MODEL}"
-    WN.record_read_once(world.ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": key}, resume_key=key)
+def test_without_legs_from_the_read_trusts_no_saved_cell(world):
     assert world.read() == 0
     assert world.passed is None
-    assert set(world.rows()[1]["ref"]) == {"read_key", "git_commit", "inputs_sha256"}
+    assert set(world.rows()[0]["ref"]) == {"read_key", "git_commit", "inputs_sha256"}
 
 
-# --------------------------------------------------------------- condition (d): the signed label spec (erratum 42)
+# --------------------------------------------------------------- the signed label spec (v2 card section 4)
 def test_the_runtime_label_spec_is_the_signed_one(S):
     spec = S.BL.LabelSpec()
     S.require_label_spec(spec, {w: {"label_hash": S.LABEL_HASH} for w in S.WINDOWS})
-    assert spec.label_hash() == S.LABEL_HASH and spec.swap.model_dump() == S.SWAP_42A
+    assert spec.label_hash() == S.LABEL_HASH and spec.swap.model_dump() == S.SWAP_V2
 
 
-def test_the_signed_swap_is_erratum_42a_long_minus_60_short_0_triple_wednesday_athens_100_oz_at_3900(S):
-    assert S.SWAP_42A == {"long_usd_per_lot": -60.0, "short_usd_per_lot": 0.0, "triple_weekday": 2,
+def test_the_signed_swap_is_long_minus_60_short_minus_20_triple_wednesday_athens_100_oz_at_3900(S):
+    assert S.SWAP_V2 == {"long_usd_per_lot": -60.0, "short_usd_per_lot": -20.0, "triple_weekday": 2,
                           "server_tz": "Europe/Athens", "contract_oz": 100.0, "ref_price_usd": 3900.0,
                           "seven_night": False}
-    assert S.LABEL_HASH.startswith("cc164fad") and len(S.LABEL_HASH) == 64
 
 
 def test_a_runtime_label_hash_other_than_the_signed_one_is_refused_before_anything_runs(S, world, monkeypatch):
@@ -510,16 +599,17 @@ def test_a_runtime_label_hash_other_than_the_signed_one_is_refused_before_anythi
     assert world.rows() == [] and world.calls == []
 
 
-def test_a_manifest_label_hash_other_than_the_signed_one_is_refused_before_anything_runs(world):
-    world.info["learn_old"] = {"label_hash": "e" * 64}
+@pytest.mark.parametrize("build", ["learn_old", "synth/learn"])
+def test_a_manifest_label_hash_other_than_the_signed_one_is_refused_before_anything_runs(world, build):
+    world.info[build] = {"label_hash": "e" * 64}
     with pytest.raises(SystemExit, match="label hash"):
         world.read()
     assert world.rows() == [] and world.calls == []
 
 
-def test_a_swap_spec_other_than_erratum_42a_is_refused_even_under_the_signed_hash(S, world, monkeypatch):
+def test_a_swap_spec_other_than_the_cards_is_refused_even_under_the_signed_hash(S, world, monkeypatch):
     from goldbot.labels.triple_barrier import SwapSpec
-    other = S.BL.LabelSpec(swap=SwapSpec(**{**S.SWAP_42A, "short_usd_per_lot": -20.0}))
+    other = S.BL.LabelSpec(swap=SwapSpec(**{**S.SWAP_V2, "short_usd_per_lot": 0.0}))
     monkeypatch.setattr(S.BL, "LabelSpec", lambda: SimpleNamespace(label_hash=lambda: S.LABEL_HASH, swap=other.swap))
     with pytest.raises(SystemExit, match="swap"):
         world.read()
@@ -632,7 +722,7 @@ class LegsWorld:
         mp.setattr(S, "legs_running", lambda: self.running)
         self.path = tmp / "legs" / "legs-passed.json"
         self.path.parent.mkdir()
-        self.passed = {"learn/4h": ["a"], "learn_old/1h": ["b", "c"]}
+        self.passed = {"learn/4h": ["a"], "learn_old/4h": ["b", "c"]}
         self.write()
 
     def _code(self, old: str, new: str) -> None:
@@ -664,8 +754,6 @@ def test_legs_from_gives_the_prefix_leg_the_ledger_and_books_every_hash_it_rests
     assert lf["c5-result"] == ref["inputs_sha256"]["c5-result"]
     assert set(lf["bars_sha256"]) == {f"xauusd_1m_dukascopy_{y}.parquet" for y in (2003, 2012, 2017)}  # never 2025
     assert set(lf["calendar_sha256"]) == {"us_calendar.parquet"}
-    rules = next(r for r in w.rows() if r["family"] == BM.FAMILY_RULES)
-    assert rules["ref"]["legs_from"] == lf
 
 
 @pytest.mark.parametrize(("run", "match"), [({"commit": "d" * 40}, "commit"), ({"n": 499}, "n"),
@@ -737,7 +825,7 @@ def test_legs_running_finds_a_legs_process_and_not_a_read_with_legs_from(S, monk
 def test_the_rehearsal_refuses_every_path_that_is_not_a_rehearsal_folder(S, world, tmp_path):
     def go(out: Path, ledger: Path) -> None:
         S.main(["rehearse", "--registry", str(world.registry), "--ledger", str(ledger), "--out", str(out),
-                "--stage-a", str(world.stage_a)])
+                "--stage-a", str(world.stage_a), "--synth", str(world.synth)])
     with pytest.raises(SystemExit, match="rehearsal"):
         go(S.OUT / "official", S.OUT / "official" / "window_reads.jsonl")
     with pytest.raises(SystemExit, match="rehearsal"):
@@ -745,13 +833,16 @@ def test_the_rehearsal_refuses_every_path_that_is_not_a_rehearsal_folder(S, worl
     assert world.calls == []
 
 
-def test_the_rehearsal_permutes_the_labels_and_never_carries_the_read_key(S, world, tmp_path, monkeypatch):
+def test_the_rehearsal_permutes_the_labels_takes_every_t_and_never_carries_the_read_key(S, world, tmp_path, monkeypatch):
     out = tmp_path / "rehearsal"
-    world.prefix = {"ok": True, **{f"{w}/4h": {**world.prefix["learn/4h"], "events": 12} for w in S.WINDOWS}}
-    world.winners = {"4h": None}
-    used: dict[str, Any] = {}
+    for k, v in world.prefix.items():
+        if isinstance(v, dict):
+            v["events"] = 12 if k.endswith(("4h", "1d")) else 24
+    monkeypatch.setattr(BM, "CARD_SHA256", "DRAFT")                       # it runs before the card is frozen
+    monkeypatch.setattr(BM, "require_k_booked", REAL_K_BOOKED)            # on stand-in K rows
     monkeypatch.setattr(S, "permuted_labels", lambda inp, o: "permuted")
     monkeypatch.setattr(BM, "read_key", lambda i, m, *, family, window, label_hash: f"{family}|{label_hash}")
+    used: dict[str, Any] = {}
     inner = BM.history_read
 
     def history(inp: Any, o: Any, *a: Any, **k: Any) -> Any:
@@ -759,11 +850,10 @@ def test_the_rehearsal_permutes_the_labels_and_never_carries_the_read_key(S, wor
         return inner(inp, o, *a, **k)
     monkeypatch.setattr(BM, "history_read", history)
     assert S.main(["rehearse", "--registry", str(world.registry), "--ledger", str(out / "ledger.jsonl"), "--out",
-                   str(out), "--stage-a", str(world.stage_a), "--tfs", "4h", "--prefix-n", "24"]) == 0
+                   str(out), "--stage-a", str(world.stage_a), "--synth", str(world.synth), "--prefix-n", "24"]) == 0
     assert used == {"out": "permuted", "label_hash": "REHEARSAL-PERMUTED|h"}
-    rows = WN.read_ledger(out / "ledger.jsonl")
-    assert [r["status"] for r in rows if r["family"] == BM.FAMILY_RULES] == ["started", WN.LEARN_PASS]   # a stand-in
-    assert world.rows() == []                                                                        # winner: PASS path
+    assert [r["status"] for r in WN.read_ledger(out / "ledger.jsonl")] == ["started", WN.SCORING]
+    assert world.rows() == []
 
 
 def test_permuted_labels_stay_inside_t_and_feasibility_class_and_move(S):

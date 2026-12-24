@@ -1,48 +1,44 @@
-"""box-learn-v1 Stage B: fit and read (docs/research/prereg-2026-12-15-box-learn-v1.md, frozen 4e7a3261, errata rev 5a
-to 767aabfe; sections B1-B5, B6 entry point, B7, 9, 10). Research only: nothing here imports the engine, the RiskGate
-or an order path, sizes a trade or books K.
+"""box-learn-v2 Stage B: fit and read (docs/research/prereg-2026-12-24-box-learn-v2.md; quant ruling
+docs/research/ruling-2026-12-24-box-learn-rounds.md, which wins; the v1 card prereg-2026-12-15-box-learn-v1.md and its
+errata where both are silent: "section B..." below is that card's). Research only: nothing here imports the engine, the
+RiskGate or an order path, sizes a trade or books K.
 
-Order of a history read (`history_read`), each step refusing before the next:
-1. K booked: the six model cells nn/lightgbm x 15m/1h/4h (and `rules` for the combination read) are trial rows of
-   family box_learn_v1 on the registry (trials 3474-3480, booked 2026-12-15), the pool sha and card sha on each.
-2. The spec is the frozen one (`FROZEN`); every row lies in the fit windows learn_old 2003-05 / learn 2010-17 with its
+Order of a round's learn read (`history_read`), each step refusing before the next:
+1. K booked: one row per configuration x learner x T and the combination table (`k_cells`), card and pool sha on each.
+2. The spec is the frozen one (`FROZEN`); every row lies in learn 2010-17, or learn_old 2003-05 for 4h and 1d, with its
    label horizon before 2018 (`assert_fit_windows`; test_old, confirm and the holdout are refused).
-3. The read id (`read_key`) is booked once in the read-once ledger under `box_learn_v1/model` (learn).
-4. The leak suite binds (`leak_suite`): the data legs (fill, per-event prefix truncation, upstream PIT tests incl. the
-   higher-rung shift and the key-zone prefix test), then per learner the shuffle leg (labels permuted within T x
-   feasibility, info delta inside +-4 SE), the planted leg (caught) and fold truncation (bit-identical decisions).
-5. The walk-forward (`walk_forward`): expanding yearly OOF folds 2014-17, training on learn_old + learn up to the fold
-   year, purged (horizon end before the fold start minus the 5-day embargo). In each fold, on training rows only:
-   stability selection to 37 pool columns (`stability_select`), then LightGBM (37 + side + tf + template id = 40)
-   and the NN (37 + side + tf = 39, 5 seeds, `box_learn_nn`). Decisions: the argmax over the decision-feasible
-   templates of the predicted net in ATR_T, taken iff > 0. The walk-forward touches the outcomes of training rows
-   only (`Outcomes.touched`); its `Decisions` carry no label.
-6. The seed-stability gate (`seed_gate`), label-free, on the NN's OOF decisions; `score` refuses an NN read without
-   it, and an UNSTABLE NN cell is NOT_READY with its OOF outcomes never read.
-7. `score`: per (learner, T) the controls (C_best, C_rand, C_perm, C_all, C_gbm) and the CellStats, then `verdict` in
-   the card's order NOT_READY > HARMFUL > ABSTAIN > PASS > NULL, and `winner` per T.
-8. The combination read (`discover_rules`) under its own read-once key `box_learn_v1/rules`.
-
-test_old and confirm (section B6) are never read here: `evaluator_read` is the evaluator's entry point and refuses
-unless invoked with the explicit read key; no code path in this module or its script calls it.
+3. The read id (`read_key`) is started in the read ledger under `box_learn_v2/model` and the round.
+4. The leak suite binds (`leak_suite`), per configuration and learner: the data legs, the shuffle leg (labels permuted
+   within T x feasibility, info delta inside +-4 SE), the planted leg (caught) and fold truncation (bit-identical
+   decisions). It gives booleans only.
+5. The walk-forward (`walk_forward`): expanding yearly folds 2012-17, purged by each row's own label horizon plus the
+   embargo (5 days, 14 at 1d). In each fold, on real training rows only: stability selection to 37 pool columns, the
+   scaler, C_best and early stopping. Then LightGBM (37 + side + tf + template id = 40) and the NN (37 + side + tf = 39,
+   5 seeds) on a loss with equal total weight per T (`cell_weights`); C1 adds the synthetic rows to that loss.
+   Decisions: the argmax over the decision-feasible templates of the predicted net in ATR_T, taken iff > 0.
+6. The decisions are saved (a failure is fatal), then the round's `scoring` ledger row spends the look.
+7. `score_round`: the NN's seed gate (label-free), the cells against C_best, C_rand and C_perm, the keep test of C1 and
+   the round's best candidate (`nominee`). Development scores, never a PASS. Repeatable from the saved decisions.
+8. The combination table (`combination_table`), training rows only, descriptive.
+test_old and confirm (the nominee's, once each) are never read here: `evaluator_read` is the evaluator's entry point.
 
 Interpretations [i] (the card does not fix them; quant to confirm, none changes a gate):
 - Decision-time feasibility uses the reference entry price known at decision (E1m: the broken edge L; EKm: the zone
   price; E0: the decision close) and the decision minute's session factor; cost in R = round trip / stop distance.
   A NO_NEXT_BOX event keeps X_next (the hold alone). A chosen template whose realised label is not OK (NO_RETEST,
   NO_BAR, a gap through the stop at the fill) is a non-fill worth 0.
-- The model is fitted on the three primary T pooled (tf an input, errata 2), read per T.
+- The model is fitted on the four primary T pooled (tf an input, errata 2), read per T.
 - Stability-selection fits use `stab_rounds` (100) trees of the LightGBM form; |rho| is Spearman, pairwise complete.
 - Feasibility class (C_perm, shuffle): T x side x the per-axis feasible pattern (entries 3, stops 10, exits 6).
-- Clusters: the ISO-week bootstrap uses a mean block of 4 weeks (20 sessions), the day bootstrap 20 days; one-sided
-  bounds at 1 - 0.05/6; the wider of the two bounds is used.
-- HARMFUL and P1b/P3/P4 read the kept net per filled kept trade in ATR_T; P4 at 1.5x cost in ATR_T.
+- Clusters: the ISO-week bootstrap uses a mean block of 4 weeks (20 sessions), the day bootstrap 20 days; the wider of
+  the two one-sided bounds is used, at 95 % and, reported beside it, at 1 - 0.05 / every cell of the line scored so far.
+- The keep test is run per learner; C1 can be nominated only for a learner whose keep test held.
 - Coverage: per OOF candidate, the non-missing share of the fold's selected columns, the columns structurally missing
   at that T (all-missing on its training rows) excluded.
 - Seed gate: the mean over the 10 seed pairs of each statistic; the choice compared includes skip.
 - Leak legs refit the NN with its first seed only (a leak shows in any seed).
 - Rules: a leaf rule of a depth-3 surrogate tree with thresholds snapped to training deciles; a missing value fails a
-  condition; LightGBM rules (NN UNSTABLE) need >= 2 of 4 folds only (one deterministic fit per fold, no seeds).
+  condition; LightGBM rules (NN UNSTABLE) need >= 3 of 6 folds only (one deterministic fit per fold, no seeds).
   SHAP main effects from LightGBM's own TreeSHAP (`pred_contrib`); the `shap` package is not in uv.lock, so pairwise
   interaction is Friedman's H (NN, 2,000 rows) only. Both are reported, neither decides.
 """
@@ -66,9 +62,11 @@ from goldbot.data import holdout_guard
 from goldbot.data.calendar import DEFAULT_SESSIONS
 from goldbot.data.daily import session_date
 from goldbot.data.timeutil import epoch_ns, utc_index
+from goldbot.research import box_learn_candidates as BC
 from goldbot.research import box_learn_features as BF
 from goldbot.research import box_learn_labels as BL
 from goldbot.research import box_learn_nn as NN
+from goldbot.research import box_learn_synth as BS
 from goldbot.research import windows as WN
 from goldbot.research.autodisc.stats import stationary_bootstrap_indices
 from goldbot.research.metrics import deflated_sharpe
@@ -82,11 +80,12 @@ except ImportError:  # pragma: no cover
 SPEC_ID = "box-learn-v2"
 FAMILY = "box_learn_v2"
 FAMILY_MODEL = "box_learn_v2/model"
-FAMILY_RULES = "box_learn_v2/rules"
+CONFIGS: tuple[str, ...] = ("C0", "C1")      # round 2: real rows only; real + synthetic rows (card section 5)
 CARD = "docs/research/prereg-2026-12-24-box-learn-v2.md"
-CARD_SHA256 = "02581f0ed46aac9033883a8f591873c3b2fc0c490b6f852349164ca9b881f758"     # the card at 767aabfe
-CARD_ERRATA = "45c77e76"                     # errata rev 5b (C5 mask, infeasible stops excluded, tsmom structural)
-POOL_SHA256 = "e44f3187904023833c9be844d63335be505e1e4c07dae64b999c7086bf9483ab"     # errata 9, POOL at 31347226
+CARD_SHA256 = "DRAFT"                        # the v2 card's sha256, set when it is frozen (a DRAFT is never booked)
+POOL_SHA256 = "ecb2795a3ff3d4bc5582b27f403f0d9ffc97c9bb188931d0512c8af6398ace80"     # box_learn_features.py, round 2
+C5_POOL_SHA256 = "e44f3187904023833c9be844d63335be505e1e4c07dae64b999c7086bf9483ab"  # the pool C5 ruled on (v1): the
+#                                              same 97 columns; group D is out at every T
 PRIMARY_TFS: tuple[str, ...] = ("15m", "1h", "4h", "1d")
 TF_CODE = {"15m": 0, "1h": 1, "4h": 2, "1d": 3}
 LEARNERS: tuple[str, ...] = ("nn", "lightgbm")
@@ -101,7 +100,11 @@ FIT_SPANS = ((pd.Timestamp("2003-01-01", tz="UTC"), pd.Timestamp("2006-01-01", t
 SEAL = pd.Timestamp("2018-01-01", tz="UTC")
 LEARN_OLD_TFS: tuple[str, ...] = ("4h", "1d")               # v2 ruling section 3: 2003-05 intraday bars fail quality
 BOUND_EPS = 1e-12
-Verdict = Literal["PASS", "NULL", "ABSTAIN", "HARMFUL", "NOT_READY"]
+# a learn read is a development score, never a PASS (ruling 2026-12-24 section 2)
+Verdict = Literal["QUALIFIES", "NOT_QUALIFIED", "NOT_READY", "REPORT_ONLY"]
+NOMINABLE: tuple[str, ...] = ("15m", "1h", "4h")             # 1d is trained and reported alone (section 7)
+FINAL_SPANS = {WN.Window.CONFIRM.value: (pd.Timestamp("2018-01-01", tz="UTC"), pd.Timestamp("2025-10-01", tz="UTC")),
+               WN.Window.TEST_OLD.value: (pd.Timestamp("2008-02-01", tz="UTC"), pd.Timestamp("2010-01-01", tz="UTC"))}
 
 
 class KNotBooked(RuntimeError):
@@ -129,7 +132,11 @@ class EvaluatorRefused(PermissionError):
 
 
 class ModelSpec(FrozenRecord):
-    """Every constant of the fit and the read (card sections B1-B5, B7; errata 2, 13, 15)."""
+    """Every constant of the fit and the read (v1 card sections B1-B5, B7 and errata 2, 13, 15; v2 card sections 3-8)."""
+    round_no: int = 2
+    configs: tuple[str, ...] = CONFIGS
+    cells_scored: int = 16                      # every cell of the line scored up to this round (Bonferroni, reported)
+    synth_shifts_h: dict[str, tuple[int, ...]] = Field(default_factory=lambda: dict(BS.SHIFTS_H))
     oof_years: tuple[int, ...] = (2012, 2013, 2014, 2015, 2016, 2017)
     embargo_days: int = Field(5, ge=0)
     embargo_1d_days: int = Field(14, ge=0)      # v2: the 1d hold is 14 calendar days
@@ -161,15 +168,16 @@ class ModelSpec(FrozenRecord):
     boot_seed: int = 20261215
     mean_block_days: int = 20
     mean_block_weeks: int = 4
-    alpha: float = 0.05 / 6
+    alpha: float = 0.05
+    futility_alpha: float = 0.10
+    keep_alpha: float = 0.20
+    keep_other_max: float = 0.02
     n_min: int = 400
     year_min: int = 60
     coverage_min: float = 0.80
-    keep_min: float = 0.05
     kept_min: int = 150
-    years_pos_min: int = 3
+    years_pos_min: int = 4
     stress: float = 1.5
-    p5_margin: float = -0.02
     cost_r_max: float = 0.25
     room_r_min: float = 1.0
     rand_draws: int = 100
@@ -178,7 +186,7 @@ class ModelSpec(FrozenRecord):
     k_eff_extra: int = 39
     rule_cap: int = 40
     rule_depth: int = 3
-    rule_min_folds: int = 2
+    rule_min_folds: int = 3
     rule_min_seeds: int = 3
     h_rows: int = 2000
     h_top: int = 6
@@ -281,20 +289,20 @@ def assert_fit_windows(events: pd.DataFrame) -> None:
     """Every row decided in learn_old [2003, 2006) or learn [2010, 2018) with its horizon before 2018-01-01."""
     if not len(events):
         return
-    holdout_guard.refuse(events, what="box-learn-v1 rows", col="decision_utc")
+    holdout_guard.refuse(events, what="box-learn rows", col="decision_utc")
     dec = utc_index(events["decision_utc"])
     ok = np.zeros(len(dec), dtype=bool)
     for lo, hi in FIT_SPANS:
         ok |= np.asarray((dec >= lo) & (dec < hi))
     if not ok.all():
-        raise WindowRefused(f"{int((~ok).sum())} box-learn-v1 row(s) outside learn_old/learn, first "
+        raise WindowRefused(f"{int((~ok).sum())} box-learn row(s) outside learn_old/learn, first "
                             f"{dec[~ok].min()}: test_old and confirm are read only by the evaluator (section B6)")
     old = np.asarray(dec < FIT_SPANS[1][0]) & ~events["tf"].astype(str).isin(LEARN_OLD_TFS).to_numpy()
     if old.any():
         raise WindowRefused(f"{int(old.sum())} row(s) of learn_old outside {LEARN_OLD_TFS} (v2 ruling section 3)")
     end = utc_index(events["horizon_end_utc"])
     if bool(np.asarray(end.isna() | (end >= SEAL)).any()):
-        raise WindowRefused("a box-learn-v1 label horizon unknown or at/after 2018-01-01 (assert_sealed)")
+        raise WindowRefused("a box-learn label horizon unknown or at/after 2018-01-01 (assert_sealed)")
 
 
 def train_mask(events: pd.DataFrame, year: int, spec: ModelSpec) -> np.ndarray:
@@ -516,11 +524,11 @@ def c5_failed(path: Path | str = C5_RESULT, *, required: bool) -> tuple[str, ...
     p = Path(path)
     if not p.exists():
         if required:
-            raise C5Missing(f"box-learn-v1: no C5 result at {p}; the official fit is refused until it exists")
+            raise C5Missing(f"box-learn: no C5 result at {p}; the official fit is refused until it exists")
         return ()
     rep = json.loads(p.read_text())
-    if "pool_sha256" in rep and rep["pool_sha256"] != POOL_SHA256:
-        raise ValueError(f"C5 result is for pool {str(rep['pool_sha256'])[:12]}, not {POOL_SHA256[:12]}")
+    if "pool_sha256" in rep and rep["pool_sha256"] != C5_POOL_SHA256:
+        raise ValueError(f"C5 result is for pool {str(rep['pool_sha256'])[:12]}, not {C5_POOL_SHA256[:12]}")
     if "masked_D_columns" in rep:                       # the binding rerun's format (errata rev 5b item 20)
         failed = tuple(rep["masked_D_columns"])
     elif "failed" in rep:
@@ -728,12 +736,12 @@ def _coverage(x_te: pd.DataFrame, x_tr: pd.DataFrame, tf_te: np.ndarray, tf_tr: 
 
 
 def _fold(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, learner: str, year: int, seeds: Sequence[int],
-          threads: int, planted: np.ndarray | None, keep_train: bool) -> dict[str, Any] | None:
+          threads: int, planted: np.ndarray | None, keep_train: bool, synthetic: bool) -> dict[str, Any] | None:
     ev = inputs.events
     real = real_rows(ev)
     pool_tr = train_mask(ev, year, spec)
     tr = np.flatnonzero(pool_tr & real)                 # selection, scaler, C_best, coverage, early stopping, rules
-    fit = np.flatnonzero(pool_tr)                       # the loss: the same rows plus the purged synthetic ones
+    fit = np.flatnonzero(pool_tr) if synthetic else tr  # the loss: the same rows plus the purged synthetic ones
     te = np.flatnonzero((ev["year"].to_numpy() == year) & real)
     if not len(tr) or not len(te):
         return None
@@ -816,10 +824,10 @@ def _fold(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, learner: str, yea
 
 def walk_forward(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, learner: str, *,
                  years: Sequence[int] | None = None, seeds: Sequence[int] | None = None, threads: int = 8,
-                 planted: np.ndarray | None = None, keep_train: bool = False,
+                 planted: np.ndarray | None = None, keep_train: bool = False, synthetic: bool = True,
                  log: Callable[[str], None] | None = None) -> Decisions:
     """The OOF decisions over `years` (default the card's 2012-17), fold by fold (`_fold`). Touches the outcomes of
-    training rows only."""
+    training rows only. `synthetic` False: the synthetic rows are left out of the loss too (C0)."""
     if learner not in LEARNERS:
         raise ValueError(f"learner {learner!r} not in {LEARNERS}")
     if learner == "lightgbm" and lgb is None:  # pragma: no cover
@@ -827,7 +835,7 @@ def walk_forward(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, learner: s
     seeds = tuple(spec.seeds if seeds is None else seeds)
     parts = []
     for y in (spec.oof_years if years is None else years):
-        f = _fold(inputs, outcomes, spec, learner, int(y), seeds, threads, planted, keep_train)
+        f = _fold(inputs, outcomes, spec, learner, int(y), seeds, threads, planted, keep_train, synthetic)
         if f is not None:
             parts.append((int(y), f))
             if log:
@@ -988,6 +996,7 @@ def week_se(values: np.ndarray, weeks: np.ndarray) -> float:
 
 # ------------------------------------------------------------------------------------------------ the gate
 class CellStats(FrozenRecord):
+    config: str = "C0"
     learner: str
     tf: str
     n: int
@@ -997,7 +1006,7 @@ class CellStats(FrozenRecord):
     filled_kept_n: int
     kept_atr: float | None             # per filled kept trade, ATR_T
     lo_kept_atr: float | None
-    ub_kept_atr: float | None
+    ub90_kept_atr: float | None        # the futility rule's one-sided 90 % bound (section 4)
     kept_r: float | None               # own R, clipped +-10
     lo_kept_r: float | None
     d_best: float                      # per candidate, ATR_T
@@ -1008,8 +1017,10 @@ class CellStats(FrozenRecord):
     lo_d_perm: float | None
     years_pos: int
     stress_atr: float | None           # per filled kept trade at 1.5x cost
-    nn_minus_gbm: float | None         # per candidate (P5; NN cells)
     seed_ok: bool
+    win_rate: float | None = None               # share of filled kept trades with net > 0
+    breakeven_win_rate: float | None = None     # mean net loss / (mean net win + mean net loss)
+    lo_bonferroni: dict[str, float | None] = Field(default_factory=dict)   # the bounds at alpha / cells_scored
     v_model: float = 0.0               # reported: per candidate, no-fill = 0
     v_all: float = 0.0
     v_best: float = 0.0
@@ -1029,7 +1040,10 @@ def _pos(b: float | None) -> bool:
 
 
 def verdict(c: CellStats, spec: ModelSpec = FROZEN) -> CellStats:
-    """Section B5, in order: NOT_READY, HARMFUL, ABSTAIN, PASS (P1, P1b, P2, P3, P4, P5 for the NN), else NULL."""
+    """Whether a cell may be nominated (ruling 2026-12-24 section 4, point 3), a development score and never a PASS:
+    REPORT_ONLY at 1d, NOT_READY on too few rows, coverage or an unstable NN, else every condition or NOT_QUALIFIED."""
+    if c.tf not in NOMINABLE:
+        return c.model_copy(update={"verdict": "REPORT_ONLY", "failed": ()})
     nr = [w for w, bad in (
         (f"n {c.n} < {spec.n_min}", c.n < spec.n_min),
         (f"coverage {c.coverage:.3f} < {spec.coverage_min}", c.coverage < spec.coverage_min),
@@ -1037,29 +1051,69 @@ def verdict(c: CellStats, spec: ModelSpec = FROZEN) -> CellStats:
         *((f"year {y}: {k} < {spec.year_min}", k < spec.year_min) for y, k in c.rows_per_year.items())) if bad]
     if nr:
         return c.model_copy(update={"verdict": "NOT_READY", "failed": tuple(nr)})
-    if c.keep_share >= spec.keep_min and c.ub_kept_atr is not None and c.ub_kept_atr < -BOUND_EPS:
-        return c.model_copy(update={"verdict": "HARMFUL", "failed": ()})
-    if c.keep_share < spec.keep_min:
-        return c.model_copy(update={"verdict": "ABSTAIN", "failed": ()})
-    checks = {"P1": _pos(c.lo_kept_r), "P1b": _pos(c.lo_kept_atr),
-              "P2": _pos(c.lo_d_best) and _pos(c.lo_d_rand) and _pos(c.lo_d_perm),
-              "P3": c.filled_kept_n >= spec.kept_min and c.years_pos >= spec.years_pos_min,
-              "P4": c.stress_atr is not None and c.stress_atr > 0}
-    if c.learner == "nn":
-        checks["P5"] = c.nn_minus_gbm is not None and c.nn_minus_gbm >= spec.p5_margin - 1e-12
+    checks = {"net": _pos(c.kept_r) and _pos(c.kept_atr),
+              "controls": _pos(c.lo_d_best) and _pos(c.lo_d_rand) and _pos(c.lo_d_perm),
+              "trades": c.filled_kept_n >= spec.kept_min, "years": c.years_pos >= spec.years_pos_min,
+              "stress": _pos(c.stress_atr)}
     failed = tuple(k for k, ok in checks.items() if not ok)
-    return c.model_copy(update={"verdict": "PASS" if not failed else "NULL", "failed": failed})
+    return c.model_copy(update={"verdict": "QUALIFIES" if not failed else "NOT_QUALIFIED", "failed": failed})
 
 
-def winner(nn: CellStats | None, gbm: CellStats | None) -> str | None:
-    """Per T: the NN if it PASSes; LightGBM if the NN fails only P5 (or is UNSTABLE / not read) and LightGBM passes
-    P1-P4; else none."""
-    if nn is not None and nn.verdict == "PASS":
-        return "nn"
-    if gbm is not None and gbm.verdict == "PASS":
-        if nn is None or nn.verdict == "NOT_READY" or (nn.verdict == "NULL" and nn.failed == ("P5",)):
-            return "lightgbm"
-    return None
+class KeepTest(FrozenRecord):
+    """C1 against C0 of one learner on the same events (ruling 2026-12-24 section 6)."""
+    kept: bool
+    diff_4h: float
+    lo80_4h: float | None
+    years_pos: int
+    other: dict[str, float]            # the paired difference at every other T; 1d decides nothing
+    live: Literal[False] = False
+
+
+def keep_test(c0: Decisions, c1: Decisions, inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, *,
+              tfs: Sequence[str] = PRIMARY_TFS) -> KeepTest:
+    """`tfs`: the T whose outcomes may be read (an UNSTABLE NN cell's never are)."""
+    if not c0.frame[["idx", "tf"]].equals(c1.frame[["idx", "tf"]]):
+        raise ValueError("the keep test pairs the same out-of-fold events")
+    use = c0.frame["tf"].astype(str).isin(tfs).to_numpy()
+    fr = c0.frame[use]
+    idx = fr["idx"].to_numpy(int)
+    d = policy_value(c1, inputs, outcomes, use) - policy_value(c0, inputs, outcomes, use)
+    tf, yr = fr["tf"].astype(str).to_numpy(), fr["year"].to_numpy(int)
+    by = {str(t): float(d[tf == t].mean()) for t in np.unique(tf)}
+    f = tf == "4h"
+    ev = inputs.events.iloc[idx[f]]
+    lo = cluster_bounds(d[f], ev["week"].to_numpy(), ev["day"].to_numpy(), spec, spec.keep_alpha)[0]
+    ypos = sum(1 for y in spec.oof_years if (f & (yr == y)).any() and d[f & (yr == y)].mean() > 0)
+    ok = (by.get("4h", 0.0) > 0 and ypos >= spec.years_pos_min and _pos(lo)
+          and all(by.get(t, 0.0) >= -spec.keep_other_max for t in ("15m", "1h")))
+    return KeepTest(kept=bool(ok), diff_4h=by.get("4h", 0.0), lo80_4h=lo, years_pos=int(ypos),
+                    other={t: v for t, v in by.items() if t != "4h"})
+
+
+class Nominee(FrozenRecord):
+    config: str
+    learner: str
+    tfs: tuple[str, ...]
+    mean_v: float                      # the mean per-candidate net in ATR over its qualifying T
+    live: Literal[False] = False
+
+
+def nominee(cells: Mapping[str, Mapping[str, CellStats]], keep: Mapping[str, KeepTest | None]) -> Nominee | None:
+    """The round's best candidate for the line's one nomination (section 4, point 3): one learner, one configuration
+    and its qualifying T, the highest mean per-candidate net in ATR across them. C1 only where its keep test held."""
+    best: Nominee | None = None
+    for name, by_tf in cells.items():
+        config, learner = name.split("/")
+        k = keep.get(learner)
+        if config != "C0" and not (k is not None and k.kept):
+            continue
+        tfs = tuple(t for t in NOMINABLE if t in by_tf and by_tf[t].verdict == "QUALIFIES")
+        if not tfs:
+            continue
+        v = float(np.mean([by_tf[t].v_model for t in tfs]))
+        if best is None or v > best.mean_v:
+            best = Nominee(config=config, learner=learner, tfs=tfs, mean_v=v)
+    return best
 
 
 def _mix(frame: pd.DataFrame) -> dict[str, dict[str, int]]:
@@ -1080,19 +1134,35 @@ def _dsr(x: np.ndarray, k_eff: int | None) -> float | None:
     return deflated_sharpe(sr, int(k_eff), len(x), float(skew(x)), float(kurtosis(x, fisher=False)), 1.0 / len(x))
 
 
+def policy_value(dec: Decisions, inputs: Inputs, outcomes: Outcomes, use: np.ndarray) -> np.ndarray:
+    """The realised net in ATR_T of the out-of-fold candidates `use` under `dec`, a skip or no fill 0."""
+    fr = dec.frame[use]
+    idx = fr["idx"].to_numpy(int)
+    v = _val(outcomes.take(idx), inputs.mask[idx], fr["tpl"].to_numpy(int))
+    return np.where(fr["kept"].to_numpy(bool), v, 0.0)
+
+
+def _win_rates(net: np.ndarray) -> tuple[float | None, float | None]:
+    """The win rate and the one at which these wins and losses net to 0; both on net results, costs inside."""
+    if not len(net):
+        return None, None
+    win, loss = net[net > 0], -net[net <= 0]
+    w, x = float(win.mean()) if len(win) else 0.0, float(loss.mean()) if len(loss) else 0.0
+    return float(len(win) / len(net)), (x / (w + x) if w + x > 0 else None)
+
+
 def score(dec: Decisions, inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, *, seed_read: SeedGateRead | None,
-          gbm: Decisions | None = None, gbm_values: Mapping[int, float] | None = None, k_eff: int | None = None
-          ) -> dict[str, CellStats]:
-    """Per T, the CellStats and verdict of `dec` (section B5). An NN read needs the seed gate run on these very
-    decisions (`SeedGateFirst`); an UNSTABLE NN cell is NOT_READY and its OOF outcomes are never taken. P5 compares
-    with LightGBM's per-candidate value (`gbm_values`, idx -> V) or `gbm` decisions."""
+          config: str = "C0", k_eff: int | None = None) -> dict[str, CellStats]:
+    """Per T, the CellStats and verdict of `dec`. An NN read needs the seed gate run on these very decisions
+    (`SeedGateFirst`); an UNSTABLE NN cell is NOT_READY and its OOF outcomes are never taken."""
     if dec.learner == "nn":
         if seed_read is None or seed_read.decisions_sha != dec.sha():
-            raise SeedGateFirst("box-learn-v1: the NN's OOF outcomes are read only after the seed-stability gate on "
+            raise SeedGateFirst("box-learn-v2: the NN's OOF outcomes are read only after the seed-stability gate on "
                                 "the same decisions (section B3)")
     cls = np.asarray(feas_class(inputs.take(dec.frame["idx"].to_numpy(int)))) if len(dec.frame) else np.array([])
     cells: dict[str, CellStats] = {}
     rng = np.random.default_rng(spec.boot_seed)
+    tight = spec.alpha / spec.cells_scored
     for tf in sorted(dec.frame["tf"].astype(str).unique()):
         sel = (dec.frame["tf"].astype(str) == tf).to_numpy()
         fr = dec.frame[sel].reset_index(drop=True)
@@ -1102,11 +1172,11 @@ def score(dec: Decisions, inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, *
         keep = float(fr["kept"].mean()) if len(fr) else 0.0
         seed_ok = True if dec.learner != "nn" else bool(seed_read and seed_read.passed.get(tf, False))
         if not seed_ok:
-            cells[tf] = verdict(CellStats(learner=dec.learner, tf=tf, n=len(fr), rows_per_year=per_year, coverage=cov,
-                                          keep_share=keep, filled_kept_n=0, kept_atr=None, lo_kept_atr=None,
-                                          ub_kept_atr=None, kept_r=None, lo_kept_r=None, d_best=0.0, lo_d_best=None,
-                                          d_rand=0.0, lo_d_rand=None, d_perm=0.0, lo_d_perm=None, years_pos=0,
-                                          stress_atr=None, nn_minus_gbm=None, seed_ok=False), spec)
+            cells[tf] = verdict(CellStats(config=config, learner=dec.learner, tf=tf, n=len(fr), rows_per_year=per_year,
+                                          coverage=cov, keep_share=keep, filled_kept_n=0, kept_atr=None,
+                                          lo_kept_atr=None, ub90_kept_atr=None, kept_r=None, lo_kept_r=None, d_best=0.0,
+                                          lo_d_best=None, d_rand=0.0, lo_d_rand=None, d_perm=0.0, lo_d_perm=None,
+                                          years_pos=0, stress_atr=None, seed_ok=False), spec)
             continue
         idx = fr["idx"].to_numpy(int)
         out = outcomes.take(idx)                        # the OOF outcomes: after the seed gate only
@@ -1126,45 +1196,33 @@ def score(dec: Decisions, inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, *
         fk = kept & (tp >= 0) & out.filled[i, t] & mask[i, t]
         wk, dy = fr["week"].to_numpy(), fr["day"].to_numpy()
         ka, kr = out.atr[i, t][fk], out.r[i, t][fk]
-        lo_a, ub_a = cluster_bounds(ka, wk[fk], dy[fk], spec) if fk.sum() > 1 else (None, None)
-        lo_r, _ = cluster_bounds(kr, wk[fk], dy[fk], spec) if fk.sum() > 1 else (None, None)
-        ypos = sum(1 for y in spec.oof_years
-                   if (fk & (fr["year"].to_numpy() == y)).any()
-                   and float(np.mean(out.atr[i, t][fk & (fr["year"].to_numpy() == y)])) > 0)
-        nm = None
-        if dec.learner == "nn":
-            gv = dict(gbm_values or {})
-            if gbm is not None and not gv:
-                gv = gbm_values_of(gbm, inputs, outcomes, idx_only=idx)
-            if gv:
-                nm = float(np.mean(v - np.array([gv.get(int(j), 0.0) for j in idx])))
-        cs = CellStats(learner=dec.learner, tf=tf, n=len(fr), rows_per_year=per_year, coverage=cov, keep_share=keep,
-                       filled_kept_n=int(fk.sum()), kept_atr=float(ka.mean()) if len(ka) else None,
-                       lo_kept_atr=lo_a, ub_kept_atr=ub_a, kept_r=float(kr.mean()) if len(kr) else None,
-                       lo_kept_r=lo_r, d_best=float(np.mean(v - v_best)),
-                       lo_d_best=cluster_bounds(v - v_best, wk, dy, spec)[0], d_rand=float(np.mean(v - v_rand)),
-                       lo_d_rand=cluster_bounds(v - v_rand, wk, dy, spec)[0], d_perm=float(np.mean(v - e_dec)),
-                       lo_d_perm=cluster_bounds(v - e_dec, wk, dy, spec)[0], years_pos=int(ypos),
-                       stress_atr=float(out.stress_atr[i, t][fk].mean()) if fk.any() else None, nn_minus_gbm=nm,
-                       seed_ok=True, v_model=float(v.mean()), v_all=float(v_all.mean()), v_best=float(v_best.mean()),
+
+        def lo(x: np.ndarray, a: float, rows: np.ndarray, wk: np.ndarray = wk, dy: np.ndarray = dy) -> float | None:
+            return cluster_bounds(x, wk[rows], dy[rows], spec, a)[0] if rows.sum() > 1 else None
+        every = np.ones(len(fr), dtype=bool)
+        ub90 = cluster_bounds(ka, wk[fk], dy[fk], spec, spec.futility_alpha)[1] if fk.sum() > 1 else None
+        diffs = {"d_best": v - v_best, "d_rand": v - v_rand, "d_perm": v - e_dec}
+        wide: dict[str, Any] = {**{k: float(x.mean()) for k, x in diffs.items()},
+                                **{f"lo_{k}": lo(x, spec.alpha, every) for k, x in diffs.items()}}
+        yr = fr["year"].to_numpy()
+        ypos = sum(1 for y in spec.oof_years if (fk & (yr == y)).any() and float(out.atr[i, t][fk & (yr == y)].mean()) > 0)
+        wr, be = _win_rates(ka)
+        cs = CellStats(config=config, learner=dec.learner, tf=tf, n=len(fr), rows_per_year=per_year, coverage=cov,
+                       keep_share=keep, filled_kept_n=int(fk.sum()), kept_atr=float(ka.mean()) if len(ka) else None,
+                       lo_kept_atr=lo(ka, spec.alpha, fk), ub90_kept_atr=ub90,
+                       kept_r=float(kr.mean()) if len(kr) else None, lo_kept_r=lo(kr, spec.alpha, fk),
+                       **wide, years_pos=int(ypos),
+                       stress_atr=float(out.stress_atr[i, t][fk].mean()) if fk.any() else None, seed_ok=True,
+                       win_rate=wr, breakeven_win_rate=be,
+                       lo_bonferroni={"kept_atr": lo(ka, tight, fk), "kept_r": lo(kr, tight, fk),
+                                      **{k: lo(x, tight, every) for k, x in diffs.items()}},
+                       v_model=float(v.mean()), v_all=float(v_all.mean()), v_best=float(v_best.mean()),
                        v_rand=float(v_rand.mean()),
                        net_usd_per_trade=float(out.usd[i, t][fk].mean()) if fk.any() else None,
                        cost_r=float(np.nanmean(out.cost_r[i, t][fk])) if fk.any() else None, mix=_mix(fr),
                        dsr=_dsr(ka, k_eff), k_eff=k_eff)
         cells[tf] = verdict(cs, spec)
     return cells
-
-
-def gbm_values_of(gbm: Decisions, inputs: Inputs, outcomes: Outcomes, idx_only: np.ndarray | None = None
-                  ) -> dict[int, float]:
-    """LightGBM's per-candidate value (C_gbm, P5), keyed by event idx."""
-    fr = gbm.frame
-    if idx_only is not None:
-        fr = fr[fr["idx"].isin(idx_only)]
-    idx = fr["idx"].to_numpy(int)
-    out = outcomes.take(idx)
-    v = np.where(fr["kept"].to_numpy(bool), _val(out, inputs.mask[idx], fr["tpl"].to_numpy(int)), 0.0)
-    return dict(zip(idx.tolist(), v.tolist(), strict=True))
 
 
 # ------------------------------------------------------------------------------------------------ leak suite
@@ -1192,7 +1250,8 @@ def _leak_seeds(spec: ModelSpec, learner: str) -> tuple[int, ...]:
 
 
 def shuffle_leg(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, learner: str, *,
-                years: Sequence[int] | None = None, threads: int = 8) -> dict[str, Any]:
+                years: Sequence[int] | None = None, threads: int = 8,
+                synthetic: bool = True) -> dict[str, Any]:
     """Labels permuted (whole event rows) within T x feasibility class; both info deltas inside +-4 SE."""
     cls = np.char.add(feas_class(inputs, with_side=False), np.where(real_rows(inputs.events), "|r", "|s"))
     rng = np.random.default_rng(spec.boot_seed)
@@ -1201,38 +1260,41 @@ def shuffle_leg(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, learner: st
         idx = np.flatnonzero(cls == c)
         perm[idx] = rng.permutation(idx)
     shuf = outcomes.permuted(perm)
-    dec = walk_forward(inputs, shuf, spec, learner, years=years, seeds=_leak_seeds(spec, learner), threads=threads)
+    dec = walk_forward(inputs, shuf, spec, learner, years=years, seeds=_leak_seeds(spec, learner), threads=threads,
+                       synthetic=synthetic)
     d = _info(dec, inputs, shuf, with_side=True)
     ok = abs(d["mean"]) <= spec.shuffle_se * d["se"] and abs(d["choice_mean"]) <= spec.shuffle_se * d["choice_se"]
     return {**d, "ok": bool(ok)}
 
 
 def planted_leg(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, learner: str, *,
-                years: Sequence[int] | None = None, threads: int = 8) -> dict[str, Any]:
+                years: Sequence[int] | None = None, threads: int = 8,
+                synthetic: bool = True) -> dict[str, Any]:
     """A planted column (the realised ATR_T of the most often feasible template, 0 where infeasible, plus noise of
     its own size) replaces the last selected column; the pipeline must find it: an info delta - 1.645 SE > 0."""
     t_star = int(np.argmax(inputs.mask.mean(0)))
     a = np.where(inputs.mask[:, t_star], np.nan_to_num(outcomes._a["atr"][:, t_star], nan=0.0), 0.0)
     noise = np.random.default_rng(spec.boot_seed).normal(0.0, float(np.std(a)) or 1.0, len(a))
     dec = walk_forward(inputs, outcomes, spec, learner, years=years, seeds=_leak_seeds(spec, learner),
-                       threads=threads, planted=a + noise)
+                       threads=threads, planted=a + noise, synthetic=synthetic)
     d = _info(dec, inputs, outcomes, with_side=True)
     caught = (d["mean"] - spec.planted_z * d["se"] > 0) or (d["choice_mean"] - spec.planted_z * d["choice_se"] > 0)
     return {**d, "caught": bool(caught)}
 
 
 def truncation_leg(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, learner: str, *,
-                   years: Sequence[int] | None = None, threads: int = 8) -> bool:
+                   years: Sequence[int] | None = None, threads: int = 8, synthetic: bool = True) -> bool:
     """Each fold's decisions are bit-identical when every row decided after its year is cut."""
     seeds = _leak_seeds(spec, learner)
     same = True
     dec_ns = epoch_ns(utc_index(inputs.events["decision_utc"]))
     for y in (spec.oof_years if years is None else years):
-        full = walk_forward(inputs, outcomes, spec, learner, years=(y,), seeds=seeds, threads=threads)
+        full = walk_forward(inputs, outcomes, spec, learner, years=(y,), seeds=seeds, threads=threads,
+                            synthetic=synthetic)
         cut_at = pd.Timestamp(f"{int(y) + 1}-01-01", tz="UTC").value
         keep = np.flatnonzero(dec_ns < cut_at)
         cut = walk_forward(inputs.take(keep), outcomes.with_rows(keep), spec, learner, years=(y,), seeds=seeds,
-                           threads=threads)
+                           threads=threads, synthetic=synthetic)
         cols = ["idx", "tpl", "best", "kept"]
         c = cut.frame[cols].copy()
         c["idx"] = keep[c["idx"].to_numpy(int)]                 # back to positions in the full rows
@@ -1303,55 +1365,68 @@ class DataLegs(FrozenRecord):
 
 
 class LeakRead(FrozenRecord):
+    """Booleans only (ruling 2026-12-24 section 1.5): the planted and truncation legs run on real labels, before the look
+    is spent. Keyed config/learner."""
     data: DataLegs
-    shuffle: dict[str, dict[str, Any]]
-    planted: dict[str, dict[str, Any]]
+    shuffle: dict[str, bool]
+    planted: dict[str, bool]
     truncation: dict[str, bool]
     live: Literal[False] = False
 
     @property
     def passed(self) -> bool:
-        return (self.data.fill_ok and self.data.prefix_ok and self.data.upstream_ok
-                and all(v["ok"] for v in self.shuffle.values()) and all(v["caught"] for v in self.planted.values())
-                and all(self.truncation.values()))
+        return (self.data.fill_ok and self.data.prefix_ok and self.data.upstream_ok and bool(self.shuffle)
+                and all(self.shuffle.values()) and all(self.planted.values()) and all(self.truncation.values()))
 
 
 def leak_suite(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, data: DataLegs, *, threads: int = 8,
                learners: Sequence[str] = LEARNERS, log: Callable[[str], None] | None = None) -> LeakRead:
-    """Section B4, binding before any OOF statistic: the data legs first (no fit if they fail), then per learner the
-    shuffle, planted and truncation legs."""
+    """Section B4, binding before any OOF statistic: the data legs first (no fit if they fail), then per configuration
+    and learner the shuffle, planted and truncation legs."""
     if not (data.fill_ok and data.prefix_ok and data.upstream_ok):
         return LeakRead(data=data, shuffle={}, planted={}, truncation={})
     sh, pl, tr = {}, {}, {}
-    for ln in learners:
-        sh[ln] = shuffle_leg(inputs, outcomes, spec, ln, threads=threads)
-        pl[ln] = planted_leg(inputs, outcomes, spec, ln, threads=threads)
-        tr[ln] = truncation_leg(inputs, outcomes, spec, ln, threads=threads)
-        if log:
-            log(f"leak {ln}: shuffle {sh[ln]['ok']}, planted {pl[ln]['caught']}, truncation {tr[ln]}")
+    for cfg in spec.configs:
+        for ln in learners:
+            k = f"{cfg}/{ln}"
+            kw: dict[str, Any] = {"threads": threads, "synthetic": cfg != "C0"}
+            sh[k] = bool(shuffle_leg(inputs, outcomes, spec, ln, **kw)["ok"])
+            pl[k] = bool(planted_leg(inputs, outcomes, spec, ln, **kw)["caught"])
+            tr[k] = truncation_leg(inputs, outcomes, spec, ln, **kw)
+            if log:
+                log(f"leak {k}: shuffle {sh[k]}, planted {pl[k]}, truncation {tr[k]}")
     return LeakRead(data=data, shuffle=sh, planted=pl, truncation=tr)
 
 
 # ------------------------------------------------------------------------------------------------ K and the read
-def require_k_booked(registry_rows: Sequence[Mapping[str, Any]], tfs: Sequence[str],
-                     cells: Sequence[str] = LEARNERS) -> list[dict[str, Any]]:
-    """The booked trial rows of every (learner, T) cell: family box_learn_v1, config spec box-learn-v1, the cell, the
-    card sha and the pool sha (section 9). Any missing: KNotBooked, before any row is read."""
+def k_cells(spec: ModelSpec = FROZEN) -> tuple[str, ...]:
+    """The cells a round books, one K row each (card section 7): configuration x learner x T, 1d included, and the
+    combination table."""
+    return (*(f"{c}/{ln}/{tf}" for c in spec.configs for ln in LEARNERS for tf in PRIMARY_TFS), "rules")
+
+
+def k_row(cell: str, spec: ModelSpec = FROZEN) -> dict[str, Any]:
+    """What `require_k_booked` looks for in a booked row (the evaluator adds the rest)."""
+    return {"family": FAMILY, "config": {"spec": SPEC_ID, "round": spec.round_no, "cell": cell,
+                                         "card_sha256": CARD_SHA256, "pool": {"sha256": POOL_SHA256}}}
+
+
+def require_k_booked(registry_rows: Sequence[Mapping[str, Any]], spec: ModelSpec = FROZEN) -> list[dict[str, Any]]:
+    """The booked trial row of every cell of the round. Any missing: KNotBooked, before any row is read."""
     found = []
-    for tf in tfs:
-        for ln in cells:
-            want = f"{ln}/{tf}" if ln in LEARNERS else ln
-            hit = [dict(r) for r in registry_rows if is_trial(dict(r)) and r.get("family") == FAMILY
-                   and (r.get("config") or {}).get("spec") == SPEC_ID and (r.get("config") or {}).get("cell") == want
-                   and (r.get("config") or {}).get("card_sha256") == CARD_SHA256
-                   and ((r.get("config") or {}).get("pool") or {}).get("sha256") == POOL_SHA256]
-            if not hit:
-                raise KNotBooked(f"box-learn-v1: no booked K row for cell {want} (family {FAMILY}); refused")
-            found.append(hit[0])
+    for cell in k_cells(spec):
+        want = k_row(cell, spec)
+        hit = [dict(r) for r in registry_rows if is_trial(dict(r)) and r.get("family") == FAMILY
+               and all((r.get("config") or {}).get(k) == v for k, v in want["config"].items() if k != "pool")
+               and ((r.get("config") or {}).get("pool") or {}).get("sha256") == POOL_SHA256]
+        if not hit:
+            raise KNotBooked(f"box-learn-v2: no booked K row for round {spec.round_no} cell {cell} (family {FAMILY}); "
+                             "refused")
+        found.append(hit[0])
     return found
 
 
-CODE_FILES: tuple[str, ...] = (__file__, NN.__file__, BL.__file__, BF.__file__)
+CODE_FILES: tuple[str, ...] = (__file__, NN.__file__, BL.__file__, BF.__file__, BC.__file__, BS.__file__)
 
 
 def code_sha() -> str:
@@ -1361,61 +1436,81 @@ def code_sha() -> str:
     return h.hexdigest()
 
 
-def read_key(inputs: Inputs, spec: ModelSpec, *, family: str, window: str, label_hash: str) -> str:
-    """The id a read is booked under: the spec, the code (this module, the NN, labels, features), the events and the
-    label hash, the family and the window."""
+def read_parts(inputs: Inputs, spec: ModelSpec, *, family: str, window: str, label_hash: str) -> dict[str, Any]:
+    """What a read is booked under: the spec, the code (`CODE_FILES`), the events and the label hash, the family and
+    the window."""
     ev = hashlib.sha256("\n".join(inputs.events["event_id"].astype(str)).encode()).hexdigest()
-    blob = {"spec": spec.model_dump(mode="json"), "code": code_sha(), "events": ev, "label_hash": label_hash,
+    return {"spec": spec.model_dump(mode="json"), "code": code_sha(), "events": ev, "label_hash": label_hash,
             "family": family, "window": window, "c5_excluded": list(inputs.excluded)}
+
+
+def read_key(inputs: Inputs, spec: ModelSpec, *, family: str, window: str, label_hash: str) -> str:
+    """The sha256 of `read_parts`."""
+    blob = read_parts(inputs, spec, family=family, window=window, label_hash=label_hash)
     return hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest()
 
 
 class HistoryRead(FrozenRecord):
     read_key: str
+    round_no: int
     leak: LeakRead
-    seed_gate: SeedGateRead
-    cells: dict[str, dict[str, CellStats]]          # learner -> T -> stats
-    pooled: dict[str, dict[str, float]]              # reported only, decides nothing
-    winners: dict[str, str | None]
+    seed_gate: dict[str, SeedGateRead]               # configuration -> the NN's gate
+    cells: dict[str, dict[str, CellStats]]          # config/learner -> T -> stats
+    keep: dict[str, KeepTest | None]                 # learner -> C1 against C0 (None: a cell of it was not scored)
+    nominee: Nominee | None                          # the round's best candidate; the line nominates once, later
     selected: dict[str, dict[int, tuple[str, ...]]]
     k_eff: int
-    card_errata: str = CARD_ERRATA
     c5_excluded: tuple[str, ...] = ()
     live: Literal[False] = False
 
 
+Fits = dict[str, Decisions]                          # config/learner -> its out-of-fold decisions
+
+
 def history_read(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, *, registry_rows: Sequence[Mapping[str, Any]],
                  ledger: Path | str, booked_read: str, label_hash: str, k_eff: int, data_legs: DataLegs,
-                 threads: int = 8, log: Callable[[str], None] | None = None
-                 ) -> tuple[HistoryRead, Decisions, Decisions]:
-    """The learn OOF read 2014-17, once (module docstring order). `k_eff` is the registry's n_trials_effective; the
-    DSR is reported at k_eff + 39 (section 9: the rules row counts 40)."""
-    tfs = sorted(inputs.events["tf"].astype(str).unique())
-    require_k_booked(registry_rows, tfs)
+                 save: Callable[[LeakRead, Fits], str], threads: int = 8, log: Callable[[str], None] | None = None
+                 ) -> tuple[HistoryRead, Fits]:
+    """A round's learn read, once (module docstring order). `save` persists the leak read and the decisions and returns
+    their sha256; it runs before any out-of-fold statistic and a failure is fatal. Then the `scoring` row spends the
+    look, and only then are they scored. `k_eff` is the registry's n_trials_effective (the DSR's K adds 39)."""
+    require_k_booked(registry_rows, spec)
     if spec != FROZEN:
-        raise SpecNotFrozen("box-learn-v1: the read runs the card's frozen spec only")
+        raise SpecNotFrozen("box-learn-v2: the read runs the card's frozen spec only")
     assert_fit_windows(inputs.events)
     key = read_key(inputs, spec, family=FAMILY_MODEL, window="learn", label_hash=label_hash)
     if booked_read != key:
-        raise WN.ReadNotBooked(f"box-learn-v1: booked read {booked_read[:12]} is not this read's key {key[:12]}")
+        raise WN.ReadNotBooked(f"box-learn-v2: booked read {booked_read[:12]} is not this read's key {key[:12]}")
     WN.require_booked_read(ledger, FAMILY_MODEL, key)
     leak = leak_suite(inputs, outcomes, spec, data_legs, threads=threads, log=log)
     if not leak.passed:
-        raise LeakSuiteFailed(f"box-learn-v1 leak suite failed: {leak.model_dump()}")
-    gbm = walk_forward(inputs, outcomes, spec, "lightgbm", threads=threads, keep_train=True, log=log)
-    nn = walk_forward(inputs, outcomes, spec, "nn", threads=threads, keep_train=True, log=log)
-    sg = seed_gate(nn, spec)                                   # label-free, before any OOF outcome
+        raise LeakSuiteFailed(f"box-learn-v2 leak suite failed: {leak.model_dump()}")
+    fits = {f"{c}/{ln}": walk_forward(inputs, outcomes, spec, ln, threads=threads, keep_train=True, log=log,
+                                      synthetic=c != "C0") for c in spec.configs for ln in ("lightgbm", "nn")}
+    saved = save(leak, fits)
+    WN.record_scoring(ledger, FAMILY_MODEL, key=key, round_no=spec.round_no,
+                      ref={"read_key": key, "saved_sha256": saved, "decisions": {k: d.sha() for k, d in fits.items()}})
+    if log:
+        log("the look is spent: scoring")
+    return score_round(fits, leak, inputs, outcomes, spec, key=key, k_eff=k_eff), fits
+
+
+def score_round(fits: Fits, leak: LeakRead, inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, *, key: str, k_eff: int
+                ) -> HistoryRead:
+    """Every statistic of a round from its saved decisions: deterministic, so a crash in here is repeated from the
+    file (`rescore`), never refitted."""
     keff = int(k_eff) + spec.k_eff_extra
-    g_cells = score(gbm, inputs, outcomes, spec, seed_read=None, k_eff=keff)
-    gv = gbm_values_of(gbm, inputs, outcomes)
-    n_cells = score(nn, inputs, outcomes, spec, seed_read=sg, gbm_values=gv, k_eff=keff)
-    winners = {tf: winner(n_cells.get(tf), g_cells.get(tf)) for tf in tfs}
-    pooled = {ln: {"n": float(sum(c.n for c in cs.values())),
-                   "v_model": float(sum(c.v_model * c.n for c in cs.values()) / max(1, sum(c.n for c in cs.values())))}
-              for ln, cs in (("lightgbm", g_cells), ("nn", n_cells))}     # 15m+1h+4h, per candidate: decides nothing
-    return (HistoryRead(read_key=key, leak=leak, seed_gate=sg, cells={"lightgbm": g_cells, "nn": n_cells},
-                        pooled=pooled, winners=winners, selected={"lightgbm": gbm.selected, "nn": nn.selected},
-                        k_eff=keff, c5_excluded=inputs.excluded), gbm, nn)
+    gates = {c: seed_gate(fits[f"{c}/nn"], spec) for c in spec.configs}      # label-free, before any OOF outcome
+    cells = {k: score(d, inputs, outcomes, spec, seed_read=gates[k.split("/")[0]] if d.learner == "nn" else None,
+                      config=k.split("/")[0], k_eff=keff) for k, d in fits.items()}
+    keep: dict[str, KeepTest | None] = {}
+    for ln in LEARNERS if "C1" in spec.configs else ():
+        ok = [t for t in PRIMARY_TFS if ln != "nn" or all(gates[c].passed.get(t, False) for c in ("C0", "C1"))]
+        keep[ln] = keep_test(fits[f"C0/{ln}"], fits[f"C1/{ln}"], inputs, outcomes, spec, tfs=ok) \
+            if set(NOMINABLE) <= set(ok) else None
+    return HistoryRead(read_key=key, round_no=spec.round_no, leak=leak, seed_gate=gates, cells=cells, keep=keep,
+                       nominee=nominee(cells, keep), selected={k: d.selected for k, d in fits.items()}, k_eff=keff,
+                       c5_excluded=inputs.excluded)
 
 
 # ------------------------------------------------------------------------------------------------ rules (B7)
@@ -1473,7 +1568,7 @@ def _match(x: pd.DataFrame, conds: Sequence[tuple[str, str, float]]) -> np.ndarr
 def discover_rules(dec: Decisions, inputs: Inputs, outcomes: Outcomes, spec: ModelSpec) -> RuleRead:
     """Section B7 on training rows only: per fold, seed and T a depth-<=3 surrogate tree of the model's in-sample
     action (template or skip), thresholds snapped to training deciles; a rule is (<= 3 conditions, T, template), kept
-    when it appears in >= 2 of the folds and >= 3 of the seeds (NN; LightGBM: folds only), ranked by training net R
+    when it appears in >= 3 of the folds and >= 3 of the seeds (NN; LightGBM: folds only), ranked by training net R
     per filled matched trade, at most 40."""
     from sklearn.tree import DecisionTreeClassifier
     seen: dict[tuple[Any, ...], dict[str, set[int]]] = {}
@@ -1593,43 +1688,54 @@ def interaction_report(dec: Decisions, inputs: Inputs, spec: ModelSpec, threads:
     return {"h_rows": int(len(rows)), "friedman_h": {f"{names[j]}*{names[k]}": v for (j, k), v in h.items()}}
 
 
-def rules_read(dec: Decisions, inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, *, ledger: Path | str,
-               booked_read: str, label_hash: str) -> RuleRead:
-    """The combination read under its own read-once key (`box_learn_v1/rules`, learn), booked by the caller."""
-    key = read_key(inputs, spec, family=FAMILY_RULES, window="learn", label_hash=label_hash)
-    if booked_read != key:
-        raise WN.ReadNotBooked(f"box-learn-v1 rules: booked read {booked_read[:12]} is not this read's key {key[:12]}")
-    WN.require_booked_read(ledger, FAMILY_RULES, key)
-    return discover_rules(dec, inputs, outcomes, spec)
+def combination_table(hr: HistoryRead, fits: Fits, inputs: Inputs, outcomes: Outcomes, spec: ModelSpec) -> RuleRead:
+    """The round's one combination table (K row `rules`; descriptive, training rows only, decides nothing). Per learner
+    the retained configuration (C1 where its keep test held); per T the NN's actions where its seed gate passed, else
+    LightGBM's."""
+    cfg = {ln: "C1" if (k := hr.keep.get(ln)) is not None and k.kept else "C0" for ln in LEARNERS}
+    stable = {tf for tf, ok in hr.seed_gate[cfg["nn"]].passed.items() if ok}
+    rn = discover_rules(fits[f"{cfg['nn']}/nn"], inputs, outcomes, spec)
+    rg = discover_rules(fits[f"{cfg['lightgbm']}/lightgbm"], inputs, outcomes, spec)
+    rules = [r for r in rn.rules if r.tf in stable] + [r for r in rg.rules if r.tf not in stable]
+    rules.sort(key=lambda r: -(r.train_net_r if r.train_net_r is not None else -np.inf))
+    return RuleRead(source=f"{cfg['nn']}/nn:{sorted(stable)} {cfg['lightgbm']}/lightgbm:rest",
+                    rules=tuple(rules[:spec.rule_cap]))
 
 
 # ------------------------------------------------------------------------------------------------ B6 (evaluator only)
-def evaluator_read(window: str, *, family: str, read_key: str | None, expected_key: str, ledger: Path | str,
-                   learn_pass: Mapping[str, str | None], run: Callable[[], Any]) -> Any:
-    """The evaluator's test_old / confirm entry point (section B6). Refuses unless explicitly invoked with the read
-    key equal to `expected_key`, for test_old or confirm, under `box_learn_v1/model` or `/rules`, with at least one
-    learn PASS cell; then books the read once (`windows.record_read_once`; a second read raises AlreadyRead) and only
-    then calls `run`. Never called by this module or by scripts/research/box_learn_stage_b.py."""
-    if window not in (WN.Window.TEST_OLD.value, WN.Window.CONFIRM.value):
+def assert_final_window(events: pd.DataFrame, window: str) -> None:
+    """The rows of a final read (ruling 2026-12-24 section 3): 15m, 1h or 4h, decided inside FINAL_SPANS with the label
+    horizon inside too. test_old starts at 2008-02-01: 2006-07 fails the intraday quality check."""
+    lo, hi = FINAL_SPANS[window]
+    dec, end = utc_index(events["decision_utc"]), utc_index(events["horizon_end_utc"])
+    if not len(events) or not events["tf"].astype(str).isin(NOMINABLE).all() or not real_rows(events).all():
+        raise WindowRefused(f"a {window} read takes real rows of {NOMINABLE} only, and at least one")
+    if not bool(np.asarray((dec >= lo) & (dec < hi) & (end < hi)).all()):
+        raise WindowRefused(f"a {window} row outside [{lo.date()}, {hi.date()}), or its horizon unknown or past the end")
+
+
+def evaluator_read(window: str, *, events: pd.DataFrame, read_key: str | None, expected_key: str, ledger: Path | str,
+                   nomination: Nominee | None, run: Callable[[], Any]) -> Any:
+    """The evaluator's entry point for the nominee's confirm veto and then its one test_old read. Refuses unless
+    explicitly invoked with the read key equal to `expected_key`, for the nominee's T, on rows inside the window
+    (`assert_final_window`); then books the read once (`windows.record_read_once`, which also checks the order and the
+    nomination) and only then calls `run`. Never called by this module or by scripts/research/box_learn_stage_b.py."""
+    if window not in FINAL_SPANS:
         raise EvaluatorRefused(f"evaluator_read is for test_old / confirm only, not {window!r}")
-    if family not in (FAMILY_MODEL, FAMILY_RULES):
-        raise EvaluatorRefused(f"family {family!r} is not box_learn_v2/model or /rules")
     if not read_key or read_key != expected_key:
         raise EvaluatorRefused("evaluator_read refused: invoke it explicitly with this read's key")
-    winners = {k: v for k, v in learn_pass.items() if v}
-    if not winners:
-        raise EvaluatorRefused("no learn PASS cell: test_old and confirm stay sealed (section B6, winner cells only)")
-    WN.record_read_once(ledger, family, window, ref={"read_key": read_key, "cells": winners})
+    if nomination is None or not nomination.tfs:
+        raise EvaluatorRefused("no nominee: test_old and confirm stay sealed")
+    if not set(events["tf"].astype(str)) <= set(nomination.tfs):
+        raise EvaluatorRefused(f"rows of a T that was not nominated {nomination.tfs}")
+    assert_final_window(events, window)
+    WN.record_read_once(ledger, FAMILY_MODEL, window, ref={"read_key": read_key, "nominee": nomination.model_dump()})
     return run()
 
 
-def b6_test_old(v_kept: np.ndarray, v_rand: np.ndarray, weeks: np.ndarray, kept_n: int, spec: ModelSpec = FROZEN
-                ) -> dict[str, Any]:
-    """Section B6 test_old (binding): one-sided p <= 0.05 on kept net > 0 and on delta vs C_rand > 0, ISO-week
-    clustered (stationary bootstrap); kept n >= 150, else NOT_READY with no second look."""
-    if kept_n < spec.kept_min:
-        return {"verdict": "NOT_READY", "kept_n": kept_n}
-
+def test_old_p(v_kept: np.ndarray, v_rand: np.ndarray, weeks: np.ndarray, spec: ModelSpec = FROZEN) -> float:
+    """One T's test_old p: the larger of the one-sided p on the net and on its difference to C_rand (both must hold),
+    ISO-week clustered stationary bootstrap."""
     def p_pos(v: np.ndarray) -> float:
         k = np.asarray(weeks).astype(str)
         uk, inv = np.unique(k, return_inverse=True)
@@ -1637,21 +1743,22 @@ def b6_test_old(v_kept: np.ndarray, v_rand: np.ndarray, weeks: np.ndarray, kept_
         c = np.bincount(inv, minlength=len(uk)).astype(float)
         idx = stationary_bootstrap_indices(len(uk), spec.boot, float(spec.mean_block_weeks), spec.boot_seed)
         means = s[idx].sum(1) / c[idx].sum(1)
-        return float(np.mean(means - means.mean() + 0.0 >= v.mean())) if len(v) else 1.0
-    p1, p2 = p_pos(np.asarray(v_kept, float)), p_pos(np.asarray(v_kept, float) - np.asarray(v_rand, float))
-    return {"verdict": "PASS" if p1 <= 0.05 and p2 <= 0.05 else "FAIL", "p_kept": p1, "p_vs_rand": p2,
-            "kept_n": kept_n}
+        return float(np.mean(means - means.mean() >= v.mean()))
+    a, b = np.asarray(v_kept, float), np.asarray(v_rand, float)
+    return max(p_pos(a), p_pos(a - b)) if len(a) else 1.0
 
 
-def bh_fdr(p: Sequence[float], q: float = 0.10) -> np.ndarray:
-    """Benjamini-Hochberg at q: the rejected hypotheses (section B7 confirmation)."""
-    pv = np.asarray(p, float)
-    n = len(pv)
-    if not n:
-        return np.zeros(0, dtype=bool)
-    order = np.argsort(pv)
-    ok = pv[order] <= q * (np.arange(1, n + 1) / n)
-    k = int(np.max(np.flatnonzero(ok))) + 1 if ok.any() else 0
-    rej = np.zeros(n, dtype=bool)
-    rej[order[:k]] = True
-    return rej
+test_old_p.__test__ = False                                      # type: ignore[attr-defined]  # not a pytest test
+
+
+def final_test(p: Mapping[str, float], kept_n: Mapping[str, int], spec: ModelSpec = FROZEN) -> dict[str, str]:
+    """test_old's verdict per nominated T: NOT_READY below `kept_min` kept trades, else PASS or FAIL by Holm at 5 % over
+    every nominated T (a NOT_READY one still counts in the correction)."""
+    out = {t: "NOT_READY" for t in p if kept_n[t] < spec.kept_min}
+    going = True
+    for i, t in enumerate(sorted(p, key=lambda t: 1.0 if t in out else p[t])):
+        if t in out:
+            continue
+        going = going and p[t] <= 0.05 / (len(p) - i)
+        out[t] = "PASS" if going else "FAIL"
+    return out
