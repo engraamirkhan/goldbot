@@ -417,6 +417,54 @@ def test_a_registry_row_with_a_malformed_identity_is_skipped_and_never_raises(tm
     assert _refusal(reg, 7, A12) is None and "no trial of the registry" in str(_refusal(reg, 8, B12))
 
 
+def _withdrawn_line() -> str:
+    """The withdrawal of trial #12 (A12), as its registry line."""
+    return json.dumps({"trial": 13, "ts": "2026-11-21T00:00:00", "config_hash": A12, "status": "withdrawn",
+                       "withdraws": {"ts": "2026-11-20T00:00:00", "config_hash": A12}})
+
+
+@pytest.mark.parametrize("damage", [lambda x: x[:-20], lambda x: x.replace("{", "", 1), lambda x: "\x00" * 40,
+                                    lambda x: x[:-9] + x, lambda x: json.dumps(x)])
+def test_a_registry_with_a_line_that_cannot_be_read_resolves_no_evidence_reference(tmp_path, damage):
+    """Trading-safety 2026-12-24: a damaged line was skipped, so a damaged withdrawal left its trial standing. What the
+    line said is unknown: no reference resolves, whichever trial it cites (fail closed), and nothing raises."""
+    ok, other = (_trial(12, A12, "2026-11-20T00:00:00"), _trial(14, B12, "2026-11-22T00:00:00"))
+    reg = tmp_path / "r.jsonl"
+    reg.write_text("\n".join([json.dumps(ok), damage(_withdrawn_line()), json.dumps(other)]) + "\n")
+    for number, h in ((12, A12), (14, B12)):
+        assert "line 2 of the registry cannot be read" in str(_refusal(reg, number, h))
+    reg.write_text("\n".join([json.dumps(ok), "", "  ", json.dumps(other)]) + "\n\n")          # blank lines are none
+    assert _refusal(reg, 12, A12) is None
+
+
+def test_a_registry_row_being_appended_is_read_again_until_it_is_whole(tmp_path, monkeypatch):
+    """A row longer than the writer's buffer reaches the file in pieces, so a reader can meet a last line with no
+    newline yet: it is read again, and the withdrawal it turns out to be counts."""
+    reg = _registry(tmp_path / "r.jsonl", _trial(12, A12, "2026-11-20T00:00:00"), _trial(14, B12, "2026-11-22T00:00:00"))
+    whole, line = reg.read_text(), _withdrawn_line()
+    reg.write_text(whole + line[:50])
+    waits: list[float] = []
+
+    def finish(s: float) -> None:
+        waits.append(s)
+        reg.write_text(whole + line + "\n")
+    monkeypatch.setattr(arms_mod, "_sleep", finish)
+    assert _refusal(reg, 14, B12) is None and len(waits) == 1
+    assert "withdrawn" in str(_refusal(reg, 12, A12))
+
+
+def test_a_last_registry_line_that_stays_torn_is_refused(tmp_path, monkeypatch):
+    """A writer that died part way leaves the tail for good: refused after the re-reads, and read once per version."""
+    reg = _registry(tmp_path / "r.jsonl", _trial(12, A12, "2026-11-20T00:00:00"))
+    reg.write_text(reg.read_text() + _withdrawn_line()[:50])
+    waits: list[float] = []
+    monkeypatch.setattr(arms_mod, "_sleep", waits.append)
+    assert "line 2 of the registry cannot be read" in str(_refusal(reg, 12, A12))
+    n = len(waits)
+    assert 0 < n <= 5 and sum(waits) <= 0.5
+    assert "cannot be read" in str(_refusal(reg, 12, A12)) and len(waits) == n
+
+
 def test_an_evidence_reference_is_demoted_when_the_registry_cannot_be_read(tmp_path, monkeypatch):
     """Fail closed, as the learning K-row check: no registry, no resolved pass."""
     monkeypatch.setattr(arms_mod, "REGISTRY_PATH", tmp_path / "missing.jsonl")

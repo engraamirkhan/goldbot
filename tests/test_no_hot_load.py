@@ -125,6 +125,28 @@ def test_a_start_that_cannot_read_the_arm_registry_says_so_and_the_configured_ar
     assert "arm_registry could not be read" in _health(tmp_path, eng).reason
 
 
+def test_a_start_over_an_arm_registry_that_fails_in_any_other_way_still_starts_the_engine_and_its_exits(
+        tmp_path, monkeypatch):
+    """Trading-safety 2026-12-24: `Database.read` raises StateDbError (a RuntimeError) when WAL mode is not returned.
+    Out of `Exploration.__init__` it stopped the start, and with it the exits the engine runs."""
+    from goldbot.db import Database
+    from goldbot.db.connection import StateDbError
+    from goldbot.engine import arm_registry
+    real = arm_registry.arm_ids
+
+    def no_wal(db: Database) -> list[str]:
+        with monkeypatch.context() as m:
+            m.setattr(Database, "read", lambda self: (_ for _ in ()).throw(StateDbError("journal_mode is delete")))
+            return real(db)
+    monkeypatch.setattr(arm_registry, "arm_ids", no_wal)
+    eng, pb = _engine(tmp_path, [_arm("peer")])
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    [said] = _reported(eng)
+    assert said["error"] == "StateDbError" and said["rows"] is None
+    assert [t.agent_id for t in eng.open.values()] == [exploration.PREFIX + "peer"]
+    assert "arm_registry could not be read" in _health(tmp_path, eng).reason
+
+
 # ---------------------------------------------------------------- held positions
 @pytest.mark.parametrize("registry", ["row", "empty", "unreadable"])
 def test_a_held_position_of_an_arm_no_longer_configured_is_closed_at_the_first_look_and_retried_until_it_fills(

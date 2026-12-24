@@ -13,7 +13,6 @@ registry was unread went with the load it waited for."""
 from __future__ import annotations
 
 import logging
-import sqlite3
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -44,13 +43,14 @@ def arm_ids(db: Database) -> list[str]:
 
 def report(eng: Engine, db: Database) -> Leftover | None:
     """At a block's start, on gold's book (one report an engine): the rows no arm was loaded from, journalled and
-    logged; None when there are none. Never raises: an unreadable table is reported as such and stops nothing."""
+    logged; None when there are none. Never raises: an unreadable table is reported as such and stops nothing (raised
+    out of `Exploration.__init__` it would stop the engine's start, and the exits the engine runs)."""
     if eng.cfg.instrument != GOLD:
         return None
     try:
         ids = arm_ids(db)
         found = Leftover(rows=len(ids), arms=tuple(sorted(set(ids))))
-    except (sqlite3.Error, OSError) as exc:
+    except Exception as exc:                        # noqa: BLE001 - sqlite3, the disk, StateDbError (no WAL): a report only
         found = Leftover(rows=None, error=type(exc).__name__)
     if found.rows == 0:
         return None

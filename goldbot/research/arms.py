@@ -15,6 +15,7 @@ import re
 from collections.abc import Collection
 from datetime import time
 from pathlib import Path
+from time import sleep as _sleep
 from typing import Any, Literal, NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -793,14 +794,19 @@ def _records_pass(results: Any) -> bool:
     return results.get("passed") is True or (isinstance(gates, dict) and gates.get("passed") is True)
 
 
-_Parsed = tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[RegistryTrial]]
+_Parsed = tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[RegistryTrial], int | None]
+TORN_REREADS, TORN_WAIT_S = 4, 0.05         # `_registry_rows`: re-reads of a last line still being appended
 # (resolved path) -> ((st_ino, st_mtime_ns, st_size), parsed rows): one parse per file version
 _REGISTRY_CACHE: dict[str, tuple[tuple[int, int, int], _Parsed]] = {}
 
 
 def _registry_rows(path: Path) -> _Parsed | None:
     """(the config hashes of the registry's rows, those of its learning K rows, the spec_shas of its geo-v1 K rows,
-    its trials), None when the file is not there or cannot be read (a bad line is skipped: one row never hides the others).
+    its trials, the number of its first line that is no row or None), None when the file is not there or cannot be read (a
+    bad line is skipped: one row never hides the others; no evidence reference resolves over one, `_registry_damage`).
+
+    `TrialRegistry._append` writes a row longer than its buffer in pieces, so a reader can meet a last line with no
+    newline that is not whole yet: it is read again, TORN_REREADS times at most; one that stays torn is a bad line.
 
     Parsed once per file version, keyed by (inode, mtime_ns, size): the health pass stamps ~1,100 arms and each read
     re-parsed the whole JSONL (~45 s of one core per pass, telegram CPU attribution 2026-11-10). An append, rewrite
@@ -814,10 +820,16 @@ def _registry_rows(path: Path) -> _Parsed | None:
         hit = _REGISTRY_CACHE.get(key)
         if hit is not None and hit[0] == version:
             return hit[1]
-        lines = path.read_text().splitlines()
+        got = _parse_registry_lines(lines := path.read_text().split("\n"))
+        for _ in range(TORN_REREADS):
+            if got[4] != len(lines):            # the last line, unterminated: a whole file ends in an empty one
+                break
+            _sleep(TORN_WAIT_S)
+            st = path.stat()
+            version = (st.st_ino, st.st_mtime_ns, st.st_size)
+            got = _parse_registry_lines(lines := path.read_text().split("\n"))
     except (OSError, ValueError):
         return None
-    got = _parse_registry_lines(lines)
     _REGISTRY_CACHE[key] = (version, got)
     return got
 
@@ -833,16 +845,20 @@ def _parse_registry_lines(lines: list[str]) -> _Parsed:
     geo: set[str] = set()
     trials: list[tuple[dict[str, Any], tuple[str, str], tuple[str, str] | None]] = []
     withdrawn: set[tuple[str, str]] = set()
+    damaged: int | None = None
 
     def ref(r: Any) -> tuple[str, str] | None:
         got = (r.get("ts"), r.get("config_hash")) if isinstance(r, dict) else (None, None)
         return (got[0], got[1]) if isinstance(got[0], str) and isinstance(got[1], str) else None
-    for line in lines:
+    for i, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
         try:
             row = json.loads(line)
-        except ValueError:
-            continue
+        except (ValueError, RecursionError):
+            row = None
         if not isinstance(row, dict):
+            damaged = damaged or i
             continue
         if row.get("status") == WITHDRAWN and (w := ref(row.get("withdraws"))) is not None:
             withdrawn.add(w)
@@ -866,7 +882,7 @@ def _parse_registry_lines(lines: list[str]) -> _Parsed:
             number=row["trial"], ts=me[0], config_hash=me[1],
             standing=me not in withdrawn and (me[1] not in hashes if link is None else link not in withdrawn),
             family=str(row.get("family")), status=str(row.get("status")), passed=_records_pass(results), verdict=verdict)
-    return frozenset(out), frozenset(learning), frozenset(geo), frozenset(trial(*t) for t in trials)
+    return frozenset(out), frozenset(learning), frozenset(geo), frozenset(trial(*t) for t in trials), damaged
 
 
 def _registry_hashes(path: Path) -> frozenset[str] | None:
@@ -880,6 +896,12 @@ def _registry_trials(path: Path) -> frozenset[RegistryTrial] | None:
     read."""
     got = _registry_rows(path)
     return None if got is None else got[3]
+
+
+def _registry_damage(path: Path) -> int | None:
+    """The number of the registry's first line that is no row, None when every line is one (or the file is unread)."""
+    got = _registry_rows(path)
+    return None if got is None else got[4]
 
 
 # EVIDENCE-ONLY-ORDERS reference (quant C1 2026-12-15): what a pass is and where it is recorded. The first document
@@ -906,7 +928,7 @@ def evidence_reference(text: str) -> tuple[str, int, str, str] | None:
 def evidence_reference_refusal(text: str, root: Path | None = None, registry: Path | None = None) -> str | None:
     """Why an `Arm.evidence` string is no evidence of a pass, None when it is: a `evidence_reference`, its document in
     the repo at `root` and its trial a standing trial of the registry that records a pass (`_trial_refusal`; fail
-    closed when the registry cannot be read, as `learning_refusal`'s K-row check). `root` and `registry` default to
+    closed when the registry, or any line of it, cannot be read). `root` and `registry` default to
     this checkout and REGISTRY_PATH, read at the call. Never raises."""
     root = REPO_ROOT if root is None else root
     registry = REGISTRY_PATH if registry is None else registry
@@ -920,6 +942,8 @@ def evidence_reference_refusal(text: str, root: Path | None = None, registry: Pa
     trials = _registry_trials(registry)
     if trials is None:
         return f"the registry cannot be read to resolve evidence trial #{trial} (fail closed)"
+    if (line := _registry_damage(registry)) is not None:        # it may be the withdrawal of this trial
+        return f"line {line} of the registry cannot be read: evidence trial #{trial} may be withdrawn there (fail closed)"
     return _trial_refusal(trials, kind, trial, config_hash)
 
 
