@@ -35,7 +35,7 @@ from goldbot.research import arm_rules_redbox as RB
 
 SPEC_ID = "box-learn-v2"
 CARD = "docs/research/prereg-2026-12-24-box-learn-v2.md"
-CARD_SHA = "4e7a32611b26ca7b575e5abe8dffd93b03d615b4"
+CARD_SHA = "c1a2e68741ef05ca8ed01a3bea7b872a0af2a397"
 PRIMARY_TFS = ("15m", "1h", "4h", "1d")             # round 2 (owner 2026-12-24): 1d is a trained timeframe
 SECONDARY_TFS = ("5m", "2h", "1w")
 TIMEFRAMES = PRIMARY_TFS + SECONDARY_TFS

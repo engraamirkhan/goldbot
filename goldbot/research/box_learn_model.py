@@ -82,7 +82,7 @@ FAMILY = "box_learn_v2"
 FAMILY_MODEL = "box_learn_v2/model"
 CONFIGS: tuple[str, ...] = ("C0", "C1")      # round 2: real rows only; real + synthetic rows (card section 5)
 CARD = "docs/research/prereg-2026-12-24-box-learn-v2.md"
-CARD_SHA256 = "DRAFT"                        # the v2 card's sha256, set when it is frozen (a DRAFT is never booked)
+CARD_SHA256 = "9729495bdb723750c7a6ea1ddf1eb4d4152bce7411a4634f27b8bbc25e56f8a0"  # the v2 card's sha256, frozen 2026-12-24
 POOL_SHA256 = "ecb2795a3ff3d4bc5582b27f403f0d9ffc97c9bb188931d0512c8af6398ace80"     # box_learn_features.py, round 2
 C5_POOL_SHA256 = "e44f3187904023833c9be844d63335be505e1e4c07dae64b999c7086bf9483ab"  # the pool C5 ruled on (v1): the
 #                                              same 97 columns; group D is out at every T

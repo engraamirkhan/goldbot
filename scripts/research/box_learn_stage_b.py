@@ -91,7 +91,7 @@ HARNESS = "scripts/research/box_learn_stage_b.py"
 # v2 card section 4 (condition (d) of v1 erratum 42): the label spec the labels were built under (all four manifests)
 # and its swap, shorts at 20 USD a lot; config.py is not in box_learn_model.CODE_FILES, so the read
 # key alone would not see a runtime spec that drifted from them
-LABEL_HASH = "79fa51af0aadbc8bed88918f058df0e7063f63f0121768194bc1630cfad664d7"
+LABEL_HASH = "09139d120a9a02e05b6c1008a1689b0a7905d674fdd122d3f1387de0bf8c66b6"
 SWAP_V2 = {"long_usd_per_lot": -60.0, "short_usd_per_lot": -20.0, "triple_weekday": 2, "server_tz": "Europe/Athens",
             "contract_oz": 100.0, "ref_price_usd": 3900.0, "seven_night": False}
 # the ledger of record: this file, beginning with the rows it held when v1 closed (their sha256)
