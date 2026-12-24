@@ -230,31 +230,6 @@ def test_the_job_is_scheduled_after_the_daily_review():
     assert s.scheduler.arm_lifecycle.at > s.scheduler.daily_review.at
 
 
-def test_the_job_reads_every_good_registry_row_when_one_row_is_bad(tmp_path, monkeypatch):
-    """R9: one bad hot-loaded row is left out alone."""
-    from goldbot.ops import jobs
-    from tests.test_arm_registry import _hot_row, _register
-    _register(tmp_path)
-    _register(tmp_path, _hot_row("D2610-2", config_hash="0" * 16))
-    _register(tmp_path, _hot_row("D2610-3"))
-    rows = jobs.registry_rows(Database.open(str(tmp_path), "aux"))
-    assert [r.arm_id for r in rows] == ["D2610-1", "D2610-2", "D2610-3"]
-    seen: dict[str, Any] = {}
-
-    def run(db: Any, **kw: Any) -> list[Any]:
-        seen.update(kw)
-        return []
-    monkeypatch.setattr(L, "run", run)
-    from goldbot.config import load_settings
-    from goldbot.data.store import Store
-    from goldbot.ops.accounts import load_accounts
-    ctx = type("Ctx", (), {"settings": load_settings(), "state_dir": tmp_path, "store": Store(tmp_path / "data"),
-                           "accounts": list(load_accounts(ROOT / "config" / "accounts.yaml", logins=False).values())})()
-    jobs.arm_lifecycle(ctx, NOW)
-    ids = {a.id for a in seen["arms"]}
-    assert {"D2610-1", "D2610-3"} <= ids and "D2610-2" not in ids
-
-
 def test_a_read_a_newer_release_wrote_with_an_extra_field_still_reads(db):
     """ADR 0010: the journal is read tolerantly (a rollback reads a newer release's rows)."""
     body = L.ArmRead(day=DAY, broker="icm", arm_id="A1", role="strategy", tf="15m").model_dump()
@@ -351,7 +326,6 @@ def test_a_kill_rule_reads_only_the_accounts_of_the_broker_it_retires_for(db):
 # docs/research/prereg-amendment-2026-11-18-discovered-arms.md 5.1 (5): "A refused bracket (section 4) on 3 or more
 # candidates, or on any taken candidate" retires; section 4: a void candidate "is void for the read"; section 2.2:
 # after a control change "its reads are void from the change onward, and it retires".
-from goldbot.engine import arm_registry as AR  # noqa: E402
 from goldbot.research import arm_integrity as I  # noqa: E402
 from goldbot.research import arm_rules_spec as S  # noqa: E402
 
@@ -441,7 +415,7 @@ def test_a_void_the_engine_journalled_at_the_entry_retires_the_arm_with_the_engi
     (engine)' (docs/research/arm-lifecycle-2026-11-18.md section 5)."""
     obs = _disc_obs(_obs(0.0, seed=3, arm_id="D1"))
     bar = obs.loc[_arm_rows(obs, taken=False)[0], "decision_utc"]
-    r = _dread(db, obs, _journal((AR.BRACKET_VOID, "D1", bar + pd.Timedelta(seconds=2),
+    r = _dread(db, obs, _journal((I.BRACKET_VOID_ACTION, "D1", bar + pd.Timedelta(seconds=2),
                                   {"bar": bar.isoformat(), "why": "bracket_mismatch"})))
     assert r.decision == "RETIRE" and r.kill == I.ENGINE_VOID_KILL
     assert I.ENGINE_VOID_KILL == "bracket integrity: void at entry (engine)"
@@ -479,13 +453,13 @@ def test_an_unverifiable_recompute_voids_the_candidate_but_is_not_a_refusal(db):
 def test_every_read_from_a_control_change_on_is_void_and_the_arm_retires(db):
     obs = _disc_obs(_obs(1.0, arm_id="D1"))
     at = pd.Timestamp("2026-11-08 03:00", tz="UTC")
-    r = _dread(db, obs, _journal((AR.CONTROL_CHANGED, "D1", at, {"control": "C1", "why": "changed after registration"})))
+    r = _dread(db, obs, _journal((I.CONTROL_CHANGED_ACTION, "D1", at, {"control": "C1", "why": "changed after registration"})))
     assert r.decision == "RETIRE" and "control changed" in r.reason and not r.validated
     assert r.void_from == at.isoformat()
     with db.connection() as conn:
         days = [d for (d,) in conn.execute("SELECT day FROM arm_lifecycle_terms WHERE arm_id = 'D1'")]
     assert days and max(days) < "2026-11-08"                            # nothing from the change's session day on
-    again = _dread(db, obs, _journal((AR.CONTROL_CHANGED, "D1", at, {"control": "C1"})))
+    again = _dread(db, obs, _journal((I.CONTROL_CHANGED_ACTION, "D1", at, {"control": "C1"})))
     assert again.decision == "RETIRE" and again.n_days == r.n_days      # the next night's read is void too
 
 

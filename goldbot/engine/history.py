@@ -1104,6 +1104,18 @@ def window_gaps(eng: Engine, complete: pd.DataFrame) -> list[HistoryGap]:
                      covered=eng.history.covered, memo=eng.history.gap_memo, built_on=gap_bar_table(eng))
 
 
+def judged(eng: Engine, gaps: list[HistoryGap], first: pd.Timestamp, now: pd.Timestamp
+           ) -> tuple[list[HistoryGap], list[HistoryGap]]:
+    """(the holes that refuse a decision at `now` on a window starting at `first`, the old ones inside it that `stale`
+    clears). One judgement for the specialists' frames (`refuse`) and the box-level arms' windows (`level_touch`)."""
+    inside = [g for g in gaps if g.end > first]
+    old = [g for g in inside if stale(eng, g, now)]
+    # quant review of #508: the old holes cleared one by one must not add up to more than the cap in one window
+    if sum(g.open_min for g in old) > eng.cfg.history_stale_gap_max_min:
+        return inside, old
+    return [g for g in inside if g not in old], old
+
+
 def refuse(eng: Engine, tf: str, fr: Any, gaps: list[HistoryGap], agents: list[Specialist],
            close_ts: pd.Timestamp) -> list[dict] | None:
     """Design rule: no decision on a window with a hole. When one of `gaps` falls inside the window `fr` (the frame of
@@ -1114,13 +1126,8 @@ def refuse(eng: Engine, tf: str, fr: Any, gaps: list[HistoryGap], agents: list[S
     if (held := hold(eng)) is not None:
         _age_shadow(eng, tf, fr)
         return [eng._record(a, close_ts, 0.0, 0.0, f"{held}:{tf}") for a in agents]
-    first = pd.Timestamp(fr.dec["ts_utc"].iloc[0])
-    inside = [g for g in gaps if g.end > first]
-    hit = [g for g in inside if not stale(eng, g, close_ts)]
-    _log_stale(eng, tf, [g for g in inside if g not in hit])
-    # quant review of #508: the old holes cleared one by one must not add up to more than the cap in one window
-    if sum(g.open_min for g in inside if g not in hit) > eng.cfg.history_stale_gap_max_min:
-        hit = inside
+    hit, old = judged(eng, gaps, pd.Timestamp(fr.dec["ts_utc"].iloc[0]), close_ts)
+    _log_stale(eng, tf, old)
     if not hit:
         eng.history.gaps.pop(tf, None)
         return None

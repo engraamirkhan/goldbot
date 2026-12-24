@@ -117,7 +117,7 @@ KILL_READ_DAYS = 42
 MIN_N = 50
 MIN_DAYS = 10
 FORWARD_READING = "reported, not evidence"
-# the registration bar's explore read (autodisc_register.ExploreRecord), copied from the ledger result to the offered row
+# the registration bar's explore read (discovered-arms amendment 2.4), copied from the ledger result to the offered row
 EXPLORE_FIELDS = ("n_events", "n_bars", "n_days", "n_signal_days", "gross_usd_mean", "net_usd_mean")
 NEIGHBOUR_BOUND = 24          # plateau neighbours of one candidate at most (gen_gp.neighbours: +-1 rung a leaf, exits)
 Status = Literal["ok", "budget", "over_budget", "dry_run"]

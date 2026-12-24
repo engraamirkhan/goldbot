@@ -70,6 +70,8 @@ this family after the run.
 
 ## Result (2026-11-20, run once at `cadea702`; registry trial #3440, K +1)
 Script `scripts/research/gold_daily_gd1.py`; statistics only (no prices) kept outside the repo. Holdout not loaded.
+Registry identity (added 2026-12-24, EVIDENCE-REF-BY-HASH; no result changed): registry trial #3440,
+config_hash ba781a2bfb66. The number is also on two rows of another card, so the hash names the trial.
 
 | variant | days | f | gross bp/d | net bp/d | net 2x | SR net [CI 1-0.05/3] | excess bp/d [CI 1-0.05/3] | pass |
 |---|---|---|---|---|---|---|---|---|

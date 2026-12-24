@@ -234,8 +234,8 @@ def test_size_scale_clamps_and_demo_only_rl(tmp_path, monkeypatch):
     [size] = [d for d in eng.decisions if d.get("action") == "exploration_rl_size"]
     assert size["size_scale"] == 0.25 and size["lots"] == pytest.approx(0.01)
     eng2, pb2 = _engine(tmp_path / "real", [_rl()], post=_post(take=False))
-    from goldbot.engine import arm_registry
-    monkeypatch.setattr(arm_registry, "demo_now", lambda e: True)
+    from goldbot.engine import cost_probe
+    monkeypatch.setattr(cost_probe, "demo_now", lambda e: True)
     monkeypatch.setattr(exploration.cost_probe, "_terminal_trade_mode", lambda e: "real")
     gated2 = _spy_gate(eng2)
     exploration.on_pass(eng2, _at(eng2, pb2, CLOSE))

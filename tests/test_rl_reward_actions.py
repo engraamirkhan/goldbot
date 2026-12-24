@@ -29,7 +29,6 @@ REASON_FUNCS = {
     "engine/exploration_budget.py": {"daily_refusal"},
     "engine/exploration_cohort.py": {"max_open_refusal", "send_refusal", "rooms", "shadow_refusal"},
     "engine/exploration_pyramid.py": {"plan"},
-    "engine/arm_registry.py": {"entry_refusal", "bracket_refusal"},
     "research/arm_rules_spec.py": {"bracket_mismatch"},
 }
 
@@ -144,8 +143,8 @@ def engine_reasons() -> set[str]:
 def test_the_engine_reason_census_finds_the_known_emitters():
     """The census is not empty by accident: it sees each emitter kind."""
     got = engine_reasons()
-    for r in ("global_cap", "arm_runaway", "cohort_week_cap", "daily_entries", "group_closed", "registry_unverified",
-              "bracket_late: x", "spread_too_wide", "symbol_mismatch", "window_0207", "stop_gt_cap", "arm_retired",
+    for r in ("global_cap", "arm_runaway", "cohort_week_cap", "daily_entries", "group_closed",
+              "spread_too_wide", "symbol_mismatch", "window_0207", "stop_gt_cap", "arm_retired",
               "probe_loss_above_cap", "native_stop_above_cap", "thin_cell_complete", "weekend"):
         assert r in got, r
     assert len(got) > 120

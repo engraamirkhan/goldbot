@@ -57,7 +57,7 @@ The demo entry gate. Owner 2026-11-25: "everything should be live immediately", 
 should be trained"; on since 2026-11-29 (ADR 0111). It acts only when every one of these holds:
 - the account's `model_gate` flag is set (accounts.yaml: the demo exploration accounts since 2026-11-29; refused at
   load off demo, `ops.accounts`) and the engine is a demo engine;
-- `risk.gate.is_demo` says demo at the signal (`arm_registry.demo_now`);
+- `risk.gate.is_demo` says demo at the signal (`cost_probe.demo_now`);
 - the arm is a strategy or learning arm's first unit, never a control, a replay_only, owner-experiment or cost arm,
   never an arm under an open pre-registered read (GATE_EXEMPT: GD1D / GD1P, quant C1 on #536), and never a pyramid
   add (`arm_gateable`);
@@ -962,8 +962,8 @@ def gate(eng: Engine, ex: Exploration, arm: Arm, s: Pending, candidate_id: str) 
         models = gating_models(generic(sc.models.get(arm.arm_id, ())))
         if not models:
             return None
-        from goldbot.engine import arm_registry, long_bars
-        if not arm_registry.demo_now(eng):
+        from goldbot.engine import cost_probe, long_bars
+        if not cost_probe.demo_now(eng):
             return None
         decision = pd.Timestamp(long_bars.origin(arm.tf, s.bar_ts, s.decision_utc)).tz_convert("UTC")
         _built, snap = sc.cached(arm.tf, int(decision.value))
@@ -1036,7 +1036,7 @@ def v4_gate(eng: Engine, ex: Exploration, arm: Arm, s: Pending, candidate_id: st
                            propensity=0.0, stale=why, ghat=seen.get("ghat"), cost_x=seen.get("cost_x"))
 
     try:
-        from goldbot.engine import arm_registry, long_bars
+        from goldbot.engine import cost_probe, long_bars
         decision = pd.Timestamp(long_bars.origin(arm.tf, s.bar_ts, s.decision_utc)).tz_convert("UTC")
         decision_ns = int(decision.value)
         if sc is None:
@@ -1053,7 +1053,7 @@ def v4_gate(eng: Engine, ex: Exploration, arm: Arm, s: Pending, candidate_id: st
             return stale("pyramid_add")                   # no adds on the arm while gated
         if not arm_gateable(arm):
             return stale("not_gateable")
-        if not arm_registry.demo_now(eng):
+        if not cost_probe.demo_now(eng):
             return stale("not_demo")
         if sc.loaded_at is None:
             return stale("models_not_loaded")

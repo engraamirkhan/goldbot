@@ -390,8 +390,8 @@ def load(account: Any, store: GeoStore, *, vector: VectorOf | None = None) -> Ge
 def permitted(eng: Engine, ex: Exploration) -> str | None:
     """Section 4 at every decision: `cfg.mode == "demo"`, `risk.gate.is_demo` read now and not real money, and an icm
     account (reading 6). None when geo-v1 may act; else the reason."""
-    from goldbot.engine import arm_registry
-    if eng.cfg.mode != "demo" or not arm_registry.demo_now(eng) or eng.gate.real_money(st=eng.state):
+    from goldbot.engine import cost_probe
+    if eng.cfg.mode != "demo" or not cost_probe.demo_now(eng) or eng.gate.real_money(st=eng.state):
         return "not_demo"
     if ex.broker not in SERVING_BROKERS:
         return "broker"

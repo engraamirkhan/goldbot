@@ -246,7 +246,7 @@ def build_tensor(bars_in: ExploreFrame | StageFrame, atr: pd.Series, exits: Sequ
 
 
 def explore_record(t: OutcomeTensor, mask: np.ndarray, side: np.ndarray, exit_i: int) -> dict[str, int | float] | None:
-    """The explore read a discovered arm's registration bar rests on (`autodisc_register.ExploreRecord`, amendment
+    """The explore read a discovered arm's registration bar rests on (amendment
     2026-11-18 section 2.4), on this tensor's bars: `n_bars` (bars of the spec's timeframe), `n_days` (UTC days with a
     bar), `n_signal_days` (days with a signal), `n_events` (kept trades, one at a time) and the mean per trade in USD
     per oz, `gross_usd_mean` before every cost (spread, cost of record, swap: `ret + cost`) and `net_usd_mean` after

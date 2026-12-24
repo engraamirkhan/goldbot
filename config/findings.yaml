@@ -1238,16 +1238,17 @@ findings:
     severity: high
     due: 2027-01-08
     source: "docs/research/ruling-2026-12-24-box-learn-rounds.md sections 8 and 9 (synthetic bars; the rate on real prices is not measured). Blocks any BXL order and Stage C serving. The live lookback (329 bars) can hold stale or no boxes where history has them. Pass: T3 is green for both rules on 15m/1h/4h with at least 200 candidates each, and a decision without a pivot confirmed in the window is refused and journalled."
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-24, evidence: "quant GO 2026-12-24 on 4c4e592c, merged with this row (PR of carrier/cycle-1224b): live window 329 -> 375 bars, and a close is refused and journalled (exploration_level_window_refused) for the arm and its twin unless 311 whole bars precede the last confirmed pivot (inclusive), which is all the channel state reads. T3 green for both rules on 15m/1h/4h with 200+ candidates each, and red on the old window in all three timeframes on the decisions themselves. Real gold 2010-2017 through the engine's own slice, geometry only: 0 mismatches in 659 candidates, 0 closes that would be refused, longest pivot age 45 bars. Not covered: a hole in the minutes inside the window (BXL-WINDOW-HOLE). BXL/BXLC rows decided before the first engine start on this build are never evidence. No engine runs these arms until a box is rebuilt."}}
 
   - id: TWIN-PARITY
     title: The BXL vs BXLC contrast passes parity (code checks T1-T3, O2-window checks D0-D3) before it or the worse-than-twin kill is read
     owner: quant-reviewer
     severity: high
     due: 2027-01-15
-    # 2026-12-24 quant: open. T1 and T2 are not written. T3 fails on main (BXL-LIVE-BOX-WINDOW). T1-T3 are due
-    # 2027-01-08 and need no box. D0-D3 need 5 replay sessions on a rebuilt box: re-date with the rebuild decision and
-    # never waive. The bands are unchanged.
+    # 2026-12-24 quant: open. T3 passes with 4c4e592c. T1 and T2 are not written (due 2027-01-08, need no box). D0-D3 need
+    # 5 replay sessions on a rebuilt box, counted only from the first engine start on a build with 4c4e592c, and the report
+    # prints refused closes per leg and timeframe (equal between legs). BXL-WINDOW-HOLE closes before that report is read.
+    # The bands are unchanged.
     source: evaluator and quant 2026-12-07 (icm RBRC15 +0.21 R, LCZ3D +0.32 R, vantage RBRC15 +0.42 R; stop-size gap explains about 0.01 R; cause never found, those rows are never evidence); re-scoped by docs/research/ruling-2026-12-18-bars-and-twin-parity.md (Ruling B), recorded before the first BXL row
     # Cycle 2026-12-17: twin_report is gone, but the box-learn arms are read against random twins on the same label path, so
     # P1-P5 still decide whether that contrast can be trusted. Not moot.
@@ -1358,7 +1359,7 @@ findings:
     source: research-director ruling 2026-12-14 unasked gap 3; S1B -0.185 R n 39 and Z1P n 39 still send through the icm-probe cohort with twin CIs straddling 0, the position Z5P and Z10D were in when they went replay_only on 2026-12-14; demo_unlimited is on, so no cohort cap binds them, and learning.until does not bind a cohort member (the cohort runs to 2027-01-15)
     # Closed by a dated ruling per arm (replay_only, or keep with the evidence that meets EVIDENCE-ONLY-ORDERS) and, for
     # a replay_only ruling, the config change in the same PR
-    check: {fn: manual, params: {done_on: 2026-12-14, evidence: "research-director ruling 2026-12-14: S1B and Z1P replay_only on every account (config/exploration_arms.yaml, hash-neutral, 0 K, labels kept). Ground: both breached EVIDENCE-ONLY-ORDERS since 2026-11-24 (no history or confirm pass); the reads below are descriptive. Twin read (aux twin_report day 2026-12-13, icm, since 2026-11-24, r2 label R spread-in before commission/slippage/swap, vs replay control): S1B excess +0.11 R, day-block CI90 -0.11..+0.34 (control S0: cost per R not matched, excess biased up ~0.03-0.05 R) (51 matched, 13 d); Z1P +0.16 R, day-block CI90 -0.34..+0.53 (50 matched, 11 d, unmatched 22%, excess on matched labels only), fill excess -0.06 R. Closed fills re-derived from the exploration ledger since 11-24: S1B icm-probe -0.244 R/fill net, n 52, GBP -47.06, day CI90 -0.44..-0.03 (wholly < 0), vantage-demo -0.218 R net n 10 (no CI: n 10); Z1P icm-probe +0.026 R/fill net, n 51, GBP +2.99, day CI90 -0.23..+0.30. Neither shows edge over random; S1B loses. Fills are ledger net (spread, commission, swap). The icm-probe cohort now has no sending member. Config change in #640 (17f6bc09), zero S1B/Z1P fills since 2026-12-14 21:12 UTC verified 12-15 11:40"}}
+    check: {fn: manual, params: {done_on: 2026-12-14, evidence: "research-director ruling 2026-12-14: S1B and Z1P replay_only on every account (config/exploration_arms.yaml, hash-neutral, 0 K, labels kept). Ground: both breached EVIDENCE-ONLY-ORDERS since 2026-11-24 (no history or confirm pass); the reads below are descriptive. Twin read (aux twin_report day 2026-12-13, icm, since 2026-11-24, r2 label R spread-in before commission/slippage/swap, vs replay control): S1B excess +0.11 R, day-block CI90 -0.11..+0.34 (control S0: cost per R not matched, excess biased up ~0.03-0.05 R) (51 matched, 13 d); Z1P +0.16 R, day-block CI90 -0.34..+0.53 (50 matched, 11 d, unmatched 22%, excess on matched labels only), fill excess -0.06 R. Closed fills re-derived from the exploration ledger since 11-24: S1B icm-probe -0.244 R/fill net, n 52, a loss (amount in the private books), day CI90 -0.44..-0.03 (wholly < 0), vantage-demo -0.218 R net n 10 (no CI: n 10); Z1P icm-probe +0.026 R/fill net, n 51, GBP +2.99, day CI90 -0.23..+0.30. Neither shows edge over random; S1B loses. Fills are ledger net (spread, commission, swap). The icm-probe cohort now has no sending member. Config change in #640 (17f6bc09), zero S1B/Z1P fills since 2026-12-14 21:12 UTC verified 12-15 11:40"}}
 
   - id: TWIN-LOAD-DEMOTE
     title: An unlinked twin at load demotes both rows to entry_refused (exits keep running) instead of stopping the account's engine
@@ -1373,7 +1374,7 @@ findings:
     owner: implementer
     severity: high
     due: 2026-12-30
-    source: "quant + trading-safety reviews 2026-12-14 (carrier/cycle-1214b): Z5P, Z10D, S1B and Z1P sent orders for ~3 weeks after EVIDENCE-ONLY-ORDERS took effect because arms_not_trading is a hand-kept after-the-fact list. Pass: load-time check (demote to entry_refused, journalled, exits run; see TWIN-LOAD-DEMOTE) for any control_mode broker row lacking an evidence reference (a history/confirm pass naming its registry trial and the document recording it; quant C2 2026-12-15: a dated ruling is not a pass), test on the real config, trading-safety GO. Also: finance-auditor books the breach losses (S1B icm-probe GBP -47.06, S1B vantage, Z1P) as a rule-compliance cost; evaluator records in writing before 2027-01-15 that the G3 read of the icm-probe cohort is decided on replay data (no sending member since 2026-12-14). Progress 2026-12-15 (carrier/cycle-1215): load-time demotion built with the `evidence` row field (GD1D/GD1P cite trial #3440) and real-config tests; trading-safety GO for merge 2026-12-15 (L1 met by the registry and document resolution at load, L2 by autodisc registration refusing a row the load would demote); open: the finance-auditor booking, the evaluator note, and HOTLOAD-LEARNING-EVIDENCE (closing this row waits on it: hot-loaded learning rows bypass the check). Re-dated 2026-12-17 from 2026-12-21 to 2026-12-30 (program-director) - it closes only after HOTLOAD-LEARNING-EVIDENCE, now dated W3. The load check itself is live (PR 641). The finance booking and the evaluator note are not blocked and stay due 2026-12-21. Exemption 2026-12-17: the load check lets three rows through without a pass, BXL15, BXL1H and BXL4H, on icm-probe only, under docs/research/ruling-2026-12-16-bxl-evidence.md (arm id, K id and account pinned in code); every other row is still refused without a pass, and the three start replay_only, so none sends under the exemption yet"
+    source: "quant + trading-safety reviews 2026-12-14 (carrier/cycle-1214b): Z5P, Z10D, S1B and Z1P sent orders for ~3 weeks after EVIDENCE-ONLY-ORDERS took effect because arms_not_trading is a hand-kept after-the-fact list. Pass: load-time check (demote to entry_refused, journalled, exits run; see TWIN-LOAD-DEMOTE) for any control_mode broker row lacking an evidence reference (a history/confirm pass naming its registry trial and the document recording it; quant C2 2026-12-15: a dated ruling is not a pass), test on the real config, trading-safety GO. Also: finance-auditor books the breach losses (S1B, Z1P; amounts in the private books) as a rule-compliance cost; evaluator records in writing before 2027-01-15 the basis of the icm-probe cohort read (the first wording, 'decided on replay data', was refused: docs/research/note-2026-12-24-g3-cohort-basis.md). Progress 2026-12-15 (carrier/cycle-1215): load-time demotion built with the `evidence` row field (GD1D/GD1P cite trial #3440) and real-config tests; trading-safety GO for merge 2026-12-15 (L1 met by the registry and document resolution at load, L2 by autodisc registration refusing a row the load would demote); open: the finance-auditor booking, the evaluator note, and HOTLOAD-LEARNING-EVIDENCE (closing this row waits on it: hot-loaded learning rows bypass the check). Re-dated 2026-12-17 from 2026-12-21 to 2026-12-30 (program-director) - it closes only after HOTLOAD-LEARNING-EVIDENCE, now dated W3. The load check itself is live (PR 641). The finance booking and the evaluator note are not blocked and stay due 2026-12-21. Exemption 2026-12-17: the load check lets three rows through without a pass, BXL15, BXL1H and BXL4H, on icm-probe only, under docs/research/ruling-2026-12-16-bxl-evidence.md (arm id, K id and account pinned in code); every other row is still refused without a pass, and the three start replay_only, so none sends under the exemption yet Progress 2026-12-24: the finance booking (docs/finance/rule-compliance-2026-12.md) and the evaluator's note (quant co-signed) are done. The load now also has to refuse a cited trial that records no pass; this row closes once that and HOTLOAD-LEARNING-EVIDENCE are deployed."
     check: {fn: manual, params: {}}
 
   - id: GD1-CONTROL-NOT-RECORDING
@@ -1530,4 +1531,68 @@ findings:
     severity: medium
     due: 2026-12-31
     source: "quant re-review of carrier/focus-dr-1216 2026-12-17 (unasked gap 2): the twin-not-recording kill fires only when the twin records nothing, so a twin that writes half its rows never trips it. Pass: a daily health WARN when a BXLC twin's breaks fall below 0.5x its arm's over 10 sessions (expected ratio 0.89 to 0.98), with a test"
+    check: {fn: manual, params: {}}
+
+  - id: SRE-REPEAT-ALERTS
+    title: An alert that repeats on three days opens a finding instead of only another message
+    owner: sre
+    severity: medium
+    due: 2027-01-22
+    source: "docs/incidents/2026-11-04-vantage-nightly-stale-quote.md: the stale quote was alerted on nine nights and nobody acted until 2026-11-19. Pass: a daily brain read of health_alerts lists every check that opened on 3 or more of the last 7 days in the findings_check post, with a test on the November rows"
+    check: {fn: manual, params: {}}
+
+  - id: SRE-REBUILD-ALERT-GAPS
+    title: Before a rebuilt MT5 box trades, its login reasons reach the brain, resize is scripted and each instrument's session is checked
+    owner: sre
+    severity: medium
+    due: 2027-01-15
+    source: "postmortems 2026-11-04 (stale quote), 2026-11-14 (probe login, vantage resize) and 2026-11-15 (rollback). Pass, on the rebuilt box before its first entry: the terminal's login-failure reason and bridge restart count are readable on the brain; the resize or reboot runs from a tested repo script; adding an instrument checks its session against the quote read; the deploy record says whether a person or systemd restarted a service. Gated by the rebuild like BRIDGE-BIND-10013; re-date with that reason if no box exists by the due date"
+    check: {fn: manual, params: {}}
+
+  - id: COHORT-EXECUTION-READ
+    title: The icm-probe cohort's execution-cost read is done once, by its card, from a script written before any result is seen
+    owner: research-director
+    severity: medium
+    due: 2027-01-08
+    source: "docs/research/note-2026-12-24-g3-cohort-basis.md (evaluator, quant co-signed). Pass: a deterministic script with a counts-only dry run is committed by 2027-01-04, then the read is published by 2027-01-08 or recorded as not read by 2027-01-15, with no extension. The W2 and W3 removals keep exploration_data.fill_replay_pairs, evidence_exclusions, replay_parity and cost_of_record until the read is done"
+    check: {fn: manual, params: {}}
+
+  - id: BREACH-SCOPE-RULING
+    title: A dated ruling on whether the other six cohort arms also breached EVIDENCE-ONLY-ORDERS
+    owner: research-director
+    severity: medium
+    due: 2027-01-08
+    source: "docs/finance/rule-compliance-2026-12.md: S1A, Z2P, Z3D, Z9D, F1A and RBR15 sent orders from 2026-11-24 to 2026-12-14 with no evidence reference, as did the four arms booked. ADR 0095 put them on the broker without amending the rule. Pass: a dated ruling says breach or allowed, and the finance-auditor books the result if it is a breach"
+    check: {fn: manual, params: {}}
+
+  - id: EXITS-PER-POSITION-TRY
+    title: One exploration position whose exit check raises cannot block the exits of the positions after it
+    owner: implementer
+    severity: high
+    due: 2027-01-08
+    source: "trading-safety review 2026-12-24 (on main before it): exploration.exits wraps its whole loop in one try, so one position that raises on every pass makes the later ones miss their hold, time and orphan exits; broker stops still stand. No position is open and no engine runs since the reclaim, so nothing is exposed today. Pass: a try per position, a test with two positions where the first raises and the second still closes, trading-safety GO, before any engine starts again"
+    check: {fn: manual, params: {}}
+
+  - id: LEDGER-EXPLORATION-CHECK
+    title: The nightly broker ledger compares exploration trades with the broker one by one
+    owner: finance-auditor
+    severity: medium
+    due: 2027-01-15
+    source: "finance-auditor 2026-12-24: every nightly report since 2026-11-24 shows 0 positions checked, so an error between two arms would not show in the balance tie-out. Pass: the report checks each exploration position against its broker deal, with a test, before a box-learn arm sends an order"
+    check: {fn: manual, params: {}}
+
+  - id: BXL-WINDOW-HOLE
+    title: A BXL decision is made on a window with missing minutes, whose boxes differ from history
+    owner: implementer
+    severity: medium
+    due: 2027-01-08
+    source: "quant review 2026-12-24 of 4c4e592c: an 11 h hole inside the window changed the box set at 41 of 41 closes on 15m and on 1h (2014 bars), none refused. Blocks the first O2-window read and any BXL order. Progress 2026-12-24 (1bd3df35): a close with a non-stale hole of more than 60 open minutes in its window is refused for both legs, with a health WARN after 24 hours of refusals. Open: holes of 15 to 60 minutes still pass and changed the 15m boxes at 7 to 41 of 60 closes; and one unfilled hole can refuse 4h for weeks (10.4 % of closes on 2010-2017, where no broker fills holes). Pass: a quant ruling on the smallest hole each timeframe may hold, set from a count of real small holes, built with a test. Also (code review 2026-12-24, low): the refusal streak gets its own health check name so its WARN is sent even when arm_load already warns, and the read-back in level_touch._resume skips an arm that has decided a close in this process"
+    check: {fn: manual, params: {}}
+
+  - id: EVIDENCE-LATER-REFUTED
+    title: An evidence reference is refused when a later trial or verdict of the same config refutes it
+    owner: implementer
+    severity: medium
+    due: 2027-01-15
+    source: "quant review 2026-12-24: a reference still resolves when a later standing trial of the same config_hash records a verdict that is not a pass, or when TrialRegistry.record_verdict decides stop on the cited trial. No exposure today (only GD-1 is an evaluated pass, on one trial). Pass: both refuse the reference, with tests; GD1D and GD1P still resolve on the brain registry. No new evidence row before it lands"
     check: {fn: manual, params: {}}

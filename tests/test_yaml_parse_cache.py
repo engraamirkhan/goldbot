@@ -100,7 +100,7 @@ def test_the_accounts_file_is_parsed_once_across_reads(parses: list[str]):
 def test_the_strategy_catalogue_parses_its_input_files_once_across_passes(parses: list[str]):
     first = strategy_labels.load_catalog()
     n = len(parses)
-    assert n <= 4                                      # labels, arm spec, reads, accounts: at most once each
+    assert n <= 5       # labels, arm spec, reads, accounts, arm_registrations_pre_focus_1219: at most once each
     for _ in range(3):
         assert strategy_labels.load_catalog() == first
     assert len(parses) == n
