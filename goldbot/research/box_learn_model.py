@@ -99,6 +99,7 @@ C_ALL = TEMPLATES.index(("E1m", "S_D", "X_next"))           # the owner's take-a
 FIT_SPANS = ((pd.Timestamp("2003-01-01", tz="UTC"), pd.Timestamp("2006-01-01", tz="UTC")),
              (pd.Timestamp("2010-01-01", tz="UTC"), pd.Timestamp("2018-01-01", tz="UTC")))
 SEAL = pd.Timestamp("2018-01-01", tz="UTC")
+LEARN_OLD_TFS: tuple[str, ...] = ("4h", "1d")               # v2 ruling section 3: 2003-05 intraday bars fail quality
 BOUND_EPS = 1e-12
 Verdict = Literal["PASS", "NULL", "ABSTAIN", "HARMFUL", "NOT_READY"]
 
@@ -129,8 +130,10 @@ class EvaluatorRefused(PermissionError):
 
 class ModelSpec(FrozenRecord):
     """Every constant of the fit and the read (card sections B1-B5, B7; errata 2, 13, 15)."""
-    oof_years: tuple[int, ...] = (2014, 2015, 2016, 2017)
+    oof_years: tuple[int, ...] = (2012, 2013, 2014, 2015, 2016, 2017)
     embargo_days: int = Field(5, ge=0)
+    embargo_1d_days: int = Field(14, ge=0)      # v2: the 1d hold is 14 calendar days
+    synth_weight: float = Field(0.5, ge=0.0)    # v2: the synthetic rows of a T x year against its real rows
     n_select: int = Field(37, ge=1, le=37)
     stab_draws: int = Field(50, ge=1)
     stab_min_freq: float = 0.6
@@ -202,7 +205,15 @@ def event_table(ev: pd.DataFrame) -> pd.DataFrame:
     out["day"] = np.asarray(session_date(dec).strftime("%Y-%m-%d"))
     out["side"] = out["side"].astype(int)
     out["tf"] = out["tf"].astype(str)
+    out["synthetic"] = out["synthetic"].astype(bool) if "synthetic" in out.columns else False
     return out
+
+
+def real_rows(events: pd.DataFrame) -> np.ndarray:
+    """True per real row (v2 card section 6): the only rows that select, scale, stop early, score or bootstrap."""
+    if "synthetic" not in events.columns:
+        return np.ones(len(events), dtype=bool)
+    return ~events["synthetic"].to_numpy(bool)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -278,18 +289,43 @@ def assert_fit_windows(events: pd.DataFrame) -> None:
     if not ok.all():
         raise WindowRefused(f"{int((~ok).sum())} box-learn-v1 row(s) outside learn_old/learn, first "
                             f"{dec[~ok].min()}: test_old and confirm are read only by the evaluator (section B6)")
+    old = np.asarray(dec < FIT_SPANS[1][0]) & ~events["tf"].astype(str).isin(LEARN_OLD_TFS).to_numpy()
+    if old.any():
+        raise WindowRefused(f"{int(old.sum())} row(s) of learn_old outside {LEARN_OLD_TFS} (v2 ruling section 3)")
     end = utc_index(events["horizon_end_utc"])
     if bool(np.asarray(end.isna() | (end >= SEAL)).any()):
         raise WindowRefused("a box-learn-v1 label horizon unknown or at/after 2018-01-01 (assert_sealed)")
 
 
-def train_mask(events: pd.DataFrame, year: int, embargo_days: int) -> np.ndarray:
-    """Training rows of OOF year `year` (section B4, errata 13): decided before the year and purged, the label
-    horizon (entry window + hold) ending before the fold start minus the embargo. learn_old rows are kept."""
+def train_mask(events: pd.DataFrame, year: int, spec: ModelSpec) -> np.ndarray:
+    """Training rows of OOF year `year` (section B4, errata 13): decided before the year and purged, the row's own label
+    horizon (entry window + hold) ending before the fold start minus its T's embargo (v2: 5 days, 14 at 1d).
+    learn_old rows are kept; synthetic rows are purged like any other."""
     start = pd.Timestamp(f"{year}-01-01", tz="UTC")
     dec = utc_index(events["decision_utc"])
     end = utc_index(events["horizon_end_utc"])
-    return np.asarray((dec < start) & (end < start - pd.Timedelta(days=embargo_days)))
+    days = np.where(events["tf"].astype(str) == "1d", spec.embargo_1d_days, spec.embargo_days)
+    return np.asarray(dec < start) & ~np.asarray(end.isna()) & (epoch_ns(end) < start.value - days.astype(np.int64) * 86_400 * 10**9)
+
+
+def cell_weights(tf: np.ndarray, year: np.ndarray, real: np.ndarray, cells: np.ndarray, spec: ModelSpec) -> np.ndarray:
+    """The loss weight of each row's cells in one fit (v2 card sections 5-6). `cells`: the row's (feasible, labelled)
+    templates. Real cells weigh the same within a T; the synthetic cells of a T x year weigh `synth_weight` x its real
+    cells together, spread equally (none where it has no real cell); every T then carries the same total. The mean
+    over all cells is 1, so the learning rates and penalties keep their v1 scale."""
+    tf, n = np.asarray(tf), np.asarray(cells, dtype=float)
+    w = np.where(real, 1.0, 0.0)
+    for t in np.unique(tf[~real]):
+        for y in np.unique(year[(tf == t) & ~real]):
+            sel = (tf == t) & (year == y)
+            syn = n[sel & ~real].sum()
+            if syn > 0:
+                w[sel & ~real] = spec.synth_weight * n[sel & real].sum() / syn
+    live = [t for t in np.unique(tf) if (w * n)[tf == t].sum() > 0]
+    for t in live:
+        sel = tf == t
+        w[sel] *= n.sum() / (len(live) * (w * n)[sel].sum())
+    return w
 
 
 # ------------------------------------------------------------------------------------------------ decision mask
@@ -535,9 +571,10 @@ def _lgb_params(spec: ModelSpec, seed: int, threads: int) -> dict[str, Any]:
 
 
 def _lgb_fit(x: np.ndarray, side: np.ndarray, tf: np.ndarray, mask: np.ndarray, y: np.ndarray, spec: ModelSpec,
-             rounds: int, seed: int, threads: int, names: Sequence[str]) -> Any:
-    feats, _, _, lab = _stack(x, side, tf, mask, y)
-    ds = lgb.Dataset(feats, label=lab, feature_name=[*names, "side", "tf", "template_id"],
+             rounds: int, seed: int, threads: int, names: Sequence[str], *, year: np.ndarray, real: np.ndarray) -> Any:
+    feats, ei, _, lab = _stack(x, side, tf, mask, y)
+    w = cell_weights(tf, year, real, np.bincount(ei, minlength=len(x)), spec)[ei]
+    ds = lgb.Dataset(feats, label=lab, weight=w, feature_name=[*names, "side", "tf", "template_id"],
                      categorical_feature=["template_id"], free_raw_data=True)
     return lgb.train(_lgb_params(spec, seed, threads), ds, num_boost_round=rounds)
 
@@ -551,10 +588,11 @@ def _spearman_abs(x: pd.DataFrame) -> pd.DataFrame:
 def _stab_gain(args: tuple[str, np.ndarray, dict[str, Any], int, int, list[str]]) -> np.ndarray:
     """One stability-selection draw (in a spawned worker): the LightGBM gain of every pool column on `rows`."""
     d, rows, spec_d, seed, threads, pool = args
-    a = {k: np.load(Path(d) / f"{k}.npy", mmap_mode="r") for k in ("x", "side", "tf", "mask", "y")}
+    a = {k: np.load(Path(d) / f"{k}.npy", mmap_mode="r") for k in ("x", "side", "tf", "mask", "y", "year")}
     spec = ModelSpec(**spec_d)
     bst = _lgb_fit(np.asarray(a["x"][rows]), np.asarray(a["side"][rows]), np.asarray(a["tf"][rows]),
-                   np.asarray(a["mask"][rows]), np.asarray(a["y"][rows]), spec, spec.stab_rounds, seed, threads, pool)
+                   np.asarray(a["mask"][rows]), np.asarray(a["y"][rows]), spec, spec.stab_rounds, seed, threads, pool,
+                   year=np.asarray(a["year"][rows]), real=np.ones(len(rows), dtype=bool))
     return np.asarray(bst.feature_importance(importance_type="gain"), dtype=float)[:len(pool)]
 
 
@@ -566,6 +604,8 @@ def stability_select(inputs: Inputs, out: OutcomeView, spec: ModelSpec, seed: in
     import tempfile
     from concurrent.futures import ProcessPoolExecutor
     from multiprocessing import get_context
+    if not real_rows(inputs.events).all():
+        raise ValueError("feature selection reads real rows only (v2 card section 6)")
     pool = [c for c in BF.POOL if c not in set(inputs.excluded)]      # quant pre-read fix 1: C5 columns out first
     x = inputs.X[pool].to_numpy(np.float64)
     side = inputs.events["side"].to_numpy(float)
@@ -577,7 +617,8 @@ def stability_select(inputs: Inputs, out: OutcomeView, spec: ModelSpec, seed: in
     draws = [np.flatnonzero(np.isin(weeks, rng.choice(uw, size=max(1, len(uw) // 2), replace=False)))
              for _ in range(spec.stab_draws)]
     with tempfile.TemporaryDirectory(prefix="box-learn-stab-") as d:
-        for k, v in (("x", x), ("side", side), ("tf", tf), ("mask", inputs.mask), ("y", out.atr)):
+        for k, v in (("x", x), ("side", side), ("tf", tf), ("mask", inputs.mask), ("y", out.atr),
+                     ("year", inputs.events["year"].to_numpy(int))):
             np.save(Path(d) / f"{k}.npy", v)
         jobs = [(d, rows, spec.model_dump(), seed, 1, pool) for rows in draws]
         if threads > 1 and len(jobs) > 1:
@@ -689,14 +730,19 @@ def _coverage(x_te: pd.DataFrame, x_tr: pd.DataFrame, tf_te: np.ndarray, tf_tr: 
 def _fold(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, learner: str, year: int, seeds: Sequence[int],
           threads: int, planted: np.ndarray | None, keep_train: bool) -> dict[str, Any] | None:
     ev = inputs.events
-    tr = np.flatnonzero(train_mask(ev, year, spec.embargo_days))
-    te = np.flatnonzero(ev["year"].to_numpy() == year)
+    real = real_rows(ev)
+    pool_tr = train_mask(ev, year, spec)
+    tr = np.flatnonzero(pool_tr & real)                 # selection, scaler, C_best, coverage, early stopping, rules
+    fit = np.flatnonzero(pool_tr)                       # the loss: the same rows plus the purged synthetic ones
+    te = np.flatnonzero((ev["year"].to_numpy() == year) & real)
     if not len(tr) or not len(te):
         return None
-    if np.intersect1d(tr, te).size:                            # pragma: no cover - train_mask cuts at the year
+    if np.intersect1d(fit, te).size:                            # pragma: no cover - train_mask cuts at the year
         raise RuntimeError(f"fold {year}: a test row is in its own training rows")
     itr = inputs.take(tr)
     otr = outcomes.take(tr)
+    ofit = otr if len(fit) == len(tr) else outcomes.take(fit)
+    yr = ev["year"].to_numpy(int)
     sel = _selection(itr, otr, spec, spec.boot_seed + year, threads)
     names = list(sel.names)
     model_inputs(names, learner)
@@ -709,8 +755,8 @@ def _fold(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, learner: str, yea
     preds: list[np.ndarray] = []
     preds_tr: list[np.ndarray] = []
     if learner == "lightgbm":
-        bst = _lgb_fit(xa[tr], side[tr], tf[tr], inputs.mask[tr], otr.atr, spec, spec.lgb_rounds, spec.boot_seed,
-                       threads, names)
+        bst = _lgb_fit(xa[fit], side[fit], tf[fit], inputs.mask[fit], ofit.atr, spec, spec.lgb_rounds, spec.boot_seed,
+                       threads, names, year=yr[fit], real=real[fit])
         for rows, store in ((te, preds), (tr, preds_tr) if keep_train else (np.zeros(0, int), [])):
             if not len(rows):
                 continue
@@ -724,17 +770,20 @@ def _fold(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, learner: str, yea
     else:
         sc = NN.scaler(xa[tr])
         val_y = year - 1
-        inner = np.flatnonzero(train_mask(ev.iloc[tr], val_y, spec.embargo_days))
-        val = np.flatnonzero(ev["year"].to_numpy()[tr] == val_y)
+        inner = np.flatnonzero(train_mask(ev.iloc[fit], val_y, spec))
+        val = np.flatnonzero((yr[fit] == val_y) & real[fit])
         if not len(inner) or not len(val):
-            inner, val = np.arange(len(tr)), np.zeros(0, dtype=int)
+            inner, val = np.arange(len(fit)), np.zeros(0, dtype=int)
 
-        def batch(rows: np.ndarray, local: np.ndarray) -> NN.Batch:
-            return NN.Batch(x=NN.design(xa[rows], side[rows], tf[rows], sc), y=otr.atr[local],
-                            m=inputs.mask[rows], fill_y=otr.fill_y[local], fill_k=otr.fill_known[local],
-                            aux=otr.aux[local], aux_k=otr.aux_known[local])
-        btr = batch(tr[inner], inner)
-        bva = batch(tr[val], val) if len(val) else None
+        def batch(local: np.ndarray) -> NN.Batch:
+            rows = fit[local]
+            cells = (inputs.mask[rows] & np.isfinite(ofit.atr[local])).sum(1)
+            return NN.Batch(x=NN.design(xa[rows], side[rows], tf[rows], sc), y=ofit.atr[local],
+                            m=inputs.mask[rows], fill_y=ofit.fill_y[local], fill_k=ofit.fill_known[local],
+                            aux=ofit.aux[local], aux_k=ofit.aux_known[local],
+                            w=cell_weights(tf[rows], yr[rows], real[rows], cells, spec))
+        btr = batch(inner)
+        bva = batch(val) if len(val) else None
         xte = NN.design(xa[te], side[te], tf[te], sc)
         xtr = NN.design(xa[tr], side[tr], tf[tr], sc) if keep_train else None
         models = NN.fit_many(btr, bva, spec, seeds, threads=threads)
@@ -769,7 +818,7 @@ def walk_forward(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, learner: s
                  years: Sequence[int] | None = None, seeds: Sequence[int] | None = None, threads: int = 8,
                  planted: np.ndarray | None = None, keep_train: bool = False,
                  log: Callable[[str], None] | None = None) -> Decisions:
-    """The OOF decisions over `years` (default the card's 2014-17), fold by fold (`_fold`). Touches the outcomes of
+    """The OOF decisions over `years` (default the card's 2012-17), fold by fold (`_fold`). Touches the outcomes of
     training rows only."""
     if learner not in LEARNERS:
         raise ValueError(f"learner {learner!r} not in {LEARNERS}")
@@ -1145,7 +1194,7 @@ def _leak_seeds(spec: ModelSpec, learner: str) -> tuple[int, ...]:
 def shuffle_leg(inputs: Inputs, outcomes: Outcomes, spec: ModelSpec, learner: str, *,
                 years: Sequence[int] | None = None, threads: int = 8) -> dict[str, Any]:
     """Labels permuted (whole event rows) within T x feasibility class; both info deltas inside +-4 SE."""
-    cls = feas_class(inputs, with_side=False)
+    cls = np.char.add(feas_class(inputs, with_side=False), np.where(real_rows(inputs.events), "|r", "|s"))
     rng = np.random.default_rng(spec.boot_seed)
     perm = np.arange(outcomes.n)
     for c in np.unique(cls):
@@ -1453,7 +1502,7 @@ def discover_rules(dec: Decisions, inputs: Inputs, outcomes: Outcomes, spec: Mod
             continue
         net_r, n = None, 0
         if last is not None:
-            tr = np.flatnonzero(train_mask(inputs.events, last, spec.embargo_days)
+            tr = np.flatnonzero(train_mask(inputs.events, last, spec) & real_rows(inputs.events)
                                 & (inputs.events["tf"].to_numpy() == tf))
             m = _match(inputs.X.iloc[tr].reset_index(drop=True), conds) & inputs.mask[tr, cls]
             if m.any():
@@ -1500,7 +1549,7 @@ def friedman_h(f: Callable[[np.ndarray, np.ndarray], np.ndarray], x: np.ndarray,
 
 
 def _sample_rows(inputs: Inputs, year: int, spec: ModelSpec) -> np.ndarray:
-    tr = np.flatnonzero(train_mask(inputs.events, year, spec.embargo_days))
+    tr = np.flatnonzero(train_mask(inputs.events, year, spec) & real_rows(inputs.events))
     rng = np.random.default_rng(spec.boot_seed)
     return np.sort(rng.choice(tr, size=min(spec.h_rows, len(tr)), replace=False))
 

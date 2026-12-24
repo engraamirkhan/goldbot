@@ -76,6 +76,7 @@ class Batch(NamedTuple):
     fill_k: np.ndarray       # (n, 2) bool
     aux: np.ndarray          # (n, 6)
     aux_k: np.ndarray        # (n, 6) bool
+    w: np.ndarray | None = None      # (n,) loss weight of the row's cells, mean 1 over the cells; None = all 1
 
 
 def _net(n_in: int, hidden: int, dropout: float) -> Any:
@@ -110,12 +111,14 @@ def _losses(net: Any, b: dict[str, Any], spec: Any) -> tuple[Any, Any]:
     m = b["m"]
     y = torch.where(m, b["y"], torch.zeros_like(b["y"]))
     hub = F.huber_loss(v, y, reduction="none", delta=spec.nn_huber_delta)
-    level = (hub * m).sum() / m.sum().clamp(min=1)
+    w = b["w"][:, None]                     # over the cell count, not the batch's weight: unbiased for the epoch's loss
+    level = (hub * m * w).sum() / m.sum().clamp(min=1)
     fk, ak = b["fill_k"], b["aux_k"]
     bce = F.binary_cross_entropy_with_logits(fl, b["fill_y"], reduction="none")
-    fill = (bce * fk).sum() / fk.sum().clamp(min=1)
+    fill = (bce * fk * w).sum() / fk.sum().clamp(min=1)
     aux_y = torch.where(ak, b["aux"], torch.zeros_like(b["aux"]))
-    aux = (F.huber_loss(ax, aux_y, reduction="none", delta=spec.nn_huber_delta) * ak).sum() / ak.sum().clamp(min=1)
+    aux_l = F.huber_loss(ax, aux_y, reduction="none", delta=spec.nn_huber_delta)
+    aux = (aux_l * ak * w).sum() / ak.sum().clamp(min=1)
     total = level + spec.nn_d_l2 * (d ** 2).mean() + spec.nn_aux_weight * (fill + aux)
     return total, level
 
@@ -127,7 +130,8 @@ def _tensors(b: Batch) -> dict[str, Any]:
             "m": torch.as_tensor(b.m & np.isfinite(b.y)),
             "fill_y": torch.as_tensor(b.fill_y.astype(np.float32)), "fill_k": torch.as_tensor(b.fill_k),
             "aux": torch.as_tensor(np.nan_to_num(b.aux, nan=0.0).astype(np.float32)),
-            "aux_k": torch.as_tensor(b.aux_k & np.isfinite(b.aux))}
+            "aux_k": torch.as_tensor(b.aux_k & np.isfinite(b.aux)),
+            "w": torch.as_tensor(np.ones(len(b.x)) if b.w is None else b.w, dtype=torch.float32)}
 
 
 class Fitted(NamedTuple):

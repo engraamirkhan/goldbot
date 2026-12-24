@@ -384,8 +384,8 @@ def smoke(a: argparse.Namespace) -> int:
     shuf = out.permuted(rng.permutation(out.n))
     t0 = time.perf_counter()
     if not a.skip_main:
-        BM.stability_select(inp.take(np.flatnonzero(BM.train_mask(inp.events, 2017, ms.embargo_days))),
-                            shuf.take(np.flatnonzero(BM.train_mask(inp.events, 2017, ms.embargo_days))), ms,
+        BM.stability_select(inp.take(np.flatnonzero(BM.train_mask(inp.events, 2017, ms))),
+                            shuf.take(np.flatnonzero(BM.train_mask(inp.events, 2017, ms))), ms,
                             seed=1, threads=a.threads)
         tick("stability_selection_one_fold_s", t0)
     t0 = time.perf_counter()
@@ -609,7 +609,7 @@ def final_minutes(stage_a: Path, events: pd.DataFrame) -> dict[str, dict[str, fl
 def permuted_labels(inp: BM.Inputs, out: BM.Outcomes) -> BM.Outcomes:
     """Whole label rows permuted within T x feasibility class (as `box_learn_model.shuffle_leg`, another seed): every
     count of rows a fit sees is the read's, no label belongs to its event."""
-    cls = BM.feas_class(inp, with_side=False)
+    cls = np.char.add(BM.feas_class(inp, with_side=False), np.where(BM.real_rows(inp.events), "|r", "|s"))
     rng = np.random.default_rng(1217)
     perm = np.arange(out.n)
     for c in np.unique(cls):
@@ -648,7 +648,7 @@ def _rehearse_fold(a: argparse.Namespace, tfs: list[str]) -> int:
     inp, out, _ = load(a.stage_a, tfs, BL.LabelSpec(), False, c5_required=True)
     shuf = permuted_labels(inp, out)
     tick("load_s")
-    tr = np.flatnonzero(BM.train_mask(inp.events, a.fold, ms.embargo_days))
+    tr = np.flatnonzero(BM.train_mask(inp.events, a.fold, ms))
     BM._selection(inp.take(tr), shuf.take(tr), ms, ms.boot_seed + a.fold, a.threads)         # memoised for the fits
     tick("selection_s")
     gbm = BM.walk_forward(inp, shuf, ms, "lightgbm", years=(a.fold,), threads=a.threads, keep_train=True)

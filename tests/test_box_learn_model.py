@@ -32,7 +32,7 @@ def synth(n: int = 60, *, tfs: tuple[str, ...] = ("15m", "4h"), seed: int = 0, s
     rng = np.random.default_rng(seed)
     rows = []
     for tf in tfs:
-        for y in years:
+        for y in (y for y in years if y >= 2010 or tf in BM.LEARN_OLD_TFS):
             days = rng.integers(0, 360, n)
             for d in days:
                 dec = pd.Timestamp(f"{y}-01-03", tz="UTC") + pd.Timedelta(days=int(d), hours=int(rng.integers(0, 20)))
@@ -62,10 +62,87 @@ def test_fold_purge_learn_old_kept_and_embargo_5_days() -> None:
                          utc=True)
     end = pd.to_datetime(["2004-06-03", "2013-12-20", "2013-12-28", "2013-12-26T12:00", "2014-03-03",
                           "2015-02-03"], utc=True, format="ISO8601")
-    ev = pd.DataFrame({"decision_utc": dec, "horizon_end_utc": end})
-    got = BM.train_mask(ev, 2014, 5)
+    ev = pd.DataFrame({"tf": "4h", "decision_utc": dec, "horizon_end_utc": end})
+    got = BM.train_mask(ev, 2014, BM.FROZEN)
     # learn_old kept; horizon end on/after 2013-12-27 (fold start - 5 days) purged; the fold year and later never
     assert got.tolist() == [True, True, False, True, False, False]
+    # 1d: 14 days, so a horizon ending 2013-12-20 (11 days before the fold) is purged too
+    assert BM.train_mask(ev.assign(tf="1d"), 2014, BM.FROZEN).tolist() == [True, False, False, False, False, False]
+
+
+def test_v2_folds_and_learn_old_for_4h_and_1d_only() -> None:
+    assert BM.FROZEN.oof_years == (2012, 2013, 2014, 2015, 2016, 2017)
+    ev = BM.event_table(pd.DataFrame({"event_id": ["a"], "tf": ["4h"], "side": [1],
+                                      "decision_utc": pd.to_datetime(["2004-03-01"], utc=True),
+                                      "horizon_end_utc": pd.to_datetime(["2004-03-05"], utc=True)}))
+    BM.assert_fit_windows(ev)
+    BM.assert_fit_windows(ev.assign(tf="1d"))
+    for tf in ("15m", "1h"):
+        with pytest.raises(BM.WindowRefused):
+            BM.assert_fit_windows(ev.assign(tf=tf))
+
+
+# ------------------------------------------------------------------------------------------------ loss weights (v2)
+def test_cell_weights_equal_total_per_tf_and_half_for_synthetic() -> None:
+    tf = np.array(["15m"] * 90 + ["4h"] * 10 + ["4h"] * 30)
+    year = np.array([2010] * 45 + [2011] * 45 + [2010] * 4 + [2011] * 6 + [2010] * 20 + [2011] * 10)
+    real = np.arange(130) < 100
+    n = np.random.default_rng(0).integers(1, 180, 130)
+    w = BM.cell_weights(tf, year, real, n, BM.FROZEN)
+    tot = {t: (w * n)[tf == t].sum() for t in ("15m", "4h")}
+    assert tot["15m"] == pytest.approx(tot["4h"])
+    assert (w * n).sum() == pytest.approx(n.sum())                       # mean 1 over the cells
+    assert np.ptp(w[(tf == "4h") & real]) == pytest.approx(0.0)          # real cells equal within a T
+    for y in (2010, 2011):
+        k = (tf == "4h") & (year == y)
+        assert (w * n)[k & ~real].sum() == pytest.approx(0.5 * (w * n)[k & real].sum())
+        assert np.ptp(w[k & ~real]) == pytest.approx(0.0)
+    # synthetic rows of a year without a real row carry nothing
+    w = BM.cell_weights(tf, np.where(real, 2010, 2012), real, n, BM.FROZEN)
+    assert (w[~real] == 0).all()
+
+
+def _with_synthetic(inputs: BM.Inputs, out: BM.Outcomes, noise: float = 0.01) -> tuple[BM.Inputs, BM.Outcomes]:
+    """Every 4h row once more as a synthetic row, two hours later."""
+    src = np.flatnonzero((inputs.events["tf"] == "4h").to_numpy())
+    ev = inputs.events.iloc[src].copy()
+    ev["event_id"] = "s-" + ev["event_id"]
+    ev["synthetic"] = True
+    for c in ("decision_utc", "horizon_end_utc"):
+        ev[c] += pd.Timedelta(hours=2)
+    x = inputs.X.iloc[src] + noise
+    syn = BM.Inputs(events=BM.event_table(ev), X=x.reset_index(drop=True), mask=inputs.mask[src])
+    return BM.concat([(inputs, out), (syn, out.with_rows(src))])
+
+
+@pytest.mark.parametrize("learner", ["lightgbm", "nn"])
+def test_synthetic_rows_enter_the_fit_and_nothing_else(learner: str) -> None:
+    if learner == "nn":
+        pytest.importorskip("torch")
+    inputs, out = synth(30, signal=1.0)
+    both, out_b = _with_synthetic(inputs, out)
+    kw: dict[str, Any] = {"years": (2016,), "keep_train": True, "threads": 2}
+    a = BM.walk_forward(inputs, out, SMALL, learner, **kw)
+    b = BM.walk_forward(both, out_b, SMALL, learner, **kw)
+    assert a.selected == b.selected                                      # selection saw the same real rows
+    ids = both.events["event_id"].to_numpy()[b.frame["idx"].to_numpy(int)]
+    assert not both.events["synthetic"].to_numpy()[b.frame["idx"].to_numpy(int)].any()
+    assert set(ids) == set(inputs.events["event_id"].to_numpy()[a.frame["idx"].to_numpy(int)])
+    fa = a.frame.assign(id=inputs.events["event_id"].to_numpy()[a.frame["idx"].to_numpy(int)]).set_index("id")
+    fb = b.frame.assign(id=ids).set_index("id").loc[fa.index]
+    assert (fa["cbest"] == fb["cbest"]).all() and np.allclose(fa["covered"], fb["covered"])
+    assert not np.allclose(fa["best"].fillna(0), fb["best"].fillna(0))   # but the fit moved
+    for tr, _, _ in b.train_choices.values():
+        assert not both.events["synthetic"].to_numpy()[tr].any()
+    # a synthetic row is purged by its own horizon
+    late = both.events["synthetic"].to_numpy() & (both.events["horizon_end_utc"] >= pd.Timestamp("2015-12-27", tz="UTC"))
+    assert not (BM.train_mask(both.events, 2016, SMALL) & late).any()
+
+
+def test_selection_refuses_synthetic_rows() -> None:
+    both, out = _with_synthetic(*synth(20))
+    with pytest.raises(ValueError, match="real rows only"):
+        BM.stability_select(both, out.take(np.arange(out.n)), SMALL, seed=1)
 
 
 def test_fit_windows_refuse_test_old_and_confirm() -> None:
@@ -97,7 +174,7 @@ def test_stability_selection_at_most_37_and_drops_the_correlated_twin() -> None:
     x = inputs.X.copy()
     x[b] = x[a] * 1.0001 + 1e-6 * np.arange(len(x))
     inputs = dataclasses.replace(inputs, X=x)
-    tr = np.flatnonzero(BM.train_mask(inputs.events, 2014, 5))
+    tr = np.flatnonzero(BM.train_mask(inputs.events, 2014, SMALL))
     sel = BM.stability_select(inputs.take(tr), out.take(tr), SMALL, seed=1)
     assert len(sel.names) <= 37
     assert not (a in sel.names and b in sel.names)
@@ -265,7 +342,9 @@ def test_shuffle_leg_near_zero() -> None:
 
 
 def test_planted_leak_caught() -> None:
-    inputs, out = synth(60)
+    # 100 a T x year: at 60 equal weight per T (v2) misses it in half the seeds (z 1.8 on average, 2.8 unweighted); at
+    # 100 both catch it in 8 of 8 seeds
+    inputs, out = synth(100)
     leg = BM.planted_leg(inputs, out, SMALL, "lightgbm", years=(2015, 2016, 2017))
     assert leg["caught"], leg
 
@@ -404,7 +483,7 @@ def test_ruling1_no_nan_share_filter_and_pooled_inputs() -> None:
     sparse = BF.POOL[1]
     x[sparse] = np.where(np.random.default_rng(1).random(len(x)) < 0.9, np.nan, x[sparse])   # 90 % NaN
     inputs = dataclasses.replace(inputs, X=x)
-    tr = np.flatnonzero(BM.train_mask(inputs.events, 2014, 5))
+    tr = np.flatnonzero(BM.train_mask(inputs.events, 2014, SMALL))
     sel = BM.stability_select(inputs.take(tr), out.take(tr), SMALL, seed=1, threads=1)
     assert BF.POOL[0] in sel.names                              # selected on its 15m rows: no NaN-share drop
     # an all-NaN column is never dropped up front: it is ranked by frequency like every other
@@ -434,7 +513,7 @@ def test_ruling2_infeasible_template_never_selected_nor_scored() -> None:
     assert not any(zero[r] and t in bad for r, t in zip(rows, chosen, strict=True))
     # C_best is the per-candidate policy value (section B5; quant pre-read fix 2): known values summed over the rows
     # where the template is feasible, divided by every row of the T (a fixed control that cannot trade scores 0)
-    tr = np.flatnonzero(BM.train_mask(inputs.events, 2017, 5))
+    tr = np.flatnonzero(BM.train_mask(inputs.events, 2017, SMALL))
     v = BM._c_best_values(inputs.take(tr), out2.take(tr))
     j = bad[0]
     feas = mask[tr, j]
@@ -480,7 +559,7 @@ def test_fix1_c5_columns_never_selected() -> None:
     out = BM.Outcomes(**{**out._a, "atr": atr})
     # the D columns keep their values here: only the exclusion (not NaN) may keep them out
     inputs = BM.Inputs(events=inputs.events, X=x, mask=inputs.mask, excluded=tuple(d))
-    tr = np.flatnonzero(BM.train_mask(inputs.events, 2015, 5))
+    tr = np.flatnonzero(BM.train_mask(inputs.events, 2015, SMALL))
     sel = BM.stability_select(inputs.take(tr), out.take(tr), SMALL, seed=1, threads=1)
     assert not set(sel.names) & set(d)
     assert not set(sel.ranked) & set(d)
@@ -512,7 +591,7 @@ def test_fix3_shap_interactions_on_2000_training_rows() -> None:
     inputs, out = synth(40, signal=1.0)
     dec = BM.walk_forward(inputs, out, SMALL, "lightgbm", years=(2017,))
     rep = BM.interaction_report(dec, inputs, SMALL, threads=1)
-    assert rep["shap_rows"] == min(SMALL.h_rows, int(BM.train_mask(inputs.events, 2017, 5).sum()))
+    assert rep["shap_rows"] == min(SMALL.h_rows, int(BM.train_mask(inputs.events, 2017, SMALL).sum()))
     assert rep["shap_interaction"] and all(np.isfinite(v) for v in rep["shap_interaction"].values())
 
 
