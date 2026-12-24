@@ -766,7 +766,8 @@ def test_a_day_with_every_box_reclaimed_reports_no_trading_possible(tmp_path):
     assert "no trading possible" in body and "reclaimed" in body
     assert "planned" not in body and "Arm health" not in body and "opportunity day" not in body
     assert "no trading possible" in dr.report_lines(r)[0]
-    assert dr.load_review(tmp_path, DAY).idle == "reclaimed"
+    stored = dr.load_review(tmp_path, DAY)
+    assert stored is not None and stored.idle == "reclaimed"
 
 
 def test_a_closed_market_day_has_no_plan(tmp_path):

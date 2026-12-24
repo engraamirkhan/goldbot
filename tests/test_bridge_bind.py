@@ -113,7 +113,7 @@ def test_windows_port_access_refused_is_retried(attempts_refused, caplog):
         if attempts_refused is not None and n["i"] > attempts_refused:
             return served
         exc = PermissionError(errno.EACCES, "An attempt was made to access a socket in a way forbidden")
-        exc.winerror = 10013
+        setattr(exc, "winerror", 10013)            # noqa: B010 - the attribute exists only on Windows Python
         raise exc
 
     if attempts_refused is None:
