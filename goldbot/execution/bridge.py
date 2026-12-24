@@ -218,12 +218,15 @@ TERMINAL_LOST_EXIT = 75         # EX_TEMPFAIL: systemd's Restart=always starts i
 # process, or Wine's server still holding that process's socket, has not let go yet retries the bind with a doubling
 # backoff (BIND_BACKOFF_FIRST_S .. BIND_BACKOFF_MAX_S) for at most BIND_WAIT_S, then exits BIND_FAILED_EXIT with an
 # ERROR naming the port. Restart=always tries again after RestartSec; the brain's bridge:<account> FAILs (5 min) and
-# alerts. Any other bind error (permission, bad address) is raised at once: waiting cannot fix it.
+# alerts. Any other bind error (a plain permission error, bad address) is raised at once: waiting cannot fix it.
 BIND_WAIT_S = 30.0
 BIND_BACKOFF_FIRST_S = 0.5
 BIND_BACKOFF_MAX_S = 5.0
 BIND_FAILED_EXIT = 77
-_ADDR_IN_USE = frozenset({98, 48, 10048})   # EADDRINUSE on Linux, macOS; WSAEADDRINUSE under Wine / Windows
+# EADDRINUSE on Linux, macOS; WSAEADDRINUSE and WSAEACCES under Wine / Windows. 10013 is what the 2026-11-04 outage
+# recorded with the port held (docs/incidents/2026-11-04-bridge-port-bind.md); it comes with errno EACCES (13), which
+# alone (a POSIX permission error) is still raised at once.
+_ADDR_IN_USE = frozenset({98, 48, 10048, 10013})
 TERMINAL_FOR_CAP_S = 99_999     # terminal_for_s never has six digits (security condition 6: no 6-digit run on /health)
 # Incident 2026-11-02 (docs/incidents/2026-11-02-multi-instrument.md): 20 books' calls serialised on one terminal of a
 # CPU-starved box, and the bridge said nothing; the contention showed only as the engine's ReadTimeouts. A call that
@@ -659,7 +662,7 @@ class _BridgeServer(ThreadingHTTPServer):
 
 def bind_server(make: Callable[[], ThreadingHTTPServer], port: int, *, sleep: Callable[[float], None] = time.sleep,
                 clock: Callable[[], float] = time.monotonic) -> ThreadingHTTPServer:
-    """`make()` (which binds), retried while the port is in use: doubling waits capped at BIND_BACKOFF_MAX_S, for at
+    """`make()` (which binds), retried while the port is in use (_ADDR_IN_USE): doubling waits capped at BIND_BACKOFF_MAX_S, for at
     most BIND_WAIT_S in all; then SystemExit(BIND_FAILED_EXIT) after an ERROR naming the port. Any other OSError is
     raised at once."""
     start, wait, tries = clock(), BIND_BACKOFF_FIRST_S, 0
@@ -674,7 +677,8 @@ def bind_server(make: Callable[[], ThreadingHTTPServer], port: int, *, sleep: Ca
             spent = clock() - start
             if spent >= BIND_WAIT_S:
                 log.error("bridge port %d still in use after %.0f s and %d tries (the old bridge, or Wine holding its "
-                          "socket): exiting %d; RUNBOOK 'Bridge port held'", port, spent, tries, BIND_FAILED_EXIT)
+                          "socket; error %s): exiting %d; RUNBOOK 'Bridge port held'", port, spent, tries,
+                          getattr(exc, "winerror", None) or exc.errno, BIND_FAILED_EXIT)
                 raise SystemExit(BIND_FAILED_EXIT) from exc
             log.warning("bridge port %d in use (try %d): retrying in %.1f s", port, tries, wait)
             sleep(wait)

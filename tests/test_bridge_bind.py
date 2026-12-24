@@ -102,6 +102,30 @@ def test_windows_address_in_use_counts_as_in_use():
     assert n["i"] > 1
 
 
+@pytest.mark.parametrize("attempts_refused", [2, None])
+def test_windows_port_access_refused_is_retried(attempts_refused, caplog):
+    """The error recorded on 2026-11-04 while the old bridge or Wine still held the port: PermissionError with
+    errno EACCES and winerror 10013. Retried like a port in use; a plain EACCES (no winerror) still is not."""
+    clock, n, served = _Clock(), {"i": 0}, object()
+
+    def make():
+        n["i"] += 1
+        if attempts_refused is not None and n["i"] > attempts_refused:
+            return served
+        exc = PermissionError(errno.EACCES, "An attempt was made to access a socket in a way forbidden")
+        exc.winerror = 10013
+        raise exc
+
+    if attempts_refused is None:
+        with pytest.raises(SystemExit) as stop:
+            bridge.bind_server(make, 8765, sleep=clock.sleep, clock=clock.now)
+        assert stop.value.code == bridge.BIND_FAILED_EXIT and n["i"] > 1
+        assert "error 10013" in caplog.text          # the code the Wine check of BRIDGE-BIND-10013 records
+    else:
+        assert bridge.bind_server(make, 8765, sleep=clock.sleep, clock=clock.now) is served
+        assert n["i"] == attempts_refused + 1 and len(clock.sleeps) == attempts_refused
+
+
 def test_the_bridge_exit_codes_are_distinct():
     from goldbot.ops.services.bridge import TERMINAL_SPAWNED_EXIT
     codes = {bridge.TERMINAL_LOST_EXIT, TERMINAL_SPAWNED_EXIT, bridge.BIND_FAILED_EXIT}
