@@ -60,7 +60,7 @@ and 14 days for 1d. Learn results are development scores, never a PASS.
 - **Equal total loss weight per T in every fit** (selection, NN, LightGBM, NN early stopping). The unit is the loss cell, a
   feasible and labelled template of a row; real cells weigh the same within a T; the mean weight is 1. Fixed here, not
   tuned: 15m would otherwise carry about 77 % of the weight.
-  Measured cost on made-up data at 60 events per T and year: the planted-leak z falls from 2.8 to 1.8 on average; at 100
+  Measured cost on made-up data at 60 events per T and year, at a leaf size of 20 cells, not the card's 3,600: the planted-leak z falls from 2.8 to 1.8 on average; at 100
   events both versions catch it in 8 of 8 seeds.
 - **C0:** v1 learners on the v2 real rows. **C1:** C0 plus the synthetic rows of section 6 in the loss.
 - NN feature jitter is a separate configuration and is not in round 2.
@@ -103,6 +103,11 @@ As the ruling's section 4, in code (`verdict`, `nominee`, `final_test`, `windows
 - The ledger holds the nominee, and only the candidate of its round's verdict can be nominated. The final reads refuse any
   other. The veto is computed in code (net > 0, better than C_rand, net > 0 over 2021-22, on every nominated T) and its
   result is a ledger row; test_old stays shut unless it passed.
+- **Both final reads take the whole window:** the events must match the count and id sha256 of the candidate build's
+  manifest, both kept in the ledger, and the results must be one row for each of them.
+- When nominating, the evaluator states the comparison across every scored round.
+- **Before any nomination** the final reads get their own rehearsal on made-up labels, with decisions saved before scoring.
+  Until then a crash of the confirm read leaves test_old shut.
 - Final reads: the 2018-25 veto, then test_old once at p <= 0.05 (the larger p of net and of the difference to C_rand), Holm
   across the nominated T. Rows before 2008-02-01, at 1d or outside the nominated T are refused in code before booking.
 
@@ -131,15 +136,18 @@ feasibility class, then each event's net gets a random sign: moving alone would 
 writes that it completed and how long it took, no statistic.
 
 1. The round is started under its key. A crash from here to step 3 may be rerun under the identical key.
-   A repair of the code before the look starts a new key: a `superseded` row and a committed note signed by the quant, 0 K.
+   A repair before the look starts a new key: a `superseded` row and a committed note signed by the quant, 0 K. The note
+   names the full key it gives up, every changed input and the reason. A note works once.
 2. Leak legs (booleans only) and fits. **A failed leak leg is NOT_READY:** it closes the key, no look is spent, and it goes
    to the quant.
 3. The decisions are saved and read back; a failure stops the read. Then the `scoring` ledger row spends the look.
 4. Scoring, the verdict file, and one `verdict` row per round.
 5. After a crash in step 4 only `rescore` is left: the same decisions, checked by sha256, on inputs identical to the booked
    ones. A repair may touch the scoring code alone; the reading rules (`verdict`, `keep_test`, `nominee`) and every constant
-   are compared and must be unchanged. It needs a committed note, signed by the quant, stating what the crash showed; its
-   sha256 goes in the ledger. After a crash behind the verdict row only the combination table is written.
+   are compared and must be unchanged. So must the bounds and controls (`cluster_bound`, `cluster_bounds`, `c_rand_draw`,
+   `perm_expectation`, `_val`, `policy_value`): a repair of those needs a new ruling. It needs a committed note, signed by
+   the quant, with the full key, what the crash showed, every changed line and that no formula changed. A note works once;
+   its sha256 goes in the ledger. After a crash behind the verdict row only the combination table is written.
 
 ## 11. Quant rulings of 2026-12-24 on the draft
 1. **C5 at 1d:** the other groups stay unmasked, `tier1_event_2h` is masked at 1d (section 4). Amends the ruling.

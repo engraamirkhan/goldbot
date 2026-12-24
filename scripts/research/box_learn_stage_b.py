@@ -99,8 +99,8 @@ LEDGER = Path.home() / "tmp" / "box-learn" / "stage-b" / "official" / "window_re
 LEDGER_HEAD = (4, "92d93a4b6b9c6a477ea6a03886a7646edabe1d0520da5df9bcec4f62087e8ff5")
 MODEL = "goldbot/research/box_learn_model.py"
 # after the look a repair may touch these definitions alone: never `verdict`, `keep_test`, `nominee`, a constant or a fit
-SCORING_CODE = {MODEL: {"score", "score_round", "policy_value", "_val", "_win_rates", "_dsr", "_mix", "c_rand_draw",
-                        "perm_expectation", "cluster_bound", "cluster_bounds", "CellStats", "HistoryRead",
+# (nor the controls and bounds the rules rest on: a repair of those needs a new ruling)
+SCORING_CODE = {MODEL: {"score", "score_round", "_win_rates", "_dsr", "_mix", "CellStats", "HistoryRead",
                         "combination_table", "discover_rules", "_leaf_rules", "_match", "_snap", "Rule", "RuleRead",
                         "interaction_report", "friedman_h", "_sample_rows"},
                 HARNESS: {"rescore", "_report", "_rules"}}
@@ -476,8 +476,9 @@ def prefix_code(src: str) -> dict[str, str]:
     return {k: defs[k] for k in sorted(seen)}
 
 
-def signed_note(path: Path | None, commit: str) -> dict[str, str]:
-    """A note of the quant's: a file under docs/research of the read's own commit that carries SIGNED on a line."""
+def signed_note(path: Path | None, commit: str, key: str, ledger: Path) -> dict[str, str]:
+    """A note of the quant's: a file under docs/research of the read's own commit that carries SIGNED on a line and the
+    full `key` it gives up or re-scores. It works once: a note the ledger holds already is refused."""
     if path is None:
         raise SystemExit("REFUSED: this needs --quant-note, a committed file signed by the quant")
     p = path.expanduser().resolve()
@@ -489,7 +490,12 @@ def signed_note(path: Path | None, commit: str) -> dict[str, str]:
         raise SystemExit(f"REFUSED: the note {rel} is not committed")
     if not any(x.startswith(SIGNED) for x in got.stdout.decode().splitlines()):
         raise SystemExit(f"REFUSED: the note {rel} carries no line '{SIGNED} ...'")
-    return {"path": rel, "sha256": hashlib.sha256(got.stdout).hexdigest()}
+    if key not in got.stdout.decode():
+        raise SystemExit(f"REFUSED: the note {rel} does not name the key {key}")
+    sha = hashlib.sha256(got.stdout).hexdigest()
+    if any(((r.get("ref") or {}).get("quant_note") or {}).get("sha256") == sha for r in WN.read_ledger(ledger)):
+        raise SystemExit(f"REFUSED: the note {rel} was used already")
+    return {"path": rel, "sha256": sha}
 
 
 def require_scoring_repair(booked: str, commit: str) -> None:
@@ -768,9 +774,9 @@ def _supersede(a: argparse.Namespace, x: _Setup) -> None:
     rows = _round_rows(a, x)
     gone = {r["key"] for r in rows if r["status"] == WN.SUPERSEDED}
     live = list(dict.fromkeys(r["key"] for r in rows if r["key"] not in gone and r["key"] != x.key))
-    if live and a.quant_note is not None:
-        note = signed_note(a.quant_note, x.commit)
+    if a.quant_note is not None:                                     # one start at most is live (`windows._check_round`)
         for k in live:
+            note = signed_note(a.quant_note, x.commit, k, a.ledger)
             WN.record_superseded(a.ledger, BM.FAMILY_MODEL, key=k, round_no=x.ms.round_no,
                                  ref={"by": x.key, "git_commit": x.commit, "quant_note": note})
 
@@ -863,14 +869,14 @@ def rescore(a: argparse.Namespace) -> int:
     if kept["key"] != booked:
         raise SystemExit("REFUSED: the saved decisions belong to another key")
     ref: dict[str, Any] = {}
-    if x.key != booked:
+    if x.key != booked and not (done and done[0]["ref"].get("rescore_key") == x.key):      # else: noted already
         now, then = x.parts(), kept["parts"]
         moved = sorted(k for k in now if k != "evidence" and now[k] != then[k])
         if now["evidence"]["inputs"] != then["evidence"]["inputs"]:
             moved.append("inputs")
         if set(moved) - {"code"}:
             raise SystemExit(f"REFUSED: {moved} changed since the look was spent; only the scoring code may")
-        ref = {"rescore_key": x.key, "rescore_commit": x.commit, "quant_note": signed_note(a.quant_note, x.commit)}
+        ref = {"rescore_key": x.key, "rescore_commit": x.commit, "quant_note": signed_note(a.quant_note, x.commit, booked, a.ledger)}
         require_scoring_repair(then["evidence"]["commit"], x.commit)
     if done:
         if not x.verdict.exists() or sha256(x.verdict) != done[0]["ref"]["verdict_sha256"]:

@@ -197,6 +197,13 @@ def _htf_ladders(bars_1m: pd.DataFrame, htf: str, decisions: pd.DatetimeIndex
     return tops, bots, pd.DatetimeIndex(pd.to_datetime(pd.Series(avail), utc=True))
 
 
+def event_ids(cands: pd.DataFrame) -> dict[str, dict[str, object]]:
+    """Per T, the count and the sha256 of the sorted event ids: what a build's manifest says its rows are."""
+    return {str(tf): {"n": int(len(g)), "sha256": hashlib.sha256("\n".join(sorted(g["event_id"].astype(str))).encode()
+                                                                 ).hexdigest()}
+            for tf, g in cands.groupby(cands["tf"].astype(str))}
+
+
 def build_candidates(bars_1m: pd.DataFrame, tf: str, lo: pd.Timestamp | None = None,
                      hi: pd.Timestamp | None = None, *, as_of: pd.Timestamp | None = None,
                      shift_h: int = 0) -> pd.DataFrame:

@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from goldbot.research import box_learn_candidates as BC
 from goldbot.research import box_learn_features as BF
 from goldbot.research import box_learn_labels as BL
 from goldbot.research import box_learn_model as BM
@@ -529,7 +530,7 @@ def test_a_leak_read_holds_booleans_only() -> None:
 
 
 def _final(tf: str = "4h", dec: str = "2008-03-03", end: str = "2008-03-08") -> pd.DataFrame:
-    return pd.DataFrame({"tf": [tf], "decision_utc": pd.to_datetime([dec], utc=True),
+    return pd.DataFrame({"event_id": [f"{tf}-{dec}"], "tf": [tf], "decision_utc": pd.to_datetime([dec], utc=True),
                          "horizon_end_utc": pd.to_datetime([end], utc=True)})
 
 
@@ -549,7 +550,8 @@ NOM = BM.Nominee(config="C0", learner="lightgbm", tfs=("4h",), mean_v=0.1)
 
 def _veto_rows(net: float = 1.0, tf: str = "4h") -> pd.DataFrame:
     """The nominee's two confirm rows, one of them inside 2021-22."""
-    return pd.DataFrame({"tf": tf, "decision_utc": pd.to_datetime(["2019-03-04", "2021-05-03"], utc=True),
+    return pd.DataFrame({"event_id": [f"{tf}-2019-03-04", f"{tf}-2021-05-03"], "tf": tf,
+                         "decision_utc": pd.to_datetime(["2019-03-04", "2021-05-03"], utc=True),
                          "v": [1.0, net], "v_rand": [0.0, 0.0]})
 
 
@@ -564,7 +566,8 @@ def test_evaluator_read_refuses_unless_invoked_with_the_read_key(tmp_path: Path)
     def run() -> pd.DataFrame:
         calls.append(1)
         return _veto_rows()
-    kw: dict[str, Any] = dict(events=_final(), expected_key="k1", ledger=ledger, nomination=NOM, run=run)
+    kw: dict[str, Any] = dict(events=_final(), manifest=BC.event_ids(_final()), expected_key="k1", ledger=ledger,
+                              nomination=NOM, run=run)
     for bad in (dict(read_key=None), dict(read_key=""), dict(read_key="k2")):
         with pytest.raises(BM.EvaluatorRefused):
             BM.evaluator_read("test_old", **{**kw, **bad})
@@ -582,12 +585,51 @@ def test_evaluator_read_refuses_unless_invoked_with_the_read_key(tmp_path: Path)
     _nominated(ledger)
     with pytest.raises(WN.ReadOutOfOrder):                       # the confirm veto comes first
         BM.evaluator_read("test_old", read_key="k1", **kw)
-    assert len(BM.evaluator_read("confirm", read_key="k1", **{**kw, "events": _conf()})) == 2
+    assert len(BM.evaluator_read("confirm", read_key="k1", **{**kw, "events": _conf(),
+                                                                          "manifest": BC.event_ids(_conf())})) == 2
     assert WN.read_ledger(ledger)[-1]["status"] == WN.VETO_PASSED
-    BM.evaluator_read("test_old", read_key="k1", **kw)
+    BM.evaluator_read("test_old", read_key="k1", **{**kw, "run": lambda: _old_rows(calls)})
+    assert WN.read_ledger(ledger)[-1]["ref"]["events"] == BC.event_ids(_final())
     with pytest.raises(WN.AlreadyRead):
         BM.evaluator_read("test_old", read_key="k1", **kw)
     assert calls == [1, 1]
+
+
+def _old_rows(calls: list[int]) -> pd.DataFrame:
+    calls.append(1)
+    return pd.DataFrame({"event_id": ["4h-2008-03-03"], "v": [1.0], "v_rand": [0.0]})
+
+
+def test_a_final_read_takes_the_whole_window_and_one_result_for_each_event(tmp_path: Path) -> None:
+    """Quant review 2026-12-24, defect A: one 2021 row, or other events of the same count, passed the veto."""
+    conf = _conf()
+    old = pd.concat([_final(), _final(dec="2008-06-02", end="2008-06-06")], ignore_index=True)
+    for window, whole in (("confirm", conf), ("test_old", old)):
+        ledger = tmp_path / f"{window}.jsonl"
+        _nominated(ledger)
+        kw: dict[str, Any] = dict(read_key="k1", expected_key="k1", ledger=ledger, nomination=NOM)
+        before = ledger.read_bytes()
+        for part in (whole.iloc[1:], pd.concat([whole, whole.iloc[:1]])):                    # nothing is booked
+            with pytest.raises(BM.EvaluatorRefused, match="whole"):
+                BM.evaluator_read(window, events=part, manifest=BC.event_ids(whole), run=_veto_rows, **kw)
+        with pytest.raises(BM.EvaluatorRefused, match="whole"):
+            BM.evaluator_read(window, events=whole, manifest={}, run=_veto_rows, **kw)
+        assert ledger.read_bytes() == before
+    good = _veto_rows()
+    for i, bad in enumerate((good.iloc[1:], good.assign(event_id=["x", "y"]), good.assign(v=[1.0, np.nan]),
+                             pd.concat([good.iloc[1:], good.iloc[1:]]))):
+        ledger = tmp_path / f"c{i}.jsonl"
+        _nominated(ledger)
+        with pytest.raises(BM.EvaluatorRefused, match="result"):
+            BM.evaluator_read("confirm", events=conf, manifest=BC.event_ids(conf), run=bad.copy, read_key="k1",
+                              expected_key="k1", ledger=ledger, nomination=NOM)
+        assert not any(r["status"] == WN.VETO_PASSED for r in WN.read_ledger(ledger))
+    ledger = tmp_path / "t.jsonl"
+    _nominated(ledger)
+    kw = dict(read_key="k1", expected_key="k1", ledger=ledger, nomination=NOM)
+    BM.evaluator_read("confirm", events=conf, manifest=BC.event_ids(conf), run=_veto_rows, **kw)
+    with pytest.raises(BM.EvaluatorRefused, match="one row for each"):
+        BM.evaluator_read("test_old", events=old, manifest=BC.event_ids(old), run=lambda: _old_rows([]), **kw)
 
 
 def test_a_failed_veto_ends_the_line_and_no_other_nominee_is_ever_read(tmp_path: Path) -> None:
@@ -597,12 +639,14 @@ def test_a_failed_veto_ends_the_line_and_no_other_nominee_is_ever_read(tmp_path:
     other = BM.Nominee(config="C1", learner="nn", tfs=("1h",), mean_v=0.2)
     kw: dict[str, Any] = dict(read_key="k1", expected_key="k1", ledger=ledger)
     with pytest.raises(BM.EvaluatorRefused, match="not the line's nominee"):
-        BM.evaluator_read("confirm", events=_conf("1h"), nomination=other, run=lambda: _veto_rows(tf="1h"), **kw)
+        BM.evaluator_read("confirm", events=_conf("1h"), manifest=BC.event_ids(_conf("1h")), nomination=other, run=lambda: _veto_rows(tf="1h"), **kw)
+    kw["manifest"] = BC.event_ids(_conf())
     BM.evaluator_read("confirm", events=_conf(), nomination=NOM, run=lambda: _veto_rows(net=-0.5), **kw)   # 2021 < 0
     assert WN.read_ledger(ledger)[-1]["status"] == WN.VETO_FAILED
     for nom, tf in ((NOM, "4h"), (other, "1h")):
         with pytest.raises((WN.ReadOutOfOrder, BM.EvaluatorRefused)):
-            BM.evaluator_read("test_old", events=_final(tf=tf), nomination=nom, run=lambda: None, **kw)
+            BM.evaluator_read("test_old", events=_final(tf=tf), nomination=nom, run=_veto_rows,
+                              **{**kw, "manifest": BC.event_ids(_final(tf=tf))})
     with pytest.raises(WN.AlreadyRead):                                                   # no second try at the veto
         BM.evaluator_read("confirm", events=_conf(), nomination=NOM, run=_veto_rows, **kw)
     with pytest.raises(WN.AlreadyRead):
@@ -888,7 +932,7 @@ def test_the_pool_pin_is_the_feature_module_as_committed() -> None:
 
 
 def test_every_trained_timeframe_has_every_per_timeframe_constant_and_a_horizon_no_shorter_than_its_hold():
-    from goldbot.research import box_learn_candidates as BC
+
     from goldbot.research import box_learn_features as BF
     from goldbot.research import box_learn_labels as BL
     from goldbot.research import box_learn_model as BM

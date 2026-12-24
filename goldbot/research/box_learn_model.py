@@ -1741,13 +1741,19 @@ def confirm_veto(rows: pd.DataFrame, tfs: Sequence[str]) -> dict[str, bool]:
     return out
 
 
-def evaluator_read(window: str, *, events: pd.DataFrame, read_key: str | None, expected_key: str, ledger: Path | str,
-                   nomination: Nominee | None, run: Callable[[], Any]) -> Any:
+def _exactly(ids: Sequence[str], events: pd.DataFrame) -> bool:
+    return sorted(map(str, ids)) == sorted(events["event_id"].astype(str)) and events["event_id"].is_unique
+
+
+def evaluator_read(window: str, *, events: pd.DataFrame, manifest: Mapping[str, Any], read_key: str | None, expected_key: str, ledger: Path | str,
+                   nomination: Nominee | None, run: Callable[[], pd.DataFrame]) -> pd.DataFrame:
     """The evaluator's entry point for the nominee's confirm veto and then its one test_old read. Refuses unless
     explicitly invoked with the read key equal to `expected_key`, for the very nominee of the ledger's `learn_pass` row
     and its T, on rows inside the window (`assert_final_window`); then books the read once (`windows.record_read_once`,
-    which also checks the order and that the veto passed) and only then calls `run`. On confirm `run` returns one row
-    per event of `events` (`confirm_veto`), and the veto's result is written to the ledger: a T that fails ends the line. Never called by this module or by scripts/research/box_learn_stage_b.py."""
+    which also checks the order and that the veto passed) and only then calls `run`. `events` must be the whole candidate
+    build of the window and T: the count and id sha256 of `manifest` (`box_learn_candidates.event_ids`), which the ledger
+    keeps. `run` returns one row per event, by event_id, with `v` and `v_rand`; any other set of events is refused. On
+    confirm the veto (`confirm_veto`) is written to the ledger: a T that fails ends the line. Never called by this module or by scripts/research/box_learn_stage_b.py."""
     if window not in FINAL_SPANS:
         raise EvaluatorRefused(f"evaluator_read is for test_old / confirm only, not {window!r}")
     if not read_key or read_key != expected_key:
@@ -1758,16 +1764,21 @@ def evaluator_read(window: str, *, events: pd.DataFrame, read_key: str | None, e
         raise EvaluatorRefused(f"the rows are not those of the nominated T {nomination.tfs}: a T was not nominated or is "
                                "missing")
     assert_final_window(events, window)
+    whole = {t: dict(manifest[t]) for t in nomination.tfs if t in manifest}
+    if not events["event_id"].is_unique or BC.event_ids(events) != whole:
+        raise EvaluatorRefused(f"the events are not the whole {window} build its manifest names: {whole}")
     held, asked = WN.nominee_of(ledger, FAMILY_MODEL), nomination.model_dump(mode="json")
     if held is not None and held != asked:
         raise EvaluatorRefused(f"{asked} is not the line's nominee {held}")
-    WN.record_read_once(ledger, FAMILY_MODEL, window, ref={"read_key": read_key, "nominee": asked})
+    WN.record_read_once(ledger, FAMILY_MODEL, window, ref={"read_key": read_key, "nominee": asked, "events": whole})
     got = run()
+    if not _exactly(list(got["event_id"]), events):
+        raise EvaluatorRefused(f"the {window} results are not one row for each of the {len(events)} events")
     if window == "confirm":
-        want, have = (f["tf"].astype(str).value_counts().to_dict() for f in (events, got))
-        if want != have:
-            raise EvaluatorRefused(f"the confirm rows {have} are not the events {want}")
-        WN.record_veto(ledger, FAMILY_MODEL, key=read_key, passed=confirm_veto(got, nomination.tfs))
+        rows = events[["event_id", "tf", "decision_utc"]].merge(got[["event_id", "v", "v_rand"]], on="event_id")
+        if not np.isfinite(rows[["v", "v_rand"]].to_numpy(float)).all():
+            raise EvaluatorRefused("a confirm result is missing")
+        WN.record_veto(ledger, FAMILY_MODEL, key=read_key, passed=confirm_veto(rows, nomination.tfs))
     return got
 
 

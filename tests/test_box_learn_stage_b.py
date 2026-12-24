@@ -370,7 +370,8 @@ class World:
         ev = evidence or {"commit": self.commit, "inputs": inputs}
         return "key-" + self.S.hashlib.sha256(json.dumps([self.parts, ev], sort_keys=True).encode()).hexdigest()
 
-    def _note(self, path: Path | None, commit: str) -> dict[str, str]:
+    def _note(self, path: Path | None, commit: str, key: str, ledger: Path) -> dict[str, str]:
+        self.noted = key
         if path is None:
             raise SystemExit("REFUSED: this needs --quant-note")
         return {"path": path.name, "sha256": self.S.sha256(path)}
@@ -616,7 +617,7 @@ def test_a_repair_before_the_look_takes_the_round_over_with_a_signed_note(world)
     rows = world.rows()
     assert [r["status"] for r in rows] == ["started", WN.SUPERSEDED, "started", WN.SCORING, WN.VERDICT]
     assert rows[1]["key"] == old and rows[1]["ref"]["by"] == world.key() == rows[2]["key"]
-    assert rows[1]["ref"]["quant_note"]["sha256"] == world.S.sha256(world.note)
+    assert rows[1]["ref"]["quant_note"]["sha256"] == world.S.sha256(world.note) and world.noted == old
 
 
 def test_a_failed_leak_leg_is_not_ready_and_is_not_simply_run_again(world):
@@ -700,8 +701,10 @@ def test_a_repaired_scoring_code_needs_a_signed_note_and_unchanged_inputs(world)
     f.write_text("stage-alearnlabels")
     assert world.rescore("--quant-note", str(world.note)) == 0
     row = world.rows()[-1]
-    assert row["key"] == key == world.score_key and world.repair == [("c" * 40, "d" * 40)]
+    assert row["key"] == key == world.score_key == world.noted and world.repair == [("c" * 40, "d" * 40)]
     assert (row["ref"]["rescore_commit"], row["ref"]["quant_note"]["path"]) == ("d" * 40, "note.md")
+    (world.out / "rules_read.json").unlink()                          # the table alone, by the code already noted
+    assert world.rescore() == 0 and world.scored == 1
 
 
 def test_a_changed_decisions_file_is_never_rescored(world):
@@ -920,24 +923,33 @@ def test_after_the_look_no_other_module_or_fit_code_of_the_harness_may_change(S,
 def test_every_scoring_definition_exists_and_the_reading_rules_are_not_among_them(S):
     for f, names in S.SCORING_CODE.items():
         assert names <= set(S.definitions((ROOT / f).read_text())[0]), f
-    assert not S.SCORING_CODE[S.MODEL] & {"verdict", "keep_test", "nominee", "ModelSpec", "FROZEN", "walk_forward", "_fold",
+    assert not S.SCORING_CODE[S.MODEL] & {"verdict", "keep_test", "nominee", "ModelSpec", "FROZEN", "walk_forward", "_fold", "_val",
+                                          "policy_value", "cluster_bound", "cluster_bounds", "c_rand_draw", "perm_expectation",
                                           "seed_gate", "history_read"}
 
 
-def test_a_quant_note_is_a_committed_signed_file_under_docs_research(S, repo):
+def test_a_quant_note_is_a_committed_signed_file_under_docs_research_for_one_key_and_one_use(S, repo, tmp_path):
     r, _ = repo
+    led, key = tmp_path / "l.jsonl", "ab" * 32
     p = r / "docs" / "research" / "n.md"
-    now = _commit(r, "docs/research/n.md", lambda s: "ZeroDivisionError in score\nSigned: quant-reviewer, 2027-01-01\n")
-    assert S.signed_note(p, now) == {"path": "docs/research/n.md", "sha256": S.sha256(p)}
+    now = _commit(r, "docs/research/n.md", lambda s: f"ZeroDivisionError in score, key {key}\nSigned: quant-reviewer, 2027-01-01\n")
+    note = S.signed_note(p, now, key, led)
+    assert note == {"path": "docs/research/n.md", "sha256": S.sha256(p)}
+    with pytest.raises(SystemExit, match="does not name the key"):
+        S.signed_note(p, now, "cd" * 32, led)
+    led.write_text(json.dumps({"family": "f", "ref": {"quant_note": note}}) + "\n")
+    with pytest.raises(SystemExit, match="used already"):
+        S.signed_note(p, now, key, led)
+    led.unlink()
     p.write_text(p.read_text() + "more\n")
     with pytest.raises(SystemExit, match="not committed"):
-        S.signed_note(p, now)
+        S.signed_note(p, now, key, led)
     now = _commit(r, "docs/research/u.md", lambda s: "no signature\n")
     with pytest.raises(SystemExit, match="carries no line"):
-        S.signed_note(r / "docs" / "research" / "u.md", now)
+        S.signed_note(r / "docs" / "research" / "u.md", now, key, led)
     for bad in (None, r / "n.md"):
         with pytest.raises(SystemExit, match="REFUSED"):
-            S.signed_note(bad, now)
+            S.signed_note(bad, now, key, led)
 
 
 class LegsWorld:

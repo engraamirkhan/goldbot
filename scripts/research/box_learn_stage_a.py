@@ -162,6 +162,7 @@ def main(argv: list[str] | None = None) -> int:
     bars_path.unlink()                                    # the rows file is the record; the raw copy is not kept
     timing["total_s"] = time.perf_counter() - t0
     manifest: dict[str, Any] = {
+        "event_ids": {k: v for c in cands.values() for k, v in BC.event_ids(c).items()},
         "spec": BC.SPEC_ID, "card": BC.CARD, "card_sha": BC.CARD_SHA, "window": a.window,
         "span": [str(lo), str(hi)], "cut": str(cut), "warmup_days": WARMUP_DAYS, "tail_days": TAIL_DAYS,
         "bars_dir": str(a.bars_dir), "label_spec": spec.model_dump(mode="json"), "label_hash": spec.label_hash(),
