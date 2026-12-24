@@ -92,13 +92,16 @@ FILLED, NO_RETEST, NO_BAR, TRUNCATED, EK_NONE, EK_FAR = "FILLED", "NO_RETEST", "
 OK, NA_STOP, NA_EXIT, STOP_NOT_BEYOND = "OK", "NA_STOP", "NA_EXIT", "STOP_NOT_BEYOND"
 
 
+SHORT_SWAP_USD_PER_LOT = -20.0      # v2: shorts pay the item-43 rate at ref 3900 on every T (v1 charged them nothing)
+
+
 def _research_swap() -> SwapSpec:
-    return SwapSpec.research_shipped()
+    return SwapSpec.research_shipped().model_copy(update={"short_usd_per_lot": SHORT_SWAP_USD_PER_LOT})
 
 
 class LabelSpec(FrozenRecord):
     """Every constant a label depends on; `label_hash` covers all of them (the cost factors are frozen into it)."""
-    spec_id: str = "box-learn-v1-labels"
+    spec_id: str = "box-learn-v2-labels"
     card_sha: str = BC.CARD_SHA
     spread_bp: float = Field(W2_SPREAD_BP, gt=0)  # W2's quoted spread (bp); h = spread_bp / 2 x session factor
     spread_source: str = "W2 $0.12 p90 spread both legs of the $0.23 round trip (cost-model-1m-2026-10-25.md)"

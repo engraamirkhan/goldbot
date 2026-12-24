@@ -432,3 +432,19 @@ def test_warm_up_events_before_the_fit_window_never_reach_the_rows():
     c = pd.DataFrame({"decision_utc": pd.to_datetime(["2009-12-31 20:00", "2010-01-04 10:00"], utc=True)})
     kept = sa.fit_events(c, "learn")
     assert kept["decision_utc"].min() >= pd.Timestamp("2010-01-01", tz="UTC") and len(kept) == 1
+
+
+def test_a_short_pays_the_v2_swap_and_a_long_keeps_the_v1_rate():
+    swap = BL.LabelSpec().swap
+    assert swap.usd_per_oz_at(np.array([1, -1]), 3900.0).tolist() == pytest.approx([-0.60, -0.20])
+    assert swap.usd_per_oz_at(np.array([-1]), 1300.0)[0] == pytest.approx(-0.20 / 3)
+
+
+def test_v2_never_writes_under_the_v1_identity():
+    from goldbot.research import box_learn_candidates as BC
+    from goldbot.research import box_learn_model as BM
+    from goldbot.research import windows as WN
+    assert BC.SPEC_ID == BM.SPEC_ID == "box-learn-v2" and BL.LabelSpec().spec_id == "box-learn-v2-labels"
+    assert BC.CARD == BM.CARD == "docs/research/prereg-2026-12-24-box-learn-v2.md"
+    for f in (BM.FAMILY_MODEL, BM.FAMILY_RULES):
+        assert f.startswith("box_learn_v2/") and f in WN.READ_ONCE_FAMILIES

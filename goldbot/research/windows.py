@@ -272,12 +272,17 @@ READ_ONCE_FAMILIES: dict[str, frozenset[Window]] = {
     # only, by the evaluator) test_old and confirm, each once; the model and the combination rules on separate keys
     "box_learn_v1/model": frozenset({Window.LEARN, Window.TEST_OLD, Window.CONFIRM}),
     "box_learn_v1/rules": frozenset({Window.LEARN, Window.TEST_OLD, Window.CONFIRM}),
+    "box_learn_v2/model": frozenset({Window.LEARN, Window.TEST_OLD, Window.CONFIRM}),
+    "box_learn_v2/rules": frozenset({Window.LEARN, Window.TEST_OLD, Window.CONFIRM}),
 }
 # family -> the order its read-once windows open in (quant pre-read fix 5, box-learn-v1 section B6): test_old only
 # after a learn PASS is in the ledger (`record_learn_pass`), confirm only after test_old was read
 READ_ORDER: dict[str, tuple[Window, ...]] = {
     "box_learn_v1/model": (Window.LEARN, Window.TEST_OLD, Window.CONFIRM),
     "box_learn_v1/rules": (Window.LEARN, Window.TEST_OLD, Window.CONFIRM),
+    # v2: the 2018-25 veto comes before the one test_old read (ruling 2026-12-24 section 4)
+    "box_learn_v2/model": (Window.LEARN, Window.CONFIRM, Window.TEST_OLD),
+    "box_learn_v2/rules": (Window.LEARN, Window.CONFIRM, Window.TEST_OLD),
 }
 READS_LEDGER = "window_reads.jsonl"     # beside the research registry (state/), never committed
 
@@ -398,9 +403,10 @@ def _check_order(ledger: Path, family: str, w: Window) -> None:
     if not order or w not in order or order.index(w) == 0:
         return
     rows = [r for r in read_ledger(ledger) if r.get("family") == family]
-    if w is Window.TEST_OLD:
+    # the first sealed window needs the learn PASS, whichever it is (box_learn_v2 reads confirm before test_old)
+    if w is Window.TEST_OLD or (w is Window.CONFIRM and Window.TEST_OLD in order[order.index(w) + 1:]):
         if not any(r.get("window") == Window.LEARN.value and r.get("status") == LEARN_PASS for r in rows):
-            raise ReadOutOfOrder(f"{family!r}: test_old opens only after a learn PASS is recorded in the ledger")
+            raise ReadOutOfOrder(f"{family!r}: {w.value} opens only after a learn PASS is recorded in the ledger")
     for prev in order[:order.index(w)]:
         if not any(r.get("window") == prev.value and r.get("status") != LEARN_PASS for r in rows):
             raise ReadOutOfOrder(f"{family!r}: {w.value} opens only after {prev.value} was read")

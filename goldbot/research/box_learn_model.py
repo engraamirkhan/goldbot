@@ -79,11 +79,11 @@ try:
 except ImportError:  # pragma: no cover
     lgb = None  # type: ignore[assignment]
 
-SPEC_ID = "box-learn-v1"
-FAMILY = "box_learn_v1"
-FAMILY_MODEL = "box_learn_v1/model"
-FAMILY_RULES = "box_learn_v1/rules"
-CARD = "docs/research/prereg-2026-12-15-box-learn-v1.md"
+SPEC_ID = "box-learn-v2"
+FAMILY = "box_learn_v2"
+FAMILY_MODEL = "box_learn_v2/model"
+FAMILY_RULES = "box_learn_v2/rules"
+CARD = "docs/research/prereg-2026-12-24-box-learn-v2.md"
 CARD_SHA256 = "02581f0ed46aac9033883a8f591873c3b2fc0c490b6f852349164ca9b881f758"     # the card at 767aabfe
 CARD_ERRATA = "45c77e76"                     # errata rev 5b (C5 mask, infeasible stops excluded, tsmom structural)
 POOL_SHA256 = "e44f3187904023833c9be844d63335be505e1e4c07dae64b999c7086bf9483ab"     # errata 9, POOL at 31347226
@@ -1564,7 +1564,7 @@ def evaluator_read(window: str, *, family: str, read_key: str | None, expected_k
     if window not in (WN.Window.TEST_OLD.value, WN.Window.CONFIRM.value):
         raise EvaluatorRefused(f"evaluator_read is for test_old / confirm only, not {window!r}")
     if family not in (FAMILY_MODEL, FAMILY_RULES):
-        raise EvaluatorRefused(f"family {family!r} is not box_learn_v1/model or /rules")
+        raise EvaluatorRefused(f"family {family!r} is not box_learn_v2/model or /rules")
     if not read_key or read_key != expected_key:
         raise EvaluatorRefused("evaluator_read refused: invoke it explicitly with this read's key")
     winners = {k: v for k, v in learn_pass.items() if v}

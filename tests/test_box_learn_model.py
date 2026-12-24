@@ -374,10 +374,13 @@ def test_evaluator_read_refuses_unless_invoked_with_the_read_key(tmp_path: Path)
         BM.evaluator_read("test_old", read_key="k1", **kw)
     WN.record_read_once(ledger, BM.FAMILY_MODEL, "learn", ref={"read_key": "learn-k"})
     WN.record_learn_pass(ledger, BM.FAMILY_MODEL, read_key="learn-k", cells={"4h": "lightgbm"})
+    with pytest.raises(WN.ReadOutOfOrder):                       # the confirm veto comes first
+        BM.evaluator_read("test_old", read_key="k1", **kw)
+    assert BM.evaluator_read("confirm", read_key="k1", **kw) == 1
     assert BM.evaluator_read("test_old", read_key="k1", **kw) == 1
     with pytest.raises(WN.AlreadyRead):
         BM.evaluator_read("test_old", read_key="k1", **kw)
-    assert calls == [1]
+    assert calls == [1, 1]
 
 
 def test_read_once_families_registered() -> None:
@@ -526,22 +529,22 @@ def test_fix4_friedman_h_uses_each_rows_feasible_templates() -> None:
     assert set(h) == {(0, 1)}
 
 
-def test_fix5_read_order_learn_pass_then_test_old_then_confirm(tmp_path: Path) -> None:
+def test_read_order_learn_pass_then_the_confirm_veto_then_test_old(tmp_path: Path) -> None:
     led = tmp_path / "window_reads.jsonl"
     for fam in (BM.FAMILY_MODEL, BM.FAMILY_RULES):
-        assert WN.READ_ORDER[fam] == (WN.Window.LEARN, WN.Window.TEST_OLD, WN.Window.CONFIRM)
+        assert WN.READ_ORDER[fam] == (WN.Window.LEARN, WN.Window.CONFIRM, WN.Window.TEST_OLD)
         with pytest.raises(WN.ReadOutOfOrder):
             WN.record_read_once(led, fam, "confirm", ref={"read_key": "k"})
         with pytest.raises(WN.ReadOutOfOrder):
             WN.record_read_once(led, fam, "test_old", ref={"read_key": "k"})      # no learn read
         WN.record_read_once(led, fam, "learn", ref={"read_key": "k"})
         with pytest.raises(WN.ReadOutOfOrder):
-            WN.record_read_once(led, fam, "test_old", ref={"read_key": "k"})      # learn read, no PASS
+            WN.record_read_once(led, fam, "confirm", ref={"read_key": "k"})       # learn read, no PASS
         WN.record_learn_pass(led, fam, read_key="k", cells={"4h": "lightgbm"})
         with pytest.raises(WN.ReadOutOfOrder):
-            WN.record_read_once(led, fam, "confirm", ref={"read_key": "k"})       # test_old first
-        WN.record_read_once(led, fam, "test_old", ref={"read_key": "k"})
+            WN.record_read_once(led, fam, "test_old", ref={"read_key": "k"})      # the confirm veto first
         WN.record_read_once(led, fam, "confirm", ref={"read_key": "k"})
+        WN.record_read_once(led, fam, "test_old", ref={"read_key": "k"})
         with pytest.raises(WN.AlreadyRead):
             WN.record_read_once(led, fam, "test_old", ref={"read_key": "k"})
 
