@@ -860,8 +860,11 @@ def _parse_registry_lines(lines: list[str]) -> _Parsed:
         if not isinstance(row, dict):
             damaged = damaged or i
             continue
-        if row.get("status") == WITHDRAWN and (w := ref(row.get("withdraws"))) is not None:
-            withdrawn.add(w)
+        if row.get("status") == WITHDRAWN:
+            if (w := ref(row.get("withdraws"))) is None:
+                damaged = damaged or i          # it withdraws something, and what is unknown: as an unreadable line
+            else:
+                withdrawn.add(w)
         if is_trial(row) and isinstance(row.get("trial"), int) and not isinstance(row["trial"], bool) \
                 and (me := ref(row)) is not None:
             trials.append((row, me, ref(row.get("preregistration"))))
@@ -911,9 +914,11 @@ def _registry_damage(path: Path) -> int | None:
 EVIDENCE_REF = re.compile(r"^(history|confirm) pass: registry trial #(\d+), config_hash ([0-9a-f]{12}), .+? \((docs/research/(?:(?!\.\.)[^ )])+\.md)[^)]*\)")
 
 
-# the status of a trial each kind of pass may cite (quant review 2026-12-24): an allow-list, so a learning, booked or
-# discovery row, or a status added later, is no evidence until it is named here
-EVIDENCE_STATUSES: dict[str, frozenset[str]] = {"history": frozenset({"evaluated", "screened"}),
+# the status of a trial a pass may cite (quant ruling 2026-12-24): `evaluated` only. A `screened` row is the first stage
+# of a search: its PASS is not corrected for the number of specs screened, and the cards that wrote them deploy nothing
+# before a confirm (sprint3000 amendment W2; ADR 0061). An allow-list, so a learning, booked or discovery row, or a
+# status added later, is no evidence until it is named here
+EVIDENCE_STATUSES: dict[str, frozenset[str]] = {"history": frozenset({"evaluated"}),
                                                 "confirm": frozenset({"evaluated"})}
 
 

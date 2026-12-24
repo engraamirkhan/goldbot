@@ -1238,7 +1238,7 @@ findings:
     severity: high
     due: 2027-01-08
     source: "docs/research/ruling-2026-12-24-box-learn-rounds.md sections 8 and 9 (synthetic bars; the rate on real prices is not measured). Blocks any BXL order and Stage C serving. The live lookback (329 bars) can hold stale or no boxes where history has them. Pass: T3 is green for both rules on 15m/1h/4h with at least 200 candidates each, and a decision without a pivot confirmed in the window is refused and journalled."
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-24, evidence: "quant GO 2026-12-24 on 4c4e592c, merged with this row (PR of carrier/cycle-1224b): live window 329 -> 375 bars, and a close is refused and journalled (exploration_level_window_refused) for the arm and its twin unless 311 whole bars precede the last confirmed pivot (inclusive), which is all the channel state reads. T3 green for both rules on 15m/1h/4h with 200+ candidates each, and red on the old window in all three timeframes on the decisions themselves. Real gold 2010-2017 through the engine's own slice, geometry only: 0 mismatches in 659 candidates, 0 closes that would be refused, longest pivot age 45 bars. Not covered: a hole in the minutes inside the window (BXL-WINDOW-HOLE). BXL/BXLC rows decided before the first engine start on this build are never evidence. No engine runs these arms until a box is rebuilt."}}
 
   - id: TWIN-PARITY
     title: The BXL vs BXLC contrast passes parity (code checks T1-T3, O2-window checks D0-D3) before it or the worse-than-twin kill is read
@@ -1579,4 +1579,20 @@ findings:
     severity: medium
     due: 2027-01-15
     source: "finance-auditor 2026-12-24: every nightly report since 2026-11-24 shows 0 positions checked, so an error between two arms would not show in the balance tie-out. Pass: the report checks each exploration position against its broker deal, with a test, before a box-learn arm sends an order"
+    check: {fn: manual, params: {}}
+
+  - id: BXL-WINDOW-HOLE
+    title: A BXL decision is made on a window with missing minutes, whose boxes differ from history
+    owner: implementer
+    severity: medium
+    due: 2027-01-08
+    source: "quant review 2026-12-24 of 4c4e592c: an 11 h hole inside the window changed the box set at 41 of 41 closes on 15m and on 1h (2014 bars), none refused. Blocks the first O2-window read and any BXL order. Progress 2026-12-24 (1bd3df35): a close with a non-stale hole of more than 60 open minutes in its window is refused for both legs, with a health WARN after 24 hours of refusals. Open: holes of 15 to 60 minutes still pass and changed the 15m boxes at 7 to 41 of 60 closes; and one unfilled hole can refuse 4h for weeks (10.4 % of closes on 2010-2017, where no broker fills holes). Pass: a quant ruling on the smallest hole each timeframe may hold, set from a count of real small holes, built with a test"
+    check: {fn: manual, params: {}}
+
+  - id: EVIDENCE-LATER-REFUTED
+    title: An evidence reference is refused when a later trial or verdict of the same config refutes it
+    owner: implementer
+    severity: medium
+    due: 2027-01-15
+    source: "quant review 2026-12-24: a reference still resolves when a later standing trial of the same config_hash records a verdict that is not a pass, or when TrialRegistry.record_verdict decides stop on the cited trial. No exposure today (only GD-1 is an evaluated pass, on one trial). Pass: both refuse the reference, with tests; GD1D and GD1P still resolve on the brain registry. No new evidence row before it lands"
     check: {fn: manual, params: {}}

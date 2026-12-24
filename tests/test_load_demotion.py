@@ -301,6 +301,7 @@ def _refusal(reg: Path, number: int, h: str, kind: str = "history") -> str | Non
     ("history", {"results": {"passed": False, "gates": {"passed": False}}}, "verdict absent"),
     ("history", {"results": {"passed": "true", "gates": {"passed": 1}}}, "verdict absent"),
     ("history", {"results": None}, "verdict absent"),
+    ("history", {"status": "screened"}, "family f, status screened, verdict PASS"),
     ("confirm", {"status": "screened"}, "family f, status screened, verdict PASS"),
 ])
 def test_a_cited_trial_that_records_no_pass_is_refused(tmp_path, kind, row, said):
@@ -323,7 +324,6 @@ def test_a_cited_trial_whose_results_are_malformed_is_refused_and_never_raises(t
     ("history", {"results": {"verdict": "PASS", "passed": False}}),                  # the verdict decides alone
     ("history", {"results": {"passed": True}}),
     ("history", {"results": {"gates": {"passed": True}}}),
-    ("history", {"status": "screened"}),
     ("confirm", {}),
 ])
 def test_a_cited_trial_that_records_its_pass_resolves(tmp_path, kind, row):
@@ -412,8 +412,7 @@ def test_a_trial_of_a_config_registered_again_after_a_withdrawal_stands(tmp_path
 
 def test_a_registry_row_with_a_malformed_identity_is_skipped_and_never_raises(tmp_path):
     reg = _registry(tmp_path / "r.jsonl", _trial(7, A12, "2026-11-20T00:00:00"),
-                    {"trial": 8, "ts": ["x"], "config_hash": {"y": 1}, "status": "evaluated"},
-                    {"trial": 9, "status": "withdrawn", "withdraws": {"ts": ["x"], "config_hash": []}})
+                    {"trial": 8, "ts": ["x"], "config_hash": {"y": 1}, "status": "evaluated"})
     assert _refusal(reg, 7, A12) is None and "no trial of the registry" in str(_refusal(reg, 8, B12))
 
 
@@ -435,6 +434,17 @@ def test_a_registry_with_a_line_that_cannot_be_read_resolves_no_evidence_referen
         assert "line 2 of the registry cannot be read" in str(_refusal(reg, number, h))
     reg.write_text("\n".join([json.dumps(ok), "", "  ", json.dumps(other)]) + "\n\n")          # blank lines are none
     assert _refusal(reg, 12, A12) is None
+
+
+@pytest.mark.parametrize("withdraws", [None, [], {"ts": ["x"], "config_hash": []}, {"config_hash": A12}])
+def test_a_withdrawal_that_does_not_say_what_it_withdraws_resolves_no_evidence_reference(tmp_path, withdraws):
+    """Quant review 2026-12-24: some trial is withdrawn and which one is unknown, as with an unreadable line."""
+    row = {"trial": 13, "ts": "2026-11-21T00:00:00", "config_hash": A12, "status": "withdrawn"}
+    reg = _registry(tmp_path / "r.jsonl", _trial(12, A12, "2026-11-20T00:00:00"),
+                    row if withdraws is None else {**row, "withdraws": withdraws},
+                    _trial(14, B12, "2026-11-22T00:00:00"))
+    for number, h in ((12, A12), (14, B12)):
+        assert "line 2 of the registry cannot be read" in str(_refusal(reg, number, h))
 
 
 def test_a_registry_row_being_appended_is_read_again_until_it_is_whole(tmp_path, monkeypatch):
