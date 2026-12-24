@@ -16,8 +16,9 @@ through L"; ADR 0125 round DR).
   window is refused and journalled") and no hole (HISTORY_GAP, BXL-WINDOW-HOLE: missing minutes leave the bar count
   whole and change the boxes; the engine's own rule, `history.judged`). If not, the close is journalled WINDOW_REFUSED
   with the reason and arms nothing, for the arm and its twin alike: whether it was a break is unknown, so there is no
-  candidate row. The arm's streak of refused closes is published (`published`, health `arm_load`) and read back from
-  the journal after a restart (`recover`); the close that ends it is journalled WINDOW_OK.
+  candidate row. The arm's streak of refused closes is published (`published`, health `level_window`) and read back from
+  the journal after a restart (`recover`), but not for an arm that has decided a close in this process: its old streak
+  is over; the close that ends it is journalled WINDOW_OK.
 * `minute`: once a minute is GRACE_S past its close (and its broker bar fetched or given up on, `broker_bars.awaiting`,
   as the 1m arms' pass waits), the new complete 1m bars are read (bars_1m, the unbuilt ticks, the broker's bars: the
   1m pass's frame). The first bar opening at or after the decision whose ask low (long) is at most L - one tick, or
@@ -105,8 +106,10 @@ class Refused(FrozenRecord):
 class Reads(Record):
     """What this process has read for the level rules: the last minute judged (`minute`), and whether the levels armed
     before the start were looked up (`recover`) and the minute it was last tried; the arms whose last closes were all
-    refused (`refused`) and the holes already judged per timeframe (`holes`, `history.GapMemo`)."""
+    refused (`refused`), the arms that have decided a close (`decided`: a streak of an earlier process is over) and the
+    holes already judged per timeframe (`holes`, `history.GapMemo`)."""
     refused: dict[str, Refused] = Field(default_factory=dict)
+    decided: set[str] = Field(default_factory=set)
     holes: dict[str, Any] = Field(default_factory=dict)
     minute: UtcTimestamp | None = None
     recovered: bool = False
@@ -170,6 +173,7 @@ def window_refused(eng: Engine, ex: Exploration, arm: Arm, bars: pd.DataFrame, b
     row: dict[str, Any] = {"ts": through.isoformat(), "agent": arm.tag, "arm": arm.arm_id, "tf": arm.tf}
     was = streaks.get(arm.arm_id)
     if why is None:
+        ex.level_reads.decided.add(arm.arm_id)
         if was is not None:
             del streaks[arm.arm_id]
             eng.decisions.append({**row, "action": WINDOW_OK, "since": was.since.isoformat(), "closes": was.closes})
@@ -185,7 +189,7 @@ def window_refused(eng: Engine, ex: Exploration, arm: Arm, bars: pd.DataFrame, b
 
 def published(eng: Engine) -> dict[str, Any]:
     """For the engine state file: `level_window_refused`, each running level arm whose last closes were all refused ->
-    the streak (health `arm_load` WARNs on 24 hours of closes). Reporting only; never raises: a failure is null."""
+    the streak (health `level_window` WARNs on 24 hours of closes). Reporting only; never raises: a failure is null."""
     try:
         from goldbot.engine.exploration import silent
         out = {a: {"since": r.since.isoformat(), "last": r.last.isoformat(), "closes": r.closes, "tf": r.tf,
@@ -260,7 +264,10 @@ def _lost(eng: Engine, arms: set[str], now: pd.Timestamp) -> list[Watch]:
                        start=now - pd.Timedelta(days=RECOVER_DAYS), columns=JOURNAL_COLUMNS, folder_only=True)
     if d.empty:
         return []
-    _resume(eng.exploration.level_reads, d, arms)
+    try:
+        _resume(eng.exploration.level_reads, d, arms)
+    except Exception as exc:            # noqa: BLE001 - reporting only: the lost levels below are recorded all the same
+        log.warning("streaks of refused windows not read back (%s)", type(exc).__name__)
     rows = [(str(a), pd.Timestamp(t), json.loads(x or "{}")) for t, a, x in
             zip(d["ts_utc"], d["action"], d["detail"], strict=True) if a in (ARMED, DROPPED)]
     own = {x.get("candidate") for x in eng.decisions if x.get("action") == ARMED}
@@ -281,18 +288,29 @@ def _lost(eng: Engine, arms: set[str], now: pd.Timestamp) -> list[Watch]:
 
 def _resume(reads: Reads, d: pd.DataFrame, arms: set[str]) -> None:
     """The streaks of refused closes the last process left: an arm whose newest window row is WINDOW_REFUSED (a WINDOW_OK
-    row ended the others). One this process already refused itself goes on from it."""
+    row ended the others). One this process already refused itself goes on from it; one that decided a close in this
+    process has none (`Reads.decided`). A row that cannot be read is skipped, the newest that can stands."""
     rows = d[d["action"].isin((WINDOW_REFUSED, WINDOW_OK))].sort_values("ts_utc", kind="stable")
-    last = {str(x.get("arm")): (str(a), pd.Timestamp(t), x) for t, a, x in
-            zip(rows["ts_utc"], rows["action"], map(json.loads, rows["detail"]), strict=True)}
-    for name, (action, at, x) in last.items():
-        if action != WINDOW_REFUSED or name not in arms:
+    left: dict[str, Refused | None] = {}
+    bad = 0
+    for t, action, raw in zip(rows["ts_utc"], rows["action"], rows["detail"], strict=True):
+        try:
+            x = json.loads(raw)
+            left[str(x["arm"])] = None if action == WINDOW_OK else Refused(
+                since=pd.Timestamp(x["since"]), last=pd.Timestamp(t), closes=x["closes"], tf=x["tf"], reason=x["reason"])
+        except (KeyError, TypeError, ValueError):       # pydantic's ValidationError is a ValueError
+            bad += 1
+    if bad:
+        log.warning("%d journal row(s) of refused windows could not be read: skipped", bad)
+    for name, was in left.items():
+        if was is None or name not in arms or name in reads.decided:
             continue
         mine = reads.refused.get(name)
-        if mine is None or mine.since > at:
-            reads.refused[name] = Refused(
-                since=pd.Timestamp(x["since"]), last=mine.last if mine else at, tf=x["tf"],
-                reason=mine.reason if mine else x["reason"], closes=int(x["closes"]) + (mine.closes if mine else 0))
+        if mine is None:
+            reads.refused[name] = was
+        elif mine.since > was.last:
+            reads.refused[name] = mine.model_copy(update={"since": was.since, "tf": was.tf,
+                                                          "closes": was.closes + mine.closes})
 
 
 def _frame(eng: Engine, start: pd.Timestamp, through: pd.Timestamp) -> pd.DataFrame:
