@@ -1,9 +1,13 @@
 # Pre-registration: `box-learn-v2`. Box break+close on 15m, 1h, 4h and 1d: tuning rounds on history, one final test
 
-**Status: DRAFT, not frozen, not signed. No K booked and no fit run.** Successor of `box-learn-v1`, closed NOT_READY
+**Status: FROZEN 2026-12-24, signed below. No K booked and no fit on real labels run.** Successor of `box-learn-v1`, closed NOT_READY
 on 2026-12-24 (execution failure, not read). Binding ruling: `ruling-2026-12-24-box-learn-rounds.md` ("the ruling").
 Where this card is silent the v1 card and errata 1-44 apply; where they differ from the ruling, the ruling wins.
 The quant review of 2026-12-24 (SIGN WITH CHANGES, 10 changes) is built in; section 11 lists its rulings.
+
+> **Signed: quant-reviewer, 2026-12-24, outcome-blind.** Card and code reviewed at 9af87716. Valid only with the LightGBM planted leg at `min_data_in_leaf` 3,600 caught in C0 and C1 on rehearsal labels. No K is booked before the label rebuild, the pinned hashes, the prefix leg (500 real, 100 synthetic per T), the full rehearsal at the read's commit and a fresh budget count.
+
+**Planted leg, 2026-12-24:** LightGBM at `min_data_in_leaf` 3,600 on rehearsal labels: caught in C0 and in C1. The condition holds.
 
 ## 1. Owner's directive (2026-12-24)
 - "keep traiing the models on historical data until the models are optimized for winning trades"
