@@ -13,6 +13,7 @@ import pandas as pd
 import pytest
 import yaml
 
+from goldbot.data.calendar import SessionTable
 from goldbot.data.resample import resample_bars, ticks_to_1m
 from goldbot.data.store import Store
 from goldbot.data.synthetic import synthetic_ticks
@@ -385,6 +386,118 @@ def test_a_decision_on_a_window_without_a_late_enough_pivot_is_refused_and_journ
     assert row["bars"] < B.CHANNEL_BARS
     assert not [d for d in eng.decisions if d.get("action") == level_touch.ARMED]
     assert not seen and not _sent(eng) and not eng.exploration.level_watch      # type: ignore[union-attr]
+
+
+LEGS = {"BXL15": "15m", "BXLC15": "15m", "BXL1H": "1h", "BXLC1H": "1h", "BXL4H": "4h", "BXLC4H": "4h"}
+
+
+@pytest.fixture(scope="module")
+def autumn() -> pd.DataFrame:
+    """Gold's minutes as a complete broker feed has them, 2024-08-15 to 2025-01-10: the daily breaks, the weekends, the
+    US/EU DST-gap week, Thanksgiving, Christmas and New Year."""
+    m = ticks_to_1m(synthetic_ticks("2024-08-15", "2025-01-10", ticks_per_minute=1, seed=9))
+    return m[SessionTable().expected_open(pd.DatetimeIndex(m["ts_utc"]))].reset_index(drop=True)
+
+
+def _level_engine(tmp_path: Path, minutes: pd.DataFrame, legs: dict[str, str] = LEGS) -> Any:
+    """An engine on IC Markets' clock (NY+7) with the six level rows, holding `minutes`, up to its memory."""
+    arms = []
+    for a, tf in legs.items():
+        twin = a.startswith("BXLC")
+        kw = {"control": "replay:" + a.replace("BXLC", "BXL")} if twin else {}
+        arms.append(exploration.Arm(spec=A.Arm(
+            id=a, rule="box_level_control" if twin else "box_level_break", timeframe=tf,       # type: ignore[arg-type]
+            params=_params(tf, **kw), max_open=2, role="control" if twin else "strategy",
+            control_mode="replay_only" if twin else "broker"), style="intraday", control_share=0.01 if twin else None))
+    eng, _ = _engine(tmp_path, arms, caps=dict.fromkeys(legs, 100.0))
+    eng.sessions = SessionTable(server_tz="NY+7")
+    eng.bars_1m = minutes.tail(exploration.LOOKBACK_MAX_1M).reset_index(drop=True)
+    return eng
+
+
+def _refusals(eng: Any) -> list[dict[str, Any]]:
+    return [d for d in eng.decisions if d.get("action") == level_touch.WINDOW_REFUSED]
+
+
+def test_a_level_decision_on_a_window_with_a_hole_is_refused_for_both_legs(tmp_path, autumn) -> None:
+    """BXL-WINDOW-HOLE: 660 traded minutes missing inside the window leave the bar count long enough, and the boxes were
+    others at every close measured. The hole is the engine's own rule (`history.open_gaps`), refused on every T."""
+    close = pd.Timestamp("2024-12-12 16:00", tz="UTC")
+    whole = autumn[autumn["visible_at"] <= close]
+    at = len(whole) - 2_400
+    eng = _level_engine(tmp_path, whole.drop(whole.index[at:at + 660]))
+    for tf in TFS:                                                          # the bar count alone would not refuse it
+        got = exploration.arm_bars(eng.bars_1m, _arm(tf), close)
+        assert got is not None and B.window_refusal(R.mid(got[0])) is None
+    exploration.step(eng, close)
+    rows = {d["arm"]: d for d in _refusals(eng)}
+    assert set(rows) == set(LEGS) and len(_refusals(eng)) == len(LEGS)
+    for d in rows.values():
+        assert d["reason"] == level_touch.HISTORY_GAP and d["ts"] == close.isoformat() and d["open_min"] > 600
+        assert d["from"] == (whole["ts_utc"].iloc[at]).isoformat()
+    assert not [d for d in eng.decisions if d.get("action") == level_touch.ARMED] and not eng.exploration.level_watch
+
+
+def test_a_hole_before_the_window_or_a_closure_a_broker_pull_covered_refuses_nothing(tmp_path, autumn) -> None:
+    close = pd.Timestamp("2024-12-12 16:00", tz="UTC")
+    whole = autumn[autumn["visible_at"] <= close]
+    legs = {k: v for k, v in LEGS.items() if v == "15m"}
+    before = len(whole) - 9_000                                             # older than 375 bars of 15m, not of 1h
+    eng = _level_engine(tmp_path, whole.drop(whole.index[before:before + 660]), legs)
+    exploration.step(eng, close)
+    assert not _refusals(eng)
+    at = len(whole) - 2_400
+    (tmp_path / "b").mkdir()
+    eng = _level_engine(tmp_path / "b", whole.drop(whole.index[at:at + 660]), legs)
+    eng.history.covered.append((whole["ts_utc"].iloc[at], whole["ts_utc"].iloc[at + 660]))
+    exploration.step(eng, close)
+    assert not _refusals(eng)
+
+
+@pytest.mark.parametrize("close", ["2024-11-04 16:00", "2024-12-03 16:00", "2025-01-03 16:00"])
+def test_a_window_over_normal_weekends_daily_breaks_and_holidays_is_not_refused(tmp_path, autumn, close) -> None:
+    """The DST-gap week, Thanksgiving, Christmas and New Year, each inside a window of every T."""
+    at = pd.Timestamp(close, tz="UTC")
+    eng = _level_engine(tmp_path, autumn[autumn["visible_at"] <= at])
+    exploration.step(eng, at)
+    assert not _refusals(eng)
+    assert not [d for d in eng.decisions if d.get("action") == "exploration_rule_error"]
+    assert {a for a, t in eng.exploration.last_bar.items() if t == at} == set(LEGS)       # every rule did run
+
+
+def test_a_streak_of_refused_closes_is_published_kept_over_a_restart_and_ends_on_a_good_window(tmp_path,
+                                                                                              autumn) -> None:
+    """Both reviews: "a refusal streak nobody sees". An accepted close is journalled when it ends a streak, so a restart
+    reads from the journal whether the streak is still running."""
+    legs = {"BXL15": "15m"}
+    closes = [pd.Timestamp("2024-12-12 16:00", tz="UTC") + pd.Timedelta(minutes=15 * i) for i in range(4)]
+    whole = autumn[autumn["visible_at"] <= closes[-1]]
+    at = int((whole["visible_at"] <= closes[0]).sum()) - 2_400
+    holed = whole.drop(whole.index[at:at + 660])
+    store = Store(tmp_path / "store")
+    eng = _level_engine(tmp_path, holed, legs)
+    eng.store = store
+    for c in closes[:2]:
+        exploration.step(eng, c)
+    eng.flush_journal()
+    want = {"since": closes[0].isoformat(), "last": closes[1].isoformat(), "closes": 2, "tf": "15m",
+            "reason": level_touch.HISTORY_GAP}
+    assert level_touch.published(eng) == {"level_window_refused": {"BXL15": want}}
+    again = _level_engine(tmp_path, holed, legs)                             # a restart: the same journal, no memory
+    again.store = store
+    level_touch.recover(again, again.exploration, closes[1])
+    exploration.step(again, closes[2])
+    assert level_touch.published(again)["level_window_refused"]["BXL15"]["closes"] == 3
+    again.bars_1m = whole.reset_index(drop=True)                             # the fill healed the hole
+    exploration.step(again, closes[3])
+    assert level_touch.published(again) == {"level_window_refused": {}}
+    [ok] = [d for d in again.decisions if d.get("action") == level_touch.WINDOW_OK]
+    assert ok["arm"] == "BXL15" and ok["closes"] == 3
+    again.flush_journal()
+    third = _level_engine(tmp_path, whole, legs)
+    third.store = store
+    level_touch.recover(third, third.exploration, closes[3])
+    assert level_touch.published(third) == {"level_window_refused": {}}
 
 
 def test_a_break_is_armed_at_its_level_and_sent_only_once_a_1m_bar_trades_one_tick_through_it(tmp_path,

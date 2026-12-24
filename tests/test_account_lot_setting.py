@@ -139,3 +139,30 @@ def test_the_supply_view_carries_the_lot_of_an_account_with_sending_level_arms_o
     if not sending:
         demo = es.supply_for(accs["icm-demo"], tfs)
         assert demo is None or demo.level_lot is None
+
+
+# ---------------------------------------------------------------------------------------------- refused windows
+def _refused_windows(tmp_path: Path, closes: int, tf: str = "15m", state_age_s: float = 0.0) -> health.Check:
+    import json
+    row = {"since": "2026-12-14T00:00:00+00:00", "last": "2026-12-15T00:00:00+00:00", "closes": closes, "tf": tf,
+           "reason": "history_gap"}
+    (tmp_path / f"engine_{ACC}.json").write_text(json.dumps({"ts": NOW.timestamp() - state_age_s,
+                                                             "level_window_refused": {"BXL15": row}}))
+    view = {ACC: AccountSupply(broker="icm", arms={"BXL15": ArmSupply(kind="edge")}, would_run=1)}
+    c = health.check_arm_load(HealthContext(state_dir=tmp_path, now=NOW, get_secret=lambda k: None,
+                                            entry_supply=lambda: view), ACC)
+    assert c is not None
+    return c
+
+
+@pytest.mark.parametrize("closes, tf", [(96, "15m"), (24, "1h"), (6, "4h")])
+def test_a_level_arm_with_24_hours_of_closes_refused_in_a_row_warns_and_is_told(tmp_path: Path, closes: int,
+                                                                                tf: str) -> None:
+    c = _refused_windows(tmp_path, closes, tf)
+    assert c.status == "warn" and "BXL15" in c.reason and "history_gap" in c.reason and health._alerting(c.name, c.status)
+    assert _refused_windows(tmp_path, closes - 1, tf).status == "ok"        # counted in closes: a weekend is no streak
+
+
+def test_a_refused_window_streak_left_by_an_engine_that_no_longer_runs_is_quiet(tmp_path: Path) -> None:
+    """The boxes are reclaimed: a state file nobody writes says nothing about today (the engine check owns that)."""
+    assert _refused_windows(tmp_path, 500, state_age_s=2 * 86_400).status == "ok"

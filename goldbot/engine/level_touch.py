@@ -9,10 +9,15 @@ through L"; ADR 0125 round DR).
   `entry_ttl_bars` bars of the arm's timeframe from the decision close, journalled ARMED with the rule's review
   features and the candidate's `snapshot_ref` (the indicator snapshot key, `box-learn-v1:<tf>:<decision>`, with the
   level, the target edge and D_T).
+  `trend_swing` in that row is for display only: its structure state has unbounded memory and starts here at the
+  window's first bar, so Stage C must compute it from resumed state (`smc_replica.replica_run`), never read it here.
 * `window_refused`: before the rule runs on a close, its window must hold the bars its boxes are read from
   (`arm_rules_box_level.window_refusal`; finding BXL-LIVE-BOX-WINDOW: "a decision without a pivot confirmed in the
-  window is refused and journalled"). If not, the close is journalled WINDOW_REFUSED with the reason and arms nothing,
-  for the arm and its twin alike: whether it was a break is unknown, so there is no candidate row.
+  window is refused and journalled") and no hole (HISTORY_GAP, BXL-WINDOW-HOLE: missing minutes leave the bar count
+  whole and change the boxes; the engine's own rule, `history.judged`). If not, the close is journalled WINDOW_REFUSED
+  with the reason and arms nothing, for the arm and its twin alike: whether it was a break is unknown, so there is no
+  candidate row. The arm's streak of refused closes is published (`published`, health `arm_load`) and read back from
+  the journal after a restart (`recover`); the close that ends it is journalled WINDOW_OK.
 * `minute`: once a minute is GRACE_S past its close (and its broker bar fetched or given up on, `broker_bars.awaiting`,
   as the 1m arms' pass waits), the new complete 1m bars are read (bars_1m, the unbuilt ticks, the broker's bars: the
   1m pass's frame). The first bar opening at or after the decision whose ask low (long) is at most L - one tick, or
@@ -37,6 +42,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 import pandas as pd
+from pydantic import Field
 
 from goldbot.base import FrozenRecord, Record, UtcTimestamp
 from goldbot.config import tf_seconds
@@ -49,6 +55,7 @@ from goldbot.research.arm_rules_redbox import FEATURES, NO_TARGET_R
 
 if TYPE_CHECKING:
     from goldbot.engine.exploration import Arm, Exploration
+    from goldbot.engine.history import HistoryGap
     from goldbot.engine.runner import Engine
 
 log = logging.getLogger(__name__)
@@ -57,6 +64,8 @@ ARMED = "exploration_level_armed"
 TOUCHED = "exploration_level_touched"
 DROPPED = "exploration_level_dropped"
 WINDOW_REFUSED = "exploration_level_window_refused"     # the window cannot give the history's boxes: nothing decided
+WINDOW_OK = "exploration_level_window_ok"               # the first close decided again after refused ones
+HISTORY_GAP = "history_gap"         # WINDOW_REFUSED's reason for a hole in the window's minutes
 NO_RETEST = "no_retest"             # card A1: "If there is no retest, the event is recorded NO_RETEST"
 TARGET_PASSED = "target_passed"     # the touch's quote is at or beyond the next box's edge: nothing to target
 LEVEL_ERROR = "level_error"         # the touch was seen and could not be turned into a signal: never retried, never sent
@@ -84,9 +93,21 @@ class Watch(FrozenRecord):
     read_to: UtcTimestamp | None = None
 
 
+class Refused(FrozenRecord):
+    """An arm's unbroken run of refused closes: its first and last, how many, the timeframe and the last reason."""
+    since: UtcTimestamp
+    last: UtcTimestamp
+    closes: int
+    tf: str
+    reason: str
+
+
 class Reads(Record):
     """What this process has read for the level rules: the last minute judged (`minute`), and whether the levels armed
-    before the start were looked up (`recover`) and the minute it was last tried."""
+    before the start were looked up (`recover`) and the minute it was last tried; the arms whose last closes were all
+    refused (`refused`) and the holes already judged per timeframe (`holes`, `history.GapMemo`)."""
+    refused: dict[str, Refused] = Field(default_factory=dict)
+    holes: dict[str, Any] = Field(default_factory=dict)
     minute: UtcTimestamp | None = None
     recovered: bool = False
     tried: UtcTimestamp | None = None
@@ -126,15 +147,55 @@ def _num(v: Any) -> float | None:
     return f if f == f and abs(f) != float("inf") else None
 
 
-def window_refused(eng: Engine, arm: Arm, bars: pd.DataFrame, through: pd.Timestamp) -> bool:
-    """Whether the close `through` is refused because `bars`, the arm's live window, does not hold the bars its boxes are
-    read from (module docstring); journalled on every such close, never silent."""
-    why = box_level.window_refusal(mid(bars))
+def _hole(eng: Engine, ex: Exploration, tf: str, bars: pd.DataFrame, b1: pd.DataFrame,
+          through: pd.Timestamp) -> HistoryGap | None:
+    """The largest hole in the minutes `b1` of the window `bars` that refuses a decision at `through`, by the engine's one
+    gap rule (`history.open_gaps`, `history.judged`: session closures, holidays, covered and stale holes are none)."""
+    from goldbot.engine import history
+    gaps = history.open_gaps(pd.DatetimeIndex(b1["ts_utc"]), eng.sessions, max_open_min=eng.cfg.history_gap_max_min,
+                             covered=eng.history.covered, memo=ex.level_reads.holes.setdefault(tf, history.GapMemo()),
+                             built_on=history.gap_bar_table(eng))
+    hit, _ = history.judged(eng, gaps, pd.Timestamp(bars["ts_utc"].iloc[0]), through)
+    return max(hit, key=lambda g: g.open_min, default=None)
+
+
+def window_refused(eng: Engine, ex: Exploration, arm: Arm, bars: pd.DataFrame, b1: pd.DataFrame,
+                   through: pd.Timestamp) -> bool:
+    """Whether the close `through` is refused because the arm's live window (`bars`, built from the minutes `b1`) has a
+    hole or does not hold the bars its boxes are read from (module docstring). Journalled on every such close, never
+    silent, with the arm's streak of them; the close that ends a streak is journalled WINDOW_OK."""
+    streaks = ex.level_reads.refused
+    g = _hole(eng, ex, arm.tf, bars, b1, through)
+    why = HISTORY_GAP if g is not None else box_level.window_refusal(mid(bars))
+    row: dict[str, Any] = {"ts": through.isoformat(), "agent": arm.tag, "arm": arm.arm_id, "tf": arm.tf}
+    was = streaks.get(arm.arm_id)
     if why is None:
+        if was is not None:
+            del streaks[arm.arm_id]
+            eng.decisions.append({**row, "action": WINDOW_OK, "since": was.since.isoformat(), "closes": was.closes})
         return False
-    eng.decisions.append({"ts": through.isoformat(), "agent": arm.tag, "action": WINDOW_REFUSED, "arm": arm.arm_id,
-                          "tf": arm.tf, "reason": why, "bars": len(bars), "needs": box_level.CHANNEL_BARS + 1})
+    now = streaks[arm.arm_id] = Refused(since=was.since if was else through, last=through, tf=arm.tf, reason=why,
+                                        closes=(was.closes if was else 0) + 1)
+    if g is not None:
+        row |= {"from": g.start.isoformat(), "to": g.end.isoformat(), "open_min": g.open_min}
+    eng.decisions.append({**row, "action": WINDOW_REFUSED, "reason": why, "bars": len(bars),
+                          "needs": box_level.CHANNEL_BARS + 1, "since": now.since.isoformat(), "closes": now.closes})
     return True
+
+
+def published(eng: Engine) -> dict[str, Any]:
+    """For the engine state file: `level_window_refused`, each running level arm whose last closes were all refused ->
+    the streak (health `arm_load` WARNs on 24 hours of closes). Reporting only; never raises: a failure is null."""
+    try:
+        from goldbot.engine.exploration import silent
+        out = {a: {"since": r.since.isoformat(), "last": r.last.isoformat(), "closes": r.closes, "tf": r.tf,
+                   "reason": r.reason}
+               for ex in (b.__dict__.get("exploration") for b in eng.books.values()) if ex is not None
+               for a, r in sorted(ex.level_reads.refused.items()) if a not in ex.deregistered and not silent(ex, a)}
+        return {"level_window_refused": out}
+    except Exception:       # noqa: BLE001 - reporting only: never stops the state write
+        log.exception("refused level windows not published")
+        return {"level_window_refused": None}
 
 
 def arm(eng: Engine, ex: Exploration, arm: Arm, rows: pd.DataFrame, last: int, through: pd.Timestamp) -> pd.DataFrame:
@@ -168,7 +229,7 @@ def arm(eng: Engine, ex: Exploration, arm: Arm, rows: pd.DataFrame, last: int, t
 
 def recover(eng: Engine, ex: Exploration, now: pd.Timestamp) -> None:
     """Once per start (module docstring): the journalled ARMED levels this engine lost are recorded blocked
-    LOST_ON_RESTART. Not one it dropped (its arm was stopped), nor one this process armed. Never raises: an unreadable
+    LOST_ON_RESTART, and the arms' streaks of refused closes go on (`_resume`). Not one it dropped (its arm was stopped), nor one this process armed. Never raises: an unreadable
     journal is journalled once and read again the next minute."""
     if ex.level_reads.recovered or ex.level_reads.tried == now.floor("min"):
         return
@@ -199,6 +260,7 @@ def _lost(eng: Engine, arms: set[str], now: pd.Timestamp) -> list[Watch]:
                        start=now - pd.Timedelta(days=RECOVER_DAYS), columns=JOURNAL_COLUMNS, folder_only=True)
     if d.empty:
         return []
+    _resume(eng.exploration.level_reads, d, arms)
     rows = [(str(a), pd.Timestamp(t), json.loads(x or "{}")) for t, a, x in
             zip(d["ts_utc"], d["action"], d["detail"], strict=True) if a in (ARMED, DROPPED)]
     own = {x.get("candidate") for x in eng.decisions if x.get("action") == ARMED}
@@ -215,6 +277,22 @@ def _lost(eng: Engine, arms: set[str], now: pd.Timestamp) -> list[Watch]:
                              level=x["level"], target_level=x["target_level"], stop_usd=x["stop_usd"],
                              hold_bars=x["hold_bars"], snapshot_ref=x["snapshot_ref"])
     return list(out.values())
+
+
+def _resume(reads: Reads, d: pd.DataFrame, arms: set[str]) -> None:
+    """The streaks of refused closes the last process left: an arm whose newest window row is WINDOW_REFUSED (a WINDOW_OK
+    row ended the others). One this process already refused itself goes on from it."""
+    rows = d[d["action"].isin((WINDOW_REFUSED, WINDOW_OK))].sort_values("ts_utc", kind="stable")
+    last = {str(x.get("arm")): (str(a), pd.Timestamp(t), x) for t, a, x in
+            zip(rows["ts_utc"], rows["action"], map(json.loads, rows["detail"]), strict=True)}
+    for name, (action, at, x) in last.items():
+        if action != WINDOW_REFUSED or name not in arms:
+            continue
+        mine = reads.refused.get(name)
+        if mine is None or mine.since > at:
+            reads.refused[name] = Refused(
+                since=pd.Timestamp(x["since"]), last=mine.last if mine else at, tf=x["tf"],
+                reason=mine.reason if mine else x["reason"], closes=int(x["closes"]) + (mine.closes if mine else 0))
 
 
 def _frame(eng: Engine, start: pd.Timestamp, through: pd.Timestamp) -> pd.DataFrame:
