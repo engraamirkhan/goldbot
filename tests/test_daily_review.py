@@ -747,3 +747,91 @@ def test_the_probe_plan_is_what_the_scheduled_slots_can_send():
     assert set(lo) == set(S.daily_review.probe_plan) == set()
     for broker, plan in S.daily_review.probe_plan.items():
         assert lo[broker] <= plan <= hi[broker], (broker, lo[broker], plan, hi[broker])
+
+
+# ---- a day on which nothing could trade: no plan, no arm health (LOPS-WEEKEND-PLAN; scorecard 2026-12-24 gap 3)
+
+def _reclaim(sd: Path, hosts: Any, at: pd.Timestamp) -> None:
+    from goldbot.ops import reclaim
+    for h in hosts:
+        reclaim.mark(sd, h, "provider-stopped", now=at)
+
+
+def test_a_day_with_every_box_reclaimed_reports_no_trading_possible(tmp_path):
+    _reclaim(tmp_path, HOSTS, LO - pd.Timedelta(hours=1))
+    sink = Sink()
+    r = _run(tmp_path, sink=sink)
+    assert r.idle == "reclaimed" and r.plan_total == 0 and r.of_plan is None and r.volume_low_days == 0
+    body = next(b for n, b in sink.comments if n == S.daily_review.status_issue)
+    assert "no trading possible" in body and "reclaimed" in body
+    assert "planned" not in body and "Arm health" not in body and "opportunity day" not in body
+    assert "no trading possible" in dr.report_lines(r)[0]
+    stored = dr.load_review(tmp_path, DAY)
+    assert stored is not None and stored.idle == "reclaimed"
+
+
+def test_a_closed_market_day_has_no_plan(tmp_path):
+    sink = Sink()
+    sat = _run(tmp_path, day="2026-10-24", now=NOW + pd.Timedelta(days=2), sink=sink)
+    assert sat.idle == "market_closed" and sat.plan_total == 0
+    assert "market closed" in dr.report_lines(sat)[0] and "Arm health" not in sink.comments[-1][1]
+
+
+@pytest.mark.parametrize("case", ["one_account_left", "marked_during_the_day", "torn_record"])
+def test_a_day_that_could_trade_keeps_its_plan(tmp_path, case):
+    if case == "one_account_left":
+        _reclaim(tmp_path, [h for h in HOSTS if h != "icm-demo"], LO - pd.Timedelta(hours=1))
+    elif case == "marked_during_the_day":
+        _reclaim(tmp_path, HOSTS, LONDON)
+    else:
+        from goldbot.ops.reclaim import RECLAIM_FILE
+        (tmp_path / RECLAIM_FILE).write_bytes(b"not a database, and long enough to be read as a header" * 4)
+    r = _run(tmp_path)
+    assert r.idle is None and r.plan_total > 0 and r.volume_low_days == 1
+    assert "planned" in dr.report_lines(r)[0]
+
+
+def test_an_idle_day_with_recorded_rows_still_reports_them(tmp_path):
+    """A fill or candidate on a day marked idle is a contradiction to show, never to hide."""
+    _reclaim(tmp_path, HOSTS, LO - pd.Timedelta(hours=1))
+    db = _db(tmp_path)
+    _cand(db, "c1")
+    _trade(db, "c1")
+    r = _run(tmp_path)
+    assert r.idle == "reclaimed" and r.fills_total == 1
+    lines = dr.report_lines(r)
+    assert not any("no trading possible" in x for x in lines) and any("fills 1" in x for x in lines)
+
+
+def test_reclaimed_days_carry_the_low_volume_count_instead_of_adding_to_it(tmp_path):
+    first = _run(tmp_path)
+    assert first.volume_low_days == 1
+    _reclaim(tmp_path, HOSTS, HI - pd.Timedelta(hours=1))
+    nxt = _run(tmp_path, day="2026-10-23", now=NOW + pd.Timedelta(days=1))
+    assert nxt.idle == "reclaimed" and nxt.volume_low_days == 1
+
+
+def test_a_close_on_an_idle_day_is_reported_with_its_costs(tmp_path):
+    """FX reopens Sunday 21:00 UTC in US summer time, inside Sunday's review day: a stop then is a close with no entry."""
+    db = _db(tmp_path)
+    thursday, sunday = pd.Timestamp("2026-10-22 15:00", tz="UTC"), pd.Timestamp("2026-10-25 21:05", tz="UTC")
+    _cand(db, "held", at=thursday)
+    _trade(db, "held", sent=thursday, exit_at=sunday, reason="stop", exit_price=1997.0, pnl=-2.0)
+    sink = Sink()
+    r = _run(tmp_path, day="2026-10-25", now=pd.Timestamp("2026-10-26 06:15", tz="UTC"), sink=sink)
+    assert r.idle == "market_closed" and r.fills_total == 0 and r.plan_total == 0
+    body = next(b for n, b in sink.comments if n == S.daily_review.status_issue)
+    assert "no trading possible" not in body and "stop overshoot" in body
+
+
+def test_a_malformed_reclaim_time_does_not_stop_the_review(tmp_path):
+    import sqlite3
+
+    from goldbot.ops.reclaim import RECLAIM_FILE
+    _reclaim(tmp_path, HOSTS, LO - pd.Timedelta(hours=1))
+    con = sqlite3.connect(tmp_path / RECLAIM_FILE)
+    with con:
+        con.execute("UPDATE host_reclaim SET marked_ns = 'soon'")
+    con.close()
+    r = _run(tmp_path)
+    assert r.idle is None and r.plan_total > 0

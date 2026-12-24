@@ -236,6 +236,21 @@ The arms are bounded by three rules:
 
 The exemption never extends to real money.
 
+### 8. Training continues in capped rounds (amendment, 2026-12-24)
+**Owner directive, 2026-12-24**, on hearing that Stage B was a one-time read: "no, keep training the models on historical
+data until the models are optimized for winning trades"; "for 15 min, 1hr, 4hr and daily"; "use synthetic data to have
+enough data for training". Recorded by the program director from the project memory note of that day.
+
+It supersedes, from that date, every clause here and in the box-learn-v1 card that closes the family after one non-PASS.
+The conditions are the quant ruling `docs/research/ruling-2026-12-24-box-learn-rounds.md`:
+- box-learn-v1 is recorded NOT_READY: its read crashed on a missing library before anything was scored. It is no evidence
+  either way, and it is not run a third time.
+- Training continues as **box-learn-v2**, a new card and family with its own K: at most 3 rounds of at most 2 new
+  configurations, one nomination for the whole line, ending 2027-03-31. The windows not yet read stay sealed for that one
+  nominee. Refits of a frozen procedure may continue after the cap; new design rounds then need new data.
+- The objective is net profit after costs, with win rate reported beside it. 1d is trained and reported without a verdict.
+- The hosts, spend and live rules of this ADR, and the G3 test of 2027-01-15, are unchanged.
+
 ## Consequences
 - Every card, job, page and report is judged against section 1. A proposal outside it is declined without a review
   round; it can come back only as an amendment to this ADR by the owner.

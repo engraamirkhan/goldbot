@@ -865,3 +865,10 @@ read key): `LabelSpec().label_hash()` equals both Stage A manifests' label hash 
     bars file, the calendar and legs-passed.json go into the booking ref (L5); the fill leg and upstream PIT tests
     still run inside the read (L6); no legs process runs at the read (L7). It applies only once the quant re-signs the
     built change as harness-only before the booking (tests first, L8); otherwise the remaining legs rerun in full.
+45. **Stage B stopped before any read (2026-12-24, quant-ruled, outcome-blind).** The resume booked 2026-12-24 07:18
+    UTC under key 6fc9a51d stopped in the shuffle leg (torch missing from the environment) before any fit or statistic
+    on unpermuted labels. By item 37 the verdict is **NOT_READY for 15m, 1h and 4h: execution failure, not read**.
+    There is no further run under this card, for `/model` or `/rules`. Trials 3474-3480 stay counted. test_old and
+    confirm were not opened. The closure in §0, §9 and §10 ("closes every bar-derived box model, no further directive
+    exception") is superseded, from this date forward only, by the owner's directive of 2026-12-24 and
+    `ruling-2026-12-24-box-learn-rounds.md`. Continuation is only under the new card box-learn-v2 with its own K.

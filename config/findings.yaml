@@ -305,6 +305,8 @@ findings:
     due: 2027-01-05
     # 2026-12-21 re-dated from 2026-12-19 to 2027-01-05 (owner re-dated in triage 2026-12-21): a review rule,
     # actionable without a box
+    # 2026-12-24: built (carrier/cycle-1224): a closed-market day, or a day every account was marked reclaimed throughout,
+    # has plan 0 and the report says no trading possible (tests/test_daily_review.py). Closes on the first deployed run.
     source: scorecard 2026-12-06
     check: {fn: manual, params: {}}
 
@@ -462,6 +464,14 @@ findings:
     due: 2026-11-25
     source: audit 2026-11-20 summary 7, engineering debt 1 (the 2026-11-04 failure mode)
     check: {fn: manual, params: {done_on: 2026-11-24, evidence: "Fixed in 1830bec4 (PR 421): the bridge listen bind retries EADDRINUSE with doubling backoff 0.5-5 s for up to 30 s, then exits 77 naming the port; tests/test_bridge_bind.py holds the port (5 tests); deployed to every host since 2026-11-23 02:25 UTC (2baf9528)"}}
+
+  - id: BRIDGE-BIND-10013
+    title: The bridge's bind retry covers the error recorded on 2026-11-04 (10013), proven with the port held under Wine
+    owner: sre
+    severity: high
+    due: 2027-01-15
+    source: "postmortem docs/incidents/2026-11-04-bridge-port-bind.md (2026-12-24): ENG-BRIDGE-BIND closed on a test of address in use (98, 48, 10048), but the outage recorded WinError 10013, which was raised at once. Code and test added 2026-12-24. Pass: on a rebuilt MT5 box, before it trades, the port is held under Wine, the error code is recorded and the new bridge binds once the port is released, with restart to first answer measured against 60 s. No box exists until a strategy is proven, so this row gates the rebuild; re-date it with that reason if none exists by the due date"
+    check: {fn: manual, params: {}}
 
   - id: SRE-VANTAGE-STALE
     title: Nightly stale gold quote fix (#412) proven by the reconcile and quote-age checks on every account
@@ -1213,11 +1223,31 @@ findings:
     source: "quant and data-engineer review of RC3 2026-12-08 (docs/data/feature-parity-rc3.md What remains 3): move_rows writes the quarantine copy before it rewrites the table; the snapshot drops a version still in its table, the engine's warm start (engine/history.py) does not read bars_quarantine at all"
     check: {fn: manual, params: {}}
 
+  - id: BOXLEARN-V2-PREFLIGHT
+    title: The box-learn-v2 read passes a full preflight in its own environment before anything is booked
+    owner: ml-researcher
+    severity: high
+    due: 2027-01-15
+    # Binding date: before the round 2 booking, whichever is first
+    source: "docs/research/ruling-2026-12-24-box-learn-rounds.md sections 1.5 and 9. Pass: section 1.5 items 1-4 are built test-first. One full permuted-label run through `history_read` exits 0 in the exact environment and commit of the read, with the lock hash recorded. A test shows that a missing torch refuses before booking."
+    check: {fn: manual, params: {}}
+
+  - id: BXL-LIVE-BOX-WINDOW
+    title: The live box window (329 bars) can hold stale or no boxes where history has them
+    owner: implementer
+    severity: high
+    due: 2027-01-08
+    source: "docs/research/ruling-2026-12-24-box-learn-rounds.md sections 8 and 9 (synthetic bars; the rate on real prices is not measured). Blocks any BXL order and Stage C serving. The live lookback (329 bars) can hold stale or no boxes where history has them. Pass: T3 is green for both rules on 15m/1h/4h with at least 200 candidates each, and a decision without a pivot confirmed in the window is refused and journalled."
+    check: {fn: manual, params: {}}
+
   - id: TWIN-PARITY
     title: The BXL vs BXLC contrast passes parity (code checks T1-T3, O2-window checks D0-D3) before it or the worse-than-twin kill is read
     owner: quant-reviewer
     severity: high
-    due: 2026-12-29
+    due: 2027-01-15
+    # 2026-12-24 quant: open. T1 and T2 are not written. T3 fails on main (BXL-LIVE-BOX-WINDOW). T1-T3 are due
+    # 2027-01-08 and need no box. D0-D3 need 5 replay sessions on a rebuilt box: re-date with the rebuild decision and
+    # never waive. The bands are unchanged.
     source: evaluator and quant 2026-12-07 (icm RBRC15 +0.21 R, LCZ3D +0.32 R, vantage RBRC15 +0.42 R; stop-size gap explains about 0.01 R; cause never found, those rows are never evidence); re-scoped by docs/research/ruling-2026-12-18-bars-and-twin-parity.md (Ruling B), recorded before the first BXL row
     # Cycle 2026-12-17: twin_report is gone, but the box-learn arms are read against random twins on the same label path, so
     # P1-P5 still decide whether that contrast can be trusted. Not moot.
@@ -1421,25 +1451,34 @@ findings:
     # 2026-12-21 re-dated from 2026-12-21 to 2026-12-28 (ml-researcher; research-director ruling 2026-12-21 s.1 and
     # quant ruling 2026-12-21 gap 2): legs ETA about 13 h plus the read about 7.5 h, so the resume is booked by 2026-12-28,
     # inside the hard 2026-12-31 kill deadline (BOXLEARN-BOOK-BY-1231); quant confirmed the resume is the same single read.
+    # 2026-12-24: resumed (ledger row 2026-12-24T07:18:10Z, same key 6fc9a51d..., commit ddf67c59); the prefix leg passed on
+    # 500 events per timeframe with no mismatch, so pass item (2) is met. The run then crashed at about 07:49 UTC in the
+    # leak suite's first NN fit: ModuleNotFoundError torch, the read ran in a venv without the `dl` extra (an execution
+    # failure by the launching session). No verdict, decisions or rules file exists. The one permitted resume is spent, so
+    # item (3) cannot be met under this key; the disposition is the quant ruling of 2026-12-24.
     source: "scorecard 2026-12-17 (bad news 1, gap 1): the read stopped 2026-12-16 08:54 UTC, LeakSuiteFailed, prefix leg false in all six window x timeframe cells, fill and upstream legs ok; nothing was fitted or scored, and the read ledger holds a started row with no done row. Cause under verification, not proven: the prefix rebuild drops bars that end in a tickless minute. Pass, all three: (1) a dated quant ruling, written before the rerun, that resuming is the same single read (or what K it costs) and that the fix changes the rebuild only, no label, feature or rule; (2) the prefix leg passes on 500 events per timeframe in every cell; (3) the read completes and its ledger row reads done with a verdict, whatever the verdict is. If the leg still fails after the fix it is a real leak: the read stays stopped and this row stays open. The silence is part of the finding: a failed official read is posted on issue 34 the same day. At risk: the 2026-12-23 verdict (ADR 0125 F7)"
     # Re-dated 2026-12-18 from 2026-12-19 (program-director + cto, ~/tmp/cycle-1218/cto-stageb-compute.md): the earlier pooled
     # rehearsal ran at Background QoS on efficiency cores and memory-starved (footprint 11.7 GB), so its time is not an ETA. Plan:
     # one-shot Interactive-QoS LaunchAgent on AC only, rehearsal 5b first, resumable prefix legs, then the booked read once
     # (~7.5 h at --threads 2). No second free OCI host exists (A1 allowance fully used by the brain).
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-24, evidence: "Not passed: pass item (3) was not met. The resume booked 2026-12-24 07:18 UTC (key 6fc9a51d) stopped in the shuffle leg because torch was missing from the read environment. No fit or statistic on unpermuted labels was computed. Verdict of record: NOT_READY on 15m, 1h and 4h, execution failure, not read (card erratum 45, ruling-2026-12-24-box-learn-rounds.md section 1). No third execution. The learners are re-tested only as counted configurations of box-learn-v2. Prevention is tracked in BOXLEARN-V2-PREFLIGHT."}}
 
   - id: BOXLEARN-BOOK-BY-1231
     title: The box-learn-v1 Stage B resume is booked by 2026-12-31, or the line closes under the card's kill rule
     owner: ml-researcher
     severity: high
     due: 2026-12-31
+    # 2026-12-24: booked (ledger status resumed, 07:18 UTC, same key), then crashed at about 07:49 UTC with no verdict (see
+    # BOXLEARN-READ-FAILED). Not closed on the booking: a booked run that cannot finish is not what this row is for.
+    # The kill clause ("any non-PASS closes every bar-derived box model") is under review: the owner directed on 2026-12-24
+    # that training on history continues in further rounds. The dated ruling decides what replaces it.
     source: research-director ruling 2026-12-21 (section 1 and gap 1; card section 9 condition 1, section 10). Passes
       when the read ledger holds a booked Stage B read run (one read, same key, interactive AC session at normal QoS,
       never a launchd cycle), or when the line is recorded closed under the card's kill rule (no booking by
       2026-12-31, or any non-PASS closes every bar-derived box model on 5m-1w). The G0 --legs-from change counts only
       if the quant re-signs it as harness-only before the booking; otherwise the remaining legs rerun in full. Booking target
       2026-12-28 (legs ETA ~13 h + read ~7.5 h, quant 12-21); 2026-12-31 is the hard deadline
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-24, evidence: "The booking condition was met: the single resume was booked 2026-12-24 07:18 UTC, before the deadline. The read did not complete, so v1 closes NOT_READY under erratum 37. The clause 'any non-PASS closes every bar-derived box model on 5m-1w' is superseded from 2026-12-24 by the owner directive and ruling-2026-12-24-box-learn-rounds.md. It is replaced by that ruling's cap: at most 3 rounds, one nomination, end 2027-03-31."}}
 
   # Built 2026-12-18 (fix/bxl-o1-o3-1218, not yet deployed): the kill is automated beside the other two,
   # goldbot/engine/data_arm_kills.py FILL_BELOW_REPLAY (journal `exploration_arm_fill_below_replay`), read once a
