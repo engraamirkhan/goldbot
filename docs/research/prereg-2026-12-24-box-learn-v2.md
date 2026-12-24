@@ -37,45 +37,94 @@ and 14 days for 1d. Learn results are development scores, never a PASS.
   feasibility cap GBP 150 at 0.01 lot (not an arm limit).
 - **Group D is masked at 1d explicitly.** Left to the engine's 90,000-minute memory it is empty in 2010-17 but filled in
   2003-05, whose thin minutes stretch past 120 daily bars: a marker of the era, found while building.
-- C5 parity for the other groups at 1d runs before the freeze; a column untestable at 1d is masked at 1d only.
+- C5 masks all 37 group D columns at every T (v1 erratum 20), so the models see at most the other 60 columns.
+- **C5 at 1d for the other groups cannot be tested:** the broker captures hold about 40 daily bars, a daily box needs about
+  300. The parity check has only ever covered group D, at any T. Section 11, question 1.
 - Real breaks, 2003-05 + 2010-17: 15m 86,450, 1h 19,398, 4h 5,076, 1d 921. Under section 3, 15m and 1h train on 62,747
   and 14,459.
 
 ## 5. Models and configurations of round 2
-- Learners: the v1 NN and LightGBM, one shared model over the four T.
-- **Equal total loss weight per T in every training fold,** real rows equal within a T. Fixed here, not tuned: 15m would
-  otherwise carry about 77 % of the weight.
-- **C0:** v1 learners on the v2 data. **C1:** C0 plus synthetic rows (section 6).
+- Learners: the v1 NN and LightGBM, one shared model over the four T, v1 hyperparameters.
+- **Equal total loss weight per T in every fit** (selection, NN, LightGBM, NN early stopping). The unit is the loss cell, a
+  feasible and labelled template of a row; real cells weigh the same within a T; the mean weight is 1. Fixed here, not
+  tuned: 15m would otherwise carry about 77 % of the weight.
+  Measured cost on made-up data at 60 events per T and year: the planted-leak z falls from 2.8 to 1.8 on average; at 100
+  events both versions catch it in 8 of 8 seeds.
+- **C0:** v1 learners on the v2 real rows. **C1:** C0 plus the synthetic rows of section 6 in the loss.
 - NN feature jitter is a separate configuration and is not in round 2.
 
 ## 6. Synthetic rows (C1)
-- Generator: bar origins shifted by +1/2/3 h (4h) and +4/8/12/16/20 h (1d), then the same candidate, feature and label
-  code on the real minutes. None for 15m and 1h. No resampled path, no perturbed price.
-- Total weight per T x training year: 0.5 x that year's real rows, spread equally, inside the T's equal share.
-- The ruling's section 6 conditions 1-8 apply, each with a test. Scalers, selection, C_best, early stopping,
-  thresholds, scoring, controls and bootstraps use real rows only.
-- Kept only if C1 beats C0 on 4h by the ruling's keep test.
+- Generator (`box_learn_synth.py`): bar origins shifted by +1/2/3 h (4h) and +4/8/12/16/20 h (1d), then the same
+  candidate, feature and label code on the real minutes. T's own bars move, the higher rungs keep their real bars. None for
+  15m and 1h. No resampled path, no perturbed price. Group D is left empty (C5 masks it anyway).
+- Built: 4h 15,074 and 1d 4,627 breaks, against 5,076 and 921 real ones.
+- Total weight per T x training year: 0.5 x that year's real cells, spread equally, inside the T's equal share.
+- **The ruling's conditions:** (1, 8) the rows are built once and purged per fold; cutting every minute after 2012-01-01
+  leaves all 1,291 rows of three shifts bit-identical in the 47 decision columns and 97 features, and in every label whose
+  horizon had ended. (2) They are purged by their own horizon with the T's embargo. (3) None is dated outside 2003-05 or
+  2010-17 (`assert_fit_windows`). (4) Selection never sees them and the inner split purges by horizon, so no variant
+  straddles either. (5, 6) Scaler, selection, C_best, early stopping, coverage, scoring, controls and bootstraps take
+  real rows only; selection refuses a synthetic row. (7) The shift is not in the pool. Each has a test.
+- **Keep test, per learner:** C1 stays only if on 4h the paired difference in net ATR per candidate is > 0, > 0 in at least
+  4 of 6 years, its one-sided 80 % lower bound is > 0, and neither 15m nor 1h is worse by more than 0.02 ATR. An NN whose
+  seed gate fails on 15m, 1h or 4h in either configuration has no keep test and stays C0.
 
 ## 7. K
 Round 2 books at most 17 rows: C0 8, C1 8 (2 learners x 4 T each), combination table 1 (`k_eff` 40, descriptive). The
 evaluator books them on a fresh registry copy after the freeze and signature. The line's cap is 52.
 
 ## 8. Stopping, nomination and final reads
-As the ruling's section 4, unchanged: at most 3 rounds with 2 new configurations each, none after 2027-03-31; futility
-after round 3; one nomination for the whole line among 15m/1h/4h; the 2018-25 veto, then the final test once at p <= 0.05
-with Holm across nominated T. Failing either ends the line.
+As the ruling's section 4, in code (`verdict`, `nominee`, `final_test`, `windows.LEARN_ROUNDS`):
+- At most 3 rounds (2-4) with 2 new configurations each, none after 2027-03-31; futility after round 3 on the one-sided
+  90 % upper bound of kept net.
+- **A cell QUALIFIES** (never PASS) on real out-of-fold rows when: kept net > 0 in own R and in ATR; the one-sided 95 % lower
+  bounds against C_best, C_rand and C_perm are > 0 (the wider of ISO-week and day clusters); at least 150 filled kept
+  trades; net positive in at least 4 of 6 years; net > 0 at 1.5x cost. v1's NOT_READY floors stay (400 candidates, 60 a
+  year, coverage 0.80, NN seed gate). v1's P5 (NN against LightGBM) and its ABSTAIN and HARMFUL verdicts are dropped.
+- The bounds at 0.05 / (every cell of the line scored so far; 16 after round 2) are reported beside every score.
+- **One nomination for the whole line,** one learner and configuration with its qualifying T among 15m/1h/4h: the highest
+  mean per-candidate net in ATR across them. The ledger refuses a second one, and any round after it.
+- Final reads: the 2018-25 veto, then test_old once at p <= 0.05 (the larger p of net and of the difference to C_rand), Holm
+  across the nominated T. Rows before 2008-02-01, at 1d or outside the nominated T are refused in code before booking.
+
+**Power** (counts only; sd 1.2 R assumed, 32 % kept and filled, 80 % power, one-sided 5 %, overlap between trades ignored,
+so optimistic):
+
+| T | Out-of-fold breaks | Smallest edge seen on 2012-17 | Smallest edge seen on test_old | Same, first Holm step of 3 |
+|---|---|---|---|---|
+| 15m | 46,645 | 0.02 R | 0.04 R | 0.05 R |
+| 1h | 10,671 | 0.05 R | 0.09 R | 0.11 R |
+| 4h | 2,922 | 0.10 R | 0.17 R | 0.21 R |
+| 1d | 574 | 0.22 R | no read | no read |
 
 ## 9. 1d
 Trained and reported alone. No verdict, no nomination, no sealed read, never pooled into one. A flat result is
 "underpowered", never "no edge".
 
 ## 10. Execution rules
-Before booking, in the exact worktree, environment and commit of the read: the lock-file hash is recorded and the whole
-read path runs on permuted labels, every T and both learners, to exit 0. Decisions are saved before scoring and a failed
-save is fatal. The look is spent by the `scoring` ledger row, not by the start. Leak legs print booleans only. Mains
-power, with a measured time estimate.
+Before the round starts, in the exact worktree, environment and commit of the read: the whole read path runs on permuted
+labels, every T, both learners and both configurations, to exit 0 (`rehearse`), on mains power, with a measured time
+estimate. The booking carries the commit and the sha256 of the lock file and of every input.
+1. The round is started under its key. A crash from here to step 3 may be rerun under the identical key.
+2. Leak legs (booleans only) and fits.
+3. The decisions are saved and read back; a failure stops the read. Then the `scoring` ledger row spends the look.
+4. Scoring. After a crash here only `rescore` is left: the same decisions, checked by sha256. If the crash was a fault in
+   the scoring code, its repair needs the quant's note; every other part of the key must be unchanged.
 
 ## 11. Open before the freeze
-1. Folds, per-T weights and embargo in the fit code. 2. The shifted-origin generator and its tests. 3. The `scoring` row
-and fatal save. 4. C5 at 1d. 5. The test_old lower bound of 2008-02-01 enforced in code. 6. v2 label, pool and card
-hashes pinned. 7. Power per T. 8. Quant signature.
+**Built and tested:** folds, weights, embargo, generator, ledger rounds, saved decisions, qualification, keep test,
+nomination, Holm, the test_old lower bound.
+
+**For the quant to rule on:**
+1. **C5 at 1d.** Read literally ("a column untestable at 1d is masked at 1d only") every own-bar column at 1d would be
+   masked and 1d would train on almost nothing. Proposed: leave groups A, B, C and F unmasked at 1d, because C5 protects
+   serving and 1d is report-only; a 1d model is never served before parity is shown.
+2. **Leaf size.** v1's LightGBM `min_data_in_leaf` 50 counts cells, and one event has up to 180. With equal weight per T one
+   1d event weighs many times a 15m event and can fill a leaf alone. Keep v1's 50 or fix a floor in events now?
+3. **The keep test per learner,** as in section 6, or one decision for both?
+4. **"Kept net > 0"** is read as the point estimate, with lower bounds only on the three controls, as the ruling is worded.
+5. **The combination table** describes the retained configuration of each learner, on training rows only.
+
+**Mechanical, after the ruling:** freeze the card; put its commit in the label spec and rebuild the labels (about 6 minutes;
+features do not change); pin the card and label hashes; prefix leg on 500 events per T; the full rehearsal; K on a fresh
+registry copy, booked by the evaluator.
