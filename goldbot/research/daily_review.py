@@ -239,6 +239,10 @@ class Retirement(FrozenRecord):
     day: str
 
 
+Idle = Literal["reclaimed", "market_closed"]
+_IDLE_TEXT: dict[str, str] = {"reclaimed": "every account's broker box is reclaimed", "market_closed": "market closed"}
+
+
 class DailyReview(Record):
     """state/aux/daily_review/<day>.json. Refuses any field or key naming a per-arm R, rank, sign or share."""
     schema_version: int = SCHEMA_VERSION
@@ -246,6 +250,9 @@ class DailyReview(Record):
     generated_utc: UtcTimestamp
     dry_run: bool = False
     trading_day: bool = True
+    # why nothing could trade on the whole day (None: it could): the plan is then 0, and with no recorded row the report
+    # says so instead of listing a plan and arm health for accounts that cannot trade
+    idle: Idle | None = None
     costs: list[SessionCosts] = Field(default_factory=list)
     refusals: dict[str, dict[str, int]] = Field(default_factory=dict)       # host -> reason -> count
     volume: list[StyleVolume] = Field(default_factory=list)
@@ -945,6 +952,27 @@ def _pct(x: float | None) -> str:
     return "n/a" if x is None else f"{x * 100:.0f}%"
 
 
+def _idle(state_dir: Path, hosts: Mapping[str, str], lo: pd.Timestamp, trading: bool) -> Idle | None:
+    """Why no reviewed host could trade on the day from `lo`: the market was closed, or every host was marked
+    reclaimed (ops/reclaim.py) before it began. An unreadable record claims nothing (None)."""
+    if not trading:
+        return "market_closed"
+    from goldbot.ops.reclaim import marked
+    try:
+        gone = marked(state_dir)
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        log.warning("daily review: the reclaim record is unreadable (%s): the day keeps its plan", type(exc).__name__)
+        return None
+    return "reclaimed" if all(h in gone and gone[h].marked <= lo for h in hosts) else None
+
+
+def _nothing_traded(r: DailyReview) -> bool:
+    """An idle day with no candidate, fill, close or refit; a recorded row on an idle day is reported in full. A cost
+    cell of one host exists only when that host took, filled or closed something (`_costs`), so it covers the closes."""
+    return (r.idle is not None and not r.volume_total and not r.fills_total and not r.refits
+            and all(c.host == ALL for c in r.costs))
+
+
 def report_lines(r: DailyReview) -> list[str]:
     """The review lines of the 06:45 owner report: costs per broker, volume against the plan, incidents and arms
     retired at their stop (a count; which and by how much are on the ranking's retired band)."""
@@ -953,6 +981,8 @@ def report_lines(r: DailyReview) -> list[str]:
              f"({_pct(r.of_plan)})")
     out = [first, f"Review: fills {r.fills_total:,} (arms {r.fills_total - r.fills_probes:,}, probes "
                   f"{r.fills_probes:,})"]
+    if r.idle is not None and _nothing_traded(r):
+        out = [f"Review: no trading possible: {_IDLE_TEXT[r.idle]}"]
     n_ret = len(r.retired)
     if r.incidents or n_ret:
         kinds = sorted({i.kind.replace('_', ' ') for i in r.incidents})
@@ -998,8 +1028,11 @@ def _learning_fills(d: _Day, learning: frozenset[str]) -> dict[str, dict[str, in
 
 
 def _status_body(r: DailyReview) -> str:
-    lines = [f"**Daily learning-ops review {r.day}** (opportunity day)", ""]
+    idle = _nothing_traded(r)
+    lines = [f"**Daily learning-ops review {r.day}**" + ("" if idle else " (opportunity day)"), ""]
     lines += [f"- {x.removeprefix('Review: ')}" for x in report_lines(r)]
+    if idle:
+        return scrub("\n".join(lines))
     for c in (c for c in r.costs if c.host == ALL):
         lines.append(f"- {_broker(c.broker)}: {c.fills} fills, fill rate {_pct(c.fill_rate)}, spread "
                      f"{_usd(c.spread_usd)}, entry slippage {_usd(c.entry_slip_usd)}, exit slippage "
@@ -1171,7 +1204,8 @@ def run_daily_review(*, settings: Settings, state_dir: str | Path, store: Any, h
     incidents: list[Incident] = []
     d = _Day(db, store, hosts, lo, hi, incidents)
     costs = _costs(d, cfg.overshoot_scenario_usd)
-    volume = _volume(d, cfg.volume_plan, cfg.probe_plan)
+    idle = _idle(sd, hosts, lo, trading)
+    volume = _volume(d, {}, {}) if idle else _volume(d, cfg.volume_plan, cfg.probe_plan)
     total = sum(v.candidates for v in volume)
     probe_fills = sum(v.fills for v in volume if v.style == PROBE)
     plan_total = sum(v.plan for v in volume)
@@ -1204,11 +1238,12 @@ def run_daily_review(*, settings: Settings, state_dir: str | Path, store: Any, h
     prev = _previous(sd, day)
     low = trading and of_plan is not None and of_plan < cfg.volume_alert_below
     carried = prev.volume_low_days if prev is not None else 0
-    low_days = (carried + 1 if low else 0) if trading else carried
+    low_days = (carried + 1 if low else 0) if idle is None else carried
     learning = _learning_fills(d, _learning_ids(incidents))
     unresolved = _unresolved(db, store, hosts, settings, now, incidents)
     parity = _parity(db, hosts, day, hi, now, incidents, write=not dry_run)
-    review = DailyReview(day=day, generated_utc=now, dry_run=dry_run, trading_day=trading, costs=costs,
+    review = DailyReview(day=day, generated_utc=now, dry_run=dry_run, trading_day=trading, idle=idle,
+                         costs=costs,
                          refusals=_refusals(d), volume=volume, volume_total=total, plan_total=plan_total,
                          of_plan=of_plan, fills_total=sum(v.fills for v in volume), fills_probes=probe_fills,
                          broker_bars=_broker_bars(d), volume_low_days=low_days, arm_health=health,
