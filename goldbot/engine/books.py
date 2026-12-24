@@ -81,7 +81,7 @@ BOOK_ATTRS: tuple[str, ...] = (
     "_price", "_ladder", "_lot_terms_warned", "_last_atr", "_last_terms", "_blackout_event",
     "_shock_event",
     "open", "sent_ids", "_orders", "_closes", "_records_lost", "_looks", "_unconfirmed", "_position_ids",
-    "_close_due", "_close_backoff", "_modify_backoff", "_foreign", "_kill_pending", "_kill_book_failing",
+    "_close_due", "_exit_faults", "_close_backoff", "_modify_backoff", "_foreign", "_kill_pending", "_kill_book_failing",
     "_weekend_done", "_read_fails", "_read_fail_at", "_last_reconcile", "_last_state_write",
 )
 

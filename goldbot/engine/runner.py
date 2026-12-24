@@ -542,6 +542,8 @@ class Engine:
         # closes the engine decided that have not succeeded yet: position -> (action, journal extras, last attempt);
         # retried every tick (kill switch, weekend, time exit, hard flat, trail, blackout, engine stop) until done
         self._close_due: dict[int, tuple[str, dict, pd.Timestamp | None]] = {}
+        # position -> the error its exploration exit check last raised (`exploration.exits`), journalled on a change only
+        self._exit_faults: dict[int, str] = {}
         # an account_positions() read for the kill switch is failing (logged and journalled once per streak, C6)
         self._kill_book_failing = False
         # trading-safety R1 (engine/terminal_account.py): the start check, run again on every account read (set by the

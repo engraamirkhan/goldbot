@@ -191,6 +191,7 @@ PREFIX = "explore:"                 # an exploration trade's tag (open trade, or
 COMMENT = "ex"                      # its client order id, and so its MT5 comment, starts with this
 HOLD_EXIT = "exploration_hold"      # a 1m/5m arm's hold, on the host clock
 ORPHAN_EXIT = "exploration_orphan"  # a position whose arm is not configured: no rule to hold it to, closed at once
+EXIT_FAILED = "exploration_exit_failed"     # one position's exit check or close raised (`exits`)
 PER_PASS = 4                        # orders a pass at most (plan: "<= 4 entries per pass")
 CAP_SHARE = 0.9                     # the global cap's share of the notional and margin caps
 NOTIONAL_X = 6.0                    # notional cap: 6 x equity
@@ -3043,30 +3044,56 @@ def exits(eng: Engine, now: pd.Timestamp) -> None:
     wall-clock time exit (`_week_due`, `time_exit`), so is a clock-hold position (`_clock_due`, GD-1 A1's 07:00 UTC),
     a 1d/1w position at its history time exit from its decision
     close (`long_bars.time_exit_due`, BACKLOG 254); a position whose arm is not configured is closed at once
-    (`ORPHAN_EXIT`). A refused close stays due and is retried like any close. Never raises."""
-    from goldbot.engine import exploration_pyramid
+    (`ORPHAN_EXIT`). A refused close stays due and is retried like any close. Never raises.
+
+    Each position is judged on its own (EXITS-PER-POSITION-TRY, trading-safety review 2026-12-24): one whose check or
+    close raises is journalled `EXIT_FAILED` (`_exit_failed`) and judged again next pass, and the others go on."""
     try:
         ex = eng.exploration
         at = eng.clock() if eng.cfg.live_clock else now
-        for pid, tr in list(eng.open.items()):
-            if not is_exploration(tr.agent_id) or pid in eng._close_due:
-                continue
-            arm = ex.arms.get(tr.agent_id.removeprefix(PREFIX)) if ex is not None else None
-            if arm is None:
-                eng._try_close(pid, ORPHAN_EXIT, now)
-                continue
-            since = tr.opened_utc or tr.entry_bar_ts
-            if arm.adds > 0 and exploration_pyramid.due(eng, arm, tr, at):
-                eng._try_close(pid, "time_exit", now)   # quant Q3: every unit of a group at the group's end
-            elif arm.tf in SUB_15M and since is not None and (at - since).total_seconds() >= arm.hold_s:
-                eng._try_close(pid, HOLD_EXIT, now)
-            elif arm.tf in LONG_TFS and long_bars.time_exit_due(arm.tf, tr.client_order_id, tr.max_bars,
-                                                                tf_seconds(eng.cfg.decision_tf), at):
-                eng._try_close(pid, "time_exit", now)   # BACKLOG 254: the history run's exit from the decision close
-            elif arm.tf not in SUB_15M and (_week_due(eng, arm, tr, at) or _clock_due(eng, arm, tr, at)):
-                eng._try_close(pid, "time_exit", now)
+        held = list(eng.open.items())
+        eng._exit_faults = {pid: why for pid, why in eng._exit_faults.items() if pid in eng.open}
     except Exception:
         log.exception("exploration exits failed; retried next pass")
+        return
+    for pid, tr in held:
+        try:
+            if not is_exploration(tr.agent_id) or pid in eng._close_due:
+                continue
+            if (why := _exit_due(eng, ex, tr, at)) is not None:
+                eng._try_close(pid, why, now)
+            eng._exit_faults.pop(pid, None)
+        except Exception as exc:        # noqa: BLE001 - one position never stops the exits of the others
+            _exit_failed(eng, pid, tr, now, exc)
+
+
+def _exit_due(eng: Engine, ex: Exploration | None, tr: OpenTrade, at: pd.Timestamp) -> str | None:
+    """The exit of `exits` the exploration position `tr` is due at `at`, None while it holds."""
+    from goldbot.engine import exploration_pyramid
+    arm = ex.arms.get(tr.agent_id.removeprefix(PREFIX)) if ex is not None else None
+    if arm is None:
+        return ORPHAN_EXIT
+    since = tr.opened_utc or tr.entry_bar_ts
+    if arm.adds > 0 and exploration_pyramid.due(eng, arm, tr, at):
+        return "time_exit"          # quant Q3: every unit of a group at the group's end
+    if arm.tf in SUB_15M:
+        return HOLD_EXIT if since is not None and (at - since).total_seconds() >= arm.hold_s else None
+    if arm.tf in LONG_TFS and long_bars.time_exit_due(arm.tf, tr.client_order_id, tr.max_bars,
+                                                      tf_seconds(eng.cfg.decision_tf), at):
+        return "time_exit"          # BACKLOG 254: the history run's exit from the decision close
+    return "time_exit" if _week_due(eng, arm, tr, at) or _clock_due(eng, arm, tr, at) else None
+
+
+def _exit_failed(eng: Engine, pid: int, tr: OpenTrade, now: pd.Timestamp, exc: Exception) -> None:
+    """The exit check or close of position `pid` raised: logged and journalled when it starts or its error type changes
+    (`Engine._exit_faults`), never on every pass. The position stays open, so the next pass judges it again."""
+    error = type(exc).__name__
+    if eng._exit_faults.get(pid) == error:
+        return
+    eng._exit_faults[pid] = error
+    log.error("exploration exit of position %s failed; judged again every pass", pid, exc_info=exc)
+    eng.decisions.append({"ts": now.isoformat(), "agent": tr.agent_id, "action": EXIT_FAILED, "position": pid,
+                          "arm": str(tr.agent_id).removeprefix(PREFIX), "error": error})
 
 
 def _week_due(eng: Engine, arm: Arm, tr: OpenTrade, at: pd.Timestamp) -> bool:
