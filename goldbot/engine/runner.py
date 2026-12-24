@@ -2933,7 +2933,7 @@ class Engine:
             "dq_warnings": [f"{e.check}: {e.detail}" for e in self._dq_warnings
                             + [e for e in self._dq_bar_events + self._dq_pending if e.severity != "error"]],
             "late_ticks": self._late_ticks, "clock_skew_s": self.clock_skew_s(), "bar_close_grace_s": BAR_CLOSE_GRACE_S,
-            "closed_records_lost": self._records_lost, "closes_due": sorted(self._close_due),
+            "closed_records_lost": self._records_lost, "closes_due": sorted(self._close_due), **close_retry.published(self),
             **order_send.published(self),            # ADR 0097 (trading-safety H1): exit wait p99, SLO, entry duty
             # BACKLOG 72: orders the broker neither filled nor refused (health WARNs from 600 s; entry status "since")
             "unconfirmed_orders": unconfirmed.summary(self._orders, pd.Timestamp.now("UTC"), self.cfg.symbol),

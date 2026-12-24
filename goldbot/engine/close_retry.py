@@ -190,3 +190,36 @@ def stop_check(eng: Engine, t: Tick) -> None:
     each(eng, "engine stop close", through, close)
     eng._close_backoff = {k: v for k, v in eng._close_backoff.items() if k in eng.open or k in eng._close_due}
     eng._save_orders()
+
+
+def published(eng: Engine) -> dict[str, Any]:
+    """`closes_due_since` of the engine's state file, for health (`check_engine`): each close still due, in every book, and
+    the first state write that saw it due since its market was last closed (`open_since`; None while it is closed), on
+    the engine's clock. No key while nothing is due. A session table that cannot say counts as open. Reporting only: no
+    exit reads it, never raises."""
+    try:
+        now = eng._host_now()
+        seen = eng.__dict__.get("_closes_open_since", {})
+        since: dict[tuple[str, int], pd.Timestamp | None] = {}
+        rows = []
+        for b in eng.books.values():
+            d = b.__dict__
+            due = d.get("_close_due") or {}
+            open_ = not due or _open(d.get("sessions"), now)
+            for pid, (action, extra, _) in sorted(due.items()):
+                key = (d["cfg"].symbol, pid)
+                at = since[key] = (seen.get(key) or now) if open_ else None
+                rows.append({"position": pid, "symbol": extra.get("symbol") or key[0], "action": action,
+                             "open_since": at.isoformat() if at is not None else None})
+        eng.__dict__["_closes_open_since"] = since
+        return {"closes_due_since": rows} if rows else {}
+    except Exception:       # noqa: BLE001 - reporting only: never stops the state write
+        log.exception("due closes not published")
+        return {"closes_due_since": None}
+
+
+def _open(sessions: Any, now: pd.Timestamp) -> bool:
+    try:
+        return sessions.entry_block(now) is None
+    except Exception:       # noqa: BLE001 - a table that cannot say never hides a close that is stuck
+        return True

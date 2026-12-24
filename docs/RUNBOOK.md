@@ -1762,6 +1762,19 @@ reconciliation run without asking. **Exits are never gated by approval or by a h
   check clears when the engine reads the whole account flat. Outside market hours it stays a WARN: the closes go out
   when the market opens.
 
+### Closes not filled (health `engine:<account>`: "decided close(s) not filled")
+FAIL when a close the engine decided (any reason: a time exit, a hold, the kill switch, a stop) has been due for more than
+5 minutes with its market open. It names each position, symbol and reason; every book of the account counts. The engine
+keeps sending the close: each second for 30 refusals in a row, then at most 5 s apart (30 s for a scheduled exit short of
+its stop), and up to 15 min apart while the broker answers "market closed". The time runs from the engine's start or the
+market's opening, whichever is later. A stopped engine is reported by the state's age and `engine_loop:<account>`, not here.
+1. Read the retcode of the position's newest rows in the decisions journal, and the engine log for `refused` or `raised`.
+2. The position is open in the MT5 terminal: fix the cause (terminal logged out, trading disabled, symbol hidden or closed),
+   or close it by hand. The engine records it from the broker's deal.
+3. The position is no longer in the terminal: its exit deal is missing from the broker's history or the history cannot be
+   read (`positions_unreadable`). Nothing is at risk; the engine asks again until the deal shows.
+The line clears on the next state write after the close is filled or recorded.
+
 ### Demo risk limits (ADR 0032)
 
 * `icm-demo` trades with higher limits than the defaults: daily loss cap 5% (and never more than the £50 daily limit),

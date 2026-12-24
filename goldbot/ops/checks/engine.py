@@ -161,6 +161,9 @@ def check_engine(ctx: HealthContext, account_id: str) -> Check:
             parts.append(f"quotes invalid for {_age(invalid_s)} (NaN, crossed or unreadable; > {QUOTE_INVALID_FAIL_S} s): "
                          "entries blocked; decided closes, the kill switch, time exits and the Friday flatten still run "
                          "on the host clock, stops rest with the broker")
+    if stuck := _closes_stuck(e, age):
+        statuses.append("fail")
+        parts.append(stuck)
     if e.get("tick_error"):
         status, text = _tick_error_block(ctx, e)
         statuses.append(status)
@@ -195,6 +198,36 @@ def check_engine(ctx: HealthContext, account_id: str) -> Check:
     if isinstance(b, dict) and b:
         parts.append(f"news blackout: {b.get('title', '?')}")
     return Check(name=name, status=_worst(statuses), reason="; ".join(parts))
+
+
+CLOSE_DUE_FAIL_S = 5 * 60   # a decided close not filled after this long with its market open FAILs
+
+
+def _closes_stuck(e: dict[str, Any], age_s: float) -> str | None:
+    """The closes the engine decided and could not get filled for more than CLOSE_DUE_FAIL_S of open market, of every
+    book (`closes_due_since`, engine/close_retry.py `published`), or None. The age is the engine's when it wrote the
+    state; a state older than CLOSE_DUE_FAIL_S says nothing about now (no engine runs: the state's age and
+    `engine_loop` report that). A row that cannot be read is skipped and never hides another."""
+    rows = e.get("closes_due_since")
+    if not isinstance(rows, list) or age_s > CLOSE_DUE_FAIL_S:
+        return None
+    stuck: list[tuple[float, str]] = []
+    for r in rows:
+        try:
+            if r["open_since"] is None:             # its market is closed: the close goes out when it opens
+                continue
+            due_s = float(e["ts"]) - pd.Timestamp(r["open_since"]).timestamp()
+            if due_s > CLOSE_DUE_FAIL_S:
+                stuck.append((due_s, f"{r['position']} {r['symbol']} {r['action']}"))
+        except (KeyError, TypeError, ValueError):
+            continue
+    if not stuck:
+        return None
+    stuck.sort(reverse=True)
+    named = ", ".join(text for _, text in stuck[:5]) + (f" and {len(stuck) - 5} more" if len(stuck) > 5 else "")
+    return (f"{len(stuck)} decided close(s) not filled for up to {_age(stuck[0][0])} of open market ({named}): the engine "
+            "keeps sending them, the broker's stops rest meanwhile; close them by hand in the terminal if this persists "
+            "(RUNBOOK, closes not filled)")
 
 
 LATE_MINUTES_WARN = 3       # SRE plan item 8: more late broker minutes than this in the engine's dq window warn
