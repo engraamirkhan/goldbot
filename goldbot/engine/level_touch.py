@@ -9,6 +9,10 @@ through L"; ADR 0125 round DR).
   `entry_ttl_bars` bars of the arm's timeframe from the decision close, journalled ARMED with the rule's review
   features and the candidate's `snapshot_ref` (the indicator snapshot key, `box-learn-v1:<tf>:<decision>`, with the
   level, the target edge and D_T).
+* `window_refused`: before the rule runs on a close, its window must hold the bars its boxes are read from
+  (`arm_rules_box_level.window_refusal`; finding BXL-LIVE-BOX-WINDOW: "a decision without a pivot confirmed in the
+  window is refused and journalled"). If not, the close is journalled WINDOW_REFUSED with the reason and arms nothing,
+  for the arm and its twin alike: whether it was a break is unknown, so there is no candidate row.
 * `minute`: once a minute is GRACE_S past its close (and its broker bar fetched or given up on, `broker_bars.awaiting`,
   as the 1m arms' pass waits), the new complete 1m bars are read (bars_1m, the unbuilt ticks, the broker's bars: the
   1m pass's frame). The first bar opening at or after the decision whose ask low (long) is at most L - one tick, or
@@ -36,9 +40,10 @@ import pandas as pd
 
 from goldbot.base import FrozenRecord, Record, UtcTimestamp
 from goldbot.config import tf_seconds
-from goldbot.data.resample import ticks_to_1m
+from goldbot.data.resample import mid, ticks_to_1m
 from goldbot.engine import long_bars
 from goldbot.engine.exploration_signal import Pending
+from goldbot.research import arm_rules_box_level as box_level
 from goldbot.research.arm_rules_box_level import BOX_LEVEL_RULES, COLUMNS
 from goldbot.research.arm_rules_redbox import FEATURES, NO_TARGET_R
 
@@ -51,6 +56,7 @@ log = logging.getLogger(__name__)
 ARMED = "exploration_level_armed"
 TOUCHED = "exploration_level_touched"
 DROPPED = "exploration_level_dropped"
+WINDOW_REFUSED = "exploration_level_window_refused"     # the window cannot give the history's boxes: nothing decided
 NO_RETEST = "no_retest"             # card A1: "If there is no retest, the event is recorded NO_RETEST"
 TARGET_PASSED = "target_passed"     # the touch's quote is at or beyond the next box's edge: nothing to target
 LEVEL_ERROR = "level_error"         # the touch was seen and could not be turned into a signal: never retried, never sent
@@ -118,6 +124,17 @@ def _num(v: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return f if f == f and abs(f) != float("inf") else None
+
+
+def window_refused(eng: Engine, arm: Arm, bars: pd.DataFrame, through: pd.Timestamp) -> bool:
+    """Whether the close `through` is refused because `bars`, the arm's live window, does not hold the bars its boxes are
+    read from (module docstring); journalled on every such close, never silent."""
+    why = box_level.window_refusal(mid(bars))
+    if why is None:
+        return False
+    eng.decisions.append({"ts": through.isoformat(), "agent": arm.tag, "action": WINDOW_REFUSED, "arm": arm.arm_id,
+                          "tf": arm.tf, "reason": why, "bars": len(bars), "needs": box_level.CHANNEL_BARS + 1})
+    return True
 
 
 def arm(eng: Engine, ex: Exploration, arm: Arm, rows: pd.DataFrame, last: int, through: pd.Timestamp) -> pd.DataFrame:

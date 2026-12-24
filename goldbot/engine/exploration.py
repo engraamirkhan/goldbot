@@ -1130,6 +1130,8 @@ def _signal(eng: Engine, ex: Exploration, arm: Arm, bars: pd.DataFrame, b1: pd.D
         return
     ex.last_bar[arm.arm_id] = through
     try:
+        if level_touch.is_level_rule(arm) and level_touch.window_refused(eng, arm, bars, through):
+            return                            # BXL-LIVE-BOX-WINDOW: its boxes may not be the history's; journalled
         ctx = arm_rules.RuleContext(bars=bars, b1=b1, blackout_lo=np.zeros(0, dtype=np.int64),
                                     blackout_hi=np.zeros(0, dtype=np.int64), spec_ctx=spec_ctx,
                                     filter_close=filter_close)

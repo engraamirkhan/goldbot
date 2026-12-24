@@ -18,6 +18,7 @@ from goldbot.data.store import Store
 from goldbot.data.synthetic import synthetic_ticks
 from goldbot.engine import exploration, level_touch
 from goldbot.execution.broker import Tick
+from goldbot.features import smc_replica as smc
 from goldbot.ops import accounts as acc_mod
 from goldbot.research import arm_rules as R
 from goldbot.research import arm_rules_box_level as B
@@ -114,6 +115,142 @@ def test_appending_bars_never_changes_a_past_candidate(b1, tf, rule) -> None:
                                   head[head["idx"] < len(resample_bars(cut, tf)) - 1][cols].reset_index(drop=True))
 
 
+# ------------------------------------------------------------------------------------- live window = history (T3)
+MINUTES = {"15m": 15, "1h": 60, "4h": 240}
+DECISION = ("side", "risk_usd", "target_r", "level", "target_level")
+N_T3 = 200                                              # BXL-LIVE-BOX-WINDOW: "at least 200 candidates per T and rule"
+
+
+def _walk(tf: str, n: int = 2_600, seed: int = 11) -> pd.DataFrame:
+    """Seeded decision bars of `tf` (store schema), each the range of 16 steps of a random walk. Its pivots come like
+    gold's: now and then none for 20 to 45 bars, the stretches on which a short window has lost its boxes."""
+    rng = np.random.default_rng([seed, MINUTES[tf]])
+    x = 2000.0 + np.cumsum(rng.normal(0.0, 0.3 * np.sqrt(MINUTES[tf] / 15), n * 16)).reshape(n, 16)
+    o, c = np.concatenate(([2000.0], x[:-1, -1])), x[:, -1]
+    px = {"open": o, "high": np.maximum(x.max(1), o), "low": np.minimum(x.min(1), o), "close": c}
+    ts = pd.date_range("2015-01-01", periods=n, freq=f"{MINUTES[tf]}min", tz="UTC")
+    return pd.DataFrame({"ts_utc": ts, "visible_at": ts + pd.Timedelta(minutes=MINUTES[tf]),
+                         **{f"{s}_{k}": v + off for s, off in (("bid", -0.1), ("ask", 0.1)) for k, v in px.items()},
+                         "tick_count": rng.integers(20, 200, n).astype(float), "spread_mean": 0.2, "spread_max": 0.2})
+
+
+def _bars_ctx(bars: pd.DataFrame) -> R.RuleContext:
+    return R.RuleContext(bars=bars.reset_index(drop=True), b1=bars, blackout_lo=NO, blackout_hi=NO)
+
+
+def _pivot_age(bars: pd.DataFrame) -> np.ndarray:
+    """Bars since the last pivot was confirmed, at each bar."""
+    m = R.mid(bars)
+    ph, pl = smc.pivot_points(m["high"].to_numpy(float), m["low"].to_numpy(float),
+                              smc.DEFAULT_PARAMS.sr_pivot_len)
+    i = np.arange(len(m))
+    return i - np.maximum.accumulate(np.where(np.isfinite(ph) | np.isfinite(pl), i, -1))
+
+
+@pytest.mark.parametrize("tf", TFS)
+def test_live_on_its_lookback_window_gives_the_history_candidate_for_the_arm_and_the_twin(tf, monkeypatch) -> None:
+    """TWIN-PARITY T3: at a decision close the live-length window gives the full history's decision, the same presence,
+    side, level and target and the same stop (Wilder's ATR forgets its start: 1e-9), for each rule on N_T3 history
+    candidates and on every bar of a stretch without a pivot, where a short window has stale boxes or none (a break it
+    invents counts). The boxes of a window are the replica's own, computed once for the two rules; the recorded
+    review features are not part of the decision and are left out."""
+    bars = _walk(tf)
+    arms = {r: _arm(tf, rule=r, arm_id=i) for r, i in (("box_level_break", "BXX"), ("box_level_control", "BXLCX"))}
+    monkeypatch.setattr(X, "_features", lambda bars, out: out)
+    full = {r: R.RULE_FUNCS[r](a, _bars_ctx(bars)).set_index("idx") for r, a in arms.items()}
+    [n] = {exploration.lookback(a) for a in arms.values()}
+    warm = np.arange(len(bars)) >= 700                       # history itself is past its own warm-up, for any window
+    quiet = np.flatnonzero(warm & (_pivot_age(bars) >= 17))
+    at = set(quiet)
+    for f in full.values():                                  # N_T3 of each rule's candidates, shared where they coincide
+        broke = [t for t in f.index if warm[t]]
+        assert len(set(broke) & set(quiet)) >= 5, "no break in a stretch without a pivot: a short window would pass"
+        broke.sort(key=lambda t: (t not in at, not all(t in g.index for g in full.values()), t))
+        at |= set(broke[:N_T3])
+    boxes, wrong, compared = X._boxes, [], dict.fromkeys(arms, 0)
+    for t in sorted(int(x) for x in at):
+        win = _bars_ctx(bars.iloc[t - n + 1:t + 1])
+        assert B.window_refusal(win.mid) is None, f"bar {t} refused: this window should hold the channel state"
+        got = boxes(win.mid)
+        monkeypatch.setattr(X, "_boxes", lambda _, got=got: got)
+        for rule, arm in arms.items():
+            live = R.RULE_FUNCS[rule](arm, win).set_index("idx")
+            here, there = n - 1 in live.index, t in full[rule].index
+            compared[rule] += there
+            if here != there:
+                wrong.append((rule, t, "live only" if here else "history only"))
+            elif there and not all(live.loc[n - 1, k] == pytest.approx(full[rule].loc[t, k], rel=1e-9, abs=0.0,
+                                                                       nan_ok=True) for k in DECISION):
+                wrong.append((rule, t, "another side, stop or target"))
+    assert min(compared.values()) >= N_T3
+    assert not wrong, f"{len(wrong)} of {compared} candidates ({len(quiet)} quiet bars) differ: {wrong}"
+
+
+def _state(bars: pd.DataFrame) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    tops, bots = X._boxes(R.mid(bars))[-1]
+    return tuple(tops), tuple(bots)
+
+
+def test_the_boxes_are_exact_once_the_last_pivot_has_its_whole_context_and_not_one_bar_sooner() -> None:
+    """CHANNEL_BARS is derived, not a guessed margin: the last recompute reads the pivots confirmed in the 300 bars before
+    it, the oldest of which needs 10 bars more. A window whose last pivot has exactly that many bars gives the history's
+    boxes on every pivot; one bar fewer loses that oldest pivot on some."""
+    bars = _walk("15m")
+    trace = X._boxes(R.mid(bars))
+    pivots = np.flatnonzero(_pivot_age(bars) == 0)
+    pivots = pivots[pivots >= 700][:120]
+    full = [(tuple(trace[p][0]), tuple(trace[p][1])) for p in pivots]
+    n = B.CHANNEL_BARS
+    assert n == 311
+    assert [_state(bars.iloc[p - n + 1:p + 1]) for p in pivots] == full
+    assert [_state(bars.iloc[p - n + 2:p + 1]) for p in pivots] != full
+
+
+def test_a_window_is_refused_unless_a_pivot_was_confirmed_after_the_channel_context_filled() -> None:
+    """The window's first bar may be built from part of its minutes, so it does not count towards the context."""
+    bars = _walk("15m")
+    p = int(np.flatnonzero((_pivot_age(bars) == 0) & (np.arange(len(bars)) >= 700))[0])
+    ok, short = (R.mid(bars.iloc[p - k + 1:p + 1]).reset_index(drop=True) for k in (B.CHANNEL_BARS + 1, B.CHANNEL_BARS))
+    assert B.window_refusal(ok) is None
+    assert B.window_refusal(short) == B.PIVOT_TOO_EARLY
+    assert B.window_refusal(ok.iloc[:0]) == B.window_refusal(ok.iloc[-300:].iloc[:8]) == B.NO_PIVOT
+    ramp = ok.assign(**{k: 2000.0 + np.arange(len(ok)) for k in ("open", "high", "low", "close")})
+    assert B.window_refusal(ramp) == B.NO_PIVOT               # a one-way market confirms no pivot at all
+
+
+def test_the_engines_minute_memory_holds_the_whole_lookback_on_every_timeframe() -> None:
+    """`exploration.lookback` clips a rule's bars to the engine's 1m memory without a word: a clip would bring the short
+    window back on 4h, the timeframe with the fewest bars in memory."""
+    for tf in TFS:
+        for rule in B.BOX_LEVEL_RULES:
+            got = exploration.lookback(_arm(tf, rule=rule))
+            assert got == B.LOOKBACK_BARS[rule] and got * MINUTES[tf] <= exploration.LOOKBACK_MAX_1M
+
+
+@pytest.mark.parametrize("tf", TFS)
+def test_the_window_the_engine_slices_from_its_memory_gives_the_history_decision(tf) -> None:
+    """The engine's own supply: 90 000 1m bars, `exploration.arm_bars` (minutes counted in rows, a first bar that may
+    start inside a bar, the daily break): at 4h too, where the memory bounds the window, it holds the lookback."""
+    days = {"15m": 25, "1h": 60, "4h": 130}[tf]
+    minutes = ticks_to_1m(synthetic_ticks("2024-01-02", str(pd.Timestamp("2024-01-02") + pd.Timedelta(days=days))[:10],
+                                          ticks_per_minute=1, seed=3))
+    bars = resample_bars(minutes, tf).reset_index(drop=True)
+    arm = _arm(tf)
+    full = R.RULE_FUNCS["box_level_break"](arm, _bars_ctx(bars)).set_index("idx")
+    full = full[full.index >= B.LOOKBACK_BARS["box_level_break"] + 60].tail(12)
+    assert len(full) == 12
+    for t, row in full.iterrows():
+        close = pd.Timestamp(bars["visible_at"].iloc[int(t)])                                # type: ignore[call-overload]
+        memory = minutes[minutes["visible_at"] <= close].tail(exploration.LOOKBACK_MAX_1M).reset_index(drop=True)
+        got = exploration.arm_bars(memory, arm, close)
+        assert got is not None and len(got[0]) >= B.LOOKBACK_BARS["box_level_break"]
+        ctx = _bars_ctx(got[0])
+        assert B.window_refusal(ctx.mid) is None
+        live = R.RULE_FUNCS["box_level_break"](arm, ctx).set_index("idx")
+        for k in DECISION:
+            assert live.loc[len(got[0]) - 1, k] == pytest.approx(row[k], rel=1e-9, nan_ok=True), (t, k)
+
+
 def test_no_candidate_is_decided_at_or_after_the_rows_end(b1) -> None:
     ctx = _ctx(b1, "1h")
     got = R.RULE_FUNCS["box_level_break"](_arm("1h", end_utc="2023-10-01T00:00:00Z"), ctx)
@@ -164,9 +301,12 @@ def test_a_bare_touch_of_the_level_is_no_fill_and_one_tick_through_it_is(side) -
 
 
 # ------------------------------------------------------------------------------------------------ in the engine
-def _boxes_at_last_close(monkeypatch: pytest.MonkeyPatch) -> None:
+def _boxes_at_last_close(monkeypatch: pytest.MonkeyPatch, exact: bool = True) -> None:
     """The last bar's close breaks a box (level half-way between the last two closes) and a second box lies $4 beyond
-    the close in the trade direction; ATR14 is $1."""
+    the close in the trade direction; ATR14 is $1. The boxes are given, so the window check (the test engine holds two
+    days of minutes) is answered too, unless `exact` is False."""
+    if exact:
+        monkeypatch.setattr(B, "window_refusal", lambda mid: None)
     def boxes(bars: pd.DataFrame) -> list[tuple[np.ndarray, np.ndarray]]:
         c = bars["close"].to_numpy(float)
         mid = (c[-2] + c[-1]) / 2.0
@@ -227,6 +367,24 @@ def _spy(eng: Any) -> list[Any]:
 
     eng.gate.check = spy
     return seen
+
+
+@pytest.mark.parametrize(("arm_id", "rule"), [("BXL15", "box_level_break"), ("BXLC15", "box_level_control")])
+def test_a_decision_on_a_window_without_a_late_enough_pivot_is_refused_and_journalled(tmp_path, monkeypatch, arm_id,
+                                                                                      rule) -> None:
+    """BXL-LIVE-BOX-WINDOW: "a decision without a pivot confirmed in the window is refused and journalled", never silently
+    skipped. The engine holds two days of minutes here, fewer 15m bars than the channel state reads."""
+    _boxes_at_last_close(monkeypatch, exact=False)            # there is a break on this close, and it is not trusted
+    kw = {"control": "replay:BXL15"} if rule == "box_level_control" else {}
+    eng, pb = _engine(tmp_path, [_engine_arm(arm_id, rule, **kw)], caps={arm_id: 100.0})
+    seen = _spy(eng)
+    exploration.on_pass(eng, _at(eng, pb, CLOSE))
+    [row] = [d for d in eng.decisions if d.get("action") == level_touch.WINDOW_REFUSED]
+    assert row["arm"] == arm_id and row["tf"] == "15m" and row["ts"] == CLOSE.isoformat()
+    assert row["reason"] == B.PIVOT_TOO_EARLY and row["needs"] == B.CHANNEL_BARS + 1
+    assert row["bars"] < B.CHANNEL_BARS
+    assert not [d for d in eng.decisions if d.get("action") == level_touch.ARMED]
+    assert not seen and not _sent(eng) and not eng.exploration.level_watch      # type: ignore[union-attr]
 
 
 def test_a_break_is_armed_at_its_level_and_sent_only_once_a_1m_bar_trades_one_tick_through_it(tmp_path,
