@@ -33,7 +33,7 @@ switch failing on any one of them):
                    threshold, so the clock with its 72 h floor stays right for it. It is INPUT-gated instead
                    (`input_gate`): with no running discovered arm (role learning, status run, no retired_day, a
                    `spec_exit:` bracket: arm_integrity.discovered) over the union the job reads (ARM-SPEC,
-                   config/spec_arms.yaml, the verified aux.db arm_registry) it has nothing to judge and WARNs
+                   config/spec_arms.yaml) it has nothing to judge and WARNs
                    "no input" with the count, never FAILs (incident 2026-11-29: `arms: []` since every discovered arm
                    went replay_only on 11-22, and the clock FAILed and paged for an idle learner). An unreadable
                    source judges by the clock as before.
@@ -550,14 +550,12 @@ def _running_discovered_row(r: Any) -> bool:
             and str(r["params"].get(PER_TRADE_KEY, "")).startswith(BRACKET_PREFIX))
 
 
-def running_discovered(con: sqlite3.Connection | None, paths: tuple[Path, ...] | None = None) -> int | None:
+def running_discovered(paths: tuple[Path, ...] | None = None) -> int | None:
     """The running discovered arms over the union the arm_lifecycle job reads (ops/jobs.py arm_lifecycle): the
-    ARM-SPEC, config/spec_arms.yaml (when present) and the hot-loaded aux.db `arm_registry` (only when its chain
-    verifies, as the job does), the first source naming an id winning. None when any source is unreadable: the clock
-    judges then."""
+    ARM-SPEC and config/spec_arms.yaml (when present), the first source naming an id winning. None when either is
+    unreadable: the clock judges then."""
     import yaml
 
-    from goldbot.engine import arm_registry
     rows: dict[str, Any] = {}
     for i, path in enumerate(paths if paths is not None else (SPEC_PATH, SPEC_ARMS)):
         if i > 0 and not Path(path).exists():
@@ -572,19 +570,6 @@ def running_discovered(con: sqlite3.Connection | None, paths: tuple[Path, ...] |
         for r in got:
             if isinstance(r, dict) and "id" in r:
                 rows.setdefault(str(r["id"]), r)
-    if con is not None and _has_table(con, "arm_registry"):
-        try:
-            reg = arm_registry._rows(con.execute(arm_registry._SELECT).fetchall())
-        except sqlite3.Error:
-            return None
-        if arm_registry.chain_break(reg) is None:
-            for rr in reg:
-                if rr.arm_id in rows:
-                    continue
-                try:
-                    rows[rr.arm_id] = json.loads(rr.row)
-                except ValueError:
-                    continue                                 # the job leaves an unreadable row out alone
     return sum(1 for r in rows.values() if _running_discovered_row(r))
 
 
@@ -610,7 +595,7 @@ def judge_learner(spec: Learner, read: LearnerRead, *, enabled: bool, applied: b
         return judge_fill_gate(spec, fills, now=now, grace=grace)
     if spec.input_gate and inputs == 0:
         return Check(name=name, status="warn",
-                     reason=f"no input: 0 running discovered arms (ARM-SPEC, spec_arms.yaml, arm_registry), {read.rows or 0} rows "
+                     reason=f"no input: 0 running discovered arms (ARM-SPEC, spec_arms.yaml), {read.rows or 0} rows "
                             f"(never FAILs while idle): {spec.why}")
     if not read.rows or read.last is None:
         status: Status = "fail" if _over(now, grace, grace) else "warn"
@@ -763,7 +748,7 @@ def check_learning_liveness(ctx: HealthContext) -> list[Check]:
             models = sr_models(con)
             gating = gating_sr_models(con)
             fills = _fills(ctx, con)
-            discovered = running_discovered(con)
+            discovered = running_discovered()
         finally:
             con.close()
     except sqlite3.Error as exc:

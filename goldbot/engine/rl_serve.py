@@ -170,8 +170,8 @@ def permitted(eng: Engine) -> str | None:
     """7a R1 at the decision: None when rl-v1 may act now, else the refusal (WARN when the demo facts fail)."""
     if getattr(eng.cfg, "rl_variant", None) is None:
         return OFF
-    from goldbot.engine import arm_registry
-    if eng.cfg.mode != "demo" or not arm_registry.demo_now(eng) or eng.gate.real_money(st=eng.state):
+    from goldbot.engine import cost_probe
+    if eng.cfg.mode != "demo" or not cost_probe.demo_now(eng) or eng.gate.real_money(st=eng.state):
         log.warning("rl-v1 refused on %s: the account is not demo now (7a R1); RL sends nothing", eng.cfg.account_id)
         return NOT_DEMO
     return None

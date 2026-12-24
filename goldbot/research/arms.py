@@ -12,9 +12,11 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Collection
 from datetime import time
 from pathlib import Path
-from typing import Any, Literal
+from time import sleep as _sleep
+from typing import Any, Literal, NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import numpy as np
@@ -756,67 +758,6 @@ def learning_refusal(arm: Arm, root: Path | None = None, registry: Path | None =
     return None
 
 
-LEARNING_CONTROL_KIND = "learning_control"   # config.kind of a discovered arm's control NOT_TRIAL registry row
-# (resolved path) -> ((st_ino, st_mtime_ns, st_size), arm id -> its control's NOT_TRIAL config): one parse per version
-_CONTROL_CACHE: dict[str, tuple[tuple[int, int, int], dict[str, dict[str, Any]]]] = {}
-
-
-def frozen_controls(path: Path) -> dict[str, dict[str, Any]] | None:
-    """Arm id -> the config of its control's first NOT_TRIAL row (`registry.NOT_TRIAL`, config.kind
-    LEARNING_CONTROL_KIND: the arm, its `k_id`, the control id and `control_hash`, the control's frozen `arm_hash`);
-    None when the registry is not there or cannot be read. Parsed once per file version, as `_registry_rows`."""
-    from goldbot.research.registry import NOT_TRIAL
-    try:
-        if not path.is_file():
-            return None
-        key, st = str(path.resolve()), path.stat()
-        version = (st.st_ino, st.st_mtime_ns, st.st_size)
-        hit = _CONTROL_CACHE.get(key)
-        if hit is not None and hit[0] == version:
-            return hit[1]
-        lines = path.read_text().splitlines()
-    except (OSError, ValueError):
-        return None
-    out: dict[str, dict[str, Any]] = {}
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        cfg = row.get("config") if isinstance(row, dict) and row.get("status") == NOT_TRIAL else None
-        if isinstance(cfg, dict) and cfg.get("kind") == LEARNING_CONTROL_KIND and isinstance(cfg.get("arm"), str):
-            out.setdefault(cfg["arm"], cfg)                 # the first row is the registration's: it stands
-    _CONTROL_CACHE[key] = (version, out)
-    return out
-
-
-def control_freeze_refusal(arm: Arm, control: Arm, registry: Path | None = None) -> str | None:
-    """Why `control` is not the control frozen when `arm` was registered (prereg-amendment-2026-11-18-discovered-arms.md
-    section 2.2: "The control's parameters are frozen at registration: its seed, its signal rate, `per_trade_bracket`
-    and `PER_TRADE_SAME`. They are recorded in the `NOT_TRIAL` row by hash. Any change to the control's parameters
-    after registration voids the arm"), None when it is: the arm's NOT_TRIAL control row (`frozen_controls`) names
-    this control, the arm's own `k_id` and the control's `arm_hash` (which covers every param: the seed is the served
-    arm id in `params.control`). Fail closed when the registry cannot be read. Never raises."""
-    registry = REGISTRY_PATH if registry is None else registry
-    got = frozen_controls(registry)
-    if got is None:
-        return f"{LEARNING_RULE}: the registry cannot be read for {arm.id}'s frozen control (fail closed)"
-    rec = got.get(arm.id)
-    if rec is None:
-        return f"{LEARNING_RULE}: no NOT_TRIAL row records {arm.id}'s control"
-    try:
-        k_id = Learning.model_validate(arm.learning).k_id
-    except ValidationError:
-        return f"{LEARNING_RULE}: learning block invalid"
-    if rec.get("k_id") != k_id or rec.get("control") != control.id:
-        return f"{LEARNING_RULE}: the NOT_TRIAL row of {arm.id} names k_id {rec.get('k_id')} and control " \
-               f"{rec.get('control')}, not {k_id} and {control.id}"
-    if rec.get("control_hash") != arm_hash(control):
-        return (f"{LEARNING_RULE}: control {control.id} changed after registration (frozen {rec.get('control_hash')}, "
-                f"now {arm_hash(control)}): {arm.id} is void, its K row stays counted")
-    return None
-
-
 def _window(text: str) -> tuple[pd.Timestamp, pd.Timestamp] | None:
     m = _WINDOW.match(text)
     if m is None:
@@ -828,14 +769,44 @@ def _window(text: str) -> tuple[pd.Timestamp, pd.Timestamp] | None:
     return (start, end) if start <= end else None
 
 
-_Parsed = tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[int]]
+class RegistryTrial(NamedTuple):
+    """One trial row of the registry: its number (not unique, a merge renumbers rows), its identity (ts, config_hash:
+    `registry.row_ref`), whether it stands (no withdrawal takes it back, `_parse_registry_lines`) and what it records:
+    its family, status, verdict ("absent" without one) and whether its results say it passed (`_records_pass`)."""
+    number: int
+    ts: str
+    config_hash: str
+    standing: bool
+    family: str
+    status: str
+    passed: bool
+    verdict: str
+
+
+def _records_pass(results: Any) -> bool:
+    """Whether a registry row's `results` record a pass: a `verdict`, when there is one, decides alone ("MEMBER-ONLY"
+    is none, whatever `passed` says); without one `passed`, or the gates' `passed`, is True. Malformed is no pass."""
+    if not isinstance(results, dict):
+        return False
+    if "verdict" in results:
+        return str(results["verdict"]).strip().lower() == "pass"
+    gates = results.get("gates")
+    return results.get("passed") is True or (isinstance(gates, dict) and gates.get("passed") is True)
+
+
+_Parsed = tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[RegistryTrial], int | None]
+TORN_REREADS, TORN_WAIT_S = 4, 0.05         # `_registry_rows`: re-reads of a last line still being appended
 # (resolved path) -> ((st_ino, st_mtime_ns, st_size), parsed rows): one parse per file version
 _REGISTRY_CACHE: dict[str, tuple[tuple[int, int, int], _Parsed]] = {}
 
 
 def _registry_rows(path: Path) -> _Parsed | None:
     """(the config hashes of the registry's rows, those of its learning K rows, the spec_shas of its geo-v1 K rows,
-    the numbers of its trials no withdrawal names), None when the file is not there or cannot be read (a bad line is skipped: one row never hides the others).
+    its trials, the number of its first line that is no row or None), None when the file is not there or cannot be read (a
+    bad line is skipped: one row never hides the others; no evidence reference resolves over one, `_registry_damage`).
+
+    `TrialRegistry._append` writes a row longer than its buffer in pieces, so a reader can meet a last line with no
+    newline that is not whole yet: it is read again, TORN_REREADS times at most; one that stays torn is a bad line.
 
     Parsed once per file version, keyed by (inode, mtime_ns, size): the health pass stamps ~1,100 arms and each read
     re-parsed the whole JSONL (~45 s of one core per pass, telegram CPU attribution 2026-11-10). An append, rewrite
@@ -849,33 +820,51 @@ def _registry_rows(path: Path) -> _Parsed | None:
         hit = _REGISTRY_CACHE.get(key)
         if hit is not None and hit[0] == version:
             return hit[1]
-        lines = path.read_text().splitlines()
+        got = _parse_registry_lines(lines := path.read_text().split("\n"))
+        for _ in range(TORN_REREADS):
+            if got[4] != len(lines):            # the last line, unterminated: a whole file ends in an empty one
+                break
+            _sleep(TORN_WAIT_S)
+            st = path.stat()
+            version = (st.st_ino, st.st_mtime_ns, st.st_size)
+            got = _parse_registry_lines(lines := path.read_text().split("\n"))
     except (OSError, ValueError):
         return None
-    got = _parse_registry_lines(lines)
     _REGISTRY_CACHE[key] = (version, got)
     return got
 
 
 def _parse_registry_lines(lines: list[str]) -> _Parsed:
-    """`_registry_rows` of the file's lines."""
+    """`_registry_rows` of the file's lines. A trial does not stand when a withdrawal names it, or names the
+    pre-registration it ran: `TrialRegistry.withdraw` only ever names a pre-registration, so its row alone never named
+    a trial (trading-safety gap 2, 2026-12-15). A trial linked to no pre-registration does not stand either when a
+    withdrawn pre-registration has its config: nothing shows it is another run (fail closed)."""
     from goldbot.research.registry import WITHDRAWN, is_trial
     out: set[str] = set()
     learning: set[str] = set()
     geo: set[str] = set()
-    trials: list[tuple[int, Any, Any]] = []
-    withdrawn: set[tuple[Any, Any]] = set()
-    for line in lines:
+    trials: list[tuple[dict[str, Any], tuple[str, str], tuple[str, str] | None]] = []
+    withdrawn: set[tuple[str, str]] = set()
+    damaged: int | None = None
+
+    def ref(r: Any) -> tuple[str, str] | None:
+        got = (r.get("ts"), r.get("config_hash")) if isinstance(r, dict) else (None, None)
+        return (got[0], got[1]) if isinstance(got[0], str) and isinstance(got[1], str) else None
+    for i, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
         try:
             row = json.loads(line)
-        except ValueError:
-            continue
+        except (ValueError, RecursionError):
+            row = None
         if not isinstance(row, dict):
+            damaged = damaged or i
             continue
-        if row.get("status") == WITHDRAWN and isinstance(w := row.get("withdraws"), dict):
-            withdrawn.add((w.get("ts"), w.get("config_hash")))
-        if is_trial(row) and isinstance(row.get("trial"), int) and not isinstance(row["trial"], bool):
-            trials.append((row["trial"], row.get("ts"), row.get("config_hash")))
+        if row.get("status") == WITHDRAWN and (w := ref(row.get("withdraws"))) is not None:
+            withdrawn.add(w)
+        if is_trial(row) and isinstance(row.get("trial"), int) and not isinstance(row["trial"], bool) \
+                and (me := ref(row)) is not None:
+            trials.append((row, me, ref(row.get("preregistration"))))
         if isinstance(row.get("config_hash"), str):
             out.add(row["config_hash"])
             if row.get("family") == LEARNING_FAMILY:
@@ -884,8 +873,16 @@ def _parse_registry_lines(lines: list[str]) -> _Parsed:
             if (isinstance(cfg, dict) and cfg.get("spec") == GEO_SPEC and isinstance(cfg.get("spec_sha"), str)
                     and is_trial(row) and isinstance(row.get("trial"), int) and not isinstance(row["trial"], bool)):
                 geo.add(cfg["spec_sha"])
-    return (frozenset(out), frozenset(learning), frozenset(geo),
-            frozenset(n for n, ts, h in trials if (ts, h) not in withdrawn))
+    hashes = {h for _, h in withdrawn - {me for _, me, _ in trials}}      # of withdrawn pre-registrations
+
+    def trial(row: dict[str, Any], me: tuple[str, str], link: tuple[str, str] | None) -> RegistryTrial:
+        results = row.get("results")
+        verdict = str(results["verdict"])[:40] if isinstance(results, dict) and "verdict" in results else "absent"
+        return RegistryTrial(
+            number=row["trial"], ts=me[0], config_hash=me[1],
+            standing=me not in withdrawn and (me[1] not in hashes if link is None else link not in withdrawn),
+            family=str(row.get("family")), status=str(row.get("status")), passed=_records_pass(results), verdict=verdict)
+    return frozenset(out), frozenset(learning), frozenset(geo), frozenset(trial(*t) for t in trials), damaged
 
 
 def _registry_hashes(path: Path) -> frozenset[str] | None:
@@ -894,46 +891,80 @@ def _registry_hashes(path: Path) -> frozenset[str] | None:
     return None if got is None else got[0]
 
 
-def _registry_trials(path: Path) -> frozenset[int] | None:
-    """The numbers of the registry's trials (`registry.is_trial`: a look at the data) that no withdrawal names, None
-    when the file is not there or cannot be read. A number may appear on several rows (a merge renumbers rows): one
-    standing trial of that number resolves it."""
+def _registry_trials(path: Path) -> frozenset[RegistryTrial] | None:
+    """The registry's trials (`registry.is_trial`: a look at the data), None when the file is not there or cannot be
+    read."""
     got = _registry_rows(path)
     return None if got is None else got[3]
 
 
+def _registry_damage(path: Path) -> int | None:
+    """The number of the registry's first line that is no row, None when every line is one (or the file is unread)."""
+    got = _registry_rows(path)
+    return None if got is None else got[4]
+
+
 # EVIDENCE-ONLY-ORDERS reference (quant C1 2026-12-15): what a pass is and where it is recorded. The first document
 # in parentheses is the record (`evidence_reference`); text after it (a learning-class caveat) is allowed. No `..` in
-# the path: the record stays under docs/research (security LOW 2026-12-15)
-EVIDENCE_REF = re.compile(r"^(history|confirm) pass: registry trial #(\d+), .+? \((docs/research/(?:(?!\.\.)[^ )])+\.md)[^)]*\)")
+# the path: the record stays under docs/research (security LOW 2026-12-15). The trial's `config_hash` is part of the
+# reference (EVIDENCE-REF-BY-HASH): the number alone is not unique
+EVIDENCE_REF = re.compile(r"^(history|confirm) pass: registry trial #(\d+), config_hash ([0-9a-f]{12}), .+? \((docs/research/(?:(?!\.\.)[^ )])+\.md)[^)]*\)")
 
 
-def evidence_reference(text: str) -> tuple[str, int, str] | None:
-    """(history|confirm, the registry trial number, the document recording the pass) of an `Arm.evidence` string, None
-    when it is not a pass reference (a dated ruling is not one: quant C2 2026-12-15)."""
+# the status of a trial each kind of pass may cite (quant review 2026-12-24): an allow-list, so a learning, booked or
+# discovery row, or a status added later, is no evidence until it is named here
+EVIDENCE_STATUSES: dict[str, frozenset[str]] = {"history": frozenset({"evaluated", "screened"}),
+                                                "confirm": frozenset({"evaluated"})}
+
+
+def evidence_reference(text: str) -> tuple[str, int, str, str] | None:
+    """(history|confirm, the registry trial number, its config_hash, the document recording the pass) of an
+    `Arm.evidence` string, None when it is not a pass reference (a dated ruling is not one: quant C2 2026-12-15; nor is
+    a trial number without its hash)."""
     m = EVIDENCE_REF.match(text.strip())
-    return None if m is None else (m.group(1), int(m.group(2)), m.group(3))
+    return None if m is None else (m.group(1), int(m.group(2)), m.group(3), m.group(4))
 
 
 def evidence_reference_refusal(text: str, root: Path | None = None, registry: Path | None = None) -> str | None:
     """Why an `Arm.evidence` string is no evidence of a pass, None when it is: a `evidence_reference`, its document in
-    the repo at `root` and its trial a standing trial of the registry (`_registry_trials`; fail closed when the registry
-    cannot be read, as `learning_refusal`'s K-row check). `root` and `registry` default to this checkout and
-    REGISTRY_PATH, read at the call. Never raises."""
+    the repo at `root` and its trial a standing trial of the registry that records a pass (`_trial_refusal`; fail
+    closed when the registry, or any line of it, cannot be read). `root` and `registry` default to
+    this checkout and REGISTRY_PATH, read at the call. Never raises."""
     root = REPO_ROOT if root is None else root
     registry = REGISTRY_PATH if registry is None else registry
     ref = evidence_reference(text)
     if ref is None:
-        return (f"evidence {text[:80]!r} is not a pass reference ('history|confirm pass: registry trial #N, ... "
-                "(docs/research/<doc>.md ...)'; a ruling is not a pass)")
-    _, trial, doc = ref
+        return (f"evidence {text[:80]!r} is not a pass reference ('history|confirm pass: registry trial #N, "
+                "config_hash <12 hex>, ... (docs/research/<doc>.md ...)'; a ruling is not a pass)")
+    kind, trial, config_hash, doc = ref
     if not _ref_exists(doc, root, None):
         return f"evidence document {doc} is not in the repo"
     trials = _registry_trials(registry)
     if trials is None:
         return f"the registry cannot be read to resolve evidence trial #{trial} (fail closed)"
-    if trial not in trials:
-        return f"evidence trial #{trial} is not a standing trial of the registry (missing or withdrawn)"
+    if (line := _registry_damage(registry)) is not None:        # it may be the withdrawal of this trial
+        return f"line {line} of the registry cannot be read: evidence trial #{trial} may be withdrawn there (fail closed)"
+    return _trial_refusal(trials, kind, trial, config_hash)
+
+
+def _trial_refusal(trials: Collection[RegistryTrial], kind: str, number: int, config_hash: str) -> str | None:
+    """EVIDENCE-REF-BY-HASH: why (trial number, config_hash) names no standing trial that records a `kind` (history or
+    confirm) pass, None when it does. "Trial numbers are not unique ...; registry identity is (ts, config_hash)": a
+    trial of another config never answers for the number. The row with both is the one cited; when the number has
+    drifted (a merge renumbers rows) the hash alone resolves it, if it names one trial only. Every row cited must record the pass (quant review 2026-12-24): not a
+    learning K row, a status of EVIDENCE_STATUSES and results that say so."""
+    of_hash = [t for t in trials if t.config_hash == config_hash]
+    cited = [t for t in of_hash if t.number == number] or of_hash
+    name = f"evidence trial #{number}, config_hash {config_hash},"
+    if not cited:
+        return f"{name} is no trial of the registry"
+    if cited[0].number != number and len({t.ts for t in cited}) > 1:
+        return f"{name} is ambiguous: no row has both and the hash is on {len({t.ts for t in cited})} trials (fail closed)"
+    if not all(t.standing for t in cited):
+        return f"{name} is withdrawn"
+    for t in cited:
+        if t.family == LEARNING_FAMILY or t.status not in EVIDENCE_STATUSES[kind] or not t.passed:
+            return f"{name} is no recorded pass (family {t.family}, status {t.status}, verdict {t.verdict})"
     return None
 
 

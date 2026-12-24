@@ -2219,26 +2219,11 @@ def weekly_review(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     return summary(review)
 
 
-def registry_rows(aux: Database) -> list[Any]:
-    """The hot-loaded registry's rows when its chain verifies, else none (logged): an altered registry is never read."""
-    from goldbot.engine import arm_registry
-    try:
-        rows = arm_registry.read_rows(aux)
-    except (sqlite3.Error, OSError) as exc:
-        log.warning("arm lifecycle: hot-loaded registry unreadable (%s): its arms are not read tonight",
-                    type(exc).__name__)
-        return []
-    if (why := arm_registry.chain_break(rows)) is not None:
-        log.warning("arm lifecycle: hot-loaded registry chain broken (%s): its arms are not read tonight", why)
-        return []
-    return rows
-
-
 def arm_lifecycle(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     """Build 2 (owner directive 2026-11-18; research/arm_lifecycle.py): the kill-only read and decision of every
     decided arm on the demo probe_only exploring hosts for the day before `slot`. The matched controls are the strategy
     ranking's pairing, built here as the API builds it and handed in (ADR 0053 6f: research never imports it); the
-    arms are the ARM-SPEC, the discovered arms and the hot-loaded registry's rows. A discovered learning arm's read
+    arms are the ARM-SPEC and the discovered arms of config/spec_arms.yaml. A discovered learning arm's read
     gets the engines' journal (`arm_registry_bracket_void`, `arm_registry_control_changed`) and the recompute from
     their stored minutes (`arm_integrity.integrity_inputs`), so its voids and its integrity kill act, and its read is evidence only
     when the journal and the minutes cover every candidate. A RETIRE goes to
@@ -2263,15 +2248,6 @@ def arm_lifecycle(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     if X.SPEC_ARMS_PATH.exists():
         arms.update({a.id: a for a in load_arms(X.SPEC_ARMS_PATH, check_hash=False) if a.id not in arms})
     aux = Database.open(ctx.state_dir, "aux")
-    for r in registry_rows(aux):
-        if r.arm_id in arms:
-            continue
-        try:                                     # R9: one bad row is left out alone, the rest are read
-            arms[r.arm_id] = X.spec_arm_row(json.loads(r.row))
-            caps[r.arm_id] = max(r.max_loss, caps.get(r.arm_id, 0.0))
-        except (ValueError, TypeError) as exc:
-            log.warning("arm lifecycle: hot-loaded row %s unreadable (%s): not read tonight", r.arm_id,
-                        type(exc).__name__)
     cat = load_catalog()
     controls = {k: v.control_arm for k, v in cat.arms.items() if v.control_arm}
     # a discovered learning arm's voids (amendment 2026-11-18 4, 5.1 (5), 2.2): the engines' journal and the bracket

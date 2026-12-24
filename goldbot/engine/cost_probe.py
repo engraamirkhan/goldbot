@@ -1129,6 +1129,16 @@ def _terminal_trade_mode(eng: Engine) -> str | None:
         return None
 
 
+def demo_now(eng: Engine) -> bool:
+    """`risk.gate.is_demo` on this engine's facts, read now (the terminal and the phase file fresh)."""
+    from goldbot.risk.gate import is_demo, phase_gates
+    try:
+        gates = phase_gates(_phase_file(eng))
+    except Exception:
+        gates = None
+    return is_demo(eng.cfg.mode, gates, _terminal_trade_mode(eng), eng.cfg.probe_only)
+
+
 def _hold_clock(eng: Engine, now: pd.Timestamp) -> pd.Timestamp:
     """The hold's clock: the host clock on a live engine, else the time the caller passes (replays and tests)."""
     return eng.clock() if eng.cfg.live_clock else now

@@ -56,7 +56,7 @@ The chain had these breaks, in order:
 ## Consequences
 - Real money is unaffected by construction, three layers each tested: `model_gate` and exploration are refused at load
   off demo (ops/accounts.py), the engine service passes `engine_model_gate(acc)` (demo only), and `gate_applies` plus
-  `arm_registry.demo_now` read demo again at the signal. The bandit's shares are read only by the exploration block,
+  `cost_probe.demo_now` read demo again at the signal. The bandit's shares are read only by the exploration block,
   itself refused off demo probe_only accounts.
 - Training is not starved: the self-retrain trains on the replay labels of every candidate, taken or not.
 - Harm rule operating characteristics (quant simulation on #536): read daily, a no-skill filter is demoted with
