@@ -32,6 +32,7 @@ reported cant_check by the caller (`findings.evaluate`), never a pass.
   reconcile_price_ok        no price fault in any account's last feed reconciliation (frozen or wrong closes, an
                             offset) and the quote-age checks ok; a coverage gap (missing minutes) is not one
   github_issue_closed       a numbered issue is closed
+  github_update_prs_fresh   no dependency update PR open longer than max_days
   github_security           repository security features enabled (secret scanning, push protection, Dependabot)
   manual                    a step with no data trail: closed only by a dated entry with evidence in the register
                             (reviewed in its PR); use it only where nothing can be measured
@@ -74,6 +75,8 @@ class RepoReader(Protocol):
     def issue(self, number: int) -> dict[str, Any]: ...
 
     def repository(self) -> dict[str, Any]: ...
+
+    def open_pulls(self) -> list[dict[str, Any]]: ...
 
 
 class FindingsContext(Record):
@@ -697,6 +700,38 @@ def github_issue_closed(ctx: FindingsContext, p: IssueParams) -> CheckResult:
     state = str(ctx.github.issue(p.number).get("state", "?"))
     return CheckResult(verdict="pass" if state == "closed" else "fail", value=f"#{p.number} {state}",
                        reason=f"issue #{p.number} is {state}")
+
+
+PULLS_PAGE = 100                                       # GitHub's largest page: a full one may hide newer PRs
+
+
+class UpdatePrParams(FrozenRecord):
+    max_days: int = Field(7, ge=1)
+    author: str = "dependabot[bot]"
+
+
+@register("github_update_prs_fresh", UpdatePrParams)
+def github_update_prs_fresh(ctx: FindingsContext, p: UpdatePrParams) -> CheckResult:
+    """No open dependency update PR is older than `max_days` (DEPENDENCY-UPDATES-STALE). An unreadable date or a full
+    page with nothing stale on it is cant_check, never a pass."""
+    if ctx.github is None:
+        return CheckResult(verdict="cant_check", reason="no github-token: GitHub not read")
+    pulls = ctx.github.open_pulls()
+    ages: dict[int, float] = {}
+    for pr in pulls:
+        if (pr.get("user") or {}).get("login") != p.author:
+            continue
+        opened = pd.to_datetime(pr.get("created_at"), utc=True, errors="coerce")
+        if pd.isna(opened):
+            return CheckResult(verdict="cant_check", reason=f"update PR #{pr.get('number')} has no readable open date")
+        ages[int(pr["number"])] = (ctx.now - opened) / pd.Timedelta(days=1)
+    stale = sorted(n for n, days in ages.items() if days > p.max_days)
+    value = f"{len(stale)} of {len(ages)} open update PRs older than {p.max_days} d"
+    if stale:
+        return CheckResult(verdict="fail", value=value, reason="stale: " + ", ".join(f"#{n}" for n in stale))
+    if len(pulls) >= PULLS_PAGE:
+        return CheckResult(verdict="cant_check", value=value, reason=f"{len(pulls)} open PRs: the list is cut off")
+    return CheckResult(verdict="pass", value=value, reason=value)
 
 
 SecurityFeature = Literal["secret_scanning", "secret_scanning_push_protection", "dependabot_security_updates",

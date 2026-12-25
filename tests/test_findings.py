@@ -366,8 +366,12 @@ def test_the_stale_quote_finding_reads_price_faults_not_coverage():
 
 
 class Reader:
-    def __init__(self, issue: dict[str, Any] | None = None, repo: dict[str, Any] | None = None):
-        self._issue, self._repo = issue or {}, repo or {}
+    def __init__(self, issue: dict[str, Any] | None = None, repo: dict[str, Any] | None = None,
+                 pulls: list[dict[str, Any]] | None = None):
+        self._issue, self._repo, self._pulls = issue or {}, repo or {}, pulls or []
+
+    def open_pulls(self) -> list[dict[str, Any]]:
+        return self._pulls
 
     def issue(self, number: int) -> dict[str, Any]:
         return self._issue
@@ -384,6 +388,25 @@ def test_github_checks_are_cant_check_without_a_token(tmp_path):
 def test_github_issue_closed_passes_only_on_a_closed_issue(tmp_path):
     assert run("github_issue_closed", ctx(tmp_path, github=Reader({"state": "open"})), number=392).verdict == "fail"
     assert run("github_issue_closed", ctx(tmp_path, github=Reader({"state": "closed"})), number=392).verdict == "pass"
+
+
+def _pull(number: int, days: float | None, login: str = "dependabot[bot]") -> dict[str, Any]:
+    opened = None if days is None else (NOW - pd.Timedelta(days=days)).isoformat()
+    return {"number": number, "created_at": opened, "user": {"login": login}}
+
+
+def test_an_update_pr_open_longer_than_a_week_fails(tmp_path):
+    def got(*pulls):
+        return run("github_update_prs_fresh", ctx(tmp_path, github=Reader(pulls=list(pulls))), max_days=7)
+    assert run("github_update_prs_fresh", ctx(tmp_path), max_days=7).verdict == "cant_check"      # no token
+    assert got().verdict == "pass"
+    assert got(_pull(1, 6.9), _pull(2, 40, login="someone")).verdict == "pass"
+    stale = got(_pull(1, 7.1), _pull(3, 1))
+    assert stale.verdict == "fail" and "#1" in stale.reason and "#3" not in stale.reason
+    assert got(_pull(1, None)).verdict == "cant_check"
+    page = [_pull(n, 2, login="someone") for n in range(100)]
+    assert got(*page).verdict == "cant_check"                                                      # cut-off list
+    assert got(_pull(200, 9), *page[1:]).verdict == "fail"
 
 
 def test_github_security_fails_a_disabled_feature_and_cannot_check_without_admin_rights(tmp_path):
