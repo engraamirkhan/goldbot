@@ -20,6 +20,7 @@ displayed and wrote no number. Status counts alone, no outcome, gave the cause: 
 never became a trade (227 NO_BAR, 5 STOP_NOT_BEYOND, 1 NA_STOP). `score` already counts them 0, and the OK rows equal
 the verdict's `filled_kept_n` in all nine cells. Repair: these three statuses join NO_RETEST as "unfilled, 0"; any other
 status, or a missing row, still refuses.
+Repair approved by the quant-reviewer, 2026-12-25, at db0b1278: one rerun.
 
 ## The list
 
