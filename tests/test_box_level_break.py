@@ -5,6 +5,7 @@ level-touch entry (`engine/level_touch.py`: armed at the broken edge for `entry_
 first 1m bar whose ask (long) / bid (short) went at least one tick through it) and the per-account lot setting."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -765,6 +766,150 @@ def test_an_unreadable_journal_at_the_start_is_journalled_once_read_again_and_st
     _minute(eng2, pb2, CLOSE + pd.Timedelta(minutes=16), mid=armed["level"] + armed["side"] * 3.0)
     assert _obs(eng2, "decision_ns, blocked_reason") == [(int(CLOSE.value), level_touch.LOST_ON_RESTART)]
     assert [w.decision_utc for w in eng2.exploration.level_watch] == [CLOSE + pd.Timedelta(minutes=15)]
+
+
+def _window_row(at: pd.Timestamp, action: str = level_touch.WINDOW_REFUSED, arm: str = "BXL15", **kw: Any) -> dict[str, Any]:
+    return {"ts": at.isoformat(), "agent": None, "action": action, "arm": arm, "tf": "15m",
+            "reason": level_touch.HISTORY_GAP, "since": (at - pd.Timedelta(hours=1)).isoformat(), "closes": 5, **kw}
+
+
+@pytest.mark.parametrize("bad", [{"since": None}, {"closes": None}, {"closes": "many"}, {"reason": None}, {"tf": None}])
+def test_a_refused_window_row_that_cannot_be_read_is_skipped_and_the_lost_levels_are_still_recorded(
+        tmp_path, monkeypatch, bad) -> None:
+    """Trading-safety C-2: one malformed row raised on every minute, so `recover` never completed."""
+    eng, _ = _journalled(tmp_path, monkeypatch)
+    good = CLOSE - pd.Timedelta(minutes=30)
+    broken = _window_row(CLOSE - pd.Timedelta(minutes=15)) | bad
+    eng.decisions += [_window_row(good), {k: v for k, v in broken.items() if v is not None}]
+    eng.flush_journal()
+    eng2, _ = _restart(tmp_path, eng, CLOSE + pd.Timedelta(minutes=1))          # no 15m close: nothing decided here yet
+    assert eng2.exploration.level_reads.recovered
+    assert not [d for d in eng2.decisions if d.get("action") == level_touch.UNRECOVERED]
+    assert _obs(eng2, "blocked_reason") == [(level_touch.LOST_ON_RESTART,)]
+    got = eng2.exploration.level_reads.refused["BXL15"]
+    assert got.last == good and got.closes == 5                                 # the newest row that can be read
+
+
+@pytest.mark.parametrize("detail", [None, "", "{", "[]", "3", "{}"])
+def test_a_refused_window_row_with_a_missing_or_torn_detail_is_skipped(detail) -> None:
+    at = CLOSE
+    rows = pd.DataFrame({"ts_utc": [at, at + pd.Timedelta(minutes=15)], "action": [level_touch.WINDOW_REFUSED] * 2,
+                         "detail": [json.dumps(_window_row(at, arm="BXL1H")), detail]})
+    reads = level_touch.Reads()
+    level_touch._resume(reads, rows, {"BXL15", "BXL1H"})
+    assert set(reads.refused) == {"BXL1H"}
+
+
+def test_a_streak_read_back_that_fails_never_stops_the_recovery_of_the_lost_levels(tmp_path, monkeypatch) -> None:
+    eng, _ = _journalled(tmp_path, monkeypatch)
+
+    def broken(*a: Any) -> None:
+        raise RuntimeError("streaks")
+    monkeypatch.setattr(level_touch, "_resume", broken)
+    eng2, _ = _restart(tmp_path, eng, CLOSE + pd.Timedelta(minutes=1))
+    assert eng2.exploration.level_reads.recovered
+    assert _obs(eng2, "blocked_reason") == [(level_touch.LOST_ON_RESTART,)]
+
+
+def _armed_row(at: pd.Timestamp, **kw: Any) -> dict[str, Any]:
+    """An ARMED row of BXL15 as `arm` journals it."""
+    return {"ts": at.isoformat(), "agent": None, "action": level_touch.ARMED, "arm": "BXL15", "tf": "15m",
+            "candidate": f"cand-{at.isoformat()}", "side": 1, "level": 2700.0, "target_level": 2710.0, "stop_usd": 3.0,
+            "hold_bars": 97, "expires": (at + pd.Timedelta(hours=1)).isoformat(), "snapshot_ref": "box-learn-v1:x", **kw}
+
+
+def _unread(eng: Any) -> list[dict[str, Any]]:
+    return [d for d in eng.decisions if d.get("action") == level_touch.ROWS_UNREAD]
+
+
+@pytest.mark.parametrize("bad", [{"expires": None}, {"expires": "soon"}, {"level": "high"}, {"level": float("nan")},
+                                 {"side": 0}, {"side": None}, {"stop_usd": None}, {"stop_usd": -1.0}, {"hold_bars": "x"},
+                                 {"candidate": None}, {"candidate": {"a": 1}}, {"arm": None}, {"arm": ["BXL15"]},
+                                 {"snapshot_ref": None}, {"target_level": "none"}])
+def test_an_armed_row_that_cannot_be_read_is_skipped_counted_and_given_no_outcome(tmp_path, monkeypatch, bad) -> None:
+    """Trading-safety L-4: one malformed row raised on every minute, so the recovery never completed."""
+    eng, _ = _journalled(tmp_path, monkeypatch)
+    row = _armed_row(CLOSE - pd.Timedelta(minutes=15)) | bad
+    eng.decisions.append({k: v for k, v in row.items() if v is not None})
+    eng.flush_journal()
+    eng2, _ = _restart(tmp_path, eng, CLOSE + pd.Timedelta(minutes=1))
+    assert eng2.exploration.level_reads.recovered
+    assert _obs(eng2, "decision_ns, blocked_reason") == [(int(CLOSE.value), level_touch.LOST_ON_RESTART)]
+    [note] = _unread(eng2)
+    assert note["rows"] == 1 and note["levels_held_back"] == 0
+    assert not [d for d in eng2.decisions if d.get("action") == level_touch.UNRECOVERED]
+
+
+@pytest.mark.parametrize("detail", ["", "{", "[]", "3", None])
+@pytest.mark.parametrize("action", [level_touch.ARMED, level_touch.DROPPED])
+def test_an_armed_or_dropped_row_with_a_torn_detail_never_keeps_the_recovery_from_completing(
+        tmp_path, monkeypatch, action, detail) -> None:
+    eng, _ = _journalled(tmp_path, monkeypatch)
+    read = Store.read
+
+    def torn(self: Any, dataset: str, *a: Any, **kw: Any) -> pd.DataFrame:
+        d = read(self, dataset, *a, **kw)
+        if dataset != "decisions" or "detail" not in d:
+            return d
+        row = {"ts_utc": CLOSE - pd.Timedelta(minutes=5), "action": action, "detail": detail}
+        return pd.concat([d, pd.DataFrame([row]).astype({"ts_utc": d["ts_utc"].dtype})], ignore_index=True)
+    monkeypatch.setattr(Store, "read", torn)
+    eng2, _ = _restart(tmp_path, eng, CLOSE + pd.Timedelta(minutes=1))
+    assert eng2.exploration.level_reads.recovered and _unread(eng2)[0]["rows"] == 1
+    assert _obs(eng2, "blocked_reason") == [(level_touch.LOST_ON_RESTART,)]     # armed after the torn row was written
+
+
+@pytest.mark.parametrize(("bad", "held_back"), [
+    ({"decision": None}, 1), ({"decision": "then"}, 1), ({"arm": None}, 1),
+    ({"decision": CLOSE.tz_localize(None).isoformat()}, 1),
+    ({"arm": "BXL1H", "decision": None}, 0)])                                   # another arm's drop
+def test_a_level_a_dropped_row_that_cannot_be_read_may_be_about_is_counted_and_never_recorded_lost(
+        tmp_path, monkeypatch, bad, held_back) -> None:
+    """The level may have been dropped (its arm was stopped), not lost: LOST_ON_RESTART would be an invented outcome."""
+    eng, _ = _journalled(tmp_path, monkeypatch)
+    at = CLOSE + pd.Timedelta(minutes=5)
+    row = {"ts": at.isoformat(), "agent": None, "action": level_touch.DROPPED, "arm": "BXL15",
+           "decision": CLOSE.isoformat()} | bad
+    eng.decisions.append({k: v for k, v in row.items() if v is not None})
+    eng.flush_journal()
+    eng2, _ = _restart(tmp_path, eng, CLOSE + pd.Timedelta(minutes=6))
+    assert eng2.exploration.level_reads.recovered
+    assert len(_obs(eng2, "taken")) == 1 - held_back
+    assert [(n["rows"], n["levels_held_back"]) for n in _unread(eng2)] == [(1, held_back)]
+
+
+def test_a_recovery_with_every_row_readable_journals_no_note(tmp_path, monkeypatch) -> None:
+    eng, _ = _journalled(tmp_path, monkeypatch)
+    eng2, _ = _restart(tmp_path, eng, CLOSE + pd.Timedelta(minutes=1))
+    assert eng2.exploration.level_reads.recovered and not _unread(eng2)
+
+
+def test_a_streak_that_ended_in_this_process_is_not_brought_back_by_a_late_read_of_the_journal(tmp_path,
+                                                                                               autumn) -> None:
+    """Trading-safety C-2: the journal could not be read at the start; meanwhile the arm decided a close. The old streak
+    is over, whether the arm has refused a close since or not."""
+    legs = {"BXL15": "15m"}
+    closes = [pd.Timestamp("2024-12-12 16:00", tz="UTC") + pd.Timedelta(minutes=15 * i) for i in range(4)]
+    whole = autumn[autumn["visible_at"] <= closes[-1]]
+    at = int((whole["visible_at"] <= closes[0]).sum()) - 2_400
+    holed = whole.drop(whole.index[at:at + 660])
+    eng = _level_engine(tmp_path, holed, legs)
+    eng.store = Store(tmp_path / "store")
+    exploration.step(eng, closes[0])
+    eng.flush_journal()
+    again = _level_engine(tmp_path, whole, legs)
+    again.store = eng.store
+    exploration.step(again, closes[1])                                          # decided before the journal is read
+    level_touch.recover(again, again.exploration, closes[1])
+    assert again.exploration.level_reads.recovered
+    assert level_touch.published(again) == {"level_window_refused": {}}
+    third = _level_engine(tmp_path, whole, legs)
+    third.store = eng.store
+    exploration.step(third, closes[1])
+    third.bars_1m = holed.reset_index(drop=True)
+    exploration.step(third, closes[2])                                          # and refused again: a new streak
+    level_touch.recover(third, third.exploration, closes[2])
+    assert level_touch.published(third)["level_window_refused"]["BXL15"]["closes"] == 1
 
 
 def test_a_touch_that_fails_to_become_a_signal_is_recorded_level_error_and_never_sent(tmp_path, monkeypatch) -> None:

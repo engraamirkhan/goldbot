@@ -175,7 +175,7 @@ def test_the_classes_do_not_overlap_and_refused_is_an_explicit_allowlist():
 
 @pytest.mark.parametrize("reason", ["rl_gate:kill_unread", "rl_gate:nonfinite", "rl_gate:stale",
                                     "candidate_claimed:icm-demo", "family_netting_second_order",
-                                    "open_risk_unknown", "rl_ledger_unread"])
+                                    "open_risk_unknown", "rl_ledger_unread", "arm_retired", "arm_unqualified"])
 def test_rl_gate_and_multi_sender_and_netting_blocks_are_operational_and_score_zero(reason):
     assert rl_reward.classify(reason) == "operational"
     action, flags = rl_reward.action_of(False, reason, arm_id="a")

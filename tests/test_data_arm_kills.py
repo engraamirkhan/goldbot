@@ -292,6 +292,6 @@ def test_a_level_whose_order_was_sent_before_the_restart_is_not_recorded_lost(tm
     eng, pb = _boot(tmp_path, _twin_level_journalled(tmp_path), monkeypatch)
     tick = _at(eng, pb, CLOSE)
     eng.sent_ids.add("twin-1")
-    assert level_touch._lost(eng, {"BXL15", "BXLC15"}, tick.ts_utc) == []
+    assert level_touch._lost(eng, {"BXL15", "BXLC15"}, tick.ts_utc) == ([], 0, 0)
     eng.sent_ids.discard("twin-1")
-    assert [w.arm_id for w in level_touch._lost(eng, {"BXL15", "BXLC15"}, tick.ts_utc)] == ["BXLC15"]
+    assert [w.arm_id for w in level_touch._lost(eng, {"BXL15", "BXLC15"}, tick.ts_utc)[0]] == ["BXLC15"]

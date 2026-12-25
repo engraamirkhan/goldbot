@@ -81,7 +81,7 @@ BOOK_ATTRS: tuple[str, ...] = (
     "_price", "_ladder", "_lot_terms_warned", "_last_atr", "_last_terms", "_blackout_event",
     "_shock_event",
     "open", "sent_ids", "_orders", "_closes", "_records_lost", "_looks", "_unconfirmed", "_position_ids",
-    "_close_due", "_close_backoff", "_modify_backoff", "_foreign", "_kill_pending", "_kill_book_failing",
+    "_close_due", "_exit_faults", "_close_backoff", "_modify_backoff", "_foreign", "_kill_pending", "_kill_book_failing",
     "_weekend_done", "_read_fails", "_read_fail_at", "_last_reconcile", "_last_state_write",
 )
 
@@ -641,20 +641,18 @@ _PASS_TYPES: dict[type, type[PassBroker]] = {}
 def _exits_first(eng: Engine, quotes: PassQuotes, symbol: str) -> bool:
     """The active book's stop check and close retries on this pass's quote (`Engine._stop_check`,
     `Engine._retry_closes`), before any book's refresh or decisions. A missing or unusable quote skips them here: the
-    book's own pass then runs `no_quote_pass` (its close retries) as before. False when one raised (a tick error)."""
+    book's own pass then runs `no_quote_pass` (its close retries) as before. Each on its own, so a stop check that raises
+    never skips the close retries (H-1). False when anything in either raised (a tick error)."""
     try:
         t = quotes.last_tick(symbol)
     except Exception:
         return True
     if eng._quote_fault(t) is not None:
         return True
-    try:
-        eng._stop_check(t)
-        eng._retry_closes(t.ts_utc)
-    except Exception as exc:
-        eng.note_tick_error(exc)
-        return False
-    return True
+    errors = eng.tick_errors_total
+    eng._guard(lambda: eng._stop_check(t))
+    eng._guard(lambda: eng._retry_closes(t.ts_utc))
+    return eng.tick_errors_total == errors
 
 
 def _quiet_ok(b: SymbolBook) -> bool:

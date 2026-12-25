@@ -101,7 +101,6 @@ The plan's rules, as built here:
 """
 from __future__ import annotations
 
-import datetime as dt
 import hashlib
 import logging
 import math
@@ -152,12 +151,14 @@ from goldbot.research.arms import (
     SPEC_RULES,
     STOP_EXIT_READ_DONE,
     STOP_EXIT_READS,
+    RegistryUnread,
     arm_hash,
     dedicated_control_of,
     load_arms,
     owner_experiment_refusal,
     owner_experiment_until,
     qualification_refusal,
+    registry_from_memory,
     ruling_1113_refusal,
     stamp_qualification,
 )
@@ -174,6 +175,24 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 # moved out under the line cap (test_order_path_guard): the hash check, the load-time demotion, the shared rl-v1 check
+from goldbot.engine.exploration_exits import (  # noqa: E402,F401
+    COMMENT,
+    EXIT_FAILED,
+    EXIT_FAILED_EVERY_S,
+    HOLD_EXIT,
+    ORPHAN_EXIT,
+    PREFIX,
+    SUB_15M,
+    WEEKEND_BACKSTOP_S,
+    _clock_due,
+    _exit_due,
+    _exit_failed,
+    _week_due,
+    exits,
+    is_exploration,
+    signal_close,
+    weekend_backstop,
+)
 from goldbot.engine.exploration_load import (  # noqa: E402,F401
     DEMOTED_ACTION,
     EVIDENCE_RULE,
@@ -187,10 +206,6 @@ from goldbot.engine.exploration_load import (  # noqa: E402,F401
 )
 from goldbot.engine.exploration_signal import Pending  # noqa: E402,F401  (moved out under the line cap)
 
-PREFIX = "explore:"                 # an exploration trade's tag (open trade, order row, journal): never an agent id
-COMMENT = "ex"                      # its client order id, and so its MT5 comment, starts with this
-HOLD_EXIT = "exploration_hold"      # a 1m/5m arm's hold, on the host clock
-ORPHAN_EXIT = "exploration_orphan"  # a position whose arm is not configured: no rule to hold it to, closed at once
 PER_PASS = 4                        # orders a pass at most (plan: "<= 4 entries per pass")
 CAP_SHARE = 0.9                     # the global cap's share of the notional and margin caps
 NOTIONAL_X = 6.0                    # notional cap: 6 x equity
@@ -204,7 +219,6 @@ LOOKBACK = 200                      # bars of an arm's timeframe its rule reads,
 # trading days; a test holds them equal and every declared lookback inside them)
 LOOKBACK_MAX_1M = 90_000
 LOOKBACK_1M = 1_000                 # and at least this many minutes (S5's 15m EMA50 reads 750)
-SUB_15M = ("1m", "5m")
 # amendment 2026-11-24: replay records a UTC day per book (the engine clock's day) from arms that may send no entry (`Exploration.recording`
 # less the runnable ones); the estimate is ~280 a day over all hosts, so the cap only stops a runaway rule (2-core brain)
 REPLAY_RETIRED_DAILY_CAP = 1000
@@ -948,6 +962,7 @@ class Exploration:
         from goldbot.engine import exploration_learning
         self.learning_group: frozenset[str] = exploration_learning.group(self)
         self.learning_ok = False
+        self.registry_unread = False                    # the research registry changed and is being read (`note_registry`)
         self.learning_read_at: pd.Timestamp | None = None
         self.learning_warned = False
         self.learning_loss: dict[str, float] = {}      # arm -> realised loss since registration, from the last read
@@ -988,10 +1003,6 @@ class Exploration:
         start_minute(eng, ex)
         exploration_pyramid.journal_start(eng, ex)
         return ex
-
-
-def is_exploration(agent_id: str | None) -> bool:
-    return bool(agent_id) and str(agent_id).startswith(PREFIX)
 
 
 def agent_for(eng: Engine, tag: str | None) -> Specialist | None:
@@ -1487,6 +1498,7 @@ class SplitPass:
         self.quote, self.paused = quote, paused
 
 
+@registry_from_memory()
 def on_pass(eng: Engine, tick: Tick) -> None:
     """Every engine pass with a quote, after its exits and its bar close: queue the arms' new signals and send. Never
     raises (an error is journalled `exploration_error`; the pass and every exit go on).
@@ -1497,7 +1509,12 @@ def on_pass(eng: Engine, tick: Tick) -> None:
     stale limit) never waits for the 2-5 s close step. In a multi-book pass (`SPLIT` set) the 15m+ part is left owed
     (`Exploration.slow_owed`) and `books.account_pass` runs it (`on_pass_slow`) once every book's 1m/5m part ran.
     Only the order changes: every refusal, gate call and journal row is the one the single step made, and a book's
-    two sends together take at most PER_PASS orders."""
+    two sends together take at most PER_PASS orders.
+
+    Neither part parses or waits for the research registry (`research.arms.registry_from_memory`, trading-safety C-1
+    2026-12-24): one that changed since it was last parsed is read by a background thread, and until then no entry
+    goes out and no learning arm starts (`note_registry`). A row appended while the engine runs so counts from the
+    first pass after that read, about a second; a row refused at load still needs a restart."""
     ex = eng.exploration
     if ex is None:
         return
@@ -1516,6 +1533,7 @@ def on_pass(eng: Engine, tick: Tick) -> None:
         shadow_scoring.mark_pass(ex, False)
 
 
+@registry_from_memory()
 def on_pass_slow(eng: Engine) -> None:
     """The active book's owed 15m+ part (`on_pass`), on the tick its 1m/5m part read this pass; none owed, nothing.
     Never raises."""
@@ -1611,6 +1629,15 @@ def _failed(eng: Engine, exc: BaseException) -> None:
     log.error("exploration pass failed; no exploration entry this pass", exc_info=exc)
     eng.decisions.append({"ts": time.time(), "agent": None, "action": "exploration_error",
                           "error": type(exc).__name__})
+
+
+def note_registry(eng: Engine, ex: Exploration, now: pd.Timestamp, unread: bool) -> None:
+    """The research registry changed under the running engine and is not read yet (`unread`), or a pass judged on it
+    again: the refusal is journalled once per change, not once per pass."""
+    if unread and not ex.registry_unread:
+        log.warning("research registry changed; no exploration entry until it is read again")
+        eng.decisions.append({"ts": now.isoformat(), "agent": None, "action": "exploration_refused:registry_unread"})
+    ex.registry_unread = unread
 
 
 def _pyramid(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick) -> None:
@@ -2219,6 +2246,11 @@ class _Pass:
         self.pairs: dict[str, tuple[str, ...]] = {}
         self.active: frozenset[str] = frozenset()
         from goldbot.engine.exploration_cohort import members
+        # the arms with a signal waiting that a start now would refuse (their K row gone from the registry, a date
+        # past): judged again before every send, a load verdict alone never opens one (trading-safety C-1 2026-12-24)
+        self.unqualified: dict[str, str] = {
+            a: why for a in sorted({s.arm_id for s in ex.queue} - ex.retired - members(ex))
+            if (why := _refused_now(ex, ex.arms[a])) is not None}
         if ex.cfg.daily is not None or members(ex):        # ADR 0095: the cohort's own day and hour read them too
             self.entries = budget.entries_today(eng, ex, self.since, now, self.arms)
         if ex.cfg.daily is not None:
@@ -2243,6 +2275,19 @@ class _Pass:
         if arm.spec.role == "learning":
             self.count[LEARNING_SLOT] = self.count.get(LEARNING_SLOT, 0) + 1
         self.count["host"] += 1
+
+
+def _refused_now(ex: Exploration, arm: Arm) -> str | None:
+    """Why a start now would refuse `arm`: its own row (`qualification_refusal`), or, for a control dedicated to learning
+    arms, every one of them ("a control of a refused or killed learning arm is refused with it")."""
+    from goldbot.engine.exploration_cohort import members
+    if (why := qualification_refusal(arm.spec)) is not None:
+        return why
+    serves = dedicated_control_of(arm.spec)
+    if not serves or any(s in ex.arms and s not in ex.retired and (
+            s in members(ex) or qualification_refusal(ex.arms[s].spec) is None) for s in serves):
+        return None
+    return f"{LEARNING_RULE}: the dedicated control of {', '.join(serves)} stops with them"
 
 
 def _enter(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick, limit: int = PER_PASS) -> int:
@@ -2294,6 +2339,10 @@ def _enter(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick, limit: i
     try:
         with books.phase(eng, "exploration:budget"):
             ps = _Pass(eng, ex, now)
+        note_registry(eng, ex, now, unread=False)
+    except RegistryUnread:
+        note_registry(eng, ex, now, unread=True)        # the signals wait for it, within their staleness limit
+        return 0
     except StopRulesUnreadable as exc:
         log.warning("exploration stop rules unreadable (%s): no exploration entry", exc)
         eng.decisions.append({"ts": now.isoformat(), "agent": None,
@@ -2513,6 +2562,10 @@ def _send(eng: Engine, ex: Exploration, ps: _Pass, arm: Arm, s: Pending, now: pd
         return "refused"
     if arm.arm_id in ex.retired:            # trading-safety LOW 1 (O1): a retired arm, recording or not, never further
         refuse("arm_retired")               # (a learning cohort member leaves `retired`: `exploration_cohort`)
+        return "refused"
+    if (unqualified := ps.unqualified.get(arm.arm_id)) is not None:
+        applied["rule"] = unqualified
+        refuse("arm_unqualified")
         return "refused"
     if arm.arm_id in STOP_EXIT_READS and not ex.stop_exits_read:
         # its thinning exemption rests on its stop-exit count: unread, no entry (fail closed)
@@ -3036,99 +3089,9 @@ def _intent(eng: Engine, arm: Arm, side: int, price: float, s: Pending, now: pd.
 
 
 # ------------------------------------------------------------------------------------------------ exits and records
-def exits(eng: Engine, now: pd.Timestamp) -> None:
-    """Every pass, with a quote or without (`Engine._retry_closes`), whatever the entry state (halted, propose mode,
-    exploration switched off): a 1m/5m arm's position held `hold_s` on the host clock (from its fill; after a restart
-    the broker's open time) is closed (`HOLD_EXIT`); a 15m+ position of a rule under the Friday cut is closed at its
-    wall-clock time exit (`_week_due`, `time_exit`), so is a clock-hold position (`_clock_due`, GD-1 A1's 07:00 UTC),
-    a 1d/1w position at its history time exit from its decision
-    close (`long_bars.time_exit_due`, BACKLOG 254); a position whose arm is not configured is closed at once
-    (`ORPHAN_EXIT`). A refused close stays due and is retried like any close. Never raises."""
-    from goldbot.engine import exploration_pyramid
-    try:
-        ex = eng.exploration
-        at = eng.clock() if eng.cfg.live_clock else now
-        for pid, tr in list(eng.open.items()):
-            if not is_exploration(tr.agent_id) or pid in eng._close_due:
-                continue
-            arm = ex.arms.get(tr.agent_id.removeprefix(PREFIX)) if ex is not None else None
-            if arm is None:
-                eng._try_close(pid, ORPHAN_EXIT, now)
-                continue
-            since = tr.opened_utc or tr.entry_bar_ts
-            if arm.adds > 0 and exploration_pyramid.due(eng, arm, tr, at):
-                eng._try_close(pid, "time_exit", now)   # quant Q3: every unit of a group at the group's end
-            elif arm.tf in SUB_15M and since is not None and (at - since).total_seconds() >= arm.hold_s:
-                eng._try_close(pid, HOLD_EXIT, now)
-            elif arm.tf in LONG_TFS and long_bars.time_exit_due(arm.tf, tr.client_order_id, tr.max_bars,
-                                                                tf_seconds(eng.cfg.decision_tf), at):
-                eng._try_close(pid, "time_exit", now)   # BACKLOG 254: the history run's exit from the decision close
-            elif arm.tf not in SUB_15M and (_week_due(eng, arm, tr, at) or _clock_due(eng, arm, tr, at)):
-                eng._try_close(pid, "time_exit", now)
-    except Exception:
-        log.exception("exploration exits failed; retried next pass")
-
-
-def _week_due(eng: Engine, arm: Arm, tr: OpenTrade, at: pd.Timestamp) -> bool:
-    """A position of a rule under the Friday cut (`arm_rules.follows_friday_cut`; arms-2026-10-25.md 8.14 (2), 8.15)
-    at its wall-clock time exit: its signal close (from its order id) plus its hold (`max_bars` decision bars), the
-    history run's close of bar i + hold. The bar count alone would run past the week's close: the daily break has no
-    decision bars, so a hold counted in bars from a Tuesday ends after Friday's close. Only ever closes earlier."""
-    from goldbot.research import arm_rules
-    from goldbot.research.arm_rules_weekcut import time_exit_at
-    if not arm_rules.follows_friday_cut(arm.spec):
-        return False
-    signal = signal_close(tr.client_order_id)
-    end = time_exit_at(signal, tr.max_bars * tf_seconds(eng.cfg.decision_tf))
-    if end is not None and at >= end:
-        return True
-    # trading-safety LOW (2026-10-26): whatever the hold (a position adopted after a restart with no order row reverts
-    # to the uncapped hold), a rule under the cut is never held into the weekend: closed by Friday 16:45 New York of
-    # the week it opened in, 15 min before the 17:00 New York weekly close, while a close can still fill
-    since = signal if signal is not None else (tr.opened_utc or tr.entry_bar_ts)
-    return since is not None and at >= weekend_backstop(pd.Timestamp(since))
-
-
-def _clock_due(eng: Engine, arm: Arm, tr: OpenTrade, at: pd.Timestamp) -> bool:
-    """A position of a clock-hold rule (`arm_rules_clock_hold.WALL_CLOCK_EXIT`; GD-1 A1, prereg-amendment-2026-11-20-
-    gd1-asia-learning.md section 3: "time exit at 07:00 UTC") at its wall-clock time exit: its signal close (from its
-    order id; after a restart that lost it, its open time) plus its hold (`max_bars` decision bars). The bar count alone
-    runs past 07:00 when a decision bar is missing. Only ever closes earlier than the bar count."""
-    from goldbot.research.arm_rules_clock_hold import WALL_CLOCK_EXIT
-    if arm.spec.rule not in WALL_CLOCK_EXIT:
-        return False
-    since = signal_close(tr.client_order_id) or tr.opened_utc or tr.entry_bar_ts
-    return since is not None and at >= pd.Timestamp(since) + pd.Timedelta(
-        seconds=tr.max_bars * tf_seconds(eng.cfg.decision_tf))
-
-
-WEEKEND_BACKSTOP_S = 15 * 60
-
-
-def weekend_backstop(since: pd.Timestamp) -> pd.Timestamp:
-    """The weekly close (Friday 17:00 America/New_York, DST-aware) of the trading week `since` falls in, less
-    WEEKEND_BACKSTOP_S, in UTC. A time after that close (Friday evening to the Sunday reopen) counts as the next week."""
-    t = since.tz_convert("America/New_York") if since.tzinfo is not None else since.tz_localize("UTC").tz_convert(
-        "America/New_York")
-    fri = t.date() + dt.timedelta(days=(4 - t.dayofweek) % 7)      # calendar days: a DST switch never shifts the day
-    close = pd.Timestamp(year=fri.year, month=fri.month, day=fri.day, hour=17, tz="America/New_York")
-    if t >= close:
-        nxt = fri + dt.timedelta(days=7)
-        close = pd.Timestamp(year=nxt.year, month=nxt.month, day=nxt.day, hour=17, tz="America/New_York")
-    return (close - pd.Timedelta(seconds=WEEKEND_BACKSTOP_S)).tz_convert("UTC")
-
-
 def _is_runner(arm: Arm) -> bool:
     from goldbot.research.arm_rules_clock_box import is_runner
     return is_runner(arm.spec)
-
-
-def signal_close(client_order_id: str | None) -> pd.Timestamp | None:
-    """The signal bar's close an exploration order id carries (`order_id`: ex<arm5>-<epoch10>-<h8>), None otherwise."""
-    parts = str(client_order_id or "").split("-")
-    if len(parts) != 3 or not parts[0].startswith(COMMENT) or not parts[1].isdigit():
-        return None
-    return pd.Timestamp(int(parts[1]), unit="s", tz="UTC")
 
 
 def _runner_terms(eng: Engine, ex: Exploration, tr: OpenTrade) -> tuple[pd.Timestamp, float, float] | None:

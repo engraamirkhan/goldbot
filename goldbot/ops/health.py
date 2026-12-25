@@ -160,7 +160,7 @@ from goldbot.ops.checks.engine import (
     check_tick_errors,
     check_weekend_247,
 )
-from goldbot.ops.checks.entries import check_arm_load, check_entry_silence
+from goldbot.ops.checks.entries import check_arm_load, check_entry_silence, check_level_window
 from goldbot.ops.checks.family_claims import (
     check_family_claims,  # one candidate, one order: lower senders refused undecided (registers it)
 )
@@ -398,6 +398,7 @@ __all__ = [
     "check_engine_loop",
     "check_entry_silence",
     "check_arm_load",
+    "check_level_window",
     "check_entry_status",
     "check_symbols",
     "check_quote_age",
@@ -755,6 +756,7 @@ NOTIFY_ON_WARN = ("daily_cap:", "weekly_cap:", "order_failed:", "backup_age", "b
                   "throttle:", "entry_windows:", "open_risk:", "schema_skew:", "kill_switch:",
                   "history_gap:", "long_history:", "entry_silence:", "deploy_read", "news_blackout_cap",
                   "arm_load:",  # REGISTRY-MISSING-HEALTH: a running arm demoted or refused at load (12-15)
+                  "level_window:",  # BXL-LIVE-BOX-WINDOW: a box-level arm refused at every close for 24 h (12-24)
                   "reclaimed:",  # P9-RECLAIM-EXPECTED: a reclaimed box's positions unproven, or its marker contradicted
                   "feedback_loop",   # R140: a loop writer whose state cannot be read ("can't check") is told, not passed
                   "learning_jobs",   # plan 2026-12-11: a learning job that produced nothing (its own check, SRE HIGH 1)
