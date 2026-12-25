@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
 from datetime import date, timedelta
 from pathlib import Path
@@ -32,8 +33,8 @@ from goldbot.ops.gates_phase import ClosedTrade, EntryAudit, append_closed_trade
 from goldbot.ops.jobs import JOBS
 from goldbot.ops.limits_job import (
     STALE_DECISION_H,
-    atr15_daily_stats,
-    atr15_stats,
+    VolatilityInput,
+    adaptive_enabled,
     bounds_for,
     build_evidence,
     change_notice,
@@ -121,10 +122,10 @@ class _Sink:
 
 
 def _decide(tmp_path: Path, acc: acc_mod.Account | None = None, day: date = DAY, sink: _Sink | None = None,
-            settings: Any = S, models: Any = MODELS) -> dict[str, Any]:
+            settings: Any = S, models: Any = MODELS, volatility: VolatilityInput | None = None) -> dict[str, Any]:
     a = acc or _acc()
     return decide_account(settings, a, [a], state_dir=tmp_path, models=models, decision_day=day,
-                          now_ns=time.time_ns(), dq=sink if sink is not None else _Sink())
+                          now_ns=time.time_ns(), dq=sink if sink is not None else _Sink(), volatility=volatility)
 
 
 def _notices(d: Path) -> list[str]:
@@ -180,7 +181,7 @@ def test_evidence_is_every_trade_after_its_freeze_closed_before_the_decision_day
     demo, problems = demo_evidence([before, long_ago, last_night, on_the_day, unknown, other], "icm-demo",
                                    CostImputer.from_settings(S), freezes, as_of)
     ev = build_evidence("icm-demo", as_of, demo=demo, shadow=[], freezes=freezes, drawdown=0.0, stage=Stage.NORMAL,
-                        cost_ratio_20d=None, atr15=(None, None))
+                        cost_ratio_20d=None)
     used = {t.id for t in ev.used()}
     ids = {f"demo:icm-demo:{t.position_id}" for t in (long_ago, last_night, unknown)}
     assert not problems and ev.problems() == [] and used == ids
@@ -215,13 +216,13 @@ def test_an_engine_file_that_is_missing_stale_or_without_a_mark_gives_the_floors
 def test_every_change_is_told_to_the_owner_with_units_and_no_buttons(tmp_path, phase_file):
     _save(tmp_path, FLOOR.model_copy(update={"daily_cap": 0.03}), DAY - timedelta(days=1))
     _engine_file(tmp_path, stage="size_down")                         # stage SIZE_DOWN -> the floors
-    _decide(tmp_path)
+    _decide(tmp_path, volatility=CALM)
     (text,) = _notices(tmp_path)
     assert text.startswith("Limit change (demo, icm-demo): daily loss limit £30 -> £20 (3% -> 2% of £1,000)")
     assert "Why: size-down or halt stage" in text and "Week limit unchanged at £50 (5%)" in text
     assert len(text.splitlines()) <= 2 and "UTC" in text
     _engine_file(tmp_path, stage="size_down")
-    _decide(tmp_path, day=DAY + timedelta(days=1))                     # no change: no notice
+    _decide(tmp_path, day=DAY + timedelta(days=1), volatility=CALM)    # no change: no notice
     assert len(_notices(tmp_path)) == 1
 
 
@@ -242,17 +243,6 @@ def test_the_job_skips_accounts_without_demo_ceilings_and_runs_none_when_switche
     ctx.settings, ctx.accounts = off, [_acc()]
     assert limits_job(ctx, SLOT) == {}                                 # type: ignore[arg-type]
     assert isinstance(engine_limits_policy(off, _acc()).controller, StaticController)
-
-
-def test_atr_needs_a_year_of_closed_bars_and_reads_only_before_the_decision_day():
-    end = pd.Timestamp(DAY, tz="UTC")
-    ts = pd.date_range(end - pd.Timedelta(days=366), end + pd.Timedelta(hours=2), freq="15min", inclusive="left")
-    rng = np.where(ts < end - pd.Timedelta(days=30), 6.0, 3.0)        # calmer lately
-    rng = np.where(ts >= end, 50.0, rng)                               # the decision day itself: never read
-    bars = pd.DataFrame({"ts_utc": ts, "high": 2400 + rng / 2, "low": 2400 - rng / 2, "close": 2400.0})
-    med, p90 = atr15_stats(bars, day_start_ns(DAY))
-    assert med == pytest.approx(3.0, rel=0.02) and p90 == pytest.approx(6.0, rel=0.02)
-    assert atr15_stats(bars[ts >= end - pd.Timedelta(days=200)], day_start_ns(DAY)) == (None, None)
 
 
 # ---------------------------------------------------------------------------------------------- health
@@ -287,22 +277,29 @@ def _cov(*refs: AccountRef, settings: Any = S) -> Any:
                                 get_secret=lambda k: None)
 
 
-def test_the_coverage_check_warns_when_the_limits_job_decides_for_no_account():
-    """Cycle 2026-12-05: every demo account was probe_only, so the nightly limits_job ran "ok" while deciding for
-    nobody, a silent off-switch of ADR 0031. A WARN, never a FAIL: probe_only is intentional."""
+def test_the_coverage_check_reports_the_parked_controller_without_a_standing_warning():
+    """Finding TWIN-REPORT-RESIDUALS: ADR 0031 is parked (2026-12-21) and every demo account is probe_only, so 0
+    decided accounts is the ruled state. It is still said (never silent, cycle 2026-12-05), as OK: no action is due."""
     probes = [AccountRef(account_id=n, probe_only=True) for n in ("icm-probe", "vantage-demo")]
     (c,) = check_limits_coverage(_cov(*probes))
-    assert c.name == "limits_coverage" and c.status == "warn"
-    assert c.reason.startswith("limits_job decides for 0 accounts (all probe_only); ADR 0031 controller inactive")
+    assert c.name == "limits_coverage" and c.status == "ok"
+    assert c.reason.startswith("limits_job decides for 0 accounts (all probe_only); ADR 0031 parked")
     (c,) = check_limits_coverage(_cov(probes[0], AccountRef(account_id="icm-live", live=True)))
-    assert c.status == "warn" and "decides for 0 accounts (1 probe_only, 1 without demo ceilings)" in c.reason
-    (c,) = check_limits_coverage(_cov(probes[0], AccountRef(account_id="icm-demo", adaptive=True)))
-    assert c.status == "ok" and "decides for 1 account: icm-demo" in c.reason
+    assert c.status == "ok" and "decides for 0 accounts (1 probe_only, 1 without demo ceilings)" in c.reason
     off = S.model_copy(update={"risk": S.risk.model_copy(update={"adaptive_limits": False})})
     assert check_limits_coverage(_cov(*probes, settings=off)) == []            # switched off on purpose: no news
     assert check_limits_coverage(_cov(AccountRef(account_id="icm-live", live=True))) == []   # no ceilings anywhere
     assert check_limits_coverage(_cov()) == [] and check_limits_coverage(_cov(*probes, settings=None)) == []
     assert health.check_limits_coverage is check_limits_coverage
+
+
+def test_the_coverage_check_warns_when_an_account_turns_adaptive_while_adr_0031_has_no_volatility_input():
+    """ADR 0031 "Volatility input removed 2026-12-25": the controller may not be un-parked without one, because the
+    volatility cut of ADR 0039 (daily step, k_vol 0.5) cannot fire on an unknown ATR15."""
+    (c,) = check_limits_coverage(_cov(AccountRef(account_id="icm-probe", probe_only=True),
+                                      AccountRef(account_id="icm-demo", adaptive=True)))
+    assert c.status == "warn" and "decides for 1 account: icm-demo" in c.reason and "no volatility input" in c.reason
+    assert "every limit stays at the default limits" in c.reason and health._alerting(c.name, c.status)       # the owner is told
 
 
 # ---------------------------------------------------------------------------------------------- the engine side
@@ -582,77 +579,105 @@ def test_the_replay_is_deterministic_writes_nothing_and_prints_one_line_per_day(
             for _ in range(2)]
     assert runs[0] == runs[1] and len(runs[0]) == 14                  # 20 days less 3 weekends' 6 days
     assert sorted(p.name for p in tmp_path.iterdir() if p.name != "shadow_book.json") == before   # no core.db
-    lines = render(runs[0], "not given")
-    assert "never a tuning step" in lines[0] and len(lines) == 3 + 14 and lines[3].startswith("2026-10-01")
+    lines = render(runs[0])
+    assert "never a tuning step" in lines[0] and "ATR15 unknown" in lines[0]
+    assert len(lines) == 3 + 14 and lines[3].startswith("2026-10-01")
     assert any(d.limits.daily_cap > 0.02 for d in runs[0])            # the replay does move on good demo fills
 
 
-def _year_of_bars(recent_range: float) -> pd.DataFrame:
+def _year_store(root: Path, recent_range: float) -> Any:
+    """A real Store with a fresh year of 15m bid/ask bars up to the decision day (range 6, then `recent_range` for the
+    last 30 days): everything the removed ATR15 read needed to know the volatility."""
+    from goldbot.data.resample import BAR_COLUMNS
+    from goldbot.data.store import Store
     end = pd.Timestamp(DAY, tz="UTC")
     ts = pd.date_range(end - pd.Timedelta(days=366), end, freq="15min", inclusive="left")
     rng = np.where(ts < end - pd.Timedelta(days=30), 6.0, recent_range)
-    return pd.DataFrame({"ts_utc": ts, "high": 2400 + rng / 2, "low": 2400 - rng / 2, "close": 2400.0})
-
-
-@pytest.mark.parametrize("recent, cap", [(3.0, 0.01), (9.0, None)])
-def test_the_first_night_opens_the_minimum_lot_exploration_unless_atr_is_at_its_1_year_high(tmp_path, phase_file,
-                                                                                           recent, cap):
-    _engine_file(tmp_path)
-    a = _acc()
-    bars = _year_of_bars(recent)
-    out = decide_account(S, a, [a], state_dir=tmp_path, models=MODELS, decision_day=DAY, now_ns=time.time_ns(),
-                         dq=_Sink(), bars_15m=lambda s, e: bars)
-    assert out["limits"]["min_lot_risk_cap"] == cap and out["limits"]["daily_cap"] == 0.02
-    notices = _notices(tmp_path)
-    if cap:
-        assert notices[0].startswith("Limit change (demo, icm-demo): smallest-trade cap off -> 1%")
-    else:
-        assert notices == []
-
-
-def _store_reader(root: Path, recent_range: float) -> Any:
-    """`_year_of_bars` written to a real Store as bid/ask bars (BAR_COLUMNS, a 0.20 spread around the mid) and read
-    back the way the nightly job reads them (`jobs._bars`), so the test sees exactly the store's columns."""
-    from goldbot.data.resample import BAR_COLUMNS
-    from goldbot.data.store import Store
-    from goldbot.ops.jobs import _bars
-    m = _year_of_bars(recent_range)
-    half = 0.10
-    raw = pd.DataFrame({"ts_utc": m["ts_utc"], "visible_at": m["ts_utc"] + pd.Timedelta(minutes=15)})
-    for side, sign in (("bid", -1.0), ("ask", 1.0)):
-        raw[f"{side}_open"] = m["close"] + sign * half
-        raw[f"{side}_high"] = m["high"] + sign * half
-        raw[f"{side}_low"] = m["low"] + sign * half
-        raw[f"{side}_close"] = m["close"] + sign * half
-    raw["tick_count"], raw["spread_mean"], raw["spread_max"] = 100, 2 * half, 2 * half
+    raw = pd.DataFrame({"ts_utc": ts, "visible_at": ts + pd.Timedelta(minutes=15)})
+    for side, off in (("bid", -0.10), ("ask", 0.10)):
+        raw[f"{side}_open"] = raw[f"{side}_close"] = 2400.0 + off
+        raw[f"{side}_high"], raw[f"{side}_low"] = 2400.0 + rng / 2 + off, 2400.0 - rng / 2 + off
+    raw["tick_count"], raw["spread_mean"], raw["spread_max"] = 100, 0.20, 0.20
     store = Store(root)
     store.append("bars_15m", raw[BAR_COLUMNS], source="dukascopy")
-    ctx = SimpleNamespace(store=store)
-    return lambda s, e: _bars(ctx, "15m", s, e)                       # type: ignore[arg-type]
+    return store
 
 
-def test_atr15_and_the_vol_regime_read_the_stores_bid_ask_bars_on_the_mid(tmp_path):
-    """Bug 2026-12-05 (ADR 0031 replay): bars_15m carries bid_*/ask_* columns, `_atr15` wanted high/low/close and
-    returned None for every store read, so the minimum-lot cap and ADR 0039's regime were always unknown."""
-    read = _store_reader(tmp_path / "data", 3.0)
-    end = pd.Timestamp(DAY, tz="UTC")
-    bars = read(end - pd.Timedelta(days=400), end)
-    assert "high" not in bars.columns and {"bid_high", "ask_low"} <= set(bars.columns)
-    before = day_start_ns(DAY)
-    mid = _year_of_bars(3.0)
-    assert atr15_stats(bars, before) == pytest.approx(atr15_stats(mid, before))
-    assert atr15_daily_stats(bars, before) == pytest.approx(atr15_daily_stats(mid, before))
-    med, p90 = atr15_stats(bars, before)
-    assert med == pytest.approx(3.0, rel=0.02) and p90 == pytest.approx(6.0, rel=0.02)
-
-
-@pytest.mark.parametrize("recent, cap", [(3.0, 0.01), (9.0, None)])
-def test_the_minimum_lot_exploration_opens_on_the_stores_bid_ask_bars(tmp_path, phase_file, recent, cap):
+@pytest.mark.parametrize("recent_range", [3.0, 9.0], ids=["calm", "at_its_1_year_high"])
+def test_a_fresh_year_of_bars_no_longer_gives_the_job_an_atr15_so_the_minimum_lot_cap_stays_off(
+        tmp_path, phase_file, recent_range):
+    """Finding ATR15-STORE-COLUMNS, option b: with ADR 0031 parked the job reads no ATR15. An unknown ATR15 is what the
+    brain gave every night: `vol_high` None and the minimum-lot cap off (reading 11, fail closed). Fresh bars coming
+    back to the store must not bring the exploration cap to life (before: 1% on the calm year)."""
     _engine_file(tmp_path)
-    a = _acc()
-    out = decide_account(S, a, [a], state_dir=tmp_path, models=MODELS, decision_day=DAY, now_ns=time.time_ns(),
-                         dq=_Sink(), bars_15m=_store_reader(tmp_path / "data", recent))
-    assert out["limits"]["min_lot_risk_cap"] == cap and out["limits"]["daily_cap"] == 0.02
+    a = _acc().model_copy(update={"dynamic_limits": True})
+    ctx = SimpleNamespace(settings=S, accounts=[a], state_dir=tmp_path, models=MODELS, clock=None,
+                          store=_year_store(tmp_path / "data", recent_range))
+    out = limits_job(ctx, SLOT)["icm-demo"]                            # type: ignore[arg-type]
+    assert out["problems"] == ["no_volatility_input"] and out["vol_high"] is None
+    assert out["limits"] == FLOOR.model_dump() | {"strategy_risk": out["limits"]["strategy_risk"]}
+    assert _notices(tmp_path) == []
+
+
+CALM = VolatilityInput(atr15_median_20d=5.0, atr15_p90_1y=8.0, vol_median_20d=5.0, vol_p90_1y=8.0)
+
+
+def _night(tmp_path: Path, r: tuple[float, ...], volatility: VolatilityInput | None, sink: _Sink | None = None) -> dict[str, Any]:
+    """One night of a dynamic account that traded v1 twice a day for 40 days (`r` cycled) and holds raised limits."""
+    tmp_path.mkdir()
+    for i in range(80):
+        append_closed_trade(tmp_path, _closed(pd.Timestamp("2026-09-18 10:00", tz="UTC")
+                                              + pd.Timedelta(days=i // 2, hours=i % 2), r[i % len(r)]))
+    _engine_file(tmp_path)
+    _save(tmp_path, FLOOR.model_copy(update={"daily_cap": 0.04, "weekly_cap": 0.08}), DAY - timedelta(days=1))
+    a = _acc().model_copy(update={"dynamic_limits": True})
+    return decide_account(S, a, [a], state_dir=tmp_path, models=MODELS, decision_day=DAY, now_ns=time.time_ns(),
+                          dq=sink if sink is not None else _Sink(), volatility=volatility)
+
+
+def test_without_a_volatility_input_an_adaptive_account_stays_at_the_floors_on_good_fills(tmp_path, phase_file):
+    """Trading-safety 2026-12-25: with the volatility cut unable to fire, good demo fills must not raise a limit."""
+    good, sink = (1.5, -0.5, 1.0, -0.5), _Sink()
+    raised = _night(tmp_path / "known", good, CALM)["limits"]
+    assert raised["daily_cap"] >= 0.04 and raised["min_lot_risk_cap"] == 0.01           # with an input they stand
+    out = _night(tmp_path / "none", good, None, sink)
+    assert {f: out["limits"][f] for f in FLOOR.model_dump() if f != "strategy_risk"} == \
+        {f: v for f, v in FLOOR.model_dump().items() if f != "strategy_risk"}
+    assert all(r <= S.risk.risk_per_trade for r in out["limits"]["strategy_risk"].values())
+    assert out["problems"] == ["no_volatility_input"]
+    assert any(c == "adaptive_limits_evidence_missing" and "no_volatility_input" in d for c, d in sink.events)
+
+
+def test_the_floors_without_a_volatility_input_still_cut_a_losing_strategy_as_with_one(tmp_path, phase_file):
+    """Dropping the whole evidence would forget that v1 loses and size it at the base risk again (ADR 0039's invalid
+    evidence branch), which is looser than the 0.25% its own fills give it."""
+    bad = (0.5, -1.0, 0.3, -0.5)
+    known, none = (_night(tmp_path / n, bad, v)["limits"] for n, v in (("known", CALM), ("none", None)))
+    assert none["strategy_risk"] == known["strategy_risk"] == {"v1": 0.0025}
+    assert none["daily_cap"] == 0.02
+
+
+def test_no_enabled_account_is_adaptive_while_adr_0031_is_parked():
+    adr = (Path(__file__).parents[1] / "docs/decisions/0031-adaptive-risk-limits.md").read_text()
+    if not re.search(r"^Status: parked", adr, re.M):
+        pytest.skip("ADR 0031 is not parked")
+    on = [a for a in acc_mod.load_accounts(logins=False).values() if a.enabled]
+    assert on and [a.account_id for a in on if adaptive_enabled(S, a)] == []
+
+
+def test_the_job_reads_the_15m_bars_only_for_the_cost_model(tmp_path, phase_file):
+    _engine_file(tmp_path)
+    reads: list[tuple[str, pd.Timestamp]] = []
+
+    def read(table: str, **kw: Any) -> pd.DataFrame:
+        reads.append((table, kw["start"]))
+        return pd.DataFrame()
+
+    ctx = SimpleNamespace(settings=S, accounts=[_acc()], state_dir=tmp_path, models=MODELS, clock=None,
+                          store=SimpleNamespace(read=read, append=lambda *a, **k: 0))
+    assert "error" not in limits_job(ctx, SLOT)["icm-demo"]            # type: ignore[arg-type]
+    (start,) = [s for t, s in reads if t == "bars_15m"]                # one read: the labels' bars of the cost window
+    assert start > pd.Timestamp(DAY, tz="UTC") - pd.Timedelta(days=60)
 
 
 def test_a_weekend_night_makes_no_decision_and_keeps_the_loosening_count(tmp_path, phase_file):
@@ -893,17 +918,3 @@ def test_the_nightly_volatility_cut_reaches_the_engine_as_risk_term_objects_or_d
     calm = rd.state_fields(False)["risk_terms"]
     assert k_vol(high) == 0.5 and k_vol({v: t.model_dump() for v, t in high.items()}) == 0.5
     assert k_vol(calm) == 1.0 and k_vol(rd.state_fields(None)["risk_terms"]) == 1.0
-
-
-def test_atr15_reads_bid_ask_bars_without_an_open_and_refuses_half_a_book(tmp_path):
-    """Only high/low/close enter ATR: store bars with no bid_open/ask_open still give the mid ATR; bars with one side
-    of the book only give None (ATR unknown, fail closed) instead of raising (CI 2026-12-06, limits_replay)."""
-    from goldbot.ops.limits_job import atr15_stats
-    end = pd.Timestamp(DAY, tz="UTC")
-    bars = _store_reader(tmp_path / "data", 3.0)(end - pd.Timedelta(days=400), end)
-    before = int(end.value)
-    full = atr15_stats(bars, before)
-    no_open = bars.drop(columns=[c for c in ("bid_open", "ask_open") if c in bars.columns])
-    assert atr15_stats(no_open, before) == pytest.approx(full)
-    one_side = bars.drop(columns=[c for c in bars.columns if c.startswith("ask_")])
-    assert atr15_stats(one_side, before) == (None, None)
