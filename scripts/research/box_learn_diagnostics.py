@@ -131,9 +131,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--synth", type=Path, default=V2 / "synth")
     p.add_argument("--read", type=Path, default=V2 / "stage-b")
     a = p.parse_args(argv)
+    import box_learn_stage_b as S
     import pyarrow.parquet as pq
-
-    from scripts.research import box_learn_stage_b as S
     if SIGNED not in NOTE.read_text():
         raise SystemExit("REFUSED: the note is not signed")
     commit = S.clean_commit()
