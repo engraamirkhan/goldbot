@@ -221,7 +221,7 @@ good fills raise the limits. So without an input `decide_account` holds every li
 `no_volatility_input`, a dq_event every night; trading-safety 2026-12-25). It keeps the evidence and lowers the ceilings
 to the floors (`LimitBounds.held_at_floor`): dropping the evidence would size a losing strategy that has no earlier cut
 at the base risk, not at the 0.25% its own fills give. A strategy cut earlier can return to the base, never above it.
-No limit is looser than the same account had before with its unknown ATR15. One gap is left against a known ATR15 at its
+No account cap is looser than the same account had before, and a strategy never exceeds base (one cut earlier can recover up to 5 days sooner) with its unknown ATR15. One gap is left against a known ATR15 at its
 1-year high: `k_vol` stays 1, so a trade is sized at up to the base risk instead of half of it. No account is affected
 while the ADR is parked: every enabled demo account is `probe_only` and runs `StaticController`.
 
