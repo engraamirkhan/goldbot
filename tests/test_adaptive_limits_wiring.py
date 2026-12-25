@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
 from datetime import date, timedelta
 from pathlib import Path
@@ -32,6 +33,8 @@ from goldbot.ops.gates_phase import ClosedTrade, EntryAudit, append_closed_trade
 from goldbot.ops.jobs import JOBS
 from goldbot.ops.limits_job import (
     STALE_DECISION_H,
+    VolatilityInput,
+    adaptive_enabled,
     bounds_for,
     build_evidence,
     change_notice,
@@ -119,10 +122,10 @@ class _Sink:
 
 
 def _decide(tmp_path: Path, acc: acc_mod.Account | None = None, day: date = DAY, sink: _Sink | None = None,
-            settings: Any = S, models: Any = MODELS) -> dict[str, Any]:
+            settings: Any = S, models: Any = MODELS, volatility: VolatilityInput | None = None) -> dict[str, Any]:
     a = acc or _acc()
     return decide_account(settings, a, [a], state_dir=tmp_path, models=models, decision_day=day,
-                          now_ns=time.time_ns(), dq=sink if sink is not None else _Sink())
+                          now_ns=time.time_ns(), dq=sink if sink is not None else _Sink(), volatility=volatility)
 
 
 def _notices(d: Path) -> list[str]:
@@ -213,13 +216,13 @@ def test_an_engine_file_that_is_missing_stale_or_without_a_mark_gives_the_floors
 def test_every_change_is_told_to_the_owner_with_units_and_no_buttons(tmp_path, phase_file):
     _save(tmp_path, FLOOR.model_copy(update={"daily_cap": 0.03}), DAY - timedelta(days=1))
     _engine_file(tmp_path, stage="size_down")                         # stage SIZE_DOWN -> the floors
-    _decide(tmp_path)
+    _decide(tmp_path, volatility=CALM)
     (text,) = _notices(tmp_path)
     assert text.startswith("Limit change (demo, icm-demo): daily loss limit £30 -> £20 (3% -> 2% of £1,000)")
     assert "Why: size-down or halt stage" in text and "Week limit unchanged at £50 (5%)" in text
     assert len(text.splitlines()) <= 2 and "UTC" in text
     _engine_file(tmp_path, stage="size_down")
-    _decide(tmp_path, day=DAY + timedelta(days=1))                     # no change: no notice
+    _decide(tmp_path, day=DAY + timedelta(days=1), volatility=CALM)    # no change: no notice
     assert len(_notices(tmp_path)) == 1
 
 
@@ -296,6 +299,7 @@ def test_the_coverage_check_warns_when_an_account_turns_adaptive_while_adr_0031_
     (c,) = check_limits_coverage(_cov(AccountRef(account_id="icm-probe", probe_only=True),
                                       AccountRef(account_id="icm-demo", adaptive=True)))
     assert c.status == "warn" and "decides for 1 account: icm-demo" in c.reason and "no volatility input" in c.reason
+    assert "every limit stays at the default limits" in c.reason and health._alerting(c.name, c.status)       # the owner is told
 
 
 # ---------------------------------------------------------------------------------------------- the engine side
@@ -610,9 +614,55 @@ def test_a_fresh_year_of_bars_no_longer_gives_the_job_an_atr15_so_the_minimum_lo
     ctx = SimpleNamespace(settings=S, accounts=[a], state_dir=tmp_path, models=MODELS, clock=None,
                           store=_year_store(tmp_path / "data", recent_range))
     out = limits_job(ctx, SLOT)["icm-demo"]                            # type: ignore[arg-type]
-    assert out["problems"] == [] and out["vol_high"] is None
+    assert out["problems"] == ["no_volatility_input"] and out["vol_high"] is None
     assert out["limits"] == FLOOR.model_dump() | {"strategy_risk": out["limits"]["strategy_risk"]}
     assert _notices(tmp_path) == []
+
+
+CALM = VolatilityInput(atr15_median_20d=5.0, atr15_p90_1y=8.0, vol_median_20d=5.0, vol_p90_1y=8.0)
+
+
+def _night(tmp_path: Path, r: tuple[float, ...], volatility: VolatilityInput | None, sink: _Sink | None = None) -> dict[str, Any]:
+    """One night of a dynamic account that traded v1 twice a day for 40 days (`r` cycled) and holds raised limits."""
+    tmp_path.mkdir()
+    for i in range(80):
+        append_closed_trade(tmp_path, _closed(pd.Timestamp("2026-09-18 10:00", tz="UTC")
+                                              + pd.Timedelta(days=i // 2, hours=i % 2), r[i % len(r)]))
+    _engine_file(tmp_path)
+    _save(tmp_path, FLOOR.model_copy(update={"daily_cap": 0.04, "weekly_cap": 0.08}), DAY - timedelta(days=1))
+    a = _acc().model_copy(update={"dynamic_limits": True})
+    return decide_account(S, a, [a], state_dir=tmp_path, models=MODELS, decision_day=DAY, now_ns=time.time_ns(),
+                          dq=sink if sink is not None else _Sink(), volatility=volatility)
+
+
+def test_without_a_volatility_input_an_adaptive_account_stays_at_the_floors_on_good_fills(tmp_path, phase_file):
+    """Trading-safety 2026-12-25: with the volatility cut unable to fire, good demo fills must not raise a limit."""
+    good, sink = (1.5, -0.5, 1.0, -0.5), _Sink()
+    raised = _night(tmp_path / "known", good, CALM)["limits"]
+    assert raised["daily_cap"] >= 0.04 and raised["min_lot_risk_cap"] == 0.01           # with an input they stand
+    out = _night(tmp_path / "none", good, None, sink)
+    assert {f: out["limits"][f] for f in FLOOR.model_dump() if f != "strategy_risk"} == \
+        {f: v for f, v in FLOOR.model_dump().items() if f != "strategy_risk"}
+    assert all(r <= S.risk.risk_per_trade for r in out["limits"]["strategy_risk"].values())
+    assert out["problems"] == ["no_volatility_input"]
+    assert any(c == "adaptive_limits_evidence_missing" and "no_volatility_input" in d for c, d in sink.events)
+
+
+def test_the_floors_without_a_volatility_input_still_cut_a_losing_strategy_as_with_one(tmp_path, phase_file):
+    """Dropping the whole evidence would forget that v1 loses and size it at the base risk again (ADR 0039's invalid
+    evidence branch), which is looser than the 0.25% its own fills give it."""
+    bad = (0.5, -1.0, 0.3, -0.5)
+    known, none = (_night(tmp_path / n, bad, v)["limits"] for n, v in (("known", CALM), ("none", None)))
+    assert none["strategy_risk"] == known["strategy_risk"] == {"v1": 0.0025}
+    assert none["daily_cap"] == 0.02
+
+
+def test_no_enabled_account_is_adaptive_while_adr_0031_is_parked():
+    adr = (Path(__file__).parents[1] / "docs/decisions/0031-adaptive-risk-limits.md").read_text()
+    if not re.search(r"^Status: parked", adr, re.M):
+        pytest.skip("ADR 0031 is not parked")
+    on = [a for a in acc_mod.load_accounts(logins=False).values() if a.enabled]
+    assert on and [a.account_id for a in on if adaptive_enabled(S, a)] == []
 
 
 def test_the_job_reads_the_15m_bars_only_for_the_cost_model(tmp_path, phase_file):

@@ -9,7 +9,8 @@ log.
 
 What the record cannot give is taken on the strict side and said in the header: the drawdown and stage come from the
 closed trades' realised equity path (a lower bound: floating losses are not seen), and ATR15 is unknown, as in
-the nightly job (no volatility input since 2026-12-25, ADR 0031): the minimum-lot cap stays off.
+the nightly job (no volatility input since 2026-12-25, ADR 0031): the minimum-lot cap stays off. The job then also
+holds every limit at its floor (`no_volatility_input`); the replay does not, so its rises are what the rules alone give.
 
 BACKLOG 255: with `--data-root` the 20-day cost/model ratio is measured for every day exactly as the nightly job does
 (`limits_job._cost_ratio` over the store's `exit_fills` and the labels' dukascopy 15m bars, read through the job's own
@@ -56,7 +57,7 @@ if TYPE_CHECKING:
 
 HEADER = ("Validation replay of the frozen ADR 0031 rules (never a tuning step): record this run in ADR 0031's replay "
           "log. Drawdown and stage from realised closed trades (lower bound); cost/model {cost}; ATR15 unknown "
-          "(no volatility input: minimum-lot cap off).")
+          "(no volatility input: minimum-lot cap off; the nightly job itself holds every limit at its floor).")
 
 
 class ReplayDay(FrozenRecord):

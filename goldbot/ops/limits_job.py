@@ -32,7 +32,8 @@ per-trade hard limit], live the default (tighten only).
 
 No volatility input (ADR 0031 "Volatility input removed 2026-12-25", ATR15-STORE-COLUMNS): ADR 0031 is parked and the
 job computes no ATR15, so the evidence says unknown: the minimum-lot cap stays off (reading 11, fail closed) and there
-is no volatility regime (`vol_high` None). Unparking needs an input again: unknown volatility never cuts the limits.
+is no volatility regime (`vol_high` None). Unknown volatility never cuts a limit, so without an input `decide_account`
+holds every limit at its floor (`no_volatility_input`); un-parking needs one again.
 
 BACKLOG 90: `cost_ratio_20d` is the account's 20-day measured cost over what the research labels charge for the same
 fills at the cost the strategies were qualified under (goldbot/ops/cost_ratio.py, its definition pre-registered there);
@@ -244,14 +245,25 @@ def engine_facts(state_dir: Path, account_id: str, now_ns: int) -> EngineFacts |
                        currency=str(cur) if isinstance(cur, str) and cur else None)
 
 
+class VolatilityInput(FrozenRecord):
+    """The gold volatility of one decision, as `Evidence` names it: the 20-day median and 1-year p90 of ATR15 per bar
+    (the minimum-lot rule) and of its daily median (ADR 0039's regime). The job has none while ADR 0031 is parked."""
+
+    atr15_median_20d: float
+    atr15_p90_1y: float
+    vol_median_20d: float
+    vol_p90_1y: float
+
+
 def build_evidence(account_id: str, as_of_ns: int, *, demo: Sequence[TradeEvidence], shadow: Sequence[TradeEvidence],
-                   freezes: dict[str, int], drawdown: float, stage: Stage, cost_ratio_20d: float | None) -> Evidence:
+                   freezes: dict[str, int], drawdown: float, stage: Stage, cost_ratio_20d: float | None,
+                   volatility: VolatilityInput | None = None) -> Evidence:
     """One Evidence for the decision at `as_of_ns` (the start of the decision day): every trade since its strategy's
-    freeze, closed before it. Its ATR15 fields stay None, unknown (module docstring)."""
+    freeze, closed before it. Without `volatility` its ATR15 fields are None, unknown (module docstring)."""
     used = {t.strategy for t in (*demo, *shadow)}
     return Evidence(account_id=account_id, as_of_ns=as_of_ns, trades=(*demo, *shadow),
                     freeze_ns={s: n for s, n in freezes.items() if s in used}, drawdown=drawdown, stage=stage,
-                    cost_ratio_20d=cost_ratio_20d)
+                    cost_ratio_20d=cost_ratio_20d, **(volatility.model_dump() if volatility is not None else {}))
 
 
 # ---------------------------------------------------------------------------------------------- the owner's FYI
@@ -267,7 +279,7 @@ _WHY = {"loosen": "3 qualifying days on demo trades", "dd_floor": "account 4% or
         "minlot_explore": "minimum-lot trial (first 60 trades)",
         "minlot_explore_stop": "minimum-lot trial lost 10R: off for good",
         "evidence_invalid": "evidence missing or unreadable: back to the defaults",
-        "bounds": "limits outside their bounds",
+        "bounds": "above the highest value allowed now (a lower ceiling, or no volatility reading)",
         "vol_step": "gold unusually volatile (ATR15 at its 1-year high): one step down",
         "tighten": "a strategy's measured edge is weaker", "floors": "account-wide floors"}
 _RISK_FIELD = "strategy_risk:"
@@ -343,11 +355,13 @@ def decide_account(settings: Settings, acc: Account, accounts: Sequence[Account]
                    models: ModelRegistry, decision_day: date, now_ns: int, dq: DqSink,
                    extra_cost_usd: float | None = None, swap: SwapSpec | None = None,
                    exit_legs: Callable[[pd.Timestamp, pd.Timestamp], pd.DataFrame] | None = None,
-                   cost_bars_15m: Callable[[pd.Timestamp, pd.Timestamp], pd.DataFrame] | None = None) -> dict[str, Any]:
+                   cost_bars_15m: Callable[[pd.Timestamp, pd.Timestamp], pd.DataFrame] | None = None,
+                   volatility: VolatilityInput | None = None) -> dict[str, Any]:
     """One account's evaluation for `decision_day`: evidence, `AdaptiveController.current`, the change rows, the FYI.
     Returns the job's result row (the limits, the reasons in force, the problems that floored it, the cost ratio).
     `exit_legs(start, end)`: the account's store `exit_fills`; `cost_bars_15m(start, end)`: the labels' 15m bars
-    (dukascopy); without either the cost ratio is unknown (None)."""
+    (dukascopy); without either the cost ratio is unknown (None). Without `volatility` (always, while ADR 0031 is
+    parked) every limit stays at its floor, whatever the fills say (trading-safety 2026-12-25)."""
     from goldbot.engine.shadow import ShadowBook
     from goldbot.execution.costs import settings_extra_cost_usd, settings_swap
     from goldbot.ops.cost_imputation import CostImputer
@@ -391,7 +405,13 @@ def decide_account(settings: Settings, acc: Account, accounts: Sequence[Account]
     ev: Evidence | None = None
     if not problems and not isinstance(facts, str):
         ev = build_evidence(acc.account_id, as_of, demo=demo, shadow=shadow, freezes=freezes,
-                            drawdown=facts.drawdown, stage=facts.stage, cost_ratio_20d=cost.ratio)
+                            drawdown=facts.drawdown, stage=facts.stage, cost_ratio_20d=cost.ratio,
+                            volatility=volatility)
+    if volatility is None:
+        # the volatility cut cannot fire, so nothing may rise. The evidence is kept: with none at all a losing strategy
+        # not yet cut would be sized at the base again, looser than its own fills allow (ADR 0039)
+        problems.append("no_volatility_input")
+        bounds = bounds.held_at_floor()
     if problems:
         dq("adaptive_limits_evidence_missing", f"{acc.account_id}: {', '.join(problems[:10])}")
     ctl = AdaptiveController(state_dir, bounds, dq=dq, clock=lambda: now_ns)
@@ -564,7 +584,7 @@ def check_limits_coverage(ctx: HealthContext) -> list[Check]:
     parked (2026-12-21) and a probe-only account is never adaptive by design (ADR 0037 am. 4), so 0 decided accounts
     is the ruled state: said on every run (never a silent off-switch, cycle 2026-12-05), as OK, since no action is
     due. WARN when an account is adaptive: the job has no volatility input (ADR 0031 "Volatility input removed
-    2026-12-25"), so its volatility cuts cannot fire. Nothing when the switch is off, no account is enabled, or none is
+    2026-12-25") and holds it at the floors. The owner is told (NOTIFY_ON_WARN). Nothing when the switch is off, no account is enabled, or none is
     adaptive or probe-only (no account has the owner's demo ceilings). Reporting only."""
     from goldbot.ops.health import Check
     if ctx.settings is None or not ctx.settings.risk.adaptive_limits or not ctx.accounts:
@@ -573,7 +593,7 @@ def check_limits_coverage(ctx: HealthContext) -> list[Check]:
     if on:
         return [Check(name="limits_coverage", status="warn",
                       reason=f"limits_job decides for {len(on)} account{'' if len(on) == 1 else 's'}: {', '.join(on)}, "
-                             "with no volatility input: the daily step and k_vol of ADR 0039 cannot fire. ADR 0031 is "
+                             "with no volatility input: every limit stays at the default limits (floors). ADR 0031 is "
                              "parked; un-parking needs an ATR15 input first")]
     probes = sum(a.probe_only for a in ctx.accounts)
     if not probes:
@@ -585,7 +605,7 @@ def check_limits_coverage(ctx: HealthContext) -> list[Check]:
                          "probe_only account trades its demo ceilings")]
 
 
-__all__ = ["UNATTRIBUTED", "EngineFacts", "adaptive_enabled", "dynamic_enabled", "bounds_for", "build_evidence",
+__all__ = ["UNATTRIBUTED", "EngineFacts", "VolatilityInput", "adaptive_enabled", "dynamic_enabled", "bounds_for", "build_evidence",
            "change_notice", "check_limits_controller", "check_limits_coverage", "decide_account", "decision_day_of", "demo_evidence",
            "market_closed_day",
            "engine_facts", "limits_job", "shadow_evidence", "strategy_freezes"]

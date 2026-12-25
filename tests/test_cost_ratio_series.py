@@ -12,9 +12,11 @@ from __future__ import annotations
 import json
 import time
 from datetime import date, timedelta
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -23,10 +25,11 @@ import pytest
 from goldbot.config import load_settings
 from goldbot.execution.costs import settings_extra_cost_usd, settings_swap
 from goldbot.ops import accounts as acc_mod
+from goldbot.ops import limits_job as limits_mod
 from goldbot.ops.cost_imputation import CostImputer
 from goldbot.ops.cost_ratio import MIN_FILLS, WINDOW_RISK_DAYS, cost_ratio_20d, fill_costs, window_start
 from goldbot.ops.gates_phase import ClosedTrade, append_closed_trade
-from goldbot.ops.limits_job import limits_job
+from goldbot.ops.limits_job import VolatilityInput, limits_job
 from goldbot.risk.adaptive import AdaptiveState, AdaptiveStore, Limits, day_start_ns
 from goldbot.risk.limits_profile import RiskCeilings, RiskOverrides
 
@@ -257,6 +260,7 @@ def _good_history(ratio: float) -> list[tuple[ClosedTrade, dict]]:
     return out
 
 
+CALM = VolatilityInput(atr15_median_20d=5.0, atr15_p90_1y=8.0, vol_median_20d=5.0, vol_p90_1y=8.0)
 READS: list[tuple[str, dict[str, Any]]] = []
 
 
@@ -286,7 +290,10 @@ def _run_job(tmp_path: Path, ratio: float) -> dict[str, Any]:
     AdaptiveStore(tmp_path).save(AdaptiveState(account_id="icm-demo", day=DAY - timedelta(days=1), limits=top,
                                                decided_ns=1), [])
     legs = pd.DataFrame([leg for _, leg in fills])
-    return limits_job(_ctx(tmp_path, legs), SLOT)["icm-demo"]
+    # with a calm volatility input (none exists while ADR 0031 is parked): without one every limit is at its floor and
+    # the cost rule has nothing to lower
+    with mock.patch.object(limits_mod, "decide_account", partial(limits_mod.decide_account, volatility=CALM)):
+        return limits_job(_ctx(tmp_path, legs), SLOT)["icm-demo"]
 
 
 @pytest.mark.parametrize("ratio, daily, weekly, reason", [(1.0, 0.05, 0.10, None), (1.2, 0.045, 0.09, "cost_step"),
@@ -324,7 +331,7 @@ def _decide(tmp_path: Path, fills: list[tuple[ClosedTrade, dict]], legs: pd.Data
     models = SimpleNamespace(entries=[SimpleNamespace(version="v1", promoted_utc=FREEZE)])
     return decide_account(S, a, [a], state_dir=tmp_path, models=models, decision_day=DAY,  # type: ignore[arg-type]
                           now_ns=time.time_ns(), cost_bars_15m=lambda s, e: BARS,
-                          exit_legs=lambda s, e: legs, **kw)
+                          exit_legs=lambda s, e: legs, volatility=CALM, **kw)
 
 
 def test_the_model_is_the_qualified_cost_never_the_live_table_that_holds_the_measured_slippage(tmp_path, phase_file):

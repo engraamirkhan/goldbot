@@ -206,20 +206,26 @@ this ADR.
 ## Volatility input removed 2026-12-25 (implementer; CTO ruling 2026-12-21 section 3, option b)
 
 `limits_job` and `limits_replay` compute no ATR15 any more (`atr15_stats` and `atr15_daily_stats` are deleted; finding
-ATR15-STORE-COLUMNS). The store's 15m bars end on 2026-12-01, more than 9 days back, so the read already gave None
-every night. No frozen rule changes: `step` keeps its ATR rules and gets None, "unknown". Against each reading:
+ATR15-STORE-COLUMNS). The read was None on each night the job decided for an account (a column name, Run 1 above).
+Since 2026-10-26 it has decided for no account, and the store's bars now end on 2026-12-01, too old to be read.
+No frozen rule changes: `step` keeps its ATR rules and gets None, "unknown". Against each reading:
 
 | ATR15 | Minimum-lot cap | Daily cap (ADR 0039) | `vol_high` / `k_vol` |
 | --- | --- | --- | --- |
-| Unknown (the brain before this change, and every night after it) | off (reading 11) | no volatility step | None / 1 |
+| Unknown (each night the job decided, and always after this change) | off (reading 11) | no volatility step | None / 1 |
 | Known, below its 1-year p90 | may be on (Amendment A1) | no volatility step | False / 1 |
 | Known, at or above its 1-year p90 | off | one step down, no loosening while it holds | True / 0.5 |
 
-So the removal is never looser than today, and on the minimum-lot cap never looser than a known ATR15. It **is** looser
-than a known ATR15 at its 1-year high on the last row: the daily step and the 0.5 risk factor cannot fire. This
-reaches no account while the ADR is parked (every enabled demo account is `probe_only` and runs `StaticController`).
+Alone, that would be looser than a known ATR15 at its 1-year high: the daily step and the 0.5 factor could not fire while
+good fills raise the limits. So without an input `decide_account` holds every limit at its floor (problem
+`no_volatility_input`, a dq_event every night; trading-safety 2026-12-25). It keeps the evidence and lowers the ceilings
+to the floors (`LimitBounds.held_at_floor`): dropping the evidence would size a losing strategy that has no earlier cut
+at the base risk, not at the 0.25% its own fills give. A strategy cut earlier can return to the base, never above it.
+No limit is looser than the same account had before with its unknown ATR15. One gap is left against a known ATR15 at its
+1-year high: `k_vol` stays 1, so a trade is sized at up to the base risk instead of half of it. No account is affected
+while the ADR is parked: every enabled demo account is `probe_only` and runs `StaticController`.
 
 **Condition to un-park, added to the ones in the status line:** before any account has `probe_only: false` with
 `risk.adaptive_limits` on, the job needs a volatility input again, on that account's own broker feed (mid of bid/ask,
 one definition with ADR 0039 and ADR 0047's `k_vol`: 20-day median of the daily median ATR15 against its 1-year p90),
-reviewed by trading-safety and quant. Health check `limits_coverage` WARNs if an account turns adaptive without it.
+reviewed by trading-safety and quant. Health check `limits_coverage` WARNs, and the owner is told, if an account turns adaptive without it.

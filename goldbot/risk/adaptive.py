@@ -194,6 +194,11 @@ class LimitBounds(FrozenRecord):
         return cls(floor=floor, ceiling=ceiling, explore_min_lot=ceiling.min_lot_risk_cap is not None,
                    dynamic=dynamic, risk_base=risk_base, risk_ceiling=r_hi)
 
+    def held_at_floor(self) -> LimitBounds:
+        """The same bounds with every ceiling at its floor (a strategy's at the base): `step` may then only keep or
+        lower, and still sees the evidence, so a losing strategy is cut and the A1 stop is latched as before."""
+        return self.model_copy(update={"ceiling": self.floor, "risk_ceiling": self.risk_base})
+
     def rungs(self, f: str) -> tuple[float | None, ...]:
         """The field's ladder, floor first. One rung (the floor) when the ceiling is not above it."""
         if f == "min_lot_risk_cap":
