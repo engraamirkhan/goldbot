@@ -102,7 +102,7 @@ EDGE_CAP_RULE = ("edge cap: gross R upper bound below its cost share at the engi
 BROKER_NAMES = {"icm": "ICM", "vantage": "Vantage"}
 # journal actions that are engine incidents (goldbot/engine/exploration.py, runner.py)
 ENGINE_INCIDENTS = ("exploration_error", "exploration_rule_error", "exploration_refused:ledger_unreadable",
-                    "exploration_arm_dropped", "auto_unconfirmed", "auto_paused")
+                    "exploration_exit_failed", "exploration_arm_dropped", "auto_unconfirmed", "auto_paused")
 CLOCK_ACTIONS = ("exploration_clock_ahead",)
 REFUSAL_ACTION = re.compile(r"refus|stale|skip|blocked|paused|^gate:|drift_halt|unconfirmed", re.I)
 # what a written or sent text may never carry (backlog 139 narrowed the old blinding to this): an MT5 login (a run of 6

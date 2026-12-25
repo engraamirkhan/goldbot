@@ -1762,6 +1762,19 @@ reconciliation run without asking. **Exits are never gated by approval or by a h
   check clears when the engine reads the whole account flat. Outside market hours it stays a WARN: the closes go out
   when the market opens.
 
+### Closes not filled (health `engine:<account>`: "decided close(s) not filled")
+FAIL when a close the engine decided (any reason: a time exit, a hold, the kill switch, a stop) has been due for more than
+5 minutes with its market open. It names each position, symbol and reason; every book of the account counts. The engine
+keeps sending the close: each second for 30 refusals in a row, then at most 5 s apart (30 s for a scheduled exit short of
+its stop), and up to 15 min apart while the broker answers "market closed". The time runs from the engine's start or the
+market's opening, whichever is later. A stopped engine is reported by the state's age and `engine_loop:<account>`, not here.
+1. Read the retcode of the position's newest rows in the decisions journal, and the engine log for `refused` or `raised`.
+2. The position is open in the MT5 terminal: fix the cause (terminal logged out, trading disabled, symbol hidden or closed),
+   or close it by hand. The engine records it from the broker's deal.
+3. The position is no longer in the terminal: its exit deal is missing from the broker's history or the history cannot be
+   read (`positions_unreadable`). Nothing is at risk; the engine asks again until the deal shows.
+The line clears on the next state write after the close is filled or recorded.
+
 ### Demo risk limits (ADR 0032)
 
 * `icm-demo` trades with higher limits than the defaults: daily loss cap 5% (and never more than the £50 daily limit),
@@ -2557,18 +2570,29 @@ closed). A learning run that ended (`until` past) is not a fault and is not list
   `exploration_lot_refused` at start): the RiskGate refuses every level-touch entry of that account, exits run. Set
   `lot` in config/accounts.yaml to the broker's minimum (0.01 on gold) in a reviewed PR, then restart that engine in a
   closed market. `exploration_lot_unchecked` in the start journal means the broker's terms were not readable then.
-
-* **"level arm(s) with every close refused for 24 h"** (WARN): the engine cannot trust the boxes in that arm's window,
-  so it decides and records nothing for it. `history_gap`: minutes are missing inside the window (375 bars: about 4
-  trading days on 15m, 16 on 1h, 65 on 4h); the background fill heals it when the broker has the minutes, see
-  `history_gap:<account>`. `no_pivot_in_window` / `last_pivot_too_early`: the engine holds too few bars, as after a start on
-  a short store (4h needs about 312 bars, 54 trading days); it clears as the history fills. Exits are not affected.
+* **`exploration_refused:registry_unread`** (journal row, no health line): the registry file changed while the engine runs.
+  Entries wait for a background read of it, about a second; exits run. Nothing to do. If no exploration entry follows for
+  minutes, the file cannot be read: restore it as below. A row that then refuses an arm is journalled
+  `exploration_refused:arm_unqualified` with the rule.
 
 What to do: read the reason (it names the row and the rule). A registry renumber or a missing registry: restore the
 registry from the last backup (0.6) or re-run registry_sync, then restart that account's engine once in a closed
 market; an evidence reference: the research owner fixes the row (`evidence`, `k_id`) in a reviewed PR. Recovered when
 the line is back to ok after the engine's next start. (The sr-v4 gate lines that stood here were removed under the
 focus directive 2026-12-15: sr-v4 closed.)
+
+### Level windows refused (health `level_window:<account>`, told on Telegram)
+
+WARN: "level arm(s) with every close refused for 24 h". The engine cannot trust the boxes in that arm's window, so it
+decides and records nothing for it. The check is separate from `arm_load:<account>`, so it is sent even while that one
+already warns. Read the reason in brackets:
+
+* `history_gap`: minutes are missing inside the window (375 bars: about 4 trading days on 15m, 16 on 1h, 65 on 4h); the
+  background fill heals it when the broker has the minutes, see `history_gap:<account>`.
+* `no_pivot_in_window` / `last_pivot_too_early`: the engine holds too few bars, as after a start on a short store (4h
+  needs about 312 bars, 54 trading days); it clears as the history fills.
+
+Exits are not affected. It is back to ok at the first close the engine accepts.
 
 ### rl-v1 daily chain (health `rl_chain`, told on Telegram)
 

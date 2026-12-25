@@ -308,7 +308,7 @@ findings:
     # 2026-12-24: built (carrier/cycle-1224): a closed-market day, or a day every account was marked reclaimed throughout,
     # has plan 0 and the report says no trading possible (tests/test_daily_review.py). Closes on the first deployed run.
     source: scorecard 2026-12-06
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-25, evidence: "first deployed run after the fix (brain 87258f12, PR 663): the 2026-12-25 06:15 UTC daily learning-ops review on issue 34 reads 'no trading possible: every account's broker box is reclaimed' for 12-24, with no plan and no arm health claimed"}}
 
   - id: REPLAY-FORWARD-REFUSAL-PARITY
     title: Forward r2 reads void or stratify entries the live gate refuses spread_over_stop, as the history replay does (both compare the same candidate sets)
@@ -1375,7 +1375,7 @@ findings:
     severity: high
     due: 2026-12-30
     source: "quant + trading-safety reviews 2026-12-14 (carrier/cycle-1214b): Z5P, Z10D, S1B and Z1P sent orders for ~3 weeks after EVIDENCE-ONLY-ORDERS took effect because arms_not_trading is a hand-kept after-the-fact list. Pass: load-time check (demote to entry_refused, journalled, exits run; see TWIN-LOAD-DEMOTE) for any control_mode broker row lacking an evidence reference (a history/confirm pass naming its registry trial and the document recording it; quant C2 2026-12-15: a dated ruling is not a pass), test on the real config, trading-safety GO. Also: finance-auditor books the breach losses (S1B, Z1P; amounts in the private books) as a rule-compliance cost; evaluator records in writing before 2027-01-15 the basis of the icm-probe cohort read (the first wording, 'decided on replay data', was refused: docs/research/note-2026-12-24-g3-cohort-basis.md). Progress 2026-12-15 (carrier/cycle-1215): load-time demotion built with the `evidence` row field (GD1D/GD1P cite trial #3440) and real-config tests; trading-safety GO for merge 2026-12-15 (L1 met by the registry and document resolution at load, L2 by autodisc registration refusing a row the load would demote); open: the finance-auditor booking, the evaluator note, and HOTLOAD-LEARNING-EVIDENCE (closing this row waits on it: hot-loaded learning rows bypass the check). Re-dated 2026-12-17 from 2026-12-21 to 2026-12-30 (program-director) - it closes only after HOTLOAD-LEARNING-EVIDENCE, now dated W3. The load check itself is live (PR 641). The finance booking and the evaluator note are not blocked and stay due 2026-12-21. Exemption 2026-12-17: the load check lets three rows through without a pass, BXL15, BXL1H and BXL4H, on icm-probe only, under docs/research/ruling-2026-12-16-bxl-evidence.md (arm id, K id and account pinned in code); every other row is still refused without a pass, and the three start replay_only, so none sends under the exemption yet Progress 2026-12-24: the finance booking (docs/finance/rule-compliance-2026-12.md) and the evaluator's note (quant co-signed) are done. The load now also has to refuse a cited trial that records no pass; this row closes once that and HOTLOAD-LEARNING-EVIDENCE are deployed."
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-24, evidence: "The load-time check refuses any sending row without a recorded pass (PR 641, 2026-12-15); references resolve by hash to an evaluated recorded pass and the hot-load is gone (EVIDENCE-REF-BY-HASH and HOTLOAD-LEARNING-EVIDENCE, deployed at 339d3a42). The breach is booked and tied out (docs/finance/rule-compliance-2026-12.md); whether six more arms breached is BREACH-SCOPE-RULING. The evaluator's note on the cohort read is co-signed by quant (docs/research/note-2026-12-24-g3-cohort-basis.md)"}}
 
   - id: GD1-CONTROL-NOT-RECORDING
     title: GD-1's replay controls GD1CD and GD1CP recorded no candidate for three weeks while the arms traded (prereg section 4)
@@ -1399,7 +1399,7 @@ findings:
     severity: high
     due: 2026-12-30
     source: "trading-safety review of carrier/cycle-1215 2026-12-15 M2: goldbot/engine/arm_registry.py `refusal` and `_add` never call exploration.evidence_refusal, and ROW_KEYS rejects an `evidence` key, so a hot-loaded role: learning row can send with no history or confirm pass (EVIDENCE-ONLY-ORDERS). Pass: evidence_refusal applied in arm_registry.refusal for learning rows (fail closed), or a dated quant ruling naming the learning K row as the evidence for hot-loaded learning rows; plus an sre count of hot-loaded learning rows per host. EVIDENCE-AT-LOAD closes only after this row. Re-dated 2026-12-17 from 2026-12-21 to 2026-12-30 (program-director) - ruling-2026-12-15-focus.md section 5 re-dates it to W3 (ADR 0125 F9), where the hot-load is removed, with a guard test that no hot-load path exists. The brain arm_registry holds 0 rows (backup count 2026-12-16). Until then no row may be hot-loaded. Progress 2026-12-17 (carrier/focus-dr-1216): arm_registry.refusal now refuses a hot-loaded learning row with no pass and every exempt data-arm id; only the sre count of hot-loaded learning rows per host and the W3 removal of the hot-load with its guard test remain"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-24, evidence: "Fix 0f6eb29b, deployed on the brain at 339d3a42 (PR 664). The hot-load is removed (ruling-2026-12-15-focus.md section 5, ADR 0125 W3): no code writes aux.db arm_registry or loads an arm from it, and every sending row comes from configuration through the evidence check at load. Guard: tests/test_no_hot_load.py. Rows found in the table at a start are journalled and WARNed, never loaded. Count on the brain just before the deploy: arm_registry 0 rows, arm_registry_seen 0 rows. The three engine hosts were reclaimed on 2026-12-21, so no other host holds a table; a rebuilt host starts from this code. No trial row was deleted and K is unchanged"}}
 
   - id: CONFIG-FAULT-STOPS-ENGINE
     title: Config faults other than twins and missing evidence still stop the engine and its exits at load
@@ -1423,7 +1423,7 @@ findings:
     severity: medium
     due: 2026-12-30
     source: "quant re-verify of carrier/cycle-1215 2026-12-15: trial numbers are not unique (#3440 is on three registry rows: xmom prereg, its withdrawal, GD-1; a merge renumbers rows). Today 0 numbers have more than one standing trial, so GD1D/GD1P resolve to the right row; a renumber fails closed (GD-1 demoted), a collision with another standing trial fails open at load (CI doc check still holds). Due 12-22 or before any new evidence row, whichever is first. Pass: EVIDENCE_REF also captures `config_hash <hex>`; evidence_reference_refusal resolves (trial, config_hash) against a standing trial row (hash match if numbers drift; registry identity is (ts, config_hash), registry.row_ref); GD1D/GD1P cite config_hash ba781a2bfb66; CI test asserts the hash appears in the cited doc or its registry row; collision test (two standing #N rows, only the hash match resolves). Also: a withdrawal written by the registry's own withdraw function resolves the trial as withdrawn (trading-safety gap 2). Re-dated 2026-12-17 from 2026-12-22 to 2026-12-30 (program-director) - ruling-2026-12-15-focus.md section 5 keeps it for the W3 loader (ADR 0125 F9). GD-1, the only rows citing a trial number, is retired. No new history or confirm evidence row before it lands"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-24, evidence: "Fix baa19171, 63da4b28, 49ecc183 and 2047e32c, deployed on the brain at 339d3a42 (PR 664). An evidence reference carries config_hash and resolves on (trial number, config_hash): another config on the number never answers, a drifted number resolves by a hash that names one trial, several are refused as ambiguous, and a string without a hash is no pass reference. A trial withdrawn by TrialRegistry.withdraw no longer stands (linked and unlinked). The cited trial must be an evaluated recorded pass, and a damaged line or a withdrawal that names nothing refuses every reference. The GD-1 reference (trial 3440, config_hash ba781a2bfb66), which GD1D and GD1P share, resolves on the brain registry after the deploy. Tests in tests/test_load_demotion.py. Later refutations are tracked in EVIDENCE-LATER-REFUTED"}}
 
   - id: SRE-WEEKEND-BRIDGE-STALL
     title: A closed-market terminal stall (broker weekend maintenance) no longer fires the engine deadman as a FAIL
@@ -1570,7 +1570,7 @@ findings:
     owner: implementer
     severity: high
     due: 2027-01-08
-    source: "trading-safety review 2026-12-24 (on main before it): exploration.exits wraps its whole loop in one try, so one position that raises on every pass makes the later ones miss their hold, time and orphan exits; broker stops still stand. No position is open and no engine runs since the reclaim, so nothing is exposed today. Pass: a try per position, a test with two positions where the first raises and the second still closes, trading-safety GO, before any engine starts again"
+    source: "trading-safety review 2026-12-24 (on main before it): exploration.exits wraps its whole loop in one try, so one position that raises on every pass makes the later ones miss their hold, time and orphan exits; broker stops still stand. No position is open and no engine runs since the reclaim, so nothing is exposed today. Widened 2026-12-24 (trading-safety H-1, high, on main since 8219cba7): after about 1,054 refusals in a row the close-retry wait overflowed and raised, which skipped the later closes and could skip the kill switch in the same tick; reproduced in a probe. Built 2026-12-24 for both. Pass: a try per position in every exit loop, a retry wait that never raises, a test with two positions where the first raises and the second still closes, trading-safety GO, before any engine starts again. Progress 2026-12-24: exploration.exits, the close retries, stop check, kill switch and by-ticket closes (PR 666) try each position on its own; the retry wait is clamped and never raises. Trading-safety re-verified: 0 raises at 1,053+ refusals and gone looks, the later close sent at 0.25, 1 and 2 s passes. Open: cost_probe.hold_exits (which must also note a tick error), downtime.time_barrier and age, weekend_lane.flatten and weekday_rule, the held-close time exits (broker_bars), the no-quote Friday flatten, below_floor.hard_flats and _manage_policies still let one raising position stop the later ones; close with a two-position test over every loop and a structure test that refuses a bare loop"
     check: {fn: manual, params: {}}
 
   - id: LEDGER-EXPLORATION-CHECK
@@ -1595,6 +1595,38 @@ findings:
     severity: medium
     due: 2027-01-15
     source: "quant review 2026-12-24: a reference still resolves when a later standing trial of the same config_hash records a verdict that is not a pass, or when TrialRegistry.record_verdict decides stop on the cited trial. No exposure today (only GD-1 is an evaluated pass, on one trial). Pass: both refuse the reference, with tests; GD1D and GD1P still resolve on the brain registry. No new evidence row before it lands"
+    check: {fn: manual, params: {}}
+
+  - id: CLOSE-RETRY-AT-OPEN
+    title: A close held over a market closure is retried at the open, not up to 15 minutes later
+    owner: implementer
+    severity: high
+    due: 2027-01-08
+    source: "implementer and trading-safety 2026-12-24: the market-closed wait is not cleared when the market reopens; the worst wait measured after a reopening was 870 s, at any closure, and the engine stop check and the kill switch wait through it too. Pass: the wait (not the due close) is cleared when the session opens or on the first fresh tick after a closure, with a drill from the Friday cut to the Sunday open in which every exit goes out within 5 s, trading-safety GO. Binding condition: before any engine starts again, whatever the due date"
+    check: {fn: manual, params: {}}
+
+  - id: CLOSE-RETRY-PER-BOOK
+    title: Refused-close counts are kept per book, so the backoff starts in an engine with several books
+    owner: implementer
+    severity: medium
+    due: 2027-01-15
+    source: "trading-safety 2026-12-24: with two books alternating the count never passed 1, so a refused close is retried every second. Safe for exits, but it loads the broker. Pass: _close_fails and _gone_looks are per book, with a two-book test"
+    check: {fn: manual, params: {}}
+
+  - id: STUCK-CLOSE-ALERT-TEXT
+    title: The stuck-close alert keeps its reason, respects holidays and says what to do
+    owner: sre
+    severity: medium
+    due: 2027-01-08
+    source: "reviews of b5cdf36e, 2026-12-24 (security, code, trading-safety, all low): the full position ticket makes the alert log withhold the reason; an exchange holiday or early close counts as open market; a position already gone at the broker is told to be closed by hand; another symbol's close is judged on the wrong session table; a failed publish reads as nothing stuck. Pass: each has a test, before any engine starts again"
+    check: {fn: manual, params: {}}
+
+  - id: DEPENDENCY-UPDATES-STALE
+    title: The open dependency update PRs are merged or closed with a reason, and none waits longer than 7 days
+    owner: release-manager
+    severity: high
+    due: 2026-12-28
+    source: "cycle 2026-12-24: update PRs opened since 2026-11-29 were never merged and no finding tracked them (see private notes). Pass: every open update PR is merged with CI green or closed with a dated reason, web and Python; an update with no fixed version has a written reading from the security-reviewer; the daily findings check counts update PRs older than 7 days"
     check: {fn: manual, params: {}}
 
   - id: CYCLE-SIGNIN-EXPIRY

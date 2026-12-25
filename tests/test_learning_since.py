@@ -167,6 +167,7 @@ def test_an_arm_whose_k_row_is_gone_on_the_day_stays_refused_with_that_reason_jo
                                                                                                monkeypatch) -> None:
     cfg = _config(tmp_path)
     _registry(tmp_path, monkeypatch, "0" * 12)
+    assert A._registry_hashes(A.REGISTRY_PATH) == frozenset({"0" * 12})      # read (in a pass: tests/test_registry_read_in_pass.py)
     eng = _still_refused(tmp_path, monkeypatch, cfg)
     told = [d for d in _actions(eng, "exploration_arm_unqualified") if "does not resolve" in d["rule"]]
     assert [d["arm"] for d in told] == ["BXL15"] and eng.exploration.retired >= PAIR

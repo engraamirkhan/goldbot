@@ -142,16 +142,23 @@ def test_the_supply_view_carries_the_lot_of_an_account_with_sending_level_arms_o
 
 
 # ---------------------------------------------------------------------------------------------- refused windows
-def _refused_windows(tmp_path: Path, closes: int, tf: str = "15m", state_age_s: float = 0.0) -> health.Check:
+def _refused_ctx(tmp_path: Path, rows: Any, state_age_s: float = 0.0, demoted: bool = False) -> HealthContext:
     import json
-    row = {"since": "2026-12-14T00:00:00+00:00", "last": "2026-12-15T00:00:00+00:00", "closes": closes, "tf": tf,
-           "reason": "history_gap"}
     (tmp_path / f"engine_{ACC}.json").write_text(json.dumps({"ts": NOW.timestamp() - state_age_s,
-                                                             "level_window_refused": {"BXL15": row}}))
-    view = {ACC: AccountSupply(broker="icm", arms={"BXL15": ArmSupply(kind="edge")}, would_run=1)}
-    c = health.check_arm_load(HealthContext(state_dir=tmp_path, now=NOW, get_secret=lambda k: None,
-                                            entry_supply=lambda: view), ACC)
-    assert c is not None
+                                                             "level_window_refused": rows}))
+    view = {ACC: AccountSupply(broker="icm", arms={"BXL15": ArmSupply(kind="edge")}, would_run=1,
+                               load_refused={"BXL15": "demoted"} if demoted else {})}
+    return HealthContext(state_dir=tmp_path, now=NOW, get_secret=lambda k: None, entry_supply=lambda: view)
+
+
+def _refused_row(closes: Any, tf: str = "15m") -> dict[str, Any]:
+    return {"since": "2026-12-14T00:00:00+00:00", "last": "2026-12-15T00:00:00+00:00", "closes": closes, "tf": tf,
+            "reason": "history_gap"}
+
+
+def _refused_windows(tmp_path: Path, closes: int, tf: str = "15m", state_age_s: float = 0.0) -> health.Check:
+    c = health.check_level_window(_refused_ctx(tmp_path, {"BXL15": _refused_row(closes, tf)}, state_age_s), ACC)
+    assert c is not None and c.name == f"level_window:{ACC}"
     return c
 
 
@@ -166,3 +173,30 @@ def test_a_level_arm_with_24_hours_of_closes_refused_in_a_row_warns_and_is_told(
 def test_a_refused_window_streak_left_by_an_engine_that_no_longer_runs_is_quiet(tmp_path: Path) -> None:
     """The boxes are reclaimed: a state file nobody writes says nothing about today (the engine check owns that)."""
     assert _refused_windows(tmp_path, 500, state_age_s=2 * 86_400).status == "ok"
+
+
+def test_a_streak_that_starts_while_arm_load_already_warns_is_told_on_its_own(tmp_path: Path) -> None:
+    """Code review 2026-12-24: told only when a check turns to WARN, a streak inside `arm_load` was never sent while
+    another arm_load fault stood."""
+    def report(rows: Any) -> health.HealthReport:
+        ctx = _refused_ctx(tmp_path, rows, demoted=True)
+        got = [c for c in (health.check_arm_load(ctx, ACC), health.check_level_window(ctx, ACC)) if c is not None]
+        return health.HealthReport(ts=NOW, status="warn", checks=got)
+    before, after = report({}), report({"BXL15": _refused_row(96)})
+    assert [c.status for c in before.checks] == ["warn", "ok"]
+    assert after.checks[0] == before.checks[0]                                  # arm_load says nothing of the streak
+    text = health.alert_text({c.name: c.status for c in before.checks}, after)
+    assert text is not None and f"WARN level_window:{ACC}" in text and "arm_load" not in text
+
+
+def test_the_level_window_check_is_reported_for_an_exploring_account_only(tmp_path: Path) -> None:
+    ctx = _refused_ctx(tmp_path, {"BXL15": _refused_row(96)})
+    assert health.check_level_window(ctx, "no-exploration") is None
+
+
+def test_a_row_of_the_state_file_that_cannot_be_read_never_hides_another_arms_streak(tmp_path: Path) -> None:
+    rows = {"BXL1H": {"closes": None}, "BXL4H": "x", "BXL15": _refused_row(96)}
+    c = health.check_level_window(_refused_ctx(tmp_path, rows), ACC)
+    assert c is not None and c.status == "warn" and "BXL15" in c.reason
+    c = health.check_level_window(_refused_ctx(tmp_path, None), ACC)            # the engine could not publish them
+    assert c is not None and c.status == "ok" and "not judged" in c.reason
