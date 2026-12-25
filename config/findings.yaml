@@ -308,7 +308,7 @@ findings:
     # 2026-12-24: built (carrier/cycle-1224): a closed-market day, or a day every account was marked reclaimed throughout,
     # has plan 0 and the report says no trading possible (tests/test_daily_review.py). Closes on the first deployed run.
     source: scorecard 2026-12-06
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-25, evidence: "first deployed run after the fix (brain 87258f12, PR 663): the 2026-12-25 06:15 UTC daily learning-ops review on issue 34 reads 'no trading possible: every account's broker box is reclaimed' for 12-24, with no plan and no arm health claimed"}}
 
   - id: REPLAY-FORWARD-REFUSAL-PARITY
     title: Forward r2 reads void or stratify entries the live gate refuses spread_over_stop, as the history replay does (both compare the same candidate sets)
