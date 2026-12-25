@@ -6,7 +6,6 @@ requires-python = ">=3.11,<3.12"   # one interpreter everywhere (FR-1, ADR 0060)
 dependencies = [
     "pandas>=2.2",
     "numpy>=1.26",
-    "pillow>=10",        # crops the MT5 capture to the chart pane (goldbot/api/mt5_crop.py)
     "pyarrow>=15",
     "duckdb>=1.0,<3",
     "polars>=1.0",
