@@ -101,7 +101,6 @@ The plan's rules, as built here:
 """
 from __future__ import annotations
 
-import datetime as dt
 import hashlib
 import logging
 import math
@@ -176,6 +175,24 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 # moved out under the line cap (test_order_path_guard): the hash check, the load-time demotion, the shared rl-v1 check
+from goldbot.engine.exploration_exits import (  # noqa: E402,F401
+    COMMENT,
+    EXIT_FAILED,
+    EXIT_FAILED_EVERY_S,
+    HOLD_EXIT,
+    ORPHAN_EXIT,
+    PREFIX,
+    SUB_15M,
+    WEEKEND_BACKSTOP_S,
+    _clock_due,
+    _exit_due,
+    _exit_failed,
+    _week_due,
+    exits,
+    is_exploration,
+    signal_close,
+    weekend_backstop,
+)
 from goldbot.engine.exploration_load import (  # noqa: E402,F401
     DEMOTED_ACTION,
     EVIDENCE_RULE,
@@ -189,12 +206,6 @@ from goldbot.engine.exploration_load import (  # noqa: E402,F401
 )
 from goldbot.engine.exploration_signal import Pending  # noqa: E402,F401  (moved out under the line cap)
 
-PREFIX = "explore:"                 # an exploration trade's tag (open trade, order row, journal): never an agent id
-COMMENT = "ex"                      # its client order id, and so its MT5 comment, starts with this
-HOLD_EXIT = "exploration_hold"      # a 1m/5m arm's hold, on the host clock
-ORPHAN_EXIT = "exploration_orphan"  # a position whose arm is not configured: no rule to hold it to, closed at once
-EXIT_FAILED = "exploration_exit_failed"     # one position's exit check or close raised (`exits`)
-EXIT_FAILED_EVERY_S = 300.0     # the least time between two EXIT_FAILED rows of one position, whatever the fault does
 PER_PASS = 4                        # orders a pass at most (plan: "<= 4 entries per pass")
 CAP_SHARE = 0.9                     # the global cap's share of the notional and margin caps
 NOTIONAL_X = 6.0                    # notional cap: 6 x equity
@@ -208,7 +219,6 @@ LOOKBACK = 200                      # bars of an arm's timeframe its rule reads,
 # trading days; a test holds them equal and every declared lookback inside them)
 LOOKBACK_MAX_1M = 90_000
 LOOKBACK_1M = 1_000                 # and at least this many minutes (S5's 15m EMA50 reads 750)
-SUB_15M = ("1m", "5m")
 # amendment 2026-11-24: replay records a UTC day per book (the engine clock's day) from arms that may send no entry (`Exploration.recording`
 # less the runnable ones); the estimate is ~280 a day over all hosts, so the cap only stops a runaway rule (2-core brain)
 REPLAY_RETIRED_DAILY_CAP = 1000
@@ -993,10 +1003,6 @@ class Exploration:
         start_minute(eng, ex)
         exploration_pyramid.journal_start(eng, ex)
         return ex
-
-
-def is_exploration(agent_id: str | None) -> bool:
-    return bool(agent_id) and str(agent_id).startswith(PREFIX)
 
 
 def agent_for(eng: Engine, tag: str | None) -> Specialist | None:
@@ -3083,129 +3089,9 @@ def _intent(eng: Engine, arm: Arm, side: int, price: float, s: Pending, now: pd.
 
 
 # ------------------------------------------------------------------------------------------------ exits and records
-def exits(eng: Engine, now: pd.Timestamp) -> None:
-    """Every pass, with a quote or without (`Engine._retry_closes`), whatever the entry state (halted, propose mode,
-    exploration switched off): a 1m/5m arm's position held `hold_s` on the host clock (from its fill; after a restart
-    the broker's open time) is closed (`HOLD_EXIT`); a 15m+ position of a rule under the Friday cut is closed at its
-    wall-clock time exit (`_week_due`, `time_exit`), so is a clock-hold position (`_clock_due`, GD-1 A1's 07:00 UTC),
-    a 1d/1w position at its history time exit from its decision
-    close (`long_bars.time_exit_due`, BACKLOG 254); a position whose arm is not configured is closed at once
-    (`ORPHAN_EXIT`). A refused close stays due and is retried like any close. Never raises.
-
-    Each position is judged on its own (EXITS-PER-POSITION-TRY, trading-safety review 2026-12-24): one whose check or
-    close raises is journalled `EXIT_FAILED` (`_exit_failed`) and judged again next pass, and the others go on."""
-    try:
-        ex = eng.exploration
-        at = eng.clock() if eng.cfg.live_clock else now
-        held = list(eng.open.items())
-        eng._exit_faults = {pid: f for pid, f in eng._exit_faults.items() if pid in eng.open}
-    except Exception:
-        log.exception("exploration exits failed; retried next pass")
-        return
-    for pid, tr in held:
-        try:
-            if not is_exploration(tr.agent_id) or pid in eng._close_due:
-                continue
-            if (why := _exit_due(eng, ex, tr, at)) is not None:
-                eng._try_close(pid, why, now)
-            if pid in eng._exit_faults:         # cleared; the time of its last row stands (EXIT_FAILED_EVERY_S)
-                eng._exit_faults[pid] = (None, eng._exit_faults[pid][1])
-        except Exception as exc:        # noqa: BLE001 - one position never stops the exits of the others
-            _exit_failed(eng, pid, tr, now, exc)
-
-
-def _exit_due(eng: Engine, ex: Exploration | None, tr: OpenTrade, at: pd.Timestamp) -> str | None:
-    """The exit of `exits` the exploration position `tr` is due at `at`, None while it holds."""
-    from goldbot.engine import exploration_pyramid
-    arm = ex.arms.get(tr.agent_id.removeprefix(PREFIX)) if ex is not None else None
-    if arm is None:
-        return ORPHAN_EXIT
-    since = tr.opened_utc or tr.entry_bar_ts
-    if arm.adds > 0 and exploration_pyramid.due(eng, arm, tr, at):
-        return "time_exit"          # quant Q3: every unit of a group at the group's end
-    if arm.tf in SUB_15M:
-        return HOLD_EXIT if since is not None and (at - since).total_seconds() >= arm.hold_s else None
-    if arm.tf in LONG_TFS and long_bars.time_exit_due(arm.tf, tr.client_order_id, tr.max_bars,
-                                                      tf_seconds(eng.cfg.decision_tf), at):
-        return "time_exit"          # BACKLOG 254: the history run's exit from the decision close
-    return "time_exit" if _week_due(eng, arm, tr, at) or _clock_due(eng, arm, tr, at) else None
-
-
-def _exit_failed(eng: Engine, pid: int, tr: OpenTrade, now: pd.Timestamp, exc: Exception) -> None:
-    """The exit check or close of position `pid` raised: logged and journalled when it starts or its error type changes
-    (`Engine._exit_faults`), never on every pass and never twice within EXIT_FAILED_EVERY_S (trading-safety L-3: a fault
-    that comes and goes, or changes type, on every pass); one still standing at the end of the interval is told then. The
-    position stays open, so the next pass judges it again."""
-    error = type(exc).__name__
-    told = eng._exit_faults.get(pid)
-    if told is not None and (told[0] == error or 0 <= (now - told[1]).total_seconds() < EXIT_FAILED_EVERY_S):
-        return
-    eng._exit_faults[pid] = (error, now)
-    log.error("exploration exit of position %s failed; judged again every pass", pid, exc_info=exc)
-    eng.decisions.append({"ts": now.isoformat(), "agent": tr.agent_id, "action": EXIT_FAILED, "position": pid,
-                          "arm": str(tr.agent_id).removeprefix(PREFIX), "error": error})
-
-
-def _week_due(eng: Engine, arm: Arm, tr: OpenTrade, at: pd.Timestamp) -> bool:
-    """A position of a rule under the Friday cut (`arm_rules.follows_friday_cut`; arms-2026-10-25.md 8.14 (2), 8.15)
-    at its wall-clock time exit: its signal close (from its order id) plus its hold (`max_bars` decision bars), the
-    history run's close of bar i + hold. The bar count alone would run past the week's close: the daily break has no
-    decision bars, so a hold counted in bars from a Tuesday ends after Friday's close. Only ever closes earlier."""
-    from goldbot.research import arm_rules
-    from goldbot.research.arm_rules_weekcut import time_exit_at
-    if not arm_rules.follows_friday_cut(arm.spec):
-        return False
-    signal = signal_close(tr.client_order_id)
-    end = time_exit_at(signal, tr.max_bars * tf_seconds(eng.cfg.decision_tf))
-    if end is not None and at >= end:
-        return True
-    # trading-safety LOW (2026-10-26): whatever the hold (a position adopted after a restart with no order row reverts
-    # to the uncapped hold), a rule under the cut is never held into the weekend: closed by Friday 16:45 New York of
-    # the week it opened in, 15 min before the 17:00 New York weekly close, while a close can still fill
-    since = signal if signal is not None else (tr.opened_utc or tr.entry_bar_ts)
-    return since is not None and at >= weekend_backstop(pd.Timestamp(since))
-
-
-def _clock_due(eng: Engine, arm: Arm, tr: OpenTrade, at: pd.Timestamp) -> bool:
-    """A position of a clock-hold rule (`arm_rules_clock_hold.WALL_CLOCK_EXIT`; GD-1 A1, prereg-amendment-2026-11-20-
-    gd1-asia-learning.md section 3: "time exit at 07:00 UTC") at its wall-clock time exit: its signal close (from its
-    order id; after a restart that lost it, its open time) plus its hold (`max_bars` decision bars). The bar count alone
-    runs past 07:00 when a decision bar is missing. Only ever closes earlier than the bar count."""
-    from goldbot.research.arm_rules_clock_hold import WALL_CLOCK_EXIT
-    if arm.spec.rule not in WALL_CLOCK_EXIT:
-        return False
-    since = signal_close(tr.client_order_id) or tr.opened_utc or tr.entry_bar_ts
-    return since is not None and at >= pd.Timestamp(since) + pd.Timedelta(
-        seconds=tr.max_bars * tf_seconds(eng.cfg.decision_tf))
-
-
-WEEKEND_BACKSTOP_S = 15 * 60
-
-
-def weekend_backstop(since: pd.Timestamp) -> pd.Timestamp:
-    """The weekly close (Friday 17:00 America/New_York, DST-aware) of the trading week `since` falls in, less
-    WEEKEND_BACKSTOP_S, in UTC. A time after that close (Friday evening to the Sunday reopen) counts as the next week."""
-    t = since.tz_convert("America/New_York") if since.tzinfo is not None else since.tz_localize("UTC").tz_convert(
-        "America/New_York")
-    fri = t.date() + dt.timedelta(days=(4 - t.dayofweek) % 7)      # calendar days: a DST switch never shifts the day
-    close = pd.Timestamp(year=fri.year, month=fri.month, day=fri.day, hour=17, tz="America/New_York")
-    if t >= close:
-        nxt = fri + dt.timedelta(days=7)
-        close = pd.Timestamp(year=nxt.year, month=nxt.month, day=nxt.day, hour=17, tz="America/New_York")
-    return (close - pd.Timedelta(seconds=WEEKEND_BACKSTOP_S)).tz_convert("UTC")
-
-
 def _is_runner(arm: Arm) -> bool:
     from goldbot.research.arm_rules_clock_box import is_runner
     return is_runner(arm.spec)
-
-
-def signal_close(client_order_id: str | None) -> pd.Timestamp | None:
-    """The signal bar's close an exploration order id carries (`order_id`: ex<arm5>-<epoch10>-<h8>), None otherwise."""
-    parts = str(client_order_id or "").split("-")
-    if len(parts) != 3 or not parts[0].startswith(COMMENT) or not parts[1].isdigit():
-        return None
-    return pd.Timestamp(int(parts[1]), unit="s", tz="UTC")
 
 
 def _runner_terms(eng: Engine, ex: Exploration, tr: OpenTrade) -> tuple[pd.Timestamp, float, float] | None:

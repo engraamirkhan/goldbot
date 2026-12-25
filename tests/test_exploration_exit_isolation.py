@@ -9,7 +9,7 @@ from typing import Any
 import pandas as pd
 import pytest
 
-from goldbot.engine import exploration
+from goldbot.engine import exploration, exploration_exits
 from tests.test_exploration_engine import (  # noqa: F401 - `_rules` is the fixture of its test arms' rules
     CLOSE,
     _actions,
@@ -47,7 +47,7 @@ def _due(monkeypatch: pytest.MonkeyPatch, bad: str, error: dict[str, Exception |
                 raise e
             return True
         return good_due
-    monkeypatch.setattr(exploration, "_week_due", week_due)
+    monkeypatch.setattr(exploration_exits, "_week_due", week_due)
     return asked
 
 
@@ -94,7 +94,7 @@ def test_a_failure_that_cleared_and_came_back_is_journalled_again(held, monkeypa
         if arm.arm_id == "a" and fail[0]:
             raise ValueError
         return False
-    monkeypatch.setattr(exploration, "_week_due", week_due)
+    monkeypatch.setattr(exploration_exits, "_week_due", week_due)
     for n, state in enumerate((True, False, True)):
         fail[0] = state
         for i in range(3):
@@ -117,7 +117,7 @@ def test_a_failure_that_changes_on_every_pass_is_journalled_at_most_once_per_int
             if alternates == "between two errors":
                 raise KeyError
         return False
-    monkeypatch.setattr(exploration, "_week_due", week_due)
+    monkeypatch.setattr(exploration_exits, "_week_due", week_due)
     for i in range(1_200):                                                  # 20 minutes of 1 s passes
         exploration.exits(eng, LATER + pd.Timedelta(seconds=i))
     rows = _actions(eng, FAILED)
@@ -143,7 +143,7 @@ def test_the_interval_of_one_position_never_hides_the_failure_of_another(held, m
 
     def week_due(*a: Any) -> bool:
         raise ValueError
-    monkeypatch.setattr(exploration, "_week_due", week_due)
+    monkeypatch.setattr(exploration_exits, "_week_due", week_due)
     exploration.exits(eng, LATER)
     assert {r["position"] for r in _actions(eng, FAILED)} == set(pids.values())
 
@@ -160,7 +160,7 @@ def test_the_note_of_a_failing_position_goes_with_the_position(held, monkeypatch
 
 def test_a_close_that_raises_is_tried_again_and_the_other_position_still_closes(held, monkeypatch) -> None:
     eng, _, pids = held
-    monkeypatch.setattr(exploration, "_week_due", lambda *a: True)
+    monkeypatch.setattr(exploration_exits, "_week_due", lambda *a: True)
     real, tries = eng._try_close, []
 
     def close(pid: int, why: str, now: Any, **kw: Any) -> Any:
@@ -178,7 +178,7 @@ def test_a_close_that_raises_is_tried_again_and_the_other_position_still_closes(
 def test_a_failure_before_the_positions_are_judged_is_logged_never_raised_and_tried_again(held, monkeypatch,
                                                                                          caplog) -> None:
     eng, _, _ = held
-    monkeypatch.setattr(exploration, "_week_due", lambda *a: True)
+    monkeypatch.setattr(exploration_exits, "_week_due", lambda *a: True)
     eng.cfg = eng.cfg.model_copy(update={"live_clock": True})
     clock = eng.clock
 

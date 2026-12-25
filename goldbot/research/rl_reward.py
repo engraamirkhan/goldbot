@@ -152,7 +152,9 @@ SKIP_PREFIXES: tuple[str, ...] = ("model_gate:", "dp_fallback:", "dp_rejected:",
 # sender refused by a claim or an undecided higher sender, an unreadable claim: engine/exit_policy.py) and the family
 # netting refusal (quant M3 addendum, trading-safety M1): nothing a cap judged, so never charged c_cap
 OPERATIONAL_REASONS: frozenset[str] = frozenset({
-    "stale", "order_unsettled", "arm_retired", "book_warming", "duplicate", "arm_status_unread",
+    # `arm_unqualified`: the arm lost its evidence (its K row, qualification or learning block) after its signal was queued:
+    # refused like a retired arm whatever the candidate, no cap judged it and no feature of the row shows it (not a mask)
+    "stale", "order_unsettled", "arm_retired", "arm_unqualified", "book_warming", "duplicate", "arm_status_unread",
     "stop_exit_read_unread", "hold_elapsed", "learning_unread", "cohort_unread", "cohort_shadow_unread",
     "cost_suspended", "cap_unknown",
     "loss_unknown", "open_risk_unknown", "probe_loss_unknown", "not_auto", "gate_unsupported", "stop_move_failed",
