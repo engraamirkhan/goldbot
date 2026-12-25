@@ -1010,12 +1010,12 @@ def test_controls_replay_only_owner_experiments_and_pyramid_adds_are_never_gated
 
 
 def test_an_account_that_is_not_demo_is_never_gated(tmp_path, monkeypatch):
-    from goldbot.engine import arm_registry
+    from goldbot.engine import cost_probe
     eng, pb = _engine(tmp_path, [_arm("a")])
     tick = _at(eng, pb, CLOSE)
     _gating(monkeypatch, eng)
     _store(tmp_path, "a", _model(0.01), status="active")
-    monkeypatch.setattr(arm_registry, "demo_now", lambda _eng: False)
+    monkeypatch.setattr(cost_probe, "demo_now", lambda _eng: False)
     _gated_pass(eng, tick)
     assert len(_sent(eng)) == 1 and not _actions(eng, "exploration_refused:model_gate")
     eng.cfg.mode = "live"

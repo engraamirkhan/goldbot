@@ -1353,8 +1353,8 @@ def published(eng: Engine) -> dict[str, Any]:
     `exposure_unknown` instead, never null: the supervisor keeps probe files out of every combined sum, but reads a
     null map as an unreadable file and would halt the real accounts on a probe's unknown. M3: `unbooked_positions`,
     the account's positions on a symbol no book trades (health FAILs on them). Reporting only: no entry or exit reads
-    it. Every engine, multi-book or not: gold's book's hot-loaded arm registry state (`arm_registry.published`, build 3
-    R7: since when it has been unverified; health FAILs it past five minutes)."""
+    it. Every engine, multi-book or not: the arm_registry rows its start found and loaded no arm from
+    (`arm_registry.published`; health WARNs)."""
     from goldbot.engine import arm_registry
     registry = arm_registry.published(eng)
     if not multi(eng):

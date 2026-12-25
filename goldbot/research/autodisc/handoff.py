@@ -14,7 +14,7 @@ database beside the chain (whose schema is unchanged), as `record_survivors` doe
 
 The seam: `ops/autodisc_register.py` registers a spec by hash (`--stage explore` for an explore survivor: design 4.1
 "the arm runs only on demo accounts", its forward read the first out-of-sample evidence) and journals it in
-`arm_registrations`; a hot-load path reads `pending` instead of a hash typed by hand. Nothing here writes a config file,
+`arm_registrations`. Nothing here writes a config file,
 an account or an arm: an offered row is a proposal, never a registration."""
 from __future__ import annotations
 

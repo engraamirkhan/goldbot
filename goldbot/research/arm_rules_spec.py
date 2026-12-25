@@ -40,10 +40,9 @@ Discovered arms on demo, learning class (docs/research/prereg-amendment-2026-11-
   construction gives, and only under the amendment's prereg (`DISCOVERED_PREREG`), on 1h or 4h (LEARNING_TFS).
 * "The construction is one shared function, `arm_rules_spec.bracket(spec, bars, t)`, used for live, replay and the
   twin. It evaluates the spec's exit template (stop, target, time barrier) on the bars closed at the decision." It
-  reads no bar after `t` (test T6). `spec_candidates` gives the same numbers on every candidate (tested), and the
-  engine recomputes it at the entry (`engine.arm_registry.bracket_refusal`): a difference above BRACKET_TOL, or a
-  send more than LATENCY_S after the decision, voids the candidate; `bracket_void` is the same rule for a reader of
-  the candidate rows.
+  reads no bar after `t` (test T6). `spec_candidates` gives the same numbers on every candidate (tested).
+  `bracket_void` recomputes it for a reader of the candidate rows: a difference above BRACKET_TOL, or a row recorded
+  more than LATENCY_S after the decision, voids the candidate.
 * "A dedicated replay-only control row per arm ... It draws random entries at the arm's bar closes: a seeded Bernoulli
   at the arm's explore signal rate, frozen at registration, with side 50/50. The seed is (arm id, bar close)." That is
   `spec_control` (rule SPEC_CONTROL): every candidate is recorded skipped REPLAY_ONLY, so "No control places an
@@ -98,21 +97,6 @@ LEARNING_TFS = ("1h", "4h")
 REPLAY_ONLY = "replay_only"              # every control candidate: recorded and replayed, never sent
 LEARNING_KEYS = frozenset({PER_TRADE_KEY, *PER_TRADE_SAME})
 CONTROL_KEYS = frozenset({"spec", "spec_hash", "control", "signal_rate", *LEARNING_KEYS})
-# section 3, the learning block, as registration writes it and the hot loader requires it
-LOSS_CAP_GBP = 60.0                      # "`loss_cap_gbp` **£60**"
-LEARNING_DAYS = 42                       # "`until` `min(since + 42 days, 2027-03-31)`"
-SUNSET = "2027-03-31"                    # section 7: "No registration under this amendment after 2027-03-31"
-# section 1: "the end of the red-box week. Until then no ... enters". Registration refuses before it
-# (`ops.autodisc_register`, which imports it from here) and the engine's hot loader refuses a learning row whose
-# `since` is before its UTC day (`engine.arm_registry._learning_refusal`): one constant for both
-EFFECTIVE_UTC = pd.Timestamp("2026-11-22 22:00", tz="UTC")
-CONTROL_SUFFIX = "C"                     # the dedicated control's id: the arm id + "C" (D2611-1 -> D2611-1C)
-
-
-def learning_until(since: pd.Timestamp) -> str:
-    """The learning block's `until` for a registration on UTC day `since`: min(since + 42 days, the sunset)."""
-    day = pd.Timestamp(since).tz_convert("UTC").normalize() if pd.Timestamp(since).tzinfo else pd.Timestamp(since)
-    return min(f"{day + pd.Timedelta(days=LEARNING_DAYS):%Y-%m-%d}", SUNSET)
 
 
 class LiveProvider(PrimitiveProvider):

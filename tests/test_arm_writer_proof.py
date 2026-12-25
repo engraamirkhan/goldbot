@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-import pytest
 
 from goldbot.data import crossfeed
 from goldbot.data import quarantine as qr
@@ -31,18 +30,14 @@ from goldbot.data.account_bars import (
 )
 from goldbot.data.store import Store
 from goldbot.data.timeutil import epoch_ns
-from goldbot.engine import arm_registry as AR
 from goldbot.engine import history
 from goldbot.research import arm_integrity as I
 from goldbot.research import arm_rules_spec as S
+from tests.discovered_pair import env
 from tests.test_arm_integrity import _engine_window as _engine_window  # noqa: F401  (autouse)
 from tests.test_arm_integrity import _held, _late_detail, _m1, _sorted, _versions
-from tests.test_discovered_arm_registration import env
 from tests.test_exploration_engine import CLOSE
 from tests.test_exploration_engine import _rules as _rules  # noqa: F401  (autouse)
-
-# ruling 2026-12-16 section 4: the discovered-arm machinery runs with the hot-load evidence refusal lifted
-pytestmark = pytest.mark.usefixtures("hot_learning_evidence_lifted")
 
 __all__ = ["env"]
 
@@ -73,7 +68,7 @@ def test_a_window_written_by_its_own_locked_start_is_read_and_sampled_minutes_no
     late: list[Any] = [(ns, ns, True)]
     other: list[Any] = [([(ns, ns, True)], [])]
     got = I.AccountMinutes(v, boots=boots, late=late, sharers=other).held(arm, CLOSE, A)
-    assert isinstance(got, pd.DataFrame) and AR.decision_bracket(got, arm, CLOSE) == engine
+    assert isinstance(got, pd.DataFrame) and I.decision_bracket(got, arm, CLOSE) == engine
     assert I.AccountMinutes(v, boots=boots, late=late, sharers=other).held(arm, CLOSE) == I.UNPROVEN_WRITER
 
 
@@ -114,7 +109,7 @@ def test_a_candidate_without_a_boot_id_decided_after_the_first_recorded_start_is
     assert I.AccountMinutes(v, boots=before).held(arm, CLOSE) == I.UNPROVEN_WRITER
     after = _boots((CLOSE + pd.Timedelta(hours=1), A, True))
     got = I.AccountMinutes(v, boots=after).held(arm, CLOSE)
-    assert isinstance(got, pd.DataFrame) and AR.decision_bracket(got, arm, CLOSE) == engine
+    assert isinstance(got, pd.DataFrame) and I.decision_bracket(got, arm, CLOSE) == engine
 
 
 # ---------------------------------------------------------------- Q2: sequential starts, write times inside a life
@@ -126,7 +121,7 @@ def test_sequential_locked_starts_inside_one_window_are_proven(env, tmp_path):
     live.loc[early, "writer"] = P
     boots = _boots((_start(eng) - pd.Timedelta(days=1), P, True), (restart, A, True))
     got = I.AccountMinutes(_sorted(live, _m1(eng.bars_1m)), boots=boots).held(arm, CLOSE, A)
-    assert isinstance(got, pd.DataFrame) and AR.decision_bracket(got, arm, CLOSE) == engine
+    assert isinstance(got, pd.DataFrame) and I.decision_bracket(got, arm, CLOSE) == engine
     # a row of the earlier start written after the later one began: outside its life
     stale = live.copy()
     stale.loc[stale.index[-200], "writer"] = P

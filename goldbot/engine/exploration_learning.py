@@ -46,7 +46,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import pandas as pd
 from pydantic import ValidationError
 
-from goldbot.engine import data_arm_kills
+from goldbot.engine import data_arm_kills, level_touch
 from goldbot.research.arms import (
     LEARNING_READ_FILLS,
     LEARNING_RULE,
@@ -155,7 +155,12 @@ def published(eng: Engine) -> dict[str, Any]:
     """For the engine state file: `arms_refused`, the arms of every book this process has refused since its start -> why
     (health `arm_load` compares them with what a start now would load: the registry is read at the start only). Not an
     arm retired in the spec, one only waiting for its `since` day (it starts by itself), nor one stopped since the
-    start (its read, its loss cap, a kill). Reporting only. Never raises: a failure publishes null."""
+    start (its read, its loss cap, a kill). Beside it the box-level arms' refused windows (`level_touch.published`).
+    Reporting only. Never raises: a failure publishes null."""
+    return {**_arms_refused(eng), **level_touch.published(eng)}
+
+
+def _arms_refused(eng: Engine) -> dict[str, Any]:
     try:
         out: dict[str, str] = {}
         blocks: list[Any] = [b.__dict__.get("exploration") for b in eng.books.values()]

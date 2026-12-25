@@ -542,7 +542,7 @@ def is_demo(mode: str | None, gates: list[str] | None, terminal_trade_mode: str 
     """The one demo predicate (trading-safety requirement 2026-11-18, 1: "An account is demo only when ALL of these
     hold: accounts.yaml `mode: demo`; no live gate in phase_file; the terminal reports trade_mode == "demo";
     probe_only. If any is missing or unreadable, it is not demo"). `gates`: `phase_gates(phase_file)` (None:
-    unreadable). The hot-loaded arm registry checks it at load, on every re-read and at the signal; the exploration
+    unreadable). The demo-only model gates and policies read it at the signal (`cost_probe.demo_now`); the exploration
     fence (`_exploration_reasons`) refuses the same facts again at the order."""
     return (mode == "demo" and gates is not None and not (LIVE_GATES & set(gates))
             and terminal_trade_mode == "demo" and probe_only is True)

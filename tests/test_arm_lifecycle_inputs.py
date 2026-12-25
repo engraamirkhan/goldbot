@@ -21,23 +21,19 @@ import pytest
 
 from goldbot.data.store import Store
 from goldbot.db import Database
-from goldbot.engine import arm_registry as AR
 from goldbot.engine import broker_bars, exploration
 from goldbot.ops.accounts import load_accounts
 from goldbot.research import arm_integrity as I
 from goldbot.research import arm_lifecycle as L
 from goldbot.research import arm_rules_spec as S
+from tests.discovered_pair import engine_with, env, ex_of, register
 from tests.test_arm_lifecycle import _disc_obs, _obs
-from tests.test_discovered_arm_registration import _engine_with, _ex, arm_rows, env, register
 from tests.test_exploration_engine import CLOSE, _at
 from tests.test_exploration_engine import (
     _rules as _rules,  # noqa: F401  (autouse: the test arms' fixed rules)
 )
 
-# ruling 2026-12-16 section 4: the discovered-arm machinery runs with the hot-load evidence refusal lifted
-pytestmark = pytest.mark.usefixtures("hot_learning_evidence_lifted")
-
-__all__ = ["env"]                       # the registration fixture, shared with test_discovered_arm_registration
+__all__ = ["env"]                       # the learning pair's fixture (tests/discovered_pair.py)
 
 HOST = {"icm-probe": ("icm", "XAUUSD")}
 NIGHT = CLOSE + pd.Timedelta(days=1)
@@ -67,10 +63,10 @@ def _broker_m1(store: Store, minutes: pd.DataFrame) -> None:
 
 def _engine_bracket(env: dict[str, Any], tmp_path: Path) -> tuple[Any, Any, S.Bracket]:
     """(engine, its learning arm, the bracket the engine checks the arm's signal at CLOSE against)."""
-    eng, pb, p = _engine_with(env, tmp_path)
+    eng, pb, p = engine_with(env, tmp_path)
     exploration.on_pass(eng, _at(eng, pb, CLOSE))
-    arm = _ex(eng).arms[p.reg.arm_id]
-    engine = AR.decision_bracket(eng.bars_1m, arm.spec, CLOSE)
+    arm = ex_of(eng).arms[p.arm_id]
+    engine = I.decision_bracket(eng.bars_1m, arm.spec, CLOSE)
     assert engine is not None
     return eng, arm, engine
 
@@ -83,12 +79,15 @@ def test_the_nightly_recompute_from_the_engines_stored_minutes_equals_the_engine
     night = I.stored_recompute(store, HOST, now=NIGHT)
     got = night(arm.spec, {"account_id": "icm-probe", "decision_utc": CLOSE})
     assert got == engine                                       # exactly, not within a tolerance
-    s = exploration.Pending(arm_id=arm.arm_id, side=1, bar_ts=CLOSE, stop_usd=got.stop_dist,
-                            target_usd=got.target_dist, hold_bars=got.max_hold_s // 3600)
-    assert AR.bracket_refusal(eng, arm, s, CLOSE + pd.Timedelta(seconds=2)) is None
     row = {"stop_dist": engine.stop_dist, "target_dist": engine.target_dist, "max_hold_s": engine.max_hold_s,
            "decision_ns": int(CLOSE.value), "recorded_ns": int(CLOSE.value) + 1_000_000_000, "entry_ns": None}
     assert S.bracket_void(row, got) is None                    # the engine's candidate stands at night
+
+
+def test_the_staleness_limit_of_a_learning_timeframe_is_the_brackets_latency_limit():
+    """Raising one without the other fails: a signal the engine may still send must be one whose bracket stands."""
+    for tf in S.LEARNING_TFS:
+        assert exploration.stale_s(tf) == S.LATENCY_S, tf
 
 
 def test_minutes_stored_after_the_decision_are_not_read_by_the_nightly_recompute(env, tmp_path):
@@ -142,7 +141,7 @@ def test_a_window_minute_the_engine_replaced_after_the_decision_leaves_the_candi
     back = int(I.REPLACE_SPAN / pd.Timedelta(minutes=1)) + 2
     store, minute = replaced(tmp_path / "far", back)
     _replaced_event(store, minute)
-    expected = AR.decision_bracket(pd.concat([held.drop(index=minute.index), minute]).sort_values("ts_utc"),
+    expected = I.decision_bracket(pd.concat([held.drop(index=minute.index), minute]).sort_values("ts_utc"),
                                    arm.spec, CLOSE)
     assert expected is not None and expected != engine
     assert I.stored_recompute(store, HOST, now=NIGHT)(arm.spec, at) == expected
@@ -186,7 +185,7 @@ def test_a_replacement_logged_near_the_decision_but_stored_before_it_is_recomput
     revised = eng.bars_1m.copy()
     for c in ("bid_high", "ask_high"):
         revised.loc[i, c] = revised.loc[i, c] + 25.0
-    expected = AR.decision_bracket(revised, arm.spec, CLOSE)
+    expected = I.decision_bracket(revised, arm.spec, CLOSE)
     assert expected is not None and expected != engine
 
     before = _flagged_store(tmp_path / "before", revised, i, CLOSE - pd.Timedelta(seconds=30))
@@ -271,26 +270,26 @@ def test_the_nightly_job_retires_a_discovered_arm_on_a_journalled_control_change
     from goldbot.ops import jobs
     p = register(env)
     store = Store(tmp_path / "data")
-    _journal(store, "icm-demo", AR.CONTROL_CHANGED, p.reg.arm_id, pd.Timestamp("2026-11-24 03:00", tz="UTC"),
-             control=p.reg.arm_id + "C", why="changed after registration")
+    _journal(store, "icm-demo", I.CONTROL_CHANGED_ACTION, p.arm_id, pd.Timestamp("2026-11-24 03:00", tz="UTC"),
+             control=p.arm_id + "C", why="changed after registration")
     out = jobs.arm_lifecycle(_ctx(env, store), SLOT)
     [r] = [x for x in L.reads_of(Database.open(str(env["state_dir"]), "aux"), "2026-11-24")
-           if x.arm_id == p.reg.arm_id and x.broker == "icm"]
+           if x.arm_id == p.arm_id and x.broker == "icm"]
     assert r.decision == "RETIRE" and "control changed" in r.reason and r.void_from is not None, out
-    assert any(a == p.reg.arm_id and "control changed" in rule for a, rule in _status(env["state_dir"]))
+    assert any(a == p.arm_id and "control changed" in rule for a, rule in _status(env["state_dir"]))
 
 
 def test_the_nightly_job_retires_a_discovered_arm_on_a_bracket_void_the_engine_journalled_at_the_entry(env, tmp_path,
                                                                                                monkeypatch):
     from goldbot.ops import jobs
     p = register(env)
-    arm_id = p.reg.arm_id
+    arm_id = p.arm_id
     obs = _disc_obs(_obs(0.0, arm_id=arm_id, control=arm_id + "C", days=2, end="2026-11-24"), arm_id=arm_id)
     obs["account_id"] = "icm-demo"
     taken = obs[(obs["arm_id"] == arm_id) & obs["taken"]].iloc[0]
     monkeypatch.setattr(L, "read_obs", lambda *a, **k: obs)
     store = Store(tmp_path / "data")
-    _journal(store, "icm-demo", AR.BRACKET_VOID, arm_id, taken["decision_utc"] + pd.Timedelta(seconds=2),
+    _journal(store, "icm-demo", I.BRACKET_VOID_ACTION, arm_id, taken["decision_utc"] + pd.Timedelta(seconds=2),
              bar=taken["decision_utc"].isoformat(), why="bracket_mismatch")
     jobs.arm_lifecycle(_ctx(env, store), SLOT)
     [r] = [x for x in L.reads_of(Database.open(str(env["state_dir"]), "aux"), "2026-11-24") if x.arm_id == arm_id and x.broker == "icm"]
@@ -311,21 +310,21 @@ def test_an_unreadable_journal_holds_a_discovered_arm_as_unverified_never_eviden
     monkeypatch.setattr(store, "read", read)
     jobs.arm_lifecycle(_ctx(env, store), SLOT)
     [r] = [x for x in L.reads_of(Database.open(str(env["state_dir"]), "aux"), "2026-11-24")
-           if x.arm_id == p.reg.arm_id and x.broker == "icm"]
+           if x.arm_id == p.arm_id and x.broker == "icm"]
     assert r.decision == "HOLD" and r.unverified and not r.validated and "journal" in r.reason
 
 
 def test_the_journal_is_read_from_the_earliest_discovered_arm_registration_on(env, tmp_path):
     p = register(env)
     store = Store(tmp_path / "data")
-    _journal(store, "icm-demo", AR.CONTROL_CHANGED, p.reg.arm_id, pd.Timestamp("2026-11-01", tz="UTC"))   # before since
-    _journal(store, "icm-demo", "exploration:sent", p.reg.arm_id, pd.Timestamp("2026-11-24", tz="UTC"))  # not read
-    _journal(store, "icm-demo", AR.BRACKET_VOID, p.reg.arm_id, pd.Timestamp("2026-11-24", tz="UTC"), bar="x")
+    _journal(store, "icm-demo", I.CONTROL_CHANGED_ACTION, p.arm_id, pd.Timestamp("2026-11-01", tz="UTC"))   # before since
+    _journal(store, "icm-demo", "exploration:sent", p.arm_id, pd.Timestamp("2026-11-24", tz="UTC"))  # not read
+    _journal(store, "icm-demo", I.BRACKET_VOID_ACTION, p.arm_id, pd.Timestamp("2026-11-24", tz="UTC"), bar="x")
     from goldbot.research.arms import Arm
-    arm = Arm.model_validate(json.loads(arm_rows(env)[0].row))
+    arm = Arm.model_validate(p.arm_row)
     got = I.integrity_inputs(store, {"icm-demo": ("icm", "XAUUSD")}, [arm], now=SLOT)
     assert got.journal is not None and got.recompute is not None and got.hosts is not None
-    assert list(got.journal["action"]) == [AR.BRACKET_VOID]
+    assert list(got.journal["action"]) == [I.BRACKET_VOID_ACTION]
     assert got.hosts["icm-demo"].journal_why is None                       # coverage reads every row, not only voids
     assert len(got.hosts["icm-demo"].days) == 1
     assert I.integrity_inputs(store, {"icm-demo": ("icm", "XAUUSD")}, [], now=SLOT) == I.NightInputs()

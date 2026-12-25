@@ -5,6 +5,13 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- Live box window (BXL-LIVE-BOX-WINDOW, closed): the box-level arms read 375 bars and refuse a close whose window cannot
+  hold history's channel state, or has a hole of more than 60 open minutes (`exploration_level_window_refused`; health WARN
+  after 24 hours of refusals). Smaller holes stay open as BXL-WINDOW-HOLE.
+- Evidence at load: the arm hot-load is removed (`tests/test_no_hot_load.py`); an evidence reference names trial number and
+  `config_hash`, and the cited trial must be an `evaluated` recorded pass. A damaged registry line refuses every reference.
+- Before any engine starts again: EXITS-PER-POSITION-TRY. The icm-probe cohort read (due 2027-01-08) follows
+  `docs/research/note-2026-12-24-g3-cohort-basis.md`.
 - Reclaim rulings 2026-12-21 (cto, research-director, cfo, quant; incident
   docs/incidents/2026-12-21-all-mt5-hosts-reclaimed.md). Decision (PD + CTO + CFO): no MT5 box rebuild now; a free
   one-account rebuild happens only under the CFO standing condition (a box-learn-v1 Stage B PASS or a G3 "continue",

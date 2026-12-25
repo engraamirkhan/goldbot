@@ -113,10 +113,10 @@ History: proposed by the implementer 2026-11-18 (the research director's build 4
 8. **Out.** Survivors that can run live (`arm_rules_spec` through `Arm`, prereg to come) become rows of
    `candidate_arms` in the discovery ledger's database (`goldbot/research/autodisc/handoff.py`: insert-only,
    `pending()` = offered and not yet in `arm_registrations`). Registration stays `ops/autodisc_register.py`
-   (`--stage explore`, demo accounts only, RiskGate unchanged); a hot-load path reads `pending()`. The run record goes
+   (`--stage explore`, demo accounts only, RiskGate unchanged); no hot-load path exists (removed 2026-12-24, ADR 0087 note). The run record goes
    to aux.db `discovery_runs` (migration 38) and to the ledger's `nightly_runs`; the report to
    state/autodisc/discovery-<night>.md (explore numbers only). A dry run plans and writes nothing.
-   - The registration bar's explore read (`autodisc_register.ExploreRecord`) is written in every search spec's ledger
+   - The registration bar's explore read (`outcomes.explore_record`) is written in every search spec's ledger
      result and copied to its offered row (`explore`): `n_bars`, `n_days`, `n_signal_days`, `n_events`,
      `gross_usd_mean` (before spread, cost of record and swap) and `net_usd_mean` (after them), USD per oz a trade
      (`outcomes.explore_record`). It is computed on the explore tensor only: a tensor reaching EXPLORE_CUTOFF, or one
