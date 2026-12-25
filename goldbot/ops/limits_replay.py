@@ -8,8 +8,8 @@ can be passed in. Every run is a validation that counts: record it (date, range,
 log.
 
 What the record cannot give is taken on the strict side and said in the header: the drawdown and stage come from the
-closed trades' realised equity path (a lower bound: floating losses are not seen), and the ATR15 inputs come from
-`--data-root` 15m bars when given (else None: the minimum-lot cap stays off).
+closed trades' realised equity path (a lower bound: floating losses are not seen), and ATR15 is unknown, as in
+the nightly job (no volatility input since 2026-12-25, ADR 0031): the minimum-lot cap stays off.
 
 BACKLOG 255: with `--data-root` the 20-day cost/model ratio is measured for every day exactly as the nightly job does
 (`limits_job._cost_ratio` over the store's `exit_fills` and the labels' dukascopy 15m bars, read through the job's own
@@ -34,10 +34,8 @@ import pandas as pd
 
 from goldbot.base import FrozenRecord
 from goldbot.ops.limits_job import (
-    ATR_P90_DAYS,
     _cost_ratio,
     _ns,
-    atr15_stats,
     bounds_for,
     build_evidence,
     demo_evidence,
@@ -57,7 +55,8 @@ if TYPE_CHECKING:
     from goldbot.research.model_registry import ModelRegistry
 
 HEADER = ("Validation replay of the frozen ADR 0031 rules (never a tuning step): record this run in ADR 0031's replay "
-          "log. Drawdown and stage from realised closed trades (lower bound); cost/model {cost}; ATR15 {atr}.")
+          "log. Drawdown and stage from realised closed trades (lower bound); cost/model {cost}; ATR15 unknown "
+          "(no volatility input: minimum-lot cap off).")
 
 
 class ReplayDay(FrozenRecord):
@@ -87,7 +86,6 @@ def realised_drawdown(trades: Sequence[ClosedTrade], account_id: str, before_ns:
 
 def replay(settings: Settings, acc: Account, accounts: Sequence[Account], *, state_dir: Path, models: ModelRegistry,
            start: date, end: date,
-           bars_15m: Callable[[pd.Timestamp, pd.Timestamp], pd.DataFrame] | None = None,
            exit_legs: Callable[[pd.Timestamp, pd.Timestamp], pd.DataFrame] | None = None,
            cost_bars_15m: Callable[[pd.Timestamp, pd.Timestamp], pd.DataFrame] | None = None) -> list[ReplayDay]:
     """`step` for every risk day from `start` to `end` inclusive, each on the evidence closed before it, from no prior
@@ -103,10 +101,6 @@ def replay(settings: Settings, acc: Account, accounts: Sequence[Account], *, sta
     book = ShadowBook(state_dir)
     imputer = CostImputer.from_state(Path(state_dir), settings)
     r = settings.risk
-    bars = None
-    if bars_15m is not None:
-        lo = pd.Timestamp(start, tz="UTC") - pd.Timedelta(days=ATR_P90_DAYS + 2)
-        bars = bars_15m(lo, pd.Timestamp(end, tz="UTC") + pd.Timedelta(days=1))
     out: list[ReplayDay] = []
     prev: AdaptiveState | None = None
     day = start
@@ -122,12 +116,11 @@ def replay(settings: Settings, acc: Account, accounts: Sequence[Account], *, sta
                                  swap=settings_swap(settings), before_ns=as_of)
         dd = realised_drawdown(trades, acc.account_id, as_of)
         stage = Stage.HALTED if dd >= r.drawdown_stage2 else Stage.SIZE_DOWN if dd >= r.drawdown_stage1 else Stage.NORMAL
-        atr = atr15_stats(bars, as_of) if bars is not None else (None, None)
         cost = _cost_ratio(settings, acc.account_id, day, trades, imputer, state_dir=Path(state_dir),
                            end=pd.Timestamp(as_of, unit="ns", tz="UTC"), exit_legs=exit_legs,
                            cost_bars_15m=cost_bars_15m)
         ev = None if problems else build_evidence(acc.account_id, as_of, demo=demo, shadow=shadow, freezes=freezes,
-                                                  drawdown=dd, stage=stage, cost_ratio_20d=cost.ratio, atr15=atr)
+                                                  drawdown=dd, stage=stage, cost_ratio_20d=cost.ratio)
         prev, reasons = step(prev, ev, day, bounds, account_id=acc.account_id)
         out.append(ReplayDay(day=day, limits=prev.limits, reasons=reasons, demo_trades=len(demo),
                              shadow_trades=len(shadow), drawdown=dd, problems=tuple(problems[:5]),
@@ -144,8 +137,8 @@ def _ratio(v: float | None) -> str:
     return "-" if v is None else f"{v:.2f}"
 
 
-def render(days: Sequence[ReplayDay], atr: str, cost: str = "not given (None: the cost rule inert)") -> list[str]:
-    lines = [HEADER.format(atr=atr, cost=cost), "",
+def render(days: Sequence[ReplayDay], cost: str = "not given (None: the cost rule inert)") -> list[str]:
+    lines = [HEADER.format(cost=cost), "",
              "day         daily   weekly  sup-d   sup-w   min-lot  demo shadow    dd  cost  bound  reasons"]
     for d in days:
         L = d.limits
@@ -170,27 +163,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--from", dest="start", required=True, type=date.fromisoformat)
     ap.add_argument("--to", dest="end", required=True, type=date.fromisoformat)
     ap.add_argument("--data-root", type=Path, default=None,
-                    help="Parquet store with bars_15m (the ATR15 inputs) and exit_fills (the cost/model ratio)")
+                    help="Parquet store with exit_fills and the labels' bars_15m (the cost/model ratio)")
     a = ap.parse_args(argv)
     settings = load_settings()
     configured = accounts.load_accounts()
     if a.account not in configured:
         ap.error("unknown account (see config/accounts.yaml)")
-    bars: Callable[[pd.Timestamp, pd.Timestamp], pd.DataFrame] | None = None
     legs = label_bars = None
     if a.data_root is not None:
         from goldbot.data.store import Store
         store = Store(a.data_root)
         legs, label_bars = store_exit_legs(store, a.account), store_label_bars(store)
-
-        def bars(s: pd.Timestamp, e: pd.Timestamp) -> pd.DataFrame:
-            return store.read("bars_15m", start=s, end=e)
     days = replay(settings, configured[a.account], list(configured.values()), state_dir=a.state,
-                  models=ModelRegistry(a.models), start=a.start, end=a.end, bars_15m=bars, exit_legs=legs,
-                  cost_bars_15m=label_bars)
-    given = "from " + str(a.data_root)
-    print("\n".join(render(days, given if a.data_root else "not given (minimum-lot cap off)",
-                            cost=given if a.data_root else "not given (None: the cost rule inert)")))
+                  models=ModelRegistry(a.models), start=a.start, end=a.end, exit_legs=legs, cost_bars_15m=label_bars)
+    print("\n".join(render(days, f"from {a.data_root}") if a.data_root else render(days)))
     return 0
 
 

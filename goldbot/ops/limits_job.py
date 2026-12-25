@@ -27,8 +27,12 @@ last decision is older than STALE_DECISION_H.
 
 ADR 0039 (dynamic per-strategy limits): on an account with `dynamic_limits` (accounts.yaml, default off) the same
 decision also sets each strategy's risk per trade (`Limits.strategy_risk`, its why in `AdaptiveState.risk_terms`) and
-steps the daily allowance down once when the 20-day median ATR15 reaches its 1-year p90 (the ATR regime is already in
-the evidence, `atr15_stats`). Bounds: demo [0.25%, the 1% per-trade hard limit], live the default (tighten only).
+steps the daily allowance down once when the 20-day median ATR15 reaches its 1-year p90. Bounds: demo [0.25%, the 1%
+per-trade hard limit], live the default (tighten only).
+
+No volatility input (ADR 0031 "Volatility input removed 2026-12-25", ATR15-STORE-COLUMNS): ADR 0031 is parked and the
+job computes no ATR15, so the evidence says unknown: the minimum-lot cap stays off (reading 11, fail closed) and there
+is no volatility regime (`vol_high` None). Unparking needs an input again: unknown volatility never cuts the limits.
 
 BACKLOG 90: `cost_ratio_20d` is the account's 20-day measured cost over what the research labels charge for the same
 fills at the cost the strategies were qualified under (goldbot/ops/cost_ratio.py, its definition pre-registered there);
@@ -46,7 +50,6 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
 import pandas as pd
 
 from goldbot.base import FrozenRecord
@@ -84,13 +87,6 @@ log = logging.getLogger("goldbot.limits_job")
 UNATTRIBUTED = "unattributed"     # a demo fill without a registered version: one strategy, all of its fills in
 ENGINE_MAX_AGE_S = 2 * 3600       # an engine file older than this is no evidence of today's drawdown or stage
 STALE_DECISION_H = 26.0           # health FAILs past this: one missed nightly run plus two hours
-ATR_N = 14
-ATR_MEDIAN_DAYS = 20              # "20-day median ATR15"
-ATR_P90_DAYS = 365                # "1-year p90"
-ATR_MIN_SPAN_DAYS = 358           # a year of 15m bars, a week's slack; less: no p90 (the minimum-lot cap is off)
-# the last bar at most this old: the brain's 15m bars come from release data-v1, refreshed on Saturdays (Friday's
-# close, synced by the Saturday retrain), so they are up to 8 days old by the next Saturday; older: no ATR (cap off)
-ATR_MAX_LAG_DAYS = 9
 NOTICE_ROLE = "limits"
 DQ_SOURCE = "adaptive_limits"
 LABEL_BARS_SOURCE = "dukascopy"   # the 15m bars the research labels are built on: the cost model's bar spread
@@ -212,69 +208,6 @@ def shadow_evidence(book: ShadowBook, freezes: dict[str, int], *, extra_cost_usd
     return out
 
 
-def _atr15(bars: pd.DataFrame, before_ns: int) -> tuple[np.ndarray, np.ndarray] | None:
-    """(bar times in epoch ns, ATR(14)) of the 15m bars closed before `before_ns`; None without a year of bars or
-    with the last bar more than ATR_MAX_LAG_DAYS old. Store bars (bid_*/ask_* columns, as `Store.read("bars_15m")`
-    returns them) are read on the mid, like every other ATR of the system (`goldbot.data.resample.mid`); before
-    2026-12-05 they were refused for lacking high/low/close, so the minimum-lot cap and ADR 0039's regime were
-    always unknown."""
-    from goldbot.features.technical import atr
-    hlc = ("high", "low", "close")
-    if not set(hlc) <= set(bars.columns):
-        need = {f"{side}_{c}" for side in ("bid", "ask") for c in hlc}
-        if not ({"ts_utc"} | need) <= set(bars.columns):
-            return None                                   # half a book or no prices: ATR unknown (fails closed)
-        bars = pd.DataFrame({"ts_utc": bars["ts_utc"],
-                             **{c: (bars[f"bid_{c}"] + bars[f"ask_{c}"]) / 2.0 for c in hlc}})
-    if bars.empty or not {"ts_utc", "high", "low", "close"} <= set(bars.columns):
-        return None
-    b = bars.drop_duplicates("ts_utc", keep="last").sort_values("ts_utc")
-    ts = epoch_ns(pd.DatetimeIndex(b["ts_utc"]))
-    bar_ns = 15 * 60 * 10**9
-    keep = ts + bar_ns <= before_ns                       # closed before the decision day
-    b, ts = b[keep], ts[keep]
-    day = 86_400 * 10**9
-    if len(ts) < ATR_N + 1 or ts[0] > before_ns - ATR_MIN_SPAN_DAYS * day or ts[-1] < before_ns - ATR_MAX_LAG_DAYS * day:
-        return None
-    return ts, atr(b.reset_index(drop=True), ATR_N).to_numpy()
-
-
-def atr15_stats(bars: pd.DataFrame, before_ns: int) -> tuple[float | None, float | None]:
-    """(20-day median, 1-year 90th percentile) of ATR(14) on 15m bars closed before `before_ns`. None for both
-    without a year of bars or with the last bar more than ATR_MAX_LAG_DAYS old: the minimum-lot cap is then off
-    (ADR 0031 reading 11, fail closed)."""
-    got = _atr15(bars, before_ns)
-    if got is None:
-        return None, None
-    ts, a = got
-    day = 86_400 * 10**9
-    year = (ts >= before_ns - ATR_P90_DAYS * day) & np.isfinite(a)
-    recent = (ts >= before_ns - ATR_MEDIAN_DAYS * day) & np.isfinite(a)
-    if not recent.any() or not year.any():
-        return None, None
-    return float(np.median(a[recent])), float(np.quantile(a[year], 0.9))
-
-
-def atr15_daily_stats(bars: pd.DataFrame, before_ns: int) -> tuple[float | None, float | None]:
-    """ADR 0039's volatility regime, like with like (quant review 2026-10-19): each UTC day's median ATR15, then the
-    median of the last ATR_MEDIAN_DAYS of them and the 90th percentile of the last year's. A per-bar p90 is set by
-    the busiest session hour, which a 20-day median never reaches. None for both on the same data rules as
-    `atr15_stats` (unknown: no regime)."""
-    got = _atr15(bars, before_ns)
-    if got is None:
-        return None, None
-    ts, a = got
-    day = 86_400 * 10**9
-    ok = np.isfinite(a)
-    daily = pd.Series(a[ok]).groupby(ts[ok] // day).median()
-    days = daily.index.to_numpy() * day
-    year = daily[days >= before_ns - ATR_P90_DAYS * day]
-    recent = daily[days >= before_ns - ATR_MEDIAN_DAYS * day]
-    if recent.empty or year.empty:
-        return None, None
-    return float(recent.median()), float(year.quantile(0.9))
-
-
 class EngineFacts(FrozenRecord):
     """What the engine file says about the account now: the drawdown from the high-water mark and the stage."""
 
@@ -312,16 +245,13 @@ def engine_facts(state_dir: Path, account_id: str, now_ns: int) -> EngineFacts |
 
 
 def build_evidence(account_id: str, as_of_ns: int, *, demo: Sequence[TradeEvidence], shadow: Sequence[TradeEvidence],
-                   freezes: dict[str, int], drawdown: float, stage: Stage, cost_ratio_20d: float | None,
-                   atr15: tuple[float | None, float | None],
-                   vol: tuple[float | None, float | None] = (None, None)) -> Evidence:
+                   freezes: dict[str, int], drawdown: float, stage: Stage, cost_ratio_20d: float | None) -> Evidence:
     """One Evidence for the decision at `as_of_ns` (the start of the decision day): every trade since its strategy's
-    freeze, closed before it."""
+    freeze, closed before it. Its ATR15 fields stay None, unknown (module docstring)."""
     used = {t.strategy for t in (*demo, *shadow)}
     return Evidence(account_id=account_id, as_of_ns=as_of_ns, trades=(*demo, *shadow),
                     freeze_ns={s: n for s, n in freezes.items() if s in used}, drawdown=drawdown, stage=stage,
-                    cost_ratio_20d=cost_ratio_20d, atr15_median_20d=atr15[0], atr15_p90_1y=atr15[1],
-                    vol_median_20d=vol[0], vol_p90_1y=vol[1])
+                    cost_ratio_20d=cost_ratio_20d)
 
 
 # ---------------------------------------------------------------------------------------------- the owner's FYI
@@ -411,7 +341,6 @@ DqSink = Callable[[str, str], None]
 
 def decide_account(settings: Settings, acc: Account, accounts: Sequence[Account], *, state_dir: Path,
                    models: ModelRegistry, decision_day: date, now_ns: int, dq: DqSink,
-                   bars_15m: Callable[[pd.Timestamp, pd.Timestamp], pd.DataFrame] | None = None,
                    extra_cost_usd: float | None = None, swap: SwapSpec | None = None,
                    exit_legs: Callable[[pd.Timestamp, pd.Timestamp], pd.DataFrame] | None = None,
                    cost_bars_15m: Callable[[pd.Timestamp, pd.Timestamp], pd.DataFrame] | None = None) -> dict[str, Any]:
@@ -422,6 +351,7 @@ def decide_account(settings: Settings, acc: Account, accounts: Sequence[Account]
     from goldbot.engine.shadow import ShadowBook
     from goldbot.execution.costs import settings_extra_cost_usd, settings_swap
     from goldbot.ops.cost_imputation import CostImputer
+    from goldbot.ops.cost_ratio import MAX_BAR_LAG_DAYS
     from goldbot.ops.gates_phase import load_closed_trades
     state_dir = Path(state_dir)
     extra = extra_cost_usd if extra_cost_usd is not None else settings_extra_cost_usd(settings)
@@ -444,20 +374,11 @@ def decide_account(settings: Settings, acc: Account, accounts: Sequence[Account]
     facts = engine_facts(state_dir, acc.account_id, now_ns)
     if isinstance(facts, str):
         problems.append(facts)
-    atr15: tuple[float | None, float | None] = (None, None)
-    vol: tuple[float | None, float | None] = (None, None)
     end = pd.Timestamp(as_of, unit="ns", tz="UTC")
-    bars = pd.DataFrame()
-    if bars_15m is not None:
-        try:
-            bars = bars_15m(end - pd.Timedelta(days=ATR_P90_DAYS + 2), end)
-            atr15, vol = atr15_stats(bars, as_of), atr15_daily_stats(bars, as_of)
-        except Exception as exc:             # the store unreadable: the minimum-lot cap is off (fail closed)
-            log.warning("limits_job: 15m bars unreadable (%s): ATR unknown", type(exc).__name__)
     cost = _cost_ratio(settings, acc.account_id, decision_day, trades, imputer, state_dir=state_dir, end=end,
                        exit_legs=exit_legs, cost_bars_15m=cost_bars_15m)
     if cost.bars_stale:
-        dq("cost_bars_stale", f"{acc.account_id}: no dukascopy 15m bar within {ATR_MAX_LAG_DAYS} days of "
+        dq("cost_bars_stale", f"{acc.account_id}: no dukascopy 15m bar within {MAX_BAR_LAG_DAYS} days of "
                               f"{decision_day.isoformat()}: fills after it unmeasured")
     if cost.reason is not None and cost.reason.startswith("error:"):
         dq("cost_ratio_error", f"{acc.account_id}: cost ratio not measured ({cost.reason[6:]}): cost rule inert")
@@ -470,8 +391,7 @@ def decide_account(settings: Settings, acc: Account, accounts: Sequence[Account]
     ev: Evidence | None = None
     if not problems and not isinstance(facts, str):
         ev = build_evidence(acc.account_id, as_of, demo=demo, shadow=shadow, freezes=freezes,
-                            drawdown=facts.drawdown, stage=facts.stage, cost_ratio_20d=cost.ratio, atr15=atr15,
-                            vol=vol)
+                            drawdown=facts.drawdown, stage=facts.stage, cost_ratio_20d=cost.ratio)
     if problems:
         dq("adaptive_limits_evidence_missing", f"{acc.account_id}: {', '.join(problems[:10])}")
     ctl = AdaptiveController(state_dir, bounds, dq=dq, clock=lambda: now_ns)
@@ -489,7 +409,7 @@ def decide_account(settings: Settings, acc: Account, accounts: Sequence[Account]
                            "demo_trades": len(demo), "shadow_trades": len(shadow), "problems": problems[:10],
                            "cost_ratio_20d": cost.ratio, "cost_fills": cost.fills, "cost_unmeasured": cost.unmeasured,
                            "cost_pending": cost.pending, "cost_model": cost.model, "cost_ratio_bound": cost.ratio_bound}
-    if bounds.dynamic:                       # ADR 0039: the why per strategy and the ATR regime
+    if bounds.dynamic:                       # ADR 0039: the why per strategy and the regime (None: unknown)
         st = _state(ctl, acc.account_id)
         out["risk_terms"] = {k: t.model_dump() for k, t in st.risk_terms.items()} if st is not None else {}
         out["vol_high"] = st.vol_high if st is not None else None
@@ -573,7 +493,7 @@ def limits_job(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     """Nightly, before the risk-day roll: one decision per adaptive account (ADR 0031). A failing account never stops
     the others; a dq_event goes to the dq_events table."""
     from goldbot.data.quality import DQEvent, events_frame
-    from goldbot.ops.jobs import _bars, live_extra_cost_usd, live_swap
+    from goldbot.ops.jobs import live_extra_cost_usd, live_swap
     now = (ctx.clock or (lambda: pd.Timestamp.now("UTC")))()
     events: list[DQEvent] = []
 
@@ -593,8 +513,7 @@ def limits_job(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
         try:
             out[acc.account_id] = decide_account(
                 ctx.settings, acc, ctx.accounts, state_dir=ctx.state_dir, models=ctx.models, decision_day=day,
-                now_ns=_ns(now), dq=dq, bars_15m=lambda s, e: _bars(ctx, "15m", s, e),
-                extra_cost_usd=live_extra_cost_usd(ctx), swap=live_swap(ctx),
+                now_ns=_ns(now), dq=dq, extra_cost_usd=live_extra_cost_usd(ctx), swap=live_swap(ctx),
                 exit_legs=store_exit_legs(ctx.store, acc.account_id), cost_bars_15m=label_bars)
         except Exception as exc:             # this account keeps yesterday's decision, which the engine floors
             log.exception("limits_job failed for %s", acc.account_id)
@@ -663,7 +582,7 @@ def check_limits_coverage(ctx: HealthContext) -> list[Check]:
                          "limits, no minimum-lot exploration budget (Amendment A1), no volatility regime")]
 
 
-__all__ = ["UNATTRIBUTED", "EngineFacts", "adaptive_enabled", "dynamic_enabled", "atr15_daily_stats", "atr15_stats", "bounds_for", "build_evidence",
+__all__ = ["UNATTRIBUTED", "EngineFacts", "adaptive_enabled", "dynamic_enabled", "bounds_for", "build_evidence",
            "change_notice", "check_limits_controller", "check_limits_coverage", "decide_account", "decision_day_of", "demo_evidence",
            "market_closed_day",
            "engine_facts", "limits_job", "shadow_evidence", "strategy_freezes"]

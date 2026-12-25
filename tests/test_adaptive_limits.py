@@ -999,30 +999,3 @@ def test_demo_and_shadow_evidence_mark_trades_opened_before_the_history_fix(tmp_
     out = shadow_evidence(book, {"v1": 0}, extra_cost_usd=0.0, swap=settings_swap(load_settings()),  # type: ignore[arg-type]
                           before_ns=before_ns)
     assert [t.quarantined for t in out] == [True, False]
-
-
-def _bars_with_a_session_spike(days: int, end: pd.Timestamp, *, recent_scale: float = 1.0,
-                               recent_days: int = 20) -> pd.DataFrame:
-    """15m bars with a strong intraday pattern: one session hour a day has 5x the range. The last `recent_days`
-    days are scaled by `recent_scale` (a volatile regime)."""
-    ts = pd.date_range(end - pd.Timedelta(days=days), end - pd.Timedelta(minutes=15), freq="15min", tz="UTC")
-    rng = np.random.default_rng(3)
-    spike = np.where(ts.hour == 13, 5.0, 1.0) * rng.uniform(0.9, 1.1, len(ts))
-    spike = np.where(ts >= end - pd.Timedelta(days=recent_days), spike * recent_scale, spike)
-    close = 4000.0 + np.zeros(len(ts))
-    return pd.DataFrame({"ts_utc": ts, "open": close, "high": close + spike, "low": close - spike, "close": close})
-
-
-def test_the_vol_regime_compares_like_with_like_daily_median_atr15():
-    from goldbot.ops.limits_job import atr15_daily_stats, atr15_stats
-    end = pd.Timestamp("2026-11-02", tz="UTC")
-    before = int(end.value)
-    calm = _bars_with_a_session_spike(370, end)
-    med, p90 = atr15_daily_stats(calm, before)
-    assert med is not None and p90 is not None and med < p90                     # an ordinary month: no regime
-    hot = _bars_with_a_session_spike(370, end, recent_scale=1.6)
-    med, p90 = atr15_daily_stats(hot, before)
-    assert med is not None and p90 is not None and med >= p90                    # 60% more volatile: the regime
-    bar_med, bar_p90 = atr15_stats(hot, before)                                  # per-bar p90 is the session hour:
-    assert bar_med is not None and bar_p90 is not None and bar_med < bar_p90     # it would almost never fire
-    assert atr15_daily_stats(calm.iloc[-1000:], before) == (None, None)          # less than a year: unknown

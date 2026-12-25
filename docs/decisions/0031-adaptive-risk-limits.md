@@ -2,7 +2,7 @@
 
 **Superseded in part by [ADR 0125](0125-focus-box-learn-no-spend.md) (focus of record, owner 2026-12-15):** adaptive risk per trade no longer sizes trades; the lot is one adjustable per-account setting, default 0.01 (ADR 0125 section 4a); the limits stand as refusals.
 
-Status: parked (2026-12-21): no demo account can trade (all MT5 boxes reclaimed) and ADR 0125 §4a sizes by lot; unpark only with a rebuilt box and >= 60 demo trades
+Status: parked (2026-12-21): no demo account can trade (all MT5 boxes reclaimed) and ADR 0125 §4a sizes by lot; unpark only with a rebuilt box and >= 60 demo trades, and a volatility input again (see "Volatility input removed 2026-12-25")
 (research-director ruling 2026-12-21, finding ADR0031-REPLAY option b; incident docs/incidents/2026-12-21-all-mt5-hosts-reclaimed.md.)
 
 Previous status: accepted (CTO, 2026-12-05; the controller and its wiring are implemented as written on main 1c9bab4e; the
@@ -23,7 +23,7 @@ swap;
 (b) a demo fill without a net R, an unreadable record, or an engine file that is missing, older than 2 h or without an
 equity and a mark gives no evidence (floors + dq_event);
 (c) the ATR inputs need a year of 15m bars whose last bar is at most 9 days old (the weekly data refresh); else the
-minimum-lot cap is off;
+minimum-lot cap is off (removed 2026-12-25: the job computes no ATR15, so the cap is off; see the end);
 (d) `cost_ratio_20d` is the 20-day measured cost/model series of `goldbot/ops/cost_ratio.py` (BACKLOG 90, R150; its
 definition is fixed there before any replay): None below 20 measured demo fills, when the cost rule triggers nothing;
 (e) no decision is made for a UTC Saturday or Sunday (market closed): a weekend neither floors the limits nor resets
@@ -202,3 +202,24 @@ due 2026-12-19; closes when the replay log above records a dated run with its ra
 0097 `demo_unlimited` account (icm-probe) the caps this controller sets are lifted by ADR 0097, not by this ADR. Live
 and tiny-live never rise above the defaults (`LimitBounds`, ADR 0032 `clamp`). No open HIGH/CRITICAL finding against
 this ADR.
+
+## Volatility input removed 2026-12-25 (implementer; CTO ruling 2026-12-21 section 3, option b)
+
+`limits_job` and `limits_replay` compute no ATR15 any more (`atr15_stats` and `atr15_daily_stats` are deleted; finding
+ATR15-STORE-COLUMNS). The store's 15m bars end on 2026-12-01, more than 9 days back, so the read already gave None
+every night. No frozen rule changes: `step` keeps its ATR rules and gets None, "unknown". Against each reading:
+
+| ATR15 | Minimum-lot cap | Daily cap (ADR 0039) | `vol_high` / `k_vol` |
+| --- | --- | --- | --- |
+| Unknown (the brain before this change, and every night after it) | off (reading 11) | no volatility step | None / 1 |
+| Known, below its 1-year p90 | may be on (Amendment A1) | no volatility step | False / 1 |
+| Known, at or above its 1-year p90 | off | one step down, no loosening while it holds | True / 0.5 |
+
+So the removal is never looser than today, and on the minimum-lot cap never looser than a known ATR15. It **is** looser
+than a known ATR15 at its 1-year high on the last row: the daily step and the 0.5 risk factor cannot fire. This
+reaches no account while the ADR is parked (every enabled demo account is `probe_only` and runs `StaticController`).
+
+**Condition to un-park, added to the ones in the status line:** before any account has `probe_only: false` with
+`risk.adaptive_limits` on, the job needs a volatility input again, on that account's own broker feed (mid of bid/ask,
+one definition with ADR 0039 and ADR 0047's `k_vol`: 20-day median of the daily median ATR15 against its 1-year p90),
+reviewed by trading-safety and quant. Health check `limits_coverage` WARNs if an account turns adaptive without it.

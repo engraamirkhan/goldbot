@@ -311,7 +311,7 @@ def test_without_exit_legs_the_series_is_unknown_and_the_cost_rule_stays_inert(t
     a = _acc()
     models = SimpleNamespace(entries=[SimpleNamespace(version="v1", promoted_utc=FREEZE)])
     out = decide_account(S, a, [a], state_dir=tmp_path, models=models, decision_day=DAY,  # type: ignore[arg-type]
-                         now_ns=time.time_ns(), dq=lambda c, d: None, bars_15m=lambda s, e: BARS)
+                         now_ns=time.time_ns(), dq=lambda c, d: None)
     assert out["cost_ratio_20d"] is None and out["cost_fills"] == 0
 
 
@@ -323,7 +323,7 @@ def _decide(tmp_path: Path, fills: list[tuple[ClosedTrade, dict]], legs: pd.Data
     a = _acc()
     models = SimpleNamespace(entries=[SimpleNamespace(version="v1", promoted_utc=FREEZE)])
     return decide_account(S, a, [a], state_dir=tmp_path, models=models, decision_day=DAY,  # type: ignore[arg-type]
-                          now_ns=time.time_ns(), bars_15m=lambda s, e: BARS, cost_bars_15m=lambda s, e: BARS,
+                          now_ns=time.time_ns(), cost_bars_15m=lambda s, e: BARS,
                           exit_legs=lambda s, e: legs, **kw)
 
 
@@ -383,8 +383,7 @@ def _two_a_day() -> list[tuple[ClosedTrade, dict]]:
 
 def test_label_bars_older_than_9_days_count_later_fills_unmeasured_and_say_so():
     from goldbot.ops.cost_ratio import MAX_BAR_LAG_DAYS
-    from goldbot.ops.limits_job import ATR_MAX_LAG_DAYS
-    assert MAX_BAR_LAG_DAYS == ATR_MAX_LAG_DAYS == 9
+    assert MAX_BAR_LAG_DAYS == 9
     stale = BARS[pd.DatetimeIndex(BARS["ts_utc"]) < pd.Timestamp("2026-11-15", tz="UTC")]   # 10 days before DAY
     got = _ratio(_two_a_day(), bars=stale)
     assert got.bars_stale and got.pending == 0 and got.unmeasured > 0 and got.ratio is None
@@ -450,7 +449,7 @@ def _replay(tmp_path: Path, fills: list[tuple[ClosedTrade, dict]], **kw: Any) ->
     models = SimpleNamespace(entries=[SimpleNamespace(version="v1", promoted_utc=FREEZE)])
     a = _acc()
     return replay(S, a, [a], state_dir=tmp_path, models=models,  # type: ignore[arg-type]
-                  start=date(2026, 11, 16), end=DAY, bars_15m=lambda s, e: BARS, **kw)
+                  start=date(2026, 11, 16), end=DAY, **kw)
 
 
 def test_a_replay_day_with_a_1_3_ratio_gives_the_floors_as_the_nightly_job_would(tmp_path, phase_file):
@@ -469,7 +468,7 @@ def test_without_a_data_root_the_replay_leaves_the_cost_ratio_none_and_says_so(t
     days = _replay(tmp_path, _good_history(1.3))
     assert all(d.cost_ratio_20d is None and "cost_floor" not in d.reasons for d in days)
     assert any(d.limits.daily_cap > 0.02 for d in days)              # the same record loosens: the floors are the cost's
-    head = render(days, "not given", cost="not given (None: the cost rule inert)")[0]
+    head = render(days)[0]
     assert "cost/model not given (None: the cost rule inert)" in head
 
 

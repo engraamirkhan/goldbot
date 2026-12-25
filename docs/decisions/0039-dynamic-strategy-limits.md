@@ -4,6 +4,8 @@
 
 Status: proposed (implementer, 2026-10-19; lane A of docs/design/dynamic-limits-2026-10-19.md)
 
+**No volatility input since 2026-12-25:** `atr15_daily_stats` was removed with ADR 0031 parked, so the regime is unknown and the daily step and `k_vol` of 0.5 cannot fire. ADR 0031 "Volatility input removed 2026-12-25" makes an input a condition to un-park.
+
 ## Context
 The owner (2026-10-19): "loss per trade, daily loss, profits ... dynamic according to strategy ... always dynamically
 calculated". Today every strategy risks the fixed 0.5% per trade (DESIGN "Sizing"), and the daily allowance is ADR

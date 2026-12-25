@@ -70,7 +70,7 @@ MIN_FILLS = 20                    # pre-registered: fewer measured fills in the 
 MAX_UNMEASURED_SHARE = 0.20       # pre-registered: a larger share of unmeasured fills gives None and a dq alert
 MODEL_SOURCE = "settings priors"  # the cost the strategies were qualified under (module docstring)
 BAR_MINUTES = 15                  # the model's spread: the 15m bar's ask - bid close
-MAX_BAR_LAG_DAYS = 9              # = limits_job.ATR_MAX_LAG_DAYS: the weekly refresh plus slack; older bars are stale
+MAX_BAR_LAG_DAYS = 9              # the weekly refresh plus slack; older bars are stale
 BAR_TOLERANCE = pd.Timedelta(hours=1)   # a model bar closed longer ago than this before the entry: unmeasured
 
 
