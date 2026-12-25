@@ -560,26 +560,29 @@ def check_limits_controller(ctx: HealthContext, account_id: str) -> list[Check]:
 
 
 def check_limits_coverage(ctx: HealthContext) -> list[Check]:
-    """limits_coverage: WARN when `risk.adaptive_limits` is on but no enabled account is adaptive because of a
-    probe-only account, so the nightly `limits_job` reports success while deciding for nobody (cycle 2026-12-05: every
-    demo account probe_only, a silent off-switch of ADR 0031). Never a FAIL: a probe-only account is never adaptive by
-    design (ADR 0037 am. 4) and trades its ceilings. Nothing when the switch is off, no account is enabled, or none is
-    probe-only (no account has the owner's demo ceilings: ADR 0031 has nothing to run on). Reporting only."""
+    """limits_coverage: whom the nightly `limits_job` decides for while `risk.adaptive_limits` is on. ADR 0031 is
+    parked (2026-12-21) and a probe-only account is never adaptive by design (ADR 0037 am. 4), so 0 decided accounts
+    is the ruled state: said on every run (never a silent off-switch, cycle 2026-12-05), as OK, since no action is
+    due. WARN when an account is adaptive: the job has no volatility input (ADR 0031 "Volatility input removed
+    2026-12-25"), so its volatility cuts cannot fire. Nothing when the switch is off, no account is enabled, or none is
+    adaptive or probe-only (no account has the owner's demo ceilings). Reporting only."""
     from goldbot.ops.health import Check
     if ctx.settings is None or not ctx.settings.risk.adaptive_limits or not ctx.accounts:
         return []
     on = [a.account_id for a in ctx.accounts if a.adaptive]
     if on:
-        return [Check(name="limits_coverage", status="ok",
-                      reason=f"limits_job decides for {len(on)} account{'' if len(on) == 1 else 's'}: {', '.join(on)}")]
+        return [Check(name="limits_coverage", status="warn",
+                      reason=f"limits_job decides for {len(on)} account{'' if len(on) == 1 else 's'}: {', '.join(on)}, "
+                             "with no volatility input: the daily step and k_vol of ADR 0039 cannot fire. ADR 0031 is "
+                             "parked; un-parking needs an ATR15 input first")]
     probes = sum(a.probe_only for a in ctx.accounts)
     if not probes:
         return []
     why = "all probe_only" if probes == len(ctx.accounts) else \
         f"{probes} probe_only, {len(ctx.accounts) - probes} without demo ceilings"
-    return [Check(name="limits_coverage", status="warn",
-                  reason=f"limits_job decides for 0 accounts ({why}); ADR 0031 controller inactive: no adaptive "
-                         "limits, no minimum-lot exploration budget (Amendment A1), no volatility regime")]
+    return [Check(name="limits_coverage", status="ok",
+                  reason=f"limits_job decides for 0 accounts ({why}); ADR 0031 parked: no adaptive limits; a "
+                         "probe_only account trades its demo ceilings")]
 
 
 __all__ = ["UNATTRIBUTED", "EngineFacts", "adaptive_enabled", "dynamic_enabled", "bounds_for", "build_evidence",

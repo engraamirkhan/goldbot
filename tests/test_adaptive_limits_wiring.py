@@ -274,22 +274,28 @@ def _cov(*refs: AccountRef, settings: Any = S) -> Any:
                                 get_secret=lambda k: None)
 
 
-def test_the_coverage_check_warns_when_the_limits_job_decides_for_no_account():
-    """Cycle 2026-12-05: every demo account was probe_only, so the nightly limits_job ran "ok" while deciding for
-    nobody, a silent off-switch of ADR 0031. A WARN, never a FAIL: probe_only is intentional."""
+def test_the_coverage_check_reports_the_parked_controller_without_a_standing_warning():
+    """Finding TWIN-REPORT-RESIDUALS: ADR 0031 is parked (2026-12-21) and every demo account is probe_only, so 0
+    decided accounts is the ruled state. It is still said (never silent, cycle 2026-12-05), as OK: no action is due."""
     probes = [AccountRef(account_id=n, probe_only=True) for n in ("icm-probe", "vantage-demo")]
     (c,) = check_limits_coverage(_cov(*probes))
-    assert c.name == "limits_coverage" and c.status == "warn"
-    assert c.reason.startswith("limits_job decides for 0 accounts (all probe_only); ADR 0031 controller inactive")
+    assert c.name == "limits_coverage" and c.status == "ok"
+    assert c.reason.startswith("limits_job decides for 0 accounts (all probe_only); ADR 0031 parked")
     (c,) = check_limits_coverage(_cov(probes[0], AccountRef(account_id="icm-live", live=True)))
-    assert c.status == "warn" and "decides for 0 accounts (1 probe_only, 1 without demo ceilings)" in c.reason
-    (c,) = check_limits_coverage(_cov(probes[0], AccountRef(account_id="icm-demo", adaptive=True)))
-    assert c.status == "ok" and "decides for 1 account: icm-demo" in c.reason
+    assert c.status == "ok" and "decides for 0 accounts (1 probe_only, 1 without demo ceilings)" in c.reason
     off = S.model_copy(update={"risk": S.risk.model_copy(update={"adaptive_limits": False})})
     assert check_limits_coverage(_cov(*probes, settings=off)) == []            # switched off on purpose: no news
     assert check_limits_coverage(_cov(AccountRef(account_id="icm-live", live=True))) == []   # no ceilings anywhere
     assert check_limits_coverage(_cov()) == [] and check_limits_coverage(_cov(*probes, settings=None)) == []
     assert health.check_limits_coverage is check_limits_coverage
+
+
+def test_the_coverage_check_warns_when_an_account_turns_adaptive_while_adr_0031_has_no_volatility_input():
+    """ADR 0031 "Volatility input removed 2026-12-25": the controller may not be un-parked without one, because the
+    volatility cut of ADR 0039 (daily step, k_vol 0.5) cannot fire on an unknown ATR15."""
+    (c,) = check_limits_coverage(_cov(AccountRef(account_id="icm-probe", probe_only=True),
+                                      AccountRef(account_id="icm-demo", adaptive=True)))
+    assert c.status == "warn" and "decides for 1 account: icm-demo" in c.reason and "no volatility input" in c.reason
 
 
 # ---------------------------------------------------------------------------------------------- the engine side
