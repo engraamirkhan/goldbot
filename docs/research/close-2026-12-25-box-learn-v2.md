@@ -14,7 +14,7 @@ These are development scores on 2012-17 out-of-fold rows; they do not prove that
 The neural net failed its seed gate in 7 of 8 cells. The eighth (real rows only, 1h) won 71.8 % against 75.5 % needed, -0.051 R.
 
 **Diagnostics** (0 K, run once at 5f6862ce, note `diagnostics-2026-12-25-box-learn-v2-round2.md`). C1 at 15m: gross +0.290 ATR of
-T a trade, costs 0.282, net +0.008. The upper half of its predictions did no better than the lower half at 15m (+0.000) and 1h
+T a trade, costs 0.281, net +0.008. The upper half of its predictions did no better than the lower half at 15m (+0.000) and 1h
 (-0.037); at 4h it did (+0.132). Neither stop rule fired. The "close 15m before the rollover" configuration was dropped.
 
 **Why it stops.** The research director allowed one last configuration, relabelled with measured stop costs, only if the quant

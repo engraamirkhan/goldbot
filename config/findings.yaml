@@ -896,7 +896,7 @@ findings:
       lines (ruling-2026-12-15-focus.md section 4). It now closes on the box-learn-v1 five-seed gate verdict recorded
       with the Stage B read (verdict due 12-23), or an ABSTAIN/leak-suite stop recorded, in which case it moves with
       the Stage B rerun
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-25, evidence: "Five-seed gate verdict recorded with the box-learn-v2 round 2 read (key fffef74871c5, 2026-12-24): the neural net failed in 7 of 8 cells and passed only C0 1h, which was NOT_QUALIFIED. LightGBM had no five-seed test (ruling 2026-12-24 (b), section 5). The gate measures agreement of decisions across seeds, not the sign of the edge. No fitted model is served (brain read 2026-12-25: 0 champions; self_retrain_models 21 shadow, 1 demoted), so none is unstable. model_quality.servable_reasons refuses any new fitted model without a passing seed_stability verdict over at least 5 seeds."}}
 
   - id: GM3-PARAM-SHIFT
     title: Every promoted strategy stays net positive at -20/-10/+10/+20 % of each declared parameter
@@ -1630,6 +1630,14 @@ findings:
     # 2026-12-25: every open update is in one pull request (web, uv.lock, setup-node); the two advisories with no fixed
     # version are read in docs/ops/advisory-readings.md. From now on the check counts the open update PRs daily.
     check: {fn: github_update_prs_fresh, params: {max_days: 7}}
+
+  - id: BOXLEARN-CLOSED-IN-CODE
+    title: The closed box-learn families refuse every new start and learn PASS in the read ledger code
+    owner: ml-researcher
+    severity: medium
+    due: 2027-01-08
+    source: "quant review of carrier/cycle-1225b 2026-12-25: the line closed on paper only. Rounds 3 and 4 of box_learn_v2 can still be started, and record_learn_pass accepts any cells for box_learn_v1/model although its verdict is NOT_READY, which would unlock its test_old booking. Pass: a test shows that windows.record_read_once and record_learn_pass refuse box_learn_v1/model, box_learn_v1/rules and box_learn_v2/model, with the closing note named in the error; reopening needs a new card and a new family"
+    check: {fn: manual, params: {}}
 
   - id: CYCLE-SIGNIN-EXPIRY
     title: The Claude sign-in the unattended cycle runs under ends between 2026-12-31 and 2027-01-03; no cycle runs after it
