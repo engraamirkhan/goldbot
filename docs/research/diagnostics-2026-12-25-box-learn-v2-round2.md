@@ -1,6 +1,7 @@
 # box-learn-v2 round 2: fixed diagnostics on the saved decisions
 
-Status: **DRAFT, needs the quant's signature before it is run.** Written before the script was run.
+Status: **signed by the quant-reviewer, 2026-12-25** (reviewed at 012a18a6). 0 K, one run, no change after it.
+Written before the script was run.
 Known beforehand: round 2's reported statistics, and C1's mean 15m prediction for kept trades (+0.136 ATR), compared with
 the reported +0.008.
 Authority: ruling 2026-12-24 (b), section 2 (0 K). Script: `scripts/research/box_learn_diagnostics.py`. Run once, output in one fixed
