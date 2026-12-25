@@ -1596,3 +1596,11 @@ findings:
     due: 2027-01-15
     source: "quant review 2026-12-24: a reference still resolves when a later standing trial of the same config_hash records a verdict that is not a pass, or when TrialRegistry.record_verdict decides stop on the cited trial. No exposure today (only GD-1 is an evaluated pass, on one trial). Pass: both refuse the reference, with tests; GD1D and GD1P still resolve on the brain registry. No new evidence row before it lands"
     check: {fn: manual, params: {}}
+
+  - id: CYCLE-SIGNIN-EXPIRY
+    title: The Claude sign-in the unattended cycle runs under ends between 2026-12-31 and 2027-01-03; no cycle runs after it
+    owner: sre
+    severity: high
+    due: 2026-12-30
+    source: "scorecard 2026-12-25: every cycle log since 12-25 10:31 UTC starts 'this sign-in ends between 2026-12-31 and 2027-01-03 ... use claude setup-token for unattended jobs'. After that date launchd starts the cycle and it cannot authenticate, so health, reconcile, deploys and the G3 read on 2027-01-15 stop with no alert. A CLI sign-in is an owner action (memory claude-runs-deploys). Pass: a cycle log after 2027-01-03 with no auth error and the warning gone, or a long-lived token in use for the cycle; until then the cycle prompt reports the days left"
+    check: {fn: manual, params: {}}
