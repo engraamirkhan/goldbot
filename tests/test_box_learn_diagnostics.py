@@ -94,6 +94,20 @@ def test_gate_failed_cells_are_never_scored(D: ModuleType) -> None:
     assert D.scored_cells(v) == [("C0/nn", "1h"), ("C1/lightgbm", "1d")]
 
 
+def test_only_the_scored_cells_events_reach_the_label_query(D: ModuleType) -> None:
+    nn = pd.DataFrame({"idx": [0, 1, 2], "tf": ["15m", "1h", "1h"], "kept": [True, True, False]})
+    lgb = pd.DataFrame({"idx": [3], "tf": ["4h"], "kept": [True]})
+    ids = np.array(["nn15", "nn1h", "skipped", "lgb4h"])
+    assert D.kept_ids({"C0/nn": nn, "C1/lightgbm": lgb}, [("C0/nn", "1h"), ("C1/lightgbm", "4h")], ids) == ["lgb4h", "nn1h"]
+
+
+def test_the_ranking_split_does_not_compare_years(D: ModuleType) -> None:
+    k = D.trades(*made(), SPEC)
+    late = (np.arange(len(k)) >= 20)                                 # a fold with higher predictions and better trades
+    k["year"], k["net"] = np.where(late, 2013, 2012), np.where(late, 1.0, -1.0)
+    assert D.report(k, BM.FROZEN)["upper_minus_lower"] == pytest.approx(0.0, abs=0.06)
+
+
 def cell(diff: float, gross: float, swap: float = 0.1, roll: float = 0.5, stop: float = 0.5) -> dict[str, Any]:
     return {"upper_minus_lower": diff, "cost": {"gross": {"mean": gross}, "swap": {"mean": swap}}, "past_rollover": roll,
             "exit": {"stop": {"share": stop}}}

@@ -11,7 +11,7 @@ import hashlib
 import json
 import pickle
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +27,7 @@ from goldbot.research import box_learn_model as BM  # noqa: E402
 from goldbot.research import windows as WN  # noqa: E402
 
 V2 = Path.home() / "tmp" / "box-learn" / "v2"
+OUT = V2 / "stage-b" / "diagnostics.json"                    # one place: read once
 NOTE = ROOT / "docs" / "research" / "diagnostics-2026-12-25-box-learn-v2-round2.md"
 SIGNED = "Status: **signed by the quant-reviewer"
 LABELS = ["event_id", "entry", "stop", "exit", "status", "stop_dist", "exit_reason", "nights", "gross_usd", "cost_usd",
@@ -36,6 +37,15 @@ LABELS = ["event_id", "entry", "stop", "exit", "status", "stop_dist", "exit_reas
 def scored_cells(verdict: Mapping[str, Any]) -> list[tuple[str, str]]:
     """(config/learner, T) of every cell whose outcomes the round took: a failed seed gate leaves `kept_atr` None."""
     return [(c, tf) for c, tfs in verdict["cells"].items() for tf, s in tfs.items() if s["kept_atr"] is not None]
+
+
+def kept_ids(frames: Mapping[str, pd.DataFrame], want: Sequence[tuple[str, str]], ids: np.ndarray) -> list[str]:
+    """The events whose label rows are loaded: the kept decisions of the scored cells, never those of another T."""
+    out: set[str] = set()
+    for c, tf in want:
+        f = frames[c]
+        out |= set(ids[f.loc[f["kept"].to_numpy(bool) & (f["tf"].astype(str) == tf).to_numpy(), "idx"].to_numpy(int)])
+    return sorted(out)
 
 
 def trades(fr: pd.DataFrame, event_ids: np.ndarray, labels: pd.DataFrame, entries: pd.DataFrame, spec: BL.LabelSpec
@@ -88,7 +98,8 @@ def report(k: pd.DataFrame, spec: BM.ModelSpec) -> dict[str, Any]:
     f = k[k["filled"]]
     rank = k["best"].rank(method="first").to_numpy() - 1
     dec = (rank * 10 // len(k)).astype(int)
-    up = rank >= len(k) / 2
+    by = k.groupby("year")["best"]                                   # each year is its own fold and fit
+    up = (by.rank(method="first") > by.transform("size") / 2).to_numpy()
     return {
         "cost": {c: _mean(f, c, spec) for c in ("gross", "round_trip", "overshoot", "swap", "net")},
         "deciles": [{"decile": d + 1, "n": int((dec == d).sum()), "predicted": float(k["best"][dec == d].mean()),
@@ -117,16 +128,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--stage-a", type=Path, default=V2 / "stage-a")
     p.add_argument("--synth", type=Path, default=V2 / "synth")
     p.add_argument("--read", type=Path, default=V2 / "stage-b")
-    p.add_argument("--out", type=Path, default=V2 / "stage-b" / "diagnostics.json")
     a = p.parse_args(argv)
     import pyarrow.parquet as pq
 
     from scripts.research import box_learn_stage_b as S
     if SIGNED not in NOTE.read_text():
         raise SystemExit("REFUSED: the note is not signed")
-    S.clean_commit()
-    if a.out.exists():
-        raise SystemExit(f"REFUSED: {a.out} exists, the diagnostics are read once")
+    commit = S.clean_commit()
+    S.require_ledger(a.ledger)
+    if OUT.exists():
+        raise SystemExit(f"REFUSED: {OUT} exists, the diagnostics are read once")
     raw, blob = (a.read / "history_read.json").read_bytes(), (a.read / "decisions.pkl").read_bytes()
     rows = [json.loads(x) for x in a.ledger.read_text().splitlines() if x.strip()]
     mine = {r["status"]: r["ref"] for r in rows if r["family"] == BM.FAMILY_MODEL and r.get("round") == 2
@@ -140,9 +151,8 @@ def main(argv: list[str] | None = None) -> int:
     ids = inp.events["event_id"].to_numpy()
     want = scored_cells(verdict)
     use = {c: fits[c].frame for c in {c for c, _ in want}}
-    kept = np.unique(np.concatenate([ids[f.loc[f["kept"].to_numpy(bool), "idx"].to_numpy(int)] for f in use.values()]))
     labels = pq.read_table(a.stage_a / "learn" / "labels.parquet", columns=LABELS,
-                           filters=[("event_id", "in", list(kept))]).to_pandas()
+                           filters=[("event_id", "in", kept_ids(use, want, ids))]).to_pandas()
     entries = pd.read_parquet(a.stage_a / "learn" / "entries.parquet", columns=["event_id", "entry", "entry_mid"])
     cells: dict[str, Any] = {}
     for c, tf in want:
@@ -150,8 +160,9 @@ def main(argv: list[str] | None = None) -> int:
         k = trades(fr[fr["tf"].astype(str) == tf], ids, labels, entries, lspec)
         check(k, verdict["cells"][c][tf], f"{c}/{tf}")
         cells[f"{c}/{tf}"] = report(k, BM.FROZEN)
-    S.write_atomic(a.out, json.dumps({"cells": cells, "readings": readings(cells)}, indent=2).encode())
-    print(f"wrote {a.out}")
+    S.write_atomic(OUT, json.dumps({"commit": commit, "note_sha256": hashlib.sha256(NOTE.read_bytes()).hexdigest(),
+                                    "cells": cells, "readings": readings(cells)}, indent=2).encode())
+    print(f"wrote {OUT}")
     return 0
 
 
