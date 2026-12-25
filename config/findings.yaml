@@ -1230,7 +1230,7 @@ findings:
     due: 2027-01-15
     # Binding date: before the round 2 booking, whichever is first
     source: "docs/research/ruling-2026-12-24-box-learn-rounds.md sections 1.5 and 9. Pass: section 1.5 items 1-4 are built test-first. One full permuted-label run through `history_read` exits 0 in the exact environment and commit of the read, with the lock hash recorded. A test shows that a missing torch refuses before booking."
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-24, evidence: "Passed before the booking of trials 3487-3503. The whole read path ran on permuted labels over 15m, 1h, 4h and 1d with both learners and completed (rehearsal at 4e9526b5, the commit of the read, uv.lock sha256 4dbab0b65edb, 14,660 s), after a first rehearsal crashed at the seal guard and was repaired (erratum 1). Decisions are saved before the scoring row, which alone spends the look. test_box_learn_stage_b.py shows a missing torch refuses at preflight. The read then completed on 2026-12-24 with its verdict in the ledger."}}
 
   - id: BXL-LIVE-BOX-WINDOW
     title: The live box window (329 bars) can hold stale or no boxes where history has them
