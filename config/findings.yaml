@@ -1627,7 +1627,9 @@ findings:
     severity: high
     due: 2026-12-28
     source: "cycle 2026-12-24: update PRs opened since 2026-11-29 were never merged and no finding tracked them (see private notes). Pass: every open update PR is merged with CI green or closed with a dated reason, web and Python; an update with no fixed version has a written reading from the security-reviewer; the daily findings check counts update PRs older than 7 days"
-    check: {fn: manual, params: {}}
+    # 2026-12-25: every open update is in one pull request (web, uv.lock, setup-node); the two advisories with no fixed
+    # version are read in docs/ops/advisory-readings.md. From now on the check counts the open update PRs daily.
+    check: {fn: github_update_prs_fresh, params: {max_days: 7}}
 
   - id: CYCLE-SIGNIN-EXPIRY
     title: The Claude sign-in the unattended cycle runs under ends between 2026-12-31 and 2027-01-03; no cycle runs after it
