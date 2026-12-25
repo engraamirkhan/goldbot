@@ -236,3 +236,56 @@ def test_the_key_levels_feature_is_opt_in_and_needs_the_whole_series(bars_1m):
     finally:
         registry.FEATURES.clear()
         registry.FEATURES.update(feats)
+
+
+# ------------------------------------------------------------------------------------------- per-decision prefix (box-learn-v1 §B4)
+def _zone_tuple(z: kl.KeyZone) -> tuple:
+    return (z.price, z.lo, z.hi, z.role, z.strength, z.strength_pct, z.flipped, z.tfs, z.touches)
+
+
+def _decisions(bars_1m: pd.DataFrame, n: int, seed: int) -> list[pd.Timestamp]:
+    """Seeded decision times: closes of 15m / 1h / 4h bars after the ATR(1d) warm-up (decision_utc = a bar's close)."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for tf in ("15m", "1h", "4h"):
+        vis = _vis(mid(resample_bars(bars_1m, tf))).iloc[:-1]          # the last bar may be partial
+        vis = vis[vis >= vis.iloc[0] + pd.Timedelta(days=21)]
+        out += [vis.iloc[int(i)] for i in rng.choice(len(vis), size=n, replace=False)]
+    return out
+
+
+def test_key_zones_at_a_decision_are_bit_identical_when_history_is_cut_at_the_decision(bars_1m):
+    """box-learn-v1 §B4 (quant rev 4 finding 5): for seeded decisions, cut the bar history at decision_utc (every 1m
+    bar closing after it removed) and rebuild the book: every zone's price, edges, role, strength and strength_pct
+    must be bit-identical to the full-history book at that decision, and so must the per-decision frame."""
+    times = _decisions(bars_1m, n=4, seed=20261215)
+    full_frame = kl.key_level_frame(bars_1m, at=pd.DatetimeIndex(times).sort_values())
+    for t in times:
+        head = bars_1m[_vis(bars_1m) <= t].reset_index(drop=True)
+        assert len(head) < len(bars_1m)
+        cut, full = kl.zones_asof(head, t), kl.zones_asof(bars_1m, t)
+        assert full.zones and full.atr_1d is not None
+        assert (cut.as_of, cut.price, cut.atr_1d, cut.pct_ready) == (full.as_of, full.price, full.atr_1d, full.pct_ready)
+        assert [_zone_tuple(z) for z in cut.zones] == [_zone_tuple(z) for z in full.zones]
+        row = full_frame[full_frame["available_utc"] == t].reset_index(drop=True)
+        part = kl.key_level_frame(head, at=pd.DatetimeIndex([t]))
+        pd.testing.assert_frame_equal(part, row,
+                                      check_exact=True)
+
+
+def test_the_full_history_book_of_every_zone_at_a_decision_equals_the_book_rebuilt_on_the_cut_history(bars_1m):
+    """box-learn-v1 §B4, the every-zone leg: `box_learn_candidates.zone_books` evaluates the book once over the FULL
+    history at each decision; cutting the history at the decision and rebuilding (`zones_asof` on the cut bars) must
+    give every zone's price, edges, role, strength and strength_pct bit-identically."""
+    from goldbot.research.box_learn_candidates import ROLE_CODE, zone_books
+    times = sorted(_decisions(bars_1m, n=4, seed=20261215))
+    books = zone_books(bars_1m, pd.DatetimeIndex(times))
+    for t, bk in zip(times, books, strict=True):
+        head = bars_1m[_vis(bars_1m) <= t].reset_index(drop=True)
+        cut = kl.zones_asof(head, t)
+        assert bk is not None and cut.zones
+        got = [(p, lo, hi, r, s, None if np.isnan(q) else q, f) for p, lo, hi, r, s, q, f in
+               zip(bk.price, bk.lo, bk.hi, bk.role, bk.strength, bk.strength_pct, bk.flipped, strict=True)]
+        want = [(z.price, z.lo, z.hi, ROLE_CODE[z.role], z.strength, z.strength_pct, z.flipped) for z in cut.zones]
+        assert got == want
+        assert (bk.close, bk.atr_1d, bk.pct_ready) == (cut.price, cut.atr_1d, cut.pct_ready)

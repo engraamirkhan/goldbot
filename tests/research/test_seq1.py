@@ -180,7 +180,7 @@ def test_seq1_imports_without_torch_and_no_core_module_imports_torch():
     names = {a.name for n in top for a in n.names} | {n.module for n in top if isinstance(n, ast.ImportFrom)}
     assert not any(str(x).startswith("torch") for x in names)
     users = [p for p in (ROOT / "goldbot").rglob("*.py")
-             if p.name != "seq1.py" and "import torch" in p.read_text()]
+             if p.name not in ("seq1.py", "box_learn_nn.py") and "import torch" in p.read_text()]
     assert users == []
 
 
