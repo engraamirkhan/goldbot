@@ -288,6 +288,7 @@ LIVE_KEY_FILES = {
     "goldbot/data/store.py", "goldbot/engine/book_backfill.py", "goldbot/engine/runner.py", "goldbot/engine/books.py", "goldbot/engine/history.py",
     "goldbot/instruments.py", "goldbot/ops/jobs.py", "goldbot/ops/long_history.py", "goldbot/research/arm_integrity.py",
     "goldbot/research/har_abstention.py", "scripts/quarantine_tz_ticks_2026_10_26.py",
+    "goldbot/research/box_learn_labels.py",      # names the table as the source of one fixed GBPUSD rate, never reads it
 }
 
 

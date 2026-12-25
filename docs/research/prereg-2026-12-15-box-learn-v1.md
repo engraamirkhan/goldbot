@@ -774,6 +774,29 @@ session x side" and the kills. This erratum adds what they leave open. It change
 28. **Kills: unchanged** (§A4 and ADR 0125 §7): £150 loss cap; 3 disaster-stop exits in 5 session days; fill-minus-
     replay mean below -0.3 R over >= 50 fills; the control stops recording. The read adds none.
 
+## Card errata rev 5e (2026-12-17, quant-ruled, outcome-blind, K-neutral)
+
+34. **The learn read of 2026-12-16 stopped at the leak suite.** The read key 6fc9a51d… was booked at 08:54 UTC. The
+    per-event prefix leg (§B4) failed in all 6 window x T cells, so no model was fitted and no OOF outcome, model
+    statistic or verdict was computed or seen. The log shows only the fill leg's counts of filled entries.
+35. **Cause: the test harness, not the data.** When a break bar's last minute has no quote, no minute is visible at
+    the bar's close, so the rebuild from cut minutes could not tell that the bar was over and returned no row. This is
+    32-35 % of learn_old candidates and 1-3 % of learn candidates. The rebuild now receives decision_utc as its clock
+    (`as_of`). The clock decides only whether the decision bar is complete; every compared value still comes from
+    minutes visible at or before decision_utc. The engine also closes bars by clock.
+36. **The prefix leg covers the features too.** On the same 500 seeded events per T (seed 20261215), the pool columns
+    not masked by item 20 are rebuilt from the cut minutes and must be bit-identical to the stored feature rows, with
+    every decision-time candidate column. Pass = every event and column in all 6 cells. Any miss stops the read.
+37. **One resume, same key.** The read resumes once under key 6fc9a51d…, with the spec, code files, events, labels and
+    C5 mask unchanged. The data legs run before the resume is booked; a failure there does not spend it. The sha256 of
+    every input file is written in the ledger row. After the resume is booked there is no further run: a crash with
+    no saved verdict, or a failed model leak leg, is NOT_READY for every T and §10 applies.
+38. **Bars with missing final minutes stay in.** A missing final minute may be a quiet market or a feed hole; the
+    history cannot tell them apart. No row is dropped. The read reports, per T, the share of OOF candidates with no
+    minute at the close and with >= 15 minutes missing; this is descriptive and decides nothing.
+39. **Unchanged:** menu, folds, controls, gates, floors, reading rule (§B5), K. The read's artifact still names errata
+    45c77e76, because that constant is inside the hashed code. Harness commit: 0ee55345.
+
 ## Card errata rev 5d (2026-12-17, outcome-blind and label-blind: no BXL/BXLC row exists; K-neutral)
 
 Quant review of the DR carrier, F1, F4, F6, F7 and F9. It fixes the population, dates, label rule and reporting of the
@@ -865,6 +888,7 @@ read key): `LabelSpec().label_hash()` equals both Stage A manifests' label hash 
     bars file, the calendar and legs-passed.json go into the booking ref (L5); the fill leg and upstream PIT tests
     still run inside the read (L6); no legs process runs at the read (L7). It applies only once the quant re-signs the
     built change as harness-only before the booking (tests first, L8); otherwise the remaining legs rerun in full.
+
 45. **Stage B stopped before any read (2026-12-24, quant-ruled, outcome-blind).** The resume booked 2026-12-24 07:18
     UTC under key 6fc9a51d stopped in the shuffle leg (torch missing from the environment) before any fit or statistic
     on unpermuted labels. By item 37 the verdict is **NOT_READY for 15m, 1h and 4h: execution failure, not read**.

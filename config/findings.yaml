@@ -896,7 +896,7 @@ findings:
       lines (ruling-2026-12-15-focus.md section 4). It now closes on the box-learn-v1 five-seed gate verdict recorded
       with the Stage B read (verdict due 12-23), or an ABSTAIN/leak-suite stop recorded, in which case it moves with
       the Stage B rerun
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-25, evidence: "Five-seed gate verdict recorded with the box-learn-v2 round 2 read (key fffef74871c5, 2026-12-24): the neural net failed in 7 of 8 cells and passed only C0 1h, which was NOT_QUALIFIED. LightGBM had no five-seed test (ruling 2026-12-24 (b), section 5). The gate measures agreement of decisions across seeds, not the sign of the edge. No fitted model is served (brain read 2026-12-25: 0 champions; self_retrain_models 21 shadow, 1 demoted), so none is unstable. model_quality.servable_reasons refuses any new fitted model without a passing seed_stability verdict over at least 5 seeds."}}
 
   - id: GM3-PARAM-SHIFT
     title: Every promoted strategy stays net positive at -20/-10/+10/+20 % of each declared parameter
@@ -1230,7 +1230,7 @@ findings:
     due: 2027-01-15
     # Binding date: before the round 2 booking, whichever is first
     source: "docs/research/ruling-2026-12-24-box-learn-rounds.md sections 1.5 and 9. Pass: section 1.5 items 1-4 are built test-first. One full permuted-label run through `history_read` exits 0 in the exact environment and commit of the read, with the lock hash recorded. A test shows that a missing torch refuses before booking."
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-24, evidence: "Passed before the booking of trials 3487-3503. The whole read path ran on permuted labels over 15m, 1h, 4h and 1d with both learners and completed (rehearsal at 4e9526b5, the commit of the read, uv.lock sha256 4dbab0b65edb, 14,660 s), after a first rehearsal crashed at the seal guard and was repaired (erratum 1). Decisions are saved before the scoring row, which alone spends the look. test_box_learn_stage_b.py shows a missing torch refuses at preflight. The read then completed on 2026-12-24 with its verdict in the ledger."}}
 
   - id: BXL-LIVE-BOX-WINDOW
     title: The live box window (329 bars) can hold stale or no boxes where history has them
@@ -1627,6 +1627,16 @@ findings:
     severity: high
     due: 2026-12-28
     source: "cycle 2026-12-24: update PRs opened since 2026-11-29 were never merged and no finding tracked them (see private notes). Pass: every open update PR is merged with CI green or closed with a dated reason, web and Python; an update with no fixed version has a written reading from the security-reviewer; the daily findings check counts update PRs older than 7 days"
+    # 2026-12-25: every open update is in one pull request (web, uv.lock, setup-node); the two advisories with no fixed
+    # version are read in docs/ops/advisory-readings.md. From now on the check counts the open update PRs daily.
+    check: {fn: github_update_prs_fresh, params: {max_days: 7}}
+
+  - id: BOXLEARN-CLOSED-IN-CODE
+    title: The closed box-learn families refuse every new start and learn PASS in the read ledger code
+    owner: ml-researcher
+    severity: medium
+    due: 2027-01-08
+    source: "quant review of carrier/cycle-1225b 2026-12-25: the line closed on paper only. Rounds 3 and 4 of box_learn_v2 can still be started, and record_learn_pass accepts any cells for box_learn_v1/model although its verdict is NOT_READY, which would unlock its test_old booking. Pass: a test shows that windows.record_read_once and record_learn_pass refuse box_learn_v1/model, box_learn_v1/rules and box_learn_v2/model, with the closing note named in the error; reopening needs a new card and a new family"
     check: {fn: manual, params: {}}
 
   - id: CYCLE-SIGNIN-EXPIRY

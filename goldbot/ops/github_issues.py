@@ -72,6 +72,13 @@ class GitHubIssues:
             raise GitHubError("GitHub repository: not an object")
         return got
 
+    def open_pulls(self) -> list[dict[str, Any]]:
+        """The open pull requests, oldest first, one page of 100 (read-only; `github_update_prs_fresh`)."""
+        got = self._call("GET", "/pulls?state=open&sort=created&direction=asc&per_page=100")
+        if not isinstance(got, list):
+            raise GitHubError("GitHub pulls: not a list")
+        return [p for p in got if isinstance(p, dict)]
+
     def open_issue(self, label: str, title: str, body: str) -> str:
         """A new issue labelled `label` (the monthly review: one issue a month, closed once it is cleared)."""
         got = self._call("POST", "/issues", {"title": title[:250], "body": body[:MAX_BODY], "labels": [label]})

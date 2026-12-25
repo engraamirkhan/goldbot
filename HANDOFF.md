@@ -10,6 +10,12 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   volatility input (ADR 0031 "Volatility input removed 2026-12-25").
 - `limits_coverage` reads OK while every demo account is probe_only and the ADR is parked; it WARNs, and the owner is
   told, when an account turns adaptive (TWIN-REPORT-RESIDUALS). New row: UPDATE-PR-AGE-RESET.
+- box-learn-v2 is closed with no qualifying model; its card, rulings, read code and closing note are now on `main`
+  (`docs/research/close-2026-12-25-box-learn-v2.md`). Nothing in the engine imports it and it sends no order.
+- Dependencies are on patched versions (vite, cross-spawn, minimatch, undici, zod, semver, filelock). Two advisories have no fixed
+  version yet and are read in `docs/ops/advisory-readings.md`. The findings check fails when an update PR is open over 7 days.
+- Web tests: jsdom 31 has a real `matchMedia` (1024 px). `web/src/test/setup.ts` removes it, so a test sees the phone layout
+  unless it stubs `matchMedia`.
 - Exits (EXITS-PER-POSITION-TRY, widened): after about 1,054 refused tries in a row the close-retry wait overflowed, and
   the other closes and the kill switch of that tick could be skipped. The wait is now clamped
   (`close_retry.backoff_s`), every exit loop isolates each position (`goldbot/engine/exit_guard.py`), and
