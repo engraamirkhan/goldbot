@@ -329,7 +329,7 @@ findings:
       Re-dated 2026-12-17 from 2026-12-19 to 2026-12-30 (program-director) - the twin_report items are moot (job
       removed, ruling-2026-12-15-focus.md section 4). Only the limits_coverage warn scope is left, still a standing
       WARN on 2026-12-17, dated with the W3 engine wave
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-25, evidence: "twin_report items moot since 2026-12-17 (job removed). limits_coverage: the check, run on the tracked accounts (3 enabled demo accounts, all probe_only), still returned the standing WARN, although ADR 0031 has been parked since 2026-12-21. Branch fix/atr15-limits-1225: 0 decided accounts because of probe_only now reads OK and names the parked ADR; WARN moved to an account that turns adaptive without a volatility input. The broad warn reverted in PR 613 is not back: accounts neither adaptive nor probe_only still give no line. tests/test_adaptive_limits_wiring.py test_the_coverage_check_reports_the_parked_controller_without_a_standing_warning and test_the_coverage_check_warns_when_an_account_turns_adaptive_while_adr_0031_has_no_volatility_input. Brain health to be read after the deploy"}}
 
   - id: P10-OCT-REVIEW
     title: October monthly review rebuilt with the #394 fix and its flags closed
@@ -634,7 +634,7 @@ findings:
     # with ADR 0031 parked (ADR0031-REPLAY option b). Implementer and trading-safety choose. No trading effect today.
     # Pass: a brain limits_job record after the W3 deploy shows atr15 non-None computed from the broker feed, or a
     # merged W3 commit removes the ATR15 read from limits_job and ADR 0031 reads Status: parked
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-25, evidence: "option b (cto ruling 2026-12-21 s.3), effective with the merge of branch fix/atr15-limits-1225 (commit b35b6f7c): limits_job and limits_replay read no ATR15, atr15_stats and atr15_daily_stats deleted; ADR 0031 reads Status: parked. Unknown ATR15 gives what the brain gave every night: vol_high None, k_vol 1, minimum-lot cap off, also with a fresh year of bars in the store (tests/test_adaptive_limits_wiring.py test_a_fresh_year_of_bars_no_longer_gives_the_job_an_atr15_so_the_minimum_lot_cap_stays_off). Looser only than a KNOWN ATR15 at its 1-year high (daily step and k_vol 0.5 cannot fire), on no account while parked; ADR 0031 makes a volatility input a condition to un-park and limits_coverage WARNs without one"}}
 
   - id: CLOSED-TRADES-ABSENT
     title: Missing closed-trade evidence raises a dq_event instead of silently feeding the controller and reports an empty record

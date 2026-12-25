@@ -5,6 +5,11 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- The parked limits job (ADR 0031) reads no ATR15 (ATR15-STORE-COLUMNS, option b). Volatility stays unknown, as on the
+  brain every night: `vol_high` None and the minimum-lot cap off. An unknown ATR15 never cuts a limit, so un-parking
+  ADR 0031 now also needs a volatility input (ADR 0031 "Volatility input removed 2026-12-25").
+- `limits_coverage` reads OK while every demo account is probe_only and the ADR is parked; it WARNs when an account turns
+  adaptive without a volatility input (TWIN-REPORT-RESIDUALS).
 - Exits (EXITS-PER-POSITION-TRY, widened): after about 1,054 refused tries in a row the close-retry wait overflowed, and
   the other closes and the kill switch of that tick could be skipped. The wait is now clamped
   (`close_retry.backoff_s`), every exit loop isolates each position (`goldbot/engine/exit_guard.py`), and
