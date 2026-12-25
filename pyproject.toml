@@ -6,7 +6,6 @@ requires-python = ">=3.11,<3.12"   # one interpreter everywhere (FR-1, ADR 0060)
 dependencies = [
     "pandas>=2.2",
     "numpy>=1.26",
-    "pillow>=10",        # crops the MT5 capture to the chart pane (goldbot/api/mt5_crop.py)
     "pyarrow>=15",
     "duckdb>=1.0,<3",
     "polars>=1.0",
@@ -33,7 +32,10 @@ viz = ["matplotlib>=3.8"]
 research-data = ["openpyxl>=3.1", "xlrd>=2.0"]
 # Local / ops-VM only: the SEQ-1 TCN (goldbot/research/seq1.py imports it lazily, so the core suite and CI run without
 # it). CPU wheels: Linux resolves from the PyTorch CPU index (below), macOS wheels are CPU builds on PyPI.
-dl = ["torch>=2.5"]
+dl = [
+    "shap>=0.51.0",
+    "torch>=2.5",
+]
 dev = [
     "pytest>=8",
     "pytest-xdist>=3.5",
@@ -98,7 +100,7 @@ strict_equality = true
 
 [[tool.mypy.overrides]]
 # third-party packages without type information
-module = ["lightgbm.*", "sklearn.*", "duckdb.*", "MetaTrader5.*", "keyring.*", "telegram.*", "pyotp.*", "polars.*", "structlog.*", "scipy.*", "pyarrow.*", "uvicorn.*", "matplotlib.*", "PIL.*", "torch", "torch.*"]
+module = ["lightgbm.*", "sklearn.*", "duckdb.*", "MetaTrader5.*", "keyring.*", "telegram.*", "pyotp.*", "polars.*", "structlog.*", "scipy.*", "pyarrow.*", "uvicorn.*", "matplotlib.*", "PIL.*", "torch", "torch.*", "shap", "shap.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

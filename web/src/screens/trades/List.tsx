@@ -6,7 +6,7 @@
 // "N new · show" pill instead of pushing the rows down. Multi-instrument (UI spec 2026-11-02 §2): the instrument on
 // every row (the phone line starts with it, the table has a Symbol column after Side), the grouped instrument filter
 // (sym=/grp= in the URL, the server's facet as its choices) and chips for it.
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, type UseInfiniteQueryResult, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../../lib/api";
 import { GROUP_WORDS } from "../../lib/instruments";
@@ -75,7 +75,7 @@ export function TradesList({ query, onQuery, onOpen }: Props) {
   );
 }
 
-type Q = ReturnType<typeof useInfiniteQuery<TradesPage, Error, { pages: TradesPage[] }, string[], string | null>>;
+type Q = UseInfiniteQueryResult<{ pages: TradesPage[] }, Error>;
 
 function ListBody({ q, f, onOpen, wide, onClear }: { q: Q; f: Filters; onOpen: (id: string) => void; wide: boolean; onClear: () => void }) {
   const live = q.data?.pages;
