@@ -24,3 +24,13 @@ not explained by an overcharge under that rule. With mean costs the direction re
 
 **Erratum, DSR.** `history_read.json` uses K 3,585; the quant ruled 3,624 (ruling (b), section 3). No verdict changes: the
 largest DSR is 0.0003, and DSR is not in the qualifying rule.
+
+**What was considered next** (research director, 2026-12-25; 0 K, nothing run).
+- *COMEX order flow at the break* was the best candidate for new information. It needed a live trade feed matching the history at
+  no cost (ADR 0125). A desk check on 2026-12-25 (vendor pages and two web searches, not exhaustive) found none: free sources are
+  delayed or end of day, and Databento's live CME plan is listed at 199 USD a month. Not started.
+- *Dollar and real-yield state* fails the director's start rule: its card expects 0.01-0.03 R of lift against 0.03-0.09 R of cost.
+- *Charging history at today's cost-to-ATR ratio* (ADR 0114, still proposed) improves no ranking and is not a reason to retrain on
+  the same inputs. For box entries 2018-25 has been seen by earlier studies, so a fair test needs data recorded after a freeze.
+
+**Reopens on:** a new information source with proven live parity, on a new card.
