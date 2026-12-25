@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from goldbot.data import holdout_guard  # noqa: E402
 from goldbot.research import box_learn_labels as BL  # noqa: E402
 from goldbot.research import box_learn_model as BM  # noqa: E402
 from goldbot.research import windows as WN  # noqa: E402
@@ -149,6 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     verdict, fits = json.loads(raw), pickle.loads(blob)["fits"]
     lspec = BL.LabelSpec()
     inp, _, _ = S.load(a.stage_a, a.synth, list(BM.PRIMARY_TFS), lspec, c5_required=True)
+    holdout_guard.refuse(inp.events, what="box-learn diagnostics", col="decision_utc")   # every row read below is one of these
     ids = inp.events["event_id"].to_numpy()
     want = scored_cells(verdict)
     use = {c: fits[c].frame for c in {c for c, _ in want}}
