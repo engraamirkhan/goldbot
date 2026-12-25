@@ -15,6 +15,12 @@ because the prediction already includes the chance of no fill. Bounds are the ca
 **Guard:** the script first reproduces `filled_kept_n`, `kept_atr`, `cost_r` and `net_usd_per_trade` of the recorded
 verdict, and gross minus the cost parts must equal net on every trade. Any mismatch refuses and prints nothing.
 
+**Run log:** the first run (7781648b, 2026-12-25) was refused by the guard "a kept decision has no scored label row" and
+displayed and wrote no number. Status counts alone, no outcome, gave the cause: 233 kept decisions over the nine cells
+never became a trade (227 NO_BAR, 5 STOP_NOT_BEYOND, 1 NA_STOP). `score` already counts them 0, and the OK rows equal
+the verdict's `filled_kept_n` in all nine cells. Repair: these three statuses join NO_RETEST as "unfilled, 0"; any other
+status, or a missing row, still refuses.
+
 ## The list
 
 1. **Net by cost part:** gross, round trip, stop overshoot, swap, net. *Departure from the ruling's wording:* the labels

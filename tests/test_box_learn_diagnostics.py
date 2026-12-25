@@ -65,9 +65,20 @@ def test_a_missing_label_or_a_broken_net_is_refused(D: ModuleType) -> None:
     fr, ids, lab, ent = made()
     with pytest.raises(SystemExit, match="no scored label"):
         D.trades(fr, ids, lab.iloc[:-1], ent, SPEC)
+    with pytest.raises(SystemExit, match="no scored label"):
+        D.trades(fr, ids, lab.assign(status=lab["status"].where(lab.index != 5, BL.TRUNCATED)), ent, SPEC)
     lab["gross_usd"] += 0.5
     with pytest.raises(SystemExit, match="is not the net"):
         D.trades(fr, ids, lab, ent, SPEC)
+
+
+@pytest.mark.parametrize("status", [BL.NO_BAR, BL.STOP_NOT_BEYOND, BL.NA_STOP])
+def test_a_decision_that_never_became_a_trade_counts_zero(D: ModuleType, status: str) -> None:
+    fr, ids, lab, ent = made()
+    lab.loc[5, "status"] = status
+    lab.loc[5, ["gross_usd", "cost_usd", "swap_usd", "net_usd", "net_atr"]] = np.nan
+    k = D.trades(fr, ids, lab, ent, SPEC)
+    assert len(k) == 39 and int(k["filled"].sum()) == 37 and k.loc[k["event_id"] == "e5", "net"].tolist() == [0.0]
 
 
 def test_the_recorded_verdict_must_be_reproduced(D: ModuleType) -> None:

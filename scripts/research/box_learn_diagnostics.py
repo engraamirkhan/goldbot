@@ -30,6 +30,8 @@ V2 = Path.home() / "tmp" / "box-learn" / "v2"
 OUT = V2 / "stage-b" / "diagnostics.json"                    # one place: read once
 NOTE = ROOT / "docs" / "research" / "diagnostics-2026-12-25-box-learn-v2-round2.md"
 SIGNED = "Status: **signed by the quant-reviewer"
+# a kept decision that never became a trade: `score` counts it 0, and so does this
+NO_TRADE = (BL.NO_RETEST, BL.NO_BAR, BL.STOP_NOT_BEYOND, BL.NA_STOP)
 LABELS = ["event_id", "entry", "stop", "exit", "status", "stop_dist", "exit_reason", "nights", "gross_usd", "cost_usd",
           "swap_usd", "net_usd", "net_atr"]
 
@@ -59,7 +61,7 @@ def trades(fr: pd.DataFrame, event_ids: np.ndarray, labels: pd.DataFrame, entrie
     n = len(k)
     k = k.merge(labels, on=["event_id", "entry", "stop", "exit"], how="left", validate="one_to_one")
     k = k.merge(entries[["event_id", "entry", "entry_mid"]], on=["event_id", "entry"], how="left", validate="many_to_one")
-    if len(k) != n or not k["status"].isin([BL.OK, BL.NO_RETEST]).all():
+    if len(k) != n or not k["status"].isin([BL.OK, *NO_TRADE]).all():
         raise SystemExit("REFUSED: a kept decision has no scored label row")
     k["filled"] = k["status"] == BL.OK
     f = k["filled"].to_numpy()
