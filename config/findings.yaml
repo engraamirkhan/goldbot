@@ -1142,7 +1142,7 @@ findings:
     title: Every kept consumer of post-2026-12-01 Dukascopy bars is removed, re-pointed to the broker feed or shown not to need them (quant ruling 2026-12-18)
     owner: data-engineer
     severity: medium
-    due: 2026-12-30
+    due: 2027-01-04
     source: RESEARCH-BARS-STALE lane 2026-12-09 (datafeed 429 from brain and Mac), CFO ruling 2026-12-09, ADR 0118 amendment; re-scoped by docs/research/ruling-2026-12-18-bars-and-twin-parity.md (Ruling A)
     # Cycle 2026-12-17, date kept (overdue): the requester-pays route is closed by the owner's no-added-spend decision
     # (ADR 0125 section 5). Left: the broker-bar cost version, quant ruling due 2026-12-18. Brain bars end 2026-12-01.
@@ -1156,6 +1156,10 @@ findings:
     # no store bars_15m (ATR15-STORE-COLUMNS closed either way); (3) bars:dukascopy is OK or reads the weekly probe
     # result citing this ruling, and no other health line WARNs on Dukascopy age; (4) no broker-bar cost version
     # exists, or every one carries basis fill_to_broker_bar with the B4-B6 evidence and a quant signature
+    # 2026-12-26 re-dated from 2026-12-30 (data-engineer, quant): the code parts are done (limits_job reads no bars, cost
+    # refresh reads not_applicable, bars:dukascopy names the ruling). Left: the probe result of one pull with the new
+    # code read on the brain (weekly pull, Saturday 2027-01-02). gates_phase buy-and-hold also reads these bars and fails
+    # closed without them; it is not needed while no arm is in a paper window
     check: {fn: manual, params: {}}
 
   - id: PARITY-RC3-QUARANTINE
@@ -1533,7 +1537,7 @@ findings:
     severity: medium
     due: 2026-12-31
     source: "quant re-review of carrier/focus-dr-1216 2026-12-17 (unasked gap 2): the twin-not-recording kill fires only when the twin records nothing, so a twin that writes half its rows never trips it. Pass: a daily health WARN when a BXLC twin's breaks fall below 0.5x its arm's over 10 sessions (expected ratio 0.89 to 0.98), with a test"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-26, evidence: "Health WARN twin_recording per account when a BXLC twin records under 0.5x its arm's breaks over 10 session days (arm at least 10), quiet while idle or reclaimed (tests/test_twin_recording_health.py); quant GO 2026-12-26, false alarms 4 to 7 percent of windows at 14 breaks"}}
 
   - id: SRE-REPEAT-ALERTS
     title: An alert that repeats on three days opens a finding instead of only another message
@@ -1639,7 +1643,7 @@ findings:
     severity: medium
     due: 2027-01-08
     source: "quant review of carrier/cycle-1225b 2026-12-25: the line closed on paper only. Rounds 3 and 4 of box_learn_v2 can still be started, and record_learn_pass accepts any cells for box_learn_v1/model although its verdict is NOT_READY, which would unlock its test_old booking. Pass: a test shows that windows.record_read_once and record_learn_pass refuse box_learn_v1/model, box_learn_v1/rules and box_learn_v2/model, with the closing note named in the error; reopening needs a new card and a new family"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-26, evidence: "windows.py refuses box_learn_v1/model, box_learn_v1/rules and box_learn_v2/model in every opening writer (read, learn PASS, scoring, veto, round) and names the closing note; old rows stay readable (tests/test_research_windows.py, tests/test_box_learn_model.py, tests/test_box_learn_stage_b.py); quant GO 2026-12-26. Left open on purpose: the trial registry can still count a K row for the family, which only raises K and opens no read"}}
 
   - id: ADAPTIVE-WITHOUT-VOL-REFUSED
     title: An account cannot turn adaptive while the limits job has no volatility input
