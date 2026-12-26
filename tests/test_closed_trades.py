@@ -341,7 +341,11 @@ def test_the_stop_check_backoff_is_capped(tmp_path, monkeypatch):
     at = T0 + pd.Timedelta(minutes=1)
     for _ in range(12):
         eng._stop_check(Tick(ts_utc=at, bid=2000.4, ask=2000.4))
-        at = eng._close_backoff[pid][1]
+        due = eng._close_backoff[pid][1]
+        while at < due:                             # quotes keep coming: a silence would read as a closure's end
+            at += pd.Timedelta(seconds=30)
+            if at < due:
+                eng._stop_check(Tick(ts_utc=at, bid=2000.4, ask=2000.4))
     fails, due = eng._close_backoff[pid]
     eng._stop_check(Tick(ts_utc=at, bid=2000.4, ask=2000.4))
     assert eng._close_backoff[pid][1] - at == pd.Timedelta(seconds=eng.cfg.modify_backoff_max_s)

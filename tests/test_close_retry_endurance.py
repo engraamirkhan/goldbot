@@ -104,7 +104,7 @@ def test_after_1100_looks_at_a_gone_position_a_later_positions_close_is_still_se
     sent = _refuse(pb, set())
     _due(eng, gone)
     now = T0
-    while eng.__dict__.get("_gone_looks", {}).get(gone, 0) < 1_100:
+    while eng._gone_looks.get(gone, 0) < 1_100:
         now += PASS
         eng._retry_closes(now)
         assert now < T0 + pd.Timedelta(hours=3)
@@ -287,7 +287,7 @@ def test_over_a_day_of_refused_closes_missing_deals_and_unreadable_history_every
         if len(eng.decisions) > 5_000:
             eng.decisions.clear()
     assert exits == 144 and eng.tick_errors_total == 0
-    assert close_retry.refusals(eng, refused) > 10_000 and eng.__dict__["_gone_looks"][gone] > 1_100
+    assert close_retry.refusals(eng, refused) > 10_000 and eng._gone_looks[gone] > 1_100
     assert refused in eng._close_due and sent.count(gone) == 0
 
 
