@@ -20,6 +20,7 @@ from goldbot.engine import (
     downtime,
     exploration,
     exploration_pyramid,
+    geo_serve,
     weekend_lane,
 )
 from goldbot.engine.runner import Engine
@@ -245,46 +246,127 @@ def test_a_hold_clock_that_raises_is_a_tick_error_and_never_escapes(held, monkey
     assert eng.tick_errors_total == 1
 
 
+def test_a_geo_ticket_whose_level_raises_never_blocks_the_next_stop(held, monkeypatch) -> None:
+    eng, _, bad, good = held
+    moved = _tightened(eng, monkeypatch, -1)
+    for pid, tr in eng.open.items():
+        tr.agent_id, tr.sl, tr.client_order_id, tr.open_price = exploration.PREFIX + "x", None, str(pid), 2400.0
+        tr.opened_utc = T0
+    tpl = next(i for i, t in enumerate(geo_serve.TEMPLATES) if t.mover != "none")
+    monkeypatch.setattr(geo_serve.exit_policy, "may_move_stop", lambda *a: True)
+    monkeypatch.setattr(geo_serve, "stop_level_r", lambda *a: 0.0)
+    monkeypatch.setattr(geo_serve, "best_r", lambda *a: 1.0)
+    store = SimpleNamespace(decision=lambda cid: SimpleNamespace(       # 99: a template the table no longer has
+        template=99 if cid == str(bad) else tpl, stop_usd=5.0, decision_ns=T0.value))
+    ex = SimpleNamespace(arms={"x": SimpleNamespace(spec=SimpleNamespace(geo_policy=True))}, geo=None, geo_store=store)
+    geo_serve.trail(eng, ex, pd.DataFrame({"ts_utc": [T0]}), T0)          # type: ignore[arg-type]
+    assert moved == [good] and eng.tick_errors_total == 1
+
+
+def test_an_arm_whose_pyramid_units_are_unreadable_never_blocks_the_stops_of_the_next_arm(held, monkeypatch) -> None:
+    eng, _, _, _ = held
+    healed: list[str] = []
+
+    def units(e: Any, arm: Any, group_id: str | None = None) -> dict[str, list[Any]]:
+        if arm.arm_id == "a":
+            raise RuntimeError(BOOM)
+        return {"g": []}
+    monkeypatch.setattr(exploration_pyramid, "open_units", units)
+    monkeypatch.setattr(exploration_pyramid, "group", lambda *a: SimpleNamespace(group_id="g"))
+    monkeypatch.setattr(exploration_pyramid, "heal", lambda e, x, arm, g, now, force=False: healed.append(arm.arm_id))
+    arms = {k: SimpleNamespace(adds=1, arm_id=k) for k in "ab"}
+    ex = SimpleNamespace(arms=arms, retired={"a", "b"}, queue=[], groups={"of_a": None}, ladder={})
+    exploration_pyramid.pyramid(eng, ex, T0, _tick(T0))                   # type: ignore[arg-type]
+    assert healed == ["b"] and eng.tick_errors_total == 1 and ex.groups == {"of_a": None}
+
+
+def test_an_exploration_exit_that_raises_blocks_entries(held, monkeypatch) -> None:
+    eng, _, bad, _ = held
+    for tr in eng.open.values():
+        tr.agent_id = exploration.PREFIX + "gone"                         # no such arm: closed at once
+    _raise_on(monkeypatch, eng, "_try_close", bad)
+    for _ in range(2):
+        exploration.exits(eng, T0)
+    assert set(eng.open) == {bad} and eng.state.tick_error and eng.tick_errors_total == 2
+
+
+def test_a_send_that_cannot_be_resolved_never_blocks_the_reconciliation_of_stops(held, monkeypatch) -> None:
+    eng, pb, _, _ = held
+    for p in pb.positions():
+        eng.open[p.position_id].sl = p.open_price - 5.0
+        assert pb.modify(p.position_id, p.open_price - 50.0, p.tp).ok
+    old = pd.Timestamp.now("UTC") - pd.Timedelta(days=1)
+    eng._orders = {c: SimpleNamespace(status="sending", ts_utc=old) for c in ("bad", "good")}
+    looked: list[str] = []
+
+    def resolve(cid: str, rec: Any, positions: Any) -> None:
+        looked.append(cid)
+        if cid == "bad":
+            raise RuntimeError(BOOM)
+    monkeypatch.setattr(eng, "_resolve_sent", resolve)
+    monkeypatch.setattr(eng, "_save_orders", lambda: None)
+    eng._reconcile(T0 + pd.Timedelta(minutes=5))
+    assert looked == ["bad", "good"] and eng.tick_errors_total == 1
+    assert all(p.sl == eng.open[p.position_id].sl for p in pb.positions())
+
+
+def test_a_reconciliation_that_raises_never_skips_the_rest_of_the_bar_close(held, monkeypatch) -> None:
+    eng, _, _, _ = held
+
+    def boom(*a: Any) -> None:
+        raise RuntimeError(BOOM)
+    monkeypatch.setattr(eng, "_reconcile", boom)
+    eng._manage_open(pd.DataFrame())
+    assert eng.tick_errors_total == 1
+
+
 # ------------------------------------------------------------------------------------------------ structure
-CLOSING = {"_try_close", "_policy_close", "_tighten_stop", "tighten_stop", "_reconcile_modify", "modify", "close",
-           "heal", "rescore"}
-BROKER = {"modify", "close"}            # only as `broker.<name>`: `conn.close()` is no exit
+CLOSING = {"_try_close", "_policy_close", "_tighten_stop", "tighten_stop", "_reconcile_modify", "heal", "rescore",
+           "hard_flats", "weekday_rule"}
+BROKER = {"modify", "close"}            # with an argument, on whatever name the broker has: `conn.close()` is no exit
 
 
-def _exit_calls(node: ast.AST) -> list[str]:
-    out = []
-    for n in ast.walk(node):
-        if not isinstance(n, ast.Call):
+def _exit_calls(nodes: list[Any]) -> list[str]:
+    """The exit calls under `nodes`, those inside a nested loop left to that loop."""
+    out: list[str] = []
+    for n in nodes:
+        if isinstance(n, (ast.For, ast.While)):
             continue
-        name = n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id if isinstance(n.func, ast.Name) else ""
-        on = n.func.value if isinstance(n.func, ast.Attribute) else None
-        if name in BROKER and not (isinstance(on, ast.Attribute) and on.attr == "broker"):
-            continue
-        if name in CLOSING:
-            out.append(name)
+        if isinstance(n, ast.Call):
+            name = n.func.attr if isinstance(n.func, ast.Attribute) else n.func.id if isinstance(n.func, ast.Name) else ""
+            if name in CLOSING or (name in BROKER and isinstance(n.func, ast.Attribute) and n.args):
+                out.append(name)
+        out += _exit_calls(list(ast.iter_child_nodes(n)))
     return out
 
 
+def _guarded(body: list[ast.stmt]) -> bool:
+    """The whole body is one try whose handler of `Exception` raises nothing."""
+    return len(body) == 1 and isinstance(body[0], ast.Try) and any(
+        (h.type is None or (isinstance(h.type, ast.Name) and h.type.id in ("Exception", "BaseException")))
+        and not any(isinstance(x, ast.Raise) for b in h.body for x in ast.walk(b)) for h in body[0].handlers)
+
+
 def _bare_loops(source: str) -> list[tuple[int, list[str]]]:
-    """Loops and comprehensions with an exit call whose whole body is not one try (of `Exception`) per position."""
+    """Loops and comprehensions with an exit call whose whole body is not one try per position. What it cannot see: a
+    loop that closes through a helper not named in CLOSING, and a loop that only prepares the exits (a list of due
+    positions). Those are held by the two-position tests above."""
     bad = []
     for n in ast.walk(ast.parse(source)):
         if isinstance(n, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            if calls := _exit_calls(n):
-                bad.append((n.lineno, calls))
-        elif isinstance(n, (ast.For, ast.While)) and (calls := _exit_calls(ast.Module(body=n.body, type_ignores=[]))):
-            body = n.body
-            guarded = len(body) == 1 and isinstance(body[0], ast.Try) and any(
-                h.type is None or (isinstance(h.type, ast.Name) and h.type.id in ("Exception", "BaseException"))
-                for h in body[0].handlers)
-            inner = any(isinstance(b, (ast.For, ast.While)) for b in body)    # judged at the inner loop, below
-            if not guarded and not inner:
-                bad.append((n.lineno, calls))
+            calls = _exit_calls(list(ast.iter_child_nodes(n)))
+        elif isinstance(n, (ast.For, ast.While)):
+            calls = [] if _guarded(n.body) else _exit_calls(list(n.body))
+        else:
+            continue
+        if calls:
+            bad.append((n.lineno, calls))
     return bad
 
 
-def test_no_loop_of_the_engine_closes_or_moves_a_stop_without_a_try_per_position() -> None:
-    found = {f"{p.name}:{line}": calls for p in sorted(ENGINE.glob("*.py")) for line, calls in _bare_loops(p.read_text())}
+def test_no_loop_closes_or_moves_a_stop_without_a_try_per_position() -> None:
+    files = sorted([*ENGINE.glob("*.py"), *(ENGINE.parent / "execution").glob("*.py")])
+    found = {f"{p.name}:{line}": calls for p in files for line, calls in _bare_loops(p.read_text())}
     assert not found, f"bare exit loops: {found}; use goldbot.engine.exit_guard.each"
 
 
@@ -292,6 +374,9 @@ def test_no_loop_of_the_engine_closes_or_moves_a_stop_without_a_try_per_position
     "for pid in eng.open:\n    eng._try_close(pid, 'x', None)",
     "for pid in eng.open:\n    if pid in due:\n        continue\n    try:\n        eng._try_close(pid, 'x', None)\n    except Exception:\n        pass",
     "for pid in eng.open:\n    try:\n        eng.broker.modify(pid, 1.0, None)\n    except KeyError:\n        pass",
+    "for pid in eng.open:\n    try:\n        eng._try_close(pid, 'x', None)\n    except Exception:\n        raise",
+    "for pid in eng.open:\n    eng._try_close(pid, 'x', None)\n    for y in z:\n        pass",
+    "b = eng.broker\nfor pid in eng.open:\n    b.close(pid)",
     "done = [eng._try_close(p, 'x', None).ok for p in eng.open]",
 ])
 def test_the_structure_test_refuses_a_bare_loop(source: str) -> None:

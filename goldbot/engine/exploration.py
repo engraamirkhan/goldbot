@@ -3134,7 +3134,8 @@ def trail(eng: Engine, close_ts: pd.Timestamp) -> None:
     complete = eng.bars_1m[eng.bars_1m["visible_at"] <= close_ts] if not eng.bars_1m.empty else eng.bars_1m
     try:
         _trail_runners(eng, ex, complete, close_ts)
-    except Exception:
+    except Exception as exc:
+        eng.note_tick_error(exc)
         log.exception("exploration runner trail failed; the server stops stand, retried at the next close")
     geo_serve.trail(eng, ex, complete, close_ts)      # geo-v1's tighten-only mover (no model read); never raises
     try:

@@ -629,9 +629,10 @@ class Engine:
         return self._on_tick(t)
 
     def _error_now(self) -> pd.Timestamp:
-        if self.cfg.live_clock or self._last_tick is None:
-            return self.clock()
-        return self._last_tick.ts_utc
+        try:
+            return self.clock() if self.cfg.live_clock or self._last_tick is None else self._last_tick.ts_utc
+        except Exception:       # the clock itself failed: noting an error never raises into an exit path
+            return pd.Timestamp.now("UTC")
 
     def note_tick_error(self, exc: BaseException) -> None:
         """A tick raised (the run loop, an approval, the tick log, the risk-period read): block entries (`tick_error`)
@@ -1452,7 +1453,7 @@ class Engine:
         live = {p.position_id for p in positions}
         self._guard(lambda: self._sweep_closed(live))     # closed by stop/target at the broker; never stops the exits
         downtime.age(self, live)       # bars_held (+ closes missed while down, backlog 161) and the time exits
-        self._reconcile(self.last_bar_close)
+        self._guard(lambda: self._reconcile(self.last_bar_close))      # a failure never skips the trails and policies
 
     def _manage_policies(self, tf: str, dec: pd.DataFrame, close_ts: pd.Timestamp) -> None:
         """The exit policies at the close of a bar of `tf`: hard flat and trail (engine/policy_exits.py `manage`)."""
@@ -2334,10 +2335,13 @@ class Engine:
         Younger rows may still be in flight and are left alone. Returns whether any row changed."""
         now = pd.Timestamp.now("UTC")
         changed = False
-        for cid, rec in list(self._orders.items()):
-            if rec.status == "sending" and (now - pd.Timestamp(rec.ts_utc)).total_seconds() >= SENDING_RESOLVE_S:
-                self._resolve_sent(cid, rec, positions)
-                changed = changed or rec.status != "sending"
+
+        def look(x: tuple[str, SentOrder]) -> None:       # each row on its own: never stops the reconcile's stops
+            nonlocal changed
+            if x[1].status == "sending" and (now - pd.Timestamp(x[1].ts_utc)).total_seconds() >= SENDING_RESOLVE_S:
+                self._resolve_sent(*x, positions)
+                changed = changed or x[1].status != "sending"
+        exit_guard.each(self, "send look-up", {cid: (cid, rec) for cid, rec in self._orders.items()}, look)
         return changed
 
     # ------------------------------------------------------------------ closed-trade record (phase gates P7, stop rule P6)

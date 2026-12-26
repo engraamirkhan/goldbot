@@ -247,8 +247,15 @@ def pyramid(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick) -> None
     mid = (tick.bid + tick.ask) / 2.0
     warming = books.warming(eng)                      # a book warming up from history queues no add (book_backfill)
     live: set[str] = set()
+    unread: set[str] = set()
     for arm in (a for a in ex.arms.values() if a.adds > 0):
-        for gid, held in open_units(eng, arm).items():
+        try:                                          # one arm's failure never stops another's stops
+            groups = open_units(eng, arm)
+        except Exception as exc:                      # noqa: BLE001 - tried again next pass
+            eng.note_tick_error(exc)
+            unread.add(arm.arm_id)
+            continue
+        for gid, held in groups.items():
             try:                                      # one group's failure never stops another's stops
                 live.add(gid)
                 g = group(eng, ex, arm, gid, now)
@@ -269,6 +276,8 @@ def pyramid(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick) -> None
                                         target_usd=NO_TARGET_R * g.risk, hold_bars=bars, group_id=gid, add_no=k))
             except Exception as exc:                  # noqa: BLE001 - tried again next pass; no add meanwhile
                 eng.note_tick_error(exc)
+    if unread:
+        return                                        # its groups are not known closed: their terms are kept
     for cache in (ex.groups, ex.ladder):            # a closed group's terms and ladder are read no more
         for gid in [k for k in cache if k not in live]:
             del cache[gid]

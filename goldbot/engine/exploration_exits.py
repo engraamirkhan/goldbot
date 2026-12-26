@@ -58,7 +58,8 @@ def exits(eng: Engine, now: pd.Timestamp) -> None:
         at = eng.clock() if eng.cfg.live_clock else now
         held = list(eng.open.items())
         eng._exit_faults = {pid: f for pid, f in eng._exit_faults.items() if pid in eng.open}
-    except Exception:
+    except Exception as exc:
+        eng.note_tick_error(exc)
         log.exception("exploration exits failed; retried next pass")
         return
     for pid, tr in held:
@@ -94,7 +95,9 @@ def _exit_failed(eng: Engine, pid: int, tr: OpenTrade, now: pd.Timestamp, exc: E
     """The exit check or close of position `pid` raised: logged and journalled when it starts or its error type changes
     (`Engine._exit_faults`), never on every pass and never twice within EXIT_FAILED_EVERY_S (trading-safety L-3: a fault
     that comes and goes, or changes type, on every pass); one still standing at the end of the interval is told then. The
-    position stays open, so the next pass judges it again."""
+    position stays open, so the next pass judges it again. Every failure is a tick error (trading-safety M-3, 2026-12-26):
+    an arm whose exit fails sends no entry meanwhile."""
+    eng.note_tick_error(exc)
     error = type(exc).__name__
     told = eng._exit_faults.get(pid)
     if told is not None and (told[0] == error or 0 <= (now - told[1]).total_seconds() < EXIT_FAILED_EVERY_S):
