@@ -239,5 +239,8 @@ def check_twin_recording(ctx: HealthContext, account_id: str) -> Check | None:
         return Check(name=name, status="warn", reason=(
             f"control twin(s) recording only part of their breaks {span}: {'; '.join(thin)} (expected 0.89 to 0.98): "
             "do not read the arm-minus-twin contrast before the cause is found")[:700])
+    if not pairs:
+        return Check(name=name, status="ok",
+                     reason=f"not judged: no arm of {len(arms)} has {TWIN_MIN_BREAKS} breaks {span}")
     return Check(name=name, status="ok", reason=f"{len(pairs)} of {len(arms)} arm(s) with {TWIN_MIN_BREAKS} breaks or "
                                                 f"more {span}, each twin at {TWIN_MIN_RATIO:g} of its arm or above")
