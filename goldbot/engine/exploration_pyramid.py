@@ -249,23 +249,26 @@ def pyramid(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick) -> None
     live: set[str] = set()
     for arm in (a for a in ex.arms.values() if a.adds > 0):
         for gid, held in open_units(eng, arm).items():
-            live.add(gid)
-            g = group(eng, ex, arm, gid, now)
-            if g is None:
-                continue
-            heal(eng, ex, arm, g, now)
-            if warming or arm.arm_id in ex.retired or any(s.group_id == gid for s in ex.queue) \
-                    or not any(u.add_no == 0 for u, _ in held):
-                continue                              # no entry, one already waiting, or the first unit is gone
-            k = ladder(eng, ex, arm, gid, [u.add_no for u, _ in held]) + 1
-            if k > arm.adds or g.side * (mid - (g.entry + g.side * k * g.risk)) < 0:
-                continue
-            bars = int((g.end_utc - now).total_seconds() // tf_seconds(arm.tf))
-            if bars < 1:
-                continue                              # the group's hold ends within the bar: no add outlives it
-            ex.ladder[gid] = k
-            ex.queue.append(Pending(arm_id=arm.arm_id, side=g.side, bar_ts=now, stop_usd=g.risk,
-                                    target_usd=NO_TARGET_R * g.risk, hold_bars=bars, group_id=gid, add_no=k))
+            try:                                      # one group's failure never stops another's stops
+                live.add(gid)
+                g = group(eng, ex, arm, gid, now)
+                if g is None:
+                    continue
+                heal(eng, ex, arm, g, now)
+                if warming or arm.arm_id in ex.retired or any(s.group_id == gid for s in ex.queue) \
+                        or not any(u.add_no == 0 for u, _ in held):
+                    continue                              # no entry, one already waiting, or the first unit is gone
+                k = ladder(eng, ex, arm, gid, [u.add_no for u, _ in held]) + 1
+                if k > arm.adds or g.side * (mid - (g.entry + g.side * k * g.risk)) < 0:
+                    continue
+                bars = int((g.end_utc - now).total_seconds() // tf_seconds(arm.tf))
+                if bars < 1:
+                    continue                              # the group's hold ends within the bar: no add outlives it
+                ex.ladder[gid] = k
+                ex.queue.append(Pending(arm_id=arm.arm_id, side=g.side, bar_ts=now, stop_usd=g.risk,
+                                        target_usd=NO_TARGET_R * g.risk, hold_bars=bars, group_id=gid, add_no=k))
+            except Exception as exc:                  # noqa: BLE001 - tried again next pass; no add meanwhile
+                eng.note_tick_error(exc)
     for cache in (ex.groups, ex.ladder):            # a closed group's terms and ladder are read no more
         for gid in [k for k in cache if k not in live]:
             del cache[gid]
@@ -302,10 +305,10 @@ def move(eng: Engine, g: Group, stop: float, earlier: list[tuple[int, OpenTrade]
     price is through it). A unit whose move raises is logged and the others still move; journalled. True when every
     one still open is there."""
     for pid, tr in earlier:
-        pos = positions.get(pid)
-        if pos is None or pid not in eng.open:
-            continue
         try:
+            pos = positions.get(pid)
+            if pos is None or pid not in eng.open:
+                continue
             eng._tighten_stop(pid, tr, pos, _tighter(g.side, tr.sl, stop))
         except Exception:
             log.exception("pyramid stop of position %s not moved; tried again next pass", pid)
@@ -324,15 +327,15 @@ def confirm_move(eng: Engine, g: Group, stop: float, earlier: list[tuple[int, Op
     (the add is not sent) unless every earlier unit still open has its broker stop at `stop` or tighter."""
     failed: list[str] = []
     for pid, tr in earlier:
-        if pid not in eng.open or pid in eng._close_due:
-            continue
-        pos = positions.get(pid)
-        if pos is None:
-            failed.append(f"{pid}:unseen")
-            continue
-        if pos.sl is not None and g.side * (pos.sl - stop) >= -1e-9:
-            continue
         try:
+            if pid not in eng.open or pid in eng._close_due:
+                continue
+            pos = positions.get(pid)
+            if pos is None:
+                failed.append(f"{pid}:unseen")
+                continue
+            if pos.sl is not None and g.side * (pos.sl - stop) >= -1e-9:
+                continue
             res = eng.broker.modify(pid, stop, pos.tp)
             if not res.ok:
                 failed.append(f"{pid}:{res.retcode}")

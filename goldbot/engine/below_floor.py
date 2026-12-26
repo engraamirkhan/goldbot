@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
+from goldbot.engine.exit_guard import each
+
 if TYPE_CHECKING:
     from goldbot.engine.runner import Engine
     from goldbot.engine.store import OpenTrade
@@ -30,14 +32,23 @@ def manage(eng: Engine, complete: pd.DataFrame, close_ts: pd.Timestamp) -> None:
     eng._save_orders()
 
 
-def _due(eng: Engine, close_ts: pd.Timestamp) -> list[tuple[int, OpenTrade]]:
-    return [(pid, tr) for pid, tr in eng.open.items()
-            if tr.policy is not None and tr.flat_at is not None and close_ts >= tr.flat_at and pid not in eng._close_due]
+def _due(eng: Engine, close_ts: pd.Timestamp) -> dict[int, tuple[int, OpenTrade]]:
+    """The trades past their hard-flat deadline, each judged on its own (`each`)."""
+    due: dict[int, tuple[int, OpenTrade]] = {}
+
+    def judge(x: tuple[int, OpenTrade]) -> None:
+        pid, tr = x
+        if tr.policy is not None and tr.flat_at is not None and close_ts >= tr.flat_at and pid not in eng._close_due:
+            due[pid] = x
+    each(eng, "hard flat check", {pid: (pid, tr) for pid, tr in eng.open.items()}, judge)
+    return due
 
 
 def hard_flats(eng: Engine, close_ts: pd.Timestamp, live: set[int]) -> None:
     """Every exit policy's hard flat whose deadline is at or before `close_ts`, for the positions in `live` (the
     broker's). Also run at the first close after a restart above the floor (engine/downtime.py, backlog 161)."""
-    for pid, tr in _due(eng, close_ts):
+    def flat(x: tuple[int, OpenTrade]) -> None:
+        pid, tr = x
         if pid in live and pid not in eng._close_due:     # closed at the broker, or a time exit just went out
             eng._policy_close(pid, tr, "hard_flat")
+    each(eng, "hard flat", _due(eng, close_ts), flat)

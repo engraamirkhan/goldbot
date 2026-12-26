@@ -1,6 +1,6 @@
-"""One position's failing exit never stops another's (trading-safety H-1, 2026-12-24). The exit loops of the engine
-(`close_retry.retry_closes`, `close_retry.stop_check`, the kill switch, `terminal_account`'s by-ticket closes) go through
-`each`. Exits are never gated: nothing here decides whether a close is sent, only that each one gets its try."""
+"""One position's failing exit never stops another's (trading-safety H-1, 2026-12-24). Every loop of the engine that
+closes a position or moves its stop goes through `each`, or is one try per position (EXITS-PER-POSITION-TRY, 2026-12-26;
+`tests/test_exit_loops_per_position.py` refuses a bare one). Exits are never gated: nothing here decides whether a close is sent, only that each one gets its try."""
 from __future__ import annotations
 
 import logging
@@ -15,10 +15,10 @@ log = logging.getLogger("goldbot.engine")
 T = TypeVar("T")
 
 
-def each(eng: Engine, what: str, positions: Mapping[int, T], step: Callable[[T], object]) -> None:
+def each(eng: Engine, what: str, positions: Mapping[int, T], step: Callable[[T], object]) -> bool:
     """`step` for each position on its own: one that raises never stops the others. The first failure of the round is one
     tick error, noted after the last position was tried; each failing position is logged by its id at most every
-    TICK_ERROR_LOG_S. The position keeps its state, so the next pass tries it again."""
+    TICK_ERROR_LOG_S. The position keeps its state, so the next pass tries it again. True when none raised."""
     failed: Exception | None = None
     for pid, x in list(positions.items()):
         try:
@@ -28,6 +28,7 @@ def each(eng: Engine, what: str, positions: Mapping[int, T], step: Callable[[T],
             _log_failed(eng, what, pid, exc)
     if failed is not None:
         eng.note_tick_error(failed)
+    return failed is None
 
 
 def _log_failed(eng: Engine, what: str, pid: int, exc: Exception) -> None:

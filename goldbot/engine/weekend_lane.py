@@ -26,7 +26,8 @@ import pandas as pd
 from goldbot.base import FrozenRecord
 from goldbot.data.calendar import DEFAULT_SESSIONS, SessionTable
 from goldbot.engine import pilot
-from goldbot.execution.broker import OrderResult, Tick
+from goldbot.engine.exit_guard import each
+from goldbot.execution.broker import OrderResult, Position, Tick
 
 if TYPE_CHECKING:
     from goldbot.engine.runner import Engine, EngineConfig
@@ -61,20 +62,21 @@ def crosses_cut(cfg: EngineConfig, now: pd.Timestamp, hold_s: float) -> bool:
     return not w.inside(now) or now + pd.Timedelta(seconds=hold_s) >= w.next_cut(now)
 
 
-def flatten(eng: Engine, now: pd.Timestamp) -> bool:
-    """Close every position of this engine (its magic range), winners too, at market. Each close is tried on its own;
-    a refused one is re-sent every tick by `_retry_closes`. True only when every own position was closed (an unreadable
+def flatten(eng: Engine, now: pd.Timestamp, action: str = FLAT_ACTION,
+            unread: str = "the weekend lane's flatten is retried on the next refresh") -> bool:
+    """Close every position of this engine (its magic range), winners too, at market (the lane's cut, and the weekday
+    accounts' no-quote Friday flatten, `Engine._host_clock_exits`). Each close is tried on its own (`each`); a refused
+    one is re-sent every tick by `_retry_closes`. True only when every own position was closed (an unreadable
     book is not done: retried on the next refresh)."""
-    positions = eng._read_positions("the weekend lane's flatten is retried on the next refresh")
+    positions = eng._read_positions(unread)
     if positions is None:
         return False
-    done = True
-    for p in positions:
-        if not eng._own(p.magic):
-            continue
-        ok = p.position_id not in eng._close_due and eng._try_close(p.position_id, FLAT_ACTION, now).ok
-        done = done and ok
-    return done
+    left: set[int] = set()
+
+    def close(p: Position) -> None:
+        if eng._own(p.magic) and (p.position_id in eng._close_due or not eng._try_close(p.position_id, action, now).ok):
+            left.add(p.position_id)
+    return each(eng, "weekend flatten", {p.position_id: p for p in positions}, close) and not left
 
 
 def bar_table(eng: Any) -> SessionTable:
@@ -109,16 +111,18 @@ def weekday_rule(eng: Engine, tick: Tick) -> bool:
         return False
     flat = pilot.weekend_flat(eng) or bool(getattr(eng.cfg, "demo_weekend_flat", False))
     done, left = True, len(positions)
-    for p in positions:
+
+    def handle(p: Position) -> None:
+        nonlocal done, left
         if not eng._own(p.magic):
-            continue
+            return
         px = tick.bid if p.side > 0 else tick.ask
         if p.side * (px - p.open_price) <= 0 or flat:
             ok = p.position_id not in eng._close_due and \
                 eng._try_close(p.position_id, "weekend_flat" if flat else "weekend_close_loser", tick.ts_utc).ok
             left -= ok
             done = done and ok
-            continue
+            return
         sl = round(p.open_price + 0.5 * (px - p.open_price), 2)
         tr = eng.open.get(p.position_id)
         if tr is not None and tr.sl is not None and p.side * (tr.sl - sl) > 0:
@@ -135,8 +139,9 @@ def weekday_rule(eng: Engine, tick: Tick) -> bool:
             eng.decisions.append({"ts": time.time(), "action": "weekend_tighten", "position": p.position_id, "sl": sl,
                                   "ok": res.ok, "retcode": res.retcode})
             done = done and res.ok
+    clean = each(eng, "weekend rule", {p.position_id: p for p in positions}, handle)
     eng.state.open_positions = left
-    return done
+    return clean and done
 
 
 def step(eng: Engine, now: pd.Timestamp, ln: Lane) -> None:

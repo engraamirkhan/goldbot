@@ -70,6 +70,7 @@ import pandas as pd
 from goldbot.base import FrozenRecord
 from goldbot.data.timeutil import epoch_ns
 from goldbot.engine import exit_policy
+from goldbot.engine.exit_guard import each
 from goldbot.research.geo_constants import LOOP
 from goldbot.research.geo_templates import ATR_COLUMN, TEMPLATES, bracket, stop_level_r
 from goldbot.risk import sizing
@@ -77,6 +78,7 @@ from goldbot.risk import sizing
 if TYPE_CHECKING:
     from goldbot.engine.exploration import Arm, Exploration, Pending
     from goldbot.engine.runner import Engine
+    from goldbot.engine.store import OpenTrade
     from goldbot.risk.gate import Intent
 
 log = logging.getLogger("goldbot.geo_serve")
@@ -652,9 +654,11 @@ def _trail(eng: Engine, ex: Exploration, complete: pd.DataFrame, close_ts: pd.Ti
     if positions is None:
         return
     live = {p.position_id: p for p in positions}
-    for pid, tr, new in moves:
-        if (pos := live.get(pid)) is not None:
-            eng._tighten_stop(pid, tr, pos, new)
+
+    def step(x: tuple[int, OpenTrade, float]) -> None:
+        if (pos := live.get(x[0])) is not None:
+            eng._tighten_stop(x[0], x[1], pos, x[2])
+    each(eng, "geo-v1 trail", {x[0]: x for x in moves}, step)
     eng._save_orders()
 
 

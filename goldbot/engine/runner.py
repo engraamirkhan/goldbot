@@ -61,6 +61,7 @@ from goldbot.engine import (
     key_zones,
     order_send,
     pilot,
+    policy_exits,
     risk_state,
     shadow_replay,
     shadow_scoring,
@@ -795,16 +796,7 @@ class Engine:
         self.state.weekend = True
         if not dead:
             return                                        # a short gap: `_weekend_rule` decides on the next valid quote
-        positions = self._read_positions("the no-quote weekend flatten is retried next pass")
-        if positions is None:
-            return
-        done = True
-        for p in positions:
-            if self._own(p.magic):
-                ok = p.position_id not in self._close_due and \
-                    self._try_close(p.position_id, "weekend_close_no_quote", now).ok
-                done = done and ok
-        if done:
+        if weekend_lane.flatten(self, now, "weekend_close_no_quote", "the no-quote weekend flatten is retried next pass"):
             self._weekend_done = srv.date().isoformat()
             self._save_risk_state()
 
@@ -1458,47 +1450,13 @@ class Engine:
         if positions is None:                             # the terminal failed: manage at the next bar close
             return
         live = {p.position_id for p in positions}
-        self._sweep_closed(live)                          # closed by stop/target at the broker
+        self._guard(lambda: self._sweep_closed(live))     # closed by stop/target at the broker; never stops the exits
         downtime.age(self, live)       # bars_held (+ closes missed while down, backlog 161) and the time exits
         self._reconcile(self.last_bar_close)
 
     def _manage_policies(self, tf: str, dec: pd.DataFrame, close_ts: pd.Timestamp) -> None:
-        """At the close of a bar of `tf`, run the exit policy of each open trade on that timeframe with the mechanics
-        of its labels (labels.exit_policy): hard flat at the first close at or after the deadline; the trail from the
-        most favourable exit-side price of the bars closed since the fill, armed `trail_after_atr` beyond entry, sent
-        with `modify` and effective from the next bar. A policy only tightens the stop (the server stop stays the
-        floor and reconciliation reinstates the tighter one if it is lost) or closes; if the price is already through
-        the new stop the trade is closed at market. Automatic: never waits for approval."""
-        mine = [(pid, tr) for pid, tr in self.open.items() if tr.policy is not None and tr.timeframe == tf]
-        if not mine:
-            return
-        positions = self._read_positions("exit policies run at the next bar close; the server stops stay in place")
-        if positions is None:
-            return
-        live = {p.position_id: p for p in positions}
-        for pid, tr in mine:
-            pos = live.get(pid)
-            policy = tr.policy
-            if pos is None or policy is None or pid in self._close_due:
-                continue                                  # closed at the broker, or a close already being retried
-            if tr.flat_at is not None and close_ts >= tr.flat_at:
-                self._policy_close(pid, tr, "hard_flat")
-                continue
-            if policy.trail_atr is None or tr.entry is None or tr.atr_usd is None or tr.opened_utc is None:
-                continue
-            after = dec[pd.to_datetime(dec["visible_at"], utc=True) > tr.opened_utc]
-            if after.empty:
-                continue
-            fav = float(after["bid_high"].max()) if tr.side > 0 else float(after["ask_low"].min())
-            best = fav if tr.side * (fav - tr.entry) > 0 else tr.entry
-            trail = policy.trail_stop(tr.side, tr.entry, tr.atr_usd, best)
-            sl = tr.sl
-            if trail is not None and (sl is None or tr.side * (round(trail, self.cfg.price_digits) - sl) > 1e-9):
-                sl = round(trail, self.cfg.price_digits)   # never loosens
-            if sl is None or trail is None:
-                continue
-            self._tighten_stop(pid, tr, pos, sl)
-        self._save_orders()
+        """The exit policies at the close of a bar of `tf`: hard flat and trail (engine/policy_exits.py `manage`)."""
+        policy_exits.manage(self, tf, dec, close_ts)
 
     def _tighten_stop(self, pid: int, tr: OpenTrade, pos: Position, sl: float) -> None:
         """Only-tighter stop move (policy trail, exploration runner): `goldbot.execution.stop_moves.tighten_stop`."""
@@ -1620,13 +1578,16 @@ class Engine:
         A failure (symbol info or the partial close raising or refused) keeps the position unscaled and is retried on
         a later tick at the level, `scale_out_retries` attempts in all; one position never stops the others."""
         due = []
-        for pid, tr in self.open.items():
+
+        def reached(x: tuple[int, OpenTrade]) -> None:
+            pid, tr = x
             policy = tr.policy
             if policy is None or tr.scaled or tr.entry is None or tr.atr_usd is None:
-                continue
+                return
             level = policy.scale_level(tr.side, tr.entry, tr.atr_usd)
             if level is not None and tr.side * ((t.bid if tr.side > 0 else t.ask) - level) >= 0:
                 due.append((pid, tr, policy))
+        exit_guard.each(self, "scale-out check", {pid: (pid, tr) for pid, tr in self.open.items()}, reached)
         if not due:
             return
         positions = self._read_positions("the scale-out is retried next tick")
@@ -1635,9 +1596,9 @@ class Engine:
         live = {p.position_id for p in positions if p.position_id not in self._close_due}
         info: SymbolInfo | None = None
         for pid, tr, policy in due:
-            if pid not in live:
-                continue
             try:
+                if pid not in live:
+                    continue
                 if (info := info or self.broker.symbol_info(self.cfg.symbol)) is None:
                     raise RuntimeError("no symbol info")
                 step = info.volume_step or 0.01
@@ -1705,9 +1666,11 @@ class Engine:
         book = {p.position_id: p for p in positions}
         changed = self._resolve_stale_sending(book)
         changed = unconfirmed.resolve(self, book) or changed   # BACKLOG 72, before the adoption loop (condition 7)
-        for p in positions:
+
+        def restore(p: Position) -> None:
+            nonlocal changed
             if not self._own(p.magic):
-                continue
+                return
             tr = self.open.get(p.position_id)
             if tr is None:
                 tr = self.open[p.position_id] = self._adopt(p)
@@ -1718,18 +1681,18 @@ class Engine:
                 a = self._atr_now()
                 if a is None:
                     self.decisions.append({"ts": time.time(), "action": "orphan_stop_pending", "position": p.position_id})
-                    continue                  # no ATR yet (no bars): retried on the next pass
+                    return                    # no ATR yet (no bars): retried on the next pass
                 tr.sl = round(p.open_price - p.side * self.cfg.orphan_stop_atr * a, self.cfg.price_digits)
                 res = self._reconcile_modify(p.position_id, tr.sl, p.tp)   # raised: tr.sl kept, reinstated next pass
                 self.decisions.append({"ts": time.time(), "action": "orphan_stop", "position": p.position_id, "sl": tr.sl,
                                        "ok": res.ok, "retcode": res.retcode})
-                continue
+                return
             loose = tr.sl is not None and (p.sl is None or p.side * (tr.sl - p.sl) > 1e-9)
             lost_tp = tr.tp is not None and p.tp is None
             if loose or lost_tp:
                 fails, due = self._modify_backoff.get(p.position_id, (0, None))
                 if now is not None and due is not None and now < due:
-                    continue                  # backing off after rejects; the per-tick stop check still guards
+                    return                    # backing off after rejects; the per-tick stop check still guards
                 sl = tr.sl if loose else p.sl
                 tp = tr.tp if lost_tp else p.tp
                 res = self._reconcile_modify(p.position_id, sl, tp)
@@ -1745,6 +1708,7 @@ class Engine:
                                        "tp": tp, "ok": res.ok, "retcode": res.retcode})
             elif tr.sl is None and p.sl is not None:
                 tr.sl = p.sl                  # adopted with a stop: that stop is the floor from now on
+        exit_guard.each(self, "reconciliation", {p.position_id: p for p in positions}, restore)
         live = {p.position_id for p in positions}
         self._modify_backoff = {k: v for k, v in self._modify_backoff.items() if k in live}
         exploration.sweep(self, live)       # an arm's slot freed by the broker's stop, without waiting for a bar close

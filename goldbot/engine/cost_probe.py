@@ -94,6 +94,7 @@ from goldbot.data.timeutil import epoch_ns, server_wall
 from goldbot.db import Database, RecordRepo
 from goldbot.engine import auto_entry, exploration, order_send
 from goldbot.engine import magic as magics
+from goldbot.engine.exit_guard import each
 from goldbot.engine.store import Resolution
 from goldbot.labels.triple_barrier import BarrierSpec
 from goldbot.ops.accounts import ScheduledProbe
@@ -515,8 +516,13 @@ def _reread(eng: Engine, close_ts: pd.Timestamp | None) -> None:
 
 def _make_way(eng: Engine, close_ts: pd.Timestamp | None) -> None:
     """Close the open probes; one already due to close is left to `_retry_closes` (its reason and backoff kept)."""
-    closed = [eng._try_close(pid, YIELD, None).ok for pid in _probes_open(eng) if pid not in eng._close_due]
-    if any(closed):
+    closed: list[int] = []
+
+    def close(pid: int) -> None:
+        if pid not in eng._close_due and eng._try_close(pid, YIELD, None).ok:
+            closed.append(pid)
+    each(eng, "probe yield", {pid: pid for pid in _probes_open(eng)}, close)
+    if closed:
         _reread(eng, close_ts)
 
 
@@ -1148,22 +1154,27 @@ def hold_exits(eng: Engine, now: pd.Timestamp) -> None:
     """Close every scheduled probe held `hold_s` (from its fill on the hold clock; after a restart, from the broker's
     open time), at market, `HOLD_EXIT`. Runs on every pass that retries closes (`Engine._retry_closes`, with a quote
     or without one) whatever the entry state: not gated by halts, the mode, the budget or probes being switched off.
-    A refused close stays due and is retried like any close. Never raises (it runs outside any guard)."""
+    A refused close stays due and is retried like any close. Each probe on its own (`each`); anything that raises is a
+    tick error. Never raises (it runs outside any guard)."""
     try:
         at = _hold_clock(eng, now)
         hold = eng.cfg.cost_probe_scheduled.hold_s
         probe = eng.probe
-        for pid, tr in list(eng.open.items()):
+
+        def close(x: tuple[int, OpenTrade]) -> None:
+            pid, tr = x
             if tr.agent_id != SCHEDULED_ID or pid in eng._close_due:
-                continue
+                return
             since = (probe.held.get(pid) if probe is not None else None) or tr.opened_utc or tr.entry_bar_ts
             if (at - since).total_seconds() < hold:
-                continue
+                return
             q = eng._last_tick
             if probe is not None and q is not None:
                 probe.exit_quotes[pid] = (q.bid, q.ask, q.ts_utc)     # prereg K11: the quote the close is sent on
             eng._try_close(pid, HOLD_EXIT, now)
-    except Exception:
+        each(eng, "scheduled probe hold", {pid: (pid, tr) for pid, tr in eng.open.items()}, close)
+    except Exception as exc:
+        eng.note_tick_error(exc)
         log.exception("scheduled probe hold exits failed; retried next pass")
 
 
