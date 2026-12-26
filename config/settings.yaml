@@ -201,8 +201,8 @@ costs:
   # A version is immutable; a new measurement is a new file and a reviewed change of this line. Rollback: null
   engine_record: config/engine_costs/ecr-2026-11-20.2.yaml
   # ADR 0084 point 6 (job cost_refresh_check): the research 1m bid/ask parquet (local only, never committed) the v3
-  # refresh trigger replays the trailing 10 session days on; null: research.discovery.bars_path. Bars ending before
-  # the window's last fill closed skip v3 and health costs:refresh_due says can't check
+  # refresh trigger replays the trailing 10 session days on; null: the v3 half is not applicable (quant ruling
+  # 2026-12-18 A1: no kept consumer charges a v3 table). Bars ending before the window's last fill closed skip it
   refresh_bars_path: null
 
 # Research scheduler (VPS service `goldbot-scheduler`). Times are UTC; gold's daily break is 21:00-22:00 UTC in

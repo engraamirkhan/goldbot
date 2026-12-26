@@ -290,16 +290,16 @@ def _run_job(tmp_path: Path, ratio: float) -> dict[str, Any]:
     AdaptiveStore(tmp_path).save(AdaptiveState(account_id="icm-demo", day=DAY - timedelta(days=1), limits=top,
                                                decided_ns=1), [])
     legs = pd.DataFrame([leg for _, leg in fills])
-    # with a calm volatility input (none exists while ADR 0031 is parked): without one every limit is at its floor and
-    # the cost rule has nothing to lower
-    with mock.patch.object(limits_mod, "decide_account", partial(limits_mod.decide_account, volatility=CALM)):
+    # with a calm volatility input and the label bars (the job has neither while ADR 0031 is parked): without them every
+    # limit is at its floor and the cost rule has nothing to lower
+    with mock.patch.object(limits_mod, "decide_account", partial(limits_mod.decide_account, volatility=CALM,
+                                                                 cost_bars_15m=lambda s, e: BARS)):
         return limits_job(_ctx(tmp_path, legs), SLOT)["icm-demo"]
 
 
 @pytest.mark.parametrize("ratio, daily, weekly, reason", [(1.0, 0.05, 0.10, None), (1.2, 0.045, 0.09, "cost_step"),
                                                            (1.3, 0.02, 0.05, "cost_floor")])
-def test_the_nightly_job_passes_the_series_so_1_3_gives_the_floors_and_1_2_one_step_down(tmp_path, phase_file,
-                                                                                         ratio, daily, weekly, reason):
+def test_given_its_inputs_a_night_at_1_3_gives_the_floors_and_at_1_2_one_step_down(tmp_path, phase_file, ratio, daily, weekly, reason):
     out = _run_job(tmp_path, ratio)
     assert out["problems"] == [] and out["cost_ratio_20d"] == pytest.approx(ratio)
     assert out["cost_fills"] >= MIN_FILLS and out["cost_unmeasured"] == 0
@@ -341,10 +341,10 @@ def test_the_model_is_the_qualified_cost_never_the_live_table_that_holds_the_mea
     assert out["cost_ratio_20d"] == pytest.approx(1.2) and out["cost_model"] == "settings priors"
 
 
-def test_the_job_reads_the_model_bars_from_dukascopy_the_labels_source(tmp_path, phase_file):
+def test_the_job_reads_the_exit_legs_and_no_dukascopy_bars(tmp_path, phase_file):
     READS.clear()
     _run_job(tmp_path, 1.0)
-    assert any(t == "bars_15m" and kw.get("source") == "dukascopy" for t, kw in READS)
+    assert [t for t, _ in READS] == ["exit_fills"]
 
 
 def test_too_many_unmeasured_fills_raise_a_dq_alert_and_leave_the_rule_inert(tmp_path, phase_file):
@@ -479,8 +479,9 @@ def test_without_a_data_root_the_replay_leaves_the_cost_ratio_none_and_says_so(t
     assert "cost/model not given (None: the cost rule inert)" in head
 
 
-def test_the_replay_reads_the_accounts_exit_fills_and_the_labels_dukascopy_bars_as_the_job_does():
-    from goldbot.ops.limits_job import store_exit_legs, store_label_bars
+def test_the_replay_reads_the_accounts_exit_fills_and_the_labels_dukascopy_bars():
+    from goldbot.ops.limits_job import store_exit_legs
+    from goldbot.ops.limits_replay import store_label_bars
     reads: list[tuple[str, dict[str, Any]]] = []
 
     def read(table: str, **kw: Any) -> pd.DataFrame:

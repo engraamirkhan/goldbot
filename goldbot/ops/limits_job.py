@@ -35,10 +35,11 @@ job computes no ATR15, so the evidence says unknown: the minimum-lot cap stays o
 is no volatility regime (`vol_high` None). Unknown volatility never cuts a limit, so without an input `decide_account`
 holds every limit at its floor (`no_volatility_input`); un-parking needs one again.
 
-BACKLOG 90: `cost_ratio_20d` is the account's 20-day measured cost over what the research labels charge for the same
-fills at the cost the strategies were qualified under (goldbot/ops/cost_ratio.py, its definition pre-registered there);
-None below its minimum of fills, with too many unmeasured fills (a dq alert), without the store's exit legs or when the
-series fails, when the cost rule triggers nothing. It only ever tightens (floors above 1.25, one step at 1.10-1.25).
+No cost input either (ADR 0031 "Cost input removed 2026-12-26", DUKASCOPY-S3-SOURCE): the job reads no market bar.
+`cost_ratio_20d` (BACKLOG 90, goldbot/ops/cost_ratio.py) needs the labels' Dukascopy 15m bars, which end 2026-12-01, so
+the job gives it no bars and it is None, unknown. The cost rule only ever tightens (floors above 1.25, one step at
+1.10-1.25) and cannot fire on an unknown ratio, so without the bars `decide_account` holds every limit at its floor too
+(`no_cost_input`), whatever the volatility input says.
 """
 from __future__ import annotations
 
@@ -90,7 +91,6 @@ ENGINE_MAX_AGE_S = 2 * 3600       # an engine file older than this is no evidenc
 STALE_DECISION_H = 26.0           # health FAILs past this: one missed nightly run plus two hours
 NOTICE_ROLE = "limits"
 DQ_SOURCE = "adaptive_limits"
-LABEL_BARS_SOURCE = "dukascopy"   # the 15m bars the research labels are built on: the cost model's bar spread
 
 
 # ---------------------------------------------------------------------------------------------- bounds
@@ -279,7 +279,7 @@ _WHY = {"loosen": "3 qualifying days on demo trades", "dd_floor": "account 4% or
         "minlot_explore": "minimum-lot trial (first 60 trades)",
         "minlot_explore_stop": "minimum-lot trial lost 10R: off for good",
         "evidence_invalid": "evidence missing or unreadable: back to the defaults",
-        "bounds": "above the highest value allowed now (a lower ceiling, or no volatility reading)",
+        "bounds": "above the highest value allowed now (a lower ceiling, or no volatility or cost reading)",
         "vol_step": "gold unusually volatile (ATR15 at its 1-year high): one step down",
         "tighten": "a strategy's measured edge is weaker", "floors": "account-wide floors"}
 _RISK_FIELD = "strategy_risk:"
@@ -359,9 +359,9 @@ def decide_account(settings: Settings, acc: Account, accounts: Sequence[Account]
                    volatility: VolatilityInput | None = None) -> dict[str, Any]:
     """One account's evaluation for `decision_day`: evidence, `AdaptiveController.current`, the change rows, the FYI.
     Returns the job's result row (the limits, the reasons in force, the problems that floored it, the cost ratio).
-    `exit_legs(start, end)`: the account's store `exit_fills`; `cost_bars_15m(start, end)`: the labels' 15m bars
-    (dukascopy); without either the cost ratio is unknown (None). Without `volatility` (always, while ADR 0031 is
-    parked) every limit stays at its floor, whatever the fills say (trading-safety 2026-12-25)."""
+    `exit_legs(start, end)`: the account's store `exit_fills`; `cost_bars_15m(start, end)`: the labels' 15m bars;
+    without either the cost ratio is unknown (None). Without `volatility` or without `cost_bars_15m` (always, while ADR
+    0031 is parked) every limit stays at its floor, whatever the fills say (trading-safety 2026-12-25)."""
     from goldbot.engine.shadow import ShadowBook
     from goldbot.execution.costs import settings_extra_cost_usd, settings_swap
     from goldbot.ops.cost_imputation import CostImputer
@@ -407,10 +407,11 @@ def decide_account(settings: Settings, acc: Account, accounts: Sequence[Account]
         ev = build_evidence(acc.account_id, as_of, demo=demo, shadow=shadow, freezes=freezes,
                             drawdown=facts.drawdown, stage=facts.stage, cost_ratio_20d=cost.ratio,
                             volatility=volatility)
-    if volatility is None:
-        # the volatility cut cannot fire, so nothing may rise. The evidence is kept: with none at all a losing strategy
-        # not yet cut would be sized at the base again, looser than its own fills allow (ADR 0039)
-        problems.append("no_volatility_input")
+    if absent := [name for name, given in (("no_volatility_input", volatility), ("no_cost_input", cost_bars_15m))
+                  if given is None]:
+        # a cut that needs the input cannot fire, so nothing may rise. The evidence is kept: with none at all a losing
+        # strategy not yet cut would be sized at the base again, looser than its own fills allow (ADR 0039)
+        problems += absent
         bounds = bounds.held_at_floor()
     if problems:
         dq("adaptive_limits_evidence_missing", f"{acc.account_id}: {', '.join(problems[:10])}")
@@ -455,10 +456,12 @@ def _cost_ratio(settings: Settings, account_id: str, decision_day: date, trades:
     from goldbot.execution.costs import settings_extra_cost_usd, settings_swap
     from goldbot.ops import cost_ratio as cr
     since = cr.window_start(decision_day)
+    if cost_bars_15m is None:                # nothing to measure against: not a night of unmeasured fills
+        return cr.CostRatio(ratio=None, since=since, reason="no_cost_input")
     try:
         start = pd.Timestamp(since, tz="UTC") - pd.Timedelta(days=1)
         legs = exit_legs(start, end) if exit_legs is not None else pd.DataFrame()
-        bars = cost_bars_15m(start, end) if cost_bars_15m is not None else pd.DataFrame()
+        bars = cost_bars_15m(start, end)
         return cr.cost_ratio_20d(trades, account_id, decision_day, imputer=imputer, legs=legs, bars=bars,
                                  model_extra_usd=settings_extra_cost_usd(settings), model_swap=settings_swap(settings),
                                  acct_per_usd=_usd_factor(state_dir, account_id))
@@ -503,12 +506,6 @@ def store_exit_legs(store: Store, account_id: str) -> BarsReader:
     return lambda s, e: store.read("exit_fills", source=account_id, symbol=None, start=s, end=e)
 
 
-def store_label_bars(store: Store) -> BarsReader:
-    """The labels' own 15m bars (LABEL_BARS_SOURCE): the cost ratio's model spread (BACKLOG 90), for the job and the
-    replay alike."""
-    return lambda s, e: store.read("bars_15m", source=LABEL_BARS_SOURCE, start=s, end=e)
-
-
 def limits_job(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     """Nightly, before the risk-day roll: one decision per adaptive account (ADR 0031). A failing account never stops
     the others; a dq_event goes to the dq_events table."""
@@ -526,7 +523,6 @@ def limits_job(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     day = decision_day_of(slot)
     if market_closed_day(day):
         return {"skipped": f"{day.isoformat()} is a weekend day: no decision (the 3-day counts and cooldown keep)"}
-    label_bars = store_label_bars(ctx.store)
     for acc in ctx.accounts:
         if not adaptive_enabled(ctx.settings, acc):
             continue
@@ -534,7 +530,7 @@ def limits_job(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
             out[acc.account_id] = decide_account(
                 ctx.settings, acc, ctx.accounts, state_dir=ctx.state_dir, models=ctx.models, decision_day=day,
                 now_ns=_ns(now), dq=dq, extra_cost_usd=live_extra_cost_usd(ctx), swap=live_swap(ctx),
-                exit_legs=store_exit_legs(ctx.store, acc.account_id), cost_bars_15m=label_bars)
+                exit_legs=store_exit_legs(ctx.store, acc.account_id))
         except Exception as exc:             # this account keeps yesterday's decision, which the engine floors
             log.exception("limits_job failed for %s", acc.account_id)
             out[acc.account_id] = {"error": type(exc).__name__}
@@ -583,8 +579,8 @@ def check_limits_coverage(ctx: HealthContext) -> list[Check]:
     """limits_coverage: whom the nightly `limits_job` decides for while `risk.adaptive_limits` is on. ADR 0031 is
     parked (2026-12-21) and a probe-only account is never adaptive by design (ADR 0037 am. 4), so 0 decided accounts
     is the ruled state: said on every run (never a silent off-switch, cycle 2026-12-05), as OK, since no action is
-    due. WARN when an account is adaptive: the job has no volatility input (ADR 0031 "Volatility input removed
-    2026-12-25") and holds it at the floors. The owner is told (NOTIFY_ON_WARN). Nothing when the switch is off, no account is enabled, or none is
+    due. WARN when an account is adaptive: the job has no volatility and no cost input (ADR 0031, the sections of
+    2026-12-25 and 2026-12-26) and holds it at the floors. The owner is told (NOTIFY_ON_WARN). Nothing when the switch is off, no account is enabled, or none is
     adaptive or probe-only (no account has the owner's demo ceilings). Reporting only."""
     from goldbot.ops.health import Check
     if ctx.settings is None or not ctx.settings.risk.adaptive_limits or not ctx.accounts:
@@ -593,8 +589,8 @@ def check_limits_coverage(ctx: HealthContext) -> list[Check]:
     if on:
         return [Check(name="limits_coverage", status="warn",
                       reason=f"limits_job decides for {len(on)} account{'' if len(on) == 1 else 's'}: {', '.join(on)}, "
-                             "with no volatility input: every limit stays at the default limits (floors). ADR 0031 is "
-                             "parked; un-parking needs an ATR15 input first")]
+                             "with no volatility input and no cost input: every limit stays at the default limits "
+                             "(floors). ADR 0031 is parked; un-parking needs both inputs first")]
     probes = sum(a.probe_only for a in ctx.accounts)
     if not probes:
         return []

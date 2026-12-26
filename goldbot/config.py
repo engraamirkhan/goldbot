@@ -260,8 +260,8 @@ class CostSettings(_Section):
     # session x timeframe; null: the nightly legacy table only. A new version is a new file and a reviewed change here
     engine_record: str | None = None
     # ADR 0084 point 6 (job cost_refresh_check, goldbot/ops/cost_refresh.py): the research 1m bid/ask parquet the
-    # v3 refresh trigger replays the trailing 10 session days on; null: research.discovery.bars_path. Bars that end
-    # before the window's last fill closed skip the v3 half (health costs:refresh_due: can't check)
+    # v3 refresh trigger replays the trailing 10 session days on; null: the v3 half is not applicable (quant ruling
+    # 2026-12-18 A1: no kept consumer charges a v3 table). Bars that end before the window's last fill closed skip it
     refresh_bars_path: str | None = None
 
 

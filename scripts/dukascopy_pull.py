@@ -49,6 +49,7 @@ import pandas as pd
 
 INBOX = Path("_inbox") / "bars"
 WORK = Path("_work") / "dukascopy_pull"
+PROBE_FILE = WORK / "last_probe.json"      # {"asked_utc", "refused": "" or why}: the last run's probe
 MANIFEST = "MANIFEST.jsonl"
 PREFIX = "xauusd_1m_dukascopy_"
 DEFAULT_PAUSE_S = 1.0          # one archive request a second at most (about 60 requests for an open month a side)
@@ -312,6 +313,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not root.is_dir():
         ap.error(f"{root} is not a directory")
     why = "" if a.no_probe else probe_datafeed(now.date())
+    if not a.no_probe:                          # health bars:dukascopy names it beside the age of the bars
+        (root / WORK).mkdir(parents=True, exist_ok=True)
+        _write_text_atomic(root / PROBE_FILE, json.dumps({"asked_utc": now.isoformat(), "refused": why}) + "\n")
     if why:
         for y in years:
             print(json.dumps({"dukascopy_pull": Delivery(y, "throttled", detail=f"{why}; {THROTTLED_DETAIL}")._asdict()}),
