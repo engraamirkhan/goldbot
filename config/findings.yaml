@@ -1609,6 +1609,14 @@ findings:
     severity: high
     due: 2027-01-08
     source: "implementer and trading-safety 2026-12-24: the market-closed wait is not cleared when the market reopens; the worst wait measured after a reopening was 870 s, at any closure, and the engine stop check and the kill switch wait through it too. Pass: the wait (not the due close) is cleared when the session opens or on the first fresh tick after a closure, with a drill from the Friday cut to the Sunday open in which every exit goes out within 5 s, trading-safety GO. Binding condition: before any engine starts again, whatever the due date"
+    check: {fn: manual, params: {done_on: 2026-12-26, evidence: "The market-closed wait ends when the symbol's session opens or on the first quote after a silence, and retries stay at most 5 s apart for 15 minutes; the due close is kept. Drill from the Friday cut to the Sunday open, every exit within 5 s: tests/test_close_reopen.py. Trading-safety GO 2026-12-26 at 914eb686. A halt the session table does not know, with quotes that never stop, can still wait up to 15 minutes, as before"}}
+
+  - id: FOREIGN-QUOTE-READ-CLIENT
+    title: The kill switch's quote read of a symbol without a book cannot hold up the next pass's exits
+    owner: implementer
+    severity: medium
+    due: 2027-01-15
+    source: "trading-safety re-review of 914eb686, 2026-12-26: the read runs after every book's exits, but a hanging one can still delay the next pass by about 12 s (bridge timeout plus its hold), and the backoff is per book, so several symbols can hang in successive passes. It needs a whole-account kill, a market-closed symbol without a book and a hanging read; broker stops still rest, and the account refresh has the same exposure. Pass: the read uses its own bridge client with a 1 s timeout and one attempt (broker_depth.py is the precedent), the backoff is shared per symbol across books, with a test, before an engine with several books starts"
     check: {fn: manual, params: {}}
 
   - id: CLOSE-RETRY-PER-BOOK
@@ -1617,7 +1625,7 @@ findings:
     severity: medium
     due: 2027-01-15
     source: "trading-safety 2026-12-24: with two books alternating the count never passed 1, so a refused close is retried every second. Safe for exits, but it loads the broker. Pass: _close_fails and _gone_looks are per book, with a two-book test"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-26, evidence: "Refused-close and gone-position counts are per book; two alternating books back off (tests/test_close_reopen.py). Trading-safety GO 2026-12-26 at 914eb686"}}
 
   - id: STUCK-CLOSE-ALERT-TEXT
     title: The stuck-close alert keeps its reason, respects holidays and says what to do
@@ -1625,7 +1633,7 @@ findings:
     severity: medium
     due: 2027-01-08
     source: "reviews of b5cdf36e, 2026-12-24 (security, code, trading-safety, all low): the full position ticket makes the alert log withhold the reason; an exchange holiday or early close counts as open market; a position already gone at the broker is told to be closed by hand; another symbol's close is judged on the wrong session table; a failed publish reads as nothing stuck. Pass: each has a test, before any engine starts again"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-26, evidence: "The alert keeps its reason and shows the last four digits of a ticket, knows holidays and early closes, judges each symbol on its own sessions, says when a position is already gone, and a failed publish is not read as nothing stuck (tests/test_close_due_health.py). Trading-safety GO 2026-12-26 at 914eb686"}}
 
   - id: DEPENDENCY-UPDATES-STALE
     title: The open dependency update PRs are merged or closed with a reason, and none waits longer than 7 days
