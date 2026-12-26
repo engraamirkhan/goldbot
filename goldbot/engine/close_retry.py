@@ -350,9 +350,10 @@ def stop_check(eng: Engine, t: Tick) -> None:
 
 def published(eng: Engine) -> dict[str, Any]:
     """`closes_due_since` of the engine's state file, for health (`check_engine`): each close still due, in every book, and
-    the first state write that saw it due since its market was last closed (`open_since`; None while it is closed), on
-    the engine's clock. No key while nothing is due. A session table that cannot say counts as open. Reporting only: no
-    exit reads it, never raises."""
+    the first state write that saw it due since its market was last closed (`open_since`; None while it is closed,
+    `_trading`), on the engine's clock, and whether the broker no longer lists the position (`gone`: only its exit deal is
+    awaited). No key while nothing is due, None when it could not be told. Reporting only: no exit reads it, never
+    raises."""
     try:
         now = eng._host_now()
         seen = eng.__dict__.get("_closes_open_since", {})
@@ -360,18 +361,45 @@ def published(eng: Engine) -> dict[str, Any]:
         rows = []
         for b in eng.books.values():
             d = b.__dict__
-            due = d.get("_close_due") or {}
-            open_ = not due or _open(d.get("sessions"), now)
-            for pid, (action, extra, _) in sorted(due.items()):
+            open_: dict[str, bool] = {}
+            for pid, (action, extra, _) in sorted((d.get("_close_due") or {}).items()):
                 key = (d["cfg"].symbol, pid)
-                at = since[key] = (seen.get(key) or now) if open_ else None
-                rows.append({"position": pid, "symbol": extra.get("symbol") or key[0], "action": action,
-                             "open_since": at.isoformat() if at is not None else None})
+                symbol = extra.get("symbol") or key[0]
+                if symbol not in open_:
+                    open_[symbol] = _trading(eng, symbol, now)
+                trading = open_[symbol] and not _shut_and_silent(eng, (d.get("_shut") or {}).get(symbol), symbol, pid, now)
+                at = since[key] = (seen.get(key) or now) if trading else None
+                rows.append({"position": pid, "symbol": symbol, "action": action,
+                             "open_since": at.isoformat() if at is not None else None,
+                             "gone": pid in (d.get("_gone_looks") or {})})
         eng.__dict__["_closes_open_since"] = since
         return {"closes_due_since": rows} if rows else {}
     except Exception:       # noqa: BLE001 - reporting only: never stops the state write
         log.exception("due closes not published")
         return {"closes_due_since": None}
+
+
+def _trading(eng: Engine, symbol: str, now: pd.Timestamp) -> bool:
+    """Whether `symbol` trades now on its own hours, whichever book its close is due in: its session table (another
+    instrument's narrowed by its profile, which holds its exchange's holidays) less, for metals, the CME closures and
+    early halts. A table that cannot say, or a symbol nothing here knows, counts as open."""
+    book = eng.books.get(symbol)
+    sessions = (book.__dict__.get("entry_sessions") if book is not None else None) or _market(eng, symbol)[0]
+    if not _open(sessions, now):
+        return False
+    try:
+        return sessions.profile != "metals" or bool(sessions.expected_open(pd.DatetimeIndex([now]))[0])
+    except Exception:       # noqa: BLE001 - as `_open`: never hides a close that is stuck
+        return True
+
+
+def _shut_and_silent(eng: Engine, shut: Shut | None, symbol: str, pid: int, now: pd.Timestamp) -> bool:
+    """The broker's last answer to this close was market-closed and it has not quoted the symbol since: closed, whatever
+    the tables say (its own early close). A feed that is dead in market hours has its own FAIL."""
+    if shut is None or pid not in shut.tried:
+        return False
+    quote = _market(eng, symbol)[1] or shut.quote
+    return isinstance(quote, pd.Timestamp) and (now - quote).total_seconds() >= QUOTE_SILENCE_S
 
 
 def _open(sessions: Any, now: pd.Timestamp) -> bool:

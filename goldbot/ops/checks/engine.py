@@ -116,7 +116,7 @@ def check_engine(ctx: HealthContext, account_id: str) -> Check:
     no_model = e.get("open_without_model") or []
     if no_model:
         statuses.append("warn")
-        parts.append(f"open position(s) {', '.join(str(p) for p in no_model)} of an agent with no served model: no "
+        parts.append(f"open position(s) {', '.join(map(_ticket, no_model))} of an agent with no served model: no "
                      "blackout re-score; broker stop/target and exit policy still manage them")
     # trading-safety R1 (engine/terminal_account.py): the terminal is logged in to another account than this engine's
     moved = e.get("terminal_account_changed")
@@ -161,9 +161,9 @@ def check_engine(ctx: HealthContext, account_id: str) -> Check:
             parts.append(f"quotes invalid for {_age(invalid_s)} (NaN, crossed or unreadable; > {QUOTE_INVALID_FAIL_S} s): "
                          "entries blocked; decided closes, the kill switch, time exits and the Friday flatten still run "
                          "on the host clock, stops rest with the broker")
-    if stuck := _closes_stuck(e, age):
-        statuses.append("fail")
-        parts.append(stuck)
+    for status, text in _closes_stuck(e, age):
+        statuses.append(status)
+        parts.append(text)
     if e.get("tick_error"):
         status, text = _tick_error_block(ctx, e)
         statuses.append(status)
@@ -171,7 +171,7 @@ def check_engine(ctx: HealthContext, account_id: str) -> Check:
     lost = e.get("closed_records_lost") or []
     if lost:
         statuses.append("fail")
-        parts.append(f"closed-trade record LOST for position(s) {', '.join(str(x) for x in lost)} after repeated write "
+        parts.append(f"closed-trade record LOST for position(s) {', '.join(map(_ticket, lost))} after repeated write "
                      f"failures: the phase gates and stop rule undercount (details in the engine log)")
     # BACKLOG 72: an order the broker neither filled nor refused, unresolved for 10 minutes or more (the engine keeps
     # looking and refuses entries meanwhile): a warning, so the owner checks MT5 for an open trade and its stop
@@ -203,31 +203,62 @@ def check_engine(ctx: HealthContext, account_id: str) -> Check:
 CLOSE_DUE_FAIL_S = 5 * 60   # a decided close not filled after this long with its market open FAILs
 
 
-def _closes_stuck(e: dict[str, Any], age_s: float) -> str | None:
+def _ticket(pid: Any) -> str:
+    """A position in an alert: its ticket's last four digits, enough to find it in the terminal. The alert log drops a
+    whole reason that carries a run of six digits, as it would a login (goldbot/ops/alert_log.py)."""
+    text = str(pid)
+    return text if len(text) <= 4 else f"...{text[-4:]}"
+
+
+def _closes_stuck(e: dict[str, Any], age_s: float) -> list[tuple[Status, str]]:
     """The closes the engine decided and could not get filled for more than CLOSE_DUE_FAIL_S of open market, of every
-    book (`closes_due_since`, engine/close_retry.py `published`), or None. The age is the engine's when it wrote the
-    state; a state older than CLOSE_DUE_FAIL_S says nothing about now (no engine runs: the state's age and
-    `engine_loop` report that). A row that cannot be read is skipped and never hides another."""
-    rows = e.get("closes_due_since")
-    if not isinstance(rows, list) or age_s > CLOSE_DUE_FAIL_S:
-        return None
+    book (`closes_due_since`, engine/close_retry.py `published`). The age is the engine's when it wrote the state; a
+    state older than CLOSE_DUE_FAIL_S says nothing about now (no engine runs: the state's age and `engine_loop` report
+    that). A position already gone at the broker WARNs apart: nothing is open, only its exit deal is awaited. What cannot
+    be read never reads as nothing stuck: a WARN, and a FAIL when the engine could not say while closes are due. A row
+    that cannot be read never hides another."""
+    if "closes_due_since" not in e or age_s > CLOSE_DUE_FAIL_S:
+        return []
+    rows = e["closes_due_since"]
+    if not isinstance(rows, list):
+        books = e.get("books")
+        due = bool(e.get("closes_due")) or (isinstance(books, dict) and any(
+            isinstance(b, dict) and b.get("closes_due") for b in books.values()))
+        return [("fail" if due else "warn",
+                 "how long the decided closes have been due cannot be read" + (
+                     " while closes are due: check the open positions in the terminal (RUNBOOK, closes not filled)"
+                     if due else " (nothing is due in the books): see the engine log"))]
     stuck: list[tuple[float, str]] = []
+    gone: list[tuple[float, str]] = []
+    unread = 0
     for r in rows:
         try:
             if r["open_since"] is None:             # its market is closed: the close goes out when it opens
                 continue
             due_s = float(e["ts"]) - pd.Timestamp(r["open_since"]).timestamp()
             if due_s > CLOSE_DUE_FAIL_S:
-                stuck.append((due_s, f"{r['position']} {r['symbol']} {r['action']}"))
+                (gone if r.get("gone") else stuck).append(
+                    (due_s, f"{_ticket(r['position'])} {r['symbol']} {r['action']}"))
         except (KeyError, TypeError, ValueError):
-            continue
-    if not stuck:
-        return None
-    stuck.sort(reverse=True)
-    named = ", ".join(text for _, text in stuck[:5]) + (f" and {len(stuck) - 5} more" if len(stuck) > 5 else "")
-    return (f"{len(stuck)} decided close(s) not filled for up to {_age(stuck[0][0])} of open market ({named}): the engine "
-            "keeps sending them, the broker's stops rest meanwhile; close them by hand in the terminal if this persists "
-            "(RUNBOOK, closes not filled)")
+            unread += 1
+    out: list[tuple[Status, str]] = []
+    if stuck:
+        out.append(("fail", f"{len(stuck)} decided close(s) not filled for up to {_age(max(stuck)[0])} of open market "
+                            f"({_named(stuck)}): close them by hand in the terminal if this persists (RUNBOOK, closes "
+                            "not filled); the engine keeps sending them, the broker's stops rest meanwhile"))
+    if gone:
+        out.append(("warn", f"{len(gone)} decided close(s) of a position already gone at the broker ({_named(gone)}): "
+                            f"nothing to close, its exit deal has not shown for {_age(max(gone)[0])}, the engine keeps "
+                            "looking"))
+    if unread:
+        out.append(("warn", f"{unread} due close(s) in the engine state cannot be read: see the engine log"))
+    return out
+
+
+def _named(rows: list[tuple[float, str]]) -> str:
+    """The five longest due, and how many more."""
+    rows = sorted(rows, reverse=True)
+    return ", ".join(text for _, text in rows[:5]) + (f" and {len(rows) - 5} more" if len(rows) > 5 else "")
 
 
 LATE_MINUTES_WARN = 3       # SRE plan item 8: more late broker minutes than this in the engine's dq window warn
