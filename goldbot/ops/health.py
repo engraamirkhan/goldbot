@@ -253,6 +253,7 @@ from goldbot.ops.checks.services import (
 from goldbot.ops.checks.vantage_cohort import (
     check_vantage_cohort_end_due,  # vantage cohort rule 7, counts only (registers it)
 )
+from goldbot.ops.checks.work_cycle import check_work_cycle  # CYCLE-SIGNIN-EXPIRY (registers it)
 from goldbot.ops.limits_job import check_limits_controller, check_limits_coverage
 from goldbot.ops.observe import check_observe
 from goldbot.ops.swap_reconcile import check_swap_reconcile
@@ -428,6 +429,7 @@ __all__ = [
     "check_learning_liveness",
     "check_model_influence",
     "check_feature_parity",
+    "check_work_cycle",
     "check_stop_coverage",
     "check_capped_reasons",
     "check_demo_floor",
@@ -770,6 +772,7 @@ NOTIFY_ON_WARN = ("daily_cap:", "weekly_cap:", "order_failed:", "backup_age", "b
                   "quote_age:",  # incident 2026-11-18/19: a traded symbol's quote stale in its open session
                   "rl_chain",  # rl-v1: a chain step left its mark pending (the day's fit skipped) or a posterior > 49 h
                   "bars:dukascopy",  # SRE review 12-09 C1: research bars stale past 8.5 d (a failed or throttled pull)
+                  "work_cycle",  # CYCLE-SIGNIN-EXPIRY: the unattended cycle stopped, or its sign-in is about to end
                   "checkout_drift")  # incident 2026-12-01: brain and checkout_drift:mt5:<box>; tracked changes or a moved HEAD
 
 # Hysteresis exceptions (owner complaint 2026-11-04): a failing check on this list alerts on the first poll. Real money

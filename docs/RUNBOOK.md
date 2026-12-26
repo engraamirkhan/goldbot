@@ -1276,6 +1276,18 @@ before 16 Oct 2026, whose drill took a lock. Deploy the current version; leftove
 
 ---
 
+### 0.7 The unattended work cycle
+
+A scheduled Claude run (every 4 h, on the operator machine, not on the brain) does the maintenance: health, findings,
+releases. Trading does not need it. After each run that ended well, `scripts/cycle_heartbeat.sh <log> <exit code>`
+writes `state/cycle_last.json` on the brain, and the health check `work_cycle` tells you when that stops:
+
+| `work_cycle` says | Do |
+| --- | --- |
+| warn `its sign-in ends from <date>` | On the machine that runs the cycle: `claude auth login` before that date, or `claude setup-token` for a long-lived token. Only you can sign in. |
+| warn or fail `last good work cycle ended ... ago` (over 24 h / 48 h) | The machine slept or is off, or the sign-in ended: wake it, read the newest cycle log, sign in again if it asks. |
+| warn `no cycle_last.json` | No run has reported yet, or the file was lost: the next good run writes it. |
+
 ## 1. What runs where
 
 ### On the VPS: eight Windows services
