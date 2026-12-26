@@ -96,11 +96,16 @@ CLOSED_DAYS = ("12-25", "01-01")        # spot gold does not trade: no session d
 Verdict = tuple[str, str, dict[str, Any]]       # (journal action, why, detail)
 
 
+def sessions_before(today: str, n: int) -> str:
+    """The first of the `n` session days before `today` (a session day or not)."""
+    return str(np.busday_offset(today, -n, roll="forward", holidays=_closed([today])))
+
+
 def applies(arm: Arm) -> bool:
     return arm.spec.role == "learning" and arm.spec.rule == RULE
 
 
-def _twin(arm: Arm) -> str:
+def twin_of(arm: Arm) -> str:
     return str(arm.spec.learning["control"]) if arm.spec.learning else ""
 
 
@@ -117,7 +122,7 @@ def recording_after_stop(eng: Engine, ex: Exploration, stopped: Collection[str])
         return a in ex.arms and ex.arms[a].tf in live and ex.arms[a].tf not in LONG_TFS \
             and a not in ex.cfg.hash_refused and a not in ex.cfg.invalid and a not in ex.deregistered
 
-    pairs = {(a, _twin(arm)) for a, arm in ex.arms.items() if applies(arm)}
+    pairs = {(a, twin_of(arm)) for a, arm in ex.arms.items() if applies(arm)}
     return frozenset(leg for arm, twin in pairs if {arm, twin} & set(stopped) and recordable(arm) and recordable(twin)
                      for leg in (arm, twin))
 
@@ -242,7 +247,7 @@ def verdict(eng: Engine, ex: Exploration, conn: Any, arm: Arm, since: pd.Timesta
     be read (the caller refuses the learning entries)."""
     if not applies(arm):
         return None
-    if (twin := _twin(arm)) in ex.retired:
+    if (twin := twin_of(arm)) in ex.retired:
         return TWIN_RETIRED, f"its twin {twin} is retired: arm and twin stop together", {"twin": twin}
     from goldbot.engine.exploration import STOP_EXIT_REASONS, _ns
     lo = 0 if since is None else _ns(since)
@@ -269,7 +274,7 @@ def verdict(eng: Engine, ex: Exploration, conn: Any, arm: Arm, since: pd.Timesta
 
 def _twin_silent(eng: Engine, ex: Exploration, conn: Any, arm: Arm, lo: int, now: pd.Timestamp) -> Verdict | None:
     """TWIN_SILENT for `arm` from `lo` (ns), or None: the one place that says what "its twin is not recording" means."""
-    twin = _twin(arm)
+    twin = twin_of(arm)
     breaks = {str(d): (int(a), int(t)) for d, a, t in conn.execute(
         "SELECT session_day, SUM(arm_id = ?), SUM(arm_id = ?) FROM exploration_obs WHERE account_id = ? "
         "AND arm_id IN (?, ?) AND decision_ns >= ? GROUP BY session_day",

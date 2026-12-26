@@ -1,8 +1,10 @@
 """Entry supply and silence of the demo exploring accounts: entry_silence:<account>, arm_load:<account>
-(goldbot/ops/entry_silence.py) and level_window:<account> (the box-level arms' refused windows)."""
+(goldbot/ops/entry_silence.py), level_window:<account> (the box-level arms' refused windows) and
+twin_recording:<account> (a control twin that records only part of its breaks)."""
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from typing import TYPE_CHECKING
 
 from goldbot.ops.checks._base import ENGINE_FAIL_S, Check, Status, _epoch, _read_json
@@ -197,3 +199,45 @@ def check_level_window(ctx: HealthContext, account_id: str) -> Check | None:
     return Check(name=name, status="warn", reason=(
         f"{len(stuck)} level arm(s) with every close refused for 24 h, nothing decided or recorded: "
         + "; ".join(stuck))[:660] + "; RUNBOOK 'Level windows refused'")
+
+
+# finding TWIN-PARTIAL-RECORDING (quant 2026-12-17): the kill `exploration_arm_twin_not_recording` fires only on a twin
+# that records nothing. A healthy twin records 0.89 to 0.98 of its arm's breaks. Fewer than TWIN_MIN_BREAKS of the arm
+# (idle books, a box just rebuilt, a thin 4h fortnight) say nothing: about 14 breaks, a normal 4h window, already read
+# below the ratio by chance in 4 to 7 % of windows, 50 breaks in under 0.4 %
+TWIN_SESSIONS, TWIN_MIN_BREAKS, TWIN_MIN_RATIO = 10, 10, 0.5
+
+
+@register_check("account", block=BLOCK_ACCOUNT, pos=68, when=lambda ctx: ctx.entry_supply is not None)
+def check_twin_recording(ctx: HealthContext, account_id: str) -> Check | None:
+    """twin_recording:<account>: WARN when a box-level data arm's control twin recorded less than TWIN_MIN_RATIO of the
+    arm's breaks over the last TWIN_SESSIONS session days, all over (`exploration_obs`, counted as the kill counts
+    them): the arm-minus-twin contrast is then biased. OK while no arm has TWIN_MIN_BREAKS there; None for an account
+    without such an arm, and never run for a reclaimed one. Reporting only, not told on Telegram."""
+    from goldbot.engine import data_arm_kills as kills
+    from goldbot.ops import entry_silence as es
+    from goldbot.research.exploration_data import session_day
+    view = _view(ctx)
+    s = None if isinstance(view, Exception) else view.get(account_id)       # arm_load says the config is unreadable
+    arms = [a for a in s.engine_arms.values() if kills.applies(a)] if isinstance(s, es.AccountSupply) else []
+    aux = ctx.state_dir / "aux.db"
+    if not arms or not aux.exists():
+        return None
+    name, today = f"twin_recording:{account_id}", str(session_day(ctx.now))
+    first = kills.sessions_before(today, TWIN_SESSIONS)
+    try:
+        with closing(es._connect(aux)) as con:
+            n = {str(a): int(k) for a, k in con.execute(
+                "SELECT arm_id, COUNT(*) FROM exploration_obs WHERE account_id = ? AND session_day >= ? AND "
+                "session_day < ? GROUP BY arm_id", (account_id, first, today))}
+    except sqlite3.Error as exc:
+        return Check(name=name, status="ok", reason=f"not judged: aux.db unreadable now ({type(exc).__name__})")
+    pairs = [(a.arm_id, kills.twin_of(a)) for a in arms if n.get(a.arm_id, 0) >= TWIN_MIN_BREAKS]
+    thin = [f"{t} {n.get(t, 0)} of {a}'s {n[a]}" for a, t in pairs if n.get(t, 0) < TWIN_MIN_RATIO * n[a]]
+    span = f"over the {TWIN_SESSIONS} session days from {first}"
+    if thin:
+        return Check(name=name, status="warn", reason=(
+            f"control twin(s) recording only part of their breaks {span}: {'; '.join(thin)} (expected 0.89 to 0.98): "
+            "do not read the arm-minus-twin contrast before the cause is found")[:700])
+    return Check(name=name, status="ok", reason=f"{len(pairs)} of {len(arms)} arm(s) with {TWIN_MIN_BREAKS} breaks or "
+                                                f"more {span}, each twin at {TWIN_MIN_RATIO:g} of its arm or above")

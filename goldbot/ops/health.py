@@ -160,7 +160,12 @@ from goldbot.ops.checks.engine import (
     check_tick_errors,
     check_weekend_247,
 )
-from goldbot.ops.checks.entries import check_arm_load, check_entry_silence, check_level_window
+from goldbot.ops.checks.entries import (
+    check_arm_load,
+    check_entry_silence,
+    check_level_window,
+    check_twin_recording,
+)
 from goldbot.ops.checks.family_claims import (
     check_family_claims,  # one candidate, one order: lower senders refused undecided (registers it)
 )
@@ -399,6 +404,7 @@ __all__ = [
     "check_entry_silence",
     "check_arm_load",
     "check_level_window",
+    "check_twin_recording",
     "check_entry_status",
     "check_symbols",
     "check_quote_age",
