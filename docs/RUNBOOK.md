@@ -1285,7 +1285,7 @@ writes `state/cycle_last.json` on the brain, and the health check `work_cycle` t
 | `work_cycle` says | Do |
 | --- | --- |
 | warn `its sign-in ends from <date>` | On the machine that runs the cycle: `claude auth login` before that date, or `claude setup-token` for a long-lived token. Only you can sign in. |
-| warn or fail `last good work cycle ended ... ago` (over 24 h / 48 h) | The machine slept or is off, or the sign-in ended: wake it, read the newest cycle log, sign in again if it asks. |
+| warn `last good work cycle ended ... ago` (over 24 h) | The machine slept or is off, or the sign-in ended: wake it, read the newest cycle log, sign in again if it asks. |
 | no `work_cycle` line at all | No run has ever reported: the launcher does not call the script yet. Add it after the `claude` command, with that command's own exit code. |
 
 ## 1. What runs where

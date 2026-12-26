@@ -221,11 +221,13 @@ good fills raise the limits. So without an input `decide_account` holds every li
 `no_volatility_input`, a dq_event every night; trading-safety 2026-12-25). It keeps the evidence and lowers the ceilings
 to the floors (`LimitBounds.held_at_floor`): dropping the evidence would size a losing strategy that has no earlier cut
 at the base risk, not at the 0.25% its own fills give. A strategy cut earlier can return to the base, never above it.
-No account cap is looser than the same account had before, and a strategy never exceeds base (one cut earlier can recover up to 5 days sooner) with its unknown ATR15. One gap is left against a known ATR15 at its
+No account cap is looser than the same account had before, and a strategy never exceeds base (one cut earlier can recover sooner, with no fixed bound: a synthetic run on 2026-12-26 reached base weeks sooner) with its unknown ATR15. One gap is left against a known ATR15 at its
 1-year high: `k_vol` stays 1, so a trade is sized at up to the base risk instead of half of it. No account is affected
 while the ADR is parked: every enabled demo account is `probe_only` and runs `StaticController`.
 
 **Condition to un-park, added to the ones in the status line:** before any account has `probe_only: false` with
 `risk.adaptive_limits` on, the job needs a volatility input again, on that account's own broker feed (mid of bid/ask,
 one definition with ADR 0039 and ADR 0047's `k_vol`: 20-day median of the daily median ATR15 against its 1-year p90),
-reviewed by trading-safety and quant. Health check `limits_coverage` WARNs, and the owner is told, if an account turns adaptive without it.
+reviewed by trading-safety and quant. The input must carry its date, source and coverage (at least 358 days of history,
+at most 9 days old), checked in code, and the hold must also cover a missing cost ratio (finding
+ADAPTIVE-WITHOUT-VOL-REFUSED). Health check `limits_coverage` WARNs, and the owner is told, if an account turns adaptive without it.

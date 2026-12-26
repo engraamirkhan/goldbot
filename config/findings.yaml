@@ -681,7 +681,7 @@ findings:
     source: audit 2026-11-20 engineering debts 6-7.
       Re-dated 2026-12-17 from 2026-12-04 to 2026-12-29 (program-director) - wave W2 (ADR 0125 F6, 12-22) deletes
       about 90 test files, so the suite is re-measured on what remains, not tuned now.
-      Measured 2026-12-26 on CI run 51821863976 - seven unit shards take 9.7 to 18.1 minutes each, so the row is not met.
+      Measured 2026-12-26 on the CI run of PR 672 - seven unit shards take 9.7 to 18.1 minutes each, so the row is not met.
       Re-dated to 2027-01-15 with the slipped wave W2 (COST-DEFAULT-REPIN), whose deletions it waits for
     check: {fn: manual, params: {}}
 
@@ -1639,6 +1639,14 @@ findings:
     severity: medium
     due: 2027-01-08
     source: "quant review of carrier/cycle-1225b 2026-12-25: the line closed on paper only. Rounds 3 and 4 of box_learn_v2 can still be started, and record_learn_pass accepts any cells for box_learn_v1/model although its verdict is NOT_READY, which would unlock its test_old booking. Pass: a test shows that windows.record_read_once and record_learn_pass refuse box_learn_v1/model, box_learn_v1/rules and box_learn_v2/model, with the closing note named in the error; reopening needs a new card and a new family"
+    check: {fn: manual, params: {}}
+
+  - id: ADAPTIVE-WITHOUT-VOL-REFUSED
+    title: An account cannot turn adaptive while the limits job has no volatility input
+    owner: implementer
+    severity: medium
+    due: 2027-01-15
+    source: "late code review of PR 671, 2026-12-26: with ATR15 gone the per-trade volatility factor is 1 where a known high ATR15 gave 0.5, so an adaptive account could risk more per trade in a volatile market than before (caps stay at their floors, never above base risk; ADR 0031 discloses it). No enabled account is adaptive. The late quant review adds three conditions before un-parking: the hold also covers a missing cost ratio (label bars end 2026-12-01), a volatility input carries its date, source and coverage with the 358-day and 9-day rules restored in ADR 0031 and checked in code, and the ADR no longer says a cut strategy recovers up to 5 days sooner (measured far longer, still at or below base). Pass: adaptive mode is refused, not only warned about, without a volatility input, with a test, before any account leaves probe_only"
     check: {fn: manual, params: {}}
 
   - id: CYCLE-SIGNIN-EXPIRY

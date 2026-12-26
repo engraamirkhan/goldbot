@@ -28,7 +28,7 @@ def _ended(hours: float) -> str:
     return (NOW - pd.Timedelta(hours=hours)).isoformat()
 
 
-@pytest.mark.parametrize(("hours", "status"), [(1, "ok"), (23.9, "ok"), (24.1, "warn"), (47.9, "warn"), (48.1, "fail")])
+@pytest.mark.parametrize(("hours", "status"), [(1, "ok"), (23.9, "ok"), (24.1, "warn"), (500, "warn")])
 def test_age_of_the_last_good_run(tmp_path, hours, status):
     c = _check(tmp_path, {"ended_at": _ended(hours), "signin_ends": None})
     assert c.status == status and "last good work cycle ended" in c.reason
@@ -41,9 +41,9 @@ def test_a_sign_in_near_its_end_is_told_before_it_ends(tmp_path, ends, status):
     assert (f"sign-in ends from {ends}" in c.reason and "claude auth login" in c.reason) == (status == "warn")
 
 
-def test_a_stopped_cycle_past_its_sign_in_end_fails_and_says_what_to_do(tmp_path):
+def test_a_stopped_cycle_past_its_sign_in_end_says_what_to_do(tmp_path):
     c = _check(tmp_path, {"ended_at": _ended(60), "signin_ends": "2026-12-25"})
-    assert c.status == "fail" and "due to end from 2026-12-25" in c.reason and "claude auth login" in c.reason
+    assert c.status == "warn" and "due to end from 2026-12-25" in c.reason and "claude auth login" in c.reason
 
 
 @pytest.mark.parametrize("rec", ["{", "[]", {}, {"ended_at": None}, {"ended_at": "2026-12-26T11:00:00"},
@@ -84,3 +84,12 @@ def test_the_check_starts_with_the_first_record(tmp_path, monkeypatch):
     assert WC.reported(ctx)
     monkeypatch.setattr(WC, "on_brain", lambda _ctx: False)
     assert not WC.reported(ctx)
+
+
+@pytest.mark.parametrize("line", ["Warning: this sign-in can end at any time from now until 2027-01-03. Run ...\n",
+                                  "Warning: this sign-in has some wording nobody has seen\n"])
+def test_the_most_urgent_or_an_unknown_warning_reads_as_today_never_as_none(tmp_path, line):
+    log = tmp_path / "cycle.log"
+    log.write_text("cycle start\n" + line)
+    rec = json.loads(_record(log))
+    assert rec["signin_ends"] == rec["ended_at"][:10]

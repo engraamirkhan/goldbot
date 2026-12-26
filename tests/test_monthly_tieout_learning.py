@@ -226,3 +226,12 @@ def test_unreadable_unpriced_closes_are_a_reason_never_zero(tmp_path, monkeypatc
     monkeypatch.setattr(mr, "unpriced_closes", boom)
     t = _review(tmp_path).accounts[0].tie_out
     assert t.status == "unreconciled" and any("without a fill price unreadable" in r for r in t.reasons)
+
+
+def test_an_unpriced_close_without_a_p_and_l_is_named(tmp_path):
+    _exploration_month(tmp_path)
+    _unpriced(tmp_path, "t3", pnl=None, pid=78)
+    _snap(tmp_path, "2026-09-30 23:25", 1000.0)
+    _snap(tmp_path, "2026-10-31 23:25", 997.21)
+    t = _review(tmp_path).accounts[0].tie_out
+    assert t.status == "unreconciled" and any("without a recorded P&L" in r for r in t.reasons), t.reasons
