@@ -93,3 +93,8 @@ def test_the_most_urgent_or_an_unknown_warning_reads_as_today_never_as_none(tmp_
     log.write_text("cycle start\n" + line)
     rec = json.loads(_record(log))
     assert rec["signin_ends"] == rec["ended_at"][:10]
+
+
+def test_an_unreadable_log_sends_nothing(tmp_path):
+    out = subprocess.run([str(SCRIPT), "--print", str(tmp_path / "gone.log"), "0"], capture_output=True, text=True)
+    assert out.returncode == 2 and out.stdout == ""

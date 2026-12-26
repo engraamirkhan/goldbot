@@ -9,6 +9,7 @@ print=0
 if [ "${1:-}" = --print ]; then print=1; shift; fi
 [ $# = 2 ] || { echo "usage: scripts/cycle_heartbeat.sh [--print] <cycle log> <exit code>" >&2; exit 2; }
 log=$1 rc=$2
+[ -r "$log" ] || { echo "cycle_heartbeat: cannot read $log, nothing sent" >&2; exit 2; }
 [ "$rc" = 0 ] || { echo "cycle_heartbeat: run ended with $rc, nothing sent"; exit 0; }
 # the CLI's own line at the top of the log: "Warning: this sign-in ends between 2026-12-31 and 2027-01-03 (...)". Inside
 # that window it reads "this sign-in can end at any time from now until <date>": that, and any wording not known here,
