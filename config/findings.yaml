@@ -285,7 +285,7 @@ findings:
     # deals cannot be pulled again; reconcile from the deal history the brain holds, or close as unreconcilable (demo,
     # no money effect) with the residual percent stated; the November ledger is due with it
     source: scorecard 2026-12-06 (brain monthly check marks two demo accounts not reconciled)
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-26, evidence: "icm-demo and vantage-demo reconcile with no residual: the monthly check left out 2 and 16 orders that timed out on send but filled (no stored fill price). The tie-out now counts them (tests/test_monthly_tieout_learning.py) and, run on a copy of the brain records, reads November and December to date as reconciled on all three accounts; icm-probe keeps one accepted November residual inside tolerance (one position without a recorded close, inferred). The November ledger is written and kept local by design, as in FIN-OCT-LEDGER"}}
 
   - id: ADR0031-PROBE-FLIP-GATE
     title: No account leaves probe_only until ADR 0031 Run 2 (ATR15 live, --data-root) is recorded; night one opens min-lot exploration
@@ -353,7 +353,7 @@ findings:
     # pass on a clone that holds the files under .git/info/exclude while main does not; screen and commit a scrubbed
     # copy, or close as local by design and correct the check
     source: audit 2026-11-20 finance N12, security info (untracked docs/finance files)
-    check: {fn: file_exists, params: {pattern: "docs/finance/ledger-2026-10.md"}}
+    check: {fn: manual, params: {done_on: 2026-12-26, evidence: "Closed as local by design, the second option of the cfo ruling 2026-12-21 s.1: the October ledger and audit are complete, re-read against the brain records with corrections appended, and stay out of the public repo (they are excluded from git on purpose). The file_exists check was a false pass on that clone and is replaced"}}
 
   - id: LOOP-392
     title: Feedback-loop failure (#392) owned and closed
@@ -677,10 +677,12 @@ findings:
     title: Default test run under 10 minutes; the five flakiest tests fixed (0 reruns in 5 runs)
     owner: test-engineer
     severity: medium
-    due: 2026-12-29
+    due: 2027-01-15
     source: audit 2026-11-20 engineering debts 6-7.
       Re-dated 2026-12-17 from 2026-12-04 to 2026-12-29 (program-director) - wave W2 (ADR 0125 F6, 12-22) deletes
-      about 90 test files, so the suite is re-measured on what remains, not tuned now
+      about 90 test files, so the suite is re-measured on what remains, not tuned now.
+      Measured 2026-12-26 on CI run 51821863976 - seven unit shards take 9.7 to 18.1 minutes each, so the row is not met.
+      Re-dated to 2027-01-15 with the slipped wave W2 (COST-DEFAULT-REPIN), whose deletions it waits for
     check: {fn: manual, params: {}}
 
   - id: ENG-RUNTIME-DEPS
@@ -1644,7 +1646,7 @@ findings:
     owner: sre
     severity: high
     due: 2026-12-30
-    source: "scorecard 2026-12-25: every cycle log since 12-25 10:31 UTC starts 'this sign-in ends between 2026-12-31 and 2027-01-03 ... use claude setup-token for unattended jobs'. After that date launchd starts the cycle and it cannot authenticate, so health, reconcile, deploys and the G3 read on 2027-01-15 stop with no alert. A CLI sign-in is an owner action (memory claude-runs-deploys). Pass: a cycle log after 2027-01-03 with no auth error and the warning gone, or a long-lived token in use for the cycle; until then the cycle prompt reports the days left"
+    source: "scorecard 2026-12-25: every cycle log since 12-25 10:31 UTC starts 'this sign-in ends between 2026-12-31 and 2027-01-03 ... use claude setup-token for unattended jobs'. After that date launchd starts the cycle and it cannot authenticate, so health, reconcile, deploys and the G3 read on 2027-01-15 stop with no alert. A CLI sign-in is an owner action (memory claude-runs-deploys). Pass: a cycle log after 2027-01-03 with no auth error and the warning gone, or a long-lived token in use for the cycle; until then the cycle prompt reports the days left. Progress 2026-12-26: the brain check work_cycle (RUNBOOK 0.7) tells the owner on Telegram when no cycle has ended well for 24 h or the sign-in ends within 7 days; it starts once the cycle launcher, which is outside this repo, calls scripts/cycle_heartbeat.sh. The sign-in itself is still open"
     check: {fn: manual, params: {}}
 
   - id: UPDATE-PR-AGE-RESET

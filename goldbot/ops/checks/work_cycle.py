@@ -5,9 +5,10 @@ After every run that ended with exit code 0, `scripts/cycle_heartbeat.sh` writes
   ended_at      when the run ended (UTC)
   signin_ends   the earliest day the sign-in stops working, as the run's own log warned, or null without a warning
 
-  work_cycle  absent off the brain
-              warn  no record yet or an unreadable one ("can't check" is never a pass); no good run for WARN_H; the
-                    sign-in ends within SIGNIN_WARN_DAYS
+  work_cycle  absent off the brain, and until a first record arrives: the launcher that calls the script is not in this
+              repo, so before it does there is nothing to judge. A record lost later reads as absent too
+              warn  an unreadable record ("can't check" is never a pass); no good run for WARN_H; the sign-in ends
+                    within SIGNIN_WARN_DAYS
               fail  no good run for FAIL_H
               ok    otherwise
 
@@ -36,12 +37,15 @@ FUTURE_SLACK_S = 300.0        # clock skew between the two machines
 HOW = "run `claude auth login` on the machine that runs the cycle (RUNBOOK 'The unattended work cycle')"
 
 
-@register_check("global", block=BLOCK_TAIL, pos=188, when=on_brain)
+def reported(ctx: HealthContext) -> bool:
+    """On the brain, once a cycle has reported (module docstring)."""
+    return on_brain(ctx) and (ctx.state_dir / FILE).exists()
+
+
+@register_check("global", block=BLOCK_TAIL, pos=188, when=reported)
 def check_work_cycle(ctx: HealthContext) -> Check:
     """See the module docstring."""
     f = ctx.state_dir / FILE
-    if not f.exists():
-        return Check(name=NAME, status="warn", reason=f"no {FILE}: no work cycle has reported yet")
     try:
         rec = _read_json(f)
         ended = pd.Timestamp(rec["ended_at"]).tz_convert("UTC")

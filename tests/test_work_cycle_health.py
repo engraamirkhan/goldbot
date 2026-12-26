@@ -46,9 +46,9 @@ def test_a_stopped_cycle_past_its_sign_in_end_fails_and_says_what_to_do(tmp_path
     assert c.status == "fail" and "due to end from 2026-12-25" in c.reason and "claude auth login" in c.reason
 
 
-@pytest.mark.parametrize("rec", [None, "{", "[]", {}, {"ended_at": None}, {"ended_at": "2026-12-26T11:00:00"},
+@pytest.mark.parametrize("rec", ["{", "[]", {}, {"ended_at": None}, {"ended_at": "2026-12-26T11:00:00"},
                                  {"ended_at": _ended(-1)}, {"ended_at": _ended(1), "signin_ends": "soon"}])
-def test_missing_or_unreadable_is_never_a_pass(tmp_path, rec):
+def test_unreadable_is_never_a_pass(tmp_path, rec):
     assert _check(tmp_path, rec).status == "warn"
 
 
@@ -74,3 +74,13 @@ def test_script_sends_nothing_for_a_failed_run(tmp_path):
     log = tmp_path / "cycle.log"
     log.write_text(WARNING)
     assert "nothing sent" in _record(log, "1") and "ended_at" not in _record(log, "1")
+
+
+def test_the_check_starts_with_the_first_record(tmp_path, monkeypatch):
+    ctx = cast(health.HealthContext, SimpleNamespace(state_dir=tmp_path, now=NOW))
+    monkeypatch.setattr(WC, "on_brain", lambda _ctx: True)
+    assert not WC.reported(ctx)
+    (tmp_path / WC.FILE).write_text("{")
+    assert WC.reported(ctx)
+    monkeypatch.setattr(WC, "on_brain", lambda _ctx: False)
+    assert not WC.reported(ctx)
