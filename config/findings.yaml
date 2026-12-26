@@ -1579,7 +1579,7 @@ findings:
     severity: high
     due: 2027-01-08
     source: "trading-safety review 2026-12-24 (on main before it): exploration.exits wraps its whole loop in one try, so one position that raises on every pass makes the later ones miss their hold, time and orphan exits; broker stops still stand. No position is open and no engine runs since the reclaim, so nothing is exposed today. Widened 2026-12-24 (trading-safety H-1, high, on main since 8219cba7): after about 1,054 refusals in a row the close-retry wait overflowed and raised, which skipped the later closes and could skip the kill switch in the same tick; reproduced in a probe. Built 2026-12-24 for both. Pass: a try per position in every exit loop, a retry wait that never raises, a test with two positions where the first raises and the second still closes, trading-safety GO, before any engine starts again. Progress 2026-12-24: exploration.exits, the close retries, stop check, kill switch and by-ticket closes (PR 666) try each position on its own; the retry wait is clamped and never raises. Trading-safety re-verified: 0 raises at 1,053+ refusals and gone looks, the later close sent at 0.25, 1 and 2 s passes. Open: cost_probe.hold_exits (which must also note a tick error), downtime.time_barrier and age, weekend_lane.flatten and weekday_rule, the held-close time exits (broker_bars), the no-quote Friday flatten, below_floor.hard_flats and _manage_policies still let one raising position stop the later ones; close with a two-position test over every loop and a structure test that refuses a bare loop"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-26, evidence: "every engine loop that closes a position or moves its stop tries each position on its own and a fault is a tick error (entries blocked); tests/test_exit_loops_per_position.py drives them with two positions, the first raising, and refuses a bare loop; 18 of its 23 first tests failed on the old code; trading-safety GO on 996e32f8, 2026-12-26"}}
 
   - id: LEDGER-EXPLORATION-CHECK
     title: The nightly broker ledger compares exploration trades with the broker one by one
@@ -1693,4 +1693,12 @@ findings:
     severity: low
     due: 2027-01-15
     source: "quant ruling 2026-12-26: the deploy of 2026-12-26 12:42 UTC stopped a hand-started goldbot-dukascopy-pull at 12:43; the unit ends inactive, so a killed Saturday pull shows only when the bars pass 8.5 days. Pass: the deploy waits for an active pull or starts it again afterwards, and says so in its log, with a test"
+    check: {fn: manual, params: {}}
+
+  - id: EXIT-FAULT-ESCALATION
+    title: An exit that keeps failing for one position is told by name, and entries stay blocked until it succeeds
+    owner: implementer
+    severity: medium
+    due: 2027-01-15
+    source: "trading-safety review 2026-12-26 of the per-position exits: a fault now blocks entries until a clean bar, but nothing escalates when the same position fails on every pass, and a 1h policy that raises only at each 1h close lets the block clear on the 15m clock in between. Pass: health FAILs naming the position after 5 minutes of failures in a row, and the entry block holds until that position's step succeeds, each with a test, before an engine starts. Also from that review, low: the periodic reconcile in Engine._on_tick is not guarded, so a fault there skips the rest of that pass (the next one follows in under a second), and an unreadable GEO decision only logs a warning, so entries stay open while that ticket has no trail (all GEO arms are retired)"
     check: {fn: manual, params: {}}
