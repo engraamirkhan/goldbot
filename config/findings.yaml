@@ -999,7 +999,7 @@ findings:
     title: The cost of record was last measured 2026-10-30; one pinned version per file blocks a refresh
     owner: data-engineer
     severity: medium
-    due: 2027-02-05
+    due: 2027-01-15
     source: health costs:of_record WARN 2026-12-01; config/cost_of_record.yaml holds one version and several
       pre-registrations and tests pin cor-2026-10-31.2, so a rebuild needs multi-version loading (quant-reviewer
       signs); closes when a newer version is loaded beside the pinned one and the health line is OK.
@@ -1010,11 +1010,13 @@ findings:
       COST-DEFAULT-REPIN (research-director, quant signs, 12-14; arm_costs.yaml is in the sprint3000 content hash, ADR
       0084 point 5), so due moves 12-12 -> 12-15 (a slip, not a re-plan) and the check is measured instead of manual.
       It closes only after costs:refresh_due has judged the newest version over its first later window.
-    # 2026-12-18 quant ruling A1: blocked by fills, not bars. A v2 refresh needs >= 30 fills / 5 session days in a cell and no arm
-    # has sent since the P9 cut (2026-12-14); BXL orders start only after BXL-ORDERS-PRECONDITIONS O4. The v3 half has no consumer
-    # after W2. Pins stay: box-learn binds cor-2026-12-02.1 and label hash cc164fad (erratum 27, 31); a newer version is a
-    # sensitivity only. Date = O4 plus about five weeks of 15m/1h fills; re-plan on the O4 date.
-    check: {fn: health_ok, params: {names: ["costs:of_record", "costs:refresh_due"]}}
+    # 2026-12-26 quant ruling (docs/research/ruling-2026-12-26-dukascopy-bars-back.md s.4): "blocked by fills" (2026-12-18) was
+    # wrong. ADR 0084 point 6 has fired: over 12-03..12-16 the stop overshoot is above the v1 charge of cor-2026-12-02.1, and
+    # v3 cor-2026-11-15.6 has cells due over 12-03..12-18. No MT5 host is needed. Build v1 on 2026-11-27 22:00 to 2026-12-16
+    # 22:00 and v3 .7 on its pre-registered window; until then no new card charges .1 or .6. The health line cannot be the
+    # pass: it turns OK by itself when the fills age out. Due moved from 2027-02-05 to 2027-01-15.
+    # Pass: both versions published and signed by quant, COST-DEFAULT-REPIN on main after them.
+    check: {fn: manual, params: {}}
 
   - id: TICK-BUDGET-FAIRNESS
     title: tick_record spends its nightly budget on one account's other instruments before later accounts' gold
@@ -1160,7 +1162,7 @@ findings:
     # refresh reads not_applicable, bars:dukascopy names the ruling). Left: the probe result of one pull with the new
     # code read on the brain (weekly pull, Saturday 2027-01-02). gates_phase buy-and-hold also reads these bars and fails
     # closed without them; it is not needed while no arm is in a paper window
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-26, evidence: "quant ruling docs/research/ruling-2026-12-26-dukascopy-bars-back.md: no kept consumer needs Dukascopy bars after 2026-12-01 (limits_job reads no bar, the v3 cost refresh is not applicable, no broker-bar cost version exists), and the free feed has served again since 2026-12-19, with December complete to 2026-12-24 18:43 UTC and bars:dukascopy OK"}}
 
   - id: PARITY-RC3-QUARANTINE
     title: Quarantine removes only the minute version it names; an honest later copy stays readable from its write time (icm snapshots drop corrected minutes)
@@ -1675,4 +1677,20 @@ findings:
     severity: medium
     due: 2027-01-08
     source: "review of PR 669, 2026-12-25: github_update_prs_fresh (arrives with that PR) measures each PR's own age, but Dependabot replaces its weekly group PR and the age starts again (#402, #430 and #581 each closed unmerged after about 7 days). Pass: the age carries through unmerged predecessors of the same group, and open Dependabot alerts with a fixed version older than 7 days fail too, with tests"
+    check: {fn: manual, params: {}}
+
+  - id: COST-TRIGGER-SELF-CLEARS
+    title: A fired cost refresh trigger stays due until a newer version is published, and the v1 check needs 5 session days
+    owner: data-engineer
+    severity: medium
+    due: 2027-01-15
+    source: "quant ruling 2026-12-26 (docs/research/ruling-2026-12-26-dukascopy-bars-back.md s.4): costs:refresh_due keeps no memory, so it turns OK when the fills age out of its window (from 2026-12-29), and v1_check (goldbot/ops/cost_refresh.py) judges a cell on 30 fills without the 5-session-day floor of ADR 0084. Pass: a due cell is latched until a newer version is loaded, and a window of 32 fills on 3 days reads thin, not due, for the round trip and the overshoot, each with a test"
+    check: {fn: manual, params: {}}
+
+  - id: DEPLOY-KILLS-PULL
+    title: A brain deploy never kills a running weekly bar pull without saying so
+    owner: sre
+    severity: low
+    due: 2027-01-15
+    source: "quant ruling 2026-12-26: the deploy of 2026-12-26 12:42 UTC stopped a hand-started goldbot-dukascopy-pull at 12:43; the unit ends inactive, so a killed Saturday pull shows only when the bars pass 8.5 days. Pass: the deploy waits for an active pull or starts it again afterwards, and says so in its log, with a test"
     check: {fn: manual, params: {}}

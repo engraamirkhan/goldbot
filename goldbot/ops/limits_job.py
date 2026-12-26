@@ -36,9 +36,9 @@ is no volatility regime (`vol_high` None). Unknown volatility never cuts a limit
 holds every limit at its floor (`no_volatility_input`); un-parking needs one again.
 
 No cost input either (ADR 0031 "Cost input removed 2026-12-26", DUKASCOPY-S3-SOURCE): the job reads no market bar.
-`cost_ratio_20d` (BACKLOG 90, goldbot/ops/cost_ratio.py) needs the labels' Dukascopy 15m bars, which end 2026-12-01, so
-the job gives it no bars and it is None, unknown. The cost rule only ever tightens (floors above 1.25, one step at
-1.10-1.25) and cannot fire on an unknown ratio, so without the bars `decide_account` holds every limit at its floor too
+`cost_ratio_20d` (BACKLOG 90, goldbot/ops/cost_ratio.py) needs the labels' Dukascopy 15m bars, whose weekly pull can
+fail (it did on 12-09 and 12-12) and must not drive a nightly limit (quant ruling 2026-12-26), so the job gives it no
+bars and it is None, unknown. The cost rule only ever tightens (floors above 1.25, one step at 1.10-1.25) and cannot fire on an unknown ratio, so without the bars `decide_account` holds every limit at its floor too
 (`no_cost_input`), whatever the volatility input says.
 """
 from __future__ import annotations

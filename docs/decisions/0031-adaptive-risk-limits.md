@@ -239,6 +239,10 @@ ADAPTIVE-WITHOUT-VOL-REFUSED). Health check `limits_coverage` WARNs, and the own
 continue them. The broker's bars are no substitute: ruling B3 forbids mixing the two feeds in one cost comparison, and
 the definition of the ratio is pre-registered (`goldbot/ops/cost_ratio.py`).
 
+Correction 2026-12-26 (quant ruling, `docs/research/ruling-2026-12-26-dukascopy-bars-back.md`): "end 2026-12-01", here and above,
+was out of date. The free feed has served again since 2026-12-19. The decision stands: a weekly pull that can fail
+(12-09, 12-12) must not drive a nightly limit. Un-parking may use the bars again.
+
 No frozen rule changes: `step` keeps the cost rule and gets None, "unknown" (reading 9: it triggers nothing), as on any
 night since the bars were more than 9 days old. The cost rule only tightens, so losing it alone would be looser than a
 measured ratio above 1.10. `decide_account` therefore holds every limit at its floor without the bars (problem

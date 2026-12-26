@@ -106,6 +106,8 @@ The quant review found that matched-only pricing selects on the outcome. Across 
 - **v3 half not applicable since 2026-12-26** (quant ruling 2026-12-18 A1, finding DUKASCOPY-S3-SOURCE). No kept consumer
   charges a v3 table and the research bars end 2026-12-01, so the job reads none unless `costs.refresh_bars_path` names
   them. Before a new screen charges a v3 table, set that path or sign a broker-bar basis (ruling B1-B9).
+  Correction 2026-12-26 (`docs/research/ruling-2026-12-26-dukascopy-bars-back.md`): the feed has served again since 2026-12-19,
+  and point 6 fired on the fills to 2026-12-16; `.7` is to be built.
 
 ## Amendment 2026-12-02 (b) (quant ruling on cor-2026-11-15.6, 6b335f88)
 

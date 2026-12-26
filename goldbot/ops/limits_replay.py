@@ -16,7 +16,7 @@ BACKLOG 255: with `--data-root` the 20-day cost/model ratio is measured for ever
 (`limits_job._cost_ratio` over the store's `exit_fills` and the labels' dukascopy 15m bars, `store_label_bars`; no
 parameter of the R150 definition can be passed in). Without it the ratio is None and the cost rule inert, which the
 header says. The nightly job itself reads no bars since 2026-12-26 (ADR 0031) and holds the floors instead; the store's
-Dukascopy bars end 2026-12-01, so a day whose fills came later reads an unknown ratio. Two honest differences from an
+Dukascopy bars come from a weekly pull, so a day whose fills came after its last bar reads an unknown ratio. Two honest differences from an
 earlier night: the bars are the store's today, so a fill the job held `pending` (entered after that week's last label
 bar) is measured here; and the account's USD factor is the engine file's current one. The conservative bound (`CostRatio.ratio_bound`) is printed
 beside it, reporting only.

@@ -452,7 +452,9 @@ reads the account as reclaimed only while that record exists AND the bridge does
    `state/engine_<account>.json`, leave it). On the brain, `<cause>` one of `provider-terminated`,
    `provider-stopped`, `provider-reclaimed`, `<box>` the box's short alias name (never an address):
    `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.reclaim mark <account> --cause <cause> --box <box>'`
-   then `sudo systemctl disable --now goldbot-engine@<account> goldbot-bridge-tunnel@<account>`.
+   then `sudo systemctl disable --now goldbot-engine@<account> goldbot-bridge-tunnel@<account>`. For `icm-demo` the
+   tunnel is the unit without an instance, `goldbot-bridge-tunnel.service`: left enabled it retries the lost host
+   every 5 s (found 2026-12-26, more than 55,000 restarts after the reclaim of 2026-12-21).
    Health then shows one line, `reclaimed:<account>`, instead of the account's checks (and drops the box's
    `checkout_drift:mt5:` and `mt5_terminal` lines). It is OK when the engine's last rows show no open position or
    every one with a broker stop AND target (`sl`, `tp` in `open_risk_positions`); it WARNs, told once on Telegram,
@@ -1829,7 +1831,7 @@ The line clears on the next state write after the close is filled or recorded.
   `python scripts/replay_limits.py --account icm-demo --from 2026-10-20 --to 2026-11-30 --state state --models models
   --data-root DIR` (the Parquet store) prints the decision each day would have had. It writes nothing. Each run is recorded in ADR
   0031's replay log. With `--data-root` it also measures each day's cost/model ratio from the store's Dukascopy bars, which
-  end 2026-12-01 (`cost` and `bound` columns; the nightly job reads none since 2026-12-26); without it the header says the cost rule is inert (None).
+  end at the last weekly pull (`cost` and `bound` columns; the nightly job reads none since 2026-12-26); without it the header says the cost rule is inert (None).
 * Since 2026-12-26 the job has no cost bars (ADR 0031 "Cost input removed 2026-12-26"): `cost_ratio_20d` is `null`, the
   row's problems name `no_cost_input` and every limit stays at the defaults. What follows applies once it has them again.
 * The cost/model rule (BACKLOG 90): the nightly row's `cost_ratio_20d` is the account's measured cost over what the
