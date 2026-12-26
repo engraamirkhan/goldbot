@@ -355,10 +355,10 @@ def check_stop_coverage(ctx: HealthContext, account_id: str) -> Check | None:
     own, other = [p for p in bare if p not in foreign], [p for p in bare if p in foreign]
     parts = [head]
     if own:
-        parts.append(f"NO STOP on own {', '.join(own)}: the engine re-sends a stop it knows at reconcile; if it "
+        parts.append(f"NO STOP on own {', '.join(map(_ticket, own))}: the engine re-sends a stop it knows at reconcile; if it "
                      "persists, set it in MT5 now")
     if other:
-        parts.append(f"NO STOP on foreign (other magic or manual) {', '.join(other)}: the engine never touches it; "
+        parts.append(f"NO STOP on foreign (other magic or manual) {', '.join(map(_ticket, other))}: the engine never touches it; "
                      "set the stop in MT5 now")
     return Check(name=name, status="fail", reason="; ".join(parts))
 

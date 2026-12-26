@@ -18,6 +18,7 @@ from goldbot.engine import Engine, books, close_retry
 from goldbot.engine.books import using
 from goldbot.execution.broker import OrderIntent, OrderResult, Tick
 from goldbot.execution.paper import PaperBroker
+from goldbot.ops.services.engine import engine_pass
 from goldbot.risk.gate import Stage
 from tests.test_close_retry_endurance import KILL, _due, _refuse
 from tests.test_kill_switch_everything import OTHER_MAGIC, OWN_MAGIC, _engine, _open, _tick
@@ -87,6 +88,7 @@ def _run(eng: Engine, pb: Market, quote: Callable[[pd.Timestamp], Tick | None], 
             eng.no_quote_pass()
         else:
             eng.on_tick(t)
+        close_retry.ask_quotes(eng)
         eng.decisions.clear()
 
 
@@ -231,33 +233,155 @@ def test_a_quote_or_table_that_cannot_be_read_while_waiting_never_stops_an_exit(
     assert b in pb.filled
 
 
-def test_another_symbols_quote_is_read_at_most_every_five_seconds_and_after_the_closes(tmp_path, monkeypatch) -> None:
-    eng, pb = _live(tmp_path, monkeypatch, OPEN)
-    pb.set_quote("EURUSD", Tick(ts_utc=CUT, bid=1.05, ask=1.0501))
-    r = pb.place_order(OrderIntent(client_order_id="m", symbol="EURUSD", side=1, lots=0.01, sl=1.0, tp=1.2,
-                                   magic=OTHER_MAGIC, comment="m"))
-    own = _open(pb, "p", OWN_MAGIC, lots=0.01)
-    eng._reconcile(CUT)
+def _foreign(pb: PaperBroker, cid: str = "m") -> int:
+    pb.set_quote("EURUSD", Tick(ts_utc=pd.Timestamp("2025-03-05 10:00", tz="UTC"), bid=1.05, ask=1.0501))
+    r = pb.place_order(OrderIntent(client_order_id=cid, symbol="EURUSD", side=1, lots=0.01, sl=1.0, tp=1.2,
+                                   magic=OTHER_MAGIC, comment=cid))
     assert r.position_id is not None
+    return r.position_id
+
+
+def test_another_symbols_quote_is_read_at_most_every_five_seconds_and_never_by_the_close_retries(
+        tmp_path, monkeypatch) -> None:
+    eng, pb = _live(tmp_path, monkeypatch, OPEN)
+    eur = _foreign(pb)
     eng._kill_everything = True
-    eng._try_close(r.position_id, KILL, CUT, symbol="EURUSD")
+    eng._try_close(eur, KILL, CUT, symbol="EURUSD")
     did: list[str] = []
-    real_tick, real_close = pb.last_tick, pb.close
+    real, n = pb.last_tick, 0
 
     def last_tick(symbol: str) -> Tick:
         did.append(symbol)
+        return real(symbol)
+    monkeypatch.setattr(pb, "last_tick", last_tick)
+    for _ in range(20):
+        pb.now += S
+        eng._stop_check(_tick(CUT))
+        eng._retry_closes(pb.now)
+        assert did.count("EURUSD") == n
+        close_retry.ask_quotes(eng)
+        n = did.count("EURUSD")
+    assert did.count("EURUSD") == 4
+
+
+@pytest.mark.parametrize("quote", ["hangs", "raises"])
+def test_a_hanging_quote_read_of_another_symbol_holds_no_exit_of_any_book(tmp_path, monkeypatch, quote) -> None:
+    """Trading-safety B1 (2026-12-26): the read sat inside gold's close retries, so silver's stop close and the kill
+    switch waited out the bridge's 10 s timeout. It is one read an account pass, after every book's own pass."""
+    eng, pb, pids = _two_books(tmp_path)
+    assert eng._last_tick is not None
+    eur = _foreign(pb)
+    clock = [0.0]
+    did: list[tuple[str, float]] = []
+    real_tick, real_close = pb.last_tick, pb.close
+    monkeypatch.setattr(eng, "_write_state", lambda *a, **k: None)
+
+    def last_tick(symbol: str) -> Tick:
+        if symbol != "EURUSD":
+            return real_tick(symbol)
+        did.append(("quote", clock[0]))
+        clock[0] += 10.0
+        if quote == "raises":
+            raise TimeoutError("bridge timeout")
         return real_tick(symbol)
 
     def close(position_id: int, lots: float | None = None) -> OrderResult:
-        did.append("close")
+        did.append((f"close {position_id}", clock[0]))
+        if position_id == eur:
+            return OrderResult(ok=False, retcode=10018, order_id=None, position_id=eur, filled_lots=0.0, price=None,
+                               message="market closed")
         return real_close(position_id, lots)
     monkeypatch.setattr(pb, "last_tick", last_tick)
     monkeypatch.setattr(pb, "close", close)
-    _due(eng, own)
-    for _ in range(20):
+    eng._kill_everything = True
+    eng._try_close(eur, KILL, eng._last_tick.ts_utc, symbol="EURUSD")
+    with using(eng, eng.books["XAGUSD"]):
+        eng.open[pids["XAGUSD"]].sl = 31.0                  # silver is through the engine's stop, the broker's is looser
+        eng._kill_pending = False
+    monkeypatch.setattr(eng, "_refresh_account", lambda t: None)
+    eng.state.stage, eng._kill_pending = Stage.HALTED, True
+    did.clear()
+    books.account_pass(eng, pb, engine_pass)
+    at = dict(did)
+    assert at[f"close {pids['XAGUSD']}"] == at[f"close {pids['XAUUSD']}"] == 0.0, did
+    assert [w for w, _ in did].count("quote") == 1 and did[-1][0] == "quote"
+
+
+def test_one_quote_is_read_a_pass_and_a_failing_one_ever_less_often(tmp_path, monkeypatch) -> None:
+    eng, pb = _live(tmp_path, monkeypatch, OPEN)
+    eng._kill_everything = True
+    for sym in ("EURUSD", "GBPUSD"):
+        eng._close_due[len(eng._close_due) + 50] = (KILL, {"symbol": sym}, None)
+        close_retry.market_closed(eng, len(eng._close_due) + 49, pb.now, sym, 10018)
+    asked: list[pd.Timestamp] = []
+
+    def last_tick(symbol: str) -> Tick:
+        asked.append(pb.now)
+        raise TimeoutError("bridge timeout")
+    monkeypatch.setattr(pb, "last_tick", last_tick)
+    for _ in range(3600):
+        n = len(asked)
+        close_retry.ask_quotes(eng)
+        assert len(asked) <= n + 1
         pb.now += S
+    assert len(asked) <= 2 * 7                              # after 0, 1, 3, 7, 15, 30, 45 minutes
+
+
+def test_the_engine_pass_of_a_single_book_reads_the_quote_after_its_exits(tmp_path, monkeypatch) -> None:
+    eng, pb = _live(tmp_path, monkeypatch, OPEN)
+    eur = _foreign(pb)
+    eng._kill_everything = True
+    eng._try_close(eur, KILL, CUT, symbol="EURUSD")
+    did: list[str] = []
+    monkeypatch.setattr(close_retry, "ask_quotes", lambda e: did.append("quote"))
+    monkeypatch.setattr(eng, "on_tick", lambda t: did.append("pass"))
+    monkeypatch.setattr(eng, "no_quote_pass", lambda: did.append("no quote"))
+    assert engine_pass(eng, pb, "XAUUSD") and did == ["pass", "quote"]
+    did.clear()
+    monkeypatch.setattr(pb, "last_tick", lambda s: 1 / 0)
+    assert not engine_pass(eng, pb, "XAUUSD") and did == ["no quote", "quote"]
+
+
+def test_quotes_a_minute_apart_while_the_broker_refuses_do_not_keep_the_close_at_five_seconds(
+        tmp_path, monkeypatch) -> None:
+    start = pd.Timestamp("2025-03-05 12:00", tz="UTC")
+    eng, pb = _live(tmp_path, monkeypatch, start + pd.Timedelta(hours=9), start)
+    pid = _open(pb, "p", OWN_MAGIC, lots=0.01)
+    eng._reconcile(start)
+    eng._last_tick = _tick(start)
+    eng._try_close(pid, "time_exit", start)
+    while pb.now < start + pd.Timedelta(hours=8):
+        pb.now += S
+        if (pb.now - start).total_seconds() % 61 == 0:
+            eng._last_tick = _tick(pb.now)
+        eng._stop_check(eng._last_tick)
         eng._retry_closes(pb.now)
-    assert did[0] == "close" and did.count("EURUSD") <= 5
+        eng.decisions.clear()
+    at = [a for a, _ in pb.asked]
+    late = [a for a in at if a > start + pd.Timedelta(hours=2)]
+    assert len(at) <= close_retry.MAX_REOPENINGS * 185 + 40 and len(late) <= 6 * 5      # then about four an hour
+    assert max((b - a).total_seconds() for a, b in zip(at, at[1:])) <= eng.cfg.modify_backoff_max_s + 1
+    pb.opens = pb.now                                       # the table's own opening still counts
+    eng._close_due[pid] = ("time_exit", {"symbol": "XAUUSD"}, None)
+    eng._shut["XAUUSD"].closed = True
+    eng._stop_check(_tick(pb.now))
+    eng._retry_closes(pb.now)
+    assert pid in pb.filled
+
+
+def test_a_position_closed_in_the_same_pass_never_keeps_the_next_ones_waiting(tmp_path, monkeypatch) -> None:
+    eng, pb = _live(tmp_path, monkeypatch, OPEN)
+    first, second = _foreign(pb, "a"), _foreign(pb, "b")
+    eng._kill_everything = True
+    for pid in (first, second):
+        eng._try_close(pid, KILL, CUT, symbol="EURUSD")
+    close_retry.ask_quotes(eng)                             # the frozen quote it starts from
+    del eng._close_due[first]                               # filled by this pass's retry
+    eng._close_backoff.pop(first)
+    pb.now = CUT + 120 * S
+    pb.quotes_eur = pb.now                                  # it quotes again
+    close_retry.ask_quotes(eng)
+    assert second not in eng._close_backoff and eng._close_due[second][2] is None
 
 
 def test_an_accounts_exits_step_sees_the_first_quote_before_the_books_own_pass_keeps_it(tmp_path, monkeypatch) -> None:

@@ -1778,7 +1778,7 @@ reconciliation run without asking. **Exits are never gated by approval or by a h
 FAIL when a close the engine decided (any reason: a time exit, a hold, the kill switch, a stop) has been due for more than
 5 minutes with its market open. It names each position by its ticket's last four digits, with its symbol and reason; every
 book of the account counts. The market is the close's own symbol's: its session, its exchange's holidays and early closes, or
-a broker that answers "market closed" and has not quoted since, all count as closed. The engine
+a broker that answers "market closed" and has not quoted for 4 minutes (for 6 hours at most), all count as closed. The engine
 keeps sending the close: each second for 30 refusals in a row, then at most 5 s apart (30 s for a scheduled exit short of
 its stop), and up to 15 min apart while the broker answers "market closed"; that wait ends when the session opens or the
 first quote comes, and for 15 minutes from then a close is sent at least every 5 s. The time runs from the engine's start or the

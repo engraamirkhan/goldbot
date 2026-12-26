@@ -767,7 +767,7 @@ def account_pass(eng: Engine, broker: Any, one_pass: Any, feed: QuoteFeed | None
     sweep across all due books before any book's 15m+ step"): each book's pass runs only its exploration's 1m/5m part
     (`exploration.SPLIT`); the 15m+ parts run after every book's pass (`_slow_parts`), so no 1m signal waits for
     another book's close step."""
-    from goldbot.engine import exploration
+    from goldbot.engine import close_retry, exploration
     ok = True
     t0 = time.monotonic()
     cfg = eng.primary.__dict__["cfg"]
@@ -834,6 +834,8 @@ def account_pass(eng: Engine, broker: Any, one_pass: Any, feed: QuoteFeed | None
                 eng.__dict__["_budget_run"] = {"passes": 0, "left": 0, "carried": 0, "t0": t0}
         _budget_run_note(eng, deferred, len(left), carried)
         _launch_zones(eng, deferred, active, now)
+        if not left:                             # every book's exits and kill switch ran: a slow read holds none of them
+            close_retry.ask_quotes(eng)
     finally:
         eng.__dict__["_pass_was_deferred"] = deferred
         eng.__dict__["broker"] = prev

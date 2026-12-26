@@ -1549,7 +1549,7 @@ class Engine:
         self._close_due[pid] = (action, due_extra, now)
         if res.retcode in MARKET_CLOSED_RETCODES or (res.retcode == NO_QUOTES_RETCODE
                                                      and due_extra["symbol"] != self.cfg.symbol):
-            close_retry.market_closed(self, pid, now, due_extra["symbol"])
+            close_retry.market_closed(self, pid, now, due_extra["symbol"], res.retcode)
         else:
             close_retry.refused(self, pid, now, res, action)   # transient: CLOSE_RETRY_MIN_S, backed off past 30
         return res

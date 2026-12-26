@@ -18,7 +18,8 @@ Design rules (the runner's `_try_close` and `_retry_closes` call these):
   due close, ends with the closure (`reopened`, before the stop check and before the retries): when the session table of
   the close's own symbol opens, and on the first quote after a silence of QUOTE_SILENCE_S. For REOPEN_WINDOW from then a
   market-closed refusal waits at most CLOSE_PROTECT_MAX_S (a broker quotes before it trades, or opens later than its
-  table); a market still shut after that (a holiday the table does not know) backs off again from the start.
+  table); a market still shut after that (a holiday the table does not know) backs off again from the start, and quotes alone
+  open the window at most MAX_REOPENINGS times before the table does.
 - CLOSE-RETRY-PER-BOOK: every count and wait here belongs to the book the close is due in (`books.BOOK_ATTRS`).
 - Trading-safety H-1 (2026-12-24: the wait of the 1,054th refusal in a row raised OverflowError on every pass, and every
   later exit of the tick was skipped): every doubling wait is `backoff_s`, which never raises, and every exit loop
@@ -51,6 +52,11 @@ CLOSE_PROTECT_MAX_S = 5.0     # the longest wait between two tries of any other 
 QUOTE_SILENCE_S = 60.0        # a quote after a longer silence than this is the first after a closure
 REOPEN_WINDOW = pd.Timedelta(minutes=15)    # a refusal this soon after a reopening waits at most CLOSE_PROTECT_MAX_S
 SCHEDULED_EXITS = frozenset({"cost_probe_hold", "exploration_hold", "time_exit"})
+MAX_REOPENINGS = 3            # times a quote alone opens the window before the session table opens the symbol again
+QUOTE_RETRY_MAX_S = 900.0     # the longest wait between two reads of a quote that cannot be read (`ask_quotes`)
+MARKET_CLOSED = 10018         # the broker says so; 10017 (trade disabled) and 10021 (no quotes) are not about its hours
+SILENT_CLOSED_S = 240.0       # health: "market closed" and no quote for this long reads as closed, under the 5 min FAIL
+SILENT_CLOSED_MAX = pd.Timedelta(hours=6)   # ... for this long after the first refusal (a holiday's early close)
 MAX_DOUBLINGS = 60            # past every cap; the count of refusals itself has no limit
 
 
@@ -84,19 +90,31 @@ class Shut:
         # the newest quote seen; "none": the symbol cannot be quoted; None: not looked at yet
         self.quote: pd.Timestamp | Literal["none"] | None = None
         self.reopened_at: pd.Timestamp | None = None    # REOPEN_WINDOW runs from here
+        self.reopenings = 0                             # windows opened by a quote alone (MAX_REOPENINGS)
         self.asked_at: pd.Timestamp | None = None       # the last quote read of a symbol no book of this engine trades
+        self.unread = 0                                 # ... and how many of them failed in a row
+        # the positions last answered "market closed" (not "trade disabled" or "no quotes"), and since when: reporting only
+        self.said_closed: set[int] = set()
+        self.since: pd.Timestamp | None = None
+
+    def due_a_read(self, at: pd.Timestamp) -> bool:
+        wait = backoff_s(QUOTE_SILENCE_S, self.unread - 1, QUOTE_RETRY_MAX_S) if self.unread else CLOSE_PROTECT_MAX_S
+        return self.asked_at is None or not 0 <= (at - self.asked_at).total_seconds() < wait
 
 
-def market_closed(eng: Engine, pid: int, now: pd.Timestamp, symbol: str) -> None:
+def market_closed(eng: Engine, pid: int, now: pd.Timestamp, symbol: str, retcode: int) -> None:
     """A market-closed refusal ends the refusals in a row and is counted by its own backoff: reconcile_every_s, doubling
     up to modify_backoff_max_s; within REOPEN_WINDOW of a reopening CLOSE_PROTECT_MAX_S, not counted."""
     eng._close_fails.pop(pid, None)
+    eng._gone_looks.pop(pid, None)          # refused, so it is not known to be gone
     at, shut = eng._host_now(), eng._shut.get(symbol)
     if shut is None:
         shut = eng._shut[symbol] = _first_refusal(eng, symbol, at, now)
     shut.tried[pid] = at
+    (shut.said_closed.add if retcode == MARKET_CLOSED else shut.said_closed.discard)(pid)
     if _just_reopened(shut, at):
-        eng._close_backoff[pid] = (0, now + pd.Timedelta(seconds=CLOSE_PROTECT_MAX_S))
+        soon = min(CLOSE_PROTECT_MAX_S, eng.cfg.reconcile_every_s)
+        eng._close_backoff[pid] = (0, now + pd.Timedelta(seconds=soon))
         return
     fails = eng._close_backoff.get(pid, (0, now))[0]
     wait = backoff_s(eng.cfg.reconcile_every_s, fails, eng.cfg.modify_backoff_max_s)
@@ -112,6 +130,7 @@ def _first_refusal(eng: Engine, symbol: str, at: pd.Timestamp, now: pd.Timestamp
     just before that, is at a reopening already: no later edge would say so. `now`, the time of the
     try, counts as quoted: the quote it was decided on may not be the book's yet. Never raises (`Engine._try_close`)."""
     shut = Shut()
+    shut.since = at
     try:
         sessions, quote = _market(eng, symbol)
         if quote is not None:           # None: no book's symbol, its quote is still to be asked for
@@ -130,7 +149,7 @@ def _first_refusal(eng: Engine, symbol: str, at: pd.Timestamp, now: pd.Timestamp
 
 def _market(eng: Engine, symbol: str) -> tuple[Any, pd.Timestamp | Literal["none"] | None]:
     """The session table and the newest quote of `symbol`: its own book's, whichever book asks. A symbol no book trades
-    (the kill switch closes the whole account): its registry profile (None: unknown) and no quote (`_ask_quotes`)."""
+    (the kill switch closes the whole account): its registry profile (None: unknown) and no quote (`ask_quotes`)."""
     book = eng.books.get(symbol)
     if book is not None:
         tick = book.__dict__.get("_last_tick")
@@ -159,7 +178,7 @@ def reopened(eng: Engine, tick: Tick | None = None) -> None:
             if not _open(sessions, at):
                 shut.closed = True
             elif shut.closed:
-                shut.closed, shut.reopened_at = False, at
+                shut.closed, shut.reopened_at, shut.reopenings = False, at, 0
                 _end_waits(eng, shut)
             if _just_reopened(shut, at):
                 _end_waits(eng, shut, [p for p, t in shut.tried.items()
@@ -171,7 +190,9 @@ def reopened(eng: Engine, tick: Tick | None = None) -> None:
 def _quoted(eng: Engine, shut: Shut, quote: pd.Timestamp | Literal["none"] | None, sessions: Any,
             at: pd.Timestamp) -> None:
     """A newer quote of the symbol: the first after a silence ends the waits. The window opens with it unless the table
-    has the symbol closed for longer than the window yet (a stray weekend quote: one try, then the backoff)."""
+    has the symbol closed for longer than the window yet (a stray weekend quote: one try, then the backoff). At most
+    MAX_REOPENINGS times until the table opens the symbol: quotes a minute apart from a broker that keeps refusing are no
+    reopening each, and the plain backoff takes over. The last REOPEN_WINDOW before the table opens is not counted out."""
     if quote is None or quote == "none":
         shut.quote = shut.quote or quote
         return
@@ -180,39 +201,61 @@ def _quoted(eng: Engine, shut: Shut, quote: pd.Timestamp | Literal["none"] | Non
     last, shut.quote = shut.quote, quote
     if last is None or (last != "none" and (quote - last).total_seconds() < QUOTE_SILENCE_S):
         return
-    if _open(sessions, at) or _open(sessions, at + REOPEN_WINDOW):
+    open_ = _open(sessions, at)
+    opening = not open_ and _open(sessions, at + REOPEN_WINDOW)
+    if shut.reopenings >= MAX_REOPENINGS and not opening:
+        return
+    shut.reopenings += 1
+    if open_ or opening:
         shut.reopened_at = at
     _end_waits(eng, shut)
 
 
 def _end_waits(eng: Engine, shut: Shut, pids: list[int] | None = None) -> None:
     for pid in list(shut.tried) if pids is None else pids:
+        if pid not in eng._close_due:
+            continue                                    # filled since: it never keeps the next one waiting
         action, extra, _ = eng._close_due[pid]
         eng._close_due[pid] = (action, extra, None)     # still due; no last try to wait CLOSE_RETRY_MIN_S from
         eng._close_backoff.pop(pid, None)
 
 
-def _ask_quotes(eng: Engine) -> None:
-    """The quotes of the symbols no book trades, for `reopened`: one read a symbol at most every CLOSE_PROTECT_MAX_S, and
-    only after this pass's closes were sent. A symbol that cannot be quoted is asked again after QUOTE_SILENCE_S."""
-    for symbol, shut in list(eng._shut.items()):
-        if symbol in eng.books:
-            continue
-        at = eng._host_now()
-        every = QUOTE_SILENCE_S if shut.quote == "none" else CLOSE_PROTECT_MAX_S
-        if shut.asked_at is not None and 0 <= (at - shut.asked_at).total_seconds() < every:
-            continue
-        shut.asked_at = at
-        try:
-            _quoted(eng, shut, eng.broker.last_tick(symbol).ts_utc, _market(eng, symbol)[0], at)
-        except Exception:       # noqa: BLE001 - a hidden symbol, a terminal fault: the session table and the backoff stand
-            shut.quote = shut.quote or "none"
+def ask_quotes(eng: Engine) -> None:
+    """The quote of a symbol no book trades, for `reopened`: at most one read an account pass, after every book's exits
+    and kill switch (`books.account_pass`, `ops.services.engine.engine_pass`), never inside an exit step (trading-safety B1
+    2026-12-26: a read that hung to the bridge's timeout held the kill switch and another book's stop close for 10 s). A
+    symbol is asked at most every CLOSE_PROTECT_MAX_S; one whose read fails after QUOTE_SILENCE_S, doubling up to
+    QUOTE_RETRY_MAX_S, so a hanging bridge is not asked again and again. Never raises."""
+    from goldbot.engine.books import using
+    try:
+        for book in list(eng.books.values()):
+            for symbol, shut in list((book.__dict__.get("_shut") or {}).items()):
+                if symbol in eng.books or not shut.due_a_read(eng._host_now()):
+                    continue
+                with using(eng, book):
+                    _ask_quote(eng, symbol, shut)
+                return
+    except Exception:       # noqa: BLE001 - only ever ends a wait early; the backoff stands
+        log.exception("quotes of the symbols waiting to reopen not read")
+
+
+def _ask_quote(eng: Engine, symbol: str, shut: Shut) -> None:
+    shut.asked_at = eng._host_now()
+    try:
+        quote = eng.broker.last_tick(symbol).ts_utc
+    except Exception:       # noqa: BLE001 - a hidden symbol, a terminal fault: the session table and the backoff stand
+        shut.unread += 1
+        shut.quote = shut.quote or "none"
+        return
+    shut.unread = 0
+    _quoted(eng, shut, quote, _market(eng, symbol)[0], shut.asked_at)
 
 
 def _other_refusal(eng: Engine, pid: int) -> None:
     """The latest answer for `pid` is not market-closed: a reopening no longer ends its wait."""
     for shut in eng._shut.values():
         shut.tried.pop(pid, None)
+        shut.said_closed.discard(pid)
 
 
 def _cap(eng: Engine, pid: int, action: str) -> float:
@@ -231,6 +274,7 @@ def refused(eng: Engine, pid: int, now: pd.Timestamp, res: OrderResult, action: 
     count is kept)."""
     _prune(eng)
     _other_refusal(eng, pid)
+    eng._gone_looks.pop(pid, None)          # refused, so it is not known to be gone
     fails = eng._close_fails[pid] = eng._close_fails.get(pid, 0) + 1
     if fails <= CLOSE_FREE_TRIES:
         eng._close_backoff.pop(pid, None)
@@ -280,12 +324,6 @@ def retry_closes(eng: Engine, now: pd.Timestamp) -> None:
     cost_probe.hold_exits(eng, now)       # the scheduled probes' 30 s close, every pass, never gated; never raises
     exploration.exits(eng, now)           # the 1m/5m arms' holds on the host clock, likewise
     reopened(eng)
-    _retry_due(eng, now)
-    _ask_quotes(eng)                      # after the closes: a slow read holds none of them back
-
-
-def _retry_due(eng: Engine, now: pd.Timestamp) -> None:
-    """`retry_closes`' due closes that are not waiting."""
     due = [pid for pid in eng._close_due if not eng._retry_wait(pid, now)]
     if not due:
         return
@@ -300,7 +338,6 @@ def _retry_due(eng: Engine, now: pd.Timestamp) -> None:
     def retry(pid: int) -> None:
         action, extra, _ = eng._close_due[pid]
         if pid in live:
-            eng._gone_looks.pop(pid, None)
             eng._try_close(pid, action, now, **extra)
         # the fallback is complete for the engine's symbol (every due close names its symbol, `_try_close`), so
         # only another symbol's close, or one that names none, waits for an account read
@@ -355,7 +392,7 @@ def published(eng: Engine) -> dict[str, Any]:
     awaited). No key while nothing is due, None when it could not be told. Reporting only: no exit reads it, never
     raises."""
     try:
-        now = eng._host_now()
+        now, readable = eng._host_now(), not terminal_account.changed(eng)
         seen = eng.__dict__.get("_closes_open_since", {})
         since: dict[tuple[str, int], pd.Timestamp | None] = {}
         rows = []
@@ -371,7 +408,7 @@ def published(eng: Engine) -> dict[str, Any]:
                 at = since[key] = (seen.get(key) or now) if trading else None
                 rows.append({"position": pid, "symbol": symbol, "action": action,
                              "open_since": at.isoformat() if at is not None else None,
-                             "gone": pid in (d.get("_gone_looks") or {})})
+                             "gone": pid in (d.get("_gone_looks") or {}) and readable})
         eng.__dict__["_closes_open_since"] = since
         return {"closes_due_since": rows} if rows else {}
     except Exception:       # noqa: BLE001 - reporting only: never stops the state write
@@ -394,12 +431,13 @@ def _trading(eng: Engine, symbol: str, now: pd.Timestamp) -> bool:
 
 
 def _shut_and_silent(eng: Engine, shut: Shut | None, symbol: str, pid: int, now: pd.Timestamp) -> bool:
-    """The broker's last answer to this close was market-closed and it has not quoted the symbol since: closed, whatever
-    the tables say (its own early close). A feed that is dead in market hours has its own FAIL."""
-    if shut is None or pid not in shut.tried:
+    """The broker's last answer to this close was MARKET_CLOSED and it has not quoted the symbol for SILENT_CLOSED_S:
+    closed, whatever the tables say (its own early close), for SILENT_CLOSED_MAX. After that a close that still cannot
+    be filled is told, as it always is for a symbol whose trading is disabled."""
+    if shut is None or pid not in shut.said_closed or shut.since is None or now - shut.since >= SILENT_CLOSED_MAX:
         return False
     quote = _market(eng, symbol)[1] or shut.quote
-    return isinstance(quote, pd.Timestamp) and (now - quote).total_seconds() >= QUOTE_SILENCE_S
+    return isinstance(quote, pd.Timestamp) and (now - quote).total_seconds() >= SILENT_CLOSED_S
 
 
 def _open(sessions: Any, now: pd.Timestamp) -> bool:

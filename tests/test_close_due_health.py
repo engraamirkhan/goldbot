@@ -14,6 +14,7 @@ from goldbot.engine import close_retry
 from goldbot.execution.broker import Tick
 from goldbot.ops import health
 from goldbot.ops.alert_log import REASON_WITHHELD, short_reason
+from goldbot.ops.checks.engine import CLOSE_DUE_FAIL_S
 from tests.test_close_retry_endurance import KILL, T0, _due, _held, _refuse, _tick
 from tests.test_health import NOW, engine, make_ctx
 
@@ -132,7 +133,8 @@ def test_a_close_due_in_a_book_that_is_not_the_active_one_is_published(tmp_path)
     _due(eng, a)
     other = SimpleNamespace(_close_due={7: ("time_exit", {"symbol": "US500"}, None)}, sessions=eng.sessions,
                             cfg=eng.cfg.model_copy(update={"symbol": "US500"}))
-    fake: Any = SimpleNamespace(books={**eng.books, "US500": other}, _host_now=eng._host_now)
+    fake: Any = SimpleNamespace(books={**eng.books, "US500": other}, _host_now=eng._host_now,
+                                terminal=eng.terminal)
     assert {(r["position"], r["symbol"]) for r in close_retry.published(fake)["closes_due_since"]} == {
         (a, eng.cfg.symbol), (7, "US500")}
 
@@ -158,7 +160,7 @@ def test_a_market_the_broker_calls_closed_with_no_quote_since_is_not_open_market
     eng.cfg.live_clock, eng.clock = True, lambda: now[0]
     eng._try_close(a, KILL, T0)
     _due(eng, b)
-    now[0] = T0 + pd.Timedelta(minutes=2)
+    now[0] = T0 + pd.Timedelta(minutes=4)
     assert dict(_since(eng)) == {a: None, b: now[0].isoformat()}            # b was never answered: it counts
     eng._last_tick = _tick(now[0])                                          # it quotes again
     assert dict(_since(eng))[a] == now[0].isoformat()
@@ -200,6 +202,76 @@ def test_the_engine_publishes_a_position_it_no_longer_finds_at_the_broker_as_gon
     pb._positions[a] = pos                                                  # listed again: open, and closed as before
     eng._retry_closes(T0 + pd.Timedelta(seconds=30))
     assert {r["gone"] for r in close_retry.published(eng)["closes_due_since"]} == {False}
+
+
+def test_a_position_the_broker_refuses_to_close_is_no_longer_called_gone(tmp_path) -> None:
+    """A false empty read, then the terminal on another account: the closes go by ticket and no book says it is open."""
+    eng, pb, (a, _) = _held(tmp_path)
+    pos = pb._positions.pop(a)
+    _due(eng, a)
+    eng._retry_closes(T0)
+    assert close_retry.published(eng)["closes_due_since"][0]["gone"]
+    pb._positions[a] = pos
+    eng.terminal.mismatch = "another account"
+    assert not close_retry.published(eng)["closes_due_since"][0]["gone"]    # nothing can be read: not known to be gone
+    eng.terminal.mismatch = None
+    for code in (10013, 10018):
+        eng._gone_looks[a] = 1
+        _refuse(pb, {a}, code)
+        eng._try_close(a, KILL, T0)
+        assert not close_retry.published(eng)["closes_due_since"][0]["gone"]
+
+
+def _foreign_due(tmp_path: Path, symbol: str, code: int) -> tuple[Any, list[pd.Timestamp], int]:
+    eng, pb, (a, _) = _held(tmp_path)
+    now = [T0]
+    eng.cfg.live_clock, eng.clock = True, lambda: now[0]
+    pb.set_quote(symbol, Tick(ts_utc=T0, bid=1.0, ask=1.1))
+    _refuse(pb, {a}, code)
+    eng._try_close(a, KILL, T0, symbol=symbol)
+    return eng, now, a
+
+
+@pytest.mark.parametrize(("symbol", "code", "after"), [
+    ("EURUSD", 10017, 1),                   # trading disabled is no closed market
+    ("NOTLISTED", 10017, 1),
+    ("EURUSD", 10018, 6 * 60 + 10),         # an early close lasts hours, not for ever
+    ("NOTLISTED", 10018, 6 * 60 + 10)])
+def test_a_refused_close_with_a_frozen_quote_still_reaches_the_fail(tmp_path, symbol, code, after) -> None:
+    eng, now, a = _foreign_due(tmp_path, symbol, code)
+    first = None
+    for m in range(after + 7):
+        now[0] = T0 + pd.Timedelta(minutes=m)
+        close_retry.ask_quotes(eng)
+        [(_, since)] = _since(eng)
+        first = since
+    assert first is not None and (now[0] - pd.Timestamp(first)).total_seconds() > CLOSE_DUE_FAIL_S
+
+
+def test_a_short_silence_of_the_quotes_does_not_restart_the_five_minutes(tmp_path) -> None:
+    eng, pb, (a, _) = _held(tmp_path)
+    now = [T0]
+    eng.cfg.live_clock, eng.clock = True, lambda: now[0]
+    _refuse(pb, {a}, 10018)
+    eng._try_close(a, KILL, T0)
+    for s in range(0, 400, 10):
+        now[0] = T0 + pd.Timedelta(seconds=s)
+        if s % 90 == 0:
+            eng._last_tick = _tick(now[0])
+        assert _since(eng) == [(a, T0.isoformat())]
+
+
+def test_the_stop_coverage_alert_names_no_full_ticket(tmp_path) -> None:
+    c = health.check_stop_coverage(_state(tmp_path, open_risk_positions=[
+        {"position_id": 1234567890, "sl": None}, {"position_id": 1234567891, "sl": None}], open_positions=2,
+        foreign_positions=[1234567891]), "icm-demo")
+    assert c is not None and c.status == "fail" and short_reason(c.reason) != REASON_WITHHELD
+    assert "own ...7890" in c.reason and "...7891" in c.reason and "12345" not in c.reason
+
+
+def _state(tmp_path: Path, **kw: Any) -> Any:
+    engine(tmp_path, 0, **kw)
+    return make_ctx(tmp_path)
 
 
 def test_a_session_table_that_cannot_say_counts_as_open_and_publishing_never_raises(tmp_path, monkeypatch) -> None:
