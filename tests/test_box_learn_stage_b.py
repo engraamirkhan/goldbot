@@ -27,6 +27,13 @@ from goldbot.research import box_learn_features as BF
 from goldbot.research import box_learn_model as BM
 from goldbot.research import windows as WN
 
+
+@pytest.fixture(autouse=True)
+def _line_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The line closed 2026-12-25 (`windows.CLOSED_FAMILIES`, tests/test_research_windows.py): what follows tests how its
+    rounds booked while it was open."""
+    monkeypatch.setattr(WN, "CLOSED_FAMILIES", {})
+
 ROOT = Path(__file__).resolve().parents[1]
 TF = "1h"
 MASKED = BF.GROUPS["D"]

@@ -154,3 +154,23 @@ def closed_learning_trades(state_dir: str | Path, now: pd.Timestamp,
                            include_excluded: bool = False) -> LearningCloses:
     """`read_learning_closes` less the closed-trade record's own trades. A torn source is named in `unreadable`."""
     return without_recorded(read_learning_closes(state_dir, now, include_excluded=include_excluded), recorded)
+
+
+def unpriced_closes(state_dir: str | Path, recorded: frozenset[tuple[str, int]] = frozenset()) -> list[LearningClose]:
+    """Exploration and probe positions closed without a fill price: a send that timed out, filled anyway and was adopted
+    later (FIN-NOV-RECONCILE, 2026-12-26). The trade ledger lists filled rows only, so these are in no other read.
+    Money for the broker tie-out alone: without a fill price such a row is never evidence, and no report, ranking or R
+    figure may read it. A row without a position is no trade (a send that never filled); a position without a P&L is
+    kept, so the tie-out names it as a missing P&L. Raises when aux.db cannot be read: "missing", never zero."""
+    from goldbot.api.trades_ledger import labs
+    from goldbot.engine import cost_probe
+    with labs.aux(Path(state_dir)) as conn:
+        arms = labs.trades(conn) if conn is not None else []
+    rows = [("exploration", t.family or "unknown", t) for t in arms]
+    rows += [("cost_probe", "cost_probe", p) for p in cost_probe.probes(state_dir, migrate=False)]   # type: ignore[misc]
+    return [LearningClose(account=account_name(t.account_id), kind=kind, family=family, position_id=t.position_id,
+                          opened_utc=t.sent_utc, exit_utc=t.exit_utc, side="long" if t.side > 0 else "short", pnl=t.pnl,
+                          net=False)
+            for kind, family, t in rows
+            if t.fill_price is None and t.exit_utc is not None and t.position_id is not None
+            and (account_name(t.account_id), t.position_id) not in recorded]

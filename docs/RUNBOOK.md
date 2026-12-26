@@ -1276,6 +1276,18 @@ before 16 Oct 2026, whose drill took a lock. Deploy the current version; leftove
 
 ---
 
+### 0.7 The unattended work cycle
+
+A scheduled Claude run (every 4 h, on the operator machine, not on the brain) does the maintenance: health, findings,
+releases. Trading does not need it. After each run that ended well, `scripts/cycle_heartbeat.sh <log> <exit code>`
+writes `state/cycle_last.json` on the brain, and the health check `work_cycle` tells you when that stops:
+
+| `work_cycle` says | Do |
+| --- | --- |
+| warn `its sign-in ends from <date>` | On the machine that runs the cycle: `claude auth login` before that date, or `claude setup-token` for a long-lived token. Only you can sign in. |
+| warn `last good work cycle ended ... ago` (over 24 h) | The machine slept or is off, or the sign-in ended: wake it, read the newest cycle log, sign in again if it asks. |
+| no `work_cycle` line at all | No run has ever reported: the launcher does not call the script yet. Add it after the `claude` command, with that command's own exit code. |
+
 ## 1. What runs where
 
 ### On the VPS: eight Windows services
@@ -1809,8 +1821,10 @@ The line clears on the next state write after the close is filled or recorded.
 * Replay (validation only, never a tuning step):
   `python scripts/replay_limits.py --account icm-demo --from 2026-10-20 --to 2026-11-30 --state state --models models
   --data-root DIR` (the Parquet store) prints the decision each day would have had. It writes nothing. Each run is recorded in ADR
-  0031's replay log. With `--data-root` it also measures each day's cost/model ratio exactly as the nightly job does
-  (`cost` and `bound` columns); without it the header says the cost rule is inert (None).
+  0031's replay log. With `--data-root` it also measures each day's cost/model ratio from the store's Dukascopy bars, which
+  end 2026-12-01 (`cost` and `bound` columns; the nightly job reads none since 2026-12-26); without it the header says the cost rule is inert (None).
+* Since 2026-12-26 the job has no cost bars (ADR 0031 "Cost input removed 2026-12-26"): `cost_ratio_20d` is `null`, the
+  row's problems name `no_cost_input` and every limit stays at the defaults. What follows applies once it has them again.
 * The cost/model rule (BACKLOG 90): the nightly row's `cost_ratio_20d` is the account's measured cost over what the
   research labels charged at qualification (`cost_model`: settings priors), on its fills of the last 20 risk days
   (`cost_fills` measured, `cost_unmeasured` missing a part, `cost_pending` entered after the last weekly bar refresh). Above 1.25 the limits go to the floors, 1.10-1.25 one
@@ -2403,7 +2417,8 @@ idempotent, and an unchanged file is skipped. The store then loads at the next S
 the goldbot user, run `load_into_store(Store('/opt/goldbot/data'), local_bar_files(store))`
 (`goldbot.data.release`). That is the retrain's own bar step. `run-job saturday_retrain` is refused by design.
 
-`bars:dukascopy` WARN, told on Telegram once per incident (newest store or `bars_path` bar older than 8.5 days plus a day per closure weekday): read the journal. `action: throttled`
+`bars:dukascopy` WARN, told on Telegram once per incident (newest store or `bars_path` bar older than 8.5 days plus a day per closure weekday): the line names the last weekly probe and the quant ruling that nothing kept needs bars after
+2026-12-01 before 2027-01-15. For more, read the journal. `action: throttled`
 means the one-file probe before the build was refused (HTTP 403/429/503, 2026-12-09: the datafeed answers the brain
 with 429): nothing was built or changed; ADR 0118 amendment 2026-12-09 has the fallback (requester-pays bucket, an
 owner spend decision). `--no-probe` skips the probe for a manual run. `action: refused` means

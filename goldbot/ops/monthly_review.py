@@ -22,7 +22,8 @@ month is a no-op. Per review:
                 included: "account P&L and the broker reconciliation keep every trade") whose exit is after the opening
                 and at or before the closing read, plus the deposits, withdrawals and broker adjustments booked between
                 them (balance_deals; credit is not balance). Every demo trade is a learning close, never a record
-                (issue #394: without them the tie-out saw no trade on a demo account);
+                (issue #394: without them the tie-out saw no trade on a demo account), plus the positions closed
+                without a fill price, which the trade ledger does not list (`unpriced_closes`);
       difference = closing - opening - explained.
   A learning close counts in the month of its exit (its pnl is net of the entry commission), while the broker books
   the entry commission when the position opens: a position open across a month boundary moves its entry commission
@@ -84,7 +85,7 @@ from goldbot.db.connection import Database
 from goldbot.db.repo import RecordRepo
 from goldbot.ops import ledger
 from goldbot.ops.gates_phase import ClosedTrade, load_closed_trades
-from goldbot.ops.learning_ledger import LearningClose, closed_learning_trades
+from goldbot.ops.learning_ledger import LearningClose, closed_learning_trades, recorded_keys, unpriced_closes
 from goldbot.ops.limits_job import queue_notice
 from goldbot.ops.monthly_report import AccountMonth, build_monthly_report, money, read_learning
 from goldbot.ops.report_days import DAY_BOUNDARY, month_days
@@ -208,10 +209,11 @@ def month_window(month: str) -> tuple[pd.Timestamp, pd.Timestamp]:
 # ---------------------------------------------------------------------------------------------- tie-out
 def tie_out(db: Database, account_id: str, trades: list[ClosedTrade], month: str,
             cfg: MonthlyReviewSettings, learning: list[LearningClose] | None = None,
-            learning_errors: list[str] | None = None) -> MonthTieOut:
+            learning_errors: list[str] | None = None, unpriced: list[LearningClose] | None = None) -> MonthTieOut:
     """RC-9 for one account over the UTC month (module docstring). Never passes without two snapshots to compare.
     `learning`: every account's learning closes (matched here by `account_name`); `learning_errors`: why some may be
-    missing, each a reason (never read as zero)."""
+    missing, each a reason (never read as zero). `unpriced`: closes without a fill price (`unpriced_closes`), counted
+    here as money and named in a note."""
     start, end = month_window(month)
     snaps = ledger.snapshots(db, account_id)
     with db.read() as conn:
@@ -240,6 +242,11 @@ def tie_out(db: Database, account_id: str, trades: list[ClosedTrade], month: str
     window = [t for t in trades if t.account_id == account_id and opening.ts_utc < t.exit_utc <= closing.ts_utc]
     name = account_name(account_id)
     learn = [c for c in learning or [] if c.account == name and opening.ts_utc < c.exit_utc <= closing.ts_utc]
+    late = [c for c in unpriced or [] if c.account == name and opening.ts_utc < c.exit_utc <= closing.ts_utc]
+    if late:
+        notes.append(f"{len(late)} trade{'s' if len(late) != 1 else ''} without a fill price (the send timed out, the "
+                     "order filled) counted as money only")
+        learn = learn + late
 
     def same(c: str | None) -> bool:
         return c is None or c.upper() == ccy.upper()
@@ -352,12 +359,17 @@ def build_monthly_review(*, settings: Settings, state_dir: str | Path, month: st
     trades, err = load_closed_trades(sd)
     # read once, for the report and the tie-out alike (issue #394: every demo trade is a learning close)
     learn, learn_errors = read_learning(sd, now, trades, closed_learning_trades)
+    try:
+        unpriced = unpriced_closes(sd, recorded_keys(trades))
+    except Exception as exc:                       # noqa: BLE001 - reporting only: named, never read as zero
+        unpriced = []
+        learn_errors = [*learn_errors, f"closes without a fill price unreadable ({type(exc).__name__}): missing, not zero"]
     rep = build_monthly_report(sd, month=month, now=now, day=month_days(month)[1], learning=(learn, learn_errors))
     by_acc = {a.account_id: a for a in rep.accounts}
     errors = list(rep.errors) + ([err] if err and err not in rep.errors else [])
     rows = learn.rows if learn is not None else []
     accounts = [AccountReview(account_id=a, report=by_acc.get(a),
-                              tie_out=tie_out(db, a, trades, month, cfg, rows, learn_errors))
+                              tie_out=tie_out(db, a, trades, month, cfg, rows, learn_errors, unpriced))
                 for a in sorted(set(account_ids) | set(by_acc))]
     budget = trial_budget(settings, trials, month)
     rel = reliability(db, settings, month, now)

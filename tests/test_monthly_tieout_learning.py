@@ -15,6 +15,7 @@ import pytest
 
 from goldbot.config import load_settings
 from goldbot.db import Database
+from goldbot.engine import exploration
 from goldbot.ops import learning_ledger, ledger
 from goldbot.ops import monthly_review as mr
 from goldbot.ops.gates_phase import ClosedTrade, append_closed_trade
@@ -190,3 +191,47 @@ def test_a_learning_row_on_an_unknown_account_is_an_error_not_a_new_account(tmp_
     rep = build_monthly_report(tmp_path, month=MONTH, now=NOW)
     assert rep.accounts == []
     assert any("icm-elsewhere" in e and "not a configured account" in e for e in rep.errors)
+
+
+def _unpriced(state: Path, cid: str, *, pnl: float | None, pid: int | None) -> None:
+    """An exploration row whose send timed out: no fill price; adopted and closed later when it has a P&L."""
+    _arm(state, cid, minute=30, pnl=pnl, pid=pid)
+    with Database.open(state, "aux").write() as conn:
+        [rec] = exploration.LEDGER.select(conn, "client_order_id = ?", (cid,))
+        exploration.LEDGER.upsert(conn, rec.model_copy(update={"fill_price": None}))
+
+
+def test_a_timed_out_send_that_filled_is_money_in_the_tie_out_and_evidence_nowhere(tmp_path):
+    """FIN-NOV-RECONCILE: 18 such closes in November read as money goldbot could not explain."""
+    _exploration_month(tmp_path)
+    _unpriced(tmp_path, "t1", pnl=-3.0, pid=77)
+    _unpriced(tmp_path, "t2", pnl=None, pid=None)               # a send that never filled: not a trade
+    _snap(tmp_path, "2026-09-30 23:25", 1000.0)
+    _snap(tmp_path, "2026-10-31 23:25", 997.21)                 # +0.21 - 3.00
+    rev = _review(tmp_path)
+    t = rev.accounts[0].tie_out
+    assert t.status == "reconciled" and t.trades == 4 and t.difference == pytest.approx(0.0), t.reasons
+    assert any("1 trade without a fill price" in n for n in t.notes)
+    assert len(learning_ledger.read_learning_closes(tmp_path, NOW, include_excluded=True).rows) == 3
+    assert learning_ledger.unpriced_closes(tmp_path, frozenset({(ACC, 77)})) == []        # already a closed record
+
+
+def test_unreadable_unpriced_closes_are_a_reason_never_zero(tmp_path, monkeypatch):
+    _exploration_month(tmp_path)
+    _snap(tmp_path, "2026-09-30 23:25", 1000.0)
+    _snap(tmp_path, "2026-10-31 23:25", 1000.21)                # would pass without them
+
+    def boom(*a, **k):
+        raise OSError("torn")
+    monkeypatch.setattr(mr, "unpriced_closes", boom)
+    t = _review(tmp_path).accounts[0].tie_out
+    assert t.status == "unreconciled" and any("without a fill price unreadable" in r for r in t.reasons)
+
+
+def test_an_unpriced_close_without_a_p_and_l_is_named(tmp_path):
+    _exploration_month(tmp_path)
+    _unpriced(tmp_path, "t3", pnl=None, pid=78)
+    _snap(tmp_path, "2026-09-30 23:25", 1000.0)
+    _snap(tmp_path, "2026-10-31 23:25", 997.21)
+    t = _review(tmp_path).accounts[0].tie_out
+    assert t.status == "unreconciled" and any("without a recorded P&L" in r for r in t.reasons), t.reasons

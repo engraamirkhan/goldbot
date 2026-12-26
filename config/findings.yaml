@@ -285,7 +285,7 @@ findings:
     # deals cannot be pulled again; reconcile from the deal history the brain holds, or close as unreconcilable (demo,
     # no money effect) with the residual percent stated; the November ledger is due with it
     source: scorecard 2026-12-06 (brain monthly check marks two demo accounts not reconciled)
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-26, evidence: "icm-demo and vantage-demo reconcile with no residual: the monthly check left out 2 and 16 orders that timed out on send but filled (no stored fill price). The tie-out now counts them (tests/test_monthly_tieout_learning.py) and, run on a copy of the brain records, reads November and December to date as reconciled on all three accounts; icm-probe keeps one accepted November residual inside tolerance (one position without a recorded close, inferred). The November ledger is written and kept local by design, as in FIN-OCT-LEDGER"}}
 
   - id: ADR0031-PROBE-FLIP-GATE
     title: No account leaves probe_only until ADR 0031 Run 2 (ATR15 live, --data-root) is recorded; night one opens min-lot exploration
@@ -353,7 +353,7 @@ findings:
     # pass on a clone that holds the files under .git/info/exclude while main does not; screen and commit a scrubbed
     # copy, or close as local by design and correct the check
     source: audit 2026-11-20 finance N12, security info (untracked docs/finance files)
-    check: {fn: file_exists, params: {pattern: "docs/finance/ledger-2026-10.md"}}
+    check: {fn: manual, params: {done_on: 2026-12-26, evidence: "Closed as local by design, the second option of the cfo ruling 2026-12-21 s.1: the October ledger and audit are complete, re-read against the brain records with corrections appended, and stay out of the public repo (they are excluded from git on purpose). The file_exists check was a false pass on that clone and is replaced"}}
 
   - id: LOOP-392
     title: Feedback-loop failure (#392) owned and closed
@@ -677,10 +677,12 @@ findings:
     title: Default test run under 10 minutes; the five flakiest tests fixed (0 reruns in 5 runs)
     owner: test-engineer
     severity: medium
-    due: 2026-12-29
+    due: 2027-01-15
     source: audit 2026-11-20 engineering debts 6-7.
       Re-dated 2026-12-17 from 2026-12-04 to 2026-12-29 (program-director) - wave W2 (ADR 0125 F6, 12-22) deletes
-      about 90 test files, so the suite is re-measured on what remains, not tuned now
+      about 90 test files, so the suite is re-measured on what remains, not tuned now.
+      Measured 2026-12-26 on the CI run of PR 672 - seven unit shards take 9.7 to 18.1 minutes each, so the row is not met.
+      Re-dated to 2027-01-15 with the slipped wave W2 (COST-DEFAULT-REPIN), whose deletions it waits for
     check: {fn: manual, params: {}}
 
   - id: ENG-RUNTIME-DEPS
@@ -1140,7 +1142,7 @@ findings:
     title: Every kept consumer of post-2026-12-01 Dukascopy bars is removed, re-pointed to the broker feed or shown not to need them (quant ruling 2026-12-18)
     owner: data-engineer
     severity: medium
-    due: 2026-12-30
+    due: 2027-01-04
     source: RESEARCH-BARS-STALE lane 2026-12-09 (datafeed 429 from brain and Mac), CFO ruling 2026-12-09, ADR 0118 amendment; re-scoped by docs/research/ruling-2026-12-18-bars-and-twin-parity.md (Ruling A)
     # Cycle 2026-12-17, date kept (overdue): the requester-pays route is closed by the owner's no-added-spend decision
     # (ADR 0125 section 5). Left: the broker-bar cost version, quant ruling due 2026-12-18. Brain bars end 2026-12-01.
@@ -1154,6 +1156,10 @@ findings:
     # no store bars_15m (ATR15-STORE-COLUMNS closed either way); (3) bars:dukascopy is OK or reads the weekly probe
     # result citing this ruling, and no other health line WARNs on Dukascopy age; (4) no broker-bar cost version
     # exists, or every one carries basis fill_to_broker_bar with the B4-B6 evidence and a quant signature
+    # 2026-12-26 re-dated from 2026-12-30 (data-engineer, quant): the code parts are done (limits_job reads no bars, cost
+    # refresh reads not_applicable, bars:dukascopy names the ruling). Left: the probe result of one pull with the new
+    # code read on the brain (weekly pull, Saturday 2027-01-02). gates_phase buy-and-hold also reads these bars and fails
+    # closed without them; it is not needed while no arm is in a paper window
     check: {fn: manual, params: {}}
 
   - id: PARITY-RC3-QUARANTINE
@@ -1531,7 +1537,7 @@ findings:
     severity: medium
     due: 2026-12-31
     source: "quant re-review of carrier/focus-dr-1216 2026-12-17 (unasked gap 2): the twin-not-recording kill fires only when the twin records nothing, so a twin that writes half its rows never trips it. Pass: a daily health WARN when a BXLC twin's breaks fall below 0.5x its arm's over 10 sessions (expected ratio 0.89 to 0.98), with a test"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-26, evidence: "Health WARN twin_recording per account when a BXLC twin records under 0.5x its arm's breaks over 10 session days (arm at least 10), quiet while idle or reclaimed (tests/test_twin_recording_health.py); quant GO 2026-12-26, false alarms 4 to 7 percent of windows at 14 breaks"}}
 
   - id: SRE-REPEAT-ALERTS
     title: An alert that repeats on three days opens a finding instead of only another message
@@ -1637,6 +1643,14 @@ findings:
     severity: medium
     due: 2027-01-08
     source: "quant review of carrier/cycle-1225b 2026-12-25: the line closed on paper only. Rounds 3 and 4 of box_learn_v2 can still be started, and record_learn_pass accepts any cells for box_learn_v1/model although its verdict is NOT_READY, which would unlock its test_old booking. Pass: a test shows that windows.record_read_once and record_learn_pass refuse box_learn_v1/model, box_learn_v1/rules and box_learn_v2/model, with the closing note named in the error; reopening needs a new card and a new family"
+    check: {fn: manual, params: {done_on: 2026-12-26, evidence: "windows.py refuses box_learn_v1/model, box_learn_v1/rules and box_learn_v2/model in every opening writer (read, learn PASS, scoring, veto, round) and names the closing note; old rows stay readable (tests/test_research_windows.py, tests/test_box_learn_model.py, tests/test_box_learn_stage_b.py); quant GO 2026-12-26. Left open on purpose: the trial registry can still count a K row for the family, which only raises K and opens no read"}}
+
+  - id: ADAPTIVE-WITHOUT-VOL-REFUSED
+    title: An account cannot turn adaptive while the limits job has no volatility input
+    owner: implementer
+    severity: medium
+    due: 2027-01-15
+    source: "late code review of PR 671, 2026-12-26: with ATR15 gone the per-trade volatility factor is 1 where a known high ATR15 gave 0.5, so an adaptive account could risk more per trade in a volatile market than before (caps stay at their floors, never above base risk; ADR 0031 discloses it). No enabled account is adaptive. The late quant and trading-safety reviews add conditions before un-parking: the hold also covers a missing cost ratio (today it holds only when no bars are given at all, problem no_cost_input; bars that are stale, empty or in error, or too few fills, still give no ratio and no hold), a strategy's risk stays at its last value while an input is missing, a volatility input carries its date, source and coverage with the 358-day and 9-day rules restored in ADR 0031 and checked in code, and the ADR no longer says a cut strategy recovers up to 5 days sooner (measured far longer, still at or below base). Pass: adaptive mode is refused, not only warned about, without a volatility input, with a test, before any account leaves probe_only"
     check: {fn: manual, params: {}}
 
   - id: CYCLE-SIGNIN-EXPIRY
@@ -1644,7 +1658,7 @@ findings:
     owner: sre
     severity: high
     due: 2026-12-30
-    source: "scorecard 2026-12-25: every cycle log since 12-25 10:31 UTC starts 'this sign-in ends between 2026-12-31 and 2027-01-03 ... use claude setup-token for unattended jobs'. After that date launchd starts the cycle and it cannot authenticate, so health, reconcile, deploys and the G3 read on 2027-01-15 stop with no alert. A CLI sign-in is an owner action (memory claude-runs-deploys). Pass: a cycle log after 2027-01-03 with no auth error and the warning gone, or a long-lived token in use for the cycle; until then the cycle prompt reports the days left"
+    source: "scorecard 2026-12-25: every cycle log since 12-25 10:31 UTC starts 'this sign-in ends between 2026-12-31 and 2027-01-03 ... use claude setup-token for unattended jobs'. After that date launchd starts the cycle and it cannot authenticate, so health, reconcile, deploys and the G3 read on 2027-01-15 stop with no alert. A CLI sign-in is an owner action (memory claude-runs-deploys). Pass: a cycle log after 2027-01-03 with no auth error and the warning gone, or a long-lived token in use for the cycle; until then the cycle prompt reports the days left. Progress 2026-12-26: the brain check work_cycle (RUNBOOK 0.7) tells the owner on Telegram when no cycle has ended well for 24 h or the sign-in ends within 7 days; it starts once the cycle launcher, which is outside this repo, calls scripts/cycle_heartbeat.sh. The sign-in itself is still open"
     check: {fn: manual, params: {}}
 
   - id: UPDATE-PR-AGE-RESET

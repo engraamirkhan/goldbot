@@ -103,6 +103,9 @@ The quant review found that matched-only pricing selects on the outcome. Across 
   (quant ruling 2026-12-02). `cost_of_record.refresh_review` lists such cells as thin, never due.
 - **Where it runs.** The nightly job `cost_refresh_check` (goldbot/ops/cost_refresh.py) applies point 6 to a window that
   starts after the table's own measurement window ended, and health `costs:refresh_due` reports it (WARN only).
+- **v3 half not applicable since 2026-12-26** (quant ruling 2026-12-18 A1, finding DUKASCOPY-S3-SOURCE). No kept consumer
+  charges a v3 table and the research bars end 2026-12-01, so the job reads none unless `costs.refresh_bars_path` names
+  them. Before a new screen charges a v3 table, set that path or sign a broker-bar basis (ruling B1-B9).
 
 ## Amendment 2026-12-02 (b) (quant ruling on cor-2026-11-15.6, 6b335f88)
 

@@ -1,6 +1,8 @@
 """W2 research windows (ADR research-windows-w2): frozen spans, entry-time rule, test_old flag, embargo, holdout sealed."""
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pandas as pd
@@ -226,3 +228,55 @@ def test_windows_imports_without_fcntl_and_refuses_to_write_unlocked(tmp_path: P
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=root, timeout=60)
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip() == "refused"
+
+
+# ---- closed families (finding BOXLEARN-CLOSED-IN-CODE) ----------------------------------------------------------------
+BOX_LEARN = ("box_learn_v1/model", "box_learn_v1/rules", "box_learn_v2/model")
+CLOSING_NOTE = "docs/research/close-2026-12-25-box-learn-v2.md"
+
+
+def _booked_learn(led: Path, fam: str) -> None:
+    """The rows of a learn read booked and scored before the closure."""
+    row = {"family": fam, "window": "learn", "key": "k", "ref": {"read_key": "k"}, "round": 2}
+    held = {"ref": {"nominee": {"a": 1}}}
+    led.write_text("".join(json.dumps(row | extra) + "\n" for extra in (
+        {"status": "started"}, {"status": w.SCORING}, {"status": w.VERDICT, **held})))
+
+
+def test_the_closed_families_are_the_box_learn_ones_and_name_a_note_that_exists() -> None:
+    assert set(w.CLOSED_FAMILIES) == set(BOX_LEARN) <= set(w.READ_ONCE_FAMILIES)
+    assert all(CLOSING_NOTE in why for why in w.CLOSED_FAMILIES.values())
+    assert (Path(__file__).parents[1] / CLOSING_NOTE).is_file()
+
+
+@pytest.mark.parametrize("fam", BOX_LEARN)
+def test_a_closed_family_starts_no_read_and_records_no_learn_pass_score_or_veto(tmp_path: Path, fam: str) -> None:
+    led = tmp_path / w.READS_LEDGER
+    _booked_learn(led, fam)
+    before = led.read_bytes()
+    new = tmp_path / "new.jsonl"
+    calls: list[Callable[[], None]] = [
+        lambda: w.record_learn_pass(led, fam, read_key="k", cells={"4h": "lightgbm"}, nominee={"a": 1}),
+        lambda: w.record_learn_pass(led, fam, read_key="k", cells={"4h": "lightgbm"}),
+        lambda: w.record_veto(led, fam, key="k", passed={"4h": True}),
+        *(lambda n=n: w.record_scoring(led, fam, key="k", round_no=n, ref={}) for n in (2, 3)),
+        *(lambda n=n: w.check_round(led, fam, n, "k3") for n in (3, 4)),
+        *(lambda n=n: w.record_read_once(led, fam, "learn", ref={}, resume_key="k3", round_no=n)
+          for n in (None, 2, 3, 4)),
+        lambda: w.record_read_once(led, fam, "learn", ref={}, resume_key="k"),          # nor a resume
+        *(lambda win=win: w.record_read_once(led, fam, win, ref={}, resume_key="t") for win in ("confirm", "test_old")),
+        lambda: w.record_read_once(new, fam, "learn", ref={}, resume_key="k", round_no=2)]
+    for call in calls:
+        with pytest.raises(w.FamilyClosed, match=CLOSING_NOTE) as e:
+            call()
+        assert fam in str(e.value) and "new card and a new family" in str(e.value)
+    assert led.read_bytes() == before and not new.exists()
+
+
+@pytest.mark.parametrize("fam", BOX_LEARN)
+def test_the_rows_a_closed_family_booked_stay_readable(tmp_path: Path, fam: str) -> None:
+    led = tmp_path / w.READS_LEDGER
+    _booked_learn(led, fam)
+    assert len(w.read_ledger(led)) == 3 and w.reads_of(led, fam) == {w.Window.LEARN}
+    assert w.nominee_of(led, fam) is None
+    w.require_booked_read(led, fam, "k")                      # a re-score of the saved decisions of the booked read
