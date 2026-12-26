@@ -293,6 +293,8 @@ def _refresh_half(key: str, half: Any, slot_day: pd.Timestamp | None) -> tuple[l
             return [], f"{key} {version}: measured_until after the run slot; table window_utc wrong", ""
         return [], None, (f"{key} {version}: younger than the window, first judged over "
                           f"{nxt.get('from_day', '?')}..{nxt.get('to_day', '?')}")
+    if half.get("not_applicable"):
+        return [], None, f"{key} {version}: {half['not_applicable']}"
     if half.get("skipped"):
         return [], f"{key} {version}: {half['skipped']}", ""
     due = half.get("due")
@@ -367,7 +369,7 @@ def check_cost_refresh_due(ctx: HealthContext) -> Check:
         parts.append("can't check " + "; ".join(cant))
     if parts:
         return Check(name=name, status="warn", reason=" | ".join(parts)[:600])
-    if all(_young(result.get(k)) for k in keys):     # quant 2-B 2026-12-08: nothing judged is no "no cell due"
+    if all(_young(h := result.get(k)) or (isinstance(h, dict) and h.get("not_applicable")) for k in keys):   # quant 2-B 2026-12-08: nothing judged is no "no cell due"
         return Check(name=name, status="ok", reason=f"not yet judged: {', '.join(fine)}")
     return Check(name=name, status="ok", reason=f"no cell due over {span}: {', '.join(fine)}")
 
@@ -740,6 +742,9 @@ def check_discovered_arm_reads(ctx: HealthContext) -> Check:
 BARS_DUKASCOPY_WARN_DAYS = 8.5
 BARS_DUKASCOPY_REMEDY = ("RUNBOOK 'Weekly Dukascopy pull': systemctl status goldbot-dukascopy-pull.timer, journalctl -u "
                          "goldbot-dukascopy-pull")
+BARS_DUKASCOPY_RULING = ("no kept consumer needs bars after 2026-12-01 before 2027-01-15 (docs/research/"
+                         "ruling-2026-12-18-bars-and-twin-parity.md A1)")
+PROBE_FILE = Path("_work") / "dukascopy_pull" / "last_probe.json"    # written by scripts/dukascopy_pull.py
 _RESEARCH_BARS: dict[tuple[str, float], pd.Timestamp | None] = {}    # (file, mtime) -> its newest ts_utc
 
 
@@ -760,6 +765,16 @@ def _newest_research_bar(path: Path) -> tuple[pd.Timestamp | None, str]:
         ts = pd.read_parquet(f, columns=["ts_utc"])["ts_utc"]
         _RESEARCH_BARS[key] = pd.Timestamp(pd.to_datetime(ts, utc=True).max()) if len(ts) else None
     return _RESEARCH_BARS[key], str(f)
+
+
+def _last_probe(root: Path) -> str:
+    """What the weekly pull's last one-file probe of the free datafeed got (PROBE_FILE under the store root)."""
+    try:
+        rec = _read_json(root / PROBE_FILE)
+        asked, refused = str(rec["asked_utc"])[:16], str(rec["refused"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return "no weekly probe result recorded"
+    return f"weekly probe {asked} UTC: " + (f"refused ({refused.split(' for http')[0][:120]})" if refused else "served")
 
 
 def _good_friday(year: int) -> tuple[int, int]:
@@ -793,7 +808,8 @@ def _bars_too_old(last: pd.Timestamp, now: pd.Timestamp) -> tuple[float, float]:
 def check_bars_dukascopy(ctx: HealthContext) -> Check | None:
     """bars:dukascopy. WARN when the newest Dukascopy 1m bar in the store (bars_1m, source dukascopy), or in the
     research bars path (settings research.discovery.bars_path, when set), is more than BARS_DUKASCOPY_WARN_DAYS old;
-    never FAIL (nothing trades on these bars; research, cost of record and history replay read them). None where the
+    never FAIL (nothing trades on these bars), with the weekly pull's last probe of the free datafeed and the ruling
+    that no kept consumer waits for them (DUKASCOPY-S3-SOURCE). None where the
     store keeps no Dukascopy bars and the inbox is empty (a dev tree, CI)."""
     from goldbot.data.release import BAR_FILE_GLOB, LOCAL_BARS_INBOX, newest_bar_utc
     if ctx.settings is None:
@@ -831,6 +847,6 @@ def check_bars_dukascopy(ctx: HealthContext) -> Check | None:
                 warns.append(f"research.discovery.bars_path {rfile} {rdays:.1f} d (last bar {rlast:%Y-%m-%d %H:%M} UTC)")
     if warns:
         return Check(name=name, status="warn", reason=(
-            f"Dukascopy 1m bars older than {BARS_DUKASCOPY_WARN_DAYS:g} d (plus closure days): {'; '.join(warns)}; research, cost of "
-            f"record and history replay read stale bars; {BARS_DUKASCOPY_REMEDY}")[:600])
+            f"Dukascopy 1m bars older than {BARS_DUKASCOPY_WARN_DAYS:g} d (plus closure days): {'; '.join(warns)}; "
+            f"{_last_probe(root)}; {BARS_DUKASCOPY_RULING}; {BARS_DUKASCOPY_REMEDY}")[:900])
     return Check(name=name, status="ok", reason="; ".join(parts))

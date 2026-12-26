@@ -12,6 +12,7 @@ import json
 import urllib.error
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 _spec = importlib.util.spec_from_file_location("dukascopy_pull",
@@ -141,6 +142,8 @@ def test_a_refused_probe_builds_nothing_and_leaves_the_inbox(tmp_path, monkeypat
     assert "HTTP 429" in lines[0]["detail"] and "ADR 0118" in lines[0]["detail"]
     assert (inbox / "xauusd_1m_dukascopy_2026.parquet").read_bytes() == b"old"
     assert not (inbox / "MANIFEST.jsonl").exists()
+    rec = json.loads((tmp_path / dp.PROBE_FILE).read_text())
+    assert rec["refused"] == "HTTP 429 Too Many Requests" and pd.Timestamp(rec["asked_utc"]).tz is not None
 
 
 def test_no_probe_skips_the_probe(tmp_path, monkeypatch):
@@ -150,6 +153,7 @@ def test_no_probe_skips_the_probe(tmp_path, monkeypatch):
     monkeypatch.setattr(dp, "probe_datafeed", probe)
     monkeypatch.setattr(dp, "run_year", lambda y, **kw: dp.Delivery(y, "unchanged"))
     assert dp.main(["--data-root", str(tmp_path), "--years", "2026", "--no-probe"]) == 0
+    assert not (tmp_path / dp.PROBE_FILE).exists()              # nothing was asked: the last answer stands
 
 
 def test_a_passing_probe_runs_the_build(tmp_path, monkeypatch):
@@ -161,7 +165,7 @@ def test_a_passing_probe_runs_the_build(tmp_path, monkeypatch):
 
     monkeypatch.setattr(dp, "run_year", run_year)
     assert dp.main(["--data-root", str(tmp_path), "--years", "2026"]) == 0
-    assert seen == [2026]
+    assert seen == [2026] and json.loads((tmp_path / dp.PROBE_FILE).read_text())["refused"] == ""
 
 
 @pytest.mark.parametrize("today", [dt.date(2026, 12, d) for d in range(1, 15)])

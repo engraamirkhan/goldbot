@@ -1,11 +1,15 @@
 """Health `bars:dukascopy`: the research bars' freshness (2026-12-02: the store ended 2026-11-06 for 26 days and
 nothing said so). WARN when the newest Dukascopy 1m bar is more than BARS_DUKASCOPY_WARN_DAYS old; never FAIL (nothing
 trades on these bars). None where the store keeps no Dukascopy bars and the inbox is empty (a dev tree, CI)."""
+import json
+
 import pandas as pd
 
 from goldbot.data.resample import BAR_COLUMNS
 from goldbot.data.store import Store
 from goldbot.ops import health
+from goldbot.ops.checks import feeds
+from tests.test_dukascopy_pull_probe import dp
 from tests.test_health import NOW, SETTINGS, make_ctx
 
 
@@ -107,3 +111,23 @@ def test_a_missed_week_still_warns_after_8_and_a_half_days(tmp_path):
     _store_with_last_bar(tmp_path, NOW - pd.Timedelta(days=8, hours=13))
     c = health.check_bars_dukascopy(_ctx(tmp_path))
     assert c is not None and c.status == "warn"
+
+
+def test_a_stale_store_names_the_weekly_probe_and_the_ruling_and_no_consumer_that_is_gone(tmp_path):
+    """DUKASCOPY-S3-SOURCE pass criterion 3: the line reads the weekly probe's result and cites the quant ruling."""
+    _store_with_last_bar(tmp_path, NOW - pd.Timedelta(days=25))
+    c = health.check_bars_dukascopy(_ctx(tmp_path))
+    assert c is not None and c.status == "warn" and "no weekly probe result recorded" in c.reason
+    probe = tmp_path / "data" / dp.PROBE_FILE
+    assert probe == tmp_path / "data" / feeds.PROBE_FILE                    # the writer's path is the reader's
+    probe.parent.mkdir(parents=True)
+    probe.write_text(json.dumps({"asked_utc": "2026-12-26T04:20:01+00:00",
+                                 "refused": "HTTP 429 Too Many Requests for https://x.example/a.bi5"}))
+    c = health.check_bars_dukascopy(_ctx(tmp_path))
+    assert c is not None and c.status == "warn"
+    assert "weekly probe 2026-12-26T04:20 UTC: refused (HTTP 429 Too Many Requests)" in c.reason
+    assert "ruling-2026-12-18-bars-and-twin-parity.md" in c.reason and "goldbot-dukascopy-pull" in c.reason
+    assert "history replay" not in c.reason
+    probe.write_text(json.dumps({"asked_utc": "2026-12-26T04:20:01+00:00", "refused": ""}))
+    c = health.check_bars_dukascopy(_ctx(tmp_path))
+    assert c is not None and "UTC: served" in c.reason

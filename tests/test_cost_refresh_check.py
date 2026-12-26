@@ -235,7 +235,30 @@ def test_v3_moves_back_to_the_latest_whole_days_the_bars_cover_and_reports_the_s
     assert "research 1m bars end" in old["v3"]["skipped"] and "due" not in old["v3"]
     none = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"), SLOT,
                   bars_path=None)
-    assert "no research 1m bars configured" in none["v3"]["skipped"]
+    assert "ruling-2026-12-18" in none["v3"]["not_applicable"] and "skipped" not in none["v3"]
+
+
+def test_the_job_judges_no_v3_table_from_the_discovery_bars_and_health_says_not_applicable(tmp_path, monkeypatch):
+    """DUKASCOPY-S3-SOURCE pass criterion 1: with costs.refresh_bars_path unset the scheduled job reads no research bar
+    for a v3 table, though the brain sets research.discovery.bars_path; its line is no "can't check"."""
+    from goldbot.config import load_settings
+    from goldbot.ops import jobs
+    state = tmp_path / "state"
+    state.mkdir()
+    _seed(state, pd.Timestamp("2026-12-09 09:00", tz="UTC"))
+    monkeypatch.setattr(C, "load_research_bars", lambda *a: pytest.fail("read research bars"))
+    s = load_settings()
+    disc = s.research.discovery.model_copy(update={"bars_path": str(tmp_path / "bars")})
+    s = s.model_copy(update={"research": s.research.model_copy(update={"discovery": disc})})
+    ctx = SimpleNamespace(settings=s, accounts=[SimpleNamespace(account_id="acct-icm", broker="icm")], state_dir=state,
+                          store=Store(tmp_path / "data"))
+    out = jobs.cost_refresh_check(ctx, pd.Timestamp("2026-12-25 00:05", tz="UTC"))  # type: ignore[arg-type]
+    v3 = {k: v for k, v in out.items() if k.split("@")[0] == "v3"}
+    assert v3 and all("not_applicable" in v and "due" not in v for v in v3.values()), out
+    v1 = {"version": "cor-test.1", "due": [], "n_fills": {"icm": 40}}
+    _record(tmp_path, _result(next(iter(v3.values())), v1))
+    c = _check(tmp_path)
+    assert c.status == "ok" and "not applicable" in c.reason and "can't check" not in c.reason, c.reason
 
 
 def test_a_window_overlapping_the_tables_measurement_window_is_skipped(tmp_path):
