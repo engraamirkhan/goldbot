@@ -1372,10 +1372,9 @@ class MonthlyReviewSettings(_Section):
     # plus this x sqrt(closed records and learning closes in the window): per-row rounding spreads as sqrt(n)
     balance_tolerance_per_trade: float = Field(0.01, ge=0)
     gbp_per_usd: float = Field(0.75, gt=0)                   # agent spend (USD) into the month's GBP total
-    # known hosting, GBP a month (docs/finance/budget-2026-10.md; docs/deploy/icm-depth-host.md: the vantage E5.Flex box
-    # costs £4.52 against the approved £3.57). Labels only, never a host name or address
-    hosting_gbp_month: dict[str, float] = Field(default_factory=lambda: {
-        "oracle_always_free_brain_and_bridge": 0.0, "oracle_e5flex_vantage_mt5": 4.52})
+    # known hosting, GBP a month (docs/finance/budget-2026-12.md: the paid MT5 boxes were reclaimed on 2026-12-21, only
+    # the Always Free brain is left). Labels only, never a host name or address
+    hosting_gbp_month: dict[str, float] = Field(default_factory=lambda: {"oracle_always_free_brain": 0.0})
     issue_label: str = Field("review-monthly", pattern=r"^[\w.-]+$")   # the program-director clears these each session
 
 
