@@ -20,6 +20,13 @@ from goldbot.research import box_learn_labels as BL
 from goldbot.research import box_learn_model as BM
 from goldbot.research import windows as WN
 
+
+@pytest.fixture(autouse=True)
+def _line_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The line closed 2026-12-25 (`windows.CLOSED_FAMILIES`, tests/test_research_windows.py): what follows tests how its
+    rounds booked while it was open."""
+    monkeypatch.setattr(WN, "CLOSED_FAMILIES", {})
+
 SMALL = BM.ModelSpec(stab_draws=4, stab_rounds=20, lgb_rounds=40, lgb_min_leaf=20, seeds=(0, 1), nn_max_epochs=4,
                      nn_patience=2, boot=200, n_min=10, year_min=5, rand_draws=20, kept_min=5, h_rows=40,
                      rule_min_folds=1, rule_min_seeds=1)

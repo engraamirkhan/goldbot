@@ -18,7 +18,8 @@ research.discovery.cost_of_record, research.position, weekly_review) is judged t
   the v3 definitions), against each cell's `charged_usd` (`refresh_review`: due, and thin cells listed apart). When
   the bars end before a fill of the window closed (FTB_TAIL_MIN before their end) or before its last day's close, the
   window moves back, up to MAX_SHIFT_SESSION_DAYS, to the latest whole session days they cover, and reports the span
-  it used (quant C8); with none, it is skipped and says why;
+  it used (quant C8); with none, it is skipped and says why. Not applicable, and no bar is read, unless
+  costs.refresh_bars_path names the bars (V3_NOT_APPLICABLE);
 * v1 (spread + floored slippage + commission): the window's frames as that table read them (quant C3: for
   cor-2026-10-31.2 `read_frames` with stop legs in the exit slip, asked explicitly; for every later version as
   `cost_of_record.main` builds, stop_legs=False and the stale decision-quote rule) through `build_table`; each broker x session cell with
@@ -67,6 +68,9 @@ V1_DEFINITIONS_BUILDER = ("read_frames as cost_of_record.main builds (initial-st
 DECISIONS_PAD = pd.Timedelta(days=1)   # a close attempt can follow its leg's (stale) stamp by hours (as the builder)
 LATER_WINDOW = "window overlaps the table's measurement window (ADR 0084 point 6: a later window)"
 JOB = "cost_refresh_check"
+# DUKASCOPY-S3-SOURCE: the v3 half needs Dukascopy bars after 2026-12-01 and nothing kept charges a v3 table
+V3_NOT_APPLICABLE = ("not applicable, no kept consumer charges it (docs/research/"
+                     "ruling-2026-12-18-bars-and-twin-parity.md A1)")
 
 
 @lru_cache(maxsize=16)
@@ -192,8 +196,7 @@ def _v3(conn: sqlite3.Connection, table: Mapping[str, Any], hosts: Mapping[str, 
     if wins[0][2] < after:
         return _too_young(version, *wins[0][:2], after)
     if not bars_path:
-        return {"version": version, "skipped": "no research 1m bars configured (costs.refresh_bars_path or "
-                                               "research.discovery.bars_path)"}
+        return {"version": version, "not_applicable": V3_NOT_APPLICABLE}
     lo_min, hi_max = wins[-1][2], wins[0][3]
     fills, probes = COR.read_fill_to_bar(conn, hosts, lo_min, hi_max)
     b = COR.mid_bars(COR.load_research_bars(bars_path, lo_min, hi_max))

@@ -421,9 +421,8 @@ def cost_refresh_check(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     `.N+1` (`cost_of_record.refresh_due`)" (goldbot/ops/cost_refresh.py). Read-only: writes nothing under config/ or
     state/; the result (cell names, counts, aggregate USD) lives in the job record only."""
     from goldbot.ops import cost_refresh
-    costs = ctx.settings.costs
-    bars = costs.refresh_bars_path or ctx.settings.research.discovery.bars_path
-    return cost_refresh.run(ctx.accounts, ctx.state_dir, ctx.store, slot, bars_path=bars,
+    return cost_refresh.run(ctx.accounts, ctx.state_dir, ctx.store, slot,
+                            bars_path=ctx.settings.costs.refresh_bars_path,
                             stale_quote_s=float(ctx.settings.risk.stale_tick_seconds))
 
 

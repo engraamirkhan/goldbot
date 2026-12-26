@@ -201,8 +201,8 @@ costs:
   # A version is immutable; a new measurement is a new file and a reviewed change of this line. Rollback: null
   engine_record: config/engine_costs/ecr-2026-11-20.2.yaml
   # ADR 0084 point 6 (job cost_refresh_check): the research 1m bid/ask parquet (local only, never committed) the v3
-  # refresh trigger replays the trailing 10 session days on; null: research.discovery.bars_path. Bars ending before
-  # the window's last fill closed skip v3 and health costs:refresh_due says can't check
+  # refresh trigger replays the trailing 10 session days on; null: the v3 half is not applicable (quant ruling
+  # 2026-12-18 A1: no kept consumer charges a v3 table). Bars ending before the window's last fill closed skip it
   refresh_bars_path: null
 
 # Research scheduler (VPS service `goldbot-scheduler`). Times are UTC; gold's daily break is 21:00-22:00 UTC in
@@ -775,9 +775,8 @@ monthly_review:                      # monthly review (goldbot/ops/monthly_revie
                                      #   balance deals do not explain beyond this FLAGS the review (RC-9); never a pass
   balance_tolerance_per_trade: 0.01  #   ... plus this x sqrt(trades in the window, learning closes included; issue #394)
   gbp_per_usd: 0.75                  # agent spend (USD, aux.db agent_spend) into the month's GBP total
-  hosting_gbp_month:                 # known hosting, GBP a month (docs/finance/budget-2026-10.md, docs/deploy/icm-depth-host.md)
-    oracle_always_free_brain_and_bridge: 0.0
-    oracle_e5flex_vantage_mt5: 4.52  # 0.125 OCPU E5.Flex + boot volume: measured £4.52 against the approved £3.57
+  hosting_gbp_month:                 # known hosting, GBP a month (docs/finance/budget-2026-12.md)
+    oracle_always_free_brain: 0.0    # the paid MT5 boxes were reclaimed on 2026-12-21; book a box here when one returns
   issue_label: review-monthly        # label of the monthly GitHub issue; the program-director clears these each session
 findings:                            # findings register (goldbot/ops/findings.py; owner 2026-11-20 "feedback must close itself"); reporting only
   path: config/findings.yaml         # the register: every finding/directive: owner role, due date, severity, a registered measurable check

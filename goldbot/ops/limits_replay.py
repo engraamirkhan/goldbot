@@ -12,12 +12,13 @@ closed trades' realised equity path (a lower bound: floating losses are not seen
 the nightly job (no volatility input since 2026-12-25, ADR 0031): the minimum-lot cap stays off. The job then also
 holds every limit at its floor (`no_volatility_input`); the replay does not, so its rises are what the rules alone give.
 
-BACKLOG 255: with `--data-root` the 20-day cost/model ratio is measured for every day exactly as the nightly job does
-(`limits_job._cost_ratio` over the store's `exit_fills` and the labels' dukascopy 15m bars, read through the job's own
-`store_exit_legs` / `store_label_bars`; no parameter of the R150 definition can be passed in). Without it the ratio is
-None and the cost rule inert, which the header says. Two honest differences from the night itself: the bars are the
-store's today, so a fill the job held `pending` (entered after that week's last label bar) is measured here; and the
-account's USD factor is the engine file's current one. The conservative bound (`CostRatio.ratio_bound`) is printed
+BACKLOG 255: with `--data-root` the 20-day cost/model ratio is measured for every day by the job's own code
+(`limits_job._cost_ratio` over the store's `exit_fills` and the labels' dukascopy 15m bars, `store_label_bars`; no
+parameter of the R150 definition can be passed in). Without it the ratio is None and the cost rule inert, which the
+header says. The nightly job itself reads no bars since 2026-12-26 (ADR 0031) and holds the floors instead; the store's
+Dukascopy bars end 2026-12-01, so a day whose fills came later reads an unknown ratio. Two honest differences from an
+earlier night: the bars are the store's today, so a fill the job held `pending` (entered after that week's last label
+bar) is measured here; and the account's USD factor is the engine file's current one. The conservative bound (`CostRatio.ratio_bound`) is printed
 beside it, reporting only.
 
     python scripts/replay_limits.py --account icm-demo --from 2026-10-20 --to 2026-11-30 [--state state]
@@ -35,6 +36,7 @@ import pandas as pd
 
 from goldbot.base import FrozenRecord
 from goldbot.ops.limits_job import (
+    BarsReader,
     _cost_ratio,
     _ns,
     bounds_for,
@@ -43,7 +45,6 @@ from goldbot.ops.limits_job import (
     market_closed_day,
     shadow_evidence,
     store_exit_legs,
-    store_label_bars,
     strategy_freezes,
 )
 from goldbot.risk.adaptive import AdaptiveState, Limits, day_start_ns, step
@@ -51,6 +52,7 @@ from goldbot.risk.gate import Stage
 
 if TYPE_CHECKING:
     from goldbot.config import Settings
+    from goldbot.data.store import Store
     from goldbot.ops.accounts import Account
     from goldbot.ops.gates_phase import ClosedTrade
     from goldbot.research.model_registry import ModelRegistry
@@ -58,6 +60,14 @@ if TYPE_CHECKING:
 HEADER = ("Validation replay of the frozen ADR 0031 rules (never a tuning step): record this run in ADR 0031's replay "
           "log. Drawdown and stage from realised closed trades (lower bound); cost/model {cost}; ATR15 unknown "
           "(no volatility input: minimum-lot cap off; the nightly job itself holds every limit at its floor).")
+
+
+LABEL_BARS_SOURCE = "dukascopy"   # the 15m bars the research labels are built on: the cost model's bar spread
+
+
+def store_label_bars(store: Store) -> BarsReader:
+    """The labels' own 15m bars: the cost ratio's model spread (BACKLOG 90)."""
+    return lambda s, e: store.read("bars_15m", source=LABEL_BARS_SOURCE, start=s, end=e)
 
 
 class ReplayDay(FrozenRecord):

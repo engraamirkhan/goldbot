@@ -2,7 +2,7 @@
 
 **Superseded in part by [ADR 0125](0125-focus-box-learn-no-spend.md) (focus of record, owner 2026-12-15):** adaptive risk per trade no longer sizes trades; the lot is one adjustable per-account setting, default 0.01 (ADR 0125 section 4a); the limits stand as refusals.
 
-Status: parked (2026-12-21): no demo account can trade (all MT5 boxes reclaimed) and ADR 0125 §4a sizes by lot; unpark only with a rebuilt box and >= 60 demo trades, and a volatility input again (see "Volatility input removed 2026-12-25")
+Status: parked (2026-12-21): no demo account can trade (all MT5 boxes reclaimed) and ADR 0125 §4a sizes by lot; unpark only with a rebuilt box and >= 60 demo trades, and a volatility input and a cost input again (see "Volatility input removed 2026-12-25" and "Cost input removed 2026-12-26")
 (research-director ruling 2026-12-21, finding ADR0031-REPLAY option b; incident docs/incidents/2026-12-21-all-mt5-hosts-reclaimed.md.)
 
 Previous status: accepted (CTO, 2026-12-05; the controller and its wiring are implemented as written on main 1c9bab4e; the
@@ -221,11 +221,31 @@ good fills raise the limits. So without an input `decide_account` holds every li
 `no_volatility_input`, a dq_event every night; trading-safety 2026-12-25). It keeps the evidence and lowers the ceilings
 to the floors (`LimitBounds.held_at_floor`): dropping the evidence would size a losing strategy that has no earlier cut
 at the base risk, not at the 0.25% its own fills give. A strategy cut earlier can return to the base, never above it.
-No account cap is looser than the same account had before, and a strategy never exceeds base (one cut earlier can recover up to 5 days sooner) with its unknown ATR15. One gap is left against a known ATR15 at its
+No account cap is looser than the same account had before, and a strategy never exceeds base (one cut earlier can recover sooner, with no fixed bound: a synthetic run on 2026-12-26 reached base weeks sooner) with its unknown ATR15. One gap is left against a known ATR15 at its
 1-year high: `k_vol` stays 1, so a trade is sized at up to the base risk instead of half of it. No account is affected
 while the ADR is parked: every enabled demo account is `probe_only` and runs `StaticController`.
 
 **Condition to un-park, added to the ones in the status line:** before any account has `probe_only: false` with
 `risk.adaptive_limits` on, the job needs a volatility input again, on that account's own broker feed (mid of bid/ask,
 one definition with ADR 0039 and ADR 0047's `k_vol`: 20-day median of the daily median ATR15 against its 1-year p90),
-reviewed by trading-safety and quant. Health check `limits_coverage` WARNs, and the owner is told, if an account turns adaptive without it.
+reviewed by trading-safety and quant. The input must carry its date, source and coverage (at least 358 days of history,
+at most 9 days old), checked in code (finding
+ADAPTIVE-WITHOUT-VOL-REFUSED). Health check `limits_coverage` WARNs, and the owner is told, if an account turns adaptive without it.
+
+## Cost input removed 2026-12-26 (data-engineer; quant ruling 2026-12-18 A, finding DUKASCOPY-S3-SOURCE)
+
+`limits_job` gives the cost ratio no bars any more, so it reads no market bar at all. The model side of
+`cost_ratio_20d` is the spread of the labels' own Dukascopy 15m bars, and those end 2026-12-01 with no free source to
+continue them. The broker's bars are no substitute: ruling B3 forbids mixing the two feeds in one cost comparison, and
+the definition of the ratio is pre-registered (`goldbot/ops/cost_ratio.py`).
+
+No frozen rule changes: `step` keeps the cost rule and gets None, "unknown" (reading 9: it triggers nothing), as on any
+night since the bars were more than 9 days old. The cost rule only tightens, so losing it alone would be looser than a
+measured ratio above 1.10. `decide_account` therefore holds every limit at its floor without the bars (problem
+`no_cost_input`), by the same `LimitBounds.held_at_floor` as `no_volatility_input` and on its own: a volatility input
+does not lift it. The evidence is kept, so a losing strategy is still cut. The gap that section names is the same here: a
+strategy cut earlier can return to the base, never above it, when a measured ratio above 1.10 would have kept it down.
+No account is affected while the ADR is parked.
+
+**Condition to un-park, added:** a cost input. Either the label bars reach the window again, or quant signs a new
+definition on the broker's feed (conditions B1-B9 of the ruling). `limits_coverage` WARNs until both inputs are there.

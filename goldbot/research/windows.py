@@ -288,11 +288,30 @@ READ_ORDER: dict[str, tuple[Window, ...]] = {
 # `scoring` row (`record_scoring`), written just before the first out-of-fold statistic on real labels, not by the
 # start: a crash before it may be rerun under the identical key, as often as needed; nothing follows it.
 LEARN_ROUNDS: dict[str, tuple[int, ...]] = {"box_learn_v2/model": (2, 3, 4)}
+# family -> why it is closed (finding BOXLEARN-CLOSED-IN-CODE): every writer that starts a read, spends a look or unlocks
+# a sealed window refuses it (`refuse_closed`); its rows stay readable. An entry is never removed: a line that goes on
+# has a new card and a new family
+_BOX_LEARN_CLOSED = "docs/research/close-2026-12-25-box-learn-v2.md"
+CLOSED_FAMILIES: dict[str, str] = {
+    "box_learn_v1/model": f"NOT_READY (ADR 0125), the line closed by {_BOX_LEARN_CLOSED}",
+    "box_learn_v1/rules": f"NOT_READY (ADR 0125), the line closed by {_BOX_LEARN_CLOSED}",
+    "box_learn_v2/model": f"no model qualified, rounds 3 and 4 not booked: {_BOX_LEARN_CLOSED}",
+}
 READS_LEDGER = "window_reads.jsonl"     # beside the research registry (state/), never committed
 
 
 class ReadOutOfOrder(PermissionError):
     """A read-once window asked for before the windows its family's READ_ORDER puts first."""
+
+
+class FamilyClosed(PermissionError):
+    """A closed family (`CLOSED_FAMILIES`) asked for a new read, a score, a learn PASS or a veto."""
+
+
+def refuse_closed(family: str) -> None:
+    if (why := CLOSED_FAMILIES.get(family)) is not None:
+        raise FamilyClosed(f"{family!r} is closed ({why}): it books nothing more. Going on needs a new card and a new "
+                           "family")
 
 
 class LedgerCorrupt(ValueError):
@@ -433,6 +452,7 @@ def nominee_of(ledger: Path | str, family: str) -> dict[str, Any] | None:
 def record_veto(ledger: Path | str, family: str, *, key: str, passed: Mapping[str, bool]) -> None:
     """The confirm veto's result, once, per nominated T: any T that fails ends the line (ruling 2026-12-24 section 4,
     points 4 and 5)."""
+    refuse_closed(family)
     p = Path(ledger)
     with locked_ledger(p) as fd:
         rows = _rows_of(p, family, Window.CONFIRM)
@@ -450,6 +470,7 @@ def record_learn_pass(ledger: Path | str, family: str, *, read_key: str, cells: 
     """Record that `family`'s booked learn read (ref read_key) gave a PASS in `cells`: the precondition of its
     test_old read (READ_ORDER). Refused without that learn read in the ledger or without a PASS cell. A family in
     LEARN_ROUNDS nominates once, exactly the `nominee` its round's verdict row holds."""
+    refuse_closed(family)
     if not cells:
         raise ValueError("a learn PASS needs at least one PASS cell")
     p = Path(ledger)
@@ -496,6 +517,7 @@ def _check_round(ledger: Path, family: str, round_no: int, key: str | None) -> N
 
 def check_round(ledger: Path | str, family: str, round_no: int, key: str) -> None:
     """Refuse, without writing, a round `record_read_once` would refuse to start under `key`."""
+    refuse_closed(family)
     _check_round(Path(ledger), family, round_no, key)
 
 
@@ -534,6 +556,7 @@ def record_verdict(ledger: Path | str, family: str, *, key: str, round_no: int, 
 def record_scoring(ledger: Path | str, family: str, *, key: str, round_no: int, ref: Mapping[str, Any]) -> None:
     """Spend a round's look: the row written after its decisions are saved and before its first out-of-fold statistic
     on real labels (ruling 2026-12-24 section 1.5). Refused unless the round was started under `key`; once only."""
+    refuse_closed(family)
     if round_no not in LEARN_ROUNDS.get(family, ()):
         raise ValueError(f"{family!r} has no round {round_no}")
     p = Path(ledger)
@@ -551,6 +574,7 @@ def record_read_once(ledger: Path | str, family: str, window: Window | str, *, r
     `resume_key` (status resumed); any other second read raises AlreadyRead. Unregistered family or window:
     ValueError; the holdout and embargo: their sealed errors. A family in LEARN_ROUNDS reads learn once per round
     (`round_no`), and its look is spent by the round's `scoring` row instead."""
+    refuse_closed(family)
     w = _window(window)
     if w is Window.HOLDOUT:
         raise HoldoutSealed("the holdout (2025-10-01 onward) is sealed; no research path reads it")
