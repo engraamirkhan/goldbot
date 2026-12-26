@@ -1776,15 +1776,22 @@ reconciliation run without asking. **Exits are never gated by approval or by a h
 
 ### Closes not filled (health `engine:<account>`: "decided close(s) not filled")
 FAIL when a close the engine decided (any reason: a time exit, a hold, the kill switch, a stop) has been due for more than
-5 minutes with its market open. It names each position, symbol and reason; every book of the account counts. The engine
+5 minutes with its market open. It names each position by its ticket's last four digits, with its symbol and reason; every
+book of the account counts. The market is the close's own symbol's: its session, its exchange's holidays and early closes, or
+a broker that answers "market closed" and has not quoted for 4 minutes (for 6 hours at most), all count as closed. The engine
 keeps sending the close: each second for 30 refusals in a row, then at most 5 s apart (30 s for a scheduled exit short of
-its stop), and up to 15 min apart while the broker answers "market closed". The time runs from the engine's start or the
+its stop), and up to 15 min apart while the broker answers "market closed"; that wait ends when the session opens or the
+first quote comes, and for 15 minutes from then a close is sent at least every 5 s. The time runs from the engine's start or the
 market's opening, whichever is later. A stopped engine is reported by the state's age and `engine_loop:<account>`, not here.
 1. Read the retcode of the position's newest rows in the decisions journal, and the engine log for `refused` or `raised`.
 2. The position is open in the MT5 terminal: fix the cause (terminal logged out, trading disabled, symbol hidden or closed),
    or close it by hand. The engine records it from the broker's deal.
 3. The position is no longer in the terminal: its exit deal is missing from the broker's history or the history cannot be
-   read (`positions_unreadable`). Nothing is at risk; the engine asks again until the deal shows.
+   read (`positions_unreadable`). Nothing is at risk; the engine asks again until the deal shows. Health says "already gone
+   at the broker" and only warns.
+4. "How long the decided closes have been due cannot be read": the engine could not write the list (FAIL while closes are
+   due, else WARN). Compare the terminal's open positions with `closes_due` in the engine state, and read the engine log
+   for `due closes not published`.
 The line clears on the next state write after the close is filled or recorded.
 
 ### Demo risk limits (ADR 0032)

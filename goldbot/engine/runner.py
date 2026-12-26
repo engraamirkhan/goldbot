@@ -540,6 +540,9 @@ class Engine:
         self._unconfirmed: dict[int, int] = {}
         # position -> (consecutive market-closed refusals, next attempt): closes back off only when the market is closed
         self._close_backoff: dict[int, tuple[int, pd.Timestamp]] = {}
+        self._close_fails: dict[int, int] = {}      # refusals in a row of a due close (engine/close_retry.py), not market-closed
+        self._gone_looks: dict[int, int] = {}       # looks at a due close whose position the broker no longer lists
+        self._shut: dict[str, close_retry.Shut] = {}    # symbols whose closes were refused as market-closed, until they reopen
         # closes the engine decided that have not succeeded yet: position -> (action, journal extras, last attempt);
         # retried every tick (kill switch, weekend, time exit, hard flat, trail, blackout, engine stop) until done
         self._close_due: dict[int, tuple[str, dict, pd.Timestamp | None]] = {}
@@ -1510,8 +1513,8 @@ class Engine:
         closed-trade record) only when the broker confirms the close. A failure keeps the close due (`_retry_closes`,
         every tick): refused with a market-closed retcode (MARKET_CLOSED_RETCODES), or with no quotes
         (NO_QUOTES_RETCODE) on a symbol other than the engine's (a hidden or delisted symbol the kill switch closes,
-        BACKLOG 62: one journal row per backoff step, not per tick), it is backed off reconcile_every_s
-        of tick time, doubling per consecutive refusal up to modify_backoff_max_s; any other refusal (requote, price
+        BACKLOG 62: one journal row per backoff step, not per tick), it is backed off reconcile_every_s, doubling per
+        refusal in a row up to modify_backoff_max_s, until the market reopens (`close_retry.reopened`); any other (requote, price
         changed) or a raising call is retried on the first tick CLOSE_RETRY_MIN_S later (`_retry_wait`), backed off
         past 30 in a row (`close_retry.refused`: at most 5 s apart, 30 s for a scheduled exit short of its stop). Automatic: never gated."""
         now = now if now is not None else self._last_tick.ts_utc if self._last_tick is not None else pd.Timestamp.now("UTC")
@@ -1546,10 +1549,7 @@ class Engine:
         self._close_due[pid] = (action, due_extra, now)
         if res.retcode in MARKET_CLOSED_RETCODES or (res.retcode == NO_QUOTES_RETCODE
                                                      and due_extra["symbol"] != self.cfg.symbol):
-            fails = self._close_backoff.get(pid, (0, now))[0]
-            wait = close_retry.backoff_s(self.cfg.reconcile_every_s, fails, self.cfg.modify_backoff_max_s)
-            self._close_backoff[pid] = (fails + 1, now + pd.Timedelta(seconds=wait))
-            close_retry.market_closed(self, pid)
+            close_retry.market_closed(self, pid, now, due_extra["symbol"], res.retcode)
         else:
             close_retry.refused(self, pid, now, res, action)   # transient: CLOSE_RETRY_MIN_S, backed off past 30
         return res

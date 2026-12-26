@@ -5,6 +5,10 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- Refused closes: a close held over a market closure is retried within 5 s of the reopening (session table, or the first
+  quote after a silence), counts are per book, and the stuck-close alert says what to do. CLOSE-RETRY-AT-OPEN is closed.
+  An engine start is still barred by EXITS-PER-POSITION-TRY; FOREIGN-QUOTE-READ-CLIENT comes before an engine with several
+  books.
 - The brain can now say when the unattended work cycle stops: health check `work_cycle` (RUNBOOK 0.7) reads the record
   `scripts/cycle_heartbeat.sh` sends after a good run. It is absent until the cycle launcher, which is outside this repo,
   calls that script. The launcher must pass the exit code of the `claude` command itself.

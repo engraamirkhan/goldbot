@@ -159,6 +159,17 @@ def begin_bridge_check(eng: Any, checker: Any, timeout_s: float | None = None) -
 
 
 def engine_pass(eng: Any, broker: Any, symbol: str) -> bool:
+    """`_one_pass`, then on an engine with one book `close_retry.ask_quotes`, after its exits and kill switch (a multi-book
+    account asks once after every book, `books.account_pass`)."""
+    from goldbot.engine import close_retry
+    ok = _one_pass(eng, broker, symbol)
+    held = getattr(eng, "books", None)
+    if isinstance(held, dict) and len(held) == 1:
+        close_retry.ask_quotes(eng)
+    return ok
+
+
+def _one_pass(eng: Any, broker: Any, symbol: str) -> bool:
     """One pass of the engine loop: read the latest tick and feed it. Any exception (an AssertionError too) is recorded
     on the engine (`tick_error`: entries blocked until a clean decision bar, rate-limited logging, alerted by health)
     and the loop carries on, so a bad tick or a terminal fault never crash-loops the engine (the next pass retries the
