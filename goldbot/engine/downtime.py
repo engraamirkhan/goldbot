@@ -41,6 +41,7 @@ import pandas as pd
 from goldbot.config import tf_seconds
 from goldbot.data.calendar import SessionTable
 from goldbot.engine import below_floor, broker_bars
+from goldbot.engine.exit_guard import each
 
 if TYPE_CHECKING:
     from goldbot.engine.runner import Engine
@@ -122,16 +123,18 @@ def time_barrier(eng: Engine, now: pd.Timestamp, through: pd.Timestamp, *, count
     sec = tf_seconds(eng.cfg.decision_tf)
     through_s = int(through.timestamp())
     memo: dict[int, tuple[int, int, int]] = {}
-    for pid, tr in list(eng.open.items()):
+
+    def judge(x: tuple[int, OpenTrade]) -> None:
+        pid, tr = x
         opened = tr.opened_utc or tr.entry_bar_ts
         last = counted_through(eng, tr)                  # its bars_held's last close, when known
         bases = [int(x.timestamp()) // sec * sec for x in (last, opened) if x is not None]
         if pid in eng._close_due or not bases or (counted_only and last is None and tr.bars_held > 0):
-            continue
+            return
         base_s = max(bases)
         whole = (through_s - base_s) // sec
         if tr.bars_held + whole < tr.max_bars:           # open_bars <= whole: cannot be due, no table read
-            continue
+            return
         seen = eng.barrier.counts.get(pid)
         if seen is not None and seen[:2] == (base_s, whole):
             n = seen[2]
@@ -147,6 +150,7 @@ def time_barrier(eng: Engine, now: pd.Timestamp, through: pd.Timestamp, *, count
                              "at its time barrier", pid, credit, last, start)
                     eng.barrier.pending[pid] = credit    # added when it is recorded closed (note_closed)
             eng._try_close(pid, "time_exit", now, source="time_barrier", **extra)
+    each(eng, "time barrier", {pid: (pid, tr) for pid, tr in eng.open.items()}, judge)
     eng.barrier.counts = memo
 
 
@@ -226,10 +230,12 @@ def age(eng: Engine, live: set[int]) -> None:
     first = eng._first_counted
     sec = tf_seconds(eng.cfg.decision_tf)
     before = {pid: tr.bars_through for pid, tr in eng.open.items()} if close is not None and close == first else {}
-    for pid in list(eng.open):
+    trades = {pid: (pid, tr) for pid, tr in eng.open.items()}
+
+    def count(x: tuple[int, OpenTrade]) -> None:
+        pid, tr = x
         if pid not in live:
-            continue                                  # waiting for its exit deal (_sweep_closed)
-        tr = eng.open[pid]
+            return                                    # waiting for its exit deal (_sweep_closed)
         if close is None or tr.bars_through is None or close > tr.bars_through:   # never a close counted already
             if close is not None and first is not None and tr.bars_through is not None and tr.bars_through < first:
                 n = missed_closes(eng.sessions, sec, tr.bars_through, min(first, close))
@@ -243,8 +249,14 @@ def age(eng: Engine, live: set[int]) -> None:
             tr.bars_through = close
         if tr.bars_held >= tr.max_bars and pid not in eng._close_due:
             eng._try_close(pid, "time_exit", None)    # forgotten only once the close succeeds
+    each(eng, "bar count and time exit", trades, count)
     if close is not None and close == first:
-        missed = {pid for pid, tr in eng.open.items() if _flat_close_missed(tr, before.get(pid), close)}
+        missed: set[int] = set()
+
+        def judge(x: tuple[int, OpenTrade]) -> None:
+            if _flat_close_missed(x[1], before.get(x[0]), close):
+                missed.add(x[0])
+        each(eng, "missed hard flat check", {pid: (pid, tr) for pid, tr in eng.open.items()}, judge)
         below_floor.hard_flats(eng, close, live & missed)
 
 

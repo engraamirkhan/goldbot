@@ -126,6 +126,7 @@ from goldbot.engine import (
     auto_entry,
     cost_probe,
     entry_refusals,
+    exit_guard,
     exit_policy,
     geo_serve,
     level_touch,
@@ -3133,7 +3134,8 @@ def trail(eng: Engine, close_ts: pd.Timestamp) -> None:
     complete = eng.bars_1m[eng.bars_1m["visible_at"] <= close_ts] if not eng.bars_1m.empty else eng.bars_1m
     try:
         _trail_runners(eng, ex, complete, close_ts)
-    except Exception:
+    except Exception as exc:
+        eng.note_tick_error(exc)
         log.exception("exploration runner trail failed; the server stops stand, retried at the next close")
     geo_serve.trail(eng, ex, complete, close_ts)      # geo-v1's tighten-only mover (no model read); never raises
     try:
@@ -3158,19 +3160,22 @@ def _trail_runners(eng: Engine, ex: Exploration, complete: pd.DataFrame, close_t
     if positions is None:
         return
     live = {p.position_id: p for p in positions}
-    for pid, tr, arm in mine:
+
+    def step(x: tuple[int, OpenTrade, Arm]) -> None:
+        pid, tr, arm = x
         pos, terms = live.get(pid), _runner_terms(eng, ex, tr)
         if pos is None or terms is None:
-            continue
+            return
         signal, entry, risk = terms
         cand = K.runner_stop_at(K.mid_path(complete, signal),
                                 K.decision_closes(complete, arm.tf, signal, HOLD_BARS[arm.tf]), entry, tr.side, risk,
                                 risk / K.BOX_STOP_ATR)
         if tr.side * (cand - (entry - tr.side * risk)) <= 1e-9:
-            continue                                    # not armed (below +1 R): the entry stop stands
+            return                                      # not armed (below +1 R): the entry stop stands
         new = round(cand, eng.cfg.price_digits)         # the instrument's digits, never the cent
         sl = new if tr.sl is None or tr.side * (new - tr.sl) > 1e-9 else tr.sl      # a ratchet: never looser
         eng._tighten_stop(pid, tr, pos, sl)
+    exit_guard.each(eng, "runner trail", {x[0]: x for x in mine}, step)
     eng._save_orders()
 
 

@@ -70,6 +70,7 @@ import pandas as pd
 from goldbot.base import FrozenRecord
 from goldbot.data.timeutil import epoch_ns
 from goldbot.engine import exit_policy
+from goldbot.engine.exit_guard import each
 from goldbot.research.geo_constants import LOOP
 from goldbot.research.geo_templates import ATR_COLUMN, TEMPLATES, bracket, stop_level_r
 from goldbot.risk import sizing
@@ -77,6 +78,7 @@ from goldbot.risk import sizing
 if TYPE_CHECKING:
     from goldbot.engine.exploration import Arm, Exploration, Pending
     from goldbot.engine.runner import Engine
+    from goldbot.engine.store import OpenTrade
     from goldbot.risk.gate import Intent
 
 log = logging.getLogger("goldbot.geo_serve")
@@ -599,7 +601,8 @@ def trail(eng: Engine, ex: Exploration, complete: pd.DataFrame, close_ts: pd.Tim
     object (nothing to read the template from) the broker's SL and TP stand. Never raises."""
     try:
         _trail(eng, ex, complete, close_ts)
-    except Exception:                         # noqa: BLE001 - the server stops stand; retried at the next close
+    except Exception as exc:                  # noqa: BLE001 - the server stops stand; retried at the next close
+        eng.note_tick_error(exc)
         log.exception("geo-v1 trail failed; the server stops stand, retried at the next close")
 
 
@@ -622,18 +625,20 @@ def _trail(eng: Engine, ex: Exploration, complete: pd.DataFrame, close_ts: pd.Ti
                    len(mine))
         return
     ts = pd.to_datetime(complete["ts_utc"], utc=True)
-    moves = []
-    for pid, tr in mine:
+    moves: list[tuple[int, OpenTrade, float]] = []
+
+    def level_of(x: tuple[int, OpenTrade]) -> None:
+        pid, tr = x
         try:
             d = store.decision(tr.client_order_id or "")
         except Exception as exc:              # noqa: BLE001 - this ticket's stop stands; retried at the next close
             log.warning("geo-v1: decision of %s unreadable (%s): its stop stands", pid, type(exc).__name__)
-            continue
+            return
         if d is None or d.template is None or d.stop_usd is None or tr.open_price is None or d.stop_usd <= 0:
-            continue
+            return
         tpl = TEMPLATES[d.template]
         if tpl.mover == "none":
-            continue
+            return
         entry, risk = float(tr.open_price), float(d.stop_usd)
         # bars opening at or after max(decision close, fill): a price before the fill was never the trade's
         since = pd.Timestamp(d.decision_ns, unit="ns", tz="UTC")
@@ -641,20 +646,23 @@ def _trail(eng: Engine, ex: Exploration, complete: pd.DataFrame, close_ts: pd.Ti
             since = max(since, pd.Timestamp(tr.opened_utc).tz_convert("UTC"))
         level = stop_level_r(tpl, best_r(complete.loc[(ts >= since).to_numpy()], tr.side, entry, risk))
         if level <= -1.0 + 1e-12:
-            continue                                    # not armed: the entry stop stands
+            return                                      # not armed: the entry stop stands
         new = round(entry + tr.side * level * risk, eng.cfg.price_digits)
         if tr.sl is not None and tr.side * (new - tr.sl) <= 1e-9:
-            continue                                    # never looser than the stop in force
+            return                                      # never looser than the stop in force
         moves.append((pid, tr, new))
+    each(eng, "geo-v1 level", {x[0]: x for x in mine}, level_of)
     if not moves:
         return
     positions = eng._read_positions("geo-v1 trails run at the next bar close; the server stops stand")
     if positions is None:
         return
     live = {p.position_id: p for p in positions}
-    for pid, tr, new in moves:
-        if (pos := live.get(pid)) is not None:
-            eng._tighten_stop(pid, tr, pos, new)
+
+    def step(x: tuple[int, OpenTrade, float]) -> None:
+        if (pos := live.get(x[0])) is not None:
+            eng._tighten_stop(x[0], x[1], pos, x[2])
+    each(eng, "geo-v1 trail", {x[0]: x for x in moves}, step)
     eng._save_orders()
 
 

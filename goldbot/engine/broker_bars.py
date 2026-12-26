@@ -43,9 +43,11 @@ from goldbot.data.quality import DQEvent, bar_errors
 from goldbot.data.resample import BAR_COLUMNS, ticks_to_1m
 from goldbot.data.timeutil import epoch_ns
 from goldbot.engine import history, weekend_lane
+from goldbot.engine.exit_guard import each
 
 if TYPE_CHECKING:
     from goldbot.engine.runner import Engine
+    from goldbot.engine.store import OpenTrade
     from goldbot.execution.broker import Tick
 
 log = logging.getLogger(__name__)
@@ -223,9 +225,12 @@ def _held_exits(eng: Engine, t: Tick) -> None:
         if positions is None:
             return
         live = {p.position_id for p in positions}
-        for pid, tr in list(eng.open.items()):
+
+        def close(x: tuple[int, OpenTrade]) -> None:
+            pid, tr = x
             if pid in live and pid not in eng._close_due and tr.bars_held + 1 >= tr.max_bars:
                 eng._try_close(pid, "time_exit", None)
+        each(eng, "time exit of a held close", {pid: (pid, tr) for pid, tr in eng.open.items()}, close)
     eng._guard(time_exits)
     eng._guard(lambda: eng._refresh_account(t))
 

@@ -19,6 +19,14 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
 - `limits_job` reads no market bar. Without a cost or a volatility input every limit of an adaptive account holds at its
   floor. No account is adaptive (ADR 0031 stays parked; finding ADAPTIVE-WITHOUT-VOL-REFUSED before un-parking).
 - Health WARN `twin_recording:<account>`: a control twin that records under half its arm's breaks over 10 sessions.
+- Exits: every engine loop that closes a position or moves its stop now tries each position on its own, and any fault there
+  is a tick error, so entries stop until a clean bar. `tests/test_exit_loops_per_position.py` drives each loop with two
+  positions and refuses a new bare loop; use `goldbot.engine.exit_guard.each`. EXITS-PER-POSITION-TRY
+  is closed; EXIT-FAULT-ESCALATION (medium) comes before an engine starts again.
+- The free Dukascopy feed has served again since 2026-12-19 (quant ruling
+  `docs/research/ruling-2026-12-26-dukascopy-bars-back.md`). DUKASCOPY-S3-SOURCE is closed; `limits_job` still reads no bar.
+- The cost of record is due for a refresh: stop overshoot in December is above its charge. It needs no MT5 host
+  (COST-OF-RECORD-STALE, 2027-01-15) and comes before COST-DEFAULT-REPIN.
 - The parked limits job (ADR 0031) reads no ATR15 (ATR15-STORE-COLUMNS, option b), so volatility is unknown. An account
   that turned adaptive would be held at the floors every night (`no_volatility_input`); un-parking ADR 0031 needs a
   volatility input (ADR 0031 "Volatility input removed 2026-12-25").

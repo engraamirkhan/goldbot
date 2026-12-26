@@ -418,7 +418,7 @@ WEEKEND_CODE = {   # sha256[:16] of each function's source at cb3e52a4 (before W
     "exploration.early_close_windows": "24afeefbf6290683",
     "exploration.weekend_backstop": "841112789617f544",
     "exploration._week_due": "dc9a6c24b9e960a9",
-    "weekend_lane.weekday_rule": "66e43514f0f448cb",
+    "weekend_lane.weekday_rule": "f0c415fc60771884",     # EXITS-PER-POSITION-TRY 2026-12-26: a try per position, same rule
     "weekend_lane.crosses_cut": "d5cf379596ca5faf",
     "runner.Engine._weekend_rule": "718f9f9245de4de9",
     "arm_rules.common_filter_ok": "a78da98b8a7f6aa9",
