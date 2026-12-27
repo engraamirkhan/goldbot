@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
 
 from goldbot.data.store import Store
 from goldbot.db.connection import Database
@@ -24,6 +25,8 @@ from tests.test_cost_of_record_v3 import BASE, _bars, _fill, _frame
 from tests.test_health import make_ctx
 
 ROOT = Path(__file__).resolve().parents[1]
+DEC02 = {"v3": ROOT / "config" / "cost_of_record_cor-2026-11-15.6.yaml",      # the newest tables of 2026-12-02
+         "v1": ROOT / "config" / "cost_of_record_cor-2026-12-02.1.yaml"}
 ATR = {"1m": 1.0, "5m": 2.0, "15m": 4.0}
 SLOT = pd.Timestamp("2026-12-02 00:05", tz="UTC")       # Wednesday: Tuesday's day is the last one complete
 NOW = SLOT + pd.Timedelta(hours=1)
@@ -57,7 +60,7 @@ def _record(tmp: Path, result: Any, *, ok: bool = True) -> None:
             raise RuntimeError("boom")
         return result
     sch.add(CR.JOB, Schedule(kind="daily", at="00:05"), fn)
-    sch.run_job(CR.JOB, SLOT)
+    sch.run_job(CR.JOB, SLOT, force_rerun=True)
 
 
 def _check(tmp: Path) -> Any:
@@ -110,8 +113,10 @@ def _v1_costs() -> Any:
     return CR.v1_costs(ROOT / "config" / "cost_of_record.yaml")
 
 
-def _cell(rt: float, n: int, *, over: float = 0.0, n_stops: int = 0) -> dict[str, Any]:
-    return {"round_trip_usd": rt, "n_fills": n, "overshoot_usd": over, "n_stop_exits": n_stops}
+def _cell(rt: float, n: int, *, over: float = 0.0, n_stops: int = 0, days: int = 10,
+          stop_days: int = 10) -> dict[str, Any]:
+    return {"round_trip_usd": rt, "n_fills": n, "overshoot_usd": over, "n_stop_exits": n_stops, "n_days": days,
+            "n_stop_days": stop_days}
 
 
 def test_v1_icm_trailing_round_trip_between_ci90_hi_and_the_frozen_floor_is_not_due(tmp_path):
@@ -124,7 +129,7 @@ def test_v1_icm_trailing_round_trip_between_ci90_hi_and_the_frozen_floor_is_not_
     above = CR.v1_check(costs, {"cells": {"icm": {"all": _cell(0.25, 812)}}})
     assert above["due"] == ["icm/all"] and above["n_fills"] == {"icm": 812}
     thin = CR.v1_check(costs, {"cells": {"icm": {"all": _cell(0.90, 29)}}})
-    assert thin["due"] == [] and thin["thin"] == ["icm/all thin (29)"]
+    assert thin["due"] == [] and thin["thin"] == ["icm/all thin (29, 10)"]
     v3 = CR.v3_check(_v3_table(), _icm())
     _record(tmp_path, _result(v3, above))
     c = _check(tmp_path)
@@ -141,9 +146,201 @@ def test_v1_session_cells_and_the_trusted_overshoot_are_checked_against_their_ow
                           "vantage": {"all": _cell(0.10, 200, over=5.0, n_stops=80)}}}
     got = CR.v1_check(costs, trailing)
     assert got["due"] == ["icm/all/overshoot", "icm/london"], got
-    assert "icm/asia thin (10)" in got["thin"]
+    assert "icm/asia thin (10, 10)" in got["thin"]
     assert got["charge_usd"]["icm/all/overshoot"] == pytest.approx(costs.overshoot_of_record_usd("icm", "all"))
     assert costs.overshoot_of_record_usd("vantage", "all") is None and "vantage/all/overshoot" not in got["charge_usd"]
+
+
+def test_v1_a_window_of_32_fills_on_3_days_is_thin_not_due_for_the_round_trip_and_the_overshoot():
+    """COST-TRIGGER-SELF-CLEARS (quant ruling 2026-12-26 s.4): the v1 half judges a cell on FTB_MIN_FILLS fills over
+    FTB_MIN_DAYS session days, as ADR 0084's amendment and the v3 half do."""
+    costs = _v1_costs()
+    got = CR.v1_check(costs, {"cells": {"icm": {"all": _cell(0.9, 32, over=5.0, n_stops=32, days=3, stop_days=3)}}})
+    assert got["due"] == [] and got["thin"] == ["icm/all thin (32, 3)", "icm/all/overshoot thin (32, 3)"], got
+    # each is judged on its own sample: enough fill days never carry a 3-day overshoot, nor the other way round
+    rt = CR.v1_check(costs, {"cells": {"icm": {"all": _cell(0.9, 32, over=5.0, n_stops=32, days=5, stop_days=3)}}})
+    assert rt["due"] == ["icm/all"] and rt["thin"] == ["icm/all/overshoot thin (32, 3)"], rt
+    ov = CR.v1_check(costs, {"cells": {"icm": {"all": _cell(0.9, 32, over=5.0, n_stops=32, days=3, stop_days=5)}}})
+    assert ov["due"] == ["icm/all/overshoot"] and ov["thin"] == ["icm/all thin (32, 3)"], ov
+    # a cell that states no day count is thin, never judged on fills alone
+    bare = {k: v for k, v in _cell(0.9, 32).items() if k != "n_days"}
+    assert CR.v1_check(costs, {"cells": {"icm": {"all": bare}}})["due"] == []
+
+
+@pytest.mark.parametrize(("days", "due"), [(3, []), (5, ["icm/all", "icm/all/overshoot", "icm/london",
+                                                          "icm/london/overshoot"])])
+def test_v1_the_job_counts_the_session_days_of_the_fills_and_of_the_stop_exits(tmp_path, days, due):
+    """End to end from aux.db: 35 dear stopped fills on 3 session days are thin; the same fills on 5 are due."""
+    state = tmp_path / "state"
+    state.mkdir()
+    db = Database.open(state, "aux")
+    with db.write() as conn:
+        for i in range(35):
+            at = pd.Timestamp("2026-11-23 09:00", tz="UTC") + pd.Timedelta(days=i % days, minutes=i)
+            LEDGER.upsert(conn, _fill(f"k{i}", at, exit_px=BASE - 4.0, reason="stop", acct="acct-icm",
+                                      comm_gbp=0.6))
+    out = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"), SLOT,
+                 bars_path=None)
+    assert out["v1"]["due"] == due, out["v1"]
+    if days == 3:
+        assert out["v1"]["thin"] == ["icm/london thin (35, 3)", "icm/london/overshoot thin (35, 3)",
+                                     "icm/all thin (35, 3)", "icm/all/overshoot thin (35, 3)"]
+
+
+# ---------------------------------------------------------------- the latch (COST-TRIGGER-SELF-CLEARS)
+def _tables(folder: Path, *versions: tuple[str, str, bool]) -> dict[str, Path]:
+    """(version, measured until, v3?) -> table files and the newest per basis, as `in_force` names them."""
+    from goldbot.research import cost_versions as CV
+    folder.mkdir(exist_ok=True)
+    src = {b: yaml.safe_load(LEGACY[b].read_text()) for b in ("v1", "v3")}
+    for version, until, v3 in versions:
+        doc = {**src["v3" if v3 else "v1"], "version": version}
+        doc["window_utc"] = ["2026-10-25T22:00:00+00:00", until]
+        doc["source"] = "test; threshold 20 s"         # read as the v1 builder builds
+        (folder / f"cost_of_record_{version}.yaml").write_text(yaml.safe_dump(doc))
+    (folder / "arm_costs.yaml").write_text((ROOT / "config" / "arm_costs.yaml").read_text())
+    return {b: CV.newest(b, folder).path for b in ("v3", "v1")}
+
+
+V1_OLD, V3_OLD = ("cor-t1.1", "2026-10-30T22:00:00+00:00", False), ("cor-t3.1", "2026-10-30T22:00:00+00:00", True)
+ACC = [SimpleNamespace(account_id="acct-icm", broker="icm")]
+
+
+def _latched(tmp: Path) -> tuple[Path, dict[str, Any]]:
+    """A state dir whose recorded run found v1 cells due (35 dear stopped fills on 5 days, 11-23 .. 11-27)."""
+    state = tmp / "state"
+    state.mkdir()
+    with Database.open(state, "aux").write() as conn:
+        for i in range(35):
+            at = pd.Timestamp("2026-11-23 09:00", tz="UTC") + pd.Timedelta(days=i % 5, minutes=i)
+            LEDGER.upsert(conn, _fill(f"k{i}", at, exit_px=BASE - 4.0, reason="stop", acct="acct-icm", comm_gbp=0.6))
+    out = CR.run(ACC, state, Store(tmp / "data"), SLOT, bars_path=None, tables=_tables(tmp / "cfg", V1_OLD, V3_OLD))
+    _record(state, out)
+    return state, out
+
+
+LATER = pd.Timestamp("2026-12-22 00:05", tz="UTC")       # 12-08 .. 12-21: every fill has aged out of the window
+
+
+def test_a_due_cell_stays_due_after_its_fills_age_out_of_the_window(tmp_path):
+    state, first = _latched(tmp_path)
+    assert "v1 icm/all" in first["due"]
+    tables = _tables(tmp_path / "cfg", V1_OLD, V3_OLD)
+    later = CR.run(ACC, state, Store(tmp_path / "data"), LATER, bars_path=None, tables=tables)
+    assert "no exploration fill" in later["v1"]["skipped"]          # nothing left to judge
+    assert "v1 icm/all" in later["due"] and "v1 icm/all/overshoot" in later["due"], later["due"]
+    held = later["latched"]["v1"]["cor-t1.1"]["cells"]["icm/all"]
+    assert held["window"] == {"from_day": "2026-11-18", "to_day": "2026-12-01"}      # the window that fired
+    _record(state, later)
+    c = _check(state)
+    assert c.status == "warn" and "icm/all" in c.reason and "2026-11-18..2026-12-01" in c.reason, c.reason
+    assert "held until a newer version" in c.reason
+    # and the night after, from the carried record, not the one that fired
+    again = CR.run(ACC, state, Store(tmp_path / "data"), LATER + pd.Timedelta(days=1), bars_path=None, tables=tables)
+    assert again["latched"] == later["latched"]
+
+
+def test_the_latch_clears_when_a_newer_version_is_loaded_and_only_then(tmp_path):
+    state, _ = _latched(tmp_path)
+    store = Store(tmp_path / "data")
+    # a newer table of the OTHER basis clears nothing; an older-measured v1 file neither
+    other = _tables(tmp_path / "cfg", V1_OLD, V3_OLD, ("cor-t3.2", "2026-11-27T22:00:00+00:00", True),
+                    ("cor-t0.9", "2026-10-20T22:00:00+00:00", False))
+    assert "v1 icm/all" in CR.run(ACC, state, store, LATER, bars_path=None, tables=other)["due"]
+    newer = _tables(tmp_path / "cfg", ("cor-t1.2", "2026-12-04T22:00:00+00:00", False))
+    out = CR.run(ACC, state, store, LATER, bars_path=None, tables=newer)
+    assert out["due"] == [] and "v1" not in out["latched"], out
+
+
+def test_an_unreadable_table_or_a_not_applicable_half_keeps_the_latch(tmp_path):
+    """Quant ruling 2026-12-26 s.4 (i): "`not applicable` stops the nightly v3 read, not the fired trigger"."""
+    state, first = _latched(tmp_path)
+    tables = _tables(tmp_path / "cfg", V1_OLD, V3_OLD)
+    fired = {"cor-t3.1": {"measured_until": "2026-10-30T22:00:00+00:00", "cells": {"icm/all/all": {
+        "window": {"from_day": "2026-11-18", "to_day": "2026-12-01"}}}}}
+    _record(state, {**first, "latched": {**first["latched"], "v3": fired}})
+    out = CR.run(ACC, state, Store(tmp_path / "data"), LATER, bars_path=None, tables=tables)
+    assert "not_applicable" in out["v3"] and "v3 icm/all/all" in out["due"]
+    tables["v1"].write_text("version: [")
+    broken = CR.run(ACC, state, Store(tmp_path / "data"), LATER, bars_path=None, tables=tables)
+    assert "unreadable" in broken["v1"]["skipped"] and broken["latched"]["v1"] == first["latched"]["v1"]
+
+
+def test_a_record_from_before_the_latch_seeds_its_v3_cells_and_no_v1_cell(tmp_path):
+    """The stored v3 verdicts carried the 5-day floor, so they count as fired; a v1 verdict of that code did not
+    (32 fills on 3 days), so it is not latched (quant ruling 2026-12-26: "not admissible")."""
+    state = tmp_path / "state"
+    state.mkdir()
+    Database.open(state, "aux")
+    old = _result({"version": "cor-t3.1", "due": ["icm/all/all"], "thin": [],
+                   "window": {"from_day": "2026-11-16", "to_day": "2026-11-27"}},
+                  {"version": "cor-t1.1", "due": ["icm/all"], "round_trip_usd": {"icm/all": 0.4},
+                   "charge_usd": {"icm/all": 0.23}, "n_fills": {"icm": 32}, "thin": []})
+    _record(state, old)
+    out = CR.run(ACC, state, Store(tmp_path / "data"), LATER, bars_path=None,
+                 tables=_tables(tmp_path / "cfg", V1_OLD, V3_OLD))
+    assert out["due"] == ["v3 icm/all/all"], out
+    assert out["latched"]["v3"]["cor-t3.1"]["cells"]["icm/all/all"]["window"]["to_day"] == "2026-11-27"
+
+
+def test_a_previous_record_that_cannot_be_read_fails_the_job_instead_of_dropping_the_latch(tmp_path):
+    """The scheduler keeps the last good result of a job that raises, so the latch survives the failure."""
+    state, _ = _latched(tmp_path)
+    import sqlite3
+    conn = sqlite3.connect(state / "aux.db")
+    conn.execute("DROP TABLE scheduler_jobs")
+    conn.commit()
+    conn.close()
+    with pytest.raises(sqlite3.Error):
+        CR.run(ACC, state, Store(tmp_path / "data"), LATER, bars_path=None,
+               tables=_tables(tmp_path / "cfg", V1_OLD, V3_OLD))
+
+
+def test_health_names_a_latched_cell_when_the_last_run_failed_or_is_old(tmp_path):
+    state, _ = _latched(tmp_path)
+    old = health.check_cost_refresh_due(make_ctx(state, now=SLOT + pd.Timedelta(days=9)))
+    assert "can't check" in old.reason and "icm/all" in old.reason, old.reason
+    _record(state, None, ok=False)
+    failed = _check(state)
+    assert "run failed" in failed.reason and "icm/all" in failed.reason, failed.reason
+
+
+def test_health_the_length_limit_never_hides_that_cells_are_held(tmp_path):
+    """Code review 2026-12-27: the line is cut at 600 characters; held cells come first, with their count, and never
+    push the cells due now off the line."""
+    many = {f"icm/{s}/{e}": {"window": {"from_day": f"2026-11-{d:02d}", "to_day": f"2026-12-{d:02d}"}}
+            for d, (s, e) in enumerate(((s, e) for s in ("asia", "london", "newyork", "all")
+                                        for e in ("stop", "target", "time", "all")), start=1)}
+    now = {"version": "cor-test.1", "due": [f"icm/s{i}/all" for i in range(20)], "n_due": {}, "thin": [], "n_fills": {}}
+    res = {**_result(now), "latched": {"v1": {"cor-old.1": {"measured_until": None, "cells": many}}}}
+    _record(tmp_path, res)
+    c = _check(tmp_path)
+    assert len(c.reason) <= 600 and "held until a newer version is loaded (16 cells)" in c.reason, c.reason
+    assert c.reason.index("held until") < c.reason.index("refresh due over") and "icm/asia/stop" in c.reason
+    assert "refresh due over" in c.reason and "icm/s0/all" in c.reason
+    _record(tmp_path, None, ok=False)
+    failed = _check(tmp_path)
+    assert "run failed" in failed.reason and "(16 cells)" in failed.reason and len(failed.reason) <= 600
+
+
+def test_v3_a_table_built_with_the_stale_quote_rule_is_skipped_and_its_latch_kept(tmp_path, monkeypatch):
+    """Code review 2026-12-27: the v3 half replays fills without option (b), so a table built with it (`.7` on) is not
+    judged on other definitions; what already fired on it stays due."""
+    state = tmp_path / "state"
+    state.mkdir()
+    _seed(state, pd.Timestamp("2026-11-25 09:00", tz="UTC"))
+    monkeypatch.setattr(C, "load_research_bars", lambda *a: pytest.fail("judged a table on other definitions"))
+    tables = _tables(tmp_path / "cfg", V1_OLD, V3_OLD)          # its source states "threshold 20 s"
+    win = {"from_day": "2026-11-16", "to_day": "2026-11-27"}
+    _record(state, {**_result({"version": "cor-t3.1", "due": []}), "latched": {"v3": {"cor-t3.1": {
+        "measured_until": "2026-10-30T22:00:00+00:00", "cells": {"icm/all/all": {"window": win}}}}}})
+    out = CR.run(ACC, state, Store(tmp_path / "data"), SLOT, bars_path=str(tmp_path / "bars.parquet"), tables=tables)
+    assert out["v3"]["skipped"] == ("table built with a 20 s stale-quote rule this check does not apply to v3: not "
+                                    "like-for-like"), out["v3"]
+    assert out["due"] == ["v3 icm/all/all"]
+    _record(state, out)
+    c = _check(state)
+    assert c.status == "warn" and "icm/all/all" in c.reason and "not like-for-like" in c.reason, c.reason
 
 
 def test_a_result_older_than_four_days_is_cant_check(tmp_path):
@@ -358,7 +555,7 @@ def test_in_force_judges_the_newest_version_of_each_basis_not_the_pinned_default
     (superseded by .6). Point 6's refresh of a superseded table is the newer version itself."""
     got = CR.in_force()
     assert got == {"v3": ROOT / "config" / "cost_of_record_cor-2026-11-15.6.yaml",
-                   "v1": ROOT / "config" / "cost_of_record_cor-2026-12-02.1.yaml"}
+                   "v1": ROOT / "config" / "cost_of_record_cor-2026-12-27.1.yaml"}
 
 
 def test_in_force_a_window_inside_the_newest_tables_is_skipped_until_a_later_one_exists(tmp_path):
@@ -370,11 +567,11 @@ def test_in_force_a_window_inside_the_newest_tables_is_skipped_until_a_later_one
     _seed(state, pd.Timestamp("2026-12-01 09:00", tz="UTC"))
     acc = [SimpleNamespace(account_id="acct-icm", broker="icm")]
     out = CR.run(acc, state, Store(tmp_path / "data"), pd.Timestamp("2026-12-08 00:05", tz="UTC"), bars_path=None,
-                 stale_quote_s=20.0)
+                 stale_quote_s=20.0, tables=DEC02)
     assert out["v1"]["version"] == "cor-2026-12-02.1" and out["v1"]["skipped"] == CR.LATER_WINDOW
     assert out["v3"]["version"] == "cor-2026-11-15.6" and out["v3"]["skipped"] == CR.LATER_WINDOW
     later = CR.run(acc, state, Store(tmp_path / "data"), pd.Timestamp("2026-12-12 00:05", tz="UTC"), bars_path=None,
-                   stale_quote_s=20.0)
+                   stale_quote_s=20.0, tables=DEC02)
     assert later["v1"]["window"] == {"from_day": "2026-11-30", "to_day": "2026-12-11"}
     assert "skipped" not in later["v1"] and later["v1"]["n_fills"] == {"icm": 1}
 
@@ -393,7 +590,8 @@ def test_in_force_a_v1_version_after_the_first_is_read_as_its_builder_built_it(t
         return real(*a, **k)
     monkeypatch.setattr(C, "read_frames", spy)
     out = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"),
-                 pd.Timestamp("2026-12-12 00:05", tz="UTC"), bars_path=None, stale_quote_s=20.0)
+                 pd.Timestamp("2026-12-12 00:05", tz="UTC"), bars_path=None, stale_quote_s=20.0,
+                 tables={**DEC02, "v1@cor-2026-10-31.2": LEGACY["v1"]})
     # the newest v1 (builder definitions) and the consumers' cor-2026-10-31.2 (stop legs in the exit slip, quant C3)
     assert sorted(seen, key=str) == sorted([(False, 20.0, ["acct-icm"]), (True, None, [])], key=str)
     assert out["v1"]["definitions"] == CR.V1_DEFINITIONS_BUILDER.format(s=20.0)
@@ -406,7 +604,7 @@ def test_in_force_a_v1_table_built_at_another_stale_quote_threshold_is_skipped_n
     state.mkdir()
     _seed(state, pd.Timestamp("2026-12-01 09:00", tz="UTC"))
     out = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"),
-                 pd.Timestamp("2026-12-12 00:05", tz="UTC"), bars_path=None, stale_quote_s=30.0)
+                 pd.Timestamp("2026-12-12 00:05", tz="UTC"), bars_path=None, stale_quote_s=30.0, tables=DEC02)
     assert out["v1"]["version"] == "cor-2026-12-02.1"
     assert out["v1"]["skipped"] == ("table built with a 20 s stale-quote threshold, the job's is 30 s "
                                     "(risk.stale_tick_seconds): not like-for-like")
@@ -424,7 +622,7 @@ def test_in_force_judges_every_consumer_table_beside_the_newest():
     cor-2026-10-31.2 and cor-2026-11-15.5, so the job judges them under "<basis>@<version>" beside the newest."""
     got = CR.judged()
     assert got == {"v3": ROOT / "config" / "cost_of_record_cor-2026-11-15.6.yaml",
-                   "v1": ROOT / "config" / "cost_of_record_cor-2026-12-02.1.yaml",
+                   "v1": ROOT / "config" / "cost_of_record_cor-2026-12-27.1.yaml",
                    "v3@cor-2026-11-15.5": ROOT / "config" / "cost_of_record_v3.yaml",
                    "v1@cor-2026-10-31.2": ROOT / "config" / "cost_of_record.yaml"}
 
@@ -478,7 +676,7 @@ def test_in_force_an_overlapping_window_records_when_the_table_is_first_judged(t
     state.mkdir()
     _seed(state, pd.Timestamp("2026-12-01 09:00", tz="UTC"))
     out = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"),
-                 pd.Timestamp("2026-12-08 00:05", tz="UTC"), bars_path=None, stale_quote_s=20.0)
+                 pd.Timestamp("2026-12-08 00:05", tz="UTC"), bars_path=None, stale_quote_s=20.0, tables=DEC02)
     for key in ("v1", "v3"):
         assert out[key]["skipped"] == CR.LATER_WINDOW
         assert out[key]["first_later_window"] == {"from_day": "2026-11-30", "to_day": "2026-12-11"}, out[key]

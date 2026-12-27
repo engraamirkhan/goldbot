@@ -126,3 +126,36 @@ The quant review found that matched-only pricing selects on the outcome. Across 
 - **Sparse and missing cells keep the pooled floor.** A sparse v3 cell (fewer than FTB_MIN_FILLS fills or
   FTB_MIN_DAYS days) charges at least its broker's pooled cell of the same exit. A session or exit the table does not
   split reads the pooled cell. This differs from the v1 rule (ruling 1), which cannot price such cells.
+
+## Amendment 2026-12-27 (quant ruling 2026-12-26 section 4, findings COST-OF-RECORD-STALE and COST-TRIGGER-SELF-CLEARS)
+
+- **A fired trigger stays fired.** The nightly job keeps a due cell of the newest table, with the window that fired it,
+  until a newer version of its basis is loaded. Fills that age out, a skipped half and `not applicable` clear nothing.
+- **The minimum sample holds for v1 too.** The round trip and the stop overshoot are each judged on FTB_MIN_FILLS of their
+  own fills over FTB_MIN_DAYS session days; else that one is thin, not due.
+- **`cor-2026-12-27.1` (v1)** covers 2026-11-27T22:00 to 2026-12-16T22:00 UTC with the definitions of `cor-2026-12-02.1`.
+  Signed by quant 2026-12-27. From its merge a new v1 card may pin it by name; no default charges it before
+  COST-DEFAULT-REPIN, which quant signs. Its ICM New York overshoot charge (0.764) includes one stop filled 20.05 USD
+  past its level at the 2026-12-09 FOMC release, kept because the method has no outlier rule (upper bound without that
+  fill: 0.385, sensitivity only). Vantage London is priced on 30 fills, 5 days and 1 exit leg; the 0.23 floor binds.
+- **`.7` is not built yet.** Its window is 2026-11-08T22:00 to 2026-12-07T22:00 UTC: 2026-12-07 is ICM's 20th session day
+  with fills. It reads December bars, and the ruling (3a, 3d) wants the bar check repeated on the final December file
+  first, after the pull of 2027-01-02. `fill-to-bar --data-root <store>` applies option (b) and refuses a store with
+  no exit leg of the fills or no decision row; the nightly check skips a v3 table built that way, since its own replay has
+  no option (b), and keeps what had fired. Without `--data-root` the table is
+  built as `.5` and `.6` were, which is the report "without that rule".
+- **Clustering, from the next v1 window.** Every v1 version whose window starts at or after 2026-12-16T22:00 UTC
+  charges max(minute-clustered, day-clustered) 95th percentile for the round trip and the overshoot (proposed
+  2026-12-02 before this window's fills; decided 2026-12-27 after this build was read, so it is not applied to
+  `cor-2026-12-27.1`). That version's day-clustered upper bounds, reported only, ICM Asia / London / New York / all:
+  round trip 0.372 / 0.263 / 0.235 / 0.220, overshoot 0.223 / 0.113 / 0.848 / 0.448.
+- **`.7` bar check and carry-over.** For 2026-12-01 to 12-08 22:00: at least 99.9% of minutes shared with ICM M1,
+  one-minute return correlation at least 0.99 at lag 0 and at most 0.05 in size at lags +/-1, no bid above ask, no
+  duplicate minute, value differences against the 12-26 copy listed. If no final file has arrived by 2027-01-09, the
+  12-26 copy, named by sha256, is used under the same check. `.7` ends before the fills that fired `.6` (12-07 to
+  12-18): its note runs `refresh_review` of `.7` on the fills sent 12-07 22:00 to 12-16 22:00 and names any due cell
+  as an open trigger for `.8`.
+- **The v1 stress line** charges max(0.70, the cell's overshoot charge) (quant M2), since ICM New York now charges
+  0.764. No priceable cell of an earlier v1 table
+  charges more than 0.70 (`cor-2026-12-02.1` has 1.366 for ICM USTEC New York, but it is sparse and refused), so no
+  recorded stress line moves; a v3 pin is unchanged.

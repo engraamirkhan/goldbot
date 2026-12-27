@@ -329,10 +329,14 @@ def quote_age_gate(fr: Frames) -> list[str]:
             v = g["quote_age_s"].to_numpy(dtype=float)
             lines.append(f"quote_age_s {broker}: n {len(v)} p50 {np.percentile(v, 50):.2f} p95 "
                          f"{np.percentile(v, 95):.2f} max {v.max():.2f}")
-    if fr.n_aged and fr.n_negative_age / fr.n_aged > NEGATIVE_AGE_MAX_SHARE:
-        raise SystemExit(f"negative quote age on {fr.n_negative_age} of {fr.n_aged} joined exit legs (> "
-                         f"{NEGATIVE_AGE_MAX_SHARE:.0%} below -{NEGATIVE_AGE_S:g} s): a join or clock error; not built")
+    _refuse_negative_ages(fr.n_negative_age, fr.n_aged)
     return lines
+
+
+def _refuse_negative_ages(n_negative: int, n_aged: int) -> None:
+    if n_aged and n_negative / n_aged > NEGATIVE_AGE_MAX_SHARE:
+        raise SystemExit(f"negative quote age on {n_negative} of {n_aged} joined exit legs (> "
+                         f"{NEGATIVE_AGE_MAX_SHARE:.0%} below -{NEGATIVE_AGE_S:g} s): a join or clock error; not built")
 
 
 def clustered_means(values: np.ndarray, clusters: np.ndarray, rng: np.random.Generator, resamples: int = RESAMPLES,
@@ -404,6 +408,26 @@ def _cell(fr: Frames, broker: str, session: str, rng: np.random.Generator, resam
             "n_stop_exits": ov["n"], "n_moved_stop_exits": int(c["moved"].astype(bool).sum()),
             "overshoot_usd": ov["mean"], "overshoot_ci90": ov["ci90"], "overshoot_trusted": not exact,
             "sparse": sp["n"] < FTB_MIN_FILLS or n_days < FTB_MIN_DAYS}
+
+
+def cell_days(fr: Frames) -> dict[str, dict[str, dict[str, int]]]:
+    """Cell key -> session (and `all`) -> the opportunity days (22:00 UTC) its fills cover: `n_days` of the entries (what
+    `sparse` counts) and `n_stop_days` of the initial-stop exits its overshoot averages. Not part of a table: the
+    refresh check's FTB_MIN_DAYS floor (ADR 0084 amendment 2026-12-02; COST-TRIGGER-SELF-CLEARS)."""
+    fr = _gold_by_default(fr)
+    c = fr.closes
+    stops = c[c["stop"].astype(bool) & ~c["moved"].astype(bool) & c["over"].notna()]
+    out: dict[str, dict[str, dict[str, int]]] = {}
+    for name, df in (("n_days", fr.entries), ("n_stop_days", stops)):
+        if df.empty:
+            continue
+        day = (df["minute"].astype("int64") + DAY_SHIFT_MIN) // 1440
+        for (broker, symbol), g in df.assign(day=day).groupby(["broker", "symbol"]):
+            row = out.setdefault(cell_key(str(broker), str(symbol)), {})
+            for session in (*SESSIONS, ALL):
+                x = g if session == ALL else g[g["session"] == session]
+                row.setdefault(session, {"n_days": 0, "n_stop_days": 0})[name] = int(x["day"].nunique())
+    return out
 
 
 def _gold_by_default(fr: Frames) -> Frames:
@@ -535,6 +559,10 @@ def _day_bounds(first: str, last: str) -> tuple[pd.Timestamp, pd.Timestamp]:
 #   (requested price; the fill when none). The demo evidence for that anchor: Vantage target exits sit at exactly
 #   requested + target, ICM's 5-95% band against it is 4x narrower than against the fill. A real-money target exit then
 #   costs commission + entry slippage against that quote + any adverse fill at the level;
+# * stale decision quote (option (b), from `.7` on: ADR 0084 amendment 2026-12-02 (b)): a fill whose close was priced on
+#   a quote more than `risk.stale_tick_seconds` old at its close attempt is quarantined, `drop_stale_closes`, the join
+#   of `read_frames`. Applied when the build is given --data-root (exit legs and decision rows); without it the table is
+#   built as `.5` and `.6` were, which is also how `.7` is reported "without that rule". A probe has no strategy leg;
 # * interval: mean +/- t(G-1, 0.975) x the wider of the CR1 and CR2 day-clustered (opportunity day, 22:00 UTC)
 #   standard errors; the charge is max(commission, the upper bound over every fill in the research barrier, the upper
 #   bound over the fills whose broker exit agreed): a favourable disagreement is never credited, an adverse one is
@@ -624,6 +652,53 @@ def read_fill_to_bar(conn: sqlite3.Connection, hosts: Mapping[str, str], lo: pd.
               and p.fill_price is not None and p.exit_price is not None and p.exit_utc is not None
               and p.fx_acct_per_usd and p.lots > 0 and (getattr(p, "symbol", None) or GOLD) == GOLD]
     return fills, probes
+
+
+@dataclass(frozen=True)
+class StaleCloses:
+    """What option (b) did to a v3 build's fills (`drop_stale_closes`), stated in the table's `source`."""
+    threshold_s: float
+    n_stale: int
+    n_legs: int              # exit legs (no target) matched to a fill of the build
+    n_joined: int            # of them, joined to a close attempt: the ones the rule could judge
+    n_no_decision: int       # closes with no close-attempt row (broker-side stops and targets): kept
+    n_negative_age: int
+
+
+def drop_stale_closes(fills: Sequence[Any], exit_legs: Mapping[str, pd.DataFrame],
+                      close_attempts: Mapping[str, pd.DataFrame],
+                      stale_quote_s: float) -> tuple[list[Any], StaleCloses]:
+    """(fills kept, counts): `fills` without those whose own exit leg was priced on a quote more than `stale_quote_s`
+    old at its close attempt. The legs are chosen and joined as `read_frames` does (exploration legs, no target, account
+    by account, `_quote_ages`); too many attempts before their quotes fail the build (`quote_age_gate`'s rule), and so
+    does a store with no exit leg of these fills or no decision row at all (a wrong --data-root: the rule would remove
+    nothing while `source` claimed it; code review 2026-12-27)."""
+    stale: set[str] = set()
+    n_legs = n_nodec = n_neg = n_aged = 0
+    for host, df in exit_legs.items():
+        cids = {t.client_order_id for t in fills if t.account_id == host}
+        if df is None or df.empty or not cids:
+            continue
+        df = df[df["agent_id"].astype(str).str.startswith("explore:")].dropna(subset=["requested", "filled"])
+        if "kind" in df.columns:
+            df = df[df["kind"].astype(str) != "target"]
+        df = df[df["client_order_id"].astype(str).isin(cids)]
+        age = _quote_ages(df, close_attempts.get(host))
+        stale |= set(df.loc[(age > stale_quote_s).to_numpy(), "client_order_id"].astype(str))
+        n_legs += len(df)
+        n_nodec += int(age.isna().sum())
+        n_aged += int(age.notna().sum())
+        n_neg += int((age < -NEGATIVE_AGE_S).sum())
+    if fills and not n_legs:
+        raise SystemExit(f"--data-root holds no exit leg of the window's {len(fills)} fills: the stale-quote rule cannot "
+                         "be applied; not built")
+    if fills and all(d is None or d.empty for d in close_attempts.values()):
+        raise SystemExit("--data-root holds no decision row for the window: the stale-quote rule cannot be applied; not "
+                         "built")
+    _refuse_negative_ages(n_neg, n_aged)
+    kept = [t for t in fills if t.client_order_id not in stale]
+    return kept, StaleCloses(threshold_s=stale_quote_s, n_stale=len(fills) - len(kept), n_legs=n_legs,
+                             n_joined=n_aged, n_no_decision=n_nodec, n_negative_age=n_neg)
 
 
 def _minute_of(b: MidBars, ts: pd.Timestamp) -> int | None:
@@ -723,9 +798,10 @@ def _ftb_cell(x: pd.DataFrame) -> dict[str, Any]:
 
 
 def build_fill_to_bar(rows: pd.DataFrame, *, version: str, window_utc: tuple[str, str],
-                      atr14: Mapping[str, float]) -> dict[str, Any]:
+                      atr14: Mapping[str, float], stale: StaleCloses | None = None) -> dict[str, Any]:
     """The v3 table from `fill_to_bar_rows`: broker -> session (asia, london, newyork, all) -> exit (stop, target, time,
-    all) -> cell; a sparse cell charges at least its broker's pooled cell of the same exit."""
+    all) -> cell; a sparse cell charges at least its broker's pooled cell of the same exit. `stale`: what
+    `drop_stale_closes` took out of the rows' fills, stated in `source` (None: the rule was not applied)."""
     cells: dict[str, dict[str, dict[str, Any]]] = {}
     trusted: dict[str, bool] = {}
     checks: dict[str, Any] = {}
@@ -763,7 +839,13 @@ def build_fill_to_bar(rows: pd.DataFrame, *, version: str, window_utc: tuple[str
     return {"version": version, "basis": "fill_to_research_bar", "window_utc": list(window_utc),
             "source": "closed gold exploration fills (aux.db exploration_trades; pyramid adds and cost_cells exclusions "
                       "dropped) and scheduled cost probes (cost_probes, cost_measurement), replayed on Dukascopy 1m "
-                      "mid bars",
+                      "mid bars" + ("" if stale is None else
+                                    f"; stale decision quote quarantined ({stale.n_stale}); threshold "
+                                    f"{stale.threshold_s:g} s from the leg's quote stamp to its close attempt; exit "
+                                    f"legs matched ({stale.n_legs}), of them joined to a close attempt "
+                                    f"({stale.n_joined}); closes "
+                                    f"without a decision row kept ({stale.n_no_decision}); negative quote age "
+                                    f"({stale.n_negative_age})"),
             "research_bars": "Dukascopy 1m mid; entry at the send minute's mid open; stop/target on mid high/low, stop "
                              "first; a minute opening through the stop fills at its open; time exit at the mid close "
                              "before the cut",
@@ -926,6 +1008,8 @@ def main_fill_to_bar(argv: Sequence[str]) -> None:
     ap = argparse.ArgumentParser(description="Build the cost of record v3 (fill-to-research-bar)")
     ap.add_argument("--state-dir", required=True, help="the folder holding aux.db (opened read-only)")
     ap.add_argument("--bars", required=True, help="the research 1m bars (Dukascopy bid/ask parquet, local only)")
+    ap.add_argument("--data-root", help="the store root for exit_fills and decisions: quarantine closes priced on a "
+                                        "stale decision quote (`.7` on; none: not applied, as `.5` and `.6`)")
     ap.add_argument("--from-day", required=True)
     ap.add_argument("--to-day", required=True)
     ap.add_argument("--host", action="append", required=True, help="account=broker, repeatable")
@@ -941,10 +1025,20 @@ def main_fill_to_bar(argv: Sequence[str]) -> None:
         fills, probes = read_fill_to_bar(conn, hosts, lo, hi)
     finally:
         conn.close()
+    stale: StaleCloses | None = None
+    if args.data_root and fills:
+        from goldbot.config import load_settings
+        from goldbot.data.store import Store
+        store, pad = Store(args.data_root), pd.Timedelta(days=1)
+        to = max(pd.Timestamp(t.exit_utc) for t in fills) + pad      # a fill of the window may close after it
+        legs, attempts = ({h: x if (x := store.read(table, source=h, symbol=None, start=lo - back, end=to + back))
+                           is not None else pd.DataFrame() for h in hosts}
+                          for table, back in (("exit_fills", pd.Timedelta(0)), ("decisions", pad)))
+        fills, stale = drop_stale_closes(fills, legs, attempts, float(load_settings().risk.stale_tick_seconds))
     rows = fill_to_bar_rows(fills, probes, b, hosts)
     end = min(hi, b.ts[-1] + pd.Timedelta(minutes=1)) if len(b.ts) else hi
     table = build_fill_to_bar(rows, version=args.version, window_utc=(lo.isoformat(), end.isoformat()),
-                              atr14=atr14_medians(b, lo, end))
+                              atr14=atr14_medians(b, lo, end), stale=stale)
     text = render_fill_to_bar_yaml(table)
     if args.out:
         _write_new(args.out, text)

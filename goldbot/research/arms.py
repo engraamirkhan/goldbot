@@ -322,12 +322,15 @@ def screen_net_r(move_usd: np.ndarray, risk_usd: np.ndarray, stop_exit: np.ndarr
                  sessions: np.ndarray, version: str, extra_usd: np.ndarray | float = 0.0,
                  overshoot_usd: float | None = None, exits: np.ndarray | None = None) -> np.ndarray:
     """Net R at the pinned cost of record: the move less the session's charged round trip, less the ruling's overshoot
-    on a stop exit (`overshoot_usd` replaces it for the stress line), less `extra_usd`, over the stop distance. `exits`
+    on a stop exit (`overshoot_usd` replaces it for the stress line; on a v1 pin never below the cell's own charge, quant
+    M2 2026-12-27), less `extra_usd`, over the stop distance. `exits`
     (the research barrier per trade) prices a v3 pin by exit type."""
     # a v3 stress line is the cell WITHOUT its built-in stop stress + `overshoot_usd`: 0.70 is added once, never twice
     rt, os_ = costs.screen_charges(broker, sessions, version, exits, with_stress=overshoot_usd is None)
     if overshoot_usd is not None:
-        os_ = np.full(len(rt), float(overshoot_usd))
+        stress = np.full(len(rt), float(overshoot_usd))
+        # a v3 pin's `os_` is the stop's top-up over the other exits, not a charge to compare the stress with
+        os_ = stress if costs._is_v3(version) else np.maximum(stress, os_)
     pnl = np.asarray(move_usd, dtype=float) - rt - os_ * np.asarray(stop_exit, dtype=float)
     return (pnl - np.asarray(extra_usd, dtype=float)) / np.asarray(risk_usd, dtype=float)
 _ROUND_TRIP_TOL = 0.003           # the table's figures are rounded to 1e-3: four parts, each half a unit at most

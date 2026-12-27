@@ -1020,6 +1020,13 @@ findings:
     # 22:00 and v3 .7 on its pre-registered window; until then no new card charges .1 or .6. The health line cannot be the
     # pass: it turns OK by itself when the fills age out. Due moved from 2027-02-05 to 2027-01-15.
     # Pass: both versions published and signed by quant, COST-DEFAULT-REPIN on main after them.
+    # 2026-12-27 quant: v1 cor-2026-12-27.1 published and signed; its fired v1 trigger is answered. OPEN: the v3 trigger fired
+    # on cor-2026-11-15.6 (12-03..12-16, 2 cells; 12-07..12-18, 6 cells including ICM all exits). v3 .7 waits for the final
+    # December bar file (pull of 2027-01-02) and the check in ADR 0084; fallback from 2027-01-09. Publishing .7 clears the
+    # latch but does not cover the fills after 12-07 22:00: its note must judge them. Pass: .7 published and signed with
+    # that carry-over read, then COST-DEFAULT-REPIN on main.
+    # Before the .7 build: `drop_stale_closes` refuses when any one account with fills has no exit leg or no decision row,
+    # with a test (quant 2026-12-27, B1).
     check: {fn: manual, params: {}}
 
   - id: TICK-BUDGET-FAIRNESS
@@ -1207,6 +1214,10 @@ findings:
       Re-dated 2026-12-17 from 2026-12-14 to 2026-12-23 (program-director) - the old pin is held by the sprint3000
       content hash, which wave W2 deletes (ADR 0125 F6, 12-22), so the repin lands the day after. No arm is promoted
       before then
+    # 2026-12-27 quant: the v1 target is cor-2026-12-27.1. Not signed yet. Needs: W2 merged (sprint3000 hashes arm_costs.yaml
+    # and cost_of_record.yaml); .7 signed or the fill_to_bar consumer removed; every remaining consumer shown to exclude
+    # refused sparse sessions (Vantage Asia and New York) and to price gold only (this table has no other instrument; such
+    # a line keeps cor-2026-12-02.1 by name); COST-STRESS-BELOW-CHARGE closed; no closed line re-read.
     check: {fn: manual, params: {}}
 
   - id: SNAPSHOT-PRE-RULE-ROWS
@@ -1689,7 +1700,7 @@ findings:
     severity: medium
     due: 2027-01-15
     source: "quant ruling 2026-12-26 (docs/research/ruling-2026-12-26-dukascopy-bars-back.md s.4): costs:refresh_due keeps no memory, so it turns OK when the fills age out of its window (from 2026-12-29), and v1_check (goldbot/ops/cost_refresh.py) judges a cell on 30 fills without the 5-session-day floor of ADR 0084. Pass: a due cell is latched until a newer version is loaded, and a window of 32 fills on 3 days reads thin, not due, for the round trip and the overshoot, each with a test"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-27, evidence: "quant review 2026-12-27: a due cell is latched in the job result until a newer version of its basis is loaded, and the v1 round trip and overshoot are each judged on 30 of their own fills over 5 session days (cost_refresh.py latch, v1_check; tests/test_cost_refresh_check.py, 32 fills on 3 days reads thin for both). Replay on the brain's fills: fired 12-12, held to 01-05, cleared by cor-2026-12-27.1"}}
 
   - id: DEPLOY-KILLS-PULL
     title: A brain deploy never kills a running weekly bar pull without saying so
@@ -1738,4 +1749,20 @@ findings:
     due: 2027-01-15
     source: private audit notes, rebuild drill 2026-12-27
     private: true
+    check: {fn: manual, params: {}}
+
+  - id: COST-STRESS-BELOW-CHARGE
+    title: The 0.70 stress line is never milder than the overshoot a card is charged
+    owner: ml-researcher
+    severity: medium
+    due: 2027-01-15
+    source: "quant review 2026-12-27: cor-2026-12-27.1 charges ICM New York 0.764 per stop, above OVERSHOOT_STRESS_USD (arms.py screen_net_r), so the stress result would read better than the charged one. No card pins this version on ICM before the fix. Pass: a v1 stress line charges max(0.70, the cell's charge), with a test on this table and a v3 pin unchanged"
+    check: {fn: manual, params: {done_on: 2026-12-27, evidence: "PR 679: screen_net_r charges a v1 stress line max(0.70, the cell's overshoot charge); a v3 pin is unchanged. tests/test_cost_of_record_1227.py: on cor-2026-12-27.1 the ICM stress R is never above the charged R (New York charges 0.764), the ICM stress lines of cor-2026-10-31.2 and cor-2026-12-02.1 are unchanged, and so is cor-2026-11-15.6. Quant re-verify 2026-12-27: no priceable cell of an earlier v1 table charges above 0.70 (only the sparse, refused icm:USTEC), so no recorded result moves"}}
+
+  - id: COST-V1-DAY-CLUSTER
+    title: The next v1 cost version charges max(minute-clustered, day-clustered) upper bound
+    owner: data-engineer
+    severity: low
+    due: 2027-03-31
+    source: "ADR 0084 amendment 2026-12-27: applies to windows starting at or after 2026-12-16 22:00 UTC, so it is due before the next v1 build in any case. Pass: the builder does it for the round trip and the overshoot, states it in `interval`, and still reproduces cor-2026-12-02.1 and cor-2026-12-27.1 byte for byte, with a test"
     check: {fn: manual, params: {}}
