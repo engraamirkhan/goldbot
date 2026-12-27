@@ -317,6 +317,28 @@ def _refresh_half(key: str, half: Any, slot_day: pd.Timestamp | None) -> tuple[l
     return ([f"{key} {version}{span}: {', '.join(cells)}"] if cells else []), None, fine
 
 
+def _latched_cells(result: Any, *, every: bool = False) -> list[str]:
+    """The fired triggers the job's result holds open (`cost_refresh.latch`), without the ones its own halves name as due
+    unless `every` (a result too old to name them itself), "<basis> <version>: <cells> (fired over
+    <window>)" per window (finding COST-TRIGGER-SELF-CLEARS)."""
+    held = result.get("latched") if isinstance(result, dict) else None
+    out: list[str] = []
+    for basis, versions in (held if isinstance(held, dict) else {}).items():
+        half = result.get(basis)
+        now = half.get("due") if isinstance(half, dict) and isinstance(half.get("due"), list) else []
+        for version, x in versions.items():
+            by_window: dict[str, list[str]] = {}
+            for cell, c in x["cells"].items():
+                if every or cell not in now or half.get("version") != version:
+                    w = c.get("window") or {}
+                    by_window.setdefault(f"{w.get('from_day', '?')}..{w.get('to_day', '?')}", []).append(cell)
+            out += [f"{basis} {version}: {', '.join(cells)} (fired over {w})" for w, cells in by_window.items()]
+    return out
+
+
+HELD = "refresh due, held until a newer version is loaded: "
+
+
 # quant C7 on dd029008: an older result is no read of the current window (the job runs Tue-Sat, so a long weekend
 # leaves at most 3 days and a bit)
 COST_REFRESH_STALE_DAYS = 4.0
@@ -330,20 +352,25 @@ def check_cost_refresh_due(ctx: HealthContext) -> Check:
     COST_REFRESH_STALE_DAYS old or a half was skipped (no research bars over the window, no aux.db, an unreadable
     table); ok when nothing is due. A table younger than the window (its measurement window overlaps it) is not judged
     yet and reads ok with its first later window (2026-12-08), "not yet judged: ..." when no half was judged; a first
-    later window starting after the run's slot is can't check (window_utc wrong, quant 2-A/2-B 2026-12-08). Never
+    later window starting after the run's slot is can't check (window_utc wrong, quant 2-A/2-B 2026-12-08). A cell that
+    fired stays named, with the window that fired it, until a newer version is loaded (`latched`). Never
     FAIL: no entry depends on it."""
     name = "costs:refresh_due"
     job = _refresh_job(ctx)
-    if job.get("last_ok") is False:
-        return Check(name=name, status="warn", reason="can't check: the last cost_refresh_check run failed (see "
-                                                      "job:cost_refresh_check)")
     result = job.get("last_result")
+    held = _latched_cells(result)
+    open_ = _latched_cells(result, every=True)
+    also = f" | {HELD}{'; '.join(open_)}" if open_ else ""
+    if job.get("last_ok") is False:
+        return Check(name=name, status="warn", reason=("can't check: the last cost_refresh_check run failed (see "
+                                                       "job:cost_refresh_check)" + also)[:600])
     if not isinstance(result, dict):
         return Check(name=name, status="warn", reason="can't check: cost_refresh_check has not run yet")
     slot = pd.Timestamp(job["last_slot"]) if job.get("last_slot") else None
     if slot is not None and (ctx.now - slot).total_seconds() > COST_REFRESH_STALE_DAYS * 86400:
-        return Check(name=name, status="warn", reason=f"can't check: last run {slot:%Y-%m-%d} (over "
-                                                      f"{COST_REFRESH_STALE_DAYS:.0f} d ago; see job:cost_refresh_check)")
+        return Check(name=name, status="warn", reason=(f"can't check: last run {slot:%Y-%m-%d} (over "
+                                                       f"{COST_REFRESH_STALE_DAYS:.0f} d ago; see "
+                                                       f"job:cost_refresh_check)" + also)[:600])
     raw_win = result.get("window")
     win: dict[str, Any] = raw_win if isinstance(raw_win, dict) else {}
     span = f"{win.get('from_day', '?')}..{win.get('to_day', '?')}"
@@ -365,6 +392,8 @@ def check_cost_refresh_due(ctx: HealthContext) -> Check:
     if due:
         parts.append(f"cost of record refresh due over {span} (realised above the charge): {'; '.join(due)}; "
                      + COST_OF_RECORD_REMEDY)
+    if held:
+        parts.append(HELD + "; ".join(held) + ("" if due else "; " + COST_OF_RECORD_REMEDY))
     if cant:
         parts.append("can't check " + "; ".join(cant))
     if parts:

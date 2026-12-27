@@ -406,6 +406,26 @@ def _cell(fr: Frames, broker: str, session: str, rng: np.random.Generator, resam
             "sparse": sp["n"] < FTB_MIN_FILLS or n_days < FTB_MIN_DAYS}
 
 
+def cell_days(fr: Frames) -> dict[str, dict[str, dict[str, int]]]:
+    """Cell key -> session (and `all`) -> the opportunity days (22:00 UTC) its fills cover: `n_days` of the entries (what
+    `sparse` counts) and `n_stop_days` of the initial-stop exits its overshoot averages. Not part of a table: the
+    refresh check's FTB_MIN_DAYS floor (ADR 0084 amendment 2026-12-02; COST-TRIGGER-SELF-CLEARS)."""
+    fr = _gold_by_default(fr)
+    c = fr.closes
+    stops = c[c["stop"].astype(bool) & ~c["moved"].astype(bool) & c["over"].notna()]
+    out: dict[str, dict[str, dict[str, int]]] = {}
+    for name, df in (("n_days", fr.entries), ("n_stop_days", stops)):
+        if df.empty:
+            continue
+        day = (df["minute"].astype("int64") + DAY_SHIFT_MIN) // 1440
+        for (broker, symbol), g in df.assign(day=day).groupby(["broker", "symbol"]):
+            row = out.setdefault(cell_key(str(broker), str(symbol)), {})
+            for session in (*SESSIONS, ALL):
+                x = g if session == ALL else g[g["session"] == session]
+                row.setdefault(session, {"n_days": 0, "n_stop_days": 0})[name] = int(x["day"].nunique())
+    return out
+
+
 def _gold_by_default(fr: Frames) -> Frames:
     """Frames built without a `symbol` column (before the multi-instrument plan) are XAUUSD's."""
     def tag(df: pd.DataFrame) -> pd.DataFrame:

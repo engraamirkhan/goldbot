@@ -22,10 +22,17 @@ research.discovery.cost_of_record, research.position, weekly_review) is judged t
   costs.refresh_bars_path names the bars (V3_NOT_APPLICABLE);
 * v1 (spread + floored slippage + commission): the window's frames as that table read them (quant C3: for
   cor-2026-10-31.2 `read_frames` with stop legs in the exit slip, asked explicitly; for every later version as
-  `cost_of_record.main` builds, stop_legs=False and the stale decision-quote rule) through `build_table`; each broker x session cell with
-  at least FTB_MIN_FILLS fills against what a screen charges for it, `ArmCosts.charged_round_trip_usd` (the larger of
+  `cost_of_record.main` builds, stop_legs=False and the stale decision-quote rule) through `build_table`; each broker x session cell
+  against what a screen charges for it, `ArmCosts.charged_round_trip_usd` (the larger of
   the frozen round trip and the cell's round_trip_ci90[1], quant C2), and the trusted stop overshoot against
-  `overshoot_of_record_usd` (quant C6).
+  `overshoot_of_record_usd` (quant C6). The round trip and the overshoot each need FTB_MIN_FILLS over FTB_MIN_DAYS session
+  days of their own sample, else that one is thin (finding COST-TRIGGER-SELF-CLEARS, quant ruling 2026-12-26).
+
+A trigger that fired stays fired (same finding): point 6 "forces `.N+1`", so a due cell of the newest table is carried in
+the result's `latched` (basis -> version -> cells with the window that fired) from run to run, whatever the fills in the
+window do and whether its half is judged, skipped or not applicable, until a newer version of its basis is loaded. The
+previous result is read from this job's own record (aux.db scheduler_jobs); one that cannot be read fails the job, which
+keeps the last good result, latch included.
 
 A window that starts before the table's own measurement window ended is skipped: point 6 judges a LATER window (quant
 C5). Read-only: aux.db is opened `mode=ro`, the bars through `cost_of_record.load_research_bars` (it refuses the
@@ -37,6 +44,7 @@ result, never an `error`; any other exception (a bug) fails the job (quant C4).
 """
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from collections.abc import Mapping, Sequence
@@ -148,10 +156,12 @@ def v1_costs(path: Path) -> Any:
 
 
 def v1_check(costs: Any, trailing: Mapping[str, Any]) -> dict[str, Any]:
-    """Each broker x session cell of the v1 table (`costs.of_record`) with at least FTB_MIN_FILLS fills over the window
-    (`trailing`, a `build_table` of it): due when its round trip exceeds `charged_round_trip_usd(broker, session)`
-    ("<broker>/<session>") or, where the table trusts the overshoot and the window has FTB_MIN_FILLS stop exits, its
-    overshoot exceeds `overshoot_of_record_usd` ("<broker>/<session>/overshoot"). Thinner cells: `thin`."""
+    """Each broker x session cell of the v1 table (`costs.of_record`) over the window (`trailing`, a `build_table` of it
+    with `cost_of_record.cell_days` merged in): due when its round trip exceeds `charged_round_trip_usd(broker, session)`
+    ("<broker>/<session>") or, where the table trusts the overshoot, its overshoot exceeds `overshoot_of_record_usd`
+    ("<broker>/<session>/overshoot"). Each is judged only on FTB_MIN_FILLS of its own fills (entries; initial-stop
+    exits) over FTB_MIN_DAYS session days, ADR 0084's sparse rule; else `thin` "<cell> thin (<fills>, <days>)", never
+    due. A cell that states no days is thin."""
     due: list[str] = []
     thin: list[str] = []
     rt: dict[str, float] = {}
@@ -167,19 +177,25 @@ def v1_check(costs: Any, trailing: Mapping[str, Any]) -> dict[str, Any]:
             if now is None:
                 continue
             cell = f"{broker}/{session}"
-            if int(now["n_fills"]) < COR.FTB_MIN_FILLS:
-                thin.append(f"{cell} thin ({int(now['n_fills'])})")
-                continue
-            rt[cell] = round(float(now["round_trip_usd"]), 3)
-            charge[cell] = round(float(costs.charged_round_trip_usd(broker, session)), 3)
-            if float(now["round_trip_usd"]) > float(costs.charged_round_trip_usd(broker, session)):
-                due.append(cell)
+            n_rt, d_rt = int(now["n_fills"]), int(now.get("n_days") or 0)
+            if n_rt < COR.FTB_MIN_FILLS or d_rt < COR.FTB_MIN_DAYS:
+                thin.append(f"{cell} thin ({n_rt}, {d_rt})")
+            else:
+                rt[cell] = round(float(now["round_trip_usd"]), 3)
+                charge[cell] = round(float(costs.charged_round_trip_usd(broker, session)), 3)
+                if float(now["round_trip_usd"]) > float(costs.charged_round_trip_usd(broker, session)):
+                    due.append(cell)
             ov = costs.overshoot_of_record_usd(broker, session)
-            if ov is not None and int(now.get("n_stop_exits") or 0) >= COR.FTB_MIN_FILLS:
-                key = f"{cell}/overshoot"
-                over[key], charge[key] = round(float(now["overshoot_usd"]), 3), round(float(ov), 3)
-                if float(now["overshoot_usd"]) > float(ov):
-                    due.append(key)
+            n_ov, d_ov = int(now.get("n_stop_exits") or 0), int(now.get("n_stop_days") or 0)
+            if ov is None or not n_ov:
+                continue
+            key = f"{cell}/overshoot"
+            if n_ov < COR.FTB_MIN_FILLS or d_ov < COR.FTB_MIN_DAYS:
+                thin.append(f"{key} thin ({n_ov}, {d_ov})")
+                continue
+            over[key], charge[key] = round(float(now["overshoot_usd"]), 3), round(float(ov), 3)
+            if float(now["overshoot_usd"]) > float(ov):
+                due.append(key)
     return {"version": str(costs.of_record.version), "due": sorted(due), "thin": thin, "round_trip_usd": rt,
             "overshoot_usd": over, "charge_usd": charge, "n_fills": n, "definitions": V1_DEFINITIONS}
 
@@ -275,6 +291,10 @@ def _v1(conn: sqlite3.Connection, costs: Any, hosts: Mapping[str, str], store: A
         return {"version": version, "window": _span(first, z), "skipped": "no exploration fill in the window"}
     trailing = COR.build_table(fr, version="trailing", window_utc=(lo.isoformat(), hi.isoformat()),
                                resamples=V1_RESAMPLES)
+    for key, days in COR.cell_days(fr).items():
+        for session, d in days.items():
+            if session in trailing["cells"].get(key, {}):
+                trailing["cells"][key][session].update(d)
     return {**v1_check(costs, trailing), "window": _span(first, z), "definitions": definitions}
 
 
@@ -318,46 +338,120 @@ def judged(config_dir: Path | None = None, *, discovery: str | None = None) -> d
     return out
 
 
+def _previous(conn: sqlite3.Connection | None) -> dict[str, Any]:
+    """This job's last good result ({} when it never ran). A read error raises: the job then fails and the scheduler
+    keeps that result, latch included; {} here would clear the latch without a newer version."""
+    if conn is None:
+        return {}
+    row = conn.execute("SELECT body FROM scheduler_jobs WHERE name = ?", (JOB,)).fetchone()
+    got = json.loads(row[0]).get("last_result") if row else None
+    return got if isinstance(got, dict) else {}
+
+
+def _fired(half: Any, slot_window: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """cell -> what its latch records of the run that found it due: the window, and what v1 realised against what it
+    charged."""
+    if not isinstance(half, dict) or not isinstance(half.get("due"), list):
+        return {}
+    seen = {**(half.get("round_trip_usd") or {}), **(half.get("overshoot_usd") or {})}
+    charge = half.get("charge_usd") or {}
+    win = half.get("window") or slot_window
+    return {str(c): {"window": {k: win.get(k) for k in ("from_day", "to_day")},
+                     **({"realised_usd": seen[c], "charge_usd": charge.get(c)} if c in seen else {})}
+            for c in half["due"]}
+
+
+def latch(out: Mapping[str, Any], previous: Mapping[str, Any],
+          newest: Mapping[str, tuple[str, pd.Timestamp]]) -> dict[str, dict[str, Any]]:
+    """basis -> version -> {"measured_until", "cells"}: the fired triggers still open (module docstring). `newest`: the
+    version and measurement end of the newest table of each basis, as loaded this run; a basis missing from it (its
+    table did not load) clears nothing. A version is dropped once a newer one (`cost_versions.newest`'s order) is
+    loaded; a cell keeps the first window that fired it. A `previous` from before the latch counts its v3 cells as
+    fired, not its v1 cells: that code judged v1 without the session-day floor (quant ruling 2026-12-26 s.4)."""
+    from goldbot.research.cost_versions import version_key
+    held: dict[str, dict[str, Any]] = {b: {v: {**x, "cells": dict(x["cells"])} for v, x in (vs or {}).items()}
+                                       for b, vs in (previous.get("latched") or {}).items()}
+    old = previous.get("v3")
+    if "latched" not in previous and isinstance(old, dict) and (cells := _fired(old, previous.get("window") or {})):
+        held["v3"] = {str(old.get("version")): {"measured_until": None, "cells": cells}}
+    for basis, (version, until) in newest.items():
+        vs = held.setdefault(basis, {})
+        for v in list(vs):
+            at = pd.Timestamp(vs[v]["measured_until"]) if vs[v].get("measured_until") else None
+            newer = version_key(version) > version_key(v) if at is None else \
+                (until, version_key(version)) > (at, version_key(v))
+            if v != version and newer:
+                del vs[v]
+        cells = _fired(out.get(basis), out.get("window") or {})
+        if cells or version in vs:
+            was = vs.get(version, {}).get("cells", {})
+            vs[version] = {"measured_until": until.isoformat(), "cells": {**cells, **was}}
+    return {b: vs for b, vs in held.items() if vs}
+
+
 def run(accounts: Sequence[Any], state_dir: Path, store: Any, slot: pd.Timestamp, *, bars_path: str | None,
         tables: Mapping[str, Path] | None = None, stale_quote_s: float | None = None) -> dict[str, Any]:
-    """The job's result (module docstring): {"window", "v3", "v1", "due"}; `due` lists "<version key> <cell>".
-    `tables` (key -> file: "v3", "v1" or "<basis>@<version>") defaults to `judged()`; `stale_quote_s` is the v1 builder's stale-quote threshold
-    (`risk.stale_tick_seconds`), read for a v1 version built with it."""
-    try:
-        paths = dict(tables or judged())
-    except (LookupError, ValueError, OSError, yaml.YAMLError) as exc:   # no table, two files of one version: can't check
-        why = f"cost of record unreadable: {type(exc).__name__}"
-        return {"window": _span(*window(slot)[:2]), "v3": {"skipped": why}, "v1": {"skipped": why}, "due": []}
+    """The job's result (module docstring): {"window", "v3", "v1", "latched", "due"}; `due` lists "<version key> <cell>",
+    the latched cells too. `tables` (key -> file: "v3", "v1" or "<basis>@<version>") defaults to `judged()`;
+    `stale_quote_s` is the v1 builder's stale-quote threshold (`risk.stale_tick_seconds`), read for a v1 version built
+    with it."""
     first, last, _, _ = window(slot)
-    out: dict[str, Any] = {"window": {**_span(first, last), "session_days": REFRESH_SESSION_DAYS}}
-    hosts_all = {str(a.account_id): str(a.broker) for a in accounts}
     aux = Path(state_dir) / "aux.db"
     conn = sqlite3.connect(f"file:{aux}?mode=ro", uri=True) if aux.exists() else None
+    out: dict[str, Any] = {"window": _span(first, last)}
+    paths: dict[str, Path] = {}
+    newest: dict[str, tuple[str, pd.Timestamp]] = {}
     try:
-        for key in sorted(paths, key=lambda k: (k.split("@")[0] != "v3", k)):
-            basis = key.split("@")[0]
-            try:        # a table that does not load is a skip of its half, whatever the reason
-                table = yaml.safe_load(paths[key].read_text(encoding="utf-8"))
-                cells, after = dict(table["cells"]), _measured_until(table)
-                costs = v1_costs(paths[key]) if basis == "v1" else None
-            except Exception as exc:    # noqa: BLE001 - reported in the result; health says can't check
-                out[key] = {"skipped": f"cost of record {key} unreadable: {type(exc).__name__}"}
-                continue
-            hosts = {a: b for a, b in hosts_all.items() if b in cells}
-            if conn is None or not hosts:
-                why = "no aux.db" if conn is None else "no enabled account of a broker in the table"
-                out[key] = {"version": str(table.get("version")), "skipped": why}
-                continue
-            try:
-                out[key] = _v3(conn, table, hosts, bars_path, slot, after) if basis == "v3" else \
-                    _v1(conn, costs, hosts, store, slot, after, stale_quote_s, table)
-            except _COMPUTE_ERRORS as exc:
-                out[key] = {"version": str(table.get("version")), "skipped": f"not computed: {type(exc).__name__}"}
+        previous = _previous(conn)
+        try:
+            paths = dict(tables or judged())
+        except (LookupError, ValueError, OSError, yaml.YAMLError) as exc:  # no table, two files of one version
+            why = f"cost of record unreadable: {type(exc).__name__}"
+            out.update(v3={"skipped": why}, v1={"skipped": why})
+        else:
+            out["window"]["session_days"] = REFRESH_SESSION_DAYS
+            newest = _judge(out, paths, conn, accounts, store, slot, bars_path, stale_quote_s)
     finally:
         if conn is not None:
             conn.close()
-    out["due"] = [f"{k} {c}" for k in paths for c in out[k].get("due", [])]
+    out["latched"] = latch(out, previous, newest)
+    due = [f"{k} {c}" for k in paths for c in out[k].get("due", [])]
+    for basis, vs in out["latched"].items():
+        for version, x in vs.items():
+            key = basis if version == (newest.get(basis) or (version,))[0] else f"{basis}@{version}"
+            due += [f"{key} {c}" for c in x["cells"]]
+    out["due"] = list(dict.fromkeys(due))
     return out
 
 
-__all__ = ["JOB", "LATER_WINDOW", "REFRESH_SESSION_DAYS", "first_later_window", "in_force", "judged", "run", "table_stale_quote_s", "v1_check", "v1_costs", "v3_check", "window", "window_ending"]
+def _judge(out: dict[str, Any], paths: Mapping[str, Path], conn: sqlite3.Connection | None, accounts: Sequence[Any],
+           store: Any, slot: pd.Timestamp, bars_path: str | None,
+           stale_quote_s: float | None) -> dict[str, tuple[str, pd.Timestamp]]:
+    """Fills `out` with each table's half; returns the newest table of each basis that loaded (`latch`)."""
+    newest: dict[str, tuple[str, pd.Timestamp]] = {}
+    hosts_all = {str(a.account_id): str(a.broker) for a in accounts}
+    for key in sorted(paths, key=lambda k: (k.split("@")[0] != "v3", k)):
+        basis = key.split("@")[0]
+        try:        # a table that does not load is a skip of its half, whatever the reason
+            table = yaml.safe_load(paths[key].read_text(encoding="utf-8"))
+            cells, after = dict(table["cells"]), _measured_until(table)
+            costs = v1_costs(paths[key]) if basis == "v1" else None
+        except Exception as exc:    # noqa: BLE001 - reported in the result; health says can't check
+            out[key] = {"skipped": f"cost of record {key} unreadable: {type(exc).__name__}"}
+            continue
+        if key == basis:
+            newest[basis] = (str(table["version"]), after)
+        hosts = {a: b for a, b in hosts_all.items() if b in cells}
+        if conn is None or not hosts:
+            why = "no aux.db" if conn is None else "no enabled account of a broker in the table"
+            out[key] = {"version": str(table.get("version")), "skipped": why}
+            continue
+        try:
+            out[key] = _v3(conn, table, hosts, bars_path, slot, after) if basis == "v3" else \
+                _v1(conn, costs, hosts, store, slot, after, stale_quote_s, table)
+        except _COMPUTE_ERRORS as exc:
+            out[key] = {"version": str(table.get("version")), "skipped": f"not computed: {type(exc).__name__}"}
+    return newest
+
+
+__all__ = ["JOB", "LATER_WINDOW", "REFRESH_SESSION_DAYS", "first_later_window", "in_force", "judged", "latch", "run", "table_stale_quote_s", "v1_check", "v1_costs", "v3_check", "window", "window_ending"]
