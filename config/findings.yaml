@@ -1702,3 +1702,19 @@ findings:
     due: 2027-01-15
     source: "trading-safety review 2026-12-26 of the per-position exits: a fault now blocks entries until a clean bar, but nothing escalates when the same position fails on every pass, and a 1h policy that raises only at each 1h close lets the block clear on the 15m clock in between. Pass: health FAILs naming the position after 5 minutes of failures in a row, and the entry block holds until that position's step succeeds, each with a test, before an engine starts. Also from that review, low: the periodic reconcile in Engine._on_tick is not guarded, so a fault there skips the rest of that pass (the next one follows in under a second), and an unreadable GEO decision only logs a warning, so entries stay open while that ticket has no trail (all GEO arms are retired)"
     check: {fn: manual, params: {}}
+
+  - id: TELEGRAM-START-RETRY
+    title: One refused connection while the Telegram service starts no longer ends it or rolls a deploy back
+    owner: sre
+    severity: medium
+    due: 2027-01-08
+    source: "deploy of 2026-12-26 18:20 UTC: one ConnectError during the bot's start ended the process, the restart fell inside the deploy watch and a good release was rolled back. Pass: the first contact is retried for about 75 s, bounded so a lasting outage still ends the process, a bad token is not retried, with a test"
+    check: {fn: file_text, params: {patterns: ["goldbot/telegram/bot.py"], regex: "run_polling\\(bootstrap_retries=BOOTSTRAP_RETRIES\\)", expect: present}}
+
+  - id: CYCLE-STOPPED
+    title: The unattended work cycle has delivered within the last three days
+    owner: sre
+    severity: high
+    due: 2027-01-03
+    source: "scorecard 2026-12-27: health work_cycle has never started because the launcher, outside this repo, does not call the heartbeat script, so a cycle that stops (CYCLE-SIGNIN-EXPIRY) would go unnoticed. The brain now reads it from GitHub: the cycle commits one scorecard a day, and a regression of this row is told on issue 34 and Telegram. Three days, because single missed days have happened with a working cycle. From 2027-01-16 (maintenance mode) the row stays valid at one cycle a day"
+    check: {fn: github_path_fresh, params: {path: docs/process/scorecards, max_days: 3}}
