@@ -83,10 +83,28 @@ class RefreshExits:
             eng._kill_switch(everything=stage != Stage.HALTED)
 
     def rest(self) -> None:
-        """After the refresh raised: the exits it had not reached, each guarded."""
+        """After the refresh raised: the exits it had not reached, each guarded. A refresh that raises is tried again every
+        pass; the Friday rule keeps the refresh's own cadence (state_every_s), so a stop the broker rejects is not sent
+        several times a second (a refused close has its own retry, `_retry_closes`)."""
+        eng, at = self.eng, self.tick.ts_utc
         for name, step in (("blackout", self.blackout), ("clock", self.clock), ("stage", self.stage)):
-            if name not in self.tried:
-                self.eng._guard(step)
+            if name in self.tried:
+                continue
+            if name == "clock":
+                last = eng._clock_rest_at
+                if last is not None and 0 <= (at - last).total_seconds() < eng.cfg.state_every_s:
+                    continue
+                eng._clock_rest_at = at
+            eng._guard(step)
+
+
+def unprocessed(eng: Engine, bar_open: pd.Timestamp) -> bool:
+    """After a pass that raised: the bar the last tick fell in has closed and its close was not processed yet (the error
+    came before `downtime.processed`), so it must stay due for the next pass."""
+    if eng.last_bar_close is None or bar_open <= eng.last_bar_close:
+        return False
+    close = eng.last_bar_close + pd.Timedelta(seconds=tf_seconds(eng.cfg.decision_tf))
+    return eng._closed_through is None or close > eng._closed_through
 
 
 def run(eng: Engine, close_ts: pd.Timestamp, last_tick: Tick) -> list[dict]:
@@ -103,6 +121,7 @@ def run(eng: Engine, close_ts: pd.Timestamp, last_tick: Tick) -> list[dict]:
             return None
 
     attempt(eng._rebuild_bars)
+    stale = errs[0] if errs else None      # the bars may miss this close's minutes: no trail counts as judged on them
     eng._dq_bar_events, eng._dq_pending = eng._dq_pending, []   # this close decides on the bars it just saw
     if eng._dq_bar_events and eng.store is not None:
         attempt(books.append_dq, eng, eng._dq_bar_events)
@@ -146,7 +165,7 @@ def run(eng: Engine, close_ts: pd.Timestamp, last_tick: Tick) -> list[dict]:
             fr = attempt(eng._frame, complete, tf, close_ts)
             failed = errs[before] if len(errs) > before else None
         at_close = fr is not None and pd.Timestamp(fr.dec["visible_at"].iloc[-1]) == close_ts
-        attempt(_policy_round, eng, tf, fr, failed, close_ts, at_close)
+        attempt(_policy_round, eng, tf, fr, failed or stale, close_ts, at_close)
         if fr is None or not at_close:
             continue
         frames[tf] = fr
@@ -172,9 +191,9 @@ def _policy_round(eng: Engine, tf: str, fr: Any, failed: Exception | None, close
     missing is judged on the bars there are."""
     dec = None if fr is None else fr.dec
     if at_close:
-        eng._manage_policies(tf, dec, close_ts)
+        eng._manage_policies(tf, dec, close_ts, lost=failed)
     elif tf == "1d":                    # its close is the feature day's: only the frame knows it
-        only = None if failed is not None else policy_exits.owed(eng, tf)
+        only = None if failed is not None and dec is None else policy_exits.owed(eng, tf)
         if only is None or only:
             at = close_ts if dec is None else pd.Timestamp(dec["visible_at"].iloc[-1])
             eng._manage_policies(tf, dec, at, only=only, lost=failed, hard_flat=dec is not None)

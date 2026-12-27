@@ -521,6 +521,7 @@ class Engine:
         self._excursion_errors: dict[str, int] = {}        # MAE/MFE tracking failures by type (reporting only)
         self._tick_flush_retry: pd.Timestamp | None = None  # after a failed tick-log write, no retry before this
         self.ticks_dropped = 0                         # tick-log entries dropped while the store could not be written
+        self._clock_rest_at: pd.Timestamp | None = None     # last Friday rule of a refresh that raised (bar_close.py)
         self._weekend_done: str | None = None        # server date of the last Friday the weekend rule ran
         # consecutive failed broker reads (positions(), deal history): while either is non-zero the engine state carries
         # the `positions_unreadable` data-quality check, entries are blocked and exits keep trying every tick
@@ -717,7 +718,8 @@ class Engine:
         except Exception as exc:        # noqa: BLE001
             err = exc
         self._guard(lambda: downtime.valid_pass(self, t))   # R1: a frozen stamp closes no bar; the hold still ends
-        self.last_bar_close = bar_open if self.broker_m1.held is None else self.last_bar_close   # a held close stays due
+        if self.broker_m1.held is None and (err is None or not bar_close.unprocessed(self, bar_open)):
+            self.last_bar_close = bar_open          # a held close, or one an error stopped before its exits, stays due
         if err is None:
             books.exploration_pass(self, t)    # after the exits and the bar close's decisions (+ key zones); never raises
         else:
@@ -1395,7 +1397,7 @@ class Engine:
     def _manage_open(self, dec: pd.DataFrame) -> None:
         positions = self._read_positions("position management skipped this bar")
         if positions is None:                             # the terminal failed: manage at the next bar close
-            return
+            return downtime.unread(self)
         live = {p.position_id for p in positions}
         self._guard(lambda: self._sweep_closed(live))     # closed by stop/target at the broker; never stops the exits
         downtime.age(self, live)       # bars_held (+ closes missed while down, backlog 161) and the time exits

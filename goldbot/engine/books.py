@@ -83,7 +83,7 @@ BOOK_ATTRS: tuple[str, ...] = (
     "open", "sent_ids", "_orders", "_closes", "_records_lost", "_looks", "_unconfirmed", "_position_ids",
     "_close_due", "_exit_faults", "_exit_stuck", "_close_backoff", "_close_fails", "_gone_looks", "_shut",
     "_modify_backoff", "_foreign", "_kill_pending", "_kill_book_failing",
-    "_weekend_done", "_read_fails", "_read_fail_at", "_last_reconcile", "_last_state_write",
+    "_weekend_done", "_read_fails", "_read_fail_at", "_last_reconcile", "_last_state_write", "_clock_rest_at",
 )
 
 # AccountState fields that describe the instrument being decided on; every other field is the account's.

@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from goldbot.engine import Engine, bar_close, below_floor, exit_guard, exploration, policy_exits, weekend_lane
+from goldbot.engine import bar_close, below_floor, exit_guard, exploration, policy_exits, weekend_lane
 from goldbot.engine.frames import Frame
 from goldbot.execution.broker import OrderResult
 from goldbot.execution.paper import PaperBroker
@@ -349,5 +349,61 @@ def test_a_stop_move_fault_ends_when_the_position_is_gone(rig, monkeypatch) -> N
     assert not exit_guard.standing(rig.eng)
 
 
-def test_the_engine_module_keeps_its_one_bar_close(rig) -> None:
-    assert Engine.on_bar_close.__doc__ and bar_close.run.__doc__
+def test_the_real_friday_rule_runs_with_the_account_unreadable_at_the_refreshs_own_cadence(rig, monkeypatch) -> None:
+    monkeypatch.setattr("goldbot.engine.runner.server_wall", lambda now, tz: (pd.Timestamp("2025-03-07 23:50"), 0))
+    no = OrderResult(ok=False, retcode=10016, order_id=None, position_id=rig.a, filled_lots=0.0, price=None, message="x")
+    sent = _loosen(rig, monkeypatch, rig.a, lambda: no)
+    rig.bad.add("account")
+    for i in range(20):                                         # five seconds of passes
+        with pytest.raises(ConnectionError):
+            rig.eng._refresh_account(_tick(FRIDAY + pd.Timedelta(seconds=i / 4), 2420.0))
+    assert sent == [rig.a, rig.b] and _stops(rig)[rig.b] == 2410.1
+    with pytest.raises(ConnectionError):
+        rig.eng._refresh_account(_tick(FRIDAY + pd.Timedelta(seconds=rig.eng.cfg.state_every_s), 2420.0))
+    assert sent.count(rig.a) == 2
+
+
+def test_a_bar_close_an_error_stopped_before_its_exits_stays_due(rig, monkeypatch) -> None:
+    eng, done = rig.eng, []
+    monkeypatch.setattr(eng, "on_bar_close", lambda due, t: done.append(due) or [])
+    with monkeypatch.context() as m:
+        m.setattr(bar_close.history, "after_close", lambda *a: None)
+        m.setattr("goldbot.engine.broker_bars.hold", _raise)
+        with pytest.raises(ConnectionError):
+            eng.on_tick(_tick(T0.floor("h") + pd.Timedelta(minutes=15, seconds=6)))
+    assert not done
+    eng.on_tick(_tick(T0.floor("h") + pd.Timedelta(minutes=15, seconds=7)))
+    assert done == [T0.floor("h") + pd.Timedelta(minutes=15)]
+
+
+def test_a_trail_judged_on_bars_that_could_not_be_rebuilt_is_owed_to_the_next_base_close(rig, monkeypatch) -> None:
+    rig.policy(rig.a, TRAIL)
+    rig.policy(rig.b, FLAT, flat_at=_at(0))
+    with monkeypatch.context() as m:
+        m.setattr(rig.eng, "_rebuild_bars", _raise)
+        rig.close(0)
+    assert rig.held == {rig.a} and "exit policy" in rig.steps(rig.a) and rig.blocked
+    rig.close(15)
+    assert rig.eng.open[rig.a].sl == 2403.0 and not rig.steps(rig.a)
+
+
+def test_a_hard_flat_missed_below_the_bar_floor_is_retried_above_it(rig) -> None:
+    rig.policy(rig.a, FLAT, "1h", _at(0))
+    rig.bad.add("positions")
+    below_floor.manage(rig.eng, rig.eng.bars_1m, _at(0))
+    rig.bad.clear()
+    rig.close(15)
+    assert rig.held == {rig.b} and not rig.steps(rig.a)
+
+
+def test_a_base_close_with_no_readable_book_never_makes_the_time_exit_later(rig) -> None:
+    eng = rig.eng
+    for tr in eng.open.values():
+        tr.bars_held, tr.bars_through, tr.max_bars = 0, _at(-15), 4
+    for m, bad in ((0, set()), (15, {"positions"}), (30, set())):
+        rig.bad, eng._closed_through = bad, _at(m)
+        eng._manage_open(pd.DataFrame())
+    assert {tr.bars_held for tr in eng.open.values()} == {3} and rig.held
+    eng._closed_through = _at(45)
+    eng._manage_open(pd.DataFrame())
+    assert not rig.held and not eng.barrier.unread

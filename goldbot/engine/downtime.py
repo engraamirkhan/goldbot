@@ -76,6 +76,7 @@ class Barrier:
     def __init__(self) -> None:
         self.counts: dict[int, tuple[int, int, int]] = {}   # pid -> (base, whole bars, open bars): the per-bar memo
         self.first_pass: pd.Timestamp | None = None         # this process's first valid pass, on its clock (L5)
+        self.unread: dict[int, int] = {}                    # pid -> closes since bars_through with no readable book
         self.pending: dict[int, int] = {}                   # downtime credits added when recorded closed (M1)
 
 
@@ -220,6 +221,17 @@ def restore(eng: Engine, closed_through: pd.Timestamp | None) -> None:
                           "close": closed_through.isoformat()})
 
 
+def unread(eng: Engine) -> None:
+    """A base close whose positions read failed counted no bar (`Engine._manage_open`): it is owed to each open trade and
+    added at its next counted close (`age`), so a failed read never makes a time exit later. In memory: a restart credits
+    the closes since `bars_through` itself."""
+    close, seen = eng._closed_through, eng.barrier.unread
+    for pid, tr in eng.open.items():
+        since = tr.bars_through or tr.opened_utc or tr.entry_bar_ts
+        if close is not None and since is not None and close > since:
+            seen[pid] = seen.get(pid, 0) + 1
+
+
 def age(eng: Engine, live: set[int]) -> None:
     """One base close for every open trade the broker still holds: `bars_held` + 1, plus at this engine's first
     counted close the closes missed while it was down (logged, and summed in `downtime_bars`); then the due time exits
@@ -235,7 +247,9 @@ def age(eng: Engine, live: set[int]) -> None:
     def count(x: tuple[int, OpenTrade]) -> None:
         pid, tr = x
         if close is None or tr.bars_through is None or close > tr.bars_through:   # never a close counted already
+            owed = eng.barrier.unread.pop(pid, 0)
             if close is not None and first is not None and tr.bars_through is not None and tr.bars_through < first:
+                owed = 0                            # the missed closes hold them already
                 n = missed_closes(eng.sessions, sec, tr.bars_through, min(first, close))
                 if n:
                     log.info("position %s credited %d base bar(s) closed while the engine was down (%s to %s)",
@@ -243,11 +257,12 @@ def age(eng: Engine, live: set[int]) -> None:
                 tr.bars_held += n
                 tr.downtime_bars += n
                 eng.barrier.pending.pop(pid, None)  # the same closes a refused barrier close held (M1): once
-            tr.bars_held += 1
+            tr.bars_held += 1 + owed
             tr.bars_through = close
         if tr.bars_held >= tr.max_bars and pid not in eng._close_due:
             eng._try_close(pid, "time_exit", None)    # forgotten only once the close succeeds
     each(eng, "bar count and time exit", trades, count)
+    eng.barrier.unread = {k: n for k, n in eng.barrier.unread.items() if any(k in b.__dict__["open"] for b in eng.books.values())}
     if close is not None and close == first:
         missed: set[int] = set()
 

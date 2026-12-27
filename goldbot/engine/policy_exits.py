@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
-from goldbot.engine.exit_guard import each, failing, not_run
+from goldbot.engine.exit_guard import STEPS, each, failing, not_run
 
 if TYPE_CHECKING:
     from goldbot.engine.runner import Engine
@@ -14,10 +14,10 @@ if TYPE_CHECKING:
 
 
 def owed(eng: Engine, tf: str) -> set[int]:
-    """The open trades whose exit policy on `tf` raised or did not run at its last round: tried again at every base
+    """The open trades whose exit policy on `tf` raised or (or hard flat) did not run at its last round: tried again at every base
     close (EXIT-SKIPPED-ON-FAILED-READ), with entries blocked until it runs."""
     return {pid for pid, tr in eng.open.items() if tr.policy is not None and tr.timeframe == tf
-            and failing(eng, "exit policy", pid)}
+            and any(failing(eng, step, pid) for step in ("exit policy", *STEPS["exit policy"]))}
 
 
 def manage(eng: Engine, tf: str, dec: pd.DataFrame | None, close_ts: pd.Timestamp, *, only: set[int] | None = None,
