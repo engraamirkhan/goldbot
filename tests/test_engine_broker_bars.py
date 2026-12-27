@@ -376,13 +376,16 @@ def test_a_hung_rates_call_never_slows_the_exits_or_the_stop_checks(tmp_path):
         retry_closes(now)
     eng._stop_check, eng._retry_closes = counted_stop, counted_retry     # type: ignore[method-assign]
     s = _sampled(TICKS).iloc[:120]
-    slowest = 0.0
+    took: list[float] = []
     try:
         for ts, bid, ask in zip(s["ts_utc"], s["bid"], s["ask"]):
             t0 = time.monotonic()
             eng.on_tick(_tick(ts, bid, ask))
-            slowest = max(slowest, time.monotonic() - t0)
-        assert slowest < 1.0                                  # the call hangs 30 s; no pass waits on it
+            took.append(time.monotonic() - t0)
+        # the call hangs 30 s; no pass waits on it. One pass may lose the CPU on a busy runner (1.08 s on 2026-12-26),
+        # so the worst pass is held well under the hang and the 95th percentile keeps the tight bound
+        assert max(took) < 5.0
+        assert sorted(took)[int(len(took) * 0.95)] < 1.0
         assert len(checks) == len(retries) == len(s)          # every pass ran its stop check and close retries
         assert len(term.calls) == 1 and eng.broker_m1.fetcher is not None and eng.broker_m1.fetcher.busy()
         assert not eng.state.tick_error
