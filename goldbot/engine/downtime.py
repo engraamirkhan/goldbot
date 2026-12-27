@@ -230,12 +230,10 @@ def age(eng: Engine, live: set[int]) -> None:
     first = eng._first_counted
     sec = tf_seconds(eng.cfg.decision_tf)
     before = {pid: tr.bars_through for pid, tr in eng.open.items()} if close is not None and close == first else {}
-    trades = {pid: (pid, tr) for pid, tr in eng.open.items()}
+    trades = {pid: (pid, tr) for pid, tr in eng.open.items() if pid in live}   # the others wait for their exit deal
 
     def count(x: tuple[int, OpenTrade]) -> None:
         pid, tr = x
-        if pid not in live:
-            return                                    # waiting for its exit deal (_sweep_closed)
         if close is None or tr.bars_through is None or close > tr.bars_through:   # never a close counted already
             if close is not None and first is not None and tr.bars_through is not None and tr.bars_through < first:
                 n = missed_closes(eng.sessions, sec, tr.bars_through, min(first, close))
@@ -256,7 +254,7 @@ def age(eng: Engine, live: set[int]) -> None:
         def judge(x: tuple[int, OpenTrade]) -> None:
             if _flat_close_missed(x[1], before.get(x[0]), close):
                 missed.add(x[0])
-        each(eng, "missed hard flat check", {pid: (pid, tr) for pid, tr in eng.open.items()}, judge)
+        each(eng, "missed hard flat check", {pid: (pid, tr) for pid, tr in eng.open.items()}, judge, due=missed)
         below_floor.hard_flats(eng, close, live & missed)
 
 

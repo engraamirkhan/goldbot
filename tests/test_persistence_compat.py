@@ -525,10 +525,30 @@ def test_an_older_release_loads_a_file_with_ambiguous_rows(tmp_path):
     assert not set(old.model_dump()) & new_fields
 
 
+def test_saved_exit_faults_load_from_older_and_newer_orders_files(tmp_path):
+    """EXIT-FAULT-ESCALATION: an orders file from before the key reads as no fault; a row with only the required fields
+    and one a newer release wrote with extra fields both still read (S12), so a standing entry block survives either."""
+    from goldbot.engine.store import ExitFault, JsonEngineStore, OrdersSnapshot
+    store, f = JsonEngineStore(tmp_path, "icm-demo"), tmp_path / "orders_icm-demo.json"
+    fault = ExitFault(steps={"stop check": "ValueError"}, since=T0, last=T0, symbol="XAUUSD", agent="a", tracked=True)
+    store.save_orders(OrdersSnapshot(sent={}, open={}, closing=[], records_lost=[], exit_faults={7: fault}))
+    saved = json.loads(f.read_text())
+    row = saved["exit_faults"]["7"]
+    minimal = {k: row[k] for k in ("since", "last", "symbol")}
+    f.write_text(json.dumps({**saved, "exit_faults": {"7": {**row, "added_later": 1}, "8": minimal}}))
+    back = store.load_orders()
+    assert back is not None and back.exit_faults[7] == fault and back.exit_faults_unread == ()
+    assert back.exit_faults[8].steps == {} and back.exit_faults[8].since == T0
+    f.write_text(json.dumps({k: v for k, v in saved.items() if k != "exit_faults"}))
+    older = store.load_orders()
+    assert older is not None and older.exit_faults == {} and older.exit_faults_unread == ()
+
+
 def test_every_persisted_record_model_has_a_compat_case():
     """A new persisted model must add a case above (and a default that is safe when missing, AGENT_STANDARDS S12)."""
     from goldbot.engine import dp_serve, sr_v4_inputs
     from goldbot.engine.geo_serve import GeoDecision
+    from goldbot.engine.store import ExitFault
     from goldbot.ops import learning_contract
     from goldbot.research import (
         arm_lifecycle,
@@ -551,6 +571,7 @@ def test_every_persisted_record_model_has_a_compat_case():
                # the engine's orders file: tests/test_engine_safety.py::
                # test_a_restart_after_a_rollback_loads_an_orders_file_a_newer_release_wrote
                SentOrder, OpenTrade, PendingClose,
+               ExitFault,              # the same file: test_saved_exit_faults_load_from_older_and_newer_orders_files
                # engine_<account>.json `schema_skew`: tests/test_schema_skew_health.py::
                # test_health_reads_a_skew_block_a_newer_engine_wrote
                SkewSummary,

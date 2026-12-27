@@ -168,6 +168,14 @@ def test_the_engines_published_reasons_decide_and_the_api_only_words_them():
     assert status(engine(**flags)).state == "open"
 
 
+def test_a_block_held_by_a_failing_exit_step_never_tells_the_owner_to_restart_the_engine():
+    """EXIT-FAULT-ESCALATION: a restart keeps that block; without a failing exit step the wording is as before."""
+    [plain] = status(engine(tick_error=True, entry_blocks=["tick_error"])).blocks
+    [held] = status(engine(tick_error=True, entry_blocks=["tick_error"], exit_faults=[{"position": 1}])).blocks
+    assert "restart the engine" in plain.fix
+    assert held.code == "tick_error" and "exit check" in held.text and "a restart does not clear it" in held.fix
+
+
 def test_an_engine_that_does_not_publish_its_reasons_is_never_shown_open():
     """An engine from before BACKLOG 43 (or a torn field): the API cannot say why, so it says it does not know."""
     for e in (engine(entry_blocks=None), {k: v for k, v in engine().items() if k != "entry_blocks"},

@@ -1,0 +1,5 @@
+id: X33
+requirement: 'EXIT-FAULT-ESCALATION (trading-safety review 2026-12-26): an exit step that raised for a position blocks every entry of the account (tick_error) until that same step succeeds for that position, or the position is gone, whichever book it is in and over a restart; a faster check that finds nothing never answers for it. Health FAILs, naming the ticket by its last four digits, symbol, arm and step, after 5 minutes without a success. The periodic reconcile never skips the rest of its pass, and an unreadable or missing GEO decision of an open ticket is such a fault. Exits are never gated. Not covered, registered as EXIT-SKIPPED-ON-FAILED-READ and due before any engine starts: exits skipped without raising, and stop moves whose raise is swallowed (reconcile, weekend rule)'
+status: implemented (PR 680, trading-safety GO 2026-12-27)
+code: goldbot/engine/exit_guard.py `each`, `STEPS`, `end_block`, `restore`, `published`; goldbot/engine/store.py `ExitFault`; goldbot/ops/checks/engine.py `_exits_failing`; goldbot/engine/geo_serve.py `_trail`; goldbot/engine/runner.py `_on_tick`
+test: tests/test_exit_fault_escalation.py
