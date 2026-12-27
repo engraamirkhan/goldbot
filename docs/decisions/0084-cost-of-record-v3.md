@@ -126,3 +126,16 @@ The quant review found that matched-only pricing selects on the outcome. Across 
 - **Sparse and missing cells keep the pooled floor.** A sparse v3 cell (fewer than FTB_MIN_FILLS fills or
   FTB_MIN_DAYS days) charges at least its broker's pooled cell of the same exit. A session or exit the table does not
   split reads the pooled cell. This differs from the v1 rule (ruling 1), which cannot price such cells.
+
+## Amendment 2026-12-27 (quant ruling 2026-12-26 section 4, findings COST-OF-RECORD-STALE and COST-TRIGGER-SELF-CLEARS)
+
+- **A fired trigger stays fired.** The nightly job keeps a due cell of the newest table, with the window that fired it,
+  until a newer version of its basis is loaded. Fills that age out, a skipped half and `not applicable` clear nothing.
+- **The minimum sample holds for v1 too.** The round trip and the stop overshoot are each judged on FTB_MIN_FILLS of their
+  own fills over FTB_MIN_DAYS session days; else that one is thin, not due.
+- **`cor-2026-12-27.1` (v1)** covers 2026-11-27T22:00 to 2026-12-16T22:00 UTC with the definitions of `cor-2026-12-02.1`.
+  Nothing charges it before COST-DEFAULT-REPIN, which quant signs.
+- **`.7` is not built yet.** Its window is 2026-11-08T22:00 to 2026-12-07T22:00 UTC: 2026-12-07 is ICM's 20th session day
+  with fills. It reads December bars, and the ruling (3a, 3d) wants the bar check repeated on the final December file
+  first, after the pull of 2027-01-02. `fill-to-bar --data-root <store>` applies option (b); without it the table is
+  built as `.5` and `.6` were, which is the report "without that rule".

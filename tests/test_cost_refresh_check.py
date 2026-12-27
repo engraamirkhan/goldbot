@@ -25,6 +25,8 @@ from tests.test_cost_of_record_v3 import BASE, _bars, _fill, _frame
 from tests.test_health import make_ctx
 
 ROOT = Path(__file__).resolve().parents[1]
+DEC02 = {"v3": ROOT / "config" / "cost_of_record_cor-2026-11-15.6.yaml",      # the newest tables of 2026-12-02
+         "v1": ROOT / "config" / "cost_of_record_cor-2026-12-02.1.yaml"}
 ATR = {"1m": 1.0, "5m": 2.0, "15m": 4.0}
 SLOT = pd.Timestamp("2026-12-02 00:05", tz="UTC")       # Wednesday: Tuesday's day is the last one complete
 NOW = SLOT + pd.Timedelta(hours=1)
@@ -515,7 +517,7 @@ def test_in_force_judges_the_newest_version_of_each_basis_not_the_pinned_default
     (superseded by .6). Point 6's refresh of a superseded table is the newer version itself."""
     got = CR.in_force()
     assert got == {"v3": ROOT / "config" / "cost_of_record_cor-2026-11-15.6.yaml",
-                   "v1": ROOT / "config" / "cost_of_record_cor-2026-12-02.1.yaml"}
+                   "v1": ROOT / "config" / "cost_of_record_cor-2026-12-27.1.yaml"}
 
 
 def test_in_force_a_window_inside_the_newest_tables_is_skipped_until_a_later_one_exists(tmp_path):
@@ -527,11 +529,11 @@ def test_in_force_a_window_inside_the_newest_tables_is_skipped_until_a_later_one
     _seed(state, pd.Timestamp("2026-12-01 09:00", tz="UTC"))
     acc = [SimpleNamespace(account_id="acct-icm", broker="icm")]
     out = CR.run(acc, state, Store(tmp_path / "data"), pd.Timestamp("2026-12-08 00:05", tz="UTC"), bars_path=None,
-                 stale_quote_s=20.0)
+                 stale_quote_s=20.0, tables=DEC02)
     assert out["v1"]["version"] == "cor-2026-12-02.1" and out["v1"]["skipped"] == CR.LATER_WINDOW
     assert out["v3"]["version"] == "cor-2026-11-15.6" and out["v3"]["skipped"] == CR.LATER_WINDOW
     later = CR.run(acc, state, Store(tmp_path / "data"), pd.Timestamp("2026-12-12 00:05", tz="UTC"), bars_path=None,
-                   stale_quote_s=20.0)
+                   stale_quote_s=20.0, tables=DEC02)
     assert later["v1"]["window"] == {"from_day": "2026-11-30", "to_day": "2026-12-11"}
     assert "skipped" not in later["v1"] and later["v1"]["n_fills"] == {"icm": 1}
 
@@ -550,7 +552,8 @@ def test_in_force_a_v1_version_after_the_first_is_read_as_its_builder_built_it(t
         return real(*a, **k)
     monkeypatch.setattr(C, "read_frames", spy)
     out = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"),
-                 pd.Timestamp("2026-12-12 00:05", tz="UTC"), bars_path=None, stale_quote_s=20.0)
+                 pd.Timestamp("2026-12-12 00:05", tz="UTC"), bars_path=None, stale_quote_s=20.0,
+                 tables={**DEC02, "v1@cor-2026-10-31.2": LEGACY["v1"]})
     # the newest v1 (builder definitions) and the consumers' cor-2026-10-31.2 (stop legs in the exit slip, quant C3)
     assert sorted(seen, key=str) == sorted([(False, 20.0, ["acct-icm"]), (True, None, [])], key=str)
     assert out["v1"]["definitions"] == CR.V1_DEFINITIONS_BUILDER.format(s=20.0)
@@ -563,7 +566,7 @@ def test_in_force_a_v1_table_built_at_another_stale_quote_threshold_is_skipped_n
     state.mkdir()
     _seed(state, pd.Timestamp("2026-12-01 09:00", tz="UTC"))
     out = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"),
-                 pd.Timestamp("2026-12-12 00:05", tz="UTC"), bars_path=None, stale_quote_s=30.0)
+                 pd.Timestamp("2026-12-12 00:05", tz="UTC"), bars_path=None, stale_quote_s=30.0, tables=DEC02)
     assert out["v1"]["version"] == "cor-2026-12-02.1"
     assert out["v1"]["skipped"] == ("table built with a 20 s stale-quote threshold, the job's is 30 s "
                                     "(risk.stale_tick_seconds): not like-for-like")
@@ -581,7 +584,7 @@ def test_in_force_judges_every_consumer_table_beside_the_newest():
     cor-2026-10-31.2 and cor-2026-11-15.5, so the job judges them under "<basis>@<version>" beside the newest."""
     got = CR.judged()
     assert got == {"v3": ROOT / "config" / "cost_of_record_cor-2026-11-15.6.yaml",
-                   "v1": ROOT / "config" / "cost_of_record_cor-2026-12-02.1.yaml",
+                   "v1": ROOT / "config" / "cost_of_record_cor-2026-12-27.1.yaml",
                    "v3@cor-2026-11-15.5": ROOT / "config" / "cost_of_record_v3.yaml",
                    "v1@cor-2026-10-31.2": ROOT / "config" / "cost_of_record.yaml"}
 
@@ -635,7 +638,7 @@ def test_in_force_an_overlapping_window_records_when_the_table_is_first_judged(t
     state.mkdir()
     _seed(state, pd.Timestamp("2026-12-01 09:00", tz="UTC"))
     out = CR.run([SimpleNamespace(account_id="acct-icm", broker="icm")], state, Store(tmp_path / "data"),
-                 pd.Timestamp("2026-12-08 00:05", tz="UTC"), bars_path=None, stale_quote_s=20.0)
+                 pd.Timestamp("2026-12-08 00:05", tz="UTC"), bars_path=None, stale_quote_s=20.0, tables=DEC02)
     for key in ("v1", "v3"):
         assert out[key]["skipped"] == CR.LATER_WINDOW
         assert out[key]["first_later_window"] == {"from_day": "2026-11-30", "to_day": "2026-12-11"}, out[key]

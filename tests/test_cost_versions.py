@@ -17,6 +17,7 @@ CONFIG = ROOT / "config"
 COSTS = CONFIG / "arm_costs.yaml"
 REPO = {"cor-2026-10-31.2": ("v1", "cost_of_record.yaml"),
         "cor-2026-12-02.1": ("v1", "cost_of_record_cor-2026-12-02.1.yaml"),
+        "cor-2026-12-27.1": ("v1", "cost_of_record_cor-2026-12-27.1.yaml"),
         "cor-2026-11-15.5": ("v3", "cost_of_record_v3.yaml"),
         "cor-2026-11-15.6": ("v3", "cost_of_record_cor-2026-11-15.6.yaml")}
 
@@ -29,9 +30,9 @@ def test_every_published_table_in_config_is_found_by_version_with_its_basis():
 
 
 def test_the_newest_version_per_basis_is_the_latest_measurement_window():
-    assert CV.newest("v1", CONFIG).version == "cor-2026-12-02.1"
+    assert CV.newest("v1", CONFIG).version == "cor-2026-12-27.1"
     assert CV.newest("v3", CONFIG).version == "cor-2026-11-15.6"
-    assert CV.newest("v1", CONFIG).measured_until == pd.Timestamp("2026-11-27T22:00:00+00:00")
+    assert CV.newest("v1", CONFIG).measured_until == pd.Timestamp("2026-12-16T22:00:00+00:00")
 
 
 def _table(version: str, end: str, *, v3: bool = False) -> str:
