@@ -369,7 +369,8 @@ def test_the_real_friday_rule_runs_with_the_account_unreadable_at_the_refreshs_o
 
 
 def test_a_bar_close_an_error_stopped_before_its_exits_stays_due(rig, monkeypatch) -> None:
-    eng, done = rig.eng, []
+    eng = rig.eng
+    done: list[pd.Timestamp] = []
     monkeypatch.setattr(eng, "on_bar_close", lambda due, t: _note(done, due, []))
     with monkeypatch.context() as m:
         m.setattr(bar_close.history, "after_close", lambda *a: None)
