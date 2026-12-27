@@ -84,7 +84,7 @@ def test_the_stress_line_of_a_v1_pin_is_never_better_than_its_charge() -> None:
 
 @pytest.mark.parametrize("version", ["cor-2026-10-31.2", "cor-2026-12-02.1"])
 def test_the_stress_line_of_the_earlier_v1_pins_is_unchanged(version: str) -> None:
-    """No cell of an earlier v1 table charges more than 0.70, so no recorded screen's stress line moves."""
+    """No priceable cell of an earlier v1 table charges more than 0.70, so no recorded screen's stress line moves."""
     costs = arms.load_costs(CONFIG / "arm_costs.yaml", version=version)
     ses = ["asia", "london", "newyork", ""]
     want = [(-4.0 - costs.charged_round_trip_usd("icm", s) - 0.70) / 4.0 for s in ses]

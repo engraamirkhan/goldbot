@@ -12,7 +12,8 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   first run seeds it from the stored job record, and the old code overwrites that record's v3 cells at that slot. If the
   deploy is later, the register row is the only record that v3 fired.
 - v3 `cor-2026-11-15.7` is not built. Its window is complete (2026-11-08 to 2026-12-07), but it waits for the final
-  December bar file (pull of 2027-01-02) and the bar check in ADR 0084; the carry-over date is 2027-01-09.
+  December bar file (pull of 2027-01-02) and the bar check in ADR 0084;
+  if no final file has arrived by 2027-01-09, the 12-26 copy is used under the same check.
 - Brain rebuild: a partial drill ran in a local container on 2026-12-27 (RUNBOOK 0.6 "Rebuild drill"): 148 s for the parts
   rehearsed. No clean health report was reached, and the VM, secrets, restic download, tunnel and engines were not
   rehearsed, so the 1 hour target is still unproven.

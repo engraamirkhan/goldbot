@@ -1025,6 +1025,8 @@ findings:
     # December bar file (pull of 2027-01-02) and the check in ADR 0084; fallback from 2027-01-09. Publishing .7 clears the
     # latch but does not cover the fills after 12-07 22:00: its note must judge them. Pass: .7 published and signed with
     # that carry-over read, then COST-DEFAULT-REPIN on main.
+    # Before the .7 build: `drop_stale_closes` refuses when any one account with fills has no exit leg or no decision row,
+    # with a test (quant 2026-12-27, B1).
     check: {fn: manual, params: {}}
 
   - id: TICK-BUDGET-FAIRNESS
@@ -1755,7 +1757,7 @@ findings:
     severity: medium
     due: 2027-01-15
     source: "quant review 2026-12-27: cor-2026-12-27.1 charges ICM New York 0.764 per stop, above OVERSHOOT_STRESS_USD (arms.py screen_net_r), so the stress result would read better than the charged one. No card pins this version on ICM before the fix. Pass: a v1 stress line charges max(0.70, the cell's charge), with a test on this table and a v3 pin unchanged"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-27, evidence: "a925338c: screen_net_r charges a v1 stress line max(0.70, the cell's overshoot charge); a v3 pin is unchanged. tests/test_cost_of_record_1227.py: on cor-2026-12-27.1 the ICM stress R is never above the charged R (New York charges 0.764), the ICM stress lines of cor-2026-10-31.2 and cor-2026-12-02.1 are unchanged, and so is cor-2026-11-15.6. Quant re-verify 2026-12-27: no priceable cell of an earlier v1 table charges above 0.70 (only the sparse, refused icm:USTEC), so no recorded result moves"}}
 
   - id: COST-V1-DAY-CLUSTER
     title: The next v1 cost version charges max(minute-clustered, day-clustered) upper bound

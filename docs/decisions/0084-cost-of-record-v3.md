@@ -156,4 +156,6 @@ The quant review found that matched-only pricing selects on the outcome. Across 
   12-18): its note runs `refresh_review` of `.7` on the fills sent 12-07 22:00 to 12-16 22:00 and names any due cell
   as an open trigger for `.8`.
 - **The v1 stress line** charges max(0.70, the cell's overshoot charge) (quant M2), since ICM New York now charges
-  0.764. No earlier v1 table charges more than 0.70, so no recorded stress line moves; a v3 pin is unchanged.
+  0.764. No priceable cell of an earlier v1 table
+  charges more than 0.70 (`cor-2026-12-02.1` has 1.366 for ICM USTEC New York, but it is sparse and refused), so no
+  recorded stress line moves; a v3 pin is unchanged.
