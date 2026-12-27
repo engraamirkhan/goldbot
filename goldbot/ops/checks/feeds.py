@@ -325,7 +325,8 @@ def _latched_cells(result: Any, *, every: bool = False) -> list[str]:
     out: list[str] = []
     for basis, versions in (held if isinstance(held, dict) else {}).items():
         half = result.get(basis)
-        now = half.get("due") if isinstance(half, dict) and isinstance(half.get("due"), list) else []
+        half = half if isinstance(half, dict) else {}
+        now = list(half.get("due") or [])
         for version, x in versions.items():
             by_window: dict[str, list[str]] = {}
             for cell, c in x["cells"].items():
