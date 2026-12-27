@@ -3,7 +3,9 @@ type, day-clustered upper bound charged, target-exit slippage floored at 0, read
 `arms.load_costs` and charged only to a screen that pins the v3 version."""
 from __future__ import annotations
 
+import json
 import sqlite3
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -540,3 +542,42 @@ def test_a_bar_folder_reads_only_gold_1m_files_and_refuses_a_duplicated_minute(t
     b.to_parquet(d / "xauusd_1m_tickstory_2026.parquet")
     with pytest.raises(ValueError, match="duplicate"):
         C.load_research_bars(d, lo, hi)
+
+
+def _closes(cids: Sequence[str], stamp: pd.Timestamp, *, late_s: float, kind: str = "time") -> tuple[pd.DataFrame,
+                                                                                                     pd.DataFrame]:
+    """(exit legs, decision rows): each order's close leg stamped `stamp`, its close attempt `late_s` after that."""
+    legs = pd.DataFrame({"ts_utc": [stamp] * len(cids), "client_order_id": list(cids), "position_id": None,
+                         "agent_id": "explore:S0", "side": 1, "requested": BASE, "filled": BASE, "kind": kind})
+    att = pd.DataFrame({"ts_utc": [stamp + pd.Timedelta(seconds=late_s)] * len(cids), "action": "close",
+                        "detail": [json.dumps({"ok": True, "retcode": 10009, "position": None, "client_order_id": c})
+                                   for c in cids]})
+    # `_close_attempts` pre-filters on the text "position"
+    return legs, att
+
+
+def test_a_fill_closed_on_a_stale_quote_is_quarantined_from_v3_and_counted() -> None:
+    """`.7` pre-registration (ADR 0084 amendment 2026-12-02 (b)): option (b) as in `read_frames`."""
+    at = DAY0 + pd.Timedelta(hours=1)
+    fills = [_fill(c, at, exit_px=BASE, reason="time") for c in ("fresh", "stale", "target", "nodec")]
+    stamp = at + pd.Timedelta(minutes=2)
+    parts = [_closes(["fresh"], stamp, late_s=1), _closes(["stale"], stamp, late_s=21),
+             _closes(["target"], stamp, late_s=900, kind="target")]
+    legs = pd.concat([p[0] for p in parts] + [_closes(["nodec"], stamp, late_s=1)[0]], ignore_index=True)
+    att = pd.concat([p[1] for p in parts], ignore_index=True)
+    kept, q = C.drop_stale_closes(fills, {"acct-a": legs}, {"acct-a": att}, 20.0)
+    assert [t.client_order_id for t in kept] == ["fresh", "target", "nodec"]
+    assert (q.threshold_s, q.n_stale, q.n_no_decision, q.n_negative_age) == (20.0, 1, 1, 0)
+    rows = _frame(8, 10, 0.1, "stop", broker="icm")
+    plain = C.build_fill_to_bar(rows, version="v", window_utc=("a", "b"), atr14={})
+    ruled = C.build_fill_to_bar(rows, version="v", window_utc=("a", "b"), atr14={}, stale=q)
+    assert "stale decision quote quarantined (1); threshold 20 s" in ruled["source"]
+    assert "stale" not in plain["source"] and {**ruled, "source": plain["source"]} == plain
+
+
+def test_v3_attempts_before_their_quotes_fail_the_build() -> None:
+    at = DAY0 + pd.Timedelta(hours=1)
+    legs, att = _closes(["a", "b"], at + pd.Timedelta(minutes=2), late_s=-60)
+    fills = [_fill(c, at, exit_px=BASE, reason="time") for c in ("a", "b")]
+    with pytest.raises(SystemExit, match="negative quote age"):
+        C.drop_stale_closes(fills, {"acct-a": legs}, {"acct-a": att}, 20.0)
