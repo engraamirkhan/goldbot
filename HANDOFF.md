@@ -5,6 +5,14 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- Cost of record: `cor-2026-12-27.1` (v1, 2026-11-27 to 2026-12-16) sits beside the older versions and is signed by quant.
+  No default charges it before COST-DEFAULT-REPIN. ICM New York stop overshoot now charges 0.764 USD/oz (was 0.202).
+  Terms, and the clustering rule for the next v1 version: ADR 0084, amendment 2026-12-27.
+- **Deploy before 2026-12-29 00:05 UTC.** A fired refresh trigger now stays due until a newer version is loaded, but the
+  first run seeds it from the stored job record, and the old code overwrites that record's v3 cells at that slot. If the
+  deploy is later, the register row is the only record that v3 fired.
+- v3 `cor-2026-11-15.7` is not built. Its window is complete (2026-11-08 to 2026-12-07), but it waits for the final
+  December bar file (pull of 2027-01-02) and the bar check in ADR 0084; the carry-over date is 2027-01-09.
 - Brain rebuild: a partial drill ran in a local container on 2026-12-27 (RUNBOOK 0.6 "Rebuild drill"): 148 s for the parts
   rehearsed. No clean health report was reached, and the VM, secrets, restic download, tunnel and engines were not
   rehearsed, so the 1 hour target is still unproven.
