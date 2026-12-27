@@ -54,6 +54,10 @@ HEALTH_EVERY_S = 60               # health checks + alert dedupe: a silent servi
 HEALTH_SLOW_S = 20.0              # a health pass longer than this logs a warning (it held the pump ~50 s, 2026-11-10)
 HEALTH_HANG_S = 240.0             # run_checks still running after this is logged as an error (before the dead man fails)
 HEALTH_STOP_S = 5.0               # at shutdown, wait this long at most for a cancelled health pass to end
+# first contact with Telegram at start: failed attempts retried with the library's growing pause (1.5 s to 26 s, about
+# 75 s in all). Before this one refused connection ended the service, and the restart rolled a deploy back (2026-12-26).
+# Bounded, so a lasting outage still ends the process (visible, systemd restarts it); a bad token is never retried.
+BOOTSTRAP_RETRIES = 8
 AUDIT_DRAIN_S = 10.0              # at shutdown, wait this long at most for audit rows still being written
 OUTCOME_TEXT = {"APPROVED": "✅ APPROVED", "REJECTED": "❌ REJECTED", "EXPIRED_UNAPPROVED": "⌛ EXPIRED"}
 
@@ -575,4 +579,5 @@ class TelegramBot:  # pragma: no cover - needs network + token
         await self.app.bot.send_message(update.effective_user.id, "stored in the keyring, thank you")
 
     def run(self) -> None:
-        self.app.run_polling()          # its shutdown runs _on_shutdown: pending audit rows are drained (bounded)
+        # its shutdown runs _on_shutdown: pending audit rows are drained (bounded)
+        self.app.run_polling(bootstrap_retries=BOOTSTRAP_RETRIES)
