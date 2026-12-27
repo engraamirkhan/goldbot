@@ -35,7 +35,27 @@ apt-get update -y -q && DEBIAN_FRONTEND=noninteractive apt-get install -y -q sys
 printf '[zram0]\nzram-size = min(ram, 4096)\ncompression-algorithm = zstd\nswap-priority = 100\n' \
   > /etc/systemd/zram-generator.conf
 systemctl daemon-reload
-systemctl start systemd-zram-setup@zram0.service
+# A buffer must not stop a rebuild (drill 2026-12-27: a kernel without the zram module ended the script here, 7 s in).
+# Some Oracle kernels ship the module only in linux-modules-extra. The generator makes /dev/zram0 and dev-zram0.swap at a
+# daemon-reload, and only when the module is there, so reload again after installing it. The setup unit only formats the
+# device; dev-zram0.swap turns the swap on. `swapon` then decides, not the units: whatever is wrong is a warning here
+# and again as the last lines. Never a disk swapfile instead (security review above).
+if ! modinfo zram >/dev/null 2>&1; then
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -q "linux-modules-extra-$(uname -r)" || true
+  modprobe zram || true
+  systemctl daemon-reload
+fi
+systemctl start systemd-zram-setup@zram0.service && systemctl start dev-zram0.swap || true
+SWAP_WARNING=
+swaps=$(swapon --show=NAME --noheadings || true)
+if ! grep -q '^/dev/zram' <<< "$swaps"; then
+  SWAP_WARNING="WARNING: no zram swap on kernel $(uname -r): fix it before the nightly jobs run (RUNBOOK 0.6 'Rebuild drill')"$'\n'
+fi
+other=$(grep -v '^/dev/zram' <<< "$swaps" | tr '\n' ' ' || true)
+if [ -n "${other// /}" ]; then
+  SWAP_WARNING+="WARNING: swap outside zram ($other): process memory holds tokens; swapoff it and take it out of /etc/fstab"$'\n'
+fi
+printf '%s' "$SWAP_WARNING"
 echo "vm.swappiness = 10" > /etc/sysctl.d/99-goldbot-swap.conf
 sysctl -q -p /etc/sysctl.d/99-goldbot-swap.conf || true
 
@@ -80,7 +100,7 @@ elif [ -n "$REF" ]; then          # a re-run never moves an installed tree; say 
   head=$(sudo -u goldbot -H git -C "$ROOT" rev-parse HEAD 2>/dev/null | tr -cd '0-9a-f' | head -c 40)
   [ "$head" = "$REF" ] || echo "WARNING: $ROOT is at $head, not $REF: left as it is (update it with sudo goldbot-deploy $REF)"
 fi
-sudo -u goldbot mkdir -p "$ROOT/state" "$ROOT/logs" "$ROOT/models" "$ROOT/data"
+sudo -u goldbot mkdir -p "$ROOT/state" "$ROOT/logs" "$ROOT/models" "$ROOT/data" "$ROOT/raw"   # raw/: broker_m1_copy
 sudo -u goldbot chmod 700 "$ROOT/state"   # the secrets file (no desktop keyring on a server) lives here, owner-only
 
 # Python 3.11 via uv (same minor version as CI)
@@ -113,7 +133,10 @@ chmod 755 /usr/local/bin/goldbot
 # bridge-tunnel@ (one per further account box) is installed, never enabled here: RUNBOOK 0.3b "Adding an account box";
 # run-job@ (a oneshot, one scheduled job now) is started by hand only: RUNBOOK "Re-running a scheduled job"
 for u in supervisor engine@ api scheduler telegram news bridge-tunnel bridge-tunnel@ run-job@; do install -m 644 "$OPS/systemd/goldbot-$u.service" /etc/systemd/system/; done
+# The weekly Dukascopy pull (ADR 0118); a rebuilt brain had none (drill 2026-12-27)
+install -m 644 "$OPS/systemd/goldbot-dukascopy-pull.service" "$OPS/systemd/goldbot-dukascopy-pull.timer" /etc/systemd/system/
 systemctl daemon-reload
+systemctl enable --now goldbot-dukascopy-pull.timer   # writes bar files only; first run next Saturday 04:20 UTC
 # Rollback floor (review MEDIUM-1): a release older than the engine watchdog never sends READY=1, so under
 # Type=notify it trades for up to TimeoutStartSec (15 min) and is then stopped, over and over. Seeded once with the
 # commit root installed these units from (root's own clone); a floor already there (the owner's) is left as it is.
@@ -179,3 +202,4 @@ if ! command -v cloudflared >/dev/null; then
   dpkg -i "$OPS_SRC/cloudflared.deb"
 fi
 echo "brain installed. Next: docs/RUNBOOK.md 'Free hosting on Oracle Cloud' (store secrets, then start services)."
+printf '%s' "$SWAP_WARNING"
