@@ -5,6 +5,11 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- Exits: a position whose exit step raises is now kept by name (`goldbot.engine.exit_guard`, saved with the open trades, one
+  table per book). Entries stay blocked until that step succeeds for that position or it is gone, over restarts too; health
+  `engine:<account>` FAILs after 5 minutes (RUNBOOK, "Exit step failing"). A new exit step goes into `exit_guard.STEPS`.
+  A step that runs only at its own bar close holds the block until that close.
+- The periodic reconcile is guarded, and a GEO ticket whose decision cannot be read, or is missing, blocks entries.
 - Refused closes: a close held over a market closure is retried within 5 s of the reopening (session table, or the first
   quote after a silence), counts are per book, and the stuck-close alert says what to do. CLOSE-RETRY-AT-OPEN is closed.
   An engine start is still barred by EXITS-PER-POSITION-TRY; FOREIGN-QUOTE-READ-CLIENT comes before an engine with several
