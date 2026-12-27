@@ -26,7 +26,7 @@ import pandas as pd
 from goldbot.base import FrozenRecord
 from goldbot.data.calendar import DEFAULT_SESSIONS, SessionTable
 from goldbot.engine import pilot
-from goldbot.engine.exit_guard import each
+from goldbot.engine.exit_guard import each, failed
 from goldbot.execution.broker import OrderResult, Position, Tick
 
 if TYPE_CHECKING:
@@ -134,6 +134,8 @@ def weekday_rule(eng: Engine, tick: Tick) -> bool:
                 res = eng.broker.modify(p.position_id, sl, p.tp)
             except Exception as e:        # one position never stops the others
                 log.exception("weekend tighten failed for position %s; retried on the next refresh", p.position_id)
+                failed(eng, "stop move", p.position_id, e)      # until the reconcile sees the stop at the broker
+                eng.note_tick_error(e)
                 res = OrderResult(ok=False, retcode=-1, order_id=None, position_id=p.position_id, filled_lots=0.0,
                                   price=None, message=repr(e))
             eng.decisions.append({"ts": time.time(), "action": "weekend_tighten", "position": p.position_id, "sl": sl,

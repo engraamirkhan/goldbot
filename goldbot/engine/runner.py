@@ -41,7 +41,7 @@ from goldbot.data.store import Store
 from goldbot.data.timeutil import feature_day, floor_tf, server_wall
 from goldbot.engine import (
     auto_entry,
-    below_floor,
+    bar_close,
     blackout,
     books,
     broker_bars,
@@ -63,7 +63,6 @@ from goldbot.engine import (
     pilot,
     policy_exits,
     risk_state,
-    shadow_replay,
     shadow_scoring,
     state_heartbeat,
     terminal_account,
@@ -320,6 +319,8 @@ class EngineConfig(shadow_scoring.ModelScoringConfig):     # shadow_score, model
 
 
 class Engine:
+    _kill_everything: bool      # engine/risk_state.py
+
     def __init__(self, cfg: EngineConfig, broker: Broker, agents: list[Specialist], models: dict[str, Model],
                  center: ApprovalCenter | None = None, allocator: RuleAllocator | None = None,
                  limits: RiskLimits | None = None, shadow_models: dict[str, tuple[str, Model]] | None = None,
@@ -709,29 +710,43 @@ class Engine:
             self._guard(lambda: self._reconcile(t.ts_utc))   # a fault never skips the rest of the pass
         self._guard(lambda: broker_bars.poll(self, t))   # after the exits; a failed rates call is no tick error
         sec = tf_seconds(self.cfg.decision_tf)
-        bar_close = pd.Timestamp((int(t.ts_utc.timestamp()) // sec) * sec, unit="s", tz="UTC")
+        bar_open = pd.Timestamp((int(t.ts_utc.timestamp()) // sec) * sec, unit="s", tz="UTC")
+        out, err = [], None     # an error here is raised after this pass's exits (EXIT-SKIPPED-ON-FAILED-READ)
+        try:
+            out = self._bars_and_account(t, bar_open)
+        except Exception as exc:        # noqa: BLE001
+            err = exc
+        self._guard(lambda: downtime.valid_pass(self, t))   # R1: a frozen stamp closes no bar; the hold still ends
+        self.last_bar_close = bar_open if self.broker_m1.held is None else self.last_bar_close   # a held close stays due
+        if err is None:
+            books.exploration_pass(self, t)    # after the exits and the bar close's decisions (+ key zones); never raises
+        else:
+            exploration.stops_only(self, t)    # no entry of a pass that raised; the pyramid groups' stops still move
+        self._flush_closed()               # after every exit of this tick has been sent
+        exit_guard.pass_done(self)
+        if err is not None:
+            raise err
+        return out
+
+    def _bars_and_account(self, t: Tick, bar_open: pd.Timestamp) -> list[dict]:
+        """`_on_tick`'s bar close when one is due, else the account refresh and the state write at their cadence."""
         out: list[dict] = []
-        due = broker_bars.hold(self, self._due_close(t, bar_close), t)   # waits at most 3 s for its last broker bar
+        due = broker_bars.hold(self, self._due_close(t, bar_open), t)   # waits at most 3 s for its last broker bar
         if due is not None:
             downtime.processed(self, due)   # saved before its decisions: a restart never decides it again (163)
-            self._rebuild_bars(until=due)   # every minute before the close is complete; none at or after it joins
+            self._guard(lambda: self._rebuild_bars(until=due))   # every minute before the close; none at or after it joins
             out = books.timed(self, "bars", self.on_bar_close, due, t)   # SRE 11-09 fix 4a: phase timed
             history.after_close(self, due)   # a finished background fill joins the bars; never raises
             self._last_state_write = t.ts_utc
             exit_guard.end_block(self, due)     # a whole clean decision bar closed and no exit fault stands
         elif self._reread_account or self._reread_hwm or self._last_state_write is None \
                 or (t.ts_utc - self._last_state_write).total_seconds() >= self.cfg.state_every_s:   # ADR 0016 re-read
-            self._rebuild_bars()            # completed minutes join the bars between closes, so their age is current
+            self._guard(self._rebuild_bars)     # completed minutes join between closes, so their age is current
             self._refresh_account(t)
             self._write_state()
             self._last_state_write = t.ts_utc
         elif self._state_heartbeat_due():
             self._guard(lambda: state_heartbeat.write(self))
-        self._guard(lambda: downtime.valid_pass(self, t))   # R1: a frozen stamp closes no bar; the hold still ends
-        self.last_bar_close = bar_close if self.broker_m1.held is None else self.last_bar_close   # a held close stays due
-        books.exploration_pass(self, t)    # after the exits and the bar close's decisions (+ key zones); never raises
-        self._flush_closed()               # after every exit of this tick has been sent
-        exit_guard.pass_done(self)
         return out
 
     def _state_heartbeat_due(self) -> bool:
@@ -873,76 +888,8 @@ class Engine:
         return out
 
     def on_bar_close(self, close_ts: pd.Timestamp, last_tick: Tick) -> list[dict]:
-        """Runs on every base (decision_tf) bar. Each agent decides on its own timeframe, so a 1h agent is
-        evaluated only at closes that complete a 1h bar; position management stays on the base clock (engine/below_floor.py)."""
-        self._rebuild_bars()
-        self._dq_bar_events, self._dq_pending = self._dq_pending, []   # this close decides on the bars it just saw
-        if self._dq_bar_events and self.store is not None:
-            books.append_dq(self, self._dq_bar_events)
-        complete = self.bars_1m[self.bars_1m["visible_at"] <= close_ts]
-        base = self._frame(complete, self.cfg.decision_tf, close_ts) if len(complete) >= 400 else None
-        if base is None:                       # too few bars to decide: exits still run (backlog 160, R124)
-            below_floor.manage(self, complete, close_ts)
-            return []
-        self._last_atr = float(base.atr.iloc[-1]) if np.isfinite(base.atr.iloc[-1]) else self._last_atr
-        try:
-            self._update_ladder(complete)
-        except Exception as exc:                 # noqa: BLE001 - reporting only: a bar close never fails on it
-            log.warning("milestone ATR not updated: %s", type(exc).__name__)
-        try:
-            self._refresh_account(last_tick)
-        except Exception:
-            # exits first (review L3): an account read that fails must not skip this bar's position management (time
-            # exits, policies); no entry is decided on this close, and the error propagates as before
-            self._manage_open(base.dec)
-            exploration.trail(self, close_ts)
-            raise
-        self._manage_open(base.dec)
-        exploration.trail(self, close_ts)    # H-80 BXR's runner stop and its virtual twins; never gated, never raises
-        self.center.sweep_expired()
-        err: Exception | None = None     # exits first (#1104 review): a failing regime/feature/decision skips entries only
-        try:
-            fam_w = self.allocator.weights(self._regime(base.X, close_ts)) if self.agents else {}   # agents' only input
-        except Exception as exc:                 # noqa: BLE001 - re-raised after this close's exits
-            err, fam_w = exc, {}
-        decisions: list[dict] = []
-        tfs = {a.timeframe for a in self.agents.values()} | {self.cfg.decision_tf}
-        tfs |= {t.timeframe for t in self.open.values() if t.policy is not None and t.timeframe}
-        frames: dict[str, _Frame] = {self.cfg.decision_tf: base}
-        if self.shadow is not None:            # open shadow trades keep ageing after their agent leaves the set
-            tfs |= {t.timeframe for b in self.shadow.books.values() for t in b.open}
-        gaps = history.window_gaps(self, complete)
-        shadow_replay.catch_up(self, complete, close_ts)   # backlog 165: before the trades advance; never raises
-        for tf in sorted(tfs, key=tf_seconds):
-            if tf != "1d" and int(close_ts.timestamp()) % tf_seconds(tf):
-                continue                       # cheap pre-check: this close does not complete an intraday bar of tf
-            fr = base if tf == self.cfg.decision_tf else self._frame(complete, tf, close_ts)
-            if fr is None or pd.Timestamp(fr.dec["visible_at"].iloc[-1]) != close_ts:
-                continue
-            frames[tf] = fr
-            self._manage_policies(tf, fr.dec, close_ts)
-            if books.warming(self):
-                continue                       # a non-gold book warming up from history: no decision (exits ran)
-            agents = [a for a in self.agents.values() if a.timeframe == tf]
-            if (refused := history.refuse(self, tf, fr, gaps, agents, close_ts)) is not None:
-                decisions += refused           # a hole in tf's window: no entry, live or shadow
-                continue
-            if err is None:
-                try:
-                    decisions += self._decide(tf, fr, agents, fam_w, close_ts, last_tick)
-                except Exception as exc:         # noqa: BLE001 - re-raised after this close's exits
-                    err = exc
-        self._blackout_close(complete, close_ts, frames)
-        if err is not None:
-            raise err                          # as before: a tick error, entries blocked until a clean close
-        cost_probe.step(self, close_ts, last_tick)       # ADR 0037: at most one min-lot probe, on a flat demo account
-        if self.book is self.primary:                    # gold's zones (the account's chart), display only
-            books.timed(self, "zones", key_zones.update, self, complete, close_ts)   # after its decisions; never raises
-        if self.shadow is not None:
-            self.shadow.save(close_ts)
-        self._write_state()
-        self.flush_journal()
-        return decisions
+        """Runs on every base (decision_tf) bar: its exits, whatever raises, then the decisions (engine/bar_close.py)."""
+        return bar_close.run(self, close_ts, last_tick)
 
     def _account_currency(self) -> str:
         """The deposit currency as the broker reports it, upper case; "" while unreadable. Read once: the terminal's
@@ -1454,9 +1401,9 @@ class Engine:
         downtime.age(self, live)       # bars_held (+ closes missed while down, backlog 161) and the time exits
         self._guard(lambda: self._reconcile(self.last_bar_close))      # a failure never skips the trails and policies
 
-    def _manage_policies(self, tf: str, dec: pd.DataFrame, close_ts: pd.Timestamp) -> None:
+    def _manage_policies(self, tf: str, dec: pd.DataFrame | None, close_ts: pd.Timestamp, **how: Any) -> None:
         """The exit policies at the close of a bar of `tf`: hard flat and trail (engine/policy_exits.py `manage`)."""
-        policy_exits.manage(self, tf, dec, close_ts)
+        policy_exits.manage(self, tf, dec, close_ts, **how)
 
     def _tighten_stop(self, pid: int, tr: OpenTrade, pos: Position, sl: float) -> None:
         """Only-tighter stop move (policy trail, exploration runner): `goldbot.execution.stop_moves.tighten_stop`."""
@@ -1706,8 +1653,10 @@ class Engine:
                     self._modify_backoff[p.position_id] = (fails + 1, now + pd.Timedelta(seconds=wait))
                 self.decisions.append({"ts": time.time(), "action": "reinstate_stops", "position": p.position_id, "sl": sl,
                                        "tp": tp, "ok": res.ok, "retcode": res.retcode})
-            elif tr.sl is None and p.sl is not None:
+                return
+            if tr.sl is None:
                 tr.sl = p.sl                  # adopted with a stop: that stop is the floor from now on
+            exit_guard.ok(self, "stop move", p.position_id)
         exit_guard.each(self, "reconciliation", {p.position_id: p for p in positions}, restore)
         exit_guard.gone(self, live := {p.position_id for p in positions})
         self._modify_backoff = {k: v for k, v in self._modify_backoff.items() if k in live}
@@ -1724,6 +1673,8 @@ class Engine:
             return self.broker.modify(pid, sl, tp)
         except Exception as e:                            # noqa: BLE001 - one position never stops the others
             log.warning("stop modify failed for position %s (%s); retried on a later reconcile", pid, type(e).__name__)
+            exit_guard.failed(self, "stop move", pid, e)      # entries blocked until the broker shows the stop
+            self.note_tick_error(e)
             return OrderResult(ok=False, retcode=-1, order_id=None, position_id=pid, filled_lots=0.0, price=None,
                                message=f"{MODIFY_RAISED}: {type(e).__name__}")
 
@@ -1811,6 +1762,16 @@ class Engine:
 
     # ------------------------------------------------------------------ helpers
     def _refresh_account(self, tick: Tick) -> None:
+        """The account read and the entry state judged on it. When a step raises, the exits it had not reached (the Friday
+        rule, the blackout read, the stage) still run (`bar_close.RefreshExits`); the error goes on to the caller."""
+        exits = bar_close.RefreshExits(self, tick)
+        try:
+            self._read_account(tick, exits)
+        except Exception:
+            exits.rest()
+            raise
+
+    def _read_account(self, tick: Tick, exits: bar_close.RefreshExits) -> None:
         acc = self.broker.account()
         if not terminal_account.check(self, acc):     # R1: another account's figures are never this one's
             return terminal_account.refused_refresh(self)
@@ -1828,6 +1789,7 @@ class Engine:
             st.day_start_equity = acc.balance
         if st.week_start_equity == 0:
             st.week_start_equity = acc.balance
+        exits.account = acc                     # the stage may be judged on this read from here on
         # exposure unknown: the last reading stays and entries are blocked below
         positions = self._read_positions("exposure kept from the last reading, entries blocked")
         if positions is not None:
@@ -1884,35 +1846,19 @@ class Engine:
                 sup, self.cfg.account_id, probe_only=self.cfg.probe_only)      # ADR 0037 amendment 4
             st.combined_size_down = bool(sup.get("size_down", False))
             st.owner_halt = self.center.bus.control().halted if self.center.bus is not None else False
-        if self.cfg.news_blackout:
-            ev = self._blackout(tick.ts_utc, now)
-            st.in_blackout, st.blackout_kind = ev is not None, (ev.get("kind") or "tier1") if ev else None
+        exits.blackout()
         self._entry_windows(tick.ts_utc, now, sessions)
         # design (Account classifier): a broker account trades by its measured class; Unknown (incl. not classified
         # yet) trades nothing, Standard is restricted in the gate. The paper broker has no account to classify.
         st.account_class = "raw" if self.cfg.mode == "paper" else self._account_class()
         st.drift_halt = bool(self._drift().get("system_halt"))
-        self._server_clock(now, tick)
+        exits.clock()
         books.after_refresh(self, tick, now)    # more than one book: its terms and rules, the account's exposure
         owner_mode = self.center.bus.control().approval_mode if self.center.bus is not None else None
         self.cfg.approval_mode = auto_entry.lock(self, owner_mode or self._account_approval, acc)   # ADR 0036 lock
         st.terminal_trade_mode = getattr(acc, "trade_mode", None)    # ADR 0106 review H1: real money by the terminal
-        st.equity_unconfirmed = self._equity_unconfirmed(acc, now)
         pilot.refresh(self, acc, now)        # ADR 0055: the live pilot's record and stop from the deals (engine/pilot.py)
-        stage = st.stage
-        if self.gate.stage_step(st, cost_probe._phase_file(self)) != stage:     # ADR 0097: frozen when unlimited
-            if st.stage == Stage.HALTED:
-                self._halted_at = now
-                self._kill_everything = True   # F1: decided before any I/O and saved just below, never one read's argument
-            # survives a restart at once; a failed save never raises, so it cannot skip or narrow the flatten below
-            self._save_risk_state_now("the stage change")
-        self.gate.rm_read(st)               # ADR 0106: two agreeing account reads at 2 % latch the day (review M1)
-        if st.rm_daily_stop != self._rm_daily_stop_saved:
-            # ADR 0106: the 2% stop survives a restart at once, whichever check latched it (a failed save retries here)
-            if self._save_risk_state_now("the real-money daily stop"):
-                self._rm_daily_stop_saved = st.rm_daily_stop
-        if st.stage == Stage.HALTED:
-            self._kill_switch(everything=stage != Stage.HALTED)
+        exits.stage()
         self._limits.after_stage(self, now)
         if self._propose_only_until is not None and now < self._propose_only_until:
             self.cfg.approval_mode = "propose"  # 30 days propose-and-approve after a re-arm

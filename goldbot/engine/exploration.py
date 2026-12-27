@@ -1534,6 +1534,13 @@ def on_pass(eng: Engine, tick: Tick) -> None:
         shadow_scoring.mark_pass(ex, False)
 
 
+def stops_only(eng: Engine, tick: Tick) -> None:
+    """A pass whose bar close or account refresh raised: the pyramid groups' stops alone, no signal read and no order
+    (an add is only queued; the RiskGate refuses it while the tick error stands). Never raises."""
+    if eng.exploration is not None:
+        _pyramid(eng, eng.exploration, eng._now(tick), tick)
+
+
 @registry_from_memory()
 def on_pass_slow(eng: Engine) -> None:
     """The active book's owed 15m+ part (`on_pass`), on the tick its 1m/5m part read this pass; none owed, nothing.

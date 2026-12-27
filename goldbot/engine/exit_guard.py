@@ -39,6 +39,9 @@ STEPS: dict[str, tuple[str, ...]] = {
     "kill switch close": (),
     "scale-out check": (),
     "reconciliation": (),
+    # a stop or target sent outside a trail (`Engine._reconcile_modify`, the weekend rule) that raised: only the reconcile
+    # that sees both at the broker ends it, never the send itself
+    "stop move": (),
     "scheduled probe hold": (),
     "probe yield": (),
     "exploration exit": (),
@@ -97,6 +100,19 @@ def failed(eng: Engine, what: str, pid: int, exc: Exception, symbol: str | None 
             f.agent, f.tracked = tr.agent_id, True
     except Exception:       # noqa: BLE001 - the tick error stands; the other positions still get their exits
         log.exception("exit fault of position %s not kept", pid)
+
+
+class RoundNotRun(RuntimeError):
+    """A round of an exit step could not start: the broker's positions could not be read."""
+
+
+def not_run(eng: Engine, what: str, positions: Mapping[int, Any]) -> None:
+    """The round of the exit step `what` did not run for these positions: a fault of each, and one tick error."""
+    if positions:
+        exc = RoundNotRun(what)
+        for pid in positions:
+            failed(eng, what, pid, exc)
+        eng.note_tick_error(exc)
 
 
 def failing(eng: Engine, what: str, pid: int) -> bool:
