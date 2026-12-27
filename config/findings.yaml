@@ -1716,7 +1716,7 @@ findings:
     severity: medium
     due: 2027-01-15
     source: "trading-safety review 2026-12-26 of the per-position exits: a fault now blocks entries until a clean bar, but nothing escalates when the same position fails on every pass, and a 1h policy that raises only at each 1h close lets the block clear on the 15m clock in between. Pass: health FAILs naming the position after 5 minutes of failures in a row, and the entry block holds until that position's step succeeds, each with a test, before an engine starts. Also from that review, low: the periodic reconcile in Engine._on_tick is not guarded, so a fault there skips the rest of that pass (the next one follows in under a second), and an unreadable GEO decision only logs a warning, so entries stay open while that ticket has no trail (all GEO arms are retired)"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-27, evidence: "a failing exit step is kept per position, step and book, saved with the open trades; no clean bar ends the entry block until that step succeeds for that position or the position is gone; a check that found a close due, a waiting retry, an unread book or a position missing from one read is no success; pyramid stop moves are covered through the real heal and move, until the broker shows the stop; saved faults that cannot be read never stop the start and block until the position is gone; health FAILs by the ticket's last four digits, symbol, arm and step after 5 minutes; the periodic reconcile is guarded; an unreadable or missing GEO decision blocks entries. Not covered, registered as EXIT-SKIPPED-ON-FAILED-READ, before any engine starts: exits skipped without raising, and stop moves whose raise is swallowed (reconcile, weekend rule). tests/test_exit_fault_escalation.py, tests/test_growth_pyramid.py; trading-safety GO on PR 680, 2026-12-27"}}
 
   - id: TELEGRAM-START-RETRY
     title: One refused connection while the Telegram service starts no longer ends it or rolls a deploy back
@@ -1768,11 +1768,11 @@ findings:
     check: {fn: manual, params: {}}
 
   - id: EXIT-SKIPPED-ON-FAILED-READ
-    title: A failed account, position or frame read never delays an exit
+    title: A failed account, position or frame read never delays an exit, and a raising stop move is never a success
     owner: implementer
     severity: medium
     due: 2027-01-15
-    source: "trading-safety review 2026-12-27 of the exit-fault branch (both on main before it). (a) A raising _refresh_account skips the time barrier and pyramid stops on every pass, and at a bar close the exit policies and blackout closes; the Friday rule and the drawdown trip wait for the account read. (b) An exit policy whose position read or frame fails is skipped until its next own close with no fault. Pass: with account() raising, the time barrier, pyramid stops, exit policies, blackout closes and the Friday rule still run, each with a test; a policy round that did not run is retried at the next base close, with entries blocked until it runs; the frame failure of one timeframe never skips another's; trading-safety GO, before any engine starts"
+    source: "trading-safety review 2026-12-27 of the exit-fault branch (both on main before it). (a) A raising _refresh_account skips the time barrier and pyramid stops on every pass, and at a bar close the exit policies and blackout closes; the Friday rule and the drawdown trip wait for the account read. (b) An exit policy whose position read or frame fails is skipped until its next own close with no fault. Pass: with account() raising, the time barrier, pyramid stops, exit policies, blackout closes and the Friday rule still run, each with a test; a policy round that did not run is retried at the next base close, with entries blocked until it runs; the frame failure of one timeframe never skips another's. (c) A stop move that raises inside Engine._reconcile_modify (reinstated or orphan stop) or weekend_lane.weekday_rule is swallowed, so the step counts as a success, clears a standing fault and leaves entries open. Pass: each raise is an exit fault of that position, ended only when the broker shows a stop at least as tight as the engine's (and the target, if that was lost) or the position is gone; the other positions still get their moves; a broker reject keeps its present backoff; tests through the real functions; trading-safety GO, before any engine starts"
     check: {fn: manual, params: {}}
 
   - id: EXIT-FAULT-RETRY
