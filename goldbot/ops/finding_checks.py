@@ -33,6 +33,7 @@ reported cant_check by the caller (`findings.evaluate`), never a pass.
                             offset) and the quote-age checks ok; a coverage gap (missing minutes) is not one
   github_issue_closed       a numbered issue is closed
   github_update_prs_fresh   no dependency update PR open longer than max_days
+  github_path_fresh         a path on the default branch was last changed at most max_days ago
   github_security           repository security features enabled (secret scanning, push protection, Dependabot)
   manual                    a step with no data trail: closed only by a dated entry with evidence in the register
                             (reviewed in its PR); use it only where nothing can be measured
@@ -77,6 +78,8 @@ class RepoReader(Protocol):
     def repository(self) -> dict[str, Any]: ...
 
     def open_pulls(self) -> list[dict[str, Any]]: ...
+
+    def newest_commit(self, path: str) -> dict[str, Any] | None: ...
 
 
 class FindingsContext(Record):
@@ -732,6 +735,27 @@ def github_update_prs_fresh(ctx: FindingsContext, p: UpdatePrParams) -> CheckRes
     if len(pulls) >= PULLS_PAGE:
         return CheckResult(verdict="cant_check", value=value, reason=f"{len(pulls)} open PRs: the list is cut off")
     return CheckResult(verdict="pass", value=value, reason=value)
+
+
+class PathFreshParams(FrozenRecord):
+    path: str = Field(..., min_length=1)
+    max_days: int = Field(..., ge=1)
+
+
+@register("github_path_fresh", PathFreshParams)
+def github_path_fresh(ctx: FindingsContext, p: PathFreshParams) -> CheckResult:
+    """The newest commit on the default branch that touched `path` is at most `max_days` old (CYCLE-STOPPED: the work
+    cycle writes a scorecard a day, so an old one means it stopped). No commit or no readable date is cant_check."""
+    if ctx.github is None:
+        return CheckResult(verdict="cant_check", reason="no github-token: GitHub not read")
+    commit = (ctx.github.newest_commit(p.path) or {}).get("commit") or {}
+    at = pd.to_datetime(str((commit.get("committer") or {}).get("date")), utc=True, errors="coerce")
+    if pd.isna(at):
+        return CheckResult(verdict="cant_check", reason=f"no dated commit of {p.path} on the default branch")
+    value = f"{p.path} last changed {at:%Y-%m-%d %H:%M} UTC"
+    fresh = (ctx.now - at) <= pd.Timedelta(days=p.max_days)
+    return CheckResult(verdict="pass" if fresh else "fail", value=value,
+                       reason=value if fresh else f"{value}, over {p.max_days} d ago")
 
 
 SecurityFeature = Literal["secret_scanning", "secret_scanning_push_protection", "dependabot_security_updates",

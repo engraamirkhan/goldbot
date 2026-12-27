@@ -367,8 +367,11 @@ def test_the_stale_quote_finding_reads_price_faults_not_coverage():
 
 class Reader:
     def __init__(self, issue: dict[str, Any] | None = None, repo: dict[str, Any] | None = None,
-                 pulls: list[dict[str, Any]] | None = None):
-        self._issue, self._repo, self._pulls = issue or {}, repo or {}, pulls or []
+                 pulls: list[dict[str, Any]] | None = None, commit: dict[str, Any] | None = None):
+        self._issue, self._repo, self._pulls, self._commit = issue or {}, repo or {}, pulls or [], commit
+
+    def newest_commit(self, path: str) -> dict[str, Any] | None:
+        return self._commit
 
     def open_pulls(self) -> list[dict[str, Any]]:
         return self._pulls
@@ -407,6 +410,19 @@ def test_an_update_pr_open_longer_than_a_week_fails(tmp_path):
     page = [_pull(n, 2, login="someone") for n in range(100)]
     assert got(*page).verdict == "cant_check"                                                      # cut-off list
     assert got(_pull(200, 9), *page[1:]).verdict == "fail"
+
+
+def test_a_stopped_cycle_shows_as_a_path_nobody_changed(tmp_path):
+    def got(commit):
+        return run("github_path_fresh", ctx(tmp_path, github=Reader(commit=commit)), path="docs/x", max_days=3)
+
+    def at(days):
+        return {"commit": {"committer": {"date": (NOW - pd.Timedelta(days=days)).isoformat()}}}
+    assert got(at(2.9)).verdict == "pass"
+    assert got(at(3.1)).verdict == "fail"
+    for unreadable in (None, {}, {"commit": None}, {"commit": {"committer": {"date": "soon"}}}):
+        assert got(unreadable).verdict == "cant_check"
+    assert run("github_path_fresh", ctx(tmp_path), path="docs/x", max_days=3).verdict == "cant_check"      # no token
 
 
 def test_github_security_fails_a_disabled_feature_and_cannot_check_without_admin_rights(tmp_path):

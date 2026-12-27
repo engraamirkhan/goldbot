@@ -584,8 +584,12 @@ findings:
     title: Bare-host brain rebuild rehearsed with the measured recovery time in the RUNBOOK
     owner: sre
     severity: low
-    due: 2026-12-31
+    due: 2027-01-15
     source: audit 2026-11-20 SRE risk 9
+    # 2026-12-27 partial drill (docs/RUNBOOK.md 0.6), re-dated from 2026-12-31: the steps that need no secret took 148 s in
+    # a local container; no clean health was reached, so there is no recovery time. A full drill needs a spare free host
+    # and the backup keys by their documented route. If neither exists by the due date, record the 1 h target as
+    # unproven; do not close this row
     check: {fn: manual, params: {}}
 
   - id: SRE-STUCK-ALERTS
@@ -1701,4 +1705,37 @@ findings:
     severity: medium
     due: 2027-01-15
     source: "trading-safety review 2026-12-26 of the per-position exits: a fault now blocks entries until a clean bar, but nothing escalates when the same position fails on every pass, and a 1h policy that raises only at each 1h close lets the block clear on the 15m clock in between. Pass: health FAILs naming the position after 5 minutes of failures in a row, and the entry block holds until that position's step succeeds, each with a test, before an engine starts. Also from that review, low: the periodic reconcile in Engine._on_tick is not guarded, so a fault there skips the rest of that pass (the next one follows in under a second), and an unreadable GEO decision only logs a warning, so entries stay open while that ticket has no trail (all GEO arms are retired)"
+    check: {fn: manual, params: {}}
+
+  - id: TELEGRAM-START-RETRY
+    title: One refused connection while the Telegram service starts no longer ends it or rolls a deploy back
+    owner: sre
+    severity: medium
+    due: 2027-01-08
+    source: "deploy of 2026-12-26 18:20 UTC: one ConnectError during the bot's start ended the process, the restart fell inside the deploy watch and a good release was rolled back. Pass: the first contact is retried (about 75 s when refused, 45 s on timeouts), bounded so a lasting outage still ends the process, a bad token is not retried, with a test"
+    check: {fn: file_text, params: {patterns: ["goldbot/telegram/bot.py"], regex: "run_polling\\(bootstrap_retries=BOOTSTRAP_RETRIES\\)", expect: present}}
+
+  - id: CYCLE-STOPPED
+    title: The unattended work cycle has delivered within the last three days
+    owner: sre
+    severity: high
+    due: 2027-01-03
+    source: "scorecard 2026-12-27: health work_cycle has never started because the launcher, outside this repo, does not call the heartbeat script, so a cycle that stops (CYCLE-SIGNIN-EXPIRY) would go unnoticed. The brain now reads it from GitHub: the cycle commits one scorecard a day, and a regression of this row is told on issue 34 and Telegram. Three days, because single missed days have happened with a working cycle; the check runs once a day, so the alert comes 3 to 4 days after the last scorecard. It assumes a daily scorecard: if maintenance mode (2027-01-16) writes fewer, change max_days in the same PR"
+    check: {fn: github_path_fresh, params: {path: docs/process/scorecards, max_days: 3}}
+
+  - id: CYCLE-STOPPED-GITHUB-BLIND
+    title: A stopped work cycle is told even while GitHub cannot be read
+    owner: sre
+    severity: medium
+    due: 2027-01-08
+    source: "code review 2026-12-27 of CYCLE-STOPPED: a closed row keeps its state on cant_check, so if the brain's GitHub token ends and the cycle stops, nothing is told; the urgent Telegram text is queued only after the GitHub comment succeeds. Pass: the last commit date read is stored and the row fails once it is older than max_days even with GitHub unreadable, and the urgent Telegram text goes out when the GitHub post fails, each with a test"
+    check: {fn: manual, params: {}}
+
+  - id: SEC-8
+    title: Host configuration item from the 2026-12-27 rebuild drill (see private notes)
+    owner: sre
+    severity: medium
+    due: 2027-01-15
+    source: private audit notes, rebuild drill 2026-12-27
+    private: true
     check: {fn: manual, params: {}}
