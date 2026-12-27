@@ -1766,3 +1766,19 @@ findings:
     due: 2027-03-31
     source: "ADR 0084 amendment 2026-12-27: applies to windows starting at or after 2026-12-16 22:00 UTC, so it is due before the next v1 build in any case. Pass: the builder does it for the round trip and the overshoot, states it in `interval`, and still reproduces cor-2026-12-02.1 and cor-2026-12-27.1 byte for byte, with a test"
     check: {fn: manual, params: {}}
+
+  - id: EXIT-SKIPPED-ON-FAILED-READ
+    title: A failed account, position or frame read never delays an exit
+    owner: implementer
+    severity: medium
+    due: 2027-01-15
+    source: "trading-safety review 2026-12-27 of the exit-fault branch (both on main before it). (a) A raising _refresh_account skips the time barrier and pyramid stops on every pass, and at a bar close the exit policies and blackout closes; the Friday rule and the drawdown trip wait for the account read. (b) An exit policy whose position read or frame fails is skipped until its next own close with no fault. Pass: with account() raising, the time barrier, pyramid stops, exit policies, blackout closes and the Friday rule still run, each with a test; a policy round that did not run is retried at the next base close, with entries blocked until it runs; the frame failure of one timeframe never skips another's; trading-safety GO, before any engine starts"
+    check: {fn: manual, params: {}}
+
+  - id: EXIT-FAULT-RETRY
+    title: An exit step that failed once is retried at each base close, not only at its own next close
+    owner: implementer
+    severity: medium
+    due: 2027-01-15
+    source: "trading-safety review 2026-12-27: with EXIT-FAULT-ESCALATION one brief raise in a step that runs only at a 1h, 4h or 1d close blocks the whole account until that step's next close. Pass: the failed step is retried for that position at each following base close, never cleared by time alone; blackout re-score failures, a scale-out out of retries and a runner with unknown terms are named faults. Before any arm with a policy or trail of 1h or slower sends orders"
+    check: {fn: manual, params: {}}
