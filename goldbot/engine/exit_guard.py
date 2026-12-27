@@ -34,8 +34,8 @@ K = TypeVar("K", int, str)        # a position id, or an order's client id
 STEPS: dict[str, tuple[str, ...]] = {
     "stop check": ("engine stop close",),
     "engine stop close": ("stop check",),
-    "close retry": ("engine stop close", "kill switch close", "probe yield", "exploration exit", "pyramid stops",
-                    "runner trail", "geo-v1 level", "geo-v1 trail"),
+    "close retry": ("stop check", "engine stop close", "kill switch close", "probe yield", "exploration exit",
+                    "pyramid stops", "runner trail", "geo-v1 level", "geo-v1 trail"),
     "kill switch close": (),
     "scale-out check": (),
     "reconciliation": (),
@@ -55,7 +55,13 @@ STEPS: dict[str, tuple[str, ...]] = {
     "geo-v1 trail": ("geo-v1 level",),
     "weekend rule": ("weekend flatten",),
     "weekend flatten": ("weekend rule",),
+    # no step: a fault saved before a restart that cannot be read (`restore`). Only the position's end ends it
+    "saved exit faults": (),
 }
+
+
+class UnreadableFault(ValueError):
+    """The saved exit fault of an open position cannot be read: which step failed, and since when, is not known."""
 
 
 def each(eng: Engine, what: str, positions: Mapping[K, T], step: Callable[[T], object], due: Container[K] = ()) -> bool:
@@ -91,6 +97,12 @@ def failed(eng: Engine, what: str, pid: int, exc: Exception, symbol: str | None 
             f.agent, f.tracked = tr.agent_id, True
     except Exception:       # noqa: BLE001 - the tick error stands; the other positions still get their exits
         log.exception("exit fault of position %s not kept", pid)
+
+
+def failing(eng: Engine, what: str, pid: int) -> bool:
+    """Whether the exit step `what` of position `pid` raised and has not succeeded since."""
+    f = eng._exit_stuck.get(pid)
+    return f is not None and what in f.steps
 
 
 def ok(eng: Engine, what: str, pid: int) -> None:
@@ -140,14 +152,23 @@ def end_block(eng: Engine, due: pd.Timestamp) -> None:
         eng._write_state()
 
 
-def restore(eng: Engine, saved: Mapping[int, ExitFault]) -> None:
+def restore(eng: Engine, saved: Mapping[int, ExitFault], unread: tuple[str, ...] = ()) -> None:
     """At start (`Engine._load_orders`, after the closes missed while down were taken out): the active book's faults as they
-    were saved, and the entry block with them. A step this release does not have can never succeed: dropped."""
+    were saved, and the entry block with them. A step this release does not have can never succeed: dropped. A saved fault that
+    cannot be read (`unread`, its ids as saved) becomes one of the open position it names, or of every open position when it
+    names none: no step can be known to have succeeded for it, so it ends with the position."""
     for f in saved.values():
         if unknown := sorted(set(f.steps) - set(STEPS)):
             log.warning("restart: exit fault of a step this release does not have dropped: %s", ", ".join(unknown))
             f.steps = {k: v for k, v in f.steps.items() if k in STEPS}
     eng._exit_stuck = {pid: f for pid, f in saved.items() if _stands(f, pid, eng.open)}
+    if unread:
+        named = {int(k) for k in unread if k.isdecimal()}
+        pids = sorted(named & set(eng.open) if len(named) == len(unread) else eng.open)
+        log.error("restart: saved exit faults cannot be read (%d); entries blocked until %d open position(s) are gone",
+                  len(unread), len(pids))
+        for pid in pids:
+            failed(eng, "saved exit faults", pid, UnreadableFault())
     if not (faults := list(eng._exit_stuck.values())):
         return
     since, last = min(f.since for f in faults), max(f.last for f in faults)

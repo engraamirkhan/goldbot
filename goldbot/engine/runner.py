@@ -2311,7 +2311,7 @@ class Engine:
         # open trades the broker no longer has were closed while the engine was down: recorded once their exit deal
         # is seen (a trade recorded before the restart is skipped by position id)
         self._sweep_closed(set(positions))
-        exit_guard.restore(self, snap.exit_faults)
+        exit_guard.restore(self, snap.exit_faults, snap.exit_faults_unread)
         self._save_orders()
 
     def _resolve_sent(self, cid: str, rec: SentOrder, positions: dict[int, Position]) -> None:

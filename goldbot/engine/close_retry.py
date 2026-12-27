@@ -358,13 +358,16 @@ def stop_check(eng: Engine, t: Tick) -> None:
     now = t.ts_utc
     reopened(eng, t)
     through: dict[int, tuple[int, OpenTrade]] = {}
+    undone: set[int] = set()        # through its stop, or its close due, and not closed yet: no success of this check
 
     def judge(x: tuple[int, OpenTrade]) -> None:
         pid, tr = x
-        if tr.sl is not None and tr.side * ((t.bid if tr.side > 0 else t.ask) - tr.sl) <= 0 \
-                and not eng._retry_wait(pid, now):
+        hit = tr.sl is not None and tr.side * ((t.bid if tr.side > 0 else t.ask) - tr.sl) <= 0
+        if hit or pid in eng._close_due:
+            undone.add(pid)
+        if hit and not eng._retry_wait(pid, now):
             through[pid] = x
-    each(eng, "stop check", {pid: (pid, tr) for pid, tr in eng.open.items()}, judge, due=through)
+    each(eng, "stop check", {pid: (pid, tr) for pid, tr in eng.open.items()}, judge, due=undone)
     if not through:
         return
     if terminal_account.changed(eng):     # R1: by ticket, exits never gated
@@ -380,7 +383,7 @@ def stop_check(eng: Engine, t: Tick) -> None:
         if pos is None or (pos.sl is not None and tr.sl is not None and tr.side * (tr.sl - pos.sl) <= 1e-9):
             return                                        # gone, or the broker's stop is at least as tight
         eng._try_close(pid, "engine_stop_close", now, sl=tr.sl, broker_sl=pos.sl)
-    each(eng, "engine stop close", through, close)
+    each(eng, "engine stop close", {pid: x for pid, x in through.items() if pid in live}, close)
     eng._close_backoff = {k: v for k, v in eng._close_backoff.items() if k in eng.open or k in eng._close_due}
     eng._save_orders()
 

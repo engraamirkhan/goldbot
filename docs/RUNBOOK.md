@@ -1900,8 +1900,13 @@ that position or the position is gone. A step that runs only at a bar close (a 1
 rule) is tried again at its next such close, so the block can last that long. The other exits, and the broker's own stop and
 target, keep working. A restart does not clear it: the fault is saved with the open trades.
 1. Read the engine log for `<step> of position ... raised`, and the `exit_faults` rows of the engine state file.
-2. Fix the cause and deploy. The block ends at the first clean bar after the step succeeds.
+   One bridge time-out (`TimeoutError`, `BridgeUnavailable`) and no more of them needs no fix and no deploy: the block ends
+   by itself at the first clean bar after the step's next close (up to 1 h for a 1h policy, 4 h or a day for a longer one).
+2. Anything that repeats: fix the cause and deploy. The block ends at the first clean bar after the step succeeds.
 3. If it cannot be fixed soon, close the position by hand in the terminal: once it is gone the block ends the same way.
+The step "saved exit faults (UnreadableFault)": after a restart the saved faults of these positions could not be read, so
+which step failed is not known. The engine runs and all exits work; entries stay blocked until each named position is gone,
+by its own exit or closed by hand. A further restart does not end it.
 "Cannot be read" (WARN): the engine could not write or health could not read a row; look for `exit faults not published`.
 
 ### Demo risk limits (ADR 0032)

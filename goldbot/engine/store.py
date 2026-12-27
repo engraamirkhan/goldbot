@@ -144,6 +144,23 @@ class OrdersSnapshot(FrozenRecord):
     # EXIT-FAULT-ESCALATION: the exit steps that raised and have not succeeded since, by position, so a restart does not
     # end their entry block. Written only while there is one
     exit_faults: dict[int, ExitFault] = Field(default_factory=dict)
+    # the ids of saved faults that could not be read (never written; "*": none of them could)
+    exit_faults_unread: tuple[str, ...] = ()
+
+
+def _load_faults(raw: Any, source: str) -> tuple[dict[int, ExitFault], tuple[str, ...]]:
+    """The saved exit faults, and the ids of those that cannot be read. Never raises, unlike the rest of the file: a start
+    refused for them would switch off every exit; `exit_guard.restore` keeps the entries blocked instead."""
+    if not isinstance(raw, dict):
+        return {}, ("*",)
+    faults: dict[int, ExitFault] = {}
+    unread: list[str] = []
+    for k, v in raw.items():
+        try:
+            faults[int(k)] = load_record(ExitFault, v, source=source)
+        except (TypeError, ValueError):
+            unread.append(k)
+    return faults, tuple(unread)
 
 
 class RiskSnapshot(FrozenRecord):
@@ -242,9 +259,9 @@ class JsonEngineStore:
         closing = [load_record(PendingClose, v, source=src) for v in d.get("closing", [])]
         records_lost = [int(x) for x in d.get("records_lost", [])]
         closed_through = pd.Timestamp(d["closed_through"]) if d.get("closed_through") else None
-        faults = {int(k): load_record(ExitFault, v, source=src) for k, v in d.get("exit_faults", {}).items()}
+        faults, unread = _load_faults(d.get("exit_faults", {}), src)
         return OrdersSnapshot(sent=sent, open=open_, closing=closing, records_lost=records_lost,
-                              closed_through=closed_through, exit_faults=faults)
+                              closed_through=closed_through, exit_faults=faults, exit_faults_unread=unread)
 
     def save_risk(self, s: RiskSnapshot) -> None:
         payload = {"last_reset": s.last_reset.isoformat() if s.last_reset is not None else None,

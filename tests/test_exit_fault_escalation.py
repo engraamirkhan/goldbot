@@ -138,6 +138,59 @@ def test_a_position_that_is_due_and_not_closed_is_not_cleared_by_the_check_that_
     assert not exit_guard.standing(eng)
 
 
+def _fault(eng: Engine, pid: int) -> dict[str, Any] | None:
+    return next((x for x in exit_guard.published(eng).get("exit_faults", []) if x["position"] == pid), None)
+
+
+def test_a_stop_close_that_raises_on_every_try_keeps_its_age_across_the_retry_wait_and_the_block(held, monkeypatch) -> None:
+    """Review M1: a position waiting CLOSE_RETRY_MIN_S for its next try was counted as a success of the stop check."""
+    eng, pb, bad, _ = held
+    eng.open[bad].flat_at, eng.open[bad].sl = None, 2500.0
+
+    def boom(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("x")
+    monkeypatch.setattr(pb, "close", boom)
+    monkeypatch.setattr(pb, "modify", boom)                 # the broker's stop stays looser
+    monkeypatch.setattr(close_retry, "refused", boom)
+    for i in range(60 * 60 // 5):                           # an hour, four passes in each retry second
+        for part in (0.0, 0.25, 0.5, 0.75):
+            if part and i % 60:
+                continue
+            eng.on_tick(_tick(_at(1) + pd.Timedelta(seconds=5 * i + part)))
+            row = _fault(eng, bad)
+            assert row is not None and row["since"] == _at(1).isoformat() and _blocked(eng)
+
+
+@pytest.mark.parametrize("due", [True, False])
+def test_a_position_through_its_stop_whose_close_backs_off_keeps_its_fault(held, due) -> None:
+    eng, _, bad, _ = held
+    eng.open[bad].flat_at, eng.open[bad].sl = None, 2500.0
+    eng._last_tick = _tick(_at(0))
+    exit_guard.failed(eng, "engine stop close", bad, ValueError())
+    if due:
+        eng._close_due[bad] = ("engine_stop_close", {"symbol": "XAUUSD"}, _at(0))
+    for s in range(1, 60):
+        eng._close_backoff[bad] = (5, _at(90))
+        close_retry.stop_check(eng, _tick(_at(s)))
+        exit_guard.pass_done(eng)
+        exit_guard.end_block(eng, _at(s))
+        row = _fault(eng, bad)
+        assert row is not None and row["since"] == _at(0).isoformat()
+
+
+def test_a_position_through_its_stop_missing_from_one_book_read_keeps_its_fault(held, monkeypatch) -> None:
+    """Safety F3: nothing was closed and no stop was seen."""
+    eng, pb, bad, good = held
+    eng.open[bad].flat_at, eng.open[bad].sl = None, 2500.0
+    exit_guard.failed(eng, "engine stop close", bad, ValueError())
+    monkeypatch.setattr(eng, "_read_positions", lambda *a, **k: [p for p in pb.positions() if p.position_id == good])
+    close_retry.stop_check(eng, _tick(_at(2)))
+    assert exit_guard.standing(eng)
+    monkeypatch.undo()
+    close_retry.stop_check(eng, _tick(_at(3)))              # listed again: closed
+    assert bad not in eng.open and not exit_guard.standing(eng)
+
+
 def test_a_position_missing_from_one_book_read_does_not_count_as_a_success_of_its_policy(held, monkeypatch) -> None:
     eng, pb, bad, good = held
     _run(eng, 1)
@@ -223,6 +276,55 @@ def test_a_restart_keeps_the_block_and_the_age_of_the_fault_until_the_step_succe
     assert not _blocked(again)
     again._save_orders()
     assert "exit_faults" not in json.loads((tmp_path / "orders_icm-demo.json").read_text())
+
+
+@pytest.mark.parametrize("kind", ["null", "list", "text", "bad row", "bad id"])
+def test_saved_faults_that_cannot_be_read_never_stop_the_start_and_block_until_the_position_is_gone(
+        held, tmp_path, monkeypatch, kind) -> None:
+    """Safety F5: an engine that does not start runs no exit at all."""
+    eng, pb, bad, good = held
+    eng.open[bad].flat_at = None
+    eng._save_orders()
+    path = tmp_path / "orders_icm-demo.json"
+    saved = json.loads(path.read_text())
+    saved["exit_faults"] = {"null": None, "list": [], "text": "x", "bad row": {str(bad): {"steps": {"stop check": "X"}}},
+                            "bad id": {"x": {}}}[kind]
+    path.write_text(json.dumps(saved))
+    again = _restarted(tmp_path, pb, monkeypatch)
+    named = {bad} if kind == "bad row" else {bad, good}      # which position is not known: each that is open
+    rows = exit_guard.published(again)["exit_faults"]
+    assert {x["position"] for x in rows} == named and _blocked(again)
+    assert {step for x in rows for step in x["steps"]} == {"saved exit faults"} and rows[0]["agent"] == "trend_1h"
+    _run(again, 1, 16, 31, 46, 61, 76)                      # no step can answer for what is not known
+    assert _blocked(again)
+    third = _restarted(tmp_path, pb, monkeypatch)
+    assert _blocked(third) and {x["position"] for x in exit_guard.published(third)["exit_faults"]} == named
+    for pid in named:
+        assert third._try_close(pid, "time_exit", None).ok
+    _run(third, 91, 106, 121)
+    assert not _blocked(third)
+
+
+def test_one_saved_fault_that_cannot_be_read_never_hides_another(held, tmp_path, monkeypatch) -> None:
+    eng, pb, bad, good = held
+    _run(eng, 1)
+    eng._save_orders()
+    path = tmp_path / "orders_icm-demo.json"
+    saved = json.loads(path.read_text())
+    saved["exit_faults"][str(good)] = {"steps": 3}
+    path.write_text(json.dumps(saved))
+    again = _restarted(tmp_path, pb, monkeypatch)
+    assert {x["position"]: list(x["steps"]) for x in exit_guard.published(again)["exit_faults"]} == {
+        bad: ["exit policy"], good: ["saved exit faults"]}
+
+
+def test_saved_faults_that_cannot_be_read_with_nothing_open_block_nothing(tmp_path) -> None:
+    pb = PaperBroker(equity=10_000)
+    eng = _engine(tmp_path, pb)
+    eng._save_orders()
+    path = tmp_path / "orders_icm-demo.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "exit_faults": None}))
+    assert not _blocked(_engine(tmp_path, pb))
 
 
 def test_a_position_closed_while_the_engine_was_down_blocks_nothing(held, tmp_path, monkeypatch) -> None:

@@ -271,10 +271,13 @@ def pyramid(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick) -> None
                 g = group(eng, ex, arm, gid, now)
                 if g is None:
                     continue
-                heal(eng, ex, arm, g, now)
+                undone = set(heal(eng, ex, arm, g, now) or ()) | _unconfirmed(eng, held)
                 healed.add(gid)                           # a fault past here only costs an add
                 for u, _ in held:
-                    exit_guard.ok(eng, "pyramid stops", u.position_id)
+                    if u.position_id not in undone:
+                        exit_guard.ok(eng, "pyramid stops", u.position_id)
+                if undone:
+                    continue                              # no add, and no level spent, while a stop is not moved
                 if warming or arm.arm_id in ex.retired or any(s.group_id == gid for s in ex.queue) \
                         or not any(u.add_no == 0 for u, _ in held):
                     continue                              # no entry, one already waiting, or the first unit is gone
@@ -298,49 +301,73 @@ def pyramid(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick) -> None
             del cache[gid]
 
 
-def heal(eng: Engine, ex: Exploration, arm: Arm, g: Group, now: pd.Timestamp, force: bool = False) -> None:
+def heal(eng: Engine, ex: Exploration, arm: Arm, g: Group, now: pd.Timestamp, force: bool = False) -> set[int]:
     """Hold the group to one unit at its stops: when its loss at the stops is above `g.budget` (a cent a lot of
     rounding allowed; `force`: always, after an add's fill), the earlier units' stops move to `group_stop`, only ever
     tighter (`Engine._tighten_stop`: a close at market when the price is already through it). Exits are never gated:
-    this runs on every pass whatever the entry state."""
+    this runs on every pass whatever the entry state. Returns the units whose stop move raised, or every unit when a move
+    was needed and none was tried (no stop known, the book not read): no success for them."""
     held = open_units(eng, arm, g.group_id).get(g.group_id, [])
     units = [u for u, _ in held]
     loss = group_loss(units, g.side)
     if len(units) < 2 or (not force and loss is not None and loss <= g.budget + eng.cfg.point * sum(u.lots for u in units)):
-        return
+        return set()
     level = group_stop(units, g.budget, g.side)
+    every = {u.position_id for u in units}
     if level is None:
-        return
+        return every
     stop = tighter_round(level, g.side, eng.cfg.point, eng.cfg.price_digits)
     newest = max(u.add_no for u in units)
     earlier = [(u.position_id, tr) for u, tr in held if u.add_no != newest]
     if all(tr.sl is not None and g.side * (tr.sl - stop) >= -1e-9 for _, tr in earlier):
-        return
+        return set()
     positions = eng._read_positions("pyramid stops moved on the next pass")
     if positions is None:
-        return
-    move(eng, g, stop, earlier, {p.position_id: p for p in positions}, now)
+        return every
+    return move(eng, g, stop, earlier, {p.position_id: p for p in positions}, now)
+
+
+def _unconfirmed(eng: Engine, held: list[tuple[Unit, OpenTrade]]) -> set[int]:
+    """The units with a failed stop move whose broker stop is not seen at the engine's yet. The engine's copy takes the
+    level before `modify` is sent, so after one that raised `heal` has nothing left to move and the reconcile sends it
+    again; only the broker's own stop shows that it got there. Reads the book only while there is such a unit."""
+    failing = {u.position_id: tr for u, tr in held if exit_guard.failing(eng, "pyramid stops", u.position_id)}
+    if not failing:
+        return set()
+    seen = eng._read_positions("the pyramid's failed stop moves are looked at again next pass")
+    at = {p.position_id: p.sl for p in seen or ()}
+    return {pid for pid, tr in failing.items() if pid not in at or (
+        tr.sl is not None and ((sl := at[pid]) is None or tr.side * (tr.sl - sl) > 1e-9))}
 
 
 def move(eng: Engine, g: Group, stop: float, earlier: list[tuple[int, OpenTrade]], positions: dict[int, Position],
-         now: pd.Timestamp) -> bool:
+         now: pd.Timestamp) -> set[int]:
     """`heal`'s move: the earlier units' stops to `stop` (never looser) by the engine's own stop move, which keeps the
     level it expects (`tr.sl`; reconciliation sends it again if a modify did not stick, a close at market when the
-    price is through it). A unit whose move raises is logged and the others still move; journalled. True when every
-    one still open is there."""
+    price is through it). A unit whose move raises is logged and an exit fault, one tick error for them all, and the others
+    still move; journalled. Returns the units whose move raised or that the book does not show."""
+    first: Exception | None = None
+    undone: set[int] = set()
     for pid, tr in earlier:
         try:
             pos = positions.get(pid)
-            if pos is None or pid not in eng.open:
+            if pid not in eng.open:
+                continue
+            if pos is None:
+                undone.add(pid)
                 continue
             eng._tighten_stop(pid, tr, pos, _tighter(g.side, tr.sl, stop))
-        except Exception:
+        except Exception as exc:                      # noqa: BLE001 - the next unit still gets its move
             log.exception("pyramid stop of position %s not moved; tried again next pass", pid)
+            first = first or exc
+            undone.add(pid)
+            exit_guard.failed(eng, "pyramid stops", pid, exc)
+    if first is not None:
+        eng.note_tick_error(first)
     eng._save_orders()
     eng.decisions.append({"ts": now.isoformat(), "agent": "explore:" + g.arm_id, "action": MOVE_ACTION,
                           "group": g.group_id, "sl": stop, "positions": [pid for pid, _ in earlier]})
-    return all(tr.sl is not None and g.side * (tr.sl - stop) >= -1e-9
-               for pid, tr in earlier if pid in eng.open and pid not in eng._close_due)
+    return undone
 
 
 def confirm_move(eng: Engine, g: Group, stop: float, earlier: list[tuple[int, OpenTrade]],
