@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 import yaml
@@ -61,3 +62,38 @@ def test_the_table_carries_no_account_or_host() -> None:
     text = NEW.read_text().lower()
     for word in ("icm-demo", "icm-probe", "vantage-demo", "login", "account_id", "client_order_id"):
         assert word not in text
+
+
+def _net(costs: arms.ArmCosts, version: str, sessions: list[str], stress: bool, **kw: object) -> np.ndarray:
+    n = len(sessions)
+    return arms.screen_net_r(np.full(n, -4.0), np.full(n, 4.0), np.full(n, True), costs, broker="icm",
+                             sessions=np.array(sessions), version=version,
+                             overshoot_usd=arms.OVERSHOOT_STRESS_USD if stress else None, **kw)  # type: ignore[arg-type]
+
+
+def test_the_stress_line_of_a_v1_pin_is_never_better_than_its_charge() -> None:
+    """Quant M2 2026-12-27: ICM New York charges 0.764 a stop here, above the 0.70 stress, so the stress line charges
+    max(0.70, the cell's overshoot charge)."""
+    costs, ses = arms.load_costs(CONFIG / "arm_costs.yaml", version="cor-2026-12-27.1"), ["asia", "london", "newyork", ""]
+    assert costs.overshoot_charge_usd("icm", "newyork") > arms.OVERSHOOT_STRESS_USD
+    charged, stress = (_net(costs, "cor-2026-12-27.1", ses, s) for s in (False, True))
+    assert (stress <= charged).all()
+    assert stress[2] == charged[2] and stress[3] == charged[3]                  # the charge is the stress there
+    assert stress[0] == pytest.approx((-4.0 - costs.charged_round_trip_usd("icm", "asia") - 0.70) / 4.0)
+
+
+@pytest.mark.parametrize("version", ["cor-2026-10-31.2", "cor-2026-12-02.1"])
+def test_the_stress_line_of_the_earlier_v1_pins_is_unchanged(version: str) -> None:
+    """No cell of an earlier v1 table charges more than 0.70, so no recorded screen's stress line moves."""
+    costs = arms.load_costs(CONFIG / "arm_costs.yaml", version=version)
+    ses = ["asia", "london", "newyork", ""]
+    want = [(-4.0 - costs.charged_round_trip_usd("icm", s) - 0.70) / 4.0 for s in ses]
+    assert _net(costs, version, ses, True).tolist() == pytest.approx(want, abs=1e-12)
+
+
+@pytest.mark.parametrize("exits", [None, np.array(["stop"] * 3)])
+def test_the_stress_line_of_a_v3_pin_is_unchanged(exits: np.ndarray | None) -> None:
+    """A v3 stress line stays the cell without its built-in stress + 0.70, with and without exit types."""
+    costs, ses = arms.load_costs(CONFIG / "arm_costs.yaml", version="cor-2026-11-15.6"), ["asia", "london", "newyork"]
+    rt, _ = costs.screen_charges("icm", np.array(ses), "cor-2026-11-15.6", exits, with_stress=False)
+    assert _net(costs, "cor-2026-11-15.6", ses, True, exits=exits).tolist() == ((-4.0 - rt - 0.70) / 4.0).tolist()
