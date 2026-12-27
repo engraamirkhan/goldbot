@@ -364,7 +364,7 @@ def stop_check(eng: Engine, t: Tick) -> None:
         if tr.sl is not None and tr.side * ((t.bid if tr.side > 0 else t.ask) - tr.sl) <= 0 \
                 and not eng._retry_wait(pid, now):
             through[pid] = x
-    each(eng, "stop check", {pid: (pid, tr) for pid, tr in eng.open.items()}, judge)
+    each(eng, "stop check", {pid: (pid, tr) for pid, tr in eng.open.items()}, judge, due=through)
     if not through:
         return
     if terminal_account.changed(eng):     # R1: by ticket, exits never gated

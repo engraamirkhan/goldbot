@@ -228,9 +228,9 @@ def _held_exits(eng: Engine, t: Tick) -> None:
 
         def close(x: tuple[int, OpenTrade]) -> None:
             pid, tr = x
-            if pid in live and pid not in eng._close_due and tr.bars_held + 1 >= tr.max_bars:
+            if pid not in eng._close_due and tr.bars_held + 1 >= tr.max_bars:
                 eng._try_close(pid, "time_exit", None)
-        each(eng, "time exit of a held close", {pid: (pid, tr) for pid, tr in eng.open.items()}, close)
+        each(eng, "time exit of a held close", {pid: (pid, tr) for pid, tr in eng.open.items() if pid in live}, close)
     eng._guard(time_exits)
     eng._guard(lambda: eng._refresh_account(t))
 

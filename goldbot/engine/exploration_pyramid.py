@@ -45,7 +45,8 @@ import pandas as pd
 
 from goldbot.base import FrozenRecord, UtcTimestamp
 from goldbot.config import tf_seconds
-from goldbot.engine import cost_probe
+from goldbot.engine import cost_probe, exit_guard
+from goldbot.engine.exploration_exits import PREFIX
 
 if TYPE_CHECKING:
     from goldbot.engine.exploration import Arm, Exploration, Pending
@@ -203,6 +204,10 @@ def open_units(eng: Engine, arm: Arm, group_id: str | None = None) -> dict[str, 
     return out
 
 
+def _ids(eng: Engine, arm: Arm) -> set[int]:
+    return {pid for pid, tr in eng.open.items() if tr.agent_id == PREFIX + arm.arm_id}
+
+
 def group(eng: Engine, ex: Exploration, arm: Arm, group_id: str, now: pd.Timestamp) -> Group | None:
     """The group's terms from its first unit's ledger row, cached; None (journalled once) when that row is missing or
     incomplete: no add without them. A read error is not cached (tried again next pass)."""
@@ -248,13 +253,18 @@ def pyramid(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick) -> None
     warming = books.warming(eng)                      # a book warming up from history queues no add (book_backfill)
     live: set[str] = set()
     unread: set[str] = set()
+    healed: set[str] = set()
     for arm in (a for a in ex.arms.values() if a.adds > 0):
         try:                                          # one arm's failure never stops another's stops
             groups = open_units(eng, arm)
         except Exception as exc:                      # noqa: BLE001 - tried again next pass
+            for pid in _ids(eng, arm):
+                exit_guard.failed(eng, "pyramid stops", pid, exc)
             eng.note_tick_error(exc)
             unread.add(arm.arm_id)
             continue
+        for pid in _ids(eng, arm) - {u.position_id for held in groups.values() for u, _ in held}:
+            exit_guard.ok(eng, "pyramid stops", pid)      # in no group: no stop of its to move
         for gid, held in groups.items():
             try:                                      # one group's failure never stops another's stops
                 live.add(gid)
@@ -262,6 +272,9 @@ def pyramid(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick) -> None
                 if g is None:
                     continue
                 heal(eng, ex, arm, g, now)
+                healed.add(gid)                           # a fault past here only costs an add
+                for u, _ in held:
+                    exit_guard.ok(eng, "pyramid stops", u.position_id)
                 if warming or arm.arm_id in ex.retired or any(s.group_id == gid for s in ex.queue) \
                         or not any(u.add_no == 0 for u, _ in held):
                     continue                              # no entry, one already waiting, or the first unit is gone
@@ -275,6 +288,8 @@ def pyramid(eng: Engine, ex: Exploration, now: pd.Timestamp, tick: Tick) -> None
                 ex.queue.append(Pending(arm_id=arm.arm_id, side=g.side, bar_ts=now, stop_usd=g.risk,
                                         target_usd=NO_TARGET_R * g.risk, hold_bars=bars, group_id=gid, add_no=k))
             except Exception as exc:                  # noqa: BLE001 - tried again next pass; no add meanwhile
+                for u, _ in held if gid not in healed else []:
+                    exit_guard.failed(eng, "pyramid stops", u.position_id, exc)
                 eng.note_tick_error(exc)
     if unread:
         return                                        # its groups are not known closed: their terms are kept

@@ -50,5 +50,5 @@ def manage(eng: Engine, tf: str, dec: pd.DataFrame, close_ts: pd.Timestamp) -> N
         if sl is None or trail is None:
             return
         eng._tighten_stop(pid, tr, pos, sl)
-    each(eng, "exit policy", mine, step)
+    each(eng, "exit policy", {pid: x for pid, x in mine.items() if pid in live}, step)
     eng._save_orders()

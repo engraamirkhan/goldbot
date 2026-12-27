@@ -315,7 +315,7 @@ def test_the_backfill_shares_the_key_zones_box_lock_and_waits_while_a_levels_pul
 def _pyramid_case(monkeypatch: Any) -> tuple[Any, list[str]]:
     from goldbot.engine import exploration_pyramid as ep
     healed: list[str] = []
-    unit = SimpleNamespace(add_no=0)
+    unit = SimpleNamespace(add_no=0, position_id=1)
     grp = SimpleNamespace(side=1, entry=30.0, risk=0.1, end_utc=NOW + pd.Timedelta(days=1), group_id="g1")
     monkeypatch.setattr(ep, "open_units", lambda eng, arm, gid=None: {"g1": [(unit, None)]})
     monkeypatch.setattr(ep, "group", lambda *a: grp)

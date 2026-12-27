@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 from goldbot.config import tf_seconds
-from goldbot.engine import long_bars
+from goldbot.engine import exit_guard, long_bars
 from goldbot.engine.long_bars import LONG_TFS
 
 if TYPE_CHECKING:
@@ -70,6 +70,7 @@ def exits(eng: Engine, now: pd.Timestamp) -> None:
                 eng._try_close(pid, why, now)
             if pid in eng._exit_faults:         # cleared; the time of its last row stands (EXIT_FAILED_EVERY_S)
                 eng._exit_faults[pid] = (None, eng._exit_faults[pid][1])
+            exit_guard.ok(eng, "exploration exit", pid)
         except Exception as exc:        # noqa: BLE001 - one position never stops the exits of the others
             _exit_failed(eng, pid, tr, now, exc)
 
@@ -97,6 +98,7 @@ def _exit_failed(eng: Engine, pid: int, tr: OpenTrade, now: pd.Timestamp, exc: E
     that comes and goes, or changes type, on every pass); one still standing at the end of the interval is told then. The
     position stays open, so the next pass judges it again. Every failure is a tick error (trading-safety M-3, 2026-12-26):
     an arm whose exit fails sends no entry meanwhile."""
+    exit_guard.failed(eng, "exploration exit", pid, exc)
     eng.note_tick_error(exc)
     error = type(exc).__name__
     told = eng._exit_faults.get(pid)
