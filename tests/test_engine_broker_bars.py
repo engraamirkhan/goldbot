@@ -377,15 +377,27 @@ def test_a_hung_rates_call_never_slows_the_exits_or_the_stop_checks(tmp_path):
     eng._stop_check, eng._retry_closes = counted_stop, counted_retry     # type: ignore[method-assign]
     s = _sampled(TICKS).iloc[:120]
     took: list[float] = []
+    starts: list[float] = []
+    fetcher = eng.broker_m1.fetcher
+    assert fetcher is not None
+    start = fetcher.start
+
+    def timed_start(*a: Any, **kw: Any) -> Any:
+        t0 = time.monotonic()
+        try:
+            return start(*a, **kw)
+        finally:
+            starts.append(time.monotonic() - t0)
+    fetcher.start = timed_start           # type: ignore[method-assign]
     try:
         for ts, bid, ask in zip(s["ts_utc"], s["bid"], s["ask"]):
             t0 = time.monotonic()
             eng.on_tick(_tick(ts, bid, ask))
             took.append(time.monotonic() - t0)
-        # the call hangs 30 s; no pass waits on it. One pass may lose the CPU on a busy runner (1.08 s on 2026-12-26),
-        # so the worst pass is held well under the hang and the 95th percentile keeps the tight bound
-        assert max(took) < 5.0
-        assert sorted(took)[int(len(took) * 0.95)] < 1.0
+        # the call hangs 30 s; no pass waits on it, not even for a short bounded time (the start is timed on its own).
+        # One pass may lose the CPU on a busy runner (1.08 s on 2026-12-26)
+        assert len(starts) == 1 and starts[0] < 1.0
+        assert max(took) < 5.0 and sum(x >= 1.0 for x in took) <= 1
         assert len(checks) == len(retries) == len(s)          # every pass ran its stop check and close retries
         assert len(term.calls) == 1 and eng.broker_m1.fetcher is not None and eng.broker_m1.fetcher.busy()
         assert not eng.state.tick_error
