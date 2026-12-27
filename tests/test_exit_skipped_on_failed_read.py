@@ -30,6 +30,11 @@ def _raise(*a: Any, **k: Any) -> Any:
     raise ConnectionError("bridge")
 
 
+def _note(seen: list[Any], x: Any, answer: Any) -> Any:
+    seen.append(x)
+    return answer
+
+
 def _bars(close: pd.Timestamp, tf: str, high: float = 2404.0) -> Frame:
     """Completed bars of `tf`, the last one closing at or before `close`, each with the same high."""
     step = pd.Timedelta(tf.replace("m", "min").replace("d", "D"))
@@ -146,7 +151,7 @@ FRIDAY = pd.Timestamp("2025-03-07 21:50", tz="UTC")
 def test_the_friday_rule_runs_when_the_refresh_raises_and_only_once(rig, monkeypatch, read) -> None:
     calls: list[Any] = []
     monkeypatch.setattr("goldbot.engine.runner.server_wall", lambda now, tz: (pd.Timestamp("2025-03-07 23:50"), 0))
-    monkeypatch.setattr(rig.eng, "_weekend_rule", lambda t: calls.append(t) or True)
+    monkeypatch.setattr(rig.eng, "_weekend_rule", lambda t: _note(calls, t, True))
     if read == "account":
         rig.bad.add("account")
     else:
@@ -261,7 +266,7 @@ def test_a_hard_flat_below_the_bar_floor_with_the_book_unreadable_is_a_fault_unt
 
 def test_an_error_of_the_close_decides_no_entry(rig, monkeypatch) -> None:
     decided: list[str] = []
-    monkeypatch.setattr(rig.eng, "_decide", lambda tf, *a: decided.append(tf) or [])
+    monkeypatch.setattr(rig.eng, "_decide", lambda tf, *a: _note(decided, tf, []))
     rig.close(0)
     assert decided == ["15m"]
     for bad in ("account", "15m"):
@@ -365,7 +370,7 @@ def test_the_real_friday_rule_runs_with_the_account_unreadable_at_the_refreshs_o
 
 def test_a_bar_close_an_error_stopped_before_its_exits_stays_due(rig, monkeypatch) -> None:
     eng, done = rig.eng, []
-    monkeypatch.setattr(eng, "on_bar_close", lambda due, t: done.append(due) or [])
+    monkeypatch.setattr(eng, "on_bar_close", lambda due, t: _note(done, due, []))
     with monkeypatch.context() as m:
         m.setattr(bar_close.history, "after_close", lambda *a: None)
         m.setattr("goldbot.engine.broker_bars.hold", _raise)
