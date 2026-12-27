@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
-from goldbot.engine.exit_guard import each
+from goldbot.engine.exit_guard import each, not_run
 
 if TYPE_CHECKING:
     from goldbot.engine.runner import Engine
@@ -26,9 +26,11 @@ if TYPE_CHECKING:
 
 def manage(eng: Engine, complete: pd.DataFrame, close_ts: pd.Timestamp) -> None:
     eng._manage_open(complete)
-    if _due(eng, close_ts):
+    if due := _due(eng, close_ts):
         positions = eng._read_positions("hard flats run at the next bar close; the server stops stay in place")
-        if positions is not None:
+        if positions is None:
+            not_run(eng, "hard flat", due)
+        else:
             hard_flats(eng, close_ts, {p.position_id for p in positions})
     eng._save_orders()
 
