@@ -37,8 +37,8 @@ printf '[zram0]\nzram-size = min(ram, 4096)\ncompression-algorithm = zstd\nswap-
 systemctl daemon-reload
 # A buffer must not stop a rebuild (drill 2026-12-27: a kernel without the zram module ended the script here, 7 s in).
 # Some Oracle kernels ship the module only in linux-modules-extra. The generator makes /dev/zram0 and dev-zram0.swap at a
-# daemon-reload, and only when the module is there, so reload again after installing it. The setup unit only formats the
-# device; dev-zram0.swap turns the swap on. `swapon` then decides, not the units: whatever is wrong is a warning here
+# daemon-reload, and only when the module is there, so reload again after installing it. dev-zram0.swap is
+# started explicitly so that the swap is on before it is read. `swapon` then decides, not the units: whatever is wrong is a warning here
 # and again as the last lines. Never a disk swapfile instead (security review above).
 if ! modinfo zram >/dev/null 2>&1; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y -q "linux-modules-extra-$(uname -r)" || true

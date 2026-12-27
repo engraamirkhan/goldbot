@@ -1233,7 +1233,8 @@ goldbot run health                         # backup_age and restore_drill: OK
 that need the owner or the real backup, so the hour is not proven. Positions keep their broker-side stops meanwhile, and
 the engines reconcile with the broker on start). Steps marked *(not rehearsed)* have never been run as a whole:
 
-0. **Make sure the old brain cannot come back** *(not rehearsed)*. Stop its instance in the Oracle console. Two brains
+0. **Make sure the old brain cannot come back** *(not rehearsed)*. Stop its instance in the Oracle console and
+   confirm the console shows it Stopped (removing its key later does not close a tunnel already open). Two brains
    on one account would both trade it. If it was lost to a compromise, restore a snapshot from before it
    (`--snapshot <id>` instead of `--latest` in step 2) and give every secret a new value in step 1, at its source: the
    bridge tokens, the MT5 passwords, the Telegram bot token, the restic writer key (delete the old one), the dashboard
@@ -1266,11 +1267,11 @@ the engines reconcile with the broker on start). Steps marked *(not rehearsed)* 
    Then move every database file the new brain made aside, before copying. A `-wal` or `-journal` file left next to a
    restored database can replace its content, and `integrity_check` still says ok. Keep the `sh -c`: `state/` is private
    to goldbot, so your own shell cannot expand or read anything in it. The first command must end with `moved to`;
-   without that line, copy nothing.
+   without that line the `&&` stops the copies: keep it, and paste the block whole.
    ```bash
-   sudo -u goldbot sh -c 'set -e; cd /opt/goldbot/state; d=$(mktemp -d /var/lib/goldbot/state-old.XXXXXX)/state; mkdir "$d"; find . -type f "(" -name "*.db" -o -name "*.db-*" ")" -exec cp -a --parents -t "$d" {} \; -delete; test -z "$(find . -type f "(" -name "*.db" -o -name "*.db-*" ")")"; echo "moved to $d"'
-   sudo -u goldbot cp -a /var/lib/goldbot/restore/state/. /opt/goldbot/state/
-   sudo -u goldbot cp -a /var/lib/goldbot/restore/models/. /opt/goldbot/models/
+   sudo -u goldbot sh -c 'set -e; cd /opt/goldbot/state; d=$(mktemp -d /var/lib/goldbot/state-old.XXXXXX)/state; mkdir "$d"; find . -type f "(" -name "*.db" -o -name "*.db-*" ")" -exec cp -a --parents -t "$d" {} \; -delete; test -z "$(find . -type f "(" -name "*.db" -o -name "*.db-*" ")")"; echo "moved to $d"' &&
+   sudo -u goldbot cp -a /var/lib/goldbot/restore/state/. /opt/goldbot/state/ &&
+   sudo -u goldbot cp -a /var/lib/goldbot/restore/models/. /opt/goldbot/models/ &&
    sudo -u goldbot cp -a /var/lib/goldbot/restore/data/. /opt/goldbot/data/
    ```
    Before the API starts, sign every restored dashboard session out: `goldbot run revoke-sessions`.
@@ -1328,8 +1329,8 @@ Cloudflare tunnel and sign-in; zram on a real kernel; the deploy timer applying 
 rewritten after the timed run. The commands of steps 3, 4 and 7, the `disable` line and the key removal were then run once
 in a container with stub units and files, not as part of the timing.
 
-**Found and fixed:** the bootstrap stopped when the kernel had no zram module, and it never turned the zram swap on, only
-formatted it. It now installs the module, starts the swap and, when `swapon` shows none or shows any other swap, warns
+**Found and fixed:** the bootstrap stopped when the kernel had no zram module. It now installs the module, starts the swap
+explicitly and, when `swapon` shows none or shows any other swap, warns
 there and in its last lines. The bootstrap also lacked the weekly Dukascopy pull and `raw/`. The restore's journal
 clean-up deleted nothing, and a leftover journal emptied the restored `core.db`. The bar history was said to come from a
 release that is empty. Steps 0, 6 and 7 and the halt check were missing.

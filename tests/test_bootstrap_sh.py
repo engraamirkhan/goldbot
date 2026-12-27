@@ -145,7 +145,7 @@ def test_the_restore_steps_really_move_old_databases_aside(tmp_path):
     tables while integrity_check still said ok. The printed command runs here; nothing outside `sh -c` may glob."""
     lines = [ln.strip() for ln in _restore_section().splitlines() if "*.db" in ln]
     assert len(lines) == 1, lines
-    m = re.fullmatch(r"sudo -u goldbot sh -c '([^']+)'", lines[0])
+    m = re.fullmatch(r"sudo -u goldbot sh -c '([^']+)' &&", lines[0])    # && : a failed move stops the copies
     assert m, lines[0]
     state, aside = tmp_path / "state", tmp_path / "home"
     (state / "geo").mkdir(parents=True)

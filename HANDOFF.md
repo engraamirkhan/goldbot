@@ -10,8 +10,8 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   rehearsed, so the 1 hour target is still unproven.
 - The restore steps were rewritten: the journal clean-up deleted nothing for the ssh user and could empty a restored
   database. They now also fence the old brain, sign restored sessions out and check halts before an engine starts.
-- The bootstrap no longer stops on a kernel without zram, turns the zram swap on (it only formatted it before) and warns
-  about any other swap. It also installs the weekly bar pull and `raw/`.
+- The bootstrap no longer stops on a kernel without zram, now starts the zram swap explicitly
+  and checks it, and warns about any other swap. It also installs the weekly bar pull and `raw/`.
 - The Dukascopy bar history is not in the backup and release `data-v1` is empty: after a rebuild it comes from the Mac's `raw/`.
 - Refused closes: a close held over a market closure is retried within 5 s of the reopening (session table, or the first
   quote after a silence), counts are per book, and the stuck-close alert says what to do. CLOSE-RETRY-AT-OPEN is closed.
