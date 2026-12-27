@@ -81,7 +81,7 @@ BOOK_ATTRS: tuple[str, ...] = (
     "_price", "_ladder", "_lot_terms_warned", "_last_atr", "_last_terms", "_blackout_event",
     "_shock_event",
     "open", "sent_ids", "_orders", "_closes", "_records_lost", "_looks", "_unconfirmed", "_position_ids",
-    "_close_due", "_exit_faults", "_close_backoff", "_close_fails", "_gone_looks", "_shut",
+    "_close_due", "_exit_faults", "_exit_stuck", "_close_backoff", "_close_fails", "_gone_looks", "_shut",
     "_modify_backoff", "_foreign", "_kill_pending", "_kill_book_failing",
     "_weekend_done", "_read_fails", "_read_fail_at", "_last_reconcile", "_last_state_write",
 )
@@ -657,13 +657,13 @@ def _exits_first(eng: Engine, quotes: PassQuotes, symbol: str) -> bool:
 
 
 def _quiet_ok(b: SymbolBook) -> bool:
-    """A blocked non-gold book with no record of its own to work on: no open trade, close due, kill pending, or
-    pending_orders row still `sending` or ambiguous (its reconciliation must run)."""
+    """A blocked non-gold book with no record of its own to work on: no open trade, close due, kill pending, failing
+    exit step (its next look ends the entry block), or pending_orders row still `sending` or ambiguous (its reconciliation must run)."""
     from goldbot.engine import unconfirmed
     d = b.__dict__
     pending = any(o.status in ("sending", unconfirmed.AMBIGUOUS) for o in (d.get("_orders") or {}).values())
     return (not b.primary and b.spec is not None and b.spec.blocked is not None and not d.get("open")
-            and not d.get("_close_due") and not d.get("_kill_pending") and not pending)
+            and not d.get("_close_due") and not d.get("_kill_pending") and not d.get("_exit_stuck") and not pending)
 
 
 def _in_range(b: SymbolBook, m: int) -> bool:

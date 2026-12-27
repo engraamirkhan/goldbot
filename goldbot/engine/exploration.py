@@ -3175,7 +3175,7 @@ def _trail_runners(eng: Engine, ex: Exploration, complete: pd.DataFrame, close_t
         new = round(cand, eng.cfg.price_digits)         # the instrument's digits, never the cent
         sl = new if tr.sl is None or tr.side * (new - tr.sl) > 1e-9 else tr.sl      # a ratchet: never looser
         eng._tighten_stop(pid, tr, pos, sl)
-    exit_guard.each(eng, "runner trail", {x[0]: x for x in mine}, step)
+    exit_guard.each(eng, "runner trail", {x[0]: x for x in mine if x[0] in live}, step)
     eng._save_orders()
 
 

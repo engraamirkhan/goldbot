@@ -549,6 +549,7 @@ class Engine:
         self._close_due: dict[int, tuple[str, dict, pd.Timestamp | None]] = {}
         # position -> the journalled error of its exploration exit check (None: cleared) and when (`exploration.exits`)
         self._exit_faults: dict[int, tuple[str | None, pd.Timestamp]] = {}
+        self._exit_stuck: dict[int, exit_guard.ExitFault] = {}  # position -> its exit steps that raised and have not succeeded since
         # an account_positions() read for the kill switch is failing (logged and journalled once per streak, C6)
         self._kill_book_failing = False
         # trading-safety R1 (engine/terminal_account.py): the start check, run again on every account read (set by the
@@ -705,7 +706,7 @@ class Engine:
         self._guard(lambda: self._roll_risk_period(t.ts_utc))
         self._guard(lambda: order_send.poll(self))      # a late order reply: the look-up runs on this pass
         if self._last_reconcile is None or (t.ts_utc - self._last_reconcile).total_seconds() >= self.cfg.reconcile_every_s:
-            self._reconcile(t.ts_utc)
+            self._guard(lambda: self._reconcile(t.ts_utc))   # a fault never skips the rest of the pass
         self._guard(lambda: broker_bars.poll(self, t))   # after the exits; a failed rates call is no tick error
         sec = tf_seconds(self.cfg.decision_tf)
         bar_close = pd.Timestamp((int(t.ts_utc.timestamp()) // sec) * sec, unit="s", tz="UTC")
@@ -717,11 +718,7 @@ class Engine:
             out = books.timed(self, "bars", self.on_bar_close, due, t)   # SRE 11-09 fix 4a: phase timed
             history.after_close(self, due)   # a finished background fill joins the bars; never raises
             self._last_state_write = t.ts_utc
-            bar_open = due - pd.Timedelta(seconds=sec)   # tick clock, as is _error_tick_ts (never the host clock)
-            if self.state.tick_error and not self._error_awaits_tick and self._error_tick_ts is not None \
-                    and self._error_tick_ts < bar_open:
-                self.state.tick_error, self._tick_error_detail, self._tick_error_since = False, None, None   # a whole clean decision bar closed
-                self._write_state()
+            exit_guard.end_block(self, due)     # a whole clean decision bar closed and no exit fault stands
         elif self._reread_account or self._reread_hwm or self._last_state_write is None \
                 or (t.ts_utc - self._last_state_write).total_seconds() >= self.cfg.state_every_s:   # ADR 0016 re-read
             self._rebuild_bars()            # completed minutes join the bars between closes, so their age is current
@@ -734,6 +731,7 @@ class Engine:
         self.last_bar_close = bar_close if self.broker_m1.held is None else self.last_bar_close   # a held close stays due
         books.exploration_pass(self, t)    # after the exits and the bar close's decisions (+ key zones); never raises
         self._flush_closed()               # after every exit of this tick has been sent
+        exit_guard.pass_done(self)
         return out
 
     def _state_heartbeat_due(self) -> bool:
@@ -766,6 +764,7 @@ class Engine:
             self._invalid_state_written = now
             self._guard(self._write_state)
         self._guard(self._flush_closed)
+        exit_guard.pass_done(self)
 
     def _host_clock_exits(self, now: pd.Timestamp) -> None:
         """Without a price, and only once the feed is dead (re-verification NEW-1/2): never on a single bad quote.
@@ -1710,7 +1709,7 @@ class Engine:
             elif tr.sl is None and p.sl is not None:
                 tr.sl = p.sl                  # adopted with a stop: that stop is the floor from now on
         exit_guard.each(self, "reconciliation", {p.position_id: p for p in positions}, restore)
-        live = {p.position_id for p in positions}
+        exit_guard.gone(self, live := {p.position_id for p in positions})
         self._modify_backoff = {k: v for k, v in self._modify_backoff.items() if k in live}
         exploration.sweep(self, live)       # an arm's slot freed by the broker's stop, without waiting for a bar close
         if changed:
@@ -2277,7 +2276,7 @@ class Engine:
                         if o.ts_utc >= keep_after or o.status in ("sending", unconfirmed.AMBIGUOUS)}
         self.state.unconfirmed_order = books.unconfirmed(self)   # BACKLOG 72, any book: entries wait until settled
         self.state_store.save_orders(OrdersSnapshot(sent=self._orders, open=self.open, closing=self._closes,
-                                                    records_lost=self._records_lost, closed_through=self._closed_through))
+                                                    records_lost=self._records_lost, closed_through=self._closed_through, exit_faults=self._exit_stuck))
 
     def _load_orders(self) -> None:
         """On start: reload the pending_orders table and the open trades, then reconcile them with the broker: an id
@@ -2312,6 +2311,7 @@ class Engine:
         # open trades the broker no longer has were closed while the engine was down: recorded once their exit deal
         # is seen (a trade recorded before the restart is skipped by position id)
         self._sweep_closed(set(positions))
+        exit_guard.restore(self, snap.exit_faults, snap.exit_faults_unread)
         self._save_orders()
 
     def _resolve_sent(self, cid: str, rec: SentOrder, positions: dict[int, Position]) -> None:
@@ -2901,7 +2901,7 @@ class Engine:
             "dq_warnings": [f"{e.check}: {e.detail}" for e in self._dq_warnings
                             + [e for e in self._dq_bar_events + self._dq_pending if e.severity != "error"]],
             "late_ticks": self._late_ticks, "clock_skew_s": self.clock_skew_s(), "bar_close_grace_s": BAR_CLOSE_GRACE_S,
-            "closed_records_lost": self._records_lost, "closes_due": sorted(self._close_due), **close_retry.published(self),
+            "closed_records_lost": self._records_lost, "closes_due": sorted(self._close_due), **close_retry.published(self), **exit_guard.published(self),
             **order_send.published(self),            # ADR 0097 (trading-safety H1): exit wait p99, SLO, entry duty
             # BACKLOG 72: orders the broker neither filled nor refused (health WARNs from 600 s; entry status "since")
             "unconfirmed_orders": unconfirmed.summary(self._orders, pd.Timestamp.now("UTC"), self.cfg.symbol),

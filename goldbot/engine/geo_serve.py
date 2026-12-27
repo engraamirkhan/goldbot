@@ -598,7 +598,8 @@ def trail(eng: Engine, ex: Exploration, complete: pd.DataFrame, close_ts: pd.Tim
     force is `geo_templates.stop_level_r` of the best 1m mid excursion since its decision close, at its fill price and
     its template's R (live == history), sent through `Engine._tighten_stop` only when tighter than the stop in force
     (a ratchet). Needs no model: a suspended or unloaded model never changes an open trade's exit; with no serving
-    object (nothing to read the template from) the broker's SL and TP stand. Never raises."""
+    object (nothing to read the template from) the broker's SL and TP stand. A ticket whose decision cannot be read, or
+    is missing, has no known trail: an exit fault, so entries are blocked until it reads. Never raises."""
     try:
         _trail(eng, ex, complete, close_ts)
     except Exception as exc:                  # noqa: BLE001 - the server stops stand; retried at the next close
@@ -623,18 +624,15 @@ def _trail(eng: Engine, ex: Exploration, complete: pd.DataFrame, close_ts: pd.Ti
     if store is None:
         _warn_once(ex, ("*", "trail"), "geo-v1: %d GEO ticket(s) open and no store to read: their broker SL/TP stand",
                    len(mine))
-        return
     ts = pd.to_datetime(complete["ts_utc"], utc=True)
-    moves: list[tuple[int, OpenTrade, float]] = []
+    moves: dict[int, tuple[int, OpenTrade, float]] = {}
 
     def level_of(x: tuple[int, OpenTrade]) -> None:
         pid, tr = x
-        try:
-            d = store.decision(tr.client_order_id or "")
-        except Exception as exc:              # noqa: BLE001 - this ticket's stop stands; retried at the next close
-            log.warning("geo-v1: decision of %s unreadable (%s): its stop stands", pid, type(exc).__name__)
-            return
-        if d is None or d.template is None or d.stop_usd is None or tr.open_price is None or d.stop_usd <= 0:
+        d = store.decision(tr.client_order_id or "") if store is not None else None
+        if d is None:                         # EXIT-FAULT-ESCALATION: a ticket whose trail is not known blocks entries
+            raise LookupError("no GEO decision to read: its stop stands, retried at the next close")
+        if d.template is None or d.stop_usd is None or tr.open_price is None or d.stop_usd <= 0:
             return
         tpl = TEMPLATES[d.template]
         if tpl.mover == "none":
@@ -650,8 +648,8 @@ def _trail(eng: Engine, ex: Exploration, complete: pd.DataFrame, close_ts: pd.Ti
         new = round(entry + tr.side * level * risk, eng.cfg.price_digits)
         if tr.sl is not None and tr.side * (new - tr.sl) <= 1e-9:
             return                                      # never looser than the stop in force
-        moves.append((pid, tr, new))
-    each(eng, "geo-v1 level", {x[0]: x for x in mine}, level_of)
+        moves[pid] = (pid, tr, new)
+    each(eng, "geo-v1 level", {x[0]: x for x in mine}, level_of, due=moves)
     if not moves:
         return
     positions = eng._read_positions("geo-v1 trails run at the next bar close; the server stops stand")
@@ -662,7 +660,7 @@ def _trail(eng: Engine, ex: Exploration, complete: pd.DataFrame, close_ts: pd.Ti
     def step(x: tuple[int, OpenTrade, float]) -> None:
         if (pos := live.get(x[0])) is not None:
             eng._tighten_stop(x[0], x[1], pos, x[2])
-    each(eng, "geo-v1 trail", {x[0]: x for x in moves}, step)
+    each(eng, "geo-v1 trail", {pid: x for pid, x in moves.items() if pid in live}, step)
     eng._save_orders()
 
 

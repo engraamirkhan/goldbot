@@ -659,6 +659,9 @@ def _engine_block(code: str, e: dict[str, Any], now: pd.Timestamp, limits: RiskL
     sessions = e.get("sessions")
     if code == "drawdown_halt":
         return block(code, text=f"This account is {_pct(limits.dd_stage2)} below its high: trading stopped")
+    if code == "tick_error" and e.get("exit_faults"):
+        return block(code, text="An exit check keeps failing on an open trade",
+                     fix="New trades wait until it works or the trade is closed; a restart does not clear it. See Health.")
     if code == "market_closed":
         return block(code, at=next_open(sessions, now), at_label="opens")
     if code == PENDING_REFUSAL_CODE:          # since the oldest unresolved order was sent

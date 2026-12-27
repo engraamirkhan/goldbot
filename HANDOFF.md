@@ -14,6 +14,11 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
 - v3 `cor-2026-11-15.7` is not built. Its window is complete (2026-11-08 to 2026-12-07), but it waits for the final
   December bar file (pull of 2027-01-02) and the bar check in ADR 0084;
   if no final file has arrived by 2027-01-09, the 12-26 copy is used under the same check.
+- Exits: a position whose exit step raises is now kept by name (`goldbot.engine.exit_guard`, saved with the open trades, one
+  table per book). Entries stay blocked until that step succeeds for that position or it is gone, over restarts too; health
+  `engine:<account>` FAILs after 5 minutes (RUNBOOK, "Exit step failing"). A new exit step goes into `exit_guard.STEPS`.
+  A step that runs only at its own bar close holds the block until that close.
+- The periodic reconcile is guarded, and a GEO ticket whose decision cannot be read, or is missing, blocks entries.
 - Brain rebuild: a partial drill ran in a local container on 2026-12-27 (RUNBOOK 0.6 "Rebuild drill"): 148 s for the parts
   rehearsed. No clean health report was reached, and the VM, secrets, restic download, tunnel and engines were not
   rehearsed, so the 1 hour target is still unproven.

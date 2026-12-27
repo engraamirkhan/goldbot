@@ -28,7 +28,8 @@ def manage(eng: Engine, complete: pd.DataFrame, close_ts: pd.Timestamp) -> None:
     eng._manage_open(complete)
     if _due(eng, close_ts):
         positions = eng._read_positions("hard flats run at the next bar close; the server stops stay in place")
-        hard_flats(eng, close_ts, set() if positions is None else {p.position_id for p in positions})
+        if positions is not None:
+            hard_flats(eng, close_ts, {p.position_id for p in positions})
     eng._save_orders()
 
 
@@ -40,7 +41,7 @@ def _due(eng: Engine, close_ts: pd.Timestamp) -> dict[int, tuple[int, OpenTrade]
         pid, tr = x
         if tr.policy is not None and tr.flat_at is not None and close_ts >= tr.flat_at and pid not in eng._close_due:
             due[pid] = x
-    each(eng, "hard flat check", {pid: (pid, tr) for pid, tr in eng.open.items()}, judge)
+    each(eng, "hard flat check", {pid: (pid, tr) for pid, tr in eng.open.items()}, judge, due=due)
     return due
 
 
@@ -48,7 +49,5 @@ def hard_flats(eng: Engine, close_ts: pd.Timestamp, live: set[int]) -> None:
     """Every exit policy's hard flat whose deadline is at or before `close_ts`, for the positions in `live` (the
     broker's). Also run at the first close after a restart above the floor (engine/downtime.py, backlog 161)."""
     def flat(x: tuple[int, OpenTrade]) -> None:
-        pid, tr = x
-        if pid in live and pid not in eng._close_due:     # closed at the broker, or a time exit just went out
-            eng._policy_close(pid, tr, "hard_flat")
-    each(eng, "hard flat", _due(eng, close_ts), flat)
+        eng._policy_close(x[0], x[1], "hard_flat")
+    each(eng, "hard flat", {pid: x for pid, x in _due(eng, close_ts).items() if pid in live}, flat)

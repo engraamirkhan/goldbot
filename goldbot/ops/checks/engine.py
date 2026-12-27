@@ -164,6 +164,10 @@ def check_engine(ctx: HealthContext, account_id: str) -> Check:
     for status, text in _closes_stuck(e, age):
         statuses.append(status)
         parts.append(text)
+    faults = _exits_failing(e, age)
+    for status, text in faults:
+        statuses.append(status)
+        parts.append(text)
     if e.get("tick_error"):
         status, text = _tick_error_block(ctx, e)
         statuses.append(status)
@@ -255,8 +259,40 @@ def _closes_stuck(e: dict[str, Any], age_s: float) -> list[tuple[Status, str]]:
     return out
 
 
+EXIT_FAULT_FAIL_S = 5 * 60  # a position with a failing exit step for this long FAILs
+
+
+def _exits_failing(e: dict[str, Any], age_s: float) -> list[tuple[Status, str]]:
+    """The positions whose exit step raised EXIT_FAULT_FAIL_S ago or longer and has not succeeded since, in every book
+    (`exit_faults`, engine/exit_guard.py `published`); judged at the state write, as `_closes_stuck` is. A closed market is
+    no excuse: the step has not run, and entries stay blocked. What cannot be read WARNs and hides no other row."""
+    if "exit_faults" not in e or age_s > CLOSE_DUE_FAIL_S:
+        return []
+    rows = e["exit_faults"]
+    if not isinstance(rows, list):
+        return [("warn", "the failing exit steps cannot be read: see the engine log")]
+    old: list[tuple[float, str]] = []
+    unread = 0
+    for r in rows:
+        try:
+            for_s = float(e["ts"]) - pd.Timestamp(r["since"]).timestamp()
+            steps = ", ".join(f"{step} ({error})" for step, error in sorted(r["steps"].items()))
+            arm = str(r["agent"] or "no arm known").removeprefix("explore:")
+            if for_s >= EXIT_FAULT_FAIL_S:
+                old.append((for_s, f"{_ticket(r['position'])} {r['symbol']} {arm} {steps}"))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            unread += 1
+    out: list[tuple[Status, str]] = []
+    if old:
+        out.append(("fail", f"exit step failing: {_named(old)}, for up to {_age(max(old)[0])}: entries blocked until it "
+                            "succeeds or the position is gone; the broker's stops rest (RUNBOOK, exit step failing)"))
+    if unread:
+        out.append(("warn", f"{unread} failing exit step(s) in the engine state cannot be read: see the engine log"))
+    return out
+
+
 def _named(rows: list[tuple[float, str]]) -> str:
-    """The five longest due, and how many more."""
+    """The five longest standing, and how many more."""
     rows = sorted(rows, reverse=True)
     return ", ".join(text for _, text in rows[:5]) + (f" and {len(rows) - 5} more" if len(rows) > 5 else "")
 
@@ -385,10 +421,12 @@ def _tick_error_block(ctx: HealthContext, e: dict[str, Any]) -> tuple[Status, st
     since = stamp("tick_error_since") or last
     what = f"tick error ({e.get('tick_error_detail') or 'unknown'})"
     tail = "entries blocked until a decision bar closes clean, exits unaffected (details in the engine log)"
+    if e.get("exit_faults"):               # EXIT-FAULT-ESCALATION: no clean bar ends that block (`_exits_failing`)
+        tail = "entries blocked until that exit step succeeds, the other exits go on (details in the engine log)"
     if last is None or since is None:      # an engine that does not date its errors: as before
         return "fail", f"{what}: the engine logged it and carries on; {tail}"
     last_s, since_s = (ctx.now - last).total_seconds(), (ctx.now - since).total_seconds()
-    if since_s > TICK_ERROR_STUCK_S and _market_open_throughout(ctx, TICK_ERROR_STUCK_S):
+    if not e.get("exit_faults") and since_s > TICK_ERROR_STUCK_S and _market_open_throughout(ctx, TICK_ERROR_STUCK_S):
         return "fail", (f"{what} repeating: entries blocked for {_age(since_s)} with no clean decision bar, last error "
                         f"{_age(last_s)} ago; exits unaffected (details in the engine log)")
     status: Status = "fail" if last_s <= TICK_ERROR_CURRENT_S else "warn"

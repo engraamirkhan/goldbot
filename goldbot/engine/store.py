@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
 
 import pandas as pd
+from pydantic import Field
 
 from goldbot.base import FrozenRecord, Record, UtcTimestamp, load_record, note_schema_skew, write_atomic
 from goldbot.labels.excursion import Excursion
@@ -120,6 +121,16 @@ class SentOrder(Record):
     unknown_notified: bool = False
 
 
+class ExitFault(Record):
+    """One position's exit steps that raised and have not succeeded since (engine/exit_guard.py)."""
+    steps: dict[str, str] = Field(default_factory=dict)    # step (`exit_guard.STEPS`) -> its last exception's type
+    since: UtcTimestamp               # the first failure of the run: no pass without one since
+    last: UtcTimestamp
+    symbol: str                       # the broker's symbol
+    agent: str | None = None
+    tracked: bool = False             # in the engine's open table: gone once it leaves it
+
+
 class OrdersSnapshot(FrozenRecord):
     """The pending_orders table and the open trades, as saved and as a restart reads them back."""
     sent: dict[str, SentOrder]
@@ -130,6 +141,26 @@ class OrdersSnapshot(FrozenRecord):
     # backlog 163: the last base close this book processed (`Engine._closed_through`), so a restart never decides it
     # again (engine/downtime.py `restore`). Written only once set; absent (an older file) = none known, as before
     closed_through: UtcTimestamp | None = None
+    # EXIT-FAULT-ESCALATION: the exit steps that raised and have not succeeded since, by position, so a restart does not
+    # end their entry block. Written only while there is one
+    exit_faults: dict[int, ExitFault] = Field(default_factory=dict)
+    # the ids of saved faults that could not be read (never written; "*": none of them could)
+    exit_faults_unread: tuple[str, ...] = ()
+
+
+def _load_faults(raw: Any, source: str) -> tuple[dict[int, ExitFault], tuple[str, ...]]:
+    """The saved exit faults, and the ids of those that cannot be read. Never raises, unlike the rest of the file: a start
+    refused for them would switch off every exit; `exit_guard.restore` keeps the entries blocked instead."""
+    if not isinstance(raw, dict):
+        return {}, ("*",)
+    faults: dict[int, ExitFault] = {}
+    unread: list[str] = []
+    for k, v in raw.items():
+        try:
+            faults[int(k)] = load_record(ExitFault, v, source=source)
+        except (TypeError, ValueError):
+            unread.append(k)
+    return faults, tuple(unread)
 
 
 class RiskSnapshot(FrozenRecord):
@@ -209,6 +240,8 @@ class JsonEngineStore:
                    "records_lost": s.records_lost}
         if s.closed_through is not None:
             payload["closed_through"] = s.closed_through.isoformat()
+        if faults := {str(k): f.model_dump(mode="json") for k, f in s.exit_faults.items() if f.steps}:
+            payload["exit_faults"] = faults
         # durable: restart reconciliation reads it
         write_atomic(orders_file(self.state_dir, self.account_id), json.dumps(payload))
 
@@ -219,15 +252,16 @@ class JsonEngineStore:
         d = json.loads(path.read_text())          # unreadable -> fail loudly rather than forget what was sent
         # ADR 0010 (rollback = restart): fields a newer release added are dropped, a wrong type still fails loudly
         src = "orders_<account>.json"
-        if extra := sorted(set(d) - {"sent", "open", "closing", "records_lost", "closed_through"}):
+        if extra := sorted(set(d) - {"sent", "open", "closing", "records_lost", "closed_through", "exit_faults"}):
             note_schema_skew(src, "orders file", extra)      # a newer release's table: not read here (S12)
         sent = {k: load_record(SentOrder, v, source=src) for k, v in d.get("sent", {}).items()}
         open_ = {int(k): load_record(OpenTrade, v, source=src) for k, v in d.get("open", {}).items()}
         closing = [load_record(PendingClose, v, source=src) for v in d.get("closing", [])]
         records_lost = [int(x) for x in d.get("records_lost", [])]
         closed_through = pd.Timestamp(d["closed_through"]) if d.get("closed_through") else None
+        faults, unread = _load_faults(d.get("exit_faults", {}), src)
         return OrdersSnapshot(sent=sent, open=open_, closing=closing, records_lost=records_lost,
-                              closed_through=closed_through)
+                              closed_through=closed_through, exit_faults=faults, exit_faults_unread=unread)
 
     def save_risk(self, s: RiskSnapshot) -> None:
         payload = {"last_reset": s.last_reset.isoformat() if s.last_reset is not None else None,

@@ -14,6 +14,7 @@ from typing import Any
 import pandas as pd
 import pytest
 
+from goldbot.engine import exit_guard
 from goldbot.engine import exploration as X
 from goldbot.engine import exploration_pyramid as P
 from goldbot.engine.exploration import Arm, Pot
@@ -642,3 +643,60 @@ def test_the_sprint_read_folds_on_the_first_units_row_and_reports_refused_adds_a
     assert arm.refused_adds == {"same_side": 1}
     assert rd.matched_days == 1 and rd.matched_days_no_refused_add == 0
     assert arm.ledgers_uncapped[1].multiple == pytest.approx(1 + 0.1 * 3.5)
+
+
+# ------------------------------------------------------------- EXIT-FAULT-ESCALATION (safety F1 2026-12-27)
+def _loose(tmp_path: Path) -> tuple[Any, PaperBroker, int, float]:
+    """A group of two whose first unit's stop is back at -1 R: the real `heal` has a stop to move on every pass."""
+    eng, pb = _start(tmp_path, [_pyr("GS1")])
+    first = _first(eng, tmp_path)
+    e0, r = _fill(first), first.stop_usd
+    _tick(eng, pb, 10, e0 + r + 0.05)
+    u0 = _units(pb, first.client_order_id[:7])[0]
+    assert pb.modify(u0.position_id, round(e0 - r, 2), u0.tp).ok
+    eng.open[u0.position_id].sl = round(e0 - r, 2)
+    assert not exit_guard.standing(eng)
+    return eng, pb, u0.position_id, e0 + r + 0.05
+
+
+def _steps(eng: Any) -> dict[int, dict[str, str]]:
+    return {x["position"]: x["steps"] for x in exit_guard.published(eng).get("exit_faults", [])}
+
+
+@pytest.mark.parametrize("raises", ["last_tick", "modify"])
+def test_a_unit_whose_stop_move_raises_is_an_exit_fault_until_the_broker_holds_its_stop(tmp_path, monkeypatch, raises) -> None:
+    eng, pb, pid, mid = _loose(tmp_path)
+
+    def boom(*a: Any, **k: Any) -> Any:
+        raise TimeoutError
+    real, before = getattr(pb, raises), eng.tick_errors_total
+    monkeypatch.setattr(pb, raises, boom)
+    tick, ex = eng._last_tick, eng.exploration
+    for s in range(11, 14):
+        P.pyramid(eng, ex, CLOSE + pd.Timedelta(seconds=s), tick)
+        exit_guard.pass_done(eng)
+        assert _steps(eng) == {pid: {"pyramid stops": "TimeoutError"}}
+    # the quote fails on every pass; a modify is not sent again on each (the engine holds the level, the reconcile sends it)
+    assert eng.tick_errors_total - before == (3 if raises == "last_tick" else 1) and eng.state.tick_error
+    assert not ex.queue                                       # and no add meanwhile
+    monkeypatch.setattr(pb, raises, real)
+    eng._reconcile(CLOSE + pd.Timedelta(seconds=60))
+    P.pyramid(eng, ex, CLOSE + pd.Timedelta(seconds=61), tick)
+    P.pyramid(eng, ex, CLOSE + pd.Timedelta(seconds=62), tick)
+    [held] = [p for p in pb.positions() if p.position_id == pid]
+    assert held.sl is not None and not exit_guard.standing(eng) and held.sl == eng.open[pid].sl and held.sl > mid - 2 * _first(eng, tmp_path).stop_usd
+
+
+@pytest.mark.parametrize("read", ["unread", "missing"])
+def test_a_book_that_shows_no_unit_is_no_success_of_its_stop_move(tmp_path, monkeypatch, read) -> None:
+    eng, pb, pid, _ = _loose(tmp_path)
+    exit_guard.failed(eng, "pyramid stops", pid, TimeoutError())
+    tick, ex = eng._last_tick, eng.exploration
+    seen = None if read == "unread" else [p for p in pb.positions() if p.position_id != pid]
+    with monkeypatch.context() as m:
+        m.setattr(eng, "_read_positions", lambda *a, **k: seen)
+        P.pyramid(eng, ex, CLOSE + pd.Timedelta(seconds=11), tick)
+        assert set(_steps(eng)) == {pid}
+    P.pyramid(eng, ex, CLOSE + pd.Timedelta(seconds=12), tick)
+    P.pyramid(eng, ex, CLOSE + pd.Timedelta(seconds=13), tick)
+    assert not exit_guard.standing(eng)
