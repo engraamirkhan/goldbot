@@ -659,6 +659,8 @@ class StaleCloses:
     """What option (b) did to a v3 build's fills (`drop_stale_closes`), stated in the table's `source`."""
     threshold_s: float
     n_stale: int
+    n_legs: int              # exit legs (no target) matched to a fill of the build
+    n_joined: int            # of them, joined to a close attempt: the ones the rule could judge
     n_no_decision: int       # closes with no close-attempt row (broker-side stops and targets): kept
     n_negative_age: int
 
@@ -668,9 +670,11 @@ def drop_stale_closes(fills: Sequence[Any], exit_legs: Mapping[str, pd.DataFrame
                       stale_quote_s: float) -> tuple[list[Any], StaleCloses]:
     """(fills kept, counts): `fills` without those whose own exit leg was priced on a quote more than `stale_quote_s`
     old at its close attempt. The legs are chosen and joined as `read_frames` does (exploration legs, no target, account
-    by account, `_quote_ages`); too many attempts before their quotes fail the build (`quote_age_gate`'s rule)."""
+    by account, `_quote_ages`); too many attempts before their quotes fail the build (`quote_age_gate`'s rule), and so
+    does a store with no exit leg of these fills or no decision row at all (a wrong --data-root: the rule would remove
+    nothing while `source` claimed it; code review 2026-12-27)."""
     stale: set[str] = set()
-    n_nodec = n_neg = n_aged = 0
+    n_legs = n_nodec = n_neg = n_aged = 0
     for host, df in exit_legs.items():
         cids = {t.client_order_id for t in fills if t.account_id == host}
         if df is None or df.empty or not cids:
@@ -681,13 +685,20 @@ def drop_stale_closes(fills: Sequence[Any], exit_legs: Mapping[str, pd.DataFrame
         df = df[df["client_order_id"].astype(str).isin(cids)]
         age = _quote_ages(df, close_attempts.get(host))
         stale |= set(df.loc[(age > stale_quote_s).to_numpy(), "client_order_id"].astype(str))
+        n_legs += len(df)
         n_nodec += int(age.isna().sum())
         n_aged += int(age.notna().sum())
         n_neg += int((age < -NEGATIVE_AGE_S).sum())
+    if fills and not n_legs:
+        raise SystemExit(f"--data-root holds no exit leg of the window's {len(fills)} fills: the stale-quote rule cannot "
+                         "be applied; not built")
+    if fills and all(d is None or d.empty for d in close_attempts.values()):
+        raise SystemExit("--data-root holds no decision row for the window: the stale-quote rule cannot be applied; not "
+                         "built")
     _refuse_negative_ages(n_neg, n_aged)
     kept = [t for t in fills if t.client_order_id not in stale]
-    return kept, StaleCloses(threshold_s=stale_quote_s, n_stale=len(fills) - len(kept), n_no_decision=n_nodec,
-                             n_negative_age=n_neg)
+    return kept, StaleCloses(threshold_s=stale_quote_s, n_stale=len(fills) - len(kept), n_legs=n_legs,
+                             n_joined=n_aged, n_no_decision=n_nodec, n_negative_age=n_neg)
 
 
 def _minute_of(b: MidBars, ts: pd.Timestamp) -> int | None:
@@ -830,7 +841,9 @@ def build_fill_to_bar(rows: pd.DataFrame, *, version: str, window_utc: tuple[str
                       "dropped) and scheduled cost probes (cost_probes, cost_measurement), replayed on Dukascopy 1m "
                       "mid bars" + ("" if stale is None else
                                     f"; stale decision quote quarantined ({stale.n_stale}); threshold "
-                                    f"{stale.threshold_s:g} s from the leg's quote stamp to its close attempt; closes "
+                                    f"{stale.threshold_s:g} s from the leg's quote stamp to its close attempt; exit "
+                                    f"legs matched ({stale.n_legs}), of them joined to a close attempt "
+                                    f"({stale.n_joined}); closes "
                                     f"without a decision row kept ({stale.n_no_decision}); negative quote age "
                                     f"({stale.n_negative_age})"),
             "research_bars": "Dukascopy 1m mid; entry at the send minute's mid open; stop/target on mid high/low, stop "

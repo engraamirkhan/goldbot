@@ -305,6 +305,44 @@ def test_health_names_a_latched_cell_when_the_last_run_failed_or_is_old(tmp_path
     assert "run failed" in failed.reason and "icm/all" in failed.reason, failed.reason
 
 
+def test_health_the_length_limit_never_hides_that_cells_are_held(tmp_path):
+    """Code review 2026-12-27: the line is cut at 600 characters; held cells come first, with their count, and never
+    push the cells due now off the line."""
+    many = {f"icm/{s}/{e}": {"window": {"from_day": f"2026-11-{d:02d}", "to_day": f"2026-12-{d:02d}"}}
+            for d, (s, e) in enumerate(((s, e) for s in ("asia", "london", "newyork", "all")
+                                        for e in ("stop", "target", "time", "all")), start=1)}
+    now = {"version": "cor-test.1", "due": [f"icm/s{i}/all" for i in range(20)], "n_due": {}, "thin": [], "n_fills": {}}
+    res = {**_result(now), "latched": {"v1": {"cor-old.1": {"measured_until": None, "cells": many}}}}
+    _record(tmp_path, res)
+    c = _check(tmp_path)
+    assert len(c.reason) <= 600 and "held until a newer version is loaded (16 cells)" in c.reason, c.reason
+    assert c.reason.index("held until") < c.reason.index("refresh due over") and "icm/asia/stop" in c.reason
+    assert "refresh due over" in c.reason and "icm/s0/all" in c.reason
+    _record(tmp_path, None, ok=False)
+    failed = _check(tmp_path)
+    assert "run failed" in failed.reason and "(16 cells)" in failed.reason and len(failed.reason) <= 600
+
+
+def test_v3_a_table_built_with_the_stale_quote_rule_is_skipped_and_its_latch_kept(tmp_path, monkeypatch):
+    """Code review 2026-12-27: the v3 half replays fills without option (b), so a table built with it (`.7` on) is not
+    judged on other definitions; what already fired on it stays due."""
+    state = tmp_path / "state"
+    state.mkdir()
+    _seed(state, pd.Timestamp("2026-11-25 09:00", tz="UTC"))
+    monkeypatch.setattr(C, "load_research_bars", lambda *a: pytest.fail("judged a table on other definitions"))
+    tables = _tables(tmp_path / "cfg", V1_OLD, V3_OLD)          # its source states "threshold 20 s"
+    win = {"from_day": "2026-11-16", "to_day": "2026-11-27"}
+    _record(state, {**_result({"version": "cor-t3.1", "due": []}), "latched": {"v3": {"cor-t3.1": {
+        "measured_until": "2026-10-30T22:00:00+00:00", "cells": {"icm/all/all": {"window": win}}}}}})
+    out = CR.run(ACC, state, Store(tmp_path / "data"), SLOT, bars_path=str(tmp_path / "bars.parquet"), tables=tables)
+    assert out["v3"]["skipped"] == ("table built with a 20 s stale-quote rule this check does not apply to v3: not "
+                                    "like-for-like"), out["v3"]
+    assert out["due"] == ["v3 icm/all/all"]
+    _record(state, out)
+    c = _check(state)
+    assert c.status == "warn" and "icm/all/all" in c.reason and "not like-for-like" in c.reason, c.reason
+
+
 def test_a_result_older_than_four_days_is_cant_check(tmp_path):
     _record(tmp_path, _result(CR.v3_check(_v3_table(), _icm())))
     fresh = health.check_cost_refresh_due(make_ctx(tmp_path, now=SLOT + pd.Timedelta(days=3)))

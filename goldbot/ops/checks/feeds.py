@@ -317,12 +317,14 @@ def _refresh_half(key: str, half: Any, slot_day: pd.Timestamp | None) -> tuple[l
     return ([f"{key} {version}{span}: {', '.join(cells)}"] if cells else []), None, fine
 
 
-def _latched_cells(result: Any, *, every: bool = False) -> list[str]:
+def _latched_cells(result: Any, *, every: bool = False) -> str:
     """The fired triggers the job's result holds open (`cost_refresh.latch`), without the ones its own halves name as due
     unless `every` (a result too old to name them itself), "<basis> <version>: <cells> (fired over
-    <window>)" per window (finding COST-TRIGGER-SELF-CLEARS)."""
+    <window>)" per window (finding COST-TRIGGER-SELF-CLEARS); "" with none. The count leads and the names are cut at
+    HELD_NAMES_CHARS, so the health line's length limit hides neither that cells are held nor the cells due now."""
     held = result.get("latched") if isinstance(result, dict) else None
     out: list[str] = []
+    n = 0
     for basis, versions in (held if isinstance(held, dict) else {}).items():
         half = result.get(basis)
         half = half if isinstance(half, dict) else {}
@@ -332,12 +334,15 @@ def _latched_cells(result: Any, *, every: bool = False) -> list[str]:
             for cell, c in x["cells"].items():
                 if every or cell not in now or half.get("version") != version:
                     w = c.get("window") or {}
+                    n += 1
                     by_window.setdefault(f"{w.get('from_day', '?')}..{w.get('to_day', '?')}", []).append(cell)
             out += [f"{basis} {version}: {', '.join(cells)} (fired over {w})" for w, cells in by_window.items()]
-    return out
+    names = "; ".join(out)
+    names = names if len(names) <= HELD_NAMES_CHARS else names[:HELD_NAMES_CHARS].rstrip(" ,;") + " ..."
+    return f"refresh due, held until a newer version is loaded ({n} cell{'s' if n > 1 else ''}): {names}" if n else ""
 
 
-HELD = "refresh due, held until a newer version is loaded: "
+HELD_NAMES_CHARS = 220
 
 
 # quant C7 on dd029008: an older result is no read of the current window (the job runs Tue-Sat, so a long weekend
@@ -361,7 +366,7 @@ def check_cost_refresh_due(ctx: HealthContext) -> Check:
     result = job.get("last_result")
     held = _latched_cells(result)
     open_ = _latched_cells(result, every=True)
-    also = f" | {HELD}{'; '.join(open_)}" if open_ else ""
+    also = f" | {open_}" if open_ else ""
     if job.get("last_ok") is False:
         return Check(name=name, status="warn", reason=("can't check: the last cost_refresh_check run failed (see "
                                                        "job:cost_refresh_check)" + also)[:600])
@@ -390,11 +395,11 @@ def check_cost_refresh_due(ctx: HealthContext) -> Check:
         cant += [c] if c else []
         fine += [f] if f else []
     parts = []
+    if held:            # first: the line is cut at 600 characters
+        parts.append(held + ("" if due else "; " + COST_OF_RECORD_REMEDY))
     if due:
         parts.append(f"cost of record refresh due over {span} (realised above the charge): {'; '.join(due)}; "
                      + COST_OF_RECORD_REMEDY)
-    if held:
-        parts.append(HELD + "; ".join(held) + ("" if due else "; " + COST_OF_RECORD_REMEDY))
     if cant:
         parts.append("can't check " + "; ".join(cant))
     if parts:

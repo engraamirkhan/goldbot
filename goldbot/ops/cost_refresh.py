@@ -213,6 +213,10 @@ def _v3(conn: sqlite3.Connection, table: Mapping[str, Any], hosts: Mapping[str, 
         return _too_young(version, *wins[0][:2], after)
     if not bars_path:
         return {"version": version, "not_applicable": V3_NOT_APPLICABLE}
+    stated = _stated_stale_quote_s(table)
+    if stated is not None:      # `.7` on (ADR 0084 amendment 2026-12-02 (b)): this replay has no option (b)
+        return {"version": version, "skipped": f"table built with a {stated:g} s stale-quote rule this check does not "
+                                               "apply to v3: not like-for-like"}
     lo_min, hi_max = wins[-1][2], wins[0][3]
     fills, probes = COR.read_fill_to_bar(conn, hosts, lo_min, hi_max)
     b = COR.mid_bars(COR.load_research_bars(bars_path, lo_min, hi_max))
@@ -236,16 +240,24 @@ def _v3(conn: sqlite3.Connection, table: Mapping[str, Any], hosts: Mapping[str, 
                                            "refresh the research bars"}
 
 
+def _stated_stale_quote_s(table: Mapping[str, Any]) -> float | None:
+    """The stale-quote threshold a table says it was built with: its `stale_quote_s` metadata, else the "threshold <s> s"
+    of its `source`; None when it states none."""
+    if table.get("stale_quote_s") is not None:
+        return float(table["stale_quote_s"])
+    m = re.search(r"threshold (\d+(?:\.\d+)?) s", str(table.get("source") or ""))
+    return None if m is None else float(m.group(1))
+
+
 def table_stale_quote_s(table: Mapping[str, Any], configured: float) -> tuple[float | None, str | None]:
     """(threshold, None) the v1 table was built with, or (None, why) when the job cannot read it like-for-like (quant
     F3, 2026-12-07): the table's `stale_quote_s` metadata when present; else the "threshold <s> s" its `source` states
     (`cost_of_record.build_table`), used only when it equals `configured` (`risk.stale_tick_seconds` today)."""
     if table.get("stale_quote_s") is not None:
         return float(table["stale_quote_s"]), None
-    m = re.search(r"threshold (\d+(?:\.\d+)?) s", str(table.get("source") or ""))
-    if m is None:
+    stated = _stated_stale_quote_s(table)
+    if stated is None:
         return None, "table states no stale-quote threshold: not like-for-like"
-    stated = float(m.group(1))
     if stated != float(configured):
         return None, (f"table built with a {stated:g} s stale-quote threshold, the job's is {float(configured):g} s "
                       "(risk.stale_tick_seconds): not like-for-like")

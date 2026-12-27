@@ -572,6 +572,7 @@ def test_a_fill_closed_on_a_stale_quote_is_quarantined_from_v3_and_counted() -> 
     plain = C.build_fill_to_bar(rows, version="v", window_utc=("a", "b"), atr14={})
     ruled = C.build_fill_to_bar(rows, version="v", window_utc=("a", "b"), atr14={}, stale=q)
     assert "stale decision quote quarantined (1); threshold 20 s" in ruled["source"]
+    assert "exit legs matched (3), of them joined to a close attempt (2)" in ruled["source"]     # the target leg is not read
     assert "stale" not in plain["source"] and {**ruled, "source": plain["source"]} == plain
 
 
@@ -581,3 +582,47 @@ def test_v3_attempts_before_their_quotes_fail_the_build() -> None:
     fills = [_fill(c, at, exit_px=BASE, reason="time") for c in ("a", "b")]
     with pytest.raises(SystemExit, match="negative quote age"):
         C.drop_stale_closes(fills, {"acct-a": legs}, {"acct-a": att}, 20.0)
+
+
+def _stale_rule_build(tmp_path: Path, *, legs_of: Sequence[str], decisions: bool = True,
+                      data_root: Path | None = None) -> Path:
+    """`fill-to-bar --data-root` as an operator runs it: two time exits, `stale` closed on a 21 s old quote; the store
+    holds exit legs for `legs_of`. Returns the --out path."""
+    from goldbot.data.store import Store
+    at, stamp = DAY0 + pd.Timedelta(hours=1), DAY0 + pd.Timedelta(hours=1, minutes=2)
+    state = tmp_path / "state"
+    state.mkdir()
+    with Database.open(state, "aux").write() as conn:
+        for cid in ("fresh", "stale"):
+            LEDGER.upsert(conn, _fill(cid, at, exit_px=BASE, reason="time"))
+    bars = tmp_path / "bars.parquet"
+    _bars(DAY0 - pd.Timedelta(hours=11), 36 * 60).to_parquet(bars)
+    store = Store(tmp_path / "data")
+    for cid in legs_of:
+        legs, att = _closes([cid], stamp, late_s=21 if cid == "stale" else 1)
+        store.append("exit_fills", legs, source="acct-a", dedupe=False)
+        if decisions:
+            store.append("decisions", att, source="acct-a", dedupe=False)
+    out = tmp_path / "table.yaml"
+    C.main(["fill-to-bar", "--state-dir", str(state), "--bars", str(bars), "--data-root",
+            str(data_root or tmp_path / "data"), "--from-day", "2026-10-27", "--to-day", "2026-10-27", "--host",
+            "acct-a=brk", "--version", "cor-test.7", "--out", str(out)])
+    return out
+
+
+def test_fill_to_bar_with_the_right_data_root_applies_the_stale_quote_rule_and_states_its_matches(tmp_path) -> None:
+    t = yaml.safe_load(_stale_rule_build(tmp_path, legs_of=("fresh", "stale")).read_text())
+    assert t["cells"]["brk"]["all"]["all"]["n_fills"] == 1          # `stale` is out
+    assert "stale decision quote quarantined (1); threshold 20 s" in t["source"]
+    assert "exit legs matched (2), of them joined to a close attempt (2)" in t["source"]
+
+
+@pytest.mark.parametrize("case", ["no_such_folder", "legs_of_other_orders", "no_decisions"])
+def test_fill_to_bar_refuses_a_data_root_the_rule_cannot_be_applied_from(tmp_path, case) -> None:
+    """Code review 2026-12-27: a wrong --data-root built a table whose `source` claimed the rule."""
+    kw: dict = {"no_such_folder": {"legs_of": ("fresh", "stale"), "data_root": tmp_path / "typo"},
+                "legs_of_other_orders": {"legs_of": ("other",)},
+                "no_decisions": {"legs_of": ("fresh", "stale"), "decisions": False}}[case]
+    with pytest.raises(SystemExit, match="data-root"):
+        _stale_rule_build(tmp_path, **kw)
+    assert not (tmp_path / "table.yaml").exists()
