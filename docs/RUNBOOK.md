@@ -1896,12 +1896,14 @@ The line clears on the next state write after the close is filled or recorded.
 FAIL when an exit step of one position (its stop check, trail, hold, exit policy, reconciliation, ...) raised an error 5
 minutes ago or longer and has not succeeded since. It names the position by its ticket's last four digits, with its symbol,
 arm, step and error type. New entries on the whole account are refused from the first failure until that step succeeds for
-that position or the position is gone. A step that runs only at a bar close (a 1h policy or trail, the GEO level, the Friday
-rule) is tried again at its next such close, so the block can last that long. The other exits, and the broker's own stop and
+that position or the position is gone. An exit policy is tried again at every
+15m close. Another step that runs only at a bar close (a runner trail, the GEO level) is tried again at its next such close,
+so the block can last that long. "stop move" (a stop or target sent again by the reconcile or the Friday rule raised) ends
+when the broker shows both. "RoundNotRun": the positions could not be read when the step was due. The other exits, and the broker's own stop and
 target, keep working. A restart does not clear it: the fault is saved with the open trades.
 1. Read the engine log for `<step> of position ... raised`, and the `exit_faults` rows of the engine state file.
    One bridge time-out (`TimeoutError`, `BridgeUnavailable`) and no more of them needs no fix and no deploy: the block ends
-   by itself at the first clean bar after the step's next close (up to 1 h for a 1h policy, 4 h or a day for a longer one).
+   by itself at the first clean bar after the step's next try (the next 15m close for an exit policy, up to 4 h or a day for a trail).
 2. Anything that repeats: fix the cause and deploy. The block ends at the first clean bar after the step succeeds.
 3. If it cannot be fixed soon, close the position by hand in the terminal: once it is gone the block ends the same way.
 The step "saved exit faults (UnreadableFault)": after a restart the saved faults of these positions could not be read, so

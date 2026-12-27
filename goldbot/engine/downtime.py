@@ -26,8 +26,8 @@ restart never decides a close twice.
 
 Exits only get earlier than before, never later. A trade with no `bars_through` (saved before it existed: the first
 deploy; adopted at the broker) counts from its next close, as before. A session table that cannot answer credits
-nothing (logged); a downtime longer than CATCH_UP_DAYS is credited its first CATCH_UP_DAYS. Closes this engine skipped
-while running (a failed positions read, a bar no tick fell in) are not credited to `bars_held`; the time barrier
+nothing (logged); a downtime longer than CATCH_UP_DAYS is credited its first CATCH_UP_DAYS. A close whose positions
+read failed is credited at the next counted one (`unread`); a bar no tick fell in is not, and the time barrier
 still counts an open bar no tick fell in (R1). Automatic, never gated."""
 from __future__ import annotations
 

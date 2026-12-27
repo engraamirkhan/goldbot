@@ -1,0 +1,5 @@
+id: X34
+requirement: 'EXIT-SKIPPED-ON-FAILED-READ (trading-safety review 2026-12-27): a failed account, position or frame read never delays an exit, and a raising stop move is never a success. Every exit of a base close and of an account refresh is tried whatever raises before it; a pass that raised decides no entry; the drawdown stage is never judged on an account that was not read. An exit-policy round that did not run is a fault of its positions, retried at each base close. A raising stop move ends only when the broker shows the stop and the target. Not covered (EXIT-FAULT-RETRY): runner and geo trails with the book unreadable'
+status: implemented (trading-safety GO 2026-12-27)
+code: goldbot/engine/bar_close.py `run`, `RefreshExits`, `unprocessed`; goldbot/engine/policy_exits.py `owed`, `manage`; goldbot/engine/downtime.py `unread`; goldbot/engine/exit_guard.py `not_run`; goldbot/engine/runner.py `_on_tick`, `_reconcile`; goldbot/engine/weekend_lane.py `weekday_rule`
+test: tests/test_exit_skipped_on_failed_read.py

@@ -86,7 +86,7 @@ class RefreshExits:
         """After the refresh raised: the exits it had not reached, each guarded. A refresh that raises is tried again every
         pass; the Friday rule keeps the refresh's own cadence (state_every_s), so a stop the broker rejects is not sent
         several times a second (a refused close has its own retry, `_retry_closes`)."""
-        eng, at = self.eng, self.tick.ts_utc
+        eng, at = self.eng, self.now          # the engine's clock: a frozen quote stamp never holds the rule back
         for name, step in (("blackout", self.blackout), ("clock", self.clock), ("stage", self.stage)):
             if name in self.tried:
                 continue
@@ -193,7 +193,9 @@ def _policy_round(eng: Engine, tf: str, fr: Any, failed: Exception | None, close
     if at_close:
         eng._manage_policies(tf, dec, close_ts, lost=failed)
     elif tf == "1d":                    # its close is the feature day's: only the frame knows it
-        only = None if failed is not None and dec is None else policy_exits.owed(eng, tf)
+        if dec is None and failed is None:
+            return                      # no daily bars yet: nothing can be judged, so a standing fault stands
+        only = None if dec is None else policy_exits.owed(eng, tf)
         if only is None or only:
             at = close_ts if dec is None else pd.Timestamp(dec["visible_at"].iloc[-1])
             eng._manage_policies(tf, dec, at, only=only, lost=failed, hard_flat=dec is not None)

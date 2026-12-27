@@ -14,8 +14,8 @@ if TYPE_CHECKING:
 
 
 def owed(eng: Engine, tf: str) -> set[int]:
-    """The open trades whose exit policy on `tf` raised or (or hard flat) did not run at its last round: tried again at every base
-    close (EXIT-SKIPPED-ON-FAILED-READ), with entries blocked until it runs."""
+    """The open trades whose exit policy on `tf`, or hard flat below the bar floor, raised or did not run at its last
+    round: tried again at every base close (EXIT-SKIPPED-ON-FAILED-READ), with entries blocked until it runs."""
     return {pid for pid, tr in eng.open.items() if tr.policy is not None and tr.timeframe == tf
             and any(failing(eng, step, pid) for step in ("exit policy", *STEPS["exit policy"]))}
 
