@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -79,6 +80,97 @@ def test_every_brain_gets_compressed_ram_swap_never_disk_swap():
     assert "zram-size = min(ram, 4096)" in s and "systemctl start systemd-zram-setup@zram0.service" in s
     assert "vm.swappiness = 10" in s and "/etc/sysctl.d/99-goldbot-swap.conf" in s
     assert s.index("zram-generator.conf") < s.index("npm ci")
+
+
+def _run_swap_block(modinfo_rc: int, swaps: str, unit_rc: int = 0) -> subprocess.CompletedProcess[str]:
+    """The bootstrap's swap block and its last line, as written, under `set -e`; the commands it calls are stubs that
+    log themselves to stderr."""
+    s = _text("brain")
+    block = s[s.index("if ! modinfo zram"):s.index('echo "vm.swappiness = 10"')]
+    last = s.rstrip("\n").splitlines()[-1]
+    assert "SWAP_WARNING" in last and "fallocate" not in block
+    stubs = (f"modinfo() {{ return {modinfo_rc}; }}; apt-get() {{ echo apt-get $* >&2; return 100; }}\n"
+             f"modprobe() {{ echo modprobe $* >&2; return 1; }}; swapon() {{ printf '{swaps}'; }}\n"
+             f"systemctl() {{ echo systemctl $* >&2; [ $1 != start ] || return {unit_rc}; }}\n")
+    return subprocess.run([BASH, "-c", "set -euo pipefail\n" + stubs + block + "echo went-on\n" + last],
+                          capture_output=True, text=True, timeout=20)
+
+
+@pytest.mark.skipif(not BASH, reason="needs bash")
+def test_a_brain_rebuild_goes_on_without_zram_and_says_so_last():
+    """Rebuild drill 2026-12-27: a kernel without the zram module ended the bootstrap 7 s in."""
+    out = _run_swap_block(1, "", unit_rc=1)
+    assert out.returncode == 0, out.stderr
+    before, after = out.stdout.split("went-on\n")
+    assert "WARNING: no zram swap" in before and "WARNING: no zram swap" in after
+
+
+@pytest.mark.skipif(not BASH, reason="needs bash")
+def test_the_zram_module_is_loaded_and_units_regenerated_before_the_swap_starts():
+    """Security review 2026-12-27 M3: only the generator makes /dev/zram0 and dev-zram0.swap, at a daemon-reload with
+    the module present; and the setup unit alone formats the device without turning the swap on."""
+    calls = _run_swap_block(1, "/dev/zram0\\n").stderr.splitlines()
+    assert [c.split(" -")[0] for c in calls] == [
+        "apt-get install", "modprobe zram", "systemctl daemon-reload",
+        "systemctl start systemd-zram-setup@zram0.service", "systemctl start dev-zram0.swap"]
+
+
+@pytest.mark.skipif(not BASH, reason="needs bash")
+@pytest.mark.parametrize("swaps,none,other", [
+    ("/dev/zram0\\n", False, False), ("", True, False), ("/swapfile\\n", True, True),
+    ("/dev/zram0\\n/swapfile\\n", False, True)])
+def test_the_bootstrap_warns_about_any_swap_but_zram(swaps, none, other):
+    out = _run_swap_block(0, swaps)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.count("WARNING: no zram swap") == (2 if none else 0)
+    assert out.stdout.count("WARNING: swap outside zram (/swapfile") == (2 if other else 0)
+
+
+def test_a_rebuilt_brain_gets_the_weekly_bar_pull_and_raw():
+    s = _text("brain")
+    assert "systemctl enable --now goldbot-dukascopy-pull.timer" in s
+    assert '"$OPS/systemd/goldbot-dukascopy-pull.service" "$OPS/systemd/goldbot-dukascopy-pull.timer"' in s
+    assert '"$ROOT/raw"' in s
+
+
+def _restore_section() -> str:
+    runbook = (LINUX.parents[2] / "docs" / "RUNBOOK.md").read_text(encoding="utf-8")
+    return runbook.split("**Restore after losing the brain**", 1)[1].split("#### Rebuild drill", 1)[0]
+
+
+@pytest.mark.skipif(not BASH or not shutil.which("gcp") and sys.platform == "darwin", reason="needs bash and GNU cp")
+def test_the_restore_steps_really_move_old_databases_aside(tmp_path):
+    """Drill 2026-12-27: `sudo -u goldbot rm -f /opt/goldbot/state/*.db-wal` typed by the ssh user deleted nothing
+    (state/ is 0700, so the user's shell cannot expand the glob), and the leftover core.db-wal replaced the restored
+    tables while integrity_check still said ok. The printed command runs here; nothing outside `sh -c` may glob."""
+    lines = [ln.strip() for ln in _restore_section().splitlines() if "*.db" in ln]
+    assert len(lines) == 1, lines
+    m = re.fullmatch(r"sudo -u goldbot sh -c '([^']+)' &&", lines[0])    # && : a failed move stops the copies
+    assert m, lines[0]
+    state, aside = tmp_path / "state", tmp_path / "home"
+    (state / "geo").mkdir(parents=True)
+    aside.mkdir()
+    old = ["core.db", "core.db-wal", "core.db-shm", "geo/old.db", "geo/old.db-journal"]
+    for n in [*old, ".secrets.json", "control.json"]:
+        (state / n).write_text(n)
+    cmd = m.group(1).replace("/opt/goldbot/state", str(state)).replace("/var/lib/goldbot", str(aside))
+    if sys.platform == "darwin":
+        cmd = cmd.replace("-exec cp ", "-exec gcp ")
+    out = subprocess.run([BASH, "-c", cmd], capture_output=True, text=True, check=True, timeout=20)
+    assert "moved to" in out.stdout
+    assert sorted(p.name for p in state.rglob("*") if p.is_file()) == [".secrets.json", "control.json"]
+    (kept,) = aside.iterdir()
+    assert kept.stat().st_mode & 0o777 == 0o700
+    assert sorted(p.relative_to(kept / "state").as_posix() for p in kept.rglob("*") if p.is_file()) == sorted(old)
+
+
+def test_the_restore_signs_out_and_checks_halts_before_any_engine_starts():
+    s = _restore_section()
+    order = ["authorized_keys", "disable goldbot-engine@icm-demo goldbot-scheduler goldbot-telegram", "systemctl stop",
+             "hostname;", "*.db", "revoke-sessions", "start goldbot-supervisor", "owner_halt",
+             "enable --now goldbot-scheduler goldbot-engine@icm-demo", "rm -rf /var/lib/goldbot/restore"]
+    at = [s.index(x) for x in order]
+    assert at == sorted(at)
 
 
 def test_m1_the_brain_key_on_the_mt5_box_can_run_no_command():

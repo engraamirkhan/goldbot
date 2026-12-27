@@ -79,6 +79,14 @@ class GitHubIssues:
             raise GitHubError("GitHub pulls: not a list")
         return [p for p in got if isinstance(p, dict)]
 
+    def newest_commit(self, path: str) -> dict[str, Any] | None:
+        """The newest commit on the default branch that touched `path`; None when none did (read-only)."""
+        q = urllib.parse.urlencode({"path": path, "per_page": 1})
+        got = self._call("GET", f"/commits?{q}")
+        if not isinstance(got, list):
+            raise GitHubError("GitHub commits: not a list")
+        return got[0] if got and isinstance(got[0], dict) else None
+
     def open_issue(self, label: str, title: str, body: str) -> str:
         """A new issue labelled `label` (the monthly review: one issue a month, closed once it is cleared)."""
         got = self._call("POST", "/issues", {"title": title[:250], "body": body[:MAX_BODY], "labels": [label]})

@@ -5,6 +5,14 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- Brain rebuild: a partial drill ran in a local container on 2026-12-27 (RUNBOOK 0.6 "Rebuild drill"): 148 s for the parts
+  rehearsed. No clean health report was reached, and the VM, secrets, restic download, tunnel and engines were not
+  rehearsed, so the 1 hour target is still unproven.
+- The restore steps were rewritten: the journal clean-up deleted nothing for the ssh user and could empty a restored
+  database. They now also fence the old brain, sign restored sessions out and check halts before an engine starts.
+- The bootstrap no longer stops on a kernel without zram, now starts the zram swap explicitly
+  and checks it, and warns about any other swap. It also installs the weekly bar pull and `raw/`.
+- The Dukascopy bar history is not in the backup and release `data-v1` is empty: after a rebuild it comes from the Mac's `raw/`.
 - Refused closes: a close held over a market closure is retried within 5 s of the reopening (session table, or the first
   quote after a silence), counts are per book, and the stuck-close alert says what to do. CLOSE-RETRY-AT-OPEN is closed.
   An engine start is still barred by EXITS-PER-POSITION-TRY; FOREIGN-QUOTE-READ-CLIENT comes before an engine with several
