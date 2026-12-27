@@ -584,8 +584,12 @@ findings:
     title: Bare-host brain rebuild rehearsed with the measured recovery time in the RUNBOOK
     owner: sre
     severity: low
-    due: 2026-12-31
+    due: 2027-01-15
     source: audit 2026-11-20 SRE risk 9
+    # 2026-12-27 partial drill (docs/RUNBOOK.md 0.6), re-dated from 2026-12-31: the steps that need no secret took 148 s in
+    # a local container; no clean health was reached, so there is no recovery time. A full drill needs a spare free host
+    # and the backup keys by their documented route. If neither exists by the due date, record the 1 h target as
+    # unproven; do not close this row
     check: {fn: manual, params: {}}
 
   - id: SRE-STUCK-ALERTS
@@ -1725,4 +1729,13 @@ findings:
     severity: medium
     due: 2027-01-08
     source: "code review 2026-12-27 of CYCLE-STOPPED: a closed row keeps its state on cant_check, so if the brain's GitHub token ends and the cycle stops, nothing is told; the urgent Telegram text is queued only after the GitHub comment succeeds. Pass: the last commit date read is stored and the row fails once it is older than max_days even with GitHub unreadable, and the urgent Telegram text goes out when the GitHub post fails, each with a test"
+    check: {fn: manual, params: {}}
+
+  - id: SEC-8
+    title: Host configuration item from the 2026-12-27 rebuild drill (see private notes)
+    owner: sre
+    severity: medium
+    due: 2027-01-15
+    source: private audit notes, rebuild drill 2026-12-27
+    private: true
     check: {fn: manual, params: {}}
