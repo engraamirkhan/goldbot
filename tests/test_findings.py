@@ -660,6 +660,19 @@ def test_re_running_a_slot_repeats_no_telegram_line_and_keeps_the_date_read(tmp_
     assert fm.latest(other)["CYCLE-STOPPED"].seen_at == NOW
 
 
+def test_a_stored_row_that_does_not_read_is_replaced_by_a_re_run_of_its_slot(tmp_path):
+    job(tmp_path, BAD, None)
+    con = sqlite3.connect(tmp_path / "aux.db")
+    con.execute("UPDATE findings_history SET body = json_set(body, '$.verdict', 'a_later_word') "
+                "WHERE finding_id = 'A4-CONTROLS'")
+    con.commit()
+    con.close()
+    with pytest.raises(ValueError):
+        fm.latest(tmp_path)
+    job(tmp_path, BAD, None)
+    assert fm.latest(tmp_path)["A4-CONTROLS"].status == "open"
+
+
 def test_a_notice_that_could_not_be_queued_is_tried_again(tmp_path, monkeypatch):
     monkeypatch.setattr("goldbot.ops.limits_job.queue_notice", lambda *a, **k: False)
     job(tmp_path, BAD, None)

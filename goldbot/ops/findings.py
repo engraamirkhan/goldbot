@@ -269,8 +269,13 @@ def _store(state_dir: Path, rows: list[FindingStatus]) -> None:
     """One row per finding and slot. A re-run of a slot keeps what its first run recorded and this one cannot know: the
     Telegram line already sent for the same event, and the date read when this run read none."""
     with _db(state_dir).write() as conn:
-        first = {r.id: r for run in {_ns(r.run_utc) for r in rows} for r in _parse(conn.execute(
-            "SELECT body FROM findings_history WHERE run_ns = ?", (run,)).fetchall()).values()}
+        first: dict[str, FindingStatus] = {}
+        for run in {_ns(r.run_utc) for r in rows}:
+            for stored in conn.execute("SELECT body FROM findings_history WHERE run_ns = ?", (run,)).fetchall():
+                try:
+                    first.update(_parse([stored]))
+                except ValueError as exc:             # e.g. a word of a later release: this run's row replaces it
+                    log.warning("findings: a stored row of this slot does not read (%s)", type(exc).__name__)
         rows = [r if (was := first.get(r.id)) is None else r.model_copy(update={
             "notice_utc": was.notice_utc if was.event == r.event else None,
             "seen_at": was.seen_at if r.verdict == "cant_check" and was.seen_at is not None else r.seen_at})
