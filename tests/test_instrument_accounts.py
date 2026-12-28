@@ -15,37 +15,36 @@ from pydantic import ValidationError
 from goldbot import instruments as inst_mod
 from goldbot.instruments import GOLD, instrument_magic_base, load_instruments, registry
 from goldbot.ops import accounts as acc_mod
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 
-# owner decision 2026-11-04 (trade only the owner's 25; tests/test_owner_instrument_list.py): icm-probe keeps 14 of its
-# 19, vantage-demo drops its 7 and trades the 10 added instruments
+# icm-probe's list from 2026-11-04 (the owner's 25; tests/test_owner_instrument_list.py) to 2026-12-28
 ICM_14 = {"XAGUSD", "XAUEUR", "US500", "USTEC", "DE40", "UK100", "EURUSD", "USDJPY", "GBPUSD", "AUDUSD", "USDCAD",
           "USDCHF", "NZDUSD", "XTIUSD"}
-VANTAGE_10 = {"GBPJPY", "EURGBP", "EURJPY", "AUDJPY", "EURAUD", "GBPAUD", "BTCUSD", "XAUJPY", "USINDEX", "US30"}
 
 
 def _accounts() -> dict[str, acc_mod.Account]:
     return acc_mod.load_accounts(logins=False)
 
 
+def _multi() -> dict[str, acc_mod.Account]:
+    """The accounts while icm-probe still listed its 14 instruments (the shipped file is gold only since 2026-12-28)."""
+    accs = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)
+    assert set(accs["icm-probe"].instruments) == ICM_14
+    return accs
+
+
 def _with(acc_id: str, **change: Any) -> acc_mod.Account:
-    raw = _accounts()[acc_id].model_dump()
+    raw = _multi()[acc_id].model_dump()
     raw.update(change)
     return acc_mod.Account.model_validate(raw)
 
 
 # --- the configured lists ---
 
-def test_icm_probe_lists_its_14_kept_instruments_and_vantage_demo_is_gold_only() -> None:
-    """2026-11-30 (ADR 0116): vantage-demo's 10 added instruments (VANTAGE_10) are removed, gold only."""
-    accs = _accounts()
-    assert set(accs["icm-probe"].instruments) == ICM_14 and len(accs["icm-probe"].instruments) == 14
-    assert accs["vantage-demo"].instruments == () and not VANTAGE_10 & set(accs["icm-probe"].instruments)
-
-
-def test_every_other_account_trades_its_gold_symbol_only() -> None:
+def test_every_account_trades_its_gold_symbol_only() -> None:
+    """vantage-demo since 2026-11-30 (ADR 0116), icm-probe since 2026-12-28 (ADR 0125 section 2)."""
     for aid, acc in _accounts().items():
-        if aid not in ("icm-probe", "vantage-demo"):
-            assert acc.instruments == (), aid
+        assert acc.instruments == (), aid
 
 
 def test_no_live_or_observe_account_lists_an_instrument() -> None:
@@ -102,7 +101,7 @@ def test_an_account_with_instruments_needs_its_magic_index() -> None:
 def test_instrument_magics_follow_the_plan_formula_and_gold_keeps_its_magic_base() -> None:
     reg = registry()
     assert instrument_magic_base(5, reg.get("EURUSD")) == 3_000_000 + 5 * 10_000 + 10 * 100
-    acc = _accounts()["icm-probe"]
+    acc = _multi()["icm-probe"]
     assert acc_mod.instrument_magic_base(acc, GOLD) == acc.magic_base       # XAUUSD byte-identical
     assert acc_mod.instrument_magic_base(acc, "EURUSD") == instrument_magic_base(
         acc.instrument_magic_index or 0, reg.get("EURUSD"))
@@ -110,7 +109,7 @@ def test_instrument_magics_follow_the_plan_formula_and_gold_keeps_its_magic_base
 
 def test_no_two_accounts_and_no_two_instruments_share_a_magic_number() -> None:
     owner: dict[int, tuple[str, str]] = {}
-    for acc in _accounts().values():
+    for acc in _multi().values():
         for key in (GOLD, *acc.instruments):
             base = acc_mod.instrument_magic_base(acc, key)
             for m in range(base, base + 100):

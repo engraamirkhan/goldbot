@@ -425,6 +425,23 @@ def test_a_stopped_cycle_shows_as_a_path_nobody_changed(tmp_path):
     assert run("github_path_fresh", ctx(tmp_path), path="docs/x", max_days=3).verdict == "cant_check"      # no token
 
 
+class Blind(Reader):
+    def newest_commit(self, path: str) -> dict[str, Any] | None:
+        raise RuntimeError("HTTP 401")
+
+
+@pytest.mark.parametrize("github", [None, Blind(), Reader(commit=None)])
+def test_a_stopped_cycle_fails_from_the_last_date_read_while_github_cannot_be_read(tmp_path, github):
+    def got(days: float | None) -> fc.CheckResult:
+        seen = None if days is None else NOW - pd.Timedelta(days=days)
+        c = ctx(tmp_path, github=github).model_copy(update={"last_seen": seen})
+        return run("github_path_fresh", c, path="docs/x", max_days=3)
+    old = got(3.1)
+    assert old.verdict == "fail" and "2026-11-17" in old.reason and "can't be read" in old.reason
+    assert got(2.9).verdict == "cant_check"        # still inside the limit: nothing measured, nothing passed
+    assert got(None).verdict == "cant_check"       # never read
+
+
 def test_github_security_fails_a_disabled_feature_and_cannot_check_without_admin_rights(tmp_path):
     feats = ["secret_scanning", "secret_scanning_push_protection"]
     repo = {"security_and_analysis": {"secret_scanning": {"status": "enabled"},
@@ -603,11 +620,99 @@ def test_an_unchanged_register_posts_nothing_the_next_day(tmp_path):
 def test_a_failed_post_or_no_token_keeps_the_events_pending_for_the_next_run(tmp_path):
     out = job(tmp_path, BAD, Sink(fail=True))
     assert "post failed" in out["posted"]
-    assert job(tmp_path, BAD, None, now=NOW + pd.Timedelta(hours=1))["posted"] == "no token: events pending"
+    assert job(tmp_path, BAD, None, now=NOW + pd.Timedelta(hours=1))["posted"].startswith("no token: events pending")
     sink = Sink()
     job(tmp_path, BAD, sink, now=NOW + pd.Timedelta(hours=2))
     assert len(sink.posts) == 1 and "| new | A4-CONTROLS" in sink.posts[0][1]
     assert all(posted == 1 for _, _, event, posted in history(tmp_path) if event is not None)
+
+
+def _notices(tmp: Path) -> list[str]:
+    p = tmp / "agent_runs.jsonl"
+    return [json.loads(x)["detail"] for x in p.read_text().splitlines()] if p.exists() else []
+
+
+@pytest.mark.parametrize("sink", [None, Sink(fail=True)])
+def test_an_urgent_event_reaches_telegram_once_when_the_issue_post_fails(tmp_path, sink):
+    job(tmp_path, BAD, sink)
+    told = _notices(tmp_path)
+    assert len(told) == 1 and "A4-CONTROLS new" in told[0] and "SEC-GITLEAKS" not in told[0]
+    assert "not posted on issue #34" in told[0]
+    job(tmp_path, BAD, sink, now=NOW + pd.Timedelta(days=1))
+    good = Sink()
+    job(tmp_path, BAD, good, now=NOW + pd.Timedelta(days=2))
+    assert "| new | A4-CONTROLS" in good.posts[0][1]           # the comment still carries it
+    assert len(_notices(tmp_path)) == 1                        # and Telegram does not repeat it
+
+
+def test_re_running_a_slot_repeats_no_telegram_line_and_keeps_the_date_read(tmp_path):
+    job(tmp_path, BAD, None)
+    good = Sink()
+    job(tmp_path, BAD, good)                                   # the same slot, forced after the token is back
+    assert len(good.posts) == 1 and len(_notices(tmp_path)) == 1
+
+    other = tmp_path / "b"
+    other.mkdir()
+    reg = other / "findings.yaml"
+    reg.write_text(STOPPED, encoding="utf-8")
+    for github in (Reader(commit={"commit": {"committer": {"date": NOW.isoformat()}}}), Blind()):
+        fm.run_findings_check(other, NOW, SETTINGS, None, github, register=reg, agents_dir=None)
+    assert fm.latest(other)["CYCLE-STOPPED"].seen_at == NOW
+
+
+def test_a_stored_row_that_does_not_read_is_replaced_by_a_re_run_of_its_slot(tmp_path):
+    job(tmp_path, BAD, None)
+    con = sqlite3.connect(tmp_path / "aux.db")
+    con.execute("UPDATE findings_history SET body = json_set(body, '$.verdict', 'a_later_word') "
+                "WHERE finding_id = 'A4-CONTROLS'")
+    con.commit()
+    con.close()
+    with pytest.raises(ValueError):
+        fm.latest(tmp_path)
+    job(tmp_path, BAD, None)
+    assert fm.latest(tmp_path)["A4-CONTROLS"].status == "open"
+
+
+def test_a_notice_that_could_not_be_queued_is_tried_again(tmp_path, monkeypatch):
+    monkeypatch.setattr("goldbot.ops.limits_job.queue_notice", lambda *a, **k: False)
+    job(tmp_path, BAD, None)
+    monkeypatch.undo()
+    job(tmp_path, BAD, None, now=NOW + pd.Timedelta(days=1))
+    assert len(_notices(tmp_path)) == 1
+
+
+def test_telegram_stays_off_on_a_failed_post_when_the_setting_is_off(tmp_path):
+    quiet = SETTINGS.model_copy(update={"findings": SETTINGS.findings.model_copy(update={"telegram": False})})
+    job(tmp_path, BAD, None, settings=quiet)
+    assert _notices(tmp_path) == []
+
+
+STOPPED = """version: 1
+findings:
+  - id: CYCLE-STOPPED
+    title: The work cycle delivers
+    owner: sre
+    severity: high
+    due: 2026-12-31
+    source: test
+    check: {fn: github_path_fresh, params: {path: docs/x, max_days: 3}}
+"""
+
+
+def test_a_cycle_that_stops_after_the_github_token_ended_is_told(tmp_path):
+    reg = tmp_path / "findings.yaml"
+    reg.write_text(STOPPED, encoding="utf-8")
+
+    def day(n: int, github: Any) -> dict[str, Any]:
+        return fm.run_findings_check(tmp_path, NOW + pd.Timedelta(days=n), SETTINGS, None, github, register=reg,
+                                     agents_dir=None)
+    day(0, Reader(commit={"commit": {"committer": {"date": NOW.isoformat()}}}))
+    for n in (1, 2, 3):
+        assert day(n, Blind())["events"] == {}                 # the date read on day 0 is carried, inside the limit
+    assert day(4, Blind())["events"] == {"CYCLE-STOPPED": "regressed"}
+    assert day(5, Blind())["events"] == {}
+    told = _notices(tmp_path)
+    assert len(told) == 1 and "CYCLE-STOPPED regressed" in told[0]
 
 
 def test_a_high_event_queues_one_telegram_line_and_a_medium_one_does_not(tmp_path):

@@ -8,9 +8,9 @@ name: research-loop
 # (job summary, plus a comment for the research director from the `exhausted` job, the only one with issues: write).
 # Runs on main only. The registry is written by research.yml's record job, never here. `keepalive` fails the run before
 # GitHub disables the schedule (60 days without a commit).
+# Schedule off since 2026-12-28 (program-director): every member of grid v1 is tried and no research line is open (ADR
+# 0125), so each run only posted "grid exhausted" on #34. Put the 6-hour cron back in the PR that declares a new grid.
 on:
-  schedule:
-    - cron: "23 */6 * * *"
   workflow_dispatch: {}
 permissions: {}
 concurrency:

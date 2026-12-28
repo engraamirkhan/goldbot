@@ -3726,6 +3726,10 @@ writes it: XAUUSD keeps `costs_<account>.json` and `broker_terms_<account>.json`
 
 ### Enabling the instruments after a deploy (symbol check, then a small PR)
 
+**Not in use since 2026-12-28: gold only (ADR 0125).** No account lists a non-gold instrument, so the symbol check
+prints the account's gold alone and `symbols:<account>` is absent. Another instrument needs an amendment of ADR 0125
+first. Never remove an account's `instrument_magic_index`: the exits of a position left in a former book depend on it.
+
 The release ships every non-gold instrument with `enabled: false` / `verify: true`. After the deploy, on the brain:
 
 1. Run the check for both multi-instrument accounts (read-only; it never places or changes anything):
@@ -3993,7 +3997,9 @@ the job already announces it).
 - `job:findings_check` failing: the register does not load (an unknown check, a bad parameter, a duplicate id, an
   unknown owner or a refused line; the error names it). Fix the file on main and the next slot runs.
 - No comment on #34 although events exist: no `github-token` on the brain or the post failed; the events stay pending
-  (`posted` 0) and go out with the next day's comment.
+  (`posted` 0) and go out with the next day's comment. A critical/high event still sends its Telegram line that day
+  ("not posted on issue #34"), once: look at the token first. `CYCLE-STOPPED` is then judged on the last scorecard date
+  the brain read, so it fails 3 to 4 days after that date even while the cycle runs; a new token clears it.
 - A `private: true` row (an open security weakness) has a generic title and its measurement is never posted; read it
   with the CLI on the brain and the private audit notes. Never write the weakness itself into the register.
 - A `github_security` row reads "can't check" on the brain: GitHub shows `security_and_analysis` only to an admin token. Verify

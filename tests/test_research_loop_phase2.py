@@ -113,10 +113,10 @@ def test_loop_workflow_gives_actions_write_only_to_the_dispatch_job():
     assert all(j["permissions"] == {"contents": "read"} for n, j in jobs.items() if n not in ("dispatch", "exhausted"))
 
 
-def test_loop_workflow_runs_every_6_hours_and_keeps_the_schedule_alive_check():
+def test_loop_workflow_starts_by_hand_only_while_no_grid_is_open_and_keeps_the_schedule_alive_check():
     wf = _workflow()
     on: dict[str, Any] = wf.get("on") or wf[True]
-    assert on["schedule"] == [{"cron": "23 */6 * * *"}] and "workflow_dispatch" in on
+    assert set(on) == {"workflow_dispatch"}
     assert "keepalive" in wf["jobs"]
 
 

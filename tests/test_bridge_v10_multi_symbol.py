@@ -35,6 +35,7 @@ from goldbot.execution.paper import PaperBroker
 from goldbot.instruments import load_instruments
 from goldbot.ops import accounts as acc_mod
 from goldbot.ops.bridge_compat import REQUIRED_METHODS
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_bridge import _order, _pos, _refused, _Terminal
 
 TOKEN = "t" * 40
@@ -221,6 +222,13 @@ def _acc(account_id: str, **kw: Any) -> acc_mod.Account:
     return acc_mod.load_accounts(logins=False)[account_id].model_copy(update=kw)
 
 
+def _multi_probe() -> acc_mod.Account:
+    """icm-probe with its 14 instruments: the shipped file is gold only since 2026-12-28 (ADR 0125)."""
+    probe = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["icm-probe"]
+    assert len(probe.instruments) == 14
+    return probe
+
+
 def _registry(**enabled: bool) -> Any:
     reg = load_instruments()
     return reg.model_copy(update={"instruments": {
@@ -368,7 +376,7 @@ def test_a_wind_down_blocks_stops_still_change_but_it_takes_no_new_order():
 
 def test_the_managed_bases_cover_every_registry_block_on_demo_and_none_on_live():
     from goldbot.ops.services.engine import account_magic_bases, account_managed_bases
-    probe = acc_mod.load_accounts()["icm-probe"]
+    probe = _multi_probe()
     managed = account_managed_bases(probe)
     assert set(account_magic_bases(probe)[1:]) <= set(managed)
     assert all(3_050_000 <= b < 3_060_000 for b in managed)
@@ -413,7 +421,7 @@ def test_an_instrument_block_with_no_symbol_in_the_map_is_refused():
 def test_the_block_symbols_are_the_accounts_symbol_and_each_instruments_broker_symbol():
     from goldbot.instruments import registry
     from goldbot.ops.services.engine import account_block_symbols, account_instruments, account_magic_bases
-    probe = acc_mod.load_accounts()["icm-probe"]
+    probe = _multi_probe()
     tied = account_block_symbols(probe)
     assert tuple(tied) == account_magic_bases(probe) and tied[probe.magic_base] == probe.symbol
     for key in account_instruments(probe):
@@ -423,8 +431,7 @@ def test_the_block_symbols_are_the_accounts_symbol_and_each_instruments_broker_s
 
 def test_the_bridge_bases_are_the_engines_books_on_demo_and_gold_alone_on_live():
     from goldbot.ops.services.engine import account_magic_bases
-    accs = acc_mod.load_accounts()
-    probe = accs["icm-probe"]
+    probe = _multi_probe()
     bases = account_magic_bases(probe)
     assert bases[0] == probe.magic_base and len(bases) == 1 + len(probe.instruments)
     assert any(b <= 3_051_695 < b + 100 for b in bases[1:])

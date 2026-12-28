@@ -1,110 +1,138 @@
-# goldbot program roadmap: focus on box-learn-v1
+# goldbot program roadmap: maintenance
 
-2026-12-15 · program director · base `3161fd5e` (main after #641). Replaces the 2026-11-23 roadmap in full (git
-history keeps it). Aim, objectives and goals of record: [ADR 0125](decisions/0125-focus-box-learn-no-spend.md),
-amending [ADR 0106](decisions/0106-aims-objectives-goals.md). Sources: the box-learn-v1 card
-(`docs/research/prereg-2026-12-15-box-learn-v1.md`, H-114), the research-director focus ruling
-(`docs/research/ruling-2026-12-15-focus.md`), the CTO focus removal plan of 2026-12-15, the scorecard of 2026-12-15.
-Re-planned at the start of every session and on the day any date slips. One accountable role per row.
+2026-12-28 · program director · base `8c2e8fa6` (main after #682). Replaces the 2026-12-15 roadmap in full (git history
+keeps it). Aim of record: [ADR 0125](decisions/0125-focus-box-learn-no-spend.md). Each row has one accountable role.
 
-**The aim, in one line.** Trade every gold box break+close, learn from point-in-time indicators which entry, stop and
-exit levels and which indicator combinations pay after realised costs on 15m, 1h and 4h, serve a winner on demo with
-continuous retraining, and offer real money only after a demo forward pass. Every XAUUSD trade uses one adjustable
-per-account lot setting, default 0.01; models never size trades. No added spend until a strategy is proven.
-Everything else is removed.
+**Where the program stands.** No strategy is profitable and none qualified. box-learn-v1 closed NOT_READY (its read
+crashed before scoring) and [box-learn-v2 closed](research/close-2026-12-25-box-learn-v2.md) with no model qualified. No
+research line is open. The provider [reclaimed all three MT5 boxes on 2026-12-21](incidents/2026-12-21-all-mt5-hosts-reclaimed.md),
+so no engine runs and no order or fill is possible. No spend is added until a strategy is proven. This plan promises no
+trading result.
 
-**What is not guaranteed.** No strategy is profitable today. Demo is about -£1,185 cumulative (demo accounts only),
-0 arms beat their random twin, geo-v1 read ABSTAIN (12-12), rl-v1 closed (12-05), 0 self-retrain models served. The
-owner's rule was gross +0.030 R but net -0.297 R a trade on 15m. The card's own prior is P(learn PASS) about 8 % and
-P(PASS through test_old and confirm) about 3 %. An ABSTAIN or NULL is a result, not a slip. Rails are unchanged: demo
-only, the RiskGate the only path to an order, no limit loosened, live needs the owner's `unlock_live` and phrase.
+**Self-retraining is off.** The owner set it as the core of the system; today that directive is not met. The focus
+ruling of 2026-12-15 closed its spec, no learning job is scheduled, no model is served and no new trade labels arrive.
+Section 3 says what would turn it on.
 
-## 1. Milestones
+## 1. What runs, who watches it, what stops it
 
-Waves W0-W5 remove what is not used (CTO plan); Stages A-C are the research line. They run in parallel: history work
-(Stages A and B) runs on the Mac and waits for no wave. Demo arms start in a December restart round of their own
-(DR), so data collection starts about two weeks before the January bridge-set round (W4).
+The kill/continue test (G3) reads on 2027-01-15 and is already ruled **MAINTENANCE** (ADR 0125, Consequences), effective
+2027-01-16 00:00 UTC. The [G3 card](research/prereg-2026-11-26-g3-read.md), section G3-E, fixes what may run.
+
+| Runs | How often | Accountable |
+| --- | --- | --- |
+| Work cycle: read health, fix faults and safety defects, work the findings register | once a day from 2027-01-16 (now every 4 h; the launcher still has to be changed) | program-director |
+| Reconcile: broker against ledger. Nothing new to compare without a box; the last tie-out is 2026-12-20 | in the cycle | finance-auditor |
+| Scorecard in `docs/process/scorecards/` | daily; the stopped-cycle alert depends on it | program-director |
+| Dependency and security updates | in the cycle; no update PR open longer than 7 days | release-manager |
+| Brain services, scheduled data jobs, nightly backup, weekly restore drill | on their own timers | sre |
+| Money report on #34; finance review | Fridays; monthly | finance-auditor |
+
+G3-E also lists the weekly self-retrain and the GD-1 read of 2027-02-16. Neither can run: the focus ruling of 2026-12-15
+closed the first and retired the GD-1 arms. New cards (except the one in section 3), sprints, instruments, platform and UI
+work stop.
+
+**Watched by** brain health (Telegram, plus an outside dead-man alert if the brain goes silent) and the daily findings
+check on #34. If the cycle stops, that check says so 3 to 4 days after the last scorecard (CYCLE-STOPPED). The faster
+`work_cycle` health line has never started, because the launcher does not call it.
+
+**Stopped by the sign-in.** The Claude sign-in under the cycle ends between **2026-12-31 and 2027-01-03**
+(CYCLE-SIGNIN-EXPIRY). After that the brain keeps running, backing up and alerting; cycle work
+stops until it is renewed. **Every date below assumes a working sign-in.** The cycle also runs on a laptop, so it pauses
+whenever the laptop sleeps.
+
+## 2. Milestones left
 
 | # | Milestone | Accountable | Date | Exit criteria |
 | --- | --- | --- | --- | --- |
-| W0 | **Focus docs** | program-director | Wed 2026-12-16 | ADR 0125, the focus ruling (10 arms retired K-neutral, five specs closed, quant co-signed) and these docs merged; no deploy |
-| F2 | **Card frozen** | research-director | Thu 2026-12-17 | box-learn-v1 revision signed by the quant-reviewer before any label exists; evidence ref and K rows named |
-| W1 | **Turn off** (brain only, no MT5 restart) | sre | Thu 2026-12-17 (slot 10:15-12:15 or 16:00-19:30 UTC) | 14 jobs and the TradingView ideas service gone from the brain; arms retired; health reads "no armed strategy (focus 12-15)", no page; `bridge_files` diff empty |
-| A0 | **Stage 0 cost table** (label-blind) | ml-researcher | Fri 2026-12-18 | Candidates per T x year x side, coverage, cost in R per T, C_all gross per ATR; no outcome read |
-| DR | **Demo take-all arms live** (December restart round, data only) | sre; trading-safety-reviewer signs the rule first | **Mon 2026-12-21** (target, conditional on the review); restart after 21:00 UTC on a weekday or Sat 12-19 / Sun 12-20, one box at a time, icm-probe first | Take-all arms registered in `config/accounts.yaml` on 15m, 1h and 4h; the `box_level_break` rule places demo orders with a wide disaster stop and a time exit; every trade at the account's lot setting (default 0.01); nothing else rides the round; bridge answers within 60 s; rollback timed |
-| A1 | **Stage A history labels** | data-engineer | Mon 2026-12-21 | Every box break+close on 15m, 1h and 4h (and the card's variants) labelled from the 1m path with no stop, holdout refused, coverage ≥ 0.80, leak suite green |
-| W2 | **Delete research-only code** (brain only) | cto | Tue 2026-12-22 | About 35k product and 25k test LOC removed with their docs; mypy and the full suite green; no kept module imports a removed one |
-| B1 | **Stage B verdict** | evaluator | Wed 2026-12-23 | PASS, NULL, ABSTAIN, HARMFUL or NOT_READY under the card's rule, written; the combination table (≤ 40 rules) with confirmed / descriptive labels; reported to the owner the same day |
-| B2 | **test_old and confirm** (after a learn PASS only) | evaluator | Tue 2026-12-29 | Each read once; read-once ledger keys written; a fail ends at NULL |
-| W3 | **Engine removal** (brain only) | cto; trading-safety-reviewer signs | Wed 2026-12-30 | HAR, sr-v4 inputs, weekend lane, pyramid, red-box week, hot-load, non-box rules and specialists, allocator gone; retired rows load with no rule and keep exits; engine pass time and RSS measured before and after |
-| W4 | **Bridge set** (second MT5 restart round) | sre | restart Sat 2027-01-02 to Sun 01-03, one box at a time | Config, instruments, pages, commands and risk-based sizing removed; box-learn serve wiring shipped (dark unless B2 passed); bridge answers within 60 s; rollback timed |
-| W5 | **Removal complete** | cto | **Fri 2027-01-15** | Everything unused deleted (code, tests, config, services, timers, jobs, pages, docs, feeds); RUNBOOK and guides match the code; register rows closed by reviewed check edits; worktrees pruned; footprint measured against the plan (services 14, jobs about 26, product LOC about -25 %) |
-| G3 | **Kill/continue test** (ADR 0106, `prereg-2026-11-26-g3-read.md`, read as signed) | program-director | Fri 2027-01-15 | Route A closed empty (K 0); route B's 2027-01-03 and 01-10 sr-v2 runs were removed by the 2026-12-15 focus ruling, so by G3-D the verdict is MAINTENANCE, posted on #34 that day with this reason; the owner's 2026-12-15 focus directive is recorded as the G3-F override under which box-learn-v1 runs; the published verdict stays MAINTENANCE |
-| M1 | **Program milestone review** (not G3) | program-director | Fri 2027-01-15 | A1, B1, DR and W4 met, or a written reason and a new date, on #34 |
-| C1 | **Shadow look passes, champion serves on demo** (after B2 PASS) | research-director | earliest Mon 2027-02-01 | ≥ 20 session days, ≥ 200 rows, above C_best and C_rand on replay labels, coverage ≥ 0.80, no kill; nightly fine-tune and weekly refit running |
-| C2 | **Futility** | research-director | 2027-03-31 | No champion by this date closes the card |
-| C3 | **Demo forward pass** | evaluator | earliest Mon 2027-05-03 | ≥ 60 trading days and 3 calendar months as champion, meeting 0106's goals as if sized under the real-money limits, above C_best, the random control and buy-and-hold after costs |
-| L1 | **Real-money card** offered to the owner | program-director | only after C3; no date promised | New card, BH at real K on live fills, paper-to-tiny-live gate recorded; the owner decides the unlock |
+| M1 | **Cycle sign-in renewed** | sre (only the owner can sign in) | Wed 2026-12-30 | A cycle log after 2027-01-03 without an authentication error |
+| M2 | Dependency update #672 | release-manager | Fri 2027-01-01 | Reviewed, then merged or closed |
+| M3 | Non-gold books off the demo configuration | research-director | Sun 2027-01-03 | TIER1-NON-USD-BOOKS closed: no account lists a non-gold book. The one stale non-gold ledger row is settled first |
+| M4 | Cohort execution-cost read (descriptive) | research-director | script 2027-01-04, read Fri 2027-01-08 | Published, or recorded as not read by 2027-01-15; no extension |
+| M5 | Cost table v3 rebuilt | data-engineer | after the 2027-01-02 bar pull, fallback from 2027-01-09 | Published and signed by the quant-reviewer |
+| W2 | Research-only code deleted (section 4) | cto | Thu 2027-01-14 | Section 4 |
+| G3 | **Kill/continue read** | evaluator | snapshot 2027-01-10; read Fri 2027-01-15 12:00 UTC | Read as signed and posted on #34 the same day. A missing input gives MAINTENANCE, never a delay |
+| W5 | Docs and worktrees tidied (section 4) | cto | Fri 2027-01-15 | Section 4 |
+| M6 | **Maintenance starts** | program-director | Sat 2027-01-16 | Cycle set to once a day; one statement on #34 |
 
-## 2. Critical path
+The former demo dates (shadow look, futility, forward pass) are void: they needed a box-learn model, and none qualified.
+**Critical path:** M1, then M5, then W2 (the cost defaults move in its PR), then maintenance. G3 waits for none of them.
 
-```
-card frozen (12-17) -> Stage 0 (12-18) -> Stage A labels (12-21) -> Stage B verdict (12-23)
-   -> [PASS] test_old + confirm (12-29) -> serve wiring in W4 (01-02/03) -> shadow look (>= 02-01)
-   -> champion on demo + nightly/weekly retraining -> forward pass (>= 05-03) -> real-money card -> owner unlock
-   -> [ABSTAIN / NULL / HARMFUL] finding to the owner the same day; R-20 exception closes; no box model without a
-      non-bar information source
-trading-safety review of box_level_break + lot setting -> DR restart (12-19/20 or a weekday after 21:00 UTC)
-   -> demo take-all fills from 12-21 -> fill-vs-label gap measured before any model serves
-W1 (12-17) -> W2 (12-22) -> W3 (12-30) -> W4 (01-02/03) -> W5 (01-15)
-```
+## 3. What would reopen the program
 
-The research line does not wait for removal, and removal never blocks a read. Trade-off (owner direction, ADR 0125
-section 3): two MT5 restart rounds instead of one. DR carries only the arms, the rule and the lot setting, so demo data
-starts about two weeks sooner; W4 carries the rest of the bridge set and the serve wiring.
+These restate rules in force, in the order they apply; this file loosens none. "Planned" marks this plan's own sequencing.
 
-## 3. Refused: outside the focus
+**A. Research reopens** on one new card at a time, when all of these hold:
+1. It uses a **new information source that is not derived from price bars**, with live data proven to match its history
+   (box-learn-v2 closing note). The best candidate, COMEX order flow, needs a paid live feed, so it is not started.
+2. The quant-reviewer signs it before its read as new mechanism evidence, counted in the trial budget (G3-F, route 3).
+3. It costs nothing to run. A line outside gold box breaks also needs the owner to amend ADR 0125.
 
-Declined without a review round (ADR 0125 Consequences); only an owner amendment of ADR 0125 reopens any of them:
-- Any research line other than box-learn-v1; new cards, generators, discovery runs, tournaments or sprints.
-- Any instrument other than XAUUSD; any new data feed without a consumer named on the box-learn-v1 card.
-- Any added spend (hosts, data, paid plans, compute) before C3.
-- Keeping a removed subsystem "off but present" after its wave.
-- Any loosening of the RiskGate, the limits or the demo-only phase.
+Maintenance ends only when that card passes its pre-registered read. G3-F's other two routes, an active self-retrain and
+a GD-1 promotion, cannot fire while both are closed.
 
-## 4. Owner steps and cadence
+**B. A box is rebuilt** only once a strategy is proven (RUNBOOK 0.3f): one account, on free capacity. The CFO's standing
+trigger of 2026-12-21 named a box-learn-v1 pass or a G3 "continue". Neither can happen now, so the CFO and CTO must first
+record a new dated condition tied to the card in A. A paid host is the owner's decision. Before the new box trades, close
+BRIDGE-BIND-10013, SRE-REBUILD-ALERT-GAPS and P9-RECLAIM-EXPECTED.
 
-The owner has **nothing to do and nothing to pay** until C3. Claude runs every deploy (W1-W4 and DR) and every read.
+**C. An engine starts, and an arm sends**, only on demo and only for an arm with evidence on record:
 
-| Step | Due | Status | Chaser |
-| --- | --- | --- | --- |
-| None due. The next owner step is the real-money unlock, after C3 (section 5) | earliest 2027-05-03 | not yet due | program-director |
+| Before | Findings that must be closed |
+| --- | --- |
+| Any engine starts | Required: NEWS-FEED-LATE, ORPHAN-BOOK-CLOSE, WIND-DOWN-MULTI-SYMBOL, and DECISIONS-FRESHNESS closed or ruled on. Planned: CONFIG-FAULT-STOPS-ENGINE, ENGINE-QUARANTINE-WARMSTART, wave W3. With several books: FOREIGN-QUOTE-READ-CLIENT |
+| Any arm sends | TIER1-NON-USD-BOOKS (closed 2026-12-28); EVIDENCE-LATER-REFUTED before its evidence row is added |
+| A box-break arm sends | BXL-ORDERS-PRECONDITIONS, TWIN-PARITY, BXL-WINDOW-HOLE, LEDGER-EXPLORATION-CHECK |
+| An arm with a 1h or slower exit policy or trail sends | EXIT-FAULT-RETRY |
+| A Vantage arm sends | VANTAGE-10016 |
+| An account leaves probe-only | ADR0031-PROBE-FLIP-GATE, ADAPTIVE-WITHOUT-VOL-REFUSED |
+| A model scores orders | ENG-FEATURE-PARITY |
 
-**Cadence (re-armed 2026-12-15).** Every 4 h while work runs: idle lanes, late items, reviewed work not in a PR.
-Daily: the scorecard in `docs/process/scorecards/<YYYY-MM-DD>.md`, now reporting the box-learn-v1 stage, the wave
-status and demo net £. Weekly on Fridays: roll-up on #34 with the combination table once B1 exists.
+NEWS-WINDOW-DEMO-ENTRIES is read at the first major US release after orders resume.
+
+**D. Self-retraining turns on** when a card from A names what is retrained, from which labels and how it is judged; its
+labels arrive (from a rebuilt box, or a source the card names); and its job is scheduled. It counts as on only when health
+shows new labels and weights (LEARNING-JOBS-PRODUCE), and as useful only when the model beats both no model and its
+control out of sample.
+
+**E. Real money** comes after the demo forward pass of ADR 0125 F14 (at least 60 trading days and 3 calendar months, above
+its controls and buy-and-hold) and a new card, with UNLOCK-LIVE-PREREQ-GATE, ADR0106-PROMOTION,
+ADR0106-ROLLBACK-FLOOR, ADR0106-REAL-MONEY-MISMATCH-HEALTH and ADR0056-LANE-DRILL closed, the paper-to-tiny-live gate
+recorded, and the owner's unlock phrase.
+
+## 4. Code removal: what was delivered, what is left
+
+The code grew after the focus decision. From 2026-12-15 to 2026-12-27 the Python in `goldbot/` went from 188,035 to
+194,002 lines, and in `tests/` from 217,695 to 227,971.
+
+| Wave | Delivered | Now |
+| --- | --- | --- |
+| W0, W1 | Rulings, 14 jobs off, arms retired (#644, 2026-12-16) | Done |
+| DR (demo arms) | Merged 2026-12-17 (#648). The arms recorded for about 11 hours before the reclaim and never sent an order | Ended with the boxes |
+| W2 research-only code | **Nothing.** Its date, 2026-12-22, passed | **Thu 2027-01-14**, one PR, full suite green. The cost defaults move in the same PR. Keeps every module the G3 and cohort reads import |
+| W3 engine code | One item: the arm hot-load (#664, 2026-12-24) | **Dropped as a dated wave:** its acceptance needs a running engine to measure and check. Planned before the next engine start; until then ADR 0125's "removed, not kept but off" is not met |
+| W4 second bridge restart | One item: non-box arms de-registered (#653, 2026-12-19) | **Dropped as a restart round:** there is no bridge to restart. Non-gold books go in M3; unused settings, commands and pages go in W2, or with W3 if the engine reads them. Model-serving wiring is dropped: there is no model |
+| W5 docs and worktrees | Nothing | **Fri 2027-01-15:** RUNBOOK and guides match the code, merged worktrees pruned (171 worktrees listed on 2026-12-28), footprint measured. Modules W2 kept for the two reads go with W3 |
+
+If W2 misses its date it is re-planned that day. From 2027-01-16 G3-E stops platform work, so a miss means deciding
+whether removal continues at all.
 
 ## 5. Owner decision queue
 
-Only owner-only matters (real money, loosening a limit, spending, the owner's own credentials). Everything else is
-decided by the team and reported.
-
-| # | Decision | Recommendation | Deadline |
+| # | Decision | Recommendation | When |
 | --- | --- | --- | --- |
-| OD-1 | Real-money unlock for a box-learn-v1 champion (`unlock_live` and the typed phrase), and any later raise of a real-money account's lot setting above 0.01 | Not before C3 and the real-money card; the team brings the card with its evidence | not yet due; earliest after 2027-05-03 |
+| OD-1 | Real-money unlock (`unlock_live` and the typed phrase) | Not now: no strategy qualifies. Only after section 3 E | Not due; no date |
+
+**Owner step, not a decision:** renewing the cycle's sign-in (M1), which no agent can do. Without it, section 1 says what
+stops.
 
 ## 6. Risk register
 
 | # | Risk | L | I | Owner agent | Mitigation |
 | --- | --- | --- | --- | --- | --- |
-| 1 | **No edge:** Stage B reads ABSTAIN or NULL (prior about 92 %) | High | High | research-director | Pre-registered rule and kill; the finding goes to the owner the same day; no re-read, no "one more variant" |
-| 2 | **Costs swamp the learned levels** (realised round trip 1.65x charged, 2.5x in New York) | High | High | microstructure-researcher | Stage 0 cost table before any fit; P4 at 1.5x cost; costs of record by session |
-| 3 | **Removal breaks a money rail** (imports, health, exits on retired rows) | Med | High | cto | One wave per PR; W3 with trading-safety review and PRC; retired rows load with exits until W3; full suite and mypy per wave |
-| 4 | **Silent engines read as an outage** after W1 (no armed strategy) | Med | Med | sre | W1 `entry_status` state "no armed strategy (focus 12-15)"; loop_check and health treat it as closed for a reason |
-| 5 | **MT5 VM reclaimed** (upgrade declined) | Med | Med | sre | `reclaimed` health state, per-account entry halt, exits on surviving bridges, broker-side stops proven; rebuild only on free capacity |
-| 6 | **Trial budget or retired-family cap refuses the 3 trials** | Med | Med | evaluator | `check_budget` in the quarter of execution; the over-cap note on the card; a raise is an owner decision, asked only if refused |
-| 7 | **Bridge restart risk, twice** (DR in December, W4 in January; all three bridges restart on a bridge-set change) | Med | High | sre | DR carries only the arms, the rule and the lot setting; outside market hours, one box at a time, icm-probe first; the stale I0 book row reconciled before W4 |
-| 8 | **Leak or look-ahead** in the take-all labels (no-stop 1m path, box replica) | Low | High | data-engineer | Leak suite green before B1; `asof_join` on `available_utc`; holdout refused |
-| 9 | **Public repo leak** of identifiers or real-money figures | Low | High | security-reviewer | Pre-commit guards; never commit owner real-money records |
-| 10 | **Scope creep back to breadth** | Med | Med | program-director | Section 3 refusals; ADR 0125 is the test for every proposal |
-| 11 | **Fixed lot vs small real-money accounts** (one 0.01 lot to a wide disaster stop can exceed a small account's 2 % daily limit) | Low now, High at live | High | cfo | Demo only until C3; the real-money card states the worst single-trade loss at the set lot and the balance it needs; the gate refuses, never resizes |
+| 1 | **The cycle stops** when its sign-in ends, and open work lapses unseen | High | High | sre | M1; the CYCLE-STOPPED alert; safety work and M3 ahead of cleanup until M1 is met |
+| 2 | **The free brain host is reclaimed as idle.** Single reading on 2026-12-28: memory about 18 % used, almost no load | Unknown | High | sre | Measure a 7-day 95th percentile against the provider's idle limits; keep backups current; never invent load |
+| 3 | **A brain rebuild takes longer than 1 h.** Only a partial drill has run | Med | High | sre | SRE-REBUILD-DRILL; treat the target as unproven until a full drill reaches clean health |
+| 4 | **W2 breaks a money rail or a pending read** | Med | High | cto | One PR, full suite, trading-safety review; imports of both reads checked first |
+| 5 | **Dormant safety code decays** and an engine later starts on old assumptions | Med | High | trading-safety-reviewer | Section 3 C; the rebuild checks in RUNBOOK 0.3f |
+| 6 | **Twelve high findings fall due on G3 day** and get re-dated in bulk | High | Med | product-owner | Work what needs no box now; tie box-bound rows to section 3 B with the reason in the register |
+| 7 | **Public repo leak** of an identifier or private figure | Low | High | security-reviewer | Pre-commit guards; security review before every push |

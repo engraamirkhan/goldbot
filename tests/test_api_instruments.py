@@ -21,6 +21,7 @@ from goldbot.api.app import create_app
 from goldbot.api.schema import TradeKind, TradeRow
 from goldbot.instruments import load_instruments
 from goldbot.ops import accounts as acc_mod
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
 from tests.test_api_views import _login
 
 NOW = pd.Timestamp("2026-11-02 12:00", tz="UTC")
@@ -152,9 +153,11 @@ def client(tmp_path: Path) -> Any:
     return c, _login(c, app), state
 
 
-def test_the_instruments_route_needs_a_session_and_lists_gold_and_only_the_confirmed_instruments(client):
+def test_the_instruments_route_needs_a_session_and_lists_gold_and_only_the_confirmed_instruments(
+        client, monkeypatch):
     """Gold for every enabled account, plus each instrument an account lists that the symbol check confirmed
     (`enabled: true`); an unconfirmed one (`verify: true`) is never listed; XAGUSD was confirmed on 11-02. Digits are the registry's."""
+    monkeypatch.setattr(acc_mod, "ACCOUNTS_FILE", PRE_FOCUS_ACCOUNTS)     # icm-probe with its 14 instruments
     c, h, state = client
     assert c.get("/api/instruments").status_code == 401
     (state / "engine_icm-demo.json").write_text(json.dumps({"account_id": "icm-demo", "ts": time.time()}))
@@ -164,6 +167,14 @@ def test_the_instruments_route_needs_a_session_and_lists_gold_and_only_the_confi
     assert gold and all(r["digits"] == 2 and r["unit"] == "USD/oz" for r in gold)
     assert {r["symbol"] for r in rows} <= {k for k, s in reg.instruments.items() if s.enabled}
     assert all(r["digits"] == reg.get(r["symbol"]).digits for r in rows) and "XAGUSD" in {r["symbol"] for r in rows}
+
+
+def test_the_instruments_route_lists_gold_alone_for_the_shipped_accounts(client):
+    """ADR 0125 section 2: gold only. One gold row per enabled account, no other instrument."""
+    c, h, _ = client
+    rows = c.get("/api/instruments", headers=h["viewer"]).json()
+    assert [r["symbol"] for r in rows] == ["XAUUSD"] * len([a for a in acc_mod.load_accounts(logins=False).values()
+                                                             if a.enabled])
 
 
 def test_the_trades_route_takes_symbol_and_group_filters_and_answers_the_facet(client):
