@@ -1390,7 +1390,7 @@ findings:
     # Needs an explicit decision (ruling or ADR 0123 amendment): either the USD tier-1 window binds every book on the
     # demo accounts, or the currency scope stays with the reason recorded. The news-shock refusal on those books is kept
     # either way (F1 fix: the shock is read apart from the tier-1 event).
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-28, evidence: "no account, enabled or not, configures a non-gold book; tests/test_gold_only_books.py refuses one in the shipped config (failed on the old list). A position left in a former book would still get its exits through the wind-down book"}}
 
   - id: LEARNING-JOBS-PRODUCE
     title: Every scheduled learning job produces output (rows, weights, a published model) and no closed spec stays scheduled
@@ -1853,4 +1853,20 @@ findings:
     severity: medium
     due: 2027-01-08
     source: "scorecard 2026-12-28: FIN-NOV-RECONCILE closed on a run against a copy of the records; the stored review still reads unreconciled for icm-demo and vantage-demo, because the monthly job rebuilds only a review whose build failed. Pass: a flagged month can be rebuilt on request, the November row on the brain reads reconciled, and issue 583 is closed"
+    check: {fn: manual, params: {}}
+
+  - id: ORPHAN-BOOK-CLOSE
+    title: A trade the broker closed while its book was removed is still recorded
+    owner: implementer
+    severity: medium
+    due: 2027-01-15
+    source: "gold-only change 2026-12-28: when the engine starts without a book and the broker no longer holds its position, state/books/<account>/orders_<store>.json is never read again, so the close is neither recorded nor logged (exits are not affected: a position still held opens a wind-down book). Pass: an engine start names every stored open trade without a book and records its close from the broker deals, with a test; existing files on the brain checked. Before any engine starts"
+    check: {fn: manual, params: {}}
+
+  - id: WIND-DOWN-MULTI-SYMBOL
+    title: An engine with a wind-down book keeps counting it in the daily risk projection
+    owner: trading-safety-reviewer
+    severity: medium
+    due: 2027-01-15
+    source: "gold-only change 2026-12-28: an engine that opens a wind-down book starts with multi_symbol on, but the limits policy defaults to off, so the first limits refresh drops it, against the comment in engine/books.py; the daily projection then leaves out open risk of the other book (not under demo_unlimited, which returns before it). Pass: the flag stays on while a wind-down book is open, with a test through a limits refresh. Before any engine starts"
     check: {fn: manual, params: {}}
