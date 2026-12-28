@@ -75,7 +75,10 @@ def test_learning_trades_outside_the_snapshot_window_are_not_counted(tmp_path):
     _snap(tmp_path, "2026-09-30 23:25", 1000.0)
     _snap(tmp_path, "2026-10-28 09:30", 1001.41)                # after the probe's exit, before the exploration ones
     t = _review(tmp_path).accounts[0].tie_out
-    assert t.trades == 1 and t.trade_pnl == pytest.approx(1.41) and t.status == "reconciled", t.reasons
+    assert t.trades == 1 and t.trade_pnl == pytest.approx(1.41) and t.difference == pytest.approx(0.0)
+    # the days after the last read are not tied out: the money matches, the month does not read reconciled
+    assert t.status == "unreconciled" and t.reasons == [
+        "the balance snapshots do not cover 2026-10-28 to 2026-10-30 (3 trading days)"]
 
 
 def test_a_row_voided_as_evidence_still_counts_as_money(tmp_path):

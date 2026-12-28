@@ -12,8 +12,8 @@ command runs the job's own build (`build_monthly_review`) again for the one mont
 * The replaced version stays whole in the new row (`earlier`, each with `replaced_utc`), written in one transaction; a
   rebuild that finds nothing new stores nothing. No other month is read or written.
 * No broker or bridge is asked: the tie-out reads the balance snapshots, records and deals already in state/. Missing
-  ones never read as reconciled: no snapshot is `no_data`, and snapshots that leave out the month's start or its last day
-  are a reason (`whole_month`). What is only known on the day of the first review (hosting, trial budget, job states)
+  ones never read as reconciled: no snapshot is `no_data`, and trading days the snapshots do not span are a reason, as in the
+  job. What is only known on the day of the first review (hosting, trial budget, job states)
   is kept from it, and so is its list of accounts.
 * The month's open issue gets one comment with the rebuilt verdicts (no amounts), and is closed when no flag is left. With
   no open issue one is opened only for a flag the replaced version did not have. No Telegram message: the owner had

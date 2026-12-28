@@ -34,7 +34,8 @@ month is a no-op, whatever was fixed since: an operator rebuilds one with `goldb
   (each row's P&L is rounded to the penny, an error of at most half a penny with no sign bias, so the month's sum
   spreads as the square root of the count: a linear allowance at thousands of learning trades a month would hide
   real money): it
-  FLAGS the review and never passes. So does a month with no snapshot to tie out (`no_data`), a daily ledger report
+  FLAGS the review and never passes. So does a month with no snapshot to tie out (`no_data`), a trading day
+  the two snapshots do not span (`uncovered_days`: a broker host gone before the month's end), a daily ledger report
   that failed in the month, a login or currency change between the two reads, a baseline deal inside the window, a
   record in another currency than the account's, a learning close without a recorded P&L, a trade ledger that cannot
   be read ("missing, not zero"), or a snapshot without a login fingerprint (`identity`): before 2026-10-26 two
@@ -80,6 +81,7 @@ import pandas as pd
 
 from goldbot.base import FrozenRecord, UtcTimestamp, load_record_json, write_atomic
 from goldbot.config import MonthlyReviewSettings, Settings
+from goldbot.data.cme_holidays import cme_metals_holidays
 from goldbot.data.timeutil import epoch_ns
 from goldbot.db.bookkeeping import load_jobs
 from goldbot.db.connection import Database
@@ -211,15 +213,27 @@ def month_window(month: str) -> tuple[pd.Timestamp, pd.Timestamp]:
 
 
 # ---------------------------------------------------------------------------------------------- tie-out
+def uncovered_days(opening: pd.Timestamp, closing: pd.Timestamp, start: pd.Timestamp,
+                   end: pd.Timestamp) -> list[pd.Timestamp]:
+    """The month's trading days (UTC dates) outside the two balance reads, wholly or in part: up to the opening read's day
+    when it is inside the month, and after the closing read's, that day included when it was read before gold's close at
+    22:00 UTC. Weekends and CME full closures (Good Friday, 25 December, 1 January) are no gap: whatever a missed read
+    leaves out there lies between this closing read and the next month's opening, which are the same snapshot."""
+    days = pd.date_range(start, end, freq="D", inclusive="left")
+    first_after = closing.normalize() + pd.Timedelta(days=int(closing.hour >= 22))
+    shut = {d for y in {start.year, opening.year, closing.year} for d, c in cme_metals_holidays(y).items()
+            if c.kind == "full"}
+    return [d for d in days if (d >= first_after or start <= opening and d <= opening) and d.dayofweek < 5
+            and d.date() not in shut]
+
+
 def tie_out(db: Database, account_id: str, trades: list[ClosedTrade], month: str,
             cfg: MonthlyReviewSettings, learning: list[LearningClose] | None = None,
-            learning_errors: list[str] | None = None, unpriced: list[LearningClose] | None = None,
-            whole_month: bool = False) -> MonthTieOut:
+            learning_errors: list[str] | None = None, unpriced: list[LearningClose] | None = None) -> MonthTieOut:
     """RC-9 for one account over the UTC month (module docstring). Never passes without two snapshots to compare.
     `learning`: every account's learning closes (matched here by `account_name`); `learning_errors`: why some may be
     missing, each a reason (never read as zero). `unpriced`: closes without a fill price (`unpriced_closes`), counted
-    here as money and named in a note. `whole_month` (a rebuild): snapshots that leave out the month's start or its last
-    day are a reason too, not a tie-out of the part they span."""
+    here as money and named in a note. Trading days the snapshots do not span are a reason (`uncovered_days`)."""
     start, end = month_window(month)
     snaps = ledger.snapshots(db, account_id)
     with db.read() as conn:
@@ -238,10 +252,9 @@ def tie_out(db: Database, account_id: str, trades: list[ClosedTrade], month: str
     if opening is None or closing is None:
         return MonthTieOut(status="no_data", ledger_days=len(reports), ledger_fail_days=fails, notes=notes,
                            reasons=["no broker balance snapshot to tie out at both ends of the month", *reasons])
-    if whole_month and opening.ts_utc >= start:
-        reasons.append(f"no balance snapshot from before the month's start (the first is of {opening.ts_utc:%Y-%m-%d})")
-    if whole_month and closing.ts_utc < end - pd.Timedelta(days=1):
-        reasons.append(f"no balance snapshot from the month's end (the last is of {closing.ts_utc:%Y-%m-%d})")
+    if gap := uncovered_days(opening.ts_utc, closing.ts_utc, start, end):
+        span = f"{gap[0]:%Y-%m-%d}" + (f" to {gap[-1]:%Y-%m-%d}" if len(gap) > 1 else "")
+        reasons.append(f"the balance snapshots do not cover {span} ({len(gap)} trading day{'s' if len(gap) != 1 else ''})")
     ccy = closing.currency
     if opening.currency != closing.currency:
         reasons.append("the account currency changed in the month")
@@ -365,8 +378,8 @@ def build_monthly_review(*, settings: Settings, state_dir: str | Path, month: st
                          rebuild_of: MonthlyReview | None = None) -> MonthlyReview:
     """The month's review. `rebuild_of` (goldbot/ops/monthly_rebuild.py): the stored review this one replaces. Its spend,
     trial budget and reliability stand, because they are read as of the review (today's hosting settings, registry and
-    job states say nothing about a past month); its accounts are reviewed again, not today's (one added since would
-    read as missing data in a month it did not exist); and a tie-out needs snapshots spanning the whole month."""
+    job states say nothing about a past month), and its accounts are reviewed again, not today's (one added since would
+    read as missing data in a month it did not exist)."""
     sd = Path(state_dir)
     cfg = settings.monthly_review
     db = Database.open(sd, "aux")
@@ -385,8 +398,7 @@ def build_monthly_review(*, settings: Settings, state_dir: str | Path, month: st
     rows = learn.rows if learn is not None else []
     wanted = [a.account_id for a in rebuild_of.accounts] if rebuild_of is not None else []
     accounts = [AccountReview(account_id=a, report=by_acc.get(a),
-                              tie_out=tie_out(db, a, trades, month, cfg, rows, learn_errors, unpriced,
-                                               whole_month=rebuild_of is not None))
+                              tie_out=tie_out(db, a, trades, month, cfg, rows, learn_errors, unpriced))
                 for a in sorted(set(wanted or account_ids) | set(by_acc))]
     first = rebuild_of or MonthlyReview(month=month, as_of_utc=now, status="ok")
     budget = first.trials or trial_budget(settings, trials, month)
@@ -632,7 +644,8 @@ def main(argv: list[str] | None = None) -> int:
 __all__ = ["AccountReview", "MonthTieOut", "MonthlyReview", "Reliability", "Spend", "TrialBudget",
            "build_monthly_review", "format_issue", "format_message", "issue_sink", "issue_title", "load_review",
            "market_minutes", "month_window", "outbox_path", "post_issue", "reliability", "review_month",
-           "run_monthly_review", "send_review", "spend", "store_review", "summary", "tie_out", "trial_budget"]
+           "run_monthly_review", "send_review", "spend", "store_review", "summary", "tie_out", "trial_budget",
+           "uncovered_days"]
 
 
 if __name__ == "__main__":  # pragma: no cover

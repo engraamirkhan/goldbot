@@ -228,16 +228,16 @@ def test_a_dry_run_stores_and_sends_nothing(tmp_path):
 
 
 # ------------------------------------------------------------------------------------------------ missing data
-@pytest.mark.parametrize("opening, closing, word", [
-    ("2026-10-31 23:25", "2026-11-20 23:25", "end"),                   # the broker host was gone from the 21st
-    ("2026-11-05 23:25", "2026-11-30 23:25", "start"),
-])
-def test_snapshots_that_do_not_span_the_month_never_rebuild_to_reconciled(tmp_path, opening, closing, word):
-    _snap(tmp_path, ACC, opening, 1000.0)
-    _snap(tmp_path, ACC, closing, 1000.0)                              # nothing moved between the two reads
-    assert _run_job(tmp_path).accounts[0].tie_out.status == "reconciled"       # the scheduled build is unchanged
+def test_snapshots_that_do_not_span_the_month_never_rebuild_to_reconciled(tmp_path):
+    _flagged_november(tmp_path)
+    _trade(tmp_path, ACC, "2026-11-20 14:00", 40.0, 2)
+    with Database.open(tmp_path, "aux").write() as conn:               # the read at the month's end is lost
+        conn.execute("DELETE FROM balance_snapshots")
+    _snap(tmp_path, ACC, "2026-10-31 23:25", 1000.0)
+    _snap(tmp_path, ACC, "2026-11-20 23:25", 1100.0)
     t = _rebuild(tmp_path, IssueTracker()).review.accounts[0].tie_out
-    assert t.status == "unreconciled" and any(word in x for x in t.reasons)
+    assert t.status == "unreconciled" and t.difference == 0.0
+    assert t.reasons == ["the balance snapshots do not cover 2026-11-23 to 2026-11-30 (6 trading days)"]
 
 
 def test_an_account_configured_since_the_month_is_not_added_to_its_review(tmp_path):
