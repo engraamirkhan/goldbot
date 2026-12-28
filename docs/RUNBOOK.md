@@ -2788,7 +2788,7 @@ Another slot (it must be one of the job's slots, not older than its last recorde
 ```
 sudo systemd-run --uid=goldbot --wait --collect --pipe -p WorkingDirectory=/opt/goldbot -p Nice=10 \
   -p Environment="PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring GOLDBOT_ALLOW_PLAINTEXT=1" \
-  -p NoNewPrivileges=true -p ProtectSystem=strict \
+  -p NoNewPrivileges=true -p PrivateTmp=true -p ProtectSystem=strict \
   -p ReadWritePaths="/opt/goldbot/state /opt/goldbot/logs /opt/goldbot/data /opt/goldbot/models /var/lib/goldbot -/opt/goldbot/raw" \
   /opt/goldbot/.venv/bin/python -m goldbot.ops.run run-job self_retrain --slot 2026-11-29T15:00:00Z
 ```
@@ -2833,7 +2833,7 @@ and leaves it alone. Add `--dry-run` first: it prints the rebuilt review and sto
 ```
 sudo systemd-run --uid=goldbot --wait --collect --pipe -p WorkingDirectory=/opt/goldbot -p Nice=10 \
   -p Environment="PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring GOLDBOT_ALLOW_PLAINTEXT=1" \
-  -p NoNewPrivileges=true -p ProtectSystem=strict \
+  -p NoNewPrivileges=true -p PrivateTmp=true -p ProtectSystem=strict \
   -p ReadWritePaths="/opt/goldbot/state /opt/goldbot/logs /opt/goldbot/data /opt/goldbot/models /var/lib/goldbot" \
   /opt/goldbot/.venv/bin/python -m goldbot.ops.run rebuild-monthly-review --month YYYY-MM
 ```
@@ -2920,7 +2920,7 @@ leaves out the page cache; the provider's own reading is probably 2 to 3 points 
 | warn `can't check` | `systemctl status sysstat-collect.timer` and `ls -l /var/log/sysstat` on the brain. On a rebuilt host: `sudo apt-get install -y sysstat && sudo systemctl enable --now sysstat sysstat-collect.timer sysstat-summary.timer`, then 7 days to fill. |
 | ok | Nothing. |
 
-It is not sent to Telegram: nothing on the brain clears it. **While it warns**, check once a week that:
+No Telegram alert is sent, since nothing on the brain clears it; the daily digest lists it. **While it warns**, check once a week that:
 1. `goldbot run health | grep -E 'backup_age|restore_drill|object_storage|deadman'` is all `OK`. The backup is what a
    rebuild starts from, and the outside alert is what tells you the host is gone.
 2. the restic password is in the password manager and the Mac's `raw/` holds the bar history: neither is in the backup.

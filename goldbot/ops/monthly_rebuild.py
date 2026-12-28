@@ -138,7 +138,7 @@ def _rebuild(settings: Settings, sd: Path, month: str, account_ids: list[str], t
         if r.posted.get("rebuild") in ("pending", "commented"):
             r = _answer_issue(db, sd, r, sink, label, number)
     except Exception as exc:                       # noqa: BLE001 - the row is replaced already: never "the old one stands"
-        log.warning("monthly rebuild: %s is stored, its issue is not up to date", month, exc_info=True)
+        log.warning("monthly rebuild: %s is stored, its issue is not up to date (%s)", month, type(exc).__name__)
         why = str(exc) if isinstance(exc, GitHubError) else type(exc).__name__
         return Rebuild(before=before, review=r, stored=changed, problem=f"the review is stored, but the state of its "
                        f"issue is not up to date or not recorded ({why}); run the command again")
@@ -212,7 +212,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"rebuild refused: {exc}", file=sys.stderr)
         return 2
     except Exception as exc:                       # noqa: BLE001 - the stored review stands; the operator reads why
-        log.exception("monthly rebuild: %s failed", a.month)
+        log.error("monthly rebuild: %s failed (%s)", a.month, type(exc).__name__)
         print(f"rebuild failed, the stored review stands: {type(exc).__name__}", file=sys.stderr)
         return 1
     print(format_message(out.review))
