@@ -3726,6 +3726,10 @@ writes it: XAUUSD keeps `costs_<account>.json` and `broker_terms_<account>.json`
 
 ### Enabling the instruments after a deploy (symbol check, then a small PR)
 
+**Not in use since 2026-12-28: gold only (ADR 0125).** No account lists a non-gold instrument, so the symbol check
+prints the account's gold alone and `symbols:<account>` is absent. Another instrument needs an amendment of ADR 0125
+first. Never remove an account's `instrument_magic_index`: the exits of a position left in a former book depend on it.
+
 The release ships every non-gold instrument with `enabled: false` / `verify: true`. After the deploy, on the brain:
 
 1. Run the check for both multi-instrument accounts (read-only; it never places or changes anything):

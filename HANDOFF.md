@@ -5,6 +5,13 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- Gold only (ADR 0125 section 2, finding TIER1-NON-USD-BOOKS): icm-probe's 14 non-gold instruments are off its list, so no account
+  configures a non-gold book. `tests/test_gold_only_books.py` refuses one on any account, enabled or not. The multi-book engine code,
+  `config/instruments.yaml` and the history stay.
+- `instrument_magic_index` stays on icm-probe and vantage-demo: a position still open in a former book's magic range gets its
+  wind-down book (entries refused, exits run) by it at engine start. Do not remove it with the list.
+- Known gap: a former book's stored trade that the broker closed while the engine was off gets no book, so its close is never recorded
+  (`state/books/<account>/orders_<store symbol>.json` is not read again). No exit is missed: no position is open.
 - Cost of record: `cor-2026-12-27.1` (v1, 2026-11-27 to 2026-12-16) sits beside the older versions and is signed by quant.
   No default charges it before COST-DEFAULT-REPIN. ICM New York stop overshoot now charges 0.764 USD/oz (was 0.202).
   Terms, and the clustering rule for the next v1 version: ADR 0084, amendment 2026-12-27.
