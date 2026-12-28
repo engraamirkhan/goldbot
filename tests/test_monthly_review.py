@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import pytest
 
 from goldbot.config import load_settings
 from goldbot.db import Database
@@ -116,6 +117,16 @@ def test_unreconciled_balance_flags_not_passes(tmp_path):
     assert rev.accounts[0].tie_out.status == "no_data" and rev.status == "flagged"
 
 
+def test_a_torn_closed_trade_line_is_a_reason_not_a_reconciled_balance(tmp_path):
+    _ok_month(tmp_path)
+    [f] = tmp_path.glob("closed_trades*.jsonl")
+    with f.open("a") as fh:
+        fh.write('{"account_id": "icm-d')
+    t = _review(tmp_path).accounts[0].tie_out
+    assert t.difference == 0.0 and t.status == "unreconciled"
+    assert t.reasons == ["the closed-trade record has unreadable lines: trades may be missing, not zero"]
+
+
 def test_a_failed_daily_ledger_in_the_month_flags_even_when_the_month_nets_out(tmp_path):
     _snap(tmp_path, ACC, "2026-10-31 23:25", 1000.0)
     _snap(tmp_path, ACC, "2026-11-30 23:25", 1050.0)
@@ -127,6 +138,39 @@ def test_a_failed_daily_ledger_in_the_month_flags_even_when_the_month_nets_out(t
         ledger.REPORTS.upsert(conn, rep)
     tie = _review(tmp_path).accounts[0].tie_out
     assert tie.status == "unreconciled" and tie.ledger_fail_days == 1
+
+
+def _tie(state: Path, month: str, *snaps: str) -> mr.MonthTieOut:
+    for ts in snaps:
+        _snap(state, ACC, ts, 1000.0)                    # nothing moved between the reads: only the days covered differ
+    return _review(state, month).accounts[0].tie_out
+
+
+@pytest.mark.parametrize("month, snaps, days", [
+    # December 2026: the broker hosts were gone from the 21st. 25 December is no trading day
+    ("2026-12", ("2026-11-30 23:25", "2026-12-20 23:25"), "2026-12-21 to 2026-12-31 (8 trading days)"),
+    ("2026-11", ("2026-10-31 23:25", "2026-11-29 23:25"), "2026-11-30 (1 trading day)"),
+    ("2026-11", ("2026-10-31 23:25", "2026-11-30 09:30"), "2026-11-30 (1 trading day)"),        # read before the close
+    ("2026-11", ("2026-11-05 23:25", "2026-11-30 23:25"), "2026-11-02 to 2026-11-05 (4 trading days)"),
+])
+def test_a_month_its_snapshots_do_not_span_never_reads_reconciled_and_names_the_days(tmp_path, month, snaps, days):
+    t = _tie(tmp_path, month, *snaps)
+    assert t.status == "unreconciled" and t.difference == 0.0
+    assert t.reasons == [f"the balance snapshots do not cover {days}"]
+    rev = _review(tmp_path, month)
+    assert rev.status == "flagged" and days in mr.format_message(rev) and days in mr.format_issue(rev, "x")[1]
+
+
+@pytest.mark.parametrize("month, snaps", [
+    ("2026-10", ("2026-09-30 23:25", "2026-10-30 23:25")),     # ends on a Saturday, last read on the Friday
+    ("2027-01", ("2026-12-31 23:25", "2027-01-29 23:25")),     # ends on a Sunday
+    ("2027-01", ("2027-01-01 23:25", "2027-01-31 23:25")),     # first read on the 1 January holiday
+    ("2026-11", ("2026-11-01 23:25", "2026-11-30 23:25")),     # first read on Sunday the 1st
+    ("2026-12", ("2026-11-30 23:25", "2026-12-31 22:05")),     # after the close of the last day
+])
+def test_a_weekend_or_a_holiday_without_a_snapshot_at_the_month_s_edge_is_no_gap(tmp_path, month, snaps):
+    t = _tie(tmp_path, month, *snaps)
+    assert t.status == "reconciled", t.reasons
 
 
 # ------------------------------------------------------------------------------------------------ month and schedule

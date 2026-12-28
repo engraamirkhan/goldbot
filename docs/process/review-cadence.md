@@ -39,4 +39,6 @@ An issue is closed only when every flag has an owner and a date; a flag is never
 - No issue was opened (no `github-token` on the brain, or the post failed): the text waits in
   `state/aux/monthly_review/outbox/<month>.md` and the next daily run posts it (health `monthly_review` warns after a
   day); the owner's Telegram message is retried the same way.
+- A review that is wrong because of a bug fixed since is rebuilt, not explained away: RUNBOOK "Rebuilding a monthly
+  review" (it comments on the month's open issue, and closes it when no flag is left).
 - Reviewers are read-only; fixes go through the normal lane flow (docs/AGENT_STANDARDS.md).

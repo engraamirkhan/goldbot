@@ -92,6 +92,19 @@ class GitHubIssues:
         got = self._call("POST", "/issues", {"title": title[:250], "body": body[:MAX_BODY], "labels": [label]})
         return str(got.get("html_url", "")) if isinstance(got, dict) else ""
 
+    def find_open(self, label: str, title_prefix: str) -> int | None:
+        """The newest open issue labelled `label` whose title starts with `title_prefix` (pull requests excluded)."""
+        q = urllib.parse.urlencode({"labels": label, "state": "open", "sort": "created", "direction": "desc",
+                                    "per_page": 100})
+        got = self._call("GET", f"/issues?{q}")
+        if not isinstance(got, list):
+            raise GitHubError("GitHub issues: not a list")
+        return next((int(i["number"]) for i in got if isinstance(i, dict) and "pull_request" not in i
+                     and str(i.get("title", "")).startswith(title_prefix)), None)
+
+    def close_issue(self, number: int) -> None:
+        self._call("PATCH", f"/issues/{int(number)}", {"state": "closed", "state_reason": "completed"})
+
     def open_or_comment(self, label: str, title: str, body: str) -> str:
         """Comment on the newest open issue labelled `label` (pull requests excluded), else open one with it."""
         q = urllib.parse.urlencode({"labels": label, "state": "open", "sort": "created", "direction": "desc",
