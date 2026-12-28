@@ -2825,6 +2825,25 @@ and never finished (`job:<name>` "never finished"). Start it again: the slot did
 Health `scheduler:lock` WARN: the scheduler could not take a job's lock (check `state/` ownership: `goldbot:goldbot`)
 and ran it unlocked; fix the ownership, restart the scheduler.
 
+### Rebuilding a monthly review
+
+Use it when a stored monthly review is wrong because of a bug fixed since: the `monthly_review` job builds a month once
+and leaves it alone. Add `--dry-run` first: it prints the rebuilt review and stores and sends nothing. On the brain:
+
+```
+sudo systemd-run --uid=goldbot --wait --collect --pipe -p WorkingDirectory=/opt/goldbot -p Nice=10 \
+  -p Environment="PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring GOLDBOT_ALLOW_PLAINTEXT=1" \
+  -p NoNewPrivileges=true -p ProtectSystem=strict \
+  -p ReadWritePaths="/opt/goldbot/state /opt/goldbot/logs /opt/goldbot/data /opt/goldbot/models /var/lib/goldbot" \
+  /opt/goldbot/.venv/bin/python -m goldbot.ops.run rebuild-monthly-review --month YYYY-MM
+```
+
+It needs no broker or bridge, only the snapshots and records in `state/`; missing ones never read as reconciled. The
+replaced version stays in the row (`earlier`). The month's open `review-monthly` issue gets one comment and is closed when
+no flag is left; no Telegram message goes out. The output holds amounts: never paste it into an issue or a commit.
+Exit 0: done, or nothing new; 1: the build failed (the stored review stands) or the issue was not updated (run it
+again); 2: refused, with the reason (month not over or never reviewed, job running, root, issue lookup failed).
+
 ### sr-v4 harm watch: one-off re-record
 
 - Run it only as the service user through systemd, never as root and never from a TTY: `sudo systemd-run --uid=goldbot --wait --collect --unit=goldbot-sr-v4-harm-rerecord -p WorkingDirectory=/opt/goldbot -p Environment="PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring" /opt/goldbot/.venv/bin/python -m goldbot.research.sr_v4_harm rerecord --account <A> --arm <ARM> --model <M> --day <D> --reason "<text>"`.

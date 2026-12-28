@@ -86,6 +86,13 @@ def _monthly_report(cmd: str, args: list[str]) -> None:
     sys.exit(monthly_main(args))
 
 
+@register_command("rebuild-monthly-review", pos=225)
+def _rebuild_monthly_review(cmd: str, args: list[str]) -> None:
+    """NOV-REVIEW-REBUILD: one stored monthly review built again; the version it replaces is kept."""
+    from goldbot.ops.monthly_rebuild import main as rebuild_main
+    sys.exit(rebuild_main(args))
+
+
 @register_command("perf-report", pos=230)
 def _perf_report(cmd: str, args: list[str]) -> None:
     from goldbot.ops.perf_report import main as perf_main

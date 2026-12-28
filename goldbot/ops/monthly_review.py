@@ -8,7 +8,8 @@ before its slot in UTC (`review_month`): a slot that arrives in another zone is 
 depends on the host's clock. The 1st builds it; a later tick builds it when the 1st was missed (up to
 `monthly_review.catch_up_days` after the month ends) or when the stored row is a failed build (every tick until it
 succeeds: the scheduler marks a slot done before its job runs, so the retry lives here, not in the scheduler). A done
-month is a no-op. Per review:
+month is a no-op, whatever was fixed since: an operator rebuilds one with `goldbot.ops.run rebuild-monthly-review`
+(goldbot/ops/monthly_rebuild.py). Per review:
 
 * Per account, the month's report (goldbot/ops/monthly_report.py, reused as is: its days are opportunity days, D-1
   22:00 to D 22:00 UTC, net rows only; `MonthlyReport.day_boundary` says so).
@@ -172,7 +173,10 @@ class MonthlyReview(FrozenRecord):
     status: Literal["ok", "flagged"]
     errors: list[str] = []
     error: str | None = None                       # the build raised: flagged, nothing sent, rebuilt later
-    posted: dict[str, str] = {}                    # issue: posted | outbox; telegram: queued | failed
+    posted: dict[str, str] = {}                    # issue: posted | outbox; telegram: queued | failed; rebuild (its
+                                                   # answer on the month's issue): posted | pending
+    earlier: list[MonthlyReview] = []              # the versions an operator's rebuild replaced, oldest first
+    replaced_utc: UtcTimestamp | None = None       # on such a version: when it was replaced
 
     def sent(self) -> bool:
         """Both outputs went out (a failed build has nothing to send and is rebuilt instead)."""
@@ -209,11 +213,13 @@ def month_window(month: str) -> tuple[pd.Timestamp, pd.Timestamp]:
 # ---------------------------------------------------------------------------------------------- tie-out
 def tie_out(db: Database, account_id: str, trades: list[ClosedTrade], month: str,
             cfg: MonthlyReviewSettings, learning: list[LearningClose] | None = None,
-            learning_errors: list[str] | None = None, unpriced: list[LearningClose] | None = None) -> MonthTieOut:
+            learning_errors: list[str] | None = None, unpriced: list[LearningClose] | None = None,
+            whole_month: bool = False) -> MonthTieOut:
     """RC-9 for one account over the UTC month (module docstring). Never passes without two snapshots to compare.
     `learning`: every account's learning closes (matched here by `account_name`); `learning_errors`: why some may be
     missing, each a reason (never read as zero). `unpriced`: closes without a fill price (`unpriced_closes`), counted
-    here as money and named in a note."""
+    here as money and named in a note. `whole_month` (a rebuild): snapshots that leave out the month's start or its last
+    day are a reason too, not a tie-out of the part they span."""
     start, end = month_window(month)
     snaps = ledger.snapshots(db, account_id)
     with db.read() as conn:
@@ -232,6 +238,10 @@ def tie_out(db: Database, account_id: str, trades: list[ClosedTrade], month: str
     if opening is None or closing is None:
         return MonthTieOut(status="no_data", ledger_days=len(reports), ledger_fail_days=fails, notes=notes,
                            reasons=["no broker balance snapshot to tie out at both ends of the month", *reasons])
+    if whole_month and opening.ts_utc >= start:
+        reasons.append(f"no balance snapshot from before the month's start (the first is of {opening.ts_utc:%Y-%m-%d})")
+    if whole_month and closing.ts_utc < end - pd.Timedelta(days=1):
+        reasons.append(f"no balance snapshot from the month's end (the last is of {closing.ts_utc:%Y-%m-%d})")
     ccy = closing.currency
     if opening.currency != closing.currency:
         reasons.append("the account currency changed in the month")
@@ -351,7 +361,12 @@ def reliability(db: Database, settings: Settings, month: str, now: pd.Timestamp)
 
 # ---------------------------------------------------------------------------------------------- build
 def build_monthly_review(*, settings: Settings, state_dir: str | Path, month: str, now: pd.Timestamp,
-                         account_ids: list[str], trials: Any) -> MonthlyReview:
+                         account_ids: list[str], trials: Any,
+                         rebuild_of: MonthlyReview | None = None) -> MonthlyReview:
+    """The month's review. `rebuild_of` (goldbot/ops/monthly_rebuild.py): the stored review this one replaces. Its spend,
+    trial budget and reliability stand, because they are read as of the review (today's hosting settings, registry and
+    job states say nothing about a past month); its accounts are reviewed again, not today's (one added since would
+    read as missing data in a month it did not exist); and a tie-out needs snapshots spanning the whole month."""
     sd = Path(state_dir)
     cfg = settings.monthly_review
     db = Database.open(sd, "aux")
@@ -368,11 +383,14 @@ def build_monthly_review(*, settings: Settings, state_dir: str | Path, month: st
     by_acc = {a.account_id: a for a in rep.accounts}
     errors = list(rep.errors) + ([err] if err and err not in rep.errors else [])
     rows = learn.rows if learn is not None else []
+    wanted = [a.account_id for a in rebuild_of.accounts] if rebuild_of is not None else []
     accounts = [AccountReview(account_id=a, report=by_acc.get(a),
-                              tie_out=tie_out(db, a, trades, month, cfg, rows, learn_errors, unpriced))
-                for a in sorted(set(account_ids) | set(by_acc))]
-    budget = trial_budget(settings, trials, month)
-    rel = reliability(db, settings, month, now)
+                              tie_out=tie_out(db, a, trades, month, cfg, rows, learn_errors, unpriced,
+                                               whole_month=rebuild_of is not None))
+                for a in sorted(set(wanted or account_ids) | set(by_acc))]
+    first = rebuild_of or MonthlyReview(month=month, as_of_utc=now, status="ok")
+    budget = first.trials or trial_budget(settings, trials, month)
+    rel = first.reliability or reliability(db, settings, month, now)
     flags = [f"{account_name(a.account_id)}: balance {a.tie_out.status.replace('_', ' ')} ({'; '.join(a.tie_out.reasons)})"
              for a in accounts if a.tie_out.status != "reconciled"]
     if rel.failing:
@@ -387,8 +405,8 @@ def build_monthly_review(*, settings: Settings, state_dir: str | Path, month: st
         flags.append(f"trial budget exceeded in {budget.quarter}")
     if errors:
         flags.append(f"{len(errors)} trade record error{'s' if len(errors) != 1 else ''}")
-    return MonthlyReview(month=month, as_of_utc=now, accounts=accounts, spend=spend(db, month, cfg), trials=budget,
-                         reliability=rel, flags=flags, status="flagged" if flags else "ok", errors=errors)
+    return MonthlyReview(month=month, as_of_utc=now, accounts=accounts, spend=first.spend or spend(db, month, cfg),
+                         trials=budget, reliability=rel, flags=flags, status="flagged" if flags else "ok", errors=errors)
 
 
 # ---------------------------------------------------------------------------------------------- texts
@@ -425,6 +443,9 @@ def _verdict(t: MonthTieOut) -> str:
 def format_message(r: MonthlyReview) -> str:
     """The owner's Telegram message: amounts in the account currency, no login or host."""
     lines = [f"goldbot monthly review · {_name(r.month)} (UTC month) · {'FLAGGED' if r.flags else 'OK'}"]
+    if r.earlier:
+        lines.append(f"Rebuilt {r.as_of_utc:%Y-%m-%d %H:%M} UTC; replaces the review of "
+                     f"{r.earlier[-1].as_of_utc:%Y-%m-%d %H:%M} UTC (kept in the record)")
     for a in r.accounts:
         t, ccy = a.tie_out, a.tie_out.currency or (a.report.currency if a.report else None)
         net = f"net {money(a.report.pnl, ccy)} · " if a.report else ""
@@ -442,9 +463,14 @@ def format_message(r: MonthlyReview) -> str:
     return scrub("\n".join(lines))
 
 
+def issue_title(month: str) -> str:
+    """How the month's issue title starts, whatever its verdict: a rebuild finds the open issue by it."""
+    return f"Monthly review {month}:"
+
+
 def format_issue(r: MonthlyReview, label: str) -> tuple[str, str]:
     """(title, body) for the public issue: returns, R, counts, verdicts; never a balance, a login or a host."""
-    title = f"Monthly review {r.month}: {'FLAGGED' if r.flags else 'ok'}"
+    title = f"{issue_title(r.month)} {'FLAGGED' if r.flags else 'ok'}"
     lines = [f"Monthly review of {_name(r.month)} (UTC calendar month; the performance figures use opportunity days, "
              f"{r.day_boundary}). Generated {r.as_of_utc:%Y-%m-%d %H:%M} UTC by the `monthly_review` job.", "",
              "Reviewers (docs/process/review-cadence.md): finance-auditor, CFO, CTO. Close this issue once every flag "
@@ -472,12 +498,12 @@ def load_review(state_dir: str | Path, month: str) -> MonthlyReview | None:
         return REVIEWS.get(conn, month)
 
 
-def _store(db: Database, r: MonthlyReview) -> None:
+def store_review(db: Database, r: MonthlyReview) -> None:
     with db.write() as conn:
         REVIEWS.upsert(conn, r)
 
 
-def _post_issue(state_dir: Path, r: MonthlyReview, sink: IssueOpener | None, label: str) -> str:
+def post_issue(state_dir: Path, r: MonthlyReview, sink: IssueOpener | None, label: str) -> str:
     title, body = format_issue(r, label)
     box = outbox_path(state_dir, r.month)
     if sink is not None:
@@ -493,15 +519,15 @@ def _post_issue(state_dir: Path, r: MonthlyReview, sink: IssueOpener | None, lab
     return "outbox"
 
 
-def _send(db: Database, sd: Path, r: MonthlyReview, sink: IssueOpener | None, label: str) -> MonthlyReview:
+def send_review(db: Database, sd: Path, r: MonthlyReview, sink: IssueOpener | None, label: str) -> MonthlyReview:
     """Queue the Telegram message and open the issue, each only if it has not gone out yet; the row records both."""
     posted = dict(r.posted)
     if posted.get("telegram") != "queued":
         posted["telegram"] = "queued" if queue_notice(sd, format_message(r), role=NOTICE_ROLE) else "failed"
     if posted.get("issue") != "posted":
-        posted["issue"] = _post_issue(sd, r, sink, label)
+        posted["issue"] = post_issue(sd, r, sink, label)
     r = r.model_copy(update={"posted": posted})
-    _store(db, r)
+    store_review(db, r)
     return r
 
 
@@ -528,11 +554,11 @@ def run_monthly_review(*, settings: Settings, state_dir: str | Path, slot: pd.Ti
             review = MonthlyReview(month=month, as_of_utc=now, status="flagged",
                                    error=scrub(f"{type(exc).__name__}: {exc}")[:500] or type(exc).__name__,
                                    flags=["the review could not be built; the next daily run rebuilds it"])
-        _store(db, review)                                # stored before anything goes out
+        store_review(db, review)                                # stored before anything goes out
     with db.read() as conn:
         pending = [r for r in REVIEWS.select(conn) if r.error is None and not r.sent()]
     for r in pending:
-        sent = _send(db, sd, r, sink, cfg.issue_label)
+        sent = send_review(db, sd, r, sink, cfg.issue_label)
         if sent.month == month:
             review = sent
     return review
@@ -604,9 +630,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 __all__ = ["AccountReview", "MonthTieOut", "MonthlyReview", "Reliability", "Spend", "TrialBudget",
-           "build_monthly_review", "format_issue", "format_message", "issue_sink", "load_review", "market_minutes",
-           "month_window", "outbox_path", "reliability", "review_month", "run_monthly_review", "spend", "summary",
-           "tie_out", "trial_budget"]
+           "build_monthly_review", "format_issue", "format_message", "issue_sink", "issue_title", "load_review",
+           "market_minutes", "month_window", "outbox_path", "post_issue", "reliability", "review_month",
+           "run_monthly_review", "send_review", "spend", "store_review", "summary", "tie_out", "trial_budget"]
 
 
 if __name__ == "__main__":  # pragma: no cover

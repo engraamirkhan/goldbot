@@ -12,6 +12,12 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   wind-down book (entries refused, exits run) by it at engine start. Do not remove it with the list.
 - Known gap: a former book's stored trade that the broker closed while the engine was off gets no book, so its close is never recorded
   (`state/books/<account>/orders_<store symbol>.json` is not read again). No exit is missed: no position is open.
+- One stored monthly review can be rebuilt on request: `goldbot.ops.run rebuild-monthly-review --month YYYY-MM [--dry-run]` (RUNBOOK
+  "Rebuilding a monthly review", finding NOV-REVIEW-REBUILD). The job still builds a month once. The replaced version stays in the row
+  (`earlier`); the month's open issue gets one comment and is closed when no flag is left; no Telegram message.
+- A rebuild reads only `state/`, never a broker, and does not tie out a month whose balance snapshots miss its start or last day.
+- Known gap: the scheduled job does tie out such a month, over the days it has. December's snapshots stop on 2026-12-20, so the review
+  of 1 January can read reconciled without saying that the last days were not covered.
 - A stopped work cycle is told even while the brain cannot read GitHub: the findings check keeps the date of the last scorecard it
   read and fails `CYCLE-STOPPED` once that date is over 3 days old. Before, an ended token hid the stop for good.
 - Behaviour change: a critical or high findings event sends its Telegram line on the day it is raised even when the comment on #34
