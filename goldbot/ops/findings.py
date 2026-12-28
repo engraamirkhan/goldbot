@@ -11,7 +11,8 @@ owned turning a finding into a fix. This module makes every finding and owner di
                          stored in aux.db `findings_history`, and every new, regressed, closed or past-due row (an
                          overdue one again every `findings.remind_days`) announced in ONE comment on the status issue
                          (#34) a day at most, plus one Telegram line for critical/high events. Without a token or on a
-                         failed post the events stay pending (`posted` 0) and go out with the next day's comment
+                         failed post the events stay pending (`posted` 0) and go out with the next day's comment;
+                         the Telegram line does not wait for the post, and is sent once per event
   health `findings`      WARN while a critical or high row is past its due date and not closed (checks/findings.py)
   CLI                    python -m goldbot.ops.run findings [--stored] [--json]: the table, evaluated now (read-only,
                          nothing stored or posted) or as last stored
@@ -148,6 +149,8 @@ class FindingStatus(FrozenRecord):
     event: Event | None = None
     announced_utc: UtcTimestamp | None = None    # the latest event this row raised (a reminder counts from it)
     private: bool = False                        # Finding.private: the measurement is never published
+    seen_at: UtcTimestamp | None = None          # CheckResult.seen_at, kept over runs that could not read a new one
+    notice_utc: UtcTimestamp | None = None       # when this row's event was queued for Telegram
 
 
 def evaluate_one(f: Finding, ctx: fc.FindingsContext) -> fc.CheckResult:
@@ -193,13 +196,19 @@ def classify(f: Finding, result: fc.CheckResult, now: pd.Timestamp, prev: Findin
     announced = now if event is not None else (prev.announced_utc if prev is not None else None)
     return FindingStatus(id=f.id, title=f.title, owner=f.owner, severity=f.severity, due=f.due, run_utc=now,
                          verdict=result.verdict, status=status, reason=reason, value=result.value, event=event,
-                         private=f.private,
-                         announced_utc=announced)
+                         private=f.private, announced_utc=announced,
+                         seen_at=result.seen_at or (prev.seen_at if prev is not None else None))
 
 
 def evaluate(reg: Register, ctx: fc.FindingsContext, prev: dict[str, FindingStatus], remind_days: int
              ) -> list[FindingStatus]:
-    return [classify(f, evaluate_one(f, ctx), ctx.now, prev.get(f.id), remind_days) for f in reg.findings]
+    out = []
+    for f in reg.findings:
+        was = prev.get(f.id)
+        # a shallow copy: the row's own last date, the same shared memo
+        mine = ctx.model_copy(update={"last_seen": was.seen_at if was is not None else None})
+        out.append(classify(f, evaluate_one(f, mine), ctx.now, was, remind_days))
+    return out
 
 
 def ordered(rows: list[FindingStatus]) -> list[FindingStatus]:
@@ -257,7 +266,15 @@ def stored_latest(state_dir: Path) -> dict[str, FindingStatus] | None:
 
 
 def _store(state_dir: Path, rows: list[FindingStatus]) -> None:
+    """One row per finding and slot. A re-run of a slot keeps what its first run recorded and this one cannot know: the
+    Telegram line already sent for the same event, and the date read when this run read none."""
     with _db(state_dir).write() as conn:
+        first = {r.id: r for run in {_ns(r.run_utc) for r in rows} for r in _parse(conn.execute(
+            "SELECT body FROM findings_history WHERE run_ns = ?", (run,)).fetchall()).values()}
+        rows = [r if (was := first.get(r.id)) is None else r.model_copy(update={
+            "notice_utc": was.notice_utc if was.event == r.event else None,
+            "seen_at": was.seen_at if r.verdict == "cant_check" and was.seen_at is not None else r.seen_at})
+            for r in rows]
         # a re-run of a slot replaces its row; an event it already announced stays announced
         conn.executemany("INSERT INTO findings_history (finding_id, run_ns, status, event, posted, body) "
                          "VALUES (?, ?, ?, ?, 0, ?) ON CONFLICT (finding_id, run_ns) DO UPDATE SET "
@@ -286,6 +303,13 @@ def _mark(state_dir: Path, keys: list[tuple[str, int]], day: str, now: pd.Timest
         conn.executemany("UPDATE findings_history SET posted = 1 WHERE finding_id = ? AND run_ns = ?", keys)
         conn.execute("INSERT OR REPLACE INTO findings_posts (day, posted_ns, body) VALUES (?, ?, ?)",
                      (day, _ns(now), json.dumps(detail)))
+
+
+def _mark_told(state_dir: Path, told: list[tuple[str, int, FindingStatus]], now: pd.Timestamp) -> None:
+    """These events went to Telegram: a later run that posts them on the issue does not send them again."""
+    with _db(state_dir).write() as conn:
+        conn.executemany("UPDATE findings_history SET body = ? WHERE finding_id = ? AND run_ns = ?",
+                         [(r.model_copy(update={"notice_utc": now}).model_dump_json(), i, ns) for i, ns, r in told])
 
 
 # --------------------------------------------------------------------------------------------- the announcement
@@ -317,12 +341,30 @@ def comment_body(events: list[FindingStatus], current: list[FindingStatus], now:
     return scrub("\n".join(lines))
 
 
-def telegram_text(events: list[FindingStatus]) -> str | None:
-    urgent = [r for r in ordered(events) if r.severity in URGENT and r.event != "closed"]
+def telegram_text(events: list[FindingStatus], where: str = "issue #34") -> str | None:
+    urgent = [r for r in ordered(events) if _urgent(r)]
     if not urgent:
         return None
     return "Findings: " + "; ".join(f"{r.id} {r.event} ({r.status}, {r.owner}, due {r.due})" for r in urgent[:6]) + \
-        (f" and {len(urgent) - 6} more" if len(urgent) > 6 else "") + " (issue #34)"
+        (f" and {len(urgent) - 6} more" if len(urgent) > 6 else "") + f" ({where})"
+
+
+def _urgent(r: FindingStatus) -> bool:
+    return r.severity in URGENT and r.event != "closed"
+
+
+def _tell(state_dir: Path, newest: list[tuple[str, int, FindingStatus]], now: pd.Timestamp, where: str
+          ) -> str | None:
+    """One Telegram line for the urgent events it has not told yet; None: nothing to tell."""
+    from goldbot.ops.limits_job import queue_notice
+    due = [(i, ns, r) for i, ns, r in newest if _urgent(r) and r.notice_utc is None]
+    text = telegram_text([r for _, _, r in due], where)
+    if text is None:
+        return None
+    if not queue_notice(state_dir, text, role=NOTICE_ROLE):
+        return "failed"
+    _mark_told(state_dir, due, now)
+    return "queued"
 
 
 def run_findings_check(state_dir: str | Path, now: pd.Timestamp, settings: Settings, sink: Any,
@@ -331,8 +373,8 @@ def run_findings_check(state_dir: str | Path, now: pd.Timestamp, settings: Setti
                        agents_dir: Path | None = AGENTS_DIR) -> dict[str, Any]:
     """The daily `findings_check` job (module docstring). A register that does not load raises (the job FAILs and
     health says so); a check that raises is that row's cant_check. Events go out at most once a UTC day; until a
-    post succeeds they stay pending and ride on the next one."""
-    from goldbot.ops.limits_job import queue_notice
+    post succeeds they stay pending and ride on the next one. The Telegram line of an urgent event goes out whether or
+    not the post succeeds: GitHub being unreadable may be the very fault to tell."""
     sd = Path(state_dir)
     cfg = settings.findings
     reg = load_register(register or register_path(settings), agents_dir=agents_dir)
@@ -350,27 +392,31 @@ def run_findings_check(state_dir: str | Path, now: pd.Timestamp, settings: Setti
     if _announced_today(sd, day):
         out["posted"] = f"already announced on {day}: {len(waiting)} event(s) wait for tomorrow"
         return out
-    latest_ev: dict[str, FindingStatus] = {}
-    for _, _, r in waiting:
-        latest_ev[r.id] = r                       # oldest first: the newest event of each row wins
+    latest_ev = {i: (i, ns, r) for i, ns, r in waiting}          # oldest first: the newest event of each row wins
     known = {f.id for f in reg.findings}
-    events = [r for i, r in latest_ev.items() if i in known]
+    newest = [w for i, w in latest_ev.items() if i in known]
+    events = [r for _, _, r in newest]
     detail: dict[str, Any] = {"events": sorted(latest_ev)}
+    issue = f"issue #{cfg.status_issue}"
+
+    def unposted(why: str) -> dict[str, Any]:
+        out["posted"] = f"{why}: events pending"
+        if cfg.telegram and (told := _tell(sd, newest, now, f"not posted on {issue}: {why}")) is not None:
+            out["posted"] += f", telegram {told}"
+        return out
     if sink is None:
         log.warning("findings: no github-token in the keyring; %d event(s) stay pending", len(waiting))
-        out["posted"] = "no token: events pending"
-        return out
+        return unposted("no token")
     try:
         sink.comment(cfg.status_issue, comment_body(events, rows, now))
     except Exception as exc:              # noqa: BLE001 - a failed post never fails the job; the events stay pending
         log.warning("findings: the status-issue post failed (%s); events stay pending", type(exc).__name__)
-        out["posted"] = f"post failed ({type(exc).__name__}): events pending"
-        return out
+        return unposted(f"post failed ({type(exc).__name__})")
     detail["issue"] = "posted"
     _mark(sd, [(i, ns) for i, ns, _ in waiting], day, now, detail)       # before anything else can fail: no re-post
-    if cfg.telegram and (text := telegram_text(events)) is not None:
-        detail["telegram"] = "queued" if queue_notice(sd, text, role=NOTICE_ROLE) else "failed"
-    out["posted"] = f"issue #{cfg.status_issue}: {len(events)} event(s)" + \
+    if cfg.telegram and (told := _tell(sd, newest, now, issue)) is not None:
+        detail["telegram"] = told
+    out["posted"] = f"{issue}: {len(events)} event(s)" + \
         (f", telegram {detail['telegram']}" if "telegram" in detail else "")
     return out
 
