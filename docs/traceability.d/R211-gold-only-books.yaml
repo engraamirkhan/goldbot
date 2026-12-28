@@ -1,0 +1,5 @@
+id: R211
+requirement: 'ADR 0125 sections 1 and 2 ("One instrument (XAUUSD)"; "ADR 0074 (multi-instrument engine symbol books): gold only"), finding TIER1-NON-USD-BOOKS: no account, enabled or not, is configured with a non-gold book or a non-gold arm. Gold is the registry instrument XAUUSD under any broker name (XAUUSD+, XAUUSD247), never a gold cross. A position still open in a former book keeps its exits: the account keeps its instrument_magic_index and the engine opens a wind-down book at start'
+status: 'implemented (2026-12-28, branch fix/gold-only-books-1228); reviews: code-reviewer, trading-safety-reviewer'
+code: config/accounts.yaml (icm-probe instruments); goldbot/ops/services/engine.py (account_instruments, wind_down_books, unchanged)
+test: tests/test_gold_only_books.py::test_no_account_enabled_or_not_is_configured_with_a_non_gold_book; ::test_no_account_registers_an_arm_on_a_non_gold_instrument; ::test_an_empty_list_leaves_every_gold_magic_as_it_was; ::test_a_position_left_open_in_a_former_icm_probe_book_keeps_its_exits; ::test_the_stored_trade_of_a_former_book_is_loaded_again_with_its_stop_when_the_broker_still_holds_it

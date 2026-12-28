@@ -13,6 +13,10 @@ from goldbot.instruments import InstrumentSpec, registry
 from goldbot.ops import accounts as acc_mod
 from goldbot.ops import symbol_check
 
+# the last multi-instrument record of config/accounts.yaml (tests/pre_focus.py): the shipped file is gold only since
+# 2026-12-28 (ADR 0125, tests/test_gold_only_books.py)
+from tests.pre_focus import PRE_FOCUS_ACCOUNTS
+
 
 def _info(spec: InstrumentSpec, broker: str, **kw: Any) -> SymbolInfo:
     base: dict[str, Any] = dict(name=spec.broker_symbols[broker], digits=spec.digits, point=spec.point,
@@ -45,7 +49,7 @@ class Terminal:
 
 
 def _acc(aid: str) -> acc_mod.Account:
-    return acc_mod.load_accounts(logins=False)[aid]
+    return acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)[aid]
 
 
 # 2026-11-04; vantage-demo gold only since 2026-11-30 (ADR 0116): nothing to check
