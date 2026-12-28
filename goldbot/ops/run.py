@@ -28,6 +28,9 @@
                                                          # the broker's M1 (bars_1m_broker) back-filled; read-only
   python -m goldbot.ops.run monthly-report [--state DIR] [--month YYYY-MM] [--json]
                                                          # time-weighted % return, R, drawdown, avg per day, milestones
+  python -m goldbot.ops.run rebuild-monthly-review --month YYYY-MM [--dry-run] [--state DIR]
+                                                         # one stored monthly review built again (after a fix); the
+                                                         # version it replaces is kept, the month's issue is answered
   python -m goldbot.ops.run owner-history [PATH]         # the owner's MT5 history -> private report + research seeds
   python -m goldbot.ops.run perf-report [--state DIR] [--data-root DIR] [--from D] [--to D] [--out DIR] [--json]
                                                          # performance report (markdown + JSON) for the analysts; read only

@@ -2788,7 +2788,7 @@ Another slot (it must be one of the job's slots, not older than its last recorde
 ```
 sudo systemd-run --uid=goldbot --wait --collect --pipe -p WorkingDirectory=/opt/goldbot -p Nice=10 \
   -p Environment="PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring GOLDBOT_ALLOW_PLAINTEXT=1" \
-  -p NoNewPrivileges=true -p ProtectSystem=strict \
+  -p NoNewPrivileges=true -p PrivateTmp=true -p ProtectSystem=strict \
   -p ReadWritePaths="/opt/goldbot/state /opt/goldbot/logs /opt/goldbot/data /opt/goldbot/models /var/lib/goldbot -/opt/goldbot/raw" \
   /opt/goldbot/.venv/bin/python -m goldbot.ops.run run-job self_retrain --slot 2026-11-29T15:00:00Z
 ```
@@ -2824,6 +2824,25 @@ a deploy: it prints "stale run record: <job>" and goes on. A run that was killed
 and never finished (`job:<name>` "never finished"). Start it again: the slot did not succeed, so no flag is needed.
 Health `scheduler:lock` WARN: the scheduler could not take a job's lock (check `state/` ownership: `goldbot:goldbot`)
 and ran it unlocked; fix the ownership, restart the scheduler.
+
+### Rebuilding a monthly review
+
+Use it when a stored monthly review is wrong because of a bug fixed since: the `monthly_review` job builds a month once
+and leaves it alone. Add `--dry-run` first: it prints the rebuilt review and stores and sends nothing. On the brain:
+
+```
+sudo systemd-run --uid=goldbot --wait --collect --pipe -p WorkingDirectory=/opt/goldbot -p Nice=10 \
+  -p Environment="PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring GOLDBOT_ALLOW_PLAINTEXT=1" \
+  -p NoNewPrivileges=true -p PrivateTmp=true -p ProtectSystem=strict \
+  -p ReadWritePaths="/opt/goldbot/state /opt/goldbot/logs /opt/goldbot/data /opt/goldbot/models /var/lib/goldbot" \
+  /opt/goldbot/.venv/bin/python -m goldbot.ops.run rebuild-monthly-review --month YYYY-MM
+```
+
+It needs no broker or bridge, only the snapshots and records in `state/`; missing ones never read as reconciled. The
+replaced version stays in the row (`earlier`). The month's open `review-monthly` issue gets one comment and is closed when
+no flag is left; no Telegram message goes out. The output holds amounts: never paste it into an issue or a commit.
+Exit 0: done, or nothing new; 1: the build failed (the stored review stands) or the issue was not updated (run it
+again); 2: refused, with the reason (month not over or never reviewed, job running, root, issue lookup failed).
 
 ### sr-v4 harm watch: one-off re-record
 
@@ -2883,6 +2902,34 @@ Health WARN `cpu_steal`: the cloud hypervisor gave this host's CPU to other gues
 every minute of the last 10 (outage 2026-11-12..14: 35-58% on the MT5 boxes slowed the engines without crashing
 anything). Nothing is halted. If it lasts for hours, note it on issue #34; a move to another shape or region is an
 owner decision (spending). The check reads the brain only; the MT5 boxes are BACKLOG 256.
+
+### Idle host (`host_idle`)
+
+The provider may reclaim a free host it deems idle. Its rule (read 2026-12-28, "Reclamation of Idle Compute Instances" on
+<https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm>): over 7 days the 95th
+percentile of CPU use, the network use **and** the memory use (A1 shapes, which the brain is) are **all** under 20%. One
+of them at 20% or more is enough to be safe. The page does not say how it measures network or memory, whether a reclaimed
+host is stopped or deleted, or how much notice it gives.
+
+`host_idle` takes the 95th percentile of each from the brain's own `sysstat` (10-minute averages, 7 days kept). Memory
+leaves out the page cache; the provider's own reading is probably 2 to 3 points higher.
+
+| `host_idle` says | Do |
+| --- | --- |
+| warn `all under the provider's 20% idle limit` | Expected since the engines stopped on 2026-12-21. It clears when real work comes back. **Never run something only to look busy**, and do not change the plan (no spend until a strategy is proven). Keep the way back ready, below. |
+| warn `can't check` | `systemctl status sysstat-collect.timer` and `ls -l /var/log/sysstat` on the brain. On a rebuilt host: `sudo apt-get install -y sysstat && sudo systemctl enable --now sysstat sysstat-collect.timer sysstat-summary.timer`, then 7 days to fill. |
+| ok | Nothing. |
+
+No Telegram alert is sent, since nothing on the brain clears it; the daily digest lists it. **While it warns**, check once a week that:
+1. `goldbot run health | grep -E 'backup_age|restore_drill|object_storage|deadman'` is all `OK`. The backup is what a
+   rebuild starts from, and the outside alert is what tells you the host is gone.
+2. the restic password is in the password manager and the Mac's `raw/` holds the bar history: neither is in the backup.
+
+**If the host is gone** (the outside alert fires, ssh does not answer, the console shows it stopped or terminated): if it
+is only stopped, try to start it once. If that is refused, rebuild: 0.6, "Restore after losing the brain", on a new
+free A1 host (0.2; capacity is often short, so try each availability domain). The 1 hour target is not proven ("Rebuild
+drill"). With no engine running and no position open, no trade waits for it; if either is not true, first check the
+positions in MT5, because time and weekend exits do not run while the brain is down.
 
 ### Order not confirmed
 

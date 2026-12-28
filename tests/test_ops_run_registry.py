@@ -33,7 +33,7 @@ ORDER = ("supervisor", "engine", "drift-review", "bridge", "bridge-order-lane", 
          "record-gate", "gates", "gate-evidence", "publish-costs", "backup", "restore", "restore-drill", "setup",
          "preflight", "revoke-sessions", "mail-test", "owner-history", "health", "positions", "shadow-report", "fill-count",
          "broker-history-depth", "observe", "ruin", "m1-backfill", "findings", "run-job", "monthly-report",
-         "perf-report", "sizing-feasibility", "bridge-smoke", "tv-ideas", "ledger",
+         "rebuild-monthly-review", "perf-report", "sizing-feasibility", "bridge-smoke", "tv-ideas", "ledger",
          "daily-review", "repair-lost-record", "autodisc-register", "rollback-model")
 
 

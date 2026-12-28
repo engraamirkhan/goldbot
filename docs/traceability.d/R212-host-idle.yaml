@@ -1,0 +1,5 @@
+id: R212
+requirement: 'Finding BRAIN-IDLE-RECLAIM: the free brain host''s 7-day 95th percentile of CPU, memory and network use is shown in health against the provider''s idle limit (20%, all three needed for an A1 shape). WARN when all are under it; missing, short (under 90% of the samples) or stale history is "can''t check", never a pass. Read from the host''s own sysstat; nothing is sampled, stored or made busy'
+status: 'implemented (2026-12-28, branch fix/idle-and-november-1228)'
+code: goldbot/ops/checks/host_idle.py; goldbot/ops/health.py (HealthContext.usage_reader); docs/RUNBOOK.md ("Idle host (host_idle)")
+test: tests/test_host_idle_health.py

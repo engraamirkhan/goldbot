@@ -593,7 +593,9 @@ findings:
   - id: SRE-REBUILD-DRILL
     title: Bare-host brain rebuild rehearsed with the measured recovery time in the RUNBOOK
     owner: sre
-    severity: low
+    severity: high
+    # 2026-12-28 raised from low (program-director + sre): BRAIN-IDLE-RECLAIM measured the host under the idle limits, so a
+    # rebuild is the main protection; ahead of other ops work
     due: 2027-01-15
     source: audit 2026-11-20 SRE risk 9
     # 2026-12-27 partial drill (docs/RUNBOOK.md 0.6), re-dated from 2026-12-31: the steps that need no secret took 148 s in
@@ -1840,7 +1842,7 @@ findings:
     owner: sre
     severity: high
     due: 2027-01-08
-    source: "roadmap review 2026-12-28 and cfo note 2026-12-21: a free host under 20 percent use over 7 days can be reclaimed, and the engines that used it are gone; one reading on 2026-12-28 showed memory about 18 percent and almost no load. Losing it stops the services until a restore; the outside dead-man alert still fires. Pass: a weekly 7-day 95th percentile of cpu, network and memory is recorded against the provider limits with a health line, and a restore on another host is planned if it is under; never invent load"
+    source: "roadmap review 2026-12-28 and cfo note 2026-12-21: a free host under 20 percent use over 7 days can be reclaimed, and the engines that used it are gone; one reading on 2026-12-28 showed memory about 18 percent and almost no load. Losing it stops the services until a restore; the outside dead-man alert still fires. Pass: a weekly 7-day 95th percentile of cpu, network and memory is recorded against the provider limits with a health line, and a restore on another host is planned if it is under; never invent load. Progress 2026-12-28: measured from the host's own records for 7 days, all three metrics are under the limit (cpu 5.3 without I/O wait, memory 14.7, network under 0.01 percent), and the health line host_idle shows it; the nightly backup of 2026-12-27 and the restore drill of the same day passed. Open: SRE-REBUILD-DRILL, the backup item in the private notes, and a stored weekly value"
     check: {fn: manual, params: {}}
 
   - id: NOV-REVIEW-REBUILD
@@ -1865,4 +1867,20 @@ findings:
     severity: medium
     due: 2027-01-15
     source: "gold-only change 2026-12-28: an engine that opens a wind-down book starts with multi_symbol on, but the limits policy defaults to off, so the first limits refresh drops it, against the comment in engine/books.py. Open risk is still projected under the demo profile; it is dropped once the account is off demo_unlimited and has reverted to default limits, or has no risk_overrides, and the day_start_unknown refusal goes with it. The same holds for a gold-only account after such a revert. Realised loss caps still bind. Pass: open risk stays projected through a refresh and a revert, each with a test. Before any engine starts, and before demo_unlimited is rolled back anywhere"
+    check: {fn: manual, params: {}}
+
+  - id: MONTHLY-ISSUE-LIVE-ACCOUNTS
+    title: The public monthly review issue never carries results of an account that is not demo
+    owner: finance-auditor
+    severity: medium
+    due: 2027-01-15
+    source: "security review 2026-12-28: format_issue in goldbot/ops/monthly_review.py publishes the return, R and tie-out difference of every reviewed account; all enabled accounts are demo today, so nothing is exposed. Pass: an account whose mode is not demo shows its tie-out verdict only, with a test. Before any live unlock"
+    check: {fn: manual, params: {}}
+
+  - id: MONTHLY-RECLAIMED-ACCOUNTS
+    title: A ruling on how the monthly review shows accounts whose broker box is gone
+    owner: finance-auditor
+    severity: low
+    due: 2027-01-31
+    source: "monthly review work 2026-12-28: from January every reclaimed account reads no_data and is flagged each month, and a standing flag hides a new one. December is flagged for 2026-12-21 to 12-31, correctly. Pass: a dated ruling, and the review follows it without ever reading reconciled from missing days"
     check: {fn: manual, params: {}}

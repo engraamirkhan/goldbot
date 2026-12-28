@@ -5,6 +5,12 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- Measured 2026-12-28: the brain is under all three of the provider's limits for an idle free host. 7-day 95th percentile: CPU 5.8%,
+  network under 0.01%, memory 14.7% (about 17% on the provider's likely formula), limit 20%. Before the engines stopped on
+  2026-12-21 only the memory (about 30%) was over it. The provider may reclaim the host from now on; whether and when is unknown.
+- New health line `host_idle` (the brain only) says this from the host's own sysstat history. It warns now and will keep warning
+  until real work returns. No Telegram alert; the daily digest lists it. RUNBOOK "Idle host" says what to keep ready and how to rebuild.
+- Not checked: the provider's own metrics, and a rebuild on a new free host (never rehearsed end to end).
 - Gold only (ADR 0125 section 2, finding TIER1-NON-USD-BOOKS): icm-probe's 14 non-gold instruments are off its list, so no account
   configures a non-gold book. `tests/test_gold_only_books.py` refuses one on any account, enabled or not. The multi-book engine code,
   `config/instruments.yaml` and the history stay.
@@ -12,6 +18,15 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   wind-down book (entries refused, exits run) by it at engine start. Do not remove it with the list.
 - Known gap: a former book's stored trade that the broker closed while the engine was off gets no book, so its close is never recorded
   (`state/books/<account>/orders_<store symbol>.json` is not read again). No exit is missed: no position is open.
+- One stored monthly review can be rebuilt on request: `goldbot.ops.run rebuild-monthly-review --month YYYY-MM [--dry-run]` (RUNBOOK
+  "Rebuilding a monthly review", finding NOV-REVIEW-REBUILD). The job still builds a month once. The replaced version stays in the row
+  (`earlier`); the month's open issue gets one comment and is closed when no flag is left; no Telegram message.
+- A rebuild reads only `state/`, never a broker.
+- Behaviour change, scheduled review and rebuild alike: an account whose balance snapshots leave out trading days of the month no longer
+  reads reconciled, and the review names the days (weekends and CME full closures are no gap). December's snapshots stop on 2026-12-20,
+  so the review of 1 January is expected to be flagged for every account.
+- Behaviour change: an unreadable line in the closed-trade record keeps every account of the month from reading reconciled (before, it only
+  flagged the review).
 - A stopped work cycle is told even while the brain cannot read GitHub: the findings check keeps the date of the last scorecard it
   read and fails `CYCLE-STOPPED` once that date is over 3 days old. Before, an ended token hid the stop for good.
 - Behaviour change: a critical or high findings event sends its Telegram line on the day it is raised even when the comment on #34
