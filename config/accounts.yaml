@@ -193,8 +193,12 @@ accounts:
     # and their S0/I0/LB/LBC rows below are gone (retired in the spec); 14 instruments + gold = 15 books (was 20; the
     # box had no CPU for 20, incident 2026-11-02). A position left open in a removed block keeps a wind-down book
     # (entries refused, exits run). The 10 new instruments trade on vantage-demo. Rollback: restore the 19, restart.
-    instruments: [XAGUSD, XAUEUR, US500, USTEC, DE40, UK100, EURUSD, USDJPY, GBPUSD, AUDUSD, USDCAD, USDCHF, NZDUSD,
-                  XTIUSD]
+    # 2026-12-28: gold only (ADR 0125 section 2 "gold only", finding TIER1-NON-USD-BOOKS): no account lists a non-gold
+    # book any more (tests/test_gold_only_books.py). Keep instrument_magic_index: a position still open in a former
+    # book's magic range gets its wind-down book by it (services/engine.wind_down_books); without it none would be
+    # managed. Another instrument needs a proven strategy and an amendment of ADR 0125 first.
+    # Was: [XAGUSD, XAUEUR, US500, USTEC, DE40, UK100, EURUSD, USDJPY, GBPUSD, AUDUSD, USDCAD, USDCHF, NZDUSD, XTIUSD]
+    instruments: []
     instrument_magic_index: 5
     # ADR 0125 section 4a (owner 2026-12-15): the lot of every XAUUSD trade on this account, one setting, default 0.01
     # ("models never size trades"). Asked for by the box-learn-v1 rows (engine/level_touch.py); the RiskGate refuses
