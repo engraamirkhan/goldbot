@@ -2884,6 +2884,34 @@ every minute of the last 10 (outage 2026-11-12..14: 35-58% on the MT5 boxes slow
 anything). Nothing is halted. If it lasts for hours, note it on issue #34; a move to another shape or region is an
 owner decision (spending). The check reads the brain only; the MT5 boxes are BACKLOG 256.
 
+### Idle host (`host_idle`)
+
+The provider may reclaim a free host it deems idle. Its rule (read 2026-12-28, "Reclamation of Idle Compute Instances" on
+<https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm>): over 7 days the 95th
+percentile of CPU use, the network use **and** the memory use (A1 shapes, which the brain is) are **all** under 20%. One
+of them at 20% or more is enough to be safe. The page does not say how it measures network or memory, whether a reclaimed
+host is stopped or deleted, or how much notice it gives.
+
+`host_idle` takes the 95th percentile of each from the brain's own `sysstat` (10-minute averages, 7 days kept). Memory
+leaves out the page cache; the provider's own reading is probably 2 to 3 points higher.
+
+| `host_idle` says | Do |
+| --- | --- |
+| warn `all under the provider's 20% idle limit` | Expected since the engines stopped on 2026-12-21. It clears when real work comes back. **Never run something only to look busy**, and do not change the plan (no spend until a strategy is proven). Keep the way back ready, below. |
+| warn `can't check` | `systemctl status sysstat-collect.timer` and `ls -l /var/log/sysstat` on the brain. On a rebuilt host: `sudo apt-get install -y sysstat && sudo systemctl enable --now sysstat sysstat-collect.timer sysstat-summary.timer`, then 7 days to fill. |
+| ok | Nothing. |
+
+It is not sent to Telegram: nothing on the brain clears it. **While it warns**, check once a week that:
+1. `goldbot run health | grep -E 'backup_age|restore_drill|object_storage|deadman'` is all `OK`. The backup is what a
+   rebuild starts from, and the outside alert is what tells you the host is gone.
+2. the restic password is in the password manager and the Mac's `raw/` holds the bar history: neither is in the backup.
+
+**If the host is gone** (the outside alert fires, ssh does not answer, the console shows it stopped or terminated): if it
+is only stopped, try to start it once. If that is refused, rebuild: 0.6, "Restore after losing the brain", on a new
+free A1 host (0.2; capacity is often short, so try each availability domain). The 1 hour target is not proven ("Rebuild
+drill"). With no engine running and no position open, no trade waits for it; if either is not true, first check the
+positions in MT5, because time and weekend exits do not run while the brain is down.
+
 ### Order not confirmed
 
 Health WARN "order(s) not confirmed by the broker" (BACKLOG 72): on the MT5 box, open the terminal and look in Trade for a
