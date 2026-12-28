@@ -5,3 +5,5 @@
 - Behaviour change, scheduled review and rebuild alike: an account whose balance snapshots leave out trading days of the month no longer
   reads reconciled, and the review names the days (weekends and CME full closures are no gap). December's snapshots stop on 2026-12-20,
   so the review of 1 January is expected to be flagged for every account.
+- Behaviour change: an unreadable line in the closed-trade record keeps every account of the month from reading reconciled (before, it only
+  flagged the review).

@@ -117,6 +117,16 @@ def test_unreconciled_balance_flags_not_passes(tmp_path):
     assert rev.accounts[0].tie_out.status == "no_data" and rev.status == "flagged"
 
 
+def test_a_torn_closed_trade_line_is_a_reason_not_a_reconciled_balance(tmp_path):
+    _ok_month(tmp_path)
+    [f] = tmp_path.glob("closed_trades*.jsonl")
+    with f.open("a") as fh:
+        fh.write('{"account_id": "icm-d')
+    t = _review(tmp_path).accounts[0].tie_out
+    assert t.difference == 0.0 and t.status == "unreconciled"
+    assert t.reasons == ["the closed-trade record has unreadable lines: trades may be missing, not zero"]
+
+
 def test_a_failed_daily_ledger_in_the_month_flags_even_when_the_month_nets_out(tmp_path):
     _snap(tmp_path, ACC, "2026-10-31 23:25", 1000.0)
     _snap(tmp_path, ACC, "2026-11-30 23:25", 1050.0)

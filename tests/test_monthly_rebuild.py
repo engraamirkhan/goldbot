@@ -4,6 +4,9 @@ keeps the version it replaces, never touches another month, and answers the mont
 from __future__ import annotations
 
 import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -180,7 +183,96 @@ def test_a_review_whose_issue_never_went_out_is_sent_as_rebuilt(tmp_path):
     assert out.review.sent() and _notices(tmp_path) == 1
 
 
+def _engine_file(state: Path, equity: float) -> None:
+    (state / f"engine_{ACC}.json").write_text(json.dumps({"currency": "GBP", "equity": equity}))
+
+
+def test_a_new_equity_in_the_engine_file_is_nothing_new_and_never_enters_the_past_month(tmp_path):
+    _engine_file(tmp_path, 1100.0)
+    _flagged_november(tmp_path)
+    _trade(tmp_path, ACC, "2026-11-20 14:00", 10.0, 2)                 # still flagged: the issue stays open
+    sink = IssueTracker()
+    for i, equity in enumerate((900.0, 800.0, 700.0)):
+        _engine_file(tmp_path, equity)
+        assert _rebuild(tmp_path, sink, now=NOW + pd.Timedelta(hours=i)).stored == (i == 0)
+    r = _stored(tmp_path)
+    assert len(r.earlier) == 1 and len(sink.comments) == 1
+    assert r.accounts[0].report is not None and r.accounts[0].report.equity_now == 1100.0
+
+
+def test_a_rebuild_without_the_engine_file_keeps_the_money_in_the_account_s_currency(tmp_path):
+    _engine_file(tmp_path, 1100.0)
+    _flagged_november(tmp_path)
+    (tmp_path / f"engine_{ACC}.json").unlink()
+    _trade(tmp_path, ACC, "2026-11-20 14:00", 40.0, 2)
+    rep = _rebuild(tmp_path, IssueTracker()).review.accounts[0].report
+    assert rep is not None and rep.currency == "GBP" and rep.pnl == 100.0 and rep.pnl_excluded == 0
+
+
+def test_a_flag_the_issue_was_never_told_still_opens_one_after_another_rebuild(tmp_path):
+    _flagged_november(tmp_path)
+
+    class NoComment(IssueTracker):
+        def comment(self, number: int, body: str) -> str:
+            raise GitHubError("GitHub POST: HTTP 502")
+
+    _snap(tmp_path, ACC, "2026-11-30 23:26", 1100.0, identity=None)    # a new flag, in a comment that fails
+    assert _rebuild(tmp_path, NoComment()).problem
+    _trade(tmp_path, ACC, "2026-11-20 14:00", 10.0, 2)                 # built again with the same flags, issue closed
+    sink = IssueTracker(None)
+    assert _rebuild(tmp_path, sink, now=NOW + pd.Timedelta("1h")).stored
+    assert len(sink.opened) == 1
+
+
+def test_a_failure_after_the_row_is_stored_says_stored_not_that_the_old_review_stands(tmp_path, monkeypatch, capsys):
+    _flagged_november(tmp_path)
+    _trade(tmp_path, ACC, "2026-11-20 14:00", 40.0, 2)
+    sink, real, stores = IssueTracker(), rb.store_review, [0]
+
+    def busy_after_the_first(db: Any, r: mr.MonthlyReview) -> None:
+        stores[0] += 1
+        if stores[0] > 1:
+            raise sqlite3.OperationalError("database is locked")
+        real(db, r)
+
+    monkeypatch.setattr(rb, "store_review", busy_after_the_first)
+    monkeypatch.setattr(rb, "issue_sink", lambda settings: sink)
+    assert rb.main(["--month", "2026-11", "--state", str(tmp_path)]) == 1
+    err = capsys.readouterr().err
+    assert "stands" not in err and "stored" in err and "run the command again" in err
+    assert _stored(tmp_path).status == "ok"
+
+
+def test_a_close_that_fails_after_the_comment_is_retried_without_a_second_comment(tmp_path):
+    _flagged_november(tmp_path)
+    _trade(tmp_path, ACC, "2026-11-20 14:00", 40.0, 2)
+
+    class NoClose(IssueTracker):
+        def close_issue(self, number: int) -> None:
+            raise GitHubError("GitHub PATCH: HTTP 502")
+
+    first = NoClose()
+    assert _rebuild(tmp_path, first).problem and len(first.comments) == 1
+    sink = IssueTracker()
+    assert _rebuild(tmp_path, sink, now=NOW + pd.Timedelta("1h")).problem is None
+    assert sink.comments == [] and sink.closed == [ISSUE] and _stored(tmp_path).posted["rebuild"] == "posted"
+
+
 # ------------------------------------------------------------------------------------------------ refusals
+def test_a_lock_that_cannot_be_taken_refuses(tmp_path, monkeypatch):
+    _flagged_november(tmp_path)
+    before = _bodies(tmp_path)
+
+    @contextmanager
+    def not_held(path: Path) -> Iterator[bool]:
+        yield False
+
+    monkeypatch.setattr(rb, "job_lock", not_held)
+    with pytest.raises(rb.RebuildRefused, match="cannot take"):
+        _rebuild(tmp_path, IssueTracker())
+    assert _bodies(tmp_path) == before
+
+
 def test_a_month_that_is_not_over_or_was_never_reviewed_is_refused_and_no_other_month_changes(tmp_path):
     _flagged_november(tmp_path)
     _snap(tmp_path, ACC, "2026-09-30 23:25", 1000.0)

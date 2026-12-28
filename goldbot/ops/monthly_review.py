@@ -176,7 +176,8 @@ class MonthlyReview(FrozenRecord):
     errors: list[str] = []
     error: str | None = None                       # the build raised: flagged, nothing sent, rebuilt later
     posted: dict[str, str] = {}                    # issue: posted | outbox; telegram: queued | failed; rebuild (its
-                                                   # answer on the month's issue): posted | pending
+                                                   # answer on the month's issue): pending |
+                                                   # commented (not closed yet) | posted
     earlier: list[MonthlyReview] = []              # the versions an operator's rebuild replaced, oldest first
     replaced_utc: UtcTimestamp | None = None       # on such a version: when it was replaced
 
@@ -378,7 +379,7 @@ def build_monthly_review(*, settings: Settings, state_dir: str | Path, month: st
                          rebuild_of: MonthlyReview | None = None) -> MonthlyReview:
     """The month's review. `rebuild_of` (goldbot/ops/monthly_rebuild.py): the stored review this one replaces. Its spend,
     trial budget and reliability stand, because they are read as of the review (today's hosting settings, registry and
-    job states say nothing about a past month), and its accounts are reviewed again, not today's (one added since would
+    job states say nothing about a past month), as do each account's equity, milestones and currency; its accounts are reviewed again, not today's (one added since would
     read as missing data in a month it did not exist)."""
     sd = Path(state_dir)
     cfg = settings.monthly_review
@@ -392,14 +393,22 @@ def build_monthly_review(*, settings: Settings, state_dir: str | Path, month: st
     except Exception as exc:                       # noqa: BLE001 - reporting only: named, never read as zero
         unpriced = []
         learn_errors = [*learn_errors, f"closes without a fill price unreadable ({type(exc).__name__}): missing, not zero"]
-    rep = build_monthly_report(sd, month=month, now=now, day=month_days(month)[1], learning=(learn, learn_errors))
+    first_by = {a.account_id: a for a in rebuild_of.accounts} if rebuild_of is not None else {}
+    currencies = {n: c for n, a in first_by.items() if (c := a.tie_out.currency or (a.report and a.report.currency))}
+    rep = build_monthly_report(sd, month=month, now=now, day=month_days(month)[1], learning=(learn, learn_errors),
+                               currencies=currencies)
     by_acc = {a.account_id: a for a in rep.accounts}
+    for n, a in first_by.items():                  # as of the first review, never today's engine file
+        if n in by_acc:
+            by_acc[n] = by_acc[n].model_copy(update={"equity_now": a.report.equity_now if a.report else None,
+                                                     "milestones": a.report.milestones if a.report else None})
+    if err:                                        # its text names a file: the reason is public, the error stays in the row
+        learn_errors = [*learn_errors, "the closed-trade record has unreadable lines: trades may be missing, not zero"]
     errors = list(rep.errors) + ([err] if err and err not in rep.errors else [])
     rows = learn.rows if learn is not None else []
-    wanted = [a.account_id for a in rebuild_of.accounts] if rebuild_of is not None else []
     accounts = [AccountReview(account_id=a, report=by_acc.get(a),
                               tie_out=tie_out(db, a, trades, month, cfg, rows, learn_errors, unpriced))
-                for a in sorted(set(wanted or account_ids) | set(by_acc))]
+                for a in sorted(set(first_by or account_ids) | set(by_acc))]
     first = rebuild_of or MonthlyReview(month=month, as_of_utc=now, status="ok")
     budget = first.trials or trial_budget(settings, trials, month)
     rel = first.reliability or reliability(db, settings, month, now)

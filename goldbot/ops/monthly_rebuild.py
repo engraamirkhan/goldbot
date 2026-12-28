@@ -13,8 +13,8 @@ command runs the job's own build (`build_monthly_review`) again for the one mont
   rebuild that finds nothing new stores nothing. No other month is read or written.
 * No broker or bridge is asked: the tie-out reads the balance snapshots, records and deals already in state/. Missing
   ones never read as reconciled: no snapshot is `no_data`, and trading days the snapshots do not span are a reason, as in the
-  job. What is only known on the day of the first review (hosting, trial budget, job states)
-  is kept from it, and so is its list of accounts.
+  job. What is only known on the day of the first review (hosting, trial budget, job
+  states, equity) is kept from it, and so is its list of accounts.
 * The month's open issue gets one comment with the rebuilt verdicts (no amounts), and is closed when no flag is left. With
   no open issue one is opened only for a flag the replaced version did not have. No Telegram message: the owner had
   this month's. What never went out in the first place goes out as rebuilt, through the job's own retry. A comment
@@ -94,7 +94,10 @@ def rebuild_month(*, settings: Settings, state_dir: str | Path, month: str, acco
     if now < month_window(month)[1]:
         raise RebuildRefused(f"{month} is not over (UTC): the job reviews it on the 1st of the next month")
     try:
-        with job_lock(job_lock_path(sd, "monthly_review")):
+        path = job_lock_path(sd, "monthly_review")
+        with job_lock(path) as held:
+            if not held:
+                raise RebuildRefused(f"cannot take {path}: it runs only where it can prove the job is not running")
             return _rebuild(settings, sd, month, account_ids, trials, sink, now, dry_run)
     except JobBusy:
         raise RebuildRefused("the monthly_review job is running (its lock is held); wait for it to finish") from None
@@ -129,36 +132,46 @@ def _rebuild(settings: Settings, sd: Path, month: str, account_ids: list[str], t
     db = Database.open(sd, "aux")
     if changed:
         store_review(db, r)                        # stored before anything goes out, as the job does
-    if not r.sent():
-        r = send_review(db, sd, r, sink, label)
-    problem = None
-    if r.posted.get("rebuild") == "pending":
-        r, problem = _answer_issue(db, sd, r, sink, label, number)
-    return Rebuild(before=before, review=r, stored=changed, problem=problem)
+    try:
+        if not r.sent():
+            r = send_review(db, sd, r, sink, label)
+        if r.posted.get("rebuild") in ("pending", "commented"):
+            r = _answer_issue(db, sd, r, sink, label, number)
+    except Exception as exc:                       # noqa: BLE001 - the row is replaced already: never "the old one stands"
+        log.warning("monthly rebuild: %s is stored, its issue is not up to date", month, exc_info=True)
+        why = str(exc) if isinstance(exc, GitHubError) else type(exc).__name__
+        return Rebuild(before=before, review=r, stored=changed, problem=f"the review is stored, but the state of its "
+                       f"issue is not up to date or not recorded ({why}); run the command again")
+    return Rebuild(before=before, review=r, stored=changed)
+
+
+def _told_flags(r: MonthlyReview) -> set[str]:
+    """The flags of the last replaced version the issue was told (one whose answer never went out does not count)."""
+    return next((set(e.flags) for e in reversed(r.earlier) if e.posted.get("rebuild") != "pending"), set())
 
 
 def _answer_issue(db: Database, sd: Path, r: MonthlyReview, sink: IssueTracker | None, label: str,
-                  number: int | None) -> tuple[MonthlyReview, str | None]:
-    """Tell the month's issue once (module docstring); `rebuild` stays pending until it is told."""
-    posted = dict(r.posted)
-    old = r.earlier[-1]
+                  number: int | None) -> MonthlyReview:
+    """Tell the month's issue once (module docstring). The row records each step as it is done, so a second run after a
+    failure takes up where the first stopped."""
+    def record(**posted: str) -> MonthlyReview:
+        new = r.model_copy(update={"posted": {**r.posted, **posted}})
+        store_review(db, new)
+        return new
+
     if number is not None and sink is not None:
-        head = (f"Rebuilt {r.as_of_utc:%Y-%m-%d %H:%M} UTC on an operator's request. This replaces the review of "
-                f"{old.as_of_utc:%Y-%m-%d %H:%M} UTC, which stays in the record. "
-                + ("Flags remain: this issue stays open." if r.flags else "No flag is left: closing this issue."))
-        try:
+        if r.posted.get("rebuild") == "pending":
+            head = (f"Rebuilt {r.as_of_utc:%Y-%m-%d %H:%M} UTC on an operator's request. This replaces the review of "
+                    f"{r.earlier[-1].as_of_utc:%Y-%m-%d %H:%M} UTC, which stays in the record. "
+                    + ("Flags remain: this issue stays open." if r.flags else "No flag is left: closing this issue."))
             sink.comment(number, scrub(head) + "\n\n" + format_issue(r, label)[1])
-            if not r.flags:
-                sink.close_issue(number)
-        except GitHubError as exc:
-            log.warning("monthly rebuild: issue %d was not updated (%s)", number, exc)
-            return r, f"the review is stored, but issue #{number} was not updated ({exc}); run the command again"
-    elif set(r.flags) - set(old.flags):
-        posted["issue"] = post_issue(sd, r, sink, label)       # not out: the outbox, and the job's next tick retries it
-    posted["rebuild"] = "posted"
-    r = r.model_copy(update={"posted": posted})
-    store_review(db, r)
-    return r, None
+            r = record(rebuild="commented")
+        if not r.flags:
+            sink.close_issue(number)
+    elif r.posted.get("rebuild") == "pending" and set(r.flags) - _told_flags(r):
+        # not out: the text waits in the outbox and the job's next tick retries it
+        return record(rebuild="posted", issue=post_issue(sd, r, sink, label))
+    return record(rebuild="posted")
 
 
 def _refused_user(state_dir: Path) -> str | None:

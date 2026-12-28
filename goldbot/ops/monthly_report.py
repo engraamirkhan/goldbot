@@ -258,9 +258,11 @@ def read_learning(state_dir: str | Path, now: pd.Timestamp, trades: list[ClosedT
 
 def build_monthly_report(state_dir: str | Path, *, month: str | None = None, now: pd.Timestamp | None = None,
                          day: str | None = None,
-                         learning: tuple[LearningCloses | None, list[str]] | None = None) -> MonthlyReport:
+                         learning: tuple[LearningCloses | None, list[str]] | None = None,
+                         currencies: dict[str, str] | None = None) -> MonthlyReport:
     """`day` (YYYY-MM-DD): the last opportunity day counted, default the one holding `now` (the digest passes its
-    yesterday). `learning`: `read_learning`'s result when the caller has read it already (the monthly review)."""
+    yesterday). `learning`: `read_learning`'s result when the caller has read it already (the monthly review).
+    `currencies`: an account's currency where it is known better than from today's engine file (a rebuilt month)."""
     sd = Path(state_dir)
     now = pd.Timestamp.now(tz="UTC") if now is None else now.tz_convert("UTC")
     today = day or report_day(now)
@@ -288,7 +290,9 @@ def build_monthly_report(state_dir: str | Path, *, month: str | None = None, now
             unknown[c.account] = unknown.get(c.account, 0) + 1
     unknown_errors = [f"{_trades(n, 'exploration or probe ')} on {name}, not a configured account: not reported"
                       for name, n in sorted(unknown.items())]
-    rows = [account_month(a, by_acc.get(a, []), first, last, _engine(sd, a), learn_by.get(a))
+    currencies = currencies or {}
+    rows = [account_month(a, by_acc.get(a, []), first, last,
+                          _engine(sd, a) | ({"currency": currencies[a]} if a in currencies else {}), learn_by.get(a))
             for a in sorted(set(by_acc) | set(learn_by))]
     return MonthlyReport(month=month, as_of_utc=now.isoformat(), accounts=rows,
                          errors=([err] if err else []) + learn_errors + unknown_errors)
