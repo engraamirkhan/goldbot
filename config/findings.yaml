@@ -1860,7 +1860,7 @@ findings:
     owner: implementer
     severity: medium
     due: 2027-01-15
-    source: "gold-only change 2026-12-28: when the engine starts without a book and the broker no longer holds its position, state/books/<account>/orders_<store>.json is never read again, so the close is neither recorded nor logged (exits are not affected: a position still held opens a wind-down book). Pass: an engine start names every stored open trade without a book and records its close from the broker deals, with a test; existing files on the brain checked. Before any engine starts"
+    source: "gold-only change 2026-12-28: when the engine starts without a book and the broker no longer holds its position, state/books/<account>/orders_<store>.json is never read again, so the close is neither recorded nor logged (exits are not affected: a position still held opens a wind-down book). Pass: an engine start names every stored open trade without a book and records its close from the broker deals, with a test; and the one existing case settled (brain read 2026-12-28: of the stored former-book files only the icm-probe XBRUSD one holds an open trade, last written 2026-11-04, which is the stale ledger row). Before any engine starts"
     check: {fn: manual, params: {}}
 
   - id: WIND-DOWN-MULTI-SYMBOL
