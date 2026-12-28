@@ -425,7 +425,7 @@ def test_a_stopped_cycle_shows_as_a_path_nobody_changed(tmp_path):
     assert run("github_path_fresh", ctx(tmp_path), path="docs/x", max_days=3).verdict == "cant_check"      # no token
 
 
-class Blind:
+class Blind(Reader):
     def newest_commit(self, path: str) -> dict[str, Any] | None:
         raise RuntimeError("HTTP 401")
 
