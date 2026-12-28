@@ -36,8 +36,7 @@ check on #34. If the cycle stops, that check says so 3 to 4 days after the last 
 `work_cycle` health line has never started, because the launcher does not call it.
 
 **Stopped by the sign-in.** The Claude sign-in under the cycle ends between **2026-12-31 and 2027-01-03**
-(CYCLE-SIGNIN-EXPIRY). After that the brain keeps running, backing up and alerting, but nobody fixes, deploys, merges
-updates, writes scorecards or posts the G3 read. **Every date below assumes a working sign-in.** The cycle also runs on a
+(CYCLE-SIGNIN-EXPIRY). After that the brain keeps running, backing up and alerting; cycle work stops until it is renewed. **Every date below assumes a working sign-in.** The cycle also runs on a
 laptop, so it pauses whenever the laptop sleeps.
 
 ## 2. Milestones left

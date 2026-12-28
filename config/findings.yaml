@@ -1844,7 +1844,7 @@ findings:
     owner: sre
     severity: high
     due: 2027-01-08
-    source: "roadmap review 2026-12-28 and cfo note 2026-12-21: a free host under 20 percent use over 7 days can be reclaimed, and the engines that used it are gone; one reading on 2026-12-28 showed memory about 18 percent and almost no load. Losing it loses the databases, the backups job and every alert. Pass: a weekly 7-day 95th percentile of cpu, network and memory is recorded against the provider limits with a health line, and a restore on another host is planned if it is under; never invent load"
+    source: "roadmap review 2026-12-28 and cfo note 2026-12-21: a free host under 20 percent use over 7 days can be reclaimed, and the engines that used it are gone; one reading on 2026-12-28 showed memory about 18 percent and almost no load. Losing it stops the services until a restore; the outside dead-man alert still fires. Pass: a weekly 7-day 95th percentile of cpu, network and memory is recorded against the provider limits with a health line, and a restore on another host is planned if it is under; never invent load"
     check: {fn: manual, params: {}}
 
   - id: NOV-REVIEW-REBUILD
