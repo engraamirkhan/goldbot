@@ -1105,9 +1105,8 @@ findings:
     title: Deploys are bounded and staggered (ssh timeouts, one engine at a time, session guard, per-account 10-minute check in the log)
     owner: sre
     severity: medium
-    due: 2027-03-31
-    # 2026-12-28 re-dated from 2027-01-15 to 2027-03-31 (program-director): its pass needs a rebuilt MT5 box or a
-    # running engine and none exists since 2026-12-21; a review date, not a forecast (docs/ROADMAP.md section 3 B)
+    due: 2027-01-15
+    # 2026-12-28 kept (trading-safety review): staggering the engine stops is code; only the measurement needs engines
     # 2026-12-21 re-dated from 2026-12-31 to 2027-01-15 (cto ruling 2026-12-21 s.3): no box; gated by the rebuild
     # condition (cfo-ruling 2026-12-21); the per-account 10-minute check is read at the first engine re-enable
     source: G7 red-team 2026-12-07 CTO F4/F8 (12-06 deploy hung 25 min on one host; engines stop in the same second, 9 of 13 in session); passes 12-08..12-14 with no two engine stops within 60 s and no deploy run over 15 min.
@@ -1335,9 +1334,8 @@ findings:
     title: Cause of the vantage RBR15 send FAILED_EXEC retcode 10016 (invalid stops) on 2026-12-07 found before any vantage arm sends again
     owner: microstructure-researcher
     severity: low
-    due: 2027-03-31
-    # 2026-12-28 re-dated from 2027-01-15 to 2027-03-31 (program-director): its pass needs a rebuilt MT5 box or a
-    # running engine and none exists since 2026-12-21; a review date, not a forecast (docs/ROADMAP.md section 3 B)
+    due: 2027-01-15
+    # 2026-12-28 kept (trading-safety review): the cause can be sought in the stored request, spread and stops level
     # 2026-12-21 re-dated from 2026-12-18 to 2027-01-15 (owner re-dated in triage 2026-12-21): no box; gated by the
     # rebuild condition (cfo-ruling 2026-12-21); the provider disabled the vantage box (incident 2026-12-21), so no
     # vantage arm can send
@@ -1356,9 +1354,8 @@ findings:
     title: Engine writes a per-decision-close marker even with no rows, plus a health check on its freshness (co-owner data-engineer)
     owner: sre
     severity: medium
-    due: 2027-03-31
-    # 2026-12-28 re-dated from 2027-01-15 to 2027-03-31 (program-director): its pass needs a rebuilt MT5 box or a
-    # running engine and none exists since 2026-12-21; a review date, not a forecast (docs/ROADMAP.md section 3 B)
+    due: 2027-01-15
+    # 2026-12-28 kept (trading-safety review): the marker and its health check are code; only the live read needs an engine. Close it, or rule on it, before an engine starts
     # 2026-12-21 re-dated from 2026-12-18 to 2027-01-15 (cto ruling 2026-12-21 s.3): no box; gated by the rebuild
     # condition (cfo-ruling 2026-12-21); needs a running engine
     source: SRE review 2026-12-08 of the rule-4 quiet-window fix (vantage-demo silent about 5 h on 2026-12-02 with no alert; rule 4 can only infer liveness from decision rows)
@@ -1598,9 +1595,8 @@ findings:
     title: Before a rebuilt MT5 box trades, its login reasons reach the brain, resize is scripted and each instrument's session is checked
     owner: sre
     severity: medium
-    due: 2027-03-31
-    # 2026-12-28 re-dated from 2027-01-15 to 2027-03-31 (program-director): its pass needs a rebuilt MT5 box or a
-    # running engine and none exists since 2026-12-21; a review date, not a forecast (docs/ROADMAP.md section 3 B)
+    due: 2027-01-15
+    # 2026-12-28 kept (trading-safety review): the scripted resize and the login reasons are code; only the proof needs a box
     source: "postmortems 2026-11-04 (stale quote), 2026-11-14 (probe login, vantage resize) and 2026-11-15 (rollback). Pass, on the rebuilt box before its first entry: the terminal's login-failure reason and bridge restart count are readable on the brain; the resize or reboot runs from a tested repo script; adding an instrument checks its session against the quote read; the deploy record says whether a person or systemd restarted a service. Gated by the rebuild like BRIDGE-BIND-10013; re-date with that reason if no box exists by the due date"
     check: {fn: manual, params: {}}
 
@@ -1860,13 +1856,13 @@ findings:
     owner: implementer
     severity: medium
     due: 2027-01-15
-    source: "gold-only change 2026-12-28: when the engine starts without a book and the broker no longer holds its position, state/books/<account>/orders_<store>.json is never read again, so the close is neither recorded nor logged (exits are not affected: a position still held opens a wind-down book). Pass: an engine start names every stored open trade without a book and records its close from the broker deals, with a test; and the one existing case settled (brain read 2026-12-28: of the stored former-book files only the icm-probe XBRUSD one holds an open trade, last written 2026-11-04, which is the stale ledger row). Before any engine starts"
+    source: "gold-only change 2026-12-28: when the engine starts without a book and the broker no longer holds its position, state/books/<account>/orders_<store>.json is never read again, so the close is neither recorded nor logged (exits are not affected: a position still held opens a wind-down book). Pass: an engine start names every stored open trade without a book and records its close from the broker deals, and does the same for unresolved sending, closing and records_lost rows, with a test; and the one existing case settled (brain read 2026-12-28: of the stored former-book files only the icm-probe XBRUSD one holds an open trade, last written 2026-11-04, which is the stale ledger row). Before any engine starts"
     check: {fn: manual, params: {}}
 
   - id: WIND-DOWN-MULTI-SYMBOL
-    title: An engine with a wind-down book keeps counting it in the daily risk projection
+    title: A limits refresh or a revert to default limits never drops the open-risk projection
     owner: trading-safety-reviewer
     severity: medium
     due: 2027-01-15
-    source: "gold-only change 2026-12-28: an engine that opens a wind-down book starts with multi_symbol on, but the limits policy defaults to off, so the first limits refresh drops it, against the comment in engine/books.py; the daily projection then leaves out open risk of the other book (not under demo_unlimited, which returns before it). Pass: the flag stays on while a wind-down book is open, with a test through a limits refresh. Before any engine starts"
+    source: "gold-only change 2026-12-28: an engine that opens a wind-down book starts with multi_symbol on, but the limits policy defaults to off, so the first limits refresh drops it, against the comment in engine/books.py. Open risk is still projected under the demo profile; it is dropped once the account is off demo_unlimited and has reverted to default limits, or has no risk_overrides, and the day_start_unknown refusal goes with it. The same holds for a gold-only account after such a revert. Realised loss caps still bind. Pass: open risk stays projected through a refresh and a revert, each with a test. Before any engine starts, and before demo_unlimited is rolled back anywhere"
     check: {fn: manual, params: {}}

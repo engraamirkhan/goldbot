@@ -36,8 +36,9 @@ check on #34. If the cycle stops, that check says so 3 to 4 days after the last 
 `work_cycle` health line has never started, because the launcher does not call it.
 
 **Stopped by the sign-in.** The Claude sign-in under the cycle ends between **2026-12-31 and 2027-01-03**
-(CYCLE-SIGNIN-EXPIRY). After that the brain keeps running, backing up and alerting; cycle work stops until it is renewed. **Every date below assumes a working sign-in.** The cycle also runs on a
-laptop, so it pauses whenever the laptop sleeps.
+(CYCLE-SIGNIN-EXPIRY). After that the brain keeps running, backing up and alerting; cycle work
+stops until it is renewed. **Every date below assumes a working sign-in.** The cycle also runs on a laptop, so it pauses
+whenever the laptop sleeps.
 
 ## 2. Milestones left
 
@@ -78,12 +79,13 @@ BRIDGE-BIND-10013, SRE-REBUILD-ALERT-GAPS and P9-RECLAIM-EXPECTED.
 
 | Before | Findings that must be closed |
 | --- | --- |
-| Any engine starts | Planned: CONFIG-FAULT-STOPS-ENGINE, ENGINE-QUARANTINE-WARMSTART, wave W3. With several books: FOREIGN-QUOTE-READ-CLIENT |
-| Any arm sends | TIER1-NON-USD-BOOKS; EVIDENCE-LATER-REFUTED before its evidence row is added |
+| Any engine starts | Required: NEWS-FEED-LATE, ORPHAN-BOOK-CLOSE, WIND-DOWN-MULTI-SYMBOL, and DECISIONS-FRESHNESS closed or ruled on. Planned: CONFIG-FAULT-STOPS-ENGINE, ENGINE-QUARANTINE-WARMSTART, wave W3. With several books: FOREIGN-QUOTE-READ-CLIENT |
+| Any arm sends | TIER1-NON-USD-BOOKS (closed 2026-12-28); EVIDENCE-LATER-REFUTED before its evidence row is added |
 | A box-break arm sends | BXL-ORDERS-PRECONDITIONS, TWIN-PARITY, BXL-WINDOW-HOLE, LEDGER-EXPLORATION-CHECK |
 | An arm with a 1h or slower exit policy or trail sends | EXIT-FAULT-RETRY |
 | A Vantage arm sends | VANTAGE-10016 |
 | An account leaves probe-only | ADR0031-PROBE-FLIP-GATE, ADAPTIVE-WITHOUT-VOL-REFUSED |
+| A model scores orders | ENG-FEATURE-PARITY |
 
 NEWS-WINDOW-DEMO-ENTRIES is read at the first major US release after orders resume.
 
@@ -92,7 +94,8 @@ labels arrive (from a rebuilt box, or a source the card names); and its job is s
 shows new labels and weights (LEARNING-JOBS-PRODUCE), and as useful only when the model beats both no model and its
 control out of sample.
 
-**E. Real money** comes after a demo forward pass and a new card, with UNLOCK-LIVE-PREREQ-GATE, ADR0106-PROMOTION,
+**E. Real money** comes after the demo forward pass of ADR 0125 F14 (at least 60 trading days and 3 calendar months, above
+its controls and buy-and-hold) and a new card, with UNLOCK-LIVE-PREREQ-GATE, ADR0106-PROMOTION,
 ADR0106-ROLLBACK-FLOOR, ADR0106-REAL-MONEY-MISMATCH-HEALTH and ADR0056-LANE-DRILL closed, the paper-to-tiny-live gate
 recorded, and the owner's unlock phrase.
 
