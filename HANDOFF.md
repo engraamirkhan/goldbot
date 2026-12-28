@@ -5,6 +5,12 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- A stopped work cycle is told even while the brain cannot read GitHub: the findings check keeps the date of the last scorecard it
+  read and fails `CYCLE-STOPPED` once that date is over 3 days old. Before, an ended token hid the stop for good.
+- Behaviour change: a critical or high findings event sends its Telegram line on the day it is raised even when the comment on #34
+  fails, once per event; the comment still follows when GitHub is back.
+- The research loop no longer runs every 6 hours: its grid is exhausted and it only posted that on #34. It can still be started by hand.
+- Findings: 14 rows that need a broker box moved to 2027-03-31; the first backup prune waits until the old calendar versions are recovered.
 - Cost of record: `cor-2026-12-27.1` (v1, 2026-11-27 to 2026-12-16) sits beside the older versions and is signed by quant.
   No default charges it before COST-DEFAULT-REPIN. ICM New York stop overshoot now charges 0.764 USD/oz (was 0.202).
   Terms, and the clustering rule for the next v1 version: ADR 0084, amendment 2026-12-27.
