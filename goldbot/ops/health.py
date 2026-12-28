@@ -192,6 +192,12 @@ from goldbot.ops.checks.feeds import (
 )
 from goldbot.ops.checks.findings import check_findings  # owner 2026-11-20 findings register (registers it)
 from goldbot.ops.checks.host import PROC_STAT, StealSampler, check_cpu_steal, check_needrestart
+from goldbot.ops.checks.host_idle import (  # BRAIN-IDLE-RECLAIM (registers it)
+    UsageSample,
+    check_host_idle,
+    on_provider,
+    read_usage,
+)
 from goldbot.ops.checks.learning import check_learning_liveness, check_model_influence  # S5 (registers them)
 from goldbot.ops.checks.long_history import check_long_history  # BACKLOG 251 (registers it)
 from goldbot.ops.checks.loop import check_feedback_loop, check_learning_jobs
@@ -436,6 +442,7 @@ __all__ = [
     "check_model_influence",
     "check_feature_parity",
     "check_work_cycle",
+    "check_host_idle",
     "check_stop_coverage",
     "check_capped_reasons",
     "check_demo_floor",
@@ -524,6 +531,9 @@ class HealthContext(Record):
     entry_supply: Callable[[], dict[str, Any]] | None = None
     # outage 2026-11-14: the host's /etc, for check_needrestart (from_runtime sets it on Linux); None omits the check
     etc_dir: Path | None = None
+    # BRAIN-IDLE-RECLAIM: now -> the host's sysstat samples of the last 7 days (from_runtime sets it on the provider's
+    # instances); None omits check_host_idle
+    usage_reader: Callable[[pd.Timestamp], list[UsageSample]] | None = None
     # when this host's settings last changed (settings.local.yaml's mtime, else settings.yaml's): the latest moment a
     # flag such as research.discovery.enabled can have been turned on (check_discovery_last_run); None: unknown
     settings_changed: UtcTimestamp | None = None
@@ -575,6 +585,7 @@ class HealthContext(Record):
                    commit=repo_commit(), bridge_diff=partial(differs_outside_bridge, ROOT),
                    qualification=_qualification_view, weekend_lanes=lanes, learning_hosts=learn,
                    observe_lanes=observed, etc_dir=Path("/etc") if sys.platform.startswith("linux") else None,
+                   usage_reader=read_usage if on_provider() else None,
                    entry_supply=partial(_entry_supply_view, settings) if settings is not None else None,
                    settings_changed=_settings_changed(Path(settings_path)))
 
