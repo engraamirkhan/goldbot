@@ -1399,6 +1399,23 @@ does run manages its own exits.
 | The kill/continue read of 2027-01-15 (G3) | Already ruled maintenance (ADR 0125): a missing read gives the same result, never a delay. Only its post on #34 waits |
 | To start it again | Sign in on the machine that runs the cycle (table above). The next slot continues from the saved notes |
 
+### 0.8 Memory limits on the brain
+
+The scheduler unit has a ceiling (`MemoryHigh=6G`, `MemoryMax=8G`): a runaway job is ended before it takes an engine with it.
+The kernel ends a job first, then the scheduler, an engine last (`OOMScoreAdjust`). A new brain gets this from the bootstrap.
+A deploy never changes units, so a running brain gets it once, as root, without a restart of anything:
+
+```
+sudo install -d -m 755 /etc/systemd/system/goldbot-scheduler.service.d /etc/systemd/system/goldbot-engine@.service.d
+printf '%s\n' '[Service]' MemoryHigh=6G MemoryMax=8G OOMPolicy=continue OOMScoreAdjust=300 | sudo tee /etc/systemd/system/goldbot-scheduler.service.d/memory.conf
+printf '%s\n' '[Service]' OOMScoreAdjust=-500 | sudo tee /etc/systemd/system/goldbot-engine@.service.d/memory.conf
+sudo systemctl daemon-reload
+```
+
+The two memory limits bind at once. The `OOM*` lines bind at the next start of each unit (the next deploy).
+Check: `systemctl show goldbot-scheduler -p MemoryHigh -p MemoryMax -p OOMPolicy -p OOMScoreAdjust`.
+Undo: remove both `memory.conf` files, then `sudo systemctl daemon-reload`.
+
 ## 1. What runs where
 
 ### On the VPS: eight Windows services

@@ -18,6 +18,8 @@ WatchdogSec=300
 TimeoutStartSec=900
 # no core files on the 1 GB brain: the traceback in the journal is what the postmortem needs
 LimitCORE=0
+# the last process the kernel ends when the host is out of memory: it runs the exits (SRE-BRAIN-MEMORY)
+OOMScoreAdjust=-500
 User=goldbot
 WorkingDirectory=/opt/goldbot
 Environment=PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring GOLDBOT_ALLOW_PLAINTEXT=1

@@ -321,3 +321,30 @@ def test_a_book_of_an_unverified_instrument_refuses_every_entry_and_still_closes
         assert eng.state.dq_error and books.problem(eng.book) == "instrument_unverified"
         eng._reconcile(T0)
         assert eng._try_close(3, "time_exit", T0).ok
+
+
+def test_a_limits_refresh_or_a_revert_never_drops_the_open_risk_projection(tmp_path):
+    """WIND-DOWN-MULTI-SYMBOL: an engine with a second book starts with `multi_symbol` on, but the limits policy's
+    defaults have it off for an account configured with gold alone (a wind-down book), so the first refresh dropped it
+    and symbols deciding on one bar could together pass the daily limit."""
+    from goldbot.risk import RiskLimits
+    from goldbot.risk.gate import Stage
+    from goldbot.risk.limits_profile import LimitsPolicy
+    from tests.test_demo_risk_limits import _acc
+
+    policy = LimitsPolicy(_acc(name="icm-probe"), RiskLimits())
+    assert policy.has_overrides and not policy.defaults.multi_symbol
+    eng = _engine(tmp_path, MultiPaper(equity=10_000))
+    eng._limits = type(eng._limits)(policy, tmp_path, "icm-probe", eng.gate.limits)
+    eng._limits.apply(eng, T0)
+    assert eng.gate.limits.multi_symbol and eng.gate.limits.daily_cap == 0.05      # the refresh was applied
+    eng.state.stage = Stage.SIZE_DOWN
+    eng._limits.after_stage(eng, T0)
+    assert eng._limits.reverted and eng.gate.limits.daily_cap == RiskLimits().daily_cap
+    assert eng.gate.limits.multi_symbol
+
+    gold = Engine(EngineConfig(account_id="icm-demo", broker_name="icm", state_dir=str(tmp_path / "g")),
+                  MultiPaper(), [], {})
+    gold._limits = type(gold._limits)(policy, tmp_path / "g", "icm-demo", gold.gate.limits)
+    gold._limits.apply(gold, T0)
+    assert not gold.gate.limits.multi_symbol                                       # one book: as before

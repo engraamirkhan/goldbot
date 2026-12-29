@@ -273,3 +273,37 @@ def test_a_stale_research_bars_warning_is_told():
     per incident through the same hysteresis; an OK line is never an alert."""
     assert health._alerting("bars:dukascopy", "warn")
     assert not health._alerting("bars:dukascopy", "ok")
+
+
+# ------------------------------------------------------------------------------------ SRE-STUCK-ALERTS (2027-01-05)
+def _notice(minute: int, *names: str) -> HealthReport:
+    checks = [Check(name="supervisor", status="ok", reason="ok")]
+    return HealthReport(ts=at(minute), status="warn" if names else "ok", checks=[*checks, *(Check(name=n, status="warn", reason="r") for n in names)])
+
+
+def test_a_notice_that_ages_out_ends_in_the_step_without_a_message(tmp_path):
+    """A told notice that leaves the report (an old failed order, a removed check) is not announced, by design, but
+    its alert stayed open in the log for ever: the step now names it."""
+    name = "order_failed:icm-probe:x1"
+    w = watch(tmp_path)
+    sent = [w.poll(_notice(m, name)) for m in range(8)]
+    assert sum(t is not None for t in sent) == 1
+    step = w.step(_notice(8))
+    assert step.text is None and step.ended == (name,)
+    w.record(_notice(8), step)
+    assert w.step(_notice(9)).ended == ()                                  # once
+    fresh = watch(tmp_path / "b")
+    fresh.poll(_notice(0, "tick_errors:icm-demo"))                         # waits for the window
+    assert fresh.step(_notice(1)).ended == ()                              # never told: nothing to end
+
+
+def test_an_ended_alert_is_logged_but_never_counted_as_a_message(tmp_path):
+    from goldbot.ops.alert_log import AlertLog, log_ended
+    log = AlertLog(tmp_path)
+    log.append(at(0), channel="telegram", kinds=("new",), checks=("order_failed:x",))
+    log_ended(tmp_path, at(9), ("order_failed:x",))
+    log_ended(tmp_path, at(10), ())
+    with sqlite3.connect(tmp_path / "aux.db") as conn:
+        rows = conn.execute("SELECT kinds, checks FROM health_alerts ORDER BY id").fetchall()
+    assert rows == [("new", "order_failed:x"), ("ended", "order_failed:x")]
+    assert log.count_since(at(0)) == 1 and log.count_since(at(0), channel="telegram") == 1

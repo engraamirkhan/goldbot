@@ -367,11 +367,19 @@ def test_the_stale_quote_finding_reads_price_faults_not_coverage():
 
 class Reader:
     def __init__(self, issue: dict[str, Any] | None = None, repo: dict[str, Any] | None = None,
-                 pulls: list[dict[str, Any]] | None = None, commit: dict[str, Any] | None = None):
+                 pulls: list[dict[str, Any]] | None = None, commit: dict[str, Any] | None = None,
+                 closed: list[dict[str, Any]] | None = None, alerts: list[dict[str, Any]] | None = None):
+        self._closed, self._alerts = closed or [], alerts or []
         self._issue, self._repo, self._pulls, self._commit = issue or {}, repo or {}, pulls or [], commit
 
     def newest_commit(self, path: str) -> dict[str, Any] | None:
         return self._commit
+
+    def closed_pulls(self) -> list[dict[str, Any]]:
+        return self._closed
+
+    def open_alerts(self) -> list[dict[str, Any]]:
+        return self._alerts
 
     def open_pulls(self) -> list[dict[str, Any]]:
         return self._pulls
@@ -410,6 +418,45 @@ def test_an_update_pr_open_longer_than_a_week_fails(tmp_path):
     page = [_pull(n, 2, login="someone") for n in range(100)]
     assert got(*page).verdict == "cant_check"                                                      # cut-off list
     assert got(_pull(200, 9), *page[1:]).verdict == "fail"
+
+
+BOT = {"closed_by": {"login": "dependabot[bot]"}}
+
+
+def _group(number: int, opened: float, closed: float | None = None, *, name: str = "web/web", merged: bool = False
+           ) -> dict[str, Any]:
+    """An update PR of one branch family, opened and closed so many days ago."""
+    when = None if closed is None else (NOW - pd.Timedelta(days=closed)).isoformat()
+    return _pull(number, opened) | {"closed_at": when, "merged_at": when if merged else None,
+                                    "head": {"ref": f"dependabot/npm_and_yarn/{name}-{number:010x}"}}
+
+
+def test_the_age_of_an_update_carries_through_the_prs_that_replaced_each_other(tmp_path):
+    """UPDATE-PR-AGE-RESET: Dependabot closes its weekly group PR and opens the next, so no PR ever got old."""
+    def got(closed, issue=BOT):
+        reader = Reader(issue, pulls=[_group(9, 1)], closed=closed)
+        return run("github_update_prs_fresh", ctx(tmp_path, github=reader), max_days=7)
+    assert got([]).verdict == "pass"
+    one = got([_group(8, 7.5, 1)])
+    assert one.verdict == "fail" and "#9" in one.reason and "since #8" in one.reason
+    assert got([_group(8, 5, 1), _group(7, 11, 5)]).verdict == "fail"                  # two steps back
+    assert got([_group(8, 5, 1), _group(7, 11, 5, merged=True)]).verdict == "pass"     # merged: a new start
+    assert got([_group(8, 7.5, 1, name="web/vite")]).verdict == "pass"                 # another family
+    assert got([_group(8, 20, 12)]).verdict == "pass"                                  # not replaced by #9: a gap
+    assert got([_group(8, 7.5, 1)], {"closed_by": {"login": "owner"}}).verdict == "pass"     # closed with a reason
+    assert got([_group(8, 7.5, 1)], {}).verdict == "cant_check"                        # closer unknown: never a pass
+
+
+def test_an_old_alert_with_a_fix_fails_and_one_without_a_fix_does_not(tmp_path):
+    def got(days: float | None, fix: str | None):
+        alert = {"number": 5, "created_at": None if days is None else (NOW - pd.Timedelta(days=days)).isoformat(),
+                 "security_vulnerability": {"first_patched_version": {"identifier": fix} if fix else None}}
+        return run("github_update_prs_fresh", ctx(tmp_path, github=Reader(alerts=[alert])), max_days=7)
+    old = got(8, "1.2")
+    assert old.verdict == "fail" and "1 dependency alert(s)" in old.reason and "5" not in old.reason
+    assert got(6, "1.2").verdict == "pass"
+    assert got(30, None).verdict == "pass"                      # read in docs/ops/advisory-readings.md
+    assert got(None, "1.2").verdict == "cant_check"
 
 
 def test_a_stopped_cycle_shows_as_a_path_nobody_changed(tmp_path):

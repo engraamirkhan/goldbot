@@ -87,6 +87,7 @@ from goldbot.db.bookkeeping import load_jobs
 from goldbot.db.connection import Database
 from goldbot.db.repo import RecordRepo
 from goldbot.ops import ledger
+from goldbot.ops.alert_log import ENDED
 from goldbot.ops.gates_phase import ClosedTrade, load_closed_trades
 from goldbot.ops.learning_ledger import LearningClose, closed_learning_trades, recorded_keys, unpriced_closes
 from goldbot.ops.limits_job import queue_notice
@@ -361,7 +362,7 @@ def reliability(db: Database, settings: Settings, month: str, now: pd.Timestamp)
         ts = pd.Timestamp(int(ts_ns), tz="UTC")
         if ts >= start:
             deadman += channel == "deadman"
-            telegram += channel == "telegram"
+            telegram += channel == "telegram" and kinds != ENDED      # an ended notice was never sent
         if channel != "deadman":
             continue
         if "fail" in str(kinds).split(","):

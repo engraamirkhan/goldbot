@@ -339,8 +339,8 @@ def open_books(eng: Engine, specs: tuple[BookSpec, ...]) -> None:
             eng.exploration = exploration.Exploration.start(eng)
             eng._kill_pending = eng._kill_everything
             eng._load_orders()
-    # L2 (risk): a multi-symbol account's daily limit holds across symbols (RiskGate `multi_symbol`); the services
-    # set it in the policy's defaults too, so a limits refresh keeps it
+    # L2 (risk): a multi-symbol account's daily limit holds across symbols (RiskGate `multi_symbol`); a limits
+    # refresh or revert keeps it (EngineLimits.apply), also for a wind-down book the account no longer configures
     eng.gate.limits = eng.gate.limits.model_copy(update={"multi_symbol": True})
     on_decision = eng._on_decision                  # proposals are the primary's: applied on its book (its symbol)
 
