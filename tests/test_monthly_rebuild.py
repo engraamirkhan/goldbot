@@ -400,6 +400,7 @@ def test_the_month_s_open_issue_is_found_by_label_and_title_and_closed(monkeypat
 
 
 def test_a_mode_an_earlier_release_did_not_record_is_nothing_new(tmp_path):
+    _engine_file(tmp_path, 1100.0)                                     # the currency: else the first rebuild adds it
     first = _flagged_november(tmp_path)
     old = first.model_copy(update={"accounts": [a.model_copy(update={"mode": None}) for a in first.accounts]})
     mr.store_review(Database.open(tmp_path, "aux"), old)
