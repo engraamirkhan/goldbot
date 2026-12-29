@@ -725,8 +725,10 @@ REPLACED_WITHIN = pd.Timedelta(days=1)                 # a PR closed this close 
 
 
 def _family(pr: dict[str, Any]) -> str:
-    """The branch of an update PR without its version or group hash: the same for the PRs that replace each other."""
-    return str((pr.get("head") or {}).get("ref") or "").rpartition("-")[0]
+    """The branch of an update PR without its version or group hash: the same for the PRs that replace each other. Empty
+    (no chain) for `multi-<hash>`, the name Dependabot gives every unrelated set of packages."""
+    name = str((pr.get("head") or {}).get("ref") or "").rpartition("-")[0]
+    return "" if name.rpartition("/")[2] == "multi" else name
 
 
 def _utc(value: Any) -> pd.Timestamp | None:
@@ -739,7 +741,7 @@ def _waiting_since(ctx: FindingsContext, pr: dict[str, Any], opened: pd.Timestam
     """When the update of an open PR was first offered, and by which PR (UPDATE-PR-AGE-RESET): back through the unmerged
     PRs of its branch family that the bot itself closed as the next one opened. A merged PR, or one a person closed (with
     a reason, by the rule), starts a new wait. An unknown closer raises ValueError. The list holds the newest 100
-    closed PRs, so an older link can be missed, never invented."""
+    closed PRs, so an older link can be missed."""
     since, first, seen = opened, int(pr["number"]), {int(pr["number"])}
     while family := _family(pr):
         links = []
@@ -772,10 +774,14 @@ def github_update_prs_fresh(ctx: FindingsContext, p: UpdatePrParams) -> CheckRes
         return CheckResult(verdict="cant_check", reason="no github-token: GitHub not read")
     pulls = ctx.github.open_pulls()
     updates = [pr for pr in pulls if (pr.get("user") or {}).get("login") == p.author]
-    closed = ctx.github.closed_pulls() if updates else []
     limit = pd.Timedelta(days=p.max_days)
     stale: list[str] = []
     unknown: list[str] = []
+    closed: list[dict[str, Any]] = []
+    try:                                               # no failed read below may hide a stale PR: it only adds an unknown
+        closed = ctx.github.closed_pulls() if updates else []
+    except Exception as exc:              # noqa: BLE001
+        unknown.append(f"closed PRs not readable ({type(exc).__name__})")
     for pr in sorted(updates, key=lambda x: int(x["number"])):
         n, opened = int(pr["number"]), _utc(pr.get("created_at"))
         if opened is None:
@@ -789,10 +795,17 @@ def github_update_prs_fresh(ctx: FindingsContext, p: UpdatePrParams) -> CheckRes
         except ValueError as exc:
             unknown.append(str(exc))
             continue
+        except Exception as exc:          # noqa: BLE001
+            unknown.append(f"the PRs before #{n} are not readable ({type(exc).__name__})")
+            continue
         if ctx.now - since > limit:
             stale.append(f"#{n} (waiting since #{first}, {since:%Y-%m-%d})")
     value = f"{len(stale)} of {len(updates)} open update PRs older than {p.max_days} d"
-    alerts = ctx.github.open_alerts()
+    alerts: list[dict[str, Any]] = []
+    try:
+        alerts = ctx.github.open_alerts()
+    except Exception as exc:              # noqa: BLE001 - a failed read must not hide a stale PR found above
+        unknown.append(f"dependency alerts not readable ({type(exc).__name__})")
     waiting = 0                                        # counted, never named: the register is posted on a public issue
     for alert in alerts:
         if not (alert.get("security_vulnerability") or {}).get("first_patched_version"):
@@ -803,7 +816,7 @@ def github_update_prs_fresh(ctx: FindingsContext, p: UpdatePrParams) -> CheckRes
         elif ctx.now - raised > limit:
             waiting += 1
     if waiting:
-        stale.append(f"{waiting} dependency alert(s) with a fixed version")
+        stale.append(f"{waiting} other dependency update(s)")
     if stale:
         return CheckResult(verdict="fail", value=value, reason=_clip("stale: " + ", ".join(stale)))
     if unknown:

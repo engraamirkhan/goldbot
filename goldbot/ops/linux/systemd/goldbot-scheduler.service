@@ -17,6 +17,7 @@ RestartSec=5
 # engine. A killed child leaves the scheduler running; if the scheduler itself is the largest, Restart brings it back
 MemoryHigh=6G
 MemoryMax=8G
+MemorySwapMax=1G
 OOMPolicy=continue
 OOMScoreAdjust=300
 NoNewPrivileges=true

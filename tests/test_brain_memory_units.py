@@ -17,6 +17,7 @@ def _gib(v: str) -> float:
 def test_the_scheduler_has_a_memory_ceiling_above_its_measured_peak_and_below_the_host():
     kv = _kv("goldbot-scheduler.service")
     assert 5.0 < _gib(kv["MemoryHigh"]) < _gib(kv["MemoryMax"]) <= 8.0      # peak 5.0 GiB (12-26), host 11.6 GiB
+    assert _gib(kv["MemorySwapMax"]) <= 1.0                                 # swap is compressed RAM on a rebuilt brain
     assert kv["OOMPolicy"] == "continue"                                    # a killed job never stops the scheduler
 
 

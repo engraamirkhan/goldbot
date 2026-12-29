@@ -453,10 +453,41 @@ def test_an_old_alert_with_a_fix_fails_and_one_without_a_fix_does_not(tmp_path):
                  "security_vulnerability": {"first_patched_version": {"identifier": fix} if fix else None}}
         return run("github_update_prs_fresh", ctx(tmp_path, github=Reader(alerts=[alert])), max_days=7)
     old = got(8, "1.2")
-    assert old.verdict == "fail" and "1 dependency alert(s)" in old.reason and "5" not in old.reason
+    assert old.verdict == "fail" and "1 other dependency update(s)" in old.reason and "5" not in old.reason
     assert got(6, "1.2").verdict == "pass"
     assert got(30, None).verdict == "pass"                      # read in docs/ops/advisory-readings.md
     assert got(None, "1.2").verdict == "cant_check"
+
+
+def test_a_failed_alerts_read_never_hides_a_stale_update_pr(tmp_path):
+    class NoAlerts(Reader):
+        def open_alerts(self) -> list[dict[str, Any]]:
+            raise RuntimeError("HTTP 403")
+
+    def got(days: float):
+        return run("github_update_prs_fresh", ctx(tmp_path, github=NoAlerts(pulls=[_pull(1, days)])), max_days=7)
+    assert got(28).verdict == "fail" and "#1" in got(28).reason
+    assert got(1).verdict == "cant_check" and "403" not in got(1).reason
+
+
+@pytest.mark.parametrize("call", ["closed_pulls", "issue", "open_alerts"])
+def test_no_failed_read_hides_a_stale_update_pr(tmp_path, call):
+    def refuse(*_: Any) -> Any:
+        raise RuntimeError("HTTP 403")
+
+    def got(*pulls):
+        reader = Reader(BOT, pulls=list(pulls), closed=[_group(8, 7.5, 1)])
+        setattr(reader, call, refuse)
+        return run("github_update_prs_fresh", ctx(tmp_path, github=reader), max_days=7)
+    both = got(_group(9, 1), _pull(10, 28))
+    assert both.verdict == "fail" and "#10" in both.reason
+    if call != "open_alerts":
+        assert got(_group(9, 1)).verdict == "cant_check"
+
+
+def test_unrelated_multi_package_updates_are_not_one_family(tmp_path):
+    reader = Reader(BOT, pulls=[_group(9, 1, name="web/multi")], closed=[_group(8, 7.5, 1, name="web/multi")])
+    assert run("github_update_prs_fresh", ctx(tmp_path, github=reader), max_days=7).verdict == "pass"
 
 
 def test_a_stopped_cycle_shows_as_a_path_nobody_changed(tmp_path):

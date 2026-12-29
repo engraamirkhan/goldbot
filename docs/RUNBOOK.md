@@ -1407,13 +1407,19 @@ A deploy never changes units, so a running brain gets it once, as root, without 
 
 ```
 sudo install -d -m 755 /etc/systemd/system/goldbot-scheduler.service.d /etc/systemd/system/goldbot-engine@.service.d
-printf '%s\n' '[Service]' MemoryHigh=6G MemoryMax=8G OOMPolicy=continue OOMScoreAdjust=300 | sudo tee /etc/systemd/system/goldbot-scheduler.service.d/memory.conf
+printf '%s\n' '[Service]' MemoryHigh=6G MemoryMax=8G MemorySwapMax=1G OOMPolicy=continue OOMScoreAdjust=300 | sudo tee /etc/systemd/system/goldbot-scheduler.service.d/memory.conf
 printf '%s\n' '[Service]' OOMScoreAdjust=-500 | sudo tee /etc/systemd/system/goldbot-engine@.service.d/memory.conf
 sudo systemctl daemon-reload
 ```
 
-The two memory limits bind at once. The `OOM*` lines bind at the next start of each unit (the next deploy).
-Check: `systemctl show goldbot-scheduler -p MemoryHigh -p MemoryMax -p OOMPolicy -p OOMScoreAdjust`.
+The three memory limits bind at once. The `OOM*` lines bind at the next start of each unit (the next deploy).
+Check what binds, not only what is configured (`systemctl show` prints the configuration):
+
+```
+cat /sys/fs/cgroup/system.slice/goldbot-scheduler.service/memory.{high,max,swap.max}
+cat /proc/$(systemctl show -p MainPID --value goldbot-scheduler)/oom_score_adj     # 300 after its next start
+```
+
 Undo: remove both `memory.conf` files, then `sudo systemctl daemon-reload`.
 
 ## 1. What runs where
@@ -1536,7 +1542,7 @@ Other secrets: each command asks `value for <key>` and hides what you type.
 | --- | --- | --- | --- |
 | `telegram-bot-token` | `.\.venv\Scripts\python -m goldbot.ops.accounts set telegram-bot-token` | `goldbot-telegram` | The Telegram service stops at start with "no telegram-bot-token in the keyring". |
 | `anthropic-api-key` | `.\.venv\Scripts\python -m goldbot.ops.accounts set anthropic-api-key` | `goldbot-scheduler` (staff agents), `goldbot-news` (headline scoring) | Staff agents are off; headlines are kept but not scored, so there is no news-shock blackout (calendar blackouts still work). |
-| `github-token` | `.\.venv\Scripts\python -m goldbot.ops.accounts set github-token` | `goldbot-scheduler` (bar refresh from `data-v1`, shared trial registry on `research-v1`) | The trial registry stays local to the VPS. Use a GitHub token for `engraamirkhan/goldbot` that can read and write release assets (Contents: read and write). |
+| `github-token` | `.\.venv\Scripts\python -m goldbot.ops.accounts set github-token` | `goldbot-scheduler` (bar refresh from `data-v1`, shared trial registry on `research-v1`) | The trial registry stays local to the VPS. Use a GitHub token for `engraamirkhan/goldbot` that can read and write release assets (Contents: read and write). The findings register also needs Dependabot alerts: read, else its update check reads "can't check". |
 
 **Retired keys (ADR 0066): delete them after the cleanup release is deployed.** `tradingview-sessionid`,
 `tradingview-sessionid-sign`, `tradingview-webhook-secret` and `tradingview-ideas-cookie` are read by nothing any

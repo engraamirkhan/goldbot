@@ -218,7 +218,7 @@ def test_reverted_forces_the_defaults_whatever_the_controller_says(phase_file):
     pol = engine_limits_policy(load_settings(), _acc("demo"))
     pol.controller = _Widening()
     lim, cur = pol.resolve(LimitsEvidence(reverted=True))
-    assert cur.profile == DEFAULT_PROFILE and lim == pol.defaults
+    assert cur.profile == DEFAULT_PROFILE and lim == pol.defaults.model_copy(update={"project_open_risk": True})
 
 
 def _gbp_intent(atr: float = 8.0) -> Intent:
@@ -525,3 +525,19 @@ DEF_TAG = {"daily_cap": 0.02, "weekly_cap": 0.05, "min_lot_risk_cap": None, "pro
 def test_paper_evidence_counts_only_default_profile_trades(profile, exit_utc, limits, mode, counts):
     risk = load_settings().risk
     assert counts_as_default_evidence(_closed(profile, exit_utc, limits, mode), risk) is counts
+
+
+def test_a_revert_never_loosens_a_limit_of_an_account_with_ceilings():
+    """WIND-DOWN-MULTI-SYMBOL: the 8% revert went back to defaults with `project_open_risk` off, so a gold-only account
+    in drawdown was allowed an entry its own open stops had refused a minute before."""
+    policy = LimitsPolicy(_acc(), RiskLimits(daily_loss_limit_abs=220.0))
+    before, _ = policy.resolve(LimitsEvidence())
+    after, cur = policy.resolve(LimitsEvidence(reverted=True))
+    assert before.project_open_risk and after.project_open_risk and cur.project_open_risk
+    assert cur.profile == DEFAULT_PROFILE and cur.reason == "reverted" and not after.multi_symbol
+    assert after.daily_cap <= before.daily_cap and after.weekly_cap <= before.weekly_cap
+    assert after.min_lot_risk_cap is None
+    changed = {k for k in type(before).model_fields if getattr(before, k) != getattr(after, k)}
+    assert changed <= {"daily_cap", "weekly_cap", "min_lot_risk_cap"}
+    plain, _ = LimitsPolicy(_acc(overrides=None), RiskLimits()).resolve(LimitsEvidence(reverted=True))
+    assert not plain.project_open_risk                                    # no ceilings: its defaults, unchanged
