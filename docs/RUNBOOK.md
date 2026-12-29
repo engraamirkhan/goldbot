@@ -1386,6 +1386,19 @@ writes `state/cycle_last.json` on the brain, and the health check `work_cycle` t
 | warn `last good work cycle ended ... ago` (over 24 h) | The machine slept or is off, or the sign-in ended: wake it, read the newest cycle log, sign in again if it asks. |
 | no `work_cycle` line at all | No run has ever reported: the launcher does not call the script yet. Add it after the `claude` command, with that command's own exit code. |
 
+#### 0.7a Days without a cycle
+
+Nothing trades or stops trading because of it: no engine is running (every broker box is reclaimed), and an engine that
+does run manages its own exits.
+
+| | What happens |
+| --- | --- |
+| Goes on by itself on the brain | Health and its Telegram alerts, the daily findings check, the nightly backup, the weekly restore drill, the monthly review on the 1st, the dashboard, and the outside dead man's switch if the whole brain is lost |
+| Stops | Fixes, merges, new releases, dependency updates, the daily scorecard, closing findings (past-due rows then read overdue), and a rebuild of the brain if its host is lost |
+| Who tells you | The findings check (07:15 UTC) reports `CYCLE-STOPPED` on issue #34 and Telegram, 3 to 4 days after the last scorecard |
+| The kill/continue read of 2027-01-15 (G3) | Already ruled maintenance (ADR 0125): a missing read gives the same result, never a delay. Only its post on #34 waits |
+| To start it again | Sign in on the machine that runs the cycle (table above). The next slot continues from the saved notes |
+
 ## 1. What runs where
 
 ### On the VPS: eight Windows services
@@ -2222,7 +2235,8 @@ Live trading is locked in two independent places, and **both** must agree:
    .\.venv\Scripts\python -m goldbot.ops.accounts unlock-live icm-live
    ```
 
-   `unlock-live` asks you to type exactly `ENABLE LIVE icm-live`. It refuses if the gate is not in
+   `unlock-live` asks you to type exactly `ENABLE LIVE icm-live`. It refuses while a row marked
+   `blocks_live` in `config/findings.yaml` is not closed (it names the row), or if the gate is not in
    `phase_state.json` ("refused: the paper -> tiny-live gate has not passed") or if the phrase differs in any
    character ("refused: confirmation phrase mismatch"). On success it sets `enabled: true` for that account in
    `config/accounts.yaml`. The same applies to `vantage-live` with `ENABLE LIVE vantage-live`.

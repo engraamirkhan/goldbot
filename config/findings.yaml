@@ -186,7 +186,7 @@ findings:
     severity: high
     due: 2027-01-08
     source: quant review 2026-12-11 C1 (ADR0106-PROMOTION, ADR0106-REAL-MONEY-MISMATCH-HEALTH, ADR0106-ROLLBACK-FLOOR re-dated to the G3 read; goldbot/ops/accounts.py unlock_live checks only observe_only, login clash, phase gate and the typed phrase); test test_unlock_live_refused_while_a_prereq_finding_is_open
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-29, evidence: "rows tagged blocks_live in this register; unlock_live refuses while one is not closed, when a measured one has no pass stored in the last three days, and when the register cannot be read; tests/test_unlock_live_prereqs.py"}}
 
   - id: NEWS-WINDOW-DEMO-ENTRIES
     title: Demo arms do not enter inside the tier-1 news window (ADR 0072 assumed the arms' own rules skip it)
@@ -873,6 +873,7 @@ findings:
     owner: implementer
     severity: critical
     due: 2026-12-04
+    blocks_live: true
     source: ADR 0106 decision 2 (owner 2026-11-26); gap map lane 1; tests/test_real_money_limits.py (AST guard on the constants)
     check: {fn: file_text, params: {patterns: ["goldbot/risk/real_money.py"], regex: "^RM_MAX_RISK_PER_TRADE: Final\\[float\\] = 0\\.01 .*\\n^RM_DAILY_STOP: Final\\[float\\] = 0\\.02 .*\\n^RM_DD_HALT: Final\\[float\\] = 0\\.15 .*\\n^RM_MAX_ADV_SHARE: Final\\[float\\] = 0\\.01 ", expect: present}}
 
@@ -881,6 +882,7 @@ findings:
     owner: data-engineer
     severity: high
     due: 2026-12-04
+    blocks_live: true
     source: ADR 0106 decision 2 ("order size <= about 1 % of the asset's daily volume"); config/data/adv_reference.yaml placeholder from lane 1 (XAUUSD from the COMEX GC reference)
     check: {fn: file_text, params: {patterns: ["config/data/adv_reference.yaml"], regex: "adv_notional: null", expect: absent}}
 
@@ -889,7 +891,8 @@ findings:
     owner: sre
     severity: high
     due: 2027-01-15
-    # cycle 2026-12-11 (program-director): a prerequisite of any unlock_live; the live pilot is deferred (owner 2026-10-30) and G3 reads 2027-01-15, so due moves to that read; must close before any unlock_live (not enforced in code - UNLOCK-LIVE-PREREQ-GATE; trading-safety checks it at any unlock request)
+    blocks_live: true
+    # cycle 2026-12-11 (program-director): a prerequisite of any unlock_live; the live pilot is deferred (owner 2026-10-30) and G3 reads 2027-01-15, so due moves to that read; must close before any unlock_live (enforced by blocks_live)
     source: trading-safety review of PR 491 (M3); the auto-rollback watcher can restore an older release that ignores the
       risk file's rm_daily_stop and has no real-money limits; needed before any live account is enabled
     check: {fn: manual, params: {}}
@@ -899,7 +902,8 @@ findings:
     owner: sre
     severity: high
     due: 2027-01-15
-    # cycle 2026-12-11 (program-director): a prerequisite of any unlock_live; the live pilot is deferred (owner 2026-10-30) and G3 reads 2027-01-15, so due moves to that read; must close before any unlock_live (not enforced in code - UNLOCK-LIVE-PREREQ-GATE; trading-safety checks it at any unlock request)
+    blocks_live: true
+    # cycle 2026-12-11 (program-director): a prerequisite of any unlock_live; the live pilot is deferred (owner 2026-10-30) and G3 reads 2027-01-15, so due moves to that read; must close before any unlock_live (enforced by blocks_live)
     source: trading-safety sign-off of PR 491 (64bf4372); due before any unlock_live on icm-live or vantage-live, whichever
       comes first; check in goldbot/ops/checks/engine.py reading the reason the engine writes to its state file
     check: {fn: manual, params: {}}
@@ -963,7 +967,8 @@ findings:
     owner: implementer
     severity: high
     due: 2027-01-15
-    # cycle 2026-12-11 (program-director): a prerequisite of any unlock_live; the live pilot is deferred (owner 2026-10-30) and G3 reads 2027-01-15, so due moves to that read; must close before any unlock_live (not enforced in code - UNLOCK-LIVE-PREREQ-GATE; trading-safety checks it at any unlock request)
+    blocks_live: true
+    # cycle 2026-12-11 (program-director): a prerequisite of any unlock_live; the live pilot is deferred (owner 2026-10-30) and G3 reads 2027-01-15, so due moves to that read; must close before any unlock_live (enforced by blocks_live)
     source: ADR 0106 gap map 2026-11-26 lane 2 (OC2, OC5, GP1-GP3, GO2, GO3); follow-ups - jobs._decide_challengers builds
       the paired and as-if reads (today every challenger waits), lane 1 ADV into `run.py gates`
     check: {fn: manual, params: {}}
@@ -1851,7 +1856,7 @@ findings:
     severity: medium
     due: 2027-01-08
     source: "scorecard 2026-12-28: FIN-NOV-RECONCILE closed on a run against a copy of the records; the stored review still reads unreconciled for icm-demo and vantage-demo, because the monthly job rebuilds only a review whose build failed. Pass: a flagged month can be rebuilt on request, the November row on the brain reads reconciled, and issue 583 is closed"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-29, evidence: "rebuilt on the brain 2026-12-28 15:32 UTC with the rebuild command; the stored row reads ok with every account reconciled, read again 2026-12-29; issue 583 is closed"}}
 
   - id: ORPHAN-BOOK-CLOSE
     title: A trade the broker closed while its book was removed is still recorded
@@ -1875,7 +1880,15 @@ findings:
     severity: medium
     due: 2027-01-15
     source: "security review 2026-12-28: format_issue in goldbot/ops/monthly_review.py publishes the return, R and tie-out difference of every reviewed account; all enabled accounts are demo today, so nothing is exposed. Pass: an account whose mode is not demo shows its tie-out verdict only, with a test. Before any live unlock"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-29, evidence: "an account not known to be demo shows its tie-out verdict only in the public issue; test_the_public_issue_shows_no_figure_of_an_account_not_known_to_be_demo"}}
+
+  - id: MONTHLY-LEARNING-HEADLINE
+    title: The monthly review names the result of learning trades instead of reading as a flat month
+    owner: finance-auditor
+    severity: medium
+    due: 2027-01-08
+    source: "cycle 2026-12-28: the rebuilt November review reads a zero return on zero trades for accounts whose balance fell, because learning trades are left out of the line. Pass: the message and the issue name the learning trades and their net result, with a test"
+    check: {fn: manual, params: {done_on: 2026-12-29, evidence: "both texts name the learning trades and their net result, as a share of the opening balance in the public issue; test_a_month_of_learning_trades_never_reads_as_a_flat_month"}}
 
   - id: MONTHLY-RECLAIMED-ACCOUNTS
     title: A ruling on how the monthly review shows accounts whose broker box is gone

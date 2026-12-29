@@ -238,3 +238,30 @@ def test_an_unpriced_close_without_a_p_and_l_is_named(tmp_path):
     _snap(tmp_path, "2026-10-31 23:25", 997.21)
     t = _review(tmp_path).accounts[0].tie_out
     assert t.status == "unreconciled" and any("without a recorded P&L" in r for r in t.reasons), t.reasons
+
+
+def test_a_month_of_learning_trades_never_reads_as_a_flat_month(tmp_path):
+    # November 2026 read "+0.00% time-weighted, 0 net trades of 0" beside a balance that had fallen
+    _exploration_month(tmp_path)
+    _snap(tmp_path, "2026-09-30 23:25", 1000.0)
+    _snap(tmp_path, "2026-10-31 23:25", 1000.21)
+    rev = _review(tmp_path)
+    tg, body = mr.format_message(rev), mr.format_issue(rev, "x")[1]
+    for text in (tg, body):
+        assert "no strategy trades; learning trades: 3" in text and "time-weighted" not in text
+    assert "net +£0.21" in tg and "+0.02% of the opening balance" in body
+    assert "0.21" not in body and "1,000" not in body and "1000" not in body       # the public issue has no amount
+
+
+def test_the_public_issue_shows_no_figure_of_an_account_not_known_to_be_demo(tmp_path):
+    _exploration_month(tmp_path)
+    _snap(tmp_path, "2026-09-30 23:25", 1000.0)
+    _snap(tmp_path, "2026-10-31 23:25", 1090.0)
+    rev = _review(tmp_path)
+    assert rev.accounts[0].mode == "demo" and "%" in mr.format_issue(rev, "x")[1]
+    for mode in ("live", None):
+        other = rev.model_copy(update={"accounts": [a.model_copy(update={"mode": mode}) for a in rev.accounts]})
+        body = mr.format_issue(other, "x")[1]
+        assert "not published" in body and "UNRECONCILED" in body
+        assert "%" not in body and "learning trades" not in body
+        assert "£" in mr.format_message(other)                             # the owner's own chat keeps the money

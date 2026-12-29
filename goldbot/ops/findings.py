@@ -86,6 +86,8 @@ class Finding(FrozenRecord):
     # an open security weakness (security review of ee15815e): the public title names no specifics, and the comment
     # and Telegram line never carry its measurement (the detail stays in the private audit notes)
     private: bool = False
+    # a prerequisite of any `accounts.unlock_live`: it refuses while this row is not closed (`live_blockers`)
+    blocks_live: bool = False
 
 
 class Register(FrozenRecord):
@@ -263,6 +265,38 @@ def stored_latest(state_dir: Path) -> dict[str, FindingStatus] | None:
         return _parse(con.execute(_LATEST).fetchall())
     finally:
         con.close()
+
+
+LIVE_READ_MAX_AGE = pd.Timedelta(days=3)     # a measured prerequisite must have passed in the daily job this recently
+
+
+def live_blockers(path: Path, state_dir: Path, now: pd.Timestamp) -> list[str]:
+    """Why a live account may not be unlocked: one line per `blocks_live` row that is not closed, [] when all are. A
+    manual row is closed by its dated evidence in the register; a measured one by a pass the daily job stored within
+    LIVE_READ_MAX_AGE (a check that could not read its data is not a pass). A register that tags no row blocks too: the
+    tags stay on closed rows, so none means the file is not the reviewed one. Raises when a source cannot be read (the
+    caller refuses)."""
+    tagged = [f for f in load_register(path).findings if f.blocks_live]
+    if not tagged:
+        return ["the findings register names no prerequisite of a live unlock"]
+    stored: dict[str, FindingStatus] = {}
+    if any(f.check.fn != "manual" for f in tagged):
+        stored = stored_latest(state_dir) or {}
+    out = []
+    for f in tagged:
+        if f.check.fn == "manual":
+            done = f.check.params.get("done_on") and f.check.params.get("evidence")
+            if not done:
+                out.append(f"{f.id} is open")
+            continue
+        was = stored.get(f.id)
+        if was is None:
+            out.append(f"{f.id} was never measured")
+        elif was.verdict != "pass" or was.status != "closed":
+            out.append(f"{f.id} is {was.status} (last check: {was.verdict})")
+        elif not pd.Timedelta(0) <= now - pd.Timestamp(was.run_utc) <= LIVE_READ_MAX_AGE:
+            out.append(f"{f.id} was not measured in the last {LIVE_READ_MAX_AGE.days} days")
+    return out
 
 
 def _store(state_dir: Path, rows: list[FindingStatus]) -> None:

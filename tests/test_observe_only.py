@@ -26,6 +26,7 @@ from goldbot.ops import accounts as acc_mod
 from goldbot.ops import observe
 from goldbot.ops import run as run_mod
 from goldbot.ops.services import engine as engine_service
+from tests.live_prereqs import write_prereqs
 
 OBS = "vantage-live-obs"
 TOKEN = "t" * 40
@@ -49,6 +50,7 @@ def isolated(tmp_path, monkeypatch) -> Iterator[Path]:
 
 
 def _gate_passed() -> None:
+    write_prereqs(acc_mod.ROOT)
     acc_mod.PHASE_FILE.write_text(json.dumps({"phase": 4, "gates_passed": list(acc_mod.GATES)}))
 
 
