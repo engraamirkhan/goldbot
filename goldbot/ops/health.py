@@ -839,6 +839,7 @@ class AlertStep(FrozenRecord):
     state: WatchState
     kinds: tuple[str, ...] = ()
     checks: tuple[str, ...] = ()
+    ended: tuple[str, ...] = ()       # told notices that left the report: logged, never sent (SRE-STUCK-ALERTS)
     reasons: dict[str, str] = Field(default_factory=dict)   # check -> its reason, for each new failure or notice sent
 
 
@@ -944,7 +945,8 @@ def step_alerts(state: WatchState, report: HealthReport, policy: AlertPolicy,
     names = (*(c.name for c in sent_new), *sorted(sent_rec),
              *(n for n in sorted(flaps) if noted.get(n) == ts and n not in state.flap_noted))
     new_state = WatchState(ts=ts, statuses=now, announced=announced, pending=pending, flaps=flaps, flap_noted=noted)
-    return AlertStep(text=text, state=new_state, kinds=kinds, checks=names,
+    ended = tuple(sorted(n for n, s in told.items() if _alerting(n, s) and n not in now and n not in events))
+    return AlertStep(text=text, state=new_state, kinds=kinds, checks=names, ended=ended,
                      reasons={c.name: c.reason for c in sent_new})
 
 

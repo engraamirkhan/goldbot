@@ -32,7 +32,8 @@ reported cant_check by the caller (`findings.evaluate`), never a pass.
   reconcile_price_ok        no price fault in any account's last feed reconciliation (frozen or wrong closes, an
                             offset) and the quote-age checks ok; a coverage gap (missing minutes) is not one
   github_issue_closed       a numbered issue is closed
-  github_update_prs_fresh   no dependency update PR open longer than max_days
+  github_update_prs_fresh   no dependency update waits longer than max_days: an open PR, counted from the first of the
+                            PRs that replaced each other, or an open Dependabot alert that has a fixed version
   github_path_fresh         a path on the default branch was last changed at most max_days ago (GitHub unreadable:
                             judged on the last date read)
   github_security           repository security features enabled (secret scanning, push protection, Dependabot)
@@ -80,6 +81,10 @@ class RepoReader(Protocol):
     def repository(self) -> dict[str, Any]: ...
 
     def open_pulls(self) -> list[dict[str, Any]]: ...
+
+    def closed_pulls(self) -> list[dict[str, Any]]: ...
+
+    def open_alerts(self) -> list[dict[str, Any]]: ...
 
     def newest_commit(self, path: str) -> dict[str, Any] | None: ...
 
@@ -716,27 +721,109 @@ class UpdatePrParams(FrozenRecord):
     author: str = "dependabot[bot]"
 
 
+REPLACED_WITHIN = pd.Timedelta(days=1)                 # a PR closed this close to the next one's opening was replaced
+
+
+def _family(pr: dict[str, Any]) -> str:
+    """The branch of an update PR without its version or group hash: the same for the PRs that replace each other. Empty
+    (no chain) for `multi-<hash>`, the name Dependabot gives every unrelated set of packages."""
+    name = str((pr.get("head") or {}).get("ref") or "").rpartition("-")[0]
+    return "" if name.rpartition("/")[2] == "multi" else name
+
+
+def _utc(value: Any) -> pd.Timestamp | None:
+    at = pd.to_datetime(value, utc=True, errors="coerce")
+    return None if pd.isna(at) else at
+
+
+def _waiting_since(ctx: FindingsContext, pr: dict[str, Any], opened: pd.Timestamp, closed: list[dict[str, Any]],
+                   author: str) -> tuple[pd.Timestamp, int]:
+    """When the update of an open PR was first offered, and by which PR (UPDATE-PR-AGE-RESET): back through the unmerged
+    PRs of its branch family that the bot itself closed as the next one opened. A merged PR, or one a person closed (with
+    a reason, by the rule), starts a new wait. An unknown closer raises ValueError. The list holds the newest 100
+    closed PRs, so an older link can be missed."""
+    since, first, seen = opened, int(pr["number"]), {int(pr["number"])}
+    while family := _family(pr):
+        links = []
+        for old in closed:
+            start, end = _utc(old.get("created_at")), _utc(old.get("closed_at"))
+            if (int(old["number"]) not in seen and (old.get("user") or {}).get("login") == author
+                    and not old.get("merged_at") and _family(old) == family and start is not None and end is not None
+                    and start < since and abs(end - since) <= REPLACED_WITHIN):
+                links.append((start, int(old["number"])))
+        if not links:
+            break
+        start, number = min(links)
+        closer = (ctx.github.issue(number).get("closed_by") or {}).get("login")
+        if not closer:
+            raise ValueError(f"who closed update PR #{number} is not readable")
+        seen.add(number)
+        if closer != author:
+            break
+        since, first = start, number
+    return since, first
+
+
 @register("github_update_prs_fresh", UpdatePrParams)
 def github_update_prs_fresh(ctx: FindingsContext, p: UpdatePrParams) -> CheckResult:
-    """No open dependency update PR is older than `max_days` (DEPENDENCY-UPDATES-STALE). An unreadable date or a full
-    page with nothing stale on it is cant_check, never a pass."""
+    """No dependency update waits longer than `max_days` (DEPENDENCY-UPDATES-STALE): no open PR, counted from the first
+    of the PRs that replaced each other, and no open alert that has a fixed version (one without a fix is read in
+    docs/ops/advisory-readings.md). An unreadable date or closer, or a full page with nothing stale on it, is
+    cant_check, never a pass."""
     if ctx.github is None:
         return CheckResult(verdict="cant_check", reason="no github-token: GitHub not read")
     pulls = ctx.github.open_pulls()
-    ages: dict[int, float] = {}
-    for pr in pulls:
-        if (pr.get("user") or {}).get("login") != p.author:
+    updates = [pr for pr in pulls if (pr.get("user") or {}).get("login") == p.author]
+    limit = pd.Timedelta(days=p.max_days)
+    stale: list[str] = []
+    unknown: list[str] = []
+    closed: list[dict[str, Any]] = []
+    try:                                               # no failed read below may hide a stale PR: it only adds an unknown
+        closed = ctx.github.closed_pulls() if updates else []
+    except Exception as exc:              # noqa: BLE001
+        unknown.append(f"closed PRs not readable ({type(exc).__name__})")
+    for pr in sorted(updates, key=lambda x: int(x["number"])):
+        n, opened = int(pr["number"]), _utc(pr.get("created_at"))
+        if opened is None:
+            unknown.append(f"update PR #{n} has no readable open date")
             continue
-        opened = pd.to_datetime(pr.get("created_at"), utc=True, errors="coerce")
-        if pd.isna(opened):
-            return CheckResult(verdict="cant_check", reason=f"update PR #{pr.get('number')} has no readable open date")
-        ages[int(pr["number"])] = (ctx.now - opened) / pd.Timedelta(days=1)
-    stale = sorted(n for n, days in ages.items() if days > p.max_days)
-    value = f"{len(stale)} of {len(ages)} open update PRs older than {p.max_days} d"
+        if ctx.now - opened > limit:
+            stale.append(f"#{n}")
+            continue
+        try:
+            since, first = _waiting_since(ctx, pr, opened, closed, p.author)
+        except ValueError as exc:
+            unknown.append(str(exc))
+            continue
+        except Exception as exc:          # noqa: BLE001
+            unknown.append(f"the PRs before #{n} are not readable ({type(exc).__name__})")
+            continue
+        if ctx.now - since > limit:
+            stale.append(f"#{n} (waiting since #{first}, {since:%Y-%m-%d})")
+    value = f"{len(stale)} of {len(updates)} open update PRs older than {p.max_days} d"
+    alerts: list[dict[str, Any]] = []
+    try:
+        alerts = ctx.github.open_alerts()
+    except Exception as exc:              # noqa: BLE001 - a failed read must not hide a stale PR found above
+        unknown.append(f"dependency alerts not readable ({type(exc).__name__})")
+    waiting = 0                                        # counted, never named: the register is posted on a public issue
+    for alert in alerts:
+        if not (alert.get("security_vulnerability") or {}).get("first_patched_version"):
+            continue
+        raised = _utc(alert.get("created_at"))
+        if raised is None:
+            unknown.append("a dependency alert has no readable date")
+        elif ctx.now - raised > limit:
+            waiting += 1
+    if waiting:
+        stale.append(f"{waiting} other dependency update(s)")
     if stale:
-        return CheckResult(verdict="fail", value=value, reason="stale: " + ", ".join(f"#{n}" for n in stale))
-    if len(pulls) >= PULLS_PAGE:
-        return CheckResult(verdict="cant_check", value=value, reason=f"{len(pulls)} open PRs: the list is cut off")
+        return CheckResult(verdict="fail", value=value, reason=_clip("stale: " + ", ".join(stale)))
+    if unknown:
+        return CheckResult(verdict="cant_check", value=value, reason=_clip("; ".join(unknown)))
+    for name, rows in (("open PRs", pulls), ("open alerts", alerts)):
+        if len(rows) >= PULLS_PAGE:
+            return CheckResult(verdict="cant_check", value=value, reason=f"{len(rows)} {name}: the list is cut off")
     return CheckResult(verdict="pass", value=value, reason=value)
 
 

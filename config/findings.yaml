@@ -614,7 +614,7 @@ findings:
     # 2026-12-21 re-dated from 2026-12-04 to 2027-01-05 (owner re-dated in triage 2026-12-21): brain-side, actionable
     # without a box
     source: audit 2026-11-20 SRE health and alerts
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-29, evidence: "the log kept a told notice open for ever when it left the report (failed orders, tick errors of a removed account, a retired check); it now gets an ended row, never sent and never counted as a message (health.py AlertStep.ended, alert_log.log_ended, tests/test_health_alert_hysteresis.py); rows from before the change stay as they are"}}
 
   - id: ENG-PROPOSED-ADRS
     title: No risk-bearing ADR on an order path still Proposed (0016, 0031, 0032, 0052, 0056, 0075)
@@ -752,6 +752,7 @@ findings:
     owner: security-reviewer
     severity: medium
     due: 2027-01-08
+    blocks_live: true
     # 2026-12-21 re-dated from 2026-11-27 to 2027-01-08 (owner re-dated in triage 2026-12-21): actionable from the
     # private notes as far as known here; the security-reviewer re-dates to 2027-01-15 with reason if it needs a box
     source: private security audit notes 2026-11-20, item 3
@@ -784,6 +785,7 @@ findings:
     owner: sre
     severity: low
     due: 2027-01-08
+    blocks_live: true
     # 2026-12-21 re-dated from 2026-12-11 to 2027-01-08 (owner re-dated in triage 2026-12-21): brain-side items are
     # actionable without a box (cto ruling 2026-12-21 s.3); box items wait for a rebuild
     source: private security audit notes 2026-11-20, items 6-10
@@ -947,7 +949,11 @@ findings:
     title: Any past model can be rebuilt byte-identical from its run manifest
     owner: ml-researcher
     severity: high
-    due: 2027-01-07
+    due: 2027-03-31
+    blocks_live: true
+    # 2026-12-29 re-dated from 2027-01-07 to 2027-03-31 (program-director): the box-learn line closed without a fitted model
+    # of record, and no run manifest exists on the brain or in a worktree, so nothing can be rebuilt. It closes on the
+    # first fitted model that has a manifest, and until then no live unlock (blocks_live)
     # 2026-12-21 re-dated from 2026-12-30 to 2027-01-07 (ml-researcher, research-director ruling 2026-12-21): one week
     # after the Stage B verdict, which moves with the 2026-12-31 booking deadline
     source: ADR 0106 decision 7 and goal "any past model can be rebuilt exactly from logs", gap map GM7/OT7/OT4;
@@ -1740,7 +1746,7 @@ findings:
     severity: medium
     due: 2027-01-08
     source: "review of PR 669, 2026-12-25: github_update_prs_fresh (arrives with that PR) measures each PR's own age, but Dependabot replaces its weekly group PR and the age starts again (#402, #430 and #581 each closed unmerged after about 7 days). Pass: the age carries through unmerged predecessors of the same group, and open Dependabot alerts with a fixed version older than 7 days fail too, with tests"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-29, evidence: "the age runs from the first PR of a branch family that the bot closed as the next one opened, and an open alert with a fixed version older than 7 days fails (finding_checks.py github_update_prs_fresh, tests in tests/test_findings.py); on the real history PR 616 is linked back to PR 581 and reads stale a day after it opened; the token on the brain reads the alerts (checked 2026-12-29)"}}
 
   - id: COST-TRIGGER-SELF-CLEARS
     title: A fired cost refresh trigger stays due until a newer version is published, and the v1 check needs 5 session days
@@ -1795,6 +1801,7 @@ findings:
     owner: sre
     severity: medium
     due: 2027-01-15
+    blocks_live: true
     source: private audit notes, rebuild drill 2026-12-27
     private: true
     check: {fn: manual, params: {}}
@@ -1886,7 +1893,7 @@ findings:
     severity: medium
     due: 2027-01-15
     source: "gold-only change 2026-12-28: an engine that opens a wind-down book starts with multi_symbol on, but the limits policy defaults to off, so the first limits refresh drops it, against the comment in engine/books.py. Open risk is still projected under the demo profile; it is dropped once the account is off demo_unlimited and has reverted to default limits, or has no risk_overrides, and the day_start_unknown refusal goes with it. The same holds for a gold-only account after such a revert. Realised loss caps still bind. Pass: open risk stays projected through a refresh and a revert, each with a test. Before any engine starts, and before demo_unlimited is rolled back anywhere"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-29, evidence: "the limits refresh and the revert keep multi_symbol once the engine has set it (EngineLimits.apply), and a revert keeps project_open_risk on every account with ceilings, a gold-only one included (limits_profile.clamp); test_a_limits_refresh_or_a_revert_never_drops_the_open_risk_projection and test_a_revert_never_loosens_a_limit_of_an_account_with_ceilings each fail without their change"}}
 
   - id: MONTHLY-ISSUE-LIVE-ACCOUNTS
     title: The public monthly review issue never carries results of an account that is not demo

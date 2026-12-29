@@ -89,8 +89,13 @@ def test_a_stored_pass_does_not_outlive_a_change_of_the_checkout(cfg, tmp_path, 
 
 
 def test_the_shipped_register_tags_the_prerequisites():
+    """The whole list: a tag is dropped or added only in a reviewed change that says so here."""
     rows = fm.load_register(ROOT / load_settings().findings.path).findings
-    tagged = {f.id for f in rows if f.blocks_live}
-    assert {"ADR0106-PROMOTION", "ADR0106-REAL-MONEY-MISMATCH-HEALTH", "ADR0106-ROLLBACK-FLOOR", "ADR0106-RM-LIMITS",
-            "ADV-REFERENCE-XAUUSD", "ADR0056-LANE-DRILL", "LIVE-START-PREREQ-RECHECK", "EXIT-FAULT-RETRY",
-            "CONFIG-FAULT-STOPS-ENGINE", "P9-RECLAIM-EXPECTED"} <= tagged
+    assert {f.id for f in rows if f.blocks_live} == {
+        "ADAPTIVE-WITHOUT-VOL-REFUSED", "ADR0056-LANE-DRILL", "ADR0106-PROMOTION",
+        "ADR0106-REAL-MONEY-MISMATCH-HEALTH", "ADR0106-RM-LIMITS", "ADR0106-ROLLBACK-FLOOR", "ADV-REFERENCE-XAUUSD",
+        "BRIDGE-BIND-10013", "CLOSED-TRADES-ABSENT", "CONFIG-FAULT-STOPS-ENGINE", "DECISIONS-FRESHNESS",
+        "ENG-RELEASE-DIRS", "EXIT-FAULT-RETRY", "FOREIGN-QUOTE-READ-CLIENT", "GM7-REBUILD-FROM-LOGS",
+        "LIVE-START-PREREQ-RECHECK", "P9-RECLAIM-EXPECTED", "SEC-3", "SEC-5", "SEC-6", "SEC-7", "SEC-8",
+        "SRE-REBUILD-ALERT-GAPS", "SRE-REBUILD-DRILL",
+    }

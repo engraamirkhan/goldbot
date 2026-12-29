@@ -34,7 +34,8 @@ Panel views:
    not only a config edit. Unknown keys are refused.
 2. **A controller seam** (`goldbot/risk/limits_profile.py`): `LimitsController.current(account, evidence) ->
    RiskLimitsCurrent`. `clamp` makes whatever the controller returns safe:
-   * reverted: the defaults;
+   * reverted: the defaults, with `project_open_risk` still on for a demo account with ceilings (amended 2026-12-29: the
+     revert switched the projection off, which loosened the daily limit exactly in a drawdown);
    * a demo account with ceilings: each limit within [default .. ceiling], and `project_open_risk` on;
    * any other account (live, tiny-live, a missing or unknown mode): each limit **at most** its default. A
      controller can never widen live or tiny-live.

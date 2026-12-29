@@ -15,6 +15,17 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
   verdict only in the public issue. Stored reviews of an earlier release carry no mode, so a re-post of one shows verdicts only.
 - October's stored review cannot reconcile: the brain has no balance snapshots before 10-16, 10-20 and 10-26.
 - RUNBOOK 0.7a says what goes on, what stops and who tells you on days without a work cycle.
+- An engine that opened a second book keeps the open-risk projection (`multi_symbol`) through every limits refresh and revert
+  (WIND-DOWN-MULTI-SYMBOL).
+- Behaviour change, risk (tightens only): after the 8% drawdown revert, a demo account with ceilings keeps counting the open positions'
+  stop risk against its daily limit. Before, the revert to defaults switched that off.
+- Live unlock: SEC-3, SEC-6, SEC-8 and GM7-REBUILD-FROM-LOGS now block a live unlock too, and a test pins the whole list.
+- A told notice that leaves the health report now ends in the alert log with a row of kind `ended` (aux.db `health_alerts`). It is never
+  sent, and `count_since` and the monthly review leave it out of the message count.
+- Behaviour change, findings register: an update PR's age runs from the first of the PRs that replaced each other, and an open Dependabot
+  alert that has a fixed version fails the check after 7 days (counted, never named: the register is posted publicly).
+- The scheduler unit has a memory ceiling (6 GiB soft, 8 GiB hard, 1 GiB swap; measured peak 5.0) and the engine unit is the last the kernel ends.
+  A running brain gets it from RUNBOOK 0.8, since a deploy never changes units.
 - Measured 2026-12-28: the brain is under all three of the provider's limits for an idle free host. 7-day 95th percentile: CPU 5.8%,
   network under 0.01%, memory 14.7% (about 17% on the provider's likely formula), limit 20%. Before the engines stopped on
   2026-12-21 only the memory (about 30%) was over it. The provider may reclaim the host from now on; whether and when is unknown.

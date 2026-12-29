@@ -352,6 +352,10 @@ class EngineLimits:
         lim, cur = self.policy.resolve(LimitsEvidence(reverted=self.reverted, drawdown=dd, now_ns=_ns(now)))
         # dynamic limits off: exactly the fixed values, whatever a controller carries
         lim = lim.model_copy(update={"strategy_risk": {}, "risk_scale": 1.0})
+        # an engine with several books turned the projection on itself (engine/books.py); the policy's defaults know the
+        # configured instruments only, so an unconfigured wind-down book would lose it here. Kept on, never turned off
+        if eng.gate.limits.multi_symbol and not lim.multi_symbol:
+            lim = lim.model_copy(update={"multi_symbol": True})
         eng.gate.limits = lim
         if self.dynamic:
             lim, cur = self._dynamic(eng, lim, cur, dd, now)

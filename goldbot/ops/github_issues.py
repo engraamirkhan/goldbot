@@ -79,6 +79,20 @@ class GitHubIssues:
             raise GitHubError("GitHub pulls: not a list")
         return [p for p in got if isinstance(p, dict)]
 
+    def closed_pulls(self) -> list[dict[str, Any]]:
+        """The newest 100 closed pull requests, merged or not (read-only; `github_update_prs_fresh`)."""
+        got = self._call("GET", "/pulls?state=closed&sort=created&direction=desc&per_page=100")
+        if not isinstance(got, list):
+            raise GitHubError("GitHub closed pulls: not a list")
+        return [p for p in got if isinstance(p, dict)]
+
+    def open_alerts(self) -> list[dict[str, Any]]:
+        """The open Dependabot alerts, one page of 100 (read-only; needs the token's alerts permission)."""
+        got = self._call("GET", "/dependabot/alerts?state=open&per_page=100")
+        if not isinstance(got, list):
+            raise GitHubError("GitHub alerts: not a list")
+        return [a for a in got if isinstance(a, dict)]
+
     def newest_commit(self, path: str) -> dict[str, Any] | None:
         """The newest commit on the default branch that touched `path`; None when none did (read-only)."""
         q = urllib.parse.urlencode({"path": path, "per_page": 1})

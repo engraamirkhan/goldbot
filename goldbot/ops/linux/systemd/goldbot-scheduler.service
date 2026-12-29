@@ -12,6 +12,14 @@ Environment=PYTHON_KEYRING_BACKEND=keyring.backends.fail.Keyring GOLDBOT_ALLOW_P
 ExecStart=/opt/goldbot/.venv/bin/python -m goldbot.ops.run scheduler
 Restart=always
 RestartSec=5
+# SRE-BRAIN-MEMORY: the jobs run inside this unit. Peak 5.0 GiB (nightly, 12-21..12-29, file cache included) on a host of
+# 11.6 GiB: above 6 GiB the kernel reclaims (file cache first), at 8 GiB it ends the largest process of this unit, never an
+# engine. A killed child leaves the scheduler running; if the scheduler itself is the largest, Restart brings it back
+MemoryHigh=6G
+MemoryMax=8G
+MemorySwapMax=1G
+OOMPolicy=continue
+OOMScoreAdjust=300
 NoNewPrivileges=true
 ProtectSystem=strict
 ReadWritePaths=/opt/goldbot/state /opt/goldbot/logs /opt/goldbot/data /opt/goldbot/models /var/lib/goldbot -/opt/goldbot/raw

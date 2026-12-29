@@ -218,12 +218,16 @@ def _terms(terms: dict[str, RiskTerm], risk: dict[str, float]) -> dict[str, Risk
 
 
 def clamp(cur: RiskLimitsCurrent, defaults: RiskLimits, account: Account, evidence: LimitsEvidence) -> RiskLimitsCurrent:
-    """The controller's answer made safe: reverted -> the defaults; a demo account with overrides -> each limit within
+    """The controller's answer made safe: reverted -> the defaults (open risk still projected
+    on an account with ceilings); a demo account with overrides -> each limit within
     [default .. ceiling] and open risk projected; any other account -> each limit at most its default (never raised).
     The profile is derived here, never trusted: `default` unless some limit is above its default."""
     ov = None if evidence.reverted else active_overrides(account)
     if evidence.reverted:            # the vol regime is a fact, not a limit: it keeps cutting under the defaults
-        return _defaults(defaults, "reverted", evidence).model_copy(update={"vol_high": cur.vol_high})
+        # ...and the open risk stays projected on an account with ceilings: a revert only tightens (WIND-DOWN-MULTI-SYMBOL)
+        projected = defaults.project_open_risk or active_overrides(account) is not None
+        return _defaults(defaults, "reverted", evidence).model_copy(update={"vol_high": cur.vol_high,
+                                                                            "project_open_risk": projected})
     base = defaults.risk_per_trade
     if ov is None:
         risk = _strategy_risk(cur.strategy_risk, 0.0, base)     # no overrides (live): tighten only, never raised to a floor

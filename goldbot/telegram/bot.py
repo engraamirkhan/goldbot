@@ -19,7 +19,7 @@ from goldbot.execution.not_confirmed import card_text as nc_card_text
 from goldbot.execution.not_placed import card_text
 from goldbot.ops import accounts
 from goldbot.ops.account_view import proposal_budget_from_state
-from goldbot.ops.alert_log import log_alert
+from goldbot.ops.alert_log import log_alert, log_ended
 from goldbot.ops.deadman import HEALTH_STALE_S, DeadMan, start_liveness
 from goldbot.ops.deploy import DeployWatch, offer_text
 from goldbot.ops.health import AlertPolicy, HealthContext, HealthReport, HealthWatch, run_checks
@@ -300,6 +300,8 @@ class TelegramBot:  # pragma: no cover - needs network + token
             if step.text and self.owner_ids:
                 await asyncio.to_thread(log_alert, self.state_dir, report.ts, channel="telegram", kinds=step.kinds,
                                         checks=step.checks, reasons=step.reasons)
+            if step.ended:
+                await asyncio.to_thread(log_ended, self.state_dir, report.ts, step.ended)
         except Exception:
             log.exception("health pass")
         if report is not None:

@@ -389,6 +389,7 @@ def test_reliability_counts_failing_and_stale_jobs_and_market_minutes_down(tmp_p
                      ("2026-11-14 08:00", "fail"), ("2026-11-14 14:00", "ok")):
         log.append(pd.Timestamp(ts, tz=UTC), channel="deadman", kinds=[kind], checks=["heartbeat"])
     log.append(pd.Timestamp("2026-11-11 10:05", tz=UTC), channel="telegram", kinds=["new"], checks=["engine:x"])
+    log.append(pd.Timestamp("2026-11-11 10:06", tz=UTC), channel="telegram", kinds=["ended"], checks=["order_failed:x"])
     rel = _review(tmp_path).reliability
     assert rel is not None
     assert rel.failing == ["backup"] and "broker_ledger" in rel.stale and "attribution" not in rel.stale
