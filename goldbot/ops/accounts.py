@@ -1446,7 +1446,9 @@ def _live_blockers() -> list[str]:
         import pandas as pd
 
         from goldbot.ops.findings import live_blockers
-        return live_blockers(ROOT / "config" / "findings.yaml", ROOT / "state", pd.Timestamp.now(tz="UTC"))
+        # the reviewed file, not `settings.findings.path`: a local setting must not point the unlock at another register
+        return live_blockers(ROOT / "config" / "findings.yaml", ROOT / "state", pd.Timestamp.now(tz="UTC"),
+                             repo_root=ROOT)
     except Exception as exc:              # noqa: BLE001 - never unlock on a fault of the check itself
         return [f"the findings register cannot be read ({type(exc).__name__})"]
 

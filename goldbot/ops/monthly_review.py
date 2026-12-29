@@ -419,7 +419,9 @@ def build_monthly_review(*, settings: Settings, state_dir: str | Path, month: st
         learn_errors = [*learn_errors, "the closed-trade record has unreadable lines: trades may be missing, not zero"]
     errors = list(rep.errors) + ([err] if err and err not in rep.errors else [])
     rows = learn.rows if learn is not None else []
-    modes = {n: a.mode for n, a in first_by.items() if a.mode} | _account_modes()
+    modes = _account_modes()
+    # a month first reviewed as another mode stays that mode: an id that is demo today does not publish its live months
+    modes |= {n: a.mode for n, a in first_by.items() if a.mode and (a.mode != "demo" or n not in modes)}
     accounts = [AccountReview(account_id=a, report=by_acc.get(a), mode=modes.get(a),
                               tie_out=tie_out(db, a, trades, month, cfg, rows, learn_errors, unpriced))
                 for a in sorted(set(first_by or account_ids) | set(by_acc))]
@@ -530,14 +532,18 @@ def format_issue(r: MonthlyReview, label: str) -> tuple[str, str]:
     for a in r.accounts:
         t = a.tie_out
         if a.mode != "demo":
-            lines.append(f"| {account_name(a.account_id)} | not published (not a demo account) | {_verdict(t)} |")
+            why = "not a demo account" if a.mode else "account mode not recorded"
+            lines.append(f"| {account_name(a.account_id)} | not published ({why}) | {_verdict(t)} |")
             continue
         share = (f", difference {100 * t.difference / t.closing:+.2f}% of the closing balance"
                  if t.difference is not None and t.closing else "")
         why = f": {'; '.join(t.reasons)}" if t.reasons else ""
         lines.append(f"| {account_name(a.account_id)} | {_perf(a.report, _learning_share(a))} | {_verdict(t)}{share}{why} |")
     lines += ["", *[f"- {x}" for x in _common(r)], ""]
-    lines += ([f"**Flags ({len(r.flags)})**", *[f"- {f}" for f in r.flags]] if r.flags else ["No flags."])
+    hidden = {f"{account_name(a.account_id)}: balance ": a.tie_out.status for a in r.accounts if a.mode != "demo"}
+    flags = [next((f"{head}{status.replace('_', ' ')}" for head, status in hidden.items() if f.startswith(head)), f)
+             for f in r.flags]                     # the reasons of an account that is not demo stay in the record
+    lines += ([f"**Flags ({len(flags)})**", *[f"- {f}" for f in flags]] if flags else ["No flags."])
     lines += ["", f"Amounts: aux.db `monthly_reviews` on the brain (`python -m goldbot.ops.monthly_review --month "
                   f"{r.month}`). Label: `{label}`."]
     return scrub(title), scrub("\n".join(lines))

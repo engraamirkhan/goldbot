@@ -5,10 +5,11 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
-- `accounts.unlock_live` now also refuses while a row tagged `blocks_live` in `config/findings.yaml` is not closed (five rows are tagged;
-  three are open), when a measured row has no pass stored within three days, and when the register cannot be read
+- `accounts.unlock_live` now also refuses while a row tagged `blocks_live` in `config/findings.yaml` is not closed (the ADR 0106
+  rows and every open row a live engine would be exposed to), when a measured row has no pass stored within three days or fails on the
+  checkout, and when the register cannot be read
   (UNLOCK-LIVE-PREREQ-GATE). It only tightens: the phase gate and the typed phrase stand. A hand edit of `enabled: true` is still stopped
-  by the phase gate alone, not by these rows.
+  by the phase gate alone, not by these rows (LIVE-START-PREREQ-RECHECK).
 - Behaviour change, monthly review: learning trades are named with their net result (amount in Telegram, share of the opening balance in the
   public issue), so an account that only learned no longer reads "+0.00 %, 0 trades". An account not known to be demo shows its tie-out
   verdict only in the public issue. Stored reviews of an earlier release carry no mode, so a re-post of one shows verdicts only.

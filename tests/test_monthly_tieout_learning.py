@@ -264,4 +264,20 @@ def test_the_public_issue_shows_no_figure_of_an_account_not_known_to_be_demo(tmp
         body = mr.format_issue(other, "x")[1]
         assert "not published" in body and "UNRECONCILED" in body
         assert "%" not in body and "learning trades" not in body
+        assert f"- {ACC}: balance unreconciled\n" in body and "balance moved" not in body      # nor why
         assert "£" in mr.format_message(other)                             # the owner's own chat keeps the money
+
+
+@pytest.mark.parametrize(("stored", "today", "want"), [
+    ("live", {ACC: "demo"}, "live"), ("demo", {ACC: "live"}, "live"), ("demo", {}, "demo"), (None, {ACC: "demo"}, "demo"),
+    (None, {}, None)])
+def test_a_rebuild_never_makes_a_live_month_public(tmp_path, monkeypatch, stored, today, want):
+    _exploration_month(tmp_path)
+    _snap(tmp_path, "2026-09-30 23:25", 1000.0)
+    _snap(tmp_path, "2026-10-31 23:25", 1000.21)
+    first = _review(tmp_path)
+    first = first.model_copy(update={"accounts": [a.model_copy(update={"mode": stored}) for a in first.accounts]})
+    monkeypatch.setattr(mr, "_account_modes", lambda: dict(today))
+    again = mr.build_monthly_review(settings=SETTINGS, state_dir=tmp_path, month=MONTH, now=NOW, account_ids=[ACC],
+                                    trials=None, rebuild_of=first)
+    assert again.accounts[0].mode == want

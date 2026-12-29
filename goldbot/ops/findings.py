@@ -270,10 +270,14 @@ def stored_latest(state_dir: Path) -> dict[str, FindingStatus] | None:
 LIVE_READ_MAX_AGE = pd.Timedelta(days=3)     # a measured prerequisite must have passed in the daily job this recently
 
 
-def live_blockers(path: Path, state_dir: Path, now: pd.Timestamp) -> list[str]:
+CHECKOUT_CHECKS = frozenset({"file_text", "file_exists"})     # they read only this checkout, so they can run at any time
+
+
+def live_blockers(path: Path, state_dir: Path, now: pd.Timestamp, *, repo_root: Path = ROOT) -> list[str]:
     """Why a live account may not be unlocked: one line per `blocks_live` row that is not closed, [] when all are. A
     manual row is closed by its dated evidence in the register; a measured one by a pass the daily job stored within
-    LIVE_READ_MAX_AGE (a check that could not read its data is not a pass). A register that tags no row blocks too: the
+    LIVE_READ_MAX_AGE (a check that could not read its data is not a pass), and a CHECKOUT_CHECKS one must pass on this
+    checkout now too: a release or rollback since the stored read may have removed what it saw. A register that tags no row blocks too: the
     tags stay on closed rows, so none means the file is not the reviewed one. Raises when a source cannot be read (the
     caller refuses)."""
     tagged = [f for f in load_register(path).findings if f.blocks_live]
@@ -296,6 +300,9 @@ def live_blockers(path: Path, state_dir: Path, now: pd.Timestamp) -> list[str]:
             out.append(f"{f.id} is {was.status} (last check: {was.verdict})")
         elif not pd.Timedelta(0) <= now - pd.Timestamp(was.run_utc) <= LIVE_READ_MAX_AGE:
             out.append(f"{f.id} was not measured in the last {LIVE_READ_MAX_AGE.days} days")
+        elif f.check.fn in CHECKOUT_CHECKS and evaluate_one(
+                f, fc.FindingsContext(state_dir=state_dir, repo_root=repo_root, now=now)).verdict != "pass":
+            out.append(f"{f.id} does not pass on this checkout")
     return out
 
 

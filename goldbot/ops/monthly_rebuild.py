@@ -120,7 +120,10 @@ def _rebuild(settings: Settings, sd: Path, month: str, account_ids: list[str], t
             raise RebuildRefused(f"the month's issue could not be looked up ({exc})") from None
     r = build_monthly_review(settings=settings, state_dir=sd, month=month, now=now, account_ids=account_ids,
                              trials=trials, rebuild_of=before)
-    changed = _content(r) != _content(before)
+    modes = {a.account_id: a.mode for a in r.accounts}
+    known = [a if a.mode else a.model_copy(update={"mode": modes.get(a.account_id)}) for a in before.accounts]
+    # a mode the earlier release did not record is nothing new
+    changed = _content(r) != _content(before.model_copy(update={"accounts": known}))
     if changed:
         replaced = before.model_copy(update={"earlier": [], "replaced_utc": now})
         r = r.model_copy(update={"earlier": [*before.earlier, replaced],

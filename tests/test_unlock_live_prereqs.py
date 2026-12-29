@@ -74,13 +74,23 @@ def test_a_missing_broken_or_untagged_register_refuses(cfg, tmp_path, capsys):
 ])
 def test_a_measured_prereq_needs_a_recent_stored_pass(cfg, tmp_path, verdict, status, hours, ok):
     write_prereqs(tmp_path, MEASURED)
+    (tmp_path / "x.txt").write_text("clean")
     assert not acc_mod.unlock_live(ACC, PHRASE, cfg)                      # never measured
     _measured(tmp_path, verdict, status, pd.Timedelta(hours=hours))
     assert acc_mod.unlock_live(ACC, PHRASE, cfg) is ok
+
+
+def test_a_stored_pass_does_not_outlive_a_change_of_the_checkout(cfg, tmp_path, capsys):
+    write_prereqs(tmp_path, MEASURED)
+    (tmp_path / "x.txt").write_text("x")                                  # e.g. a rollback after the morning's read
+    _measured(tmp_path, "pass", "closed", pd.Timedelta(hours=5))
+    assert not acc_mod.unlock_live(ACC, PHRASE, cfg)
+    assert "does not pass on this checkout" in capsys.readouterr().out
 
 
 def test_the_shipped_register_tags_the_prerequisites():
     rows = fm.load_register(ROOT / load_settings().findings.path).findings
     tagged = {f.id for f in rows if f.blocks_live}
     assert {"ADR0106-PROMOTION", "ADR0106-REAL-MONEY-MISMATCH-HEALTH", "ADR0106-ROLLBACK-FLOOR", "ADR0106-RM-LIMITS",
-            "ADV-REFERENCE-XAUUSD"} <= tagged
+            "ADV-REFERENCE-XAUUSD", "ADR0056-LANE-DRILL", "LIVE-START-PREREQ-RECHECK", "EXIT-FAULT-RETRY",
+            "CONFIG-FAULT-STOPS-ENGINE", "P9-RECLAIM-EXPECTED"} <= tagged

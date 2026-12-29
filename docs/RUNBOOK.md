@@ -2236,13 +2236,16 @@ Live trading is locked in two independent places, and **both** must agree:
    ```
 
    `unlock-live` asks you to type exactly `ENABLE LIVE icm-live`. It refuses while a row marked
-   `blocks_live` in `config/findings.yaml` is not closed (it names the row), or if the gate is not in
+   `blocks_live` in `config/findings.yaml` is not closed (it names the row), while a measured one of them has no pass
+   stored in the last three days (the daily findings job writes it, so run the command on the brain), or if the gate is not in
    `phase_state.json` ("refused: the paper -> tiny-live gate has not passed") or if the phrase differs in any
    character ("refused: confirmation phrase mismatch"). On success it sets `enabled: true` for that account in
    `config/accounts.yaml`. The same applies to `vantage-live` with `ENABLE LIVE vantage-live`.
 
 Even if someone edits `enabled: true` by hand, goldbot will not return a live account while the gate file does
 not list `paper_to_tiny_live`, and a live engine refuses to start ("live account not unlocked by the phase gate").
+Once that gate is recorded, a hand edit is not checked against the `blocks_live` rows (finding
+`LIVE-START-PREREQ-RECHECK`): use `unlock-live` only.
 
 **What the current code does not do yet for live** (each needs a code change through CI before the first live
 trade, not a manual workaround):
@@ -2250,8 +2253,6 @@ trade, not a manual workaround):
 * The bootstrap script installs and registers only the two demo terminals and engines. There is no live
   terminal at `C:\MT5\ICMarkets-Live` / `C:\MT5\Vantage-Live` (the paths in `config/accounts.yaml`) and no
   `goldbot-engine-*` service for `icm-live` / `vantage-live`.
-* `risk.risk_per_trade_tiny_live` (0.1%) in `settings.yaml` is not applied: engines size every trade with the
-  RiskGate default of 0.5%.
 * The daily and weekly loss caps (per account and the supervisor's combined ones) count from the equity when
   the engine started; they are not reset at the 00:00 UTC risk day or at the start of the week.
 

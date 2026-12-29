@@ -397,3 +397,12 @@ def test_the_month_s_open_issue_is_found_by_label_and_title_and_closed(monkeypat
     assert "labels=review-monthly" in calls[0][1] and "state=open" in calls[0][1]
     gh.close_issue(7)
     assert calls[-1] == ("PATCH", "/issues/7", {"state": "closed", "state_reason": "completed"})
+
+
+def test_a_mode_an_earlier_release_did_not_record_is_nothing_new(tmp_path):
+    first = _flagged_november(tmp_path)
+    old = first.model_copy(update={"accounts": [a.model_copy(update={"mode": None}) for a in first.accounts]})
+    mr.store_review(Database.open(tmp_path, "aux"), old)
+    sink = IssueTracker()
+    assert not _rebuild(tmp_path, sink).stored
+    assert _stored(tmp_path) == old and sink.comments == []
