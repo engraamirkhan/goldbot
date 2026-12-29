@@ -1440,10 +1440,24 @@ def tiny_live_risk(acc: Account) -> bool:
         return True
 
 
+def _live_blockers() -> list[str]:
+    """findings.live_blockers for this install; anything unreadable is itself a blocker (fail closed)."""
+    try:
+        import pandas as pd
+
+        from goldbot.ops.findings import live_blockers
+        # the reviewed file, not `settings.findings.path`: a local setting must not point the unlock at another register
+        return live_blockers(ROOT / "config" / "findings.yaml", ROOT / "state", pd.Timestamp.now(tz="UTC"),
+                             repo_root=ROOT)
+    except Exception as exc:              # noqa: BLE001 - never unlock on a fault of the check itself
+        return [f"the findings register cannot be read ({type(exc).__name__})"]
+
+
 def unlock_live(account_id: str, confirmation: str, path: Path | None = None) -> bool:
     """Enable a live account only after the paper->tiny-live gate has passed and with a typed phrase. An observe_only
     account is never unlocked (ADR 0063): it trades only after a qualified family, a reviewed change of its kind,
-    the owner's unlock and the phase gate."""
+    the owner's unlock and the phase gate. Refused too while a finding tagged `blocks_live` in config/findings.yaml is
+    not closed, or when that cannot be read."""
     try:
         loaded = load_accounts(path)
     except (ValueError, OSError, KeyError) as exc:
@@ -1459,6 +1473,9 @@ def unlock_live(account_id: str, confirmation: str, path: Path | None = None) ->
     st = phase_state()
     if "paper_to_tiny_live" not in st.get("gates_passed", []):
         print("refused: the paper -> tiny-live gate has not passed (state/phase_state.json)")
+        return False
+    if blockers := _live_blockers():
+        print("refused: open prerequisites of a live unlock (config/findings.yaml): " + "; ".join(blockers))
         return False
     if confirmation != f"ENABLE LIVE {account_id}":
         print("refused: confirmation phrase mismatch")

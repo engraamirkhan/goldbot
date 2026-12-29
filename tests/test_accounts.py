@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from goldbot.ops import accounts as acc_mod
+from tests.live_prereqs import write_prereqs
 from tests.pre_focus import PRE_FOCUS_ACCOUNTS  # config/accounts.yaml before the 2026-12-19 focus
 
 
@@ -81,6 +82,7 @@ def test_the_committed_registry_holds_no_login_numbers():
 
 
 def test_live_unlock_requires_gate_and_phrase(isolated, tmp_path):
+    write_prereqs(tmp_path)
     acc_mod.PHASE_FILE.write_text(json.dumps({"phase": 3, "gates_passed": ["backtest_to_paper", "paper_to_tiny_live"]}))
     assert not acc_mod.unlock_live("icm-live", "yes please", isolated)
     assert acc_mod.unlock_live("icm-live", "ENABLE LIVE icm-live", isolated)

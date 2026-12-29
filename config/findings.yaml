@@ -186,7 +186,7 @@ findings:
     severity: high
     due: 2027-01-08
     source: quant review 2026-12-11 C1 (ADR0106-PROMOTION, ADR0106-REAL-MONEY-MISMATCH-HEALTH, ADR0106-ROLLBACK-FLOOR re-dated to the G3 read; goldbot/ops/accounts.py unlock_live checks only observe_only, login clash, phase gate and the typed phrase); test test_unlock_live_refused_while_a_prereq_finding_is_open
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-29, evidence: "rows tagged blocks_live in this register; unlock_live refuses while one is not closed, when a measured one has no pass stored in the last three days, and when the register cannot be read; tests/test_unlock_live_prereqs.py"}}
 
   - id: NEWS-WINDOW-DEMO-ENTRIES
     title: Demo arms do not enter inside the tier-1 news window (ADR 0072 assumed the arms' own rules skip it)
@@ -476,6 +476,7 @@ findings:
     owner: sre
     severity: high
     due: 2027-03-31
+    blocks_live: true
     # 2026-12-28 re-dated from 2027-01-15 to 2027-03-31 (program-director): its pass needs a rebuilt MT5 box or a
     # running engine and none exists since 2026-12-21; a review date, not a forecast (docs/ROADMAP.md section 3 B)
     source: "postmortem docs/incidents/2026-11-04-bridge-port-bind.md (2026-12-24): ENG-BRIDGE-BIND closed on a test of address in use (98, 48, 10048), but the outage recorded WinError 10013, which was raised at once. Code and test added 2026-12-24. Pass: on a rebuilt MT5 box, before it trades, the port is held under Wine, the error code is recorded and the new bridge binds once the port is released, with restart to first answer measured against 60 s. No box exists until a strategy is proven, so this row gates the rebuild; re-date it with that reason if none exists by the due date"
@@ -597,6 +598,7 @@ findings:
     # 2026-12-28 raised from low (program-director + sre): BRAIN-IDLE-RECLAIM measured the host under the idle limits, so a
     # rebuild is the main protection; ahead of other ops work
     due: 2027-01-15
+    blocks_live: true
     source: audit 2026-11-20 SRE risk 9
     # 2026-12-27 partial drill (docs/RUNBOOK.md 0.6), re-dated from 2026-12-31: the steps that need no secret took 148 s in
     # a local container; no clean health was reached, so there is no recovery time. A full drill needs a spare free host
@@ -657,6 +659,7 @@ findings:
     owner: implementer
     severity: medium
     due: 2027-01-08
+    blocks_live: true
     # 2026-12-21 re-dated from 2026-12-19 to 2027-01-08 (owner re-dated in triage 2026-12-21): code and a unit test
     # (load_closed_trades still returns no error with no file), actionable without a box
     source: quant-reviewer 2026-12-05 on ADR 0031 Run 1 (goldbot/ops/gates_phase.py load_closed_trades returns [] with no error when no closed_trades file exists; demo P&L lives in aux.db exploration_trades); also check ledger/perf/digest consumers of load_closed_trades
@@ -667,6 +670,7 @@ findings:
     owner: sre
     severity: high
     due: 2027-03-31
+    blocks_live: true
     # 2026-12-28 re-dated from 2027-01-15 to 2027-03-31 (program-director): its pass needs a rebuilt MT5 box or a
     # running engine and none exists since 2026-12-21; a review date, not a forecast (docs/ROADMAP.md section 3 B)
     # Re-dated 2026-12-18 from 2026-12-19 (program-director + cto): the drill gates the live pilot only (Amendment 1);
@@ -768,6 +772,7 @@ findings:
     owner: security-reviewer
     severity: medium
     due: 2027-01-08
+    blocks_live: true
     # 2026-12-21 re-dated from 2026-12-04 to 2027-01-08 (owner re-dated in triage 2026-12-21): actionable from the
     # private notes as far as known here; the security-reviewer re-dates to 2027-01-15 with reason if it needs a box
     source: private security audit notes 2026-11-20, item 5
@@ -790,6 +795,7 @@ findings:
     owner: sre
     severity: medium
     due: 2027-01-08
+    blocks_live: true
     # 2026-12-21 re-dated from 2026-11-30 to 2027-01-08 (owner re-dated in triage 2026-12-21): brain-side, actionable
     # without a box (cto ruling 2026-12-21 s.3)
     source: private security audit notes 2026-11-20, item 11
@@ -873,6 +879,7 @@ findings:
     owner: implementer
     severity: critical
     due: 2026-12-04
+    blocks_live: true
     source: ADR 0106 decision 2 (owner 2026-11-26); gap map lane 1; tests/test_real_money_limits.py (AST guard on the constants)
     check: {fn: file_text, params: {patterns: ["goldbot/risk/real_money.py"], regex: "^RM_MAX_RISK_PER_TRADE: Final\\[float\\] = 0\\.01 .*\\n^RM_DAILY_STOP: Final\\[float\\] = 0\\.02 .*\\n^RM_DD_HALT: Final\\[float\\] = 0\\.15 .*\\n^RM_MAX_ADV_SHARE: Final\\[float\\] = 0\\.01 ", expect: present}}
 
@@ -881,6 +888,7 @@ findings:
     owner: data-engineer
     severity: high
     due: 2026-12-04
+    blocks_live: true
     source: ADR 0106 decision 2 ("order size <= about 1 % of the asset's daily volume"); config/data/adv_reference.yaml placeholder from lane 1 (XAUUSD from the COMEX GC reference)
     check: {fn: file_text, params: {patterns: ["config/data/adv_reference.yaml"], regex: "adv_notional: null", expect: absent}}
 
@@ -889,7 +897,8 @@ findings:
     owner: sre
     severity: high
     due: 2027-01-15
-    # cycle 2026-12-11 (program-director): a prerequisite of any unlock_live; the live pilot is deferred (owner 2026-10-30) and G3 reads 2027-01-15, so due moves to that read; must close before any unlock_live (not enforced in code - UNLOCK-LIVE-PREREQ-GATE; trading-safety checks it at any unlock request)
+    blocks_live: true
+    # cycle 2026-12-11 (program-director): a prerequisite of any unlock_live; the live pilot is deferred (owner 2026-10-30) and G3 reads 2027-01-15, so due moves to that read; must close before any unlock_live (enforced by blocks_live)
     source: trading-safety review of PR 491 (M3); the auto-rollback watcher can restore an older release that ignores the
       risk file's rm_daily_stop and has no real-money limits; needed before any live account is enabled
     check: {fn: manual, params: {}}
@@ -899,7 +908,8 @@ findings:
     owner: sre
     severity: high
     due: 2027-01-15
-    # cycle 2026-12-11 (program-director): a prerequisite of any unlock_live; the live pilot is deferred (owner 2026-10-30) and G3 reads 2027-01-15, so due moves to that read; must close before any unlock_live (not enforced in code - UNLOCK-LIVE-PREREQ-GATE; trading-safety checks it at any unlock request)
+    blocks_live: true
+    # cycle 2026-12-11 (program-director): a prerequisite of any unlock_live; the live pilot is deferred (owner 2026-10-30) and G3 reads 2027-01-15, so due moves to that read; must close before any unlock_live (enforced by blocks_live)
     source: trading-safety sign-off of PR 491 (64bf4372); due before any unlock_live on icm-live or vantage-live, whichever
       comes first; check in goldbot/ops/checks/engine.py reading the reason the engine writes to its state file
     check: {fn: manual, params: {}}
@@ -963,7 +973,8 @@ findings:
     owner: implementer
     severity: high
     due: 2027-01-15
-    # cycle 2026-12-11 (program-director): a prerequisite of any unlock_live; the live pilot is deferred (owner 2026-10-30) and G3 reads 2027-01-15, so due moves to that read; must close before any unlock_live (not enforced in code - UNLOCK-LIVE-PREREQ-GATE; trading-safety checks it at any unlock request)
+    blocks_live: true
+    # cycle 2026-12-11 (program-director): a prerequisite of any unlock_live; the live pilot is deferred (owner 2026-10-30) and G3 reads 2027-01-15, so due moves to that read; must close before any unlock_live (enforced by blocks_live)
     source: ADR 0106 gap map 2026-11-26 lane 2 (OC2, OC5, GP1-GP3, GO2, GO3); follow-ups - jobs._decide_challengers builds
       the paired and as-if reads (today every challenger waits), lane 1 ADV into `run.py gates`
     check: {fn: manual, params: {}}
@@ -1327,6 +1338,7 @@ findings:
     owner: sre
     severity: medium
     due: 2027-01-15
+    blocks_live: true
     # 2026-12-21 re-dated from 2026-12-31 to 2027-01-15 (cto ruling 2026-12-21 s.3): no box; gated by the rebuild
     # condition (cfo-ruling 2026-12-21); matters only with more than one engine running
     source: ADR 0119 option (c); trading-safety review 2026-12-07 (engine-side exits wait while every engine is down)
@@ -1357,6 +1369,7 @@ findings:
     owner: sre
     severity: medium
     due: 2027-01-15
+    blocks_live: true
     # 2026-12-28 kept (trading-safety review): the marker and its health check are code; only the live read needs an engine. Close it, or rule on it, before an engine starts
     # 2026-12-21 re-dated from 2026-12-18 to 2027-01-15 (cto ruling 2026-12-21 s.3): no box; gated by the rebuild
     # condition (cfo-ruling 2026-12-21); needs a running engine
@@ -1454,6 +1467,7 @@ findings:
     owner: implementer
     severity: medium
     due: 2027-01-08
+    blocks_live: true
     source: "trading-safety review of carrier/cycle-1215 2026-12-15: goldbot/ops/services/engine.py calls exploration.config_for unguarded; shared_rl_problems, an rl_policy or learning row registered with growth sizing or adds, and a bad row with no last good row still raise there, which stops the engine and engine-run exits (time barrier, weekend flat, trail, orphan stops). Pass: each demotes (entries refused, journalled, exits run) where a last good row exists, or a dated trading-safety ruling that fail-loud is intended for that case"
     check: {fn: manual, params: {}}
 
@@ -1490,6 +1504,7 @@ findings:
     severity: high
     source: "docs/research/ruling-2026-12-15-focus.md section 5 (ordered 2026-12-15, missing from this file until 2026-12-17) and ADR 0125 section 6; replaces P9-PROMO-GRACE and takes over what P9-GRACE-FALLBACK left. A reclaim is expected and is not a failure of this row. Already live: the reclaimed:<account> health state and its marker (PR 644, tests/test_reclaim.py, RUNBOOK 0.3f), box backups of 2026-12-12. Due before the box-learn arms first send. Pass, all five, on a real reclaim or a rehearsal on one demo box with the market closed, recorded in docs/incidents or the deploy note: (1) within 15 min of the bridge going silent health reads reclaimed:<account> with no FAIL and no page after the mark, and that account sends no entry; (2) rule 4 passes on every surviving account and their exits keep running; (3) protection_check shows a broker stop and target on every open position; (4) each box's wine backup is at most 8 days old and its dump lists terminal64.exe, and a second copy of each account's credentials is confirmed yes or no; (5) clearing the mark brings the account back to a rule 4 pass, with the minutes taken recorded. No paid replacement: a lost box is rebuilt only on free capacity and only after a strategy is proven. REAL RECLAIM 2026-12-21 (docs/incidents/2026-12-21-all-mt5-hosts-reclaimed.md): all three boxes stopped and disabled 08:46-08:48 UTC. Measured: (1) FAIL - marked 142 min after the bridges went silent (no automated mark; the brain cannot tell a reclaim from a crash), no entry sent (no arm could order); (2) moot - no surviving account; (3) pass - 0 open positions at the engines' last state; (4) partial - every wine dump lists terminal64.exe but the newest is 9 days old, credentials second copy unknown; (5) open - waits for a rebuild. Re-dated 2026-12-21 from 2026-12-20 to the G3 read 2027-01-15 (sre + program-director): items 1 and 5 can only be measured once a box exists again, and a box is rebuilt only after a proven strategy. GAP 2026-12-22 (sre): RUNBOOK 0.3f disabled engines and tunnels but the scheduler's bridge jobs (broker_ledger, feed_reconcile, tick_record) kept paging the gone boxes from 12-21 22:10 and health read 5 FAIL; fixed in carrier/cycle-1222 (jobs skip marked demo accounts, the broker M1 guard WARNs on a reclaimed reference account, tests/test_reclaim_jobs.py), so item (1) now also covers the nightly jobs"
     due: 2027-03-31
+    blocks_live: true
     # 2026-12-28 re-dated from 2027-01-15 to 2027-03-31 (program-director): its pass needs a rebuilt MT5 box or a
     # running engine and none exists since 2026-12-21; a review date, not a forecast (docs/ROADMAP.md section 3 B)
     check: {fn: manual, params: {}}
@@ -1598,6 +1613,7 @@ findings:
     owner: sre
     severity: medium
     due: 2027-01-15
+    blocks_live: true
     # 2026-12-28 kept (trading-safety review): the scripted resize and the login reasons are code; only the proof needs a box
     source: "postmortems 2026-11-04 (stale quote), 2026-11-14 (probe login, vantage resize) and 2026-11-15 (rollback). Pass, on the rebuilt box before its first entry: the terminal's login-failure reason and bridge restart count are readable on the brain; the resize or reboot runs from a tested repo script; adding an instrument checks its session against the quote read; the deploy record says whether a person or systemd restarted a service. Gated by the rebuild like BRIDGE-BIND-10013; re-date with that reason if no box exists by the due date"
     check: {fn: manual, params: {}}
@@ -1663,6 +1679,7 @@ findings:
     owner: implementer
     severity: medium
     due: 2027-01-15
+    blocks_live: true
     source: "trading-safety re-review of 914eb686, 2026-12-26: the read runs after every book's exits, but a hanging one can still delay the next pass by about 12 s (bridge timeout plus its hold), and the backoff is per book, so several symbols can hang in successive passes. It needs a whole-account kill, a market-closed symbol without a book and a hanging read; broker stops still rest, and the account refresh has the same exposure. Pass: the read uses its own bridge client with a 1 s timeout and one attempt (broker_depth.py is the precedent), the backoff is shared per symbol across books, with a test, before an engine with several books starts"
     check: {fn: manual, params: {}}
 
@@ -1705,6 +1722,7 @@ findings:
     owner: implementer
     severity: medium
     due: 2027-01-15
+    blocks_live: true
     source: "late code review of PR 671, 2026-12-26: with ATR15 gone the per-trade volatility factor is 1 where a known high ATR15 gave 0.5, so an adaptive account could risk more per trade in a volatile market than before (caps stay at their floors, never above base risk; ADR 0031 discloses it). No enabled account is adaptive. The late quant and trading-safety reviews add conditions before un-parking: the hold also covers a missing cost ratio (today it holds only when no bars are given at all, problem no_cost_input; bars that are stale, empty or in error, or too few fills, still give no ratio and no hold), a strategy's risk stays at its last value while an input is missing, a volatility input carries its date, source and coverage with the 358-day and 9-day rules restored in ADR 0031 and checked in code, and the ADR no longer says a cut strategy recovers up to 5 days sooner (measured far longer, still at or below base). Pass: adaptive mode is refused, not only warned about, without a volatility input, with a test, before any account leaves probe_only"
     check: {fn: manual, params: {}}
 
@@ -1810,6 +1828,7 @@ findings:
     owner: implementer
     severity: medium
     due: 2027-01-15
+    blocks_live: true
     source: "trading-safety review 2026-12-27: with EXIT-FAULT-ESCALATION one brief raise in a step that runs only at a 1h, 4h or 1d close blocks the whole account until that step's next close. Pass: the failed step is retried for that position at each following base close, never cleared by time alone; blackout re-score failures, a scale-out out of retries and a runner with unknown terms are named faults. Exit policies are done (EXIT-SKIPPED-ON-FAILED-READ, 2026-12-27); still open from that review: a runner trail (exploration._trail_runners) and a geo trail (geo_serve.trail) whose positions read fails are skipped with no fault, up to a day on a 1d arm; a stop move fault never ends where the broker stores stops on a coarser tick than the engine's digits (compare within half a tick); the Friday tighten rounds to 2 decimals on every symbol (weekend_lane.weekday_rule), which on a 5-digit FX book can put the stop past the price: use price_digits, to the safe side; one test that fails each broker read in turn at a base close and asserts every exit fires no later than in a clean run. Before any arm with a policy or trail of 1h or slower sends orders"
     check: {fn: manual, params: {}}
 
@@ -1851,7 +1870,7 @@ findings:
     severity: medium
     due: 2027-01-08
     source: "scorecard 2026-12-28: FIN-NOV-RECONCILE closed on a run against a copy of the records; the stored review still reads unreconciled for icm-demo and vantage-demo, because the monthly job rebuilds only a review whose build failed. Pass: a flagged month can be rebuilt on request, the November row on the brain reads reconciled, and issue 583 is closed"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-29, evidence: "rebuilt on the brain 2026-12-28 15:32 UTC with the rebuild command; the stored row reads ok with every account reconciled, read again 2026-12-29; issue 583 is closed"}}
 
   - id: ORPHAN-BOOK-CLOSE
     title: A trade the broker closed while its book was removed is still recorded
@@ -1875,7 +1894,24 @@ findings:
     severity: medium
     due: 2027-01-15
     source: "security review 2026-12-28: format_issue in goldbot/ops/monthly_review.py publishes the return, R and tie-out difference of every reviewed account; all enabled accounts are demo today, so nothing is exposed. Pass: an account whose mode is not demo shows its tie-out verdict only, with a test. Before any live unlock"
+    check: {fn: manual, params: {done_on: 2026-12-29, evidence: "an account not known to be demo shows its tie-out verdict only in the public issue; test_the_public_issue_shows_no_figure_of_an_account_not_known_to_be_demo"}}
+
+  - id: LIVE-START-PREREQ-RECHECK
+    title: A live engine rechecks the live prerequisites at start and refuses entries, never exits, while one is open
+    owner: trading-safety-reviewer
+    severity: high
+    due: 2027-03-31
+    blocks_live: true
+    source: "trading-safety review 2026-12-29: unlock_live checks the blocks_live rows, but once the phase gate is recorded a hand edit or a merged change of enabled passes without them, and a row reopened after an unlock is ignored. Pass: the start of a live engine reads the same blockers and refuses entries only, with exits running, tested with an open position. No live account is enabled and the gate is not recorded, so nothing is exposed"
     check: {fn: manual, params: {}}
+
+  - id: MONTHLY-LEARNING-HEADLINE
+    title: The monthly review names the result of learning trades instead of reading as a flat month
+    owner: finance-auditor
+    severity: medium
+    due: 2027-01-08
+    source: "cycle 2026-12-28: the rebuilt November review reads a zero return on zero trades for accounts whose balance fell, because learning trades are left out of the line. Pass: the message and the issue name the learning trades and their net result, with a test"
+    check: {fn: manual, params: {done_on: 2026-12-29, evidence: "both texts name the learning trades and their net result, as a share of the opening balance in the public issue; test_a_month_of_learning_trades_never_reads_as_a_flat_month"}}
 
   - id: MONTHLY-RECLAIMED-ACCOUNTS
     title: A ruling on how the monthly review shows accounts whose broker box is gone

@@ -135,6 +135,9 @@ class AccountReview(FrozenRecord):
     account_id: str
     report: AccountMonth | None = None             # None: no closed trade in the month
     tie_out: MonthTieOut
+    # the account's mode in config/accounts.yaml at the build. The public issue shows figures only for "demo"; None (an
+    # account the config does not name, unreadable config, a row of an earlier release) is not shown as demo
+    mode: str | None = None
 
 
 class Spend(FrozenRecord):
@@ -374,6 +377,16 @@ def reliability(db: Database, settings: Settings, month: str, now: pd.Timestamp)
 
 
 # ---------------------------------------------------------------------------------------------- build
+def _account_modes() -> dict[str, str]:
+    """Each configured account's mode, without the keyring; {} when the config cannot be read (no figure is public)."""
+    from goldbot.ops.accounts import load_accounts
+    try:
+        return {n: a.mode for n, a in load_accounts(logins=False).items()}
+    except Exception as exc:                       # noqa: BLE001 - reporting only, and the safe side is to show less
+        log.warning("monthly review: accounts unreadable (%s): the issue shows verdicts only", type(exc).__name__)
+        return {}
+
+
 def build_monthly_review(*, settings: Settings, state_dir: str | Path, month: str, now: pd.Timestamp,
                          account_ids: list[str], trials: Any,
                          rebuild_of: MonthlyReview | None = None) -> MonthlyReview:
@@ -406,7 +419,10 @@ def build_monthly_review(*, settings: Settings, state_dir: str | Path, month: st
         learn_errors = [*learn_errors, "the closed-trade record has unreadable lines: trades may be missing, not zero"]
     errors = list(rep.errors) + ([err] if err and err not in rep.errors else [])
     rows = learn.rows if learn is not None else []
-    accounts = [AccountReview(account_id=a, report=by_acc.get(a),
+    modes = _account_modes()
+    # a month first reviewed as another mode stays that mode: an id that is demo today does not publish its live months
+    modes |= {n: a.mode for n, a in first_by.items() if a.mode and (a.mode != "demo" or n not in modes)}
+    accounts = [AccountReview(account_id=a, report=by_acc.get(a), mode=modes.get(a),
                               tie_out=tie_out(db, a, trades, month, cfg, rows, learn_errors, unpriced))
                 for a in sorted(set(first_by or account_ids) | set(by_acc))]
     first = rebuild_of or MonthlyReview(month=month, as_of_utc=now, status="ok")
@@ -450,11 +466,26 @@ def _common(r: MonthlyReview) -> list[str]:
             f"{rel.deadman_changes} dead man's switch changes, {rel.market_minutes_down} market minutes down"]
 
 
-def _perf(a: AccountMonth | None) -> str:
-    if a is None:
+def _perf(a: AccountMonth | None, learning: str = "") -> str:
+    """The month in one line. Learning closes (exploration, controls, cost probes) are account money but no evidence, so
+    they are named apart (`learning`: their net result): an account that only learned never reads as a flat month."""
+    if a is None or not (a.trades or a.learning_trades):
         return "no closed trades"
-    r = f" · {a.net_r:+.2f}R" if a.net_r is not None else ""
-    return f"{a.twr_pct:+.2f}% time-weighted · {a.net_trades} net trades of {a.trades}{r}"
+    parts = []
+    if a.trades:
+        r = f" · {a.net_r:+.2f}R" if a.net_r is not None else ""
+        parts.append(f"{a.twr_pct:+.2f}% time-weighted · {a.net_trades} net trades of {a.trades}{r}")
+    if a.learning_trades:
+        over = f" over {a.learning_net_trades}" if a.learning_net_trades != a.learning_trades else ""
+        parts.append(f"{'' if a.trades else 'no strategy trades; '}learning trades: {a.learning_trades}, "
+                     + (f"net {learning}{over}" if learning else "net result not known"))
+    return "; ".join(parts)
+
+
+def _learning_share(a: AccountReview) -> str:
+    """The learning closes' net result as a share of the opening balance: the public issue carries no amount."""
+    pnl, opening = a.report.learning_pnl if a.report else None, a.tie_out.opening
+    return f"{100 * pnl / opening:+.2f}% of the opening balance" if pnl is not None and opening else ""
 
 
 def _verdict(t: MonthTieOut) -> str:
@@ -469,8 +500,9 @@ def format_message(r: MonthlyReview) -> str:
                      f"{r.earlier[-1].as_of_utc:%Y-%m-%d %H:%M} UTC (kept in the record)")
     for a in r.accounts:
         t, ccy = a.tie_out, a.tie_out.currency or (a.report.currency if a.report else None)
-        net = f"net {money(a.report.pnl, ccy)} · " if a.report else ""
-        lines.append(f"{account_name(a.account_id)}: {net}{_perf(a.report)}")
+        net = f"net {money(a.report.pnl, ccy)} · " if a.report and a.report.trades else ""
+        learned = money(a.report.learning_pnl, ccy) if a.report and a.report.learning_pnl is not None else ""
+        lines.append(f"{account_name(a.account_id)}: {net}{_perf(a.report, learned)}")
         if t.opening is not None and t.closing is not None and t.difference is not None:
             lines.append(f"  Balance {money(t.opening, ccy, sign=False)} -> {money(t.closing, ccy, sign=False)}: "
                          f"{_verdict(t)} (difference {money(t.difference, ccy)}, tolerance "
@@ -490,7 +522,8 @@ def issue_title(month: str) -> str:
 
 
 def format_issue(r: MonthlyReview, label: str) -> tuple[str, str]:
-    """(title, body) for the public issue: returns, R, counts, verdicts; never a balance, a login or a host."""
+    """(title, body) for the public issue: returns, R, counts, verdicts; never a balance, a login or a host. An account
+    that is not known to be demo shows its tie-out verdict only (the owner's real-money results are private)."""
     title = f"{issue_title(r.month)} {'FLAGGED' if r.flags else 'ok'}"
     lines = [f"Monthly review of {_name(r.month)} (UTC calendar month; the performance figures use opportunity days, "
              f"{r.day_boundary}). Generated {r.as_of_utc:%Y-%m-%d %H:%M} UTC by the `monthly_review` job.", "",
@@ -498,12 +531,19 @@ def format_issue(r: MonthlyReview, label: str) -> tuple[str, str]:
              "has an owner.", "", "| Account | Month | Balance tie-out |", "|---|---|---|"]
     for a in r.accounts:
         t = a.tie_out
+        if a.mode != "demo":
+            why = "not a demo account" if a.mode else "account mode not recorded"
+            lines.append(f"| {account_name(a.account_id)} | not published ({why}) | {_verdict(t)} |")
+            continue
         share = (f", difference {100 * t.difference / t.closing:+.2f}% of the closing balance"
                  if t.difference is not None and t.closing else "")
         why = f": {'; '.join(t.reasons)}" if t.reasons else ""
-        lines.append(f"| {account_name(a.account_id)} | {_perf(a.report)} | {_verdict(t)}{share}{why} |")
+        lines.append(f"| {account_name(a.account_id)} | {_perf(a.report, _learning_share(a))} | {_verdict(t)}{share}{why} |")
     lines += ["", *[f"- {x}" for x in _common(r)], ""]
-    lines += ([f"**Flags ({len(r.flags)})**", *[f"- {f}" for f in r.flags]] if r.flags else ["No flags."])
+    hidden = {f"{account_name(a.account_id)}: balance ": a.tie_out.status for a in r.accounts if a.mode != "demo"}
+    flags = [next((f"{head}{status.replace('_', ' ')}" for head, status in hidden.items() if f.startswith(head)), f)
+             for f in r.flags]                     # the reasons of an account that is not demo stay in the record
+    lines += ([f"**Flags ({len(flags)})**", *[f"- {f}" for f in flags]] if flags else ["No flags."])
     lines += ["", f"Amounts: aux.db `monthly_reviews` on the brain (`python -m goldbot.ops.monthly_review --month "
                   f"{r.month}`). Label: `{label}`."]
     return scrub(title), scrub("\n".join(lines))
