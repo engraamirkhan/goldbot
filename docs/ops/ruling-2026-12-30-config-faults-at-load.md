@@ -10,6 +10,11 @@ down, no position on that account gets its time exit, weekend flat or trail. Con
 any registered arm with a bad row, whatever the exception type (finding CONFIG-PREFLIGHT-BAD-ROW). This ruling must be
 reopened before exploration is ever allowed on a real-money account.
 
+Interim exception, 2026-12-30: if the discovered-arm file is unreadable, the engine starts and drops a registered
+discovered arm that has no last good row, so any position of it closes as an orphan. Accepted only while no discovered
+arm is registered (DISCOVERED-FILE-UNREADABLE-DROPS). After that fix, this case also refuses the start. Signed:
+trading-safety-reviewer, 2026-12-30
+
 **2. Two arms with one order key: CONFIRMED, raises.** The key is how a position with no order row finds its arm. With
 two arms on one key, no demotion can say whose hold applies. The preflight raises on it too.
 
