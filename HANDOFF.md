@@ -5,6 +5,15 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- Brain rebuild (SRE-REBUILD-DRILL): the restore steps were followed twice in throwaway containers, from a bare OS to a
+  health report: 1 FAIL as printed, 0 FAIL with the fixes; made-up state, throwaway keys (RUNBOOK 0.6 "Rebuild drill"). The 1 hour target is still
+  unproven: the VM, the real secrets, the restic download and Telegram need the owner.
+- A rebuilt brain could back up its empty state over the old history, and `restore --latest` then fetched that and said
+  `verified`. `goldbot run backup` now refuses on a host with no record of a good backup while old snapshots exist
+  (`--same-brain` overrides). `goldbot run restore` prints the snapshot's time and size, and `--list` shows the ids.
+- Health `secrets` no longer FAILs for the broker keys of an account recorded as reclaimed. `broker_m1_copy` runs on a store
+  without a broker bar. `goldbot run setup` has a ninth step, the outside alert's URL.
+- The restore steps no longer start the engine of an account whose MT5 box is gone.
 - `accounts.unlock_live` now also refuses while a row tagged `blocks_live` in `config/findings.yaml` is not closed (the ADR 0106
   rows and every open row a live engine would be exposed to), when a measured row has no pass stored within three days or fails on the
   checkout, and when the register cannot be read
