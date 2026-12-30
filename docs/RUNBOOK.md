@@ -1343,9 +1343,10 @@ steps in order, on the new brain unless a step says Mac. Steps marked *(not rehe
 
 #### Rebuild drill
 **2026-12-30: every step that needs no owner secret or provider account was run twice, from a bare Ubuntu 24.04 ARM
-container to a health report with 0 FAIL.** 2 CPUs, 2 to 2.5 GB, on the operator's Mac. The state was made up (1,832 files,
+container to a health report: 1 FAIL as the text and code were, 0 FAIL with the fixes below.** 2 CPUs, 2 to 2.5 GB, on the operator's Mac. The state was made up (1,832 files,
 0.39 GB, 3 databases), backed up with throwaway keys to a local restic repository, and its host destroyed. Pass 1 ran the
-steps as they were printed at commit `0c1ba6e8`; pass 2 ran the steps above with this change's code. No real secret or
+steps as they were printed at commit `0c1ba6e8`; pass 2 ran the steps above with this change's code
+(the last `cp` line by hand, because the made-up state had no `models/`). No real secret or
 state was on it. Telegram, the outside alert, mail and the tunnel service were unreachable, and there was no broker.
 
 | Step | Measured | On a real rebuild |
