@@ -223,3 +223,35 @@ def test_the_marker_table_is_the_outage_databases(tmp_path):
     reclaim.mark(tmp_path, B, "provider-reclaimed", now=NOW)
     con = sqlite3.connect(tmp_path / reclaim.RECLAIM_FILE)
     assert con.execute("SELECT account, cause FROM host_reclaim").fetchall() == [(B, "provider-reclaimed")]
+
+
+# ------------------------------------------------------------------------------------------------ a rebuilt brain
+def _no_box_keys(tmp_path: Path, *, live: bool = False, probe=None, urls: bool = False):
+    def get_secret(k: str) -> str | None:
+        if k.startswith("mt5-bridge-url-"):
+            return "http://127.0.0.1:18800" if urls else None
+        return None if k.startswith("mt5-") else "https://hc-ping.com/abc" if k == "deadman-url" else "s3cr3t"
+    return make_ctx(tmp_path, get_secret=get_secret, bridge_probe=probe or (lambda url: "connection refused"),
+                    accounts=[AccountRef(account_id="icm-demo"), AccountRef(account_id=B, live=live)])
+
+
+def test_a_reclaimed_account_needs_no_broker_secret(tmp_path):
+    """Rebuild drill 2026-12-30: a bridge token exists only on its box and on the brain. With both lost no valid value
+    exists, so `secrets` failed for good, and paged, on a rebuilt brain. The accounts are named, not dropped."""
+    ctx = _no_box_keys(tmp_path)
+    assert health.check_secrets(ctx).status == "fail"                      # not marked: still missing
+    reclaim.mark(tmp_path, B, "provider-stopped", now=NOW)
+    one = health.check_secrets(_no_box_keys(tmp_path))
+    assert one.status == "fail" and "mt5-icm-demo" in one.reason and f"mt5-{B}" not in one.reason
+    reclaim.mark(tmp_path, "icm-demo", "provider-stopped", now=NOW)
+    both = health.check_secrets(_no_box_keys(tmp_path))
+    assert both.status == "ok" and "reclaimed" in both.reason and B in both.reason and "icm-demo" in both.reason
+
+
+def test_a_marker_hides_no_missing_secret_of_a_live_account_or_a_box_that_answers(tmp_path):
+    for a in ("icm-demo", B):
+        reclaim.mark(tmp_path, a, "provider-stopped", now=NOW)
+    real = health.check_secrets(_no_box_keys(tmp_path, live=True))
+    assert real.status == "fail" and f"mt5-{B}" in real.reason and "mt5-icm-demo" not in real.reason
+    answers = health.check_secrets(_no_box_keys(tmp_path, probe=lambda url: None, urls=True))
+    assert answers.status == "fail" and f"mt5-{B}" in answers.reason
