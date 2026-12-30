@@ -47,13 +47,18 @@ zero, so a stored commission could be understated. The report states this and co
 ## What had been seen before these rulings
 - **Quant-reviewer:** per-arm mean fill R of S1B and Z9D and one vantage P&L, in the 2026-12-11 disclosure. No figure by
   cell. Also the pre-cohort ICM cost per oz of control fills quoted in `cost_of_record.py` comments, and the disclosure's
-  shifts in mean fill R without window fills.
+  shifts in mean fill R without window fills. Seen after the rulings, while re-checking the merge: per-arm fill R, P&L or
+  twin figures of most cohort arms in removed comments of config/exploration_arms.yaml, among them the fill-versus-label
+  gap of Z9D and fill and label R of RBR15 and Z10D. Any further judgement call on this read goes to a reviewer who has
+  not seen them.
 - **Data-engineer (author of the script):** the same 2026-12-11 disclosure, which quotes mean fill R for some arms. Of the
   cohort's rows, the script's counts, and small queries on tags, dates, evidence class, exit type and which fields are
   missing. No price, cost, slippage, R or P&L of a cohort row, and no figure by cell.
 
 ## Signatures
-- Quant-reviewer: SIGNED 2026-12-30 on the script at d9d5650f8893fd375344c71655246f1395b0ecb3 (blob ac02a7f8), inputs
+- Quant-reviewer: SIGNED 2026-12-30 on the script at 3082a61b886c6349fb5725f513826599e8297920 (blob 4d089044), inputs
   sha256 f40b3bd90332825a10bc3281cdb0a2d709265f06590f5230099a9df26f52353e, rulings 1 to 12 with the "not tested" reading,
-  and the in-memory read-path check of counts mode, which shows no figure. K 0. Not blind to per-arm mean fill R (above);
-  no cohort cost, slippage, overshoot or gap figure seen.
+  the in-memory read-path check of counts mode, and the holdout refusal. K 0. Not blind at arm level: after the rulings,
+  while re-checking the merge, I saw per-arm fill R and P&L of cohort arms in removed comments of
+  config/exploration_arms.yaml, including the fill-versus-label gap of Z9D and fill and label R of RBR15 and Z10D. No
+  figure by cell, and no cohort USD slippage, overshoot or cost per fill, was seen. No ruling was changed afterwards.
