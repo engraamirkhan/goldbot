@@ -5,6 +5,12 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- COHORT-EXECUTION-READ: `scripts/research/cohort_execution_read.py` is the cohort's one execution read, written from
+  `docs/research/note-2026-12-24-g3-cohort-basis.md` before any result was seen. The default mode prints row counts only and
+  cannot print a measured value. Run it on a settled snapshot of aux.db plus the account's `exit_fills`.
+- The read itself is `--read --inputs-sha256 <from the counts> --out <dir>`: once, by the research-director, by 2027-01-08, after
+  the quant-reviewer approves the script and its list of open readings (`AMBIGUITIES`). It is refused from code that is not on
+  `origin/main`, on inputs other than the counted ones, when the report exists, and from 2027-01-15.
 - `accounts.unlock_live` now also refuses while a row tagged `blocks_live` in `config/findings.yaml` is not closed (the ADR 0106
   rows and every open row a live engine would be exposed to), when a measured row has no pass stored within three days or fails on the
   checkout, and when the register cannot be read
