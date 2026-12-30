@@ -5,6 +5,12 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- COHORT-EXECUTION-READ: `scripts/research/cohort_execution_read.py` is the cohort's one execution read, written from
+  `docs/research/note-2026-12-24-g3-cohort-basis.md` before any result was seen. The default mode prints row counts only and
+  cannot print a measured value. Run it on a settled snapshot of aux.db plus the account's `exit_fills`.
+- The read itself is `--read --inputs-sha256 <from the counts> --out <dir>`: once, by the research-director, by 2027-01-08, after
+  the quant-reviewer approves the script and its list of open readings (`AMBIGUITIES`). It is refused from code that is not on
+  `origin/main`, on inputs other than the counted ones, when the report exists, and from 2027-01-15.
 - A planned deploy that does not run is told (DEPLOY-SLOT-MISSED). Record every deploy planned for later on the brain:
   `python -m goldbot.ops.deploy_slot plan <sha> --at <UTC time> --host brain` (RUNBOOK "Planned deploy missed"). Health `deploy_slot:<host>`
   warns 30 min after the time, on Telegram and in a comment on issue #34. A deploy planned without this record is still not noticed.
