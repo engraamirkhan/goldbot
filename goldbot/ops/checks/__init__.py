@@ -6,6 +6,7 @@
   host.py        host: CPU steal (sampled by the service heartbeats), the needrestart drop-in
   host_idle.py   host: the 7-day use against the provider's limits for an idle free instance (registered through
                  goldbot/ops/health.py's import, as findings.py is)
+  deploy_slot.py a deploy planned for a time that did not run (registered as host_idle.py is)
   feeds.py       feeds and data: costs, P&L basis, data quality, drift, feature versions, news, reconciliation
   risk.py        risk and limits: supervisor, owner halt, risk state, phase and gates, loss caps, throttle, open
                  risk, entry windows
