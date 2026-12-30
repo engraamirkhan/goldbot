@@ -1149,6 +1149,9 @@ into `state/`. Copying over `aux.db` with `cp -p` or `rsync -a --inplace` while 
 size and timestamps, and the trades ledger's cache (`api/trades_ledger.py`) would then serve the old records until the
 API restarts.
 
+**If only `state/backup_last.json` was lost** on a brain that still runs, its backups refuse ("no good backup recorded
+here"): run `goldbot run backup --same-brain` once. Never on a rebuilt brain, which restores first.
+
 Bars from releases and secrets are left out. Every Sunday at 10:00 UTC a restore drill restores the latest backup to
 a temporary folder and checks it. Health shows `backup_age` (warn after 26 h, fail after 72 h; Telegram tells you
 at the first warning; it also warns when a backup took 10 min or more, because restic cancels a backup near 20 min
@@ -1273,7 +1276,7 @@ steps in order, on the new brain unless a step says Mac. Steps marked *(not rehe
      | 7 | `github-token` | a new fine-grained token (permissions in 0.4); GitHub never shows the old one again |
      | 8 | namespace, region, bucket | Oracle console, the bucket page |
      | 8 | `restic-password` | **your password manager. Without it no backup can be opened, and nothing can replace it** |
-     | 8 | `restic-s3-access-key`, `restic-s3-secret-key` | Oracle console: user `goldbot-backup-writer` -> *Customer secret keys* -> generate one. The old secret is not shown again; delete that key (a user can hold two) |
+     | 8 | `restic-s3-access-key`, `restic-s3-secret-key` | Oracle console: user `goldbot-backup-writer` -> *Customer secret keys* -> generate one. The old secret is not shown again. A user can hold two keys: delete the OLD key once the new one works |
      | 9 | `deadman-url` | healthchecks.io -> the check -> its ping URL |
 
      The MT5 bridge token is not in the list: it existed on the lost brain and on its box only. With both gone there is no
@@ -1302,12 +1305,13 @@ steps in order, on the new brain unless a step says Mac. Steps marked *(not rehe
    without that line the `&&` stops the copies: keep it, and paste the block whole.
    ```bash
    sudo -u goldbot sh -c 'set -e; cd /opt/goldbot/state; d=$(mktemp -d /var/lib/goldbot/state-old.XXXXXX)/state; mkdir "$d"; find . -type f "(" -name "*.db" -o -name "*.db-*" ")" -exec cp -a --parents -t "$d" {} \; -delete; test -z "$(find . -type f "(" -name "*.db" -o -name "*.db-*" ")")"; echo "moved to $d"' &&
-   sudo -u goldbot cp -a /var/lib/goldbot/restore/state/. /opt/goldbot/state/ &&
+   sudo -u goldbot cp -a /var/lib/goldbot/restore/data/. /opt/goldbot/data/ &&
    sudo -u goldbot cp -a /var/lib/goldbot/restore/models/. /opt/goldbot/models/ &&
-   sudo -u goldbot cp -a /var/lib/goldbot/restore/data/. /opt/goldbot/data/
+   sudo -u goldbot cp -a /var/lib/goldbot/restore/state/. /opt/goldbot/state/
    ```
    Three `cp` lines must run without an error. If one says `No such file or directory` for a folder the snapshot does not
-   have (`sudo ls /var/lib/goldbot/restore`), run the lines after it by hand.
+   have (`sudo ls /var/lib/goldbot/restore`), run the lines after it by hand. `state/`
+   goes in last: it brings the record that lets `goldbot run backup` run again.
 
    Before the API starts, sign every restored dashboard session out: `goldbot run revoke-sessions`.
 5. Start in two parts.
@@ -1338,7 +1342,8 @@ steps in order, on the new brain unless a step says Mac. Steps marked *(not rehe
      `ssh -F ~/.ssh/goldbot.conf -L 8787:localhost:8787 goldbot-brain`, then open <http://localhost:8787>;
    * `config/settings.local.yaml`: the wizard writes only `auth` and `telegram`; add any other key you had set;
    * for each MT5 box: the drift-check ssh key and its `drift.conf` ("Checkout drift", section 6).
-7. Once health is clean, take a first backup, `goldbot run backup`, and remove the unencrypted copies:
+7. Once health is clean, take a first backup, `goldbot run backup`. **Only after it prints a `snapshot` id**, remove the
+   unencrypted copies:
    `sudo -u goldbot sh -c 'rm -rf /var/lib/goldbot/restore /var/lib/goldbot/state-old.*'`
 
 #### Rebuild drill
@@ -1346,7 +1351,7 @@ steps in order, on the new brain unless a step says Mac. Steps marked *(not rehe
 container to a health report: 1 FAIL as the text and code were, 0 FAIL with the fixes below.** 2 CPUs, 2 to 2.5 GB, on the operator's Mac. The state was made up (1,832 files,
 0.39 GB, 3 databases), backed up with throwaway keys to a local restic repository, and its host destroyed. Pass 1 ran the
 steps as they were printed at commit `0c1ba6e8`; pass 2 ran the steps above with this change's code
-(the last `cp` line by hand, because the made-up state had no `models/`). No real secret or
+(the `data/` copy by hand, because the made-up state had no `models/`). No real secret or
 state was on it. Telegram, the outside alert, mail and the tunnel service were unreachable, and there was no broker.
 
 | Step | Measured | On a real rebuild |

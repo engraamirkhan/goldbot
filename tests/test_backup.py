@@ -607,6 +607,29 @@ def test_a_brain_that_lost_only_its_record_can_go_on_with_its_history(brain, tmp
     assert len(fake.taken) == 2
 
 
+def test_the_refusal_names_both_cases_where_health_cuts_it(brain, tmp_path):
+    """`backup_age` shows 200 characters: cut after "restore first", it sent a live brain that lost only its record to a
+    restore (review of 77d9e99e)."""
+    fake = FakeRestic(tmp_path / "repo")
+    _job(brain, fake)
+    (brain.state_dir / bk.LAST_FILE).unlink()
+    with pytest.raises(bk.BackupError):
+        _job(brain, fake)
+    shown = health.check_backup_age(_ctx(brain.state_dir)).reason
+    assert "rebuilt brain -> restore" in shown and "same brain -> `goldbot run backup --same-brain`" in shown
+
+
+def test_restore_counts_what_the_snapshot_left_out(tmp_path):
+    root = tmp_path / "r"
+    root.mkdir()
+    m: dict[str, Any] = {"created_utc": "2026-12-29T22:19:08Z", "files": {"state/a.json": {"bytes": 5}}, "dbs": {},
+                         "skipped_partitions": [{"partition": "p", "reason": "r"}], "skipped_incomplete": ["a", "b"],
+                         "model_problems": ["x", "y", "z"]}
+    (root / bk.MANIFEST).write_text(json.dumps(m))
+    text = bk._contents(root)
+    assert "1 partitions skipped, 2 incomplete files skipped, 3 model problems" in text
+
+
 def test_an_unreadable_repository_refuses_a_first_backup(tmp_path):
     fake = FakeRestic(tmp_path / "repo")
     fake.fail["snapshots"] = "network down"
@@ -651,7 +674,8 @@ def test_restore_says_what_it_restored_and_lists_the_snapshots(brain, tmp_path, 
 
 def test_init_on_an_existing_repository_says_what_to_do_instead(brain, tmp_path, capsys):
     fake = FakeRestic(tmp_path / "repo")
-    fake.fail["init"] = "Fatal: create repository at s3 failed: config file already exists"
+    fake.fail["init"] = ("Fatal: create repository at s3 failed: "
+                         "repository master key and config already initialized")
     assert bk.main(["backup", "--init"], get_secret=SECRETS.get, settings=_settings(brain), runner=fake,
                    state_dir=brain.state_dir) == 1
     assert "restore" in capsys.readouterr().out

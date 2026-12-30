@@ -255,3 +255,29 @@ def test_a_marker_hides_no_missing_secret_of_a_live_account_or_a_box_that_answer
     assert real.status == "fail" and f"mt5-{B}" in real.reason and "mt5-icm-demo" not in real.reason
     answers = health.check_secrets(_no_box_keys(tmp_path, probe=lambda url: None, urls=True))
     assert answers.status == "fail" and f"mt5-{B}" in answers.reason
+
+
+def test_static_secrets_reads_the_marker_only(tmp_path):
+    """Review of 77d9e99e: `health --static` runs mid-update; it asks no bridge and writes to no database."""
+    asked: list[str] = []
+
+    def probe(url: str) -> str | None:
+        asked.append(url)
+        return "connection refused"
+    for a in ("icm-demo", B):
+        reclaim.mark(tmp_path, a, "provider-stopped", now=NOW)
+    db = tmp_path / reclaim.RECLAIM_FILE
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE bridge_outage (account TEXT PRIMARY KEY)")
+    con.execute("INSERT INTO bridge_outage VALUES (?)", (B,))
+    con.commit()
+    con.close()
+    before = db.read_bytes()
+
+    def secrets(live: bool) -> health.Check:
+        r = health.run_checks(_no_box_keys(tmp_path, probe=probe, urls=True, live=live), static_only=True)
+        return next(c for c in r.checks if c.name == "secrets")
+    assert secrets(False).status == "ok" and B in secrets(False).reason
+    real = secrets(True)                                         # a real-money account is never excused by a marker
+    assert real.status == "fail" and f"mt5-{B}" in real.reason
+    assert asked == [] and db.read_bytes() == before

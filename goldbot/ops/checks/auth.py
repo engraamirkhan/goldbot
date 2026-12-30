@@ -11,6 +11,15 @@ if TYPE_CHECKING:
 
 
 def _reclaimed(ctx: HealthContext) -> frozenset[str]:
+    """The demo accounts read as reclaimed. In a `--static` run (mid-update) the operator's record alone decides, read
+    only: no bridge is asked and no outage record is dropped."""
+    if ctx.memo.get("static_only"):
+        from goldbot.ops import reclaim
+        try:
+            marks = reclaim.marked(ctx.state_dir)
+        except Exception:                      # noqa: BLE001 - an unreadable record excuses no missing key
+            return frozenset()
+        return frozenset(a.account_id for a in ctx.accounts if a.account_id in marks and not a.live)
     from goldbot.ops.checks.reclaim import reclaimed_accounts
     return reclaimed_accounts(ctx)
 

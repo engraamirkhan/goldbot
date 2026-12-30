@@ -588,10 +588,9 @@ def list_snapshots(restic: Restic) -> list[tuple[str, pd.Timestamp]]:
 def _refuse_over_old_history(restic: Restic) -> None:
     """For a host with no record of a good backup: raise when the repository already holds this brain's snapshots."""
     old = list_snapshots(restic)
-    if old:
-        raise BackupError(f"no good backup is recorded on this host, but the repository holds {len(old)} of this brain "
-                          f"(newest {old[0][1]:%Y-%m-%d %H:%M} UTC): restore first (`goldbot run restore`). Only if this "
-                          "is still the brain that made them: goldbot run backup --same-brain")
+    if old:                 # both cases first: health shows 200 characters of the record, RUNBOOK pointer included
+        raise BackupError(f"no good backup recorded here but {len(old)} exist: rebuilt brain -> restore; same brain -> "
+                          f"`goldbot run backup --same-brain` (newest {old[0][1]:%Y-%m-%d %H:%M} UTC)")
 
 
 def run_backup(paths: BackupPaths, restic: Restic) -> BackupRecord:
@@ -709,7 +708,9 @@ def _contents(root: Path) -> str:
         m = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
         size = sum(int(f["bytes"]) for f in m["files"].values())
         return (f"snapshot taken {pd.Timestamp(m['created_utc']):%Y-%m-%d %H:%M} UTC: {len(m['files'])} files, "
-                f"{size / 1e9:.2f} GB, {len(m['dbs'])} databases")
+                f"{size / 1e9:.2f} GB, {len(m['dbs'])} databases; {len(m.get('skipped_partitions', []))} partitions skipped, "
+                f"{len(m.get('skipped_incomplete', []))} incomplete files skipped, "
+                f"{len(m.get('model_problems', []))} model problems")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return f"snapshot contents unreadable ({type(exc).__name__})"
 
@@ -779,7 +780,8 @@ def main(argv: list[str], *, get_secret: Callable[[str], str | None] | None = No
                 try:
                     init_repository(Restic.from_secrets(get_secret, host=b.host, runner=runner, timeout_s=b.timeout_s))
                 except BackupError as exc:
-                    if "already exists" not in str(exc):
+                    # a local repository says "already exists", the S3 backend "already initialized"
+                    if not any(w in str(exc) for w in ("already exists", "already initialized")):
                         raise
                     raise BackupError("the repository already exists, nothing was changed. On a rebuilt brain, restore "
                                       f"from it before the first backup ({RUNBOOK})") from None

@@ -182,6 +182,8 @@ def test_the_restore_starts_no_engine_by_name_and_backs_up_only_at_the_end():
         s.replace("disable goldbot-engine@icm-demo goldbot-scheduler", "")
     assert s.index("make no backup before") < s.index("restore --latest") < s.index("a first backup, `goldbot run backup`")
     assert "--init" not in s
+    # the restored backup record lifts the guard on `backup`, so state/ goes in last (review of 77d9e99e)
+    assert s.index("restore/data/. ") < s.index("restore/models/. ") < s.index("restore/state/. ")
     runbook = (LINUX.parents[2] / "docs" / "RUNBOOK.md").read_text(encoding="utf-8")
     keys = runbook.split("**On the brain**: `goldbot run setup`", 1)[1].split("**Restore after losing", 1)[0]
     assert keys.index("restore first") < keys.index("goldbot run backup --init")

@@ -723,6 +723,7 @@ def run_checks(ctx: HealthContext, *, static_only: bool = False) -> HealthReport
     has no per-account checks: its one line is `reclaimed:<account>`."""
     g = _guarded
     checks: list[Check] = []
+    ctx.memo["static_only"] = static_only
     gone = frozenset() if static_only else reclaimed_accounts(ctx)
     for scope, specs in check_blocks(static_only=static_only):
         specs = [s for s in specs if s.when is None or s.when(ctx)]
