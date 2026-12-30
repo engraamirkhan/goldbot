@@ -1271,6 +1271,9 @@ findings:
     # and cost_of_record.yaml); .7 signed or the fill_to_bar consumer removed; every remaining consumer shown to exclude
     # refused sparse sessions (Vantage Asia and New York) and to price gold only (this table has no other instrument; such
     # a line keeps cor-2026-12-02.1 by name); COST-STRESS-BELOW-CHARGE closed; no closed line re-read.
+    # 2026-12-30 evaluator, before the repin is signed: (1) the v1 sparse rule counts fills, not exit legs, and ICM New York
+    # in cor-2026-12-27.1 rests on 15 exit legs, so quant rules on a leg floor; (2) until the repin, a New York stop-based
+    # screen on the default is optimistic and names cor-2026-12-27.1; (3) print the top-3 share of each overshoot cell
     check: {fn: manual, params: {}}
 
   - id: SNAPSHOT-PRE-RULE-ROWS
@@ -1663,7 +1666,7 @@ findings:
     severity: medium
     due: 2027-01-08
     source: "docs/research/note-2026-12-24-g3-cohort-basis.md (evaluator, quant co-signed). Pass: a deterministic script with a counts-only dry run is committed by 2027-01-04, then the read is published by 2027-01-08 or recorded as not read by 2027-01-15, with no extension. The W2 and W3 removals keep exploration_data.fill_replay_pairs, evidence_exclusions, replay_parity and cost_of_record until the read is done"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-30, evidence: "read once on 2026-12-30 with the script on main (PR 691), rulings signed before any result; docs/research/cohort-execution-read.md and reading-2026-12-30-cohort-execution-read.md. Evaluator PASS: all 17 readable cells reproduced with independent code. Descriptive cost only"}}
 
   - id: BREACH-SCOPE-RULING
     title: A dated ruling on whether the other six cohort arms also breached EVIDENCE-ONLY-ORDERS
