@@ -7,7 +7,8 @@ listed in AMBIGUITIES below, and those are printed in the report. Two modes:
 * `--counts-only` (the default): row counts per arm, epoch, exclusion reason, cell and missing part. No measured value
   leaves the function that computes it (`Sink(keep_values=False)`), logging and warnings are off, an error prints its
   type only, and the output tree is refused when it holds anything but integers under allowlisted names
-  (`assert_counts_only`).
+  (`assert_counts_only`). It then runs the whole read path in memory, output muted, throws the result away and prints
+  one line: `read path ok`, or `read path failed: <error type>` (exit 2). So a row only the read parses fails here first.
 * `--read` (once, by the research-director, after the quant-reviewer's approval, by 2027-01-08): computes the metrics
   and writes `cohort-execution-read.md` and `.json` in this checkout's docs/research (any other `--out` is refused).
   Refused on or after 2027-01-15, from an uncommitted or unmerged checkout, on inputs other than the ones counted
@@ -29,6 +30,7 @@ only: never an edge, a promotion or a real-money claim, and it cannot move G3.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import logging
@@ -42,7 +44,7 @@ import sys
 import tempfile
 import warnings
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
@@ -725,8 +727,23 @@ def checkout_problem() -> str | None:
     return None if merged.returncode == 0 else "HEAD is not on origin/main"
 
 
-def _load(state_dir: Path, data_root: Path, *, keep_values: bool,
-          expect: str | None = None) -> tuple[Sink, StopTest | None, dict[str, str]]:
+@contextlib.contextmanager
+def quiet() -> Iterator[None]:
+    """No log record and no warning gets out: either may quote a stored value."""
+    was = logging.root.manager.disable
+    logging.disable(logging.CRITICAL)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            yield
+    finally:
+        logging.disable(was)
+
+
+@contextlib.contextmanager
+def opened(state_dir: Path, data_root: Path, *, expect: str | None = None
+           ) -> Iterator[tuple[Database, pd.DataFrame, dict[str, str]]]:
+    """Private copies of the inputs and their hashes, deleted on exit."""
     files = input_files(state_dir, data_root)
     sums = hashes(files)
     if expect is not None and combined(sums) != expect:
@@ -735,34 +752,47 @@ def _load(state_dir: Path, data_root: Path, *, keep_values: bool,
         db, legs = copy_inputs(files, Path(tmp))
         if hashes(files) != sums:
             raise Refused("an input changed while it was copied")
-        m = measure(db, legs, keep_values=keep_values)
-        return m, stops_trusted(db) if keep_values else None, sums
+        yield db, legs, sums
+
+
+def rendered(db: Database, legs: pd.DataFrame, sums: Mapping[str, str]) -> tuple[str, str]:
+    """The read itself: the report's markdown and JSON, in memory."""
+    rep = report(measure(db, legs, keep_values=True), stops=stops_trusted(db), sums=sums, commit=git_commit())
+    return render_report(rep), json.dumps(rep, indent=1, allow_nan=False) + "\n"
+
+
+def read_path_error(db: Database, legs: pd.DataFrame, sums: Mapping[str, str]) -> str | None:
+    """Run the read path and throw its result away: None when it works, else the error's type name. Whatever it
+    prints is dropped too."""
+    with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+        try:
+            rendered(db, legs, sums)
+        except Exception as exc:                 # noqa: BLE001 - its message may quote a stored value
+            return type(exc).__name__
+    return None
 
 
 def run_counts(state_dir: Path, data_root: Path) -> int:
     """Counts mode: nothing is logged or warned, and an error shows its type (or a fixed refusal), never a value."""
-    was = logging.root.manager.disable
-    logging.disable(logging.CRITICAL)
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            m, _, sums = _load(state_dir, data_root, keep_values=False)
+        with quiet(), opened(state_dir, data_root) as (db, legs, sums):
+            m = measure(db, legs, keep_values=False)
             text = render_counts(counts_tree(m, sums=sums, commit=git_commit()))
+            error = read_path_error(db, legs, sums)
     except Refused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
     except Exception as exc:                     # noqa: BLE001 - its message may quote a stored value
         print(f"failed: {type(exc).__name__}", file=sys.stderr)
         return 2
-    finally:
-        logging.disable(was)
-    print(text, end="")
-    return 0
+    print(text)
+    print("read path ok" if error is None else f"read path failed: {error}")
+    return 0 if error is None else 2
 
 
 def write_report(md: Path, js: Path, *, text: str, data: str) -> None:
     """Both files staged first, then put in place whole, the markdown last: it alone marks the read as done, so a crash
-    at any point leaves nothing that blocks a rerun."""
+    at any point leaves nothing that blocks a rerun. A failed write leaves neither."""
     md.parent.mkdir(parents=True, exist_ok=True)
     staged = [(p.with_name(f".{p.name}.tmp"), p, body) for p, body in ((js, data), (md, text))]
     try:
@@ -770,6 +800,10 @@ def write_report(md: Path, js: Path, *, text: str, data: str) -> None:
             tmp.write_text(body)
         for tmp, p, _ in staged:
             os.replace(tmp, p)
+    except Exception:
+        if not md.exists():
+            js.unlink(missing_ok=True)
+        raise
     finally:
         for tmp, _, _ in staged:
             tmp.unlink(missing_ok=True)
@@ -786,15 +820,15 @@ def run_read(state_dir: Path, data_root: Path, *, out_dir: Path, inputs_sha256: 
             raise Refused(why)
         if md.exists():
             raise Refused("the report exists: the read is done once")
-        m, stops, sums = _load(state_dir, data_root, keep_values=True, expect=inputs_sha256)
-        if stops is None:
-            raise Refused("the broker's stop exits were not tested")
-        rep = report(m, stops=stops, sums=sums, commit=git_commit())
+        with quiet(), opened(state_dir, data_root, expect=inputs_sha256) as (db, legs, sums):
+            text, data = rendered(db, legs, sums)
+        write_report(md, js, text=text, data=data)
     except Refused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
-    data, text = json.dumps(rep, indent=1, allow_nan=False) + "\n", render_report(rep)
-    write_report(md, js, text=text, data=data)
+    except Exception as exc:                     # noqa: BLE001 - its message may quote a stored value
+        print(f"failed: {type(exc).__name__}", file=sys.stderr)
+        return 2
     print(f"wrote {md.name} and {js.name}")
     return 0
 

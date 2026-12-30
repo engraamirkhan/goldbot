@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import re
 import sys
+import warnings
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -430,23 +432,91 @@ def test_counts_mode_prints_counts_and_no_measured_value(world, capsys):
     assert R.main(args) == 0                                       # counts are the default
     text = capsys.readouterr().out
     assert _numbers(text) == set()
-    body = [ln for ln in text.splitlines()[4:] if ln and not ln.startswith("[")]
+    body = [ln for ln in text.splitlines()[4:-1] if ln and not ln.startswith("[")]
     assert body and all(re.fullmatch(r" *\d+  [A-Za-z][A-Za-z0-9_ /-]*", ln) for ln in body)
+    assert text.splitlines()[-1] == "read path ok"
     assert "     32  cost per fill/unlimited/london/market/5m" in text
     assert "      1  cost per fill/unlimited/readable" in text
     assert R.main([*args, "--counts-only"]) == 0 and capsys.readouterr().out == text
 
 
-def test_counts_do_not_move_with_any_price_cost_or_label(tmp_path, capsys):
-    """The same rows with every value changed print the same counts: no value can be read back from the output."""
+def test_counts_do_not_move_with_any_price_cost_or_label(tmp_path, capfd, caplog, recwarn):
+    """The same rows with every value changed give the same stdout, stderr, log and warnings, the in-memory pass of the
+    read path included: no value can be read back from any of them."""
     got = []
-    other: dict[str, Any] = {"slip": -0.9, "exit_slip": 7.7, "sim_r": -3.3, "commission": 9.1, "swap": -4.4, "spread_usd": 5.5}
+    other: dict[str, Any] = {"slip": -0.9, "exit_slip": 7.7, "sim_r": -3.3, "commission": 9.1, "swap": -4.4,
+                             "spread_usd": 5.5}
     for i, kw in enumerate(({}, other)):
         w = World(tmp_path / str(i))
         w.many(31, **kw)
-        assert R.main(w.save()) == 0
-        got.append([ln for ln in capsys.readouterr().out.splitlines() if "sha256" not in ln])
-    assert got[0] == got[1]
+        args = w.save()
+        with w.db.connection() as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        before = sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*"))
+        capfd.readouterr()
+        caplog.clear()
+        recwarn.clear()
+        assert R.main(args) == 0
+        text = capfd.readouterr()
+        assert text.err == "" and caplog.text == "" and not recwarn.list
+        assert sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*")) == before
+        got.append([ln for ln in text.out.splitlines() if "sha256" not in ln])
+    assert got[0] == got[1] and got[0][-1] == "read path ok"
+
+
+def test_whatever_the_read_path_prints_logs_or_warns_stays_inside_counts_mode(world, monkeypatch, capfd, caplog, recwarn):
+    world.many(3)
+    args = world.save()
+    real, seen = R.render_report, []
+
+    def loud(rep: dict[str, Any]) -> str:
+        text = str(real(rep))
+        seen.append(text)
+        print("4123.77")
+        print("4123.77", file=sys.stderr)
+        logging.getLogger("goldbot.test").critical("4123.77")
+        warnings.warn("4123.77", stacklevel=1)
+        return text
+    monkeypatch.setattr(R, "render_report", loud)
+    recwarn.clear()
+    assert R.main(args) == 0
+    got = capfd.readouterr()
+    assert seen and got.err == "" and got.out.endswith("\nread path ok\n")
+    assert "4123" not in got.out + caplog.text and not recwarn.list
+
+
+def _bad_probe(w: World) -> None:
+    """A cost probe the counts only count by its columns."""
+    with w.db.write() as conn:
+        conn.execute("INSERT INTO cost_probes (client_order_id, account_id, agent_id, ts_ns, closed, body) "
+                     "VALUES ('p', 'icm-probe', 'probe', ?, 1, '{\"side\": \"4123.77\"}')", (int(LONDON.value),))
+
+
+def _bad_early_trade(w: World) -> None:
+    """A trade sent before the window and closed inside it: the counts never read it."""
+    cid = w.fill(at=pd.Timestamp("2026-11-23 20:00", tz="UTC"), exit_at=LONDON, leg=False)
+    with w.db.write() as conn:
+        conn.execute("UPDATE exploration_trades SET body = json_set(body, '$.side', '4123.77x') "
+                     "WHERE client_order_id = ?", (cid,))
+
+
+@pytest.mark.parametrize("plant", [_bad_probe, _bad_early_trade])
+def test_a_bad_row_only_the_read_parses_fails_the_counts_and_never_shows_its_value(
+        world, tmp_path, monkeypatch, capfd, caplog, plant):
+    world.many(2)
+    plant(world)
+    args = world.save()
+    capfd.readouterr()
+    assert R.main(args) == 2
+    got = capfd.readouterr()
+    assert got.out.startswith("cohort execution read: counts only\n") and got.err == ""
+    assert got.out.splitlines()[-1] == "read path failed: ValidationError"
+    monkeypatch.setattr(R, "checkout_problem", lambda: None)
+    monkeypatch.setattr(R, "REPORT_DIR", tmp_path / "r")
+    assert _read(world, args, tmp_path / "r") == 2
+    read = capfd.readouterr()
+    assert read.out == "" and read.err == "failed: ValidationError\n"
+    assert "4123" not in got.out + caplog.text and not (tmp_path / "r").exists()
 
 
 def test_a_counts_pass_keeps_no_value_in_memory(world):
@@ -527,7 +597,7 @@ def test_the_read_is_deterministic_and_done_once(world, tmp_path, monkeypatch, c
 
 
 @pytest.mark.parametrize("dies_at", [0, 1])
-def test_a_crash_while_writing_never_blocks_the_rerun(world, tmp_path, monkeypatch, dies_at):
+def test_a_failed_write_leaves_no_file_and_the_rerun_works(world, tmp_path, monkeypatch, capsys, dies_at):
     monkeypatch.setattr(R, "checkout_problem", lambda: None)
     monkeypatch.setattr(R, "REPORT_DIR", tmp_path / "r")
     world.fill()
@@ -537,25 +607,48 @@ def test_a_crash_while_writing_never_blocks_the_rerun(world, tmp_path, monkeypat
     def replace(a: Path, b: Path) -> None:
         calls.append(b)
         if len(calls) == dies_at + 1:
-            raise OSError("disk")
+            raise OSError("4123.77")
         real(a, b)
     monkeypatch.setattr(R.os, "replace", replace)
-    with pytest.raises(OSError, match="disk"):
-        _read(world, args, tmp_path / "r")
-    assert not (tmp_path / "r" / NAMES[0]).exists()
+    assert _read(world, args, tmp_path / "r") == 2
+    assert capsys.readouterr().err == "failed: OSError\n" and not list((tmp_path / "r").iterdir())
     monkeypatch.setattr(R.os, "replace", real)
     assert _read(world, args, tmp_path / "r") == 0
     assert sorted(p.name for p in (tmp_path / "r").iterdir()) == sorted(NAMES)
 
 
-def test_a_failed_render_writes_nothing(world, tmp_path, monkeypatch):
+def test_a_crash_that_left_only_the_json_reruns_to_identical_bytes(world, tmp_path, monkeypatch):
+    monkeypatch.setattr(R, "checkout_problem", lambda: None)
+    out = tmp_path / "r"
+    monkeypatch.setattr(R, "REPORT_DIR", out)
+    world.many(31)
+    args = world.save()
+    assert _read(world, args, out) == 0
+    want = {n: (out / n).read_bytes() for n in NAMES}
+    (out / NAMES[0]).unlink()
+    real, calls = R.os.replace, []
+
+    def killed(a: Path, b: Path) -> None:                          # the process dies between the two files
+        calls.append(b)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        real(a, b)
+    monkeypatch.setattr(R.os, "replace", killed)
+    with pytest.raises(KeyboardInterrupt):
+        _read(world, args, out)
+    assert [p.name for p in out.iterdir()] == [NAMES[1]]
+    monkeypatch.setattr(R.os, "replace", real)
+    assert _read(world, args, out) == 0
+    assert {n: (out / n).read_bytes() for n in NAMES} == want
+
+
+def test_a_failed_render_writes_nothing(world, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(R, "checkout_problem", lambda: None)
     monkeypatch.setattr(R, "REPORT_DIR", tmp_path / "r")
     monkeypatch.setattr(R, "render_report", lambda rep: 1 // 0)
     world.fill()
-    with pytest.raises(ZeroDivisionError):
-        _read(world, world.save(), tmp_path / "r")
-    assert not (tmp_path / "r").exists()
+    assert _read(world, world.save(), tmp_path / "r") == 2
+    assert capsys.readouterr().err == "failed: ZeroDivisionError\n" and not (tmp_path / "r").exists()
 
 
 def test_the_read_is_refused_late_unmerged_elsewhere_or_on_other_inputs(world, tmp_path, monkeypatch, capsys):
