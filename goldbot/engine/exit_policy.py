@@ -241,29 +241,35 @@ def check_families(arms: Sequence[Arm], base_specs: Mapping[str, Any] | None = N
     (base arm id -> its spec row), from `exploration.config_for`; `cohort` the account's learning cohort members
     (`check_unlinked_twins`). A row in `demoted` is not judged: the loader refused its entries for the same problem
     (`family_problems`, finding CONFIG-FAULT-STOPS-ENGINE), and raising here would stop the engine and its exits."""
-    for arm_id, why in family_problems(arms, base_specs).items():
-        if arm_id not in demoted:
-            raise ValueError(why)
+    for why in family_problems(arms, base_specs, demoted).values():
+        raise ValueError(why)
     check_unlinked_twins(arms, cohort)
 
 
-def family_problems(arms: Sequence[Arm], base_specs: Mapping[str, Any] | None = None) -> dict[str, str]:
+def family_problems(arms: Sequence[Arm], base_specs: Mapping[str, Any] | None = None,
+                    skip: Collection[str] = ()) -> dict[str, str]:
     """The family rules of `check_families` (its twin check aside) as arm id -> why: each policy row that breaks one, and
-    every row of a rank two senders share. A base row is never named for the fault of a lower sender."""
+    every row of a rank two senders share. A base row is never named for the fault of a lower sender. A row in `skip`,
+    or with a problem of its own, sends nothing: it is on the account as a base, but no second sender of a rank."""
     by_id = {a.arm_id: a for a in arms}
     specs = base_specs or {}
-    out = {a.arm_id: why for a in arms if (why := _family_problem(a, arms, by_id, specs)) is not None}
-    for base_id in sorted({base_of(a) for a in arms}):
-        family = members(by_id, base_id)
-        ranks = [rank(a) for a in family]
-        for a in family:
-            if ranks.count(rank(a)) > 1:
-                out.setdefault(a.arm_id, f"family {base_id}: two senders of one rank {sorted(ranks)} (one base, DP, RL "
-                                         "each)")
+    judged = [a for a in arms if a.arm_id not in skip]
+    out = {a.arm_id: why for a in judged if (why := _family_problem(a, by_id, specs)) is not None}
+    left = [a for a in judged if a.arm_id not in out]
+    for a in left:
+        family = [o for o in left if base_of(o) == base_of(a)]
+        ranks = sorted(rank(o) for o in family)
+        if ranks.count(rank(a)) < 2:
+            continue
+        others = sorted(o.arm_id for o in family if o is not a)
+        out[a.arm_id] = (f"family {base_of(a)}: two senders of one rank {ranks} (one base, DP, RL each)"
+                         if base_of(a) in by_id else
+                         f"{a.arm_id}: {others} name the same base_arm {a.spec.base_arm!r}: an RL row without its base "
+                         "is the sole sender (M3 amended)")
     return out
 
 
-def _family_problem(a: Arm, arms: Sequence[Arm], by_id: Mapping[str, Arm], specs: Mapping[str, Any]) -> str | None:
+def _family_problem(a: Arm, by_id: Mapping[str, Arm], specs: Mapping[str, Any]) -> str | None:
     if a.spec.policy_row and not a.spec.base_arm:
         return f"{a.arm_id}: a deep_policy, rl_policy or geo_policy arm names its base_arm (rl-v1 card 7)"
     if a.spec.base_arm is None:
@@ -272,7 +278,7 @@ def _family_problem(a: Arm, arms: Sequence[Arm], by_id: Mapping[str, Arm], specs
     if a.spec.base_arm == a.arm_id or (base is not None and rank(base) > 0):
         return f"{a.arm_id}: base_arm {a.spec.base_arm!r} is not a base row"
     if base is None:
-        return _sole_rl_sender(a, arms, specs.get(a.spec.base_arm))
+        return _sole_rl_sender(a, specs.get(a.spec.base_arm))
     if (a.spec.rule, a.spec.timeframe, a.spec.params) != (base.spec.rule, base.spec.timeframe, base.spec.params):
         return f"{a.arm_id}: its rule body (rule, timeframe, params) differs from its base {base.arm_id}"
     return None
@@ -322,9 +328,10 @@ def check_unlinked_twins(arms: Sequence[Arm], cohort: Collection[str] = ()) -> N
                          f"unlinked twin would send on the same candidate ({TWIN_RULE})")
 
 
-def _sole_rl_sender(a: Arm, arms: Sequence[Arm], spec: Any) -> str | None:
+def _sole_rl_sender(a: Arm, spec: Any) -> str | None:
     """M3 amended (`check_families`): an RL row whose base is not on the account loads only as its family's sole
-    sender, on a non-control spec row with its exact rule body. Why it may not otherwise (a DP row never may)."""
+    sender (`family_problems`), on a non-control spec row with its exact rule body. Why it may not otherwise (a DP row
+    never may)."""
     where = f"{a.arm_id}: its base_arm {a.spec.base_arm!r} is not configured on this account"
     if not a.spec.rl_policy:
         return where + " (a DP or GEO row needs its base on the account)"
@@ -335,9 +342,6 @@ def _sole_rl_sender(a: Arm, arms: Sequence[Arm], spec: Any) -> str | None:
     if (a.spec.rule, a.spec.timeframe, a.spec.params) != (spec.rule, spec.timeframe, spec.params):
         return (f"{a.arm_id}: its rule body (rule, timeframe, params) differs from its base spec row "
                 f"{a.spec.base_arm} (M3 amended)")
-    if others := sorted(o.arm_id for o in arms if o.arm_id != a.arm_id and o.spec.base_arm == a.spec.base_arm):
-        return (f"{a.arm_id}: {others} name the same base_arm {a.spec.base_arm!r}: an RL row without its base "
-                "is the sole sender (M3 amended)")
     return None
 
 

@@ -19,7 +19,7 @@ import pytest
 import yaml
 
 from goldbot.data.resample import ticks_to_1m
-from goldbot.engine import Engine, EngineConfig, arm_snapshot, exploration
+from goldbot.engine import Engine, EngineConfig, arm_snapshot, exit_guard, exploration
 from goldbot.engine.exploration import Arm, ExplorationConfig
 from goldbot.execution.broker import Tick
 from goldbot.instruments import GOLD
@@ -275,6 +275,92 @@ def test_the_open_position_of_a_row_demoted_for_a_config_fault_keeps_its_stop_an
     assert _closed_by(eng, held) == {"engine_stop_close"}
 
 
+def _bars(eng: Engine, at: pd.Timestamp) -> None:
+    eng.bars_1m = ticks_to_1m(TICKS[TICKS["ts_utc"] < at.floor("5min")])
+
+
+def _priced(eng: Engine, pb: Any, at: pd.Timestamp, move: float) -> Tick:
+    """The price `move` from the open positions' entry."""
+    px = pb.positions()[0].open_price + move
+    t = Tick(ts_utc=at, bid=px, ask=px + 0.2)
+    pb.on_tick(t)
+    eng._last_tick = t
+    return t
+
+
+@pytest.mark.parametrize("flat", [True, False], ids=["flat", "keep winners"])
+@pytest.mark.parametrize("move", [-1.0, 2.0], ids=["losing", "winning"])
+@pytest.mark.parametrize("name", FAULTS)
+def test_the_weekend_rule_still_runs_on_the_open_position_of_a_row_demoted_for_a_config_fault(
+        tmp_path, monkeypatch, name, move, flat):
+    eng, pb, held, at = _restarted(tmp_path, name)
+    monkeypatch.setitem(eng.cfg.__dict__, "demo_weekend_flat", flat)
+    t = _priced(eng, pb, at, move)
+    before = {pid: tr.sl for pid, tr in eng.open.items()}
+    assert set(before) == set(held.values()) and eng._weekend_rule(t)
+    if flat or move < 0:
+        assert not eng.open and not pb.positions()
+        assert _closed_by(eng, held) == {"weekend_flat" if flat else "weekend_close_loser"}
+    else:
+        assert all(p.sl > before[p.position_id] and p.sl > p.open_price for p in pb.positions())
+
+
+@pytest.mark.parametrize("name", FAULTS)
+def test_the_trail_still_moves_the_stop_of_a_row_demoted_for_a_config_fault(tmp_path, monkeypatch, name):
+    """A plain row's runner trail. A policy row is never a runner (one stop-mover per ticket): its stop stands."""
+    from goldbot.research import arm_rules_clock_box
+    from goldbot.specialists import box_break_close
+    monkeypatch.setitem(box_break_close.HOLD_BARS, "5m", 5)
+    monkeypatch.setattr(exploration, "_is_runner", lambda a: True)
+    eng, pb, held, at = _restarted(tmp_path, name)
+    entry = pb.positions()[0].open_price
+    before = {p.position_id: p.sl for p in pb.positions()}
+    monkeypatch.setattr(arm_rules_clock_box, "runner_stop_at", lambda *a, **k: entry + 1.0)
+    _priced(eng, pb, at, 3.0)
+    _bars(eng, at)
+    exploration.trail(eng, at.floor("5min"))
+    assert eng.exploration is not None
+    stops = {p.position_id: p.sl for p in pb.positions()}
+    for arm_id, pid in held.items():
+        policy = eng.exploration.arms[arm_id].spec.policy_row
+        assert stops[pid] == pytest.approx(before[pid] if policy else entry + 1.0, abs=0.011), arm_id
+
+
+@pytest.mark.parametrize("name", FAULTS)
+def test_a_position_with_no_order_row_and_no_stop_is_adopted_by_its_demoted_row_and_gets_a_stop(
+        tmp_path, monkeypatch, name):
+    f = FAULTS[name]
+    pb, held, at = _open(tmp_path, sorted(f.demoted))
+    eng = _started(tmp_path, _config(tmp_path, f), pb)
+    eng.open.clear()
+    eng._orders.clear()
+    for p in pb.positions():
+        pb.modify(p.position_id, None, p.tp)
+    monkeypatch.setattr(type(eng), "_atr_now", lambda s: 2.0)
+    eng._reconcile(at)
+    assert {pid: tr.agent_id for pid, tr in eng.open.items()} == {
+        pid: exploration.PREFIX + a for a, pid in held.items()}
+    assert all(p.sl is not None for p in pb.positions())
+    opened = [t for tr in eng.open.values() if (t := tr.opened_utc) is not None]
+    eng._retry_closes(max(opened) + pd.Timedelta(minutes=25))
+    assert not pb.positions()
+
+
+def test_an_open_geo_ticket_on_an_account_without_geo_policy_blocks_every_entry_and_still_closes_at_its_hold(tmp_path):
+    """Ruling 4 (docs/ops/ruling-2026-12-30-config-faults-at-load.md): the fault is raised for every open GEO ticket."""
+    eng, pb, held, at = _restarted(tmp_path, "a GEO row on an account without geo_policy")
+    pid = held["L1GEO"]
+    _bars(eng, at)
+    exploration.trail(eng, at.floor("5min"))
+    assert exit_guard.failing(eng, "geo-v1 level", pid) and eng.state.tick_error
+    _pass(eng, pb, at.floor("min") + pd.Timedelta(minutes=5))
+    assert not _sent(eng)
+    opened = eng.open[pid].opened_utc
+    assert opened is not None
+    eng._retry_closes(opened + pd.Timedelta(minutes=25))
+    assert pid not in {p.position_id for p in pb.positions()}
+
+
 @pytest.mark.parametrize("name", RAISED)
 def test_the_deploy_preflight_which_loads_without_a_state_dir_still_refuses_a_config_fault(tmp_path, name):
     """goldbot-deploy.sh runs the target's `config_for(acc)` before anything restarts: a deploy that carries the fault
@@ -282,6 +368,123 @@ def test_the_deploy_preflight_which_loads_without_a_state_dir_still_refuses_a_co
     f = FAULTS[name]
     with pytest.raises(ValueError, match=next(iter(f.demoted.values()))):
         _config(tmp_path, f, engine=False)
+
+
+@pytest.mark.parametrize("name", RAISED)
+@pytest.mark.parametrize("missing", ["the registry", "the evidence reference"])
+def test_the_deploy_preflight_refuses_a_config_fault_when_no_evidence_resolves_there(tmp_path, monkeypatch, name, missing):
+    """The preflight's copy of the target has no research registry, so every row is demoted for its evidence there: that
+    must not hide the config fault the engine would then meet."""
+    f = FAULTS[name]
+    if missing == "the registry":
+        monkeypatch.setattr(arms_mod, "REGISTRY_PATH", tmp_path / "absent.jsonl")
+    else:
+        f = f._replace(rows=[r.model_copy(update={"evidence": ""}) for r in f.rows])
+    with pytest.raises(ValueError, match=next(iter(f.demoted.values()))):
+        _config(tmp_path, f, engine=False)
+
+
+def _raises(exc: Exception) -> Callable[..., Any]:
+    def check(*a: Any, **k: Any) -> Any:
+        raise exc
+    return check
+
+
+@pytest.mark.parametrize("exc", [TypeError("x"), KeyError("x"), AttributeError("x")], ids=lambda e: type(e).__name__)
+def test_the_deploy_preflight_refuses_a_row_whose_check_raises_no_value_error(tmp_path, monkeypatch, exc):
+    monkeypatch.setattr("goldbot.research.arm_rules_scalp.check", _raises(exc))
+    bad = _spec("a").model_copy(update={"rule": "tick_surge"})
+    with pytest.raises((ValueError, type(exc))):
+        _config(tmp_path, Load([bad], {}, {}), engine=False)
+
+
+def test_the_deploy_preflight_refuses_a_target_whose_loader_code_fails_on_every_row(tmp_path, monkeypatch):
+    """A programming error in the stamp once left the preflight with no arm at all and an "ok"."""
+    monkeypatch.setattr(arms_mod, "stamp_qualification", _raises(TypeError("a bug")))
+    with pytest.raises(ValueError, match="TypeError"):
+        _config(tmp_path, Load([], {}, {}), engine=False)
+
+
+def _damaged(path: Path, arm_id: str, **update: Any) -> Path:
+    raw = yaml.safe_load(path.read_text())
+    next(r for r in raw["arms"] if r["id"] == arm_id).update(update)
+    path.write_text(yaml.safe_dump(raw))
+    return path
+
+
+BAD_ROWS = {"invalid": {"max_open": "many"}, "with no id": {"id": ""}}
+
+
+@pytest.mark.parametrize("bad", BAD_ROWS)
+def test_the_deploy_preflight_refuses_a_registered_arm_whose_row_is_bad(tmp_path, bad):
+    """Dropping it passed the deploy, and an engine with no last good row of it then refused to start."""
+    path = _damaged(_write(tmp_path / "arms.yaml", [_spec("a"), _spec(PEER)]), "a", **BAD_ROWS[bad])
+    with pytest.raises(ValueError, match=r"\['a'\].*bad row"):
+        exploration.config_for(_account(Load([_spec("a")], {}, {})), spec_path=path, spec_arms_path=tmp_path / "none.yaml")
+
+
+@pytest.mark.parametrize("exc", [None, TypeError("x")], ids=["ValueError", "TypeError"])
+def test_a_registered_discovered_arm_with_a_bad_row_is_refused_by_the_preflight_and_demoted_by_the_engine(
+        tmp_path, monkeypatch, exc):
+    found = _write(tmp_path / "found.yaml", [_spec("a")])
+    kw: dict[str, Any] = {"spec_path": _write(tmp_path / "arms.yaml", [_spec(PEER)]), "spec_arms_path": found}
+    acc = _account(Load([_spec("a")], {}, {}))
+    good = exploration.config_for(acc, **kw, state_dir=tmp_path)
+    assert good is not None and exploration.entry_refused(good) == {}
+    if exc is None:
+        _damaged(found, "a", max_open="many")
+    else:
+        monkeypatch.setattr(exploration, "spec_arm_row", _raises(exc))
+    with pytest.raises((ValueError, TypeError)):
+        exploration.config_for(acc, **kw)
+    cfg = exploration.config_for(acc, **kw, state_dir=tmp_path)
+    assert cfg is not None and set(exploration.entry_refused(cfg)) == {"a"}
+    assert {a.arm_id for a in cfg.arms} == {"a", PEER}
+
+
+@pytest.mark.parametrize("block", ["learning", "params"])
+def test_a_row_that_cannot_be_read_back_never_replaces_its_last_good_copy(tmp_path, block):
+    """JSON has no NaN: such a row was saved over its own good copy and then could not be read (or read as null)."""
+    rows = [_L1, *_policy("L1RL", "rl")]
+    f = _remembered(tmp_path, rows)
+    path = tmp_path / "arms.yaml"
+    raw = yaml.safe_load(path.read_text())
+    row = next(r for r in raw["arms"] if r["id"] == "L1RL")
+    row[block]["loss_cap_gbp" if block == "learning" else "stop_usd"] = float("nan")
+    path.write_text(yaml.safe_dump(raw))
+    before = (arm_snapshot.recall(tmp_path) or {})["L1RL"]
+    arm_snapshot.remember(tmp_path, [SpecArm.model_validate(row), _spec("new")])
+    after = arm_snapshot.recall(tmp_path) or {}
+    assert after["L1RL"] == before and "new" in after
+    _damaged(path, "L1RL", timeframe="7q")
+    cfg = _load_text(tmp_path, f, lambda p: None)
+    assert "L1RL" in {a.arm_id for a in cfg.arms} and "L1RL" in exploration.entry_refused(cfg)
+
+
+def test_the_deploy_preflight_passes_a_bad_row_no_account_registers(tmp_path):
+    path = _damaged(_write(tmp_path / "arms.yaml", [_spec("a"), _spec(PEER)]), "a", max_open="many")
+    cfg = exploration.config_for(_account(Load([], {}, {})), spec_path=path, spec_arms_path=tmp_path / "none.yaml")
+    assert cfg is not None and [a.arm_id for a in cfg.arms] == [PEER]
+
+
+@pytest.mark.parametrize("text", ["arms: [ {id: \n", "since: 2025-13-45\n"])
+def test_the_deploy_preflight_refuses_a_discovered_arm_file_that_cannot_be_read(tmp_path, text):
+    found = tmp_path / "found.yaml"
+    found.write_text(text)
+    with pytest.raises(ValueError):
+        exploration.config_for(_account(Load([], {}, {})), spec_path=_write(tmp_path / "arms.yaml", [_spec(PEER)]),
+                               spec_arms_path=found)
+
+
+@pytest.mark.parametrize("bad", BAD_ROWS)
+def test_health_warns_on_a_registered_arm_whose_row_is_bad(tmp_path, monkeypatch, bad):
+    path = _damaged(_write(tmp_path / "arms.yaml", [_spec("a"), _spec(PEER)]), "a", **BAD_ROWS[bad])
+    monkeypatch.setattr(exploration, "config_for", functools.partial(exploration.config_for, spec_path=path,
+                                                                     spec_arms_path=tmp_path / "none.yaml"))
+    supply = entry_silence.supply_for(_account(Load([_spec("a")], {}, {})), ["5m"])
+    assert supply is not None and set(supply.load_refused) == {"a"}
+    c = health.check_arm_load(_ctx(tmp_path, IN_FOCUS, {"icm-probe": supply}), "icm-probe")
+    assert c is not None and c.status == "warn" and "a: bad row" in c.reason
 
 
 @pytest.mark.parametrize("name", ["a shared rl-v1 id on a sending control", "a learning row sized by growth"])
@@ -296,6 +499,77 @@ def test_health_warns_on_a_row_demoted_for_a_config_fault(tmp_path, monkeypatch,
     assert c is not None and c.status == "warn" and health._alerting(c.name, c.status)
     assert all(a in c.reason for a in f.demoted)
     assert set(exploration.qualification_by_account([_account(f)])[_account(f).account_id][1]) >= set(f.demoted)
+
+
+# ------------------------------------------------------------------------------------------------ whose fault it is
+_L1 = _spec("L1")
+SIBLINGS = {
+    "a sibling sized by growth": Load([_L1, *_policy("L1RL", "rl"), *_policy("L1BRL", "rl")], {"L1BRL": GROWTH}, {"L1BRL": ""}),
+    "a sibling whose rule body differs": Load(
+        [_L1, *_policy("L1RL", "rl"), *_pair("L1BRL", "another body", rl_policy=True, base_arm="L1")], {}, {"L1BRL": ""}),
+    "a sibling the cohort names": Load(
+        [_L1, *_policy("L1RL", "rl"), *_policy("L1BRL", "rl")], {}, {"L1BRL": ""}, cohort=("L1BRL",)),
+    "a sibling sized by growth, the base registered nowhere": Load(
+        [*_policy("L1RL", "rl"), *_policy("L1BRL", "rl")], {"L1BRL": GROWTH}, {"L1BRL": ""}),
+    "a control whose own row is at fault": Load(
+        [_control("RBRC15"), _control("k2")], {"RBRC15": SHARE, "k2": SHARE}, {"RBRC15": ""}),
+}
+
+
+@pytest.mark.parametrize("name", SIBLINGS)
+def test_a_healthy_row_is_not_demoted_with_the_faulty_row_it_shares_a_base_or_a_pot_with(tmp_path, name):
+    """A row already demoted sends nothing, so it is no second sender of a rank and takes no share of a pot."""
+    f = SIBLINGS[name]
+    spec = _write(tmp_path / "arms.yaml", [*f.rows, _spec(PEER), *([] if _L1 in f.rows else [_L1])])
+    cfg = exploration.config_for(_account(f), spec_path=spec, spec_arms_path=tmp_path / "none.yaml", state_dir=tmp_path)
+    assert cfg is not None
+    assert set(cfg.demoted) == set(f.demoted), cfg.demoted
+    alone = f._replace(rows=[r for r in f.rows if r.id not in f.demoted], cohort=())
+    without = exploration.config_for(_account(alone), spec_path=spec, spec_arms_path=tmp_path / "none.yaml",
+                                     state_dir=tmp_path)
+    assert without is not None and without.demoted == {}
+    healthy = {a.arm_id: a for a in cfg.arms if a.arm_id not in f.demoted}
+    assert healthy == {a.arm_id: a for a in without.arms}        # exactly what loads were the faulty row not there
+    sibling = healthy["L1RL" if "L1RL" in healthy else "k2"]
+    assert sibling.spec.entry_refused == "" and sibling.spec.control_mode == "broker"        # and it may send
+
+
+def test_two_rows_each_at_fault_are_both_demoted_though_neither_counts_against_the_other(tmp_path):
+    f = Load([_L1, *_policy("L1RL", "rl"), *_policy("L1BRL", "rl")], {"L1RL": GROWTH, "L1BRL": GROWTH}, {})
+    assert set(_config(tmp_path, f).demoted) == {"L1RL", "L1BRL"}
+
+
+@pytest.mark.parametrize("earlier", ["hash", "invalid"])
+def test_a_config_fault_never_hides_the_earlier_reason_a_row_was_refused_for(tmp_path, earlier):
+    f = Load([_control("LCZ9D", control_mode="replay_only")], {}, {})
+    path = tmp_path / "arms.yaml"
+    if earlier == "hash":
+        _write(path, [_control("LCZ9D"), _spec(PEER)])
+        _damaged(path, "LCZ9D", config_hash="0" * 16)
+        said = exploration.HASH_RULE
+    else:
+        f = Load([_control("LCZ9D")], {}, {})
+        _config(tmp_path, f)                                  # the last good row is itself at fault
+        _damaged(path, "LCZ9D", max_open="many")
+        said = arm_snapshot.INVALID_RULE
+    cfg = exploration.config_for(_account(f), spec_path=path, spec_arms_path=tmp_path / "none.yaml", state_dir=tmp_path)
+    assert cfg is not None
+    assert exploration.entry_refused(cfg)["LCZ9D"].startswith(said)
+    assert "shared replay-only control LCZ9D" in cfg.demoted["LCZ9D"]
+    eng = _started(tmp_path, cfg, _engine(tmp_path / "x", [])[1])
+    told = {d["action"]: d["rule"] for d in eng.decisions if d.get("arm") == "LCZ9D" and "rule" in d}
+    assert told[exploration.DEMOTED_ACTION] == cfg.demoted["LCZ9D"]
+    assert told["exploration_arm_hash_mismatch" if earlier == "hash" else "exploration_arm_invalid"].startswith(said)
+
+
+def test_a_chain_of_bad_twins_is_left_out_row_by_row_and_every_other_arm_loads(tmp_path):
+    """`b` twins `a` with another body, `c` twins `b`, `d` twins `c`: three bad rows, never an unreadable spec."""
+    rows = [_spec("a"), _spec("b", "other", twin_of="a"), _spec("c", "other", twin_of="b"),
+            _spec("d", "other", twin_of="c"), _spec(PEER)]
+    for order in (rows, rows[::-1]):
+        bad: dict[str, str] = {}
+        kept = arms_mod.load_arms(_write(tmp_path / "arms.yaml", order), check_hash=False, rejected=bad)
+        assert {a.id for a in kept} == {"a", PEER} and set(bad) == {"b", "c", "d"}
 
 
 # ------------------------------------------------------------------------------------------------ a file it cannot parse
@@ -372,9 +646,10 @@ def test_an_unreadable_spec_demotes_an_rl_row_whose_base_is_registered_nowhere_i
 
 @pytest.mark.parametrize("block", [["x"], "x", 3])
 def test_an_exempt_data_arm_whose_learning_block_is_not_a_mapping_is_refused_and_never_raises(tmp_path, block):
-    f = Load([_learning("BXL15").model_copy(update={"learning": block})], {}, {})
+    """As a cohort member: the only way such a row is judged on its evidence, whose reader once called `.get` on it."""
+    f = Load([_learning("BXL15").model_copy(update={"learning": block})], {}, {}, cohort=("BXL15",))
     cfg = _config(tmp_path, f)
-    assert "BXL15" in exploration.entry_refused(cfg) and PEER not in exploration.entry_refused(cfg)
+    assert set(cfg.demoted) == {"BXL15"} == set(exploration.entry_refused(cfg))
 
 
 # ------------------------------------------------------------------------------------------------ never more permissive

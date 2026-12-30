@@ -2757,8 +2757,16 @@ closed). A learning run that ended (`until` past) is not a fault and is not list
   row on an account without `geo_policy`, a policy row's sizing, base row or cohort, controls whose shares of a pot
   exceed 1. The deploy preflight refuses such a config, so on a host it came from a hand edit or a restored file:
   `git -C <checkout> diff config/`. Put the reviewed file back, then restart that engine once in a closed market. The
-  row's open positions keep their stop, target and hold meanwhile. A GEO ticket whose template trails its stop is not
-  trailed while the account has no `geo_policy`: its broker stop and its hold stand.
+  row's open positions keep their stop, target and hold meanwhile. The hold is read from the row as it is now: if the
+  rule body was edited too (`hold_bars`, the timeframe), an open position closes at the edited hold, not the one it was
+  opened under. Rulings on what still refuses the start, and why: docs/ops/ruling-2026-12-30-config-faults-at-load.md.
+* **An open GEO ticket on an account without `geo_policy`** (ruling 4 there): no store is wired to read its template, so
+  every open GEO ticket, trailing or not, raises an exit fault at each close. While one is open that engine refuses
+  every entry (`tick_error`) and health FAILs after five minutes. Its broker stop, target, hold and the weekend rule
+  still work. It ends when the ticket closes, or when `geo_policy` is restored and the engine restarted.
+
+* **"bad row: ..."**: the registered arm's row in the spec does not validate. The engine keeps it from its last good row
+  with entries refused, or refuses to start when it has none. The deploy preflight refuses it too. Same steps.
 
 What to do: read the reason (it names the row and the rule). A registry renumber or a missing registry: restore the
 registry from the last backup (0.6) or re-run registry_sync, then restart that account's engine once in a closed

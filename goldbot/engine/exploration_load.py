@@ -12,6 +12,7 @@ import pandas as pd
 
 from goldbot.base import FrozenRecord
 from goldbot.engine import exit_policy
+from goldbot.engine.arm_snapshot import INVALID_RULE
 from goldbot.research.arms import (
     EVIDENCE_EXEMPT_DATA_ARMS,
     LEARNING_RULE,
@@ -144,7 +145,13 @@ def demote_at_load(arms: list[Arm], cohort: Collection[str] = (), *, account: Ac
                                      "both demoted at load, exits run (TWIN-LOAD-DEMOTE)")
     for arm_id, reason in sorted(why.items()):
         log.error("exploration arm %s demoted at load: %s", arm_id, reason)
-    return [_stamped(a, why[a.arm_id]) if a.arm_id in why else a for a in arms], why
+    return [_demoted(a, why[a.arm_id]) if a.arm_id in why else a for a in arms], why
+
+
+def _demoted(arm: Arm, why: str) -> Arm:
+    """`arm` with its entries refused for `why`, unless its row was refused already as edited or invalid: that reason
+    stays on the row (its journal lines and the runbook step read it), and `demoted` carries `why`."""
+    return arm if arm.spec.entry_refused.startswith((HASH_RULE, INVALID_RULE)) else _stamped(arm, why)
 
 
 def _stamped(arm: Arm, why: str) -> Arm:
@@ -185,15 +192,19 @@ def registered(acc: Account, spec: SpecArm, reg: ExplorationArm, demote_faults: 
     return EngineArm(spec=spec, style=reg.style, control_share=reg.control_share, adds=adds, unit_lots=reg.unit_lots), why
 
 
-def block_faults(arms: list[Arm], cohort: Collection[str], base_specs: Mapping[str, SpecArm]) -> dict[str, str]:
-    """The rows `ExplorationConfig` would refuse the whole block for, arm id -> refusal (CONFIG-FAULT-STOPS-ENGINE): a
-    policy row that breaks its family's rules (`exit_policy.family_problems`), one the learning cohort names, and every
-    control of a pot whose fixed shares exceed 1 (no one of them is the wrong one)."""
-    out = {a.arm_id: policy_member([a.arm_id]) for a in arms if a.spec.policy_row and a.arm_id in cohort}
-    out = exit_policy.family_problems(arms, base_specs) | out
-    for style in sorted(over_shared(arms)):
-        out |= {a.arm_id: over_shares(style) for a in arms if a.style == style and a.control_share is not None}
-    return {i: fault(why) for i, why in out.items()}
+def block_faults(arms: list[Arm], cohort: Collection[str], base_specs: Mapping[str, SpecArm],
+                 faulted: Collection[str] = ()) -> dict[str, str]:
+    """The rows `ExplorationConfig` would refuse the whole block for, arm id -> why (CONFIG-FAULT-STOPS-ENGINE): a
+    policy row the learning cohort names, one that breaks its family's rules (`exit_policy.family_problems`), and every
+    control of a pot whose fixed shares exceed 1 (no one of them is the wrong one). A row in `faulted`, or named by an
+    earlier rule here, sends nothing: no healthy row is demoted for sharing a rank or a pot with it."""
+    out = {a.arm_id: policy_member([a.arm_id]) for a in arms
+           if a.spec.policy_row and a.arm_id in cohort and a.arm_id not in faulted}
+    out |= exit_policy.family_problems(arms, base_specs, {*faulted, *out})
+    left = [a for a in arms if a.arm_id not in faulted and a.arm_id not in out]
+    for style in sorted(over_shared(left)):
+        out |= {a.arm_id: over_shares(style) for a in left if a.style == style and a.control_share is not None}
+    return out
 
 
 def over_shared(arms: Collection[Arm]) -> set[str]:

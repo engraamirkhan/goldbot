@@ -34,14 +34,28 @@ _UPSERT = ("INSERT INTO arm_spec_last_good (arm_id, updated_ns, body) VALUES (?,
 
 def remember(state_dir: str | Path, arms: Iterable[Arm]) -> None:
     """Upserts the rows of `arms` (each loaded cleanly) by arm id in one transaction of `state_dir`'s aux.db; a row
-    already there is replaced by its newer one, none is ever removed. Logged, never raised."""
+    already there is replaced by its newer one, none is ever removed. A row that does not read back as itself (JSON has
+    no NaN) is not saved: it would take the place of its own good copy. Logged, never raised."""
     now = time.time_ns()
-    rows = [(a.id, now, a.model_dump_json(exclude={"entry_refused"}, exclude_defaults=True)) for a in arms]
+    rows = [(a.id, now, body) for a in arms if (body := _readable_body(a)) is not None]
     try:
         with Database.open(state_dir, "aux").write() as conn:
             conn.executemany(_UPSERT, rows)
     except (sqlite3.Error, OSError) as exc:
         log.error("last good arm rows not saved in %s (%s): the previous ones stay", state_dir, exc)
+
+
+def _readable_body(arm: Arm) -> str | None:
+    """`arm` as `remember` saves it, None (logged) when `recall` could not read the same row back."""
+    try:
+        body = arm.model_dump_json(exclude={"entry_refused"}, exclude_defaults=True)
+        if load_record_json(Arm, body, source="arm_spec_last_good") == arm.model_copy(update={"entry_refused": ""}):
+            return body
+        why = "it reads back as another row"
+    except ValueError as exc:                  # pydantic's validation and serialization errors both are
+        why = str(exc)
+    log.error("arm %s is not saved as a last good row, its previous one stays: %s", arm.id, why)
+    return None
 
 
 def recall(state_dir: str | Path) -> dict[str, Arm] | None:

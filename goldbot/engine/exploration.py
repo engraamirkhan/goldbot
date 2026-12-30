@@ -423,15 +423,18 @@ class ExplorationConfig(FrozenRecord):
         return self
 
 
-def _load_spec_arm_rows(path: Path, *, live_class: bool) -> tuple[list[SpecArm], list[str]]:
+def _load_spec_arm_rows(path: Path, *, live_class: bool, strict: bool = False) -> tuple[list[SpecArm], list[str]]:
     """The discovered-arm rows of `path`, one at a time (trading-safety L2: one bad row never stops the engine). A row
     that fails validation (`arm_rules_spec.check`, the frozen hash, `ruling_1113_refusal`) or shares its id with another row is left out, logged
     and named in the second result (journalled at the engine's start like any dropped arm); an unreadable file drops
-    every row. The one hard error is a `spec_rule` row for a live-class account (ADR 0058, demo only)."""
+    every row. The one hard error is a `spec_rule` row for a live-class account (ADR 0058, demo only); with `strict` (the
+    deploy preflight, CI) so are an unreadable file and a row whose check raises anything but a ValueError."""
     try:
         raw = yaml.safe_load(Path(path).read_text()) or {}
         rows = list(raw.get("arms") or [])
     except (yaml.YAMLError, OSError, AttributeError, TypeError, ValueError) as exc:      # ValueError: a bad date, not UTF-8
+        if strict:
+            raise ValueError(f"discovered-arm file {path} is unreadable ({type(exc).__name__})") from exc
         log.error("discovered-arm file %s is unreadable (%s): no discovered arm runs", path, exc)
         return [], []
     if live_class and (spec := sorted(str(r.get("id")) for r in rows if isinstance(r, dict)
@@ -446,7 +449,7 @@ def _load_spec_arm_rows(path: Path, *, live_class: bool) -> tuple[list[SpecArm],
             arm = spec_arm_row(row)
             if ids.count(arm.id) > 1:
                 raise ValueError("another row has the same id (ambiguous: neither runs)")
-        except Exception as exc:    # noqa: BLE001 - a rule's check may raise anything; one bad row never stops the engine
+        except (ValueError if strict else Exception) as exc:    # a rule's check may raise anything
             log.error("discovered arm %s dropped from %s: %s", name, path, exc)
             rejected.append(name)
             continue
@@ -528,13 +531,16 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
     (`INVALID_RULE`), and an unreadable ARM-SPEC keeps every remembered arm with all entries refused; each is
     journalled at the start (`invalid`). A registered arm whose row is bad with no last good row, or an unreadable
     ARM-SPEC with a registered arm not remembered, raises: the engine refuses to start (fail loud), never closing a
-    position for a config defect. Without `state_dir` (health and the tools, which place no order) a bad row's arm is dropped. `now`
+    position for a config defect. Without `state_dir` nothing is remembered: a bad row's arm is dropped and named in
+    `invalid` (health WARNs), or raises when the load is strict (below). `now`
     judges the rows' dates on a later day (`not_started`).
 
     CONFIG-FAULT-STOPS-ENGINE (trading-safety 2026-12-15): a row the configuration rules refuse (a shared id whose row
     could send, a GEO row off its account, a policy row's sizing, family or cohort, controls' shares over 1) is demoted
     with `demote_faults` (the default with a `state_dir`: the engine; health passes it to show the same) and raises
-    without it, so the deploy preflight, CI and registration refuse the config before an engine meets it."""
+    without it, so the deploy preflight, CI and registration refuse the config before an engine meets it: also a
+    registered arm with a bad row, an unreadable discovered-arm file, and a row check that fails with anything but a
+    ValueError (a defect of the target's code, never "no arms, ok")."""
     ex = acc.exploration
     if not ex.enabled:
         return None
@@ -543,7 +549,8 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
     last = arm_snapshot.recall(state_dir) if state_dir is not None else None
     readable = True
     try:
-        specs, hash_refused = _hash_checked(load_arms(spec_path, check_hash=False, rejected=invalid, now=now))
+        specs, hash_refused = _hash_checked(load_arms(spec_path, check_hash=False, rejected=invalid, now=now,
+                                                         row_errors=Exception if demote_faults else ValueError))
         from_spec = set(specs)              # the ARM-SPEC rows (ruling 2026-12-16: a data arm's only way in)
     except (yaml.YAMLError, OSError, AttributeError, TypeError, ValueError) as exc:      # ValueError: a bad date, not UTF-8
         if last is None:
@@ -555,7 +562,7 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
         from_spec = set()
     rejected: list[str] = []
     if spec_arms_path.exists():
-        found, rejected = _load_spec_arm_rows(spec_arms_path, live_class=acc.mode != "demo")
+        found, rejected = _load_spec_arm_rows(spec_arms_path, live_class=acc.mode != "demo", strict=not demote_faults)
         for a in found:
             if a.id in specs:
                 log.warning("discovered arm id %s is already an ARM-SPEC arm id: the row is dropped", a.id)
@@ -572,11 +579,16 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
                 specs[arm_id] = arm_snapshot.refused(last[arm_id], why)
                 invalid[arm_id] = specs[arm_id].entry_refused
                 log.error("exploration arm %s on %s: %s", arm_id, acc.account_id, invalid[arm_id])
-        lost = sorted(i for i in ex.arms if i not in specs)
-        unnamed = any(re.fullmatch(r"row\d+", k) for k in invalid)        # a bad row with no id: any arm's
-        if bad := [i for i in lost if i in invalid or unnamed or not readable]:
+    lost = sorted(i for i in ex.arms if i not in specs)
+    unnamed = any(re.fullmatch(r"row\d+", k) for k in invalid)        # a bad row with no id: any arm's
+    if bad := [i for i in lost if i in invalid or unnamed or not readable]:
+        if state_dir is not None:
             raise ValueError(f"exploration arms {bad} on {acc.account_id} have a bad row and no last good row: "
                              f"refusing to start (dropping them would close their positions as orphans)")
+        invalid = dict.fromkeys(bad, "a row of the spec with no id is bad: it may be this arm's") | invalid
+    if not demote_faults and (bad := sorted(set(ex.arms) & set(invalid))):
+        raise ValueError(f"exploration arms {bad} on {acc.account_id} have a bad row: "
+                         + "; ".join(f"{i}: {invalid[i]}" for i in bad)[:400])
     from goldbot.ops.accounts import shared_control_problems
     shared = shared_rl_problems(ex.arms, specs) | shared_control_problems(ex.arms, specs)
     if shared and not demote_faults:
@@ -607,8 +619,12 @@ def config_for(acc: Account, spec_path: Path = SPEC_PATH, spec_arms_path: Path =
                   if a.spec.rl_policy and a.spec.base_arm and a.spec.base_arm not in running
                   and a.spec.base_arm in specs}
     cohort = ex.cohort.arms if ex.cohort is not None else ()
-    if demote_faults:
-        faults = block_faults(arms, cohort, base_specs) | faults
+    # judged before the evidence demotion: a copy of the target with no registry (the deploy preflight) demotes every row
+    # for its evidence, and a demoted row is judged by no rule of the block
+    wrong = block_faults(arms, cohort, base_specs, faults if demote_faults else ())
+    if wrong and not demote_faults:
+        raise ValueError(f"{acc.account_id}: {'; '.join(wrong.values())}")
+    faults |= {i: fault(why) for i, why in wrong.items()}
     # ruling 2026-12-16: an exempt data arm is judged on this account and only as a config/exploration_arms.yaml row
     arms, demoted = demote_at_load(arms, cohort, account=acc, from_spec=frozenset(from_spec), now=now, faults=faults)
     dropped += [i for i in invalid if i not in running and i not in dropped]
@@ -891,7 +907,7 @@ class Exploration:
         for a in sorted(set(cfg.demoted) & set(self.arms)):
             # TWIN-LOAD-DEMOTE / EVIDENCE-AT-LOAD: could have sent and must not; entries refused, every exit managed
             eng.decisions.append({"ts": time.time(), "agent": PREFIX + a, "action": DEMOTED_ACTION, "arm": a,
-                                  "rule": self.unqualified.get(a, cfg.demoted[a])})
+                                  "rule": cfg.demoted[a]})
         for a in sorted(set(self.unqualified) - self.retired - set(cfg.hash_refused) - set(cfg.invalid)
                         - set(cfg.demoted)):
             log.warning("exploration arm %s refused: %s", a, self.unqualified[a])

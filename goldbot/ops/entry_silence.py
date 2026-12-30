@@ -215,8 +215,12 @@ def supply_for(acc: Account, timeframes_live: Sequence[str]) -> AccountSupply | 
                 else NOT_SLOT if a.spec.role == "learning" and cfg.learning_max_open == 0 else None)
 
     running = [a.arm_id for a in cfg.arms if a.arm_id in ok and (a.arm_id not in all_retired or a.arm_id in cohort)]
-    load_refused = {k: all_refused[k] for k in running
+    load_refused = {k: cfg.demoted.get(k, all_refused[k]) for k in running
                     if k in all_refused and k not in cfg.not_started and (k in cfg.demoted or load_fault(all_refused[k]))}
+    # a registered arm with a bad row: this load remembers no last good row, so it is not in `cfg.arms`; the engine keeps
+    # it from one, entries refused, or refuses to start without one
+    bad_rows = {k: f"bad row: {why}" for k, why in cfg.invalid.items() if k in acc.exploration.arms}
+    load_refused |= bad_rows
     arms: dict[str, ArmSupply] = {}
     for a in cfg.arms:
         blocked = why(a, retired, refused)
@@ -225,7 +229,7 @@ def supply_for(acc: Account, timeframes_live: Sequence[str]) -> AccountSupply | 
                                    replay_only=a.spec.control_mode == "replay_only", outside_cohort=outside,
                                    once_a_day=a.spec.rule in CLOCK_HOLD_RULES or a.tf in ONCE_A_DAY_TFS)
     return AccountSupply(broker=acc.broker, daily=cfg.daily, arms=arms, pairs=budget.pairs(ok), engine_arms=ok,
-                         cohort=cfg.cohort, load_refused=load_refused, would_run=len(running),
+                         cohort=cfg.cohort, load_refused=load_refused, would_run=len({*running, *bad_rows}),
                          registry_readable=(readable := registry_readable()),
                          pending_k=_pending_k([a for a in cfg.arms if a.arm_id in running], all_refused) if readable
                          else {}, not_started=cfg.not_started, level_lot=acc.lot if _level_senders(cfg.arms, running) else None)

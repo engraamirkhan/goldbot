@@ -1566,7 +1566,7 @@ def arm_hash(arm: Arm) -> str:
 
 def load_arms(path: Path, *, check_hash: bool = True, live_class: bool = False, root: Path | None = None,
               registry: Path | None = None, rejected: dict[str, str] | None = None,
-              now: pd.Timestamp | None = None) -> list[Arm]:
+              now: pd.Timestamp | None = None, row_errors: type[Exception] = ValueError) -> list[Arm]:
     """The arms of `path`, judged at `now` (default: the clock; a later day for `exploration_load.not_started`). With `check_hash` every arm must carry a `config_hash` equal to its own: an arm edited after
     it was frozen is refused (ARM-SPEC: an edit needs a written amendment and a new arm id; exception for the seven
     RBR* replay-only rows: docs/research/prereg-amendment-2026-12-01-rbr-end-utc-renewal.md renewed end_utc in place). With `live_class` (the
@@ -1591,7 +1591,9 @@ def load_arms(path: Path, *, check_hash: bool = True, live_class: bool = False, 
     With `rejected` (the engine, backlog 117: "a bad exploration arm row must not stop the engine"), a row that fails
     validation, shares its id with another row (neither runs) or names no original as its twin is left out, logged
     and named in `rejected` with the reason, instead of raising; every other row loads. Without it (research, CI) the
-    first bad row raises as before. The live-class `spec_rule` refusal and the hash check stay errors either way."""
+    first bad row raises as before. `row_errors` is what counts as a bad row: a ValueError, and for a running engine
+    any Exception (a rule's check may raise a TypeError, which pydantic does not wrap; one row never stops the exits of
+    the others). Elsewhere such an error is a defect of the code or the row and raises. The live-class `spec_rule` refusal and the hash check stay errors either way."""
     raw = safe_load_cached(path) or {}          # parsed once per file version (goldbot/config.py)
     rows = list(raw.get("arms") or [])
     if rejected is None:
@@ -1604,7 +1606,7 @@ def load_arms(path: Path, *, check_hash: bool = True, live_class: bool = False, 
                 arm = stamp_qualification(Arm.model_validate(row), root, registry, live_class=live_class, now=now)
                 arm_hash(arm)                            # params no hash can be taken of are a bad row too
                 out.append(arm)
-            except Exception as exc:                     # noqa: BLE001 - pydantic wraps a rule check's ValueError only
+            except row_errors as exc:                    # pydantic's ValidationError is a ValueError
                 _reject(rejected, _row_name(row, i), path, exc)
         ids = [a.id for a in out]
         for dup_id in sorted({x for x in ids if ids.count(x) > 1}):

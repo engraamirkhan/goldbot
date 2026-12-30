@@ -121,7 +121,9 @@ def test_one_bad_spec_arm_row_is_dropped_and_journalled_and_the_good_row_still_r
     else:
         bad["id"] = ARM_ID                                                   # a second row with the good row's id
     p = _bad_and_good(tmp_path, bad["id"], bad)
-    cfg = X.config_for(_registered(probe, "D2610-9", ARM_ID), X.SPEC_PATH, p)
+    with pytest.raises(ValueError, match="have a bad row"):                  # the deploy preflight (ruling 1, 2026-12-30)
+        X.config_for(_registered(probe, "D2610-9", ARM_ID), X.SPEC_PATH, p)
+    cfg = X.config_for(_registered(probe, "D2610-9", ARM_ID), X.SPEC_PATH, p, demote_faults=True)
     assert cfg is not None
     if why == "clash_within_file":
         assert ARM_ID not in {x.arm_id for x in cfg.arms} and ARM_ID in cfg.dropped     # ambiguous id: neither row runs
@@ -132,7 +134,9 @@ def test_one_bad_spec_arm_row_is_dropped_and_journalled_and_the_good_row_still_r
 def test_a_malformed_spec_arms_file_drops_its_arms_and_the_engine_still_starts(probe, tmp_path):
     p = tmp_path / "broken.yaml"
     p.write_text("arms: [ {id: \n")
-    cfg = X.config_for(_registered(probe, ARM_ID), X.SPEC_PATH, p)
+    with pytest.raises(ValueError, match="unreadable"):                      # the deploy preflight
+        X.config_for(_registered(probe, ARM_ID), X.SPEC_PATH, p)
+    cfg = X.config_for(_registered(probe, ARM_ID), X.SPEC_PATH, p, demote_faults=True)
     assert cfg is not None and ARM_ID in cfg.dropped and ARM_ID not in {x.arm_id for x in cfg.arms}
 
 
