@@ -1,6 +1,6 @@
 """Load-time pieces of `goldbot.engine.exploration`, moved out under its line cap (`test_order_path_guard`):
-the hash check (`_hash_checked`), the TWIN-LOAD-DEMOTE / EVIDENCE-AT-LOAD demotion (`demote_at_load`,
-`evidence_refusal`), the shared rl-v1 row check (`shared_rl_problems`) and the learning rows waiting for their `since`
+the hash check (`_hash_checked`), the TWIN-LOAD-DEMOTE / EVIDENCE-AT-LOAD / CONFIG-FAULT-STOPS-ENGINE demotion
+(`demote_at_load`, `evidence_refusal`, `registered`, `block_faults`), the shared rl-v1 row check (`shared_rl_problems`) and the learning rows waiting for their `since`
 day (`not_started`). `exploration` re-exports every name; callers keep using `exploration.<name>`."""
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from goldbot.base import FrozenRecord
 from goldbot.engine import exit_policy
 from goldbot.research.arms import (
     EVIDENCE_EXEMPT_DATA_ARMS,
+    LEARNING_RULE,
     DataArmSource,
     arm_hash,
     data_arm_refusal,
@@ -24,13 +25,14 @@ from goldbot.research.arms import Arm as SpecArm
 
 if TYPE_CHECKING:
     from goldbot.engine.exploration import Arm, ExplorationConfig
-    from goldbot.ops.accounts import Account
+    from goldbot.ops.accounts import Account, ExplorationArm
 
 log = logging.getLogger("goldbot.engine.exploration")   # the engine's logger, as before the move
 
 # EVIDENCE-AT-LOAD: the rule a sending row without an evidence reference is demoted under (`evidence_refusal`)
 EVIDENCE_RULE = "EVIDENCE-ONLY-ORDERS"
 DEMOTED_ACTION = "exploration_arm_demoted"   # journalled at start for each row demoted at load (`demote_at_load`)
+FAULT_RULE = "arm config fault"         # a row or registration the configuration rules refuse (`fault`)
 
 
 HASH_RULE = "arm hash mismatch"         # an ARM-SPEC row edited after it was frozen: entries refused (`_hash_checked`)
@@ -104,7 +106,7 @@ def data_arm_load(arm: Arm, arms: list[Arm], cohort: Collection[str], account: A
     "discovered"."""
     if account is None or arm.arm_id not in EVIDENCE_EXEMPT_DATA_ARMS:
         return None
-    ctl_id = (arm.spec.learning or {}).get("control")
+    ctl_id = arm.spec.learning.get("control") if isinstance(arm.spec.learning, dict) else None
     control = next((a.spec for a in arms if a.arm_id == ctl_id), None)
     reg = account.exploration.arms.get(arm.arm_id)
     source: DataArmSource = ("cohort" if arm.arm_id in cohort
@@ -115,8 +117,8 @@ def data_arm_load(arm: Arm, arms: list[Arm], cohort: Collection[str], account: A
 
 
 def demote_at_load(arms: list[Arm], cohort: Collection[str] = (), *, account: Account | None = None,
-                   from_spec: Collection[str] = (), now: pd.Timestamp | None = None
-                   ) -> tuple[list[Arm], dict[str, str]]:
+                   from_spec: Collection[str] = (), now: pd.Timestamp | None = None,
+                   faults: Mapping[str, str] | None = None) -> tuple[list[Arm], dict[str, str]]:
     """TWIN-LOAD-DEMOTE and EVIDENCE-AT-LOAD (trading-safety and quant reviews 2026-12-14): a row that could send from
     this load (`exit_policy.sends`; a retired row only as a member of the account's learning `cohort`, its one way
     back) and must not is kept configured with its entries refused (stamped `entry_refused`, as a hash-refused row
@@ -126,13 +128,14 @@ def demote_at_load(arms: list[Arm], cohort: Collection[str] = (), *, account: Ac
     the arms and the demoted ids -> why. Exits, the RiskGate and replay_only rows are untouched. `account` and
     `from_spec` (the ids loaded from config/exploration_arms.yaml) are what an exempt data arm is judged on
     (`data_arm_load`, ruling 2026-12-16); without them such a row is demoted; `now`: the day
-    its dates are judged on (default today)."""
+    its dates are judged on (default today). `faults` (arm id -> why, CONFIG-FAULT-STOPS-ENGINE) are demoted before
+    either rule, whatever their mode: a demoted row sends nothing, so it is no twin and needs no evidence."""
     def may_send(a: Arm) -> bool:
         return exit_policy.sends(a, cohort) and (not a.spec.retired or a.arm_id in cohort)
 
-    why: dict[str, str] = {}
+    why = {a.arm_id: faults[a.arm_id] for a in arms if a.arm_id in faults} if faults else {}
     for a in arms:
-        if may_send(a) and (refusal := evidence_refusal(a.spec, data_arm_load(a, arms, cohort, account, from_spec, now))):
+        if a.arm_id not in why and may_send(a) and (refusal := evidence_refusal(a.spec, data_arm_load(a, arms, cohort, account, from_spec, now))):
             why[a.arm_id] = refusal
     stamped = [_stamped(a, why[a.arm_id]) if a.arm_id in why else a for a in arms]
     for a, b in exit_policy.unlinked_twins(stamped, lambda x: exit_policy.sends(x, cohort) and x.arm_id not in why):
@@ -148,24 +151,84 @@ def _stamped(arm: Arm, why: str) -> Arm:
     return arm.model_copy(update={"spec": arm.spec.model_copy(update={"entry_refused": why})})
 
 
-def shared_rl_problems(registered: Collection[str], specs: Mapping[str, SpecArm]) -> list[str]:
+def fault(why: object) -> str:
+    """The refusal a row carries when `why` demotes it (CONFIG-FAULT-STOPS-ENGINE)."""
+    return f"{FAULT_RULE}: {why}; demoted at load, exits run (CONFIG-FAULT-STOPS-ENGINE)"
+
+
+def registered(acc: Account, spec: SpecArm, reg: ExplorationArm, demote_faults: bool) -> tuple[Arm, str | None]:
+    """`spec` under the account's registration of it, and the refusal its registration earns (None: none).
+
+    Finding CONFIG-FAULT-STOPS-ENGINE (trading-safety 2026-12-15): "each demotes (entries refused, journalled, exits run)
+    where a last good row exists". With `demote_faults` (the engine) a policy row registered with pyramid adds, or an RL
+    row with growth sizing, is a refusal; without it (the deploy preflight, CI, registration) it raises ValueError. A
+    learning row's sizing was never an error: a refusal either way. The arm keeps the parameters its positions are managed
+    by; only a policy row's `adds` are dropped, because it "never pyramids" (dp-v1 G3): no load ever accepted one with
+    adds, so no open pyramid group is its, and the block refuses two stop-movers on one ticket."""
+    from goldbot.engine.exploration import Arm as EngineArm
+    why, adds = None, reg.adds
+    if spec.rl_policy and (reg.sizing == "growth" or reg.adds):
+        # rl-v1 card 7 RL_ROW: "never in `growth_arms`", `adds: 0` (as a DP arm with adds)
+        why = f"{spec.id} on {acc.account_id}: an rl_policy arm is minimum-lot sizing with no pyramid adds (rl-v1 card 7)"
+    elif spec.policy_row and reg.adds:
+        kind = "deep_policy" if spec.deep_policy else "geo_policy"
+        why = f"{spec.id} on {acc.account_id}: a {kind} arm never pyramids (dp-v1 G3: one stop-mover per ticket)"
+    if why is not None:
+        if not demote_faults:
+            raise ValueError(why)
+        why, adds = fault(why), 0
+    elif spec.role == "learning" and (reg.sizing == "growth" or reg.adds):
+        # ADR 0061 amendment 2026-11-02: a learning arm trades the minimum lot, one unit (refused, kept configured)
+        why = (f"{LEARNING_RULE}: a learning arm takes no {'pyramid adds' if reg.adds else 'growth sizing'} (registered "
+               f"on {acc.account_id})")
+    assert reg.style is not None                # `config_for` drops a registration without one, as the account load does
+    return EngineArm(spec=spec, style=reg.style, control_share=reg.control_share, adds=adds, unit_lots=reg.unit_lots), why
+
+
+def block_faults(arms: list[Arm], cohort: Collection[str], base_specs: Mapping[str, SpecArm]) -> dict[str, str]:
+    """The rows `ExplorationConfig` would refuse the whole block for, arm id -> refusal (CONFIG-FAULT-STOPS-ENGINE): a
+    policy row that breaks its family's rules (`exit_policy.family_problems`), one the learning cohort names, and every
+    control of a pot whose fixed shares exceed 1 (no one of them is the wrong one)."""
+    out = {a.arm_id: policy_member([a.arm_id]) for a in arms if a.spec.policy_row and a.arm_id in cohort}
+    out = exit_policy.family_problems(arms, base_specs) | out
+    for style in sorted(over_shared(arms)):
+        out |= {a.arm_id: over_shares(style) for a in arms if a.style == style and a.control_share is not None}
+    return {i: fault(why) for i, why in out.items()}
+
+
+def over_shared(arms: Collection[Arm]) -> set[str]:
+    """The pots whose controls' fixed shares exceed 1."""
+    return {s for s in {a.style for a in arms} if sum(a.control_share or 0.0 for a in arms if a.style == s) > 1 + 1e-9}
+
+
+def over_shares(style: str) -> str:
+    return f"exploration controls' shares of the {style} pot exceed 1"
+
+
+def policy_member(ids: list[str]) -> str:
+    """dp-v1 G7 (TS LOW-5) / rl-v1 7a R7: the learning loss cap is skipped for a cohort member, so a DP, RL or GEO arm
+    never is one."""
+    return f"deep_policy / rl_policy arms {ids} are never learning cohort members (dp-v1 G7, rl-v1 7a R7)"
+
+
+def shared_rl_problems(registered: Collection[str], specs: Mapping[str, SpecArm]) -> dict[str, str]:
     """prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md section 3 condition 1 (trading-safety R3): a
     `SHARED_RL_ARMS` id (the ids `ops.accounts.shared_arm_problems` lets onto several variant accounts) registered here
     must be an `rl_policy: true` row, or a `control_mode: replay_only` control named in such a row's
     `learning.control`; else the in-code table would let a broker control or a plain arm run on several accounts.
-    One problem per id; `config_for` raises them at engine start. An id with no spec row is dropped by the load (it
+    Arm id -> its problem; `config_for` demotes those rows at engine start and raises them everywhere else. An id with no spec row is dropped by the load (it
     can send nothing) and is not judged here."""
     from goldbot.ops.accounts import SHARED_RL_ARMS
     named = {str((s.learning or {}).get("control")) for s in specs.values()
              if s.rl_policy and isinstance(s.learning, dict)}
-    out = []
+    out: dict[str, str] = {}
     for arm_id in sorted(set(registered) & SHARED_RL_ARMS):
         spec = specs.get(arm_id)
         if spec is None or spec.rl_policy:
             continue
         if not (spec.role == "control" and spec.control_mode == "replay_only" and arm_id in named):
-            out.append(f"shared rl-v1 id {arm_id} is neither an rl_policy row nor a replay_only control named in one's "
-                       "learning.control (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md)")
+            out[arm_id] = (f"shared rl-v1 id {arm_id} is neither an rl_policy row nor a replay_only control named in one's "
+                           "learning.control (prereg-amendment-2026-12-01-rl-rows-on-variant-accounts.md)")
     return out
 
 

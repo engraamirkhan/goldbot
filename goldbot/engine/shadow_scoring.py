@@ -886,7 +886,7 @@ def gate_eligible_arms(accounts: Any, *, sr_v4_bound: bool = False) -> dict[str,
     for acc in accounts:
         if not (acc.enabled and acc.model_gate and acc.mode == "demo" and acc.exploration.enabled):
             continue
-        cfg = exploration.config_for(acc)
+        cfg = exploration.config_for(acc, demote_faults=True)
         mine = out.setdefault(str(acc.broker), set())
         if cfg is None:
             continue

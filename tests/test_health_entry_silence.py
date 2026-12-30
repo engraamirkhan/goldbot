@@ -443,7 +443,7 @@ def _supply_from_config(monkeypatch: pytest.MonkeyPatch, arms: list[exploration.
     pots = {st: Pot(gbp=40, max_open=5) for st in {a.style for a in arms}}
     cfg = exploration.ExplorationConfig(enabled=True, arms=tuple(arms), cohort=cohort, pots=pots, learning_max_open=1,
                                         daily=DailyEntries(max_per_day=40, thin_control_fills=None))
-    monkeypatch.setattr(exploration, "config_for", lambda acc: cfg)
+    monkeypatch.setattr(exploration, "config_for", lambda acc, **k: cfg)
     s = es.supply_for(SimpleNamespace(mode="demo", broker=broker), ["5m", "15m", "1h"])  # type: ignore[arg-type]
     assert s is not None
     return s

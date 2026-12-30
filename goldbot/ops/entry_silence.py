@@ -193,7 +193,7 @@ def supply_for(acc: Account, timeframes_live: Sequence[str]) -> AccountSupply | 
     """The account's arms as the engine selects them at its start; None when it does not explore."""
     from goldbot.engine.exploration import SPEC_RULES, config_for, entry_refused, spec_retired
     from goldbot.research import arm_rules
-    cfg = config_for(acc)
+    cfg = config_for(acc, demote_faults=True)       # as the engine loads it: a fault is a demoted row, named below
     if cfg is None or not cfg.enabled:
         return None
     from goldbot.research.arm_rules_clock_hold import CLOCK_HOLD_RULES

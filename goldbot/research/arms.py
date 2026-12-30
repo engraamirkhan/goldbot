@@ -1601,9 +1601,10 @@ def load_arms(path: Path, *, check_hash: bool = True, live_class: bool = False, 
         out = []
         for i, row in enumerate(rows):
             try:
-                out.append(stamp_qualification(Arm.model_validate(row), root, registry, live_class=live_class,
-                                               now=now))
-            except ValueError as exc:                    # pydantic's ValidationError is a ValueError
+                arm = stamp_qualification(Arm.model_validate(row), root, registry, live_class=live_class, now=now)
+                arm_hash(arm)                            # params no hash can be taken of are a bad row too
+                out.append(arm)
+            except Exception as exc:                     # noqa: BLE001 - pydantic wraps a rule check's ValueError only
                 _reject(rejected, _row_name(row, i), path, exc)
         ids = [a.id for a in out]
         for dup_id in sorted({x for x in ids if ids.count(x) > 1}):
