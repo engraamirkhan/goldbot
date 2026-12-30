@@ -139,6 +139,7 @@ from goldbot.ops.checks.checkout_drift import (  # incident 2026-12-01 (register
 )
 from goldbot.ops.checks.compaction import check_compaction
 from goldbot.ops.checks.cpcv import check_cpcv_evidence
+from goldbot.ops.checks.deploy_slot import check_deploy_slot  # DEPLOY-SLOT-MISSED (registers it)
 from goldbot.ops.checks.discovery import check_discovery_last_run  # ADR 0090 SRE GO (registers it)
 from goldbot.ops.checks.dp_serving import (
     check_dp_serving,  # dp-v1 serving R2: DP on/off with its reason (registers it)
@@ -443,6 +444,7 @@ __all__ = [
     "check_feature_parity",
     "check_work_cycle",
     "check_host_idle",
+    "check_deploy_slot",
     "check_stop_coverage",
     "check_capped_reasons",
     "check_demo_floor",
@@ -789,6 +791,7 @@ NOTIFY_ON_WARN = ("daily_cap:", "weekly_cap:", "order_failed:", "backup_age", "b
                   "quote_age:",  # incident 2026-11-18/19: a traded symbol's quote stale in its open session
                   "rl_chain",  # rl-v1: a chain step left its mark pending (the day's fit skipped) or a posterior > 49 h
                   "bars:dukascopy",  # SRE review 12-09 C1: research bars stale past 8.5 d (a failed or throttled pull)
+                  "deploy_slot",  # DEPLOY-SLOT-MISSED: a planned deploy the host does not run
                   "work_cycle",  # CYCLE-SIGNIN-EXPIRY: the unattended cycle stopped, or its sign-in is about to end
                   "checkout_drift")  # incident 2026-12-01: brain and checkout_drift:mt5:<box>; tracked changes or a moved HEAD
 

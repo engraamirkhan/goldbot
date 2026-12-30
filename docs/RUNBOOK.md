@@ -509,7 +509,7 @@ to skip an optional step. You can run it again at any time: it only asks about w
 | 3 | Telegram bot token | @BotFather -> /newbot (section 2.8) |
 | 4 | Your Telegram user id (the only user who may approve) | message @userinfobot |
 | 5 | Dashboard owner email | your own address |
-| 6, 7 | optional: `anthropic-api-key`, `github-token` | console.anthropic.com; GitHub fine-grained token, Contents: read and write |
+| 6, 7 | optional: `anthropic-api-key`, `github-token` | console.anthropic.com; GitHub fine-grained token for this repository, with Contents: read and write (bar sync, trial registry), Issues: read and write (comments on #34), Dependabot alerts: read (the findings check of open alerts) |
 | 8 | Backups: namespace, region, bucket, restic password, writer keys | the console steps in 0.6 (skip now, run setup again later) |
 
 Secrets go only into the secret store: on these VMs `/opt/goldbot/state/.secrets.json`, readable only by the
@@ -786,6 +786,8 @@ and the rest still arrives. It never contains account numbers or emails.
   On Ubuntu 26.04 `timeout` is uutils', whose kill reaches only the check itself, not processes it started; the
   deploy uses GNU's `gnutimeout` (package `gnu-coreutils`) when present, and never waits on a leftover process
   either way (CI #591). Check with `command -v gnutimeout` after a rebuild on 26.04.
+* **A deploy planned for later is recorded on the brain, always** (DEPLOY-SLOT-MISSED). Nothing else can notice that it
+  did not run. Right after planning it: "Planned deploy missed" in section 6 has the command.
 * **What ran before runs after (incident 2026-10-20).** Before it stops anything, goldbot-deploy records the units
   that are active. One unit that fails to start never keeps the others down. A rollback starts only those units, and
   after any rollback (successful or not) starts each of them again that is not active; the record (and Telegram) ends
@@ -1542,7 +1544,7 @@ Other secrets: each command asks `value for <key>` and hides what you type.
 | --- | --- | --- | --- |
 | `telegram-bot-token` | `.\.venv\Scripts\python -m goldbot.ops.accounts set telegram-bot-token` | `goldbot-telegram` | The Telegram service stops at start with "no telegram-bot-token in the keyring". |
 | `anthropic-api-key` | `.\.venv\Scripts\python -m goldbot.ops.accounts set anthropic-api-key` | `goldbot-scheduler` (staff agents), `goldbot-news` (headline scoring) | Staff agents are off; headlines are kept but not scored, so there is no news-shock blackout (calendar blackouts still work). |
-| `github-token` | `.\.venv\Scripts\python -m goldbot.ops.accounts set github-token` | `goldbot-scheduler` (bar refresh from `data-v1`, shared trial registry on `research-v1`) | The trial registry stays local to the VPS. Use a GitHub token for `engraamirkhan/goldbot` that can read and write release assets (Contents: read and write). The findings register also needs Dependabot alerts: read, else its update check reads "can't check". |
+| `github-token` | `.\.venv\Scripts\python -m goldbot.ops.accounts set github-token` | `goldbot-scheduler` (bar refresh from `data-v1`, shared trial registry on `research-v1`) | The trial registry stays local to the VPS. Use a GitHub token for `engraamirkhan/goldbot` that can read and write release assets (Contents: read and write). Comments on issue #34 need Issues: read and write. The findings register also needs Dependabot alerts: read, else its update check reads "can't check". |
 
 **Retired keys (ADR 0066): delete them after the cleanup release is deployed.** `tradingview-sessionid`,
 `tradingview-sessionid-sign`, `tradingview-webhook-secret` and `tradingview-ideas-cookie` are read by nothing any
@@ -2958,6 +2960,11 @@ leaves out the page cache; the provider's own reading is probably 2 to 3 points 
 | warn `can't check` | `systemctl status sysstat-collect.timer` and `ls -l /var/log/sysstat` on the brain. On a rebuilt host: `sudo apt-get install -y sysstat && sudo systemctl enable --now sysstat sysstat-collect.timer sysstat-summary.timer`, then 7 days to fill. |
 | ok | Nothing. |
 
+**The trend.** The first health pass of each week (from Monday 00:00 UTC) that has a full 7 days stores the three values in
+`state/health_outages.db` (table `host_use_weekly`, in the nightly backup). Read them, oldest first:
+`sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.host_use'`. `weekly value not stored` in the
+health line: the disk is full or the file is damaged; the week is stored by the next pass that can.
+
 No Telegram alert is sent, since nothing on the brain clears it; the daily digest lists it. **While it warns**, check once a week that:
 1. `goldbot run health | grep -E 'backup_age|restore_drill|object_storage|deadman'` is all `OK`. The backup is what a
    rebuild starts from, and the outside alert is what tells you the host is gone.
@@ -2968,6 +2975,39 @@ is only stopped, try to start it once. If that is refused, rebuild: 0.6, "Restor
 free A1 host (0.2; capacity is often short, so try each availability domain). The 1 hour target is not proven ("Rebuild
 drill"). With no engine running and no position open, no trade waits for it; if either is not true, first check the
 positions in MT5, because time and weekend exits do not run while the brain is down.
+
+### Planned deploy missed (`deploy_slot:<host>`)
+
+A deploy planned for later is only noticed when it is recorded. Record it on the brain as soon as it is planned (the
+record starts nothing, it only watches):
+
+```bash
+sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.deploy_slot plan <40-hex sha> --at 2026-12-10T21:00Z --host brain'
+```
+
+Repeat `--host` for more hosts: `brain`, or an MT5 box by its name in the drift list (`goldbot-drift-<name>`; a wrong name
+prints the list). `show` lists the open plans, `cancel <host>` ends one. A host has one open plan: a new one replaces it.
+**A planned rollback is not covered**: the check asks whether the host has the version, and a newer one always does, so `plan`
+refuses a version the host already has. Check a rollback by hand.
+
+30 minutes after the time, health compares the version with what the host runs. Time inside a restart hold does not count:
+the brain's opens and Friday evening while an account has its box, and Mon-Fri 07:00-21:00 UTC for a box. A miss is told
+on Telegram once it held for the usual alert window (about 5 minutes) and in a comment on issue #34, whether or not
+Telegram delivered it (at most 3 tries, and none after a lost answer, so it is never posted twice). A box recorded as reclaimed (0.3f) is never judged and its plan ends.
+
+| `deploy_slot` says | Do |
+| --- | --- |
+| ok `planned for ...; judged at ...` | Nothing: the time is ahead. |
+| warn `did not run on <host> ... no attempt recorded` | Whatever was to start it never did (a sleeping machine, a lost timer). Check that the version is still wanted, then deploy it now (0.5) or plan it again. |
+| warn `... last attempt: refused` or `rolled_back` | Read the reason in the deploy message on Telegram, or in `state/deploys.jsonl`. Fix it and deploy, or cancel the plan. |
+| warn `... no finished deploy of it is recorded` | The files moved but goldbot-deploy never finished: `journalctl -u goldbot-deploy -n 100`, then "Checkout drift". |
+| warn `can't check ... git here does not know a commit` | Usual when nothing ever fetched the version: it runs what the line says. Treat it as not run. |
+| `a deploy ... is in progress or just ended` | Wait: the line keeps its earlier status until the deploy is settled. |
+| warn `can't check ... its commit cannot be read` | A box: see "Checkout drift". The brain: `git -C /opt/goldbot rev-parse HEAD` as the goldbot user. |
+
+The warning ends when a finished deploy put the version or a newer one on the host, or when the plan is replaced or cancelled. A version you
+approved on Telegram needs no plan: health `deploy_approval` fails after 15 minutes when the timer did not apply it, and
+that alert is posted on issue #34 too.
 
 ### Order not confirmed
 

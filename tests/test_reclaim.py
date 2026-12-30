@@ -223,3 +223,34 @@ def test_the_marker_table_is_the_outage_databases(tmp_path):
     reclaim.mark(tmp_path, B, "provider-reclaimed", now=NOW)
     con = sqlite3.connect(tmp_path / reclaim.RECLAIM_FILE)
     assert con.execute("SELECT account, cause FROM host_reclaim").fetchall() == [(B, "provider-reclaimed")]
+
+
+def test_a_box_listed_under_its_accounts_name_is_skipped_too_without_an_ssh(tmp_path, monkeypatch):
+    """The brain's drift list names boxes by account while the records name them by alias (found 2026-12-30: three
+    standing "can't check" lines, an ssh per box every 10 min)."""
+    from goldbot.ops.checks import mt5_terminal
+    conf = tmp_path / "drift.conf"
+    conf.write_text(f"Host goldbot-drift-{B}\nHost goldbot-drift-icm-demo\n")
+    monkeypatch.setattr(checkout_drift, "DRIFT_SSH_CONFIG", conf)
+    seen: list[str] = []
+
+    def fetch(alias: str, config: Path, spawn: object = None) -> bytes:
+        seen.append(alias)
+        raise checkout_drift.CantCheck("ssh failed")
+    monkeypatch.setattr(checkout_drift, "fetch_report", fetch)
+
+    def lines(ctx: health.HealthContext) -> dict[str, str]:
+        checkout_drift._MT5_CACHE.clear()
+        checkout_drift._RAW_CACHE.clear()
+        seen.clear()
+        got = health.check_checkout_drift_mt5(ctx) or []
+        assert mt5_terminal.check_mt5_terminal(ctx) is None
+        return {c.name: c.status for c in got}
+    demo, b = "checkout_drift:mt5:icm-demo", f"checkout_drift:mt5:{B}"
+    reclaim.mark(tmp_path, B, "provider-stopped", box="mt5-probe2", now=NOW)
+    assert lines(_ctx(tmp_path, down={B})) == {demo: "warn"} and seen == ["goldbot-drift-icm-demo"]
+    both = {demo: "warn", b: "warn"}
+    assert lines(_ctx(tmp_path, down=set())) == both                        # rebuilt: its bridge answers again
+    assert lines(_ctx(tmp_path, down={B}, live=True)) == both               # real money is never hidden by a record
+    reclaim.clear(tmp_path, B)
+    assert lines(_ctx(tmp_path, down={B})) == both                          # unreachable without a record

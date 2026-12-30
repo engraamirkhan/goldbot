@@ -22,7 +22,12 @@ MAX_BODY = 60_000
 
 
 class GitHubError(RuntimeError):
-    """A request to the GitHub API failed (status, network or a malformed answer)."""
+    """A request to the GitHub API failed (status, network or a malformed answer). `status`: the HTTP error status GitHub
+    answered with; None when no complete answer came, so a write may have been accepted."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class IssueSink(Protocol):
@@ -50,7 +55,7 @@ class GitHubIssues:
             with urllib.request.urlopen(req, timeout=self.timeout_s) as r:   # noqa: S310 - fixed https host
                 return json.loads(r.read() or b"null")
         except urllib.error.HTTPError as exc:
-            raise GitHubError(f"GitHub {method} {path}: HTTP {exc.code}") from None
+            raise GitHubError(f"GitHub {method} {path}: HTTP {exc.code}", exc.code) from None
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             raise GitHubError(f"GitHub {method} {path}: {type(exc).__name__}") from None
 

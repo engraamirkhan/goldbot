@@ -12,11 +12,14 @@ percentile of each and reads the undefined ones the low way, so it warns early r
            library that leaves out the cache and reclaimable slab only, so its reading should be a few points higher
   network  the busier direction of the busiest interface, against 1 Gbps per OCPU (the A1 shape's bandwidth)
 
-The history is the host's own sysstat (one sample per 10 min, 7 days kept): nothing new is sampled or stored. These are
+The history is the host's own sysstat (one sample per 10 min, 7 days kept): nothing new is sampled. These are
 10-minute averages, not the provider's own metrics, which the brain has no credentials to read.
 
   warn  every metric's 95th percentile is under LIMIT_PCT, or the history is missing, stale or short ("can't check")
   ok    at least one is at or above it: the instance is not idle by the rule
+
+The three values are kept once a week, so the trend can be read (goldbot/ops/host_use.py); a week that could not be
+stored is said in the line and never changes its status.
 
 Absent off the provider's hosts. Never FAIL and not in health.NOTIFY_ON_WARN: it is a standing risk, not an outage, and
 no action on the brain clears it (never make load up). Losing the host is told by the outside dead-man alert.
@@ -25,6 +28,7 @@ from __future__ import annotations
 
 import json
 import math
+import sqlite3
 import subprocess
 from datetime import timedelta
 from pathlib import Path
@@ -33,6 +37,7 @@ from typing import TYPE_CHECKING, Any, Callable, Sequence
 import pandas as pd
 
 from goldbot.base import FrozenRecord, UtcTimestamp
+from goldbot.ops import host_use
 from goldbot.ops.checks._base import Check, _age
 from goldbot.ops.checks.registry import BLOCK_TAIL, register_check
 
@@ -120,6 +125,10 @@ def check_host_idle(ctx: HealthContext) -> Check | None:
     use = {"cpu": p95([s.cpu for s in got]), "memory": p95([s.memory for s in got]),
            "network": p95([s.network for s in got])}
     msg = "7-day 95th percentile: " + ", ".join(f"{k} {v:.1f}%" for k, v in use.items())
+    try:
+        host_use.store(ctx.state_dir, ctx.now, len(got), use)
+    except (sqlite3.Error, OSError) as exc:
+        msg += f" (weekly value not stored: {type(exc).__name__})"
     if all(v < LIMIT_PCT for v in use.values()):
         return Check(name=NAME, status="warn", reason=f"{msg}: all under the provider's {LIMIT_PCT:.0f}% idle limit, so "
                                                       f"it may reclaim this free host; {HOW}")

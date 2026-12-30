@@ -263,7 +263,8 @@ class Wizard:
              lambda: self.optional_secret("anthropic-api-key", "Anthropic API key")),
             ("GitHub token (optional)", """
                 Lets the server refresh bar history and share the trial registry. Where: github.com -> Settings ->
-                Developer settings -> Fine-grained tokens, repository engraamirkhan/goldbot, Contents: read and write.
+                Developer settings -> Fine-grained tokens, repository engraamirkhan/goldbot, Contents: read and write,
+                Issues: read and write, Dependabot alerts: read.
                 Without it: the trial registry stays on this server.""",
              lambda: self.optional_secret("github-token", "GitHub token")),
             ("Backups (restic keys and bucket)", """
