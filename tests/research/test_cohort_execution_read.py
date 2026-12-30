@@ -9,6 +9,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -131,7 +132,7 @@ def _rows(m: Any, metric: str) -> dict[str, Any]:
 
 
 def _report(m: Any, trusted: bool | None = True) -> dict[str, Any]:
-    return R.report(m, trusted=trusted, sums={"aux.db": "0" * 64}, commit="unknown")
+    return R.report(m, stops=R.StopTest(trusted=trusted, stop_exits=41), sums={"aux.db": "0" * 64}, commit="unknown")
 
 
 # ------------------------------------------------------------------------------------------------------ definitions
@@ -370,15 +371,51 @@ def test_a_cell_on_one_day_has_no_interval(world):
 
 def test_untrusted_broker_stops_are_reported_as_a_demo_artefact(world):
     world.many(30, reason="stop", over=0.0)
-    assert R.stops_trusted(world.db) is False
+    assert R.stops_trusted(world.db) == R.StopTest(trusted=False, stop_exits=30)
     text = R.render_report(_report(world.measure(), trusted=False))
     assert "Demo artefact, not a measurement" in text and "overshoot part of these costs is a demo artefact" in text
 
 
 def test_measured_broker_stops_are_trusted(world):
     world.many(30, reason="stop", over=0.2)
-    assert R.stops_trusted(world.db) is True
-    assert "artefact" not in R.render_report(_report(world.measure()))
+    assert R.stops_trusted(world.db) == R.StopTest(trusted=True, stop_exits=30)
+    text = R.render_report(_report(world.measure()))
+    assert "**trusted**, 41 stop exits" in text and "Demo artefact, not" not in text
+
+
+def test_too_few_broker_stops_read_not_tested(world):
+    assert R.stops_trusted(world.db) == R.StopTest(trusted=None, stop_exits=0)
+    world.many(19, reason="stop", over=0.0)
+    assert R.stops_trusted(world.db) == R.StopTest(trusted=None, stop_exits=19)
+    text = R.render_report(_report(world.measure(), trusted=None))
+    assert "**not tested**, 41 stop exits" in text and "Demo artefact, not" not in text
+
+
+def test_the_interval_is_cost_of_records_day_clustered_t_on_unequal_days(world):
+    for i in range(36):                                            # 1, 2, ... 8 fills a day over 8 trading days
+        d = int((np.sqrt(8 * i + 1) - 1) // 2)
+        world.fill(at=LONDON + pd.Timedelta(days=d + (2 if d >= 4 else 0), minutes=i), slip=0.01 * (i % 7) + 0.05 * d,
+                   r1=0.01 * i)
+    rep = _report(world.measure())
+    assert rep["interval"] == {"method": "t(G-1) x max(CR1, CR2)", "cluster": "opportunity day 22:00 UTC", "level": 0.95}
+    assert "bootstrap" not in rep
+    for metric in (R.ENTRY_SLIP, R.GAP):
+        rows = sorted(_rows(world.measure(), metric).values(), key=lambda r: r.ref)
+        days = np.array([r.day for r in rows])
+        assert sorted(np.unique(days, return_counts=True)[1]) == list(range(1, 9))
+        [c] = _cells(rep, metric)
+        assert c["ci95"] == pytest.approx(cor.day_clustered_ci(np.array([r.value for r in rows]), days)[1:])
+        if metric == R.GAP:
+            assert c["r1_ci95"] == pytest.approx(cor.day_clustered_ci(np.array([r.r1 for r in rows]), days)[1:])
+
+
+def test_fills_with_no_commission_charged_are_counted_and_the_limit_is_stated(world):
+    world.fill(commission=0.0)
+    world.fill()
+    world.fill(limits_epoch=None)
+    m = world.measure()
+    assert m.counts["fills_with_zero_commission"] == {"unlimited": 1, "capped": 0}
+    assert "goldbot/execution/deals.py" in R.render_report(_report(m))
 
 
 # ------------------------------------------------------------------------------------------------------- counts mode
@@ -465,35 +502,73 @@ def _read(world: World, args: list[str], out: Path, now: str = "2027-01-05", sha
     return R.run_read(Path(args[1]), Path(args[3]), out_dir=out, inputs_sha256=sha, now=pd.Timestamp(now, tz="UTC"))
 
 
+NAMES = ("cohort-execution-read.md", "cohort-execution-read.json")
+
+
 def test_the_read_is_deterministic_and_done_once(world, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(R, "checkout_problem", lambda: None)
     for i in range(40):
         world.fill(at=LONDON + pd.Timedelta(days=i % 3, minutes=i), slip=0.01 * i, r1=0.01 * i)
     args = world.save()
     first = _report(world.measure())
-    assert _read(world, args, tmp_path / "a") == 0
     world.legs.reverse()                                          # the order of the rows never matters
     assert _report(world.measure()) == first
-    assert _read(world, args, tmp_path / "b") == 0
-    names = ("cohort-execution-read.md", "cohort-execution-read.json")
-    assert all((tmp_path / "a" / n).read_bytes() == (tmp_path / "b" / n).read_bytes() for n in names)
-    rep = json.loads((tmp_path / "a" / names[1]).read_text())
+    for d in ("a", "b"):
+        monkeypatch.setattr(R, "REPORT_DIR", tmp_path / d)
+        assert _read(world, args, tmp_path / d) == 0
+        assert sorted(p.name for p in (tmp_path / d).iterdir()) == sorted(NAMES)
+    assert all((tmp_path / "a" / n).read_bytes() == (tmp_path / "b" / n).read_bytes() for n in NAMES)
+    rep = json.loads((tmp_path / "a" / NAMES[1]).read_text())
     assert re.fullmatch(r"[0-9a-f]{40}", rep["git_commit"]) and set(rep["inputs"]) > {"aux.db"}
     c = next(c for c in rep["cells"] if c["metric"] == R.ENTRY_SLIP)
     assert c["ci95"][0] < c["mean"] < c["ci95"][1]
-    text = capsys.readouterr()
-    assert _numbers(text.out) == set()                            # the figures go to the report, not the terminal
-    assert _read(world, args, tmp_path / "a") == 2 and "once" in capsys.readouterr().err
+    assert _numbers(capsys.readouterr().out) == set()             # the figures go to the report, not the terminal
+    assert _read(world, args, tmp_path / "b") == 2 and "once" in capsys.readouterr().err
 
 
-def test_the_read_is_refused_late_unmerged_or_on_other_inputs(world, tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("dies_at", [0, 1])
+def test_a_crash_while_writing_never_blocks_the_rerun(world, tmp_path, monkeypatch, dies_at):
+    monkeypatch.setattr(R, "checkout_problem", lambda: None)
+    monkeypatch.setattr(R, "REPORT_DIR", tmp_path / "r")
     world.fill()
     args = world.save()
-    monkeypatch.setattr(R, "checkout_problem", lambda: "HEAD is not on origin/main")
-    assert _read(world, args, tmp_path / "o") == 2 and "origin/main" in capsys.readouterr().err
+    real, calls = R.os.replace, []
+
+    def replace(a: Path, b: Path) -> None:
+        calls.append(b)
+        if len(calls) == dies_at + 1:
+            raise OSError("disk")
+        real(a, b)
+    monkeypatch.setattr(R.os, "replace", replace)
+    with pytest.raises(OSError, match="disk"):
+        _read(world, args, tmp_path / "r")
+    assert not (tmp_path / "r" / NAMES[0]).exists()
+    monkeypatch.setattr(R.os, "replace", real)
+    assert _read(world, args, tmp_path / "r") == 0
+    assert sorted(p.name for p in (tmp_path / "r").iterdir()) == sorted(NAMES)
+
+
+def test_a_failed_render_writes_nothing(world, tmp_path, monkeypatch):
     monkeypatch.setattr(R, "checkout_problem", lambda: None)
+    monkeypatch.setattr(R, "REPORT_DIR", tmp_path / "r")
+    monkeypatch.setattr(R, "render_report", lambda rep: 1 // 0)
+    world.fill()
+    with pytest.raises(ZeroDivisionError):
+        _read(world, world.save(), tmp_path / "r")
+    assert not (tmp_path / "r").exists()
+
+
+def test_the_read_is_refused_late_unmerged_elsewhere_or_on_other_inputs(world, tmp_path, monkeypatch, capsys):
+    assert R.REPORT_DIR == ROOT / "docs" / "research"
+    world.fill()
+    args = world.save()
+    monkeypatch.setattr(R, "checkout_problem", lambda: None)
+    assert _read(world, args, tmp_path / "o") == 2 and "docs/research" in capsys.readouterr().err
+    monkeypatch.setattr(R, "REPORT_DIR", tmp_path / "o")
     assert _read(world, args, tmp_path / "o", now="2027-01-15") == 2 and "not read" in capsys.readouterr().err
     assert _read(world, args, tmp_path / "o", sha="0" * 64) == 2 and "inputs" in capsys.readouterr().err
+    monkeypatch.setattr(R, "checkout_problem", lambda: "HEAD is not on origin/main")
+    assert _read(world, args, tmp_path / "o") == 2 and "origin/main" in capsys.readouterr().err
     assert not (tmp_path / "o").exists()
     with pytest.raises(SystemExit):
         R.main([*args, "--read"])                                 # never without the counted inputs' hash

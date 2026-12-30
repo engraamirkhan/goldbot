@@ -9,8 +9,9 @@ listed in AMBIGUITIES below, and those are printed in the report. Two modes:
   type only, and the output tree is refused when it holds anything but integers under allowlisted names
   (`assert_counts_only`).
 * `--read` (once, by the research-director, after the quant-reviewer's approval, by 2027-01-08): computes the metrics
-  and writes `cohort-execution-read.md` and `.json` in `--out`. Refused on or after 2027-01-15, from an uncommitted or
-  unmerged checkout, on inputs other than the ones counted (`--inputs-sha256`), and when the report exists.
+  and writes `cohort-execution-read.md` and `.json` in this checkout's docs/research (any other `--out` is refused).
+  Refused on or after 2027-01-15, from an uncommitted or unmerged checkout, on inputs other than the ones counted
+  (`--inputs-sha256`), and when the report exists.
 
 Both modes read copies: aux.db through the SQLite backup API from an immutable read-only connection (refused with a
 live WAL), and the account's `exit_fills` parts, in a private temp directory deleted after. The inputs are hashed
@@ -32,6 +33,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import re
 import shutil
 import sqlite3
@@ -62,6 +64,8 @@ from goldbot.research.evidence_exclusions import excluded, unlimited_market_stat
 from goldbot.research.exploration_data import REPLAY_V1, REPLAY_V2, fill_replay_pairs
 
 NOTE = "docs/research/note-2026-12-24-g3-cohort-basis.md"
+ADDENDUM = "docs/research/addendum-2026-12-30-cohort-read-rulings.md"
+REPORT_DIR = Path(REPO_ROOT) / "docs" / "research"                     # the one place of the report: the read is once
 SCRIPT = "scripts/research/cohort_execution_read.py"
 ACCOUNT, BROKER = "icm-probe", "icm"
 BROKER_HOSTS = {"icm-probe": "icm", "icm-demo": "icm"}                 # the broker's stop exits, for `trusted` only
@@ -90,26 +94,36 @@ AMBIGUITIES = (
     "Non-positive spread at send: a quote error by cost_of_record.py (quant F4), so the fill is left out of entry "
     "slippage and cost per fill and counted. The note does not name it.",
     "Stale decision quote: the note names stop_legs=False only, so the optional stale-quote rule of cost_of_record.py "
-    "is not applied.",
+    "is not applied. It could touch only exits that are neither initial stops nor targets; its effect is unknown.",
     "Moved stop: a stop exit more than 0.50 USD better than the initial stop is not overshoot (cost_of_record.py); its "
     "leg is exit slippage of kind stop.",
     "A leg stamped while the market is closed is left out everywhere: a closed-market exit is a missing exit part of "
     "cost per fill, and a closed-market entry leaves the fill out of entry slippage, cost per fill and the gap.",
     "A fill with several exit legs has no single exit slippage: its exit part is missing for cost per fill, and each "
     "leg counts on its own in exit slippage.",
-    "A fill whose fill price was never recorded (an adopted order) is left out of stop overshoot too, as "
-    "cost_of_record.py leaves it out, although its overshoot could be computed from the send quote.",
+    "Stop exit with no recorded fill price. The one such fill (Z3D, adopted) is left out of overshoot, as in "
+    "cost_of_record.py. Its exit leg is also left out of exit slippage, because the note bars initial-stop exits there; "
+    "cost_of_record.py itself would keep that leg. The fill is counted in both places.",
     "A cohort arm's fill of evidence class explore_sample (a candidate the model gate had rejected, sent as a sample) "
     "is in the note's population by its account, arm and taken = 1, so it is kept and counted.",
-    "Interval: the note fixes a day-clustered 95 % interval, not its method. It is the percentile bootstrap of "
-    "cost_of_record.clustered_means over whole opportunity days (22:00 UTC; send day for entry metrics and the gap, "
-    "exit day for exit metrics), its seed and resamples. replay_parity.py uses a normal interval instead.",
-    "Trusted: cost_of_record.py's test on all gold stop exits of the broker (icm-probe and icm-demo) in the window.",
+    "Interval: the note fixes a day-clustered 95 % interval, not its method. It is cost_of_record.day_clustered_ci: the "
+    "mean +/- t(G-1) x the wider of the CR1 and CR2 errors over G opportunity days (22:00 UTC). The day is the send day "
+    "for entry slippage, cost per fill and the gap, and the exit day for exit slippage and overshoot. A one-day cell "
+    "has none.",
+    "Trusted: cost_of_record.py's test on all gold stop exits of the broker (icm-probe and icm-demo) in the window. It "
+    "labels overshoot, and the overshoot part of cost per fill, as a demo artefact and removes no figure.",
     "Tier-1 column: the disclosure lists overshoot, slippage and the gap; the note says each cell, so cost per fill "
-    "has it too. A fill with no blackout tag is counted as unread.",
+    "has it too. Its sides have no 30-fill floor and are never quoted as a cell's figure. A fill with no "
+    "blackout tag is counted as unread.",
     "r1 is shown on the r2 pairs that also have an r1 label.",
     "taken = 1 is the candidate row's: a ledger fill without a taken candidate row is excluded and counted.",
     "An r2 label whose replay never entered is 0 R; fill_replay_pairs keeps such a pair, so it is kept and counted.",
+    "The nightly learner's in-memory held-out rule is not applied; on the counted snapshot it holds out no fill.",
+)
+LIMITS = (
+    "Commission: the engine's deal reader (goldbot/execution/deals.py) takes a commission missing on only some of a "
+    "position's deals as zero, so a stored commission, and with it cost per fill and the fill label, could be "
+    "understated. Such a fill cannot be told apart in the store; fills whose whole commission is zero are counted.",
 )
 LABEL_COSTS = ("commission", "swap", "currency_rate")
 
@@ -372,6 +386,7 @@ def booked_cost(r: ExplorationRecord) -> float | None:
 def measure_costs(fills: Sequence[tuple[ExplorationRecord, str]], legs: Mapping[str, Sequence[Leg]], out: Sink) -> None:
     """Entry slippage, exit slippage, stop overshoot and cost per fill of every fill, each missing part counted."""
     for r, epoch in fills:
+        out.count("fills_with_zero_commission", epoch, n=int(_num(r.commission) == 0.0))
         cid, tf, mine = r.client_order_id, ARM_TF[r.arm_id], legs.get(r.client_order_id, ())
         cell: dict[str, Any] = {"epoch": epoch, "tf": tf, "ref": cid, "window": news_window(r)}
         at_stop, over = initial_stop_overshoot(r)
@@ -556,12 +571,11 @@ class Cell(FrozenRecord):
     label_cost_missing: int | None = None
 
 
-def day_interval(values: np.ndarray, days: np.ndarray, name: str) -> tuple[float, float] | None:
-    """The 95 % percentile bootstrap over whole days, seeded by the cell's own name (independent of other cells)."""
+def day_interval(values: np.ndarray, days: np.ndarray) -> tuple[float, float] | None:
+    """The 95 % interval of `cost_of_record.day_clustered_ci`; None on one day (that function then returns the mean)."""
     if len(np.unique(days)) < 2:
         return None
-    rng = np.random.default_rng([cor.SEED, int.from_bytes(hashlib.sha256(name.encode()).digest()[:4], "big")])
-    lo, hi = np.percentile(cor.clustered_means(values, days, rng, cor.RESAMPLES), [2.5, 97.5])
+    _, lo, hi = cor.day_clustered_ci(values, days, 0.95)
     return float(lo), float(hi)
 
 
@@ -580,33 +594,43 @@ def read_cell(key: Key, rows: Sequence[Row]) -> Cell:
         ok = ~np.isnan(r1)
         extra = {"r1_n": int(ok.sum()), "label_cost_missing": sum(r.label_cost_missing for r in rows)}
         if ok.any():
-            extra |= {"r1_mean": float(r1[ok].mean()), "r1_ci95": day_interval(r1[ok], days[ok], "/".join((*key, "r1")))}
+            extra |= {"r1_mean": float(r1[ok].mean()), "r1_ci95": day_interval(r1[ok], days[ok])}
     return Cell(**base, readable=True, days=len(np.unique(days)), mean=float(v.mean()),
-                ci95=day_interval(v, days, "/".join(key)),
+                ci95=day_interval(v, days),
                 tier1={w: Split(n=int((side == w).sum()), mean=float(v[side == w].mean()) if (side == w).any() else None)
                        for w in ("in", "out", "unread")}, **extra)
 
 
-def stops_trusted(db: Database) -> bool | None:
-    """cost_of_record.py's own test over the broker's pooled gold stop exits; None when it has no fill to test."""
+class StopTest(FrozenRecord):
+    """cost_of_record.py's test of the broker's stop exits: `trusted` None when it had too few to test."""
+    trusted: bool | None
+    stop_exits: int
+
+
+def stops_trusted(db: Database) -> StopTest:
+    """That file's own test over the broker's pooled gold stop exits (it needs MIN_STOPS_FOR_TRUST of them)."""
     with db.connection() as conn:
         fr = cor.read_frames(conn, {}, BROKER_HOSTS, SINCE, UNTIL, stop_legs=False)
     if fr.entries.empty:
-        return None
+        return StopTest(trusted=None, stop_exits=0)
     table = cor.build_table(fr, version="cohort-read", window_utc=(str(SINCE), str(UNTIL)), resamples=1)
     cell = table["cells"].get(cor.cell_key(BROKER, GOLD))
-    return None if cell is None else bool(cell[cor.ALL]["overshoot_trusted"])
+    n = 0 if cell is None else int(cell[cor.ALL]["n_stop_exits"])
+    return StopTest(trusted=bool(cell[cor.ALL]["overshoot_trusted"]) if cell and n >= cor.MIN_STOPS_FOR_TRUST else None,
+                    stop_exits=n)
 
 
-def report(m: Sink, *, trusted: bool | None, sums: Mapping[str, str], commit: str) -> dict[str, Any]:
+def report(m: Sink, *, stops: StopTest, sums: Mapping[str, str], commit: str) -> dict[str, Any]:
     if not m.keep_values:
         raise Refused("a counts-only pass holds no value to report")
     cells = [read_cell(k, rows) for k, rows in by_cell(m.rows).items()]
     readable = {(c.metric, c.epoch) for c in cells if c.readable}
-    return {"note": NOTE, "script": SCRIPT, "git_commit": commit, "inputs_sha256": combined(sums),
+    return {"note": NOTE, "addendum": ADDENDUM, "script": SCRIPT, "git_commit": commit, "inputs_sha256": combined(sums),
             "inputs": dict(sorted(sums.items())), "window_utc": [SINCE.isoformat(), UNTIL.isoformat()],
-            "min_fills": MIN_FILLS, "bootstrap": {"seed": cor.SEED, "resamples": cor.RESAMPLES, "cluster": "day"},
-            "stop_overshoot_trusted": trusted, "not_readable": [f"{x} / {e}" for x in METRICS for e in EPOCHS
+            "min_fills": MIN_FILLS,
+            "interval": {"method": "t(G-1) x max(CR1, CR2)", "cluster": "opportunity day 22:00 UTC", "level": 0.95},
+            "stop_overshoot_trusted": stops.trusted, "stop_exits_tested": stops.stop_exits, "limits": list(LIMITS),
+            "not_readable": [f"{x} / {e}" for x in METRICS for e in EPOCHS
                                                                  if (x, e) not in readable],
             "ambiguities": list(AMBIGUITIES),
             "counts": {t: dict(sorted(c.items())) for t, c in sorted(m.counts.items())},
@@ -624,6 +648,7 @@ def _ci(x: Sequence[float] | None) -> str:
 def render_report(rep: Mapping[str, Any]) -> str:
     """The markdown of `report`. A cell that is not readable shows its count and nothing else."""
     artefact = rep["stop_overshoot_trusted"] is False
+    verdict = {True: "trusted", False: "not trusted (a demo artefact)", None: "not tested"}[rep["stop_overshoot_trusted"]]
     out = ["# The icm-probe cohort's execution-cost read", "",
            f"Basis: `{NOTE}`. Script: `{SCRIPT}` at `{rep['git_commit']}`. Inputs sha256 `{rep['inputs_sha256']}` "
            "(each file in the JSON). K 0.", "",
@@ -632,7 +657,8 @@ def render_report(rep: Mapping[str, Any]) -> str:
            "results. r2 is charged partly from the broker's own earlier fills with a floor at zero, so a small gap is "
            "partly built in and a gap in the fills' favour is partly expected.", "",
            "Adverse is positive for costs (USD per oz). The gap is fill R minus r2 R: positive means the fill did "
-           f"better than its replay. A cell needs {MIN_FILLS} legs of its own; intervals are descriptive.", ""]
+           f"better than its replay. A cell needs {MIN_FILLS} legs of its own; intervals are descriptive.", "",
+           f"Broker stop exits (cost_of_record.py's test): **{verdict}**, {rep['stop_exits_tested']} stop exits.", ""]
     for metric in METRICS:
         out += [f"## {metric[0].upper()}{metric[1:]} ({UNITS[metric]})", ""]
         if metric == OVERSHOOT and artefact:
@@ -666,7 +692,9 @@ def render_report(rep: Mapping[str, Any]) -> str:
     out += ["## Counts", ""]
     for name, table in rep["counts"].items():
         out += [f"### {name}", "", "| what | rows |", "|---|---|", *(f"| {k} | {n} |" for k, n in table.items()), ""]
-    out += ["## Readings the note leaves open", "", *(f"- {a}" for a in rep["ambiguities"]), ""]
+    out += ["## Limits", "", *(f"- {a}" for a in rep["limits"]), ""]
+    out += ["## Readings the note leaves open", "", f"Ruled before any result in `{ADDENDUM}`.", "",
+            *(f"- {a}" for a in rep["ambiguities"]), ""]
     return "\n".join(out)
 
 
@@ -698,7 +726,7 @@ def checkout_problem() -> str | None:
 
 
 def _load(state_dir: Path, data_root: Path, *, keep_values: bool,
-          expect: str | None = None) -> tuple[Sink, bool | None, dict[str, str]]:
+          expect: str | None = None) -> tuple[Sink, StopTest | None, dict[str, str]]:
     files = input_files(state_dir, data_root)
     sums = hashes(files)
     if expect is not None and combined(sums) != expect:
@@ -732,23 +760,41 @@ def run_counts(state_dir: Path, data_root: Path) -> int:
     return 0
 
 
+def write_report(md: Path, js: Path, *, text: str, data: str) -> None:
+    """Both files staged first, then put in place whole, the markdown last: it alone marks the read as done, so a crash
+    at any point leaves nothing that blocks a rerun."""
+    md.parent.mkdir(parents=True, exist_ok=True)
+    staged = [(p.with_name(f".{p.name}.tmp"), p, body) for p, body in ((js, data), (md, text))]
+    try:
+        for tmp, _, body in staged:
+            tmp.write_text(body)
+        for tmp, p, _ in staged:
+            os.replace(tmp, p)
+    finally:
+        for tmp, _, _ in staged:
+            tmp.unlink(missing_ok=True)
+
+
 def run_read(state_dir: Path, data_root: Path, *, out_dir: Path, inputs_sha256: str, now: pd.Timestamp) -> int:
-    md, js = out_dir / "cohort-execution-read.md", out_dir / "cohort-execution-read.json"
+    md, js = REPORT_DIR / "cohort-execution-read.md", REPORT_DIR / "cohort-execution-read.json"
     try:
         if now >= UNTIL:
             raise Refused("the read was due by 2027-01-15: it is recorded as not read, with no extension")
+        if out_dir.resolve() != REPORT_DIR.resolve():
+            raise Refused("--out must be docs/research of this checkout: the read is done once")
         if (why := checkout_problem()) is not None:
             raise Refused(why)
-        if md.exists() or js.exists():
+        if md.exists():
             raise Refused("the report exists: the read is done once")
-        m, trusted, sums = _load(state_dir, data_root, keep_values=True, expect=inputs_sha256)
-        rep = report(m, trusted=trusted, sums=sums, commit=git_commit())
+        m, stops, sums = _load(state_dir, data_root, keep_values=True, expect=inputs_sha256)
+        if stops is None:
+            raise Refused("the broker's stop exits were not tested")
+        rep = report(m, stops=stops, sums=sums, commit=git_commit())
     except Refused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
-    out_dir.mkdir(parents=True, exist_ok=True)
-    js.write_text(json.dumps(rep, indent=1, allow_nan=False) + "\n")
-    md.write_text(render_report(rep))
+    data, text = json.dumps(rep, indent=1, allow_nan=False) + "\n", render_report(rep)
+    write_report(md, js, text=text, data=data)
     print(f"wrote {md.name} and {js.name}")
     return 0
 
@@ -761,7 +807,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode.add_argument("--counts-only", action="store_true", help="row counts only (the default)")
     mode.add_argument("--read", action="store_true", help="the read itself: once, after approval")
     ap.add_argument("--inputs-sha256", help="with --read: inputs_sha256 as the counts printed it")
-    ap.add_argument("--out", type=Path, help="with --read: the folder of the report")
+    ap.add_argument("--out", type=Path, help="with --read: docs/research of this checkout")
     a = ap.parse_args(argv)
     if not a.read:
         if a.inputs_sha256 or a.out:
