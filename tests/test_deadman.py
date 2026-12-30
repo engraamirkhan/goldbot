@@ -17,6 +17,7 @@ import pytest
 from goldbot.config import load_settings
 from goldbot.ops import deadman, health
 from goldbot.ops.deadman import DeadMan, fail_url, url_problem
+from goldbot.ops.deploy_slot import IssueNotes
 from goldbot.ops.health import Check, HealthContext, HealthReport
 
 URL = "https://hc-ping.com/0b5c2f4e-secret-uuid-7d1a"
@@ -333,6 +334,7 @@ def test_the_health_pass_never_pings_and_hands_the_confirmed_verdict_to_the_live
         b.owner_ids, b.state_dir = set(), str(tmp_path)
         b.health = health.HealthWatch(tmp_path, policy=health.AlertPolicy(confirm_polls=3, confirm_s=300))
         b.deadman = make(ping=lambda u, body: calls.append(u))[0]
+        b.slot_notes = IssueNotes(lambda: None)
         t0 = time.monotonic()
         await asyncio.wait_for(b._health_pass(), 3)
         took = time.monotonic() - t0

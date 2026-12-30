@@ -11,6 +11,22 @@ Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs
 - The read itself is `--read --inputs-sha256 <from the counts> --out <dir>`: once, by the research-director, by 2027-01-08, after
   the quant-reviewer approves the script and its list of open readings (`AMBIGUITIES`). It is refused from code that is not on
   `origin/main`, on inputs other than the counted ones, when the report exists, and from 2027-01-15.
+- A planned deploy that does not run is told (DEPLOY-SLOT-MISSED). Record every deploy planned for later on the brain:
+  `python -m goldbot.ops.deploy_slot plan <sha> --at <UTC time> --host brain` (RUNBOOK "Planned deploy missed"). Health `deploy_slot:<host>`
+  warns 30 min after the time, on Telegram and in a comment on issue #34. A deploy planned without this record is still not noticed.
+- Behaviour change: a Telegram approval the deploy timer never applied (`deploy_approval`) is now also posted on issue #34.
+- `host_idle` stores its three 7-day percentiles once a week (health_outages.db `host_use_weekly`; read them with `python -m goldbot.ops.host_use`).
+  The first row is written by the first health pass after the deploy.
+- The GitHub token's documented permissions now include Issues: read and write and Dependabot alerts: read (RUNBOOK 0.4 and 2.3, the setup wizard).
+- Brain rebuild (SRE-REBUILD-DRILL): the restore steps were followed twice in throwaway containers, from a bare OS to a
+  health report: 1 FAIL as printed, 0 FAIL with the fixes; made-up state, throwaway keys (RUNBOOK 0.6 "Rebuild drill"). The 1 hour target is still
+  unproven: the VM, the real secrets, the restic download and Telegram need the owner.
+- A rebuilt brain could back up its empty state over the old history, and `restore --latest` then fetched that and said
+  `verified`. `goldbot run backup` now refuses on a host with no record of a good backup while old snapshots exist
+  (`--same-brain` overrides). `goldbot run restore` prints the snapshot's time and size, and `--list` shows the ids.
+- Health `secrets` no longer FAILs for the broker keys of an account recorded as reclaimed. `broker_m1_copy` runs on a store
+  without a broker bar. `goldbot run setup` has a ninth step, the outside alert's URL.
+- The restore steps no longer start the engine of an account whose MT5 box is gone.
 - `accounts.unlock_live` now also refuses while a row tagged `blocks_live` in `config/findings.yaml` is not closed (the ADR 0106
   rows and every open row a live engine would be exposed to), when a measured row has no pass stored within three days or fails on the
   checkout, and when the register cannot be read

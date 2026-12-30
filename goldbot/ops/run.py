@@ -13,6 +13,7 @@
   python -m goldbot.ops.run publish-costs [--out FILE]   # canonical broker's measured costs -> release costs-v1
   python -m goldbot.ops.run backup [--init]              # encrypted restic backup now (--init: create the repository once)
   python -m goldbot.ops.run restore --latest --to DIR    # restore the latest backup into an empty DIR and verify it
+  python -m goldbot.ops.run restore --list               # this brain's snapshots, newest first (--snapshot ID --to DIR)
   python -m goldbot.ops.run restore-drill                # the weekly restore drill, now
   python -m goldbot.ops.run setup [--account ID]         # guided setup of secrets and server settings (re-runnable)
   python -m goldbot.ops.run preflight [--account ID]     # read-only checklist before starting services (exit 1 on a blocker)

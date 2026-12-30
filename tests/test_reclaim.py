@@ -223,3 +223,92 @@ def test_the_marker_table_is_the_outage_databases(tmp_path):
     reclaim.mark(tmp_path, B, "provider-reclaimed", now=NOW)
     con = sqlite3.connect(tmp_path / reclaim.RECLAIM_FILE)
     assert con.execute("SELECT account, cause FROM host_reclaim").fetchall() == [(B, "provider-reclaimed")]
+
+
+def test_a_box_listed_under_its_accounts_name_is_skipped_too_without_an_ssh(tmp_path, monkeypatch):
+    """The brain's drift list names boxes by account while the records name them by alias (found 2026-12-30: three
+    standing "can't check" lines, an ssh per box every 10 min)."""
+    from goldbot.ops.checks import mt5_terminal
+    conf = tmp_path / "drift.conf"
+    conf.write_text(f"Host goldbot-drift-{B}\nHost goldbot-drift-icm-demo\n")
+    monkeypatch.setattr(checkout_drift, "DRIFT_SSH_CONFIG", conf)
+    seen: list[str] = []
+
+    def fetch(alias: str, config: Path, spawn: object = None) -> bytes:
+        seen.append(alias)
+        raise checkout_drift.CantCheck("ssh failed")
+    monkeypatch.setattr(checkout_drift, "fetch_report", fetch)
+
+    def lines(ctx: health.HealthContext) -> dict[str, str]:
+        checkout_drift._MT5_CACHE.clear()
+        checkout_drift._RAW_CACHE.clear()
+        seen.clear()
+        got = health.check_checkout_drift_mt5(ctx) or []
+        assert mt5_terminal.check_mt5_terminal(ctx) is None
+        return {c.name: c.status for c in got}
+    demo, b = "checkout_drift:mt5:icm-demo", f"checkout_drift:mt5:{B}"
+    reclaim.mark(tmp_path, B, "provider-stopped", box="mt5-probe2", now=NOW)
+    assert lines(_ctx(tmp_path, down={B})) == {demo: "warn"} and seen == ["goldbot-drift-icm-demo"]
+    both = {demo: "warn", b: "warn"}
+    assert lines(_ctx(tmp_path, down=set())) == both                        # rebuilt: its bridge answers again
+    assert lines(_ctx(tmp_path, down={B}, live=True)) == both               # real money is never hidden by a record
+    reclaim.clear(tmp_path, B)
+    assert lines(_ctx(tmp_path, down={B})) == both                          # unreachable without a record
+
+
+# ------------------------------------------------------------------------------------------------ a rebuilt brain
+def _no_box_keys(tmp_path: Path, *, live: bool = False, probe=None, urls: bool = False):
+    def get_secret(k: str) -> str | None:
+        if k.startswith("mt5-bridge-url-"):
+            return "http://127.0.0.1:18800" if urls else None
+        return None if k.startswith("mt5-") else "https://hc-ping.com/abc" if k == "deadman-url" else "s3cr3t"
+    return make_ctx(tmp_path, get_secret=get_secret, bridge_probe=probe or (lambda url: "connection refused"),
+                    accounts=[AccountRef(account_id="icm-demo"), AccountRef(account_id=B, live=live)])
+
+
+def test_a_reclaimed_account_needs_no_broker_secret(tmp_path):
+    """Rebuild drill 2026-12-30: a bridge token exists only on its box and on the brain. With both lost no valid value
+    exists, so `secrets` failed for good, and paged, on a rebuilt brain. The accounts are named, not dropped."""
+    ctx = _no_box_keys(tmp_path)
+    assert health.check_secrets(ctx).status == "fail"                      # not marked: still missing
+    reclaim.mark(tmp_path, B, "provider-stopped", now=NOW)
+    one = health.check_secrets(_no_box_keys(tmp_path))
+    assert one.status == "fail" and "mt5-icm-demo" in one.reason and f"mt5-{B}" not in one.reason
+    reclaim.mark(tmp_path, "icm-demo", "provider-stopped", now=NOW)
+    both = health.check_secrets(_no_box_keys(tmp_path))
+    assert both.status == "ok" and "reclaimed" in both.reason and B in both.reason and "icm-demo" in both.reason
+
+
+def test_a_marker_hides_no_missing_secret_of_a_live_account_or_a_box_that_answers(tmp_path):
+    for a in ("icm-demo", B):
+        reclaim.mark(tmp_path, a, "provider-stopped", now=NOW)
+    real = health.check_secrets(_no_box_keys(tmp_path, live=True))
+    assert real.status == "fail" and f"mt5-{B}" in real.reason and "mt5-icm-demo" not in real.reason
+    answers = health.check_secrets(_no_box_keys(tmp_path, probe=lambda url: None, urls=True))
+    assert answers.status == "fail" and f"mt5-{B}" in answers.reason
+
+
+def test_static_secrets_reads_the_marker_only(tmp_path):
+    """Review of 77d9e99e: `health --static` runs mid-update; it asks no bridge and writes to no database."""
+    asked: list[str] = []
+
+    def probe(url: str) -> str | None:
+        asked.append(url)
+        return "connection refused"
+    for a in ("icm-demo", B):
+        reclaim.mark(tmp_path, a, "provider-stopped", now=NOW)
+    db = tmp_path / reclaim.RECLAIM_FILE
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE bridge_outage (account TEXT PRIMARY KEY)")
+    con.execute("INSERT INTO bridge_outage VALUES (?)", (B,))
+    con.commit()
+    con.close()
+    before = db.read_bytes()
+
+    def secrets(live: bool) -> health.Check:
+        r = health.run_checks(_no_box_keys(tmp_path, probe=probe, urls=True, live=live), static_only=True)
+        return next(c for c in r.checks if c.name == "secrets")
+    assert secrets(False).status == "ok" and B in secrets(False).reason
+    real = secrets(True)                                         # a real-money account is never excused by a marker
+    assert real.status == "fail" and f"mt5-{B}" in real.reason
+    assert asked == [] and db.read_bytes() == before

@@ -152,3 +152,14 @@ def test_read_capture_refuses_holdout_rows() -> None:
     with pytest.raises(HoldoutSealed):
         BC.read_capture(_Store(sealed))
     assert len(BC.read_capture(_Store(_bars("2026-11-25", 5)))) == 5
+
+
+def test_the_month_copy_runs_on_a_store_with_no_broker_bar(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rebuild drill 2026-12-30: on a new brain the job failed with KeyError 'ts_utc' (an empty store reads as a frame
+    without columns), so `job:broker_m1_copy` and `feedback_loop` FAILed until a box is back."""
+    from goldbot.data.store import Store
+    from goldbot.ops import jobs
+    monkeypatch.setattr(BC, "RAW_DIR", tmp_path / "raw")
+    out = jobs.broker_m1_copy(type("Ctx", (), {"store": Store(tmp_path / "data")})(),
+                              pd.Timestamp("2026-12-29 23:55", tz="UTC"))
+    assert out["rows"] == 0 and out["files"] == {}

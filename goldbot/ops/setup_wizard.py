@@ -11,7 +11,7 @@ Each step says in plain words what the value is, where to get it, and what happe
 * Anything already set is skipped unless the owner answers "y" to "change it?"; pressing Enter keeps it.
 
 Order (RUNBOOK 0.4): MT5 login, bridge, Telegram bot token, Telegram user id, dashboard owner email, the optional
-anthropic-api-key and github-token, then the backup (restic) keys and bucket.
+anthropic-api-key and github-token, the backup (restic) keys and bucket, then the outside alert's URL (deadman-url).
 
   goldbot run setup [--account icm-demo]
 """
@@ -30,6 +30,7 @@ import yaml
 from goldbot.base import write_private
 from goldbot.config import DEFAULT_SETTINGS, Settings, _deep_merge, load_yaml
 from goldbot.ops import accounts
+from goldbot.ops.deadman import DEADMAN_KEY, url_problem
 
 Ask = Callable[[str], str]
 
@@ -222,7 +223,15 @@ class Wizard:
             if v is not None:
                 self.store(key, v)
         if all(self.secret(k) for k in RESTIC_KEYS):
-            self.say("  Next, once: `goldbot run backup --init`, then `goldbot run backup` (RUNBOOK 0.6).")
+            self.say("  First brain ever: `goldbot run backup --init`, then `goldbot run backup` (RUNBOOK 0.6).")
+            self.say("  Rebuilding a lost brain: restore first, no backup before that (RUNBOOK 0.6 'Restore').")
+
+    def deadman(self) -> None:
+        if self.keep_existing("The outside alert's URL", self.secret(DEADMAN_KEY)):
+            return
+        v = self.read("  Ping URL (hidden as you type; press Enter to skip)", hidden=True, check=url_problem)
+        if v is not None:
+            self.store(DEADMAN_KEY, v)
 
     def merge(self, update: dict[str, Any]) -> None:
         try:
@@ -263,13 +272,18 @@ class Wizard:
              lambda: self.optional_secret("anthropic-api-key", "Anthropic API key")),
             ("GitHub token (optional)", """
                 Lets the server refresh bar history and share the trial registry. Where: github.com -> Settings ->
-                Developer settings -> Fine-grained tokens, repository engraamirkhan/goldbot, Contents: read and write.
-                Without it: the trial registry stays on this server.""",
+                Developer settings -> Fine-grained tokens, repository engraamirkhan/goldbot, Contents and Issues: read
+                and write, Dependabot alerts: read.
+                Without it: the trial registry stays on this server and no report reaches the GitHub issues.""",
              lambda: self.optional_secret("github-token", "GitHub token")),
             ("Backups (restic keys and bucket)", """
                 Encrypted daily backups to Oracle Object Storage. First do the one-time console steps in RUNBOOK 0.6
                 (bucket, versioning, the two users and keys, a restic password in your password manager).""",
              self.restic),
+            ("Outside alert (dead man's switch)", """
+                Tells you when this whole server is gone; nothing on it can. Where: healthchecks.io -> your check -> its
+                ping URL (RUNBOOK 'Outside alert').
+                Without it: a dead server stays silent.""", self.deadman),
         ]
         self.say("goldbot setup: each step explains one value and where to get it.")
         self.say("Secrets are hidden as you type and never shown again. Press Enter to keep a value or skip a step.")

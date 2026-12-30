@@ -14,6 +14,7 @@ import pandas as pd
 import pytest
 
 from goldbot.ops import health
+from goldbot.ops.deploy_slot import IssueNotes
 from goldbot.ops.health import HealthReport
 from goldbot.telegram import bot as botmod
 
@@ -35,6 +36,7 @@ def _bot(tmp_path: Path, poll_s: float) -> botmod.TelegramBot:
     b.outbox = object()  # type: ignore[assignment]
     b.deploy = None
     b._health_task = None
+    b.slot_notes = IssueNotes(lambda: None)
     return b
 
 
