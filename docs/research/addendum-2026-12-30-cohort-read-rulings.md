@@ -19,6 +19,7 @@ them down. K 0.
 4. **`trusted`: ACCEPT.** It is the cost_of_record.py test on all gold stop exits of broker icm (icm-probe and icm-demo)
    in the window. When false, it labels overshoot and the overshoot part of cost per fill as a demo artefact. It removes
    no figure.
+   With fewer than 20 stop exits (`MIN_STOPS_FOR_TRUST`) it reads "not tested".
 5. **Stale quotes: ACCEPT.** The stale-quote rule is not applied. It could touch only the 46 exits that are neither
    initial stops nor targets. Its effect is unknown, and the report says so.
 6. **Moved stops: ACCEPT.** A stop exit more than 0.50 USD better than the initial stop is not overshoot. Its leg is exit
@@ -45,10 +46,14 @@ zero, so a stored commission could be understated. The report states this and co
 
 ## What had been seen before these rulings
 - **Quant-reviewer:** per-arm mean fill R of S1B and Z9D and one vantage P&L, in the 2026-12-11 disclosure. No figure by
-  cell.
+  cell. Also the pre-cohort ICM cost per oz of control fills quoted in `cost_of_record.py` comments, and the disclosure's
+  shifts in mean fill R without window fills.
 - **Data-engineer (author of the script):** the same 2026-12-11 disclosure, which quotes mean fill R for some arms. Of the
   cohort's rows, the script's counts, and small queries on tags, dates, evidence class, exit type and which fields are
   missing. No price, cost, slippage, R or P&L of a cohort row, and no figure by cell.
 
 ## Signatures
-- Quant-reviewer: pending re-check of the fix.
+- Quant-reviewer: SIGNED 2026-12-30 on the script at d9d5650f8893fd375344c71655246f1395b0ecb3 (blob ac02a7f8), inputs
+  sha256 f40b3bd90332825a10bc3281cdb0a2d709265f06590f5230099a9df26f52353e, rulings 1 to 12 with the "not tested" reading,
+  and the in-memory read-path check of counts mode, which shows no figure. K 0. Not blind to per-arm mean fill R (above);
+  no cohort cost, slippage, overshoot or gap figure seen.
