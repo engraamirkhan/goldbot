@@ -490,15 +490,21 @@ box) or a new demo account replaces it. Object Storage near full: run the monthl
 ```bash
 ssh ubuntu@<brain public ip>
 curl -fsSLo brain_bootstrap.sh https://raw.githubusercontent.com/engraamirkhan/goldbot/<SHA>/goldbot/ops/linux/brain_bootstrap.sh
-echo "<HASH>  brain_bootstrap.sh" | sha256sum -c - && sudo bash brain_bootstrap.sh <SHA>   # ends with a "ssh-ed25519 ..." line
+echo "<HASH>  brain_bootstrap.sh" | sha256sum -c - && sudo bash brain_bootstrap.sh <SHA>   # ends with "brain installed"
 ```
+`<SHA>` and `<HASH>` come from your Mac, in the goldbot folder (use a commit whose CI is green):
+```bash
+git fetch -q origin && S=$(git rev-parse origin/main) && echo "SHA $S" && echo "HASH $(git show $S:goldbot/ops/linux/brain_bootstrap.sh | shasum -a 256 | cut -c1-64)"
+```
+The `ssh-ed25519 ...` line of the tunnel key is about 10 lines above the end. To see it again:
+`sudo cat /var/lib/goldbot/.ssh/id_ed25519.pub`.
 On the MT5 box: `sudo goldbot-mt5-authorize '<that ssh-ed25519 line>'` (the key may only forward to the bridge).
 Back on the brain:
 ```bash
 sudo goldbot-tunnel <mt5 private ip>
 goldbot run setup                              # guided: every secret and setting, in order (below)
 ```
-`goldbot run setup` walks through eight steps. Each one says what the value is, where to get it, and what happens
+`goldbot run setup` walks through nine steps. Each one says what the value is, where to get it, and what happens
 without it. Secrets are hidden as you type and never shown again. Press Enter to keep a value that is already set, or
 to skip an optional step. You can run it again at any time: it only asks about what you choose to change.
 
@@ -511,6 +517,7 @@ to skip an optional step. You can run it again at any time: it only asks about w
 | 5 | Dashboard owner email | your own address |
 | 6, 7 | optional: `anthropic-api-key`, `github-token` | console.anthropic.com; GitHub fine-grained token for this repository, with Contents: read and write (bar sync, trial registry), Issues: read and write (comments on #34), Dependabot alerts: read (the findings check of open alerts) |
 | 8 | Backups: namespace, region, bucket, restic password, writer keys | the console steps in 0.6 (skip now, run setup again later) |
+| 9 | Outside alert: the ping URL (`deadman-url`) | healthchecks.io -> your check ("Outside alert" in section 6) |
 
 Secrets go only into the secret store: on these VMs `/opt/goldbot/state/.secrets.json`, readable only by the
 `goldbot` service user (a server has no desktop keyring); Oracle encrypts the disk at rest. Steps 4 and 5 are
@@ -529,7 +536,9 @@ settings load, the owner email, the Telegram token and allow-list, the tunnel se
 the bridge answering through the tunnel, the terminal logged in to the registered demo account (login, server, demo),
 the dashboard build (`web/dist`), the database files being private (0600), backups (a warning only), the clock
 (chrony), disk and memory, and the deploy timer. Fix and repeat until the last line says **READY**; it exits 1
-while anything blocking is left.
+while anything blocking is left. While an account's MT5 box is gone (health `reclaimed:<account>`), its four bridge
+lines (`tunnel_service`, `bridge_config`, `bridge_health`, `terminal_account`) stay ❌ and READY is not reached: go on
+once every other line is ✅.
 
 By hand (if the wizard cannot be used), the same values:
 ```bash
@@ -1142,6 +1151,9 @@ into `state/`. Copying over `aux.db` with `cp -p` or `rsync -a --inplace` while 
 size and timestamps, and the trades ledger's cache (`api/trades_ledger.py`) would then serve the old records until the
 API restarts.
 
+**If only `state/backup_last.json` was lost** on a brain that still runs, its backups refuse ("no good backup recorded
+here"): run `goldbot run backup --same-brain` once. Never on a rebuilt brain, which restores first.
+
 Bars from releases and secrets are left out. Every Sunday at 10:00 UTC a restore drill restores the latest backup to
 a temporary folder and checks it. Health shows `backup_age` (warn after 26 h, fail after 72 h; Telegram tells you
 at the first warning; it also warns when a backup took 10 min or more, because restic cancels a backup near 20 min
@@ -1218,7 +1230,8 @@ checking that no repository is there). Wait 5-10 minutes and run it again. Do no
 command succeeded unchanged once the policy had propagated.
 
 **On the brain**: `goldbot run setup` (step 8) asks for the namespace, region, bucket, password and the writer key,
-and stores the four `restic-*` keys; then run the last four commands below. By hand instead (each command asks for
+and stores the four `restic-*` keys; then run the last four commands below. **On a brain that replaces a lost one, run
+none of those four: restore first** (next part). By hand instead (each command asks for
 its value; nothing is echoed):
 ```bash
 goldbot accounts set restic-repository     # s3:https://<namespace>.compat.objectstorage.<region>.oraclecloud.com/goldbot-backup/goldbot
@@ -1231,9 +1244,9 @@ goldbot run restore-drill                  # restores it to a temp folder and ve
 goldbot run health                         # backup_age and restore_drill: OK
 ```
 
-**Restore after losing the brain** (target: running again within 1 hour. The rehearsal below did not cover the steps
-that need the owner or the real backup, so the hour is not proven. Positions keep their broker-side stops meanwhile, and
-the engines reconcile with the broker on start). Steps marked *(not rehearsed)* have never been run as a whole:
+**Restore after losing the brain** (target: running again within 1 hour, not proven: see "Rebuild drill" for what was
+rehearsed. Positions keep their broker-side stops meanwhile, and the engines reconcile with the broker on start). Do the
+steps in order, on the new brain unless a step says Mac. Steps marked *(not rehearsed)* have never been run.
 
 0. **Make sure the old brain cannot come back** *(not rehearsed)*. Stop its instance in the Oracle console and
    confirm the console shows it Stopped (removing its key later does not close a tunnel already open). Two brains
@@ -1242,21 +1255,43 @@ the engines reconcile with the broker on start). Steps marked *(not rehearsed)* 
    bridge tokens, the MT5 passwords, the Telegram bot token, the restic writer key (delete the old one), the dashboard
    tunnel token, the dead man's URL and every other key `goldbot accounts` holds; then change the dashboard password
    and authenticator.
-1. *(not rehearsed)* Build a new brain (section 0.4), but **do not run "Start everything"**.
-   * Before the new brain's key goes on an MT5 box, remove the old brain's tunnel and drift keys there. The second
-     command must print `none left`:
+1. Build a new brain (0.2, then the first block of 0.4), but **do not run "Start everything"** and **make no backup before
+   step 5** (a backup of the empty brain would be the newest one, and step 2 would fetch it; `goldbot run backup` now
+   refuses).
+   * *(not rehearsed)* On the Mac, point the `goldbot-brain` alias in `~/.ssh/goldbot.conf` at the new host: `HostName`
+     its public IP, `User ubuntu`, `IdentityFile` the key whose `.pub` you pasted when creating it. Check the host key
+     fingerprint on the first connect. The deploy and bar scripts follow that alias.
+   * As soon as the bootstrap ends, keep a reboot from starting anything that trades or speaks:
+     `sudo systemctl disable goldbot-engine@icm-demo goldbot-scheduler goldbot-telegram`
+   * *(not rehearsed)* Only if an MT5 box still runs: before the new brain's key goes on it, remove the old brain's
+     tunnel and drift keys there. The second command must print `none left`:
      ```bash
      sudo -u mt5 -H sh -c 'sed -i -e "\|command=\"/bin/false\"|d" -e "\|goldbot-drift-report|d" ~/.ssh/authorized_keys'
      sudo -u mt5 -H sh -c 'grep goldbot ~/.ssh/authorized_keys || echo none left'
      ```
-   * As soon as the bootstrap ends, keep a reboot from starting anything that trades or speaks:
-     `sudo systemctl disable goldbot-engine@icm-demo goldbot-scheduler goldbot-telegram`
-   * On the Mac, point the `goldbot-brain` alias in `~/.ssh/goldbot.conf` at the new host, and check the host key
-     fingerprint on the first connect. The deploy and bar scripts follow that alias.
-   * Store the four `restic-*` keys again, as above (make a new customer secret key if the old one is lost), plus the
-     other secrets from 0.4: secrets are never in the backup. The restic password needs the owner's password manager.
-2. *(not rehearsed)* Restore and verify: `goldbot run restore --latest --to /var/lib/goldbot/restore`. The folder must
-   be empty or missing; a restore never writes over live state. The command ends with `verified` or lists the problems.
+   * Enter the secrets with `goldbot run setup`: they are never in the backup. With no MT5 box, press Enter through
+     steps 1 and 2. Every value comes from its source:
+
+     | Wizard step | Value | Source |
+     | --- | --- | --- |
+     | 3, 4, 5 | Telegram bot token, your Telegram id, your email | @BotFather `/mybots` -> the bot -> API Token; @userinfobot; your own address |
+     | 7 | `github-token` | a new fine-grained token (permissions in 0.4); GitHub never shows the old one again |
+     | 8 | namespace, region, bucket | Oracle console, the bucket page |
+     | 8 | `restic-password` | **your password manager. Without it no backup can be opened, and nothing can replace it** |
+     | 8 | `restic-s3-access-key`, `restic-s3-secret-key` | Oracle console: user `goldbot-backup-writer` -> *Customer secret keys* -> generate one. The old secret is not shown again. A user can hold two keys: delete the OLD key once the new one works |
+     | 9 | `deadman-url` | healthchecks.io -> the check -> its ping URL |
+
+     The MT5 bridge token is not in the list: it existed on the lost brain and on its box only. With both gone there is no
+     value to enter; health needs none while the account reads `reclaimed:<account>`. A new box prints a new one (0.3).
+2. Restore and verify (about 3 minutes for 3.5 GB):
+   ```bash
+   goldbot run restore --latest --to /var/lib/goldbot/restore
+   ```
+   The folder must be empty or missing; a restore never writes over live state. It prints the snapshot's time, files and
+   size, then `verified`. **Check them**: the time is the old brain's last 22:15 UTC run, the size about 3.5 GB and 9,700
+   files (December 2026). If it is too new or too small, or a `PROBLEM` line shows, list the snapshots with
+   `goldbot run restore --list`, empty the folder (`sudo -u goldbot rm -rf /var/lib/goldbot/restore`) and restore an older
+   one with `--snapshot <id>` instead of `--latest`.
 3. Stop everything but the bridge tunnels:
    ```bash
    sudo systemctl stop 'goldbot-engine@*' 'goldbot-run-job@*' goldbot-deploy.timer goldbot-deploy.service goldbot-dukascopy-pull.timer goldbot-dukascopy-pull.service goldbot-scheduler goldbot-api goldbot-telegram goldbot-news goldbot-supervisor
@@ -1272,70 +1307,110 @@ the engines reconcile with the broker on start). Steps marked *(not rehearsed)* 
    without that line the `&&` stops the copies: keep it, and paste the block whole.
    ```bash
    sudo -u goldbot sh -c 'set -e; cd /opt/goldbot/state; d=$(mktemp -d /var/lib/goldbot/state-old.XXXXXX)/state; mkdir "$d"; find . -type f "(" -name "*.db" -o -name "*.db-*" ")" -exec cp -a --parents -t "$d" {} \; -delete; test -z "$(find . -type f "(" -name "*.db" -o -name "*.db-*" ")")"; echo "moved to $d"' &&
-   sudo -u goldbot cp -a /var/lib/goldbot/restore/state/. /opt/goldbot/state/ &&
+   sudo -u goldbot cp -a /var/lib/goldbot/restore/data/. /opt/goldbot/data/ &&
    sudo -u goldbot cp -a /var/lib/goldbot/restore/models/. /opt/goldbot/models/ &&
-   sudo -u goldbot cp -a /var/lib/goldbot/restore/data/. /opt/goldbot/data/
+   sudo -u goldbot cp -a /var/lib/goldbot/restore/state/. /opt/goldbot/state/
    ```
-   Before the API starts, sign every restored dashboard session out: `goldbot run revoke-sessions`.
+   Three `cp` lines must run without an error. If one says `No such file or directory` for a folder the snapshot does not
+   have (`sudo ls /var/lib/goldbot/restore`), run the lines after it by hand. `state/`
+   goes in last: it brings the record that lets `goldbot run backup` run again.
 
-   **The Dukascopy bar history is not in the backup, and release `data-v1` is empty** (ADR 0048). Copy it from the Mac:
-   `scripts/local_bars.sh push`. The next Saturday retrain loads it. To load it sooner, see "Weekly Dukascopy pull" in
-   section 6, on a host with more than 2 GB of memory (loading 2003-2026 at once was killed at 2 GB; 2024-2026 peaked
-   at 0.6 GB). The Mac's current-year file is only as new as its last refresh; the weekly pull rebuilds the rest.
-5. *(not rehearsed beyond the supervisor and the API)* Start in two parts.
+   Before the API starts, sign every restored dashboard session out: `goldbot run revoke-sessions`.
+5. Start in two parts.
    * `sudo systemctl start goldbot-supervisor goldbot-api goldbot-news && sudo systemctl enable --now goldbot-telegram`
    * **Check the halt state and limits before starting engines.** A halt, a kill switch or a limit change made after the
      last backup is not in the restored files, so an engine would trade through it:
      `goldbot run health | grep -E 'owner_halt|risk:|kill_switch|limits_'`. Compare with the last alerts on Telegram. In
-     doubt, send `/halt` first and re-arm on the dashboard once you are sure.
-   * `sudo systemctl enable --now goldbot-scheduler goldbot-engine@icm-demo && sudo systemctl start goldbot-deploy.timer goldbot-dukascopy-pull.timer`,
-     then `goldbot run health`. An account marked `reclaimed` in health stays off.
+     doubt, send `/halt` first and re-arm on the dashboard once you are sure. No `risk:` or `kill_switch` line shows
+     for an account whose box is gone.
+   * `sudo systemctl enable --now goldbot-scheduler && sudo systemctl start goldbot-deploy.timer goldbot-dukascopy-pull.timer`
+   * **Which engines:** `goldbot run health | grep reclaimed:` names the accounts whose MT5 box is gone (all three since
+     2026-12-21). Leave their engine and tunnel off: such an engine restarts every 10 s and overwrites the restored
+     record of its last positions. *(not rehearsed)* Only for an account whose box runs: its tunnel (0.4, or 0.3b B9),
+     then `sudo systemctl enable --now goldbot-engine@<account>`.
+   * `goldbot run health`, and compare with the table in "Rebuild drill" below.
 
    Anything after the last backup (at most a day) is gone: approvals, orders and engine state are rebuilt from the
    broker. Trials recorded since then are still on release `research-v1`.
-6. *(not rehearsed)* Put back what neither the bootstrap nor the backup holds:
-   * each further account box: its tunnel (0.3b B9) and `sudo systemctl enable --now goldbot-engine@<account>`, after
-     the same halt and limits check;
+6. Put back what neither the bootstrap nor the backup holds:
+   * *(not rehearsed)* **the Dukascopy bar history** (release `data-v1` is empty, ADR 0048): on the Mac, in the goldbot
+     folder that has `raw/`, `scripts/local_bars.sh push`. The next Saturday retrain loads it; until then
+     `bars:dukascopy` warns. To load it sooner, see "Weekly Dukascopy pull" in section 6, on a host with more than 2 GB of
+     memory (loading 2003-2026 at once was killed at 2 GB; 2024-2026 peaked at 0.6 GB). The Mac's current-year file is only
+     as new as its last refresh; the weekly pull rebuilds the rest.
+   * `raw/broker_m1`: `goldbot run run-job broker_m1_copy --force-rerun` writes it again from the restored bars. Until
+     then `learning:broker_m1_copy` FAILs;
+   * *(not rehearsed)* the dashboard address: the tunnel as in 2.7 / 0.4. Until then, from the Mac:
+     `ssh -F ~/.ssh/goldbot.conf -L 8787:localhost:8787 goldbot-brain`, then open <http://localhost:8787>;
    * `config/settings.local.yaml`: the wizard writes only `auth` and `telegram`; add any other key you had set;
-   * the drift-check ssh key and its `drift.conf` ("Checkout drift", section 6);
-   * the dashboard address: set up the tunnel as in 2.7 / 0.4.
-7. Once health is clean, remove the unencrypted copies:
+   * for each MT5 box: the drift-check ssh key and its `drift.conf` ("Checkout drift", section 6).
+7. Once health is clean, take a first backup, `goldbot run backup`. **Only after it prints a `snapshot` id**, remove the
+   unencrypted copies:
    `sudo -u goldbot sh -c 'rm -rf /var/lib/goldbot/restore /var/lib/goldbot/state-old.*'`
 
 #### Rebuild drill
-**2026-12-27, partial.** Run at commit `c061de28` in a throwaway Ubuntu 24.04 ARM container on the operator's Mac
-(systemd, 2 CPUs, 2 GB of memory, no secrets, no real state). It is not an Oracle VM, and the Mac's network is not the
-brain's. Units that could speak or act for the real system were blocked before the bootstrap ran.
+**2026-12-30: every step that needs no owner secret or provider account was run twice, from a bare Ubuntu 24.04 ARM
+container to a health report: 1 FAIL as the text and code were, 0 FAIL with the fixes below.** 2 CPUs, 2 to 2.5 GB, on the operator's Mac. The state was made up (1,832 files,
+0.39 GB, 3 databases), backed up with throwaway keys to a local restic repository, and its host destroyed. Pass 1 ran the
+steps as they were printed at commit `0c1ba6e8`; pass 2 ran the steps above with this change's code
+(the `data/` copy by hand, because the made-up state had no `models/`). The copy order in step 4 (`data/`, `models/`, then `state/`) was set after
+the drill and has not been rehearsed. No real secret or
+state was on it. Telegram, the outside alert, mail and the tunnel service were unreachable, and there was no broker.
 
-| Phase | Measured | Note |
+| Step | Measured | On a real rebuild |
 | --- | --- | --- |
-| Host prep | 6 s | container start and the drill's blocks. **Not** a VM: creating one was not timed |
-| Bootstrap, code included | 104 s | with the fixes below. As published it stopped after 8 s; past that, 136 s |
-| Restore: fetch | not rehearsed | needs the backup keys. A local copy of the same size took 12 s |
-| Restore: verify | 9 s | 9,602 synthetic files, 3.2 GB (the real snapshot: 9,710 files, 3.5 GB) |
-| Restore: files in place | 12 s | step 4 |
-| Bar history, 2024-2026 | 9 s | real files, copied locally, not over ssh |
-| Services up, first health report | 8 s | supervisor and API only |
-| **Sum of what was rehearsed** | **148 s** | the 12 s stand-in copy left out |
+| New host | 4 to 9 s, a container | not measured: create the VM in the console; free A1 capacity is often short |
+| Bootstrap | 56 s, 52 s (104 s on 2026-12-27) | downloads vary; 2 CPUs as here |
+| Secrets | 2 to 5 s, typed by a script | not measured: a person fetching seven values from five places |
+| Step 2, fetch and verify | 3 s | 165 s: the brain's own drill of the real backup, 2026-12-27 (9,710 files, 3.5 GB) |
+| Steps 3 and 4, stop and files in place | 2 s | 12 s for 3.2 GB (2026-12-27) |
+| Step 5, start and first health report | under 15 s | the same |
 
-For scale, not measured in this rehearsal: on 2026-12-20 the brain's weekly `restore_drill` downloaded, verified and
-part-checked the real backup (9,502 files) in 174 s, using keys already stored there. The time for the owner's steps and
-the VM is unknown.
+So the machine's part is about 5 minutes. **The 1 hour target is still unproven**: the owner's part and the VM were never
+timed.
 
-**A clean health report was not reached**, so there is no measured time to it: `secrets` and `scheduler` failed because
-the drill had no secrets and kept the scheduler off.
+**What health shows after the steps**, and why. Pass 2: 0 fail, 7 warn, 89 ok. Lines marked * need real state and were read
+on the live brain, not in the drill.
 
-**Not rehearsed:** creating the Oracle VM (free A1 capacity is often short); entering secrets; the restic download; the
-MT5 tunnel, key authorisation and engine start; reconciling with the broker; Telegram, scheduler and news; the
-Cloudflare tunnel and sign-in; zram on a real kernel; the deploy timer applying a deploy. The restore steps were
-rewritten after the timed run. The commands of steps 3, 4 and 7, the `disable` line and the key removal were then run once
-in a container with stub units and files, not as part of the timing.
+| Line | Shows | Class |
+| --- | --- | --- |
+| `secrets` | FAIL until stored | needs `telegram-bot-token` |
+| `alerts` | WARN `never ran` | needs the real `telegram-bot-token` and Telegram id; OK a minute after Telegram accepts the token |
+| `deadman` | WARN until stored | needs `deadman-url` |
+| `object_storage` | WARN `never read` | needs the real `restic-s3-access-key` and `restic-s3-secret-key`; read after the first nightly backup |
+| `backup_age` | OK or WARN | shows the old brain's record; OK after step 7's backup, which needs the `restic-*` keys |
+| `feedback_loop` *, reports on GitHub | no sync, no post | needs `github-token` |
+| `reclaimed:<account>` | OK | needs a live MT5 box to go away |
+| `learning:broker_m1_capture` *, `qualification` | WARN | needs a live MT5 box and trades |
+| `checkout_drift:mt5:<box>` * | WARN, or absent when the record names the box | needs a live MT5 box and the drift key |
+| `bars:dukascopy` * | WARN | needs the Mac's `raw/` files (step 6) |
+| `learning:broker_m1_copy` * | FAIL until step 6's `run-job` | the folder is not in the backup |
+| `checkout_drift` | WARN if `<SHA>` is not the old brain's last deploy | expected; clears with the next `goldbot-deploy` |
+| `host_idle` * | WARN `can't check` for 7 days | needs a week of the provider's host |
+| `costs:of_record`, `costs:refresh_due`, `backup_prune`, `findings` | WARN | as on the old brain, not the rebuild's |
 
-**Found and fixed:** the bootstrap stopped when the kernel had no zram module. It now installs the module, starts the swap
-explicitly and, when `swapon` shows none or shows any other swap, warns
-there and in its last lines. The bootstrap also lacked the weekly Dukascopy pull and `raw/`. The restore's journal
-clean-up deleted nothing, and a leftover journal emptied the restored `core.db`. The bar history was said to come from a
-release that is empty. Steps 0, 6 and 7 and the halt check were missing.
+**What proves the data came back.** `verified` in step 2 (every checksum, `integrity_check`, schema version and row count
+against the backup's manifest) is the proof for the copy in `restore/`. For the files in place, health reads them:
+`reclaimed:*` (`health_outages.db` and the engine records), `deploy` (`deploys.jsonl`), `job:*` with the old brain's
+`last ran` times (`scheduler.json`), `model_serving` and `feature_versions` (`models/`; `no model registry yet` means it is
+missing), `aux_growth` and `learning:*` row counts (`aux.db`; 198 MB on 2026-12-30). `backup_age` and `restore_drill` prove
+nothing about this restore: they show records the old brain wrote.
+
+**Found wrong and fixed on 2026-12-30**
+* The key block told a rebuilt brain to run `goldbot run backup` before the restore. That stored an empty snapshot as the
+  newest, and `restore --latest` then fetched it and said `verified`. A brain with no record of a good backup now refuses
+  to back up over old snapshots, an empty snapshot is never verified, and `restore` prints the time, size and file count.
+* `--snapshot <id>` had no way to list the ids: `goldbot run restore --list`.
+* The steps started the `icm-demo` engine, whose box is gone: it restarted every 10 s and overwrote its restored record.
+* `secrets` FAILed for good on a rebuilt brain: it wanted bridge tokens that existed only on the lost machines.
+* `broker_m1_copy` crashed while the store had no broker bar, which FAILed `job:broker_m1_copy` and `feedback_loop`.
+* Missing or wrong text: where `<SHA>` and `<HASH>` come from, which secrets and from where, the `deadman-url` step, the
+  GitHub token's permissions, the bootstrap's last line, and that preflight cannot say READY without an MT5 box.
+
+**Not rehearsed:** creating the Oracle VM; the real secrets; the restic download from Object Storage; Telegram and the
+outside alert; the Mac's ssh alias and bar push; the dashboard tunnel and sign-in; zram on a real kernel; the restored
+models (the drill had none; the brain's weekly drill checks them); an MT5 box, its tunnel and engine; the deploy timer
+applying a deploy. **A full drill needs the owner:** a free A1 host and the restic password, for about an hour.
 
 **If the bootstrap warns `no zram swap`** (not rehearsed on a real kernel), run these; the last one must list
 `/dev/zram0` and nothing else:
@@ -1345,8 +1420,6 @@ sudo modprobe zram; sudo systemctl daemon-reload
 sudo systemctl start systemd-zram-setup@zram0.service && sudo systemctl start dev-zram0.swap
 swapon --show
 ```
-
-**Still open:** a full drill needs a spare Oracle VM and the owner's restic password.
 
 To restore one file only, restore into an empty folder as in step 2 and copy that file. Stop the service that
 writes it first. Restored folders are created owner-only (mode 0700): they hold the databases unencrypted.

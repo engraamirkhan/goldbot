@@ -37,7 +37,13 @@ re-checks every checksum, `integrity_check`, schema versions and row counts agai
 artefact against models/registry.json, runs `restic check --read-data-subset`, and records
 state/restore_drill_last.json. Health reads both (`backup_age`, `restore_drill`).
 
+A brain with no record of a good backup refuses to back up into a repository that already holds this brain's snapshots:
+it is a rebuilt one, and its almost empty snapshot would become the one `restore --latest` fetches (rebuild drill
+2026-12-30). A restore brings the record along.
+
   python -m goldbot.ops.run backup [--init]           # one backup now (--init: create the repository once)
+  python -m goldbot.ops.run backup --same-brain       # go on with the history when only backup_last.json was lost
+  python -m goldbot.ops.run restore --list            # this brain's snapshots, newest first (ids for --snapshot)
   python -m goldbot.ops.run restore --latest --to DIR # restore into an empty DIR (never over live state)
   python -m goldbot.ops.run restore-drill             # the weekly drill, now
   scripts/backup_retention.sh [--dry-run]             # monthly, on the owner's Mac only: forget + prune, marker
@@ -426,6 +432,8 @@ def verify_restore(root: Path) -> list[str]:
     except (ValueError, OSError) as exc:
         return [f"{MANIFEST} unreadable: {exc}"]
     problems: list[str] = []
+    if not manifest.get("files"):
+        problems.append("the snapshot is empty: it holds no file. Pick an older one (`goldbot run restore --list`)")
     base = root.resolve()
     for link in sorted(p for p in root.rglob("*") if p.is_symlink()):
         problems.append(f"{link.relative_to(root).as_posix()}: symlink in the restored tree (refused)")
@@ -566,6 +574,25 @@ def last_prune(restic: Restic) -> pd.Timestamp | None:
     return max(times).tz_convert("UTC") if times else None
 
 
+def list_snapshots(restic: Restic) -> list[tuple[str, pd.Timestamp]]:
+    """(id, time) of this brain's snapshots, newest first. Raises BackupError when they cannot be read."""
+    out = restic.run(["snapshots", "--json", "--host", restic.host, "--tag", TAG])
+    try:
+        rows = [(str(s.get("short_id") or s["id"][:8]), pd.Timestamp(s["time"]).tz_convert("UTC"))
+                for s in json.loads(out or "[]") or []]
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise BackupError(f"restic snapshots: unreadable list ({type(exc).__name__})") from None
+    return sorted(rows, key=lambda r: r[1], reverse=True)
+
+
+def _refuse_over_old_history(restic: Restic) -> None:
+    """For a host with no record of a good backup: raise when the repository already holds this brain's snapshots."""
+    old = list_snapshots(restic)
+    if old:                 # both cases first: health shows 200 characters of the record, RUNBOOK pointer included
+        raise BackupError(f"no good backup recorded here but {len(old)} exist: rebuilt brain -> restore; same brain -> "
+                          f"`goldbot run backup --same-brain` (newest {old[0][1]:%Y-%m-%d %H:%M} UTC)")
+
+
 def run_backup(paths: BackupPaths, restic: Restic) -> BackupRecord:
     """Stage, upload, measure. Append only: never `forget` or `prune` (retention runs from the owner's Mac,
     scripts/backup_retention.sh). Raises BackupError; `backup_job` records the outcome."""
@@ -575,6 +602,8 @@ def run_backup(paths: BackupPaths, restic: Restic) -> BackupRecord:
     _empty_dir(stage)
     try:
         manifest = build_snapshot(paths, stage)
+        if not manifest["files"]:                   # a brain just bootstrapped: never the newest snapshot
+            raise BackupError("nothing to back up: no state, model or data file found")
         # no `restic unlock`: the brain's key cannot delete locks (ADR 0002). `backup` takes a shared lock, which the
         # shared locks earlier backups left never block; the Mac's retention run clears them (backup_retention.sh).
         out = restic.run(["backup", "--json", "--host", restic.host, "--tag", TAG, str(stage.resolve())])
@@ -614,7 +643,7 @@ def _job_error(exc: Exception) -> str:
 
 def backup_job(paths: BackupPaths, get_secret: Callable[[str], str | None], *, host: str,
                runner: Runner = subprocess.run, timeout_s: float = 3600,
-               wait_s: float = HOST_LOCK_WAIT_S) -> dict[str, Any]:
+               wait_s: float = HOST_LOCK_WAIT_S, same_brain: bool = False) -> dict[str, Any]:
     """The scheduler job: one backup, recorded in state/backup_last.json whatever happens; raises on failure so the
     scheduler records it too (health: backup_age, scheduler job check). Never runs beside a drill (host_lock)."""
     path = paths.state_dir / LAST_FILE
@@ -626,6 +655,8 @@ def backup_job(paths: BackupPaths, get_secret: Callable[[str], str | None], *, h
     try:
         restic = Restic.from_secrets(get_secret, host=host, runner=runner, timeout_s=timeout_s)
         with _PrivateUmask(), host_lock(paths.work_dir, wait_s):
+            if prev_ok is None and not same_brain:
+                _refuse_over_old_history(restic)
             rec = run_backup(paths, restic)
         rec.last_ok_ts = rec.ts
         rec.first_ok_ts = first_ok or rec.ts
@@ -669,6 +700,19 @@ def restore(restic: Restic, target: Path, snapshot: str = "latest") -> Path:
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     return target
+
+
+def _contents(root: Path) -> str:
+    """One line on what a restored snapshot is: `verified` says nothing about its age or size."""
+    try:
+        m = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
+        size = sum(int(f["bytes"]) for f in m["files"].values())
+        return (f"snapshot taken {pd.Timestamp(m['created_utc']):%Y-%m-%d %H:%M} UTC: {len(m['files'])} files, "
+                f"{size / 1e9:.2f} GB, {len(m['dbs'])} databases; {len(m.get('skipped_partitions', []))} partitions skipped, "
+                f"{len(m.get('skipped_incomplete', []))} incomplete files skipped, "
+                f"{len(m.get('model_problems', []))} model problems")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        return f"snapshot contents unreadable ({type(exc).__name__})"
 
 
 def restore_drill(paths: BackupPaths, restic: Restic, *, check_subset: str = "5%") -> DrillRecord:
@@ -718,7 +762,8 @@ def drill_job(paths: BackupPaths, get_secret: Callable[[str], str | None], *, ho
 # ------------------------------------------------------------------------------------------------ CLI
 def main(argv: list[str], *, get_secret: Callable[[str], str | None] | None = None, settings: Any = None,
          runner: Runner = subprocess.run, state_dir: str | Path = "state") -> int:
-    """`run.py backup [--init]`, `run.py restore --latest|--snapshot ID --to DIR`, `run.py restore-drill`."""
+    """`run.py backup [--init|--same-brain]`, `run.py restore --list`, `run.py restore --latest|--snapshot ID --to DIR`,
+    `run.py restore-drill`."""
     import argparse
 
     from goldbot.config import load_settings
@@ -732,23 +777,38 @@ def main(argv: list[str], *, get_secret: Callable[[str], str | None] | None = No
     try:
         if cmd == "backup":
             if rest[:1] == ["--init"]:
-                init_repository(Restic.from_secrets(get_secret, host=b.host, runner=runner, timeout_s=b.timeout_s))
+                try:
+                    init_repository(Restic.from_secrets(get_secret, host=b.host, runner=runner, timeout_s=b.timeout_s))
+                except BackupError as exc:
+                    # a local repository says "already exists", the S3 backend "already initialized"
+                    if not any(w in str(exc) for w in ("already exists", "already initialized")):
+                        raise
+                    raise BackupError("the repository already exists, nothing was changed. On a rebuilt brain, restore "
+                                      f"from it before the first backup ({RUNBOOK})") from None
                 print("restic repository created (keep the restic password in your password manager)")
                 return 0
-            print(json.dumps(backup_job(paths, get_secret, host=b.host, runner=runner, timeout_s=b.timeout_s),
-                             indent=1))
+            print(json.dumps(backup_job(paths, get_secret, host=b.host, runner=runner, timeout_s=b.timeout_s,
+                                        same_brain=rest[:1] == ["--same-brain"]), indent=1))
             return 0
         if cmd == "restore":
             ap = argparse.ArgumentParser(prog="python -m goldbot.ops.run restore")
             g = ap.add_mutually_exclusive_group(required=True)
             g.add_argument("--latest", action="store_true")
-            g.add_argument("--snapshot")
-            ap.add_argument("--to", required=True, help="an empty directory")
+            g.add_argument("--snapshot", help="an id from --list")
+            g.add_argument("--list", action="store_true", help="this brain's snapshots, newest first; restores nothing")
+            ap.add_argument("--to", help="an empty directory")
             a = ap.parse_args(rest)
             restic = Restic.from_secrets(get_secret, host=b.host, runner=runner, timeout_s=b.timeout_s)
+            if a.list:
+                for sid, at in list_snapshots(restic):
+                    print(f"{sid}  {at:%Y-%m-%d %H:%M} UTC")
+                return 0
+            if not a.to:
+                raise BackupError("--to DIR is needed: an empty directory")
             with _PrivateUmask():
                 root = restore(restic, Path(a.to), "latest" if a.latest else a.snapshot)
             problems = verify_restore(root)
+            print(_contents(root))
             for p in problems:
                 print(f"PROBLEM {p}")
             print(f"restored to {root}: {'verified' if not problems else f'{len(problems)} problem(s)'}")
@@ -764,6 +824,6 @@ def main(argv: list[str], *, get_secret: Callable[[str], str | None] | None = No
     return 1
 
 
-__all__ = ["BackupError", "ResticNotConfigured", "Retention", "BackupPaths", "Restic", "retention_args", "host_lock", "last_prune", "private_dir",
+__all__ = ["BackupError", "ResticNotConfigured", "Retention", "BackupPaths", "Restic", "retention_args", "host_lock", "last_prune", "list_snapshots", "private_dir",
            "snapshot_sqlite", "build_snapshot", "verify_restore", "verify_models", "run_backup", "backup_job",
            "restore", "restore_drill", "drill_job", "BackupRecord", "DrillRecord", "main"]
