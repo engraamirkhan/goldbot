@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Literal, Mapping
 
 import pandas as pd
 
-from goldbot.base import FrozenRecord, UtcTimestamp
+from goldbot.base import FrozenRecord, Record, UtcTimestamp
 from goldbot.ops import health_store
 
 if TYPE_CHECKING:
@@ -124,40 +124,60 @@ def deadline(at: pd.Timestamp, host: str, *, engines: bool) -> pd.Timestamp:
     return pd.Timestamp(t * 60, unit="s", tz="UTC")
 
 
-class IssueNotes:
-    """New ON_ISSUE alerts on the program's status issue, posted beside the Telegram message that told them. A
-    failed post is tried again every RETRY for KEEP; the queue is in memory (a restart drops an unposted note, which
-    Telegram already told). `sink` returns the poster and the issue number, or None without a github-token."""
+class _Note(Record):
+    reason: str
+    at: UtcTimestamp
+    tries: int = 0
 
-    RETRY, KEEP = pd.Timedelta(minutes=10), pd.Timedelta(days=1)
+
+class IssueNotes:
+    """New ON_ISSUE alerts on the program's status issue, beside the Telegram message and whether or not that was
+    delivered. The issue is public, so a comment that may have landed is never sent again: only an answer that refuses it
+    (an HTTP error status) is retried, every RETRY and at most TRIES posts in all. Without a github-token a note waits
+    for KEEP. In memory: a restart drops an unposted note. `sink` returns the poster and the issue number, or None."""
+
+    RETRY, KEEP, TRIES = pd.Timedelta(minutes=10), pd.Timedelta(days=1), 3
+    SAME = pd.Timedelta(minutes=15)      # an undelivered Telegram alert is offered again every pass: still the same one
 
     def __init__(self, sink: Callable[[], tuple[IssueSink, int] | None]) -> None:
         self._sink = sink
-        self._waiting: dict[str, tuple[str, pd.Timestamp]] = {}
+        self._waiting: dict[str, _Note] = {}
+        self._seen: dict[str, pd.Timestamp] = {}
         self._next: pd.Timestamp | None = None
 
     def add(self, reasons: Mapping[str, str], now: pd.Timestamp) -> None:
-        new = {n: (r, now) for n, r in reasons.items() if n.startswith(ON_ISSUE)}
-        if new:
-            self._waiting |= new
-            self._next = None
+        for n, r in reasons.items():
+            if not n.startswith(ON_ISSUE):
+                continue
+            if n not in self._seen or now - self._seen[n] >= self.SAME:
+                self._waiting[n] = _Note(reason=r, at=now)
+                self._next = None
+            self._seen[n] = now
 
     def flush(self, now: pd.Timestamp) -> None:
         """Never raises: a note is never worth a health pass."""
-        self._waiting = {n: w for n, w in self._waiting.items() if now - w[1] < self.KEEP}
+        self._waiting = {n: w for n, w in self._waiting.items() if now - w.at < self.KEEP and w.tries < self.TRIES}
         if not self._waiting or (self._next is not None and now < self._next):
             return
         self._next = now + self.RETRY
         try:
             to = self._sink()
-            if to is None:
-                log.warning("deploy slot note not posted: no github-token")
-                return
-            lines = [f"- {n}: {r}" for n, (r, _) in sorted(self._waiting.items())]
-            to[0].comment(to[1], "**A planned or approved deploy did not run**\n\n" + "\n".join(lines))
-        except Exception as exc:                 # noqa: BLE001 - tried again
-            log.warning("deploy slot note not posted (%s): tried again", type(exc).__name__)
+        except Exception as exc:                 # noqa: BLE001 - nothing was sent
+            log.warning("deploy slot note not posted: %s", type(exc).__name__)
             return
+        if to is None:
+            log.warning("deploy slot note not posted: no github-token")
+            return
+        for w in self._waiting.values():
+            w.tries += 1
+        lines = [f"- {n}: {w.reason}" for n, w in sorted(self._waiting.items())]
+        try:
+            to[0].comment(to[1], "**A planned or approved deploy did not run**\n\n" + "\n".join(lines))
+        except Exception as exc:                 # noqa: BLE001
+            if getattr(exc, "status", None) is not None:
+                log.warning("deploy slot note refused by GitHub (%s)", exc)
+                return
+            log.warning("deploy slot note: no answer (%s), it may have been posted: not sent again", type(exc).__name__)
         self._waiting = {}
 
 
@@ -174,6 +194,7 @@ def status_issue() -> tuple[IssueSink, int] | None:
 def _refusal(state_dir: str, sha: str, at: pd.Timestamp | None, hosts: list[str], now: pd.Timestamp) -> str | None:
     from goldbot.ops import reclaim
     from goldbot.ops.checks import checkout_drift as drift
+    from goldbot.ops.checks import deploy_slot as check
     if not SHA.match(sha):
         return "the version must be the full 40-hex commit id"
     if at is None:
@@ -182,12 +203,15 @@ def _refusal(state_dir: str, sha: str, at: pd.Timestamp | None, hosts: list[str]
         return f"--at is in the past or more than {MAX_AHEAD.days} days ahead"
     boxes = [m.group(1) for a in drift.drift_aliases(drift.DRIFT_SSH_CONFIG) if (m := drift.DRIFT_ALIAS.match(a))] \
         if drift.DRIFT_SSH_CONFIG.is_file() else []
-    gone = reclaim.marked(state_dir)
+    gone = {n for k, r in reclaim.marked(state_dir).items() for n in (k, r.box)}
     for h in hosts:
-        if h != BRAIN and h not in boxes:
-            return f"unknown host {h!r}: one of {', '.join([BRAIN, *boxes])}"
         if h in gone:
             return f"{h} is recorded as reclaimed (python -m goldbot.ops.reclaim show)"
+        if h != BRAIN and h not in boxes:
+            return f"unknown host {h!r}: one of {', '.join([BRAIN, *boxes])}"
+        runs = check.running(h)
+        if runs is not None and check.contains(runs, sha):
+            return f"{h} already runs {sha[:8]} or a newer version ({runs[:8]}); a planned rollback cannot be watched"
     return None
 
 

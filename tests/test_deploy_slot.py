@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import sqlite3
 from pathlib import Path
@@ -17,6 +18,7 @@ from goldbot.ops import deploy_slot as DS
 from goldbot.ops import health, reclaim
 from goldbot.ops.checks import checkout_drift as CD
 from goldbot.ops.checks import deploy_slot as C
+from goldbot.ops.github_issues import GitHubError, GitHubIssues
 from goldbot.ops.health import AccountRef, AlertPolicy, HealthReport
 from goldbot.telegram import bot as botmod
 from tests.test_health import make_ctx
@@ -31,11 +33,23 @@ SCRIPT = Path(__file__).resolve().parents[1] / "goldbot" / "ops" / "linux" / "go
 def _history(monkeypatch: pytest.MonkeyPatch) -> None:
     """main is OLD, A, B: a host on B has A too."""
     order = [OLD, A, B]
-    monkeypatch.setattr(C, "contains", lambda head, sha: order.index(head) >= order.index(sha))
+    monkeypatch.setattr(C, "contains", lambda head, sha: order.index(head) >= order.index(sha) if head in order else None)
 
 
 def _plan(tmp_path: Path, host: str = "brain", sha: str = A, at: pd.Timestamp = SLOT) -> None:
     DS.plan(tmp_path, host, sha, at, now=at - pd.Timedelta(hours=3))
+
+
+def _record(tmp_path: Path, result: str, frm: str, to: str, at: pd.Timestamp) -> None:
+    f = tmp_path / "deploys.jsonl"
+    with f.open("a") as fh:
+        fh.write(json.dumps({"ts": f"{at:%Y-%m-%dT%H:%M:%SZ}", "result": result, "from": frm, "to": to}) + "\n")
+    os.utime(f, (at.timestamp(), at.timestamp()))
+
+
+def _window(tmp_path: Path, start: pd.Timestamp) -> None:
+    (tmp_path / "deploy_window.json").write_text(json.dumps(
+        {"from": int(start.timestamp()), "until": int(start.timestamp()) + 1800, "source": "goldbot-deploy"}))
 
 
 def _lines(tmp_path: Path, now: pd.Timestamp, commit: str | None = OLD, **kw: Any) -> dict[str, health.Check]:
@@ -67,6 +81,7 @@ def test_a_slot_that_did_not_run_warns_after_the_grace_period_and_not_before(tmp
 @pytest.mark.parametrize("head", [A, B])
 def test_a_host_on_the_version_or_a_newer_one_ran_it_and_a_later_rollback_does_not_reopen_it(tmp_path, head):
     _plan(tmp_path)
+    _record(tmp_path, "deployed", OLD, head, SLOT + 5 * MIN)
     assert _status(tmp_path, SLOT + 30 * MIN, head) == "ok"
     assert _status(tmp_path, SLOT + 60 * MIN, OLD) == "ok"
     assert _status(tmp_path, SLOT + pd.Timedelta(days=2), OLD) is None       # told for a day, then gone
@@ -75,7 +90,51 @@ def test_a_host_on_the_version_or_a_newer_one_ran_it_and_a_later_rollback_does_n
 def test_a_late_run_ends_the_warning(tmp_path):
     _plan(tmp_path)
     assert _status(tmp_path, SLOT + 40 * MIN) == "warn"
+    _record(tmp_path, "deployed", OLD, A, SLOT + 45 * MIN)
     assert _status(tmp_path, SLOT + 50 * MIN, A) == "ok"
+
+
+def _told(tmp_path: Path, status: str, now: pd.Timestamp) -> None:
+    (tmp_path / "health_last.json").write_text(json.dumps(
+        {"ts": now.isoformat(), "statuses": {"deploy_slot:brain": status}}))
+
+
+def test_a_late_deploy_that_rolls_back_is_never_told_as_recovered(tmp_path):
+    _plan(tmp_path)
+    assert _status(tmp_path, SLOT + 40 * MIN) == "warn"
+    _told(tmp_path, "warn", SLOT + 40 * MIN)
+    _window(tmp_path, SLOT + 41 * MIN)
+    c = _lines(tmp_path, SLOT + 42 * MIN, A)["deploy_slot:brain"]           # HEAD moved, nothing recorded
+    assert c.status == "warn" and "in progress" in c.reason
+    _record(tmp_path, "deployed", OLD, A, SLOT + 42 * MIN)
+    assert _status(tmp_path, SLOT + 43 * MIN, A) == "warn"                  # its restart watcher may still roll back
+    _record(tmp_path, "rolled_back", OLD, A, SLOT + 43 * MIN)
+    c = _lines(tmp_path, SLOT + 44 * MIN, OLD)["deploy_slot:brain"]
+    assert c.status == "warn" and "last attempt: rolled_back" in c.reason
+    assert [p.sha for p in DS.open_plans(tmp_path)] == [A]
+
+
+def test_a_first_attempt_still_running_at_the_deadline_is_not_missed_until_it_ends(tmp_path):
+    _plan(tmp_path)
+    _told(tmp_path, "ok", SLOT + 29 * MIN)
+    _window(tmp_path, SLOT + 28 * MIN)
+    assert _status(tmp_path, SLOT + 30 * MIN, A) == "ok" and DS.open_plans(tmp_path)
+    _record(tmp_path, "deployed", OLD, A, SLOT + 31 * MIN)
+    assert _status(tmp_path, SLOT + 35 * MIN, A) == "ok" and not DS.open_plans(tmp_path)
+
+
+def test_a_moved_checkout_without_a_record_and_without_a_deploy_did_not_run(tmp_path):
+    _plan(tmp_path)
+    c = _lines(tmp_path, SLOT + 30 * MIN, A)["deploy_slot:brain"]
+    assert c.status == "warn" and "no finished deploy" in c.reason and DS.open_plans(tmp_path)
+
+
+def test_a_commit_git_cannot_place_is_cant_check_with_what_is_known(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "contains", lambda head, sha: None)
+    _plan(tmp_path)
+    c = _lines(tmp_path, SLOT + 30 * MIN)["deploy_slot:brain"]
+    assert c.status == "warn" and c.reason.startswith("can't check")
+    assert "runs cccccccc" in c.reason and "no attempt recorded" in c.reason
 
 
 def test_the_reason_names_the_last_attempt_of_this_version(tmp_path):
@@ -140,9 +199,9 @@ def test_the_brain_is_held_only_while_an_account_has_its_box(tmp_path):
 
 
 # ------------------------------------------------------------------------------------------------ MT5 boxes
-def _box(monkeypatch: pytest.MonkeyPatch, head: str | None) -> None:
-    monkeypatch.setattr(C, "drift_installed", lambda ctx: True)
-    raw = None if head is None else json.dumps({"v": 1, "head": head}).encode()
+def _box(monkeypatch: pytest.MonkeyPatch, head: str | None, expected: str | None = None, age: int = 3600) -> None:
+    raw = None if head is None else json.dumps(
+        {"v": 1, "head": head, "expected": head if expected is None else expected, "head_age_s": age}).encode()
     monkeypatch.setattr(C, "box_report", lambda alias: raw if alias == "goldbot-drift-icm-demo" else None)
 
 
@@ -152,6 +211,16 @@ def test_a_box_is_judged_by_the_commit_it_reports(tmp_path, monkeypatch, head, w
     _plan(tmp_path, "icm-demo")
     c = _lines(tmp_path, SLOT + 30 * MIN, accounts=[AccountRef(account_id="icm-demo")])["deploy_slot:icm-demo"]
     assert c.status == want and ("can't check" in c.reason) == (head is None)
+
+
+@pytest.mark.parametrize("expected, age, want", [(OLD, 60, "ok"), (A, 60, "ok"), (OLD, 3600, "warn"), ("", 3600, "warn"),
+                                                 (A, 3600, "ok")])
+def test_a_box_ran_it_only_once_its_own_record_says_so(tmp_path, monkeypatch, expected, age, want):
+    _box(monkeypatch, A, expected, age)
+    _plan(tmp_path, "icm-demo")
+    acc = [AccountRef(account_id="icm-demo")]
+    assert _status(tmp_path, SLOT + 30 * MIN, name="deploy_slot:icm-demo", accounts=acc) == want
+    assert (DS.open_plans(tmp_path) == []) == (expected == A and age == 3600)
 
 
 def test_a_reclaimed_box_is_quiet_and_stays_quiet_once_rebuilt_until_the_next_plan(tmp_path, monkeypatch):
@@ -174,6 +243,8 @@ def drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     conf = tmp_path / "drift.conf"
     conf.write_text("Host goldbot-drift-icm-demo\n  HostName x\nHost goldbot-drift-icm-probe\n  HostName y\n")
     monkeypatch.setattr(CD, "DRIFT_SSH_CONFIG", conf)
+    monkeypatch.setattr(C, "box_report", lambda alias: None)
+    monkeypatch.setattr(C, "repo_commit", lambda: OLD)
 
 
 def _cli(tmp_path: Path, *args: str) -> int:
@@ -193,7 +264,8 @@ def test_the_cli_plans_shows_and_cancels(tmp_path, drift, capsys):
 @pytest.mark.parametrize("sha, at, host, why", [
     ("aaaaaaaa", "+5h", "brain", "40"), (A, "2026-12-30T21:00", "brain", "zone"), (A, "soon", "brain", "zone"),
     (A, "-5h", "brain", "past"), (A, "+999h", "brain", "14 days"), (A, "+5h", "icm-dmo", "icm-demo, icm-probe"),
-    (A, "+5h", "icm-probe", "reclaimed")])
+    (A, "+5h", "icm-probe", "reclaimed"), (A, "+5h", "mt5-probe2", "reclaimed"),
+    (OLD, "+5h", "brain", "already runs")])
 def test_the_cli_refuses_what_could_never_be_judged(tmp_path, drift, capsys, sha, at, host, why):
     reclaim.mark(tmp_path, "icm-probe", "provider-stopped", box="mt5-probe2")
     if at[0] in "+-":
@@ -204,14 +276,16 @@ def test_the_cli_refuses_what_could_never_be_judged(tmp_path, drift, capsys, sha
 
 # ------------------------------------------------------------------------------------------------ told
 class _Sink:
-    def __init__(self, fail: int = 0) -> None:
-        self.fail = fail
+    def __init__(self, fail: int = 0, error: Exception | None = None) -> None:
+        self.fail, self.calls = fail, 0
+        self.error = error or GitHubError("GitHub POST: HTTP 503", status=503)
         self.sent: list[tuple[int, str]] = []
 
     def comment(self, number: int, body: str) -> str:
+        self.calls += 1
         if self.fail:
             self.fail -= 1
-            raise RuntimeError("GitHub is down")
+            raise self.error
         self.sent.append((number, body))
         return ""
 
@@ -223,7 +297,7 @@ def test_the_owner_is_told_on_warn():
     assert health._alerting("deploy_slot:brain", "warn") and health.check_deploy_slot is C.check_deploy_slot
 
 
-def test_the_issue_note_is_posted_once_and_a_failed_post_is_tried_again_for_a_day():
+def test_the_issue_note_is_posted_once_and_a_refused_post_is_tried_again():
     sink, notes = _Sink(fail=1), DS.IssueNotes(lambda: (sink, 34))
     notes.add({"deploy_slot:brain": "planned", "deploy_approval": "waits", "bridge:icm-demo": "down"}, SLOT)
     notes.flush(SLOT)
@@ -233,12 +307,31 @@ def test_the_issue_note_is_posted_once_and_a_failed_post_is_tried_again_for_a_da
     notes.flush(SLOT + 30 * MIN)
     [(number, body)] = sink.sent
     assert number == 34 and "deploy_slot:brain: planned" in body and "deploy_approval: waits" in body and "bridge" not in body
-    sink.fail = 10**6
+
+
+@pytest.mark.parametrize("error, calls", [(GitHubError("HTTP 503", status=503), 3), (GitHubError("TimeoutError"), 1),
+                                          (RuntimeError("?"), 1)])
+def test_a_post_that_may_have_landed_is_never_repeated_and_a_refused_one_at_most_twice(error, calls):
+    sink = _Sink(fail=10**6, error=error)
+    notes = DS.IssueNotes(lambda: (sink, 34))
     notes.add({"deploy_slot:brain": "planned"}, SLOT)
-    notes.flush(SLOT + pd.Timedelta(days=2))
-    sink.fail = 0
-    notes.flush(SLOT + pd.Timedelta(days=3))
-    assert len(sink.sent) == 1                                              # given up, never a post days late
+    for i in range(200):
+        notes.flush(SLOT + i * 10 * MIN)
+    assert sink.calls == calls
+
+
+def test_only_an_http_status_marks_a_github_error_as_refused(monkeypatch):
+    import urllib.error
+    import urllib.request
+    raised: list[Exception] = [urllib.error.HTTPError("u", 403, "no", cast(Any, {}), None), TimeoutError(),
+                               urllib.error.URLError("reset")]
+    for exc, status in zip(raised, (403, None, None)):
+        def boom(*a: Any, exc: Exception = exc, **k: Any) -> None:
+            raise exc
+        monkeypatch.setattr(urllib.request, "urlopen", boom)
+        with pytest.raises(GitHubError) as got:
+            GitHubIssues("t", "o/r").comment(1, "x")
+        assert got.value.status == status
 
 
 def test_without_a_token_the_note_waits():
@@ -252,7 +345,8 @@ def test_without_a_token_the_note_waits():
     assert len(s.sent) == 1
 
 
-def test_a_missed_slot_reaches_telegram_and_the_issue_through_the_health_pass(tmp_path, monkeypatch):
+@pytest.mark.parametrize("broken", [None, "send", "record"])
+def test_a_missed_slot_reaches_the_issue_once_whatever_happens_to_telegram(tmp_path, monkeypatch, broken):
     _plan(tmp_path)
     clock = [SLOT + 30 * MIN]
 
@@ -262,6 +356,8 @@ def test_a_missed_slot_reaches_telegram_and_the_issue_through_the_health_pass(tm
 
     class _Bot:
         async def send_message(self, uid: int, text: str) -> None:
+            if broken == "send":
+                raise RuntimeError("Telegram is down")
             told.append(text)
     told: list[str] = []
     sink = _Sink()
@@ -271,16 +367,22 @@ def test_a_missed_slot_reaches_telegram_and_the_issue_through_the_health_pass(tm
     b.deadman = cast(Any, SimpleNamespace(observe=lambda *a, **k: None))
     b.app = cast(Any, SimpleNamespace(bot=_Bot()))
     b.slot_notes = DS.IssueNotes(lambda: (sink, 34))
+    if broken == "record":
+        monkeypatch.setattr(b.health, "record", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+        b.health.policy = AlertPolicy()                                     # nothing persists: told at once
+    if broken == "send":
+        b.health.policy = AlertPolicy()                                     # ... and nothing delivered is recorded
     monkeypatch.setattr(botmod, "run_checks", checks)
     monkeypatch.setattr(botmod.HealthContext, "from_runtime", classmethod(lambda cls, sd: None))
     for _ in range(12):                                                     # one pass a minute
         asyncio.run(b._health_pass())
         clock[0] += MIN
-    assert len(told) == 1 and "deploy_slot:brain" in told[0]
+    if broken is None:
+        assert len(told) == 1 and "deploy_slot:brain" in told[0]
     assert len(sink.sent) == 1 and "deploy_slot:brain" in sink.sent[0][1]
 
 
-def test_a_newer_commit_contains_an_older_one_and_an_unknown_one_is_not_contained(tmp_path, monkeypatch):
+def test_a_newer_commit_contains_an_older_one_and_an_unknown_one_is_not_judged(tmp_path, monkeypatch):
     import importlib
     import subprocess
 
@@ -295,5 +397,8 @@ def test_a_newer_commit_contains_an_older_one_and_an_unknown_one_is_not_containe
     monkeypatch.undo()                                                      # the real `contains`, not the fixture's
     mod = importlib.import_module("goldbot.ops.checks.deploy_slot")
     monkeypatch.setattr(mod, "ROOT", tmp_path)
-    assert mod.contains(shas[1], shas[0]) and mod.contains(shas[0], shas[0])
-    assert not mod.contains(shas[0], shas[1]) and not mod.contains(shas[1], A)
+    assert mod.contains(shas[1], shas[0]) is True and mod.contains(shas[0], shas[0]) is True
+    assert mod.contains(shas[0], shas[1]) is False
+    assert mod.contains(shas[1], A) is None                                 # never fetched: git cannot say
+    monkeypatch.setattr(CD, "GIT_TIMEOUT_S", 0.0)
+    assert mod.contains(shas[1], shas[0]) is None

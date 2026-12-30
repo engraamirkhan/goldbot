@@ -2,14 +2,15 @@
 DEPLOY-SLOT-MISSED; the record and the restart holds: goldbot/ops/deploy_slot.py).
 
 Each open plan is judged once, at its deadline (its time + GRACE_MIN, restart holds not counted):
-  ok      the deadline is ahead; or the host runs the version or a newer one: the plan ends as met, shown for a day more
-          (a rollback after that is `deploy`'s to report)
+  ok      the deadline is ahead; or the host's checkout and its last finished deploy both have the version or a newer
+          one: the plan ends as met, shown for a day more (a rollback after that is `deploy`'s to report)
   warn    it runs something else, or "can't check" (its commit cannot be read), until it runs, is planned again or is
           cancelled. Told on Telegram (health.NOTIFY_ON_WARN) and on the status issue (telegram/bot.py)
+  as before   a deploy is in progress, or so fresh that it may still roll itself back
   absent  nothing planned; a reclaimed MT5 box (P9-RECLAIM-EXPECTED), whose plan ends with it, so a rebuilt box never
           raises an old slot
 
-What runs: this checkout's HEAD for the brain, the HEAD in the box's drift report for an MT5 box.
+What runs: this checkout and state/deploys.jsonl for the brain, the box's drift report for an MT5 box.
 
 An approval on Telegram that is not applied is the older `deploy_approval` check's (goldbot/ops/checks/services.py); its
 alert is posted on the status issue the same way.
@@ -24,10 +25,13 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
+from goldbot.base import FrozenRecord, load_record_json
 from goldbot.config import ROOT
 from goldbot.ops import deploy_slot as D
-from goldbot.ops.checks._base import Check
-from goldbot.ops.checks.checkout_drift import CantCheck, _git, box_report, drift_installed
+from goldbot.ops import deploy_window
+from goldbot.ops.bridge_compat import repo_commit
+from goldbot.ops.checks._base import WATCH_FILE, Check, Status, WatchState
+from goldbot.ops.checks.checkout_drift import IN_PROGRESS_S, CantCheck, _git, box_report, running_sha
 from goldbot.ops.checks.registry import BLOCK_TAIL, register_check
 
 if TYPE_CHECKING:
@@ -37,29 +41,78 @@ log = logging.getLogger("goldbot.health")
 NAME = D.NAME
 HOW = "RUNBOOK 'Planned deploy missed'"
 MET_SHOWN = pd.Timedelta(days=1)
+SETTLE_S = 180.0                 # goldbot-deploy's restart watcher (WATCH_S 90) rolls back until then
 _WORD = re.compile(r"^[a-z_]{1,24}$")
 
 
-def contains(head: str, sha: str) -> bool:
-    """`head` is `sha` or a later commit of it, by this checkout's git; a commit it does not have is not contained."""
+def contains(head: str, sha: str) -> bool | None:
+    """`head` is `sha` or a later commit of it, by this checkout's git; None when git cannot say (a commit this checkout
+    never fetched, a timeout)."""
     if head == sha:
         return True
     try:
-        _git(ROOT, "merge-base", "--is-ancestor", sha, head)
+        return _git(ROOT, "merge-base", sha, head).strip() == sha
     except CantCheck:
-        return False
-    return True
-
-
-def _head(ctx: HealthContext, host: str) -> str | None:
-    if host == D.BRAIN:
-        return ctx.commit
-    raw = box_report(f"goldbot-drift-{host}") if drift_installed(ctx) else None
-    try:
-        head = json.loads(raw or b"")["head"]
-    except (ValueError, KeyError, TypeError):
         return None
-    return head if isinstance(head, str) and D.SHA.match(head) else None
+
+
+class Host(FrozenRecord):
+    """What a host runs: `head` its checkout, `recorded` what its goldbot-deploy last recorded as running (None: no
+    finished deploy says), `busy` a deploy is in progress or may still roll itself back."""
+
+    head: str
+    recorded: str | None = None
+    busy: bool = False
+
+
+def _brain(ctx: HealthContext) -> Host | None:
+    """goldbot-deploy opens its window before the switch and moves HEAD well before it records the outcome, so inside
+    the window a deploy is in progress until the record is newer than the window's start; after a good record its
+    watcher may still roll back for SETTLE_S."""
+    if ctx.commit is None:
+        return None
+    recorded, why = running_sha(ctx.state_dir)
+    w = deploy_window._read(ctx.state_dir / deploy_window.FILES[0])
+    t = ctx.now.timestamp()
+    busy = False
+    if w is not None and w.start <= t <= w.until:
+        try:
+            at = (ctx.state_dir / "deploys.jsonl").stat().st_mtime
+        except OSError:
+            at = 0.0
+        busy = at < w.start or (why.startswith("deployed") and t - at < SETTLE_S)
+    return Host(head=ctx.commit, recorded=recorded, busy=busy)
+
+
+def box(name: str) -> Host | None:
+    """An MT5 box from its drift report; None when there is none to read."""
+    raw = box_report(f"goldbot-drift-{name}")
+    try:
+        r = json.loads(raw or b"")
+        head, expected, age = r["head"], r.get("expected"), r.get("head_age_s")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if not isinstance(head, str) or not D.SHA.match(head):
+        return None
+    return Host(head=head, recorded=expected if isinstance(expected, str) and D.SHA.match(expected) else None,
+                busy=isinstance(age, int) and 0 <= age < IN_PROGRESS_S)
+
+
+def _before(ctx: HealthContext, name: str) -> Status:
+    """The line's status in the last stored report; ok when it had none."""
+    try:
+        text = (ctx.state_dir / WATCH_FILE).read_text(encoding="utf-8")
+        return load_record_json(WatchState, text, source=WATCH_FILE).statuses.get(name, "ok")
+    except (OSError, ValueError):
+        return "ok"
+
+
+def running(host: str) -> str | None:
+    """The commit `host` is on now, for the plan command; None when it cannot be read."""
+    if host == D.BRAIN:
+        return repo_commit()
+    h = box(host)
+    return h.head if h is not None else None
 
 
 def _attempt(ctx: HealthContext, p: D.Plan) -> str:
@@ -86,15 +139,22 @@ def _judge(ctx: HealthContext, p: D.Plan, engines: bool) -> Check:
     due = D.deadline(p.at, p.host, engines=engines)
     if ctx.now < due:
         return Check(name=name, status="ok", reason=f"{what}; judged at {due:%Y-%m-%d %H:%M} UTC")
-    head = _head(ctx, p.host)
-    if head is None:
+    h = _brain(ctx) if p.host == D.BRAIN else box(p.host)
+    if h is None:
         return Check(name=name, status="warn", reason=f"can't check whether {what} ran on {p.host}: its commit cannot be "
                                                       f"read; {HOW}")
-    if contains(head, p.sha):
+    if h.busy:
+        return Check(name=name, status=_before(ctx, name), reason=f"{what}: a deploy on {p.host} is in progress or just "
+                                                                  "ended, judged once it is settled")
+    there = contains(h.head, p.sha)
+    if there is None:
+        return Check(name=name, status="warn", reason=f"can't check whether {what} ran on {p.host}: git here does not know "
+                                                      f"a commit, or failed; it runs {h.head[:8]} ({_attempt(ctx, p)}); {HOW}")
+    if there and h.recorded is not None and contains(h.recorded, p.sha):
         _close(ctx, p, "met")
-        return Check(name=name, status="ok", reason=f"{what}: {p.host} runs {head[:8]}")
-    return Check(name=name, status="warn", reason=f"{what} did not run on {p.host}: it runs {head[:8]} ({_attempt(ctx, p)}"
-                                                  f"); {HOW}")
+        return Check(name=name, status="ok", reason=f"{what}: {p.host} runs {h.head[:8]}")
+    how = f"its checkout is on {h.head[:8]} but no finished deploy of it is recorded" if there else f"it runs {h.head[:8]}"
+    return Check(name=name, status="warn", reason=f"{what} did not run on {p.host}: {how} ({_attempt(ctx, p)}); {HOW}")
 
 
 def _close(ctx: HealthContext, p: D.Plan, how: D.Closed) -> None:

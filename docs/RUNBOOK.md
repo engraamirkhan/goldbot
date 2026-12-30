@@ -2987,20 +2987,25 @@ sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.d
 
 Repeat `--host` for more hosts: `brain`, or an MT5 box by its name in the drift list (`goldbot-drift-<name>`; a wrong name
 prints the list). `show` lists the open plans, `cancel <host>` ends one. A host has one open plan: a new one replaces it.
+**A planned rollback is not covered**: the check asks whether the host has the version, and a newer one always does, so `plan`
+refuses a version the host already has. Check a rollback by hand.
 
 30 minutes after the time, health compares the version with what the host runs. Time inside a restart hold does not count:
 the brain's opens and Friday evening while an account has its box, and Mon-Fri 07:00-21:00 UTC for a box. A miss is told
-on Telegram once it held for the usual alert window (about 5 minutes) and in a comment on issue #34 (a failed comment is
-tried again every 10 minutes for a day). A box recorded as reclaimed (0.3f) is never judged and its plan ends.
+on Telegram once it held for the usual alert window (about 5 minutes) and in a comment on issue #34, whether or not
+Telegram delivered it (at most 3 tries, and none after a lost answer, so it is never posted twice). A box recorded as reclaimed (0.3f) is never judged and its plan ends.
 
 | `deploy_slot` says | Do |
 | --- | --- |
 | ok `planned for ...; judged at ...` | Nothing: the time is ahead. |
 | warn `did not run on <host> ... no attempt recorded` | Whatever was to start it never did (a sleeping machine, a lost timer). Check that the version is still wanted, then deploy it now (0.5) or plan it again. |
 | warn `... last attempt: refused` or `rolled_back` | Read the reason in the deploy message on Telegram, or in `state/deploys.jsonl`. Fix it and deploy, or cancel the plan. |
+| warn `... no finished deploy of it is recorded` | The files moved but goldbot-deploy never finished: `journalctl -u goldbot-deploy -n 100`, then "Checkout drift". |
+| warn `can't check ... git here does not know a commit` | Usual when nothing ever fetched the version: it runs what the line says. Treat it as not run. |
+| `a deploy ... is in progress or just ended` | Wait: the line keeps its earlier status until the deploy is settled. |
 | warn `can't check ... its commit cannot be read` | A box: see "Checkout drift". The brain: `git -C /opt/goldbot rev-parse HEAD` as the goldbot user. |
 
-The warning ends when the host runs the version or a newer one, or when the plan is replaced or cancelled. A version you
+The warning ends when a finished deploy put the version or a newer one on the host, or when the plan is replaced or cancelled. A version you
 approved on Telegram needs no plan: health `deploy_approval` fails after 15 minutes when the timer did not apply it, and
 that alert is posted on issue #34 too.
 

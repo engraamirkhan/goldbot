@@ -291,6 +291,7 @@ class TelegramBot:  # pragma: no cover - needs network + token
         try:
             report = await self._run_checks()
             step = self.health.step(report)
+            self.slot_notes.add(step.reasons, report.ts)      # first: it depends on neither Telegram nor the record
             if step.text:
                 try:
                     for uid in self.owner_ids:
@@ -302,8 +303,6 @@ class TelegramBot:  # pragma: no cover - needs network + token
             if step.text and self.owner_ids:
                 await asyncio.to_thread(log_alert, self.state_dir, report.ts, channel="telegram", kinds=step.kinds,
                                         checks=step.checks, reasons=step.reasons)
-            if step.text:
-                self.slot_notes.add(step.reasons, report.ts)
             if step.ended:
                 await asyncio.to_thread(log_ended, self.state_dir, report.ts, step.ended)
         except Exception:
