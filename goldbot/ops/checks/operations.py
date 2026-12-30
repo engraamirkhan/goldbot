@@ -120,7 +120,8 @@ def check_backup_age(ctx: HealthContext) -> Check:
     f = ctx.state_dir / "backup_last.json"
     if not f.exists():
         return Check(name=name, status="warn", reason="no backup recorded yet (RUNBOOK 'Backups': restic keys, "
-                                                      "then `goldbot run backup --init`)")
+                                                      "then `goldbot run backup --init`; a "
+                                                      "rebuilt brain restores first)")
     try:
         rec = _read_json(f)
         last_ok = pd.Timestamp(rec["last_ok_ts"]) if rec.get("last_ok_ts") else None

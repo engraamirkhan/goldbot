@@ -53,6 +53,7 @@ class FakeRestic:
         self.envs: list[dict[str, str]] = []
         self.fail: dict[str, str] = {}
         self.markers: list[dict[str, str]] = []       # retention marker snapshots (`snapshots --host goldbot-retention`)
+        self.taken: list[dict[str, str]] = []         # the brain's own snapshots (`snapshots --host goldbot-brain`)
         self.locks: list[bool] = []                   # left-over lock files: True = exclusive
 
     @property
@@ -92,6 +93,8 @@ class FakeRestic:
             src = Path(cmd[-1])
             shutil.rmtree(self.snap, ignore_errors=True)
             shutil.copytree(src, self.snap / str(src).lstrip("/"))
+            self.taken.append({"time": f"2026-12-{len(self.taken) + 1:02d}T22:19:08Z", "id": "abc123def" + "0" * 55,
+                               "short_id": f"abc123d{len(self.taken)}"})
             out = "\n".join([json.dumps({"message_type": "status", "percent_done": 1}),
                              json.dumps({"message_type": "summary", "snapshot_id": "abc123def"})])
         elif sub == "restore":
@@ -99,7 +102,7 @@ class FakeRestic:
         elif sub == "stats":
             out = json.dumps({"total_size": 123456})
         elif sub == "snapshots":
-            out = json.dumps(self.markers)
+            out = json.dumps(self.markers if bk.RETENTION_HOST in cmd else self.taken)
         return subprocess.CompletedProcess(cmd, 0, out, "")
 
     def subcommands(self) -> list[str]:
@@ -250,7 +253,8 @@ def test_backup_runs_restic_with_secrets_in_env_only_and_records_the_result(brai
     fake = FakeRestic(brain.work_dir.parent / "repo")
     with caplog.at_level(logging.DEBUG):
         out = _job(brain, fake)
-    assert fake.subcommands() == ["backup", "stats", "snapshots"]      # no `unlock`: the key cannot delete locks
+    # the first `snapshots`: is this a new brain on an old repository; no `unlock`: the key cannot delete locks
+    assert fake.subcommands() == ["snapshots", "backup", "stats", "snapshots"]
     assert out["snapshot"] == "abc123def" and out["repo_bytes"] == 123456
     for env in fake.envs:
         assert env["RESTIC_PASSWORD"] == SECRETS["restic-password"]
@@ -266,10 +270,10 @@ def test_backup_runs_restic_with_secrets_in_env_only_and_records_the_result(brai
     rec = _record(brain)
     assert rec["ok"] is True and rec["last_ok_ts"] == rec["ts"] and rec["snapshot_id"] == "abc123def"
     assert rec["dbs"]["state/core.db"]["integrity"] == "ok" and rec["files"] > 5
-    backup_call = fake.calls[0]
+    backup_call = fake.calls[1]
     assert backup_call[:6] == ["restic", "backup", "--json", "--host", HOST, "--tag"]
-    assert fake.calls[1][:3] == ["restic", "--no-lock", "stats"]                   # reads take no lock (ADR 0002)
-    assert fake.calls[2][:3] == ["restic", "--no-lock", "snapshots"]
+    assert fake.calls[2][:3] == ["restic", "--no-lock", "stats"]                   # reads take no lock (ADR 0002)
+    assert fake.calls[3][:3] == ["restic", "--no-lock", "snapshots"]
     assert not (brain.work_dir / "snapshot").exists()             # staging removed after the upload
 
 
@@ -545,6 +549,112 @@ def test_init_creates_the_repository(brain):
     fake = FakeRestic(brain.work_dir.parent / "repo")
     bk.init_repository(bk.Restic.from_secrets(SECRETS.get, host=HOST, runner=fake))
     assert fake.calls == [["restic", "init"]]
+
+
+# ------------------------------------------------------------------------------------------------ a rebuilt brain
+def _empty_brain(tmp_path: Path) -> bk.BackupPaths:
+    """What the bootstrap leaves: the folders, and the secret store with the restic keys."""
+    new = tmp_path / "new"
+    for d in ("state", "models", "data"):
+        (new / d).mkdir(parents=True)
+    (new / "state" / ".secrets.json").write_text("{}")
+    return bk.BackupPaths(state_dir=new / "state", models_dir=new / "models",
+                          registry=new / "state" / "research_registry.jsonl", data_root=new / "data",
+                          work_dir=new / "work")
+
+
+def _settings(paths: bk.BackupPaths) -> Any:
+    base = load_settings()
+    return base.model_copy(update={
+        "data_root": str(paths.data_root),
+        "backup": base.backup.model_copy(update={"work_dir": str(paths.work_dir), "host": HOST}),
+        "research": base.research.model_copy(update={"models_dir": str(paths.models_dir),
+                                                     "registry": str(paths.registry)})})
+
+
+def test_a_new_brain_never_backs_up_over_the_old_ones_history(brain, tmp_path, capsys):
+    """Rebuild drill 2026-12-30: the RUNBOOK's key block ends with `goldbot run backup`. On a rebuilt brain that stored
+    an empty snapshot as the newest, `restore --latest` fetched it and said `verified`. A host with no record of a good
+    backup therefore refuses while the repository already holds this brain's snapshots; a restore brings the record."""
+    fake = FakeRestic(tmp_path / "repo")
+    _job(brain, fake)
+    new = _empty_brain(tmp_path)
+    (new.state_dir / "scheduler.json").write_text("{}")        # services ran for a minute: small, not empty
+    for _ in range(2):                                          # its own failed record does not count as one
+        with pytest.raises(bk.BackupError, match="restore"):
+            _job(new, fake)
+    assert len(fake.taken) == 1 and _record(new)["ok"] is False and "Traceback" not in _record(new)["error"]
+    settings = _settings(new)
+    out = tmp_path / "restored"
+    assert bk.main(["restore", "--latest", "--to", str(out)], get_secret=SECRETS.get, settings=settings, runner=fake,
+                   state_dir=new.state_dir) == 0
+    shutil.copytree(out / "state", new.state_dir, dirs_exist_ok=True)
+    (new.state_dir / bk.LAST_FILE).write_text(json.dumps(_record(brain)))     # in every snapshot but the very first
+    _job(new, fake)
+    assert len(fake.taken) == 2
+    assert bk.main(["backup"], get_secret=SECRETS.get, settings=settings, runner=fake, state_dir=new.state_dir) == 0
+
+
+def test_a_brain_that_lost_only_its_record_can_go_on_with_its_history(brain, tmp_path, capsys):
+    fake = FakeRestic(tmp_path / "repo")
+    _job(brain, fake)
+    (brain.state_dir / bk.LAST_FILE).unlink()
+    argv: dict[str, Any] = {"get_secret": SECRETS.get, "settings": _settings(brain), "runner": fake,
+                            "state_dir": brain.state_dir}
+    assert bk.main(["backup"], **argv) == 1
+    assert "--same-brain" in capsys.readouterr().out and len(fake.taken) == 1
+    assert bk.main(["backup", "--same-brain"], **argv) == 0
+    assert len(fake.taken) == 2
+
+
+def test_an_unreadable_repository_refuses_a_first_backup(tmp_path):
+    fake = FakeRestic(tmp_path / "repo")
+    fake.fail["snapshots"] = "network down"
+    new = _empty_brain(tmp_path)
+    (new.state_dir / "scheduler.json").write_text("{}")
+    with pytest.raises(bk.BackupError, match="network down"):
+        _job(new, fake)
+    assert "backup" not in fake.subcommands()
+
+
+def test_an_empty_backup_is_neither_stored_nor_verified(tmp_path):
+    fake = FakeRestic(tmp_path / "repo")
+    with pytest.raises(bk.BackupError, match="nothing to back up"):
+        _job(_empty_brain(tmp_path), fake)
+    assert "backup" not in fake.subcommands()
+    root = tmp_path / "old-empty"
+    root.mkdir()
+    (root / bk.MANIFEST).write_text(json.dumps({"created_utc": "2026-12-30T13:35:07Z", "files": {}, "dbs": {}}))
+    assert any("empty" in p for p in bk.verify_restore(root))
+
+
+def test_restore_says_what_it_restored_and_lists_the_snapshots(brain, tmp_path, capsys):
+    """`verified` alone does not say how old or how big the snapshot is, and `--snapshot <id>` needs the ids."""
+    fake = FakeRestic(tmp_path / "repo")
+    _job(brain, fake)
+    _job(brain, fake)
+    argv: dict[str, Any] = {"get_secret": SECRETS.get, "settings": _settings(brain), "runner": fake,
+                            "state_dir": brain.state_dir}
+    capsys.readouterr()
+    assert bk.main(["restore", "--list"], **argv) == 0
+    rows = capsys.readouterr().out.strip().splitlines()
+    assert rows[-2:] == ["abc123d1  2026-12-02 22:19 UTC", "abc123d0  2026-12-01 22:19 UTC"]      # newest first
+    assert "restore" not in fake.subcommands()
+    out = tmp_path / "out"
+    assert bk.main(["restore", "--latest", "--to", str(out)], **argv) == 0
+    text = capsys.readouterr().out
+    n = len(json.loads((out / bk.MANIFEST).read_text())["files"])
+    assert f"{n} files" in text and "2 databases" in text and " GB" in text and "UTC" in text and "verified" in text
+    assert bk.main(["restore", "--latest"], **argv) == 1                   # --to is still required
+    assert "--to" in capsys.readouterr().out
+
+
+def test_init_on_an_existing_repository_says_what_to_do_instead(brain, tmp_path, capsys):
+    fake = FakeRestic(tmp_path / "repo")
+    fake.fail["init"] = "Fatal: create repository at s3 failed: config file already exists"
+    assert bk.main(["backup", "--init"], get_secret=SECRETS.get, settings=_settings(brain), runner=fake,
+                   state_dir=brain.state_dir) == 1
+    assert "restore" in capsys.readouterr().out
 
 
 # ------------------------------------------------------------------------------------------------ restore + drill
