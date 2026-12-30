@@ -97,6 +97,10 @@ AMBIGUITIES = (
     "cost per fill, and a closed-market entry leaves the fill out of entry slippage, cost per fill and the gap.",
     "A fill with several exit legs has no single exit slippage: its exit part is missing for cost per fill, and each "
     "leg counts on its own in exit slippage.",
+    "A fill whose fill price was never recorded (an adopted order) is left out of stop overshoot too, as "
+    "cost_of_record.py leaves it out, although its overshoot could be computed from the send quote.",
+    "A cohort arm's fill of evidence class explore_sample (a candidate the model gate had rejected, sent as a sample) "
+    "is in the note's population by its account, arm and taken = 1, so it is kept and counted.",
     "Interval: the note fixes a day-clustered 95 % interval, not its method. It is the percentile bootstrap of "
     "cost_of_record.clustered_means over whole opportunity days (22:00 UTC; send day for entry metrics and the gap, "
     "exit day for exit metrics), its seed and resamples. replay_parity.py uses a normal interval instead.",
@@ -400,7 +404,9 @@ def measure_costs(fills: Sequence[tuple[ExplorationRecord, str]], legs: Mapping[
         # ---- overshoot, in the session of the exit
         exit_session = session_of(r.exit_utc) if r.exit_utc is not None else None
         if at_stop and r.exit_utc is not None:
-            if over is None:
+            if got is None:                      # cost_of_record.py reads the closes of rows with a fill price only
+                out.count("left_out", OVERSHOOT, epoch, "no_fill_price")
+            elif over is None:
                 out.count("left_out", OVERSHOOT, epoch, "missing_price")
             elif exit_session is None:
                 out.count("left_out", OVERSHOOT, epoch, "market_closed")

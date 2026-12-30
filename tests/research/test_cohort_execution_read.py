@@ -294,6 +294,14 @@ def test_an_exit_leg_without_a_kind_is_unread_and_an_unreadable_stop_is_not_slip
     assert left["stop overshoot/unlimited/missing_price"] == 1 and m.counts["exit_legs_left_out"] == {"no_order_id": 1}
 
 
+def test_an_adopted_fill_without_its_fill_price_is_in_no_metric_that_needs_one(world):
+    world.fill(reason="stop", over=0.1, fill_price=None)
+    m = world.measure()
+    assert not _rows(m, R.OVERSHOOT) and not _rows(m, R.EXIT_SLIP) and not _rows(m, R.COST)
+    assert m.counts["left_out"]["stop overshoot/unlimited/no_fill_price"] == 1
+    assert m.counts["cost_parts_missing"] == {"unlimited/entry_slippage": 1}
+
+
 def test_a_non_positive_spread_is_a_quote_error_never_a_free_spread(world):
     world.fill(spread_usd=0.0)
     m = world.measure()
