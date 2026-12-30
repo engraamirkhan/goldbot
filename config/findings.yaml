@@ -518,7 +518,7 @@ findings:
     # 2026-12-21 re-dated from 2026-12-04 to 2027-01-05 (owner re-dated in triage 2026-12-21): brain-side, actionable
     # without a box
     source: audit 2026-11-20 SRE risk 5
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-30, evidence: "read on the brain 2026-12-30: swap file of 4 GB active and in fstab; scheduler MemoryHigh 6G, MemoryMax 8G, MemorySwapMax 1G, OOMScoreAdjust 300; the engine unit drop-in sets OOMScoreAdjust -500 and takes effect at an engine start (none runs today); RUNBOOK 0.8 has the drop-ins"}}
 
   - id: SRE-PM-VANTAGE-QUOTE
     title: Postmortem of the vantage nightly stale quote (2026-11-09 to 11-18)
