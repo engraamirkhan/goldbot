@@ -559,6 +559,35 @@ def test_the_inputs_are_hashed_and_never_written(world, capsys):
     assert set(sums) > {"aux.db"} and f"inputs_sha256 {R.combined(sums)}" in capsys.readouterr().out
 
 
+def _sealed_leg(w: World, at: pd.Timestamp) -> None:
+    w.leg("old", at=at, asked=4123.77, got=4123.77)
+
+
+def _sealed_trade(w: World, at: pd.Timestamp) -> None:
+    w.fill("old", at=at, leg=False)
+
+
+@pytest.mark.parametrize("plant", [_sealed_leg, _sealed_trade])
+@pytest.mark.parametrize(("at", "sealed"), [("2025-09-30 23:59", False), ("2025-10-01", True), ("2026-06-02 10:00", True),
+                                            ("2026-09-30 23:59", True), ("2026-10-01", False)])
+def test_a_row_inside_the_sealed_holdout_refuses_both_modes(world, tmp_path, monkeypatch, capsys, plant, at, sealed):
+    """Every leg and every trade is checked, not only those the window keeps (it starts after the holdout)."""
+    world.fill()
+    plant(world, pd.Timestamp(at, tz="UTC"))
+    args = world.save()
+    monkeypatch.setattr(R, "checkout_problem", lambda: None)
+    monkeypatch.setattr(R, "REPORT_DIR", tmp_path / "r")
+    monkeypatch.setattr(R.tempfile, "tempdir", str(tmp_path / "t"))
+    (tmp_path / "t").mkdir()
+    assert R.main(args) == (2 if sealed else 0)
+    counts = capsys.readouterr()
+    assert _read(world, args, tmp_path / "r") == (2 if sealed else 0)
+    read = capsys.readouterr()
+    assert not list((tmp_path / "t").iterdir()) and (tmp_path / "r").exists() is not sealed
+    if sealed:
+        assert counts.out == read.out == "" and counts.err == read.err == "failed: HoldoutSealed\n"
+
+
 def test_a_live_wal_is_refused(world, capsys):
     args = world.save()
     world.fill()

@@ -53,6 +53,7 @@ import numpy as np
 import pandas as pd
 
 from goldbot.base import FrozenRecord
+from goldbot.data import holdout_guard
 from goldbot.data.calendar import DEFAULT_SESSIONS
 from goldbot.data.store import Store
 from goldbot.data.timeutil import epoch_ns
@@ -163,7 +164,7 @@ def combined(sums: Mapping[str, str]) -> str:
 
 
 def copy_inputs(files: Mapping[str, Path], into: Path) -> tuple[Database, pd.DataFrame]:
-    """aux.db (opened on the copy, brought to this code's schema there) and the exit legs, from copies in `into`."""
+    """aux.db (opened on the copy, brought to this code's schema there) and every exit leg, from copies in `into`."""
     src = files["aux.db"]
     wal = src.with_name(src.name + "-wal")
     if wal.exists() and wal.stat().st_size:
@@ -179,7 +180,7 @@ def copy_inputs(files: Mapping[str, Path], into: Path) -> tuple[Database, pd.Dat
         if name != "aux.db":
             (into / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(p, into / name)
-    legs = Store(into).read("exit_fills", source=ACCOUNT, symbol=None, start=SINCE)
+    legs = Store(into).read("exit_fills", source=ACCOUNT, symbol=None)
     return Database(into / "aux.db", "aux"), legs
 
 
@@ -752,7 +753,12 @@ def opened(state_dir: Path, data_root: Path, *, expect: str | None = None
         db, legs = copy_inputs(files, Path(tmp))
         if hashes(files) != sums:
             raise Refused("an input changed while it was copied")
-        yield db, legs, sums
+        # every stored row, before the window drops the early ones: a filtered frame could never show a sealed row
+        holdout_guard.refuse(legs["ts_utc"], what="exit legs")
+        with db.connection() as conn:
+            sent = [int(ns) for (ns,) in conn.execute("SELECT ts_ns FROM exploration_trades")]
+        holdout_guard.refuse(pd.DatetimeIndex(pd.to_datetime(sent, unit="ns", utc=True)), what="trades")
+        yield db, legs[legs["ts_utc"] >= SINCE].reset_index(drop=True), sums
 
 
 def rendered(db: Database, legs: pd.DataFrame, sums: Mapping[str, str]) -> tuple[str, str]:
