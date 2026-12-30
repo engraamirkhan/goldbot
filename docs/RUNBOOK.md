@@ -2993,7 +2993,7 @@ refuses a version the host already has. Check a rollback by hand.
 30 minutes after the time, health compares the version with what the host runs. Time inside a restart hold does not count:
 the brain's opens and Friday evening while an account has its box, and Mon-Fri 07:00-21:00 UTC for a box. A miss is told
 on Telegram once it held for the usual alert window (about 5 minutes) and in a comment on issue #34, whether or not
-Telegram delivered it (at most 3 tries, and none after a lost answer, so it is never posted twice). A box recorded as reclaimed (0.3f) is never judged and its plan ends.
+Telegram delivered it (at most 3 tries, and none after a lost answer, so a repeat is rare: a 502 or 504 answer, or service restarts while Telegram is down). A box recorded as reclaimed (0.3f) is never judged and its plan ends.
 
 | `deploy_slot` says | Do |
 | --- | --- |
