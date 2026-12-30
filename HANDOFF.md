@@ -5,6 +5,13 @@ Canonical design: `docs/DESIGN.md` (exported from the original Claude design doc
 Standing instructions for Claude sessions: `CLAUDE.md`. Owner's VPS guide: `docs/RUNBOOK.md`.
 
 ## Where things are (as of 2026-10-05)
+- A planned deploy that does not run is told (DEPLOY-SLOT-MISSED). Record every deploy planned for later on the brain:
+  `python -m goldbot.ops.deploy_slot plan <sha> --at <UTC time> --host brain` (RUNBOOK "Planned deploy missed"). Health `deploy_slot:<host>`
+  warns 30 min after the time, on Telegram and in a comment on issue #34. A deploy planned without this record is still not noticed.
+- Behaviour change: a Telegram approval the deploy timer never applied (`deploy_approval`) is now also posted on issue #34.
+- `host_idle` stores its three 7-day percentiles once a week (health_outages.db `host_use_weekly`; read them with `python -m goldbot.ops.host_use`).
+  The first row is written by the first health pass after the deploy.
+- The GitHub token's documented permissions now include Issues: read and write and Dependabot alerts: read (RUNBOOK 0.4 and 2.3, the setup wizard).
 - `accounts.unlock_live` now also refuses while a row tagged `blocks_live` in `config/findings.yaml` is not closed (the ADR 0106
   rows and every open row a live engine would be exposed to), when a measured row has no pass stored within three days or fails on the
   checkout, and when the register cannot be read
