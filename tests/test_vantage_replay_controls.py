@@ -50,7 +50,8 @@ def test_a_shared_control_is_refused_off_the_pair_off_probe_only_or_for_an_unlis
     assert acc_mod.shared_arm_problems([explorer("icm-probe", "icm", ("LCZ5P",)), same_broker])
 
 
-def test_the_engine_refuses_at_start_a_shared_control_whose_spec_row_could_send(tmp_path: Path) -> None:
+def test_the_config_check_refuses_a_shared_control_whose_spec_row_could_send(tmp_path: Path) -> None:
+    """The deploy preflight and CI; the engine's own start demotes the row (tests/test_config_fault_demotion.py)."""
     from goldbot.engine import exploration
     from goldbot.research import arms as arms_mod
     acc = acc_mod.load_accounts(PRE_FOCUS_ACCOUNTS, logins=False)["vantage-demo"]

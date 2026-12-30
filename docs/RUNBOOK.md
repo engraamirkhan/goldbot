@@ -2805,7 +2805,7 @@ whatever this line says.
 
 REGISTRY-MISSING-HEALTH (trading-safety review 2026-12-15). The engine's loader keeps a row that must not send
 configured with its entries refused (exits run) instead of failing: a sending row with no evidence reference, an
-unlinked twin (`demote_at_load`), or a learning row whose K row does not resolve in the research registry or whose
+unlinked twin (`demote_at_load`), a config fault (below), or a learning row whose K row does not resolve in the research registry or whose
 prereg doc is gone. Only the start journal said so. `arm_load:<account>` WARNs when a row that would run is refused
 for one of those reasons, or when `state/research_registry.jsonl` cannot be read (every learning row then fails
 closed). A learning run that ended (`until` past) is not a fault and is not listed.
@@ -2826,6 +2826,22 @@ closed). A learning run that ended (`until` past) is not a fault and is not list
   Entries wait for a background read of it, about a second; exits run. Nothing to do. If no exploration entry follows for
   minutes, the file cannot be read: restore it as below. A row that then refuses an arm is journalled
   `exploration_refused:arm_unqualified` with the rule.
+
+* **"arm config fault: ..."** or "a learning arm takes no growth sizing / pyramid adds" (CONFIG-FAULT-STOPS-ENGINE): the
+  row or its registration in config/accounts.yaml breaks a configuration rule: a shared id whose row could send, a GEO
+  row on an account without `geo_policy`, a policy row's sizing, base row or cohort, controls whose shares of a pot
+  exceed 1. The deploy preflight refuses such a config, so on a host it came from a hand edit or a restored file:
+  `git -C <checkout> diff config/`. Put the reviewed file back, then restart that engine once in a closed market. The
+  row's open positions keep their stop, target and hold meanwhile. The hold is read from the row as it is now: if the
+  rule body was edited too (`hold_bars`, the timeframe), an open position closes at the edited hold, not the one it was
+  opened under. Rulings on what still refuses the start, and why: docs/ops/ruling-2026-12-30-config-faults-at-load.md.
+* **An open GEO ticket on an account without `geo_policy`** (ruling 4 there): no store is wired to read its template, so
+  every open GEO ticket, trailing or not, raises an exit fault at each close. While one is open that engine refuses
+  every entry (`tick_error`) and health FAILs after five minutes. Its broker stop, target, hold and the weekend rule
+  still work. It ends when the ticket closes, or when `geo_policy` is restored and the engine restarted.
+
+* **"bad row: ..."**: the registered arm's row in the spec does not validate. The engine keeps it from its last good row
+  with entries refused, or refuses to start when it has none. The deploy preflight refuses it too. Same steps.
 
 What to do: read the reason (it names the row and the rule). A registry renumber or a missing registry: restore the
 registry from the last backup (0.6) or re-run registry_sync, then restart that account's engine once in a closed

@@ -133,7 +133,7 @@ def test_the_supply_view_carries_the_lot_of_an_account_with_sending_level_arms_o
     accs, tfs = acc_mod.load_accounts(logins=False), ["15m", "1h", "4h"]
     if sending:
         cfg = _bxl_cfg(accs[ACC])
-        monkeypatch.setattr(exploration, "config_for", lambda acc: cfg)
+        monkeypatch.setattr(exploration, "config_for", lambda acc, **k: cfg)
     probe = es.supply_for(accs[ACC], tfs)
     assert probe is not None and probe.level_lot == (accs[ACC].lot if sending else None)
     if not sending:

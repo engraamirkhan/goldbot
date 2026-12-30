@@ -581,7 +581,7 @@ def test_dp_arm_not_sr_v2_gateable(tmp_path, monkeypatch):
     silent = v4.model_copy(update={"spec": v4.spec.model_copy(update={"retired_day": "2025-03-02",
                                                                       "retired_rule": "test: silent base"})})
     cfg = ExplorationConfig(enabled=True, pots={"intraday": Pot(gbp=48, max_open=8)}, arms=(dp, plain, silent))
-    monkeypatch.setattr(exploration, "config_for", lambda acc: cfg)
+    monkeypatch.setattr(exploration, "config_for", lambda acc, **k: cfg)
     acc = SimpleNamespace(enabled=True, model_gate=True, mode="demo", exploration=SimpleNamespace(enabled=True),
                           broker="icm", account_id="icm-demo")
     assert shadow_scoring.gate_eligible_arms([acc]) == {"icm": frozenset({OTHER})}

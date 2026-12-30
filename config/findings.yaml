@@ -236,7 +236,7 @@ findings:
     source: scorecard 2026-12-11 gap 2 (the 2026-12-10 21:00 UTC box deploy never ran; nothing alerted)
     # 2026-12-30 built: goldbot/ops/deploy_slot.py records a plan, health deploy_slot:<host> tells a miss on Telegram and
     # issue 34. Closes on one live miss seen on the brain after the deploy
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-30, evidence: "live on the brain 2026-12-30: a plan for a version that was never deployed, set for 16:56 UTC, was told at 17:31 on Telegram (alert log) and in one comment on issue 34, then cancelled; tests/test_deploy_slot.py. A deploy must be recorded with goldbot.ops.deploy_slot plan to be watched"}}
 
   - id: G5-VANTAGE-STOP
     title: The vantage bridge VM stopped (not deleted) by ADR, after a backup, if the account is upgraded (G5)
@@ -1492,6 +1492,22 @@ findings:
     due: 2027-01-08
     blocks_live: true
     source: "trading-safety review of carrier/cycle-1215 2026-12-15: goldbot/ops/services/engine.py calls exploration.config_for unguarded; shared_rl_problems, an rl_policy or learning row registered with growth sizing or adds, and a bad row with no last good row still raise there, which stops the engine and engine-run exits (time barrier, weekend flat, trail, orphan stops). Pass: each demotes (entries refused, journalled, exits run) where a last good row exists, or a dated trading-safety ruling that fail-loud is intended for that case"
+    check: {fn: manual, params: {done_on: 2026-12-30, evidence: "each config fault demotes its own row (entries refused, journalled, health warns, exits run) and the deploy preflight refuses the config; tests/test_config_fault_demotion.py. The cases that still refuse the start are ruled in docs/ops/ruling-2026-12-30-config-faults-at-load.md. Trading-safety GO 2026-12-30 after one NO-GO"}}
+
+  - id: DISCOVERED-FILE-UNREADABLE-DROPS
+    title: An unreadable discovered-arm file refuses the engine start when a registered discovered arm would be lost
+    owner: implementer
+    severity: low
+    due: 2027-03-31
+    source: "trading-safety re-review 2026-12-30 of CONFIG-FAULT-STOPS-ENGINE (docs/ops/ruling-2026-12-30-config-faults-at-load.md, ruling 1 interim exception): the engine starts and drops such an arm, so its positions would close as orphans. No discovered arm is registered today. Due before any is. Pass: config_for with a state_dir raises when a registered arm is in no readable file and has no last good row, and still starts when none is lost, with tests"
+    check: {fn: manual, params: {}}
+
+  - id: TEST-REGISTRY-UNREAD-FLAKE
+    title: An exploration entry test never fails because another test touched the research registry
+    owner: test-engineer
+    severity: low
+    due: 2027-01-31
+    source: "PR 691 CI 2026-12-30, shard 6: test_exploration_engine.py pdc4_and_dond (pdc_break-4h) sent no entry, refused registry_unread; it passed alone. The engine fails closed, so this is test isolation, not a trading fault. Pass: the cause is named and the test is independent of the order"
     check: {fn: manual, params: {}}
 
   - id: REGISTRY-MISSING-HEALTH

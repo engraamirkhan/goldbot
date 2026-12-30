@@ -459,7 +459,8 @@ def test_a_non_icm_cohort_refuses_demo_unlimited_at_load():
 
 
 def test_a_shared_rl_id_must_be_an_rl_row_or_its_replay_only_control_at_engine_start(tmp_path):
-    """trading-safety R3: `exploration.config_for` raises at engine start when a SHARED_RL_ARMS id registered on the
+    """trading-safety R3: `exploration.config_for` raises (the deploy preflight, CI; the engine's own start demotes the row
+    instead, tests/test_config_fault_demotion.py) when a SHARED_RL_ARMS id registered on the
     account is neither an `rl_policy: true` row nor a replay_only control named in such a row's learning.control (the
     in-code table can never let a broker control or a plain arm onto several accounts)."""
     from goldbot.engine import exploration
