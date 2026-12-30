@@ -71,11 +71,15 @@ def test_the_research_loader_still_refuses_a_file_with_a_bad_row_so_ci_catches_i
 
 @pytest.mark.parametrize("how", ["window_local", "not_a_mapping", "duplicate", "twin"])
 def test_without_a_snapshot_a_bad_row_drops_that_arm_only_with_its_reason_and_the_other_arms_still_load(tmp_path, how):
-    """No last good row: the arm has never been in a good spec this engine knows, so it is dropped (named, with why)."""
-    cfg = exploration.config_for(_account(), spec_path=_broken(tmp_path, how), spec_arms_path=tmp_path / "none.yaml")
+    """No last good row: health's load, which remembers none, drops the arm (named, with why). The deploy preflight's
+    strict load refuses the config instead (trading-safety ruling 1, 2026-12-30)."""
+    kw: dict[str, Any] = {"spec_path": _broken(tmp_path, how), "spec_arms_path": tmp_path / "none.yaml"}
+    with pytest.raises(ValueError, match="have a bad row: S0R"):
+        exploration.config_for(_account(), **kw)
+    cfg = exploration.config_for(_account(), **kw, demote_faults=True)
     assert cfg is not None and [a.arm_id for a in cfg.arms] == ["S0"]
     assert "S0R" in cfg.dropped and cfg.invalid                          # named with why, journalled at the start
-    assert cfg.invalid.get("S0R") or how == "not_a_mapping"             # a row with no id is named by its position
+    assert cfg.invalid["S0R"]                                 # a row with no id may be this arm's: named all the same
 
 
 def test_the_rejected_list_names_each_bad_row_and_keeps_every_good_row(tmp_path):

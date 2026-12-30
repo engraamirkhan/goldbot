@@ -172,7 +172,7 @@ def _config(monkeypatch, reason: str, registry_ok: bool = True) -> AccountSupply
                                  control_share=0.01 if a == "BXLC15" else None) for a, w in why.items())
     cfg = exploration.ExplorationConfig(enabled=True, arms=arms, pots={"intraday": Pot(gbp=40, max_open=5)},
                                         learning_max_open=1)
-    monkeypatch.setattr(exploration, "config_for", lambda acc: cfg)
+    monkeypatch.setattr(exploration, "config_for", lambda acc, **k: cfg)
     monkeypatch.setattr(es, "registry_readable", lambda: registry_ok)
     s = es.supply_for(SimpleNamespace(mode="demo", broker="icm", lot=0.01), ["15m"])  # type: ignore[arg-type]
     assert s is not None
