@@ -109,15 +109,15 @@ def check_deploy_slot(ctx: HealthContext) -> list[Check] | None:
     """See the module docstring."""
     from goldbot.ops.checks.reclaim import reclaimed_accounts, reclaimed_boxes
     out: list[Check] = []
-    accounts = reclaimed_accounts(ctx)
-    engines = any(a.account_id not in accounts for a in ctx.accounts)   # goldbot-deploy holds only for an enabled engine
+    lost = reclaimed_accounts(ctx)
+    engines = any(a.account_id not in lost for a in ctx.accounts)      # goldbot-deploy holds only for an enabled engine
     try:
         plans = D.open_plans(ctx.state_dir)
         met = D.met_since(ctx.state_dir, ctx.now - MET_SHOWN)
     except (sqlite3.Error, OSError, ValueError) as exc:
         return [Check(name=NAME, status="warn", reason=f"can't check: the plan record is unreadable "
                                                        f"({type(exc).__name__}); {HOW}")]
-    gone = accounts | reclaimed_boxes(ctx) if plans else accounts
+    gone = reclaimed_boxes(ctx)
     for p in plans:
         if p.host in gone:
             _close(ctx, p, "reclaimed")

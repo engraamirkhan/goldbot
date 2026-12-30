@@ -18,7 +18,8 @@ bridge does not answer /health (no bridge URL or no probe counts as not answerin
 * Entries on that account cannot be sent (no bridge) and its engine is stopped; every other account's engine, bridge,
   RiskGate and exits are untouched (the supervisor keeps the lost account's last exposure in the combined caps, the
   strict direction).
-* The box's `checkout_drift:mt5:<box>` and `mt5_terminal` lines are skipped when the record names the box (demo).
+* The box's `checkout_drift:mt5:<box>` and `mt5_terminal` lines are skipped when `<box>` is the account's id or the box its record
+  names (demo).
 
 A marked account whose bridge answers again WARNs "marked reclaimed but the bridge answers" and is judged as usual:
 a marker can never hide a live box. An unreadable record is no record (every account judged as usual, the FAIL
@@ -110,13 +111,14 @@ def reclaimed_accounts(ctx: HealthContext) -> frozenset[str]:
 
 
 def reclaimed_boxes(ctx: HealthContext) -> frozenset[str]:
-    """The box names of reclaimed demo accounts whose record names one."""
+    """The names a reclaimed demo account's box may have in the drift list and in a deploy plan: the account's id, and
+    the box name when its record gives one."""
     try:
         marks, down = _read(ctx)
         live = _live(ctx)
     except Exception:                          # noqa: BLE001 - as reclaimed_accounts
         return frozenset()
-    return frozenset(r.box for k, r in marks.items() if k in down and k not in live and r.box)
+    return frozenset(n for k, r in marks.items() if k in down and k not in live for n in (k, r.box) if n)
 
 
 def _set(v: Any) -> bool:
