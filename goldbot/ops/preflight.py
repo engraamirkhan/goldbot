@@ -232,7 +232,8 @@ def run_preflight(ctx: PreflightContext) -> list[Item]:
     items.append(Item(name="backups", status="ok" if len(have) == len(RESTIC_KEYS) else "warn", blocking=False,
                       detail="restic keys stored" if len(have) == len(RESTIC_KEYS)
                       else f"backups not configured ({len(have)} of {len(RESTIC_KEYS)} restic keys stored)",
-                      fix=f"{SETUP}  (step 8: backups), then `goldbot run backup --init` (RUNBOOK 0.6)"))
+                      fix=f"{SETUP}  (step 8: backups), then, on a first brain, `goldbot run backup --init`; on a "
+                          "rebuilt one restore instead (RUNBOOK 0.6)"))
 
     # 9. time sync
     items.append(_time_sync(ctx))

@@ -1,0 +1,5 @@
+id: R213
+requirement: 'Finding DEPLOY-SLOT-MISSED: a deploy recorded for a host and a time that the host does not run 30 min later (restart holds of goldbot-deploy not counted) is told on Telegram and on the status issue. Quiet for a reclaimed host, a replaced or cancelled plan and a host on a newer version; a commit that cannot be read is "can''t check", never a pass'
+status: 'implemented (2026-12-30, branch lane/deploy-slot-1230)'
+code: goldbot/ops/deploy_slot.py; goldbot/ops/checks/deploy_slot.py; goldbot/telegram/bot.py (slot_notes); docs/RUNBOOK.md ("Planned deploy missed")
+test: tests/test_deploy_slot.py

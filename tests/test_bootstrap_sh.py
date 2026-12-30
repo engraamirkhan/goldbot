@@ -166,11 +166,27 @@ def test_the_restore_steps_really_move_old_databases_aside(tmp_path):
 
 def test_the_restore_signs_out_and_checks_halts_before_any_engine_starts():
     s = _restore_section()
-    order = ["authorized_keys", "disable goldbot-engine@icm-demo goldbot-scheduler goldbot-telegram", "systemctl stop",
+    order = ["disable goldbot-engine@icm-demo goldbot-scheduler goldbot-telegram", "authorized_keys", "systemctl stop",
              "hostname;", "*.db", "revoke-sessions", "start goldbot-supervisor", "owner_halt",
-             "enable --now goldbot-scheduler goldbot-engine@icm-demo", "rm -rf /var/lib/goldbot/restore"]
+             "enable --now goldbot-scheduler", "grep reclaimed:", "enable --now goldbot-engine@<account>",
+             "rm -rf /var/lib/goldbot/restore /var"]
     at = [s.index(x) for x in order]
     assert at == sorted(at)
+
+
+def test_the_restore_starts_no_engine_by_name_and_backs_up_only_at_the_end():
+    """Drill 2026-12-30: the printed steps started the engine of an account whose box is gone (a restart every 10 s, its
+    restored record overwritten), and the key block backed the empty brain up before the restore fetched `latest`."""
+    s = _restore_section()
+    assert "enable --now goldbot-engine@icm-demo" not in s and "goldbot-scheduler goldbot-engine@" not in \
+        s.replace("disable goldbot-engine@icm-demo goldbot-scheduler", "")
+    assert s.index("make no backup before") < s.index("restore --latest") < s.index("a first backup, `goldbot run backup`")
+    assert "--init" not in s
+    # the restored backup record lifts the guard on `backup`, so state/ goes in last (review of 77d9e99e)
+    assert s.index("restore/data/. ") < s.index("restore/models/. ") < s.index("restore/state/. ")
+    runbook = (LINUX.parents[2] / "docs" / "RUNBOOK.md").read_text(encoding="utf-8")
+    keys = runbook.split("**On the brain**: `goldbot run setup`", 1)[1].split("**Restore after losing", 1)[0]
+    assert keys.index("restore first") < keys.index("goldbot run backup --init")
 
 
 def test_m1_the_brain_key_on_the_mt5_box_can_run_no_command():

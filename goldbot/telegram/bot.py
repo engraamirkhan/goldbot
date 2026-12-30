@@ -22,6 +22,7 @@ from goldbot.ops.account_view import proposal_budget_from_state
 from goldbot.ops.alert_log import log_alert, log_ended
 from goldbot.ops.deadman import HEALTH_STALE_S, DeadMan, start_liveness
 from goldbot.ops.deploy import DeployWatch, offer_text
+from goldbot.ops.deploy_slot import IssueNotes, status_issue
 from goldbot.ops.health import AlertPolicy, HealthContext, HealthReport, HealthWatch, run_checks
 from goldbot.telegram import automode
 from goldbot.telegram.approvals import Proposal, decision_callbacks, decision_channel, parse_decision_callback
@@ -178,6 +179,7 @@ class TelegramBot:  # pragma: no cover - needs network + token
         self.deadman = DeadMan(accounts.get_secret, self.settings.deadman_every_min,   # outside switch, ADR 0014
                                on_change=self._deadman_changed)
         self._seed_deadman()
+        self.slot_notes = IssueNotes(status_issue)              # a missed deploy slot, on the status issue too
         self.offer = automode.AutoModeOffer(state_dir)
         self.digest = DigestSchedule(state_dir, self.settings.digest_at)     # goldbot/telegram/digest.py
         # one-click deploys (Linux servers; the systemd unit sets GOLDBOT_DEPLOY=1): goldbot/ops/deploy.py
@@ -289,6 +291,7 @@ class TelegramBot:  # pragma: no cover - needs network + token
         try:
             report = await self._run_checks()
             step = self.health.step(report)
+            self.slot_notes.add(step.reasons, report.ts)      # first: it depends on neither Telegram nor the record
             if step.text:
                 try:
                     for uid in self.owner_ids:
@@ -307,6 +310,7 @@ class TelegramBot:  # pragma: no cover - needs network + token
         if report is not None:
             confirmed = self.health.failing()
             self.deadman.observe(confirmed, transient=report.failing() - confirmed, delivered=delivered)
+            await asyncio.to_thread(self.slot_notes.flush, report.ts)
 
     async def _run_checks(self) -> HealthReport:
         """run_checks in a worker thread. One still running after HEALTH_HANG_S is logged as an error, so a hang shows

@@ -27,7 +27,8 @@ ANTHROPIC = "sk-ant-SECRET-" + "a" * 30
 RESTIC_PW = "restic-SECRET-pw-777"
 ACCESS = "access-SECRET-key-1"
 SECRET_KEY = "secret-SECRET-key-2"
-SECRETS_TYPED = [MT5_PW, BRIDGE_TOKEN, TG_TOKEN, ANTHROPIC, RESTIC_PW, ACCESS, SECRET_KEY]
+DEADMAN = "https://hc-ping.com/SECRET-uuid"
+SECRETS_TYPED = [MT5_PW, BRIDGE_TOKEN, TG_TOKEN, ANTHROPIC, RESTIC_PW, ACCESS, SECRET_KEY, DEADMAN]
 
 
 @pytest.fixture
@@ -64,7 +65,7 @@ def wizard(cfg, asks, secrets):
 
 
 FRESH_ASKS = [LOGIN, "", TG_ID, EMAIL, "y", "mynamespace", "eu-frankfurt-1", ""]
-FRESH_SECRETS = [MT5_PW, BRIDGE_TOKEN, TG_TOKEN, ANTHROPIC, "", RESTIC_PW, ACCESS, SECRET_KEY]
+FRESH_SECRETS = [MT5_PW, BRIDGE_TOKEN, TG_TOKEN, ANTHROPIC, "", RESTIC_PW, ACCESS, SECRET_KEY, DEADMAN]
 
 
 def test_wizard_stores_secrets_only_via_set_secret_and_never_echoes(store, cfg):
@@ -79,7 +80,9 @@ def test_wizard_stores_secrets_only_via_set_secret_and_never_echoes(store, cfg):
     assert data["restic-repository"] == ("s3:https://mynamespace.compat.objectstorage.eu-frankfurt-1.oraclecloud.com/"
                                          "goldbot-backup/goldbot")
     assert (data["restic-password"], data["restic-s3-access-key"], data["restic-s3-secret-key"]) == (RESTIC_PW, ACCESS, SECRET_KEY)
+    assert data["deadman-url"] == DEADMAN                      # rebuild drill 2026-12-30: no step asked for it
     text = "\n".join(out)
+    assert "restore first" in text                              # never `backup` on a rebuilt brain before a restore
     for v in SECRETS_TYPED + [LOGIN, TG_ID, EMAIL, "mynamespace"]:
         assert v not in text, "a typed value was printed back"
     # nothing secret reached the settings file
@@ -106,13 +109,13 @@ def test_rerun_skips_what_is_set_unless_changed(store, cfg):
     writes.clear()
     before = cfg.with_name("settings.local.yaml").read_text()
     # every "change it?" answered with Enter (No); github-token is still unset, so it is offered (skipped again)
-    w, _out, a, s = wizard(cfg, [""] * 9, [""])
+    w, _out, a, s = wizard(cfg, [""] * 10, [""])
     w.run()
     assert writes == [] and not a and not s
     assert cfg.with_name("settings.local.yaml").read_text() == before
     # change only the Telegram bot token
     new_tok = "555555555:ZZZyyyXXXwwwVVVuuuTTTsssRRRqqqPPP"
-    w, out, a, s = wizard(cfg, ["", "", "", "", "y", "", "", "", ""], [new_tok, ""])
+    w, out, a, s = wizard(cfg, ["", "", "", "", "y", "", "", "", "", ""], [new_tok, ""])
     w.run()
     assert writes == ["telegram-bot-token"] and data["telegram-bot-token"] == new_tok
     assert new_tok not in "\n".join(out)

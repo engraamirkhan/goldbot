@@ -234,6 +234,8 @@ findings:
     # 2026-12-21 re-dated from 2026-12-18 to 2027-01-05 (owner re-dated in triage 2026-12-21): brain/ops-VM side,
     # actionable without a box
     source: scorecard 2026-12-11 gap 2 (the 2026-12-10 21:00 UTC box deploy never ran; nothing alerted)
+    # 2026-12-30 built: goldbot/ops/deploy_slot.py records a plan, health deploy_slot:<host> tells a miss on Telegram and
+    # issue 34. Closes on one live miss seen on the brain after the deploy
     check: {fn: manual, params: {}}
 
   - id: G5-VANTAGE-STOP
@@ -518,7 +520,7 @@ findings:
     # 2026-12-21 re-dated from 2026-12-04 to 2027-01-05 (owner re-dated in triage 2026-12-21): brain-side, actionable
     # without a box
     source: audit 2026-11-20 SRE risk 5
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-30, evidence: "read on the brain 2026-12-30: swap file of 4 GB active and in fstab; scheduler MemoryHigh 6G, MemoryMax 8G, MemorySwapMax 1G, OOMScoreAdjust 300; the engine unit drop-in sets OOMScoreAdjust -500 and takes effect at an engine start (none runs today); RUNBOOK 0.8 has the drop-ins"}}
 
   - id: SRE-PM-VANTAGE-QUOTE
     title: Postmortem of the vantage nightly stale quote (2026-11-09 to 11-18)
@@ -604,6 +606,9 @@ findings:
     # a local container; no clean health was reached, so there is no recovery time. A full drill needs a spare free host
     # and the backup keys by their documented route. If neither exists by the due date, record the 1 h target as
     # unproven; do not close this row
+    # 2026-12-30 second drill (docs/RUNBOOK.md 0.6): 0 FAIL on a bare container with made-up state, after fixing steps that
+    # could restore an empty snapshot. Left, and only the owner can do it: a real free host, the real backup keys and the
+    # download from Object Storage. The 1 h target stays unproven; the new copy order is not rehearsed
     check: {fn: manual, params: {}}
 
   - id: SRE-STUCK-ALERTS
@@ -820,10 +825,18 @@ findings:
     severity: critical
     due: 2026-11-24
     source: owner 2026-11-22 (weekly loss mostly from live-order random controls; no arm beat its random twin); spec
-      retires GS1, GS1C and the red-box arms, WKS0/WKI0 replay-only (tests/test_evidence_only_orders.py)
+      retires GS1, GS1C and the red-box arms, WKS0/WKI0 replay-only (tests/test_evidence_only_orders.py). Rule text added
+      2026-12-30 - an exception must be written in this row (arms, accounts, end date, who decided); an ADR, card, ruling
+      or test alone is not enough. Exceptions on record - (1) the demo learning cohort of ADR 0095 (program-director,
+      research-director, cfo), ten arms on icm-probe from 2026-11-24 and RBR15, S1A, S1B on vantage-demo from 2026-12-02,
+      ended 2026-12-14; (2) BXL15, BXL1H, BXL4H on icm-probe until 2027-02-02 (ruling-2026-12-16-bxl-evidence.md,
+      research-director), replay_only so far
     # 2026-12-14 research-director ruling: Z5P and Z10D (icm-probe cohort, learning.until not binding, demo_unlimited)
     # breached this rule; both replay_only on every account from that release. S1B and Z1P the same (ruling 2026-12-14,
     # EVIDENCE-ONLY-S1B-Z1P): replay_only on every account from that release
+    # Correction 2026-12-30 (ruling-2026-12-30-breach-scope.md, evaluator check same day): "breached" was wrong. ADR 0095
+    # implied an exception for the ten cohort arms, never recorded in this row. The stops stand. The control failed: the
+    # hand-kept list below left out ten known senders, so this row could pass while its title was untrue
     check: {fn: arms_not_trading, params: {arms: [GS1, GS1C, RB15, RBC15, RB1H, RBC1H, RB4H, RBC4H, VEX15, VEX1H, IEX1H, WKS0, WKI0, S0, S0R, Z5P, Z10D, S1B, Z1P], days: 2}}
 
   - id: EVIDENCE-RB-HISTORY
@@ -1424,6 +1437,8 @@ findings:
     severity: high
     due: 2026-12-16
     source: research-director ruling 2026-12-14 unasked gap 3; S1B -0.185 R n 39 and Z1P n 39 still send through the icm-probe cohort with twin CIs straddling 0, the position Z5P and Z10D were in when they went replay_only on 2026-12-14; demo_unlimited is on, so no cohort cap binds them, and learning.until does not bind a cohort member (the cohort runs to 2027-01-15)
+    # Correction 2026-12-30 (ruling-2026-12-30-breach-scope.md): the ground "both breached" below was wrong, ADR 0095
+    # implied an exception for the cohort. Both stops stand
     # Closed by a dated ruling per arm (replay_only, or keep with the evidence that meets EVIDENCE-ONLY-ORDERS) and, for
     # a replay_only ruling, the config change in the same PR
     check: {fn: manual, params: {done_on: 2026-12-14, evidence: "research-director ruling 2026-12-14: S1B and Z1P replay_only on every account (config/exploration_arms.yaml, hash-neutral, 0 K, labels kept). Ground: both breached EVIDENCE-ONLY-ORDERS since 2026-11-24 (no history or confirm pass); the reads below are descriptive. Twin read (aux twin_report day 2026-12-13, icm, since 2026-11-24, r2 label R spread-in before commission/slippage/swap, vs replay control): S1B excess +0.11 R, day-block CI90 -0.11..+0.34 (control S0: cost per R not matched, excess biased up ~0.03-0.05 R) (51 matched, 13 d); Z1P +0.16 R, day-block CI90 -0.34..+0.53 (50 matched, 11 d, unmatched 22%, excess on matched labels only), fill excess -0.06 R. Closed fills re-derived from the exploration ledger since 11-24: S1B icm-probe -0.244 R/fill net, n 52, a loss (amount in the private books), day CI90 -0.44..-0.03 (wholly < 0), vantage-demo -0.218 R net n 10 (no CI: n 10); Z1P icm-probe +0.026 R/fill net, n 51, GBP +2.99, day CI90 -0.23..+0.30. Neither shows edge over random; S1B loses. Fills are ledger net (spread, commission, swap). The icm-probe cohort now has no sending member. Config change in #640 (17f6bc09), zero S1B/Z1P fills since 2026-12-14 21:12 UTC verified 12-15 11:40"}}
@@ -1442,6 +1457,8 @@ findings:
     severity: high
     due: 2026-12-30
     source: "quant + trading-safety reviews 2026-12-14 (carrier/cycle-1214b): Z5P, Z10D, S1B and Z1P sent orders for ~3 weeks after EVIDENCE-ONLY-ORDERS took effect because arms_not_trading is a hand-kept after-the-fact list. Pass: load-time check (demote to entry_refused, journalled, exits run; see TWIN-LOAD-DEMOTE) for any control_mode broker row lacking an evidence reference (a history/confirm pass naming its registry trial and the document recording it; quant C2 2026-12-15: a dated ruling is not a pass), test on the real config, trading-safety GO. Also: finance-auditor books the breach losses (S1B, Z1P; amounts in the private books) as a rule-compliance cost; evaluator records in writing before 2027-01-15 the basis of the icm-probe cohort read (the first wording, 'decided on replay data', was refused: docs/research/note-2026-12-24-g3-cohort-basis.md). Progress 2026-12-15 (carrier/cycle-1215): load-time demotion built with the `evidence` row field (GD1D/GD1P cite trial #3440) and real-config tests; trading-safety GO for merge 2026-12-15 (L1 met by the registry and document resolution at load, L2 by autodisc registration refusing a row the load would demote); open: the finance-auditor booking, the evaluator note, and HOTLOAD-LEARNING-EVIDENCE (closing this row waits on it: hot-loaded learning rows bypass the check). Re-dated 2026-12-17 from 2026-12-21 to 2026-12-30 (program-director) - it closes only after HOTLOAD-LEARNING-EVIDENCE, now dated W3. The load check itself is live (PR 641). The finance booking and the evaluator note are not blocked and stay due 2026-12-21. Exemption 2026-12-17: the load check lets three rows through without a pass, BXL15, BXL1H and BXL4H, on icm-probe only, under docs/research/ruling-2026-12-16-bxl-evidence.md (arm id, K id and account pinned in code); every other row is still refused without a pass, and the three start replay_only, so none sends under the exemption yet Progress 2026-12-24: the finance booking (docs/finance/rule-compliance-2026-12.md) and the evaluator's note (quant co-signed) are done. The load now also has to refuse a cited trial that records no pass; this row closes once that and HOTLOAD-LEARNING-EVIDENCE are deployed."
+    # Correction 2026-12-30 (ruling-2026-12-30-breach-scope.md): the cohort orders were not a breach (implied exception,
+    # ADR 0095). The booking named below is reclassified under BREACH-BOOKING-RECLASSIFY. The load check stands
     check: {fn: manual, params: {done_on: 2026-12-24, evidence: "The load-time check refuses any sending row without a recorded pass (PR 641, 2026-12-15); references resolve by hash to an evaluated recorded pass and the hot-load is gone (EVIDENCE-REF-BY-HASH and HOTLOAD-LEARNING-EVIDENCE, deployed at 339d3a42). The breach is booked and tied out (docs/finance/rule-compliance-2026-12.md); whether six more arms breached is BREACH-SCOPE-RULING. The evaluator's note on the cohort read is co-signed by quant (docs/research/note-2026-12-24-g3-cohort-basis.md)"}}
 
   - id: GD1-CONTROL-NOT-RECORDING
@@ -1638,6 +1655,22 @@ findings:
     severity: medium
     due: 2027-01-08
     source: "docs/finance/rule-compliance-2026-12.md: S1A, Z2P, Z3D, Z9D, F1A and RBR15 sent orders from 2026-11-24 to 2026-12-14 with no evidence reference, as did the four arms booked. ADR 0095 put them on the broker without amending the rule. Pass: a dated ruling says breach or allowed, and the finance-auditor books the result if it is a breach"
+    check: {fn: manual, params: {done_on: 2026-12-30, evidence: "docs/research/ruling-2026-12-30-breach-scope.md: all six allowed under an exception ADR 0095 implied and nobody wrote in the rule's row; the same holds for the four booked arms. Evaluator check 2026-12-30: PASS WITH CORRECTIONS (applied), 0 orders after each arm's stop deploy, all ten arms, both accounts"}}
+
+  - id: BREACH-BOOKING-RECLASSIFY
+    title: The four booked cohort arms move from rule-compliance cost to ordinary demo result
+    owner: finance-auditor
+    severity: medium
+    due: 2027-01-15
+    source: "docs/research/ruling-2026-12-30-breach-scope.md (evaluator check 2026-12-30): S1B, Z1P, Z5P and Z10D were allowed, so their trades are no compliance cost. Pass: the private books and docs/finance/rule-compliance-2026-12.md show the 203 trades as ordinary demo result, with no account total changed and no amount in the repo"
+    check: {fn: manual, params: {}}
+
+  - id: NOT-TRADING-LIST-DERIVED
+    title: The evidence rule's not-trading check derives its arms from the arm config instead of a hand-kept list
+    owner: implementer
+    severity: medium
+    due: 2027-03-31
+    source: "docs/research/ruling-2026-12-30-breach-scope.md: the arms_not_trading list of EVIDENCE-ONLY-ORDERS left out the ten cohort arms while they sent, and still leaves out six. Pass, before any engine start: the check covers every configured arm that has no recorded pass and no exception written in the row, a new arm needs no edit, and a test fails when a sender without evidence is missing"
     check: {fn: manual, params: {}}
 
   - id: EXITS-PER-POSITION-TRY
@@ -1869,6 +1902,8 @@ findings:
     severity: high
     due: 2027-01-08
     source: "roadmap review 2026-12-28 and cfo note 2026-12-21: a free host under 20 percent use over 7 days can be reclaimed, and the engines that used it are gone; one reading on 2026-12-28 showed memory about 18 percent and almost no load. Losing it stops the services until a restore; the outside dead-man alert still fires. Pass: a weekly 7-day 95th percentile of cpu, network and memory is recorded against the provider limits with a health line, and a restore on another host is planned if it is under; never invent load. Progress 2026-12-28: measured from the host's own records for 7 days, all three metrics are under the limit (cpu 5.3 without I/O wait, memory 14.7, network under 0.01 percent), and the health line host_idle shows it; the nightly backup of 2026-12-27 and the restore drill of the same day passed. Open: SRE-REBUILD-DRILL, the backup item in the private notes, and a stored weekly value"
+    # 2026-12-30: the weekly value is stored (host_use_weekly, goldbot/ops/host_use.py); still under all three limits. Left:
+    # the first stored row read on the brain, SRE-REBUILD-DRILL and the backup item in the private notes
     check: {fn: manual, params: {}}
 
   - id: NOV-REVIEW-REBUILD

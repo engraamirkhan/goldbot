@@ -60,6 +60,8 @@ signed texts do not allow it. Two different reads share the date 2027-01-15:
   already void or quarantined under the standing rules. No row is dropped by hand.
 - **Kept:** the pre-change tier-1 window fills (2026-12-11 disclosure), and the fills sent while EVIDENCE-ONLY-ORDERS was breached. The
   breach is a compliance cost. Removing those fills now would be selection after the fact.
+  *Correction added 2026-12-30, signed text unchanged: these fills were allowed, not a breach
+  (`ruling-2026-12-30-breach-scope.md`). They are kept either way.*
 
 ## Not readable
 - A cell with fewer than 30 fills after exclusions. It is not rescued by pooling epochs, sessions, order types, timeframes or brokers.

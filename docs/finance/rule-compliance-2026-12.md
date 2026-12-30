@@ -7,6 +7,11 @@ Finance-auditor, 2026-12-24. Demo accounts only. Closes the booking owed under f
 booked and the accounts tie out to the broker ledger with no difference.** Six more arms sent orders in the same way and
 are not in this booking (see "Still open").
 
+**Correction 2026-12-30** (`docs/research/ruling-2026-12-30-breach-scope.md`, checked by the evaluator the same day): none
+of the ten cohort arms breached the rule. ADR 0095 implied an exception for them. The four arms below move from
+compliance cost to ordinary demo result by 2027-01-15 (finding BREACH-BOOKING-RECLASSIFY). No account total changes. The
+text below stands as written on 2026-12-24, with dated corrections.
+
 ## What was breached
 
 EVIDENCE-ONLY-ORDERS: no broker fill from any arm without a history or confirm pass, nor from any random control. In
@@ -49,7 +54,8 @@ Limits of the tie-out:
 
 1. **Two rules disagreed.** ADR 0095 put ten retired arms back on the broker as a demo learning cohort on 2026-11-24,
    the day the evidence rule took effect. It names the change that stopped them, but neither amends the evidence rule
-   nor exempts the cohort from it.
+   nor exempts the cohort from it. *Corrected 2026-12-30: the exemption was implied by ADR 0095, never recorded in the
+   rule's row.*
 2. **The rule was reported, not enforced.** Its check (`arms_not_trading`) reads a list of arms kept by hand, after the
    fact. These arms were not on the list, so nothing failed for about three weeks.
 
@@ -66,7 +72,7 @@ Limits of the tie-out:
 
 | Finding | Severity | Owner |
 |---|---|---|
-| Six more cohort arms (S1A, Z2P, Z3D, Z9D, F1A, RBR15) made 401 closed trades in the same period with no evidence reference on their rows. The finding does not name them, so they are not booked. They need a ruling: breach, or allowed under ADR 0095 | high | program-director, research-director |
+| Six more cohort arms (S1A, Z2P, Z3D, Z9D, F1A, RBR15) made 401 closed trades in the same period with no evidence reference on their rows. The finding does not name them, so they are not booked. They need a ruling: breach, or allowed under ADR 0095. *Closed 2026-12-30: allowed, nothing to book* | high | program-director, research-director |
 | The nightly ledger job should compare exploration trades with the broker position by position | medium | program-director |
 
 Source: the brain's `exploration_trades` and `ledger_reports` tables, read-only, 2026-12-24.

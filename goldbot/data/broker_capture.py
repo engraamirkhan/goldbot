@@ -87,7 +87,8 @@ def day_minutes(bars: pd.DataFrame, day: dt.date) -> int:
 
 def read_capture(store: Any, account: str = REFERENCE_ACCOUNT, start: pd.Timestamp = CAPTURE_FROM) -> pd.DataFrame:
     b = store.read(TABLE, source=account, symbol=SYMBOL, start=start)
-    b = b if b is not None else pd.DataFrame(columns=["ts_utc"])
+    if b is None or not len(b):              # an empty store reads as a frame without columns (a new brain)
+        return pd.DataFrame({"ts_utc": pd.Series([], dtype="datetime64[ns, UTC]")})
     holdout_guard.refuse(b, what="broker_m1 capture (ADR 0105 (ii))")    # forward minutes only (issue #473)
     return b
 
