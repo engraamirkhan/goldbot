@@ -18,12 +18,12 @@ Status values:
 
 | Status | Rows |
 | --- | --- |
-| implemented | 369 |
+| implemented | 370 |
 | partial | 27 |
 | missing | 2 |
 | deviates | 20 |
 | in review | 27 |
-| **total** | **445** |
+| **total** | **446** |
 
 Fixed on this branch (failing test first, then the change): rows R6, D18 and X12 below.
 
@@ -246,6 +246,7 @@ Engine safety (failing test first, then the change): rows R7, R16, R17, R22, R23
 | R212 | Finding BRAIN-IDLE-RECLAIM: the free brain host's 7-day 95th percentile of CPU, memory and network use is shown in health against the provider's idle limit (20%, all three needed for an A1 shape). WARN when all are under it; missing, short (under 90% of the samples) or stale history is "can't check", never a pass. Read from the host's own sysstat; nothing is sampled or made busy. The first measured pass of each week stores the three values (health_outages.db host_use_weekly, read with python -m goldbot.ops.host_use) | implemented (2026-12-28, branch fix/idle-and-november-1228; weekly value 2026-12-30, branch lane/deploy-slot-1230) | goldbot/ops/checks/host_idle.py; goldbot/ops/host_use.py; goldbot/ops/health_store.py; goldbot/ops/health.py (HealthContext.usage_reader); docs/RUNBOOK.md ("Idle host (host_idle)") | tests/test_host_idle_health.py; tests/test_host_use.py |
 | R213 | Finding DEPLOY-SLOT-MISSED: a deploy recorded for a host and a time that the host does not run 30 min later (restart holds of goldbot-deploy not counted) is told on Telegram and on the status issue. Quiet for a reclaimed host, a replaced or cancelled plan and a host on a newer version; a commit that cannot be read is "can't check", never a pass | implemented (2026-12-30, branch lane/deploy-slot-1230) | goldbot/ops/deploy_slot.py; goldbot/ops/checks/deploy_slot.py; goldbot/telegram/bot.py (slot_notes); docs/RUNBOOK.md ("Planned deploy missed") | tests/test_deploy_slot.py |
 | R214 | "Fail closed: missing/corrupt evidence or unreadable table -> floors + dq_event" (ADR 0031), for a closed-trade record that is absent (finding CLOSED-TRADES-ABSENT): an account that never closed a trade is no fault; closes that only another record shows, a record that lost trades, or no aux.db to ask, hold every limit at its floor and raise one `closed_trades_absent` dq_event per decision, and the trades left still cut while nothing rises, as with an unreadable line; an engine start on a lost record raises one and blocks nothing | implemented | goldbot/ops/closed_evidence.py (`record_gap`, `lost_note`); goldbot/ops/limits_job.py `decide_account`; goldbot/risk/adaptive.py `LimitBounds.no_rise`; goldbot/ops/limits_replay.py; goldbot/engine/closed_record.py `read_at_start`; goldbot/ops/ledger.py `LedgerReport.records` | tests/test_closed_trades_absent.py::test_the_controller_holds_and_raises_one_event_when_the_closes_are_in_another_record; ::test_a_new_account_without_a_close_raises_no_absence_event; ::test_winning_shadow_trades_never_hide_losing_real_fills; ::test_a_torn_line_does_not_switch_off_the_cut_of_a_losing_strategy; ::test_new_closes_never_make_up_for_the_lost_ones_but_a_restored_file_does; ::test_a_second_ledger_run_the_same_day_never_erases_the_count_of_the_first; ::test_the_trades_left_of_a_lost_record_can_cut_a_strategy_but_never_raise_one; ::test_an_engine_start_on_a_lost_record_stores_one_event_and_blocks_nothing; ::test_every_report_names_a_lost_record_instead_of_an_empty_one |
+| R217 | Finding ENGINE-QUARANTINE-WARMSTART: after a crash between the two writes of `quarantine.move_rows` the engine's history reads (warm start, re-read, release reload) hold what the finished move would leave. Only the named copy goes; an honest later copy of the minute stays. No quarantine table names nothing; an unreadable one refuses entries (history_read, QuarantineReadError), keeps the bars for the exits and replaces the minutes that start loaded at the re-read that lifts it | implemented (2026-12-31, branch fix/quarantine-warmstart-1231) | goldbot/data/quarantine.py (quarantined_copies); goldbot/engine/history.py (_read_minutes, warm_start, _merge_read); goldbot/data/release.py; docs/RUNBOOK.md ("Entries refused history_read or history_short") | tests/test_engine_quarantine_warm_start.py |
 
 Risk analytics (reporting tools, not design rows, so the counts are unchanged): `goldbot/research/ruin.py`
 (`run.py ruin`, playbook G-5) simulates R against the R9/R11/R13/R14 limits read from `config/settings.yaml`, applying

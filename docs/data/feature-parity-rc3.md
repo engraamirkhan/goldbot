@@ -134,5 +134,6 @@ good day. This is the daily figure the ENG-FEATURE-PARITY pass reads
 3. **The engine's other face is unchanged (trading-safety).** The engine ignores `bars_quarantine`. If `move_rows`
    crashes between the quarantine copy and the table rewrite, a warm start reads the quarantined version. No
    engine code was changed here.
+   Closed 2026-12-31 (ENGINE-QUARANTINE-WARMSTART): the engine's history reads leave out the copies the quarantine names.
 4. **`engine_read-1` rows on icm** differ from the engine by about 1e-3 on d1 columns for decisions up to about
    2027-01-26. SNAPSHOT-PRE-RULE-ROWS (12-12) should apply the same 1e-3 admission test to them.

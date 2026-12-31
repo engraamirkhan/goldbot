@@ -20,6 +20,7 @@ import pandas as pd
 
 from goldbot.data import holdout_guard
 from goldbot.data.quality import DQEvent, check_bars, events_frame, quarantine
+from goldbot.data.quarantine import quarantined_copies
 from goldbot.data.resample import BAR_COLUMNS, resample_bars
 from goldbot.data.store import Store
 
@@ -105,25 +106,6 @@ def _stored_minutes(store: Store, source: str) -> pd.DatetimeIndex:
         else pd.DatetimeIndex([], tz="UTC")
 
 
-_QKEY = ("bid_close", "ask_close")
-
-
-def _quarantined_copies(store: Store, b1: pd.DataFrame, source: str) -> pd.Series:
-    """Per row of `b1` (positional): True when bars_quarantine holds this very copy of the minute (same ts_utc, bid and
-    ask close) quarantined from bars_1m. A refetched minute with other values is not a quarantined copy: it is checked
-    again and, clean, repairs the minute (code review LOW 3 of afda82e0). The quarantine row itself stays, as lineage
-    (data/quarantine.py: never edited, never deleted)."""
-    q = store.read("bars_quarantine", source=source)
-    if q.empty or not {"from_table", *_QKEY} <= set(q.columns):
-        return pd.Series(False, index=range(len(b1)))
-    q = q[q["from_table"] == "bars_1m"]
-    keys = pd.MultiIndex.from_arrays([pd.to_datetime(q["ts_utc"], utc=True), q["bid_close"].astype(float),
-                                      q["ask_close"].astype(float)])
-    mine = pd.MultiIndex.from_arrays([pd.to_datetime(b1["ts_utc"], utc=True), b1["bid_close"].astype(float),
-                                      b1["ask_close"].astype(float)])
-    return pd.Series(mine.isin(keys), index=range(len(b1)))
-
-
 INGEST_CONTEXT_BARS = 60      # bars in front of each new run: check_bars' trailing spike sigma and the boundary gap
 
 
@@ -140,7 +122,7 @@ def ingest_checks(store: Store, b1: pd.DataFrame, *, source: str) -> pd.DataFram
         return b1
     b1 = b1.reset_index(drop=True)
     ts = pd.DatetimeIndex(pd.to_datetime(b1["ts_utc"], utc=True))
-    held_copy = _quarantined_copies(store, b1, source).to_numpy()
+    held_copy = quarantined_copies(store, b1, source=source).to_numpy()
     is_new = ~ts.isin(_stored_minutes(store, source)) & ~held_copy
     if not is_new.any():
         return _without_quarantined(store, b1, source)
@@ -183,7 +165,7 @@ def _without_quarantined(store: Store, b1: pd.DataFrame, source: str) -> pd.Data
     """`b1` without the copies of minutes `bars_quarantine` holds for `source`'s bars_1m (same values): a re-load of the
     same yearly file must not write a quarantined row back into the bar table; a repaired copy passes."""
     b1 = b1.reset_index(drop=True)
-    held = _quarantined_copies(store, b1, source).to_numpy()
+    held = quarantined_copies(store, b1, source=source).to_numpy()
     return b1[~held].reset_index(drop=True) if held.any() else b1
 
 
