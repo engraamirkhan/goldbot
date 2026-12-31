@@ -191,11 +191,6 @@
    "waiting for its first slot; next 2026-10-07 23:00"
   ],
   [
-   "job:long_history_refresh",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
    "job:loop_check",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
@@ -756,11 +751,6 @@
   ],
   [
    "job:limits_job",
-   "ok",
-   "waiting for its first slot; next 2026-10-07 23:00"
-  ],
-  [
-   "job:long_history_refresh",
    "ok",
    "waiting for its first slot; next 2026-10-07 23:00"
   ],

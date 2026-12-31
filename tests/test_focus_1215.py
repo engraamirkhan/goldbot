@@ -67,7 +67,7 @@ def test_the_kept_jobs_stay_scheduled():
             "drift_watch", "feed_reconcile", "broker_m1_copy", "broker_ledger", "backup", "restore_drill",
             "tick_record", "tick_record_winter", "limits_job", "daily_review", "loop_check", "findings_check",
             "registry_outbox", "har_days", "har_days_retry", "journal_compact", "arm_lifecycle", "monthly_review",
-            "swap_reconcile", "long_history_refresh", "news_coverage"}
+            "swap_reconcile", "news_coverage"}
     assert set(JOBS) == kept
 
 

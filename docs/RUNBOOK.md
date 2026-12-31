@@ -4284,18 +4284,24 @@ incident 2026-11-18) daily with `scripts/registry_publish.sh`, run by the user a
 
 ### Long daily history (1d/1w warm-up, BACKLOG 251)
 A live 1d/1w arm warms up from `<data_root>/<engine.long_history_dir>/bars/xauusd_1d.parquet` (default
-`raw/engine_daily/bars/`, engine-only: the research file `raw/daily/bars/` is never written by the brain). The job
-`long_history_refresh` (21:40 UTC daily) appends the engine store's complete days to it (rows marked
-`source = engine_1m:<broker>`), never a day dated inside the sealed holdout (`research.holdout_from..holdout_to`); an
-up-to-date file is left alone. While 1d/1w are dark nothing reads it.
-- `long_history:<account>` warns (Telegram) when a 1d/1w arm has been held back (`history_gap`) more than a day; the
-  preflight item `long_history` fails when a live 1d/1w history does not reach the engine window.
-- Fix: read `job:long_history_refresh` in health (the job runs every evening and catches missed days up). Its result says
-  `no_file` (copy the research file `raw/daily/bars/xauusd_1d.parquet` from the Mac to
-  `raw/engine_daily/bars/xauusd_1d.parquet` under the brain's data root first), `stale` (the file's last row is more
-  than 120 days old: copy a current one by hand, never rebuilt), `no_minutes` (the store has no minutes after the
-  file: check the engine's history) or lists `holes` (weekdays without minutes). The next run (21:40 UTC) appends
-  what the store holds after a copied file.
+`raw/engine_daily/bars/`, engine-only: the research file `raw/daily/bars/` is never written by the brain). The settings
+refuse 1d/1w, so nothing reads the file and the brain has none.
+
+**Retired 2026-12-31:** the nightly job `long_history_refresh`. After 48 runs, none of them failed, it still did nothing
+(`no_file`: the file is copied by hand for a 1d/1w go-live, which never came). `goldbot.config.GO_LIVE_BLOCKERS_1D_1W`
+now names it, so 1d/1w cannot be switched on without it.
+
+**Bring it back, as part of a 1d/1w go-live (BACKLOG 253):**
+1. Revert the commit `fix: retire the long-history refresh job` (the `JOBS` entry, the settings slot, the blocker), and in
+   the same change make `refresh_job` raise on `no_file`, `stale` and `no_gold_account`, so the job FAILs instead of reading OK.
+2. Copy the research file `raw/daily/bars/xauusd_1d.parquet` from the Mac to `raw/engine_daily/bars/xauusd_1d.parquet` under
+   the brain's data root. A file whose last row is more than 120 days old is `stale`: copy a current one, it is never rebuilt.
+3. The job appends the engine store's complete days (rows marked `source = engine_1m:<broker>`), never a day dated inside
+   the sealed holdout. `no_minutes`: the store has no minutes after the file, check the engine's history. `holes`:
+   weekdays without minutes.
+
+Once 1d/1w are live, `long_history:<account>` warns (Telegram) when an arm has been held back (`history_gap`) more than a
+day, and the preflight item `long_history` fails when the history does not reach the engine window.
 
 ### Demo accounts without limits (ADR 0097)
 
