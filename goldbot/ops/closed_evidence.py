@@ -12,8 +12,8 @@ floors + dq_event", so a reader that decides on the record asks here which of th
   unknown       aux.db is absent, has no ledger tables or cannot be read: none of the above can be told.
 
 A record lost before any broker-ledger report counted it cannot be told from `no_close_yet`; a trade that closed before
-a count but was recorded after it can stand in for one lost, until the next daily report counts both. Read-only
-(`mode=ro`): aux.db is never created here.
+a count but was recorded after it can stand in for one lost before the next report, and the count never shows that loss.
+Read-only (`mode=ro`): aux.db is never created here.
 """
 from __future__ import annotations
 

@@ -668,7 +668,7 @@ findings:
     # 2026-12-21 re-dated from 2026-12-19 to 2027-01-08 (owner re-dated in triage 2026-12-21): code and a unit test
     # (load_closed_trades still returns no error with no file), actionable without a box
     source: quant-reviewer 2026-12-05 on ADR 0031 Run 1 (goldbot/ops/gates_phase.py load_closed_trades returns [] with no error when no closed_trades file exists; demo P&L lives in aux.db exploration_trades); also check ledger/perf/digest consumers of load_closed_trades
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-31, evidence: "goldbot/ops/closed_evidence.py: absent, lost or unreadable closed-trade evidence raises a dq_event, holds every limit at its floor and blocks every rise, while the trades that are left still cut; reports and the replay name it. Quant and trading-safety reviews of 2026-12-31 (each a NO-GO first, all findings fixed with a test); tests/test_closed_trades_absent.py. Left over: THROTTLE-LOST-RECORD, GATE-LOST-RECORD, CLOSED-EVIDENCE-RESIDUALS"}}
 
   - id: ADR0056-LANE-DRILL
     title: Order-lane drill run on one demo Wine MT5 box and recorded (two terminal clients, close under 5 s with an entry in flight, memory, rollback)
@@ -1997,7 +1997,7 @@ findings:
     severity: medium
     due: 2027-02-26
     blocks_live: true
-    source: "trading-safety review 2026-12-31 of the closed-trade evidence fix: after a lost record the throttle counts from zero, so a blocked agent could enter again. The throttle is off on every account today. Closes before the throttle is switched on for any account. Pass: a lost record gives throttle_unknown (entries refused, exits untouched) until it is restored or a dated ruling accepts the loss"
+    source: "trading-safety review 2026-12-31 of the closed-trade evidence fix: after a lost record the throttle counts from zero, so a blocked agent could enter again. The throttle is off on every account today. Closes before the throttle is switched on for any account. Pass: a lost record, or a broker close that no record holds, gives throttle_unknown (entries refused, exits untouched) until it is restored or a dated ruling accepts the loss"
     check: {fn: manual, params: {}}
 
   - id: GATE-LOST-RECORD
@@ -2006,7 +2006,7 @@ findings:
     severity: high
     due: 2027-02-26
     blocks_live: true
-    source: "trading-safety review 2026-12-31 of the closed-trade evidence fix: evaluate_gates lists the error but GateStatus.met ignores it, and record_gate checks no threshold, so the paper gate can pass on the trades that survived. Pass: paper and live items read not met in those states; stop_rule does not drop from FAIL to WARN because the losing trade vanished; record_gate refuses a gate whose items are not met; any paper_to_tiny_live recorded before the fix is evaluated again"
+    source: "trading-safety review 2026-12-31 of the closed-trade evidence fix: evaluate_gates lists the error but GateStatus.met ignores it, and record_gate checks no threshold, so the paper gate can pass on the trades that survived. Pass: paper and live items read not met in those states and while the broker ledger shows a close that no record holds (the reports and stop_rule must name that case too, not exploration-only accounts); stop_rule does not drop from FAIL to WARN because the losing trade vanished; record_gate refuses a gate whose items are not met; any paper_to_tiny_live recorded before the fix is evaluated again"
     check: {fn: manual, params: {}}
 
   - id: START-CONDITIONS-IN-CODE
@@ -2022,5 +2022,21 @@ findings:
     owner: implementer
     severity: low
     due: 2027-03-31
-    source: "quant review 2026-12-31: an account that explored and then turns adaptive keeps its minimum-lot cap held until a strategy trade closes (read with ADR0031-PROBE-FLIP-GATE); the dashboard trade screens and the ruin sampler do not name a lost record; a replay does not list the evidence files it found nor refuse the word validation under 60 demo trades"
+    source: "quant review 2026-12-31: an account that explored and then turns adaptive keeps its minimum-lot cap held until a strategy trade closes (read with ADR0031-PROBE-FLIP-GATE); the dashboard trade screens and the ruin sampler do not name a lost record; a replay does not list the evidence files it found nor refuse the word validation under 60 demo trades; a broker close that can never be recorded holds the account's limits (the safe side) and the RUNBOOK has no step for it; the ledger count is a number, not position ids, so a trade recorded late can stand in for one lost"
+    check: {fn: manual, params: {}}
+
+  - id: JOB-PRODUCES-NOTHING
+    title: A scheduled job that produces nothing for days no longer reads OK
+    owner: sre
+    severity: medium
+    due: 2027-02-26
+    source: "sre 2026-12-31: job:<name> health reads only last_ok, so a job answering no_file, stale or skipped reads OK for ever (long_history_refresh did for 48 runs, ten scorecards). Pass: a job result says whether it produced anything, and health WARNs after a stated number of days without output, with a list of jobs allowed to be idle and why"
+    check: {fn: manual, params: {}}
+
+  - id: ROOT-UNIT-DRIFT
+    title: Health shows a root-installed systemd unit that differs from the repo
+    owner: sre
+    severity: medium
+    due: 2027-02-26
+    source: "sre 2026-12-31: a deploy installs no units, so the memory limits and the tunnel back-off were installed by hand and nothing would show one missing. Pass: a daily read-only hash comparison of the installed units and drop-ins with the deployed commit, as a health line"
     check: {fn: manual, params: {}}
