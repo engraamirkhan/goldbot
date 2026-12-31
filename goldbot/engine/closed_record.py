@@ -12,11 +12,13 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import pandas as pd
 
+from goldbot.data.quality import DQEvent
 from goldbot.engine import cost_probe, terminal_account
 from goldbot.engine.store import PendingClose
 from goldbot.execution.deals import exit_summary
 from goldbot.labels.excursion import Excursion
-from goldbot.ops.gates_phase import ClosedTrade, EntryAudit
+from goldbot.ops.closed_evidence import ABSENT, record_gap
+from goldbot.ops.gates_phase import ClosedTrade, EntryAudit, load_closed_trades
 from goldbot.risk import sizing
 
 if TYPE_CHECKING:
@@ -28,6 +30,26 @@ log = logging.getLogger("goldbot.engine")
 # a position frozen at its broker stop or target (MAE/MFE, BACKLOG 23) that exits later than this was not taken there:
 # the path after the freeze was not seen and the record says approximate
 EXCURSION_FREEZE_TOLERANCE_S = 60.0
+
+
+def read_at_start(eng: Engine) -> list[ClosedTrade]:
+    """Every account's closed trades at an engine start. Unreadable lines are skipped, the rest still count, with a
+    warning in the engine state. A record that lost this account's trades (ops/closed_evidence.py) is one dq_event per
+    start, stored at the next bar close; nothing is blocked. An account that only explores or probes has no trade in
+    the record by design: no event."""
+    state = Path(eng.cfg.state_dir)
+    trades, err = load_closed_trades(state)
+    if err:
+        log.warning("closed-trade record: %s", err)
+        eng._dq_warnings.append(DQEvent(ts_utc=pd.Timestamp.now("UTC"), check="closed_trades_unreadable",
+                                        severity="warning", detail=err))
+        return trades
+    gap = record_gap(state, trades, eng.cfg.account_id)
+    if gap is not None and gap.state == "lost":
+        log.warning("closed-trade record: %s", gap.detail)
+        eng._dq_pending.append(DQEvent(ts_utc=pd.Timestamp.now("UTC"), check=ABSENT, severity="warning",
+                                       detail=gap.detail))
+    return trades
 
 
 def record_closed(eng: Engine, pid: int, tr: OpenTrade, reason: str, px: float | None, at: pd.Timestamp) -> None:

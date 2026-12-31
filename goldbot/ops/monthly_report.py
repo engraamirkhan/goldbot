@@ -65,6 +65,7 @@ import pandas as pd
 
 from goldbot.base import FrozenRecord
 from goldbot.ops.account_view import Milestones, milestones
+from goldbot.ops.closed_evidence import lost_note
 from goldbot.ops.gates_phase import ClosedTrade, load_closed_trades, pnl_basis
 from goldbot.ops.learning_ledger import LearningClose, LearningCloses, closed_learning_trades, recorded_keys
 from goldbot.ops.report_days import DAY_BOUNDARY, day_buckets, month_days, report_day, weekdays
@@ -270,6 +271,7 @@ def build_monthly_report(state_dir: str | Path, *, month: str | None = None, now
     first, end = month_days(month)
     last = min(end, today)                                    # opportunity days elapsed, today included
     trades, err = load_closed_trades(sd)
+    err = err or lost_note(sd, trades)
     by_acc: dict[str, list[ClosedTrade]] = {}
     for t in trades:
         if first <= report_day(t.exit_utc) <= last:

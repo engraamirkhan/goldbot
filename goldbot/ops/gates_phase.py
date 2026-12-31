@@ -81,6 +81,7 @@ from goldbot.config import GateSettings, Settings
 from goldbot.data.timeutil import opportunity_day
 from goldbot.instruments import GOLD, point_of
 from goldbot.ops.accounts import GATES
+from goldbot.ops.closed_evidence import lost_note
 from goldbot.ops.cost_imputation import CostImputer, ImputationSummary
 from goldbot.research import cpcv, cpcv_gate
 from goldbot.research.as_if_sizing import (
@@ -312,7 +313,8 @@ class GateReport(FrozenRecord):
 def load_closed_trades(state_dir: Path) -> tuple[list[ClosedTrade], str | None]:
     """The paper and live record; (trades, error). An unreadable line (a torn write) is skipped and reported in the
     error, never silently dropped, and the lines after it still count, so the engine's set of recorded positions is
-    never built from a truncated list. A trade is counted once: a later line with the same (account_id, position_id)
+    never built from a truncated list. No file is an empty record without an error: whether that is a new account or a
+    lost record, `closed_evidence.record_gap` tells. A trade is counted once: a later line with the same (account_id, position_id)
     is ignored (the engine writes once per position; this keeps the count right even if a line were ever repeated)."""
     files = closed_trade_files(Path(state_dir))
     if not files:
@@ -809,7 +811,7 @@ def evaluate_gates(state_dir: Path, settings: Settings, now: pd.Timestamp, trial
         errors.append(err)
     passed = [str(g) for g in st.get("gates_passed", [])]
     trades, err = load_closed_trades(state_dir)
-    if err:
+    if err := err or lost_note(state_dir, trades):
         errors.append(err)
     ev = load_evidence(state_dir)
     reg_path = trials_path if trials_path is not None else _registry_path(state_dir, settings)

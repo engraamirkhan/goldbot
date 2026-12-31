@@ -24,6 +24,7 @@ from typing import Any
 import pandas as pd
 
 from goldbot.engine.cost_probe import is_probe
+from goldbot.ops.closed_evidence import lost_note
 from goldbot.ops.gates_phase import load_closed_trades
 from goldbot.ops.shadow_report import ACCOUNT_ID, _read_ledger
 from goldbot.telegram.entry_text import account_name
@@ -47,7 +48,7 @@ def collect(state: Path, accounts: list[str]) -> tuple[list[tuple[str, str, pd.T
     fills: list[tuple[str, str, pd.Timestamp]] = []
     bad: list[str] = []
     trades, err = load_closed_trades(state)
-    if err:
+    if err := err or lost_note(state, trades):
         bad.append(f"closed trades: {account_name(err)}")
     for t in trades:
         ts = t.entry_utc or t.exit_utc

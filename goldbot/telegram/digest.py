@@ -198,10 +198,12 @@ def _approval_cause(p: dict[str, Any]) -> str | None:
 
 
 def trades_line(state_dir: Path, day0: pd.Timestamp, day1: pd.Timestamp) -> list[str]:
+    from goldbot.ops.closed_evidence import lost_note
     from goldbot.ops.gates_phase import load_closed_trades
     trades, err = load_closed_trades(state_dir)
     day = [t for t in trades if day0 <= t.exit_utc < day1]
-    warn = " (⚠️ unreadable record lines skipped)" if err else ""
+    warn = " (⚠️ unreadable record lines skipped)" if err else \
+        " (⚠️ closed-trade record lost: older trades missing)" if lost_note(state_dir, trades) else ""
     if not day:
         return [NO_TRADES + warn]
     # P&L summed per currency, never across (BACKLOG 28): a row's currency is its pnl_currency, or for a legacy row

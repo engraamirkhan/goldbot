@@ -104,11 +104,13 @@ def replay(settings: Settings, acc: Account, accounts: Sequence[Account], *, sta
     `limits_job.decide_account`: without them the cost ratio is None (BACKLOG 255)."""
     from goldbot.engine.shadow import ShadowBook
     from goldbot.execution.costs import settings_extra_cost_usd, settings_swap
+    from goldbot.ops.closed_evidence import ABSENT, record_gap
     from goldbot.ops.cost_imputation import CostImputer
     from goldbot.ops.gates_phase import load_closed_trades
     bounds = bounds_for(settings, acc, accounts)
     freezes = strategy_freezes(models)
     trades, err = load_closed_trades(Path(state_dir))
+    gap = None if err else record_gap(state_dir, trades, acc.account_id)
     book = ShadowBook(state_dir)
     imputer = CostImputer.from_state(Path(state_dir), settings)
     r = settings.risk
@@ -123,6 +125,8 @@ def replay(settings: Settings, acc: Account, accounts: Sequence[Account], *, sta
         demo, problems = demo_evidence(trades, acc.account_id, imputer, freezes, as_of)
         if err:
             problems.append("closed_trades_unreadable")
+        if gap is not None and gap.absent:             # a run on no evidence validates nothing (ADR 0031 Run 1)
+            problems.append(f"{ABSENT}:{gap.state}")
         shadow = shadow_evidence(book, freezes, extra_cost_usd=settings_extra_cost_usd(settings),
                                  swap=settings_swap(settings), before_ns=as_of)
         dd = realised_drawdown(trades, acc.account_id, as_of)

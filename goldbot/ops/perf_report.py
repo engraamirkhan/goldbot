@@ -105,6 +105,7 @@ from goldbot.execution.costs import SESSIONS, CostTable
 from goldbot.execution.not_placed import CAUSE_PHRASE, approval_cause
 from goldbot.instruments import GOLD
 from goldbot.ops.class_breakdown import asset_class_of, class_order, clustered_t, split_test
+from goldbot.ops.closed_evidence import lost_note
 from goldbot.ops.gates_phase import ClosedTrade, load_closed_trades, pnl_basis
 from goldbot.ops.growth_report import GROWTH_ACCOUNT, GrowthTest, growth_test
 from goldbot.ops.growth_report import lines as growth_lines
@@ -1239,7 +1240,7 @@ def build_performance_report(state_dir: str | Path, *, start: str, end: str, dat
     weekdays = weekdays_in(start, end)
     errors: list[str] = []
     trades, err = load_closed_trades(state) if state.is_dir() else ([], None)
-    if err:
+    if err := err or lost_note(state, trades):
         errors.append(err)
     # exploration, control and probe closes: read from the ledger, never from (or into) the closed-trade record
     learn = None
