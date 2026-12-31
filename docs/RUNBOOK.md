@@ -187,7 +187,7 @@ times in the deploy note. Later upgrades of this box use 0.5 "Attended MT5 box u
 `--account icm-probe` on every phase of `mt5-box-upgrade`.
 
 **Failure and recovery on an account box.** Terminal down: "Terminal down" below, with the box's alias and account.
-Tunnel down (`journalctl -u goldbot-bridge-tunnel@<account>`): it restarts every 5 s by itself; a wrong env file is
+Tunnel down (`journalctl -u goldbot-bridge-tunnel@<account>`): it restarts by itself (0.3g); a wrong env file is
 fixed by rewriting it (B9 step 3) and `sudo systemctl restart goldbot-bridge-tunnel@<account>`. Box lost (Oracle
 reclaim, disk): rebuild with B4, then B6 to B11; the owner stores the password again (`goldbot-mt5 accounts add
 <account>`), and VNC (B7 fallback) is needed only if `goldbot-mt5 login` fails on the fresh terminal.
@@ -453,8 +453,8 @@ reads the account as reclaimed only while that record exists AND the bridge does
    `provider-stopped`, `provider-reclaimed`, `<box>` the box's short alias name (never an address):
    `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.reclaim mark <account> --cause <cause> --box <box>'`
    then `sudo systemctl disable --now goldbot-engine@<account> goldbot-bridge-tunnel@<account>`. For `icm-demo` the
-   tunnel is the unit without an instance, `goldbot-bridge-tunnel.service`: left enabled it retries the lost host
-   every 5 s (found 2026-12-26, more than 55,000 restarts after the reclaim of 2026-12-21).
+   tunnel is the unit without an instance, `goldbot-bridge-tunnel.service`. Left enabled it does no harm: it retries
+   the lost host every 2 minutes, and health `tunnel:<account>` reads ok while the record exists (0.3g).
    Health then shows one line, `reclaimed:<account>`, instead of the account's checks (and drops the box's
    `checkout_drift:mt5:` and `mt5_terminal` lines). It is OK when the engine's last rows show no open position or
    every one with a broker stop AND target (`sl`, `tp` in `open_risk_positions`); it WARNs, told once on Telegram,
@@ -485,6 +485,33 @@ added over VNC (0.3), about 30 minutes more. Backup older than the box's last Li
 on first start (allowed; the LiveUpdate hook finishes it). The password exists nowhere else (P4 "no"): the account
 cannot be logged in until the owner enters it once (`python -m goldbot.ops.accounts add <account>` prompt on the new
 box) or a new demo account replaces it. Object Storage near full: run the monthly retention first (0.6).
+
+### 0.3g The tunnel to a box: retries, health line, installing the unit
+
+The brain's tunnel (`goldbot-bridge-tunnel.service` for `icm-demo`, `goldbot-bridge-tunnel@<account>` for the others) never
+gives up. It retries every 5 s for the first 10 minutes of an outage, then every 2 minutes. So a box that comes back
+after a long outage is reached within about 2 minutes with nothing to do, and one with a new address at once
+(`sudo goldbot-tunnel <ip>`, or the env file and a restart, 0.3e R10). To skip the wait: `sudo systemctl stop` the
+unit, then `start` it (a `restart` alone keeps the wait).
+
+| `tunnel:<account>` says | Do |
+| --- | --- |
+| fail `no connection holds to the MT5 box` | `journalctl -u <unit> -n 20`. `No route to host` or a timeout: the box is down or reclaimed (0.3f; once recorded, the line reads ok). `Permission denied`: authorise the brain's key again (0.3b B9). `REMOTE HOST IDENTIFICATION HAS CHANGED`: a rebuilt box on its old address; check its key on the box, then replace it in the tunnel's `known_hosts` (0.3e R8). |
+| fail `the unit is inactive though enabled` | Somebody stopped it: `sudo systemctl start <unit>`. |
+| ok `first try, not proven ...` | Look again a minute later. |
+| warn `the installed unit tries every 5 s for ever` | Install the unit, below. |
+| ok `expected, ... recorded as reclaimed` | Nothing. |
+
+**A deploy never installs units.** A new brain gets them from `brain_bootstrap.sh`; a running one by this step, once per
+change of the two files. Print the command on the operator machine, from the merged commit (it fills in the hashes):
+
+```bash
+SHA=$(git rev-parse origin/main); D=goldbot/ops/linux/systemd; for U in goldbot-bridge-tunnel.service goldbot-bridge-tunnel@.service; do echo "sudo curl -fsSLo /root/$U https://raw.githubusercontent.com/engraamirkhan/goldbot/$SHA/$D/$U && echo '$(git show $SHA:$D/$U | shasum -a 256 | cut -d' ' -f1)  /root/$U' | sudo sha256sum -c - && sudo systemd-analyze verify /root/$U && sudo install -m 644 -o root -g root /root/$U /etc/systemd/system/$U && sudo systemctl daemon-reload"; done
+```
+
+Run the two printed lines on the brain. No restart: a tunnel that is up stays up and takes the new unit at its next
+start, a looping one at its next try. Check about 12 minutes later: `systemctl show goldbot-bridge-tunnel -p SubState -p NRestarts`
+twice, a minute apart: at most one restart more, `start-pre` while it waits. Undo: the same step with the older commit.
 
 ### 0.4 The brain
 ```bash
@@ -809,6 +836,11 @@ and the rest still arrives. It never contains account numbers or emails.
   engine that was running before and is not after still rolls the deploy back. If a record says `failed` with
   `not running: <units>`: `systemctl status <unit>` and `journalctl -u <unit> -n 100` for each, fix the cause, then
   `sudo systemctl start <unit>`; check `goldbot run health` is back to its pre-deploy state.
+* **Before going back to a release from before 2026-12-31, end the drills and approvals on the brain.** That release takes a drill
+  or an approved version for a deploy somebody planned, and would tell it on Telegram and issue #34 as a fault.
+  `sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.deploy_slot show'`: if a line starts with
+  `drill:` or `approved:`, run the same with `cancel <host>` instead of `show`. It ends every plan of the host, so record a
+  real one (a line with the host alone) again afterwards.
 * **Going back by hand:** `sudo goldbot-deploy --rollback <older commit id>`. It accepts only an older commit of the
   one that runs, on `main`, that passed CI or ran on this box before (`/var/lib/goldbot-deploy/deploys.jsonl`). Same
   lock, same wait for a pending entry, same restart order and 90 s check. If the rollback is unstable, the version
@@ -1543,16 +1575,12 @@ Weekdays are Mon-Fri. A job missed while the VPS was down is run once on restart
 | `agents_presession` | Mon-Fri 06:30 | Macro and news analyst writes the pre-session briefing. |
 | `nightly_costs` | Mon-Fri 23:10 | Builds each account's spread/slippage cost table `state\costs_<account>.json`, with the swap and commission the terminal reports (`state\broker_terms_<account>.json`, written by the engine every 6 hours); re-runs the account classifier (`state\classifier_<account>.json`) every night while the class is unknown and on Fridays once it is known. Until an account has been classified (1,000+ London/New York ticks logged) or declares `account_class` in `config/accounts.yaml` (icm-demo: `raw`), its engine opens no positions and the health check warns "account class unknown"; a measured class that disagrees with the declared one makes the stricter (Standard) win and the health check warns "declared raw, measured standard: check the account type"; on a Standard account the 15m families except session-open are off. After the cost tables it runs the exploration learner and then the feature snapshots. Arm shares are equal among the enterable arms (`research.exploration.allocator`). The feature snapshots are the point-in-time default-feature row of every gold candidate, up to 600 decision bars a night (newest first; aux.db `exploration_feature_snapshots`). The job's output reports `coverage_1d`. |
 | `limits_job` | Daily 23:05 (never after midnight UTC) | ADR 0031: decides the adaptive risk limits of each demo account with ceilings (`icm-demo`) for the next day, from all its demo trades and the shadow book since each model went live. Stored in `core.db` (`adaptive_state`, append-only `adaptive_changes`); the engine applies it at 00:00 UTC. Every change sends you a Telegram FYI (nothing to approve). Health check `limits_controller:<account>` fails when the last decision is more than 26 h old; the engine then trades the default limits. |
-| `model_watch` | Daily 23:30 | CUSUM check on any newly promoted champion; restores the previous champion on an alarm. |
 | `agents_daily` | Mon-Fri 23:45 | Data steward, risk officer, execution auditor. |
 | `saturday_retrain` | Saturday 06:00 | Refreshes bars from `data-v1` and the macro series from `macro-v1` (a macro failure does not stop the retrain), decides waiting challengers (promote/retire). New challengers are retrained only while `research.specialist_retrain` is on; it has been off since 2026-11-13 (ML review: shadow AUC 0.44, 0 live agents), so each agent reports "skipped: specialist retrain retired". |
-| `recalibrate` | Saturday 11:30 | Refits only the probability map of each champion and challenger on its recent shadow outcomes (every candidate, taken or not), bounded to +-0.05 per week; logged in `state\recalibration.jsonl`. Promotes nothing. |
-| `tournament` | Saturday 12:00 | Population round: fitness, retirement, promotion to live, cloning, capital shares -> `state\agents.json`. |
 | `agents_weekly` | Saturday 13:00 | Journal coach, improvement agent, research analyst. |
 | `backup` | Daily 22:15 | Brain only: encrypted `restic` backup of the databases, state files, trial registry, models and the brain's own Parquet to Oracle Object Storage, append only (old snapshots are thinned monthly from your Mac to 14 daily, 8 weekly and 12 monthly); result in `state/backup_last.json` (section 0.6). |
 | `restore_drill` | Sunday 10:00 | Restores the latest backup to a temporary folder and verifies checksums, database integrity, row counts and model checksums; result in `state/restore_drill_last.json`. |
 | `broker_ledger` | Daily 23:25 | Read-only: each account's balance, equity, margin and currency, the deposits and withdrawals in the broker's deal history, the balance tied out against the day's deals, and every goldbot position compared with the broker by position id. Stored in `aux.db`; health check `reconcile:<account>` (section 6, "Broker reconciliation"). |
-| `discovery_nightly` | Daily 01:00 (killed by 04:05 at worst: a 02:30 late start + 5,700 s) | Brain, only with `research.discovery.enabled`, `bars_path` and the quarter listed in `k_cap_quarter` (section "Discovery nightly on the brain"): a bounded G2 search on 1h/4h/1d, explore 2010-2017 only, in a child at nice 15; survivors offered as candidate arm rows; run record in aux.db `discovery_runs`, report `state/autodisc/discovery-<day>.md`. Enabled without bars, killed at its budget, or failed: the job fails (health `job:discovery_nightly`) and leaves a `killed`/`failed` row. |
 | `tick_record`, `tick_record_winter` | Daily 21:10 and 22:10 | Read-only, and only while gold is closed (New York's 17:00-18:00 daily break, which is 21:00 UTC in US summer time and 22:00 UTC in winter, or the weekend; the other slot skips): the broker's own XAUUSD ticks of the oldest closed server day not yet recorded (missed days within 7 are back-filled, one a run, and the weekend runs catch up) -> `state/ticks/<account>/<date>.parquet`; days older than `ticks.retain_days` (240) are deleted. Research data for the H-A holiday check; health check `ticks:<account>` (section 6, "Broker tick record"). |
 
 Retired with ADR 0083 (BACKLOG 142, 2026-11-14): `monthly_research`, `gap_watch`, `cpcv_quarterly` and the
@@ -1561,6 +1589,13 @@ health shows no `job:` line for them; a `config/settings.local.yaml` that still 
 loads with a warning (delete the lines). CPCV of a gate-passing trial now runs at promotion (the `tournament` job
 runs it on demand; ADR 0083 amendment) or by hand (`scripts/research_pass.py --cpcv`); the discovery search stays on
 the Mac (launchd, `scripts/autodisc.py nightly`).
+
+Retired with the focus ruling of 2026-12-15, their settings slots removed on 2026-12-31: `tournament`, `research_director`,
+`weekly_review`, `discovery_nightly`, `twin_report`, `attribution`, `recalibrate`, `model_watch`, `self_retrain`,
+`sr_v4_cost_inputs` (and `_summer`), `sr_v4_harm`, `monthly_walkforward`, `tva_scores`; and `long_history_refresh`. The same
+holds for them: no `job:` line, and a server file that names one loads with a warning. Sections below that describe one of
+them apply only once it is brought back: its entry in `JOBS` (goldbot/ops/jobs.py) and its slot in `SchedulerSettings` and
+`config/settings.yaml`, from git, and its name out of `config.RETIRED_KEYS`.
 
 The staff-agent jobs and headline scoring only run when the `anthropic-api-key` secret is stored; otherwise the
 job records "skipped" and headlines are collected unscored. Their total spend is capped by
@@ -3077,15 +3112,18 @@ positions in MT5, because time and weekend exits do not run while the brain is d
 
 ### Planned deploy missed (`deploy_slot:<host>`)
 
-A deploy planned for later is only noticed when it is recorded. Record it on the brain as soon as it is planned (the
-record starts nothing, it only watches):
+A version approved on Telegram is recorded by the approval itself (`deploy_slot:approved:brain`, due at once). Any other
+deploy planned for later is only noticed when it is recorded. Record it on the brain as soon as it is planned (the record
+starts nothing, it only watches):
 
 ```bash
 sudo -u goldbot -H bash -c 'cd /opt/goldbot && .venv/bin/python -m goldbot.ops.deploy_slot plan <40-hex sha> --at 2026-12-10T21:00Z --host brain'
 ```
 
 Repeat `--host` for more hosts: `brain`, or an MT5 box by its name in the drift list (`goldbot-drift-<name>`; a wrong name
-prints the list). `show` lists the open plans, `cancel <host>` ends one. A host has one open plan: a new one replaces it.
+prints the list). `show` lists the open plans, `cancel <host>` ends the host's plans. A host has one open plan of each kind: a new one replaces it.
+**To test the alert, add `--drill`** (any 40-hex id the host does not run). It is told on Telegram and on issue #34 as a drill,
+never as a fault, touches no real plan, and ends by itself an hour after it was due.
 **A planned rollback is not covered**: the check asks whether the host has the version, and a newer one always does, so `plan`
 refuses a version the host already has. Check a rollback by hand.
 
@@ -3099,14 +3137,16 @@ Telegram delivered it (at most 3 tries, and none after a lost answer, so a repea
 | ok `planned for ...; judged at ...` | Nothing: the time is ahead. |
 | warn `did not run on <host> ... no attempt recorded` | Whatever was to start it never did (a sleeping machine, a lost timer). Check that the version is still wanted, then deploy it now (0.5) or plan it again. |
 | warn `... last attempt: refused` or `rolled_back` | Read the reason in the deploy message on Telegram, or in `state/deploys.jsonl`. Fix it and deploy, or cancel the plan. |
+| `DRILL, a test of this alert` | Nothing: somebody runs a drill. |
+| ok `not applied yet, followed by deploy_approval` | Read that line: kept on purpose (warn), or the deploy timer does not run (fail, 0.5). |
 | warn `... no finished deploy of it is recorded` | The files moved but goldbot-deploy never finished: `journalctl -u goldbot-deploy -n 100`, then "Checkout drift". |
 | warn `can't check ... git here does not know a commit` | Usual when nothing ever fetched the version: it runs what the line says. Treat it as not run. |
 | `a deploy ... is in progress or just ended` | Wait: the line keeps its earlier status until the deploy is settled. |
 | warn `can't check ... its commit cannot be read` | A box: see "Checkout drift". The brain: `git -C /opt/goldbot rev-parse HEAD` as the goldbot user. |
 
-The warning ends when a finished deploy put the version or a newer one on the host, or when the plan is replaced or cancelled. A version you
-approved on Telegram needs no plan: health `deploy_approval` fails after 15 minutes when the timer did not apply it, and
-that alert is posted on issue #34 too.
+The warning ends when a finished deploy put the version or a newer one on the host, or when the plan is replaced or cancelled. A rollback by
+hand ends an approved version's plan. While an approval's file waits, `deploy_approval` follows it instead: a
+warning while the script keeps it on purpose, a failure, posted on issue #34 too, when nothing applies it or after 4 hours.
 
 ### Order not confirmed
 
@@ -4268,18 +4308,25 @@ incident 2026-11-18) daily with `scripts/registry_publish.sh`, run by the user a
 
 ### Long daily history (1d/1w warm-up, BACKLOG 251)
 A live 1d/1w arm warms up from `<data_root>/<engine.long_history_dir>/bars/xauusd_1d.parquet` (default
-`raw/engine_daily/bars/`, engine-only: the research file `raw/daily/bars/` is never written by the brain). The job
-`long_history_refresh` (21:40 UTC daily) appends the engine store's complete days to it (rows marked
-`source = engine_1m:<broker>`), never a day dated inside the sealed holdout (`research.holdout_from..holdout_to`); an
-up-to-date file is left alone. While 1d/1w are dark nothing reads it.
-- `long_history:<account>` warns (Telegram) when a 1d/1w arm has been held back (`history_gap`) more than a day; the
-  preflight item `long_history` fails when a live 1d/1w history does not reach the engine window.
-- Fix: read `job:long_history_refresh` in health (the job runs every evening and catches missed days up). Its result says
-  `no_file` (copy the research file `raw/daily/bars/xauusd_1d.parquet` from the Mac to
-  `raw/engine_daily/bars/xauusd_1d.parquet` under the brain's data root first), `stale` (the file's last row is more
-  than 120 days old: copy a current one by hand, never rebuilt), `no_minutes` (the store has no minutes after the
-  file: check the engine's history) or lists `holes` (weekdays without minutes). The next run (21:40 UTC) appends
-  what the store holds after a copied file.
+`raw/engine_daily/bars/`, engine-only: the research file `raw/daily/bars/` is never written by the brain). The settings
+refuse 1d/1w, so nothing reads the file and the brain has none.
+
+**Retired 2026-12-31:** the nightly job `long_history_refresh`. After 48 runs, none of them failed, it still did nothing
+(`no_file`: the file is copied by hand for a 1d/1w go-live, which never came). `goldbot.config.GO_LIVE_BLOCKERS_1D_1W`
+now names it, so 1d/1w cannot be switched on without it.
+
+**Bring it back, as part of a 1d/1w go-live (BACKLOG 253):**
+1. Revert the commit `fix: retire the long-history refresh job` (the `JOBS` entry, the settings slot, the blocker), take the job out of
+   `config.RETIRED_KEYS`, and in
+   the same change make `refresh_job` raise on `no_file`, `stale` and `no_gold_account`, so the job FAILs instead of reading OK.
+2. Copy the research file `raw/daily/bars/xauusd_1d.parquet` from the Mac to `raw/engine_daily/bars/xauusd_1d.parquet` under
+   the brain's data root. A file whose last row is more than 120 days old is `stale`: copy a current one, it is never rebuilt.
+3. The job appends the engine store's complete days (rows marked `source = engine_1m:<broker>`), never a day dated inside
+   the sealed holdout. `no_minutes`: the store has no minutes after the file, check the engine's history. `holes`:
+   weekdays without minutes.
+
+Once 1d/1w are live, `long_history:<account>` warns (Telegram) when an arm has been held back (`history_gap`) more than a
+day, and the preflight item `long_history` fails when the history does not reach the engine window.
 
 ### Demo accounts without limits (ADR 0097)
 

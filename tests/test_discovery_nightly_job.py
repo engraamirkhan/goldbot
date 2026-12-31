@@ -13,9 +13,9 @@ import pytest
 from goldbot.config import DiscoverySettings, load_settings
 from goldbot.ops import bounded as B
 from goldbot.ops.jobs import JOBS, discovery_nightly
-from goldbot.ops.scheduler import schedule_of
 
 SLOT = pd.Timestamp("2026-11-18 01:00", tz="UTC")
+OLD_AT, OLD_MAX_LATE_H = "01:00", 1.5              # its slot until 2026-12-31
 
 
 def env_var(name: str) -> str | None:
@@ -23,17 +23,15 @@ def env_var(name: str) -> str | None:
     return os.environ.get(name)
 
 
-def test_the_job_keeps_a_daily_slot_clear_of_the_other_nightly_jobs_and_the_focus_ruling_unscheduled_it():
+def test_the_job_is_unscheduled_by_the_focus_ruling_and_its_old_window_stays_clear_of_the_nightly_jobs():
+    """run-job still refuses 00:55-04:10 UTC (run_job.QUIET_FROM): nothing heavy moves in, so bringing it back is safe."""
     s = load_settings()
-    assert "discovery_nightly" not in JOBS  # focus ruling 2026-12-15; slot kept to W4
-    cfg = s.scheduler.discovery_nightly
-    assert cfg.kind == "daily" and cfg.max_late_hours <= 2
-    schedule_of(cfg)
-    start = pd.Timedelta(cfg.at + ":00")
+    assert "discovery_nightly" not in JOBS and not hasattr(s.scheduler, "discovery_nightly")
+    start = pd.Timedelta(OLD_AT + ":00")
     end = start + pd.Timedelta(seconds=s.research.discovery.budget_s + s.research.discovery.kill_grace_s)
     for name in type(s.scheduler).model_fields:
         other = getattr(s.scheduler, name)
-        if name == "discovery_nightly" or other.kind != "daily":
+        if other.kind != "daily":
             continue
         at = pd.Timedelta(other.at + ":00")
         assert not (start <= at < end), f"{name} at {other.at} falls inside the discovery window"
@@ -227,7 +225,7 @@ def test_even_the_latest_allowed_start_is_killed_before_the_london_open():
     """SRE condition (f), outside market-open hours: a slot started at its max_late still ends (budget + kill grace)
     before 07:00 UTC, the London open."""
     s = load_settings()
-    cfg, d = s.scheduler.discovery_nightly, s.research.discovery
-    latest_end = (pd.Timedelta(cfg.at + ":00") + pd.Timedelta(hours=cfg.max_late_hours)
+    d = s.research.discovery
+    latest_end = (pd.Timedelta(OLD_AT + ":00") + pd.Timedelta(hours=OLD_MAX_LATE_H)
                   + pd.Timedelta(seconds=d.budget_s + d.kill_grace_s))
     assert latest_end < pd.Timedelta(hours=7)

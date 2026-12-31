@@ -265,8 +265,8 @@ def _long_history_item(ctx: PreflightContext, settings: Settings | None) -> Item
     """long_history: a live 1d/1w timeframe whose long daily history does not reach the engine window keeps its
     arms quiet (`history_gap:<tf>`, engine/long_bars.py), so it blocks; ok "skipped" while 1d/1w are dark."""
     from goldbot.ops import long_history
-    fix = ("read `job:long_history_refresh` in `goldbot run health` (it appends the store's days every evening); a "
-           "missing or months-old file is copied by hand first (RUNBOOK 'Long daily history')")
+    fix = ("schedule the evening refresh again; a missing or months-old file is copied by hand first (RUNBOOK 'Long "
+           "daily history')")
     if settings is None:
         return Item(name="long_history", status="warn", blocking=False, fix=fix, detail="not checked: settings")
     if not long_history.long_tfs_live(settings):

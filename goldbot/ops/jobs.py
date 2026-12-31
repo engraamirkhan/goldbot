@@ -2355,13 +2355,6 @@ def monthly_review(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     return summary(review)
 
 
-def long_history_refresh(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
-    """BACKLOG 251: the engine store's complete days appended to the 1d/1w long daily history (ops/long_history.py),
-    so a live 1d/1w arm's warm-up keeps reaching the engine window. Writes only that file, atomically."""
-    from goldbot.ops.long_history import refresh_job
-    return refresh_job(ctx.settings, ctx.store, ctx.accounts, slot)
-
-
 def news_coverage(ctx: JobContext, slot: pd.Timestamp) -> dict[str, Any]:
     """BACKLOG 212: the news collector's coverage readout and outage check (goldbot/data/news_coverage.py)."""
     from goldbot.data.news_coverage import run
@@ -2707,13 +2700,12 @@ JOBS: dict[str, Callable[[JobContext, pd.Timestamp], dict[str, Any]]] = {
     "arm_lifecycle": arm_lifecycle,               # build 2: per demo arm kill-only read, RETIRE or HOLD
     "monthly_review": monthly_review,             # R142: the month's review -> aux.db, Telegram, a review-monthly issue
     "swap_reconcile": swap_reconcile,             # BACKLOG 175: weekend crypto holds' broker swap vs the projection
-    "long_history_refresh": long_history_refresh,  # BACKLOG 251: the 1d/1w warm-up file kept current (ops/long_history.py)
     "news_coverage": news_coverage,               # BACKLOG 212: news collector coverage readout + outage dq_events
     # Owner focus directive 2026-12-15, "remove anything else from the system to make it light weight and focused"
     # on box-learn-v1 (docs/research/ruling-2026-12-15-focus.md; CTO removal plan wave 1): tournament,
     # research_director, weekly_review, discovery_nightly, twin_report, attribution, recalibrate, model_watch,
     # self_retrain, sr_v4_cost_inputs (+ _summer), sr_v4_harm, monthly_walkforward and tva_scores are not scheduled.
-    # Their settings.yaml slots stay until the bridge-set wave (build_scheduler walks JOBS only and prunes the rest);
+    # Their settings.yaml slots went on 2026-12-31 (config.RETIRED_KEYS; bringing one back needs its slot too);
     # their code goes in wave 2. CLOSED_SPECS fails health and the unit suite if a closed spec's job comes back
     # geo_label, geo_finetune and geo_refit are not scheduled: geo-v1 closed 2026-12-12 on its history read ABSTAIN
     # (docs/research/prereg-2026-12-11-geo-v1.md section 5); code, aux tables and labels kept for audit

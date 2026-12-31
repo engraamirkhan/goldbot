@@ -273,7 +273,21 @@ class DeployWatch:
             return False
         _write(self.dir / "approved.json", {"sha": sha})
         (self.dir / "pending.json").unlink(missing_ok=True)
+        self._plan(sha)
         return True
+
+    def _plan(self, sha: str) -> None:
+        """DEPLOY-SLOT-MISSED: the approval as a deploy due now, so health tells one the brain does not run (refused,
+        rolled back, its file lost). After the approval is written and never raising: it only watches."""
+        try:
+            import pandas as pd
+
+            from goldbot.ops import deploy_slot  # lazily: this module has no goldbot import at load
+            now = pd.Timestamp(self.clock(), unit="s", tz="UTC")
+            deploy_slot.plan(self.log.parent, deploy_slot.BRAIN, sha, now, now=now, kind="approved")
+        except Exception as e:                          # noqa: BLE001
+            log.warning("deploy approval %s not recorded as a plan (%s): deploy_approval still watches it", sha[:8],
+                        type(e).__name__)
 
     def skip(self, sha: str) -> bool:
         if self._read("pending.json").get("sha") != sha:
