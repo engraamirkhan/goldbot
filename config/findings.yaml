@@ -1687,7 +1687,7 @@ findings:
     severity: medium
     due: 2027-01-15
     source: "docs/research/ruling-2026-12-30-breach-scope.md (evaluator check 2026-12-30): S1B, Z1P, Z5P and Z10D were allowed, so their trades are no compliance cost. Pass: the private books and docs/finance/rule-compliance-2026-12.md show the 203 trades as ordinary demo result, with no account total changed and no amount in the repo"
-    check: {fn: manual, params: {}}
+    check: {fn: manual, params: {done_on: 2026-12-31, evidence: "private books and docs/finance/rule-compliance-2026-12.md show the 203 trades of S1B, Z1P, Z5P and Z10D as ordinary demo result, compliance cost nil; recounted per arm from the brain's records on 2026-12-31 and equal to the booking; account totals and tie-out unchanged, residual zero; no amount in the repo"}}
 
   - id: NOT-TRADING-LIST-DERIVED
     title: The evidence rule's not-trading check derives its arms from the arm config instead of a hand-kept list
