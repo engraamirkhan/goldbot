@@ -80,6 +80,7 @@ BRIDGE-BIND-10013, SRE-REBUILD-ALERT-GAPS and P9-RECLAIM-EXPECTED.
 | Before | Findings that must be closed |
 | --- | --- |
 | Any engine starts | Required: NEWS-FEED-LATE, ORPHAN-BOOK-CLOSE, WIND-DOWN-MULTI-SYMBOL, and DECISIONS-FRESHNESS closed or ruled on. Planned: CONFIG-FAULT-STOPS-ENGINE, ENGINE-QUARANTINE-WARMSTART, wave W3. With several books: FOREIGN-QUOTE-READ-CLIENT |
+| A second engine starts on one host | ENG-RELEASE-DIRS, DEPLOY-BOUNDED |
 | Any arm sends | TIER1-NON-USD-BOOKS (closed 2026-12-28); EVIDENCE-LATER-REFUTED before its evidence row is added |
 | A box-break arm sends | BXL-ORDERS-PRECONDITIONS, TWIN-PARITY, BXL-WINDOW-HOLE, LEDGER-EXPLORATION-CHECK |
 | An arm with a 1h or slower exit policy or trail sends | EXIT-FAULT-RETRY |

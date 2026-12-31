@@ -1990,3 +1990,37 @@ findings:
     due: 2027-01-31
     source: "monthly review work 2026-12-28: from January every reclaimed account reads no_data and is flagged each month, and a standing flag hides a new one. December is flagged for 2026-12-21 to 12-31, correctly. Pass: a dated ruling, and the review follows it without ever reading reconciled from missing days"
     check: {fn: manual, params: {done_on: 2026-12-31, evidence: "docs/finance/ruling-2026-12-31-reclaimed-accounts.md, built in goldbot/ops/monthly_reclaim.py with tests/test_monthly_reclaim.py: a month without a broker box reads not tied out, raises no flag only when all nine conditions hold, and never reads reconciled. December stays flagged. First used by the January review on 2027-02-01"}}
+
+  - id: THROTTLE-LOST-RECORD
+    title: A lost closed-trade record never restarts the loss-streak throttle from zero
+    owner: trading-safety-reviewer
+    severity: medium
+    due: 2027-02-26
+    blocks_live: true
+    source: "trading-safety review 2026-12-31 of the closed-trade evidence fix: after a lost record the throttle counts from zero, so a blocked agent could enter again. The throttle is off on every account today. Closes before the throttle is switched on for any account. Pass: a lost record gives throttle_unknown (entries refused, exits untouched) until it is restored or a dated ruling accepts the loss"
+    check: {fn: manual, params: {}}
+
+  - id: GATE-LOST-RECORD
+    title: The phase gate reads not met while closed-trade evidence is lost, unreadable or unknown
+    owner: trading-safety-reviewer
+    severity: high
+    due: 2027-02-26
+    blocks_live: true
+    source: "trading-safety review 2026-12-31 of the closed-trade evidence fix: evaluate_gates lists the error but GateStatus.met ignores it, and record_gate checks no threshold, so the paper gate can pass on the trades that survived. Pass: paper and live items read not met in those states; stop_rule does not drop from FAIL to WARN because the losing trade vanished; record_gate refuses a gate whose items are not met; any paper_to_tiny_live recorded before the fix is evaluated again"
+    check: {fn: manual, params: {}}
+
+  - id: START-CONDITIONS-IN-CODE
+    title: An engine start is refused while a finding the ROADMAP requires closed before it is open
+    owner: trading-safety-reviewer
+    severity: medium
+    due: 2027-02-26
+    source: "trading-safety and product-owner 2026-12-31: blocks_live stops only a live unlock, so the start conditions of ROADMAP section 3 are steps a person must follow, and rows re-dated to a rebuilt box do not come back when one is rebuilt early. Pass: a tag naming the event (engine start, arm sends), refused at start in the way unlock_live refuses, never touching exits of open positions, with a test"
+    check: {fn: manual, params: {}}
+
+  - id: CLOSED-EVIDENCE-RESIDUALS
+    title: The low findings of the closed-trade evidence review are closed
+    owner: implementer
+    severity: low
+    due: 2027-03-31
+    source: "quant review 2026-12-31: an account that explored and then turns adaptive keeps its minimum-lot cap held until a strategy trade closes (read with ADR0031-PROBE-FLIP-GATE); the dashboard trade screens and the ruin sampler do not name a lost record; a replay does not list the evidence files it found nor refuse the word validation under 60 demo trades"
+    check: {fn: manual, params: {}}
