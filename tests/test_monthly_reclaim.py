@@ -133,6 +133,25 @@ def _torn_learning(state: Path, mp: pytest.MonkeyPatch) -> None:
     mp.setattr(mr, "closed_learning_trades", lambda *a, **k: LearningCloses(rows=[], unreadable=["exploration"]))
 
 
+def _credit(state: Path, mp: pytest.MonkeyPatch) -> None:
+    d = ledger.BalanceDeal(account_id=ACC, ticket=11, ts_utc=_ts("2026-12-29 08:00"), kind="credit", deal_type=3, amount=5.0)
+    with Database.open(state, "aux").write() as conn:
+        ledger.DEALS.upsert(conn, d)
+
+
+def _sent(state: Path, sent: str, **kw: Any) -> None:
+    """One exploration row as the engine stores it, sent at `sent`."""
+    from goldbot.engine import exploration
+    from tests.test_learning_reports import _arm
+    _arm(state, "lost", account=ACC)
+    db = Database.open(state, "aux")
+    with db.write() as conn:
+        [row] = [r for r in exploration.LEDGER.select(conn) if r.client_order_id == "lost"]
+        exploration.LEDGER.upsert(conn, row.model_copy(update={
+            "account_id": ACC, "sent_utc": _ts(sent), "exit_utc": None, "fill_price": None, "position_id": None,
+            "resolution": None, **kw}))
+
+
 @pytest.mark.parametrize("breaks, why", [
     (_live, "not known to be a demo account"),
     (_no_mode, "not known to be a demo account"),
@@ -154,6 +173,12 @@ def _torn_learning(state: Path, mp: pytest.MonkeyPatch) -> None:
     (lambda s, m: _orders(s, open={"5": {}}), "still holds a trade (open)"),
     (lambda s, m: _orders(s, closing=[{}]), "still holds a trade (closing)"),
     (lambda s, m: _orders(s, records_lost=[5]), "still holds a trade (records_lost)"),
+    (lambda s, m: _orders(s, sent={"a": {"status": "ambiguous"}}), "never confirmed or refused"),
+    (lambda s, m: _orders(s, sent={"a": {"status": "sending"}}), "never confirmed or refused"),
+    (lambda s, m: _orders(s, sent={"a": {"status": "unknown"}}), "never confirmed or refused"),
+    (_credit, "recorded after the last balance read"),
+    (lambda s, m: _sent(s, "2026-12-21 08:46", retcode=-1), "no exit or no answer"),
+    (lambda s, m: _sent(s, "2026-12-21 08:46", retcode=10009, position_id=5), "no exit or no answer"),
     (lambda s, m: _open_row(m, "2026-12-21 08:00"), "a trade sent after the last balance read has no exit"),
     (lambda s, m: m.setattr(monthly_reclaim, "read_open_rows", lambda _: None), "cannot all be read"),
     (_torn_learning, "cannot all be read"),
@@ -216,7 +241,10 @@ def test_an_old_record_never_excuses_a_second_loss(tmp_path):
     _lost(tmp_path)
     _snap(tmp_path, ACC, "2027-01-04 23:25", 1000.0)               # rebuilt, the record never cleared
     _snap(tmp_path, ACC, "2027-01-29 23:25", 1000.0)
-    assert monthly_reclaim.STILL_STANDING in _review(tmp_path).accounts[0].tie_out.notes
+    january = _review(tmp_path)
+    assert monthly_reclaim.STILL_STANDING in january.accounts[0].tie_out.notes
+    assert monthly_reclaim.STILL_STANDING in mr.format_message(january)
+    assert monthly_reclaim.STILL_STANDING not in _review(tmp_path, "2026-11").accounts[0].tie_out.notes
     rev = _review(tmp_path, "2027-02")
     assert rev.accounts[0].tie_out.box_gone is None and rev.status == "flagged"
 
@@ -264,6 +292,26 @@ def test_a_rebuilt_box_lost_again_in_the_month_flags_the_days(tmp_path):
     assert t.status == "unreconciled"
     assert t.reasons == ["the balance snapshots do not cover 2027-01-13 to 2027-01-29 (13 trading days); broker box "
                          "recorded as gone on 2027-01-14"]
+
+
+@pytest.mark.parametrize("change", ["cleared", "read"])
+def test_an_operators_rebuild_judges_the_record_as_it_stands_that_day(tmp_path, change):
+    _lost(tmp_path)
+    first = _review(tmp_path)
+    assert first.flags == []
+    if change == "cleared":
+        reclaim.clear(tmp_path, ACC)
+    else:
+        _snap(tmp_path, ACC, "2027-02-10 23:25", 1000.0)
+    again = _review(tmp_path, rebuild_of=first)
+    assert again.accounts[0].tie_out.box_gone is None and again.status == "flagged"
+
+
+@pytest.mark.parametrize("kw", [{"retcode": 10016}, {"retcode": -1, "resolution": "unfilled"}])
+def test_a_send_that_was_refused_or_never_filled_is_no_open_trade(tmp_path, kw):
+    _lost(tmp_path)
+    _sent(tmp_path, "2026-12-21 08:46", **kw)
+    assert monthly_reclaim.read_open_rows(tmp_path) == [] and _review(tmp_path).flags == []
 
 
 # ------------------------------------------------------------------------------------------------ the reminder

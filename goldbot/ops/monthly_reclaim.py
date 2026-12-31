@@ -21,6 +21,7 @@ import pandas as pd
 
 from goldbot.base import FrozenRecord, UtcTimestamp
 from goldbot.db.connection import Database
+from goldbot.execution.broker import DEFINITE_REJECT_RETCODES
 from goldbot.ops import ledger
 from goldbot.ops.reclaim import Reclaim, marked
 
@@ -28,6 +29,7 @@ log = logging.getLogger("goldbot.monthly_review")
 
 UNREADABLE = "the reclaim record cannot be read"
 STILL_STANDING = "reclaim record still standing: clear it"
+SETTLED = frozenset({"filled", "rejected", "unfilled"})      # engine/store.py SentOrder.status; any other is unsure
 REMINDER_MONTHS = (3, 6, 9, 12)
 
 
@@ -39,7 +41,7 @@ class BoxGone(FrozenRecord):
 
 
 class OpenRow(FrozenRecord):
-    """An exploration, control or probe position without a recorded exit."""
+    """An exploration, control or probe position without a recorded exit, or a send nobody ever confirmed or refused."""
     account_id: str
     sent_utc: UtcTimestamp
 
@@ -53,6 +55,15 @@ def read_records(state_dir: str | Path) -> dict[str, Reclaim] | None:
         return None
 
 
+def _unsettled(position_id: int | None, exit_utc: pd.Timestamp | None, retcode: int | None,
+               resolution: str | None) -> bool:
+    """The broker may hold this trade: a position without an exit, or a send without a fill, a definite reject or a
+    look-up's answer (the box was lost while it was on its way)."""
+    if exit_utc is not None:
+        return False
+    return position_id is not None or (resolution is None and retcode not in DEFINITE_REJECT_RETCODES)
+
+
 def read_open_rows(state_dir: str | Path) -> list[OpenRow] | None:
     """Every learning position without an exit; None when they cannot be read (never "none open")."""
     from goldbot.engine import cost_probe
@@ -61,10 +72,10 @@ def read_open_rows(state_dir: str | Path) -> list[OpenRow] | None:
         with labs.aux(Path(state_dir)) as conn:
             arms = labs.trades(conn) if conn is not None else []
         out = [OpenRow(account_id=t.account_id, sent_utc=t.sent_utc) for t in arms
-               if t.position_id is not None and t.exit_utc is None]
+               if _unsettled(t.position_id, t.exit_utc, t.retcode, t.resolution)]
         return out + [OpenRow(account_id=p.account_id, sent_utc=p.sent_utc)
                       for p in cost_probe.probes(state_dir, migrate=False)
-                      if p.position_id is not None and p.exit_utc is None]
+                      if _unsettled(p.position_id, p.exit_utc, p.retcode, p.resolution)]
     except Exception as exc:                       # noqa: BLE001 - reporting only: named by the caller, never zero
         log.warning("monthly review: open trade rows unreadable (%s)", type(exc).__name__)
         return None
@@ -75,11 +86,14 @@ def _orders_problem(state_dir: Path, account_id: str) -> str | None:
     try:
         d = json.loads((state_dir / f"orders_{account_id}.json").read_text(encoding="utf-8"))
         busy = [k for k in ("open", "closing", "records_lost") if len(d[k])]
+        unsure = sum(v["status"] not in SETTLED for v in d["sent"].values())
     except FileNotFoundError:
         return "the engine's orders file is missing"
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return "the engine's orders file cannot be read"
-    return f"the engine's orders file still holds a trade ({', '.join(busy)})" if busy else None
+    if busy:
+        return f"the engine's orders file still holds a trade ({', '.join(busy)})"
+    return "an order in the engine's orders file was never confirmed or refused" if unsure else None
 
 
 def _first_failure(*, mode: str | None, record: Reclaim | None, records_ok: bool, last: ledger.BalanceSnapshot | None,
@@ -107,7 +121,7 @@ def _first_failure(*, mode: str | None, record: Reclaim | None, records_ok: bool
     if problem := _orders_problem(state_dir, account_id):
         return problem
     if open_rows is not None and any(r.account_id == account_id and r.sent_utc > last.ts_utc for r in open_rows):
-        return "a trade sent after the last balance read has no exit"
+        return "a trade sent after the last balance read has no exit or no answer"
     if open_rows is None or not sources_ok:
         return "the trade records cannot all be read"
     return None

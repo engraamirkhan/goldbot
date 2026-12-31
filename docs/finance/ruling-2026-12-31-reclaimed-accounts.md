@@ -23,8 +23,10 @@ account raises no flag, only when ALL of these hold:
 4. No daily ledger report is dated in the month.
 5. The last read was flat: margin zero and equity equal to balance.
 6. No closed record, learning close, unpriced close or balance deal (credit included) is dated after the last read.
-7. `orders_<account>.json` exists and is readable, and `open`, `closing` and `records_lost` are empty.
-8. No exploration or probe row with a position and no exit was sent after the last read. An older one does not break the
+7. `orders_<account>.json` exists and is readable, `open`, `closing` and `records_lost` are empty, and every order in
+   `sent` is settled: filled, rejected or unfilled. (Amended the same day after code review: a box can die mid-order.)
+8. No exploration or probe row sent after the last read has a position and no exit, or no answer at all (no fill, no
+   definite reject, no look-up result; same amendment, it also covers the symbol books). An older one does not break the
    rule, because the flat read outranks it. It is counted in a note.
 9. The trade sources were all readable (no `learning_errors`, no unreadable closed-trade line).
 
@@ -36,7 +38,7 @@ If one fails, the account flags as `no_data`: today's reason plus the first fail
 | Record unreadable | No account gets "box gone". Each account that is not reconciled flags, with "the reclaim record cannot be read". An account that ties out is not affected. |
 | Missing, cleared, or its cause not recognised | No excuse: `no_data` flags. |
 | Marked again later | The new time counts, so that month flags once: the safe direction. |
-| Record stands but a read follows the mark | Ordinary tie-out, plus the note "reclaim record still standing: clear it". An old record can never excuse a second loss (condition 3). |
+| Record stands but a read follows the mark | Ordinary tie-out, plus the note "reclaim record still standing: clear it" on Telegram, for months that end after the mark. An old record can never excuse a second loss (condition 3). |
 | Rebuilt in the month | Ordinary tie-out. The opening is the last read before the reclaim, never the first one after the rebuild. |
 | `rebuild-monthly-review` of a "box gone" month | Judged on the record as it stands that day. After a clear or a new read it flags. |
 

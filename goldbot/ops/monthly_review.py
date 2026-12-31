@@ -339,7 +339,7 @@ def with_reclaim(t: MonthTieOut, db: Database, state_dir: Path, account_id: str,
     record = (records or {}).get(account_id)
     snaps = ledger.snapshots(db, account_id)
     notes, reasons = list(t.notes), list(t.reasons)
-    if record is not None and any(s.ts_utc > record.marked for s in snaps):
+    if record is not None and record.marked < end and any(s.ts_utc > record.marked for s in snaps):
         notes.append(monthly_reclaim.STILL_STANDING)
     if t.status == "no_data":
         name = account_name(account_id)
@@ -586,6 +586,8 @@ def format_message(r: MonthlyReview) -> str:
             lines.append(f"  Balance: {_verdict(t)}")
         if t.reasons:
             lines.append("  Why: " + "; ".join(t.reasons))
+        if monthly_reclaim.STILL_STANDING in t.notes:
+            lines.append(f"  Note: {monthly_reclaim.STILL_STANDING}")
     lines += _common(r)
     lines += [f"Flag: {f}" for f in r.flags]
     return scrub("\n".join(lines))
